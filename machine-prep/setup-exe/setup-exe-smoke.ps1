@@ -266,7 +266,8 @@ Invoke-SmokeStage 'unpack' @('file-checksums') {
     $script:SmokeRun = Join-Path $SmokeRoot 'number-one-checks'
     Assert-Smoke (-not (Test-Path -LiteralPath $SmokeRun)) 'SMOKE_UNPACK_PREEXISTS'
     $null = New-Item -ItemType Directory -Path $SmokeRun
-    foreach ($name in $SmokeExpectedFiles) { Copy-Item -LiteralPath (Join-Path $SmokeKit $name) -Destination (Join-Path $SmokeRun $name) }
+    # Stage bodies are dot-sourced into Invoke-SmokeStage: never use $name here (it is the stage's $Name).
+    foreach ($kitFile in $SmokeExpectedFiles) { Copy-Item -LiteralPath (Join-Path $SmokeKit $kitFile) -Destination (Join-Path $SmokeRun $kitFile) }
     Test-ClientFiles $SmokeRun
     $archive = Join-Path $SmokeRun 'brain-installer-0.4.36.tgz'
     Test-PackageArchive $tar $archive
