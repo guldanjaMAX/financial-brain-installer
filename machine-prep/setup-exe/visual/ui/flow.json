@@ -1,0 +1,867 @@
+{
+  "schema": 1,
+  "version": "0.4.36.2",
+  "packageVersion": "0.4.36",
+  "timing": {
+    "measured": false,
+    "totalMinutes": null,
+    "evidence": null,
+    "estimateBasis": "Planning estimate, not a measured install. Remaining minutes update only at engine events."
+  },
+  "copy": {
+    "unmeasured": "About 1.5 to 2 hours",
+    "measured": "About {minutes} minutes total",
+    "welcomeBold": "You're only needed for the sign-ins.",
+    "phases": [
+      "Get ready",
+      "Your approvals",
+      "Finish setup"
+    ],
+    "continue": "Continue",
+    "cancel": "Pause setup",
+    "consent": "Set up my Brain",
+    "private": "Pause sharing and recording for passwords, sign-in codes, account choices and payments. Share again when your private screens are closed.",
+    "version": "Setup {version}",
+    "footer": "Keep this window open during setup.",
+    "terminalTitle": "A few quick questions",
+    "terminal": "These questions are in the original setup window. Your installer handles the choices there. Pause sharing before entering anything private.",
+    "preview": "Offline review fixture. No installation or sign-ins. Some screens require product hooks.",
+    "progress": "Completed setup stages",
+    "stopped": "Setup is paused. Your installer will help with the next step.",
+    "waiting": "Waiting for setup.",
+    "hostKeepOpen": "Keep both setup windows open until your installer confirms the next step.",
+    "hostPaused": "Setup is paused. Keep both setup windows open for your installer.",
+    "hostDidNotStart": "Setup has not started yet. Your installer will help.",
+    "hostProgressPaused": "Progress is paused. Keep both setup windows open for your installer.",
+    "detailsTitle": "Installer details",
+    "preparationDetails": "This prepares Node, Git and Claude Code and sets up Financial Brain, including its local skill, bootstrap and PATH settings. Continue only for your first Brain here, with no existing or interrupted setup. Later account, payment, passkey and safety approvals stay separate.",
+    "welcomeEligibility": "For your first Brain on this computer. If setup has already started, your installer will help you continue it."
+  },
+  "badges": [
+    {
+      "label": "Notarized by Apple",
+      "platform": "macos"
+    },
+    {
+      "label": "Microsoft-verified publisher",
+      "platform": "windows"
+    },
+    {
+      "label": "Insured",
+      "platform": "all"
+    },
+    {
+      "label": "Bank links through Plaid",
+      "platform": "all"
+    }
+  ],
+  "trust": [
+    "Stored in your own private, secure database. You own your data.",
+    "We never see your passwords.",
+    "Locked with biometric passkeys."
+  ],
+  "steps": [
+    {
+      "id": "tools",
+      "label": "Prepare this computer",
+      "estimateMinutes": 10,
+      "phase": 0
+    },
+    {
+      "id": "kit",
+      "label": "Check your setup files",
+      "estimateMinutes": 5,
+      "phase": 0
+    },
+    {
+      "id": "create",
+      "label": "Create and check your Brain",
+      "estimateMinutes": 65,
+      "phase": 1
+    },
+    {
+      "id": "google",
+      "label": "Connect the approved Google account",
+      "estimateMinutes": 15,
+      "phase": 1
+    },
+    {
+      "id": "claude",
+      "label": "Connect Claude",
+      "estimateMinutes": 10,
+      "phase": 1
+    }
+  ],
+  "storyboard": [
+    "welcome",
+    "cloudflare",
+    "cloudflare-wait",
+    "cloudflare-timeout",
+    "account",
+    "plan-check",
+    "plan-stop",
+    "claude",
+    "claude-wait",
+    "google",
+    "google-wait",
+    "passkey",
+    "passkey-wait",
+    "bank",
+    "bank-wait",
+    "walk-away",
+    "history",
+    "network",
+    "resumed",
+    "documents",
+    "email",
+    "check",
+    "done"
+  ],
+  "screens": {
+    "welcome": {
+      "title": "Let's set up your Brain.",
+      "intro": "Prepare your computer and connect your approved services with your setup helper.",
+      "message": "We’ll prepare this computer and connect your accounts so you can use your Brain.",
+      "phase": 0,
+      "state": "handoff",
+      "minutes": null,
+      "actions": [
+        "continue",
+        "cancel"
+      ],
+      "support": "engine",
+      "boundary": "setup.ps1 Invoke-Setup merged preparation consent",
+      "terminal": false,
+      "progressStage": "tools",
+      "allowedCompleted": [],
+      "previewCompleted": []
+    },
+    "node": {
+      "title": "Preparing your computer.",
+      "intro": "",
+      "message": "Getting the tools your Brain needs ready.",
+      "phase": 0,
+      "state": "running",
+      "minutes": null,
+      "actions": [],
+      "support": "engine",
+      "boundary": "setup.ps1 Write-Step node",
+      "terminal": false,
+      "progressStage": "tools",
+      "allowedCompleted": [],
+      "previewCompleted": []
+    },
+    "git": {
+      "title": "Preparing your computer.",
+      "intro": "",
+      "message": "Preparing the next tool your Brain needs.",
+      "phase": 0,
+      "state": "running",
+      "minutes": null,
+      "actions": [],
+      "support": "engine",
+      "boundary": "setup.ps1 Write-Step git",
+      "terminal": false,
+      "progressStage": "tools",
+      "allowedCompleted": [],
+      "previewCompleted": []
+    },
+    "tool-claude": {
+      "title": "Getting Claude ready.",
+      "intro": "",
+      "message": "Getting Claude ready to help you use your Brain.",
+      "phase": 0,
+      "state": "running",
+      "minutes": null,
+      "actions": [],
+      "support": "engine",
+      "boundary": "setup.ps1 Write-Step claude",
+      "terminal": false,
+      "progressStage": "tools",
+      "allowedCompleted": [],
+      "previewCompleted": []
+    },
+    "kit": {
+      "title": "Checking your setup files.",
+      "intro": "",
+      "message": "Getting your setup files and checking they are safe to use.",
+      "phase": 0,
+      "state": "running",
+      "minutes": null,
+      "actions": [],
+      "support": "engine",
+      "boundary": "setup.ps1 Write-Step kit",
+      "terminal": false,
+      "progressStage": "kit",
+      "allowedCompleted": [
+        "tools",
+        "kit"
+      ],
+      "previewCompleted": [
+        "tools"
+      ]
+    },
+    "ready": {
+      "title": "Your turn at the computer.",
+      "intro": "Stop sharing and recording before any administrator sign-in.",
+      "message": "Windows may ask you to approve a change. Only you or your administrator can approve it at this computer.",
+      "phase": 0,
+      "state": "ready-prompt",
+      "minutes": null,
+      "actions": [
+        "continue",
+        "cancel"
+      ],
+      "support": "engine",
+      "boundary": "setup.ps1 Confirm-WindowsReady, immediately before existing Windows confirmation",
+      "terminal": false,
+      "progressStage": "tools",
+      "allowedCompleted": [],
+      "previewCompleted": []
+    },
+    "claude": {
+      "title": "Sign in to Claude.",
+      "intro": "",
+      "message": "Sign in privately, then return here. Your installer will help with the next step.",
+      "phase": 1,
+      "state": "handoff",
+      "minutes": null,
+      "actions": [],
+      "support": "engine",
+      "boundary": "setup.ps1 Ensure-ClaudeSignedIn status=1 before auth login",
+      "terminal": false,
+      "progressStage": "tools",
+      "allowedCompleted": [],
+      "previewCompleted": []
+    },
+    "claude-wait": {
+      "title": "We'll wait right here.",
+      "intro": "",
+      "message": "Finish signing in to Claude in the other window. We’ll continue when you are signed in.",
+      "phase": 1,
+      "state": "handoff",
+      "minutes": null,
+      "actions": [],
+      "support": "engine",
+      "boundary": "setup.ps1 immediately before Start-Process auth login",
+      "terminal": false,
+      "progressStage": "tools",
+      "allowedCompleted": [],
+      "previewCompleted": []
+    },
+    "create": {
+      "title": "Creating your Brain.",
+      "intro": "",
+      "message": "A few quick questions appear in the window below. Your installer answers these; anything private is yours.",
+      "phase": 1,
+      "state": "running",
+      "minutes": null,
+      "actions": [],
+      "support": "engine",
+      "boundary": "steps.ps1 Invoke-SetupFromPlan immediately before RunCommand",
+      "terminal": true,
+      "progressStage": "create",
+      "allowedCompleted": [
+        "tools",
+        "kit"
+      ],
+      "previewCompleted": [
+        "tools",
+        "kit"
+      ]
+    },
+    "google": {
+      "title": "Connect your approved Google account.",
+      "intro": "",
+      "message": "Review which Google services you want to connect with your installer. Adding your records comes next.",
+      "phase": 1,
+      "state": "handoff",
+      "minutes": null,
+      "actions": [],
+      "support": "engine",
+      "boundary": "steps.ps1 Invoke-GoogleStep before its original consent",
+      "terminal": false,
+      "progressStage": "google",
+      "allowedCompleted": [
+        "tools",
+        "kit",
+        "create",
+        "google"
+      ],
+      "previewCompleted": [
+        "tools",
+        "kit",
+        "create"
+      ]
+    },
+    "google-wait": {
+      "title": "Your place is saved.",
+      "intro": "",
+      "message": "Choose your account and approve access privately. We’ll wait here.",
+      "phase": 1,
+      "state": "handoff",
+      "minutes": null,
+      "actions": [],
+      "support": "engine",
+      "boundary": "steps.ps1 Invoke-GoogleStep before RunCommand",
+      "terminal": false,
+      "progressStage": "google",
+      "allowedCompleted": [
+        "tools",
+        "kit",
+        "create",
+        "google"
+      ],
+      "previewCompleted": [
+        "tools",
+        "kit",
+        "create"
+      ]
+    },
+    "passkey": {
+      "title": "Make your Brain yours.",
+      "intro": "",
+      "message": "Open the private sign-in page with your installer, then follow the prompt on your device.",
+      "phase": 1,
+      "state": "handoff",
+      "minutes": null,
+      "actions": [],
+      "support": "engine",
+      "boundary": "steps.ps1 Finish-Creation before passkey command",
+      "terminal": false,
+      "progressStage": "create",
+      "allowedCompleted": [
+        "tools",
+        "kit"
+      ],
+      "previewCompleted": [
+        "tools",
+        "kit"
+      ]
+    },
+    "passkey-wait": {
+      "title": "Finish your passkey.",
+      "intro": "",
+      "message": "Finish the prompt on your device, then check that you can sign in to your Brain.",
+      "phase": 1,
+      "state": "handoff",
+      "minutes": null,
+      "actions": [],
+      "support": "engine",
+      "boundary": "steps.ps1 before original PASSKEY_NOT_VERIFIED confirmation",
+      "terminal": false,
+      "progressStage": "create",
+      "allowedCompleted": [
+        "tools",
+        "kit"
+      ],
+      "previewCompleted": [
+        "tools",
+        "kit"
+      ]
+    },
+    "check": {
+      "title": "A few checks before continuing.",
+      "intro": "",
+      "message": "Checking your Brain with your installer. Your account details stay in the private setup window.",
+      "phase": 2,
+      "state": "running",
+      "minutes": null,
+      "actions": [],
+      "support": "engine",
+      "boundary": "steps.ps1 Finish-Creation before technician verify",
+      "terminal": false,
+      "progressStage": "create",
+      "allowedCompleted": [
+        "tools",
+        "kit",
+        "create"
+      ],
+      "previewCompleted": [
+        "tools",
+        "kit"
+      ]
+    },
+    "connect-claude": {
+      "title": "Connecting Claude.",
+      "intro": "",
+      "message": "Review the connection with your installer, then approve it in the original setup window.",
+      "phase": 1,
+      "state": "handoff",
+      "minutes": null,
+      "actions": [],
+      "support": "engine",
+      "boundary": "steps.ps1 Invoke-ClaudeStep before mcp-config preview",
+      "terminal": true,
+      "progressStage": "claude",
+      "allowedCompleted": [
+        "tools",
+        "kit",
+        "create",
+        "google",
+        "claude"
+      ],
+      "previewCompleted": [
+        "tools",
+        "kit",
+        "create",
+        "google"
+      ]
+    },
+    "launcher-done": {
+      "title": "Your setup is connected.",
+      "intro": "Keep the setup window open for your next guided steps.",
+      "message": "Your accounts are connected and Claude is open. Your installer will help add your records and check your first answer.",
+      "phase": 2,
+      "state": "done",
+      "minutes": null,
+      "actions": [],
+      "support": "engine",
+      "boundary": "start.ps1 Open-Claude after process launch and completed numbered stages; setup.ps1 after Open-NumberOne returned zero",
+      "terminal": false,
+      "progressStage": null,
+      "allowedCompleted": [
+        "tools",
+        "kit",
+        "create",
+        "google",
+        "claude"
+      ],
+      "previewCompleted": [
+        "tools",
+        "kit",
+        "create",
+        "google",
+        "claude"
+      ],
+      "requiresAllCompleted": true
+    },
+    "stop": {
+      "title": "Setup paused.",
+      "intro": "",
+      "message": "Keep both setup windows open. Your installer will help you continue safely.",
+      "phase": 2,
+      "state": "stop",
+      "minutes": null,
+      "actions": [],
+      "support": "engine",
+      "boundary": "setup.ps1 catch and bridge-entry catch; original stop note remains authoritative",
+      "terminal": false,
+      "progressStage": "create",
+      "allowedCompleted": [
+        "tools",
+        "kit",
+        "create",
+        "google",
+        "claude"
+      ],
+      "previewCompleted": [
+        "tools",
+        "kit"
+      ]
+    },
+    "resume-review": {
+      "title": "Review before resuming.",
+      "intro": "",
+      "message": "Your installer will check where setup stopped before continuing.",
+      "phase": 1,
+      "state": "handoff",
+      "minutes": null,
+      "actions": [],
+      "support": "engine",
+      "boundary": "steps.ps1 Invoke-SetupFromPlan Retry branch before original proof gate",
+      "terminal": false,
+      "progressStage": "create",
+      "allowedCompleted": [
+        "tools",
+        "kit"
+      ],
+      "previewCompleted": [
+        "tools",
+        "kit"
+      ]
+    },
+    "cloudflare": {
+      "title": "First, a few sign-ins.",
+      "intro": "",
+      "message": "Sign in privately when the next window opens.",
+      "phase": 1,
+      "state": "handoff",
+      "minutes": null,
+      "actions": [],
+      "support": "pending-product-hook",
+      "boundary": "product setup callback starts",
+      "terminal": false,
+      "progressStage": "create",
+      "allowedCompleted": [
+        "tools",
+        "kit"
+      ],
+      "previewCompleted": [
+        "tools",
+        "kit"
+      ]
+    },
+    "cloudflare-wait": {
+      "title": "We'll wait right here.",
+      "intro": "",
+      "message": "Finish signing in and approving access in the other window.",
+      "phase": 1,
+      "state": "handoff",
+      "minutes": null,
+      "actions": [],
+      "support": "pending-product-hook",
+      "boundary": "product callback waiting",
+      "terminal": false,
+      "progressStage": "create",
+      "allowedCompleted": [
+        "tools",
+        "kit"
+      ],
+      "previewCompleted": [
+        "tools",
+        "kit"
+      ]
+    },
+    "cloudflare-timeout": {
+      "title": "Need a little more time?",
+      "intro": "",
+      "message": "Take your time. Your installer will check your progress before continuing.",
+      "phase": 1,
+      "state": "running",
+      "minutes": null,
+      "actions": [],
+      "support": "pending-product-hook",
+      "boundary": "product callback timeout and durable-save proof",
+      "terminal": false,
+      "progressStage": "create",
+      "allowedCompleted": [
+        "tools",
+        "kit"
+      ],
+      "previewCompleted": [
+        "tools",
+        "kit"
+      ]
+    },
+    "account": {
+      "title": "Which account is yours?",
+      "intro": "",
+      "message": "Choose your account in the original setup window with your installer.",
+      "phase": 1,
+      "state": "handoff",
+      "minutes": null,
+      "actions": [],
+      "support": "pending-product-hook",
+      "boundary": "product account picker; no account list supplied",
+      "terminal": false,
+      "progressStage": "create",
+      "allowedCompleted": [
+        "tools",
+        "kit"
+      ],
+      "previewCompleted": [
+        "tools",
+        "kit"
+      ]
+    },
+    "plan-check": {
+      "title": "One quick check first.",
+      "intro": "",
+      "message": "Checking that your account has the plan your Brain needs.",
+      "phase": 1,
+      "state": "running",
+      "minutes": null,
+      "actions": [],
+      "support": "pending-product-hook",
+      "boundary": "product plan verification starts",
+      "terminal": false,
+      "progressStage": "create",
+      "allowedCompleted": [
+        "tools",
+        "kit"
+      ],
+      "previewCompleted": [
+        "tools",
+        "kit"
+      ]
+    },
+    "plan-stop": {
+      "title": "Review the account plan.",
+      "intro": "",
+      "message": "Your installer will help you choose the plan your Brain needs before continuing.",
+      "phase": 1,
+      "state": "stop",
+      "minutes": null,
+      "actions": [],
+      "support": "pending-product-hook",
+      "boundary": "product rejected plan; no creation proof required",
+      "terminal": false,
+      "progressStage": "create",
+      "allowedCompleted": [
+        "tools",
+        "kit"
+      ],
+      "previewCompleted": [
+        "tools",
+        "kit"
+      ]
+    },
+    "bank": {
+      "title": "Now, your bank.",
+      "intro": "",
+      "message": "Your installer will help you connect your bank. Approve only the accounts you choose.",
+      "phase": 1,
+      "state": "handoff",
+      "minutes": null,
+      "actions": [],
+      "support": "pending-product-hook",
+      "boundary": "not supported: supplied call guide explicitly excludes bank setup",
+      "terminal": false,
+      "progressStage": "claude",
+      "allowedCompleted": [
+        "tools",
+        "kit",
+        "create",
+        "google",
+        "claude"
+      ],
+      "previewCompleted": [
+        "tools",
+        "kit",
+        "create",
+        "google"
+      ]
+    },
+    "bank-wait": {
+      "title": "Finish with your bank.",
+      "intro": "",
+      "message": "Your bank sign-in and security checks stay private.",
+      "phase": 1,
+      "state": "handoff",
+      "minutes": null,
+      "actions": [],
+      "support": "pending-product-hook",
+      "boundary": "not supported: bank flow excluded from supplied kit",
+      "terminal": false,
+      "progressStage": "claude",
+      "allowedCompleted": [
+        "tools",
+        "kit",
+        "create",
+        "google",
+        "claude"
+      ],
+      "previewCompleted": [
+        "tools",
+        "kit",
+        "create",
+        "google"
+      ]
+    },
+    "walk-away": {
+      "title": "You can step away when approvals finish.",
+      "intro": "",
+      "message": "Your approvals are finished. We’ll take care of the next steps.",
+      "phase": 2,
+      "state": "running",
+      "minutes": null,
+      "actions": [],
+      "support": "pending-product-hook",
+      "boundary": "product unattended-safe proof missing",
+      "terminal": false,
+      "progressStage": "claude",
+      "allowedCompleted": [
+        "tools",
+        "kit",
+        "create",
+        "google",
+        "claude"
+      ],
+      "previewCompleted": [
+        "tools",
+        "kit",
+        "create",
+        "google"
+      ]
+    },
+    "history": {
+      "title": "Your records are on their way.",
+      "intro": "",
+      "message": "Bringing in the bank history you approved.",
+      "phase": 2,
+      "state": "running",
+      "minutes": null,
+      "actions": [],
+      "support": "pending-product-hook",
+      "boundary": "bank import progress missing",
+      "terminal": false,
+      "progressStage": "claude",
+      "allowedCompleted": [
+        "tools",
+        "kit",
+        "create",
+        "google",
+        "claude"
+      ],
+      "previewCompleted": [
+        "tools",
+        "kit",
+        "create",
+        "google"
+      ]
+    },
+    "network": {
+      "title": "Connection paused.",
+      "intro": "",
+      "message": "Keep this window open. Your installer will check the connection before continuing.",
+      "phase": 2,
+      "state": "running",
+      "minutes": null,
+      "actions": [],
+      "support": "pending-product-hook",
+      "boundary": "product connection-lost and durable checkpoint events missing",
+      "terminal": false,
+      "progressStage": "claude",
+      "allowedCompleted": [
+        "tools",
+        "kit",
+        "create",
+        "google",
+        "claude"
+      ],
+      "previewCompleted": [
+        "tools",
+        "kit",
+        "create",
+        "google"
+      ]
+    },
+    "resumed": {
+      "title": "Connected again.",
+      "intro": "",
+      "message": "The connection is back. Continuing from the last checked step.",
+      "phase": 2,
+      "state": "running",
+      "minutes": null,
+      "actions": [],
+      "support": "pending-product-hook",
+      "boundary": "product reconnected and safe-resume events missing",
+      "terminal": false,
+      "progressStage": "claude",
+      "allowedCompleted": [
+        "tools",
+        "kit",
+        "create",
+        "google",
+        "claude"
+      ],
+      "previewCompleted": [
+        "tools",
+        "kit",
+        "create",
+        "google"
+      ]
+    },
+    "documents": {
+      "title": "Making your documents useful.",
+      "intro": "",
+      "message": "Adding the documents you chose so your Brain can help with them.",
+      "phase": 2,
+      "state": "running",
+      "minutes": null,
+      "actions": [],
+      "support": "pending-product-hook",
+      "boundary": "document ingestion progress missing",
+      "terminal": false,
+      "progressStage": "claude",
+      "allowedCompleted": [
+        "tools",
+        "kit",
+        "create",
+        "google",
+        "claude"
+      ],
+      "previewCompleted": [
+        "tools",
+        "kit",
+        "create",
+        "google"
+      ]
+    },
+    "email": {
+      "title": "Finding the useful details.",
+      "intro": "",
+      "message": "Adding the email you approved so your Brain can find useful details.",
+      "phase": 2,
+      "state": "running",
+      "minutes": null,
+      "actions": [],
+      "support": "pending-product-hook",
+      "boundary": "email ingestion progress missing",
+      "terminal": false,
+      "progressStage": "claude",
+      "allowedCompleted": [
+        "tools",
+        "kit",
+        "create",
+        "google",
+        "claude"
+      ],
+      "previewCompleted": [
+        "tools",
+        "kit",
+        "create",
+        "google"
+      ]
+    },
+    "done": {
+      "title": "Your Brain is ready.",
+      "intro": "",
+      "message": "Your approved records and first answer have been checked with your installer.",
+      "phase": 2,
+      "state": "done",
+      "minutes": null,
+      "actions": [],
+      "support": "pending-product-hook",
+      "boundary": "independent acceptance of approved sources and first answer missing",
+      "terminal": false,
+      "progressStage": null,
+      "allowedCompleted": [
+        "tools",
+        "kit",
+        "create",
+        "google",
+        "claude"
+      ],
+      "previewCompleted": [
+        "tools",
+        "kit",
+        "create",
+        "google",
+        "claude"
+      ],
+      "requiresAllCompleted": true
+    }
+  },
+  "engineEmits": [
+    "welcome",
+    "node",
+    "git",
+    "tool-claude",
+    "kit",
+    "ready",
+    "claude",
+    "claude-wait",
+    "create",
+    "google",
+    "google-wait",
+    "passkey",
+    "passkey-wait",
+    "check",
+    "connect-claude",
+    "launcher-done",
+    "stop",
+    "resume-review"
+  ]
+}

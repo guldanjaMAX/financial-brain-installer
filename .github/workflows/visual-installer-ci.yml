@@ -1,0 +1,55 @@
+name: visual-installer-ci
+run-name: visual installer ${{ github.sha }}
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: visual-installer-ci-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  windows-visual:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: powershell
+    env:
+      VISUAL_ROOT: machine-prep/setup-exe/visual
+      BRAIN_NO_WRANGLER_LOGIN: '1'
+    steps:
+      - name: check out exactly the dispatched commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # inherited reviewed v7.0.1 pin
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: compile, native suites, real WebView2 captures and text fallback
+        timeout-minutes: 30
+        run: |
+          $ErrorActionPreference='Stop'
+          $root=Join-Path $env:GITHUB_WORKSPACE $env:VISUAL_ROOT
+          $output=Join-Path $env:GITHUB_WORKSPACE 'visual-ci-artifacts'
+          & "$root/ci/run-windows-ci.ps1" -Root $root -Output $output
+          if ($LASTEXITCODE -ne 0) { throw 'VISUAL_CI_FAIL: inspect summary and per-stage logs' }
+      - name: publish PASS or FAIL summary even after a failed build
+        if: always()
+        run: |
+          $output=Join-Path $env:GITHUB_WORKSPACE 'visual-ci-artifacts'
+          New-Item -ItemType Directory -Path $output -Force | Out-Null
+          $summary=Join-Path $output 'summary.md'
+          if (-not (Test-Path $summary)) {
+            'FAIL: native harness did not produce a summary. Inspect checkout and parse logs.' | Set-Content -Encoding UTF8 $summary
+          }
+          Get-Content $summary | Add-Content -Encoding UTF8 $env:GITHUB_STEP_SUMMARY
+      - name: upload unsigned visual build, native logs, PNGs and receipts
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # inherited reviewed v7.0.1 pin
+        with:
+          name: visual-installer-windows-${{ github.run_id }}-${{ github.run_attempt }}
+          path: visual-ci-artifacts/
+          if-no-files-found: error
+          retention-days: 14

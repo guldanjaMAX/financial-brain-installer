@@ -1,0 +1,63 @@
+# Windows PowerShell 5.1 build host. Does not fetch dependencies, sign or publish.
+[CmdletBinding()]
+param([string]$Destination='', [string]$WebViewSdk='', [string]$DependencyPins='', [switch]$TextOnly)
+Set-StrictMode -Version 2.0
+$ErrorActionPreference='Stop'
+if (-not $Destination) { $Destination=Join-Path $PSScriptRoot 'dist' }
+. (Join-Path $PSScriptRoot 'setup.ps1') -FunctionsOnly
+Assert-SetupPins
+$csc=Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+if (-not (Test-Path -LiteralPath $csc -PathType Leaf)) { throw 'BUILD_CSC_MISSING' }
+$null=New-Item -ItemType Directory -Path $Destination -Force
+$flowPath=Join-Path (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) 'ui\flow.json'
+$flow=Get-Content -LiteralPath $flowPath -Raw -Encoding UTF8 | ConvertFrom-Json
+$version=[string]$flow.version
+if ($version -cnotmatch '^\d+\.\d+\.\d+\.\d+$') { throw 'BUILD_VERSION_INVALID' }
+$exe=Join-Path $Destination ('FinancialBrainSetup-'+$version+'.exe')
+if (Test-Path -LiteralPath $exe) { throw 'BUILD_DESTINATION_EXISTS' }
+$args=@('/nologo','/target:exe','/main:Program','/platform:x64','/optimize+',('/out:'+$exe),
+    ('/win32manifest:'+(Join-Path $PSScriptRoot 'app.manifest')),
+    ('/resource:'+(Join-Path $PSScriptRoot 'setup.ps1')+',setup.ps1'),
+    '/reference:System.Web.Extensions.dll','/reference:System.IO.Compression.dll','/reference:System.IO.Compression.FileSystem.dll')
+if (-not $TextOnly) {
+    # Reviewed SDK DLLs are explicit build inputs; absent pins are never guessed.
+    if (-not $WebViewSdk -or -not $DependencyPins) { throw 'BUILD_REVIEWED_WEBVIEW_SDK_REQUIRED' }
+    $pins=Get-Content -LiteralPath $DependencyPins -Raw -Encoding UTF8 | ConvertFrom-Json
+    . (Join-Path $PSScriptRoot 'verify-webview-sdk.ps1')
+    Assert-ReviewedWebViewSdk $WebViewSdk $pins
+    $files=@('Microsoft.Web.WebView2.Core.dll','Microsoft.Web.WebView2.WinForms.dll','WebView2Loader.dll')
+    foreach ($name in $files) {
+        $pin=$pins.files.PSObject.Properties[$name]
+        if ($null -eq $pin -or [string]$pin.Value -cnotmatch '^[0-9a-f]{64}$') { throw 'BUILD_SDK_PIN_REQUIRED' }
+        if ((Get-FileHash -LiteralPath (Join-Path $WebViewSdk $name) -Algorithm SHA256).Hash.ToLowerInvariant() -cne $pin.Value) { throw 'BUILD_SDK_HASH' }
+    }
+    $bundle=Join-Path $Destination 'bundle'
+    if(Test-Path -LiteralPath $bundle){throw 'BUILD_BUNDLE_EXISTS'}
+    $null=New-Item -ItemType Directory -Path $bundle
+    Copy-Item -LiteralPath (Split-Path $flowPath -Parent) -Destination (Join-Path $bundle 'ui') -Recurse
+    foreach($name in @('setup.ps1','visual-bridge.ps1','update.ps1')) {Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination (Join-Path $bundle $name)}
+    foreach($name in $files) {Copy-Item -LiteralPath (Join-Path $WebViewSdk $name) -Destination (Join-Path $bundle $name)}
+    $hostDll=Join-Path $bundle 'VisualHost.dll'
+    & $csc /nologo /target:library /platform:x64 /optimize+ ('/out:'+$hostDll) /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll ('/reference:'+(Join-Path $WebViewSdk 'Microsoft.Web.WebView2.Core.dll')) ('/reference:'+(Join-Path $WebViewSdk 'Microsoft.Web.WebView2.WinForms.dll')) (Join-Path $PSScriptRoot 'VisualHost.cs')
+    if ($LASTEXITCODE -ne 0) { throw 'BUILD_VISUAL_HOST_FAILED' }
+    $manifest=[ordered]@{}
+    foreach($file in @(Get-ChildItem -LiteralPath $bundle -File -Recurse | Sort-Object FullName)) {
+        $rel=$file.FullName.Substring($bundle.Length+1).Replace('\','/')
+        $manifest[$rel]=(Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+    }
+    $manifestPath=Join-Path $Destination 'bundle.manifest.json'
+    $manifest | ConvertTo-Json | Set-Content -LiteralPath $manifestPath -Encoding UTF8
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $zip=Join-Path $Destination 'bundle.zip'
+    [IO.Compression.ZipFile]::CreateFromDirectory($bundle,$zip)
+    $args+=@(('/resource:'+$zip+',bundle.zip'),('/resource:'+$manifestPath+',bundle.manifest.json'))
+}
+$assemblyInfo=Join-Path $Destination 'SetupVersion.cs'
+('[assembly: System.Reflection.AssemblyVersion("'+$version+'")][assembly: System.Reflection.AssemblyFileVersion("'+$version+'")]') | Set-Content -LiteralPath $assemblyInfo -Encoding UTF8
+$args+=@($assemblyInfo,(Join-Path $PSScriptRoot 'FinancialBrainSetup.cs'),(Join-Path $PSScriptRoot 'VisualLauncher.cs'))
+& $csc @args
+if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $exe)) { throw 'BUILD_LAUNCHER_FAILED' }
+$info=[Diagnostics.FileVersionInfo]::GetVersionInfo($exe)
+if ($info.FileVersion -cne $version -or $info.CompanyName -cne 'Financial Brain LLC' -or $info.ProductName -cne 'Financial Brain Setup') { throw 'BUILD_IDENTITY_INVALID' }
+& (Join-Path $PSScriptRoot 'verify-ui-bundle.ps1') -Exe $exe -SourceRoot (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) -TextOnly:$TextOnly
+if (-not $?) { throw 'BUILD_BUNDLE_VERIFICATION_FAILED' }

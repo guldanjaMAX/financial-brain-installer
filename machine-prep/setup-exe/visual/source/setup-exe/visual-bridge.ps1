@@ -1,0 +1,72 @@
+# Structured progress only. Never pass product output, account details, links or errors here.
+Set-StrictMode -Version 2.0
+function Test-VisualSession { return [bool]$env:BRAIN_SETUP_SESSION }
+function Get-VisualFlow {
+    $path=Join-Path $env:BRAIN_SETUP_SESSION 'ui\flow.json'
+    return (Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json)
+}
+function Assert-VisualEmittable([string]$Id) {
+    $flow=Get-VisualFlow
+    if ($flow.engineEmits -cnotcontains $Id) { throw 'VISUAL_UNSUPPORTED_EVENT' }
+}
+function New-VisualEvent([string]$Id,[int]$Sequence,[string[]]$Completed) {
+    $flow=Get-VisualFlow
+    $prop=$flow.screens.PSObject.Properties[$Id]
+    if ($null -eq $prop) { throw 'VISUAL_SCREEN_UNKNOWN' }
+    $screen=$prop.Value
+    $known=@($flow.steps | ForEach-Object { $_.id })
+    $seen=@()
+    foreach($name in $Completed) {
+        if($known -cnotcontains $name -or @($screen.allowedCompleted) -cnotcontains $name -or $seen -ccontains $name) { throw 'VISUAL_COMPLETED_INVALID' }
+        $seen+=@($name)
+    }
+    $all=$screen.PSObject.Properties['requiresAllCompleted']
+    if($null -ne $all -and $all.Value -and $seen.Count -ne $known.Count) { throw 'VISUAL_DONE_INCOMPLETE' }
+    $minutes=0
+    foreach($stage in $flow.steps) { if($seen -cnotcontains $stage.id) { $minutes+=[int]$stage.estimateMinutes } }
+    if($minutes -eq 0) { $minutes=$null }
+    return [ordered]@{protocol=1;seq=$Sequence;id=[Guid]::NewGuid().ToString('N');phase=$screen.phase;
+        step=$Id;minutes=$minutes;state=$screen.state;message=$screen.message;
+        completed=@($Completed);actions=@($screen.actions)}
+}
+function Write-VisualEvent([string]$Id,[string]$Complete='') {
+    if (-not (Test-VisualSession)) { return $null }
+    Assert-VisualEmittable $Id
+    $path=Join-Path $env:BRAIN_SETUP_SESSION 'events.jsonl'
+    $sequence=1; $completed=@()
+    if (Test-Path -LiteralPath $path) {
+        if ((Get-Item -LiteralPath $path).Length -gt 1048576) { throw 'VISUAL_EVENT_LIMIT' }
+        $last=Get-Content -LiteralPath $path -Encoding UTF8 | Select-Object -Last 1
+        if ($last) { $previous=$last | ConvertFrom-Json; $sequence=[int]$previous.seq+1; $completed=@($previous.completed) }
+    }
+    if ($Complete) {
+        if (@((Get-VisualFlow).steps | Where-Object { $_.id -ceq $Complete }).Count -ne 1) { throw 'VISUAL_STEP_UNKNOWN' }
+        if ($completed -cnotcontains $Complete) { $completed+=@($Complete) }
+    }
+    $event=New-VisualEvent $Id $sequence $completed
+    $line=($event | ConvertTo-Json -Depth 5 -Compress)+[Environment]::NewLine
+    # One synchronous writer at a time; reader buffers incomplete JSON lines.
+    $stream=[IO.File]::Open($path,[IO.FileMode]::Append,[IO.FileAccess]::Write,[IO.FileShare]::Read)
+    try { $bytes=[Text.Encoding]::UTF8.GetBytes($line);$stream.Write($bytes,0,$bytes.Length);$stream.Flush() } finally { $stream.Dispose() }
+    return $event
+}
+function Read-VisualReply($Event) {
+    $path=Join-Path $env:BRAIN_SETUP_SESSION ($Event.id+'.reply.json')
+    while (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+        $parent=Get-Process -Id ([int]$env:BRAIN_SETUP_PARENT_PID) -ErrorAction SilentlyContinue
+        if ($null -eq $parent) { throw 'VISUAL_HOST_CLOSED' }
+        Start-Sleep -Milliseconds 150
+    }
+    if ((Get-Item -LiteralPath $path).Length -gt 1024) { throw 'VISUAL_REPLY_INVALID' }
+    return (Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json)
+}
+function Wait-VisualAction($Event) {
+    $reply=Read-VisualReply $Event
+    if ($reply.protocol -ne 1 -or $reply.id -cne $Event.id -or $reply.seq -ne $Event.seq -or
+        @($Event.actions) -cnotcontains $reply.action) { throw 'VISUAL_REPLY_INVALID' }
+    return ($reply.action -ceq 'continue')
+}
+function Confirm-VisualAction([string]$Id) {
+    $event=Write-VisualEvent $Id
+    return (Wait-VisualAction $event)
+}

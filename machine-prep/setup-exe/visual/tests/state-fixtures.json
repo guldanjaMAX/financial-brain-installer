@@ -1,0 +1,507 @@
+[
+  {
+    "protocol": 1,
+    "seq": 1,
+    "id": "fixture-event",
+    "phase": 0,
+    "step": "welcome",
+    "minutes": 105,
+    "state": "handoff",
+    "message": "We’ll prepare this computer and connect your accounts so you can use your Brain.",
+    "completed": [],
+    "actions": [
+      "continue",
+      "cancel"
+    ]
+  },
+  {
+    "protocol": 1,
+    "seq": 1,
+    "id": "fixture-event",
+    "phase": 0,
+    "step": "node",
+    "minutes": 105,
+    "state": "running",
+    "message": "Getting the tools your Brain needs ready.",
+    "completed": [],
+    "actions": []
+  },
+  {
+    "protocol": 1,
+    "seq": 1,
+    "id": "fixture-event",
+    "phase": 0,
+    "step": "git",
+    "minutes": 105,
+    "state": "running",
+    "message": "Preparing the next tool your Brain needs.",
+    "completed": [],
+    "actions": []
+  },
+  {
+    "protocol": 1,
+    "seq": 1,
+    "id": "fixture-event",
+    "phase": 0,
+    "step": "tool-claude",
+    "minutes": 105,
+    "state": "running",
+    "message": "Getting Claude ready to help you use your Brain.",
+    "completed": [],
+    "actions": []
+  },
+  {
+    "protocol": 1,
+    "seq": 1,
+    "id": "fixture-event",
+    "phase": 0,
+    "step": "kit",
+    "minutes": 95,
+    "state": "running",
+    "message": "Getting your setup files and checking they are safe to use.",
+    "completed": [
+      "tools"
+    ],
+    "actions": []
+  },
+  {
+    "protocol": 1,
+    "seq": 1,
+    "id": "fixture-event",
+    "phase": 0,
+    "step": "ready",
+    "minutes": 105,
+    "state": "ready-prompt",
+    "message": "Windows may ask you to approve a change. Only you or your administrator can approve it at this computer.",
+    "completed": [],
+    "actions": [
+      "continue",
+      "cancel"
+    ]
+  },
+  {
+    "protocol": 1,
+    "seq": 1,
+    "id": "fixture-event",
+    "phase": 1,
+    "step": "claude",
+    "minutes": 105,
+    "state": "handoff",
+    "message": "Sign in privately, then return here. Your installer will help with the next step.",
+    "completed": [],
+    "actions": []
+  },
+  {
+    "protocol": 1,
+    "seq": 1,
+    "id": "fixture-event",
+    "phase": 1,
+    "step": "claude-wait",
+    "minutes": 105,
+    "state": "handoff",
+    "message": "Finish signing in to Claude in the other window. We’ll continue when you are signed in.",
+    "completed": [],
+    "actions": []
+  },
+  {
+    "protocol": 1,
+    "seq": 1,
+    "id": "fixture-event",
+    "phase": 1,
+    "step": "create",
+    "minutes": 90,
+    "state": "running",
+    "message": "A few quick questions appear in the window below. Your installer answers these; anything private is yours.",
+    "completed": [
+      "tools",
+      "kit"
+    ],
+    "actions": []
+  },
+  {
+    "protocol": 1,
+    "seq": 1,
+    "id": "fixture-event",
+    "phase": 1,
+    "step": "google",
+    "minutes": 25,
+    "state": "handoff",
+    "message": "Review which Google services you want to connect with your installer. Adding your records comes next.",
+    "completed": [
+      "tools",
+      "kit",
+      "create"
+    ],
+    "actions": []
+  },
+  {
+    "protocol": 1,
+    "seq": 1,
+    "id": "fixture-event",
+    "phase": 1,
+    "step": "google-wait",
+    "minutes": 25,
+    "state": "handoff",
+    "message": "Choose your account and approve access privately. We’ll wait here.",
+    "completed": [
+      "tools",
+      "kit",
+      "create"
+    ],
+    "actions": []
+  },
+  {
+    "protocol": 1,
+    "seq": 1,
+    "id": "fixture-event",
+    "phase": 1,
+    "step": "passkey",
+    "minutes": 90,
+    "state": "handoff",
+    "message": "Open the private sign-in page with your installer, then follow the prompt on your device.",
+    "completed": [
+      "tools",
+      "kit"
+    ],
+    "actions": []
+  },
+  {
+    "protocol": 1,
+    "seq": 1,
+    "id": "fixture-event",
+    "phase": 1,
+    "step": "passkey-wait",
+    "minutes": 90,
+    "state": "handoff",
+    "message": "Finish the prompt on your device, then check that you can sign in to your Brain.",
+    "completed": [
+      "tools",
+      "kit"
+    ],
+    "actions": []
+  },
+  {
+    "protocol": 1,
+    "seq": 1,
+    "id": "fixture-event",
+    "phase": 2,
+    "step": "check",
+    "minutes": 90,
+    "state": "running",
+    "message": "Checking your Brain with your installer. Your account details stay in the private setup window.",
+    "completed": [
+      "tools",
+      "kit"
+    ],
+    "actions": []
+  },
+  {
+    "protocol": 1,
+    "seq": 1,
+    "id": "fixture-event",
+    "phase": 1,
+    "step": "connect-claude",
+    "minutes": 10,
+    "state": "handoff",
+    "message": "Review the connection with your installer, then approve it in the original setup window.",
+    "completed": [
+      "tools",
+      "kit",
+      "create",
+      "google"
+    ],
+    "actions": []
+  },
+  {
+    "protocol": 1,
+    "seq": 1,
+    "id": "fixture-event",
+    "phase": 2,
+    "step": "launcher-done",
+    "minutes": null,
+    "state": "done",
+    "message": "Your accounts are connected and Claude is open. Your installer will help add your records and check your first answer.",
+    "completed": [
+      "tools",
+      "kit",
+      "create",
+      "google",
+      "claude"
+    ],
+    "actions": []
+  },
+  {
+    "protocol": 1,
+    "seq": 1,
+    "id": "fixture-event",
+    "phase": 2,
+    "step": "stop",
+    "minutes": 90,
+    "state": "stop",
+    "message": "Keep both setup windows open. Your installer will help you continue safely.",
+    "completed": [
+      "tools",
+      "kit"
+    ],
+    "actions": []
+  },
+  {
+    "protocol": 1,
+    "seq": 1,
+    "id": "fixture-event",
+    "phase": 1,
+    "step": "resume-review",
+    "minutes": 90,
+    "state": "handoff",
+    "message": "Your installer will check where setup stopped before continuing.",
+    "completed": [
+      "tools",
+      "kit"
+    ],
+    "actions": []
+  },
+  {
+    "protocol": 1,
+    "seq": 1,
+    "id": "fixture-event",
+    "phase": 1,
+    "step": "cloudflare",
+    "minutes": 90,
+    "state": "handoff",
+    "message": "Sign in privately when the next window opens.",
+    "completed": [
+      "tools",
+      "kit"
+    ],
+    "actions": []
+  },
+  {
+    "protocol": 1,
+    "seq": 1,
+    "id": "fixture-event",
+    "phase": 1,
+    "step": "cloudflare-wait",
+    "minutes": 90,
+    "state": "handoff",
+    "message": "Finish signing in and approving access in the other window.",
+    "completed": [
+      "tools",
+      "kit"
+    ],
+    "actions": []
+  },
+  {
+    "protocol": 1,
+    "seq": 1,
+    "id": "fixture-event",
+    "phase": 1,
+    "step": "cloudflare-timeout",
+    "minutes": 90,
+    "state": "running",
+    "message": "Take your time. Your installer will check your progress before continuing.",
+    "completed": [
+      "tools",
+      "kit"
+    ],
+    "actions": []
+  },
+  {
+    "protocol": 1,
+    "seq": 1,
+    "id": "fixture-event",
+    "phase": 1,
+    "step": "account",
+    "minutes": 90,
+    "state": "handoff",
+    "message": "Choose your account in the original setup window with your installer.",
+    "completed": [
+      "tools",
+      "kit"
+    ],
+    "actions": []
+  },
+  {
+    "protocol": 1,
+    "seq": 1,
+    "id": "fixture-event",
+    "phase": 1,
+    "step": "plan-check",
+    "minutes": 90,
+    "state": "running",
+    "message": "Checking that your account has the plan your Brain needs.",
+    "completed": [
+      "tools",
+      "kit"
+    ],
+    "actions": []
+  },
+  {
+    "protocol": 1,
+    "seq": 1,
+    "id": "fixture-event",
+    "phase": 1,
+    "step": "plan-stop",
+    "minutes": 90,
+    "state": "stop",
+    "message": "Your installer will help you choose the plan your Brain needs before continuing.",
+    "completed": [
+      "tools",
+      "kit"
+    ],
+    "actions": []
+  },
+  {
+    "protocol": 1,
+    "seq": 1,
+    "id": "fixture-event",
+    "phase": 1,
+    "step": "bank",
+    "minutes": 10,
+    "state": "handoff",
+    "message": "Your installer will help you connect your bank. Approve only the accounts you choose.",
+    "completed": [
+      "tools",
+      "kit",
+      "create",
+      "google"
+    ],
+    "actions": []
+  },
+  {
+    "protocol": 1,
+    "seq": 1,
+    "id": "fixture-event",
+    "phase": 1,
+    "step": "bank-wait",
+    "minutes": 10,
+    "state": "handoff",
+    "message": "Your bank sign-in and security checks stay private.",
+    "completed": [
+      "tools",
+      "kit",
+      "create",
+      "google"
+    ],
+    "actions": []
+  },
+  {
+    "protocol": 1,
+    "seq": 1,
+    "id": "fixture-event",
+    "phase": 2,
+    "step": "walk-away",
+    "minutes": 10,
+    "state": "running",
+    "message": "Your approvals are finished. We’ll take care of the next steps.",
+    "completed": [
+      "tools",
+      "kit",
+      "create",
+      "google"
+    ],
+    "actions": []
+  },
+  {
+    "protocol": 1,
+    "seq": 1,
+    "id": "fixture-event",
+    "phase": 2,
+    "step": "history",
+    "minutes": 10,
+    "state": "running",
+    "message": "Bringing in the bank history you approved.",
+    "completed": [
+      "tools",
+      "kit",
+      "create",
+      "google"
+    ],
+    "actions": []
+  },
+  {
+    "protocol": 1,
+    "seq": 1,
+    "id": "fixture-event",
+    "phase": 2,
+    "step": "network",
+    "minutes": 10,
+    "state": "running",
+    "message": "Keep this window open. Your installer will check the connection before continuing.",
+    "completed": [
+      "tools",
+      "kit",
+      "create",
+      "google"
+    ],
+    "actions": []
+  },
+  {
+    "protocol": 1,
+    "seq": 1,
+    "id": "fixture-event",
+    "phase": 2,
+    "step": "resumed",
+    "minutes": 10,
+    "state": "running",
+    "message": "The connection is back. Continuing from the last checked step.",
+    "completed": [
+      "tools",
+      "kit",
+      "create",
+      "google"
+    ],
+    "actions": []
+  },
+  {
+    "protocol": 1,
+    "seq": 1,
+    "id": "fixture-event",
+    "phase": 2,
+    "step": "documents",
+    "minutes": 10,
+    "state": "running",
+    "message": "Adding the documents you chose so your Brain can help with them.",
+    "completed": [
+      "tools",
+      "kit",
+      "create",
+      "google"
+    ],
+    "actions": []
+  },
+  {
+    "protocol": 1,
+    "seq": 1,
+    "id": "fixture-event",
+    "phase": 2,
+    "step": "email",
+    "minutes": 10,
+    "state": "running",
+    "message": "Adding the email you approved so your Brain can find useful details.",
+    "completed": [
+      "tools",
+      "kit",
+      "create",
+      "google"
+    ],
+    "actions": []
+  },
+  {
+    "protocol": 1,
+    "seq": 1,
+    "id": "fixture-event",
+    "phase": 2,
+    "step": "done",
+    "minutes": null,
+    "state": "done",
+    "message": "Your approved records and first answer have been checked with your installer.",
+    "completed": [
+      "tools",
+      "kit",
+      "create",
+      "google",
+      "claude"
+    ],
+    "actions": []
+  }
+]
