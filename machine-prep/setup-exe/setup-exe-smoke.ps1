@@ -189,7 +189,11 @@ Invoke-SmokeStage 'claude' @('git') {
     Assert-Smoke (-not (Find-Claude)) 'SMOKE_CLAUDE_DECISION'
     Install-Claude
     Set-SmokePath -Node -Git -Claude
-    Assert-Smoke ((Find-Claude) -ieq $SmokeClaude) 'SMOKE_CLAUDE_LOCATION'
+    $foundClaude = @(Find-Claude)
+    $expectedExists = Test-Path -LiteralPath $SmokeClaude
+    $shown = ($foundClaude | ForEach-Object { ([string]$_).Replace($env:USERPROFILE,'USERPROFILE').Replace($env:HOME,'HOME') }) -join ' | '
+    Write-SmokeLog ('EVIDENCE claude found=' + $shown + ' expected_exists=' + $expectedExists + ' count=' + $foundClaude.Count)
+    Assert-Smoke ($expectedExists -and $foundClaude.Count -ge 1 -and ([string]$foundClaude[0]) -ieq $SmokeClaude) 'SMOKE_CLAUDE_LOCATION'
     $version = @(& $SmokeClaude --version 2>$null); Assert-SmokeNative 'SMOKE_CLAUDE_VERSION_EXIT'
     Assert-Smoke ($version.Count -eq 1 -and $version[0] -match '^\d+\.\d+\.\d+\s+\(Claude Code\)$') 'SMOKE_CLAUDE_VERSION'
     Write-SmokeLog ('EVIDENCE native Claude version=' + $version[0] + ' location=USERPROFILE/.local/bin')
