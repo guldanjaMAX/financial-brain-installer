@@ -186,10 +186,16 @@ Invoke-SmokeStage 'git' @('node') {
 
 Invoke-SmokeStage 'claude' @('git') {
     Set-SmokePath -Node -Git
-    Assert-Smoke (-not (Find-Claude)) 'SMOKE_CLAUDE_DECISION'
-    Install-Claude
-    Set-SmokePath -Node -Git -Claude
-    $foundClaude = @(Find-Claude)
+    # A client PC normally has no HOME variable and Claude Code's installer follows HOME
+    # when it is set, so run the Claude install and lookup without the scratch HOME.
+    $savedHome = $env:HOME
+    Remove-Item Env:HOME -ErrorAction SilentlyContinue
+    try {
+        Assert-Smoke (-not (Find-Claude)) 'SMOKE_CLAUDE_DECISION'
+        Install-Claude
+        Set-SmokePath -Node -Git -Claude
+        $foundClaude = @(Find-Claude)
+    } finally { $env:HOME = $savedHome }
     $expectedExists = Test-Path -LiteralPath $SmokeClaude
     $shown = ($foundClaude | ForEach-Object { ([string]$_).Replace($env:USERPROFILE,'USERPROFILE').Replace($env:HOME,'HOME') }) -join ' | '
     Write-SmokeLog ('EVIDENCE claude found=' + $shown + ' expected_exists=' + $expectedExists + ' count=' + $foundClaude.Count)
