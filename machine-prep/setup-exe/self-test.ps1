@@ -1,6 +1,6 @@
 # Native offline tests. No CLI, download, installation, browser or credential access.
 [CmdletBinding()]
-param()
+param([string]$BundleWorkspace)
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 $script:Pass = 0
@@ -15,6 +15,8 @@ foreach ($name in @('setup.ps1','build.ps1','self-test.ps1')) {
     Assert-True ($errors.Count -eq 0) ('Parser: ' + $name)
 }
 . (Join-Path $PSScriptRoot 'setup.ps1') -FunctionsOnly
+$script:Round4Private=(Get-Command Confirm-Private).ScriptBlock
+$script:Round4Status=(Get-Command Invoke-ClaudeAuthStatus).ScriptBlock
 $script:AllowConsent=$true
 function Show-YesNo([string]$Text) { $script:Calls.Add('consent'); return $script:AllowConsent }
 # Every external side effect on the orchestration path is replaced, not run.
@@ -29,6 +31,7 @@ function Test-Git { $script:Calls.Add('git-check'); return $script:Git }
 function Find-Claude { $script:Calls.Add('claude-check'); if ($script:Claude) { return 'fixture-claude.exe' }; return $null }
 function Install-Node { $script:Calls.Add('node-install'); $script:Node.Ready=$true; return $script:Reboot }
 function Install-Git { $script:Calls.Add('git-install'); $script:Git=$true }
+function Invoke-ClaudeAuthStatus([string]$Claude) { $script:Calls.Add('auth-status'); return 0 }
 function Install-Claude { $script:Calls.Add('claude-install'); $script:Claude=$true }
 function Get-ClientBundle { $script:Calls.Add('bundle'); return 'fixture-kit' }
 function Open-NumberOne([string]$kit) { $script:Calls.Add('number-one'); Assert-True ($kit -ceq 'fixture-kit') 'handoff path changed' }
@@ -42,6 +45,8 @@ Case 'all missing tools install, recheck and hand off' {
     Invoke-Setup
     foreach ($call in @('platform','node-install','git-install','claude-install','bundle','number-one')) { Assert-True ($script:Calls.Contains($call)) ('missing call: '+$call) }
     Assert-True (@($script:Calls | Where-Object { $_ -eq 'node-check' }).Count -eq 2) 'no installed-node recheck'
+    Assert-True ($script:Calls.IndexOf('claude-install') -lt $script:Calls.IndexOf('auth-status') -and
+        $script:Calls.IndexOf('auth-status') -lt $script:Calls.IndexOf('bundle')) 'installed Claude must sign in before handoff'
 }
 Case 'rerun skips completed prerequisite installs' {
     $script:Calls.Clear(); Invoke-Setup
@@ -203,4 +208,178 @@ Case 'Git absent reaches both candidate checks without version execution' {
     Assert-True (-not (Test-Git) -and $script:CandidateCalls -eq 1 -and $script:VersionCalls -eq 0) 'Git absence decision not reached'
 }
 if ($script:Pass -ne 23) { throw ('CASE_COUNT '+$script:Pass) }
+
+# Round 4: native sign-in and repair regressions. Local scope restores earlier mocks.
+& {
+    $script:AuthEvents=[Collections.Generic.List[string]]::new()
+    $script:AuthLines=[Collections.Generic.List[string]]::new()
+    $script:AuthStates=@(0); $script:AuthIndex=0; $script:AuthLoginExit=0; $script:AuthStartFails=$false
+    $script:AuthProcesses=[Collections.Generic.List[object]]::new()
+    function Write-Host { param([object]$Object) $script:AuthLines.Add([string]$Object); $script:AuthEvents.Add('line:'+([string]$Object)) }
+    function Invoke-ClaudeAuthStatus([string]$Claude) {
+        $script:AuthEvents.Add('status'); $index=$script:AuthIndex; $script:AuthIndex++
+        if ($index -ge $script:AuthStates.Count) { throw 'UNEXPECTED_STATUS_CALL' }
+        return $script:AuthStates[$index]
+    }
+    function Start-Process {
+        param($FilePath,$ArgumentList,[switch]$NoNewWindow,[switch]$Wait,[switch]$PassThru)
+        $script:AuthEvents.Add('login')
+        if ($script:AuthStartFails) { throw 'FIXTURE_START_FAILED' }
+        $script:AuthProcesses.Add([pscustomobject]@{File=$FilePath;Args=$ArgumentList;SameWindow=$NoNewWindow;Wait=$Wait;PassThru=$PassThru})
+        return [pscustomobject]@{ExitCode=$script:AuthLoginExit}
+    }
+    function Reset-Auth([int[]]$States) {
+        $script:AuthEvents.Clear(); $script:AuthLines.Clear(); $script:AuthProcesses.Clear()
+        $script:AuthStates=$States; $script:AuthIndex=0; $script:AuthLoginExit=0; $script:AuthStartFails=$false
+        $script:ClientStopMessage='Setup paused; keep this window open while your installer reviews the support note.'
+    }
+    function Confirm-Private([string]$Action) { & $script:Round4Private $Action }
+    function Save-SetupStopNote([string[]]$Lines) {
+        $script:SavedSetupNote=@($Lines)
+        return 'fixture-help/SEND-TO-INSTALLER.txt'
+    }
+    function Invoke-AuthPath {
+        Ensure-ClaudeSignedIn 'fixture-claude.exe'
+        $script:AuthEvents.Add('tools')
+    }
+    function Assert-Auth($Ok,[string]$Id) {
+        Case $Id { Assert-True $Ok $Id }
+    }
+    Reset-Auth @(1,0); Invoke-AuthPath
+    Assert-Auth (($script:AuthEvents -join '|') -ceq ('status|line:Installer: give control back to your client now.|line:Client: stop sharing and recording. Keep remote control off for this private step.|line:Sign in to Claude in the browser window that just opened, then come back here.|login|status|tools')) 'auth-handoff-login-recheck-tools-order'
+    Assert-Auth ($script:AuthProcesses.Count -eq 1 -and $script:AuthProcesses[0].File -ceq 'fixture-claude.exe' -and
+        $script:AuthProcesses[0].Args -ceq 'auth login' -and $script:AuthProcesses[0].SameWindow -and
+        $script:AuthProcesses[0].Wait -and $script:AuthProcesses[0].PassThru) 'auth-interactive-same-console-wait'
+    Reset-Auth @(0); Invoke-AuthPath
+    Assert-Auth (($script:AuthEvents -join '|') -ceq 'status|tools' -and $script:AuthProcesses.Count -eq 0 -and $script:AuthLines.Count -eq 0) 'auth-already-signed-in-silent'
+    foreach ($arm in @('cancel','failure','start-error','still-signed-out','status-error')) {
+        # A green control reaches the same code before each stop arm.
+        Reset-Auth @(1,0); Invoke-AuthPath
+        Assert-Auth ($script:AuthEvents.Contains('tools') -and $script:AuthEvents.Contains('login')) ('auth-control-'+$arm)
+        Reset-Auth @(1,0)
+        if ($arm -ceq 'cancel') { $script:AuthLoginExit=130 }
+        if ($arm -ceq 'failure') { $script:AuthLoginExit=1 }
+        if ($arm -ceq 'start-error') { $script:AuthStartFails=$true }
+        if ($arm -ceq 'still-signed-out') { $script:AuthStates=@(1,1) }
+        if ($arm -ceq 'status-error') { $script:AuthStates=@(2) }
+        $caught=$false
+        try { Invoke-AuthPath } catch { $caught=$_.Exception.Message -in @('CLAUDE_SIGN_IN_STOPPED','CLAUDE_AUTH_STATUS_FAILED') }
+        Assert-Auth ($caught -and $script:AuthEvents.Contains('status') -and -not $script:AuthEvents.Contains('tools') -and
+            (($arm -ceq 'status-error' -and -not $script:AuthEvents.Contains('login')) -or
+             ($arm -cne 'status-error' -and $script:AuthEvents.Contains('login')))) ('auth-stop-'+$arm)
+        $script:AuthLines.Clear()
+        Write-StopNote
+        Assert-Auth ($script:AuthLines.Count -eq 2 -and $script:AuthLines[0] -ceq $script:ClientStopMessage -and
+            $script:AuthLines[1].Contains('SEND-TO-INSTALLER.txt') -and
+            -not (($script:AuthLines -join '|') -match 'auth login|auth status|Next:|--')) ('auth-one-client-sentence-'+$arm)
+        Assert-Auth (($script:SavedSetupNote -join '|').Contains('claude auth status') -and
+            ($script:SavedSetupNote -join '|').Contains('claude auth login')) ('auth-installer-only-repair-'+$arm)
+    }
+}
+
+
+# Exercise the real status invocation with a harmless PowerShell function, never a CLI.
+& {
+    $script:StatusFixtureCalls=0; $script:StatusFixtureExit=0; $script:StatusFixtureSetsExit=$true
+    function Invoke-StatusFixture([string]$Group,[string]$Action) {
+        $script:StatusFixtureCalls++; $script:StatusFixtureArguments=$Group+'|'+$Action
+        if ($script:StatusFixtureSetsExit) { $global:LASTEXITCODE=$script:StatusFixtureExit }
+        'fixture-status-payload-never-replayed'
+    }
+    function Assert-Status($Ok,[string]$Id) {
+        Case $Id { Assert-True $Ok $Id }
+    }
+    foreach ($code in @(0,1,2)) {
+        $script:StatusFixtureExit=$code; $script:StatusFixtureCalls=0
+        $result=@(& $script:Round4Status 'Invoke-StatusFixture')
+        Assert-Status ($script:StatusFixtureCalls -eq 1 -and $script:StatusFixtureArguments -ceq 'auth|status' -and
+            $result.Count -eq 1 -and $result[0] -eq $code) ('auth-status-exit-and-output-'+$code)
+    }
+    $script:StatusFixtureSetsExit=$false; $script:StatusFixtureCalls=0; $caught=$false
+    try { & $script:Round4Status 'Invoke-StatusFixture' } catch { $caught=$_.Exception.Message -ceq 'CLAUDE_AUTH_STATUS_FAILED' }
+    Assert-Status ($caught -and $script:StatusFixtureCalls -eq 1) 'auth-status-no-stale-success'
+}
+
+# Actual Setup ordering, with every platform, UI, transport and child boundary mocked.
+& {
+    $script:SetupTrace=[Collections.Generic.List[string]]::new()
+    $script:SetupSignedIn=$false; $script:SetupLoginResult=0
+    function Assert-Platform { }
+    function Assert-SetupPins { }
+    function Refresh-Path { }
+    function Show-YesNo([string]$Text) { return $true }
+    function Write-Host { param([object]$Object) }
+    function Get-NodeState { return @{Ready=$true} }
+    function Test-Git { return $true }
+    function Find-Claude { $script:SetupTrace.Add('found'); return 'fixture-claude.exe' }
+    function Invoke-ClaudeAuthStatus([string]$Claude) { $script:SetupTrace.Add('status'); if ($script:SetupSignedIn) { return 0 }; return 1 }
+    function Start-Process {
+        param($FilePath,$ArgumentList,[switch]$NoNewWindow,[switch]$Wait,[switch]$PassThru)
+        $script:SetupTrace.Add('login'); $script:SetupSignedIn=$script:SetupLoginResult -eq 0
+        return [pscustomobject]@{ExitCode=$script:SetupLoginResult}
+    }
+    function Get-ClientBundle { $script:SetupTrace.Add('bundle'); return 'fixture-kit' }
+    function Open-NumberOne([string]$Kit) { $script:SetupTrace.Add('tools-handoff') }
+    Invoke-Setup
+    Case 'setup actual orchestration signs in before kit and tools handoff' {
+        Assert-True (($script:SetupTrace -join '|') -ceq 'found|found|status|login|status|bundle|tools-handoff') 'Setup auth ordering changed'
+    }
+    $script:SetupTrace.Clear(); $script:SetupSignedIn=$false; $script:SetupLoginResult=130; $caught=$false
+    try { Invoke-Setup } catch { $caught=$_.Exception.Message -ceq 'CLAUDE_SIGN_IN_STOPPED' }
+    Case 'setup actual cancellation never downloads kit or reaches tools handoff' {
+        Assert-True ($caught -and $script:SetupTrace.Contains('login') -and -not $script:SetupTrace.Contains('bundle') -and
+            -not $script:SetupTrace.Contains('tools-handoff')) 'Setup cancel escaped'
+    }
+}
+
+if ($script:Pass -ne 52) { throw ('ROUND4_CASE_COUNT '+$script:Pass) }
+if ($BundleWorkspace) {
+
+# Round 4: the actual advisory classifier runs with only note IO/console replaced.
+& {
+    . (Join-Path $BundleWorkspace 'start.ps1') -FunctionsOnly
+    $script:AdviceLines=[Collections.Generic.List[string]]::new()
+    $script:AdviceNotes=@(); $script:AdviceWrites=0; $script:AdviceContinued=0; $script:AdviceSaveFails=$false
+    function Write-Host { param([object]$Object) $script:AdviceLines.Add([string]$Object) }
+    function Save-InstallerNote([string[]]$Lines) {
+        $script:AdviceWrites++; $script:AdviceNotes=@($Lines)
+        if ($script:AdviceSaveFails) { return $null }
+        return 'fixture-help/SEND-TO-INSTALLER.txt'
+    }
+    function Assert-Advice($Ok,[string]$Id) {
+        Case $Id { Assert-True $Ok $Id }
+    }
+    function Reset-Advice {
+        $script:AdviceLines.Clear(); $script:AdviceNotes=@(); $script:AdviceWrites=0
+        $script:AdviceContinued=0; $script:AdviceSaveFails=$false
+    }
+    $known=@('WARN blocked .ps1 shims','WARN no installed Brain CLI was found',
+        'WARN not on PATH, but the installed CLI','WARN install with --prefix',
+        'WARN CLOUDFLARE_API_TOKEN is present','WARN default.enc',
+        'WARN Cloudflare authorization is not proven','WARN could not read the current release')
+    Reset-Advice; Write-PreflightAdvisories @()
+    Assert-Advice ($script:AdviceLines.Count -eq 0 -and $script:AdviceWrites -eq 0 -and $script:AdvisoryNotes.Count -eq 0) 'advisory-empty-silent'
+    Reset-Advice; Write-PreflightAdvisories $known
+    Assert-Advice ($script:AdviceLines.Count -eq 1 -and $script:AdviceLines[0] -ceq 'A few optional checks to note; nothing to do now.' -and
+        $script:AdviceWrites -eq 1 -and $script:AdviceNotes.Count -eq 9 -and $script:AdvisoryNotes.Count -eq 8 -and
+        $script:AdviceNotes[1].Contains('numbered files') -and $script:AdviceNotes[8].Contains('0.4.36')) 'advisory-all-known-folded-with-full-note'
+    foreach ($arm in @('unknown','note-write-failure')) {
+        Reset-Advice; Write-PreflightAdvisories $known; $script:AdviceContinued++
+        Assert-Advice ($script:AdviceWrites -eq 1 -and $script:AdviceContinued -eq 1) ('advisory-control-'+$arm)
+        Reset-Advice; $caught=$false
+        if ($arm -ceq 'note-write-failure') { $script:AdviceSaveFails=$true }
+        try {
+            if ($arm -ceq 'unknown') { Write-PreflightAdvisories @($known[0],'WARN fixture unrecognized check') }
+            else { Write-PreflightAdvisories $known }
+            $script:AdviceContinued++
+        } catch { $caught=$_.Exception.Message -in @('PREFLIGHT_ADVISORY_REVIEW','INSTALLER_NOTE_NOT_SAVED') }
+        Assert-Advice ($caught -and $script:AdvisoryNotes.Count -gt 0 -and $script:AdviceContinued -eq 0 -and
+            $script:AdviceLines.Count -eq 0 -and
+            (($arm -ceq 'unknown' -and $script:AdviceWrites -eq 0) -or
+             ($arm -ceq 'note-write-failure' -and $script:AdviceWrites -eq 1))) ('advisory-stop-'+$arm)
+    }
+}
+
+    if ($script:Pass -ne 58) { throw ('ROUND4_FULL_CASE_COUNT '+$script:Pass) }
+}
 Write-Host ('Native offline cases passed: '+$script:Pass+'; no external process or credential access.')

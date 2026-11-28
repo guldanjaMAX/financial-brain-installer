@@ -12,14 +12,15 @@ $script:GitVersion = '2.56.1'
 $script:GitUrl = 'https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.1/Git-2.56.1-64-bit.exe'
 $script:GitSha256 = 'c330c72e10b408cc39994bfefdb63542b0d93d21699325c3e0bd874af8a5a559'
 $script:ClaudeUrl = 'https://claude.ai/install.ps1'
-$script:BundleUrl = 'https://financialbrain.ai/download/financial-brain-0.4.36-ec0761299305ff9f.zip'
-$script:BundleSha256 = 'ec0761299305ff9fac34f4c175317b9f05bcc0b9b5f53420c39f846ba472c0c6'
-$script:BundleBytes = 8528933
+$script:BundleUrl = 'https://financialbrain.ai/download/financial-brain-0.4.36-466eb24908131a91.zip'
+$script:BundleSha256 = '466eb24908131a910dc57c973ae8d367ccf3158e3e57689f4ca8b21fd9a27f74'
+$script:BundleBytes = 8529526
 $script:BundleIsFixture = $false
 $script:BundleFiles = @('1-Start-here.cmd','2-Create-my-Brain.cmd','3-Connect-Google.cmd','4-Connect-Claude.cmd','SHA256SUMS','START-HERE.txt','What each file does.txt','brain-installer-0.4.36-runtime-identity.json','brain-installer-0.4.36.tgz','company-google.mjs','pre-session-check.mjs','start.ps1','steps.ps1','google-desktop-client.json')
 $script:Stage = 'computer-check'
 $script:Next = 'Keep this window open and ask your installer to review this step before trying again.'
 $script:NativeExit = $null
+$script:ClientStopMessage='Setup paused; keep this window open while your installer reviews the support note.'
 $script:Work = $null
 $script:GitLocation = 'verified location'
 function Write-Step([int]$Number,[string]$Stage,[string]$Line,[string]$Next) {
@@ -113,6 +114,43 @@ function Find-Claude {
     if (Test-Path -LiteralPath $native -PathType Leaf) { return $native }
     $found=Get-Command claude.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($found) { return $found.Source }; return $null
+}
+function Confirm-Private([string]$Action) {
+    Write-Host 'Installer: give control back to your client now.'
+    Write-Host 'Client: stop sharing and recording. Keep remote control off for this private step.'
+    Write-Host $Action
+}
+# Official CLI reference checked 2026-11-28 (no page publication date supplied):
+# https://code.claude.com/docs/en/cli-reference
+# auth status: exit 0 signed in, 1 signed out. Never retain or replay status JSON.
+function Invoke-ClaudeAuthStatus([string]$Claude) {
+    $oldPreference=$ErrorActionPreference
+    try {
+        $ErrorActionPreference='Continue'
+        $global:LASTEXITCODE=$null
+        $null=& $Claude auth status 2>$null
+        if ($null -eq $LASTEXITCODE) { throw 'CLAUDE_AUTH_STATUS_FAILED' }
+        return [int]$LASTEXITCODE
+    } finally { $ErrorActionPreference=$oldPreference }
+}
+function Ensure-ClaudeSignedIn([string]$Claude) {
+    $script:Stage='claude-sign-in'
+    $script:FailureNext='Installer only: run claude auth status in this console; if signed out, run claude auth login, then reopen Financial Brain Setup. Do not bypass the tools check.'
+    $script:Next=$script:FailureNext
+    $script:ClientStopMessage='Claude sign-in did not finish; keep this window open while your installer reviews the support note.'
+    $status=Invoke-ClaudeAuthStatus $Claude
+    if ($status -ne 0 -and $status -ne 1) { throw 'CLAUDE_AUTH_STATUS_FAILED' }
+    if ($status -eq 1) {
+        Confirm-Private 'Sign in to Claude in the browser window that just opened, then come back here.'
+        try {
+            # Inherit console input/output; never capture sign-in URLs, codes or prompts.
+            $process=Start-Process -FilePath $Claude -ArgumentList 'auth login' -NoNewWindow -Wait -PassThru
+            $script:NativeExit=$process.ExitCode
+            if ($process.ExitCode -ne 0) { throw 'CLAUDE_SIGN_IN_STOPPED' }
+        } catch { throw 'CLAUDE_SIGN_IN_STOPPED' }
+        if ((Invoke-ClaudeAuthStatus $Claude) -ne 0) { throw 'CLAUDE_SIGN_IN_STOPPED' }
+    }
+    $script:ClientStopMessage='Setup paused; keep this window open while your installer reviews the support note.'
 }
 function Save-Https([string]$Url,[string]$Destination,[string[]]$AllowedHosts) {
     [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12
@@ -247,25 +285,31 @@ function Invoke-Setup {
     Write-Host ('Git found: '+$script:GitLocation+'.')
     Write-Step 3 'claude' 'preparing Claude Code (about 2 minutes if needed)' 'Run Financial Brain Setup again from financialbrain.ai/install'
     if (-not (Find-Claude)) { Install-Claude; if (-not (Find-Claude)) { throw 'CLAUDE_NOT_READY' } }
+    Ensure-ClaudeSignedIn (Find-Claude)
     Write-Step 4 'kit' 'downloading and checking your setup files (about 1 minute)' 'Keep the setup folder and ask your installer to review the download before retrying (about 5 minutes).'
     $kit=Get-ClientBundle
     $script:Stage='handoff'
     Open-NumberOne $kit
 }
-function Write-StopNote {
-    Write-Host 'Setup paused. Keep this window open; the installer can review the next step with technical help.'
-    Write-Host ('Next: '+$script:Next)
-    $lines=@('Financial Brain setup stopped.',('Stage: '+$script:Stage),'Launcher result: stopped (1)',('Last captured child exit: '+$(if ($null -eq $script:NativeExit) {'not available'} else {[string]$script:NativeExit})),('Next: '+$script:Next),'Share only this note with your installer if you choose.')
+function Save-SetupStopNote([string[]]$Lines) {
     foreach ($base in @([Environment]::GetFolderPath('DesktopDirectory'),$env:TEMP)) {
         try {
             Assert-PlainPath $base
             $folder=Join-Path $base ('FinancialBrain-Help-'+[Guid]::NewGuid().ToString('N'))
             $null=New-Item -ItemType Directory -Path $folder
-            [IO.File]::WriteAllLines((Join-Path $folder 'SEND-TO-INSTALLER.txt'),$lines,[Text.UTF8Encoding]::new($false))
-            Write-Host ('Share only SEND-TO-INSTALLER.txt in '+$folder+' if you choose (about 1 minute).'); return
+            $path=Join-Path $folder 'SEND-TO-INSTALLER.txt'
+            [IO.File]::WriteAllLines($path,$Lines,[Text.UTF8Encoding]::new($false))
+            return $path
         } catch { }
     }
-    Write-Host 'A support note could not be saved; tell your installer which numbered step stopped.'
+    return $null
+}
+function Write-StopNote {
+    Write-Host $script:ClientStopMessage
+    $lines=@('Financial Brain setup stopped.',('Stage: '+$script:Stage),'Launcher result: stopped (1)',('Last captured child exit: '+$(if ($null -eq $script:NativeExit) {'not available'} else {[string]$script:NativeExit})),('Next: '+$script:Next),'Share only this note with your installer if you choose.')
+    $path=Save-SetupStopNote $lines
+    if ($path) { Write-Host ('Installer note: '+$path) }
+    else { Write-Host 'Installer note: SEND-TO-INSTALLER.txt could not be saved.' }
 }
 if ($FunctionsOnly) { return }
 try {
