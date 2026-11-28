@@ -1,16 +1,17 @@
-# Trust pins and unresolved inputs
+# Reviewed trust pins
 
+Start at financialbrain.ai/install; allow about 2 hours, plus any account waits.
 
-| Input | Offline evidence | Required before build/signing |
+| Input | Current identity | Remaining host proof |
 | --- | --- | --- |
-| Node 24.13.1 x64 MSI | Existing machine-prep uses version 24.13.1; its authenticated object is a ZIP, not an MSI | `PIN_ME_NODE_MSI_SHA256`; exact MSI row at https://nodejs.org/dist/v24.13.1/SHASUMS256.txt; confirm current v24 LTS at https://nodejs.org/en/download |
-| Git for Windows x64 | No release version/checksum in the named offline sources | `PIN_ME_GIT_RELEASE_TAG`, `PIN_ME_GIT_VERSION`, `PIN_ME_GIT_INSTALLER_SHA256`; official release https://github.com/git-for-windows/git/releases; record exact checksum provenance and prove per-user flags |
-| Claude native installer | Existing prep points at vendor setup docs; packet supplies official bootstrap URL | MAIN checks https://code.claude.com/docs/en/setup#install-claude-code and https://claude.ai/install.ps1 on the build date; no login by bootstrap |
-| Client ZIP 0.4.36 | Copied download-artifact.json: 8,527,362 bytes, SHA-256 `68d4d041f6e581d6609e3eab253a5cb43b3b8284233e5c525d09f63fac7fe59f` | Native fetch/readback. The actual ZIP was not included under in/; decoded client files are present |
-| Signed Setup EXE | Source only | Compile/sign, Valid + timestamp + signtool; record actual EXE bytes/hash; native standard-user rehearsal |
+| Node x64 MSI | 24.22.3; SHA-256 4a1ab5bdec5434bae58efae6c3e5077a011f6f1e76d2b47b7b10af043f7db545 | Fresh standard-user Ready and Windows approval/reboot behavior |
+| Git x64 installer | 2.56.1; SHA-256 c330c72e10b408cc39994bfefdb63542b0d93d21699325c3e0bd874af8a5a559 | Explicit per-user directory; no unexpected elevation; both discovery locations |
+| Claude bootstrap | Official vendor-current native installer | Verify vendor documentation and native model/default-permission support on the host |
+| Client ZIP | financial-brain-0.4.36-ec0761299305ff9f.zip; 8528933 bytes; SHA-256 ec0761299305ff9fac34f4c175317b9f05bcc0b9b5f53420c39f846ba472c0c6 | Native fetch/readback and owner release decision |
+| Setup executable | Not built or signed in this lane | Compile exact reviewed resource, sign, inspect publisher/signature, record new hash and bytes |
 
-`Assert-SetupPins` blocks compilation on every unresolved trust placeholder. The static self-test accepts explicitly labelled placeholders so offline scaffold checks can pass; `--release` rejects them. This distinction never constitutes release approval.
+The supplied fresh-Windows result reported signed-exe and Node passes and a Git-location failure. This lane did not independently contact those services or repeat the native run.
 
-## Filled by MAIN 2026-11-28 10:5x
-- Node v24.22.3 (latest v24 LTS "Krypton", 2026-11-10 per nodejs.org/dist/index.json); node-v24.22.3-x64.msi sha256 4a1ab5bd...db545 from nodejs.org/dist/v24.22.3/SHASUMS256.txt (signed .asc present).
-- Git for Windows v2.56.1.windows.1 (latest release); Git-2.56.1-64-bit.exe sha256 c330c72e...a559, matching both the GitHub asset digest and the release notes table.
+build-artifacts.py requires --google-client with a local Desktop-app file path. --allow-fixture is offline review only. Assert-SetupPins prevents compiling or running a fixture bundle. build.ps1 has no --release flag. The smoke script requires the newly signed executable hash and byte count as explicit parameters.
+
+The source archive/runtime identity, Google helper and readiness helper retain their original pins. No dependency was downloaded or installed here.

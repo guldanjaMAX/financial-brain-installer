@@ -12,17 +12,19 @@ $script:GitVersion = '2.56.1'
 $script:GitUrl = 'https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.1/Git-2.56.1-64-bit.exe'
 $script:GitSha256 = 'c330c72e10b408cc39994bfefdb63542b0d93d21699325c3e0bd874af8a5a559'
 $script:ClaudeUrl = 'https://claude.ai/install.ps1'
-$script:BundleUrl = 'https://financialbrain.ai/download/financial-brain-0.4.36-68d4d041f6e581d6.zip'
-$script:BundleSha256 = '68d4d041f6e581d6609e3eab253a5cb43b3b8284233e5c525d09f63fac7fe59f'
-$script:BundleBytes = 8527362
-$script:BundleFiles = @('1-Start-here.cmd','2-Create-my-Brain.cmd','3-Connect-Google.cmd','4-Connect-Claude.cmd','SHA256SUMS','START-HERE.txt','What each file does.txt','brain-installer-0.4.36-runtime-identity.json','brain-installer-0.4.36.tgz','company-google.mjs','pre-session-check.mjs','start.ps1','steps.ps1')
+$script:BundleUrl = 'https://financialbrain.ai/download/financial-brain-0.4.36-ec0761299305ff9f.zip'
+$script:BundleSha256 = 'ec0761299305ff9fac34f4c175317b9f05bcc0b9b5f53420c39f846ba472c0c6'
+$script:BundleBytes = 8528933
+$script:BundleIsFixture = $false
+$script:BundleFiles = @('1-Start-here.cmd','2-Create-my-Brain.cmd','3-Connect-Google.cmd','4-Connect-Claude.cmd','SHA256SUMS','START-HERE.txt','What each file does.txt','brain-installer-0.4.36-runtime-identity.json','brain-installer-0.4.36.tgz','company-google.mjs','pre-session-check.mjs','start.ps1','steps.ps1','google-desktop-client.json')
 $script:Stage = 'computer-check'
 $script:Next = 'Keep this window open and ask your installer to review this step before trying again.'
 $script:NativeExit = $null
 $script:Work = $null
+$script:GitLocation = 'verified location'
 function Write-Step([int]$Number,[string]$Stage,[string]$Line,[string]$Next) {
     $script:Stage=$Stage; $script:Next=$Next
-    Write-Host ('Step '+$Number+' of 5: '+$Line)
+    Write-Host $Line
 }
 function Assert-Pin([string]$Url,[string]$Hash,[string[]]$Hosts) {
     if ($Url -match 'PIN_ME_' -or $Hash -cnotmatch '^[0-9a-f]{64}$') { throw 'PIN_REQUIRED' }
@@ -30,6 +32,7 @@ function Assert-Pin([string]$Url,[string]$Hash,[string[]]$Hosts) {
     if (-not $uri.IsAbsoluteUri -or $uri.Scheme -cne 'https' -or $Hosts -cnotcontains $uri.Host -or $uri.UserInfo -or $uri.Port -ne 443) { throw 'PIN_HOST' }
 }
 function Assert-SetupPins {
+    if ($script:BundleIsFixture) { throw 'BUNDLE_FIXTURE_NOT_RELEASE' }
     Assert-Pin $script:NodeUrl $script:NodeSha256 @('nodejs.org')
     Assert-Pin $script:GitUrl $script:GitSha256 @('github.com')
     Assert-Pin $script:BundleUrl $script:BundleSha256 @('financialbrain.ai')
@@ -55,7 +58,7 @@ function Assert-Platform {
     Assert-PlainPath $env:LOCALAPPDATA; Assert-PlainPath $env:USERPROFILE
 }
 function Refresh-Path {
-    $parts=@([Environment]::GetEnvironmentVariable('Path','Machine'),[Environment]::GetEnvironmentVariable('Path','User'),$env:Path,(Join-Path $env:USERPROFILE '.local\bin'),(Join-Path $env:LOCALAPPDATA 'Programs\Git\cmd'))
+    $parts=@([Environment]::GetEnvironmentVariable('Path','Machine'),[Environment]::GetEnvironmentVariable('Path','User'),$env:Path,(Join-Path $env:USERPROFILE '.local\bin'),(Join-Path $env:LOCALAPPDATA 'Programs\Git\cmd'),(Join-Path $env:ProgramFiles 'Git\cmd'))
     $env:Path=($parts | Where-Object { $_ }) -join ';'
 }
 function Get-NodeState {
@@ -66,11 +69,44 @@ function Get-NodeState {
     $facts=$value[0] | ConvertFrom-Json
     return @{Present=$true;Ready=([int]$facts.major -ge 22 -and $facts.arch -ceq 'x64');Major=[int]$facts.major;Arch=[string]$facts.arch}
 }
-function Test-Git {
+function Get-GitCandidates {
+    @(@{Path=(Join-Path $env:LOCALAPPDATA 'Programs\Git\cmd\git.exe'); Location='per-user folder'},
+      @{Path=(Join-Path $env:ProgramFiles 'Git\cmd\git.exe'); Location='Program Files'})
     $command=Get-Command git.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-    if (-not $command) { return $false }
-    $null=& $command.Source --version 2>$null
-    if ($LASTEXITCODE -ne 0) { throw 'GIT_UNREADABLE' }; return $true
+    if ($command) { @{Path=$command.Source; Location='Windows PATH'} }
+}
+function Invoke-GitVersion([string]$Path) {
+    $null=& $Path --version 2>$null
+    if ($LASTEXITCODE -ne 0) { throw 'GIT_UNREADABLE' }
+}
+function Test-Git {
+    foreach ($candidate in @(Get-GitCandidates)) {
+        if (-not (Test-Path -LiteralPath $candidate.Path -PathType Leaf)) { continue }
+        Invoke-GitVersion $candidate.Path
+        $script:GitLocation=$candidate.Location
+        return $true
+    }
+    return $false
+}
+function Show-YesNo([string]$Text) {
+    Add-Type -AssemblyName System.Windows.Forms
+    $owner=New-Object System.Windows.Forms.Form
+    $owner.TopMost=$true; $owner.StartPosition='CenterScreen'
+    try {
+        return ([System.Windows.Forms.MessageBox]::Show($owner,$Text,'Financial Brain',
+            [System.Windows.Forms.MessageBoxButtons]::YesNo,
+            [System.Windows.Forms.MessageBoxIcon]::Question,
+            [System.Windows.Forms.MessageBoxDefaultButton]::Button2) -eq [System.Windows.Forms.DialogResult]::Yes)
+    } finally { $owner.Dispose() }
+}
+function Confirm-WindowsReady {
+    Write-Host 'Client: Windows will ask for approval. Only you can click Yes; remote control cannot.'
+    Write-Host 'Installer: give control back to your client now.'
+    Write-Host 'Client: before any administrator sign-in, stop sharing and recording. You or your administrator signs in privately.'
+    if (-not (Show-YesNo 'Ready? Your client will now see a Windows prompt and click Yes.')) {
+        $script:Next='Run Financial Brain Setup again from financialbrain.ai/install'
+        throw 'WINDOWS_NOT_READY'
+    }
 }
 function Find-Claude {
     $native=Join-Path $env:USERPROFILE '.local\bin\claude.exe'
@@ -117,9 +153,7 @@ function Get-WorkFolder {
 function Install-Node {
     $msi=Join-Path (Get-WorkFolder) 'node.msi'
     Get-VerifiedDownload $script:NodeUrl $msi $script:NodeSha256 0 @('nodejs.org')
-    Write-Host 'Your client clicks Yes on the Windows prompt (remote control cannot click it)'
-    Write-Host 'Installer: give control back to your client now.'
-    Write-Host 'Client: stop sharing and recording before any administrator sign-in; the client or administrator completes it privately.'
+    Confirm-WindowsReady
     $process=Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\msiexec.exe') -ArgumentList ('/i "'+$msi+'" /passive /norestart') -Verb RunAs -Wait -PassThru
     $script:NativeExit=$process.ExitCode
     if ($process.ExitCode -eq 3010 -or $process.ExitCode -eq 1641) { return $true }
@@ -129,8 +163,19 @@ function Install-Node {
 function Install-Git {
     $exe=Join-Path (Get-WorkFolder) 'git.exe'
     Get-VerifiedDownload $script:GitUrl $exe $script:GitSha256 0 @('github.com','release-assets.githubusercontent.com','objects.githubusercontent.com')
-    # MAIN must prove /CURRENTUSER support on the selected signed release.
-    $process=Start-Process -FilePath $exe -ArgumentList '/CURRENTUSER /VERYSILENT /NORESTART /SP-' -Wait -PassThru
+    $target=Join-Path $env:LOCALAPPDATA 'Programs\Git'
+    Assert-PlainPath $target
+    $arguments='/CURRENTUSER /DIR="'+$target+'" /VERYSILENT /NORESTART /SP- /NOICONS /COMPONENTS='
+    try {
+        # No shell elevation: error 740 means no installer process was started.
+        $process=Start-Process -FilePath $exe -ArgumentList $arguments -NoNewWindow -Wait -PassThru
+    } catch {
+        $cause=$_.Exception
+        while ($cause -and -not ($cause -is [ComponentModel.Win32Exception])) { $cause=$cause.InnerException }
+        if (-not $cause -or $cause.NativeErrorCode -ne 740) { throw }
+        Confirm-WindowsReady
+        $process=Start-Process -FilePath $exe -ArgumentList $arguments -Verb RunAs -Wait -PassThru
+    }
     $script:NativeExit=$process.ExitCode
     if ($process.ExitCode -ne 0) { throw 'GIT_INSTALL' }; Refresh-Path
 }
@@ -180,29 +225,35 @@ function Get-ClientBundle {
     return $kit
 }
 function Open-NumberOne([string]$kit) {
-    $launcher=Join-Path $kit '1-Start-here.cmd'
-    $null=Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\cmd.exe') -ArgumentList ('/d /c ""'+$launcher+'""') -WorkingDirectory $kit -WindowStyle Normal -PassThru
+    $launcher=Join-Path $kit 'start.ps1'
+    $powershell=Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $process=Start-Process -FilePath $powershell -ArgumentList ('-NoLogo -NoProfile -STA -ExecutionPolicy Bypass -File "'+$launcher+'" -SetupConsent') -WorkingDirectory $kit -NoNewWindow -Wait -PassThru
+    $script:NativeExit=$process.ExitCode
+    if ($process.ExitCode -ne 0) { throw 'NUMBER_ONE_STOPPED' }
 }
 function Invoke-Setup {
-    Assert-Platform; Refresh-Path
-    Write-Step 1 'node' 'checking Node.js (about 2 minutes if installation is needed)' 'Ask your installer to check Node.js, then reopen Setup (about 5 minutes).'
+    Assert-Platform; Assert-SetupPins; Refresh-Path
+    $script:Stage='consent'
+    if (-not (Show-YesNo 'This will install Node, Git and Claude Code and set up Financial Brain on this computer, including its local skill, bootstrap and PATH settings. This is your first Brain here, with no existing or interrupted setup. OK?')) { throw 'PREPARATION_NOT_APPROVED' }
+    Write-Step 1 'node' 'preparing a required tool: Node.js (about 2 minutes if needed)' 'Run Financial Brain Setup again from financialbrain.ai/install'
     $node=Get-NodeState
     if (-not $node.Ready) {
         if ($node.Present -and $node.Major -ge 24) { throw 'NODE_INCOMPATIBLE' }
-        if (Install-Node) { $script:Next='Restart Windows when convenient, then reopen Setup (about 5 minutes).'; throw 'REBOOT_REQUIRED' }
+        if (Install-Node) { $script:Next='Restart Windows before continuing, then reopen Financial Brain Setup (about 5 minutes).'; throw 'REBOOT_REQUIRED' }
         if (-not (Get-NodeState).Ready) { throw 'NODE_NOT_READY' }
     }
-    Write-Step 2 'git' 'checking Git (about 1 minute if installation is needed)' 'Ask your installer to check Git, then reopen Setup (about 5 minutes).'
+    Write-Step 2 'git' 'preparing a required tool: Git (about 1 minute if needed)' 'Run Financial Brain Setup again from financialbrain.ai/install'
     if (-not (Test-Git)) { Install-Git; if (-not (Test-Git)) { throw 'GIT_NOT_READY' } }
-    Write-Step 3 'claude' 'checking Claude Code (about 2 minutes if installation is needed)' 'Ask your installer to check Claude Code, then reopen Setup (about 5 minutes).'
+    Write-Host ('Git found: '+$script:GitLocation+'.')
+    Write-Step 3 'claude' 'preparing Claude Code (about 2 minutes if needed)' 'Run Financial Brain Setup again from financialbrain.ai/install'
     if (-not (Find-Claude)) { Install-Claude; if (-not (Find-Claude)) { throw 'CLAUDE_NOT_READY' } }
     Write-Step 4 'kit' 'downloading and checking your setup files (about 1 minute)' 'Keep the setup folder and ask your installer to review the download before retrying (about 5 minutes).'
     $kit=Get-ClientBundle
-    Write-Step 5 'handoff' 'opening number 1 in a new window (about 5 to 10 minutes)' 'Ask your installer to open number 1 in the setup folder (about 1 minute).'
+    $script:Stage='handoff'
     Open-NumberOne $kit
 }
 function Write-StopNote {
-    Write-Host "I'm finishing this with your installer."
+    Write-Host 'Setup paused. Keep this window open; the installer can review the next step with technical help.'
     Write-Host ('Next: '+$script:Next)
     $lines=@('Financial Brain setup stopped.',('Stage: '+$script:Stage),'Launcher result: stopped (1)',('Last captured child exit: '+$(if ($null -eq $script:NativeExit) {'not available'} else {[string]$script:NativeExit})),('Next: '+$script:Next),'Share only this note with your installer if you choose.')
     foreach ($base in @([Environment]::GetFolderPath('DesktopDirectory'),$env:TEMP)) {
@@ -222,7 +273,7 @@ try {
     Invoke-Setup
     exit 0
 } catch {
-    Write-StopNote
+    if ($_.Exception.Message -ne 'NUMBER_ONE_STOPPED') { Write-StopNote }
     $null=Read-Host 'Press Enter when your installer has read this window'
     exit 1
 }

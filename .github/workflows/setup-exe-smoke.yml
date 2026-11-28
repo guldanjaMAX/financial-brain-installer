@@ -2,6 +2,13 @@ name: setup-exe-smoke
 
 'on':
   workflow_dispatch:
+    inputs:
+      exe_sha256:
+        description: SHA-256 of the live signed FinancialBrainSetup exe
+        required: true
+      exe_bytes:
+        description: Byte size of the live signed exe
+        required: true
 
 permissions:
   contents: read
@@ -28,6 +35,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Check syntax and run the real preparation stages
+        env:
+          EXE_SHA256: ${{ inputs.exe_sha256 }}
+          EXE_BYTES: ${{ inputs.exe_bytes }}
         run: |
           $ErrorActionPreference = 'Stop'
           $env:HOME = Join-Path $env:RUNNER_TEMP 'setup-smoke-home'
@@ -36,7 +46,8 @@ jobs:
           $tokens = $null; $errors = $null
           $null = [Management.Automation.Language.Parser]::ParseFile($script, [ref]$tokens, [ref]$errors)
           if ($errors.Count -ne 0) { throw 'SMOKE_PARSER' }
-          & $script
+          if ($env:EXE_SHA256 -cnotmatch '^[0-9a-f]{64}$' -or $env:EXE_BYTES -notmatch '^[0-9]{1,10}$') { throw 'SMOKE_INPUTS' }
+          & $script -ExpectedExeSha256 $env:EXE_SHA256 -ExpectedExeBytes ([long]$env:EXE_BYTES)
           if (-not $?) { throw 'SMOKE_SCRIPT_FAILED' }
       - name: Upload only the short smoke log
         if: always()

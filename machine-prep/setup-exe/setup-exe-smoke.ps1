@@ -1,6 +1,9 @@
 # Windows PowerShell 5.1. Disposable hosted runner only. No owner setup or login.
 [CmdletBinding()]
-param()
+param(
+    [Parameter(Mandatory=$true)][ValidatePattern('^[0-9a-f]{64}$')][string]$ExpectedExeSha256,
+    [Parameter(Mandatory=$true)][ValidateRange(1,2147483647)][long]$ExpectedExeBytes
+)
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 $SmokeRoot = Join-Path $env:RUNNER_TEMP 'setup-exe-smoke'
@@ -65,7 +68,7 @@ function Assert-SmokeNative([string]$Code) {
 }
 Write-SmokeLog ('RUN source_commit=' + $env:GITHUB_SHA)
 Write-SmokeLog 'LIMITATION disposable hosted x64 runner, elevated account; standard-user UAC and desktop interaction require a real PC.'
-Write-SmokeLog 'LIMITATION machine Git and other runner software remain installed; process PATH is rebuilt before each stage.'
+Write-SmokeLog 'LIMITATION runner machine Git is removed in fresh-tools; other runner software remains and process PATH is rebuilt per stage.'
 Write-SmokeLog 'LIMITATION live versioned EXE and kit are pinned; the official Claude bootstrap is vendor-current.'
 
 # Source must be checked and loaded at script scope, not in a stage function.
@@ -81,7 +84,7 @@ try {
     $reviewText = [IO.File]::ReadAllText($SmokeSource).Replace("`r`n", "`n")
     $reviewSha = [Security.Cryptography.SHA256]::Create()
     try { $reviewHash = ([BitConverter]::ToString($reviewSha.ComputeHash([Text.Encoding]::UTF8.GetBytes($reviewText)))).Replace('-', '').ToLowerInvariant() } finally { $reviewSha.Dispose() }
-    Assert-Smoke ($reviewHash -ceq '8f6a7f67d08dda3b83af2e93820e2ad0c97e087a0eb5b4e6118bd432af5986ec') 'SMOKE_REVIEWED_SOURCE_HASH'
+    Assert-Smoke ($reviewHash -ceq '071a5ac489b2f010c1f95d8a721a159b7f199bf8c1fcd05a55eeb40cf7ad8955') 'SMOKE_REVIEWED_SOURCE_HASH'
     . $SmokeSource -FunctionsOnly
     Assert-SetupPins
     $SmokeExpectedFiles = @($script:BundleFiles)
@@ -90,7 +93,7 @@ try {
 } catch { Write-SmokeResult 'source' $false $watch 'SMOKE_SOURCE_INVALID' }
 
 Invoke-SmokeStage 'signed-exe' @('source') {
-    Get-VerifiedDownload 'https://financialbrain.ai/install/FinancialBrainSetup-0.4.36.exe' $SmokeExe '691aad493b6eae9e26897fb47badf4664f172c6b9d8c27c58650f966405a9aff' 38184 @('financialbrain.ai')
+    Get-VerifiedDownload 'https://financialbrain.ai/install/FinancialBrainSetup-0.4.36.exe' $SmokeExe $ExpectedExeSha256 $ExpectedExeBytes @('financialbrain.ai')
     $signature = Get-AuthenticodeSignature -LiteralPath $SmokeExe
     Assert-Smoke ($signature.Status -eq 'Valid') 'SMOKE_SIGNATURE'
     Assert-Smoke ($null -ne $signature.SignerCertificate -and $signature.SignerCertificate.Subject.Contains('Financial Brain LLC')) 'SMOKE_SIGNER'
@@ -108,14 +111,14 @@ Invoke-SmokeStage 'signed-exe' @('source') {
             Assert-Smoke ($embedded[$i] -eq $sourceBytes[$i]) 'SMOKE_EMBEDDED_BYTES'
         }
     } finally { $stream.Dispose(); $memory.Dispose() }
-    Write-SmokeLog 'EVIDENCE EXE bytes=38184 sha256=691aad493b6eae9e26897fb47badf4664f172c6b9d8c27c58650f966405a9aff signature=Valid embedded_script=byte_equal'
+    Write-SmokeLog ('EVIDENCE EXE bytes='+$ExpectedExeBytes+' sha256='+$ExpectedExeSha256+' signature=Valid embedded_script=byte_equal')
 }
 
 Invoke-SmokeStage 'fresh-tools' @('signed-exe') {
     # Hide all runner tools for discovery. Remove an existing MSI registration so
     # the pinned Node MSI installs afresh instead of accepting/repairing runner Node.
     Set-SmokePath
-    Assert-Smoke (-not (Get-NodeState).Present -and -not (Test-Git)) 'SMOKE_PATH_NOT_FRESH'
+    Assert-Smoke (-not (Get-NodeState).Present) 'SMOKE_NODE_PATH_NOT_FRESH'
     Assert-Smoke (-not (Find-Claude)) 'SMOKE_CLAUDE_PREEXISTS'
     $registrations = @()
     foreach ($root in @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall', 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall')) {
@@ -141,9 +144,14 @@ Invoke-SmokeStage 'fresh-tools' @('signed-exe') {
         Write-SmokeLog 'EVIDENCE removed the runner machine Git before the fresh install'
     }
     Assert-Smoke (-not (Test-Path -LiteralPath $SmokeGit)) 'SMOKE_USER_GIT_PREEXISTS'
+    Assert-Smoke (-not (Test-Git)) 'SMOKE_GIT_NOT_FRESH'
     Assert-Smoke (-not (Test-Path -LiteralPath (Join-Path $env:LOCALAPPDATA 'FinancialBrainSetup\0.4.36\kit'))) 'SMOKE_KIT_PREEXISTS'
     Write-SmokeLog ('EVIDENCE hidden Node/Git; absent native Claude/user Git/kit; removed Node MSI registrations=' + $registrations.Count)
 }
+
+# Hosted runner is already elevated. Real Ready No/Yes is covered by offline
+# decision tests and must be proven with actual secure desktop on the partner PC.
+function Confirm-WindowsReady { Write-SmokeLog 'LIMITATION Ready UI mocked on elevated disposable runner; no client-readiness evidence.' }
 
 Invoke-SmokeStage 'node' @('fresh-tools') {
     Set-SmokePath
@@ -190,14 +198,14 @@ Invoke-SmokeStage 'claude' @('git') {
 Invoke-SmokeStage 'kit' @('claude') {
     $script:SmokeKit = Get-ClientBundle
     $entries = @(Get-ChildItem -LiteralPath $SmokeKit -Force)
-    Assert-Smoke ($entries.Count -eq 13 -and $SmokeExpectedFiles.Count -eq 13) 'SMOKE_KIT_COUNT'
+    Assert-Smoke ($entries.Count -eq 14 -and $SmokeExpectedFiles.Count -eq 14) 'SMOKE_KIT_COUNT'
     foreach ($entry in $entries) {
         Assert-Smoke (-not $entry.PSIsContainer -and $SmokeExpectedFiles -ccontains $entry.Name -and -not ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint)) 'SMOKE_KIT_ENTRY'
         $zones = @(Get-Item -LiteralPath $entry.FullName -Stream Zone.Identifier -ErrorAction SilentlyContinue)
         Assert-Smoke ($zones.Count -eq 0) 'SMOKE_KIT_ZONE'
     }
     Assert-Smoke (Test-Path -LiteralPath (Join-Path $script:Work 'client.zip')) 'SMOKE_KIT_DOWNLOAD_NOT_REACHED'
-    Write-SmokeLog 'EVIDENCE pinned ZIP downloaded, hash/bytes checked, extracted, exact 13 files, zone marks absent'
+    Write-SmokeLog 'EVIDENCE pinned ZIP downloaded, hash/bytes checked, extracted, exact 14 files, zone marks absent'
 }
 
 # start.ps1 exposes pure checks. Load only its functions after setup stages end.
@@ -205,7 +213,7 @@ $watch = [Diagnostics.Stopwatch]::StartNew()
 if ($SmokeResults['kit']) {
     try {
         $start = Join-Path $SmokeKit 'start.ps1'
-        Assert-Smoke ((Get-FileHash -LiteralPath $start -Algorithm SHA256).Hash.ToLowerInvariant() -ceq '76ca9f47cff14d8f393b4dcb79d1a8a055facff1512578b34e390a42a61ec9b6') 'SMOKE_START_REVIEWED_HASH'
+        Assert-Smoke ((Get-FileHash -LiteralPath $start -Algorithm SHA256).Hash.ToLowerInvariant() -ceq 'a687ed6ca238d4f5b89d6196e76bce0f2ef559b4d727871f289806b936675fa3') 'SMOKE_START_REVIEWED_HASH'
         . $start -FunctionsOnly
         Write-SmokeResult 'start-functions' $true $watch 'OK'
     } catch { Write-SmokeResult 'start-functions' $false $watch 'SMOKE_START_FUNCTIONS' }
@@ -213,7 +221,7 @@ if ($SmokeResults['kit']) {
 
 Invoke-SmokeStage 'file-checksums' @('start-functions') {
     Test-ClientFiles $SmokeKit
-    Write-SmokeLog 'EVIDENCE shipped Test-ClientFiles verified all 12 SHA256SUMS rows plus runtime identity and package bytes'
+    Write-SmokeLog 'EVIDENCE shipped Test-ClientFiles verified all 13 SHA256SUMS rows plus runtime identity and package bytes'
 }
 
 Invoke-SmokeStage 'computer-checks' @('file-checksums') {

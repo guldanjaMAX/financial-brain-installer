@@ -50,7 +50,7 @@ internal static class Program
             string powershell = Path.Combine(windows, @"System32\WindowsPowerShell\v1.0\powershell.exe");
             ProcessStartInfo info = new ProcessStartInfo();
             info.FileName = powershell;
-            info.Arguments = "-NoProfile -ExecutionPolicy Bypass -File \"" + script + "\"";
+            info.Arguments = "-NoLogo -NoProfile -STA -ExecutionPolicy Bypass -File \"" + script + "\"";
             info.WorkingDirectory = work;
             info.UseShellExecute = false;
             info.CreateNoWindow = false;
@@ -60,7 +60,7 @@ internal static class Program
                 return process.ExitCode;
             }
         } catch {
-            Console.WriteLine("I'm finishing this with your installer.");
+            Console.WriteLine("Setup paused. Keep this window open for technical review.");
             Console.WriteLine("Next: keep this window open and ask your installer to review Setup (about 5 minutes).");
             try {
                 if (work == null) {
