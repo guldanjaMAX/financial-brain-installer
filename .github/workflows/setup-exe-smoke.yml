@@ -40,8 +40,8 @@ jobs:
           EXE_BYTES: ${{ inputs.exe_bytes }}
         run: |
           $ErrorActionPreference = 'Stop'
-          # No HOME override: a client PC normally has no HOME variable, and Claude Code's
-          # installer follows HOME when it is set, which hid it from the normal location.
+          $env:HOME = Join-Path $env:RUNNER_TEMP 'setup-smoke-home'
+          New-Item -ItemType Directory -Path $env:HOME -Force | Out-Null
           $script = Join-Path $env:GITHUB_WORKSPACE 'machine-prep/setup-exe/setup-exe-smoke.ps1'
           $tokens = $null; $errors = $null
           $null = [Management.Automation.Language.Parser]::ParseFile($script, [ref]$tokens, [ref]$errors)
