@@ -12,9 +12,9 @@ $script:GitVersion = '2.56.1'
 $script:GitUrl = 'https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.1/Git-2.56.1-64-bit.exe'
 $script:GitSha256 = 'c330c72e10b408cc39994bfefdb63542b0d93d21699325c3e0bd874af8a5a559'
 $script:ClaudeUrl = 'https://claude.ai/install.ps1'
-$script:BundleUrl = 'https://financialbrain.ai/download/financial-brain-0.4.36-466eb24908131a91.zip'
-$script:BundleSha256 = '466eb24908131a910dc57c973ae8d367ccf3158e3e57689f4ca8b21fd9a27f74'
-$script:BundleBytes = 8529526
+$script:BundleUrl = 'https://financialbrain.ai/download/financial-brain-0.4.36-ec6a1bc6b96e726f.zip'
+$script:BundleSha256 = 'ec6a1bc6b96e726fcc799292c71dde6e9298d7907ffc21229732e5680da67451'
+$script:BundleBytes = 8531686
 $script:BundleIsFixture = $false
 $script:BundleFiles = @('1-Start-here.cmd','2-Create-my-Brain.cmd','3-Connect-Google.cmd','4-Connect-Claude.cmd','SHA256SUMS','START-HERE.txt','What each file does.txt','brain-installer-0.4.36-runtime-identity.json','brain-installer-0.4.36.tgz','company-google.mjs','pre-session-check.mjs','start.ps1','steps.ps1','google-desktop-client.json')
 $script:Stage = 'computer-check'
@@ -112,6 +112,10 @@ function Confirm-WindowsReady {
 function Find-Claude {
     $native=Join-Path $env:USERPROFILE '.local\bin\claude.exe'
     if (Test-Path -LiteralPath $native -PathType Leaf) { return $native }
+    if ($env:HOME) {
+        $homeNative=Join-Path $env:HOME '.local\bin\claude.exe'
+        if (Test-Path -LiteralPath $homeNative -PathType Leaf) { return $homeNative }
+    }
     $found=Get-Command claude.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($found) { return $found.Source }; return $null
 }
@@ -254,7 +258,7 @@ function Get-ClientBundle {
     $root=Join-Path $env:LOCALAPPDATA 'FinancialBrainSetup\0.4.36'
     Assert-PlainPath $root
     $null=New-Item -ItemType Directory -Path $root -Force
-    $kit=Join-Path $root 'kit'
+    $kit=Join-Path $root ('kit-'+$script:BundleSha256)
     if (Test-Path -LiteralPath $kit) { Assert-ClientTree $fresh $kit }
     else { Move-Item -LiteralPath $fresh -Destination $kit }
     # Reverify against a freshly extracted pinned ZIP before changing zone marks.
