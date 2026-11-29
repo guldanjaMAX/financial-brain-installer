@@ -11,6 +11,8 @@ const dateLabel = doc => {
   return (observed.ts ? `${String(observed.ts).slice(0, 10)}${observed.date_reliable ? '' : ' (date unverified)'}` : 'date unverified') + (doc.question_time ? `; ${calendar ? 'event ' : ''}${doc.question_time}` : '');
 };
 const citationNumbers = value => [...String(value).matchAll(/\[(\d+)\]/g)].map(m => Number(m[1]));
+const SIGNATURE_QUESTION = /\b(?:signed|signatories|signature|executed|execution)\b/i;
+export const INSTALL_SMOKE_QUESTION = 'What does the first-install smoke proof establish?';
 const refusal = /\b(?:I (?:cannot|can't|must decline|am unable)|(?:documents|sources) (?:do not|don't|cannot|can't) (?:answer|provide|contain)|not (?:covered by|in) the documents|no (?:direct|supporting) evidence)\b/i;
 // Acceptance screens explanation text with the same refusal detector as the
 // finalizer, so its smoke-test exception cannot drift to an older sentence.
@@ -426,7 +428,7 @@ function recordExtract(doc, question, limit = QUOTE_MAX_CHARS) {
   const sentences = recordSentences(sourceText(doc));
   const scored = sentences.map((sentence, index) => ({ sentence, index,
     score: words.filter(word => sentence.toLowerCase().includes(word)).length }));
-  const signatureQuestion = /\b(?:signed|signatories|signature|executed|execution)\b/i.test(question);
+  const signatureQuestion = SIGNATURE_QUESTION.test(question);
   const calendarWord = /\b(?:January|February|March|April|May|June|July|August|September|October|November|December)\b/i;
   const matches = scored.filter(item => item.score > 0 || figures(item.sentence).length > 0 || calendarWord.test(item.sentence) ||
     signatureQuestion && /\b(?:signed|signatories|signature|executed|execution|witness)\b/i.test(item.sentence));
@@ -471,13 +473,31 @@ export function documentPromptWindow(doc, question) {
   return { text:body.slice(start, end), start, end, total:body.length };
 }
 
-function attributed(doc, question, likely = false, limit = QUOTE_MAX_CHARS) {
+function documentAttribution(doc, question, limit) {
   const primary={...doc,retrieval_excerpts:[]};
-  // Titles and quotes are source data: markerSafe keeps their bracketed
-  // digits from reading as citations, and each still JSON-decodes exactly.
-  const main=`${likely ? 'Likely relevant: ' : ''}As of ${dateLabel(doc)}, the record "${markerSafe(recordTitle(doc))}" says: ${markerSafe(JSON.stringify(recordExtract(primary, question, limit)))} [${doc.n}].`;
-  return [main,...(doc.retrieval_excerpts || []).map(span =>
-    `An additional retrieved excerpt from the same record says: ${markerSafe(JSON.stringify(text(span)))} [${doc.n}].`)].join('\n');
+  return {
+    n: doc.n, source: doc.source, source_kind: doc.source_kind, ref: doc.ref,
+    date: dateLabel(doc), title: recordTitle(doc), quotation: recordExtract(primary, question, limit),
+    excerpts: (doc.retrieval_excerpts || []).map(text),
+  };
+}
+
+export function renderDocumentAttribution(attribution, likely) {
+  const { n, date, title, quotation, excerpts } = attribution;
+  // Source brackets must never become citation markers.
+  const quote = value => markerSafe(JSON.stringify(value));
+  const main = `${likely ? 'Likely relevant: ' : ''}As of ${date}, the record "${markerSafe(title)}" says: ${quote(quotation)} [${n}].`;
+  return [main, ...excerpts.map(span =>
+    `An additional retrieved excerpt from the same record says: ${quote(span)} [${n}].`)].join('\n');
+}
+
+export const DOCUMENT_RECONCILIATION_HEADINGS = Object.freeze({
+  newer: 'Newer retrieved records were not cited in the draft:',
+  alongside: 'Retrieved records that are not provably older, or that name the same subject, were not cited in the draft:',
+});
+
+export function documentReconciliationReference(doc) {
+  return `"${markerSafe(documentResultTitle(doc.title))}" (${dateLabel(doc)}) [${doc.n}]; its statement is included above.`;
 }
 
 const missingFor = (gap, docs) => {
@@ -490,6 +510,71 @@ const missingFor = (gap, docs) => {
   if (/read|text|ocr|scanned/.test(gap.type || '')) return `A complete reliable reading of ${docs.length ? documentRecordReferences(docs.map(d => d.n)) : 'the matching records'}.`;
   return `Complete relevant coverage${source ? ` for ${source}` : ''}; resolve: ${gap.detail || gap.type || 'the reported gap'}`;
 };
+
+export function documentAnswerFooter({ read, retrieved, sources, dates, missing, rung }) {
+  const coverage = `Read ${read} of ${retrieved} retrieved records from ${sources.join(', ') || 'sources unverified'}, dated ${dates.join(', ') || 'dates unverified'}.`;
+  return `\n\nCoverage: ${coverage}\nMissing or counted twice: ${missing.join(' ')} Any monetary impact or duplicate amount is unknown unless stated in the quoted records.\nEstimates: ${rung === 1 ? 'The cited statements are record evidence; present status and completeness remain unverified.' : 'Likely record relevance; attributed statements are not confirmation of your identity, present status or bank payment.'}\nHow to check: ${read ? 'Open the cited originals and reconcile their dates, subjects and figures' : 'Complete the source search and read the matching originals'}.`;
+}
+
+export const smokeSearchGap = 'Independent verification and a complete search of the relevant source periods.';
+// Codes originate at Worker decisions. The associated reason is the same
+// Worker-written text retained on the diagnostic gate.
+const reviewedCheckGaps = new Set([
+  'missing_citations', 'unavailable_citations', 'model_no_support', 'verifier_unreadable',
+  'synthesis_incomplete', 'unapproved_citations', 'tax_scope_mismatch', 'tax_text_unreadable',
+  'missing_owner_link', 'nonfinal_legal_source', 'current_status', 'operative_conflict',
+  'operative_superseded', 'operative_not_cited', 'operative_not_used', 'operative_repeated_superseded',
+  'newer_conflict', 'quickbooks_observed_required', 'quickbooks_money', 'no_surviving_citation',
+  'money_recall', 'money_veto', 'temporal_veto', 'tax_scope_assumed', 'answer_check_unavailable',
+]);
+
+export function smokeFooterFacts(citations, retrieved, rung, gaps = []) {
+  if (!Array.isArray(citations) || !Number.isSafeInteger(retrieved) || retrieved < citations.length ||
+      !citations.every(row => Number.isSafeInteger(row?.n) && row.n > 0 &&
+        typeof row.source === 'string' && /^[a-z0-9][a-z0-9_.-]*$/iu.test(row.source) &&
+        /^(?:date unverified|\d{4}-\d{2}-\d{2}(?: \(date unverified\))?)$/u.test(dateLabel(row)))) return null;
+
+  const sources = [...new Set(citations.map(row => row.source))];
+  const dates = [...new Set(citations.map(dateLabel))];
+  const missing = [];
+  if (rung === 4) missing.push('A readable matching record and a completed evidence check.');
+  else if (rung !== 1) missing.push('A completed evidence check linking the quoted record to the original claim.');
+  const gapTypes = new Set(Array.isArray(gaps) ? gaps.map(gap => gap?.type) : []);
+  if (gapTypes.has('history_unproven')) missing.push('A confirmed complete history sweep for the connected sources.');
+  if (gapTypes.has('coverage_unavailable')) missing.push('A completed source coverage check.');
+  if (gapTypes.has('keyword_only_indexing')) missing.push('Complete meaning-based search coverage. This reading uses keyword evidence.');
+  if (gapTypes.has('vector_unavailable')) missing.push('A completed meaning-based search. Keyword evidence remains available.');
+  if (dates.some(date => date.includes('unverified'))) missing.push('Verified dates for the dated source coverage.');
+  if (retrieved > citations.length) missing.push('A complete reading of the remaining retrieved records.');
+  for (const row of citations) {
+    if (row.read_coverage?.source_complete === false || row.text_reliable === false) {
+      missing.push('The remaining readable text of ' + documentRecordReference(row.n) + '.');
+    }
+    if (citations.length > 1) missing.push('Reconcile the answer with ' + documentRecordReference(row.n) + ' (' + dateLabel(row) + ').');
+  }
+  missing.push(smokeSearchGap);
+  return { sources, dates, missing };
+}
+
+// The redundant wire copy detects corruption. Only citation facts supply the
+// coverage and missing-evidence prose.
+export function renderInstallSmokeAnswer(contract, citations, gaps) {
+  const proof = contract?.smoke_reading;
+  if (contract?.kind !== 'document' || contract.version !== 1 ||
+      ![1, 2, 3, 4].includes(contract.rung) || typeof proof?.claim !== 'string') return null;
+  const facts = smokeFooterFacts(citations, contract.retrieved_count, contract.rung, gaps);
+  if (!facts || contract.read_count !== citations.length) return null;
+  const matches = Object.keys(facts).every(key => JSON.stringify(proof[key]) === JSON.stringify(facts[key]));
+  return { answer: proof.claim + documentAnswerFooter({ ...facts, read: citations.length,
+    retrieved: contract.retrieved_count, rung: contract.rung }), matches, missing: facts.missing };
+}
+
+export function installSmokeConfidenceCeiling(contract, citations) {
+  if (citations.some(row => !row || typeof row !== 'object')) return 0;
+  const rubric = computeAnswerConfidence({ approvedDocs: citations });
+  const rungCeiling = { 1: 89, 2: 89, 3: 69, 4: 30 }[contract?.rung] ?? 0;
+  return Math.min(rubric.percent, rungCeiling);
+}
 
 /** The only document answer boundary. A veto changes attribution and certainty,
  * never erases a record's readable statement. Defaults are incomplete; High
@@ -524,7 +609,7 @@ export function finalizeDocumentAnswer({ question = '', draft = null, docs = [],
   const readable = docs.filter(d => sourceText(d));
   // Every quote in this reading shares one bound (see READING_QUOTE_CHARS).
   const quoteLimit = quoteLimitFor(readable.length);
-  const quote = (d, likely = false) => attributed(d, question, likely, quoteLimit);
+  const quote = (d, likely = false) => renderDocumentAttribution(documentAttribution(d, question, quoteLimit), likely);
   const cleaned = cleanDraft(draft, docs);
   cleaned.ceiling=Math.min(cleaned.ceiling,selectionCeiling);
   const failures = checks.filter(check => check?.supported !== true || check?.complete !== true);
@@ -603,14 +688,25 @@ export function finalizeDocumentAnswer({ question = '', draft = null, docs = [],
       add(reason(names, new Set(numbers).size > 1, group[0]), missing(names, group[0]), 8, key);
     }
   };
+  const partialCheck = failures.some(check => check.partial === true);
   for (const check of failures) {
-    // Legacy ledger codes are diagnostics. Their paired owner explanation is
-    // the evidence gap, so rendering confidence must not expose the code.
-    // An absent diagnostic code cannot identify a gap. Matching two undefined
-    // reasons hides model/verification failures behind unrelated coverage text.
-    const matchingGap = check.reason && gaps.find(gap => gap.reason === check.reason && gap.detail);
-    const reason = matchingGap?.detail || check.reason || check.error || 'the evidence check did not confirm every claim';
-    add(`Check incomplete: ${reason}.`, `Evidence resolving this check: ${reason}.`, 12);
+    // The verdict can lower confidence. Its free prose cannot explain a gap.
+    const unavailable = Boolean(check.error || check.unreadable);
+    if (reviewedCheckGaps.has(check.reason_code)) {
+      const reason = gaps.find(gap => gap.reason === check.reason && gap.detail)?.detail || check.reason;
+      add(`Check incomplete: ${reason}.`, `Evidence resolving this check: ${reason}.`, 12);
+      continue;
+    }
+    const explanation = unavailable ? 'The evidence check was unavailable.' : partialCheck
+      ? 'The evidence check confirmed only part of the requested information.'
+      : 'The evidence check did not confirm every claim.';
+    const missing = unavailable ? 'A completed evidence check to replace the unavailable verification.'
+      : partialCheck ? (SIGNATURE_QUESTION.test(question)
+        ? 'Original signature evidence for the requested signatories or signing date.'
+        : 'The original records covering the remaining requested details.')
+      : 'A completed evidence check against the original records.';
+    add(explanation, missing, 12,
+      unavailable ? 'check_unavailable' : 'check_incomplete');
   }
   for (const gap of gaps) add(gap.detail || `Coverage gap: ${gap.type}.`, missingFor(gap, used));
   const partlyRead = used.filter(d => d.read_complete !== true || d.text_source === 'ocr_partial' || d.text_reliable !== true);
@@ -667,9 +763,9 @@ export function finalizeDocumentAnswer({ question = '', draft = null, docs = [],
   if (others.length) {
     const additional = others.filter(d=>!used.includes(d));
     if (additional.length) answer = used.map(d=>quote(d)).join('\n');
-    const line = d => additional.includes(d) ? quote(d) : `"${markerSafe(documentResultTitle(d.title))}" (${dateLabel(d)}) [${d.n}]; its statement is included above.`;
-    if (newer.length) answer += `\nNewer retrieved records were not cited in the draft:\n${newer.map(line).join('\n')}`;
-    if (alongside.length) answer += `\nRetrieved records that are not provably older, or that name the same subject, were not cited in the draft:\n${alongside.map(line).join('\n')}`;
+    const line = d => additional.includes(d) ? quote(d) : documentReconciliationReference(d);
+    if (newer.length) answer += `\n${DOCUMENT_RECONCILIATION_HEADINGS.newer}\n${newer.map(line).join('\n')}`;
+    if (alongside.length) answer += `\n${DOCUMENT_RECONCILIATION_HEADINGS.alongside}\n${alongside.map(line).join('\n')}`;
     const reconcile = (names, d) => `Reconcile the answer with ${names} (${dateLabel(d)}).`;
     addPerRecord(newer, d => `Newer retrieved record "${d.title}" (${dateLabel(d)}) was not cited by the draft.`,
       (names, many, d) => `${sentenceStart(names)} (${dateLabel(d)}) ${many ? 'are' : 'is'} newer than the records the draft cited; the draft did not cite ${many ? 'them' : 'it'}.`, reconcile);
@@ -733,13 +829,20 @@ export function finalizeDocumentAnswer({ question = '', draft = null, docs = [],
     ? `${sentenceStart(documentRecordReferences(omitted.map(d => d.n)))} ${omitted.length === 1 ? 'was' : 'were'} only partly read.`
     : '';
   const missing = [...new Set([...(base.missing || []), ...deductions.map(d => d.missing), ...[partialReading].filter(Boolean), 'Independent verification and a complete search of the relevant source periods.'])];
-  const confidence = { ...ownerConfidence({percent}), basis, reasons: basis, missing, deductions };
-  const dates = used.map(dateLabel);
-  const coverageText = `Read ${used.length} of ${retrievedCount} retrieved records from ${[...new Set(used.map(d => d.source))].join(', ') || 'sources unverified'}, dated ${[...new Set(dates)].join(', ') || 'dates unverified'}.`;
-  answer += `\n\nCoverage: ${coverageText}\nMissing or counted twice: ${missing.join(' ')} Any monetary impact or duplicate amount is unknown unless stated in the quoted records.\nEstimates: ${rung === 1 ? 'The cited statements are record evidence; present status and completeness remain unverified.' : 'Likely record relevance; attributed statements are not confirmation of your identity, present status or bank payment.'}\nHow to check: ${used.length ? 'Open the cited originals and reconcile their dates, subjects and figures' : 'Complete the source search and read the matching originals'}.`;
+  const sources = [...new Set(used.map(d => d.source))].map(source => source ?? '');
+  const dates = [...new Set(used.map(dateLabel))];
+  const smokeFacts = question === INSTALL_SMOKE_QUESTION ? smokeFooterFacts(used, retrievedCount, rung, gaps) : null;
+  const confidence = { ...ownerConfidence({percent}), basis, reasons: basis,
+    missing: smokeFacts?.missing ?? missing, deductions };
+  const smokeReading = smokeFacts ? {
+    claim: answer, ...smokeFacts,
+    attributions: rung === 2 || rung === 3 ? used.map(d => documentAttribution(d, question, quoteLimit)) : [],
+  } : null;
+  answer += documentAnswerFooter({ read: used.length, retrieved: retrievedCount, sources, dates, missing, ...smokeFacts, rung });
   if (typeof answer !== 'string' || !answer.trim()) throw new Error('DOCUMENT_ANSWER_EMPTY');
   return { answer, confidence, confidence_text: ownerConfidenceLine(confidence),
     answer_contract: {version:1, kind:'document', rung, read_count:used.length, retrieved_count:retrievedCount,
+      ...(smokeReading ? { smoke_reading: smokeReading } : {}),
       read_coverage:used.filter(d=>d.read_coverage).map(d=>({n:d.n,...d.read_coverage,
         prepared_chars:sourceText(d).length,answer_clauses_checked:rung===1?'complete':'partial'})),
       ...(provenance.required ? {provenance:{version:1,complete:provenance.complete,

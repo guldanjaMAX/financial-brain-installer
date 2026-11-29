@@ -79,4 +79,31 @@ export function markFeedDuplicates(rows, decisions, provedIds = new Set(), cover
       }
     }
   }
+
+  // Without a mask, exact posting coincidences can only nominate copies for review.
+  const exactMatches = new Map();
+  for (const row of rows) {
+    const isImport = row.feed_kind === 'import';
+    const isUnmaskedSimpleFin = row.feed_kind === 'simplefin' && row.account === null;
+    if ((!isImport && !isUnmaskedSimpleFin) || row.identity_basis !== 'separate_account') continue;
+    const decision = byId.get(row.id);
+    if (!decision || !['ordinary', 'payout'].includes(decision.money_kind) ||
+        provedIds.has(row.id) || !(row.amount_minor > 0)) continue;
+
+    const key = JSON.stringify([
+      row.tenant_id, row.entity, row.currency, row.posted_on, row.amount_minor, row.direction,
+    ]);
+    if (!exactMatches.has(key)) exactMatches.set(key, { imports: [], simpleFin: [] });
+    const match = exactMatches.get(key);
+    (isImport ? match.imports : match.simpleFin).push(row);
+  }
+
+  for (const { imports, simpleFin } of exactMatches.values()) {
+    if (!imports.length || !simpleFin.length) continue;
+    for (const row of simpleFin) flag(row, 'possible_duplicate_feed_counted');
+    for (const row of imports) {
+      flag(row, 'possible_duplicate_feed_counted');
+      byId.get(row.id).duplicate_minor ??= row.amount_minor;
+    }
+  }
 }

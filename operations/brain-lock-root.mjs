@@ -9,11 +9,13 @@ import { recordSupportEvent, SUPPORT_COMMANDS } from "../support-journal.mjs";
 import { restrictWindowsDirectoryToCurrentUser } from "./current-user-file.mjs";
 
 export class BrainLifecycleLockError extends Error {
-  constructor(code, message, { retryable = false } = {}) {
+  constructor(code, message, { retryable = false, liveDailyRefresh = false, reusedDailyPid = false } = {}) {
     super(message);
     this.name = "BrainLifecycleLockError";
     this.code = code;
     this.retryable = retryable;
+    if (liveDailyRefresh) this.liveDailyRefresh = true;
+    if (reusedDailyPid) this.reusedDailyPid = true;
   }
 }
 

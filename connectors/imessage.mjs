@@ -361,15 +361,17 @@ export function rowToSessionRow(row) {
 
 const FRESH_CAPTURE_STATE = () => ({ version: 1, last_rowid: 0, sessionizer: [] });
 
-export function loadCaptureState(path) {
-  if (!existsSync(path)) return FRESH_CAPTURE_STATE();
+export function loadCaptureState(path, { strict = false } = {}) {
   try {
     const parsed = JSON.parse(readFileSync(path, "utf-8"));
     if (parsed && parsed.version === 1 && Number.isSafeInteger(parsed.last_rowid) &&
         parsed.last_rowid >= 0 && Array.isArray(parsed.sessionizer)) {
       return parsed;
     }
-  } catch { /* fall through */ }
+  } catch (error) {
+    if (error.code === "ENOENT") return FRESH_CAPTURE_STATE();
+  }
+  if (strict) throw new Error("capture checkpoint is unreadable");
   // A corrupt state file must not abort capture. Restarting from ROWID zero
   // costs one long re-scan of already-sent rows (all acknowledged unchanged);
   // refusing to run costs every message from now on.
@@ -439,12 +441,13 @@ export async function captureOnce({
   flushOnly = false,
   dryRun = false,
   reset = false,
+  verifyLocalRange = false,
   onPage = () => {},
 } = {}) {
   if (!statePath) throw new Error("captureOnce requires a statePath");
   if (typeof sendEnvelopes !== "function") throw new Error("captureOnce requires a sendEnvelopes function");
 
-  const state = reset ? FRESH_CAPTURE_STATE() : loadCaptureState(statePath);
+  const state = reset ? FRESH_CAPTURE_STATE() : loadCaptureState(statePath, { strict: verifyLocalRange });
   const sessionizer = new MessageSessionizer({
     ownerLabel,
     groupingTimezone,
@@ -524,10 +527,19 @@ export async function captureOnce({
 
   const opened = await openDb(chatDbPath);
   try {
+    if (verifyLocalRange) {
+      counts.high_water = opened.db.prepare("SELECT COALESCE(MAX(ROWID), 0) AS high_water FROM message").get().high_water;
+      if (!Number.isSafeInteger(counts.high_water) || counts.high_water < counts.started_watermark) {
+        throw Object.assign(new Error("capture history is unverified"), { reason: "history_rewind" });
+      }
+    }
     let remaining = maxRows;
     for (;;) {
       const limit = Math.min(pageSize, remaining);
-      if (limit <= 0) break;
+      if (limit <= 0) {
+        if (verifyLocalRange && counts.watermark >= counts.high_water) counts.caught_up = true;
+        break;
+      }
       const rows = fetchMessagesSince(opened.db, counts.watermark, limit);
       if (!rows.length) {
         counts.caught_up = true;
@@ -590,7 +602,8 @@ export async function captureOnce({
       // unchanged) instead of ever skipping rows.
       await dispatch(closed);
       counts.watermark = pageMaxRowid;
-      persist();
+      // The scheduled final page also waits for the end-of-pass stale-session send.
+      if (!verifyLocalRange || (rows.length === limit && remaining > 0)) persist();
       onPage({ page: counts.pages, rows: rows.length, watermark: counts.watermark });
 
       // A short page proves the scan is caught up; a full page means known

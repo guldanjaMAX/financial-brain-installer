@@ -244,19 +244,15 @@ export function mergeOwnerRules(existingText, render) {
   const ends = markerIndices(rawLines, OWNER_RULES_END);
   const lines = rawLines.map(withoutCR);
   const damaged = () => ({ status: "damaged", content: existingText });
-  if (!begins.length && !ends.length) {
+  const withoutMarkers = !begins.length && !ends.length;
+  if (withoutMarkers) {
     // Altered answer markers are ambiguous. Keep every byte for safe recovery.
     if (lines.some(line => /^\s*<!-- (?:BEGIN|END) Financial Brain answer rules/.test(line))) return damaged();
-    const accountLines = lines.filter(line => ACCOUNT_LINE.test(line));
-    if (accountLines.some(line => CONTROL.test(line))) return damaged();
-    const prefix = lines.join("\n");
-    return { status: "merged", content: `${prefix}${prefix.endsWith("\n") ? "" : "\n"}\n${render({ accountLines })}` };
-  }
-  if (begins.length !== 1 || ends.length !== 1 || begins[0] >= ends[0]) return damaged();
+  } else if (begins.length !== 1 || ends.length !== 1 || begins[0] >= ends[0]) return damaged();
   const accountLines = [];
   let inAccounts = false;
   let legacyFence = null;
-  const inner = lines.slice(begins[0] + 1, ends[0]);
+  const inner = withoutMarkers ? lines : lines.slice(begins[0] + 1, ends[0]);
   // Inspect the whole section before trusting a legacy boundary. A quoted but
   // unfenced session heading can otherwise end the notes early and erase prose.
   const sessions = [], accounts = [];
@@ -312,6 +308,10 @@ export function mergeOwnerRules(existingText, render) {
     }
   }
   if (legacyFence) return damaged();
+  if (withoutMarkers) {
+    const prefix = lines.join("\n");
+    return { status: "merged", content: `${prefix}${prefix.endsWith("\n") ? "" : "\n"}\n${render({ accountLines })}` };
+  }
   const prefix = lines.slice(0, begins[0]);
   const content = (prefix.length ? prefix.join("\n") + "\n" : "") +
     render({ accountLines }) + lines.slice(ends[0] + 1).join("\n");
@@ -584,7 +584,9 @@ function writeWorkspaceGuide(manifestPath, options, assistant) {
     } catch (error) { if (error.code !== "ENOENT") throw error; }
   }
   const marker = assistant === "codex" ? CODEX_WORKSPACE_MARKER : CLAUDE_WORKSPACE_MARKER;
-  const existing = stat ? readFileSync(target, "utf8") : "";
+  const bytes = stat ? readFileSync(target) : Buffer.alloc(0);
+  const existing = bytes.toString("utf8");
+  if (!Buffer.from(existing, "utf8").equals(bytes)) return result("preserved_unsafe_existing_file");
   if (stat && !existing.startsWith(marker)) return result("preserved_unrelated_existing_file");
   const { manifest, commandFor } = guideLocators(manifestPath, options);
   const askCommand = commandFor(["ask", manifest]);
@@ -610,7 +612,8 @@ function writeWorkspaceGuide(manifestPath, options, assistant) {
   const sectionStart = merged.content.split("\n").findIndex((line) => line === OWNER_RULES_BEGIN);
   const content = `${guide}\n${merged.content.split("\n").slice(sectionStart).join("\n")}`;
   if (assistant === "codex" ? Buffer.byteLength(content) > 32_768 : content.length >= 40_000) {
-    throw new Error("the owner workspace guide exceeds its assistant's document limit");
+    const limit = assistant === "codex" ? "32,768 bytes" : "40,000 characters";
+    throw new Error(`Workspace guide notes too long (assistant document limit: ${limit}).`);
   }
   if (existing === content) return result(workspaceParentUnchanged(parent) &&
     unchangedWorkspaceFile(target, stat, existing, options.ownership) ? "verified" : "not_written");

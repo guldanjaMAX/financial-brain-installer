@@ -127,7 +127,9 @@ test('the boundary defaults to incomplete and every rung has text, reasons and m
   for(const reason of ['owner link','current status','money figure','future date','conflicting records','tax scope','unreadable checker']) {
     const out=finalizeDocumentAnswer({question:'When is the review?',draft:'The review is November 13 [1].',docs:[doc],approvedDocs:[doc],checks:[{supported:false,complete:false,reason}],searchComplete:true});
     assert.ok(out.answer.includes('November 13'));
-    assert.ok(out.confidence.percent<=89);assert.ok(out.confidence.deductions.some(d=>d.reason.includes(reason)&&d.missing));
+    assert.ok(out.confidence.percent<=89);
+    assert.ok(out.confidence.deductions.some(d=>d.reason==='The evidence check did not confirm every claim.'&&d.missing));
+    assert.ok(!out.confidence_text.includes(reason));
   }
   const incomplete=finalizeDocumentAnswer({question:'When is the review?',docs:[doc]});
   assert.ok(incomplete.confidence.percent<=10);assert.ok(incomplete.confidence.basis.some(r=>/did not complete/.test(r)));

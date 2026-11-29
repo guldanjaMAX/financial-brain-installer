@@ -14,16 +14,51 @@
 
 import { ensureWorkersDevSubdomain, maskedSubdomainMessage } from "./workers-subdomain.mjs";
 import { createHash } from "node:crypto";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { accessSync, constants as fsConstants, statSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { fileURLToPath } from "node:url";
 import { REVIEWED_WRANGLER_SPEC } from "./wrangler-runtime-contract.mjs";
+import { runCloudflareDeviceApproval, runDeviceProcess } from "./cloudflare-device-approval.mjs";
+import { findWranglerPackageOnPath } from "./wrangler-named-device.mjs";
 import { cloudflareKeyringFailureMessage } from "./cloudflare-keyring-guidance.mjs";
 import { launchWindowsCloudflareSignIn, WINDOWS_SIGNIN_EXIT } from "./windows-update-signin.mjs";
+import { prepareWindowsWranglerKeyring } from "./windows-wrangler-keyring.mjs";
 
 export const CLOUDFLARE_OAUTH_WRANGLER_PACKAGE = REVIEWED_WRANGLER_SPEC;
 export const CLOUDFLARE_OAUTH_CALLBACK_HOST = "localhost";
 export const CLOUDFLARE_OAUTH_CALLBACK_PORT = 8976;
+// The pinned Wrangler starts a two-minute timer inside its OAuth callback server.
+// The child-process timeout also covers npx startup and credential storage.
+const WRANGLER_APPROVAL_SECONDS = 120;
+const WRANGLER_CALLBACK_TIMEOUT = "Timed out waiting for authorization code, please try again.";
+const MAX_APPROVAL_ATTEMPTS = 3;
+
+function runWranglerApproval(command, args, options) {
+  return new Promise((resolve) => {
+    const child = spawn(command, args, { ...options, stdio: ["inherit", "inherit", "pipe"] });
+    // Forward the diagnostic and keep only the timeout match. The marker can
+    // straddle chunks, so keep a bounded suffix until the next chunk arrives.
+    let callbackTimedOut = false;
+    const tail = Buffer.alloc(WRANGLER_CALLBACK_TIMEOUT.length - 1);
+    let tailLength = 0;
+    child.stderr.on("data", (chunk) => {
+      if (!callbackTimedOut) {
+        const window = Buffer.concat([tail.subarray(0, tailLength), chunk]);
+        callbackTimedOut = window.includes(WRANGLER_CALLBACK_TIMEOUT);
+        tailLength = Math.min(tail.length, window.length);
+        window.copy(tail, 0, window.length - tailLength);
+        window.fill(0);
+      }
+      process.stderr.write(chunk);
+    });
+    child.once("error", (error) => resolve({ error }));
+    child.once("close", (status, signal) => {
+      tail.fill(0);
+      resolve({ status, signal, callbackTimedOut });
+    });
+  });
+}
 
 // These are the narrow Wrangler 4.131.1 OAuth scope keys available to
 // `wrangler auth create`: enumerate memberships, deploy/configure Workers,
@@ -77,9 +112,10 @@ const CHILD_ENV_ALLOWLIST = Object.freeze([
   "NPM_CONFIG_CACHE", "npm_config_cache", "NPM_CONFIG_PREFIX", "npm_config_prefix",
 ]);
 
+const SUBDOMAIN_PREFLIGHT = Object.freeze({ name: "workers_subdomain", suffix: "/workers/subdomain" });
 const PREFLIGHT_PATHS = Object.freeze([
   Object.freeze({ name: "workers", suffix: "/workers/scripts" }),
-  Object.freeze({ name: "workers_subdomain", suffix: "/workers/subdomain" }),
+  SUBDOMAIN_PREFLIGHT,
   Object.freeze({ name: "d1", suffix: "/d1/database" }),
   Object.freeze({ name: "vectorize", suffix: "/vectorize/v2/indexes" }),
   Object.freeze({ name: "workers_ai", suffix: "/ai/models/search?per_page=1" }),
@@ -263,6 +299,11 @@ function runWrangler(args, {
   accessImpl = accessSync,
   allowWindowsKeyringEnableTest = false,
   windowsHide = true,
+  device = false,
+  capturesToken = false,
+  locateDeviceRuntime = false,
+  devicePackagePath,
+  onOutput,
 } = {}) {
   const keyringTest = isWindowsKeyringEnableTest(args, {
     allowWindowsKeyringEnableTest, platformName, environment,
@@ -275,23 +316,31 @@ function runWrangler(args, {
     );
   }
   const run = processRunner ?? ((command, argv, options) => spawnSync(command, argv, options));
-  const useShell = platformName === "win32";
-  const exactArgs = [...args, `--env-file=${emptyWranglerEnvFile(platformName)}`];
+  const useShell = !device && platformName === "win32";
+  const exactArgs = locateDeviceRuntime ? args : [...args, `--env-file=${emptyWranglerEnvFile(platformName)}`];
   const argv = useShell ? exactArgs.map(quoteWindowsArgument) : exactArgs;
   try {
-    return run("npx", argv, {
+    return run(device ? process.execPath : "npx", argv, {
       cwd: cloudflareOAuthWorkingDirectory({ workingDirectory, tmpDirectory, statImpl, accessImpl }),
       encoding: null,
       env: {
         ...cloudflareOAuthChildEnvironment({ environment, accountId }),
-        // The CI probe has no Cloudflare account and must send no telemetry.
-        ...(keyringTest ? { WRANGLER_SEND_METRICS: "false" } : {}),
+        // Keyring enable is local and should send no telemetry.
+        ...(args.includes("keyring") ? { WRANGLER_SEND_METRICS: "false" } : {}),
+        // Wrangler's auth token command prints the full grant through its logger.
+        ...(device || capturesToken ? {
+          WRANGLER_SEND_METRICS: "false",
+          WRANGLER_SEND_ERROR_REPORTS: "false",
+          WRANGLER_WRITE_LOGS: "false",
+        } : {}),
+        ...(device && devicePackagePath ? { BRAIN_DEVICE_WRANGLER_PACKAGE: devicePackagePath } : {}),
       },
       maxBuffer,
       shell: useShell,
       stdio,
       timeout: timeoutMs,
       windowsHide,
+      ...(device ? { onOutput } : {}),
     });
   } catch (error) {
     // Keep only a closed error-code vocabulary, never the exception's text.
@@ -356,14 +405,25 @@ export function enableCloudflareOAuthKeyring(options = {}) {
   const restoreConsole = ownerConsole ? releaseOwnerConsole(input, options.suspendPrompts) : () => {};
   let result;
   try {
-    result = runWrangler([
+    const started = Date.now();
+    const timeout = options.keyringTimeoutMs ?? 120_000;
+    // Keep test-chain refusals ahead of any credential-related subprocess.
+    if (ownerConsole && !options.processRunner &&
+        options.environment?.BRAIN_TEST_CHAIN !== "1" && process.env.BRAIN_TEST_CHAIN !== "1") {
+      try {
+        result = prepareWindowsWranglerKeyring(cloudflareOAuthChildEnvironment(options), { timeout });
+      } catch (error) {
+        result = { status: null, error: { code: error?.code === "ETIMEDOUT" ? "ETIMEDOUT" : "UNKNOWN" } };
+      }
+    }
+    result ??= runWrangler([
       ...(platformName === "win32" ? ["--yes"] : []),
       CLOUDFLARE_OAUTH_WRANGLER_PACKAGE,
       "auth", "keyring", "enable",
     ], {
       ...options,
       accountId: null,
-      timeoutMs: options.keyringTimeoutMs ?? 120_000,
+      timeoutMs: Math.max(1, timeout - (Date.now() - started)),
       stdio: ownerConsole ? "inherit" : ["ignore", "pipe", "pipe"],
       windowsHide: !ownerConsole,
       maxBuffer: MAX_TOKEN_JSON_BYTES,
@@ -386,10 +446,12 @@ export function enableCloudflareOAuthKeyring(options = {}) {
   }
 }
 
-/** Run the owner-visible browser callback ceremony for the exact named profile. */
+/** Run the owner-visible ceremony for the exact named profile. */
 export function createCloudflareOAuthProfile({ installIdentity = null, profile = null, ...options } = {}) {
   const exactProfile = requestedProfile({ profile, installIdentity });
-  if (options.windowsSignInWindow === true && (options.platformName ?? process.platform) === "win32" &&
+  const useDevice = options.approvalMode === "device" ||
+    (options.approvalMode !== "callback" && options.registrationContext === "setup");
+  if (!useDevice && options.windowsSignInWindow === true && (options.platformName ?? process.platform) === "win32" &&
       !((options.input ?? process.stdin).isTTY && (options.output ?? process.stdout).isTTY)) {
     const result = launchWindowsCloudflareSignIn({
       profile: exactProfile,
@@ -411,43 +473,133 @@ export function createCloudflareOAuthProfile({ installIdentity = null, profile =
     throw error;
   }
   enableCloudflareOAuthKeyring(options);
-  const result = runWrangler([
+  if (useDevice) {
+    const platformName = options.platformName ?? process.platform;
+    const deviceArgs = [
+      fileURLToPath(new URL("./wrangler-named-device-cli.mjs", import.meta.url)),
+      exactProfile, "login", "--device", "--no-browser",
+      "--scopes", ...(options.scopes ?? CLOUDFLARE_OAUTH_SCOPES),
+    ];
+    const runner = options.processRunner ?? (
+      options.environment?.BRAIN_TEST_CHAIN === "1" || process.env.BRAIN_TEST_CHAIN === "1"
+        ? undefined : runDeviceProcess
+    );
+    let devicePackagePath;
+    if (!options.processRunner && runner) {
+      // Ask pinned npx where it installed Wrangler, then launch Node directly
+      // so spaces in the runtime and install paths never cross npm's shell.
+      const located = runWrangler([
+        "--yes", `--package=${CLOUDFLARE_OAUTH_WRANGLER_PACKAGE}`, "--", "node", "-p", "process.env.PATH",
+      ], {
+        ...options, locateDeviceRuntime: true, accountId: null,
+        timeoutMs: options.keyringTimeoutMs ?? 120_000,
+        stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024,
+      });
+      try {
+        if (processSucceeded(located) && Buffer.isBuffer(located.stdout)) {
+          devicePackagePath = findWranglerPackageOnPath(located.stdout.toString("utf8").trim());
+        }
+      } finally {
+        wipeProcessOutput(located);
+      }
+      if (!devicePackagePath) {
+        throw oauthError(
+          "CLOUDFLARE_OAUTH_REAUTH_REQUIRED", "authorize",
+          "The pinned Wrangler device sign-in runtime could not start",
+        );
+      }
+    }
+    return runCloudflareDeviceApproval({
+      run: onOutput => runWrangler(deviceArgs, {
+        ...options,
+        device: true,
+        devicePackagePath,
+        processRunner: runner,
+        accountId: null,
+        timeoutMs: options.oauthTimeoutMs ?? 10 * 60_000,
+        stdio: ["ignore", "pipe", "pipe"],
+        onOutput,
+      }),
+      finish,
+      write: options.writeLine,
+      now: options.now,
+      showProgress: options.showApprovalProgress,
+      openBrowser: options.openBrowserImpl,
+      browserOptions: { platformName, environment: cloudflareOAuthChildEnvironment(options) },
+    });
+  }
+  const args = [
     CLOUDFLARE_OAUTH_WRANGLER_PACKAGE,
     "auth", "create", exactProfile,
     "--scopes", ...(options.scopes ?? CLOUDFLARE_OAUTH_SCOPES),
     "--browser",
     "--callback-host", CLOUDFLARE_OAUTH_CALLBACK_HOST,
     "--callback-port", String(CLOUDFLARE_OAUTH_CALLBACK_PORT),
-  ], {
+  ];
+  const runOptions = {
     ...options,
     accountId: null,
     timeoutMs: options.oauthTimeoutMs ?? 10 * 60_000,
     // The OAuth link and callback status belong in the owner's direct terminal.
     // `auth token` below is a separate captured invocation.
     stdio: "inherit",
-  });
-  if (!processSucceeded(result)) {
-    wipeProcessOutput(result);
-    // Distinguish the two failures the owner cannot tell apart from outside:
-    // a browser step that was genuinely abandoned, and a completed sign-in
-    // whose credential Wrangler could not write down.
-    const attempted = cloudflareOAuthWorkingDirectory(options);
-    const writeFailure = directoryWriteFailure(attempted, options);
-    if (writeFailure) {
+  };
+  if (options.showApprovalProgress) {
+    const write = options.writeLine ?? console.log;
+    const now = options.now ?? Date.now;
+    const started = now();
+    const limit = options.refreshExpiredApproval ? MAX_APPROVAL_ATTEMPTS : 1;
+    const refreshNote = limit > 1 ? ` · up to ${limit} attempts` : "";
+    const progress = () => {
+      const elapsed = Math.floor((now() - started) / 1000);
+      write(`  Cloudflare approval · waiting for you to click Allow in the browser · ${elapsed}s elapsed · Wrangler allows ${WRANGLER_APPROVAL_SECONDS}s after the approval page opens${refreshNote}`);
+    };
+    progress();
+    const timer = setInterval(progress, 15_000);
+    const runner = options.processRunner ?? (
+      options.environment?.BRAIN_TEST_CHAIN === "1" || process.env.BRAIN_TEST_CHAIN === "1"
+        ? undefined : runWranglerApproval
+    );
+    return Promise.resolve().then(runApprovalAttempts).finally(() => clearInterval(timer));
+
+    async function runApprovalAttempts() {
+      for (let attempt = 1; ; attempt++) {
+        const result = await runWrangler(args, { ...runOptions, processRunner: runner });
+        const expired = result?.callbackTimedOut ||
+          (Buffer.isBuffer(result?.stderr) && result.stderr.includes(WRANGLER_CALLBACK_TIMEOUT));
+        if (processSucceeded(result) || result?.signal || !expired || attempt === limit) return finish(result);
+        wipeProcessOutput(result);
+        write("  The sign-in link refreshed. Approve in the new browser tab.");
+        progress();
+      }
+    }
+  }
+  return finish(runWrangler(args, runOptions));
+
+  function finish(result) {
+    if (!processSucceeded(result)) {
+      wipeProcessOutput(result);
+      // Distinguish the two failures the owner cannot tell apart from outside:
+      // a browser step that was genuinely abandoned, and a completed sign-in
+      // whose credential Wrangler could not write down.
+      const attempted = cloudflareOAuthWorkingDirectory(options);
+      const writeFailure = directoryWriteFailure(attempted, options);
+      if (writeFailure) {
+        throw oauthError(
+          "CLOUDFLARE_OAUTH_WORKDIR_UNWRITABLE",
+          "authorize",
+          `the Cloudflare browser sign-in completed, but Wrangler could not save its result into ${attempted} (${writeFailure})`,
+        );
+      }
       throw oauthError(
-        "CLOUDFLARE_OAUTH_WORKDIR_UNWRITABLE",
+        "CLOUDFLARE_OAUTH_REAUTH_REQUIRED",
         "authorize",
-        `the Cloudflare browser sign-in completed, but Wrangler could not save its result into ${attempted} (${writeFailure})`,
+        "Cloudflare browser authorization did not complete for this install profile",
       );
     }
-    throw oauthError(
-      "CLOUDFLARE_OAUTH_REAUTH_REQUIRED",
-      "authorize",
-      "Cloudflare browser authorization did not complete for this install profile",
-    );
+    wipeProcessOutput(result);
+    return exactProfile;
   }
-  wipeProcessOutput(result);
-  return exactProfile;
 }
 
 function isJsonWhitespace(byte) {
@@ -568,6 +720,7 @@ export function captureCloudflareOAuthToken({ profile, accountId = null, ...opti
   ], {
     ...options,
     accountId: selectedAccount,
+    capturesToken: true,
     timeoutMs: options.tokenTimeoutMs ?? 120_000,
     stdio: ["ignore", "pipe", "pipe"],
     maxBuffer: MAX_TOKEN_JSON_BYTES,
@@ -627,11 +780,14 @@ async function readBoundedResponse(response, token, subdomainRequest = false) {
     try {
       body = JSON.parse(bytes.toString("utf8"));
     } catch {
-      throw oauthError(
-        "CLOUDFLARE_OAUTH_RESPONSE_INVALID",
-        "request",
-        "Cloudflare returned invalid JSON",
-      );
+      // Authorization status is authoritative even without a JSON envelope.
+      if (response.status !== 401 && response.status !== 403) {
+        throw oauthError(
+          "CLOUDFLARE_OAUTH_RESPONSE_INVALID",
+          "request",
+          "Cloudflare returned invalid JSON",
+        );
+      }
     }
     const refusal = (error) => {
       if (!subdomainRequest) return error;
@@ -770,9 +926,8 @@ function normalizeAccount(value) {
   return Object.freeze({ id, name: value.name });
 }
 
-function annotateScopeRefusal(error, accountId, requiredSurface) {
-  if (error instanceof CloudflareOAuthSessionError &&
-      ["CLOUDFLARE_OAUTH_SCOPE_MISSING", "CLOUDFLARE_OAUTH_REAUTH_REQUIRED"].includes(error.code)) {
+function annotatePreflightFailure(error, accountId, requiredSurface) {
+  if (error instanceof CloudflareOAuthSessionError) {
     // The account id and failed product surface are non-secret decision data.
     // Subdomain failures may carry masked provider detail, never a raw body.
     error.selectedAccountId = accountId;
@@ -929,13 +1084,13 @@ export async function selectCloudflareOAuthAccount(accounts, {
 /** Prove exact-account access; only explicit setup may reserve a missing address. */
 export async function preflightCloudflareOAuthAccount(token, account, options = {}) {
   const selected = normalizeAccount(account);
-  let accountBody;
+  let reached;
   try {
-    accountBody = await cloudflareGet(`/accounts/${selected.id}`, token, options);
+    const accountBody = await cloudflareGet(`/accounts/${selected.id}`, token, options);
+    reached = normalizeAccount(accountBody.result);
   } catch (error) {
-    throw annotateScopeRefusal(error, selected.id, "account");
+    throw annotatePreflightFailure(error, selected.id, "account");
   }
-  const reached = normalizeAccount(accountBody.result);
   if (reached.id !== selected.id) {
     throw oauthError(
       "CLOUDFLARE_ACCOUNT_BINDING_MISMATCH",
@@ -943,10 +1098,23 @@ export async function preflightCloudflareOAuthAccount(token, account, options = 
       "Cloudflare did not confirm the exact selected account",
     );
   }
+  // Wrangler's OAuth scopes omit Billing Read. Setup checks the plan in
+  // the dashboard and binds the owner's confirmation to this verified ID.
+  await options.beforeProductPreflight?.(reached);
   const checks = ["account"];
   let workersSubdomain = null;
   const workersSubdomainRequired = options.workersSubdomainRequired !== false;
-  for (const check of PREFLIGHT_PATHS) {
+  const setupPreflight = options.registrationContext === "setup" ||
+    ["device", "callback"].includes(options.approvalMode);
+  const productChecks = [...PREFLIGHT_PATHS];
+  if (options.r2Required === true) productChecks.push({ name: "r2", suffix: "/r2/buckets" });
+  if (options.registrationContext === "setup") {
+    // The subdomain check reads first and can register a missing address.
+    // All other required reads must finish before it reaches a write.
+    productChecks.splice(productChecks.indexOf(SUBDOMAIN_PREFLIGHT), 1);
+    productChecks.push(SUBDOMAIN_PREFLIGHT);
+  }
+  for (const check of productChecks) {
     if (check.name === "workers_subdomain") {
       // A saved address or custom domain needs no account address lookup.
       if (!workersSubdomainRequired) continue;
@@ -960,17 +1128,25 @@ export async function preflightCloudflareOAuthAccount(token, account, options = 
           secrets: [token],
         });
       } catch (error) {
-        if (["CLOUDFLARE_WORKERS_SUBDOMAIN_UNREGISTERED", "CLOUDFLARE_OAUTH_RESPONSE_INVALID"].includes(error?.code)) {
-          const missing = oauthError(error.code, "preflight", error.message);
-          throw missing;
+        if (error?.code === "CLOUDFLARE_WORKERS_SUBDOMAIN_UNREGISTERED") {
+          throw oauthError(error.code, "preflight", error.message);
         }
-        throw annotateScopeRefusal(error, selected.id, check.name);
+        if (error?.code === "CLOUDFLARE_OAUTH_RESPONSE_INVALID" && !(error instanceof CloudflareOAuthSessionError)) {
+          const invalid = oauthError(error.code, "preflight", error.message);
+          if (error.reservationAttempted === true) invalid.reservationAttempted = true;
+          error = invalid;
+        }
+        throw annotatePreflightFailure(error, selected.id, check.name);
       }
     } else {
       try {
-        await cloudflareGet(`/accounts/${selected.id}${check.suffix}`, token, options);
+        const body = await cloudflareGet(`/accounts/${selected.id}${check.suffix}`, token, options);
+        // R2 lists buckets inside an object. The four other product lists are arrays.
+        if (setupPreflight && check.name !== "r2" && !Array.isArray(body.result)) {
+          throw oauthError("CLOUDFLARE_OAUTH_RESPONSE_INVALID", "preflight", "Cloudflare returned an invalid product list");
+        }
       } catch (error) {
-        throw annotateScopeRefusal(error, selected.id, check.name);
+        throw annotatePreflightFailure(error, selected.id, check.name);
       }
     }
     checks.push(check.name);
@@ -1018,7 +1194,7 @@ export async function withCloudflareOAuthSession({
   const profile = requestedProfile({ profile: savedProfile, installIdentity });
   const boundAccountId = cleanAccountId(expectedAccountId, { required: false });
   if (reauthorize) {
-    createCloudflareOAuthProfile({ profile, ...options });
+    await createCloudflareOAuthProfile({ profile, ...options });
   } else if (!readOnlyExistingProfile) {
     enableCloudflareOAuthKeyring(options);
   }
@@ -1029,7 +1205,12 @@ export async function withCloudflareOAuthSession({
     ...options,
   });
   try {
-    const accounts = await listCloudflareOAuthAccounts(token, options);
+    let accounts;
+    try {
+      accounts = await listCloudflareOAuthAccounts(token, options);
+    } catch (error) {
+      throw annotatePreflightFailure(error, boundAccountId, "accounts");
+    }
     const account = await selectCloudflareOAuthAccount(accounts, {
       expectedAccountId: boundAccountId,
       prompt,

@@ -264,6 +264,28 @@ test("profile authorization pins Wrangler 4.131.1, keyring, scopes, browser call
   assert.equal(authorize.args.includes("default"), false);
 });
 
+test("approval displays elapsed time and clears its progress timer when Wrangler finishes", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval", "Date"], now: 0 });
+  const lines = [];
+  let finish;
+  const pending = createCloudflareOAuthProfile({
+    installIdentity: INSTALL_ID,
+    showApprovalProgress: true,
+    platformName: "darwin",
+    processRunner: (_command, args) => args.includes("create")
+      ? new Promise(resolve => { finish = resolve; }) : { status: 0 },
+    writeLine: line => lines.push(line),
+  });
+  await Promise.resolve();
+  t.mock.timers.tick(15_000);
+  assert.match(lines[0], /Cloudflare approval.*0s elapsed.*120s/);
+  assert.match(lines[1], /waiting for you to click Allow in the browser.*15s elapsed.*120s/);
+  finish({ status: 0 });
+  assert.equal(await pending, cloudflareOAuthProfileName(INSTALL_ID));
+  t.mock.timers.tick(30_000);
+  assert.equal(lines.length, 2);
+});
+
 test("pinned Wrangler cannot request Vectorize through wrangler auth create", () => {
   const source = readFileSync(resolve("node_modules/wrangler/wrangler-dist/cli.js"), "utf8");
   const start = source.indexOf("DefaultScopes = {");
@@ -498,6 +520,7 @@ test("token capture uses only exact named-profile JSON output, never argv/stdout
   ]);
   assert.equal(call.options.shell, true);
   assert.equal(call.options.stdio[1], "pipe");
+  assert.equal(call.options.env.WRANGLER_WRITE_LOGS, "false");
   assert.equal(call.options.env.CLOUDFLARE_AUTH_USE_KEYRING, "true");
   assert.equal(call.options.env.CLOUDFLARE_ACCOUNT_ID, ACCOUNT_A);
   assert.equal(call.args.at(-1), "--env-file=NUL");

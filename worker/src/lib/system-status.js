@@ -58,6 +58,7 @@ const SOURCE_LABELS = {
 
 /** Kinds are a small closed set and make a better fallback than a slug. */
 const KIND_LABELS = {
+  bank_activity: "Bank activity",
   upload: "Files you uploaded",
   drive: "Google Drive",
   message: "Messages",

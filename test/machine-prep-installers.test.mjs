@@ -1282,6 +1282,66 @@ test("both OS handoff launchers expose a no-side-effect decision probe and CLI f
   }
 });
 
+test("Windows handoff fallback does not pass a raw command line to PowerShell", () => {
+  const source = read("machine-prep/handoff/handoff-windows.ps1");
+  assert.doesNotMatch(source, /["']-Command["']/i);
+});
+
+test("Windows handoff fallback passes a UTF-16LE encoded command", () => {
+  const source = read("machine-prep/handoff/handoff-windows.ps1");
+  assert.match(source, /\$encodedCommand = \[Convert\]::ToBase64String\(\[Text\.Encoding\]::Unicode\.GetBytes\(\$command\)\)/);
+  assert.match(source, /"-EncodedCommand", \$encodedCommand/);
+});
+
+test("Windows handoff fallback preserves both path literals in PowerShell 5.1", {
+  skip: process.platform !== "win32" && "requires Windows PowerShell 5.1",
+}, () => {
+  const source = read("machine-prep/handoff/handoff-windows.ps1");
+  const fallbackStart = source.indexOf("\n$escapedClaude =");
+  assert.ok(fallbackStart > 0);
+  const fallback = source.slice(fallbackStart + 1);
+  const claudePath = String.raw`C:\Users\Front  Desk\.local\bin\claude.exe`;
+  const promptPath = String.raw`C:\Users\Owner` + "\u2019" + String.raw`s PC\message-windows.txt`;
+  const probe = `
+$ErrorActionPreference = 'Stop'
+if ($PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1) {
+  throw 'Expected Windows PowerShell 5.1'
+}
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+$claude = '${claudePath}'
+$PromptPath = 'C:\\Users\\Owner' + [char]0x2019 + 's PC\\message-windows.txt'
+function Start-Process($FilePath, $ArgumentList) {
+  if ($ArgumentList[-2] -cne '-EncodedCommand') { throw 'Expected -EncodedCommand' }
+  $decoded = [Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($ArgumentList[-1]))
+  $literals = [scriptblock]::Create($decoded).Ast.FindAll({
+    param($node)
+    $node -is [System.Management.Automation.Language.StringConstantExpressionAst] -and
+      $node.StringConstantType -eq 'SingleQuoted'
+  }, $true)
+  ConvertTo-Json -Compress -InputObject @($literals.Value)
+}
+${fallback}`;
+  const powershell = join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  const result = spawnSync(powershell, ["-NoProfile", "-NonInteractive", "-EncodedCommand",
+    Buffer.from(probe, "utf16le").toString("base64")], {
+    encoding: "utf8",
+    env: { SystemRoot: process.env.SystemRoot },
+    timeout: WINDOWS_POWERSHELL_PROCESS_TIMEOUT_MS,
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout), [claudePath, promptPath]);
+});
+
+test("Windows handoff controls match the reviewed base bytes", () => {
+  const source = readFileSync(join(HANDOFF, "handoff-windows.ps1"));
+  const fallbackStart = source.indexOf("$escapedClaude =");
+  assert.ok(fallbackStart > 0);
+  // Covers both test modes, the desktop handler, all markers, and the CLI refusal.
+  assert.equal(createHash("sha256").update(source.subarray(0, fallbackStart)).digest("hex"),
+    "26adf91c1994462a76c63a40f6a9dc660ce9d8de824a6173d2c9c3e60f7c9852");
+});
+
 test("macOS installer refuses an unsupported release after reaching its OS gate", bashBehaviorOptions(), () => {
   const preinstall = join(MAC_INSTALLER, "scripts", "preinstall");
   const home = realpathSync.native(mkdtempSync(join(ROOT, ".machine-prep-preinstall-home-")));

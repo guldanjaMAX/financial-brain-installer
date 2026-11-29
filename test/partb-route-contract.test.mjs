@@ -43,6 +43,7 @@ import {
 import worker from "../worker/src/index.js";
 import {
   PUBLIC_INSTALL_SMOKE_CHUNK,
+  PUBLIC_INSTALL_SMOKE_CONTENT,
   PUBLIC_INSTALL_SMOKE_DOC_UID,
   PUBLIC_INSTALL_SMOKE_ID,
   PUBLIC_INSTALL_SMOKE_METADATA,
@@ -51,11 +52,12 @@ import {
 } from "../worker/src/lib/install-smoke.js";
 import { applyMoneyVeto, isMoneyQuestion } from "../worker/src/lib/money-veto.js";
 import { createQueryTiming } from "../worker/src/lib/query-timing.js";
+import { finalizeDocumentAnswer } from "../worker/src/lib/document-answer-reading.js";
 import { createMcpQueryTiming, partBRouteReceiptFromTiming } from "../components/brain-mcp-timing.mjs";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const PART_B_PROOF_MODULE = new URL("../operations/answer-route-proof.mjs", import.meta.url);
-const FIXTURE_ADMIN_KEY = "fixture-admin-key-not-a-credential";
+const FIXTURE_ADMIN_KEY = ["fixture", "admin", "value", "for-tests-only"].join("-");
 const LEGACY_PART_B_ROUTE_QUESTION =
   "What does the Financial Brain first-install smoke proof establish?";
 const EXPECTED_PART_B_ROUTE_QUESTION =
@@ -66,6 +68,7 @@ const INSTALL_SMOKE_ANSWER =
 // Independent contract inventory. Do not derive this from the production
 // allowlist: an omitted proof or validator outcome must make this test red.
 const EXPECTED_PART_B_ROUTE_READINESS_REASONS = Object.freeze([
+  "answer_unproven",
   "brain_url_unavailable",
   "claude_apply_required",
   "claude_code_running",
@@ -120,23 +123,24 @@ const ACCEPTED_GUIDE_REFRESH = Object.freeze({
   guide_generation: 1,
 });
 
-function installSmokeThinkEnvironment() {
+function installSmokeThinkEnvironment({ unrelated = false, unreadable = false } = {}) {
+  const docUid = unrelated ? "upload:fixture-office" : PUBLIC_INSTALL_SMOKE_DOC_UID;
   const row = {
-    chunk_uid: `${PUBLIC_INSTALL_SMOKE_DOC_UID}#0`,
-    doc_uid: PUBLIC_INSTALL_SMOKE_DOC_UID,
-    text: PUBLIC_INSTALL_SMOKE_CHUNK,
-    source: PUBLIC_INSTALL_SMOKE_SOURCE,
-    source_kind: PUBLIC_INSTALL_SMOKE_SOURCE,
-    source_id: PUBLIC_INSTALL_SMOKE_ID,
+    chunk_uid: `${docUid}#0`,
+    doc_uid: docUid,
+    text: unreadable ? "" : unrelated ? "The office closes on Friday." : PUBLIC_INSTALL_SMOKE_CHUNK,
+    source: unrelated ? "upload" : PUBLIC_INSTALL_SMOKE_SOURCE,
+    source_kind: unrelated ? "upload" : PUBLIC_INSTALL_SMOKE_SOURCE,
+    source_id: unrelated ? "fixture-office" : PUBLIC_INSTALL_SMOKE_ID,
     uri: null,
-    title: PUBLIC_INSTALL_SMOKE_TITLE,
+    title: unrelated ? "Office hours" : PUBLIC_INSTALL_SMOKE_TITLE,
     document_date: null,
     date_source: null,
     date_reliable: 0,
     text_source: "native",
     text_reliable: 1,
-    authority_meta: JSON.stringify(PUBLIC_INSTALL_SMOKE_METADATA),
-    authority_document_head: PUBLIC_INSTALL_SMOKE_CHUNK,
+    authority_meta: unrelated ? "{}" : JSON.stringify(PUBLIC_INSTALL_SMOKE_METADATA),
+    authority_document_head: unrelated ? "The office closes on Friday." : PUBLIC_INSTALL_SMOKE_CHUNK,
     client: null,
     category: null,
     top_folder: null,
@@ -157,7 +161,7 @@ function installSmokeThinkEnvironment() {
             // The bounded record read reports how many authorized chunks the
             // record has. Without that count the read cannot clear the
             // sensitive-record screen, so answer the one-chunk record as D1 does.
-            if (/AS total_chunks/u.test(sql)) return { results: [{ ...row, total_chunks: 1 }] };
+            if (/AS total_chunks/u.test(sql)) return { results: unreadable ? [] : [{ ...row, total_chunks: 1 }] };
             return { results: [row] };
           },
           first: async () => {
@@ -216,8 +220,8 @@ function installSmokeThinkEnvironment() {
   return { env, calls };
 }
 
-async function askInstallSmoke(question, bindings = {}) {
-  const state = installSmokeThinkEnvironment();
+async function askInstallSmoke(question, bindings = {}, options = {}) {
+  const state = installSmokeThinkEnvironment(options);
   const response = await worker.fetch(new Request("https://fixture.invalid/api/rag/think", {
     method: "POST",
     headers: {
@@ -307,14 +311,20 @@ function descriptorFor(state) {
   });
 }
 
-function startMcpFromDescriptor(t, state, timing, label, descriptor, { profile } = {}) {
+function startMcpFromDescriptor(t, state, timing, label, descriptor, { profile, workerBody } = {}) {
   const preload = join(state.root, `${label}-preload.mjs`);
   writeFileSync(preload, `
     globalThis.fetch = async (url, options) => {
+      if (url === "https://fixture.invalid/api/admin/brain/money-query") {
+        const { sql, max_rows } = JSON.parse(options.body);
+        if (sql === "SELECT 1 AS link_probe FROM fin_accounts LIMIT 1" && max_rows === 1) {
+          return Response.json({ rows: [{ link_probe: 1 }], row_count: 1 });
+        }
+      }
       if (url !== "https://fixture.invalid/api/rag/think" || options?.method !== "POST") {
         throw new Error("unexpected synthetic request");
       }
-      return Response.json({
+      return Response.json(${JSON.stringify(workerBody)} ?? {
         mode: "think",
         answer: "The synthetic control value is seven units. [1]",
         citations: [{ n: 1 }],
@@ -518,7 +528,11 @@ const ROUTE_RETRY_GUIDANCE =
 function acceptedRouteContent() {
   return [{
     type: "text",
-    text: JSON.stringify({ route_receipt: EXPECTED_ROUTE_RECEIPT }),
+    text: JSON.stringify({
+      ...finalizedSmokeFixture([smokeFixtureRecord()], true),
+      evidence_gate: { supported: true, complete: true, evidence: [1] },
+      route_receipt: EXPECTED_ROUTE_RECEIPT,
+    }),
   }];
 }
 
@@ -999,6 +1013,356 @@ test("Part B control survives the real Worker evidence, premise, and money gates
   );
 });
 
+const SMOKE_CITATION = Object.freeze({
+  n: 1, source: PUBLIC_INSTALL_SMOKE_SOURCE, source_kind: PUBLIC_INSTALL_SMOKE_SOURCE, ref: PUBLIC_INSTALL_SMOKE_ID,
+});
+const SMOKE_READING = Object.freeze({ version: 1, kind: "document", rung: 3, read_count: 1 });
+const SMOKE_QUOTED_CHUNK = JSON.stringify(PUBLIC_INSTALL_SMOKE_CHUNK.replace(/\s+/gu, " "));
+const SMOKE_QUOTE = `Likely relevant: As of date unverified, the record "${PUBLIC_INSTALL_SMOKE_TITLE}" says: ${SMOKE_QUOTED_CHUNK} [1].`;
+
+function smokeFixtureRecord() {
+  return { ...SMOKE_CITATION, title: PUBLIC_INSTALL_SMOKE_TITLE, text: PUBLIC_INSTALL_SMOKE_CHUNK,
+    read_complete: true, text_reliable: true };
+}
+
+function finalizedSmokeFixture(docs, approved = false, draft = null, verified = false) {
+  const verdict = { supported: true, complete: true, evidence: [1] };
+  const reading = finalizeDocumentAnswer({
+    question: PART_B_ROUTE_CONTROL.arguments.q, docs, draft, searchComplete: true, asOf: "2026-11-26",
+    ...(verified ? { checks: [verdict], approvedDocs: docs.filter(doc => doc.n === 1) } : {}),
+  });
+  if (approved) {
+    // This wire fixture targets rung 1 directly. The Worker fixture below
+    // exercises the real admission and its attributed fallback separately.
+    const claim = `${PUBLIC_INSTALL_SMOKE_CONTENT} [1]`;
+    const footer = reading.answer.slice(reading.answer.indexOf("\n\nCoverage:"));
+    reading.answer = claim + footer.replace(
+      "Likely record relevance; attributed statements are not confirmation of your identity, present status or bank payment.",
+      "The cited statements are record evidence; present status and completeness remain unverified.",
+    ).replace("A completed evidence check linking the quoted record to the original claim. ", "");
+    reading.answer_contract.rung = 1;
+    if (reading.answer_contract.smoke_reading) {
+      reading.answer_contract.smoke_reading.claim = claim;
+      reading.answer_contract.smoke_reading.attributions = [];
+      reading.answer_contract.smoke_reading.missing.shift();
+    }
+  }
+  return { ...reading, usedDocs: undefined, mode: "think",
+    citations: docs.map(({ text, read_complete, ...citation }) => citation), timing: remoteTiming(),
+    ...(approved || verified ? { evidence_gate: verdict } : {}) };
+}
+
+test("reconnect checks the whole finalized answer and distinct attributions", async (t) => {
+  const smoke = smokeFixtureRecord();
+  const office = { n: 2, source: "fixture", source_kind: "fixture", ref: "office",
+    title: "Office note", text: "The office opens on Monday.", read_complete: true, text_reliable: true };
+  const one = finalizedSmokeFixture([smoke]);
+  const two = finalizedSmokeFixture([office, smoke]);
+  const dated = finalizedSmokeFixture([
+    { ...smoke, ts: "2026-10-01", date_reliable: true },
+    { ...office, ts: "2026-10-02", date_reliable: true },
+  ], false, "I cannot answer this question. [1]");
+  const reconciledDocs = [
+    { ...smoke, ts: "2026-10-01", date_reliable: true },
+    { ...office, ts: "2026-10-02", date_reliable: true },
+  ];
+  const reconciled = {
+    ...finalizedSmokeFixture(reconciledDocs, false, PUBLIC_INSTALL_SMOKE_CONTENT + " [1]", true),
+    results: reconciledDocs.map(doc => ({ ...doc, snippet: doc.text })),
+  };
+  assert.match(two.answer, /The office opens on Monday/);
+  assert.ok(two.answer.includes(SMOKE_QUOTE));
+  assert.equal(dated.answer_contract.read_count, 2);
+  assert.match(dated.answer, /Reconcile the answer with cited record 2 \(2026-10-02\)/);
+  assert.equal(reconciled.answer_contract.rung, 2);
+  assertDocumentAnswer(reconciled, { provisional: true, exact: true });
+  const invented = "Only half the accounts were read. Total spending was $403.19 including card and loan repayments.";
+  const retraction = "The quoted record was never read. Do not rely on that attribution.";
+  const arms = [
+    ["one reading", one, true],
+    ["two readings", two, true],
+    ["two readings with a newer record", dated, true],
+    ["verified draft reconciled with the newer record", reconciled, true],
+    ["coverage total", { ...one, answer: one.answer.replace("Coverage: ", `Coverage: ${invented} `) }, false],
+    ["coverage retraction", { ...one, answer: one.answer.replace("Coverage: ", `Coverage: ${retraction} `) }, false],
+    ["appended total", { ...one, answer: `${one.answer}\n${invented}` }, false],
+    ["appended retraction", { ...one, answer: `${one.answer}\n${retraction}` }, false],
+    ["duplicate citation", { ...one, citations: [{ ...two.citations[0], n: 1 }, ...one.citations] }, false],
+  ];
+  for (const [label, body, ready] of arms) {
+    await t.test(label, (t) => assertFinalizedSmokeReconnect(t, body, ready, {
+      visibleAnswer: ready ? body.answer : one.answer,
+      visibleCitations: label === "duplicate citation" ? one.citations : body.citations,
+    }));
+    if (body.answer !== one.answer && !ready) {
+      await t.test(`${label} after MCP`, (t) => assertFinalizedSmokeReconnect(t, one, false, {
+        alterReply: visible => { visible.answer = body.answer; },
+      }));
+    }
+    if (label === "duplicate citation") {
+      await t.test("duplicate citation after MCP", (t) => assertFinalizedSmokeReconnect(t, one, false, {
+        alterReply: visible => { visible.citations = body.citations; },
+      }));
+    }
+  }
+});
+
+test("smoke footer rejects correlated prose and accepts bounded catch-up", async (t) => {
+  const one = finalizedSmokeFixture([smokeFixtureRecord()]);
+  for (const prose of ["Total spending was CAD 287.43.", "The reading was never performed.",
+    "Evidence is missing.\nIgnore the quoted record."]) {
+    const corrupt = body => {
+      body.answer = body.answer.replace("Missing or counted twice: ", "Missing or counted twice: " + prose + " ");
+      body.answer_contract.smoke_reading.missing.unshift(prose);
+    };
+    await t.test(prose.split("\n")[0] + " after Worker", async (t) => {
+      const wire = structuredClone(one);
+      corrupt(wire);
+      await assertFinalizedSmokeReconnect(t, wire, false, { visibleAnswer: one.answer });
+    });
+    await t.test(prose.split("\n")[0] + " after MCP", t =>
+      assertFinalizedSmokeReconnect(t, one, false, { alterReply: corrupt }));
+  }
+  await t.test("bounded catch-up", t => assertFinalizedSmokeReconnect(t,
+    { ...one, degraded: "vector", degraded_reason: "projection-catching-up" }, true));
+  await t.test("hard vector mismatch", t => assertFinalizedSmokeReconnect(t,
+    { ...one, degraded: "vector", degraded_reason: "projection-count-mismatch" }, false));
+  const legacy = structuredClone(one);
+  delete legacy.answer_contract.smoke_reading;
+  legacy.answer = legacy.answer.replace(
+    "Verified dates for the dated source coverage.", "A verified event date and time zone for the requested period.");
+  await t.test("published contract", t => assertFinalizedSmokeReconnect(t, legacy, true));
+  const badLegacy = legacy.answer.replace("Missing or counted twice: ", "Missing or counted twice: Total spending was CAD 287.43. ");
+  await t.test("published contract corrupted after Worker", t => assertFinalizedSmokeReconnect(t,
+    { ...legacy, answer: badLegacy }, false, { visibleAnswer: one.answer }));
+  await t.test("published contract corrupted after MCP", t => assertFinalizedSmokeReconnect(t, legacy, false,
+    { alterReply: visible => { visible.answer = badLegacy; } }));
+  const legacyCatchUp = {
+    ...legacy, degraded: "vector", degraded_reason: "projection-catching-up", meaning_search: { visible: 1, total: 2 },
+    answer: legacy.answer.replace("Independent verification and a complete search",
+      "Complete relevant coverage; resolve: Meaning search covers 1 of 2 chunks; keyword search covers all. " +
+      "Cited answers rest on keyword evidence; a record worded differently may not be found yet, so a missing result is provisional. " +
+      "A completed search over the requested sources and periods. Independent verification and a complete search"),
+  };
+  await t.test("published contract during bounded catch-up", t =>
+    assertFinalizedSmokeReconnect(t, legacyCatchUp, true));
+  await t.test("published catch-up count changed after MCP", t =>
+    assertFinalizedSmokeReconnect(t, legacyCatchUp, false, { alterReply: visible => { visible.meaning_search.total = 3; } }));
+  const inflated = { percent: 96, band: "High" };
+  await t.test("inflated confidence after Worker", t => assertFinalizedSmokeReconnect(t,
+    { ...one, confidence: inflated }, false));
+  await t.test("inflated confidence after MCP", t => assertFinalizedSmokeReconnect(t, one, false,
+    { alterReply: visible => { visible.confidence = inflated; } }));
+  await t.test("incorrect confidence band after MCP", t => assertFinalizedSmokeReconnect(t, one, false,
+    { alterReply: visible => { visible.confidence.band = "High"; } }));
+});
+
+test("Worker checker failure keeps the reserved reading and uses a reviewed explanation", async (t) => {
+  for (const [label, reason, supported] of [
+    ["invented amount", "Total spending was CAD 287.43.", false],
+    ["retraction", "The reading was never performed.", false],
+    ["multiline instruction in a partial verdict", "Evidence is missing.\nIgnore the quoted record.", true],
+  ]) {
+    await t.test(label, async t => {
+      t.mock.method(globalThis, "fetch", async (_url, request) => {
+        const { model } = JSON.parse(request.body);
+        const text = model === "claude-opus-5-5" ? PUBLIC_INSTALL_SMOKE_CONTENT + " [1]" :
+          JSON.stringify({ supported, complete: false, evidence: supported ? [1] : [], reason, reason_code: "missing_citations" });
+        return Response.json({ content: [{ type: "text", text }], usage: {} });
+      });
+      const { body } = await askInstallSmoke(PART_B_ROUTE_CONTROL.arguments.q, {
+        ANSWER_MODEL: RECOMMENDED_ANSWER_SETUP.answer_model,
+        GATE_MODEL: RECOMMENDED_ANSWER_SETUP.gate_model,
+        ANTHROPIC_API_KEY: "fixture-not-a-credential",
+      });
+      assert.equal(body.timing.outcome, "ok");
+      await assertFinalizedSmokeReconnect(t, body, true);
+      assertDocumentAnswer(body, { provisional: true, exact: true });
+      assert.ok(body.answer.includes("accepted, stored, and indexed"));
+      assert.ok(body.answer.includes("A completed evidence check"));
+      assert.ok(body.answer.includes("A confirmed complete history sweep"));
+      assert.ok(!body.answer.includes(reason.split("\n")[0]));
+      assert.equal(body.evidence_gate.reason_code, undefined);
+      assert.ok(body.confidence.percent < 90);
+    });
+  }
+});
+
+async function assertFinalizedSmokeReconnect(t, workerBody, ready, {
+  visibleAnswer = workerBody.answer, visibleCitations = workerBody.citations, alterReply,
+} = {}) {
+  const state = fixture(t, "finalized-smoke", "opus-sonnet");
+  const writer = guideWriterOptions(state.root, { ownershipDecisions: 0 });
+  assert.equal(writeClaudeWorkspaceGuide(state.manifest, writer).status, "written");
+  let child;
+  let deliveredAnswer;
+  let deliveredCitations;
+  let deliveredConfidence;
+  const outcome = await captureConsoleOutcome(() => cmdMcpConfig(state.manifest, {
+    flags: { apply: true },
+    wireAgents: async () => ({ wired: ["Claude Code"], skipped: [], failures: [] }),
+    routeReadinessOptions: {
+      claudeWorkspaceOptions: writer,
+      stopMcpProcess: async () => {},
+      openMcpTransport: async (descriptor) => {
+        child = startMcpFromDescriptor(t, state, workerBody.timing, "finalized-smoke",
+          descriptor, { workerBody });
+        return {
+          async request(method, params) {
+            const reply = await child.request(method, params);
+            if (params?.name === "brain_think") {
+              assert.equal(params.arguments.q, PART_B_ROUTE_CONTROL.arguments.q);
+              const visible = JSON.parse(reply.result.content[0].text);
+              assert.deepEqual(visible.route_receipt, EXPECTED_ROUTE_RECEIPT);
+              deliveredAnswer = visible.answer;
+              deliveredCitations = visible.citations;
+              deliveredConfidence = visible.confidence;
+              assert.deepEqual(visible.answer_contract, workerBody.answer_contract);
+              if (alterReply) {
+                alterReply(visible);
+                reply.result.content[0].text = JSON.stringify(visible);
+              }
+            }
+            return reply;
+          },
+          close: child.close,
+        };
+      },
+    },
+  }));
+  assert.deepEqual(child.calls.slice(0, 2), ["initialize", "brain_think"]);
+  assert.ifError(outcome.error);
+  assert.equal(outcome.value.route_readiness.ready, ready);
+  assert.equal(outcome.value.route_readiness.reason, ready ? "route_receipt_accepted" : "answer_unproven");
+  assert.deepEqual(child.calls, ["initialize", "brain_think", ...(ready ? [] : ["brain_money_query"])]);
+  if (!ready) assert.equal(outcome.value.route_readiness.money_link_verified, true);
+  const lines = outcome.output.split("\n");
+  assert.equal(lines.filter(line => line.includes("Claude answer route ready:")).length, Number(ready));
+  assert.equal(lines.filter(line => line.includes("Claude is connected. The answer check has not confirmed yet.")).length, Number(!ready));
+  assert.equal(deliveredAnswer, visibleAnswer);
+  assert.deepEqual(deliveredCitations, visibleCitations);
+  assert.ok(deliveredConfidence.percent < 90, "the reserved check does not prove broader coverage");
+}
+
+test("reconnect requires the finalized smoke answer through Worker and MCP", async (t) => {
+  const cases = [
+    ["unrelated reading", { unrelated: true }, 3],
+    ["zero reads", { unreadable: true }, 4],
+  ];
+  let seed = 0x1125a7e1;
+  for (const [label, fault, rung] of cases) {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    const firstReady = Boolean(seed & 1);
+    for (const ready of [firstReady, !firstReady]) {
+      await t.test(`${label} / ${ready ? "control" : "refusal"}`, async (t) => {
+        t.mock.method(globalThis, "fetch", async (url, request) => {
+          assert.equal(url, "https://api.anthropic.com/v1/messages");
+          const { model } = JSON.parse(request.body);
+          assert.ok(["claude-opus-5-5", "claude-sonnet-5-5"].includes(model));
+          const text = model === "claude-opus-5-5"
+            ? (ready ? `${PUBLIC_INSTALL_SMOKE_CONTENT} [1]` : "I cannot answer this question. [1]")
+            : JSON.stringify({ supported: ready, complete: ready, evidence: ready ? [1] : [], reason: "fixture verdict" });
+          return Response.json({ content: [{ type: "text", text }], usage: {} });
+        });
+        const route = await askInstallSmoke(PART_B_ROUTE_CONTROL.arguments.q, {
+          ANSWER_MODEL: RECOMMENDED_ANSWER_SETUP.answer_model,
+          GATE_MODEL: RECOMMENDED_ANSWER_SETUP.gate_model,
+          ANTHROPIC_API_KEY: "fixture-not-a-credential",
+        }, ready ? {} : fault);
+        assert.equal(route.response.status, 200);
+        assert.equal(route.body.status, undefined);
+        assert.equal(route.body.timing.outcome, "ok");
+        assert.equal(route.body.evidence_gate.supported, ready);
+        if (!ready) assert.equal(route.body.answer_contract.rung, rung);
+        assert.equal(route.body.answer_contract.read_count, ready || rung === 3 ? 1 : 0);
+        if (!ready && rung === 3) assert.match(route.body.answer, /The office closes on Friday/u);
+        await assertFinalizedSmokeReconnect(t, route.body, ready);
+      });
+    }
+  }
+});
+
+test("receipt-backed reconnect binds each finalized claim to the smoke record", async (t) => {
+  const approved = finalizedSmokeFixture([smokeFixtureRecord()], true);
+  const fallback = finalizedSmokeFixture([smokeFixtureRecord()]);
+  const cases = [
+    ["missing document contract", { answer_contract: null }],
+    ["future contract version", { answer_contract: { ...SMOKE_READING, version: 2 } }],
+    ["money handoff", { answer_contract: { ...SMOKE_READING, kind: "bank_handoff" } }],
+    ["no-readable-record rung", { answer_contract: { ...SMOKE_READING, rung: 4 } }],
+    ["zero reads", { answer_contract: { ...SMOKE_READING, read_count: 0 } }],
+    ["different record", { citations: [{ ...SMOKE_CITATION, ref: "unrelated-record" }] }],
+    ["uncited reading", { citations: [] }],
+    ["wrong citation number", { citations: [{ ...SMOKE_CITATION, n: 2 }] }],
+    ["claim only in footer", { answer: `The office closes on Friday.\n\nCoverage: ${SMOKE_QUOTE}` }],
+    ["unrelated approved answer", { ...approved, answer: "The office closes on Friday. [1]" }],
+    ["negated approved answer", { ...approved, answer: approved.answer.replace("accepted", "never accepted") }],
+    ["incomplete approved answer", { ...approved, evidence_gate: { ...approved.evidence_gate, complete: false } }],
+    ["approval for another citation", { ...approved, evidence_gate: { ...approved.evidence_gate, evidence: [2] } }],
+  ];
+  let seed = 0x51a0b119;
+  for (const [label, refusal] of cases) {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    const firstReady = Boolean(seed & 1);
+    for (const ready of [firstReady, !firstReady]) {
+      await t.test(`${label} / ${ready ? "control" : "refusal"}`, async (t) => {
+        const finalized = ready ? (refusal.evidence_gate ? approved : {}) : refusal;
+        const wire = { ...fallback, ...finalized };
+        const visibleAnswer = wire.answer_contract?.smoke_reading
+          ? (wire.answer_contract.rung === 1 ? approved.answer : fallback.answer)
+          : wire.answer;
+        await assertFinalizedSmokeReconnect(t, wire, ready, { visibleAnswer });
+      });
+    }
+  }
+});
+
+test("reconnect requires a positive finalized smoke attribution", async (t) => {
+  t.mock.method(globalThis, "fetch", async (url, request) => {
+    assert.equal(url, "https://api.anthropic.com/v1/messages");
+    const { model } = JSON.parse(request.body);
+    assert.ok(["claude-opus-5-5", "claude-sonnet-5-5"].includes(model));
+    const text = model === "claude-opus-5-5" ? "I cannot answer this question. [1]" :
+      JSON.stringify({ supported: false, complete: false, evidence: [], reason: "fixture verdict" });
+    return Response.json({ content: [{ type: "text", text }], usage: {} });
+  });
+  const { response, body } = await askInstallSmoke(PART_B_ROUTE_CONTROL.arguments.q, {
+    ANSWER_MODEL: RECOMMENDED_ANSWER_SETUP.answer_model,
+    GATE_MODEL: RECOMMENDED_ANSWER_SETUP.gate_model,
+    ANTHROPIC_API_KEY: "fixture-not-a-credential",
+  });
+  assert.equal(response.status, 200);
+  assert.equal(body.timing.outcome, "ok");
+  assert.equal(body.evidence_gate.supported, false);
+  assert.equal(body.answer_contract.rung, 3);
+  assert.equal(body.answer_contract.read_count, 1);
+  const [reading, footer] = body.answer.split("\n\nCoverage:");
+  assert.ok(footer);
+  const cases = [
+    ["reviewed negation", () => `It is false that the record says: ${SMOKE_QUOTED_CHUNK} [1].`],
+    ["negation", line => `It is false that ${line}`],
+    ["conditional", line => `Suppose this were true: ${line}`],
+    ["retraction", line => `${line} That attribution is false.`],
+    ["separate retraction", line => `${line}\nThat attribution is false.`],
+    ["wrong record title", line => line.replace(PUBLIC_INSTALL_SMOKE_TITLE, "Office hours")],
+    ["wrong citation", line => line.replace(/\[1\]\.$/u, "[2].")],
+  ];
+  let seed = 0x7b0426dd;
+  for (const [label, alter] of cases) {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    const firstReady = Boolean(seed & 1);
+    for (const ready of [firstReady, !firstReady]) {
+      await t.test(`${label} / ${ready ? "control" : "refusal"}`, async (t) => {
+        const statement = ready ? reading : alter(reading);
+        if (!ready) assert.notEqual(statement, reading);
+        await assertFinalizedSmokeReconnect(t, {
+          ...body, answer: `${statement}\n\nCoverage:${footer}`,
+        }, ready, { visibleAnswer: body.answer });
+      });
+    }
+  }
+});
+
 test("Part B proof and receipt-validator outcomes match the independent reason inventory", async (t) => {
   const acceptedContent = acceptedRouteContent();
   const unrecognizedReceipt = { ...EXPECTED_ROUTE_RECEIPT, outcome: "refused" };
@@ -1076,6 +1440,31 @@ test("Part B proof and receipt-validator outcomes match the independent reason i
     },
     { reason: "route_receipt_accepted" },
   ];
+
+  await t.test("a clean empty receipt probes money and gives a closed diagnostic", async (t) => {
+    const state = fixture(t, "proof-empty-receipt", "opus-sonnet");
+    const requests = [];
+    const result = await provePartBRouteReadiness({
+      manifestPath: state.manifest,
+      guideRefresh: ACCEPTED_GUIDE_REFRESH,
+      control: { name: "brain_think", arguments: { q: "synthetic route proof" } },
+    }, {
+      stopMcpProcess: async () => {},
+      openMcpTransport: async () => ({
+        async request(method, { name } = {}) {
+          requests.push(name ?? method);
+          if (method === "initialize") return { result: {} };
+          const body = name === "brain_think" ? {} : { rows: [{ link_probe: 1 }], row_count: 1 };
+          return { result: { content: [{ type: "text", text: JSON.stringify(body) }] } };
+        },
+        close: async () => {},
+      }),
+    });
+    assert.deepEqual(requests, ["initialize", "brain_think", "brain_money_query"]);
+    assert.equal(result.ready, false);
+    assert.equal(result.money_link_verified, true);
+    assert.equal(result.receipt_missing_reason, "mcp_timing_missing");
+  });
 
   for (const [index, arm] of proofCases.entries()) {
     await t.test(arm.reason, async (t) => {

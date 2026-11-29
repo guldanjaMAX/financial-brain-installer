@@ -33,13 +33,11 @@ async function dailyDefinition(m) {
   }, options);
 }
 
-test("the no-QuickBooks daily definition pins Windows authorization version 2", async () => {
+test("the no-QuickBooks daily definition pins Windows authorization version 4", async () => {
   const definition = await dailyDefinition(fixture);
-  // Windows authorization changed intentionally so failed version-1 installs
-  // are replaced once; keep exact hashes for the new daily-only contract.
-  assert.equal(definition.contract_version, 2);
-  assert.equal(definition.definition_hash, "sha256:262451cfc70bbfcd73a5cb0f6c406938fdd63acf9cfd386b39092b5b949dbc15");
-  assert.equal(definition.native_definition_hash, "sha256:76a977c3ae491a084865f23a9f3b4924d66d79b843d545f0b8f1de16e18aba82");
+  assert.equal(definition.contract_version, 4);
+  assert.equal(definition.definition_hash, "sha256:a241774cae6e10ae4e8d2e62b6771bd69fc06f5fecc9d5a6fcddf199f48e21d1");
+  assert.equal(definition.native_definition_hash, "sha256:27015f1f165dbab480aecad40f18d1049d4486e57c8835884c4b82fa0f756a71");
 });
 
 test("one-shot task carries a bounded visible interactive invocation", () => {

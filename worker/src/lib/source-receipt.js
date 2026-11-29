@@ -62,7 +62,7 @@ export function providerNoChangeCheckAt(kind, run) {
   // Gmail can finish a label/deletion-only window without accepting a body.
   // Nonempty policy-only checks need the explicit saved cursor boundary.
   if (!["imessage", "whatsapp"].includes(kind) && run.files_seen !== 0 &&
-      !(kind === "gmail" && run.provider_check_complete === true)) return null;
+      !(["drive", "gmail"].includes(kind) && run.provider_check_complete === true)) return null;
   if (!["docs_added", "docs_updated", "docs_unchanged", "docs_refused", "docs_failed"]
     .every(field => run[field] === 0)) return null;
   const started = typeof run.started_at === "string" ? Date.parse(run.started_at) : NaN;
@@ -74,10 +74,18 @@ export function providerNoChangeCheckAt(kind, run) {
 // Reuse the existing durable refusal_reason column with a versioned, closed
 // aggregate. It carries no document identities or arbitrary provider strings.
 const PROVIDER_WITHHELD_PREFIX = "provider_withheld_v1:";
-const PROVIDER_KINDS = new Set(["gmail", "microsoft", "slack", "notion", "dropbox", "hubspot", "quickbooks"]);
+const PROVIDER_KINDS = new Set(["drive", "gmail", "microsoft", "slack", "notion", "dropbox", "hubspot", "quickbooks"]);
+const DRIVE_SET_ASIDE_REASONS = Object.freeze({
+  drive_file_unsupported_type: "unsupported file type",
+  drive_file_no_text: "media or binary files contain no readable text",
+  drive_file_too_large: "exceeds the size limit",
+  drive_file_low_quality: "extracted text is unreadable",
+});
+
 export const PROVIDER_WITHHELD_REASON_CODES = Object.freeze([
   "calendar_event_incomplete",
   "credential_detected",
+  ...Object.keys(DRIVE_SET_ASIDE_REASONS),
   "microsoft_file_file_too_large",
   "microsoft_file_unsupported_file_type",
   "microsoft_file_unreadable_file",
@@ -130,14 +138,23 @@ export function providerSetAsideOwnerCopy(run) {
   if (calendar) causes.push(`${calendar} incomplete calendar ${calendar === 1 ? "item" : "items"} queued for retry`);
   if (credentials) causes.push(`${credentials} ${credentials === 1 ? "item" : "items"} held by the credential safety check for review`);
   for (const [code, count] of Object.entries(aggregate.reasons)) {
+    if (Object.hasOwn(DRIVE_SET_ASIDE_REASONS, code)) causes.push(`${count} ${DRIVE_SET_ASIDE_REASONS[code]}`);
     if (code.startsWith("microsoft_file_")) causes.push(`${count} Microsoft ${count === 1 ? "file" : "files"} skipped: ${code.slice(15).replaceAll("_", " ")}`);
   }
-  return `${aggregate.count} ${aggregate.count === 1 ? "item" : "items"} set aside (${causes.join("; ")})`;
+  const noun = Object.keys(aggregate.reasons).every(code => Object.hasOwn(DRIVE_SET_ASIDE_REASONS, code)) ? "file" : "item";
+  return `${aggregate.count} ${noun}${aggregate.count === 1 ? "" : "s"} set aside (${causes.join("; ")})`;
 }
 
 export function providerWithheldReason(value) {
   const aggregate = normalizeProviderWithheldReasons(value);
   return aggregate ? `${PROVIDER_WITHHELD_PREFIX}${JSON.stringify(aggregate.reasons)}` : null;
+}
+
+function reasonAllowedForProvider(code, kind) {
+  if (Object.hasOwn(DRIVE_SET_ASIDE_REASONS, code)) return kind === "drive";
+  if (kind === "drive") return false;
+  if (code === "calendar_event_incomplete" || code.startsWith("microsoft_file_")) return kind === "microsoft";
+  return true;
 }
 
 export function parseProviderWithheldReason(value, kind, refused) {
@@ -147,7 +164,7 @@ export function parseProviderWithheldReason(value, kind, refused) {
     const aggregate = normalizeProviderWithheldReasons(reasons);
     if (!aggregate || providerWithheldReason(aggregate.reasons) !== value ||
         !Number.isSafeInteger(refused) || aggregate.count !== refused ||
-        (Object.keys(aggregate.reasons).some(code => code === "calendar_event_incomplete" || code.startsWith("microsoft_file_")) && kind !== "microsoft")) return null;
+        Object.keys(aggregate.reasons).some(code => !reasonAllowedForProvider(code, kind))) return null;
     return aggregate;
   } catch { return null; }
 }
@@ -159,9 +176,9 @@ export function providerWithheldCheckAt(kind, run) {
       run.provider_check_complete !== true || run.metrics_version !== 1 || run.docs_failed !== 0 ||
       !Number.isSafeInteger(run.docs_withheld) || run.docs_withheld <= 0 || run.docs_withheld !== run.docs_refused ||
       !aggregate || aggregate.count !== run.docs_withheld ||
-      (Object.keys(aggregate.reasons).some(code => code === "calendar_event_incomplete" || code.startsWith("microsoft_file_")) && kind !== "microsoft") || run.error) return null;
+      Object.keys(aggregate.reasons).some(code => !reasonAllowedForProvider(code, kind)) || run.error) return null;
   if (!["files_seen", "docs_added", "docs_updated", "docs_unchanged"]
-      .every(field => Number.isSafeInteger(run[field]) && run[field] >= 0) || run.files_seen <= 0) return null;
+      .every(field => Number.isSafeInteger(run[field]) && run[field] >= 0) || (run.files_seen === 0 && kind !== "drive")) return null;
   const started = typeof run.started_at === "string" ? Date.parse(run.started_at) : NaN;
   const finished = typeof run.finished_at === "string" ? Date.parse(run.finished_at) : NaN;
   return Number.isFinite(started) && Number.isFinite(finished) && finished >= started
@@ -490,4 +507,115 @@ export async function resolveSourceKind(env, {
 
 export function isSourceKindConflict(error) {
   return error?.code === SOURCE_KIND_CONFLICT;
+}
+
+// SQLite applies the same omission suffix grammar to incoming receipts and
+// legacy ingest events. The first delimiter anchors the count, so a second
+// occurrence cannot replace an earlier field.
+function omissionCount(detail) {
+  return `(
+    WITH tail(value) AS (
+      SELECT substr(${detail}, instr(${detail}, '; unreadable=') + length('; unreadable='))
+       WHERE ${detail} GLOB 'gmail *; unreadable=*'
+         AND instr(${detail}, char(0)) = 0
+         AND instr(${detail}, '; withheld_for_secrets=') > instr(${detail}, '; unreadable=')
+         AND instr(${detail}, '; more_history=') < instr(${detail}, '; withheld_for_secrets=')
+         AND (instr(${detail}, '; more_history=') = 0 OR
+              instr(${detail}, '; more_history=') > instr(${detail}, '; unreadable='))
+         AND (instr(${detail}, '; saved_mail_check=') = 0 OR
+              instr(${detail}, '; saved_mail_check=') > instr(${detail}, '; withheld_for_secrets='))
+    ), fields(unreadable, flags, remainder) AS (
+      SELECT substr(value, 1, instr(value, ';') - 1),
+             substr(value, instr(value, ';'), instr(value, '; withheld_for_secrets=') - instr(value, ';')),
+             substr(value, instr(value, '; withheld_for_secrets=') + length('; withheld_for_secrets='))
+        FROM tail
+    ), counts(unreadable, flags, withheld) AS (
+      SELECT unreadable, flags, CASE WHEN substr(remainder, -length('; saved_mail_check=1')) = '; saved_mail_check=1'
+        THEN substr(remainder, 1, length(remainder) - length('; saved_mail_check=1')) ELSE remainder END
+        FROM fields
+    )
+    SELECT CAST(unreadable AS INTEGER) FROM counts
+     WHERE flags IN ('', '; more_history=1')
+       AND unreadable <> '' AND unreadable NOT GLOB '*[^0-9]*'
+       AND withheld <> '' AND withheld NOT GLOB '*[^0-9]*'
+       AND CAST(unreadable AS INTEGER) <= 9007199254740991
+       AND CAST(withheld AS INTEGER) <= 9007199254740991
+  )`;
+}
+
+// A promoted row keeps the original acceptance position after its mutable
+// sync_runs row is overwritten. Older anonymous omission events remain usable.
+const acceptanceOrder = `CASE WHEN instr(e.detail, ':') > 0
+  THEN CAST(substr(e.detail, instr(e.detail, ':') + 1) AS INTEGER) ELSE e.id END`;
+
+function eventRunId(alias) {
+  return `CASE WHEN ${alias}.event = 'ingest'
+    THEN substr(${alias}.detail, instr(${alias}.detail, ' run_id=') + length(' run_id='))
+    WHEN instr(${alias}.detail, ':') > 0 THEN substr(${alias}.detail, 1, instr(${alias}.detail, ':') - 1)
+    ELSE ${alias}.detail END`;
+}
+
+function unseenRun(source, run) {
+  return `NOT EXISTS (
+    SELECT 1 FROM source_events seen
+     WHERE seen.source_name = ${source} AND seen.event = 'gmail_omissions' AND seen.event IN ('ingest', 'gmail_omissions')
+       AND ${eventRunId("seen")} = ${run}
+  )`;
+}
+
+// An R2 ready transaction appended an anonymous count immediately after its
+// ingest event. Match source, time and parsed count before trusting that pair
+// when the mutable run row now describes a different outcome.
+function legacyEvidence(source, filter = "") {
+  const run = eventRunId("e");
+  const suffix = `(' run_id=' || (${run}))`;
+  const detail = `substr(e.detail, 1, length(e.detail) - length(${suffix}))`;
+  const unreadable = omissionCount(detail);
+  return `SELECT e.id, e.at, ${run} AS run_id, ${unreadable} AS unreadable
+            FROM source_events e
+           WHERE e.source_name = ${source} AND e.event = 'ingest' AND e.event IN ('ingest', 'gmail_omissions')
+             AND instr(e.detail, ' run_id=') > 0
+             ${filter}
+             AND ${unseenRun("e.source_name", run)}
+             AND (
+               EXISTS (SELECT 1 FROM source_events omission
+                        WHERE omission.id = e.id + 1 AND omission.source_name = e.source_name
+                          AND omission.event = 'gmail_omissions' AND omission.detail IS NULL
+                          AND omission.at = e.at AND omission.documents = ${unreadable})
+               OR EXISTS (SELECT 1 FROM sync_runs r
+                           WHERE r.run_id = (${run}) AND r.source = e.source_name
+                             AND r.error IS NULL AND r.metrics_version = 1
+                             AND e.at = strftime('%Y-%m-%dT%H:%M:%fZ', r.finished_at / 1000.0, 'unixepoch'))
+             )`;
+}
+
+export const gmailUnreadableCountSql = `(
+  WITH recorded AS MATERIALIZED (
+    SELECT e.documents AS unreadable, ${acceptanceOrder} AS accepted
+      FROM source_events e WHERE e.source_name = s.name AND e.event = 'gmail_omissions'
+     ORDER BY accepted DESC LIMIT 1
+  )
+  SELECT unreadable FROM (
+    SELECT unreadable, accepted FROM recorded
+    UNION ALL
+    -- Legacy events older than a recorded measurement cannot change the result.
+    -- MIN(id) keeps the first acceptance for each previously unrecorded run.
+    SELECT unreadable, MIN(id) FROM (${legacyEvidence("s.name", "AND e.id > COALESCE((SELECT accepted FROM recorded), 0)")})
+     WHERE unreadable IS NOT NULL GROUP BY run_id
+  )
+  ORDER BY accepted DESC LIMIT 1
+)`;
+
+export function preserveLegacyGmailOmission(db, source, runId) {
+  return db.prepare(`INSERT INTO source_events (source_name,event,at,documents,detail)
+    SELECT ?1, 'gmail_omissions', at, unreadable, run_id || ':' || id
+      FROM (${legacyEvidence("?1", `AND (${eventRunId("e")}) = ?2`)})
+     WHERE unreadable IS NOT NULL ORDER BY id LIMIT 1`).bind(source, runId);
+}
+
+export function recordGmailOmission(db, source, runId, completedAt, detail) {
+  return db.prepare(`INSERT INTO source_events (source_name,event,at,documents,detail)
+    SELECT ?1, 'gmail_omissions', ?3, unreadable, ?2
+      FROM (SELECT ${omissionCount("?4")} AS unreadable)
+     WHERE unreadable IS NOT NULL AND ${unseenRun("?1", "?2")}`).bind(source, runId, completedAt, detail);
 }

@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { cmdConnect } from "../brain.mjs";
 import {
   chmodSync, closeSync, existsSync, fchmodSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync,
   rmSync, statSync, writeFileSync,
@@ -344,6 +345,26 @@ try {
       runAcl: acl.runAcl,
       runPowerShell: dpapi.runPowerShell,
     };
+    const empty = join(root, "empty-legacy.json");
+    writeFileSync(empty, "{}", { mode: 0o600 });
+    let authorizationCalls = 0;
+    let refusal;
+    try {
+      await cmdConnect("google", {
+        argv: ["node", "brain", "connect", "google", "--app", "company"],
+        env: {},
+        withSourceIngestLock: (_input, action) => action({ assertOwned() {} }),
+        googleStorageOptions: { ...options, path: empty },
+        authorizeGoogle: async () => { authorizationCalls++; },
+      });
+    } catch (error) {
+      refusal = error.message;
+    }
+    check("a refused company connection leaves legacy Windows storage untouched",
+      /unavailable in this release/.test(refusal) && authorizationCalls === 0 &&
+      readFileSync(empty, "utf8") === "{}" && dpapi.calls.length === 0);
+    rmSync(empty);
+    dpapi.calls.length = 0;
     const legacyStatus = tokenStorageStatus({
       ...options,
       runPowerShell: () => { throw new Error("status must not invoke DPAPI"); },
@@ -635,7 +656,7 @@ try {
       environment: ambientCredentials,
       spawnChild(command, args, options) {
         browserCall = { command, args: [...args], env: { ...options.env } };
-        return { unref() {} };
+        return { once() {}, unref() {} };
       },
     });
     check("browser launch inherits no ambient credentials",
@@ -715,6 +736,15 @@ try {
       check("a legacy file is copied to Keychain and read back before removal",
         JSON.stringify(loaded) === JSON.stringify(record) && keychain.passwords.size > 1);
       check("the verified legacy credential file is removed", !existsSync(path));
+    }
+    {
+      const path = join(directory, "reconnect-legacy", "google-tokens.json");
+      saveTokens(record, { backend: "file", platform: "linux", path });
+      const keychain = fakeKeychain();
+      const options = { backend: "keychain", platform: "darwin", runSecurity: keychain.runSecurity, path };
+      saveTokens(replacement, options, { previousStore: loadTokensReadOnly(options) });
+      check("a verified reconnect replaces the matching legacy plaintext with the new Keychain grant",
+        JSON.stringify(loadTokensReadOnly(options)) === JSON.stringify(replacement) && !existsSync(path));
     }
     {
       const path = join(directory, "failed-migration", "google-tokens.json");

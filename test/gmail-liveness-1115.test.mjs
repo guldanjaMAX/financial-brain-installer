@@ -1,6 +1,4 @@
 import test from 'node:test';
-import { createHash } from 'node:crypto';
-import { chunkText } from '../worker/src/lib/store.js';
 import assert from 'node:assert/strict';
 import { fixture } from './helpers/gmail-batch-fixture.mjs';
 import { spawnSync } from 'node:child_process';
@@ -14,14 +12,9 @@ test('held restore audit leaves new Gmail windows flowing without claiming cover
   // An unavailable proof is a durable coverage hold, not permission to remove
   // the old message or prevent unrelated new mail from reaching D1.
   f.partProof = (_url, options) => {
-    const { source, source_ids } = JSON.parse(options.body);
-    if (source_ids.includes("accepted-prefix")) clock = 60000;
-    return Response.json({ source,
-      database: { instance: "1".repeat(32), nonce: "2".repeat(32), generation: f.remoteParts.size },
-      geometry: { size: 1500, overlap: 300 }, parts: source_ids.map(source_id => {
-        const doc = f.remoteParts.get(source_id);
-        return { source_id, content_hash: createHash("sha256").update(`chunk-v1:1500:300\0${doc.content}`).digest("hex"), chunk_count: chunkText(doc.content).length };
-      }) });
+    if (!JSON.parse(options.body).source_ids.includes("accepted-prefix")) return;
+    clock = 60000;
+    throw Object.assign(new Error("Synthetic proof timeout"), { reason: "requestDeadline" });
   };
   for (const marker of ['later', 'latest']) {
     clock = 0;
@@ -31,7 +24,12 @@ test('held restore audit leaves new Gmail windows flowing without claiming cover
     assert.equal(result.error, null, result.output);
     assert.ok(f.stored.has(`gmail:new-${marker}`), 'new mail accepted before held audit');
     assert.equal(result.state.history_id, marker, 'settled window advances independently');
-    assert.equal(result.receipt.status, 'error', 'held audit never certifies full coverage');
+    assert.equal(clock, 60000, 'the historical audit reached its deadline before saving proof progress');
+    assert.equal(result.receipt.status, 'error', 'accepted new mail cannot hide a stalled saved-mail audit');
+    assert.equal(result.receipt.walk_complete, false, 'held audit never certifies a complete walk');
+    assert.equal(result.receipt.provider_check_complete, false, 'held audit never certifies a full provider check');
+    assert.equal(result.result.more_history, false, 'the audit alone does not consume additional daily windows');
+    assert.equal(result.result.gmail_progress_deferred, true);
     assert.equal(result.receipt.complete_sweep, false);
     assert.ok(result.state.gmail_accepted_parts['gmail:accepted-prefix']);
     assert.equal(f.forgotten, 0);

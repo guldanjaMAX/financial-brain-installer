@@ -44,36 +44,55 @@ export function partBRouteTimingShowsFailure(timing) {
       (model.provider !== expected.provider || model.id !== expected.model || model.errors > 0)));
 }
 
+export const PART_B_RECEIPT_MISSING_REASONS = Object.freeze([
+  'diagnostics_unauthorized', 'mcp_timing_missing', 'mcp_timing_invalid',
+  'backend_calls_not_one', 'backend_errors', 'backend_timing_missing',
+  'backend_route_invalid', 'model_rows_missing', 'model_row_count_not_one',
+  'model_mismatch', 'model_calls_invalid', 'model_errors', 'receipt_not_emitted',
+]);
+
+export function partBReceiptTimingGap(timing) {
+  if (!timing) return 'mcp_timing_missing';
+  if (timing.route !== 'mcp.brain_think' || timing.outcome !== 'ok') return 'mcp_timing_invalid';
+  if (timing.stages?.mcp_backend?.calls !== 1 || timing.backend?.length > 1) return 'backend_calls_not_one';
+  if (timing.stages.mcp_backend.errors !== 0) return 'backend_errors';
+  if (!Array.isArray(timing.backend) || timing.backend.length === 0) return 'backend_timing_missing';
+  const backend = timing.backend[0];
+  if (backend?.route !== 'think' || backend.outcome !== 'ok') return 'backend_route_invalid';
+  if (!Array.isArray(backend.models)) return 'model_rows_missing';
+  for (const [stage, expected] of Object.entries(PART_B_ROLES)) {
+    const rows = backend.models.filter((model) => model?.stage === stage);
+    if (rows.length === 0) return 'model_rows_missing';
+    if (rows.length !== 1) return 'model_row_count_not_one';
+    const [row] = rows;
+    if (row.provider !== expected.provider || row.id !== expected.model) return 'model_mismatch';
+    if (!Number.isSafeInteger(row.calls) || row.calls < 1) return 'model_calls_invalid';
+    if (!Number.isSafeInteger(row.errors) || row.errors !== 0) return 'model_errors';
+  }
+  return null;
+}
+
 // Project the operator-visible receipt only from the finished local envelope
 // and its already validated backend projection. The answer body, identifiers,
 // durations, host, paths and resource names never enter this shape.
 export function partBRouteReceiptFromTiming(timing) {
-  if (timing?.route !== 'mcp.brain_think' || timing.outcome !== 'ok' ||
-      timing.stages?.mcp_backend?.calls !== 1 || timing.stages.mcp_backend.errors !== 0 ||
-      !Array.isArray(timing.backend) || timing.backend.length !== 1) return null;
-  const backend = timing.backend[0];
-  if (backend?.route !== 'think' || backend.outcome !== 'ok' || !Array.isArray(backend.models)) return null;
-  const roles = {};
-  for (const [stage, expected] of Object.entries(PART_B_ROLES)) {
-    const rows = backend.models.filter((model) => model?.stage === stage);
-    if (rows.length !== 1 || rows[0].provider !== expected.provider || rows[0].id !== expected.model ||
-        !Number.isSafeInteger(rows[0].calls) || rows[0].calls < 1 ||
-        !Number.isSafeInteger(rows[0].errors) || rows[0].errors !== 0) return null;
-    roles[stage] = rows[0];
-  }
+  if (partBReceiptTimingGap(timing)) return null;
+  const models = timing.backend[0].models;
+  const answer = models.find(model => model?.stage === 'answer_llm');
+  const check = models.find(model => model?.stage === 'verifier_llm');
   return Object.freeze({
     schema_version: 1,
     route: 'mcp.brain_think',
     backend_route: 'think',
     outcome: 'ok',
-    answer_provider: roles.answer_llm.provider,
-    answer_model: roles.answer_llm.id,
-    answer_calls: roles.answer_llm.calls,
-    answer_errors: roles.answer_llm.errors,
-    check_provider: roles.verifier_llm.provider,
-    check_model: roles.verifier_llm.id,
-    check_calls: roles.verifier_llm.calls,
-    check_errors: roles.verifier_llm.errors,
+    answer_provider: answer.provider,
+    answer_model: answer.id,
+    answer_calls: answer.calls,
+    answer_errors: answer.errors,
+    check_provider: check.provider,
+    check_model: check.id,
+    check_calls: check.calls,
+    check_errors: check.errors,
     fallback_search_calls: 0,
   });
 }

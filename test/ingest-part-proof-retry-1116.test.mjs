@@ -56,6 +56,16 @@ test("no retry wait is started past the caller's deadline", async () => {
   assert.equal(waits.length, 0);
 });
 
+test("a retry wakeup at the deadline cannot start a read", async () => {
+  let now = 0;
+  const pending = run([overloaded, () => new Response(okBody(), { status: 200 })], {
+    deadlineAt: 3000, now: () => now,
+  });
+  setPartReadbackSleepForTest(async () => { now = 3000; });
+  await assert.rejects(pending.promise, { reason: "requestDeadline" });
+  assert.equal(pending.calls.length, 1);
+});
+
 test("a client error is never retried", async () => {
   const { calls, promise } = run([() => new Response(JSON.stringify({ error: "Part readback needs bounded exact source identities." }), { status: 400 })]);
   await assert.rejects(promise, /readback failed/);

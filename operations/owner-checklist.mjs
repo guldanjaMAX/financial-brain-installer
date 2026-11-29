@@ -25,31 +25,64 @@ export function ownerSelfcheckRows(report) {
     attention(selfcheckLabels[check.category] ?? "A Brain verification check"));
 }
 
-export function ownerSourceRows(sources, { dailyEnabled } = {}) {
+function isEndpointMove(move) {
+  if (move === null || typeof move !== "object") return false;
+  const prototype = Object.getPrototypeOf(move);
+  return (prototype === Object.prototype || prototype === null) &&
+    [move.endpoint, move.old_path, move.new_path].every(field => typeof field === "string" && field.trim() !== "");
+}
+
+const automaticRefreshOff = "Automatic refresh is not running on this computer. Your saved records are still available; I will check the refresh setup.";
+const dailyUnchecked = "Daily update could not be checked. Ask your installer to check it.";
+const workerKinds = new Set(["custom_api", "bank_feed", "plaid", "simplefin"]);
+
+function localSourceScheduled(daily, name) {
+  return (daily?.runnable === true && daily.sourceNames?.includes(name)) ||
+    daily?.replacementSources?.includes(name);
+}
+
+export function ownerSourceRows(sources, { daily, workerSchedule } = {}) {
   return checksFirst(sources.flatMap(source => {
     const name = singleLine(source.name);
     const kind = source.kind;
     const label = Object.hasOwn(sourceLabels, kind) ? sourceLabels[kind] : "Source";
     const subject = name && name !== kind ? `${label} (${name})` : label;
-    if (source.state === "manual") return [];
-    if (source.state === "unscheduled" && dailyEnabled !== true) return [];
-    const scheduled = dailyEnabled !== false && Number.isFinite(source.expected_every_days) &&
-      source.expected_every_days > 0;
+    const omissions = kind === "gmail" && Number.isSafeInteger(source.gmail_unreadable_count) && source.gmail_unreadable_count > 0
+      ? [`${source.gmail_unreadable_count} Gmail message(s) could not be read and were skipped.`] : [];
+    if (source.state === "manual") return omissions;
+    const scheduled = workerKinds.has(kind)
+      ? workerSchedule === true && source.worker_refresh === "active"
+      : localSourceScheduled(daily, source.name);
+    if (source.state === "unscheduled" && !scheduled) return omissions;
     if (scheduled && source.continuation === "rate_limited") {
-      return [`${subject} will continue on its next scheduled run.`];
+      return [`${subject} will continue on its next scheduled run.`, ...omissions];
+    }
+    const providerUnauthorized = source.last_failure?.http_status === 401 &&
+      source.last_failure?.operation_class !== "gmail_unknown";
+    if (kind === "gmail" && (source.issue_code === "AUTH_EXPIRED" || providerUnauthorized)) {
+      return ["Reconnect your Google account, then refresh Gmail again.", ...omissions];
+    }
+    if (source.continuation === "checking_saved_mail") {
+      return [scheduled ? subject + " will continue checking saved messages on its next scheduled run."
+        : "Run the Gmail refresh again to continue checking saved messages.", ...omissions];
+    }
+    if (source.continuation === "catching_up" && !scheduled) {
+      return ["Run the Gmail refresh again to continue loading older messages.", ...omissions];
     }
     if (source.state === "indexing" || (scheduled && source.continuation === "catching_up")) {
       return [scheduled ? `${subject} is catching up and will finish on its own.`
-        : `${subject} is updating now.`];
+        : `${subject} has more records to process.`, ...omissions];
     }
     const moves = kind === "custom_api" && Array.isArray(source.endpoint_moves)
-      ? source.endpoint_moves.map((move) => singleLine(customApiMoveMessage(move))) : [];
+      ? source.endpoint_moves.filter(isEndpointMove).map(move => singleLine(customApiMoveMessage(move))) : [];
     if (source.state === "ok" && !source.continuation && source.source_status !== "ready_with_warnings" &&
-        source.coverage?.history?.state !== "needs_attention") return [pass(`${subject} is up to date`), ...moves];
+        source.coverage?.history?.state !== "needs_attention") {
+      return omissions.length ? omissions : [pass(`${subject} is up to date`), ...moves];
+    }
     if (kind === "custom_api" && typeof source.redirect_address === "string") {
       return [singleLine(customApiRedirectMessage(source.redirect_address)), ...moves];
     }
-    return [`${subject} could not finish updating. ${installer}`, ...moves];
+    return [`${subject} could not finish updating. ${installer}`, ...moves, ...omissions];
   }));
 }
 
@@ -97,7 +130,7 @@ export function acceptanceDiagnostics({ results }) {
   return results.filter(row => internalChecks.has(row.name) && row.status !== "fail");
 }
 
-export function ownerAcceptanceRows({ results, sources }, { dailyEnabled } = {}) {
+export function ownerAcceptanceRows({ results, sources }, scheduling = {}) {
   const rows = [];
   const failed = new Set();
   for (const row of results) {
@@ -118,7 +151,7 @@ export function ownerAcceptanceRows({ results, sources }, { dailyEnabled } = {})
   }
   return checksFirst([
     ...rows.filter(row => !failed.has(row.label)).map(row => row.text),
-    ...(Array.isArray(sources) ? ownerSourceRows(sources, { dailyEnabled }) : []),
+    ...(Array.isArray(sources) ? ownerSourceRows(sources, scheduling) : []),
     ...[...failed].map(attention),
   ]);
 }
@@ -154,24 +187,31 @@ export function ownerDailyRow(job) {
   if (!job.present) return null;
   if (!job.enabled) return "Daily update is off.";
   const start = job.schedule?.[0];
-  const time = start?.split("T").at(-1);
-  if (!time || job.schedule[1] !== 1) return pass("Daily update is on");
-  const [hours, minutes] = time.split(":");
+  // The scheduler projects HH:MM on macOS and a local start boundary on Windows.
+  const clock = typeof start === "string" &&
+    start.match(/^(?:\d{4}-\d{2}-\d{2}T)?([01]\d|2[0-3]):([0-5]\d)(?::[0-5]\d)?$/u);
+  if (!clock || job.schedule[1] !== 1) return pass("Daily update is on");
+  const [, hours, minutes] = clock;
   const localTime = `${Number(hours) % 12 || 12}:${minutes} ${Number(hours) < 12 ? "AM" : "PM"}`;
   return pass(`Daily update on, scheduled for ${localTime}`);
 }
 
-export function ownerUpdateRows({ version, acceptance, daily, bank, schedulers = [], wired = [], attentionItems = [] }) {
+export function ownerDailyRefreshRow(daily) {
+  if (!daily?.requiredSources?.some(name => !localSourceScheduled(daily, name))) {
+    return daily?.runnable === true ? ownerDailyRow(daily) : null;
+  }
+  return daily.inspectionUnknown ? dailyUnchecked : automaticRefreshOff;
+}
+
+export function ownerUpdateRows({ version, acceptance, daily, workerSchedule, bank, schedulers = [], wired = [], attentionItems = [] }) {
   const connections = bank?.filter(row => row.state !== "removed") ?? [];
   const bankConnected = connections.length > 0 && connections.every(row => row.ok === true && row.state === "connected");
   const bankNeedsAttention = connections.some(row =>
     row.ok === false || ["reauth_required", "permission_revoked", "login_required", "error"].includes(row.state));
-  const pendingDailyChoice = !daily?.enabled && schedulers.some(row =>
-    row.kind === "daily-bridge" && row.state === "COULD NOT MOVE");
   return checksFirst([
     pass(`Version ${version}`),
-    ...(acceptance ? ownerAcceptanceRows(acceptance, { dailyEnabled: daily?.enabled }) : []),
-    pendingDailyChoice ? null : ownerDailyRow(daily),
+    ...(acceptance ? ownerAcceptanceRows(acceptance, { daily, workerSchedule }) : []),
+    ownerDailyRefreshRow(daily),
     ...schedulers.filter(row => !["daily", "daily-bridge"].includes(row.kind) &&
       ["moved", "already current"].includes(row.state)).map(row => pass(`${row.label} schedule verified`)),
     bankConnected && pass("Bank connected"),

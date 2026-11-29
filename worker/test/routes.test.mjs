@@ -2237,7 +2237,8 @@ const zeroChunkExpectedReturn = {
   const body = await (await call(env, "/api/rag/think?q=What+were+the+amount+and+the+deadline%3F")).json();
   check("an incomplete multi-part answer keeps the supported part and names the gap",
     body.answer !== "The documents do not answer the question." && /\$5,000/.test(body.answer) &&
-      /the deadline was silently omitted/.test(body.confidence_text) &&
+      body.confidence.missing.includes("The original records covering the remaining requested details.") &&
+      !/the deadline was silently omitted/.test(body.confidence_text) &&
       body.evidence_gate?.complete === false && body.evidence_gate?.partial === true, JSON.stringify(body));
   check("the completeness refusal preserves the verifier reason", /deadline was silently omitted/.test(body.evidence_gate?.reason || ""), JSON.stringify(body.evidence_gate));
 }
@@ -6168,12 +6169,14 @@ async function postConfirmedSourceForget(env, source = "meeting") {
   const body = await (await call(env, "/api/rag/think?q=When+does+the+lease+renew+and+what+is+the+notice+period")).json();
   check("supported-but-incomplete no longer collapses to the refusal",
     body.answer !== "The documents do not answer the question." && /renews on 2027-03-01/.test(body.answer), JSON.stringify(body));
-  check("the uncovered part is named in one plain sentence",
-    /notice period/.test(body.confidence_text), body.answer);
+  check("the uncovered part calls for the remaining original records",
+    body.confidence.missing.includes("The original records covering the remaining requested details.") &&
+      !/does not state the notice period/.test(body.confidence_text), body.answer);
   check("partial is flagged on the gate and citations are the approved ones only",
     body.evidence_gate?.partial === true && body.evidence_gate?.supported === true && body.citations?.length === 1, JSON.stringify(body.evidence_gate));
   check("confidence says the answer is partial and scores below a complete one",
-    Array.isArray(body.confidence?.basis) && body.confidence.basis.some((b) => /Check incomplete/.test(b)) && body.confidence.percent < 75, JSON.stringify(body.confidence));
+    body.confidence.basis.includes("The evidence check confirmed only part of the requested information.") &&
+      body.confidence.percent < 75, JSON.stringify(body.confidence));
 }
 
 /* ---- unsupported generated text stays distinct from a true absence refusal ---- */

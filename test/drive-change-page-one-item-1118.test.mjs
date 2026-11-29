@@ -57,6 +57,58 @@ async function settle(h) {
   return result;
 }
 
+test("a late approved-root denial parks the page after accepting healthy items", async () => {
+  const h = fixture(change(file("healthy", ["watched"])));
+  const read = h.args.drive.getFileMetadata;
+  h.args.drive.getFileMetadata = async (token, id, options) => {
+    if (id === "watched" && h.written.length) throw new drive.DriveError("synthetic denial", 403, "forbidden");
+    return read(token, id, options);
+  };
+  await assert.rejects(h.run(), error => error.status === 403);
+  assert.ok(h.written.length > 0);
+  assert.equal(h.state.sync_token, "before");
+  assert.match(renderDriveIncrementalStatus(h.state), /restore access to the approved Google Drive folder/i);
+});
+
+for (const [minutes, changed] of [[2, false], [3, false], [2, true]]) {
+  test(`slow approved-root batches checkpoint safely (lease=${minutes}, scope changed=${changed})`, async () => {
+    const roots = Array.from({ length: 9 }, (_, index) => `root-${index}`);
+    const h = fixture(null, [], { roots, accepted: {} });
+    let clock = 0;
+    const reads = [];
+    h.args.now = () => clock;
+    h.args.drive.listChangePage = async () => {
+      clock += 5;
+      return { changes: [], nextToken: "after", terminal: true };
+    };
+    h.args.drive.getFileMetadata = async (_token, id, { deadlineAt }) => {
+      reads.push(id);
+      if (id === "replacement") throw new drive.DriveError("synthetic denial", 403, "forbidden");
+      const finish = clock + 45_000;
+      await Promise.resolve();
+      clock = Math.max(clock, Math.min(finish, deadlineAt));
+      if (finish >= deadlineAt) throw new DOMException("synthetic timeout", "TimeoutError");
+      return folder(id, []);
+    };
+    const deadlineAt = minutes * 60_000;
+    const first = await h.run({ deadlineAt });
+    assert.equal(first.more_history, true);
+    assert.equal(first.cause?.stage, "approved_root");
+    assert.equal(h.state.sync_token, "before");
+    if (changed) h.args.policy.rootFolderIds = ["replacement", ...roots.slice(1)];
+    const resumed = h.run({ deadlineAt: minutes === 2 ? clock + deadlineAt : deadlineAt });
+    if (changed) {
+      await assert.rejects(resumed, error => error.status === 403);
+      assert.equal(reads[roots.length], "replacement");
+      assert.equal(h.state.sync_token, "before");
+    } else {
+      assert.equal((await resumed).complete, true);
+      assert.deepEqual(reads, [...roots, roots.at(-1)]);
+      assert.equal(h.state.sync_token, "after");
+    }
+  });
+}
+
 test("a parentless file is skipped beside a healthy change without deleting the prior document", async () => {
   const orphan = file("orphan");
   const h = fixture(change(orphan), [orphan]);
@@ -142,8 +194,8 @@ for (const [label, malformed] of Object.entries({
         assert.equal(gap, undefined);
         assert.equal(result.complete, true);
       }
-      assert.deepEqual(h.reads, ["changes", "legacy", ...(nested ? ["bridge"] : []), sibling, "healthy",
-        ...(sibling === "watched" ? [] : ["watched"])]);
+      assert.deepEqual(h.reads, ["changes", ...(nested ? ["bridge", sibling, "legacy"] : ["legacy", sibling]),
+        ...(sibling === "watched" ? [] : ["watched"]), "healthy", "watched", "also-watched"]);
       assert.equal(result.pending_removals, 0);
     }
     assert.deepEqual(orders.map(edges => edges.indexOf(sibling)).sort(), [0, 1],
@@ -160,7 +212,7 @@ for (const nested of [false, true]) test(`malformed ${nested ? "ancestor" : "dir
     const h = fixture(change(item), [item, ...branches, ...(nested ? [bridge] : [])]);
     const result = await settle(h);
     assert.equal(h.reads.filter(id => id === "bridge" || id.startsWith("a-")).length, 100, "visit limit reached");
-    assert.equal(h.reads.filter(id => id === "watched").length, 1, "only the healthy suffix reached its root");
+    assert.equal(h.reads.filter(id => id === "watched").length, 2, "healthy suffix and post-write root check");
     assert.deepEqual(h.written, [["healthy", "Watched"]]);
     assert.equal(result.complete, false);
     const gap = h.state.drive_failures["drive:legacy"];
@@ -205,7 +257,7 @@ test("a quiet Drive command retains removal review when policy invalidates accep
       },
     });
     assert.equal(readbacks, fingerprint === "old" ? 2 : Number(hasProof));
-    assert.deepEqual(h.reads, invalidated ? ["outside", "elsewhere", "changes"] : ["changes"]);
+    assert.deepEqual(h.reads, [...(invalidated ? ["outside", "elsewhere"] : []), "changes", "watched", "also-watched"]);
     assert.equal(h.state.done[uid], fingerprint === "old" ? "accepted" : undefined);
     assert.equal(Boolean(h.state.drive_accepted_parts?.[uid]), fingerprint === "old");
     assert.equal(Boolean(h.state.drive_restore_pending[uid]), invalidated);
@@ -226,7 +278,8 @@ for (const [label, parents] of Object.entries({
     if (retained === "parts") h.state.drive_accepted_parts = { [uid]: { revision: "accepted" } };
     h.state.drive_pending_removals = { [uid]: { id: "outside", reason: "left_configured_roots" } };
     const result = await settle(h);
-    assert.ok(h.reads.includes("outside"), "current metadata reached");
+    assert.equal(h.reads.filter(id => id === "outside").length,
+      Number(retained !== "neither" || parents === undefined), "retained copies and omitted parents require current metadata");
     for (const id of parents || []) assert.ok(h.reads.includes(id), "outside branch checked");
     assert.equal(h.state.skipped[uid], "outside the watched folders");
     assert.deepEqual(h.written, [["healthy", "Watched"]]);
@@ -248,7 +301,7 @@ test("a quiet page reconciles carried outside decisions and preserves other revi
   h.state.drive_accepted_parts = { "drive:retained": { revision: "accepted" } };
   h.state.skipped = { [uid]: "outside the watched folders" };
   const result = await settle(h);
-  assert.deepEqual(h.reads, ["changes"], "quiet terminal page reached");
+  assert.deepEqual(h.reads, ["changes", "watched", "also-watched"], "quiet terminal page and its root check reached");
   assert.deepEqual(h.saves.at(-1).drive_pending_removals, {
     "drive:retained": { id: "retained", reason: "left_configured_roots" },
     "drive:removed": { id: "removed", reason: "removed_or_access_lost" },
@@ -268,7 +321,8 @@ for (const [label, parents] of [
     const h = fixture(change(item), [item, folder("external")],
       { accepted: retained ? { "drive:outside": "accepted" } : {} });
     const result = await settle(h);
-    assert.ok(h.reads.includes("outside"), "current metadata decision reached");
+    assert.equal(h.reads.filter(id => id === "outside").length,
+      Number(retained || parents === undefined), "retained copies and omitted parents require current metadata");
     for (const id of parents || []) assert.ok(h.reads.includes(id), "outside branch checked");
     assert.equal(h.state.skipped["drive:outside"], "outside the watched folders");
     assert.match(renderDriveIncrementalStatus(h.state), /Skipped outside the watched folders: 1/);
@@ -310,7 +364,7 @@ for (const [problem, item, reason] of [
   assert.equal(h.state.drive_failures["drive:expected"].code, "invalid_change_identity");
   assert.match(h.state.drive_failures["drive:expected"].reason, reason);
   assert.ok(h.saves.some(state => state.sync_token === "before" && state.drive_failures?.["drive:expected"]));
-  assert.deepEqual(h.reads, ["changes", "healthy", "watched"]);
+  assert.deepEqual(h.reads, ["changes", "watched", "healthy", "watched", "also-watched"]);
   assert.deepEqual(h.written, [["healthy", "Watched"]]);
 });
 
@@ -332,7 +386,7 @@ test("malformed identities are visible and cannot become metadata requests, even
     assert.equal(result.pending_removals, 0);
     assert.equal(Object.values(h.state.drive_failures)[0].code, "invalid_change_identity");
     await h.run({ retryFailures: true });
-    assert.deepEqual(h.reads, ["changes", "healthy", "watched", "changes"]);
+    assert.deepEqual(h.reads, ["changes", "watched", "healthy", "watched", "also-watched", "changes", "watched", "also-watched"]);
   }
 });
 

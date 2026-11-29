@@ -4,6 +4,8 @@ import { randomBytes } from "node:crypto";
 import { chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { LOCAL_FILE_LOCKED, publishDirectoryWithRetrySync } from "./rename-retry.mjs";
 
+export const WINDOWS_DAILY_TASK_CONTRACT_VERSION = Object.freeze({ calendar: 4, ownerLogon: 5 });
+
 const NS = "http://schemas.microsoft.com/windows/2004/02/mit/task";
 const SID = /^S-1-\d+(?:-\d+)+$/u;
 const invalid = () => { throw new Error("invalid task XML contract"); };
@@ -44,6 +46,42 @@ function reportDecodeBytes(value, branch, onDecode) {
     nul_count: count(Buffer.from([0])), cr_count: count(wire("\r")), crlf_count: count(wire("\r\n")),
     crcrlf_count: count(wire("\r\r\n")), declared_encoding: declared,
   }));
+}
+
+export function windowsTaskMissingByCode(taskName, { spawn, systemRoot, environment } = {}) {
+  if (typeof spawn !== "function" || !win32.isAbsolute(String(systemRoot || "")) ||
+      typeof taskName !== "string" || !taskName.startsWith("\\") || /[\0\r\n]/u.test(taskName)) return false;
+  const locator = Buffer.from(taskName, "utf16le").toString("base64");
+  // Only GetTask may establish absence. A missing COM component or a
+  // connection failure says nothing about the named task. PowerShell may
+  // wrap the COM exception, so check its inner exceptions for the HRESULT.
+  const script = [
+    "$ErrorActionPreference='Stop'",
+    "if ($ExecutionContext.SessionState.LanguageMode -ne 'FullLanguage') { exit 73 }",
+    "$ProgressPreference='SilentlyContinue'",
+    `$p=[Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('${locator}'))`,
+    "$s=New-Object -ComObject 'Schedule.Service'",
+    "$s.Connect()",
+    "$folder=$s.GetFolder('\\')",
+    "try { $null=$folder.GetTask($p) } catch {",
+    "  for ($e=$_.Exception; $null -ne $e; $e=$e.InnerException) {",
+    "    if ($e.HResult -in @(-2147024894, -2147024893)) { exit 44 }",
+    "  }",
+    "  exit 1",
+    "}",
+    "exit 0",
+  ].join("\n");
+  // HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND / ERROR_PATH_NOT_FOUND) maps to
+  // a dedicated exit status. All other outcomes leave inspection unknown.
+  try {
+    const result = spawn(win32.join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
+      ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")],
+      { encoding: null, windowsHide: true, env: environment, timeout: 60000, killSignal: "SIGKILL", maxBuffer: 1048576 });
+    return result?.status === 44 && !result.error && !result.signal &&
+      !result.stdout?.length && !result.stderr?.length;
+  } catch {
+    return false;
+  }
 }
 
 /** Never guess a console code page from the XML declaration (often UTF-16). */
@@ -192,7 +230,7 @@ function taskEnabled(serialized) {
   } catch { return null; }
 }
 
-export function observedWindowsContract(serialized, { repetition = false, resolveUserId = value => value } = {}) {
+export function observedWindowsContract(serialized, { repetition = false, dailyLogonOwnerSid = null, resolveUserId = value => value } = {}) {
   try {
     const root = parse(serialized);
     const task = children(root, ["RegistrationInfo", "Triggers", "Principals", "Settings", "Actions"], ["Triggers", "Principals", "Settings", "Actions"]);
@@ -204,7 +242,9 @@ export function observedWindowsContract(serialized, { repetition = false, resolv
     const actions = children(task.Actions, ["Exec"], ["Exec"]);
     const exec = children(actions.Exec, ["Command", "Arguments", "WorkingDirectory"], ["Command", "Arguments"]);
     if (leaf(exec.WorkingDirectory, "") !== "") return invalid();
-    const triggers = children(task.Triggers, ["CalendarTrigger"], ["CalendarTrigger"]);
+    if (dailyLogonOwnerSid !== null && (repetition || !SID.test(dailyLogonOwnerSid))) return invalid();
+    const triggerNames = dailyLogonOwnerSid === null ? ["CalendarTrigger"] : ["CalendarTrigger", "LogonTrigger"];
+    const triggers = children(task.Triggers, triggerNames, triggerNames);
     const calendar = children(triggers.CalendarTrigger, ["StartBoundary", "Enabled", "ScheduleByDay", ...(repetition ? ["Repetition"] : [])], ["StartBoundary", "ScheduleByDay", ...(repetition ? ["Repetition"] : [])]);
     const day = children(calendar.ScheduleByDay, ["DaysInterval"], ["DaysInterval"]);
     // The product renders a local wall time without an offset. Preserve its
@@ -248,6 +288,18 @@ export function observedWindowsContract(serialized, { repetition = false, resolv
       allow_start_on_demand: bool(settings.AllowStartOnDemand, true), hidden: bool(settings.Hidden, false),
       run_only_if_idle: bool(settings.RunOnlyIfIdle, false), wake_to_run: bool(settings.WakeToRun, false), priority: integer(settings.Priority, 7),
     };
+    if (dailyLogonOwnerSid !== null) {
+      const logon = children(triggers.LogonTrigger, ["Enabled", "Delay", "UserId"], ["Delay", "UserId"]);
+      // Task Scheduler may return the account name for a trigger registered
+      // with a SID. Apply the same OS-backed resolution as for the principal.
+      const logonUser = leaf(logon.UserId);
+      const userId = SID.test(logonUser) ? logonUser : resolveUserId(logonUser);
+      const delay = duration(leaf(logon.Delay));
+      const enabled = bool(logon.Enabled, true);
+      if (userId !== dailyLogonOwnerSid || resolvedUser !== userId || delay !== "PT1M" || !enabled ||
+          !contract.trigger_enabled || contract.days_interval !== 1) return invalid();
+      contract.logon_trigger = { user_id: userId, delay, enabled };
+    }
     if (repetition) {
       const repeat = children(calendar.Repetition, ["Interval", "Duration", "StopAtDurationEnd"], ["Interval", "Duration"]);
       // Preserve the public repetition shape used by the QuickBooks scheduler.

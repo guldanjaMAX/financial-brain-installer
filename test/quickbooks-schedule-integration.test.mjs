@@ -261,7 +261,13 @@ test('native Windows registration observes the real XML parser and refuses a cha
     nodeRealpath: p => p, runtimeUsable: () => true, spawn(command, args, child) {
       assert.equal(command, String.raw`C:\Windows\System32\schtasks.exe`);
       assert.deepEqual(child.env, { SystemRoot: String.raw`C:\Windows` });
-      if (args[0] === '/Query') { inspections++; return args.includes('/XML') ? { status: xml ? 0 : 1, stdout: xml || '' } : { status: 0, stdout: '"\\Fixture\\Task","N/A","Ready"' }; }
+      if (args[0] === '/Query') {
+        inspections++;
+        if (args.includes('/FO')) return { status: 0, stdout: '"\\Fixture\\Task","N/A","Ready"' };
+        return xml === null
+          ? { status: 1, stderr: 'ERROR: The system cannot find the file specified.' }
+          : { status: 0, stdout: xml };
+      }
       if (args[0] === '/Create') { mutations++; xml = readFileSync(args[args.indexOf('/XML') + 1], 'utf16le').replace(/^\ufeff/u, ''); return { status: 0 }; }
       assert.fail('unexpected native mutation');
     } };

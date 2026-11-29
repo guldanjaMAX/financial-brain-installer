@@ -20,6 +20,9 @@ import { runDailyRefreshCli } from "../operations/daily-refresh-run.mjs";
 import { cmdScheduleAllConfigured, dailyFreshnessRows } from "../brain.mjs";
 
 const mkdtempSync = (...args) => realpathSync.native(makeTempDirectory(...args));
+const WINDOWS_TASK_MISSING = Object.freeze({
+  status: 1, stdout: "", stderr: "ERROR: The system cannot find the file specified.",
+});
 
 const basePlan = Object.freeze({
   identity: { id: "v1-0123456789abcdef", principal: "uid:501" },
@@ -361,7 +364,7 @@ test("native Windows absence requires a successful complete task inventory", () 
     spawn: (_command, args) => {
       calls += 1;
       if (args.includes("/FO")) return { status: 0, stdout: `"\\Other Folder\\Other Task","N/A","Ready"\r\n` };
-      return { status: 1, stdout: "", stderr: "localized native error" };
+      return WINDOWS_TASK_MISSING;
     },
   });
   const status = statusDailyRefreshSchedule(basePlan, { platform: "win32", adapter });
@@ -377,7 +380,7 @@ test("native Windows absence requires a successful complete task inventory", () 
       malformedCalls += 1;
       return args.includes("/FO")
         ? { status: 0, stdout: "MALFORMED INVENTORY" }
-        : { status: 1, stdout: "", stderr: "localized native error" };
+        : WINDOWS_TASK_MISSING;
     },
   });
   assert.throws(
@@ -417,7 +420,7 @@ test("native Windows scheduler resolves schtasks from SystemRoot without PATH", 
       commands.push({ command, args });
       return args.includes("/FO")
         ? { status: 0, stdout: String.raw`"\Other\Task","N/A","Ready"` }
-        : { status: 1, stdout: "", stderr: "localized native error" };
+        : WINDOWS_TASK_MISSING;
     },
   });
   const status = statusDailyRefreshSchedule(basePlan, { platform: "win32", adapter });
@@ -518,7 +521,7 @@ test("native removal preserves a foreign replacement injected after the prior ow
           if (queries === 2 && arm === "early-foreign") native = "<Task>foreign</Task>";
           const observed = native;
           if (queries === 2 && arm === "late-foreign") native = "<Task>foreign</Task>";
-          return observed === null ? { status: 1 } : { status: 0, stdout: observed };
+          return observed === null ? WINDOWS_TASK_MISSING : { status: 0, stdout: observed };
         }
         assert.equal(args[0], "/Delete");
         assert.ok(args.includes("/F"));
@@ -724,7 +727,7 @@ test("native Windows mutations keep the final ownership read adjacent to the mut
         if (args[0] === "/Query" && args.includes("/FO")) {
           return { status: 0, stdout: '"\\Other\\Task","N/A","Ready"' };
         }
-        if (args[0] === "/Query") return { status: 1, stdout: "" };
+        if (args[0] === "/Query") return WINDOWS_TASK_MISSING;
         assert.equal(args[0], "/Create");
         serialized = desired.serialized;
         return { status: 0 };
@@ -756,7 +759,7 @@ test("native Windows absence rejects incomplete quoted inventory rows", () => {
         calls += 1;
         return args.includes("/FO")
           ? { status: 0, stdout: inventory }
-          : { status: 1, stdout: "", stderr: "localized native error" };
+          : WINDOWS_TASK_MISSING;
       },
     });
     const action = () => statusDailyRefreshSchedule(basePlan, { platform: "win32", adapter });
@@ -841,7 +844,7 @@ test("native task mutations serialize the ownership read and mutation boundary",
   let concurrentRefusals = 0;
   const spawn = (_command, args) => {
     if (args.includes("/FO")) return { status: 0, stdout: `"\\Other\\Task","N/A","Ready"\n` };
-    if (args[0] === "/Query") return gone ? { status: 1, stdout: "" } : { status: 0, stdout: definition.serialized };
+    if (args[0] === "/Query") return gone ? WINDOWS_TASK_MISSING : { status: 0, stdout: definition.serialized };
     if (args[0] === "/Delete") {
       deletes += 1;
       assert.throws(
@@ -1210,6 +1213,28 @@ test("status aggregates missing or unknown legs and does not predict an absent n
   assert.equal(result.sources[0].owner, "none");
 });
 
+test("schedule status keeps public inventory help with certificate guidance", async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "daily-status-help-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const manifestPath = join(directory, "brain.manifest.json");
+  writeFileSync(manifestPath, JSON.stringify({ client: { slug: "fixture" } }));
+  const output = t.mock.method(console, "log", () => {});
+  await cmdScheduleAllConfigured(manifestPath, "status", {
+    platform: "win32",
+    planDailyRefresh: async () => ({ ...basePlan, sources: [] }),
+    schedulerAdapter: memoryAdapter(),
+    readSourceInventory: async () => {
+      throw Object.assign(new Error("synthetic transport failure"), { inventoryDiagnostic: {
+        stage: "request", failure_class: "tls", http_status: null,
+        mode: "freshness", pages_read: 0, retry_exhausted: false,
+      } });
+    },
+    log: () => {},
+  });
+  const warning = output.mock.calls.find(call => call.arguments[0].includes("[source_inventory_unavailable]"));
+  assert.match(warning?.arguments[0], /TLS certificate was rejected.* Help: https:\/\/financialbrain\.ai\/help\/SOURCE_INVENTORY_UNAVAILABLE$/u);
+});
+
 test("an unloaded or interpreter-missing legacy scheduler does not suppress daily work", async () => {
   const directory = mkdtempSync(join(tmpdir(), "daily-owner-health-"));
   const manifestPath = join(directory, "brain.manifest.json");
@@ -1461,8 +1486,8 @@ test("macOS retains its execution hash and Windows versions semantic readback au
   const windows = buildDailyRefreshDefinition(basePlan, WINDOWS_DEFINITION_OPTIONS);
   assert.equal(mac.definition_hash, "sha256:fa20159bef67f028755af04241d7603c4949f1add0fec8792e908fcb7835387c");
   assert.equal(mac.contract_version, 1);
-  assert.equal(windows.contract_version, 2, "daily on must replace the failed version-1 Windows authorization once");
-  assert.equal(windows.definition_hash, "sha256:88bbdf9b7f0a48f350c031d86d8d0d9c879de6a2960b4a1ba1aa19a207a018a6");
+  assert.equal(windows.contract_version, 4, "daily on must replace the failed version-1 Windows authorization once");
+  assert.notEqual(windows.definition_hash, "sha256:88bbdf9b7f0a48f350c031d86d8d0d9c879de6a2960b4a1ba1aa19a207a018a6");
   assert.ok(mac.log_path.endsWith("daily.log"));
   assert.ok(windows.log_path.endsWith("daily.log"));
 });

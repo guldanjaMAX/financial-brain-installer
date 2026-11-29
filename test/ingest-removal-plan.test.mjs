@@ -339,7 +339,10 @@ test("runtime binding works in a packed installation without a lockfile and cove
     for (const folder of ["operations", "connectors", "ingest", "worker/src/lib"]) mkdirSync(join(root, folder), { recursive: true });
     for (const path of ["operations/ingest-removal-plan.mjs", "operations/drive-removal-plan.mjs",
       "operations/removal-causes.mjs", "operations/load-removal-review.mjs",
-      "operations/cli-guidance.mjs", "operations/source-family-inventory-retry.mjs", "operations/command-display.mjs", "worker/src/lib/stored-family-identity.js"]) {
+      "operations/cli-guidance.mjs", "operations/source-family-inventory-retry.mjs", "operations/command-display.mjs",
+      "connectors/google-connect-client.mjs", "connectors/google-auth.mjs",
+      "operations/current-user-file.mjs", "operations/windows-dpapi-session.mjs", "operations/windows-dpapi-signed.mjs",
+      "worker/src/lib/stored-family-identity.js"]) {
       const bytes = readFileSync(new URL(`../${path}`, import.meta.url));
       writeFileSync(join(root, path), bytes);
       console.log(`copied-runtime-source ${path} sha256=${createHash("sha256").update(bytes).digest("hex")}`);

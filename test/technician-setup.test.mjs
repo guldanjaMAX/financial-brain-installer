@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
-import { cmdLocalTools, cmdTechnician } from "../brain.mjs";
+import { cmdLocalTools, cmdTechnician, confirmCloudflareWorkersPaidAccount } from "../brain.mjs";
 import { WRANGLER_PACKAGE } from "../doctor.mjs";
 
 import {
@@ -344,7 +344,7 @@ test("the personal Claude technician skill installs exactly, verifies on rerun, 
   assert.match(content, /at least 2 GiB free.*LOCALAPPDATA/is);
   assert.match(content, /without `sudo`, root, or Run as\s+administrator/i);
   assert.match(content, /Workers & Pages > Plans/i);
-  assert.match(content, /sign-in.*verifies the\s+exact account.*owner confirm.*Paid/is);
+  assert.match(content, /Wrangler approval.*choose by number.*confirm\s+\*\*Paid\*\*/is);
   assert.match(content, /before any Cloudflare\s+resource is created/i);
   assert.match(content, /prepared or\s+older manifest.*token recovery lane.*approved\s+automation/is);
   assert.match(content, /generic yes, a different account ID, or no proof\s+must stop/is);
@@ -589,13 +589,14 @@ test("the plan is read-only, ordered, honest about proof, and agent-readable", (
   assert.equal(cloudflare.owner_only_command, undefined);
   assert.equal(cloudflare.agent_after_owner_approval.execution_boundary, "claude_after_explicit_owner_approval");
   assert.equal(cloudflare.agent_after_owner_approval.requires_owner_approval, true);
+  assert.equal(cloudflare.agent_after_owner_approval.requires_owner_terminal, true);
   assert.equal(cloudflare.agent_after_owner_approval.mutates_external_state, true);
   assert.equal(cloudflare.agent_after_owner_approval.accepts_cloudflare_token, false);
   const cloudflareArgs = cloudflare.agent_after_owner_approval.args.join(" ");
-  for (const flag of [
-    "--browser-sign-in", "--name", "--slug", "--cloudflare-account",
-    "--cloudflare-account-id", "--workers-paid-confirmed",
-  ]) assert.match(cloudflareArgs, new RegExp(flag));
+  for (const flag of ["--browser-sign-in", "--name", "--slug"]) {
+    assert.match(cloudflareArgs, new RegExp(flag));
+  }
+  assert.doesNotMatch(cloudflareArgs, /--cloudflare-account|--workers-paid-confirmed/);
   assert.doesNotMatch(cloudflareArgs, /cloudflare-token/i);
   assert.doesNotMatch(renderTechnicianPlan(plan), /Claude runs after your approval/i);
   const passkey = plan.steps.find((step) => step.id === "passkey");
@@ -791,9 +792,9 @@ test("the normal Cloudflare briefing uses owner browser sign-in and cannot assig
   const text = renderTechnicianStepBriefing(cloudflare, { details: true });
   assert.equal(cloudflare.dashboard_url, "https://dash.cloudflare.com/");
   assert.match(text, /official sign-in page/i);
-  assert.match(text, /You sign in to Cloudflare, complete 2FA, and choose the account/);
-  assert.match(text, /You approve Cloudflare's consent page/);
-  assert.match(text, /Workers & Pages > Plans page.*confirms it says Paid/is);
+  assert.match(text, /You sign in to Cloudflare, complete 2FA, and approve Cloudflare's consent page/);
+  assert.match(text, /choose the account for your Brain by number/);
+  assert.match(text, /After approval, setup identifies the account and opens its Workers & Pages > Plans page for the Paid check/i);
   assert.match(text, /narrow sign-in does not verify billing/i);
   assert.match(text, /Normal fresh setup creates, reveals, and copies no API token/i);
   assert.doesNotMatch(text, /create (?:an?|the).*token|reveal(?:ed)? token|API Tokens page/i);
@@ -1053,6 +1054,90 @@ test("explicit setup intent separates first, new-computer, interrupted, and unsu
     spawn: (_node, args) => { childArgs = args; return { status: 0 }; },
   });
   assert.deepEqual(childArgs, [fixtureScriptPath, "setup", resolve(partialPath)]);
+});
+
+const resumePaidAccount = { id: "a".repeat(32), name: "Fixture Account" };
+const resumePaidStep = {
+  step: "cloudflare",
+  manifestPath,
+  scriptPath: fixtureScriptPath,
+  nodePath: fixtureNodePath,
+  baseEnv: {},
+};
+
+test("resume passes account-bound Workers Paid confirmation only to the setup child and clears it", async () => {
+  for (const status of [0, 1]) {
+    let childEnv;
+    const run = runTechnicianStep({
+      ...resumePaidStep,
+      flags: {
+        intent: "resume_interrupted",
+        "cloudflare-account-id": resumePaidAccount.id,
+        "workers-paid-confirmed": true,
+      },
+      spawn: (_node, args, { env }) => {
+        assert.deepEqual(args, [fixtureScriptPath, "setup", resolve(manifestPath)]);
+        assert.equal(env.BRAIN_WORKERS_PAID_ACCOUNT_ID, resumePaidAccount.id);
+        childEnv = env;
+        return { status };
+      },
+    });
+    if (status === 0) assert.equal((await run).commands_run, 1);
+    else await assert.rejects(run, /paused before completion/);
+    assert.equal(childEnv.BRAIN_WORKERS_PAID_ACCOUNT_ID, "");
+    assert.deepEqual(resumePaidStep.baseEnv, {});
+  }
+
+  const plan = technicianPlan(manifestPath, {
+    intent: "resume_interrupted",
+    cli: { command: fixtureNodePath, args: [fixtureScriptPath] },
+  });
+  assert.deepEqual(plan.routing.next_command.args.slice(-3), [
+    "--cloudflare-account-id", "<32-character-account-id>", "--workers-paid-confirmed",
+  ]);
+  assert.match(plan.routing.owner_message, /Before continuing, confirm this Cloudflare account still shows Workers Paid\./);
+});
+
+test("resume rejects a different Workers Paid account before launching setup", async () => {
+  let calls = 0;
+  await assert.rejects(runTechnicianStep({
+    ...resumePaidStep,
+    flags: {
+      intent: "resume_interrupted",
+      "cloudflare-account-id": "b".repeat(32),
+      "workers-paid-confirmed": true,
+    },
+    spawn: () => { calls++; return { status: 0 }; },
+  }), /--cloudflare-account-id must match the saved manifest account/);
+  assert.equal(calls, 0);
+});
+
+test("unattended resume without the paid flag still refuses at the setup gate", async () => {
+  let paidCheck;
+  await assert.rejects(runTechnicianStep({
+    ...resumePaidStep,
+    flags: { intent: "resume_interrupted" },
+    spawn: (_node, _args, { env }) => {
+      paidCheck = assert.rejects(confirmCloudflareWorkersPaidAccount(resumePaidAccount, {
+        interactive: false,
+        environment: env,
+        write: () => {},
+      }), /unattended setup stopped before creating any Cloudflare resource/);
+      return { status: 1 };
+    },
+  }), /paused before completion/);
+  assert.ok(paidCheck);
+  await paidCheck;
+});
+
+test("Workers Paid confirmation does not unlock an existing-computer Cloudflare route", async () => {
+  let calls = 0;
+  await assert.rejects(runTechnicianStep({
+    ...resumePaidStep,
+    flags: { intent: "existing_this_computer", "workers-paid-confirmed": true },
+    spawn: () => { calls++; return { status: 0 }; },
+  }), { code: "TECHNICIAN_ROUTE_BLOCKED" });
+  assert.equal(calls, 0);
 });
 
 test("the technician tools contract cannot complete without the interactive Claude doctor", async () => {
@@ -1419,6 +1504,33 @@ test('the packaged technician skill leaves headroom under the CRLF source bound'
   assert.ok(source.includes(CLAUDE_TECHNICIAN_SKILL_MARKER), 'measure the actual reviewed skill');
   assert.ok(Buffer.byteLength(source.replace(/\n/g, '\r\n')) <= 70_000,
     'the Windows checkout must leave margin below the unchanged 72 KiB identity bound');
+});
+
+test('technician skill binds one owner consent to the reviewed help snapshot', () => {
+  const source = readFileSync(new URL('../skills/financial-brain-technician/SKILL.md', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+  assert.match(source.split('\n')[2], /^description: .*Help with my Brain/);
+  const reconnect = source.indexOf('\n## Reconnect Claude to my Brain\n');
+  const help = source.indexOf('\n## Help with my Brain\n');
+  const updates = source.indexOf('\n## Updates and checkups\n');
+  assert.ok(reconnect >= 0 && reconnect < help && help < updates, 'help belongs between reconnect and updates');
+  const section = source.slice(help + 1).split('\n## ')[0];
+  for (const trigger of ['Help with my Brain', 'my Brain is not working', 'something is wrong with my Brain']) {
+    assert.ok(section.includes(`"${trigger}"`), `missing owner trigger: ${trigger}`);
+  }
+  assert.deepEqual(Array.from(section.matchAll(/`(brain [^`]+)`/g), ([, command]) => command), [
+    'brain doctor <manifest>',
+    'brain support --send --prepare',
+    'brain support --send --approved-preview <local-file> --expect-sha <digest>',
+  ]);
+  const prose = section.replace(/\s+/g, ' ');
+  assert.match(prose, /A repair needs its own approval\./);
+  assert.equal(prose.split('Send this to the Financial Brain team?').length - 1, 1);
+  assert.match(prose, /Only an explicit yes to that preview permits/);
+  assert.match(prose, /The CLI asks no second question/);
+  assert.match(prose, /Wait for “Open email” before appending `--open-email` to the approved command/);
+  assert.match(prose, /Never send credentials, keys, balances, account numbers, source file contents or source message text\./);
+  assert.match(prose, /Never claim a note was sent without a matching success response\./);
+  assert.doesNotMatch(section, /--(?:clear|yes|diagnostic|repair|rollback)\b|\bbrain\s+(?:update|setup|secrets|forget|rollback|upgrade|deploy|tools|mcp-config)\b/);
 });
 
 for (const ending of ['\n', '\r\n']) test(`Windows rendered skill survives install and readback with ${JSON.stringify(ending)} source`, () => {

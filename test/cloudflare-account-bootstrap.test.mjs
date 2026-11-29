@@ -6,6 +6,7 @@ import {
   confirmCloudflareWorkersPaidAccount,
   createSetupControlAction,
   prepareCloudflareAccountCeremony,
+  reportAnticipatedCliFailure,
   setupLocalPreflightChecks,
 } from "../brain.mjs";
 
@@ -29,8 +30,8 @@ test("the first-account and existing-account paths converge without claiming an 
     assert.equal(plan.boundaries.credential_storage, "wrangler_os_keyring");
     assert.equal(plan.boundaries.workers_paid_confirmation, "owner_confirmed_before_provisioning");
     assert.equal(plan.boundaries.plan_visibility, "owner_dashboard_only_not_narrow_session");
-    assert.equal(plan.boundaries.exact_account_selection, "api_verified_then_owner_plan_confirmed");
-    assert.match(plan.human_steps.join(" "), /Workers & Pages > Plans.*say Paid.*before setup creates anything/i);
+    assert.equal(plan.boundaries.exact_account_selection, "dashboard_selection_then_api_verified");
+    assert.match(plan.human_steps.join(" "), /Workers & Pages > Plans.*say Paid.*before setup creates resources/i);
     assert.doesNotMatch(JSON.stringify(plan), /api[_-]?token|client_secret|CLOUDFLARE_API_TOKEN|email@/i);
   }
 });
@@ -45,7 +46,8 @@ test("the account path is explicit, friendly to uppercase input, and validated b
   assert.equal(prompted, false);
 });
 
-test("the account preparation step does not claim billing proof before OAuth verifies the account", async () => {
+test("account preparation takes the exact selected dashboard account before app approval", async () => {
+  const id = "a".repeat(32);
   const lines = [];
   const prompts = [];
   const plan = await prepareCloudflareAccountCeremony({
@@ -56,14 +58,14 @@ test("the account preparation step does not claim billing proof before OAuth ver
     },
     askFn: async question => {
       prompts.push(question);
-      return "";
+      return prompts.length === 1 ? `https://dash.cloudflare.com/${id}/workers` : "Fixture Owner";
     },
     write: line => lines.push(line),
   });
   assert.equal(plan.path, "existing");
-  assert.equal(prompts.length, 1);
-  assert.match(prompts[0], /after the Cloudflare account is ready/i);
-  assert.match(lines.join("\n"), /verifies the exact account first/i);
+  assert.deepEqual(plan.account, { id, name: "Fixture Owner" });
+  assert.equal(prompts.length, 2);
+  assert.match(prompts[0], /selected account.*dashboard address/i);
   assert.doesNotMatch(lines.join("\n"), /Paid confirmed/i);
 });
 
@@ -86,7 +88,7 @@ test("Workers Paid confirmation is bound to the exact verified account before pr
   assert.match(prompts[0], new RegExp(accountId));
   assert.match(prompts[0], /Workers & Pages > Plans > Paid/i);
   assert.deepEqual(proof, { account_id: accountId, confirmation: "owner_dashboard" });
-  assert.match(lines.join("\n"), /exact verified account.*No Cloudflare resource has been created yet/i);
+  assert.match(lines.join("\n"), /this account.*No Cloudflare resource has been created yet/i);
 
   await assert.rejects(
     confirmCloudflareWorkersPaidAccount(account, {
@@ -95,7 +97,7 @@ test("Workers Paid confirmation is bound to the exact verified account before pr
       askFn: async () => "",
       write: () => {},
     }),
-    /stopped before creating any Cloudflare resource.*exact account.*billing approval belongs to the owner/i,
+    /Fixture Owner.*Nothing was created/i,
   );
 });
 
@@ -185,6 +187,18 @@ test("fresh setup recovery rereads its saved account and does not repeat account
   assert.equal(paidChecks, 1, "the same-process recovery rerun must not reopen or reconfirm Workers Paid");
 });
 
+test("a changed manifest account cannot reuse approval for the original account", async () => {
+  const original = { id: "d".repeat(32), name: "Fixture Account" };
+  const action = createSetupControlAction({
+    readCurrentManifest: () => ({ infrastructure: { cloudflare: { account_id: "e".repeat(32) } } }),
+    resolveSavedAccount: () => assert.fail("no account lookup"),
+    chooseAccount: () => assert.fail("no new account choice"),
+    confirmWorkersPaid: () => assert.fail("no confirmation for a stale account"),
+    runSetup: () => assert.fail("no provisioning"),
+  });
+  await assert.rejects(action({ account: original }), /account changed during sign-in/);
+});
+
 test("the automation and recovery token lane cannot bypass machine prerequisites", async () => {
   const calls = [];
   const checks = await setupLocalPreflightChecks({
@@ -217,4 +231,68 @@ test("the automation and recovery token lane cannot bypass machine prerequisites
   });
   assert.equal(normalOptions.skipCloudflare, true);
   assert.equal(normalOptions.requireClaudeCode, false);
+});
+test("a mistaken answer gets one Paid re-ask before continuing", async () => {
+  const id = "e".repeat(32);
+  const prompts = [];
+  const answers = [id, "PAID"];
+  const proof = await confirmCloudflareWorkersPaidAccount({ id, name: "Fixture Account" }, {
+    interactive: true,
+    openBrowserImpl: () => true,
+    askFn: async question => { prompts.push(question); return answers.shift(); },
+    write: () => {},
+  });
+  assert.equal(proof.account_id, id);
+  assert.equal(prompts.length, 2);
+  assert.match(prompts[1], /plan.*PAID/i);
+});
+
+test("a Free plan stops immediately and names the account", async () => {
+  let prompts = 0;
+  await assert.rejects(confirmCloudflareWorkersPaidAccount({
+    id: "e".repeat(32), name: "Fixture Free",
+  }, {
+    interactive: true,
+    openBrowserImpl: () => true,
+    askFn: async () => { prompts++; return "free"; },
+    write: () => {},
+  }), error => {
+    assert.match(error.message, /Fixture Free.*Nothing was created/);
+    const output = [];
+    assert.equal(reportAnticipatedCliFailure(error, {
+      write: line => output.push(line),
+      support: { command: "setup", record: () => ({ event_id: "fixture-event" }) },
+    }), true);
+    assert.deepEqual(output, [error.message]);
+    return true;
+  });
+  assert.equal(prompts, 1);
+});
+test("owner setup preserves account-bound unattended confirmation and blocks implicit recovery", async () => {
+  const source = readFileSync(new URL("../brain.mjs", import.meta.url), "utf8");
+  const wrapper = source.slice(source.indexOf("async function cmdSetupInteractive"), source.indexOf("export async function cmdUpgradeInteractive"));
+  assert.match(wrapper, /await confirmCloudflareWorkersPaidAccount\(\{ id: accountId, name: accountId \}, \{ interactive, environment \}\)/);
+  assert.match(wrapper, /allowTokenRecovery: false/);
+  assert.doesNotMatch(wrapper, /\(resumed && !authProfile\) \|\| automationToken/);
+});
+test("a generic browser authorization failure stops without a refresh or token recovery", async () => {
+  let attempts = 0;
+  const { withCloudflareControlCredential } = await import("../brain.mjs");
+  const { CloudflareOAuthSessionError } = await import("../operations/cloudflare-oauth-session.mjs");
+  await assert.rejects(withCloudflareControlCredential(() => assert.fail("no session"), {
+    freshOAuth: true,
+    reauthorizeOAuth: true,
+    browserOnly: true,
+    interactive: true,
+    allowTokenRecovery: false,
+    withToken: () => assert.fail("no recovery"),
+    askFn: async () => assert.fail("no retry question"),
+    withOAuthSession: async options => {
+      assert.equal(options.reauthorize, true);
+      attempts++;
+      throw new CloudflareOAuthSessionError("CLOUDFLARE_OAUTH_REAUTH_REQUIRED", "authorize", "fixture browser failure");
+    },
+    installIdentity: "fixture-browser-approval",
+  }), error => /browser sign-in did not finish/.test(error.message) && !/recovery|key/.test(error.message));
+  assert.equal(attempts, 1);
 });

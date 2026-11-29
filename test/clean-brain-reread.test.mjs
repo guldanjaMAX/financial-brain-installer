@@ -144,7 +144,8 @@ function driveHarness({ removed = new Set() }) {
     return Response.json(byId.get(id === "root" ? "account-root" : id));
   } };
   const connector = new Proxy(drive, { get(target, name) {
-    if (["startPageToken", "getFileMetadata"].includes(name)) return (...args) => target[name](...args, opts);
+    if (name === "startPageToken") return get => target[name](get, opts);
+    if (name === "getFileMetadata") return (get, id, config) => target[name](get, id, { ...opts, ...config });
     if (name === "listChanges") return (get, page) => target[name](get, page, opts);
     if (name === "listChangePage") return (get, page, config) => target[name](get, page, { ...config, ...opts });
     if (name === "changeScope") return (get, f, config) => target[name](get, f, { ...config, opts });

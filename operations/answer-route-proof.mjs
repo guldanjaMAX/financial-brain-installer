@@ -2,14 +2,29 @@ import { readFileSync } from "node:fs";
 import { spawn, spawnSync } from "node:child_process";
 import { isAbsolute, win32 } from "node:path";
 import { LOCAL_OWNER_AGENT_PROFILE, profileHas } from "../worker/src/lib/agent-authority.js";
-import { COVERAGE_INCOMPLETE } from "../worker/src/lib/retrieval-status.js";
-import { partBRouteTimingShowsFailure } from "../components/brain-mcp-timing.mjs";
+import { SEARCH_UNAVAILABLE, PROJECTION_CATCHING_UP } from "../worker/src/lib/retrieval-status.js";
+import { ownerConfidence } from "../worker/src/lib/confidence.js";
+import {
+  PUBLIC_INSTALL_SMOKE_CHUNK,
+  PUBLIC_INSTALL_SMOKE_CONTENT,
+  PUBLIC_INSTALL_SMOKE_ID,
+  PUBLIC_INSTALL_SMOKE_SOURCE,
+  PUBLIC_INSTALL_SMOKE_TITLE,
+} from "../worker/src/lib/install-smoke.js";
+import {
+  DOCUMENT_RECONCILIATION_HEADINGS, documentDateLabel, documentReconciliationReference, documentRecordTitle,
+  INSTALL_SMOKE_QUESTION, installSmokeConfidenceCeiling,
+  renderDocumentAttribution, renderInstallSmokeAnswer,
+} from "../worker/src/lib/document-answer-reading.js";
+import { renderLegacyInstallSmokeAnswer } from "./install-smoke-reading.mjs";
+import { ownerOutputText } from "../worker/src/lib/owner-evidence.js";
+import { partBReceiptTimingGap, partBRouteReceiptFromTiming, partBRouteTimingShowsFailure } from "../components/brain-mcp-timing.mjs";
 import { mcpRegistrationDescriptor } from "../brain.mjs";
 
 export const PART_B_ROUTE_CONTROL = Object.freeze({
   name: "brain_think",
   arguments: Object.freeze({
-    q: "What does the first-install smoke proof establish?",
+    q: INSTALL_SMOKE_QUESTION,
   }),
 });
 const MONEY_LINK_CONTROL = Object.freeze({
@@ -19,11 +34,99 @@ const MONEY_LINK_CONTROL = Object.freeze({
     max_rows: 1,
   }),
 });
+
+const normalizeSmokeText = (text) => text.replace(/\s+/gu, " ").trim().toLowerCase();
+const SMOKE_STATEMENT = normalizeSmokeText(PUBLIC_INSTALL_SMOKE_CONTENT);
+const SMOKE_CHUNK = normalizeSmokeText(PUBLIC_INSTALL_SMOKE_CHUNK);
+
+function matchesAttributedClaim(claim, readings, citations) {
+  // Reconciliations can repeat a record's marker as a cross-reference. Each
+  // actual reading must still be consumed once, with only generated notes left.
+  let remainder = `\n${claim}\n`;
+  for (const reading of readings.values()) {
+    const block = `\n${reading}\n`;
+    if (!remainder.includes(block)) return false;
+    remainder = remainder.replace(block, "\n");
+  }
+  if (remainder === "\n") return true;
+  if (citations.length < 2) return false;
+  const lines = remainder.slice(1, -1).split("\n");
+  const headings = Object.values(DOCUMENT_RECONCILIATION_HEADINGS);
+  const allowed = new Set([...headings, ...citations.map(documentReconciliationReference)]);
+  return headings.includes(lines[0]) && new Set(lines).size === lines.length && lines.every(line => allowed.has(line));
+}
+
+function provesInstallSmokeAnswer(body, timing) {
+  const contract = body.answer_contract;
+  const boundedCatchUp = body.degraded === "vector" && body.degraded_reason === PROJECTION_CATCHING_UP;
+  if ((body.degraded || body.degraded_reason) && (!boundedCatchUp || !partBRouteReceiptFromTiming(timing)) ||
+      body.finalized_answer_mismatch || contract?.version !== 1 || contract.kind !== "document" ||
+      ![1, 2, 3].includes(contract.rung) ||
+      !Number.isSafeInteger(contract.read_count) || contract.read_count < 1 ||
+      !Array.isArray(body.citations)) return false;
+
+  const legacy = !Object.hasOwn(contract, "smoke_reading");
+  const canonical = legacy ? renderLegacyInstallSmokeAnswer(body, body.citations) :
+    renderInstallSmokeAnswer(contract, body.citations, body.gaps);
+  if (!canonical?.matches || body.answer !== ownerOutputText(canonical.answer)) return false;
+
+  const byNumber = new Map();
+  for (const citation of body.citations) {
+    const n = citation?.n;
+    if (!Number.isSafeInteger(n) || n < 1 || byNumber.has(n)) return false;
+    byNumber.set(n, citation);
+  }
+  const otherResults = Array.isArray(body.results) ? body.results.length : 0;
+  if (byNumber.size !== contract.read_count || contract.retrieved_count !== byNumber.size + otherResults) return false;
+  if (body.confidence && (!Number.isSafeInteger(body.confidence.percent) || body.confidence.percent < 0 ||
+      body.confidence.band !== ownerConfidence(body.confidence).band ||
+      body.confidence.percent > installSmokeConfidenceCeiling(contract, [...byNumber.values()]))) return false;
+  const reserved = [...byNumber.values()].filter(citation => citation.source === PUBLIC_INSTALL_SMOKE_SOURCE &&
+    citation.source_kind === PUBLIC_INSTALL_SMOKE_SOURCE && citation.ref === PUBLIC_INSTALL_SMOKE_ID);
+  if (reserved.length !== 1) return false;
+  const [smoke] = reserved;
+  const marker = `[${smoke.n}]`;
+  if (smoke.title !== PUBLIC_INSTALL_SMOKE_TITLE) return false;
+  const citationsInReadingOrder = [...byNumber.values()];
+  if (contract.rung === 1) {
+    if (byNumber.size !== 1 || body.evidence_gate?.supported !== true || body.evidence_gate.complete !== true ||
+        !Array.isArray(body.evidence_gate.evidence) || !body.evidence_gate.evidence.includes(smoke.n)) return false;
+    if (legacy) return true;
+    // The approved claim is still required to consume the actual smoke clause.
+    const citedAnswer = normalizeSmokeText(contract.smoke_reading.claim).replace(/\.$/u, "");
+    return citedAnswer.endsWith(marker) &&
+      citedAnswer.slice(0, -marker.length).trimEnd().replace(/\.$/u, "") === SMOKE_STATEMENT.slice(0, -1);
+  }
+  if (legacy) return true;
+
+  const date = documentDateLabel(smoke);
+  const relevance = contract.rung === 3 ? "Likely relevant: " : "";
+  const prefix = normalizeSmokeText(`${relevance}As of ${date}, the record "${PUBLIC_INSTALL_SMOKE_TITLE}" says:`);
+  const isSmokeReading = reading => [SMOKE_CHUNK, SMOKE_STATEMENT].some(text =>
+    normalizeSmokeText(reading) === `${prefix} "${text}" ${marker}.`);
+  const { claim, attributions } = contract.smoke_reading;
+  if (!Array.isArray(attributions) || attributions.length !== byNumber.size) return false;
+  const readings = new Map();
+  for (const attribution of attributions) {
+    const citation = byNumber.get(attribution?.n);
+    if (!citation || readings.has(citation.n) || attribution.source !== citation.source ||
+        attribution.source_kind !== citation.source_kind || attribution.ref !== citation.ref ||
+        attribution.date !== documentDateLabel(citation) ||
+        attribution.title !== documentRecordTitle(citation) || typeof attribution.quotation !== "string" ||
+        !Array.isArray(attribution.excerpts) || attribution.excerpts.some(excerpt => typeof excerpt !== "string")) return false;
+    const reading = renderDocumentAttribution(attribution, contract.rung === 3);
+    if (!reading || !reading.match(/\[\d+\]/gu)?.every(value => value === `[${citation.n}]`)) return false;
+    readings.set(citation.n, reading);
+  }
+  return isSmokeReading(readings.get(smoke.n)) && matchesAttributedClaim(claim, readings, citationsInReadingOrder);
+}
+
 export const CLAUDE_CODE_FULL_EXIT_CARD = Object.freeze({
   title: "Claude Code is still open",
   message: "Close Claude completely, including Claude Code, the Claude desktop app, and any tray or background process, then rerun the same command.",
 });
 export const PART_B_ROUTE_READINESS_REASONS = Object.freeze([
+  "answer_unproven",
   "brain_url_unavailable",
   "claude_apply_required",
   "claude_code_running",
@@ -573,6 +676,7 @@ export async function provePartBRouteReadiness({ manifestPath, guideRefresh, con
 
   let validation;
   let moneyLinkVerified = false;
+  let receiptMissingReason;
   let operationFailure = null;
   try {
     const initialized = await transport.request("initialize", INITIALIZE_PARAMS);
@@ -587,23 +691,29 @@ export async function provePartBRouteReadiness({ manifestPath, guideRefresh, con
         const { content, _meta } = freshTool.result;
         const body = singleToolObject(content);
         const timing = _meta?.timing;
-        validation = validatePartBRouteReceiptContent(content, {
-          diagnosticsAuthorized: descriptor.env.BRAIN_AGENT_PROFILE === LOCAL_OWNER_AGENT_PROFILE &&
-            profileHas(descriptor.env.BRAIN_AGENT_PROFILE, "diagnostics:read"),
-        });
+        const diagnosticsAuthorized = descriptor.env.BRAIN_AGENT_PROFILE === LOCAL_OWNER_AGENT_PROFILE &&
+          profileHas(descriptor.env.BRAIN_AGENT_PROFILE, "diagnostics:read");
+        validation = validatePartBRouteReceiptContent(content, { diagnosticsAuthorized });
+        if (validation.reason === "receipt_missing") {
+          receiptMissingReason = diagnosticsAuthorized
+            ? partBReceiptTimingGap(timing) ?? "receipt_not_emitted"
+            : "diagnostics_unauthorized";
+        }
+        const delivered = typeof body?.answer === "string" && body.answer.trim() !== "" && !body?.search_status &&
+          (control.arguments.q !== PART_B_ROUTE_CONTROL.arguments.q || provesInstallSmokeAnswer(body, timing));
         if (body?.answer_error || body?.answer_error_code || timing?.outcome === "error") {
           operationFailure = "tool_failed";
         } else if (partBRouteTimingShowsFailure(timing)) {
           // Observed model errors, a different model or a fallback are
           // evidence of a failed route even when the MCP omitted its receipt.
           operationFailure = "receipt_unrecognized";
-        } else if (validation.reason === "receipt_missing" && timing?.outcome === "ok" &&
-            !body?.degraded &&
-            (body?.search_status === COVERAGE_INCOMPLETE ||
-              (!body?.search_status && typeof body?.answer === "string" && body.answer.trim())) &&
+        } else if (validation.accepted && !delivered) {
+          moneyLinkVerified = await verifyMoneyLink(transport);
+          validation = refusal("answer_unproven");
+        } else if (receiptMissingReason && body && !body.degraded &&
+            body.search_status !== SEARCH_UNAVAILABLE &&
             !(Array.isArray(body.gaps) && body.gaps.some(gap => gap?.type === "anthropic_key_missing"))) {
-          // The MCP clears the displayed answer when coverage is incomplete.
-          // The money endpoint can still respond while the answer proof is pending.
+          // Money availability is independent of answer and receipt completeness.
           moneyLinkVerified = await verifyMoneyLink(transport);
         }
       }
@@ -613,9 +723,13 @@ export async function provePartBRouteReadiness({ manifestPath, guideRefresh, con
     await transport.close();
     routeEvents.push("close");
   } catch { return reject("transport_close_failed"); }
-  if (operationFailure) return reject(operationFailure);
+  const diagnostic = receiptMissingReason ? { receipt_missing_reason: receiptMissingReason } : {};
+  if (operationFailure) return reject(operationFailure, diagnostic);
 
-  if (!validation.accepted) return reject(validation.reason, moneyLinkVerified ? { money_link_verified: true } : {});
+  if (!validation.accepted) return reject(validation.reason, {
+    ...diagnostic,
+    ...(moneyLinkVerified ? { money_link_verified: true } : {}),
+  });
   return Object.freeze({
     ready: true,
     reason: "route_receipt_accepted",

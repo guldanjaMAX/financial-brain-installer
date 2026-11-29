@@ -1,6 +1,6 @@
 import { isolatedLifecycleOptions } from "./fixtures/isolated-update-schedulers.mjs";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmdirSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -268,6 +268,95 @@ test("old empty crash locks recover without adopting unexpected contents", () =>
   });
   assert.equal(recovered.assertOwned(), true, "the abandoned empty-directory decision recovered ownership");
   recovered.release();
+});
+
+function interruptedOwner({ ageMinutes = 31, contents = "", extraFile = false } = {}) {
+  const options = { ...fixture(), operation: "load" };
+  const first = acquireBrainLifecycleLock(options);
+  first.release();
+  mkdirSync(first.path, { mode: 0o700 });
+  const ownerPath = join(first.path, "owner.json");
+  writeFileSync(ownerPath, contents, { mode: 0o600 });
+  const now = new Date();
+  const writtenAt = new Date(now.getTime() - ageMinutes * 60_000);
+  utimesSync(ownerPath, writtenAt, writtenAt);
+  if (extraFile) writeFileSync(join(first.path, "foreign.txt"), "fixture");
+  return { options: { ...options, now: () => now }, lockPath: first.path, ownerPath };
+}
+
+test("a stale zero-length lifecycle owner is reclaimed once before a writer can enter", () => {
+  const { options, lockPath, ownerPath } = interruptedOwner();
+  // A replacement directory must have a new modification time even if the
+  // filesystem immediately reuses the abandoned directory's inode.
+  const old = new Date(options.now().getTime() - 1000);
+  utimesSync(lockPath, old, old);
+  const abandonedTime = statSync(lockPath).mtimeMs;
+  const recovered = acquireBrainLifecycleLock(options);
+  try {
+    assert.equal(recovered.assertOwned(), true);
+    assert.ok(statSync(ownerPath).size > 0);
+    assert.notEqual(statSync(lockPath).mtimeMs, abandonedTime);
+    assert.equal(existsSync(lockPath + ".recovery"), false);
+    const stale = new Date(options.now().getTime() - 31 * 60_000);
+    utimesSync(ownerPath, stale, stale);
+    assert.throws(() => acquireBrainLifecycleLock({ ...options, isOwnerAlive: () => true }),
+      { code: "brain_lifecycle_busy" });
+    assert.equal(recovered.assertOwned(), true);
+  } finally {
+    assert.equal(recovered.release(), true);
+  }
+  assert.equal(existsSync(lockPath), false);
+});
+
+for (const [description, setup] of [
+  ["recent zero-length", { ageMinutes: 5 }],
+  ["stale non-empty malformed", { contents: "{" }],
+  ["stale zero-length with an extra file", { extraFile: true }],
+]) {
+  test(`a ${description} lifecycle owner is still unsafe`, () => {
+    const { options, ownerPath } = interruptedOwner(setup);
+    assert.throws(() => acquireBrainLifecycleLock(options), { code: "brain_lifecycle_unsafe" });
+    assert.equal(readFileSync(ownerPath, "utf8"), setup.contents ?? "");
+  });
+}
+
+test("the lifecycle recovery marker blocks reclamation of a stale zero-length owner", () => {
+  const { options, lockPath, ownerPath } = interruptedOwner();
+  mkdirSync(lockPath + ".recovery", { mode: 0o700 });
+  assert.throws(() => acquireBrainLifecycleLock(options), { code: "brain_lifecycle_busy" });
+  assert.equal(statSync(ownerPath).size, 0);
+  assert.ok(existsSync(lockPath + ".recovery"));
+});
+
+test("a lifecycle publication that resumes during recovery cannot enter as a writer", () => {
+  const options = { ...fixture(), operation: "load" };
+  const first = acquireBrainLifecycleLock(options);
+  first.release();
+  const ownerPath = join(first.path, "owner.json");
+  const recoveryPath = first.path + ".recovery";
+  const emptyOwnerRecovery = join(recoveryPath, "empty-owner");
+  let recoveries = 0;
+  assert.throws(() => acquireBrainLifecycleLock({
+    ...options,
+    publishOwner(path, contents, writeOptions) {
+      // Model a reaper that holds the marker and has already read the empty slot.
+      if (path === ownerPath) mkdirSync(emptyOwnerRecovery, { recursive: true, mode: 0o700 });
+      assert.ok(Buffer.isBuffer(contents), "owner publication must take Node's fsync path");
+      assert.equal(writeOptions.flush, true);
+      writeFileSync(path, contents, writeOptions);
+    },
+    waitSync() {
+      recoveries++;
+      unlinkSync(ownerPath);
+      rmdirSync(first.path);
+      rmdirSync(emptyOwnerRecovery);
+      rmdirSync(recoveryPath);
+    },
+  }), { code: "brain_lifecycle_lost" });
+  assert.equal(recoveries, 1);
+  const next = acquireBrainLifecycleLock(options);
+  try { assert.equal(next.assertOwned(), true); }
+  finally { next.release(); }
 });
 
 test("unsafe lifecycle lock contents fail closed instead of being adopted", () => {

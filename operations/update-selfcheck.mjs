@@ -25,6 +25,7 @@ export const UPDATE_SELFCHECK_RECEIPT_FAILED = "UPDATE_SELFCHECK_RECEIPT_FAILED"
 
 export function previewUpdateSelfcheck(write) {
   write("Dry run. Before and after the update, the self-check would read bank connections, Worker secret names (including the bank wrapping key), connected sources and their last runs, the daily job and its schedule, and the Claude connection. Nothing was written.");
+  write("After the update, the answer self-check would report money and document citation verdicts.");
   return { dry_run: true };
 }
 

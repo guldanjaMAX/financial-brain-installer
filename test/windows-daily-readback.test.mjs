@@ -11,16 +11,18 @@ import {
   statusDailyRefreshSchedule, removeDailyRefreshSchedule, pauseDailyRefreshSchedule, restoreDailyRefreshSchedule,
 } from "../operations/daily-refresh-scheduler.mjs";
 import { runDailyRefreshCli } from "../operations/daily-refresh-run.mjs";
+import { createNativeWindowsBridgeAdapter } from "../operations/windows-update-bridge.mjs";
 
 const SID = "S-1-5-21-101-202-303-1001";
 const plan = {
   identity: { id: "v1-0123456789abcdef", principal: `sid:${SID}` },
   manifest_path: String.raw`C:\Fixture\brain.manifest.json`,
-  manifest_path_hash: "sha256:path", manifest_content_hash: "sha256:content", source_plan_hash: "sha256:sources",
+  manifest_path_hash: "sha256:path", manifest_content_hash: "sha256:content", source_plan_hash: "sha256:" + "a".repeat(64),
   cron: "0 9 * * *", timezone: "UTC", max_runtime_minutes: 45, enabled: true, ready: true,
   sources: [{ key: "drive", class: "machine-pull", owner: "daily-task", status: "ready", run_key: "google_drive" }],
 };
 const options = {
+  includeOwnerLogon: true,
   platform: "win32", nodePath: String.raw`C:\Runtime\node.exe`, brainPath: String.raw`C:\Runtime\brain.mjs`,
   runnerPath: String.raw`C:\Runtime\daily-refresh-run.mjs`, nodePathExists: () => true,
   nodeRealpath: path => path, nodePathStat: () => ({ isFile: () => true }), nodePathAccess: () => {}, runnerPathUsable: () => true,
@@ -28,6 +30,10 @@ const options = {
 
 // Synthetic Windows 10/11 query shape: scheduler metadata, reordered settings,
 // principal context, schema-default omissions and idle defaults. No field data.
+function logonXml(serialized) {
+  return serialized.match(/<LogonTrigger>[\s\S]*?<\/LogonTrigger>/u)?.[0] || "";
+}
+
 function windowsReadback(definition, user = SID) {
   const xml = definition.serialized;
   const value = name => xml.match(new RegExp(`<${name}>(.*?)</${name}>`))[1];
@@ -36,10 +42,10 @@ function windowsReadback(definition, user = SID) {
   <RegistrationInfo><Date>2026-10-14T08:00:00</Date><Author>FIXTURE\\owner</Author>
     <Description>${value("Description")}</Description><URI>${definition.name}</URI><Version>1.0</Version></RegistrationInfo>
   <Triggers><CalendarTrigger><StartBoundary>2000-01-01T09:00:00</StartBoundary>
-    <ScheduleByDay><DaysInterval>1</DaysInterval></ScheduleByDay></CalendarTrigger></Triggers>
+    <ScheduleByDay><DaysInterval>1</DaysInterval></ScheduleByDay></CalendarTrigger>${logonXml(xml)}</Triggers>
   <Principals><Principal id="Author"><RunLevel>LeastPrivilege</RunLevel><UserId>${user}</UserId>
     <LogonType>InteractiveToken</LogonType></Principal></Principals>
-  <Settings><Enabled>true</Enabled><Priority>7</Priority><ExecutionTimeLimit>PT0H45M0S</ExecutionTimeLimit>
+  <Settings><Enabled>true</Enabled><Priority>7</Priority><ExecutionTimeLimit>${value("ExecutionTimeLimit").replace("PT60M", "PT1H")}</ExecutionTimeLimit>
     <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
     <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><StartWhenAvailable>true</StartWhenAvailable>
     <IdleSettings><Duration>PT10M</Duration><WaitTimeout>PT1H</WaitTimeout><StopOnIdleEnd>true</StopOnIdleEnd><RestartOnIdle>false</RestartOnIdle></IdleSettings>
@@ -49,13 +55,14 @@ function windowsReadback(definition, user = SID) {
 </Task>`;
 }
 
-function harness(t, { initial = null, transform = windowsReadback, changingMetadata = false, beforeQuery = value => value, pipeEncoding = null, unicodeReadFailure = false, unicodeStatus = null, strictRegistration = false, onTaskXmlDecode } = {}) {
+function harness(t, { initial = null, transform = windowsReadback, changingMetadata = false, beforeQuery = value => value, pipeEncoding = null, unicodeReadFailure = false, unicodeStatus = null, strictRegistration = false, onTaskXmlDecode, taskFailure, taskProbeStatus, inventory } = {}) {
   const home = realpathSync.native(mkdtempSync(join(tmpdir(), "daily-readback-")));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   let native = initial;
   const calls = [];
   const registrations = [];
-  const adapter = createNativeDailyRefreshAdapter({ platform: "win32", home, onTaskXmlDecode,
+  const taskProbes = [];
+  const nativeOptions = { platform: "win32", home, onTaskXmlDecode,
     environment: { SystemRoot: String.raw`C:\Windows` },
     spawn: (command, args, child) => {
       calls.push(args);
@@ -63,6 +70,10 @@ function harness(t, { initial = null, transform = windowsReadback, changingMetad
       if (command.endsWith("powershell.exe")) {
         assert.ok(args.includes("-EncodedCommand"), "lossless read uses a literal encoded program");
         const script = Buffer.from(args.at(-1), "base64").toString("utf16le");
+        if (taskProbeStatus !== undefined) {
+          taskProbes.push({ script, timeout: child.timeout });
+          return { status: taskProbeStatus };
+        }
         assert.ok(script.includes("Schedule.Service") && script.includes("OpenStandardOutput"), "read requests native Unicode XML");
         assert.ok(script.includes("GetTask") && script.includes("FromBase64String"), "task locator is passed as data");
         assert.ok(script.indexOf("LanguageMode") < script.indexOf("New-Object"), "policy check precedes restricted operations");
@@ -73,7 +84,7 @@ function harness(t, { initial = null, transform = windowsReadback, changingMetad
         return { status: 0, stdout: Buffer.from(`\ufeff${native.replace(/^\ufeff/u, "")}`, "utf16le") };
       }
       if (command.endsWith("whoami.exe")) return { status: 0, stdout: `"fixture\\owner","${SID}"\r\n` };
-      if (args.includes("/FO")) return { status: 0, stdout: '"\\Other\\Control","N/A","Ready"\r\n' };
+      if (args.includes("/FO")) return { status: 0, stdout: inventory ?? '"\\Other\\Control","N/A","Ready"\r\n' };
       if (args[0] === "/Query") native = beforeQuery(native);
       if (args[0] === "/Query" && pipeEncoding && native !== null) {
         const xml = native.replace(/^\ufeff/u, "");
@@ -82,7 +93,7 @@ function harness(t, { initial = null, transform = windowsReadback, changingMetad
         if (pipeEncoding === "oem") for (let i = 0; i < bytes.length; i++) if (bytes[i] === 0xe9) bytes[i] = 0x82;
         return { status: 0, stdout: bytes };
       }
-      if (args[0] === "/Query") return native === null ? { status: 1 } : { status: 0, stdout: changingMetadata
+      if (args[0] === "/Query") return native === null ? { status: 1, stdout: "", stderr: taskFailure ?? "ERROR: The system cannot find the file specified." } : { status: 0, stdout: changingMetadata
         ? native.replace("<Version>1.0</Version>", `<Version>${calls.length}</Version>`) : native };
       if (args[0] === "/Create") {
         const bytes = readFileSync(args[args.indexOf("/XML") + 1]);
@@ -100,8 +111,43 @@ function harness(t, { initial = null, transform = windowsReadback, changingMetad
       else assert.fail("unexpected native call");
       return { status: 0, stdout: "" };
     },
+  };
+  const adapter = createNativeDailyRefreshAdapter(nativeOptions);
+  return { home, adapter, nativeOptions, calls, registrations, taskProbes, get native() { return native; }, set native(value) { native = value; } };
+}
+
+for (const [label, taskFailure, taskProbeStatus, absent, hasInventoryMatch] of [
+  ["French file missing", "Erreur : Le fichier spécifié est introuvable.", 44, true],
+  ["English file missing", "ERROR: The system cannot find the file specified.", undefined, true],
+  ["permission denied", "Erreur : Accès refusé.", 1, false],
+  ["unknown scheduler result", "Erreur : État inconnu.", 73, false],
+  ["inventory still lists the task", "Erreur : Le fichier spécifié est introuvable.", 44, false, true],
+]) {
+  test(`Windows task absence during reconciliation and bridge readback: ${label}`, t => {
+    const bridgeName = String.raw`\Financial Brain\daily-refresh-0123456789abcdef`;
+    const dailyName = buildDailyRefreshDefinition(plan, options).name;
+    const inventory = hasInventoryMatch ? [dailyName, bridgeName].map(name => `"${name.toUpperCase()}","N/A","Ready"`).join("\r\n") : undefined;
+    const h = harness(t, { taskFailure, taskProbeStatus, inventory });
+    const bridge = createNativeWindowsBridgeAdapter(h.nativeOptions);
+    const install = () => installDailyRefreshSchedule(plan, { ...options, adapter: h.adapter });
+    if (absent) {
+      assert.equal(bridge.read(bridgeName), null);
+      assert.equal(install().verified, true);
+      assert.equal(h.registrations.length, 1);
+    } else {
+      assert.throws(() => bridge.read(bridgeName));
+      assert.throws(install, { code: "DAILY_REFRESH_INSPECTION_UNKNOWN" });
+      assert.equal(h.registrations.length, 0);
+    }
+    if (taskProbeStatus === undefined || hasInventoryMatch) assert.equal(h.taskProbes.length, 0);
+    else assert.ok(h.taskProbes.length >= 2);
+    for (const [index, { script, timeout }] of h.taskProbes.entries()) {
+      assert.ok(script.includes(Buffer.from(index === 0 ? bridgeName : dailyName, "utf16le").toString("base64")));
+      assert.match(script, /GetTask\(\$p\)/u);
+      assert.match(script, /\$e\.HResult -in @\(-2147024894, -2147024893\)/u);
+      assert.equal(timeout, 60000);
+    }
   });
-  return { home, adapter, calls, registrations, get native() { return native; }, set native(value) { native = value; } };
 }
 
 for (const user of [SID, "FIXTURE\\owner"]) {
@@ -116,6 +162,30 @@ for (const user of [SID, "FIXTURE\\owner"]) {
   });
 }
 
+test("Windows daily task gives the last source 15 minutes beyond its budget", () => {
+  const definition = buildDailyRefreshDefinition({ ...plan, max_runtime_minutes: 37 }, options);
+  assert.ok(definition.serialized.includes("<ExecutionTimeLimit>PT52M</ExecutionTimeLimit>"));
+  assert.equal(definition.native_contract.execution_time_limit, "PT52M");
+  assert.equal(definition.max_runtime_minutes, 37);
+});
+
+test("Windows daily contract versions advance for both trigger shapes", () => {
+  assert.equal(buildDailyRefreshDefinition(plan, options).contract_version, 5);
+  assert.equal(buildDailyRefreshDefinition(plan, { ...options, includeOwnerLogon: false }).contract_version, 4);
+});
+
+test("Windows reconciliation replaces an old limit even with the current marker and leaves exact readback alone", t => {
+  const definition = buildDailyRefreshDefinition(plan, options);
+  const initial = windowsReadback(definition).replace(/<ExecutionTimeLimit>.*?<\/ExecutionTimeLimit>/u,
+    "<ExecutionTimeLimit>PT45M</ExecutionTimeLimit>");
+  const h = harness(t, { initial });
+  const reconcile = () => installDailyRefreshSchedule(plan, { ...options, adapter: h.adapter });
+  assert.equal(reconcile().changed, true);
+  assert.equal(h.adapter.read(plan.identity).definition.native_contract.execution_time_limit, "PT60M");
+  assert.equal(reconcile().changed, false);
+  assert.equal(h.registrations.length, 1);
+});
+
 test("normalized install, pause, restore and off use the same projection despite metadata changes", t => {
   const h = harness(t, { changingMetadata: true });
   assert.equal(installDailyRefreshSchedule(plan, { ...options, adapter: h.adapter }).verified, true);
@@ -126,6 +196,46 @@ test("normalized install, pause, restore and off use the same projection despite
   assert.equal(removeDailyRefreshSchedule(plan, { ...options, adapter: h.adapter }).verified, true);
   assert.equal(h.native, null);
   assert.equal(h.calls.filter(args => args[0] === "/Delete").length, 1);
+});
+
+test("DAILY-M12: exact readback upgrades the calendar-only task and rolls back altered logon settings", t => {
+  const prior = buildDailyRefreshDefinition(plan, { ...options, includeOwnerLogon: false });
+  assert.equal(prior.contract_version, 4);
+  assert.equal(prior.native_contract.logon_trigger, undefined);
+  const h = harness(t, { initial: windowsReadback(prior), transform(definition) {
+    const xml = windowsReadback(definition);
+    return xml.replace("<Delay>PT1M</Delay>", "<Delay>PT2M</Delay>");
+  } });
+  const snapshot = h.adapter.read(plan.identity);
+  assert.equal(snapshot.owned, true);
+  assert.equal(snapshot.definition.native_contract_valid, true);
+  assert.throws(() => installDailyRefreshSchedule(plan, { ...options, adapter: h.adapter }), /exact readback/u);
+  assert.equal(h.registrations.length, 2, "new registration and restoration both reached the native adapter");
+  assert.equal(h.native, snapshot.definition.serialized);
+  assert.equal(h.adapter.read(plan.identity).enabled, true);
+  assert.equal(h.adapter.read(plan.identity).definition.native_definition_hash, snapshot.definition.native_definition_hash);
+  const exact = harness(t, { initial: h.native });
+  const updated = installDailyRefreshSchedule(plan, { ...options, adapter: exact.adapter });
+  assert.equal(updated.verified, true);
+  assert.equal(updated.definition.contract_version, 5);
+  for (const field of ["execution_time_limit", "start_boundary", "days_interval"]) {
+    assert.equal(updated.readback.definition.native_contract[field], snapshot.definition.native_contract[field], field);
+  }
+});
+
+test("Windows logon readback binds a logon account name to the owner SID", t => {
+  const definition = buildDailyRefreshDefinition(plan, options);
+  const trigger = logonXml(definition.serialized);
+  const xml = windowsReadback(definition);
+  const xmlFor = user => xml.replace(trigger, trigger.replace(`<UserId>${SID}</UserId>`, `<UserId>${user}</UserId>`));
+  const foreign = harness(t, { initial: xmlFor(String.raw`OTHER\owner`) });
+  assert.equal(foreign.adapter.read(plan.identity).definition.native_contract_valid, false);
+
+  const owner = harness(t, { initial: xmlFor(String.raw`FIXTURE\owner`) });
+  const readback = owner.adapter.read(plan.identity).definition;
+  assert.equal(readback.native_contract_valid, true);
+  assert.equal(readback.native_contract.logon_trigger.user_id, SID);
+  assert.equal(readback.native_definition_hash, definition.native_definition_hash);
 });
 
 // Model the field transport independently of the declaration. schtasks can
@@ -291,11 +401,12 @@ test("required fields and extra execution remain refused with unchanged ownershi
     ["clock", s => s.replace("T09:00:00", "T10:00:00")],
     ["interval", s => s.replace("<DaysInterval>1", "<DaysInterval>2")],
     ["trigger enabled", s => s.replace("<CalendarTrigger>", "<CalendarTrigger><Enabled>false</Enabled>")],
-    ["principal", s => s.replace(SID, "S-1-5-21-101-202-303-9999")],
-    ["foreign domain", s => s.replace(SID, "OTHER\\owner")],
+    ["principal", s => s.replace(`<UserId>${SID}</UserId>\n    <LogonType>`, "<UserId>S-1-5-21-101-202-303-9999</UserId>\n    <LogonType>")],
+    ["foreign domain", s => s.replace(`<UserId>${SID}</UserId>\n    <LogonType>`, "<UserId>OTHER\\owner</UserId>\n    <LogonType>")],
+    ["missing logon", s => s.replace(logonXml(s), "")],
     ["logon", s => s.replace("InteractiveToken", "Password")],
     ["run level", s => s.replace("LeastPrivilege", "HighestAvailable")],
-    ["limit", s => s.replace("PT0H45M0S", "PT1H")],
+    ["limit", s => s.replace("<ExecutionTimeLimit>PT1H</ExecutionTimeLimit>", "<ExecutionTimeLimit>PT45M</ExecutionTimeLimit>")],
     ["instances", s => s.replace("IgnoreNew", "Parallel")],
     ["start available", s => s.replace("<StartWhenAvailable>true", "<StartWhenAvailable>false")],
     ["marker", s => s.replace(definition.definition_hash, `sha256:${"0".repeat(64)}`)],
@@ -337,6 +448,8 @@ test("the scheduled runner accepts normalized readback and refuses drift before 
       platform: "win32", home: h.home, principal: `sid:${SID}`, appendObservation() {}, schedulerAdapter: h.adapter,
       definitionOptions: options, readUpdateTransaction: () => null, withLifecycleLock: async (_m, _p, run) => run(),
       acquireLock: () => ({ assertOwned() {}, release() {} }), writeReceipt() {}, silent: true,
+      username: "owner", environment: { SystemRoot: "C:/Windows" },
+      runAcl(_command, [target]) { assert.ok(target.startsWith(h.home)); return { status: 0 }; },
       now: () => new Date("2026-10-14T16:00:00Z"),
       runSource: async () => { writes++; return { status: "complete" }; },
       readFreshness: async () => ({ drive: { last_successful_run_at: ++reads === 1 ? "2026-10-13T16:00:00Z" : "2026-10-14T16:00:00Z" } }),
@@ -346,6 +459,36 @@ test("the scheduled runner accepts normalized readback and refuses drift before 
     assert.ok(h.calls.some(args => args.includes("/XML")), "runner reached native verification");
     assert.equal(writes, changed ? 0 : 1);
   }
+});
+
+test("an exact scheduled readback defers a durably covered slot before the loader", async t => {
+  const h = harness(t);
+  const path = join(h.home, "brain.manifest.json");
+  writeFileSync(path, JSON.stringify({ brain: { domain: "fixture.invalid" } }));
+  const activePlan = { ...plan, manifest_path: path };
+  const definition = buildDailyRefreshDefinition(activePlan, options);
+  h.native = windowsReadback(definition);
+  let reads = 0, writes = 0, leases = 0;
+  const at = "2026-10-14T16:00:00.000Z";
+  const result = await runDailyRefreshCli(path, {
+    brainModule: {}, buildPlan: async () => activePlan, expectedDefinitionHash: definition.definition_hash,
+    platform: "win32", home: h.home, principal: `sid:${SID}`, appendObservation() {}, schedulerAdapter: h.adapter,
+    definitionOptions: options, readUpdateTransaction: () => null, writeReceipt() {}, silent: true,
+    acquireLock: () => { leases++; return { assertOwned() {}, release() {} }; },
+    catchupAttemptStore: { read: () => null, write: () => assert.fail("a covered slot is not an attempt") },
+    now: () => new Date(at),
+    runSource: async () => { writes++; return { status: "complete" }; },
+    readFreshness: async () => {
+      reads++;
+      return { drive: { kind: "drive", status: "ready", state: "ok", last_successful_run_at: at,
+        latest_run: { outcome: "completed", started_at: at, finished_at: at, walk_complete: true } } };
+    },
+  });
+  assert.equal(leases, 1);
+  assert.ok(h.calls.filter(args => args.includes("/XML")).length >= 2, "both native definition reads were reached");
+  assert.equal(result.reason_code, "daily_slot_already_checked");
+  assert.equal(reads, 1);
+  assert.equal(writes, 0);
 });
 
 for (const encoding of ["utf8", "utf16le", "utf16be"]) {
@@ -365,7 +508,9 @@ function fieldReadback(definition) {
   const xml = readFileSync(new URL("./fixtures/windows-daily-field-readback.xml", import.meta.url), "utf8");
   const value = name => definition.serialized.match(new RegExp(`<${name}>(.*?)</${name}>`))[1];
   return xml.replace("__MARKER__", value("Description")).replace("__TASK_NAME__", definition.name)
-    .replace("__USER_ID__", SID).replace("__COMMAND__", value("Command")).replace("__ARGUMENTS__", value("Arguments"));
+    .replace("__USER_ID__", SID).replace("__COMMAND__", value("Command")).replace("__ARGUMENTS__", value("Arguments"))
+    .replace(/<ExecutionTimeLimit>.*?<\/ExecutionTimeLimit>/u, `<ExecutionTimeLimit>${value("ExecutionTimeLimit")}</ExecutionTimeLimit>`)
+    .replace("</Triggers>", `${logonXml(definition.serialized)}</Triggers>`);
 }
 
 test("field Windows 11 default omissions and unified engine verify, install and remove", t => {

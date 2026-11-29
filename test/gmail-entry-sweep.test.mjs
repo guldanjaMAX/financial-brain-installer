@@ -203,7 +203,14 @@ for (const branch of ["normal", "unchanged", "skip", "retained", "worker-failed"
       const settled = !first.state.gmail_batch_window && first.state.history_id === "next" &&
         !Object.keys(first.state.gmail_retry || {}).length && first.receipt.docs_failed === 0 &&
         f.ids.every(id => first.state.done[`gmail:${id}`] || first.state.skipped[`gmail:${id}`]);
-      assert.equal(first.receipt.status, settled ? "ready" : "error", `${branch} checkpoint ${at}/${checkpoints}`);
+      const cleanContinuation = first.state.gmail_recovery?.pages_completed > 0 && !first.state.gmail_batch_window &&
+        f.ids.every(id => first.state.done[`gmail:${id}`] || first.state.skipped[`gmail:${id}`]) &&
+        first.receipt.docs_failed === 0 && first.receipt.docs_refused === 0 && first.result?.more_history === true;
+      assert.equal(first.receipt.status, settled || cleanContinuation ? "ready" : "error", `${branch} checkpoint ${at}/${checkpoints}`);
+      if (cleanContinuation && !settled) {
+        assert.match(first.receipt.detail, /; more_history=1; withheld_for_secrets=0/);
+        assert.equal(first.receipt.walk_complete, false);
+      }
       deadlineReceipts[first.receipt.status]++;
       assert.equal(first.receipt.complete_sweep, false);
       assert.ok(first.state.gmail_batch_window || first.state.history_id === "next" || first.state.gmail_recovery || first.state.credential_scanner_progress,

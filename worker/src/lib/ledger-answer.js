@@ -775,9 +775,9 @@ async function addPreviousExpenseMonth(env, intent, accounts, inventory, current
   const refs = current.citations.map(c => `[${c.n}]`).join(" ");
   // Keep the current result on one line, including its evidence, repayment
   // and coverage qualifications. The complete prior-month breakdown follows.
-  const currentDetail = lines.filter(line => /^(?:Spending I could check:|Payments to your own loan\/card accounts:|Payments to loans and cards \(excluded from spending and income\):|Evidence:|Bank history:|Here is the money out|Here is a partial view)/.test(line));
+  const currentDetail = lines.slice(1).filter(line => /^(?:Spending I could check:|Payments to your own loan\/card accounts:|Payments to loans and cards \(excluded from spending and income\):|Evidence:|Bank history:|Here is the money out|Here is a partial view)/.test(line));
   const headline = [`Month to date (${intent.presentation.period(intent.from, intent.to)}): ${lines[0]}`, refs, ...currentDetail].filter(Boolean).join(" ");
-  const currentNotes = lines.filter(line => /^(?:Your account|Want |payment to |and \d+ more:)/.test(line));
+  const currentNotes = lines.filter(line => /^(?:Your account|Want |payment to |possible (?:card payment|loan payment|transfer)|and \d+ more:)/.test(line));
   const currentBlock = [headline, ...currentNotes].join("\n");
   const previousLabel = `Previous complete calendar month (${intent.presentation.period(previousIntent.from, to)}):`;
   if (previous.reason) {
@@ -1409,21 +1409,37 @@ async function ledgerPeriodAnswer(env, intent, accounts, inventory, scope, evide
   // Spending exclusions must not remove raw debit lines from an inflow-only
   // activity view. A totals view with spending still needs the same guard.
   const spendingReader = paymentReader && (intent.kind === 'totals' ? !intent.inflowOnly : intent.kind !== 'deposits' && intent.direction !== 'inflow');
+  const moneyOut = intent.outflowMeasure === true && intent.kind === 'expense_summary';
+  const expenseSummaryReader = spendingReader && intent.kind === 'expense_summary' && !moneyOut;
   const movementPairs = pairOwnTransfers(allRows, bySlug, { directedEvidence: true }).pairs.filter(pair =>
     [pair.out, pair.in].every(row => readableRow(row) && usableAccount(bySlug.get(row.effective_account_slug)) &&
       effectivePeriodCovered(bySlug.get(row.effective_account_slug), row.posted_on, row.posted_on)));
   const movementMembership = ordinaryMoneyMembership(rows, movementPairs, bySlug);
   const nominatedMovements = spendingReader ? rows.filter(row => !movementMembership.excluded.has(row.id))
-    .map(row => ({ row, candidate: possibleUnconnectedPayment(row, bySlug) }))
+    .map(row => {
+      const candidate = possibleUnconnectedPayment(row, bySlug);
+      if (candidate || !expenseSummaryReader || row.direction !== 'outflow' || row.amount_minor <= 0 ||
+          loanCardPaymentKind(row, bySlug) || accountKindReviewRequired(row, bySlug)) return { row, candidate };
+      // Closed payment text describes the posting even when the feed names an
+      // issuer separately. It does not prove ownership or how charges split.
+      const card = !categoryFor(row) && isOwnedMovementChannel(row.description, { cardOnly: true });
+      const transferCode = /^TRANSFER_OUT(?:_|$)/i.test(row.category || '');
+      const text = normalizeLedgerText(row.description);
+      // Directed memos can name outside vendors. Their destination evidence
+      // is handled by possibleUnconnectedPayment above.
+      const transferMemo = isOwnedMovementChannel(text) && /\btransfer$/u.test(text);
+      const transfer = transferCode || (!categoryFor(row) && !hasIndependentOutsidePayee(row, bySlug) &&
+        transferMemo);
+      return { row, candidate: card || transfer ? { kind: card ? 'card' : 'transfer', summaryOnly: true, mixed: false } : null };
+    })
     .filter(item => item.candidate)
     .filter(({ row }) => !namedSelection || selectedRowIds.has(row.id)) : [];
   // The measure word decides the figure. Money out ("went out", and the
   // money-out side of the money in/out totals) is every completed outflow
-  // minus PROVEN own movements; spending words keep the 0.4.27 partition
-  // below unchanged. Bank text or a bank payment code without a proven owned
+  // minus PROVEN own movements; spending words keep possible repayments and
+  // transfers separate. Bank text or a bank payment code without a proven owned
   // destination is never a proven own movement. The totals view keeps its
   // labeled possible-transfer basis, so only repayments are decided there.
-  const moneyOut = intent.outflowMeasure === true && intent.kind === 'expense_summary';
   const totalsMoneyOut = intent.kind === 'totals' && !intent.inflowOnly;
   // An owner-confirmed expense category vetoes an own-account exclusion: the
   // row stays spending, and its conflicting bank text withholds certification.
@@ -1618,6 +1634,17 @@ async function ledgerPeriodAnswer(env, intent, accounts, inventory, scope, evide
         missing: 'The original statement splitting the displayed repayment, charges and transfers.' });
     }
   } else if (result.ledger && possiblePayments.length) {
+    if (possiblePayments.some(({ candidate }) => candidate.summaryOnly)) {
+      const reason = 'spending_membership_unconfirmed';
+      result.ledger.complete = false;
+      result.ledger.payment_ambiguity = true;
+      result.ledger.observed_reading = true;
+      const detail = 'Possible repayments or transfers were left out of the spending subtotal.';
+      const missing = 'The original statement identifying the destination and any spending components.';
+      result.ledger.qualification ??= detail;
+      result.answer = result.answer.replace(/^You spent /, 'Spending I could check: ');
+      (result.gaps || (result.gaps = [])).push({ reason, detail, missing });
+    }
     const categoryConflict = paymentCategoryConflicts.length > 0 && !result.ledger.reason;
     if (mixedLoanPayments.length || categoryConflict) {
       const loanMixed = mixedLoanPayments.some(item => item.candidate.kind === 'loan');
@@ -1640,11 +1667,14 @@ async function ledgerPeriodAnswer(env, intent, accounts, inventory, scope, evide
       if (!ref) { ref = citation(row, bySlug.get(row.effective_account_slug), refs.length + (intent.citationOffset || 0), intent.presentation); refs.push(ref); }
       const bankText = safeDescription(row.description);
       const retained = retainedUncertainIds.has(row.id);
+      const excludedLabel = candidate.kind === 'transfer' ? 'possible transfer, not counted as spending'
+        : `possible ${candidate.kind} payment, not counted as spending`;
       result.answer += retained ? `\nCounted in the observed amount, possible ${candidate.kind === 'own_account' ? 'transfer to your own account' : candidate.kind + ' payment'}: ${money(row.amount_minor)} in ${masked(bySlug.get(row.effective_account_slug))}, bank text quoted: \"${bankText}\" [${ref.n}].` : candidate.destination
         ? `\npossible transfer to your own ${candidate.destination}, not counted as spending: ${money(row.amount_minor)} on ${intent.presentation.date(row.posted_on)}, bank text quoted: "${bankText}" [${ref.n}].`
-        : `\npossible ${candidate.kind} payment, not counted as spending: ${money(row.amount_minor)} on ${intent.presentation.date(row.posted_on)}, bank text quoted: "${bankText}" [${ref.n}].`;
+        : `\n${excludedLabel}: ${money(row.amount_minor)} on ${intent.presentation.date(row.posted_on)}, bank text quoted: "${bankText}" [${ref.n}].`;
       return { n: ref.n, payment_kind: candidate.kind, amount_minor: row.amount_minor, posted_on: row.posted_on,
         account_mask: ref.account_mask, bank_text: bankText, mixed_components: candidate.mixed,
+        ...(candidate.kind === 'transfer' ? { label: excludedLabel } : {}),
         ...(retained ? { included_in_total: true } : {}),
         ...(candidate.destination ? { destination: candidate.destination } : {}) };
     });

@@ -3,7 +3,8 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
 import { cmdConnect } from "../brain.mjs";
-import { buildAuthUrl, pkce, redirectUri, DEFAULT_PORT } from "../connectors/google-auth.mjs";
+import { EventEmitter } from "node:events";
+import { openBrowser, exchangeCode, createTokenProvider, buildAuthUrl, pkce, redirectUri, DEFAULT_PORT, SCOPES } from "../connectors/google-auth.mjs";
 import { DONE_LINES } from "../operations/answer-setup-copy.mjs";
 import { displayResetTime } from "../operations/answer-setup.mjs";
 
@@ -118,6 +119,7 @@ async function callbackProbe({ opens = true, error, mismatch = false, missingCod
       listen(port, host, ready) {
         assert.equal(host, "127.0.0.1");
         ready();
+        if (!opens) return;
         const state = Buffer.alloc(16, 1).toString("base64url");
         const query = new URLSearchParams({ state: mismatch ? "different" : state });
         if (error) query.set("error", error);
@@ -131,10 +133,10 @@ async function callbackProbe({ opens = true, error, mismatch = false, missingCod
       },
     }),
   });
-  await authorize({ clientId: "fixture", scopes: ["fixture"] }).catch(() => {});
-  assert.equal(seen.requests, 1, "the real callback decision was reached");
+  await authorize({ clientId: "fixture", scopes: ["fixture"] }).catch((error) => { seen.error = error.message; });
+  assert.equal(seen.requests, opens ? 1 : 0);
   assert.equal(seen.opens, 1, "the browser-open decision was reached");
-  assert.equal(seen.pages.length, 1);
+  assert.equal(seen.pages.length, opens ? 1 : 0);
   assert.equal(seen.closes, 1);
   return seen;
 }
@@ -146,10 +148,11 @@ test("callback control preserves successful exchange and HTML status", async () 
   assert.equal(seen.exchanges, 1);
 });
 
-test("Google callback uses the owner sentence and a phone-sized column", async () => {
+test("Google callback leaves connection confirmation to the terminal and uses a phone-sized column", async () => {
   const { html } = (await callbackProbe()).pages[0];
   assert.match(html, /<meta name="viewport" content="width=device-width,initial-scale=1">/);
-  assert.match(html, /✓ Google connected\. You can close this window and go back to Claude\./);
+  assert.match(html, /Google sign-in received/);
+  assert.doesNotMatch(html, /Google connected/);
   assert.doesNotMatch(html, /terminal/i);
   assert.match(html, /max-width:\s*40rem/);
   assert.match(html, /padding:[^;}]*16px/);
@@ -164,7 +167,7 @@ test("Cancel explains the choice without a raw provider code", async () => {
   assert.doesNotMatch(seen.pages[0].html, /<code>access_denied<\/code>/);
 });
 
-test("other callback failures retain an escaped code in muted small text", async () => {
+test("other callback failures show a fixed diagnostic code", async () => {
   for (const [options, code] of [
     [{ error: "provider_failure" }, "provider_failure"],
     [{ mismatch: true }, "state_mismatch"],
@@ -180,14 +183,14 @@ test("other callback failures retain an escaped code in muted small text", async
   assert.doesNotMatch(seen.pages[0].html, /<script>fixture/);
 });
 
-test("browser-open success hides the URL; failed-open control prints it", async () => {
+test("browser-open success hides the URL; failed-open control also hides it", async () => {
   const opened = await callbackProbe();
   assert.equal(opened.exchanges, 1);
   assert.doesNotMatch(opened.logs.join("\n"), /https:\/\/accounts\.google/);
   const fallback = await callbackProbe({ opens: false });
-  assert.equal(fallback.exchanges, 1);
-  assert.match(fallback.logs.join("\n"), /Could not open a browser/);
-  assert.match(fallback.logs.join("\n"), /https:\/\/accounts\.google/);
+  assert.equal(fallback.exchanges, 0);
+  assert.match(fallback.error, /Could not open a browser/);
+  assert.doesNotMatch(fallback.logs.join("\n"), /https:\/\/accounts\.google/);
 });
 
 test("Google CLI confirms storage with owner words and a masked account", async () => {
@@ -199,7 +202,7 @@ test("Google CLI confirms storage with owner words and a masked account", async 
       argv: ["node", "brain.mjs", "connect", "google", "--scopes", "drive,gmail"],
       env: { GOOGLE_CLIENT_ID: "fixture" },
       withSourceIngestLock: async (_input, action) => action({ assertOwned() {} }),
-      authorizeGoogle: async () => { calls.push("authorize"); return { access_token: "fixture", refresh_token: "fixture" }; },
+      authorizeGoogle: async ({ scopes }) => { calls.push("authorize"); return { access_token: "fixture", refresh_token: "fixture", scope: scopes.join(" ") }; },
       fetchConnectedAccountEmail: async () => { calls.push("identity"); return "owner@example.invalid"; },
       loadGoogleTokens: () => ({}),
       saveGoogleTokens: () => { calls.push("save"); assert.doesNotMatch(lines.join("\n"), /✓ Google connected/); },
@@ -222,4 +225,322 @@ test("Claude done lines use checks and daily local-time words", () => {
   assert.match(lines[1], /resets every day at 5:00 PM Arizona time/);
   assert.doesNotMatch(lines.join("\n"), /2026|America\/Phoenix/);
   assert.equal(DONE_LINES({ cap: 5, reset }).length, 2, "non-clipboard control keeps two lines");
+});
+
+test("Google Desktop download supplies one credential pair and emits only credential-safe connection messages", async () => {
+  const clientId = "1234567890-syntheticfixture.apps.googleusercontent.com";
+  const clientSecret = "synthetic-desktop-secret";
+  const download = "desktop-client.json";
+  let store = { google: { client_id: "old-client", client_secret: "old-secret" } };
+  let calls = 0;
+  const lines = [];
+  const original = [console.log, console.warn, console.error];
+  console.log = console.warn = console.error = (...values) => lines.push(values.join(" "));
+  try {
+    await cmdConnect("google", {
+      argv: ["node", "brain.mjs", "connect", "google", "--client-json", download, "--scopes", "drive,gmail"],
+      env: { GOOGLE_CLIENT_ID: "launcher-client", GOOGLE_CLIENT_SECRET: "launcher-secret" },
+      withSourceIngestLock: async (_input, action) => action({ assertOwned() {} }),
+      readGoogleClientFile: (path) => {
+        assert.equal(path, download);
+        return JSON.stringify({ installed: { client_id: clientId, client_secret: clientSecret } });
+      },
+      authorizeGoogle: async (credentials) => {
+        calls++;
+        assert.ok(credentials.clientId === clientId && credentials.clientSecret === clientSecret, "uses the downloaded pair");
+        return { access_token: "synthetic-access", refresh_token: "synthetic-refresh", scope: [SCOPES.drive, SCOPES.gmail].join(" ") };
+      },
+      fetchConnectedAccountEmail: async () => "owner@example.invalid",
+      loadGoogleTokens: () => store,
+      saveGoogleTokens: (next) => { store = next; },
+    });
+    assert.equal(calls, 1);
+    assert.ok(store.google.client_id === clientId && store.google.client_secret === clientSecret, "stores the consented pair");
+    for (const value of [clientId, clientSecret, "synthetic-access", "synthetic-refresh"]) {
+      assert.ok(!lines.join("\n").includes(value), "CLI output excludes credential material");
+    }
+    assert.equal(lines.length, 2, "no receipt or extra output is emitted");
+    assert.match(lines[0], /Check the connected account/);
+    assert.match(lines[1], /Google connected/);
+  } finally {
+    [console.log, console.warn, console.error] = original;
+  }
+});
+
+// Rotate sibling inputs reproducibly so every source is independently required.
+const googleSeed = 0x5a04352d;
+const googleSources = Object.keys(SCOPES);
+const scopeRows = googleSources.map((_, index) => {
+  const missing = googleSources[(googleSeed + index) % googleSources.length];
+  const names = [missing, ...googleSources.filter((name) => name !== missing)];
+  const full = [...names.map((name) => SCOPES[name]).reverse(), "https://example.invalid/extra-scope"].join("  ");
+  return { missing, names, full, partial: names.slice(1).map((name) => SCOPES[name]).join(" ") };
+});
+
+async function probeGoogleConnect(args, tokenScope, { invalidDownload = false, traceLock = false } = {}) {
+  const prior = Object.freeze({ client_id: "prior", scopes: ["drive", "gmail"] });
+  const record = { google: prior };
+  const calls = [];
+  const lines = [];
+  const original = console.log;
+  console.log = (...values) => lines.push(values.join(" "));
+  let error;
+  try {
+    await cmdConnect("google", {
+      argv: ["node", "brain.mjs", "connect", "google", ...args],
+      env: {},
+      withSourceIngestLock: async (_input, action) => {
+        if (traceLock) calls.push("lock");
+        return action({ assertOwned() {} });
+      },
+      readGoogleClientFile: (path) => {
+        calls.push(["read", path]);
+        return invalidDownload ? "{}" : JSON.stringify({
+          installed: { client_id: "fixture.apps.googleusercontent.com", client_secret: "synthetic-fixture" },
+        });
+      },
+      loadGoogleTokens: () => { calls.push("load"); return record; },
+      authorizeGoogle: async ({ clientId, scopes }) => {
+        calls.push(["authorize", clientId === "fixture.apps.googleusercontent.com", scopes]);
+        return { access_token: "fixture", refresh_token: "fixture", scope: tokenScope };
+      },
+      fetchConnectedAccountEmail: async () => { calls.push("identity"); return null; },
+      saveGoogleTokens: () => calls.push("save"),
+    });
+  } catch (cause) {
+    error = cause.message;
+  } finally {
+    console.log = original;
+  }
+  return { calls, error, output: lines.join("\n"), preserved: record.google === prior, scopes: record.google.scopes };
+}
+
+for (const [index, { missing, names, full, partial }] of scopeRows.entries()) {
+  const download = `desktop=${googleSeed + index}.json`;
+  const scopes = names.join(",");
+  const args = ["--client-json", download, "--scopes", scopes];
+  const attempt = ["authorize", true, names.map((name) => SCOPES[name])];
+  const prefix = [["read", download], "load", attempt];
+
+  test(`Google normalizes inline import and scopes for ${missing}`, async () => {
+    const control = await probeGoogleConnect(args, full);
+    const inline = [`--client-json=${download}`, `--scopes=${scopes}`];
+    const imported = await probeGoogleConnect(inline, full);
+    assert.deepEqual(control.calls, [...prefix, "identity", "save"]);
+    assert.deepEqual(control.scopes, names);
+    assert.match(control.output, /Google connected/);
+    assert.deepEqual(imported, control);
+    for (const spelling of [args, inline]) {
+      const refused = await probeGoogleConnect(spelling, full, { invalidDownload: true });
+      assert.deepEqual(refused.calls, [["read", download]]);
+      assert.match(refused.error, /Could not read a Google Desktop OAuth client/);
+      assert.equal(refused.preserved, true);
+      assert.doesNotMatch(refused.output, /Google connected/);
+    }
+  });
+
+  test(`Google only saves confirmed grants when ${missing} is unconfirmed`, async () => {
+    const control = await probeGoogleConnect(args, full);
+    assert.deepEqual(control.calls, [...prefix, "identity", "save"]);
+    assert.deepEqual(control.scopes, names);
+    assert.match(control.output, /Google connected/);
+    for (const grant of [partial, partial + " " + SCOPES[missing].toUpperCase()]) {
+      const connected = await probeGoogleConnect(args, grant);
+      assert.deepEqual(connected.calls, [...prefix, "identity", "save"]);
+      assert.deepEqual(connected.scopes, names.slice(1));
+      assert.equal(connected.error, undefined);
+      assert.match(connected.output, new RegExp(`Google did not grant.*\\b${missing}\\b`));
+    }
+    for (const grant of [undefined, "", { scope: full }]) {
+      const refused = await probeGoogleConnect(args, grant);
+      assert.deepEqual(refused.calls.slice(0, 3), prefix, "received the grant for this import");
+      assert.match(refused.error, new RegExp(`Google did not grant.*\\b${missing}\\b`));
+      assert.match(refused.error, /rerun the same command with your Desktop client download/);
+      assert.deepEqual(refused.calls, prefix);
+      assert.equal(refused.preserved, true);
+      assert.doesNotMatch(refused.output, /Google connected/);
+    }
+    const malformed = await probeGoogleConnect(args, partial + "," + SCOPES[missing]);
+    assert.equal(malformed.error, undefined);
+    assert.deepEqual(malformed.calls, [...prefix, "identity", "save"]);
+    assert.deepEqual(malformed.scopes, names.slice(1, -1));
+  });
+}
+
+const optionSeed = 0x6b0435a2;
+const googleOptions = [
+  ["client-json", `desktop=${optionSeed}.json`, "other.json"],
+  ["scopes", "drive,gmail", "drive"],
+  ["port", String(40000 + (optionSeed % 10000)), "49152"],
+];
+
+for (const [index, [name, value, replacement]] of googleOptions.entries()) {
+  const forms = [
+    (key, input) => [`--${key}`, input],
+    (key, input) => [`--${key}=${input}`],
+  ];
+  const siblings = googleOptions.filter(([key]) => key !== name)
+    .flatMap(([key, input], offset) => forms[(optionSeed + index + offset) % forms.length](key, input));
+  const grant = [SCOPES.drive, SCOPES.gmail].join(" ");
+  const download = googleOptions[0][1];
+  const attempts = [
+    ...forms.flatMap((first) => forms.map((second) => ({
+      valid: first(name, value), extra: second(name, replacement),
+      error: new RegExp(`--${name} can only be supplied once`),
+    }))),
+    { valid: [`--${name}`, value], invalid: [`--${name}:${value}`], error: /Unsupported Google connect option/ },
+    { valid: [`--${name}`, value], invalid: [`--${name.toUpperCase()}=${value}`], error: /Unsupported Google connect option/ },
+    { valid: [`--${name}`, value], invalid: [`-${name}=${value}`], error: /Unsupported Google connect option/ },
+    { valid: [`--${name}`, value], invalid: [`--${name}`, "-x"], error: /needs a value/ },
+    { valid: [`--${name}`, value], invalid: [`--${name}=`], error: /needs a value/ },
+    { valid: [`--${name}`, value], invalid: [`--${name}`], error: /needs a value/ },
+  ];
+  if (name === "scopes") {
+    for (const invalid of [["--scope=gmail"], ["--"], ["fixture-positional"], ["--__proto__=fixture"]]) {
+      attempts.push({ valid: [`--${name}`, value], invalid, error: /Unsupported Google connect option/ });
+    }
+  }
+  for (const [row, { valid, extra, invalid, error }] of attempts.entries()) {
+    test(`Google validates ${name} option case ${row + 1} before taking the credential lease`, async () => {
+      const control = await probeGoogleConnect([...siblings, ...valid], grant, { traceLock: true });
+      assert.deepEqual(control.calls, ["lock", ["read", download], "load",
+        ["authorize", true, [SCOPES.drive, SCOPES.gmail]], "identity", "save"]);
+      assert.deepEqual(control.scopes, ["drive", "gmail"]);
+      assert.match(control.output, /Google connected/);
+      const args = extra ? [...siblings, ...valid, ...extra] : [...siblings, ...invalid];
+      const refused = await probeGoogleConnect(args, grant, { traceLock: true });
+      assert.match(refused.error ?? "", error, "the option validation decision was reached");
+      assert.deepEqual(refused.calls, []);
+      assert.equal(refused.preserved, true);
+      assert.equal(refused.output, "");
+    });
+  }
+}
+
+const googleSwitchOptions = [
+  ["stored-client", [], [
+    [["--stored-client=fixture"], /^Use --stored-client without a value\.$/],
+    [["--stored-client", "fixture"], /^Use --stored-client without a value\.$/],
+    [["--stored-client", "--stored-client"], /^--stored-client can only be supplied once\.$/],
+    [["--stored-client", "--client-json", "fixture.json"], /^Choose either --stored-client or --client-json\.$/],
+    [["--client-json", "fixture.json", "--stored-client"], /^Choose either --stored-client or --client-json\.$/],
+    [["--stored-client", "--unknown=fixture"], /^Unsupported Google connect option\./],
+  ]],
+  ["testing", ["--scopes", "drive,gmail"], [
+    [["--testing=fixture"], /^Use --testing without a value\.$/],
+    [["--testing", "fixture"], /^Use --testing without a value\.$/],
+    [["--testing", "--testing"], /^--testing can only be supplied once\.$/],
+  ]],
+];
+
+for (const [name, siblings, attempts] of googleSwitchOptions) {
+  for (const [row, [invalid, error]] of attempts.entries()) {
+    test(`Google validates ${name} switch case ${row + 1} before taking the credential lease`, async () => {
+      const scopes = [SCOPES.drive, SCOPES.gmail];
+      const grant = scopes.join(" ");
+      const control = await probeGoogleConnect([...siblings, `--${name}`], grant, { traceLock: true });
+      assert.deepEqual(control.calls, ["lock", "load", ["authorize", false, scopes], "identity", "save"]);
+      assert.match(control.output, /Google connected/);
+      const refused = await probeGoogleConnect([...siblings, ...invalid], grant, { traceLock: true });
+      assert.match(refused.error ?? "", error, "the option validation decision was reached");
+      assert.deepEqual(refused.calls, []);
+      assert.equal(refused.preserved, true);
+      assert.equal(refused.output, "");
+    });
+  }
+}
+
+test("Google stored-client reconnect requests saved scopes unless explicitly overridden", async () => {
+  for (const [flags, scopes] of [
+    [[], [SCOPES.drive, SCOPES.gmail]],
+    [["--scopes", "calendar"], [SCOPES.calendar]],
+  ]) {
+    const result = await probeGoogleConnect(["--stored-client", ...flags], scopes.join(" "), { traceLock: true });
+    assert.deepEqual(result.calls, ["lock", "load", ["authorize", false, scopes], "identity", "save"]);
+    assert.match(result.output, /Google connected/);
+  }
+});
+
+for (const openCommand of [undefined, "fixture-browser"]) {
+  test(`Google distinguishes Windows exit 1 for the ${openCommand ? "custom" : "default"} launcher`, () => {
+    for (const code of [0, 1]) {
+      const child = new EventEmitter();
+      child.unref = () => {};
+      const received = [];
+      assert.equal(openBrowser("https://example.invalid/authorize", {
+        platform: "win32", openCommand, environment: {},
+        spawnChild: (command) => {
+          assert.equal(command, openCommand ?? "explorer.exe");
+          return child;
+        },
+        onError: (...args) => received.push(args),
+      }), true);
+      assert.equal(child.emit("exit", code, null), true, "the exit decision was reached");
+      assert.deepEqual(received, code === 1 && openCommand ? [[]] : []);
+    }
+  });
+}
+
+test("Google reports a failed browser launcher without exposing launch details", () => {
+  const rows = [1, 3, 126, 127, null].map((code, index) => ({
+    code, platform: ["darwin", "win32", "linux"][(googleSeed + index) % 3],
+    openCommand: "fixture-browser", successCode: 0,
+  }));
+  rows.push({ code: 3, platform: "win32", successCode: 1 });
+  for (const { code, platform, openCommand, successCode } of rows) {
+    for (const [exitCode, signal, expected] of [[successCode, null, []], [code, code === null ? "SIGTERM" : null, [[]]]]) {
+      const child = new EventEmitter();
+      let launches = 0;
+      let detached = false;
+      child.unref = () => { detached = true; };
+      const received = [];
+      assert.equal(openBrowser("https://example.invalid/authorize", {
+        platform, openCommand,
+        spawnChild: () => { launches++; return child; },
+        onError: (...args) => received.push(args),
+      }), true);
+      assert.equal(launches, 1);
+      assert.equal(detached, true);
+      const handled = child.emit("exit", exitCode, signal);
+      if (expected.length) assert.equal(handled, true, "the exit decision was reached");
+      assert.deepEqual(received, expected);
+    }
+  }
+});
+
+test("Google OAuth failures omit credential material echoed by the provider", async () => {
+  const clientSecret = "synthetic-echoed-secret";
+  const clientId = "synthetic-echoed-client";
+  const fetchImpl = async () => new Response(
+    JSON.stringify({ error: "invalid_client", error_description: `${clientId} ${clientSecret}` }),
+    { status: 401 },
+  );
+  const check = (error) => {
+    assert.match(error.message, /401/);
+    assert.ok(!error.message.includes(clientSecret) && !error.message.includes(clientId), "provider errors exclude credentials");
+    return true;
+  };
+  await assert.rejects(exchangeCode({ clientId, clientSecret, fetchImpl }), check);
+  await assert.rejects(createTokenProvider({ clientId, clientSecret, refreshToken: "synthetic", fetchImpl })(), check);
+});
+
+test("Google OAuth callback does not echo arbitrary provider error text", async () => {
+  const credential = "synthetic-callback-credential";
+  const seen = await callbackProbe({ error: credential });
+  assert.equal(seen.pages[0].status, 400);
+  assert.equal(seen.exchanges, 0);
+  assert.ok(!seen.pages[0].html.includes(credential) && !seen.error.includes(credential),
+    "callback failures exclude arbitrary provider text");
+});
+
+test("Google browser launch handles process errors without passing through the OAuth URL", () => {
+  const child = new EventEmitter();
+  child.unref = () => {};
+  const received = [];
+  assert.equal(openBrowser("https://accounts.google.test/authorize?client_id=synthetic", {
+    spawnChild: () => child,
+    onError: (...args) => received.push(args),
+  }), true);
+  child.emit("error", new Error("synthetic browser failure details"));
+  assert.deepEqual(received, [[]]);
 });

@@ -61,11 +61,21 @@ const bankSource = db => ({ ...db.prepare(
   "SELECT last_ingest_at,expected_refresh_seconds FROM sources WHERE name='bank_activity'").get() });
 
 test('schema 63 inventory carries bank_feed_health without widening older inventories', () => {
-  assert.equal(MIGRATIONS.at(-1).version, 70);
+  assert.equal(MIGRATIONS.at(-1).version, 72);
   assert.equal(RECOVERY_DURABLE_TABLES.includes('bank_feed_health'), true);
   assert.equal(recoveryExportTables(MIGRATIONS).includes('bank_feed_health'), true);
   assert.equal(recoveryExportTables(MIGRATIONS.slice(0, 62)).includes('bank_feed_health'), false);
   assert.equal(V048_RECOVERY_DURABLE_TABLES.includes('bank_feed_health'), false);
+});
+
+test('recovery recognizes schema 72 and rebuilds Gmail proof witnesses empty', t => {
+  const db = migrated(t);
+  const witness = 'gmail_saved_proof_witness';
+  assert.equal(db.prepare("SELECT name FROM sqlite_master WHERE name=?").get(witness).name, witness);
+  assert.ok(RECOVERY_DURABLE_TABLES.includes(witness));
+  assert.ok(!recoveryExportTables(MIGRATIONS).includes(witness));
+  assert.ok(!V048_RECOVERY_DURABLE_TABLES.includes(witness));
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM gmail_saved_proof_witness').get().n, 0);
 });
 
 test('a restored schema-63 Brain keeps its health rows and the bank source clock', t => {

@@ -9,7 +9,7 @@ import { test } from "node:test";
 import {
   CLOUDFLARE_OAUTH_WRANGLER_PACKAGE, cloudflareOAuthChildEnvironment, enableCloudflareOAuthKeyring,
 } from "../operations/cloudflare-oauth-session.mjs";
-import { WINDOWS_KEYRING_ENABLE_COMMAND } from "../operations/cloudflare-keyring-guidance.mjs";
+import { WINDOWS_KEYRING_RECOVERY } from "../operations/cloudflare-keyring-guidance.mjs";
 
 const optedIn = process.env.BRAIN_TEST_WINDOWS_KEYRING_ENABLE === "1";
 const mode = process.argv.find((arg) => ["--missing", "--control"].includes(arg));
@@ -69,7 +69,7 @@ test(`real Windows keyring ${mode ?? "CI gate"}`, { skip: !optedIn }, () => {
     // broken npx, timeout, or uniform failure cannot satisfy this arm.
     assert.equal(caught?.code, "CLOUDFLARE_KEYRING_UNAVAILABLE");
     assert.equal(caught?.reason, "binding_missing");
-    assert.ok(caught.message.includes(WINDOWS_KEYRING_ENABLE_COMMAND));
+    assert.ok(caught.message.includes(WINDOWS_KEYRING_RECOVERY));
     assert.equal(JSON.parse(readFileSync(join(wranglerDir, "preferences.json"), "utf8")).keyring_enabled, false);
     writeFileSync(receipt, JSON.stringify({ reason: caught.reason, distSha256, bindingVersion }));
   } else {

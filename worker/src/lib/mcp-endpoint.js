@@ -5,7 +5,7 @@ import { finalizeDocumentAnswer } from "./document-answer.js";
 import { filterThinkCandidates } from "./think-candidate-policy.js";
 import { moneyQuestionHandoff } from './money-handoff.js';
 import { recordObservation } from './query-intent.js';
-import { MONEY_TOOLS, moneyGuideFor, MONEY_ANSWER_INSTRUCTIONS, moneyInstructionsFor, unavailableMoneyOverview, unavailableMoneyQuery, moneyQueryErrorText } from './money-query-contract.js';
+import { boundMoneyQueryReply, moneyReplyBytes, MONEY_TOOLS, moneyGuideFor, MONEY_ANSWER_INSTRUCTIONS, moneyInstructionsFor, unavailableMoneyOverview, unavailableMoneyQuery, moneyQueryErrorText } from './money-query-contract.js';
 import { queryMoney } from './money-query.js';
 import { overviewMoney, validateOverviewArguments } from './money-overview.js';
 import { startQueryStage } from "./query-timing.js";
@@ -604,6 +604,18 @@ async function runRemember(deps, args, profile) {
         note: `Stop here. Earlier records listed above are confirmed; this record may or may not have reached storage. An exact retry is idempotent. (Support code: MCP_WRITE_RECEIPT_UNAVAILABLE)`,
       }));
     }
+    if (result?.may_have_written === true) {
+      return toolError(JSON.stringify({
+        complete: false,
+        requested_count: checked.records.length,
+        confirmed_count: confirmed.length,
+        confirmed,
+        failed_record: record.index + 1,
+        source_id: v.source_id,
+        status: "receipt_unconfirmed",
+        note: "Stop here. Earlier records listed above are confirmed. This record may or may not be saved. Do not tell the owner it was saved, and do not tell them the Brain refused it. Send the exact same record once more.",
+      }));
+    }
     if (result?.error) {
       return toolError(JSON.stringify({
         complete: false,
@@ -786,7 +798,11 @@ async function handleMcpImpl(env, request, url, deps) {
         } catch { return rpcResult(id, text(JSON.stringify(unavailableMoneyOverview()))); }
       }
       if (name === "brain_money_query") {
-        try { return rpcResult(id, text(JSON.stringify(await queryMoney(env, args)))); }
+        try {
+          const result = await queryMoney(env, args);
+          const bounded = boundMoneyQueryReply(result, value => moneyReplyBytes({jsonrpc:'2.0',id,result:text(JSON.stringify(value))}));
+          return rpcResult(id, text(JSON.stringify(bounded)));
+        }
         catch (error) {
           const partial = { ...unavailableMoneyQuery(error.code), error: moneyQueryErrorText({code:error.code,error:error.message,reason:error.reason}), reason:error.reason };
           return rpcResult(id, error.code === 'MONEY_QUERY_INVALID'

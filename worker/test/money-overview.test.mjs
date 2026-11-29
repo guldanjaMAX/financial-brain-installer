@@ -11,7 +11,7 @@ import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { overviewFixture as fixture } from './helpers/money-overview-fixture.mjs';
 import worker from '../src/index.js';
-import { queryMoney } from '../src/lib/money-query.js';
+import { handleMoneyQuery, queryMoney } from '../src/lib/money-query.js';
 import { handleMcp } from '../src/lib/mcp-endpoint.js';
 import { accountLinkIdentity } from '../src/lib/fin-account-links.js';
 import { accountKindIdentity } from '../src/lib/fin-account-kinds.js';
@@ -21,6 +21,36 @@ import { MONEY_TOOLS, MONEY_GUIDE, MONEY_ANSWER_INSTRUCTIONS } from '../src/lib/
 const NOW = Date.parse('2026-01-01T02:00:00Z');
 const STAMP = '2025-12-31T18:00:00Z';
 const load = () => import('../src/lib/money-overview.js');
+
+test('a 60-account overview stays within the desktop budget and preserves monthly totals and confidence', async t => {
+  const { overviewMoney } = await load();
+  const { withMoneyConfidence } = await import('../src/lib/money-query-contract.js');
+  const f = fixture(t);
+  for (let i = 0; i < 60; i++) {
+    const slug = 'synthetic-' + i;
+    const currency = i % 2 ? 'USD' : 'EUR';
+    f.account(slug, 'manual', 'checking', currency);
+    f.run('UPDATE fin_accounts SET mask=? WHERE account_slug=?', String(1000 + i), slug);
+    if (i < 30) f.coverage(slug, '2025-01-01', '2025-12-31');
+    f.row('row-' + i, slug, '2025-12-21', 100 + i, 'inflow', { currency });
+  }
+  const result = await overviewMoney(f.env, { now: () => NOW });
+  const payload = JSON.stringify(result);
+  t.diagnostic(`Overview is ${Buffer.byteLength(payload)} bytes`);
+  assert.ok(Buffer.byteLength(payload) <= 32000, `Overview is ${Buffer.byteLength(payload)} bytes`);
+  assert.ok(Object.keys(result).indexOf('months') < Object.keys(result).indexOf('accounts'));
+  assert.equal(result.months.length, 12);
+  assert.deepEqual(result.months.at(-1).totals.map(({currency, money_in_minor, row_count}) =>
+    [currency, money_in_minor, row_count]), [['EUR', 3870, 30], ['USD', 3900, 30]]);
+  assert.equal(result.accounts.length, 60);
+  assert.match(result.coverage_text, /60 accounts.*gaps/i);
+  assert.match(result.coverage_text, /brain_money_query.*coverage/i);
+  assert.ok(result.confidence.percent > 0 && result.confidence.percent < 100);
+  const wrapped = withMoneyConfidence(result);
+  assert.deepEqual(wrapped.confidence, result.confidence);
+  assert.match(wrapped.confidence_text, /^Confidence: Low \(\d+%\)$/);
+  assert.ok(Buffer.byteLength(JSON.stringify(wrapped)) <= 32000);
+});
 
 test('complete historical coverage cannot certify a receipt after the evidence instant', async t => {
   const { overviewMoney } = await load();
@@ -401,21 +431,26 @@ test('MO-1112-02 ordinary 10001-row overflow retains calendar and inventory and 
   f.db.exec('BEGIN');
   for (let i = 0; i < 10000; i++) f.row('history-' + i, 'present', '2025-05-01', 1);
   f.db.exec('COMMIT');
+  const beforeLarge = f.calls.length;
   const response = await worker.fetch(req(f.env), f.env, {});
   const body = await response.json();
   // Fix step 8: the overview reads pending through clean coverage, so its
   // overflow probe counts live rows only (no raw fin_transactions read).
   const overflowProbe = /^SELECT count\(\*\) AS n FROM \(SELECT \* FROM main.fin_transactions (?:WHERE removed_at IS NULL AND superseded_by_id IS NULL )?LIMIT 10001\)/;
-  assert.ok(f.calls.some(sql => overflowProbe.test(sql)), 'default overflow decision reached');
+  const aggregateProbe = /^SELECT count\(\*\) AS n FROM \(SELECT 1 FROM main\.fin_transactions WHERE .*pending=0.*LIMIT 10001\)/;
+  assert.ok(f.calls.slice(beforeLarge).some(sql => aggregateProbe.test(sql)), 'large-book aggregate decision reached');
   assert.equal(response.status, 200); assert.equal(body.status, 'partial');
   assert.equal(body.today, '2025-12-31'); assert.equal(body.accounts[0].account_slug, 'present');
-  assert.equal(body.months, null, 'unread totals never become zero');
-  assert.ok(body.limitations.some(l => l.code === 'MONEY_QUERY_SCAN_LIMIT'));
-  assert.match(body.coverage_text, /could not read.*clean.*coverage.*monthly/i);
+  assert.equal(body.months[4].totals[0].money_in_minor, 10000);
+  assert.equal(body.months[5].totals[0].money_in_minor, 83);
+  assert.equal(body.months[4].totals[0].income_minor, null, 'unclassified income never becomes gross inflow');
+  assert.ok(body.limitations.some(l => l.code === 'MONEY_OVERVIEW_UNCLASSIFIED'));
+  assert.ok(body.confidence.percent < 90);
+  assert.match(body.coverage_text, /Income\/expense are unknown/);
   const remote = (await rpc(f.env, 'tools/call', { name: 'brain_money_overview', arguments: {} })).result;
   assert.notEqual(remote.isError, true); assert.equal(JSON.parse(remote.content[0].text).status, 'partial');
   // Count overview probes before the raw query, whose clean check uses the same live-row probe.
-  const overviewProbes = f.calls.filter(sql => overflowProbe.test(sql)).length;
+  const overviewProbes = f.calls.filter(sql => overflowProbe.test(sql) || aggregateProbe.test(sql)).length;
   const guide = (await rpc(f.env, 'tools/call', { name: 'brain_money_guide', arguments: {} })).result.content[0].text;
   assert.match(guide, /do not repeat.*overview/i);
   const raw = (await rpc(f.env, 'tools/call', { name: 'brain_money_query', arguments: {
@@ -426,10 +461,10 @@ test('MO-1112-02 ordinary 10001-row overflow retains calendar and inventory and 
   assert.equal(rows[0].posted_on, '2025-06-01');
   assert.equal(rows[0].pending, 0); assert.equal(rows[0].removed_at, null); assert.equal(rows[0].superseded_by_id, null);
   assert.equal(overviewProbes,
-    3, 'one under-budget control and exactly one overview per HTTP and remote surface');
+    4, 'three aggregate preflights plus one classified under-budget control');
   const answer = [
     `1. Observed inflow: ${(rows[0].amount_minor / 100).toFixed(2)} USD on ${rows[0].posted_on}.`,
-    '2. Coverage: present, 2025-06-01 only, raw investigation. Clean coverage and monthly totals could not be read; missing dollar impact unknown.',
+    '2. Coverage: present, 2025-06-01 only, raw investigation; the overview separately supplies monthly gross movements. Classification and missing dollar impact remain unknown.',
     '3. The observed posted amount is exact for this slice. No estimate is supported for missing history.',
     `4. Supporting-row check: row ${rows[0].id}, ${rows[0].account_slug}, ${rows[0].posted_on}, ${rows[0].amount_minor} minor units ${rows[0].currency}; pending=${rows[0].pending}, removed=${rows[0].removed_at}, superseded=${rows[0].superseded_by_id}.`,
     '5. Missing: verified whole-book coverage and duplicate-feed review. Next check: compare the scoped row with its statement.',
@@ -562,9 +597,11 @@ test('invalid overview arguments remain errors; read failures and limits return 
   f.account('present'); f.row('one', 'present', '2025-06-01', 1); f.row('two', 'present', '2025-06-02', 2);
   const limited = await overviewMoney(f.env, { now: () => NOW, maxScanRows: 1 });
   assert.ok(f.calls.some(sql => /count\(\*\)/i.test(sql)), 'input-budget decision reached');
-  assert.equal(limited.status, 'partial'); assert.equal(limited.months, null);
-  assert.ok(limited.limitations.some(l => l.code === 'MONEY_QUERY_SCAN_LIMIT'));
-  assert.equal(limited.accounts[0].row_count, null, 'unread rows are never reported as zero');
+  assert.equal(limited.status, 'partial'); assert.equal(limited.months[5].totals[0].money_in_minor, 3);
+  assert.equal(limited.months[5].totals[0].income_minor, null);
+  assert.ok(limited.limitations.some(l => l.code === 'MONEY_OVERVIEW_UNCLASSIFIED'));
+  assert.equal(limited.accounts[0].row_count, 2, 'fixed aggregation reads every row');
+  assert.ok(limited.confidence.percent < 90);
   let failed = 0;
   f.env.DB.prepare = () => { failed++; throw new Error('synthetic private database detail'); };
   const failure = await worker.fetch(req(f.env), f.env, {});
@@ -606,4 +643,242 @@ test('overview detects output truncation and bounds a stalled connection read af
   assert.equal(partial.accounts[0].kind, null, 'provider kind is not certified when owner reviews cannot be read');
   assert.equal(partial.months[5].totals[0].money_in_minor, 83, 'completed clean totals survive the stalled inventory');
   assert.match(partial.coverage_text, /could not read.*reviewed account kinds/i);
+});
+
+const windowProbe = /^SELECT count\(\*\) AS n FROM \(SELECT t\.\* FROM \(SELECT DISTINCT tenant_id,account_slug FROM main\.fin_accounts\)[\s\S]*BETWEEN '2024-12-18' AND '2026-01-06'/;
+const wholeProbe = /^SELECT count\(\*\) AS n FROM \(SELECT \* FROM main\.fin_transactions WHERE removed_at IS NULL AND superseded_by_id IS NULL LIMIT 10001\)/;
+const overviewNow = () => NOW;
+
+test('overview keeps processor sales behind the January boundary when older history overflows', async t => {
+  const { overviewMoney } = await load();
+  for (const saleDate of ['2024-12-22', '2024-12-19', '2024-12-18']) {
+    await t.test(saleDate, async t => {
+      const f = fixture(t);
+      f.account('stripe', 'manual', 'merchant');
+      f.account('bank');
+      // The one-row budget can retain the payout while dropping its sale.
+      f.row('payout', 'bank', '2025-01-01', 99000, 'inflow', { description: 'Stripe payout' });
+      f.row('sale', 'stripe', saleDate, 99000, 'inflow', { description: 'Customer sale' });
+      const check = async () => {
+        const result = await overviewMoney(f.env, { now: overviewNow });
+        const january = result.months[0].totals[0];
+        assert.equal(january.money_in_minor, 99000);
+        assert.equal(january.income_minor, 0);
+      };
+      await check();
+      f.db.exec('BEGIN');
+      for (let i = 0; i < 10000; i++) f.row('old-' + i, 'bank', '2020-05-01', 1);
+      f.db.exec('COMMIT');
+      await check();
+      const limited = await overviewMoney(f.env, { now: overviewNow, maxScanRows: 1 });
+      assert.equal(limited.months[0].totals[0].money_in_minor, 99000);
+      assert.equal(limited.months[0].totals[0].income_minor, null, 'gross payout never certifies new income');
+      const limitation = limited.limitations.find(l => l.code === 'MONEY_OVERVIEW_UNCLASSIFIED');
+      assert.match(limitation?.text ?? '', /classification.*verification/);
+      assert.match(limited.confidence.missing.join(' '), /earlier processor activity/);
+    });
+  }
+});
+
+test('MO-1125-01 history older than the twelve-month window no longer blanks the overview', async t => {
+  t.mock.method(Date, 'now', overviewNow);
+  const f = fixture(t);
+  f.account('present');
+  f.row('readable', 'present', '2025-06-01', 83);
+  const read = () => worker.fetch(req(f.env), f.env, {});
+  assert.equal((await (await read()).json()).months[5].totals[0].money_in_minor, 83);
+  f.db.exec('BEGIN');
+  for (let i = 0; i < 10000; i++) f.row('old-' + i, 'present', '2023-05-01', 1);
+  f.db.exec('COMMIT');
+  f.calls.length = 0;
+  const start = performance.now();
+  const response = await read();
+  const body = await response.json();
+  t.diagnostic(`10,001-row overview took ${((performance.now() - start) / 1000).toFixed(3)} s`);
+  assert.equal(response.status, 200);
+  assert.ok(body.months, 'monthly totals are available');
+  assert.equal(body.months[5].totals[0].money_in_minor, 83);
+  assert.equal(body.months[5].totals[0].row_count, 1);
+  assert.ok(!body.limitations.some(l => l.code === 'MONEY_QUERY_SCAN_LIMIT'));
+  assert.equal(body.accounts[0].coverage_available, true);
+  assert.equal(body.accounts[0].row_count, 1);
+  assert.match(body.coverage_text, /monthly window only/);
+  assert.match(body.coverage_text, /earliest posted row on record 2023-05-01/);
+  assert.doesNotMatch(body.coverage_text, /Could not read clean account coverage/);
+  assert.ok(body.confidence.percent <= 89);
+  const whole = f.calls.findIndex(sql => wholeProbe.test(sql));
+  assert.ok(whole >= 0 && f.calls.findIndex(sql => windowProbe.test(sql)) > whole);
+});
+
+test('MO-1125-02 an overflowing window returns gross figures and explicit unknown classification', async t => {
+  const { overviewMoney } = await load();
+  const f = fixture(t);
+  f.account('present');
+  for (let i = 0; i < 5; i++) f.row('old-' + i, 'present', '2023-05-01', 1);
+  for (let i = 0; i < 3; i++) f.row('recent-' + i, 'present', '2025-06-01', 1);
+  const body = await overviewMoney(f.env, { now: overviewNow, maxScanRows: 2 });
+  assert.equal(body.status, 'partial');
+  assert.equal(body.months[5].totals[0].money_in_minor, 3);
+  assert.equal(body.months[5].totals[0].income_minor, null);
+  assert.ok(body.limitations.some(l => l.code === 'MONEY_OVERVIEW_UNCLASSIFIED'));
+  assert.equal(body.accounts[0].row_count, 8);
+  assert.ok(body.confidence.percent < 90);
+  assert.match(body.coverage_text, /dollar impact is unknown/);
+  assert.ok(f.calls.some(sql => windowProbe.test(sql)), 'windowed probe reached the budget decision');
+});
+
+test('MO-1125-03 windowed read equals the whole-history read for totals per currency, duplicates and in-window holes', async t => {
+  const { overviewMoney } = await load();
+  const f = fixture(t);
+  f.account('feed', 'live');
+  f.connection('feed');
+  f.coverage('feed', '2025-01-01', '2025-12-31');
+  f.account('peer');
+  f.account('foreign', 'manual', 'checking', 'CAD');
+  f.row('first', 'feed', '2025-01-01', 10);
+  f.row('peer-first', 'peer', '2025-01-01', 11);
+  f.row('cad-first', 'foreign', '2025-01-01', 12, 'inflow', { currency: 'CAD' });
+  for (let day = 1; day <= 31; day++) {
+    if (day >= 10 && day <= 20) continue;
+    f.row('daily-' + day, 'feed', '2025-10-' + String(day).padStart(2, '0'), 100 + day);
+  }
+  f.row('same-amount', 'peer', '2025-10-01', 101);
+  f.row('cad', 'foreign', '2025-10-01', 77, 'inflow', { currency: 'CAD' });
+  f.row('pending', 'feed', '2025-12-30', 500, 'outflow', { pending: true });
+  f.row('unknown-date', 'feed', null, 900);
+
+  // The scan margin may support matching but must not inflate period counters.
+  f.account('margin-a');
+  f.account('margin-b');
+  f.row('margin-a', 'margin-a', '2024-12-31', 42);
+  f.row('margin-b', 'margin-b', '2024-12-31', 42);
+  // The linked live feed spans the window without any rows inside the scan.
+  // Its whole-history range still suppresses a copy in the manual account.
+  f.account('archive');
+  f.account('linked-live', 'live');
+  f.row('archive-copy', 'archive', '2025-08-01', 5000);
+  f.row('linked-end', 'linked-live', '2026-02-01', 1);
+  const get = slug => f.db.prepare('SELECT * FROM fin_accounts WHERE account_slug=?').get(slug);
+  f.run(`INSERT INTO fin_account_links(tenant_id,manual_account_slug,live_account_slug,identity_json,link_plan_hash,linked_at)
+    VALUES ('primary','archive','linked-live',?,?,?)`,
+    JSON.stringify([accountLinkIdentity(get('archive')), accountLinkIdentity(get('linked-live'))]), 'a'.repeat(64), STAMP);
+  for (const [index, slug] of ['feed', 'peer', 'foreign', 'archive', 'linked-live'].entries()) {
+    for (let day = 1; day <= 12; day++) {
+      const date = slug === 'peer' || slug === 'foreign' ? 1 : day;
+      const month = slug === 'archive' ? '2023-05-' : '2023-06-';
+      f.row(slug + '-old-' + day, slug, month + String(date).padStart(2, '0'), 200 + index);
+    }
+  }
+  const whole = await overviewMoney(f.env, { now: overviewNow });
+  assert.ok(!f.calls.some(sql => windowProbe.test(sql)));
+  f.calls.length = 0;
+  const windowed = await overviewMoney(f.env, { now: overviewNow, maxScanRows: 32 });
+  assert.ok(f.calls.some(sql => windowProbe.test(sql)));
+  assert.equal(windowed.status, whole.status);
+  assert.deepEqual(windowed.months, whole.months);
+  assert.deepEqual(windowed.months[9].totals.map(total => total.currency), ['CAD', 'USD']);
+  assert.ok(windowed.confidence.percent <= whole.confidence.percent);
+  for (const slug of ['feed', 'peer', 'foreign', 'archive']) {
+    const a = whole.accounts.find(account => account.account_slug === slug);
+    const b = windowed.accounts.find(account => account.account_slug === slug);
+    assert.deepEqual(b.gaps, a.gaps, slug);
+    for (const field of ['possible_duplicate_count', 'duplicate_rows_removed', 'unreadable_rows', 'pending_rows']) {
+      assert.equal(b[field], a[field], `${slug} ${field}`);
+    }
+  }
+  const feed = body => body.accounts.find(account => account.account_slug === 'feed');
+  assert.equal(feed(whole).row_count, 33);
+  assert.equal(feed(windowed).row_count, 21);
+  assert.ok(feed(windowed).gaps.some(g => g.reason === 'possible_feed_hole' && g.from === '2025-10-10' && g.to === '2025-10-20'));
+  const margin = windowed.accounts.find(account => account.account_slug === 'margin-a');
+  assert.equal(margin.possible_duplicate_count, 0);
+  const archive = windowed.accounts.find(account => account.account_slug === 'archive');
+  assert.equal(archive.duplicate_rows_removed, 1);
+});
+
+test('MO-1125-04 a feed gap that starts before the window is disclosed, never silent', async t => {
+  const { overviewMoney } = await load();
+  const f = fixture(t);
+  f.account('busy', 'live');
+  f.connection('busy');
+  f.coverage('busy', '2025-01-01', '2025-12-31');
+  for (let day = 1; day <= 30; day++) {
+    const suffix = String(day).padStart(2, '0');
+    f.row('old-' + day, 'busy', '2024-11-' + suffix, 1);
+    f.row('new-' + day, 'busy', '2025-03-' + suffix, 1);
+  }
+  const body = await overviewMoney(f.env, { now: overviewNow, maxScanRows: 30 });
+  assert.match(body.confidence.reasons.join('\n'), /history before 2025-01-01 was not read/);
+  assert.ok(body.months);
+  assert.ok(body.confidence.percent <= 89);
+  assert.match(body.coverage_text, /monthly window only/);
+});
+
+test('MO-1125-05 an old account and a new account keep their own dates', async t => {
+  const { overviewMoney } = await load();
+  const f = fixture(t);
+  f.account('veteran');
+  f.account('fresh');
+  f.run("UPDATE fin_accounts SET opened_on='2025-11-01' WHERE account_slug='fresh'");
+  for (let i = 0; i < 3; i++) f.row('veteran-' + i, 'veteran', '2025-06-01', 25 + i);
+  f.row('fresh-nov', 'fresh', '2025-11-02', 77);
+  f.row('fresh-dec', 'fresh', '2025-12-02', 88);
+  const control = await overviewMoney(f.env, { now: overviewNow });
+  f.row('veteran-old', 'veteran', '2019-03-04', 10);
+  const body = await overviewMoney(f.env, { now: overviewNow, maxScanRows: 5 });
+  assert.equal(body.accounts.find(a => a.account_slug === 'veteran').row_count, 3);
+  assert.match(body.coverage_text, /Account "veteran"[^\n]*monthly window only[^\n]*earliest posted row on record 2019-03-04/);
+  const fresh = body.accounts.find(a => a.account_slug === 'fresh');
+  assert.ok(fresh.gaps.length > 0 && fresh.gaps.every(g => g.from >= '2025-11-01'));
+  assert.deepEqual(body.months, control.months);
+});
+
+test('MO-1125-06 unknown-dated rows are still read, counted and kept out of totals', async t => {
+  const { overviewMoney } = await load();
+  const f = fixture(t);
+  f.account('present');
+  f.row('old', 'present', '2023-05-01', 1);
+  const read = maxScanRows => overviewMoney(f.env, { now: overviewNow, maxScanRows });
+  f.row('dated-1', 'present', '2025-06-01', 30);
+  f.row('dated-2', 'present', '2025-06-02', 50);
+  f.row('null-date', 'present', null, 900);
+  f.row('bad-date', 'present', '2023-02-30', 900);
+  const fits = await read(4);
+  assert.equal(fits.accounts[0].unreadable_rows, 2);
+  assert.ok(fits.confidence.percent <= 69);
+  assert.match(fits.confidence.reasons.join('\n'), /2 unreadable rows observed/);
+  assert.equal(fits.months.reduce((sum, month) => sum + month.totals[0].money_in_minor, 0), 80);
+  const short = await read(3);
+  assert.equal(short.status, 'partial');
+  assert.equal(short.months.reduce((sum, month) => sum + month.totals[0].money_in_minor, 0), 80);
+  assert.equal(short.accounts[0].unreadable_rows, 2);
+  assert.equal(short.months[5].totals[0].income_minor, null);
+  assert.ok(short.limitations.some(l => l.code === 'MONEY_OVERVIEW_UNCLASSIFIED'));
+  assert.ok(short.confidence.percent < 90);
+
+  f.run("UPDATE fin_transactions SET removed_at=?,removal_reason='removed' WHERE txn_uid LIKE 'dated-%'", STAMP);
+  f.row('another-old', 'present', '2023-05-02', 1);
+  const empty = await read(2);
+  assert.match(empty.coverage_text, /No clean bank rows are available in the monthly window\./);
+});
+
+test('MO-1125-07 a tool body cannot supply the overflow window', async t => {
+  const f = fixture(t);
+  f.account('present');
+  const body = { sql: 'SELECT count(*) AS n FROM coverage', overflowWindow: { from: '2025-01-01', to: '2025-12-31' } };
+  for (let i = 0; i < 3; i++) f.row('old-' + i, 'present', '2023-05-01', 1);
+  const result = await queryMoney(f.env, body, { maxScanRows: 2, maxSnapshotRows: 2 });
+  assert.equal(result.complete, false);
+  assert.ok(!f.calls.some(sql => windowProbe.test(sql)));
+
+  // The HTTP handler uses the default cap, so exercise real overflow there too.
+  f.db.exec('BEGIN');
+  for (let i = 3; i < 10001; i++) f.row('old-' + i, 'present', '2023-05-01', 1);
+  f.db.exec('COMMIT');
+  f.calls.length = 0;
+  const request = new Request('https://brain.invalid/api/admin/brain/money-query', { method: 'POST', body: JSON.stringify(body) });
+  const response = await handleMoneyQuery(f.env, request);
+  assert.equal(response.status, 200);
+  assert.ok(f.calls.some(sql => wholeProbe.test(sql)));
+  assert.ok(!f.calls.some(sql => windowProbe.test(sql)));
 });

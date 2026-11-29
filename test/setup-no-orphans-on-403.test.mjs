@@ -49,11 +49,11 @@ const sandbox = realpathSync.native(mkdtempSync(join(tmpdir(), "brain-setup-403-
 after(() => rmSync(sandbox, { recursive: true, force: true }));
 
 let manifestCounter = 0;
-function writeManifest() {
+function writeManifest(brain = {}) {
   const path = join(sandbox, `fixture-${manifestCounter++}.manifest.json`);
   const value = {
     client: { slug: SLUG, display_name: "Acme" },
-    brain: { worker_name: SCRIPT_NAME },
+    brain: { worker_name: SCRIPT_NAME, ...brain },
     infrastructure: {
       cloudflare: {
         account_id: ACCOUNT_ID,
@@ -118,6 +118,9 @@ function harness({ subdomainRead, health = null, initialSchedules = [], schedule
       return apiResponse(schedules);
     }
     if (path.endsWith(`/workers/scripts/${SCRIPT_NAME}/schedules`) && method === "PUT") {
+      if (scheduleInventory === "paid-required") {
+        return apiResponse(null, { success: false, status: 400, code: 10063 });
+      }
       if (scheduleInventory !== "lost-write") schedules = JSON.parse(init.body);
       return apiResponse([]);
     }
@@ -165,6 +168,60 @@ for (const arm of ["fresh", "existing", "unreadable", "lost-write"]) {
 }
 
 let namedProfileTokenReReads = 0;
+
+const SETUP_SCHEDULE_RETRY = "Setup could not confirm your Brain's indexing schedule. Nothing needs undoing. Wait a minute, then run the same setup command again.";
+const SETUP_SCHEDULE_PAID = "Your Cloudflare account needs the Workers Paid plan so your Brain can index new documents. Nothing is broken and nothing needs undoing. Turn on the plan, then run the same setup command again.";
+
+for (const { arm, initialSchedules, methods, failure } of [
+  { arm: "empty", initialSchedules: [], methods: ["GET", "PUT", "GET"] },
+  { arm: "present", initialSchedules: ["* * * * *"], methods: ["GET"] },
+  { arm: "paid-required", initialSchedules: [], methods: ["GET", "PUT"], failure: SETUP_SCHEDULE_PAID },
+  { arm: "unreadable", initialSchedules: [], methods: ["GET"], failure: SETUP_SCHEDULE_RETRY },
+  { arm: "lost-write", initialSchedules: [], methods: ["GET", "PUT", "GET"], failure: SETUP_SCHEDULE_RETRY },
+]) {
+  test(`live setup schedule: ${arm}`, async () => {
+    const h = harness({ subdomainRead: "ok", initialSchedules, scheduleInventory: arm });
+    const target = writeManifest({ domain: "fixture.invalid" });
+    const stages = [];
+    let thrown;
+    const lines = await captureOutput(async () => {
+      try {
+        await withFixture(h.fetchImpl, () => cmdSetup(target, {
+          flags: {},
+          ask: async (_message, fallback) => fallback,
+          doctorRunAll: async () => [],
+          configureStandardAdminKeyStorage: () => ({ changed: false }),
+          prepareSetupAdminKey: async () => ({ source: "durable", value: "k".repeat(48), plan: { backend: "file" } }),
+          cmdVerify: async () => {},
+          cmdProvision: async () => {},
+          setupWorkerScriptExists: async () => true,
+          probeExistingWorkerHealth: async () => {
+            stages.push("live");
+            return { version: VERSION, acceptingDocuments: true };
+          },
+          cmdMigrate: async () => { stages.push("migrate"); },
+          cmdDeploy: async () => { stages.push("deploy"); },
+          cmdSecrets: async () => { stages.push("secrets"); },
+          cmdDrain: async () => {},
+          cmdHealth: async () => {},
+          wireAgents: async () => ({ wired: [], failures: [], skipped: [] }),
+          backlogCount: async () => 0,
+          installedManifestOptions: { home: sandbox, stateDirectory: join(sandbox, "installed-state") },
+        }));
+      } catch (error) {
+        thrown = error;
+      }
+    });
+    assert.equal(stages[0], "live", "reached the same-release Worker decision");
+    const schedulePath = `/client/v4/accounts/${ACCOUNT_ID}/workers/scripts/${SCRIPT_NAME}/schedules`;
+    assert.deepEqual(h.calls.filter(call => call.endsWith("/schedules")), methods.map(method => `${method} ${schedulePath}`));
+    assert.deepEqual(h.schedules(), failure ? initialSchedules : ["* * * * *"]);
+    if (failure) assert.equal(thrown?.message, failure);
+    else assert.equal(thrown, undefined);
+    assert.deepEqual(stages, failure ? ["live"] : ["live", "secrets"]);
+    assert.equal(lines.some(line => line.includes("Brain setup complete")), !failure);
+  });
+}
 
 async function withFixture(fetchImpl, run, { workersSubdomain = SUBDOMAIN_LABEL } = {}) {
   namedProfileTokenReReads = 0;
@@ -346,6 +403,11 @@ async function runProvisionRecoveryScenario(mode, { platform = "darwin" } = {}) 
       } : {}),
       cmdMigrate: async () => {},
       cmdDeploy: async () => {},
+      ...(mode === "browser-only" ? {
+        domainSaveOptions: {
+          verifyWorkersDevCandidate: async () => ({ ok: true }),
+        },
+      } : {}),
       setupWorkerScriptExists: async () => false,
       cmdSecrets: async () => {},
       cmdDrain: async () => {},
@@ -359,7 +421,8 @@ async function runProvisionRecoveryScenario(mode, { platform = "darwin" } = {}) 
       authProfile: AUTH_PROFILE,
       interactive: true,
       allowBrowserReauth: true,
-      allowTokenRecovery: true,
+      allowTokenRecovery: mode !== "browser-only",
+      browserOnly: mode === "browser-only",
       // The recovery offer and the saved recovery token below are the macOS
       // lane. The win32 rule they stand for is proved by "on win32 a mid-setup
       // search-index refusal keeps its real refusal and offers no recovery".
@@ -382,7 +445,11 @@ async function runProvisionRecoveryScenario(mode, { platform = "darwin" } = {}) 
         token: Buffer.from(oauthToken),
         profile: AUTH_PROFILE,
         account: { id: ACCOUNT_ID, name: "Fixture Account" },
-        preflight: { status: "ready", checks: ["account", "workers", "d1", "vectorize", "workers_ai"] },
+        preflight: {
+          status: "ready",
+          checks: ["account", "workers", "d1", "vectorize", "workers_ai"],
+          ...(mode === "browser-only" ? { workersSubdomain: SUBDOMAIN_LABEL } : {}),
+        },
       }),
     }).then((value) => ({ value }), (error) => ({ error }));
   } finally {
@@ -404,6 +471,20 @@ async function runProvisionRecoveryScenario(mode, { platform = "darwin" } = {}) 
     longWranglerRefusal,
   };
 }
+
+test("Wrangler access alone creates and verifies D1, Vectorize and its metadata indexes", async () => {
+  const run = await runProvisionRecoveryScenario("browser-only");
+  assert.ifError(run.error);
+  assert.equal(run.databaseCreated, true);
+  assert.equal(run.indexCreated, true);
+  assert.ok(run.metadata.size > 0);
+  assert.equal(run.calls.some((call) => call.recovery), false);
+  const metadataCalls = run.calls.filter((call) => call.path.includes("/metadata_index/"));
+  assert.equal(metadataCalls.at(-1)?.method, "GET");
+  assert.match(metadataCalls.at(-1)?.path, /metadata_index\/list$/);
+  assert.deepEqual(run.prompts, []);
+  assert.equal(run.storedLoads, 0);
+});
 
 test("setup recovers a real metadata-list refusal and adopts the D1 it already created", async () => {
   const run = await runProvisionRecoveryScenario("metadata-list-refusal");

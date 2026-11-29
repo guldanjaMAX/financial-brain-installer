@@ -1,0 +1,206 @@
+import { queryMoney } from './money-query.js';
+import { localDateFor } from './money-query-contract.js';
+import { DEFAULT_TENANT } from './fin-d1.js';
+
+export const ANSWER_SELFCHECK_PATH = '/api/admin/brain/answer-selfcheck';
+
+const liabilities = "'card','loan','line_of_credit'";
+const cash = "'checking','savings'";
+
+function month(today, offset) {
+  const date = new Date(today.slice(0, 7) + '-01T00:00:00Z');
+  date.setUTCMonth(date.getUTCMonth() + offset);
+  const from = date.toISOString().slice(0, 10);
+  date.setUTCMonth(date.getUTCMonth() + 1, 0);
+  return [from, date.toISOString().slice(0, 10)];
+}
+
+async function read(env, sql, ...binds) {
+  const statement = env.DB.prepare(sql);
+  const response = await (binds.length ? statement.bind(...binds) : statement).all();
+  if (response?.success === false || !Array.isArray(response?.results)) throw new Error();
+  return response.results;
+}
+
+// This oracle deliberately has no dependency on txn or the engine's movement
+// classifier. Require a unique same-currency counterpart and explicit transfer
+// or repayment wording before excluding movement. Ambiguous rules can disagree.
+const raw = `WITH posted AS MATERIALIZED (
+  SELECT t.id,t.account_slug,t.posted_on,t.amount_minor,t.direction,t.currency,t.description,
+    a.account_kind,a.entity_slug,a.mask,
+    lower(trim(coalesce(nullif(t.payee,''),t.description))) AS payer
+  FROM fin_transactions t JOIN fin_accounts a USING (tenant_id,account_slug)
+  WHERE t.tenant_id=? AND t.posted_on BETWEEN date(?,'-6 days') AND date(?,'+6 days')
+    AND t.pending=0 AND t.removed_at IS NULL AND t.superseded_by_id IS NULL
+    AND a.superseded_by_id IS NULL AND t.amount_minor >= 0
+  LIMIT 10001
+), candidates AS (
+  SELECT o.id AS debit, i.id AS credit, i.account_kind AS destination,
+    count(*) OVER (PARTITION BY o.id) AS debit_matches,
+    count(*) OVER (PARTITION BY i.id) AS credit_matches
+  FROM posted o JOIN posted i ON o.amount_minor=i.amount_minor AND o.currency=i.currency AND o.entity_slug=i.entity_slug
+    AND o.account_slug<>i.account_slug AND abs(julianday(o.posted_on)-julianday(i.posted_on))<=3
+  WHERE (SELECT count(*) FROM posted)<=10000 AND o.direction='outflow' AND i.direction='inflow' AND o.amount_minor>0
+    AND length(i.mask)=4 AND instr(coalesce(o.description,''),i.mask)>0
+    AND lower(coalesce(o.description,'')) NOT LIKE '%fee%'
+    AND (o.account_kind IN (${cash}) AND i.account_kind IN (${liabilities})
+      AND lower(coalesce(o.description,'') || ' ' || coalesce(i.description,'')) LIKE '%payment%'
+      OR o.account_kind IN (${cash}) AND i.account_kind IN (${cash})
+      AND length(o.mask)=4 AND instr(coalesce(i.description,''),o.mask)>0
+      AND lower(coalesce(o.description,'')) LIKE '%transfer%'
+      AND lower(coalesce(i.description,'')) LIKE '%transfer%')
+), paired AS (
+  SELECT * FROM candidates WHERE debit_matches=1 AND credit_matches=1
+), activity AS (
+  SELECT p.*,
+    CASE WHEN p.direction='inflow' AND p.account_kind NOT IN (${liabilities}) AND incoming.credit IS NULL
+      THEN p.amount_minor ELSE 0 END AS received,
+    CASE WHEN p.direction='outflow' AND outgoing.debit IS NULL THEN p.amount_minor ELSE 0 END AS spent,
+    CASE WHEN outgoing.destination IN (${cash}) THEN p.amount_minor ELSE 0 END AS moved
+  FROM posted p LEFT JOIN paired outgoing ON outgoing.debit=p.id
+  LEFT JOIN paired incoming ON incoming.credit=p.id
+  WHERE p.posted_on BETWEEN ? AND ?
+)`;
+
+const grouped = (measure, table, where = '') =>
+  `SELECT currency, ${measure} AS figure, count(*) AS evidence FROM ${table} ${where} GROUP BY currency ORDER BY currency`;
+const largestPayer = (table, payer, measure, where) => `WITH payers AS (
+  SELECT currency, ${payer} AS label, sum(${measure}) AS figure, count(*) AS evidence
+  FROM ${table} WHERE ${where} AND ${measure}>0 AND ${payer} IS NOT NULL GROUP BY currency,${payer}
+), ranked AS (
+  SELECT *, rank() OVER (PARTITION BY currency ORDER BY figure DESC) AS ranking FROM payers
+) SELECT currency,label,figure,evidence FROM ranked WHERE ranking=1 ORDER BY currency,label`;
+const overlap = (table, where, marked) => `WITH postings AS (
+  SELECT *,min(account_slug) OVER (PARTITION BY posted_on,currency,direction,amount_minor) AS first_account
+    ${marked ? ',max(duplicate_minor) OVER (PARTITION BY posted_on,currency,direction,amount_minor) AS marked' : ''}
+  FROM ${table} ${where}
+) ${grouped(marked
+    ? 'sum(CASE WHEN duplicate_minor>0 THEN duplicate_minor WHEN marked=0 AND account_slug>first_account THEN amount_minor ELSE 0 END)'
+    : 'sum(CASE WHEN account_slug>first_account THEN amount_minor ELSE 0 END)', 'postings')}`;
+
+const repeating = (table, payer, measure, where, lastMonth) => `WITH history AS (
+  SELECT currency, ${payer} AS label, posted_on, ${measure} AS figure,
+    lag(posted_on) OVER (PARTITION BY currency,${payer} ORDER BY posted_on,id) AS prior_day,
+    lag(${measure}) OVER (PARTITION BY currency,${payer} ORDER BY posted_on,id) AS prior_amount,
+    row_number() OVER (PARTITION BY currency,${payer} ORDER BY posted_on DESC,id DESC) AS latest
+  FROM ${table} WHERE ${where} AND ${measure}>0 AND ${payer} IS NOT NULL
+)
+SELECT currency,label,figure,2 AS evidence FROM history WHERE latest=1 AND posted_on>='${lastMonth}'
+  AND substr(posted_on,1,7)<>substr(prior_day,1,7)
+  AND julianday(posted_on)-julianday(prior_day) BETWEEN 25 AND 35
+  AND abs(figure-prior_amount)*10<=prior_amount ORDER BY currency,label`;
+
+function balances(kind, through, tenant, engine) {
+  const accountFilter = `a.account_kind IN (${kind}) AND a.superseded_by_id IS NULL
+    AND a.status<>'closed' AND a.tenant_id=${tenant}`;
+  const snapshotFilter = `b.tenant_id=a.tenant_id AND b.account_slug=a.account_slug
+    AND b.currency=a.currency AND b.basis_state='confirmed' AND b.as_of_date<='${through}'
+    AND b.current_minor IS NOT NULL`;
+  const accounts = engine
+    ? `SELECT a.currency,(SELECT b.current_minor FROM fin_balance_snapshots b WHERE ${snapshotFilter}
+       ORDER BY b.as_of_date DESC,b.recorded_at DESC,b.id DESC LIMIT 1) AS balance
+       FROM fin_accounts a WHERE ${accountFilter}`
+    : `SELECT a.currency,b.current_minor AS balance FROM fin_accounts a LEFT JOIN fin_balance_snapshots b
+       ON ${snapshotFilter} WHERE ${accountFilter} AND NOT EXISTS (
+         SELECT 1 FROM fin_balance_snapshots newer WHERE newer.tenant_id=b.tenant_id
+           AND newer.account_slug=b.account_slug AND newer.currency=b.currency AND newer.basis_state='confirmed'
+           AND newer.as_of_date<='${through}' AND newer.current_minor IS NOT NULL
+           AND (newer.as_of_date,newer.recorded_at,newer.id)>(b.as_of_date,b.recorded_at,b.id)
+       )`;
+  return `SELECT currency, CASE WHEN count(balance)=count(*) THEN sum(balance) END AS figure,
+    count(balance) AS evidence FROM (${accounts}) GROUP BY currency ORDER BY currency`;
+}
+
+function questions(today, tenant) {
+  const [from, to] = month(today, -1);
+  const [history, earlierEnd] = month(today, -3);
+  const filter = (start, end) => `tenant_id=${tenant} AND posted_on BETWEEN '${start}' AND '${end}'`;
+  const current = filter(from, to);
+  const rawQuery = (sql, start = from, end = to) => {
+    // The left join emits a sentinel even when the query has no evidence.
+    // That distinguishes a genuinely empty period from a capped scan.
+    return [`${raw}, report AS (${sql}), cap AS (SELECT count(*)>10000 AS overflow FROM posted)
+      SELECT report.*,cap.overflow FROM cap LEFT JOIN report ON NOT cap.overflow`,
+    [start, end, start, end]];
+  };
+  const sums = (engine, oracle, start = from, end = to) => [
+    grouped(engine, 'txn', `WHERE ${filter(start, end)}`),
+    rawQuery(grouped(oracle, 'activity'), start, end),
+  ];
+  const balance = (kind, date) => [balances(kind, date, tenant, true), [balances(kind, date, '?', false)]];
+  // Owner rehearsal order. The affordability question checks its opening cash
+  // figure. The recurring-pay question checks the observed deposit pattern.
+  return [
+    sums('SUM(income_minor)', 'sum(received)'),
+    sums('sum(expense_minor+interest_expense_minor)', 'sum(spent)'),
+    balance("'checking'", today),
+    balance("'savings'", to),
+    [largestPayer('txn', 'payer_group', 'income_minor', `${current} AND processor IS NULL`),
+      rawQuery(largestPayer('activity', 'payer', 'received',
+        `coalesce(payer,'') NOT LIKE 'stripe%' AND coalesce(payer,'') NOT LIKE 'paypal%'
+         AND coalesce(payer,'') NOT LIKE 'square%' AND coalesce(payer,'') NOT LIKE 'shopify%'`))],
+    sums("sum(CASE WHEN money_kind='own_transfer' AND direction='outflow' THEN amount_minor ELSE 0 END)", 'sum(moved)'),
+    [overlap('txn', `WHERE ${current}`, true), rawQuery(overlap('activity', '', false))],
+    [repeating('txn', 'payer_group', 'income_minor', `${filter(history, to)} AND processor IS NULL`, from),
+      rawQuery(repeating('activity', 'payer', 'received', '1=1', from), history, to)],
+    sums('SUM(income_minor)', 'sum(received)', history, earlierEnd),
+    balance(cash, today),
+  ];
+}
+
+function verdict(result, truth, question) {
+  const confidence = ['High', 'Medium', 'Low'].includes(result?.confidence?.level)
+    ? result.confidence.level : 'unknown';
+  const unavailable = { pass: false, difference: 'unknown', confidence, coverage: 'incomplete' };
+  if (confidence === 'unknown' || truth.some(row => row.overflow) ||
+      !result?.complete || result.truncated || !Array.isArray(result.rows) ||
+      [...result.rows, ...truth].some(row => !Number.isSafeInteger(row.figure))) return unavailable;
+  const accounts = result.evidence?.accounts?.filter(account => account.open_in_period !== false) ?? [];
+  const coverage = truth.length === 0 && result.rows.length === 0 ? 'no_records'
+    : accounts.length && accounts.every(account => account.period_verified) ? 'verified' : 'limited';
+  const key = row => JSON.stringify([row.currency, row.label ?? null]);
+  const expected = new Map(truth.map(row => [key(row), row.figure]));
+  let difference = 0;
+  for (const row of result.rows) {
+    const value = expected.get(key(row));
+    if (value === undefined) return { ...unavailable, coverage };
+    difference = Math.max(difference, Math.abs(row.figure - value));
+    expected.delete(key(row));
+  }
+  if (expected.size) return { ...unavailable, coverage };
+  return { pass: difference === 0 && (coverage !== 'no_records' || question === 9),
+    difference: difference === 0 ? 'none' : difference < 100 ? 'small' : 'large',
+    confidence, coverage };
+}
+
+async function newestCitation(env, retrieve) {
+  const [newest] = await read(env, `SELECT doc_uid,source,title FROM documents
+    WHERE deleted_at IS NULL AND source IN ('gmail','drive')
+    ORDER BY coalesce(document_date,ingested_at) DESC, ingested_at DESC, doc_uid LIMIT 1`);
+  if (!newest?.title) return false;
+  return await retrieve(newest) === true;
+}
+
+export async function answerSelfcheck(env, { now = Date.now, query = queryMoney, retrieve } = {}) {
+  const started = now();
+  const today = localDateFor({ timeZone: env.BRAIN_TIMEZONE, now: started }).date;
+  const tenant = env.BANK_FEED_TENANT || DEFAULT_TENANT;
+  const money = [];
+  const document = newestCitation(env, retrieve).catch(() => false);
+  // A diagnostic timeout must not put ordinary owner queries on cooldown.
+  const queryOptions = { now: () => started, timeoutMs: 2500,
+    cooldown: { get: async () => 0, set: async () => {} } };
+  const tenantLiteral = "'" + tenant.replaceAll("'", "''") + "'";
+  for (const [sql, [truthSql, binds = []]] of questions(today, tenantLiteral)) {
+    const question = money.length + 1;
+    try {
+      const truth = (await read(env, truthSql, tenant, ...binds))
+        .filter(row => row.evidence !== null || row.overflow);
+      const result = await query(env, { sql, max_rows: 100 }, queryOptions);
+      money.push({ question, ...verdict(result, truth, question) });
+    } catch {
+      money.push({ question, ...verdict(null, []) });
+    }
+  }
+  return { money, document: await document };
+}

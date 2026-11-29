@@ -8,7 +8,6 @@ import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { DatabaseSync } from "node:sqlite";
-import { renderCliCommands } from "../operations/cli-guidance.mjs";
 import { injectRenameFaults, injectUnlinkFaults, isDailyUpdateReceipt, isRecoveryFence, refusedThenRemoved,
   refusedThenReplaced } from "./helpers/rename-faults.mjs";
 import { cmdDrain, cmdHealth, cmdRollback, cmdUpdate } from "../brain.mjs";
@@ -59,7 +58,7 @@ function dailyPlan(manifestPath) {
     timezone: "UTC",
     max_runtime_minutes: 45,
     sources: [{
-      key: "google_drive", class: "machine-pull", owner: "daily-task", status: "ready",
+      key: "google_drive", class: "machine-pull", owner: "daily-task", status: "ready", enabled: true,
       run_key: "google_drive", source_names: ["drive"],
     }],
   };
@@ -69,6 +68,8 @@ function productionHarness(manifestPath, {
   failStage = () => null,
   failRestore = false,
   registeredDefinitionDrift = false,
+  legacyWindowsDefinition = false,
+  registeredDailyTimeLimit = null,
   postUpdateReconciliationError = null,
   activeDailyTransaction = true,
   corruptRecoveryReceiptBeforePostUpdateError = false,
@@ -78,6 +79,7 @@ function productionHarness(manifestPath, {
   const home = dirname(manifestPath);
   const machineLockRoot = join(home, "machine-locks");
   const plan = dailyPlan(manifestPath);
+  if (legacyWindowsDefinition || registeredDailyTimeLimit) plan.identity.principal = "sid:S-1-5-21-101-202-303-1001";
   const nativeOptions = {
     platform: "win32",
     nodePath: String.raw`C:\Runtime\node.exe`,
@@ -92,10 +94,22 @@ function productionHarness(manifestPath, {
         definition: buildDailyRefreshDefinition(registeredDefinitionDrift
           ? { ...plan, source_plan_hash: "sha256:registered-sources" }
           : plan, registeredDefinitionDrift
-          ? { ...nativeOptions, nodePath: String.raw`C:\OldRuntime\node.exe` }
-          : nativeOptions),
+          ? { ...nativeOptions, nodePath: String.raw`C:\OldRuntime\node.exe`, includeOwnerLogon: !legacyWindowsDefinition }
+          : { ...nativeOptions, includeOwnerLogon: Boolean(registeredDailyTimeLimit) }),
       }
     : { exists: false, owned: false, enabled: false, definition: null };
+  if (registeredDailyTimeLimit) {
+    const definition = state.definition;
+    const { task_enabled, ...immutable } = definition.native_contract;
+    immutable.execution_time_limit = registeredDailyTimeLimit;
+    state.definition = {
+      ...definition,
+      serialized: definition.serialized.replace(/<ExecutionTimeLimit>.*?<\/ExecutionTimeLimit>/u,
+        `<ExecutionTimeLimit>${registeredDailyTimeLimit}</ExecutionTimeLimit>`),
+      native_contract: { ...immutable, task_enabled },
+      native_definition_hash: "sha256:" + boundaryHash("sha256").update(JSON.stringify(immutable)).digest("hex"),
+    };
+  }
   let planCalls = 0;
   let d1Version = "0.4.7";
   const adapter = {
@@ -188,6 +202,11 @@ function productionHarness(manifestPath, {
     reportSkillRefreshOk: () => {},
     reportSkillRefreshWarning: () => {},
     reportUpdateFinish: (message) => finish.push(message),
+    // Keep composed self-checks inside the fixture; native receipt ACL proof
+    // belongs to its own host suite, just like the injected bookmark writer.
+    selfcheckCheckpointOptions: {
+      directory: join(home, "selfcheck"), windowsAcl() {}, macAcl() {},
+    },
     lifecycleLockOptions: { platform: "win32", machineLockRoot },
     dailyRefreshOptions: {
       platform: "win32",
@@ -207,7 +226,11 @@ function productionHarness(manifestPath, {
         return plan;
       },
       schedulerAdapter: adapter,
-      schedulerOptions: { ...nativeOptions, home, machineLockRoot },
+      schedulerOptions: { ...nativeOptions, home, machineLockRoot,
+        nodePathExists: () => true, nodePathStat: () => ({ isFile: () => true }),
+        nodePathAccess() {}, nodeRealpath: path => path,
+        runnerPathUsable: () => true,
+      },
       syncSourceExpectations: false,
     },
   };
@@ -601,9 +624,21 @@ test("a 0.4.8-era update does not opt the owner into an answer model", async () 
   });
 });
 
+test("production update replaces a daily task whose only drift is the old time limit", async () => {
+  await withFixture(async ({ manifestPath }) => {
+    const harness = productionHarness(manifestPath, { registeredDailyTimeLimit: "PT45M" });
+    assert.equal(harness.state().definition.native_contract.execution_time_limit, "PT45M");
+    await cmdUpdate(manifestPath, harness.options);
+    assert.equal(harness.events.filter(event => event === "schedule:install").length, 1);
+    assert.equal(harness.state().enabled, true);
+    assert.equal(harness.state().definition.native_contract.execution_time_limit, "PT60M");
+  });
+});
+
 test("production update pauses an identity-owned drifted definition before deployment and reconciles it after proof", async () => {
   await withFixture(async ({ manifestPath }) => {
-    const harness = productionHarness(manifestPath, { registeredDefinitionDrift: true });
+    const harness = productionHarness(manifestPath, { registeredDefinitionDrift: true, legacyWindowsDefinition: true });
+    assert.equal(harness.state().definition.contract_version, 4);
     await cmdUpdate(manifestPath, harness.options);
     const pause = harness.events.indexOf("schedule:false");
     const deploy = harness.events.indexOf("deploy:paused");
@@ -614,6 +649,12 @@ test("production update pauses an identity-owned drifted definition before deplo
     assert.ok(reconcile > finalHealth,
       "the drifted definition was replaced only after active, query-ready, queue-zero proof");
     assert.equal(harness.state().enabled, true);
+    const definition = harness.state().definition;
+    assert.equal(definition.contract_version, 5);
+    assert.equal(definition.native_contract.execution_time_limit, "PT60M");
+    assert.deepEqual(definition.native_contract.logon_trigger, {
+      user_id: harness.plan.identity.principal.slice(4), delay: "PT1M", enabled: true,
+    });
     assert.equal(harness.state().definition.source_plan_hash, harness.plan.source_plan_hash,
       "the reconciled definition is the current manifest-derived control");
   });
@@ -739,6 +780,9 @@ test("real rollback leaves daily imports paused, reports recovery, and a healthy
     harness.options.selfcheckReaders = {
       bank: async () => [], secrets: async () => [], sources: async () => [],
       claude: async () => ({ present: false }),
+    };
+    harness.options.selfcheckCheckpointOptions = {
+      directory: join(dirname(manifestPath), "selfcheck"), windowsAcl() {}, macAcl() {},
     };
     await cmdUpdate(manifestPath, harness.options);
     assert.equal(harness.state().enabled, true, "the next healthy update is the restore control");
@@ -973,7 +1017,7 @@ function bridgeNativeHarness({ manifestPath = "C:\\Fixture\\brain.manifest.json"
       const name = args[args.indexOf("/TN") + 1];
       const row = rows.get(name);
       if (args[0] === "/Query") {
-        if (!row) return { status: 1, stdout: "" };
+        if (!row) return { status: 1, stdout: "", stderr: "ERROR: The system cannot find the file specified." };
         let xml = `<Task><Principals><Principal id="Owner"><UserId>${row.sid}</UserId></Principal></Principals>${row.triggers || ""}<Settings>${!row.enabled || explicitEnabled ? `<Enabled>${row.enabled}</Enabled>` : ""}${row.extraSettings || ""}</Settings><Actions><Exec><Command>powershell.exe</Command><Arguments>-EncodedCommand ${Buffer.from(row.action, "utf16le").toString("base64")}</Arguments></Exec></Actions></Task>`;
         if (fieldShape) {
           xml = xml.replace("<Task>", `<Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task"><RegistrationInfo><URI>${name}</URI></RegistrationInfo>`)
@@ -1089,15 +1133,44 @@ test("Windows bridge stays disabled with owner guidance when permanent daily imp
     assert.ok(native.calls.some(({ args }) => args.includes("/DISABLE")));
     assert.equal(native.rows.get(BRIDGE_NAME).enabled, false);
     assert.equal(native.mutations().some(({ args }) => args[0] === "/Delete"), false);
-    assert.match(harness.finish[0], /old.*task.*paused/i);
-    // The callback receives raw copy; the terminal boundary renders commands.
-    for (const platform of ["darwin", "win32"]) {
-      assert.ok(renderCliCommands(harness.finish[0], { platform }).includes(
-        renderCliCommands("brain daily on <manifest>", { platform }),
-      ));
-    }
+    assert.equal(harness.finish[0].split("\n").filter(row => row.startsWith("Automatic refresh is not running")).length, 1);
     assert.equal(bridgeArchive(manifestPath).bridge_snapshots[0].state, "paused");
   });
+});
+
+test("update closing requires a runnable, observed native job before promising another run", async () => {
+  for (const mode of ["absent", "ready", "old-limit", "missing-runner"]) {
+    await withFixture(async ({ manifestPath }) => {
+      const harness = productionHarness(manifestPath, {
+        activeDailyTransaction: mode !== "absent",
+        registeredDailyTimeLimit: mode === "old-limit" ? "PT45M" : undefined,
+      });
+      if (mode === "old-limit") {
+        assert.equal(harness.state().definition.native_contract.execution_time_limit, "PT45M");
+      }
+      if (mode === "absent") {
+        const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+        delete manifest.operations.daily_refresh;
+        writeFileSync(manifestPath, JSON.stringify(manifest));
+      }
+      harness.options.dailyRefreshOptions.schedulerOptions.runnerPathUsable = () => mode !== "missing-runner";
+      harness.options.resolveUpdateAgentBaseUrl = async () => "https://brain.example.invalid";
+      const sources = [{ name: "drive", kind: "drive", state: "indexing", expected_every_days: 1 }];
+      harness.options.upgradeOptions.cmdTest = async (_path, { onOwnerAcceptance }) => {
+        onOwnerAcceptance({ passed: true, results: [], sources });
+      };
+      harness.options.readOwnerFreshness = async () => sources;
+      await cmdUpdate(manifestPath, harness.options);
+      if (mode === "old-limit") {
+        assert.equal(harness.state().definition.native_contract.execution_time_limit, "PT60M");
+      }
+      const closing = harness.finish.join("\n");
+      const runnable = mode === "ready" || mode === "old-limit";
+      assert.equal(/finish on its own/u.test(closing), runnable, mode);
+      assert.equal(closing.split("\n").filter(row => row.startsWith("Automatic refresh is not running")).length,
+        runnable ? 0 : 1, mode);
+    });
+  }
 });
 
 test("Windows pre-change refusal restores only the bridge tasks it disabled", async () => {
@@ -1131,6 +1204,69 @@ for (const fault of ["failDisable", "ignoreDisable"]) {
   });
 }
 
+for (const fault of ["unreadable case variant", "inventory warning"]) {
+  test(`Windows bridge ${fault} stops update before deployment`, async () => {
+    const variant = BRIDGE_NAME.toUpperCase();
+    for (const control of [false, true]) {
+      await withFixture(async ({ manifestPath }) => {
+        const harness = productionHarness(manifestPath);
+        // Concurrent suites share this synthetic Brain identity on Windows.
+        harness.options.withBrainLifecycleLockWait = async (_options, run) => run();
+        const native = attachBridge(harness, manifestPath);
+        const spawn = native.options.spawn;
+        const inspections = [];
+        native.options.spawn = (command, args, child) => {
+          if (args.includes("/FO")) {
+            inspections.push("inventory");
+            const result = spawn(command, args, child);
+            if (control) return result;
+            if (fault === "inventory warning") return { ...result, stderr: "fixture warning" };
+            return { ...result, stdout: `"${variant}","N/A","Ready"\r\n${result.stdout}` };
+          }
+          if (args.includes("/XML") && args.includes(variant)) {
+            inspections.push(variant);
+            return { status: 1, stdout: "", stderr: "ERROR: Access is denied." };
+          }
+          return spawn(command, args, child);
+        };
+        if (control) {
+          await cmdUpdate(manifestPath, harness.options);
+          assert.ok(harness.events.includes("deploy:active"));
+          assert.ok(inspections.includes("inventory"));
+        } else {
+          await assert.rejects(() => cmdUpdate(manifestPath, harness.options),
+            { supportCode: "SAFETY_REVIEW_REQUIRED" });
+          assert.deepEqual(inspections, fault === "inventory warning" ? ["inventory"]
+            : ["inventory", variant, "inventory"]);
+          assert.equal(harness.events.some(event => event.startsWith("deploy:")), false);
+        }
+        assert.deepEqual(native.mutations(), []);
+      });
+    }
+  });
+}
+
+test("Windows update pauses an enabled bridge listed under a case variant", async () => {
+  await withFixture(async ({ manifestPath }) => {
+    const harness = productionHarness(manifestPath);
+    harness.options.withBrainLifecycleLockWait = async (_options, run) => run();
+    const native = attachBridge(harness, manifestPath, { tasks: [{}] });
+    const variant = BRIDGE_NAME.toUpperCase();
+    const spawn = native.options.spawn;
+    const queries = [];
+    native.options.spawn = (command, args, child) => {
+      if (args.includes("/XML")) queries.push(args[args.indexOf("/TN") + 1]);
+      const result = spawn(command, args.map(arg => arg === variant ? BRIDGE_NAME : arg), child);
+      return args.includes("/FO") ? { ...result, stdout: result.stdout.replace(BRIDGE_NAME, variant) } : result;
+    };
+    await cmdUpdate(manifestPath, harness.options);
+    assert.ok(queries.includes(variant), "discovery read the listed definition");
+    const pause = harness.events.indexOf("bridge:disable");
+    assert.ok(pause >= 0 && pause < harness.events.indexOf("deploy:paused"));
+    assert.equal(bridgeArchive(manifestPath).bridge_snapshots[0].state, "retired");
+  });
+});
+
 test("Windows foreign-user and nonmatching tasks stay untouched; no-bridge control still updates", async () => {
   for (const tasks of [[{ sid: "S-1-5-21-100-200-300-1002" }, { name: String.raw`\Financial Brain\daily-refresh-other` }], []]) {
     await withFixture(async ({ manifestPath }) => {
@@ -1146,31 +1282,197 @@ test("Windows foreign-user and nonmatching tasks stay untouched; no-bridge contr
 });
 
 
-test("Windows older manifest without a permanent task keeps the paused bridge and permits daily on later", async () => {
+test("Windows older manifest without a permanent task restores the bridge before clearing recovery", async t => {
   await withFixture(async ({ manifestPath }) => {
+    const manifest = manifestFixture();
+    delete manifest.operations;
+    writeFileSync(manifestPath, JSON.stringify(manifest));
+    const harness = productionHarness(manifestPath);
+    const output = captureWindowsUpdateOutput(t, harness);
+    let schedulerRows;
+    harness.options.reportUpdateSchedulers = rows => { schedulerRows = rows; };
+    harness.adapter.read = () => null;
+    const native = attachBridge(harness, manifestPath, { tasks: [{}] });
+    const restoreObservations = [];
+    const spawn = native.options.spawn;
+    native.options.spawn = (command, args, child) => {
+      if (args.includes("/ENABLE")) {
+        restoreObservations.push({
+          receipt: readDailyRefreshUpdateTransaction(harness.plan.identity, {
+            home: dirname(manifestPath), manifestPath, machineLockRoot: harness.machineLockRoot,
+          }),
+          finalHealth: harness.events.includes("health:active-final"),
+          acceptance: harness.events.includes("acceptance"),
+        });
+      }
+      return spawn(command, args, child);
+    };
+    await cmdUpdate(manifestPath, harness.options);
+    assert.ok(harness.events.includes("deploy:active"));
+    assert.equal(native.rows.get(BRIDGE_NAME).enabled, true, "bridge-only imports keep running");
+    assert.deepEqual(native.mutations().map(({ args }) => args.at(-1)), ["/DISABLE", "/ENABLE"]);
+    assert.equal(restoreObservations.length, 1, "the bridge restore decision was reached");
+    const [{ receipt, finalHealth, acceptance }] = restoreObservations;
+    assert.ok(receipt, "the bridge restore must precede transaction clear");
+    assert.equal(receipt.bridge_snapshots[0].state, "paused");
+    assert.equal(receipt.remote_mutation_may_have_started, true);
+    assert.equal(finalHealth, true, "final health precedes bridge restore");
+    assert.equal(acceptance, true, "owner acceptance precedes bridge restore");
+    assert.equal(readDailyRefreshUpdateTransaction(harness.plan.identity, {
+      home: dirname(manifestPath), manifestPath, machineLockRoot: harness.machineLockRoot,
+    }), null, "completion removes the fence that would block a later daily on");
+    assert.equal(bridgeArchive(manifestPath).bridge_snapshots[0].state, "restored");
+    assert.match(output(), /Daily imports keep using the existing Windows task\./u);
+    const bridgeRow = schedulerRows.find(row => row.kind === "daily-bridge");
+    assert.equal(bridgeRow.state, "already current");
+    assert.equal(bridgeRow.reason, "kept running until a permanent daily task is approved");
+    assert.equal(Object.hasOwn(bridgeRow, "fix"), false);
+    assert.doesNotMatch(output(), /Daily update needs attention|COULD NOT MOVE|old daily task is paused/u);
+    assert.match(harness.finish[0], /^✔ Version /u);
+  });
+});
+
+test("update self-check passes when the bridge-only schedule is restored", async t => {
+  await withFixture(async ({ manifestPath }) => {
+    const manifest = manifestFixture();
+    delete manifest.operations;
+    writeFileSync(manifestPath, JSON.stringify(manifest));
+    const harness = productionHarness(manifestPath);
+    const output = captureWindowsUpdateOutput(t, harness);
+    harness.adapter.read = () => null;
+    const native = attachBridge(harness, manifestPath, { tasks: [{}] });
+    harness.options.selfcheckReaders = {
+      bank: () => [], secrets: () => [], sources: () => [], claude: () => ({ present: false }),
+    };
+    harness.options.selfcheckCheckpointOptions = {
+      directory: join(dirname(manifestPath), "selfcheck"), windowsAcl() {}, macAcl() {},
+    };
+    const db = new DatabaseSync(":memory:");
+    try {
+      db.exec("CREATE TABLE fixture_records (id INTEGER PRIMARY KEY, payload TEXT); INSERT INTO fixture_records VALUES (1, 'retained synthetic record')");
+      const rows = () => db.prepare("SELECT id, payload FROM fixture_records").all();
+      const before = rows();
+      const query = harness.options.upgradeOptions.d1Query;
+      harness.options.upgradeOptions.d1Query = async (...args) => {
+        const result = await query(...args);
+        if (args[2].startsWith("ALTER TABLE fixture_records")) db.exec(args[2]);
+        return result;
+      };
+      await cmdUpdate(manifestPath, harness.options);
+      assert.ok(db.prepare("PRAGMA table_info(fixture_records)").all().some(row => row.name === "migrated"));
+      assert.deepEqual(rows(), before);
+    } finally { db.close(); }
+    assert.equal(native.rows.get(BRIDGE_NAME).enabled, true);
+    assert.ok(harness.events.includes("health:active-final"));
+    assert.match(harness.finish[0], /^✔ Version /u);
+    assert.doesNotMatch(output(), /Daily update needs attention/u);
+  });
+});
+
+test("Windows bridge-only daily imports survive two updates with exact final-state proof", async t => {
+  await withFixture(async ({ manifestPath }) => {
+    const manifest = manifestFixture();
+    delete manifest.operations;
+    writeFileSync(manifestPath, JSON.stringify(manifest));
+    const harness = productionHarness(manifestPath);
+    const output = captureWindowsUpdateOutput(t, harness);
+    harness.adapter.read = () => null;
+    harness.options.selfcheckReaders = {
+      bank: () => [], secrets: () => [], sources: () => [], claude: () => ({ present: false }),
+    };
+    harness.options.selfcheckCheckpointOptions = {
+      directory: join(dirname(manifestPath), "selfcheck"), windowsAcl() {}, macAcl() {},
+    };
+    let proofs = 0;
+    const proofsAtEnable = [];
+    harness.options.dailyRefreshOptions.verifyFinalUpdateState = async () => {
+      proofs++;
+      return { active: true, query_ready: true, pending: 0 };
+    };
+    const native = attachBridge(harness, manifestPath, { tasks: [{}] });
+    const spawn = native.options.spawn;
+    native.options.spawn = (command, args, child) => {
+      if (args.includes("/ENABLE")) {
+        proofsAtEnable.push(proofs);
+      }
+      return spawn(command, args, child);
+    };
+    for (let run = 1; run <= 2; run++) {
+      await cmdUpdate(manifestPath, harness.options);
+      assert.equal(proofs, run, "each update reaches the final-state decision");
+      assert.equal(proofsAtEnable.length, run, "each update restores its paused bridge");
+      assert.equal(proofsAtEnable.at(-1), run, "exact final-state proof precedes each bridge restore");
+      assert.equal(native.rows.get(BRIDGE_NAME).enabled, true);
+      assert.equal(harness.finish.length, run);
+      assert.match(harness.finish.at(-1), /^✔ Version /u);
+      assert.equal(readDailyRefreshUpdateTransaction(harness.plan.identity, {
+        home: dirname(manifestPath), manifestPath, machineLockRoot: harness.machineLockRoot,
+      }), null);
+    }
+    assert.deepEqual(native.mutations().map(({ args }) => args.at(-1)), ["/DISABLE", "/ENABLE", "/DISABLE", "/ENABLE"]);
+    assert.equal(harness.events.includes("schedule:install"), false, "no unapproved permanent task was installed");
+    assert.doesNotMatch(output(), /Daily update needs attention|COULD NOT MOVE/u);
+  });
+});
+
+test("Windows bridge-only restore waits for a verified remote update, with a healthy control", async () => {
+  for (const verified of [false, true]) await withFixture(async ({ manifestPath }) => {
     const manifest = manifestFixture();
     delete manifest.operations;
     writeFileSync(manifestPath, JSON.stringify(manifest));
     const harness = productionHarness(manifestPath);
     harness.adapter.read = () => null;
     const native = attachBridge(harness, manifestPath, { tasks: [{}] });
-    await cmdUpdate(manifestPath, harness.options);
-    assert.ok(harness.events.includes("deploy:active"));
-    assert.equal(native.rows.get(BRIDGE_NAME).enabled, false);
-    assert.equal(native.mutations().length, 1);
-    assert.equal(readDailyRefreshUpdateTransaction(harness.plan.identity, {
-      home: dirname(manifestPath), manifestPath, machineLockRoot: harness.machineLockRoot,
-    }), null, "completion removes the fence that would block a later daily on");
-    assert.equal(bridgeArchive(manifestPath).bridge_snapshots[0].state, "paused");
-    for (const platform of ["darwin", "win32"]) {
-      assert.ok(renderCliCommands(harness.finish[0], { platform }).includes(
-        renderCliCommands("brain daily on <manifest>", { platform }),
-      ));
+    let decisions = 0;
+    harness.options.dailyRefreshOptions.verifyFinalUpdateState = async () => {
+      decisions++;
+      return { active: verified, query_ready: verified, pending: 0 };
+    };
+    let failure;
+    try { await cmdUpdate(manifestPath, harness.options); } catch (error) { failure = error; }
+    assert.equal(decisions, 1, "the exact final-state decision was reached");
+    assert.ok(harness.events.includes("acceptance"));
+    assert.equal(native.rows.get(BRIDGE_NAME).enabled, verified);
+    assert.deepEqual(native.mutations().map(({ args }) => args.at(-1)), verified ? ["/DISABLE", "/ENABLE"] : ["/DISABLE"]);
+    if (verified) {
+      assert.equal(failure, undefined);
+      assert.match(harness.finish[0], /^✔ Version /u);
+    } else {
+      assert.match(failure?.message || "", /did not prove the Brain active, query-ready, and queue zero/u);
+      assert.equal(harness.finish.length, 0);
+      assert.equal(readDailyRefreshUpdateTransaction(harness.plan.identity, {
+        home: dirname(manifestPath), manifestPath, machineLockRoot: harness.machineLockRoot,
+      }).bridge_snapshots[0].state, "paused");
     }
   });
 });
 
-test("update self-check stops when a bridge-only schedule is left disabled", async () => {
+test("Windows managed-off daily choice keeps the bridge disabled", async t => {
+  await withFixture(async ({ manifestPath }) => {
+    const manifest = manifestFixture();
+    manifest.operations.daily_refresh.enabled = false;
+    writeFileSync(manifestPath, JSON.stringify(manifest));
+    const harness = productionHarness(manifestPath);
+    const output = captureWindowsUpdateOutput(t, harness);
+    harness.adapter.read = () => null;
+    let planReads = 0;
+    harness.options.dailyRefreshOptions.planDailyRefresh = async () => {
+      planReads++;
+      return { ...harness.plan, enabled: false };
+    };
+    const native = attachBridge(harness, manifestPath, { tasks: [{}] });
+    await cmdUpdate(manifestPath, harness.options);
+    assert.ok(planReads >= 2, "the plan was read before and after the update");
+    assert.ok(harness.events.includes("health:active-final"));
+    assert.ok(harness.events.includes("acceptance"));
+    assert.deepEqual(native.mutations().map(({ args }) => args.at(-1)), ["/DISABLE"]);
+    assert.equal(native.rows.get(BRIDGE_NAME).enabled, false);
+    assert.equal(bridgeArchive(manifestPath).bridge_snapshots[0].state, "paused");
+    assert.doesNotMatch(output(), /Daily imports keep using the existing Windows task/u);
+  });
+});
+
+test("update self-check stops when a bridge-only schedule becomes disabled after exact restore", async () => {
   await withFixture(async ({ manifestPath }) => {
     const manifest = manifestFixture();
     delete manifest.operations;
@@ -1178,6 +1480,15 @@ test("update self-check stops when a bridge-only schedule is left disabled", asy
     const harness = productionHarness(manifestPath);
     harness.adapter.read = () => null;
     const native = attachBridge(harness, manifestPath, { tasks: [{}] });
+    const spawn = native.options.spawn;
+    let enabledReadbacks = 0;
+    native.options.spawn = (command, args, child) => {
+      const row = native.rows.get(BRIDGE_NAME);
+      if (args.includes("/XML") && row.enabled && native.mutations().some(({ args }) => args.includes("/ENABLE"))) {
+        if (++enabledReadbacks === 2) row.enabled = false;
+      }
+      return spawn(command, args, child);
+    };
     harness.options.selfcheckReaders = {
       bank: () => [], secrets: () => [], sources: () => [], claude: () => ({ present: false }),
     };
@@ -1210,6 +1521,7 @@ test("update self-check stops when a bridge-only schedule is left disabled", asy
       assert.ok(db.prepare("PRAGMA table_info(fixture_records)").all().some(row => row.name === "migrated"));
       assert.deepEqual(rows(), before);
     } finally { db.close(); }
+    assert.equal(enabledReadbacks, 2, "restore readback succeeds before the self-check sees the disabled row");
     assert.equal(native.rows.get(BRIDGE_NAME).enabled, false);
     assert.ok(harness.events.includes("health:active-final"));
     assert.deepEqual(harness.finish, []);
@@ -2443,4 +2755,173 @@ for (const boundary of ["dispatch", "pause"]) test(`R6 an exhausted Windows rece
     assert.equal(h.finish.length, 1, "the same update completes once the lock clears");
     assert.equal(h.state().enabled, true);
   });
+});
+
+
+// A lost native reply must be reconciled through the real adapter and update,
+// rather than treating either the requested enable or its error as state proof.
+async function interruptedBridgeRestore(t, mode, inspect) {
+  await withFixture(async ({ manifestPath }) => {
+    const manifest = manifestFixture();
+    delete manifest.operations;
+    const keyFile = join(dirname(manifestPath), "fixture-admin-key");
+    writeFileSync(keyFile, ["synthetic", "fixture", "only"].join("-"), { mode: 0o600 });
+    manifest.credentials = { admin_key: { backend: "file", path: keyFile } };
+    writeFileSync(manifestPath, JSON.stringify(manifest));
+    const harness = productionHarness(manifestPath);
+    harness.adapter.read = () => null;
+    const output = captureWindowsUpdateOutput(t, harness);
+    const native = attachBridge(harness, manifestPath, { tasks: [{}], failRestore: mode === "refused", fieldShape: true, explicitEnabled: true });
+    const spawn = native.options.spawn;
+    let attempts = 0, interrupted = false, readsAfterInterrupt = 0;
+    native.options.spawn = (command, args, child) => {
+      if (interrupted && args[0] === "/Query" && args.includes("/XML")) {
+        readsAfterInterrupt++;
+        if (mode === "interrupted-unreadable") return { status: 0, stdout: "<Task>unreadable</Task>" };
+      }
+      if (args.includes("/ENABLE")) {
+        attempts++;
+        assert.ok(harness.events.includes("health:active-final"), "remote verification precedes enable");
+        assert.equal(bridgeTransaction(harness, manifestPath).bridge_snapshots[0].state, "paused",
+          "durable paused custody exists at the enable decision");
+      }
+      const result = spawn(command, args, child);
+      if (args.includes("/ENABLE") && mode.startsWith("interrupted-")) {
+        const row = native.rows.get(BRIDGE_NAME);
+        if (mode === "interrupted-disabled") row.enabled = false;
+        if (mode === "interrupted-principal") row.sid = BRIDGE_SID.replace(/1001$/u, "1002");
+        if (mode === "interrupted-binding") row.action = row.action.replace("brain.manifest.json", "other.manifest.json");
+        if (mode === "interrupted-definition") row.extraSettings = "<StartWhenAvailable>true</StartWhenAvailable>";
+        interrupted = true;
+        return { status: null, signal: "SIGTERM" };
+      }
+      return result;
+    };
+    let error;
+    try { await cmdUpdate(manifestPath, harness.options); } catch (caught) { error = caught; }
+    assert.equal(attempts, 1, "the native enable decision was reached exactly once");
+    assert.deepEqual(native.mutations().map(({ args }) => args.at(-1)), ["/DISABLE", "/ENABLE"]);
+    assert.ok(native.mutations().every(({ args }) => args.includes(BRIDGE_NAME)), "both mutations keep the original task identity");
+    assert.ok(harness.events.includes("acceptance"), "the production acceptance path was reached");
+    const receipt = bridgeTransaction(harness, manifestPath);
+    await inspect({ harness, native, output: output(), error, receipt, manifestPath, readsAfterInterrupt });
+  });
+}
+
+test("FIX1 interrupted enable reports the enabled row after readback, with a healthy control", async t => {
+  for (const mode of ["healthy", "interrupted-enabled"]) await interruptedBridgeRestore(t, mode, ({
+    harness, native, output, error, receipt, readsAfterInterrupt,
+  }) => {
+    assert.equal(native.rows.get(BRIDGE_NAME).enabled, true);
+    t.diagnostic(`mode=${mode} scheduler_enabled=true receipt=${receipt?.phase || "settled"} wrong_paused_wording=${/Daily imports stay paused until/u.test(error?.message || "")}`);
+    assert.doesNotMatch(error?.message || "", /Daily imports stay paused until/u,
+      "an enabled scheduler row cannot be described as paused");
+    assert.equal(error, undefined);
+    if (mode.startsWith("interrupted-")) assert.ok(readsAfterInterrupt > 0, "interrupted enable was re-read");
+    assert.match(output, /Daily imports keep using the existing Windows task\./u);
+    assert.doesNotMatch(output, /Daily update needs attention|old daily task is paused/u);
+    assert.match(harness.finish[0], /^✔ Version /u);
+  });
+});
+
+test("FIX1 interrupted enabled readback settles restored custody, with a healthy control", async t => {
+  for (const mode of ["healthy", "interrupted-enabled"]) await interruptedBridgeRestore(t, mode, ({
+    harness, native, receipt, manifestPath,
+  }) => {
+    assert.equal(native.rows.get(BRIDGE_NAME).enabled, true);
+    assert.equal(receipt, null, "proved restoration must settle the active recovery receipt");
+    assert.equal(bridgeArchive(manifestPath).bridge_snapshots[0].state, "restored");
+    assert.equal(harness.finish.length, 1);
+  });
+});
+
+test("FIX1 interrupted disabled readback keeps paused custody, with an enabled control", async t => {
+  for (const mode of ["healthy", "interrupted-disabled"]) await interruptedBridgeRestore(t, mode, ({
+    harness, native, output, error, receipt, readsAfterInterrupt,
+  }) => {
+    const enabled = mode === "healthy";
+    assert.equal(native.rows.get(BRIDGE_NAME).enabled, enabled);
+    if (enabled) {
+      assert.equal(error, undefined);
+      assert.equal(receipt, null);
+      assert.match(harness.finish[0], /^✔ Version /u);
+    } else {
+      assert.ok(readsAfterInterrupt > 0, "disabled row was re-read after the interrupted enable");
+      assert.equal(receipt?.phase, "recovery_required", "disabled readback cannot settle recovery");
+      assert.equal(receipt.bridge_snapshots[0].state, "paused");
+      assert.match(error?.message || "", /Daily imports stay paused until/u);
+      assert.equal(harness.finish.length, 0);
+      assert.doesNotMatch(output, /Daily imports keep using the existing Windows task\./u);
+    }
+  });
+});
+
+test("FIX1 non-interrupted refused enable retains recovery, with a healthy control", async t => {
+  for (const mode of ["healthy", "refused"]) await interruptedBridgeRestore(t, mode, ({
+    harness, native, output, error, receipt, readsAfterInterrupt,
+  }) => {
+    assert.equal(readsAfterInterrupt, 0, "ordinary enable outcomes do not enter interrupted readback");
+    assert.equal(native.rows.get(BRIDGE_NAME).enabled, mode === "healthy");
+    if (mode === "healthy") {
+      assert.equal(error, undefined);
+      assert.equal(receipt, null);
+      assert.match(harness.finish[0], /^✔ Version /u);
+    } else {
+      assert.equal(receipt?.phase, "recovery_required");
+      assert.equal(receipt.bridge_snapshots[0].state, "paused");
+      assert.match(error?.message || "", /Daily imports stay paused until/u);
+      assert.equal(harness.finish.length, 0);
+      assert.doesNotMatch(output, /Daily imports keep using the existing Windows task\./u);
+    }
+  });
+});
+
+for (const mode of ["interrupted-unreadable", "interrupted-principal", "interrupted-binding", "interrupted-definition"]) {
+  test("FIX1 " + mode + " keeps paused custody, with exact enabled control", async t => {
+    await interruptedBridgeRestore(t, "interrupted-enabled", ({ error, receipt, readsAfterInterrupt }) => {
+      assert.ok(readsAfterInterrupt > 0);
+      assert.equal(error, undefined);
+      assert.equal(receipt, null);
+    });
+    await interruptedBridgeRestore(t, mode, ({ harness, output, error, receipt, readsAfterInterrupt }) => {
+      assert.ok(readsAfterInterrupt > 0, "the changed or unavailable XML was queried after enable");
+      assert.equal(receipt?.phase, "recovery_required");
+      assert.equal(receipt.bridge_snapshots[0].state, "paused");
+      assert.match(error?.message || "", /Daily imports stay paused until/u);
+      assert.deepEqual(harness.finish, []);
+      assert.doesNotMatch(output, /Daily imports keep using the existing Windows task/u);
+    });
+  });
+}
+
+test("update repairs opted-in Messages only after reconciliation and lease release", async (t) => {
+  const sandbox = mkdtempSync(join(tmpdir(), "update-messages-"));
+  t.after(() => rmSync(sandbox, { recursive: true, force: true }));
+  const manifestPath = join(sandbox, "brain.manifest.json");
+  const manifest = manifestFixture();
+  manifest.corpora.imessage = { enabled: true };
+  writeFileSync(manifestPath, JSON.stringify(manifest));
+  const harness = productionHarness(manifestPath);
+  let released = false;
+  const seen = [];
+  await cmdUpdate(manifestPath, {
+    ...harness.options,
+    platform: "darwin",
+    withBrainLifecycleLockWait: async (_options, task) => {
+      try { return await task(); } finally { released = true; }
+    },
+    reportImessageCapture: (proof) => seen.push(proof.status),
+    imessageRepair: {
+      reserve: () => {
+        assert.equal(released, true);
+        return { assertOwned() {}, release() {} };
+      },
+      fence: () => null,
+      optedIn: () => true,
+      inspect: () => ({ enabled: true, installed: true, loaded: true, exact: true }),
+      readWatermark: () => 1,
+      run: () => ({ complete: true, highWater: 1, accepted: 0 }),
+    },
+  });
+  assert.deepEqual(seen, ["quiet"]);
 });

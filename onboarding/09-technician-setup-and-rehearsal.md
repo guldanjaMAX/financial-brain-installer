@@ -221,21 +221,21 @@ Begin by refreshing the read-only plan:
 brain technician "$HOME/Financial Brain/brain.manifest.json" --intent first_brain
 ```
 
-The bare `--run cloudflare` command is not a complete setup command. After the
-owner confirms the person or company name, short Brain name, new or existing
-Cloudflare account, exact account ID, Workers Paid status, and whether local AI
-connections may change, Claude constructs the exact command from the plan. Read
-that complete command back before approval. It must include the browser-sign-in,
-name, slug, account choice, account ID, and Paid-confirmation flags. Add
+After the owner confirms the person or company name, short Brain name, and
+whether local AI connections may change, Claude constructs the exact command
+from the plan. Read the command back before approval and run it in an
+owner-controlled terminal. It includes the browser-sign-in, name, and slug
+flags. Add
 `--no-connect` when the owner has not approved local MCP or workspace-guide
 changes.
 
 Before opening Cloudflare, explain that the official browser sign-in lets the
 installer create and verify this Brain's Worker, D1 database, Vectorize index,
 and Workers AI access inside the exact account the owner chooses. Browser
-control may open the official page. The owner signs in, completes 2FA, chooses
-the account, reviews Cloudflare's consent, and approves it. After Cloudflare
-verifies that exact account, setup opens its Workers & Pages > Plans page. The
+control may open the official page. The owner signs in, completes 2FA, reviews
+Cloudflare's consent, and approves it. Setup names the only visible account or
+asks the owner to choose by number. After Cloudflare verifies that exact
+account, setup opens its Workers & Pages > Plans page. The
 owner confirms it says Paid before setup creates anything. The narrow installer
 session cannot read billing status, so successful product access is not plan
 proof. Any plan change or billing approval belongs to the owner. Normal fresh

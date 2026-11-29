@@ -22,8 +22,7 @@ import { renderSupportRecovery, supportRecovery } from "../support-recovery.mjs"
 import { cliTestEnvironment } from "./helpers/cli-test-environment.mjs";
 import { WINDOWS_SIGNIN_EXIT } from "../operations/windows-update-signin.mjs";
 
-const COMMAND = "$env:CLOUDFLARE_AUTH_USE_KEYRING='true'; & npx.cmd --yes wrangler@4.131.1 auth keyring enable --env-file=NUL";
-const CLEANUP = "Remove-Item Env:CLOUDFLARE_AUTH_USE_KEYRING";
+const COMMAND = "Retry the same Brain command in a visible PowerShell window as the same Windows user.";
 const MISSING = "`@napi-rs/keyring` is required for OS keyring storage on Windows but is not installed.";
 const accountId = "a".repeat(32);
 const ok = () => ({ status: 0, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) });
@@ -41,7 +40,7 @@ function assertOneNextStep(message, expected) {
     ["manifest", /Use the original manifest/g],
     ["stop", /Stop here and ask the technician/g],
     ["adopt", /and run `brain update <manifest> --adopt-cloudflare-profile`/g],
-    ["install", /In a visible PowerShell window, as the same Windows user, run:/g],
+    ["install", /Retry the same Brain command in a visible PowerShell window as the same Windows user/g],
     ["console_review", /Review that output with a technician/g],
     ["unseen_console", /Review the visible console result/g],
     ["token", /Continue only with a separately approved|To continue, use a separate account-scoped recovery API token/g],
@@ -137,7 +136,6 @@ for (const [reason, result] of [
       assert.equal(error.code, "CLOUDFLARE_KEYRING_UNAVAILABLE");
       assert.equal(error.reason, reason);
       assert.ok(error.message.includes(COMMAND));
-      assert.ok(error.message.includes(CLEANUP));
       assert.doesNotMatch(error.message, /private detail/);
       assertOneNextStep(error.message, "install");
       return true;
@@ -256,13 +254,12 @@ test("brain update preserves a separate-console keyring refusal and gives the ow
   } finally { console.log = priorLog; rmSync(root, { recursive: true, force: true }); }
 });
 
-test("support explains all bounded keyring reasons and the exact Windows command", () => {
+test("support explains all bounded keyring reasons and the Windows retry instructions", () => {
   const guide = supportRecovery("CLOUDFLARE_KEYRING_UNAVAILABLE", { platformName: "win32" });
   assert.ok(guide, "the typed issue must have a recovery catalog entry");
   const text = renderCliCommands(renderSupportRecovery(guide));
   for (const reason of ["binding_missing", "npx_unavailable", "timeout", "other"]) assert.ok(text.includes(reason));
   assert.ok(text.includes(COMMAND));
-  assert.ok(text.includes(CLEANUP));
 });
 
 test("the fixed binding message survives Wrangler's error formatter", () => {
@@ -296,7 +293,6 @@ test("the real support CLI exposes the typed keyring recovery", () => {
     assert.match(result.stdout, /CLOUDFLARE_KEYRING_UNAVAILABLE/);
     assert.match(result.stdout, /binding_missing/);
     assert.ok(result.stdout.includes(COMMAND));
-    assert.ok(result.stdout.includes(CLEANUP));
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 

@@ -14,7 +14,7 @@ for (const needle of [
   "let policy = policyById.get(id);",
   "policy = await gmailRead(opts => gmail.messagePolicy",
   "const resumedVersion = await resumableStoredRevision(id);",
-  "return { id, policyResult: policy, fetched: await gmailRead(opts => gmail.toEnvelope",
+  "const fetched = await gmailRead(opts => gmail.toEnvelope",
 ]) brain("const readGmailEntry =", needle);
 for (const [needle, branch] of [
   ["gmailActiveUids.add(key);", "normal"],

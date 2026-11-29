@@ -64,8 +64,7 @@ for (const mode of ['coded-unproved', 'description-unproved', 'coded-proved', 'd
       confidence: body.confidence.percent, ...(mode.includes('channel') ? {answer:body.answer} : {}), payments: body.ledger.possible_payments?.map(r => ({ amount:r.amount_minor, included:r.included_in_total, basis:r.basis })) }));
     assert.equal(sum(body), expected); assert.equal(lead(body), expected); answered(body);
     const spend = await human(f, 'How much did I spend in October 2026?');
-    const spendExpected = mode === 'empty' ? 0 : mode === 'description-unproved' ? 12500 : mode === 'mixed-unproved' ? 10700 : 10000;
-    assert.equal(spend.ledger.total_minor, spendExpected, 'unchanged shipped spending membership');
+    assert.equal(spend.ledger.total_minor, mode === 'empty' ? 0 : 10000, 'repayment outflows are separate from spending');
     answered(spend);
     if (mode.endsWith('-unproved')) {
       const money = await queryMoney(f.env, { sql: 'SELECT SUM(expense_minor) AS total FROM txn' });
@@ -77,8 +76,9 @@ for (const mode of ['coded-unproved', 'description-unproved', 'coded-proved', 'd
       assert.match(foot, /ending 2222/);
       assert.doesNotMatch(foot, /duplicate dollar impact is unknown/);
       if (['description-unproved', 'mixed-unproved'].includes(mode)) {
-        assert.match(spend.answer, /possibly a card payment: \$(?:25|7)\.00/);
-        assert.match(spend.answer, /ending 2222/);
+        assert.match(spend.answer, /possible card payment, not counted as spending: \$(?:25|7)\.00/);
+        assert.equal(spend.ledger.complete, false);
+        assert.ok(spend.ledger.possible_payments.every(payment => !payment.included_in_total));
       } else if (mode === 'channel-unproved') assert.match(spend.answer, /possible card payment, not counted as spending: \$25\.00/);
       else assert.match(spend.answer, /Payments to loans and cards/);
     }

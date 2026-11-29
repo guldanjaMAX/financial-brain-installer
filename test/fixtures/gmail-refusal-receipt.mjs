@@ -28,6 +28,6 @@ export function gmailRefusalReadyReceipt({
     docs_refused: refused,
     docs_failed: 0,
     detail: `gmail ${lane} sync completed; skipped=${skipped}; policy_skipped=0; ` +
-      `coverage_gaps=0; source_resolved=0; adjudicated_skips=0; withheld_for_secrets=${refused}`,
+      `coverage_gaps=0; source_resolved=0; adjudicated_skips=0; unreadable=0; withheld_for_secrets=${refused}`,
   };
 }

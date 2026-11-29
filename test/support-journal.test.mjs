@@ -328,6 +328,19 @@ try {
   assert.throws(() => previewSupportEvent({ ...eventInput, command: malicious }, options(root)), /command/);
   assert.throws(() => previewSupportEvent({ ...eventInput, source: malicious }, options(root)), /source/);
   assert.throws(() => previewSupportEvent({ ...eventInput, errorCode: malicious }, options(root)), /errorCode/);
+  assert.throws(() => previewSupportEvent({
+    ...eventInput, command: "doctor", doctorCheck: malicious,
+  }, options(root)), /invalid support doctor check/);
+  assert.throws(() => previewSupportEvent({
+    ...eventInput, command: "setup", doctorCheck: "network",
+  }, options(root)), /invalid support doctor check/);
+  for (const doctorCheck of ["bank-feed-redirect", "priority-slice"]) {
+    const checkRoot = freshRoot(doctorCheck);
+    recordSupportEvent({
+      command: "doctor", source: "local", errorCode: "INTERNAL_ERROR", doctorCheck,
+    }, options(checkRoot));
+    assert.equal(JSON.parse(previewSupportJournal(options(checkRoot))).doctor_check, doctorCheck);
+  }
   for (const unsafeLocation of [malicious, "../ingest/run.mjs", "/ingest/run.mjs", "https://private.example/run.mjs", "C:\\run.mjs"])
     assert.throws(() => productRelativeFingerprint(unsafeLocation), /product-relative/);
 

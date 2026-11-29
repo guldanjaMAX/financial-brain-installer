@@ -100,7 +100,7 @@ for(const restore of [true,false]) test(`R2 F2 Drive saved page prefix: ${restor
   try {
     await h.writer.ingest(store.env,{source_type:'drive',source_id:'first',content:'Synthetic older revision.',metadata:{}});
     const cut=databaseCut(store);
-    await driveIncrementalCommand({...h.args,limits:{maxFiles:1}});
+    await driveIncrementalCommand({...h.args,flags:{limit:'1'}});
     assert.equal(h.state.drive_change_page.offset,1,'real prefix checkpoint reached');
     assert.equal(h.state.done['drive:first'],'revision-b');
     assert.deepEqual(h.state.drive_pending_removals,{},'single-family proof cleared its hold');
@@ -170,7 +170,7 @@ test('R2 Drive restore sweep covers every actual checkpoint and its no-restore c
   const baseline=ingestPlanStore(),h=driveStorage(baseline),empty=databaseCut(baseline);
   let checkpoints;
   try {
-    await driveIncrementalCommand({...h.args,limits:{maxFiles:1}});
+    await driveIncrementalCommand({...h.args,flags:{limit:'1'}});
     assert.equal(h.state.drive_change_page.offset,1,'green discovery reached saved prefix');
     assert.equal((await driveIncrementalCommand(h.args)).complete,true);
     checkpoints=h.saves;

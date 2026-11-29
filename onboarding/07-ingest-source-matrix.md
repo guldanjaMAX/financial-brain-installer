@@ -81,6 +81,12 @@ meeting contract. Host gates and an approved real-export acceptance remain open.
 
 ### Google Drive
 
+Fresh setup can connect Drive, Gmail, and Calendar through the Financial Brain
+app when the release configures its public client ID or the private install kit
+supplies the Desktop OAuth download. Owners
+can choose their own Google project during prework. Existing owner apps keep
+their connection. [Google OAuth setup](../docs/google-oauth-setup.md)
+
 Connected with **read-only** access. It can look at documents. It cannot change, move, or delete anything, and that is enforced by the permission itself rather than by good behavior.
 
 Normal refresh uses the change feed, with at most 100 events per run and a

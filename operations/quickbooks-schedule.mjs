@@ -109,7 +109,7 @@ export function buildQuickBooksScheduleDefinition(plan, options = {}) {
   const runner = options.runnerPath || fileURLToPath(import.meta.url);
   const base = buildDailyRefreshDefinition({ ...plan, cron: `${plan.window.start_minutes % 60} ${Math.floor(plan.window.start_minutes / 60)} * * *`,
     manifest_path_hash: digest(plan.manifest_path), manifest_content_hash: plan.configuration_hash, source_plan_hash: plan.configuration_hash, max_runtime_minutes: 30 },
-    { ...definitionOptions, platform: 'win32', runnerPath: runner });
+    { ...definitionOptions, platform: 'win32', runnerPath: runner, includeOwnerLogon: false });
   if (plan.windowless && (!windowlessHost || windowlessVerified !== true)) {
     throw failure('QB_WINDOWLESS_UNVERIFIED', 'Windowless QuickBooks launch is off until the Windows field gate proves a host.');
   }
@@ -128,6 +128,7 @@ export function buildQuickBooksScheduleDefinition(plan, options = {}) {
     .replace(/(<Settings>[\s\S]*?<Enabled>)(true|false)(<\/Enabled>)/u, `$1${options.enabled !== false}$3`)
     .replace(/<Description>[\s\S]*?<\/Description>/u, `<Description>${marker}</Description>`)
     .replace('<CalendarTrigger>', `<CalendarTrigger><Repetition><Interval>PT2H</Interval><Duration>PT${plan.window.duration_minutes}M</Duration><StopAtDurationEnd>false</StopAtDurationEnd></Repetition>`)
+    .replace(/<ExecutionTimeLimit>.*?<\/ExecutionTimeLimit>/u, '<ExecutionTimeLimit>PT30M</ExecutionTimeLimit>')
     .replace('<WakeToRun>true</WakeToRun>', '<WakeToRun>false</WakeToRun>')
     .replace(/<Command>[\s\S]*?<\/Command>/u, `<Command>${escapeTaskXml(command)}</Command>`)
     .replace(/<Arguments>[\s\S]*?<\/Arguments>/u, `<Arguments>${escapeTaskXml(args.map(quoteWindowsTaskArgument).join(' '))}</Arguments>`);

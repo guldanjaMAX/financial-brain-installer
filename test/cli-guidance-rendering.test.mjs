@@ -178,6 +178,7 @@ console.log("CLI guidance rendering: Windows human commands are executable and J
 const unusual = { ...windows, nodePath: "C:\\Owner's $& folder\\node.exe", scriptPath: "C:\\$` and $' folder\\brain.mjs" };
 const exact = brainCliPrefix(unusual);
 assert.equal(renderCliCommands("brain update <manifest>", unusual), `${exact} update <manifest>`);
+assert.equal(renderCliCommands("brain repair <manifest>", unusual), `${exact} repair <manifest>`);
 assert.equal(renderCliCommands(renderCliCommands("brain check <manifest>", unusual), unusual), `${exact} check <manifest>`);
 assert.equal(renderCliCommands("brain update <manifest>", { platform: "darwin" }), "brain update <manifest>");
 assert.equal(renderCliCommands("The brain stores records.", windows), "The brain stores records.");
@@ -592,6 +593,9 @@ try {
   assert.equal(run.status, 0, run.stderr);
   const printed = `${run.stdout}${run.stderr}`;
   assert.match(printed, /Review exact shareable bytes/, printed);
+  assert.ok(printed.includes("Review and send a short help note: " +
+    renderCliCommands("brain support --send", { platform: "win32",
+      nodePath: process.execPath, scriptPath: fileURLToPath(new URL("brain.mjs", productRoot)) })), printed);
   assert.doesNotMatch(printed, bareCommand, `a live \`brain support\` run left a bare command:\n${printed}`);
 } finally {
   rmSync(supportRoot, { recursive: true, force: true });

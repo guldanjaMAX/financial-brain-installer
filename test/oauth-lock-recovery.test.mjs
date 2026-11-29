@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { cmdConnect, supportErrorCode } from "../brain.mjs";
 import { acquireSourceIngestLock, sourceIngestLockPath } from "../operations/source-ingest-lock.mjs";
-import { authorize } from "../connectors/google-auth.mjs";
+import { authorize, SCOPES } from "../connectors/google-auth.mjs";
 import { ProviderOAuthError, authorizeProvider } from "../connectors/provider-oauth.mjs";
 import { cliTestEnvironment } from "./helpers/cli-test-environment.mjs";
 
@@ -32,10 +32,10 @@ for (const provider of ["google", "slack"]) {
       if (timeout) throw provider === "google"
         ? Object.assign(new Error("timed out waiting for the browser to complete sign-in"), { code: "callback_timeout" })
         : new ProviderOAuthError("slack", "callback", "timed out waiting for sign-in", { code: "callback_timeout" });
-      return { access_token: "fixture-access", refresh_token: "fixture-refresh" };
+      return { access_token: "fixture-access", refresh_token: "fixture-refresh", scope: SCOPES.drive };
     };
     const options = {
-      argv: [process.execPath, "brain.mjs", "connect", provider, f.manifest],
+      argv: [process.execPath, "brain.mjs", "connect", provider, ...(provider === "google" ? [] : [f.manifest])],
       env: { GOOGLE_CLIENT_ID: "fixture-client" },
       sourceIngestLockOptions: { home: f.home },
       loadGoogleTokens: () => ({}), saveGoogleTokens: () => { saves++; },
@@ -161,7 +161,7 @@ test("a killed CLI connect is reclaimed immediately and reports recovery", async
       env: { GOOGLE_CLIENT_ID: "fixture-client" },
       sourceIngestLockOptions: { home: f.home, onRecovered: () => { recovered++; } },
       loadGoogleTokens: () => ({}),
-      authorizeGoogle: async () => { authorizations++; return { access_token: "fixture-access", refresh_token: "fixture-refresh" }; },
+      authorizeGoogle: async ({ scopes }) => { authorizations++; return { access_token: "fixture-access", refresh_token: "fixture-refresh", scope: scopes.join(" ") }; },
       fetchConnectedAccountEmail: async () => null,
       saveGoogleTokens: () => {}, tokenStorageDescription: () => "fixture protected store",
     };
@@ -208,11 +208,11 @@ test("executable connect renders timeout recovery; regression mutation is red an
           if (!pattern.test(source)) throw new Error("fixture injection point missing");
           source = source.replace(pattern, (header) => header + code + '\n');
         };
-        inject("loadTokens", 'return { google: { client_id: "fixture-client" } };');
+        inject("loadTokensReadOnly", 'return { google: { client_id: "fixture-client" } };');
         inject("saveTokens", 'recordFixtureDecision(process.env.FIXTURE_EVENTS, "save\\n"); return;');
         inject("fetchConnectedAccountEmail", 'return null;');
         inject("tokenStorageDescription", 'return "fixture protected store";');
-        inject("authorize", 'recordFixtureDecision(process.env.FIXTURE_EVENTS, "authorize\\n"); if (process.env.FIXTURE_MODE !== "success") throw Object.assign(new Error("fixture callback timeout"), { code: "callback_timeout" }); return { access_token: "fixture-access", refresh_token: "fixture-refresh" };');
+        inject("authorize", 'recordFixtureDecision(process.env.FIXTURE_EVENTS, "authorize\\n"); if (process.env.FIXTURE_MODE !== "success") throw Object.assign(new Error("fixture callback timeout"), { code: "callback_timeout" }); return { access_token: "fixture-access", refresh_token: "fixture-refresh", scope: SCOPES.drive };');
       } else if (process.env.FIXTURE_MODE === "regression") {
         const match = 'if (error?.code === "callback_timeout") {';
         if (!source.includes(match)) throw new Error("fixture mutation point missing");

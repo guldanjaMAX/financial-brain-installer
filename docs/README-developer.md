@@ -36,7 +36,7 @@ store. Pinned Wrangler 4.131.1 cannot request Vectorize permission for that
 profile, so the read-only preflight routes that exact refusal to an explicit,
 account-scoped recovery API-token choice before any mutation.
 
-**Package identity: brain-installer 0.4.35, schema70.** Publication, supported
+**Package identity: brain-installer 0.4.36, schema72.** Publication, supported
 platforms and field acceptance are established by the reviewed evidence for
 the exact package bytes, not by this README or its version number. Before an
 install or update, match the package to the current approved guide and release
@@ -50,7 +50,7 @@ until reviewed evidence closes it; a deferred capability remains unproven.
 Earlier candidate identities and their planning records remain historical and
 must not be reused as proof for changed bytes.
 
-The 41-row release audit has 37 unresolved incidents, zero 0.4.35 deferrals, and four
+The 41-row release audit has 37 unresolved incidents, zero 0.4.36 deferrals, and four
 rows closed on reviewed evidence.
 
 Engineering changes follow [the code, test, documentation, and tracking
@@ -78,18 +78,27 @@ release, owner-update, rollback, credential, and issue-evidence workflow.
   protected local credential store.
 
 `brain tools` and setup check Node, the actual install drive, and elevation
-before provisioning. The narrow Cloudflare session verifies account and product
-access but does not prove billing state. After sign-in verifies the exact
-account, setup opens its account-specific plan page. Before resource creation,
-the owner must confirm **Workers & Pages > Plans > Paid** there. Do not widen the
-session just to inspect billing. Prepared-manifest, recovery, and automation
-setup paths have the same account-bound prerequisite.
+before provisioning. Setup displays the link, device code, and approval window
+from Wrangler, and replaces expired codes up to three attempts total. Setup
+names the only visible account or offers a numbered list, checks the exact
+account ID, and asks the owner to confirm **Workers & Pages > Plans > Paid** for
+that account. The named session checks Worker scripts, the required workers.dev
+address, D1, Vectorize, Workers AI, and R2 when the manifest requests it.
+Those reads must pass before setup can reserve a web address or provision
+resources. Prepared-manifest, recovery, and automation setup paths retain the
+account-bound Paid prerequisite.
+
+Wrangler 4.131.1 exposes `login --device` for global sign-in only. Setup runs
+that command using the pinned bundle, verified before substituting the install's
+named profile in memory. Wrangler still handles the grant and protected
+storage. A technician can select the existing localhost flow with
+`brain setup --cloudflare-callback`.
 
 A scoped Cloudflare token is a bounded legacy, automation, or recovery path.
-With Wrangler 4.131.1 it is also the explicit fallback when browser OAuth cannot
-reach Vectorize. The installer names that limitation, the required Workers
-Scripts Edit, D1 Edit, Vectorize Edit, and Workers AI Read permissions, and the
-exact saved credential before use. A saved token may be old or revoked, but it
+Setup requires the technician's explicit `--cloudflare-token` option for that
+path. Recovery requires the reviewed Workers Scripts Edit, D1 Edit, Vectorize
+Edit, and Workers AI Read permissions. The installer identifies the exact
+saved credential before using it. A saved token may be old or revoked, but it
 is kept as the owner's long-lived key and reused for update, deploy, and verify.
 Only an interactive recovery choice asks before using it. Keep a new value
 inside the reviewed hidden prompt or approved no-history launcher.
@@ -898,8 +907,9 @@ Held-item retry failures stay visible and do not abort independent feed work.
 Every retry first saves a pending feed turn, so exhaustion of the time budget or
 interruption makes the next run start with the feed. The shared per-entry boundary
 also admits typed OCR pending-page retries this way. Ordinary runs automatically
-rotate through retryable document gaps; permanent skips still need a changed
-version or reset. A failed current item gives its saved-page suffix the next turn.
+rotate through retryable document gaps. Files with unsupported formats, no
+readable text, or a size limit are set aside with a count and reason. They can
+be reconsidered after a change or reset. Access and write gaps still require recovery. A failed current item gives its saved-page suffix the next turn.
 Family helper errors reach this boundary, including auth/ownership failures.
 Failed offset/token saves restore the replay boundary before diagnostic saves.
 The public CLI signals outstanding retries after bounded independent work and
@@ -1000,10 +1010,11 @@ Opus answer and Sonnet check. The Owner assistant profile has diagnostics
 access and its local runtime authenticates to the think route with the durable
 admin key. Worker builds 0.4.19 through 0.4.33 support that timing without a
 request flag. The local receipt projection appears in the 0.4.20 candidate.
-If the deployed Worker lacks timing, updating the Brain
-deploys the reviewed Worker modules. A subsequent `brain health` or
-`brain daily run` retries a pending check when Claude is closed. `brain health`
-reports whether the Claude answer-route retry passed or why it remains pending.
+A pending check gets one retry after a scheduled or manual daily refresh
+releases its lifecycle lease. The retry can finish when Claude is closed.
+`brain health` reports the result and the closed reason code for a missing
+receipt. When a money probe has verified the connection, the owner sees
+?Claude is connected. The answer check has not confirmed yet.?
 
 ---
 
@@ -1081,8 +1092,15 @@ continuation bound to the current database instance, generation, random nonce,
 policy and acceptance map. A mismatch restarts that audit. Missing parts save
 retry identities atomically with local invalidation; unfinished audits keep
 coverage incomplete. Gmail processes new mail before auditing historical
-acceptance, using the remaining deadline rather than a 97-entry completion
-ceiling. Messages freshly verified during this run need no second audit.
+acceptance in groups of up to 50 part identities. Each pass uses up to
+one third of the remaining time, capped at two minutes. The first pending batch
+also verifies the saved database cut. A newer generation on the same database
+can reuse earlier proofs when the Worker confirms that the saved cut survived.
+The audit can apply that reply at the deadline and finish a verified cut.
+New proof requests still require time in the budget.
+A replacement, rollback, or equal generation with a different nonce restarts
+the proof from the beginning. Messages freshly verified during this run need
+no second audit.
 A deferred audit does not pin a settled history window; its checkpoint and
 exact invalidation retries survive cursor promotion. Unvisited legacy window
 acceptance without a part receipt becomes a durable retry while its old copy
@@ -1112,7 +1130,10 @@ saved suffix to the next scheduled daily run. No full mirror is restarted. No so
 automatically applied: daily queues owner decisions and continues additions.
 A direct ingest previews exact targets for separate owner approval. Single-part
 messages issue no reconciliation; split parts remain protected. Unread history,
-held retries retain incomplete source receipts. Kept Gmail removal decisions
+held retries retain incomplete source receipts. A clean advancing history
+window reports catching up. A repeated checkpoint ends the daily pass. A
+background saved-mail check can defer without delaying accepted new mail or
+certifying full coverage. Kept Gmail removal decisions
 remain visible but do not veto the completed source check or daily run. Backup
 and rollback instructions are in `docs/gmail-bounded-rollout.md`.
 
@@ -1136,8 +1157,26 @@ continuation after saving their exact identities;
 ordinary direct ingestion retains its incomplete-failure exit after processing
 healthy siblings.
 Both incremental passes and full sweeps prepend those identities, deduplicate
-them, and remove a retry only after full family acceptance or a current typed
-source decision. The cursor gate requires the failed-part count to match the
+them, and remove a retry after full family acceptance or a current typed
+source decision. New Gmail responses with no raw message get up to five reads
+across invocations. Unparseable and low-quality Gmail payloads can settle
+immediately. The daily and owner status include the unreadable count. Owner
+status keeps the last verified count through failed refreshes until a distinct
+run supplies a valid measured count, including zero. The Worker orders those
+counts by first acceptance, independent of client clock skew or run replays.
+Settlement preserves any existing copy and
+unconfirmed storage obligations.
+An unreadable message blocks full-sweep certification. A pending credential
+rescan or an unresolved removal still requires current evidence for a stored
+copy.
+Five isolated pre-admission read failures across invocations move an identity
+to local review. The review count remains visible and keeps coverage
+incomplete, including while daily refresh has more history to load. To retry
+reviewed messages, deliberately rescan the entire Gmail
+source with `brain ingest <manifest> --from gmail --reset`. Use `--source <name>`
+for a named Gmail source. The normal removal approval rules still apply.
+Reviewed mail remains eligible for provider deletion and policy checks.
+The cursor gate requires the failed-part count to match the
 durably retained failed-part count, and malformed retry state fails closed.
 
 A credential refusal is a measured Gmail policy outcome rather than an
@@ -1275,18 +1314,45 @@ because its provider outcome cannot be proven. The lane tests inject providers
 through connect and import entry points, exercise file and Keychain write faults,
 and abruptly exit fixture processes; they do not certify native provider behavior.
 
-**The client registers their own Google OAuth client, and we never hold it.**
-Not only a custody preference: every Drive and Gmail read scope is *restricted*,
-so one vendor-owned OAuth client serving many customers would require Google
-verification plus a paid annual CASA security assessment. `brain connect google`
-prints the full console walkthrough when `GOOGLE_CLIENT_ID` is unset. The refresh
-token is stored in the local macOS login Keychain by default and never
-transmitted. The Keychain item is deliberately identifiable as service
+A private install kit supplies the Financial Brain Desktop OAuth download as
+`financial-brain-google-client.json` beside the manifest. The prework launcher
+maps `google_connect` to `brain setup --google-connect ours|own`. A direct setup
+caller can pass `preworkAnswers.google_connect`. Fresh setup records only the
+choice in `operations.google_connect` and defaults to `ours`. Existing
+manifests without a choice keep their previous selection behavior. Setup starts
+company consent after provisioning unless connections were skipped or a Google
+client is already saved. The connect command can also select the kit using the
+remembered manifest or `--manifest <file>`.
+
+A configured release can also carry the Financial Brain app's public Desktop
+client ID. The release client takes precedence over the kit and is available
+when the kit is absent. The release configuration setter writes only the public
+ID. The company app requires the macOS Keychain or Windows DPAPI.
+Owners can continue using a Desktop client from their own project. The refresh
+token stays on the owner's computer and never reaches the company.
+[Google OAuth setup](google-oauth-setup.md)
+
+Use the production project only for release builds.
+Use the test project's client in ordinary rehearsal builds.
+
+The CLI accepts a Desktop client download via `--client-json`, retains the
+launcher environment path, and can reuse stored credentials on reconnect. After
+consent, it stores the client pair and refresh token together. The grant is
+replaced when an owner changes apps. The same local store retains
+recognized company client IDs so a withdrawn company app cannot later be
+reclassified as an owner app. The refresh token is sent to Google for renewal.
+On macOS the default store is the login Keychain. The item is identifiable as service
 `brain-installer.google-oauth`, account `local-google-connection`. Windows uses
 an atomically replaced, read-back-verified file at
 `~/.brain/google-tokens.json`, encrypted for the current Windows user with
 DPAPI. A legacy Windows plaintext file is migrated on its next successful read;
 the prior credential is retained or restored if encryption cannot be verified.
+
+`brain google-connection` opens the configured local credential store without
+migrating it. It exchanges the refresh grant once and checks access for each
+connected Google API. The pilot's `--day-8` mode requires all three APIs and
+seven full days from the last consent. The Testing deadline is enabled only by
+`brain connect google --testing` and is retained when reusing that client.
 Before that migration, `brain doctor` identifies the legacy plaintext state as
 pending migration instead of claiming the file is already DPAPI encrypted.
 Linux uses the same path as an owner-only mode-0600 file, and macOS can
@@ -1322,10 +1388,11 @@ field for manually adding `http://127.0.0.1:47811` as an authorised redirect
 URI. The connector sends that callback during sign-in and binds its temporary
 server to loopback only.
 
-**On a personal gmail.com account the consent screen must be PUBLISHED.** An app
-left in "Testing" is issued refresh tokens that expire after **seven days**, and
-the failure arrives a week later as an unattended sync that stopped working. A
-Google Workspace account should use "Internal" instead and avoids this entirely.
+For a personal Gmail account, a new app in Google's **Personal mode** can
+authorize the single account that created it. Google Workspace owners can use
+an **Internal** app in their organization. Both avoid the **seven-day**
+refresh-token limit that applies to External apps in Testing with Brain's
+scopes. See the [Google OAuth setup guide](google-oauth-setup.md).
 
 **The second run is incremental.** Drive uses the changes feed. Gmail reads the
 complete typed history window and reduces each message to its final action:
@@ -1716,10 +1783,11 @@ does not invent selections or holds.
 
 Hold reasons must be non-empty, at most 240 characters, and contain no control
 characters or surrounding whitespace. Holds keep the corpus enabled, appear
-in `daily status` text and JSON, and receive a held source receipt without
-advancing freshness. A successful selected run with a held source reports
-partial coverage. Selected sources still need their existing readiness and
-freshness proof; this selection does not change quiet-day verification.
+in `daily status` text and JSON, and receive a held source receipt when a
+refresh runs without advancing that source's freshness. A successful selected
+run with a held source reports partial coverage. Selected sources still need
+their existing readiness and freshness proof; this selection does not change
+quiet-day verification.
 
 Review `brain daily status <manifest> --json` after editing the manifest, then
 use `brain daily on <manifest>` to reconcile the approved schedule. Both the
@@ -1740,7 +1808,7 @@ Brain task folder. macOS installs one current-user LaunchAgent. Both names bind
 the stable Brain resource identity and operating-system principal, so two
 Brains owned by one user and two users on one computer cannot collide. A
 definition carrying no installer ownership marker is foreign and read-only.
-Install and status parse and compare the actual action, arguments, trigger,
+Install and status parse and compare the actual action, arguments, triggers,
 principal, settings, and enabled state. Pause and remove accept the exact owner
 marker plus Brain-and-user identity even when the definition has drifted, so a
 Node upgrade cannot strand an owned task. A definition without that identity
@@ -1751,12 +1819,18 @@ Windows readback compares the execution contract after Task Scheduler normalizes
 its XML. Element order, registration metadata, schema defaults, encoding and
 qualified current-user name/SID aliases do not create drift. Bare account names
 do not prove the current SID. The action and exact arguments, full daily start
-boundary and interval, enablement, principal, logon and privilege
-level, runtime limit and execution policies still have to match. Install,
+boundary and interval, owner sign-in trigger, enablement, principal, logon and
+privilege level, runtime limit and execution policies still have to match. Install,
 status, runner authorization and removal use this same projection. A task left
 unverified by an older parser is replaced and verified with `brain daily on`.
-Windows authorization version 2 makes this a one-time reconciliation; subsequent
-calls verify the matching definition in place. macOS authorization is unchanged.
+Windows daily authorization version 4 covers calendar-only tasks. Version 5
+includes the owner-SID logon trigger with a one-minute delay. Both set the native
+execution limit 15 minutes beyond the runner's source-start budget. A verified
+update or `brain daily on` replaces an owned older task after inspecting its
+definition. Older projections remain available for pause and rollback.
+The scheduled runner checks the latest daily slot under the lifecycle
+lease and defers when all eligible sources already have durable coverage.
+macOS authorization is unchanged.
 The real Windows CI probe registers isolated disabled tasks with ASCII and
 accented paths, verifies their native XML and removes them without executing
 their actions. Decode or verification failures print bounded byte facts and
@@ -2065,6 +2139,7 @@ runs and scheduled children also share the command's cross-platform per-source
 lease, so they fail closed before credential or network access instead of
 overlapping. Read-only dry runs do not contend. Remove preserves the logs as an
 audit trail.
+
 LaunchAgent calendar times use the Mac's local timezone; status reports a
 mismatch with `client.timezone` instead of silently presenting the wrong
 schedule. Cron fields are numeric; month and weekday names are not accepted
@@ -2132,6 +2207,18 @@ not rotate another writer's logs. A currently running noisy or hung process can
 exceed that cap until it exits, so stale-run monitoring still matters. Rotation
 refuses links, hard links, foreign-owned files, and paths outside the per-user
 `.brain` runtime.
+
+### Messages capture repair on macOS
+
+The standalone update and daily refresh check opted-in Messages capture after
+releasing their lifecycle lease. Repair preserves native disabled intent, waits
+briefly for an occupied writer, and loads the job with the supported scheduler
+installer in registration-only mode. One bounded LaunchAgent pass checks the
+local ROWID range and writes a private completion proof with row bounds and
+counts. Pending history requires acknowledged delivery and durable ROWID
+readback. A database rewind preserves the existing checkpoint. When an update
+supplies an owner-action handler, the handler can offer one Full Disk Access
+switch and recheck the scheduled executable once.
 
 ### Unattended watched-folder refresh on macOS
 
@@ -2493,7 +2580,16 @@ brain support
 brain support --preview
 brain support --export brain-support-review.jsonl
 brain support --clear --yes
+brain support --send
 ```
+
+Send reviews a short fixed-phrase summary and the owner's chosen reply address.
+The assistant's prepare mode accepts a JSON review input on stdin and creates
+a private snapshot valid for ten minutes. Later preparation prunes expired
+snapshots. The command gives the assistant a review and digest to
+bind to the owner's explicit yes. The fixed public intake gets one POST of the
+approved snapshot. A matching reference confirms acceptance. If confirmation
+fails, opening a draft is a separate owner action using the same reference.
 
 The schema accepts only installer version, platform, architecture, Node major,
 command, connector class, typed error code, timestamp, random event ID, and an
@@ -4145,10 +4241,12 @@ unprofiled connection, neither advertise nor execute any money tool. The
 installer verifies the owner's exact nine-tool inventory before accepting its
 runtime descriptor.
 `POST /api/admin/brain/money-overview` takes `{}` under the same authentication.
-Its single response includes all current accounts (last four, kind, current
-production connection flag, observed row dates, confirmed coverage bounds and
-gaps), twelve calendar months including the current month through today, and
-`today` in `BRAIN_TIMEZONE`. Missing or invalid zones use an explicitly labeled
+Its response leads with the calendar and twelve monthly totals including the current month
+through today in `BRAIN_TIMEZONE`. It includes all current accounts with last
+four, kind and verified connection status. Wide responses set
+`coverage_detail` to `summary`, count coverage gaps and carry confidence
+reasons and missing evidence in the structured confidence object. Query the
+`coverage` view for exact account dates and gaps. Missing or invalid zones use an explicitly labeled
 UTC fallback. `coverage_text` supplies evidence for the coverage line, scoped to
 the answer's actual accounts and dates. Account kinds apply current identity-matching
 owner reviews; provider kind and unreviewed/current/revoked/stale state stay visible.
@@ -4158,7 +4256,9 @@ and `money_out_minor` are gross movements from `txn`; `income_minor` and
 `expense_minor` use its existing classification exclusions. Estimated directional
 amounts remain separate. Known currencies have explicit zero amounts in months with no observed rows,
 not confirmed inactivity. Empty currency lists mean no recorded currency. Pending counts, unreadable and unconfirmed rows,
-identity assumptions and possible duplicates remain visible per account.
+identity assumptions and possible duplicates remain visible in detailed coverage.
+Desktop stdio MCP applies a provisional 64,000-byte budget to tool result text.
+An oversized result returns `MCP_RESULT_TOO_LARGE` and guidance for a narrower call.
 Gaps mean history outside confirmed complete bounds or unverified history;
 transaction-free days are not inferred missing. Account opening/closing dates
 bound the gap window. Connection status uses a fixed boolean-only projection of
@@ -4666,7 +4766,25 @@ The laptop daily refresh first reads `/health` and bank status, evaluates the
 receipt dates with its own clock, then wakes the existing bounded sync route.
 It works without a cron event. A failed wake preserves the overdue warning in
 the daily receipt; an upgrade pause is reported without attempting a write.
-Completion requires a final healthy status read, not just a zero-work sync.
+Completion requires a final healthy status read. A Windows scheduled catch-up
+also requires a durable bank freshness receipt within the daily slot. After a
+successful wake, readback allows the Worker timestamp to be up to five seconds
+ahead of the local clock. A healthy zero-work wake can leave bank coverage
+pending during the provider's cooldown.
+After the local retry cooldown, the runner checks all receipts again and
+attempts only uncovered work. A machine pull runs as a unit if any of its
+constituent receipts remain uncovered.
+
+A Windows scheduled catch-up waits up to 55 seconds for unrelated lifecycle
+contention, using the same bounded wait as the macOS runner. If the lease stays
+busy, the runner records a deferral with no source attempt. A concurrent daily
+invocation leaves the active run's observations and receipts in place while its
+heartbeat is fresh and the process identity matches. If the process ID was
+reused inside the recovery window, the runner records a deferral and explains
+when it will check again. An expired heartbeat can be reclaimed after a second
+check confirms the recorded process is gone or the ID was reused. An expired
+heartbeat with a live process of unconfirmed identity produces a busy deferral.
+
 Missing provider settings retain saved connection rows and health in status and
 Access > Banks. The authenticated daily wake records the overdue exception
 before configuration validation can stop the provider call. It does not infer a
@@ -5147,3 +5265,28 @@ Tests: `test/clean-brain-worker.test.mjs`, `test/clean-brain-cli.test.mjs`,
 `test/clean-brain-reread.test.mjs`, `test/clean-brain-codes.test.mjs`. The
 original slow-removal reproduction is `test/bench/bench-forget-recount.mjs`
 (local fixture only).
+
+### Answer self-check presentation
+
+After-update and ordinary doctor output use one answer-check summary. Incomplete
+checks are not evidence that an owner received a wrong answer. Numeric oracle
+differences, including one minor unit at High internal confidence, always request
+an installer review; they must never be described as warming up.
+
+`brain doctor <manifest> --details` retains all ten money checks, their classified
+difference, coverage and internal confidence, plus the document citation result.
+The existing `--diagnostic` machine report remains a separate view.
+
+For each incomplete or mismatched check, update and doctor save a local support
+event using the existing `UPDATE_SELFCHECK_NOT_CHECKED` or
+`SAFETY_REVIEW_REQUIRED` code. The optional `answer_selfcheck` object admits only
+question 1-10, document or receipt; a boolean pass; and fixed difference,
+coverage and confidence enums. It cannot contain amounts, content, queries,
+identifiers, filenames, URLs or errors. Existing journal retention and private
+file controls apply. `brain support --preview` lets the installer inspect these
+local notes. A note-save error remains visible without replacing a mismatch.
+
+No note is sent automatically and no later retry is scheduled by this check.
+Do not promise overnight checks or installer notification without separate,
+verified delivery or scheduling evidence. The Worker response remains unchanged;
+unknown differences cannot identify a timeout versus absent evidence.

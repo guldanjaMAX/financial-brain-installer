@@ -582,7 +582,11 @@ upload and no network path in the journal module.
 
 An event can contain the product version, command, platform, architecture, Node
 major, connector class, typed failure code, timestamp, random event ID, and an
-optional validated product-code fingerprint. The schema rejects content,
+optional validated product-code fingerprint. An unexpected doctor failure can
+also include the fixed check name shown beside the installer bug message.
+Deployed check names cover upgrade state, the Anthropic Worker key, migration
+checksums, the bank feed redirect, and the priority slice.
+The schema rejects content,
 filenames, paths, URLs, account or document identifiers, queries, answers, raw
 errors, logs, stacks, arguments, environment values, and credentials.
 
@@ -615,9 +619,10 @@ Turn a reviewed product failure into a durable fix in this order:
    troubleshooting runbook together.
 6. Describe the owner-visible outcome in `CHANGELOG.md`.
 
-A future central submit flow must remain opt-in, preview exact bytes, and use a
-separate write-only support credential. It must never reuse a Brain admin key
-or Cloudflare token.
+The opt-in help flow uses the fixed public write-only intake under the
+commissioned credential exception. It sends the reviewed fixed-phrase summary,
+selected reply address and optional owner-authored note using no owner
+credential. The local journal and its export stay outside that payload.
 
 ## Maintainer handoff checklist
 

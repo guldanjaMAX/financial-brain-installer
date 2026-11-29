@@ -92,14 +92,14 @@ export const TECHNICIAN_STEPS = Object.freeze([
     minutes: 23,
     title: "Install the private Brain",
     dashboard_url: "https://dash.cloudflare.com/",
-    human_boundary: "The owner signs in, completes 2FA, and chooses the exact account. After Cloudflare verifies it, the installer opens that account's Workers & Pages plan page for the owner's Paid confirmation. Before any resource is created, the owner approves Cloudflare's browser consent. Normal fresh setup creates no API token. Before approval, explain that setup also adds or updates the Brain MCP entry in installed AI tools and may create a new owner-workspace CLAUDE.md and AGENTS.md for Codex, with answer rules and owner-approved account labels. Use --no-connect if the owner declines those local config writes.",
+    human_boundary: "The owner signs in, completes 2FA, and approves Wrangler. Setup uses the only visible account or asks the owner to choose by number, then asks the owner to confirm Paid on that account's Workers & Pages plan page. Before approval, explain that setup also adds or updates the Brain MCP entry in installed AI tools and may create a new owner-workspace CLAUDE.md and AGENTS.md for Codex, with answer rules and owner-approved account labels. Use --no-connect if the owner declines those local config writes.",
     automated_proof: "The installer verifies the named browser sign-in and exact account, provisions that account, deploys, migrates, runs health checks, and either verifies the approved AI-tool wiring or records that --no-connect left it unchanged. The narrow sign-in does not claim to verify billing; the owner's account-specific dashboard confirmation is the plan proof.",
     owner_guidance: ownerGuidance({
-      before_action: "Cloudflare's official sign-in will open first. After it verifies the selected account, the installer opens that exact account's Workers & Pages > Plans page. The owner confirms it says Paid before setup creates anything.",
+      before_action: "Setup shows the Wrangler device code and opens the official Cloudflare page when possible. After approval, setup identifies the account and opens its Workers & Pages > Plans page for the Paid check.",
       why: "The installer uses that owner-approved session to create and verify this Brain's Worker, database, meaning-search index, and Workers AI access in the selected account.",
       minimum_access: "The installer confines every action to the exact Cloudflare account the owner selects and confirms for this Brain. Normal fresh setup creates, reveals, and copies no API token.",
       browser_help: "The assistant can open the official sign-in page and continue the installer after Cloudflare returns the confirmed account.",
-      owner_only: "The owner signs in, completes 2FA, selects the exact account, reviews and approves consent, then confirms that account's plan page says Paid. Any plan change or billing approval stays with the owner.",
+      owner_only: "The owner signs in, completes 2FA, and clicks Allow on the Wrangler approval page. If setup lists several accounts, the owner chooses by number. The owner confirms the selected account's plan page says Paid before anything is created. Any plan change or billing approval stays with the owner.",
       privacy: "The protected browser session stays in the owner's operating-system credential store. The assistant must not inspect or export it. This narrow sign-in does not verify billing; the owner's dashboard confirmation is the plan proof.",
     }),
   }),
@@ -436,9 +436,6 @@ export function technicianSetupRoute(manifest, intentValue, {
       "--browser-sign-in",
       "--name", "<person-or-company>",
       "--slug", "<short-name>",
-      "--cloudflare-account", "<create-or-existing>",
-      "--cloudflare-account-id", "<32-character-account-id>",
-      "--workers-paid-confirmed",
     ];
     return Object.freeze({
       intent,
@@ -469,7 +466,10 @@ export function technicianSetupRoute(manifest, intentValue, {
         "There is no saved install record at this path, so there is nothing exact to resume. Restore the interrupted manifest before continuing; do not create a replacement or identify a Brain by name.",
       );
     }
-    const args = ["technician", manifest.path, "--intent", "resume_interrupted", "--run", "cloudflare"];
+    const args = [
+      "technician", manifest.path, "--intent", "resume_interrupted", "--run", "cloudflare",
+      "--cloudflare-account-id", "<32-character-account-id>", "--workers-paid-confirmed",
+    ];
     return Object.freeze({
       intent,
       intent_explicit: intentExplicit,
@@ -483,7 +483,7 @@ export function technicianSetupRoute(manifest, intentValue, {
         mutates_external_state: true,
         requires_owner_approval: true,
       }),
-      owner_message: "The exact saved install record will be reused. The resume does not rewrite the manifest from a name, repeat fresh browser sign-in, or ask anyone to copy a credential.",
+      owner_message: "Before continuing, confirm this Cloudflare account still shows Workers Paid. The exact saved install record will be reused. The resume does not rewrite the manifest from a name, repeat fresh browser sign-in, or ask anyone to copy a credential.",
       boundaries: Object.freeze({
         selects_existing_brain_by_name: false,
         copies_credentials: false,
@@ -640,7 +640,7 @@ export function technicianPlan(manifestPath, deps = {}) {
       "Run one step at a time and rerun the same step after an interruption.",
       "In Claude Code, offer browser help once. When accepted and available, handle ordinary navigation and non-secret forms instead of assigning dashboard homework to the owner.",
       "Before setup, require Node 22+, 2 GiB free on the actual install drive, and a normal non-elevated user terminal.",
-      "After Cloudflare verifies the exact account, require the owner to confirm its Workers & Pages > Plans page says Paid before creating any resource; the narrow sign-in cannot prove billing. Apply this to fresh, resumed, recovery, and automation setup paths.",
+      "After fresh Wrangler approval, use the verified account's Workers & Pages > Plans page to confirm Paid before creating resources. Bind the confirmation to the exact account on fresh, resumed, recovery, and automation setup paths.",
       "Before any provider page or system prompt, explain what will appear, why it is needed, and the one action the owner should take next.",
       "Offer browser help for official-page navigation and non-secret fields, then hand control back before sign-in, 2FA, a credential, consent, billing, or a passkey prompt.",
       "Keep tokens, client secrets, app passwords, invite codes, and authentication codes in provider pages or hidden terminal prompts.",
@@ -745,12 +745,10 @@ export function technicianPlan(manifestPath, deps = {}) {
                 execution_boundary: "claude_after_explicit_owner_approval",
                 mutates_external_state: true,
                 requires_owner_approval: true,
+                requires_owner_terminal: true,
                 reviewed_non_secret_context: Object.freeze([
                   "person or company name",
                   "short Brain name",
-                  "new or existing Cloudflare account",
-                  "exact Cloudflare account id",
-                  "Workers Paid is active on that account",
                 ]),
                 owner_keeps_control_of: Object.freeze([
                   "sign-in",
@@ -817,9 +815,10 @@ const OWNER_STEP_COPY = Object.freeze({
     title: "Create your Brain on Cloudflare",
     happens: "Your Brain will be created in your own Cloudflare account.",
     actions: [
-      "You sign in to Cloudflare, complete 2FA, and choose the account for your Brain.",
+      "You enter the code shown in setup. You sign in to Cloudflare, complete 2FA, and approve Cloudflare's consent page.",
+      "If you have several accounts, you choose the account for your Brain by number.",
       "You confirm that account's Workers and Pages plan says Paid ($5/month) before anything is created.",
-      "You approve Cloudflare's consent page and the connections and new Brain guides in your installed assistant tools.",
+      "You approve the connections and new Brain guides in your installed assistant tools.",
     ],
   },
   smoke: {
@@ -998,7 +997,6 @@ function childCommands(step, manifestPath, flags, scriptPath, routing = null) {
       if (routing?.action === "resume_setup") {
         const freshOnly = [
           "browser-sign-in", "name", "slug", "cloudflare-account",
-          "cloudflare-account-id", "workers-paid-confirmed",
         ].filter((name) => flags[name] !== undefined);
         if (freshOnly.length) {
           throw new Error(
@@ -1024,16 +1022,16 @@ function childCommands(step, manifestPath, flags, scriptPath, routing = null) {
       const accountPath = typeof flags["cloudflare-account"] === "string"
         ? flags["cloudflare-account"].trim().toLowerCase()
         : "";
-      if (!new Set(["create", "existing"]).has(accountPath)) {
+      if (flags["cloudflare-account"] !== undefined && !["create", "existing"].includes(accountPath)) {
         throw new Error("the Cloudflare technician step needs --cloudflare-account create or existing");
       }
       const accountId = typeof flags["cloudflare-account-id"] === "string"
         ? flags["cloudflare-account-id"].trim().toLowerCase()
         : "";
-      if (!/^[a-f0-9]{32}$/.test(accountId)) {
+      if (flags["cloudflare-account-id"] !== undefined && !/^[a-f0-9]{32}$/.test(accountId)) {
         throw new Error("the Cloudflare technician step needs the exact reviewed 32-character --cloudflare-account-id");
       }
-      if (flags["workers-paid-confirmed"] !== true) {
+      if (flags["workers-paid-confirmed"] !== undefined && (flags["workers-paid-confirmed"] !== true || !accountId)) {
         throw new Error("the Cloudflare technician step needs the owner's --workers-paid-confirmed review");
       }
       if (flags["no-connect"] !== undefined && flags["no-connect"] !== true) {
@@ -1044,9 +1042,9 @@ function childCommands(step, manifestPath, flags, scriptPath, routing = null) {
         "--browser-sign-in",
         "--name", name,
         "--slug", slug,
-        "--cloudflare-account", accountPath,
-        "--cloudflare-account-id", accountId,
-        "--workers-paid-confirmed",
+        ...(accountPath ? ["--cloudflare-account", accountPath] : []),
+        ...(accountId ? ["--cloudflare-account-id", accountId] : []),
+        ...(flags["workers-paid-confirmed"] === true ? ["--workers-paid-confirmed"] : []),
         ...(flags["no-connect"] === true ? ["--no-connect"] : []),
       )];
     }
@@ -1357,12 +1355,28 @@ export async function runTechnicianStep({
       const paidAccountId = typeof flags["cloudflare-account-id"] === "string"
         ? flags["cloudflare-account-id"].trim().toLowerCase()
         : "";
+      if (routing.action === "resume_setup" &&
+          (flags["cloudflare-account-id"] !== undefined || flags["workers-paid-confirmed"] !== undefined)) {
+        if (flags["workers-paid-confirmed"] !== true || !/^[a-f0-9]{32}$/.test(paidAccountId)) {
+          throw new Error("the resume route needs --workers-paid-confirmed together with the reviewed 32-character --cloudflare-account-id");
+        }
+        const read = manifestDeps.readFileSync || readFileSync;
+        const saved = JSON.parse(read(summary.path, "utf8"));
+        const savedAccountId = String(saved?.infrastructure?.cloudflare?.account_id || "").trim().toLowerCase();
+        if (paidAccountId !== savedAccountId) {
+          throw new Error("the resume route's --cloudflare-account-id must match the saved manifest account");
+        }
+      }
       if (flags["workers-paid-confirmed"] === true && /^[a-f0-9]{32}$/.test(paidAccountId)) {
         explicitEnv.BRAIN_WORKERS_PAID_ACCOUNT_ID = paidAccountId;
       }
     }
 
     childEnv = technicianChildEnvironment(baseEnv, explicitEnv);
+    // An inherited confirmation cannot stand in for the owner's current resume approval.
+    if (step === "cloudflare" && routing.action === "resume_setup" && !explicitEnv.BRAIN_WORKERS_PAID_ACCOUNT_ID) {
+      delete childEnv.BRAIN_WORKERS_PAID_ACCOUNT_ID;
+    }
     const commands = childCommands(step, manifestPath, flags, resolve(scriptPath), routing);
     for (const args of commands) runOne(spawn, nodePath, args, childEnv);
     if (step === "smoke") {

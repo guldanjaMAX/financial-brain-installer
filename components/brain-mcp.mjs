@@ -28,9 +28,13 @@
  * Zero dependencies. Node 22+ (matches the installer runtime requirement).
  */
 
-import { MONEY_TOOLS, moneyGuideFor, MONEY_ANSWER_INSTRUCTIONS, moneyInstructionsFor, MONEY_QUERY_ERROR_TEXT, unavailableMoneyOverview, unavailableMoneyQuery, moneyQueryErrorText, withMoneyConfidence, MONEY_CAPABILITY_TRANSITION } from "../worker/src/lib/money-query-contract.js";
+import { boundMoneyQueryReply, MONEY_TOOLS, moneyGuideFor, MONEY_ANSWER_INSTRUCTIONS, moneyInstructionsFor, MONEY_QUERY_ERROR_TEXT, unavailableMoneyOverview, unavailableMoneyQuery, moneyQueryErrorText, withMoneyConfidence, MONEY_CAPABILITY_TRANSITION } from "../worker/src/lib/money-query-contract.js";
 import { documentConfidence, unansweredDocumentConfidence, ownerConfidence, documentResponseConfidence, ownerConfidenceLine } from "../worker/src/lib/confidence.js";
 import { ownerOutputText } from '../worker/src/lib/owner-evidence.js';
+import {
+  INSTALL_SMOKE_QUESTION, installSmokeConfidenceCeiling, renderInstallSmokeAnswer,
+} from '../worker/src/lib/document-answer-reading.js';
+import { renderLegacyInstallSmokeAnswer } from "../operations/install-smoke-reading.mjs";
 import { moneyQuestionHandoff } from '../worker/src/lib/money-handoff.js';
 import { recordObservation } from '../worker/src/lib/query-intent.js';
 import { createMcpQueryTiming, partBRouteReceiptFromTiming } from "./brain-mcp-timing.mjs";
@@ -52,7 +56,7 @@ import {
 } from "./brain-mcp-runtime.mjs";
 import {
   ANSWER_WITHHELD, COVERAGE_INCOMPLETE, coverageIncompleteNotice, retrievalUnavailable,
-  meaningSearchLine, SEARCH_UNAVAILABLE, unavailableGap, unavailableNotice,
+  meaningSearchLine, PROJECTION_CATCHING_UP, SEARCH_UNAVAILABLE, unavailableGap, unavailableNotice,
 } from "../worker/src/lib/retrieval-status.js";
 import {
   LOCAL_OWNER_AGENT_PROFILE, normalizeAgentProfile, profileDescription, profileHas,
@@ -160,6 +164,16 @@ const REVIEWED_CREDENTIAL_ERRORS = new Set([
   "the durable brain credential could not be read and verified. Run `brain secrets <manifest>` and restart the AI tool if this continues.",
   "no brain credential resolved. Reconnect this brain with `brain mcp-config <manifest>`.",
 ]);
+
+const OVERVIEW_TRANSPORT_CODES = new Set([
+  "MCP_ACCESS_REJECTED", "MCP_RATE_LIMITED", "MCP_TIMEOUT",
+  "MCP_CONNECTION_UNAVAILABLE", "MCP_CREDENTIAL_UNAVAILABLE",
+]);
+
+function safeMcpErrorCode(error) {
+  if (error instanceof McpToolError) return error.code;
+  if (REVIEWED_CREDENTIAL_ERRORS.has(error?.message)) return "MCP_CREDENTIAL_UNAVAILABLE";
+}
 
 function safeMcpError(error) {
   if (error instanceof McpToolError) return ownerOutputText(error.message);
@@ -389,6 +403,7 @@ const PUBLIC_DEGRADED_REASONS = Object.freeze({
     "vector-query-failed",
     "projection-incomplete",
     "projection-count-mismatch",
+    PROJECTION_CATCHING_UP,
     "entity-vector-authority-unindexed",
   ]),
   "no-embedding": new Set(["embedding-unavailable"]),
@@ -628,6 +643,22 @@ function currentAuthoritative(authority) {
 
 const wait = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 
+const SNIPPET_LIMIT = 1_600;
+
+function snippetExcerpt(row, alwaysMark = false) {
+  const full = String(row.snippet ?? "");
+  // Coverage lengths use UTF-16 offsets. Leave a crossing surrogate pair intact.
+  const splitsPair = full.codePointAt(SNIPPET_LIMIT - 1) > 0xffff;
+  const snippet = full.slice(0, SNIPPET_LIMIT - Number(splitsPair));
+  const readCoverage = row.read_coverage || null;
+  return {
+    snippet,
+    readCoverage: alwaysMark || snippet.length < full.length
+      ? { ...readCoverage, kind: "excerpt", stored_text_complete: false, delivered_chars: snippet.length }
+      : readCoverage,
+  };
+}
+
 async function searchWorker(args, queryTiming = null) {
   const request = searchRequest(args);
   const firstResponse = await call("/api/rag/unified", { method: "POST", body: request.body }, queryTiming);
@@ -667,17 +698,31 @@ async function runTool(name, args = {}, queryTiming = null) {
   }
   switch (name) {
     case "brain_money_guide":
-      return moneyGuideFor({ timeZone: localAsOf().time_zone });
+      return moneyGuideFor({ timeZone: localAsOf().time_zone }) +
+        "\nWhen transport_code is MCP_ACCESS_REJECTED or MCP_CREDENTIAL_UNAVAILABLE, tell the owner how to reconnect using the error guidance, skip retries, and complete the answer from available evidence.";
     case "brain_money_overview":
-      try { return withMoneyConfidence(await call("/api/admin/brain/money-overview", { method: "POST", body: args })); }
-      catch { return unavailableMoneyOverview(); }
+      try { return withMoneyConfidence(await call("/api/admin/brain/money-overview", { method: "POST", body: {} })); }
+      catch (error) {
+        const code = safeMcpErrorCode(error);
+        const partial = unavailableMoneyOverview();
+        if (!OVERVIEW_TRANSPORT_CODES.has(code)) return partial;
+        const message = code === "MCP_TIMEOUT"
+          ? "The money overview request timed out. (Support code: MCP_TIMEOUT)"
+          : safeMcpError(error);
+        return { ...partial, cause: `${message} Always complete the answer from available evidence.` };
+      }
     case "brain_money_query":
       try { return withMoneyConfidence(await callMoneyQuery({ sql: args.sql, max_rows: args.max_rows, from: args.from, through: args.through, to: args.to, period_end: args.period_end, period_from: args.period_from, period_to: args.period_to, account_slugs: args.account_slugs, measure: args.measure, rank_limit: args.rank_limit, supports: args.supports, time_zone: args.time_zone || localAsOf().time_zone,
         ...(args.payment_evidence === undefined ? {} : { payment_evidence: args.payment_evidence }) })); }
       // A reviewed Worker money error keeps its own code and repair text;
       // unavailableMoneyQuery admits only MONEY_QUERY_* codes, so transport
       // and other boundary codes still read as MONEY_QUERY_UNAVAILABLE.
-      catch (error) { return { ...unavailableMoneyQuery(error instanceof McpToolError ? error.code : undefined), error: safeMcpError(error) }; }
+      catch (error) {
+        const code = safeMcpErrorCode(error);
+        return { ...unavailableMoneyQuery(code),
+          ...(code && !code.startsWith("MONEY_QUERY_") ? { transport_code: code } : {}),
+          error: safeMcpError(error) };
+      }
     case "brain_fetch":
       return call("/api/admin/brain/document-read", {method:"POST",body:{id:args.id,offset:args.offset ?? 0,...(args.revision?{revision:args.revision}:{})}});
     case "brain_think": {
@@ -689,6 +734,38 @@ async function runTool(name, args = {}, queryTiming = null) {
         method: "POST",
         body,
       }, queryTiming);
+      const citations = d.citations ?? [];
+      const smoke = args.q === INSTALL_SMOKE_QUESTION;
+      const attributions = smoke ? d.answer_contract?.smoke_reading?.attributions : null;
+      // Keep the exact projected citation for each finalized quotation. An
+      // extra citation must neither change its owner-visible meaning nor pass
+      // the reconnect proof after this repair.
+      const attributedCitations = Array.isArray(citations) && Array.isArray(attributions) && attributions.length
+        ? attributions.map(record => citations.find(citation => citation && record && citation.n === record.n &&
+          citation.source === record.source && citation.source_kind === record.source_kind && citation.ref === record.ref))
+        : [];
+      const repairedCitations = attributedCitations.length && attributedCitations.every(Boolean) &&
+        new Set(attributedCitations.map(citation => citation.n)).size === attributedCitations.length &&
+        citations.length > attributedCitations.length;
+      const canonical = smoke ? renderInstallSmokeAnswer(d.answer_contract,
+        repairedCitations ? attributedCitations : citations, d.gaps) ??
+        (Array.isArray(citations) ? renderLegacyInstallSmokeAnswer(d, citations) : null) : null;
+      const { degraded, degradedReason } = publicDegradation(d);
+      const unrecognizedDegradation = smoke && ((d.degraded || undefined) !== degraded ||
+        (d.degraded_reason || undefined) !== degradedReason);
+      const confidence = documentResponseConfidence(d);
+      const ceiling = smoke && Array.isArray(citations) ? installSmokeConfidenceCeiling(d.answer_contract, citations) : confidence.percent;
+      const inflatedScore = confidence.percent > ceiling;
+      const finalizedAnswerMismatch = repairedCitations || unrecognizedDegradation || inflatedScore ||
+        canonical !== null && (!canonical.matches || d.answer !== canonical.answer);
+      const smokeConfidence = canonical && ownerConfidence({
+        percent: Math.min(confidence.percent, ceiling),
+        basis: [citations.length
+          ? "The score reflects the cited records and the observed search coverage."
+          : "The search returned no readable matching record."],
+        missing: canonical.missing,
+      });
+      const answer = canonical?.answer ?? d.answer;
       // A degraded search is the ONLY thing separating "the brain holds
       // nothing" from "the brain was not fully read", so it rides out on every
       // response that has it, answered or not. Without it this tool hands the
@@ -701,10 +778,10 @@ async function runTool(name, args = {}, queryTiming = null) {
       const coverageIncomplete = d.status === COVERAGE_INCOMPLETE;
       const withheld = d.status === ANSWER_WITHHELD;
       const cannotSupportAbsence = unavailable || coverageIncomplete || withheld;
-      const { degraded, degradedReason } = publicDegradation(d);
-      const refused = !d.answer || /^The documents do not answer/i.test(d.answer);
+      const refused = !answer || /^The documents do not answer/i.test(answer);
       const out = {
-        answer: ownerOutputText(d.answer) ?? null,
+        answer: ownerOutputText(answer) ?? null,
+        finalized_answer_mismatch: finalizedAnswerMismatch || undefined,
         answer_error: d.answer_error ? safeAnswerErrorText(d.answer_error) : undefined,
         answer_resumes_at: answerResumeAt(d.answer_resumes_at),
         next_action: nextActionText(d) || undefined,
@@ -718,7 +795,7 @@ async function runTool(name, args = {}, queryTiming = null) {
         gaps: (d.gaps ?? []).map(gap => gap?.type === "no_results"
           ? { ...gap, detail: "No match in this search. This is not proof that no such record exists." }
           : gap),
-        citations: d.citations ?? [],
+        citations: repairedCitations ? attributedCitations : citations,
         ledger: d.ledger ?? undefined,
         withheld_documents: d.withheld_documents ?? undefined,
         // Trust metadata rides beside the answer. The worker computes a
@@ -726,12 +803,16 @@ async function runTool(name, args = {}, queryTiming = null) {
         // the evidence gate records WHY an answer was refused or cut short.
         // Dropping both here made every refusal look identical to the
         // consumer, which is the opposite of citing your source.
-        confidence: documentResponseConfidence(d),
-        confidence_text: d.confidence_text,
+        confidence: smokeConfidence || confidence,
+        confidence_text: smokeConfidence ? ownerConfidenceLine(smokeConfidence) : d.confidence_text,
         answer_contract: d.answer_contract,
         retrieval_coverage: d.retrieval_coverage,
 
-        evidence_gate: d.evidence_gate ?? undefined,
+        evidence_gate: smoke && d.evidence_gate ? {
+          supported: d.evidence_gate.supported,
+          complete: d.evidence_gate.complete,
+          evidence: d.evidence_gate.evidence,
+        } : d.evidence_gate ?? undefined,
         // "Which of my entities are still open?" has a structural answer the
         // documents cannot give. When the worker attached it, carry it: without
         // this the consumer sees only the refusal and reports an absence about
@@ -746,32 +827,35 @@ async function runTool(name, args = {}, queryTiming = null) {
       // cited rows already ride in `citations` (the Worker numbers each one
       // by its 1-based position in results), so a fully cited answer still
       // returns no duplicate copy of the corpus.
-      const includeAllCandidates = !d.answer || refused || cannotSupportAbsence;
+      const includeAllCandidates = refused || cannotSupportAbsence;
       const citedPositions = new Set(
-        (Array.isArray(d.citations) ? d.citations : [])
+        (Array.isArray(out.citations) ? out.citations : [])
           .map((citation) => Number(citation?.n))
           .filter((position) => Number.isInteger(position) && position > 0),
       );
       const candidates = (d.results ?? [])
         .filter((_, index) => includeAllCandidates || !citedPositions.has(index + 1))
-        .map((r) => ({
-          source: r.source,
-          source_kind: r.source_kind ?? null,
-          ...(r.write_provenance ? { write_provenance: r.write_provenance } : {}),
-          ref: r.ref ?? r.ref_key ?? r.source_id ?? null,
-          source_id: r.source_id ?? null,
-          uri: r.uri ?? null,
-          title: r.title,
-          ts: r.ts,
-          date_source: r.date_source ?? null,
-          date_reliable: r.date_reliable === true,
-          text_source: r.text_source || "unknown",
-          text_reliable: r.text_reliable === true || r.text_reliable === 1,
-          ...(r.scanned === true ? { scanned: true } : {}),
-          lineage: r.lineage ?? null,
-          selection:r.selection || null,read_coverage:r.read_coverage || null,
-          snippet: String(r.snippet ?? ""),
-        }));
+        .map((r) => {
+          const { snippet, readCoverage } = snippetExcerpt(r);
+          return {
+            source: r.source,
+            source_kind: r.source_kind ?? null,
+            ...(r.write_provenance ? { write_provenance: r.write_provenance } : {}),
+            ref: r.ref ?? r.ref_key ?? r.source_id ?? null,
+            source_id: r.source_id ?? null,
+            uri: r.uri ?? null,
+            title: r.title,
+            ts: r.ts,
+            date_source: r.date_source ?? null,
+            date_reliable: r.date_reliable === true,
+            text_source: r.text_source || "unknown",
+            text_reliable: r.text_reliable === true || r.text_reliable === 1,
+            ...(r.scanned === true ? { scanned: true } : {}),
+            lineage: r.lineage ?? null,
+            selection:r.selection || null,read_coverage:readCoverage,
+            snippet,
+          };
+        });
       if (includeAllCandidates || candidates.length) out.results = candidates;
       if (d.withheld_documents?.count > 0) {
         out.note = `${d.withheld_documents.count} retrieved document candidate(s) were withheld by the sensitive-record check. ` +
@@ -882,32 +966,34 @@ async function runTool(name, args = {}, queryTiming = null) {
         gaps: compactedGaps.gaps,
         other_source_gaps: compactedGaps.other_source_gaps,
         facets,
-        results: rows.map((r) => ({
-          id: r.doc_uid ?? `${r.source || "doc"}:${r.source_id ?? r.ref ?? r.ref_key ?? ""}`,
-          source: r.source,
-          source_kind: r.source_kind ?? null,
-          ...(r.write_provenance ? { write_provenance: r.write_provenance } : {}),
-          ref: r.ref ?? r.ref_key ?? r.source_id ?? null,
-          source_id: r.source_id ?? null,
-          uri: r.uri ?? null,
-          title: r.title,
-          category: r.category,
-          ts: r.ts,
-          date_source: r.date_source ?? null,
-          ...(r.record_observation ? { record_observation:r.record_observation } : {}),
-          date_reliable: r.date_reliable === true,
-          text_source: r.text_source || "unknown",
-          text_reliable: r.text_reliable === true || r.text_reliable === 1,
-          ...(r.scanned === true ? { scanned: true } : {}),
-          current_authoritative: currentAuthoritative(r.authority),
-          authority: r.authority ?? null,
-          lineage: r.lineage ?? null,
-          selection:r.selection || null,
-          read_coverage:{...(r.read_coverage || {}),kind:'excerpt',stored_text_complete:false,
-            delivered_chars:Math.min(1600,String(r.snippet ?? '').length)},
-          as_of: asOf,
-          snippet: String(r.snippet ?? "").slice(0, 1_600),
-        })),
+        results: rows.map((r) => {
+          const { snippet, readCoverage } = snippetExcerpt(r, true);
+          return {
+            id: r.doc_uid ?? `${r.source || "doc"}:${r.source_id ?? r.ref ?? r.ref_key ?? ""}`,
+            source: r.source,
+            source_kind: r.source_kind ?? null,
+            ...(r.write_provenance ? { write_provenance: r.write_provenance } : {}),
+            ref: r.ref ?? r.ref_key ?? r.source_id ?? null,
+            source_id: r.source_id ?? null,
+            uri: r.uri ?? null,
+            title: r.title,
+            category: r.category,
+            ts: r.ts,
+            date_source: r.date_source ?? null,
+            ...(r.record_observation ? { record_observation:r.record_observation } : {}),
+            date_reliable: r.date_reliable === true,
+            text_source: r.text_source || "unknown",
+            text_reliable: r.text_reliable === true || r.text_reliable === 1,
+            ...(r.scanned === true ? { scanned: true } : {}),
+            current_authoritative: currentAuthoritative(r.authority),
+            authority: r.authority ?? null,
+            lineage: r.lineage ?? null,
+            selection:r.selection || null,
+            read_coverage: readCoverage,
+            as_of: asOf,
+            snippet,
+          };
+        }),
         ...(unavailable
           ? {
             note: unavailableNotice(degraded || "unknown", degradedReason) +
@@ -1131,6 +1217,139 @@ const send = (m) => process.stdout.write(JSON.stringify(m) + "\n");
 const ok = (id, result) => send({ jsonrpc: "2.0", id, result });
 const fail = (id, code, message) => send({ jsonrpc: "2.0", id, error: { code, message } });
 
+// Provisional content-byte budget until the desktop host is measured.
+// The existing money guide is about 60 KB and remains a single tool call.
+const MCP_RESULT_MAX_BYTES = 64000;
+
+function replyTextPrefix(text, length) {
+  const splitsPair = text.codePointAt(length - 1) > 0xffff;
+  return text.slice(0, length - Number(splitsPair));
+}
+
+function boundSearchReply(value, measure, max, omitAnswer = false) {
+  if (!value || typeof value !== "object" || measure(value) <= max) return value;
+  const reply_shortened = [];
+  const reply = { ...value, reply_shortened };
+
+  // Search callers synthesize from excerpts. Think callers need the answer and citations.
+  if (omitAnswer && reply.answer !== undefined) {
+    delete reply.answer;
+    reply.answer_omitted = true;
+    reply_shortened.push("answer");
+    if (measure(reply) <= max) return reply;
+  }
+
+  if (!omitAnswer && Array.isArray(reply.results)) {
+    let droppedFields = false;
+    let shortenedSnippet = false;
+    reply.results = reply.results.map(result => {
+      if (!result || typeof result !== "object") return result;
+      const { title, source, source_kind, ref, ref_key, source_id, ts, date_reliable,
+        uri, snippet, snippet_shortened, ...extra } = result;
+      const shorten = typeof snippet === "string" && snippet.length > 1500;
+      droppedFields ||= Object.keys(extra).length > 0;
+      shortenedSnippet ||= shorten;
+      // The local tool exposes the Worker's record key as ref.
+      return {
+        title, source, source_kind, ref, ref_key, source_id, ts, date_reliable, uri,
+        snippet: shorten ? replyTextPrefix(snippet, 1500) : snippet,
+        snippet_shortened: shorten ? true : snippet_shortened,
+      };
+    });
+    if (droppedFields) reply_shortened.push("results");
+    if (shortenedSnippet) reply_shortened.push("results.snippet");
+    if (measure(reply) <= max) return reply;
+  }
+
+  if (!omitAnswer && Array.isArray(reply.citations)) {
+    const removed = new Set();
+    reply.citations = reply.citations.map(citation => {
+      if (!citation || typeof citation !== "object") return citation;
+      const compact = { ...citation };
+      for (const field of ["authority", "read_coverage", "selection", "lineage"]) {
+        if (!Object.hasOwn(compact, field)) continue;
+        delete compact[field];
+        removed.add(`citations.${field}`);
+      }
+      return compact;
+    });
+    reply_shortened.push(...removed);
+    if (measure(reply) <= max) return reply;
+  }
+
+  for (const field of ["deductions", "basis", "reasons", "missing"]) {
+    const list = reply.confidence?.[field];
+    if (!Array.isArray(list) || list.length <= 5) continue;
+    const omitted = list.length - 5;
+    reply.confidence = {
+      ...reply.confidence,
+      [field]: [...list.slice(0, 5), field === "deductions" ? { omitted_count: omitted } : `${omitted} more omitted`],
+    };
+    reply_shortened.push(`confidence.${field}`);
+    if (measure(reply) <= max) return reply;
+  }
+
+  const marker = " (shortened)";
+  const confidenceTextSuffix = omitAnswer ? marker : "";
+  if (typeof reply.confidence_text === "string" && reply.confidence_text.length > 1500 + confidenceTextSuffix.length) {
+    reply.confidence_text = replyTextPrefix(reply.confidence_text, 1500) + confidenceTextSuffix;
+    reply_shortened.push("confidence_text");
+    if (measure(reply) <= max) return reply;
+  }
+
+  const coverage = reply.answer_contract?.read_coverage;
+  if (Array.isArray(coverage) && coverage.length) {
+    reply.answer_contract = {
+      ...reply.answer_contract,
+      read_coverage: {
+        record_count: coverage.length,
+        stored_text_complete_count: coverage.filter(record => record?.stored_text_complete === true).length,
+      },
+    };
+    reply_shortened.push("answer_contract.read_coverage");
+  }
+  if (omitAnswer || measure(reply) <= max) return reply_shortened.length ? reply : value;
+
+  if (Array.isArray(reply.gaps) && reply.gaps.length > 10) {
+    reply.gaps_omitted_count = reply.gaps.length - 10;
+    reply.gaps = reply.gaps.slice(0, 10);
+    reply_shortened.push("gaps");
+    if (measure(reply) <= max) return reply;
+  }
+
+  if (Array.isArray(reply.results)) {
+    const citations = Array.isArray(reply.citations) ? reply.citations : [];
+    // The tool may already have filtered cited rows, so array positions
+    // no longer identify which results correspond to the citations.
+    const citedResults = reply.results.filter(result => citations.some(citation =>
+      citation?.ref && citation.source === result?.source &&
+      [result.ref, result.ref_key, result.source_id].includes(citation.ref)));
+    if (citedResults.length < reply.results.length) {
+      reply.results_omitted_count = reply.results.length - citedResults.length;
+      reply.results = citedResults;
+      if (!reply_shortened.includes("results")) reply_shortened.push("results");
+      if (measure(reply) <= max) return reply;
+    }
+  }
+
+  if (typeof reply.answer === "string" && reply.answer.length > 20000) {
+    reply.answer = replyTextPrefix(reply.answer, 20000) + "\n\n(answer shortened; see the cited records)";
+    reply_shortened.push("answer");
+  }
+  return reply_shortened.length ? reply : value;
+}
+const SMALLER_TOOL_CALL = {
+  brain_money_query: "Call brain_money_query for the requested period and accounts. Use SQL aggregates by currency for totals and a smaller max_rows for supporting detail.",
+  brain_money_overview: "Call brain_money_query for the requested period and accounts. Group totals by currency and query coverage for those accounts.",
+  brain_money_guide: "Call brain_money_query with a bounded period and aggregate by currency. Query coverage separately for the accounts used.",
+  brain_think: "Call brain_search with the same subject, limit: 1, and a narrower date range or source.",
+  brain_search: "Call brain_search with a smaller limit and narrower dates or source. Page with offset as needed.",
+  brain_fetch: "Call brain_search with the document title or distinctive terms and limit: 1 for a focused excerpt. State which document text is still missing.",
+  brain_health: "Run brain doctor for connection status.",
+  brain_remember: "The write may have completed. Check with brain_search using distinctive terms and limit: 1 before considering another write.",
+  brain_financial_map: "Open Financial Map in the signed-in owner app to read the exact state. A preview may already have been created.",
+};
+
 async function handle(msg) {
   const { id, method, params } = msg;
   if (method === "initialize") {
@@ -1153,7 +1372,25 @@ async function handle(msg) {
       const routeReceipt = params?.name === "brain_think"
         ? partBRouteReceiptFromTiming(timing) : null;
       const visible = routeReceipt ? { ...result, route_receipt: routeReceipt } : result;
-      const content = [{ type: "text", text: JSON.stringify(visible, null, 2) }];
+      let bounded = visible;
+      if (params?.name === "brain_money_query" && Array.isArray(visible.rows)) {
+        bounded = boundMoneyQueryReply(visible, value => Buffer.byteLength(JSON.stringify({
+          jsonrpc: "2.0", id, result: { content: [{ type: "text", text: JSON.stringify(value) }] },
+        }) + "\n"), MCP_RESULT_MAX_BYTES);
+      } else if (params?.name === "brain_search" || params?.name === "brain_think") {
+        bounded = boundSearchReply(visible, value => Buffer.byteLength(JSON.stringify(value), "utf8"),
+          MCP_RESULT_MAX_BYTES, params.name === "brain_search");
+      }
+      let text = JSON.stringify(bounded);
+      if (Buffer.byteLength(text, "utf8") > MCP_RESULT_MAX_BYTES) {
+        text = JSON.stringify({
+          code: "MCP_RESULT_TOO_LARGE",
+          tool: params.name,
+          next_step: SMALLER_TOOL_CALL[params.name],
+          note: "Use the narrower evidence to answer. Explain which evidence is still missing.",
+        });
+      }
+      const content = [{ type: "text", text }];
       return ok(id, { content, ...(timing ? { _meta: { timing } } : {}) });
     } catch (err) {
       const timing = queryTiming?.finish("error");

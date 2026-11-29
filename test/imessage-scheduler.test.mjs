@@ -189,11 +189,14 @@ try {
     check("status proves the loaded definition matches the current manifest",
       status.definitionMatches && !status.definitionDrift);
 
+    const removalCalls = [];
     const removed = removeImessageScheduler(manifestPath, opts({
-      launchctl: (args) => args[0] === "print"
-        ? { status: 0, stdout: "state = waiting\n", stderr: "" }
-        : { status: 0, stdout: "", stderr: "" },
+      launchctl: (args) => {
+        removalCalls.push(args[0]);
+        return { status: 0, stdout: args[0] === "print" ? "state = waiting\n" : "", stderr: "" };
+      },
     }));
+    check("disconnect persists the native disabled intent", removalCalls.includes("disable"));
     check("remove unloads and removes only the plist",
       removed.removed && !existsSync(installed.plistPath));
   }
@@ -207,7 +210,7 @@ try {
     const expectedPlist = join(strandedHome, "Library", "LaunchAgents", "com.brain-installer.acme-brain.imessage-capture.plist");
     mkdirSync(dirname(expectedPlist), { recursive: true });
     writeFileSync(expectedPlist, "old imessage scheduler\n");
-    const launchctl = () => ({ status: 1, stdout: "", stderr: "not loaded" });
+    const launchctl = ([action]) => ({ status: action === "disable" ? 0 : 1, stdout: "", stderr: "not loaded" });
     const status = statusImessageScheduler(strandedPath, opts({ home: strandedHome, launchctl }));
     check("status remains reachable after the iMessage corpus is disabled",
       status.installed && /corpora\.imessage\.enabled/.test(status.scheduleError), status.scheduleError);
@@ -232,7 +235,7 @@ try {
       child.command === "/usr/bin/lockf" && JSON.stringify(child.args) === JSON.stringify([
         "-k", "-s", "-t", "0", result.lockPath,
         resolve("/opt/node/bin/node"), resolve("/opt/brain installer/brain.mjs"),
-        "ingest", manifestPath, "--from", "imessage",
+        "ingest", manifestPath, "--from", "imessage", "--scheduled-capture",
       ]), JSON.stringify(child?.args));
     check("the tick's child environment is scrubbed of every credential",
       CLOUDFLARE_CREDENTIAL_ENV.every((name) => child.options.env[name] === undefined) &&

@@ -235,7 +235,7 @@ test("update completion uses one authenticated bank JSON read per phase and pres
   const { saveUpgradeBookmark } = await import("../operations/upgrade-bookmark.mjs");
   for (const category of ["healthy", "bank", "secrets", "sources", "source-kind", "daily", "claude",
     "unavailable", "legacy-healthy", "legacy-broken"]) {
-    await t.test(category, async () => {
+    await t.test(category, async t => {
       const root = realpathSync.native(mkdtempSync(join(tmpdir(), "brain-selfcheck-")));
       try {
         const manifestPath = join(root, "brain.manifest.json");
@@ -250,10 +250,13 @@ test("update completion uses one authenticated bank JSON read per phase and pres
         const canary = "synthetic-private-account-749.51";
         const issue = [];
         const lines = [];
+        const completion = [];
+        if (category === "healthy") t.mock.method(console, "log", line => completion.push(line));
         const receipts = [];
         const calls = [];
         let after = false;
         let bankFault = "missing";
+        const answerRequests = [];
         const writers = { windowsAcl: () => {}, macAcl: () => {}, directory: join(root, "receipts") };
         const bookmark = {
           account_id: "fixture-account", database_id: "fixture-db", bookmark: "fixture-restore-point",
@@ -286,6 +289,16 @@ test("update completion uses one authenticated bank JSON read per phase and pres
             daily: value("daily", { present: false }),
             claude: value("claude", { present: true, points_here: false }),
           },
+          ...(category === "healthy" ? { answerSelfcheckOptions: {
+            resolveKey: () => crypto.randomUUID(),
+            request: async (url, { method }) => {
+              answerRequests.push([after, new URL(url).pathname, method]);
+              return Response.json({
+                money: Array.from({ length: 10 }, (_, i) => ({ question: i + 1, pass: true, difference: "none", confidence: "High", coverage: "verified", detail: canary })),
+                document: false,
+              });
+            },
+          } } : {}),
           selfcheckOptions: {
             readSourceFreshness: async () => ({ sources: [{
               name: "source-a",
@@ -330,6 +343,13 @@ test("update completion uses one authenticated bank JSON read per phase and pres
         if (["healthy", "unavailable", "legacy-healthy"].includes(category)) {
           await update();
           assert.equal(lines.length, 1);
+          if (category === "healthy") {
+            assert.deepEqual(answerRequests, [[true, "/api/admin/brain/answer-selfcheck", "POST"]]);
+            assert.equal(lines[0].split("\n").filter(line => line.startsWith("Money answer ")).length, 0);
+            assert.match(lines[0], /Some answer checks are not complete yet\./);
+            assert.doesNotMatch(lines[0], /Document citation check/);
+            assert.match(completion.join("\n"), /^Your Brain is now on version [\d.]+\.$/m);
+          }
           if (category === "legacy-healthy") {
             assert.match(lines[0], /Bank access needs attention/);
             assert.doesNotMatch(lines[0], /UPDATE_SELFCHECK|older Worker/);

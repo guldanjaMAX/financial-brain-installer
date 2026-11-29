@@ -12,9 +12,14 @@ import {
   writeBrainRecoveryFence,
 } from "./brain-lifecycle-lock.mjs";
 
-import { observedWindowsContract, decodeWindowsTaskXml, windowsTaskDescription, withWindowsTaskMutationLock } from "./windows-task-contract.mjs";
+import {
+  WINDOWS_DAILY_TASK_CONTRACT_VERSION, observedWindowsContract, decodeWindowsTaskXml,
+  windowsTaskDescription, windowsTaskMissingByCode, withWindowsTaskMutationLock,
+} from "./windows-task-contract.mjs";
 import { removeFileWithRetrySync, replaceFileWithRetrySync } from "./rename-retry.mjs";
 export { observedWindowsContract } from "./windows-task-contract.mjs";
+
+export const DAILY_WINDOWS_SIGN_IN_COPY = "If this computer misses a daily update, sign in as usual and your Brain will check for anything it missed.";
 
 const OWNER_MARKER = "financial-brain-daily-refresh-v1";
 
@@ -185,10 +190,17 @@ export function buildDailyRefreshDefinition(plan, options = {}) {
   });
   const brainPath = executablePath(options.brainPath || urlPath(options.brainUrl || new URL("../brain.mjs", import.meta.url)));
   const runnerPath = executablePath(options.runnerPath || urlPath(options.runnerUrl || new URL("./daily-refresh-run.mjs", import.meta.url)));
+  const windowsSid = /^sid:(S-1-(?:[0-9]+-)+[0-9]+)$/u.exec(plan.identity.principal || "")?.[1] ?? null;
+  const dailyLogonOwnerSid = platform === "win32" && plan.enabled && plan.ready &&
+    options.includeOwnerLogon === true ? windowsSid : null;
+  const logon = dailyLogonOwnerSid ? { user_id: dailyLogonOwnerSid, delay: "PT1M", enabled: true } : null;
+  // A source started before the runner deadline can finish and record its result.
+  const executionTimeLimit = `PT${plan.max_runtime_minutes + 15}M`;
   const payload = {
-    // Version the Windows authorization so daily on replaces an old failed
-    // registration once. The owner marker and task identity still prove custody.
-    contract_version: platform === "win32" ? 2 : 1,
+    contract_version: platform === "win32"
+      ? WINDOWS_DAILY_TASK_CONTRACT_VERSION[logon ? "ownerLogon" : "calendar"]
+      : 1,
+    ...(logon ? { logon_trigger: logon } : {}),
     owner_marker: OWNER_MARKER,
     identity: plan.identity,
     name,
@@ -207,9 +219,9 @@ export function buildDailyRefreshDefinition(plan, options = {}) {
   const definitionHash = hash(JSON.stringify(payload));
   const marker = `${OWNER_MARKER}:${plan.identity.id}:${definitionHash}`;
   const args = [runnerPath, "run", plan.manifest_path, "--definition-hash", definitionHash];
-  const windowsSid = String(plan.identity.principal || "").startsWith("sid:")
-    ? String(plan.identity.principal).slice(4)
-    : null;
+  const logonXml = logon
+    ? `<LogonTrigger><Enabled>true</Enabled><Delay>${logon.delay}</Delay><UserId>${xml(logon.user_id)}</UserId></LogonTrigger>`
+    : "";
   const nativeContract = platform === "darwin"
     ? {
         label: name,
@@ -230,7 +242,7 @@ export function buildDailyRefreshDefinition(plan, options = {}) {
         run_level: "LeastPrivilege",
         start_when_available: true,
         multiple_instances_policy: "IgnoreNew",
-        execution_time_limit: `PT${plan.max_runtime_minutes}M`,
+        execution_time_limit: executionTimeLimit,
         task_enabled: true,
         disallow_start_on_batteries: false,
         stop_on_batteries: false,
@@ -249,8 +261,10 @@ export function buildDailyRefreshDefinition(plan, options = {}) {
   // executable, trigger, principal, and safety contract.
   const serialized = platform === "darwin"
     ? `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict>\n<key>Label</key><string>${xml(name)}</string>\n<key>ProgramArguments</key><array><string>${xml(nodePath)}</string>${args.map((arg) => `<string>${xml(arg)}</string>`).join("")}</array>\n<key>StartCalendarInterval</key><dict><key>Hour</key><integer>${clock.hour}</integer><key>Minute</key><integer>${clock.minute}</integer></dict>\n<key>RunAtLoad</key><true/>\n<key>ProcessType</key><string>Background</string>\n<!-- ${marker} -->\n</dict></plist>\n`
-    : `<?xml version="1.0" encoding="UTF-16"?>\n<Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task"><RegistrationInfo><Description>${xml(marker)}</Description></RegistrationInfo><Triggers><CalendarTrigger><StartBoundary>2000-01-01T${clock.hhmm}</StartBoundary><Enabled>true</Enabled><ScheduleByDay><DaysInterval>1</DaysInterval></ScheduleByDay></CalendarTrigger></Triggers><Principals><Principal id="Owner">${windowsSid ? `<UserId>${xml(windowsSid)}</UserId>` : ""}<LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals><Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><AllowHardTerminate>true</AllowHardTerminate><StartWhenAvailable>true</StartWhenAvailable><RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable><IdleSettings><StopOnIdleEnd>true</StopOnIdleEnd><RestartOnIdle>false</RestartOnIdle></IdleSettings><AllowStartOnDemand>true</AllowStartOnDemand><Enabled>true</Enabled><Hidden>false</Hidden><RunOnlyIfIdle>false</RunOnlyIfIdle><WakeToRun>true</WakeToRun><ExecutionTimeLimit>PT${plan.max_runtime_minutes}M</ExecutionTimeLimit><Priority>7</Priority></Settings><Actions Context="Owner"><Exec><Command>${xml(nodePath)}</Command><Arguments>${xml(args.map((arg) => `"${arg}"`).join(" "))}</Arguments></Exec></Actions></Task>\n`;
-  const projectedContract = platform === "win32" ? observedWindowsContract(serialized).contract : nativeContract;
+    : `<?xml version="1.0" encoding="UTF-16"?>\n<Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task"><RegistrationInfo><Description>${xml(marker)}</Description></RegistrationInfo><Triggers><CalendarTrigger><StartBoundary>2000-01-01T${clock.hhmm}</StartBoundary><Enabled>true</Enabled><ScheduleByDay><DaysInterval>1</DaysInterval></ScheduleByDay></CalendarTrigger>${logonXml}</Triggers><Principals><Principal id="Owner">${windowsSid ? `<UserId>${xml(windowsSid)}</UserId>` : ""}<LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals><Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><AllowHardTerminate>true</AllowHardTerminate><StartWhenAvailable>true</StartWhenAvailable><RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable><IdleSettings><StopOnIdleEnd>true</StopOnIdleEnd><RestartOnIdle>false</RestartOnIdle></IdleSettings><AllowStartOnDemand>true</AllowStartOnDemand><Enabled>true</Enabled><Hidden>false</Hidden><RunOnlyIfIdle>false</RunOnlyIfIdle><WakeToRun>true</WakeToRun><ExecutionTimeLimit>${executionTimeLimit}</ExecutionTimeLimit><Priority>7</Priority></Settings><Actions Context="Owner"><Exec><Command>${xml(nodePath)}</Command><Arguments>${xml(args.map((arg) => `"${arg}"`).join(" "))}</Arguments></Exec></Actions></Task>\n`;
+  const observed = platform === "win32" ? observedWindowsContract(serialized, { dailyLogonOwnerSid }) : null;
+  if (observed?.valid === false) throw new Error("the daily task builder produced an invalid native contract");
+  const projectedContract = observed?.contract ?? nativeContract;
   const nativeDefinitionHash = hash(JSON.stringify(immutableNativeContract(platform, projectedContract)));
   return Object.freeze({
     ...payload,
@@ -356,7 +370,9 @@ function requireUnchangedMutationRead(read, identity, expected, message, { defin
 export function reconcileDailyRefreshSchedule(plan, options = {}) {
   const desiredEnabled = options.enabled !== false;
   if (desiredEnabled && (!plan?.ready || !plan?.enabled)) throw new Error("an enabled, ready daily plan is required");
-  const definition = buildDailyRefreshDefinition(plan, options);
+  const definition = buildDailyRefreshDefinition(plan, {
+    ...options, includeOwnerLogon: desiredEnabled && options.includeOwnerLogon !== false,
+  });
   const adapter = adapterFor(plan, options);
   const existing = adapter.read(plan.identity);
   requireOwned(existing);
@@ -420,10 +436,11 @@ export function statusDailyRefreshSchedule(plan, options = {}) {
     ...dailyObservationStatus(plan, { enabled: false }, null, null, options),
     installed: false, enabled: false, verified: true, identity: plan.identity,
   });
-  const expected = buildDailyRefreshDefinition(plan, options);
+  const definitionOptions = { ...options, includeOwnerLogon: options.includeOwnerLogon !== false };
+  const expected = buildDailyRefreshDefinition(plan, definitionOptions);
   const registeredNode = registeredNodeDetails(state.definition, platform, options);
   const registeredPlanDefinition = registeredNode.usable
-    ? buildDailyRefreshDefinition(plan, { ...options, nodePath: registeredNode.path })
+    ? buildDailyRefreshDefinition(plan, { ...definitionOptions, nodePath: registeredNode.path })
     : null;
   const registeredPlanMatches = Boolean(registeredPlanDefinition &&
     state.loaded_definition_matches !== false &&
@@ -849,9 +866,12 @@ function observedMacContract(serialized) {
 }
 
 function definitionFromNative(identity, serialized, platform, options = {}) {
-  const observed = platform === "win32"
+  let observed = platform === "win32"
     ? observedWindowsContract(serialized, options)
     : observedMacContract(serialized);
+  if (platform === "win32" && !observed.valid && identity.principal?.startsWith("sid:")) {
+    observed = observedWindowsContract(serialized, { ...options, dailyLogonOwnerSid: identity.principal.slice(4) });
+  }
   const marker = markerOf(platform === "win32" ? observed.description : serialized, platform === "win32");
   return {
     platform,
@@ -1094,6 +1114,25 @@ export function parseWindowsTaskInventory(output) {
   return Object.freeze(names);
 }
 
+export const windowsTaskIdentity = name => name.toLowerCase();
+
+export function readWindowsTaskInventory(inventory) {
+  if (inventory?.status !== 0 || String(inventory.stderr ?? "").trim()) {
+    throw new DailyRefreshInspectionError();
+  }
+  return parseWindowsTaskInventory(inventory.stdout);
+}
+
+export function windowsTaskAbsenceConfirmed(name, result, inventory, nativeOptions) {
+  // The inventory can omit tasks the caller cannot read. Require the targeted
+  // query to explicitly report absence too. schtasks uses the same exit code
+  // for different failures, so confirm unrecognized messages through COM.
+  if (result.status !== 1 || String(result.stdout ?? "").trim() || readWindowsTaskInventory(inventory)
+    .some(candidate => windowsTaskIdentity(candidate) === windowsTaskIdentity(name))) return false;
+  return /^ERROR: The system cannot find the (?:file|path) specified\.$/u.test(String(result.stderr ?? "").trim()) ||
+    windowsTaskMissingByCode(name, nativeOptions);
+}
+
 function windowsAdapter({ home, spawn, environment, taskSpec = null, onTaskXmlDecode }) {
   const taskName = taskSpec?.name || ((identity) => `\\Financial Brain\\Daily ${identity.id}`);
   const systemRoot = environment.SystemRoot || environment.SYSTEMROOT || environment.WINDIR;
@@ -1145,19 +1184,17 @@ function windowsAdapter({ home, spawn, environment, taskSpec = null, onTaskXmlDe
     return currentUser.name.includes("\\") && currentUser.name.toLowerCase() === user.toLowerCase() ? currentUser.sid : user;
   };
   const read = (identity) => {
-    const result = run(["/Query", "/TN", taskName(identity), "/XML"]);
+    const name = taskName(identity);
+    const result = run(["/Query", "/TN", name, "/XML"]);
     if (result?.status !== 0) {
       const inventory = run(["/Query", "/FO", "CSV", "/NH"]);
-      if (inventory?.status === 0) {
-        const names = parseWindowsTaskInventory(inventory.stdout);
-        if (!names.includes(taskName(identity))) return null;
-      }
+      if (windowsTaskAbsenceConfirmed(name, result, inventory, { spawn, systemRoot, environment: childEnvironment })) return null;
       throw new DailyRefreshInspectionError();
     }
     let serialized;
     try {
       serialized = decodeWindowsTaskXml(result.stdout, {
-        spawn, systemRoot, environment: childEnvironment, taskName: taskName(identity), onDecode: onTaskXmlDecode,
+        spawn, systemRoot, environment: childEnvironment, taskName: name, onDecode: onTaskXmlDecode,
       });
     } catch (cause) {
       throw new DailyRefreshInspectionError(cause?.code === "WINDOWS_TASK_POWERSHELL_RESTRICTED"

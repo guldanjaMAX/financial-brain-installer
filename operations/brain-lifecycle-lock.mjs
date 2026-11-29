@@ -12,12 +12,13 @@ import {
   readFileSync,
   realpathSync,
   readdirSync,
+  rmSync,
   rmdirSync,
   unlinkSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve, win32 as pathWin32 } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 import { spawnSync } from "node:child_process";
@@ -25,6 +26,7 @@ import { restrictWindowsDirectoryToCurrentUser } from "./current-user-file.mjs";
 import { removeFileWithRetrySync, replaceFileWithRetrySync } from "./rename-retry.mjs";
 
 const CURRENT_PROCESS_INSTANCE = `process-lifetime:${randomBytes(16).toString("hex")}`;
+const WINDOWS_PROCESS_START = /^win32:\d{15,20}$/u;
 
 const OWNER_RE = /^owner-(\d+)-([a-f0-9]{32})\.json$/u;
 const OWNER_FILE = "owner.json";
@@ -53,6 +55,7 @@ export function processStartIdentity(pid, {
   platform = process.platform,
   environment = process.env,
   run = spawnSync,
+  windowsProfile,
 } = {}) {
   const numericPid = Number(pid);
   if (!Number.isSafeInteger(numericPid) || numericPid <= 0) return null;
@@ -64,7 +67,11 @@ export function processStartIdentity(pid, {
       const command = `$p = Get-Process -Id ${numericPid} -ErrorAction Stop; [Console]::Out.Write($p.StartTime.ToUniversalTime().Ticks)`;
       const result = run(executable, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", command], {
         encoding: "utf8",
-        env: boundedEnvironment(environment, ["SystemRoot", "WINDIR"]),
+        env: {
+          ...boundedEnvironment(environment, ["SystemRoot", "WINDIR"]),
+          ...(windowsProfile && { USERPROFILE: windowsProfile, APPDATA: windowsProfile,
+            LOCALAPPDATA: windowsProfile, TEMP: windowsProfile, TMP: windowsProfile }),
+        },
         timeout: 5_000,
         windowsHide: true,
       });
@@ -82,6 +89,25 @@ export function processStartIdentity(pid, {
     }
   } catch {}
   return null;
+}
+
+function dailyProcessStartIdentity(pid, { platform }) {
+  // Only the Windows catch-up path uses the OS process-start proof. The
+  // POSIX ps timestamp lacks the precision required to distinguish reuse.
+  if (platform !== "win32" || process.platform !== "win32") return null;
+  // Windows PowerShell can write a startup cache even with -NoProfile.
+  // Give the read-only process query a disposable profile outside the lock.
+  let windowsProfile;
+  try {
+    windowsProfile = mkdtempSync(join(tmpdir(), "brain-process-query-"));
+    return processStartIdentity(pid, { platform, windowsProfile });
+  } catch {
+    return null;
+  } finally {
+    if (windowsProfile) {
+      try { rmSync(windowsProfile, { recursive: true, force: true, maxRetries: 3 }); } catch {}
+    }
+  }
 }
 
 function ownerIsPriorProcessWithContenderPid(owner, contenderProcessInstance) {
@@ -133,7 +159,7 @@ function canonicalManifest(manifestPath) {
   return realpathSync(lexical);
 }
 
-function brainIdentityFromManifest(manifestPath) {
+export function brainIdentityFromManifest(manifestPath) {
   const manifest = canonicalManifest(manifestPath);
   let value;
   try { value = JSON.parse(readFileSync(manifest, "utf8")); } catch {
@@ -254,7 +280,7 @@ export function clearBrainRecoveryFence({
   return true;
 }
 
-function readOwner(path, platform) {
+function readOwner(path, platform, { allowEmpty = false } = {}) {
   let entries;
   try { entries = readdirSync(path, { withFileTypes: true }); } catch (error) {
     if (error?.code === "ENOENT") return null;
@@ -276,7 +302,13 @@ function readOwner(path, platform) {
     throw failure("brain_lifecycle_unsafe", "the Brain lifecycle lock owner is not private");
   }
   let value;
-  try { value = JSON.parse(readFileSync(ownerPath, "utf8")); } catch {
+  try {
+    const contents = readFileSync(ownerPath, "utf8");
+    if (allowEmpty && owners[0].name === OWNER_FILE && state.size === 0 && contents.length === 0) {
+      return { empty: true, path: ownerPath, mtimeMs: state.mtimeMs };
+    }
+    value = JSON.parse(contents);
+  } catch {
     throw failure("brain_lifecycle_unsafe", "the Brain lifecycle lock owner is malformed");
   }
   const pid = match ? Number(match[1]) : value?.pid;
@@ -293,6 +325,8 @@ function readOwner(path, platform) {
     operation: value.operation,
     created_at: createdAt,
     process_instance: typeof value.process_instance === "string" ? value.process_instance : null,
+    process_start: typeof value.process_start === "string" && WINDOWS_PROCESS_START.test(value.process_start)
+      ? value.process_start : null,
     path: ownerPath,
     mtimeMs: state.mtimeMs,
   };
@@ -344,6 +378,7 @@ function acquireLifecycleSlot({
   lockRootOptions = {},
   staleMs = DEFAULT_STALE_MS,
   isOwnerAlive = ownerAlive,
+  identifyProcess = dailyProcessStartIdentity,
   now = () => new Date(),
   removeDirectory = rmdirSync,
   publishOwner = writeFileSync,
@@ -358,7 +393,17 @@ function acquireLifecycleSlot({
     throw new TypeError("a bounded lifecycle operation name is required");
   }
   const path = join(coordinates.root, `brain-lifecycle-${coordinates.identity}.lock`);
+  const recoveryPath = path + ".recovery";
+  const emptyOwnerRecovery = join(recoveryPath, "empty-owner");
   const staleAfter = Math.max(MIN_STALE_MS, Number(staleMs) || 0);
+  const dailyProcessMatch = (owner, live) => {
+    if (operation !== "daily-refresh" || owner.operation !== "daily-refresh" || !live) return null;
+    if (owner.pid === process.pid) return owner.process_instance
+      ? owner.process_instance === CURRENT_PROCESS_INSTANCE : null;
+    const observedStart = owner.process_start && identifyProcess(owner.pid, { platform });
+    return typeof observedStart === "string" && WINDOWS_PROCESS_START.test(observedStart)
+      ? observedStart === owner.process_start : null;
+  };
   const currentTime = () => {
     const value = now();
     if (!(value instanceof Date) || !Number.isFinite(value.getTime())) throw new TypeError("the lifecycle lock clock is invalid");
@@ -388,18 +433,29 @@ function acquireLifecycleSlot({
         token,
         operation: String(operation),
         process_instance: CURRENT_PROCESS_INSTANCE,
+        ...(operation === "daily-refresh" && { process_start: identifyProcess(process.pid, { platform }) }),
         created_at: currentTime().toISOString(),
       });
       // A suspended mkdir winner can resume after empty-directory recovery.
       // Identity checks reject replacement directories; the fixed exclusive
       // slot closes the check-to-write race without adding a second owner.
       assertSameDirectory(path, acquiredDirectory);
-      try { publishOwner(join(path, OWNER_FILE), publication, { encoding: "utf8", flag: "wx", mode: 0o600 }); }
+      // Node's UTF-8 string fast path can skip fsync even with flush enabled.
+      try { publishOwner(join(path, OWNER_FILE), Buffer.from(publication), { flag: "wx", mode: 0o600, flush: true }); }
       catch (error) {
         // A denied shared-slot write may continue privately. Remove only our
         // unchanged, empty directory so it cannot strand a phantom contender.
         try { assertSameDirectory(path, acquiredDirectory); if (readdirSync(path).length === 0) rmdirSync(path); } catch {}
         throw error;
+      }
+      // A paused exclusive writer can finish after a reaper observes its empty
+      // slot. Wait for the reaper before validating publication, and never
+      // unlink a matching receipt while the reaper may still be unlinking it.
+      for (let attempt = 0; lstatSync(emptyOwnerRecovery, { throwIfNoEntry: false }); attempt++) {
+        if (attempt === 20) {
+          throw failure("brain_lifecycle_busy", "the Brain lifecycle lock is being recovered; wait before retrying", { retryable: true });
+        }
+        waitSync(50);
       }
       try {
         assertSameDirectory(path, acquiredDirectory);
@@ -450,35 +506,43 @@ function acquireLifecycleSlot({
           { retryable: true },
         );
       }
-      const owner = readOwner(path, platform);
-      const live = isOwnerAlive(owner.pid);
+      const owner = readOwner(path, platform, { allowEmpty: true });
+      const live = !owner.empty && isOwnerAlive(owner.pid);
       const contenderInstance = CURRENT_PROCESS_INSTANCE;
       const observedAt = currentTime();
       const stale = observedAt.getTime() - owner.mtimeMs > staleAfter;
-      const ownerDead = lifecycleOwnerIsDead({
+      const dailyMatch = dailyProcessMatch(owner, live);
+      const recycled = dailyMatch === false;
+      const ownerDead = owner.empty || lifecycleOwnerIsDead({
         owner,
         live,
         contenderProcessInstance: contenderInstance,
-      });
+      }) || recycled;
       if (stale && ownerDead) {
         // Serialize the entire final observation/removal. Never age-reap this
         // guard: a suspended reaper can resume after any timeout. A crash in
         // recovery requires explicit intervention rather than a second writer.
-        const recoveryPath = path + ".recovery";
         try { mkdirSync(recoveryPath, { mode: 0o700 }); } catch (error) {
           if (error?.code !== "EEXIST") throw error;
           throw failure("brain_lifecycle_busy", "the Brain lifecycle lock is being recovered; wait before retrying", { retryable: true });
         }
+        let recoveringEmptyOwner = false;
         try {
+          if (owner.empty) {
+            // Only an empty-slot reaper can race a publisher in the same
+            // directory. Announce that case before the final owner read.
+            mkdirSync(emptyOwnerRecovery, { mode: 0o700 });
+            recoveringEmptyOwner = true;
+          }
           const recoveryDirectory = lstatSync(path, { bigint: true });
-          const current = readOwner(path, platform);
-          const currentLive = isOwnerAlive(current.pid);
+          const current = readOwner(path, platform, { allowEmpty: true });
+          const currentLive = !current.empty && isOwnerAlive(current.pid);
           const currentStale = currentTime().getTime() - current.mtimeMs > staleAfter;
-          const currentDead = lifecycleOwnerIsDead({
+          const currentDead = current.empty || lifecycleOwnerIsDead({
             owner: current,
             live: currentLive,
             contenderProcessInstance: contenderInstance,
-          });
+          }) || dailyProcessMatch(current, currentLive) === false;
           if (current.token === owner.token && current.mtimeMs === owner.mtimeMs &&
               currentStale && currentDead) {
             assertSameDirectory(path, recoveryDirectory);
@@ -486,7 +550,13 @@ function acquireLifecycleSlot({
             rmdirSync(path);
             continue;
           }
-        } finally { rmdirSync(recoveryPath); }
+        } finally {
+          if (recoveringEmptyOwner) rmdirSync(emptyOwnerRecovery);
+          rmdirSync(recoveryPath);
+        }
+      }
+      if (owner.empty) {
+        throw failure("brain_lifecycle_unsafe", "the Brain lifecycle lock owner is malformed");
       }
       const holderStatus = !live
         ? "The recorded process is no longer running, but the lock is still inside its recovery window."
@@ -506,7 +576,12 @@ function acquireLifecycleSlot({
         "brain_lifecycle_busy",
         `the Brain lifecycle lock is held by ${owner.operation} since ${owner.created_at}. ` +
           guidance,
-        { retryable: true },
+        {
+          retryable: true, reusedDailyPid: recycled,
+          // A heartbeat and a matching process identity are both needed to
+          // leave all observation and receipt writes to the other runner.
+          liveDailyRefresh: !stale && dailyMatch === true,
+        },
       );
     }
   }

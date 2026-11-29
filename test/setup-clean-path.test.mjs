@@ -254,7 +254,7 @@ try {
   // Worker existed, and every error message in that state suggested setup.
   const runningVersion = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
   const liveEvents = [];
-  await cmdSetup(target, {
+  const liveOptions = {
     ask: prompt,
     doctorRunAll: async () => [],
     setupWorkerScriptExists: async () => true,
@@ -267,15 +267,31 @@ try {
     cmdProvision: async () => { liveEvents.push("provision"); },
     cmdMigrate: async () => { liveEvents.push("migrate"); },
     cmdDeploy: async () => { liveEvents.push("deploy"); },
+    ensureSetupDrainSchedule: async (pinnedPath) => {
+      assert.notEqual(pinnedPath, target);
+      assert.deepEqual(JSON.parse(readFileSync(pinnedPath, "utf8")), JSON.parse(readFileSync(target, "utf8")));
+      liveEvents.push("schedule");
+    },
     cmdSecrets: async () => { liveEvents.push("secrets"); },
     cmdDrain: async () => { liveEvents.push("drain"); },
     cmdHealth: async (_path, options) => { liveEvents.push(options.reachOnly ? `health:${options.expectDrainMode}` : "health:durable"); },
     wireAgents: async () => { liveEvents.push("wire"); return { wired: [], failures: [], skipped: [] }; },
     backlogCount: async () => 0,
     installedManifestOptions,
-  });
-  assert.deepEqual(liveEvents, ["verify", "provision", "secrets", "drain", "health:durable", "wire"],
+  };
+  await cmdSetup(target, liveOptions);
+  assert.deepEqual(liveEvents, ["verify", "provision", "schedule", "secrets", "drain", "health:durable", "wire"],
     "a live brain on this release is neither paused, migrated nor redeployed by setup");
+
+  liveEvents.length = 0;
+  await assert.rejects(cmdSetup(target, {
+    ...liveOptions,
+    ensureSetupDrainSchedule: async () => {
+      liveEvents.push("schedule");
+      throw new Error("fixture schedule check refused");
+    },
+  }), /fixture schedule check refused/);
+  assert.deepEqual(liveEvents, ["verify", "provision", "schedule"]);
 
   // On another release, setup names the right tool and touches nothing.
   const otherEvents = [];

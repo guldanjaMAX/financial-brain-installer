@@ -59,19 +59,24 @@ export function moneyQueryEvidence({ snapshot, decisions = [], period = null, ac
   const conflicts=scoped(snapshot.conflicts,period,accountSlugs);
   const duplicateDollars = new Map();
   // Membership duplicate decisions price each extra copy once. Same-day and
-  // shifted same-mask overlaps without such a decision stay review candidates:
-  // a copy in another account record is priced by its dollar share, while
-  // equal postings repeated inside one account keep a flat review cost.
+  // shifted overlaps can expose additional copies. A copy in another account
+  // record is priced by its dollar share, while equal postings repeated
+  // inside one account keep a flat review cost.
   const repeatDollars = new Map(), addTo = (map,r,minor) => map.set(key(r),(map.get(key(r)) ?? 0)+minor);
   for(const r of rows)if(membership.get(r.id)?.duplicate_minor)addTo(duplicateDollars,r,membership.get(r.id).duplicate_minor);
   const selectedIds=new Set(rows.map(r=>r.id));
   for (const group of moneyOverlapGroups(snapshot.historyRows||snapshot.rows,selectedIds)) {
     const affected=group.filter(r=>selectedIds.has(r.id));
-    if(affected.some(r=>membership.get(r.id)?.duplicate_minor))continue;
     const slugs=[...new Set(group.map(r=>r.account_slug))].sort();
-    let remaining=moneyOverlapMinor(group,selectedIds);
+    // A marked pair covers only the dollars already attributed to its copy.
+    // Price the rest of the component without attributing any row twice.
+    const markedMinor = r => BigInt(membership.get(r.id)?.duplicate_minor ?? 0);
+    let remaining = moneyOverlapMinor(group, selectedIds) - affected.reduce((sum, r) => sum + markedMinor(r), 0n);
     for (const r of affected) {
-      const minor=Number(remaining<BigInt(r.amount_minor)?remaining:BigInt(r.amount_minor));
+      if (remaining <= 0n) break;
+      const capacity = BigInt(r.amount_minor) - markedMinor(r);
+      if (capacity <= 0n) continue;
+      const minor = Number(remaining < capacity ? remaining : capacity);
       addTo(duplicateDollars,r,minor);
       if(slugs.length===1)addTo(repeatDollars,r,minor);
       remaining-=BigInt(minor);

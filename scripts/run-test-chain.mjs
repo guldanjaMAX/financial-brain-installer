@@ -7,11 +7,24 @@ const ALLOWED_NODE_FLAGS = new Set(["--no-warnings", "--test"]);
 const TEST_MODULE = /^(?:eval|scripts|test|worker\/test)\/[A-Za-z0-9._/-]+\.mjs$/u;
 
 export const RUNNER_TEST_COMMAND = "node test/test-chain-runner.test.mjs";
+const INTEGRATION_TEST_COMMANDS = [
+  "node --test test/imessage-capture-repair.test.mjs",
+  "node --test test/acceptance-review-state-1126.test.mjs test/daily-bank-budget-1126.test.mjs test/doctor-errors-field-1126.test.mjs test/source-inventory-help-address-1126.test.mjs",
+  "node --test worker/test/drive-quiet-day-1126.test.mjs worker/test/refusal-reason-lead-1126.test.mjs worker/test/reliability-alerts-review-1126.test.mjs worker/test/repair-keeps-sync-1126.test.mjs worker/test/simplefin-import-dup-flag-1126.test.mjs",
+];
+
 // Commands added after the legacy 8,427-byte npm script was frozen. The graph
 // regression projects these out so it can keep asserting the exact original
 // 172-command chain and order. Add to this list when you add a test; never
 // weaken the projection itself.
 export const POST_LAUNCHER_TEST_COMMANDS = Object.freeze([
+  "node --test test/support-send.test.mjs",
+  "node --test test/google-company-client.test.mjs",
+  "node --test worker/test/answer-selfcheck.test.mjs",
+  "node --test test/answer-selfcheck-lines.test.mjs",
+  "node --test worker/test/money-overview-size.test.mjs",
+  "node --test test/cloudflare-device-setup.test.mjs",
+  "node --test test/gmail-stuck.test.mjs test/gmail-stale-daily.test.mjs",
   "node --test test/windows-current-launchers.test.mjs",
   "node --test test/owner-checklist.test.mjs",
   "node --test test/brain-domain-save.test.mjs",
@@ -23,6 +36,8 @@ export const POST_LAUNCHER_TEST_COMMANDS = Object.freeze([
   "node --test test/calendar-add-only.test.mjs",
   "node --test test/brain-lifecycle-lock-fallback-1117.test.mjs",
   "node --test worker/test/money-account-disclosures.test.mjs",
+  "node --test test/repair-core.test.mjs",
+  "node --test test/repair-guard.test.mjs",
   "node --test test/conf-hide-1117.test.mjs",
   "node --test test/gmail-refused-cursor-1117.test.mjs",
   "node --test worker/test/browser-error-pages.test.mjs",
@@ -314,6 +329,7 @@ export const POST_LAUNCHER_TEST_COMMANDS = Object.freeze([
   "node --test test/clean-brain-codes.test.mjs",
   "node --test test/windows-keyring-console.test.mjs",
   "node --test test/windows-keyring-real.test.mjs",
+  "node --test test/windows-space-profile-keyring.test.mjs",
   "node test/migration-slow-apply.test.mjs",
   "node --test test/source-inventory-pages.test.mjs",
   "node --test test/update-faults.test.mjs",
@@ -372,6 +388,7 @@ export const POST_LAUNCHER_TEST_COMMANDS = Object.freeze([
   "node --test test/daily-refresh-plan.test.mjs",
   "node --test test/brain-lifecycle-lock.test.mjs",
   "node --test test/brain-lifecycle-release.test.mjs",
+  "node --test test/daily-catchup-0436.test.mjs",
   "node --test test/daily-refresh-scheduler.test.mjs",
   "node --test test/daily-review.test.mjs",
   "node --test test/windows-daily-refresh-native.test.mjs",
@@ -555,6 +572,7 @@ export const POST_LAUNCHER_TEST_COMMANDS = Object.freeze([
   "node --no-warnings --test worker/test/plaid-reassignment-ui-handler.test.mjs",
   "node --no-warnings --test test/bank-feed-replace-keys.test.mjs",
   "node --no-warnings --test worker/test/simplefin-bank-feed.test.mjs",
+  "node --no-warnings --test worker/test/simplefin-balance-proof.test.mjs",
   "node --no-warnings --test worker/test/simplefin-business.test.mjs",
   "node --no-warnings --test worker/test/simplefin-identity-upgrade.test.mjs",
   "node --test worker/test/simplefin-plaid-parity.test.mjs",
@@ -581,6 +599,7 @@ export const POST_LAUNCHER_TEST_COMMANDS = Object.freeze([
   "node --no-warnings --test worker/test/bank-activity-scheduled.test.mjs",
   "node --no-warnings --test worker/test/custom-api-scripted.test.mjs",
   "node --no-warnings --test test/custom-api-cli.test.mjs",
+  "node --no-warnings --test test/custom-api-known-moves.test.mjs",
   "node --no-warnings --test test/custom-api-schema-compat.test.mjs",
   "node --no-warnings --test test/windows-dpapi-launch-retry.test.mjs",
   // Legacy default-profile sign-in stays readable on a keyring-enabled machine.
@@ -601,6 +620,7 @@ export const POST_LAUNCHER_TEST_COMMANDS = Object.freeze([
   "node --test test/update-key-preflight.test.mjs",
   "node --test test/update-key-auth-repair.test.mjs",
   "node --test test/answer-setup-copy.test.mjs",
+  "node --test test/google-pilot.test.mjs",
   "node --test test/anthropic-connect.test.mjs",
   "node --test test/partb-recovery-contract.test.mjs",
   "node --test worker/test/anthropic-answer-setup.test.mjs",
@@ -613,8 +633,12 @@ export const POST_LAUNCHER_TEST_COMMANDS = Object.freeze([
   // before the credential gate sees it, so one event cannot fail the sync.
   "node --test test/google-calendar-url-passcode.test.mjs",
   "node --no-warnings --test worker/test/scanned-evidence.test.mjs",
+  ...INTEGRATION_TEST_COMMANDS,
 ]);
 export const TEST_COMMANDS = Object.freeze([
+  "node --test worker/test/answer-selfcheck.test.mjs",
+  "node --test test/answer-selfcheck-lines.test.mjs",
+  "node --test worker/test/money-overview-size.test.mjs",
   "node --test test/windows-current-launchers.test.mjs",
   "node --test test/owner-checklist.test.mjs",
   "node --test test/brain-domain-save.test.mjs",
@@ -728,6 +752,7 @@ export const TEST_COMMANDS = Object.freeze([
   "node --test test/daily-refresh-plan.test.mjs",
   "node --test test/brain-lifecycle-lock.test.mjs",
   "node --test test/brain-lifecycle-release.test.mjs",
+  "node --test test/daily-catchup-0436.test.mjs",
   "node --test test/daily-refresh-scheduler.test.mjs",
   "node --test test/daily-review.test.mjs",
   "node --test test/windows-daily-refresh-native.test.mjs",
@@ -914,7 +939,10 @@ export const TEST_COMMANDS = Object.freeze([
   "node --no-warnings test/diagnose.test.mjs",
   "node --no-warnings test/fts-stopwords.test.mjs",
   "node test/support-journal.test.mjs",
+  "node --test test/support-send.test.mjs",
   "node test/support-recovery.test.mjs",
+  "node --test test/repair-core.test.mjs",
+  "node --test test/repair-guard.test.mjs",
   "node test/admin-key-file.test.mjs",
   "node test/admin-key-rotation.test.mjs",
   "node --no-warnings --test test/setup-secrets-write-timeout.test.mjs",
@@ -969,6 +997,7 @@ export const TEST_COMMANDS = Object.freeze([
   "node test/google-calendar.test.mjs",
   "node --test test/google-calendar-url-passcode.test.mjs",
   "node test/google-auth-storage.test.mjs",
+  "node --test test/google-company-client.test.mjs",
   "node test/google-drive.test.mjs",
   "node --test worker/test/cert-followup-1114.test.mjs",
   "node --test worker/test/integration-cand6-newest-1114.test.mjs",
@@ -1205,10 +1234,12 @@ export const TEST_COMMANDS = Object.freeze([
   "node --no-warnings test/bootstrap-status.test.mjs",
   "node --no-warnings test/client-experience-packet.test.mjs",
   "node --no-warnings test/cloudflare-account-bootstrap.test.mjs",
+  "node --test test/cloudflare-device-setup.test.mjs",
   "node --no-warnings test/cloudflare-oauth-session.test.mjs",
   "node --test test/windows-update-signin.test.mjs",
   "node --test test/windows-keyring-console.test.mjs",
   "node --test test/windows-keyring-real.test.mjs",
+  "node --test test/windows-space-profile-keyring.test.mjs",
   "node --no-warnings test/field-prepare.test.mjs",
   "node --no-warnings test/full-history-privacy.test.mjs",
   "node --no-warnings test/gmail-incremental-policy.test.mjs",
@@ -1235,6 +1266,7 @@ export const TEST_COMMANDS = Object.freeze([
   "node --test worker/test/ledger-vendor-prefix-identity.test.mjs",
   "node --test worker/test/ledger-vendor-guard-composition.test.mjs",
   "node --test worker/test/money-simplefin-questions-0421.test.mjs",
+  "node --test test/gmail-stuck.test.mjs test/gmail-stale-daily.test.mjs",
   "node --test test/gmail-batch-1114.test.mjs",
   "node --test test/gmail-rate-limit.test.mjs",
   "node --test test/gmail-liveness-1115.test.mjs",
@@ -1342,6 +1374,7 @@ export const TEST_COMMANDS = Object.freeze([
   "node --no-warnings --test worker/test/plaid-reassignment-ui-handler.test.mjs",
   "node --no-warnings --test test/bank-feed-replace-keys.test.mjs",
   "node --no-warnings --test worker/test/simplefin-bank-feed.test.mjs",
+  "node --no-warnings --test worker/test/simplefin-balance-proof.test.mjs",
   "node --no-warnings --test worker/test/simplefin-business.test.mjs",
   "node --no-warnings --test worker/test/simplefin-identity-upgrade.test.mjs",
   "node --test worker/test/simplefin-plaid-parity.test.mjs",
@@ -1363,6 +1396,7 @@ export const TEST_COMMANDS = Object.freeze([
   "node --no-warnings --test worker/test/custom-api-scheduled.test.mjs",
   "node --no-warnings --test worker/test/custom-api-scripted.test.mjs",
   "node --no-warnings --test test/custom-api-cli.test.mjs",
+  "node --no-warnings --test test/custom-api-known-moves.test.mjs",
   "node --no-warnings --test test/custom-api-schema-compat.test.mjs",
   "node --no-warnings --test test/windows-dpapi-launch-retry.test.mjs",
   // Optional answers and update fail-safe regressions added for 0.4.19.
@@ -1371,6 +1405,7 @@ export const TEST_COMMANDS = Object.freeze([
   "node --test test/update-key-preflight.test.mjs",
   "node --test test/update-key-auth-repair.test.mjs",
   "node --test test/answer-setup-copy.test.mjs",
+  "node --test test/google-pilot.test.mjs",
   "node --test test/anthropic-connect.test.mjs",
   "node --test test/partb-recovery-contract.test.mjs",
   "node --test worker/test/anthropic-answer-setup.test.mjs",
@@ -1379,6 +1414,7 @@ export const TEST_COMMANDS = Object.freeze([
   "node --test test/doctor-anthropic-secret.test.mjs",
   "node --test test/fix-update-0419-ledger.test.mjs",
   "node --test test/fix-0419-partner-r1.test.mjs",
+  ...INTEGRATION_TEST_COMMANDS,
 ]);
 
 export function parseTestCommand(command) {

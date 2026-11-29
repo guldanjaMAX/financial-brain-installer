@@ -46,7 +46,8 @@ function starterState(source) {
 
 function liveState(source) {
   source ||= {};
-  if (source.state === "indexing") return "catching_up";
+  if (source.state === "indexing" || source.continuation === "catching_up" ||
+      source.continuation === "checking_saved_mail") return "catching_up";
   if (["broken", "review", "stale"].includes(source.state)) return "stale";
   if (source.state === "ok" && source.expected_every_days !== null) return "current";
   return "unavailable";

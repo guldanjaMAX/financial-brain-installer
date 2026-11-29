@@ -91,7 +91,7 @@ for (const problem of ["failed", "rate-limited", "review", "Gmail continuation",
       runSource: async ({ key }, { deadlineAt }) => {
         assert.equal(deadlineAt, start + 45 * 60_000);
         calls.push(key);
-        if (key === "drive" && problem === "budget") clock = deadlineAt;
+        if (key === "drive" && problem === "budget") clock = deadlineAt + 60_000;
         if (key !== "gmail") return { status: "complete" };
         if (problem === "Gmail continuation") {
           assert.ok(calls.filter(sourceKey => sourceKey === "gmail").length <= 32,
@@ -1381,6 +1381,34 @@ test("daily logs rotate at a fixed bound, stay private, and refuse links or fail
   assert.equal(aclCalls, 3, "the green control restricts both directory and file");
 });
 
+for (const [scenario, runs, expectedError] of [
+  ["recovered", [["failed", "One or more daily sources failed or did not prove freshness."], ["complete", null]], null],
+  ["failed", [["failed", "Daily refresh failed before completion. Inspect the schedule and source authorization."],
+    ["failed", "One or more daily sources failed or did not prove freshness."]], "One or more daily sources failed or did not prove freshness."],
+  ["all complete", [["complete", null], ["complete", null]], null],
+  ["no records", [], null],
+  ["partial with an error", [["partial", "One or more daily sources failed or did not prove freshness."]], "One or more daily sources failed or did not prove freshness."],
+  ["partial without an error", [["failed", "One or more daily sources failed or did not prove freshness."], ["partial", null]], null],
+  ["complete with an error", [["complete", "One or more daily sources failed or did not prove freshness."]], null],
+]) {
+  test(`daily observation reports the newest run's error for ${scenario}`, async (t) => {
+    const { dailyObservationStatus, readDailyObservation } = await import("../operations/daily-refresh-observation.mjs");
+    const home = mkdtempSync(join(tmpdir(), "daily-last-error-"));
+    t.after(() => rmSync(home, { recursive: true, force: true }));
+    const options = { home, platform: "darwin" };
+    for (const [index, [result, error]] of runs.entries()) {
+      appendDailyObservation(plan.identity, {
+        started_at: new Date(Date.UTC(2026, 0, index + 1)).toISOString(),
+        completed_at: new Date(Date.UTC(2026, 0, index + 1, 1)).toISOString(),
+        result,
+        error,
+      }, options);
+    }
+    assert.equal(readDailyObservation(plan.identity, options).last_error, expectedError);
+    assert.equal(dailyObservationStatus(plan, { enabled: false }, null, true, options).last_error_line, expectedError);
+  });
+}
+
 test("daily CLI records a planner authorization failure before source execution", async () => {
   const { readDailyObservation } = await import("../operations/daily-refresh-observation.mjs");
   const { dailyRefreshIdentity } = await import("../operations/daily-refresh-plan.mjs");
@@ -1719,7 +1747,7 @@ test("inventory outages run eligible legs, retain holds and never claim fresh", 
       assert.equal(source.reason_code, "source_inventory_unavailable");
       assert.notEqual(result.status, "complete");
       assert.ok(!JSON.stringify(result).includes("private detail"));
-      assert.match(source.help, /06-runbook-top-ten-failures\.md#source-inventory-is-unavailable$/);
+      assert.equal(source.help, "https://financialbrain.ai/help/SOURCE_INVENTORY_UNAVAILABLE");
     }
   }
 });
@@ -1951,3 +1979,96 @@ test("daily CLI suites keep the ambient home log canary byte-identical", () => {
     rmSync(sandbox, { recursive: true, force: true });
   }
 });
+
+test("daily reconciles missing Messages capture after releasing its lifecycle lease", async (t) => {
+  const sandbox = mkdtempSync(join(tmpdir(), "daily-messages-"));
+  t.after(() => rmSync(sandbox, { recursive: true, force: true }));
+  const manifestPath = join(sandbox, "brain.manifest.json");
+  const events = [];
+  writeFileSync(manifestPath, JSON.stringify({ corpora: { imessage: { enabled: true } } }));
+  const result = await runDailyRefreshCli(manifestPath, {
+    home: sandbox,
+    platform: "darwin",
+    buildPlan: () => ({ ...plan, sources: [] }),
+    acquireLock: () => ({ assertOwned() {}, release: () => events.push("release") }),
+    readUpdateTransaction: () => null,
+    writeReceipt: () => {},
+    silent: true,
+    imessageRepair: {
+      reserve: () => ({ assertOwned() {}, release() {} }),
+      fence: () => null,
+      optedIn: () => true,
+      readWatermark: () => events.includes("catch-up") ? 2 : 1,
+      install: () => events.push("install"),
+      inspect: () => {
+        events.push("inspect");
+        return events.includes("install")
+          ? { enabled: true, installed: true, loaded: true, exact: true }
+          : { enabled: true, absent: true };
+      },
+      run: () => { events.push("catch-up"); return { highWater: 2, accepted: 1, complete: true }; },
+    },
+  });
+  assert.deepEqual(events, ["release", "inspect", "install", "inspect", "catch-up"]);
+  assert.equal(result.imessage_capture.status, "delivered");
+});
+
+const fixtureOutageDiagnostic = {
+  stage: "request", failure_class: "temporary", http_status: 503,
+  mode: "freshness", pages_read: 0, retry_exhausted: true,
+};
+
+for (const status of ["complete", "failed"]) {
+  test(`daily attention preserves loader status ${status} with independently unknown freshness`, async () => {
+    let runs = 0;
+    let reads = 0;
+    const failures = [];
+    const result = await runDailyRefresh({
+      plan,
+      acquireLock: () => ({ assertOwned() {}, release() {} }),
+      runSource: async () => { runs++; return { status }; },
+      readFreshness: async () => {
+        reads++;
+        throw Object.assign(new Error("fixture outage"), { inventoryDiagnostic: fixtureOutageDiagnostic });
+      },
+      writeFailureLog: entry => failures.push(entry),
+      now: () => new Date("2026-10-02T00:00:00.000Z"),
+    });
+    assert.equal(runs, 1);
+    assert.equal(reads, 2);
+    assert.equal(result.sources[0].status, status === "failed" ? "failed" : "unavailable");
+    assert.equal(result.sources[0].freshness_state, "unknown");
+    assert.equal(result.sources[0].check_verified, false);
+    assert.equal(failures.length, 1);
+    const attention = result.schedule_attention.join("\n");
+    assert.match(attention, /run the source status check again/i);
+    if (status === "failed") {
+      assert.match(attention, /refresh failed or refused its work.*try this source again/i);
+      assert.match(attention, /freshness is unknown/i);
+    } else {
+      assert.doesNotMatch(attention, /refresh failed/);
+    }
+  });
+}
+
+for (const afterFails of [false, true]) {
+  test(`daily inventory diagnostics describe the latest failed observation (follow-up failed: ${afterFails})`, async () => {
+    let reads = 0;
+    const result = await runDailyRefresh({
+      plan,
+      acquireLock: () => ({ assertOwned() {}, release() {} }),
+      runSource: async () => ({ status: "complete" }),
+      readFreshness: async () => {
+        reads++;
+        if (reads === 1) throw Object.assign(new Error("fixture baseline outage"), { inventoryDiagnostic: fixtureOutageDiagnostic });
+        if (afterFails) throw new Error("fixture unclassified outage");
+        return {};
+      },
+      now: () => new Date("2026-10-02T00:00:00.000Z"),
+    });
+    assert.equal(reads, 2);
+    assert.equal(result.sources[0].freshness_state, "unknown");
+    assert.equal(result.sources[0].check_verified, false);
+    assert.deepEqual(result.sources[0].freshness_diagnostic, afterFails ? undefined : fixtureOutageDiagnostic);
+  });
+}

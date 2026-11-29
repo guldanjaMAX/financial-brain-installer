@@ -604,8 +604,18 @@ export async function parseEmailMessage(buf) {
 }
 
 register(".eml", async (buf) => {
-  const parsed = await parseEmailMessage(buf);
-  return parsed.error ? { text: null, error: parsed.error } : { text: parsed.text };
+  try {
+    const parsed = await parseEmailMessage(buf);
+    return parsed.error ? { text: null, error: parsed.error, code: "email_unreadable" } : { text: parsed.text };
+  } catch (error) {
+    // The parser's content limits are deterministic. Other extractor failures
+    // remain recoverable and must not settle an unread Gmail identity.
+    if (!["EMAXHEADERSIZE", "EMAXPARTCOUNT", "EMAXNESTINGDEPTH", "EMAXFORWARDEDADDRESSES"].includes(error?.code)) throw error;
+    if (error.code === "EMAXHEADERSIZE") {
+      return { text: null, error: "the message exceeded the email header size limit", code: "email_unreadable" };
+    }
+    return { text: null, error: "the message exceeded an email parser limit", code: "email_unreadable" };
+  }
 }, "email");
 
 /* ---------------------------------------------------------- mail archives */

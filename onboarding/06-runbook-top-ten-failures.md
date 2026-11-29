@@ -30,20 +30,14 @@ On Windows, `CLOUDFLARE_KEYRING_UNAVAILABLE` means the encrypted-storage step st
 the browser opened. `binding_missing` means Wrangler's Windows native binding is
 absent or cannot load; `npx_unavailable` means the Node.js launcher is unavailable;
 `timeout` means the step ran out of time. For `other`, an owner-console run points
-to Wrangler's output above for technician review. A run without a console gives
-the PowerShell command below; technician review follows only if that visible run
-still fails. Captured Wrangler output is wiped, never copied into
+to the console output for technician review. A run without a console asks the
+owner to retry in visible PowerShell. Captured Wrangler output is wiped, never copied into
 the support journal. Run `brain support --explain CLOUDFLARE_KEYRING_UNAVAILABLE`
 for the same guidance.
 
-On Windows, in a visible PowerShell window as the same user, run:
-
-```powershell
-$env:CLOUDFLARE_AUTH_USE_KEYRING='true'; & npx.cmd --yes wrangler@4.131.1 auth keyring enable --env-file=NUL
-Remove-Item Env:CLOUDFLARE_AUTH_USE_KEYRING
-```
-
-Then retry the same Brain command. For `npx_unavailable`, repair the supported
+On Windows, retry the same Brain command in a visible PowerShell window as the
+same user. Brain uses the per-user keyring binding directory even when the
+Windows profile path contains spaces. For `npx_unavailable`, repair the supported
 Node.js installation first. The binding download needs npm registry access;
 Windows Smart App Control may block its native binary. Each Windows user repeats
 this once. If the command remains blocked, stop for technician review. A browser
@@ -930,7 +924,9 @@ After a successful note write, the installer makes a best-effort cleanup of
 safe expired and overflow notes. Fresh or concurrently written notes are left
 alone, and cleanup failure never changes the command's original result.
 
-For an installer or scheduled-refresh problem, review the exact sanitized record first:
+For an installer or scheduled-refresh problem, say **Help with my Brain** or
+use `brain support --send` to review the short help note and choose whether to
+send it. Local inspection and export use the exact sanitized journal record:
 
 ```bash
 brain support --preview

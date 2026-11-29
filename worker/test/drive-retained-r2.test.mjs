@@ -163,7 +163,7 @@ test('DRIVE-R4: backup-first procedure and disposable restore preserve database 
   assert.ok(RECOVERY_EXPORT_TABLES.includes('retained_ingest_activations'));
   const f = fixture(); t.after(() => { t.diagnostic(workCounts(f)); f.db.close(); });
   assert.equal((await f.ingest(f.envelope('Accepted evidence before the canary.'))).created, 1);
-  const dir = mkdtempSync(join(process.env.HOME, 'restore-'));
+  const dir = mkdtempSync(join(tmpdir(), 'restore-'));
   const saved = join(dir, 'database.sqlite'), restored = join(dir, 'restored.sqlite');
   const checkpoint = join(dir, 'checkpoint.json'), savedCheckpoint = join(dir, 'checkpoint-backup.json');
   const before = JSON.stringify({ version:1, done:{ 'drive:record':'accepted' }, skipped:{}, sync_token:'before-page' });
@@ -202,10 +202,10 @@ test('paired-runtime capability read rejects paused and old schemas before any w
   const request = (url, options) => { decisions++; return worker.fetch(new Request(url, options), f.env, {}); };
   await verifyDriveIncrementalWorker('https://owner.invalid', f.env.ADMIN_KEY, { request });
   f.env.VECTOR_DRAIN_MODE = 'paused-for-upgrade';
-  await assert.rejects(verifyDriveIncrementalWorker('https://owner.invalid', f.env.ADMIN_KEY, { request }), /protocol unavailable/);
+  await assert.rejects(verifyDriveIncrementalWorker('https://owner.invalid', f.env.ADMIN_KEY, { request }), /writes_paused is true/);
   delete f.env.VECTOR_DRAIN_MODE;
   f.db.exec('UPDATE install_state SET schema_version=64 WHERE id=1');
-  await assert.rejects(verifyDriveIncrementalWorker('https://owner.invalid', f.env.ADMIN_KEY, { request }), /protocol unavailable/);
+  await assert.rejects(verifyDriveIncrementalWorker('https://owner.invalid', f.env.ADMIN_KEY, { request }), /HTTP 200.*schema_version.*paired Worker update/);
   assert.equal(decisions, 3, 'all real authenticated capability decisions reached');
   assert.ok(!f.calls.some(sql => /INSERT INTO (?:chunks|retained_ingest_stages|sync_runs)/.test(sql)));
 });
@@ -328,7 +328,7 @@ test('real CLI page recovery composes with retained D1 activation and the real b
   const f = fixture(); t.after(() => { t.diagnostic(workCounts(f)); f.db.close(); });
   assert.equal((await f.ingest(f.envelope(oldText))).created, 1);
   const accepted = f.text();
-  const directory = mkdtempSync(join(process.env.HOME, 'composed-'));
+  const directory = mkdtempSync(join(tmpdir(), 'composed-'));
   const manifestPath = join(directory, 'manifest.json'), statePath = join(directory, '.brain-ingest-drive.json');
   const keyPath = join(directory, '.brain-admin-key');
   writeFileSync(keyPath, f.env.ADMIN_KEY, { mode:0o600 });
@@ -345,7 +345,8 @@ test('real CLI page recovery composes with retained D1 activation and the real b
     FOLDER_MIME:'application/vnd.google-apps.folder', driveVersion:()=> 'next-version',
     startPageToken:async()=> { throw new Error('unexpected reseed'); },
     listChangePage:async(_get,token)=> { feedReads++; return { changes:token==='prior-page'?[{ fileId:file.id,file }]:[],nextToken:'next-page',terminal:true }; },
-    getFileMetadata:async()=>file, isPermanentFileFailure:()=>false,
+    getFileMetadata:async(_get,id)=>id==='reviewed' ? { id, mimeType:'application/vnd.google-apps.folder' } : file,
+    isPermanentFileFailure:()=>false,
     changeScope:async()=>({ inScope:true,rootIds:['reviewed'],folders:{} }), folderPathFor:()=>'', exclusionReason:()=>null,
     toEnvelope:async()=>({ envelope:f.envelope(newText),version:'next-version' }),
   };
@@ -389,7 +390,7 @@ async function driveFeedFixture(t, f, ids) {
   const ingest = await import('../../ingest/run.mjs');
   const { mkdtempSync, writeFileSync } = await import('node:fs');
   const { join } = await import('node:path');
-  const directory = mkdtempSync(join(process.env.HOME, 'r3-feed-'));
+  const directory = mkdtempSync(join(tmpdir(), 'r3-feed-'));
   const manifestPath = join(directory, 'manifest.json'), statePath = join(directory, '.brain-ingest-drive.json');
   const keyPath = join(directory, '.brain-admin-key'), launchctl = join(directory, 'launchctl-fixture');
   writeFileSync(keyPath, f.env.ADMIN_KEY, { mode:0o600 });
@@ -408,7 +409,8 @@ async function driveFeedFixture(t, f, ids) {
     listChangePage:async(_get, token)=> { feeds++; return token === 'prior-page'
       ? { changes:ids.map(id => ({ fileId:id,file:files.get(id) })),nextToken:'next-page',terminal:true }
       : { changes:[],nextToken:token,terminal:true }; },
-    getFileMetadata:async(_get,id)=>files.get(id), isPermanentFileFailure:()=>false,
+    getFileMetadata:async(_get,id)=>id==='reviewed' ? { id, mimeType:'application/vnd.google-apps.folder' } : files.get(id),
+    isPermanentFileFailure:()=>false,
     changeScope:async()=>({ inScope:true,rootIds:['reviewed'],folders:{} }), folderPathFor:()=>'', exclusionReason:()=>null,
     toEnvelope:async(_get,file)=> { preparations++; return {
       envelope:{ ...f.envelope(`Current evidence for ${file.id}.`),source_id:file.id },version:'next-version' }; },
@@ -488,7 +490,8 @@ async function realDriveFeed(t, f, ids = ['record','addition']) {
     return media ? new Response(content) : Response.json(files.get(id));
   }};
   h.options.drive=new Proxy(drive,{get(target,name){
-    if (['getFileMetadata','startPageToken'].includes(name)) return (...args)=>target[name](...args,opts);
+    if (name==='startPageToken') return get=>target[name](get,opts);
+    if (name==='getFileMetadata') return (get,id,config)=>target[name](get,id,{...opts,...config});
     if (name==='listChangePage') return (get,token,config)=>target[name](get,token,{...config,...opts});
     if (name==='changeScope') return (get,file,config)=>target[name](get,file,{...config,opts});
     if (name==='toEnvelope') return (get,file,config)=>target[name](get,file,config,opts);
@@ -893,7 +896,7 @@ test('DRIVE-R11: healthy held metadata is a passing later-feed control', async t
   assert.ok(h.state().drive_pending_removals['drive:record']); noDriveDelete(f);
 });
 
-test('DRIVE-R11: retry time exhaustion durably gives the next ordinary run a feed turn', async t => {
+test('DRIVE-R11: retry time exhaustion durably gives the next manual window a feed turn', async t => {
   const { f, h } = await obsoleteFamily(t);
   h.pages.set('next-page', { changes:[laterFile(h)], newStartPageToken:'later-page' });
   h.faults.set('record', { status:503, reason:'backendError' });
@@ -908,12 +911,11 @@ test('DRIVE-R11: retry time exhaustion durably gives the next ordinary run a fee
     };
     return target[key];
   } });
-  await h.run().catch(() => {});
+  const result = await h.run();
   assert.equal(h.calls.filter(c => c.id === 'record' && !c.media).length, 2, 'budget-consuming retry reached');
   const saved = h.state();
   assert.ok(saved.drive_failures['drive:record'], 'failed retry checkpointed');
-  const result = await h.run();
-  assert.equal(result.created, 1, 'restart reserves execution of feed within its own budget');
+  assert.equal(result.created, 1, 'the next window reserves execution of the feed within its own budget');
   assert.equal(result.complete, false); assert.equal(h.state().sync_token, 'later-page');
   noDriveDelete(f);
 });
@@ -1211,7 +1213,10 @@ async function pendingOcrFeed(t, { healthy = false, exhaustBudget = false } = {}
   t.after(()=>t.diagnostic(JSON.stringify(counts)));
   let clock = Date.parse('2026-11-01T00:00:00.000Z'), ocrClock = clock, repaired = healthy;
   h.options.driveNow = () => clock;
-  if (exhaustBudget) h.options.driveLimits = { timeBudgetMs:10 };
+  if (exhaustBudget) {
+    h.options.driveLimits = { timeBudgetMs:10 };
+    h.options.ingestDeadlineAt = clock + 60_000;
+  }
   h.options.makeOcrCallback = args => makeOcrCallback({ ...args, attempts:1, now:()=>ocrClock,
     sleep:async ms => { ocrClock += ms; }, random:()=>0, onRetry:()=>{}, onSkip:()=>{}, onPage:()=>{},
     httpImpl:async (input, init) => {

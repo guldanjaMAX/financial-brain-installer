@@ -67,6 +67,7 @@ eval/eval.config.local.json
 # secret. Atomic writes briefly create the matching residue beside them.
 .brain-admin-key
 .brain-admin-key.tmp-*
+financial-brain-google-client.json
 
 # Live Drive lifecycle receipts contain the private remote file id. The eight
 # character classes intentionally match only the harness's validated hex id.
@@ -147,3 +148,5 @@ machine-prep/installers/windows/handoff-windows.url
 # Private Claude reconnect backups and pending route proof markers.
 *.brain-mcp-backup
 *.claude-route-pending
+.brain-ingest-imessage.json.capture-proof
+.brain-ingest-imessage.json.capture-proof.tmp-*

@@ -11,7 +11,7 @@ const validDatabase = value => /^[a-f0-9]{32}$/.test(value?.instance) && /^[a-f0
  * An ordinary write may restart it conservatively, just as a restore does.
  */
 export async function revalidateIngestProgress({ state, source, proofs, checkpointKey, policyFingerprint,
-  read, invalidate, save, maxEntries = 97, expired = () => false }) {
+  read, invalidate, save, maxEntries = 97, expired = () => false, batchGmail = false, onProgress }) {
   const keys = Object.keys(proofs || {}).filter(key => key.startsWith(`${source}:`)).sort();
   if (!keys.length) {
     if (state[checkpointKey]) { delete state[checkpointKey]; save(); }
@@ -22,6 +22,8 @@ export async function revalidateIngestProgress({ state, source, proofs, checkpoi
     return [key,state.done?.[key],revision,policy_fingerprint,geometry,parts];
   })])).digest('hex');
   if (expired()) return false;
+  if (batchGmail) return revalidateGmailProgress({ state, proofs, checkpointKey, keys,
+    policyFingerprint, read, invalidate, save, maxEntries, expired, onProgress });
   // This bounded exact-identity read also observes the marker when its part is
   // absent. Never infer a database cut from the saved marker or family presence.
   const sample = proofs[keys[0]];
@@ -70,6 +72,122 @@ export async function revalidateIngestProgress({ state, source, proofs, checkpoi
   return finish(true);
 }
 
+function canResumeGmailCheck(check, observed, policyFingerprint) {
+  return check?.policyFingerprint === policyFingerprint &&
+    check.geometry?.size === observed.geometry.size && check.geometry?.overlap === observed.geometry.overlap &&
+    (sameDatabase(check.database, observed.database) ||
+      (observed.previousCutPreserved === true && check.database?.instance === observed.database.instance &&
+        check.database.generation < observed.database.generation));
+}
+
+async function revalidateGmailProgress({ state, proofs, checkpointKey, keys,
+  policyFingerprint, read, invalidate, save, maxEntries, expired, onProgress }) {
+  let check = state[checkpointKey];
+  const signature = key => {
+    const { revision, policy_fingerprint, geometry, parts } = proofs[key];
+    return createHash("sha256").update(JSON.stringify([state.done?.[key], revision, policy_fingerprint, geometry, parts])).digest("hex");
+  };
+  const reusable = key => {
+    const saved = proofs[key];
+    return saved.parts?.length && saved.revision === state.done?.[key] && saved.policy_fingerprint === policyFingerprint;
+  };
+  const digests = new Map(keys.map(key => [key, signature(key)]));
+  const pendingAtSavedCut = keys.filter(key => check?.verified?.[key] !== digests.get(key));
+  const sampleKey = pendingAtSavedCut.find(reusable) ?? keys[0];
+  const first = proofs[sampleKey];
+  const firstParts = first.parts?.length ? first.parts : [{ source_id: sampleKey.split(":").slice(1).join(":") }];
+  const sample = [];
+  // The first pending batch also observes the cut. A run with time for one
+  // request can then commit new proofs instead of rereading a verified prefix.
+  for (const key of pendingAtSavedCut.slice(pendingAtSavedCut.indexOf(sampleKey), maxEntries)) {
+    const saved = proofs[key];
+    if (!reusable(key) || sample.length + saved.parts.length > 50 ||
+        saved.geometry?.size !== first.geometry?.size || saved.geometry?.overlap !== first.geometry?.overlap) break;
+    sample.push(...saved.parts);
+  }
+  if (expired()) return false;
+  const observed = await read({ proof: { ...first, parts: sample.length ? sample : firstParts.slice(0, 1) },
+    gmailPreviousCut: validDatabase(check?.database) ? check.database.nonce : null });
+  if (!observed || !validDatabase(observed.database)) return false;
+  if (!canResumeGmailCheck(check, observed, policyFingerprint) || typeof check.verified !== "object" || check.verified === null) {
+    check = { policyFingerprint, geometry: observed.geometry, after: null, complete: false, verified: {} };
+  }
+  check.database = observed.database;
+  state[checkpointKey] = check;
+  // Each verified family has its own signature. A new identity can sort on
+  // either side of the last batch, and still enters the pending set.
+  const pending = [];
+  const verified = {};
+  for (const key of keys) {
+    const digest = digests.get(key);
+    if (check.verified[key] === digest) verified[key] = digest;
+    else pending.push(key);
+  }
+  check.verified = verified;
+  check.complete = false;
+  save();
+
+  let count = 0;
+  let batch = [];
+  const flush = async () => {
+    if (!batch.length) return true;
+    const [firstKey] = batch;
+    const parts = batch.flatMap(key => proofs[key].parts);
+    const proof = parts.length === sample.length && parts.every((part, i) => part === sample[i])
+      ? observed : expired() ? null : await read({ proof: { ...proofs[firstKey], parts }, gmailPreviousCut: check.database.nonce });
+    if (!proof || !validDatabase(proof.database)) return false;
+    if (!canResumeGmailCheck(check, proof, policyFingerprint)) {
+      delete state[checkpointKey];
+      save();
+      return false;
+    }
+    check.database = proof.database;
+    const confirmed = new Set(proof.parts.map(part => part.source_id));
+    for (const key of batch) {
+      if (proofs[key].parts.some(part => !confirmed.has(part.source_id))) {
+        invalidate(key);
+        delete proofs[key];
+      } else {
+        check.verified[key] = signature(key);
+      }
+      check.after = key;
+    }
+    save();
+    onProgress?.();
+    batch = [];
+    return true;
+  };
+  let partsInBatch = 0;
+  for (const key of pending) {
+    // Apply the sampled reply even at the deadline. flush alone gates new reads.
+    if (count++ >= maxEntries) { await flush(); return false; }
+    const saved = proofs[key];
+    const firstQueued = proofs[batch[0]];
+    if (firstQueued && (partsInBatch + saved.parts?.length > 50 ||
+        firstQueued.geometry?.size !== saved.geometry?.size ||
+        firstQueued.geometry?.overlap !== saved.geometry?.overlap)) {
+      if (!await flush()) return false;
+      partsInBatch = 0;
+    }
+    if (!reusable(key)) {
+      if (!await flush()) return false;
+      partsInBatch = 0;
+      invalidate(key);
+      delete proofs[key];
+      check.after = key;
+      save();
+      onProgress?.();
+      continue;
+    }
+    batch.push(key);
+    partsInBatch += saved.parts.length;
+  }
+  if (!await flush()) return false;
+  check.complete = true;
+  save();
+  return true;
+}
+
 // Waits between read-only retries when the database is briefly busy.
 export const PART_READBACK_RETRY_DELAYS_MS = Object.freeze([2000, 5000, 10000]);
 const TRANSIENT_D1_READBACK = /D1 DB is overloaded|exceeded its CPU time limit|Database reset because/i;
@@ -82,22 +200,24 @@ export function setPartReadbackSleepForTest(fn) { sleepMs = fn; }
  * invalidate the affected part without replaying an intact sibling.
  */
 export async function readCurrentIngestParts({ base, adminKey, source, envelopes, proof, request = fetch,
-  assertOwned, deadlineAt = Infinity, now = Date.now, matchCalendarRevision = false }) {
+  assertOwned, deadlineAt = Infinity, now = Date.now, matchCalendarRevision = false, gmailPreviousCut }) {
   const candidates = envelopes || proof?.parts || [];
   if (!candidates.length) return null;
   const ids = candidates.map(part => part.source_id);
   if (new Set(ids).size !== ids.length) throw new Error('Part readback needs unique identities.');
   const confirmed = [];
-  let database, geometry;
+  let database, geometry, previousCutPreserved;
   for (let offset = 0; offset < ids.length; offset += 50) {
-    if (now() >= deadlineAt) throw Object.assign(new Error('Part readback deadline reached.'), {reason:'requestDeadline'});
     assertOwned?.();
     const selected = ids.slice(offset,offset+50);
     let response;
     for (let attempt = 0; ; attempt += 1) {
+      const remaining = deadlineAt - now();
+      if (remaining <= 0) throw Object.assign(new Error('Part readback deadline reached.'), {reason:'requestDeadline'});
       response = await request(`${base}/api/admin/brain/ingest-part-proof`, {
         method:'POST', redirect:'error', headers:{'Content-Type':'application/json','X-Admin-Key':adminKey},
-        body:JSON.stringify({source,source_ids:selected,...(matchCalendarRevision ? {calendar_revision:true} : {})}), signal:AbortSignal.timeout(Math.max(1,Math.min(30000,Math.ceil(deadlineAt-now())))),
+        body:JSON.stringify({source,source_ids:selected,...(matchCalendarRevision ? {calendar_revision:true} : {}),
+          ...(gmailPreviousCut !== undefined ? { gmail_previous_cut: gmailPreviousCut } : {})}), signal:AbortSignal.timeout(Math.min(30000,Math.ceil(remaining))),
       });
       assertOwned?.();
       // This readback only reads. A large Brain's database can refuse it for a
@@ -120,6 +240,7 @@ export async function readCurrentIngestParts({ base, adminKey, source, envelopes
         (database && (!sameDatabase(database,body.database) || geometry.size !== g.size || geometry.overlap !== g.overlap))) {
       throw new Error('Current database part readback changed or was invalid; source work remains pending.');
     }
+    if (offset === 0) previousCutPreserved = body.previous_cut_preserved === true;
     database = body.database; geometry = g;
     for (const part of body.parts) {
       const candidate = candidates.find(p=>p.source_id===part.source_id);
@@ -133,5 +254,5 @@ export async function readCurrentIngestParts({ base, adminKey, source, envelopes
           (envelopes || (proof.geometry?.size === g.size && proof.geometry?.overlap === g.overlap))) confirmed.push(part);
     }
   }
-  return { database, geometry, parts:confirmed };
+  return { database, geometry, parts:confirmed, ...(gmailPreviousCut !== undefined ? { previousCutPreserved } : {}) };
 }

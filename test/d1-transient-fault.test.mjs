@@ -198,6 +198,18 @@ function runReconcile(bodies) {
   assert.equal(run.calls(), 2, "a cleared D1 reset must not keep retrying");
 }
 
+{
+  const run = runReconcile([
+    { status: 400, json: { error: "D1_ERROR: D1 DB is overloaded" } },
+    { status: 200, json: FORGET_RECEIPT },
+  ]);
+  assert.equal(await run.result, 1, "the overloaded database clears on retry");
+  assert.equal(run.calls(), 2);
+  assert.equal(run.slept.length, 1);
+  assert.equal(isD1TransientFaultBody("Service is overloaded"), false);
+  assert.equal(isD1TransientFaultBody("D1_ERROR: no such table\nD1 DB is overloaded"), false);
+}
+
 // An ordinary 400 fails on attempt one. This is the proof that 400 did not
 // become generally retryable.
 {

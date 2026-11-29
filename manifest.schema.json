@@ -1073,6 +1073,10 @@
       "type": "object",
       "description": "Machine-local unattended operations. daily_refresh is the cross-platform manifest-wide Windows/macOS contract; connector-specific cron fields retain their existing higher-frequency macOS LaunchAgents. Health reports and webhooks remain descriptive until their commands are implemented.",
       "properties": {
+        "google_connect": {
+          "enum": ["ours", "own"],
+          "description": "Google app choice recorded at setup. Fresh installs default to ours. Omit for an existing install that has no recorded choice. This field contains no OAuth credentials."
+        },
         "daily_refresh": {
           "type": "object",
           "description": "One manifest-derived per-Brain, per-user daily import definition for Windows Task Scheduler or a macOS LaunchAgent. When enabled is omitted, the installer turns it on only when the current manifest has at least one connected machine-pull source. Server cron, push, resident-capture, snapshot, disabled, and unsupported sources are reported but never duplicated by this task.",

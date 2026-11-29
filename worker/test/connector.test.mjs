@@ -590,6 +590,72 @@ test("structured-contributor can correct the brain and the contract still applie
   assert.equal(confirmed, MCP_DELETE_PLAIN);
 });
 
+async function remoteRememberWriteReply(reply) {
+  const { handleMcp } = await import("../src/lib/mcp-endpoint.js");
+  const url = new URL(ORIGIN + "/mcp");
+  let sourceId;
+  const response = await handleMcp({ BRAIN_NAME: "fixture" }, jsonPost("/mcp", {
+    jsonrpc: "2.0", id: 1, method: "tools/call",
+    params: { name: "remember", arguments: {
+      title: "A test note",
+      body: "This synthetic note exercises the connector write response.",
+      confidence: "unverified",
+    } },
+  }), url, {
+    grant: { scope: "structured-contributor", profile: "structured-contributor", canWrite: true },
+    write: async (envelope) => {
+      sourceId = envelope.source_id;
+      return reply;
+    },
+  });
+  const { result } = await response.json();
+  assert.equal(result.isError, true);
+  return { text: result.content[0].text, sourceId };
+}
+
+test("remote remember reports a possibly saved note as unconfirmed", async () => {
+  const { text } = await remoteRememberWriteReply({
+    error: "Synthetic storage error",
+    code: "owner_note_store_unconfirmed",
+    confirmed: false,
+    may_have_written: true,
+  });
+  const result = JSON.parse(text);
+  assert.notEqual(result.status, "refused");
+  assert.equal(result.status, "receipt_unconfirmed");
+  assert.match(result.note, /may or may not be saved/i);
+  assert.doesNotMatch(result.note, /was refused/i);
+  assert.match(result.note, /do not tell the owner it was saved/i);
+  assert.match(result.note, /do not tell them the Brain refused it/i);
+  assert.match(result.note, /send the exact same record once more/i);
+});
+
+function assertRemoteRememberRefusal({ text, sourceId }) {
+  assert.ok(sourceId);
+  assert.equal(text, JSON.stringify({
+    complete: false,
+    requested_count: 1,
+    confirmed_count: 0,
+    confirmed: [],
+    failed_record: 1,
+    source_id: sourceId,
+    status: "refused",
+    note: "The record was refused. Stop here; earlier records listed above are confirmed. Ask your installer to check the refusal. (Support code: MCP_WRITE_REFUSED)",
+  }));
+}
+
+test("remote remember preserves certain refusals byte for byte", async () => {
+  const refusal = { error: "Synthetic refusal" };
+  assertRemoteRememberRefusal(await remoteRememberWriteReply(refusal));
+  assertRemoteRememberRefusal(await remoteRememberWriteReply({ ...refusal, may_have_written: false }));
+});
+
+test("remote remember requires a boolean true to report a write as unconfirmed", async () => {
+  for (const may_have_written of ["true", 1, {}]) {
+    assertRemoteRememberRefusal(await remoteRememberWriteReply({ error: "Synthetic refusal", may_have_written }));
+  }
+});
+
 test("a read-only grant is neither shown nor allowed the write tools", async () => {
   const { handleMcp } = await import("../src/lib/mcp-endpoint.js");
   let wrote = false;

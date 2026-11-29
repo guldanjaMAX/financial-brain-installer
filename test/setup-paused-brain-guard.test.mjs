@@ -227,6 +227,7 @@ try {
     configureStandardAdminKeyStorage: () => ({ changed: false }),
     prepareSetupAdminKey: async () => ({ source: "durable", value: "k".repeat(48), plan: { backend: "file" } }),
     setupWorkerScriptExists: async () => true,
+    ensureSetupDrainSchedule: async () => {},
     captureSetupD1Bookmark: async () => { touched.push("bookmark"); return "never"; },
     waitForVectorDrainQuiescence: async () => { touched.push("wait"); },
     cmdVerify: async () => { touched.push("verify"); },

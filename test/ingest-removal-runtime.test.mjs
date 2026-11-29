@@ -10,9 +10,12 @@ import { buildDriveRemovalPlan } from "../operations/drive-removal-plan.mjs";
 import { ingestPlanStore } from "./helpers/ingest-plan-store.mjs";
 
 const shipped = JSON.parse(readFileSync(new URL("../package.json", import.meta.url))).files;
+const privateKitName = "financial-brain-google-client.json";
+const privateKitExclusion = `!**/${privateKitName}`;
 // Include every shipped subtree, including scripts, build helpers, evaluation,
 // shell tools and configuration read at runtime. No second directory allowlist.
-const paths = [...new Set(shipped.map(path => path.endsWith("/") ? `${path}imported.mjs` : path))];
+const paths = [...new Set(shipped.filter(path => path !== privateKitExclusion)
+  .map(path => path.endsWith("/") ? `${path}imported.mjs` : path))];
 function runtimeFixture(t) {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), "removal-runtime-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -31,6 +34,15 @@ function runtimeFixture(t) {
   write("node_modules/hoisted/index.js", "// hoisted transitive module\n");
   return { root, write, runtime: () => ingestRemovalRuntime(root) };
 }
+
+test("private Google kit bytes never enter the removal runtime fingerprint", t => {
+  const f = runtimeFixture(t);
+  const before = f.runtime();
+  f.write(`connectors/${privateKitName}`, "{}");
+  assert.equal(f.runtime(), before);
+  f.write(`connectors/${privateKitName}`, '{"fixture":true}');
+  assert.equal(f.runtime(), before);
+});
 
 test("every shipped runtime subtree and transitive dependency binds exact apply", async t => {
   const f = runtimeFixture(t);

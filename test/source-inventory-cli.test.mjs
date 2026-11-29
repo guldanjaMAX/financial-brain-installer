@@ -768,9 +768,9 @@ test("a persistent inventory failure exposes a stable code and shipped help link
       }), error => {
         if (json) {
           assert.equal(error.payload.error.code, "source_inventory_unavailable");
-          assert.match(error.payload.error.help, /06-runbook-top-ten-failures\.md#source-inventory-is-unavailable$/);
+          assert.equal(error.payload.error.help, "https://financialbrain.ai/help/SOURCE_INVENTORY_UNAVAILABLE");
         } else {
-          assert.match(error.message, /source_inventory_unavailable.*Help: file:\/\//);
+          assert.match(error.message, /source_inventory_unavailable.*Help: https:\/\/financialbrain\.ai\/help\/SOURCE_INVENTORY_UNAVAILABLE$/);
           assert.equal(error.message.split("\n").length, 1);
         }
         return true;
@@ -779,3 +779,144 @@ test("a persistent inventory failure exposes a stable code and shipped help link
     }
   });
 });
+
+async function installHistoryFixture() {
+  const { readFileSync, writeFileSync } = await import("node:fs");
+  const { registerHooks } = await import("node:module");
+  const { pathToFileURL } = await import("node:url");
+  const fixture = JSON.parse(readFileSync("history-fixture.json", "utf8"));
+  Date.now = () => Date.parse(fixture.first.as_of);
+  const manifest = JSON.parse(readFileSync("brain.manifest.json", "utf8"));
+  const keyPath = manifest.operations.fixture_admin_key_file;
+  const key = readFileSync(keyPath, "utf8");
+  const evidence = { auth: 0, keyReads: 0, requests: [], bodies: [] };
+  process.on("exit", () => writeFileSync("history-evidence.json", JSON.stringify(evidence)));
+  const original = pathToFileURL(fixture.adminKeyModule).href;
+  globalThis.fixtureReadOwnerKey = path => {
+    if (path !== keyPath) process.exit(86);
+    evidence.keyReads++;
+    return key;
+  };
+  registerHooks({
+    load(url, context, nextLoad) {
+      if (url !== original) return nextLoad(url, context);
+      return {
+        format: "module", shortCircuit: true,
+        source: 'export * from ' + JSON.stringify(original + "?fixture") +
+          '; export const readAdminKeyFile = globalThis.fixtureReadOwnerKey;',
+      };
+    },
+  });
+  globalThis.fetch = async (url, init) => {
+    if (url !== "https://brain.example.invalid/api/admin/brain/sources" ||
+        init.method !== "POST" || new Headers(init.headers).get("X-Admin-Key") !== key) process.exit(86);
+    evidence.auth++;
+    const { mode, cursor = null } = JSON.parse(init.body);
+    if (mode !== "bounded") process.exit(86);
+    const page = cursor === null ? fixture.first : fixture.next;
+    if (cursor !== null && cursor !== fixture.first.cursor) process.exit(86);
+    const attempt = evidence.requests.push(cursor);
+    if (fixture.tls && cursor !== null) {
+      throw Object.assign(new Error("fixture certificate failure"), { code: "CERT_HAS_EXPIRED" });
+    }
+    const interrupt = attempt === fixture.interrupt;
+    const response = new Response(new ReadableStream({
+      pull(controller) {
+        evidence.bodies.push(page.snapshot);
+        if (interrupt) controller.error(Object.assign(new Error("fixture interruption"), { code: "ECONNRESET" }));
+        else {
+          controller.enqueue(new TextEncoder().encode(JSON.stringify(page)));
+          controller.close();
+        }
+      },
+    }, { highWaterMark: 0 }), { status: 200 });
+    return response;
+  };
+}
+
+for (const arm of ["control", "first", "continuation", "changed", "tls"]) {
+  test(`authenticated history dispatch handles ${arm}`, async () => {
+    const { cliTestEnvironment } = await import("./helpers/cli-test-environment.mjs");
+    const home = mkdtempSync(join(tmpdir(), "history-"));
+    try {
+      const keyPath = join(home, ".brain-admin-key");
+      const manifest = join(home, "brain.manifest.json");
+      writeFileSync(keyPath, ["fixture", "owner", "proof"].join(" "), { mode: 0o600 });
+      writeFileSync(manifest, JSON.stringify({
+        brain: { domain: "brain.example.invalid" },
+        operations: { fixture_admin_key_file: keyPath },
+      }));
+      const page = (source, terminal, snapshot) => ({
+        contract_version: 3, kind: "source_inventory_scan", snapshot, as_of: AS_OF,
+        scan: { page: terminal ? 2 : 1, scanned: terminal ? 1 : 2, limit: 2 },
+        complete: terminal, truncated: !terminal, cursor: terminal ? null : "fixture-cursor",
+        sources: [sourceRow(source, {
+          provenance: {
+            missing_subfields: [], complete_documents: 1,
+            source_identity: { recorded_documents: 1 },
+            extraction: { method_recorded_documents: 1, reliability_recorded_documents: 1 },
+            lineage: { recorded_documents: 1 },
+          },
+          recovery_plan: {
+            status: "no_candidates", candidate_documents: 0,
+            reason_counts: reasonCounts(), blocking_signals: [],
+          },
+        })],
+        families: [[source, "hmac-sha256:" + (terminal ? "b" : "a").repeat(64)]],
+        limitations: { entity_year_coverage: "not_available" },
+      });
+      const first = page("alpha", false, "a".repeat(64));
+      const next = page("beta", true, (arm === "changed" ? "b" : "a").repeat(64));
+      writeFileSync(join(home, "history-fixture.json"), JSON.stringify({
+        first, next, interrupt: { first: 1, continuation: 2 }[arm],
+        tls: arm === "tls",
+        adminKeyModule: join(process.cwd(), "operations", "admin-key-file.mjs"),
+      }));
+      const preload = "data:text/javascript," + encodeURIComponent(`await (${installHistoryFixture})();`);
+      const child = spawnSync(process.execPath, [
+        "--import", new URL("./fixtures/cli-side-effect-tripwire.mjs", import.meta.url).href,
+        "--import", new URL("./fixtures/support-journal-acl-preload.mjs", import.meta.url).href,
+        "--import", preload, join(process.cwd(), "brain.mjs"), "sources", manifest, "--json",
+      ], { cwd: home, env: cliTestEnvironment(home), encoding: "utf8", timeout: 15000 });
+      assert.ifError(child.error);
+      assert.notEqual(child.status, 86, child.stderr);
+      const evidence = JSON.parse(readFileSync(join(home, "history-evidence.json"), "utf8"));
+      assert.equal(evidence.auth, evidence.requests.length);
+      assert.equal(evidence.keyReads, 1);
+      assert.equal(evidence.bodies.length, evidence.requests.length - (arm === "tls" ? 1 : 0),
+        "every HTTP 200 body was read");
+      assert.equal(evidence.requests[0], null);
+      if (arm === "continuation") assert.equal(evidence.requests[1], first.cursor);
+      const output = JSON.parse(child.stdout);
+      if (arm === "changed") {
+        assert.deepEqual([...new Set(evidence.bodies)], [first.snapshot, next.snapshot]);
+        assert.equal(output.complete, undefined, "a mixed snapshot must never claim completion");
+        assert.equal(output.ok, false);
+        assert.equal(child.status, 1);
+        assert.deepEqual(evidence.requests, Array.from({ length: 4 }, () => [null, first.cursor]).flat());
+        assert.equal(output.error.code, "inventory_snapshot_changed");
+        assert.equal(output.error.diagnostic.failure_class, "changed");
+        assert.equal(output.error.diagnostic.retry_exhausted, true);
+        assert.match(output.error.message, /after the current refresh finishes/);
+      } else if (arm === "tls") {
+        assert.equal(child.status, 1);
+        assert.deepEqual(evidence.requests, [null, first.cursor]);
+        assert.equal(output.error.code, "NETWORK_UNREACHABLE");
+        assert.equal(output.error.diagnostic.retry_exhausted, false);
+        assert.match(output.error.message, /ask IT for the root certificate/i);
+      } else {
+        assert.equal(child.status, 0, JSON.stringify(output));
+        assert.equal(output.complete, true);
+        assert.deepEqual(output.sources.map(row => row.source_id), ["alpha", "beta"]);
+        assert.equal(output.total, 2);
+        assert.deepEqual(evidence.requests, {
+          control: [null, first.cursor],
+          first: [null, null, first.cursor],
+          continuation: [null, first.cursor, first.cursor],
+        }[arm]);
+      }
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+}

@@ -80,7 +80,7 @@ export const IMESSAGE_SCHEDULER_SPEC = Object.freeze({
     capture_cron: reference.cron,
     admin_key_secret: reference.manifest?.operations?.admin_key_secret || null,
   }),
-  childArgumentsOf: (plan) => ["ingest", plan.path, "--from", "imessage"],
+  childArgumentsOf: (plan) => ["ingest", plan.path, "--from", "imessage", "--scheduled-capture"],
   childEnvironmentOf: (plan, environment) => safeIngestEnvironment(environment),
   configChangedError:
     "the manifest's scheduled iMessage configuration changed after this LaunchAgent was installed; reinstall the scheduler before it may read credentials",
@@ -102,7 +102,7 @@ export function statusImessageScheduler(manifestPath, options = {}) {
 }
 
 export function removeImessageScheduler(manifestPath, options = {}) {
-  return removeScheduler(manifestPath, withSpec(options));
+  return removeScheduler(manifestPath, withSpec({ ...options, persistDisable: true }));
 }
 
 export function pauseImessageScheduler(manifestPath, options = {}) {
@@ -178,7 +178,8 @@ async function main(argv = process.argv.slice(2)) {
 const IS_MAIN = process.argv[1] && resolve(process.argv[1]) === SELF_PATH;
 if (IS_MAIN) {
   main().then((code) => { process.exitCode = code; }).catch((error) => {
-    console.error(`iMessage capture scheduler failed: ${error.message}`);
+    console.error(process.argv[2] === "run" ? "Scheduled Messages capture could not be verified." :
+      `iMessage capture scheduler failed: ${error.message}`);
     printSupportReceipt(recordImessageSchedulerFailure(error, { action: process.argv[2] }));
     process.exitCode = 1;
   });

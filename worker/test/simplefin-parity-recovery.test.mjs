@@ -56,7 +56,7 @@ async function fixture(t, { sf = product, start = "2026-11-01", end = "2026-11-0
   f.raw("UPDATE bank_feed_items SET last_synced_at=?", now(end));
   const calls = [];
   const pull = async (date, { fail = false, partial = false, omit = false, unread = false, using = sf,
-    maxRequestsPerItem = 1, responseRows = rows, beforeResponse = async () => {} } = {}) => {
+    maxRequestsPerItem = 1, responseRows = rows, balance = "20.00", beforeResponse = async () => {} } = {}) => {
     const result = await using.runSimpleFinMaintenance(f.env, { now: now(date), maxRequestsPerItem,
       fetchImpl: async request => {
         const url = new URL(request.url);
@@ -64,7 +64,7 @@ async function fixture(t, { sf = product, start = "2026-11-01", end = "2026-11-0
         calls.push({ date, from, to, fail, partial, omit, unread });
         if (fail) throw new Error("synthetic dispatched failure");
         const response = Response.json({ errlist: partial ? ["temporary history gap"] : [], accounts: omit ? [] : [{
-          id: "operating", name: "Business Checking", currency: "USD", balance: "20.00", "balance-date": epoch(now(date)),
+          id: "operating", name: "Business Checking", currency: "USD", balance, "balance-date": epoch(now(date)),
           transactions: responseRows.filter(row => row.pending === true || (row.posted >= from && row.posted < to))
             .map(row => ({ ...row, ...(unread ? { amount: "unread" } : {}) })),
         }] });
@@ -366,7 +366,7 @@ async function legacyModule(t) {
   return moduleCopy(t, source, "legacy-contract");
 }
 
-async function upgradeReplay(t, sf = product, pending = true, ids = ["hold-a", "settled-a"]) {
+async function upgradeReplay(t, sf = product, pending = true, ids = ["hold-a", "settled-a"], matchingBalances = false) {
   const base = await legacyModule(t);
   const rows = [{ id: ids[0], posted: epoch("2026-11-03T12:00:00Z"), amount: "-10.00", pending },
     { id: "genuine", posted: epoch("2026-11-03T12:00:01Z"), amount: "-10.00", pending: false }];
@@ -380,20 +380,30 @@ async function upgradeReplay(t, sf = product, pending = true, ids = ["hold-a", "
   await r.pull("2026-11-05", { using: sf });
   assert.equal(r.calls[1].from, r.calls[0].from, "old boundary window is re-fetched, not trusted");
   if (pending) rows.splice(0, 1, { id: ids[1], posted: epoch("2026-11-04T12:00:00Z"), amount: "-10.00", pending: false });
-  await r.pull("2026-11-06", { using: sf });
+  // The latest balance must disagree in the legacy-only coverage controls.
+  await r.pull("2026-11-06", { using: sf, balance: matchingBalances ? "20.00" : "21.00" });
   const active = r.f.rows("SELECT external_id,amount_minor FROM fin_transactions WHERE removed_at IS NULL ORDER BY external_id");
   assert.deepEqual(active.map(row => row.external_id).sort(), [...(pending ? ids : [ids[0]]), "genuine"].sort(),
     "legacy source rows remain visible until an exact owner reconciliation");
   assert.equal(active.reduce((n, row) => n + row.amount_minor, 0), pending ? 3000 : 2000,
     "legacy and settled rows retain their exact source cents");
   assert.equal(r.f.first("SELECT count(*) AS n FROM fin_transactions").n, pending ? 3 : 2, "retired history is preserved");
-  assert.equal(r.f.first("SELECT coverage_status FROM fin_account_coverage").coverage_status, "partial",
-    "upgrade alone cannot grant a bank comparison");
+  const coverage = r.f.first("SELECT coverage_status,covered_from,covered_to FROM fin_account_coverage");
+  if (matchingBalances) {
+    assert.equal(coverage.coverage_status, "complete", "matching bank balances certify the retained span");
+    assert.equal(coverage.covered_from, "2026-11-05");
+    assert.equal(coverage.covered_to, "2026-11-06");
+    return;
+  }
+  assert.equal(coverage.coverage_status, "partial", "upgrade alone cannot grant a bank comparison");
   if (!pending) { await r.review(); assert.equal((await payment(r.f,"2026-10-16","0.01")).ledger?.found,false); }
 }
 for (const [pending, ids] of [[true, ["hold-a", "settled-a"]], [true, ["opaque-19", "opaque-2"]], [false, ["unchanged", "unused"]]]) {
   test(`retained database upgrade pending=${pending} id=${ids[0]}`, t => upgradeReplay(t, product, pending, ids));
 }
+test("retained database upgrade certifies the span when three daily balances agree", t =>
+  upgradeReplay(t, product, false, ["unchanged", "unused"], true));
+
 test("upgrade re-fetches the legacy exclusive-end gap before an affirmative payment answer", async t => {
   const base = await legacyModule(t);
   const r = await fixture(t, { sf: base, start: "2024-11-05", end: "2025-02-10", rows: [

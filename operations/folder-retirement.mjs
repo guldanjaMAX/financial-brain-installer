@@ -195,15 +195,22 @@ export function writeManifestAtomically(manifestPath, intendedManifest, options 
     }
     writeExclusive(io, temporaryPath, intendedBytes, mode);
     options.beforeRename?.({ manifestPath: absolute, backupPath, temporaryPath });
-    const beforeSwap = io.lstatSync(absolute);
-    const beforeSwapBytes = io.readFileSync(absolute);
-    const afterSwapRead = io.lstatSync(absolute);
-    if (!beforeSwap.isFile() || beforeSwap.isSymbolicLink() ||
-        !linkCountIsOne(beforeSwap.nlink) || !sameFile(opened, beforeSwap) ||
-        !sameFile(beforeSwap, afterSwapRead) || !beforeSwapBytes.equals(originalBytes)) {
-      throw concurrentEditError();
+    const revalidate = () => {
+      const beforeSwap = io.lstatSync(absolute);
+      const beforeSwapBytes = io.readFileSync(absolute);
+      const afterSwapRead = io.lstatSync(absolute);
+      if (!beforeSwap.isFile() || beforeSwap.isSymbolicLink() ||
+          !linkCountIsOne(beforeSwap.nlink) || !sameFile(opened, beforeSwap) ||
+          !sameFile(beforeSwap, afterSwapRead) || !beforeSwapBytes.equals(originalBytes)) {
+        throw concurrentEditError();
+      }
+    };
+    if (options.replace) {
+      options.replace(temporaryPath, absolute, { revalidate });
+    } else {
+      revalidate();
+      io.renameSync(temporaryPath, absolute);
     }
-    io.renameSync(temporaryPath, absolute);
     renamed = true;
     if (filesystemPlatform !== "win32") syncDirectory(directory);
 

@@ -69,12 +69,17 @@ export async function ensureWorkersDevSubdomain({
   if (!required) return null;
   if (typeof request !== "function") throw new TypeError("a credential-bound subdomain request is required");
   const path = `/accounts/${accountId}/workers/subdomain`;
+  let reservationAttempted = false;
+  const addressFailure = error => {
+    if (reservationAttempted) error.reservationAttempted = true;
+    return error;
+  };
   const read = async () => {
     let result;
-    try { result = await request(path); } catch (error) { throw maskedReadFailure(error, secrets); }
+    try { result = await request(path); } catch (error) { throw addressFailure(maskedReadFailure(error, secrets)); }
     const label = result?.subdomain;
     if (typeof label !== "string" || !LABEL.test(label)) {
-      throw issue("CLOUDFLARE_OAUTH_RESPONSE_INVALID", "Cloudflare did not return a usable account subdomain; the read succeeded without a usable name. No further address write was attempted.");
+      throw addressFailure(issue("CLOUDFLARE_OAUTH_RESPONSE_INVALID", "Cloudflare did not return a usable account subdomain; the read succeeded without a usable name. No further address write was attempted."));
     }
     return label;
   };
@@ -90,16 +95,17 @@ export async function ensureWorkersDevSubdomain({
   for (let attempt = 0; attempt < 5; attempt++) {
     const label = generateLabel();
     if (typeof label !== "string" || !/^[a-z]+-[a-z]+-\d{4}$/.test(label) || attempted.has(label)) {
-      throw issue(REGISTER_FAILED, "The neutral address candidate was invalid or repeated. No further address change was attempted.");
+      throw addressFailure(issue(REGISTER_FAILED, "The neutral address candidate was invalid or repeated. No further address change was attempted."));
     }
     attempted.add(label);
+    reservationAttempted = true;
     try {
       await request(path, { method: "PUT", body: { subdomain: label } });
     } catch (error) {
       const conflict = error?.status === 409 ||
         (error?.status === 400 && error?.cloudflareErrorCodes?.includes(10031));
       if (!conflict || attempt === 4) {
-        throw issue(REGISTER_FAILED, `Cloudflare could not reserve the web address: ${maskedSubdomainMessage(error?.providerMessage || error?.message, secrets)}`);
+        throw addressFailure(issue(REGISTER_FAILED, `Cloudflare could not reserve the web address: ${maskedSubdomainMessage(error?.providerMessage || error?.message, secrets)}`));
       }
       // A conflicting writer may have registered this account already. A 200
       // ends all writes; only a fresh absence proof permits the next candidate.
@@ -110,10 +116,10 @@ export async function ensureWorkersDevSubdomain({
     }
     let observed;
     try { observed = await read(); } catch (error) {
-      throw issue(REGISTER_FAILED, `The web address reservation could not be confirmed by readback: ${maskedSubdomainMessage(error?.providerMessage || error?.message, secrets)}`);
+      throw addressFailure(issue(REGISTER_FAILED, `The web address reservation could not be confirmed by readback: ${maskedSubdomainMessage(error?.providerMessage || error?.message, secrets)}`));
     }
     if (observed !== label) {
-      throw issue(REGISTER_FAILED, "Cloudflare's web address readback did not match the reserved label. No further address change was attempted.");
+      throw addressFailure(issue(REGISTER_FAILED, "Cloudflare's web address readback did not match the reserved label. No further address change was attempted."));
     }
     writeLine("✅ Web address reserved");
     return label;

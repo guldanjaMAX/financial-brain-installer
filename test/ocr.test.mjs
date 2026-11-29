@@ -1647,7 +1647,7 @@ const ocrTimeout = () => Object.assign(
     JSON.stringify({ acknowledgementCalls, storedOcrReceipt }));
   check("the recovered source run reaches the safe terminal decisions without a removal plan",
     removalCalls === 0 && legacyForgetCalls === 0 && removalPlanPreviews === 0 &&
-      feed.calls.metadata === 1 &&
+      feed.calls.metadata === 2 && // File metadata and the approved-root readback after item work.
       removalPlanStore.uids().includes("drive:scan-fixture") &&
       finalState.ingest_removal_plan === undefined && Object.keys(finalState.ingest_pending_families || {}).length === 0 &&
       finalState.sync_token === "next-cursor" &&

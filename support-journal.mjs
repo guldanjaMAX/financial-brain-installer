@@ -30,6 +30,8 @@ import {
   unlinkSync,
   writeSync,
 } from "node:fs";
+import { canonicalAnswerSelfcheckNote } from "./operations/answer-selfcheck.mjs";
+import { decodeLedger, encodeLedgerRecord, RepairLedgerError } from "./operations/repair/ledger.mjs";
 import { createHash, randomBytes } from "node:crypto";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
@@ -42,6 +44,7 @@ export const SUPPORT_MAX_BYTES = 2 * 1024 * 1024;
 export const SUPPORT_RETENTION_GRACE_MS = 10 * 60 * 1000;
 
 export const SUPPORT_COMMANDS = Object.freeze([
+  "repair",
   "ask",
   "assistant-repair",
   "auth",
@@ -200,6 +203,13 @@ export const SUPPORT_ERROR_CODES = Object.freeze([
 const COMMANDS = new Set(SUPPORT_COMMANDS);
 const SOURCES = new Set(SUPPORT_SOURCES);
 const ERROR_CODES = new Set(SUPPORT_ERROR_CODES);
+const DOCTOR_CHECKS = new Set([
+  "preflight", "node", "install-drive", "install-session", "wrangler", "network",
+  "cloudflare-sign-in", "cloudflare-token", "cloudflare-plan", "vectorize",
+  "anthropic-key", "codex", "claude-code", "windows-credentials", "google-connection",
+  "deployed-checks", "upgrade-state", "anthropic-worker-key", "migration-checksums",
+  "bank-feed-redirect", "priority-slice", "checklist",
+]);
 const REQUIRED_KEYS = Object.freeze([
   "schema_version",
   "event_id",
@@ -212,7 +222,7 @@ const REQUIRED_KEYS = Object.freeze([
   "source",
   "error_code",
 ]);
-const OPTIONAL_KEYS = new Set(["fingerprint"]);
+const OPTIONAL_KEYS = new Set(["fingerprint", "doctor_check", "answer_selfcheck"]);
 const EVENT_ID_RE = /^evt_[0-9a-f]{32}$/;
 const EVENT_FILE_RE = /^(evt_[0-9a-f]{32})\.json$/;
 const FINGERPRINT_RE = /^loc_[0-9a-f]{24}$/;
@@ -331,6 +341,19 @@ export function previewSupportEvent(input = {}, options = {}) {
   };
   if (input.productRelativeLocation !== undefined) {
     event.fingerprint = productRelativeFingerprint(input.productRelativeLocation);
+  }
+  if (input.doctorCheck !== undefined) {
+    if (command !== "doctor" || !DOCTOR_CHECKS.has(input.doctorCheck)) {
+      throw new TypeError("invalid support doctor check");
+    }
+    event.doctor_check = input.doctorCheck;
+  }
+  if (input.answerSelfcheck !== undefined) {
+    if (!["doctor", "update"].includes(command) || source !== "installer" ||
+        !["SAFETY_REVIEW_REQUIRED", "UPDATE_SELFCHECK_NOT_CHECKED"].includes(errorCode)) {
+      throw new TypeError("invalid answer self-check event");
+    }
+    event.answer_selfcheck = canonicalAnswerSelfcheckNote(input.answerSelfcheck);
   }
   return Object.freeze(event);
 }
@@ -451,18 +474,119 @@ function verifyFile(path, label, {
 }
 
 function prepareSupportDirectory(options, expectedUid) {
+  const paths = prepareSupportRoot(options, expectedUid);
+  secureDirectory(paths.eventsDir, "support journal events directory", expectedUid);
+  return paths;
+}
+
+function prepareSupportRoot(options, expectedUid) {
   const paths = supportJournalPaths(options);
   verifyDirectory(paths.userRoot, "support journal root");
   secureDirectory(paths.brainRoot, "support journal .brain directory", expectedUid, { windowsPrivate: false });
   secureDirectory(paths.supportRoot, "support journal directory", expectedUid);
-  secureDirectory(paths.eventsDir, "support journal events directory", expectedUid);
   return paths;
+}
+
+/** Repair history shares the private directory, but never enters issue exports or retention. */
+export function openRepairLedger(identity, registry, options = {}) {
+  if (typeof identity !== "string" || !/^[a-f0-9]{32}$/.test(identity)) throw new RepairLedgerError();
+  const expectedUid = ownershipUid(options);
+  const paths = supportJournalPaths(options);
+  const path = join(paths.supportRoot, `repair-${identity}.jsonl`);
+  const lock = `${path}.lock`;
+  const label = "repair history";
+  let inTransaction = false;
+  let outcomeUnrecorded = false;
+  const reasons = new Map(registry.map((pair) => [pair.id, new Set([
+    ...pair.reasons, "rate_limit", "needs_team", "stale_plan", "fix_failed", "forbidden_path", "rolled_back",
+  ])]));
+
+  function read(descriptor) {
+    try {
+      for (const folder of [paths.userRoot, paths.brainRoot, paths.supportRoot]) {
+        const stat = lstatIfPresent(folder);
+        if (!stat) return [];
+        verifyDirectory(folder, label, {
+          stat, expectedUid: folder === paths.userRoot ? null : expectedUid,
+          privateMode: folder === paths.supportRoot,
+        });
+      }
+      const before = lstatIfPresent(path);
+      if (!before) return [];
+      verifyFile(path, label, { stat: before, expectedUid });
+      const fd = descriptor ?? openSync(path, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW || 0));
+      try {
+        const opened = fstatSync(fd);
+        verifyFile(path, label, { stat: opened, expectedUid });
+        if (!sameFileIdentity(before, opened)) throw new RepairLedgerError();
+        const content = readFileSync(fd, "utf8");
+        if (!sameFileIdentity(opened, fstatSync(fd)) || !sameFileIdentity(opened, lstatIfPresent(path))) {
+          throw new RepairLedgerError();
+        }
+        return decodeLedger(content);
+      } finally {
+        if (descriptor === undefined) closeSync(fd);
+      }
+    } catch {
+      throw new RepairLedgerError();
+    }
+  }
+
+  function writeRecord(record) {
+    const before = lstatIfPresent(path);
+    if (!before) {
+      exclusivePrivateWrite(path, encodeLedgerRecord(record, [], reasons.get(record.repair_id)), label, expectedUid);
+      return;
+    }
+    verifyFile(path, label, { stat: before, expectedUid });
+    const fd = openSync(path, fsConstants.O_RDWR | fsConstants.O_APPEND | (fsConstants.O_NOFOLLOW || 0));
+    try {
+      const records = read(fd);
+      const bytes = Buffer.from(encodeLedgerRecord(record, records, reasons.get(record.repair_id)));
+      if (writeSync(fd, bytes) !== bytes.length) throw new RepairLedgerError();
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+  }
+
+  return Object.freeze({
+    read: () => read(),
+    async transaction(task) {
+      prepareSupportRoot(options, expectedUid);
+      try { exclusivePrivateWrite(lock, "", "repair history writer", expectedUid); }
+      catch (error) {
+        if (lstatIfPresent(lock)) {
+          throw Object.assign(new Error("Repair history is busy."), { code: "REPAIR_LEDGER_BUSY" });
+        }
+        throw error;
+      }
+      const owned = lstatIfPresent(lock);
+      inTransaction = true;
+      outcomeUnrecorded = false;
+      try { return await task(); }
+      finally {
+        inTransaction = false;
+        // A fix may already have run. Preserve the refusal fence when we
+        // cannot prove the attempt was counted durably.
+        if (!outcomeUnrecorded) cleanupFailedExclusiveWrite(lock, owned, expectedUid);
+      }
+    },
+    append(record) {
+      if (!inTransaction || !reasons.has(record.repair_id)) throw new RepairLedgerError();
+      try {
+        writeRecord(record);
+      } catch (error) {
+        if (record.phase === "rechecked") outcomeUnrecorded = true;
+        throw error;
+      }
+    },
+  });
 }
 
 function parseCanonicalEvent(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const keys = Object.keys(value);
-  if (keys.length !== REQUIRED_KEYS.length && keys.length !== REQUIRED_KEYS.length + 1) return null;
   for (const key of REQUIRED_KEYS) if (!Object.hasOwn(value, key)) return null;
   for (const key of keys) if (!REQUIRED_KEYS.includes(key) && !OPTIONAL_KEYS.has(key)) return null;
   if (value.schema_version !== SUPPORT_SCHEMA_VERSION) return null;
@@ -473,6 +597,15 @@ function parseCanonicalEvent(value) {
   if (!Number.isSafeInteger(value.node_major) || value.node_major < 0 || value.node_major > 999) return null;
   if (!COMMANDS.has(value.command) || !SOURCES.has(value.source) || !ERROR_CODES.has(value.error_code)) return null;
   if (Object.hasOwn(value, "fingerprint") && !FINGERPRINT_RE.test(value.fingerprint)) return null;
+  if (Object.hasOwn(value, "doctor_check") &&
+      (value.command !== "doctor" || !DOCTOR_CHECKS.has(value.doctor_check))) return null;
+  let answerSelfcheck;
+  if (Object.hasOwn(value, "answer_selfcheck")) {
+    if (!["doctor", "update"].includes(value.command) || value.source !== "installer" ||
+        !["SAFETY_REVIEW_REQUIRED", "UPDATE_SELFCHECK_NOT_CHECKED"].includes(value.error_code)) return null;
+    try { answerSelfcheck = canonicalAnswerSelfcheckNote(value.answer_selfcheck); }
+    catch { return null; }
+  }
   const canonical = {
     schema_version: value.schema_version,
     event_id: value.event_id,
@@ -486,6 +619,8 @@ function parseCanonicalEvent(value) {
     error_code: value.error_code,
   };
   if (value.fingerprint) canonical.fingerprint = value.fingerprint;
+  if (value.doctor_check) canonical.doctor_check = value.doctor_check;
+  if (answerSelfcheck) canonical.answer_selfcheck = answerSelfcheck;
   return canonical;
 }
 
@@ -816,4 +951,36 @@ export function clearSupportJournal(options = {}) {
   }
   rmSync(paths.supportRoot, { recursive: true, force: false });
   return true;
+}
+
+/** Help scratch uses the journal's private file and identity checks. */
+export function supportScratchDirectory(path) {
+  secureDirectory(path, "help scratch directory", ownershipUid());
+}
+
+export function writeSupportScratch(path, content) {
+  exclusivePrivateWrite(path, content, "help scratch file", ownershipUid());
+}
+
+export function readSupportScratch(path, maxBytes) {
+  const label = "help scratch file";
+  const expectedUid = ownershipUid();
+  const initial = verifyFile(path, label, { expectedUid });
+  if (initial.nlink !== 1) throw supportError("help scratch file must not have hard links");
+  const before = restrictWindowsSupportPath(path, label, initial);
+  if (before.size > maxBytes) throw supportError("help scratch file is too large");
+  const descriptor = openSync(path, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW || 0));
+  try {
+    const opened = verifyFile(path, label, { stat: fstatSync(descriptor), expectedUid });
+    if (opened.nlink !== 1 || !sameFileIdentity(before, opened)) throw supportError("help scratch file changed");
+    const content = Buffer.alloc(opened.size);
+    const size = readSync(descriptor, content, 0, content.length, 0);
+    if (size !== content.length || !sameFileIdentity(opened, fstatSync(descriptor)) ||
+        !sameFileIdentity(opened, lstatIfPresent(path))) {
+      throw supportError("help scratch file changed");
+    }
+    return content;
+  } finally {
+    closeSync(descriptor);
+  }
 }

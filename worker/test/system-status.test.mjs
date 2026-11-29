@@ -396,5 +396,26 @@ const deps = { health: okHealth, diagnose: okDiagnose, freshness: okFresh, vecto
   check("which is distinguishable from a broken read", "documents" in s);
 }
 
+{
+  const status = await ownerSystemStatus({}, {
+    ...deps,
+    freshness: async () => ({ sources: [
+      { name: "bank_activity", kind: "bank_activity", zone: null },
+      { name: "drive", kind: "drive", zone: null },
+      { name: "gmail", kind: "gmail", zone: null },
+      { name: "plaid", kind: "plaid", zone: null },
+      { name: "curated", kind: "future-provider", zone: null },
+      { name: "curated", zone: null },
+    ] }),
+  });
+  const [bank, drive, gmail, plaid, unknown, legacy] = status.sources;
+  check("bank activity gets a plain owner label and no raw source name",
+    bank.label === "Bank activity" && !Object.hasOwn(bank, "name"), bank.label);
+  check("existing connector labels retain their text and order",
+    [drive.label, gmail.label, plaid.label].join(",") === "Google Drive,Email,Banking transactions");
+  check("unknown kinds use the generic label and kindless sources keep the slug fallback",
+    unknown.label === "Another source" && legacy.label === "Files you uploaded");
+}
+
 console.log(`\n${ran - fail}/${ran} passed`);
 process.exit(fail ? 1 : 0);

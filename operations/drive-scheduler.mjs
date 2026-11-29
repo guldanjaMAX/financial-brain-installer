@@ -1475,6 +1475,10 @@ export function removeScheduler(manifestPath, options = {}) {
     const stopped = launchctl(["bootout", plan.service]);
     if (stopped?.status !== 0) throw launchctlError(`stopping the ${plan.spec.schedulerNoun}`, stopped);
   }
+  if (options.persistDisable) {
+    const disabled = launchctl(["disable", plan.service]);
+    if (disabled?.status !== 0) throw launchctlError(`recording the stopped ${plan.spec.schedulerNoun}`, disabled);
+  }
   // The service is stopped, so cap its final output before preserving the
   // audit trail. Histories stay beside the active logs and are never globbed.
   const retained = rotateDriveSchedulerLogs(plan, options);

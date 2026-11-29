@@ -58,7 +58,7 @@ import {
   PUBLIC_INSTALL_SMOKE_TITLE,
   publicInstallSmokeContentHash,
 } from "./install-smoke.js";
-import { parseProviderWithheldReason, parseStoredSourceFailureEvidence, providerNoChangeCheckAt, providerWithheldCheckAt, providerSetAsideOwnerCopy, sourceReceiptOwnerMessage, DRIVE_CHECKPOINT_PENDING } from "./source-receipt.js";
+import { gmailUnreadableCountSql, parseProviderWithheldReason, parseStoredSourceFailureEvidence, providerNoChangeCheckAt, providerWithheldCheckAt, providerSetAsideOwnerCopy, sourceReceiptOwnerMessage, DRIVE_CHECKPOINT_PENDING } from "./source-receipt.js";
 import { sourceCoverageFromEvidence } from "./source-coverage.js";
 import { zoomSourceStatus } from "./zoom-deliveries.js";
 import { scopeIsUnrestricted } from "./grants.js";
@@ -4224,6 +4224,7 @@ export const sourceFreshnessSql = ({
   ordered = false,
   includeUnregisteredCounts = false,
   includeCustomApiJobs = false,
+  includeGmailOmissions = true,
 } = {}) => `
   SELECT inventory.*
     FROM (
@@ -4234,7 +4235,9 @@ export const sourceFreshnessSql = ({
                    SELECT e.detail FROM source_events e
                     WHERE e.source_name = s.name AND e.event = 'ingest'
                     ORDER BY e.at DESC, e.id DESC LIMIT 1
-                 ) END AS gmail_ingest_detail, ${CUSTOM_API_ENDPOINT_EVENT_COLUMNS}`
+                 ) END AS gmail_ingest_detail,
+                 ${includeGmailOmissions ? `CASE WHEN s.kind = 'gmail' THEN ${gmailUnreadableCountSql} END`
+                   : "NULL"} AS gmail_unreadable_count, ${CUSTOM_API_ENDPOINT_EVENT_COLUMNS}`
                : ""}
              ${includeCustomApiJobs
                ? `COALESCE(
@@ -4270,7 +4273,7 @@ export const sourceFreshnessSql = ({
                     WHERE live_documents.source = source_inventory.source
                       AND live_documents.deleted_at IS NULL)`
                : "NULL"} AS document_count,
-             ${includeUnregisteredCounts ? "NULL AS gmail_ingest_detail, NULL AS custom_api_ingest_detail, NULL AS custom_api_error_detail," : ""}
+             ${includeUnregisteredCounts ? "NULL AS gmail_ingest_detail, NULL AS gmail_unreadable_count, NULL AS custom_api_ingest_detail, NULL AS custom_api_error_detail," : ""}
              NULL AS indexing_started_at,
              NULL AS retired_at,
              0 AS registered
@@ -4512,9 +4515,9 @@ export function sourceRefreshContinuation(source, run, failure, now) {
   if (source.kind === "gmail" && !run.error && !run.refusal_reason && run.run_id &&
       Number(run.walk_complete) === 0 && Number(run.metrics_version) === 1 &&
       run.docs_failed === 0 && run.docs_refused === 0 &&
-      source.gmail_ingest_detail?.includes("; more_history=1; withheld_for_secrets=0 ") &&
-      source.gmail_ingest_detail.endsWith(` run_id=${run.run_id}`)) {
-    return "catching_up";
+      source.gmail_ingest_detail?.endsWith(` run_id=${run.run_id}`)) {
+    if (source.gmail_ingest_detail.includes("; more_history=1; withheld_for_secrets=0 ")) return "catching_up";
+    if (source.gmail_ingest_detail.includes("; saved_mail_check=1 ")) return "checking_saved_mail";
   }
   return null;
 }
@@ -4522,14 +4525,20 @@ export function sourceRefreshContinuation(source, run, failure, now) {
 /** Per-source freshness for `brain health` and `brain sources`, not for answers. */
 export async function freshnessReport(env, { now = Date.now() } = {}) {
   let rows;
+  const readRows = async (includeGmailOmissions) => (await env.DB.prepare(sourceFreshnessSql({
+    ordered: true,
+    includeUnregisteredCounts: true,
+    includeGmailOmissions,
+  })).all())?.results || [];
   try {
-    const r = await env.DB.prepare(sourceFreshnessSql({
-      ordered: true,
-      includeUnregisteredCounts: true,
-    })).all();
-    rows = r?.results || [];
-  } catch {
-    return { sources: [], unavailable: true };
+    rows = await readRows(true);
+  } catch (error) {
+    if (!missingCoverageRunColumns(error)) return { sources: [], unavailable: true };
+    try {
+      rows = await readRows(false);
+    } catch {
+      return { sources: [], unavailable: true };
+    }
   }
   let customConfig;
   let setupIssue;
@@ -4683,6 +4692,7 @@ export async function freshnessReport(env, { now = Date.now() } = {}) {
           : Math.floor(operational.indexingMs / 3600000),
         reason,
         ...(s.setup_issue ? { setup_issue: true } : {}),
+        ...(s.kind === "gmail" && latestRun?.error === "AUTH_EXPIRED" ? { issue_code: "AUTH_EXPIRED" } : {}),
         ...(s.kind === "custom_api" && Object.hasOwn(CUSTOM_API_CONFIG_REASONS, s.stale_reason)
           ? { issue_code: s.stale_reason } : {}),
         automatable,
@@ -4699,8 +4709,16 @@ export async function freshnessReport(env, { now = Date.now() } = {}) {
           : null;
       const continuation = ["ok", "stale", "broken", "review", "never_synced"].includes(state)
         ? sourceRefreshContinuation(s, latestRun, lastFailure, now) : null;
+      // A failed run updates freshness, but carries no new omission evidence.
+      const unreadable = s.gmail_unreadable_count;
       return {
         ...report,
+        ...(Number.isSafeInteger(unreadable) && unreadable > 0 ? { gmail_unreadable_count: unreadable } : {}),
+        ...(s.kind === "gmail" && latestRun?.run_id && !latestRun.error &&
+          Number(latestRun.walk_complete) === 1 && Number(latestRun.metrics_version) === 1 &&
+          latestRun.docs_failed === 0 && latestRun.docs_refused === 0 &&
+          timestampMs(latestRun.finished_at) === last && s.status === "ready"
+          ? { gmail_verified_run_id: latestRun.run_id } : {}),
         last_failure: lastFailure,
         ...(continuation ? { continuation } : {}),
         coverage: sourceCoverageFromEvidence({
@@ -5065,6 +5083,14 @@ export const inventoryLatestRunsSql = `WITH heads AS MATERIALIZED (
   FROM heads h JOIN sync_runs sr ON sr.run_id=(SELECT MAX(value) FROM json_each(h.candidates))
   ORDER BY h.name`;
 
+// A mixed Drive receipt records accepted work even when the bounded walk
+// leaves per-file gaps. Systemic stops do not publish accepted-work counters.
+const drivePartialReceiptSql = (alias = "") => `
+  ${alias}lane='incremental' AND ${alias}error='INGEST_FAILED'
+  AND ${alias}walk_complete=0
+  AND ${alias}metrics_version=1 AND ${alias}docs_failed>0 AND ${alias}refusal_reason IS NULL
+  AND (${alias}docs_added>0 OR ${alias}docs_updated>0 OR ${alias}docs_unchanged>0)`;
+
 // Exported so the scale regression can run this exact statement against a
 // synthetic corpus and diff its rows with the 0.4.8 SQL it replaced.
 export const sourceInventorySql = ({
@@ -5145,7 +5171,8 @@ export const sourceInventorySql = ({
                          AND (refusal_reason IS NULL OR (metrics_version=1 AND docs_refused>0 AND docs_failed=0))
                          AND COALESCE(docs_failed,0)=0
                          AND (metrics_version<>1 OR docs_added>0 OR docs_updated>0 OR docs_unchanged>0)
-                    THEN finished_at END) AS last_successful_run_at
+                    THEN finished_at END) AS last_successful_run_at,
+           MAX(CASE WHEN ${drivePartialReceiptSql()} THEN finished_at END) AS last_drive_partial_at
       FROM ${pagedReceipts ? "inventory_run_page" : "sync_runs"}
      GROUP BY source
   ),
@@ -5219,6 +5246,7 @@ export const sourceInventorySql = ({
          e.last_ingest_event_at,
          rr.first_run_started_at,
          rr.last_successful_run_at,
+         rr.last_drive_partial_at,
          r.lane AS run_lane,
          r.started_at AS run_started_at,
          r.finished_at AS run_finished_at,
@@ -5245,6 +5273,7 @@ export const sourceInventorySql = ({
          CASE
            WHEN r.source IS NULL THEN NULL
            WHEN r.finished_at IS NULL THEN 'in_progress'
+           WHEN s.kind='drive' AND ${drivePartialReceiptSql("r.")} THEN 'partial'
            WHEN r.error IS NOT NULL OR COALESCE(r.docs_failed,0)>0 THEN 'failed'
            WHEN r.metrics_version=1 AND COALESCE(r.docs_added,0)=0
              AND COALESCE(r.docs_updated,0)=0 AND COALESCE(r.docs_unchanged,0)=0
@@ -5479,6 +5508,11 @@ export async function sourceInventorySlice(env, {
     }
     const withheldCheckAt = providerWithheldCheckAt(row.kind, latestRun);
     const quietCheckAt = providerNoChangeCheckAt(row.kind, latestRun);
+    if (registered && !retirement.retired && row.kind === "drive" && row.status === "error" &&
+        latestRun?.outcome === "partial" && latestRun.docs_failed > 0) {
+      state = "review";
+      reason = `Some Google Drive files were accepted. ${latestRun.docs_failed} ${latestRun.docs_failed === 1 ? "file needs" : "files need"} another attempt. See Drive sync status for each file's reason.`;
+    }
     if (registered && !retirement.retired && row.status === "ready" && quietCheckAt) {
       const age = now - Date.parse(quietCheckAt);
       state = !expectedSeconds ? (automatable ? "unscheduled" : "manual")
@@ -5687,7 +5721,9 @@ export async function sourceInventorySlice(env, {
             last_ingest_receipt_at: inventoryTimestamp(row.last_ingest_at),
             // Bank activity freshness is the slowest successful connection sync,
             // independently fenced from derived document writes.
-            last_successful_run_at: inventoryTimestamp(kind === 'bank_activity' ? row.last_ingest_at : row.last_successful_run_at),
+            last_successful_run_at: inventoryTimestamp(kind === 'bank_activity' ? row.last_ingest_at
+              : kind === "drive" ? Math.max(row.last_successful_run_at, row.last_drive_partial_at) || null
+                : row.last_successful_run_at),
             last_check_at: row.stale_reason === DRIVE_CHECKPOINT_PENDING
               ? inventoryTimestamp(row.last_ingest_at)
               : providerNoChangeCheckAt(kind, latestRun) || withheldCheckAt || inventoryTimestamp(row.last_successful_run_at),

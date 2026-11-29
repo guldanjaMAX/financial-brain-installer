@@ -948,6 +948,7 @@ test("source statements preserve shipped rows except the specified refresh outco
     ];
     const expected = corrected.map(row => Object.fromEntries(Object.entries(row).flatMap(entry =>
       entry[0] === "run_walk_complete" ? [entry, ["run_provider_check_complete", row.run_lane === null ? null : 0]]
+        : entry[0] === "last_successful_run_at" ? [entry, ["last_drive_partial_at", null]]
         : entry[0] === "run_failure_evidence" ? [entry, ...withholdingColumns(row)] : [entry])));
     assert.equal(
       JSON.stringify(after), JSON.stringify(expected),

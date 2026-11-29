@@ -7,6 +7,7 @@ import { renderCliCommands } from "./cli-guidance.mjs";
 import { SOURCE_FAMILY_INVENTORY_RETRY_DELAYS_MS } from "./source-family-inventory-retry.mjs";
 import { removalCause, removalCauseCounts } from "./removal-causes.mjs";
 import { canAutoApplyRemoval } from "./load-removal-review.mjs";
+import { GOOGLE_INSTALL_KIT_FILENAME, GOOGLE_INSTALL_KIT_PACKAGE_EXCLUSION } from "../connectors/google-connect-client.mjs";
 
 const canonical = (value) => Array.isArray(value) ? value.map(canonical)
   : value && typeof value === "object"
@@ -48,8 +49,8 @@ export function ingestRemovalRuntime(root = fileURLToPath(new URL("../", import.
   };
   const visited = new Set();
   const checkedPath = (relative) => {
-    // package.files is a literal allowlist in this product. Never silently
-    // interpret a future glob, parent traversal or absolute path as coverage.
+    // Only the reviewed private-kit exclusion is handled before literal paths.
+    // Never interpret another glob, parent traversal or absolute path as coverage.
     if (typeof relative !== "string" || !relative ||
         relative.split("/").some(part => !part || part === "." || part === "..") ||
         /[\\:*?\[\]{}!]/.test(relative)) throw new Error("Removal runtime manifest has an unsupported path.");
@@ -61,7 +62,11 @@ export function ingestRemovalRuntime(root = fileURLToPath(new URL("../", import.
     }
     return join(root, relative);
   };
+  const pkg = JSON.parse(readFileSync(checkedPath("package.json"), "utf8"));
+  if (!Array.isArray(pkg.files) || !pkg.files.length) throw new Error("Removal runtime needs the complete package file manifest.");
+  const excludeGoogleKit = pkg.files.includes(GOOGLE_INSTALL_KIT_PACKAGE_EXCLUSION);
   const visit = (relative) => {
+    if (excludeGoogleKit && posix.basename(relative) === GOOGLE_INSTALL_KIT_FILENAME) return;
     if (visited.has(relative)) return;
     const path = checkedPath(relative);
     const stat = lstatSync(path);
@@ -73,11 +78,9 @@ export function ingestRemovalRuntime(root = fileURLToPath(new URL("../", import.
       hash.update(readFileSync(path));
     } else throw new Error("Removal runtime contains a non-file entry.");
   };
-  const pkg = JSON.parse(readFileSync(checkedPath("package.json"), "utf8"));
-  if (!Array.isArray(pkg.files) || !pkg.files.length) throw new Error("Removal runtime needs the complete package file manifest.");
   const exportedFiles = value => typeof value === "string" ? [value]
     : value && typeof value === "object" ? Object.values(value).flatMap(exportedFiles) : [];
-  const entries = ["package.json", ...pkg.files,
+  const entries = ["package.json", ...pkg.files.filter(name => name !== GOOGLE_INSTALL_KIT_PACKAGE_EXCLUSION),
     ...exportedFiles(pkg.exports),
     ...readdirSync(root).filter(name => /^(?:readme|licen[cs]e|copying|notice)(?:\.|$)/i.test(name)),
     ...(pkg.main ? [pkg.main] : []),

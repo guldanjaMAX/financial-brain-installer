@@ -139,7 +139,7 @@ for (const pathKind of ["ascii", "accented"]) test(`real Windows registers, veri
     max_runtime_minutes: 45, enabled: true, ready: true, sources: [] };
   const adapter = createNativeDailyRefreshAdapter({ platform: "win32", home, environment, taskSpec: { name: () => name },
     spawn: probe.spawn, onTaskXmlDecode: probe.onTaskXmlDecode });
-  const definition = buildDailyRefreshDefinition(plan, { platform: "win32", home });
+  const definition = buildDailyRefreshDefinition(plan, { platform: "win32", home, includeOwnerLogon: true });
   // Never execute even if this probe happens at the daily clock slot. Register
   // disabled; the full product StartBoundary must verify unchanged. Do not issue /Run.
   const serialized = definition.serialized

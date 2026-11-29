@@ -4,6 +4,7 @@ import test from "node:test";
 
 import worker from "../src/index.js";
 import { CUSTOM_API_RUN_PATH, CustomApiError, runCustomApiPull } from "../src/lib/custom-api.js";
+import { ownerSourceRows } from "../../operations/owner-checklist.mjs";
 
 const TOKEN = ["fixture", "worker", "sentinel", "42"].join("-");
 
@@ -348,4 +349,51 @@ test("manual runs return fixed configuration reasons without including request d
   };
   await check(clash, "CONFIG_SOURCE_NAME_CLASH",
     "Another source type already uses the custom API source name.");
+});
+test("freshness reports only the configured Worker source as active and honors the write pause", async () => {
+  const settings = env();
+  const prepare = settings.DB.prepare;
+  const sourceNames = ["store-dashboard", "old-dashboard"];
+  const finishedAt = new Date(Date.now() - 60_000).toISOString();
+  let identityBlocked = false;
+  settings.DB.prepare = sql => {
+    const statement = prepare();
+    if (/FROM sources s/u.test(sql)) {
+      statement.all = async () => ({ results: sourceNames.map(name => ({
+        name, kind: "custom_api", status: "error", expected_refresh_seconds: 86400,
+        registered: identityBlocked && name === "store-dashboard" ? 0 : 1,
+      })) });
+    } else if (/ROW_NUMBER\(\) OVER \(PARTITION BY source/u.test(sql)) {
+      statement.all = async () => ({ results: sourceNames.map(source => ({
+        source, finished_at: finishedAt, error: "RATE_LIMITED",
+      })) });
+    } else if (/^SELECT detail FROM source_events/u.test(sql)) {
+      statement.first = async () => identityBlocked ? { detail: "CONFIG_SOURCE_IDENTITY_UNVERIFIED" } : null;
+    }
+    return statement;
+  };
+  const read = async () => {
+    const response = await worker.fetch(new Request("https://brain.invalid/api/admin/brain/freshness", {
+      headers: { "X-Admin-Key": "fixture-admin-key" },
+    }), settings, { waitUntil() {} });
+    assert.equal(response.status, 200);
+    const result = await response.json();
+    assert.equal(JSON.stringify(result).includes(TOKEN), false);
+    const rows = result.sources.filter(row => !row.setup_issue);
+    return {
+      state: Object.fromEntries(rows.map(row => [row.name, row.worker_refresh])),
+      retries: ownerSourceRows(rows, { workerSchedule: true }).filter(row => row.includes("next scheduled run")),
+    };
+  };
+  assert.deepEqual(await read(), { state: { "store-dashboard": "active", "old-dashboard": undefined },
+    retries: ["Business data connection (store-dashboard) will continue on its next scheduled run."] });
+  settings.VECTOR_DRAIN_MODE = "paused-for-upgrade";
+  assert.deepEqual(await read(), { state: { "store-dashboard": "paused", "old-dashboard": undefined }, retries: [] });
+  delete settings.VECTOR_DRAIN_MODE;
+  delete settings.CUSTOM_API_TOKEN_STORE_DASHBOARD;
+  const inactive = { state: { "store-dashboard": undefined, "old-dashboard": undefined }, retries: [] };
+  assert.deepEqual(await read(), inactive);
+  settings.CUSTOM_API_TOKEN_STORE_DASHBOARD = TOKEN;
+  identityBlocked = true;
+  assert.deepEqual(await read(), inactive);
 });

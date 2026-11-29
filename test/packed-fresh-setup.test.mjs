@@ -251,19 +251,14 @@ syncBuiltinESMExports();
         "--browser-sign-in",
         "--name", "<person-or-company>",
         "--slug", "<short-name>",
-        "--cloudflare-account", "<create-or-existing>",
-        "--cloudflare-account-id", "<32-character-account-id>",
-        "--workers-paid-confirmed",
       ],
       execution_boundary: "claude_after_explicit_owner_approval",
       mutates_external_state: true,
       requires_owner_approval: true,
+      requires_owner_terminal: true,
       reviewed_non_secret_context: [
         "person or company name",
         "short Brain name",
-        "new or existing Cloudflare account",
-        "exact Cloudflare account id",
-        "Workers Paid is active on that account",
       ],
       owner_keeps_control_of: [
         "sign-in",
@@ -335,16 +330,26 @@ globalThis.fetch = async (input, options = {}) => {
 };
 `, "utf8");
 
-    const scaffold = run(wrapper, ["setup", manifestPath, "--no-connect"], {
+    const recoveryEnvironment = {
+      ...baseEnvironment,
+      PATH: toolEnvironment.PATH,
+      CLOUDFLARE_API_TOKEN: "fixture-token-for-packed-wrapper",
+      BRAIN_WORKERS_PAID_ACCOUNT_ID: accountId,
+      ADMIN_KEY: (["fixture-","admin-ke","y-for-pa","cked-wra","pper-000","1"].join("")),
+      NODE_OPTIONS: `--import=${pathToFileURL(preload).href}`,
+    };
+    const implicitRecovery = run(wrapper, ["setup", manifestPath, "--no-connect"], {
       cwd: scratch,
-      env: {
-        ...baseEnvironment,
-        PATH: toolEnvironment.PATH,
-        CLOUDFLARE_API_TOKEN: "fixture-token-for-packed-wrapper",
-        BRAIN_WORKERS_PAID_ACCOUNT_ID: accountId,
-        ADMIN_KEY: (["fixture-","admin-ke","y-for-pa","cked-wra","pper-000","1"].join("")),
-        NODE_OPTIONS: `--import=${pathToFileURL(preload).href}`,
-      },
+      env: recoveryEnvironment,
+      input: "",
+    });
+    assert.equal(implicitRecovery.status, 1);
+    assert.match(`${implicitRecovery.stdout}${implicitRecovery.stderr}`, /technician must explicitly select recovery/);
+    assert.equal(existsSync(manifestPath), false);
+
+    const scaffold = run(wrapper, ["setup", manifestPath, "--no-connect", "--cloudflare-token"], {
+      cwd: scratch,
+      env: recoveryEnvironment,
       input: "Packed fixture brain\npacked-fixture\n",
     });
     const scaffoldOutput = `${scaffold.stdout}${scaffold.stderr}`;

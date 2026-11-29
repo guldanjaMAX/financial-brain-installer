@@ -1,3 +1,4 @@
+import { parseProviderWithheldReason } from '../worker/src/lib/source-receipt.js';
 import assert from "node:assert/strict";
 import test from "node:test";
 import { randomBytes } from "node:crypto";
@@ -9,6 +10,7 @@ import { planDailyRefresh } from "../operations/daily-refresh-plan.mjs";
 import { runDailyRefresh } from "../operations/daily-refresh-run.mjs";
 import { dailyObservationStatus, observeDailyRun, renderDailyObservation } from "../operations/daily-refresh-observation.mjs";
 import * as drive from "../connectors/google-drive.mjs";
+import { verifyDriveIncrementalWorker } from "../operations/drive-incremental.mjs";
 import { batchStream, splitOversized, prefetch, loadState as realLoadState, saveState as realSaveState } from "../ingest/run.mjs";
 import { createProductFixture } from "../worker/test/product-contract-fixture.mjs";
 
@@ -28,7 +30,7 @@ function harness({ state = {}, pages = {}, entries = [], fault = null, compactSa
   const opts = { attempts: 1, fetchImpl: async (input) => {
     const url = new URL(input), id = decodeURIComponent(url.pathname.split("/").at(-1));
     const page = url.searchParams.get("pageToken");
-    calls.push({ id, page, size: url.searchParams.get("pageSize"), media: url.searchParams.get("alt") === "media" });
+    calls.push({ id, page, size: url.searchParams.get("pageSize"), fields: url.searchParams.get("fields"), media: url.searchParams.get("alt") === "media" });
     if (fault?.(url)) throw new Error("synthetic transport interruption");
     if (id === "startPageToken") return Response.json({ startPageToken: "seed-page" });
     if (id === "changes") { assert.ok(pages[page], "unexpected change page"); return Response.json(pages[page]); }
@@ -38,7 +40,8 @@ function harness({ state = {}, pages = {}, entries = [], fault = null, compactSa
     return Response.json(byId.get(id === "root" ? "account-root" : id));
   } };
   const connector = new Proxy(drive, { get(target, name) {
-    if (["startPageToken", "getFileMetadata"].includes(name)) return (...args) => target[name](...args, opts);
+    if (name === "startPageToken") return get => target[name](get, opts);
+    if (name === "getFileMetadata") return (get, id, config) => target[name](get, id, { ...opts, ...config });
     if (name === "listChanges") return (get, page) => target[name](get, page, opts);
     if (name === "listChangePage") return (get, page, config) => target[name](get, page, { ...config, ...opts });
     if (name === "changeScope") return (get, f, config) => target[name](get, f, { ...config, opts });
@@ -107,6 +110,30 @@ async function dailyDrive(h, now = () => Date.parse(stamp), laterSources = []) {
   });
 }
 
+test("daily Drive reports access restoration when a root denies readback after acceptance", async () => {
+  const added = file("late-denial");
+  const h = harness({ state: { sync_token: "before" }, pages: {
+    before: { changes: [{ fileId: added.id, file: added }], newStartPageToken: "after" },
+  } });
+  const connector = h.options.drive;
+  h.options.drive = { ...drive,
+    listChangePage: connector.listChangePage, changeScope: connector.changeScope, toEnvelope: connector.toEnvelope,
+    getFileMetadata: async (get, id, config) => {
+      if (id === "reviewed" && h.sent.length > 0) throw new drive.DriveError("synthetic denial", 403, "forbidden");
+      return connector.getFileMetadata(get, id, config);
+    },
+  };
+  const daily = await dailyDrive(h);
+  assert.equal(h.sent.length, 1);
+  assert.equal(h.state.done["drive:late-denial"], drive.driveVersion(added, "reviewed"));
+  assert.equal(h.state.sync_token, "before");
+  assert.equal(h.receipts.at(-1).provider_check_complete, false);
+  assert.deepEqual(daily.sources[0].cause, {
+    issue_code: "REMOTE_PERMISSION_DENIED", stage: "approved_root", http_status: 403,
+  });
+  assert.match(daily.sources[0].reason, /restore access to the approved Google Drive folder/i);
+});
+
 function driveBacklog(pages) {
   return { ...Object.fromEntries(Array.from({ length: pages }, (_, index) => [
     `page-${index}`,
@@ -116,6 +143,100 @@ function driveBacklog(pages) {
     }), ...(index + 1 === pages ? { newStartPageToken: "caught-up" } : { nextPageToken: `page-${index + 1}` }) },
   ])), "caught-up": { changes: [], newStartPageToken: "caught-up" } };
 }
+
+test("manual Drive drains five pages in one command and reports each bounded window", async () => {
+  const h = harness({ state: { sync_token: "page-0" }, pages: driveBacklog(5), compactSaves: true });
+  const output = [];
+  h.options.write = line => output.push(line);
+  const result = await h.run();
+  assert.equal(result.feed_caught_up, true);
+  assert.equal(result.created, 250);
+  assert.equal(result.pages, 5);
+  assert.equal(h.state.sync_token, "caught-up");
+  assert.deepEqual(output.filter(line => line.startsWith("Drive window")), [
+    "Drive window 1: 2 pages, 100 changes scanned, 100 added, 0 updated",
+    "Drive window 2: 2 pages, 100 changes scanned, 100 added, 0 updated",
+    "Drive window 3: 1 page, 50 changes scanned, 50 added, 0 updated",
+  ]);
+  assert.match(output.at(-1), /change feed caught up/);
+  assert.equal(h.receipts.at(-1).docs_added, 250);
+  assert.equal(h.receipts.at(-1).status, "ready");
+});
+
+for (const maxMinutes of [1, 30]) test(`manual Drive ${maxMinutes}-minute cap parks the feed with a checkpoint receipt`, async () => {
+  const h = harness({ state: { sync_token: "page-0" }, pages: driveBacklog(5), compactSaves: true });
+  let clock = Date.parse(stamp);
+  h.options.driveNow = () => clock;
+  const send = h.options.sendBatches;
+  h.options.sendBatches = async args => {
+    const result = await send(args);
+    if (h.sent.length === 101) clock += maxMinutes * 60_000;
+    return result;
+  };
+  const result = await h.run(maxMinutes === 1 ? { "max-minutes": "1" } : {});
+  assert.equal(h.sent.length, 101);
+  assert.equal(result.more_history, true);
+  assert.equal(h.state.sync_token, "page-2");
+  assert.equal(h.state.drive_change_page.offset, 1);
+  assert.equal(h.receipts.at(-1).checkpoint_pending, true);
+  assert.equal(h.receipts.at(-1).status, "ready");
+});
+
+test("manual Drive stops on a run-wide failure in a later window", async () => {
+  const h = harness({ state: { sync_token: "page-0" }, pages: driveBacklog(5), compactSaves: true,
+    fault: url => url.searchParams.get("pageToken") === "page-3" });
+  const output = [];
+  h.options.write = line => output.push(line);
+  await assert.rejects(h.run(), /Drive sync is incomplete/);
+  assert.equal(h.state.sync_token, "page-3");
+  assert.equal(h.sent.length, 150);
+  assert.ok(output.includes("Drive window 2: 1 page, 50 changes scanned, 50 added, 0 updated"));
+  assert.equal(h.receipts.at(-1).status, "error");
+  assert.equal(h.receipts.at(-1).docs_added, 150);
+});
+
+test("manual Drive rejects a repeated token across windows before promoting it", async () => {
+  const pages = {
+    "page-0": { changes: [], nextPageToken: "page-1" },
+    "page-1": { changes: [], nextPageToken: "page-2" },
+    "page-2": { changes: [], nextPageToken: "page-0" },
+  };
+  const h = harness({ state: { sync_token: "page-0" }, pages });
+  await assert.rejects(h.run(), /repeated a change page token/);
+  assert.equal(h.state.sync_token, "page-2");
+  assert.equal(h.receipts.at(-1).status, "error");
+});
+
+const driveCapabilities = { retained_revision_protocol: 1, bounded_source_receipts: true, schema_version: 65, writes_paused: false };
+
+test("Drive capability gate retries a transient 503", async () => {
+  let attempts = 0;
+  await verifyDriveIncrementalWorker("https://owner.invalid", undefined, { request: async () => {
+    return ++attempts === 1 ? new Response(null, { status: 503 }) : Response.json(driveCapabilities);
+  } });
+  assert.equal(attempts, 2);
+});
+
+test("Drive capability gate names a paused Worker without asking for an update", async () => {
+  await assert.rejects(verifyDriveIncrementalWorker("https://owner.invalid", undefined, {
+    request: async () => Response.json({ ...driveCapabilities, writes_paused: true }),
+  }), error => /writes_paused/.test(error.message) && !/paired Worker update/.test(error.message));
+});
+
+test("Drive capability gate names persistent HTTP failures after three attempts", async () => {
+  let attempts = 0;
+  await assert.rejects(verifyDriveIncrementalWorker("https://owner.invalid", undefined, { request: async () => {
+    attempts++;
+    return new Response(null, { status: 503 });
+  } }), error => /HTTP 503/.test(error.message) && !/paired Worker update/.test(error.message));
+  assert.equal(attempts, 3);
+});
+
+test("Drive capability gate names the incompatible fields on HTTP 200", async () => {
+  await assert.rejects(verifyDriveIncrementalWorker("https://owner.invalid", undefined, {
+    request: async () => Response.json({ ...driveCapabilities, retained_revision_protocol: 0, schema_version: 64 }),
+  }), /HTTP 200.*retained_revision_protocol.*schema_version.*paired Worker update/);
+});
 
 for (const pageCount of [10, 1]) {
   test(`daily Drive finishes ${pageCount * 50} changes in one run`, async () => {
@@ -184,7 +305,9 @@ test("daily Drive with 13 of 100 changes accepted reports catching up until exac
   const gaps = async () => (await post("/api/rag/unified", { q: "synthetic notes", limit: 5, rerank: 0 }))
     .gaps?.filter(gap => gap.source === "drive") || [];
   const pages = driveBacklog(2);
-  const h = harness({ state: { sync_token: "page-0" }, pages });
+  const h = harness({ state: { sync_token: "page-0",
+    drive_failures: { "drive:oversize": { id: "oversize", code: "download_limit", retryable: false } },
+  }, pages });
   let now = cutoff - 45 * 60_000;
   const send = h.options.sendBatches;
   h.options.sendBatches = async args => {
@@ -198,6 +321,7 @@ test("daily Drive with 13 of 100 changes accepted reports catching up until exac
   assert.equal(receipt.docs_added, 13);
   assert.equal(receipt.walk_complete, false);
   assert.equal(receipt.provider_check_complete, false);
+  assert.match(receipt.detail, /1 file set aside/);
   await record({ ...receipt, run_id: "cutoff-check" });
   const pending = await inventory();
   assert.equal(pending.freshness.state, "stale");
@@ -224,6 +348,7 @@ test("daily Drive with 13 of 100 changes accepted reports catching up until exac
   await record({ ...next.receipts.at(-1), run_id: "completed-check" });
   const completed = await inventory();
   assert.equal(completed.freshness.state, "ok");
+  assert.match(completed.freshness.reason, /1 file set aside/);
   assert.equal(completed.receipt.last_check_at, new Date(cutoff + 60_000).toISOString());
   assert.ok((await gaps()).every(gap => gap.type !== "coverage_stale"));
 });
@@ -334,14 +459,15 @@ for (const decisions of [0, 2]) {
     assert.equal(h.receipts.at(-1).status, "ready");
     assert.equal(h.receipts.at(-1).provider_check_complete, true);
     assert.equal(h.receipts.at(-1).complete_sweep, false, "quiet check never certifies historical coverage");
-    assert.match(output, decisions ? /up to date, 2 decisions waiting/ : /up to date/);
+    assert.match(output, /Drive is up to date\./);
+    if (decisions) assert.match(output, /^Retained old reviews: 2$/m);
   });
 }
 
 test("a quiet feed with a real held file failure cannot borrow retained-decision success", async () => {
   const h = harness({ state: { sync_token: "old-page",
     drive_pending_removals: { "drive:retained": { id: "retained", reason: "legacy_owner_review" } },
-    drive_failures: { "drive:failed": { id: "failed", code: "download_limit", reason: "File exceeds the size limit.", retryable: false } } },
+    drive_failures: { "drive:failed": { id: "failed", code: "file_unavailable", reason: "File permission is missing.", retryable: false } } },
     pages: { "old-page": { changes: [], newStartPageToken: "done-page" } } });
   let output = "";
   h.options.write = value => { output += value; };
@@ -350,7 +476,7 @@ test("a quiet feed with a real held file failure cannot borrow retained-decision
   assert.equal(result.feed_caught_up, true);
   assert.equal(result.complete, false);
   assert.equal(result.failures, 1);
-  assert.equal(h.state.drive_failures["drive:failed"].code, "download_limit");
+  assert.equal(h.state.drive_failures["drive:failed"].code, "file_unavailable");
   assert.equal(h.receipts.at(-1).status, "error");
   assert.equal(h.receipts.at(-1).docs_failed, 1);
   assert.equal(describeLoadResult(result).refreshSucceeded, false);
@@ -359,9 +485,9 @@ test("a quiet feed with a real held file failure cannot borrow retained-decision
 
 test("the real Drive receipt lets daily verify a quiet feed without certifying historical coverage", async () => {
   const outcomes = [];
-  for (const fault of [false, true]) {
+  for (const fault of [null, "download_limit", "file_unavailable"]) {
     const h = harness({ state: { sync_token: "old-page", ingest_removal_plan: { targets: ["drive:retained"] },
-      ...(fault ? { drive_failures: { "drive:failed": { id: "failed", code: "download_limit", retryable: false } } } : {}) },
+      ...(fault ? { drive_failures: { "drive:failed": { id: "failed", code: fault, retryable: false } } } : {}) },
       pages: { "old-page": { changes: [], newStartPageToken: "done-page" } } });
     const prior = "2026-10-01T00:00:00.000Z";
     let reads = 0, runs = 0;
@@ -379,11 +505,13 @@ test("the real Drive receipt lets daily verify a quiet feed without certifying h
       readFreshness: async () => {
         reads++;
         const receipt = h.receipts.at(-1);
+        const withheld = parseProviderWithheldReason(receipt?.refusal_reason, "drive", receipt?.docs_refused);
         // Project the producer fields into the durable inventory shape. No
         // acceptance date is invented for a measured zero-document check.
         return { drive: { kind: "drive", last_successful_run_at: prior,
           latest_run: receipt ? { ...receipt, metrics_version: 1,
-            outcome: receipt.status === "error" ? "failed" : "empty", finished_at: receipt.completed_at } : { finished_at: prior } } };
+            outcome: receipt.status === "error" ? "failed" : withheld ? "partial" : "empty",
+            ...(withheld ? { docs_withheld: withheld.count, withheld_reasons: withheld.reasons } : {}), finished_at: receipt.completed_at } : { finished_at: prior } } };
       },
       now: () => new Date(stamp),
     });
@@ -396,7 +524,7 @@ test("the real Drive receipt lets daily verify a quiet feed without certifying h
     assert.equal(daily.sources[0].last_successful_run_at_after, prior);
     outcomes.push([daily.status, daily.sources[0].check_verified, daily.sources[0].no_change]);
   }
-  assert.deepEqual(outcomes, [["complete", true, true], ["failed", false, false]], "held file failures remain a red control");
+  assert.deepEqual(outcomes, [["complete", true, true], ["complete", true, false], ["failed", false, false]], "held file failures remain a red control");
 });
 
 test("a stale saved token and changed policy still use scoped changes and stable document identity", async () => {
@@ -452,6 +580,7 @@ test("large feeds stop after bounded pages and resume from the next saved page",
     ...(p === 2 ? { newStartPageToken: "done-page" } : { nextPageToken: `page-${p + 1}` }),
   };
   const h = harness({ state: { sync_token: "page-0" }, pages });
+  h.options.ingestDeadlineAt = Date.parse(stamp) + 60_000;
   const first = await h.run();
   assert.equal(first.scanned, 100);
   assert.equal(first.complete, false);
@@ -490,6 +619,7 @@ test("a time bound checkpoints within a page without claiming caught-up status",
   let clock = Date.parse(stamp);
   h.options.driveNow = () => clock;
   h.options.driveLimits = { timeBudgetMs: 10 };
+  h.options.ingestDeadlineAt = clock + 60_000;
   const send = h.options.sendBatches;
   h.options.sendBatches = async (args) => { const result = await send(args); clock += 11; return result; };
   const first = await h.run();
@@ -512,7 +642,13 @@ test("over-limit files have exact durable reasons and do not hold later addition
   assert.equal(h.state.drive_failures["drive:oversize"].code, "download_limit");
   assert.match(h.state.drive_failures["drive:oversize"].reason, /over the 8MB limit/);
   assert.equal(h.state.sync_token, "done-page");
-  assert.equal(result.complete, false);
+  assert.equal(result.complete, true);
+  assert.equal(result.set_aside, 1);
+  const receipt = h.receipts.at(-1);
+  assert.equal(receipt.status, "ready");
+  assert.equal(receipt.docs_failed, 0);
+  assert.equal(receipt.docs_refused, 1);
+  assert.match(receipt.detail, /1 file set aside/);
 });
 
 test("expired change tokens fail visibly and preserve the token without walk or reseed", async () => {
@@ -529,13 +665,15 @@ test("expired change tokens fail visibly and preserve the token without walk or 
 
 test("local Drive status reads no credential or provider and names exact failed file and reason", async () => {
   const h = harness({ state: { sync_token: "saved-page", drive_change_token_at: stamp,
-    drive_pending_removals: { "drive:removed": { id: "removed" } },
+    drive_pending_removals: { "drive:removed": { id: "removed" },
+      "drive:old-review": { id: "old-review", reason: "legacy_owner_review" } },
     drive_failures: { "drive:oversize": { id: "oversize", name: "oversize.txt", reason: "over the 8MB limit" } } } });
   let output = "";
   h.options.write = (value) => { output += value; };
   h.options.resolveAdminKey = () => { throw new Error("credential path reached"); };
   await h.run({ status: true });
   assert.match(output, /Pending owner removal decisions: 1/);
+  assert.match(output, /^Retained old reviews: 1$/m);
   assert.match(output, /oversize.txt \[oversize\]: over the 8MB limit/);
   assert.equal(h.calls.length, 0);
   assert.equal(h.receipts.length, 0);
@@ -711,6 +849,111 @@ test("an empty terminal page may retain its token and still prove a no-change ch
   const control = harness({ state: { sync_token: "same-page" }, pages: { "same-page": {
     changes: [{ fileId: "control", file: file("control") }], newStartPageToken: "next-page" } } });
   assert.equal((await control.run()).created, 1);
+});
+
+test("cheap Drive skip settles fifty outside files without reading their metadata", async () => {
+  const changes = Array.from({ length: 50 }, (_, i) => ({
+    fileId: `outside-${i}`, file: file(`outside-${i}`, "unselected"),
+  }));
+  const h = harness({ state: { sync_token: "old-page", drive_retry_feed_pending: false },
+    entries: [folder("unselected", "account-root")], compactSaves: true,
+    pages: { "old-page": { changes, newStartPageToken: "done-page" } } });
+  assert.equal((await h.run()).skipped, 50);
+  const offsets = h.saves.flatMap(s => s.drive_change_page ? [s.drive_change_page.offset] : []);
+  assert.deepEqual({ fileReads: h.calls.filter(c => c.id.startsWith("outside-")).length, offsets },
+    { fileReads: 0, offsets: Array.from({ length: 51 }, (_, i) => i) },
+    "no changed-file reads, one initial page save and one durable offset save per file");
+  assert.equal(Object.keys(h.state.skipped).length, 50);
+  assert.deepEqual(h.state.drive_pending_removals, {});
+  assert.equal(h.state.sync_token, "done-page");
+});
+
+test("cheap Drive skip only settles proved outside files without a retained copy", async () => {
+  const cases = [
+    ["retained", "unselected", "reviewed"],
+    ["unresolved", "unavailable", "reviewed"],
+    ["in-scope", "reviewed", "unselected"],
+    ["scope-error", "malformed", "reviewed"],
+    ["invalid-parent", "", "reviewed"],
+  ];
+  const h = harness({ state: { sync_token: "old-page", done: { "drive:retained": "prior" } },
+    entries: [folder("unselected", "account-root"), file("malformed"),
+      ...cases.map(([id, , current]) => file(id, current))],
+    pages: { "old-page": { changes: cases.map(([id, parent]) => ({ fileId: id, file: file(id, parent) })),
+      newStartPageToken: "done-page" } },
+    fault: url => url.pathname.endsWith("/unavailable") });
+  const connector = h.options.drive;
+  h.options.drive = { ...drive,
+    getFileMetadata: connector.getFileMetadata, listChangePage: connector.listChangePage,
+    toEnvelope: connector.toEnvelope,
+    changeScope: (get, f, config) => f.parents[0] === "unavailable"
+      ? { unresolved: { code: "ancestor_unavailable", reason: "Synthetic ancestor unavailable" } }
+      : connector.changeScope(get, f, config),
+  };
+  await h.run();
+  assert.deepEqual(h.sent.map(e => e.source_id), ["retained", "unresolved", "scope-error", "invalid-parent"]);
+  for (const [id] of cases) assert.ok(h.calls.some(c => c.id === id && !c.media), id);
+  assert.equal(h.state.skipped["drive:in-scope"], "outside the watched folders");
+});
+
+test("Drive persists the cleared retry turn before attempting a feed item", async () => {
+  const change = { fileId: "control", file: file("control") };
+  const h = harness({ state: { sync_token: "old-page", drive_retry_feed_pending: true },
+    pages: { "old-page": { changes: [change], newStartPageToken: "done-page" } },
+    fault: url => url.pathname.endsWith("/control") });
+  const connector = h.options.drive;
+  let attempted = false;
+  h.options.drive = { ...drive, listChangePage: connector.listChangePage,
+    getFileMetadata: async (get, id, config) => {
+      if (id === "control") {
+        attempted = true;
+        assert.equal(h.saves.at(-1).drive_retry_feed_pending, false);
+      }
+      return connector.getFileMetadata(get, id, config);
+    },
+    changeScope: connector.changeScope,
+  };
+  await assert.rejects(h.run(), /synthetic transport interruption/);
+  assert.equal(attempted, true);
+});
+
+test("Drive status reports the last settled change time while a page is pending and after catch-up", async () => {
+  const times = ["2026-10-25T00:00:00.000Z", "2026-10-26T00:00:00.000Z"];
+  const changes = times.map((time, i) => ({ time, fileId: `outside-${i}`, file: file(`outside-${i}`, "unselected") }));
+  const h = harness({ state: { sync_token: "old-page" }, entries: [folder("unselected", "account-root")],
+    pages: { "old-page": { changes, newStartPageToken: "done-page" },
+      "done-page": { changes: [], newStartPageToken: "done-page" } } });
+  const status = async () => {
+    let output = "";
+    h.options.write = value => { output += value; };
+    await h.run({ status: true });
+    return output;
+  };
+  await h.run({ limit: 1 });
+  assert.equal(h.state.drive_change_page.offset, 1);
+  const request = h.calls.find(c => c.id === "changes");
+  assert.match(await status(), new RegExp(`Change feed position: ${times[0]}`));
+  assert.match(request.fields, /changes\(fileId,removed,time,file\(/);
+
+  const ingestLib = h.options.ingestLib;
+  let interrupted = false;
+  h.options.ingestLib = async () => {
+    const lib = await ingestLib();
+    return { ...lib, saveState: (path, state) => {
+      if (!interrupted && state.drive_change_page?.offset === 2) {
+        interrupted = true;
+        throw new Error("Synthetic offset checkpoint failure");
+      }
+      lib.saveState(path, state);
+    } };
+  };
+  await assert.rejects(h.run(), /Synthetic offset checkpoint failure/);
+  assert.equal(h.state.drive_change_page.offset, 1);
+  assert.match(await status(), new RegExp(`Change feed position: ${times[0]}`));
+
+  await h.run();
+  await h.run();
+  assert.match(await status(), new RegExp(`Change feed position: ${times[1]}`));
 });
 
 test("a resumed page cannot download a file that has since moved out of scope", async () => {

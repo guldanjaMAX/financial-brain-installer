@@ -13,7 +13,7 @@ whichever supported clients are present without placing a key in their config.
 
 ## Install it
 
-This package identifies itself as brain-installer 0.4.35. Its version alone does
+This package identifies itself as brain-installer 0.4.36. Its version alone does
 not establish whether it is approved for installation. Before installing or
 updating, use the current guided page at https://financialbrain.ai/install and
 match the exact approved package version, byte count and SHA-256. If the page
@@ -67,13 +67,14 @@ security controls. Preserve any partial-install checkpoint for review.
 The full command path below is deliberate. It keeps working after Terminal is
 closed, without `sudo`, administrator access, or a shell-profile change.
 
-Normal setup and updates start with an owner-controlled Cloudflare browser
-sign-in saved as this Brain's named local profile. The owner signs in, completes
-2FA, chooses the exact account, and approves Cloudflare's consent page. Pinned
-Wrangler 4.131.1 cannot request Vectorize permission for that browser profile.
-If the read-only preflight reaches that boundary, the installer says so and
-offers its bounded recovery path; a hidden token prompt appears only when the
-released CLI explicitly offers that path and the owner chooses it. The
+In setup, enter the code shown in your terminal on Cloudflare's approval page
+and click Allow. Wrangler saves this Brain's named local profile. Setup shows
+the approval window and replaces an expired code automatically, up to three
+codes total. Setup names the only visible account or asks you to choose by
+number. Confirm Workers Paid for that account. Setup checks its Cloudflare
+permissions before reserving an address or creating anything.
+Technicians can explicitly select the existing recovery path with
+`brain setup <manifest> --cloudflare-token`. The
 recovery-only token is a separate, account-scoped API token from the Cloudflare
 dashboard with the minimum reviewed scope: Workers Scripts Edit, D1 Edit,
 Vectorize Edit, and Workers AI Read. Give it an expiry of about one year. On a
@@ -832,6 +833,12 @@ previously reviewed exact `--apply-removals` plan before its next normal refresh
 
 An older CLI cannot remove families through the upgraded Brain's legacy cleanup
 route. The Brain refuses that request and tells the owner to update the CLI.
+New installations can use the Financial Brain Google app for read-only Drive,
+Gmail, and Calendar access when the release configures the app or the private
+install kit supplies its Desktop client file. If you chose your own Google project, use
+`brain setup --google-connect own`. For sign-in and reconnect steps, see the
+[Google OAuth setup guide](docs/google-oauth-setup.md).
+
 To bound Gmail to recent mail, add `"since": "YYYY-MM-DD"` inside
 `corpora.gmail`. Changing that floor forces a full comparison; previously
 loaded older mail can leave the Brain only through the same removal-review gate.
@@ -1182,8 +1189,10 @@ claiming the original enumeration as the removal count.
   `.mbox` reader and the archive was silently skipped.)
 - **Google Drive defaults to bounded additions and updates.** With no saved
   change token, its first run seeds one and retains the existing index. Later
-  runs use the change feed with page checkpoints; removal signals become owner
-  decisions and cannot pause additions. `brain ingest <manifest> --from drive
+  manual runs read the change feed in bounded windows for up to 30 minutes.
+  Use `--max-minutes N` to lower the cap. The next run resumes from the saved
+  checkpoint. Removal signals become owner decisions and cannot pause
+  additions. `brain ingest <manifest> --from drive
   --status` reads local token-check time, file counts, pending decisions, and
   exact failures without network. Too-large, unreadable, unsupported and bounded
   storage-admission skips remain visible with their reasons while later changes
@@ -1197,8 +1206,8 @@ claiming the original enumeration as the removal count.
   the same OAuth and cursor-safety test harness, including typed deletion,
   relabeling, guarded cleanup, and exact D1 readback. Promotions, Social, and
   Forums are excluded by default; Updates remains searchable. Gmail has not yet
-  completed a real-account production run. Each client registers their own
-  Google OAuth app, which takes about fifteen minutes.
+  completed a real-account production run. Owners who choose their own Google
+  project register a Desktop OAuth app for it.
 - **Google Drive can refresh itself on macOS.** Its schedule is declared in the
   manifest and installed as a per-user LaunchAgent. Windows and Linux still
   require manually re-running the Drive refresh.
@@ -1330,7 +1339,12 @@ brain support --preview                       # exact bounded shareable bytes
 brain support --explain <issue-code>           # plain-language recovery
 brain support --export brain-support-review.jsonl  # destination sync may upload
 brain support --clear --yes                    # clear the journal after safety checks
+brain support --send                           # review a short help note and choose whether to send
 ```
+
+You can also say **Help with my Brain** to the installed assistant. It prepares
+a short summary for review, with the email address you choose for a reply. If
+sending cannot be confirmed, you can open an email draft with the same reference.
 
 ---
 

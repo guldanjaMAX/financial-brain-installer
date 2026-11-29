@@ -19,6 +19,10 @@ export function simpleFinCoverageStatements(env, { tenantId, itemRef, window, ac
 }
 
 export function simpleFinCoverageSummaryStatement(env,{tenantId,itemRef,account,stamp}) {
+  // A bounded period can be certified by an owner comparison or by saved
+  // daily bank balances that reconcile with the signed posted ledger.
+  // Subtract signed ledger deltas from each observed position. An unknown
+  // opening balance cancels when comparing residuals across snapshot days.
   return env.DB.prepare(`WITH verified AS (
       SELECT r.window_start,r.window_end FROM simplefin_account_windows r
       JOIN simplefin_sync_windows w ON w.tenant_id=r.tenant_id AND w.item_ref=r.item_ref
@@ -40,7 +44,7 @@ export function simpleFinCoverageSummaryStatement(env,{tenantId,itemRef,account,
     ), latest AS (
       SELECT MIN(window_start) AS start,MAX(window_end) AS end FROM islands GROUP BY island
       ORDER BY end DESC LIMIT 1
-    ), certified AS (
+    ), owner_review AS (
       SELECT r.covered_from AS start,r.covered_to AS end FROM simplefin_coverage_reviews r
       JOIN fin_accounts a ON a.tenant_id=r.tenant_id AND a.external_ref=r.account_ref AND a.superseded_by_id IS NULL
       JOIN latest l ON r.covered_from>=l.start AND r.covered_to<=l.end
@@ -51,12 +55,68 @@ export function simpleFinCoverageSummaryStatement(env,{tenantId,itemRef,account,
           WHERE pending.tenant_id=r.tenant_id AND pending.account_ref=r.account_ref
             AND pending.revoked_at IS NULL AND pending.reviewed_at IS NULL)
       ORDER BY r.covered_to DESC,r.reviewed_at DESC LIMIT 1
+    ), snapshots AS (
+      SELECT b.as_of_date,b.provider_position_minor FROM fin_balance_snapshots b
+      JOIN fin_accounts a ON a.tenant_id=b.tenant_id AND a.account_slug=b.account_slug
+        AND a.external_ref=?3 AND a.source_feed=b.source_feed AND a.currency=b.currency
+        AND a.superseded_by_id IS NULL
+      WHERE b.tenant_id=?1 AND b.account_slug=?4 AND b.source_feed=('bank-feed:'||?2)
+        AND b.provenance='feed' AND b.basis_state='confirmed' AND b.provider_position_minor IS NOT NULL
+    ), daily_deltas AS (
+      SELECT posted_on,SUM(raw_amount_minor) AS delta FROM fin_transactions
+      WHERE tenant_id=?1 AND account_slug=?4
+        AND posted_on<=(SELECT MAX(as_of_date) FROM snapshots)
+        AND pending=0 AND basis_state='confirmed' AND removed_at IS NULL AND superseded_by_id IS NULL
+      GROUP BY posted_on
+    ), timeline AS (
+      SELECT posted_on AS day,delta,NULL AS position,0 AS observation FROM daily_deltas
+      UNION ALL
+      SELECT as_of_date,0,provider_position_minor,1 FROM snapshots
+    ), running AS (
+      SELECT day,observation,position-SUM(delta) OVER (ORDER BY day,observation) AS residual
+      FROM timeline
+    ), residuals AS (
+      SELECT day,residual FROM running WHERE observation=1
+    ), newest AS (
+      SELECT day,residual FROM residuals ORDER BY day DESC LIMIT 1
+    ), disagreeing_days AS (
+      SELECT r.day FROM residuals r CROSS JOIN newest n WHERE r.residual<>n.residual
+    ), matching_days AS (
+      -- The first agreeing balance anchors the interval. Its own postings are outside the proof.
+      SELECT date(MIN(day),'+1 day') AS start,MAX(day) AS end FROM residuals
+      WHERE day>COALESCE((SELECT MAX(day) FROM disagreeing_days),'0000-00-00')
+      HAVING COUNT(*)>=3
+    ), balance_proof AS (
+      SELECT m.start,m.end FROM matching_days m
+      JOIN latest l ON m.start>=l.start AND m.end<=l.end
+      WHERE m.start<=m.end
+      AND NOT EXISTS(SELECT 1 FROM simplefin_transaction_lineage pending
+        WHERE pending.tenant_id=?1 AND pending.account_ref=?3
+          AND pending.revoked_at IS NULL AND pending.reviewed_at IS NULL)
+      AND NOT EXISTS(SELECT 1 FROM fin_transactions t
+        WHERE t.tenant_id=?1 AND t.account_slug=?4 AND t.removed_at IS NULL AND t.superseded_by_id IS NULL
+          AND (t.posted_on IS NULL OR (t.posted_on<=m.end
+            AND (t.basis_state<>'confirmed' OR t.pending<>0 OR t.raw_amount_minor IS NULL))))
+      ORDER BY m.end DESC LIMIT 1
+    ), disagreement AS (
+      SELECT GROUP_CONCAT(day,', ') AS days,(SELECT COUNT(*) FROM disagreeing_days)-COUNT(*) AS earlier_days
+      FROM (SELECT day FROM (SELECT day FROM disagreeing_days ORDER BY day DESC LIMIT 3) ORDER BY day)
+    ), certified AS (
+      SELECT start,end,'Owner compared the bank history with these exact ledger rows for this bounded interval; SimpleFIN listings alone do not establish completeness.' AS note
+      FROM owner_review
+      UNION ALL
+      SELECT start,end,'Saved daily bank balances reconcile with signed posted transactions for this bounded interval.'
+      FROM balance_proof WHERE NOT EXISTS(SELECT 1 FROM owner_review)
     ) UPDATE fin_account_coverage SET
       coverage_status=CASE WHEN EXISTS(SELECT 1 FROM certified) THEN 'complete' ELSE 'partial' END,
       covered_from=(SELECT start FROM certified),covered_to=COALESCE((SELECT end FROM certified),covered_to),
-      basis_note=CASE WHEN EXISTS(SELECT 1 FROM certified)
-        THEN 'Owner compared the bank history with these exact ledger rows for this bounded interval; SimpleFIN listings alone do not establish completeness.'
-        ELSE 'SimpleFIN supplies a subset. Compare the bank history and approve a bounded coverage review before totals or absence answers.' END,
+      basis_note=COALESCE((SELECT note FROM certified),
+        (SELECT 'Saved bank balances on '||d.days||
+          CASE WHEN d.earlier_days=1 THEN ' and 1 earlier day'
+            WHEN d.earlier_days>1 THEN ' and '||d.earlier_days||' earlier days' ELSE '' END||
+          ' disagree with the signed posted history as of '||n.day||
+          '. Compare the bank history and approve a bounded coverage review.' FROM disagreement d CROSS JOIN newest n),
+        'SimpleFIN supplies a subset. Compare the bank history and approve a bounded coverage review before totals or absence answers.'),
       computed_at=?5,recorded_at=?5
       WHERE tenant_id=?1 AND account_slug=?4 AND source_feed=('bank-feed:'||?2)
         AND superseded_by_id IS NULL`)

@@ -549,6 +549,7 @@ export async function toEnvelope(
   if (!msg?.raw) {
     return {
       skip: { path: id, id, reason: "the message had no content" },
+      unreadable_content: "empty",
       retain_existing: true,
       cursor_blocking: false,
     };
@@ -557,7 +558,8 @@ export async function toEnvelope(
   const got = await extract(fromB64Url(msg.raw), "message.eml");
   if (got.error || got.text == null) {
     return {
-      skip: { path: id, id, reason: got.error || "the message could not be parsed" },
+      skip: { path: id, id, reason: "the message could not be parsed" },
+      ...(got.code === "email_unreadable" ? { unreadable_content: "parse" } : {}),
       retain_existing: true,
       cursor_blocking: false,
     };
@@ -566,6 +568,7 @@ export async function toEnvelope(
   if (!q.ok) {
     return {
       skip: { path: id, id, reason: q.reason, metrics: q.metrics },
+      unreadable_content: "quality",
       retain_existing: true,
       cursor_blocking: false,
     };

@@ -89,7 +89,7 @@ test("ordinary Drive changes preserve additions and retain a small removal decis
   try {
     const result = await cmdIngestRemote(manifest, manifestPath, { from: "drive" }, options);
     assert.equal(feed.calls.pages, 1, "nonempty changes page reached the decision");
-    assert.equal(feed.calls.metadata, 2);
+    assert.equal(feed.calls.metadata, 3, "includes approved-root readback after item work");
     assert.deepEqual(sent, ["added"], "healthy addition landed beside the held decision");
     assert.equal(stored.size, 21);
     assert.deepEqual(forgotten, [], "incremental ingest never applies a removal");

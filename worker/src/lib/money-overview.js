@@ -1,6 +1,7 @@
+import { cleanMoneyCtes } from './clean-money.js';
 import { queryMoney } from './money-query.js';
 import { accountKindReviewSql, applyAccountKindReview } from './fin-account-kinds.js';
-import { MONEY_OVERVIEW_NEXT_STEP, unavailableMoneyOverview } from './money-query-contract.js';
+import { MONEY_OVERVIEW_NEXT_STEP, overviewConfidenceText, unavailableMoneyOverview } from './money-query-contract.js';
 import { confidenceText, unknownMoneyConfidence, limitMoneyConfidence, MONEY_ACCOUNT_HISTORY_SQL, moneyAccountStart, verifiedMoneySyncInstant } from './money-confidence.js';
 import { ownerEvidenceNote, ownerOutputText } from './owner-evidence.js';
 import { ASSIGNED_MONEY_FEED_SQL, ASSIGNED_MONEY_FEED_SYNC_SQL } from './money-feed-assignment.js';
@@ -37,7 +38,7 @@ const CONNECTION_SQL = `SELECT a.tenant_id,a.account_slug,a.label,a.mask,a.accou
   ${ASSIGNED_MONEY_FEED_SYNC_SQL} AS last_sync
   FROM fin_accounts a WHERE a.superseded_by_id IS NULL ORDER BY a.tenant_id,a.account_slug LIMIT 1001`;
 
-function overviewSql(from, today) {
+function overviewSql(from, today, grossOnly = false) {
   return `SELECT 'account' AS section,json_object(
     'tenant_id',c.tenant_id,'account_slug',c.account_slug,'account_identity',c.account_identity,
     'last4',c.account,'label',c.account_label,'kind',a.account_kind,'currency',c.currency,
@@ -57,11 +58,18 @@ function overviewSql(from, today) {
   UNION ALL SELECT 'month',json_object('month',substr(posted_on,1,7),'currency',currency,
     'money_in_minor',SUM(CASE WHEN direction='inflow' THEN amount_minor ELSE 0 END),
     'money_out_minor',SUM(CASE WHEN direction='outflow' THEN amount_minor ELSE 0 END),
-    'income_minor',SUM(income_minor),'expense_minor',SUM(expense_minor),
-    'estimated_in_minor',SUM(CASE WHEN estimated=1 AND direction='inflow' THEN amount_minor ELSE 0 END),
-    'estimated_out_minor',SUM(CASE WHEN estimated=1 AND direction='outflow' THEN amount_minor ELSE 0 END),
-    'row_count',count(*)) FROM txn WHERE posted_on BETWEEN '${from}' AND '${today}'
-    GROUP BY substr(posted_on,1,7),currency ORDER BY section,value`;
+    'income_minor',${grossOnly ? 'NULL' : 'SUM(income_minor)'},'expense_minor',${grossOnly ? 'NULL' : 'SUM(expense_minor)'},
+    'estimated_in_minor',SUM(CASE WHEN ${grossOnly ? '1' : 'estimated=1'} AND direction='inflow' THEN amount_minor ELSE 0 END),
+    'estimated_out_minor',SUM(CASE WHEN ${grossOnly ? '1' : 'estimated=1'} AND direction='outflow' THEN amount_minor ELSE 0 END),
+    'row_count',count(*)) FROM ${grossOnly ? 'mq_kept' : 'txn'} WHERE posted_on BETWEEN '${from}' AND '${today}'
+    GROUP BY substr(posted_on,1,7),currency
+  ${grossOnly ? `UNION ALL SELECT 'account_month',json_object('month',substr(posted_on,1,7),
+    'tenant_id',tenant_id,'account_slug',account_slug,'currency',currency,
+    'money_in_minor',SUM(CASE WHEN direction='inflow' THEN amount_minor ELSE 0 END),
+    'money_out_minor',SUM(CASE WHEN direction='outflow' THEN amount_minor ELSE 0 END),'row_count',count(*))
+    FROM mq_kept WHERE posted_on BETWEEN '${from}' AND '${today}'
+    GROUP BY tenant_id,account_slug,substr(posted_on,1,7),currency` : ''}
+  ORDER BY section,value LIMIT 1001`;
 }
 
 function gapsFor(account, from, to) {
@@ -80,19 +88,27 @@ function gapsFor(account, from, to) {
   return gaps;
 }
 
-function coverageText(result) {
+const GROSS_ONLY_COVERAGE = 'Money in/out are gross posted movements after approved account-link precedence only. Transfers, repayments, refunds and possible duplicate feeds may be included. Income/expense are unknown, not zero. Estimated in/out show the entire unclassified gross amounts, not certified income/expense. Currencies stay separate.';
+
+function coverageText(result, windowed) {
   const lines = [`Today: ${result.today} (${result.time_zone}${result.time_zone_basis === 'fallback_utc' ? ', explicit UTC fallback; owner time zone unavailable' : ''}).`,
     `Monthly window: ${result.window.from} through ${result.today}; current month through today.`,
-    'Money in/out are gross clean posted cash movements; income/expense totals separately exclude classified transfers, repayments and refunds. Currencies stay separate.'];
-  if (result.months && !result.accounts.some(a => a.row_count > 0)) lines.push('No clean bank rows are available. Zero observed amounts do not prove no activity.');
+    result.measure === 'unclassified_posted_movements'
+      ? GROSS_ONLY_COVERAGE
+      : 'Money in/out are gross clean posted cash movements; income/expense totals separately exclude classified transfers, repayments and refunds. Currencies stay separate.'];
+  if (result.months && !result.accounts.some(a => a.row_count > 0))
+    lines.push(`No clean bank rows are available${windowed ? ' in the monthly window' : ''}. Zero observed amounts do not prove no activity.`);
   if (result.accounts?.length === 0) lines.push('No accounts are recorded; account coverage is unknown.');
   for (const a of result.accounts || []) {
     const identity = `Account ${JSON.stringify(a.label || a.account_slug)} (${a.last4 || 'last four unknown'}, ${a.kind || 'kind unknown'}, ${a.currency}): ` +
       `${a.connected === null ? 'connection unknown' : a.connected ? 'connected' : 'not connected'}; ${a.status}. ` +
       `Provider kind: ${a.provider_kind || 'unknown'}; owner review: ${a.kind_review_state}. `;
     if (!a.coverage_available) { lines.push(identity + 'Could not read clean account coverage; history, row counts and dollar impact are unknown.'); continue; }
-    lines.push(identity +
-      `Observed rows: ${a.first_row || 'none'} through ${a.last_row || 'none'} (${a.row_count}). ` +
+    const observed = `${a.first_row || 'none'} through ${a.last_row || 'none'} (${a.row_count})`;
+    const rows = windowed
+      ? `Observed rows in the monthly window only: ${observed}; earlier history was not read for this overview (earliest posted row on record ${a.history?.first_posted || 'unknown'}). `
+      : `Observed rows: ${observed}. `;
+    lines.push(identity + rows +
       `Account start: ${a.account_start || 'not established'}${a.account_start && !a.opened_on ? ` (first posted transaction; completed provider request starts ${a.history.completed_from})` : ''}. ` +
       `Confirmed complete coverage: ${a.coverage_confirmed ? `${a.covered_from} through ${a.covered_to}` : 'not established'}. ` +
       `Gaps/unverified history: ${a.gaps.length ? a.gaps.map(g => `${g.from} through ${g.to} (${g.reason})`).join('; ') : 'none within confirmed bounds'}. ` +
@@ -104,27 +120,112 @@ function coverageText(result) {
   return lines.join('\n');
 }
 
+const COVERAGE_DETAIL = 'Call brain_money_query on the coverage view for the accounts in the question to get last four, observed and confirmed date bounds, row counts, and missing history. Supply statements or verified feed history for uncovered dates.';
+
+function compactConfidenceDetails(values) {
+  const counts = new Map();
+  const partyAmounts = new Map();
+  for (const value of values) {
+    const party = /^(.*?) (has no complete party type certificate: .*)$/.exec(value);
+    if (party) {
+      const amounts = partyAmounts.get(party[2]) || [];
+      amounts.push(party[1]);
+      partyAmounts.set(party[2], amounts);
+      continue;
+    }
+    // Amount-bearing reasons keep their account identity. Their repair text
+    // can refer to the amounts already listed in the reasons.
+    const accountDetail = value.replace(/^Account ending (?:\d{4}|\(last four unknown\))(?:: | )/, '');
+    const repair = accountDetail.replace(/^resolve .* with posted statement rows, a proved owned counterpart for transfers\/payments, or confirmed classification evidence\.$/,
+        'Resolve the listed uncertain movements with posted statement rows, a proved owned counterpart for transfers/payments, or confirmed classification evidence.');
+    const detail = repair === accountDetail && /\b[A-Z]{3} [\d$€£]/.test(value) ? value : repair;
+    counts.set(detail, (counts.get(detail) || 0) + 1);
+  }
+  return [
+    ...[...counts].map(([detail, count]) => count === 1 ? detail : `(${count} entries) ${detail}`),
+    ...[...partyAmounts].map(([detail, amounts]) => `${amounts.join(', ')}. Each ${detail}`),
+  ];
+}
+
+function compactCoverage(result, windowed) {
+  const accounts = result.accounts;
+  const count = predicate => accounts.filter(predicate).length;
+  const coverage = [
+    `The monthly window runs from ${result.window.from} through ${result.today} (${result.time_zone}).`,
+    result.measure === 'unclassified_posted_movements'
+      ? `${GROSS_ONLY_COVERAGE} For income or spending by month, call brain_money_query grouped by month for the asked period.`
+      : 'Money in/out are gross clean posted cash movements. Income/expense separately exclude classified transfers, repayments and refunds. Currencies stay separate.',
+    ...(result.months && !accounts.some(a => a.row_count > 0) ? ['Zero observed amounts do not prove no activity.'] : []),
+    `Across ${accounts.length} accounts, ${count(a => a.connected === true)} have a verified connection, ${count(a => a.connected !== true)} lack a verified connection, ${count(a => a.gaps?.length)} have gaps or unverified history, and ${count(a => !a.coverage_available)} have coverage unavailable.`,
+    ...(windowed ? ['Observed rows cover the monthly window only. Earlier history is required to verify gaps crossing the window start.'] : []),
+    ...result.limitations.map(({ text }) => text),
+    COVERAGE_DETAIL,
+  ].join('\n');
+  result.accounts = accounts.map(({ tenant_id, account_slug, label, last4, kind, currency, connected }) =>
+    ({ tenant_id, account_slug, label, last4, kind, currency, connected }));
+  for (const field of ['reasons', 'missing']) result.confidence[field] = compactConfidenceDetails(result.confidence[field]);
+  return coverage;
+}
+
 export async function overviewMoney(env, { now = Date.now, timeoutMs = 10000, ...queryOptions } = {}) {
   const instant = now();
   const result = calendar(env.BRAIN_TIMEZONE, instant);
   result.window = { from: result.months[0].from, to: result.today, current_month_partial: true };
   const months = result.months;
-  result.accounts = null; result.months = null; result.limitations = [];
+  result.months = null; result.accounts = null; result.limitations = [];
   // Independent reads share one deadline. A stalled connection read must not
   // discard completed clean totals, and overflow must not discard the calendar
   // or the safe account inventory. Neither snapshot certifies the other.
+  const fixedRead = async sql => {
+    let timer;
+    try {
+      const read = await Promise.race([
+        Promise.resolve().then(() => env.DB.prepare(sql).all()),
+        new Promise((_, reject) => { timer = setTimeout(() => reject(unavailable()), timeoutMs); }),
+      ]);
+      if (read?.success === false || !Array.isArray(read?.results) || read.results.length > 1000) throw unavailable();
+      return read.results;
+    } finally { clearTimeout(timer); }
+  };
   const cleanRead = async () => {
-    const query = await queryMoney(env, { sql: overviewSql(result.window.from, result.today), max_rows: 1000 }, {
-      ...queryOptions, maxSnapshotRows:queryOptions.maxScanRows ?? 10000, timeoutMs, now: () => instant, pendingQuestion:false, confidenceScope: { from: result.window.from, to: result.today, filters: {}, currenciesSeparated: true } });
-    result.confidence = query.confidence;
-    if(query.complete===false)throw Object.assign(unavailable(),{code:'MONEY_QUERY_SCAN_LIMIT'});
+    // Decide in SQL before building an expensive snapshot that would be
+    // discarded. Small in-window books retain the full classifier and its
+    // earlier processor context, even when older recorded history is large.
+    const count = await fixedRead(`SELECT count(*) AS n FROM (SELECT 1 FROM main.fin_transactions WHERE removed_at IS NULL AND superseded_by_id IS NULL AND pending=0 AND posted_on BETWEEN '${result.window.from}' AND '${result.today}' LIMIT 10001)`);
+    let query;
+    if (count[0]?.n > 10000) query = { complete: false };
+    else {
+      try { query = await queryMoney(env, { sql: overviewSql(result.window.from, result.today), max_rows: 1000 }, {
+      ...queryOptions, maxSnapshotRows:queryOptions.maxScanRows ?? 10000, timeoutMs, now: () => instant, pendingQuestion:false,
+      overflowWindow: { from: result.window.from, to: result.today },
+      confidenceScope: { from: result.window.from, to: result.today, filters: {}, currenciesSeparated: true } });
+    } catch (failure) {
+      if (!['MONEY_QUERY_SCAN_LIMIT','MONEY_QUERY_HISTORY_LIMIT','MONEY_QUERY_TOO_HEAVY'].includes(failure?.code)) throw failure;
+      query = { complete: false };
+      }
+    }
+    if (query.complete === false) {
+      // Fixed aggregation keeps the entire source in SQLite. No partial
+      // transaction snapshot or per-row type certificates cross this boundary.
+      // Gross movements need no transfer or processor pairing. Never label
+      // these unclassified dollars as income, expense or deduplicated totals.
+      const rows = await fixedRead(`WITH ${cleanMoneyCtes()} ${overviewSql(result.window.from, result.today, true)}`);
+      query = { rows, confidence: unknownMoneyConfidence(
+          'Monthly gross posted movements were aggregated from every recorded posted row in the monthly window after approved account-link precedence. Transfer, refund, repayment, processor and possible duplicate classifications were not certified; the entire returned gross in/out amounts are unclassified. Missing or unreadable history has unknown dollar impact.',
+          'Read the supporting accounts and periods with bounded money queries or statements to verify duplicate feeds and classify income/expense, transfers, refunds, repayments and earlier processor activity. Check confirmed date coverage and current bank sync.'), grossOnly: true };
+    }
     if(query.truncated)throw unavailable();
     const accounts = [];
     for (const row of query.rows) {
       const value = JSON.parse(row.value);
       if (row.section === 'account') {
-        const evidence=query.evidence?.accounts.find(a=>a.tenant_id===value.tenant_id && a.account_slug===value.account_slug);
+        const evidence=query.evidence?.accounts?.find(a=>a.tenant_id===value.tenant_id && a.account_slug===value.account_slug);
         accounts.push({...value,history_holes:evidence?.history_holes || []});
+      }
+      else if (row.section === 'account_month') {
+        const month = months.find(m => m.month === value.month);
+        if (!month) throw unavailable();
+        delete value.month; (month.accounts ||= []).push(value);
       }
       else if (row.section === 'month') {
         const month = months.find(m => m.month === value.month);
@@ -142,7 +243,7 @@ export async function overviewMoney(env, { now = Date.now, timeoutMs = 10000, ..
       });
       month.totals.sort((a, b) => a.currency.localeCompare(b.currency));
     }
-    return accounts;
+    return { accounts, windowed: Boolean(query.window), confidence: query.confidence, grossOnly: query.grossOnly };
   };
   const inventoryRead = async () => {
     let timer;
@@ -166,17 +267,34 @@ export async function overviewMoney(env, { now = Date.now, timeoutMs = 10000, ..
     } finally { clearTimeout(timer); }
   };
   const [clean, inventory] = await Promise.allSettled([cleanRead(), inventoryRead()]);
+  const windowed = clean.status === 'fulfilled' && clean.value.windowed;
   const key = a => JSON.stringify([a.tenant_id, a.account_slug]);
   if (clean.status === 'fulfilled') {
+    result.confidence = clean.value.confidence;
+    if (clean.value.grossOnly) {
+      result.measure = 'unclassified_posted_movements';
+      // Fixed columns avoid repeating six field names for each account/month.
+      result.monthly_account_columns = ['tenant_id','account_slug','currency','money_in_minor','money_out_minor','row_count'];
+      for (const month of months) {
+        month.accounts ||= [];
+        for (const account of clean.value.accounts) if (!month.accounts.some(a => a.tenant_id === account.tenant_id && a.account_slug === account.account_slug && a.currency === account.currency))
+          month.accounts.push({ ...account, money_in_minor: 0, money_out_minor: 0, row_count: 0 });
+        month.accounts = month.accounts.map(a => result.monthly_account_columns.map(k => a[k]));
+      }
+      result.limitations.push({ scope: 'classification', code: 'MONEY_OVERVIEW_UNCLASSIFIED',
+        text: 'Gross posted amounts are available for every month. Income/expense classification and possible duplicate removal need verification; use the monthly gross in/out amounts as the unclassified dollar exposure, not as income or spending.' });
+    }
     result.months = months;
-    result.accounts = clean.value.map(a => ({ ...a, provider_kind: a.kind, kind: null,
+    result.accounts = clean.value.accounts.map(a => ({ ...a, provider_kind: a.kind, kind: null,
       kind_review_state: 'unavailable', connected: null, coverage_available: true,
       gaps: [...gapsFor(a, result.window.from, result.today),...(a.history_holes || [])] }));
   } else {
     const code = ['MONEY_QUERY_SCAN_LIMIT', 'MONEY_QUERY_TIMEOUT', 'MONEY_QUERY_UNAVAILABLE'].includes(clean.reason?.code)
       ? clean.reason.code : 'MONEY_OVERVIEW_UNAVAILABLE';
     result.limitations.push({ scope: 'clean_coverage_and_monthly_totals', code,
-      text: `Could not read clean account coverage and monthly totals${code === 'MONEY_QUERY_SCAN_LIMIT' ? ': transaction history exceeds the scan budget' : ''}. Their dollar impact is unknown.` });
+      text: code === 'MONEY_QUERY_SCAN_LIMIT'
+        ? 'Could not read clean account coverage and monthly totals because transaction history exceeds the scan budget. The missing history may include earlier processor activity needed to classify payouts. Its dollar impact is unknown.'
+        : 'Could not read clean account coverage and monthly totals. Their dollar impact is unknown.' });
   }
   if (inventory.status === 'fulfilled') {
     const byAccount = new Map((result.accounts || []).map(a => [key(a), a]));
@@ -185,7 +303,7 @@ export async function overviewMoney(env, { now = Date.now, timeoutMs = 10000, ..
       byAccount.set(key(a), { ...covered, ...a, ...(covered ? { coverage_available: true, row_count: covered.row_count, gaps: covered.gaps } : {}) });
     }
     result.accounts = [...byAccount.values()];
-    if (clean.status === 'fulfilled' && (result.accounts.length !== clean.value.length || result.accounts.some(a => a.kind_review_state === 'unavailable')))
+    if (clean.status === 'fulfilled' && (result.accounts.length !== clean.value.accounts.length || result.accounts.some(a => a.kind_review_state === 'unavailable')))
       result.limitations.push({ scope: 'account_inventory', code: 'MONEY_OVERVIEW_UNAVAILABLE', text: 'Account inventory changed between reads. Some account coverage or kinds could not be verified; dollar impact is unknown.' });
   } else result.limitations.push({ scope: 'account_inventory', code: 'MONEY_OVERVIEW_UNAVAILABLE',
     text: 'Could not read the reviewed account kinds and connection inventory. Connection status and effective kinds are unknown; dollar impact is unknown.' });
@@ -212,6 +330,8 @@ export async function overviewMoney(env, { now = Date.now, timeoutMs = 10000, ..
       `Verify the account connection and complete history for ${result.window.from} through ${result.today}.`, 69);
     if (!a.coverage_available) addGap('clean coverage is unavailable.',
       `Read and confirm history for ${result.window.from} through ${result.today}; missing dollar impact is unknown.`, 69);
+    if (windowed) addGap(`history before ${result.window.from} was not read; a feed gap that starts before the window cannot be checked.`,
+      `Compare statements around ${result.window.from} for this account; missing dollar impact is unknown.`, 89);
     for (const gap of a.gaps || []) addGap(`${gap.from} through ${gap.to}`,
       `Supply and confirm complete history for ${gap.from} through ${gap.to}; missing dollar impact is unknown.`, 89);
     for (const [field, cap] of [['unreadable_rows', 69], ['unconfirmed_rows', 89], ['possible_duplicate_count', 89]])
@@ -222,12 +342,19 @@ export async function overviewMoney(env, { now = Date.now, timeoutMs = 10000, ..
     'Read the unavailable ' + limitation.scope.replaceAll('_', ' ') + ' and verify its accounts, dates and dollar impact.');
   if (result.time_zone_basis !== 'configured') result.confidence = limitMoneyConfidence(result.confidence,
     'The owner calendar uses a UTC fallback; the requested local dates are unverified.', 'Configure the owner time zone and verify the requested period.');
-  result.confidence_text = confidenceText(result.confidence);
   result.next_step = MONEY_OVERVIEW_NEXT_STEP;
   // Quantified uncertainty was carried after the old badge. Retain those
   // amounts and repair evidence even though the score itself is now internal.
-  const coverage = coverageText(result);
+  const coverage = coverageText(result, windowed);
   result.coverage_text = ownerOutputText([coverage, ownerEvidenceNote(result.confidence, coverage)].filter(Boolean).join('\n'));
+  result.confidence_text = confidenceText(result.confidence);
+  // Keep detailed coverage for small account inventories. Long histories
+  // for a small inventory can use the MCP redirect to narrow the period.
+  if (result.accounts?.length > 8 && new TextEncoder().encode(JSON.stringify(result)).byteLength > 24000) {
+    result.coverage_detail = 'summary';
+    result.coverage_text = ownerOutputText(compactCoverage(result, windowed));
+    result.confidence_text = overviewConfidenceText(result.confidence);
+  }
   return result;
 }
 

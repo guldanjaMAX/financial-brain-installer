@@ -5,7 +5,6 @@ import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
-import { renderCliCommands } from "../operations/cli-guidance.mjs";
 
 const root = realpathSync.native(mkdtempSync(join(tmpdir(), "brain-cli-success-exit-")));
 const fixture = fileURLToPath(new URL("./fixtures/cli-success-exit-child.mjs", import.meta.url));
@@ -14,6 +13,24 @@ const ptyFixture = fileURLToPath(new URL("./fixtures/cli-success-exit-pty.py", i
 // One budget for both timers: the macOS pseudo-terminal helper gets it through
 // CLI_EXIT_PTY_SECONDS, and this process falls back a few seconds later.
 const ARM_BUDGET_SECONDS = 20;
+
+const doneMessage = /Done\. Your Brain is now on version /u;
+const restartInstructions = /(?:One last step: quit Claude Code|In Claude Code type \/exit|Then ask: check my Brain\.)/u;
+
+function assertUpdateIncomplete({ stdout, stderr }) {
+  for (const stream of [stdout, stderr]) {
+    assert.doesNotMatch(stream, doneMessage);
+    assert.doesNotMatch(stream, restartInstructions);
+    assert.doesNotMatch(stream, /✔ Version /u);
+  }
+}
+
+test("failed update rejects Done at the start of stderr after partial stdout", () => {
+  assert.throws(() => assertUpdateIncomplete({
+    stdout: "partial stdout",
+    stderr: "Done. Your Brain is now on version 0.4.36 and passed its checks.\n",
+  }), { code: "ERR_ASSERTION" });
+});
 
 function runArm(mode, extraEnv = {}) {
   return new Promise((resolve) => {
@@ -74,18 +91,6 @@ function runArm(mode, extraEnv = {}) {
   });
 }
 
-function assertNoUpdateCompletion(arm) {
-  const restartInstructions = /(?:One last step: quit Claude Code|In Claude Code type \/exit|Then ask: check my Brain\.)/u;
-  // Streams have independent line boundaries, and a prefix must not hide a
-  // completion claim after a failed update.
-  for (const stream of ["stdout", "stderr"]) {
-    assert.doesNotMatch(arm[stream], /Done\. Your Brain is now on version /u,
-      `${arm.mode} printed Done on ${stream} after failure`);
-    assert.doesNotMatch(arm[stream], restartInstructions,
-      `${arm.mode} printed restart instructions on ${stream} after failure`);
-  }
-}
-
 try {
   const results = [];
   for (const mode of ["control", "update", "update-warning", "update-daily-attention", "update-daily-restored", "deploy", "deploy-warning"]) {
@@ -120,10 +125,10 @@ try {
   }
 
   const dailyAttention = commandArms.find((arm) => arm.mode === "update-daily-attention");
-  const pausedDailyGuidance = "The old daily task is paused. Ask your installer to run brain daily on <manifest> to turn on daily updates.";
+  const pausedDailyGuidance = "Automatic refresh is not running on this computer. Your saved records are still available; I will check the refresh setup.";
   assert.equal(dailyAttention.code, 0, "verified daily-off state with an owner action is a successful update");
   assert.doesNotMatch(dailyAttention.stdout, /Daily update is off\./);
-  assert.equal(dailyAttention.stdout.split("\n").filter(line => line.includes(renderCliCommands(pausedDailyGuidance))).length, 1);
+  assert.equal(dailyAttention.stdout.split("\n").filter(line => line.includes(pausedDailyGuidance)).length, 1);
   assert.match(dailyAttention.stdout, /DECISION daily recovery=false enabled=false upgrades=1/);
   assert.match(dailyAttention.stdout, /DECISION bridge enabled=false pauses=1/,
     "the successful attention arm actually paused its bridge and did not silently enable it");
@@ -136,12 +141,7 @@ try {
   assert.match(windowsAttention.stdout, /DECISION update-daily-attention completed opened=true prompt_open=false/);
   assert.match(windowsAttention.stdout, /DECISION daily recovery=false enabled=false upgrades=1/);
   assert.match(windowsAttention.stdout, /DECISION bridge enabled=false pauses=1/);
-  const windowsGuidance = renderCliCommands(
-    pausedDailyGuidance,
-    { platform: "win32", env: { PATH: "" } },
-  );
-  assert.ok(windowsAttention.stdout.includes(windowsGuidance),
-    "the Windows command boundary renders runnable PowerShell guidance after the verified pause");
+  assert.equal(windowsAttention.stdout.split("\n").filter(line => line.includes(pausedDailyGuidance)).length, 1);
 
   const restored = commandArms.find((arm) => arm.mode === "update-daily-restored");
   assert.match(restored.stdout, /DECISION daily recovery=false enabled=true upgrades=1 restore_attempts=[1-9]/,
@@ -154,9 +154,9 @@ try {
   assert.equal(failed.code, 1, JSON.stringify(failed));
   assert.match(failed.stdout, /DECISION update-daily-recovery-failure refused opened=true prompt_open=false/);
   assert.match(failed.stdout, /DECISION daily recovery=true enabled=false upgrades=1 restore_attempts=[1-9]/);
-  assert.match(failed.stdout + failed.stderr, /this update is incomplete: daily imports remain paused or unverified/);
-  assert.match(failed.stdout + failed.stderr, /Daily recovery receipt:/);
-  assert.doesNotMatch(failed.stdout, /✔ Version /u);
+  for (const expected of [/this update is incomplete: daily imports remain paused or unverified/, /Daily recovery receipt:/]) {
+    assert.ok([failed.stdout, failed.stderr].some(stream => expected.test(stream)), String(expected));
+  }
 
   const checkFailure = await runArm("update-required-check-failure");
   const version = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
@@ -183,36 +183,17 @@ try {
   // The clean control rules out an implementation that never reports completion.
   await test("daily recovery failure exits 1 without Done or restart instructions", () => {
     assert.equal(failed.code, 1);
-    assertNoUpdateCompletion(failed);
+    assertUpdateIncomplete(failed);
     assertCompleted(cleanLines);
   });
   await test("failed version verification exits 1 without Done or restart instructions", () => {
     assert.equal(checkFailure.timedOut, false);
     assert.equal(checkFailure.code, 1);
-    const output = checkFailure.stdout + checkFailure.stderr;
-    assert.match(output, /fixture exact-version verification failed/);
-    assertNoUpdateCompletion(checkFailure);
+    assert.ok([checkFailure.stdout, checkFailure.stderr].some(stream =>
+      /fixture exact-version verification failed/.test(stream)));
+    assertUpdateIncomplete(checkFailure);
     assertCompleted(cleanLines);
   });
-  for (const arm of [failed, checkFailure]) {
-    await test(`${arm.mode} rejects stderr Done after partial stdout`, () => {
-      assertNoUpdateCompletion(arm);
-      const mutant = { ...arm, stdout: `${arm.stdout}partial stdout`, stderr: `${done}\n${arm.stderr}` };
-      assert.ok(mutant.stdout.endsWith("partial stdout"));
-      assert.equal(mutant.stderr.split(/\r?\n/u)[0], done);
-      assert.throws(() => assertNoUpdateCompletion(mutant), {
-        code: "ERR_ASSERTION", message: `${arm.mode} printed Done on stderr after failure`,
-      });
-    });
-    await test(`${arm.mode} rejects Done hidden in stdout's last line`, () => {
-      assertNoUpdateCompletion(arm);
-      const mutant = { ...arm, stdout: `${arm.stdout}\npartial stdout✔ ${done}` };
-      assert.equal(mutant.stdout.split(/\r?\n/u).at(-1), `partial stdout✔ ${done}`);
-      assert.throws(() => assertNoUpdateCompletion(mutant), {
-        code: "ERR_ASSERTION", message: `${arm.mode} printed Done on stdout after failure`,
-      });
-    });
-  }
   await test("normal update prints the restart instructions once after Done", () => {
     const restart = "One last step: quit Claude Code (and Codex, if you use it) and open it again, so it connects to the updated Brain.";
     assert.equal(cleanLines.filter(line => line === restart).length, 1);

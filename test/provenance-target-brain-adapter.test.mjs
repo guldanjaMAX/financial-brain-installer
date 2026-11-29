@@ -543,15 +543,17 @@ test("runtime inventory exactly matches the local npm pack and rejects nested sy
   assert.equal(runtimeFiles.includes("node_modules/unpdf/package.json"), true);
   assert.match(provenanceTargetRuntimePackageFingerprint({ root: ROOT }), /^[a-f0-9]{64}$/);
 
-  if (process.platform === "win32") return;
   const fixture = realpathSync.native(mkdtempSync(join(tmpdir(), "brain-runtime-inventory-")));
   t.after(() => rmSync(fixture, { recursive: true, force: true }));
   mkdirSync(join(fixture, "operations"));
   writeFileSync(join(fixture, "package.json"), JSON.stringify({
-    files: ["brain.mjs", "operations/"],
+    files: ["brain.mjs", "operations/", "!**/financial-brain-google-client.json"],
     bundleDependencies: [],
   }));
   writeFileSync(join(fixture, "brain.mjs"), "export const brain = true;\n");
+  writeFileSync(join(fixture, "operations", "financial-brain-google-client.json"), "{}");
+  assert.deepEqual(provenanceTargetRuntimePackageFiles({ root: fixture }), ["brain.mjs", "package.json"]);
+  if (process.platform === "win32") return;
   writeFileSync(join(fixture, "outside.mjs"), "export const outside = true;\n");
   symlinkSync(join(fixture, "outside.mjs"), join(fixture, "operations", "linked.mjs"));
   assert.throws(

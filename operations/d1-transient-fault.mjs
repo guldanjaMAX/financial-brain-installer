@@ -27,6 +27,7 @@
  *   transient  exceeded [its] CPU time limit   a per-invocation ceiling that
  *              varies with load, so the identical query can pass on a retry.
  *   transient  network connection lost         the interrupted round trip.
+ *   transient  D1 DB is overloaded             database load can clear.
  *   PERMANENT  no such table                   a migration fixes it, a retry cannot.
  *   PERMANENT  free tier daily row read limit  a 24 hour account quota. Bounded
  *              retry cannot clear it, and every attempt reads more rows.
@@ -45,6 +46,7 @@ const GAP = "[^\\S\\r\\n]+";
 export const D1_TRANSIENT_FAULT_REASONS = Object.freeze([
   new RegExp(`exceeded${GAP}(?:its${GAP})?CPU${GAP}time${GAP}limit`, "i"),
   new RegExp(`network${GAP}connection${GAP}lost`, "i"),
+  new RegExp(`^:${GAP}D1${GAP}DB${GAP}is${GAP}overloaded\\b`, "i"),
 ]);
 
 /** A D1 message ends at a line break or at the close of the JSON string holding it. */

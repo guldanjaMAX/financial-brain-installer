@@ -746,8 +746,9 @@ if (process.platform !== "win32") {
     check("the settled absent Gmail pending marker cannot wedge the next empty history window",
       retry.code === 0 && retry.evidence.forget_targets.length === 0 &&
       retry.state.history_id === "history-current" &&
-      retry.state.gmail_retry?.["gmail:pending-absent-unreadable"] === true &&
-      retry.evidence.final_receipt?.status === "error" &&
+      retry.state.gmail_retry?.["gmail:pending-absent-unreadable"] === undefined &&
+      retry.evidence.final_receipt?.status === "ready" && retry.evidence.final_receipt?.docs_failed === 0 &&
+      /unreadable=1/.test(retry.evidence.final_receipt?.detail || "") &&
       !Object.hasOwn(retry.state.removed || {}, "gmail:pending-absent-unreadable"),
       `${retry.output.slice(-1_300)}\n${JSON.stringify(retry.state)}\n${JSON.stringify(retry.evidence)}`);
   } finally { rmSync(first.directory, { recursive: true, force: true }); }
@@ -912,7 +913,7 @@ if (process.platform !== "win32") {
     check("a bounded Gmail bootstrap without its pre-walk marker stops before reading mail",
       result.code === 1 && result.evidence.ingested_ids.length === 0 &&
       !("history_id" in result.state) && result.evidence.final_receipt?.status === "error" &&
-      result.evidence.final_receipt?.issue_code === "INGEST_FAILED" &&
+      result.evidence.final_receipt?.issue_code === "REMOTE_NOT_FOUND" &&
       result.evidence.final_receipt?.docs_failed === 0 &&
       result.evidence.final_receipt?.failure_evidence?.operation_class === "gmail_profile_read",
       `${result.output.slice(-1_200)}\n${JSON.stringify(result.state)}\n${JSON.stringify(result.evidence)}`);

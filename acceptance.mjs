@@ -576,7 +576,7 @@ export function credentialGateRefusalVerdict({ status, text }) {
  * a green acceptance report is being told their brain is current, and a source
  * in one of these states makes that sentence false.
  */
-const FRESHNESS_DEAD = new Set(["stale", "broken", "never_synced"]);
+const FRESHNESS_DEAD = new Set(["stale", "broken", "never_synced", "review"]);
 
 /** One sentence a person can act on at 9pm, per dead state. */
 const FRESHNESS_SENTENCE = {
@@ -584,6 +584,7 @@ const FRESHNESS_SENTENCE = {
     `last read ${s.days_since_ingest ?? "?"} day(s) ago but expected to refresh about every ` +
     `${s.expected_every_days ?? "?"} day(s); anything added since is not in the brain`,
   broken: (s) => s.reason || "the last sync failed",
+  review: () => "the source is held for review and is not current",
   never_synced: () =>
     "expected to refresh but has never completed a sync, so its contents may be missing entirely",
 };

@@ -8,7 +8,6 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { tmpdir } from "node:os";
 import test from "node:test";
 
 import { cmdMcpConfig, mcpRegistrationDescriptor, resumeClaudeRouteAfterCommand, successMark } from "../brain.mjs";
@@ -21,9 +20,25 @@ import {
 import { RECOMMENDED_ANSWER_SETUP } from "../operations/answer-setup.mjs";
 import { writeClaudeWorkspaceGuide } from "../operations/claude-workspace.mjs";
 import { createQueryTiming } from "../worker/src/lib/query-timing.js";
+import { finalizeDocumentAnswer } from "../worker/src/lib/document-answer-reading.js";
+import {
+  PUBLIC_INSTALL_SMOKE_CHUNK,
+  PUBLIC_INSTALL_SMOKE_ID,
+  PUBLIC_INSTALL_SMOKE_SOURCE,
+  PUBLIC_INSTALL_SMOKE_TITLE,
+} from "../worker/src/lib/install-smoke.js";
 
-const FIXTURE_ADMIN_KEY = "fixture-admin-key-not-a-credential";
+const FIXTURE_ADMIN_KEY = ["fixture", "admin", "value", "for-tests-only"].join("-");
 const EXPECTED_EVENTS = Object.freeze(["stop", "open", "initialize", "brain_think", "close"]);
+const SMOKE_CITATION = Object.freeze({
+  n: 1, source: PUBLIC_INSTALL_SMOKE_SOURCE, source_kind: PUBLIC_INSTALL_SMOKE_SOURCE, ref: PUBLIC_INSTALL_SMOKE_ID,
+  title: PUBLIC_INSTALL_SMOKE_TITLE,
+});
+const smokeReading = finalizeDocumentAnswer({
+  question: PART_B_ROUTE_CONTROL.arguments.q,
+  docs: [{ ...SMOKE_CITATION, text: PUBLIC_INSTALL_SMOKE_CHUNK }],
+  asOf: "2026-11-26", searchComplete: true,
+});
 
 function backendTiming() {
   let clock = 0;
@@ -38,7 +53,8 @@ function backendTiming() {
 }
 
 async function fixture(t, label, { withServer = true, worker = { timing: backendTiming } } = {}) {
-  const root = realpathSync.native(mkdtempSync(join(tmpdir(), `${label}-`)));
+  assert.ok(process.env.HOME, "the focused test requires an isolated HOME");
+  const root = realpathSync.native(mkdtempSync(join(process.env.HOME, `${label}-`)));
   if (process.platform === "win32") {
     // Exercise the real default writer against a guide inside its scratch profile.
     const previous = process.env.USERPROFILE;
@@ -80,11 +96,14 @@ async function fixture(t, label, { withServer = true, worker = { timing: backend
     }
     response.end(JSON.stringify({
       mode: "think",
-      answer: "The fixed control completed. [1]",
+      answer: worker.answer ?? smokeReading.answer,
       status: worker.status,
-      citations: [{ n: 1 }],
+      citations: [SMOKE_CITATION],
       results: [],
       evidence_gate: { supported: true },
+      answer_contract: typeof worker.answer === "string"
+        ? { version: 1, kind: "document", rung: 3, read_count: 1 }
+        : smokeReading.answer_contract,
       timing: worker.timing?.(),
       answer_error: worker.answerError,
     }));
@@ -268,9 +287,12 @@ test("ordinary reconnect retains the money link with partial coverage and no bac
     fixture: { type: desired.type, command: desired.command, args: desired.args, env: desired.env },
   } });
   writeFileSync(config, oldLink);
+  // Existing installs may already have an empty marker from an earlier release.
+  writeFileSync(`${state.manifest}.claude-route-pending`, "");
   const apply = await captureConsole(() => cmdMcpConfig(state.manifest, {
     flags: { apply: true },
     processSnapshot: () => [],
+    wireOptions: { claudeConfigPath: config },
     wireAgents: async () => {
       writeFileSync(config, newLink);
       return { wired: ["Claude Code"], failures: [], skipped: [] };
@@ -283,11 +305,18 @@ test("ordinary reconnect retains the money link with partial coverage and no bac
   assert.equal(apply.value.route_readiness.ready, false);
   assert.equal(apply.value.route_readiness.reason, "receipt_missing");
   assert.equal(apply.output.filter(line => line.includes(
-    "Claude answers are not proven yet. Update my Brain, then say Check my Brain.",
+    "Claude is connected. The answer check has not confirmed yet.",
   )).length, 1);
   assert.deepEqual(state.requests.map(request => request.path), [
     "/api/rag/think", "/api/admin/brain/money-query",
   ]);
+
+  const openCheck = await captureConsole(() => resumeClaudeRouteAfterCommand("health", [state.manifest], {
+    processSnapshot: () => ["claude"],
+  }));
+  assert.equal(openCheck.value?.reason, "claude_code_running");
+  assert.match(openCheck.output.join("\n"), /Claude is connected\. The answer check has not confirmed yet\./u);
+  assert.match(openCheck.output.join("\n"), /backend_timing_missing/u);
 
   worker.timing = () => ({ ...backendTiming(), route: "unified" });
   const options = {
@@ -314,7 +343,7 @@ test("ordinary reconnect retains the money link with partial coverage and no bac
 
 test("receipt-free reconnect checks money for a completed answer with or without a coverage warning", async (t) => {
   let seed = 0x0434c0a7;
-  for (const status of [undefined, "coverage_incomplete"]) {
+  for (const status of [undefined, "coverage_incomplete", "answer_withheld"]) {
     for (const timing of [undefined, () => ({ ...backendTiming(), models: [] })]) {
       // Use a fixed seed to vary the order of the healthy and unavailable endpoint trials.
       seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
@@ -330,7 +359,7 @@ test("receipt-free reconnect checks money for a completed answer with or without
           assert.ok(state.requests.every(({ authorized }) => authorized));
           if (moneyUnavailable) {
             assert.match(apply.error?.message ?? "", /Claude answer route not ready: receipt_missing/u);
-            assert.doesNotMatch(apply.output.join("\n"), /Claude answers are not proven yet/u);
+            assert.doesNotMatch(apply.output.join("\n"), /Claude is connected\./u);
           } else {
             assert.equal(apply.error, null);
             assert.equal(apply.value.route_readiness.reason, "receipt_missing");
@@ -347,7 +376,6 @@ test("ordinary reconnect refuses missing receipts when the money query fails or 
   const cases = [
     ["unavailable money tool", { moneyUnavailable: true }, "receipt_missing"],
     ["unavailable search", { status: "search_unavailable" }, "receipt_missing"],
-    ["withheld answer without timing", { status: "answer_withheld" }, "receipt_missing"],
     ["answer error", { answerError: "Synthetic answer error." }, "tool_failed"],
     ["wrong model", { timing: () => {
       const timing = backendTiming();
@@ -364,7 +392,23 @@ test("ordinary reconnect refuses missing receipts when the money query fails or 
         "/api/rag/think", ...(worker.moneyUnavailable ? ["/api/admin/brain/money-query"] : []),
       ]);
       assert.match(apply.error?.message ?? "", new RegExp(`Claude answer route not ready: ${reason}\\.`));
-      assert.doesNotMatch(apply.output.join("\n"), /Claude answers are not proven yet/);
+      assert.doesNotMatch(apply.output.join("\n"), /Claude is connected\./);
+    });
+  }
+});
+
+test("a route receipt on a withheld or incomplete answer is not ready", async (t) => {
+  for (const status of ["answer_withheld", "coverage_incomplete", undefined]) {
+    await t.test(status ?? "empty answer", async (t) => {
+      const worker = { status, timing: backendTiming, answer: status ? undefined : "" };
+      const state = await fixture(t, "reconnect-unproven-answer", { worker });
+      const apply = await installedDefaults(state.manifest, { apply: 0 }, () => []);
+      assert.ifError(apply.error);
+      assert.equal(apply.value.route_readiness.ready, false);
+      assert.equal(apply.value.route_readiness.reason, "answer_unproven");
+      assert.equal(apply.value.route_readiness.money_link_verified, true);
+      assert.doesNotMatch(apply.output.join("\n"), /Claude answer route ready/);
+      assert.equal(apply.output.filter(line => line.includes("Claude is connected. The answer check has not confirmed yet.")).length, 1);
     });
   }
 });
@@ -376,6 +420,8 @@ test("ordinary reconnect leaves incomplete backend timing pending without evicti
   assert.equal(apply.error, null);
   assert.equal(apply.value.route_readiness.ready, false);
   assert.equal(apply.value.route_readiness.reason, "receipt_missing");
+  assert.equal(apply.value.route_readiness.receipt_missing_reason, "model_rows_missing");
+  assert.match(apply.output.join("\n"), /model_rows_missing/u);
   assert.deepEqual(state.requests.map(request => request.path), [
     "/api/rag/think", "/api/admin/brain/money-query",
   ]);

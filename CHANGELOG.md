@@ -4,6 +4,30 @@ Read by `brain whatsnew`, so a client sees this in their terminal rather than
 having to be told. Newest first. Each entry is written for the person who OWNS
 the brain, not for whoever built it: what changed for them, and what to check.
 
+## 0.4.36 (2026-11-26)
+
+- **Ask for help with your Brain.** Say “Help with my Brain” to review a short note and choose whether to send it. Check the reply email before sending. Keep the reference if you open an email draft instead.
+- **Connect Google during setup.** When Financial Brain's Google app is available, choose read-only access to Drive, Gmail, or Calendar and confirm your Google account before approving.
+- **Approve Cloudflare with a device code during setup.** Setup checks access before creating resources.
+- **Resume an existing API-token setup with the same unattended command.** Setup still checks the bound account and requires Workers Paid confirmation.
+- **Windows catches up on missed daily refreshes when you sign in.** Check Daily Status to see which sources finished and which still need attention. If today's refresh already covered a source, sign-in leaves that source alone.
+- **Checkup handles missing results when it checks scheduled tasks and Windows update access.** Windows update can replace a missing daily task even when Windows reports errors in another language. If Windows denies access, check the task permissions before retrying.
+- **Windows updates keep using your existing daily task.** The update checks that daily imports can resume before it reports completion.
+- **Windows gives the last daily import 15 extra minutes to finish and save its result.** The update refreshes the existing task automatically. Check Daily Status after the next scheduled run.
+- **Checkup handles incomplete source records.** It still shows the sources it can read when some records are missing details.
+- **Check my Brain and Update my Brain check whether automatic refresh can run.** If your computer has work that needs a daily refresh and no job can run it, they’ll tell you. Your saved records stay available.
+- **Doctor handles incomplete Cloudflare replies.** It can still report what it learned about your Workers plan when Cloudflare omits some error details.
+- **Repairs require approval and a check that the repair worked.** Update keeps its warnings visible so you can see what still needs attention.
+- **Opening the bank sign-in window keeps an active sync running.** Check the last successful sync to see how current your bank data is.
+- **Monthly money overviews can use a shorter history when the full history is too large.** When even that read is too large, the overview keeps the monthly money-in and money-out figures it can verify and names the missing classification. Large desktop query replies keep a bounded page of readable rows. Overviews also read earlier processor sales that can explain a payout at the start of the period. Check the coverage dates and any read limitations. Money answers also flag transactions that may appear in both a statement import and a bank feed, including when another possible copy posts on a nearby day.
+- **Claude keeps a verified money connection while the answer check is pending.** Check my Brain shows what still needs proof. The next eligible daily refresh retries the answer check.
+- **Drive can resume a stalled refresh and set aside files it cannot read.** Check Drive status for the last successful check and the set-aside files.
+- **Gmail can resume checking saved messages after a stalled refresh.** Check Gmail status for unreadable messages, items that need review, or a prompt to reconnect Google.
+- **Daily refresh and Update my Brain can repair opted-in Messages capture on Mac.** Check the source inventory for coverage gaps and the next step when a source cannot be checked.
+- **Check my Brain checks whether you can get an answer from this device.** Its results show which checks passed and which still need attention.
+- **Cloudflare setup supports Windows profile paths with spaces.** Run setup in your usual PowerShell window.
+- **End a support session by signing out.** Signing out closes that session's access to your Brain.
+
 ## 0.4.35 (2026-11-24)
 
 - **Synced bank accounts show as connected in money answers.** Your Brain uses the last verified sync time.

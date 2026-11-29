@@ -359,7 +359,9 @@ function windowsFixture({ enabled = true, nativeXml = true } = {}) {
     events.push(args[0]);
     if (args[0] === '/Query') {
       if (args.includes('/FO')) return { status: 0, stdout: '"\\Other\\Task","N/A","Ready"\r\n' };
-      return xml === null ? { status: 1, stdout: '' } : { status: 0, stdout: xml };
+      return xml === null
+        ? { status: 1, stderr: 'ERROR: The system cannot find the file specified.' }
+        : { status: 0, stdout: xml };
     }
     if (args[0] === '/Change') { xml = setXmlEnabled(xml, args.includes('/ENABLE')); return { status: 0, stdout: '' }; }
     if (args[0] === '/Create') { xml = readFileSync(args[args.indexOf('/XML') + 1], 'utf16le').replace(/^\ufeff/u, ''); return { status: 0, stdout: '' }; }
@@ -428,6 +430,30 @@ for (const drift of ['current', 'missing', 'stale']) check(`${drift === 'current
   assert.equal(Boolean(failure), drift !== 'current');
 });
 
+for (const paused of [false, true]) check(`Messages-native-${paused ? 'explicit-pause' : 'recovered-update-stop'}`, async facts => {
+  const f = fixture();
+  f.m.corpora.imessage = { enabled: true };
+  writeFileSync(f.manifestPath, JSON.stringify(f.m), { mode: 0o600 });
+  const { buildImessageSchedulerPlan } = await import('../operations/imessage-scheduler.mjs');
+  const { repairImessageCapture } = await import('../operations/imessage-capture-repair.mjs');
+  const installed = buildImessageSchedulerPlan(f.manifestPath, f.native);
+  f.disabled.add(installed.service);
+  if (!paused) f.installFile(installed, core.renderLaunchAgentPlist(installed, { registrationOnly: true }), true);
+  const runs = [];
+  const result = await repairImessageCapture({
+    manifestPath: f.manifestPath, manifest: f.m, platform: 'darwin', native: f.native,
+  }, {
+    reserve: () => ({ assertOwned() {}, release() {} }),
+    fence: () => null,
+    readWatermark: () => 1,
+    run: () => { runs.push('scheduled'); return { complete: true, highWater: 1, accepted: 0 }; },
+  });
+  facts.decisionReached = f.calls.some(call => call[0] === 'print-disabled');
+  assert.equal(result.status, paused ? 'paused' : 'quiet');
+  assert.equal(f.calls.filter(call => call[0] === 'bootstrap').length, paused ? 0 : 1);
+  assert.equal(f.starts.length, 0);
+  assert.equal(runs.length, paused ? 0 : 1);
+});
 for (const { id, body } of cases) test(id, {
   skip: process.platform === 'win32' && !id.includes('Windows') && 'macOS fixtures require POSIX ownership',
 }, async () => {

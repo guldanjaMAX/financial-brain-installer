@@ -326,6 +326,9 @@ async function gmailCase(arm, expected) {
   }
   fixture.state.history_id = 'fixture-history-before';
   if (arm === 'full-empty-body') delete fixture.state.done[`gmail:${targetId}`];
+  const emptyBody = ['full-empty-body', 'incremental-empty-body'].includes(arm);
+  if (emptyBody) fixture.state.gmail_retry_attempts = { [`gmail:${targetId}`]: 4 };
+  const shortBody = Buffer.from('\r\nx').toString('base64url');
   const fetchImpl = async input => {
     if (witnessMode) witnessCalls++;
     else providerCalls++;
@@ -366,13 +369,12 @@ async function gmailCase(arm, expected) {
     const messageId = path.split('/').at(-1);
     if (!witnessMode && messageId === targetId) subjectLookups++;
     if (arm === 'item-404') return Response.json({ error: { message: 'Synthetic missing item' } }, { status: 404 });
-    if (messageId !== targetId) return Response.json({ id: messageId, labelIds: ['INBOX'], internalDate: String(NOW), raw: '' });
+    if (messageId !== targetId) return Response.json({ id: messageId, labelIds: ['INBOX'], internalDate: String(NOW), raw: shortBody });
     if (['item-403', 'item-410', 'item-503'].includes(arm)) return providerRejection(Number(arm.slice(-3)));
     if (arm === 'missing-labels') return Response.json({ id: messageId });
     if (['incremental-label-exclusion', 'full-label-exclusion', 'expired-history-label-exclusion'].includes(arm)) return Response.json({ id: messageId, labelIds: ['CATEGORY_PROMOTIONS'] });
     if (['incremental-date-floor', 'full-date-floor'].includes(arm)) return Response.json({ id: messageId, labelIds: ['INBOX'], internalDate: String(NOW - 86400000) });
-    // Empty raw body is deliberate: no optional parser executes in this lane.
-    return Response.json({ id: messageId, labelIds: ['INBOX'], internalDate: String(NOW), raw: '' });
+    return Response.json({ id: messageId, labelIds: ['INBOX'], internalDate: String(NOW), raw: emptyBody ? '' : shortBody });
   };
   const opts = { fetchImpl, attempts: 1, sleep: async () => {} };
   if (['full-label-exclusion', 'full-date-floor', 'full-visibility-subset', 'full-missing-page-token', 'expired-history-label-exclusion'].includes(arm)) {
@@ -478,7 +480,16 @@ async function gmailCase(arm, expected) {
     assert.match(commandFailure.message, /Code: [A-Z_]+/);
     assert.match(commandFailure.message, /Help: https:\/\//);
     assert.equal(commandFailure.ownerMessage, commandFailure.message, 'the CLI renders the fixed public message');
+    const providerStatus = {
+      'item-403': 403, 'item-410': 410, 'item-503': 503,
+      'full-page-error': 503, 'incremental-page-error': 503,
+      'full-permission-403': 403, 'full-provider-503': 503, 'full-profile-error': 503,
+    }[arm];
     assert.equal(commandFailure.supportCode, 'INGEST_FAILED');
+    if (providerStatus) {
+      const issue = { 403: 'REMOTE_PERMISSION_DENIED', 503: 'REMOTE_UNAVAILABLE' }[providerStatus] || 'INGEST_FAILED';
+      assert.deepEqual({ ...commandFailure.sourceCause }, { issue_code: issue, http_status: providerStatus }, arm);
+    }
     if (arm.startsWith('preview-')) {
       assert.equal(fixture.counters.preview, 1, 'the failed authenticated preview decision was reached');
       assert.equal(sourcePlanCalls, 1);

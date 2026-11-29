@@ -239,3 +239,56 @@ test('existing directed loan repayment verbs also nominate an unconnected paymen
     }
   }
 });
+
+test('owner-day expenses retain equal purchases and disclose a separate card payment', async t => {
+  const f = ledgerFixture(t);
+  f.env.BRAIN_TIMEZONE = 'Pacific/Kiritimati';
+  for (const [id, description, payee, cents, date, direction] of [
+    ['purchase-one', 'Purchase', 'Synthetic shop', 137, '2026-10-13', 'outflow'],
+    ['purchase-two', 'Purchase', 'Synthetic shop', 137, '2026-10-13', 'outflow'],
+    ['card', 'CREDIT CARD PAYMENT', 'Synthetic card', 971, '2026-10-13', 'outflow'],
+    ['loan', 'LOAN PAYMENT', 'Synthetic lender', 1631, '2026-10-13', 'outflow'],
+    ['refund', 'Refund', 'Synthetic shop', 41, '2026-10-13', 'inflow'],
+    ['previous', 'Purchase', 'Synthetic shop', 209, '2026-10-12', 'outflow'],
+  ]) f.add(id, description, payee, { cents, date, direction });
+  const b = await reached(f, 'What are my expenses today?');
+  assert.equal(b.ledger.expense_total_minor, 274);
+  assert.equal(b.ledger.row_count, 2);
+  assert.equal(b.ledger.complete, false);
+  assert.match(b.answer, /^Spending I could check: \$2\.74 today/);
+  assert.match(b.answer, /possible card payment, not counted as spending: \$9\.71/);
+  assert.ok(b.ledger.possible_payments.some(row => row.amount_minor === 971 && !row.included_in_total));
+});
+
+test('default expenses show separate outflows beside a zero current subtotal', async t => {
+  const f = ledgerFixture(t);
+  f.add('card', 'CREDIT CARD PAYMENT', 'Synthetic issuer', { cents: 971, direction: 'outflow' });
+  f.add('prior-purchase', 'Purchase', 'Synthetic shop', { cents: 137, date: '2026-09-15', direction: 'outflow' });
+  const b = await reached(f, 'What are my expenses?');
+  assert.equal(b.ledger.expense_total_minor, 0);
+  assert.equal(b.ledger.previous_month.expense_total_minor, 137);
+  const [current] = b.answer.split('Previous complete calendar month');
+  assert.match(current, /possible card payment, not counted as spending: \$9\.71/);
+});
+
+for (const [kind, description, payee, cents, category] of [
+  ['card', 'CARD PAYMENT', 'Synthetic issuer', 971],
+  ['loan', 'LOAN PAYMENT', 'Synthetic lender', 1631],
+  ['transfer', 'TRANSFER', null, 829],
+  ['coded transfer', 'Electronic debit', 'Synthetic recipient', 941, 'TRANSFER_OUT_ACCOUNT_TRANSFER'],
+]) test(`day and period expenses exclude the same ${kind} outflow`, async t => {
+  const f = ledgerFixture(t);
+  f.add('purchase', 'Purchase', 'Synthetic shop', { cents: 137, date: '2026-10-12', direction: 'outflow' });
+  f.add('movement', description, payee, { cents, date: '2026-10-12', direction: 'outflow' });
+  if (category) f.raw("UPDATE fin_transactions SET category = ? WHERE txn_uid = 'movement'", category);
+  const day = await reached(f, 'What are my expenses today?');
+  const period = await reached(f, 'How much did I spend this month?');
+  assert.equal(day.ledger.expense_total_minor, 137, 'day spending');
+  assert.equal(period.ledger.expense_total_minor, day.ledger.expense_total_minor, 'period uses the same spending membership');
+  for (const b of [day, period]) {
+    assert.ok(b.citations.some(row => row.amount_minor === cents), 'excluded outflow remains cited');
+    assert.ok(b.ledger.possible_payments.some(row => row.amount_minor === cents && !row.included_in_total));
+  }
+  const moneyOut = await reached(f, wentOut);
+  assert.equal(moneyOut.ledger.expense_total_minor, 137 + cents, 'unproven destination does not reduce money out');
+});

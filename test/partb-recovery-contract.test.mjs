@@ -20,6 +20,7 @@ import {
   persistWorkersDevDomain,
 } from "../brain.mjs";
 import { runDailyRefreshCli } from "../operations/daily-refresh-run.mjs";
+import { dailyCatchupAttemptStore } from "../operations/daily-refresh-observation.mjs";
 import { installDailyRefreshSchedule } from "../operations/daily-refresh-scheduler.mjs";
 import {
   ANTHROPIC_SECRET_NAME,
@@ -2104,6 +2105,10 @@ async function successfulConnectScheduleArm({ savedDomain, schedulerFixture }) {
     const finalPlan = await buildConfiguredDailyPlan(finalManifest, manifestPath, dailyOptions);
     const scheduled = await captureOutcome(() => runDailyRefreshCli(manifestPath, {
       platform: schedulerPlatform,
+      ...(schedulerPlatform === "win32" && {
+        username: "owner", environment: { SystemRoot: "C:/Windows" },
+        runAcl: () => ({ status: 0 }),
+      }),
       principal: dailyOptions.principal,
       localTimezone: dailyOptions.localTimezone,
       planLoad: dailyOptions.planLoad,
@@ -2173,6 +2178,8 @@ async function successfulConnectScheduleArm({ savedDomain, schedulerFixture }) {
       freshnessReads,
       nodePath,
       nodeInspectionCalls,
+      catchupAttempt: dailyCatchupAttemptStore(finalPlan.identity, { platform: schedulerPlatform, home: root }).read(),
+      registeredDefinitionHash: registeredDefinition.definition_hash,
       registeredManifestHash: registeredDefinition.manifest_content_hash,
       finalManifestHash: finalPlan.manifest_content_hash,
       finalDomain: finalManifest.brain?.domain ?? null,
@@ -2212,6 +2219,7 @@ function assertSuccessfulScheduleDecisionPoints(arm, label) {
 test("successful connect keeps every supported daily scheduler contract runnable", async (t) => {
   for (const schedulerFixture of DAILY_SCHEDULER_FIXTURES) {
     const schedulerPlatform = schedulerFixture.platform;
+    const windowsCatchup = schedulerPlatform === "win32";
     await t.test(schedulerPlatform, async () => {
       const changed = await successfulConnectScheduleArm({
         savedDomain: false,
@@ -2235,9 +2243,20 @@ test("successful connect keeps every supported daily scheduler contract runnable
         `${schedulerPlatform}: the later run reached the scheduled source decision once`);
       assert.equal(changed.freshnessReads, 2,
         `${schedulerPlatform}: the later run read source freshness before and after the scheduled source`);
-      // Reviewed daily Gmail draining rechecks ownership before terminal settlement.
-      assert.equal(changed.lockAssertions, 5,
-        `${schedulerPlatform}: the later run retained the daily lifecycle lock throughout`);
+      for (const arm of [changed, control]) {
+        // Windows adds two ownership checks around catch-up preflight and
+        // another before settling the attempt journal after the daily receipt.
+        assert.equal(arm.lockAssertions, windowsCatchup ? 8 : 5,
+          `${schedulerPlatform}: the later run retained the daily lifecycle lock throughout`);
+        if (windowsCatchup) {
+          assert.equal(arm.catchupAttempt?.outcome, "complete",
+            "the later run settled its durable catch-up attempt");
+          assert.equal(arm.catchupAttempt.definition_hash, arm.registeredDefinitionHash,
+            "the journal is bound to the post-connect registration");
+        } else {
+          assert.equal(arm.catchupAttempt, null, "the calendar-only run made no catch-up attempt");
+        }
+      }
       assert.equal(changed.lockReleases, 1,
         `${schedulerPlatform}: the later run released the daily lifecycle lock`);
       assert.equal(changed.receipts, 2,
@@ -2258,8 +2277,6 @@ test("successful connect keeps every supported daily scheduler contract runnable
         `${schedulerPlatform}: the control reached the scheduled source decision once`);
       assert.equal(control.freshnessReads, 2,
         `${schedulerPlatform}: the control read source freshness before and after the scheduled source`);
-      assert.equal(control.lockAssertions, 5,
-        `${schedulerPlatform}: the control retained the daily lifecycle lock throughout`);
       assert.equal(control.lockReleases, 1,
         `${schedulerPlatform}: the control released the daily lifecycle lock`);
       assert.equal(control.receipts, 2,

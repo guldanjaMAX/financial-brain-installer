@@ -1068,5 +1068,52 @@ const EMPTY_WRANGLER_ENV_ARG = process.platform === "win32" ? "--env-file=NUL" :
     /ready to install/i.test(fresh || "") && !/checkup complete/i.test(fresh || ""), fresh);
 }
 
+/* ---- malformed input still produces a doctor row ---- */
+{
+  const cases = [
+    ["null manifest in the answer-model check", () => checkAnthropicKey(null),
+      "Answer model", WARN],
+    ["null manifest in the checkup", async () => {
+      const rows = await runAll({ manifest: null, skipCloudflare: true });
+      return rows.find((row) => row.name === "Answer model");
+    }, "Answer model", WARN],
+    ...["bad", [null]].map((errors) => [
+      `malformed Cloudflare plan errors (${JSON.stringify(errors)})`,
+      () => checkWorkersPaidPlan("a".repeat(32), "fixture", async () => ({
+        status: 500,
+        json: async () => ({ success: false, errors }),
+      })),
+      "Cloudflare plan:", WARN,
+    ]),
+  ];
+
+  for (const [label, runCheck, name, status] of cases) {
+    try {
+      const row = await runCheck();
+      check(label, row?.name === name && row.status === status &&
+        typeof row.detail === "string" && row.detail.trim().length > 0, JSON.stringify(row));
+    } catch (error) {
+      check(label, false, error.stack);
+    }
+  }
+
+  const builtIn = checkAnthropicKey({});
+  check("the default answer-model row retains its exact text and status",
+    JSON.stringify(builtIn) === JSON.stringify({ name: "Answer model", status: OK, detail: SETUP_BUILT_IN }));
+
+  const paid = await checkWorkersPaidPlan("a".repeat(32), "fixture", async () => ({
+    status: 200,
+    json: async () => ({
+      success: true,
+      errors: [],
+      result: [{ product: { name: "workers" }, rate_plan: { public_name: "Workers Paid" } }],
+    }),
+  }));
+  check("the paid-plan row retains its exact text and status",
+    JSON.stringify(paid) === JSON.stringify({
+      name: "Cloudflare plan:", status: OK, detail: "Workers subscription is active: Workers Paid",
+    }));
+}
+
 console.log(fail ? `\n${fail} FAILURES` : `\ndoctor: all ${ran} tests passed`);
 process.exit(fail ? 1 : 0);

@@ -123,7 +123,7 @@ if (mode === "control") {
         timezone: "UTC",
         max_runtime_minutes: 45,
         sources: [{
-          key: "google_drive", class: "machine-pull", owner: "daily-task", status: "ready",
+          key: "google_drive", class: "machine-pull", owner: "daily-task", status: "ready", enabled: true,
           run_key: "google_drive", source_names: ["drive"],
         }],
       };
@@ -161,8 +161,7 @@ if (mode === "control") {
         syncSourceExpectations: false,
       };
       if (mode === "update-daily-attention") {
-        // Daily imports were deliberately disabled. The verified update keeps
-        // the old bridge paused and asks the owner to approve a new schedule.
+        // The update keeps the old bridge paused and explains the refresh gap.
         const principal = "S-1-5-21-100-200-300-1001";
         const fields = ["daily-refresh-v1", manifest.brain.domain, principal];
         const hash = createHash("sha256").update(fields.map(value => `${Buffer.byteLength(value, "utf8")}:${value},`).join(""), "utf8").digest("hex");

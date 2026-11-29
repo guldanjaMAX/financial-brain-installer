@@ -971,7 +971,7 @@ const PINNED = Object.freeze({
   markedGeneralCli: "6efe57421dafdba2e0bfbb4cfee19ae7fdc7f6647fdaffb6b4b1aa16374066d1",
   scannedTaxModelRefusal: "16fb4ceadb752dd8bf5797a3203e0aaab23792f9744fd519e0264e242fa02fab",
   markedTaxGateRefusal: "9e85b5ee396e6e630c71f817653396b3bf0dcd8be1151038757fbb00c2882c28",
-  scannedTaxGateRefusal: "820439ebf8ed4e92d161fc46e82f0d02ce23d3c30ccfa2a9ba9b6920f8d96c33",
+  scannedTaxGateRefusal: "6183dbe16cb3a919b66e69f70879a2e2efd1c0d395b748353b58f536db2b39aa",
 });
 
 /** The fields that carry a refusal's disclosure, in response order. */
@@ -1470,4 +1470,19 @@ test("end to end: an excerpt cut from a marked chunk is judged by the whole chun
   assert.equal(Object.hasOwn(byRef["composed-marked"], "scanned"), false,
     "the mark in the whole chunk counts even though the excerpt hides it");
   assert.equal(byRef["composed-marked"].authority?.authoritative, false);
+});
+
+test("verifier prose stays out of the owner reading and confidence", async () => {
+  const reason = "the cited line does not state that figure";
+  for (const supported of [false, true]) {
+    const { body } = await think({
+      rows: [taxReturnRow("ocr")],
+      answer: A_TAX,
+      verdict: { supported, complete: false, evidence: supported ? [1] : [], reason },
+    }, Q_TAX);
+    assertDocumentAnswer(body, { provisional: true, empty: !body.results?.length });
+    assert.ok(!body.answer.includes(reason), "owner answer excludes verifier wording");
+    assert.ok(!JSON.stringify(body.confidence).includes(reason), "confidence excludes verifier wording");
+    assert.equal(Object.hasOwn(body.evidence_gate, "reason_code"), false);
+  }
 });

@@ -2,9 +2,9 @@ import { jsonResponse, privateNoStore } from './core.js';
 import { chunkGeometry } from './store.js';
 import { activeChunkSql } from './retained-ingest.js';
 
-// Read-only proof, never removal authority. The existing random mutation nonce
-// distinguishes equal generation counters after a restored history forks.
-export async function handleIngestPartProof(env, request) {
+// Part proof grants no removal authority. Gmail can also record a witness at
+// the exact proof snapshot, so a restored branch cannot reuse a lost cut.
+export async function handleIngestPartProof(env, request, { writesPaused = false } = {}) {
   const reply = (body, status = 200) => privateNoStore(jsonResponse(body, status));
   const invalid = () => reply({ error: 'Part readback needs bounded exact source identities.' }, 400);
   if (!request.body) return invalid();
@@ -24,14 +24,20 @@ export async function handleIngestPartProof(env, request) {
     body = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
   } catch { return invalid(); }
   const calendarRevision = body?.calendar_revision === true;
-  if (!body || Object.keys(body).sort().join(',') !== (calendarRevision ? 'calendar_revision,source,source_ids' : 'source,source_ids') ||
+  const gmailWitness = Object.hasOwn(body ?? {}, "gmail_previous_cut");
+  const fields = calendarRevision ? "calendar_revision,source,source_ids"
+    : gmailWitness ? "gmail_previous_cut,source,source_ids" : "source,source_ids";
+  if (!body || Object.keys(body).sort().join(',') !== fields ||
+      (gmailWitness && body.gmail_previous_cut !== null &&
+        (typeof body.gmail_previous_cut !== "string" || !/^[a-f0-9]{32}$/.test(body.gmail_previous_cut))) ||
       typeof body.source !== 'string' || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(body.source) ||
       !Array.isArray(body.source_ids) || body.source_ids.length < 1 || body.source_ids.length > 50 ||
       body.source_ids.some(id => typeof id !== 'string' || !id || id.length > 500 || /[\u0000-\u001f]/.test(id)) ||
       new Set(body.source_ids).size !== body.source_ids.length) return invalid();
+  if (gmailWitness && writesPaused) return reply({ error: 'Saved-mail verification is paused during the Brain update.' }, 503);
   // One transactional snapshot binds the marker and all bounded PK readbacks.
   // Count a capped active range, never the corpus or retained obsolete tails.
-  const [marker, rows] = await env.DB.batch([
+  const [marker, rows, witness] = await env.DB.batch([
     env.DB.prepare('SELECT instance,nonce,generation FROM ingest_removal_generation WHERE id=1'),
     env.DB.prepare(`SELECT d.source_id,d.content_hash,
       ${calendarRevision ? "d.document_date, json_extract(d.meta, '$.calendar_revision') AS calendar_revision," : ""}
@@ -39,6 +45,13 @@ export async function handleIngestPartProof(env, request) {
        FROM (SELECT c.chunk_ix FROM chunks c WHERE c.doc_uid=d.doc_uid${activeChunkSql('c','d')} ORDER BY c.chunk_ix LIMIT 513)) AS chunk_range
       FROM json_each(?1) j JOIN documents d ON d.doc_uid=?2 || ':' || j.value
       WHERE d.source=?2 AND d.source_id=j.value AND d.deleted_at IS NULL`).bind(JSON.stringify(body.source_ids),body.source),
+    ...(gmailWitness ? [
+      env.DB.prepare("SELECT nonce FROM gmail_saved_proof_witness WHERE source=?1").bind(body.source),
+      env.DB.prepare(`INSERT INTO gmail_saved_proof_witness (source,nonce)
+        SELECT ?1, nonce FROM ingest_removal_generation WHERE id=1
+        ON CONFLICT(source) DO UPDATE SET nonce=excluded.nonce
+        WHERE gmail_saved_proof_witness.nonce IS NOT excluded.nonce`).bind(body.source),
+    ] : []),
   ]);
   const database = marker?.results?.[0];
   if (!database || !/^[a-f0-9]{32}$/.test(database.instance) || !/^[a-f0-9]{32}$/.test(database.nonce) ||
@@ -56,5 +69,6 @@ export async function handleIngestPartProof(env, request) {
         } : {})});
     }
   }
-  return reply({ source:body.source, database, geometry:chunkGeometry(env), parts });
+  return reply({ source:body.source, database, geometry:chunkGeometry(env), parts,
+    ...(gmailWitness ? { previous_cut_preserved: witness?.results?.[0]?.nonce === body.gmail_previous_cut } : {}) });
 }

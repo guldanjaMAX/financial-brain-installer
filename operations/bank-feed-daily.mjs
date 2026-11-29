@@ -1,33 +1,47 @@
 import { readBankStatus } from './bank-feed-status.mjs';
 
+const BANK_SLICE_TIMEOUT_MS = 120_000;
+const DAILY_BANK_TOTAL_BUDGET_MS = 20 * 60_000;
+
 /** Read with the laptop clock before waking the bounded Worker path. A missing
  * cron cannot suppress the warning; a zero-work receipt cannot prove recovery. */
-export async function refreshDailyBankFeed({base,adminKey,request,maxSlices=32,now=Date.now}) {
+export async function refreshDailyBankFeed({base,adminKey,request,maxSlices=32,now=Date.now,deadline=Infinity}) {
+  const stopAt=Math.min(deadline,now()+DAILY_BANK_TOTAL_BUDGET_MS);
+  const remaining=()=>stopAt-now();
+  const readStatus=()=>readBankStatus({base,adminKey,now,request:(url,options,limits)=>{
+    const timeoutMs=Math.min(limits.timeoutMs,Math.floor(remaining()));
+    if(timeoutMs<=0) throw new Error('bank_time_budget_exhausted');
+    return request(url,options,{...limits,timeoutMs});
+  }});
   let ran=0;
   let complete=true;
   let wakeFailed=false;
   let initial;
-  try {initial=await readBankStatus({base,adminKey,request,now});}
+  try {initial=await readStatus();}
   catch {complete=false;}
   const overdue_detected=initial?.connections.filter(bank=>bank.overdue).length || 0;
-  const finish=(status,finished)=>({ran,complete:complete && finished && status?.configured===true && status?.worker_status==='ok' &&
+  const finish=(status,finished,budgetSpent=false)=>({ran,complete:complete && finished && status?.configured===true && status?.worker_status==='ok' &&
     !status.connections.some(bank=>bank.needs_attention),overdue_detected,
+    ...(budgetSpent ? {reason_code:'bank_time_budget_exhausted'} : {}),
     message:[overdue_detected ? `${overdue_detected} overdue bank connection(s) detected by daily refresh.` : '',
+      budgetSpent ? 'The bank check used its time budget.' : '',
       status?.worker_status==='paused-for-upgrade' ? 'Worker /health is paused-for-upgrade; bank sync is paused until the upgrade finishes.' : '',
       status && !['ok','paused-for-upgrade'].includes(status.worker_status) ? 'Worker /health could not confirm a healthy Worker. Review the upgrade and connection status.' : '',
       status?.configured===false ? 'The enabled bank feed is not configured in the Worker. Review Access > Banks.' : '',
       wakeFailed ? 'The scheduled bank sync could not complete. Review Access > Banks; the overdue warning remains open.' : '',
-      !status ? 'Bank connection health could not be verified. Review Access > Banks.' : '',
+      !status && !budgetSpent ? 'Bank connection health could not be verified. Review Access > Banks.' : '',
       ...(status?.connections.filter(bank=>bank.needs_attention).map(bank=>bank.health_line) || [])].filter(Boolean).join(' ') || 'Bank connections checked.',
     bank_status:status || null});
   if(initial?.worker_status==='paused-for-upgrade') return finish(initial,false);
   for(let slice=0;slice<maxSlices;slice++) {
+    // Give each sync its full request timeout without borrowing time from other sources.
+    if(remaining()<BANK_SLICE_TIMEOUT_MS) return finish(initial,false,true);
     let result;
     try {
       const response=await request(`${base}/api/bank-feed/sync`,{
         method:'POST',redirect:'error',headers:{'X-Admin-Key':adminKey,'Content-Type':'application/json'},
         body:JSON.stringify({daily:true,max_items:10}),
-      },{timeoutMs:120000,what:'the scheduled bank sync'});
+      },{timeoutMs:BANK_SLICE_TIMEOUT_MS,what:'the scheduled bank sync'});
       if(!response.ok) throw new Error('bank_sync_unavailable');
       result=await response.json();
       if(!Number.isSafeInteger(result?.ran) || result.ran<0 || !Array.isArray(result.items) || result.items.length!==result.ran)
@@ -35,6 +49,7 @@ export async function refreshDailyBankFeed({base,adminKey,request,maxSlices=32,n
     } catch {
       // Keep the independent observation when a missing secret, upgrade pause
       // or transport outage also prevents the wake. Never turn it into success.
+      if(remaining()<=0) return finish(initial,false,true);
       complete=false;wakeFailed=true;
       return finish(initial,false);
     }
@@ -42,8 +57,10 @@ export async function refreshDailyBankFeed({base,adminKey,request,maxSlices=32,n
     if(result.paused) complete=false;
     if(result.health_attention>0 || result.items.some(item=>item.ok===false || item.partial)) complete=false;
     if(result.ran===0 || result.paused) {
+      if(remaining()<=0) return finish(initial,false,true);
       let after;
-      try {after=await readBankStatus({base,adminKey,request,now});} catch {complete=false;}
+      try {after=await readStatus();} catch {complete=false;}
+      if(remaining()<=0) return finish(after || initial,false,true);
       return finish(after,true);
     }
   }

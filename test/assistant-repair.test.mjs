@@ -13,6 +13,8 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { test } from "node:test";
+import { platformCommandInvocation } from "../doctor.mjs";
 
 import {
   buildLocalAssistantRepairPlan,
@@ -897,4 +899,75 @@ try {
   console.log("assistant repair: preview, exact scopes, approval binding, preservation, rollback, readback, and secret boundaries passed");
 } finally {
   rmSync(sandbox, { recursive: true, force: true });
+}
+
+for (const scenario of [
+  { name: "Windows shim preserves the locator", extension: "cmd", platform: "win32", blocked: true },
+  { name: "Windows shim preserves a legacy literal entry", extension: "cmd", platform: "win32", blocked: true, legacy: true },
+  { name: "a refused add stops before readback or fallback", extension: "exe", platform: "win32", refused: true },
+  { name: "a native Windows executable still replaces the entry", extension: "exe", platform: "win32" },
+  { name: "a POSIX launcher still replaces the entry", extension: "cmd", platform: "linux" },
+  { name: "a throwing preflight preserves the entry", extension: "exe", platform: "win32", blocked: true, throws: true },
+]) {
+  test(scenario.name, async (t) => {
+    const home = mkdtempSync(join(tmpdir(), "brain-launcher-test-"));
+    t.after(() => rmSync(home, { recursive: true, force: true }));
+    const config = join(home, ".claude.json");
+    const locator = join(home, "brain.manifest.json");
+    const baseUrl = "https://fixture.invalid";
+    const serverPath = "C:\\fixture\\components\\brain-mcp.mjs";
+    const nodePath = "C:\\fixture\\node.exe";
+    const desired = mcpRegistrationDescriptor(manifest, locator, { baseUrl, serverPath, nodePath });
+    const { BRAIN_AGENT_PROFILE, ...oldEnv } = desired.env;
+    const prior = { ...desired, env: scenario.legacy ? { ...oldEnv, BRAIN_KEY: "synthetic-placeholder" } : oldEnv };
+    const original = JSON.stringify({ mcpServers: { [desired.name]: prior } });
+    writeFileSync(config, original);
+    const calls = [];
+    const { value: result, output } = await captured(() => wireAgents(manifest, locator, {
+      targets: ["claude-code-mcp"],
+      platform: scenario.platform,
+      environment: {
+        HOME: home,
+        PATH: "C:\\fixture",
+        SystemRoot: "C:\\Windows",
+        PATHEXT: `.${scenario.extension.toUpperCase()}`,
+      },
+      claudeConfigPath: config,
+      baseUrl, serverPath, nodePath,
+      verifyMcpRuntime: () => true,
+      adminKeyPersistencePlan: () => ({}),
+      readAdminKeyDurably: () => "present",
+      preflightCommand(command, args, { env }) {
+        if (scenario.throws) throw new Error("synthetic preflight failure");
+        platformCommandInvocation(command, args, {
+          platformName: scenario.platform,
+          environment: env,
+          existsImpl: (path) => path.toLowerCase() === `c:\\fixture\\claude.${scenario.extension}`,
+        });
+      },
+      runCommand(_command, args) {
+        calls.push(args[0] === "mcp" ? args[1] : args[0]);
+        if (args[1] === "remove") writeFileSync(config, "{}");
+        if (args[1] === "add") {
+          if (scenario.refused) return { ok: false, refused: true };
+          writeFileSync(config, JSON.stringify({ mcpServers: { [desired.name]: desired } }));
+        }
+        return { ok: true };
+      },
+    }));
+    if (scenario.blocked) {
+      assert.deepEqual(calls, ["--version"]);
+      assert.equal(readFileSync(config, "utf8") === original, true, "the original entry is preserved byte-for-byte");
+    } else {
+      assert.deepEqual(calls, ["--version", "remove", "add"]);
+    }
+    if (scenario.blocked || scenario.refused) {
+      assert.deepEqual(result.failures, ["Claude Code"]);
+      assert.equal(result.failureReasons?.["Claude Code"], "launcher-arguments-refused");
+      assert.match(output, /This computer's launcher for the assistant could not pass the Brain's folder path, so nothing was changed\. Say Help with my Brain\./);
+      assert.doesNotMatch(output, /did not read back|connect by hand/);
+    } else {
+      assert.deepEqual(result.wired, ["Claude Code"]);
+    }
+  });
 }

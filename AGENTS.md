@@ -70,7 +70,9 @@ or lifecycle commands.
   unable to accept content, filenames, paths, URLs, account or document IDs,
   queries, answers, raw errors, logs, stacks, argv, environment, or credentials.
   Any future support upload must be opt-in, preview exact bytes, and use a
-  separate write-only credential.
+  separate write-only credential. The commissioned `brain support --send`
+  flow is an explicit exception for the fixed public write-only help intake.
+  It sends only the reviewed help payload and uses no owner credential.
 - Instance manifests and receipts may still identify an owner even when they
   contain no secret. Do not package, quote, or commit them as product fixtures.
   Tests use synthetic names and reserved invalid domains only.

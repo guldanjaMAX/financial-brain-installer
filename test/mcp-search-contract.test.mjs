@@ -9,23 +9,411 @@ import {
   writeFileSync,
 } from "node:fs";
 import { fixtureFetchHook, fixtureTransport, connectFixtureTransport } from "./fixtures/mcp-fetch-transport.mjs";
+import { sourceModuleHarness } from "./helpers/source-module-harness.mjs";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { writeAdminKeyFile } from "../operations/admin-key-file.mjs";
 import { answerResumeAt } from "../components/brain-mcp-runtime.mjs";
 import { authorityFor } from "../worker/src/lib/evidence-authority.js";
 import worker from "../worker/src/index.js";
+import { fixture as moneyFixture } from "../worker/test/helpers/clean-money-fixture.mjs";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const MCP = fileURLToPath(new URL("../components/brain-mcp.mjs", import.meta.url));
 const FIXTURE_KEY = "f".repeat(48);
+
+const replyHarness = sourceModuleHarness(new URL("../components/brain-mcp.mjs", import.meta.url));
+
+test("every desktop tool redirects oversized UTF-8 replies without exposing partial results", async () => {
+  const redirects = {
+    brain_money_query: /brain_money_query.*max_rows/,
+    brain_money_overview: /brain_money_query.*coverage/,
+    brain_money_guide: /brain_money_query/,
+    brain_think: /brain_search.*limit/,
+    brain_search: /brain_search.*limit/,
+    brain_fetch: /brain_search.*limit/,
+    brain_health: /brain_health --|brain doctor/,
+    brain_remember: /brain_search.*limit/,
+    brain_financial_map: /Financial Map/,
+  };
+  let wire;
+  const fixture = { value: "界".repeat(24000), amount_minor: 123456789 };
+  const { result: handle } = await (await replyHarness)({
+    PROFILE: "owner-assistant",
+    runTool: async () => fixture,
+    process: { stdout: { write: (line) => { wire = line; } } },
+  }, "handle");
+  await handle({ id: 1, method: "tools/list" });
+  assert.deepEqual(JSON.parse(wire).result.tools.map(tool => tool.name).sort(), Object.keys(redirects).sort());
+  for (const [name, narrower] of Object.entries(redirects)) {
+    await handle(toolCall(2, name, {}));
+    const result = JSON.parse(wire).result;
+    const payload = JSON.parse(result.content[0].text);
+    assert.equal(result.isError, undefined);
+    assert.equal(payload.code, "MCP_RESULT_TOO_LARGE", name);
+    assert.equal(payload.tool, name);
+    assert.match(payload.next_step, narrower);
+    assert.ok(Buffer.byteLength(wire) < 2000);
+    assert.doesNotMatch(wire, /界|123456789/);
+  }
+});
+
+async function localReplyProbe(bindings) {
+  let wire;
+  const { result } = (await replyHarness)({
+    PROFILE: "owner-assistant",
+    process: { stdout: { write: (line) => { wire = JSON.parse(line); } } },
+    ...bindings,
+  }, "({ handle, runTool })");
+  return {
+    async reply(name, args) {
+      await result.handle(toolCall(1, name, args));
+      assert.equal(wire.result.isError, undefined, wire.result.content[0].text);
+      assert.deepEqual(wire.result.content.map(({ type }) => type), ["text"]);
+      return wire.result.content[0].text;
+    },
+    runTool: result.runTool,
+  };
+}
+
+function largeDocumentReply(answer) {
+  const details = (length) => Array.from({ length: 50 }, (_, index) =>
+    `Synthetic evidence ${index}. `.padEnd(length, "x"));
+  const basis = details(205);
+  const missing = details(192);
+  return {
+    answer,
+    citations: [{ n: 1, title: "Synthetic citation" }],
+    results: [1, 2, 3].map(n => ({
+      id: `records:${n}`, snippet: "x".repeat(1600),
+      selection: { details: "x".repeat(1450) },
+    })),
+    search_status: "coverage_incomplete",
+    gaps: [{ type: "source_history_incomplete" }],
+    other_source_gaps: [{ type: "source_not_synced" }],
+    newest_record: { id: "records:3" },
+    note: "Source history is incomplete.",
+    confidence: {
+      percent: 82, band: "Medium", basis, reasons: basis, missing,
+      deductions: details(225).map((reason, index) => ({ reason, missing: missing[index], amount: 1 })),
+    },
+    confidence_text: "Confidence: Medium (82%). " + "Evidence details. ".repeat(1090),
+    retrieval_coverage: { sources: details(230) },
+    answer_contract: {
+      kind: "document", read_count: 50, retrieved_count: 50,
+      read_coverage: details(245).map((revision, index) => ({
+        n: index + 1, revision, stored_text_complete: index < 40,
+      })),
+    },
+  };
+}
+
+test("search reply budget preserves evidence and reports each necessary reduction", async () => {
+  const fixture = largeDocumentReply("Synthetic draft. ".padEnd(102240, "x"));
+  const original = JSON.stringify(fixture);
+  assert.ok(original.length > 205000 && original.length < 215000, `Fixture size: ${original.length}`);
+  const probe = await localReplyProbe({ runTool: async () => fixture });
+  const text = await probe.reply("brain_search", {});
+  assert.ok(Buffer.byteLength(text) <= 64000);
+  const reply = JSON.parse(text);
+  assert.equal(reply.code, undefined);
+  for (const field of ["results", "search_status", "gaps", "other_source_gaps", "newest_record", "note", "citations"]) {
+    assert.deepEqual(reply[field], fixture[field], `brain_search preserves ${field}`);
+  }
+  assert.equal(reply.confidence.percent, fixture.confidence.percent);
+  assert.equal(reply.confidence.band, fixture.confidence.band);
+  assert.equal(reply.answer, undefined);
+  assert.equal(reply.answer_omitted, true);
+  const shortened = ["answer"];
+  for (const field of ["deductions", "basis", "reasons", "missing"]) {
+    const list = reply.confidence[field];
+    assert.deepEqual(list.slice(0, 5), fixture.confidence[field].slice(0, 5));
+    assert.equal(list.length, 6);
+    assert.match(JSON.stringify(list[5]), /45/);
+    shortened.push(`confidence.${field}`);
+  }
+  assert.equal(reply.confidence_text, fixture.confidence_text);
+  assert.deepEqual(reply.answer_contract, fixture.answer_contract);
+  assert.deepEqual(reply.reply_shortened, shortened);
+  assert.equal(JSON.stringify(fixture), original);
+});
+
+test("document reply budget leaves small replies byte-identical and stops once the reply fits", async () => {
+  const fixture = {
+    answer: "Synthetic draft.", confidence: { percent: 82, band: "Medium", missing: Array(6).fill("Synthetic gap") },
+    results: [{ snippet: "Synthetic evidence." }],
+  };
+  const probe = await localReplyProbe({ runTool: async () => fixture });
+  for (const name of ["brain_search", "brain_think"]) {
+    assert.equal(await probe.reply(name, {}), JSON.stringify(fixture));
+  }
+  fixture.answer = "x".repeat(65000);
+  const { answer, ...preserved } = fixture;
+  assert.deepEqual(JSON.parse(await probe.reply("brain_search", {})), {
+    ...preserved, answer_omitted: true, reply_shortened: ["answer"],
+  });
+  assert.deepEqual(JSON.parse(await probe.reply("brain_think", {})), {
+    ...preserved,
+    answer: answer.slice(0, 20000) + "\n\n(answer shortened; see the cited records)",
+    confidence: { ...preserved.confidence, missing: [...preserved.confidence.missing.slice(0, 5), "1 more omitted"] },
+    results: [],
+    results_omitted_count: 1,
+    reply_shortened: ["confidence.missing", "results", "answer"],
+  });
+});
+
+test("think reply budget preserves the answer and citations at Worker reply sizes", async () => {
+  const rows = Array.from({ length: 12 }, (_, i) => ({
+    title: `Synthetic record ${i + 1}`, source: "drive", source_kind: "google_drive",
+    ref_key: `synthetic-${i + 1}`, source_id: `synthetic-${i + 1}`, ts: "2026-11-01",
+    date_reliable: true, uri: `https://brain.invalid/record/${i + 1}`,
+  }));
+  const citations = rows.map(({ title, source, ref_key, ts }, i) => ({
+    n: i + 1, title, source, ref: ref_key, ts,
+  }));
+  const gapText = "The source is missing its earlier records. ".padEnd(690, "x");
+  const gaps = Array.from({ length: 12 }, (_, i) => ({ detail: `${i + 1}. ${gapText}` }));
+  const fixture = {
+    answer: "Synthetic answer. ".padEnd(57401, "x"),
+    results: rows.map(row => ({
+      ...row, snippet: "x".repeat(25182), authority: "x".repeat(8000),
+      lineage: "x".repeat(8000), selection: "x".repeat(8000), read_coverage: "x".repeat(6000),
+    })),
+    citations: citations.map(citation => ({
+      ...citation, authority: "x".repeat(300), lineage: "x".repeat(250),
+      selection: "x".repeat(250), read_coverage: "x".repeat(538),
+    })),
+    confidence: {
+      percent: 82, band: "Medium",
+      deductions: Array.from({ length: 20 }, () => ({ reason: "x".repeat(957) })),
+      reasons: Array(20).fill("x".repeat(451)),
+      basis: Array(20).fill("x".repeat(451)),
+      missing: Array(20).fill("x".repeat(398)),
+    },
+    confidence_text: "x".repeat(16840),
+    answer_contract: {
+      kind: "document",
+      read_coverage: rows.map((_, i) => ({ stored_text_complete: i < 8, revision: "x".repeat(636) })),
+    },
+    gaps,
+    search_status: "coverage_incomplete",
+    evidence_gate: { supported: true, complete: false },
+    answer_error: "Evidence check unavailable.",
+  };
+  const original = JSON.stringify(fixture);
+  assert.ok(original.length > 820000 && original.length < 840000, `Fixture size: ${original.length}`);
+  const probe = await localReplyProbe({ runTool: async () => fixture });
+  const text = await probe.reply("brain_think", {});
+  assert.ok(Buffer.byteLength(text) <= 64000);
+  const reply = JSON.parse(text);
+  assert.equal(reply.code, undefined);
+  assert.equal(reply.answer, fixture.answer.slice(0, 20000) + "\n\n(answer shortened; see the cited records)");
+  assert.deepEqual(reply.citations, citations);
+  assert.deepEqual(reply.results, rows.map(row => ({ ...row, snippet: "x".repeat(1500), snippet_shortened: true })));
+  assert.deepEqual(reply.gaps, gaps.slice(0, 10));
+  assert.equal(reply.gaps_omitted_count, 2);
+  for (const field of ["search_status", "evidence_gate", "answer_error"]) {
+    assert.deepEqual(reply[field], fixture[field]);
+  }
+  assert.equal(reply.confidence.percent, 82);
+  assert.equal(reply.confidence.band, "Medium");
+  for (const field of ["deductions", "basis", "reasons", "missing"]) {
+    const count = field === "deductions" ? { omitted_count: 15 } : "15 more omitted";
+    assert.deepEqual(reply.confidence[field], [...fixture.confidence[field].slice(0, 5), count], field);
+  }
+  assert.equal(reply.confidence_text, fixture.confidence_text.slice(0, 1500));
+  assert.deepEqual(reply.answer_contract, {
+    kind: "document", read_coverage: { record_count: 12, stored_text_complete_count: 8 },
+  });
+  assert.deepEqual(reply.reply_shortened, [
+    "results", "results.snippet", "citations.authority", "citations.read_coverage",
+    "citations.selection", "citations.lineage", "confidence.deductions", "confidence.basis",
+    "confidence.reasons", "confidence.missing", "confidence_text", "answer_contract.read_coverage",
+    "gaps", "answer",
+  ]);
+  assert.equal(JSON.stringify(fixture), original);
+});
+
+test("think reply drops uncited rows by source and reference before cutting its answer", async () => {
+  const fixture = {
+    answer: "x".repeat(62000),
+    results: [
+      { source: "mail", ref: "shared-ref", snippet: "x".repeat(1500) },
+      { source: "drive", ref: "shared-ref", snippet: "x".repeat(1500) },
+    ],
+    citations: [{ n: 2, source: "drive", ref: "shared-ref" }],
+  };
+  const probe = await localReplyProbe({ runTool: async () => fixture });
+  const text = await probe.reply("brain_think", {});
+  assert.ok(Buffer.byteLength(text) <= 64000);
+  const reply = JSON.parse(text);
+  assert.equal(reply.answer, fixture.answer);
+  assert.deepEqual(reply.citations, fixture.citations);
+  assert.deepEqual(reply.results, fixture.results.slice(1));
+  assert.equal(reply.results_omitted_count, 1);
+  assert.deepEqual(reply.reply_shortened, ["results"]);
+});
+
+test("the full money guide fits the desktop reply budget", async t => {
+  const probe = await localReplyProbe({ localAsOf: () => ({ date: "2026-11-26", time_zone: "UTC" }) });
+  const text = await probe.reply("brain_money_guide", {});
+  assert.equal(JSON.parse(text), await probe.runTool("brain_money_guide", {}));
+  t.diagnostic(`Money guide is ${Buffer.byteLength(text)} bytes`);
+});
+
+test("local reply builder emits compact nested JSON with the old parsed meaning", async () => {
+  const fixture = { results: [{ title: "Synthetic record", metadata: { rank: 1, notes: ["one\ntwo", null] } }] };
+  const probe = await localReplyProbe({ runTool: async () => fixture });
+  const text = await probe.reply("brain_fetch", {});
+  assert.deepEqual(JSON.parse(text), JSON.parse(JSON.stringify(fixture, null, 2)));
+  assert.doesNotMatch(text, /\n +/);
+});
+
+test("local search and overview replies preserve parsed JSON and reduce text bytes", async (t) => {
+  const overview = { today: "2026-11-26", coverage_text: "Synthetic coverage", months: [{ month: "2026-11", total: 7 }] };
+  const probe = await localReplyProbe({
+    call: async (path) => path.endsWith("/money-overview") ? overview : {
+      results: [{ source: "records", source_id: "sample", title: "Synthetic note", snippet: "Review memo." }],
+    },
+    localAsOf: () => ({ date: "2026-11-26", time_zone: "UTC" }),
+  });
+  for (const name of ["brain_money_overview", "brain_search"]) {
+    const args = { q: "synthetic note" };
+    const pretty = JSON.stringify(await probe.runTool(name, args), null, 2);
+    const text = await probe.reply(name, args);
+    assert.deepEqual(JSON.parse(text), JSON.parse(pretty));
+    t.diagnostic(`${name} text bytes: ${Buffer.byteLength(pretty)} -> ${Buffer.byteLength(text)}`);
+    assert.ok(Buffer.byteLength(text) < Buffer.byteLength(pretty));
+  }
+});
+
+test("local think refusal retains both candidates and marks only the shortened snippet", async () => {
+  const snippets = ["x".repeat(5000), "Short note."];
+  const probe = await localReplyProbe({
+    call: async () => ({
+      answer: "The documents do not answer this question.",
+      citations: [{ n: 1 }],
+      results: snippets.map((snippet, index) => ({ source_id: String(index), snippet })),
+    }),
+  });
+  const { results } = JSON.parse(await probe.reply("brain_think", { q: "synthetic note" }));
+  assert.deepEqual(results.map(({ source_id }) => source_id), ["0", "1"]);
+  assert.equal(results[0].snippet, "x".repeat(1600));
+  assert.deepEqual(results[0].read_coverage, {
+    kind: "excerpt", stored_text_complete: false, delivered_chars: 1600,
+  });
+  assert.equal(results[1].snippet, snippets[1]);
+  assert.equal(results[1].read_coverage, null);
+});
+
+test("local search and think preserve Unicode at the generated snippet boundaries", async () => {
+  let seed = 1126;
+  const generated = (length) => Array.from({ length }, () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return String.fromCharCode(97 + seed % 26);
+  }).join("");
+  const rows = [0, 1, 1599, 1600, 1601, 5000].map((length) => {
+    const prefix = generated(Math.min(1600, length));
+    return { snippet: prefix + generated(Math.max(0, length - 1600)), expected: prefix };
+  });
+  const prefix = generated(1599);
+  rows.push({ snippet: prefix + "😀z", expected: prefix });
+  rows.push({ snippet: prefix.slice(1) + "😀z", expected: prefix.slice(1) + "😀" });
+  const coverage = { kind: "whole_stored_record", stored_text_complete: true, revision: "synthetic" };
+  const probe = await localReplyProbe({
+    call: async () => ({
+      results: rows.map(({ snippet }, index) => ({
+        source: "records", source_id: String(index), snippet, read_coverage: coverage,
+      })),
+    }),
+  });
+  for (const name of ["brain_search", "brain_think"]) {
+    const { results } = JSON.parse(await probe.reply(name, { q: "synthetic note", limit: rows.length }));
+    assert.equal(results.length, rows.length);
+    for (const [index, { snippet, expected }] of rows.entries()) {
+      const actual = results[index];
+      const label = `${name} row ${index} (input length ${snippet.length})`;
+      assert.equal(actual.snippet === expected, true, label);
+      assert.deepEqual(actual.read_coverage, name === "brain_search" || expected !== snippet
+        ? { ...coverage, kind: "excerpt", stored_text_complete: false, delivered_chars: expected.length }
+        : coverage, label);
+    }
+  }
+});
 const RAG_PARAMETER_KEYS = new Set([
   "q", "limit", "rerank", "graph_boost", "rrf_k", "read_plan",
   "weight_curated", "weight_drive", "weight_message",
   "source", "entity_slug", "client", "category", "from", "to", "top_folder", "platform",
 ]);
+
+test("local MCP preserves available spending with refunds, repayment pairs and partial coverage", async (t) => {
+  t.mock.method(Date, "now", () => Date.parse("2026-11-26T12:00:00Z"));
+  const ledger = moneyFixture(t);
+  const from = "2026-10-01";
+  const through = "2026-10-31";
+  const coveredThrough = "2026-10-15";
+  for (const [slug, kind, mask, end] of [
+    ["bank", "checking", "1111", through],
+    ["card", "card", "4444", coveredThrough],
+    ["loan", "loan", "5555", through],
+  ]) {
+    ledger.account(slug, { mode: "manual", kind, mask });
+    ledger.coverage(slug, from, end);
+  }
+  const purchase = 20000;
+  const refund = 2000;
+  const cardPayment = 10000;
+  const loanPayment = 10319;
+  const rows = [
+    ["purchase", "card", purchase, from, "outflow", "OFFICE SUPPLIES", "OFFICE_SUPPLIES"],
+    ["refund", "card", refund, "2026-10-06", "inflow", "MERCHANT REFUND", "REFUND"],
+    ["card-debit", "bank", cardPayment, "2026-10-08", "outflow", "TRANSFER FROM X1111 TO X4444", "CREDIT_CARD_PAYMENT"],
+    ["card-credit", "card", cardPayment, "2026-10-09", "inflow", "TRANSFER FROM X1111 TO X4444", "CREDIT_CARD_PAYMENT"],
+    ["loan-debit", "bank", loanPayment, "2026-10-10", "outflow", "TRANSFER FROM X1111 TO X5555", "LOAN_PAYMENT"],
+    ["loan-credit", "loan", loanPayment, "2026-10-11", "inflow", "TRANSFER FROM X1111 TO X5555", "LOAN_PAYMENT"],
+    ["before", "bank", 1, "2026-09-30", "outflow", "OFFICE SUPPLIES", "OFFICE_SUPPLIES"],
+    ["after", "bank", 3, "2026-11-01", "outflow", "OFFICE SUPPLIES", "OFFICE_SUPPLIES"],
+  ];
+  for (const [id, account, cents, day, direction, memo, category] of rows) {
+    ledger.row(id, account, cents, { day, direction, memo, category,
+      payee: id.endsWith("-debit") || id.endsWith("-credit") ? null : "Supply vendor" });
+  }
+  const endpoint = await fixtureServer(async ({ req, body }) => {
+    assert.equal(req.url, "/api/admin/brain/money-query");
+    assert.equal(body.period_from, from);
+    assert.equal(body.period_to, through);
+    const response = await worker.fetch(new Request(`https://fixture.invalid${req.url}`, {
+      method: "POST", headers: { "Content-Type": "application/json", "X-Admin-Key": FIXTURE_KEY },
+      body: JSON.stringify(body),
+    }), { ...ledger.env, ADMIN_KEY: FIXTURE_KEY }, { waitUntil() {} });
+    const payload = await response.json();
+    return response.status === 200 ? payload : { status: response.status, body: payload };
+  });
+  try {
+    const replies = await runMcp({
+      url: endpoint.url, profile: "owner-assistant",
+      messages: [toolCall(1, "brain_money_query", {
+        sql: `SELECT SUM(expense_minor) AS expense_minor, SUM(refund_minor) AS refund_minor,
+          SUM(paid_minor) AS paid_minor FROM txn WHERE posted_on BETWEEN '${from}' AND '${through}'`,
+        period_from: from, period_to: through, account_slugs: ["bank", "card", "loan"],
+      })],
+    });
+    const result = toolResult(replies);
+    assert.equal(endpoint.requests.length, 1);
+    assert.ok(ledger.calls.length > 0, "the request reached the real Worker ledger");
+    assert.ok(Array.isArray(result.rows), JSON.stringify({ code: result.code, reason: result.reason, error: result.error }));
+    assert.deepEqual(result.rows, [{ expense_minor: purchase, refund_minor: refund, paid_minor: cardPayment + loanPayment }]);
+    assert.equal(result.as_of.utc_date, "2026-11-26");
+    assert.ok(result.confidence.percent < 90);
+    assert.match(JSON.stringify(result.confidence), /4444/);
+    assert.match(JSON.stringify(result.confidence), /2026-10-16/);
+    assert.ok(result.confidence.reasons.length && result.confidence.missing.length);
+    t.diagnostic(`answered=1 right=1 high=0 wrong_high=0 score=${result.confidence.percent}`);
+  } finally {
+    await endpoint.close();
+  }
+});
 
 function makeRuntime(answerSetup = "built-in") {
   const root = mkdtempSync(join(ROOT, ".tmp-mcp-search-"));
@@ -40,10 +428,9 @@ function makeRuntime(answerSetup = "built-in") {
       retrieval: { answer_model: "claude-opus-5-5", gate_model: "claude-sonnet-5-5" },
     } : {}),
   }));
-  writeAdminKeyFile(keyFile, FIXTURE_KEY, {
-    environment: process.env,
-    username: process.env.USERNAME || process.env.USER,
-  });
+  // Exercise the installed reader's legacy fixture-file path without
+  // launching machine-native protection helpers in this route suite.
+  writeFileSync(keyFile, FIXTURE_KEY, { mode: 0o600 });
   writeFileSync(launchctl, "#!/bin/sh\nexit 99\n", { mode: 0o700 });
   return { root, home, manifest, launchctl };
 }
@@ -88,6 +475,7 @@ async function runMcp({
   try {
     const env = {
       HOME: runtime.home,
+      USERPROFILE: runtime.home,
       TMPDIR: runtime.root,
       LANG: "C.UTF-8",
       TZ: timeZone,
@@ -99,8 +487,7 @@ async function runMcp({
       BRAIN_TEST_LAUNCHCTL: runtime.launchctl,
     };
     for (const name of [
-      "SystemRoot", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "USERPROFILE",
-      "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA", "USERNAME",
+      "SystemRoot", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "USERNAME",
       "USERDOMAIN", "ComSpec", "USER", "LOGNAME",
     ]) {
       if (typeof process.env[name] === "string" && process.env[name]) env[name] = process.env[name];

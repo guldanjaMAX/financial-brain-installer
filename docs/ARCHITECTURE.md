@@ -191,13 +191,14 @@ have bounded retries only while the source remains and the destination is absent
 1. Run local preflight checks, including a signed-in Claude Code CLI for an
    owner-machine install and pinned Wrangler 4. A deliberate `--no-connect`
    technician-machine install keeps Claude advisory on that machine.
-2. Create or resume the manifest, declare durable admin-key storage, and
-   prepare the exact desired key before remote changes.
-3. Verify the selected Cloudflare approval and exact account. Because the
-   narrow session cannot read billing, open that account's plan page and bind
-   the separate owner Workers Paid confirmation to it before provisioning D1 or
-   Vectorize. The same account-bound prerequisite applies to resumed, recovery,
-   and automation setup paths. A new install with no existing Worker can migrate
+2. Approve the named Wrangler profile. Setup replaces expired device codes
+   up to twice, then reads the account roster through the approved profile.
+   Setup verifies the sole or selected account and confirms its Workers Paid
+   plan before checking product access or reserving a web address. The same account-bound
+   plan prerequisite applies to resumed, recovery, and automation setup.
+   Create or resume the manifest, declare durable admin-key storage, and
+   prepare the exact desired key before provisioning the Brain's resources.
+3. Provision D1 and Vectorize. A new install with no existing Worker can migrate
    and deploy directly. A resumed D1 install with an existing Worker first
    captures a required bookmark, deploys and verifies the paused compatibility
    Worker, and requires one authenticated same-response proof of the exact new
@@ -417,7 +418,11 @@ they preserve prior copies and allow healthy siblings and later history through.
 Account, auth and transport failures still stop the run. Pending retries keep
 coverage incomplete and prevent scanner certification of retained old content.
 
-The daily consumer drains at most 32 Gmail windows under its runtime budget.
+The daily consumer drains at most 32 Gmail windows under its runtime budget
+and stops when the history, window and retry state show no progress.
+Closed unreadable content outcomes settle once and retain stored copies.
+An isolated read that fails on five invocations moves to visible review, so
+later mail can continue while the coverage gap remains open.
 One ordered per-message boundary observes metadata, policy, download,
 extraction, admission, split preparation, send, retry and family settlement.
 Read-only acquisition overlaps up to eight messages until Gmail signals a
@@ -446,12 +451,15 @@ Both connectors audit the entire private accepted-version map, including entries
 behind saved window/page offsets and entries absent from the current provider
 feed. The shared bounded recheck binds its continuation to the current database
 instance, mutation generation, random nonce, policy and exact acceptance map.
-Marker or acceptance-set drift restarts from the earliest unconfirmed entry.
-An unfinished recheck keeps coverage incomplete; a missing part atomically
+Drive requires the same marker throughout its recheck. Gmail can resume an
+unfinished pass across a forward generation on the same database with the
+same acceptance set. A database change, generation decrease or ambiguous
+nonce restarts it. An unfinished recheck keeps coverage incomplete; a missing part atomically
 invalidates acceptance and saves an exact retry identity before cursor settlement.
 Gmail admits and accepts current-window mail before the historical recheck,
-excluding receipts freshly verified in that run. The recheck uses the remaining
-deadline without a 97-entry completion ceiling. Its durable coverage hold does
+excluding receipts freshly verified in that run. Each slice groups up to 50
+part identities per request and uses up to one third of the remaining
+deadline, capped at two minutes. Its durable coverage hold does
 not pin a settled history window; missing historical parts and unproved legacy
 acceptance survive as exact retries for later admission. Drive retains
 a separate recovery queue through page advancement and quiet later feeds.
@@ -834,7 +842,10 @@ outside scope produce a visible skip and open a removal decision only when the
 checkpoint records a retained copy. These outcomes cannot block additions.
 It persists each exact changes page and
 its settled offset before requesting the next token. Defaults are 50 events per
-page, two pages or 100 events per run, and a 60-second admission budget. An
+page, two pages or 100 events per window, and a 60-second admission budget. A
+manual run repeats windows until the terminal page, a run-wide failure, or a
+30-minute admission cap. Owners can lower the cap with `--max-minutes`. A
+healthy unfinished feed leaves a resumable checkpoint receipt. An
 in-flight extraction/request finishes under its existing timeout; the budget
 stops admission of the next file. Existing batch byte and statement limits apply.
 Unknown current-page transport failure retains that exact page and position.
@@ -863,6 +874,12 @@ source-lock loss and checkpoint errors remain run-wide. Offset/token save failur
 restores the replay boundary before later diagnostic saves. The CLI reports
 outstanding retry gaps to its scheduler after independent bounded work finishes.
 Current-page transport failures retain their own unsettled position.
+After item work, Drive rechecks every approved root before promoting the page.
+Completed root batches can resume from the same saved page and configured scope
+under the next lease. Scope changes and replayed item work invalidate that
+progress. A root access denial keeps the cursor parked and explains what access
+to restore. A mixed receipt records accepted documents and the count of failed
+files without advancing the certified check or history timestamps.
 `--status` reports local token-check time,
 file counts, pending decisions, and exact failed file/reason without credentials
 or network. Incremental completion never proves historical backfill or Vectorize
@@ -994,6 +1011,16 @@ source from `planLoad`; older connector-specific LaunchAgents remain registered
 higher-frequency owners rather than duplicate daily pulls. Linux still has no
 native product scheduler.
 
+Windows daily contract version 5 includes an owner-SID sign-in trigger with a
+one-minute delay. It shares the version-4 calendar-only task's native limit of
+the runner budget plus 15 minutes, giving an in-flight source time to finish
+and record its result. Under the lifecycle lease, the runner resolves the latest
+daily wall-clock slot in the configured IANA time zone. It chooses the first
+occurrence in a repeated hour and the first valid local instant after a gap.
+An uncovered slot permits one bounded refresh for the backlog. Only durable
+coverage for every approved leg can suppress it as checked. An incomplete or
+interrupted attempt can defer a duplicate for 15 minutes from its start.
+
 Updates, whole-manifest loads, direct source ingest, and scheduled daily runs
 share an exclusive lifecycle lease keyed by canonical Brain resource identity
 in a machine-shared lock root. Manifest aliases and operating-system users
@@ -1069,6 +1096,14 @@ it disabled. A completed update retires the recorded bridge only after the
 permanent daily task passes exact readback.
 
 ## D1, FTS5, Vectorize, and the outbox
+
+Gmail's bounded saved-mail proof holds per-family signatures locally and records
+one proof witness per source in D1 with the exact part readback. New mail enters
+the pending set regardless of its sort order. A later database generation can
+carry the verified families forward only when the prior witness survived on the
+same database instance. Restore rolls back the witness with the data, and changes
+to accepted document or chunk evidence clear the affected source's witness.
+Portable recovery recognizes the witness table and recreates it empty.
 
 Financial contract v1 adds immutable observations, exact source bytes, findings
 and run events in migration 0053, with a separate fenced current-snapshot head.
@@ -2228,6 +2263,11 @@ Google OAuth uses Keychain by default on macOS and a protected file under
 the private per-user `.brain` directory. These files are runtime evidence, not
 repository fixtures.
 
+The private Google install kit delivers the Desktop client download beside the
+manifest. The manifest records the app choice. A company grant is saved
+through Keychain or Windows DPAPI. The same credential record retains known
+company client IDs across app switches so a withdrawn ID retains its origin.
+
 Local provider renewal is serialized by the provider credential lock and rereads
 custody after acquiring that lock. A data HTTP 401 forces renewal even before
 access-token expiry, then permits exactly one replay. A second 401 fences that
@@ -2285,9 +2325,12 @@ effort and cannot replace the original command result. `support-recovery.mjs`
 maps every stable code to a human title, protection statement, retry state, next
 steps, and technician boundary. `brain support --explain` renders it without
 reading the journal; its JSON form lets a local assistant follow the same
-reviewed contract. A future central support path must remain opt-in, show exact
-payload bytes, and use a separate write-only credential rather than the admin
-key or Cloudflare token.
+reviewed contract. The opt-in help send path projects validated metadata to
+fixed phrases in a separate reviewed payload. The public write-only intake is
+the commissioned credential exception and receives no owner credential or
+journal export. A ten-minute snapshot binds the assistant's consent to the
+exact serialized payload. A private exclusive marker reserves the sole POST
+before transport.
 
 When adding a failure mode, update the classifier, allowed journal schema,
 recovery catalog, privacy and CLI tests, hiccup rehearsal when applicable, and

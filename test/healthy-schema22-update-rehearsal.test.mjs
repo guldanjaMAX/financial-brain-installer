@@ -155,6 +155,7 @@ async function runUpdate({
   database = null,
   backlogReader = async () => ({ pending: 0 }),
   updateBacklogOptions,
+  versionQueryFailures = {},
 } = {}) {
   const sandbox = realpathSync.native(mkdtempSync(join(tmpdir(), "oldest-install-update-")));
   const manifestPath = join(sandbox, "brain.manifest.json");
@@ -163,6 +164,9 @@ async function runUpdate({
   const db = database ?? publishedReleaseDatabase({ inFlightOutboxRow, startAtVersion, startAtSchema });
   const timeline = [];
   const sqlLog = [];
+  const versionAttempts = { commit: 0, readback: 0 };
+  const versionWaits = [];
+  const output = [];
   let clock = 1_700_000_000_000;
   const now = () => clock;
   const mark = (event, extra = {}) => timeline.push({ at: clock - 1_700_000_000_000, event, ...extra });
@@ -180,6 +184,12 @@ async function runUpdate({
     if (acctId !== ACCOUNT_ID) throw new Error(`unexpected account ${acctId}`);
     if (dbId !== DATABASE_ID) throw new Error(`unexpected database ${dbId}`);
     sqlLog.push({ at: clock - 1_700_000_000_000, sql: sql.replace(/\s+/g, " ").trim() });
+    const versionStage = sql.startsWith("UPDATE install_state SET last_upgraded_at") ? "commit"
+      : sql === "SELECT product_version FROM install_state WHERE id = 1" ? "readback" : null;
+    if (versionStage) {
+      const failure = versionQueryFailures[versionStage]?.[versionAttempts[versionStage]++];
+      if (failure) throw failure;
+    }
     const statement = db.prepare(sql);
     const isRead = /^\s*(SELECT|PRAGMA)/i.test(sql);
     if (isRead) return { results: statement.all(...params), success: true };
@@ -238,11 +248,12 @@ async function runUpdate({
     },
     commitManifestVersion,
     waitForVectorDrainQuiescence: waiter,
+    d1VersionRetrySleep: async (ms) => { versionWaits.push(ms); },
   };
 
   let error = null;
   const priorLog = console.log;
-  console.log = () => {};
+  console.log = (message) => { output.push(String(message)); };
   try {
     await cmdUpgrade(manifestPath, options);
     bookmarkWriter.assertCalled();
@@ -260,8 +271,61 @@ async function runUpdate({
   const manifestAfter = JSON.parse(readFileSync(manifestPath, "utf8"));
   rmSync(sandbox, { recursive: true, force: true });
   if (!database) db.close();
-  return { error, timeline, waits, sqlLog, state, ledger, manifestAfter, tables, corpus };
+  return {
+    error, timeline, waits, sqlLog, state, ledger, manifestAfter, tables, corpus,
+    versionAttempts, versionWaits, output, bookmarks: bookmarkWriter.receipts,
+  };
 }
+
+const rateLimit = Object.assign(new Error("synthetic rate limit"), { status: 429 });
+const waitLines = (result) => result.output.filter((line) => line.includes("Your Brain's database is busy."));
+const waitLine = (seconds) => `Your Brain's database is busy. Trying again in ${seconds} seconds.`;
+for (const stage of ["commit", "readback"]) {
+  const recovered = await runUpdate({
+    versionQueryFailures: { [stage]: [rateLimit, rateLimit] },
+  });
+  check(`D1 version ${stage} recovers from two 429 replies and prints two waits`,
+    recovered.error === null &&
+    recovered.versionAttempts[stage] === 3 &&
+    recovered.state.product_version === PRODUCT_VERSION &&
+    recovered.manifestAfter.brain.version === PRODUCT_VERSION &&
+    JSON.stringify(recovered.versionWaits) === "[5000,15000]" &&
+    JSON.stringify(waitLines(recovered)) === JSON.stringify([waitLine(5), waitLine(15)]),
+    recovered.error?.message);
+
+  const exhausted = await runUpdate({
+    versionQueryFailures: { [stage]: Array(4).fill(rateLimit) },
+  });
+  check(`D1 version ${stage} stops after four busy replies with the existing recovery message and bookmark`,
+    exhausted.versionAttempts[stage] === 4 &&
+    JSON.stringify(exhausted.versionWaits) === "[5000,15000,30000]" &&
+    JSON.stringify(waitLines(exhausted)) === JSON.stringify([waitLine(5), waitLine(15), waitLine(30)]) &&
+    exhausted.manifestAfter.brain.version === "0.2.0" &&
+    exhausted.bookmarks.length === 1 &&
+    exhausted.error?.message.includes("The update is incomplete. Active writer mode was verified") &&
+    exhausted.error.message.includes(`update stopped during D1 version ${stage}`) &&
+    exhausted.error.message.includes(`D1 recovery bookmark: ${exhausted.bookmarks[0].bookmark}`));
+
+  const denied = await runUpdate({
+    versionQueryFailures: { [stage]: [Object.assign(new Error("synthetic permission error"), { status: 403 })] },
+  });
+  check(`D1 version ${stage} does not retry a permission error`,
+    denied.versionAttempts[stage] === 1 && denied.versionWaits.length === 0 &&
+    waitLines(denied).length === 0 &&
+    denied.error?.message.includes(`update stopped during D1 version ${stage}: synthetic permission error`));
+}
+
+const overloaded = await runUpdate({
+  versionQueryFailures: {
+    commit: [Object.assign(new Error("synthetic D1 error"), { cloudflareErrorCodes: [7429] })],
+    readback: [new Error("D1 DB is overloaded")],
+  },
+});
+check("D1 version retry accepts the structured D1 code and overload wording",
+  overloaded.error === null && overloaded.versionAttempts.commit === 2 &&
+  overloaded.versionAttempts.readback === 2 &&
+  JSON.stringify(overloaded.versionWaits) === "[5000,5000]",
+  overloaded.error?.message);
 
 /* ---------------------------------------------------------------- 1. idle -- */
 const idle = await runUpdate();

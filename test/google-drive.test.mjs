@@ -700,7 +700,7 @@ const workbookBytes = (sheets) => {
     fetchImpl: async () => { fetched = true; return binary(new Uint8Array()); }, sleep: async () => {},
   });
   check("an export beyond Google's byte ceiling is refused before downloading",
-    fetched === false && r.skip?.code === "file_unavailable" && /export limit/.test(r.skip?.reason || ""), JSON.stringify(r));
+    fetched === false && r.skip?.code === "export_limit" && /export limit/.test(r.skip?.reason || ""), JSON.stringify(r));
 }
 {
   const file = { id: "F4", name: "junk.txt", mimeType: "text/plain", size: "50", createdTime: "2026-01-01T00:00:00Z" };

@@ -133,6 +133,26 @@ test(`R6 fault sweep global control: ${point} auth failure stops before the suff
   h.repair(); assert.equal((await h.run()).complete,true,'same-path global recovery control');
 });
 
+test('R6 provisional scope fault falls back to current metadata before writing', async () => {
+  const h = harness(null);
+  delete h.state.done['drive:first'];
+  const scope = h.args.drive.changeScope;
+  let provisionalFaults = 0;
+  h.args.drive.changeScope = async (get, file, options) => {
+    if (file.id === 'first' && !h.calls.some(([id, step]) => id === 'first' && step === 'metadata')) {
+      provisionalFaults++;
+      throw new Error('Synthetic provisional scope fault');
+    }
+    return scope(get, file, options);
+  };
+  assert.equal((await h.run()).complete, true);
+  assert.equal(provisionalFaults, 1);
+  assert.deepEqual(h.calls.filter(([id, step]) => id === 'first' && ['metadata', 'send'].includes(step)),
+    [['first', 'metadata'], ['first', 'send']]);
+  assert.equal(h.saved().done['drive:first'], 'next-version');
+  assert.equal(h.saved().sync_token, 'after');
+});
+
 // Persistence is an explicitly run-wide boundary, including failure recording
 // and settlement. Replaying the retained event is the successful control.
 for(const stop of ['failure-checkpoint','writer-checkpoint','acceptance-checkpoint','offset-checkpoint'])
@@ -177,6 +197,7 @@ test('R6 fault sweep census covers every direct entry await and throw',()=>{
   const actual=regions.flatMap(s=>s.split('\n').filter(line=>!line.trim().startsWith('//')&&/\b(?:await|throw)\b/.test(line)).map(s=>s.trim()));
   const expected=[
     ['failure-checkpoint','catch (error) { throw Object.assign(error, { checkpointFailure:true }); }'],
+    ['provisional-scope','try { scope = await drive.changeScope(getToken, file, { ...policy, metadata }); }'],
     ['metadata','file = await drive.getFileMetadata(getToken, id);'],
     ['metadata-validation','throw new Error("Drive current file metadata is incomplete or mismatched");'],
     ['scope','const scope = await drive.changeScope(getToken, file, { ...policy, metadata });'],
@@ -203,7 +224,7 @@ test('R6 fault sweep census covers every direct entry await and throw',()=>{
     ['family-json','const body = await response.json();'],
   ];
   assert.deepEqual(actual,expected.map(([,line])=>line));
-  assert.equal(actual.length,24);
+  assert.equal(actual.length,25);
 });
 
 test('R6 metadata gap: a new failed identity explicitly records unavailable source version',async()=>{

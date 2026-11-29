@@ -1,6 +1,6 @@
 {
   "name": "brain-installer",
-  "version": "0.4.35",
+  "version": "0.4.36",
   "private": true,
   "description": "Provision and manage a client-owned retrieval brain inside their own Cloudflare account",
   "type": "module",
@@ -46,6 +46,8 @@
     "components/",
     "connectors/",
     "docs/ARCHITECTURE.md",
+    "docs/google-oauth-setup.md",
+    "docs/google-free-routes/OWNER-SETUP.md",
     "docs/drive-incremental-recovery.md",
     "docs/gmail-bounded-rollout.md",
     "docs/account-kind-reviews.md",
@@ -101,6 +103,7 @@
     "scripts/windows-dpapi-release-gate.mjs",
     "skills/",
     "support-journal.mjs",
+    "support-send.mjs",
     "support-recovery.mjs",
     "templates/",
     "worker/build-src/",
@@ -109,7 +112,8 @@
     "tools/preflight.ps1",
     "docs/UPDATE-AUDIT.md",
     "docs/update-incidents.json",
-    "docs/PLAID-RELEASE-GATE.md"
+    "docs/PLAID-RELEASE-GATE.md",
+    "!**/financial-brain-google-client.json"
   ],
   "dependencies": {
     "@e965/xlsx": "0.20.3",

@@ -117,7 +117,7 @@ function errorResponse(error) {
 }
 
 function supportSessionRecovery(code) {
-  return code === "support_session_idle_expired"
+  return code === "support_session_idle_expired" || code === "support_session_signed_out"
     ? "Sign in again with the enrolled support passkey to continue."
     : "This support access has ended. Ask the owner for a new invitation to continue.";
 }
@@ -675,7 +675,7 @@ async function findSupportPasskey(env, credentialId) {
   return { ...row, jwk: JSON.parse(row.public_key_jwk) };
 }
 
-async function liveSession(env, sessionId, { allowIdle = false } = {}) {
+async function liveSession(env, sessionId, { allowIdle = false, cookieAuthenticatedAt } = {}) {
   const row = await sessionRow(env, sessionId);
   if (!row || row.activated_at === null) {
     return { denied: true, code: "support_session_inactive", supportSessionId: sessionId };
@@ -691,11 +691,18 @@ async function liveSession(env, sessionId, { allowIdle = false } = {}) {
   if (!allowIdle && anchor + SUPPORT_IDLE_TTL_MS <= now) {
     return { denied: true, code: "support_session_idle_expired", supportSessionId: sessionId };
   }
+  // Compare with the presented cookie so a later passkey login cannot revive it.
+  if (cookieAuthenticatedAt !== undefined && row.signed_out_at != null &&
+      Number(row.signed_out_at) >= cookieAuthenticatedAt) {
+    return { denied: true, code: "support_session_signed_out", supportSessionId: sessionId };
+  }
   return {
     kind: "support", supportSessionId: row.support_session_id,
     technicianLabel: row.technician_label, expiresAt: Number(row.expires_at),
     lastUsedAt: row.last_used_at === null ? null : Number(row.last_used_at),
     idleAnchorAt: anchor,
+    signedOutAt: row.signed_out_at ?? null,
+    cookieAuthenticatedAt,
   };
 }
 
@@ -716,11 +723,11 @@ async function recordSupportDecision(env, {
   }
 }
 
-async function mintSupportCookie(env, principal) {
-  const payload = `${principal.expiresAt}.${principal.supportSessionId}`;
-  const signature = b64u(await hmac(env.SESSION_SIGNING_KEY, `financial-brain:support-cookie:v1:${payload}`));
+async function mintSupportCookie(env, principal, authenticatedAt) {
+  const payload = `${principal.expiresAt}.${principal.supportSessionId}.${authenticatedAt}`;
+  const signature = b64u(await hmac(env.SESSION_SIGNING_KEY, `financial-brain:support-cookie:v2:${payload}`));
   const maxAge = Math.max(0, Math.floor((principal.expiresAt - Date.now()) / 1000));
-  return `${SUPPORT_COOKIE}=v1.${payload}.${signature}; Path=/; Max-Age=${maxAge}; HttpOnly; Secure; SameSite=Strict`;
+  return `${SUPPORT_COOKIE}=v2.${payload}.${signature}; Path=/; Max-Age=${maxAge}; HttpOnly; Secure; SameSite=Strict`;
 }
 
 function clearSupportCookie() {
@@ -732,16 +739,18 @@ async function readSupportCookie(request, env) {
   const match = cookies.match(new RegExp(`(?:^|;\\s*)${SUPPORT_COOKIE}=([^;]+)`));
   if (!match) return null;
   const parts = match[1].split(".");
-  if (parts.length !== 4 || parts[0] !== "v1") return null;
-  const [, expires, sessionId, signature] = parts;
+  if (parts.length !== 5 || parts[0] !== "v2") return null;
+  const [, expires, sessionId, authenticated, signature] = parts;
   const expiresAt = Number(expires);
   if (!/^\d+$/.test(expires) || !Number.isSafeInteger(expiresAt) || !SUPPORT_ID.test(sessionId)) return null;
+  const authenticatedAt = Number(authenticated);
+  if (!/^\d+$/.test(authenticated) || !Number.isSafeInteger(authenticatedAt)) return null;
   const expected = b64u(await hmac(
     env.SESSION_SIGNING_KEY,
-    `financial-brain:support-cookie:v1:${expires}.${sessionId}`,
+    `financial-brain:support-cookie:v2:${expires}.${sessionId}.${authenticated}`,
   ));
   if (!constantTimeEquals(signature, expected)) return null;
-  return { sessionId, expired: expiresAt <= Date.now() };
+  return { sessionId, authenticatedAt, expired: expiresAt <= Date.now() };
 }
 
 function withCookie(response, cookie) {
@@ -761,7 +770,7 @@ async function requestPrincipal(request, env) {
       supportSessionId: cookie.sessionId,
     };
   }
-  return liveSession(env, cookie.sessionId);
+  return liveSession(env, cookie.sessionId, { cookieAuthenticatedAt: cookie.authenticatedAt });
 }
 
 async function touchSupportUse(env, principal, route) {
@@ -1025,8 +1034,10 @@ export async function handleSupportAccess(env, request, url, path) {
         throw new SupportAccessError(403, "support_passkey_verification_failed");
       }
       const active = await activateSupportPasskey(env, enrollment, verified);
-      const principal = await liveSession(env, active.support_session_id);
-      return withCookie(jsonResponse({ enrolled: true }), await mintSupportCookie(env, principal));
+      const authenticatedAt = Number(active.activated_at);
+      const principal = await liveSession(env, active.support_session_id, { cookieAuthenticatedAt: authenticatedAt });
+      if (principal.denied) throw new SupportAccessError(403, principal.code);
+      return withCookie(jsonResponse({ enrolled: true }), await mintSupportCookie(env, principal, authenticatedAt));
     }
 
     if (path === "/api/support/auth/login/options") {
@@ -1057,26 +1068,60 @@ export async function handleSupportAccess(env, request, url, path) {
         throw new SupportAccessError(403, "support_passkey_verification_failed");
       }
       if (verdict.cloneSuspected) throw new SupportAccessError(403, "support_passkey_counter_regressed");
-      const now = Date.now();
-      await env.DB.batch([
-        env.DB.prepare(
-          "UPDATE support_passkeys SET sign_count=?,last_used_at=? WHERE credential_id=?",
-        ).bind(verdict.signCount, now, credential.credential_id),
-        supportEventStatement(env, {
-          eventId: `support:authenticated:${credential.support_session_id}:${Math.floor(now / 60_000)}`,
-          at: now, sessionId: credential.support_session_id,
-          eventType: "authenticated", reasonCode: "support_authenticated",
-        }),
-        env.DB.prepare(
-          "UPDATE support_sessions SET last_authenticated_at=? WHERE support_session_id=? AND revoked_at IS NULL AND expires_at>?",
-        ).bind(now, credential.support_session_id, now),
-      ]);
-      const refreshed = await liveSession(env, credential.support_session_id);
-      if (refreshed.denied) throw new SupportAccessError(403, refreshed.code);
-      return withCookie(jsonResponse({ signed_in: true }), await mintSupportCookie(env, refreshed));
+      const sessionId = credential.support_session_id;
+      let signedOutAt = principal.signedOutAt;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const now = Date.now();
+        const minimum = signedOutAt === null ? now : Math.max(now, Number(signedOutAt) + 1);
+        const [, , issuance] = await env.DB.batch([
+          env.DB.prepare(
+            "UPDATE support_passkeys SET sign_count=MAX(sign_count,?),last_used_at=MAX(COALESCE(last_used_at,0),?) WHERE credential_id=?",
+          ).bind(verdict.signCount, now, credential.credential_id),
+          supportEventStatement(env, {
+            eventId: `support:authenticated:${sessionId}:${Math.floor(now / 60_000)}`,
+            at: now, sessionId,
+            eventType: "authenticated", reasonCode: "support_authenticated",
+          }),
+          env.DB.prepare(
+            `UPDATE support_sessions
+                SET last_authenticated_at=MAX(?,COALESCE(last_authenticated_at,0)+1)
+              WHERE support_session_id=? AND revoked_at IS NULL AND expires_at>?
+              RETURNING *`,
+          ).bind(minimum, sessionId, now),
+        ]);
+        const issued = issuance.results[0];
+        if (!issued) {
+          const refreshed = await liveSession(env, sessionId, { allowIdle: true });
+          throw new SupportAccessError(refreshed.denied ? 403 : 503, refreshed.code ?? "support_access_unavailable");
+        }
+        const authenticatedAt = Number(issued.last_authenticated_at);
+        // RETURNING * keeps sign-in compatible with the pre-migration schema.
+        // If sign-out committed before this allocation, retry above its cutoff.
+        signedOutAt = issued.signed_out_at ?? null;
+        if (signedOutAt !== null && Number(signedOutAt) >= authenticatedAt) continue;
+        const refreshed = await liveSession(env, sessionId, { cookieAuthenticatedAt: authenticatedAt });
+        if (refreshed.denied) throw new SupportAccessError(403, refreshed.code);
+        return withCookie(jsonResponse({ signed_in: true }), await mintSupportCookie(env, refreshed, authenticatedAt));
+      }
+      throw new SupportAccessError(503, "support_access_unavailable");
     }
 
     if (path === "/api/support/signout") {
+      const cookie = await readSupportCookie(request, env);
+      if (cookie && !cookie.expired) {
+        try {
+          // Order the cutoff against committed issuances and ignore cookies already ended by it.
+          await env.DB.prepare(
+            `UPDATE support_sessions
+                SET signed_out_at=MAX(?,COALESCE(signed_out_at,0),COALESCE(last_authenticated_at,0))
+              WHERE support_session_id=? AND activated_at IS NOT NULL AND revoked_at IS NULL
+                AND (signed_out_at IS NULL OR signed_out_at<?)`,
+          ).bind(Date.now(), cookie.sessionId, cookie.authenticatedAt).run();
+        } catch (error) {
+          // An upgrade may deploy the Worker before the new column exists.
+          if (!/\bno such column:\s*(?:support_sessions\.)?signed_out_at(?=\s|:|$)/i.test(String(error?.message))) throw error;
+        }
+      }
       return withCookie(jsonResponse({ signed_out: true }), clearSupportCookie());
     }
 
@@ -1125,7 +1170,15 @@ export async function handleSupportAccess(env, request, url, path) {
       // Diagnose/freshness/vector reads may take long enough for the owner to
       // revoke access. Check mutable authority again immediately before any
       // aggregate is serialized.
-      const finalPrincipal = await liveSession(env, refreshed.supportSessionId);
+      const finalPrincipal = await liveSession(env, refreshed.supportSessionId, {
+        cookieAuthenticatedAt: principal.cookieAuthenticatedAt,
+      });
+      if (finalPrincipal.code === "support_session_signed_out") {
+        await recordSupportDecision(env, {
+          sessionId: finalPrincipal.supportSessionId,
+          eventType: "denied", decision: "deny", reasonCode: finalPrincipal.code,
+        });
+      }
       if (finalPrincipal.denied) throw new SupportAccessError(403, finalPrincipal.code);
       const observedAt = Date.now();
       if (projected.unavailable.length) {
@@ -1173,6 +1226,7 @@ export async function handleSupportAccess(env, request, url, path) {
     }
     return jsonResponse({ error: "not_found" }, 404);
   } catch (error) {
+    if (path === "/api/support/signout") return withCookie(errorResponse(error), clearSupportCookie());
     if (error instanceof SupportAccessError && error.status === 403 &&
         error.code.startsWith("support_session_")) {
       return withCookie(jsonResponse({

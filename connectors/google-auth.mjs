@@ -1,28 +1,11 @@
 /**
- * Google OAuth for a CLI running on the CLIENT's own machine.
+ * A release can carry the Financial Brain Desktop app's public client ID.
+ * Owners can also use a Desktop app from their own Google Cloud project.
+ * The refresh token stays on the owner's computer and never reaches the company.
+ * Company sign-ins require the macOS Keychain or Windows DPAPI protection.
  *
- * WHY THE CLIENT REGISTERS THEIR OWN OAUTH CLIENT
- *
- * Every scope this product needs from Drive and Gmail is RESTRICTED, not merely
- * sensitive: drive.readonly, gmail.readonly and friends. A single vendor-owned
- * OAuth client used by many customers would require Google OAuth verification
- * PLUS an annual CASA Tier 2 security assessment through a paid assessor, with a
- * multi-week review before first launch and a renewal every twelve months.
- *
- * So each client creates their own Google Cloud project and their own Desktop
- * OAuth client. We never hold a client id, a client secret, or a refresh token.
- * That is not a workaround for the verification cost; it is the same custody
- * model already sold for Cloudflare, applied to Google.
- *
- * TWO THINGS THAT WILL BITE
- *
- * 1. An External consent screen left in "Testing" is issued refresh tokens that
- *    EXPIRE AFTER SEVEN DAYS. The client must click PUBLISH so the status reads
- *    "In production", and then click through an unverified-app warning once.
- *    A Workspace account should use "Internal" instead and avoids both.
- * 2. Google removed the out-of-band flow, and its limited-input device flow does
- *    not support any Gmail or Drive scope. A loopback redirect is the only
- *    option left for an installed app, which is why this opens a local server.
+ * External Testing refresh tokens for these scopes expire after seven days.
+ * Desktop sign-in uses the system browser, PKCE and a loopback callback.
  */
 
 import { createServer } from "node:http";
@@ -115,6 +98,50 @@ export function pkce() {
   return { verifier, challenge };
 }
 
+export function readDesktopOAuthClient(path, read = readFileSync) {
+  if (typeof path !== "string" || !path.trim()) {
+    throw new Error("--client-json needs the path to the Google Desktop OAuth client download.");
+  }
+  try {
+    const { installed } = JSON.parse(read(path, "utf8").replace(/^\uFEFF/, ""));
+    const { client_id: clientId, client_secret: clientSecret } = installed;
+    if (typeof clientId === "string" && /^[a-z0-9-]+\.apps\.googleusercontent\.com$/i.test(clientId) &&
+        typeof clientSecret === "string" && /^\S+$/.test(clientSecret)) {
+      return { clientId, clientSecret };
+    }
+  } catch {
+    // File and JSON errors can include the download name or credential text.
+  }
+  throw new Error("Could not read a Google Desktop OAuth client ID and secret. Select the JSON download for the Desktop app client.");
+}
+
+export const GOOGLE_COMPANY_CLIENT_FILE = new URL("./google-company-client.json", import.meta.url);
+export const GOOGLE_COMPANY_CLIENT_REFUSAL = "The Financial Brain Google app configuration could not be read. Use your own Google app or reinstall Financial Brain.";
+
+// The release file supplies the active ID so rehearsal builds can use their own project.
+export function parseGoogleCompanyClient(config) {
+  const keys = ["schema", "app_name", "client_id", "client_secret", "review_state"];
+  if (!config || Object.keys(config).length !== keys.length ||
+      !keys.every((key) => Object.hasOwn(config, key)) ||
+      config.schema !== 1 || config.app_name !== "Financial Brain" ||
+      !["in_review", "verified"].includes(config.review_state) ||
+      typeof config.client_id !== "string" || typeof config.client_secret !== "string" ||
+      (config.client_id !== "" && !/^[0-9]{1,30}-[0-9a-z]{8,80}\.apps\.googleusercontent\.com$/.test(config.client_id)) ||
+      (config.client_secret !== "" && (!config.client_id || !/^GOCSPX-[A-Za-z0-9_-]{10,100}$/.test(config.client_secret)))) {
+    throw new Error(GOOGLE_COMPANY_CLIENT_REFUSAL);
+  }
+  return config.client_id ? { clientId: config.client_id, clientSecret: config.client_secret || null } : null;
+}
+
+export function loadGoogleCompanyClient(read = readFileSync) {
+  try {
+    return parseGoogleCompanyClient(JSON.parse(read(GOOGLE_COMPANY_CLIENT_FILE, "utf8")));
+  } catch {
+    // File and parser errors can contain credential material.
+    throw new Error(GOOGLE_COMPANY_CLIENT_REFUSAL);
+  }
+}
+
 export function buildAuthUrl({ clientId, scopes, challenge, state, port = DEFAULT_PORT }) {
   const u = new URL(AUTH_URL);
   u.searchParams.set("client_id", clientId);
@@ -146,13 +173,21 @@ export function openBrowser(url, options = {}) {
           : "/usr/bin/xdg-open"
   );
   try {
-    (options.spawnChild || spawn)(command, [url], {
+    const child = (options.spawnChild || spawn)(command, [url], {
       detached: true,
       env: googleAuthChildEnvironment(environment, { platform, browser: true }),
       shell: false,
       stdio: "ignore",
       windowsHide: true,
-    }).unref();
+    });
+    // Spawn errors can carry the authorization URL in their argument list.
+    child.once("error", () => options.onError?.());
+    child.once("exit", (code) => {
+      // Explorer can return 1 after handing the URL to the shell.
+      if (code === 0 || (code === 1 && platform === "win32" && !options.openCommand)) return;
+      options.onError?.();
+    });
+    child.unref();
     return true;
   } catch {
     return false;
@@ -199,8 +234,8 @@ export async function authorize({ clientId, clientSecret, scopes, port = DEFAULT
       if (err) {
         finish(400, err === "access_denied"
           ? PAGE("Not connected", "You chose Cancel on Google's page. Nothing was connected. Go back to Claude to try again.")
-          : PAGE("Not connected", "Google could not connect. Nothing was connected. Go back to Claude to try again.", err));
-        reject(new Error(`Google returned "${err}"`));
+          : PAGE("Not connected", "Google could not connect. Nothing was connected. Go back to Claude to try again.", "provider_failure"));
+        reject(new Error(err === "access_denied" ? "Google sign-in was cancelled or denied" : "Google sign-in failed. Check your app audience and permissions."));
         return;
       }
       // A mismatched state means this redirect did not come from the request we
@@ -216,7 +251,8 @@ export async function authorize({ clientId, clientSecret, scopes, port = DEFAULT
         reject(new Error("no authorisation code in the redirect"));
         return;
       }
-      finish(200, PAGE("✓ Google connected", "✓ Google connected. You can close this window and go back to Claude."));
+      // The callback has a code. The exchange and protected store write still have to succeed.
+      finish(200, PAGE("Google sign-in received", "You can close this window and go back to Claude to check the connection."));
       resolve(c);
     });
 
@@ -232,9 +268,11 @@ export async function authorize({ clientId, clientSecret, scopes, port = DEFAULT
 
     // Bound to loopback only. Nothing on the network can reach it.
     server.listen(port, "127.0.0.1", () => {
-      if (open && !openBrowser(url)) {
-        console.log(`\n  Could not open a browser. Open this URL yourself:\n\n  ${url}\n`);
-      }
+      const browserFailed = () => {
+        server.close();
+        reject(new Error("Could not open a browser. Run Google connect again from a desktop session with a default browser."));
+      };
+      if (open && !openBrowser(url, { onError: browserFailed })) browserFailed();
     });
 
     setTimeout(() => {
@@ -262,7 +300,7 @@ export async function exchangeCode({ clientId, clientSecret, code, verifier, por
     body,
   });
   const json = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(`token exchange failed (${res.status}): ${json.error_description || json.error || "unknown"}`);
+  if (!res.ok) throw new Error(`token exchange failed (${res.status})`);
   if (!json.refresh_token) {
     throw new Error(
       "Google did not return a refresh token. Without one this connection stops working in an hour. " +
@@ -1215,10 +1253,12 @@ function writeKeychainStore(options = {}, store) {
   return verified;
 }
 
-function removeMatchingLegacyFile(options, store) {
+function removeMatchingLegacyFile(options, store, previousStore) {
   const path = filePath(options);
   const legacy = readFileStore(path, { ...options, strict: true });
-  if (legacy && JSON.stringify(legacy) === JSON.stringify(store)) unlinkSync(path);
+  if (!legacy) return;
+  const snapshot = JSON.stringify(legacy);
+  if (snapshot === JSON.stringify(store) || snapshot === JSON.stringify(previousStore)) unlinkSync(path);
 }
 
 /**
@@ -1231,7 +1271,7 @@ function removeMatchingLegacyFile(options, store) {
  * them to refresh. The file fallback directory remains on the ingest walker's
  * skip list, and the worker credential gate remains a second line of defence.
  */
-export function saveTokens(store, value) {
+export function saveTokens(store, value, { previousStore } = {}) {
   if (!isRecord(store)) throw new Error("Google token store must be an object");
   const options = storageOptions(value);
   if (storageBackend(options) === "file") {
@@ -1239,7 +1279,9 @@ export function saveTokens(store, value) {
     return;
   }
   writeKeychainStore(options, store);
-  removeMatchingLegacyFile(options, store);
+  // A reconnect can replace a legacy grant directly after consent. Remove
+  // the matching plaintext only once the replacement verifies in Keychain.
+  removeMatchingLegacyFile(options, store, previousStore);
 }
 
 export function loadTokens(value) {
@@ -1591,13 +1633,13 @@ export function createTokenProvider({
         const e = new Error(
           "the Google connection is no longer valid and cannot be refreshed. Reconnect with `brain connect google`.\n" +
             "  Common causes: the OAuth consent screen is still in Testing (those refresh tokens expire after 7 days,\n" +
-            "  publish it instead), access was revoked at myaccount.google.com/permissions, six months of disuse,\n" +
+            "  see docs/google-oauth-setup.md), access was revoked at myaccount.google.com/permissions, six months of disuse,\n" +
             "  or a password change with Gmail scopes attached."
         );
         e.needsReauth = true;
         throw e;
       }
-      throw new Error(`token refresh failed (${res.status}): ${json.error_description || json.error || "unknown"}`);
+      throw new Error(`token refresh failed (${res.status})`);
     }
     cached = json.access_token;
     expiresAt = Date.now() + (json.expires_in || 3600) * 1000;

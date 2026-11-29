@@ -29,6 +29,7 @@ export function currentPartsFixture() {
 export function driveChangesFixture(drive, files, { token = 'prior-cursor', next = 'next-cursor' } = {}) {
   const calls = { pages: 0, metadata: 0 };
   return { calls, drive: { ...drive,
+    FOLDER_MIME: 'application/vnd.google-apps.folder',
     listChangePage: async (_get, saved) => {
       calls.pages++;
       assert.ok([token, next].includes(saved), 'the saved feed token reached the provider');
@@ -36,6 +37,7 @@ export function driveChangesFixture(drive, files, { token = 'prior-cursor', next
     },
     getFileMetadata: async (_get, id) => {
       calls.metadata++;
+      if (id === 'fixture-root') return { id, mimeType: 'application/vnd.google-apps.folder' };
       const file = files.find(file => file.id === id);
       assert.ok(file, 'the exact change identity reached metadata readback');
       return file;

@@ -1,3 +1,6 @@
+export const GMAIL_REVIEW_ACTION = "Ask your assistant to reset and rescan this entire Gmail source " +
+  "with brain ingest <manifest> --from gmail --source <name> --reset to retry the messages that could not be read.";
+
 // Provider exceptions can contain message text, account details and credentials.
 // The public command boundary renders only this product-owned copy. Structured
 // operation/status evidence has already been recorded by the runner.

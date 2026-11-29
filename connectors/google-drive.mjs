@@ -683,7 +683,7 @@ export async function startPageToken(getAccessToken, opts = {}) {
   return googlePageToken(r.startPageToken, "start", { required: true });
 }
 
-const validDriveChangeId = (id) => typeof id === "string" && id.length <= 250 && /^[\x21-\x7e]+$/.test(id);
+export const validDriveChangeId = (id) => typeof id === "string" && id.length <= 250 && /^[\x21-\x7e]+$/.test(id);
 
 /** One bounded changes page. The consumer owns durable page settlement. */
 export async function listChangePage(getAccessToken, pageToken, { pageSize = 50, ...opts } = {}) {
@@ -695,7 +695,7 @@ export async function listChangePage(getAccessToken, pageToken, { pageSize = 50,
     ...opts,
     search: { pageToken: token, pageSize, supportsAllDrives: true,
       includeItemsFromAllDrives: true, includeRemoved: true,
-      fields: `nextPageToken,newStartPageToken,changes(fileId,removed,file(${FILE_FIELDS}))` },
+      fields: `nextPageToken,newStartPageToken,changes(fileId,removed,time,file(${FILE_FIELDS}))` },
   });
   if (!Array.isArray(page.changes) || page.changes.length > pageSize) {
     throw new DriveError("Google Drive returned an invalid bounded changes list", 200, "invalidChangeList");
@@ -1065,7 +1065,7 @@ export async function toEnvelope(getAccessToken, file, { sourceName = SOURCE_TYP
         path: file.name,
         id: file.id,
         reason: `could not be fetched: ${e.message.slice(0, 120)}`,
-        code: "file_unavailable",
+        code: e.reason === "exportSizeLimitExceeded" ? "export_limit" : "file_unavailable",
       },
     };
   }

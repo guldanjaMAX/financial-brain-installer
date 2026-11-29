@@ -1,7 +1,50 @@
 /** Bounded add/update-only Drive ingestion. Checkpoints contain metadata, never bytes. */
 import { createHash } from 'node:crypto';
+import { validDriveChangeId } from '../connectors/google-drive.mjs';
+import { providerSetAsideOwnerCopy, providerWithheldReason } from '../worker/src/lib/source-receipt.js';
 import { readCurrentIngestParts, revalidateIngestProgress } from './ingest-part-proof.mjs';
 export const DRIVE_CHANGE_LIMITS = Object.freeze({ pageSize: 50, maxPages: 2, maxFiles: 100, timeBudgetMs: 60_000 });
+const ROOT_VERIFICATION_BUDGET_MS = 120_000;
+const ROOT_BATCH_SIZE = 4;
+const ROOT_VERIFICATION_TIMEOUT = "Checking access to approved Google Drive folders timed out. Check folder access and try again.";
+const ROOT_PERMISSION_DENIED = "Restore access to the approved Google Drive folder so the change check can finish.";
+
+async function checkApprovedRoots({ drive, getToken, roots, checked, now, deadlineAt }) {
+  while (checked < roots.length && now() < deadlineAt) {
+    const batch = roots.slice(checked, checked + ROOT_BATCH_SIZE);
+    const reads = await Promise.allSettled(batch.map(async id => {
+      const root = await drive.getFileMetadata(getToken, id, { deadlineAt, now });
+      if (typeof root?.id !== "string" || !root.id || (id !== "root" && root.id !== id) ||
+          root.trashed === true || root.mimeType !== drive.FOLDER_MIME) {
+        throw Object.assign(new Error("Check that each approved Google Drive folder still exists and is accessible."), { code: "CONFIG_INVALID" });
+      }
+    }));
+    const expired = now() >= deadlineAt;
+    const failed = reads.find(read => read.status === "rejected" &&
+      !(expired && (read.reason?.reason === "requestDeadline" || ["AbortError", "TimeoutError"].includes(read.reason?.name))));
+    if (failed) {
+      const error = failed.reason;
+      const quota = error.status === 429 || (error.status === 403 &&
+        /rateLimitExceeded|quotaExceeded/i.test(error.reason || error.providerReason || ""));
+      const issue_code = error.needsReauth || error.status === 401 ? "AUTH_EXPIRED"
+        : quota ? "RATE_LIMITED"
+        : error.status === 403 ? "REMOTE_PERMISSION_DENIED"
+        : error.status === 404 ? "REMOTE_NOT_FOUND"
+        : error.status >= 500 ? "REMOTE_UNAVAILABLE"
+        : error.code === "CONFIG_INVALID" ? "CONFIG_INVALID" : "INGEST_FAILED";
+      error.driveCause = { issue_code, stage: "approved_root", ...(Number.isInteger(error.status) ? { http_status: error.status } : {}) };
+      if (issue_code === "REMOTE_PERMISSION_DENIED") {
+        throw Object.assign(new Error(ROOT_PERMISSION_DENIED, { cause: error }), {
+          driveCause: error.driveCause, status: error.status,
+        });
+      }
+      throw error;
+    }
+    if (expired) break;
+    checked += batch.length;
+  }
+  return checked;
+}
 
 // Closed admission codes from the paired writer. Never turn an arbitrary
 // error string or an unknown retryable=false result into cursor settlement.
@@ -43,15 +86,62 @@ function checkpointWriter(persist) {
   };
 }
 
+// Only closed reader decisions qualify. Generic extraction, access, and write
+// gaps still need recovery, even when automatically retrying is unsafe.
+const SET_ASIDE_CODES = Object.freeze({
+  unsupported_google_type: "drive_file_unsupported_type",
+  unsupported_extension: "drive_file_unsupported_type",
+  non_text_media: "drive_file_no_text",
+  binary_content: "drive_file_no_text",
+  download_limit: "drive_file_too_large",
+  export_limit: "drive_file_too_large",
+  quality_refused: "drive_file_low_quality",
+});
+
+function setAsideReason(failure) {
+  return failure.retryable === false && Object.hasOwn(SET_ASIDE_CODES, failure.code)
+    ? SET_ASIDE_CODES[failure.code] : null;
+}
+
+function driveReceiptMetrics(state) {
+  const withheld_reasons = {};
+  let docs_withheld = 0;
+  let docs_refused = 0;
+  let docs_failed = 0;
+  for (const [uid, failure] of Object.entries(state.drive_failures || {})) {
+    const reason = setAsideReason(failure);
+    if (reason) {
+      withheld_reasons[reason] = (withheld_reasons[reason] || 0) + 1;
+      docs_withheld++;
+    } else if (failure.code === "credential_refused") docs_refused++;
+    else if (!isOwnerReviewFailure(state, uid, failure)) docs_failed++;
+  }
+  const detail = providerSetAsideOwnerCopy({ docs_withheld, withheld_reasons });
+  return {
+    detail,
+    counters: {
+      docs_failed,
+      docs_refused: docs_refused + docs_withheld,
+      ...(docs_withheld && !docs_refused ? { refusal_reason: providerWithheldReason(withheld_reasons) } : {}),
+    },
+  };
+}
+
 export function driveIncrementalStatus(state = {}) {
+  const entries = Object.values(state.drive_failures || {});
+  const decisions = Object.values(state.drive_pending_removals || {});
+  const retainedReviews = decisions.filter(decision => decision?.reason === "legacy_owner_review").length;
   return {
     mode: "incremental_add_update_only",
     token_saved: Boolean(state.sync_token),
     last_successful_change_token_at: state.drive_change_token_at || null,
+    change_feed_position: state.drive_change_feed_position || null,
     last_run: state.drive_incremental_last_run || null,
-    pending_removals: Object.keys(state.drive_pending_removals || {}).length,
-    failures: Object.values(state.drive_failures || {}),
-    skipped_items: Object.values(state.drive_failures || {}),
+    pending_removals: decisions.length - retainedReviews,
+    retained_old_reviews: retainedReviews,
+    failures: entries.filter(failure => !setAsideReason(failure)),
+    set_aside_items: entries.filter(setAsideReason),
+    skipped_items: entries,
     error: state.drive_incremental_error || null,
     page_pending: Boolean(state.drive_change_page),
     recovery_pending: Object.keys(state.drive_restore_pending || {}).length,
@@ -82,21 +172,26 @@ export function renderDriveIncrementalStatus(state, display = String) {
       ? [`Drive is up to date${status.pending_removals ? `, ${status.pending_removals} decisions waiting` : ""}.`]
       : []),
     `Last successful change-token time: ${status.last_successful_change_token_at || "never"}`,
+    `Change feed position: ${status.change_feed_position || "unknown"}`,
     `Last run: ${status.last_run?.created || 0} added, ${status.last_run?.updated || 0} updated; ${status.last_run?.feed_caught_up ? "change feed caught up" : "change feed incomplete or not yet checked"}; coverage ${status.last_run?.complete ? "checked for this window" : "incomplete"}`,
     `Pending owner removal decisions: ${status.pending_removals}`,
+    ...(status.retained_old_reviews ? [`Retained old reviews: ${status.retained_old_reviews}`] : []),
     ...(outsideScope ? [`Skipped outside the watched folders: ${outsideScope}`] : []),
     `Failures: ${status.failures.length}`,
-    `Skipped items: ${status.skipped_items.length} (retry and owner review gaps; later changes continue)`,
+    `Skipped items: ${status.skipped_items.length} (set-aside files, retries and owner reviews)`,
+    ...(status.set_aside_items.length ? [driveReceiptMetrics(state).detail] : []),
     `Database recovery entries pending: ${status.recovery_pending}`,
     ...(status.error ? [`Last check error: ${display(status.error)}`] : []),
-    ...status.failures.map((failure) => `  ${display(failure.name || failure.id)} [${display(failure.id)}]: ${display(failure.reason)} [${display(failure.code || 'file_failed')}; ${display(failure.retry_class || (failure.retryable === false ? 'owner_recovery' : 'retry'))}${failure.version ? `; version ${display(failure.version)}` : '; version unavailable'}]${failure.prior_skip ? `; prior skip: ${display(failure.prior_skip.reason)} [${display(failure.prior_skip.code)}]` : ''}`),
+    ...(!status.error && status.last_run?.cause?.stage === "approved_root" ? [ROOT_VERIFICATION_TIMEOUT] : []),
+    ...status.skipped_items.map((failure) => `  ${display(failure.name || failure.id)} [${display(failure.id)}]: ${display(failure.reason)} [${display(failure.code || 'file_failed')}; ${display(setAsideReason(failure) ? 'set aside' : failure.retry_class || (failure.retryable === false ? 'owner_recovery' : 'retry'))}${failure.version ? `; version ${display(failure.version)}` : '; version unavailable'}]${failure.prior_skip ? `; prior skip: ${display(failure.prior_skip.reason)} [${display(failure.prior_skip.code)}]` : ''}`),
     "Existing indexed documents are retained. Historical backfill and semantic-index completion are not proven by this check.",
   ].join("\n");
 }
 
 export async function runDriveIncremental({
-  drive, getToken, state, save, sourceName, policy, processFile,
+  drive, getToken, state, save, sourceName, policy, policyFingerprint, processFile,
   now = Date.now, deadlineAt = Infinity, limits = {}, retryFailures = false, display = String,
+  requested = new Set(), onWindow,
   validateProgress = async () => true,
   // "Clean my Brain": true when the owner removed this file from the Brain.
   isOwnerRemoved = async () => false,
@@ -135,6 +230,8 @@ export async function runDriveIncremental({
   const withinBudget = () => result.scanned < budget.maxFiles && now() < windowDeadline;
   let progressChecked = false;
   let feedStarted = false;
+  let windowFailed = false;
+  let changesScanned = 0;
   const failure = (file, reason, code = "file_failed", retryable = true, details = {}) => {
     const uid = details.key || `${sourceName}:${file.id}`;
     const previous = state.drive_failures[uid];
@@ -150,13 +247,20 @@ export async function runDriveIncremental({
         ...(priorSkip.parts ? { parts:priorSkip.parts } : {}) } } : {}),
       ...(details.parts ? { parts:details.parts } : {}), observed_at: timestamp() };
     state.skipped[uid] = display(reason);
-    if (code === "credential_refused") result.refused++; else result.failed++;
+    if (code === "credential_refused") result.refused++;
+    else if (!setAsideReason(state.drive_failures[uid])) result.failed++;
     save();
   };
   const pending = (id, reason, name = null) => {
     state.drive_pending_removals[`${sourceName}:${id}`] = { id, reason, ...(name ? { name: display(name) } : {}), observed_at: timestamp() };
   };
   const hasRetainedCopy = (uid) => Boolean(state.done[uid] || state.drive_accepted_parts?.[uid]);
+  const settleOutsideScope = (id, uid, file) => {
+    if (hasRetainedCopy(uid)) pending(id, "left_configured_roots", file.name);
+    state.skipped[uid] = OUTSIDE_WATCHED_FOLDERS;
+    result.skipped++;
+    delete state.drive_failures[uid];
+  };
   const metadata = new Map();
   // Identify a provider slot without retaining the malformed ID it carried.
   const changeKey = (page, index) => `${sourceName}-change:${createHash("sha256")
@@ -168,7 +272,15 @@ export async function runDriveIncremental({
     const id = change.fileId, uid = `${sourceName}:${id}`;
     let file = change.file, version, folder = '', metadataRead = false, written = false;
     result.scanned++;
+    if (!recovery) changesScanned++;
     try {
+      // Replayed item work invalidates any earlier post-write scope proof.
+      if (state.drive_change_page?.root_verification) {
+        delete state.drive_change_page.root_verification;
+        save();
+      }
+      metadata.delete(id);
+      if (metadata.get("root")?.id === id) metadata.delete("root");
       if (change.identityFailure) {
         failure({ id, name: id || "Unidentified Drive change" }, change.identityFailure,
           "invalid_change_identity", false, { key: id === null ? changeKey(page, index) : uid });
@@ -180,7 +292,18 @@ export async function runDriveIncremental({
         delete state.drive_failures[uid];
         return;
       }
-      // A saved page may be old: scope and admission always use current metadata.
+      // A page snapshot can cheaply exclude an unseen file, but never admit
+      // content or make a decision about a retained copy.
+      if (!hasRetainedCopy(uid) && Array.isArray(file?.parents) && file.parents.every(validDriveChangeId)) {
+        let scope;
+        try { scope = await drive.changeScope(getToken, file, { ...policy, metadata }); }
+        catch { /* Let the current metadata path determine the durable outcome. */ }
+        if (scope?.inScope === false && !scope.unresolved) {
+          settleOutsideScope(id, uid, file);
+          return;
+        }
+      }
+      // Admission and retained-copy decisions still use current file metadata.
       file = await drive.getFileMetadata(getToken, id);
       metadataRead = true;
       if (file?.id !== id || (file.trashed !== true &&
@@ -196,12 +319,7 @@ export async function runDriveIncremental({
         return;
       }
       if (!scope.inScope) {
-        if (hasRetainedCopy(uid)) {
-          pending(id, "left_configured_roots", file.name);
-        }
-        state.skipped[uid] = OUTSIDE_WATCHED_FOLDERS;
-        result.skipped++;
-        delete state.drive_failures[uid];
+        settleOutsideScope(id, uid, file);
         return;
       }
       const priorDecision = state.drive_pending_removals[uid];
@@ -319,8 +437,11 @@ export async function runDriveIncremental({
         save();
       }
     }
-    const requested = new Set();
+    const roots = [...new Set([...(policy.rootFolderIds || []), ...(policy.includeMyDriveRootFiles ? ["root"] : [])])];
+    const scopeKey = createHash("sha256").update(JSON.stringify([policyFingerprint, roots])).digest("hex");
     while (withinBudget() && result.pages < budget.maxPages) {
+      metadata.delete(metadata.get("root")?.id);
+      for (const id of roots) metadata.delete(id);
       if (!state.drive_change_page) {
         if (requested.has(state.sync_token)) throw new Error("Drive repeated a change page token");
         requested.add(state.sync_token);
@@ -337,6 +458,10 @@ export async function runDriveIncremental({
           (page.nextToken === page.token && (!page.terminal || page.changes.length > 0))) {
         throw new Error("Drive saved page checkpoint is invalid; preserve it for review");
       }
+      if (page.nextToken !== page.token && requested.has(page.nextToken)) {
+        throw new Error("Drive repeated a change page token");
+      }
+      requested.add(page.token);
       // Older checkpoints have no exact part proof. A bare page offset never
       // certifies an accepted version, even when the family still exists.
       for (let i = 0; i < page.offset; i++) {
@@ -348,14 +473,50 @@ export async function runDriveIncremental({
         }
       }
       while (page.offset < page.changes.length && withinBudget()) {
-        state.drive_retry_feed_pending = false;
-        save();
-        await process(page.changes[page.offset], { page, index: page.offset });
+        if (state.drive_retry_feed_pending !== false) {
+          state.drive_retry_feed_pending = false;
+          save();
+        }
+        const change = page.changes[page.offset];
+        await process(change, { page, index: page.offset });
+        const previousPosition = state.drive_change_feed_position;
+        if (typeof change.time === "string" &&
+            /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(change.time) &&
+            Number.isFinite(Date.parse(change.time))) {
+          state.drive_change_feed_position = change.time;
+        }
         page.offset++;
         try { save(); }
-        catch (error) { page.offset--; throw error; }
+        catch (error) {
+          page.offset--;
+          if (previousPosition === undefined) delete state.drive_change_feed_position;
+          else state.drive_change_feed_position = previousPosition;
+          throw error;
+        }
       }
       if (page.offset !== page.changes.length) break;
+      // Check access after writes. Resume only whole batches from this page and scope.
+      const rootDeadline = Math.min(deadlineAt, now() + ROOT_VERIFICATION_BUDGET_MS);
+      const phaseCapped = rootDeadline < deadlineAt;
+      const saved = page.root_verification;
+      const checked = saved?.scope === scopeKey && (!phaseCapped || saved.phase_capped === true) &&
+        Number.isSafeInteger(saved.checked) && saved.checked > 0 && saved.checked < roots.length &&
+        saved.checked % ROOT_BATCH_SIZE === 0 ? saved.checked : 0;
+      delete page.root_verification;
+      const verified = await checkApprovedRoots({ drive, getToken, roots, checked, now, deadlineAt: rootDeadline });
+      if (verified < roots.length) {
+        if (verified > 0) page.root_verification = { scope: scopeKey, checked: verified,
+          phase_capped: phaseCapped || (checked > 0 && saved.phase_capped === true) };
+        // Let the parked feed resume its scope check before an unrelated retry
+        // consumes the next lease or invalidates its completed batches.
+        state.drive_retry_feed_pending = true;
+        const cause = { issue_code: "NETWORK_UNREACHABLE", stage: "approved_root" };
+        if (phaseCapped && verified === checked) {
+          throw Object.assign(new Error(ROOT_VERIFICATION_TIMEOUT), { driveCause: cause });
+        }
+        result.cause = cause;
+        break;
+      }
       const previousCheckedAt = state.drive_change_token_at;
       const previousFeedTurn = state.drive_retry_feed_pending;
       state.drive_retry_feed_pending = false;
@@ -369,7 +530,7 @@ export async function runDriveIncremental({
         // cannot invalidate a saved current-feed check. Current family/scope
         // holds and every real file/recovery gap still require resolution.
         result.complete = progressChecked && Object.keys(state.drive_restore_pending).length === 0 &&
-          Object.keys(state.drive_failures).length === 0 &&
+          Object.values(state.drive_failures).every(setAsideReason) &&
           Object.values(state.drive_pending_removals).every(decision => decision?.reason === "legacy_owner_review");
       }
       try { save(); }
@@ -390,6 +551,7 @@ export async function runDriveIncremental({
     }
     return result;
   } catch (error) {
+    windowFailed = true;
     state.drive_incremental_error = display(error?.status === 410
       ? "Saved Drive change token expired; additions before a replacement token require owner-reviewed recovery. No full walk or reseed was attempted."
       : error.message || "Drive incremental sync failed");
@@ -397,10 +559,11 @@ export async function runDriveIncremental({
     throw error;
   } finally {
     result.pending_removals = Object.keys(state.drive_pending_removals).length;
-    result.failures = Object.keys(state.drive_failures).length;
+    const failures = Object.entries(state.drive_failures).filter(([, failure]) => !setAsideReason(failure));
+    result.failures = failures.length;
+    result.set_aside = Object.keys(state.drive_failures).length - failures.length;
     result.retryable_failures = Object.values(state.drive_failures).filter(failure => failure.retryable === true).length;
     result.recovery_pending = Object.keys(state.drive_restore_pending).length;
-    const failures = Object.entries(state.drive_failures);
     const operationalGap = failures.some(([uid, failure]) => !isOwnerReviewFailure(state, uid, failure)) ||
       result.recovery_pending > 0;
     const hasOwnerDecision = failures.some(([, failure]) => needsIdentityReview(failure)) ||
@@ -408,10 +571,11 @@ export async function runDriveIncremental({
     result.review_required = !operationalGap && hasOwnerDecision;
     // A terminal token can precede completion of the bounded D1 recheck.
     // Continue from the saved token and proof checkpoint without certifying it.
-    result.more_history = Number.isFinite(deadlineAt) && feedStarted && !operationalGap &&
+    result.more_history = feedStarted && !windowFailed && !operationalGap &&
       (!result.feed_caught_up || !progressChecked);
     state.drive_incremental_last_run = { ...result, completed_at: timestamp() };
     save();
+    onWindow?.(result, changesScanned);
   }
 }
 
@@ -421,11 +585,19 @@ export async function driveIncrementalCommand({
   scannerOn, scannerFingerprint, ocr, batchStream, splitOversized, sendBatches,
   sanitize, refusalOf, rememberAccepted, rememberFamily, acknowledgeOcr, display, receipt,
   base, adminKey, statePath, assertOwned, flags, now, deadlineAt, limits, write, translateFailure = (error) => error,
+  maxMinutes = 30,
   isOwnerRemoved = async () => false,
   readDriveFamily = readDriveSingleFamily, readCurrentParts = readCurrentIngestParts, request = fetch,
 }) {
   save = checkpointWriter(save);
-  const startedAt = new Date(now()).toISOString();
+  const started = now();
+  const startedAt = new Date(started).toISOString();
+  // Callers with a lease already own their continuation loop. An explicit file
+  // limit also keeps its one-window meaning.
+  const drain = !Number.isFinite(deadlineAt) && !flags.limit;
+  if (drain || flags["max-minutes"] !== undefined) {
+    deadlineAt = Math.min(deadlineAt ?? Infinity, started + maxMinutes * 60_000);
+  }
   const checkSingleFamily = async (file, version, keep) => {
     const uid = `${sourceName}:${file.id}`;
     if (keep.length !== 1 || keep[0] !== uid) return false;
@@ -508,9 +680,9 @@ export async function driveIncrementalCommand({
     // (OCR acknowledgement or family readback) leaves this identity retryable.
     const written = { created:tally.created > 0 ? 1 : 0, updated:tally.created === 0 && tally.updated > 0 ? 1 : 0,
       unchanged:tally.created === 0 && tally.updated === 0 ? 1 : 0 };
-    recordWritten(written);
     const proof = await readCurrentParts({base,adminKey,source:sourceName,envelopes:parts,request,assertOwned});
     if (proof?.parts.length !== parts.length) throw new Error('Drive parts are not all readable in the current database; retry the file.');
+    recordWritten(written);
     state.drive_accepted_parts ||= {};
     state.drive_accepted_parts[uid] = {...proof,revision:prepared.version,policy_fingerprint:policyFingerprint};
     await acknowledgeOcr(prepared.ocrPageRequestIds || []);
@@ -528,20 +700,35 @@ export async function driveIncrementalCommand({
     return { ...written, familyVerified, familyReview: !familyVerified };
   };
   let result;
+  let windowsFinished = false;
+  let windowNumber = 0;
+  const requested = new Set();
+  const totals = { pages: 0, scanned: 0, created: 0, updated: 0, unchanged: 0, refused: 0, failed: 0, skipped: 0 };
   try {
     await receipt({ source: sourceName, kind: "drive", status: "indexing", lane: "incremental", started_at: startedAt,
       detail: "Drive bounded add/update-only changes check started" });
-    result = await runDriveIncremental({ drive, getToken, state, save, sourceName, policy, processFile, now, deadlineAt, isOwnerRemoved,
-      validateProgress:({deadlineAt,maxEntries}) => revalidateIngestProgress({
-        state,source:sourceName,proofs:state.drive_accepted_parts,checkpointKey:'drive_progress_recheck',policyFingerprint,
-        maxEntries,expired:() => now() >= deadlineAt,
-        read:args => readCurrentParts({base,adminKey,source:sourceName,request,assertOwned,deadlineAt,now,...args}),
-        invalidate:uid => {
-          delete state.done[uid];
-          state.drive_restore_pending[uid] = {id:uid.slice(sourceName.length+1),reason:'current_database_unconfirmed'};
-        },save,
-      }),
-      display, limits: { ...limits, ...(flags.limit ? { maxFiles: Number(flags.limit) } : {}) }, retryFailures: !!flags.reset });
+    do {
+      result = await runDriveIncremental({
+        drive, getToken, state, save, sourceName, policy, policyFingerprint, processFile, now, deadlineAt, isOwnerRemoved, requested,
+        onWindow: (window, changesScanned) => {
+          for (const key of Object.keys(totals)) totals[key] += window[key];
+          write(`Drive window ${++windowNumber}: ${window.pages} ${window.pages === 1 ? "page" : "pages"}, ${changesScanned} changes scanned, ${window.created} added, ${window.updated} updated`);
+        },
+        validateProgress: ({ deadlineAt, maxEntries }) => revalidateIngestProgress({
+          state, source: sourceName, proofs: state.drive_accepted_parts, checkpointKey: 'drive_progress_recheck', policyFingerprint,
+          maxEntries, expired: () => now() >= deadlineAt,
+          read: args => readCurrentParts({ base, adminKey, source: sourceName, request, assertOwned, deadlineAt, now, ...args }),
+          invalidate: uid => {
+            delete state.done[uid];
+            state.drive_restore_pending[uid] = { id: uid.slice(sourceName.length + 1), reason: 'current_database_unconfirmed' };
+          }, save,
+        }),
+        display, limits: { ...limits, ...(flags.limit ? { maxFiles: Number(flags.limit) } : {}) }, retryFailures: !!flags.reset,
+      });
+    } while (drain && !result.seeded && !result.feed_caught_up && now() < deadlineAt);
+    windowsFinished = true;
+    Object.assign(result, totals);
+    state.drive_incremental_last_run = { ...result, completed_at: new Date(now()).toISOString() };
     state.drive_policy_fingerprint = policyFingerprint;
     // Incremental work does not prove every old document passed a new scanner.
     // Retain the old global fingerprint until a separately reviewed migration.
@@ -551,33 +738,40 @@ export async function driveIncrementalCommand({
     // Accepted files count as work even when the saved checkpoint leaves the
     // current feed unverified.
     const checkpointPending = ready && !result.complete;
+    const metrics = driveReceiptMetrics(state);
     await receipt({ source: sourceName, kind: "drive", status: ready ? "ready" : "error", lane: "incremental",
       started_at: startedAt, completed_at: new Date(now()).toISOString(), walk_complete: result.complete, complete_sweep: false,
       files_seen: result.scanned, docs_added: result.created, docs_updated: result.updated,
       docs_unchanged: result.unchanged,
-      docs_refused: Object.values(state.drive_failures || {}).filter(f => f.code === "credential_refused").length,
-      docs_failed: Object.entries(state.drive_failures || {}).filter(([uid, failure]) =>
-        failure.code !== "credential_refused" && !isOwnerReviewFailure(state, uid, failure)).length,
+      // The checkpoint receipt measures only accepted work. Publish the
+      // saved set-aside tally when the provider check finishes.
+      ...(checkpointPending ? { docs_refused: 0, docs_failed: 0 } : metrics.counters),
       provider_check_complete: !checkpointPending && result.feed_caught_up === true,
       ...(checkpointPending ? { checkpoint_pending: true } : {}),
-      ...(result.complete ? { detail: `Drive is up to date; pending_owner_decisions=${result.pending_removals}; historical_backfill_unproven=1` }
-        : ready ? { detail: "Drive checkpoint saved; the bounded changes check will resume." }
-        : { issue_code: result.review_required ? "SAFETY_REVIEW_REQUIRED" : "INGEST_FAILED" }) });
+      detail: [
+        result.complete ? `Drive is up to date; pending_owner_decisions=${result.pending_removals}; historical_backfill_unproven=1`
+          : ready ? result.cause?.stage === "approved_root" ? ROOT_VERIFICATION_TIMEOUT
+            : "Drive checkpoint saved; the bounded changes check will resume." : null,
+        metrics.detail,
+      ].filter(Boolean).join(". "),
+      ...(!ready ? { issue_code: result.review_required ? "SAFETY_REVIEW_REQUIRED" : "INGEST_FAILED" } : {}) });
     write(renderDriveIncrementalStatus(state, display));
     return result;
   } catch (error) {
     if (error?.code === "source_ingest_lock_lost") throw error;
     write(renderDriveIncrementalStatus(state, display));
+    const metrics = driveReceiptMetrics(state);
     try {
       await receipt({ source: sourceName, kind: "drive", status: "error", lane: "incremental", started_at: startedAt,
         completed_at: new Date(now()).toISOString(), complete_sweep: false, walk_complete: false, provider_check_complete: false,
-        docs_refused: Object.values(state.drive_failures || {}).filter(f => f.code === "credential_refused").length,
-        docs_failed: Math.max(1, Object.values(state.drive_failures || {}).filter(f => f.code !== "credential_refused").length), issue_code: "INGEST_FAILED" });
+        files_seen: totals.scanned, docs_added: totals.created, docs_updated: totals.updated, docs_unchanged: totals.unchanged,
+        ...metrics.counters, detail: metrics.detail,
+        docs_failed: Math.max(1, metrics.counters.docs_failed), issue_code: error.driveCause?.issue_code || "INGEST_FAILED" });
     } catch (receiptError) {
       if (receiptError?.code === "source_ingest_lock_lost") throw receiptError;
       write("The failed check's source receipt could not be recorded. The local checkpoint remains authoritative.");
     }
-    throw translateFailure(error, { settled: Boolean(result) });
+    throw translateFailure(error, { settled: windowsFinished });
   }
 }
 
@@ -597,13 +791,40 @@ export async function readDriveSingleFamily({ base, adminKey, source, id, reques
 
 /** Reject mixed CLI/Worker generations before a single receipt or batch write. */
 export async function verifyDriveIncrementalWorker(base, adminKey, { request = fetch, assertOwned = null } = {}) {
-  assertOwned?.();
-  const response = await request(`${base}/api/admin/brain/ingest-capabilities`, {
-    method: 'GET', headers: { 'X-Admin-Key': adminKey }, signal: AbortSignal.timeout(30_000),
-  });
-  const body = response.ok ? await response.json() : null;
-  if (body?.retained_revision_protocol !== 1 || body?.bounded_source_receipts !== true ||
-      (!Number.isSafeInteger(body?.schema_version) || body.schema_version < 65) || body?.writes_paused !== false) {
-    throw new Error('Drive retained revision protocol unavailable; complete the verified paired Worker update before retrying. No source write was started.');
+  const refuse = (reason, status) => Object.assign(
+    new Error(`Drive ingest capability check failed: ${reason}. No source write was started.`), { status },
+  );
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    assertOwned?.();
+    let response;
+    try {
+      response = await request(`${base}/api/admin/brain/ingest-capabilities`, {
+        method: 'GET', headers: { 'X-Admin-Key': adminKey }, signal: AbortSignal.timeout(30_000),
+      });
+    } catch (error) {
+      if (error?.code === 'source_ingest_lock_lost') throw error;
+      if (attempt < 3) continue;
+      throw refuse(Number.isInteger(error?.status) ? `HTTP ${error.status}` : 'Worker request did not return an HTTP response', error?.status);
+    }
+    assertOwned?.();
+    if (response.status !== 200) {
+      if (attempt < 3 && (response.status >= 500 || [408, 425, 429].includes(response.status))) continue;
+      throw refuse(`HTTP ${response.status}`, response.status);
+    }
+    let body;
+    try { body = await response.json(); }
+    catch { throw refuse('HTTP 200 returned invalid capability JSON'); }
+    assertOwned?.();
+    if (body?.writes_paused === true) throw refuse('writes_paused is true; resume Worker writes before retrying');
+    const mismatches = [
+      ...(body?.retained_revision_protocol === 1 ? [] : ['retained_revision_protocol']),
+      ...(body?.bounded_source_receipts === true ? [] : ['bounded_source_receipts']),
+      ...(Number.isSafeInteger(body?.schema_version) && body.schema_version >= 65 ? [] : ['schema_version']),
+      ...(body?.writes_paused === false ? [] : ['writes_paused']),
+    ];
+    if (mismatches.length) {
+      throw refuse(`HTTP 200 capability mismatch in ${mismatches.join(', ')}; complete the verified paired Worker update before retrying`);
+    }
+    return;
   }
 }

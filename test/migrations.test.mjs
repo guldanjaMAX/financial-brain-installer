@@ -120,6 +120,8 @@ check("the unshipped suffix is exactly OCR, custom API, SimpleFIN, bank-activity
       "0068_plaid_pending_observation_retirement.sql",
       "0069_fin_transactions_uid_index.sql",
       "0070_owner_removals.sql",
+      "0071_support_session_signout.sql",
+      "0072_gmail_saved_proof_witness.sql",
     ]),
   JSON.stringify(unshippedMigrationFiles));
 

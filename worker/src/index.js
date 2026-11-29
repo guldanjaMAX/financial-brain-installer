@@ -143,12 +143,14 @@ import {
   handleAuthorizePage, handleAuthorizeDecision, handleToken, validateConnectorToken,
 } from "./lib/oauth.js";
 import { handleMoneyQuery } from "./lib/money-query.js";
+import { answerSelfcheck, ANSWER_SELFCHECK_PATH } from "./lib/answer-selfcheck.js";
 import { handleMoneyOverview } from "./lib/money-overview.js";
 import { readOwnerDocumentPage } from "./lib/mcp-endpoint.js";
 import { handleMcp } from "./lib/mcp-endpoint.js";
 import {
   isSourceKindConflict, normalizeSourceFailureEvidence, normalizeSourceReceiptIssueCode, parseProviderWithheldReason,
   resolveSourceKind, sourceReceiptOwnerMessage, providerNoChangeCheckAt, DRIVE_CHECKPOINT_PENDING,
+  preserveLegacyGmailOmission, recordGmailOmission,
 } from "./lib/source-receipt.js";
 import {
   beginOwnerNoteWrite, completeOwnerNoteWrite, failOwnerNoteWrite, OwnerNoteLifecycleError,
@@ -172,7 +174,7 @@ import {
   readExactSourceForgetPreview,
 } from "./lib/documents-summary.js";
 import {
-  CUSTOM_API_RUN_PATH, customApiOwnerMessage, runCustomApiWorker,
+  CUSTOM_API_RUN_PATH, customApiConfigFromEnv, customApiOwnerMessage, runCustomApiWorker,
 } from "./lib/custom-api.js";
 import { supplementalRetrievalFilters } from "./lib/retrieval-routing.js";
 import { dispatchCfoWorkflow } from "./lib/cfo-workflow.js";
@@ -1456,6 +1458,13 @@ async function handleDocumentThink(env, url, q, entityScope, access, grantScope,
   let approvedDocs = docs;
   let evidenceGate = null;
   const checkVerdicts = [];
+  let recordedGateCheck;
+  // Only Worker decisions call this helper. The public gate keeps its legacy
+  // shape, and verifier-provided reasons never receive a code.
+  function recordGateCheck(reason_code) {
+    recordedGateCheck = evidenceGate;
+    checkVerdicts.push({ ...evidenceGate, reason_code });
+  }
   const owner = env.BRAIN_OWNER || "the owner";
   const currentOptions = { filters: filtersFrom(url), owner: env.BRAIN_OWNER || null };
   const finishCurrentChecks = startQueryStage(timing, "premise_temporal");
@@ -1698,14 +1707,16 @@ async function handleDocumentThink(env, url, q, entityScope, access, grantScope,
       answer = unsupportedAnswer;
       approvedDocs = [];
       evidenceGate = { supported: false, complete: false, evidence: [], reason: "answer model found no direct support" };
+      recordGateCheck("model_no_support");
     } else {
       const citedNumbers = new Set([...answer.matchAll(/\[(\d+)\]/g)].map((match) => Number(match[1])));
       const citedDocs = docs.filter((doc) => citedNumbers.has(doc.n));
       if (!citedDocs.length || citedNumbers.size !== citedDocs.length) {
         answer = unsupportedAnswer;
         approvedDocs = [];
-        evidenceGate = { supported: false, complete: false, evidence: [], reason: citedDocs.length
-          ? "draft cited an unavailable document" : "draft made claims without document citations" };
+        evidenceGate = { supported: false, complete: false, evidence: [],
+          reason: citedDocs.length ? "draft cited an unavailable document" : "draft made claims without document citations" };
+        recordGateCheck(citedDocs.length ? "unavailable_citations" : "missing_citations");
       } else {
         try {
           const parseVerifierReply = (response) => {
@@ -1799,10 +1810,12 @@ async function handleDocumentThink(env, url, q, entityScope, access, grantScope,
             ...(datedStatus.spans?.length ? { quoted_spans: datedStatus.spans } : {}),
             ...(verifierUnreadableTwice && raw ? { invalid_response: raw.replace(/\s+/g, " ").slice(0, 240) } : {}),
           };
+          if (verifierUnreadableTwice) recordGateCheck("verifier_unreadable");
+          else if (verdict === synthesis?.verdict && verdict && !evidenceGate.complete) recordGateCheck("synthesis_incomplete");
           if (evidenceGate.supported && evidenceGate.complete && allowed.size !== citedDocs.length) {
             evidenceGate.supported = false;
             evidenceGate.reason = "verifier did not approve every citation in the proposed answer";
-            checkVerdicts.push({supported:false,complete:false,reason:evidenceGate.reason});
+            recordGateCheck("unapproved_citations");
           }
           const finishPremiseChecks = startQueryStage(timing, "premise_temporal");
           const allowedDocs = citedDocs.filter((doc) => allowed.has(doc.n));
@@ -1812,7 +1825,7 @@ async function handleDocumentThink(env, url, q, entityScope, access, grantScope,
           if (evidenceGate.supported && mismatchedTaxEvidence) {
             evidenceGate.supported = false;
             evidenceGate.reason = "cited tax evidence does not match the requested entity, tax year, and form";
-            checkVerdicts.push({supported:false,complete:false,reason:evidenceGate.reason});
+            recordGateCheck("tax_scope_mismatch");
           }
           const unreadableTaxEvidence = allowedDocs.some((doc) =>
             doc.authority?.tax_scope?.matched === true &&
@@ -1821,7 +1834,7 @@ async function handleDocumentThink(env, url, q, entityScope, access, grantScope,
           if (evidenceGate.supported && unreadableTaxEvidence) {
             evidenceGate.supported = false;
             evidenceGate.reason = "the matching tax filing was not read from a reliable native text layer";
-            checkVerdicts.push({supported:false,complete:false,reason:evidenceGate.reason});
+            recordGateCheck("tax_text_unreadable");
           }
           const ownerTokens = String(owner).toLowerCase().match(/[a-z0-9]+/g)?.filter((token) =>
             !new Set(["the", "owner", "brain", "shadow", "company", "inc", "llc"]).has(token)
@@ -1849,7 +1862,7 @@ async function handleDocumentThink(env, url, q, entityScope, access, grantScope,
           if (evidenceGate.supported && asksOwnerSpecificHighRiskFact && !hasExplicitOwnerLink) {
             evidenceGate.supported = false;
             evidenceGate.reason = "cited evidence has no explicit link to the configured brain owner";
-            checkVerdicts.push({supported:false,complete:false,reason:evidenceGate.reason});
+            recordGateCheck("missing_owner_link");
           }
           const onlyNonFinalLegalSources = asksForBindingAgreement && allowedDocs.length > 0 && allowedDocs.every((doc) =>
             /\b(?:interview|decisions? so far|planning|proposal|template|draft)\b/i.test(`${doc.title || ""} ${doc.snippet || ""}`)
@@ -1857,7 +1870,7 @@ async function handleDocumentThink(env, url, q, entityScope, access, grantScope,
           if (onlyNonFinalLegalSources) {
             evidenceGate.supported = false;
             evidenceGate.reason = "only non-final planning material was cited for a binding legal claim";
-            checkVerdicts.push({supported:false,complete:false,reason:evidenceGate.reason});
+            recordGateCheck("nonfinal_legal_source");
           }
           if (evidenceGate.supported && explicitCurrentIntent && !observedAnswer) {
             const allowedNumbers = new Set(allowedDocs.map((doc) => doc.n));
@@ -1898,41 +1911,41 @@ async function handleDocumentThink(env, url, q, entityScope, access, grantScope,
             if (temporalFailure) {
               evidenceGate.supported = false;
               evidenceGate.reason = temporalFailure;
-              checkVerdicts.push({supported:false,complete:false,reason:evidenceGate.reason});
+              recordGateCheck("current_status");
             }
           }
           if (evidenceGate.supported && explicitCurrentIntent && operativeConflict) {
             evidenceGate.supported = false;
             evidenceGate.reason = "equally current owner-confirmed operative records disagree";
-            checkVerdicts.push({supported:false,complete:false,reason:evidenceGate.reason});
+            recordGateCheck("operative_conflict");
           } else if (evidenceGate.supported && explicitCurrentIntent && newerAuthoritativeEvidence.length) {
             evidenceGate.supported = false;
             evidenceGate.reason = "newer authoritative evidence may supersede the older owner-confirmed operative value";
-            checkVerdicts.push({supported:false,complete:false,reason:evidenceGate.reason});
+            recordGateCheck("operative_superseded");
           } else if (evidenceGate.supported && explicitCurrentIntent && selectedOperativeEvidence) {
             const allowedNumbers = new Set(allowedDocs.map((doc) => doc.n));
             if (!allowedNumbers.has(selectedOperativeEvidence.n)) {
               evidenceGate.supported = false;
               evidenceGate.reason = "current answer did not cite the matching owner-confirmed operative value";
-              checkVerdicts.push({supported:false,complete:false,reason:evidenceGate.reason});
+              recordGateCheck("operative_not_cited");
             } else if (!answerUsesOperativeValue(
               answer, selectedOperativeEvidence.authority?.operative_section,
             )) {
               evidenceGate.supported = false;
               evidenceGate.reason = "current answer did not use the matching owner-confirmed operative value";
-              checkVerdicts.push({supported:false,complete:false,reason:evidenceGate.reason});
+              recordGateCheck("operative_not_used");
             } else if (answerUsesSupersededValue(
               answer, selectedOperativeEvidence.authority?.operative_section,
             )) {
               evidenceGate.supported = false;
               evidenceGate.reason = "current answer repeated a superseded value as current";
-              checkVerdicts.push({supported:false,complete:false,reason:evidenceGate.reason});
+              recordGateCheck("operative_repeated_superseded");
             }
           }
           if ((conflicts === null && evidenceGate.supported) || conflicts?.length) {
             evidenceGate.supported = false;
             evidenceGate.reason = conflicts === null ? "newer conflict check unavailable" : "newer retrieved evidence conflicts with dated status";
-            checkVerdicts.push({supported:false,complete:false,reason:evidenceGate.reason});
+            recordGateCheck("newer_conflict");
             gaps.unshift({ type: conflicts === null ? "status_conflict_check_unavailable" : "status_conflict",
               evidence: (conflicts || []).map(doc => doc.n),
               detail: conflicts === null ? "Newer conflicting evidence could not be checked."
@@ -1948,7 +1961,7 @@ async function handleDocumentThink(env, url, q, entityScope, access, grantScope,
               docs.some((doc) => doc.source_kind === "quickbooks" || doc.date_source === "quickbooks:balance_snapshot")) {
             evidenceGate.supported = false;
             evidenceGate.reason = "current QuickBooks balances require deterministic observed Account evidence";
-            checkVerdicts.push({supported:false,complete:false,reason:evidenceGate.reason});
+            recordGateCheck("quickbooks_observed_required");
           }
           // The money contract only vetoes; it never sets supported/complete.
           // Observed proposals use the same label boundary and must survive
@@ -1967,7 +1980,7 @@ async function handleDocumentThink(env, url, q, entityScope, access, grantScope,
           if (moneyRefusal && evidenceGate.supported) {
             evidenceGate.supported = false;
             evidenceGate.reason = moneyRefusal;
-            checkVerdicts.push({supported:false,complete:false,reason:evidenceGate.reason});
+            recordGateCheck("quickbooks_money");
           }
           finishPremiseChecks();
           if (!evidenceGate.supported || !allowed.size) {
@@ -2003,15 +2016,16 @@ async function handleDocumentThink(env, url, q, entityScope, access, grantScope,
                 evidenceGate.supported = false;
                 evidenceGate.evidence = [];
               }
-              evidenceGate.reason = partialMoneyRefusal || evidenceGate.reason || "no sentence survived the citation check";
-              checkVerdicts.push({supported:false,complete:false,reason:evidenceGate.reason});
+              const verifierReason = evidenceGate.reason;
+              evidenceGate.reason = partialMoneyRefusal || verifierReason || "no sentence survived the citation check";
+              if (partialMoneyRefusal || !verifierReason) {
+                recordGateCheck(partialMoneyRefusal ? "quickbooks_money" : "no_surviving_citation");
+              }
             } else {
-              // A verifier explanation is also model prose. It must not append
-              // new money after the QuickBooks draft has passed its veto.
-              const missing = draftMoneyPolicy ? "one or more requested details"
-                : String(evidenceGate.reason || "one part of the question").replace(/\.$/, "");
+              // The verifier reports an incomplete check. Its prose cannot
+              // establish which requested facts are missing.
+              const missing = "one or more requested details";
               if (draftMoneyPolicy) evidenceGate.reason = missing;
-              checkVerdicts.push({supported:false,complete:false,reason:evidenceGate.reason});
               answer = `${factualBody}\n\nNot covered by the documents: ${missing}.${headsUp && !draftMoneyPolicy ? `\n\n${headsUp}` : ""}`;
               approvedDocs = citedDocs.filter((doc) => allowed.has(doc.n));
               evidenceGate.partial = true;
@@ -2035,17 +2049,26 @@ async function handleDocumentThink(env, url, q, entityScope, access, grantScope,
   const moneyRecall = applyMoneyRecallVeto({ question: q, answer, evidenceGate, docs: approvedDocs,
     candidates: results.map(citationCandidateForResult), owner, filters: filtersFrom(url) });
   ({ answer, evidenceGate } = moneyRecall);
-  if (moneyRecall.gap) gaps.push(moneyRecall.gap);
+  if (moneyRecall.gap) {
+    recordGateCheck("money_recall");
+    gaps.push(moneyRecall.gap);
+  }
   const moneyVeto = applyMoneyVeto({ question: q, answer, evidenceGate, docs: approvedDocs });
   ({ answer, evidenceGate } = moneyVeto);
-  if (moneyVeto.gap) gaps.push(moneyVeto.gap);
+  if (moneyVeto.gap) {
+    if (!evidenceGate.supported || moneyVeto.gap.rule === "claim_date_unknown") recordGateCheck("money_veto");
+    gaps.push(moneyVeto.gap);
+  }
   const temporal = applyTemporalVeto({ question: q, answer, evidenceGate, docs: approvedDocs,
     // The model sees shortened excerpts. A contradiction already retrieved
     // outside those excerpts must still be able to veto the final draft.
     candidates: results.map((result, index) => ({ ...citationCandidateForResult(result, index),
       snippet: result.snippet || "" })), timeZone: env.BRAIN_TIMEZONE, owner });
   ({ answer, evidenceGate } = temporal);
-  if (temporal.gap) gaps.unshift(temporal.gap);
+  if (temporal.gap) {
+    recordGateCheck("temporal_veto");
+    gaps.unshift(temporal.gap);
+  }
   if (answer === null) approvedDocs = [];
 
   const scannedApproved = approvedDocs.filter((doc) => doc.scanned === true);
@@ -2088,9 +2111,12 @@ async function handleDocumentThink(env, url, q, entityScope, access, grantScope,
   finishEvidenceGate(Boolean(answerError));
 
   if (taxQuestion.applicable && !taxQuestion.resolved) checkVerdicts.push({supported:false,complete:false,
-    reason:'Tax scope is assumed; the exact entity, year or form is missing.'});
-  if (answerError) checkVerdicts.push({supported:false,complete:false,error:'Answer model or evidence check unavailable.'});
-  if (evidenceGate) checkVerdicts.push(evidenceGate);
+    reason_code:'tax_scope_assumed', reason:'Tax scope is assumed; the exact entity, year or form is missing.'});
+  if (answerError) checkVerdicts.push({supported:false,complete:false,
+    reason_code:'answer_check_unavailable', reason:'Answer model or evidence check unavailable.'});
+  if (evidenceGate && evidenceGate !== recordedGateCheck && !(answerError && evidenceGate.error)) {
+    checkVerdicts.push(evidenceGate);
+  }
   const searchDisclosure = emptyRetrievalDisclosure(degraded, degradedReason, { candidatesFound:results.length>0, meaningSearch:meaningSearchStatus });
   const finalized = finalizeDocumentAnswer({ question:q, draft:evidenceGate?.supported === true && evidenceGate?.complete === true && !checkVerdicts.some(c=>c.supported!==true || c.complete!==true) ? answer : candidateDraft,
     deterministicDraft:observedAnswer && candidateDraft === observedAnswer.answer ? answer : null,
@@ -2820,11 +2846,16 @@ async function handleSourceReceipt(env, request) {
   const detail = status === "error"
     ? sourceReceiptOwnerMessage(issueCode)
     : String(body?.detail || detailDefault).replace(/\s+/g, " ").slice(0, 500);
+  // Snapshot accepted legacy evidence in the same transaction that can
+  // overwrite its run row, before either kind of upsert.
+  const legacyOmission = kind === "gmail" && runId
+    ? [preserveLegacyGmailOmission(env.DB, source, runId)] : [];
 
   if (status === "indexing") {
     const startedMs = receiptTimeMs(body?.started_at);
     const startedAt = new Date(startedMs).toISOString();
     await env.DB.batch([
+      ...legacyOmission,
       env.DB.prepare(
         `INSERT INTO sources (name,kind,status,created_at,stale_reason)
          VALUES (?1,?2,'indexing',?3,NULL)
@@ -2903,7 +2934,7 @@ async function handleSourceReceipt(env, request) {
   const withheld = parseProviderWithheldReason(refusalReason, kind, body?.docs_refused);
   const withheldCheck = status === "ready" && walkComplete && body?.provider_check_complete === true &&
     metricsVersion === 1 && body.docs_failed === 0 && withheld?.count === body.docs_refused && withheld?.count > 0 &&
-    receiptCount(body.files_seen) > 0;
+    (receiptCount(body.files_seen) > 0 || (kind === "drive" && body.files_seen === 0));
   const quietCheck = providerNoChangeCheckAt(kind, {
     status, outcome: "empty", metrics_version: metricsVersion,
     walk_complete: walkComplete, provider_check_complete: body?.provider_check_complete === true,
@@ -2913,7 +2944,7 @@ async function handleSourceReceipt(env, request) {
     error: errorReason, refusal_reason: refusalReason,
     started_at: new Date(startedMs).toISOString(), finished_at: completedAt,
   });
-  const statements = [];
+  const statements = [...legacyOmission];
 
   if (status === "ready") {
     statements.push(env.DB.prepare(
@@ -2983,6 +3014,10 @@ async function handleSourceReceipt(env, request) {
     "INSERT INTO source_events (source_name,event,at,documents,detail) VALUES (?1,?2,?3,?4,?5)"
   ).bind(source, status === "error" ? "error" : "ingest", completedAt, documents,
     `${detail}${runId ? ` run_id=${runId}` : ""}`.slice(0, 500)));
+
+  if (kind === "gmail" && status === "ready" && runId && metricsVersion === 1) {
+    statements.push(recordGmailOmission(env.DB, source, runId, completedAt, detail));
+  }
 
   await env.DB.batch(statements);
 
@@ -3929,6 +3964,24 @@ export default {
       });
     }
 
+    if (path === ANSWER_SELFCHECK_PATH) {
+      if (!validateAdminKey(request, env)) return privateNoStore(jsonResponse({ error: "unauthorized" }, 401));
+      if (request.method !== "POST") return privateNoStore(jsonResponse({ error: "Use POST." }, 405));
+      if (env.STORAGE !== "d1" || !env.DB) return privateNoStore(jsonResponse({ error: "Self-check unavailable." }, 503));
+      const receipt = await answerSelfcheck(env, {
+        retrieve: async newest => {
+          const internal = new URL("https://brain.invalid/api/rag/unified");
+          internal.searchParams.set("q", newest.title.slice(0, 300));
+          internal.searchParams.set("source", newest.source);
+          internal.searchParams.set("read_plan", "bounded_keyword");
+          const { matches } = await unifiedRetrieve(env, internal, { limit: 12 });
+          return matches.slice(0, 12).some((result, index) => result.source === newest.source &&
+            result.doc_uid === newest.doc_uid && Boolean(citationForDocument(citationCandidateForResult(result, index)).ref));
+        },
+      });
+      return privateNoStore(jsonResponse(receipt));
+    }
+
     // Owner key or unscoped owner session. Remote OAuth connectors reach
     // queryMoney through /mcp under the owner's connector approval, never
     // through this route.
@@ -4180,7 +4233,7 @@ export default {
       if (path === '/api/admin/brain/ingest-part-proof') {
         if (!ownerKeyAuthorized || backendOf(env) !== D1) return privateNoStore(jsonResponse({error:'Part readback needs the owner and D1 backend.'},403));
         if (request.method !== 'POST') return privateNoStore(jsonResponse({error:'Use a private JSON POST body.'},405));
-        return await handleIngestPartProof(env,request);
+        return await handleIngestPartProof(env, request, { writesPaused: upgradePauseHolds(env) });
       }
       if (path === '/api/admin/brain/drive-family') {
         if (!ownerKeyAuthorized || backendOf(env) !== D1) {
@@ -4330,6 +4383,21 @@ export default {
       if (path === "/api/admin/brain/freshness" && request.method === "GET") {
         if (backendOf(env) !== D1) return jsonResponse({ error: "freshness applies to the d1 backend only" }, 400);
         const report = await freshnessReport(env);
+        // Cadence is written by both manual and scheduled pulls. Only the
+        // deployed source configuration proves this Worker can run that pull.
+        if (Array.isArray(report.sources) && env.CUSTOM_API_CONFIG &&
+            !report.sources.some(source => source.kind === "custom_api" && source.setup_issue)) {
+          let config;
+          try { config = customApiConfigFromEnv(env); } catch { /* Invalid configuration is no evidence. */ }
+          const token = config && env[config.token_secret];
+          if (typeof token === "string" && token.length > 0 && token.length <= 2_048) {
+            for (const source of report.sources) {
+              if (source.kind === "custom_api" && source.name === config.source && !source.setup_issue) {
+                source.worker_refresh = upgradePauseHolds(env) ? "paused" : "active";
+              }
+            }
+          }
+        }
         // One row per source, and a source IS the zone boundary, so an
         // unfiltered report names every source in the brain and hands over
         // `reason`, which is the raw connector error verbatim and routinely

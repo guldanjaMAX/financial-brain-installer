@@ -1,19 +1,36 @@
 /** Bounded local run evidence. Never retain source output or raw exceptions. */
 import { closeSync, constants, fchmodSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readSync, renameSync, writeSync, chmodSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
+import { randomUUID } from "node:crypto";
 import { join, resolve } from "node:path";
 import { restrictWindowsDirectoryToCurrentUser, restrictWindowsFileToCurrentUser } from "./current-user-file.mjs";
+import { replaceFileWithRetrySync } from "./rename-retry.mjs";
 import { removalReviewFacts, removalOwnerSentence } from "./load-removal-review.mjs";
 
 export const DAILY_LOG_MAX_BYTES = 64 * 1024;
+const PRIVATE_DIRECTORY = Symbol("private daily log directory");
 const RESULTS = new Set(["running", "complete", "partial", "failed", "deferred", "waiting_for_owner"]);
 export const DAILY_RUN_ERROR = "Daily refresh failed before completion. Inspect the schedule and source authorization.";
 const OWNER_REVIEW = "A source needs your review.";
 const ERRORS = new Set([DAILY_RUN_ERROR, "One or more daily sources failed or did not prove freshness.", "Daily refresh was deferred by another operation or recovery.", "A source is waiting for owner approval of removals.", OWNER_REVIEW]);
+export const DAILY_CATCHUP_REASONS = Object.freeze({
+  daily_slot_already_checked: "Every eligible source was already checked for this daily slot.",
+  daily_slot_retry_cooldown: "The daily slot was attempted recently and is eligible again after a 15-minute cooldown.",
+  daily_lock_pid_reused: "The previous daily run's process ID was reused. No sources ran. The next scheduled run will check the lock again. You can also retry with brain daily run after the lock recovery window.",
+});
 
-export function dailySourceAttention({ source, issue_code, attention }) {
+export function dailySourceAttention({ source, issue_code, attention, cause }) {
   if (attention) return attention;
+  if (cause?.stage === "approved_root" && issue_code === "REMOTE_PERMISSION_DENIED") {
+    return "Restore access to the approved Google Drive folder so the change check can finish.";
+  }
+  if (cause?.stage === "approved_root" && issue_code === "NETWORK_UNREACHABLE") {
+    return "Checking access to approved Google Drive folders timed out. Check folder access and try again.";
+  }
   const message = {
+    AUTH_EXPIRED: "needs you to reconnect your account, then run the refresh again.",
+    REMOTE_PERMISSION_DENIED: "could not get permission. Check the account access and try again.",
+    REMOTE_UNAVAILABLE: "could not reach the service. Try again later.",
     GMAIL_CONTINUATION: "continues on the next scheduled update.",
     DAILY_SOURCE_DEFERRED: "will try again on the next scheduled update.",
     DAILY_SOURCE_PARTIAL: "finished checking with some items left to review.",
@@ -45,7 +62,7 @@ function statIfPresent(path) {
 }
 
 function assertOwner(info, platform) {
-  if (info.isSymbolicLink() || (platform !== "win32" && typeof process.getuid === "function" && info.uid !== process.getuid())) {
+  if (info.isSymbolicLink() || (platform !== "win32" && typeof process.getuid === "function" && Number(info.uid) !== process.getuid())) {
     throw new Error("the daily log path is not owned safely");
   }
 }
@@ -59,23 +76,87 @@ function assertFile(path, options) {
   return info;
 }
 
-function prepare(identity, options) {
+function prepare(identity, options, preparedDirectory) {
   const paths = dailyLogPaths(identity, options);
   const home = resolve(options.home || homedir());
   for (const directory of [join(home, ".brain"), join(home, ".brain", "logs"), paths.directory]) {
     const prior = statIfPresent(directory);
     if (!prior) mkdirSync(directory, { mode: 0o700 });
-    const info = lstatSync(directory);
+    const info = lstatSync(directory, { bigint: true });
     assertOwner(info, options.platform);
     if (!info.isDirectory()) throw new Error("the daily log directory is unsafe");
     // Only tighten this Brain's directory. Shared log parents may serve other
     // local schedulers, but no descendant may resolve through a symbolic link.
     if (directory === paths.directory) {
-      if (options.platform === "win32") restrictWindowsDirectoryToCurrentUser(directory, options);
-      else chmodSync(directory, 0o700);
+      const alreadyPrivate = preparedDirectory?.path === directory &&
+        preparedDirectory.dev === info.dev && preparedDirectory.ino === info.ino &&
+        preparedDirectory.birthtimeNs === info.birthtimeNs;
+      if (!alreadyPrivate) {
+        if (options.platform === "win32") restrictWindowsDirectoryToCurrentUser(directory, options);
+        else chmodSync(directory, 0o700);
+      }
+      Object.defineProperty(paths, PRIVATE_DIRECTORY, {
+        value: { path: directory, dev: info.dev, ino: info.ino, birthtimeNs: info.birthtimeNs },
+      });
     }
   }
   return paths;
+}
+
+export function dailyCatchupAttemptStore(identity, options = {}, preparedDirectory = () => undefined) {
+  const settings = { ...options, platform: options.platform ?? process.platform };
+  const validAttempt = (record) => {
+    const digest = /^sha256:[a-f0-9]{64}$/u;
+    return record?.identity === identity.id && Object.keys(record).length === 6 &&
+      digest.test(record.definition_hash) && digest.test(record.source_plan_hash) &&
+      validTime(record.slot) && validTime(record.attempted_at) && record.slot <= record.attempted_at &&
+      ["started", "incomplete", "complete"].includes(record.outcome);
+  };
+  return {
+    read() {
+      try {
+        const { directory } = dailyLogPaths(identity, settings);
+        const home = resolve(settings.home || homedir());
+        for (const parent of [join(home, ".brain"), join(home, ".brain", "logs"), directory]) {
+          const info = lstatSync(parent);
+          assertOwner(info, settings.platform);
+          if (!info.isDirectory()) return null;
+        }
+        const path = join(directory, "catchup.json");
+        const info = assertFile(path, settings);
+        if (!info || info.size > 1024) return null;
+        const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW || 0));
+        try {
+          const opened = fstatSync(fd);
+          assertOwner(opened, settings.platform);
+          if (!opened.isFile() || opened.nlink !== 1 || opened.ino !== info.ino || opened.dev !== info.dev) return null;
+          const bytes = Buffer.alloc(1025);
+          const count = readSync(fd, bytes, 0, bytes.length, 0);
+          const record = count <= 1024 ? JSON.parse(bytes.subarray(0, count).toString("utf8")) : null;
+          return validAttempt(record) ? record : null;
+        } finally { closeSync(fd); }
+      } catch { return null; }
+    },
+    write(record) {
+      if (!validAttempt(record)) throw new Error("invalid daily catch-up attempt");
+      const { directory } = prepare(identity, settings, preparedDirectory());
+      const path = join(directory, "catchup.json");
+      assertFile(path, settings);
+      const temporary = join(directory, `catchup-${randomUUID()}.tmp`);
+      const fd = openSync(temporary, "wx", 0o600);
+      try {
+        try {
+          // New files inherit the owner-only DACL of this directory. The
+          // replacement is a rename within that same directory and volume.
+          writeSync(fd, JSON.stringify(record) + "\n");
+          fsyncSync(fd);
+        } finally { closeSync(fd); }
+        replaceFileWithRetrySync(temporary, path, settings);
+      } finally {
+        try { unlinkSync(temporary); } catch {}
+      }
+    },
+  };
 }
 
 function withLogAppendLock(directory, options, append) {
@@ -122,9 +203,12 @@ export function appendDailyObservation(identity, record, options = {}) {
   const settings = { ...options, platform: options.platform ?? process.platform };
   if (!RESULTS.has(record.result) || !validTime(record.started_at) ||
       (record.completed_at !== null && !validTime(record.completed_at)) ||
-      (record.error !== null && !ERRORS.has(record.error))) throw new Error("invalid daily observation");
+      (record.error !== null && !ERRORS.has(record.error)) ||
+      (record.reason_code !== undefined && (record.result !== "deferred" || record.error !== null ||
+        !Object.hasOwn(DAILY_CATCHUP_REASONS, record.reason_code)))) throw new Error("invalid daily observation");
   const bytes = Buffer.from(`${JSON.stringify({ schema_version: 1, started_at: record.started_at,
-    completed_at: record.completed_at, result: record.result, error: record.error })}\n`);
+    completed_at: record.completed_at, result: record.result, error: record.error,
+    ...(record.reason_code ? { reason_code: record.reason_code } : {}) })}\n`);
   return appendDailyRecord(identity, bytes, settings);
 }
 
@@ -147,6 +231,7 @@ export function appendDailySourceFailure(identity, record, options = {}) {
     observed_at: record.observed_at,
     source: record.source,
     issue_code: record.issue_code,
+    ...(Number.isInteger(record.http_status) && record.http_status >= 400 && record.http_status <= 599 ? { http_status: record.http_status } : {}),
     detail: record.detail,
     ...(record.attention ? { attention: record.attention } : {}),
     ...reviewFields(record),
@@ -233,6 +318,7 @@ export function readDailyObservation(identity, options = {}) {
           sourceFailures.push({
             source: record.source,
             issue_code: record.issue_code,
+            ...(Number.isInteger(record.http_status) && record.http_status >= 400 && record.http_status <= 599 ? { http_status: record.http_status } : {}),
             detail: record.detail,
             ...(record.attention ? { attention: record.attention } : {}),
             ...reviewFields(record),
@@ -241,15 +327,19 @@ export function readDailyObservation(identity, options = {}) {
         }
         if (record.schema_version !== 1 || !RESULTS.has(record.result) || !validTime(record.started_at) ||
             (record.completed_at !== null && !validTime(record.completed_at)) ||
-            (record.error !== null && !ERRORS.has(record.error))) throw new Error("invalid log record");
+            (record.error !== null && !ERRORS.has(record.error)) ||
+            (record.reason_code !== undefined && (record.result !== "deferred" || record.error !== null ||
+              !Object.hasOwn(DAILY_CATCHUP_REASONS, record.reason_code)))) throw new Error("invalid log record");
         if (record.result === "running") sourceFailures = [];
-        records.push({ started_at: record.started_at, completed_at: record.completed_at, result: record.result, error: record.error });
+        records.push({ started_at: record.started_at, completed_at: record.completed_at, result: record.result, error: record.error,
+          ...(record.reason_code ? { reason_code: record.reason_code } : {}) });
       }
     }
+    const record = records.at(-1) ?? null;
     return {
       ...paths,
-      record: records.at(-1) || null,
-      last_error: records.findLast((row) => row.error && row.error !== OWNER_REVIEW)?.error || null,
+      record,
+      last_error: record?.result === "complete" ? null : record?.error ?? null,
       ...(sourceFailures.length ? { source_failures: sourceFailures } : {}),
     };
   } catch {
@@ -261,9 +351,29 @@ export async function observeDailyRun(identity, run, options = {}) {
   const now = options.now || (() => new Date());
   const started_at = now().toISOString();
   const write = options.appendObservation || appendDailyObservation;
-  write(identity, { started_at, completed_at: null, result: "running", error: null }, options);
+  let began = false;
+  let preparedDirectory;
+  const begin = () => {
+    if (began) return;
+    const paths = write(identity, { started_at, completed_at: null, result: "running", error: null }, options);
+    if (write === appendDailyObservation) preparedDirectory = paths[PRIVATE_DIRECTORY];
+    began = true;
+  };
+  if (!options.expectedDefinitionHash) begin();
   try {
-    const result = await run();
+    const result = await run(begin, () => preparedDirectory);
+    if (Object.hasOwn(DAILY_CATCHUP_REASONS, result?.reason_code)) {
+      write(identity, { started_at, completed_at: now().toISOString(), result: "deferred",
+        error: null, reason_code: result.reason_code }, options);
+      return result;
+    }
+    if (!began && result?.duplicate === true) return result;
+    if (!began && result?.reason_code === "brain_lifecycle_busy") {
+      write(identity, { started_at, completed_at: now().toISOString(), result: "deferred",
+        error: "Daily refresh was deferred by another operation or recovery." }, options);
+      return result;
+    }
+    begin();
     const status = RESULTS.has(result?.status) && result.status !== "running" ? result.status : "failed";
     write(identity, { started_at, completed_at: now().toISOString(), result: status,
       // Verified partial coverage is an outcome, not a process failure.
@@ -273,6 +383,7 @@ export async function observeDailyRun(identity, run, options = {}) {
         : "One or more daily sources failed or did not prove freshness." }, options);
     return result;
   } catch (error) {
+    begin();
     write(identity, { started_at, completed_at: now().toISOString(), result: "failed", error: DAILY_RUN_ERROR }, options);
     throw error;
   }
@@ -284,7 +395,7 @@ export function dailyObservationStatus(plan, schedule, runtime, runnerUsable, op
   const nativeTime = validTime(runtime?.last_run_at) ? runtime.last_run_at : null;
   const newerNativeRun = nativeTime && (!row || Date.parse(nativeTime) > Date.parse(row.completed_at || row.started_at));
   let result = newerNativeRun ? "unknown" : row?.result || (Number.isInteger(runtime?.exit_code) ? "unknown" : "never");
-  let error = result === "partial" ? null : observed.last_error;
+  let error = observed.last_error === OWNER_REVIEW ? null : observed.last_error;
   if (result === "running" && runtime?.running !== true) result = "unknown";
   if (runtime?.running === true) result = "running";
   else if (runtime?.known === false) { result = "unknown"; error = "Native daily run information could not be inspected."; }
@@ -317,6 +428,7 @@ export function dailyObservationStatus(plan, schedule, runtime, runnerUsable, op
   const scheduleAttention = [...new Set(latestIssues.map(dailySourceAttention))];
   return { log_path: observed.log_path, last_run_at: newerNativeRun ? nativeTime : row?.started_at || nativeTime,
     ...(result === "waiting_for_owner" ? { status: result, reason_code: row?.error === OWNER_REVIEW ? "drive_owner_review" : "removal_review" } : {}),
+    ...(result === "deferred" && row?.reason_code ? { reason_code: row.reason_code } : {}),
     last_result: result, next_run_at: schedule.enabled ? next : null,
     next_run: !schedule.enabled ? "not scheduled" : next || (schedule.plan_matches_registered_definition
       ? `${plan.cron} ${plan.timezone} (planned)` : "unknown (schedule needs repair)"),
@@ -331,6 +443,7 @@ export function renderDailyObservation(schedule, log) {
   const result = driveReview ? "needs your review" : schedule.last_result === "partial"
     ? "partial (some sources or items need attention)" : schedule.last_result || "unknown";
   log(`Last daily result: ${result}`);
+  if (Object.hasOwn(DAILY_CATCHUP_REASONS, schedule.reason_code)) log(DAILY_CATCHUP_REASONS[schedule.reason_code]);
   log(`Next daily run: ${schedule.next_run || "not scheduled"}`);
   if (!driveReview) log(`Last daily error: ${schedule.last_error_line || "none recorded"}`);
   for (const attention of schedule.schedule_attention || []) log(`Daily attention: ${attention}`);

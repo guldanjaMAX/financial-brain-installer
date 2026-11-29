@@ -8,7 +8,8 @@ import { ownerMoneyDay as ownerLedgerDay } from './money-format.js';
 import { moneyBankFreshness } from './bank-feed-health.js';
 import { moneyQueryQuality } from './money-query-quality.js';
 import { CONTRIBUTION_FIELDS } from './clean-money-contributions.js';
-import { MONEY_TABLES, MONEY_TABLE_COLUMNS, unavailableMoneyQuery, localDateFor } from './money-query-contract.js';
+import { PROCESSOR_SWEEP_LOOKBACK_DAYS } from './clean-money-transfers.js';
+import { MONEY_TABLES, MONEY_TABLE_COLUMNS, unavailableMoneyQuery, localDateFor, boundMoneyQueryReply } from './money-query-contract.js';
 import { cleanMoneyCtes, CLEAN_MONEY_VIEWS, CLEAN_MONEY_SNAPSHOT_SQL, classifiedMoneyCtes, moneyMembershipDecisions, MoneySnapshotLimitError } from './clean-money.js';
 export { CLEAN_MONEY_CTES, CLEAN_MONEY_VIEWS } from './clean-money.js';
 import { moneyConfidenceSnapshotSql, moneyConfidenceScope, confidenceAmountsSql,
@@ -248,7 +249,7 @@ function sameFinancialSnapshot(left, right) {
   return ['rows', 'accounts', 'entities', 'pairs', 'coverage', 'pending', 'quality', 'excluded', 'conflicts', 'unreadable', 'settled', 'simplefin_minor_units'].every(kind => canonical(left[kind] ?? []) === canonical(right[kind] ?? []));
 }
 
-export async function queryMoney(env, body, { timeoutMs = 10000, supportTimeoutMs = 2000, maxScanRows = 10000, maxLoopWork = 20_000_000, now = Date.now, execute, confidenceScope, maxSnapshotRows = 100000, maxBinds = 90, cooldown = databaseCooldown(env), pendingQuestion, onHeadlineProof } = {}) {
+export async function queryMoney(env, body, { timeoutMs = 10000, supportTimeoutMs = 2000, maxScanRows = 10000, maxLoopWork = 20_000_000, now = Date.now, execute, confidenceScope, overflowWindow, maxSnapshotRows = 100000, maxBinds = 90, cooldown = databaseCooldown(env), pendingQuestion, onHeadlineProof } = {}) {
 
   const started = now();
   const as_of = { utc_date: new Date(started).toISOString().slice(0,10) };
@@ -397,9 +398,19 @@ export async function queryMoney(env, body, { timeoutMs = 10000, supportTimeoutM
       limit=usesClean?Math.min(maxScanRows,maxSnapshotRows):maxScanRows;
       input=transactionInput(checked,limit,window,tenantProof,{clean:usesClean && !readsRaw});
       let count=await readCount(input.probe);
-      if(count>limit && usesClean && !readsRaw && !window && inferredWindow) {
-        window=parseMoneyWindow({from:inferredWindow.from,through:inferredWindow.to});
-        input=transactionInput(checked,limit,window,tenantProof,{clean:true}); count=await readCount(input.probe);
+      if(count>limit && usesClean && !readsRaw && !window) {
+        // A trusted overview window can recover a scan overflow. Bind retries
+        // still use only the window inferred from the original query.
+        const fallback = inferredWindow ?? overflowWindow;
+        if (fallback && isoDay(fallback.from) && isoDay(fallback.to) && fallback.from <= fallback.to) {
+          window=parseMoneyWindow({from:fallback.from,through:fallback.to});
+          if (overflowWindow) {
+            // A first-day bank payout can be funded by sales before the pairing margin.
+            const processorFrom = shiftDay(window.from, -PROCESSOR_SWEEP_LOOKBACK_DAYS);
+            if (processorFrom < window.scanFrom) window.scanFrom = processorFrom;
+          }
+          input=transactionInput(checked,limit,window,tenantProof,{clean:true}); count=await readCount(input.probe);
+        }
       }
       if(count>limit && usesClean && !readsRaw && limit<maxSnapshotRows) {
         limit=maxSnapshotRows;input=transactionInput(checked,limit,window,tenantProof,{clean:true});count=await readCount(input.probe);
@@ -912,7 +923,7 @@ SELECT mq_result.* FROM mq_budget CROSS JOIN (SELECT * FROM (\n${sql}\n) LIMIT -
           },onHeadlineProof})}));
     }
     result.ms=now()-started;
-    return result;
+    return boundMoneyQueryReply(result);
   } catch (e) {
     if (e?.[internalError] && (e.reason === 'function_not_allowed' && e.detail === 'median' ||
       e.reason === 'sql_error' && e.detail === 'no such function: median')) {

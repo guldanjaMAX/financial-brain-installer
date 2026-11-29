@@ -21,13 +21,18 @@ export function finalizeOwnerLedgerAnswer(body) {
   const missing = [...unassessed.missing, ...(body.gaps || []).map(gap => gap.missing).filter(Boolean), ...(ledger.coverage?.required_statements || []), ...(ledger.excluded_accounts || []).map(account =>
     `Account ${account.account_mask ? `ending ${account.account_mask}` : 'with unverified ending digits'}: ${account.reason === 'balance_unavailable' ? 'no recorded balance observation' : account.reason || 'coverage unverified'}; its missing dollar impact is unknown.`)];
   const confidence = {...unassessed,band:unassessed.level,basis,missing};
-  const masks = [...new Set((ledger.accounts || []).map(a => a.account_mask || a.mask).filter(Boolean))];
-  const snapshots = (ledger.accounts || []).filter(a => a.as_of).map(a => `ending ${a.account_mask || 'unverified'}: ${a.as_of}`);
-  const dates = ledger.from || ledger.to ? `Dates: ${ledger.from || 'from date unverified'} through ${ledger.to || 'through date unverified'}.`
+  const hasAnswer = typeof body.answer === 'string' && body.answer.trim();
+  const refusalGap = hasAnswer ? null : body.gaps?.[0];
+  const scope = refusalGap || ledger;
+  const masks = [...new Set((scope.accounts || []).map(a => a.account_mask || a.mask).filter(Boolean))];
+  const snapshots = (scope.accounts || []).filter(a => a.as_of).map(a => `ending ${a.account_mask || 'unverified'}: ${a.as_of}`);
+  const dates = scope.from || scope.to ? `Dates: ${scope.from || 'from date unverified'} through ${scope.to || 'through date unverified'}.`
     : snapshots.length ? `Recorded snapshot dates: ${snapshots.join('; ')}.` : 'From/through dates unverified.';
   const coverage = `Accounts: ${masks.length ? masks.map(m => `ending ${m}`).join(', ') : 'account scope unverified'}. ${dates}`;
-  const answer = typeof body.answer === 'string' && body.answer.trim() ? body.answer
-    : 'This bank reading contains no quantified amount for the requested scope; the account or period evidence is incomplete.';
+  const refusal = refusalGap?.detail?.trim()
+    || 'This bank reading contains no quantified amount for the requested scope; the account or period evidence is incomplete.';
+  const moreGaps = refusalGap && body.gaps.length > 1 ? '\nAdditional evidence gaps were found.' : '';
+  const answer = hasAnswer ? body.answer : refusal + moreGaps;
   const paymentParts = ledger.parts || ledger.months || [ledger];
   const payments = paymentParts.flatMap(part => {
     const primary = [...(part.possible_payments || []), ...(part.possible_transfers || [])];

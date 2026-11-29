@@ -17,11 +17,15 @@ import { DatabaseSync } from "node:sqlite";
 
 import * as imessage from "../connectors/imessage.mjs";
 import {
+  cmdIngest,
   cmdConnectImessage,
   cmdDisconnectImessage,
   cmdIngestImessage,
   imessageRunReport,
 } from "../brain.mjs";
+
+import { readImessageCaptureProof } from "../operations/imessage-capture-proof.mjs";
+import { repairImessageCapture } from "../operations/imessage-capture-repair.mjs";
 
 let fail = 0, ran = 0;
 const check = (n, c, d = "") => { ran++; console.log((c ? "PASS  " : "FAIL  ") + n + (c ? "" : "  " + String(d).slice(0, 260))); if (!c) fail++; };
@@ -849,6 +853,63 @@ try {
     });
     check("disconnect still removes the agent when the brain is unreachable",
       removed.removed === true && removals.length === 1);
+  }
+
+  {
+    const statePath = join(sandbox, ".brain-ingest-imessage.json");
+    const before = rowid;
+    imessage.saveCaptureState(statePath, { version: 1, last_rowid: before + 2, sessionizer: [] });
+    const capture = ({ script } = {}) => {
+      const fakes = withImessageClock(makeBrainFakes({ script }), "2026-11-01T00:00:00Z");
+      return { fakes, run: () => cmdIngest(manifestPath, {
+        ...fakes.options,
+        imessage: { ...fakes.options.imessage, defaultChatDbPath: () => dbPath },
+        flags: { from: "imessage", "scheduled-capture": true },
+        withBrainLifecycleLock: (_options, task) => task({ assertOwned() {} }),
+      }) };
+    };
+    const rewind = capture();
+    let stopped;
+    try { await rewind.run(); } catch { stopped = true; }
+    check("scheduled rewind reaches the database and retains the durable checkpoint",
+      stopped && rewind.fakes.receipts.length === 2 &&
+      readImessageCaptureProof(manifestPath)?.reason === "history_rewind" &&
+      imessage.loadCaptureState(statePath).last_rowid === before + 2);
+    imessage.saveCaptureState(statePath, { version: 1, last_rowid: before, sessionizer: [] });
+    addMessage({ guid: "IG-SCHEDULE", text: "Synthetic capture", ts: "2026-01-01T00:00:00Z" });
+    const failing = capture({ script: () => "failed" });
+    stopped = false;
+    try { await failing.run(); } catch { stopped = true; }
+    check("scheduled send failure reaches ingest without claiming acknowledgement",
+      stopped && failing.fakes.batches.length === 1 &&
+      readImessageCaptureProof(manifestPath)?.complete === false &&
+      imessage.loadCaptureState(statePath).last_rowid === before);
+    const accepted = capture();
+    const proof = await accepted.run();
+    check("scheduled retry acknowledges the synthetic backlog and reads back its watermark",
+      accepted.fakes.batches.length === 1 && proof.complete && proof.accepted === 1 &&
+      proof.highWater === before + 1 && imessage.loadCaptureState(statePath).last_rowid === before + 1);
+
+    addMessage({ guid: "IG-TAPBACK", text: null, ts: "2026-10-31T23:58:00Z" });
+    addMessage({ guid: "IG-RECENT", text: "Synthetic open thread", ts: "2026-10-31T23:59:00Z" });
+    const scheduled = capture();
+    const repaired = await repairImessageCapture({ platform: "darwin", manifestPath, manifest }, {
+      optedIn: () => true,
+      reserve: () => ({ assertOwned() {}, release() {} }),
+      fence: () => null,
+      inspect: () => ({ enabled: true, installed: true, loaded: true, exact: true }),
+      readWatermark: () => imessage.loadCaptureState(statePath).last_rowid,
+      run: async () => {
+        await scheduled.run();
+        return readImessageCaptureProof(manifestPath);
+      },
+    });
+    const routineProof = readImessageCaptureProof(manifestPath);
+    check("a tapback and an open thread are excluded from refusal counts", routineProof?.withheld === 0);
+    check("scheduled capture verifies a tapback and an open thread without sending a document",
+      repaired.status === "quiet" && routineProof?.open === 1 &&
+      scheduled.fakes.batches.length === 0 && imessage.loadCaptureState(statePath).last_rowid === before + 3,
+      JSON.stringify({ repaired, routineProof }));
   }
 
   db.close();

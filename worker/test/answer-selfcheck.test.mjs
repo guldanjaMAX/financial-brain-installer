@@ -1,0 +1,87 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { fixture } from './helpers/clean-money-fixture.mjs';
+import { answerSelfcheck } from '../src/lib/answer-selfcheck.js';
+import { answerSelfcheckLines } from '../../operations/answer-selfcheck.mjs';
+import { queryMoney } from '../src/lib/money-query.js';
+import worker from '../src/index.js';
+
+const now = () => Date.parse('2026-11-12T12:00:00Z');
+
+function ledger(t) {
+  const f = fixture(t);
+  f.account('checking');
+  f.account('savings', { kind: 'savings', mask: '2222' });
+  f.account('card', { kind: 'card', mask: '3333' });
+  f.row('in-sep', 'checking', 183741, { day: '2026-09-02', payee: 'Synthetic payer' });
+  f.row('in-oct', 'checking', 183741, { day: '2026-10-02', payee: 'Synthetic payer' });
+  f.row('spend', 'checking', 5241, { direction: 'outflow' });
+  f.row('transfer-out', 'checking', 14567, { direction: 'outflow', memo: 'TRANSFER TO ACCOUNT 2222' });
+  f.row('transfer-in', 'savings', 14567, { memo: 'TRANSFER FROM ACCOUNT 1111' });
+  f.row('payment-out', 'checking', 24568, { direction: 'outflow', memo: 'PAYMENT TO CARD 3333' });
+  f.row('payment-in', 'card', 24568, { memo: 'PAYMENT THANK YOU' });
+  f.row('spend-card', 'card', 5241, { direction: 'outflow' });
+  f.row('pending', 'checking', 427, { pending: 1 });
+  for (const account of ['checking', 'savings']) {
+    f.run("INSERT INTO fin_balance_snapshots(account_slug,as_of_date,current_minor,currency,provenance,basis_state,recorded_at) VALUES (?,'2026-10-31',918273,'USD','owner_stated','confirmed','2026-11-01')", account);
+  }
+  f.run("INSERT INTO install_state(id,client_slug,product_version,installed_at) VALUES (1,'fixture','0.0.0','2026-01-01')");
+  f.run("INSERT INTO documents(doc_uid,source,source_id,title,uri,ingested_at,content_hash) VALUES ('synthetic-old','drive','old','Earlier synthetic file','https://example.invalid/old',1,'old'), ('synthetic-doc','gmail','new','Synthetic document','https://example.invalid/doc',2,'new')");
+  f.run("INSERT INTO chunks(chunk_uid,doc_uid,chunk_ix,text,source,title) VALUES ('synthetic-chunk','synthetic-doc',0,'Synthetic document body','gmail','Synthetic document')");
+  return f;
+}
+
+const cited = async newest => newest.doc_uid === 'synthetic-doc';
+
+test('checks ten figures and newest citation without exporting private values', async t => {
+  const { env } = ledger(t);
+  const result = await answerSelfcheck(env, { now, retrieve: cited });
+  assert.deepEqual(result.money.map(({ pass }) => pass), Array(10).fill(true));
+  assert.equal(result.document, true);
+  assert.equal(result.money[8].coverage, 'no_records');
+  assert.doesNotMatch(JSON.stringify(result), /183741|5241|918273|Synthetic|example\.invalid|synthetic-doc/);
+  assert.equal(answerSelfcheckLines(result, { details: true }).length, 11);
+});
+
+test('wrong engine arithmetic fails while exact zero in an uncovered month stays flagged', async t => {
+  const { env } = ledger(t);
+  const query = async (env, body, options) => {
+    const result = await queryMoney(env, body, options);
+    if (body.sql.includes('SUM(income_minor)') && result.rows.length) result.rows[0].figure += 1;
+    return result;
+  };
+  const result = await answerSelfcheck(env, { now, query, retrieve: cited });
+  assert.equal(result.money[0].pass, false);
+  assert.equal(result.money[0].difference, 'small');
+  assert.equal(result.money[8].coverage, 'no_records');
+});
+
+test('citation must reference the newest item and output rejects malformed receipts', async t => {
+  const { env } = ledger(t);
+  const result = await answerSelfcheck(env, { now, retrieve: async newest => newest.doc_uid === 'synthetic-old' });
+  assert.equal(result.document, false);
+  assert.equal(answerSelfcheckLines(result, { details: true }).at(-1), 'Document citation check: fail');
+  assert.equal(answerSelfcheckLines({ ...result, money: result.money.slice(1) }).length, 1);
+});
+
+test('admin route returns the sanitized receipt and exercises keyword retrieval', async t => {
+  const { env } = ledger(t);
+  const key = crypto.randomUUID();
+  const route = 'https://brain.invalid/api/admin/brain/answer-selfcheck';
+  const request = (method, headers) => worker.fetch(new Request(route, { method, headers }), {
+    ...env, ADMIN_KEY: key,
+  }, {});
+  assert.equal((await request('POST')).status, 401);
+  assert.equal((await request('GET', { 'X-Admin-Key': key })).status, 405);
+  const response = await request('POST', { 'X-Admin-Key': key });
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get('cache-control'), /no-store/);
+  const receipt = await response.json();
+  assert.equal(receipt.money.length, 10);
+  assert.equal(receipt.document, true);
+  assert.deepEqual(Object.keys(receipt).sort(), ['document', 'money']);
+  for (const row of receipt.money) {
+    assert.deepEqual(Object.keys(row).sort(), ['confidence', 'coverage', 'difference', 'pass', 'question']);
+  }
+  assert.doesNotMatch(JSON.stringify(receipt), /Synthetic|example\.invalid|synthetic-doc/);
+});

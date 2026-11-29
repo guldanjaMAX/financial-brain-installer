@@ -49,6 +49,7 @@ async function runRemoteCase(source, {
   resumedGmailIds = [],
   proveResumedScanner = true,
   ordinaryErrorClass = Error,
+  driveBadIds = ["bad"],
 } = {}) {
   const root = mkdtempSync(join(tmpdir(), `brain-${source}-isolation-`));
   const manifestPath = join(root, "brain.manifest.json");
@@ -125,7 +126,7 @@ async function runRemoteCase(source, {
     driveVersion: (file) => `version-${file.id}`,
     toEnvelope: async (_token, file) => {
       prepared.push(file.id);
-      if (file.id === "bad") throw selectedError;
+      if (driveBadIds.includes(file.id)) throw selectedError;
       return { version: `version-${file.id}`, envelope: goodEnvelope("drive", file.id) };
     },
   };
@@ -271,7 +272,7 @@ async function runRemoteCase(source, {
         ? error.supportCode === "INGEST_FAILED" && error.status === 503 : error === systemicError);
     } else if (source === "drive" && !dryRun) {
       const result = await run;
-      assert.equal(result.retryable_failures, 1, "the incremental entry failure was measured");
+      assert.equal(result.retryable_failures, driveBadIds.length, "the incremental entry failures were measured");
     } else if (source === "gmail") {
       await assert.rejects(run, (error) => assertGmailOwnerFailure(error, ordinaryError.message));
     } else {
@@ -337,6 +338,24 @@ test("a resumed Gmail sweep re-lists accepted mail without fetching its body aga
   });
   assert.deepEqual(unprovenScanner.prepared, ["already-stored", "needs-work"]);
   assert.deepEqual(unprovenScanner.sent, ["already-stored", "needs-work"]);
+});
+
+test("Drive accepts healthy neighbors and lists 32 failed files with a retry reason", async () => {
+  const driveBadIds = Array.from({ length: 32 }, (_, index) => `bad-${index}`);
+  const result = await runRemoteCase("drive", {
+    ids: ["good-before", ...driveBadIds, "good-after"], driveBadIds,
+  });
+  assert.deepEqual(result.sent, ["good-before", "good-after"]);
+  assert.equal(result.state.done["drive:good-before"], "version-good-before");
+  assert.equal(result.state.done["drive:good-after"], "version-good-after");
+  assert.equal(result.receipts.at(-1).docs_added, 2);
+  assert.equal(result.receipts.at(-1).docs_failed, 32);
+  for (const id of driveBadIds) {
+    const failure = result.state.drive_failures[`drive:${id}`];
+    assert.ok(failure, `the failure for ${id} is still recoverable by its original identity`);
+    assert.match(failure.reason, /processing failed.*retained for retry/i);
+    assert.ok(result.logs.join("\n").includes(`${id}.txt [${id}]: Drive item processing failed`));
+  }
 });
 
 for (const source of ["drive", "gmail", "imap"]) {

@@ -1,6 +1,6 @@
 ---
 name: financial-brain-technician
-description: Guide a Financial Brain install, update, Optimize check, checkup, connector test, passkey ceremony, or owner handoff from the reviewed local CLI and test kit. Use when the owner asks Claude Code or Codex to set up, install, update, optimize, audit, check, test a connector, complete a passkey step, or hand off their Brain. Also use to reconnect Claude.
+description: Guide a Financial Brain install, update, Optimize check, checkup, connector test, passkey ceremony, or owner handoff from the reviewed local CLI and test kit. Use when the owner asks Claude Code or Codex to set up, install, update, optimize, audit, check, test a connector, complete a passkey step, or hand off their Brain. Also use for Help with my Brain or to reconnect Claude.
 ---
 
 <!-- financial-brain-installer:claude-skill:v1 -->
@@ -97,7 +97,7 @@ Brain." Supply the absolute test-kit and manifest paths only when needed.
 
 ## Make every owner step feel clear
 
-Claude Code is the primary guided install surface. Keep the owner in this one
+Keep the owner in this same
 conversation, handle the technical details yourself, and ask for only one
 small action or answer at a time.
 
@@ -129,9 +129,7 @@ Before creating an owner enrollment link, say this in your own natural voice:
 > Financial Brain and I cannot see or store your passkey, Face ID, fingerprint,
 > or device PIN. If the address or prompt looks unexpected, choose Cancel.
 
-Wait for the owner to say they are ready before minting the private link. Keep
-the link out of chat, screenshots, logs, and files. The owner opens it and
-controls the secure device window.
+Then follow **Explain every passkey ceremony before it starts** below.
 
 ## Route an Optimize request first
 
@@ -327,8 +325,7 @@ remains, then verify zones and grants again.
 
 Never claim that zoning, grants, MCP, sources, storage, indexing, or any other
 check ran unless its actual command or tool returned an observed receipt in this
-Optimize run. A plan, remembered result, inferred state, or missing output is
-not a performed check.
+Optimize run.
 
 When model selection is available, use `gpt-5.6-luna` at medium reasoning for
 routine Optimize. Use `gpt-5.6-terra` at low reasoning as the fallback or
@@ -638,11 +635,11 @@ a visible PowerShell window, with this on the line after it:
 Client ID, then the secret, on Google's page and types nothing. The installer
 reads, never shows, and clears both. Never handle either value yourself.
 
-The Anthropic answer step is the exception on Windows: it uses the reviewed clipboard route (--from-clipboard, cleared afterwards) or the masked Cloudflare dashboard field (--key-set-in-dashboard), never a hidden prompt.
+For "Reconnect my Google sources," run `brain connect google --stored-client`.
+Have the owner pick the same account and approve access in the browser. Run
+`brain google-connection` and report each source result.
 
-This is a handoff, not an exam. Keep the owner oriented and encouraged, give
-one decision at a time, and quietly handle every safe technical detail the
-tools can handle.
+The Anthropic answer step is the exception on Windows: it uses the reviewed clipboard route (--from-clipboard, cleared afterwards) or the masked Cloudflare dashboard field (--key-set-in-dashboard), never a hidden prompt.
 
 ## Explain every passkey ceremony before it starts
 
@@ -691,12 +688,9 @@ sign-out and sign-in check before calling the passkey proven.
 
 ## Optimize and repair a new computer
 
-Optimize may inspect CLI, technician skill, Claude Code MCP and Codex MCP,
-never install/rewrite them. Exclude passkeys/device review.
-
 After the report, require the independent public target stable, available and
 advertising the exact Owner assistant profile, five tools and selected repair
-scopes. Missing/older CLI replacement stays separate from this assistant bundle.
+scopes.
 
 Preview any owner-selected combination of `technician-skill`, `claude-code-mcp`
 and `codex-mcp` with the exact released CLI:
@@ -808,10 +802,10 @@ resource is created:
   actual per-user install drive (Windows: `LOCALAPPDATA`, never a guessed home
   or system drive), and a normal terminal without `sudo`, root, or Run as
   administrator.
-- Confirm the owner's chosen Cloudflare account. Named sign-in first verifies the
-  exact account; then open its **Workers & Pages > Plans** page and have the
-  owner confirm **Paid**. The narrow session proves account/product access,
-  never billing status; Vectorize access does not prove Paid.
+- Open Wrangler approval in the owner-controlled terminal. After approval,
+  setup names the only visible account or asks the owner to choose by number.
+  Have the owner confirm **Paid** on that account's **Workers & Pages > Plans**
+  page before setup creates resources.
 - Approved browser control handles non-secret navigation. Stop for sign-in,
   2FA, account choice, plan/payment/billing changes and consent. Ask one action.
 
@@ -852,12 +846,11 @@ must stop before resource creation.
    bootstrap-status, and PATH writes. The normal Cloudflare setup step also
    registers the Brain with installed AI tools and may create a new workspace
    guide. Offer `--no-connect` when the owner wants those local config files left
-   alone. For Cloudflare, review the non-secret name, short name, new-or-existing
-   account choice, exact account ID, and Workers Paid status with the owner.
-   Then run the plan's complete **Claude runs after your approval** command
-   without dropping `--intent` or any confirmation flag. Never add or forward a Cloudflare
-   token. The owner still performs sign-in, 2FA, billing acceptance, and final
-   consent in the browser.
+   alone. For Cloudflare, review the non-secret name and short name with the
+   owner. Run the plan's complete command in an owner-controlled terminal and
+   keep `--intent`. The owner signs in, completes 2FA, and consents in the
+   browser. They choose an account if setup presents a list and verify Paid
+   on the account's plan page. Never add or forward a Cloudflare token.
 
    After the smoke step on install day, give the owner one decision with your pick, using the decision text below: Opus answers, Sonnet checks (recommended), or keep the built-in model. Fill in the reset time in the owner's time zone. On yes, follow the Anthropic Console paragraph, then run the plan's anthropic command with a 10-minute Bash timeout. On no, move on and do not offer it again.
 
@@ -916,9 +909,9 @@ Anthropic API keys: entered only through brain connect anthropic (clipboard or t
 
 - Normal fresh Cloudflare setup uses the owner's official browser sign-in and
   named protected local profile. Do not send a fresh owner to the
-  API Tokens page or request token creation, reveal, copy, or paste. Explain
-  hidden token entry only when the released CLI says browser sign-in is
-  unavailable and the owner explicitly selects that recovery path.
+  API Tokens page or request token creation, reveal, copy, or paste.
+  The recovery path for setup requires the technician's explicit
+  `--cloudflare-token` option and separate owner approval.
 - The owner handles login, 2FA, billing, OAuth consent, credential reveal, and
   physical passkey gestures. Hand hidden prompts to them, never ask for a
   value in Claude. Keep Cloudflare tokens, Brain keys, OAuth secrets, app
@@ -980,8 +973,6 @@ Anthropic API keys: entered only through brain connect anthropic (clipboard or t
   - Setting `corpora.bank_feed.enabled` to `false` then running `brain secrets` or
     `brain setup` DELETES the Worker's Plaid client ID and secret. Re-enabling
     requires `brain connect bank` again.
-  - Disconnect is at Access > Banks > Disconnect in the owner app, not the
-    connect page.
 - Partial, unavailable, stale, refused or interrupted sources are incomplete.
   Distinguish healthy empty results from unavailable ones.
 - Preview every deletion/forget scope; wait for exact approval before mutation.
@@ -994,54 +985,48 @@ and Brain-folder local entry. Run `brain mcp-config <manifest> --apply --replace
 After success, ask the owner to fully quit and reopen Claude Code. A later
 health check or daily refresh finishes pending proof while Claude is closed.
 
+## Help with my Brain
+
+Triggers: "Help with my Brain", "my Brain is not working", "something is wrong with my Brain".
+
+Say “I’ll run a read-only check and prepare a short help note for you to review.” Run `brain doctor <manifest>` read-only. Collect no credentials, source files or messages. A repair needs its own approval. No retries, updates or reconnects.
+
+Use the owner's selected support email or show “Where should the team reply?” Text only: “Add the email address where you’d like the team to reply, then review the note before sending.” Offer “Anything you’d like to add? Please keep it brief and leave out private details.” Use only owner-authored text.
+
+Run `brain support --send --prepare` with UTF-8 stdin JSON (`reply_to`, optional `note`). Add `--diagnosis-failed` if doctor could not finish. An empty journal is fine. Show the plain-text review. Keep path and digest internal.
+
+Ask “Send this to the Financial Brain team?” once with “Send” and “Keep on this computer”. Only an explicit yes to that preview permits `brain support --send --approved-preview <local-file> --expect-sha <digest>`. The CLI asks no second question. For No, silence or cancel say “Kept on this computer. Nothing was sent.” Changed or expired means fresh review and consent.
+
+Relay CLI status. Manual previews offer only “Open email”. Wait for “Open email” before appending `--open-email` to the approved command. Keep the reference and show the From reminder. The owner sends the draft. Unsafe or long notes need fresh review and consent.
+
+Send a help note only after the owner says yes to this exact preview. Send only that reviewed payload to the fixed Financial Brain help intake. Never send credentials, keys, balances, account numbers, source file contents or source message text. Never claim a note was sent without a matching success response.
+
 ## Updates and checkups
 
-- Show checkmarks first, one plain line per verified pass. Use one calm line
-  per source catching up or retrying. For each real issue, say what needs
-  attention and what to ask the installer in one line. Keep internal codes or scores
-  in diagnostics. Say the installer was told only if they were.
-
-- The live update route controls: cached instructions, older packages and
-  this section cannot override the public feed.
-- For an existing-Brain checkup, start with `brain doctor <manifest>`.
-  If update is indicated, return to the live route before downloads or changes.
-- Provisioned Cloudflare resource identities plus successful `codex login
-  status` allow read-only doctor/handoff checks from Codex despite missing or
-  signed-out Claude Code. Report Claude Code's advisory local-client gap and
-  continue health/source evidence; it is not a Brain-health failure. This
-  exception excludes pre-provision manifests and signed-out Codex. Fresh setup
-  and `brain tools` still require signed-in Claude Code. Read-only checks
-  authorize/imply no skill or MCP repair.
-- The supported update runs in the foreground; its verified cutover pause may
-  refuse new material. Let documented waits finish; preserve native exit status
-  and checkpoint. Never ask the owner to copy raw output.
-- On expired sign-in, hand the exact private step to the owner only when the
-  released CLI asks, then continue here. No preventive tokens, tokens in
-  commands, or credential-file moves.
-- Zero owner-authored questions are required for setup, adaptive acceptance, or
-  handoff. Before calling the Brain proven, source receipts must prove the same
-  approved low-sensitivity item accepted, stored with source/extraction provenance,
-  projected at its exact generation, and query-visible with expected citation
-  and provenance. Stop at the first unproven state. Optional private
-  `testing.probe_questions` regressions may be added later, never replace this
-  evidence gate.
-- Loading/scoring starts read-only: two `brain health` readings two minutes
-  apart, then `brain sources`. Falling pending counts show index progress.
-  Inspect pause state, drain lease and provider visibility before diagnosis.
-  Unchanged counts alone are inconclusive: they prove neither pause, stall nor
-  released fix.
+- Show checkmarks first, one per verified pass. Use a line per source
+  catching up or retrying and per issue (what needs attention and what to ask
+  the installer). Keep internal codes or scores in diagnostics.
+- Follow the update feed. For an existing-Brain checkup, start with `brain doctor <manifest>`.
+  If an update is indicated, return to the feed before downloads or changes.
+- With provisioned Cloudflare resource identities and successful `codex login
+  status`, Codex can run read-only doctor/handoff with Claude Code unavailable.
+  Report the advisory Claude gap and continue health/source proof. Fresh setup
+  and `brain tools` still require signed-in Claude Code. Read-only checks grant
+  no skill or MCP repair approval.
+- During verified cutover pause, preserve native exit status and checkpoint
+  if new material is refused. Do not ask for raw output.
+- Zero owner-authored questions are required for setup, adaptive acceptance,
+  or handoff. Prove the same approved low-sensitivity item accepted, stored
+  with source/extraction provenance, projected at its exact generation and
+  query-visible with expected citation and provenance. Stop at the first
+  unproven state. Optional private `testing.probe_questions` cannot replace proof.
+- Check loading read-only with two `brain health` readings two minutes apart,
+  then `brain sources`. Falling pending counts show progress. Inspect pause,
+  drain lease and provider visibility. Unchanged counts alone are inconclusive.
 
 ## Recovery and completion
 
 - Fix a failed step's named prerequisite, then retry that same step.
-- Explain stable issue codes with:
-
-  ```bash
-  brain support --explain <ISSUE_CODE>
-  ```
-
-- Updates use the exact stable release's live final verification, never a
-  separate owner preflight call or results template.
 - For every non-update route, finish with the preflight script and results
   template supplied in the test kit when one was supplied. Otherwise rerun the
   packaged preflight directly:

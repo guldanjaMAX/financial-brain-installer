@@ -32,7 +32,7 @@ export const mutations = {
   held_count: ["brain", "gmailPreviouslyHeldFailures += failedParts;", "gmailPreviouslyHeldFailures += 0;"],
   split_count: ["brain", "(rejectedFamilyParts.get(plan.stateKey) || statuses)", "statuses"],
   held_exit: ["brain", "failed: tally.failed - gmailPreviouslyHeldFailures,", "failed: tally.failed,"],
-  held_receipt: ["brain", 'const finalStatus = hasRemoteGap ? "error" : "ready";', 'const finalStatus = "ready";'],
+  held_receipt: ["brain", 'const finalStatus = gmailProofCause || (hasRemoteGap && !gmailHealthyContinuation &&\n    !(gmailOnlyProofDeferred && gmailProofAdvanced)) ? "error" : "ready";', 'const finalStatus = "ready";'],
   held_summary: ["brain", "if (gmailRetryBacklog) info(", "if (false) info("],
   completion: ["brain", "complete: !hasRemoteGap && !gmailMoreHistory", "complete: true"],
   retry_first: ["window", "[...new Set([...retryIds, ...history.ids])]", "[...new Set([...history.ids, ...retryIds])]"],
@@ -43,7 +43,7 @@ export const mutations = {
   sweep_policy: ["brain", "if (policy && !policy.allowed) return { id, policyResult: policy, fetched: policy };", "void 0;"],
   sweep_resume: ["brain", "if (gmailRetriesAtStart.has(id)) return null;", "void 0;"],
   incremental_resume: ["brain", "if (!gmailRetriesAtStart.has(id) && storedFamilyConfirmed &&", "if (storedFamilyConfirmed &&"],
-  coverage: ["brain", "gmailCredentialRefusalSkips - (which === \"gmail\" ? gmailDurableRetryFailures + gmailRetainedRetrySkips : 0)", "gmailCredentialRefusalSkips"],
+  coverage: ["brain", "gmailCredentialRefusalSkips - (which === \"gmail\" ? gmailDurableRetryFailures + gmailRetainedRetrySkips + gmailUnreadableSkips + gmailReviewSkips : 0)", "gmailCredentialRefusalSkips"],
 };
 
 const chosen = process.env.BRAIN_GMAIL_FINALIZATION_MUTANT;

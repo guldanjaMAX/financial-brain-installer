@@ -139,6 +139,8 @@ export function refineTransferPairs(snapshot,rows,accounts) {
   return {likelyPairs};
 }
 
+export const PROCESSOR_SWEEP_LOOKBACK_DAYS = 14;
+
 // Sales coverage nominates an unmatched sweep, never proves it. Use all bank
 // payouts in the window so a second payout cannot reuse the same sales capacity.
 export function processorSweepEstimates(rows,accounts) {
@@ -174,7 +176,7 @@ export function processorSweepEstimates(rows,accounts) {
     const salesIn=indexed(sales),needIn=indexed(payouts);
     let prior=0n,left=0;
     for(const row of payouts) {
-      const from=new Date(Date.parse(row.posted_on)-14*86400000).toISOString().slice(0,10);
+      const from=new Date(Date.parse(row.posted_on)-PROCESSOR_SWEEP_LOOKBACK_DAYS*86400000).toISOString().slice(0,10);
       while(left<payouts.length && payouts[left].posted_on<from)prior-=BigInt(payouts[left++].amount_minor);
       const amount=salesIn(from,row.posted_on),need=needIn(from,row.posted_on);
       const available=amount>prior?amount-prior:0n,covered=available<BigInt(row.amount_minor)?available:BigInt(row.amount_minor);

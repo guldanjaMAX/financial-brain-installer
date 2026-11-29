@@ -1,19 +1,23 @@
 /** Reversible coordination of temporary, current-user Windows daily tasks. */
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { realpathSync } from "node:fs";
+import { accessSync, constants, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { win32 } from "node:path";
-import { parseWindowsTaskInventory } from "./daily-refresh-scheduler.mjs";
+import { readWindowsTaskInventory, windowsTaskAbsenceConfirmed, windowsTaskIdentity } from "./daily-refresh-scheduler.mjs";
 
 import { decodeWindowsTaskXml, withWindowsTaskMutationLock } from "./windows-task-contract.mjs";
 
-const BRIDGE_NAME = /^\\Financial Brain\\daily-refresh-[0-9a-f]{16}$/u;
+const BRIDGE_PATH_PREFIX = "\\Financial Brain\\daily-refresh-";
+const BRIDGE_FOLDER = "\\financial brain\\";
+const BRIDGE_NAME = /^\\financial brain\\daily-refresh-[0-9a-f]{16}$/u;
+const isBridgeName = name => typeof name === "string" && BRIDGE_NAME.test(windowsTaskIdentity(name));
+const sameTask = (left, right) => windowsTaskIdentity(left) === windowsTaskIdentity(right);
 const SID = /^S-1-\d+(?:-\d+)+$/u;
 const HASH = /^sha256:[a-f0-9]{64}$/u;
 export class WindowsDailyTaskRepairRequired extends Error {
   constructor(taskName = null, { unrecognized = false } = {}) {
-    const exactTask = BRIDGE_NAME.test(taskName || "") ? `Task Scheduler task "${taskName}"` : "The old daily task in Task Scheduler";
+    const exactTask = isBridgeName(taskName) ? `Task Scheduler task "${taskName}"` : "The old daily task in Task Scheduler";
     super(unrecognized
       ? `${exactTask} binds this Brain but was not created by the installer. ` +
         "Back up its XML in Task Scheduler, remove only this task, then rerun the update. Nothing was changed."
@@ -39,7 +43,7 @@ function binding(domain, manifestPath, sid) {
   if (typeof domain !== "string" || domain.length > 253 ||
       !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u.test(domain) ||
       typeof manifestPath !== "string" || !manifestPath || !SID.test(sid)) throw repair();
-  const name = `\\Financial Brain\\daily-refresh-${digest("daily-refresh-v1", domain, sid).slice(0, 16)}`;
+  const name = BRIDGE_PATH_PREFIX + digest("daily-refresh-v1", domain, sid).slice(0, 16);
   return { name, hash: `sha256:${digest("bridge-binding-v1", domain, manifestPath, sid, name)}` };
 }
 
@@ -57,7 +61,7 @@ export function sameManifestFile(taskPath, manifestPath, { platform = process.pl
   } catch { return false; }
 }
 
-function boundLoadKeys(entry, manifestPath) {
+function boundLoadInvocation(entry, manifestPath) {
   // A substring in a comment, string, or opaque PowerShell program is not
   // execution proof. Recognize only a complete literal load invocation; an
   // unrecognized prose-generated program needs explicit supervised repair.
@@ -75,10 +79,21 @@ function boundLoadKeys(entry, manifestPath) {
   return tokens.length === 5 &&
     (tokens[0] === "brain" || (win32.isAbsolute(tokens[0]) && /^brain\.(?:cmd|exe)$/iu.test(win32.basename(tokens[0])))) &&
     tokens[1] === "load" && sameManifestFile(tokens[2], manifestPath) && tokens[3] === "--only" &&
-    /^[a-z][a-z0-9_]*(?:,[a-z][a-z0-9_]*)*$/u.test(tokens[4]) ? tokens[4].split(",") : null;
+    /^[a-z][a-z0-9_]*(?:,[a-z][a-z0-9_]*)*$/u.test(tokens[4])
+    ? { runner: tokens[0], keys: tokens[4].split(",") } : null;
 }
 
-const actionBinds = (entry, manifestPath) => Boolean(boundLoadKeys(entry, manifestPath));
+const actionBinds = (entry, manifestPath) => Boolean(boundLoadInvocation(entry, manifestPath));
+
+function bridgeRunnerUsable(path) {
+  // A bare command relies on the task's own PATH, which may differ from the
+  // interactive owner's PATH. A resolved file in this process proves little.
+  if (!path || !win32.isAbsolute(path)) return false;
+  try {
+    accessSync(path, constants.R_OK);
+    return statSync(path).isFile();
+  } catch { return false; }
+}
 
 function observe(taskName, serialized) {
   const principals = singleTag(serialized, "Principals");
@@ -132,16 +147,17 @@ export function createNativeWindowsBridgeAdapter({ spawn = spawnSync, environmen
     }); } catch { throw repair(); }
     if (!result || result.error || result.signal || result.status === null) {
       const error = repair();
+      error.operationInterrupted = true;
       error.message = "The Windows bridge operation timed out or was interrupted; its outcome is unknown. Keep the recovery receipt and inspect the task before retrying.";
       throw error;
     }
     return result;
   };
   const tasks = (args) => run("schtasks.exe", args);
+  const taskInventory = () => tasks(["/Query", "/FO", "CSV", "/NH"]);
   const names = () => {
-    const result = tasks(["/Query", "/FO", "CSV", "/NH"]);
-    if (result?.status !== 0) throw repair();
-    try { return [...new Set(parseWindowsTaskInventory(result.stdout))]; } catch { throw repair(); }
+    const result = taskInventory();
+    try { return readWindowsTaskInventory(result); } catch { throw repair(); }
   };
   const currentSid = () => {
     const result = run("whoami.exe", ["/user", "/fo", "csv", "/nh"]);
@@ -150,10 +166,13 @@ export function createNativeWindowsBridgeAdapter({ spawn = spawnSync, environmen
     return match[1];
   };
   const read = (name) => {
-    if (!BRIDGE_NAME.test(name)) throw repair();
+    if (!isBridgeName(name)) throw repair();
     const result = tasks(["/Query", "/TN", name, "/XML"]);
     if (result?.status !== 0) {
-      if (!names().includes(name)) return null;
+      const inventory = taskInventory();
+      try {
+        if (windowsTaskAbsenceConfirmed(name, result, inventory, { spawn, systemRoot, environment: env })) return null;
+      } catch { throw repair(); }
       throw repair();
     }
     try {
@@ -178,10 +197,12 @@ export function createNativeWindowsBridgeAdapter({ spawn = spawnSync, environmen
     } catch { throw repair(); }
   };
   const mutate = (name, expected, args) => withWindowsTaskMutationLock(home,
-    { id: `bridge-${digest(name)}` }, () => {
+    // Reuse the lock ID from releases that only accepted the canonical spelling.
+    { id: `bridge-${digest(BRIDGE_PATH_PREFIX + windowsTaskIdentity(name).slice(BRIDGE_PATH_PREFIX.length))}` }, () => {
       if (!expected) throw repair();
       const current = read(name);
-      if (!current || ["task_name", "principal", "enabled", "definition", "legacy_definition", "action"]
+      if (!current || !isBridgeName(expected.task_name) || !sameTask(current.task_name, expected.task_name) ||
+        ["principal", "enabled", "definition", "legacy_definition", "action"]
         .some(key => current[key] !== expected[key])) throw repair();
       // Task Scheduler has no atomic compare-and-change/delete. This fresh
       // comparison runs under our lock immediately before the native action.
@@ -192,10 +213,13 @@ export function createNativeWindowsBridgeAdapter({ spawn = spawnSync, environmen
     inventory() {
       const sid = currentSid();
       const entries = [];
+      const seen = new Set();
       let ignored = 0;
       for (const name of names()) {
-        if (!name.startsWith("\\Financial Brain\\")) continue;
-        if (!BRIDGE_NAME.test(name)) { ignored += 1; continue; }
+        const identity = windowsTaskIdentity(name);
+        if (!identity.startsWith(BRIDGE_FOLDER) || seen.has(identity)) continue;
+        seen.add(identity);
+        if (!BRIDGE_NAME.test(identity)) { ignored += 1; continue; }
         const entry = read(name);
         if (!entry) throw repair();
         if (entry.principal !== sid) { ignored += 1; continue; }
@@ -214,7 +238,7 @@ export function createNativeWindowsBridgeAdapter({ spawn = spawnSync, environmen
 }
 
 function validateReceipt(entry) {
-  if (!BRIDGE_NAME.test(entry?.task_name) || !SID.test(entry?.principal) ||
+  if (!isBridgeName(entry?.task_name) || !SID.test(entry?.principal) ||
       !HASH.test(entry?.binding_hash) || !HASH.test(entry?.definition_hash) ||
       typeof entry?.prior_enabled !== "boolean" ||
       !Number.isFinite(Date.parse(entry?.recorded_at)) ||
@@ -235,32 +259,38 @@ export function createWindowsUpdateBridgeGuard(options = {}) {
   const target = () => binding(options.domain, options.manifestPath, adapter.currentSid());
   const fingerprint = (entry, bound) => {
     if (typeof entry.definition !== "string" || !entry.definition) throw repair();
-    return `sha256:${digest("bridge-definition-v2", bound.hash, entry.task_name, entry.principal, entry.definition)}`;
+    // Keep the original installer spelling in the hash so saved receipts
+    // still authenticate the exact definition regardless of lookup casing.
+    return `sha256:${digest("bridge-definition-v2", bound.hash, bound.name, entry.principal, entry.definition)}`;
   };
   const checked = (entry, { absent = false } = {}) => {
     validateReceipt(entry);
     const bound = target();
-    if (bound.name !== entry.task_name || bound.hash !== entry.binding_hash) throw repair();
+    if (!sameTask(bound.name, entry.task_name) || bound.hash !== entry.binding_hash) throw repair();
     const current = adapter.read(entry.task_name);
     if (!current && absent) return null;
-    if (!current || current.principal !== entry.principal || typeof current.enabled !== "boolean" ||
+    if (!current || !isBridgeName(current.task_name) || !sameTask(current.task_name, bound.name) ||
+        current.principal !== entry.principal || typeof current.enabled !== "boolean" ||
         !actionBinds(current, options.manifestPath)) throw repair();
     // Old receipts remain exact-byte bound to their v1 placeholder. Never
     // upgrade their authorization from a freshly observed replacement task.
     const legacyHash = typeof current.legacy_definition === "string"
-      ? `sha256:${digest("bridge-definition-v1", bound.hash, current.task_name, current.principal, current.legacy_definition)}` : null;
+      ? `sha256:${digest("bridge-definition-v1", bound.hash, bound.name, current.principal, current.legacy_definition)}` : null;
     if (fingerprint(current, bound) !== entry.definition_hash && legacyHash !== entry.definition_hash) throw repair();
     return current;
   };
   return {
-    observe(receipts, { baseline = false } = {}) {
+    observe(receipts, { baseline = false, checkRunner = false } = {}) {
       return receipts.flatMap(entry => {
         const current = checked(entry, { absent: !baseline || ["retiring", "retired"].includes(entry.state) });
         const enabled = baseline ? entry.prior_enabled : current?.enabled;
-        return enabled ? [{
+        if (!enabled) return [];
+        const invocation = current && boundLoadInvocation(current, options.manifestPath);
+        return [{
           schedule: current ? dailyBridgeSchedule(current.definition) : null,
-          keys: current ? boundLoadKeys(current, options.manifestPath) : [],
-        }] : [];
+          keys: current ? invocation?.keys ?? null : [],
+          ...(checkRunner ? { runnerUsable: bridgeRunnerUsable(invocation?.runner) } : {}),
+        }];
       });
     },
     inventory() {
@@ -270,7 +300,7 @@ export function createWindowsUpdateBridgeGuard(options = {}) {
       const entries = [];
       let ignored = inventory.ignored;
       for (const entry of inventory.entries) {
-        if (entry.task_name !== bound.name) {
+        if (!sameTask(entry.task_name, bound.name)) {
           // Even a differently named task cannot be silently ignored if its
           // literal action points at this manifest or Brain.
           if (actionBinds(entry, options.manifestPath) ||
@@ -285,18 +315,18 @@ export function createWindowsUpdateBridgeGuard(options = {}) {
     },
     capture(inventory, prior = []) {
       const receipts = prior.map((entry) => ({ ...validateReceipt(entry) }));
-      if (new Set(receipts.map((entry) => entry.task_name)).size !== receipts.length) throw repair();
+      if (new Set(receipts.map((entry) => windowsTaskIdentity(entry.task_name))).size !== receipts.length) throw repair();
       // Never replace an old authorization with the freshly inventoried task.
       for (const saved of receipts) checked(saved, { absent: ["retiring", "retired"].includes(saved.state) });
       for (const entry of inventory.entries) {
-        const saved = receipts.find((receipt) => receipt.task_name === entry.task_name);
+        const saved = receipts.find((receipt) => sameTask(receipt.task_name, entry.task_name));
         if (saved) {
           if (saved.principal !== entry.principal || saved.state === "retired") throw repair();
         } else {
           if (!actionBinds(entry, options.manifestPath)) throw repair(entry.task_name, { unrecognized: true });
           const bound = target();
-          if (entry.task_name !== bound.name || entry.principal !== adapter.currentSid()) throw repair();
-          receipts.push({ task_name: entry.task_name, principal: entry.principal,
+          if (!sameTask(entry.task_name, bound.name) || entry.principal !== adapter.currentSid()) throw repair();
+          receipts.push({ task_name: bound.name, principal: entry.principal,
             binding_hash: bound.hash, definition_hash: fingerprint(entry, bound),
             action_mentions_brain: entry.action_mentions_brain, action_mentions_load: entry.action_mentions_load,
             prior_enabled: entry.enabled, recorded_at: now().toISOString(), state: "observed" });
@@ -337,7 +367,13 @@ export function createWindowsUpdateBridgeGuard(options = {}) {
         if (!entry.prior_enabled || !["disabling", "paused"].includes(entry.state)) continue;
         try {
           const expected = checked(entry);
-          if (expected.enabled === false) adapter.setEnabled(entry.task_name, true, { expected });
+          if (expected.enabled === false) {
+            try { adapter.setEnabled(entry.task_name, true, { expected }); }
+            catch (error) {
+              // Only exact readback can settle an enable whose reply was lost.
+              if (!error?.operationInterrupted) throw error;
+            }
+          }
           if (checked(entry).enabled !== true) throw repair();
           entry.state = "restored";
           persist();

@@ -382,6 +382,7 @@ if (!SCAN_ONLY && packMetadata) {
 // no plaintext in this file.
 const forbidden = files.filter((path) =>
   /^(HANDOFF|WORKLOG)\.md$/i.test(path) ||
+  /(^|\/)financial-brain-google-client\.json$/i.test(path) ||
   /(^|\/)(instances|eval\/baselines)(\/|$)/i.test(path) ||
   (/^eval\/golden\//i.test(path) && path !== "eval/golden/TEMPLATE.golden.json") ||
   /readiness|\.brain-(?:migration|ingest|drive-live-fixture)|brain-support-|support-bundle/i.test(path) ||
@@ -430,6 +431,8 @@ const expected = [
   "connectors/imessage.mjs",
   "connectors/iphone-backup.mjs",
   "connectors/google-auth.mjs",
+  "connectors/google-company-client.json",
+  "connectors/google-connect-client.mjs",
   "connectors/calendar-delivery.mjs",
   "connectors/google-calendar.mjs",
   // Calendar cancellations are a metadata overlay that keeps the stored record;
@@ -442,6 +445,9 @@ const expected = [
   "connectors/zoom.mjs",
   "connectors/whatsapp.mjs",
   "docs/ARCHITECTURE.md",
+  "docs/google-oauth-setup.md",
+  "docs/google-free-routes/OWNER-SETUP.md",
+  "operations/google-connection.mjs",
   "docs/drive-incremental-recovery.md",
   "docs/account-kind-reviews.md",
   "docs/COMPETITIVE-BENCHMARK.md",
@@ -570,6 +576,7 @@ const expected = [
   "operations/migration-ledger.mjs",
   "operations/upgrade-bookmark.mjs",
   "operations/daily-refresh-plan.mjs",
+  "operations/daily-catchup.mjs",
   "operations/daily-refresh-run.mjs",
   "operations/bank-feed-daily.mjs",
   "operations/bank-feed-status.mjs",
@@ -584,12 +591,16 @@ const expected = [
   // allowlisted environment, no captured output, no manifest or token handoff.
   "operations/windows-update-signin.mjs",
   "operations/windows-update-signin-cli.mjs",
+  "operations/windows-wrangler-keyring.mjs",
   "operations/feed-folders.mjs",
   "operations/wrangler-oauth.mjs",
   "operations/wrangler-runtime-contract.mjs",
   "operations/claude-workspace.mjs",
   "operations/claude-skill.mjs",
   "operations/local-assistant-repair.mjs",
+  "operations/repair/guard.mjs",
+  "operations/repair/ledger.mjs",
+  "operations/repair/runner.mjs",
   // Generic read-only continuity auditor. Reviewed 2026-09-11 for local path,
   // manifest/resource/source identity, credential-store error, and ambient
   // environment disclosure. Its public report is constrained to fixed status,
@@ -748,6 +759,7 @@ const expected = [
   "scripts/runtime-identity-receipt.mjs",
   "scripts/verify-package-bundles.mjs",
   "scripts/verify-release-assets.mjs",
+  "scripts/set-google-company-client.mjs",
   "tools/preflight.ps1",
   "tools/preflight.sh",
   "worker/src/lib/vector-fence-probe.js",
@@ -870,6 +882,8 @@ const expected = [
   "migrations/d1/0068_plaid_pending_observation_retirement.sql",
   "migrations/d1/0069_fin_transactions_uid_index.sql",
   "migrations/d1/0070_owner_removals.sql",
+  "migrations/d1/0071_support_session_signout.sql",
+  "migrations/d1/0072_gmail_saved_proof_witness.sql",
   "operations/bank-access-wrapping-key.mjs",
   // Generic owner-present bank secret custody. Reviewed 2026-09-17: takes only
   // injected list, write, and hidden-prompt callbacks; refuses ambient values
@@ -877,14 +891,18 @@ const expected = [
   "operations/bank-feed-owner-secrets.mjs",
   "operations/bank-provider-command.mjs",
   "operations/custom-api-clipboard.mjs",
+  "operations/custom-api-known-moves.mjs",
   "operations/bootstrap-status.mjs",
   // Generic local timing helper. It receives only injected clock/scheduler
   // callbacks and timestamps, with no filesystem, credential, network, or
   // instance inputs.
   "operations/continuous-observation-clock.mjs",
   "operations/cloudflare-account-bootstrap.mjs",
+  "operations/cloudflare-device-approval.mjs",
   "operations/cloudflare-keyring-guidance.mjs",
   "operations/cloudflare-oauth-session.mjs",
+  "operations/wrangler-named-device-cli.mjs",
+  "operations/wrangler-named-device.mjs",
   // Saves the Brain address next to the install record (atomic write, mode 0600);
   // reads no credential and calls no network. Listed at 0.4.30 integration.
   "operations/brain-domain-save.mjs",
@@ -990,8 +1008,11 @@ const expected = [
   "operations/update-scheduler-inventory.mjs",
   "operations/update-selfcheck.mjs",
   "operations/owner-checklist.mjs",
+  "operations/answer-selfcheck.mjs",
   "operations/folder-retirement.mjs",
   "operations/folder-scheduler.mjs",
+  "operations/imessage-capture-proof.mjs",
+  "operations/imessage-capture-repair.mjs",
   "operations/imessage-scheduler.mjs",
   "operations/whatsapp-daemon.mjs",
   "operations/whatsapp-drain-scheduler.mjs",
@@ -1001,6 +1022,7 @@ const expected = [
   // aggregate SELECT through injected read-only callbacks.
   "operations/aggregate-field-observer.mjs",
   "operations/answer-route-proof.mjs",
+  "operations/install-smoke-reading.mjs",
   "operations/cloudflare-recovery-adapter.mjs",
   "operations/locked-wrangler-runtime.mjs",
   "operations/package-bundle-verifier.mjs",
@@ -1015,6 +1037,7 @@ const expected = [
   "report.mjs",
   "skills/financial-brain-technician/SKILL.md",
   "support-journal.mjs",
+  "support-send.mjs",
   "support-recovery.mjs",
   "templates/brain.manifest.json",
   "templates/owner-contract/answer-contract-v1.md",
@@ -1119,6 +1142,7 @@ const expected = [
   "worker/src/lib/money-query-contract.js",
   "worker/src/lib/money-query-plan.js",
   "worker/src/lib/money-query.js",
+  "worker/src/lib/answer-selfcheck.js",
   "worker/src/lib/money-query-quality.js",
   "worker/src/lib/money-query-risk.js",
   "worker/src/lib/money-query-confidence.js",
@@ -1259,6 +1283,8 @@ const dependencyMismatch = SCAN_ONLY ? [] : [...reviewedBundles].filter(([name, 
 );
 const requiredGitIgnored = [
   ".brain-admin-key",
+  "financial-brain-google-client.json",
+  "connectors/financial-brain-google-client.json",
   ".brain-admin-key.tmp-deadbeef",
   ".brain-curated-sync-plan.json",
   ".brain-curated-sync-ledger.json",
@@ -1386,7 +1412,7 @@ let packedBundleFailure = bundleMetadataFailure;
 const packageProbeDirectory = SCAN_ONLY ? null : mkdtempSync(join(tmpdir(), "brain-package-probe-"));
 if (packageProbeDirectory) try {
   // An allowlisted directory bypasses the root Git ignore rules in npm's
-  // packer. Exercise the actual files entries with inert checkpoint canaries.
+  // packer. Exercise the actual files entries with inert private-file canaries.
   const checkpointProbe = join(packageProbeDirectory, "calendar-checkpoint");
   mkdirSync(join(checkpointProbe, "connectors", "._brain-ingest"), { recursive: true });
   writeFileSync(join(checkpointProbe, "package.json"), JSON.stringify({
@@ -1394,8 +1420,9 @@ if (packageProbeDirectory) try {
   }));
   writeFileSync(join(checkpointProbe, ".gitignore"), readFileSync(join(ROOT, ".gitignore")));
   const canary = "connectors/._brain-ingest/.brain-ingest-calendar.json.delivery";
+  const googleKit = "connectors/financial-brain-google-client.json";
   const control = "connectors/synthetic-control.mjs";
-  for (const path of [canary, canary + ".tmp-fixture", control]) writeFileSync(join(checkpointProbe, path), "");
+  for (const path of [canary, canary + ".tmp-fixture", googleKit, control]) writeFileSync(join(checkpointProbe, path), "");
   const preview = spawnSync("npm", ["pack", "--dry-run", "--json", "--ignore-scripts"], {
     cwd: checkpointProbe, encoding: "utf8", shell: process.platform === "win32", timeout: 60_000,
   });
@@ -1404,6 +1431,7 @@ if (packageProbeDirectory) try {
   if (!probeFiles.includes(control) || probeFiles.some((path) => path.startsWith(canary))) {
     throw new Error("Calendar checkpoint pack probe did not exclude private state");
   }
+  if (probeFiles.includes(googleKit)) throw new Error("The private Google install kit file would ship");
 
   const actualPack = spawnSync(
     "npm",
@@ -1881,7 +1909,7 @@ if (packed.status !== 0 || (!SCAN_ONLY && !files.length) || forbidden.length || 
   }
   if (packedBundleFailure) console.error(`strict bundled dependency verification failed: ${packedBundleFailure}`);
   if (gitIgnoreFailures.length) {
-    console.error(`private admin-key paths are not ignored by Git: ${gitIgnoreFailures.join(", ")}`);
+    console.error(`private paths are not ignored by Git: ${gitIgnoreFailures.join(", ")}`);
   }
   if (privatePathMatches.length) {
     console.error(`source-instance identity appears in a tracked path: ${privatePathMatches.join(", ")}`);

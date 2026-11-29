@@ -115,17 +115,26 @@ for (const platform of ["darwin", "win32"]) {
       if (platform === "win32") assert.doesNotMatch(error.message, /\bbrain daily on\b/u);
       return true;
     });
+    const routeEvents = [];
     let runs = 0, reads = 0;
     const result = await runDailyRefreshCli(f.path, {
       ...settings,
       inspectSchedule: () => ({ installed: true, enabled: true, state: { definition }, plan_matches_registered_definition: true }),
-      acquireLock: () => ({ assertOwned() {}, release() {} }), readUpdateTransaction: () => null, writeReceipt() {},
+      brainModule: { async resumeClaudeRouteAfterCommand(command, args) {
+        assert.equal(command, "daily");
+        assert.deepEqual(args, ["run", f.path]);
+        routeEvents.push("proof");
+        return { ready: false, reason: "claude_code_running" };
+      } },
+      acquireLock: () => ({ assertOwned() {}, release() { routeEvents.push("release"); } }),
+      readUpdateTransaction: () => null, writeReceipt() {},
       runSource: async () => { runs++; return { status: "complete" }; },
       readFreshness: async () => ({ second: { last_successful_run_at: ++reads === 1 ? "2026-11-01T18:05:06.789Z" : fixed.toISOString() } }),
       now: () => new Date(fixed),
     });
     assert.equal(result.status, "complete");
     assert.equal(runs, 1);
+    assert.deepEqual(routeEvents, ["release", "proof"]);
   });
 }
 

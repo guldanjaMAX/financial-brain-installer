@@ -5,9 +5,10 @@ import { calendarDeliveryDigest, sendCalendarWindows } from "./connectors/calend
 import { markCalendarCancellations, pendingCalendarCancellations } from './operations/calendar-cancellations.mjs';
 import { processGmailEntries, gmailDeadlineError, gmailDeadlineSleep } from "./operations/gmail-entry.mjs";
 import { createGmailQuota, GMAIL_QUOTA_EXHAUSTED, GMAIL_QUOTA_PAUSE } from "./operations/gmail-quota.mjs";
-import { gmailFailureMessage } from "./operations/gmail-failure.mjs";
+import { gmailFailureMessage, GMAIL_REVIEW_ACTION } from "./operations/gmail-failure.mjs";
 import { planGmailParts, acceptGmailPart, clearGmailParts } from "./operations/gmail-part-progress.mjs";
-import { SOURCE_INVENTORY_HELP_URL } from "./operations/source-inventory-pages.mjs";
+import { collectBoundedInventory, inventoryPageFailure, requestInventoryPage,
+  SOURCE_INVENTORY_HELP_URL, sourceInventoryAction, sourceInventoryDiagnostic } from "./operations/source-inventory-pages.mjs";
 import { readCurrentIngestParts, revalidateIngestProgress } from "./operations/ingest-part-proof.mjs";
 /**
  * brain — provision and manage a client-owned brain install.
@@ -48,7 +49,7 @@ import {
   openUpdateSelfcheck, sourceSelfcheckRows, updateSelfcheckMessage, UPDATE_SELFCHECK_RECEIPT_FAILED,
 } from "./operations/update-selfcheck.mjs";
 import {
-  acceptanceDiagnostics, ownerAcceptanceRows, ownerDailyRow, ownerDoctorRow, ownerSelfcheckRows, ownerSourceRows, ownerUpdateRows,
+  acceptanceDiagnostics, ownerAcceptanceRows, ownerDailyRefreshRow, ownerDoctorRow, ownerSelfcheckRows, ownerSourceRows, ownerUpdateRows,
 } from "./operations/owner-checklist.mjs";
 import { basename, delimiter, isAbsolute, join, dirname, relative, resolve, sep, posix } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -104,6 +105,7 @@ import {
 import { ingestEnvelopeValidationError } from "./worker/src/lib/ingest-envelope.js";
 import { normalizeSourceOriginalReceipt } from "./worker/src/lib/source-original-binding.js";
 import { customApiMoveMessage } from "./worker/src/lib/custom-api-visibility.js";
+import { applyCustomApiKnownMove } from "./operations/custom-api-known-moves.mjs";
 import {
   acknowledgeOcrPageRequests,
   createOcrCallback,
@@ -122,6 +124,7 @@ import {
   BrainLifecycleLockError,
   BRAIN_LIFECYCLE_PARENT_ENV,
   adoptParentBrainLifecycleLock,
+  brainIdentityFromManifest,
   withBrainLifecycleLock,
   withBrainLifecycleLockWait,
 } from "./operations/brain-lifecycle-lock.mjs";
@@ -146,6 +149,7 @@ import {
 import { dailyRefreshIdentity, dailyRefreshPrincipal, planDailyRefresh } from "./operations/daily-refresh-plan.mjs";
 import {
   clearDailyRefreshUpdateTransaction,
+  DAILY_WINDOWS_SIGN_IN_COPY,
   installDailyRefreshSchedule,
   pauseDailyRefreshSchedule,
   readDailyRefreshUpdateTransaction,
@@ -283,7 +287,10 @@ async function firstSourceFileLib() {
 async function windowsNativeArchitectureLib() {
   return await import("./operations/windows-native-architecture.mjs");
 }
-import { authorize, fetchConnectedAccountEmail, inspectGoogleTokenStorage, loadTokens, loadTokensReadOnly, saveTokens, createTokenProvider, tokenStorageDescription, tokenStorageStatus, SCOPES, DEFAULT_PORT, openBrowser } from "./connectors/google-auth.mjs";
+import { authorize, readDesktopOAuthClient, fetchConnectedAccountEmail, inspectGoogleTokenStorage, loadTokens, loadTokensReadOnly, saveTokens, createTokenProvider, tokenStorageDescription, tokenStorageStatus, SCOPES, DEFAULT_PORT, openBrowser } from "./connectors/google-auth.mjs";
+import { GOOGLE_INSTALL_KIT_FILENAME, GOOGLE_INSTALL_KIT_PACKAGE_EXCLUSION, GOOGLE_MANUAL_SETUP, readGoogleInstallKit,
+  selectGoogleConnectClient, requireProtectedGoogleConnectStore } from "./connectors/google-connect-client.mjs";
+import { cmdGoogleConnection, googleTestingReminder } from "./operations/google-connection.mjs";
 import {
   redact as redactConfirmedSecrets,
   scanEnvelope as scanEnvelopeSecrets,
@@ -306,6 +313,8 @@ import {
 import {
   runAll as doctorRunAll,
   summarize as doctorSummarize,
+  failedDoctorCheck,
+  withDoctorCheck,
   bankFeedRedirectUri,
   plaidOwnerReturnAddressCard,
   checkBankFeedRedirect,
@@ -327,10 +336,14 @@ import {
   SUPPORT_ERROR_CODES,
   clearSupportJournal,
   exportSupportJournal,
+  openRepairLedger,
   previewSupportJournal,
   productRelativeFingerprint,
   recordSupportEvent,
 } from "./support-journal.mjs";
+import { readHelpReviewInput, runSupportSend } from "./support-send.mjs";
+import { assertNotInRepair, REPAIR_IN_FLIGHT_ENV } from "./operations/repair/guard.mjs";
+import { REPAIR_REGISTRY, runRepair } from "./operations/repair/runner.mjs";
 import { SUPPORT_RECOVERY_CATALOG, renderSupportRecovery, supportRecovery } from "./support-recovery.mjs";
 import { renderCliCommands } from "./operations/cli-guidance.mjs";
 import { quotePowerShellArgument, quotePosixArgument } from "./operations/command-display.mjs";
@@ -362,6 +375,7 @@ import {
   prepareFeedRemoval,
   uploadFolderEntriesOf,
 } from "./operations/feed-folders.mjs";
+import { PART_B_RECEIPT_MISSING_REASONS } from "./components/brain-mcp-timing.mjs";
 import { writeClaudeWorkspaceGuide, writeCodexWorkspaceGuide, classifySessionFolder } from "./operations/claude-workspace.mjs";
 import {
   CLAUDE_CODE_FULL_EXIT_CARD,
@@ -457,6 +471,7 @@ import {
   technicianPlan,
 } from "./operations/technician-setup.mjs";
 import { fetchBrainWithAdminKey, guardBrainAdminFetch, secureBrainRequestUrl } from "./components/brain-http.mjs";
+import { readAnswerSelfcheck } from "./operations/answer-selfcheck.mjs";
 import { documentResponseConfidence } from "./worker/src/lib/confidence.js";
 import { ownerEvidenceNote, ownerOutputText } from './worker/src/lib/owner-evidence.js';
 import { legacyDocumentResponse } from './worker/src/lib/document-answer.js';
@@ -586,6 +601,7 @@ class Fatal extends Error {}
 // Keep it distinct so the upgrade catch cannot write a misleading history row
 // or append bookmark and rerun guidance that contradicts the refusal itself.
 class UpdateBacklogQueuedRefusal extends Fatal {}
+class SetupPlanDeclined extends Fatal {}
 /** A Fatal whose message is a JSON receipt, for the --json command paths. */
 class JsonFatal extends Fatal {
   constructor(payload) {
@@ -788,17 +804,19 @@ function recordSupportFailure(error, {
   // These machine-readable audits promise a filesystem-zero boundary,
   // including failure paths. Do not create a local support journal entry.
   if (!command || command === "support" ||
-      command === "machine-continuity" || command === "ocr-preflight" ||
+      command === "machine-continuity" || command === "ocr-preflight" || command === "google-connection" ||
       command === "provenance-assess" || command === "update-preview" ||
       command === "ingest-file-preview") return null;
   const errorCode = supportErrorCode(error, { command, unexpected });
   try {
     const productRelativeLocation = supportProductRelativeLocation(error);
+    const doctorCheck = unexpected && command === "doctor" ? failedDoctorCheck(error) : undefined;
     const input = {
       command,
       source: supportSourceForCommand(command),
       errorCode,
       ...(productRelativeLocation ? { productRelativeLocation } : {}),
+      ...(doctorCheck ? { doctorCheck } : {}),
     };
     return { eventId: record(input).event_id, errorCode };
   } catch {
@@ -1334,6 +1352,13 @@ export async function promptForCloudflareOAuthAccount(request, options = {}) {
   write("  This Cloudflare sign-in can reach more than one account.");
   write("  Choose the account that should own this Brain. Nothing has been created yet.");
   write("");
+  if (options.numbered) {
+    accounts.forEach((account, index) => write(`    ${index + 1}. ${account.name} (${account.id})`));
+    write("");
+    const answer = String(await askFn("Cloudflare account number", "")).trim();
+    if (!answer) return "";
+    return /^[1-9][0-9]*$/.test(answer) ? accounts[Number(answer) - 1]?.id ?? "invalid" : "invalid";
+  }
   for (const account of accounts) write(`    ${account.id}  ${account.name}`);
   write("");
   return String(await askFn("Cloudflare account id", "")).trim();
@@ -1352,12 +1377,43 @@ export function cloudflareOAuthFailureMessage(error, {
   resumeCommand = null,
   recoveryCommand = null,
   platformName = error?.platformName ?? process.platform,
+  browserOnly = false,
 } = {}) {
   const code = error instanceof CloudflareOAuthSessionError
     ? error.code
     : "CLOUDFLARE_OAUTH_UNAVAILABLE";
   const vectorizeScopeMissing = isWranglerVectorizeScopeMissing(error);
   const workersSubdomainScopeMissing = isWranglerWorkersSubdomainScopeMissing(error);
+  if (browserOnly && error?.phase !== "provision" && error?.requiredSurface) {
+    const surface = {
+      account: "account details",
+      accounts: "the account list",
+      workers: "Worker scripts",
+      workers_subdomain: "the account's workers.dev address",
+      d1: "D1 databases",
+      vectorize: "Vectorize indexes",
+      r2: "R2 buckets",
+      workers_ai: "Workers AI models",
+    }[error.requiredSurface];
+    if (surface) {
+      const stopped = error.reservationAttempted === true
+        ? "Provisioning stopped. The web address is not verified."
+        : error.requiredSurface === "workers_subdomain" && code !== "CLOUDFLARE_OAUTH_SCOPE_MISSING"
+          ? "Provisioning did not start."
+          : "Nothing was created.";
+      if (code === "CLOUDFLARE_OAUTH_SCOPE_MISSING") {
+        return `Cloudflare refused browser sign-in access to ${surface}. ${stopped} Ask the technician to check that permission on the selected account before retrying. Issue: ${code}.`;
+      }
+      if (code === "CLOUDFLARE_OAUTH_REAUTH_REQUIRED") {
+        const account = error.selectedAccountId ? " for the selected account" : "";
+        return `Cloudflare did not accept the browser approval when checking ${surface}. ${stopped} Ask the technician to verify the approval${account} before retrying. Issue: ${code}.`;
+      }
+      return `Could not verify ${surface}. ${stopped} Retry when Cloudflare is responding, or ask the technician if the check still fails. Issue: ${code}.`;
+    }
+  }
+  if (browserOnly && vectorizeScopeMissing) {
+    return `Cloudflare refused browser sign-in access to Vectorize. Ask the technician to check access on the selected account before retrying. Issue: ${code}.`;
+  }
   // The Windows limitation does not depend on whether this invocation was
   // allowed to offer recovery. Agent-driven setup and update have it too.
   const windowsRecoveryUnavailable = platformName === "win32";
@@ -1411,6 +1467,7 @@ export function cloudflareOAuthFailureMessage(error, {
     "Cloudflare sign-in could not be verified safely. Nothing was changed. Check the network and the selected Cloudflare account, then rerun the same command.";
   if (vectorizeScopeMissing || workersSubdomainScopeMissing) return `${recovery} Issue: ${code}.` +
     (workersSubdomainScopeMissing ? ` Cloudflare: ${maskedSubdomainMessage(error.providerMessage || error.message)}. Help: https://financialbrain.ai/help/REMOTE_PERMISSION_DENIED` : "");
+  if (browserOnly) return `${recovery} Issue: ${code}.`;
   return `${recovery} Issue: ${code}. ` + (platformName === "win32"
     ? "If the same command fails again, stop and ask the technician; this command will not ask you to type a key."
     : "If browser sign-in remains unavailable, the installer can offer recovery API-token access.");
@@ -1614,6 +1671,7 @@ export async function withCloudflareControlCredential(action, options = {}) {
       const holder = {
         buffer: session.token,
         source: "wrangler-oauth",
+        browserOnly: options.browserOnly === true,
         profile: session.profile,
         machineReadable: false,
         announced: true,
@@ -1649,6 +1707,7 @@ export async function withCloudflareControlCredential(action, options = {}) {
     resumeCommand: options.resumeCommand || null,
     recoveryCommand: options.recoveryCommand || null,
     platformName: options.platform ?? oauthSessionOptions.platformName ?? process.platform,
+    browserOnly: options.browserOnly === true,
   };
   const windowReauth = failureOptions.platformName === "win32" && oauthSessionOptions.windowsSignInWindow === true &&
     !((oauthSessionOptions.input ?? process.stdin).isTTY && (oauthSessionOptions.output ?? process.stdout).isTTY);
@@ -2078,6 +2137,12 @@ export function r2BucketRequested(cfg) {
   return name || null;
 }
 
+function vectorizeAccessRemedy() {
+  return cloudflareTokenSession.getStore()?.browserOnly
+    ? "  Ask the technician to check Vectorize access on the selected account, then rerun setup."
+    : VECTORIZE_REMEDY;
+}
+
 async function cmdVerify(manifestPath) {
   const { m } = loadManifest(manifestPath);
   const acct = await resolveAccount(m);
@@ -2133,7 +2198,7 @@ async function cmdVerify(manifestPath) {
   } catch (e) {
     warn(browserProfile
       ? "the Cloudflare browser sign-in cannot reach Vectorize. Refresh the browser approval for this Brain.\n" +
-        VECTORIZE_REMEDY + "\n" +
+        vectorizeAccessRemedy() + "\n" +
         `      detail: ${e.message.slice(0, 120)}`
       : "the Cloudflare API token cannot reach Vectorize. The recovery token needs Vectorize: Edit.\n" +
         "      Provision can use browser sign-in as a temporary fallback.\n" +
@@ -2598,8 +2663,14 @@ export async function cmdProvision(manifestPath, { nextSteps = true, wranglerCom
       // A bounded recovery token may lack Vectorize Edit. Fall through to the
       // named browser session rather than stopping an install that can complete.
       viaApi = false;
-      info("the recovery credential cannot reach Vectorize, trying this Brain's named browser session");
+      const browserOnly = cloudflareTokenSession.getStore()?.browserOnly === true;
+      info(browserOnly
+        ? "The Vectorize API read failed. Checking access through this Brain's Wrangler profile."
+        : "the recovery credential cannot reach Vectorize, trying this Brain's named browser session");
       if (!wranglerAvailable(acct.id, cfg.auth_profile || null, wranglerCommand)) {
+        if (browserOnly) {
+          die(`Vectorize could not be reached through this Brain's Wrangler profile.\n${vectorizeAccessRemedy()}`);
+        }
         die(
           `Vectorize is unreachable both ways, so the install cannot continue.\n` +
             `  recovery credential: ${e.message.slice(0, 100)}\n` +
@@ -2764,8 +2835,10 @@ export async function cmdProvision(manifestPath, { nextSteps = true, wranglerCom
       die(
         `Vectorize could not be provisioned: ${e.message.slice(0, 140)}\n` +
           "  This is the storage backend, so the install cannot continue without it.\n" +
-          VECTORIZE_REMEDY + "\n" +
-          "  Fix Cloudflare access and re-run provision. No corpus has been ingested."
+          vectorizeAccessRemedy() + "\n" +
+          (cloudflareTokenSession.getStore()?.browserOnly
+            ? "  No corpus has been ingested."
+            : "  Fix Cloudflare access and re-run provision. No corpus has been ingested.")
       );
     }
   }
@@ -3403,6 +3476,77 @@ async function readWorkerBankProvider({ accountId, scriptName }) {
   return matches[0].text;
 }
 
+export async function ensureVectorDrainSchedule({ accountId, scriptName, cfg, context }) {
+  // The cron that drains the vector outbox. Without it the D1 install writes
+  // text that keyword search can find and vector search cannot, forever, and
+  // reports itself healthy the whole time because both systems are up.
+  if ((cfg.storage || "d1") === "d1") {
+    const schedule = cfg.drain_cron || "* * * * *";
+    // Read before writing. A schedule that already matches (a resumed setup, a
+    // redeploy, one added by hand after a failure) is success, not a reason to
+    // issue a PUT that can fail. This call was unconditional and died on a real
+    // install where the cron had been added in the dashboard minutes earlier.
+    const schedulePath = `/accounts/${accountId}/workers/scripts/${scriptName}/schedules`;
+    const readSchedules = async () => {
+      const current = await cf(schedulePath);
+      const rows = Array.isArray(current) ? current : current?.schedules;
+      if (!Array.isArray(rows) || rows.some(row => !row || typeof row.cron !== "string" || !row.cron.trim())) {
+        throw new Error("the Worker schedule inventory is missing or unreadable");
+      }
+      return rows.map(row => row.cron);
+    };
+    const setupRetryMessage = "Setup could not confirm your Brain's indexing schedule. Nothing needs undoing. Wait a minute, then run the same setup command again.";
+    let crons;
+    try { crons = await readSchedules(); } catch {
+      if (context === "setup") die(setupRetryMessage);
+      die("The Worker was uploaded, but its schedule inventory could not be verified. No schedules were replaced. Retry this same command after schedule access is available.");
+    }
+    const existing = crons.includes(schedule);
+    if (existing) {
+      ok(`vector drain already scheduled (${schedule})`);
+    } else {
+      try {
+        // The API replaces the entire collection. Retain every observed cron.
+        const desired = [...new Set([...crons, schedule])];
+        await cf(schedulePath, { method: "PUT", body: desired.map(cron => ({ cron })) });
+        const observed = await readSchedules();
+        if (!desired.every(cron => observed.includes(cron))) {
+          throw new Error("the required schedules did not read back after the write");
+        }
+        ok(`vector drain scheduled (${schedule}); schedule presence read back`);
+      } catch (e) {
+        const message = String(e.message || e);
+        // The free plan allows everything up to this exact call. A client who
+        // reaches it has a complete brain except for the schedule, ten minutes
+        // in, and the fix is the plan, not a reinstall. Say that.
+        if (/10063|Workers Paid/i.test(message)) {
+          if (context === "setup") {
+            die("Your Cloudflare account needs the Workers Paid plan so your Brain can index new documents. Nothing is broken and nothing needs undoing. Turn on the plan, then run the same setup command again.");
+          }
+          die(
+            "the drain cron needs the Cloudflare Workers Paid plan (about five dollars a month).\n" +
+              "  Everything else is in place: the database, the search index, the migrations and\n" +
+              "  the Worker are all deployed. Only this schedule is missing.\n" +
+              "  Upgrade the plan at dash.cloudflare.com (Workers & Pages, Plans), then run the same\n" +
+              "  command again; every step before this one is skipped as already done."
+          );
+        }
+        if (context === "setup") die(setupRetryMessage);
+        die(
+          `could not set the drain cron: ${message.slice(0, 120)}\n` +
+            "  The Worker code was uploaded, but a D1 install without this required schedule\n" +
+            "  accumulates text that is keyword-searchable and NOT semantically searchable.\n" +
+            "  Fix Worker schedule access, then run the SAME command again in an interactive\n" +
+            "  terminal; it reads your stored credential, and every completed step is skipped.\n" +
+            "  Do not switch to setup here: this deploy also runs inside `brain update`, where the\n" +
+            "  writer is paused and only update can finish it. (`brain deploy` alone needs\n" +
+            "  CLOUDFLARE_API_TOKEN in the environment.)"
+        );
+      }
+    }
+  }
+}
+
 async function cmdDeployWithPrompts(manifestPath, options = {}) {
   const m = updateAnswerManifest(loadManifest(manifestPath).m, options);
   assertReviewedAnswerModels(m, { manifestPath });
@@ -3657,68 +3801,7 @@ async function cmdDeployWithPrompts(manifestPath, options = {}) {
     ok(`saved the live address https://${domain}`);
   }
 
-  // The cron that drains the vector outbox. Without it the D1 install writes
-  // text that keyword search can find and vector search cannot, forever, and
-  // reports itself healthy the whole time because both systems are up.
-  if ((cfg.storage || "d1") === "d1") {
-    const schedule = cfg.drain_cron || "* * * * *";
-    // Read before writing. A schedule that already matches (a resumed setup, a
-    // redeploy, one added by hand after a failure) is success, not a reason to
-    // issue a PUT that can fail. This call was unconditional and died on a real
-    // install where the cron had been added in the dashboard minutes earlier.
-    const schedulePath = `/accounts/${acct.id}/workers/scripts/${scriptName}/schedules`;
-    const readSchedules = async () => {
-      const current = await cf(schedulePath);
-      const rows = Array.isArray(current) ? current : current?.schedules;
-      if (!Array.isArray(rows) || rows.some(row => !row || typeof row.cron !== "string" || !row.cron.trim())) {
-        throw new Error("the Worker schedule inventory is missing or unreadable");
-      }
-      return rows.map(row => row.cron);
-    };
-    let crons;
-    try { crons = await readSchedules(); } catch {
-      die("The Worker was uploaded, but its schedule inventory could not be verified. No schedules were replaced. Retry this same command after schedule access is available.");
-    }
-    const existing = crons.includes(schedule);
-    if (existing) {
-      ok(`vector drain already scheduled (${schedule})`);
-    } else {
-      try {
-        // The API replaces the entire collection. Retain every observed cron.
-        const desired = [...new Set([...crons, schedule])];
-        await cf(schedulePath, { method: "PUT", body: desired.map(cron => ({ cron })) });
-        const observed = await readSchedules();
-        if (!desired.every(cron => observed.includes(cron))) {
-          throw new Error("the required schedules did not read back after the write");
-        }
-        ok(`vector drain scheduled (${schedule}); schedule presence read back`);
-      } catch (e) {
-        const message = String(e.message || e);
-        // The free plan allows everything up to this exact call. A client who
-        // reaches it has a complete brain except for the schedule, ten minutes
-        // in, and the fix is the plan, not a reinstall. Say that.
-        if (/10063|Workers Paid/i.test(message)) {
-          die(
-            "the drain cron needs the Cloudflare Workers Paid plan (about five dollars a month).\n" +
-              "  Everything else is in place: the database, the search index, the migrations and\n" +
-              "  the Worker are all deployed. Only this schedule is missing.\n" +
-              "  Upgrade the plan at dash.cloudflare.com (Workers & Pages, Plans), then run the same\n" +
-              "  command again; every step before this one is skipped as already done."
-          );
-        }
-        die(
-          `could not set the drain cron: ${message.slice(0, 120)}\n` +
-            "  The Worker code was uploaded, but a D1 install without this required schedule\n" +
-            "  accumulates text that is keyword-searchable and NOT semantically searchable.\n" +
-            "  Fix Worker schedule access, then run the SAME command again in an interactive\n" +
-            "  terminal; it reads your stored credential, and every completed step is skipped.\n" +
-            "  Do not switch to setup here: this deploy also runs inside `brain update`, where the\n" +
-            "  writer is paused and only update can finish it. (`brain deploy` alone needs\n" +
-            "  CLOUDFLARE_API_TOKEN in the environment.)"
-        );
-      }
-    }
-  }
+  await ensureVectorDrainSchedule({ accountId: acct.id, scriptName, cfg, context: "deploy" });
   if (targetBankProvider === "simplefin") {
     try {
       const liveProvider = await readBankProvider({
@@ -3989,6 +4072,7 @@ async function reconcileWorkerProviderSecrets(m, acct, scriptName, optional, {
 }
 
 export async function cmdSecrets(manifestPath, options = {}) {
+  assertNotInRepair("cmdSecrets");
   const { m } = loadManifest(manifestPath);
   const scriptName = m.brain?.worker_name || `${m.client?.slug || "client"}-brain`;
   const environment = options.env ?? process.env;
@@ -6372,11 +6456,11 @@ function removeOwnedExecutionDirectory(path, expectedStat) {
   }
 }
 
-function writePinnedExecutionManifest(pin) {
+function writePinnedExecutionManifest(pin, manifest = pin.manifest) {
   const keyReference = pin.manifest?.operations?.admin_key_secret;
   const usePrivateDirectory = typeof keyReference === "string" &&
     keyReference.startsWith("keychain://");
-  const bytes = Buffer.from(pin.raw, "utf8");
+  const bytes = Buffer.from(manifest === pin.manifest ? pin.raw : JSON.stringify(manifest), "utf8");
   let path;
   let descriptor;
   let createdStat = null;
@@ -6420,7 +6504,7 @@ function writePinnedExecutionManifest(pin) {
     closeSync(descriptor);
     descriptor = undefined;
     const executionPin = pinUpdateManifest(path);
-    if (executionPin.fingerprint !== pin.fingerprint) {
+    if (executionPin.fingerprint !== createHash("sha256").update(bytes).digest("hex")) {
       throw new Error("the pinned execution manifest did not verify");
     }
     completed = true;
@@ -7310,6 +7394,18 @@ export async function rebasePausedVerifiedProjection({
   return Object.freeze({ rebased: true, expectedVectors });
 }
 
+function updateAcceptanceWithoutCustomApiAddresses(acceptance, movedSourceName) {
+  if (!Array.isArray(acceptance?.sources)) return acceptance;
+  return {
+    ...acceptance,
+    sources: acceptance.sources.flatMap((source) => {
+      if (source.kind !== "custom_api") return [source];
+      if (source.name === movedSourceName) return [];
+      return [{ ...source, redirect_address: undefined, endpoint_moves: undefined }];
+    }),
+  };
+}
+
 export async function cmdUpgrade(manifestPath, options = {}) {
   if ((options.answerSetupNeedsRecovery ?? answerSetupNeedsRecovery)(manifestPath)) {
     die(HALF_RUN(manifestPath));
@@ -7330,8 +7426,15 @@ export async function cmdUpgrade(manifestPath, options = {}) {
   const waitForVectorDrainQuiescence = options.waitForVectorDrainQuiescence ??
     ((milliseconds) => new Promise((resolvePromise) => setTimeout(resolvePromise, milliseconds)));
   let originalPin = pinUpdateManifest(manifestPath);
-  const executionPin = writePinnedExecutionManifest(originalPin);
+  const previousExecutionPin = writePinnedExecutionManifest(originalPin);
+  let executionPin = previousExecutionPin;
+  let movedExecutionPin;
+  let customApiMoveLine;
+  let movedSourceName;
   try {
+    let movedSource = options.applyKnownCustomApiMoves === true
+      ? applyCustomApiKnownMove(originalPin.manifest.corpora?.custom_api, options.customApiKnownMoves)
+      : null;
     const initialManifest = executionPin.manifest;
     const modelOptions = options.legacyModelSwitch === true && legacyModelSwitchFor(initialManifest)
       ? { legacyModelSwitch: true } : {};
@@ -7558,21 +7661,51 @@ export async function cmdUpgrade(manifestPath, options = {}) {
     // One update uploads the Worker twice (paused, then active). A bank
     // wrapping key seen by either upload must never be created by a later one.
     const bankWrappingKeyMemory = new Set();
-    const deployWithModels = (deployOptions) => deploy(executionPin.target, {
-      ...deployOptions,
-      bankWrappingKeyMemory,
-      onWorkerUploadDispatch: () => {
-        // Keep an earlier upload's uncertainty through later preparation and
-        // acceptance failures until the saved model fields pass readback.
-        if (modelOptions.legacyModelSwitch === true) switchedModelsMayBeDeployed = true;
-      },
-    });
+    const deployWithModels = async (deployOptions) => {
+      try {
+        return await deploy(executionPin.target, {
+          ...deployOptions,
+          bankWrappingKeyMemory,
+          onWorkerUploadDispatch: () => {
+            // Keep an earlier upload's uncertainty through later preparation and
+            // acceptance failures until the saved model fields pass readback.
+            if (modelOptions.legacyModelSwitch === true) switchedModelsMayBeDeployed = true;
+          },
+        });
+      } catch (error) {
+        if (executionPin !== movedExecutionPin) throw error;
+        // A rejected settings upload can echo the private binding.
+        throw Object.assign(new Error("The Worker deployment with the store settings could not be verified."), {
+          supportCode: error?.supportCode,
+          code: error?.code,
+        });
+      }
+    };
     const runStage = async (name, action) => {
       stage = name;
       const context = await assertStageContext(name);
       const result = await action(context);
       assertStageFiles(name);
       return result;
+    };
+    const stageCustomApiMove = () => {
+      if (!movedSource) return;
+      movedSourceName = movedSource.source;
+      const manifest = { ...initialManifest, corpora: { ...initialManifest.corpora, custom_api: movedSource } };
+      movedExecutionPin = writePinnedExecutionManifest(originalPin, manifest);
+      executionPin = movedExecutionPin;
+    };
+    const verifyStoreBinding = async ({ manifest }) => {
+      const expected = customApiWorkerBinding(manifest);
+      const scriptName = manifest.brain?.worker_name || `${manifest.client?.slug || "client"}-brain`;
+      const settings = await callCloudflare(`/accounts/${accountId}/workers/scripts/${scriptName}/settings`);
+      const bindings = settings.bindings.filter(binding => binding?.name === (expected?.name ?? "CUSTOM_API_CONFIG"));
+      const matches = expected
+        ? bindings.length === 1 && bindings[0].type === expected.type && bindings[0].text === expected.text
+        : bindings.length === 0;
+      if (!matches) {
+        throw new Error("The deployed store settings could not be verified.");
+      }
     };
 
     try {
@@ -7734,6 +7867,7 @@ export async function cmdUpgrade(manifestPath, options = {}) {
           });
           return validateAcceleratedBootstrapCompletion(completion);
         });
+        stageCustomApiMove();
         await runStage("active vector-drain deployment", () => deployWithModels({
           ...modelOptions,
           persistDomain: false,
@@ -7756,7 +7890,48 @@ export async function cmdUpgrade(manifestPath, options = {}) {
           options.beforeRemoteMutation?.();
           return migrate(executionPin.target);
         });
+        stageCustomApiMove();
         await runStage("deployment", () => deployWithModels({ ...modelOptions, persistDomain: false }));
+      }
+      if (movedSource) {
+        let verified = false;
+        await runStage("store link preview", async (context) => {
+          try {
+            const receipt = await cmdCustomApi(executionPin.target, { "dry-run": true }, {
+              resolveAdminKey: () => resolveAdminKey(originalPin.target),
+              ...options.customApiDryRunOptions,
+              quiet: true,
+            });
+            if (receipt.dry_run === true && receipt.refused_rows === 0 &&
+                receipt.source === movedSource.source && receipt.endpoints === movedSource.endpoints.length) {
+              await verifyStoreBinding(context);
+              verified = true;
+            }
+          } catch {
+            // Upstream errors may include a location or request detail.
+          }
+        });
+        if (verified) {
+          customApiMoveLine = "Your store dashboard's new address is now in your Brain.";
+        } else {
+          // The owner settings still hold the old values. Redeploy the pinned
+          // copy so remote settings agree before continuing verification.
+          executionPin = previousExecutionPin;
+          movedSource = null;
+          await runStage("store link restore", async (context) => {
+            try {
+              await deployWithModels({
+                ...modelOptions,
+                persistDomain: false,
+                ...(usesD1VectorOutbox && { pauseVectorDrainForUpgrade: false }),
+              });
+              await verifyStoreBinding(context);
+            } catch {
+              throw new Error("Your store link still needs attention.");
+            }
+          });
+          customApiMoveLine = "Your store link still needs attention.";
+        }
       }
       await runStage("provider-secret reconciliation", ({ manifest, account }) => {
         const scriptName = manifest.brain?.worker_name || `${manifest.client?.slug || "client"}-brain`;
@@ -7781,7 +7956,8 @@ export async function cmdUpgrade(manifestPath, options = {}) {
           deferInstallVersionCheck: process.platform === "win32",
           versionReadbackAfterAcceptance: true,
           ...(options.onOwnerAcceptance ? { onOwnerAcceptance: summary => {
-            if (!summary.passed) ownerAcceptanceFailure = ownerAcceptanceRows(summary).join("\n");
+            if (!summary.passed) ownerAcceptanceFailure =
+              ownerAcceptanceRows(updateAcceptanceWithoutCustomApiAddresses(summary)).join("\n");
             const checks = acceptanceDiagnostics(summary);
             if (checks.length) persistBookmark({
               ...bookmarkRecord, acceptance_diagnostics: checks,
@@ -7789,13 +7965,34 @@ export async function cmdUpgrade(manifestPath, options = {}) {
             options.onOwnerAcceptance(summary);
           } } : {}),
         }));
-      await runStage("D1 version commit", () => queryDatabase(
+      const sleepBeforeVersionRetry = options.d1VersionRetrySleep ??
+        ((milliseconds) => new Promise((resolvePromise) => setTimeout(resolvePromise, milliseconds)));
+      // Only the exact version assignment and its readback can be replayed here.
+      const runVersionStage = (name, query) => runStage(name, async () => {
+        const waits = [5, 15, 30];
+        for (let attempt = 0; ; attempt++) {
+          try {
+            return await query();
+          } catch (error) {
+            const seconds = waits[attempt];
+            const busy = error?.status === 429 ||
+              error?.cloudflareErrorCodes?.some((code) => String(code) === "7429") ||
+              /\boverloaded\b/i.test(error?.message ?? "");
+            if (seconds === undefined || !busy) throw error;
+            console.log(`Your Brain's database is busy. Trying again in ${seconds} seconds.`);
+            await sleepBeforeVersionRetry(seconds * 1000);
+            await assertStageContext(name);
+          }
+        }
+      });
+      const versionCommittedAt = new Date().toISOString();
+      await runVersionStage("D1 version commit", () => queryDatabase(
         accountId,
         dbId,
         "UPDATE install_state SET last_upgraded_at = ?, product_version = ? WHERE id = 1",
-        [new Date().toISOString(), toVersion],
+        [versionCommittedAt, toVersion],
       ));
-      const committed = await runStage("D1 version readback", () => queryDatabase(
+      const committed = await runVersionStage("D1 version readback", () => queryDatabase(
         accountId,
         dbId,
         "SELECT product_version FROM install_state WHERE id = 1",
@@ -7808,7 +8005,19 @@ export async function cmdUpgrade(manifestPath, options = {}) {
       await assertStageContext(stage);
       const expectedManifest = updateAnswerManifest(JSON.parse(originalPin.raw), modelOptions);
       expectedManifest.brain = { ...(expectedManifest.brain || {}), version: toVersion };
-      commitVersion(originalPin.target, toVersion, modelOptions);
+      if (movedSource) {
+        expectedManifest.corpora.custom_api = movedSource;
+        writeManifestAtomically(originalPin.target, expectedManifest, {
+          backupLabel: "update",
+          operationLabel: "update",
+          includeMilliseconds: true,
+          expectedOriginalBytes: Buffer.from(originalPin.raw, "utf8"),
+          replace: (from, to, { revalidate }) =>
+            replaceFileWithRetrySync(from, to, { revalidate, platform: options.platform }),
+        });
+      } else {
+        commitVersion(originalPin.target, toVersion, modelOptions);
+      }
       const advancedPin = pinUpdateManifest(originalPin.target);
       if (JSON.stringify(advancedPin.manifest) !== JSON.stringify(expectedManifest)) {
         throw new Error(modelOptions.legacyModelSwitch
@@ -7908,11 +8117,13 @@ export async function cmdUpgrade(manifestPath, options = {}) {
       die(failureMessage);
     }
     // All pinned remote stages and verified history are complete. Only now may
-    // the owner manifest gain an address; immutable execution copies stay put.
+    // the owner manifest gain its Brain domain; immutable execution copies stay put.
     await saveMissingBrainDomain(originalPin.target, options.domainSaveOptions || {});
+    if (customApiMoveLine) options.onCustomApiMove?.(customApiMoveLine, movedSourceName);
     if (!options.onSelfcheckReceipt) ok(`upgrade verified, now at ${toVersion}`);
   } finally {
-    removePinnedExecutionManifest(executionPin);
+    if (movedExecutionPin) removePinnedExecutionManifest(movedExecutionPin);
+    removePinnedExecutionManifest(previousExecutionPin);
   }
 }
 
@@ -7936,6 +8147,7 @@ function printRollbackPreview({ bookmark, databaseId }) {
 }
 
 export async function cmdRollback(manifestPath, bookmarkArg, options = {}) {
+  assertNotInRepair("cmdRollback");
   const preflight = rollbackLocalPreflight(manifestPath, bookmarkArg);
   if (options.confirmed !== true) return printRollbackPreview(preflight);
   // Daily and manual writers share this lease. Stopping the schedule does not
@@ -8408,21 +8620,37 @@ function claudeRoutePendingPath(manifestPath) {
 
 function readPendingClaudeRoute(manifestPath) {
   const snapshot = captureAgentConfigFile(claudeRoutePendingPath(manifestPath), { allowAbsent: true });
-  if (snapshot.exists && snapshot.bytes.length !== 0) {
+  if (snapshot.exists && snapshot.bytes.length !== 0 &&
+      !PART_B_RECEIPT_MISSING_REASONS.includes(snapshot.bytes.toString("utf8"))) {
     throw new Error("invalid pending Claude route proof");
   }
   return snapshot;
 }
 
-function deferClaudeRouteProof(manifestPath) {
-  if (readPendingClaudeRoute(manifestPath).exists) return;
-  const fd = openSync(claudeRoutePendingPath(manifestPath), "wx", 0o600);
+function deferClaudeRouteProof(manifestPath, receiptMissingReason = "") {
+  const pending = readPendingClaudeRoute(manifestPath);
+  const bytes = Buffer.from(receiptMissingReason);
+  if (pending.exists) {
+    // Upgrade legacy empty markers only after a live money probe succeeds.
+    if (bytes.length && !pending.bytes.equals(bytes)) {
+      atomicReplaceCapturedFile({
+        snapshot: pending,
+        directorySnapshot: captureAgentConfigDirectory(dirname(pending.path)),
+      }, bytes);
+    }
+    return;
+  }
+  const fd = openSync(pending.path, "wx", 0o600);
   try {
+    if (bytes.length) writeFileSync(fd, bytes);
     fsyncSync(fd);
   } finally {
     closeSync(fd);
   }
-  if (!readPendingClaudeRoute(manifestPath).exists) throw new Error("pending Claude route proof readback failed");
+  const saved = readPendingClaudeRoute(manifestPath);
+  if (!saved.exists || !saved.bytes.equals(bytes)) {
+    throw new Error("pending Claude route proof readback failed");
+  }
 }
 
 async function resumePendingClaudeRouteProof(manifestPath, options = {}) {
@@ -8442,7 +8670,15 @@ async function resumePendingClaudeRouteProof(manifestPath, options = {}) {
   if (proof.ready && sameCapturedConfigState(pending, readPendingClaudeRoute(manifestPath))) {
     unlinkSync(pending.path);
   }
+  if (proof.reason === "claude_code_running" && pending.bytes.length) {
+    return Object.freeze({ ...proof, money_link_verified: true, receipt_missing_reason: pending.bytes.toString("utf8") });
+  }
   return proof;
+}
+
+function reportPendingClaudeConnection(proof) {
+  if (proof.receipt_missing_reason) info(`Answer receipt missing (${proof.receipt_missing_reason}).`);
+  info("Claude is connected. The answer check has not confirmed yet.");
 }
 
 export async function resumeClaudeRouteAfterCommand(command, [target, next], options = {}) {
@@ -8453,7 +8689,9 @@ export async function resumeClaudeRouteAfterCommand(command, [target, next], opt
   const proof = await resumePendingClaudeRouteProof(manifestPath, options);
   if (command === "health" && proof) {
     if (proof.ready) reportPartBRouteReadiness(proof, options);
+    else if (proof.money_link_verified) reportPendingClaudeConnection(proof);
     else {
+      if (proof.receipt_missing_reason) info(`Answer receipt missing (${proof.receipt_missing_reason}).`);
       warn(`Claude answer route not ready: ${normalizePartBRouteReadinessReason(proof.reason)}.`);
       if (proof.card) info(proof.card.message);
     }
@@ -8617,19 +8855,19 @@ export async function cmdMcpConfig(manifestPath, options = {}) {
         await runClaudeRouteProof(manifestPath, options);
     }
     if (partBManifest) {
-      const missingReceiptWithMoneyLink = routeReadiness.reason === "receipt_missing" &&
+      const pendingAnswerWithMoneyLink = ["receipt_missing", "answer_unproven"].includes(routeReadiness.reason) &&
         routeReadiness.money_link_verified === true;
-      if ((replaceOwnerEntry || missingReceiptWithMoneyLink) &&
+      if ((replaceOwnerEntry || pendingAnswerWithMoneyLink) &&
           result.wired.includes("Claude Code") && !routeReadiness.ready) {
         // Registration and tool discovery already passed. A model-route
         // failure remains pending without making the owner redo reconnect.
-        try { deferClaudeRouteProof(manifestPath); }
+        try { deferClaudeRouteProof(manifestPath, pendingAnswerWithMoneyLink ? routeReadiness.receipt_missing_reason : ""); }
         catch { die("Claude Code was connected, but the pending answer-route check could not be saved."); }
         options.onPartBRouteDecision?.(Object.freeze({
           ready: false, reason: normalizePartBRouteReadinessReason(routeReadiness.reason),
         }));
-        if (missingReceiptWithMoneyLink) {
-          info("Claude answers are not proven yet. Update my Brain, then say Check my Brain.");
+        if (pendingAnswerWithMoneyLink) {
+          reportPendingClaudeConnection(routeReadiness);
         } else if (routeReadiness.reason !== "claude_code_running") {
           info(`Claude answer route not ready: ${normalizePartBRouteReadinessReason(routeReadiness.reason)}.`);
         }
@@ -9476,6 +9714,61 @@ async function cmdAssistantRepairInteractive(manifestPath) {
   return cmdAssistantRepair(manifestPath, { flags: parseFlags(process.argv.slice(3)) });
 }
 
+const REPAIR_ACTIONS = Object.freeze({});
+
+export async function cmdRepair(manifestPath, options = {}) {
+  assertNotInRepair("repair");
+  if (!manifestPath || manifestPath.startsWith("-")) die("brain repair needs a manifest path.");
+  const path = resolve(manifestPath);
+  const args = options.args ?? {};
+  const registry = options.registry ?? REPAIR_REGISTRY;
+  const identity = brainIdentityFromManifest(path);
+  const result = await runRepair({
+    ...args,
+    applyLine: (id, plan) =>
+      `${renderCliCommands("brain repair")} ${commandPath(path)} --apply ${id} --approve ${plan}`,
+  }, {
+    registry,
+    actions: options.actions ?? REPAIR_ACTIONS,
+    platform: process.platform,
+    productVersion: options.productVersion ?? PRODUCT_VERSION,
+    now: options.now ?? Date.now,
+    manifestFingerprint: () => {
+      if (brainIdentityFromManifest(path) !== identity) die("The Brain identity changed. Run the repair check again.");
+      return createHash("sha256").update(readFileSync(path)).digest("hex");
+    },
+    ledger: openRepairLedger(identity, registry, options.ledgerOptions),
+    lock: (task) => withBrainLifecycleLock({
+      ...options.lifecycleLockOptions, manifestPath: path, operation: "repair",
+    }, task),
+  });
+  const write = options.write ?? console.log;
+  if (args.json) {
+    const { lines, ...data } = result;
+    write(JSON.stringify(result.exit_code === 1 ? { ...data, error: lines[0] } : data, null, 2));
+  } else {
+    for (const line of result.lines) write(line);
+  }
+  return result;
+}
+
+async function dispatchRepair(manifestPath) {
+  const tokens = process.argv.slice(4);
+  const args = {};
+  if (tokens[0] === "--apply" && tokens.length === 4 && tokens[2] === "--approve" &&
+      tokens[1] && !tokens[1].startsWith("-") && tokens[3] && !tokens[3].startsWith("-")) {
+    [args.apply, args.approve] = [tokens[1], tokens[3]];
+  } else if (new Set(tokens).size === tokens.length && tokens.every((token) => ["--history", "--json"].includes(token))) {
+    args.history = tokens.includes("--history");
+    args.json = tokens.includes("--json");
+  } else {
+    die("Use brain repair <manifest> [--json], --history [--json], or --apply <repair-id> --approve <plan-id>.");
+  }
+  const result = await cmdRepair(manifestPath, { args });
+  process.exitCode = result.exit_code;
+  return result;
+}
+
 /**
  * One bounded new-computer audit. It deliberately reuses the already-reviewed
  * local assistant inspection and authenticated source inventory instead of
@@ -9586,7 +9879,7 @@ export const VALUE_FLAGS = new Set([
   "path", "source", "limit", "from", "manifest", "scopes", "port", "host", "user", "run", "confirm-host", "kind", "add", "bookmark", "export", "explain", "backup", "provider",
   "golden", "profile", "k", "repeat", "baseline", "save", "artifacts",
   "corpus-contract", "approve-removals", "apply-removals", "only", "skip",
-  "pace-vectors-per-minute",
+  "pace-vectors-per-minute", "max-minutes",
   "approve", "target",
   "can", "zones", "exclude-zones", "until", "as", "subject",
   // brain import bank. `--file` with no value must die saying so rather than
@@ -10176,7 +10469,45 @@ function recordGmailRetry(state, plan, sourceName) {
   state.gmail_retry[plan.stateKey] = true;
 }
 
+function gmailWindowPosition(state) {
+  const recovery = state.gmail_recovery;
+  const window = state.gmail_batch_window;
+  return JSON.stringify([state.history_id, state.gmail_history_continuation,
+    recovery?.stage, recovery?.page_token, recovery?.page_cursor, recovery?.pages_completed, recovery?.complete,
+    window?.remaining_ids?.length, window?.inventory?.next, state.gmail_progress_recheck?.after,
+    Object.keys(state.gmail_retry_review || {}).length]);
+}
+
+function gmailHasUnconfirmedWrite(state, key) {
+  return Boolean(state.gmail_part_progress?.[key]) || state.gmail_entry_failures?.[key]?.class === "store_unconfirmed";
+}
+
+function gmailIngestFailureCause(error) {
+  const status = error?.providerStatus ?? error?.status;
+  const httpStatus = Number.isInteger(status) && status >= 400 && status <= 599 ? status : null;
+  const classified = supportErrorCode(error, { command: "ingest" });
+  const declared = error?.supportCode ?? error?.code;
+  // Reconnection requires typed authorization evidence. Provider prose can
+  // describe message content or an unrelated failure.
+  const fallback = classified === "AUTH_EXPIRED" && declared !== "AUTH_EXPIRED" ? "INGEST_FAILED" : classified;
+  const issueCode = error?.needsReauth ? "AUTH_EXPIRED" : {
+    401: error?.providerStatus === 401 || GMAIL_FAILURE_OPERATIONS.has(error?.operationClass) ? "AUTH_EXPIRED" : "AUTH_DENIED",
+    403: ["rate_limit_exceeded", "user_rate_limit_exceeded"].includes(canonicalGoogleProviderReason(error?.providerReason))
+      ? "RATE_LIMITED" : "REMOTE_PERMISSION_DENIED", 404: "REMOTE_NOT_FOUND", 429: "RATE_LIMITED",
+  }[httpStatus] || (httpStatus >= 500 ? "REMOTE_UNAVAILABLE" : httpStatus ? "INGEST_FAILED" : fallback);
+  return { issue_code: issueCode, ...(httpStatus ? { http_status: httpStatus } : {}) };
+}
+
+function clearGmailLocalOutcome(state, field, key) {
+  if (!state[field]) return;
+  delete state[field][key];
+  if (!Object.keys(state[field]).length) delete state[field];
+}
+
 function clearGmailRetry(state, stateKey, sourceName) {
+  for (const field of ["gmail_retry_attempts", "gmail_retry_review", "gmail_unreadable"]) {
+    clearGmailLocalOutcome(state, field, stateKey);
+  }
   clearGmailParts(state, stateKey);
   if (state.gmail_entry_failures) {
     delete state.gmail_entry_failures[stateKey];
@@ -10546,6 +10877,47 @@ function gitignoreTheKey(dir) {
   }
 }
 
+const GOOGLE_CONNECT_VALUE_FLAGS = new Set(["client-json", "scopes", "port", "app", "manifest"]);
+const GOOGLE_CONNECT_SWITCH_FLAGS = new Set(["stored-client", "testing"]);
+
+function parseGoogleConnectFlags(argv) {
+  const flags = {};
+  for (let index = 0; index < argv.length; index++) {
+    const option = argv[index];
+    const equals = option.indexOf("=");
+    const key = option.slice(2, equals === -1 ? option.length : equals);
+    // A malformed import must never fall through to the stored client.
+    const isSwitch = GOOGLE_CONNECT_SWITCH_FLAGS.has(key);
+    if (!option.startsWith("--") || (!isSwitch && !GOOGLE_CONNECT_VALUE_FLAGS.has(key))) {
+      die("Unsupported Google connect option. Use --manifest, --client-json, --scopes, --port, --stored-client, --testing, or --app company|own.");
+    }
+    if (Object.hasOwn(flags, key)) die(`--${key} can only be supplied once.`);
+    if (isSwitch) {
+      const next = argv[index + 1];
+      if (equals !== -1 || (next !== undefined && !next.startsWith("-"))) {
+        die(`Use --${key} without a value.`);
+      }
+      flags[key] = true;
+      continue;
+    }
+    const value = equals === -1 ? argv[++index] : option.slice(equals + 1);
+    if (!value || (equals === -1 && value.startsWith("-"))) {
+      die(`--${key} needs a value, for example: --${key}=<value>`);
+    }
+    flags[key] = value;
+  }
+  if (flags.app !== undefined && !["company", "own"].includes(flags.app)) {
+    die("Choose --app company or --app own.");
+  }
+  if (flags.app === "company" && (flags["client-json"] !== undefined || flags["stored-client"] || flags.testing)) {
+    die("--app company cannot be used with --client-json, --stored-client, or --testing.");
+  }
+  if (flags["stored-client"] && flags["client-json"] !== undefined) {
+    die("Choose either --stored-client or --client-json.");
+  }
+  return flags;
+}
+
 export function parseFlags(argv) {
   const flags = {};
   for (let i = 0; i < argv.length; i++) {
@@ -10702,12 +11074,16 @@ async function reportFreshness(m, acct, manifestPath) {
 }
 
 class SourceInventoryClientError extends Error {
-  constructor(code, message, { retryable = false, supportCode = null } = {}) {
+  constructor(code, message, { retryable = false, supportCode = null, inventoryDiagnostic } = {}) {
     super(message);
     this.name = "SourceInventoryClientError";
     this.code = code;
     this.retryable = retryable;
     this.supportCode = supportCode;
+    if (inventoryDiagnostic) {
+      this.inventoryDiagnostic = inventoryDiagnostic;
+      this.status = inventoryDiagnostic.http_status;
+    }
   }
 }
 
@@ -10920,7 +11296,9 @@ function validateSourceRecoveryPage(body) {
  * snapshot. `requestPage` is already authenticated by the caller and receives
  * only the private JSON body.
  */
-export async function collectSourceInventoryPages(requestPage, { limit = 250, bounded = false, onProgress, ...bounds } = {}) {
+export async function collectSourceInventoryPages(requestPage, {
+  limit = 250, bounded = false, onProgress, deadline, ...bounds
+} = {}) {
   if (typeof requestPage !== "function") throw new TypeError("a source inventory request function is required");
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 250) {
     throw new TypeError("source inventory page limit must be an integer from 1 to 250");
@@ -10934,9 +11312,27 @@ export async function collectSourceInventoryPages(requestPage, { limit = 250, bo
   const ids = new Set();
   const cursors = new Set();
   for (let pageNumber = 0; pageNumber <= 40; pageNumber++) {
-    const response = await requestPage({ ...(bounded ? { mode: "bounded", limit: 5000 } : { limit }), ...(cursor ? { cursor } : {}) });
+    const payload = { ...(bounded ? { mode: "bounded", limit: 5000 } : { limit }), ...(cursor ? { cursor } : {}) };
+    const context = { mode: "bounded", pagesRead: pageNumber };
+    let response;
+    try {
+      // The readiness retry still owns request and HTTP failures here.
+      // Retry an interrupted successful body at the same cursor first.
+      response = bounds.translateBodyError
+        ? await requestInventoryPage(requestPage, payload, { ...bounds, deadline, context, retryRequest: false })
+        : await requestPage(payload);
+    } catch (error) {
+      if (!context.response) throw error;
+      const failure = inventoryPageFailure(error, context);
+      throw new SourceInventoryClientError(failure.code, failure.message, {
+        inventoryDiagnostic: failure.inventoryDiagnostic,
+      });
+    }
     let body = null;
-    try { body = JSON.parse(await response.text()); } catch { /* handled below */ }
+    if (response.ok && bounds.translateBodyError) body = await response.json();
+    else {
+      try { body = JSON.parse(await response.text()); } catch { /* handled below */ }
+    }
     // Only the base Worker's exact unsupported-mode response permits a
     // protocol downgrade. Auth, malformed requests and outages stay failures.
     if (bounded && pageNumber === 0 && response.status === 400 &&
@@ -10949,19 +11345,25 @@ export async function collectSourceInventoryPages(requestPage, { limit = 250, bo
       const knownCode = typeof body?.code === "string" && /^[a-z0-9_]{1,64}$/.test(body.code)
         ? body.code
         : "inventory_request_failed";
+      const failure = bounded ? inventoryPageFailure({ code: knownCode }, {
+        mode: "bounded", stage: "response", response, pagesRead: pageNumber, exhausted: false,
+      }) : null;
+      const deterministic = ["query", "guard"].includes(failure?.inventoryDiagnostic.failure_class);
       throw new SourceInventoryClientError(
         knownCode,
         response.status === 401 || response.status === 403
           ? "the Brain did not accept this computer's saved owner credential. Run `brain setup <manifest>` to repair it; do not paste a key into the command."
-          : `the Brain could not provide a source inventory (HTTP ${response.status}; ${knownCode})`,
-        { retryable: knownCode !== "source_inventory_upgrade_required" &&
-          (response.status === 404 || isRetryableHttpStatus(response.status)) },
+          : `the Brain could not provide a source inventory (HTTP ${response.status}; ${knownCode})` +
+            (deterministic ? `. ${failure.message}` : ""),
+        { inventoryDiagnostic: failure?.inventoryDiagnostic,
+          retryable: !deterministic && knownCode !== "source_inventory_upgrade_required" &&
+            (response.status === 404 || isRetryableHttpStatus(response.status)) },
       );
     }
     if (body?.kind === "source_inventory_scan") {
-      const { collectBoundedInventory } = await import("./operations/source-inventory-pages.mjs");
+      const context = { mode: "bounded", stage: "response", response, pagesRead: 0, exhausted: false };
       try {
-        const result = await collectBoundedInventory(body, requestPage, { ...bounds, onProgress,
+        const result = await collectBoundedInventory(body, requestPage, { ...bounds, onProgress, context,
           validateRows: (rows) => validateSourceInventoryPage({
             contract_version: 3, kind: "source_inventory", total: rows.length, returned: rows.length,
             sources: rows, complete: true, truncated: false, cursor: null,
@@ -10971,9 +11373,8 @@ export async function collectSourceInventoryPages(requestPage, { limit = 250, bo
         });
         return validateSourceInventoryPage(result);
       } catch (error) {
-        if (error instanceof SourceInventoryClientError) throw error;
-        throw new SourceInventoryClientError(error?.code || "inventory_contract_invalid",
-          "the bounded source inventory could not be completed; freshness remains unknown");
+        const failure = inventoryPageFailure(error, context);
+        throw new SourceInventoryClientError(failure.code, failure.message, { inventoryDiagnostic: failure.inventoryDiagnostic });
       }
     }
     bounded = false; // A v3 compatibility response keeps its source-page request shape.
@@ -11031,7 +11432,7 @@ export async function collectSourceInventoryPages(requestPage, { limit = 250, bo
  * consistently routable. Only the inventory read is repeated; the preceding
  * write receipt is never replayed through this boundary.
  */
-async function collectSourceInventoryWithReadinessRetry(requestPage, options = {}) {
+async function collectSourceInventoryWithReadinessRetry(requestPage, base, options = {}) {
   const sleep = options.sourceInventorySleep ??
     ((milliseconds) => new Promise((resolvePromise) => setTimeout(resolvePromise, milliseconds)));
   const now = options.sourceInventoryNow ?? Date.now;
@@ -11045,17 +11446,29 @@ async function collectSourceInventoryWithReadinessRetry(requestPage, options = {
     if (now() >= deadline) throw new SourceInventoryClientError("inventory_total_limit", "source inventory reached its total time bound");
     return response;
   };
-  return retryTransient(() => collectSourceInventoryPages(boundedRequest, { bounded: true,
-    sleep, now,
-    onProgress: options.silent ? () => {} : options.onInventoryProgress ?? ((progress) =>
-      console.error(`Source inventory: ${progress.scanned} document rows and ${progress.receiptsScanned} receipt rows checked; page ${progress.pages}/${progress.maxPages} (limit ${progress.maxDocuments} rows).`)),
-  }), {
-    attempts: 4,
-    delayMs: 250,
-    maxDelayMs: 1_000,
-    sleep,
-    shouldRetry: (error) => error?.retryable === true || error?.code === "inventory_snapshot_changed",
-  });
+  let attempts = 0;
+  try {
+    return await retryTransient(() => {
+      attempts++;
+      return collectSourceInventoryPages(boundedRequest, { bounded: true,
+        sleep, now, deadline,
+        translateBodyError: error => translatedHttpFailure(error, base, { what: "the source inventory response" }),
+        onProgress: options.silent ? () => {} : options.onInventoryProgress ?? ((progress) =>
+          console.error(`Source inventory: ${progress.scanned} document rows and ${progress.receiptsScanned} receipt rows checked; page ${progress.pages}/${progress.maxPages} (limit ${progress.maxDocuments} rows).`)),
+      });
+    }, {
+      attempts: 4,
+      delayMs: 250,
+      maxDelayMs: 1_000,
+      sleep,
+      shouldRetry: (error) => error?.retryable === true || error?.code === "inventory_snapshot_changed",
+    });
+  } catch (error) {
+    if (attempts === 4 && (error?.retryable || error?.code === "inventory_snapshot_changed") && error.inventoryDiagnostic) {
+      error.inventoryDiagnostic.retry_exhausted = true;
+    }
+    throw error;
+  }
 }
 
 /** Collect every opaque recovery candidate for exactly one source snapshot. */
@@ -11233,8 +11646,8 @@ export async function readSourceFreshness(manifestPath, options = {}) {
   const { m } = loadManifest(manifestPath);
   const sourceManifest = !m.brain?.domain && options.resolvedDomain
     ? { ...m, brain: { ...m.brain, domain: options.resolvedDomain } } : m;
-  const { requestPage } = sourceInventoryAccess(manifestPath, sourceManifest, options);
-  const { collectBoundedInventory, requestInventoryPage } = await import("./operations/source-inventory-pages.mjs");
+  const { base, requestPage } = sourceInventoryAccess(manifestPath, sourceManifest, options);
+
   const now = options.sourceInventoryNow ?? Date.now;
   const sleep = options.sourceInventorySleep;
   const deadline = now() + 600000;
@@ -11245,36 +11658,39 @@ export async function readSourceFreshness(manifestPath, options = {}) {
     }
     return requestPage(payload);
   };
-  const response = await requestInventoryPage(boundedRequest, { mode: "freshness" }, { sleep, now, deadline });
-  if (!response.ok) {
-    const error = new SourceInventoryClientError("source_inventory_unavailable", "source freshness is unavailable");
-    error.status = response.status;
-    throw error;
-  }
-  let body;
-  try { body = await response.json(); } catch { /* validate below */ }
-  if (body?.kind === "source_freshness_scan") {
-    const remaining = deadline - now();
-    if (remaining <= 0) throw new SourceInventoryClientError("inventory_time_limit", "source freshness reached its total time bound");
-    body = await collectBoundedInventory(body, boundedRequest, { now, sleep, maxDurationMs: remaining });
-  }
-  if (body?.contract_version !== 3 || body.kind !== "source_freshness" ||
-      !Array.isArray(body.sources) || body.sources.length > 10000) {
-    throw new SourceInventoryClientError("inventory_contract_invalid", "source freshness receipt is invalid");
-  }
-  const names = new Set();
-  for (const row of body.sources) {
-    if (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(row?.name || "") || names.has(row.name) ||
-        !row.receipt || !row.freshness) {
-      throw new SourceInventoryClientError("inventory_contract_invalid", "source freshness row is invalid");
+  const context = { mode: "freshness", pagesRead: 0 };
+  const translateBodyError = error => translatedHttpFailure(error, base, { what: "the source freshness response" });
+  try {
+    const response = await requestInventoryPage(boundedRequest, { mode: "freshness" }, { sleep, now, deadline, context, translateBodyError });
+    if (!response.ok) throw new SourceInventoryClientError("source_inventory_unavailable", "source freshness is unavailable");
+    let body = await response.json();
+    if (body?.kind === "source_freshness_scan") {
+      const remaining = deadline - now();
+      if (remaining <= 0) throw new SourceInventoryClientError("inventory_time_limit", "source freshness reached its total time bound");
+      body = await collectBoundedInventory(body, boundedRequest, { now, sleep, maxDurationMs: remaining, context, translateBodyError });
     }
-    names.add(row.name);
-    assertSourceInventoryPrivacy(row);
+    if (body?.contract_version !== 3 || body.kind !== "source_freshness" ||
+        !Array.isArray(body.sources) || body.sources.length > 10000) {
+      throw new SourceInventoryClientError("inventory_contract_invalid", "source freshness receipt is invalid");
+    }
+    const names = new Set();
+    for (const row of body.sources) {
+      if (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(row?.name || "") || names.has(row.name) ||
+          !row.receipt || !row.freshness) {
+        throw new SourceInventoryClientError("inventory_contract_invalid", "source freshness row is invalid");
+      }
+      names.add(row.name);
+      assertSourceInventoryPrivacy(row);
+    }
+    return body;
+  } catch (error) {
+    const failure = inventoryPageFailure(error, context);
+    throw new SourceInventoryClientError(failure.code, failure.message, { inventoryDiagnostic: failure.inventoryDiagnostic });
   }
-  return body;
 }
 
 function sourceInventoryFailure(json, error) {
+  const diagnostic = sourceInventoryDiagnostic(error);
   const known = error instanceof SourceInventoryClientError || error instanceof Fatal;
   const code = error instanceof SourceInventoryClientError ? error.code : known ? "invalid_options" : "source_inventory_unavailable";
   const message = known
@@ -11288,7 +11704,8 @@ function sourceInventoryFailure(json, error) {
     const failure = new JsonFatal({
       ok: false,
       kind: "source_inventory",
-      error: { code, message, help: SOURCE_INVENTORY_HELP_URL },
+      error: { code, message, help: SOURCE_INVENTORY_HELP_URL,
+        ...(diagnostic ? { diagnostic } : {}) },
     });
     if (supportCode) failure.code = supportCode;
     throw failure;
@@ -11495,7 +11912,7 @@ export async function cmdSources(manifestPath, options = {}) {
 
     let inventory;
     try {
-      inventory = await collectSourceInventoryWithReadinessRetry(requestPage, options);
+      inventory = await collectSourceInventoryWithReadinessRetry(requestPage, base, options);
     } catch (error) {
       if (!writeAccepted) throw error;
       const pending = error?.retryable === true || error?.code === "inventory_snapshot_changed";
@@ -11658,6 +12075,7 @@ export function provenanceTargetRuntimePackageFiles({
 } = {}) {
   const packageRoot = realpath(resolve(root));
   let roots;
+  let excludeGoogleKit = false;
   if (files !== null) {
     if (!Array.isArray(files) || !files.length) {
       throw new TypeError("the provenance runtime package file override is empty");
@@ -11688,9 +12106,12 @@ export function provenanceTargetRuntimePackageFiles({
       .filter((entry) => entry.isFile?.() === true &&
         /^(?:readme|licen[cs]e|copying|notice)(?:\.|$)/iu.test(String(entry.name)))
       .map((entry) => String(entry.name));
+    // A private kit download can sit under an otherwise shipped directory.
+    // Match this reviewed npm exclusion without interpreting arbitrary glob rules.
+    excludeGoogleKit = manifest.files.includes(GOOGLE_INSTALL_KIT_PACKAGE_EXCLUSION);
     roots = [
       "package.json",
-      ...manifest.files,
+      ...manifest.files.filter((name) => name !== GOOGLE_INSTALL_KIT_PACKAGE_EXCLUSION),
       ...(typeof manifest.main === "string" ? [manifest.main] : []),
       ...binFiles,
       ...provenancePackageExportFiles(manifest.exports),
@@ -11702,6 +12123,7 @@ export function provenanceTargetRuntimePackageFiles({
   const selected = new Set();
   const walk = (rawName) => {
     const name = safeProvenancePackagePath(rawName);
+    if (excludeGoogleKit && posix.basename(name) === GOOGLE_INSTALL_KIT_FILENAME) return;
     const { candidate, state } = directProvenancePackageEntry(packageRoot, name, {
       lstat,
       realpath,
@@ -13369,6 +13791,7 @@ async function purgeDocuments(base, adminKey, name, exactPreview = null) {
 }
 
 async function cmdForget(manifestPath) {
+  assertNotInRepair("cmdForget");
   const { m } = loadManifest(manifestPath);
   const flags = parseFlags(process.argv.slice(4));
   if (!flags.source || flags.source === true) {
@@ -13689,6 +14112,7 @@ function ingestRemovalReview(m, manifestPath, sourceName, state, saveState, base
 }
 
 export async function cmdApplyIngestRemovals(m, manifestPath, flags, options = {}) {
+  assertNotInRepair("cmdApplyIngestRemovals");
   if (typeof flags["apply-removals"] !== "string" || !/^[a-f0-9]{64}$/.test(flags["apply-removals"])) {
     die("--apply-removals needs the exact lowercase 64-character fingerprint from the stopped ingest.");
   }
@@ -13739,8 +14163,12 @@ export async function cmdApplyIngestRemovals(m, manifestPath, flags, options = {
 }
 
 async function cmdIngestUnlocked(manifestPath, options = {}) {
+  if (repairIngestRemovalsRequested(options)) assertNotInRepair("ingest --apply-removals");
   const { m } = loadManifest(manifestPath);
   const flags = options.flags || parseFlags(process.argv.slice(4));
+  if (flags["max-minutes"] !== undefined && String(flags.from).toLowerCase() !== "drive") {
+    die("--max-minutes is only valid for incremental Drive ingest.");
+  }
   if (flags["apply-removals"] !== undefined) return cmdApplyIngestRemovals(m, manifestPath, flags, options);
   // Remote sources reuse everything below the envelope: splitting, batching,
   // the credential gate, resume state and the skip report. Only the producer
@@ -13748,7 +14176,29 @@ async function cmdIngestUnlocked(manifestPath, options = {}) {
   // its own complete sync-then-send pipeline, so it has its own command
   // rather than being forced through machinery built for files.
   if (String(flags.from).toLowerCase() === "calendar") return cmdIngestCalendar(m, manifestPath, flags);
-  if (String(flags.from).toLowerCase() === "imessage") return cmdIngestImessage(m, manifestPath, flags);
+  if (String(flags.from).toLowerCase() === "imessage") {
+    if (!flags["scheduled-capture"]) return cmdIngestImessage(m, manifestPath, flags);
+    const { writeImessageCaptureProof } = await import("./operations/imessage-capture-proof.mjs");
+    let proof;
+    try {
+      const result = await cmdIngestImessage(m, manifestPath, {}, { ...options, scheduledCapture: true });
+      proof = {
+        complete: result.caught_up,
+        ...(!result.caught_up ? { reason: "backlog_pending" } : {}),
+        highWater: result.high_water,
+        accepted: result.documents_accepted,
+        withheld: result.rows_skipped.no_guid + result.rows_skipped.no_timestamp + result.refused,
+        open: result.sessions_open,
+      };
+    } catch (error) {
+      const reason = ["full_disk_access_denied", "chat_db_missing", "chat_db_unreadable", "history_rewind"]
+        .includes(error?.reason) ? error.reason : "capture_unverified";
+      proof = { complete: false, reason };
+    }
+    writeImessageCaptureProof(manifestPath, proof);
+    if (!proof.complete && proof.reason !== "backlog_pending") dieWithSupportCode("Scheduled Messages capture could not be verified.", "INGEST_FAILED");
+    return proof;
+  }
   if (String(flags.from).toLowerCase() === "whatsapp") return cmdIngestWhatsapp(m, manifestPath, flags);
   // The one-time iPhone backup load: a snapshot producer with no cursor and
   // no live half, so it owns its own command rather than joining the remote
@@ -13777,6 +14227,7 @@ async function cmdIngestUnlocked(manifestPath, options = {}) {
 }
 
 export async function cmdIngest(manifestPath, options = {}) {
+  if (repairIngestRemovalsRequested(options)) assertNotInRepair("ingest --apply-removals");
   if (options.lifecycleLockHeld === true) return cmdIngestUnlocked(manifestPath, options);
   const lockTask = options.withBrainLifecycleLock ?? withBrainLifecycleLock;
   return lockTask({
@@ -16053,6 +16504,7 @@ export async function cmdIngestImessage(m, manifestPath, flags, options = {}) {
   if (!flushOnly) {
     const probe = imessage.probeChatDb(chatDbPath);
     if (!probe.ok) {
+      if (options.scheduledCapture) throw Object.assign(new Error("capture access unverified"), { reason: probe.reason });
       if (probe.reason === "full_disk_access_denied") {
         die(`${probe.message}\n      ${imessage.fdaRemediationSteps().join("\n      ")}`);
       }
@@ -16095,6 +16547,7 @@ export async function cmdIngestImessage(m, manifestPath, flags, options = {}) {
       let body = null;
       try { body = JSON.parse(raw); } catch { /* validated below */ }
       if (!res.ok || !body) {
+        if (options.scheduledCapture) throw new Error("capture batch unverified");
         throw new Error(`the ingest batch failed with ${res.status}: ${String(raw).slice(0, 200)}`);
       }
       const results = validateBatchReceipt(body, group);
@@ -16127,11 +16580,13 @@ export async function cmdIngestImessage(m, manifestPath, flags, options = {}) {
       sendEnvelopes,
       ownerLabel: m.client?.display_name || "Owner",
       groupingTimezone: m.client?.timezone || "UTC",
-      maxRows: flags.limit ? parseInt(flags.limit, 10) : Infinity,
+      maxRows: options.scheduledCapture ? imessage.IMESSAGE_PAGE_SIZE : flags.limit ? parseInt(flags.limit, 10) : Infinity,
       flushOnly,
       dryRun: dry,
       reset: !!flags.reset,
+      verifyLocalRange: options.scheduledCapture === true,
       onPage: ({ page, rows, watermark }) => {
+        if (options.scheduledCapture) return;
         process.stdout.write(`\r  page ${page}: ${rows} row(s), watermark ${watermark}   `);
       },
     });
@@ -16141,20 +16596,22 @@ export async function cmdIngestImessage(m, manifestPath, flags, options = {}) {
         await postReceipt(base, adminKey, {
           source: sourceName, kind: "imessage", status: "error", run_id: runId,
           lane: "manual", started_at: startedAt, completed_at: new Date().toISOString(),
-          error: String(error?.message || error).replace(/\s+/g, " ").slice(0, 500),
+          error: options.scheduledCapture ? "scheduled_capture_unverified" : String(error?.message || error).replace(/\s+/g, " ").slice(0, 500),
           detail: "iMessage capture aborted; the watermark stayed at the last durable page",
         });
       } catch (receiptError) {
+        if (options.scheduledCapture) throw error;
         warn(`the capture failed and its error receipt could not be recorded: ${String(receiptError?.message || receiptError).slice(0, 160)}`);
       }
     }
+    if (options.scheduledCapture) throw error;
     if (error?.reason === "full_disk_access_denied") {
       die(`${error.message}\n      ${imessage.fdaRemediationSteps().join("\n      ")}`);
     }
     if (error?.reason === "chat_db_missing" || error?.reason === "chat_db_unreadable") die(error.message);
     throw error;
   }
-  if (result.pages) process.stdout.write("\n");
+  if (!options.scheduledCapture && result.pages) process.stdout.write("\n");
 
   const skipped = result.rows_skipped;
   // A row the walk could not place in history at all: no stable identity, or
@@ -16259,6 +16716,7 @@ export async function cmdIngestImessage(m, manifestPath, flags, options = {}) {
     ...(tally.refused ? { refusal_reason: `${tally.refused} conversation document(s) refused by the credential gate` } : {}),
   });
 
+  if (options.scheduledCapture) return messageIngestionResult({ ...result, bounded }, tally);
   info(summary);
   const acceptedSummary = `${tally.created} created, ${tally.updated} updated, ${tally.unchanged} unchanged`;
   if (tally.refused || bounded) warn(`iMessage load incomplete: ${acceptedSummary}`);
@@ -17597,12 +18055,20 @@ export function describeLoadResult(result) {
       const incomplete = result.complete === false || heldForRetry > 0 || !!result.failed;
       if (refused) extra.push(`${refused} refused, NOT indexed`);
       if (result.skipped) extra.push(`${result.skipped} skipped`);
+      if (result.gmail_review_count) extra.push(`${result.gmail_review_count} Gmail message(s) need review after repeated read failures`);
       if (heldForRetry) extra.push(`${heldForRetry} held for retry`);
       return {
         known: true,
         counts,
         more_history: result.more_history === true,
+        ...(result.cause ? { cause: result.cause } : {}),
+        gmail_review_count: result.gmail_review_count || 0,
+        gmail_unreadable_count: result.gmail_unreadable_count || 0,
+        gmail_run_id: result.gmail_run_id,
+        gmail_progress_deferred: result.gmail_progress_deferred === true,
+        gmail_window_stalled: result.gmail_window_stalled === true,
         ...(result.gmail_quota_paused === true ? { gmail_quota_paused: true } : {}),
+        ...(result.cause ? { cause: result.cause } : {}),
         review_required: result.review_required === true,
         pending_removals: result.pending_removals || 0,
         partial: !!(refused || excluded || incomplete),
@@ -17826,7 +18292,7 @@ export async function cmdLoad(manifestPath, options = {}) {
         const reason = String(error.auto_apply_error
           ? "Automatic removal stopped before verified completion. The source is waiting for owner review."
           : error?.message || error).replace(/\s+/g, " ").trim();
-        legFailures.push({ label, reason });
+        legFailures.push({ label, reason, ...((error.driveCause || error.sourceCause) ? { cause: error.driveCause || error.sourceCause } : {}) });
         if (entry.legs.length > 1) legLines.push(`${label}: NOT loaded — ${reason}`);
         log(`${review ? c.yellow("review") : c.red("fail")}  ${label}: ${reason.split("\n")[0]}`);
         if (facts) log(removalOwnerSentence(facts));
@@ -17836,9 +18302,16 @@ export async function cmdLoad(manifestPath, options = {}) {
     entry.elapsed_ms = Date.now() - started;
     entry.legFailures = legFailures;
     entry.legLines = legLines;
+    entry.cause = legFailures.find(leg => leg.cause)?.cause || legResults.find(leg => leg.cause)?.cause;
     entry.pending_removals = legResults.reduce((sum, result) => sum + (result.pending_removals || 0), 0);
     entry.more_history = legResults.some(result => result.more_history === true);
+    for (const key of ["gmail_window_stalled", "gmail_progress_deferred", "gmail_review_count", "gmail_run_id"]) {
+      if (legResults.some(result => result[key])) entry[key] = legResults.find(result => result[key])[key];
+    }
+    if (entry.manifestKey === "gmail" && legResults.length) entry.gmail_unreadable_count = legResults[0].gmail_unreadable_count;
     if (legResults.some(result => result.gmail_quota_paused === true)) entry.gmail_quota_paused = true;
+    const cause = legResults.find(result => result.cause)?.cause;
+    if (cause) entry.cause = cause;
     entry.review_required = legResults.some(result => result.review_required === true);
     entry.counts = legResults.map((r) => r.counts).filter(Boolean);
     entry.countsKnown = legResults.length > 0 && legResults.every((r) => r.known);
@@ -17946,10 +18419,16 @@ export async function cmdLoad(manifestPath, options = {}) {
     pending_removals: entries.reduce((sum, entry) => sum + (entry.pending_removals || 0), 0),
     more_history: entries.some(entry => entry.more_history === true),
     ...(entries.some(entry => entry.gmail_quota_paused) ? { gmail_quota_paused: true } : {}),
+    ...(entries.some(entry => entry.gmail_window_stalled) ? { gmail_window_stalled: true } : {}),
+    ...(entries.some(entry => entry.gmail_progress_deferred) ? { gmail_progress_deferred: true } : {}),
+    ...(entries.find(entry => entry.gmail_review_count) ? { gmail_review_count: entries.find(entry => entry.gmail_review_count).gmail_review_count } : {}),
     review_required: entries.some(entry => entry.review_required === true),
     removal_reviews: entries.flatMap(entry => entry.removal_reviews || []),
     auto_applied_removals: entries.flatMap(entry => entry.auto_applied_removals || []),
   };
+  const entryFailures = entries.flatMap(entry => (entry.legFailures || []).flatMap(failure =>
+    failure.cause ? [{ key: entry.key, manifestKey: entry.manifestKey, cause: failure.cause }] : []).concat(
+    entry.cause ? [{ key: entry.key, manifestKey: entry.manifestKey, cause: entry.cause }] : []));
   if (failedCount) {
     if (summary.removal_reviews.length) {
       const error = new DriveRemovalReviewRequired(summary.removal_reviews.map(removalOwnerSentence).join("\n"));
@@ -17970,15 +18449,19 @@ export async function cmdLoad(manifestPath, options = {}) {
         + "      Fix the reported cause, then re-run just that one: brain load <manifest> --only <source>"
     );
     error.auto_applied_removals = summary.auto_applied_removals;
+    error.driveCause = entries.find(entry => entry.key === "google_drive")?.cause;
+    if (entryFailures.length) error.entry_failures = entryFailures;
     throw error;
   }
   // Daily refresh independently verifies each durable success timestamp. Let
   // measured file omissions reach that check without claiming a full sweep.
-  const incompleteRefresh = entries.some((entry) => entry.status === "partial" && !entry.refreshSucceeded && !entry.review_required);
+  const incompleteRefresh = entries.some(entry => entry.status === "partial" && !entry.refreshSucceeded &&
+    !entry.review_required && !(options.deferGmailRemovals && entry.manifestKey === "gmail" &&
+      (entry.pending_removals || entry.gmail_review_count || entry.gmail_progress_deferred)));
   const unexpectedPartial = entries.some(entry => entry.status === "partial" && !entry.gmail_quota_paused);
   if (unavailableCount || (!dryRun && partialCount &&
       (options.allowPartialRefresh !== true ? unexpectedPartial :
-        (incompleteRefresh && !summary.more_history && !(options.deferGmailRemovals && summary.pending_removals))))) {
+        (incompleteRefresh && !summary.more_history)))) {
     const parts = [
       unavailableCount ? `${unavailableCount} unavailable` : null,
       !dryRun && partialCount ? `${partialCount} partial` : null,
@@ -17988,6 +18471,7 @@ export async function cmdLoad(manifestPath, options = {}) {
         "      The full report is above. Fix or reconnect the named source, then re-run only it with --only <source>."
     );
     error.auto_applied_removals = summary.auto_applied_removals;
+    if (entryFailures.length) error.entry_failures = entryFailures;
     throw error;
   }
   return summary;
@@ -18049,7 +18533,7 @@ function readGmailCheckpointState(statePath, { missingIsEmpty = false } = {}) {
 }
 
 /** Build the closed Gmail failure proof sent to the Worker. */
-export function gmailFailureEvidence(error, statePath, beforeState) {
+export function gmailFailureEvidence(error, statePath, beforeState, { workerReadback = false } = {}) {
   const afterState = readGmailCheckpointState(statePath);
   const readbackVerified = beforeState?.verified === true && afterState.verified === true;
   let cursorPreservation = "unverified";
@@ -18059,7 +18543,7 @@ export function gmailFailureEvidence(error, statePath, beforeState) {
       ? beforeState.cursorPresent ? "present_preserved" : "absent_preserved"
       : "changed";
   }
-  const providerStatus = error?.providerStatus;
+  const providerStatus = workerReadback ? error?.status : error?.providerStatus;
   const httpStatus = typeof providerStatus === "number" && Number.isSafeInteger(providerStatus) &&
     providerStatus >= 100 && providerStatus <= 599
     ? providerStatus
@@ -18070,7 +18554,7 @@ export function gmailFailureEvidence(error, statePath, beforeState) {
       ? error.operationClass
       : "gmail_unknown",
     http_status: httpStatus,
-    provider_reason: httpStatus === null ? null : canonicalGoogleProviderReason(error?.providerReason),
+    provider_reason: workerReadback || httpStatus === null ? null : canonicalGoogleProviderReason(error?.providerReason),
     checkpoint_readback: readbackVerified ? "verified" : "unverified",
     checkpoint_done: readbackVerified ? afterState.done : null,
     checkpoint_skipped: readbackVerified ? afterState.skipped : null,
@@ -18089,6 +18573,11 @@ export async function cmdIngestRemote(m, manifestPath, flags, options = {}) {
   }
   if (which === "drive" && flags["full-walk-review"] === true && flags["dry-run"] !== true) {
     dieWithSupportCode("Drive full-walk review is read-only. Add --dry-run for provider review; use ordinary incremental ingest for bounded writes.", "CONFIG_INVALID");
+  }
+  const maxMinutes = flags["max-minutes"] ?? "30";
+  if (flags["max-minutes"] !== undefined &&
+      (which !== "drive" || flags["dry-run"] || flags.status || !/^(?:[1-9]|[12]\d|30)$/.test(maxMinutes))) {
+    die("--max-minutes needs a whole number from 1 through 30 for incremental Drive ingest.");
   }
 
   const removalApproval = flags["approve-removals"];
@@ -18155,6 +18644,7 @@ export async function cmdIngestRemote(m, manifestPath, flags, options = {}) {
       assistantJson,
       removalApproval,
       paceVectorsPerMinute,
+      driveMaxMinutes: Number(maxMinutes),
       statePath,
       assertLockOwned,
     },
@@ -18183,6 +18673,7 @@ export async function cmdIngestRemote(m, manifestPath, flags, options = {}) {
       const busyMessage = "Gmail ingest is already running on this computer. Wait for it to finish, then re-run the same command.";
       const failure = new Fatal(error instanceof Fatal && error.message === busyMessage
         ? busyMessage : gmailFailureMessage(error));
+      failure.sourceCause = gmailIngestFailureCause(error);
       failure.supportCode = "INGEST_FAILED";
       failure.ownerMessage = failure.message;
       throw failure;
@@ -18212,6 +18703,7 @@ const cmdIngestRemoteRun = async (
     assistantJson = false,
     removalApproval,
     paceVectorsPerMinute = null,
+    driveMaxMinutes,
     statePath,
     assertLockOwned = null,
   },
@@ -18294,6 +18786,7 @@ const cmdIngestRemoteRun = async (
     info("OCR is ON, but a dry run never sends a page to a model and never spends anything.");
   }
 
+  const gmailPositionBefore = which === "gmail" ? gmailWindowPosition(savedState) : null;
   const gmailRetriesAtStart = new Set(which === "gmail" ? gmailRetryMessageIds(savedState, sourceName) : []);
   // Capture only enough in-memory state to prove the post-failure file kept
   // the prior Gmail cursor. The cursor itself never crosses the process
@@ -18344,7 +18837,10 @@ const cmdIngestRemoteRun = async (
     policyFingerprint = drivePolicyFingerprint(sourcePolicy, scannerOn, ocrCfg.enabled);
     if (!dry && flags["full-walk-review"] !== true) {
       const { driveIncrementalCommand, verifyDriveIncrementalWorker } = await import("./operations/drive-incremental.mjs");
-      await (options.verifyDriveIncrementalWorker ?? verifyDriveIncrementalWorker)(base, adminKey, { request: http, assertOwned: assertLockOwned });
+      await (options.verifyDriveIncrementalWorker ?? verifyDriveIncrementalWorker)(base, adminKey, {
+        request: (url, requestOptions) => http(url, requestOptions, { timeoutMs: 30_000 }),
+        assertOwned: assertLockOwned,
+      });
       const drive = options.drive ?? await import("./connectors/google-drive.mjs");
       const incrementalRunId = `sync_${randomBytes(16).toString("hex")}`;
       return driveIncrementalCommand({
@@ -18357,6 +18853,7 @@ const cmdIngestRemoteRun = async (
         receipt: (receipt) => recordSourceReceipt({ ...receipt, run_id: incrementalRunId }),
         base, adminKey, statePath, assertOwned: assertLockOwned, flags,
         now: options.driveNow ?? Date.now, deadlineAt: options.ingestDeadlineAt, limits: options.driveLimits,
+        maxMinutes: driveMaxMinutes,
         readDriveFamily: options.readDriveFamily, readCurrentParts: options.readCurrentIngestParts, request: http,
         isOwnerRemoved: async (uid) => (await (options.listOwnerRemovedFamilies ?? listOwnerRemovedFamilies)(
           { base, adminKey, source: sourceName, uids: [uid] })).has(uid),
@@ -18367,7 +18864,10 @@ const cmdIngestRemoteRun = async (
           const failure = new Fatal(`Drive sync is incomplete: ${safeIngestDisplay(error.message)}\n` +
             (settled ? "The local checkpoint was saved, but the final receipt was not confirmed. Re-run to continue."
               : "The source cursor was NOT advanced for the failed page. Accepted work was saved; re-run to continue."));
-          failure.supportCode = "INGEST_FAILED";
+          // Root verification has its own actionable evidence. Item-stage
+          // systemic failures still use the ingest command's error contract.
+          failure.driveCause = error.driveCause;
+          failure.supportCode = error.driveCause?.issue_code || "INGEST_FAILED";
           failure.status = error.status;
           return failure;
         },
@@ -18456,6 +18956,7 @@ const cmdIngestRemoteRun = async (
   let gmailHistoryMarkerMissing = 0;
   let gmailSourceRemovalPlan = null;
   let gmailOperationalFailure = null;
+  let gmailProofAdvanced = false;
   let gmailMoreHistory = false;
   let gmailWindowPaused = false;
   let gmailQuotaPaused = false;
@@ -18804,6 +19305,10 @@ const cmdIngestRemoteRun = async (
   let retryableOcrSkips = 0;
   let gmailDurableRetryFailures = 0;
   let gmailRetainedRetrySkips = 0;
+  let gmailUnreadableSkips = 0;
+  let gmailReviewSkips = 0;
+  let gmailProgressChecked = true;
+  let gmailProviderMore = false;
   let gmailPreviouslyHeldFailures = 0;
   const finalizationRetryBudget = createIngestFinalizationRetryBudget();
   // Held back until every batch receipt is settled. A failed Gmail part may
@@ -19648,7 +20153,7 @@ const cmdIngestRemoteRun = async (
       }
     }
     const priorGmailProofs = { ...state.gmail_accepted_parts };
-    let progressChecked = dry;
+    const gmailReadAttempts = options.gmailReadAttempts ?? new Set();
     if (window) {
       // Recovery is independent of provider history. Enroll restored entries
       // behind a saved inventory offset, keeping the earliest window order.
@@ -19683,11 +20188,18 @@ const cmdIngestRemoteRun = async (
       else if (outcome === "policy") { policySkipped++; gmailPolicyUids.push(uid); }
       else if (outcome === "deleted") { sourceResolvedSkipped++; gmailDeletedUids.push(uid); }
       else if (outcome === "quality") gmailIntentionalUids.push(uid);
+      else if (outcome === "unreadable") {
+        gmailUnreadableSkips++;
+        state.gmail_unreadable ||= {};
+        state.gmail_unreadable[uid] = true;
+      }
+      else if (outcome === "retry_review") gmailReviewSkips++;
       else if (outcome === "retained" && state.gmail_retry?.[uid]) gmailRetainedRetrySkips++;
-      if (outcome !== "retained") gmailRemovalCauses[uid] = outcome === "deleted"
+      if (!["retained", "unreadable", "retry_review"].includes(outcome)) gmailRemovalCauses[uid] = outcome === "deleted"
         ? "explicit_deletion" : outcome === "policy" ? "scope_or_filter_change" : "blank_or_quality";
     }
-    gmailMoreHistory = gmailWindowPaused || work.has_more === true;
+    gmailProviderMore = work.has_more === true;
+    gmailMoreHistory = gmailWindowPaused || gmailProviderMore;
     nextHistory = work.to_history_id;
     gmailHistoryMarkerMissing = nextHistory ? 0 : 1;
     gmailDeletedUids.push(...work.deleted_ids.map(id => `${sourceName}:${id}`));
@@ -19696,7 +20208,12 @@ const cmdIngestRemoteRun = async (
       // A budgeted inventory may not visit a deleted identity this run. Its
       // owner decision must survive even if all healthy window work settles.
       state.gmail_owner_removals ||= {};
-      for (const id of work.deleted_ids) state.gmail_owner_removals[`${sourceName}:${id}`] = "explicit_deletion";
+      for (const id of work.deleted_ids) {
+        const key = `${sourceName}:${id}`;
+        state.gmail_owner_removals[key] = "explicit_deletion";
+        clearGmailLocalOutcome(state, "gmail_retry_review", key);
+        clearGmailLocalOutcome(state, "gmail_unreadable", key);
+      }
       saveState(statePath, state);
     }
     info(`Gmail mode=${work.mode}; window=${work.ids.length}; pending=${work.remaining_ids.length}; deleted=${work.deleted_ids.length}`);
@@ -19775,7 +20292,9 @@ const cmdIngestRemoteRun = async (
       assertLockOwned?.();
       state.skipped[key] = reason;
       state.gmail_entry_failures ||= {};
-      state.gmail_entry_failures[key] = { version: 1, class: failureClass, reason };
+      if (state.gmail_entry_failures[key]?.class !== "store_unconfirmed") {
+        state.gmail_entry_failures[key] = { version: 1, class: failureClass, reason };
+      }
       recordGmailRetry(state, { stateKey: key }, sourceName);
       // The cursor may cross this identity only in the same durable save as
       // its recovery obligation. Its previous document is deliberately kept.
@@ -19799,12 +20318,27 @@ const cmdIngestRemoteRun = async (
       return await verifyGmailAccepted(key,version) ? version : null;
     };
 
+    const canSettleUnreadableGmail = (key, result, previouslyAccepted) =>
+      result.cursor_blocking !== true && result.retain_existing === true && !gmailHasUnconfirmedWrite(state, key) &&
+      !Object.hasOwn(state.removed || {}, key) && !Object.hasOwn(state.gmail_owner_removals || {}, key) &&
+      !(scannerPolicyChanged && previouslyAccepted) && ["empty", "parse", "quality"].includes(result.unreadable_content);
+
     const readGmailEntry = async id => {
       if (gmailBudgetExpired()) return { id, deferred: true };
+      const key = sourceName + ":" + id;
+      if (gmailReadAttempts.has(key) && state.gmail_retry?.[key]) {
+        return { id, fetched: { skip: { path: id, id, reason: state.skipped[key] },
+          retain_existing: true, retry_deferred: true } };
+      }
+      const reviewed = state.gmail_retry_review?.[key] && !state.gmail_retry?.[key];
       let policy = policyById.get(id);
-      if (!policy && (incremental || work.policy_all || gmailRetriesAtStart.has(id))) {
-        policy = await gmailRead(opts => gmail.messagePolicy(getToken, id, { ...opts, since: gmailSince }));
-        if (!policy) return { id, deferred: true };
+      if (!policy && (incremental || work.policy_all || gmailRetriesAtStart.has(id) || reviewed)) {
+        try {
+          policy = await gmailRead(opts => gmail.messagePolicy(getToken, id, { ...opts, since: gmailSince }));
+          if (!policy) return { id, deferred: true };
+        } catch (error) {
+          if (!reviewed || !isGmailItemFailure(error)) throw error;
+        }
       }
       if (policy && !policy.allowed) return { id, policyResult: policy, fetched: policy };
       if (ownerRemovedUids.has(`${sourceName}:${id}`)) {
@@ -19817,15 +20351,31 @@ const cmdIngestRemoteRun = async (
         } };
       }
 
+      if (reviewed) {
+        return { id, policyResult: policy, fetched: {
+          skip: { path: id, id, reason: "the message needs review after repeated read failures" },
+          retain_existing: true, retry_review: true,
+        } };
+      }
       if (hasGmailRefusal(state, `${sourceName}:${id}`, policyFingerprint)) {
         return { id, policyResult: policy, refusedPreviously: true };
       }
       const resumedVersion = await resumableStoredRevision(id);
       if (resumedVersion !== null) return { id, policyResult: policy, resumedVersion };
-      return { id, policyResult: policy, fetched: await gmailRead(opts => gmail.toEnvelope(getToken, id, {
+      const fetched = await gmailRead(opts => gmail.toEnvelope(getToken, id, {
         sourceName,
         trustedEligible: (!incremental && !gmailRetriesAtStart.has(id)) || policy?.allowed === true,
-      }, opts)) };
+      }, opts));
+      const previouslyAccepted = storedBeforeSweep
+        ? storedBeforeSweep.has(key) : Object.hasOwn(state.done || {}, key);
+      if (fetched?.unreadable_content === "empty" && canSettleUnreadableGmail(key, fetched, previouslyAccepted)) {
+        const attempts = state.gmail_retry_attempts?.[key];
+        // Legacy empty retries were already held before attempts were counted.
+        if ((attempts ?? (gmailRetriesAtStart.has(id) || state.gmail_unreadable?.[key] ? 4 : 0)) < 4) {
+          throw new Error("Gmail returned no message content.");
+        }
+      }
+      return { id, policyResult: policy, fetched };
     };
     let resolvedSinceSave = 0;
     const checkpointResolvedGmail = (key, outcome = null) => {
@@ -19864,10 +20414,12 @@ const cmdIngestRemoteRun = async (
         return { unchanged: true };
       }
       if (r.skip) {
-        gmailRemovalCauses[key] = r.removal_cause;
         const previouslyAccepted = storedBeforeSweep
           ? storedBeforeSweep.has(key)
           : Object.prototype.hasOwnProperty.call(state.done || {}, key);
+        // A current unreadable result cannot resolve older security or removal debt.
+        const unreadable = canSettleUnreadableGmail(key, r, previouslyAccepted);
+        if (!unreadable && !r.retry_review) gmailRemovalCauses[key] = r.removal_cause;
         state.skipped[key] = r.skip.reason;
         if (r.policy_skip === true) {
           policySkipped++;
@@ -19879,11 +20431,18 @@ const cmdIngestRemoteRun = async (
         } else if (r.retain_existing !== true) {
           gmailIntentionalUids.push(key);
         }
-        if (r.cursor_blocking === true || r.retain_existing === true) {
+        if (unreadable) gmailUnreadableSkips++;
+        if (r.retry_review) gmailReviewSkips++;
+        if (r.retry_deferred) gmailRetainedRetrySkips++;
+        if (r.cursor_blocking === true || (r.retain_existing === true && !unreadable && !r.retry_review && !r.retry_deferred)) {
           holdGmailItem(id, r.skip.reason);
           gmailRetainedRetrySkips++;
         }
-        if (r.cursor_blocking !== true && r.retain_existing !== true) clearGmailRetry(state, key, sourceName);
+        if (r.cursor_blocking !== true && (r.retain_existing !== true || unreadable)) clearGmailRetry(state, key, sourceName);
+        if (unreadable) {
+          state.gmail_unreadable ||= {};
+          state.gmail_unreadable[key] = true;
+        }
         if (scannerPolicyChanged && previouslyAccepted) {
           scannerProgressCanCommit = false;
         }
@@ -19895,7 +20454,7 @@ const cmdIngestRemoteRun = async (
             state.gmail_owner_removals[key] = r.removal_cause || "unknown";
           }
           checkpointResolvedGmail(key, r.policy_skip === true ? "policy" : r.source_deleted === true
-            ? "deleted" : r.retain_existing === true ? "retained" : "quality");
+            ? "deleted" : unreadable ? "unreadable" : r.retry_review ? "retry_review" : r.retain_existing === true ? "retained" : "quality");
         }
         return { skip: r.skip };
       }
@@ -20013,6 +20572,30 @@ const cmdIngestRemoteRun = async (
         const reason = "Gmail item processing failed; its prior family was retained for retry";
         assertLockOwned?.();
         gmailActiveUids.add(key);
+        // Only isolated reads qualify for review. Worker writes and policy
+        // evidence gaps retain their existing retry and cursor guarantees.
+        if (!dry && !entryAccounting.has(id) && !gmailReadAttempts.has(key) &&
+            !gmailHasUnconfirmedWrite(state, key) && !Object.hasOwn(state.removed || {}, key) &&
+            !Object.hasOwn(state.gmail_owner_removals || {}, key) &&
+            !(scannerPolicyChanged && storedBeforeSweep.has(key))) {
+          gmailReadAttempts.add(key);
+          state.gmail_retry_attempts ||= {};
+          const attempts = (state.gmail_retry_attempts[key] || 0) + 1;
+          if (attempts >= 5) {
+            clearGmailRetry(state, key, sourceName);
+            state.gmail_retry_review ||= {};
+            state.gmail_retry_review[key] = true;
+            state.skipped[key] = "the message needs review after repeated read failures";
+            scanned++;
+            gmailReviewSkips++;
+            skips.push({ path: "Gmail item", reason: state.skipped[key] });
+            checkpointResolvedGmail(key, "retry_review");
+            if (scannerPolicyChanged) scannerProgressCanCommit = false;
+            saveState(statePath, state);
+            return;
+          }
+          state.gmail_retry_attempts[key] = attempts;
+        }
         holdGmailItem(id, reason, "item_processing");
         // A failure during settlement may follow measured failed parts. Keep
         // those counts once, and replace their transient skips with this one
@@ -20037,31 +20620,40 @@ const cmdIngestRemoteRun = async (
     // New mail gets the daily budget first. The whole-map restore audit is
     // coverage evidence, not the provider window's fetch/acceptance boundary.
     // Its checkpoint and exact invalidation retries survive cursor moves;
-    // an unfinished audit still withholds ready/complete-sweep receipts.
+    // An unfinished audit still withholds a complete-sweep receipt.
     // Replaced receipts earned current readback during this run. Auditing the
     // old revision could otherwise invalidate a freshly accepted replacement.
-    progressChecked = dry || await revalidateIngestProgress({
+    const proofStartedAt = gmailNow();
+    const gmailProofDeadline = proofStartedAt + Math.min(120_000,
+      Math.max(0, ((options.ingestDeadlineAt ?? Infinity) - proofStartedAt) / 3));
+    gmailProgressChecked = dry || await revalidateIngestProgress({
       state, source:sourceName, proofs:Object.fromEntries(Object.entries(priorGmailProofs)
         .filter(([key, proof]) => state.gmail_accepted_parts?.[key] === proof)), checkpointKey:"gmail_progress_recheck",
-      policyFingerprint, maxEntries: Infinity, expired:() => Number.isFinite(options.ingestDeadlineAt) && gmailNow() >= options.ingestDeadlineAt,
+      policyFingerprint, batchGmail: true, maxEntries: Infinity, expired: () => gmailNow() >= gmailProofDeadline,
+      onProgress: () => { gmailProofAdvanced = true; },
       read:async args => {
-        if (Number.isFinite(options.ingestDeadlineAt) && gmailNow() >= options.ingestDeadlineAt) return null;
+        if (gmailNow() >= gmailProofDeadline) return null;
         try { return await (options.readCurrentIngestParts ?? readCurrentIngestParts)({
           base,adminKey,source:sourceName,request:http,assertOwned:assertLockOwned,...args,
-          deadlineAt:options.ingestDeadlineAt,now:gmailNow,
+          deadlineAt:gmailProofDeadline,now:gmailNow,
         }); } catch (error) {
-          if (error?.reason !== "requestDeadline") throw error;
+          if (error?.code === "source_ingest_lock_lost") throw error;
+          if (error?.reason !== "requestDeadline") gmailOperationalFailure = error;
           return null;
         }
       },
       invalidate:key => {
         delete state.done[key];
         delete state.gmail_accepted_parts[key];
-        recordGmailRetry(state,{stateKey:key},sourceName);
+        state.gmail_entry_failures ||= {};
+        state.gmail_entry_failures[key] = { version: 1, class: "store_unconfirmed",
+          reason: "a saved Gmail part could not be confirmed in the current database" };
+        recordGmailRetry(state, { stateKey: key }, sourceName);
       }, save:() => saveState(statePath,state),
     });
-    if (!progressChecked) gmailMoreHistory = true;
-    if (!progressChecked) info("Gmail saved-progress verification is deferred; full coverage remains unverified. The next run will continue.");
+    if (!gmailProgressChecked) info(gmailOperationalFailure
+      ? "Gmail could not check saved messages. Ask your installer to check it."
+      : "Gmail saved-progress verification is deferred. The next refresh will continue the check.");
 
     const currentGmailRemovalUids = new Set([
       ...gmailPolicyUids,
@@ -20182,7 +20774,7 @@ const cmdIngestRemoteRun = async (
     if (!dry && window?.remaining_ids.length) { gmailMoreHistory = true; gmailWindowPaused = true; }
     const recoveryPending = work.mode === "bootstrap" && !work.recovery?.complete;
     const sweepPending = work.mode === "bootstrap" || state.gmail_sweep_pending
-      ? { blocked: state.gmail_sweep_pending?.blocked === true || localRefused + tally.refused > 0 } : null;
+      ? { blocked: state.gmail_sweep_pending?.blocked === true || localRefused + tally.refused + gmailUnreadableSkips > 0 } : null;
     const retainedRecovery = !scannerProgressCanCommit
       ? { ...(work.recovery || state.gmail_recovery), awaiting_owner: true } : null;
     pendingCursor = {
@@ -20542,7 +21134,7 @@ const cmdIngestRemoteRun = async (
 
   const gmailCredentialRefusalSkips = which === "gmail" ? localRefused + tally.refused : 0;
   const coverageGaps = Math.max(0, skips.length - policySkipped - sourceResolvedSkipped - adjudicatedSkipped -
-    gmailCredentialRefusalSkips - (which === "gmail" ? gmailDurableRetryFailures + gmailRetainedRetrySkips : 0)) +
+    gmailCredentialRefusalSkips - (which === "gmail" ? gmailDurableRetryFailures + gmailRetainedRetrySkips + gmailUnreadableSkips + gmailReviewSkips : 0)) +
     gmailHistoryMarkerMissing + imapSnapshotGaps;
 
   if (dry) {
@@ -20614,10 +21206,17 @@ const cmdIngestRemoteRun = async (
     (protectedDriveUids().size > 0 || malformedDriveIdentityCount > 0);
   const gmailOwnerPending = which === "gmail" ? Object.keys(state.gmail_owner_removals || {}).length +
     Object.keys(state.ingest_pending_families || {}).length : 0;
+  const gmailUnreadableCount = which === "gmail" ? Object.keys(state.gmail_unreadable || {}).length : 0;
+  const gmailReviewCount = which === "gmail" ? Object.keys(state.gmail_retry_review || {}).length : 0;
   const hasRemoteGap = sourceReceiptHasRemoteGap({
     source: which, tally, totalRefused, coverageGaps, driveReviewRequired, retryableSkips: retryableOcrSkips,
     durableRetries: gmailRetryBacklog,
-  }) || gmailMoreHistory;
+  }) || gmailMoreHistory || gmailReviewCount > 0 || !gmailProgressChecked;
+  const gmailStalled = which === "gmail" && gmailMoreHistory && gmailWindowPosition(state) === gmailPositionBefore &&
+    JSON.stringify([...gmailRetriesAtStart]) === JSON.stringify(gmailRetryMessageIds(state, sourceName));
+  const gmailHealthyContinuation = which === "gmail" && gmailProviderMore && cursorCanAdvance && !gmailStalled &&
+    !gmailWindowPaused && gmailProgressChecked && !gmailReviewCount && !gmailRetryBacklog &&
+    !totalRefused && !tally.failed && !coverageGaps;
   const gmailSweepReady = Boolean(state.gmail_sweep_pending) && !state.gmail_sweep_pending.blocked;
   if (which === "gmail") {
     if (!gmailMoreHistory && !hasRemoteGap && state.gmail_sweep_pending) {
@@ -20640,7 +21239,11 @@ const cmdIngestRemoteRun = async (
         `--apply-removals ${plan.fingerprint}` + (approval ? ` --approve-removals ${approval}` : "")));
     }
   }
-  const finalStatus = hasRemoteGap ? "error" : "ready";
+  const gmailOnlyProofDeferred = which === "gmail" && !gmailProgressChecked && !gmailMoreHistory &&
+    !gmailReviewCount && !gmailRetryBacklog && !coverageGaps && !tally.failed && !totalRefused;
+  const gmailProofCause = gmailOperationalFailure ? gmailIngestFailureCause(gmailOperationalFailure) : null;
+  const finalStatus = gmailProofCause || (hasRemoteGap && !gmailHealthyContinuation &&
+    !(gmailOnlyProofDeferred && gmailProofAdvanced)) ? "error" : "ready";
   assertLockOwned?.();
   await recordSourceReceipt({
     source: sourceName, kind: which, status: finalStatus, run_id: runId,
@@ -20651,7 +21254,7 @@ const cmdIngestRemoteRun = async (
     // Reaching this terminal path means the provider enumeration itself
     // finished. Refused/failed documents and unresolved coverage remain
     // separate measured outcomes and still block complete_sweep.
-    walk_complete: !gmailMoreHistory,
+    walk_complete: !gmailMoreHistory && (which !== "gmail" || gmailProgressChecked),
     ...(which === "gmail" ? { provider_check_complete: !hasRemoteGap && cursorCanAdvance,
       ...(totalRefused > 0 && !hasRemoteGap ? { refusal_reason: providerWithheldReason(totalRefused) } : {}) } : {}),
     files_seen: scanned,
@@ -20664,21 +21267,21 @@ const cmdIngestRemoteRun = async (
     docs_failed: Math.max(tally.failed, gmailRetryBacklog) + retryableOcrSkips,
     // One shape or the other, never both: a receipt carrying a human detail AND
     // an issue code invites a reader to believe the happier of the two.
-    ...(hasRemoteGap
+    ...(finalStatus === "error"
       ? {
           issue_code: driveReviewRequired
             ? "SAFETY_REVIEW_REQUIRED"
-            : totalRefused > 0 && which !== "gmail" ? "INPUT_REFUSED" : "INGEST_FAILED",
+            : gmailProofCause?.issue_code ?? (totalRefused > 0 && which !== "gmail" ? "INPUT_REFUSED" : "INGEST_FAILED"),
           ...(which === "gmail" && gmailOperationalFailure
-            ? { failure_evidence: gmailFailureEvidence(gmailOperationalFailure, statePath, gmailCheckpointBefore) }
+            ? { failure_evidence: gmailFailureEvidence(gmailOperationalFailure, statePath, gmailCheckpointBefore, { workerReadback: true }) }
             : {}),
         }
       : {
-          detail: `${which} ${lane} sync completed; skipped=${skips.length}; ` +
+          detail: `${which} ${lane} ${gmailOnlyProofDeferred ? "saved mail check pending" : gmailHealthyContinuation ? "catching up" : "sync completed"}; skipped=${skips.length}; ` +
             `policy_skipped=${policySkipped}; coverage_gaps=${coverageGaps}; ` +
             `source_resolved=${sourceResolvedSkipped}; adjudicated_skips=${adjudicatedSkipped}` +
             (which === "imap" ? `; folder_policy_skipped=${folderPolicySkipped}` : "") +
-            (which === "gmail" ? `${gmailMoreHistory ? "; more_history=1" : ""}; withheld_for_secrets=${totalRefused}` : ""),
+            (which === "gmail" ? `; unreadable=${gmailUnreadableCount}${gmailHealthyContinuation ? "; more_history=1" : ""}; withheld_for_secrets=${totalRefused}${gmailOnlyProofDeferred ? "; saved_mail_check=1" : ""}` : ""),
         }),
   });
   runClosed = true;
@@ -20686,6 +21289,7 @@ const cmdIngestRemoteRun = async (
   const summary = `${tally.created} created, ${tally.updated} updated, ${unchanged + tally.unchanged} unchanged`;
   if (tally.failed || retryableOcrSkips || gmailRetryBacklog) info(summary);
   else ok(summary);
+  if (gmailReviewCount) info(renderCliCommands(GMAIL_REVIEW_ACTION));
   if (gmailRetryBacklog) info(`${gmailRetryBacklog} held for retry; ${gmailNewRetryFailures} newly held. This ingest remains incomplete.`);
   if (which === "gmail" && state.gmail_last_batch_at) info(`Last successful Gmail batch: ${state.gmail_last_batch_at}`);
   if (gmailQuotaPaused) info(GMAIL_QUOTA_PAUSE);
@@ -20781,6 +21385,12 @@ const cmdIngestRemoteRun = async (
     scanned,
     skipped: skips.length,
     ...(which === "gmail" ? { held_for_retry: gmailRetryBacklog,
+      gmail_review_count: gmailReviewCount,
+      gmail_progress_deferred: gmailOnlyProofDeferred,
+      gmail_unreadable_count: gmailUnreadableCount,
+      gmail_run_id: runId,
+      ...(gmailProofCause ? { cause: gmailProofCause } : {}),
+      gmail_window_stalled: gmailStalled,
       complete: !hasRemoteGap && !gmailMoreHistory, more_history: gmailMoreHistory,
       ...(gmailQuotaPaused ? { gmail_quota_paused: true } : {}),
       last_batch_at: state.gmail_last_batch_at || null, pending_removals: gmailOwnerPending } : {}),
@@ -20818,7 +21428,7 @@ const cmdIngestRemoteRun = async (
           ...(reviewRequired
             ? { issue_code: "SAFETY_REVIEW_REQUIRED" }
             : {
-                issue_code: supportErrorCode(error, { command: "ingest" }),
+                issue_code: which === "gmail" ? gmailIngestFailureCause(error).issue_code : supportErrorCode(error, { command: "ingest" }),
                 ...(which === "gmail"
                   ? { failure_evidence: gmailFailureEvidence(error, statePath, gmailCheckpointBefore) }
                   : {}),
@@ -21030,16 +21640,14 @@ function anthropicAnswerSetupInterruptedError(flags, preview = {}) {
 /**
  * brain connect google — the client authorises their OWN Google account.
  *
- * They register the OAuth client in their own Google Cloud project, and the
- * refresh token is stored securely on their machine. We never see any of it. That is
- * not only a custody preference: every Drive and Gmail read scope is RESTRICTED,
- * so one vendor-owned OAuth client serving many customers would require Google
- * verification plus a paid annual CASA security assessment.
+ * Owners can use the Financial Brain Google app or their own Desktop app.
+ * The refresh token stays on the owner's computer.
  */
 export async function cmdConnect(target, options = {}) {
+  assertNotInRepair("cmdConnect");
   const argv = options.argv ?? process.argv;
-  const flags = parseFlags(argv.slice(3));
   const which = (target || "").toLowerCase();
+  const flags = which === "google" ? parseGoogleConnectFlags(argv.slice(4)) : parseFlags(argv.slice(3));
   const manifestPath = argv[4];
   if (which === "quickbooks-desktop") return cmdConnectQuickBooksDesktop(manifestPath, flags, options.desktopOptions || {});
   if (which === "quickbooks") {
@@ -21144,7 +21752,7 @@ export async function cmdConnect(target, options = {}) {
         "  Usage: brain connect anthropic <manifest> [--from-clipboard|--key-set-in-dashboard|--keep-key] [--daily-cap <usd>] [--json]\n" +
         "         brain connect bank <manifest> [--from-clipboard] [--replace-keys] [--print]\n" +
         "         brain connect custom-api <manifest>\n" +
-        "         brain connect google --scopes drive,gmail,calendar\n" +
+        "         brain connect google [--manifest <file>] [--scopes drive,gmail,calendar] [--client-json <file> | --stored-client] [--port <port>] [--app company|own] [--testing]\n" +
         "         brain connect imap <manifest> --host imap.example.com --user you@example.com\n" +
         "         brain connect imessage <manifest>\n" +
         "         brain connect whatsapp <manifest> --accept-risk\n" +
@@ -21153,6 +21761,10 @@ export async function cmdConnect(target, options = {}) {
     );
   }
 
+  return connectGoogleWithLock(flags, options);
+}
+
+async function connectGoogleWithLock(flags, options, setupManifestPath = null) {
   const lockTask = options.withSourceIngestLock ?? withSourceIngestLock;
   try {
     return await lockTask(
@@ -21161,7 +21773,7 @@ export async function cmdConnect(target, options = {}) {
         sharedRecord: "provider:google",
         ...sourceIngestLockRuntimeOptions(options),
       },
-      ({ assertOwned }) => cmdConnectGoogle(flags, options, assertOwned),
+      ({ assertOwned }) => cmdConnectGoogle(flags, options, assertOwned, setupManifestPath),
     );
   } catch (error) {
     if (error instanceof SourceIngestLockError) die(error.message);
@@ -21199,6 +21811,7 @@ async function assertLiveAnswerSetupWorker(manifestPath, manifest, options = {})
 
 /** Configure the reviewed owner-account answer pair without exposing the key. */
 export async function cmdConnectAnthropic(manifestPath, flags = {}, options = {}) {
+  assertNotInRepair("cmdConnectAnthropic");
   const recoveryRequested = options.interruptedRecovery === true ||
     flags.recover !== undefined || flags["confirm-recovery"] !== undefined;
   if (recoveryRequested) {
@@ -21394,6 +22007,7 @@ export async function cmdConnectAnthropic(manifestPath, flags = {}, options = {}
 
 /** Connect the declared custom API secret without exposing its value. */
 export async function cmdConnectCustomApi(manifestPath, flags = {}, options = {}) {
+  assertNotInRepair("cmdConnectCustomApi");
   if (!manifestPath || String(manifestPath).startsWith("--")) {
     die("usage: brain connect custom-api <manifest> [--replace-key] [--from-clipboard|--key-set-in-dashboard]");
   }
@@ -21590,50 +22204,64 @@ export async function cmdConnectCustomApi(manifestPath, flags = {}, options = {}
   return { source: config.source, secret_name: config.token_secret, written: wrote };
 }
 
-async function cmdConnectGoogle(flags, options = {}, assertLockOwned = null) {
-  const names = String(flags.scopes === true || !flags.scopes ? "drive" : flags.scopes).split(",").map((x) => x.trim()).filter(Boolean);
-  const unknown = names.filter((n) => !SCOPES[n]);
+function googleConnectSources(sources) {
+  const names = [...new Set(sources.map((name) => String(name).trim()).filter(Boolean))];
+  if (!names.length) die("Choose at least one Google source with --scopes drive,gmail,calendar.");
+  const unknown = names.filter((name) => !Object.hasOwn(SCOPES, name));
   if (unknown.length) die(`unknown scope(s): ${unknown.join(", ")}. Choose from: ${Object.keys(SCOPES).join(", ")}`);
+  return names;
+}
+
+function googleManifestPreference(flags, options) {
+  const discover = options.discoverInstalledManifest ?? discoverInstalledManifest;
+  let path;
+  let preference;
+  try {
+    path = discover(flags.manifest, {
+      environment: options.env ?? process.env,
+      ...options.installedManifestOptions,
+    })?.path;
+    if (path) preference = JSON.parse(readFileSync(path, "utf8").replace(/^\uFEFF/, "")).operations?.google_connect;
+  } catch {
+    if (flags.manifest) die("Could not read the Brain manifest for Google connect.");
+  }
+  return { path, preference };
+}
+
+async function cmdConnectGoogle(flags, options = {}, assertLockOwned = null, setupManifestPath = null) {
+  assertNotInRepair("cmdConnectGoogle");
+  const storedOnly = flags["stored-client"] === true;
+  const useStoredScopes = storedOnly && flags.scopes === undefined;
+  let names = useStoredScopes ? null : googleConnectSources(String(flags.scopes ?? "drive").split(","));
 
   const environment = options.env ?? process.env;
   const googleStorageOptions = options.googleStorageOptions;
-  const loadGoogleTokens = options.loadGoogleTokens ?? loadTokens;
+  const loadGoogleTokens = options.loadGoogleTokens ?? loadTokensReadOnly;
   const saveGoogleTokens = options.saveGoogleTokens ?? saveTokens;
   const authorizeGoogle = options.authorizeGoogle ?? authorize;
   const identifyGoogleAccount = options.fetchConnectedAccountEmail ?? fetchConnectedAccountEmail;
 
-  // Adding a scope to an EXISTING connection must not demand credentials this
-  // machine already holds. The stored connection carries the client id and
-  // secret (googleAuth builds its token provider from them), and the scope
-  // refusal tells the operator to re-run this command, so requiring the
-  // environment variables again made that instruction a dead end: the message
-  // named the fix and the fix could not run. Reuse what is stored, and fall
-  // back to the environment only for a first connection.
-  const priorGoogle = (() => {
-    assertLockOwned?.();
-    try { return loadGoogleTokens(googleStorageOptions).google || null; } catch { return null; }
-  })();
-  const clientId = environment.GOOGLE_CLIENT_ID || priorGoogle?.client_id;
-  const clientSecret = environment.GOOGLE_CLIENT_SECRET || priorGoogle?.client_secret;
-  if (clientId && !environment.GOOGLE_CLIENT_ID) {
+  const downloaded = flags["client-json"] === undefined ? null :
+    readDesktopOAuthClient(flags["client-json"], options.readGoogleClientFile);
+  assertLockOwned?.();
+  const store = loadGoogleTokens(googleStorageOptions);
+  const priorGoogle = store.google;
+  if (setupManifestPath && priorGoogle?.client_id) return;
+  const useManifestPreference = !setupManifestPath && !flags.app && !storedOnly && !flags.testing && !downloaded && !environment.GOOGLE_CLIENT_ID &&
+    (!priorGoogle?.client_id || priorGoogle.client_origin === "company");
+  const { path, preference } = setupManifestPath ? { path: setupManifestPath, preference: "ours" } :
+    useManifestPreference ? googleManifestPreference(flags, options) : {};
+  const kitClient = preference === "ours" ? readGoogleInstallKit(path, options.readGoogleInstallKitFile) : null;
+  const { clientId, clientSecret, clientOrigin, reused, testing, knownCompanyIds } = selectGoogleConnectClient(
+    preference === "own" ? { ...flags, app: "own" } : flags,
+    downloaded, setupManifestPath ? {} : environment, priorGoogle, options.readGoogleCompanyClientFile, die,
+    { kitClient, kitUnavailable: preference === "ours" && !kitClient,
+      companyClientIds: store.google_company_client_ids, write: options.write ?? say },
+  );
+  if (clientOrigin === "company") requireProtectedGoogleConnectStore(options, die);
+  if (useStoredScopes) names = googleConnectSources(Array.isArray(priorGoogle.scopes) ? priorGoogle.scopes : []);
+  if (reused) {
     info("reusing the Google client already stored on this machine; no credential was re-entered.");
-  }
-  if (!clientId) {
-    die(
-      "GOOGLE_CLIENT_ID is not set.\n\n" +
-        "  You create this in YOUR OWN Google Cloud account, and it never leaves your machine:\n" +
-        "    1. console.cloud.google.com, create a project\n" +
-        "    2. Enable the APIs you want: Google Drive API, Gmail API, Google Calendar API\n" +
-        "    3. OAuth consent screen. On Google Workspace choose INTERNAL. On a personal\n" +
-        "       gmail.com account choose External and then click PUBLISH APP, because an\n" +
-        "       app left in Testing is issued refresh tokens that expire after 7 DAYS.\n" +
-        "    4. Credentials, Create credentials, OAuth client ID, type Desktop app\n" +
-        "       Desktop apps accept the local loopback callback automatically. Google Cloud\n" +
-        "       does not show or require a redirect-URI field for this client type.\n\n" +
-        "  Supply the public client ID through your approved local launcher. If Google issued a\n" +
-        "  client secret, inject it through an approved secret manager; never paste it into a shell\n" +
-        "  command. Then run: brain connect google --scopes drive,gmail"
-    );
   }
 
   const port = flags.port ? parseInt(flags.port, 10) : DEFAULT_PORT;
@@ -21642,7 +22270,25 @@ async function cmdConnectGoogle(flags, options = {}, assertLockOwned = null) {
     clientSecret,
     scopes: names.map((n) => SCOPES[n]),
     port,
+  }).catch((error) => {
+    if (!kitClient) throw error;
+    if (error?.code === "callback_timeout") throw Object.assign(new Error("Google sign-in timed out."), { code: "callback_timeout" });
+    die("Could not complete Google sign-in with the Financial Brain app. Run brain connect google to try again.");
   });
+  assertLockOwned?.();
+  // Use only exact supported grants from Google's token response, including
+  // any supported scope Google returned from an earlier grant.
+  const granted = new Set(typeof tokens.scope === "string" ? tokens.scope.split(/\s+/) : []);
+  const missing = names.filter((name) => !granted.has(SCOPES[name]));
+  const additionalGrants = Object.keys(SCOPES).filter((name) => !names.includes(name) && granted.has(SCOPES[name]));
+  const reconnectSources = [...names, ...additionalGrants];
+  const grantedNames = reconnectSources.filter((name) => granted.has(SCOPES[name]));
+  const appOption = flags.app ? ` --app ${flags.app}` : "";
+  const storedOption = storedOnly ? " --stored-client" : "";
+  const reconnectCommand = `brain connect google${appOption}${storedOption} --scopes ${reconnectSources.join(",")}`;
+  const reconnectAction = downloaded ? "rerun the same command with your Desktop client download" : `run ${reconnectCommand}`;
+  const missingNotice = `Google did not grant access to ${missing.join(", ")}, so ${reconnectAction} and approve access to reconnect.`;
+  if (!grantedNames.length) die(missingNotice);
 
   // Say WHICH account consented, before anything else: with two Google
   // accounts in one browser, the wrong one gets picked silently, and the
@@ -21650,30 +22296,38 @@ async function cmdConnectGoogle(flags, options = {}, assertLockOwned = null) {
   // with the scopes just granted (userinfo needs a scope this product never
   // requests), stored nowhere, and fail-soft: no echo failure may break a
   // connect that succeeded.
-  assertLockOwned?.();
-  const connectedAccount = await identifyGoogleAccount(tokens.access_token, names).catch(() => null);
+  const connectedAccount = await identifyGoogleAccount(tokens.access_token, grantedNames).catch(() => null);
   if (connectedAccount) {
     info("Check the connected account below. If it is not yours, ask Claude to reconnect Google.");
-  } else if (!names.includes("drive") && !names.includes("gmail")) {
+  } else if (!grantedNames.includes("drive") && !grantedNames.includes("gmail")) {
     info("(calendar-only scope cannot read the account address; the consent screen was the only check)");
   } else {
     info("(could not read which account consented; the consent screen was the only check)");
   }
 
   assertLockOwned?.();
-  const store = loadGoogleTokens(googleStorageOptions);
+  const connectedAt = (options.now ?? Date.now)();
+  const previousStore = { ...store };
   store.google = {
     client_id: clientId,
     client_secret: clientSecret || null,
+    client_origin: clientOrigin,
     refresh_token: tokens.refresh_token,
-    scopes: names,
-    connected_at: new Date().toISOString(),
+    scopes: grantedNames,
+    connected_at: new Date(connectedAt).toISOString(),
+    ...(testing ? { oauth_testing: true } : {}),
   };
+  if (knownCompanyIds.length) store.google_company_client_ids = knownCompanyIds;
   assertLockOwned?.();
-  saveGoogleTokens(store, googleStorageOptions);
+  saveGoogleTokens(store, googleStorageOptions, { previousStore });
   assertLockOwned?.();
   const maskedAccount = connectedAccount?.replace(/^(.).*(@.*)$/, "$1…$2");
-  say(`    ✓ Google connected${maskedAccount ? ` (${maskedAccount})` : ""}`);
+  const write = options.write ?? say;
+  const appName = clientOrigin === "company" ? "the Financial Brain Google app" : "your own Google app";
+  write(`    ✓ Google connected${maskedAccount ? ` (${maskedAccount})` : ""} through ${appName}`);
+  if (missing.length) write(missingNotice);
+  const reminder = googleTestingReminder(store.google, connectedAt, { announce: true });
+  if (reminder) write(reminder);
 }
 
 /**
@@ -21687,6 +22341,7 @@ async function cmdConnectGoogle(flags, options = {}, assertLockOwned = null) {
  * instead of racing a foreground backfill for the same pages.
  */
 export async function cmdConnectImessage(manifestPath, flags = {}, options = {}) {
+  assertNotInRepair("cmdConnectImessage");
   if ((options.platform ?? process.platform) !== "darwin") {
     die(
       "iMessage capture requires a Mac: Apple only exposes message history through\n" +
@@ -21784,6 +22439,7 @@ export async function cmdConnectImessage(manifestPath, flags = {}, options = {})
  * Drain last, so the first scheduled tick starts from a caught-up cursor.
  */
 export async function cmdConnectWhatsapp(manifestPath, flags = {}, options = {}) {
+  assertNotInRepair("cmdConnectWhatsapp");
   if ((options.platform ?? process.platform) !== "darwin") {
     die(
       "installing WhatsApp capture needs macOS: the capture daemon is kept alive by a\n" +
@@ -21923,6 +22579,7 @@ export async function cmdConnectWhatsapp(manifestPath, flags = {}, options = {})
  *   5. Only now, print the URL and the event to subscribe to.
  */
 export async function cmdConnectZoom(manifestPath, flags = {}, options = {}) {
+  assertNotInRepair("cmdConnectZoom");
   if (!manifestPath || String(manifestPath).startsWith("--")) {
     die("usage: brain connect zoom <manifest>");
   }
@@ -22060,6 +22717,7 @@ export async function cmdConnectZoom(manifestPath, flags = {}, options = {}) {
  * when nobody is watching and the client believes their mail is in there.
  */
 export async function cmdConnectImap(manifestPath, flags = {}, options = {}) {
+  assertNotInRepair("cmdConnectImap");
   if (!manifestPath || String(manifestPath).startsWith("--")) {
     die("usage: brain connect imap <manifest> --host <imap.host> --user <address> [--port 993] [--source <name>]");
   }
@@ -22155,6 +22813,7 @@ export async function cmdConnectImap(manifestPath, flags = {}, options = {}) {
  * it did not, is wrong in a way that matters either direction.
  */
 export async function cmdDisconnectImap(manifestPath, flags = {}, options = {}) {
+  assertNotInRepair("cmdDisconnectImap");
   if (!manifestPath || String(manifestPath).startsWith("--")) {
     die("usage: brain disconnect imap <manifest> [--source <name>]");
   }
@@ -22214,6 +22873,7 @@ export function readHiddenSecret(promptText, {
  * would strand the already-loaded LaunchAgent.
  */
 export async function cmdDisconnect(target, options = {}) {
+  assertNotInRepair("cmdDisconnect");
   const argv = options.argv ?? process.argv;
   const flags = parseFlags(argv.slice(3));
   const which = (target || "").toLowerCase();
@@ -22255,6 +22915,7 @@ export async function cmdDisconnect(target, options = {}) {
 }
 
 export async function cmdDisconnectAnthropic(manifestPath, flags = {}, options = {}) {
+  assertNotInRepair("cmdDisconnectAnthropic");
   if (!manifestPath || String(manifestPath).startsWith("--")) die("usage: brain disconnect anthropic <manifest>");
   if (Object.keys(flags).length) die("brain disconnect anthropic does not accept options");
   const lock = options.acquireLock ?? ((input, action) =>
@@ -22337,6 +22998,7 @@ export async function cmdDisconnectAnthropic(manifestPath, flags = {}, options =
 }
 
 export async function cmdDisconnectImessage(manifestPath, flags = {}, options = {}) {
+  assertNotInRepair("cmdDisconnectImessage");
   if ((options.platform ?? process.platform) !== "darwin") {
     die("the iMessage capture LaunchAgent only exists on macOS, so there is nothing to disconnect here.");
   }
@@ -22405,6 +23067,7 @@ export async function cmdDisconnectImessage(manifestPath, flags = {}, options = 
  * place WhatsApp treats as authoritative anyway.
  */
 export async function cmdDisconnectWhatsapp(manifestPath, flags = {}, options = {}) {
+  assertNotInRepair("cmdDisconnectWhatsapp");
   if ((options.platform ?? process.platform) !== "darwin") {
     die("the WhatsApp capture LaunchAgents only exist on macOS, so there is nothing to disconnect here.");
   }
@@ -22477,6 +23140,7 @@ export async function cmdDisconnectWhatsapp(manifestPath, flags = {}, options = 
  * remove. We say so plainly rather than pretending this reaches into Zoom.
  */
 export async function cmdDisconnectZoom(manifestPath, flags = {}, options = {}) {
+  assertNotInRepair("cmdDisconnectZoom");
   if (!manifestPath || String(manifestPath).startsWith("--")) {
     die("usage: brain disconnect zoom <manifest>");
   }
@@ -22548,6 +23212,8 @@ function googleAuth(needed, { storageOptions, loadStore = loadTokens } = {}) {
         `  Reconnect with: brain connect google --scopes ${[...new Set([...(store.scopes || []), needed])].join(",")}`
     );
   }
+  const reminder = googleTestingReminder(store, Date.now());
+  if (reminder) sayErr(reminder);
   return createTokenProvider({
     clientId: store.client_id,
     clientSecret: store.client_secret,
@@ -22717,6 +23383,7 @@ function printStuckUpgradeDiagnosis(diagnosis) {
  * straight from D1 instead.
  */
 export async function cmdDoctorRepair(manifestPath, options = {}) {
+  if (options.action === "rollback") assertNotInRepair("doctor --rollback");
   const action = options.action === "rollback" ? "rollback" : "repair";
   const confirmed = options.confirmed === true;
   const diagnose = options.diagnoseStuckUpgrade ?? diagnoseStuckUpgrade;
@@ -22945,6 +23612,7 @@ export async function applyChecksumReconciliation(manifestPath, drift, options =
  * the set of migrations that actually drifted.
  */
 export async function cmdRepairChecksum(manifestPath, options = {}) {
+  assertNotInRepair("cmdRepairChecksum");
   const confirmed = options.confirmed === true;
   const diagnose = options.diagnoseChecksumDrift ?? diagnoseChecksumDrift;
   const applyReconciliation = options.applyChecksumReconciliation ?? applyChecksumReconciliation;
@@ -23112,6 +23780,7 @@ export async function cmdDoctor(manifestPath, options = {}) {
   }
 
   const ownerChecklist = existingBrain && !options.diagnostic;
+  let workerSchedule;
   const printResult = x => {
     if (ownerChecklist) return;
     const mark = x.status === D_OK ? c.green("ok  ") : x.status === D_WARN ? c.yellow("warn") : c.red("FAIL");
@@ -23144,47 +23813,48 @@ export async function cmdDoctor(manifestPath, options = {}) {
       manifestPath: manifestPath && existsSync(manifestPath) ? manifestPath : null,
       onResult: printResult,
     });
-  const checks = cloudflareAuthProfile
+  const checks = await withDoctorCheck("preflight", async () => cloudflareAuthProfile
     ? await executeMachineChecks()
     : await runAvailableToken(executeMachineChecks, {
       accountId,
       onStorageError: printStorageError,
-    });
+    }));
 
   // An install-state check, not a machine-readiness check: only meaningful
   // once a manifest names a real, presumably-deployed brain.
   if (manifestPath && existsSync(manifestPath)) {
+    const runDeployedCheck = (name, build, input) => withDoctorCheck(name, async () => {
+      const check = await build(input);
+      if (!check || typeof check.name !== "string" || !check.name.trim() ||
+          ![D_OK, D_WARN, D_FAIL].includes(check.status) ||
+          (check.detail !== undefined && typeof check.detail !== "string") ||
+          (check.fix !== undefined && typeof check.fix !== "string")) {
+        throw new TypeError("Invalid doctor check result");
+      }
+      printResult(check);
+      checks.push(check);
+    });
     const runDeployedChecks = async () => {
-      const upgradeCheck = await (options.buildUpgradePauseCheck ?? buildUpgradePauseCheck)(manifestPath);
-      checks.push(upgradeCheck);
-      printResult(upgradeCheck);
-
-      const anthropicCheck = await (
-        options.buildAnthropicWorkerSecretCheck ?? buildAnthropicWorkerSecretCheck
-      )(manifestPath);
-      checks.push(anthropicCheck);
-      printResult(anthropicCheck);
-
-      const checksumCheck = await (options.buildChecksumDriftCheck ?? buildChecksumDriftCheck)(manifestPath);
-      checks.push(checksumCheck);
-      printResult(checksumCheck);
+      await runDeployedCheck("upgrade-state", options.buildUpgradePauseCheck ?? buildUpgradePauseCheck, manifestPath);
+      await runDeployedCheck("anthropic-worker-key",
+        options.buildAnthropicWorkerSecretCheck ?? buildAnthropicWorkerSecretCheck, manifestPath);
+      await runDeployedCheck("migration-checksums", options.buildChecksumDriftCheck ?? buildChecksumDriftCheck, manifestPath);
+      if (ownerChecklist && (IS_MAIN || options.readOwnerWorkerSchedule)) {
+        workerSchedule = await observeOwnerWorkerSchedule(doctorManifest, accountId, options);
+      }
 
       // Offline and cheap, so it runs here rather than at connect time. The one
       // bank-feed failure that is unrecoverable in front of a client is a return
       // address nobody registered.
+      let deployedManifest;
       try {
-        const feedCheck = (options.checkBankFeedRedirect ?? checkBankFeedRedirect)(loadManifest(manifestPath).m);
-        checks.push(feedCheck);
-        printResult(feedCheck);
-      } catch { /* doctor must work without a valid manifest */ }
-
-      // The first-load ordering decision is still actionable before handoff,
-      // so keep the current priority-slice check in the profile-aware path.
-      try {
-        const sliceCheck = (options.checkPrioritySlice ?? checkPrioritySlice)(loadManifest(manifestPath).m);
-        checks.push(sliceCheck);
-        printResult(sliceCheck);
-      } catch { /* doctor must work without a valid manifest */ }
+        deployedManifest = loadManifest(manifestPath).m;
+      } catch {
+        return; // Doctor can still report the checks that ran without a readable manifest.
+      }
+      await runDeployedCheck("bank-feed-redirect", options.checkBankFeedRedirect ?? checkBankFeedRedirect, deployedManifest);
+      // The first-load ordering decision is still actionable before handoff.
+      await runDeployedCheck("priority-slice", options.checkPrioritySlice ?? checkPrioritySlice, deployedManifest);
     };
 
     if (cloudflareAuthProfile) {
@@ -23210,38 +23880,46 @@ export async function cmdDoctor(manifestPath, options = {}) {
         await cloudflareTokenSession.run(CLOUDFLARE_CREDENTIAL_SUPPRESSED, runDeployedChecks);
       }
     } else {
-      await runAvailableToken(runDeployedChecks, {
+      await withDoctorCheck("deployed-checks", () => runAvailableToken(runDeployedChecks, {
         accountId,
         onStorageError: printStorageError,
-      });
+      }));
     }
   }
 
+  return withDoctorCheck("checklist", () => finishDoctor(checks, {
+    ownerChecklist, doctorManifest, manifestPath, options, existingBrain, workerSchedule,
+  }));
+}
+
+async function finishDoctor(checks, { ownerChecklist, doctorManifest, manifestPath, options, existingBrain, workerSchedule }) {
   const s = doctorSummarize(checks);
   if (ownerChecklist) {
     const googleExpected = ["google_drive", "gmail", "calendar"].some(kind => doctorManifest.corpora?.[kind]?.enabled === true);
     const checklist = checks.map(check => ownerDoctorRow(check, { googleExpected })).filter(Boolean);
-    const readers = updateSelfcheckReaders(manifestPath, doctorManifest, options);
-    const readDaily = options.readOwnerDaily ?? (IS_MAIN && ["darwin", "win32"].includes(process.platform)
-      ? async () => {
-        const job = await readers.daily();
-        if (!job.owner_verified) throw new Error("The installed daily job did not pass exact readback");
-        return job;
-      } : null);
+    const dailyPlatform = options.dailyRefreshOptions?.platform ?? process.platform;
+    const readDaily = options.readOwnerDaily ?? ((IS_MAIN || options.dailyRefreshOptions?.schedulerAdapter) &&
+      ["darwin", "win32"].includes(dailyPlatform)
+      ? () => readOwnerDailySchedule(doctorManifest, manifestPath, options.dailyRefreshOptions)
+      : null);
     const readSources = options.readOwnerFreshness ?? (IS_MAIN ? readOwnerFreshness : null);
-    const [daily, sources] = await Promise.allSettled([
+    const [daily, sources, answers] = await Promise.allSettled([
       readDaily && Promise.resolve().then(readDaily),
       readSources && Promise.resolve().then(() => readSources(manifestPath)),
+      (IS_MAIN || options.answerSelfcheckOptions) && readAnswerSelfcheck(updateAnswerSelfcheckInputs(manifestPath, doctorManifest, { ...options, answerSelfcheckCommand: "doctor" })),
     ]);
+    const dailyEvidence = daily.value;
     if (daily.status === "rejected") checklist.push("Daily update could not be checked. Ask your installer to check it.");
-    else if (daily.value) checklist.push(ownerDailyRow(daily.value));
+    const dailyRow = ownerDailyRefreshRow(dailyEvidence);
+    if (dailyRow) checklist.push(dailyRow);
     if (sources.status === "rejected") {
       checklist.push("Source updates could not be checked. Ask your installer to check the Brain connection.");
     } else if (sources.value) {
-      checklist.push(...ownerSourceRows(sources.value, { dailyEnabled: daily.value?.enabled }));
+      checklist.push(...ownerSourceRows(sources.value, { daily: dailyEvidence, workerSchedule }));
     }
     const write = options.reportChecklist ?? printOwnerChecklist;
     for (const row of new Set(checklist.filter(row => row.startsWith("✔ ")))) write(row);
+    for (const row of answers.value?.lines || []) write(row);
     const outstanding = [...new Set(checklist.filter(row => !row.startsWith("✔ ")))];
     if (s.fatal) {
       const error = new Fatal("The Brain checkup found a problem.");
@@ -23641,6 +24319,15 @@ export async function setupWorkerScriptExists(manifestPath, options = {}) {
   return scripts.some((row) => row.id === scriptName);
 }
 
+export async function ensureSetupDrainSchedule(manifestPath, options = {}) {
+  const { m } = loadManifest(manifestPath);
+  const cfg = m.infrastructure?.cloudflare || {};
+  if ((cfg.storage || "d1") !== "d1") return;
+  const account = await (options.resolveAccount ?? resolveAccount)(m);
+  const scriptName = m.brain?.worker_name || `${m.client?.slug || "client"}-brain`;
+  await ensureVectorDrainSchedule({ accountId: account.id, scriptName, cfg, context: "setup" });
+}
+
 /** Capture the same required pre-migration recovery point used by update. */
 export async function captureSetupD1Bookmark(manifestPath, options = {}) {
   const { m } = loadManifest(manifestPath);
@@ -23680,6 +24367,11 @@ export function defaultSlugFor(display) {
   return String(display || "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 30) || "brain";
 }
 
+function setupGooglePreference(choice = "ours") {
+  if (choice !== "ours" && choice !== "own") die("Choose --google-connect ours or --google-connect own.");
+  return choice;
+}
+
 /**
  * Build a fresh manifest from the shipped template.
  *
@@ -23689,7 +24381,7 @@ export function defaultSlugFor(display) {
  * manifest at all, and every recovery command then asks for the file that was
  * never written. That loop is what `brain init` breaks.
  */
-export function buildSetupManifest({ display, slug, accountId, authProfile = null }) {
+export function buildSetupManifest({ display, slug, accountId, authProfile = null, googleConnect = "ours" }) {
   const tmpl = JSON.parse(readFileSync(join(HERE, "templates", "brain.manifest.json"), "utf-8"));
   tmpl.client = {
     slug,
@@ -23705,6 +24397,7 @@ export function buildSetupManifest({ display, slug, accountId, authProfile = nul
   cf.account_id = accountId;
   if (authProfile) cf.auth_profile = authProfile;
   delete tmpl.infrastructure.supabase;
+  tmpl.operations.google_connect = googleConnect;
   return tmpl;
 }
 
@@ -23827,7 +24520,7 @@ export async function cmdSetup(manifestPath, options = {}) {
     [
       "manifest", "path", "no-connect", "cloudflare-account", "cloudflare-account-id",
       "cloudflare-token", "browser-sign-in", "workers-paid-confirmed", "adopt-cloudflare-profile",
-      "name", "slug", "verbose",
+      "name", "slug", "google-connect", "verbose", "cloudflare-callback",
     ],
     "brain setup",
   );
@@ -23836,6 +24529,8 @@ export async function cmdSetup(manifestPath, options = {}) {
     die("--cloudflare-account accepts create or existing");
   }
   const skipConnect = shouldSkipSetupConnections(flags, options);
+  const requestedGoogleConnect = flags["google-connect"] ?? options.preworkAnswers?.google_connect;
+  const googleConnect = setupGooglePreference(requestedGoogleConnect);
   const verbose = flags.verbose === true;
   const prompt = options.ask ?? ask;
   console.log(renderCliCommands(`\n  ${c.bold("brain setup")}  ${c.dim("nothing to a working brain")}\n`));
@@ -23867,7 +24562,8 @@ export async function cmdSetup(manifestPath, options = {}) {
   const shownTarget = commandPath(displayPath(target));
   console.log(`\n  ${c.bold("STEP 2 of 6 · about your Brain")}\n`);
   let m;
-  if (existsSync(target)) {
+  const resumed = existsSync(target);
+  if (resumed) {
     m = loadManifest(target).m;
     const savedProfile = m.infrastructure?.cloudflare?.auth_profile || null;
     if (options.cloudflareAuthProfile && savedProfile && savedProfile !== options.cloudflareAuthProfile) {
@@ -23875,6 +24571,11 @@ export async function cmdSetup(manifestPath, options = {}) {
         "this install is already bound to a different local Cloudflare sign-in profile. " +
           "Nothing was changed. Use the saved profile or begin a separate install directory."
       );
+    }
+    if (requestedGoogleConnect !== undefined && m.operations?.google_connect !== googleConnect) {
+      m.operations ??= {};
+      m.operations.google_connect = googleConnect;
+      saveManifest(target, m);
     }
     ok(`Setup file saved: ${displayPath(target)} (resuming)`);
   } else {
@@ -23906,6 +24607,7 @@ export async function cmdSetup(manifestPath, options = {}) {
       slug,
       accountId: account.id,
       authProfile: options.cloudflareAuthProfile || null,
+      googleConnect,
     });
     const ocrAnswer = String(await prompt(
       "Read scanned PDF pages with OCR in this Cloudflare account? This uses paid Workers AI once per page. (y/n)",
@@ -24013,6 +24715,10 @@ export async function cmdSetup(manifestPath, options = {}) {
             "      and rerunning it here would pause a working one. Nothing was changed."
         );
       }
+      await runPinnedSetupStage(
+        "setup drain schedule check",
+        (pinnedPath) => (options.ensureSetupDrainSchedule ?? ensureSetupDrainSchedule)(pinnedPath),
+      );
       ok(`this brain is already installed and live on ${PRODUCT_VERSION}; no cutover, migration or deploy needed`);
     } else if (workerAlreadyExisted && usesD1) {
       // The probe above returns null for an unreachable Worker AND for one that
@@ -24348,6 +25054,15 @@ export async function cmdSetup(manifestPath, options = {}) {
     console.log("");
     info(probeNotice.join(" "));
     console.log("");
+  }
+  if (!skipConnect && m.operations?.google_connect === "ours") {
+    const googleOptions = options.googleConnectOptions ?? {};
+    try {
+      await connectGoogleWithLock({ scopes: "drive,gmail,calendar" }, googleOptions, target);
+    } catch (error) {
+      if (error?.message === GOOGLE_MANUAL_SETUP) say(GOOGLE_MANUAL_SETUP);
+      else say("Google setup did not complete. Run brain connect google --scopes drive,gmail,calendar to try again.");
+    }
   }
   ok("Brain setup complete");
   for (const client of wired) ok(`Connected to ${client}`);
@@ -25493,6 +26208,11 @@ function atomicReplaceAgentConfig(prepared, bytes) {
   if (configOutsideTarget(snapshot, bytes) !== snapshot.outsideTarget) {
     throw new Error("candidate local assistant configuration changes an unapproved setting");
   }
+  return atomicReplaceCapturedFile(prepared, bytes);
+}
+
+function atomicReplaceCapturedFile(prepared, bytes) {
+  const { snapshot, directorySnapshot } = prepared;
   const parent = dirname(snapshot.path);
   if (!directorySnapshot.exists) {
     if (!prepared.createdDirectoryStat || !sameConfigDirectory(
@@ -25690,6 +26410,24 @@ function reconcileClaudeOwnerEntry(desired, options) {
   return { status: "updated", ownerEntryReplaced: true };
 }
 
+const LAUNCHER_ARGUMENTS_REFUSED = "launcher-arguments-refused";
+
+function agentAddPreflightRefused(options, command, args) {
+  try {
+    const result = runAgentCli(options.preflightCommand, options.environment, command, args);
+    return result === false || result?.refused === true || result?.ok === false;
+  } catch {
+    return true;
+  }
+}
+
+function agentAddRefused(result) {
+  // The default runner returns the shim gate's exception as stderr.
+  return result?.refused === true || (result?.ok === false && result.stdout === "" &&
+    ["a Windows shim argument must be one safe command token",
+      "the Windows shim path cannot cross the command shell safely"].includes(result.stderr));
+}
+
 function reconcileClaudeRegistrationFrom(before, desired, options) {
   const runner = options.runCommand;
   const command = options.claudeCommand;
@@ -25699,6 +26437,12 @@ function reconcileClaudeRegistrationFrom(before, desired, options) {
     return { status: "failed", reason: "name-collision" };
   }
 
+  const addArgs = claudeAddArgs(desired);
+  // Check delivery before neutralizing any legacy key or removing the entry.
+  if (agentAddPreflightRefused(options, command, addArgs)) {
+    return { status: "failed", reason: LAUNCHER_ARGUMENTS_REFUSED };
+  }
+
   const rollbackSnapshot = safeLocatorMigrationSnapshot(
     before,
     desired,
@@ -25706,6 +26450,10 @@ function reconcileClaudeRegistrationFrom(before, desired, options) {
     "claude-json",
   );
 
+  const refusedAfterWrite = () => {
+    const failure = failedAgentReconciliation(LAUNCHER_ARGUMENTS_REFUSED, rollbackSnapshot);
+    return { ...failure, registrationMayHaveChanged: !failure.previousPreserved };
+  };
   try {
     if (before.entry) {
       neutralizeClaudeLegacyKey(desired, before);
@@ -25716,7 +26464,12 @@ function reconcileClaudeRegistrationFrom(before, desired, options) {
       if (removed.entry) return failedAgentReconciliation("remove-failed", rollbackSnapshot);
     }
 
-    runAgentCli(runner, options.environment, command, claudeAddArgs(desired));
+    const added = runAgentCli(runner, options.environment, command, addArgs);
+    if (agentAddRefused(added)) {
+      return before.entry
+        ? refusedAfterWrite()
+        : { status: "failed", reason: LAUNCHER_ARGUMENTS_REFUSED };
+    }
     let after = readClaudeRegistration(desired, options);
     if (mcpRegistrationIsExact(after.entry, desired)) {
       return { status: before.entry ? "updated" : "added" };
@@ -25724,14 +26477,20 @@ function reconcileClaudeRegistrationFrom(before, desired, options) {
 
     // A second secret-free CLI path recovers from a version-specific add parser
     // failure. Never reconstruct a removed legacy entry containing a literal key.
-    if (after.entry && mcpRegistrationIsInstallerOwned(after.entry, desired)) {
+    const partialEntry = after.entry && mcpRegistrationIsInstallerOwned(after.entry, desired);
+    const fallbackArgs = claudeAddArgs(desired, { json: true });
+    if ((!after.entry || partialEntry) && agentAddPreflightRefused(options, command, fallbackArgs)) {
+      return refusedAfterWrite();
+    }
+    if (partialEntry) {
       runAgentCli(runner, options.environment, command, [
         "mcp", "remove", "--scope", "user", desired.name,
       ]);
       after = readClaudeRegistration(desired, options);
     }
     if (!after.entry) {
-      runAgentCli(runner, options.environment, command, claudeAddArgs(desired, { json: true }));
+      const fallback = runAgentCli(runner, options.environment, command, fallbackArgs);
+      if (agentAddRefused(fallback)) return refusedAfterWrite();
       after = readClaudeRegistration(desired, options);
       if (mcpRegistrationIsExact(after.entry, desired)) {
         return { status: before.entry ? "updated" : "added" };
@@ -25865,6 +26624,11 @@ function reconcileCodexRegistrationFrom(before, desired, options) {
     return { status: "failed", reason: "name-collision" };
   }
 
+  const addArgs = codexAddArgs(desired);
+  if (agentAddPreflightRefused(options, "codex", addArgs)) {
+    return { status: "failed", reason: LAUNCHER_ARGUMENTS_REFUSED };
+  }
+
   const rollbackSnapshot = safeLocatorMigrationSnapshot(
     before,
     desired,
@@ -25873,7 +26637,8 @@ function reconcileCodexRegistrationFrom(before, desired, options) {
   );
 
   try {
-    runAgentCli(options.runCommand, options.environment, "codex", codexAddArgs(desired));
+    const added = runAgentCli(options.runCommand, options.environment, "codex", addArgs);
+    if (agentAddRefused(added)) return { status: "failed", reason: LAUNCHER_ARGUMENTS_REFUSED };
     const localAfter = readCodexRegistration(desired, options);
     if (!mcpRegistrationIsExact(localAfter.entry, desired)) {
       return failedAgentReconciliation("verification-mismatch", rollbackSnapshot);
@@ -25918,10 +26683,8 @@ function rotationDescriptorForRegistration(desired, entry) {
 /**
  * One sentence per distinguishable reconciliation outcome.
  *
- * All five reasons were already computed and then thrown away, so an owner read
- * the same generic warning whether another product held the name, a removal
- * failed, or the local configuration could not be read safely. Those are
- * different problems with different next steps.
+ * The owner needs different next steps for a name collision, a launcher
+ * refusal, and an unsafe local configuration.
  */
 const AGENT_RECONCILIATION_REASONS = Object.freeze({
   "name-collision": "another MCP server already holds this name and was not written by this installer, so it was left exactly as it was.",
@@ -25929,15 +26692,20 @@ const AGENT_RECONCILIATION_REASONS = Object.freeze({
   "verification-mismatch": "the entry did not read back exactly as it was written, so it was not accepted.",
   "registration-absent": "the entry was not there when it was read back, so nothing is registered under this name.",
   "unsafe-config": "the local configuration could not be read and written safely, so no setting was changed.",
+  [LAUNCHER_ARGUMENTS_REFUSED]: "This computer's launcher for the assistant could not pass the Brain's folder path, so nothing was changed. Say Help with my Brain.",
 });
 
 function agentReconciliationReason(result) {
+  if (result?.reason === LAUNCHER_ARGUMENTS_REFUSED && result.registrationMayHaveChanged) {
+    return "This computer's launcher for the assistant could not pass the Brain's folder path. Say Help with my Brain.";
+  }
   return AGENT_RECONCILIATION_REASONS[result?.reason] ||
     "the registration was not reported ready.";
 }
 
 /** Explain the approval path for Claude collisions and the read-only fallback. */
 function agentReconciliationRemedy(desired, manifestPath, result, { claude = false } = {}) {
+  if (result?.reason === LAUNCHER_ARGUMENTS_REFUSED) return [];
   const lines = ["No literal credential was written."];
   if (result?.reason === "name-collision") {
     lines.push(result.configPath
@@ -25977,6 +26745,15 @@ export async function wireAgents(m, manifestPath, options = {}) {
   const output = options.quiet ? { ok() {}, info() {}, warn() {} } : { ok, info, warn };
   const environment = options.environment ?? process.env;
   const runner = options.runCommand ?? run;
+  // An injected runner defines its own delivery boundary and can supply a
+  // matching preflight without inspecting a different launcher on host PATH.
+  let preflightCommand = options.preflightCommand;
+  if (!preflightCommand && runner === run) {
+    const { platformCommandInvocation } = await import("./doctor.mjs");
+    preflightCommand = (command, args, { env }) =>
+      platformCommandInvocation(command, args, { environment: env });
+  }
+  preflightCommand ??= () => {};
   const existingOnly = options.existingOnly === true;
   const rotationOnly = existingOnly && options.rotationOnly === true;
   const ownerAssistantMigrationOnly = existingOnly &&
@@ -25990,6 +26767,7 @@ export async function wireAgents(m, manifestPath, options = {}) {
   const claudeSelected = requestedTargets.includes("claude-code-mcp");
   const codexSelected = requestedTargets.includes("codex-mcp");
   const failures = [];
+  const failureReasons = {};
   const wired = [];
   const skipped = [];
   const preserved = [];
@@ -26152,6 +26930,7 @@ export async function wireAgents(m, manifestPath, options = {}) {
     replaceOwnerEntry: options.replaceOwnerEntry === true,
     durableKey,
     runCommand: runner,
+    preflightCommand,
     claudeConfigPath: options.claudeConfigPath,
     codexConfigPath: options.codexConfigPath,
   };
@@ -26175,7 +26954,8 @@ export async function wireAgents(m, manifestPath, options = {}) {
       skipped.push("Claude Code");
     } else {
       claudeOwnerEntryCollision = result.reason === "name-collision";
-      output.warn(
+      if (result.reason === LAUNCHER_ARGUMENTS_REFUSED) failureReasons["Claude Code"] = result.reason;
+      output.warn(result.reason === LAUNCHER_ARGUMENTS_REFUSED ? agentReconciliationReason(result) :
         "Claude Code wasn't connected to your Brain automatically this time, because its settings file " +
           "couldn't be updated safely. Your Brain and your data are fine. Reason: " +
           agentReconciliationReason(result)
@@ -26198,7 +26978,8 @@ export async function wireAgents(m, manifestPath, options = {}) {
     } else if (result.status === "skipped") {
       skipped.push("Codex");
     } else {
-      output.warn(
+      if (result.reason === LAUNCHER_ARGUMENTS_REFUSED) failureReasons.Codex = result.reason;
+      output.warn(result.reason === LAUNCHER_ARGUMENTS_REFUSED ? agentReconciliationReason(result) :
         `Codex's "${desired.name}" registration could not be reconciled safely: ` +
           agentReconciliationReason(result)
       );
@@ -26209,6 +26990,7 @@ export async function wireAgents(m, manifestPath, options = {}) {
 
   return {
     wired, failures, skipped, preserved,
+    ...(Object.keys(failureReasons).length ? { failureReasons } : {}),
     ...(ownerEntryReplaced ? { ownerEntryReplaced } : {}),
     ...(claudeOwnerEntryCollision ? { claudeOwnerEntryCollision } : {}),
   };
@@ -26340,6 +27122,8 @@ function crash(err) {
   }
   write(`\n${c.red("unexpected error")}  ${msg}`);
   write("  This is a bug in the installer, not something you did wrong.");
+  const doctorCheck = currentSupportCommand === "doctor" ? failedDoctorCheck(err) : undefined;
+  if (doctorCheck) write(`  Doctor check: ${doctorCheck}`);
   write("  Every command here is safe to run again: nothing is left half-written that");
   write("  a re-run cannot finish.");
   if (process.env.BRAIN_DEBUG) {
@@ -26698,7 +27482,7 @@ const IS_MAIN = (() => {
 
 const [, , cmd, manifestPath] = process.argv;
 const cliBoundaryCommand = classifyCliCredentialBoundary(cmd, process.argv.slice(3));
-currentSupportCommand = cliBoundaryCommand;
+currentSupportCommand = cmd === "connect" && cliBoundaryCommand === "google-connection" ? "connect" : cliBoundaryCommand;
 /**
  * Drive the vector drain to completion instead of waiting for the cron.
  *
@@ -28398,19 +29182,55 @@ function supportCommandOperation(label, operation) {
   }
 }
 
-/** Inspect or export the private local failure journal. No network is used. */
+/** Inspect the local journal or prepare and send a separately reviewed help note. */
 async function cmdSupport() {
+  if (process.argv.slice(3).some((arg) => repairCliFlag(arg, "--clear"))) assertNotInRepair("support --clear");
   const args = process.argv.slice(3);
   const flags = parseFlags(args);
-  assertKnownFlags(flags, new Set(["status", "preview", "export", "clear", "yes", "explain", "json"]), "brain support");
+  const approvalFlags = ["prepare", "approved-preview", "expect-sha", "diagnosis-failed", "open-email"];
+  assertKnownFlags(flags, new Set(["status", "preview", "export", "clear", "yes", "explain", "json", "send", ...approvalFlags]), "brain support");
   const positional = args.filter((value, index) =>
-    !value.startsWith("--") && !(index > 0 && ["--export", "--explain"].includes(args[index - 1])));
+    !value.startsWith("--") && !(index > 0 && ["--export", "--explain", "--approved-preview", "--expect-sha"].includes(args[index - 1])));
   if (positional.length) {
-    die("usage: brain support [--status|--preview|--export <file>|--clear --yes|--explain <issue-code> [--json]]");
+    die("usage: brain support [--status|--preview|--export <file>|--clear --yes|--explain <issue-code> [--json]|--send]");
   }
-  const actions = ["status", "preview", "export", "clear", "explain"].filter((name) => flags[name]);
-  if (actions.length > 1) die("choose one support action at a time: preview, export, clear, or explain");
+  const actions = ["status", "preview", "export", "clear", "explain", "send"].filter((name) => flags[name]);
+  if (actions.length > 1) die("choose one support action at a time: status, preview, export, clear, explain, or send");
   if (flags.json && !flags.explain) die("--json pairs with --explain <issue-code>");
+  if (!flags.send && approvalFlags.some((flag) => Object.hasOwn(flags, flag))) {
+    die("help approval options require --send");
+  }
+  if (flags.send) {
+    const values = args.filter((arg) => arg.startsWith("--"));
+    const hasPath = typeof flags["approved-preview"] === "string";
+    const hasDigest = typeof flags["expect-sha"] === "string";
+    if (values.length !== new Set(values).size || flags.yes ||
+        ["send", "prepare", "diagnosis-failed", "open-email"].some((flag) =>
+          Object.hasOwn(flags, flag) && flags[flag] !== true) ||
+        (Object.hasOwn(flags, "approved-preview") && !hasPath) ||
+        (Object.hasOwn(flags, "expect-sha") && !hasDigest) || hasPath !== hasDigest ||
+        (flags.prepare && hasPath) || (flags["diagnosis-failed"] && !flags.prepare) ||
+        (flags["open-email"] && !hasPath)) {
+      die("Invalid help review options. Please review the current note before sending.");
+    }
+    try {
+      const reviewInput = flags.prepare ? await readHelpReviewInput() : {};
+      const result = await runSupportSend({
+        ...reviewInput,
+        prepare: flags.prepare,
+        diagnosisFailed: flags["diagnosis-failed"],
+        approvedPreview: flags["approved-preview"],
+        expectSha: flags["expect-sha"],
+        openEmail: flags["open-email"],
+      }, { productVersion: PRODUCT_VERSION });
+      if (!["sent", "prepared", "local", "draft"].includes(result.status)) {
+        process.exitCode = 1;
+      }
+      return result;
+    } catch {
+      die("The help flow could not finish. Check the last displayed status before opening an email.");
+    }
+  }
 
   if (flags.explain) {
     const code = String(flags.explain).trim().toUpperCase().replace(/[^A-Z0-9_]/g, "").slice(0, 80) || "UNKNOWN";
@@ -28466,7 +29286,8 @@ async function cmdSupport() {
   console.log("  Safe expired and overflow notes are cleaned up after writes.");
   console.log("  Fresh or concurrent files may remain until a later safe cleanup.");
   console.log("  Links and special files are refused and require manual review.");
-  console.log("  The installer has not uploaded or sent these notes.");
+  console.log("  This status check did not upload or send anything.");
+  say("  Review and send a short help note: brain support --send");
   say("  Review exact shareable bytes: brain support --preview");
   say("  Export for a private support issue: brain support --export <file>\n");
 }
@@ -29373,6 +30194,7 @@ export async function reconcileDailyDefinitionAfterManifestEdit(manifestPath, op
 // Reuse existing data-plane key custody and HTTP transport, with injected
 // dependencies for offline probes. The provider work remains in the Worker.
 export async function refreshDailyBankFeed(manifestPath, options = {}) {
+  assertNotInRepair("refreshDailyBankFeed");
   const { refreshDailyBankFeed: refresh } = await import('./operations/bank-feed-daily.mjs');
   const m=options.manifest ?? loadManifest(manifestPath).m;
   const base=await (options.resolveBaseUrl ?? resolveBaseUrl)(m,null);
@@ -29424,12 +30246,15 @@ export function dailyFreshnessRows(plan, inventory, schedule = null) {
     const folderReason = receiptRows.length > 0 && receiptRows.every(row =>
       row?.kind === "upload" && row?.freshness?.state === "manual" && row?.freshness?.reason)
       ? receiptRows.map(row => row.freshness.reason).join("; ") : null;
+    const isDrivePartial = row => row?.kind === "drive" && row.freshness?.state === "review" &&
+      row.receipt?.latest_run?.outcome === "partial";
+    const drivePartialReason = receiptRows.find(isDrivePartial)?.freshness.reason;
     const currentState = folderReason?.startsWith("historical:") ? "manual"
       : source.class === "held" ? "held"
       : source.class === "connect-required" ? "skipped"
       : source.class === "snapshot" ? "snapshot"
       : source.class === "disabled" ? "skipped"
-        : receiptRows.some(row => row?.receipt?.status === "error") || states.includes("broken") ? "broken"
+        : receiptRows.some(row => row?.receipt?.status === "error" && !isDrivePartial(row)) || states.includes("broken") ? "broken"
         : zoom ? zoom.state
         : checked ? "checked"
           : states.includes("review") || ["refused", "empty"].includes(lastRunOutcome) ? "review"
@@ -29470,7 +30295,7 @@ export function dailyFreshnessRows(plan, inventory, schedule = null) {
         ? "source freshness is unknown because the source inventory could not be read"
         : source.key==='bank_feed' && receiptRows.some(row=>row?.freshness?.reason)
           ? receiptRows.map(row=>row?.freshness?.reason).filter(Boolean).join('; ')
-          : folderReason || source.reason,
+          : drivePartialReason || folderReason || source.reason,
       ...(source.selection === undefined ? {} : { selection: source.selection, hold_reason: source.hold_reason }),
     });
   });
@@ -29489,6 +30314,8 @@ function renderDailyFreshnessRows(rows, log = console.log) {
       (row.last_run_outcome === "no_change" ? ` | checked ${row.last_check_at}; no changes` : "") +
       (row.zoom ? ` | Zoom ${row.zoom.state}; last check ${row.zoom.last_check_at || "never"}; history unproven` : "") +
       (row.source === 'bank_feed' && row.reason ? ` | ${row.reason}` : '') +
+      (row.source === "google_drive" && row.last_run_outcome === "partial" && row.docs_failed > 0 && row.reason
+        ? ` | ${row.reason}` : "") +
       (!row.docs_withheld && row.last_withheld_count > 0 ? ` | last withholding: ${row.last_withheld_count} item(s) on ${row.last_withheld_at}` : "") +
       (!row.docs_withheld && ["partial", "refused", "empty"].includes(row.last_run_outcome)
         ? ` | ${row.last_run_outcome}; ${row.docs_refused ?? "unknown"} refused` : "") +
@@ -29642,11 +30469,12 @@ export async function cmdScheduleAllConfigured(manifestPath, action, options = {
 
   let inventory = null;
   try {
-    const readInventory = options.readSourceInventory ?? ((path) => readSourceFreshness(path));
-    inventory = await readInventory(manifestPath);
+    const readInventory = options.readSourceInventory ?? readSourceFreshness;
+    inventory = await readInventory(manifestPath, options);
   } catch (error) {
-    inventory = { sources: [], freshness_unavailable: true };
-    if (!options.quiet) warn(`Source freshness could not be read [source_inventory_unavailable]. Help: ${SOURCE_INVENTORY_HELP_URL}`);
+    const inventoryDiagnostic = sourceInventoryDiagnostic(error);
+    inventory = { sources: [], freshness_unavailable: true, inventoryDiagnostic };
+    if (!options.quiet) warn(`Source freshness could not be read [source_inventory_unavailable]. ${sourceInventoryAction(inventoryDiagnostic)} Help: ${SOURCE_INVENTORY_HELP_URL}`);
   }
   const sources = dailyFreshnessRows(plan, inventory, schedule);
   const quickBooksSchedule = action === "status" && m.operations?.quickbooks_schedule?.enabled === true
@@ -29658,7 +30486,8 @@ export async function cmdScheduleAllConfigured(manifestPath, action, options = {
     schedule,
     sources,
     freshness: inventory?.freshness_unavailable
-      ? { state: "unknown", reason_code: "source_inventory_unavailable", help: SOURCE_INVENTORY_HELP_URL }
+      ? { state: "unknown", reason_code: "source_inventory_unavailable", help: SOURCE_INVENTORY_HELP_URL,
+        ...(inventory.inventoryDiagnostic ? { diagnostic: inventory.inventoryDiagnostic } : {}) }
       : { state: "observed", reason_code: null },
     ...(quickBooksSchedule ? { quickbooks_schedule: quickBooksSchedule } : {}),
   });
@@ -29672,6 +30501,10 @@ export async function cmdScheduleAllConfigured(manifestPath, action, options = {
     else if (!schedule.enabled) warn("Daily imports are installed but paused.");
     else if (!schedule.verified) warn("Daily imports are installed, but their definition no longer matches this manifest.");
     else ok("Daily imports are on and match this manifest.");
+    const observedDefinition = schedule.definition || schedule.state?.definition;
+    if (schedule.verified && schedule.enabled && observedDefinition?.native_contract?.logon_trigger) {
+      (options.log || console.log)(DAILY_WINDOWS_SIGN_IN_COPY);
+    }
     if (action === "status") renderDailyObservation(schedule, options.log || console.log);
     if (quickBooksSchedule) (options.log || console.log)(`${quickBooksSchedule.window_description} ` +
       (quickBooksSchedule.verified ? "The QuickBooks schedule passed exact readback." : "The QuickBooks schedule needs attention; these are planned times."));
@@ -29697,10 +30530,12 @@ export function quickBooksScheduleDependencies() {
     } };
 }
 export async function cmdQuickBooks(argv, options = {}) {
+  assertNotInRepair("cmdQuickBooks");
   const scheduler = options.quickBooksScheduler ?? await import("./operations/quickbooks-schedule.mjs");
   return scheduler.commandQuickBooksSchedule(argv, { ...quickBooksScheduleDependencies(), ...options });
 }
 export async function cmdQuickBooksRun(manifestPath, options = {}) {
+  assertNotInRepair("cmdQuickBooksRun");
   const scheduler = options.quickBooksScheduler ?? await import("./operations/quickbooks-schedule.mjs");
   return scheduler.runQuickBooksScheduleCli(manifestPath, { ...quickBooksScheduleDependencies(), ...options });
 }
@@ -29968,6 +30803,9 @@ export function cloudflareAdoptionConsent(flags = {}, env = process.env) {
  */
 export function classifyCliCredentialBoundary(command, argv = []) {
   const name = String(command || "");
+  if (name === "connect" && typeof argv?.[0] === "string" && argv[0].toLowerCase() === "google") {
+    return "google-connection";
+  }
   // Edition routing and Desktop data-plane commands never need the outer
   // Wrangler session. Classify before a credential helper can be reached.
   if (Array.isArray(argv) && ((name === "connect" && ["quickbooks", "quickbooks-desktop"].includes(argv[0])) ||
@@ -30119,6 +30957,7 @@ export function updateCommandTarget(positional, flags = {}) {
  * Returns the adopted profile name, or null when nothing was written.
  */
 export async function adoptCloudflareAuthProfile(manifestPath, options = {}) {
+  assertNotInRepair("adoptCloudflareAuthProfile");
   const env = options.env ?? process.env;
   const interactive = options.interactive ?? Boolean(process.stdin.isTTY && process.stdout.isTTY);
   const adoptConsent = options.adoptConsent ?? cloudflareAdoptionConsent({}, env);
@@ -30145,15 +30984,19 @@ export async function adoptCloudflareAuthProfile(manifestPath, options = {}) {
   const askFn = options.askFn ?? ask;
   const write = options.write ?? ((line) => console.log(line));
   write("");
-  write("  This Brain was installed before the per-install Cloudflare browser sign-in,");
-  write("  so every command still has to ask for a token. One browser sign-in now records");
-  write("  this install's own named profile and ends that prompt for good.");
+  if (options.browserOnly === true) {
+    write("  This Brain needs its own saved browser sign-in before setup can continue.");
+  } else {
+    write("  This Brain was installed before the per-install Cloudflare browser sign-in,");
+    write("  so every command still has to ask for a token. One browser sign-in now records");
+    write("  this install's own named profile and ends that prompt for good.");
+  }
   write("  Nothing is written unless the sign-in reaches this exact account.");
   write("");
   if (interactive) {
     const answer = String(await askFn("Sign in to Cloudflare in the browser now? (y/n)", "y")).trim().toLowerCase();
     if (answer !== "y" && answer !== "yes") {
-      info("continuing without it. This run uses the existing Cloudflare access.");
+      if (options.browserOnly !== true) info("continuing without it. This run uses the existing Cloudflare access.");
       return null;
     }
   } else if (options.oauthOptions?.windowsSignInWindow === true &&
@@ -30197,6 +31040,12 @@ export async function adoptCloudflareAuthProfile(manifestPath, options = {}) {
       prompt: (request) => promptForCloudflareOAuthAccount(request, { askFn }),
     });
   } catch (error) {
+    if (options.browserOnly === true) {
+      throwCloudflareOAuthFailure(error, {
+        browserOnly: true,
+        platformName: oauthOptions.platformName ?? process.platform,
+      });
+    }
     if (oauthOptions.windowsSignInWindow === true && (oauthOptions.platformName ?? process.platform) === "win32") {
       throwCloudflareOAuthFailure(error, { platformName: "win32" });
     }
@@ -30310,7 +31159,7 @@ export async function setupLocalPreflightChecks({
   ];
 }
 
-/** Open the owner-facing Cloudflare prerequisite before Wrangler asks for access. */
+/** Identify the exact account for explicit recovery-token setup. */
 export async function prepareCloudflareAccountCeremony(options = {}) {
   const prompt = options.askFn ?? ask;
   const path = await chooseCloudflareAccountPath(prompt, options.accountPath);
@@ -30324,25 +31173,27 @@ export async function prepareCloudflareAccountCeremony(options = {}) {
   const opened = (options.openBrowserImpl ?? openBrowser)(plan.start_url, options.openBrowserOptions || {});
   if (opened) write("  Cloudflare opened in your browser. The installer is waiting here.");
   else write(`  Open this Cloudflare page in your browser: ${plan.start_url}`);
-  write("  Sign-in verifies the exact account first. The installer will then open that account's plan page before creating anything.");
-  await prompt("Press Enter after the Cloudflare account is ready", "");
-  return plan;
+  write("  Select the account that should own this Brain in the Cloudflare dashboard.");
+  const supplied = options.accountId || await prompt(
+    "Paste the selected account's dashboard address or account ID", "",
+  );
+  const match = String(supplied).trim().match(/^(?:https:\/\/dash\.cloudflare\.com\/)?([a-f0-9]{32})(?:[/?#].*)?$/i);
+  const id = match?.[1].toLowerCase();
+  if (!id) die("Setup needs the exact account from the Cloudflare dashboard. Nothing was created.");
+  const name = String(await prompt("Name of that account as shown in Cloudflare", id)).trim();
+  return { ...plan, account: { id, name } };
 }
 
 /**
- * Bind the separate Workers Paid proof to the exact account Cloudflare returned.
- *
- * The narrow browser session cannot read billing. Interactive owners confirm on
- * the account-specific dashboard page. An unattended launcher must carry the
- * same non-secret account id in BRAIN_WORKERS_PAID_ACCOUNT_ID; a generic yes is
- * deliberately insufficient because it could refer to another reachable
- * account.
+ * Bind Workers Paid proof to an exact account ID. Interactive owners confirm on
+ * that account's dashboard page. Automation must carry the exact non-secret ID
+ * because a generic yes could refer to another account.
  */
 export async function confirmCloudflareWorkersPaidAccount(account, options = {}) {
   const accountId = String(account?.id || "").trim().toLowerCase();
   const accountName = String(account?.name || "").trim();
   if (!/^[a-f0-9]{32}$/.test(accountId) || !accountName || /[\u0000-\u001f\u007f]/.test(accountName)) {
-    die("setup could not bind the Workers Paid check to one verified Cloudflare account. Nothing was created.");
+    die("Setup needs an exact Cloudflare account for the Workers Paid check. Nothing was created.");
   }
 
   const write = options.write ?? ((line) => console.log(line));
@@ -30354,7 +31205,7 @@ export async function confirmCloudflareWorkersPaidAccount(account, options = {})
     const opened = (options.openBrowserImpl ?? openBrowser)(plansUrl, options.openBrowserOptions || {});
     if (opened) write("  That exact account's Workers & Pages plan page opened in your browser.");
     else write(`  Open this exact account's Workers & Pages plan page: ${plansUrl}`);
-    write("  The installer can verify the account and product access, but its narrow sign-in cannot read billing status.");
+    write("  Check the account name and plan on that page. The installer checks account access separately.");
   }
   if (!interactive) {
     const confirmedAccountId = String(
@@ -30373,17 +31224,20 @@ export async function confirmCloudflareWorkersPaidAccount(account, options = {})
   }
 
   const prompt = options.askFn ?? ask;
-  const paid = String(await prompt(
-    `Confirm account \"${accountName}\" (${accountId}) shows Workers & Pages > Plans > Paid. Type PAID to continue, or leave blank to stop`,
+  let paid = String(await prompt(
+    `Confirm account \"${accountName}\" (${accountId}) shows Workers & Pages > Plans > Paid. Type PAID to continue, or FREE to stop`,
     "",
   )).trim().toUpperCase();
-  if (paid !== "PAID") {
-    die(
-      "setup stopped before creating any Cloudflare resource. Confirm the exact account above shows Workers & Pages > Plans > Paid, then rerun the same setup command. " +
-        "Any plan change, payment, or billing approval belongs to the owner in Cloudflare.",
-    );
+  if (paid && !["PAID", "FREE", "NO", "N", "NOT PAID"].includes(paid)) {
+    paid = String(await prompt(
+      "This question is about the Workers plan on that page. Type PAID if it says Paid, or FREE to stop",
+      "",
+    )).trim().toUpperCase();
   }
-  write("  Workers Paid confirmed by the owner for the exact verified account. No Cloudflare resource has been created yet.");
+  if (paid !== "PAID") {
+    throw new SetupPlanDeclined(`Workers Paid was not confirmed for "${accountName}". Nothing was created.`);
+  }
+  write("  Workers Paid confirmed by the owner for this account. No Cloudflare resource has been created yet.");
   return Object.freeze({ account_id: accountId, confirmation: "owner_dashboard" });
 }
 
@@ -30463,6 +31317,10 @@ export function createSetupControlAction({
       ? await resolveSavedAccount(currentManifest)
       : await chooseAccount());
     const selectedAccountId = String(selectedAccount?.id || "").toLowerCase();
+    const currentAccountId = String(currentManifest?.infrastructure?.cloudflare?.account_id || "").toLowerCase();
+    if (session?.account && currentAccountId && currentAccountId !== selectedAccountId) {
+      die("The setup file's Cloudflare account changed during sign-in. Rerun setup and check the selected account.");
+    }
     // A same-process credential recovery reruns this action after setup has
     // saved its manifest. Re-read that account, and reuse only the confirmation
     // this action already obtained for that exact id. A different account or a
@@ -30480,18 +31338,29 @@ export function createSetupControlAction({
   };
 }
 
-async function cmdSetupInteractive(manifestPath) {
-  const flags = parseFlags(process.argv.slice(3));
+export async function cmdSetupInteractive(manifestPath, options = {}) {
+  const flags = options.flags ?? parseFlags(process.argv.slice(3));
+  const askFn = options.askFn ?? ask;
+  const environment = options.environment ?? process.env;
   assertKnownFlags(
     flags,
     [
       "manifest", "path", "no-connect", "cloudflare-account", "cloudflare-account-id",
       "cloudflare-token", "browser-sign-in", "workers-paid-confirmed", "adopt-cloudflare-profile",
-      "name", "slug", "verbose",
+      "name", "slug", "google-connect", "verbose", "cloudflare-callback",
     ],
     "brain setup",
   );
+  setupGooglePreference(flags["google-connect"]);
   const target = setupManifestTarget(manifestPath, flags);
+  if (flags["cloudflare-callback"] !== undefined && flags["cloudflare-callback"] !== true) {
+    die("--cloudflare-callback does not take a value");
+  }
+  const setupOAuthOptions = {
+    approvalMode: flags["cloudflare-callback"] ? "callback" : "device",
+    openBrowserImpl: options.openBrowserImpl,
+    ...options.oauthOptions,
+  };
   const forceToken = flags["cloudflare-token"] === true;
   if (flags["cloudflare-token"] && flags["cloudflare-token"] !== true) {
     die("--cloudflare-token is a recovery switch. Do not put a token after it; the next prompt hides what you type.");
@@ -30530,13 +31399,12 @@ async function cmdSetupInteractive(manifestPath) {
   if (suppliedAccountId && savedAccountId && suppliedAccountId !== String(savedAccountId).toLowerCase()) {
     die("--cloudflare-account-id does not match the account already bound to this Brain");
   }
-  const accountId = savedAccountId || suppliedAccountId;
-  const interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY);
-  // The outer legacy Wrangler-session adapter may already hold a token. That
-  // keeps older manifests working, but it must not override a fresh or saved
-  // install-specific OAuth profile. Only an explicitly injected automation
-  // token selects this lane here.
-  const automationToken = !interactive && Boolean(process.env.CLOUDFLARE_API_TOKEN);
+  let accountId = savedAccountId || suppliedAccountId;
+  const interactive = options.interactive ?? Boolean(process.stdin.isTTY && process.stdout.isTTY);
+  const automationToken = !interactive && Boolean(environment.CLOUDFLARE_API_TOKEN);
+  let authProfile = manifest?.infrastructure?.cloudflare?.auth_profile || null;
+  // Preserve unattended recovery for manifests already using API tokens.
+  const resumeToken = resumed && !authProfile && automationToken;
   if (browserSignIn && automationToken) {
     die(
       "fresh browser sign-in was requested, but this session also supplied recovery-token access. " +
@@ -30544,31 +31412,18 @@ async function cmdSetupInteractive(manifestPath) {
         "account and Workers Paid confirmations cannot be bypassed."
     );
   }
-  // A fresh non-interactive install has no credential ceremony it can safely
-  // perform unless the owner explicitly approved browser sign-in or supplied
-  // the automation/recovery lane. Refuse before machine checks so a missing
-  // credential never causes an unrelated external network probe.
+  // Refuse before machine checks so missing approval cannot start unrelated
+  // external preflight probes.
   if (!resumed && !interactive && !browserSignIn && !forceToken && !automationToken) {
     die(
       "Cloudflare browser sign-in needs an owner-controlled terminal on this computer. " +
-        "Nothing was changed. Open Terminal or PowerShell and rerun the same command. " +
-        "Automation may use an approved secret manager."
+      "Nothing was changed. Open Terminal or PowerShell and rerun the same command."
     );
   }
-  // A resumed install with no saved profile is the pre-field manifest shape,
-  // and `resumed && !authProfile` below would pin it to the token lane for the
-  // rest of its life. Offer the one-time browser sign-in that ends that, and
-  // read the result back so this run uses it.
-  let authProfile = manifest?.infrastructure?.cloudflare?.auth_profile || null;
-  if (resumed && !authProfile && !forceToken && !automationToken) {
-    authProfile = await adoptCloudflareAuthProfile(target, {
-      interactive,
-      adoptConsent: cloudflareAdoptionConsent(flags),
-      askFn: ask,
-      forceToken,
-    });
+  if (automationToken && !forceToken && !resumeToken) {
+    die("Setup needs an owner-approved browser sign-in. A technician must explicitly select recovery for automation access. Nothing was created.");
   }
-  const tokenPath = forceToken || (resumed && !authProfile) || automationToken;
+  const tokenPath = forceToken || resumeToken;
   let accountPath = String(flags["cloudflare-account"] || "").trim().toLowerCase() || null;
   if (accountPath && !["create", "existing"].includes(accountPath)) {
     die("--cloudflare-account accepts create or existing");
@@ -30577,7 +31432,8 @@ async function cmdSetupInteractive(manifestPath) {
     !accountPath || !suppliedAccountId || !workersPaidConfirmed || !suppliedDisplayName || !suppliedSlug
   )) {
     die(
-      "Claude-guided browser sign-in needs the owner's reviewed non-secret choices before it starts. " +
+      "Run guided setup in an owner-controlled terminal to choose the account after sign-in. " +
+      "Unattended setup needs the owner's reviewed non-secret choices before it starts. " +
       "After the owner confirms the exact account and Workers Paid plan, rerun with " +
       "--browser-sign-in --name \"Person or company\" --slug <short-name> " +
       "--cloudflare-account <create|existing> " +
@@ -30588,7 +31444,7 @@ async function cmdSetupInteractive(manifestPath) {
   // The automation/recovery token lane cannot bypass the machine gates. It
   // does not need the browser/network checks here, but it still must never
   // create resources from an elevated shell or a nearly full install drive.
-  const localPreflightChecks = await setupLocalPreflightChecks({
+  const localPreflightChecks = await (options.localPreflight ?? setupLocalPreflightChecks)({
     tokenPath,
     skipConnections: shouldSkipSetupConnections(flags),
   });
@@ -30602,24 +31458,64 @@ async function cmdSetupInteractive(manifestPath) {
     closePrompts();
     die(setupPreflightFailureMessage(target, verbose));
   }
-  if (!resumed && interactive) {
-    const ceremony = await prepareCloudflareAccountCeremony({ accountPath, askFn: ask });
+  let paidAccountId = null;
+  if (interactive && tokenPath) {
+    const ceremony = await prepareCloudflareAccountCeremony({
+      accountPath: resumed ? "existing" : accountPath,
+      accountId,
+      askFn,
+      openBrowserImpl: options.openBrowserImpl,
+    });
     accountPath = ceremony.path;
+    accountId = ceremony.account.id;
+    await confirmCloudflareWorkersPaidAccount(ceremony.account, {
+      interactive,
+      askFn,
+      openBrowserImpl: options.openBrowserImpl,
+    });
+    paidAccountId = accountId;
+  } else if (!interactive && !tokenPath && browserSignIn) {
+    paidAccountId = accountId;
+  } else if (tokenPath || !interactive) {
+    accountId ||= String(environment.BRAIN_WORKERS_PAID_ACCOUNT_ID || "").trim().toLowerCase();
+    const confirmation = await confirmCloudflareWorkersPaidAccount({ id: accountId, name: accountId }, { interactive, environment });
+    paidAccountId = confirmation.account_id;
   }
+  if (resumed && !authProfile && !tokenPath) {
+    authProfile = await adoptCloudflareAuthProfile(target, {
+      interactive,
+      adoptConsent: cloudflareAdoptionConsent(flags),
+      askFn,
+      browserOnly: true,
+      oauthOptions: { showApprovalProgress: true, ...setupOAuthOptions, r2Required: Boolean(r2BucketRequested(manifest?.infrastructure?.cloudflare)) },
+    });
+    if (!authProfile) die("Setup needs the browser sign-in for this Brain. Nothing was created.");
+  }
+  const confirmSelectedWorkersPaid = async (selectedAccount) => {
+    const selectedId = String(selectedAccount.id).toLowerCase();
+    if (paidAccountId === selectedId) return;
+    if (!interactive || paidAccountId) {
+      die("The Cloudflare account changed after the Workers Paid confirmation. Rerun setup for the intended account.");
+    }
+    await confirmCloudflareWorkersPaidAccount(selectedAccount, {
+      interactive,
+      askFn,
+      openBrowserImpl: options.openBrowserImpl,
+    });
+    paidAccountId = selectedId;
+  };
   const setupAction = createSetupControlAction({
     readCurrentManifest: () => existsSync(target) ? loadManifest(target).m : null,
     resolveSavedAccount: current => resolveAccount(current),
-    chooseAccount: () => chooseSetupAccount(ask),
-    confirmWorkersPaid: selectedAccount => confirmCloudflareWorkersPaidAccount(selectedAccount, {
-        interactive,
-        askFn: ask,
-        environment: process.env,
-      }),
+    chooseAccount: () => resolveAccount({ infrastructure: { cloudflare: { account_id: accountId } } }),
+    confirmWorkersPaid: confirmSelectedWorkersPaid,
     ensureSubdomain: selectedAccount => reserveWorkersDevAddress({
       accountId: selectedAccount.id, request: cf, registrationContext: "setup",
       writeLine: console.log, secrets: [activeCloudflareToken()],
     }),
     runSetup: (selectedAccount, session) => cmdSetup(manifestPath, {
+        ...options.setupOptions,
+        ask: askFn,
         workersDevSubdomain: session.preflight?.workersSubdomain,
         flags,
         cloudflareAccountPath: accountPath,
@@ -30653,17 +31549,25 @@ async function cmdSetupInteractive(manifestPath) {
     {
       manifestPath: target,
       resumeCommand: `brain setup ${commandPath(displayPath(target))}`,
-      recoveryCommand: `brain setup ${commandPath(displayPath(target))} --cloudflare-token`,
       accountId,
       authProfile,
       setupWorkersSubdomain: true,
       freshOAuth: !resumed && !tokenPath,
-      forceToken: forceToken || automationToken,
+      forceToken,
       reauthorizeOAuth: !resumed && !tokenPath,
       allowBrowserReauth: resumed && interactive,
-      allowTokenRecovery: interactive,
+      allowTokenRecovery: false,
+      browserOnly: !tokenPath,
+      accountPrompt: request => promptForCloudflareOAuthAccount(request, { askFn, numbered: true }),
+      oauthOptions: {
+        ...setupOAuthOptions,
+        r2Required: Boolean(r2BucketRequested(manifest?.infrastructure?.cloudflare)),
+        showApprovalProgress: !tokenPath,
+        refreshExpiredApproval: !tokenPath,
+        beforeProductPreflight: confirmSelectedWorkersPaid,
+      },
       interactive: interactive || browserSignIn,
-      askFn: ask,
+      askFn,
     },
   );
 }
@@ -31275,6 +32179,7 @@ async function cmdLocalToolsInteractive(manifestPath) {
 
 /** Mint a one-time passkey enrollment link for the brain's owner. */
 async function cmdGrant(manifestPath) {
+  assertNotInRepair("cmdGrant");
   const { m } = loadManifest(manifestPath);
   const flags = parseFlags(process.argv.slice(4));
   const displayName = typeof flags.name === "string" ? flags.name.trim() : "";
@@ -31328,6 +32233,7 @@ async function cmdGrant(manifestPath) {
 }
 
 async function cmdGrants(manifestPath) {
+  assertNotInRepair("cmdGrants");
   const { m } = loadManifest(manifestPath);
   const flags = parseFlags(process.argv.slice(4));
   const acct = m.brain?.domain ? null : await resolveAccount(m);
@@ -31370,6 +32276,7 @@ async function cmdGrants(manifestPath) {
 }
 
 async function cmdZone(manifestPath) {
+  assertNotInRepair("cmdZone");
   const { m } = loadManifest(manifestPath);
   const flags = parseFlags(process.argv.slice(4));
   const acct = m.brain?.domain ? null : await resolveAccount(m);
@@ -31431,6 +32338,7 @@ async function cmdZone(manifestPath) {
 }
 
 async function cmdInvite(manifestPath) {
+  assertNotInRepair("cmdInvite");
   const { m } = loadManifest(manifestPath);
   // Cloudflare is OPTIONAL here, deliberately: inviting a new device must
   // keep working after our account token is revoked at handoff.
@@ -31576,6 +32484,7 @@ export async function runPublicInstallSmoke(manifestPath, options = {}) {
 
 /** List or revoke the owner's enrolled passkeys. */
 async function cmdDevices(manifestPath) {
+  assertNotInRepair("cmdDevices");
   const flags = parseFlags(process.argv.slice(3));
   const { m } = loadManifest(manifestPath);
   const acct = m.brain?.domain ? null : await resolveAccount(m);
@@ -31613,6 +32522,7 @@ async function cmdDevices(manifestPath) {
 
 /** Describe local Cloudflare custody without reading or printing a credential. */
 async function cmdToken(manifestPath) {
+  assertNotInRepair("cmdToken");
   const flags = parseFlags(process.argv.slice(3));
   assertKnownFlags(flags, ["forget"], "brain token");
   const binding = manifestCloudflareControlBinding(manifestPath);
@@ -31752,8 +32662,8 @@ function workspaceGuideNotWrittenWarning(filename, result) {
 }
 
 function damagedOwnerRulesWarning(path) {
-  return `The answer rules in ${displayPath(path)} are damaged; nothing was changed. ` +
-    'Copy your "My accounts" lines aside, delete the section from its BEGIN line to its END line, then rerun setup to restore it.';
+  return `The answer rules in ${displayPath(path)} are damaged. Nothing was changed. ` +
+    'Your notes are safe in that file. Ask for help with "Help with my Brain".';
 }
 
 function ownerBrainFolderWarning(manifestPath, options) {
@@ -32392,6 +33302,7 @@ export async function cmdUpdatePreview(argv = process.argv.slice(3), options = {
 }
 
 export function dispatchUpdateCli(argv = process.argv.slice(3), options = {}) {
+  if (argv.some(isRepairGuardedUpdateFlag)) assertNotInRepair("update force or profile adoption");
   if (argv.includes("--help") || argv.includes("-h")) {
     // Rendered like every other human line: on Windows the bare word `brain`
     // is usually not on PATH, so the usage line must be the runnable form.
@@ -32448,6 +33359,7 @@ export function dispatchUpdateCli(argv = process.argv.slice(3), options = {}) {
   }
   return cmdUpdate(updateCommandTarget(argv[0], flags), {
     ...(options.updateOptions || {}),
+    reportUpdateGuidance: options.updateOptions?.reportUpdateGuidance ?? options.write,
     adoptConsent: cloudflareAdoptionConsent(flags),
     forceQueuedUpdate: flags.force !== undefined && flags.force !== false,
   });
@@ -33180,6 +34092,90 @@ function projectUpdateDailyJob(snapshot, platform) {
 const readyDailySources = plan => plan.sources.filter(source =>
   source.class === "machine-pull" && source.owner === "daily-task" && source.status === "ready");
 
+async function readOwnerDailySchedule(manifest, manifestPath, settings = {}, observed = {}) {
+  const platform = settings.platform ?? process.platform;
+  const plan = observed.plan ?? await buildConfiguredDailyPlan(manifest, manifestPath, settings);
+  const required = plan.sources.filter(source =>
+    source.enabled && source.class === "machine-pull" && source.owner === "daily-task");
+  const requiredSources = required.flatMap(source => source.source_names);
+  const readySources = readyDailySources(plan).flatMap(source => source.source_names);
+  let job;
+  let runnable = false;
+  let inspectionUnknown = false;
+  try {
+    const status = statusDailyRefreshSchedule(plan, {
+      platform, ...(settings.schedulerOptions || {}),
+      ...(settings.schedulerAdapter ? { adapter: settings.schedulerAdapter } : {}),
+    });
+    job = projectUpdateDailyJob({
+      exists: status.installed, enabled: status.enabled, definition: status.state?.definition,
+    }, platform);
+    const trigger = status.state?.definition?.native_contract;
+    const triggerEnabled = platform === "win32" ? trigger?.trigger_enabled === true
+      : status.state?.loaded === true && Number.isInteger(trigger?.hour) && Number.isInteger(trigger?.minute);
+    runnable = readySources.length > 0 && plan.enabled && plan.ready && status.verified && job.enabled === true &&
+      triggerEnabled && status.registered_node_usable === true && status.registered_runner_usable === true;
+  } catch {
+    inspectionUnknown = true;
+  }
+  let replacementSources = [];
+  if (!runnable && required.length && platform === "win32") {
+    try {
+      const guard = observed.bridgeGuard ?? createWindowsUpdateBridgeGuard({
+        ...settings.bridgeOptions, domain: manifest.brain?.domain, manifestPath,
+      });
+      const receipts = observed.bridgeSnapshots ?? guard.capture(guard.inventory());
+      const bridges = guard.observe(receipts, { checkRunner: true });
+      replacementSources = required.filter(source => bridges.some(bridge =>
+        source.status === "ready" && bridge.runnerUsable === true && bridge.schedule?.[2] === true &&
+        bridge.keys?.includes(source.run_key))).flatMap(source => source.source_names);
+    } catch {
+      inspectionUnknown = true;
+    }
+  }
+  return { ...job, inspectionUnknown, runnable, requiredSources, replacementSources,
+    sourceNames: runnable ? readySources : [] };
+}
+
+async function observeOwnerWorkerSchedule(manifest, accountId, options) {
+  if (manifest.corpora?.custom_api?.enabled !== true && !options.readOwnerWorkerSchedule) return undefined;
+  try {
+    // Every trigger dispatches the same scheduled handler. The freshness
+    // response separately proves that the deployed handler can pull this source.
+    const script = manifest.brain?.worker_name;
+    if (!accountId || !script || (!activeCloudflareToken() && !options.readOwnerWorkerSchedule)) return undefined;
+    const path = `/accounts/${encodeURIComponent(accountId)}/workers/scripts/${encodeURIComponent(script)}/schedules`;
+    const result = await (options.readOwnerWorkerSchedule ?? cf)(path, { timeoutMs: 10_000, what: "the Worker schedule check" });
+    const rows = Array.isArray(result) ? result : result?.schedules;
+    if (!Array.isArray(rows) || rows.some(row => typeof row?.cron !== "string" || !row.cron.trim() ||
+        (row.enabled !== undefined && typeof row.enabled !== "boolean") ||
+        (row.paused !== undefined && typeof row.paused !== "boolean"))) return undefined;
+    return rows.some(row => row.enabled !== false && row.paused !== true);
+  } catch {
+    return undefined;
+  }
+}
+
+function updateAnswerSelfcheckInputs(manifestPath, manifest, options) {
+  const { request = http, resolveKey = resolveAdminKey } = options.answerSelfcheckOptions || {};
+  const record = options.recordAnswerSelfcheckNote ?? (IS_MAIN ? recordSupportEvent : null);
+  return {
+    details: options.details === true,
+    recordNote: typeof record === "function" ? note => record({
+      command: options.answerSelfcheckCommand ?? "update", source: "installer",
+      errorCode: (["small", "large"].includes(note.difference) ||
+        note.pass === false && note.difference === "unknown" && ["verified", "limited"].includes(note.coverage))
+        ? "SAFETY_REVIEW_REQUIRED" : "UPDATE_SELFCHECK_NOT_CHECKED",
+      answerSelfcheck: note,
+    }) : undefined,
+    baseUrl: () => options.resolveUpdateAgentBaseUrl
+      ? options.resolveUpdateAgentBaseUrl(manifest)
+      : manifest.brain?.domain ? `https://${manifest.brain.domain}` : null,
+    request: (target, init) => request(target, init, { timeoutMs: 45_000, what: "the answer self-check" }),
+    resolveKey: () => resolveKey(manifestPath, { ignoreEnvironment: true }),
+  };
+}
+
 function updateSelfcheckReaders(manifestPath, manifest, options, {
   legacyBank = false, verifiedAccount, bridgeObservation,
 } = {}) {
@@ -33537,7 +34533,10 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
   let ownerAgentPreparationFailed = false;
   let ownerAgentRefreshResult = null;
   let acceptance;
+  let customApiMoveLine;
+  let movedSourceName;
   let verifiedDailyJob;
+  let workerSchedule;
   const updateAttention = [];
   const schedulerResults = [];
   // Injected upgrade implementations own their external dependencies in
@@ -33742,9 +34741,14 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
         pin.target,
         {
           ...(options.upgradeOptions || {}),
+          applyKnownCustomApiMoves: true,
           ...(modelSwitch ? { legacyModelSwitch: true } : {}),
           ...(backlog ? { initialUpdateBacklog: backlog } : {}),
           onOwnerAcceptance: summary => { acceptance = summary; },
+          onCustomApiMove: (line, sourceName) => {
+            customApiMoveLine = line;
+            movedSourceName = sourceName;
+          },
           ...(selfcheck ? {
             selfcheckBefore: summarizeUpdateSelfcheck(beforeSelfcheck),
             onSelfcheckReceipt: save => { saveSelfcheck = save; },
@@ -33819,9 +34823,6 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
           dailyReconciliation = { daily_definition: "verified", source_expectations: "verified" };
           if (dailyTransactionActive) persistDailyTransaction("recovery_required");
           permanentDailyVerified = true;
-          verifiedDailyJob = projectUpdateDailyJob({
-            exists: true, enabled: true, definition: reconciled.definition,
-          }, dailyPlatform);
           verifiedDailyKeys = runnable.map(source => source.run_key);
           schedulerResults.push(schedulerUpdateRow("daily", dailySnapshot?.definition?.definition_hash === reconciled.definition?.definition_hash ? "already current" : "moved"));
           ok("Daily imports were recomputed from the updated manifest and restored after exact readback.");
@@ -33847,15 +34848,9 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
           );
           dailyReconciliation = { daily_definition: "verified", source_expectations: "verified" };
           if (dailyTransactionActive) persistDailyTransaction("recovery_required");
-          verifiedDailyJob = { present: Boolean(dailySnapshot?.exists), enabled: false };
-          info("The updated manifest has no enabled daily machine-pull work, so its owned daily definition remains paused and was not removed.");
           schedulerResults.push(schedulerUpdateRow("daily",
             dailySnapshot?.definition?.definition_hash === dailyAuthorizedDefinition?.definition_hash ? "already current" : "moved",
             "imports remain paused by configuration"));
-        } else if (updatedPlan.enabled && updatedPlan.ready && runnable.length) {
-          info(renderCliCommands(
-            "This older manifest now has an eligible daily import plan. Run brain daily on <manifest> to approve and install its owned schedule."
-          ));
         }
         if (bridgeSnapshots.some((entry) => entry.prior_enabled && entry.state !== "retired")) {
           const equivalent = permanentDailyVerified && (!selfcheck || equivalentDailyBridgeReplacement(
@@ -33866,16 +34861,21 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
           if (equivalent) {
             bridgeGuard.retire(bridgeSnapshots, () => persistDailyTransaction("paused"));
             ok("The old daily bridge tasks paused by this update were removed after permanent daily task readback.");
-          } else {
-            updateAttention.push("The old daily task is paused. Ask your installer to run brain daily on <manifest> to turn on daily updates.");
+          } else if (!manageDailyDefinition && !permanentDailyVerified &&
+              bridgeSnapshots.some(entry => entry.prior_enabled && entry.state === "paused")) {
+            // Restore the existing task before clearing custody when no replacement was approved.
+            bridgeGuard.restore(bridgeSnapshots, () => persistDailyTransaction("paused"));
+            ok("Daily imports keep using the existing Windows task.");
           }
         }
         for (const [index, entry] of bridgeSnapshots.entries()) {
           const moved = entry.state === "retired";
-          const needsOwner = entry.prior_enabled && !moved;
+          const restored = entry.state === "restored";
+          const needsOwner = entry.prior_enabled && !moved && !restored;
           schedulerResults.push({
             ...schedulerUpdateRow("daily-bridge", moved ? "moved" : needsOwner ? "COULD NOT MOVE" : "already current",
-              moved ? "replaced by the verified permanent daily task" : "the bridge remains disabled",
+              moved ? "replaced by the verified permanent daily task" : restored
+                ? "kept running until a permanent daily task is approved" : "the bridge remains disabled",
               needsOwner ? `${renderCliCommands("brain daily on", { platform: dailyPlatform })} ${(dailyPlatform === "win32" ? quotePowerShellArgument : quotePosixArgument)(pin.target)}` : null),
             label: `Daily bridge ${index + 1}`,
           });
@@ -33887,6 +34887,10 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
           dailyTransactionActive = false;
         }
         if (!manageAnyLocalSchedule) await verifyUpdateSchedulerInventory(afterUpdateManifest, pin.target, legacySnapshots, { nativeSchedulerInventory: IS_MAIN, ...(options.dailyRefreshOptions || {}) });
+        verifiedDailyJob = await readOwnerDailySchedule(afterUpdateManifest, pin.target, options.dailyRefreshOptions, {
+          plan: updatedPlan, bridgeGuard, bridgeSnapshots,
+        });
+        if (permanentDailyVerified && dailyAuthorizedDefinition?.logon_trigger) info(DAILY_WINDOWS_SIGN_IN_COPY);
       } catch (error) {
         if (error.scheduler_results && error.scheduler_results !== schedulerResults) schedulerResults.push(...error.scheduler_results);
         if (manageDailyDefinition && !schedulerResults.some(row => row.kind === "daily")) {
@@ -34016,12 +35020,47 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
         updateAttention.push("Source updates could not be rechecked. Ask your installer to check the Brain connection.");
       }
     }
+    const refreshManifest = updatedManifest ?? loadManifest(pin.target).m;
+    if (refreshManifest.corpora?.gmail?.enabled === true &&
+        refreshManifest.operations?.daily_refresh?.enabled !== true) {
+      const prior = acceptance?.sources ?? [];
+      let gmail;
+      try {
+        const result = await cloudflareTokenSession.run(CLOUDFLARE_CREDENTIAL_SUPPRESSED, () =>
+          cmdLoad(pin.target, { ...options.loadOptions, flags: { only: "gmail" }, lifecycleLockHeld: true,
+            assertOwned: options.assertOwned, deferGmailRemovals: true, allowPartialRefresh: true,
+            ingestDeadlineAt: Date.now() + 120_000 }));
+        const entry = result.entries.find(row => row.manifestKey === "gmail");
+        if (entry?.cause) throw Object.assign(new Error("Gmail refresh could not finish."), { sourceCause: entry.cause });
+        if (entry?.gmail_review_count) {
+          updateAttention.push(GMAIL_REVIEW_ACTION);
+        } else if (entry?.more_history || entry?.gmail_progress_deferred) {
+          updateAttention.push("Run the Gmail refresh again to continue from its saved checkpoint.");
+        } else {
+          const rows = await (options.readOwnerFreshness ?? readOwnerFreshness)(pin.target, updatedBaseUrl);
+          gmail = entry?.gmail_run_id && rows.find(row => row.kind === "gmail" &&
+            row.gmail_verified_run_id === entry.gmail_run_id);
+          if (!gmail) throw new Error("Gmail refresh was not verified.");
+        }
+      } catch (error) {
+        const cause = error.entry_failures?.find(entry => entry.manifestKey === "gmail" || entry.key === "gmail")?.cause ?? error.sourceCause;
+        updateAttention.push(cause?.issue_code === "AUTH_EXPIRED"
+          ? "Reconnect your Google account, then refresh Gmail again."
+          : "Gmail could not finish updating. Ask your installer to check it.");
+      }
+      acceptance = { ...(acceptance ?? { results: [] }), sources: [
+        ...prior.filter(row => row.kind !== "gmail"), ...(gmail ? [{ ...gmail, state: "ok" }] : []),
+      ] };
+    }
     if (selfcheck) {
       const readers = updateSelfcheckReaders(pin.target,
         updatedManifest ?? loadManifest(pin.target).m, {
           ...options, resolveUpdateAgentBaseUrl: async () => updatedBaseUrl,
         }, { verifiedAccount, bridgeObservation: afterBridgeObservation });
       afterSelfcheck = await captureUpdateSelfcheck(readers, ["bank", "secrets", "sources", "daily"]);
+    }
+    if (IS_MAIN || options.readOwnerWorkerSchedule) {
+      workerSchedule = await observeOwnerWorkerSchedule(refreshManifest, verifiedAccount?.id ?? binding.accountId, options);
     }
     return upgradeResult;
   }, {
@@ -34066,6 +35105,7 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
   }
 
   let selfcheckReport;
+  let answerSelfcheckResult;
   if (selfcheck) {
     Object.assign(afterSelfcheck, await captureUpdateSelfcheck(updateSelfcheckReaders(pin.target,
       loadManifest(pin.target).m, {
@@ -34074,15 +35114,32 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
           ? `https://${manifest.brain.domain}` : null),
       }), ["claude"]));
     selfcheckReport = finishUpdateSelfcheck(selfcheckCheckpoint, beforeSelfcheck, afterSelfcheck, saveSelfcheck, options);
+    if (IS_MAIN || options.answerSelfcheckOptions) {
+      answerSelfcheckResult = await readAnswerSelfcheck(updateAnswerSelfcheckInputs(pin.target, loadManifest(pin.target).m, {
+        ...options,
+        resolveUpdateAgentBaseUrl: manifest => updatedBaseUrl ?? (manifest.brain?.domain
+          ? `https://${manifest.brain.domain}` : null),
+      }));
+    }
   }
 
   const workspaceGuideRun = {
     action: "update",
     reportInfo: options.reportWorkspaceGuideRefreshInfo ?? console.log,
   };
+  const addGuideRefreshAttention = (filename, result) => {
+    if (!["warning", "not_written", "preserved_damaged_section", "preserved_unsafe_existing_file"].includes(result?.status)) return;
+    updateAttention.push(
+      `${filename} was not refreshed. Your notes were left untouched.` +
+      (result.recoveryPath ? ` The earlier file was kept at ${displayPath(result.recoveryPath)}.` : "") +
+      (result.pendingPath ? ` The staged guide was kept at ${displayPath(result.pendingPath)}.` : ""),
+    );
+  };
 
   // Write-capable guidance is refreshed only after this exact Claude Code
   // registration has passed runtime, tool-list, and config readback proof.
+  let claudeWorkspaceGuideWritten = false;
+  let codexWorkspaceGuideWritten = false;
   if (updateWorkspaceGuide && ownerAgentRefreshResult?.wired?.includes("Claude Code")) {
     const workspaceGuideResult = refreshClaudeWorkspaceGuideAfterUpdate(pin.target, {
       writeClaudeWorkspaceGuide: typeof updateWorkspaceGuide === "function" ? updateWorkspaceGuide : undefined,
@@ -34094,9 +35151,8 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
       reportInfo: options.reportWorkspaceGuideRefreshInfo,
       reportWarning: options.reportWorkspaceGuideRefreshWarning ?? (() => {}),
     });
-    if (workspaceGuideResult?.status === "warning") {
-      updateAttention.push("The Claude Code workspace guide could not be refreshed. Ask your installer to check it.");
-    }
+    claudeWorkspaceGuideWritten = workspaceGuideResult?.status === "written";
+    addGuideRefreshAttention("CLAUDE.md", workspaceGuideResult);
   }
 
   if (updateCodexWorkspaceGuide && ownerAgentRefreshResult?.wired?.includes("Codex")) {
@@ -34111,9 +35167,8 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
       reportInfo: options.reportWorkspaceGuideRefreshInfo,
       reportWarning: options.reportWorkspaceGuideRefreshWarning ?? (() => {}),
     });
-    if (workspaceGuideResult?.status === "warning") {
-      updateAttention.push("The Codex workspace guide could not be refreshed. Ask your installer to check it.");
-    }
+    codexWorkspaceGuideWritten = workspaceGuideResult?.status === "written";
+    addGuideRefreshAttention("AGENTS.md", workspaceGuideResult);
   }
 
   let skillRefreshResult = null;
@@ -34153,8 +35208,9 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
   const brainFolderWarning = ownerBrainFolderWarning(pin.target, options);
   const closing = ownerUpdateRows({
     version: PRODUCT_VERSION,
-    acceptance,
+    acceptance: updateAcceptanceWithoutCustomApiAddresses(acceptance, movedSourceName),
     daily: verifiedDailyJob,
+    workerSchedule,
     bank: afterSelfcheck?.bank?.value,
     schedulers: schedulerResults,
     wired: ownerAgentRefreshResult?.wired,
@@ -34165,7 +35221,8 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
       ...(brainFolderWarning ? [brainFolderWarning] : []),
     ],
   }).join("\n");
-  safelyReportUpdateResult(options.reportUpdateFinish ?? printOwnerChecklist, closing);
+  safelyReportUpdateResult(options.reportUpdateFinish ?? printOwnerChecklist,
+    [closing, ...(answerSelfcheckResult?.lines ?? []), ...(customApiMoveLine ? [customApiMoveLine] : [])].join("\n"));
   safelyReportUpdateResult(options.reportUpdateSchedulers ?? (() => {}), schedulerResults);
   let restartCommand;
   if (sessionFolderLabel) {
@@ -34182,7 +35239,7 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
   }
   const restart = [
     "One last step: quit Claude Code (and Codex, if you use it) and open it again, so it connects to the updated Brain.",
-    sessionFolderLabel
+    sessionFolderLabel && claudeWorkspaceGuideWritten && codexWorkspaceGuideWritten
       ? `In Claude Code type /exit, then open a terminal in your Financial Brain folder and run: ${restartCommand ?? "claude"}. For Codex, open that same folder. The answer rules load there.`
       : "In Claude Code type /exit, then claude --continue.",
     "Then ask: check my Brain.",
@@ -34199,17 +35256,20 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
     } else if ((!selfcheckReport || selfcheckReport.status === "passed") &&
         (!acceptance || acceptance.passed === true) &&
         (!reconcileOwnerAgents || ownerAgentRefreshResult?.status === "ready")) {
-      safelyReportUpdateResult(printOwnerChecklist,
-        `Done. Your Brain is now on version ${PRODUCT_VERSION} and passed its checks.`);
+      safelyReportUpdateResult(printOwnerChecklist, answerSelfcheckResult?.passed === false
+        ? `Your Brain is now on version ${PRODUCT_VERSION}.`
+        : `Done. Your Brain is now on version ${PRODUCT_VERSION} and passed its checks.`);
     }
     safelyReportUpdateResult(options.reportUpdateGuidance ?? printOwnerChecklist, restart);
   };
+  options.onCaptureRepairTarget?.({ path: pin.target, manifest: pin.manifest });
   return upgradeResult;
 }
 
 /** Release shared prompt state after every update outcome, including local
  * assistant refresh warnings that happen after the verified upgrade. */
 export async function cmdUpdate(manifestPath, options = {}) {
+  if (options.forceQueuedUpdate || options.adoptConsent) assertNotInRepair("update force or profile adoption");
   // Only the remote dispatch decision this invocation reached crosses to a
   // private-update parent: not_started, unknown (dispatch may have begun) or
   // verified. The parent restores old files only on not_started.
@@ -34247,22 +35307,44 @@ export async function cmdUpdate(manifestPath, options = {}) {
         const lock = adoptParentBrainLifecycleLock({ ...(options.lifecycleLockOptions || {}),
           manifestPath: lockManifestPath, delegation });
         try {
-          return await cmdUpdateWithPrompts(manifestPath, { ...options, lifecycleLockHeld: true,
+          return await cmdUpdateWithPrompts(manifestPath, { ...options, lifecycleLockHeld: true, assertOwned: () => lock.assertOwned(),
             ...(preDiscoveredInstalled ? { preDiscoveredInstalled } : {}) });
         } finally { lock.release(); }
       }
-      return await lockTask({
+      let repairedTarget;
+      const result = await lockTask({
         manifestPath: lockManifestPath,
         operation: "update",
         retryCommand: "brain update <manifest>",
         waitMs: options.lifecycleLockWaitMs ?? 120_000,
         retryMs: options.lifecycleLockRetryMs ?? 500,
         ...(options.lifecycleLockOptions || {}),
-      }, () => cmdUpdateWithPrompts(manifestPath, {
+      }, lease => cmdUpdateWithPrompts(manifestPath, {
         ...options,
         lifecycleLockHeld: true,
+        assertOwned: () => lease.assertOwned(),
+        onCaptureRepairTarget: (target) => { repairedTarget = target; },
         ...(preDiscoveredInstalled ? { preDiscoveredInstalled } : {}),
       }));
+      const repairPlatform = options.platformName ?? options.platform ?? process.platform;
+      if (repairedTarget && repairPlatform === "darwin" && (IS_MAIN || options.imessageRepair)) {
+        const { repairImessageCapture } = await import("./operations/imessage-capture-repair.mjs");
+        const scheduler = options.dailyRefreshOptions || {};
+        const capture = await repairImessageCapture({
+          manifestPath: repairedTarget.path,
+          manifest: repairedTarget.manifest,
+          platform: repairPlatform,
+          native: { home: scheduler.schedulerOptions?.home, ...scheduler.legacySchedulerOptions },
+          lifecycle: options.lifecycleLockOptions,
+          ownerAction: options.requestImessagePermission,
+        }, options.imessageRepair);
+        if (capture) {
+          safelyReportUpdateResult(options.reportImessageCapture ?? ((proof) => {
+            if (proof.message) console.log(proof.message + (proof.withheld ? ` (${proof.withheld} row or document refusal(s))` : ""));
+          }), capture);
+        }
+      }
+      return result;
     } catch (error) {
       if (error instanceof BrainLifecycleLockError || /^brain_lifecycle_/u.test(String(error?.code || ""))) {
         dieWithSupportCode(
@@ -34303,6 +35385,7 @@ export async function cmdUpdate(manifestPath, options = {}) {
 }
 
 export async function cmdRollbackInteractive(manifestPath, bookmarkArg, options = {}) {
+  assertNotInRepair("cmdRollbackInteractive");
   const preflight = rollbackLocalPreflight(manifestPath, bookmarkArg);
   if (options.confirmed !== true) return printRollbackPreview(preflight);
   return withManifestCloudflareControl(
@@ -34316,6 +35399,7 @@ export async function cmdRollbackInteractive(manifestPath, bookmarkArg, options 
 }
 
 async function dispatchRollback(manifestPath) {
+  assertNotInRepair("dispatchRollback");
   const args = process.argv.slice(4);
   const bookmark = args[0];
   const trailing = args.slice(1);
@@ -34329,7 +35413,7 @@ async function dispatchRollback(manifestPath) {
 
 /** Every option `brain doctor` reads. Anything else is a typo or a flag from a
  * release this one is not. */
-const DOCTOR_FLAGS = ["repair", "rollback", "repair-checksum", "diagnostic", "yes"];
+const DOCTOR_FLAGS = ["repair", "rollback", "repair-checksum", "diagnostic", "details", "yes"];
 
 /**
  * `brain doctor [manifest]` with no flags stays the existing pure preflight.
@@ -34343,6 +35427,7 @@ const DOCTOR_FLAGS = ["repair", "rollback", "repair-checksum", "diagnostic", "ye
  * Only one of the three may be requested at a time.
  */
 async function dispatchDoctor(manifestPath) {
+  if (process.argv.slice(3).some((arg) => repairCliFlag(arg, "--rollback") || repairCliFlag(arg, "--repair-checksum"))) assertNotInRepair("doctor rollback or checksum repair");
   const flags = parseFlags(process.argv.slice(3));
   assertKnownFlags(flags, DOCTOR_FLAGS, "brain doctor");
   const repairRequested = flags.repair === true;
@@ -34369,7 +35454,7 @@ async function dispatchDoctor(manifestPath) {
       () => cmdDoctorRepair(manifestPath, { action: rollbackRequested ? "rollback" : "repair", confirmed: flags.yes === true }),
     );
   }
-  return cmdDoctor(manifestPath, { diagnostic: flags.diagnostic === true });
+  return cmdDoctor(manifestPath, { diagnostic: flags.diagnostic === true, details: flags.details === true });
 }
 
 /* ------------------------------------------------- brain import bank ----- */
@@ -34474,6 +35559,7 @@ async function desktopLifecycle(manifestPath, options, run) {
     shared({ ...options, lifecycleLockHeld: true, assertOwned: () => lease.assertOwned() }));
 }
 export async function cmdConnectQuickBooksDesktop(manifestPath, flags = {}, options = {}) {
+  assertNotInRepair("cmdConnectQuickBooksDesktop");
   if (!manifestPath) throw new TypeError("A manifest is required for QuickBooks Desktop connect");
   const binding = await import("./connectors/quickbooks-desktop-binding.mjs");
   if ((options.platform || process.platform) !== "win32") throw Object.assign(new Fatal(binding.qbdOwnerMessage("QB_NOT_INSTALLED")), { code: "QB_NOT_INSTALLED" });
@@ -34484,6 +35570,7 @@ export async function cmdConnectQuickBooksDesktop(manifestPath, flags = {}, opti
   }).catch(error => { throw Object.assign(new Fatal(binding.qbdOwnerMessage(error?.code)), { code: /^QB_[A-Z_]{1,48}$/.test(error?.code || "") ? error.code : "QB_OPERATION_FAILED" }); });
 }
 export async function cmdDisconnectQuickBooksDesktop(manifestPath, flags = {}, options = {}) {
+  assertNotInRepair("cmdDisconnectQuickBooksDesktop");
   if (!manifestPath) throw new TypeError("A manifest is required for QuickBooks Desktop disconnect");
   const binding = await import("./connectors/quickbooks-desktop-binding.mjs");
   return desktopLifecycle(manifestPath, options, async locked => {
@@ -34496,6 +35583,7 @@ export async function cmdDisconnectQuickBooksDesktop(manifestPath, flags = {}, o
 }
 
 export async function cmdIngestQuickBooksDesktop(m, manifestPath, flags = {}, options = {}) {
+  assertNotInRepair("cmdIngestQuickBooksDesktop");
   if (flags["apply-removals"] !== undefined) return cmdApplyIngestRemovals(m, manifestPath, flags, options);
   const { qbdFailure, qbdOwnerMessage, desktopBindingStore } = await import("./connectors/quickbooks-desktop-binding.mjs");
   if ((options.platform || process.platform) !== "win32") throw qbdFailure("QB_NOT_INSTALLED");
@@ -34835,6 +35923,7 @@ async function cmdIngestProviderRun(
 }
 
 export async function cmdConnectProvider(provider, manifestPath, flags = {}, options = {}) {
+  assertNotInRepair("cmdConnectProvider");
   if (!manifestPath || String(manifestPath).startsWith("--")) {
     die(`usage: brain connect ${provider} <manifest> [--port <number>]`);
   }
@@ -34998,6 +36087,7 @@ export async function cmdConnectProvider(provider, manifestPath, flags = {}, opt
 }
 
 export async function cmdDisconnectProvider(provider, manifestPath, flags = {}, options = {}) {
+  assertNotInRepair("cmdDisconnectProvider");
   if (!manifestPath || String(manifestPath).startsWith("--")) {
     die(`usage: brain disconnect ${provider} <manifest>`);
   }
@@ -35146,6 +36236,7 @@ function renderQuickBooksReconciliation(result) {
  * lines cross into the client's own Brain for an idempotent ledger comparison.
  */
 export async function cmdReconcileQuickBooks(manifestPath, flags = {}, options = {}) {
+  assertNotInRepair("cmdReconcileQuickBooks");
   assertKnownFlags(
     flags,
     ["account", "qbo-account", "from", "to", "direction", "currency", "json", "status", "retry"],
@@ -35386,6 +36477,7 @@ function taxQuickBooksCliReceipt(result = {}) {
 
 /** Submit one owner-reviewed private claim file without parsing either document. */
 export async function cmdReconcileTaxQuickBooks(manifestPath, flags = {}, options = {}) {
+  assertNotInRepair("cmdReconcileTaxQuickBooks");
   assertKnownFlags(
     flags,
     ["claim-file", "confirm-reviewed-claims", "json", "retry"],
@@ -35461,11 +36553,9 @@ async function cmdReconcile(target) {
 /**
  * brain connect google — the client authorises their OWN Google account.
  *
- * They register the OAuth client in their own Google Cloud project, and the
- * refresh token is stored securely on their machine. We never see any of it. That is
- * not only a custody preference: every Drive and Gmail read scope is RESTRICTED,
- * so one vendor-owned OAuth client serving many customers would require Google
- * verification plus a paid annual CASA security assessment.
+ * A configured release carries the Financial Brain Google app's public client ID.
+ * Owners can use a Desktop app from their own project. The refresh token stays
+ * on the owner's computer and never reaches the company.
  */
 /**
  * Read one Plaid application key, hidden.
@@ -35485,6 +36575,7 @@ export function readBankFeedKeyHidden(promptText, { read = readHiddenSecret } = 
 }
 
 export async function cmdConnectBank(manifestPath, flags = {}, options = {}) {
+  assertNotInRepair("cmdConnectBank");
   if (!manifestPath || String(manifestPath).startsWith("--")) {
     die("usage: brain connect bank <manifest> [--from-clipboard] [--replace-keys] [--print]");
   }
@@ -35672,6 +36763,7 @@ export async function cmdConnectBank(manifestPath, flags = {}, options = {}) {
  * Dry run by default. See operations/clean-brain.mjs and docs/help/clean-my-brain.md.
  */
 export async function cmdClean(argv = process.argv.slice(3), options = {}) {
+  assertNotInRepair("cmdClean");
   const { parseCleanArgs, runClean } = await import("./operations/clean-brain.mjs");
   const { CleanError, formatCleanError } = await import("./operations/clean-brain-codes.mjs");
   let args;
@@ -35764,6 +36856,7 @@ export async function cmdClean(argv = process.argv.slice(3), options = {}) {
 
 /** Read-only bank status uses the existing durable data-plane credential. */
 export async function cmdBankStatus(argv, options = {}) {
+  assertNotInRepair("cmdBankStatus");
   if (!Array.isArray(argv) || !['status','custody'].includes(argv[0]) || !argv[1] || argv[1].startsWith('--') ||
       argv.slice(2).some(arg=>arg !== '--json') || argv.length>3) {
     die('usage: brain bank status <manifest> [--json]\n       brain bank custody <manifest> [--json]');
@@ -35785,6 +36878,7 @@ export async function cmdBankStatus(argv, options = {}) {
  * observation and the CLI's existing Cloudflare credential boundary.
  */
 export async function cmdBankProvider(argv = process.argv.slice(3), options = {}) {
+  assertNotInRepair("cmdBankProvider");
   const jsonRequested = Array.isArray(argv) && argv.includes("--json");
   const applyRequested = Array.isArray(argv) && argv.includes("--apply");
   try {
@@ -35891,6 +36985,7 @@ export async function cmdBankProvider(argv = process.argv.slice(3), options = {}
  * write boundary the hosted feed already uses. There is no second writer.
  */
 export async function cmdImportBank(m, manifestPath, flags = {}, options = {}) {
+  assertNotInRepair("cmdImportBank");
   const filePath = flags.file;
   const usage =
     "usage: brain import bank <manifest> --file <statement.ofx|.qfx|.csv>\n" +
@@ -36081,6 +37176,7 @@ const LEDGER_ACCOUNT_KINDS = new Set([
 ]);
 
 async function cmdImport(target) {
+  if (String(target || "").toLowerCase() === "bank") assertNotInRepair("import bank");
   const which = String(target || "").toLowerCase();
   if (which !== "bank") {
     die(
@@ -36098,6 +37194,7 @@ async function cmdImport(target) {
 
 /** Ask the deployed Worker to run the same custom API path used by cron. */
 export async function cmdCustomApi(manifestPath, flags = parseFlags(process.argv.slice(3)), options = {}) {
+  assertNotInRepair("cmdCustomApi");
   if (!manifestPath || String(manifestPath).startsWith("--")) {
     die("usage: brain custom-api <manifest> [--dry-run]");
   }
@@ -36132,7 +37229,7 @@ export async function cmdCustomApi(manifestPath, flags = parseFlags(process.argv
     }
     if (receipt?.status === "completed") break;
     if (receipt?.status === "refused") {
-      for (const endpoint of receipt.endpoint_results || []) {
+      for (const endpoint of options.quiet ? [] : receipt.endpoint_results || []) {
         info(`${endpoint.name}: ${endpoint.rows_received} row(s), ${endpoint.rows_accepted || 0} accepted, ${endpoint.rows_refused || 0} refused`);
       }
       die(`The custom API pull was refused after ${receipt.refused_rows || 0} row(s) could not be read safely. No snapshot was saved.`);
@@ -36148,6 +37245,7 @@ export async function cmdCustomApi(manifestPath, flags = parseFlags(process.argv
   if (!receipt.dry_run && receipt.saved !== true) {
     die("the custom API receipt did not prove a terminally verified saved snapshot. No success is claimed.");
   }
+  if (options.quiet) return receipt;
   const mode = receipt.dry_run ? "previewed" : "completed";
   ok(`${mode} ${receipt.endpoints} custom API endpoint(s)`);
   for (const endpoint of receipt.endpoint_results || []) {
@@ -36186,6 +37284,7 @@ export async function cmdContent(argv, options = {}) {
 }
 
 export async function cmdLedger(argv, options = {}) {
+  assertNotInRepair("cmdLedger");
   const { parseLedgerRekeyArgs, runLedgerRekey, parseLedgerLinkArgs, runLedgerLink } = await import("./operations/ledger-rekey.mjs");
   const { parseLedgerAccountKindArgs, runLedgerAccountKind } = await import("./operations/ledger-account-kind.mjs");
   const linking = argv[0] === 'link-accounts';
@@ -36207,11 +37306,15 @@ const commands = {
   verify: (path) => withManifestCloudflareControl(path, () => cmdVerify(path), { command: "verify" }),
   provision: (path) => withManifestCloudflareControl(path, () => cmdProvision(path), { command: "provision" }),
   deploy: (path) => withManifestCloudflareControl(path, () => cmdDeploy(path), { command: "deploy" }),
-  secrets: (path) => withManifestCloudflareControl(path, () => cmdSecrets(path), { command: "secrets" }),
+  secrets: (path) => {
+    assertNotInRepair("secrets");
+    return withManifestCloudflareControl(path, () => cmdSecrets(path), { command: "secrets" });
+  },
   health: cmdHealth,
   test: cmdTest,
   "mcp-config": cmdMcpConfig,
   "assistant-repair": cmdAssistantRepairInteractive,
+  repair: dispatchRepair,
   "machine-continuity": cmdMachineContinuity,
   "provenance-assess": (_path) => cmdProvenanceAssess(process.argv.slice(3)),
   "provenance-repair": cmdProvenanceRepairInteractive,
@@ -36230,10 +37333,16 @@ const commands = {
   clean: () => cmdClean(process.argv.slice(3)),
   bank: async () => { const result=await cmdBankStatus(process.argv.slice(3)); if(process.argv[3]==='custody') process.exitCode=result.exit_code; return result; },
   connect: cmdConnect,
+  "google-connection": async () => {
+    process.exitCode = await cmdGoogleConnection(process.argv.slice(3), { write: say });
+  },
   disconnect: cmdDisconnect,
   status: (path) => withManifestCloudflareControl(path, () => cmdStatus(path)),
   sources: cmdSources,
-  forget: (path) => withManifestCloudflareControl(path, () => cmdForget(path)),
+  forget: (path) => {
+    assertNotInRepair("forget");
+    return withManifestCloudflareControl(path, () => cmdForget(path));
+  },
   drain: cmdDrain,
   reindex: cmdReindex,
   diagnose: cmdDiagnose,
@@ -36254,6 +37363,7 @@ const commands = {
   daily: (_path) => cmdDaily(process.argv.slice(3)),
   quickbooks: () => cmdQuickBooks(process.argv.slice(3)),
   "quickbooks-run": (path) => {
+    assertNotInRepair("quickbooks-run");
     const args = process.argv.slice(4);
     if (args.length !== 2 || !["--definition-hash", "--provider-config-hash"].includes(args[0])) die("invalid QuickBooks scheduled invocation");
     return cmdQuickBooksRun(path, args[0] === "--definition-hash"
@@ -36281,10 +37391,13 @@ const versionRequested = VERSION_ARGUMENTS.has(cmd);
 // Keep this one set beside the actual dispatcher wrapper so tests exercise the
 // same decision the installed CLI uses.
 const WRANGLER_SESSION_EXEMPT_COMMANDS = new Set([
+  "support",
+  "setup",
   "update-private-offer",
   "content",
   "ledger",
   "quickbooks-desktop-data",
+  "google-connection",
   "sources",
   "financial-picture",
   "machine-continuity",
@@ -36294,6 +37407,7 @@ const WRANGLER_SESSION_EXEMPT_COMMANDS = new Set([
   "ingest-file-preview",
   "ingest-file-apply",
   "assistant-repair",
+  "repair",
   "ocr-preflight",
   "custom-api",
   "bank-provider",
@@ -36310,6 +37424,35 @@ const WRANGLER_SESSION_EXEMPT_COMMANDS = new Set([
 // Legacy installs without an address still need the control-plane lookup for
 // their workers.dev subdomain.
 const WRANGLER_SESSION_EXEMPT_WITH_SAVED_DOMAIN = new Set(["health", "mcp-config"]);
+
+const REPAIR_GUARDED_COMMANDS = new Set([
+  "forget", "rollback", "secrets", "connect", "disconnect", "grant", "grants",
+  "zone", "invite", "devices", "token", "bank", "bank-provider", "ledger",
+  "quickbooks", "quickbooks-run", "custom-api", "clean",
+]);
+
+function repairCliFlag(token, name) {
+  return token === name || token.startsWith(`${name}=`);
+}
+
+function repairIngestRemovalsRequested(options) {
+  return options.flags ? options.flags["apply-removals"] !== undefined :
+    process.argv.slice(4).some((arg) => repairCliFlag(arg, "--apply-removals"));
+}
+
+function isRepairGuardedUpdateFlag(token) {
+  return repairCliFlag(token, "--force") || repairCliFlag(token, "--adopt-cloudflare-profile");
+}
+
+function isRepairGuardedInvocation(command, argv) {
+  return REPAIR_GUARDED_COMMANDS.has(command) ||
+      (command === "doctor" && argv.some((arg) => repairCliFlag(arg, "--rollback") || repairCliFlag(arg, "--repair-checksum"))) ||
+      (command === "update" && argv.some(isRepairGuardedUpdateFlag)) ||
+      (command === "setup" && argv.some((arg) => repairCliFlag(arg, "--adopt-cloudflare-profile"))) ||
+      (command === "ingest" && argv.some((arg) => repairCliFlag(arg, "--apply-removals"))) ||
+      (command === "import" && argv[0]?.toLowerCase() === "bank") ||
+      (command === "support" && argv.some((arg) => repairCliFlag(arg, "--clear")));
+}
 
 export function manifestHasSavedBrainDomain(manifestPath, { readFile = readFileSync } = {}) {
   if (typeof manifestPath !== "string" || !manifestPath) return false;
@@ -36361,7 +37504,8 @@ if (IS_MAIN && (!cmd || helpRequested || !commands[cmd])) {
                                            owner-approved Claude-guided browser sign-in; also pass --name,
                                            --slug, --cloudflare-account-id and --workers-paid-confirmed
     brain setup      [manifest] --cloudflare-token  recovery-only hidden API-token entry
-    brain setup      [manifest] --no-connect  same, without touching THIS computer's AI tool config
+    brain setup      [manifest] --google-connect ours|own  choose which Google app to use
+    brain setup      [manifest] --no-connect  skip AI tool connections and Google consent on this computer
     brain ask        <manifest>            ask a private question in this terminal
     brain content refresh-dates <manifest> --preview [--limit N] [--cursor C]
     brain content refresh-dates <manifest> --apply --approve <hash> [--cursor C] [--queue-budget N]
@@ -36420,7 +37564,8 @@ if (IS_MAIN && (!cmd || helpRequested || !commands[cmd])) {
     brain invite     <manifest>            15-minute owner passkey link; explains the secure device window first
     brain devices    <manifest>            enrolled passkeys; --revoke <credential id> removes one
     brain test       <manifest>            automated acceptance checks; saved owner questions run when present
-    brain connect google --scopes drive,gmail,calendar  authorise the client's own Google account
+    brain connect google [--manifest <file>] [--scopes drive,gmail,calendar] [--client-json <file> | --stored-client] [--port <port>] [--app company|own] [--testing]
+    brain google-connection [--day-8]
     brain connect imessage <manifest>      verify Full Disk Access, load history, capture live (Mac only)
     brain connect whatsapp <manifest> --accept-risk  pair a linked device and capture live (Mac only, opt-in)
     brain connect zoom     <manifest>      Zoom cloud-recording transcripts (needs a paid Zoom seat)
@@ -36459,6 +37604,7 @@ if (IS_MAIN && (!cmd || helpRequested || !commands[cmd])) {
                                            Received, Saved, Search ready, and Answer checked
     brain ingest     <manifest> --source <source> --apply-removals <fingerprint>  apply a saved exact removal plan
     brain ingest     <manifest> --from drive  load from a connected remote source
+                                           drain up to 30 minutes; --max-minutes N lowers the cap
                                            add --dry-run --json for one bounded,
                                            aggregate-only assistant preview
     brain ingest     <manifest> --from drive --status  local token time, file counts,
@@ -36485,6 +37631,9 @@ if (IS_MAIN && (!cmd || helpRequested || !commands[cmd])) {
                                            back up and replace the matching old Claude Code entry
     brain assistant-repair <manifest> --only <scopes>  read-only exact local skill/MCP repair preview
     brain assistant-repair <manifest> --only <scopes> --apply --approve <plan-id>
+    brain repair <manifest> [--json]       check the repair catalog and offer one repair for approval
+    brain repair <manifest> --apply <repair-id> --approve <plan-id>
+    brain repair <manifest> --history [--json]
                                            apply one approved state-bound bundle; scopes are
                                            technician-skill,claude-code-mcp,codex-mcp
     brain provenance-repair <manifest> --source <name>  read-only whole-source provenance recovery preview
@@ -36512,6 +37661,7 @@ if (IS_MAIN && (!cmd || helpRequested || !commands[cmd])) {
     brain folder     <manifest> status     show watched-folder state and counts-only feed status
     brain support    [--preview|--export <file>]  inspect private local issue notes
     brain support    --explain <issue-code>       plain-language recovery for a typed issue
+    brain support    --send                      review a short help note and choose whether to send it
 
   operate
     brain update     [manifest]            one safe update: snapshot, test, verify
@@ -36612,7 +37762,7 @@ if (IS_MAIN && (!cmd || helpRequested || !commands[cmd])) {
 export function reportAnticipatedCliFailure(error, { write = console.log, support } = {}) {
   const reviewRequired = error instanceof DriveRemovalReviewRequired || error instanceof WindowsDailyTaskRepairRequired;
   if (!(error instanceof Fatal) && !reviewRequired) return false;
-  if (error instanceof JsonFatal) {
+  if (error instanceof JsonFatal || error instanceof SetupPlanDeclined) {
     write(error.message);
     return true;
   }
@@ -36638,18 +37788,36 @@ if (IS_MAIN) {
 
   // Wrapped so a client who signed in with `wrangler login` never has to mint
   // or paste a token. Scoped to this one invocation.
-  runCliCommandWithCredentialBoundary(cliBoundaryCommand, async () => {
-    const result = await commands[cmd](manifestPath);
-    try { await resumeClaudeRouteAfterCommand(cmd, process.argv.slice(3)); } catch {}
-    return result;
-  }, {
-    manifestPath,
+  Promise.resolve().then(() => {
+    const argv = process.argv.slice(3);
+    if (process.env[REPAIR_IN_FLIGHT_ENV] !== undefined && isRepairGuardedInvocation(cmd, argv)) {
+      // Let the entry tripwire throw before the outer Wrangler credential wrapper.
+      if (cmd === "setup") assertNotInRepair("setup profile adoption");
+      return commands[cmd](manifestPath);
+    }
+    return runCliCommandWithCredentialBoundary(cliBoundaryCommand, async () => {
+      const result = await commands[cmd](manifestPath);
+      if (cmd === "health") {
+        try { await resumeClaudeRouteAfterCommand(cmd, process.argv.slice(3)); } catch {}
+      }
+      return result;
+    }, { manifestPath });
   }).finally(() => {
     // No completed command may retain terminal raw mode or an stdin listener.
     // Command-level cleanup remains necessary for imported lifecycle runners;
     // this boundary is the final guard for every installed CLI command.
     closePrompts();
   }).catch((e) => {
+    if (e?.code === "REPAIR_FORBIDDEN_PATH") {
+      console.log(e.message);
+      process.exitCode = 1;
+      return;
+    }
+    if (cmd === "repair") {
+      console.log(e instanceof Fatal ? e.message : "The repair command could not complete.");
+      process.exitCode = 1;
+      return;
+    }
     // Dispatch validation precedes the update and keeps its specific guidance.
     // cmdUpdate owns rendering once an update invocation has begun.
     // Fatal is a failure this code ANTICIPATED and already explained: a missing

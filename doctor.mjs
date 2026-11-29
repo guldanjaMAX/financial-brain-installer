@@ -884,6 +884,7 @@ export function checkCodex({
 }
 
 export function checkAnthropicKey(manifest = {}, { manifestPath = null, pathExists = existsSync } = {}) {
+  if (manifest === null) return check("Answer model", WARN, "not checked: the manifest contains no settings");
   const setup = answerSetupOf(manifest);
   const models = resolvedAnswerModels(manifest);
   const setupLine = setup === "built-in" ? SETUP_BUILT_IN
@@ -976,6 +977,19 @@ export function checkGoogleConnection(storageStatus, verify = verifyTokenStorage
  * Validate an API token only when automation, recovery, or an older manifest
  * explicitly selected that lane. Normal owner setup uses a named browser sign-in.
  */
+function isCloudflareErrorEntry(entry) {
+  return entry !== null && typeof entry === "object" && !Array.isArray(entry);
+}
+
+function cloudflareTokenErrors(errors) {
+  const entries = Array.isArray(errors) ? errors : [];
+  const objects = entries.filter(isCloudflareErrorEntry);
+  return {
+    malformed: (errors !== undefined && errors !== entries) || objects.length !== entries.length,
+    detail: objects.map((entry) => entry.message).filter(Boolean).join("; "),
+  };
+}
+
 export async function checkCfToken(cloudflareToken = process.env.CLOUDFLARE_API_TOKEN, {
   accountId,
   fetchImpl = fetch,
@@ -995,6 +1009,7 @@ export async function checkCfToken(cloudflareToken = process.env.CLOUDFLARE_API_
     let activeOwner = null;
     const rejections = [];
     const networkErrors = [];
+    let unreadableReply = false;
     for (const endpoint of endpoints) {
       try {
         const res = await fetchImpl(endpoint.url, {
@@ -1014,8 +1029,8 @@ export async function checkCfToken(cloudflareToken = process.env.CLOUDFLARE_API_
           }
           break;
         }
-        const detail = (payload?.errors || []).map((x) => x.message).filter(Boolean).join("; ")
-          || `HTTP ${res.status}`;
+        const errors = cloudflareTokenErrors(payload?.errors);
+        const detail = errors.detail || `HTTP ${res.status}`;
         const status = String(payload?.result?.status || "");
         if (/expired|disabled/i.test(`${status} ${detail}`)) {
           return check(
@@ -1025,7 +1040,11 @@ export async function checkCfToken(cloudflareToken = process.env.CLOUDFLARE_API_
             `${CF_TOKEN_REJECTED_REMEDY}\n${CF_PLAN_NOTE}`,
           );
         }
-        rejections.push(`${endpoint.owner}: ${detail.slice(0, 80)}`);
+        if (errors.malformed) {
+          unreadableReply = true;
+        } else {
+          rejections.push(`${endpoint.owner}: ${detail.slice(0, 80)}`);
+        }
       } catch (error) {
         networkErrors.push(`${endpoint.owner}: ${String(error?.message || error).slice(0, 60)}`);
       }
@@ -1091,9 +1110,13 @@ export async function checkCfToken(cloudflareToken = process.env.CLOUDFLARE_API_
           if (res.ok && payload?.success !== false) {
             confirmed.push(capability.name);
           } else {
-            const detail = (payload?.errors || []).map((x) => x.message).filter(Boolean).join("; ")
-              || `HTTP ${res.status}`;
-            unavailable.push(`${capability.name} (${detail.slice(0, 60)})`);
+            const errors = cloudflareTokenErrors(payload?.errors);
+            if (errors.malformed) {
+              unreadableReply = true;
+            } else {
+              const detail = errors.detail || `HTTP ${res.status}`;
+              unavailable.push(`${capability.name} (${detail.slice(0, 60)})`);
+            }
           }
         } catch (error) {
           probeNetworkErrors.push(`${capability.name} (${String(error?.message || error).slice(0, 50)})`);
@@ -1118,6 +1141,10 @@ export async function checkCfToken(cloudflareToken = process.env.CLOUDFLARE_API_
       if (probeNetworkErrors.length) {
         networkErrors.push(...probeNetworkErrors);
       }
+    }
+    if (unreadableReply) {
+      return check("Cloudflare token", WARN,
+        "Cloudflare sent a reply this check could not read. Try again in a minute.");
     }
     if (networkErrors.length) {
       // Offline or blocked. Do not claim the token is bad, and do not claim it is good.
@@ -1352,7 +1379,8 @@ export async function checkWorkersPaidPlan(
       "Transient network trouble is the usual cause; re-run doctor.\n" + CF_PLAN_NOTE);
   }
 
-  const errorText = (payload?.errors || []).map((x) => `${x.code} ${x.message}`).join("; ");
+  const errors = Array.isArray(payload?.errors) ? payload.errors : [];
+  const errorText = errors.filter(isCloudflareErrorEntry).map((x) => `${x?.code} ${x?.message}`).join("; ");
   const scopeRefused =
     payload?.success === false &&
     (/\b(10000|9109)\b/.test(errorText) || /authentication|authori[sz]/i.test(errorText) || status === 401 || status === 403);
@@ -1412,6 +1440,22 @@ export function checkPrioritySlice(manifest) {
   );
 }
 
+const failedChecks = new WeakMap();
+
+export function failedDoctorCheck(error) {
+  return failedChecks.get(error);
+}
+
+export async function withDoctorCheck(name, run) {
+  try {
+    return await run();
+  } catch (error) {
+    // Keep the original exception and the innermost check across credential scopes.
+    if (error instanceof Error && !failedChecks.has(error)) failedChecks.set(error, name);
+    throw error;
+  }
+}
+
 export async function runAll({
   accountId,
   cloudflareAuthProfile,
@@ -1442,43 +1486,46 @@ export async function runAll({
     if (onResult) onResult(x);
     return x;
   };
-  push(checkNode());
-  push(checkInstallDriveFreeSpace({ platformName, environment, cliPath, statfsImpl }));
-  push(checkInstallPrivilege({
+  const checkAndPush = (name, run) => withDoctorCheck(name, async () => push(await run()));
+  await checkAndPush("node", checkNode);
+  await checkAndPush("install-drive", () => checkInstallDriveFreeSpace({ platformName, environment, cliPath, statfsImpl }));
+  await checkAndPush("install-session", () => checkInstallPrivilege({
     platformName,
     environment,
     runCommand: localRun,
     getEffectiveUserId,
   }));
-  push(checkWrangler(localRun));
-  push(await networkCheck());
+  await checkAndPush("wrangler", () => checkWrangler(localRun));
+  await checkAndPush("network", networkCheck);
   if (!skipCloudflare) {
     if (savedProfileWasSupplied(cloudflareAuthProfile)) {
       // Browser OAuth is the normal credential for a current install. Its
       // read-only named-profile probe replaces, rather than supplements, the
       // legacy API-token checks so a missing recovery token is not a failure.
-      push(checkWranglerLogin(accountId, localRun, { authProfile: cloudflareAuthProfile }));
+      await checkAndPush("cloudflare-sign-in", () => checkWranglerLogin(accountId, localRun, { authProfile: cloudflareAuthProfile }));
     } else {
-      push(await checkCfToken(cloudflareToken, { accountId }));
-      push(await checkWorkersPaidPlan(accountId, cloudflareToken));
-      const vectorize = cloudflareToken ? await checkVectorizeApi(accountId, cloudflareToken) : null;
+      await checkAndPush("cloudflare-token", () => checkCfToken(cloudflareToken, { accountId }));
+      await checkAndPush("cloudflare-plan", () => checkWorkersPaidPlan(accountId, cloudflareToken));
+      const vectorize = cloudflareToken
+        ? await withDoctorCheck("vectorize", () => checkVectorizeApi(accountId, cloudflareToken))
+        : null;
       if (vectorize) push(vectorize);
       if (accountId && (!vectorize || vectorize.status !== OK)) {
         // Older manifests have no saved auth_profile. Preserve their derived
         // per-account Wrangler fallback without ever selecting default.
-        push(checkWranglerLogin(accountId, localRun));
+        await checkAndPush("cloudflare-sign-in", () => checkWranglerLogin(accountId, localRun));
       }
     }
   }
-  push(checkAnthropicKey(manifest, { manifestPath }));
-  const codex = checkCodex({ runCommand: localRun, environment });
+  await checkAndPush("anthropic-key", () => checkAnthropicKey(manifest, { manifestPath }));
+  const codex = await withDoctorCheck("codex", () => checkCodex({ runCommand: localRun, environment }));
   const codexCanGuideExistingBrain = allowCodexForExistingBrain && codex.status === OK && codex.available === true;
-  let claude = checkClaudeCode({
+  let claude = await withDoctorCheck("claude-code", () => checkClaudeCode({
     runCommand: localRun,
     required: requireClaudeCode && !codexCanGuideExistingBrain,
     platformName,
     environment,
-  });
+  }));
   if (codexCanGuideExistingBrain && claude.status !== OK) {
     claude = {
       ...claude,
@@ -1489,11 +1536,14 @@ export async function runAll({
     };
   }
   push(claude);
-  if (platformName === "win32") push(windowsCredentialCheck({ platformName }));
+  if (platformName === "win32") {
+    await checkAndPush("windows-credentials", () => windowsCredentialCheck({ platformName }));
+  }
   push(codex);
   // Storage metadata and readability are separate native credential boundaries.
   // Isolated callers supply both; owner diagnostics retain the native defaults.
-  push(checkGoogleConnection(googleStorageStatus ?? googleStorageCheck(), googleStorageReadability));
+  await checkAndPush("google-connection", () =>
+    checkGoogleConnection(googleStorageStatus ?? googleStorageCheck(), googleStorageReadability));
   return out;
 }
 

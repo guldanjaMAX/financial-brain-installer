@@ -447,7 +447,7 @@ function isolatedRunTool(profile) {
   const errorEnd = source.indexOf('const REVIEWED_CREDENTIAL_ERRORS', errorStart);
   assert.ok(start >= 0 && end > start && errorStart >= 0 && errorEnd > errorStart, 'production spans exist');
   const calls = [];
-  const guide = { marker: 'synthetic schema guide' };
+  const guide = 'synthetic schema guide';
   const {result:runTool} = localMcp({
     PROFILE: profile, withMoneyConfidence: moneyContract.withMoneyConfidence, moneyGuideFor: ({timeZone}) => { assert.equal(timeZone,'UTC'); return guide; }, localAsOf: () => ({time_zone:'UTC'}),
     callMoneyQuery: async body => { calls.push({path:'/api/admin/brain/money-query',method:'POST',moneyErrors:true,body});return {rows:[{value:7}]}; },
@@ -458,7 +458,9 @@ function isolatedRunTool(profile) {
 
 test('isolated owner money dispatch reaches the guide and query without imported inventory globals', async () => {
   const fixture = isolatedRunTool('owner-assistant');
-  assert.equal(await fixture.runTool('brain_money_guide'), fixture.guide, 'the guide decision returns the injected schema');
+  const guide = await fixture.runTool('brain_money_guide');
+  assert.ok(guide.startsWith(`${fixture.guide}\n`), 'the guide decision retains the injected schema');
+  assert.match(guide, /transport_code.*MCP_ACCESS_REJECTED.*MCP_CREDENTIAL_UNAVAILABLE.*skip retries.*complete the answer/);
   const result = await fixture.runTool('brain_money_query', { sql: 'SELECT 7 AS value', max_rows: 1, from:'2026-02-01', through:'2026-02-28',period_from:'2026-09-01',period_to:'2026-09-30',account_slugs:['operating'],measure:'posted_spending',rank_limit:5 });
   assert.equal(result.rows[0].value, 7);
   assert.equal(result.confidence.percent, 0, 'an older transport without evidence cannot return an unscored answer');
@@ -510,7 +512,10 @@ test('isolated unknown dispatch reaches the reviewed unknown-tool error without 
   assert.equal(fixture.calls.length, 0);
 });
 
-function local(t, profile, setup = 'built-in', overviewFailure = false, { bookRows = 0, drive, queryFailure = false } = {}) {
+function local(t, profile, setup = 'built-in', overviewFailure = false, {
+  bookRows = 0, drive, queryFailure = false, overviewStatus, overviewTimeout = false, overviewOffline = false,
+  unreadableCredential = false, overviewArgs = {},
+} = {}) {
   const hookReply = overviewFailure && typeof overviewFailure === 'object' ? overviewFailure : null;
   if (hookReply) overviewFailure = false;
   const followQuestion = typeof overviewFailure === 'string' ? overviewFailure : null;
@@ -523,6 +528,7 @@ function local(t, profile, setup = 'built-in', overviewFailure = false, { bookRo
   const manifest = join(root, 'manifest.json');
   writeFileSync(manifest, JSON.stringify({ brain: { domain: 'brain.invalid' }, operations: {}, retrieval: setup === 'opus-sonnet'
     ? { answer_model: 'claude-opus-5-5', gate_model: 'claude-sonnet-5-5' } : {} }));
+  if (unreadableCredential) writeFileSync(manifest, '{');
   writeFileSync(join(root, '.brain-admin-key'), randomBytes(24).toString('hex'), { mode: 0o600 });
   const config = join(root, 'config.json');
   writeFileSync(config, JSON.stringify({ key_file: join(root, '.brain-admin-key') }));
@@ -536,6 +542,10 @@ import {syncBuiltinESMExports} from 'node:module';
 const deny=()=>{throw new Error('host child process forbidden');};
 cp.default.spawn=deny;cp.default.spawnSync=deny;cp.default.execFile=deny;cp.default.execFileSync=deny;cp.default.execSync=deny;cp.default.exec=deny;
 syncBuiltinESMExports();
+if(${overviewTimeout}) {
+ const schedule=globalThis.setTimeout;
+ globalThis.setTimeout=(fn,ms,...args)=>schedule(fn,ms===120_000?25:ms,...args);
+}
 const key=readFileSync(new URL('./.brain-admin-key',import.meta.url),'utf8').trim();
 const stats={overflow_decisions:0,requests:[]};
 const save=()=>writeFileSync(new URL('./stats.json',import.meta.url),JSON.stringify(stats));
@@ -552,7 +562,8 @@ if(${bookRows}>0){
  const prepare=book.env.DB.prepare;
  book.env.DB.prepare=sql=>{
   const statement=prepare(sql);
-  if(!sql.startsWith('SELECT count(*) AS n FROM (SELECT * FROM main.fin_transactions'))return statement;
+  if(!sql.startsWith('SELECT count(*) AS n FROM (SELECT * FROM main.fin_transactions') &&
+     !sql.startsWith('SELECT count(*) AS n FROM (SELECT 1 FROM main.fin_transactions'))return statement;
   return {...statement,all:async()=>{const result=await statement.all();
    if(result.results[0].n>10000){stats.overflow_decisions++;save();}return result;}};
  };
@@ -572,6 +583,9 @@ globalThis.fetch=async (url,options)=>{
  if(book)return worker.fetch(new Request(url,options),book.env,{});
  if(String(url).endsWith('/money-overview')) {
   if(options.method!=='POST'||Object.keys(body).length) throw new Error('overview request shape mismatch');
+  if(${overviewTimeout}) return new Promise((_,reject)=>options.signal.addEventListener('abort',()=>reject(options.signal.reason),{once:true}));
+  if(${overviewOffline}) throw new Error('Synthetic private overview marker');
+  if(${overviewStatus ?? 0}) return new Response('Synthetic private overview marker',{status:${overviewStatus ?? 500}});
   if(${overviewFailure}) return new Response('Synthetic private overflow detail',{status:400});
   return new Response(JSON.stringify({today:'2025-12-31',coverage_text:'Synthetic coverage',months:[]}),{headers:{'Content-Type':'application/json'}});
  }
@@ -585,7 +599,7 @@ globalThis.fetch=async (url,options)=>{
   const moneyCalls = [
     { id: 3, method: 'tools/call', params: { name: 'brain_money_guide', arguments: {} } },
     { id: 4, method: 'tools/call', params: { name: 'brain_money_query', arguments: { sql: 'SELECT 7 AS value', max_rows: 1 } } },
-    { id: 5, method: 'tools/call', params: { name: 'brain_money_overview', arguments: {} } },
+    { id: 5, method: 'tools/call', params: { name: 'brain_money_overview', arguments: overviewArgs } },
   ];
   const childArgs = ['--import', pathToFileURL(hook).href, process.env.MONEY_LOCAL_TEST_SOURCE || resolve('components/brain-mcp.mjs')];
   const environment = { HOME: root, PATH: join(root, 'bin'), BRAIN_NO_WRANGLER_LOGIN: '1', BRAIN_MANIFEST: manifest,
@@ -675,6 +689,49 @@ test('MO-1112-02 real local overview failure hides the body and continues with a
   assert.equal(JSON.parse(replies.find(r => r.id === 4).result.content[0].text).rows[0].value, 7, 'successful evidence control remains available');
 });
 
+test('overview reports only reviewed transport causes and continues answering', async t => {
+  for (const [name, options, cause, expectedCalls] of [
+    ['access rejected', { overviewStatus: 401 }, /rejected this connection's access.*reconnect.*MCP_ACCESS_REJECTED/, 3],
+    ['rate limited', { overviewStatus: 429 }, /request limit was reached.*MCP_RATE_LIMITED/, 2],
+    ['timeout', { overviewTimeout: true }, /money overview.*timed out.*MCP_TIMEOUT/i, 2],
+    ['connection unavailable', { overviewOffline: true }, /connection could not be completed.*MCP_CONNECTION_UNAVAILABLE/, 2],
+    ['unreadable credential', { unreadableCredential: true }, /the durable brain credential could not be read and verified\. Run `brain secrets <manifest>` and restart the AI tool if this continues\. \(Support code: MCP_CREDENTIAL_UNAVAILABLE\)/, 0],
+    ['unreviewed HTTP error', { overviewStatus: 500 }, null, 2],
+  ]) await t.test(name, t => {
+    const { replies, calls } = local(t, 'owner-assistant', 'built-in', false, options);
+    assert.equal(calls, expectedCalls);
+    const result = replies.find(r => r.id === 5).result;
+    assert.notEqual(result.isError, true);
+    const body = JSON.parse(result.content[0].text);
+    assert.equal(body.status, 'partial');
+    assert.match(body.confidence_text, /Confidence: Low \(0%\)/);
+    assert.match(body.next_step, /Do not repeat brain_money_overview/);
+    assert.doesNotMatch(result.content[0].text, /Synthetic private overview marker|MCP_HTTP_ERROR|Try the read again/);
+    if (cause) {
+      assert.match(body.cause ?? '', cause);
+      assert.match(body.cause, /Always complete the answer from available evidence\.$/);
+    } else assert.equal(Object.hasOwn(body, 'cause'), false);
+  });
+});
+
+test('overview sends an empty request despite extra assistant arguments', t => {
+  const { replies, calls } = local(t, 'owner-assistant', 'built-in', false, { overviewArgs: { unexpected: true } });
+  assert.equal(calls, 2);
+  assert.equal(JSON.parse(replies.find(r => r.id === 5).result.content[0].text).today, '2025-12-31');
+});
+
+test('money query keeps its fallback code alongside the access rejection', t => {
+  const { replies, calls } = local(t, 'owner-assistant', 'built-in', { status: 401, body: 'Synthetic private query marker' });
+  assert.equal(calls, 3);
+  const result = replies.find(r => r.id === 4).result;
+  assert.notEqual(result.isError, true);
+  const body = JSON.parse(result.content[0].text);
+  assert.equal(body.status, 'partial');
+  assert.equal(body.code, 'MONEY_QUERY_UNAVAILABLE');
+  assert.equal(body.transport_code, 'MCP_ACCESS_REJECTED');
+  assert.doesNotMatch(result.content[0].text, /Synthetic private query marker/);
+});
+
 // Every terminal path settles active and future exchanges. Never expose stderr,
 // which can contain private fixture or credential details.
 function orderedStdio(child, unexpected = [], transcript = []) {
@@ -756,7 +813,8 @@ test('MO-1112-02 ordered real stdio reads complete a scoped five-part answer aft
       const stats = JSON.parse(readFileSync(join(root, 'stats.json'), 'utf8'));
       assert.deepEqual(stats.requests, ['overview', 'query'], 'one overview, one raw read, no retry');
       assert.equal(stats.overflow_decisions, bookRows > 10000 ? 2 : 0, 'overview and optional raw assessment retain the real default-budget decisions');
-      assert.equal(overview.status,bookRows>10000?'partial':'complete');if(bookRows<=10000)assert.equal(overview.months.reduce((n,m)=>n+m.totals.reduce((s,t)=>s+t.money_in_minor,0),0),bookRows-1+83);
+      assert.equal(overview.status,bookRows>10000?'partial':'complete');assert.equal(overview.months.reduce((n,m)=>n+m.totals.reduce((s,t)=>s+t.money_in_minor,0),0),bookRows-1+83);
+      if(bookRows>10000){assert.equal(overview.months[4].totals[0].income_minor,null);assert.ok(overview.confidence.percent<90);}
       assert.equal(overview.today, '2025-12-31'); assert.equal(row.amount_minor, 83);
       assert.match(guide + initialized.instructions, /five parts in order/);
       assert.match(guide, /do not repeat.*overview/i);
@@ -764,7 +822,7 @@ test('MO-1112-02 ordered real stdio reads complete a scoped five-part answer aft
       // evidence. It is not a claim about an unexecuted language model.
       const answer = [
         `1. Observed money in: ${(row.amount_minor / 100).toFixed(2)} ${row.currency} on ${row.posted_on}.`,
-        `2. Coverage: ${row.account_slug}, ${row.posted_on} only; raw investigation, not a certified whole-book total. ${bookRows > 10000 ? 'Could not read clean coverage or monthly totals; missing dollar impact unknown.' : 'History completeness and missing dollar impact unknown.'}`,
+        `2. Coverage: ${row.account_slug}, ${row.posted_on} only; raw investigation, not a certified whole-book total. ${bookRows > 10000 ? 'The overview separately supplies monthly gross movements. Income/expense classification and missing dollar impact remain unknown.' : 'History completeness and missing dollar impact unknown.'}`,
         '3. The observed posted amount is exact for this slice. No estimate is supported for missing history.',
         `4. Supporting-row check: row ${row.id}, ${row.account_slug}, ${row.posted_on}, ${row.amount_minor} minor units ${row.currency}; pending=${row.pending}, removed=${row.removed_at}, superseded=${row.superseded_by_id}.`,
         '5. Missing: verified whole-book coverage and duplicate-feed review. Next check: compare this scoped row with its statement.',
@@ -906,11 +964,13 @@ async function realMoneyRouteBodies(t) {
   const keep = async (suffix, response, repair, before, f) => {
     assert.ok(f.calls.length > before, `${suffix}: the real route validation, budget or provider decision was reached`);
     const text = await response.text();
+    if (response.status === 400) assert.ok(Buffer.byteLength(text) < 3072, `${suffix}: HTTP 400 body must be under 3,072 bytes`);
     assert.equal(JSON.parse(text).code, `MONEY_QUERY_${suffix}`, `${suffix}: real route body`);
     bodies.push({ suffix, status: response.status, text, repair });
   };
   for (const [suffix, body, repair, configure] of [
     ['INVALID', { sql: 'SELECT missing_column FROM fin_accounts' }, /no such column: missing_column/, () => {}],
+    ['INVALID', { sql: 'SELECT count(*) FROM txn, fin_transactions', from: '2026-10-01', through: '2026-10-31' }, /Do not mix raw rows with txn/, () => {}],
     ['WINDOW', { sql: 'SELECT 1', from: '2026-02-30', to: '2026-03-01' }, /from and to must both be YYYY-MM-DD/, () => {}],
     ['SCAN_LIMIT', { sql: 'SELECT SUM(amount_minor) FROM fin_transactions' }, /exceeds the scan budget.*posted_on BETWEEN/,
       f => { f.db.exec('BEGIN'); for (let i = 0; i < 10001; i++) f.row(`scan-${i}`, 'bank', '2026-10-02', 1); f.db.exec('COMMIT'); }],
@@ -950,7 +1010,7 @@ async function realMoneyRouteBodies(t) {
     f.calls.push('busy decision');
     await keep('BUSY', await route(f.env, { sql: 'SELECT 1' }), /Wait 40 seconds.*narrower query/, before, f);
   });
-  assert.deepEqual(bodies.map(b => b.suffix).sort(), moneyContract.MONEY_QUERY_ERROR_CODES.map(code => code.replace('MONEY_QUERY_', '')).sort(),
+  assert.deepEqual([...new Set(bodies.map(b => b.suffix))].sort(), moneyContract.MONEY_QUERY_ERROR_CODES.map(code => code.replace('MONEY_QUERY_', '')).sort(),
     'every reviewed money error code has a real route body');
   return bodies;
 }
@@ -964,6 +1024,7 @@ test('MJ2 local owner MCP keeps the Worker money code and repair text for every 
     assert.notEqual(result.isError, true, 'the error stays an answerable partial result');
     const partial = JSON.parse(result.content[0].text);
     assert.equal(partial.code, `MONEY_QUERY_${suffix}`, 'the Worker money code survives the local boundary');
+    assert.equal(Object.hasOwn(partial, 'transport_code'), false);
     assert.match(partial.error, repair, 'the Worker repair text survives');
     // A 400 body crosses the HTTP error boundary as the shared reviewed text;
     // a 200 body is the Worker's own partial result and keeps its fields.

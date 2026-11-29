@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { mkdtempSync, realpathSync, readFileSync, writeFileSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { cmdIngestRemote, cmdLoad, describeLoadResult, credentialScannerFingerprint } from "../../brain.mjs";
 import { gmailPolicyFingerprint } from "../../connectors/gmail.mjs";
 import * as ingest from "../../ingest/run.mjs";
-import { runDailyRefresh } from "../../operations/daily-refresh-run.mjs";
+import { runDailyRefresh, runDailyRefreshCli } from "../../operations/daily-refresh-run.mjs";
 import { createHash } from "node:crypto";
 import { chunkText } from "../../worker/src/lib/store.js";
 const json = (value, status = 200) => new Response(JSON.stringify(value), { status });
@@ -67,10 +67,16 @@ export async function fixture(run, source = "gmail") {
       return response;
     }
     if (path === "/api/admin/brain/ingest-part-proof") {
-      if (f.partProof) return f.partProof(url,options);
-      const {source,source_ids} = JSON.parse(options.body);
+      const {source,source_ids,gmail_previous_cut} = JSON.parse(options.body);
+      const intercepted = f.partProof?.(url, options);
+      if (intercepted !== undefined) return intercepted;
       (f.partProofCalls ||= []).push(source_ids);
-      return json({source,database:{instance:"1".repeat(32),nonce:"2".repeat(32),generation:f.remoteParts.size},geometry:{size:1500,overlap:300},
+      const database = f.proofDatabase ?? { instance: "1".repeat(32),
+        nonce: f.remoteParts.size.toString(16).padStart(32, "0"), generation: f.remoteParts.size };
+      const previousCutPreserved = (!f.proofDatabase || f.preserveProofCut) && gmail_previous_cut === f.lastProofWitness;
+      if (gmail_previous_cut !== undefined) f.lastProofWitness = database.nonce;
+      return json({source,database,geometry:{size:1500,overlap:300},
+        ...(gmail_previous_cut !== undefined ? { previous_cut_preserved: previousCutPreserved } : {}),
         parts:source_ids.flatMap(id=> {
           const doc=f.remoteParts.get(id);
           return doc ? [{source_id:id,content_hash:createHash('sha256').update(`chunk-v1:1500:300\0${doc.content}`).digest('hex'),chunk_count:chunkText(doc.content).length}] : [];
@@ -137,6 +143,7 @@ export async function fixture(run, source = "gmail") {
       };
       const ingestRemote = async (m, path, args, loadDeps = {}) => {
         const value = await cmdIngestRemote(m, path, args, { ...dependencies, deferGmailRemovals: loadDeps.deferGmailRemovals,
+          gmailReadAttempts: loadDeps.gmailReadAttempts,
           ingestDeadlineAt: loadDeps.ingestDeadlineAt ?? f.options?.ingestDeadlineAt });
         f.loadLeg = describeLoadResult(value);
         return value;
@@ -159,14 +166,20 @@ export async function fixture(run, source = "gmail") {
   }
 }
 
-export async function dailyFixture(f, clock) {
+export async function dailyFixture(f, clock, { writeFailureLog, readFreshness = async () => ({}), confirmReceipts, log } = {}) {
   const plan = { ready: true, enabled: true, identity: { id: "fixture-r4" }, max_runtime_minutes: 1,
     sources: [{ key: "gmail", run_key: "gmail", source_names: ["gmail"], class: "machine-pull", owner: "daily-task", status: "ready" }] };
-  return runDailyRefresh({ plan, now: () => new Date(clock.now),
+  const options = { plan, now: () => new Date(clock.now),
     acquireLock: () => ({ assertOwned() {}, release() {} }),
     runSource: async (_source, lease) => {
-      const run = await f.once({ only: "gmail" }, { deferGmailRemovals: true, allowPartialRefresh: true, ingestDeadlineAt: lease.deadlineAt });
-      assert.equal(run.error, null); return run.result;
-    }, readFreshness: async () => ({}), writeReceipt() {},
-  });
+      const before = f.receipts.length;
+      const run = await f.once({ only: "gmail" }, { deferGmailRemovals: true, allowPartialRefresh: true, ingestDeadlineAt: lease.deadlineAt, gmailReadAttempts: lease.gmailReadAttempts });
+      await confirmReceipts?.(f.receipts.slice(before));
+      if (run.error) throw run.error;
+      return run.result;
+    }, readFreshness, writeReceipt() {}, writeFailureLog,
+  };
+  if (!log) return runDailyRefresh(options);
+  return runDailyRefreshCli(f.manifestPath, { ...options, log, home: dirname(f.manifestPath),
+    buildPlan: async () => plan, readUpdateTransaction: () => null, writeFailureLog: () => {} });
 }

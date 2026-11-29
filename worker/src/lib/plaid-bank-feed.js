@@ -469,20 +469,13 @@ export async function createPlaidLinkToken(env, {
   const created = await callPlaid(env, "/link/token/create", request, { fetchImpl });
   const sealed = await encryptAccessReference(env, created.link_token);
   const expiresAt = created.expiration || new Date(Date.parse(stamp) + 30 * 60_000).toISOString();
-  const readyStatements = [env.DB.prepare(
+  // Opening Link can be abandoned, so keep the item's last known health for scheduled sync.
+  await env.DB.prepare(
     `UPDATE plaid_link_operations
         SET state='link_ready',link_ciphertext=?,link_iv=?,link_key_version=?,
             link_expires_at=?,updated_at=?
       WHERE tenant_id=? AND session_ref=?`,
-  ).bind(sealed.ciphertext, sealed.iv, sealed.keyVersion, expiresAt, stamp, tenantId, ref)];
-  if (normalizedMode === "reauthorise") {
-    readyStatements.push(env.DB.prepare(
-      `UPDATE bank_feed_items SET status='reauth_required',
-          status_detail='Bank sign-in is in progress, and provider health still needs confirmation.'
-        WHERE tenant_id=? AND item_ref=?`,
-    ).bind(tenantId, itemRef));
-  }
-  await env.DB.batch(readyStatements);
+  ).bind(sealed.ciphertext, sealed.iv, sealed.keyVersion, expiresAt, stamp, tenantId, ref).run();
   return {
     link_token: created.link_token,
     expiration: expiresAt,

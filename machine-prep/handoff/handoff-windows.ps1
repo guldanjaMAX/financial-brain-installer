@@ -39,6 +39,8 @@ if (-not (Test-Path -LiteralPath $claude -PathType Leaf)) {
 $escapedClaude = $claude -replace "['\u2018\u2019\u201a\u201b]", '$&$&'
 $escapedPrompt = $PromptPath -replace "['\u2018\u2019\u201a\u201b]", '$&$&'
 $command = "& '$escapedClaude' ([IO.File]::ReadAllText('$escapedPrompt'))"
+# Windows PowerShell can collapse spaces when parsing a raw -Command argument.
+$encodedCommand = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
 Start-Process "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -ArgumentList @(
-  "-NoLogo", "-NoProfile", "-NoExit", "-Command", $command
+  "-NoLogo", "-NoProfile", "-NoExit", "-EncodedCommand", $encodedCommand
 )

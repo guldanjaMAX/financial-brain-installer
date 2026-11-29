@@ -345,8 +345,9 @@ test("a bounded continuation is partial, visible and resumes at the consumed rec
   assert.ok(f.calls.length > 0, "positive storage decision reached");
   assert.equal(first.result.complete, false);
   assert.equal(first.result.more_history, true);
-  assert.equal(first.receipt.status, "error", "unread history cannot advertise a healthy fresh feed");
-  assert.equal(first.receipt.issue_code, "INGEST_FAILED");
+  assert.equal(first.receipt.status, "ready", "history-only continuation keeps the accepted writes ready");
+  assert.match(first.receipt.detail, /; more_history=1; withheld_for_secrets=0/);
+  assert.equal(first.receipt.provider_check_complete, false);
   assert.equal(first.receipt.walk_complete, false, "one bounded page is not a complete history walk");
   assert.match(first.output, /more history remains/);
   assert.equal(first.state.history_id, "next");

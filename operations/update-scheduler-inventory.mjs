@@ -64,7 +64,7 @@ export function reserveUpdateSchedulerWriters(entries, options = {}) {
   }
 }
 
-function disabledLabels(options) {
+export function readDisabledSchedulerLabels(options) {
   const result = launch(options)(["print-disabled", `gui/${options.uid ?? process.getuid?.()}`]);
   if (!result || result.error || result.signal || result.status !== 0 || !/disabled services\s*=\s*\{/u.test(String(result.stdout))) {
     throw new Error("native enablement could not be inspected");
@@ -201,7 +201,7 @@ export function verifyUpdateSchedulerDefinition(plan, expected, options = {}, en
       (enabled && (!readback.loadedPolicyKnown || readback.loadedRunAtLoad) && /<key>RunAtLoad<\/key>\s*<false\s*\/>/u.test(expected)) ||
       JSON.stringify(readback.plist.ProgramArguments) !== JSON.stringify(plan.programArguments)) throw new Error("saved and loaded definitions did not read back exactly");
   if (!existsSync(plan.nodePath) || !existsSync(plan.schedulerPath) || (plan.brainPath && !existsSync(plan.brainPath))) throw new Error("new runtime is missing");
-  if (disabledLabels(options).has(plan.label) === enabled) throw new Error("native enablement did not read back exactly");
+  if (readDisabledSchedulerLabels(options).has(plan.label) === enabled) throw new Error("native enablement did not read back exactly");
   return true;
 }
 
@@ -295,7 +295,7 @@ export async function captureAdditionalUpdateSchedulers(m, manifestPath, options
       failed("daily", manifestPath, "native job inventory could not be read");
     }
     for (const match of String(listing.stdout).matchAll(/^\s*(?:-|\d+)\s+-?\d+\s+(com\.(?:brain-installer\.[a-z0-9.-]+|financialbrain\.daily\.v1-[a-f0-9]+))\s*$/gmu)) loadedLabels.add(match[1]);
-    try { disabled = disabledLabels(native); } catch { failed("daily", manifestPath, "native enablement inventory could not be read"); }
+    try { disabled = readDisabledSchedulerLabels(native); } catch { failed("daily", manifestPath, "native enablement inventory could not be read"); }
     for (const entry of captured) {
       if (options.preserveSnapshotIntent) continue;
       if (!entry.snapshot?.exists) continue;
@@ -431,7 +431,7 @@ export async function restoreAdditionalUpdateScheduler(m, manifestPath, entry, o
   if (snapshot.wasLoaded && !current.wasLoaded && launch(native)(["bootstrap", `gui/${native.uid ?? process.getuid?.()}`, snapshot.path])?.status !== 0) throw new Error("curated restore failed");
   const restored = inspectNative(snapshot, native, { allowRunning: true });
   if (restored.wasLoaded !== snapshot.wasLoaded || restored.serialized !== snapshot.serialized ||
-      disabledLabels(native).has(snapshot.service.split("/").at(-1)) !== (snapshot.wasDisabled === true)) throw new Error("curated restore readback failed");
+      readDisabledSchedulerLabels(native).has(snapshot.service.split("/").at(-1)) !== (snapshot.wasDisabled === true)) throw new Error("curated restore readback failed");
 }
 
 export async function reconcileAdditionalUpdateScheduler(m, manifestPath, entry, options = {}) {
@@ -507,7 +507,7 @@ export async function verifyUpdateSchedulerInventory(m, manifestPath, entries, o
           const plan = daemon.buildWhatsappDaemonPlan(manifestPath, { ...native, ...(options.whatsappDaemonOptions || {}) });
           const checked = inspectNative(entry.snapshot, native, { allowRunning: true });
           if (checked.serialized !== daemon.renderDaemonPlist(plan) || checked.wasLoaded !== desiredLoaded(entry.snapshot) ||
-              disabledLabels(native).has(plan.label) === desiredLoaded(entry.snapshot) || !existsSync(plan.binaryPath)) throw new Error("capture drift");
+              readDisabledSchedulerLabels(native).has(plan.label) === desiredLoaded(entry.snapshot) || !existsSync(plan.binaryPath)) throw new Error("capture drift");
         } else {
           const spec = genericJobs(native).find(([, item]) => item.kind === kind)?.[1];
           const plan = spec ? core.buildSchedulerPlan(manifestPath, { ...native, spec }) : curated.buildCuratedSchedulerPlan(entry.snapshot.planPath, native);

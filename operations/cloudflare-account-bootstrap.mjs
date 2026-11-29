@@ -1,5 +1,5 @@
 /**
- * Public, non-secret Cloudflare account guidance for a first Brain install.
+ * Public, non-secret Cloudflare account guidance for recovery-token setup.
  *
  * This module describes the human prerequisite only. The OAuth session and
  * the Cloudflare API remain the authority for which accounts are reachable.
@@ -18,7 +18,7 @@ export const CLOUDFLARE_ACCOUNT_URLS = Object.freeze({
 
 const ACCOUNT_ID_PATTERN = /^[a-f0-9]{32}$/i;
 
-/** Deep-link to the plan page only after Cloudflare has verified the account. */
+/** Deep-link to the plan page for one exact dashboard account. */
 export function cloudflareWorkersPlanUrl(accountId) {
   const exact = String(accountId || "").trim().toLowerCase();
   if (!ACCOUNT_ID_PATTERN.test(exact)) {
@@ -47,23 +47,23 @@ export function cloudflareAccountPlan(value) {
       ? [
           "Create the account in Cloudflare's own page.",
           "Verify the email address and complete any sign-in protection Cloudflare requests.",
-          "After sign-in verifies the account, the installer opens that exact account's Workers & Pages > Plans page. It must say Paid before setup creates anything.",
+          "Select the account in the dashboard. Its Workers & Pages > Plans page must say Paid before setup creates resources.",
           "If a plan change or payment is needed, the owner reviews and approves it in Cloudflare before returning here.",
         ]
       : [
           "Sign in to Cloudflare in its own page.",
-          "If the login can reach several accounts, choose the exact account by name and ID before setup changes anything.",
-          "After sign-in verifies the account, the installer opens that exact account's Workers & Pages > Plans page. It must say Paid before setup creates anything.",
+          "If the dashboard shows several accounts, choose the one that should own this Brain.",
+          "That account's Workers & Pages > Plans page must say Paid before setup creates resources.",
           "If a plan change or payment is needed, the owner reviews and approves it in Cloudflare before returning here.",
         ]),
-    convergence: "Continue with the same Wrangler browser sign-in. The installer verifies the exact reachable account, then opens that account's plan page for the owner's separate Workers Paid confirmation, before any Brain resource is created.",
+    convergence: "Confirm Workers Paid in the dashboard. The installer verifies recovery access to the exact account before creating any Brain resource.",
     multi_brain: "One Cloudflare account can hold many separate Brains. Each Brain receives its own Worker, D1 database, Vectorize index, secrets, hostname, and saved resource IDs.",
     boundaries: Object.freeze({
       account_creation: "human_in_cloudflare",
       login_2fa_and_billing: "human_in_cloudflare",
       workers_paid_confirmation: "owner_confirmed_before_provisioning",
       plan_visibility: "owner_dashboard_only_not_narrow_session",
-      exact_account_selection: "api_verified_then_owner_plan_confirmed",
+      exact_account_selection: "dashboard_selection_then_api_verified",
       credential_storage: "wrangler_os_keyring",
       provisioning: "not_started_by_this_plan",
     }),

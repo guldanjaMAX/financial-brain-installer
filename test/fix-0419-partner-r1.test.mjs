@@ -795,6 +795,13 @@ async function importMutant(relativePath, replacements, dependencyPaths) {
   const dependencies = [...dependencyPaths,
     ...(relativePath === "operations/brain-lifecycle-lock.mjs" ? ["operations/brain-lock-root.mjs", "support-journal.mjs"] : []),
     ...(relativePath === "support-recovery.mjs" ? ["connectors/microsoft-week1-rules.mjs"] : [])];
+  if (relativePath === "support-journal.mjs" || dependencies.includes("support-journal.mjs")) {
+    dependencies.push(
+      "operations/repair/ledger.mjs",
+      "operations/answer-selfcheck.mjs",
+      "components/brain-http.mjs",
+    );
+  }
   for (const dependencyPath of new Set(dependencies)) {
     mkdirSync(join(root, dependencyPath, ".."), { recursive: true, mode: 0o700 });
     writeFileSync(

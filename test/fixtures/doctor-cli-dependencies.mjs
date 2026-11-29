@@ -12,6 +12,7 @@ export function doctorDependencies() {
     },
     networkCheck: async () => {
       stage("network");
+      if (process.env.BRAIN_TEST_DOCTOR === "crash") throw new TypeError("fixture failure");
       return { name: "Network", status: "ok", detail: "fixture reachable" };
     },
     googleStorageCheck: () => {

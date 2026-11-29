@@ -259,7 +259,9 @@ test("reset retries held identities first even when the full query omits them", 
   assert.deepEqual([...f.reads].sort(), ["clean", "stubborn"]);
   assert.deepEqual(f.calls, [["stubborn"], ["clean"]], "retry sends still precede new mail despite overlapping reads");
   assert.equal(result.state.gmail_retry, undefined);
-  assert.equal(result.receipt.status, "error");
+  assert.equal(result.receipt.status, "ready");
+  assert.equal(result.receipt.walk_complete, false);
+  assert.equal(result.receipt.provider_check_complete, false);
   assert.equal(result.result.more_history, true, "bootstrap requires anchored history catch-up");
 }));
 

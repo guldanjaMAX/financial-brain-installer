@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { createHmac } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -29,6 +30,7 @@ function d1(db) {
         async first() { return db.prepare(sql).get(...bound) ?? null; },
         async all() { return { results: db.prepare(sql).all(...bound) }; },
         async run() {
+          if (/\bRETURNING\b/i.test(sql)) return { results: db.prepare(sql).all(...bound) };
           const result = db.prepare(sql).run(...bound);
           return { meta: { changes: Number(result.changes) } };
         },
@@ -56,9 +58,10 @@ function d1(db) {
   };
 }
 
-function fixture() {
+function fixture({ beforeMigration } = {}) {
   const db = new DatabaseSync(":memory:");
   for (const name of readdirSync(MIGRATIONS).filter((entry) => /^\d{4}_.+\.sql$/.test(entry)).sort()) {
+    if (beforeMigration && name >= beforeMigration) break;
     for (const statement of splitStatements(readFileSync(join(MIGRATIONS, name), "utf8"))) db.exec(statement);
   }
   db.prepare(
@@ -106,6 +109,325 @@ async function ownerHeaders(env) {
 const supportHeaders = (cookie = "") => ({
   ...(cookie ? { Cookie: cookie } : {}),
   "X-Brain-Support": "1",
+});
+
+const clearCookie = "brain_support_session=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Strict";
+
+async function enrollForSignout(env, owner, requestId) {
+  const call = (path, body = {}, cookie) =>
+    worker.fetch(request(path, body, supportHeaders(cookie)), env, {});
+  const created = await (await worker.fetch(request("/api/app/support-access/create", {
+    request_id: requestId, technician_label: "Invited technician", duration_minutes: 30,
+  }, owner), env, {})).json();
+  const code = created.enrollment_url.split("#support-enroll=")[1];
+  const options = await (await call("/api/support/auth/register/options", { code })).json();
+  const credential = await makeCredential({ rpId: RP_ID });
+  const enrolled = await call("/api/support/auth/register/verify", {
+    code, credentialId: credential.credentialId,
+    attestationObject: attestationObject(credential.authData),
+    clientDataJSON: clientData("webauthn.create", options.challenge, ORIGIN),
+  });
+  assert.equal(enrolled.status, 200);
+  return {
+    call, created, cookie: cookieOf(enrolled),
+    async login(counter) {
+      const options = await (await call("/api/support/auth/login/options")).json();
+      const assertion = await signAssertion({
+        pair: credential.pair, rpId: RP_ID, challenge: options.challenge, origin: ORIGIN, counter,
+      });
+      const response = await call("/api/support/auth/login/verify", {
+        credentialId: credential.credentialId, ...assertion,
+      });
+      assert.equal(response.status, 200);
+      return cookieOf(response);
+    },
+  };
+}
+
+async function assertSignedOut(response) {
+  assert.equal(response.status, 403);
+  assert.ok(response.headers.get("Set-Cookie") === clearCookie);
+  assert.deepEqual(await response.json(), {
+    error: "forbidden", code: "support_session_signed_out", signed_in: false, clear_session: true,
+    recovery: "Sign in again with the enrolled support passkey to continue.",
+  });
+}
+
+function beforeAuthenticationWrite(env, callback) {
+  const prepare = env.DB.prepare.bind(env.DB);
+  const batch = env.DB.batch.bind(env.DB);
+  const writes = new WeakSet();
+  env.DB.prepare = (sql) => {
+    const statement = prepare(sql);
+    if (/UPDATE support_sessions\s+SET last_authenticated_at=/u.test(sql)) writes.add(statement);
+    return statement;
+  };
+  env.DB.batch = async (statements) => {
+    if (statements.some((statement) => writes.has(statement))) await callback();
+    return batch(statements);
+  };
+}
+
+test("support sign-out invalidates prior cookies and permits fresh authentication", async () => {
+  const { db, env } = fixture();
+  try {
+    const owner = await ownerHeaders(env);
+    const { call, created, cookie, login } = await enrollForSignout(env, owner, "support-signout-first");
+    const other = await enrollForSignout(env, owner, "support-signout-other");
+    const first = await login(1);
+    const second = await login(2);
+    for (const value of [cookie, first, second]) {
+      assert.equal((await call("/api/support/me", {}, value)).status, 200);
+    }
+    const response = await call("/api/support/signout", {}, cookie);
+    assert.equal(response.status, 200);
+    assert.ok(response.headers.get("Set-Cookie") === clearCookie);
+    assert.deepEqual(await response.json(), { signed_out: true });
+    for (const value of [cookie, first, second]) {
+      await assertSignedOut(await call("/api/support/me", {}, value));
+      await assertSignedOut(await call("/api/support/system", {}, value));
+    }
+    assert.ok(first !== second, "each authentication time is signed into its cookie");
+    const row = () => db.prepare("SELECT * FROM support_sessions WHERE support_session_id=?")
+      .get(created.support_session_id);
+    assert.ok(row().signed_out_at >= row().last_authenticated_at);
+    const originalNow = Date.now;
+    let fresh;
+    try {
+      const signedOutAt = row().signed_out_at;
+      Date.now = () => signedOutAt;
+      fresh = await login(3);
+    } finally {
+      Date.now = originalNow;
+    }
+    assert.ok(fresh !== second, "reauthentication mints a fresh cookie");
+    assert.equal((await call("/api/support/me", {}, fresh)).status, 200);
+    await assertSignedOut(await call("/api/support/me", {}, second));
+    assert.equal((await other.call("/api/support/me", {}, other.cookie)).status, 200);
+    assert.equal((await worker.fetch(request("/api/app/support-access/status", {}, owner), env, {})).status, 200);
+    const events = db.prepare("SELECT * FROM support_access_events").all();
+    assert.ok(events.some((event) => event.event_type === "denied" &&
+      event.decision === "deny" && event.reason_code === "support_session_signed_out"));
+    const stored = JSON.stringify(events);
+    for (const value of [cookie, first, second, fresh]) {
+      const signature = value.split(".").at(-1);
+      assert.ok(!stored.includes(signature));
+      for (let i = 0; i <= signature.length - 8; i++) {
+        assert.ok(!stored.includes(signature.slice(i, i + 8)));
+      }
+    }
+  } finally {
+    db.close();
+  }
+});
+
+let timestampSeed = 0x4361500;
+for (const relation of [-1, 0, 1]) {
+  timestampSeed = (Math.imul(timestampSeed, 1664525) + 1013904223) >>> 0;
+  const rollback = 1 + timestampSeed % 50;
+  const offset = relation < 0 ? -rollback : relation > 0 ? rollback : 0;
+  test(`support cutoff is monotonic with clock offset ${offset}`, async () => {
+    const { db, env } = fixture();
+    const realNow = Date.now;
+    try {
+      const owner = await ownerHeaders(env);
+      const tick = realNow();
+      Date.now = () => tick;
+      const { call, created, cookie, login } = await enrollForSignout(env, owner, "support-clock-cutoff");
+      const cutoff = () => db.prepare("SELECT signed_out_at FROM support_sessions WHERE support_session_id=?")
+        .get(created.support_session_id).signed_out_at;
+      assert.equal((await call("/api/support/signout", {}, cookie)).status, 200);
+      assert.equal(cutoff(), tick);
+      const fresh = await login(1);
+      assert.equal((await call("/api/support/me", {}, fresh)).status, 200);
+      Date.now = () => tick + offset;
+      assert.equal((await call("/api/support/signout", {}, fresh)).status, 200);
+      const expected = tick + Math.max(offset, 1);
+      assert.equal(cutoff(), expected);
+      await assertSignedOut(await call("/api/support/me", {}, fresh));
+      Date.now = () => tick - rollback;
+      assert.equal((await call("/api/support/signout", {}, cookie)).status, 200);
+      assert.equal(cutoff(), expected);
+      const newer = await login(2);
+      Date.now = () => tick + rollback + 2;
+      assert.equal((await call("/api/support/signout", {}, fresh)).status, 200);
+      assert.equal(cutoff(), expected);
+      assert.equal((await call("/api/support/me", {}, newer)).status, 200);
+    } finally {
+      Date.now = realNow;
+      db.close();
+    }
+  });
+}
+
+for (const [name, offsets, concurrent] of [
+  ["same tick", [0, 0], false],
+  ["clock rollback", [2, -2], false],
+  ["concurrent same tick", [0, 0], true],
+]) {
+  test(`support allocates distinct authentication times under ${name}`, async () => {
+    const { db, env } = fixture();
+    const realNow = Date.now;
+    try {
+      const owner = await ownerHeaders(env);
+      const tick = realNow();
+      Date.now = () => tick;
+      const { call, created, cookie, login } = await enrollForSignout(env, owner, "support-clock-login");
+      const readTime = (value) => Number(value.split(".")[3]);
+      assert.equal(readTime(cookie), tick);
+      let cookies;
+      if (concurrent) {
+        // Counterless authenticators permit independently valid parallel assertions.
+        let waiting = 0;
+        let release;
+        const ready = new Promise((resolve) => { release = resolve; });
+        beforeAuthenticationWrite(env, async () => {
+          if (++waiting === 2) release();
+          await ready;
+        });
+        cookies = await Promise.all([login(0), login(0)]);
+        assert.equal(waiting, 2);
+      } else {
+        Date.now = () => tick + offsets[0];
+        const first = await login(1);
+        Date.now = () => tick + offsets[1];
+        cookies = [first, await login(2)];
+      }
+      for (const value of [cookie, ...cookies]) {
+        assert.equal((await call("/api/support/me", {}, value)).status, 200);
+      }
+      const firstTime = tick + Math.max(1, offsets[0]);
+      assert.deepEqual(cookies.map(readTime).sort((a, b) => a - b), [firstTime, firstTime + 1]);
+      const row = db.prepare("SELECT last_authenticated_at FROM support_sessions WHERE support_session_id=?")
+        .get(created.support_session_id);
+      assert.equal(row.last_authenticated_at, firstTime + 1);
+      assert.equal((await call("/api/support/signout", {}, cookie)).status, 200);
+      for (const value of cookies) await assertSignedOut(await call("/api/support/me", {}, value));
+    } finally {
+      Date.now = realNow;
+      db.close();
+    }
+  });
+}
+
+test("support login allocates above a sign-out committed during the passkey ceremony", async () => {
+  const { db, env } = fixture();
+  const realNow = Date.now;
+  try {
+    const owner = await ownerHeaders(env);
+    const tick = realNow();
+    Date.now = () => tick;
+    const { call, created, cookie, login } = await enrollForSignout(env, owner, "support-clock-interleaved");
+    assert.equal((await call("/api/support/me", {}, cookie)).status, 200);
+    let interleaved = false;
+    beforeAuthenticationWrite(env, async () => {
+      if (interleaved) return;
+      interleaved = true;
+      Date.now = () => tick + 50;
+      try {
+        assert.equal((await call("/api/support/signout", {}, cookie)).status, 200);
+      } finally {
+        Date.now = () => tick;
+      }
+    });
+    const fresh = await login(1);
+    assert.equal(interleaved, true);
+    const row = db.prepare("SELECT * FROM support_sessions WHERE support_session_id=?")
+      .get(created.support_session_id);
+    assert.equal(row.signed_out_at, tick + 50);
+    assert.equal((await call("/api/support/me", {}, fresh)).status, 200);
+    assert.equal(Number(fresh.split(".")[3]), row.signed_out_at + 1);
+    await assertSignedOut(await call("/api/support/me", {}, cookie));
+  } finally {
+    Date.now = realNow;
+    db.close();
+  }
+});
+
+test("support sign-out during diagnostics is rechecked before returning aggregates", async () => {
+  const { db, env } = fixture();
+  try {
+    const { call, cookie } = await enrollForSignout(env, await ownerHeaders(env), "support-signout-in-flight");
+    let signout;
+    const describe = env.VECTORIZE.describe;
+    env.VECTORIZE.describe = async () => {
+      signout ??= call("/api/support/signout", {}, cookie);
+      assert.equal((await signout).status, 200);
+      return describe();
+    };
+    await assertSignedOut(await call("/api/support/system", {}, cookie));
+    assert.equal(db.prepare(
+      "SELECT count(*) AS n FROM support_access_events WHERE event_type='denied' AND reason_code=?",
+    ).get("support_session_signed_out").n, 1);
+  } finally {
+    db.close();
+  }
+});
+
+test("support passkey sign-in after sign-out mints a distinct cookie", async () => {
+  const { db, env } = fixture();
+  try {
+    const { call, cookie, login } = await enrollForSignout(env, await ownerHeaders(env), "support-signout-cookie");
+    assert.equal((await call("/api/support/signout", {}, cookie)).status, 200);
+    assert.ok((await login(1)) !== cookie, "passkey reauthentication changes the signed cookie");
+  } finally {
+    db.close();
+  }
+});
+
+test("support sign-out ignores absent, invalid, expired, and legacy cookies", async () => {
+  const { db, env } = fixture();
+  try {
+    const { call, cookie, created } = await enrollForSignout(env, await ownerHeaders(env), "support-signout-invalid");
+    const row = () => db.prepare("SELECT * FROM support_sessions WHERE support_session_id=?")
+      .get(created.support_session_id);
+    const before = row();
+    const legacyPayload = `${before.expires_at}.${created.support_session_id}`;
+    const legacySignature = createHmac("sha256", env.SESSION_SIGNING_KEY)
+      .update(`financial-brain:support-cookie:v1:${legacyPayload}`).digest("base64url");
+    const legacyCookie = `brain_support_session=v1.${legacyPayload}.${legacySignature}`;
+    const tampered = cookie.slice(0, -1) + (cookie.endsWith("A") ? "B" : "A");
+    const originalNow = Date.now;
+    try {
+      for (const [value, ended] of [[undefined, false], [tampered, false], [legacyCookie, false], [cookie, true]]) {
+        if (ended) Date.now = () => before.expires_at;
+        const response = await call("/api/support/signout", {}, value);
+        assert.equal(response.status, 200);
+        assert.ok(response.headers.get("Set-Cookie") === clearCookie);
+        assert.deepEqual(await response.json(), { signed_out: true });
+        assert.deepEqual(row(), before);
+      }
+    } finally {
+      Date.now = originalNow;
+    }
+    assert.equal((await call("/api/support/me", {}, legacyCookie)).status, 401);
+  } finally {
+    db.close();
+  }
+});
+
+test("support sign-out tolerates a pending migration and fails closed on other D1 write errors", async () => {
+  const { db, env } = fixture({ beforeMigration: "0071_support_session_signout.sql" });
+  try {
+    const { call, cookie, login } = await enrollForSignout(env, await ownerHeaders(env), "support-signout-upgrade");
+    assert.equal((await call("/api/support/me", {}, cookie)).status, 200);
+    const response = await call("/api/support/signout", {}, cookie);
+    assert.equal(response.status, 200);
+    assert.ok(response.headers.get("Set-Cookie") === clearCookie);
+    assert.deepEqual(await response.json(), { signed_out: true });
+    const refreshed = await login(1);
+    assert.equal((await call("/api/support/me", {}, refreshed)).status, 200);
+
+    db.exec(readFileSync(join(MIGRATIONS, "0071_support_session_signout.sql"), "utf8"));
+    db.exec(`CREATE TRIGGER fixture_refuse_signout BEFORE UPDATE OF signed_out_at ON support_sessions
+      BEGIN SELECT RAISE(ABORT, 'fixture database write failure'); END;`);
+    const unavailable = await call("/api/support/signout", {}, refreshed);
+    assert.equal(unavailable.status, 503);
+    assert.ok(unavailable.headers.get("Set-Cookie") === clearCookie);
+    assert.deepEqual(await unavailable.json(), { error: "unavailable", code: "support_access_unavailable" });
+  } finally {
+    db.close();
+  }
 });
 
 test("support access is separate, short-lived, read-only, auditable, and immediately revocable", async () => {
@@ -216,7 +538,7 @@ test("support access is separate, short-lived, read-only, auditable, and immedia
     ), env, {});
     assert.equal(verifyResponse.status, 200, await verifyResponse.clone().text());
     const supportCookie = cookieOf(verifyResponse);
-    assert.match(supportCookie, /^brain_support_session=v1\./);
+    assert.match(supportCookie, /^brain_support_session=v2\./);
     assert.equal(db.prepare("SELECT count(*) n FROM support_passkeys").get().n, 1);
     assert.equal(db.prepare("SELECT count(*) n FROM owner_passkeys").get().n, 1,
       "support registration never adds a credential to owner device storage");
@@ -570,7 +892,7 @@ test("concurrent registration ceremonies produce exactly one support credential 
     assert.equal(statuses[0], 200);
     assert.ok(statuses[1] === 403 || statuses[1] === 409, statuses.join(","));
     assert.equal(responses.filter((response) =>
-      /^brain_support_session=v1\./.test(cookieOf(response))).length, 1,
+      /^brain_support_session=v2\./.test(cookieOf(response))).length, 1,
     "only the ceremony that stored its credential receives a support cookie");
     assert.equal(db.prepare("SELECT count(*) n FROM support_passkeys").get().n, 1);
     assert.equal(db.prepare(

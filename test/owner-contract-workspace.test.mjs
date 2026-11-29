@@ -9,6 +9,7 @@ import { createProductFixture, seedOwnedEntity } from "../worker/test/product-co
 import { withLedgerAnswer } from "../worker/src/lib/ledger-answer.js";
 import { renderCopyableCommand, quotePosixArgument, quotePowerShellArgument } from "../operations/command-display.mjs";
 import { tmpdir } from "node:os";
+import { fileURLToPath } from "node:url";
 import pathApi, { basename, dirname, join, resolve, win32 } from "node:path";
 import { test, mock } from "node:test";
 import fs from "node:fs";
@@ -435,13 +436,18 @@ test("setup warns without failing for a damaged guide and every preserved or fai
     assert.equal(writes, 1, "the Codex write decision must be reached");
     assert.match(result.output, /AGENTS\.md/);
     assert.equal(count(result.output, "Your Brain folder:"), 0);
-    if (status === "preserved_damaged_section") assert.match(result.output, /nothing was changed.*My accounts.*BEGIN.*END.*rerun.*setup/is);
+    if (status === "preserved_damaged_section") assertDamagedGuideWarning(result.output);
   }
   const good = await setup(t, ["Codex"]);
   assert.equal(count(good.output, "Your Brain folder:"), 1);
 });
 
-async function update(t, { wired = ["Codex"], risky = false, createGuide = false, folder = "Financial Brain", platform = "darwin", beforeUpdate = () => {} } = {}) {
+function assertDamagedGuideWarning(message) {
+  assert.match(message, /nothing was changed\. Your notes are safe in that file\. Ask for help with "Help with my Brain"\./i);
+  assert.doesNotMatch(message, /rerun setup|delete the section/i);
+}
+
+async function update(t, { wired = ["Codex"], risky = false, createGuide = false, folder = "Financial Brain", platform = "darwin", beforeUpdate = () => {}, guideWriters = {} } = {}) {
   const { root } = fixture(t);
   const brainFolder = join(root, folder);
   mkdirSync(brainFolder);
@@ -471,6 +477,7 @@ async function update(t, { wired = ["Codex"], risky = false, createGuide = false
     resolveUpdateAgentBaseUrl: async () => "https://brain.example.invalid",
     writeClaudeWorkspaceGuideAfterUpdate: (path, opts) => { writes.push(["claude", opts]); return workspace.writeClaudeWorkspaceGuide(path, { ...opts, ownership: fixtureOwnership }); },
     writeCodexWorkspaceGuideAfterUpdate: (path, opts) => { writes.push(["codex", opts]); return workspace.writeCodexWorkspaceGuide(path, { ...opts, ownership: fixtureOwnership }); },
+    ...guideWriters,
     installTechnicianSkills: () => [{ root: ".codex", status: "verified" }],
     reportAgentRefreshOk: () => {}, reportAgentRefreshInfo: () => {}, reportAgentRefreshWarning: (m) => messages.push(m),
     reportWorkspaceGuideRefreshOk: (m) => messages.push(m), reportWorkspaceGuideRefreshInfo: (m) => messages.push(m), reportWorkspaceGuideRefreshWarning: (m) => messages.push(m),
@@ -499,9 +506,15 @@ function updateClosingBoundary({ platform = "win32", platformName, folder = "ord
     updateAttention: [guidance, guidance],
     schedulerResults: [],
     verifiedDailyJob: undefined,
+    workerSchedule: undefined,
     acceptance: undefined,
+    movedSourceName: undefined,
+    customApiMoveLine: undefined,
+    updateAcceptanceWithoutCustomApiAddresses: acceptance => acceptance,
     afterSelfcheck: undefined,
+    answerSelfcheckResult: undefined,
     ownerAgentRefreshResult: undefined,
+    claudeWorkspaceGuideWritten: true, codexWorkspaceGuideWritten: true,
     reconcileOwnerAgents: null,
     failureState,
     ownerUpdateRows,
@@ -623,6 +636,7 @@ test("WIN R7 real update preserves folder commands and locator prose in the defa
     const session = parent ? join(root, parent, "session") : join(root, "Desktop");
     mkdirSync(target, { recursive: true });
     if (parent) mkdirSync(session);
+    for (const [, file, marker] of writers) writeFileSync(join(target, file), marker + "\n");
     const manifest = join(target, "brain.manifest.json");
     const keyFile = join(root, "fixture-admin-key");
     writeFileSync(keyFile, ["synthetic", "fixture", "only"].join("-"), { mode: 0o600 });
@@ -643,7 +657,11 @@ test("WIN R7 real update preserves folder commands and locator prose in the defa
         adoptCloudflareAuthProfile: async () => {}, withCloudflareControl: async run => run(),
         cmdVerify: async () => { events.push("verify"); },
         cmdUpgrade: async () => { events.push("upgrade"); return { status: "verified" }; },
-        reconcileExistingOwnerAgents: null, writeClaudeWorkspaceGuideAfterUpdate: null, writeCodexWorkspaceGuideAfterUpdate: null,
+        reconcileExistingOwnerAgents: async () => ({ wired: ["Claude Code", "Codex"], failures: [] }),
+        resolveUpdateAgentBaseUrl: async () => "https://brain.example.invalid",
+        writeClaudeWorkspaceGuideAfterUpdate: (path, opts) => workspace.writeClaudeWorkspaceGuide(path, { ...opts, ownership: fixtureOwnership }),
+        writeCodexWorkspaceGuideAfterUpdate: (path, opts) => workspace.writeCodexWorkspaceGuide(path, { ...opts, ownership: fixtureOwnership }),
+        reportWorkspaceGuideRefreshOk: () => {}, reportWorkspaceGuideRefreshInfo: () => {},
         installTechnicianSkills: () => { events.push("skills"); throw new Error("fixture refresh warning"); },
         reportSkillRefreshOk: () => {}, reportSkillRefreshWarning: () => {},
         reportUpdateGuidance: message => { guidance.push(message); console.log(message); },
@@ -658,7 +676,8 @@ test("WIN R7 real update preserves folder commands and locator prose in the defa
     const closing = output.filter(line => line.startsWith("✔ Version "));
     assert.equal(closing.length, 1);
     if (manual) {
-      assert.match(guidance[0], /open a terminal in your Financial Brain folder and run: claude\./u);
+      assert.equal(guidance[0].split("\n")[1], renderCliCommands("In Claude Code type /exit, then claude --continue.", { platform }),
+        "real writers cannot prove their guides at an unsafe path");
       assert.ok(!guidance[0].includes(restricted), "the refused absolute path stays out of the restart block");
     } else {
       const command = platform === "win32"
@@ -676,7 +695,7 @@ test("WIN R7 real update preserves folder commands and locator prose in the defa
   }
 });
 
-test("f/g: update refresh is gated on assistant proof, skips missing AGENTS, and outside-folder closing loads the rules", async (t) => {
+test("f/g: update refresh is gated on assistant proof, skips missing AGENTS, and outside-folder closing claims rules after both writes", async (t) => {
   const missing = await update(t);
   assert.deepEqual(missing.writes.map(([agent]) => agent), ["codex"]);
   assert.equal(missing.writes[0][1].existingOnly, true);
@@ -689,13 +708,49 @@ test("f/g: update refresh is gated on assistant proof, skips missing AGENTS, and
   const version = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
   assert.deepEqual(missing.finish, [`✔ Version ${version}\n✔ Codex connection verified`]);
   assert.deepEqual(control.finish, [`✔ Version ${version}\n✔ Claude Code connection verified\n✔ Codex connection verified`]);
-  assert.match(missing.guidance[0], /answer rules load there/);
+  assert.equal(missing.guidance[0].split("\n")[1], renderCliCommands("In Claude Code type /exit, then claude --continue.", { platform: "darwin" }));
+  assert.match(control.guidance[0], /answer rules load there/);
   const unverified = await update(t, { wired: [], createGuide: true });
   assert.equal(unverified.writes.length, 0);
   assert.equal(readFileSync(join(unverified.root, "AGENTS.md"), "utf8"), `${CODEX}\n# Earlier guide\n`);
 });
 
 const WINDOWS_GUIDE_NOTICE = "On Windows, this update leaves your assistant's workspace guide as it is. Refreshed answer rules arrive in the next version.";
+
+for (const [agent, filename] of writers) {
+  const assistant = agent === "codex" ? "Codex" : "Claude Code";
+  const writer = agent === "codex" ? "writeCodexWorkspaceGuideAfterUpdate" : "writeClaudeWorkspaceGuideAfterUpdate";
+  for (const [status, keptPath] of [
+    ["preserved_damaged_section"], ["not_written", "recoveryPath"],
+    ["not_written", "pendingPath"], ["preserved_unsafe_existing_file"], ["warning"], ["ready"],
+  ]) test(`guide refresh closing: ${filename} ${status}${keptPath ? ` ${keptPath}` : ""}`, async t => {
+    let calls = 0, retained;
+    const { finish } = await update(t, {
+      wired: [assistant],
+      guideWriters: {
+        [writer]: manifest => {
+          calls++;
+          if (status === "warning") throw new Error("fixture guide write failed");
+          retained = keptPath && join(dirname(manifest), `${filename}.retained`);
+          return { status, ...(keptPath ? { [keptPath]: retained } : {}) };
+        },
+      },
+    });
+    assert.equal(calls, 1, "the real update reached the injected writer");
+    const version = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
+    const clean = `✔ Version ${version}\n✔ ${assistant} connection verified`;
+    if (status === "ready") {
+      assert.deepEqual(finish, [clean]);
+      return;
+    }
+    assert.equal(finish.length, 1);
+    const lines = finish[0].split("\n");
+    assert.deepEqual(lines.slice(0, 2), clean.split("\n"));
+    assert.equal(lines.length, 3, "the closing adds one attention line");
+    assert.ok(lines[2].includes(`${filename} was not refreshed. Your notes were left untouched.`), lines[2]);
+    if (retained) assert.ok(lines[2].includes(cli.displayPathForTesting(retained, process.cwd())), lines[2]);
+  });
+}
 
 for (const platform of ["win32", "darwin", "linux"]) for (const [assistant, filename] of writers) {
   test(`WIN R4 update existing guide: ${platform} ${assistant}`, async t => {
@@ -972,7 +1027,7 @@ for (const platformName of ["darwin", "linux"]) test(`both update refreshers rep
     assert.equal(refresh(manifest, refreshOptions).status, "preserved_damaged_section");
     assert.equal(reached, 1, "update reaches the managed-section decision");
     assert.equal(warnings.length, 1);
-    assert.match(warnings[0], /nothing was changed.*My accounts.*BEGIN.*END.*rerun setup/is);
+    assertDamagedGuideWarning(warnings[0]);
     assert.equal(readFileSync(target, "utf8"), damaged);
     writeFileSync(target, `${marker}\n# Pre-section guide\n`);
     assert.equal(refresh(manifest, refreshOptions).status, "written");
@@ -992,7 +1047,8 @@ test("Claude setup names a damaged section and continues; a managed guide is the
     },
   });
   assert.equal(writes, 1);
-  assert.match(result.output, /CLAUDE\.md.*nothing was changed.*My accounts.*BEGIN.*END.*rerun setup/is);
+  assert.match(result.output, /CLAUDE\.md.*nothing was changed/is);
+  assertDamagedGuideWarning(result.output);
   assert.equal(count(result.output, "Your Brain folder:"), 0);
   const good = await setup(t, ["Claude Code"]);
   assert.equal(count(good.output, "Your Brain folder:"), 1);
@@ -1058,7 +1114,7 @@ test("R6 verified Codex update creates missing guide only beside managed Claude"
 });
 
 test("R8 ordinary folders and home get the rules-loading nudge", async t => {
-  const result = await update(t);
+  const result = await update(t, { wired: ["Claude Code", "Codex"], createGuide: true });
   assert.match(result.guidance[0], /cd .*Financial Brain.*&& claude/);
   assert.match(result.guidance[0], /answer rules load there/);
   assert.doesNotMatch(result.finish[0], /tidied away or synced|claude --continue/);
@@ -1856,7 +1912,7 @@ test("R5 backtick locators are refused before a guide is written", t => {
 for (const platform of ["darwin", "win32"]) test(`R5 literal restart and supported shell: ${platform}`, {
   skip: platform === "darwin" && process.platform === "win32" ? "POSIX execution requires /bin/sh; Windows rendering is covered separately" : false,
 }, async t => {
-  const result = await update(t, { platform, folder: "Reserve $fund owner's ; folder" });
+  const result = await update(t, { platform, folder: "Reserve $fund owner's ; folder", wired: ["Claude Code", "Codex"], createGuide: true });
   assert.equal(result.finish.length, 1, "verified update emits restart guidance");
   const command = result.guidance[0].match(/run: (.+)\. For Codex/)[1];
   assert.ok(command.includes("claude"));
@@ -2291,5 +2347,219 @@ for (const [assistant, filename, marker] of writers) for (const damaged of [fals
     assert.deepEqual(calls, [assistant, assistant]);
     assert.equal(control.status, damaged ? "preserved_damaged_section" : "preserved_unrelated_existing_file");
     assertGuideKept(before);
+  });
+}
+
+// P3: exercise the real dispatcher in an isolated child, including default output.
+{
+  const repository = fileURLToPath(new URL("../", import.meta.url));
+  async function child(platform, scenario) {
+    const root = process.env.HOME;
+    assert.ok(root && process.env.BRAIN_NO_WRANGLER_LOGIN === "1", "isolated child guards are required");
+    // Unexpected native tools and network are failures, even if the CLI catches
+    // them as optional refresh warnings. No real scheduler or credentials exist.
+    let forbidden = 0;
+    const deny = () => { forbidden++; throw new Error("unexpected external boundary"); };
+    for (const name of ["spawn", "spawnSync", "exec", "execSync", "execFile", "execFileSync", "fork"]) childProcess[name] = deny;
+    syncBuiltinESMExports();
+    globalThis.fetch = deny;
+    const cli = await import(pathToFileURL(join(repository, "brain.mjs")));
+    const workspace = await import(pathToFileURL(join(repository, "operations/claude-workspace.mjs")));
+    const folder = join(root, "Financial Brain");
+    mkdirSync(folder, { recursive: true });
+    const manifest = join(folder, "brain.manifest.json");
+    const keyFile = join(root, "fixture-admin-key");
+    writeFileSync(keyFile, ["synthetic", "fixture", "only"].join("-"), { mode: 0o600 });
+    writeFileSync(manifest, JSON.stringify({
+      client: { slug: "fixture" },
+      brain: { version: "0.4.7", domain: "brain.example.invalid" },
+      infrastructure: { cloudflare: { account_id: "a".repeat(32), storage: "d1", d1_database_id: "fixture-database" } },
+      credentials: { admin_key: { backend: "file", path: keyFile } },
+    }));
+    const guideCase = ["guides-missing", "guides-present", "claude-missing", "codex-preserved", "managed-marker"].includes(scenario);
+    if (scenario === "guides-present") {
+      writeFileSync(join(folder, "CLAUDE.md"), workspace.CLAUDE_WORKSPACE_MARKER + "\n");
+      writeFileSync(join(folder, "AGENTS.md"), workspace.CODEX_WORKSPACE_MARKER + "\n");
+    }
+    if (scenario === "claude-missing") writeFileSync(join(folder, "AGENTS.md"), workspace.CODEX_WORKSPACE_MARKER + "\n");
+    if (["codex-preserved", "managed-marker"].includes(scenario)) writeFileSync(join(folder, "CLAUDE.md"), workspace.CLAUDE_WORKSPACE_MARKER + "\n");
+    if (scenario === "codex-preserved") writeFileSync(join(folder, "AGENTS.md"), "Owner instructions\n");
+    const events = [], written = [], overridden = [], guideResults = [];
+    const ownership = { profile: root, windowsAttributesSafe: paths => { assert.ok(paths.length); return true; } };
+    const guide = (name, writer) => (path, opts) => {
+      events.push(name);
+      const result = writer(path, { ...opts, ownership });
+      guideResults.push({ name, status: result.status });
+      return result;
+    };
+    const updateOptions = {
+      lifecycleLockHeld: true, home: root, platform, sessionFolder: join(root, "outside"),
+      dailyRefreshOptions: { platform: "linux", schedulerOptions: { home: root, launchctl: deny } },
+      discoverInstalledManifest: () => ({ path: manifest, source: "remembered" }),
+      readUpdateBacklog: async () => { events.push("backlog"); return { pending: 0 }; },
+      adoptCloudflareAuthProfile: async () => {},
+      withCloudflareControl: async run => run(),
+      cmdVerify: async () => { events.push("verify"); if (scenario === "verify-failure") throw new Error("fixture verification stop"); },
+      cmdUpgrade: async () => {
+        events.push("upgrade");
+        if (scenario === "upgrade-failure") throw new Error("fixture upgrade stop");
+        return { status: "verified" };
+      },
+      reconcileExistingOwnerAgents: guideCase ? async () => { events.push("wire"); return { wired: ["Claude Code", "Codex"], failures: [] }; } : null,
+      resolveUpdateAgentBaseUrl: async () => "https://brain.example.invalid",
+      writeClaudeWorkspaceGuideAfterUpdate: guideCase ? guide("claude-guide", workspace.writeClaudeWorkspaceGuide) : null,
+      writeCodexWorkspaceGuideAfterUpdate: guideCase ? guide("codex-guide", workspace.writeCodexWorkspaceGuide) : null,
+      reportAgentRefreshOk: () => {}, reportAgentRefreshInfo: () => {}, reportAgentRefreshWarning: () => {},
+      reportWorkspaceGuideRefreshOk: () => {}, reportWorkspaceGuideRefreshInfo: () => {}, reportWorkspaceGuideRefreshWarning: () => {},
+      installTechnicianSkills: () => { events.push("skills"); return [{ root: ".codex", status: "verified" }]; },
+      reportSkillRefreshOk: () => {}, reportSkillRefreshWarning: () => {},
+      ...(scenario === "override" ? { reportUpdateGuidance: line => overridden.push(line) } : {}),
+    };
+    let failed = false;
+    try {
+      await cli.dispatchUpdateCli([manifest], {
+        boundaryCommand: "update", updateOptions,
+        ...(scenario === "write" ? { write: line => written.push(line) } : {}),
+      });
+    } catch {
+      failed = true;
+    }
+    console.log(`DECISION ${JSON.stringify({ events, failed, forbidden, written, overridden, guideResults, hasRules: ["CLAUDE.md", "AGENTS.md"].every(name => existsSync(join(folder, name)) && readFileSync(join(folder, name), "utf8").includes(workspace.OWNER_RULES_BEGIN)) })}`);
+  }
+  for (const platform of ["win32", "darwin", "linux"]) {
+    for (const scenario of ["default", "write", "override", "verify-failure", "upgrade-failure", "guides-missing", "guides-present", "claude-missing", "codex-preserved", "managed-marker"]) {
+      test(`restart CLI ${platform} ${scenario}`, t => {
+        const { root: home } = fixture(t);
+        for (const part of ["tmp", "config", "cache", "data"]) mkdirSync(join(home, part));
+        const childSource = `
+          import assert from "node:assert/strict";
+          import childProcess from "node:child_process";
+          import { mkdirSync, writeFileSync, existsSync, readFileSync } from "node:fs";
+          import { syncBuiltinESMExports } from "node:module";
+          import { join } from "node:path";
+          import { pathToFileURL } from "node:url";
+          const repository = ${JSON.stringify(repository)};
+          await (${child.toString()})(${JSON.stringify(platform)}, ${JSON.stringify(scenario)});
+        `;
+        const result = spawnSync(process.execPath, ["--import", new URL("./fixtures/cli-side-effect-tripwire.mjs", import.meta.url).href, "--input-type=module", "--eval", childSource], {
+          cwd: repository, encoding: "utf8", timeout: 30_000,
+          env: {
+            HOME: home, USERPROFILE: home, TMPDIR: join(home, "tmp"), TEMP: join(home, "tmp"), TMP: join(home, "tmp"),
+            XDG_CONFIG_HOME: join(home, "config"), XDG_CACHE_HOME: join(home, "cache"), XDG_DATA_HOME: join(home, "data"),
+            BRAIN_NO_WRANGLER_LOGIN: "1", PATH: dirname(process.execPath), NO_COLOR: "1", TZ: "UTC",
+            ...(process.platform === "win32" ? { SystemRoot: process.env.SystemRoot } : {}),
+          },
+        });
+        assert.ifError(result.error);
+        assert.equal(result.status, 0, result.stderr);
+        const marker = result.stdout.split(/\r?\n/u).find(line => line.startsWith("DECISION "));
+        assert.ok(marker, "the child reached its outcome decision");
+        const decision = JSON.parse(marker.slice("DECISION ".length));
+        assert.equal(decision.forbidden, 0, "no native tool, credential helper or network attempt");
+        const output = result.stdout.slice(0, result.stdout.indexOf("DECISION "));
+        const lines = output.split(/\r?\n/u).filter(line => line.includes("type /exit"));
+        if (scenario.endsWith("failure")) {
+          assert.equal(decision.failed, true, "the injected stop was reached");
+          assert.deepEqual(decision.events, scenario === "verify-failure" ? ["backlog", "verify"] : ["backlog", "verify", "upgrade"]);
+          assert.equal(lines.length, 0, "a failed update must not print restart guidance");
+          assert.equal(output.includes("✔ Version"), false);
+          return;
+        }
+        assert.equal(decision.failed, false);
+        const guideCase = ["guides-missing", "guides-present", "claude-missing", "codex-preserved", "managed-marker"].includes(scenario);
+        assert.deepEqual(decision.events, ["backlog", "verify", "upgrade", ...(guideCase ? ["wire", "claude-guide", "codex-guide"] : []), "skills"], "the verified closing decision was reached");
+        if (guideCase) {
+          assert.deepEqual(decision.guideResults.map(r => r.name), ["claude-guide", "codex-guide"], "both real guide decisions were reached");
+          const statuses = scenario === "guides-missing" ? ["skipped_missing", "skipped_missing"]
+            : scenario === "claude-missing" ? ["skipped_missing", "written"]
+            : scenario === "codex-preserved" ? ["written", "preserved_unrelated_existing_file"] : ["written", "written"];
+          assert.deepEqual(decision.guideResults.map(r => r.status), statuses, "real writer outcomes were measured");
+        }
+        const version = JSON.parse(readFileSync(join(repository, "package.json"), "utf8")).version;
+        assert.equal(output.split(`✔ Version ${version}`).length - 1, 1, "one verified checklist is printed");
+        const reports = scenario === "write" ? decision.written : scenario === "override" ? decision.overridden : lines;
+        const restart = reports.flatMap(line => line.split("\n")).filter(line => line.includes("type /exit"));
+        assert.equal(restart.length, 1, "one restart line reaches the selected reporter");
+        const folder = join(home, "Financial Brain");
+        const command = platform === "win32"
+          ? `Set-Location -LiteralPath ${quotePowerShellArgument(folder)} -ErrorAction Stop; claude`
+          : `cd ${quotePosixArgument(folder)} && claude`;
+        const claimsRules = ["guides-present", "managed-marker"].includes(scenario);
+        if (claimsRules) assert.equal(decision.hasRules, true, "the present-guide and managed-marker controls contain both rules sections");
+        assert.equal(restart[0], renderCliCommands(claimsRules
+          ? `In Claude Code type /exit, then open a terminal in your Financial Brain folder and run: ${command}. For Codex, open that same folder. The answer rules load there.`
+          : "In Claude Code type /exit, then claude --continue.", { platform }), "each writer must prove its rules before the restart claim");
+        if (!["write", "override"].includes(scenario)) {
+          assert.ok(output.indexOf("type /exit") > output.indexOf(`✔ Version ${version}`), "restart guidance must follow the verified checklist");
+        } else {
+          assert.equal(lines.length, 0, "the injected reporter prevents duplicate console guidance");
+        }
+      });
+    }
+  }
+}
+
+for (const [assistant, filename, marker, writeGuide] of writers) {
+  test(`guide notes: ${assistant} recovers notes with both section markers removed`, t => {
+    const { root, manifest } = fixture(t);
+    const target = join(root, filename);
+    const note = "Use this account for the owner's fixtures.";
+    const account = "- ****1234 = personal checking";
+    writeFileSync(target, `${marker}\n## My accounts\n${note}\n${account}\n`);
+
+    const result = writeGuide(manifest, { ...options, existingOnly: true });
+    assert.equal(result.changed, true);
+    const live = readFileSync(target, "utf8").split("\n");
+    assert.ok(live.includes(BEGIN));
+    assert.ok(live.includes(END));
+    assert.ok(live.includes(account));
+    assert.ok(live.includes(note));
+  });
+
+  test(`guide notes: ${assistant} leaves invalid UTF-8 untouched`, t => {
+    const { root, manifest } = fixture(t);
+    const target = join(root, filename);
+    const bytes = Buffer.concat([
+      Buffer.from(`${marker}\n${BEGIN}\n${ACCOUNT_HEADING}\nOwner note `),
+      Buffer.from([0xc3]),
+      Buffer.from(`\n${END}\n`),
+    ]);
+    writeFileSync(target, bytes);
+    const before = { target, bytes, mtime: statSync(target).mtimeMs, entries: readdirSync(root).sort() };
+
+    const result = writeGuide(manifest, { ...options, existingOnly: true });
+    assert.equal(result.status, "preserved_unsafe_existing_file");
+    assert.equal(result.changed, false);
+    assertGuideKept(before);
+  });
+
+  test(`guide notes: ${assistant} names the limit when notes are too long`, t => {
+    const { root, manifest } = fixture(t);
+    const target = join(root, filename);
+    const limit = assistant === "codex" ? "32,768 bytes" : "40,000 characters";
+    const bytes = Buffer.from(`${marker}\n${BEGIN}\n${ACCOUNT_HEADING}\n${"a".repeat(40_000)}\n${END}\n`);
+    writeFileSync(target, bytes);
+    const before = { target, bytes, mtime: statSync(target).mtimeMs, entries: readdirSync(root).sort() };
+
+    assert.throws(() => writeGuide(manifest, { ...options, existingOnly: true }), error => {
+      assert.match(error.message, /notes too long/i);
+      assert.ok(error.message.includes(limit));
+      return true;
+    });
+    assertGuideKept(before);
+  });
+
+  test(`guide notes: ${assistant} refreshes a marked guide with valid UTF-8 notes below the limit`, t => {
+    const { root, manifest } = fixture(t);
+    const target = join(root, filename);
+    const note = "Owner note: caf\u00e9 and cr\u00e8me.";
+    writeFileSync(target, `${marker}\n${BEGIN}\n${ACCOUNT_HEADING}\n${note}\n${ACCOUNTS[0]}\n${END}\n`);
+
+    const result = writeGuide(manifest, { ...options, existingOnly: true });
+    assert.equal(result.changed, true);
+    const live = readFileSync(target, "utf8").split("\n");
+    assert.ok(live.includes(note));
+    assert.ok(live.includes(ACCOUNTS[0]));
+    assert.equal(writeGuide(manifest, { ...options, existingOnly: true }).status, "verified");
   });
 }
