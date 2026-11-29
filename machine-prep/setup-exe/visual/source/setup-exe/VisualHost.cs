@@ -209,7 +209,7 @@ public sealed class VisualHost : Form
     private async Task CaptureFixtures() {
         Directory.CreateDirectory(renderOutput);
         List<object> receipts=new List<object>();
-        foreach(Size viewport in new Size[]{new Size(1280,800),new Size(1920,1080),new Size(390,844)}) {
+        foreach(Size viewport in new Size[]{new Size(1280,800),new Size(1366,768),new Size(1920,1080),new Size(390,844)}) {
             MinimumSize=new Size(0,0);
             // Frameless screenshot window: size it through Windows directly. WinForms' own setter caps a
             // window at the screen size (hosted runners are 1024x768); MaximumSize (4096) still bounds it.
@@ -230,10 +230,11 @@ public sealed class VisualHost : Form
                 Task winner=await Task.WhenAny(rendered.Task,Task.Delay(15000));
                 if(winner!=rendered.Task)throw new InvalidDataException("RENDER_ACK_TIMEOUT");
                 // Assert the actual viewport. OS scaling and desktop bounds must not silently change it.
-                string facts=await web.CoreWebView2.ExecuteScriptAsync("JSON.stringify({width:innerWidth,height:innerHeight,overflow:document.documentElement.scrollWidth>innerWidth,minFont:Math.min(...Array.from(document.querySelectorAll('main *,header *,footer *,#phases *')).filter(e=>!e.children.length&&e.textContent.trim()&&e.getBoundingClientRect().width>0&&getComputedStyle(e).display!=='none').map(e=>parseFloat(getComputedStyle(e).fontSize))),actions:Array.from(document.querySelectorAll('[data-action]')).every(e=>e.getBoundingClientRect().height>=48)})");
+                string facts=await web.CoreWebView2.ExecuteScriptAsync("JSON.stringify((()=>{const primary=document.querySelector('.primary[data-action]'),title=document.querySelector('#screen-title'),p=primary?primary.getBoundingClientRect():null,h=title?title.getBoundingClientRect():null;return {width:innerWidth,height:innerHeight,overflow:document.documentElement.scrollWidth>innerWidth,minFont:Math.min(...Array.from(document.querySelectorAll('main *,header *,footer *,#phases *')).filter(e=>!e.children.length&&e.textContent.trim()&&e.getBoundingClientRect().width>0&&getComputedStyle(e).display!=='none').map(e=>parseFloat(getComputedStyle(e).fontSize))),actions:Array.from(document.querySelectorAll('[data-action]')).every(e=>e.getBoundingClientRect().height>=48),primaryBottom:p?p.bottom:null,primaryInViewport:innerHeight<768||!p||(p.top>=0&&p.bottom<=innerHeight),headlineInViewport:!!h&&h.top>=0&&h.bottom<=innerHeight};})())");
                 Dictionary<string,object> metrics=json.Deserialize<Dictionary<string,object>>(json.Deserialize<string>(facts));
                 if(Convert.ToInt32(metrics["width"])!=viewport.Width || Convert.ToInt32(metrics["height"])!=viewport.Height ||
-                   Convert.ToBoolean(metrics["overflow"]) || Convert.ToDouble(metrics["minFont"])<16 || !Convert.ToBoolean(metrics["actions"]))
+                   Convert.ToBoolean(metrics["overflow"]) || Convert.ToDouble(metrics["minFont"])<16 || !Convert.ToBoolean(metrics["actions"]) ||
+                   !Convert.ToBoolean(metrics["primaryInViewport"]) || !Convert.ToBoolean(metrics["headlineInViewport"]))
                     throw new InvalidDataException("RENDER_LAYOUT_INVALID");
                 string filename=entry.Key+"-"+viewport.Width+"x"+viewport.Height+".png";
                 using(FileStream stream=new FileStream(Path.Combine(renderOutput,filename),FileMode.CreateNew,FileAccess.Write,FileShare.None))

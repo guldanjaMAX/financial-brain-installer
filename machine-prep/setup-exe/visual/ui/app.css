@@ -24,3 +24,23 @@ h1{font-size:38px;letter-spacing:-1.4px}.intro{margin-top:12px;max-width:520px}.
 .installer-details{margin-top:22px;color:var(--muted);font-size:16px}.installer-details summary{cursor:pointer;min-height:48px;padding:12px 0}.installer-details p{font-size:16px}.task.current{background:#eef3ff;border-radius:8px;padding-left:10px;padding-right:10px}.task.current .task-dot{font-size:18px}.task.done .task-text{color:#304771}
 
 @media(max-width:600px){.phases{flex-wrap:wrap;gap:12px 18px}.topbar{height:auto;min-height:78px;flex-wrap:wrap;padding:16px 0}.screen-top{align-items:flex-start;flex-wrap:wrap}.step-time{white-space:nowrap}.hero-split{min-width:0}.task-text{overflow-wrap:anywhere}}
+
+/* Laptop and shared-screen layout: keep the next action ahead of longer details. */
+.current-stage{min-height:48px;display:flex;align-items:center;font-weight:650;color:var(--ink)!important}
+.stage-details{font-size:16px;color:var(--muted)}
+.stage-details summary{min-height:48px;padding:12px 0;cursor:pointer}
+.stage-details summary:focus-visible,.installer-details summary:focus-visible{outline:3px solid var(--accent);outline-offset:3px}
+.hero-split{margin-top:22px}
+.hero-split .time-pill{margin-top:0}
+@media(max-height:900px){
+ .topbar{height:64px}.layout{padding:16px 0}.phases{margin-bottom:16px}
+ .screen-top{margin-bottom:10px}.card{margin-top:16px;padding:16px 22px}
+ .actions{margin-top:14px}.intro{margin-top:12px}.footer{padding:12px 0}
+}
+@media(max-width:800px){
+ .shell{padding:0 20px}.topbar{gap:10px}.phases .phase:not(.active){display:none}
+ .phases{margin-bottom:14px}.screen-top{gap:8px}.status{letter-spacing:.5px}
+ .layout{padding-top:16px}.actions{margin-top:14px}.actions .primary{min-height:52px}
+ .welcome-eligibility{line-height:1.5;margin-top:12px}.preview-banner{padding:10px;font-size:16px}
+ .current-stage{overflow-wrap:anywhere}.progress-head{gap:12px}.progress-head span:last-child{white-space:nowrap}
+}

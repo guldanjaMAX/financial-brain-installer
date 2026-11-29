@@ -14,7 +14,10 @@ function New-VisualEvent([string]$Id,[int]$Sequence,[string[]]$Completed) {
     $prop=$flow.screens.PSObject.Properties[$Id]
     if ($null -eq $prop) { throw 'VISUAL_SCREEN_UNKNOWN' }
     $screen=$prop.Value
-    $known=@($flow.steps | ForEach-Object { $_.id })
+    $stages=@($flow.steps)
+    $recordProgress=$screen.PSObject.Properties['recordProgress']
+    if($null -ne $recordProgress -and $recordProgress.Value) { $stages+=@($flow.recordSteps) }
+    $known=@($stages | ForEach-Object { $_.id })
     $seen=@()
     foreach($name in $Completed) {
         if($known -cnotcontains $name -or @($screen.allowedCompleted) -cnotcontains $name -or $seen -ccontains $name) { throw 'VISUAL_COMPLETED_INVALID' }
@@ -23,7 +26,7 @@ function New-VisualEvent([string]$Id,[int]$Sequence,[string[]]$Completed) {
     $all=$screen.PSObject.Properties['requiresAllCompleted']
     if($null -ne $all -and $all.Value -and $seen.Count -ne $known.Count) { throw 'VISUAL_DONE_INCOMPLETE' }
     $minutes=0
-    foreach($stage in $flow.steps) { if($seen -cnotcontains $stage.id) { $minutes+=[int]$stage.estimateMinutes } }
+    foreach($stage in $stages) { if($seen -cnotcontains $stage.id) { $minutes+=[int]$stage.estimateMinutes } }
     if($minutes -eq 0) { $minutes=$null }
     return [ordered]@{protocol=1;seq=$Sequence;id=[Guid]::NewGuid().ToString('N');phase=$screen.phase;
         step=$Id;minutes=$minutes;state=$screen.state;message=$screen.message;

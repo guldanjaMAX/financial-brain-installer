@@ -24,11 +24,12 @@ if($exit -ne 0){Write-Host ('RENDER_CHILD_EXIT '+$exit);Write-Host (Get-Content 
 Check ($exit -eq 0 -and $script:Launches -eq 3) 'real-webview-green-control'
 $receipt=Get-Content (Join-Path $Output 'render-receipt.json') -Raw | ConvertFrom-Json
 $flow=Get-Content (Join-Path $Root 'ui\flow.json') -Raw | ConvertFrom-Json
-$expected=@($flow.screens.PSObject.Properties).Count*3
+$expected=@($flow.screens.PSObject.Properties).Count*4
 Check ($receipt.mode -ceq 'webview2-capture-preview' -and $receipt.version -ceq $flow.version -and $receipt.count -eq $expected -and @($receipt.screens).Count -eq $expected -and $receipt.engineStartAttempts -eq 0 -and $receipt.textFallbackAttempts -eq 0) 'complete-receipt-and-zero-engine-attempts'
 $seen=New-Object 'System.Collections.Generic.HashSet[string]'
 foreach($screen in $receipt.screens){
  Check ($seen.Add($screen.filename) -and $screen.filename -ceq ($screen.step+'-'+$screen.width+'x'+$screen.height+'.png') -and $null -ne $flow.screens.PSObject.Properties[$screen.step]) ('catalogue-'+$screen.filename)
+ Check ($screen.metrics.primaryInViewport -and $screen.metrics.headlineInViewport) ('above-fold-'+$screen.filename)
  $bytes=[IO.File]::ReadAllBytes((Join-Path $Output $screen.filename))
  $signature=[BitConverter]::ToString($bytes,0,8)
  # PNG dimensions are big-endian IHDR bytes. Validate actual CapturePreview output, not names.
@@ -37,7 +38,7 @@ foreach($screen in $receipt.screens){
  Check ($signature -ceq '89-50-4E-47-0D-0A-1A-0A' -and $width -eq $screen.width -and $height -eq $screen.height) ('png-'+$screen.filename)
 }
 Check (@(Get-ChildItem -LiteralPath $Output -Filter '*.png').Count -eq $expected) 'exact-png-count'
-foreach($width in @(1280,1920,390)){
+foreach($width in @(1280,1366,1920,390)){
  $hashes=@(Get-ChildItem -LiteralPath $Output -Filter ('*-'+$width+'x*.png') | ForEach-Object {(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash} | Select-Object -Unique)
  Check ($hashes.Count -gt 10) ('nonuniform-captures-'+$width)
 }

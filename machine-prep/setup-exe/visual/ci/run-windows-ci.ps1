@@ -54,7 +54,7 @@ try {
  [ordered]@{schema=1;status=$status;sourceSha=$env:GITHUB_SHA;runId=$env:GITHUB_RUN_ID;psVersion=$PSVersionTable.PSVersion.ToString();compiler='Framework64/v4.0.30319/csc.exe';releaseEvidence=$false;stages=@($script:Results.ToArray())} | ConvertTo-Json -Depth 6 | Set-Content (Join-Path $Output 'summary.json') -Encoding UTF8
  $lines=@(('Result: '+$status),'','Unsigned visual CI using synthetic fixtures. No signing, setup, account operations or release approval.','','| Stage | Result |','| --- | --- |')
  foreach($row in $script:Results){$lines+=('| '+$row.stage+' | '+$row.status+' |')}
- $lines+=@('','A skipped or missing stage makes the overall result FAIL. Expect 15 PASS stages and 99 real WebView2 PNGs.','The existing 13-stage product smoke remains a separate signed-candidate gate; it is not these 15 CI stages.')
+ $lines+=@('','A skipped or missing stage makes the overall result FAIL. Expect 15 PASS stages and 132 real WebView2 PNGs.','The existing 13-stage product smoke remains a separate signed-candidate gate; it is not these 15 CI stages.')
  $lines | Set-Content (Join-Path $Output 'summary.md') -Encoding UTF8
 }
 if($status -cne 'PASS'){exit 1}

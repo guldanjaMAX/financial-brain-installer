@@ -12,7 +12,7 @@ function Run-Probe([string]$Arguments){
 }
 # Green real-runtime control must already have used this same compiled candidate.
 $render=Get-Content (Join-Path $RenderOutput 'render-receipt.json') -Raw | ConvertFrom-Json
-Check ($render.mode -ceq 'webview2-capture-preview' -and $render.count -eq 99 -and $render.engineStartAttempts -eq 0 -and $render.textFallbackAttempts -eq 0) 'real-runtime-green-control'
+Check ($render.mode -ceq 'webview2-capture-preview' -and $render.count -eq 132 -and $render.engineStartAttempts -eq 0 -and $render.textFallbackAttempts -eq 0) 'real-runtime-green-control'
 Check ((Run-Probe '--test-text-fallback') -eq 2 -and $script:Launches -eq 1) 'invalid-probe-reaches-argument-gate'
 if(Test-Path $Output){throw 'FALLBACK_OUTPUT_MUST_BE_FRESH'}
 Check ((Run-Probe ('--test-text-fallback "'+[IO.Path]::GetFullPath($Output)+'"')) -eq 0 -and $script:Launches -eq 2) 'missing-runtime-reaches-shared-fallback'

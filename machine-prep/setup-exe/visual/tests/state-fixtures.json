@@ -356,14 +356,15 @@
     "id": "fixture-event",
     "phase": 1,
     "step": "bank",
-    "minutes": 10,
+    "minutes": null,
     "state": "handoff",
     "message": "Your installer will help you connect your bank. Approve only the accounts you choose.",
     "completed": [
       "tools",
       "kit",
       "create",
-      "google"
+      "google",
+      "claude"
     ],
     "actions": []
   },
@@ -373,14 +374,15 @@
     "id": "fixture-event",
     "phase": 1,
     "step": "bank-wait",
-    "minutes": 10,
+    "minutes": null,
     "state": "handoff",
     "message": "Your bank sign-in and security checks stay private.",
     "completed": [
       "tools",
       "kit",
       "create",
-      "google"
+      "google",
+      "claude"
     ],
     "actions": []
   },
@@ -390,14 +392,15 @@
     "id": "fixture-event",
     "phase": 2,
     "step": "walk-away",
-    "minutes": 10,
+    "minutes": null,
     "state": "running",
     "message": "Your approvals are finished. We’ll take care of the next steps.",
     "completed": [
       "tools",
       "kit",
       "create",
-      "google"
+      "google",
+      "claude"
     ],
     "actions": []
   },
@@ -407,14 +410,15 @@
     "id": "fixture-event",
     "phase": 2,
     "step": "history",
-    "minutes": 10,
+    "minutes": null,
     "state": "running",
     "message": "Bringing in the bank history you approved.",
     "completed": [
       "tools",
       "kit",
       "create",
-      "google"
+      "google",
+      "claude"
     ],
     "actions": []
   },
@@ -424,14 +428,15 @@
     "id": "fixture-event",
     "phase": 2,
     "step": "network",
-    "minutes": 10,
+    "minutes": null,
     "state": "running",
     "message": "Keep this window open. Your installer will check the connection before continuing.",
     "completed": [
       "tools",
       "kit",
       "create",
-      "google"
+      "google",
+      "claude"
     ],
     "actions": []
   },
@@ -441,14 +446,15 @@
     "id": "fixture-event",
     "phase": 2,
     "step": "resumed",
-    "minutes": 10,
+    "minutes": null,
     "state": "running",
     "message": "The connection is back. Continuing from the last checked step.",
     "completed": [
       "tools",
       "kit",
       "create",
-      "google"
+      "google",
+      "claude"
     ],
     "actions": []
   },
@@ -458,14 +464,16 @@
     "id": "fixture-event",
     "phase": 2,
     "step": "documents",
-    "minutes": 10,
+    "minutes": null,
     "state": "running",
     "message": "Adding the documents you chose so your Brain can help with them.",
     "completed": [
       "tools",
       "kit",
       "create",
-      "google"
+      "google",
+      "claude",
+      "bank"
     ],
     "actions": []
   },
@@ -475,14 +483,17 @@
     "id": "fixture-event",
     "phase": 2,
     "step": "email",
-    "minutes": 10,
+    "minutes": null,
     "state": "running",
     "message": "Adding the email you approved so your Brain can find useful details.",
     "completed": [
       "tools",
       "kit",
       "create",
-      "google"
+      "google",
+      "claude",
+      "bank",
+      "documents"
     ],
     "actions": []
   },
@@ -500,7 +511,10 @@
       "kit",
       "create",
       "google",
-      "claude"
+      "claude",
+      "bank",
+      "documents",
+      "email"
     ],
     "actions": []
   }

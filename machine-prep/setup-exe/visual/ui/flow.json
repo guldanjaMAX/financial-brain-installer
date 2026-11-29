@@ -618,20 +618,25 @@
       "support": "pending-product-hook",
       "boundary": "not supported: supplied call guide explicitly excludes bank setup",
       "terminal": false,
-      "progressStage": "claude",
+      "progressStage": "bank",
       "allowedCompleted": [
+        "tools",
+        "kit",
+        "create",
+        "google",
+        "claude",
+        "bank",
+        "documents",
+        "email"
+      ],
+      "previewCompleted": [
         "tools",
         "kit",
         "create",
         "google",
         "claude"
       ],
-      "previewCompleted": [
-        "tools",
-        "kit",
-        "create",
-        "google"
-      ]
+      "recordProgress": true
     },
     "bank-wait": {
       "title": "Finish with your bank.",
@@ -644,20 +649,25 @@
       "support": "pending-product-hook",
       "boundary": "not supported: bank flow excluded from supplied kit",
       "terminal": false,
-      "progressStage": "claude",
+      "progressStage": "bank",
       "allowedCompleted": [
+        "tools",
+        "kit",
+        "create",
+        "google",
+        "claude",
+        "bank",
+        "documents",
+        "email"
+      ],
+      "previewCompleted": [
         "tools",
         "kit",
         "create",
         "google",
         "claude"
       ],
-      "previewCompleted": [
-        "tools",
-        "kit",
-        "create",
-        "google"
-      ]
+      "recordProgress": true
     },
     "walk-away": {
       "title": "You can step away when approvals finish.",
@@ -670,20 +680,25 @@
       "support": "pending-product-hook",
       "boundary": "product unattended-safe proof missing",
       "terminal": false,
-      "progressStage": "claude",
+      "progressStage": "bank",
       "allowedCompleted": [
+        "tools",
+        "kit",
+        "create",
+        "google",
+        "claude",
+        "bank",
+        "documents",
+        "email"
+      ],
+      "previewCompleted": [
         "tools",
         "kit",
         "create",
         "google",
         "claude"
       ],
-      "previewCompleted": [
-        "tools",
-        "kit",
-        "create",
-        "google"
-      ]
+      "recordProgress": true
     },
     "history": {
       "title": "Your records are on their way.",
@@ -696,20 +711,25 @@
       "support": "pending-product-hook",
       "boundary": "bank import progress missing",
       "terminal": false,
-      "progressStage": "claude",
+      "progressStage": "bank",
       "allowedCompleted": [
+        "tools",
+        "kit",
+        "create",
+        "google",
+        "claude",
+        "bank",
+        "documents",
+        "email"
+      ],
+      "previewCompleted": [
         "tools",
         "kit",
         "create",
         "google",
         "claude"
       ],
-      "previewCompleted": [
-        "tools",
-        "kit",
-        "create",
-        "google"
-      ]
+      "recordProgress": true
     },
     "network": {
       "title": "Connection paused.",
@@ -722,20 +742,25 @@
       "support": "pending-product-hook",
       "boundary": "product connection-lost and durable checkpoint events missing",
       "terminal": false,
-      "progressStage": "claude",
+      "progressStage": "bank",
       "allowedCompleted": [
+        "tools",
+        "kit",
+        "create",
+        "google",
+        "claude",
+        "bank",
+        "documents",
+        "email"
+      ],
+      "previewCompleted": [
         "tools",
         "kit",
         "create",
         "google",
         "claude"
       ],
-      "previewCompleted": [
-        "tools",
-        "kit",
-        "create",
-        "google"
-      ]
+      "recordProgress": true
     },
     "resumed": {
       "title": "Connected again.",
@@ -748,20 +773,25 @@
       "support": "pending-product-hook",
       "boundary": "product reconnected and safe-resume events missing",
       "terminal": false,
-      "progressStage": "claude",
+      "progressStage": "bank",
       "allowedCompleted": [
+        "tools",
+        "kit",
+        "create",
+        "google",
+        "claude",
+        "bank",
+        "documents",
+        "email"
+      ],
+      "previewCompleted": [
         "tools",
         "kit",
         "create",
         "google",
         "claude"
       ],
-      "previewCompleted": [
-        "tools",
-        "kit",
-        "create",
-        "google"
-      ]
+      "recordProgress": true
     },
     "documents": {
       "title": "Making your documents useful.",
@@ -774,20 +804,26 @@
       "support": "pending-product-hook",
       "boundary": "document ingestion progress missing",
       "terminal": false,
-      "progressStage": "claude",
+      "progressStage": "documents",
       "allowedCompleted": [
         "tools",
         "kit",
         "create",
         "google",
-        "claude"
+        "claude",
+        "bank",
+        "documents",
+        "email"
       ],
       "previewCompleted": [
         "tools",
         "kit",
         "create",
-        "google"
-      ]
+        "google",
+        "claude",
+        "bank"
+      ],
+      "recordProgress": true
     },
     "email": {
       "title": "Finding the useful details.",
@@ -800,20 +836,27 @@
       "support": "pending-product-hook",
       "boundary": "email ingestion progress missing",
       "terminal": false,
-      "progressStage": "claude",
+      "progressStage": "email",
       "allowedCompleted": [
         "tools",
         "kit",
         "create",
         "google",
-        "claude"
+        "claude",
+        "bank",
+        "documents",
+        "email"
       ],
       "previewCompleted": [
         "tools",
         "kit",
         "create",
-        "google"
-      ]
+        "google",
+        "claude",
+        "bank",
+        "documents"
+      ],
+      "recordProgress": true
     },
     "done": {
       "title": "Your Brain is ready.",
@@ -832,16 +875,23 @@
         "kit",
         "create",
         "google",
-        "claude"
+        "claude",
+        "bank",
+        "documents",
+        "email"
       ],
       "previewCompleted": [
         "tools",
         "kit",
         "create",
         "google",
-        "claude"
+        "claude",
+        "bank",
+        "documents",
+        "email"
       ],
-      "requiresAllCompleted": true
+      "requiresAllCompleted": true,
+      "recordProgress": true
     }
   },
   "engineEmits": [
@@ -863,5 +913,25 @@
     "launcher-done",
     "stop",
     "resume-review"
+  ],
+  "recordSteps": [
+    {
+      "id": "bank",
+      "label": "Connect your bank and add its history",
+      "estimateMinutes": 0,
+      "phase": 2
+    },
+    {
+      "id": "documents",
+      "label": "Add your documents",
+      "estimateMinutes": 0,
+      "phase": 2
+    },
+    {
+      "id": "email",
+      "label": "Add your email",
+      "estimateMinutes": 0,
+      "phase": 2
+    }
   ]
 }

@@ -3,6 +3,8 @@
  'use strict';
  const escape = value => String(value ?? '').replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
  const eq = (a,b) => JSON.stringify(a)===JSON.stringify(b);
+ // Display every stage from the start; engine completion remains separate.
+ function stepsFor(flow,screen) { return flow.steps.concat(flow.recordSteps); }
  function validate(flow,e) {
   if (!flow || !e || !Object.hasOwn(flow.screens,e.step)) return false;
   const fields=['protocol','seq','id','phase','step','minutes','state','message','completed','actions'];
@@ -10,7 +12,7 @@
   const s=flow.screens[e.step];
   return e.protocol===1 && Number.isSafeInteger(e.seq) && e.seq>0 && typeof e.id==='string' && /^[a-zA-Z0-9-]{1,80}$/.test(e.id) &&
    e.phase===s.phase && e.state===s.state && (e.minutes===null || (Number.isSafeInteger(e.minutes) && e.minutes>0 && e.minutes<=240)) && e.message===s.message && eq(e.actions,s.actions) &&
-   Array.isArray(e.completed) && new Set(e.completed).size===e.completed.length && e.completed.every(id=>s.allowedCompleted.includes(id)) && (!s.requiresAllCompleted || flow.steps.every(t=>e.completed.includes(t.id)));
+   Array.isArray(e.completed) && new Set(e.completed).size===e.completed.length && e.completed.every(id=>s.allowedCompleted.includes(id)) && (!s.requiresAllCompleted || (s.recordProgress ? stepsFor(flow,s) : flow.steps).every(t=>e.completed.includes(t.id)));
  }
  function reduce(flow,current,next) { return validate(flow,next) && next.seq===(current ? current.seq+1 : 1) && (!current || current.completed.every(id=>next.completed.includes(id))) ? next : current; }
  function action(e,a) { return e && e.actions.includes(a) ? {type:'action',id:e.id,seq:e.seq,action:a} : null; }
@@ -20,25 +22,29 @@
   if(!validate(flow,e)) throw new Error('EVENT_INVALID');
   const s=flow.screens[e.step],c=flow.copy;
   let html=`<div class="screen-top"><span class="status${e.state==='stop'?' warning':''}">${escape(e.state==='stop'?c.stopped:flow.copy.phases[e.phase])}</span>${e.minutes===null?'':`<span class="step-time">About ${escape(e.minutes)} min left</span>`}</div><h1 id="screen-title" tabindex="-1">${escape(s.title)}</h1>`;
+  if(e.step!=='welcome' && s.intro) html+=`<p class="intro">${escape(s.intro)}</p>`;
+  html+=`<p class="intro screen-message" role="status">${escape(e.message)}</p>`;
+  if(e.step==='welcome') html+=`<p class="session-note welcome-eligibility">${escape(c.welcomeEligibility)}</p>`;
+  // Keep consent before reassurance and expandable content at every window size.
+  if(e.actions.length) html+=`<div class="actions">${e.actions.map(a=>`<button type="button" class="${a==='continue'?'primary':'secondary'}" data-action="${escape(a)}">${escape(e.step==='welcome'&&a==='continue'?c.consent:c[a])}</button>`).join('')}</div>`;
   if(e.step==='welcome') {
    const duration=flow.timing.measured && flow.timing.totalMinutes>0 ? c.measured.replace('{minutes}',flow.timing.totalMinutes) : c.unmeasured;
    html+=`<div class="hero-split"><div><p class="time-pill">${clock}${escape(duration)}</p><p class="intro"><strong>${escape(c.welcomeBold)}</strong></p></div><div class="badge-stack" aria-label="Trust and release checks">`;
    for(const b of flow.badges.filter(b=>b.platform==='all' || b.platform===platform)) html+=`<span class="badge">${lock}<span>${escape(b.label)}</span></span>`;
    html+='</div></div>';
    html+=`<ul class="trust">${flow.trust.map(t=>`<li>${lock}<span>${escape(t)}</span></li>`).join('')}</ul>`;
-  } else if(s.intro) html+=`<p class="intro">${escape(s.intro)}</p>`;
-  html+=`<p class="intro screen-message" role="status">${escape(e.message)}</p>`;
+   html+=`<details class="installer-details"><summary>${escape(c.detailsTitle)}</summary><p>${escape(c.preparationDetails)}</p></details>`;
+  }
   if(s.terminal) html+=`<section class="terminal"><h2>${escape(c.terminalTitle)}</h2><p>${escape(c.terminal)}</p></section>`;
   if(e.step!=='welcome' && e.state!=='stop') {
-   const active=flow.steps.find(t=>t.id===s.progressStage && !e.completed.includes(t.id)) || flow.steps.find(t=>!e.completed.includes(t.id));
-   html+=`<section class="card" aria-label="${escape(c.progress)}"><div class="progress-head"><span>${escape(c.progress)}</span><span>${e.completed.length} / ${flow.steps.length}</span></div><progress value="${e.completed.length}" max="${flow.steps.length}" aria-label="${escape(c.progress)}"></progress><ol class="task-list">${flow.steps.map(t=>`<li class="task${e.completed.includes(t.id)?' done':active?.id===t.id?' current':''}"${active?.id===t.id?' aria-current="step"':''}><span class="task-dot">${e.completed.includes(t.id)?'✓':active?.id===t.id?'›':'·'}</span><span class="task-text">${escape(t.label)}</span></li>`).join('')}</ol></section>`;
+   const steps=stepsFor(flow,s);
+   const active=s.progressStage===null ? null : steps.find(t=>t.id===s.progressStage && !e.completed.includes(t.id)) || steps.find(t=>!e.completed.includes(t.id));
+   html+=`<section class="card" aria-label="${escape(c.progress)}"><div class="progress-head"><span>${escape(c.progress)}</span><span>${e.completed.length} / ${steps.length}</span></div><progress value="${e.completed.length}" max="${steps.length}" aria-label="${escape(c.progress)}"></progress><p class="current-stage">${escape(active ? active.label : e.completed.length===steps.length ? 'All stages complete' : s.title)}</p><details class="stage-details"><summary>Show all stages</summary><ol class="task-list">${steps.map(t=>`<li class="task${e.completed.includes(t.id)?' done':active?.id===t.id?' current':''}"${active?.id===t.id?' aria-current="step"':''}><span class="task-dot">${e.completed.includes(t.id)?'✓':active?.id===t.id?'›':'·'}</span><span class="task-text">${escape(t.label)}</span></li>`).join('')}</ol></details></section>`;
   }
-  if(e.step==='welcome') html+=`<p class="session-note">${escape(c.welcomeEligibility)}</p><details class="installer-details"><summary>${escape(c.detailsTitle)}</summary><p>${escape(c.preparationDetails)}</p></details>`;
-  if(e.actions.length) html+=`<div class="actions">${e.actions.map(a=>`<button type="button" class="${a==='continue'?'primary':'secondary'}" data-action="${escape(a)}">${escape(e.step==='welcome'&&a==='continue'?c.consent:c[a])}</button>`).join('')}</div>`;
   if(e.state==='handoff' || e.state==='ready-prompt') html+=`<p class="quiet footnote">${lock}<span>${escape(c.private)}</span></p>`;
   return html;
  }
- const api={escape,validate,render,reduce,action};
+ const api={escape,validate,render,reduce,action,stepsFor};
  if(typeof module==='object' && module.exports) module.exports=api;
  if(!global.document) return;
  const doc=global.document;let flow=null,current=null,preview=false;

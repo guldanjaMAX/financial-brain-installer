@@ -52,12 +52,13 @@ $caught=$false;try { $null=Wait-VisualAction (New-VisualEvent 'welcome' 9 @()) }
 Check ($caught -and $script:ReplyCalls -eq 3) 'stale-approval-blocked-at-reply-decision'
 Check ((@(Get-Content -LiteralPath (Join-Path $env:HOME 'events.jsonl')) | Measure-Object).Count -gt 0) 'nonempty-jsonl-plan'
 # Real event construction must reject premature completion with green controls.
-$good=New-VisualEvent 'done' 1 @($flow.steps | ForEach-Object {$_.id})
-Check (@($good.completed).Count -eq 5 -and $null -eq $good.minutes) 'all-complete-fixture-green-control'
-foreach($stage in $flow.steps){
- $partial=@($flow.steps | Where-Object {$_.id -cne $stage.id} | ForEach-Object {$_.id})
+$readyStages=@($flow.steps)+@($flow.recordSteps)
+$good=New-VisualEvent 'done' 1 @($readyStages | ForEach-Object {$_.id})
+Check (@($good.completed).Count -eq 8 -and $null -eq $good.minutes) 'all-complete-fixture-green-control'
+foreach($stage in $readyStages){
+ $partial=@($readyStages | Where-Object {$_.id -cne $stage.id} | ForEach-Object {$_.id})
  $caught=$false;try{$null=New-VisualEvent 'done' 1 $partial}catch{$caught=$_.Exception.Message -ceq 'VISUAL_DONE_INCOMPLETE'}
- Check ($caught -and $partial.Count -eq 4) ('incomplete-ready-rejected-'+$stage.id)
+ Check ($caught -and $partial.Count -eq 7) ('incomplete-ready-rejected-'+$stage.id)
 }
 $caught=$false;try{$null=New-VisualEvent 'node' 1 @('tools')}catch{$caught=$_.Exception.Message -ceq 'VISUAL_COMPLETED_INVALID'}
 Check $caught 'early-stage-cannot-claim-tools-complete'
