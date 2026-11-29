@@ -12,9 +12,9 @@ $script:GitVersion = '2.56.1'
 $script:GitUrl = 'https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.1/Git-2.56.1-64-bit.exe'
 $script:GitSha256 = 'c330c72e10b408cc39994bfefdb63542b0d93d21699325c3e0bd874af8a5a559'
 $script:ClaudeUrl = 'https://claude.ai/install.ps1'
-$script:BundleUrl = 'https://financialbrain.ai/download/financial-brain-0.4.36-29f77e56d88d3122.zip'
-$script:BundleSha256 = '29f77e56d88d31227f5860268a55224ef7320b468f436da4611eff3351d7f785'
-$script:BundleBytes = 8533242
+$script:BundleUrl = 'https://financialbrain.ai/download/financial-brain-0.4.36-ddb26002501832af.zip'
+$script:BundleSha256 = 'ddb26002501832af99438a212586c93143f894a2ef0f6bf8ca1a3f3db7a00445'
+$script:BundleBytes = 8537688
 $script:BundleIsFixture = $false
 $script:BundleFiles = @('1-Start-here.cmd','2-Create-my-Brain.cmd','3-Connect-Google.cmd','4-Connect-Claude.cmd','SHA256SUMS','START-HERE.txt','What each file does.txt','brain-installer-0.4.36-runtime-identity.json','brain-installer-0.4.36.tgz','company-google.mjs','pre-session-check.mjs','start.ps1','steps.ps1','google-desktop-client.json')
 $script:Stage = 'computer-check'
@@ -295,24 +295,63 @@ function Invoke-Setup {
     $script:Stage='handoff'
     Open-NumberOne $kit
 }
-function Save-SetupStopNote([string[]]$Lines) {
-    foreach ($base in @([Environment]::GetFolderPath('DesktopDirectory'),$env:TEMP)) {
+function Get-HelpNoteFolders {
+    $desktop = [Environment]::GetFolderPath('DesktopDirectory')
+    $documents = [Environment]::GetFolderPath('MyDocuments')
+    $ordinary = Join-Path $env:USERPROFILE 'Desktop'
+    if ($desktop -and $desktop.TrimEnd('\') -ieq $ordinary.TrimEnd('\')) { return @($desktop,$documents) }
+    # A redirected Desktop can be synced or unavailable; use the visible Documents folder.
+    return @($documents)
+}
+function Open-HelpNote([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return }
+    try {
+        $notepad = Join-Path $env:SystemRoot 'System32\notepad.exe'
+        $null = Start-Process -FilePath $notepad -ArgumentList ('"'+$Path+'"') -PassThru
+    } catch { Write-Host 'Open the help note at the visible path printed here.' }
+}
+function Save-VisibleHelpNote([string[]]$Lines) {
+    foreach ($destination in @(Get-HelpNoteFolders)) {
+        if (-not $destination) { continue }
         try {
-            Assert-PlainPath $base
-            $folder=Join-Path $base ('FinancialBrain-Help-'+[Guid]::NewGuid().ToString('N'))
-            $null=New-Item -ItemType Directory -Path $folder
-            $path=Join-Path $folder 'SEND-TO-INSTALLER.txt'
-            [IO.File]::WriteAllLines($path,$Lines,[Text.UTF8Encoding]::new($false))
+            $null = Assert-PlainPath $destination
+            $path = Join-Path $destination 'Financial Brain help note.txt'
+            $null = Assert-PlainPath $path
+            if (Test-Path -LiteralPath $path) {
+                # Preserve a prior note before replacing the visible copy.
+                if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { continue }
+                $backup = Join-Path $destination ('Financial Brain help note '+[Guid]::NewGuid().ToString('N')+'.txt')
+                [IO.File]::Move($path,$backup)
+            }
+            $file=[IO.File]::Open($path,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+            try {
+                $bytes=[Text.UTF8Encoding]::new($false).GetBytes(($Lines -join [Environment]::NewLine)+[Environment]::NewLine)
+                $file.Write($bytes,0,$bytes.Length)
+            } finally { $file.Dispose() }
             return $path
         } catch { }
     }
     return $null
 }
+function Save-SetupStopNote([string[]]$Lines) {
+    # Keep the original in the local temporary run folder, then add the visible copy.
+    $original = $null
+    try {
+        Assert-PlainPath $env:TEMP
+        $folder=Join-Path $env:TEMP ('FinancialBrain-Help-'+[Guid]::NewGuid().ToString('N'))
+        $null=New-Item -ItemType Directory -Path $folder
+        $original=Join-Path $folder 'SEND-TO-INSTALLER.txt'
+        [IO.File]::WriteAllLines($original,$Lines,[Text.UTF8Encoding]::new($false))
+    } catch { $original = $null }
+    $visible=Save-VisibleHelpNote $Lines
+    if ($visible) { return $visible }
+    return $original
+}
 function Write-StopNote {
     Write-Host $script:ClientStopMessage
     $lines=@('Financial Brain setup stopped.',('Stage: '+$script:Stage),'Launcher result: stopped (1)',('Last captured child exit: '+$(if ($null -eq $script:NativeExit) {'not available'} else {[string]$script:NativeExit})),('Next: '+$script:Next),'Share only this note with your installer if you choose.')
     $path=Save-SetupStopNote $lines
-    if ($path) { Write-Host ('Installer note: '+$path) }
+    if ($path) { Write-Host ('Installer note: '+$path); Open-HelpNote $path }
     else { Write-Host 'Installer note: SEND-TO-INSTALLER.txt could not be saved.' }
 }
 if ($FunctionsOnly) { return }
