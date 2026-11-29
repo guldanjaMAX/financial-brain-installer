@@ -4,7 +4,7 @@ $ErrorActionPreference='Stop'
 if($PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1){throw 'POWERSHELL_51_REQUIRED'}
 $count=0
 foreach($folder in @('source/setup-exe','tests','ci')){
- foreach($file in Get-ChildItem (Join-Path $Root $folder) -Filter '*.ps1' -File){
+ foreach($file in Get-ChildItem (Join-Path $Root $folder) -Filter '*.ps1' -File -Recurse){
   $tokens=$null;$errors=$null
   $null=[Management.Automation.Language.Parser]::ParseFile($file.FullName,[ref]$tokens,[ref]$errors)
   if($errors.Count){$errors | ForEach-Object {Write-Host $_.Message};throw ('PARSE_RED: '+$file.Name)}

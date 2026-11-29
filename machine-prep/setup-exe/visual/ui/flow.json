@@ -30,12 +30,13 @@
     "stopped": "Setup is paused. Your installer will help with the next step.",
     "waiting": "Waiting for setup.",
     "hostKeepOpen": "Keep both setup windows open until your installer confirms the next step.",
-    "hostPaused": "Setup is paused. Keep both setup windows open for your installer.",
-    "hostDidNotStart": "Setup has not started yet. Your installer will help.",
-    "hostProgressPaused": "Progress is paused. Keep both setup windows open for your installer.",
+    "hostPaused": "Setup is paused. Open SEND-TO-INSTALLER.txt with your installer. If the help note could not be saved, keep both setup windows open for review.",
+    "hostDidNotStart": "Setup has not started yet. Open SEND-TO-INSTALLER.txt with your installer. If the help note could not be saved, keep both setup windows open for review.",
+    "hostProgressPaused": "Progress is paused. Open SEND-TO-INSTALLER.txt with your installer. If the help note could not be saved, keep both setup windows open for review.",
     "detailsTitle": "Installer details",
     "preparationDetails": "This prepares Node, Git and Claude Code and sets up Financial Brain, including its local skill, bootstrap and PATH settings. Continue only for your first Brain here, with no existing or interrupted setup. Later account, payment, passkey and safety approvals stay separate.",
-    "welcomeEligibility": "For your first Brain on this computer. If setup has already started, your installer will help you continue it."
+    "welcomeEligibility": "For your first Brain on this computer. If setup has already started, your installer will help you continue it.",
+    "helpNote": "Open SEND-TO-INSTALLER.txt with your installer. Setup saves the help note on your Desktop or in Documents and opens it in the other window. If it could not be saved, keep that window open so your installer can review the next step."
   },
   "badges": [
     {
@@ -252,7 +253,7 @@
     "create": {
       "title": "Creating your Brain.",
       "intro": "",
-      "message": "A few quick questions appear in the window below. Your installer answers these; anything private is yours.",
+      "message": "Follow the questions in the original setup window while your Brain is created. Sign-ins, account choices and payment stay private.",
       "phase": 1,
       "state": "running",
       "minutes": null,
@@ -411,7 +412,7 @@
     "launcher-done": {
       "title": "Your setup is connected.",
       "intro": "Keep the setup window open for your next guided steps.",
-      "message": "Your accounts are connected and Claude is open. Your installer will help add your records and check your first answer.",
+      "message": "Setup checks are complete and Claude is open. Remaining files may continue in the background. Your installer will help check your first answer and add any records still missing.",
       "phase": 2,
       "state": "done",
       "minutes": null,
@@ -458,7 +459,8 @@
       "previewCompleted": [
         "tools",
         "kit"
-      ]
+      ],
+      "helpNote": true
     },
     "resume-review": {
       "title": "Review before resuming.",
@@ -482,15 +484,18 @@
       ]
     },
     "cloudflare": {
-      "title": "First, a few sign-ins.",
+      "title": "Your private Cloudflare sign-in.",
       "intro": "",
-      "message": "Sign in privately when the next window opens.",
+      "message": "Cloudflare sign-in opens during the next step. Pause sharing and recording. Continue when you are ready to sign in privately and choose the agreed account.",
       "phase": 1,
       "state": "handoff",
       "minutes": null,
-      "actions": [],
-      "support": "pending-product-hook",
-      "boundary": "product setup callback starts",
+      "actions": [
+        "continue",
+        "cancel"
+      ],
+      "support": "engine",
+      "boundary": "steps.ps1 Invoke-SetupFromPlan after original setup approval, before the unchanged setup command; readiness only",
       "terminal": false,
       "progressStage": "create",
       "allowedCompleted": [
@@ -605,7 +610,8 @@
       "previewCompleted": [
         "tools",
         "kit"
-      ]
+      ],
+      "helpNote": true
     },
     "bank": {
       "title": "Now, your bank.",
@@ -892,6 +898,70 @@
       ],
       "requiresAllCompleted": true,
       "recordProgress": true
+    },
+    "folder": {
+      "title": "Choose one folder.",
+      "intro": "",
+      "message": "Choose only the one agreed folder in the folder window. Its subfolders are included. Cancel lets you review continuing without a folder.",
+      "phase": 1,
+      "state": "running",
+      "minutes": null,
+      "actions": [],
+      "support": "engine",
+      "boundary": "steps.ps1 Select-SourceFolder before the original single-folder picker",
+      "terminal": false,
+      "progressStage": "create",
+      "allowedCompleted": [
+        "tools",
+        "kit"
+      ],
+      "previewCompleted": [
+        "tools",
+        "kit"
+      ]
+    },
+    "first-check-wait": {
+      "title": "Your Brain is finishing its first files.",
+      "intro": "",
+      "message": "This is normal for a new Brain. The first check can take up to 10 minutes. Keep both setup windows open; we check every few seconds.",
+      "phase": 1,
+      "state": "running",
+      "minutes": null,
+      "actions": [],
+      "support": "engine",
+      "boundary": "steps.ps1 Wait-FirstFilesReady entry; original monotonic 600-second deadline and health checks unchanged",
+      "terminal": false,
+      "progressStage": "create",
+      "allowedCompleted": [
+        "tools",
+        "kit"
+      ],
+      "previewCompleted": [
+        "tools",
+        "kit"
+      ]
+    },
+    "first-check-stop": {
+      "title": "The first check needs more time.",
+      "intro": "",
+      "message": "Your Brain is still finishing its first files after 10 minutes. Setup has paused. Open the help note with your installer before continuing here.",
+      "phase": 1,
+      "state": "stop",
+      "minutes": null,
+      "actions": [],
+      "support": "engine",
+      "boundary": "steps.ps1 Wait-FirstFilesReady exhausted the unchanged ten-minute deadline",
+      "terminal": false,
+      "progressStage": "create",
+      "allowedCompleted": [
+        "tools",
+        "kit"
+      ],
+      "previewCompleted": [
+        "tools",
+        "kit"
+      ],
+      "helpNote": true
     }
   },
   "engineEmits": [
@@ -912,7 +982,11 @@
     "connect-claude",
     "launcher-done",
     "stop",
-    "resume-review"
+    "resume-review",
+    "folder",
+    "cloudflare",
+    "first-check-wait",
+    "first-check-stop"
   ],
   "recordSteps": [
     {

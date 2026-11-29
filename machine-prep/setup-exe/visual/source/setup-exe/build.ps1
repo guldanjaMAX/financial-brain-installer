@@ -4,11 +4,15 @@ param([string]$Destination='', [string]$WebViewSdk='', [string]$DependencyPins='
 Set-StrictMode -Version 2.0
 $ErrorActionPreference='Stop'
 if (-not $Destination) { $Destination=Join-Path $PSScriptRoot 'dist' }
+. (Join-Path $PSScriptRoot 'engine-source.ps1')
+$liveEngine=Assert-VisualEngineSource $PSScriptRoot
 . (Join-Path $PSScriptRoot 'setup.ps1') -FunctionsOnly
 Assert-SetupPins
 $csc=Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 if (-not (Test-Path -LiteralPath $csc -PathType Leaf)) { throw 'BUILD_CSC_MISSING' }
 $null=New-Item -ItemType Directory -Path $Destination -Force
+$stagedEngine=Join-Path $Destination 'engine-setup.ps1'
+Copy-Item -LiteralPath $liveEngine -Destination $stagedEngine
 $flowPath=Join-Path (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) 'ui\flow.json'
 $flow=Get-Content -LiteralPath $flowPath -Raw -Encoding UTF8 | ConvertFrom-Json
 $version=[string]$flow.version
@@ -17,7 +21,7 @@ $exe=Join-Path $Destination ('FinancialBrainSetup-'+$version+'.exe')
 if (Test-Path -LiteralPath $exe) { throw 'BUILD_DESTINATION_EXISTS' }
 $args=@('/nologo','/target:exe','/main:Program','/platform:x64','/optimize+',('/out:'+$exe),
     ('/win32manifest:'+(Join-Path $PSScriptRoot 'app.manifest')),
-    ('/resource:'+(Join-Path $PSScriptRoot 'setup.ps1')+',setup.ps1'),
+    ('/resource:'+$stagedEngine+',setup.ps1'),
     '/reference:System.Web.Extensions.dll','/reference:System.IO.Compression.dll','/reference:System.IO.Compression.FileSystem.dll')
 if (-not $TextOnly) {
     # Reviewed SDK DLLs are explicit build inputs; absent pins are never guessed.
@@ -35,8 +39,10 @@ if (-not $TextOnly) {
     if(Test-Path -LiteralPath $bundle){throw 'BUILD_BUNDLE_EXISTS'}
     $null=New-Item -ItemType Directory -Path $bundle
     Copy-Item -LiteralPath (Split-Path $flowPath -Parent) -Destination (Join-Path $bundle 'ui') -Recurse
-    foreach($name in @('setup.ps1','visual-bridge.ps1','update.ps1')) {Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination (Join-Path $bundle $name)}
+    foreach($name in @('setup.ps1','visual-bridge.ps1','update.ps1','engine-observer.ps1','engine-hooks.json','visual-numbered.ps1')) {Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination (Join-Path $bundle $name)}
     foreach($name in $files) {Copy-Item -LiteralPath (Join-Path $WebViewSdk $name) -Destination (Join-Path $bundle $name)}
+    $null=New-Item -ItemType Directory -Path (Join-Path $bundle 'engine')
+    Copy-Item -LiteralPath $stagedEngine -Destination (Join-Path $bundle 'engine\setup.ps1')
     $hostDll=Join-Path $bundle 'VisualHost.dll'
     & $csc /nologo /target:library /platform:x64 /optimize+ ('/out:'+$hostDll) /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll ('/reference:'+(Join-Path $WebViewSdk 'Microsoft.Web.WebView2.Core.dll')) ('/reference:'+(Join-Path $WebViewSdk 'Microsoft.Web.WebView2.WinForms.dll')) (Join-Path $PSScriptRoot 'VisualHost.cs')
     if ($LASTEXITCODE -ne 0) { throw 'BUILD_VISUAL_HOST_FAILED' }

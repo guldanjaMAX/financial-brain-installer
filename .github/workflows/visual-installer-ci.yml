@@ -2,6 +2,11 @@ name: visual-installer-ci
 run-name: visual installer ${{ github.sha }}
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - 'machine-prep/setup-exe/**'
+      - '.github/workflows/visual-installer-ci.yml'
   workflow_dispatch:
 
 permissions:

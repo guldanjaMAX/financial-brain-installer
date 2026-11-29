@@ -18,7 +18,7 @@ $SmokeRun = $null
 $SmokeNode = Join-Path $env:ProgramFiles 'nodejs\node.exe'
 $SmokeGit = Join-Path $env:LOCALAPPDATA 'Programs\Git\cmd\git.exe'
 $SmokeClaude = Join-Path $env:USERPROFILE '.local\bin\claude.exe'
-$SmokeSource = Join-Path $PSScriptRoot 'setup.ps1'
+$SmokeSource = Join-Path $PSScriptRoot 'engine\setup.ps1'
 $SmokeExe = Join-Path $SmokeRoot 'FinancialBrainSetup-0.4.36.exe'
 $SmokeBasePath = @($env:SystemRoot, (Join-Path $env:SystemRoot 'System32'), (Join-Path $env:SystemRoot 'System32\Wbem'), (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0')) -join ';'
 function Write-SmokeLog([string]$Line) {
@@ -85,7 +85,7 @@ try {
     $reviewText = [IO.File]::ReadAllText($SmokeSource).Replace("`r`n", "`n")
     $reviewSha = [Security.Cryptography.SHA256]::Create()
     try { $reviewHash = ([BitConverter]::ToString($reviewSha.ComputeHash([Text.Encoding]::UTF8.GetBytes($reviewText)))).Replace('-', '').ToLowerInvariant() } finally { $reviewSha.Dispose() }
-    Assert-Smoke ($reviewHash -ceq 'f4e5b0e4ef26b34425b6433c576c811a0a9f2b25bca589db5b447dc98a24bb3d') 'SMOKE_REVIEWED_SOURCE_HASH'
+    Assert-Smoke ($reviewHash -ceq 'c825ea22b046c0601c6cc55a64680ce8ed320819ecb6a46ba3490ac01414426d') 'SMOKE_REVIEWED_SOURCE_HASH'
     . $SmokeSource -FunctionsOnly
     Assert-SetupPins
     $SmokeExpectedFiles = @($script:BundleFiles)

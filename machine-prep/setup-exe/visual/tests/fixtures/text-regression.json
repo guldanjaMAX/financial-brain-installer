@@ -1,0 +1,14 @@
+{
+  "base": "c07ad6b91a8eb82390ca2ac4bf3823d26dd4e807",
+  "text_signing_job_sha256": "ec4c19bcc3b8c7d41c4bd4df554e8c2bab3463f19d37b47d55074f9cc975a918",
+  "unchanged_files": {
+    ".github/workflows/setup-exe-smoke.yml": "de179405fe05237ed9d4c202dae9947287130d07271761dc2d39e7717ca90cc8",
+    "machine-prep/setup-exe/FinancialBrainSetup.cs": "ccf889bb0b84b085add51722c526d7bf882e1d52786779749e311b20798f6ef1",
+    "machine-prep/setup-exe/PIN-SOURCES.md": "3c5bd0e7b9cedbe302c4a7ac3132685831cd0f1f932ce6eeef05764ebc3ec7fc",
+    "machine-prep/setup-exe/app.manifest": "3641323bc476dd4d8a13bb90eac7b818d691a95b9f9dc04505f5673482e8c959",
+    "machine-prep/setup-exe/build.ps1": "891e1d989f8bc7eb1088bb4e8d03f810cf0370e0909f7bc0d4c3d092acf1ad3b",
+    "machine-prep/setup-exe/self-test.ps1": "c5246c42ccf4f52f6478c9dd61a31ebf351aeb6239dc4ec84ef048988b824698",
+    "machine-prep/setup-exe/setup-exe-smoke.ps1": "a58fed971f55910c58ec3e4262b4f8a673e6c21e0dd57b79d3a34d2d37eae9dd",
+    "machine-prep/setup-exe/setup.ps1": "c825ea22b046c0601c6cc55a64680ce8ed320819ecb6a46ba3490ac01414426d"
+  }
+}

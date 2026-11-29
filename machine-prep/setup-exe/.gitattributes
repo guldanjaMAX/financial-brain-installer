@@ -1,0 +1,2 @@
+# Observer pins require the same live engine bytes on every build host.
+setup.ps1 -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol

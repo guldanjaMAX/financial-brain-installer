@@ -1,0 +1,290 @@
+{
+  "schema": 1,
+  "layout": "repository-relative",
+  "files": [
+    {
+      "source": ".github/workflows/setup-exe-signing.yml",
+      "destination": ".github/workflows/setup-exe-signing.yml"
+    },
+    {
+      "source": ".github/workflows/visual-installer-ci.yml",
+      "destination": ".github/workflows/visual-installer-ci.yml"
+    },
+    {
+      "source": "machine-prep/setup-exe/.gitattributes",
+      "destination": "machine-prep/setup-exe/.gitattributes"
+    },
+    {
+      "source": "machine-prep/setup-exe/setup.ps1",
+      "destination": "machine-prep/setup-exe/setup.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/.gitattributes",
+      "destination": "machine-prep/setup-exe/visual/.gitattributes"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/CI-RUN.md",
+      "destination": "machine-prep/setup-exe/visual/CI-RUN.md"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/NATIVE-RERUN.md",
+      "destination": "machine-prep/setup-exe/visual/NATIVE-RERUN.md"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/UPDATING.md",
+      "destination": "machine-prep/setup-exe/visual/UPDATING.md"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/WEBVIEW2-SDK.md",
+      "destination": "machine-prep/setup-exe/visual/WEBVIEW2-SDK.md"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/ci/OFFICIAL-SOURCES.md",
+      "destination": "machine-prep/setup-exe/visual/ci/OFFICIAL-SOURCES.md"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/ci/build-signed-candidate.ps1",
+      "destination": "machine-prep/setup-exe/visual/ci/build-signed-candidate.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/ci/check-ps51.py",
+      "destination": "machine-prep/setup-exe/visual/ci/check-ps51.py"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/ci/child-process.ps1",
+      "destination": "machine-prep/setup-exe/visual/ci/child-process.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/ci/ensure-webview-runtime.ps1",
+      "destination": "machine-prep/setup-exe/visual/ci/ensure-webview-runtime.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/ci/prepare-signed-smoke.ps1",
+      "destination": "machine-prep/setup-exe/visual/ci/prepare-signed-smoke.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/ci/result-policy.ps1",
+      "destination": "machine-prep/setup-exe/visual/ci/result-policy.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/ci/run-windows-ci.ps1",
+      "destination": "machine-prep/setup-exe/visual/ci/run-windows-ci.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/ci/runtime-installer.lock.example.json",
+      "destination": "machine-prep/setup-exe/visual/ci/runtime-installer.lock.example.json"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/ci/signed-candidate-policy.ps1",
+      "destination": "machine-prep/setup-exe/visual/ci/signed-candidate-policy.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/ci/signed-smoke.ps1",
+      "destination": "machine-prep/setup-exe/visual/ci/signed-smoke.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/ci/stage-runner.ps1",
+      "destination": "machine-prep/setup-exe/visual/ci/stage-runner.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/ci/webview-package-policy.ps1",
+      "destination": "machine-prep/setup-exe/visual/ci/webview-package-policy.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/source/setup-exe/FinancialBrainSetup.cs",
+      "destination": "machine-prep/setup-exe/visual/source/setup-exe/FinancialBrainSetup.cs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/source/setup-exe/VisualHost.cs",
+      "destination": "machine-prep/setup-exe/visual/source/setup-exe/VisualHost.cs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/source/setup-exe/VisualLauncher.cs",
+      "destination": "machine-prep/setup-exe/visual/source/setup-exe/VisualLauncher.cs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/source/setup-exe/app.manifest",
+      "destination": "machine-prep/setup-exe/visual/source/setup-exe/app.manifest"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/source/setup-exe/build.ps1",
+      "destination": "machine-prep/setup-exe/visual/source/setup-exe/build.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/source/setup-exe/engine-hooks.json",
+      "destination": "machine-prep/setup-exe/visual/source/setup-exe/engine-hooks.json"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/source/setup-exe/engine-observer.ps1",
+      "destination": "machine-prep/setup-exe/visual/source/setup-exe/engine-observer.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/source/setup-exe/engine-source.ps1",
+      "destination": "machine-prep/setup-exe/visual/source/setup-exe/engine-source.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/source/setup-exe/engine/setup.ps1",
+      "destination": "machine-prep/setup-exe/visual/source/setup-exe/engine/setup.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/source/setup-exe/prepare-webview-sdk.ps1",
+      "destination": "machine-prep/setup-exe/visual/source/setup-exe/prepare-webview-sdk.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/source/setup-exe/self-test.ps1",
+      "destination": "machine-prep/setup-exe/visual/source/setup-exe/self-test.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/source/setup-exe/setup-exe-smoke.ps1",
+      "destination": "machine-prep/setup-exe/visual/source/setup-exe/setup-exe-smoke.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/source/setup-exe/setup.ps1",
+      "destination": "machine-prep/setup-exe/visual/source/setup-exe/setup.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/source/setup-exe/update.ps1",
+      "destination": "machine-prep/setup-exe/visual/source/setup-exe/update.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/source/setup-exe/verify-ui-bundle.ps1",
+      "destination": "machine-prep/setup-exe/visual/source/setup-exe/verify-ui-bundle.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/source/setup-exe/verify-webview-sdk.ps1",
+      "destination": "machine-prep/setup-exe/visual/source/setup-exe/verify-webview-sdk.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/source/setup-exe/visual-bridge.ps1",
+      "destination": "machine-prep/setup-exe/visual/source/setup-exe/visual-bridge.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/source/setup-exe/visual-numbered.ps1",
+      "destination": "machine-prep/setup-exe/visual/source/setup-exe/visual-numbered.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/child-process-self-test.ps1",
+      "destination": "machine-prep/setup-exe/visual/tests/child-process-self-test.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/ci-policy-self-test.ps1",
+      "destination": "machine-prep/setup-exe/visual/tests/ci-policy-self-test.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/engine-source-self-test.ps1",
+      "destination": "machine-prep/setup-exe/visual/tests/engine-source-self-test.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/engine-visual-self-test.ps1",
+      "destination": "machine-prep/setup-exe/visual/tests/engine-visual-self-test.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/fallback-self-test.ps1",
+      "destination": "machine-prep/setup-exe/visual/tests/fallback-self-test.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/fixtures/engine/start.ps1",
+      "destination": "machine-prep/setup-exe/visual/tests/fixtures/engine/start.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/fixtures/engine/steps.ps1",
+      "destination": "machine-prep/setup-exe/visual/tests/fixtures/engine/steps.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/fixtures/text-regression.json",
+      "destination": "machine-prep/setup-exe/visual/tests/fixtures/text-regression.json"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/host-script-self-test.cjs",
+      "destination": "machine-prep/setup-exe/visual/tests/host-script-self-test.cjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/integration-self-test.cjs",
+      "destination": "machine-prep/setup-exe/visual/tests/integration-self-test.cjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/package-lock-self-test.ps1",
+      "destination": "machine-prep/setup-exe/visual/tests/package-lock-self-test.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/parser-self-test.ps1",
+      "destination": "machine-prep/setup-exe/visual/tests/parser-self-test.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/protocol-self-test.ps1",
+      "destination": "machine-prep/setup-exe/visual/tests/protocol-self-test.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/r2-self-test.cjs",
+      "destination": "machine-prep/setup-exe/visual/tests/r2-self-test.cjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/r5-self-test.cjs",
+      "destination": "machine-prep/setup-exe/visual/tests/r5-self-test.cjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/real-engine-self-test.ps1",
+      "destination": "machine-prep/setup-exe/visual/tests/real-engine-self-test.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/real-path-self-test.cjs",
+      "destination": "machine-prep/setup-exe/visual/tests/real-path-self-test.cjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/render-mode-self-test.ps1",
+      "destination": "machine-prep/setup-exe/visual/tests/render-mode-self-test.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/render-states.cjs",
+      "destination": "machine-prep/setup-exe/visual/tests/render-states.cjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/route-a-self-test.py",
+      "destination": "machine-prep/setup-exe/visual/tests/route-a-self-test.py"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/sdk-self-test.ps1",
+      "destination": "machine-prep/setup-exe/visual/tests/sdk-self-test.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/signed-candidate-policy-self-test.ps1",
+      "destination": "machine-prep/setup-exe/visual/tests/signed-candidate-policy-self-test.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/state-fixtures.json",
+      "destination": "machine-prep/setup-exe/visual/tests/state-fixtures.json"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/ui-self-test.cjs",
+      "destination": "machine-prep/setup-exe/visual/tests/ui-self-test.cjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/update-self-test.ps1",
+      "destination": "machine-prep/setup-exe/visual/tests/update-self-test.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/ui-manifest.json",
+      "destination": "machine-prep/setup-exe/visual/ui-manifest.json"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/ui/app.css",
+      "destination": "machine-prep/setup-exe/visual/ui/app.css"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/ui/app.js",
+      "destination": "machine-prep/setup-exe/visual/ui/app.js"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/ui/flow.json",
+      "destination": "machine-prep/setup-exe/visual/ui/flow.json"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/ui/index.html",
+      "destination": "machine-prep/setup-exe/visual/ui/index.html"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/webview2-sdk.lock.example.json",
+      "destination": "machine-prep/setup-exe/visual/webview2-sdk.lock.example.json"
+    }
+  ]
+}

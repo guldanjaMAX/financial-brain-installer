@@ -1,0 +1,4 @@
+# Engine pins are byte identities, including the original line endings.
+source/setup-exe/engine/setup.ps1 -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+tests/fixtures/engine/start.ps1 -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+tests/fixtures/engine/steps.ps1 -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol

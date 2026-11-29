@@ -22,8 +22,8 @@ test('records sequence never loses ticks and ready requires every record stage',
  assert.ok(ready.completed.includes('bank'));
  for(const id of ready.completed)assert.equal(ui.validate(flow,{...ready,completed:ready.completed.filter(x=>x!==id)}),false,id);
 });
-test('all 33 fixtures match declared completions and their current stage',()=>{
- assert.equal(states.length,33);
+test('all 36 fixtures match declared completions and their current stage',()=>{
+ assert.equal(states.length,36);
  for(const e of states){const s=flow.screens[e.step];assert.deepEqual(e.completed,s.previewCompleted);assert.equal(ui.validate(flow,e),true,e.step);
   if(e.step==='welcome'||e.state==='stop')continue;
   const html=ui.render(flow,e),stage=ui.stepsFor(flow,s).find(t=>t.id===s.progressStage);
@@ -59,7 +59,7 @@ test('native capture measures visible action and headline with red and green con
 test('all four viewport sizes and native receipt policies stay in sync',()=>{
  for(const text of ['new Size(1366,768)','new Size(1280,800)','new Size(1920,1080)','new Size(390,844)'])assert.ok(host.includes(text),text);
  const render=fs.readFileSync(path.join(root,'tests/render-mode-self-test.ps1'),'utf8');assert.match(render,/Count\*4/);assert.match(render,/@\(1280,1366,1920,390\)/);
- assert.match(fs.readFileSync(path.join(root,'tests/fallback-self-test.ps1'),'utf8'),/count -eq 132/);
+ assert.match(fs.readFileSync(path.join(root,'tests/fallback-self-test.ps1'),'utf8'),/count -eq \$expected/);
 });
 console.log(`SUMMARY ${passed}/${passed+failed} passed`);process.exitCode=failed?1:0;
 if(process.argv.includes('--write-preview')&&!failed){
@@ -74,5 +74,5 @@ if(process.argv.includes('--write-preview')&&!failed){
   rows.push(`| ${e.step} | ${s.title} | ${current(e)||'No active stage'} | ${e.completed.length} / ${steps.length} |`);
  }
  fs.writeFileSync(path.resolve(root,'../SCREEN-AUDIT.md'),rows.join('\n')+'\n');
- console.log('PASS wrote 33 script-free production HTML previews; no browser launched');
+ console.log(`PASS wrote ${states.length} script-free production HTML previews; no browser launched`);
 }

@@ -25,6 +25,7 @@
   if(e.step!=='welcome' && s.intro) html+=`<p class="intro">${escape(s.intro)}</p>`;
   html+=`<p class="intro screen-message" role="status">${escape(e.message)}</p>`;
   if(e.step==='welcome') html+=`<p class="session-note welcome-eligibility">${escape(c.welcomeEligibility)}</p>`;
+  if(e.state==='stop') html+=`<p class="help-note" role="note">${escape(c.helpNote)}</p>`;
   // Keep consent before reassurance and expandable content at every window size.
   if(e.actions.length) html+=`<div class="actions">${e.actions.map(a=>`<button type="button" class="${a==='continue'?'primary':'secondary'}" data-action="${escape(a)}">${escape(e.step==='welcome'&&a==='continue'?c.consent:c[a])}</button>`).join('')}</div>`;
   if(e.step==='welcome') {

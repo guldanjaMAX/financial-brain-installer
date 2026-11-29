@@ -95,7 +95,7 @@ internal static class Program
                 return 2;
             }
             // Never restart after handing ownership to the host. It could already own a live engine.
-            if (enteredHost) { Console.WriteLine("Setup paused. Keep the original console for review."); return 1; }
+            if (enteredHost) { Console.WriteLine("Setup paused. Open SEND-TO-INSTALLER.txt with your installer. If the help note could not be saved, keep the original console open for review."); return 1; }
             Console.WriteLine("Opening the original setup console.");
             ClearBridgeEnvironment();
             return LegacyProgram.Run();

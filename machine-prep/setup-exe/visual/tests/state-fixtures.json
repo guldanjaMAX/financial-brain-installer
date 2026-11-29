@@ -2,7 +2,7 @@
   {
     "protocol": 1,
     "seq": 1,
-    "id": "fixture-event",
+    "id": "fixture-welcome",
     "phase": 0,
     "step": "welcome",
     "minutes": 105,
@@ -17,7 +17,7 @@
   {
     "protocol": 1,
     "seq": 1,
-    "id": "fixture-event",
+    "id": "fixture-node",
     "phase": 0,
     "step": "node",
     "minutes": 105,
@@ -29,7 +29,7 @@
   {
     "protocol": 1,
     "seq": 1,
-    "id": "fixture-event",
+    "id": "fixture-git",
     "phase": 0,
     "step": "git",
     "minutes": 105,
@@ -41,7 +41,7 @@
   {
     "protocol": 1,
     "seq": 1,
-    "id": "fixture-event",
+    "id": "fixture-tool-claude",
     "phase": 0,
     "step": "tool-claude",
     "minutes": 105,
@@ -53,7 +53,7 @@
   {
     "protocol": 1,
     "seq": 1,
-    "id": "fixture-event",
+    "id": "fixture-kit",
     "phase": 0,
     "step": "kit",
     "minutes": 95,
@@ -67,7 +67,7 @@
   {
     "protocol": 1,
     "seq": 1,
-    "id": "fixture-event",
+    "id": "fixture-ready",
     "phase": 0,
     "step": "ready",
     "minutes": 105,
@@ -82,7 +82,7 @@
   {
     "protocol": 1,
     "seq": 1,
-    "id": "fixture-event",
+    "id": "fixture-claude",
     "phase": 1,
     "step": "claude",
     "minutes": 105,
@@ -94,7 +94,7 @@
   {
     "protocol": 1,
     "seq": 1,
-    "id": "fixture-event",
+    "id": "fixture-claude-wait",
     "phase": 1,
     "step": "claude-wait",
     "minutes": 105,
@@ -106,12 +106,12 @@
   {
     "protocol": 1,
     "seq": 1,
-    "id": "fixture-event",
+    "id": "fixture-create",
     "phase": 1,
     "step": "create",
     "minutes": 90,
     "state": "running",
-    "message": "A few quick questions appear in the window below. Your installer answers these; anything private is yours.",
+    "message": "Follow the questions in the original setup window while your Brain is created. Sign-ins, account choices and payment stay private.",
     "completed": [
       "tools",
       "kit"
@@ -121,7 +121,7 @@
   {
     "protocol": 1,
     "seq": 1,
-    "id": "fixture-event",
+    "id": "fixture-google",
     "phase": 1,
     "step": "google",
     "minutes": 25,
@@ -137,7 +137,7 @@
   {
     "protocol": 1,
     "seq": 1,
-    "id": "fixture-event",
+    "id": "fixture-google-wait",
     "phase": 1,
     "step": "google-wait",
     "minutes": 25,
@@ -153,7 +153,7 @@
   {
     "protocol": 1,
     "seq": 1,
-    "id": "fixture-event",
+    "id": "fixture-passkey",
     "phase": 1,
     "step": "passkey",
     "minutes": 90,
@@ -168,7 +168,7 @@
   {
     "protocol": 1,
     "seq": 1,
-    "id": "fixture-event",
+    "id": "fixture-passkey-wait",
     "phase": 1,
     "step": "passkey-wait",
     "minutes": 90,
@@ -183,7 +183,7 @@
   {
     "protocol": 1,
     "seq": 1,
-    "id": "fixture-event",
+    "id": "fixture-check",
     "phase": 2,
     "step": "check",
     "minutes": 90,
@@ -198,7 +198,7 @@
   {
     "protocol": 1,
     "seq": 1,
-    "id": "fixture-event",
+    "id": "fixture-connect-claude",
     "phase": 1,
     "step": "connect-claude",
     "minutes": 10,
@@ -215,12 +215,12 @@
   {
     "protocol": 1,
     "seq": 1,
-    "id": "fixture-event",
+    "id": "fixture-launcher-done",
     "phase": 2,
     "step": "launcher-done",
     "minutes": null,
     "state": "done",
-    "message": "Your accounts are connected and Claude is open. Your installer will help add your records and check your first answer.",
+    "message": "Setup checks are complete and Claude is open. Remaining files may continue in the background. Your installer will help check your first answer and add any records still missing.",
     "completed": [
       "tools",
       "kit",
@@ -233,7 +233,7 @@
   {
     "protocol": 1,
     "seq": 1,
-    "id": "fixture-event",
+    "id": "fixture-stop",
     "phase": 2,
     "step": "stop",
     "minutes": 90,
@@ -248,7 +248,7 @@
   {
     "protocol": 1,
     "seq": 1,
-    "id": "fixture-event",
+    "id": "fixture-resume-review",
     "phase": 1,
     "step": "resume-review",
     "minutes": 90,
@@ -263,22 +263,25 @@
   {
     "protocol": 1,
     "seq": 1,
-    "id": "fixture-event",
+    "id": "fixture-cloudflare",
     "phase": 1,
     "step": "cloudflare",
     "minutes": 90,
     "state": "handoff",
-    "message": "Sign in privately when the next window opens.",
+    "message": "Cloudflare sign-in opens during the next step. Pause sharing and recording. Continue when you are ready to sign in privately and choose the agreed account.",
     "completed": [
       "tools",
       "kit"
     ],
-    "actions": []
+    "actions": [
+      "continue",
+      "cancel"
+    ]
   },
   {
     "protocol": 1,
     "seq": 1,
-    "id": "fixture-event",
+    "id": "fixture-cloudflare-wait",
     "phase": 1,
     "step": "cloudflare-wait",
     "minutes": 90,
@@ -293,7 +296,7 @@
   {
     "protocol": 1,
     "seq": 1,
-    "id": "fixture-event",
+    "id": "fixture-cloudflare-timeout",
     "phase": 1,
     "step": "cloudflare-timeout",
     "minutes": 90,
@@ -308,7 +311,7 @@
   {
     "protocol": 1,
     "seq": 1,
-    "id": "fixture-event",
+    "id": "fixture-account",
     "phase": 1,
     "step": "account",
     "minutes": 90,
@@ -323,7 +326,7 @@
   {
     "protocol": 1,
     "seq": 1,
-    "id": "fixture-event",
+    "id": "fixture-plan-check",
     "phase": 1,
     "step": "plan-check",
     "minutes": 90,
@@ -338,7 +341,7 @@
   {
     "protocol": 1,
     "seq": 1,
-    "id": "fixture-event",
+    "id": "fixture-plan-stop",
     "phase": 1,
     "step": "plan-stop",
     "minutes": 90,
@@ -353,7 +356,7 @@
   {
     "protocol": 1,
     "seq": 1,
-    "id": "fixture-event",
+    "id": "fixture-bank",
     "phase": 1,
     "step": "bank",
     "minutes": null,
@@ -371,7 +374,7 @@
   {
     "protocol": 1,
     "seq": 1,
-    "id": "fixture-event",
+    "id": "fixture-bank-wait",
     "phase": 1,
     "step": "bank-wait",
     "minutes": null,
@@ -389,7 +392,7 @@
   {
     "protocol": 1,
     "seq": 1,
-    "id": "fixture-event",
+    "id": "fixture-walk-away",
     "phase": 2,
     "step": "walk-away",
     "minutes": null,
@@ -407,7 +410,7 @@
   {
     "protocol": 1,
     "seq": 1,
-    "id": "fixture-event",
+    "id": "fixture-history",
     "phase": 2,
     "step": "history",
     "minutes": null,
@@ -425,7 +428,7 @@
   {
     "protocol": 1,
     "seq": 1,
-    "id": "fixture-event",
+    "id": "fixture-network",
     "phase": 2,
     "step": "network",
     "minutes": null,
@@ -443,7 +446,7 @@
   {
     "protocol": 1,
     "seq": 1,
-    "id": "fixture-event",
+    "id": "fixture-resumed",
     "phase": 2,
     "step": "resumed",
     "minutes": null,
@@ -461,7 +464,7 @@
   {
     "protocol": 1,
     "seq": 1,
-    "id": "fixture-event",
+    "id": "fixture-documents",
     "phase": 2,
     "step": "documents",
     "minutes": null,
@@ -480,7 +483,7 @@
   {
     "protocol": 1,
     "seq": 1,
-    "id": "fixture-event",
+    "id": "fixture-email",
     "phase": 2,
     "step": "email",
     "minutes": null,
@@ -500,7 +503,7 @@
   {
     "protocol": 1,
     "seq": 1,
-    "id": "fixture-event",
+    "id": "fixture-done",
     "phase": 2,
     "step": "done",
     "minutes": null,
@@ -515,6 +518,51 @@
       "bank",
       "documents",
       "email"
+    ],
+    "actions": []
+  },
+  {
+    "protocol": 1,
+    "seq": 1,
+    "id": "fixture-folder",
+    "phase": 1,
+    "step": "folder",
+    "minutes": 90,
+    "state": "running",
+    "message": "Choose only the one agreed folder in the folder window. Its subfolders are included. Cancel lets you review continuing without a folder.",
+    "completed": [
+      "tools",
+      "kit"
+    ],
+    "actions": []
+  },
+  {
+    "protocol": 1,
+    "seq": 1,
+    "id": "fixture-first-check-wait",
+    "phase": 1,
+    "step": "first-check-wait",
+    "minutes": 90,
+    "state": "running",
+    "message": "This is normal for a new Brain. The first check can take up to 10 minutes. Keep both setup windows open; we check every few seconds.",
+    "completed": [
+      "tools",
+      "kit"
+    ],
+    "actions": []
+  },
+  {
+    "protocol": 1,
+    "seq": 1,
+    "id": "fixture-first-check-stop",
+    "phase": 1,
+    "step": "first-check-stop",
+    "minutes": 90,
+    "state": "stop",
+    "message": "Your Brain is still finishing its first files after 10 minutes. Setup has paused. Open the help note with your installer before continuing here.",
+    "completed": [
+      "tools",
+      "kit"
     ],
     "actions": []
   }

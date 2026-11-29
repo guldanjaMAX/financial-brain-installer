@@ -1,0 +1,735 @@
+# Windows PowerShell 5.1. Preparation and automatic stage handoff; product approvals stay interactive.
+[CmdletBinding()]
+param(
+    [switch]$Reopen,
+    [switch]$SetupConsent,
+    [ValidateSet('fable', 'opus')][string]$Model = 'fable',
+    [switch]$FunctionsOnly
+)
+Set-StrictMode -Version 2.0
+$ErrorActionPreference = 'Stop'
+$script:Stage = 'preparation'
+$script:FailureNext = 'Ask your installer to check this preparation step before trying again.'
+$script:FailureMinutes = 'about 5 minutes to review; repair time varies'
+$script:ClientStopMessage='Setup paused; keep this window open while your installer reviews the support note.'
+$script:AdvisoryNotes=@()
+$script:ProductFailureNotes=@()
+$script:NativeExit = $null
+$script:Run = $null
+$script:ResumeChecks=0
+$script:Payload = @(
+    '1-Start-here.cmd',
+    '2-Create-my-Brain.cmd',
+    '3-Connect-Google.cmd',
+    '4-Connect-Claude.cmd',
+    'start.ps1',
+    'steps.ps1',
+    'What each file does.txt',
+    'START-HERE.txt',
+    'brain-installer-0.4.36.tgz',
+    'brain-installer-0.4.36-runtime-identity.json',
+    'company-google.mjs',
+    'pre-session-check.mjs',
+    'google-desktop-client.json'
+)
+$script:Pins = @{
+    'google-desktop-client.json' = '044b3fe0bd9626ef850ead60264bda77be3da60b171c07743b0104777cff4d21'
+    'START-HERE.txt' = '755685ce46ac44761380841a2fa5486aa98fe7d5d08f3179a4bcf509bb916099'
+    'brain-installer-0.4.36.tgz' = '157caa0bfc42a0c1375c383914b290a6518d48cd7b71d9c524e00162c812c88e'
+    'brain-installer-0.4.36-runtime-identity.json' = '885a2bc53a6ad9efd0d2a5ac46068b7a034e05df74f95f4d9ab493480b475d7d'
+    'company-google.mjs' = 'e445bf75d83e0b57914cc137b02f6f2b09c4823077b90fbca37ab6c9fdb92e28'
+    'pre-session-check.mjs' = '26cbd5f531243ae22c5f2b68b66a65b3b8c1f56ace532b993efd2ebeeee96a74'
+}
+function Set-Step([string]$Id, [string]$Line, [string]$Next) {
+    $script:Stage = $Id
+    $script:FailureNext = $Next
+    if ($Id -ceq 'computer') { Write-Host $Line }
+}
+function Assert-LocalPath([string]$Path) {
+    if ($Path -notmatch '^[A-Za-z]:[\\/]' -or $Path -match '[\r\n]') { throw 'LOCAL_PATH_REQUIRED' }
+    $full = [IO.Path]::GetFullPath($Path)
+    $cursor = $full
+    while ($cursor) {
+        if (Test-Path -LiteralPath $cursor) {
+            $item = Get-Item -LiteralPath $cursor -Force
+            if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'REPARSE_PATH' }
+        }
+        $parent = Split-Path -Path $cursor -Parent
+        if ($parent -eq $cursor) { break }
+        $cursor = $parent
+    }
+    return $full
+}
+function Test-SystemFacts($Facts) {
+    $reached = New-Object 'System.Collections.Generic.List[string]'
+    $issues = New-Object 'System.Collections.Generic.List[object]'
+    $checks = @(
+        @('windows', ($Facts.WindowsMajor -ge 10), 'Use an x64 Windows 10 or newer PC; see https://www.microsoft.com/windows (preparation time varies).'),
+        @('architecture', $Facts.X64, 'Use an x64 Windows PC, not an ARM PC; see https://www.microsoft.com/windows (preparation time varies).'),
+        @('elevated', (-not $Facts.Elevated), 'Close this window. Open Financial Brain Setup normally, without Run as administrator (about 1 minute).'),
+        @('node', $Facts.NodeReady, 'Run Financial Brain Setup again from financialbrain.ai/install'),
+        @('git', $Facts.GitReady, 'Run Financial Brain Setup again from financialbrain.ai/install'),
+        @('free-space', ($Facts.FreeBytes -ge 2GB), 'Ask your administrator to free at least 2 GiB on the drive holding your Windows app files, then reopen Financial Brain Setup (time varies).')
+    )
+    foreach ($check in $checks) {
+        $reached.Add([string]$check[0])
+        if (-not [bool]$check[1]) { $issues.Add([pscustomobject]@{ Id = $check[0]; Next = $check[2] }) }
+    }
+    return [pscustomobject]@{ Ready = $issues.Count -eq 0; Reached = @($reached.ToArray()); Issues = @($issues.ToArray()) }
+}
+function Test-ClientFiles([string]$Folder, [switch]$AllowRunFiles) {
+    $null = Assert-LocalPath $Folder
+    if (-not $AllowRunFiles) {
+        $entries = @(Get-ChildItem -LiteralPath $Folder -Force)
+        if ($entries.Count -ne ($script:Payload.Count + 1)) { throw 'CLIENT_FILE_COUNT' }
+        foreach ($entry in $entries) {
+            if ($entry.PSIsContainer -or ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+                (@($script:Payload) + @('SHA256SUMS')) -cnotcontains $entry.Name) { throw 'CLIENT_FILE_TYPE' }
+        }
+    }
+    $checksumPath = Join-Path $Folder 'SHA256SUMS'
+    $null = Assert-LocalPath $checksumPath
+    $rows = @(Get-Content -LiteralPath $checksumPath)
+    if ($rows.Count -ne $script:Payload.Count) { throw 'CHECKSUM_COUNT' }
+    $seen = @()
+    foreach ($row in $rows) {
+        $match = [regex]::Match($row, '^([0-9a-f]{64})  (.+)$')
+        if (-not $match.Success) { throw 'CHECKSUM_FORMAT' }
+        $name = $match.Groups[2].Value
+        if ($script:Payload -cnotcontains $name -or $seen -ccontains $name) { throw 'CHECKSUM_PATH' }
+        $file = Join-Path $Folder $name
+        if ($AllowRunFiles -and $name -ceq 'google-desktop-client.json') {
+            $file = Join-Path $Folder 'kit\google-desktop-client.json'
+        }
+        $null = Assert-LocalPath $file
+        if ($name -ceq 'google-desktop-client.json' -and -not (Test-Path -LiteralPath $file -PathType Leaf)) {
+            $script:FailureNext='Ask your installer for the Google file'
+            throw 'GOOGLE_FILE_MISSING'
+        }
+        $entry = Get-Item -LiteralPath $file -Force
+        if ($entry.PSIsContainer) { throw 'CHECKSUM_FILE_TYPE' }
+        $hash = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($hash -cne $match.Groups[1].Value) { throw 'CHECKSUM_MISMATCH' }
+        if ($script:Pins.ContainsKey($name) -and $hash -cne $script:Pins[$name]) {
+            # The reviewed round-4 instruction sheet is retained, never overwritten on resume.
+            if (-not ($AllowRunFiles -and $name -ceq 'START-HERE.txt' -and
+                $hash -ceq '6db6068cf46176c3febd3ac270231ccc29ba67b7b43fea2efe59fbaec5fad486')) { throw 'SOURCE_PIN_MISMATCH' }
+        }
+        $seen += $name
+    }
+    $identity = Get-Content -LiteralPath (Join-Path $Folder 'brain-installer-0.4.36-runtime-identity.json') -Raw | ConvertFrom-Json
+    if ($identity.schema_version -ne 1 -or $identity.artifact_kind -cne 'financial_brain_package_runtime_identity' -or
+        $identity.package_version -cne '0.4.36' -or $identity.package_filename -cne 'brain-installer-0.4.36.tgz' -or
+        $identity.package_bytes -ne 8519779 -or $identity.package_file_count -ne 996 -or
+        $identity.package_sha256 -cne $script:Pins['brain-installer-0.4.36.tgz'] -or
+        $identity.source_sha -cne '0d9f0acbb164139ab1be333836c70a77a4d5a449' -or
+        $identity.identity_scheme -cne 'brain.runtime-payload.sha256.v1' -or
+        $identity.runtime_payload_sha256 -cne '8659a14f2eb87a7248bf2a594dea8518b4a17ae109c9df041df81d3c63f058d8') { throw 'IDENTITY_MISMATCH' }
+    if ((Get-Item -LiteralPath (Join-Path $Folder 'brain-installer-0.4.36.tgz')).Length -ne 8519779) { throw 'PACKAGE_BYTES' }
+}
+function Test-PackageArchive([string]$Tar, [string]$Archive) {
+    $members = @(& $Tar -tf $Archive 2>$null)
+    if ($LASTEXITCODE -ne 0 -or $members.Count -ne 996) { throw 'ARCHIVE_COUNT' }
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]' -ArgumentList ([StringComparer]::OrdinalIgnoreCase)
+    foreach ($member in $members) {
+        if ($member -cnotmatch '^package/.+' -or $member -match '\\|:|[\x00-\x1f]|[. ](/|$)' -or
+            $member -match '(^|/)(\.{1,2}|)(/|$)' -or
+            $member -match '(?i)(^|/)(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\.|/|$)' -or
+            -not $seen.Add($member)) { throw 'ARCHIVE_PATH' }
+    }
+    $details = @(& $Tar -tvf $Archive 2>$null)
+    if ($LASTEXITCODE -ne 0 -or $details.Count -ne 996) { throw 'ARCHIVE_DETAILS' }
+    if (@($details | Where-Object { $_ -notmatch '^-' }).Count -ne 0) { throw 'ARCHIVE_FILE_TYPE' }
+}
+
+# Only this marker or a recognized legacy stop note proves wrapper ownership.
+# All kit checksums are additionally compared with trusted incoming/round-4 pins.
+function Get-RunResume([string]$Folder,[string]$Source) {
+    $script:ResumeChecks++
+    $null=Assert-LocalPath $Folder
+    $owned=$false; $prepareAt='archive'
+    $readyMarker=Join-Path $Folder 'START-READY.txt'
+    if (Test-Path -LiteralPath $readyMarker -PathType Leaf) {
+        $null=Assert-LocalPath $readyMarker
+        $owned=(Get-Content -LiteralPath $readyMarker -Raw) -ceq 'Preparation completed; this is not setup or release acceptance.'
+    }
+    $marker=Join-Path $Folder 'SETUP-OWNED.txt'
+    if (Test-Path -LiteralPath $marker -PathType Leaf) {
+        $null=Assert-LocalPath $marker
+        $owned=(Get-Content -LiteralPath $marker -Raw) -ceq 'Financial Brain Setup 0.4.36'
+    }
+    foreach ($dir in @(Get-ChildItem -LiteralPath $Folder -Directory -Force | Sort-Object LastWriteTimeUtc)) {
+        if ($dir.Name -cnotmatch '^FinancialBrain-Help-[a-f0-9]{32}$') { continue }
+        $note=Join-Path $dir.FullName 'SEND-TO-INSTALLER.txt'
+        if (-not (Test-Path -LiteralPath $note -PathType Leaf)) { throw 'RUN_FOLDER_EXISTS' }
+        $null=Assert-LocalPath $note
+        $lines=@(Get-Content -LiteralPath $note)
+        if ($lines.Count -gt 0 -and $lines[0] -ceq 'Optional product checks for installer review; nothing for the client to do now.') {
+            $knownAdvice=@(
+                'Use the numbered files. Do not change Windows security settings.'
+                'No earlier Brain command tool was found. That is expected on a first install; keep using these checked files.'
+                'An earlier Brain command tool was found. The installer must have it checked against these files before continuing.'
+                'No earlier per-user install was found. Keep using these checked setup files.'
+                'An existing authorization variable is present but unverified; ask your installer to review it privately.'
+                'An earlier sign-in does not prove access. You still need to sign in to the approved account in your browser.'
+                'You still need to sign in through the browser and check that it is the approved account.'
+                'The current-release lookup was unavailable; this kit stays pinned to version 0.4.36.'
+            )
+            foreach ($line in @($lines | Select-Object -Skip 1)) {
+                if ($knownAdvice -cnotcontains $line) { throw 'RUN_FOLDER_EXISTS' }
+            }
+            continue
+        }
+        if ($lines.Count -lt 6 -or $lines[0] -cne 'Financial Brain preparation stopped.' -or
+            $lines[2] -cne 'Launcher result: stopped (1)' -or
+            $lines[-1] -cne 'Share only this note with your installer if you choose.' -or
+            $lines[1] -cnotmatch '^Stage: (archive|early-screen|preflight|claude-sign-in|tools|shortcut|number-[234]|finish-setup)$') { throw 'RUN_FOLDER_EXISTS' }
+        $owned=$true
+        $prepareAt=$lines[1].Substring(7)
+        if ($prepareAt -ceq 'claude-sign-in') { $prepareAt='tools' }
+    }
+    if (-not $owned) { throw 'RUN_FOLDER_EXISTS' }
+    Test-ClientFiles $Folder -AllowRunFiles
+    $trusted=@{}
+    foreach ($row in @(Get-Content -LiteralPath (Join-Path $Source 'SHA256SUMS'))) {
+        if ($row -cnotmatch '^([a-f0-9]{64})  (.+)$') { throw 'RUN_FOLDER_EXISTS' }
+        $trusted[$Matches[2]]=$Matches[1]
+    }
+    $legacy=@{
+        # Prior reviewed resume wrappers and the earlier round-4 wrappers.
+        'start.ps1'=@('e931fa7992429c91be9386b4b6807626a489b8be3a0717fb1a9d413462258f9f','e5a7e252e9d960a61e1272212d86dbf943957cb509e32d932129f089f5c08c4c','2c03fdc6f0929afbb1eae2ae2c263fba26ef54af794d65d4c77b866b2995f91a')
+        'steps.ps1'=@('de0342525cbe604a94842d01760c7f85968859b53bf762df0b9aa3998cb00cb8','bc92486ce4ff4432a34560b110fd6012b6ab681ecb5d68f594ec3d5427bb683d','683b920cb686eec671487f98acada06b62e6a56e92f4c0d44f2c224c36905519')
+        'START-HERE.txt'='6db6068cf46176c3febd3ac270231ccc29ba67b7b43fea2efe59fbaec5fad486'
+    }
+    foreach ($row in @(Get-Content -LiteralPath (Join-Path $Folder 'SHA256SUMS'))) {
+        $null=$row -cmatch '^([a-f0-9]{64})  (.+)$'; $hash=$Matches[1]; $name=$Matches[2]
+        if (-not $trusted.ContainsKey($name) -or
+            ($hash -cne $trusted[$name] -and (-not $legacy.ContainsKey($name) -or $legacy[$name] -cnotcontains $hash))) { throw 'RUN_FOLDER_EXISTS' }
+    }
+    $prepared=Test-Path -LiteralPath (Join-Path $Folder 'START-READY.txt') -PathType Leaf
+    if ((Test-Path -LiteralPath (Join-Path $Folder 'START-READY.txt')) -and -not $prepared) { throw 'RUN_FOLDER_EXISTS' }
+    $first=2
+    $previous=$prepared
+    foreach ($name in @('NUMBER-2-DONE.txt','GOOGLE-CONNECTED.txt','CLAUDE-CONNECTED.txt')) {
+        $path=Join-Path $Folder $name
+        $present=Test-Path -LiteralPath $path
+        if ($present) {
+            $null=Assert-LocalPath $path
+            if (-not $previous -or -not (Test-Path -LiteralPath $path -PathType Leaf) -or
+                (Get-Content -LiteralPath $path -Raw) -cne 'This stage returned exit zero; live acceptance is separate.') { throw 'RUN_FOLDER_EXISTS' }
+            $first++
+        }
+        $previous=$present
+    }
+    $last=$prepared
+    foreach ($name in @('CREATE-DONE.txt','SMOKE-DONE.txt','PASSKEY-DONE.txt','ANSWER-CHOICE-DONE.txt')) {
+        $path=Join-Path $Folder $name
+        $present=Test-Path -LiteralPath $path
+        if ($present) {
+            $null=Assert-LocalPath $path
+            if (-not $last -or -not (Test-Path -LiteralPath $path -PathType Leaf) -or
+                (Get-Content -LiteralPath $path -Raw) -cne 'This stage returned exit zero; live acceptance is separate.') { throw 'RUN_FOLDER_EXISTS' }
+        }
+        $last=$present
+    }
+    if ($prepared) {
+        $path=Join-Path $Folder 'START-READY.txt'; $null=Assert-LocalPath $path
+        if ((Get-Content -LiteralPath $path -Raw) -cne 'Preparation completed; this is not setup or release acceptance.') { throw 'RUN_FOLDER_EXISTS' }
+    } elseif ($prepareAt -match '^(number-|finish-setup)' -or
+        (Test-Path -LiteralPath (Join-Path $Folder 'brain.manifest.json')) -or
+        (Test-Path -LiteralPath (Join-Path $Folder 'CREATE-STARTED.json'))) { throw 'RUN_FOLDER_EXISTS' }
+    return [pscustomobject]@{Prepared=$prepared;First=$first;PrepareAt=$prepareAt}
+}
+function Test-ExpandedPackage([string]$Tar,[string]$Archive,[string]$Folder) {
+    # Compare every executable/runtime file with a fresh extraction of the pinned archive.
+    # Keep the verification copy for review; never replace or delete the earlier package.
+    Test-PackageArchive $Tar $Archive
+    $check=Join-Path $env:TEMP ('FinancialBrainVerify-'+[Guid]::NewGuid().ToString('N'))
+    $null=Assert-LocalPath $check
+    $null=New-Item -ItemType Directory -Path $check
+    & $Tar -xf $Archive -C $check
+    if ($LASTEXITCODE -ne 0) { throw 'EXTRACTION_FAILED' }
+    $null=Assert-LocalPath (Join-Path $Folder 'package')
+    $expected=@(Get-ChildItem -LiteralPath (Join-Path $check 'package') -Recurse -File)
+    $actual=@(Get-ChildItem -LiteralPath (Join-Path $Folder 'package') -Recurse -Force)
+    if (@($actual | Where-Object { -not $_.PSIsContainer }).Count -ne $expected.Count) { throw 'PACKAGE_INCOMPLETE' }
+    foreach ($item in $actual) { $null=Assert-LocalPath $item.FullName }
+    foreach ($item in $expected) {
+        $relative=$item.FullName.Substring($check.Length+1)
+        $path=Join-Path $Folder $relative
+        $null=Assert-LocalPath $path
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf) -or
+            (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -cne
+            (Get-FileHash -LiteralPath $item.FullName -Algorithm SHA256).Hash) { throw 'CHECKSUM_MISMATCH' }
+    }
+}
+function Resume-Preparation([string]$Folder,[string]$Source,[scriptblock]$Continue) {
+    $resume=Get-RunResume $Folder $Source
+    $script:NativeExit=$null; $script:AdvisoryNotes=@()
+    $script:ClientStopMessage='Setup paused; keep this window open while your installer reviews the support note.'
+    Write-Host 'Picking up where Setup stopped.'
+    & $Continue $resume
+}
+
+function Find-Claude {
+    $native = Join-Path $env:USERPROFILE '.local\bin\claude.exe'
+    if (Test-Path -LiteralPath $native -PathType Leaf) { return [IO.Path]::GetFullPath($native) }
+    if ($env:HOME) {
+        $homeNative=Join-Path $env:HOME '.local\bin\claude.exe'
+        if (Test-Path -LiteralPath $homeNative -PathType Leaf) { return [IO.Path]::GetFullPath($homeNative) }
+    }
+    $found = Get-Command claude.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($found -and [IO.Path]::IsPathRooted($found.Source)) { return $found.Source }
+    return $null
+}
+# Official CLI reference checked 2026-11-28 (no page publication date supplied):
+# https://code.claude.com/docs/en/cli-reference
+# auth status: exit 0 signed in, 1 signed out. Never retain or replay status JSON.
+function Invoke-ClaudeAuthStatus([string]$Claude) {
+    $oldPreference=$ErrorActionPreference
+    try {
+        $ErrorActionPreference='Continue'
+        $global:LASTEXITCODE=$null
+        $null=& $Claude auth status 2>$null
+        if ($null -eq $LASTEXITCODE) { throw 'CLAUDE_AUTH_STATUS_FAILED' }
+        return [int]$LASTEXITCODE
+    } finally { $ErrorActionPreference=$oldPreference }
+}
+function Ensure-ClaudeSignedIn([string]$Claude) {
+    $script:Stage='claude-sign-in'
+    $script:FailureNext='Installer only: run claude auth status in this console; if signed out, run claude auth login, then reopen Financial Brain Setup. Do not bypass the tools check.'
+    $script:Next=$script:FailureNext
+    $script:ClientStopMessage='Claude sign-in did not finish; keep this window open while your installer reviews the support note.'
+    $status=Invoke-ClaudeAuthStatus $Claude
+    if ($status -ne 0 -and $status -ne 1) { throw 'CLAUDE_AUTH_STATUS_FAILED' }
+    if ($status -eq 1) {
+        Confirm-Private 'Sign in to Claude in the browser window that just opened, then come back here.'
+        try {
+            # Inherit console input/output; never capture sign-in URLs, codes or prompts.
+            $process=Start-Process -FilePath $Claude -ArgumentList 'auth login' -NoNewWindow -Wait -PassThru
+            $script:NativeExit=$process.ExitCode
+            if ($process.ExitCode -ne 0) { throw 'CLAUDE_SIGN_IN_STOPPED' }
+        } catch { throw 'CLAUDE_SIGN_IN_STOPPED' }
+        if ((Invoke-ClaudeAuthStatus $Claude) -ne 0) { throw 'CLAUDE_SIGN_IN_STOPPED' }
+    }
+    $script:ClientStopMessage='Setup paused; keep this window open while your installer reviews the support note.'
+}
+function Write-SetupShortcut([string]$ClaudeModel) {
+    $desktop = [Environment]::GetFolderPath('DesktopDirectory')
+    $shortcutPath = Join-Path $desktop 'Financial Brain - open in Claude.lnk'
+    $shell = New-Object -ComObject WScript.Shell
+    $existing=$null
+    if (Test-Path -LiteralPath $shortcutPath) {
+        $old=$shell.CreateShortcut($shortcutPath)
+        $existing=@($old.TargetPath,$old.Arguments,$old.WorkingDirectory)
+    }
+    $shortcut = $shell.CreateShortcut($shortcutPath)
+    $shortcut.TargetPath = $script:PowerShell
+    $launcher = Join-Path $script:Run 'start.ps1'
+    $shortcut.Arguments = '-NoLogo -NoProfile -STA -ExecutionPolicy Bypass -File "' + $launcher + '" -Reopen -Model ' + $ClaudeModel
+    $shortcut.WorkingDirectory = $script:Run
+    $shortcut.Description = 'Open Claude in Default (Claude asks before each change; not automatic).'
+    if (Test-Path -LiteralPath $shortcutPath) {
+        if ($existing[0] -cne $shortcut.TargetPath -or $existing[1] -cne $shortcut.Arguments -or
+            $existing[2] -cne $shortcut.WorkingDirectory) { throw 'SHORTCUT_EXISTS' }
+        return
+    }
+    $shortcut.Save()
+}
+function Get-HelpNoteFolders {
+    $desktop = [Environment]::GetFolderPath('DesktopDirectory')
+    $documents = [Environment]::GetFolderPath('MyDocuments')
+    $ordinary = Join-Path $env:USERPROFILE 'Desktop'
+    if ($desktop -and $desktop.TrimEnd('\') -ieq $ordinary.TrimEnd('\')) { return @($desktop,$documents) }
+    # A redirected Desktop can be synced or unavailable; use the visible Documents folder.
+    return @($documents)
+}
+function Open-HelpNote([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return }
+    try {
+        $notepad = Join-Path $env:SystemRoot 'System32\notepad.exe'
+        $null = Start-Process -FilePath $notepad -ArgumentList ('"'+$Path+'"') -PassThru
+    } catch { Write-Host 'Open the help note at the visible path printed here.' }
+}
+function Save-VisibleHelpNote([string[]]$Lines) {
+    foreach ($destination in @(Get-HelpNoteFolders)) {
+        if (-not $destination) { continue }
+        try {
+            $null = Assert-LocalPath $destination
+            $path = Join-Path $destination 'Financial Brain help note.txt'
+            $null = Assert-LocalPath $path
+            if (Test-Path -LiteralPath $path) {
+                # Preserve a prior note before replacing the visible copy.
+                if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { continue }
+                $backup = Join-Path $destination ('Financial Brain help note '+[Guid]::NewGuid().ToString('N')+'.txt')
+                [IO.File]::Move($path,$backup)
+            }
+            $file=[IO.File]::Open($path,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+            try {
+                $bytes=[Text.UTF8Encoding]::new($false).GetBytes(($Lines -join [Environment]::NewLine)+[Environment]::NewLine)
+                $file.Write($bytes,0,$bytes.Length)
+            } finally { $file.Dispose() }
+            return $path
+        } catch { }
+    }
+    return $null
+}
+function Save-InstallerNote([string[]]$Lines) {
+    $original = $null
+    if ($script:Run -and (Test-Path -LiteralPath $script:Run)) {
+        try {
+            $null = Assert-LocalPath $script:Run
+            $folder = Join-Path $script:Run ('FinancialBrain-Help-'+[Guid]::NewGuid().ToString('N'))
+            $null = New-Item -ItemType Directory -Path $folder
+            $original = Join-Path $folder 'SEND-TO-INSTALLER.txt'
+            [IO.File]::WriteAllLines($original,$Lines,[Text.UTF8Encoding]::new($false))
+        } catch { $original = $null }
+    }
+    $visible = Save-VisibleHelpNote $Lines
+    if ($visible) { return $visible }
+    return $original
+}
+function Stop-Launch([string]$Next) {
+    Write-Host $script:ClientStopMessage
+    # Only fixed stage, exit status, next action and recognized advice; never raw child output.
+    $note=@('Financial Brain preparation stopped.',('Stage: '+$script:Stage),'Launcher result: stopped (1)',
+        ('Last captured child exit: '+$(if ($null -eq $script:NativeExit) {'not available'} else {[string]$script:NativeExit})),
+        ('Next: '+$Next))+@($script:AdvisoryNotes)+@($script:ProductFailureNotes)+@('Share only this note with your installer if you choose.')
+    $path=Save-InstallerNote $note
+    if ($path) { Write-Host ('Installer note: '+$path); Open-HelpNote $path }
+    else { Write-Host 'Installer note: SEND-TO-INSTALLER.txt could not be saved.' }
+}
+function Write-PreflightAdvisories([object[]]$Preflight) {
+    $script:AdvisoryNotes=@()
+    $warnings = @($preflight | Where-Object { [string]$_ -match '^\s*WARN\s' })
+    foreach ($warning in $warnings) {
+        $advice = $null
+        switch -Regex ([string]$warning) {
+            'blocked .ps1 shims' { $advice = 'Use the numbered files. Do not change Windows security settings.'; break }
+            'no installed Brain CLI was found' { $advice = 'No earlier Brain command tool was found. That is expected on a first install; keep using these checked files.'; break }
+            'not on PATH, but the installed CLI' { $advice = 'An earlier Brain command tool was found. The installer must have it checked against these files before continuing.'; break }
+            'install with --prefix' { $advice = 'No earlier per-user install was found. Keep using these checked setup files.'; break }
+            'CLOUDFLARE_API_TOKEN is present' { $advice = 'An existing authorization variable is present but unverified; ask your installer to review it privately.'; break }
+            'default.enc|no legacy wrangler session' { $advice = 'An earlier sign-in does not prove access. You still need to sign in to the approved account in your browser.'; break }
+            'Cloudflare authorization is not proven' { $advice = 'You still need to sign in through the browser and check that it is the approved account.'; break }
+            'could not read the current release' { $advice = 'The current-release lookup was unavailable; this kit stays pinned to version 0.4.36.'; break }
+        }
+        if (-not $advice) { throw 'PREFLIGHT_ADVISORY_REVIEW' }
+        $script:AdvisoryNotes+=@($advice)
+    }
+    if ($script:AdvisoryNotes.Count -gt 0) {
+        $path=Save-InstallerNote (@('Optional product checks for installer review; nothing for the client to do now.')+@($script:AdvisoryNotes))
+        if (-not $path) { throw 'INSTALLER_NOTE_NOT_SAVED' }
+        Write-Host 'A few optional checks to note; nothing to do now.'
+    }
+}
+function Invoke-ToolsCommand([string]$Node,[string]$Brain,[string]$Manifest) {
+    # REQUIRED: inherit stdin AND stdout. Capturing this output makes require-doctor fail.
+    & $Node $Brain tools $Manifest --intent first_brain --require-doctor
+    $script:NativeExit=$LASTEXITCODE
+    if ($LASTEXITCODE -ne 0) { throw 'TOOLS_FAILED' }
+}
+function Invoke-ProductTools([string]$Claude,[string]$Node,[string]$Brain,[string]$Manifest) {
+    Ensure-ClaudeSignedIn $Claude
+    $script:Stage='tools'
+    $script:FailureNext='Installer only: review the tools check with technical help before retrying; do not bypass it.'
+    Invoke-ToolsCommand $Node $Brain $Manifest
+}
+function Test-ClaudeConnection([string]$Folder) {
+    $reached=New-Object 'System.Collections.Generic.List[string]'
+    $ready=$true
+    foreach ($name in @('NUMBER-2-DONE.txt','GOOGLE-CONNECTED.txt','CLAUDE-CONNECTED.txt')) {
+        $reached.Add($name)
+        if (-not (Test-Path -LiteralPath (Join-Path $Folder $name) -PathType Leaf)) { $ready=$false }
+    }
+    return [pscustomobject]@{Ready=$ready;Reached=@($reached.ToArray())}
+}
+function Open-Claude([string]$Claude, [string]$ClaudeModel) {
+    # Interactive session with initial prompt, never print mode or permission bypass.
+    $prompt='Read INSTALL-STEPS.md, then connect my approved sources.'
+    Confirm-Private 'Client: handle only Claude browser sign-in, account choice or codes privately. Installer: answer nonsecret product questions in this window.'
+    $process=Start-Process -FilePath $Claude -ArgumentList ('--model '+$ClaudeModel+' --permission-mode default "'+$prompt+'"') -WorkingDirectory $script:Run -NoNewWindow -PassThru
+    Write-Host 'All set. Claude is open and connecting your sources.'
+    $process.WaitForExit()
+    $script:NativeExit=$process.ExitCode
+    if ($process.ExitCode -ne 0) {
+        $script:FailureNext='Ask your installer to check Claude sign-in and model availability; use Opus only for a confirmed Fable limit.'
+        throw 'CLAUDE_EXIT'
+    }
+}
+function Confirm-PreparationConsent {
+    if (-not (Show-YesNo 'This will install Node, Git and Claude Code and set up Financial Brain on this computer, including its local skill, bootstrap and PATH settings. This is your first Brain here, with no existing or interrupted setup. OK?')) { throw 'PREPARATION_NOT_APPROVED' }
+}
+
+function Show-YesNo([string]$Text) {
+    Add-Type -AssemblyName System.Windows.Forms
+    $owner = New-Object System.Windows.Forms.Form
+    $owner.TopMost = $true
+    $owner.StartPosition = 'CenterScreen'
+    try {
+        return ([System.Windows.Forms.MessageBox]::Show($owner, $Text, 'Financial Brain',
+            [System.Windows.Forms.MessageBoxButtons]::YesNo,
+            [System.Windows.Forms.MessageBoxIcon]::Question,
+            [System.Windows.Forms.MessageBoxDefaultButton]::Button2) -eq [System.Windows.Forms.DialogResult]::Yes)
+    } finally { $owner.Dispose() }
+}
+function Set-ReadableConsole {
+    $Host.UI.RawUI.WindowTitle = 'Financial Brain - number 1'
+    try {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class BrainConsole {
+    [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)]
+    public struct FontInfo {
+        public uint Size; public uint Index; public short X; public short Y;
+        public int Family; public int Weight;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst=32)] public string Face;
+    }
+    [DllImport("kernel32.dll")] public static extern IntPtr GetStdHandle(int n);
+    [DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow();
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode)]
+    public static extern bool SetCurrentConsoleFontEx(IntPtr h, bool max, ref FontInfo f);
+    [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int n);
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+    public static void Readable() {
+        var f = new FontInfo(); f.Size=(uint)Marshal.SizeOf(f); f.Y=20; f.Weight=400; f.Face="Consolas";
+        SetCurrentConsoleFontEx(GetStdHandle(-11), false, ref f);
+        var w=GetConsoleWindow(); ShowWindow(w, 9); SetForegroundWindow(w);
+    }
+}
+'@
+        [BrainConsole]::Readable()
+    } catch { Write-Host 'If needed, maximize this window and use Ctrl+plus to enlarge the text (about 10 seconds).' }
+}
+function Confirm-Private([string]$Action) {
+    Write-Host 'Installer: give control back to your client now.'
+    Write-Host 'Client: stop sharing and recording. Keep remote control off for this private step.'
+    Write-Host $Action
+
+}
+function Write-FolderShortcut {
+    $path = Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'Financial Brain - files.lnk'
+    $shell = New-Object -ComObject WScript.Shell
+    $existing=$null
+    if (Test-Path -LiteralPath $path) {
+        $old=$shell.CreateShortcut($path)
+        $existing=@($old.TargetPath,$old.Arguments,$old.WorkingDirectory)
+    }
+    $shortcut = $shell.CreateShortcut($path)
+    $shortcut.TargetPath = Join-Path $env:SystemRoot 'explorer.exe'
+    $shortcut.Arguments = '"' + $script:Run + '"'
+    $shortcut.WorkingDirectory = $script:Run
+    $shortcut.Description = 'Open your numbered Financial Brain setup files.'
+    if ($existing) {
+        if ($existing[0] -cne $shortcut.TargetPath -or $existing[1] -cne $shortcut.Arguments -or
+            $existing[2] -cne $shortcut.WorkingDirectory) { throw 'FOLDER_SHORTCUT_EXISTS' }
+        return
+    }
+    $shortcut.Save()
+}
+if ($FunctionsOnly) { return }
+Set-ReadableConsole
+
+try {
+    Set-Step 'computer' 'Number 1: checking this computer and preparing your files (about 5 to 10 minutes).' 'Ask your installer to check Windows, free space and the required tools.'
+    if ($env:OS -ne 'Windows_NT') { throw 'WINDOWS_REQUIRED' }
+    if (-not $Reopen -and -not $SetupConsent) { Confirm-PreparationConsent }
+    $script:PowerShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $tar = Join-Path $env:SystemRoot 'System32\tar.exe'
+    $os = Get-CimInstance -ClassName Win32_OperatingSystem
+    $processors = @(Get-CimInstance -ClassName Win32_Processor)
+    $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
+    $elevated = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    if ($elevated) {
+        $script:FailureNext = 'Close this window. Open Financial Brain Setup normally, without Run as administrator.'
+        throw 'ELEVATED'
+    }
+    $local = Assert-LocalPath $env:LOCALAPPDATA
+    $drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($local))
+    $nodeCommand = Get-Command node.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    $nodeReady = $false
+    if ($nodeCommand) {
+        $node = [IO.Path]::GetFullPath($nodeCommand.Source)
+        $info = @(& $node -p 'JSON.stringify({version:process.versions.node,arch:process.arch,platform:process.platform})' 2>$null)
+        if ($LASTEXITCODE -eq 0 -and $info.Count -eq 1) {
+            $nodeInfo = $info[0] | ConvertFrom-Json
+            $nodeReady = $nodeInfo.arch -ceq 'x64' -and $nodeInfo.platform -ceq 'win32' -and [int]($nodeInfo.version.Split('.')[0]) -ge 22
+        }
+    }
+    $gitCommand = Get-Command git.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    $gitReady = $false
+    if ($gitCommand) {
+        $gitInfo = @(& $gitCommand.Source --version 2>$null)
+        $gitReady = $LASTEXITCODE -eq 0 -and $gitInfo.Count -eq 1 -and $gitInfo[0] -match '^git version '
+    }
+    $facts = [pscustomobject]@{
+        WindowsMajor = [int](([string]$os.Version).Split('.')[0])
+        X64 = [IntPtr]::Size -eq 8 -and $processors.Count -gt 0 -and @($processors | Where-Object { $_.Architecture -ne 9 }).Count -eq 0
+        Elevated = $elevated; NodeReady = $nodeReady; GitReady = $gitReady
+        FreeBytes = $(if ($drive.IsReady) { $drive.AvailableFreeSpace } else { 0 })
+    }
+    $assessment = Test-SystemFacts $facts
+    if (-not $assessment.Ready) { $script:FailureNext = $assessment.Issues[0].Next; throw 'COMPUTER_PREREQUISITE' }
+    if (-not (Test-Path -LiteralPath $tar -PathType Leaf)) {
+        $script:FailureNext = 'Pause here. Ask your administrator to restore the Windows file-unpacking tool before reopening Financial Brain Setup.'
+        throw 'TAR_MISSING'
+    }
+    $claude = Find-Claude
+    if (-not $claude) {
+        $script:FailureNext = 'Run Financial Brain Setup again from financialbrain.ai/install'
+        throw 'CLAUDE_MISSING'
+    }
+    Ensure-ClaudeSignedIn $claude
+    $source = Assert-LocalPath $PSScriptRoot
+    Set-Step 'files' 'Step 2 of 6: checking the files (about 10 seconds).' 'Run Financial Brain Setup again from financialbrain.ai/install'
+    if ($Reopen) {
+        $script:Run = Assert-LocalPath $source
+        if ($source -cne (Join-Path $local 'FinancialBrainClient\0436')) { throw 'REOPEN_FOLDER' }
+        Test-ClientFiles $source -AllowRunFiles
+        if (-not (Test-Path -LiteralPath (Join-Path $source 'START-READY.txt') -PathType Leaf)) { throw 'PREPARATION_INCOMPLETE' }
+        if (-not (Test-ClaudeConnection $source).Ready) {
+            $script:FailureNext='Open Financial Brain - files; use the numbered resume file only after technical review of the unfinished stage.'
+            throw 'CONNECTION_INCOMPLETE'
+        }
+        Set-Location -LiteralPath $source
+        Write-Host 'Opening Claude: Default (Claude asks before each change; not automatic) (about 1 minute).'
+        Open-Claude $claude $Model
+        exit 0
+    }
+    Test-ClientFiles $source
+    # Only checksum-verified top-level files are unblocked; never a recursive user folder.
+    foreach ($name in (@($script:Payload) + @('SHA256SUMS'))) {
+        Unblock-File -LiteralPath (Join-Path $source $name)
+    }
+    $script:Run = Join-Path $local 'FinancialBrainClient\0436'
+    $null = Assert-LocalPath $script:Run
+    $resume=$null
+    if (Test-Path -LiteralPath $script:Run) {
+        $script:FailureNext='Use Financial Brain - open in Claude if preparation finished; otherwise ask your installer to preserve and review the earlier folder.'
+        Resume-Preparation $script:Run $source { param($State) $script:ResumeState=$State }
+        $resume=$script:ResumeState
+        if ($resume.Prepared) {
+            Test-ExpandedPackage $tar (Join-Path $script:Run 'brain-installer-0.4.36.tgz') $script:Run
+            & (Join-Path $source 'steps.ps1') -Step ([Math]::Min($resume.First,4)) -ClaudeModel $Model
+            if ($LASTEXITCODE -ne 0) { throw 'NUMBERED_FLOW_STOPPED' }
+            exit 0
+        }
+    } else {
+        New-Item -ItemType Directory -Path $script:Run | Out-Null
+        [IO.File]::WriteAllText((Join-Path $script:Run 'SETUP-OWNED.txt'),'Financial Brain Setup 0.4.36',[Text.UTF8Encoding]::new($false))
+        $null=New-Item -ItemType Directory -Path (Join-Path $script:Run 'kit')
+        foreach ($name in (@($script:Payload) + @('SHA256SUMS'))) {
+            $destination=Join-Path $script:Run $name
+            if ($name -ceq 'google-desktop-client.json') { $destination=Join-Path $script:Run 'kit\google-desktop-client.json' }
+            Copy-Item -LiteralPath (Join-Path $source $name) -Destination $destination
+        }
+        Test-ClientFiles $script:Run -AllowRunFiles
+    }
+    Set-Location -LiteralPath $script:Run
+    Set-Step 'archive' 'Step 3 of 6: unpacking the verified kit (about 20 seconds).' 'Keep this folder. Ask your installer to have the downloaded files checked before retrying.'
+    $archive = Join-Path $script:Run 'brain-installer-0.4.36.tgz'
+    Test-PackageArchive $tar $archive
+    if (Test-Path -LiteralPath (Join-Path $script:Run 'package')) {
+        if (-not $resume) { throw 'PACKAGE_EXISTS' }
+        Test-ExpandedPackage $tar $archive $script:Run
+    } else {
+        & $tar -xf $archive -C $script:Run
+        if ($LASTEXITCODE -ne 0) { $script:NativeExit = $LASTEXITCODE; throw 'EXTRACTION_FAILED' }
+    }
+    foreach ($required in @('package\brain.mjs', 'package\skills\financial-brain-technician\SKILL.md', 'package\node_modules', 'package\tools\preflight.ps1')) {
+        if (-not (Test-Path -LiteralPath (Join-Path $script:Run $required))) { throw 'PACKAGE_INCOMPLETE' }
+    }
+    Get-ChildItem -LiteralPath (Join-Path $script:Run 'package') -Recurse -File | ForEach-Object { Unblock-File -LiteralPath $_.FullName }
+    $brain = Join-Path $script:Run 'package\brain.mjs'
+    $version = @(& $node $brain --version 2>$null)
+    if ($LASTEXITCODE -ne 0 -or ($version -join "`n").Trim() -cne '0.4.36') { throw 'VERSION_MISMATCH' }
+    if (-not $resume -or $resume.PrepareAt -notin @('preflight','tools','shortcut')) {
+    Set-Step 'early-screen' 'Step 4 of 6: checking setup readiness (about 10 seconds).' 'Ask your installer to check the computer-readiness result before setup.'
+    $screen = @(& $node (Join-Path $script:Run 'pre-session-check.mjs') 2>&1)
+    $screenExit = $LASTEXITCODE
+    $before = @($screen | Where-Object { [string]$_ -match '^Before setup:' })
+    if ($screenExit -ne 0 -or $before.Count -gt 0) {
+        $script:NativeExit = $screenExit
+        # Keep helper repair guidance only in the installer note, never on screen.
+        $next = @($screen | Where-Object { [string]$_ -match '^Next: ' })
+        if ($next.Count -gt 0) { $script:FailureNext = ([string]$next[0]).Substring(6) }
+        throw 'EARLY_SCREEN'
+    }
+    }
+    if (-not $resume -or $resume.PrepareAt -notin @('tools','shortcut')) {
+    Set-Step 'preflight' 'Step 5 of 6: running the product checks (about 2 to 5 minutes).' 'Keep this window open. Ask your installer to review the computer check with technical help before setup.'
+    $preflight = @(& $script:PowerShell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $script:Run 'package\tools\preflight.ps1') 2>&1)
+    $script:NativeExit = $LASTEXITCODE
+    if ($LASTEXITCODE -ne 0 -or @($preflight | Where-Object { [string]$_ -match '^\s*STOP\s' }).Count -gt 0) { throw 'PREFLIGHT_STOP' }
+    Write-PreflightAdvisories $preflight
+    }
+    if (-not $resume -or $resume.PrepareAt -cne 'shortcut') {
+    Invoke-ProductTools $claude $node $brain (Join-Path $script:Run 'brain.manifest.json')
+    $plan = @(& $node $brain technician (Join-Path $script:Run 'brain.manifest.json') --intent first_brain --json 2>&1)
+    $script:NativeExit = $LASTEXITCODE
+    if ($LASTEXITCODE -ne 0) { throw 'PLAN_FAILED' }
+    $null = ($plan -join "`n") | ConvertFrom-Json
+
+    }
+    $callGuide = @'
+# Installation call routing
+Read the canonical CLAUDE.md created by setup for owner answer rules. Keep it intact.
+Read package/skills/financial-brain-technician/SKILL.md from this verified folder.
+This is an owner-approved install; no bank setup. Practice uses synthetic files only
+and an explicitly approved practice account. Never record private screens.
+Number 1 ran tools with first_brain and require-doctor in the interactive console.
+Number 2 owns the direct setup with cloudflare-callback, smoke, passkey and verify.
+Number 3 connects the supplied one-app Google route; it does not load sources.
+Number 4 previews/applies the local Claude connection, then opens a NEW interactive
+Claude session here with its first message already supplied. Keep
+Default (Claude asks before each change; not automatic).
+Use the exact brain.manifest.json beside this note. Never discover a different Brain.
+After setup use technician intent existing_this_computer, never first_brain.
+For an interrupted setup use number 2's retained choices; do not substitute the
+technician Cloudflare run step, which lacks this kit's browser callback flag.
+"Connect my approved sources" means explain and review ONLY owner-approved sources.
+Check GOOGLE-CONNECTED.txt before proceeding; that local marker is not load proof.
+Do not run technician --run google or create another Google app. Number 3 already
+used company-google.mjs with the supplied app. Never read google-desktop-client.json,
+copy its values, display it, attach it, or ask for its contents in a conversation.
+Use the installed skill's normal review/approval gates to enable only the approved
+Drive, Gmail and Calendar scopes and roots in this exact manifest. Preserve all other
+sources and exclusions. Preview Drive with ingest --from drive --dry-run --json,
+Gmail with ingest --from gmail --dry-run, and Calendar with ingest --from calendar
+--dry-run, using this package's absolute brain.mjs and the exact manifest each time.
+Review each preview and get approval before its real load without preview flags.
+Compare a known item from each source with actual accepted/stored/indexed/cited proof.
+A connection, exit zero or one loaded source never proves all three sources loaded.
+Keep pending sources explicit. No automatic bank connection or source expansion.
+Always answer with the best supported figure and all five answer parts: figure and
+period; coverage; gaps or double counting; likely estimates and why; how to check.
+Keep confidence data-derived; Claude may only lower it. Preserve the canonical
+answer guide and explain every sub-100% gap in words and what is missing. A refusal or wrong figure at High blocks acceptance.
+The installer keeps control of the number 2 window and answers nonsecret product
+questions. For browser sign-in, password, code, account choice, passkey and payment,
+announce: "Installer: give control back to your client now." Stop sharing/recording.
+The client completes only that private moment, hides it, then allows control back.
+Keep all product approval and safety questions. Never answer them automatically.
+Never collect credentials, raw logs or private links in chat. Do not raise confidence.
+After a later optional answer-model change use number 4 and fully quit/reopen again.
+Wait one minute after the final reopen before the first known-answer check.
+"check my Brain" and "Help with my Brain" mean the installed skill's read-only
+checks first, with explanations and separately approved repairs, no automatic update.
+'@
+    if (-not (Test-Path -LiteralPath (Join-Path $script:Run 'INSTALL-STEPS.md'))) {
+        [IO.File]::WriteAllText((Join-Path $script:Run 'INSTALL-STEPS.md'), $callGuide, [Text.UTF8Encoding]::new($false))
+    }
+    # Setup writes the canonical answer guide. Do not preempt it with a local CLAUDE.md.
+    Set-Step 'shortcut' 'Step 6 of 6: preparing your desktop shortcuts (about 1 minute).' 'Ask your installer to check both desktop shortcuts before continuing.'
+    Write-FolderShortcut
+    Write-SetupShortcut $Model
+    [IO.File]::WriteAllText((Join-Path $script:Run 'START-READY.txt'), 'Preparation completed; this is not setup or release acceptance.', [Text.UTF8Encoding]::new($false))
+    & (Join-Path $source 'steps.ps1') -Step 2 -ClaudeModel $Model
+    if ($LASTEXITCODE -ne 0) { throw 'NUMBERED_FLOW_STOPPED' }
+    exit 0
+} catch {
+    # Deliberately do not print $_ or write native output: it may contain private paths.
+    if ($_.Exception.Message -ne 'NUMBERED_FLOW_STOPPED') { Stop-Launch $script:FailureNext }
+    exit 1
+}

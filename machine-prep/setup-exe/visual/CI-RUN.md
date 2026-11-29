@@ -1,66 +1,23 @@
-# Unsigned Windows visual CI
+# Visual real-engine review CI
 
-This S11 review build adds one dispatch-only workflow. It does not sign, publish, run the Brain CLI, connect an account, or install the product. All engine tests use synthetic fixtures and mocks. Windows CI results still need MAIN's review and the owner's publish decision.
+This is an offline S11 integration candidate. No signing, publishing, account operation or release acceptance occurred in the lane. All runtime and test paths are relative to the installer repository. The integration report and MAIN handoff are separate review artifacts.
 
-## Copy into the installer repository
+`ci/copy-map.json` inventories repository-relative source and destination paths. `visual-installer-ci.yml` runs on relevant pushes to main and supports manual dispatch. Route A in `setup-exe-signing.yml` signs and smokes the visual variant in one run on separate Windows runners. Its default remains text. The text signing job differs only by its variant selector; its steps, signing options, text sources and standalone smoke workflow are unchanged.
 
-The visual root is `machine-prep/setup-exe/visual/`. Preserve the nested `source/setup-exe/`, `ui/`, `tests/` and `ci/` paths. The existing build resolves `ui/flow.json` two directories above its script. Flattening these paths breaks the build.
+Run the five offline Node suites (`real-path`, `ui`, `r2`, `r5`, `host-script`), `tests/integration-self-test.cjs`, and `python3 tests/route-a-self-test.py` before the Windows coordinator. The Python check needs PyYAML. The real-path suite reads the live `machine-prep/setup-exe/setup.ps1` plus the numbered-source fixtures under `tests/fixtures/engine/`. Their hashes must match `source/setup-exe/engine-hooks.json`. No sibling workspace or installed Brain is read. The frozen hash receipt `tests/fixtures/text-regression.json` proves text signing/source/smoke parity against the supplied baseline.
 
-`ci/copy-map.json` is the exact allowlist, one source and destination per file. MAIN copies only that allowlist, plus the map itself to `machine-prep/setup-exe/visual/ci/copy-map.json` if desired. The workflow goes to `.github/workflows/visual-installer-ci.yml`. Do not copy this entire delivery over `machine-prep/setup-exe/`.
+On Windows PowerShell 5.1, run `tests/engine-visual-self-test.ps1 -Root <visual-root>` first. Its existing stage includes the five-decision `tests/engine-source-self-test.ps1` drift probe and `tests/real-engine-self-test.ps1`. Both use synthetic files and in-process doubles, with scratch HOME, an injected launchctl path and a fixture admin-key file. No real CLI, sign-in or browser is involved in those suites. The native suite compiles the actual observed engine and walks numbered stages 2 through 4 with the real picker and native consent boundaries doubled. Also run `tests/signed-candidate-policy-self-test.ps1 -Root <visual-root>` and require all 51 native decisions.
 
-The map leaves the existing text installer's sources, build script, smoke script and workflows in place. In particular, neither `workflows/setup-exe-signing.yml` nor `workflows/setup-exe-smoke.yml` from this delivery is on the map. Those are inherited round 2 integration drafts, not replacements to apply in this round. `SCREENS/`, historical evidence, baselines and release helpers are also excluded. Reference PNGs are not CI proof.
+Then MAIN runs the existing coordinator with a fresh output path:
 
-MAIN first inspects the actual repository status and current instructions, then integrates the allowlist on an owner-approved branch. No repository or Git write was available in this lane. GitHub requires a dispatchable workflow to exist on the default branch before it can be run against another ref. MAIN owns that reviewed integration.
-
-## Complete pins before the first green run
-
-`webview2-sdk.lock.example.json` is the actual CI input despite its example suffix. Version `1.0.4370.26` and its exact official flat-container URL are fixed. Replace all PIN_ME values in MAIN's checkout after an approved fetch. Set `sha512` to NuGet catalog `packageHash`, in base64, whose `packageHashAlgorithm` must be SHA512 and whose package id/version must match. Keep the catalog leaf and package-size receipt for review. SHA-256 is computed independently from those same bytes. Fill all three DLL hashes after verifying the exact archive members and their Valid Microsoft Corporation signatures. Never copy a hash from a different version or infer it from a filename.
-
-Until then `sdk-prepare.log` fails with `SDK_PIN_ME_REQUIRED` before any package request. Native fixture suites and text compatibility compilation still run. This deliberate failure is not a passing Windows build. See `WEBVIEW2-SDK.md` for the official sources and extraction paths.
-
-The SDK is separate from the WebView2 Runtime. CI checks the runtime with the actual Core API. If the fresh runner lacks it, `ci/runtime-installer.lock.example.json` must contain MAIN's reviewed x64 Evergreen standalone installer: direct HTTPS Microsoft delivery URL, exact byte size and SHA-256. The accepted host is `msedge.sf.dl.delivery.mp.microsoft.com`, with `/filestreamingservice/files/` path, no credentials, query or fragment; transport permits only same-host HTTPS redirects. Obtain this direct URL through Microsoft's WebView2 download page. CI verifies Valid Microsoft Corporation Authenticode before `/silent /install`, waits with a timeout and requires the runtime API to succeed afterward. With no runtime and unfilled pins, it fails `CI_RUNTIME_PIN_ME_REQUIRED`. An already installed runtime requires no extra download or install. No bootstrapper or floating runtime download is executed.
-
-## Dispatch and inspect
-
-These commands are instructions for MAIN only. This lane did not contact GitHub or run them. Set the two local variables to the approved installer repository slug and the reviewed branch or commit:
-
-```sh
-INSTALLER_REPO='OWNER/INSTALLER_REPOSITORY'
-REVIEWED_REF='REVIEWED_BRANCH_OR_COMMIT'
-gh workflow run visual-installer-ci.yml --repo "$INSTALLER_REPO" --ref "$REVIEWED_REF"
-gh run list --repo "$INSTALLER_REPO" --workflow visual-installer-ci.yml --limit 5
+```powershell
+powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File <visual-root>\ci\run-windows-ci.ps1 -Root <visual-root> -Output <fresh-output>
 ```
 
-Choose the run whose `headSha` matches the reviewed commit. Use that exact numeric run id, never just the latest run:
+The 15 required stages remain required. Native parser coverage now recurses into the engine snapshots. Independent resource readback requires 15 bundle entries, including the unchanged setup engine and the sidecar adapter. A complete render is 36 screens at four widths, exactly 144 PNGs. Fallback proof requires that complete capture of the same candidate first; count is derived from the actual catalogue, with nonuniform PNG and layout checks retained.
 
-```sh
-RUN_ID='RUN_ID_FROM_THE_MATCHING_RUN'
-gh run view "$RUN_ID" --repo "$INSTALLER_REPO" --json headSha,conclusion,url,jobs
-gh run watch "$RUN_ID" --repo "$INSTALLER_REPO" --exit-status
-gh run download "$RUN_ID" --repo "$INSTALLER_REPO" --dir ./visual-ci-review
-```
+The embedded engine is byte-identical to the live text Setup and retains its public 0.4.36 bundle pin, byte length and `BundleIsFixture = false`. The fixture rejection branch remains present. Build and independent readback reject a changed embedded copy or stale observer pin. The build stages the live repository file for both the legacy resource and visual bundle. Git attributes preserve the pinned live and embedded bytes on Windows. Fixture source belongs under `tests/fixtures`, never in the runtime copy. The SDK lock is already populated; runtime download placeholders are used only when the runner has no installed WebView2 Runtime. Missing or invalid dependency pins remain failures.
 
-The Actions job summary and `summary.md` contain the stage table; `summary.json` records source SHA, run id, actual PowerShell version and every stage status. PASS requires every one of the 15 required stage names exactly once, each PASS. Missing, duplicate, unknown, failed or skipped stages produce FAIL. Tests run in separate `powershell.exe` processes with a scratch HOME and `BRAIN_NO_WRANGLER_LOGIN=1`; no credential helper or Brain CLI is involved.
+MAIN inspects the 144 native screenshots, keyboard operation and 200% scaling, then rehearses the actual private account handoffs with the exact candidate. Check welcome and native preparation consent, one folder or explicit no-folder approval, Cloudflare readiness and actual sign-in, create, first-check wait and timeout, Google, Claude, final five-stage completion, and the saved/opened help note for stops. The detailed account/plan, bank, record-loading and reconnect screens remain pending product hooks. No all-records-ready claim is enabled.
 
-Compilation uses the x64 .NET Framework compiler already on the Windows runner: `%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe`. Missing compiler, parse error, absent package member, hash/signature failure, failed resource readback, unavailable runtime or render failure all stop a green verdict. The coordinator continues independent stages after a failure and preserves their logs. The workflow uploads artifacts with `always()` and no OIDC permission or secrets. A checkout/harness parse failure gets a FAIL summary instead of a false green.
-
-## Expected artifact
-
-`visual-installer-windows-<run-id>-<attempt>` contains:
-
-- `summary.md`, `summary.json` and each stage's stdout/stderr logs.
-- `visual-build/FinancialBrainSetup-<four-part-version>.exe`, explicitly unsigned, with `build-identity.json` containing its SHA-256, byte count, source SHA and run id. The companion text compatibility output is under `text-build/`.
-- `sdk/sdk.nupkg` and the three Microsoft DLLs that passed both package preparation and compile-time signature/hash checks.
-- `runtime-receipt.json` with the detected runtime version and whether CI installed it. A downloaded runtime installer is retained only when it was needed.
-- `screens/`: exactly 132 PNGs, all 33 catalogue screens at 1280x800, 1366x768, 1920x1080 and 390x844, plus `render-receipt.json` from the real WebView2 host. The native suite verifies PNG signatures/dimensions, screen coverage, varied hashes, and above-fold primary action/headline measurements. Partial images are preserved on failure and never called complete.
-- `fallback/fallback-receipt.json`: reached runtime-missing branch once, real PowerShell child once, child exit sentinel 37, zero engine starts and one text fallback. This is a fixture-only `--test-text-fallback` launcher mode, not an environment override that can affect normal installs. A successful real-runtime capture of the same candidate is its green control.
-
-Capture mode and fallback probe mode are parsed before updater/elevation/fallback decisions and never enter product setup. The fallback probe changes only a fresh private extraction's script to a fixed harmless child. Normal fallback still uses the original embedded setup bytes. Native tests also check bad arguments and reused output directories.
-
-## Signing and remaining host gates
-
-This workflow contains no signing. Keep `setup-exe-signing.yml` and its protected environment unchanged for this first CI run. After the exact source has a complete green Windows run and MAIN has reviewed the screenshots, apply the additive candidate `ci/setup-exe-signing-extension.patch` to the original text signing workflow only if its baseline still matches. The patch adds an opt-in visual build, runs all visual CI gates again in that same protected job, then adds a separate signing and verification/upload step for the exact visual EXE. Existing text steps stay unchanged. Do not sign the SDK DLLs with the product certificate. The patch is excluded from the CI copy map and must not be applied before visual CI passes. It is a zero-context unified patch against SHA-256 `283abf670373b262e9258252f07a1eb5643c526f8e389651af3b2a29ada8b11e`; require that baseline before a dry-run with `patch --dry-run -p1 -i <patch-file>`. Rebase manually if it differs.
-
-The original thirteen-stage signed-candidate/product smoke is preserved byte-for-byte from round 2. It is a separate gate and requires a signed executable plus the reviewed product kit and live tool downloads. It is not silently replaced by the 15 CI stages or run with an unsigned candidate. MAIN must run that existing workflow and require all thirteen stages after signing.
-
-MAIN still checks the native suite counts, screenshots at every width, keyboard/Narrator/200% scaling, below-fold content, normal standard-user missing-runtime fallback, real updater trust/relaunch and actual private sign-in handoffs. The embedded product panel remains explanatory; pending product screens remain fixtures. No owner-answer generation or confidence scoring changed. The five-part answer guide remains figure/period, coverage, missing or duplicate amounts, estimates with reasons, and how to check. A refusal or a wrong figure at High remains a release blocker.
+The route-A signed-candidate smoke requires six visual stages plus the existing thirteen product stages. Its product smoke uses the embedded live text engine for source identity and strict resource byte comparison. The separate text variant and text smoke retain their existing behavior. If visual smoke fails, rerun all workflow jobs so signing run/attempt and the selected artifact still match. The owner's publish decision remains separate. Nothing here is release evidence.
