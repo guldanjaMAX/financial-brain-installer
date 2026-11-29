@@ -88,8 +88,12 @@ internal static class Program
             enteredHost = true;
             return (int)host.GetType("VisualHost").GetMethod(fallbackTest ? "TestTextFallback" : (renderMode ? "Render" : "Run")).Invoke(null,
                 renderMode ? new object[] { root, powershell, renderOutput } : new object[] { root, powershell });
-        } catch {
-            if (renderMode) return 2;
+        } catch (Exception ex) {
+            if (renderMode) {
+                Exception inner = ex is TargetInvocationException && ex.InnerException != null ? ex.InnerException : ex;
+                try { Console.Error.WriteLine("RENDER_LAUNCHER_FAILED " + inner.GetType().Name + ": " + inner.Message); } catch { }
+                return 2;
+            }
             // Never restart after handing ownership to the host. It could already own a live engine.
             if (enteredHost) { Console.WriteLine("Setup paused. Keep the original console for review."); return 1; }
             Console.WriteLine("Opening the original setup console.");

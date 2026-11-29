@@ -31,6 +31,9 @@ public sealed class VisualHost : Form
     private long offset;
     private readonly List<byte> buffered = new List<byte>();
     private int fallbackExit = 1;
+    // Render/test mode only: the first failure reason, printed to stderr so CI shows why it stopped.
+    internal static string RenderError;
+    private static void NoteRenderError(string where, Exception ex) { if (RenderError == null) RenderError = where + ": " + (ex == null ? "" : ex.GetType().Name + ": " + ex.Message); }
     private bool fallbackProbe;
     private int runtimeProbeAttempts;
     private readonly Queue<string> waiting = new Queue<string>();
@@ -97,12 +100,14 @@ public sealed class VisualHost : Form
             Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false);
             using(VisualHost form = new VisualHost(root,powershell,output)) {
                 form.Shown += async delegate { await form.Open(); };
-                Application.Run(form); return form.fallbackExit;
+                Application.Run(form);
+                if (form.fallbackExit != 0) Console.Error.WriteLine("RENDER_FAILED " + (RenderError ?? "no reason recorded") + " screen=" + Screen.PrimaryScreen.Bounds.Size + " maxTrack=" + SystemInformation.MaxWindowTrackSize);
+                return form.fallbackExit;
             }
-        } catch { return 2; }
+        } catch (Exception ex) { NoteRenderError("Render", ex); Console.Error.WriteLine("RENDER_FAILED " + RenderError); return 2; }
     }
     private void FailStartup() {
-        if(fixtureOnly) { fallbackExit=2; Close(); return; }
+        if(fixtureOnly) { NoteRenderError("startup (no ready message within 15 s)", null); fallbackExit=2; Close(); return; }
         fallingBack=true; RunTextFallback(); Close();
     }
     private async Task Open() {
@@ -132,7 +137,8 @@ public sealed class VisualHost : Form
             core.WebMessageReceived += Message;
             core.SetVirtualHostNameToFolderMapping("setup.invalid",Path.Combine(root,"ui"),CoreWebView2HostResourceAccessKind.DenyCors);
             core.Navigate(Origin+"index.html");
-        } catch {
+        } catch (Exception ex) {
+            if(fixtureOnly) NoteRenderError("Open", ex);
             if(!engineStarted && !fallingBack) { startup.Stop();FailStartup(); }
             else MessageBox.Show(this,Copy("hostPaused"),Text);
         }
@@ -155,7 +161,7 @@ public sealed class VisualHost : Form
             if(type=="ready" && !ready) {
                 ready=true;startup.Stop();Send(new {type="boot",flow=flow,preview=fixtureOnly});
                 if(fixtureOnly) {
-                    try { await CaptureFixtures(); fallbackExit=0; } catch { fallbackExit=2; }
+                    try { await CaptureFixtures(); fallbackExit=0; } catch (Exception ex) { NoteRenderError("CaptureFixtures step=" + renderStep, ex); fallbackExit=2; }
                     Close();return;
                 }
                 StartEngine();return;
@@ -175,9 +181,9 @@ public sealed class VisualHost : Form
             using(FileStream stream=new FileStream(temp,FileMode.CreateNew,FileAccess.Write,FileShare.None))
             using(StreamWriter writer=new StreamWriter(stream,new UTF8Encoding(false)))writer.Write(json.Serialize(new {protocol=1,id=pending["id"],seq=pending["seq"],action=action}));
             File.Move(temp,reply);replied=true;
-        } catch {
+        } catch (Exception ex) {
             // Malformed or stale messages never authorize a stage. A startup failure stays visible.
-            if(fixtureOnly) { fallbackExit=2; Close(); return; }
+            if(fixtureOnly) { NoteRenderError("Message", ex); fallbackExit=2; Close(); return; }
             if(ready && !engineStarted) MessageBox.Show(this,Copy("hostDidNotStart"),Text);
         }
     }

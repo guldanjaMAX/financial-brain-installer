@@ -17,7 +17,10 @@ if(Test-Path -LiteralPath $Output){throw 'RENDER_OUTPUT_MUST_BE_FRESH'}
 # Nonzero alone is insufficient: require the documented argument-decision code from the candidate.
 Check ((Run-Capture '--render-screens' 30000) -eq 2 -and $script:Launches -eq 1) 'missing-output-reaches-argument-decision'
 Check ((Run-Capture '--render-screens relative-output' 30000) -eq 2 -and $script:Launches -eq 2 -and -not (Test-Path (Join-Path $PWD 'relative-output'))) 'relative-output-rejected-with-no-write'
-$exit=Run-Capture ('--render-screens "'+[IO.Path]::GetFullPath($Output)+'"') 540000
+$renderOut=Join-Path $env:HOME 'render-child.out.log';$renderErr=Join-Path $env:HOME 'render-child.err.log'
+$script:Launches++
+$exit=Invoke-CiChild $Exe ('--render-screens "'+[IO.Path]::GetFullPath($Output)+'"') 540000 $renderOut $renderErr
+if($exit -ne 0){Write-Host ('RENDER_CHILD_EXIT '+$exit);Write-Host (Get-Content -LiteralPath $renderErr -Raw);Write-Host (Get-Content -LiteralPath $renderOut -Raw)}
 Check ($exit -eq 0 -and $script:Launches -eq 3) 'real-webview-green-control'
 $receipt=Get-Content (Join-Path $Output 'render-receipt.json') -Raw | ConvertFrom-Json
 $flow=Get-Content (Join-Path $Root 'ui\flow.json') -Raw | ConvertFrom-Json
