@@ -22,12 +22,12 @@ public static class CiDisplay {
   }
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern bool EnumDisplaySettings(string device, int mode, ref DEVMODE dm);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int ChangeDisplaySettings(ref DEVMODE dm, int flags);
-  public static DEVMODE New() { DEVMODE d = new DEVMODE(); d.dmSize = (short)Marshal.SizeOf(typeof(DEVMODE)); return d; }
+  public static DEVMODE MakeMode() { DEVMODE d = new DEVMODE(); d.dmSize = (short)Marshal.SizeOf(typeof(DEVMODE)); return d; }
 }
 '@
 $best=$null
 for($i=0;;$i++){
-  $mode=[CiDisplay]::New()
+  $mode=[CiDisplay]::MakeMode()
   if(-not [CiDisplay]::EnumDisplaySettings($null,$i,[ref]$mode)){break}
   if($null -eq $best -or ($mode.dmPelsWidth*$mode.dmPelsHeight) -gt ($best.dmPelsWidth*$best.dmPelsHeight)){$best=$mode}
 }
