@@ -47,9 +47,20 @@ if (-not $TextOnly) {
     }
     $manifestPath=Join-Path $Destination 'bundle.manifest.json'
     $manifest | ConvertTo-Json | Set-Content -LiteralPath $manifestPath -Encoding UTF8
+    Add-Type -AssemblyName System.IO.Compression
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $zip=Join-Path $Destination 'bundle.zip'
-    [IO.Compression.ZipFile]::CreateFromDirectory($bundle,$zip)
+    # Name every entry explicitly with forward slashes: Windows PowerShell 5.1's CreateFromDirectory writes
+    # backslash names (ui\app.js), which the launcher, setup.ps1 and verify-ui-bundle.ps1 all reject.
+    $zipStream=[IO.File]::Open($zip,[IO.FileMode]::CreateNew)
+    try {
+        $archive=New-Object IO.Compression.ZipArchive($zipStream,[IO.Compression.ZipArchiveMode]::Create)
+        try {
+            foreach($rel in @($manifest.Keys)) {
+                $null=[IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive,(Join-Path $bundle ($rel.Replace('/','\'))),$rel)
+            }
+        } finally { $archive.Dispose() }
+    } finally { $zipStream.Dispose() }
     $args+=@(('/resource:'+$zip+',bundle.zip'),('/resource:'+$manifestPath+',bundle.manifest.json'))
 }
 $assemblyInfo=Join-Path $Destination 'SetupVersion.cs'
