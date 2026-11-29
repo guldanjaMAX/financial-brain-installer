@@ -6,7 +6,7 @@ $ErrorActionPreference = 'Stop'
 # Visual bridge is optional. A normal console run remains the original text flow.
 if ($env:BRAIN_SETUP_SESSION) {
     $visualModule=Join-Path $env:BRAIN_SETUP_SESSION 'visual-bridge.ps1'
-    if ((Get-FileHash -LiteralPath $visualModule -Algorithm SHA256).Hash.ToLowerInvariant() -cne 'd39168e9b190c756f987af483232160f16d3fd6cfcbd843794ff7ccb66230045') { throw 'VISUAL_BRIDGE_HASH' }
+    if ((Get-FileHash -LiteralPath $visualModule -Algorithm SHA256).Hash.ToLowerInvariant() -cne 'c287af06a1afa8a5bce4eef9d7c8c6ee4998f2bce65d1314fb1593fd52007c7e') { throw 'VISUAL_BRIDGE_HASH' }
     . $visualModule
 }
 
