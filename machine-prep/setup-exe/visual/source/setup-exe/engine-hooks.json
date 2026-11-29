@@ -70,7 +70,7 @@
       ]
     },
     "start.ps1": {
-      "sha256": "3db86a7290c2af620bc5348ef57eddbfc99e6c257e7fe9589f323846e86d7352",
+      "sha256": "98de741c4f69656498a94d1a592be40a68afac3e46c70126891079e8ff854a0f",
       "hooks": [
         {
           "id": "preparation-stop",
