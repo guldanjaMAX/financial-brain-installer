@@ -84,7 +84,7 @@ try {
     $reviewText = [IO.File]::ReadAllText($SmokeSource).Replace("`r`n", "`n")
     $reviewSha = [Security.Cryptography.SHA256]::Create()
     try { $reviewHash = ([BitConverter]::ToString($reviewSha.ComputeHash([Text.Encoding]::UTF8.GetBytes($reviewText)))).Replace('-', '').ToLowerInvariant() } finally { $reviewSha.Dispose() }
-    Assert-Smoke ($reviewHash -ceq '7a0f83efa5b65b608817b258d5b031c4063ac44de1220c11faea2bc98299eafc') 'SMOKE_REVIEWED_SOURCE_HASH'
+    Assert-Smoke ($reviewHash -ceq 'c62594a9e042ca385bffb3e74efad04dd0611ce54a5aed547e974cf7e6824903') 'SMOKE_REVIEWED_SOURCE_HASH'
     . $SmokeSource -FunctionsOnly
     Assert-SetupPins
     $SmokeExpectedFiles = @($script:BundleFiles)
@@ -223,7 +223,7 @@ $watch = [Diagnostics.Stopwatch]::StartNew()
 if ($SmokeResults['kit']) {
     try {
         $start = Join-Path $SmokeKit 'start.ps1'
-        Assert-Smoke ((Get-FileHash -LiteralPath $start -Algorithm SHA256).Hash.ToLowerInvariant() -ceq 'e5a7e252e9d960a61e1272212d86dbf943957cb509e32d932129f089f5c08c4c') 'SMOKE_START_REVIEWED_HASH'
+        Assert-Smoke ((Get-FileHash -LiteralPath $start -Algorithm SHA256).Hash.ToLowerInvariant() -ceq '6e1a209c6800a6a555ac17e1ca82ee2faf966d2bad966e2f69596ce6d56fa359') 'SMOKE_START_REVIEWED_HASH'
         . $start -FunctionsOnly
         Write-SmokeResult 'start-functions' $true $watch 'OK'
     } catch { Write-SmokeResult 'start-functions' $false $watch 'SMOKE_START_FUNCTIONS' }

@@ -7,7 +7,7 @@ Start at financialbrain.ai/install; allow about 2 hours, plus any account waits.
 | Node x64 MSI | 24.22.3; SHA-256 4a1ab5bdec5434bae58efae6c3e5077a011f6f1e76d2b47b7b10af043f7db545 | Fresh standard-user Ready and Windows approval/reboot behavior |
 | Git x64 installer | 2.56.1; SHA-256 c330c72e10b408cc39994bfefdb63542b0d93d21699325c3e0bd874af8a5a559 | Explicit per-user directory; no unexpected elevation; both discovery locations |
 | Claude bootstrap | Official vendor-current native installer | Verify vendor documentation and native model/default-permission support on the host |
-| Client ZIP | financial-brain-0.4.36-ec6a1bc6b96e726f.zip; 8531686 bytes; SHA-256 ec6a1bc6b96e726fcc799292c71dde6e9298d7907ffc21229732e5680da67451 | Native fetch/readback and owner release decision |
+| Client ZIP | financial-brain-0.4.36-29f77e56d88d3122.zip; 8533242 bytes; SHA-256 29f77e56d88d31227f5860268a55224ef7320b468f436da4611eff3351d7f785 | Native fetch/readback and owner release decision |
 | Setup executable | Not built or signed in this lane | Compile exact reviewed resource, sign, inspect publisher/signature, record new hash and bytes |
 
 The supplied fresh-Windows result reported installation completed but Claude was signed out before tools; this revision opens interactive sign-in before the tools check. This lane did not independently contact those services or repeat the native run.
