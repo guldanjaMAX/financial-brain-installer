@@ -55,7 +55,58 @@ $script:FirstFilesRunner = @'
       await product.runCliCommandWithCredentialBoundary('setup', () => product.cmdSetupInteractive(record, {
         flags,
         askFn: (question, fallback) => question === 'A folder to load now (blank to skip)' ? '' : product.askForTesting(question, fallback),
-        setupOptions: {cmdIngest: async target => {
+        setupOptions: {prepareSetupAdminKey: async (target, manifest, options) => {
+          // The wizard has saved STEP 2; its selected-account credential is still active.
+          const cfg = manifest.infrastructure.cloudflare;
+          for (;;) {
+            const slug = manifest.client.slug;
+            const dbName = product.chooseDbName(cfg, slug);
+            let database;
+            for (let page = 1; ; page++) {
+              if (page > 1000) throw Error('Setup could not finish checking database names. Retry this setup.');
+              const inventory = await product.cloudflareApiRequest(
+                `/accounts/${cfg.account_id}/d1/database?per_page=100&page=${page}`, {envelope: true});
+              if (!Array.isArray(inventory?.result) || inventory.result.some(db =>
+                typeof db?.name !== 'string' || typeof db?.uuid !== 'string')) {
+                throw Error('Setup could not read the database names. Retry this setup.');
+              }
+              database = inventory.result.find(db => db.name === dbName);
+              if (database) break;
+              const pages = inventory.result_info?.total_pages;
+              if (pages !== undefined && (!Number.isInteger(pages) || pages < 0)) {
+                throw Error('Setup could not read the database name pages. Retry this setup.');
+              }
+              if (pages !== undefined ? page >= pages : inventory.result.length < 100) break;
+            }
+            if (!database || (cfg.d1_database_id && String(cfg.d1_database_id) === String(database.uuid))) break;
+            const warning = `A Brain named "${slug}" already exists in this Cloudflare account. Setup will not touch it.`;
+            // A saved resource id is a resume claim, never permission to rename that install.
+            if (cfg.d1_database_id || cfg.kv_namespace_id || cfg.r2_bucket) {
+              throw Error(warning + '\nThis setup file already records resources. Keep it for review and start a separate Setup with a different name.');
+            }
+            const before = readFileSync(target, 'utf8');
+            const fallback = slug.slice(0, 40) + '2';
+            let replacement;
+            do {
+              replacement = String(await product.askForTesting(warning + ' Type a different short name', fallback)).trim().toLowerCase();
+              if (!/^[a-z0-9][a-z0-9-]{1,40}$/.test(replacement)) {
+                console.log('Use 2 to 41 lowercase letters, numbers and hyphens.');
+              }
+            } while (!/^[a-z0-9][a-z0-9-]{1,40}$/.test(replacement));
+            const fresh = product.buildSetupManifest({display: manifest.client.display_name,
+              slug: replacement, accountId: cfg.account_id, authProfile: cfg.auth_profile,
+              googleConnect: manifest.operations?.google_connect});
+            if (readFileSync(target, 'utf8') !== before) throw Error('The setup file changed while choosing a name. Keep it for review.');
+            manifest.client.slug = fresh.client.slug;
+            manifest.brain.worker_name = fresh.brain.worker_name;
+            cfg.d1_database_name = fresh.infrastructure.cloudflare.d1_database_name;
+            // These are absent in a wizard-created file; provision derives both from the new worker/slug.
+            delete cfg.vectorize_index;
+            delete manifest.brain.domain;
+            writeFileSync(target, JSON.stringify(manifest, null, 2) + '\n');
+          }
+          return product.prepareSetupAdminKey(target, manifest, options);
+        }, cmdIngest: async target => {
           if (!folder || resolve(target) !== resolve(record)) throw Error();
           checkFolder();
           await product.cmdIngest(target, {flags: {path: folder, source: 'documents', limit: '200'}});
@@ -89,9 +140,23 @@ $script:FirstFilesRunner = @'
       product.cmdIngest(record, {flags: {path: folder, source: 'documents'}}), {manifestPath: record});
     save(join(dirname(record), 'FIRST-FILES-BACKGROUND-DONE.txt'), 'Remaining first files returned exit zero; live acceptance is separate.');
   } else throw Error();
-})().catch(error => { console.error(error?.code === 'FIRST_FILES_FOLDER_TOO_BROAD'
-  ? 'Please pick the one folder with your business files'
-  : 'Setup file check or product step did not finish. Preserve this run for review.'); process.exitCode = 1; });
+})().catch(async error => {
+  const special = error?.code === 'FIRST_FILES_FOLDER_TOO_BROAD';
+  const reason = special ? ['Please pick the one folder with your business files'] : String(error?.message || '')
+    .split(/\r\n|\r|\n/).slice(0, 8).map(line => line
+      .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '').replace(/[\x00-\x1f\x7f-\x9f]/g, ''))
+    .filter(line => line && !/token|secret|password|authorization|bearer/i.test(line));
+  for (const line of reason) console.error(line);
+  // A caller-owned unique file carries only sanitized reasons, preserving the real console/TTY.
+  if (process.argv[9]) {
+    try {
+      const {writeFileSync} = await import('node:fs');
+      writeFileSync(process.argv[9], JSON.stringify(reason), {flag: 'wx'});
+    } catch { /* The console reason remains visible if the note channel is unavailable. */ }
+  }
+  if (!special) console.error('Setup file check or product step did not finish. Preserve this run for review.');
+  process.exitCode = 1;
+});
 '@
 function Get-FirstFilesBlockedFolders {
     return @($env:USERPROFILE, [Environment]::GetFolderPath('MyDocuments'))
@@ -126,14 +191,30 @@ function Get-FirstFilesProcessArguments([string]$Mode, [string]$Folder, [double]
         'financial-brain-wrapper', $script:Brain, $Mode, $script:Manifest, $docs, $Folder,
         $Seconds.ToString([Globalization.CultureInfo]::InvariantCulture))
 }
+function Invoke-FirstFilesCommand([string[]]$Arguments) {
+    $script:StopReasonLines = @()
+    $reasonPath = Join-Path $script:Run ('SETUP-REASON-'+[Guid]::NewGuid().ToString('N')+'.json')
+    $null = Assert-LocalPath $reasonPath
+    try {
+        & $script:Node @Arguments $reasonPath
+        $script:NativeExit = $LASTEXITCODE
+    } finally {
+        if (Test-Path -LiteralPath $reasonPath -PathType Leaf) {
+            $null = Assert-LocalPath $reasonPath
+            # PS 5.1 ConvertFrom-Json emits a JSON array as ONE object; enumerate it so lines are not nested (MAIN 11-29).
+            $parsed = Get-Content -LiteralPath $reasonPath -Raw -Encoding UTF8 | ConvertFrom-Json
+            $reason = @($parsed | ForEach-Object { [string]$_ })
+            Set-StopReason ($reason -join "`n")
+        }
+    }
+}
 function Invoke-SetupCommand([string[]]$Arguments) {
     $script:Reached.Add('bounded-setup-command')
     $folder = if ($Arguments.Count -eq 7) { Assert-FirstFilesFolder $Arguments[6] } else { '' }
     $null = Install-WizardGoogleClient $script:Run
     $nativeArguments = Get-FirstFilesProcessArguments 'setup' $folder
-    & $script:Node @nativeArguments
-    $script:NativeExit = $LASTEXITCODE
-    if ($LASTEXITCODE -ne 0) { throw 'PRODUCT_STEP_FAILED' }
+    Invoke-FirstFilesCommand $nativeArguments
+    if ($script:NativeExit -ne 0) { throw 'PRODUCT_STEP_FAILED' }
 }
 function Install-WizardGoogleClient([string]$Folder) {
     $client = Install-GoogleClient $Folder
@@ -510,7 +591,7 @@ function Invoke-NumberedStage([int]$CurrentStep) {
             if (Test-Path -LiteralPath (Join-Path $script:Run 'financial-brain-google-client.json') -PathType Leaf) {
                 $null = Install-WizardGoogleClient $script:Run
                 $kitArguments = Get-FirstFilesProcessArguments 'google' ''
-                & $script:Node @kitArguments
+                Invoke-FirstFilesCommand $kitArguments
             } else {
                 & $script:Node @Arguments
             }
@@ -550,6 +631,7 @@ try {
     }
     exit 0
 } catch {
+    if ($script:StopReasonLines.Count -eq 0) { Set-StopReason $_.Exception.Message }
     Stop-Launch $script:FailureNext
     exit 1
 }

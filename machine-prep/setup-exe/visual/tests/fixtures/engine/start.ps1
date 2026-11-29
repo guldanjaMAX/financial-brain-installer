@@ -14,6 +14,7 @@ $script:FailureMinutes = 'about 5 minutes to review; repair time varies'
 $script:ClientStopMessage='Setup paused; keep this window open while your installer reviews the support note.'
 $script:AdvisoryNotes=@()
 $script:ProductFailureNotes=@()
+$script:StopReasonLines=@()
 $script:NativeExit = $null
 $script:Run = $null
 $script:ResumeChecks=0
@@ -197,8 +198,8 @@ function Get-RunResume([string]$Folder,[string]$Source) {
     }
     $legacy=@{
         # Prior reviewed resume wrappers and the earlier round-4 wrappers.
-        'start.ps1'=@('e931fa7992429c91be9386b4b6807626a489b8be3a0717fb1a9d413462258f9f','e5a7e252e9d960a61e1272212d86dbf943957cb509e32d932129f089f5c08c4c','2c03fdc6f0929afbb1eae2ae2c263fba26ef54af794d65d4c77b866b2995f91a')
-        'steps.ps1'=@('de0342525cbe604a94842d01760c7f85968859b53bf762df0b9aa3998cb00cb8','bc92486ce4ff4432a34560b110fd6012b6ab681ecb5d68f594ec3d5427bb683d','683b920cb686eec671487f98acada06b62e6a56e92f4c0d44f2c224c36905519')
+        'start.ps1'=@('98de741c4f69656498a94d1a592be40a68afac3e46c70126891079e8ff854a0f','3db86a7290c2af620bc5348ef57eddbfc99e6c257e7fe9589f323846e86d7352','e931fa7992429c91be9386b4b6807626a489b8be3a0717fb1a9d413462258f9f','e5a7e252e9d960a61e1272212d86dbf943957cb509e32d932129f089f5c08c4c','2c03fdc6f0929afbb1eae2ae2c263fba26ef54af794d65d4c77b866b2995f91a')
+        'steps.ps1'=@('01423157ea20083b071ee31e0f5f7d7820821830b7b7c9b564f9e8e34c5cb75d','bc8baa4137d6cf39d13dffab54cf6423985f7ed1a7a4647fccfea7b2dc52b3e5','de0342525cbe604a94842d01760c7f85968859b53bf762df0b9aa3998cb00cb8','bc92486ce4ff4432a34560b110fd6012b6ab681ecb5d68f594ec3d5427bb683d','683b920cb686eec671487f98acada06b62e6a56e92f4c0d44f2c224c36905519')
         'START-HERE.txt'='6db6068cf46176c3febd3ac270231ccc29ba67b7b43fea2efe59fbaec5fad486'
     }
     foreach ($row in @(Get-Content -LiteralPath (Join-Path $Folder 'SHA256SUMS'))) {
@@ -309,7 +310,7 @@ function Ensure-ClaudeSignedIn([string]$Claude) {
             $process=Start-Process -FilePath $Claude -ArgumentList 'auth login' -NoNewWindow -Wait -PassThru
             $script:NativeExit=$process.ExitCode
             if ($process.ExitCode -ne 0) { throw 'CLAUDE_SIGN_IN_STOPPED' }
-        } catch { throw 'CLAUDE_SIGN_IN_STOPPED' }
+        } catch { Set-StopReason $_.Exception.Message; throw 'CLAUDE_SIGN_IN_STOPPED' }
         if ((Invoke-ClaudeAuthStatus $Claude) -ne 0) { throw 'CLAUDE_SIGN_IN_STOPPED' }
     }
     $script:ClientStopMessage='Setup paused; keep this window open while your installer reviews the support note.'
@@ -389,12 +390,22 @@ function Save-InstallerNote([string[]]$Lines) {
     if ($visible) { return $visible }
     return $original
 }
+function Set-StopReason([string]$Message) {
+    $script:StopReasonLines = @($Message -split "`r`n|`r|`n" | Select-Object -First 8 | ForEach-Object {
+        $line = [regex]::Replace([string]$_, '\x1b\[[0-?]*[ -/]*[@-~]', '')
+        $line = [regex]::Replace($line, '[\x00-\x1f\x7f-\x9f]', '')
+        if ($line -and $line -notmatch 'token|secret|password|authorization|bearer') { $line }
+    })
+    if ($Message -ceq 'FIRST_FILES_FOLDER_TOO_BROAD') { $script:StopReasonLines = @('Please pick the one folder with your business files') }
+}
 function Stop-Launch([string]$Next) {
+    foreach ($line in $script:StopReasonLines) { Write-Host $line }
     Write-Host $script:ClientStopMessage
-    # Only fixed stage, exit status, next action and recognized advice; never raw child output.
+    $said = if ($script:StopReasonLines.Count -gt 0) { @('What it said:') + @($script:StopReasonLines) } else { @() }
+    # Product reasons have already passed the eight-line and sensitive-word filter.
     $note=@('Financial Brain preparation stopped.',('Stage: '+$script:Stage),'Launcher result: stopped (1)',
         ('Last captured child exit: '+$(if ($null -eq $script:NativeExit) {'not available'} else {[string]$script:NativeExit})),
-        ('Next: '+$Next))+@($script:AdvisoryNotes)+@($script:ProductFailureNotes)+@('Share only this note with your installer if you choose.')
+        ('Next: '+$Next))+@($said)+@($script:AdvisoryNotes)+@($script:ProductFailureNotes)+@('Share only this note with your installer if you choose.')
     $path=Save-InstallerNote $note
     if ($path) { Write-Host ('Installer note: '+$path); Open-HelpNote $path }
     else { Write-Host 'Installer note: SEND-TO-INSTALLER.txt could not be saved.' }
@@ -729,7 +740,9 @@ checks first, with explanations and separately approved repairs, no automatic up
     if ($LASTEXITCODE -ne 0) { throw 'NUMBERED_FLOW_STOPPED' }
     exit 0
 } catch {
-    # Deliberately do not print $_ or write native output: it may contain private paths.
-    if ($_.Exception.Message -ne 'NUMBERED_FLOW_STOPPED') { Stop-Launch $script:FailureNext }
+    if ($_.Exception.Message -ne 'NUMBERED_FLOW_STOPPED') {
+        if ($script:StopReasonLines.Count -eq 0) { Set-StopReason $_.Exception.Message }
+        Stop-Launch $script:FailureNext
+    }
     exit 1
 }
