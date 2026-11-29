@@ -2,7 +2,7 @@
   "schema": 1,
   "files": {
     "setup.ps1": {
-      "sha256": "2121fee062bf0361fe09758ea4d529cc188ac786f0f76abe95a2c3c2ad269de6",
+      "sha256": "a2d030f5eb8225faccf352916599d361df96048b25eaff333636d1cc125e19cd",
       "hooks": [
         {
           "id": "tools",
@@ -70,7 +70,7 @@
       ]
     },
     "start.ps1": {
-      "sha256": "37c953d58015427db4f8182fff109a78ab9c97cc76623e244a08e9e68c1b1db5",
+      "sha256": "f36299add71196a9d02690dcb9a294cffacd903bbf85dd65f0742817c333c702",
       "hooks": [
         {
           "id": "preparation-stop",
@@ -103,7 +103,7 @@
       ]
     },
     "steps.ps1": {
-      "sha256": "79b234114416aee531185418c80e31750017664ebd25cb6cddb51c340d608864",
+      "sha256": "b37e52c73bf85a2e1eeb44a198bc0346dcc9ae438b8316c4f3c160b344af3793",
       "hooks": [
         {
           "id": "start-definitions-forward",
@@ -219,8 +219,8 @@
         },
         {
           "id": "validated-resume-completion",
-          "kind": "before",
-          "anchor": "            continue",
+          "kind": "after",
+          "anchor": "{ throw 'STAGE_STATE_UNRECOGNIZED' }\n            }",
           "code": "            Restore-VisualNumberedStage $number",
           "count": 1
         }

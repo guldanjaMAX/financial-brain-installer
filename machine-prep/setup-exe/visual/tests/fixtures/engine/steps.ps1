@@ -432,33 +432,62 @@ function Save-Stage([string]$Name) {
     [IO.File]::WriteAllText((Join-Path $script:Run $Name), 'This stage returned exit zero; live acceptance is separate.', [Text.UTF8Encoding]::new($false))
 }
 function Add-SmokeDiagnostic([string]$Line) {
-    # Only fixed codes and three-digit status survive. Never save raw output.
-    $line = [regex]::Replace($Line, '\x1b\[[0-9;]*m', '')
-    $codes = 'INSTALL_SMOKE_(?:FINAL_HOST_REQUIRED|DURABLE_ADMIN_KEY_UNAVAILABLE|INGEST_UNCONFIRMED|INGEST_REFUSED|VECTOR_INCOMPLETE)|NETWORK_UNREACHABLE'
-    if ($line -cmatch ('(?<![A-Z0-9_])(' + $codes + ')(?![A-Z0-9_])')) {
+    # A reported result takes precedence over the legacy wording. Retain only
+    # fields from that result or a reviewed legacy failure line.
+    if ($script:SmokeCodeSource -ceq 'reported') { return }
+    $line = [regex]::Replace($Line, '\x1b\[[0-9;]*m', '').Trim()
+    $codes = 'INSTALL_SMOKE_(?:FINAL_HOST_REQUIRED|DURABLE_ADMIN_KEY_UNAVAILABLE|INGEST_UNCONFIRMED|INGEST_REFUSED|VECTOR_INCOMPLETE|SOURCE_RECEIPT_FAILED|DRAIN_FAILED|PRECHECK_FAILED)|NETWORK_UNREACHABLE'
+    if ($line -cmatch ('^Smoke result: (' + $codes + ')(?: HTTP ([1-5][0-9]{2}))?( retry=address)?$') -or
+        $line -cmatch ('^(?:Product error code: )?(' + $codes + ')$')) {
         $script:SmokeCode = $Matches[1]
         $script:SmokeCodeSource = 'reported'
-    } elseif (-not $script:SmokeCode) {
-        # 0.4.36 cmdTechnician discards error.code. Match its fixed messages.
-        if ($line -match 'the deployed smoke ingest (returned no valid JSON receipt|returned HTTP [1-5][0-9]{2}[.]|receipt did not acknowledge the exact fixed document|receipt did not prove the exact fixed source and document identity)') {
-            $script:SmokeCode = 'INSTALL_SMOKE_INGEST_UNCONFIRMED'
-        } elseif ($line -match 'the deployed Brain did not accept the fixed public smoke document') {
-            $script:SmokeCode = 'INSTALL_SMOKE_INGEST_REFUSED'
-        } elseif ($line -match 'the first-install smoke requires brain[.]domain') {
-            $script:SmokeCode = 'INSTALL_SMOKE_FINAL_HOST_REQUIRED'
-        } elseif ($line -match 'the first-install smoke could not read the manifest-declared durable admin key') {
-            $script:SmokeCode = 'INSTALL_SMOKE_DURABLE_ADMIN_KEY_UNAVAILABLE'
-        } elseif ($line -match 'the smoke document was stored, but its vector work is not query-ready') {
-            $script:SmokeCode = 'INSTALL_SMOKE_VECTOR_INCOMPLETE'
-        } elseif ($line -match 'could not be resolved \((ENOTFOUND|EAI_AGAIN)\)|the public first-install smoke ingest timed out after 30s|the TLS certificate for .+ was rejected[.]|the connection to .+ failed \((ECONNREFUSED|ECONNRESET|EPIPE|ETIMEDOUT|UND_ERR_SOCKET|UND_ERR_[A-Z_]*TIMEOUT)\)|the public first-install smoke ingest failed talking to ') {
-            $script:SmokeCode = 'NETWORK_UNREACHABLE'
-        }
-        if ($script:SmokeCode) { $script:SmokeCodeSource = 'matched 0.4.36 message' }
+        $script:SmokeHttp = [string]$Matches[2]
+        $script:SmokeRetryAddress = $Matches.ContainsKey(3) -and (
+            $script:SmokeCode -ceq 'NETWORK_UNREACHABLE' -or
+            ($script:SmokeCode -ceq 'INSTALL_SMOKE_INGEST_UNCONFIRMED' -and $script:SmokeHttp -cin @('404','502','503','504')))
+        return
     }
-    if ($line -cmatch '\bHTTP ([1-5][0-9]{2})\b') { $script:SmokeHttp = $Matches[1] }
+    if ($script:SmokeCode) { return }
+    # 0.4.36 strips error.code before printing "fail" plus the message.
+    $line = $line -creplace '^fail\s+', ''
+    if ($line -cmatch '^the deployed smoke ingest returned HTTP ([1-5][0-9]{2})[.]') {
+        $script:SmokeCode = 'INSTALL_SMOKE_INGEST_UNCONFIRMED'
+        $script:SmokeHttp = $Matches[1]
+    } elseif ($line -cmatch '^the deployed smoke ingest (returned no valid JSON receipt|receipt did not acknowledge the exact fixed document|receipt did not prove the exact fixed source and document identity)') {
+        $script:SmokeCode = 'INSTALL_SMOKE_INGEST_UNCONFIRMED'
+    } elseif ($line -cmatch '^the deployed Brain did not accept the fixed public smoke document') {
+        $script:SmokeCode = 'INSTALL_SMOKE_INGEST_REFUSED'
+    } elseif ($line -cmatch '^the first-install smoke requires brain[.]domain') {
+        $script:SmokeCode = 'INSTALL_SMOKE_FINAL_HOST_REQUIRED'
+    } elseif ($line -cmatch '^the first-install smoke could not read the manifest-declared durable admin key') {
+        $script:SmokeCode = 'INSTALL_SMOKE_DURABLE_ADMIN_KEY_UNAVAILABLE'
+    } elseif ($line -cmatch '^the smoke document was stored, but its vector work is not query-ready') {
+        $script:SmokeCode = 'INSTALL_SMOKE_VECTOR_INCOMPLETE'
+    } elseif ($line -cmatch '^source freshness receipt was not accepted \(([1-5][0-9]{2})\):') {
+        $script:SmokeCode = 'INSTALL_SMOKE_SOURCE_RECEIPT_FAILED'
+        $script:SmokeHttp = $Matches[1]
+    } elseif ($line -cmatch '^the source freshness receipt(?: response)? (?:timed out after|failed talking to) ') {
+        $script:SmokeCode = 'INSTALL_SMOKE_SOURCE_RECEIPT_FAILED'
+    } elseif ($line -cmatch '^(?:drain failed|the brain is built, but it did not start answering in time) \(([1-5][0-9]{2})\)') {
+        $script:SmokeCode = 'INSTALL_SMOKE_DRAIN_FAILED'
+        $script:SmokeHttp = $Matches[1]
+    } elseif ($line -cmatch '^(?:the drain (?:reached its |stopped making progress|receipt |conflict |busy receipt |timed out after |failed talking to )|drain returned HTTP success|the outbox is empty, but |no durable admin key was found[.])') {
+        $script:SmokeCode = 'INSTALL_SMOKE_DRAIN_FAILED'
+    } elseif ($line -cmatch '^\S+ could not be resolved \((?:ENOTFOUND|EAI_AGAIN)\)[.]') {
+        $script:SmokeCode = 'NETWORK_UNREACHABLE'
+        $script:SmokeRetryAddress = $true
+    } elseif ($line -cmatch '^(?:the public first-install smoke ingest (?:timed out after 30s|failed talking to )|the TLS certificate for \S+ was rejected[.]|the connection to \S+ failed \((?:ECONNREFUSED|ECONNRESET|EPIPE|ETIMEDOUT|UND_ERR_SOCKET|UND_ERR_[A-Z_]*TIMEOUT)\))') {
+        $script:SmokeCode = 'NETWORK_UNREACHABLE'
+    } elseif ($line -cmatch '^Need help with this[?] Run: .+ support --explain NETWORK_UNREACHABLE$') {
+        $script:SmokeCode = 'NETWORK_UNREACHABLE'
+        $script:SmokeCodeSource = 'reported'
+        return
+    }
+    if ($script:SmokeCode) { $script:SmokeCodeSource = 'matched 0.4.36 message' }
 }
 function Invoke-SmokeCommand {
     $script:SmokeCode = ''; $script:SmokeCodeSource = ''; $script:SmokeHttp = ''
+    $script:SmokeRetryAddress = $false
     $script:ProductFailureNotes = @()
     $script:NativeExit = $null
     # PS 5.1 wraps redirected native stderr in ErrorRecord objects. Continue is
@@ -469,7 +498,10 @@ function Invoke-SmokeCommand {
         $global:LASTEXITCODE = $null
         & $script:Node $script:Brain technician $script:Manifest --intent existing_this_computer --run smoke
         $script:NativeExit = $global:LASTEXITCODE
-    } 2>&1 | ForEach-Object { Add-SmokeDiagnostic ([string]$_) }
+    } 2>&1 | ForEach-Object {
+        $message = if ($_ -is [System.Management.Automation.ErrorRecord]) { $_.Exception.Message } else { [string]$_ }
+        foreach ($line in ($message -split '\r?\n')) { Add-SmokeDiagnostic $line }
+    }
     if ($script:NativeExit -ne 0) {
         $code = if ($script:SmokeCode) { $script:SmokeCode } else { 'not emitted or recognized' }
         $source = if ($script:SmokeCodeSource) { ' (' + $script:SmokeCodeSource + ')' } else { '' }
@@ -632,24 +664,37 @@ function Finish-Creation {
             if (-not (Show-YesNo 'Approve adding one fixed public test note, with its small usage cost, to check your new Brain? No private file is used.')) { throw 'SMOKE_NOT_APPROVED' }
             [IO.File]::WriteAllText($approval, $approvedText, [Text.UTF8Encoding]::new($false))
         }
+        Write-Host 'Checking your new Brain with the approved public test note.'
+        $started = Get-ReadinessSeconds
         for ($attempt = 1; $attempt -le 4; $attempt++) {
-            if ($attempt -gt 1) {
-                $seconds = 30 * ($attempt - 1)
-                Write-Host ("Your new Brain's address is still coming online. Trying again in " + $seconds + ' seconds (this is normal for a new Brain).')
-                Start-Sleep -Seconds $seconds
-            }
             try {
                 Invoke-SmokeCommand
                 Save-Stage 'SMOKE-DONE.txt'
                 break
             } catch {
                 if ($_.Exception.Message -cne 'PRODUCT_SMOKE_FAILED') { throw }
-                if ($attempt -eq 4) {
-                    $plain = 'The first check of your new Brain did not get an answer from its address.'
-                    $script:FailureNext = $plain + ' ' + $script:FailureNext
-                    Write-Host $plain
-                    throw
+                if ($script:SmokeRetryAddress -and $attempt -lt 4) {
+                    $seconds = 30 * $attempt
+                    Write-Host ("Your new Brain's address may still be coming online. Retrying in " + $seconds + ' seconds. Retry waits total up to three minutes, plus the checks.')
+                    Start-Sleep -Seconds $seconds
+                    continue
                 }
+                $plain = if ($script:SmokeRetryAddress) {
+                    'The address did not return a usable response for the test note after four checks.'
+                } elseif ($script:SmokeCode -ceq 'INSTALL_SMOKE_SOURCE_RECEIPT_FAILED') {
+                    'The test note was accepted, but its source receipt could not be confirmed.'
+                } elseif ($script:SmokeCode -cin @('INSTALL_SMOKE_DRAIN_FAILED','INSTALL_SMOKE_VECTOR_INCOMPLETE')) {
+                    'The test note was accepted, but its indexing check did not complete.'
+                } elseif ($script:SmokeCode -ceq 'NETWORK_UNREACHABLE') {
+                    'A connection problem interrupted the test note check.'
+                } else {
+                    'The public test note check did not complete.'
+                }
+                $elapsed = [int][Math]::Ceiling((Get-ReadinessSeconds) - $started)
+                $script:ProductFailureNotes += @("Test note attempts: $attempt", "Test note elapsed: $elapsed seconds")
+                $script:FailureNext = $plain + ' ' + $script:FailureNext
+                Write-Host $plain
+                throw
             }
         }
     }
