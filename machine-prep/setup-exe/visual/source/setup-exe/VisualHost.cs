@@ -33,6 +33,8 @@ public sealed class VisualHost : Form
     private int fallbackExit = 1;
     // Render/test mode only: the first failure reason, printed to stderr so CI shows why it stopped.
     internal static string RenderError;
+    [System.Runtime.InteropServices.DllImport("user32.dll", SetLastError=true)]
+    private static extern bool SetWindowPos(IntPtr hWnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
     private static void NoteRenderError(string where, Exception ex) { if (RenderError == null) RenderError = where + ": " + (ex == null ? "" : ex.GetType().Name + ": " + ex.Message); }
     private bool fallbackProbe;
     private int runtimeProbeAttempts;
@@ -208,7 +210,11 @@ public sealed class VisualHost : Form
         Directory.CreateDirectory(renderOutput);
         List<object> receipts=new List<object>();
         foreach(Size viewport in new Size[]{new Size(1280,800),new Size(1920,1080),new Size(390,844)}) {
-            MinimumSize=new Size(0,0); ClientSize=viewport;
+            MinimumSize=new Size(0,0);
+            // Frameless screenshot window: size it through Windows directly. WinForms' own setter caps a
+            // window at the screen size (hosted runners are 1024x768); MaximumSize (4096) still bounds it.
+            if(!SetWindowPos(Handle,IntPtr.Zero,0,0,viewport.Width,viewport.Height,0x0004|0x0010))throw new InvalidOperationException("RENDER_RESIZE");
+            if(ClientSize!=viewport)ClientSize=viewport;
             foreach(KeyValuePair<string,object> entry in (Dictionary<string,object>)flow["screens"]) {
                 Dictionary<string,object> screen=(Dictionary<string,object>)entry.Value;
                 IList completed=(IList)screen["previewCompleted"];
