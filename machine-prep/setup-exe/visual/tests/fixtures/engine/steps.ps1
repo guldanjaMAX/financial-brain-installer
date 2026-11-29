@@ -240,7 +240,7 @@ function Invoke-HealthCommand([double]$Seconds) {
     $arguments = Get-FirstFilesProcessArguments 'health' '' $Seconds
     $script:HealthExit=$null
     # The child has a hard time budget. Nothing from health is kept or printed.
-    & { $ErrorActionPreference='Continue'; $LASTEXITCODE=$null; & $script:Node @arguments 2>$null; $script:HealthExit=$LASTEXITCODE } | Out-Null
+    & { $ErrorActionPreference='Continue'; $global:LASTEXITCODE=$null; & $script:Node @arguments 2>$null; $script:HealthExit=$global:LASTEXITCODE } | Out-Null
     return $script:HealthExit -eq 0
 }
 function Wait-FirstFilesReady {
@@ -465,9 +465,10 @@ function Invoke-SmokeCommand {
     # confined to the child boundary; exit status still decides success.
     & {
         $ErrorActionPreference = 'Continue'
-        $LASTEXITCODE = $null
+        # A local $LASTEXITCODE would hide the native exit code in Windows PowerShell 5.1; reset and read the global one.
+        $global:LASTEXITCODE = $null
         & $script:Node $script:Brain technician $script:Manifest --intent existing_this_computer --run smoke
-        $script:NativeExit = $LASTEXITCODE
+        $script:NativeExit = $global:LASTEXITCODE
     } 2>&1 | ForEach-Object { Add-SmokeDiagnostic ([string]$_) }
     if ($script:NativeExit -ne 0) {
         $code = if ($script:SmokeCode) { $script:SmokeCode } else { 'not emitted or recognized' }

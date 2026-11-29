@@ -2,7 +2,7 @@
   "schema": 1,
   "files": {
     "setup.ps1": {
-      "sha256": "6aa2079b57463f619aef9b5fd13cd0de843dfb1284c13b04c5b5adfe777b8249",
+      "sha256": "2121fee062bf0361fe09758ea4d529cc188ac786f0f76abe95a2c3c2ad269de6",
       "hooks": [
         {
           "id": "tools",
@@ -103,7 +103,7 @@
       ]
     },
     "steps.ps1": {
-      "sha256": "f49672507b02ae07d481dc28de06993322998e594888d9336d3418dda9b2cb26",
+      "sha256": "79b234114416aee531185418c80e31750017664ebd25cb6cddb51c340d608864",
       "hooks": [
         {
           "id": "start-definitions-forward",
