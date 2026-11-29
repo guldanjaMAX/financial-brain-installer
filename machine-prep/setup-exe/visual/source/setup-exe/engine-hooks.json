@@ -2,7 +2,7 @@
   "schema": 1,
   "files": {
     "setup.ps1": {
-      "sha256": "579b9a65d7e2408be54d04fcbcec0776b5df2a71ec9107d8f6e6c56c2b13dcea",
+      "sha256": "6aa2079b57463f619aef9b5fd13cd0de843dfb1284c13b04c5b5adfe777b8249",
       "hooks": [
         {
           "id": "tools",
@@ -70,7 +70,7 @@
       ]
     },
     "start.ps1": {
-      "sha256": "cbfd9dd02fc7679d77f4527b350ad09bf6df993bc93c1fbca2fcf15551f73d15",
+      "sha256": "37c953d58015427db4f8182fff109a78ab9c97cc76623e244a08e9e68c1b1db5",
       "hooks": [
         {
           "id": "preparation-stop",
@@ -103,7 +103,7 @@
       ]
     },
     "steps.ps1": {
-      "sha256": "25bf9f682d2d2644a07fe98b4dff963a4b74ab9c04055221bf6d207ce177b6a6",
+      "sha256": "f49672507b02ae07d481dc28de06993322998e594888d9336d3418dda9b2cb26",
       "hooks": [
         {
           "id": "start-definitions-forward",
@@ -156,15 +156,15 @@
         },
         {
           "id": "passkey",
-          "kind": "before",
-          "anchor": "        $plan = Get-ProductPlan 'existing_this_computer'",
+          "kind": "after",
+          "anchor": "    $script:Reached.Add('passkey-choice')",
           "code": "        $null=Write-VisualEvent 'passkey'",
           "count": 1
         },
         {
           "id": "passkey-wait",
           "kind": "before",
-          "anchor": "        if (-not (Show-YesNo 'Client only: did the page confirm your passkey was created and did you verify signing in with it? No means stop here.')) { throw 'PASSKEY_NOT_VERIFIED' }",
+          "anchor": "    $choice = Show-PasskeyChoice\n    if ($choice -ceq 'later') { Save-PasskeyLater; return }\n    if ($choice -cne 'verified')",
           "code": "        $null=Write-VisualEvent 'passkey-wait'",
           "count": 1
         },

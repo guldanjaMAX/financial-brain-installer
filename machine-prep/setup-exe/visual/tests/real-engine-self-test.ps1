@@ -41,6 +41,15 @@ function Show-YesNo([string]$Text) {
     if ($script:RejectQuestion -and $Text.StartsWith($script:RejectQuestion)) { return $false }
     return $true
 }
+# Passkey option C dialogs (Windows Hello check and the three-button choice) are native edges; their own
+# behaviour is covered by the kit's passkey native suite. Here they answer like the original Yes confirmation.
+function Get-WindowsHelloAvailability { $script:Reached.Add('hello-check'); return 'Ready' }
+function Show-PasskeyChoice([switch]$OfferSetup) {
+    $script:NativeConfirms++
+    if ($script:RejectQuestion -and 'Client only: did the page confirm your passkey'.StartsWith($script:RejectQuestion)) { return 'stop' }
+    if ($OfferSetup) { return 'create' }
+    return 'verified'
+}
 function Read-VisualReply($Event) { $script:ReplyCalls++;return @{protocol=1;id=$Event.id;seq=$Event.seq;action=$script:Reply} }
 # The real picker runs; doubles implement only its native dialog edges and never show a window.
 function New-Object([string]$TypeName) {
@@ -105,6 +114,8 @@ function New-Run {
         $exit=0
         if ($script:FailMode -and ($args -ccontains $script:FailMode)) { $exit=17 }
         Set-Variable -Name LASTEXITCODE -Value $exit -Scope 1
+        # A real native child also sets the global value; callers may read it after a nested wrapper returns.
+        $global:LASTEXITCODE = $exit
     }
     Reset-Events
 }

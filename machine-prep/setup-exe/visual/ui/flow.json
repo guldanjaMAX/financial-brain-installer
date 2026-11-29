@@ -314,7 +314,7 @@
     "passkey": {
       "title": "Set up your sign-in.",
       "intro": "Your turn. About 2 minutes.",
-      "message": "With sharing, recording and remote control paused, check the Brain address belongs to your agreed Cloudflare account. Choose Create my owner passkey and follow your device prompt.",
+      "message": "Setup checks Windows Hello first. If your computer needs a PIN, choose Yes to open Sign-in options and set one up. Then confirm your Brain address and choose Create my owner passkey, or choose Set it up later to finish Setup today.",
       "phase": 1,
       "state": "handoff",
       "minutes": null,
@@ -335,7 +335,7 @@
     "passkey-wait": {
       "title": "Check your new sign-in.",
       "intro": "Your turn. About 2 minutes for this sign-in step.",
-      "message": "Privately test signing in to your Brain. If it does not work, answer No in the setup window so your installer can help.",
+      "message": "Follow your device prompt, using your Windows PIN if asked, then test signing in. Then choose Yes if it works, Set it up later, or Stop for help.",
       "phase": 1,
       "state": "handoff",
       "minutes": null,

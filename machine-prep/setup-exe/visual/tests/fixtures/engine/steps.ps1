@@ -477,6 +477,145 @@ function Invoke-SmokeCommand {
     }
     if ($script:NativeExit -ne 0) { throw 'PRODUCT_SMOKE_FAILED' }
 }
+# Read-only advisory, not proof that a browser can create or use a passkey.
+# Microsoft CheckAvailabilityAsync and ms-settings documentation: see DEPENDENCIES.md.
+function Get-WindowsHelloAvailability {
+    $script:Reached.Add('hello-check')
+    try {
+        Add-Type -AssemblyName System.Runtime.WindowsRuntime
+        $resultType = [Windows.Security.Credentials.UI.UserConsentVerifierAvailability, Windows.Security.Credentials.UI, ContentType=WindowsRuntime]
+        $operation = [Windows.Security.Credentials.UI.UserConsentVerifier, Windows.Security.Credentials.UI, ContentType=WindowsRuntime]::CheckAvailabilityAsync()
+        $bridge = [System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+            $_.Name -ceq 'AsTask' -and $_.IsGenericMethodDefinition -and
+            $_.GetGenericArguments().Count -eq 1 -and $_.GetParameters().Count -eq 1 -and
+            $_.GetParameters()[0].ParameterType.Name -ceq 'IAsyncOperation`1'
+        } | Select-Object -First 1
+        if (-not $bridge) { return 'CheckError' }
+        $task = $bridge.MakeGenericMethod($resultType).Invoke($null, @($operation))
+        if (-not $task.Wait(3000)) {
+            try { $operation.Cancel() } catch { }
+            return 'CheckError'
+        }
+        switch ([string]$task.Result) {
+            'Available' { return 'Ready' }
+            'NotConfiguredForUser' { return 'NoPin' }
+            'DeviceNotPresent' { return 'Unavailable' }
+            'DisabledByPolicy' { return 'Unavailable' }
+            default { return 'CheckError' }
+        }
+    } catch { return 'CheckError' }
+}
+function Open-WindowsSignInOptions {
+    $null = Start-Process -FilePath 'ms-settings:signinoptions' -ErrorAction Stop
+}
+function Wait-WindowsPinSetup {
+    Add-Type -AssemblyName System.Windows.Forms
+    $null = [System.Windows.Forms.MessageBox]::Show(
+        'In Sign-in options, choose PIN (Windows Hello) and finish setting it up privately. Come back here and choose OK when you are ready; Setup will check again. You can still set up your passkey later.',
+        'Your turn: Windows PIN (about 2 minutes)', [System.Windows.Forms.MessageBoxButtons]::OK,
+        [System.Windows.Forms.MessageBoxIcon]::Information)
+}
+function Prepare-WindowsHello {
+    $script:Reached.Add('hello-preparation')
+    try {
+        $state = Get-WindowsHelloAvailability
+        if ($state -cne 'NoPin') { return $state }
+        Confirm-Private 'Client: set up your Windows PIN yourself, then return to this window (about 2 minutes).'
+        if (-not (Show-YesNo 'Set up a Windows PIN (about 2 minutes) so your computer can create your passkey. Choose Yes to open Sign-in options; choose No to see your passkey choices.')) { return 'Unavailable' }
+        Open-WindowsSignInOptions
+        Wait-WindowsPinSetup
+        return Get-WindowsHelloAvailability # Re-check after the owner returns.
+    } catch { return 'CheckError' }
+}
+function Show-PasskeyChoice([switch]$OfferSetup) {
+    Add-Type -AssemblyName System.Windows.Forms
+    Add-Type -AssemblyName System.Drawing
+    $form = New-Object System.Windows.Forms.Form
+    $form.Text = 'Your turn: owner passkey (about 2 minutes)'
+    $form.Font = [Drawing.Font]::new('Segoe UI', 11)
+    $form.ClientSize = [Drawing.Size]::new(660, 285)
+    $form.StartPosition = 'CenterScreen'
+    $form.TopMost = $true
+    $form.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedDialog
+    $form.MaximizeBox = $false; $form.MinimizeBox = $false
+    $form.Tag = 'stop'
+    $label = New-Object System.Windows.Forms.Label
+    $label.Location = [Drawing.Point]::new(18, 14); $label.Size = [Drawing.Size]::new(624, 70)
+    $label.Text = if ($OfferSetup) {
+        'You can create your passkey now on a supported device, or finish Setup and create it later. Keep sharing and remote control off for any private device prompt.'
+    } else {
+        'Choose Yes only if the page confirmed your passkey was created and you tested signing in. You can also finish Setup and create it later.'
+    }
+    $form.Controls.Add($label)
+    $first = if ($OfferSetup) { 'Create my passkey now' } else { 'Yes, my passkey is created and works' }
+    $values = @($(if ($OfferSetup) { 'create' } else { 'verified' }), 'later', 'stop')
+    $labels = @($first, 'Set it up later', 'Stop for help')
+    for ($i = 0; $i -lt 3; $i++) {
+        $button = New-Object System.Windows.Forms.Button
+        $button.Text = $labels[$i]; $button.Tag = $values[$i]
+        $button.Location = [Drawing.Point]::new(18, (88 + 60 * $i))
+        $button.Size = [Drawing.Size]::new(624, 48)
+        $button.Add_Click({ $this.FindForm().Tag = $this.Tag; $this.FindForm().Close() })
+        $form.Controls.Add($button)
+    }
+    try { $null = $form.ShowDialog(); return [string]$form.Tag }
+    finally { $form.Dispose() }
+}
+function Save-PasskeyLater {
+    $script:Reached.Add('passkey-later')
+    $path = Join-Path $script:Run 'PASSKEY-LATER.txt'
+    $null = Assert-LocalPath $path
+    if (Test-Path -LiteralPath $path) {
+        $null = Get-PasskeyState $script:Run
+    } else {
+        # Exclusive create preserves any file that appears after the path check.
+        $file = [IO.File]::Open($path, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+        try {
+            $bytes = [Text.UTF8Encoding]::new($false).GetBytes((Get-PasskeyLaterText))
+            $file.Write($bytes, 0, $bytes.Length)
+        } finally { $file.Dispose() }
+    }
+    Write-PasskeyReminder
+}
+function Invoke-OwnerPasskey {
+    $script:Stage = 'finish-setup'
+    $state = Get-PasskeyState $script:Run
+    if ($state -ceq 'done') { return }
+    $script:Reached.Add('passkey-choice')
+    $script:FailureNext = 'Passkey setup did not finish. Keep this window open and send the help note to your installer; reopen Setup with them to continue.'
+    if ($state -ceq 'later') {
+        $choice = Show-PasskeyChoice -OfferSetup
+        if ($choice -ceq 'later') { Save-PasskeyLater; return }
+        if ($choice -cne 'create') { throw 'PASSKEY_NOT_VERIFIED' }
+    }
+    Write-Host 'Your turn: preparing your owner passkey (about 2 minutes).'
+    $hello = Prepare-WindowsHello
+    if ($hello -in @('Unavailable', 'NoPin')) {
+        $choice = Show-PasskeyChoice -OfferSetup
+        if ($choice -ceq 'later') { Save-PasskeyLater; return }
+        if ($choice -cne 'create') { throw 'PASSKEY_NOT_VERIFIED' }
+    }
+    # A failed or busy advisory never blocks the original ceremony.
+    $plan = Get-ProductPlan 'existing_this_computer'
+    $hostname = [string]$plan.manifest.final_hostname
+    if (-not $hostname -or $plan.manifest.final_hostname_invalid -or $plan.manifest.record_state -cne 'provisioned') { throw 'FINAL_HOST_UNPROVEN' }
+    Write-Host ('Your final Brain address: ' + $hostname)
+    if (-not (Show-YesNo 'Installer and client: did you verify this final Brain address belongs to the exact approved Cloudflare account? Choose No if uncertain.')) { throw 'FINAL_HOST_NOT_APPROVED' }
+    Confirm-Private 'Client: open the private link shown next on this computer. On that page choose Create my owner passkey and follow your device prompt yourself (about 2 minutes). Never send the link in chat.'
+    $ceremonySucceeded = $false
+    try {
+        Invoke-BrainCommand @('technician', $script:Manifest, '--intent', 'existing_this_computer', '--run', 'passkey', '--confirm-host', $hostname)
+        $ceremonySucceeded = $true
+    } catch {
+        if ($_.Exception.Message -cne 'PRODUCT_STEP_FAILED') { throw }
+        Write-Host 'The passkey page could not be prepared. You can set it up later or stop for help.'
+    }
+    $choice = Show-PasskeyChoice
+    if ($choice -ceq 'later') { Save-PasskeyLater; return }
+    if ($choice -cne 'verified') { throw 'PASSKEY_NOT_VERIFIED' }
+    if (-not $ceremonySucceeded) { throw 'PASSKEY_NOT_VERIFIED' }
+    Save-Stage 'PASSKEY-DONE.txt'
+}
 function Finish-Creation {
     $script:Stage = 'finish-setup'
     $script:FailureNext = 'Preserve this folder and ask your installer to review the setup, public test note and passkey checks before continuing.'
@@ -513,17 +652,8 @@ function Finish-Creation {
             }
         }
     }
-    if (-not (Test-Path -LiteralPath (Join-Path $script:Run 'PASSKEY-DONE.txt'))) {
-        $plan = Get-ProductPlan 'existing_this_computer'
-        $hostname = [string]$plan.manifest.final_hostname
-        if (-not $hostname -or $plan.manifest.final_hostname_invalid -or $plan.manifest.record_state -cne 'provisioned') { throw 'FINAL_HOST_UNPROVEN' }
-        Write-Host ('Your final Brain address: ' + $hostname)
-        if (-not (Show-YesNo 'Installer and client: did you verify this final Brain address belongs to the exact approved Cloudflare account? Choose No if uncertain.')) { throw 'FINAL_HOST_NOT_APPROVED' }
-        Confirm-Private 'Client: open the private link shown next on this computer. On that page choose Create my owner passkey and follow your device prompt yourself (about 2 minutes). Never send the link in chat.'
-        Invoke-BrainCommand @('technician', $script:Manifest, '--intent', 'existing_this_computer', '--run', 'passkey', '--confirm-host', $hostname)
-        if (-not (Show-YesNo 'Client only: did the page confirm your passkey was created and did you verify signing in with it? No means stop here.')) { throw 'PASSKEY_NOT_VERIFIED' }
-        Save-Stage 'PASSKEY-DONE.txt'
-    }
+    Invoke-OwnerPasskey
+    $script:FailureNext = 'Preserve this folder and ask your installer to review the unfinished setup check before continuing.'
     # Keep the key out of this wrapper. The optional dashboard entry stays owner-only.
     if (-not (Test-Path -LiteralPath (Join-Path $script:Run 'ANSWER-CHOICE-DONE.txt'))) {
         if (Show-YesNo 'Set up the optional paid Brain answer model now? It has a separate cost from your Claude subscription. Yes starts private setup; No saves your choice to skip it for now.') {
@@ -536,6 +666,10 @@ function Finish-Creation {
     Invoke-BrainCommand @('technician', $script:Manifest, '--intent', 'existing_this_computer', '--run', 'verify')
 }
 function Invoke-NumberedFlow([int]$First, [scriptblock]$RunStage, [scriptblock]$OpenSession) {
+    if ($script:Run -and (Test-Path -LiteralPath (Join-Path $script:Run 'NUMBER-2-DONE.txt') -PathType Leaf) -and
+        (Get-PasskeyState $script:Run) -ceq 'later') {
+        Invoke-OwnerPasskey # Offer deferred setup even when number 2 is already complete.
+    }
     $done=@{1='START-READY.txt';2='NUMBER-2-DONE.txt';3='GOOGLE-CONNECTED.txt';4='CLAUDE-CONNECTED.txt'}
     foreach ($number in $First..4) {
         if ($script:Run -and (Test-Path -LiteralPath (Join-Path $script:Run $done[$number]))) {
