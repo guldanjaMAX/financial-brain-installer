@@ -42,6 +42,8 @@ public sealed class VisualHost : Form
         MaximumSize=new Size(4096,4096);
         Text="Financial Brain Setup"; ClientSize=new Size(1120,800); MinimumSize=new Size(800,640);
         StartPosition=FormStartPosition.CenterScreen; AutoScaleMode=AutoScaleMode.Dpi;
+        // Screenshot mode only: no window frame, so the page viewport equals the window and fits the screen.
+        if (fixtureOnly) { FormBorderStyle=FormBorderStyle.None; StartPosition=FormStartPosition.Manual; Location=new Point(0,0); }
         FormClosing += delegate(object sender, FormClosingEventArgs e) {
             if (engineStarted && engine != null && !engine.HasExited) {
                 // Never kill, detach or silently retry an engine that could own a setup operation.

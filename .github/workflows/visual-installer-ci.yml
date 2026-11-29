@@ -33,6 +33,7 @@ jobs:
           $ErrorActionPreference='Stop'
           $root=Join-Path $env:GITHUB_WORKSPACE $env:VISUAL_ROOT
           $output=Join-Path $env:GITHUB_WORKSPACE 'visual-ci-artifacts'
+          & "$root/ci/set-ci-display.ps1"
           & "$root/ci/run-windows-ci.ps1" -Root $root -Output $output
           if ($LASTEXITCODE -ne 0) { throw 'VISUAL_CI_FAIL: inspect summary and per-stage logs' }
       - name: publish PASS or FAIL summary even after a failed build
