@@ -45,7 +45,7 @@ foreach($kind in @('host','http','userinfo','query','path','digest','oversize','
  switch($kind) {
   host {$script:Pointer.exe_url=$script:Pointer.exe_url.Replace('financialbrain.ai','invalid.example')}
   http {$script:Pointer.exe_url=$script:Pointer.exe_url.Replace('https:','http:')}
-  userinfo {$script:Pointer.exe_url='https://'+(['fixture-user','fixture-value'] -join ':')+'@financialbrain.ai/download/fixture.exe'}
+  userinfo {$script:Pointer.exe_url='https://'+(@('fixture-user','fixture-value') -join ':')+'@financialbrain.ai/download/fixture.exe'}
   query {$script:Pointer.exe_url+='?fixture=1'};path {$script:Pointer.exe_url='https://financialbrain.ai/download/other.exe'}
   digest {$script:Pointer.sha256='invalid'};oversize {$script:Pointer.size=134217729};zero {$script:Pointer.size=0}
   version {$script:Pointer.version='latest'}

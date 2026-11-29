@@ -6,13 +6,12 @@ if(-not $Root){$Root=Split-Path $PSScriptRoot -Parent}
 $env:BRAIN_NO_WRANGLER_LOGIN='1'
 $env:HOME=Join-Path $Root ('home-render-'+[Guid]::NewGuid().ToString('N'))
 $null=New-Item -ItemType Directory -Path $env:HOME
+. (Join-Path $Root 'ci/child-process.ps1')
 $script:Count=0;$script:Launches=0
 function Check($value,$name){if(-not $value){throw $name};$script:Count++;Write-Host ('PASS '+$name)}
 function Run-Capture([string]$Arguments,[int]$Timeout){
  $script:Launches++
- $process=Start-Process -FilePath $Exe -ArgumentList $Arguments -PassThru
- if(-not $process.WaitForExit($Timeout)){ $process.Kill();throw 'RENDER_OWN_PROCESS_TIMEOUT' }
- $process.WaitForExit();return $process.ExitCode
+ return (Invoke-CiChild $Exe $Arguments $Timeout)
 }
 if(Test-Path -LiteralPath $Output){throw 'RENDER_OUTPUT_MUST_BE_FRESH'}
 # Nonzero alone is insufficient: require the documented argument-decision code from the candidate.

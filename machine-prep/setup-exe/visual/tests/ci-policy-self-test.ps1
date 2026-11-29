@@ -7,7 +7,7 @@ $good=@($names | ForEach-Object {[pscustomobject]@{stage=$_;status='PASS'}})
 $count=0;$decisions=0
 $decisions++;if((Get-CiVerdict $good) -cne 'PASS'){throw 'CI_VERDICT_GREEN'};$count++;Write-Host 'PASS full-stage-green-control'
 foreach($arm in @('empty','missing','duplicate','unknown','skip','fail','lowercase')){
- $rows=@($good | ConvertTo-Json -Depth 4 | ConvertFrom-Json)
+ $rows=@($good | ForEach-Object {[pscustomobject]@{stage=$_.stage;status=$_.status}})
  switch($arm){
   'empty' {$rows=@()}
   'missing' {$rows=$rows[0..13]}
@@ -23,3 +23,6 @@ foreach($arm in @('empty','missing','duplicate','unknown','skip','fail','lowerca
 }
 $decisions++;if((Get-CiVerdict $good) -cne 'PASS'){throw 'CI_VERDICT_FINAL_GREEN'};$count++;Write-Host 'PASS full-stage-green-after-negatives'
 Write-Host ('SUMMARY '+$count+'/'+$count+' passed')
+
+& (Join-Path $Root 'tests/child-process-self-test.ps1') -Root $Root
+if(-not $?){throw 'CI_CHILD_SELF_TEST_RED'}

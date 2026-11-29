@@ -3,12 +3,12 @@
 Set-StrictMode -Version 2.0
 $ErrorActionPreference='Stop'
 $env:BRAIN_NO_WRANGLER_LOGIN='1'
+. (Join-Path (Split-Path $PSScriptRoot -Parent) 'ci/child-process.ps1')
 $script:Launches=0;$script:Count=0
 function Check($Value,$Name){if(-not $Value){throw $Name};$script:Count++;Write-Host ('PASS '+$Name)}
 function Run-Probe([string]$Arguments){
- $script:Launches++;$process=Start-Process -FilePath $Exe -ArgumentList $Arguments -PassThru
- if(-not $process.WaitForExit(30000)){$process.Kill();throw 'FALLBACK_OWN_PROCESS_TIMEOUT'}
- $process.WaitForExit();return $process.ExitCode
+ $script:Launches++
+ return (Invoke-CiChild $Exe $Arguments 30000)
 }
 # Green real-runtime control must already have used this same compiled candidate.
 $render=Get-Content (Join-Path $RenderOutput 'render-receipt.json') -Raw | ConvertFrom-Json

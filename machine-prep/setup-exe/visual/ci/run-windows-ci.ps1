@@ -4,6 +4,8 @@ Set-StrictMode -Version 2.0
 $ErrorActionPreference='Stop'
 if($PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1){throw 'POWERSHELL_51_REQUIRED'}
 . (Join-Path $Root 'ci/result-policy.ps1')
+. (Join-Path $Root 'ci/child-process.ps1')
+. (Join-Path $Root 'ci/stage-runner.ps1')
 $Root=[IO.Path]::GetFullPath($Root);$Output=[IO.Path]::GetFullPath($Output)
 if(Test-Path -LiteralPath $Output){throw 'CI_OUTPUT_MUST_BE_FRESH'}
 $null=New-Item -ItemType Directory -Path $Output
@@ -12,23 +14,6 @@ $env:HOME=Join-Path $Output 'home-ci';$env:BRAIN_NO_WRANGLER_LOGIN='1'
 $null=New-Item -ItemType Directory -Path $env:HOME
 $powershell=Join-Path $env:WINDIR 'System32/WindowsPowerShell/v1.0/powershell.exe'
 $script:Results=New-Object 'System.Collections.Generic.List[object]'
-function Run-Stage([string]$Name,[string]$Script,[string[]]$Parameters,[int]$Timeout=120000){
- $log=Join-Path $Output ($Name+'.log');$err=Join-Path $Output ($Name+'.stderr.log')
- $status='FAIL';$code=-1;$process=$null
- try {
-  # Fixed internal scripts/args only. Quote paths for Start-Process Windows command-line reconstruction.
-  $arguments=@('-NoLogo','-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',('"'+$Script+'"'))
-  foreach($value in $Parameters){if($value.Contains('"')){throw 'CI_ARGUMENT_QUOTE'};$arguments+=('"'+$value+'"')}
-  $process=Start-Process -FilePath $powershell -ArgumentList $arguments -PassThru -RedirectStandardOutput $log -RedirectStandardError $err
-  if(-not $process.WaitForExit($Timeout)){$process.Kill();$process.WaitForExit();throw 'CI_OWN_CHILD_TIMEOUT'}
-  $process.WaitForExit();$code=$process.ExitCode
-  if($code -eq 0){$status='PASS'}
- } catch { $_.Exception.Message | Add-Content -Encoding UTF8 $err }
- finally {if($process){$process.Dispose()}}
- $script:Results.Add([pscustomobject]@{stage=$Name;status=$status;exitCode=$code;log=($Name+'.log')})
- Write-Host ($status+' '+$Name)
- return $status -ceq 'PASS'
-}
 function Skip-Stage([string]$Name,[string]$Reason){$script:Results.Add([pscustomobject]@{stage=$Name;status='SKIP';reason=$Reason});Write-Host ('SKIP '+$Name+': '+$Reason)}
 try {
  $null=Run-Stage 'parse-ps51' (Join-Path $Root 'tests/parser-self-test.ps1') @('-Root',$Root)

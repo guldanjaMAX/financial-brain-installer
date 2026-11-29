@@ -2,6 +2,7 @@
 [CmdletBinding()]param([Parameter(Mandatory=$true)][string]$Root,[Parameter(Mandatory=$true)][string]$Sdk,[Parameter(Mandatory=$true)][string]$Output)
 Set-StrictMode -Version 2.0
 $ErrorActionPreference='Stop'
+. (Join-Path $Root 'ci/child-process.ps1')
 Add-Type -TypeDefinition @'
 using System.Runtime.InteropServices;
 public static class RuntimeLoaderPath {
@@ -25,8 +26,8 @@ if(-not $version){
  Get-VerifiedDownload $lock.url $installer $lock.sha256 ([long]$lock.bytes) @('msedge.sf.dl.delivery.mp.microsoft.com')
  $sig=Get-AuthenticodeSignature -LiteralPath $installer
  if($sig.Status -ne 'Valid' -or -not $sig.SignerCertificate -or $sig.SignerCertificate.GetNameInfo([Security.Cryptography.X509Certificates.X509NameType]::SimpleName,$false) -cne 'Microsoft Corporation'){throw 'CI_RUNTIME_MICROSOFT_SIGNATURE_REQUIRED'}
- $process=Start-Process -FilePath $installer -ArgumentList '/silent /install' -PassThru
- try{if(-not $process.WaitForExit(180000)){$process.Kill();throw 'CI_RUNTIME_OWN_INSTALLER_TIMEOUT'};$process.WaitForExit();if($process.ExitCode -ne 0){throw 'CI_RUNTIME_INSTALL_RED'}}finally{$process.Dispose()}
+ $code=Invoke-CiChild $installer '/silent /install' 180000
+ if($code -ne 0){throw 'CI_RUNTIME_INSTALL_RED'}
  $installed=$true;$version=Get-RuntimeVersion
  if(-not $version){throw 'CI_RUNTIME_STILL_MISSING'}
 }
