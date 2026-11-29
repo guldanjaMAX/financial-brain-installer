@@ -7,7 +7,7 @@
     "step": "welcome",
     "minutes": 105,
     "state": "handoff",
-    "message": "We’ll prepare this computer and connect your accounts so you can use your Brain.",
+    "message": "We'll prepare this computer and connect only the services you approve.",
     "completed": [],
     "actions": [
       "continue",
@@ -22,7 +22,7 @@
     "step": "node",
     "minutes": 105,
     "state": "running",
-    "message": "Getting the tools your Brain needs ready.",
+    "message": "Setup is preparing a required tool. Your installer will let you know if Windows needs your approval.",
     "completed": [],
     "actions": []
   },
@@ -34,7 +34,7 @@
     "step": "git",
     "minutes": 105,
     "state": "running",
-    "message": "Preparing the next tool your Brain needs.",
+    "message": "Setup is preparing the next required tool. Your installer will let you know if Windows needs your approval.",
     "completed": [],
     "actions": []
   },
@@ -46,7 +46,7 @@
     "step": "tool-claude",
     "minutes": 105,
     "state": "running",
-    "message": "Getting Claude ready to help you use your Brain.",
+    "message": "Setup is preparing Claude. Your installer will hand control back when it is time for your private sign-in.",
     "completed": [],
     "actions": []
   },
@@ -58,7 +58,7 @@
     "step": "kit",
     "minutes": 95,
     "state": "running",
-    "message": "Getting your setup files and checking they are safe to use.",
+    "message": "Setup is getting the files it needs and checking them before continuing.",
     "completed": [
       "tools"
     ],
@@ -72,7 +72,7 @@
     "step": "ready",
     "minutes": 105,
     "state": "ready-prompt",
-    "message": "Windows may ask you to approve a change. Only you or your administrator can approve it at this computer.",
+    "message": "Privately review the Windows approval at this computer. Choose Continue when you are ready.",
     "completed": [],
     "actions": [
       "continue",
@@ -87,7 +87,7 @@
     "step": "claude",
     "minutes": 105,
     "state": "handoff",
-    "message": "Sign in privately, then return here. Your installer will help with the next step.",
+    "message": "Sign in to Claude privately in the browser, then return to your installer.",
     "completed": [],
     "actions": []
   },
@@ -99,7 +99,7 @@
     "step": "claude-wait",
     "minutes": 105,
     "state": "handoff",
-    "message": "Finish signing in to Claude in the other window. We’ll continue when you are signed in.",
+    "message": "Complete the Claude sign-in privately in the browser. Return to your installer when you are signed in.",
     "completed": [],
     "actions": []
   },
@@ -111,7 +111,7 @@
     "step": "create",
     "minutes": 90,
     "state": "running",
-    "message": "Follow the questions in the original setup window while your Brain is created. Sign-ins, account choices and payment stay private.",
+    "message": "Your installer handles the setup questions with your approval. They will hand control back for private sign-ins, payments and other private choices.",
     "completed": [
       "tools",
       "kit"
@@ -126,7 +126,7 @@
     "step": "google",
     "minutes": 25,
     "state": "handoff",
-    "message": "Review which Google services you want to connect with your installer. Adding your records comes next.",
+    "message": "Privately approve the agreed Google account and its three read-only permissions. This connects access; your records are added later.",
     "completed": [
       "tools",
       "kit",
@@ -142,7 +142,7 @@
     "step": "google-wait",
     "minutes": 25,
     "state": "handoff",
-    "message": "Choose your account and approve access privately. We’ll wait here.",
+    "message": "Finish reviewing the Google permissions privately in the browser. Return to your installer afterward.",
     "completed": [
       "tools",
       "kit",
@@ -158,7 +158,7 @@
     "step": "passkey",
     "minutes": 90,
     "state": "handoff",
-    "message": "Open the private sign-in page with your installer, then follow the prompt on your device.",
+    "message": "With sharing, recording and remote control paused, check the Brain address belongs to your agreed Cloudflare account. Choose Create my owner passkey and follow your device prompt.",
     "completed": [
       "tools",
       "kit"
@@ -173,7 +173,7 @@
     "step": "passkey-wait",
     "minutes": 90,
     "state": "handoff",
-    "message": "Finish the prompt on your device, then check that you can sign in to your Brain.",
+    "message": "Privately test signing in to your Brain. If it does not work, answer No in the setup window so your installer can help.",
     "completed": [
       "tools",
       "kit"
@@ -188,7 +188,7 @@
     "step": "check",
     "minutes": 90,
     "state": "running",
-    "message": "Checking your Brain with your installer. Your account details stay in the private setup window.",
+    "message": "Your installer is checking the setup before the next step. Keep both setup windows open.",
     "completed": [
       "tools",
       "kit"
@@ -203,7 +203,7 @@
     "step": "connect-claude",
     "minutes": 10,
     "state": "handoff",
-    "message": "Review the connection with your installer, then approve it in the original setup window.",
+    "message": "Privately review the connection in the setup window. Approve only the expected Brain; choose No if it is different.",
     "completed": [
       "tools",
       "kit",
@@ -220,7 +220,7 @@
     "step": "launcher-done",
     "minutes": null,
     "state": "done",
-    "message": "Setup checks are complete and Claude is open. Remaining files may continue in the background. Your installer will help check your first answer and add any records still missing.",
+    "message": "Claude has opened. Your installer will help approve any remaining sources, check a known answer against its source and explain any records still missing.",
     "completed": [
       "tools",
       "kit",
@@ -238,7 +238,7 @@
     "step": "stop",
     "minutes": 90,
     "state": "stop",
-    "message": "Keep both setup windows open. Your installer will help you continue safely.",
+    "message": "Setup stopped before it finished. Your installer will review the help note before you reopen Setup.",
     "completed": [
       "tools",
       "kit"
@@ -253,7 +253,7 @@
     "step": "resume-review",
     "minutes": 90,
     "state": "handoff",
-    "message": "Your installer will check where setup stopped before continuing.",
+    "message": "Your installer is checking the completed steps before continuing. Keep both setup windows open.",
     "completed": [
       "tools",
       "kit"
@@ -268,7 +268,7 @@
     "step": "cloudflare",
     "minutes": 90,
     "state": "handoff",
-    "message": "Cloudflare sign-in opens during the next step. Pause sharing and recording. Continue when you are ready to sign in privately and choose the agreed account.",
+    "message": "Pause sharing, recording and remote control, then choose Continue when you are ready for private sign-in. The browser will open during the next step. Use the account agreed with your installer.",
     "completed": [
       "tools",
       "kit"
@@ -529,7 +529,7 @@
     "step": "folder",
     "minutes": 90,
     "state": "running",
-    "message": "Choose only the one agreed folder in the folder window. Its subfolders are included. Cancel lets you review continuing without a folder.",
+    "message": "Choose the one agreed folder with your business files; folders inside it are included. Cancel lets you review continuing without local files.",
     "completed": [
       "tools",
       "kit"
@@ -544,7 +544,7 @@
     "step": "first-check-wait",
     "minutes": 90,
     "state": "running",
-    "message": "This is normal for a new Brain. The first check can take up to 10 minutes. Keep both setup windows open; we check every few seconds.",
+    "message": "Setup is waiting for your first files. Your installer will confirm whether you can step away. Keep both setup windows open.",
     "completed": [
       "tools",
       "kit"
@@ -559,7 +559,7 @@
     "step": "first-check-stop",
     "minutes": 90,
     "state": "stop",
-    "message": "Your Brain is still finishing its first files after 10 minutes. Setup has paused. Open the help note with your installer before continuing here.",
+    "message": "Your first files were not ready after 10 minutes, so Setup paused. Your installer will review the help note before you reopen Setup.",
     "completed": [
       "tools",
       "kit"

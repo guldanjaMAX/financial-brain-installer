@@ -21,8 +21,8 @@
  function render(flow,e,platform='windows') {
   if(!validate(flow,e)) throw new Error('EVENT_INVALID');
   const s=flow.screens[e.step],c=flow.copy;
-  let html=`<div class="screen-top"><span class="status${e.state==='stop'?' warning':''}">${escape(e.state==='stop'?c.stopped:flow.copy.phases[e.phase])}</span>${e.minutes===null?'':`<span class="step-time">About ${escape(e.minutes)} min left</span>`}</div><h1 id="screen-title" tabindex="-1">${escape(s.title)}</h1>`;
-  if(e.step!=='welcome' && s.intro) html+=`<p class="intro">${escape(s.intro)}</p>`;
+  let html=`<div class="screen-top"><span class="status${e.state==='stop'?' warning':''}">${escape(e.state==='stop'?c.stopped:flow.copy.phases[e.phase])}</span>${!flow.timing.measured || e.minutes===null?'':`<span class="step-time">About ${escape(e.minutes)} min left</span>`}</div><h1 id="screen-title" tabindex="-1">${escape(s.title)}</h1>`;
+  if(s.intro) html+=`<p class="intro">${escape(s.intro)}</p>`;
   html+=`<p class="intro screen-message" role="status">${escape(e.message)}</p>`;
   if(e.step==='welcome') html+=`<p class="session-note welcome-eligibility">${escape(c.welcomeEligibility)}</p>`;
   if(e.state==='stop') html+=`<p class="help-note" role="note">${escape(c.helpNote)}</p>`;

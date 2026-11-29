@@ -18,7 +18,7 @@ async function main(){
  check('fixture gets correlated acknowledgement after paint',()=>{const a=env.sent.at(-1);assert.deepEqual(JSON.parse(JSON.stringify(a)),{type:'rendered',id:e.id,seq:e.seq,step:e.step});assert.ok(env.get('screen').innerHTML.includes('Creating your Brain.'));});
  check('preview cannot approve an installation',()=>{const n=env.sent.length;env.click();assert.equal(env.sent.length,n);});
  env.send({type:'fixture-reset'});const next=states.find(e=>e.step==='node');env.send({type:'event',event:next});await Promise.resolve();
- check('explicit fixture reset accepts an independent earlier snapshot',()=>{assert.equal(env.sent.at(-1).step,'node');assert.ok(env.get('screen').innerHTML.includes('Preparing your computer.'));});
+ check('explicit fixture reset accepts an independent earlier snapshot',()=>{assert.equal(env.sent.at(-1).step,'node');assert.ok(env.get('screen').innerHTML.includes('Preparing the first tool.'));});
  const live=environment();live.send({type:'boot',flow});live.send({type:'event',event:{...e,seq:1}});const before=live.get('screen').innerHTML;live.send({type:'fixture-reset'});live.send({type:'event',event:next});
  check('live host ignores fixture reset and old events at reached reducer',()=>{assert.ok(before.includes('Creating your Brain.'));assert.equal(live.get('screen').innerHTML,before);assert.equal(live.sent.length,1);});
  console.log(`SUMMARY ${count}/${count} passed`);

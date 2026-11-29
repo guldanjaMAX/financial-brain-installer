@@ -9,9 +9,9 @@
     "estimateBasis": "Planning estimate, not a measured install. Remaining minutes update only at engine events."
   },
   "copy": {
-    "unmeasured": "About 1.5 to 2 hours",
+    "unmeasured": "Allow about two hours, plus account waits",
     "measured": "About {minutes} minutes total",
-    "welcomeBold": "You're only needed for the sign-ins.",
+    "welcomeBold": "Your installer handles setup. You approve your files, connections and private choices.",
     "phases": [
       "Get ready",
       "Your approvals",
@@ -20,27 +20,27 @@
     "continue": "Continue",
     "cancel": "Pause setup",
     "consent": "Set up my Brain",
-    "private": "Pause sharing and recording for passwords, sign-in codes, account choices and payments. Share again when your private screens are closed.",
+    "private": "Your turn: pause sharing, recording and remote control for passwords, codes, account choices, payments and passkeys. Share again after private screens close.",
     "version": "Setup {version}",
     "footer": "Keep this window open during setup.",
-    "terminalTitle": "A few quick questions",
-    "terminal": "These questions are in the original setup window. Your installer handles the choices there. Pause sharing before entering anything private.",
+    "terminalTitle": "Your installer guides this step",
+    "terminal": "Your installer guides the setup questions in the original setup window. Private choices and approvals are your turn, with sharing, recording and remote control paused.",
     "preview": "Offline review fixture. No installation or sign-ins. Some screens require product hooks.",
     "progress": "Completed setup stages",
     "stopped": "Setup is paused. Your installer will help with the next step.",
     "waiting": "Waiting for setup.",
     "hostKeepOpen": "Keep both setup windows open until your installer confirms the next step.",
-    "hostPaused": "Setup is paused. Open SEND-TO-INSTALLER.txt with your installer. If the help note could not be saved, keep both setup windows open for review.",
-    "hostDidNotStart": "Setup has not started yet. Open SEND-TO-INSTALLER.txt with your installer. If the help note could not be saved, keep both setup windows open for review.",
-    "hostProgressPaused": "Progress is paused. Open SEND-TO-INSTALLER.txt with your installer. If the help note could not be saved, keep both setup windows open for review.",
+    "hostPaused": "Setup paused before it finished. Keep both setup windows open while your installer reviews the help note. If the help note could not be saved, keep both setup windows open for your installer.",
+    "hostDidNotStart": "Setup has not started. Keep both setup windows open while your installer reviews the help note. If the help note could not be saved, keep both setup windows open for your installer.",
+    "hostProgressPaused": "The progress display stopped updating. Keep both setup windows open while your installer reviews the help note. If the help note could not be saved, keep both setup windows open for your installer.",
     "detailsTitle": "Installer details",
-    "preparationDetails": "This prepares Node, Git and Claude Code and sets up Financial Brain, including its local skill, bootstrap and PATH settings. Continue only for your first Brain here, with no existing or interrupted setup. Later account, payment, passkey and safety approvals stay separate.",
-    "welcomeEligibility": "For your first Brain on this computer. If setup has already started, your installer will help you continue it.",
-    "helpNote": "Open SEND-TO-INSTALLER.txt with your installer. Setup saves the help note on your Desktop or in Documents and opens it in the other window. If it could not be saved, keep that window open so your installer can review the next step."
+    "preparationDetails": "Your installer prepares the tools and setup files. You approve your files and connections; sign-ins, payments and passkeys are your private turn. This prepares Node, Git and Claude Code and sets up Financial Brain, including its local skill, bootstrap and PATH settings. Continue only for your first Brain here, with no existing or interrupted setup. Request certificate from your installer.",
+    "welcomeEligibility": "For your first setup on this computer. If setup has already started, your installer will review where it stopped.",
+    "helpNote": "The help note explains what happened. It opens in Notepad and is saved on your Desktop, or in Documents if needed. Please send this to your installer. If the help note could not be saved or did not open, keep both setup windows open for your installer."
   },
   "badges": [
     {
-      "label": "Notarized by Apple",
+      "label": "Apple-verified developer",
       "platform": "macos"
     },
     {
@@ -48,19 +48,11 @@
       "platform": "windows"
     },
     {
-      "label": "Insured",
-      "platform": "all"
-    },
-    {
-      "label": "Bank links through Plaid",
+      "label": "$1M tech E&O + cyber insurance",
       "platform": "all"
     }
   ],
-  "trust": [
-    "Stored in your own private, secure database. You own your data.",
-    "We never see your passwords.",
-    "Locked with biometric passkeys."
-  ],
+  "trust": [],
   "steps": [
     {
       "id": "tools",
@@ -121,8 +113,8 @@
   "screens": {
     "welcome": {
       "title": "Let's set up your Brain.",
-      "intro": "Prepare your computer and connect your approved services with your setup helper.",
-      "message": "We’ll prepare this computer and connect your accounts so you can use your Brain.",
+      "intro": "Your installer guides setup. Allow about two hours, plus account waits.",
+      "message": "We'll prepare this computer and connect only the services you approve.",
       "phase": 0,
       "state": "handoff",
       "minutes": null,
@@ -138,9 +130,9 @@
       "previewCompleted": []
     },
     "node": {
-      "title": "Preparing your computer.",
-      "intro": "",
-      "message": "Getting the tools your Brain needs ready.",
+      "title": "Preparing the first tool.",
+      "intro": "Installer's turn. About 6 minutes for tools and Claude sign-in together.",
+      "message": "Setup is preparing a required tool. Your installer will let you know if Windows needs your approval.",
       "phase": 0,
       "state": "running",
       "minutes": null,
@@ -153,9 +145,9 @@
       "previewCompleted": []
     },
     "git": {
-      "title": "Preparing your computer.",
-      "intro": "",
-      "message": "Preparing the next tool your Brain needs.",
+      "title": "Preparing the next tool.",
+      "intro": "Installer's turn. Part of the same preparation step, about 6 minutes including Claude sign-in.",
+      "message": "Setup is preparing the next required tool. Your installer will let you know if Windows needs your approval.",
       "phase": 0,
       "state": "running",
       "minutes": null,
@@ -169,8 +161,8 @@
     },
     "tool-claude": {
       "title": "Getting Claude ready.",
-      "intro": "",
-      "message": "Getting Claude ready to help you use your Brain.",
+      "intro": "Installer's turn. Part of the same preparation step, about 6 minutes including Claude sign-in.",
+      "message": "Setup is preparing Claude. Your installer will hand control back when it is time for your private sign-in.",
       "phase": 0,
       "state": "running",
       "minutes": null,
@@ -184,8 +176,8 @@
     },
     "kit": {
       "title": "Checking your setup files.",
-      "intro": "",
-      "message": "Getting your setup files and checking they are safe to use.",
+      "intro": "Installer's turn. This file check has not been timed.",
+      "message": "Setup is getting the files it needs and checking them before continuing.",
       "phase": 0,
       "state": "running",
       "minutes": null,
@@ -203,9 +195,9 @@
       ]
     },
     "ready": {
-      "title": "Your turn at the computer.",
-      "intro": "Stop sharing and recording before any administrator sign-in.",
-      "message": "Windows may ask you to approve a change. Only you or your administrator can approve it at this computer.",
+      "title": "Your turn to approve Windows.",
+      "intro": "Your turn. Approval time varies.",
+      "message": "Privately review the Windows approval at this computer. Choose Continue when you are ready.",
       "phase": 0,
       "state": "ready-prompt",
       "minutes": null,
@@ -222,8 +214,8 @@
     },
     "claude": {
       "title": "Sign in to Claude.",
-      "intro": "",
-      "message": "Sign in privately, then return here. Your installer will help with the next step.",
+      "intro": "Your turn. Tools and Claude sign-in together take about 6 minutes; sign-in may take longer.",
+      "message": "Sign in to Claude privately in the browser, then return to your installer.",
       "phase": 1,
       "state": "handoff",
       "minutes": null,
@@ -236,9 +228,9 @@
       "previewCompleted": []
     },
     "claude-wait": {
-      "title": "We'll wait right here.",
-      "intro": "",
-      "message": "Finish signing in to Claude in the other window. We’ll continue when you are signed in.",
+      "title": "Finish signing in to Claude.",
+      "intro": "Your turn. Sign-in time varies within the preparation step.",
+      "message": "Complete the Claude sign-in privately in the browser. Return to your installer when you are signed in.",
       "phase": 1,
       "state": "handoff",
       "minutes": null,
@@ -252,8 +244,8 @@
     },
     "create": {
       "title": "Creating your Brain.",
-      "intro": "",
-      "message": "Follow the questions in the original setup window while your Brain is created. Sign-ins, account choices and payment stay private.",
+      "intro": "Installer's turn. About 5 to 10 minutes, plus file waits.",
+      "message": "Your installer handles the setup questions with your approval. They will hand control back for private sign-ins, payments and other private choices.",
       "phase": 1,
       "state": "running",
       "minutes": null,
@@ -272,9 +264,9 @@
       ]
     },
     "google": {
-      "title": "Connect your approved Google account.",
-      "intro": "",
-      "message": "Review which Google services you want to connect with your installer. Adding your records comes next.",
+      "title": "Connect your Google account.",
+      "intro": "Your turn. About 5 to 15 minutes.",
+      "message": "Privately approve the agreed Google account and its three read-only permissions. This connects access; your records are added later.",
       "phase": 1,
       "state": "handoff",
       "minutes": null,
@@ -296,9 +288,9 @@
       ]
     },
     "google-wait": {
-      "title": "Your place is saved.",
-      "intro": "",
-      "message": "Choose your account and approve access privately. We’ll wait here.",
+      "title": "Finish connecting Google.",
+      "intro": "Your turn. About 5 to 15 minutes for this Google step.",
+      "message": "Finish reviewing the Google permissions privately in the browser. Return to your installer afterward.",
       "phase": 1,
       "state": "handoff",
       "minutes": null,
@@ -320,9 +312,9 @@
       ]
     },
     "passkey": {
-      "title": "Make your Brain yours.",
-      "intro": "",
-      "message": "Open the private sign-in page with your installer, then follow the prompt on your device.",
+      "title": "Set up your sign-in.",
+      "intro": "Your turn. About 2 minutes.",
+      "message": "With sharing, recording and remote control paused, check the Brain address belongs to your agreed Cloudflare account. Choose Create my owner passkey and follow your device prompt.",
       "phase": 1,
       "state": "handoff",
       "minutes": null,
@@ -341,9 +333,9 @@
       ]
     },
     "passkey-wait": {
-      "title": "Finish your passkey.",
-      "intro": "",
-      "message": "Finish the prompt on your device, then check that you can sign in to your Brain.",
+      "title": "Check your new sign-in.",
+      "intro": "Your turn. About 2 minutes for this sign-in step.",
+      "message": "Privately test signing in to your Brain. If it does not work, answer No in the setup window so your installer can help.",
       "phase": 1,
       "state": "handoff",
       "minutes": null,
@@ -362,9 +354,9 @@
       ]
     },
     "check": {
-      "title": "A few checks before continuing.",
-      "intro": "",
-      "message": "Checking your Brain with your installer. Your account details stay in the private setup window.",
+      "title": "Checking your setup.",
+      "intro": "Installer's turn. About 2 minutes; keep sharing, recording and remote control paused.",
+      "message": "Your installer is checking the setup before the next step. Keep both setup windows open.",
       "phase": 2,
       "state": "running",
       "minutes": null,
@@ -384,9 +376,9 @@
       ]
     },
     "connect-claude": {
-      "title": "Connecting Claude.",
-      "intro": "",
-      "message": "Review the connection with your installer, then approve it in the original setup window.",
+      "title": "Approve the Claude connection.",
+      "intro": "Your turn. About 2 to 5 minutes; loading afterward varies.",
+      "message": "Privately review the connection in the setup window. Approve only the expected Brain; choose No if it is different.",
       "phase": 1,
       "state": "handoff",
       "minutes": null,
@@ -410,9 +402,9 @@
       ]
     },
     "launcher-done": {
-      "title": "Your setup is connected.",
-      "intro": "Keep the setup window open for your next guided steps.",
-      "message": "Setup checks are complete and Claude is open. Remaining files may continue in the background. Your installer will help check your first answer and add any records still missing.",
+      "title": "Setup is connected. Next, check your first answer.",
+      "intro": "Installer's turn. Allow 1 minute after reopening Claude; review and loading time vary.",
+      "message": "Claude has opened. Your installer will help approve any remaining sources, check a known answer against its source and explain any records still missing.",
       "phase": 2,
       "state": "done",
       "minutes": null,
@@ -439,8 +431,8 @@
     },
     "stop": {
       "title": "Setup paused.",
-      "intro": "",
-      "message": "Keep both setup windows open. Your installer will help you continue safely.",
+      "intro": "Installer's turn. Review time varies.",
+      "message": "Setup stopped before it finished. Your installer will review the help note before you reopen Setup.",
       "phase": 2,
       "state": "stop",
       "minutes": null,
@@ -463,9 +455,9 @@
       "helpNote": true
     },
     "resume-review": {
-      "title": "Review before resuming.",
-      "intro": "",
-      "message": "Your installer will check where setup stopped before continuing.",
+      "title": "Checking where setup stopped.",
+      "intro": "Installer's turn. Review time varies.",
+      "message": "Your installer is checking the completed steps before continuing. Keep both setup windows open.",
       "phase": 1,
       "state": "handoff",
       "minutes": null,
@@ -484,9 +476,9 @@
       ]
     },
     "cloudflare": {
-      "title": "Your private Cloudflare sign-in.",
-      "intro": "",
-      "message": "Cloudflare sign-in opens during the next step. Pause sharing and recording. Continue when you are ready to sign in privately and choose the agreed account.",
+      "title": "Get ready to sign in to Cloudflare.",
+      "intro": "Your turn. Sign-in and payment time vary.",
+      "message": "Pause sharing, recording and remote control, then choose Continue when you are ready for private sign-in. The browser will open during the next step. Use the account agreed with your installer.",
       "phase": 1,
       "state": "handoff",
       "minutes": null,
@@ -900,9 +892,9 @@
       "recordProgress": true
     },
     "folder": {
-      "title": "Choose one folder.",
-      "intro": "",
-      "message": "Choose only the one agreed folder in the folder window. Its subfolders are included. Cancel lets you review continuing without a folder.",
+      "title": "Choose your business-files folder.",
+      "intro": "Your turn. Allow a few minutes.",
+      "message": "Choose the one agreed folder with your business files; folders inside it are included. Cancel lets you review continuing without local files.",
       "phase": 1,
       "state": "running",
       "minutes": null,
@@ -922,8 +914,8 @@
     },
     "first-check-wait": {
       "title": "Your Brain is finishing its first files.",
-      "intro": "",
-      "message": "This is normal for a new Brain. The first check can take up to 10 minutes. Keep both setup windows open; we check every few seconds.",
+      "intro": "Installer's turn. Up to 10 minutes for this first-files wait; later checks may take longer.",
+      "message": "Setup is waiting for your first files. Your installer will confirm whether you can step away. Keep both setup windows open.",
       "phase": 1,
       "state": "running",
       "minutes": null,
@@ -942,9 +934,9 @@
       ]
     },
     "first-check-stop": {
-      "title": "The first check needs more time.",
-      "intro": "",
-      "message": "Your Brain is still finishing its first files after 10 minutes. Setup has paused. Open the help note with your installer before continuing here.",
+      "title": "The first-files check has paused.",
+      "intro": "Installer's turn. The 10-minute wait ended; review time varies.",
+      "message": "Your first files were not ready after 10 minutes, so Setup paused. Your installer will review the help note before you reopen Setup.",
       "phase": 1,
       "state": "stop",
       "minutes": null,
