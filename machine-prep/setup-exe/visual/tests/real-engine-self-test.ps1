@@ -126,7 +126,9 @@ $script:NodeCalls=0;$script:Calls.Clear();Reset-Events
 Run-Numbered
 Check ($script:NodeCalls -eq 0 -and @((Events)[-1].completed).Count -eq 5 -and $script:Calls.Contains('open')) 'validated-resume-restores-progress-without-rerunning-child'
 [IO.File]::WriteAllText((Join-Path $script:Run 'GOOGLE-CONNECTED.txt'),'fixture invalid marker')
-$script:Calls.Clear();$before=$script:LocalChecks;$caught=$false
+$script:Calls.Clear();Reset-Events;$before=$script:LocalChecks;$caught=$false
+$resumeProgress=@((Events)[-1].completed)
+Check ($resumeProgress.Count -eq 2 -and $resumeProgress -ccontains 'tools' -and $resumeProgress -ccontains 'kit') 'tampered-resume-starts-with-only-preparation-progress'
 try { Run-Numbered } catch { $caught=$_.Exception.Message -ceq 'STAGE_STATE_UNRECOGNIZED' }
 Check ($caught -and $script:LocalChecks -gt $before -and -not $script:Calls.Contains('open')) 'tampered-resume-stops-after-reaching-original-marker-validation'
 New-Run;$script:Reply='cancel';$caught=$false
