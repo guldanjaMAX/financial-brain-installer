@@ -10,6 +10,73 @@ function Get-SetupScopeDigest([string]$Scope) {
 function Write-VisualClaudeStatus([string]$Operation,[string]$State,[string]$Reason='none') {
     Write-SetupStatus $Operation $State $Reason ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())
 }
+function Invoke-VisualAnswerSetup($Identity,[string]$Preference) {
+    $binding=Get-SetupBinding @{operation='claude-answers';identity=$Identity;choices=$script:SetupSavedState.choicesDigest}
+    $record=Join-Path $script:Run 'CLAUDE-ANSWERS-SETUP.json'
+    $saved=$null
+    if (Test-Path -LiteralPath $record) {
+        $null=Assert-LocalPath $record
+        $saved=ConvertFrom-SetupJson ([IO.File]::ReadAllText($record))
+        if (-not (Test-SetupShape $saved @('binding','status','connectionRefreshRequired')) -or $saved.binding -cne $binding -or
+            $saved.status -cnotin @('verified','deferred') -or $saved.connectionRefreshRequired -isnot [bool]) {
+            throw 'MODEL_SETUP_PENDING'
+        }
+    }
+    if ($Preference -ceq 'built-in' -or (Get-SetupField $saved 'status') -ceq 'deferred') {
+        Complete-SetupModel 'built-in' { throw 'UNEXPECTED_MODEL_CONFIGURE' }
+        Write-VisualClaudeStatus 'model' 'paused' 'setup-paused'
+        return
+    }
+    if ($Preference -cne 'paid-requested') { throw 'MODEL_SETUP_PENDING' }
+    if ($null -ne $saved) {
+        # The pinned model-status operation returns pending. Resume from the bound
+        # receipt only while the installed manifest still selects the checked pair.
+        $null=Assert-LocalPath $script:Manifest
+        $manifest=ConvertFrom-SetupJson ([IO.File]::ReadAllText($script:Manifest))
+        $retrieval=Get-SetupField $manifest 'retrieval'
+        if ((Get-SetupField $retrieval 'answer_model') -cne 'claude-opus-5-5' -or
+            (Get-SetupField $retrieval 'gate_model') -cne 'claude-sonnet-5-5') { throw 'MODEL_SETUP_PENDING' }
+        Complete-SetupModel $Preference {
+            @{status='configured';verified=$true;connectionRefreshRequired=$saved.connectionRefreshRequired}
+        }
+        Write-VisualClaudeStatus 'model' 'verified'
+        return
+    }
+    $configured=Invoke-InstallerKitOperation 'model-status' @{identity=$Identity}
+    if ((Get-SetupField $configured 'status') -ceq 'configured' -and (Get-SetupField $configured 'verified') -eq $true) {
+        Complete-SetupModel $Preference { $configured }
+        Write-VisualClaudeStatus 'model' 'verified'
+        return
+    }
+    $context=@{costRevision=(Get-SetupScopeDigest 'cost')}
+    $promptBinding=Get-SetupBinding @{context=$context;identity=$Identity;choices=$script:SetupSavedState.choicesDigest}
+    while ($true) {
+        $reply=Request-SetupAnswer 'model.choice' $context $script:SetupSavedState.choices.revision $promptBinding
+        if ($reply.action -ceq 'skip') {
+            Save-SetupRecord $record @{binding=$binding;status='deferred';connectionRefreshRequired=$false}
+            Complete-SetupModel 'built-in' { throw 'UNEXPECTED_MODEL_CONFIGURE' }
+            Write-VisualClaudeStatus 'model' 'paused' 'setup-paused'
+            return
+        }
+        Write-VisualClaudeStatus 'model' 'running'
+        $configured=Invoke-InstallerKitOperation 'model' @{
+            identity=$Identity;choicesDigest=$script:SetupSavedState.choicesDigest;answerModel=$Preference
+        }
+        if ((Get-SetupField $configured 'status') -cne 'pending') {
+            if ((Get-SetupField $configured 'status') -ceq 'configured' -and
+                (Get-SetupField $configured 'verified') -eq $true -and
+                (Get-SetupField $configured 'connectionRefreshRequired') -is [bool]) {
+                Save-SetupRecord $record @{
+                    binding=$binding;status='verified';connectionRefreshRequired=$configured.connectionRefreshRequired
+                }
+            }
+            Complete-SetupModel $Preference { $configured }
+            Write-VisualClaudeStatus 'model' 'verified'
+            return
+        }
+        Write-VisualClaudeStatus 'model' 'failed' 'unverified'
+    }
+}
 function Import-VisualClaudeProcess {
     if (-not ('SetupClaudeProcess' -as [type])) {
         $null=[Reflection.Assembly]::LoadFrom((Join-Path $env:BRAIN_SETUP_SESSION 'VisualHost.dll'))
@@ -73,7 +140,7 @@ function New-VisualEvent([string]$Id,[int]$Sequence,[string[]]$Completed) {
         step=$Id;minutes=$minutes;state=$screen.state;message=$screen.message;
         completed=@($Completed);actions=@($screen.actions)}
 }
-function Write-VisualEvent([string]$Id,[string]$Complete='', [switch]$AllowPendingConnections) {
+function Write-VisualEvent([string]$Id,[string[]]$Complete=@(), [switch]$AllowPendingConnections) {
     if (-not (Test-VisualSession)) { return $null }
     Assert-VisualEmittable $Id
     $path=Join-Path $env:BRAIN_SETUP_SESSION 'events.jsonl'
@@ -83,9 +150,12 @@ function Write-VisualEvent([string]$Id,[string]$Complete='', [switch]$AllowPendi
         $last=Get-Content -LiteralPath $path -Encoding UTF8 | Select-Object -Last 1
         if ($last) { $previous=$last | ConvertFrom-Json; $sequence=[int]$previous.seq+1; $completed=@($previous.completed) }
     }
-    if ($Complete) {
-        if (@((Get-VisualFlow).steps | Where-Object { $_.id -ceq $Complete }).Count -ne 1) { throw 'VISUAL_STEP_UNKNOWN' }
-        if ($completed -cnotcontains $Complete) { $completed+=@($Complete) }
+    if ($Complete.Count) {
+        $known=@((Get-VisualFlow).steps | ForEach-Object { $_.id })
+        foreach ($stage in $Complete) {
+            if ($known -cnotcontains $stage) { throw 'VISUAL_STEP_UNKNOWN' }
+            if ($completed -cnotcontains $stage) { $completed+=@($stage) }
+        }
     }
     if ($AllowPendingConnections -and $Id -ceq 'launcher-done' -and
         ($completed -cnotcontains 'google' -or $completed -cnotcontains 'claude')) {

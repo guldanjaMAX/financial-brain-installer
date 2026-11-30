@@ -109,6 +109,7 @@ Case 'same-install continuation uses resume adapter once' {
 }
 
 if (-not $script:baseline) {
+    . (Join-Path (Split-Path -Parent $helper) 'visual-bridge.ps1')
     $env:BRAIN_SETUP_SESSION='fixture-session'
     $env:BRAIN_SETUP_CONTROL_PIPE='fixture-pipe'
     $env:BRAIN_SETUP_CONTROL_RUN='a'*32
@@ -184,9 +185,15 @@ if (-not $script:baseline) {
             Check ((Test-Path -LiteralPath (Join-Path $script:Run 'PASSKEY-DONE.txt')) -eq ($arm -ceq 'enrolled-and-signed-in'))
         }
     }
-    Case 'explicit model skip completes with zero configure calls' {
+    Case 'choosing the Private built-in model skips the key prompt and all model operations' {
         New-FixtureRun
-        Complete-SetupModel 'built-in' { throw 'UNEXPECTED_MODEL_CONFIGURE' }
+        $script:SetupSavedState=New-FixtureState $script:choices ''
+        function Request-SetupAnswer { throw 'UNEXPECTED_MODEL_PROMPT' }
+        function Invoke-InstallerKitOperation { throw 'UNEXPECTED_MODEL_OPERATION' }
+        function Write-VisualClaudeStatus($Operation,$State,$Reason) {
+            Check ($Operation -ceq 'model' -and $State -ceq 'paused' -and $Reason -ceq 'setup-paused')
+        }
+        Invoke-VisualAnswerSetup $script:SetupSavedState.identity $script:SetupSavedState.choices.answerModel
         Check (Test-Path -LiteralPath (Join-Path $script:Run 'ANSWER-CHOICE-DONE.txt'))
     }
     Case 'verified model completes after one readback' {
@@ -197,6 +204,61 @@ if (-not $script:baseline) {
             @{status='configured';verified=$true;connectionRefreshRequired=$true}
         }
         Check ($script:modelCalls -eq 1 -and (Test-Path -LiteralPath (Join-Path $script:Run 'ANSWER-CHOICE-DONE.txt')))
+    }
+    Case 'visual Claude answers waits for verified readback and retries a pending check' {
+        New-FixtureRun
+        $script:SetupSavedState=New-FixtureState $script:choices ''
+        $script:modelCalls=0
+        $script:modelPrompts=0
+        $script:modelStates=@()
+        function Request-SetupAnswer($Key,$Context,$Revision,$Binding) {
+            Check ($Key -ceq 'model.choice' -and $Context.costRevision -ceq ('c'*64) -and $Revision -eq 1 -and (Test-SetupDigest $Binding))
+            $script:modelPrompts++
+            return @{action='submit';value='paid-requested'}
+        }
+        function Write-VisualClaudeStatus($Operation,$State,$Reason) {
+            Check ($Operation -ceq 'model')
+            $script:modelStates+=@($State)
+        }
+        function Invoke-InstallerKitOperation($Operation,$InputData) {
+            Check ($InputData.identity.manifestIdentity -ceq $script:SetupSavedState.identity.manifestIdentity)
+            if ($Operation -ceq 'model-status') { return @{status='pending'} }
+            Check ($Operation -ceq 'model' -and $InputData.answerModel -ceq 'paid-requested')
+            $script:modelCalls++
+            if ($script:modelCalls -eq 1) { return @{status='pending'} }
+            return @{status='configured';verified=$true;connectionRefreshRequired=$true}
+        }
+        Invoke-VisualAnswerSetup $script:SetupSavedState.identity 'paid-requested'
+        Check ($script:modelPrompts -eq 2 -and $script:modelCalls -eq 2 -and ($script:modelStates -join ',') -ceq 'running,failed,running,verified')
+        Check (Test-Path -LiteralPath (Join-Path $script:Run 'ANSWER-CHOICE-DONE.txt'))
+        $receipt=ConvertFrom-SetupJson ([IO.File]::ReadAllText((Join-Path $script:Run 'CLAUDE-ANSWERS-SETUP.json')))
+        Check ($receipt.status -ceq 'verified')
+        [IO.File]::WriteAllText($script:Manifest, '{"retrieval":{"answer_model":"claude-opus-5-5","gate_model":"claude-sonnet-5-5"}}')
+        Invoke-VisualAnswerSetup $script:SetupSavedState.identity 'paid-requested'
+        Check ($script:modelPrompts -eq 2 -and $script:modelCalls -eq 2 -and $script:modelStates[-1] -ceq 'verified')
+        [IO.File]::WriteAllText($script:Manifest, '{"retrieval":{}}')
+        Expect-Stop { Invoke-VisualAnswerSetup $script:SetupSavedState.identity 'paid-requested' } 'MODEL_SETUP_PENDING'
+    }
+    Case 'visual Claude answers deferral survives restart and stays bound to the same setup' {
+        New-FixtureRun
+        $script:SetupSavedState=New-FixtureState $script:choices ''
+        $script:modelPrompts=0
+        $script:deferCount=0
+        $script:modelCalls=0
+        function Request-SetupAnswer { $script:modelPrompts++; @{action='skip';value='built-in'} }
+        function Invoke-InstallerKitOperation($Operation,$InputData) {
+            Check ($Operation -ceq 'model-status')
+            $script:modelCalls++
+            return @{status='pending'}
+        }
+        function Write-VisualClaudeStatus($Operation,$State,$Reason) {
+            Check ($Operation -ceq 'model' -and $State -ceq 'paused' -and $Reason -ceq 'setup-paused')
+            $script:deferCount++
+        }
+        Invoke-VisualAnswerSetup $script:SetupSavedState.identity 'paid-requested'
+        Invoke-VisualAnswerSetup $script:SetupSavedState.identity 'paid-requested'
+        Check ($script:modelPrompts -eq 1 -and $script:modelCalls -eq 1 -and $script:deferCount -eq 2)
+        Expect-Stop { Invoke-VisualAnswerSetup @{accountId=$account;manifestIdentity=('d'*64)} 'paid-requested' } 'MODEL_SETUP_PENDING'
     }
     Case 'new and old saved argv shapes share strict compatibility reader' {
         New-FixtureRun

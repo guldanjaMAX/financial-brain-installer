@@ -210,4 +210,57 @@ try { $null=Get-VisualEngineScript (Join-Path $fixture 'start.ps1') } catch { $c
 Check $caught 'anchor-drift-reaches-real-matching-decision'
 [IO.File]::WriteAllText($planPath,$originalPlan)
 Check ($null -ne (Get-VisualEngineScript (Join-Path $fixture 'start.ps1'))) 'green-compiler-control-after-both-drift-rejections'
+
+# The saved creation proof and real numbered loop run with only the product boundary doubled.
+$script:ReconnectIdentity=@{accountId='fixture-account';manifestIdentity=('b'*64)}
+$script:ReconnectManifest=$script:ReconnectIdentity.manifestIdentity
+function Read-SetupSavedState([string]$Path) {
+    if ($Path -cne (Join-Path $script:Run 'CREATE-STARTED.json')) { throw 'UNEXPECTED_RECONNECT_PATH' }
+    return @{identity=$script:ReconnectIdentity;choicesDigest=('d'*64);choices=@{schema=2}}
+}
+function Invoke-InstallerKitOperation([string]$Operation,$Payload) {
+    switch -CaseSensitive ($Operation) {
+        'creation-status' {
+            if ($Payload.accountId -cne $script:ReconnectIdentity.accountId -or $Payload.choicesDigest -cne ('d'*64)) { throw 'UNEXPECTED_RECONNECT_SCOPE' }
+            return @{status='verified';accountId=$Payload.accountId;manifestIdentity=$script:ReconnectManifest}
+        }
+        'stage-status' {
+            if ($Payload.stage -cne 'journey') { throw 'UNEXPECTED_RECONNECT_STAGE' }
+            return @{status='verified'}
+        }
+        'reopen' { return @{status='verified';manifestIdentity=$script:ReconnectIdentity.manifestIdentity} }
+        default { throw 'UNEXPECTED_RECONNECT_OPERATION' }
+    }
+}
+function Get-VisualEventLog { Get-Content -LiteralPath (Join-Path $sessionRoot 'events.jsonl') | ConvertFrom-Json }
+function Ensure-ClaudeSignedIn([string]$Claude) {
+    if ($Claude -cne 'fixture-claude.exe') { throw 'UNEXPECTED_RECONNECT_CLAUDE' }
+    $script:Calls.Add('claude-sign-in')
+}
+$env:BRAIN_SETUP_RECONNECT_HOST='fixture.invalid'
+foreach ($target in @(@{provider='google';number=3},@{provider='claude';number=4})) {
+    New-Run
+    $eventsPath=Join-Path $sessionRoot 'events.jsonl'
+    if (Test-Path -LiteralPath $eventsPath) { Move-Item -LiteralPath $eventsPath -Destination ($eventsPath+'.'+$target.provider) }
+    Save-Stage 'NUMBER-2-DONE.txt'
+    $env:BRAIN_SETUP_RECONNECT=$target.provider
+    $null=Write-VisualEvent 'kit' @('tools','kit')
+    Invoke-NumberedFlow 2 { param($Number) $script:Calls.Add('stage-'+$Number) } { throw 'UNEXPECTED_LEGACY_OPEN' }
+    $event=@(Get-VisualEventLog)[-1]
+    $expected=@('plan-existing_this_computer')
+    if ($target.provider -ceq 'claude') { $expected+='claude-sign-in' }
+    $expected+=('stage-'+$target.number)
+    Check (($script:Calls -join ',') -ceq ($expected -join ',') -and
+        ($event.completed -join ',') -ceq 'tools,kit,create') ('reconnect-revalidates-creation-and-opens-only-'+$target.provider)
+}
+$script:Calls.Clear();$script:ReconnectManifest='c'*64;$caught=$false
+try { Invoke-NumberedFlow 2 { param($Number) $script:Calls.Add('stage-'+$Number) } { throw 'UNEXPECTED_LEGACY_OPEN' } }
+catch { $caught=$_.Exception.Message -ceq 'SETUP_RESUME_HELP' }
+Check ($caught -and ($script:Calls -join ',') -ceq 'plan-existing_this_computer') 'reconnect-refuses-changed-creation-proof-before-running-a-connection'
+$script:Calls.Clear();$script:ReconnectManifest=$script:ReconnectIdentity.manifestIdentity;$env:BRAIN_SETUP_RECONNECT_HOST='other.invalid';$caught=$false
+try { Invoke-NumberedFlow 2 { param($Number) $script:Calls.Add('stage-'+$Number) } { throw 'UNEXPECTED_LEGACY_OPEN' } }
+catch { $caught=$_.Exception.Message -ceq 'SETUP_RESUME_HELP' }
+Check ($caught -and ($script:Calls -join ',') -ceq 'plan-existing_this_computer') 'reconnect-refuses-a-different-address-before-running-a-connection'
+$env:BRAIN_SETUP_RECONNECT=$null
+$env:BRAIN_SETUP_RECONNECT_HOST=$null
 Write-Host ('SUMMARY real-engine '+$script:Count+'/'+$script:Count+' passed')

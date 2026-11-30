@@ -45,6 +45,31 @@ function Restore-VisualNumberedStage([int]$Number) {
         4 { $null=Write-VisualEvent 'connect-claude' 'claude' }
     }
 }
+function Restore-VisualReconnectCreation {
+    # A connection retry requires the existing creation checkpoint and cannot run creation again.
+    $marker=Assert-LocalPath (Join-Path $script:Run 'NUMBER-2-DONE.txt')
+    if (-not (Test-Path -LiteralPath $marker -PathType Leaf) -or
+        (Get-Content -LiteralPath $marker -Raw) -cne 'This stage returned exit zero; live acceptance is separate.') { throw 'SETUP_RESUME_HELP' }
+    $state=Read-SetupSavedState (Join-Path $script:Run 'CREATE-STARTED.json')
+    if (-not (Test-SetupDigest $state.identity.manifestIdentity)) { throw 'SETUP_RESUME_HELP' }
+    $plan=Get-ProductPlan 'existing_this_computer'
+    $manifest=Get-SetupField $plan 'manifest'
+    if (-not $env:BRAIN_SETUP_RECONNECT_HOST -or (Get-SetupField $manifest 'final_hostname') -cne $env:BRAIN_SETUP_RECONNECT_HOST -or
+        (Get-SetupField $manifest 'final_hostname_invalid') -ne $false -or
+        (Get-SetupField $manifest 'record_state') -cne 'provisioned') { throw 'SETUP_RESUME_HELP' }
+    $receipt=Invoke-InstallerKitOperation 'creation-status' @{accountId=$state.identity.accountId;choicesDigest=$state.choicesDigest}
+    if ((Get-SetupField $receipt 'status') -cne 'verified' -or
+        (Get-SetupField $receipt 'accountId') -cne $state.identity.accountId -or
+        (Get-SetupField $receipt 'manifestIdentity') -cne $state.identity.manifestIdentity) { throw 'SETUP_RESUME_HELP' }
+    $script:SetupSavedState=$state
+    $script:SetupSavedChoices=$state.choices
+    Restore-VisualNumberedStage 2
+    if ($env:BRAIN_SETUP_RECONNECT -ceq 'claude') {
+        $claude=Find-Claude
+        if (-not $claude) { throw 'CLAUDE_NOT_READY' }
+        Ensure-ClaudeSignedIn $claude
+    }
+}
 function Show-VisualStop {
     Close-SetupControl
     # Fixed progress only. The native host retains ownership of visible help.

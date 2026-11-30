@@ -9,7 +9,7 @@ internal sealed class SetupOnboarding
     private static readonly Dictionary<string, string> Text = new Dictionary<string, string>(StringComparer.Ordinal) {
         { "welcome", "Install Node, Git and Claude Code and prepare the local skill, startup settings and PATH for a new Financial Brain." },
         { "choices", "Use these names, scanned PDF and folder choices, and install local guides for Setup." },
-        { "cost", "Cloudflare Paid is required. Scanned files and optional paid answers may add separate usage charges." },
+        { "cost", "Cloudflare Workers Paid is required. Scanned PDFs and Claude by Anthropic can add usage charges." },
         { "smoke", "Add one public test note to check your Brain. This uses a small amount of your plan's allowance." },
         { "first-files", SetupBroker.FirstFilesDisclosure }
     };
@@ -52,7 +52,7 @@ internal sealed class SetupOnboarding
             allowedOperations = new object[0],
             readiness = new { publisherVerified = false, insuranceVerified = false, technicalReview = (string)null,
                 helpNoteVersion = 1, certificateNoteVersion = (int?)null,
-                welcomeCosts = new[] { "About two hours, plus sign-in and account waits.", Text["cost"] } }
+                welcomeCosts = new[] { Text["cost"] } }
         };
     }
     private static string ReasonCopy(string reason)

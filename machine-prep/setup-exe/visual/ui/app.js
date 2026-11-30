@@ -39,36 +39,34 @@
       ` <span class="time-estimate">${escape(time)}</span></p>`;
   }
 
-  function phaseFor(flow, progress, key, mode = 'joined') {
-    return mode === 'preview' && Object.hasOwn(flow.screens, key) ? flow.screens[key].phase :
+  function phaseFor(flow, progress, key, prepared, mode) {
+    if (mode === 'preview' && Object.hasOwn(flow.screens, key)) return flow.screens[key].phase;
+    if (key === 'resume-review' && prepared) return 1;
+    return (
       /^(?:source[.-]|background$|await-answer$|answer\.|finish)/.test(key) ? 2 :
       /^(?:opening$|setup\.|choices|slug\.|folder\.|prepare$|windows|reboot-required$)/.test(key) ? 0 :
-      /^(?:resume-review|resumed|network|paused|native-recovery|help\.send)$/.test(key) ? (progress?.phase ?? 0) : 1;
+      /^(?:resume-review|resumed|network|paused|native-recovery|help\.send)$/.test(key) ? (progress?.phase ?? 0) : prepared ? 1 : 0);
   }
 
   // This is a count of checked milestones, never a clock or a percent of time.
   function journey(flow, progress, key, state, mode = 'joined') {
-    let phase = phaseFor(flow, progress, key, mode);
     const completed = new Set(progress?.completed ?? []);
     const checked = [0, 1].map(index => {
       const required = flow.steps.filter(step => step.phase === index);
       return required.length > 0 && required.every(step => completed.has(step.id));
     });
-    if (mode === 'joined' && state?.proof?.type === 'installation-finish' && state.proof.connection === 'loading')
+    if (mode === 'joined' && state?.proof?.type === 'installation-finish' &&
+        (state.proof.connection === 'loading' || state.proof.google === 'pending'))
       checked[1] = false;
+    let phase = phaseFor(flow, progress, key, checked[0], mode);
     const final = mode === 'preview' ? !!flow.screens[key]?.requiresAllCompleted &&
       !!flow.screens[key]?.recordProgress && stepsFor(flow).every(step => completed.has(step.id)) :
       !state?.fault && state?.proof?.kind === 'finish' &&
       !!state.verifiedAnswer && state.verifiedAnswer === state.proof.answerReceipt;
     checked.push(!!final);
     if (final) phase = 2;
-    const notes = ['Step 1 of 3 done. This PC is ready.',
-      'Step 2 of 3 done. Your links are checked.',
-      'Step 3 of 3 done. Your first answer is checked.'];
-    const last = checked.lastIndexOf(true);
     return { phase, checked, done: checked.filter(Boolean).length,
-      label: `Step ${phase + 1} of 3: ${flow.copy.phases[phase]}`,
-      note: last < 0 ? 'Each checked step will show here.' : notes[last] };
+      label: `Step ${phase + 1} of 3` };
   }
 
   function phaseMarkup(flow, progress, key, mode = 'joined', state = null) {
@@ -85,12 +83,7 @@
   // Presentation only. Approval rules and all bridge messages stay in SetupForms.
   function present(html, screen, key) {
     const line = `<p class="step-time">${escape(screen.stage)} · ${escape(screen.time)}</p>`;
-    let content = html.replace(line, stepTime(screen.stage, screen.time));
-    if (key === 'setup.welcome') {
-      // This exact item exists only when the form's insurance proof gate passed.
-      content = content.replace(/(<details><summary>Publisher and insurance<\/summary><ul>(?:<li>Microsoft-verified publisher<\/li>)?)<li>\$1M tech E&amp;O \+ cyber insurance<\/li>/,
-        '$1<li>Insured</li>');
-    }
+    const content = html.replace(line, stepTime(screen.stage, screen.time));
     return content + '<p id="live-work-status" class="detail work-status" aria-live="off" hidden></p>';
   }
 
@@ -109,16 +102,19 @@
     const message = shown?.now || event.message;
     const actor = { setup: 'Working', device: 'On your device' }[screen.actor] ?? 'Your turn';
     const actions = event.actions.map((name, index) =>
-      `<button type="button" class="${index === 0 ? 'primary' : 'secondary'}" data-action="${escape(name)}">${escape(flow.copy[name])}</button>`).join('') ||
-      '<button type="button" class="primary" data-action="help-panel">Get help</button>';
-    return `<div class="screen-top"><p class="actor">${escape(actor)}</p>${stepTime(flow.copy.phases[event.phase], screen.time)}</div>` +
+      `<button type="button" class="${index === 0 ? 'primary' : 'quiet'}" data-action="${escape(name)}">${escape(flow.copy[name])}</button>`).join('');
+    const content = `<div class="screen-top"><p class="actor">${escape(actor)}</p>${stepTime(flow.copy.phases[event.phase], screen.time)}</div>` +
       `<h1 id="screen-title" tabindex="-1">${escape(screen.title)}</h1><p class="essential" role="status">${escape(message)}</p>` +
-      `<div class="actions">${actions}</div>${global.SetupPopupLoops?.markup(event.step) ?? ''}${screen.next ? `<details><summary>More</summary><p>${escape(screen.next)}</p></details>` : ''}`;
+      `${shown?.expect ? `<p class="welcome-expect detail">${escape(shown.expect)}</p>` : ''}${actions ? `<div class="actions">${actions}</div>` : ''}` +
+      `${screen.next ? `<div class="step-links"><details class="disclosure"><summary>What happens next</summary><p>${escape(screen.next)}</p></details></div>` : ''}`;
+    const forms = global.SetupForms;
+    const visual = global.SetupPopupLoops?.markup(event.step) || forms?.handoffGuide(event.step);
+    return forms?.screenFrame(content, visual) ?? content;
   }
 
   const hostTypes = new Set(['boot', 'event', 'hello-ack', 'prompt', 'consumed', 'lease-ready', 'status', 'heartbeat',
     'provider-feedback', 'operation-open', 'operation-result', 'operations', 'disclosures', 'folder-services', 'folder-result', 'view', 'sources', 'answer-preview', 'finish-ready',
-    'installation-finish',
+    'installation-finish', 'finish-reconnect-started', 'finish-reconnect-unavailable',
     'claude-attempt', 'help-result', 'host-lost', 'prework-offer', 'cloudflare-upgrade-unavailable']);
 
   function flowValid(flow, catalogue) {
@@ -135,6 +131,7 @@
   function bindPage({ document: doc, webview, forms, crypto, clock, interval, FormData: Data = global.FormData }) {
     let flow = null;
     let progress = null;
+    let reconnectProgress = false;
     let state = forms.initial();
     let display = '';
     let displayedTask = '';
@@ -179,7 +176,6 @@
       const status = journey(flow, shownProgress, key, state, mode);
       setText('journey-label', status.label);
       setText('journey-count', `${status.done} of 3 steps done`);
-      setText('journey-note', status.note);
       const meter = lookup('journey-meter');
       if (meter) meter.value = status.done;
     }
@@ -208,7 +204,8 @@
       const key = forms.viewKey(state);
       const changed = key !== display;
       const taskChanged = key === 'prepare' && progress?.step !== displayedTask;
-      const replace = changed || taskChanged || previous.prework !== state.prework || previous.preworkBusy !== state.preworkBusy || previous.pending?.request !== state.pending?.request || previous.collection?.revision !== state.collection?.revision ||
+      const replace = changed || taskChanged || previous.modelState !== state.modelState ||
+        previous.prework !== state.prework || previous.preworkBusy !== state.preworkBusy || previous.pending?.request !== state.pending?.request || previous.collection?.revision !== state.collection?.revision ||
         previous.proof !== state.proof || previous.operations !== state.operations || previous.folderServices !== state.folderServices || previous.claudeAttempt !== state.claudeAttempt ||
         (!state.pending && previous.sourceStates !== state.sourceStates &&
           ['source-status', 'background', 'await-answer', 'finish'].includes(key)) ||
@@ -227,7 +224,7 @@
       if (previous.assisted !== state.assisted) setText('screen-instruction', forms.instructionFor(state, flow.solo[key] ?? flow.solo.paused));
       if (previous.assisted !== state.assisted) setText('actor', forms.actor(state, flow.solo[key] ?? flow.solo.paused));
       if (state.view === 'choices' && !state.pending) {
-        setText('folder-label', state.selectedFolder?.label ?? 'Choose one folder, including subfolders, or add files later.');
+        setText('folder-label', state.selectedFolder?.label ?? 'No folder selected');
         if (previous.selectedFolder !== state.selectedFolder && state.selectedFolder) {
           const choice = screen.querySelector('[name="folderMode"][value="selected"]');
           if (choice) choice.checked = true;
@@ -237,7 +234,8 @@
       const fields = screen.querySelector('form[data-form] > fieldset');
       if (fields) fields.disabled = !!(state.sent || (state.view === 'choices' && !state.pending && state.collection.submitted));
       const provider = screen.querySelector('[data-action="provider"]');
-      if (provider) provider.disabled = !!state.openRequested;
+      if (provider) provider.disabled = !!state.openRequested || !!state.reconnect;
+      screen.querySelectorAll('[data-action^="finish-connect-"]').forEach(button => { button.disabled = !!state.reconnect; });
       const claudeAction = screen.querySelector('[data-action="claude-closed"],[data-action="claude-retry"]');
       if (claudeAction) claudeAction.disabled = !!state.claudeActionSent;
       setText('submission-status', forms.submissionStatus(state));
@@ -277,6 +275,7 @@
       state = forms.reduce(state, message);
       const outbound = state.outbox;
       if (previous === state) return;
+      if (message.type === 'finish-reconnect-started' && state.view === 'resume-review') reconnectProgress = true;
       if (outbound) webview.postMessage(outbound);
       paint(previous, userAction);
     }
@@ -303,8 +302,10 @@
       if (!data || !hostTypes.has(data.type)) return dispatch({ type: 'host-lost' });
       if (data.type === 'event') {
         if (!flow || !data.event || !flow.engineEmits.includes(data.event.step)) return;
-        const next = reduce(flow, progress, data.event);
-        if (next !== progress) {
+        const current = reconnectProgress ? null : progress;
+        const next = reduce(flow, current, data.event);
+        if (next !== current) {
+          reconnectProgress = false;
           progress = next;
           showProgress();
           const views = { node: 'prepare', git: 'prepare', 'tool-claude': 'prepare', kit: 'prepare',

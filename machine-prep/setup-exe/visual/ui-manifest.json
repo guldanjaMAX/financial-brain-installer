@@ -1,10 +1,10 @@
 {
   "schema": 1,
   "files": {
-    "app.css": "4ec98e3e73223c4b6eedad7058908fa82fd2b730a57e9bc9e455465622d53c2b",
-    "app.js": "0b4f6ac3645f38fe79bac62567a7c8a2d56b4d6bb78258be2dbbf497342ab9b2",
-    "flow.json": "0cf7041affda6288d6dc9775243f16e49e2a78ec5a77e516d83a8d6c9ef21d3f",
-    "index.html": "be00defe50a003a2ce91d3981bda7c3617f863c1ca9211a7a9174bd6508fa876",
+    "app.css": "1f0ca24e5e28fdd5e8dbf35f09be7d129d381decc3c6a67d81709a4742192bb9",
+    "app.js": "463238282d81047e11e348d2d17e22832b7999ccde8cdd169fc5f1bc95e97c1a",
+    "flow.json": "5ce5d0d238c74add30206fefadccbe80aaebd67015b266fafa68c2ef99e71e1f",
+    "index.html": "6f0a285403a85986bdd0309767d113bce76263d2a04640ab3c61a3b407a050c0",
     "media/claude-authorize-poster.png": "b7b97b7e0e99de1d3a80a687c3a6195024f190041afb1118586c5e10abb44ffa",
     "media/claude-authorize.webp": "c8c318a6b5a4ad44d70226ae843a2da8fb91719a50f6f63d9bc6162774f79b13",
     "media/claude-poster.png": "009b5c0636e6b4ba514cafb6819252cea5d7edea2de6e3fbe4a887efacacc9b5",
@@ -31,7 +31,7 @@
     "media/ready.webp": "e51e58ddaa2f8095a9ef5adb47c30ebb275c8506b4c300c5c3b152f63c33bbfb",
     "media/windows-poster.png": "f8eba4f98284eb18c7ff4a293ffd7b97639488781f65d38727d59dcda191594d",
     "media/windows.webp": "f69c6586f4523ea080a686149a46eb126c11f7f0220df2d2f285002695e0a859",
-    "popup-loops.js": "7d6efa53373f6380659d1114ab50fc21bbbaee6ebccfd8ff12ae6bdbef1ab3d6",
-    "setup-forms.js": "d408d333c7efb8fc2dc3bcc06a8041959531af7716e1c70f8d56edeb29b5d0f6"
+    "popup-loops.js": "01491e3568402ac10250c2c5c0bee6a68a865b1c30f2e636b5d175e3c1395528",
+    "setup-forms.js": "4acc1ad713d030a02e1d30d7a94e44401d4c07bd1006a583f656e8ade20adfe0"
   }
 }

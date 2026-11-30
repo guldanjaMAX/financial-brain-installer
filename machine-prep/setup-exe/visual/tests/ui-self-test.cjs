@@ -54,7 +54,7 @@ test('old, skipped and duplicate progress rejected by reducer', () => {
 });
 test('unmeasured estimate and founder-approved trust wording', () => {
  assert.equal(flow.timing.totalMinutes,null); assert.equal(flow.timing.measured,false);
- assert.equal(flow.copy.unmeasured,'Allow about two hours, plus account waits');
+ assert.equal(flow.copy.unmeasured,'About 30 minutes of your time');
  assert.ok(!ui.render(flow,event('welcome')).includes('proof pending'));
 });
 

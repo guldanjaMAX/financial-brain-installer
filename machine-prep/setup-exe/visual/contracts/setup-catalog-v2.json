@@ -129,7 +129,7 @@
       "actions": { "open": "null", "pause": "null" }
     },
     "model.choice": {
-      "kind": "opaque choice", "actor": "client", "copy": "Choose the built-in option or request a paid answer model.",
+      "kind": "opaque choice", "actor": "client", "copy": "Check your Claude by Anthropic key or use the Private built-in model.",
       "context": { "costRevision": "digest" },
       "actions": { "skip": "builtIn", "submit": "paidRequested", "pause": "null" }
     },

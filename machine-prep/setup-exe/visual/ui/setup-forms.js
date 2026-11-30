@@ -131,9 +131,9 @@
       boot: null, pending: null, sent: false, outbox: null, fault: null, error: null,
       lease: null, nextSeq: null, view: 'opening', stageTick: null, now: null, heartbeat: null, work: null,
       collection: null, folderServices: [], folderRequest: null, selectedFolder: null, approvedChoices: null, approvedReview: null,
-      account: null, paid: null, cloudflareIssue: null, openRequested: null, operation: null, proof: null,
+      account: null, paid: null, cloudflareIssue: null, openRequested: null, operation: null, proof: null, reconnect: null,
       sourceStates: [], disclosures: [], operations: [], help: null, helpHistory: [], assisted: false,
-      verifiedAnswer: null, passkeyDeferred: false, claudeAttempt: null, claudeActionSent: false, claudeSignedIn: false, providerFeedback: null, prework: null, preworkBusy: null
+      verifiedAnswer: null, passkeyDeferred: false, modelState: null, claudeAttempt: null, claudeActionSent: false, claudeSignedIn: false, providerFeedback: null, prework: null, preworkBusy: null
     };
   }
 
@@ -274,6 +274,9 @@
         break;
       case 'passkey.choice':
         next = { ...next, passkeyDeferred: submitted.action === 'later' };
+        break;
+      case 'model.choice':
+        if (submitted.action === 'skip') next = { ...next, modelState: 'deferred' };
         break;
       case 'slug.collision': {
         if (!state.approvedChoices) break;
@@ -459,6 +462,13 @@
     if (state.work && (message.workTick < state.work.workTick || message.workTick === state.work.workTick &&
         (message.operation !== 'doctor' || state.work.operation === 'doctor' && state.work.state === message.state))) return state;
     const update = { ...state, work: { ...message, seenAt: state.now ?? 0 } };
+    if (message.operation === 'model') {
+      if (message.state === 'paused' && message.reason === 'setup-paused') return { ...update, modelState: 'deferred' };
+      if (message.state === 'verified') return { ...update, modelState: 'verified',
+        ...(!state.pending && !state.operation && state.view !== 'finish' ? { view: 'model-wait' } : {}) };
+      if (message.state === 'running' || message.state === 'failed') return { ...update, modelState: message.state,
+        ...(!state.pending && !state.operation && state.view !== 'finish' ? { view: 'model-wait', stageTick: state.now } : {}) };
+    }
     if (state.pending || state.operation || state.view === 'finish') return update;
     if (message.operation === 'claude' && message.state === 'verified' && !state.claudeSignedIn)
       return { ...update, view: 'claude-signed-in', claudeSignedIn: true, stageTick: state.now };
@@ -577,9 +587,22 @@
             state.claudeAttempt?.actionId !== message.actionId || claudeAction(state) !== message.action) return state;
         return { ...state, claudeActionSent: true, outbox: message };
       case 'provider-open':
-        if (!fields(message, { type: oneOf('provider-open'), operation: id }) || state.pending || state.openRequested ||
+        if (!fields(message, { type: oneOf('provider-open'), operation: id }) || state.pending || state.openRequested || state.reconnect ||
             !availableOperations(state).some(item => item.operation === message.operation)) return state;
         return { ...state, openRequested: message.operation, outbox: message };
+      case 'finish-reconnect':
+      case 'finish-reconnect-started':
+      case 'finish-reconnect-unavailable':
+        if (!fields(message, { type: oneOf('finish-reconnect', 'finish-reconnect-started', 'finish-reconnect-unavailable'),
+          operation: id, provider: oneOf('claude', 'google') }) || state.proof?.operation !== message.operation ||
+          !pendingConnections(state).includes(message.provider)) return state;
+        if (message.type === 'finish-reconnect') return state.reconnect ? state :
+          { ...state, reconnect: message.provider, error: null, outbox: message };
+        if (state.reconnect !== message.provider) return state;
+        if (message.type === 'finish-reconnect-unavailable') return { ...state, reconnect: null, error: 'reconnect' };
+        return { ...state, view: 'resume-review', proof: null, verifiedAnswer: null, sourceStates: [],
+          reconnect: null, openRequested: null, operations: [], claudeAttempt: null, claudeSignedIn: false,
+          lease: null, nextSeq: null, heartbeat: null, work: null, stageTick: state.now };
       case 'cloudflare-upgrade':
       case 'cloudflare-upgrade-unavailable':
         if (!exact(message, 'type', 'request') || state.pending?.key !== 'cloudflare.paid' ||
@@ -669,8 +692,8 @@
 
   function folderCards(state, prompt = false) {
     const disabled = !!state.folderRequest;
-    const local = button('Choose a folder on this computer', prompt ? 'select' : 'pick-folder',
-      'secondary folder-card', prompt ? 'submit' : 'button', disabled);
+    const local = button(prompt ? 'Choose a local folder' : 'Choose folder', prompt ? 'select' : 'pick-folder',
+      prompt && !promptFolder(state) ? 'primary folder-card' : 'secondary folder-card', prompt ? 'submit' : 'button', disabled);
     const cards = state.folderServices.map(service => {
       const [name, logo] = folders[service];
       return `<button type="button" class="secondary folder-card" data-action="pick-folder-${service}"${disabled ? ' disabled' : ''}>
@@ -682,39 +705,19 @@
     if (prompt) return `<div class="folder-cards">${local}${cards}</div>${hint}`;
     const options = cards ? `<details class="sync-folder-options"><summary>Use a synced folder</summary>
       <div class="folder-cards">${cards}</div>${hint}</details>` : '';
-    return `<div class="folder-cards">${local}</div>${options}`;
+    return `<div class="folder-picker-row"><div class="folder-cards">${local}</div>${options}</div>`;
   }
 
-  const details = (heading, content) => content ? `<details><summary>${escape(heading)}</summary>${content}</details>` : '';
+  const details = (heading, content) => content ? `<details class="disclosure"><summary>${escape(heading)}</summary>${content}</details>` : '';
   const text = (value, className = '') => `<p${className ? ` class="${className}"` : ''}>${escape(value)}</p>`;
   const list = values => `<ul>${values.map(value => `<li>${escape(value)}</li>`).join('')}</ul>`;
-  const facts = entries => `<dl class="facts">${entries.map(([key, value]) =>
+  const facts = (entries, className = '') => `<dl class="facts${className ? ` ${className}` : ''}">${entries.map(([key, value]) =>
     `<div><dt>${escape(key)}</dt><dd>${escape(value)}</dd></div>`).join('')}</dl>`;
   const input = (field, title, value = '', attrs = '') =>
     `<label class="field" for="${field}">${escape(title)}</label><input id="${field}" name="${field}" value="${escape(value)}" ${attrs}>`;
   const option = (field, value, title, selected = false) =>
     `<label class="option"><input type="radio" name="${field}" value="${escape(value)}"${selected ? ' checked' : ''}>${escape(title)}</label>`;
   const group = (legend, content) => `<fieldset><legend>${escape(legend)}</legend>${content}</fieldset>`;
-  // Illustrations teach what to expect. Native and provider dialogs own all real approval controls.
-  function popupPreview(kind) {
-    const examples = {
-      browser: ['Your browser', 'Sign in and review access', 'Setup stays open while you approve.'],
-      windows: ['Windows approval', 'Allow this app to make changes?', 'Check the app and verified publisher.'],
-      smartscreen: ['Windows protected your PC', 'Check this download', 'A warning can appear before Setup starts.'],
-      hello: ['Windows Security', 'Save or use your passkey', 'Use your face, fingerprint, PIN or another device.'],
-      folder: ['Choose a folder', 'Select one business folder', 'Cancel keeps your previous choice.']
-    };
-    const [title, heading, detail] = examples[kind];
-    return `<figure class="popup-preview"><svg viewBox="0 0 520 168" role="img" aria-label="${escape(title + ': ' + heading + '. ' + detail)}">` +
-      `<rect x="1" y="1" width="518" height="166" rx="12" fill="var(--popup-paper, #f3f6fc)" stroke="currentColor"/>` +
-      `<path d="M1 35H519" stroke="currentColor"/><circle cx="19" cy="18" r="4" fill="currentColor"/>` +
-      `<text x="34" y="24" font-size="16" fill="currentColor">${escape(title)}</text>` +
-      `<text x="22" y="76" font-size="19" font-weight="600" fill="currentColor">${escape(heading)}</text>` +
-      `<text x="22" y="111" font-size="16" fill="currentColor">${escape(detail)}</text>` +
-      `<path d="M22 138H185M206 138H285" stroke="currentColor" stroke-width="5" stroke-linecap="round"/></svg>` +
-      `<figcaption>Illustration. The actual prompt can look different.</figcaption></figure>`;
-  }
-
   function providerStatus(state) {
     if (!state.operation) return '';
     const live = timing(state).liveness;
@@ -726,15 +729,56 @@
     return `<section class="provider-wait" aria-label="Browser sign-in status">` +
       `<p id="provider-live" role="status" aria-live="polite">${escape(providerStatus(state))}</p>` +
       `<p id="provider-elapsed" class="detail">${escape(timing(state).elapsed)}</p>` +
-      text('Setup checks the result and returns automatically. If Windows keeps your browser in front, select Setup in the taskbar.') +
-      `<div class="actions">${button('Open browser again', 'reopen')}${button('Copy link', 'copy-link')}${button('Cancel this step', 'cancel')}</div>` +
-      text('Copy link uses this same sign-in attempt. Keep the link private and open it in a browser on this PC.', 'detail') + '</section>';
+      `<div class="actions">${button('Open browser again', 'reopen', 'primary')}${button('Copy link', 'copy-link', 'quiet')}${button('Cancel this step', 'cancel', 'quiet')}</div>` +
+      '</section>';
   }
 
   const reviewLabels = { folder: 'Use this folder and its subfolders', guide: 'Install local Setup guides',
     connection: 'Apply the reviewed local Claude connection', note: 'Use the public test note for the first check' };
   const folderMode = value => value === 'selected' ? 'selected' : value === 'skip' ? 'skip' : null;
-  const modelLabel = value => value === 'paid-requested' ? 'Review the optional paid answer model' : 'Use the included answer option';
+  const modelLegend = 'Model for your answers';
+  const modelLabels = { 'paid-requested': 'Claude by Anthropic', 'built-in': 'Private built-in model' };
+  const shortNameHint = 'Part of your Brain’s web address. Use 2–41 lowercase letters, numbers or hyphens. Start with a letter or number.';
+  const scanHint = 'Read text from photos or scans of pages. Extra charges apply per page.';
+  const pricing = 'https://www.anthropic.com/pricing';
+  const consoleSettings = 'https://platform.claude.com/settings/';
+  const guideLink = (label, url) => `<a class="guide-link" href="${url}" target="_blank" rel="noopener">${escape(label)}</a>`;
+
+  function modelBilling() {
+    return '<div class="billing-lines">' +
+      text('Anthropic bills your account for API tokens. Financial Brain never charges you for Claude or sees your card.') +
+      text('A short answer costs an estimated $0.06, or $18–$55 a month at 10–30 questions a day.') +
+      text('Set a monthly limit in the Claude Console. You can switch models in Settings.') + '</div>';
+  }
+
+  function modelBillingDetails() {
+    return details('How is this billed?',
+      text('Anthropic typically charges against prepaid API credits. The amount varies with the records read, the length of the answer and any extra checks.') +
+      guideLink('Anthropic API pricing', pricing) +
+      text('In the Claude Console, open Spend limits. Under Workspace limits, select the workspace used by your key and set its monthly limit.') +
+      guideLink('Open Spend limits', consoleSettings + 'spend-limits'));
+  }
+
+  function handoffGuide(key) {
+    if (key === 'model.choice' || key === 'model-open' || key === 'model-wait') {
+      return '<section class="handoff-guide" aria-label="Claude Console guide">' +
+        '<h2>In the Claude Console</h2>' +
+        text('Pause screen sharing before creating or pasting the key.') + '<ol>' +
+        `<li>In Billing, choose <strong>Buy credits</strong> if your account needs them.<br>${guideLink('Open Billing', consoleSettings + 'billing')}</li>` +
+        `<li>Under API keys, choose <strong>Create key</strong>, then copy it.<br>${guideLink('Open API keys', consoleSettings + 'keys')}</li></ol></section>` +
+        '<section class="handoff-guide" aria-label="Secure key entry">' +
+        '<h2>Save your key in Cloudflare</h2>' +
+        text('In Workers & Pages, open your Brain’s Worker. Go to Settings → Variables and Secrets → Add.') +
+        text('Choose Secret. Name it ANTHROPIC_API_KEY, paste the key into the masked value field and save.') +
+        guideLink('Open Cloudflare dashboard', 'https://dash.cloudflare.com/') + '</section>';
+    }
+    if (['cloudflare', 'cloudflare-open', 'cloudflare-wait', 'cloudflare-timeout', 'cloudflare.refresh', 'cloudflare.adopt'].includes(key)) {
+      return '<section class="handoff-guide" aria-label="Cloudflare sign-in guide">' +
+        '<h2>In your browser</h2><ol><li>Sign in to the Cloudflare account that will own your Brain.</li>' +
+        '<li>Review the access request. Choose <strong>Allow</strong>, then return to Setup.</li></ol></section>';
+    }
+    return '';
+  }
 
   function getDisclosure(state, key) {
     return state.boot.catalogue.disclosures.find(entry => entry.digest === key)?.text ??
@@ -744,32 +788,45 @@
   function review(state, context) {
     const choice = context.choices;
     const rows = [
-      ['Brain name', choice.displayName], ['Short name', choice.slug],
+      ['Brain name', choice.displayName], ['Web address name', choice.slug],
       ['Local files', choice.folderSelection.mode === 'skip' ? 'Add files later' : state.selectedFolder.label + ' and its subfolders'],
-      ['Read scanned PDFs', choice.ocr ? 'Yes, with per-page usage charges' : 'No'], ['Answer option', modelLabel(choice.answerModel)]
+      ['Read scanned PDFs', choice.ocr ? 'Yes, with per-page charges' : 'No'], [modelLegend, modelLabels[choice.answerModel]]
     ];
-    return facts([...rows, ['Scope', getDisclosure(state, context.scopeDigest)], ['Costs', getDisclosure(state, context.costRevision)]]) +
-      details('More', list([
+    return facts([...rows, ['Scope', getDisclosure(state, context.scopeDigest)], ['Costs', getDisclosure(state, context.costRevision)]], 'review-facts') +
+      details('What Setup will add', list([
       reviewLabels.guide, reviewLabels.connection, reviewLabels.note,
       'Google access covers Drive, Gmail and Calendar if you approve it at Google. Setup asks which records to add.'
     ]));
   }
 
+  function modelOption(value, title, description, selected) {
+    const id = `answer-model-${value}`;
+    return `<label class="model-option"><input type="radio" name="answerModel" value="${value}"` +
+      ` aria-labelledby="${id}-title" aria-describedby="${id}-description"${value === selected ? ' checked' : ''}>` +
+      `<span><strong id="${id}-title">${escape(title)}</strong>` +
+      `<span id="${id}-description" class="detail">${escape(description)}</span></span></label>`;
+  }
+
   function collectForm(state) {
     const saved = state.collection.draft;
     const busy = !!state.collection.submitted;
+    const model = saved?.answerModel ?? 'paid-requested';
     return `<form data-form="choices" novalidate><fieldset${busy ? ' disabled' : ''}><legend class="sr-only">Setup choices</legend>
-      <div class="choice-grid"><div>${input('displayName', 'Brain name', saved?.displayName, 'required maxlength="256"')}</div>
+      <div class="choice-grid"><div class="choice-fields"><div>${input('displayName', 'Brain name', saved?.displayName, 'required maxlength="256"')}</div>
       <div>${input('slug', 'Short name', saved?.slug, 'required maxlength="41" aria-describedby="slug-hint"')}
-      <p id="slug-hint" class="detail">Use 2–41 small letters, numbers or hyphens. Start with a letter or number.</p></div>
-      ${group('Business files', `<span id="folder-label" class="detail">${escape(state.selectedFolder?.label ?? 'One folder and its subfolders')}</span>
-      ${option('folderMode', 'selected', 'Selected folder', saved?.folderSelection.mode === 'selected')}
+      <p id="slug-hint" class="detail">In your web address. Lowercase letters, numbers or hyphens.</p></div>
+      ${group('Business files', `<p id="folder-label" class="detail">${escape(state.selectedFolder?.label ?? 'No folder selected')}</p>
+      ${option('folderMode', 'selected', 'Use a folder', saved?.folderSelection.mode === 'selected')}
       ${option('folderMode', 'skip', 'Add files later', saved?.folderSelection.mode === 'skip')}
       ${folderCards(state)}`)}
-      ${group('Read scanned PDFs?', text('Scans are pictures of pages. Reading them costs extra.', 'detail') + option('ocr', 'true', 'Yes · per-page charges', saved?.ocr === true) + option('ocr', 'false', 'No', saved?.ocr === false))}
-      ${group('Answers', option('answerModel', 'built-in', 'Included', saved?.answerModel === 'built-in') +
-      option('answerModel', 'paid-requested', 'Review paid option later · costs extra', saved?.answerModel === 'paid-requested'))}</div>
-      ${button('Review choices', 'collect', 'primary', 'submit')}</fieldset></form>`;
+      ${group('Read scanned PDFs?', text(scanHint, 'detail') + option('ocr', 'true', 'Yes', saved?.ocr === true) + option('ocr', 'false', 'No', saved?.ocr === false))}</div>
+      <fieldset class="choice-answers" aria-describedby="answer-model-settings"><legend>${modelLegend}</legend>
+      ${modelOption('paid-requested', `${modelLabels['paid-requested']} (recommended)`,
+        "Best answers. Your question and the matching records go to Anthropic to write the answer; Anthropic doesn't train on them. Billed to your own Anthropic account, about $18-$55 a month.", model)}
+      ${modelOption('built-in', modelLabels['built-in'],
+        'Everything stays in your own Cloudflare account. Answers are much less accurate. Free.', model)}
+      <p id="answer-model-settings" class="detail">You can change this later in Settings.</p></fieldset></div>
+      <div class="actions">${button('Review choices', 'collect', 'primary', 'submit')}</div></fieldset></form>`;
   }
 
   const changeLabels = Object.freeze({ add: 'Add', update: 'Update', replace: 'Replace', unchanged: 'Keep', remove: 'Remove' });
@@ -784,16 +841,22 @@
     ]);
   }
 
-  function sourceSummary(state) {
+  function sourceSummary(state, address) {
     const statusLabels = { 'not-selected': 'Not selected', 'awaiting-approval': 'Awaiting approval', loading: 'Loading',
       partial: 'Partially loaded', checked: 'Checked', 'needs-help': 'Needs attention' };
-    return facts(state.sourceStates.map(item => {
+    const entries = state.sourceStates.filter(item => !address || item.selected).map(item => {
       const parts = [statusLabels[item.phase]];
       if (item.queryVisible !== null && item.selected) parts.push(`${item.queryVisible} available to ask about`);
       if (item.coverage) parts.push(formatRange(item.coverage.from, item.coverage.through));
       if (item.remaining !== null && item.selected) parts.push(`${item.remaining} remaining`);
       return [sources[item.sourceId], parts.join(' · ')];
-    }));
+    });
+    return facts(address ? [['Brain address', address], ...entries] : entries);
+  }
+
+  function pendingConnections(state) {
+    if (state.view !== 'finish' || state.pending || state.proof?.type !== 'installation-finish') return [];
+    return [state.proof.connection === 'loading' ? 'claude' : null, state.proof.google === 'pending' ? 'google' : null].filter(Boolean);
   }
 
   function installationSummary(proof) {
@@ -805,41 +868,36 @@
       partial: 'Some first files could not be loaded.',
       unconfirmed: 'Setup could not confirm the first files. You can check them after opening your Brain.',
     };
-    const pending = [];
-    if (proof.connection === 'loading') pending.push(proof.claudeAction === 'connect' ?
-      'Connect Claude to finish. Open 4-Connect-Claude.cmd.' : 'Connect Claude to finish. Open Claude Code and sign in.');
-    if (proof.google === 'pending') pending.push('Connect Google to finish. Open 3-Connect-Google.cmd.');
     return list([
       files[proof.files],
       proof.answerReceipt ? 'The first answer was checked against the cited public test note.' :
         proof.connection === 'verified' ? 'The first answer check is still loading.' : 'The first answer check is waiting for Claude.',
       ...(proof.connection === 'verified' ? ['The Claude connection was checked.'] : []),
-    ]) + (pending.length ? '<h3>Still to do</h3>' + list(pending) : '');
+    ]);
   }
 
-  function promptBody(state) {
+  function promptBody(state, screen) {
     const { key, context } = state.pending;
     switch (key) {
       case 'setup.welcome': {
         const ready = state.boot.readiness;
         const trust = [ready.publisherVerified && 'Microsoft-verified publisher', ready.insuranceVerified && 'Insured'].filter(Boolean);
-        return text(getDisclosure(state, context.scopeDigest), 'detail') + list(ready.welcomeCosts) +
-          text('Keep this PC connected to power and the internet, with the lid open.') +
-          text('Have your Windows Hello PIN ready, or choose to set up your passkey later. A supported phone or security key may also work.') +
-          details('Before you start', text('Use the Cloudflare account that will own this Brain. Workers Paid must be active on that same account. You can choose one business folder or add files later.')) +
-          details('About Windows download warnings', popupPreview('smartscreen') + text('SmartScreen can appear before Setup opens. Check the download source and publisher. If either is unexpected, cancel and get help.')) +
+        return text(screen.expect) +
           (trust.length ? `<ul class="trust-badges" aria-label="Verified assurances">${trust.map(item => `<li>${escape(item)}</li>`).join('')}</ul>` : '') +
-          details('More', text('Windows 11 x64, installation permission, and Claude, Cloudflare and Google sign-ins are needed.') +
-            text('Keep this PC on power and connected to the internet.') + (ready.publisherVerified && ready.insuranceVerified &&
-            ready.certificateNoteVersion ? button('Request certificate', 'certificate') : ''));
+          details('Before you start', text(getDisclosure(state, context.scopeDigest), 'detail') + list(ready.welcomeCosts) +
+            text('Have your sign-ins, payment card, verification phone and Windows Hello PIN ready. Use the Cloudflare account that will own your Brain. Workers Paid is required on that account.') +
+            text('Keep this Windows PC plugged in and online. If a Windows warning appears, check the installer source and publisher.') +
+            text('You can create accounts during Setup. On a work-managed PC, arrange administrator permission. Bank approval and connection are separate.') +
+            (ready.publisherVerified && ready.insuranceVerified &&
+            ready.certificateNoteVersion ? `<div class="actions">${button('Request certificate', 'certificate')}</div>` : ''));
       }
-      case 'windows.ready': return popupPreview('windows') + text('Windows may dim the screen and ask for permission. Review the real Windows prompt. Choose No if the publisher differs or you did not request the installation.') + text(context.publisherVerified ? `Publisher checked: ${context.tool === 'node' ? 'Node.js' : 'Git'}` :
+      case 'windows.ready': return text('Windows may dim the screen. Choose No if the publisher differs or you did not request the installation.') + text(context.publisherVerified ? `Publisher checked: ${context.tool === 'node' ? 'Node.js' : 'Git'}` :
         'Publisher unverified');
       case 'choices.review': return review(state, context);
       case 'setup.name': return input('displayName', 'Brain name', context.initial, 'required maxlength="256"');
       case 'setup.slug': case 'slug.collision': return input('slug', 'Short name', context.initial, 'required maxlength="41" aria-describedby="slug-hint"') +
-        '<p id="slug-hint" class="detail">Use 2–41 small letters, numbers or hyphens. Start with a letter or number.</p>';
-      case 'setup.ocr': return text(getDisclosure(state, context.costRevision)) + group('Read scanned PDFs',
+        `<p id="slug-hint" class="detail">${shortNameHint}</p>`;
+      case 'setup.ocr': return text(scanHint) + details('Scanning costs', text(getDisclosure(state, context.costRevision))) + group('Read scanned PDFs',
         option('ocr', 'true', 'Yes') + option('ocr', 'false', 'No'));
       case 'folder.select': return `<p id="folder-label">${escape(promptFolder(state)?.label ?? 'No folder selected')}</p>${folderCards(state, true)}`;
       case 'folder.include': return text(state.selectedFolder?.selectionId === context.selectionId ? state.selectedFolder.label : 'Review the folder from the current selection.');
@@ -855,9 +913,10 @@
       case 'cloudflare.adopt': case 'cloudflare.refresh': return matchesAccount(state, context) ? text(state.account.label) : '';
       case 'smoke.approve': return facts([['Public test note', getDisclosure(state, context.scopeDigest)], ['Usage', getDisclosure(state, context.costRevision)]]);
       case 'host.approve': return facts([['Brain address', context.hostname]]);
-      case 'passkey.choice': case 'passkey.start': return popupPreview('hello') + facts([['Brain address', context.hostname]]) +
-        text('Windows Security or your browser will ask where to save the passkey. Use your face, fingerprint, device PIN or another device there. Setup returns after it verifies this attempt.');
-      case 'model.choice': return text(getDisclosure(state, context.costRevision));
+      case 'passkey.choice': case 'passkey.start': return facts([['Brain address', context.hostname]]) +
+        text('Use your face, fingerprint, device PIN or another device when prompted.');
+      case 'model.choice': return state.modelState === 'failed' ?
+        text('Setup couldn’t verify the key. Check that you saved it and have API credits, then try again.', 'error') : modelBilling();
       case 'doctor.action': return '';
       case 'connection.preview': case 'connection.replace': return context.summary.length ? facts(context.summary.map(change =>
         [changeLabels[change.changeKind], change.targetLabel])) : text('Setup listed no local changes for this connection.');
@@ -871,9 +930,10 @@
   }
 
   const errorCopy = Object.freeze({ invalid: 'Check the fields and choose an available option.',
+    reconnect: 'Setup could not reopen this connection. Try again or use Get help.',
     stale: 'This choice has changed. Review the current question.', folder: 'Choose one readable business folder or add files later.',
     name: 'Enter a Brain name of 1–128 characters.', slug: 'Enter a short name using 2–41 lowercase letters, digits or hyphens.',
-    ocr: 'Choose whether to read scanned PDFs.', model: 'Choose your answer option.', account: 'Choose an account from the current list.',
+    ocr: 'Choose whether to read scanned PDFs.', model: 'Select a model for your answers.', account: 'Choose an account from the current list.',
     upgrade: 'Setup could not open Cloudflare. Check that Windows has a default browser and try again.' });
   const errorSelectors = Object.freeze({ name: '#displayName', slug: '#slug', ocr: '[name="ocr"]', model: '[name="answerModel"]',
     account: '[name="account"]', folder: '[data-action="pick-folder"], [data-action="select"]' });
@@ -915,6 +975,10 @@
     if (action === 'send-help' && state.help) return { type: 'help-send', requestId: state.help.requestId ?? request,
       replyTo: state.help.replyTo ?? values.get('replyTo'), noteVersion: state.help.noteVersion };
     if (action === 'provider') return { type: 'provider-open', operation: values.get('operation') };
+    if (action.startsWith('finish-connect-')) {
+      const provider = action.slice('finish-connect-'.length);
+      return pendingConnections(state).includes(provider) ? { type: 'finish-reconnect', operation: state.proof.operation, provider } : null;
+    }
     if (action === 'upgrade' && state.pending?.key === 'cloudflare.paid')
       return { type: 'cloudflare-upgrade', request: state.pending.request };
     if ((action === 'claude-closed' || action === 'claude-retry') && state.claudeAttempt && state.operation)
@@ -943,7 +1007,7 @@
   }
 
   function promptForm(state, screen) {
-    if (state.pending.key === 'help.send') return button('Get help', 'help-panel', 'primary');
+    if (state.pending.key === 'help.send') return `<div class="actions">${button('Get help', 'help-panel', 'primary')}</div>`;
     const key = state.pending.key;
     const eligible = Object.entries(screen.actions).filter(([action]) => {
       if (key === 'folder.select' && action === 'select') return false;
@@ -953,15 +1017,21 @@
           action === 'reviewed-continue' && !canAct(state, action, true)) return false;
       return !(action === 'approve' && key === 'windows.ready' && !state.pending.context.publisherVerified);
     });
-    const primary = key === 'folder.select' ? (eligible.some(([action]) => action === 'include') ? 'include' : 'select') :
+    const primary = key === 'model.choice' ? 'submit' :
+      key === 'folder.select' ? (eligible.some(([action]) => action === 'include') ? 'include' : 'select') :
       key === 'windows.ready' && !state.pending.context.publisherVerified ? null : eligible[0]?.[0];
-    const buttons = eligible.map(([action, title]) => {
+    const buttons = eligible.filter(([action]) => key !== 'model.choice' || action !== 'skip').map(([action, title]) => {
       const copy = action === 'approve' && key === 'doctor.action' ? doctorCopy(state, state.pending.context).action : title;
-      return button(copy, action, action === primary ? 'primary' : 'secondary', 'submit',
+      const style = action === primary ? 'primary' : ['pause', 'decline', 'switch', 'free', 'later'].includes(action) ? 'quiet' : 'secondary';
+      return button(copy, action, style, 'submit',
         (action === 'matched' && !canAct(state, 'matched', true)) || (action === 'select' && !!state.folderRequest));
     }).join('') + (!primary ? button('Get help', 'help-panel', 'primary') : '');
-    return `<form data-form="prompt" novalidate><fieldset${state.sent ? ' disabled' : ''}><legend class="sr-only">${escape(screen.title)}</legend>
-      ${promptBody(state)}<div class="actions">${buttons}</div></fieldset></form>`;
+    const defer = key === 'model.choice' ? '<details class="defer-answers"><summary>I can’t set this up today</summary>' +
+      text('Answers are much less accurate with the Private built-in model. You can switch to Claude in Settings.') +
+      `<div class="actions">${button(screen.actions.skip, 'skip', 'quiet', 'submit')}</div></details>` : '';
+    return `<form data-form="prompt" class="${key === 'model.choice' ? 'model-form' : 'prompt-form'}" novalidate><fieldset${state.sent ? ' disabled' : ''}>
+      <legend class="sr-only">${escape(screen.title)}</legend>${promptBody(state, screen)}<div class="actions">${buttons}</div>${defer ?
+        `<div class="model-links step-links">${modelBillingDetails()}${defer}</div>` : ''}</fieldset></form>`;
   }
 
   function viewKey(state) {
@@ -986,7 +1056,7 @@
     if (state.fault === 'lost') return 'Setup lost its connection to this step.';
     if (state.fault === 'protocol') return 'Setup could not verify its current question.';
     if (key === 'doctor.action') return doctorCopy(state, state.pending.context).instruction;
-    if (state.assisted && /^(?:claude|cloudflare|google|plan-|model-|passkey)/.test(key))
+    if (state.assisted && /^(?:claude|cloudflare|google|plan-|model[.-]|passkey)/.test(key))
       return 'Pause sharing and remote control before private approvals, then return here.';
     return screen.now;
   }
@@ -996,58 +1066,86 @@
     let screen = Object.hasOwn(catalogue, key) ? catalogue[key] : catalogue.paused;
     if (key === 'cloudflare.account' && onlyCloudflareAccount(state.pending.context))
       screen = { ...screen, title: 'Confirm your Cloudflare account', now: 'Confirm that this account should own your Brain.' };
+    if (key === 'model-wait' && state.modelState === 'verified')
+      screen = { ...screen, actor: 'setup', title: 'Claude by Anthropic is ready', now: 'Setup verified that Claude can write and check answers.' };
     let body = '';
     if (state.pending) body = promptForm(state, screen);
     else if (key === 'choices') body = collectForm(state);
-    else if (key === 'source-status' || key === 'background' || key === 'await-answer' || key === 'finish') body = sourceSummary(state);
-    if (key === 'finish') body = facts([['Brain address', state.proof.hostname]]) +
-      (state.proof.type === 'installation-finish' ? installationSummary(state.proof) : body) +
-      (state.passkeyDeferred ? text('Passkey: still needed for browser sign-in', 'detail') : '') +
-      text('Bank connection: separate step', 'detail') +
-      details('More', text('To check connections and records, ask “check my Brain”.'));
-    if (Object.hasOwn(providerViews, key)) body += popupPreview('browser') + text('Your default browser opens next. Finish there. Setup checks the result and returns automatically.');
-    if (key === 'choices') body += details('What the folder selector looks like', popupPreview('folder'));
+    else if (key === 'source-status' || key === 'background' || key === 'await-answer') body = sourceSummary(state);
+    let finishNext = '';
+    let finishItems = '';
+    if (key === 'finish') {
+      const connections = pendingConnections(state);
+      const model = state.modelState === 'deferred' ? 'built-in' :
+        state.modelState === 'verified' ? 'paid-requested' : state.approvedChoices?.answerModel;
+      body = (state.proof.type === 'installation-finish' ? facts([['Brain address', state.proof.hostname]]) + installationSummary(state.proof) :
+        sourceSummary(state, state.proof.hostname)) + (model ? text(`Answers: ${modelLabels[model]}` +
+        (model === 'built-in' ? ' (you can switch to Claude in Settings)' : ''), 'form-support') : '');
+      if (connections.length || state.passkeyDeferred) {
+        finishItems = '<section class="finish-connections handoff-guide" aria-labelledby="finish-connections-title">' +
+          '<h2 id="finish-connections-title">Still to do</h2>' +
+          (state.passkeyDeferred ? text('Passkey still needed for browser sign-in.', 'detail') : '') +
+          (connections.length ? '<div class="actions">' + connections.map(provider =>
+            button(provider === 'claude' ? 'Connect Claude' : 'Connect Google', `finish-connect-${provider}`, 'secondary', 'button', !!state.reconnect)
+          ).join('') + '</div>' : '') + '</section>';
+      }
+      finishNext = text('Bank connections are a separate step.', 'detail finish-note');
+    }
     if (['plan-open', 'plan-wait'].includes(key) && state.account) body += facts([['Selected account', state.account.label]]) +
       text('Check that the browser shows this same account and its Workers Paid plan. A website plan is a separate service. If the account differs, cancel and return to Setup before confirming.');
-    if (key === 'setup.welcome') body += details('What to have nearby',
-      text('Have your supported Windows PC, payment card, password manager and verification phone nearby. Allow about two hours, plus account waits.') +
-      text('You can create accounts, review plans, set up your Windows PIN and choose files during Setup. You enter passwords, codes, card details and your PIN on the provider or Windows screen.') +
-      text('Work-managed computer or accounts? Arrange administrator permission beforehand. Choose files now or add them later. Bank approval and connection are separate; vendor approval may need advance time.'));
-    if (key === 'provider-paused' && state.reason) body += text(knownReason(state, state.reason)?.text);
-    if (key === 'cloudflare-open' && state.cloudflareIssue) body += text(cloudflareRetryCopy[state.cloudflareIssue] ?? cloudflareRetryCopy.failed);
-    if (state.operation && state.operation.view !== 'claude') body += state.operation.mode === 'browser' ? providerWait(state) :
+    if (key === 'provider-paused' && state.reason) body += text(knownReason(state, state.reason)?.text, 'form-support');
+    if (key === 'cloudflare-open' && state.cloudflareIssue) body += text(cloudflareRetryCopy[state.cloudflareIssue] ?? cloudflareRetryCopy.failed, 'form-support');
+    if (key === 'model-open') body += modelBilling();
+    if (state.operation && !['claude', 'finish'].includes(state.operation.view)) body += state.operation.mode === 'browser' ? providerWait(state) :
       text('Follow the instructions on the page shown in Setup.');
     if (state.claudeSignedIn && ['claude-signed-in', 'claude-checking', 'claude-check-passed', 'claude-check-failed'].includes(key))
       body += '<p class="verified" role="status"><span aria-hidden="true">&#10003;</span> Claude is signed in</p>';
-    if (state.operation?.view === 'claude' && claudeAction(state)) {
-      const action = claudeAction(state);
-      body += button(action === 'closed' ? 'I closed the browser' : 'Try again', `claude-${action}`,
-        action === 'closed' ? 'secondary' : 'primary', 'button', state.claudeActionSent);
+    const recovery = state.operation?.view === 'claude' ? claudeAction(state) : null;
+    if (recovery) {
+      body += `<div class="actions">${button(recovery === 'closed' ? 'I closed the browser' : 'Try again', `claude-${recovery}`,
+        recovery === 'closed' ? 'quiet' : 'primary', 'button', state.claudeActionSent)}</div>`;
+      if (recovery === 'closed')
+        body += text('Use the taskbar to switch between Setup and your browser. Keep this window open.', 'detail');
     }
-    if (key === 'claude-failed' || key === 'claude-check-failed') body += button('Get help', 'help-panel', 'primary');
-    if (state.operation?.mode === 'browser') body += text('Use Alt+Tab or the browser taskbar icon if the browser is behind Setup. Keep this window open.');
-    if (state.operation?.provider === 'google') body += text('If Google says access is blocked or administrator approval is needed, choose Cancel and return to Setup. Your Workspace administrator can review the app; use the help note for your installer.');
     const operations = availableOperations(state);
     if (operations.length === 1) {
-      body += `<form data-form="provider"><input type="hidden" name="operation" value="${escape(operations[0].operation)}">` +
-        button(screen.action, 'provider', 'primary', 'submit', !!state.openRequested) + '</form>';
+      const operation = `<form data-form="provider"><input type="hidden" name="operation" value="${escape(operations[0].operation)}">` +
+        button(screen.action, 'provider', 'primary', 'submit', !!state.openRequested || !!state.reconnect) + '</form>';
+      body = key === 'finish' ? operation + body : body + operation;
     }
-    // Waiting remains host-driven. Help never submits or retries a provider action.
-    if (!body.includes('class="primary"')) body += button('Get help', 'help-panel', 'primary', 'button', !state.boot);
-    body += global.SetupPopupLoops?.markup(key) ?? '';
+    if (key === 'model-open') body += modelBillingDetails();
+    const waiting = screen.actor === 'setup' || state.operation || key.endsWith('-wait') || key === 'windows';
+    if ((!waiting || key === 'claude-check-failed' || key === 'claude-failed') && !/class="primary[ "]/.test(body))
+      body += `<div class="actions">${button('Get help', 'help-panel', 'primary', 'button', !state.boot)}</div>`;
+    const publisherBlocked = key === 'windows.ready' && !state.pending.context.publisherVerified;
+    const modelVerified = key === 'model-wait' && state.modelState === 'verified';
+    const visual = publisherBlocked || modelVerified ? '' : finishItems || global.SetupPopupLoops?.markup(key) || handoffGuide(key);
     const error = state.error ? errorCopy[state.error] : '';
     const instruction = instructionFor(state, screen);
-    return `<div class="screen-top"><p id="actor" class="actor">${escape(actor(state, screen))}</p>` +
+    const note = screen.next && (screen.next !== 'Pause sharing and remote control before private approvals.' || !state.assisted) ?
+      text(screen.next) : '';
+    const browserTips = state.operation?.mode === 'browser' && recovery !== 'closed' ?
+      text('Use the taskbar to switch between Setup and your browser. Keep any copied sign-in link private and open it on this PC.') +
+      (state.operation.provider === 'google' ? text('If Google blocks access, cancel and ask your Workspace administrator to review the app.') : '') : '';
+    const support = details(state.operation?.mode === 'browser' ? 'Browser help' : 'What happens next', browserTips + note);
+    return screenFrame(`<div class="screen-top"><p id="actor" class="actor">${escape(actor(state, screen))}</p>` +
       `<p class="step-time">${escape(screen.stage)} · ${escape(screen.time)}</p></div>` +
       `<h1 id="screen-title" tabindex="-1">${escape(screen.title)}</h1><p id="screen-instruction" class="essential">${escape(instruction)}</p>` +
       `<p id="form-error" class="error" role="alert" tabindex="-1"${error ? '' : ' hidden'}>${escape(error)}</p>` +
-      `${body}${preworkPanel(state)}${screen.next ? details('More', text(screen.next)) : ''}<p id="submission-status" class="detail" role="status">${escape(submissionStatus(state))}</p>`;
+      `${body}${finishNext}${preworkPanel(state)}${support ? `<div class="step-links">${support}</div>` : ''}` +
+      `<p id="submission-status" class="detail" role="status">${escape(submissionStatus(state))}</p>`, visual,
+      finishItems ? 'Remaining setup' : 'What to look for');
+  }
+
+  function screenFrame(content, visual, label = 'What to look for') {
+    return `<div class="screen-frame"><div class="screen-content">${content}</div>${visual ?
+      `<aside class="handoff-visual" aria-label="${label}">${visual}</aside>` : ''}</div>`;
   }
 
   const cloudflareRetryCopy = Object.freeze({
     cancelled: 'Sign-in was cancelled. When you are ready, sign in again.',
     'timed-out': 'Sign-in timed out. Open a new sign-in and choose Allow before it expires.',
-    'callback-port-in-use': 'Another app is using Cloudflare\'s sign-in port (8976). Close any other Cloudflare sign-in and try again.',
+    'callback-port-in-use': 'Another sign-in may already be open. Close any other Cloudflare sign-in and try again.',
     'wrong-account': 'Sign in again and choose the Cloudflare login that can access the account for your Brain. If your browser keeps using the previous login, switch accounts in Cloudflare.',
     failed: 'Setup could not verify the Cloudflare sign-in. Try again or open the help note.',
   });
@@ -1056,6 +1154,7 @@
     if (state.providerFeedback?.outcome === 'failed') return 'That action did not finish. Try again or copy the link to a browser on this PC.';
     if (state.providerFeedback?.outcome === 'done') return { open: 'Browser launch requested. Finish sign-in there.',
       'copy-link': 'Link copied. Paste it into a browser on this PC.', reopen: 'Browser launch requested again.', cancel: 'Cancellation requested. Waiting for Setup to confirm.' }[state.providerFeedback.action];
+    if (state.reconnect) return state.reconnect === 'claude' ? 'Opening Claude setup…' : 'Opening Google setup…';
     return state.sent ? 'Waiting for Setup to confirm your choice.' : state.collection?.submitted && state.view === 'choices' && !state.pending ?
       'Waiting for the current review.' : state.openRequested ? 'Waiting for Setup to open this step.' : '';
   }
@@ -1112,7 +1211,7 @@
   }
 
   const api = { initial, reduce, render, renderHelp, timing, actionMessage, submission, submissionStatus, viewKey, actor,
-    errorCopy, errorSelectors, helpStates, helpButton, instructionFor, suggestSlug, providerStatus };
+    errorCopy, errorSelectors, helpStates, helpButton, instructionFor, suggestSlug, providerStatus, screenFrame, handoffGuide };
   if (typeof module === 'object' && module.exports) module.exports = api;
   if (global.document) global.SetupForms = api;
 })(typeof window === 'object' ? window : globalThis);

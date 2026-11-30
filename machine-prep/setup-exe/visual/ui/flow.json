@@ -9,7 +9,7 @@
     "estimateBasis": "Planning estimate, not a measured install. Remaining minutes update only at engine events."
   },
   "copy": {
-    "unmeasured": "About 2 hr + account waits",
+    "unmeasured": "About 30 minutes of your time",
     "phases": [
       "Get ready",
       "Your approvals",
@@ -99,7 +99,7 @@
       "allowedCompleted": [],
       "previewCompleted": [],
       "actor": "client",
-      "time": "Plan for 120 min + account waits",
+      "time": "About 30 minutes of your time",
       "next": "",
       "replacementKey": "setup.welcome"
     },
@@ -205,7 +205,7 @@
       "title": "Sign in to Claude",
       "intro": "",
       "message": "Sign in privately, then return here.",
-      "phase": 1,
+      "phase": 0,
       "state": "handoff",
       "minutes": null,
       "actions": [],
@@ -223,7 +223,7 @@
       "title": "Finish Claude sign-in",
       "intro": "",
       "message": "Finish signing in, then return here for the check.",
-      "phase": 1,
+      "phase": 0,
       "state": "handoff",
       "minutes": null,
       "actions": [],
@@ -974,9 +974,10 @@
     "setup.welcome": {
       "actor": "client",
       "stage": "Get ready",
-      "time": "Plan for 120 min + account waits",
+      "time": "About 30 minutes of your time",
       "title": "Set up your Brain",
       "now": "Ask about your files and email. First, let’s set up your Brain.",
+      "expect": "Sign-ins usually take a few minutes each. Setup keeps working between prompts. Allow another 10–15 minutes for preparation and creation, and up to 15 minutes more for the first-files check. Extra account approvals or service waits can take longer.",
       "next": "",
       "actions": {
         "approve": "Start setup",
@@ -1408,33 +1409,33 @@
     },
     "model.choice": {
       "actor": "client",
-      "stage": "Choose your answer option",
-      "time": "About 1 min",
-      "title": "Choose your answer option",
-      "now": "Use included answers, or review a paid option. Paid answers cost extra.",
+      "stage": "Model for your answers",
+      "time": "About 5–15 min",
+      "title": "Set up Claude by Anthropic",
+      "now": "Claude writes your answers and a second model checks them. An Anthropic API key gives your Brain permission to use Claude.",
       "next": "",
       "actions": {
-        "skip": "Use included answers",
-        "submit": "Set up paid answers",
+        "submit": "Check my key",
+        "skip": "Use the Private built-in model",
         "pause": "Pause"
       }
     },
     "model-open": {
       "actor": "client",
-      "stage": "Set up paid answers",
+      "stage": "Model for your answers",
       "time": "About 5–15 min",
-      "title": "Set up paid answers",
-      "now": "Open the paid option. Check its price on the provider’s page.",
+      "title": "Set up Claude by Anthropic",
+      "now": "An Anthropic API key lets your Brain use Claude to write and check answers.",
       "next": "Pause sharing and remote control before private approvals.",
-      "action": "Open paid setup"
+      "action": "Open secure key setup"
     },
     "model-wait": {
       "actor": "client",
-      "stage": "Set up paid answers",
-      "time": "About 5–15 min",
-      "title": "Finish paid answer setup",
-      "now": "We’ll wait here. Finish on the provider’s page, then come back for the check.",
-      "next": "Pause sharing and remote control before private approvals."
+      "stage": "Model for your answers",
+      "time": "A few moments",
+      "title": "Checking Claude by Anthropic",
+      "now": "Setup checks that Claude can write an answer and a second model can check it.",
+      "next": ""
     },
     "check": {
       "actor": "setup",

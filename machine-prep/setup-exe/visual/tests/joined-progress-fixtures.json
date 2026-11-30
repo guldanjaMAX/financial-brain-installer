@@ -1,0 +1,21 @@
+{
+  "tool-claude": [
+    "claude-open", "claude-wait", "claude-closed", "claude-timeout", "claude-failed",
+    "claude-signed-in", "claude-checking", "claude-check-passed", "claude-check-failed", "doctor.action"
+  ],
+  "cloudflare": [
+    "cloudflare-open", "cloudflare-wait", "cloudflare.account", "cloudflare.adopt", "cloudflare.refresh",
+    "plan-open", "plan-wait", "cloudflare.paid", "plan-stop", "creation.approve", "provider-paused"
+  ],
+  "create": ["create"],
+  "first-check-wait": ["first-files"],
+  "first-check-stop": ["first-files-stop"],
+  "check": ["check", "smoke.approve"],
+  "passkey": ["host.approve", "passkey.choice", "passkey.start", "passkey-wait", "model.choice", "model-open", "model-wait"],
+  "google": ["google.choice", "google-open", "google-wait"],
+  "connect-claude": ["connection.preview", "connection.replace"],
+  "resume-review": ["resume-review", "retry.proof", "retry.record"],
+  "launcher-done": [
+    "source.review", "source-status", "background", "await-answer", "answer.check", "finish-wait", "resumed", "network"
+  ]
+}

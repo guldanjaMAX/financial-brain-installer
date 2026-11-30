@@ -1,4 +1,4 @@
-/* Optional, local illustrations of Setup handoffs. */
+/* Local illustrations for the browser and device handoffs. */
 (() => {
   'use strict';
   const previews = {
@@ -6,7 +6,7 @@
     "file": "media/download-warning.webp",
     "poster": "media/download-warning-poster.png",
     "alt": "Browser download warning and download choice",
-    "caption": "Review the file, then click Download suspicious file."
+    "caption": "Check the download source and publisher before choosing to keep the file."
   },
   "ready": {
     "file": "media/ready.webp",
@@ -135,45 +135,32 @@
     "caption": "Check that Paid shows Current plan."
   }
 };
-  const supplemental = {"setup.welcome":["download-warning"],"claude-wait":["claude-authorize"],"google-open":["google-warning-continue"],"google":["google-warning-continue"]};
+  const aliases = {
+    welcome: 'download-warning', 'setup.welcome': 'download-warning',
+    'claude-closed': 'claude', 'claude-timeout': 'claude',
+    'passkey.start': 'passkey-wait'
+  };
+  const followups = {
+    'claude-wait': ['Claude permissions', 'claude-authorize'],
+    'google-open': ['Continue after the warning', 'google-warning-continue'],
+    google: ['Continue after the warning', 'google-warning-continue']
+  };
   const escape = value => value.replace(/[&<>"']/g, char =>
     ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
-  const motion = matchMedia('(prefers-reduced-motion: reduce)');
-  function stop(figure) {
-    const image = figure.querySelector('img');
-    const button = figure.querySelector('button');
-    image.src = image.dataset.poster;
-    button.textContent = 'Play animation';
-    button.setAttribute('aria-pressed', 'false');
+  function figure(key) {
+    const { file, poster, alt, caption } = previews[key];
+    const tall = key === 'claude-wait' || key === 'claude-authorize';
+    return '<figure><picture><source media="(prefers-reduced-motion: reduce)" srcset="' + escape(poster) + '">' +
+      '<img alt="' + escape(alt) + '" src="' + escape(file) + '"' + (tall ? ' data-tall' : '') + '></picture>' +
+      '<figcaption>' + escape(caption) + '</figcaption></figure>';
   }
   function markup(key) {
-    const entries = [key, ...(Object.hasOwn(supplemental, key) ? supplemental[key] : [])]
-      .filter(id => Object.hasOwn(previews, id)).map(id => previews[id]);
-    if (!entries.length) return '';
-    return '<details class="popup-loops"><summary>See a setup example</summary>' +
-      entries.map(({ file, poster, alt, caption }) =>
-        '<figure><img loading="lazy" alt="' + escape(alt) + '" src="' + escape(poster) +
-        '" data-poster="' + escape(poster) + '" data-loop="' + escape(file) + '">' +
-        '<figcaption>Example. ' + escape(caption) + '</figcaption>' +
-        '<button type="button" class="secondary popup-loop-toggle" aria-pressed="false">Play animation</button></figure>'
-      ).join('') + '</details>';
+    const preview = Object.hasOwn(aliases, key) ? aliases[key] : key;
+    if (!Object.hasOwn(previews, preview)) return '';
+    const next = Object.hasOwn(followups, key) ? followups[key] : null;
+    return '<div class="popup-loops">' + figure(preview) +
+      (next ? '<details class="additional-loop step-links"><summary>' + next[0] + '</summary>' + figure(next[1]) + '</details>' : '') +
+      '</div>';
   }
-  document.addEventListener('click', event => {
-    const button = event.target.closest('.popup-loop-toggle');
-    if (!button || motion.matches) return;
-    const figure = button.closest('figure');
-    const image = figure.querySelector('img');
-    if (button.getAttribute('aria-pressed') === 'true') { stop(figure); return; }
-    image.src = image.dataset.loop;
-    button.textContent = 'Show still image';
-    button.setAttribute('aria-pressed', 'true');
-  });
-  document.addEventListener('toggle', event => {
-    const panel = event.target;
-    if (panel.matches('.popup-loops') && !panel.open) panel.querySelectorAll('figure').forEach(stop);
-  }, true);
-  motion.addEventListener('change', event => {
-    if (event.matches) document.querySelectorAll('.popup-loops figure').forEach(stop);
-  });
   window.SetupPopupLoops = Object.freeze({ markup });
 })();

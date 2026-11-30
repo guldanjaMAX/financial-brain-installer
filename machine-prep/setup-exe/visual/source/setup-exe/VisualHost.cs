@@ -31,6 +31,7 @@ public sealed class VisualHost : Form
     private SetupBroker broker;
     private ProviderSurface providers;
     private EngineSession engine;
+    private Task engineCycle;
     private System.Windows.Forms.Timer startup, poll;
     private Dictionary<string,object> flow, catalogue, contract, renderedStatus, renderedHeartbeat;
     private SetupOnboarding onboarding;
@@ -43,6 +44,7 @@ public sealed class VisualHost : Form
     private string passkeyApprovalBinding;
     private string finishOperation;
     private Uri finishAddress;
+    private bool finishClaudePending, finishGooglePending, reconnectOpening;
     private string catalogHash;
     private bool recovering, helpInProgress, claudeCheckFailed, claudeStatusFailed;
     private int fallbackExit = 1;
@@ -137,6 +139,11 @@ public sealed class VisualHost : Form
             if (recovering || IsDisposed) return;
             CoreWebView2 core = web.CoreWebView2;
             LockDown(core, true);
+            core.NewWindowRequested += delegate(object s, CoreWebView2NewWindowRequestedEventArgs e) {
+                if (!fixtureOnly && e.IsUserInitiated && core.Source == Origin + "index.html" && IsAnswerHelpLink(e.Uri))
+                    try { using (var browser = Process.Start(new ProcessStartInfo(e.Uri) { UseShellExecute = true })) { } }
+                    catch (System.ComponentModel.Win32Exception) { }
+            };
             core.NavigationStarting += delegate(object s, CoreWebView2NavigationStartingEventArgs e) { if (e.Uri != Origin + "index.html") e.Cancel = true; };
             core.FrameNavigationStarting += delegate(object s, CoreWebView2NavigationStartingEventArgs e) { e.Cancel = true; };
             core.ProcessFailed += delegate { Recover("control-lost"); };
@@ -158,6 +165,20 @@ public sealed class VisualHost : Form
             core.Navigate(Origin + "index.html");
         } catch {
             if (!IsDisposed) Recover("sdk-load-failed");
+        }
+    }
+
+    private static bool IsAnswerHelpLink(string address)
+    {
+        switch (address) {
+            case "https://www.anthropic.com/pricing":
+            case "https://platform.claude.com/settings/billing":
+            case "https://platform.claude.com/settings/keys":
+            case "https://platform.claude.com/settings/spend-limits":
+            case "https://dash.cloudflare.com/":
+                return true;
+            default:
+                return false;
         }
     }
 
@@ -218,7 +239,10 @@ public sealed class VisualHost : Form
                         if (broker.Submit(reply) && reply.Action == "open" && visiblePrompt != null && visiblePrompt.Key == "passkey.start")
                             passkeyApprovalBinding = (string)reply.Frame["binding"];
                     }
-                    else if (onboarding.Submit(reply, Send)) await StartEngine();
+                    else if (onboarding.Submit(reply, Send)) {
+                        engineCycle = StartEngine();
+                        await engineCycle;
+                    }
                     break;
                 case "folder-select":
                     string service = null;
@@ -252,6 +276,12 @@ public sealed class VisualHost : Form
                     else if (finishAddress != null && Object.Equals(finishOperation, message["operation"])) {
                         using (var browser = Process.Start(new ProcessStartInfo(finishAddress.AbsoluteUri) { UseShellExecute = true })) { }
                     }
+                    break;
+                case "finish-reconnect":
+                    ControlJson.Fields(message, "type", "operation", "provider");
+                    ControlJson.Require(ControlJson.Id(message["operation"]) &&
+                        ControlJson.Enum(message["provider"], "claude", "google"), "CONTROL_PROVIDER");
+                    await ReopenConnection((string)message["operation"], (string)message["provider"]);
                     break;
                 case "cloudflare-upgrade":
                     ControlJson.Fields(message, "type", "request");
@@ -310,7 +340,28 @@ public sealed class VisualHost : Form
             Convert.ToString(message["step"]) == renderStep) rendered.TrySetResult(renderStep);
     }
 
-    private async Task StartEngine()
+    private bool CanReconnect(string operation, string provider)
+    {
+        return !IsDisposed && !recovering && operation == finishOperation &&
+            (provider == "claude" ? finishClaudePending : finishGooglePending);
+    }
+
+    private async Task ReopenConnection(string operation, string provider)
+    {
+        if (reconnectOpening || !CanReconnect(operation, provider)) return;
+        reconnectOpening = true;
+        try {
+            if (engineCycle != null) await engineCycle;
+            if (!CanReconnect(operation, provider)) return;
+            if (broker == null || !broker.Completed || fallbackExit != 0) {
+                Send(new { type = "finish-reconnect-unavailable", operation, provider });
+                return;
+            }
+            engineCycle = StartEngine(provider, operation);
+        } finally { reconnectOpening = false; }
+    }
+
+    private async Task StartEngine(string reconnect = null, string reconnectOperation = null)
     {
         string script = Path.Combine(root, "setup.ps1");
         var environment = onboarding.EngineEnvironment();
@@ -318,10 +369,39 @@ public sealed class VisualHost : Form
             File.Exists(Path.Combine(root, "contracts", "setup-control-v2.json")) && File.Exists(EngineSession.SystemPowerShell) &&
             File.Exists(Path.Combine(root, "VisualHost.dll"));
         if (!preflight) { Recover("preflight-failed"); return; }
-        if (!ownership.TryStart(onboarding.Approved, preflight)) return;
+        bool started = reconnect == null ? ownership.TryStart(onboarding.Approved, preflight) : ownership.TryRestart();
+        if (!started) return;
         engineStartAttempts++;
         var awake = SetupAwake.ForCurrentThread();
         try {
+            int nextSequence = onboarding.NextSequence;
+            if (reconnect != null) {
+                var previousBroker = broker;
+                nextSequence = previousBroker.NextPromptSequence;
+                broker = null;
+                previousBroker.Dispose();
+                engine = null;
+                poll.Dispose();
+                poll = null;
+                string events = Path.Combine(root, "events.jsonl");
+                if (File.Exists(events)) File.Move(events, events + "." + Guid.NewGuid().ToString("N"));
+                offset = 0;
+                sequence = 0;
+                buffered.Clear();
+                completedSeen.Clear();
+                renderedStatus = renderedHeartbeat = null;
+                visiblePrompt = null;
+                visibleOperation = null;
+                passkeyApprovalBinding = null;
+                environment.Add("BRAIN_SETUP_RECONNECT_HOST", finishAddress.IdnHost);
+                finishOperation = null;
+                finishAddress = null;
+                finishClaudePending = finishGooglePending = false;
+                claudeCheckFailed = claudeStatusFailed = false;
+                specificStopReason = null;
+                environment.Add("BRAIN_SETUP_RECONNECT", reconnect);
+                Send(new { type = "finish-reconnect-started", operation = reconnectOperation, provider = reconnect });
+            }
             var providerWindow = new WebViewProviderWindow(this, root, Dispatch);
             providers = new ProviderSurface(providerWindow, () => DateTimeOffset.UtcNow);
             providerWindow.Cancel = providers.Cancel;
@@ -340,10 +420,11 @@ public sealed class VisualHost : Form
                     Send(new { type = "view", run = onboarding.Run, key = view + "-open", workTick = EnvironmentTick() });
                 }
             });
-            broker = new SetupBroker(onboarding.Run, build, catalogHash, () => EnvironmentTick(), providers, onboarding.NextSequence);
+            broker = new SetupBroker(onboarding.Run, build, catalogHash, () => EnvironmentTick(), providers, nextSequence);
+            var currentBroker = broker;
             broker.OperationAllowed = providers.CanOpen;
             broker.PromptAllowed = AllowPrompt;
-            broker.Paused += reason => Dispatch(() => Recover(reason));
+            broker.Paused += reason => Dispatch(() => { if (broker == currentBroker) Recover(reason); });
             broker.Prompt += prompt => Dispatch(() => {
                 visiblePrompt = prompt;
                 Send(prompt.Frame);
@@ -358,6 +439,10 @@ public sealed class VisualHost : Form
                 if (ControlJson.Enum(frame["type"], "finish-ready", "installation-finish")) {
                     finishAddress = new Uri("https://" + (string)frame["hostname"] + "/");
                     finishOperation = (string)frame["operation"];
+                    object google;
+                    finishClaudePending = ControlJson.Enum(frame["type"], "installation-finish") &&
+                        ControlJson.Enum(frame["connection"], "loading");
+                    finishGooglePending = frame.TryGetValue("google", out google) && ControlJson.Enum(google, "pending");
                 }
                 Send(frame);
             });

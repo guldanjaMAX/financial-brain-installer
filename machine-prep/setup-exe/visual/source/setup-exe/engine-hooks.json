@@ -64,6 +64,13 @@
       "sha256": "d7d8da51bdf0ad72086dc0d83ee479058fd08d622aaa2b47d39e6e6a08518b8d",
       "hooks": [
         {
+          "id": "claude-answer-setup",
+          "kind": "forward",
+          "anchor": "    $preference=$script:SetupSavedState.choices.answerModel\n    Complete-SetupModel $preference {\n        $configured=Invoke-InstallerKitOperation 'model-status' @{identity=$identity}\n        if ((Get-SetupField $configured 'status') -ceq 'configured' -and (Get-SetupField $configured 'verified') -eq $true) { return $configured }\n        Invoke-InstallerKitOperation 'model' @{identity=$identity;choicesDigest=$script:SetupSavedState.choicesDigest;answerModel=$preference}\n    }",
+          "code": "    Invoke-VisualAnswerSetup $identity $script:SetupSavedState.choices.answerModel",
+          "count": 1
+        },
+        {
           "id": "first-check-wait",
           "kind": "after",
           "anchor": "function Wait-FirstFilesReady {",
@@ -117,6 +124,20 @@
           "kind": "before",
           "anchor": "            continue\n        }\n        & $RunStage $number",
           "code": "            Restore-VisualNumberedStage $number",
+          "count": 1
+        },
+        {
+          "id": "reconnect-creation-proof",
+          "kind": "forward",
+          "anchor": "        & $RunStage 2\n        $First=3",
+          "code": "        if ($env:BRAIN_SETUP_RECONNECT -cin @('claude','google')) { Restore-VisualReconnectCreation } else { & $RunStage 2 }\n        $First=3",
+          "count": 1
+        },
+        {
+          "id": "selected-reconnect",
+          "kind": "before",
+          "anchor": "        & $RunStage $number",
+          "code": "        if (($env:BRAIN_SETUP_RECONNECT -ceq 'claude' -and $number -eq 3) -or ($env:BRAIN_SETUP_RECONNECT -ceq 'google' -and $number -eq 4)) { continue }",
           "count": 1
         },
         {

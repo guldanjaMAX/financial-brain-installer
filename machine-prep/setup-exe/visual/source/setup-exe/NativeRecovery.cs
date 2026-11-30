@@ -49,6 +49,13 @@ internal sealed class HostOwnership
             return true;
         }
     }
+    internal bool TryRestart()
+    {
+        lock (gate) {
+            if (!started || active || recovering) return false;
+            return active = true;
+        }
+    }
     internal bool Active { get { lock (gate) return active; } }
     internal bool Recover()
     {

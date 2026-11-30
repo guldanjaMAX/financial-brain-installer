@@ -521,6 +521,7 @@ internal sealed class SetupBroker : IDisposable
     private Dictionary<string, object> lastStatus, lastHeartbeat;
     internal Dictionary<string, object> LatestHeartbeat() { lock (gate) return lastHeartbeat; }
     internal bool Completed { get { lock (gate) return completed && !paused; } }
+    internal int NextPromptSequence { get { lock (gate) return sequence; } }
     internal Dictionary<string, object> LatestStatus() { lock (gate) return lastStatus; }
     private long lastTick = -1, lastWorkTick = -1;
     internal readonly string PipeName = "financial-brain-setup-" + Guid.NewGuid().ToString("N");

@@ -111,6 +111,25 @@ if (process.env.SETUP_SOLO_BASELINE !== '1') {
   }
   const paidContext = { authAttempt: ids.auth, accountId: ids.account, label: 'Owner account', costRevision };
 
+  test('the model radios default to Claude and review preserves the chosen model', () => {
+    for (const [answerModel, label] of [['paid-requested', 'Claude by Anthropic'], ['built-in', 'Private built-in model']]) {
+      const d = drive();
+      d.next('setup.welcome', { scopeDigest }); d.act('approve'); d.consumed(); d.grant();
+      const choices = d.render();
+      assert.match(choices, /<legend>Model for your answers<\/legend>/);
+      assert.match(choices, /type="radio" name="answerModel" value="paid-requested"[^>]* checked>/);
+      assert.match(choices, /type="radio" name="answerModel" value="built-in"[^>]*>/);
+      assert.doesNotMatch(choices, /value="built-in"[^>]* checked>/);
+      d.act('collect', { ...localChoices, answerModel });
+      const submitted = d.output.at(-1).choices;
+      assert.equal(submitted.answerModel, answerModel);
+      d.next('choices.review', { choices: submitted, scopeDigest, costRevision });
+      assert.ok(d.render().includes(`<dt>Model for your answers</dt><dd>${label}</dd>`));
+      d.act('edit'); d.consumed(); d.grant();
+      assert.match(d.render(), new RegExp(`value="${answerModel}"[^>]* checked>`));
+    }
+  });
+
   test('plan helper reaches the account-bound payment gate without consuming or approving it', () => {
     const d = drive();
     accounts(d);

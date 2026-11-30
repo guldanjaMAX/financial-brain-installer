@@ -9,7 +9,8 @@ let passed=0,failed=0;
 function test(name,fn){try{fn();passed++;console.log('PASS '+name);}catch(e){failed++;console.log('FAIL '+name+': '+e.message);}}
 test('welcome displays the unmeasured duration and the next decision',()=>{
  const h=ui.render(flow,event('welcome'));
- assert.ok(h.includes('About two hours, plus account waits'));
+ assert.ok(h.includes('About 30 minutes of your time'));
+ assert.ok(h.includes('up to 15 minutes more'));
  assert.ok(h.includes(flow.screens.welcome.next));
  assert.equal(flow.solo['setup.welcome'].actor,'client');
 });

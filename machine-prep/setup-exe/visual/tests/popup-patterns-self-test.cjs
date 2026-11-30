@@ -8,6 +8,10 @@ const vm = require('node:vm');
 const root = path.resolve(__dirname, '..');
 const forms = require(path.join(root, 'ui/setup-forms.js'));
 const flow = require(path.join(root, 'ui/flow.json'));
+const previewPage = { window: {}, document: { addEventListener() {} },
+  matchMedia: () => ({ matches: false, addEventListener() {} }) };
+vm.runInNewContext(fs.readFileSync(path.join(root, 'ui/popup-loops.js'), 'utf8'), previewPage);
+global.SetupPopupLoops = previewPage.window.SetupPopupLoops;
 const id = n => n.toString(16).padStart(32, '0');
 const digest = n => n.toString(16).padStart(64, '0');
 const run = id(1), lease = id(2), operation = id(3), request = id(4), binding = digest(5);
@@ -29,14 +33,24 @@ function drive(provider = 'google') {
     act(action){const m=forms.actionMessage(state,action,new Map()); if(m)dispatch(m);return m;}};
 }
 for(const provider of ['cloudflare','claude','google']) {
-  test(provider+' explains the browser departure with an accessible picture before opening',()=>{
+  test(provider+' explains the browser departure with an inline guide',()=>{
     const d=drive(provider); assert.equal(forms.viewKey(d.state),provider+'-open');
-    assert.match(d.render(),/role="img"/); assert.match(d.render(),/Illustration/);
-    assert.match(d.render(),/automatically/);
+    const html=d.render();
+    assert.match(html,/class="handoff-visual"/);
+    if (provider === 'cloudflare') assert.match(html,/<strong>Allow<\/strong>/);
+    else assert.match(html,/<img alt="[^"]+" src="media\/[^"]+\.webp"/);
+    assert.doesNotMatch(html,/See a setup example|Sign in and review access/);
   });
   test(provider+' waits with live liveness and bound recovery controls',()=>{
     const d=drive(provider);d.open();assert.ok(d.state.operation);assert.equal(d.state.fault,null);
-    const html=d.render();assert.match(html,/id="provider-live"/);
+    const html=d.render();
+    // Claude's native adapter owns its verification and controls.
+    if (provider === 'claude') {
+      assert.doesNotMatch(html,/data-action="(?:copy-link|reopen|cancel)"/);
+      assert.match(html,/class="handoff-visual"/);
+      return;
+    }
+    assert.match(html,/id="provider-live"/);
     for(const action of ['copy-link','reopen','cancel'])assert.ok(html.includes('data-action="'+action+'"'));
     const m=d.act('cancel');assert.deepEqual(m,{type:'provider-control',operation,request,binding,action:'cancel'});
     assert.ok(d.state.operation,'cancel request alone cannot declare completion');
@@ -70,7 +84,7 @@ test('Windows approval and passkey preflight include pictures without fake OS co
     const d=drive();const context=key==='windows.ready'?{tool:'git',publisherVerified:true}:
       key==='passkey.start'?{hostname:'brain.example.invalid',attempt:id(12)}:{hostname:'brain.example.invalid'};
     d.dispatch(wire('prompt',{seq:1,request,key,revision:1,binding,context}));
-    assert.ok(d.state.pending,key);assert.match(d.render(),/role="img"/);assert.match(d.render(),/Illustration/);
+    assert.ok(d.state.pending,key);assert.match(d.render(),/<img alt="[^"]+" src="media\/[^"]+\.webp"/);
     assert.doesNotMatch(d.render(),/data-action="(?:yes|run-anyway|enter-pin)"/);
   }
 });
