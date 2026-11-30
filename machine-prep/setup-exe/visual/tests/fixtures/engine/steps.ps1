@@ -245,7 +245,7 @@ function Invoke-HealthCommand([double]$Seconds) {
 }
 function Wait-FirstFilesReady {
     $script:Reached.Add('first-files-health-wait')
-    $deadline = (Get-ReadinessSeconds) + 600
+    $deadline = (Get-ReadinessSeconds) + 900
     $nextLine = [double]::PositiveInfinity
     while ($true) {
         $remaining = $deadline - (Get-ReadinessSeconds)
@@ -262,7 +262,7 @@ function Wait-FirstFilesReady {
         $remaining = $deadline - (Get-ReadinessSeconds)
         if ($remaining -gt 0) { Start-Sleep -Seconds ([int][Math]::Min(15,[Math]::Ceiling($remaining))) }
     }
-    $script:FailureNext = 'Your new Brain is still finishing its first files after 10 minutes. Setup has paused. Open this help note with your installer, then run Setup again to continue here.'
+    $script:FailureNext = 'Your new Brain is still finishing its first files after 15 minutes. Setup has paused. Open this help note with your installer, then run Setup again to continue here.'
     Write-Host $script:FailureNext
     throw 'FIRST_FILES_NOT_READY'
 }

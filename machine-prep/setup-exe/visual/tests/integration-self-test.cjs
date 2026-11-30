@@ -11,8 +11,8 @@ test('live Setup, embedded resource source and observer pin agree',()=>{
  assert.deepEqual(embedded,live);
  assert.equal(JSON.parse(read('engine-hooks.json')).files['setup.ps1'].sha256,hash(live));
  assert.match(live.toString(),/BundleIsFixture = \$false/);
- assert.match(live.toString(),/financial-brain-0\.4\.36-2bebde07e9f52fd6\.zip/);
- assert.match(live.toString(),/BundleBytes = 8559837/);
+ assert.match(live.toString(),/financial-brain-0\.4\.36-b6887bafd3dd3aeb\.zip/);
+ assert.match(live.toString(),/BundleBytes = 8562198/);
  assert.match(fs.readFileSync(path.resolve(root,'../.gitattributes'),'utf8'),/^setup\.ps1 -text /m);
 });
 test('build stages the checked live source and readback independently requires it',()=>{
