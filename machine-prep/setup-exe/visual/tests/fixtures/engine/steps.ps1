@@ -188,7 +188,10 @@ $script:FirstFilesRunner = @'
         schema: 2, operation: lease.operation, pid: process.pid, startedAt: Date.now(),
       }), {flag: 'wx'});
     }
-    if (!folder || readFileSync(marker, 'utf8') !== batchText) throw Error();
+    if (!folder) throw Error();
+    const savedBatch = readFileSync(marker, 'utf8');
+    if (savedBatch !== batchText && !(extra[0] === '--worker-lease' &&
+        savedBatch === 'This stage returned exit zero; live acceptance is separate.')) throw Error();
     await product.runCliCommandWithCredentialBoundary('ingest', () =>
       product.cmdIngest(record, {flags: {path: folder, source: 'documents'}}), {manifestPath: record});
     save(join(dirname(record), 'FIRST-FILES-BACKGROUND-DONE.txt'), 'Remaining first files returned exit zero; live acceptance is separate.');

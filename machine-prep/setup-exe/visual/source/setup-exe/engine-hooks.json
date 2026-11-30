@@ -2,7 +2,7 @@
   "schema": 1,
   "files": {
     "setup.ps1": {
-      "sha256": "118949d259fc7766369d0dee8f65c540732d6c868d18a2dbf771c15a4dc378de",
+      "sha256": "b6c0edae3436ccc8584d53d9675daf1fc793ee8baaa188b503c8155a6fc7fe6f",
       "hooks": [
         {
           "id": "claude-status",
@@ -42,7 +42,7 @@
       ]
     },
     "start.ps1": {
-      "sha256": "798d9bebc599bec1cc4730155b8b3c0c70b9fa8efd2de4fc2d3e1510d85735fe",
+      "sha256": "d9de3993bf0f57e3e4852785ba60fb52d3bb6e741dd75cd733a46ee3b34e33de",
       "hooks": [
         {
           "id": "claude-status",
@@ -61,7 +61,7 @@
       ]
     },
     "steps.ps1": {
-      "sha256": "97441bfb29a0963c1b99eefd7abb6ba1eb517ec9fdef4e94e5684f650cb5b555",
+      "sha256": "3e4ff86e1b60c6a48f8d2b0a89792914deafe2682335b63ebc381be4241acc7c",
       "hooks": [
         {
           "id": "first-check-wait",
