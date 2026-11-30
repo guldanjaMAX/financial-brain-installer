@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Security.Cryptography;
 using System.IO;
 using System.Linq;
 using System.Net;
@@ -18,7 +19,7 @@ internal static class SetupFacts
     }
     internal static bool Stage(object value) {
         return Is(value, "launcher", "welcome", "prepare", "choices", "cloudflare", "create", "first-files", "passkey",
-            "model", "google", "connection", "sources", "first-answer", "finish", "recovery");
+            "model", "google", "connection", "sources", "first-answer", "finish", "recovery", "claude", "doctor");
     }
     internal static bool Reason(object value) {
         return Is(value, "none", "startup-timeout", "runtime-missing", "sdk-load-failed", "normal-user-required", "malformed-message",
@@ -46,6 +47,7 @@ internal static class SetupFacts
 
 internal sealed class HelpEnvelope
 {
+    internal const string Address = "help@financialbrain.ai";
     internal readonly string RequestId, ReplyTo, Build, Stage, ReasonCode, CheckpointClass;
     internal readonly int NoteVersion, OsBuild;
     internal HelpEnvelope(string requestId, string replyTo, string build, string stage, string reason, string checkpoint, int noteVersion)
@@ -63,10 +65,29 @@ internal sealed class HelpEnvelope
     internal static bool IsId(string value) {
         return value != null && Regex.IsMatch(value, @"\A[a-f0-9]{32}\z", RegexOptions.CultureInvariant);
     }
+    internal static bool ValidReply(string value) {
+        return value != null && value.Length <= 254 && Email.IsMatch(value) && !value.Contains("..") &&
+            !Sensitive.IsMatch(value) &&
+            !Regex.IsMatch(value, @"\d(?:[._+-]*\d){6}") &&
+            !Regex.IsMatch(value.Split('@')[0], @"password|passcode|\bPIN\b|secret|sign[ -]?in code|recovery code|authorization|bearer|credential|(?:api|admin|access|private)[ _-]?key|token",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    }
+    internal string Reference {
+        get { return "FB-" + String.Join("-", Regex.Matches(RequestId.Substring(0, 16).ToUpperInvariant(), ".{4}").Cast<Match>().Select(match => match.Value)); }
+    }
+    internal string Note {
+        get {
+            return "Setup build " + Build + ". Windows " + OsBuild + ". Step " + Stage +
+                ". Reason " + ReasonCode + ". Saved progress " + CheckpointClass + ".";
+        }
+    }
+    internal string CopyText {
+        get { return "Financial Brain Setup help" + Environment.NewLine + "Reference " + Reference +
+            Environment.NewLine + Note + Environment.NewLine + "Reply address " + ReplyTo; }
+    }
     internal byte[] Encode()
     {
-        if (!IsId(RequestId) || ReplyTo == null || ReplyTo.Length > 254 || !Email.IsMatch(ReplyTo) || ReplyTo.Contains("..") ||
-            Sensitive.IsMatch(ReplyTo) || Build == null || !Regex.IsMatch(Build, @"\A[A-Za-z0-9][A-Za-z0-9._-]{0,79}\z") || Sensitive.IsMatch(Build) ||
+        if (!IsId(RequestId) || !ValidReply(ReplyTo) || Build == null || !Regex.IsMatch(Build, @"\A[A-Za-z0-9][A-Za-z0-9._-]{0,79}\z") || Sensitive.IsMatch(Build) ||
             !SetupFacts.Stage(Stage) || !SetupFacts.Reason(ReasonCode) || !SetupFacts.Checkpoint(CheckpointClass) ||
             NoteVersion != 1 || OsBuild < 17763) throw new InvalidDataException("HELP_ENVELOPE");
         byte[] bytes = Utf8.GetBytes(new JavaScriptSerializer().Serialize(new {
@@ -90,8 +111,8 @@ internal sealed class DeliveryReceipt
         get {
             switch (State) {
                 case "delivered": return "Sent. The team will reply to the address shown here.";
-                case "accepted": case "pending": return "Delivery is unconfirmed. Use Check delivery to try again.";
-                case "cancelled": return "Send cancelled. You can check delivery if a request was already in progress.";
+                case "accepted": case "pending": return "Delivery is unconfirmed. The note is available to copy.";
+                case "cancelled": return "Send cancelled. The note is available to copy.";
                 default: return "Not sent. Your help note is still here.";
             }
         }
@@ -146,20 +167,21 @@ internal sealed class SetupHelp
         internal DeliveryReceipt Receipt;
     }
     internal SetupHelp(ISetupHelpTransport transport) { this.transport = transport; }
-    internal static SetupHelp ForBuild() { return new SetupHelp(null); } // MAIN supplies the reviewed build-pinned transport.
+    internal static SetupHelp ForBuild() { return new SetupHelp(new PinnedHelpTransport()); }
 
     internal async Task<DeliveryReceipt> SendAsync(HelpEnvelope envelope, CancellationToken cancellation)
     {
         string request = envelope != null && HelpEnvelope.IsId(envelope.RequestId) ? envelope.RequestId : null;
         if (cancellation.IsCancellationRequested) return new DeliveryReceipt(request, "cancelled");
         byte[] payload = null;
+        Attempt active = null;
         bool locked = false;
         try {
             if (envelope == null) throw new InvalidDataException("HELP_ENVELOPE");
             payload = envelope.Encode();
             if (transport == null) return new DeliveryReceipt(request, "not-sent");
             byte[] fingerprint;
-            using (var hash = System.Security.Cryptography.SHA256.Create()) fingerprint = hash.ComputeHash(payload);
+            using (var hash = SHA256.Create()) fingerprint = hash.ComputeHash(payload);
             await serial.WaitAsync(cancellation).ConfigureAwait(false);
             locked = true;
             Attempt prior;
@@ -168,18 +190,24 @@ internal sealed class SetupHelp
                 if (prior.Receipt != null && prior.Receipt.State == "delivered") return prior.Receipt;
                 var lookup = await transport.LookupAsync(request, cancellation).ConfigureAwait(false);
                 if (lookup != null) return prior.Receipt = DeliveryReceipt.Decode(lookup, request);
+                // The help intake has no lookup. Never POST the same request after an uncertain response.
+                if (prior.Receipt != null && (prior.Receipt.State == "pending" || prior.Receipt.State == "accepted"))
+                    return prior.Receipt;
             } else {
                 if (attempts.Count >= 32) throw new InvalidDataException("HELP_ATTEMPT_LIMIT");
                 prior = new Attempt { Fingerprint = fingerprint };
                 attempts.Add(request, prior);
             }
             cancellation.ThrowIfCancellationRequested();
+            active = prior;
             byte[] response = await transport.SendAsync(request, payload, cancellation).ConfigureAwait(false);
             try { return prior.Receipt = DeliveryReceipt.Decode(response, request); }
-            catch (InvalidDataException) { return new DeliveryReceipt(request, "pending"); }
-            catch (DecoderFallbackException) { return new DeliveryReceipt(request, "pending"); }
+            catch (InvalidDataException) { return prior.Receipt = new DeliveryReceipt(request, "pending"); }
+            catch (DecoderFallbackException) { return prior.Receipt = new DeliveryReceipt(request, "pending"); }
         } catch (HelpDeliveryUnconfirmed) {
-            return new DeliveryReceipt(request, "pending");
+            var receipt = new DeliveryReceipt(request, "pending");
+            if (active != null) active.Receipt = receipt;
+            return receipt;
         } catch (OperationCanceledException) {
             return new DeliveryReceipt(request, cancellation.IsCancellationRequested ? "cancelled" : "not-sent");
         } catch (Exception) {
@@ -193,65 +221,98 @@ internal sealed class SetupHelp
 
 internal sealed class PinnedHelpTransport : ISetupHelpTransport
 {
-    private readonly Uri endpoint;
-    // The signer supplies this URI via build configuration. There is no environment/page override.
-    internal PinnedHelpTransport(Uri endpoint)
+    private static readonly Uri Endpoint = new Uri("https://financialbrain.ai/api/help-intake");
+    private readonly Func<Uri, byte[], CancellationToken, Task<byte[]>> post;
+    internal PinnedHelpTransport(Func<Uri, byte[], CancellationToken, Task<byte[]>> post = null)
     {
-        if (endpoint == null || !endpoint.IsAbsoluteUri || endpoint.Scheme != Uri.UriSchemeHttps ||
-            endpoint.Port != 443 || endpoint.UserInfo.Length != 0 || endpoint.Query.Length != 0 || endpoint.Fragment.Length != 0 ||
-            endpoint.AbsolutePath.Trim('/') == "" || endpoint.IsLoopback) throw new InvalidDataException("HELP_CONFIG");
-        this.endpoint = endpoint;
+        this.post = post ?? Post;
     }
-    public Task<byte[]> SendAsync(string id, byte[] envelope, CancellationToken token) { return Request(endpoint, envelope, token); }
-    public Task<byte[]> LookupAsync(string id, CancellationToken token)
+
+    public Task<byte[]> LookupAsync(string id, CancellationToken cancellation) { return Task.FromResult<byte[]>(null); }
+
+    public async Task<byte[]> SendAsync(string id, byte[] envelope, CancellationToken cancellation)
     {
-        if (!HelpEnvelope.IsId(id)) throw new InvalidDataException("HELP_LOOKUP");
-        return Request(new Uri(endpoint.AbsoluteUri.TrimEnd('/') + "/" + id), null, token);
+        var json = new JavaScriptSerializer();
+        var fields = json.Deserialize<Dictionary<string, object>>(Encoding.UTF8.GetString(envelope));
+        var note = new HelpEnvelope(id, (string)fields["replyTo"], (string)fields["build"], (string)fields["stage"],
+            (string)fields["reasonCode"], (string)fields["checkpointClass"], (int)fields["noteVersion"]);
+        var version = Regex.Match(note.Build, @"\A(\d{1,3}\.\d{1,3}\.\d{1,3})(?:\.\d{1,3})?\z");
+        if (!version.Success) throw new InvalidDataException("HELP_BUILD");
+        byte[] payload = Encoding.UTF8.GetBytes(json.Serialize(new {
+            schema_version = 1, product_version = version.Groups[1].Value, platform = "win32",
+            reference_id = note.Reference, summary = "The check did not finish. Help is still needed.",
+            reply_to = note.ReplyTo, note = note.Note
+        }));
+        try {
+            byte[] response = await post(Endpoint, payload, cancellation).ConfigureAwait(false);
+            try {
+                if (response == null || response.Length > 2048) throw new HelpDeliveryUnconfirmed();
+                var result = json.Deserialize<Dictionary<string, object>>(ControlUtf8(response));
+                object ok, reference;
+                if (result == null || !result.TryGetValue("ok", out ok) || !Equals(ok, true) ||
+                    !result.TryGetValue("reference_id", out reference) || !Equals(reference, note.Reference))
+                    throw new HelpDeliveryUnconfirmed();
+            } catch (ArgumentException) { throw new HelpDeliveryUnconfirmed(); }
+            catch (InvalidOperationException) { throw new HelpDeliveryUnconfirmed(); }
+            return Encoding.UTF8.GetBytes(json.Serialize(new {
+                schema = 1, requestId = id, state = "delivered", receiptId = id,
+                acceptedAt = DateTime.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture)
+            }));
+        } finally { Array.Clear(payload, 0, payload.Length); }
     }
-    private static async Task<byte[]> Request(Uri uri, byte[] envelope, CancellationToken cancellation)
+
+    private static string ControlUtf8(byte[] bytes) { return new UTF8Encoding(false, true).GetString(bytes); }
+
+    private static async Task<byte[]> Post(Uri uri, byte[] payload, CancellationToken cancellation)
     {
         var request = (HttpWebRequest)WebRequest.Create(uri);
         request.AllowAutoRedirect = false;
         request.UseDefaultCredentials = false;
-        request.Proxy = null;
         request.Accept = "application/json";
-        request.Method = envelope == null ? "GET" : "POST";
+        request.Method = "POST";
+        request.ContentType = "application/json";
+        request.ContentLength = payload.Length;
         using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation)) {
-            timeout.CancelAfter(TimeSpan.FromSeconds(15));
+            timeout.CancelAfter(TimeSpan.FromSeconds(12));
             using (timeout.Token.Register(request.Abort)) {
-                if (envelope != null) {
-                    request.ContentType = "application/json";
-                    request.ContentLength = envelope.Length;
-                    using (Stream output = await request.GetRequestStreamAsync().ConfigureAwait(false))
-                        await output.WriteAsync(envelope, 0, envelope.Length, timeout.Token).ConfigureAwait(false);
-                }
+                bool posting = false;
                 try {
+                    using (Stream output = await request.GetRequestStreamAsync().ConfigureAwait(false)) {
+                        posting = true;
+                        await output.WriteAsync(payload, 0, payload.Length, timeout.Token).ConfigureAwait(false);
+                    }
                     using (var response = (HttpWebResponse)await request.GetResponseAsync().ConfigureAwait(false))
                     using (Stream input = response.GetResponseStream())
                     using (var buffer = new MemoryStream()) {
-                        if (!SetupFacts.Is(response.ContentType.Split(';')[0].Trim(), "application/json") ||
-                            response.ContentLength > 4096) throw new InvalidDataException("HELP_RECEIPT");
+                        if ((int)response.StatusCode < 200 || (int)response.StatusCode >= 300)
+                            throw new InvalidDataException("HELP_HTTP");
+                        if (!String.Equals((response.ContentType ?? "").Split(';')[0].Trim(), "application/json",
+                            StringComparison.OrdinalIgnoreCase) || response.ContentLength > 2048)
+                            throw new HelpDeliveryUnconfirmed();
                         byte[] block = new byte[1024];
                         int count;
                         while ((count = await input.ReadAsync(block, 0, block.Length, timeout.Token).ConfigureAwait(false)) != 0) {
-                            if (buffer.Length + count > 4096) throw new InvalidDataException("HELP_RECEIPT");
+                            if (buffer.Length + count > 2048) throw new HelpDeliveryUnconfirmed();
                             buffer.Write(block, 0, count);
                         }
                         return buffer.ToArray();
                     }
                 } catch (WebException exception) {
-                    timeout.Token.ThrowIfCancellationRequested();
                     using (var response = exception.Response as HttpWebResponse) {
-                        if (envelope == null && response != null && response.StatusCode == HttpStatusCode.NotFound) return null;
-                        if (envelope != null && (response == null || (int)response.StatusCode >= 500) &&
-                            exception.Status != WebExceptionStatus.NameResolutionFailure && exception.Status != WebExceptionStatus.ConnectFailure &&
-                            exception.Status != WebExceptionStatus.TrustFailure && exception.Status != WebExceptionStatus.SecureChannelFailure)
+                        if (posting && (response == null || (int)response.StatusCode >= 500))
                             throw new HelpDeliveryUnconfirmed();
                     }
+                    cancellation.ThrowIfCancellationRequested();
+                    throw;
+                } catch (OperationCanceledException) {
+                    if (posting) throw new HelpDeliveryUnconfirmed();
+                    throw;
+                } catch (IOException error) {
+                    if (posting && !(error is HelpDeliveryUnconfirmed))
+                        throw new HelpDeliveryUnconfirmed();
                     throw;
                 }
             }
         }
     }
 }
-

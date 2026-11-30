@@ -448,7 +448,8 @@ if (process.env.SETUP_SOLO_BASELINE !== '1') {
     const pending = d.state.pending;
     d.act('help-panel');
     assert.equal(d.output.length, 1);
-    assert.match(forms.renderHelp(d.state), /help@financialbrain\.ai/);
+    for (const expected of [/Where should we reply/, /name@example\.com/, /one business day/, /Send help note/, /Cancel/])
+      assert.match(forms.renderHelp(d.state), expected);
     const before = d.decisions;
     d.act('send-help', { replyTo: 'invalid' }, ids.help);
     assert.equal(d.decisions, before + 1);
@@ -456,11 +457,19 @@ if (process.env.SETUP_SOLO_BASELINE !== '1') {
     d.act('send-help', { replyTo: 'owner@example.invalid' }, ids.help);
     assert.deepEqual(d.output.at(-1), { type: 'help-send', requestId: ids.help, replyTo: 'owner@example.invalid', noteVersion: 1 });
     const result = { type: 'help-result', requestId: ids.help, receiptId: null };
+    const note = 'Setup build 0.4.36.2. Windows note. <fixture>';
     for (const status of ['accepted', 'pending', 'offline', 'failed']) {
-      d.dispatch({ ...result, state: status });
-      assert.doesNotMatch(forms.renderHelp(d.state), /Help note sent/);
-      assert.match(forms.renderHelp(d.state), status === 'offline' || status === 'failed' ? /Not sent/ : /unconfirmed/);
+      d.dispatch({ ...result, state: status, note });
+      const panel = forms.renderHelp(d.state);
+      assert.doesNotMatch(panel, /Help note sent/);
+      assert.match(panel, /help@financialbrain\.ai/);
+      assert.match(panel, /&lt;fixture&gt;/);
+      assert.match(panel, /data-action="copy-help"/);
     }
+    d.act('copy-help');
+    assert.deepEqual(d.output.at(-1), { type: 'help-copy', requestId: ids.help });
+    d.dispatch({ type: 'help-copy-result', requestId: ids.help, copied: true });
+    assert.match(forms.renderHelp(d.state), /Note copied/);
     d.act('send-help', { replyTo: 'owner@example.invalid' }, id(91));
     assert.equal(d.output.at(-1).requestId, ids.help);
     d.dispatch({ ...result, state: 'delivered', receiptId: id(92) });

@@ -5,6 +5,7 @@
   "limits": { "accountChoicesPerPage": 25, "connectionChanges": 25 },
   "enums": {
     "tool": ["node", "git"],
+    "claudeCheckReason": ["timed-out", "unverified"],
     "answerModel": ["built-in", "paid-requested"],
     "slugReason": ["initial", "collision", "unavailable"],
     "checkpointClass": ["fresh", "continue", "partial", "unknown"],
@@ -158,6 +159,11 @@
       "kind": "review", "actor": "client", "copy": "Check your first answer against the source you reviewed.",
       "context": { "answerReceipt": "id", "sourceReceipt": "id" },
       "actions": { "matched": "true", "needs-help": "null", "pause": "null" }
+    },
+    "claude.checkup": {
+      "kind": "review", "actor": "client", "copy": "Connect Claude or continue with the rest of Setup.",
+      "context": { "reason": "claudeCheckReason" },
+      "actions": { "open": "null", "later": "null", "pause": "null" }
     },
     "doctor.action": {
       "kind": "status action", "actor": "client", "copy": "Review the next step in the tool check.",

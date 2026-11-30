@@ -233,7 +233,7 @@ function Invoke-InstallerKitOperation([string]$Operation,$Payload) {
     }
 }
 function Get-VisualEventLog { Get-Content -LiteralPath (Join-Path $sessionRoot 'events.jsonl') | ConvertFrom-Json }
-function Ensure-ClaudeSignedIn([string]$Claude) {
+function Invoke-VisualClaudeReadiness([string]$Claude) {
     if ($Claude -cne 'fixture-claude.exe') { throw 'UNEXPECTED_RECONNECT_CLAUDE' }
     $script:Calls.Add('claude-sign-in')
 }

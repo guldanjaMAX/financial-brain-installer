@@ -57,7 +57,8 @@ public sealed class VisualHost : Form
     private string renderId, renderStep;
     private int renderSequence;
     private static string RenderError;
-    private string specificStopReason;
+    private string specificStopReason, recoveryReason, helpReplyAddress;
+    private HelpEnvelope copyableHelp;
 
     [System.Runtime.InteropServices.DllImport("user32.dll", SetLastError=true)]
     private static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int cx, int cy, uint flags);
@@ -308,11 +309,30 @@ public sealed class VisualHost : Form
                     if (helpInProgress) return;
                     helpInProgress = true;
                     try {
+                        string helpStage = claudeCheckFailed ? "doctor" : claudeStatusFailed ? "claude" :
+                            ownership.Active ? "prepare" : "welcome";
+                        string helpReason = claudeCheckFailed ? "claude-checkup-failed" : claudeStatusFailed ?
+                            "claude-sign-in-failed" : "help-requested";
                         var note = new HelpEnvelope((string)message["requestId"], (string)message["replyTo"], build,
-                            ownership.Active ? "prepare" : "welcome", "help-requested", "unknown", 1);
+                            helpStage, helpReason, "unknown", 1);
+                        if (HelpEnvelope.ValidReply(note.ReplyTo)) helpReplyAddress = note.ReplyTo;
                         var receipt = await NativeHelpAction.SendAsync(help, note, closed.Token);
-                        Send(new { type = "help-result", requestId = receipt.RequestId, state = receipt.State, receiptId = receipt.ReceiptId });
+                        bool copyable = receipt.State != "delivered" && HelpEnvelope.ValidReply(note.ReplyTo);
+                        copyableHelp = copyable ? note : null;
+                        Send(new { type = "help-result", requestId = receipt.RequestId,
+                            state = receipt.State == "not-sent" || receipt.State == "cancelled" ? "failed" : receipt.State,
+                            receiptId = receipt.ReceiptId, note = copyable ? note.CopyText : null });
                     } finally { helpInProgress = false; }
+                    break;
+                case "help-copy":
+                    ControlJson.Fields(message, "type", "requestId");
+                    ControlJson.Require(ControlJson.Id(message["requestId"]), "CONTROL_HELP");
+                    if (copyableHelp != null && Object.Equals(copyableHelp.RequestId, message["requestId"])) {
+                        bool copied = true;
+                        try { Clipboard.SetText(copyableHelp.CopyText); }
+                        catch (System.Runtime.InteropServices.ExternalException) { copied = false; }
+                        Send(new { type = "help-copy-result", requestId = copyableHelp.RequestId, copied });
+                    }
                     break;
                 default: throw new InvalidDataException("CONTROL_PAGE_TYPE");
             }
@@ -418,6 +438,7 @@ public sealed class VisualHost : Form
                     OpenVisibleOperation();
                 } else {
                     Send(new { type = "view", run = onboarding.Run, key = view + "-open", workTick = EnvironmentTick() });
+                    if (view == "claude") Send(request.Frame);
                 }
             });
             broker = new SetupBroker(onboarding.Run, build, catalogHash, () => EnvironmentTick(), providers, nextSequence);
@@ -496,13 +517,18 @@ public sealed class VisualHost : Form
         var request = visibleOperation;
         if (request == null || !providers.Authorize(request.Operation)) return;
         visibleOperation = null;
-        Send(request.Frame);
+        if (request.Provider != "claude") Send(request.Frame);
     }
 
     private bool AllowPrompt(PromptRequest prompt)
     {
         // Doctor states require the reviewed vendor adapter. Welcome approval was bound before launch.
         if (prompt.Key == "doctor.action" || prompt.Key == "setup.welcome") return false;
+        if (prompt.Key == "claude.checkup") {
+            var latest = broker.LatestStatus();
+            return latest != null && ControlJson.Enum(latest["operation"], "claude", "doctor") &&
+                ControlJson.Enum(latest["state"], "failed");
+        }
         return prompt.Key != "choices.review" || onboarding.AllowsRevisedReview(prompt);
     }
 
@@ -528,7 +554,7 @@ public sealed class VisualHost : Form
         if (IsDisposed) return;
         if (fixtureOnly) { fallbackExit = 2; RenderError = reason; Close(); return; }
         if (recovering) {
-            if (refresh && !ownership.Active) NativeRecovery.EngineStopped(this, specificStopReason ?? "engine-exited");
+            if (refresh && !ownership.Active) NativeRecovery.EngineStopped(this, specificStopReason ?? recoveryReason ?? "engine-exited");
             return;
         }
         recovering = true;
@@ -540,7 +566,8 @@ public sealed class VisualHost : Form
         else if (broker != null) broker.Pause(reason);
         if (claudeCheckFailed) reason = "claude-checkup-failed";
         else if (claudeStatusFailed) reason = "claude-sign-in-failed";
-        NativeRecovery.AttachTo(this, reason, help, build, ownership.Active, specificStopReason);
+        recoveryReason = reason;
+        NativeRecovery.AttachTo(this, reason, help, build, ownership.Active, specificStopReason, helpReplyAddress);
         web = null;
     }
 

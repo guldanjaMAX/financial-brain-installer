@@ -182,7 +182,21 @@ button:disabled, fieldset:disabled button { background: var(--surface); color: v
 #help-entry { white-space: nowrap; }
 .error, #help-error { color: var(--error); font-weight: 650; margin-block-start: var(--space-2); }
 [aria-invalid="true"] { outline: 2px solid var(--error); outline-offset: 2px; }
-#help-panel dl { margin-block: var(--space-2); }
+#help-panel .actions { flex-direction: row; align-items: center; flex-wrap: wrap; }
+.help-note-header { display: flex; align-items: center; gap: var(--space-2); margin-block-end: var(--space-1); }
+.help-note-header .field { flex: 1; margin: 0; }
+#help-panel textarea {
+  display: block;
+  box-sizing: border-box;
+  inline-size: 100%;
+  padding: var(--space-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  font: inherit;
+  resize: vertical;
+}
+#help-panel input::placeholder { color: var(--muted); }
+#help-status { margin-block: var(--space-2); }
 #help-panel form { margin-block-start: var(--space-3); }
 footer { border-top: 1px solid var(--line); padding-block-end: var(--space-1); color: var(--muted); }
 #progress-summary { margin-block: var(--space-1); }

@@ -105,8 +105,48 @@ internal static class HelpHarness
         var unsent = Send(offlineAction);
         Check("offline_reaches_service_and_visibly_not_sent", offline.Called == 1 && offline.EnvelopeChecks == 1 &&
             offline.Delivered == 0 && unsent.State == "not-sent" && unsent.UserText.StartsWith("Not sent.", StringComparison.Ordinal));
-        var absent = new NativeHelpAction(SetupHelp.ForBuild(), "fixture-build", "launcher", "runtime-missing", "unknown");
-        Check("unpinned_production_transport_reports_not_sent", Send(absent).State == "not-sent");
+        var wired = SetupHelp.ForBuild();
+        var actual = typeof(SetupHelp).GetField("transport", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(wired);
+        Check("production_build_has_pinned_help_intake", actual is PinnedHelpTransport);
+        int posts = 0;
+        bool validPost = false;
+        var pinned = new PinnedHelpTransport((uri, bytes, token) => {
+            ++posts;
+            var json = new JavaScriptSerializer();
+            var body = json.Deserialize<Dictionary<string, object>>(Encoding.UTF8.GetString(bytes));
+            validPost = uri.AbsoluteUri == "https://financialbrain.ai/api/help-intake" && body.Count == 7 &&
+                Equals(body["schema_version"], 1) && Equals(body["reply_to"], RoleAddress) &&
+                Equals(body["product_version"], "0.4.36") && Equals(body["platform"], "win32") &&
+                Equals(body["summary"], "The check did not finish. Help is still needed.") &&
+                Equals(body["reference_id"], "FB-5555-5555-5555-5555") &&
+                ((string)body["note"]).Contains("Reason claude-checkup-failed.") &&
+                !((string)body["note"]).Contains(RoleAddress);
+            return Task.FromResult(Encoding.UTF8.GetBytes(json.Serialize(new { ok = true, reference_id = body["reference_id"] })));
+        });
+        var note = new HelpEnvelope(new string('5',32), RoleAddress, "0.4.36.2", "prepare", "claude-checkup-failed", "unknown", 1);
+        var pinnedSender = new SetupHelp(pinned);
+        var posted = pinnedSender.SendAsync(note, CancellationToken.None).GetAwaiter().GetResult();
+        var postedAgain = pinnedSender.SendAsync(note, CancellationToken.None).GetAwaiter().GetResult();
+        Check("pinned_contract_and_reference_acknowledgement", validPost && posted.State == "delivered" &&
+            postedAgain.State == "delivered" && posts == 1);
+        Check("copy_fallback_contains_only_reviewed_note_fields", note.CopyText.Contains(note.Note) &&
+            note.CopyText.Contains(RoleAddress) && note.CopyText.Contains("FB-5555-5555-5555-5555"));
+        int unknownPosts = 0;
+        var wrong = new SetupHelp(new PinnedHelpTransport((uri, bytes, token) => {
+            unknownPosts++;
+            return Task.FromResult(Encoding.UTF8.GetBytes("{\"ok\":true,\"reference_id\":\"FB-FFFF-FFFF-FFFF-FFFF\"}"));
+        }));
+        Check("uncorrelated_intake_receipt_stays_uncertain_and_is_not_reposted",
+            wrong.SendAsync(note, CancellationToken.None).GetAwaiter().GetResult().State == "pending" &&
+            wrong.SendAsync(note, CancellationToken.None).GetAwaiter().GetResult().State == "pending" && unknownPosts == 1);
+        using (var form = new Form()) {
+            NativeRecovery.AttachTo(form, "engine-exited", pinnedSender, "0.4.36.2", false, null, RoleAddress);
+            var address = (TextBox)form.Controls.Find("RecoveryReplyAddress", true).Single();
+            Check("native_reply_field_has_label_border_prefill_and_manual_fallback",
+                address.Text == RoleAddress && address.AccessibleName == "Where should we reply?" &&
+                address.BorderStyle == BorderStyle.FixedSingle && form.Controls.Find("RecoveryCopy", true).Length == 1 &&
+                form.Controls.Find("RecoveryNote", true).Length == 1);
+        }
 
         var service = new FakeService();
         var action = ActionFor(service);

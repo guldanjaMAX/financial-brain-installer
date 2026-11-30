@@ -276,6 +276,40 @@ if (-not $script:baseline) {
         finally { $env:BRAIN_SETUP_SESSION='fixture-session' }
     }
 
+    foreach ($arm in @('readback-deferred','readback-retried','mismatched-identity')) {
+        Case "visual Claude connection $arm" {
+            New-FixtureRun
+            $script:SetupSavedState=New-FixtureState $script:choices ''
+            $script:connectionCalls=0; $script:recoveryChoices=0; $script:authCalls=0
+            function Invoke-InstallerKitOperation($Operation,$InputData) {
+                Check ($Operation -ceq 'connection')
+                $script:connectionCalls++
+                if ($script:connectionCalls -gt 1) { return @{status='verified';manifestIdentity=$InputData.identity.manifestIdentity} }
+                return @{status='pending';reason='connection_readback_failed'
+                    manifestIdentity=$(if ($arm -ceq 'mismatched-identity') { 'd'*64 } else { $InputData.identity.manifestIdentity })}
+            }
+            function Request-VisualClaudeRecovery($Operation,$Reason) {
+                Check ($Operation -ceq 'claude' -and $Reason -ceq 'unverified')
+                $script:recoveryChoices++
+                if ($arm -ceq 'readback-deferred') { return 'later' }
+                return 'open'
+            }
+            function Find-Claude { 'fixture-claude.exe' }
+            function Invoke-VisualClaudeReadiness($Claude) { $script:authCalls++ }
+            if ($arm -ceq 'mismatched-identity') {
+                Expect-Stop { Invoke-VisualConnectionStep } 'CLAUDE_CONNECTION_UNVERIFIED'
+                Check ($script:recoveryChoices -eq 0 -and $script:authCalls -eq 0)
+            } elseif ($arm -ceq 'readback-deferred') {
+                Check ((Invoke-VisualConnectionStep) -ceq 'pending' -and $script:recoveryChoices -eq 1 -and
+                    $script:connectionCalls -eq 1 -and $script:authCalls -eq 0)
+            } else {
+                Check ($null -eq (Invoke-VisualConnectionStep) -and $script:recoveryChoices -eq 1 -and
+                    $script:connectionCalls -eq 2 -and $script:authCalls -eq 1)
+            }
+            Check (-not (Test-Path -LiteralPath (Join-Path $script:Run 'CLAUDE-CONNECTED.txt')))
+        }
+    }
+
     foreach ($arm in @('verified','pending','wrong-identity')) {
         Case "numbered handoff uses bounded journey $arm" {
             New-FixtureRun

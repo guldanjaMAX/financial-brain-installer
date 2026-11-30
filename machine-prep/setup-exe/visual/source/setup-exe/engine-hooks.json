@@ -2,7 +2,7 @@
   "schema": 1,
   "files": {
     "setup.ps1": {
-      "sha256": "9b2c6e22a13ef16de92b952160fb32d5968c8e72fa6f15665bda9168d08fc25c",
+      "sha256": "5291301610b9e03240daf2e40463f337347237172b2755cf4933a2bcb791e480",
       "hooks": [
         {
           "id": "claude-status",
@@ -38,11 +38,18 @@
           "anchor": "    Open-NumberOne $kit",
           "code": "    $null=Write-VisualEvent 'launcher-done' -AllowPendingConnections",
           "count": 1
+        },
+        {
+          "id": "claude-readiness",
+          "kind": "after",
+          "anchor": "function Ensure-ClaudeSignedIn([string]$Claude) {",
+          "code": "    if ($env:BRAIN_SETUP_SESSION) { Invoke-VisualClaudeReadiness $Claude; return }",
+          "count": 1
         }
       ]
     },
     "start.ps1": {
-      "sha256": "126a05a893bd54c3c2f58893df6f5d627a339b7d0f7245ceed672f48ca4d89a0",
+      "sha256": "5a54fdb14bb00a35d9778cc11897814d27bc5144ff8aaed7549ec706c3c61c2b",
       "hooks": [
         {
           "id": "claude-status",
@@ -57,11 +64,19 @@
           "anchor": "function Resume-Preparation([string]$Folder,[string]$Source,[scriptblock]$Continue) {",
           "code": "    $null=Write-VisualEvent 'resume-review'",
           "count": 1
+        },
+        {
+          "id": "claude-readiness",
+          "kind": "after",
+          "anchor": "function Ensure-ClaudeSignedIn([string]$Claude) {",
+          "code": "    if ($env:BRAIN_SETUP_SESSION) { Invoke-VisualClaudeReadiness $Claude; return }",
+          "count": 1
         }
-      ]
+      ],
+      "legacySha256": "126a05a893bd54c3c2f58893df6f5d627a339b7d0f7245ceed672f48ca4d89a0"
     },
     "steps.ps1": {
-      "sha256": "d7d8da51bdf0ad72086dc0d83ee479058fd08d622aaa2b47d39e6e6a08518b8d",
+      "sha256": "56a3c793aff99e4d13581c4247cd3f0097da9361cdf3b16f46ec2fe487ea9a33",
       "hooks": [
         {
           "id": "claude-answer-setup",
@@ -160,6 +175,13 @@
           "id": "passkey-progress",
           "anchor": "function Finish-VisualCreation {",
           "kind": "after"
+        },
+        {
+          "id": "claude-deferred",
+          "kind": "before",
+          "anchor": "            $status=Invoke-InstallerKitOperation 'stage-status' @{stage='connection';identity=$script:SetupSavedState.identity;refreshRequired=$script:SetupModelNeedsConnectionRefresh}",
+          "code": "            if ($env:BRAIN_SETUP_CLAUDE_DEFERRED -ceq '1') { return }",
+          "count": 1
         }
       ]
     }

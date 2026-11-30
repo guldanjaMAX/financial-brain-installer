@@ -379,8 +379,8 @@ check('catalogue covers every SPEC key, actor and explicit action', ref => {
   const expected = ('setup.welcome windows.ready choices.review setup.name setup.slug setup.ocr ' +
     'folder.select folder.include folder.skip creation.approve retry.proof retry.record ' +
     'cloudflare.adopt cloudflare.refresh cloudflare.account cloudflare.paid slug.collision ' +
-    'smoke.approve host.approve passkey.choice passkey.start model.choice connection.preview connection.replace ' +
-    'source.review answer.check doctor.action help.send').split(' ').sort();
+    'smoke.approve host.approve passkey.choice passkey.start google.choice model.choice connection.preview connection.replace ' +
+    'source.review answer.check claude.checkup doctor.action help.send').split(' ').sort();
   assert.deepEqual(Object.keys(catalog.prompts).sort(), expected);
   for (const entry of Object.values(catalog.prompts)) {
     assert.ok(entry.actor && entry.copy && Object.keys(entry.actions).length > 0);

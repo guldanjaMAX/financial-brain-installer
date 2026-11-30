@@ -79,7 +79,8 @@
     "provider-control": { "operation": "id", "request": "id", "binding": "digest", "action": "providerControlAction" },
     "cloudflare-upgrade": { "request": "id" },
     "claude-action": { "operation": "id", "actionId": "id", "action": "claudeBrowserAction" },
-    "help-send": { "requestId": "id", "replyTo": "replyTo", "noteVersion": "revision" }
+    "help-send": { "requestId": "id", "replyTo": "replyTo", "noteVersion": "revision" },
+    "help-copy": { "requestId": "id" }
   },
   "providerRecovery": {
     "authority": "UI recovery only; never sign-in or billing proof",

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Threading;
@@ -75,20 +76,41 @@ public static class SetupClaudeProcess
 
     public static string RunTools(string node, string brain, string manifest, string workingDirectory, int timeoutMilliseconds)
     {
+        return RunToolsProcess(node, brain, manifest, workingDirectory, timeoutMilliseconds, null, false);
+    }
+
+    public static string RunInstallerTools(string node, string brain, string manifest, string workingDirectory,
+        int timeoutMilliseconds, string claude, bool deferred)
+    {
+        if (!deferred && (String.IsNullOrEmpty(claude) || !Path.IsPathRooted(claude) ||
+            !String.Equals(Path.GetFileName(claude), "claude.exe", StringComparison.OrdinalIgnoreCase)))
+            return "claude-pending";
+        return RunToolsProcess(node, brain, manifest, workingDirectory, timeoutMilliseconds, claude, deferred);
+    }
+
+    private static string RunToolsProcess(string node, string brain, string manifest, string workingDirectory,
+        int timeoutMilliseconds, string claude, bool deferred)
+    {
         if (!Path.IsPathRooted(brain) || !Path.IsPathRooted(manifest)) return "failed";
         try {
-            // The checked product entry point still owns every tools check and the bootstrap receipt.
-            // No terminal input is authorized until a native vendor trace has been reviewed.
-            var session = EngineSession.StartAttached(node,
-                new[] { brain, "tools", manifest, "--intent", "first_brain", "--require-doctor" },
-                new EngineLaunch { WorkingDirectory = workingDirectory });
+            // The product still owns the machine checks and bootstrap receipt. Do not submit hidden terminal input.
+            var args = new List<string> { brain, "tools", manifest, "--intent", "first_brain" };
+            if (!deferred) args.Add("--require-doctor");
+            var launch = new EngineLaunch { WorkingDirectory = workingDirectory };
+            if (deferred || claude != null) {
+                args.AddRange(new[] { "--setup-claude", deferred ? "later" : "verify" });
+                if (!deferred)
+                    launch.Environment = new Dictionary<string, string> { { "BRAIN_SETUP_CLAUDE_EXE", claude } };
+            }
+            var session = EngineSession.StartAttached(node, args, launch);
             Task drained = session.DisposeAfterDrain();
             if (!drained.Wait(timeoutMilliseconds)) {
                 session.StopAttachedProcess();
                 drained.Wait(TimeSpan.FromSeconds(5));
                 return "timeout";
             }
-            return session.ExitCode == 0 ? "verified" : "failed";
+            return session.ExitCode == 0 ? "verified" :
+                claude != null && session.ExitCode == 42 ? "claude-pending" : "failed";
         } catch (Exception) { return "failed"; }
     }
 
@@ -186,11 +208,6 @@ internal sealed class ClaudeBrowserSignIn
                     if (next == browserClosed && result != "verified") result = "closed";
                 }
                 if (result == "verified") return new VerifiedOperationResult(request, "verified", "none");
-                if (result == "failed") {
-                    var waitingForHelp = Present("failed", null, publish);
-                    await Task.WhenAny(waitingForHelp, ending).ConfigureAwait(false);
-                    cancellation.ThrowIfCancellationRequested();
-                }
                 var retry = Present(result, "retry", publish);
                 await Task.WhenAny(retry, ending).ConfigureAwait(false);
             }

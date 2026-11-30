@@ -97,6 +97,7 @@
     'connection.replace': [preview, approve],
     'source.review': [{ sourceId, ...scope, previewRevision: seq, count: nullable(tick), from: nullable(date), through: nullable(date), ...cost }, approve],
     'answer.check': [{ answerReceipt: id, sourceReceipt: id }, { matched: yes, 'needs-help': nil, pause: nil }],
+    'claude.checkup': [{ reason: oneOf('timed-out', 'unverified') }, { open: nil, later: nil, pause: nil }],
     'doctor.action': [{ toolVersion: build, stateId: code }, approve],
     'help.send': [{ noteVersion: seq, reasonCode: wireReason }, { send: nil, cancel: nil }]
   });
@@ -329,30 +330,37 @@
         if (state.help?.noteVersion === version || state.help?.state === 'sending') return { ...state, help: { ...state.help, open: true } };
         return { ...state, helpHistory: state.help ? [...state.helpHistory.filter(note => note.noteVersion !== state.help.noteVersion), state.help] : state.helpHistory,
           help: { ...(state.helpHistory.find(note => note.noteVersion === version) ??
-            { noteVersion: version, certificate: message.certificate, state: 'draft', error: null }), open: true } };
+            { noteVersion: version, certificate: message.certificate, state: 'draft', error: null, replyTo: state.help?.replyTo }), open: true } };
       case 'close-help': return state.help ? { ...state, help: { ...state.help, open: false } } : state;
       case 'help-send': {
         const current = state.help;
-        if (!current?.open || ['sending', 'delivered'].includes(current.state)) return state;
+        if (!current?.open || ['sending', 'delivered', 'accepted', 'pending'].includes(current.state)) return state;
         if (!fields(message, { type: oneOf('help-send'), requestId: id, replyTo: email, noteVersion: seq }) ||
-            message.noteVersion !== current.noteVersion || (current.requestId &&
-            (current.requestId !== message.requestId || current.replyTo !== message.replyTo))) {
+            message.noteVersion !== current.noteVersion || (current.requestId === message.requestId && current.replyTo !== message.replyTo)) {
           return { ...state, help: { ...current, error: 'address' } };
         }
         return { ...state, ...(state.pending?.key === 'help.send' && !current.certificate ? { sent: true, submitted: { action: 'send' } } : {}),
           help: { ...current, state: 'sending', requestId: message.requestId, replyTo: message.replyTo,
-          error: null }, outbox: message };
+          error: null, note: null, copied: null }, outbox: message };
       }
       case 'help-result': {
         if (!fields(message, { type: oneOf('help-result'), requestId: id,
-          state: oneOf('accepted', 'pending', 'delivered', 'failed', 'offline'), receiptId: nullable(id) }) ||
+          state: oneOf('accepted', 'pending', 'delivered', 'failed', 'offline'), receiptId: nullable(id),
+          ...(Object.hasOwn(message, 'note') ? { note: nullable(value => typeof value === 'string' && value.length <= 700) } : {}) }) ||
           (message.state === 'delivered' && !message.receiptId)) return pause(state);
         if (message.requestId === state.help?.requestId && state.help.state !== 'delivered') {
-          return { ...state, help: { ...state.help, state: message.state, error: null } };
+          return { ...state, help: { ...state.help, state: message.state, error: null, note: message.note } };
         }
         return { ...state, helpHistory: state.helpHistory.map(note => message.requestId === note.requestId && note.state !== 'delivered' ?
-          { ...note, state: message.state, error: null } : note) };
+          { ...note, state: message.state, error: null, note: message.note } : note) };
       }
+      case 'help-copy':
+        if (!state.help?.open || !state.help.note || state.help.requestId !== message.requestId) return state;
+        return { ...state, outbox: message };
+      case 'help-copy-result':
+        if (!fields(message, { type: oneOf('help-copy-result'), requestId: id, copied: bool }) ||
+          !state.help?.open || !state.help.note || state.help.requestId !== message.requestId) return state;
+        return { ...state, help: { ...state.help, copied: message.copied } };
       default: return state;
     }
   }
@@ -487,7 +495,7 @@
         message.mode !== registered.mode) return pause(state);
       if (state.pending || state.operation || state.nextSeq !== message.seq) return pause(state);
       if (registered.view === 'plan' && !state.account) return pause(state);
-      return { ...state, nextSeq: null, openRequested: null, providerFeedback: null, operation: { ...message, view: registered.view,
+      return { ...state, nextSeq: null, openRequested: registered.view === 'claude' ? state.openRequested : null, providerFeedback: null, operation: { ...message, view: registered.view,
         accountId: state.account?.accountId, authAttempt: state.account?.authAttempt }, stageTick: state.now,
         ...(registered.view === 'cloudflare' ? { account: null, paid: null, cloudflareIssue: null } : {}),
         ...(registered.view === 'plan' ? { paid: null } : {}) };
@@ -498,9 +506,9 @@
     if (!active || active.request !== message.request || active.operation !== message.operation || active.binding !== message.binding) return state;
     const verified = message.result === 'verified';
     const signedIn = verified && active.view === 'claude';
-    return { ...state, operation: null, providerFeedback: null, lastSeq: active.seq, stageTick: state.now,
-      view: signedIn ? 'claude-signed-in' : verified ? 'foreground-return' : 'provider-paused', reason: message.reason,
-      claudeAttempt: null, claudeActionSent: false, claudeSignedIn: state.claudeSignedIn || signedIn,
+    return { ...state, operation: null, openRequested: null, providerFeedback: null, lastSeq: active.seq, stageTick: state.now,
+      view: signedIn ? 'claude-signed-in' : active.view === 'claude' ? 'working' : verified ? 'foreground-return' : 'provider-paused', reason: message.reason,
+      claudeAttempt: null, claudeActionSent: false, claudeSignedIn: active.view === 'claude' ? signedIn : state.claudeSignedIn,
       cloudflareIssue: active.view === 'cloudflare' && !verified ?
         (message.result === 'expired' ? 'timed-out' : message.reason) : state.cloudflareIssue };
   }
@@ -549,7 +557,7 @@
     }
     if (message.type === 'assisted' && fields(message, { type: oneOf('assisted'), value: bool })) return { ...state, assisted: message.value };
     if (!state.boot) return pause(state);
-    if (['show-help', 'close-help', 'help-send', 'help-result'].includes(message.type)) return help(state, message);
+    if (['show-help', 'close-help', 'help-send', 'help-result', 'help-copy', 'help-copy-result'].includes(message.type)) return help(state, message);
     if (state.fault) return state;
     if (message.type === 'prework-offer') return preworkOffer(state, message);
     if (message.type === 'prework-action') {
@@ -586,10 +594,12 @@
             state.operation?.view !== 'claude' || state.operation.operation !== message.operation || state.claudeActionSent ||
             state.claudeAttempt?.actionId !== message.actionId || claudeAction(state) !== message.action) return state;
         return { ...state, claudeActionSent: true, outbox: message };
-      case 'provider-open':
+      case 'provider-open': {
+        const claudeReady = state.operation?.view === 'claude' && !state.claudeAttempt && state.operation.operation === message.operation;
         if (!fields(message, { type: oneOf('provider-open'), operation: id }) || state.pending || state.openRequested || state.reconnect ||
-            !availableOperations(state).some(item => item.operation === message.operation)) return state;
+            (!claudeReady && !availableOperations(state).some(item => item.operation === message.operation))) return state;
         return { ...state, openRequested: message.operation, outbox: message };
+      }
       case 'finish-reconnect':
       case 'finish-reconnect-started':
       case 'finish-reconnect-unavailable':
@@ -669,7 +679,7 @@
     'google-open': 'google', 'model-open': 'model' });
 
   function claudeAction(state) {
-    return { browser: 'closed', closed: 'retry', timeout: 'retry' }[state.claudeAttempt?.step];
+    return { browser: 'closed', closed: 'retry', timeout: 'retry', failed: 'retry' }[state.claudeAttempt?.step];
   }
 
   function submission(pending, action, value) {
@@ -960,6 +970,7 @@
   }
 
   function actionMessage(state, action, values, request) {
+    if (action === 'claude-defer' && state.operation?.view === 'claude') action = 'cancel';
     if (['copy-link', 'reopen', 'cancel'].includes(action) && state.operation?.mode === 'browser') {
       const { operation, request: activeRequest, binding } = state.operation;
       return { type: 'provider-control', operation, request: activeRequest, binding, action };
@@ -972,8 +983,12 @@
     }
     if (action === 'help-panel' || action === 'certificate') return { type: 'show-help', certificate: action === 'certificate' };
     if (action === 'help-close') return { type: 'close-help' };
-    if (action === 'send-help' && state.help) return { type: 'help-send', requestId: state.help.requestId ?? request,
-      replyTo: state.help.replyTo ?? values.get('replyTo'), noteVersion: state.help.noteVersion };
+    if (action === 'copy-help' && state.help?.note) return { type: 'help-copy', requestId: state.help.requestId };
+    if (action === 'send-help' && state.help) {
+      const replyTo = values.get('replyTo')?.trim();
+      return { type: 'help-send', requestId: (replyTo === state.help.replyTo && state.help.requestId) || request,
+        replyTo, noteVersion: state.help.noteVersion };
+    }
     if (action === 'provider') return { type: 'provider-open', operation: values.get('operation') };
     if (action.startsWith('finish-connect-')) {
       const provider = action.slice('finish-connect-'.length);
@@ -1037,6 +1052,7 @@
   function viewKey(state) {
     if (state.fault) return 'paused';
     if (state.pending) return state.pending.key;
+    if (state.operation?.view === 'claude' && !state.claudeAttempt && !state.openRequested) return 'claude-open';
     if (state.operation?.view === 'claude' && state.claudeAttempt?.step && state.claudeAttempt.step !== 'browser')
       return `claude-${state.claudeAttempt.step}`;
     if (state.operation) return `${state.operation.view}-wait`;
@@ -1102,17 +1118,21 @@
       body += '<p class="verified" role="status"><span aria-hidden="true">&#10003;</span> Claude is signed in</p>';
     const recovery = state.operation?.view === 'claude' ? claudeAction(state) : null;
     if (recovery) {
-      body += `<div class="actions">${button(recovery === 'closed' ? 'I closed the browser' : 'Try again', `claude-${recovery}`,
+      body += `<div class="actions">${button(recovery === 'closed' ? 'I closed the browser' : 'Connect Claude', `claude-${recovery}`,
         recovery === 'closed' ? 'quiet' : 'primary', 'button', state.claudeActionSent)}</div>`;
       if (recovery === 'closed')
         body += text('Use the taskbar to switch between Setup and your browser. Keep this window open.', 'detail');
     }
     const operations = availableOperations(state);
+    if (state.operation?.view === 'claude' && !state.claudeAttempt && !state.openRequested)
+      operations.push(state.operation);
     if (operations.length === 1) {
       const operation = `<form data-form="provider"><input type="hidden" name="operation" value="${escape(operations[0].operation)}">` +
         button(screen.action, 'provider', 'primary', 'submit', !!state.openRequested || !!state.reconnect) + '</form>';
       body = key === 'finish' ? operation + body : body + operation;
     }
+    if (state.operation?.view === 'claude')
+      body += `<div class="actions">${button('Continue without it', 'claude-defer', 'quiet')}</div>`;
     if (key === 'model-open') body += modelBillingDetails();
     const waiting = screen.actor === 'setup' || state.operation || key.endsWith('-wait') || key === 'windows';
     if ((!waiting || key === 'claude-check-failed' || key === 'claude-failed') && !/class="primary[ "]/.test(body))
@@ -1160,34 +1180,39 @@
   }
 
   const helpStates = Object.freeze({ draft: '', sending: 'Sending your help note…',
-    accepted: 'The service accepted your request. Delivery is still unconfirmed.', pending: 'Delivery is still unconfirmed.',
-    delivered: 'Help note sent.', failed: 'Not sent. Try again to send the same note.',
-    offline: 'Not sent. Reconnect, then try again to send the same note.' });
+    accepted: 'Delivery is unconfirmed. Your note is available to copy.', pending: 'Delivery is unconfirmed. Your note is available to copy.',
+    delivered: 'Help note sent.', failed: 'Setup could not send your help note.',
+    offline: 'Setup could not reach the help service.' });
 
   function helpButton(state) {
     const help = state.help;
     if (help?.state === 'sending') return 'Sending…';
     if (help?.state === 'delivered') return 'Sent';
     if (['failed', 'offline'].includes(help?.state)) return 'Try again';
-    if (['accepted', 'pending'].includes(help?.state)) return 'Try again';
+    if (['accepted', 'pending'].includes(help?.state)) return 'Delivery unconfirmed';
     return help?.certificate ? 'Send request' : 'Send help note';
   }
 
   function renderHelp(state) {
     const current = state.help;
     if (!current?.open) return '';
-    const locked = current.state === 'sending' || current.state === 'delivered';
-    return `<h1 id="help-title" tabindex="-1">${current.certificate ? 'Request certificate' : 'Get setup help'}</h1>` +
+    const locked = ['sending', 'delivered', 'accepted', 'pending'].includes(current.state);
+    const status = current.copied === true ? 'Note copied.' : current.copied === false ?
+      'Press Ctrl+C to copy the note.' : helpStates[current.state];
+    return `<h1 id="help-title" tabindex="-1">${current.certificate ? 'Request certificate' : 'Setup needs attention'}</h1>` +
       text(current.certificate ? 'Request the current insurance certificate from the Financial Brain team.' :
-        'Review the note and add your reply email.') +
-      facts([['Send to', 'help@financialbrain.ai'], ['Note', current.certificate ? 'Please send the current insurance certificate.' :
-        'Setup version, Windows version, stage, reason and saved progress status']]) +
+        'The note includes the Setup and Windows versions and where Setup paused.') +
       `<form data-form="help" novalidate><p id="help-error" role="alert" tabindex="-1"${current.error ? '' : ' hidden'}>` +
-      `${current.error ? 'Enter a reply email address to send the note.' : ''}</p>` +
-      input('replyTo', 'Reply email address', current.replyTo, `type="email" required maxlength="254"${current.requestId ? ' readonly' : ''}`) +
-      `<p id="help-status" role="status">${escape(helpStates[current.state])}</p>` +
+      `${current.error ? 'Enter an email address where we can reply.' : ''}</p>` +
+      input('replyTo', 'Where should we reply?', current.replyTo,
+        `type="email" required maxlength="254" placeholder="name@example.com" aria-describedby="reply-hint"${locked ? ' readonly' : ''}`) +
+      `<p id="reply-hint" class="detail">We’ll reply within one business day.</p>` +
       `<div class="actions">${button(helpButton(state), 'send-help', 'primary', 'submit', locked)}` +
-      `${button('Close help', 'help-close')}</div></form>`;
+      `${button('Cancel', 'help-close', 'quiet', 'button', current.state === 'sending')}</div></form>` +
+      `<p id="help-status" role="status" tabindex="-1"${status ? '' : ' hidden'}>${escape(status)}</p>` +
+      (current.note ? `<div class="help-note-header">` +
+        `<label class="field" for="help-note">Email this note to help@financialbrain.ai</label>` +
+        `${button('Copy', 'copy-help', 'secondary')}</div><textarea id="help-note" rows="4" readonly>${escape(current.note)}</textarea>` : '');
   }
 
   function elapsed(milliseconds) {

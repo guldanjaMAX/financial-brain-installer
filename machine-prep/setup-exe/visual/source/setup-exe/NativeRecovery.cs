@@ -2,6 +2,7 @@ using System;
 using System.Drawing;
 using System.IO;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -81,6 +82,7 @@ internal sealed class NativeHelpAction
     private readonly SetupHelp sender;
     private readonly string build, stage, reason, checkpoint;
     private HelpEnvelope last;
+    internal string CopyText { get { return last == null ? "" : last.CopyText; } }
     internal NativeHelpAction(SetupHelp sender, string build, string stage, string reason, string checkpoint)
     {
         this.sender = sender; this.build = build; this.stage = stage; this.reason = reason; this.checkpoint = checkpoint;
@@ -88,6 +90,7 @@ internal sealed class NativeHelpAction
     internal Task<DeliveryReceipt> SendAsync(string replyTo, CancellationToken cancellation)
     {
         if (cancellation.IsCancellationRequested) return Task.FromResult(new DeliveryReceipt(null, "cancelled"));
+        replyTo = (replyTo ?? "").Trim();
         if (last == null || last.ReplyTo != replyTo)
             last = new HelpEnvelope(Guid.NewGuid().ToString("N"), replyTo, build, stage, reason, checkpoint, 1);
         return sender.SendAsync(last, cancellation);
@@ -110,7 +113,7 @@ internal static class NativeRecovery
             var work = Screen.PrimaryScreen.WorkingArea;
             window.Size = new Size(Math.Min(work.Width, 920), Math.Min(work.Height, 690));
             window.MinimumSize = new Size(Math.Min(work.Width, 370), Math.Min(work.Height, 440));
-            AttachTo(window, reason, SetupHelp.ForBuild(), Assembly.GetExecutingAssembly().GetName().Version.ToString(), false);
+            AttachTo(window, reason, SetupHelp.ForBuild(), Assembly.GetEntryAssembly().GetName().Version.ToString(), false);
             Application.Run(window);
         }
         return 1;
@@ -134,13 +137,13 @@ internal static class NativeRecovery
 
     internal static void AttachTo(Form window, string reason)
     {
-        AttachTo(window, reason, SetupHelp.ForBuild(), Assembly.GetExecutingAssembly().GetName().Version.ToString(), false);
+        AttachTo(window, reason, SetupHelp.ForBuild(), Assembly.GetEntryAssembly().GetName().Version.ToString(), false);
     }
-    internal static void AttachTo(Form window, string reason, SetupHelp sender, string build, bool active, string detail = null)
+    internal static void AttachTo(Form window, string reason, SetupHelp sender, string build, bool active, string detail = null, string replyTo = null)
     {
-        AttachPanel(window, reason, sender, build, active, false, detail);
+        AttachPanel(window, reason, sender, build, active, false, detail, replyTo);
     }
-    internal static Control AttachPanel(Form window, string reason, SetupHelp sender, string build, bool active, bool starting, string detail = null)
+    internal static Control AttachPanel(Form window, string reason, SetupHelp sender, string build, bool active, bool starting, string detail = null, string replyTo = null)
     {
         if (!SetupFacts.Reason(reason)) reason = "control-lost";
         window.SuspendLayout();
@@ -153,43 +156,86 @@ internal static class NativeRecovery
             AddLabel(surface, starting ? "Opening Setup" : claudeIssue ? "Get help" : "Setup needs attention", 26, true);
             var instruction = AddLabel(surface, starting ? "Setup is checking the components it needs. The setup page will open here." : Instruction(detail ?? reason), 16, false);
             instruction.Name = "RecoveryInstruction";
-            AddLabel(surface, "The help note includes your reply address, the Setup and Windows versions, and where Setup paused. The team uses your address to reply.", 14, false);
-            AddLabel(surface, "Reply address", 14, true);
-            var address = new TextBox { AccessibleName = "Reply address", Font = SystemFonts.MessageBoxFont, Dock = DockStyle.Top, MaxLength = 254 };
+            AddLabel(surface, "The note includes the Setup and Windows versions and where Setup paused.", 14, false);
+            AddLabel(surface, "Where should we reply?", 14, true);
+            var address = new TextBox { AccessibleName = "Where should we reply?", Name = "RecoveryReplyAddress",
+                Font = new Font(SystemFonts.MessageBoxFont.FontFamily, 14), BorderStyle = BorderStyle.FixedSingle,
+                Width = 356, Margin = new Padding(3, 2, 3, 9), MaxLength = 254,
+                Text = HelpEnvelope.ValidReply(replyTo) ? replyTo : "" };
             surface.Controls.Add(address);
-            var actions = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Top, WrapContents = true };
+            address.HandleCreated += delegate { SendMessage(address.Handle, 0x1501, IntPtr.Zero, "name@example.com"); };
+            AddLabel(surface, "We'll reply within one business day.", 14, false);
+            var actions = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0, 4, 0, 4) };
             var send = Button("Send help note");
-            var cancel = Button("Cancel send"); cancel.Enabled = false;
-            var close = Button("Close Setup"); close.Name = "RecoveryClose"; close.Enabled = !active;
-            actions.Controls.Add(send); actions.Controls.Add(cancel); actions.Controls.Add(close);
+            send.Name = "RecoverySend";
+            send.Font = new Font(SystemFonts.MessageBoxFont.FontFamily, 12, FontStyle.Bold);
+            send.MinimumSize = new Size(130, 48);
+            if (!SystemInformation.HighContrast) {
+                send.UseVisualStyleBackColor = false;
+                send.FlatStyle = FlatStyle.Flat;
+                send.BackColor = Color.FromArgb(34, 86, 216);
+                send.ForeColor = Color.White;
+            }
+            var cancel = new LinkLabel { Text = "Cancel", Name = "RecoveryClose", AutoSize = true,
+                Enabled = !active, Margin = new Padding(12, 12, 3, 3), Font = new Font(SystemFonts.MessageBoxFont.FontFamily, 14) };
+            actions.Controls.Add(send); actions.Controls.Add(cancel);
             surface.Controls.Add(actions);
             var status = AddLabel(surface, "", 14, false);
+            var destination = AddLabel(surface, "Email this note to " + HelpEnvelope.Address, 14, true);
+            destination.Visible = false;
+            var note = new TextBox { Name = "RecoveryNote", AccessibleName = "Help note", Multiline = true, ReadOnly = true,
+                ScrollBars = ScrollBars.Vertical, Width = 520, Height = 112, Visible = false, BackColor = SystemColors.Window,
+                Font = new Font(SystemFonts.MessageBoxFont.FontFamily, 12) };
+            surface.Controls.Add(note);
+            var copy = Button("Copy"); copy.Name = "RecoveryCopy"; copy.Visible = false;
+            copy.Font = new Font(SystemFonts.MessageBoxFont.FontFamily, 12);
+            copy.MinimumSize = new Size(96, 48);
+            surface.Controls.Add(copy);
+            EventHandler fit = delegate {
+                address.Width = Math.Min(356, Math.Max(140, surface.ClientSize.Width - 72));
+                note.Width = Math.Min(520, Math.Max(140, surface.ClientSize.Width - 72));
+            };
+            surface.SizeChanged += fit;
+            fit(null, EventArgs.Empty);
+            copy.Click += delegate {
+                try { Clipboard.SetText(note.Text); status.Text = "Note copied."; }
+                catch (ExternalException) { note.Focus(); note.SelectAll(); status.Text = "Press Ctrl+C to copy the note."; }
+            };
             status.AccessibleName = "Help delivery status";
-            var handler = new NativeHelpAction(sender, build, "launcher", reason, "unknown");
+            string stage = reason == "claude-checkup-failed" ? "doctor" : reason == "claude-sign-in-failed" ? "claude" : "launcher";
+            var handler = new NativeHelpAction(sender, build, stage, reason, "unknown");
             CancellationTokenSource delivery = null;
             send.Click += async delegate {
                 if (delivery != null) return;
+                if (!HelpEnvelope.ValidReply(address.Text.Trim())) {
+                    status.Text = "Enter an email address where we can reply.";
+                    address.Focus();
+                    return;
+                }
                 var current = new CancellationTokenSource();
                 delivery = current;
                 send.Enabled = false; address.Enabled = false; cancel.Enabled = true;
+                destination.Visible = note.Visible = copy.Visible = false;
                 status.Text = "Sending help note.";
                 try {
                     var receipt = await handler.SendAsync(address.Text, current.Token);
                     if (surface.IsDisposed) return;
                     status.Text = receipt.UserText;
-                    if (receipt.State == "delivered") send.Text = "Sent";
-                    else if (receipt.State == "accepted" || receipt.State == "pending") send.Text = "Check delivery";
-                    else send.Text = "Send help note";
+                    bool unsent = receipt.State != "delivered";
+                    destination.Visible = note.Visible = copy.Visible = unsent;
+                    if (unsent) note.Text = handler.CopyText;
+                    send.Text = !unsent ? "Sent" : receipt.State == "pending" || receipt.State == "accepted" ?
+                        "Delivery unconfirmed" : "Send help note";
                 } finally {
                     delivery = null;
                     current.Dispose();
                     if (!surface.IsDisposed) {
-                        send.Enabled = send.Text != "Sent"; address.Enabled = send.Text != "Sent"; cancel.Enabled = false;
+                        send.Enabled = address.Enabled = send.Text == "Send help note";
+                        cancel.Enabled = !active || (bool)(surface.Tag ?? false);
                     }
                 }
             };
-            cancel.Click += delegate { if (delivery != null) delivery.Cancel(); };
-            close.Click += delegate { window.Close(); };
+            cancel.LinkClicked += delegate { if (delivery != null) delivery.Cancel(); else window.Close(); };
             surface.Disposed += delegate { if (delivery != null) delivery.Cancel(); };
             return surface;
         } finally { window.ResumeLayout(true); }
@@ -197,9 +243,15 @@ internal static class NativeRecovery
 
     internal static void EngineStopped(Form window, string reason = "engine-exited")
     {
-        foreach (Control control in window.Controls.Find("RecoveryClose", true)) control.Enabled = true;
+        foreach (Control control in window.Controls.Find("RecoveryClose", true)) {
+            control.Parent.Parent.Tag = true;
+            control.Enabled = true;
+        }
         foreach (Control control in window.Controls.Find("RecoveryInstruction", true)) control.Text = Instruction(reason);
     }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr SendMessage(IntPtr window, int message, IntPtr parameter, string text);
 
     internal static FlowLayoutPanel NewPanel()
     {

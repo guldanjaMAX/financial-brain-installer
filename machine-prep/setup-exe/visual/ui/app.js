@@ -115,7 +115,7 @@
   const hostTypes = new Set(['boot', 'event', 'hello-ack', 'prompt', 'consumed', 'lease-ready', 'status', 'heartbeat',
     'provider-feedback', 'operation-open', 'operation-result', 'operations', 'disclosures', 'folder-services', 'folder-result', 'view', 'sources', 'answer-preview', 'finish-ready',
     'installation-finish', 'finish-reconnect-started', 'finish-reconnect-unavailable',
-    'claude-attempt', 'help-result', 'host-lost', 'prework-offer', 'cloudflare-upgrade-unavailable']);
+    'claude-attempt', 'help-result', 'help-copy-result', 'host-lost', 'prework-offer', 'cloudflare-upgrade-unavailable']);
 
   function flowValid(flow, catalogue) {
     return flow?.schema === 1 && flow.screens && flow.solo?.paused && Array.isArray(flow.engineEmits) &&
@@ -206,7 +206,8 @@
       const taskChanged = key === 'prepare' && progress?.step !== displayedTask;
       const replace = changed || taskChanged || previous.modelState !== state.modelState ||
         previous.prework !== state.prework || previous.preworkBusy !== state.preworkBusy || previous.pending?.request !== state.pending?.request || previous.collection?.revision !== state.collection?.revision ||
-        previous.proof !== state.proof || previous.operations !== state.operations || previous.folderServices !== state.folderServices || previous.claudeAttempt !== state.claudeAttempt ||
+        previous.proof !== state.proof || previous.operation?.request !== state.operation?.request ||
+        previous.operations !== state.operations || previous.folderServices !== state.folderServices || previous.claudeAttempt !== state.claudeAttempt ||
         (!state.pending && previous.sourceStates !== state.sourceStates &&
           ['source-status', 'background', 'await-answer', 'finish'].includes(key)) ||
         (state.pending?.key === 'folder.select' && previous.selectedFolder !== state.selectedFolder);
@@ -246,24 +247,15 @@
         const returning = previous.help?.open && !state.help?.open;
         helpPanel.hidden = !state.help?.open;
         screen.hidden = !!state.help?.open;
-        if (opening || returning) helpPanel.innerHTML = forms.renderHelp(state);
-        if (state.help?.open && !opening) {
-          const address = lookup('replyTo');
-          if (address && state.help.requestId) address.readOnly = true;
-          const error = lookup('help-error');
-          if (error) {
-            error.hidden = !state.help.error;
-            error.textContent = state.help.error ? 'Enter a reply email address to send the note.' : '';
-          }
-          setText('help-status', forms.helpStates[state.help.state]);
-          const send = helpPanel.querySelector('[data-action="send-help"]');
-          if (send) {
-            send.disabled = ['sending', 'delivered'].includes(state.help.state);
-            send.textContent = forms.helpButton(state);
-          }
+        if (opening || returning || state.help?.open) {
+          const draft = lookup('replyTo')?.value;
+          helpPanel.innerHTML = forms.renderHelp(state);
+          if (state.help?.error && draft != null) lookup('replyTo').value = draft;
         }
         if (opening) focus('help-title');
         else if (state.help?.error) focus('help-error');
+        else if (state.help?.copied === false) { lookup('help-note')?.focus(); lookup('help-note')?.select(); }
+        else if (state.help?.copied === true || (state.help?.open && previous.help?.state === 'sending')) focus('help-status');
         else if (returning) focus('help-entry');
       }
       timing();

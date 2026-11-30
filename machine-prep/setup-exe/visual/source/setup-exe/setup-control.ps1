@@ -18,7 +18,7 @@ $script:SetupKeys=@{
     'passkey.choice'='hostname'; 'passkey.start'='hostname,attempt'; 'model.choice'='costRevision'
     'connection.preview'='manifestIdentity,previewDigest,summary'; 'connection.replace'='manifestIdentity,previewDigest,summary'
     'source.review'='sourceId,scopeDigest,previewRevision,count,from,through,costRevision'
-    'answer.check'='answerReceipt,sourceReceipt'; 'doctor.action'='toolVersion,stateId'
+    'answer.check'='answerReceipt,sourceReceipt'; 'doctor.action'='toolVersion,stateId'; 'claude.checkup'='reason'
 }
 function Test-VisualSession { return [bool]$env:BRAIN_SETUP_SESSION }
 function Get-SetupClientOptions {
@@ -370,7 +370,7 @@ function Test-SetupReply($Prompt,$Reply) {
             return $Reply.action -ceq 'paid' -and $value -is [bool] -and $value
         }
         'model.choice' { return ($Reply.action -ceq 'skip' -and $value -ceq 'built-in') -or ($Reply.action -ceq 'submit' -and $value -ceq 'paid-requested') }
-        'passkey.choice' { return $Reply.action -cin @('open','later') -and $null -eq $value }
+        { $_ -cin @('passkey.choice','claude.checkup') } { return $Reply.action -cin @('open','later') -and $null -eq $value }
         'passkey.start' { return $Reply.action -ceq 'open' -and $null -eq $value }
         { $_ -cin @('retry.proof','retry.record') } {
             # A technical continuation receipt is validated by the planner adapter, never by this reply.
@@ -451,6 +451,7 @@ function Test-SetupContext([string]$Key,$Context) {
                 if ($null -ne $date -and ($date -isnot [string] -or $date -cnotmatch '\A[0-9]{4}-[0-9]{2}-[0-9]{2}\z')) { return $false }
             }
         }
+        'claude.checkup' { return $Context.reason -cin @('timed-out','unverified') }
         'doctor.action' { return (Test-SetupText $Context.toolVersion 80) -and ($Context.stateId -cmatch '\A[a-z][a-z0-9-]{0,63}\z') }
     }
     return $true

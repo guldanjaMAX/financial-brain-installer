@@ -417,6 +417,9 @@ internal static class SetupCatalogue
                     (context["from"] == null || context["through"] == null || String.CompareOrdinal((string)context["from"], (string)context["through"]) <= 0); break;
             case "answer.check":
                 ControlJson.Fields(context, "answerReceipt", "sourceReceipt"); valid = Ids(context, "answerReceipt", "sourceReceipt"); break;
+            case "claude.checkup":
+                ControlJson.Fields(context, "reason");
+                valid = ControlJson.Enum(context["reason"], "timed-out", "unverified"); break;
             case "doctor.action":
                 ControlJson.Fields(context, "toolVersion", "stateId");
                 valid = ControlJson.Build(context["toolVersion"]) && FixedCode(context["stateId"]); break;
@@ -457,7 +460,7 @@ internal static class SetupCatalogue
                 return action == "submit" && ((IList)c["choices"]).Cast<Dictionary<string, object>>().Any(item => Object.Equals(item["id"], value));
             case "cloudflare.paid": return action == "paid" ? Object.Equals(value, true) :
                 ControlJson.Enum(action, "free", "decline", "switch") && value == null;
-            case "passkey.choice": case "google.choice": return (action == "open" || action == "later") && value == null;
+            case "passkey.choice": case "google.choice": case "claude.checkup": return (action == "open" || action == "later") && value == null;
             case "passkey.start": return action == "open" && value == null;
             case "model.choice": return action == "skip" ? ControlJson.Enum(value, "built-in") : action == "submit" && ControlJson.Enum(value, "paid-requested");
             case "answer.check": return action == "matched" ? Object.Equals(value, true) : action == "needs-help" && value == null;

@@ -1135,10 +1135,10 @@
       "actor": "client",
       "stage": "Connect Claude",
       "time": "Sign-in varies",
-      "title": "Sign in to Claude",
-      "now": "A sign-in page opens. Come back here when you finish.",
+      "title": "Claude not connected yet",
+      "now": "Connect Claude now or continue Setup and connect it from Finish.",
       "next": "Pause sharing and remote control before private approvals.",
-      "action": "Sign in to Claude"
+      "action": "Connect Claude"
     },
     "claude-wait": {
       "actor": "client",
@@ -1153,7 +1153,7 @@
       "stage": "Connect Claude",
       "time": "Up to 5 minutes per try",
       "title": "The sign-in was interrupted",
-      "now": "Choose Try again to open Claude sign-in in your browser.",
+      "now": "Connect Claude to reopen sign-in, or continue Setup and connect it later.",
       "next": "Return to Financial Brain Setup when you finish."
     },
     "claude-timeout": {
@@ -1161,16 +1161,16 @@
       "stage": "Connect Claude",
       "time": "Up to 5 minutes per try",
       "title": "Claude sign-in took too long",
-      "now": "Choose Try again to restart sign-in.",
+      "now": "Connect Claude to restart sign-in, or continue Setup and connect it later.",
       "next": "Return to Financial Brain Setup when you finish."
     },
     "claude-failed": {
       "actor": "client",
       "stage": "Connect Claude",
-      "time": "Setup paused",
-      "title": "Claude sign-in could not finish",
-      "now": "Get help to continue in Setup.",
-      "next": "You can review a help note before sending it."
+      "time": "Your choice",
+      "title": "Claude not connected yet",
+      "now": "Setup could not verify sign-in. Connect Claude again or continue Setup.",
+      "next": "You can connect Claude from Finish."
     },
     "claude-signed-in": {
       "actor": "setup",
@@ -1203,6 +1203,18 @@
       "title": "Claude checkup could not finish",
       "now": "Get help to continue in Setup.",
       "next": "You can review a help note before sending it."
+    },
+    "claude.checkup": {
+      "actor": "client",
+      "stage": "Connect Claude",
+      "time": "Your choice",
+      "title": "Claude not connected yet",
+      "now": "Setup could not finish checking Claude. Try the connection again or continue Setup.",
+      "next": "You can connect Claude from Finish.",
+      "actions": {
+        "open": "Connect Claude",
+        "later": "Continue without it"
+      }
     },
     "doctor.action": {
       "actor": "client",

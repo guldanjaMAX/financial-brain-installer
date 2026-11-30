@@ -1094,16 +1094,20 @@ function Finish-VisualCreation {
 function Invoke-VisualConnectionStep {
     $identity=$script:SetupSavedState.identity
     $script:Reached.Add('claude-approval')
-    $receipt=Invoke-InstallerKitOperation 'connection' @{identity=$identity}
-    $status=Get-SetupField $receipt 'status'
-    $configured=Get-SetupField $receipt 'configured'
-    if ($status -ceq 'pending' -and (Get-SetupField $receipt 'manifestIdentity') -ceq $identity.manifestIdentity -and
-        (Get-SetupField $receipt 'reason') -ceq 'claude-connection-pending') { return 'pending' }
-    if ((Get-SetupField $receipt 'manifestIdentity') -cne $identity.manifestIdentity -or
-        ($status -cne 'verified' -and ($status -cne 'pending' -or $configured -isnot [bool] -or -not $configured))) {
-        throw 'CLAUDE_CONNECTION_UNVERIFIED'
+    while ($true) {
+        $receipt=Invoke-InstallerKitOperation 'connection' @{identity=$identity}
+        if ((Get-SetupField $receipt 'manifestIdentity') -cne $identity.manifestIdentity) { throw 'CLAUDE_CONNECTION_UNVERIFIED' }
+        $status=Get-SetupField $receipt 'status'
+        if ($status -ceq 'verified') { return }
+        if ($status -cne 'pending') { throw 'CLAUDE_CONNECTION_UNVERIFIED' }
+        $reason=Get-SetupField $receipt 'reason'
+        $configured=Get-SetupField $receipt 'configured'
+        if ($reason -ceq 'claude-connection-pending' -or ($configured -is [bool] -and $configured)) { return 'pending' }
+        if ($reason -cnotin @('connection_unproved','connection_readback_failed','answer_route_unproved')) { throw 'CLAUDE_CONNECTION_UNVERIFIED' }
+        if ((Request-VisualClaudeRecovery 'claude' 'unverified') -ceq 'later') { return 'pending' }
+        Invoke-VisualClaudeReadiness (Find-Claude)
+        if ($env:BRAIN_SETUP_CLAUDE_DEFERRED -ceq '1') { return 'pending' }
     }
-    if ($status -ceq 'pending') { return 'pending' }
 }
 function Finish-Creation {
     $script:Stage = 'finish-setup'

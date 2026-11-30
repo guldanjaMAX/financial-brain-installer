@@ -9,7 +9,11 @@ function Get-VisualEngineScript([string]$File) {
     $spec=$entry.Value
     # Do not substitute the archive's observed checksum for the release pin.
     if ([string]$spec.sha256 -cnotmatch '\A[a-f0-9]{64}\z') { throw 'VISUAL_ENGINE_SOURCE_CHANGED' }
-    if ((Get-FileHash -LiteralPath $File -Algorithm SHA256).Hash.ToLowerInvariant() -cne $spec.sha256) { throw 'VISUAL_ENGINE_SOURCE_CHANGED' }
+    $hash=(Get-FileHash -LiteralPath $File -Algorithm SHA256).Hash.ToLowerInvariant()
+    $prior=$spec.PSObject.Properties['legacySha256']
+    if ($hash -cne $spec.sha256 -and ($name -cne 'start.ps1' -or $null -eq $prior -or $hash -cne $prior.Value)) {
+        throw 'VISUAL_ENGINE_SOURCE_CHANGED'
+    }
     $text=[IO.File]::ReadAllText($File).Replace("`r`n","`n")
     foreach ($hook in $spec.hooks) {
         $count=([regex]::Matches($text,[regex]::Escape([string]$hook.anchor))).Count
@@ -65,9 +69,7 @@ function Restore-VisualReconnectCreation {
     $script:SetupSavedChoices=$state.choices
     Restore-VisualNumberedStage 2
     if ($env:BRAIN_SETUP_RECONNECT -ceq 'claude') {
-        $claude=Find-Claude
-        if (-not $claude) { throw 'CLAUDE_NOT_READY' }
-        Ensure-ClaudeSignedIn $claude
+        Invoke-VisualClaudeReadiness (Find-Claude)
     }
 }
 function Show-VisualStop {

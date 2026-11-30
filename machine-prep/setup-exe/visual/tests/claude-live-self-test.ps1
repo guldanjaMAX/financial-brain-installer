@@ -100,7 +100,15 @@ public static class ClaudeOperationFixture {
             File.WriteAllText(Path.Combine(Path.GetDirectoryName(executable), "mode"), "success");
             if (!auth.Act(closed.Item2, "retry") || auth.Act(closed.Item2, "retry")) return false;
             if (!states.TryTake(out retry, 2500) || retry.Item1 != "browser" || retry.Item2 == waiting.Item2) return false;
-            return result.Wait(8000) && result.Result.Result == "verified" && window.Verified && attempts == 2 && !surface.CanOpen(request);
+            if (!result.Wait(8000) || result.Result.Result != "verified" || !window.Verified || attempts != 2) return false;
+            var nextFrame = new System.Collections.Generic.Dictionary<string, object>(request.Frame);
+            nextFrame["request"] = new string('5', 32);
+            nextFrame["seq"] = 2;
+            var next = new ProviderOperation(nextFrame);
+            var deferred = surface.OpenAsync(next);
+            if (surface.Control(operation, (string)request.Frame["request"], binding, "cancel") ||
+                !surface.Control(operation, (string)next.Frame["request"], binding, "cancel")) return false;
+            return deferred.Wait(2500) && deferred.Result.Result == "cancelled" && attempts == 2;
         } finally { surface.Cancel(); }
     }
 }
@@ -163,10 +171,18 @@ $brain=Join-Path $Output 'fixture brain.cjs'
 const { spawnSync } = require('node:child_process');
 const { join } = require('node:path');
 const args = process.argv.slice(2);
-if (JSON.stringify(args) !== JSON.stringify(['tools', join(__dirname, 'fixture manifest.json'), '--intent', 'first_brain', '--require-doctor'])) process.exit(31);
+const base = ['tools', join(__dirname, 'fixture manifest.json'), '--intent', 'first_brain'];
+const required = [...base, '--require-doctor'];
+if (JSON.stringify(args) === JSON.stringify([...base, '--setup-claude', 'later'])) {
+  process.exit(require('node:fs').readFileSync(join(__dirname, 'mode'), 'utf8') === 'machine-check-failed' ? 31 : 0);
+}
+const verify = JSON.stringify(args) === JSON.stringify([...required, '--setup-claude', 'verify']);
+if (!verify && JSON.stringify(args) !== JSON.stringify(required)) process.exit(31);
 if (!process.stdin.isTTY || !process.stdout.isTTY || !process.stderr.isTTY) process.exit(32);
-const result = spawnSync(join(__dirname, 'claude.exe'), ['doctor'], { stdio: 'inherit', windowsHide: true });
-process.exit(result.status ?? 33);
+const executable = join(__dirname, 'claude.exe');
+if (verify && process.env.BRAIN_SETUP_CLAUDE_EXE !== executable) process.exit(34);
+const result = spawnSync(executable, ['doctor'], { stdio: 'inherit', windowsHide: true });
+process.exit(verify && result.status === 23 ? 42 : result.status ?? 33);
 '@ | Set-Content -LiteralPath $brain -Encoding Ascii
 $manifest=Join-Path $Output 'fixture manifest.json'
 Mode 'success'
@@ -194,12 +210,31 @@ Check ($display.Count -eq 0 -and ($script:reported -join '|') -ceq 'claude/verif
 $script:reported.Clear()
 $repo=[IO.Path]::GetFullPath((Join-Path $Root '../../..'))
 . (Get-VisualEngineScript (Join-Path $repo 'start.ps1')) -FunctionsOnly
+function Find-Claude { $fake }
 $display=@(Invoke-ProductTools $fake $node $brain $manifest)
 Check ($display.Count -eq 0 -and ($script:reported -join '|') -ceq 'claude/verified/none|doctor/running/none|doctor/verified/none') 'pinned numbered entry requires auth and publishes the checkup milestones'
 Mode 'doctor-failed'
 [IO.File]::WriteAllText((Join-Path $Output 'signed-in'),'client')
 $script:reported.Clear()
+function Request-SetupAnswer($Key,$Context,$Revision,$Binding) {
+    if ($Key -cne 'claude.checkup' -or $Context.reason -cne 'unverified') { throw 'FIXTURE_CLAUDE_CHOICE' }
+    return @{ action='later' }
+}
+$display=@(Invoke-ProductTools $fake $node $brain $manifest)
+Check ($display.Count -eq 0 -and ($script:reported -join '|') -ceq 'claude/verified/none|doctor/running/none|doctor/failed/unverified|doctor/paused/setup-paused' -and
+    $env:BRAIN_SETUP_CLAUDE_DEFERRED -ceq '1') 'failed native doctor reaches the owner choice and continues with deferred Claude'
+Mode 'machine-check-failed'
 $caught=$false
-try { Invoke-ProductTools $fake $node $brain $manifest } catch { $caught=$_.Exception.Message -ceq 'CLAUDE_CHECKUP_FAILED' }
-Check ($caught -and ($script:reported -join '|') -ceq 'claude/verified/none|doctor/running/none|doctor/failed/failed') 'numbered entry pauses after a failed checkup'
-"SUMMARY $script:passed/18 native Claude checks passed"
+try { Invoke-ProductTools $fake $node $brain $manifest } catch { $caught=$_.Exception.Message -ceq 'TOOLS_FAILED' }
+Check ($caught -and @(Calls).Count -eq 0) 'Claude deferral leaves other machine checks blocking'
+$env:BRAIN_SETUP_CLAUDE_DEFERRED=$null
+function Open-SetupProvider($Operation,$Provider,$Binding) {
+    if ($Provider -cne 'claude') { throw 'FIXTURE_PROVIDER' }
+    return @{ result='cancelled'; reason='cancelled' }
+}
+Mode 'success'
+$script:reported.Clear()
+$display=@(Invoke-ProductTools $fake $node $brain $manifest)
+Check ($display.Count -eq 0 -and ($script:reported -join '|') -ceq 'claude/paused/setup-paused|doctor/paused/setup-paused' -and
+    (@(Calls) -join '|') -ceq 'auth status') 'signed-out skip performs no provider launch and no hidden doctor'
+"SUMMARY $script:passed/20 native Claude checks passed"

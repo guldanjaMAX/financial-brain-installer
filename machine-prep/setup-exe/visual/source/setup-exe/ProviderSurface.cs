@@ -118,6 +118,7 @@ internal sealed class ProviderSurface
         internal ProviderOperation Request;
         internal ProviderCapability Capability;
         internal bool NavigationClaimed;
+        internal DateTimeOffset Deadline;
         internal readonly TaskCompletionSource<bool> Authorized = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         internal readonly CancellationTokenSource Lifetime = new CancellationTokenSource();
         internal readonly TaskCompletionSource<bool> Opened = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -155,27 +156,26 @@ internal sealed class ProviderSurface
             ProviderCapability cap;
             if (current != null || !capabilities.TryGetValue(operation.Operation, out cap) || !cap.Matches(operation))
                 return new VerifiedOperationResult(operation, "failed", "unavailable");
-            capabilities.Remove(operation.Operation);
-            lease = current = new Active { Request = operation, Capability = cap };
+            if (!cap.OpensOwnBrowser) capabilities.Remove(operation.Operation);
+            lease = current = new Active { Request = operation, Capability = cap,
+                Deadline = cap.OpensOwnBrowser ? now().AddMinutes(50) : cap.Deadline };
         }
-        var deadline = lease.Capability.Deadline - now();
+        var deadline = lease.Deadline - now();
         var result = new VerifiedOperationResult(operation, "failed", "failed");
         try {
-            if (deadline <= TimeSpan.Zero) return result = new VerifiedOperationResult(operation, "expired", "expired");
+            if (deadline <= TimeSpan.Zero) return result = Expired(operation);
             if (deadline > TimeSpan.FromHours(1)) return result;
             var expiry = Task.Delay(deadline, lease.Lifetime.Token);
             if (Opening != null) Opening(operation);
             Task<bool> browserReady = lease.Capability.OpensOwnBrowser ? lease.Authorized.Task : lease.Opened.Task;
             await Task.WhenAny(expiry, browserReady).ConfigureAwait(false);
             lease.Lifetime.Token.ThrowIfCancellationRequested();
-            if (!browserReady.IsCompleted || now() >= lease.Capability.Deadline)
-                return result = new VerifiedOperationResult(operation, "expired", "expired");
+            if (!browserReady.IsCompleted || now() >= lease.Deadline) return result = Expired(operation);
             if (!await browserReady.ConfigureAwait(false)) return result;
             Task<VerifiedOperationResult> proof = lease.Capability.Verify(operation, lease.Lifetime.Token);
             await Task.WhenAny(expiry, proof).ConfigureAwait(false);
             lease.Lifetime.Token.ThrowIfCancellationRequested();
-            if (!proof.IsCompleted || now() >= lease.Capability.Deadline)
-                return result = new VerifiedOperationResult(operation, "expired", "expired");
+            if (!proof.IsCompleted || now() >= lease.Deadline) return result = Expired(operation);
             var candidate = await proof.ConfigureAwait(false);
             if (candidate != null && candidate.Matches(operation)) result = candidate;
             return result;
@@ -188,6 +188,12 @@ internal sealed class ProviderSurface
             lock (gate) if (current == lease) current = null;
             window.Finish(result.Result == "verified");
         }
+    }
+
+    private static VerifiedOperationResult Expired(ProviderOperation operation)
+    {
+        return operation.Provider == "claude" ? new VerifiedOperationResult(operation, "failed", "timed-out") :
+            new VerifiedOperationResult(operation, "expired", "expired");
     }
 
     internal Task NavigateAsync(ProviderOperation operation, string value) { return ActivateAsync(operation, value, false); }
@@ -225,7 +231,7 @@ internal sealed class ProviderSurface
         lock (gate) {
             if (current == null || current.Request.Operation != operation || current.Request.Binding != binding ||
                 !Object.Equals(current.Request.Frame["request"], request) || current.Request.Mode != "browser" ||
-                current.Lifetime.IsCancellationRequested || now() >= current.Capability.Deadline) return false;
+                current.Lifetime.IsCancellationRequested || now() >= current.Deadline) return false;
             if (action == "cancel") { current.Lifetime.Cancel(); return true; }
             if (!ControlJson.Enum(action, "copy-link", "reopen")) return false;
             var controls = window as IProviderControls;

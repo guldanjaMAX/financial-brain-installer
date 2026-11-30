@@ -91,23 +91,42 @@ function Get-VisualClaudeAuthStatus([string]$Claude) {
     elseif ($status -ne 1) { Write-VisualClaudeStatus 'claude' 'failed' 'failed' }
     return $status
 }
-function Invoke-VisualClaudeLogin([string]$Claude) {
-    if (-not [IO.File]::Exists($Claude)) { throw 'CLAUDE_SIGN_IN_STOPPED' }
-    $result=Open-SetupProvider $env:BRAIN_SETUP_CLAUDE_OPERATION 'claude' $env:BRAIN_SETUP_CLAUDE_BINDING
-    if ($result.result -cne 'verified') { throw 'CLAUDE_SIGN_IN_STOPPED' }
+function Request-VisualClaudeRecovery([string]$Operation,[string]$Reason) {
+    Write-VisualClaudeStatus $Operation 'failed' $Reason
+    $context=@{reason=$Reason}
+    $reply=Request-SetupAnswer 'claude.checkup' $context 1 (Get-SetupBinding $context)
+    if ($reply.action -ceq 'later') { $env:BRAIN_SETUP_CLAUDE_DEFERRED='1' }
+    return $reply.action
+}
+function Invoke-VisualClaudeReadiness([string]$Claude) {
+    if ($env:BRAIN_SETUP_CLAUDE_DEFERRED -ceq '1') { return }
+    if ($Claude -and (Invoke-ClaudeAuthStatus $Claude) -eq 0) { return }
+    while ($true) {
+        $result=Open-SetupProvider $env:BRAIN_SETUP_CLAUDE_OPERATION 'claude' $env:BRAIN_SETUP_CLAUDE_BINDING
+        if ($result.result -ceq 'verified') { return }
+        if ($result.result -cne 'cancelled') {
+            if ((Request-VisualClaudeRecovery 'claude' 'unverified') -ceq 'open') { continue }
+        }
+        $env:BRAIN_SETUP_CLAUDE_DEFERRED='1'
+        Write-VisualClaudeStatus 'claude' 'paused' 'setup-paused'
+        return
+    }
 }
 function Invoke-InstallerDoctor([string]$Node,[string]$Brain,[string]$Manifest) {
-    Write-VisualClaudeStatus 'doctor' 'running'
-    try {
-        Import-VisualClaudeProcess
-        $result=[SetupClaudeProcess]::RunTools($Node,$Brain,$Manifest,(Get-Location).ProviderPath,120000)
-    } catch { $result='failed' }
-    if ($result -cne 'verified') {
-        $reason=if ($result -ceq 'timeout') { 'timed-out' } else { 'failed' }
-        Write-VisualClaudeStatus 'doctor' 'failed' $reason
-        throw 'CLAUDE_CHECKUP_FAILED'
+    Import-VisualClaudeProcess
+    while ($true) {
+        $deferred=$env:BRAIN_SETUP_CLAUDE_DEFERRED -ceq '1'
+        if (-not $deferred) { Write-VisualClaudeStatus 'doctor' 'running' }
+        $result=[SetupClaudeProcess]::RunInstallerTools($Node,$Brain,$Manifest,(Get-Location).ProviderPath,120000,(Find-Claude),$deferred)
+        if ($result -ceq 'verified') {
+            if ($deferred) { Write-VisualClaudeStatus 'doctor' 'paused' 'setup-paused' }
+            else { Write-VisualClaudeStatus 'doctor' 'verified' }
+            return
+        }
+        if ($deferred -or $result -cnotin @('timeout','claude-pending')) { throw 'TOOLS_FAILED' }
+        $reason=if ($result -ceq 'timeout') { 'timed-out' } else { 'unverified' }
+        if ((Request-VisualClaudeRecovery 'doctor' $reason) -ceq 'open') { Invoke-VisualClaudeReadiness (Find-Claude) }
     }
-    Write-VisualClaudeStatus 'doctor' 'verified'
 }
 function Get-VisualFlow {
     $path=Join-Path $env:BRAIN_SETUP_SESSION 'ui\flow.json'

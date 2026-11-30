@@ -17,7 +17,7 @@ function launch() {
   state = forms.reduce(state, { type: 'operations', run, allowedOperations: [{ view: 'claude', operation, provider: 'claude', mode: 'browser' }] });
   state = forms.reduce(state, { type: 'view', run, key: 'claude-open', workTick: 1 });
   assert.equal((render(state).match(/data-action="provider"/g) ?? []).length, 1);
-  assert.match(render(state), /Sign in to Claude/);
+  assert.match(render(state), /Connect Claude/);
   const click = { type: 'provider-open', operation };
   state = forms.reduce(state, click);
   assert.deepEqual(state.outbox, click);
@@ -33,7 +33,7 @@ test('browser close and timeout use attempt-bound actions in Setup', () => {
   assert.deepEqual(closed, { type: 'claude-action', operation, actionId, action: 'closed' });
   assert.deepEqual(forms.reduce(state, closed).outbox, closed);
   state = phase(state, 'closed', request);
-  assert.match(render(state), /Try again/);
+  assert.match(render(state), /Connect Claude/);
   assert.equal(forms.reduce(state, closed).outbox, null);
   state = phase(state, 'timeout');
   assert.match(render(state), /took too long/);
@@ -44,8 +44,10 @@ test('browser close and timeout use attempt-bound actions in Setup', () => {
 
 test('failure and malformed output never produce a sign-in tick', () => {
   const state = phase(launch(), 'failed');
-  assert.match(render(state), /Get help/);
-  assert.doesNotMatch(render(state), /Signed in/);
+  assert.match(render(state), /Claude not connected yet/);
+  assert.match(render(state), /Connect Claude/);
+  assert.match(render(state), /Continue without it/);
+  assert.doesNotMatch(render(state), /Claude is signed in/);
   assert.equal(forms.reduce(state, { type: 'claude-attempt', run, operation, actionId, step: 'failed', output: 'provider' }).fault, 'protocol');
 });
 
@@ -80,4 +82,24 @@ test('browser retry belongs to trusted page traffic and accepts only fixed actio
   assert.equal(validateMessage(request, { channel: 'page', pageVerified: true }).ok, true);
   assert.equal(validateMessage(request, { channel: 'control' }).ok, false);
   assert.equal(validateMessage({ ...request, action: 'approve' }, { channel: 'page', pageVerified: true }).ok, false);
+});
+
+test('the native operation is visible before browser authorization and can be deferred without opening it', () => {
+  let state = { ...forms.initial(), boot: { run }, lease, nextSeq: 1, view: 'working' };
+  state = forms.reduce(state, { type: 'operations', run, allowedOperations: [{ view: 'claude', operation, provider: 'claude', mode: 'browser' }] });
+  state = forms.reduce(state, { type: 'view', run, key: 'claude-open', workTick: 1 });
+  state = forms.reduce(state, open);
+  assert.equal(forms.viewKey(state), 'claude-open');
+  assert.match(render(state), /data-action="claude-defer"/);
+  const command = forms.actionMessage(state, 'claude-defer');
+  assert.deepEqual(command, { type: 'provider-control', operation, request, binding, action: 'cancel' });
+  assert.deepEqual(forms.reduce(state, command).outbox, command);
+  const choice = forms.reduce(state, { type: 'provider-open', operation });
+  assert.equal(forms.viewKey(choice), 'claude-wait');
+  assert.equal(choice.outbox.type, 'provider-open');
+  state = forms.reduce(state, { ...wire, type: 'operation-result', operation, request, binding, result: 'cancelled', reason: 'cancelled' });
+  state = forms.reduce(state, { ...wire, type: 'lease-ready', nextSeq: 2 });
+  assert.equal(state.nextSeq, 2);
+  assert.equal(state.view, 'working');
+  assert.equal(state.claudeSignedIn, false);
 });
