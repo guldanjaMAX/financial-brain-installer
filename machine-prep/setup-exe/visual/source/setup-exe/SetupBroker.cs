@@ -393,6 +393,8 @@ internal static class SetupCatalogue
                 valid = Identity(context["accountId"]) && Hostname(context["hostname"]) && Digests(context, "planDigest"); break;
             case "passkey.choice":
                 ControlJson.Fields(context, "hostname"); valid = Hostname(context["hostname"]); break;
+            case "google.choice":
+                ControlJson.Fields(context, "manifestIdentity"); valid = ControlJson.Digest(context["manifestIdentity"]); break;
             case "passkey.start":
                 ControlJson.Fields(context, "hostname", "attempt"); valid = Hostname(context["hostname"]) && Ids(context, "attempt"); break;
             case "connection.preview": case "connection.replace":
@@ -455,7 +457,7 @@ internal static class SetupCatalogue
                 return action == "submit" && ((IList)c["choices"]).Cast<Dictionary<string, object>>().Any(item => Object.Equals(item["id"], value));
             case "cloudflare.paid": return action == "paid" ? Object.Equals(value, true) :
                 ControlJson.Enum(action, "free", "decline", "switch") && value == null;
-            case "passkey.choice": return (action == "open" || action == "later") && value == null;
+            case "passkey.choice": case "google.choice": return (action == "open" || action == "later") && value == null;
             case "passkey.start": return action == "open" && value == null;
             case "model.choice": return action == "skip" ? ControlJson.Enum(value, "built-in") : action == "submit" && ControlJson.Enum(value, "paid-requested");
             case "answer.check": return action == "matched" ? Object.Equals(value, true) : action == "needs-help" && value == null;
@@ -1021,7 +1023,15 @@ internal sealed class SetupBroker : IDisposable
                     }));
                     break;
                 case "installation-finish":
-                    ControlJson.Fields(payload, "type", "run", "hostname", "operation", "files", "connection", "answerReceipt");
+                    if (payload.ContainsKey("claudeAction")) {
+                        ControlJson.Fields(payload, "type", "run", "hostname", "operation", "files", "connection", "answerReceipt", "google", "claudeAction");
+                        ControlJson.Require(ControlJson.Enum(payload["google"], "verified", "pending") &&
+                            ControlJson.Enum(payload["claudeAction"], "sign-in", "connect") &&
+                            ControlJson.Enum(payload["connection"], "loading"), "CONTROL_JOURNEY");
+                    } else if (payload.ContainsKey("google")) {
+                        ControlJson.Fields(payload, "type", "run", "hostname", "operation", "files", "connection", "answerReceipt", "google");
+                        ControlJson.Require(ControlJson.Enum(payload["google"], "verified", "pending"), "CONTROL_JOURNEY");
+                    } else ControlJson.Fields(payload, "type", "run", "hostname", "operation", "files", "connection", "answerReceipt");
                     ControlJson.Require(pending == null && SetupCatalogue.Hostname(payload["hostname"]) &&
                         (approvedHostname == null || Object.Equals(payload["hostname"], approvedHostname)) &&
                         ControlJson.Id(payload["operation"]) &&

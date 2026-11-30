@@ -8,6 +8,7 @@ $script:Reached = New-Object 'System.Collections.Generic.List[string]'
 $script:SetupSavedChoices=$null
 $script:SetupSavedState=$null
 $script:SetupModelNeedsConnectionRefresh=$false
+$script:ClaudeConnectionAction='Open 4-Connect-Claude.cmd.'
 # The product's setup CLI has no --limit. Keep its published interactive,
 # credential and lifecycle boundaries; constrain only its first ingest callback.
 $script:FirstFilesRunner = @'
@@ -546,6 +547,9 @@ function Invoke-InstallerKitOperation([string]$Operation,$InputData) {
     $settings=@{control=(Get-SetupClientOptions);operation=$Operation;input=$InputData}
     $settings.input.revision=$script:SetupSavedChoices.revision
     $settings.input.costRevision=Get-SetupScopeDigest 'cost'
+    if ($Operation -cin @('google','journey') -and $env:BRAIN_SETUP_OPTIONAL_LINKS -ceq '1') {
+        $settings.input.showPendingLinks=$true
+    }
     $payload=[Convert]::ToBase64String([Text.UTF8Encoding]::new($false).GetBytes((ConvertTo-SetupCanonical $settings)))
     $arguments=Get-FirstFilesProcessArguments 'operation' ''
     $result=Invoke-SetupControlChild $script:Node ($arguments + @('--kit-options',$payload))
@@ -679,7 +683,7 @@ function Get-VisualGoogleClient([string]$Folder) {
     }
     return $client
 }
-function Invoke-GoogleStep([string]$Folder, [scriptblock]$RunCommand) {
+function Invoke-GoogleStep([string]$Folder, [scriptblock]$RunCommand, [ref]$Pending) {
     $script:Reached.Add('google-file-check')
     if ($env:BRAIN_SETUP_SESSION) {
         # The numbered operation owns the explicit Google approval and its external-browser callback.
@@ -690,19 +694,25 @@ function Invoke-GoogleStep([string]$Folder, [scriptblock]$RunCommand) {
     }
     $client=Install-GoogleClient $Folder
     $script:Reached.Add('google-file-present')
-    if (-not (Show-YesNo 'Allow the supplied app to connect only your Google Drive, Gmail and Calendar? Your Workspace administrator may need to approve it. This connects access; adding and checking records is a separate step.')) { throw 'GOOGLE_NOT_APPROVED' }
+    if (-not (Show-YesNo 'Connect Google Drive, Gmail and Calendar now? Choose No to connect Google later.')) {
+        if ($Pending) { $Pending.Value=$true }
+        return
+    }
     Confirm-Private 'Google will open. Client: choose your approved account and approve the stated access yourself (about 5 to 15 minutes; administrator preparation may take longer).'
     & $RunCommand @('connect','google','--manifest',$script:Manifest,'--client-json',$client,'--scopes','drive,gmail,calendar')
 }
-function Invoke-ClaudeStep([scriptblock]$RunCommand) {
+function Invoke-ClaudeStep([scriptblock]$RunCommand, [ref]$Pending) {
     $script:Reached.Add('claude-preview')
     if ($env:BRAIN_SETUP_SESSION) {
-        Invoke-VisualConnectionStep
+        if ((Invoke-VisualConnectionStep) -ceq 'pending' -and $Pending) { $Pending.Value=$true }
         return
     }
     & $RunCommand @('mcp-config', $script:Manifest)
     $script:Reached.Add('claude-approval')
-    if (-not (Show-YesNo 'Review the connection preview in this window. Does it match your expected Brain, and do you approve these local Claude connection changes? Choose No for anything unexpected.')) { throw 'CLAUDE_NOT_APPROVED' }
+    if (-not (Show-YesNo 'Review the connection preview. Choose Yes only if it matches your Brain and you approve these changes. Choose No to connect Claude later.')) {
+        if ($Pending) { $Pending.Value=$true }
+        return
+    }
     $script:Reached.Add('claude-apply')
     & $RunCommand @('mcp-config', $script:Manifest, '--apply')
 
@@ -1087,10 +1097,13 @@ function Invoke-VisualConnectionStep {
     $receipt=Invoke-InstallerKitOperation 'connection' @{identity=$identity}
     $status=Get-SetupField $receipt 'status'
     $configured=Get-SetupField $receipt 'configured'
+    if ($status -ceq 'pending' -and (Get-SetupField $receipt 'manifestIdentity') -ceq $identity.manifestIdentity -and
+        (Get-SetupField $receipt 'reason') -ceq 'claude-connection-pending') { return 'pending' }
     if ((Get-SetupField $receipt 'manifestIdentity') -cne $identity.manifestIdentity -or
         ($status -cne 'verified' -and ($status -cne 'pending' -or $configured -isnot [bool] -or -not $configured))) {
         throw 'CLAUDE_CONNECTION_UNVERIFIED'
     }
+    if ($status -ceq 'pending') { return 'pending' }
 }
 function Finish-Creation {
     $script:Stage = 'finish-setup'
@@ -1187,6 +1200,7 @@ function Invoke-NumberedFlow([int]$First, [scriptblock]$RunStage, [scriptblock]$
         $refresh=$env:BRAIN_SETUP_SESSION -and $number -eq 4 -and $script:SetupModelNeedsConnectionRefresh
         if (-not $refresh -and $script:Run -and (Test-Path -LiteralPath (Join-Path $script:Run $done[$number]))) {
             foreach ($previous in 1..$number) {
+                if ($previous -eq 3 -and $number -eq 4 -and -not (Test-Path -LiteralPath (Join-Path $script:Run $done[3]))) { continue }
                 $path=Join-Path $script:Run $done[$previous]
                 $null=Assert-LocalPath $path
                 $expected=if ($previous -eq 1) { 'Preparation completed; this is not setup or release acceptance.' } else { 'This stage returned exit zero; live acceptance is separate.' }
@@ -1223,7 +1237,7 @@ function Invoke-NumberedFlow([int]$First, [scriptblock]$RunStage, [scriptblock]$
         $items=Get-SetupField $receipt 'pendingItems'
         $canFinish=$status -ceq 'pending' -and $finishAllowed -is [bool] -and $finishAllowed -and
             ($items -is [Collections.IList]) -and $items.Count -gt 0 -and
-            @($items | Where-Object { $_ -cnotin @('first-files','first-answer','claude') }).Count -eq 0
+            @($items | Where-Object { $_ -cnotin @('first-files','first-answer','claude','google') }).Count -eq 0
         if ((Get-SetupField $receipt 'manifestIdentity') -cne $script:SetupSavedState.identity.manifestIdentity -or
             ($status -cne 'verified' -and -not $canFinish)) { throw 'SETUP_JOURNEY_PENDING' }
         $remaining=Get-SetupField $receipt 'remainingFiles'
@@ -1236,7 +1250,19 @@ function Invoke-NumberedFlow([int]$First, [scriptblock]$RunStage, [scriptblock]$
         return
     }
     Start-RemainingFirstFiles
-    & $OpenSession
+    $pendingLinks=@()
+    if (-not (Test-Path -LiteralPath (Join-Path $script:Run $done[3]) -PathType Leaf)) {
+        $pendingLinks+=@('Connect Google to finish. Open 3-Connect-Google.cmd.')
+    }
+    $claudePending=-not (Test-Path -LiteralPath (Join-Path $script:Run $done[4]) -PathType Leaf)
+    if ($claudePending) {
+        $pendingLinks+=@('Connect Claude to finish. '+$script:ClaudeConnectionAction)
+    }
+    if ($pendingLinks.Count) {
+        Write-Host 'Still to do'
+        foreach ($line in $pendingLinks) { Write-Host $line }
+    }
+    if (-not $claudePending) { & $OpenSession }
 }
 function Invoke-NumberedStage([int]$CurrentStep) {
     $script:Stage='number-'+$CurrentStep
@@ -1282,11 +1308,19 @@ function Invoke-NumberedStage([int]$CurrentStep) {
                 return
             }
         }
+        $pending=$false
+        $googlePending=[ref]$pending
         Invoke-GoogleStep $script:Run {
             param([string[]]$Arguments)
             if ($env:BRAIN_SETUP_SESSION) {
                 $receipt=Invoke-InstallerKitOperation 'google' @{identity=$script:SetupSavedState.identity;scopes='drive,gmail,calendar';
                     clientPath=$Arguments[5];clientDigest=$script:Pins['google-desktop-client.json']}
+                if ((Get-SetupField $receipt 'status') -ceq 'pending' -and
+                    (Get-SetupField $receipt 'reason') -ceq 'google-connection-pending' -and
+                    (Get-SetupField $receipt 'manifestIdentity') -ceq $script:SetupSavedState.identity.manifestIdentity) {
+                    $googlePending.Value=$true
+                    return
+                }
                 if ((Get-SetupField $receipt 'status') -cne 'verified' -or
                     (Get-SetupField $receipt 'scopes') -cne 'drive,gmail,calendar') { throw 'GOOGLE_CONNECT_FAILED' }
             } else {
@@ -1295,23 +1329,34 @@ function Invoke-NumberedStage([int]$CurrentStep) {
                 $script:NativeExit=$global:LASTEXITCODE
                 if ($script:NativeExit -ne 0) { throw 'GOOGLE_CONNECT_FAILED' }
             }
-        }
+        } $googlePending
+        if ($pending) { return }
         Save-Stage 'GOOGLE-CONNECTED.txt'
     } else {
         $script:FailureNext = 'Preserve this folder and ask your installer to review the connection preview before retrying number 4.'
         if (-not (Test-Path -LiteralPath (Join-Path $script:Run 'NUMBER-2-DONE.txt') -PathType Leaf)) { throw 'CREATE_CHECKS_INCOMPLETE' }
         if (-not $env:BRAIN_SETUP_SESSION) { Write-Host 'Number 4: reviewing and connecting Claude (about 2 to 5 minutes).' }
         Confirm-Private 'This preview can show local account labels. Client: keep sharing off until you decide it is safe to show the preview (about 1 minute).'
-        if (-not (Test-Path -LiteralPath (Join-Path $script:Run 'GOOGLE-CONNECTED.txt') -PathType Leaf)) { throw 'GOOGLE_CHECKS_INCOMPLETE' }
         if ($env:BRAIN_SETUP_SESSION) {
             $status=Invoke-InstallerKitOperation 'stage-status' @{stage='connection';identity=$script:SetupSavedState.identity;refreshRequired=$script:SetupModelNeedsConnectionRefresh}
+            if ((Get-SetupField $status 'status') -ceq 'pending' -and
+                (Get-SetupField $status 'reason') -ceq 'claude-sign-in-pending' -and
+                (Get-SetupField $status 'manifestIdentity') -ceq $script:SetupSavedState.identity.manifestIdentity) { return }
             if (-not $script:SetupModelNeedsConnectionRefresh -and (Get-SetupField $status 'status') -ceq 'verified' -and
                 (Get-SetupField $status 'manifestIdentity') -ceq $script:SetupSavedState.identity.manifestIdentity) {
                 Save-Stage 'CLAUDE-CONNECTED.txt'
                 return
             }
+        } else {
+            $claude=Find-Claude
+            if (-not $claude -or (Invoke-ClaudeAuthStatus $claude) -ne 0) {
+                $script:ClaudeConnectionAction=if ($claude) { 'Open Claude Code and sign in.' } else { 'Open Financial Brain Setup to connect Claude.' }
+                return
+            }
         }
-        Invoke-ClaudeStep $runner
+        $pending=$false
+        Invoke-ClaudeStep $runner ([ref]$pending)
+        if ($pending) { return }
         Save-Stage 'CLAUDE-CONNECTED.txt'
     }
 }
@@ -1331,7 +1376,11 @@ try {
     $script:Node=(Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
     Invoke-NumberedFlow $Step { param($Number) Invoke-NumberedStage $Number } {
         $claude=Find-Claude
-        if (-not $claude) { $script:FailureNext='Run Financial Brain Setup again from financialbrain.ai/install'; throw 'CLAUDE_MISSING' }
+        if (-not $claude -or (Invoke-ClaudeAuthStatus $claude) -ne 0) {
+            $action=if ($claude) { 'Open Claude Code and sign in.' } else { 'Open Financial Brain Setup to connect Claude.' }
+            Write-Host ('Connect Claude to finish. '+$action)
+            return
+        }
         Write-Host 'Opening Claude: Default (Claude asks before each change; not automatic) (about 1 minute).'
         Open-Claude $claude $ClaudeModel
     }

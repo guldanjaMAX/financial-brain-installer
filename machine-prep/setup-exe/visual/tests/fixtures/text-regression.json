@@ -9,6 +9,6 @@
     "machine-prep/setup-exe/build.ps1": "891e1d989f8bc7eb1088bb4e8d03f810cf0370e0909f7bc0d4c3d092acf1ad3b",
     "machine-prep/setup-exe/self-test.ps1": "c5246c42ccf4f52f6478c9dd61a31ebf351aeb6239dc4ec84ef048988b824698",
     "machine-prep/setup-exe/setup-exe-smoke.ps1": "fac3ccc197d98b3cfdfe90bfea8a80fd866b04fb0179d70973f2f9128dd13787",
-    "machine-prep/setup-exe/setup.ps1": "b6c0edae3436ccc8584d53d9675daf1fc793ee8baaa188b503c8155a6fc7fe6f"
+    "machine-prep/setup-exe/setup.ps1": "9b2c6e22a13ef16de92b952160fb32d5968c8e72fa6f15665bda9168d08fc25c"
   }
 }

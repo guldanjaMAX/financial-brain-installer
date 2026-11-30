@@ -91,6 +91,7 @@
     'host.approve': [{ accountId: id, hostname, planDigest: digest }, approve],
     'passkey.choice': [{ hostname }, { open: nil, later: nil, pause: nil }],
     'passkey.start': [{ hostname, attempt: id }, { open: nil, pause: nil }],
+    'google.choice': [{ manifestIdentity: digest }, { open: nil, later: nil, pause: nil }],
     'model.choice': [cost, { skip: oneOf('built-in'), submit: oneOf('paid-requested'), pause: nil }],
     'connection.preview': [preview, approve],
     'connection.replace': [preview, approve],
@@ -113,7 +114,7 @@
   const reason = value => fields(value, { id: wireReason, text: label });
   const bootFields = {
     type: oneOf('boot'), run: id, build, catalog: digest,
-    catalogue: value => fields(value, { promptKeys: arrayOf(key => typeof key === 'string' && Object.hasOwn(rules, key), 28, 1),
+    catalogue: value => fields(value, { promptKeys: arrayOf(key => typeof key === 'string' && Object.hasOwn(rules, key), Object.keys(rules).length, 1),
       disclosures: arrayOf(disclosure, 64), doctorStates: arrayOf(doctorState, 32), reasons: arrayOf(reason, 64) }) &&
       new Set(value.promptKeys).size === value.promptKeys.length &&
       new Set(value.disclosures.map(entry => entry.digest)).size === value.disclosures.length &&
@@ -237,6 +238,7 @@
       lastSeq: pending.seq, error: null, view: 'working', stageTick: state.now };
     if (message.outcome === 'invalid') return pause(next);
     if (message.outcome === 'paused' || submitted.action === 'pause' || submitted.action === 'help' || submitted.action === 'needs-help') return pause(next, 'paused');
+    if (message.outcome === 'declined' && pending.key === 'connection.preview' && submitted.action === 'decline') return next;
     if (message.outcome !== 'accepted' || ['decline', 'free'].includes(submitted.action)) return { ...next,
       view: pending.key === 'cloudflare.paid' && submitted.action === 'free' ? 'plan-stop' : 'paused' };
     switch (pending.key) {
@@ -438,7 +440,10 @@
       case 'installation-finish': {
         if (!fields(message, { type: oneOf('installation-finish'), run: id, hostname, operation: id,
           files: oneOf('skipped', 'empty', 'indexed', 'loading', 'partial', 'unconfirmed'),
-          connection: oneOf('verified', 'loading'), answerReceipt: nullable(id) })) return pause(state);
+          connection: oneOf('verified', 'loading'), answerReceipt: nullable(id),
+          ...(Object.hasOwn(message, 'google') ? { google: oneOf('verified', 'pending') } : {}),
+          ...(Object.hasOwn(message, 'claudeAction') ? { claudeAction: oneOf('sign-in', 'connect') } : {}) }) ||
+          (Object.hasOwn(message, 'claudeAction') && (message.connection !== 'loading' || !message.google))) return pause(state);
         if (state.pending || (message.answerReceipt !== null &&
             (message.answerReceipt !== state.verifiedAnswer || message.connection !== 'verified')) ||
             !state.operations.some(item => item.operation === message.operation && item.view === 'finish')) return state;
@@ -800,11 +805,16 @@
       partial: 'Some first files could not be loaded.',
       unconfirmed: 'Setup could not confirm the first files. You can check them after opening your Brain.',
     };
+    const pending = [];
+    if (proof.connection === 'loading') pending.push(proof.claudeAction === 'connect' ?
+      'Connect Claude to finish. Open 4-Connect-Claude.cmd.' : 'Connect Claude to finish. Open Claude Code and sign in.');
+    if (proof.google === 'pending') pending.push('Connect Google to finish. Open 3-Connect-Google.cmd.');
     return list([
       files[proof.files],
-      proof.answerReceipt ? 'The first answer was checked against the cited public test note.' : 'The first answer check is still loading.',
-      proof.connection === 'verified' ? 'The Claude connection was checked.' : 'The Claude connection check is still loading.',
-    ]);
+      proof.answerReceipt ? 'The first answer was checked against the cited public test note.' :
+        proof.connection === 'verified' ? 'The first answer check is still loading.' : 'The first answer check is waiting for Claude.',
+      ...(proof.connection === 'verified' ? ['The Claude connection was checked.'] : []),
+    ]) + (pending.length ? '<h3>Still to do</h3>' + list(pending) : '');
   }
 
   function promptBody(state) {

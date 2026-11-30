@@ -133,6 +133,11 @@
       "context": { "costRevision": "digest" },
       "actions": { "skip": "builtIn", "submit": "paidRequested", "pause": "null" }
     },
+    "google.choice": {
+      "kind": "status action", "actor": "client", "copy": "Connect Google now or save the step for later.",
+      "context": { "manifestIdentity": "digest" },
+      "actions": { "open": "null", "later": "null", "pause": "null" }
+    },
     "connection.preview": {
       "kind": "review", "actor": "client", "copy": "Review the proposed connection changes.",
       "context": { "manifestIdentity": "digest", "previewDigest": "digest", "summary": "connectionChanges" },

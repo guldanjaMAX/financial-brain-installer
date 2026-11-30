@@ -374,6 +374,7 @@ public sealed class VisualHost : Form
                 }, opensOwnBrowser: true));
             broker.Start();
             environment.Add("BRAIN_SETUP_SESSION", root);
+            environment.Add("BRAIN_SETUP_OPTIONAL_LINKS", "1");
             environment.Add("BRAIN_SETUP_PARENT_PID", Process.GetCurrentProcess().Id.ToString(CultureInfo.InvariantCulture));
             environment.Add("BRAIN_SETUP_CONTROL_PIPE", broker.PipeName);
             environment.Add("BRAIN_SETUP_PROVIDER_PIPE", broker.NavigationPipeName);

@@ -1461,6 +1461,18 @@
       "now": "We’ll wait here. Review the account and read access, then come back.",
       "next": "Pause sharing and remote control before private approvals."
     },
+    "google.choice": {
+      "actor": "client",
+      "stage": "Connect Google",
+      "time": "About 5–15 min",
+      "title": "Connect Google now?",
+      "now": "Review read access to Drive, Gmail and Calendar in your browser.",
+      "next": "Pause sharing and remote control before private approvals.",
+      "actions": {
+        "open": "Connect Google",
+        "later": "Connect later"
+      }
+    },
     "connection.preview": {
       "actor": "client",
       "stage": "Connect Claude",
@@ -1470,7 +1482,7 @@
       "next": "",
       "actions": {
         "approve": "Connect this Brain",
-        "decline": "Pause"
+        "decline": "Connect later"
       }
     },
     "connection.replace": {

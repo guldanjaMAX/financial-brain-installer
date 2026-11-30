@@ -2,7 +2,7 @@
   "schema": 1,
   "files": {
     "setup.ps1": {
-      "sha256": "b6c0edae3436ccc8584d53d9675daf1fc793ee8baaa188b503c8155a6fc7fe6f",
+      "sha256": "9b2c6e22a13ef16de92b952160fb32d5968c8e72fa6f15665bda9168d08fc25c",
       "hooks": [
         {
           "id": "claude-status",
@@ -36,13 +36,13 @@
           "id": "setup-complete",
           "kind": "after",
           "anchor": "    Open-NumberOne $kit",
-          "code": "    $null=Write-VisualEvent 'launcher-done'",
+          "code": "    $null=Write-VisualEvent 'launcher-done' -AllowPendingConnections",
           "count": 1
         }
       ]
     },
     "start.ps1": {
-      "sha256": "d9de3993bf0f57e3e4852785ba60fb52d3bb6e741dd75cd733a46ee3b34e33de",
+      "sha256": "126a05a893bd54c3c2f58893df6f5d627a339b7d0f7245ceed672f48ca4d89a0",
       "hooks": [
         {
           "id": "claude-status",
@@ -61,7 +61,7 @@
       ]
     },
     "steps.ps1": {
-      "sha256": "3e4ff86e1b60c6a48f8d2b0a89792914deafe2682335b63ebc381be4241acc7c",
+      "sha256": "d7d8da51bdf0ad72086dc0d83ee479058fd08d622aaa2b47d39e6e6a08518b8d",
       "hooks": [
         {
           "id": "first-check-wait",
@@ -87,14 +87,14 @@
         {
           "id": "google",
           "kind": "after",
-          "anchor": "function Invoke-GoogleStep([string]$Folder, [scriptblock]$RunCommand) {",
+          "anchor": "function Invoke-GoogleStep([string]$Folder, [scriptblock]$RunCommand, [ref]$Pending) {",
           "code": "    $null=Write-VisualEvent 'google'",
           "count": 1
         },
         {
           "id": "claude-connection",
           "kind": "after",
-          "anchor": "function Invoke-ClaudeStep([scriptblock]$RunCommand) {",
+          "anchor": "function Invoke-ClaudeStep([scriptblock]$RunCommand, [ref]$Pending) {",
           "code": "    $null=Write-VisualEvent 'connect-claude'",
           "count": 1
         },

@@ -73,7 +73,7 @@ function New-VisualEvent([string]$Id,[int]$Sequence,[string[]]$Completed) {
         step=$Id;minutes=$minutes;state=$screen.state;message=$screen.message;
         completed=@($Completed);actions=@($screen.actions)}
 }
-function Write-VisualEvent([string]$Id,[string]$Complete='') {
+function Write-VisualEvent([string]$Id,[string]$Complete='', [switch]$AllowPendingConnections) {
     if (-not (Test-VisualSession)) { return $null }
     Assert-VisualEmittable $Id
     $path=Join-Path $env:BRAIN_SETUP_SESSION 'events.jsonl'
@@ -86,6 +86,12 @@ function Write-VisualEvent([string]$Id,[string]$Complete='') {
     if ($Complete) {
         if (@((Get-VisualFlow).steps | Where-Object { $_.id -ceq $Complete }).Count -ne 1) { throw 'VISUAL_STEP_UNKNOWN' }
         if ($completed -cnotcontains $Complete) { $completed+=@($Complete) }
+    }
+    if ($AllowPendingConnections -and $Id -ceq 'launcher-done' -and
+        ($completed -cnotcontains 'google' -or $completed -cnotcontains 'claude')) {
+        if (@('tools','kit','create' | Where-Object { $completed -cnotcontains $_ }).Count) { throw 'VISUAL_DONE_INCOMPLETE' }
+        # The checked product Finish receipt is already projected by the broker.
+        return $null
     }
     $event=New-VisualEvent $Id $sequence $completed
     $line=($event | ConvertTo-Json -Depth 5 -Compress)+[Environment]::NewLine
