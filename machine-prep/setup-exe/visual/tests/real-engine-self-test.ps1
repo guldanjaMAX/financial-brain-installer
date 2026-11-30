@@ -53,6 +53,14 @@ function Show-PasskeyChoice([switch]$OfferSetup) {
     if ($OfferSetup) { return 'create' }
     return 'verified'
 }
+# Numbered stage 4 now checks local Claude sign-in before preview and approval.
+# Model that prerequisite explicitly so the green flow reaches the real connect stage on every host.
+function Find-Claude { return 'fixture-claude.exe' }
+function Invoke-ClaudeAuthStatus([string]$Claude) {
+    if ($Claude -cne 'fixture-claude.exe') { throw 'UNEXPECTED_FIXTURE_CLAUDE' }
+    $script:ClaudeAuthChecks++
+    return $script:ClaudeAuthExit
+}
 function Read-VisualReply { throw 'TEXT_PATH_UNEXPECTED_VISUAL_REPLY' }
 # The real picker runs; doubles implement only its native dialog edges and never show a window.
 function New-Object([string]$TypeName) {
@@ -85,6 +93,7 @@ function Get-ProductPlan([string]$Intent) {
 function Get-ReadinessSeconds { return [double]$script:Clock }
 function Invoke-HealthCommand([double]$Seconds) {
     $script:HealthCalls++;$script:HealthBudgets+=@($Seconds);$script:Clock+=$script:HealthAdvance
+    $script:Calls.Add('health')
     return $script:HealthReady
 }
 function Start-Sleep([int]$Seconds) { $script:Sleeps++;$script:Clock+=$Seconds }
@@ -105,6 +114,7 @@ function New-Run {
     $script:SelectedFolder=Join-Path $env:HOME 'chosen-files';$null=New-Item -ItemType Directory -Path $script:SelectedFolder -Force
     $script:Calls.Clear();$script:Reached.Clear();$script:NativeConfirms=0;$script:ReplyCalls=0;$script:PickerCalls=0;$script:Disposes=0;$script:LocalChecks=0
     $script:HealthCalls=0;$script:HealthBudgets=@();$script:HealthAdvance=1;$script:HealthReady=$true;$script:Clock=0;$script:Sleeps=0
+    $script:ClaudeAuthChecks=0;$script:ClaudeAuthExit=0
     $script:Reply='continue';$script:RejectQuestion='';$script:PickerCancel=$false;$script:FailMode='';$script:NodeCalls=0;$script:NoteOpens=0;$script:OpenedNote=''
     # Native child boundary double: in-process only. No node, shell, browser or credential helper can run.
     $script:Node={
@@ -129,7 +139,10 @@ New-Run
 Run-Numbered
 Check ($script:PickerCalls -eq 1 -and $script:Disposes -eq 2 -and $script:ReplyCalls -eq 0 -and $script:NativeConfirms -ge 6) 'one-real-picker-and-original-native-approvals'
 Check ($script:Reached.Contains('bounded-setup-command') -and $script:Reached.Contains('google-wizard-file-present') -and $script:NodeCalls -ge 5) 'real-numbered-stages-reached-only-fixture-child-boundaries'
-Check ($script:Calls.Contains('remaining') -and $script:Calls.Contains('open') -and $script:HealthCalls -eq 1) 'green-numbered-flow-reaches-open-after-health-and-all-stages'
+Check ($script:HealthCalls -eq 1 -and $script:ClaudeAuthChecks -eq 1 -and $script:Reached.Contains('claude-apply') -and
+    (Test-Path -LiteralPath (Join-Path $script:Run 'CLAUDE-CONNECTED.txt') -PathType Leaf) -and
+    $script:Calls.IndexOf('health') -lt $script:Calls.IndexOf('remaining') -and
+    $script:Calls.IndexOf('remaining') -lt $script:Calls.IndexOf('open')) 'green-numbered-flow-reaches-open-after-health-and-all-stages'
 $state=Get-Content (Join-Path $script:Run 'CREATE-STARTED.json') -Raw | ConvertFrom-Json
 Check (@($state.arguments).Count -eq 7 -and $state.arguments[5] -ceq '--path' -and $state.arguments[6] -ceq $script:SelectedFolder) 'exact-one-folder-forwarded-in-original-saved-arguments'
 $script:NodeCalls=0;$script:Calls.Clear()
@@ -175,6 +188,12 @@ Check ($caught -and $script:Reached.Contains('google-file-present') -and -not (T
 New-Run;$script:FailMode='--apply';$caught=$false
 try { Run-Numbered } catch { $caught=$_.Exception.Message -ceq 'PRODUCT_STEP_FAILED' }
 Check ($caught -and $script:Reached.Contains('claude-apply') -and -not (Test-Path (Join-Path $script:Run 'CLAUDE-CONNECTED.txt')) -and -not $script:Calls.Contains('open')) 'failed-Claude-apply-never-marks-complete'
+New-Run;$script:ClaudeAuthExit=1
+$pendingOutput=@(Run-Numbered 6>&1 | ForEach-Object { $_.ToString() })
+Check ($script:ClaudeAuthChecks -eq 1 -and -not $script:Reached.Contains('claude-preview') -and
+    -not (Test-Path -LiteralPath (Join-Path $script:Run 'CLAUDE-CONNECTED.txt')) -and
+    $script:Calls.Contains('remaining') -and -not $script:Calls.Contains('open') -and
+    $pendingOutput -ccontains 'Connect Claude to finish. Open Claude Code and sign in.') 'signed-out-Claude-stays-pending-without-opening'
 # Hash and anchor rejection are tested on private copies, then followed by the real green compiler.
 $env:BRAIN_SETUP_SESSION=$sessionRoot
 $drift=Join-Path $env:HOME 'start.ps1'

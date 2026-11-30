@@ -1,10 +1,10 @@
 {
   "schema": 1,
   "files": {
-    "app.css": "87a0bd11306605d636fcca6deba647530a74f53195b5b98f3ddb5cf179e4db30",
+    "app.css": "4ec98e3e73223c4b6eedad7058908fa82fd2b730a57e9bc9e455465622d53c2b",
     "app.js": "0b4f6ac3645f38fe79bac62567a7c8a2d56b4d6bb78258be2dbbf497342ab9b2",
     "flow.json": "0cf7041affda6288d6dc9775243f16e49e2a78ec5a77e516d83a8d6c9ef21d3f",
-    "index.html": "9a8d6c2c149a9f34479846a08566952e2e876438c7ad2fc66c4249daafbe6add",
+    "index.html": "be00defe50a003a2ce91d3981bda7c3617f863c1ca9211a7a9174bd6508fa876",
     "media/claude-authorize-poster.png": "b7b97b7e0e99de1d3a80a687c3a6195024f190041afb1118586c5e10abb44ffa",
     "media/claude-authorize.webp": "c8c318a6b5a4ad44d70226ae843a2da8fb91719a50f6f63d9bc6162774f79b13",
     "media/claude-poster.png": "009b5c0636e6b4ba514cafb6819252cea5d7edea2de6e3fbe4a887efacacc9b5",

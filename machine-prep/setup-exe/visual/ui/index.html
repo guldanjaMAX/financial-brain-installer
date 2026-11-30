@@ -22,7 +22,10 @@
         </svg>
         Financial Brain
       </div>
-      <div class="secure"><svg width="13" height="15" viewBox="0 0 14 16" fill="none" aria-hidden="true"><rect x="1.5" y="7" width="11" height="8" rx="2" stroke="currentColor" stroke-width="1.4"/><path d="M4 7V5a3 3 0 0 1 6 0v2" stroke="currentColor" stroke-width="1.4"/></svg>Private setup</div>
+      <div class="topbar-actions">
+        <div class="secure"><svg width="13" height="15" viewBox="0 0 14 16" fill="none" aria-hidden="true"><rect x="1.5" y="7" width="11" height="8" rx="2" stroke="currentColor" stroke-width="1.4"/><path d="M4 7V5a3 3 0 0 1 6 0v2" stroke="currentColor" stroke-width="1.4"/></svg>Private setup</div>
+        <button id="help-entry" class="secondary" type="button" data-action="help-panel" disabled>Get help</button>
+      </div>
     </header>
     <div class="layout">
     <ol class="phases" id="phases" aria-label="Setup stages"></ol>
@@ -44,7 +47,6 @@
     <section id="help-panel" aria-labelledby="help-title" hidden></section>
     </div>
     <footer>
-      <button id="help-entry" class="secondary" type="button" data-action="help-panel" disabled>Get help</button>
       <details class="setup-status"><summary>More</summary>
       <details id="timing" hidden>
         <summary>Setup timing and status</summary>

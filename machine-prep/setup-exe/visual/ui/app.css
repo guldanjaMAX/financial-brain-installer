@@ -43,6 +43,7 @@ button:disabled, fieldset:disabled button { cursor: default; opacity: .58; }
   line-height: 1.3;
 }
 .brand-icon { inline-size: 2.125rem; block-size: 2.125rem; flex: none; }
+.topbar-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; }
 .secure { display: flex; align-items: center; gap: .4375rem; color: var(--muted); font-size: 1rem; }
 .secure svg { color: var(--accent); flex: none; }
 .layout { max-inline-size: 42.5rem; margin-inline: auto; padding-block: 1.75rem 1.625rem; }
@@ -194,10 +195,6 @@ footer {
   max-inline-size: 42.5rem;
   margin-inline: auto;
   border-top: 1px solid var(--line);
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: .75rem 1.5rem;
   padding-block: 1.125rem;
   color: var(--muted);
   font-size: 1rem;
