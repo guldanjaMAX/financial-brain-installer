@@ -521,6 +521,10 @@ internal sealed class SetupBroker : IDisposable
     private ProcessIdentity navigationPeer;
     private int sequence;
     private bool paused, listening, completed;
+    private bool handoffStarted;
+    private string pauseReason;
+    internal bool HandoffStarted { get { lock (gate) return handoffStarted; } }
+    internal string PauseReason { get { lock (gate) return pauseReason; } }
     private Dictionary<string, object> lastStatus, lastHeartbeat;
     internal Dictionary<string, object> LatestHeartbeat() { lock (gate) return lastHeartbeat; }
     internal bool Completed { get { lock (gate) return completed && !paused; } }
@@ -671,6 +675,7 @@ internal sealed class SetupBroker : IDisposable
         lock (gate) {
             if (paused) return;
             paused = true;
+            pauseReason = reason;
             active = null; next = null; navigationPeer = null; operation = wranglerCallback = null;
             if (pending != null) pending.Reply.TrySetCanceled();
             pending = null;
@@ -722,6 +727,8 @@ internal sealed class SetupBroker : IDisposable
                     Object.Equals(hello["producer"], next.Role), "CONTROL_HELLO");
                 previous = active;
                 owner = active = new Lease { Producer = next, Pipe = pipe };
+                // Mark before writing: a failed write can still have delivered the grant.
+                handoffStarted = true;
                 next = null;
                 lastStatus = lastHeartbeat = null;
                 ack = ControlJson.Obj("v", 2, "type", "hello-ack", "run", Run, "build", Build, "catalog", Catalog,

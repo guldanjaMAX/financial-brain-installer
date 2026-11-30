@@ -81,18 +81,27 @@ internal sealed class NativeHelpAction
 {
     private readonly SetupHelp sender;
     private readonly string build, stage, reason, checkpoint;
+    private readonly string[] launcherLog;
     private HelpEnvelope last;
     internal string CopyText { get { return last == null ? "" : last.CopyText; } }
-    internal NativeHelpAction(SetupHelp sender, string build, string stage, string reason, string checkpoint)
+    internal NativeHelpAction(SetupHelp sender, string build, string stage, string reason, string checkpoint, string[] launcherLog = null)
     {
         this.sender = sender; this.build = build; this.stage = stage; this.reason = reason; this.checkpoint = checkpoint;
+        this.launcherLog = launcherLog;
+    }
+    internal string Draft()
+    {
+        if (last == null)
+            last = new HelpEnvelope(Guid.NewGuid().ToString("N"), "", build, stage, reason, checkpoint, 1, launcherLog);
+        return last.CopyText;
     }
     internal Task<DeliveryReceipt> SendAsync(string replyTo, CancellationToken cancellation)
     {
         if (cancellation.IsCancellationRequested) return Task.FromResult(new DeliveryReceipt(null, "cancelled"));
         replyTo = (replyTo ?? "").Trim();
         if (last == null || last.ReplyTo != replyTo)
-            last = new HelpEnvelope(Guid.NewGuid().ToString("N"), replyTo, build, stage, reason, checkpoint, 1);
+            last = new HelpEnvelope(last != null && last.ReplyTo == "" ? last.RequestId : Guid.NewGuid().ToString("N"),
+                replyTo, build, stage, reason, checkpoint, 1, launcherLog);
         return sender.SendAsync(last, cancellation);
     }
     internal static Task<DeliveryReceipt> SendAsync(SetupHelp sender, HelpEnvelope note, CancellationToken cancellation)
@@ -101,10 +110,73 @@ internal sealed class NativeHelpAction
     }
 }
 
+// Display only. The kit still verifies all packages, state and identity before resuming.
+internal static class NativeSetupProgress
+{
+    private const string Completed = "This stage returned exit zero; live acceptance is separate.";
+    internal static string Read(string local)
+    {
+        if (String.IsNullOrEmpty(local)) return "incompatible";
+        try {
+            string client = Path.Combine(local, "FinancialBrainClient");
+            if (!Present(client, true)) return "fresh";
+            string run = Path.Combine(client, "0436");
+            if (!Present(run, true)) return "fresh";
+            bool prepared = Marker(run, "START-READY.txt", "Preparation completed; this is not setup or release acceptance.");
+            bool owned = Marker(run, "SETUP-OWNED.txt", "Financial Brain Setup 0.4.36");
+            if (!prepared && !owned) return "incompatible";
+            bool created = Marker(run, "CREATE-DONE.txt", Completed);
+            if (!created && Present(Path.Combine(run, "CREATE-STARTED.json"), false)) return "incomplete-remote-write";
+            bool stageTwo = Marker(run, "NUMBER-2-DONE.txt", Completed);
+            bool google = Marker(run, "GOOGLE-CONNECTED.txt", Completed);
+            bool claude = Marker(run, "CLAUDE-CONNECTED.txt", Completed);
+            if ((!prepared && (created || stageTwo)) || (!stageTwo && (google || claude))) return "incompatible";
+            return stageTwo && google && claude ? "finished" : "safe-continuation";
+        } catch (InvalidDataException) { return "incompatible"; }
+        catch (IOException) { return "incompatible"; }
+        catch (UnauthorizedAccessException) { return "incompatible"; }
+        catch (System.Security.SecurityException) { return "incompatible"; }
+    }
+
+    private static bool Present(string path, bool directory)
+    {
+        FileAttributes attributes;
+        try { attributes = File.GetAttributes(path); }
+        catch (FileNotFoundException) { return false; }
+        catch (DirectoryNotFoundException) { return false; }
+        if ((attributes & FileAttributes.ReparsePoint) != 0 || ((attributes & FileAttributes.Directory) != 0) != directory)
+            throw new InvalidDataException("SETUP_CHECKPOINT_PATH");
+        return true;
+    }
+
+    private static bool Marker(string root, string name, string expected)
+    {
+        string path = Path.Combine(root, name);
+        if (!Present(path, false)) return false;
+        using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+        using (var reader = new StreamReader(stream)) {
+            if (stream.Length > 256 || reader.ReadToEnd() != expected)
+                throw new InvalidDataException("SETUP_CHECKPOINT_MARKER");
+        }
+        return true;
+    }
+
+    internal static string Summary(string checkpoint)
+    {
+        switch (checkpoint) {
+            case "fresh": return "No setup progress has been saved yet.";
+            case "safe-continuation": return "Setup found saved progress and will check it before continuing.";
+            case "finished": return "Setup found saved completion records and will check them before continuing.";
+            case "incomplete-remote-write": return "Setup found an unfinished creation step and will check it before continuing.";
+            default: return "Setup could not verify the saved files.";
+        }
+    }
+}
+
 internal static class NativeRecovery
 {
     private const string Title = "Financial Brain Setup";
-    internal static int ShowInitial(string reason)
+    internal static int ShowInitial(string reason, string[] launcherLog = null)
     {
         using (var window = new Form()) {
             window.Text = Title;
@@ -113,7 +185,8 @@ internal static class NativeRecovery
             var work = Screen.PrimaryScreen.WorkingArea;
             window.Size = new Size(Math.Min(work.Width, 920), Math.Min(work.Height, 690));
             window.MinimumSize = new Size(Math.Min(work.Width, 370), Math.Min(work.Height, 440));
-            AttachTo(window, reason, SetupHelp.ForBuild(), Assembly.GetEntryAssembly().GetName().Version.ToString(), false);
+            AttachPanel(window, reason, SetupHelp.ForBuild(), Assembly.GetEntryAssembly().GetName().Version.ToString(),
+                false, false, checkpoint: NativeSetupProgress.Read(Environment.GetEnvironmentVariable("LOCALAPPDATA")), launcherLog: launcherLog);
             Application.Run(window);
         }
         return 1;
@@ -127,6 +200,7 @@ internal static class NativeRecovery
             case "startup-timeout": return "The Setup page took too long to open. You can close and reopen Setup or send the help note below.";
             case "active-close": return "Setup is pausing. Keep this window open while the current operation reaches a safe stopping point.";
             case "engine-exited": return "Setup stopped. Send the note if you need help checking where to continue.";
+            case "control-lost": return "Setup lost track of its helper. Try again";
             case "claude-checkup-failed": return "Setup could not complete the Claude checkup. Get help to continue.";
             case "claude-sign-in-failed": return "Setup could not verify your Claude sign-in. Get help to continue.";
             case "first-files-timeout": return "Your first files were still being checked after 15 minutes. Setup paused. Open the help note with your installer before continuing; this does not mean your files are ready.";
@@ -143,19 +217,40 @@ internal static class NativeRecovery
     {
         AttachPanel(window, reason, sender, build, active, false, detail, replyTo);
     }
-    internal static Control AttachPanel(Form window, string reason, SetupHelp sender, string build, bool active, bool starting, string detail = null, string replyTo = null)
+    internal static Control AttachPanel(Form window, string reason, SetupHelp sender, string build, bool active, bool starting,
+        string detail = null, string replyTo = null, string checkpoint = "unknown", string[] launcherLog = null,
+        Action retry = null, Control preserve = null)
     {
         if (!SetupFacts.Reason(reason)) reason = "control-lost";
         window.SuspendLayout();
         try {
-            while (window.Controls.Count != 0) window.Controls[0].Dispose();
+            for (int i = window.Controls.Count - 1; i >= 0; i--)
+                if (window.Controls[i] != preserve) window.Controls[i].Dispose();
+            if (preserve != null) preserve.Hide();
             var surface = NewPanel();
             window.Controls.Add(surface);
-            AddLabel(surface, starting || active ? "Setup is working" : "Your turn", 16, true);
+            surface.BringToFront();
+            if (retry == null) AddLabel(surface, starting || active ? "Setup is working" : "Your turn", 16, true);
             bool claudeIssue = reason == "claude-checkup-failed" || reason == "claude-sign-in-failed";
-            AddLabel(surface, starting ? "Opening Setup" : claudeIssue ? "Get help" : "Setup needs attention", 26, true);
-            var instruction = AddLabel(surface, starting ? "Setup is checking the components it needs. The setup page will open here." : Instruction(detail ?? reason), 16, false);
+            if (retry == null)
+                AddLabel(surface, starting ? "Opening Setup" : claudeIssue ? "Get help" : "Setup needs attention", 26, true);
+            var instruction = AddLabel(surface, starting ? "Setup is checking the components it needs. The setup page will open here." :
+                retry == null ? Instruction(detail ?? reason) : Instruction("control-lost"), retry == null ? 16 : 26, retry != null);
             instruction.Name = "RecoveryInstruction";
+            LinkLabel viewNote = null;
+            int helpStart = surface.Controls.Count;
+            if (retry != null) {
+                AddLabel(surface, active ? "Setup is waiting for its helper to stop safely." : NativeSetupProgress.Summary(checkpoint), 16, false);
+                var again = PrimaryButton("Try again");
+                again.Name = "RecoveryRetry";
+                again.Enabled = !active;
+                again.Click += delegate { if (again.Enabled) { again.Enabled = false; retry(); } };
+                surface.Controls.Add(again);
+                viewNote = new LinkLabel { Text = "View help note", Name = "RecoveryViewNote", AutoSize = true,
+                    Margin = new Padding(3, 12, 3, 9), Font = new Font(SystemFonts.MessageBoxFont.FontFamily, 14) };
+                surface.Controls.Add(viewNote);
+                helpStart = surface.Controls.Count;
+            }
             AddLabel(surface, "The note includes the Setup and Windows versions and where Setup paused.", 14, false);
             AddLabel(surface, "Where should we reply?", 14, true);
             var address = new TextBox { AccessibleName = "Where should we reply?", Name = "RecoveryReplyAddress",
@@ -166,16 +261,8 @@ internal static class NativeRecovery
             address.HandleCreated += delegate { SendMessage(address.Handle, 0x1501, IntPtr.Zero, "name@example.com"); };
             AddLabel(surface, "We'll reply within one business day.", 14, false);
             var actions = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0, 4, 0, 4) };
-            var send = Button("Send help note");
+            var send = PrimaryButton("Send help note");
             send.Name = "RecoverySend";
-            send.Font = new Font(SystemFonts.MessageBoxFont.FontFamily, 12, FontStyle.Bold);
-            send.MinimumSize = new Size(130, 48);
-            if (!SystemInformation.HighContrast) {
-                send.UseVisualStyleBackColor = false;
-                send.FlatStyle = FlatStyle.Flat;
-                send.BackColor = Color.FromArgb(34, 86, 216);
-                send.ForeColor = Color.White;
-            }
             var cancel = new LinkLabel { Text = "Cancel", Name = "RecoveryClose", AutoSize = true,
                 Enabled = !active, Margin = new Padding(12, 12, 3, 3), Font = new Font(SystemFonts.MessageBoxFont.FontFamily, 14) };
             actions.Controls.Add(send); actions.Controls.Add(cancel);
@@ -184,7 +271,7 @@ internal static class NativeRecovery
             var destination = AddLabel(surface, "Email this note to " + HelpEnvelope.Address, 14, true);
             destination.Visible = false;
             var note = new TextBox { Name = "RecoveryNote", AccessibleName = "Help note", Multiline = true, ReadOnly = true,
-                ScrollBars = ScrollBars.Vertical, Width = 520, Height = 112, Visible = false, BackColor = SystemColors.Window,
+                ScrollBars = ScrollBars.Vertical, Width = 520, Height = retry == null ? 112 : 152, Visible = false, BackColor = SystemColors.Window,
                 Font = new Font(SystemFonts.MessageBoxFont.FontFamily, 12) };
             surface.Controls.Add(note);
             var copy = Button("Copy"); copy.Name = "RecoveryCopy"; copy.Visible = false;
@@ -203,7 +290,22 @@ internal static class NativeRecovery
             };
             status.AccessibleName = "Help delivery status";
             string stage = reason == "claude-checkup-failed" ? "doctor" : reason == "claude-sign-in-failed" ? "claude" : "launcher";
-            var handler = new NativeHelpAction(sender, build, stage, reason, "unknown");
+            var handler = new NativeHelpAction(sender, build, stage, reason, checkpoint, launcherLog);
+            if (viewNote != null) {
+                Control[] form = new Control[5];
+                for (int i = 0; i < form.Length; i++) {
+                    form[i] = surface.Controls[helpStart + i];
+                    form[i].Visible = false;
+                }
+                status.Visible = false;
+                viewNote.LinkClicked += delegate {
+                    foreach (var field in form) field.Visible = true;
+                    status.Visible = note.Visible = copy.Visible = true;
+                    note.Text = handler.Draft();
+                    viewNote.Visible = false;
+                    address.Focus();
+                };
+            }
             CancellationTokenSource delivery = null;
             send.Click += async delegate {
                 if (delivery != null) return;
@@ -270,6 +372,20 @@ internal static class NativeRecovery
     internal static Button Button(string copy)
     {
         return new Button { Text = copy, AutoSize = true, MinimumSize = new Size(96, 44), UseVisualStyleBackColor = true };
+    }
+
+    private static Button PrimaryButton(string text)
+    {
+        var button = Button(text);
+        button.Font = new Font(SystemFonts.MessageBoxFont.FontFamily, 12, FontStyle.Bold);
+        button.MinimumSize = new Size(130, 48);
+        if (!SystemInformation.HighContrast) {
+            button.UseVisualStyleBackColor = false;
+            button.FlatStyle = FlatStyle.Flat;
+            button.BackColor = Color.FromArgb(34, 86, 216);
+            button.ForeColor = Color.White;
+        }
+        return button;
     }
 }
 

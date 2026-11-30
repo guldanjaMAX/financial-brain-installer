@@ -1,8 +1,9 @@
 # Windows PowerShell 5.1 build host. Does not fetch dependencies, sign or publish.
 [CmdletBinding()]
-param([string]$Destination='', [string]$WebViewSdk='', [string]$DependencyPins='', [switch]$TextOnly)
+param([string]$Destination='', [string]$WebViewSdk='', [string]$DependencyPins='', [switch]$TextOnly, [switch]$Preview)
 Set-StrictMode -Version 2.0
 $ErrorActionPreference='Stop'
+if ($Preview -and $TextOnly) { throw 'BUILD_PREVIEW_REQUIRES_VISUAL' }
 if (-not $Destination) { $Destination=Join-Path $PSScriptRoot 'dist' }
 . (Join-Path $PSScriptRoot 'engine-source.ps1')
 $liveEngine=Assert-VisualEngineSource $PSScriptRoot
@@ -27,6 +28,7 @@ $compilerArgs=@('/nologo',$target,'/main:Program','/platform:x64','/optimize+',(
 if ($TextOnly) {
     $compilerArgs+='/define:TEXT_ONLY'
 } else {
+    if ($Preview) { $compilerArgs+='/define:SETUP_PREVIEW' }
     $compilerArgs+=@('/reference:System.Windows.Forms.dll','/reference:System.Drawing.dll',
         (Join-Path $PSScriptRoot 'NativeRecovery.cs'),(Join-Path $PSScriptRoot 'SetupHelp.cs'))
     # Reviewed SDK DLLs are explicit build inputs; absent pins are never guessed.

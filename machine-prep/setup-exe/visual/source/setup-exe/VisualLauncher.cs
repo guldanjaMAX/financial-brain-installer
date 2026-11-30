@@ -5,6 +5,7 @@ using System.Diagnostics;
 #endif
 #if !TEXT_ONLY
 using System.Windows.Forms;
+using System.Threading;
 #endif
 using System.IO;
 using System.IO.Compression;
@@ -70,6 +71,11 @@ internal static class Program
             Array.IndexOf(args, "--test-text-fallback") >= 0) return 2;
         return LegacyProgram.Run();
 #else
+#if SETUP_PREVIEW
+        const bool preview = true;
+#else
+        const bool preview = false;
+#endif
         bool fallbackTest = args.Length > 0 && args[0] == "--test-native-recovery";
         bool renderTest = args.Length > 0 && args[0] == "--render-screens";
         bool test = fallbackTest || renderTest;
@@ -88,6 +94,7 @@ internal static class Program
             Application.SetCompatibleTextRenderingDefault(false);
         }
         bool ownsWindow = false;
+        SetupLaunchLock instance = null;
         try {
             using (WindowsIdentity identity = WindowsIdentity.GetCurrent()) {
                 if (!test && new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator))
@@ -95,6 +102,16 @@ internal static class Program
             }
             if (fallbackTest)
                 return WriteRecoveryReceipt(output);
+            if (!test) {
+                // The verified updater starts --skip-update before it writes the handoff receipt.
+                instance = SetupLaunchLock.TryAcquire(waitMilliseconds: args.Length == 1 ? 5000 : 0);
+                if (instance == null) {
+                    using (var log = new SetupLaunchLog(preview)) log.Add(SetupLaunchLog.Event.DuplicateWindow);
+                    MessageBox.Show("Setup is already open. Return to the other Setup window to continue.",
+                        "Financial Brain Setup", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    return 1;
+                }
+            }
             string root = ExtractBundle();
             if (root == null) throw new InvalidDataException("BUNDLE_MISSING");
             string powershell = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe");
@@ -118,12 +135,17 @@ internal static class Program
             var host = Assembly.LoadFrom(Path.Combine(root, "VisualHost.dll")).GetType("VisualHost", true);
             var method = host.GetMethod(renderTest ? "Render" : "Run", BindingFlags.Public | BindingFlags.Static);
             object[] arguments = renderTest ? new object[] { root, powershell, output } :
-                new object[] { root, powershell, (Action)(() => ownsWindow = true) };
+                new object[] { root, powershell, (Action)(() => ownsWindow = true), preview };
             return (int)method.Invoke(null, arguments);
         } catch {
             if (test) return 2;
-            return ownsWindow ? 1 : NativeRecovery.ShowInitial("sdk-load-failed");
-        }
+            if (ownsWindow) return 1;
+            using (var log = new SetupLaunchLog(preview)) {
+                log.Add(SetupLaunchLog.Event.LauncherOpened);
+                log.Add(SetupLaunchLog.Event.SdkLoadFailed);
+                return NativeRecovery.ShowInitial("sdk-load-failed", log.Tail());
+            }
+        } finally { if (instance != null) instance.Dispose(); }
 #endif
     }
 
@@ -147,4 +169,33 @@ internal static class Program
     }
 #endif
 }
+
+#if !TEXT_ONLY
+internal sealed class SetupLaunchLock : IDisposable
+{
+    private readonly Mutex mutex;
+    private SetupLaunchLock(Mutex mutex) { this.mutex = mutex; }
+
+    internal static SetupLaunchLock TryAcquire(string application = "FinancialBrainSetup.Visual", int waitMilliseconds = 0)
+    {
+        string sid;
+        using (var identity = WindowsIdentity.GetCurrent()) sid = identity.User.Value;
+        var mutex = new Mutex(false, @"Global\" + application + "." + sid);
+        try {
+            bool acquired;
+            try { acquired = mutex.WaitOne(waitMilliseconds); }
+            catch (AbandonedMutexException) { acquired = true; }
+            if (acquired) return new SetupLaunchLock(mutex);
+        } catch { mutex.Dispose(); throw; }
+        mutex.Dispose();
+        return null;
+    }
+
+    public void Dispose()
+    {
+        mutex.ReleaseMutex();
+        mutex.Dispose();
+    }
+}
+#endif
 

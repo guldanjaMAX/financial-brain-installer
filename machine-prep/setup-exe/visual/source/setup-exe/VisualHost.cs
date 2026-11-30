@@ -14,6 +14,7 @@ using System.Web.Script.Serialization;
 using System.Windows.Forms;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
+using LogEvent = SetupLaunchLog.Event;
 
 public sealed class VisualHost : Form
 {
@@ -21,11 +22,12 @@ public sealed class VisualHost : Form
     private readonly string root, renderOutput;
     private readonly string build = Assembly.GetEntryAssembly().GetName().Version.ToString();
     private readonly JavaScriptSerializer json = new JavaScriptSerializer();
-    private readonly HostOwnership ownership = new HostOwnership();
+    private HostOwnership ownership = new HostOwnership();
     private readonly SetupHelp help = SetupHelp.ForBuild();
     private readonly CancellationTokenSource closed = new CancellationTokenSource();
     private Dictionary<string, string[]> syncFolders;
     private readonly bool fixtureOnly;
+    private readonly SetupLaunchLog launchLog;
     private WebView2 web;
     private Control startupPanel;
     private SetupBroker broker;
@@ -47,10 +49,12 @@ public sealed class VisualHost : Form
     private bool finishClaudePending, finishGooglePending, reconnectOpening;
     private string catalogHash;
     private bool recovering, helpInProgress, claudeCheckFailed, claudeStatusFailed;
+    private bool retryApproved;
     private int fallbackExit = 1;
     private long offset;
     private readonly List<byte> buffered = new List<byte>();
     private int sequence, engineStartAttempts;
+    private int openingGeneration, openingAttempts;
     private const int textFallbackAttempts = 0;
     private HashSet<string> completedSeen = new HashSet<string>(StringComparer.Ordinal);
     private TaskCompletionSource<string> rendered;
@@ -63,9 +67,10 @@ public sealed class VisualHost : Form
     [System.Runtime.InteropServices.DllImport("user32.dll", SetLastError=true)]
     private static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int cx, int cy, uint flags);
 
-    private VisualHost(string root, string renderOutput = null)
+    private VisualHost(string root, string renderOutput = null, SetupLaunchLog launchLog = null)
     {
         this.root = root; this.renderOutput = renderOutput; fixtureOnly = renderOutput != null;
+        this.launchLog = launchLog;
         Text = "Financial Brain Setup";
         MaximumSize = new Size(4096, 4096);
         var work = Screen.PrimaryScreen.WorkingArea;
@@ -81,19 +86,28 @@ public sealed class VisualHost : Form
         };
     }
 
-    public static int Run(string root, string powershell, Action claimWindow)
+    public static int Run(string root, string powershell, Action claimWindow, bool preview)
     {
-        bool available;
-        try { available = !String.IsNullOrEmpty(CoreWebView2Environment.GetAvailableBrowserVersionString()); }
-        catch (WebView2RuntimeNotFoundException) { available = false; }
-        catch (Exception) { return NativeRecovery.ShowInitial("sdk-load-failed"); }
-        if (!available) return NativeRecovery.ShowInitial("runtime-missing");
-        using (var host = new VisualHost(root)) {
-            host.startupPanel = NativeRecovery.AttachPanel(host, "help-requested", host.help, host.build, false, true);
-            claimWindow();
-            host.Shown += async delegate { await host.Open(); };
-            Application.Run(host);
-            return host.fallbackExit;
+        using (var log = new SetupLaunchLog(preview)) {
+            log.Add(LogEvent.LauncherOpened);
+            bool available;
+            try { available = !String.IsNullOrEmpty(CoreWebView2Environment.GetAvailableBrowserVersionString()); }
+            catch (WebView2RuntimeNotFoundException) { available = false; }
+            catch (Exception) {
+                log.Add(LogEvent.SdkLoadFailed);
+                return NativeRecovery.ShowInitial("sdk-load-failed", log.Tail());
+            }
+            if (!available) {
+                log.Add(LogEvent.RuntimeMissing);
+                return NativeRecovery.ShowInitial("runtime-missing", log.Tail());
+            }
+            using (var host = new VisualHost(root, launchLog: log)) {
+                host.ShowOpening();
+                claimWindow();
+                host.Shown += async delegate { await host.Open(); };
+                Application.Run(host);
+                return host.fallbackExit;
+            }
         }
     }
 
@@ -114,8 +128,12 @@ public sealed class VisualHost : Form
 
     private async Task Open()
     {
+        int generation = ++openingGeneration;
+        openingAttempts++;
+        Log(LogEvent.WindowOpened);
+        if (startup != null) startup.Dispose();
         startup = new System.Windows.Forms.Timer { Interval = 15000 };
-        startup.Tick += delegate { Recover("startup-timeout"); };
+        startup.Tick += async delegate { await WindowLost(generation, LogEvent.StartupTimeout); };
         startup.Start();
         try {
             flow = json.Deserialize<Dictionary<string, object>>(File.ReadAllText(Path.Combine(root, "ui", "flow.json")));
@@ -129,15 +147,15 @@ public sealed class VisualHost : Form
                 prework = new SetupPrework(onboarding.Run, SetupPrework.CheckHelloAsync, SetupPrework.OpenOfficialPage);
                 ControlJson.Require(ControlJson.Enum(catalogue["protocol"], "setup-control/2") && ControlJson.Integer(catalogue["schema"], 2, 2), "CONTROL_CATALOGUE");
                 syncFolders = await Task.Run(() => SyncFolders.Find());
-                if (recovering || IsDisposed) return;
+                if (!CurrentView(generation)) return;
             }
             web = new WebView2 { Dock = DockStyle.Fill };
             Controls.Add(web);
             if (startupPanel != null) startupPanel.BringToFront();
-            var environment = await CoreWebView2Environment.CreateAsync(null, Path.Combine(root, "webview-profile"));
-            if (recovering || IsDisposed) return;
+            var environment = await CoreWebView2Environment.CreateAsync(null, Path.Combine(root, "webview-profile-" + generation));
+            if (!CurrentView(generation)) return;
             await web.EnsureCoreWebView2Async(environment);
-            if (recovering || IsDisposed) return;
+            if (!CurrentView(generation)) return;
             CoreWebView2 core = web.CoreWebView2;
             LockDown(core, true);
             core.NewWindowRequested += delegate(object s, CoreWebView2NewWindowRequestedEventArgs e) {
@@ -147,26 +165,69 @@ public sealed class VisualHost : Form
             };
             core.NavigationStarting += delegate(object s, CoreWebView2NavigationStartingEventArgs e) { if (e.Uri != Origin + "index.html") e.Cancel = true; };
             core.FrameNavigationStarting += delegate(object s, CoreWebView2NavigationStartingEventArgs e) { e.Cancel = true; };
-            core.ProcessFailed += delegate { Recover("control-lost"); };
+            core.ProcessFailed += async delegate { await WindowLost(generation, LogEvent.WindowLost); };
             core.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All);
             core.WebResourceRequested += delegate(object s, CoreWebView2WebResourceRequestedEventArgs e) {
                 Uri uri;
                 if (!Uri.TryCreate(e.Request.Uri, UriKind.Absolute, out uri) || uri.GetLeftPart(UriPartial.Authority) != Origin.TrimEnd('/'))
                     e.Response = core.Environment.CreateWebResourceResponse(null, 403, "Blocked", "");
             };
-            core.WebMessageReceived += Message;
-            core.NavigationCompleted += delegate(object sender, CoreWebView2NavigationCompletedEventArgs args) {
-                if (!args.IsSuccess || core.Source != Origin + "index.html") { Recover("sdk-load-failed"); return; }
-                Send(fixtureOnly ? (object)new { type = "boot", flow = flow, preview = true } :
-                    onboarding.Boot(flow, catalogue, contract));
-                if (!fixtureOnly && syncFolders.Count != 0)
-                    Send(new { type = "folder-services", run = onboarding.Run, services = new List<string>(syncFolders.Keys).ToArray() });
+            core.WebMessageReceived += delegate(object sender, CoreWebView2WebMessageReceivedEventArgs args) {
+                if (CurrentView(generation)) Message(sender, args);
+            };
+            core.NavigationCompleted += async delegate(object sender, CoreWebView2NavigationCompletedEventArgs args) {
+                if (!CurrentView(generation)) return;
+                try {
+                    if (args.IsSuccess && core.Source == Origin + "index.html") {
+                        Send(fixtureOnly ? (object)new { type = "boot", flow = flow, preview = true } :
+                            onboarding.Boot(flow, catalogue, contract));
+                        if (!fixtureOnly && syncFolders.Count != 0)
+                            Send(new { type = "folder-services", run = onboarding.Run, services = new List<string>(syncFolders.Keys).ToArray() });
+                        return;
+                    }
+                } catch { }
+                await WindowLost(generation, LogEvent.SdkLoadFailed);
             };
             core.SetVirtualHostNameToFolderMapping("setup.invalid", Path.Combine(root, "ui"), CoreWebView2HostResourceAccessKind.DenyCors);
             core.Navigate(Origin + "index.html");
-        } catch {
-            if (!IsDisposed) Recover("sdk-load-failed");
+            return;
+        } catch { }
+        await WindowLost(generation, LogEvent.SdkLoadFailed);
+    }
+
+    private bool CurrentView(int generation)
+    {
+        return generation == openingGeneration && !recovering && !IsDisposed;
+    }
+
+    private async Task WindowLost(int generation, LogEvent reason)
+    {
+        if (generation == openingGeneration && recovering && retryApproved) {
+            retryApproved = false;
+            if (web != null) { web.Dispose(); web = null; }
         }
+        if (!CurrentView(generation)) return;
+        Log(reason);
+        if (!fixtureOnly && startup.Enabled && openingAttempts == 1) {
+            Log(LogEvent.WindowRetry);
+            ++openingGeneration;
+            if (web != null) { web.Dispose(); web = null; }
+            await Open();
+            return;
+        }
+        Recover("control-lost");
+    }
+
+    private void ShowOpening()
+    {
+        startupPanel = NativeRecovery.AttachPanel(this, "help-requested", help, build, false, true,
+            checkpoint: NativeSetupProgress.Read(Environment.GetEnvironmentVariable("LOCALAPPDATA")),
+            launcherLog: launchLog == null ? null : launchLog.Tail());
+    }
+
+    private void Log(LogEvent code)
+    {
+        if (launchLog != null) launchLog.Add(code);
     }
 
     private static bool IsAnswerHelpLink(string address)
@@ -212,6 +273,7 @@ public sealed class VisualHost : Form
                 ControlJson.Fields(message, "type", "uiVersion", "catalog");
                 ControlJson.Require(Object.Equals(message["uiVersion"], "2") && Object.Equals(message["catalog"], catalogHash), "CONTROL_UI_PIN");
                 if (!ownership.Ready()) return;
+                Log(LogEvent.WindowReady);
                 startup.Stop();
                 if (startupPanel != null) { startupPanel.Dispose(); startupPanel = null; }
                 onboarding.Open(Send);
@@ -314,7 +376,8 @@ public sealed class VisualHost : Form
                         string helpReason = claudeCheckFailed ? "claude-checkup-failed" : claudeStatusFailed ?
                             "claude-sign-in-failed" : "help-requested";
                         var note = new HelpEnvelope((string)message["requestId"], (string)message["replyTo"], build,
-                            helpStage, helpReason, "unknown", 1);
+                            helpStage, helpReason, NativeSetupProgress.Read(Environment.GetEnvironmentVariable("LOCALAPPDATA")),
+                            1, launchLog == null ? null : launchLog.Tail());
                         if (HelpEnvelope.ValidReply(note.ReplyTo)) helpReplyAddress = note.ReplyTo;
                         var receipt = await NativeHelpAction.SendAsync(help, note, closed.Token);
                         bool copyable = receipt.State != "delivered" && HelpEnvelope.ValidReply(note.ReplyTo);
@@ -391,28 +454,13 @@ public sealed class VisualHost : Form
         if (!preflight) { Recover("preflight-failed"); return; }
         bool started = reconnect == null ? ownership.TryStart(onboarding.Approved, preflight) : ownership.TryRestart();
         if (!started) return;
-        engineStartAttempts++;
+        string failure = "engine-start-failed";
         var awake = SetupAwake.ForCurrentThread();
         try {
             int nextSequence = onboarding.NextSequence;
             if (reconnect != null) {
-                var previousBroker = broker;
-                nextSequence = previousBroker.NextPromptSequence;
-                broker = null;
-                previousBroker.Dispose();
-                engine = null;
-                poll.Dispose();
-                poll = null;
-                string events = Path.Combine(root, "events.jsonl");
-                if (File.Exists(events)) File.Move(events, events + "." + Guid.NewGuid().ToString("N"));
-                offset = 0;
-                sequence = 0;
-                buffered.Clear();
-                completedSeen.Clear();
-                renderedStatus = renderedHeartbeat = null;
-                visiblePrompt = null;
-                visibleOperation = null;
-                passkeyApprovalBinding = null;
+                nextSequence = broker.NextPromptSequence;
+                ClearEngine();
                 environment.Add("BRAIN_SETUP_RECONNECT_HOST", finishAddress.IdnHost);
                 finishOperation = null;
                 finishAddress = null;
@@ -422,18 +470,47 @@ public sealed class VisualHost : Form
                 environment.Add("BRAIN_SETUP_RECONNECT", reconnect);
                 Send(new { type = "finish-reconnect-started", operation = reconnectOperation, provider = reconnect });
             }
+            for (int attempt = 1; attempt <= 2; attempt++) {
+                failure = await RunEngineAttempt(script, new Dictionary<string, string>(environment), nextSequence);
+                if (IsDisposed || recovering || failure != "control-lost" || attempt == 2 ||
+                    (broker != null && broker.HandoffStarted)) break;
+                Log(LogEvent.HandoffRetry);
+                ClearEngine();
+            }
+        } catch {
+            Log(LogEvent.EngineStartFailed);
+            failure = "engine-start-failed";
+        } finally { ownership.Exited(); awake.Dispose(); }
+        if (!IsDisposed && (recovering || failure != null)) {
+            retryApproved = !recovering && reconnect == null && failure == "control-lost" &&
+                (broker == null || !broker.HandoffStarted);
+            Recover(failure ?? "engine-exited", true);
+        }
+    }
+
+    private async Task<string> RunEngineAttempt(string script, Dictionary<string, string> environment, int nextSequence)
+    {
+        engineStartAttempts++;
+        Log(LogEvent.EngineStart);
+        try {
             var providerWindow = new WebViewProviderWindow(this, root, Dispatch);
             providers = new ProviderSurface(providerWindow, () => DateTimeOffset.UtcNow);
-            providerWindow.Cancel = providers.Cancel;
-            providers.Opening += request => Dispatch(() => {
-                string view = providers.CurrentView(request);
+            var surface = providers;
+            providerWindow.Cancel = surface.Cancel;
+            surface.Opening += request => Dispatch(() => {
+                if (recovering || providers != surface) return;
+                string view = surface.CurrentView(request);
                 if (view == null) return;
                 visibleOperation = request;
                 Send(new { type = "operations", run = onboarding.Run, allowedOperations = new[] {
                     new { operation = request.Operation, view = view, provider = request.Provider, mode = request.Mode }
                 } });
                 if (view == "passkey") {
-                    if (passkeyApprovalBinding != request.Binding) { Recover("control-lost"); return; }
+                    if (passkeyApprovalBinding != request.Binding) {
+                        Log(LogEvent.ProviderBindingLost);
+                        Recover("control-lost");
+                        return;
+                    }
                     passkeyApprovalBinding = null;
                     OpenVisibleOperation();
                 } else {
@@ -445,12 +522,20 @@ public sealed class VisualHost : Form
             var currentBroker = broker;
             broker.OperationAllowed = providers.CanOpen;
             broker.PromptAllowed = AllowPrompt;
-            broker.Paused += reason => Dispatch(() => { if (broker == currentBroker) Recover(reason); });
+            broker.Paused += reason => Dispatch(() => {
+                if (broker != currentBroker || recovering) return;
+                Log(reason == "startup-timeout" ? LogEvent.ControlTimeout : LogEvent.ControlLost);
+                if (!currentBroker.HandoffStarted) StopUnleasedHelper();
+                else Recover(reason == "startup-timeout" ? "control-lost" : reason);
+            });
             broker.Prompt += prompt => Dispatch(() => {
+                if (broker != currentBroker || recovering) return;
                 visiblePrompt = prompt;
                 Send(prompt.Frame);
             });
             broker.ControlChanged += frame => Dispatch(() => {
+                if (broker != currentBroker || recovering) return;
+                if (ControlJson.Enum(frame["type"], "hello-ack")) Log(LogEvent.ControlGranted);
                 if (ControlJson.Enum(frame["type"], "consumed")) visiblePrompt = null;
                 if (ControlJson.Enum(frame["type"], "operation-result")) visibleOperation = null;
                 if (ControlJson.Enum(frame["type"], "status")) {
@@ -468,17 +553,23 @@ public sealed class VisualHost : Form
                 Send(frame);
             });
             claudeSignIn = new ClaudeBrowserSignIn();
+            var signIn = claudeSignIn;
             claudeOperation = Guid.NewGuid().ToString("N");
             string claudeBinding = ControlJson.Binding(ControlJson.Obj("run", onboarding.Run, "operation", claudeOperation));
             providers.Register(new ProviderCapability(claudeOperation, "claude", claudeBinding, "browser",
                 new Uri("https://claude.ai/"), null, DateTimeOffset.UtcNow.AddMinutes(50), async (operation, cancellation) => {
-                    var result = await claudeSignIn.Run(operation, (step, actionId) => Dispatch(() => Send(new {
-                        type = "claude-attempt", run = onboarding.Run, operation = operation.Operation, actionId = actionId, step = step
-                    })), cancellation).ConfigureAwait(false);
-                    if (result.Result == "verified") Dispatch(() => SetupForeground.ForWindow(this).AfterVerified());
+                    var result = await signIn.Run(operation, (step, actionId) => Dispatch(() => {
+                        if (broker == currentBroker && !recovering) Send(new {
+                            type = "claude-attempt", run = onboarding.Run, operation = operation.Operation, actionId = actionId, step = step
+                        });
+                    }), cancellation).ConfigureAwait(false);
+                    if (result.Result == "verified") Dispatch(() => {
+                        if (broker == currentBroker && !recovering) SetupForeground.ForWindow(this).AfterVerified();
+                    });
                     return result;
                 }, opensOwnBrowser: true));
             broker.Start();
+            Log(LogEvent.ControlListening);
             environment.Add("BRAIN_SETUP_SESSION", root);
             environment.Add("BRAIN_SETUP_OPTIONAL_LINKS", "1");
             environment.Add("BRAIN_SETUP_PARENT_PID", Process.GetCurrentProcess().Id.ToString(CultureInfo.InvariantCulture));
@@ -487,9 +578,15 @@ public sealed class VisualHost : Form
             environment.Add("BRAIN_SETUP_CLAUDE_OPERATION", claudeOperation);
             environment.Add("BRAIN_SETUP_CLAUDE_BINDING", claudeBinding);
             engine = await Task.Run(() => EngineSession.Start(new EngineLaunch {
-                ScriptPath = script, WorkingDirectory = root, Environment = environment, RegisterKit = broker.RegisterKit,
-                Pause = () => broker.Pause("control-lost"), TerminalLost = () => broker.Pause("control-lost")
+                ScriptPath = script, WorkingDirectory = root, Environment = environment, RegisterKit = currentBroker.RegisterKit,
+                Pause = () => currentBroker.Pause("control-lost"),
+                TerminalLost = () => {
+                    Log(LogEvent.TerminalLost);
+                    currentBroker.Pause("control-lost");
+                }
             }));
+            Log(LogEvent.EngineStarted);
+            StopUnleasedHelper();
             if (recovering) engine.RequestPause();
             else {
                 poll = new System.Windows.Forms.Timer { Interval = 150 };
@@ -497,17 +594,56 @@ public sealed class VisualHost : Form
                 poll.Start();
             }
             await engine.DisposeAfterDrain();
-            ownership.Exited();
-            if (IsDisposed) return;
+            Log(LogEvent.EngineExited);
+            if (IsDisposed) return null;
             // Drain the final fixed stage event even if recovery already owns the window.
             PollEvents();
             fallbackExit = engine.ExitCode;
-            if (recovering || fallbackExit != 0 || !broker.Completed) Recover("engine-exited", true);
-            else { PollEvents(); poll.Stop(); }
+            if (!currentBroker.HandoffStarted) return "control-lost";
+            if (fallbackExit != 0 || !currentBroker.Completed) {
+                string paused = currentBroker.PauseReason;
+                if (paused == "startup-timeout") return "control-lost";
+                return paused ?? (sequence == 0 ? "control-lost" : "engine-exited");
+            }
+            PollEvents();
+            if (poll != null) poll.Stop();
+            return null;
         } catch {
-            ownership.Exited();
-            Recover("engine-start-failed", true);
-        } finally { awake.Dispose(); }
+            Log(LogEvent.EngineStartFailed);
+            if (broker != null) broker.Pause("engine-start-failed");
+        }
+        if (engine != null && !engine.HasExited) {
+            StopUnleasedHelper();
+            if (broker.HandoffStarted) Recover("engine-start-failed");
+            await engine.DisposeAfterDrain();
+        }
+        return broker != null && broker.HandoffStarted ? "engine-start-failed" : "control-lost";
+    }
+
+    private void StopUnleasedHelper()
+    {
+        // Pause closes the grant gate. A helper that could have received a lease must drain normally.
+        if (engine != null && broker.PauseReason != null && !broker.HandoffStarted) engine.StopAttachedProcess();
+    }
+
+    private void ClearEngine()
+    {
+        if (poll != null) { poll.Dispose(); poll = null; }
+        var oldBroker = broker;
+        broker = null;
+        if (oldBroker != null) oldBroker.Dispose();
+        engine = null;
+        providers = null;
+        string events = Path.Combine(root, "events.jsonl");
+        if (File.Exists(events)) File.Move(events, events + "." + Guid.NewGuid().ToString("N"));
+        offset = 0;
+        sequence = 0;
+        buffered.Clear();
+        completedSeen.Clear();
+        renderedStatus = renderedHeartbeat = null;
+        visiblePrompt = null;
+        visibleOperation = null;
+        passkeyApprovalBinding = null;
     }
 
     private static long EnvironmentTick() { return DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(); }
@@ -554,21 +690,76 @@ public sealed class VisualHost : Form
         if (IsDisposed) return;
         if (fixtureOnly) { fallbackExit = 2; RenderError = reason; Close(); return; }
         if (recovering) {
-            if (refresh && !ownership.Active) NativeRecovery.EngineStopped(this, specificStopReason ?? recoveryReason ?? "engine-exited");
+            if (refresh && !ownership.Active) {
+                if (recoveryReason == "control-lost") ShowRecovery();
+                else NativeRecovery.EngineStopped(this, specificStopReason ?? recoveryReason ?? "engine-exited");
+            }
             return;
         }
         recovering = true;
+        if (!retryApproved) ++openingGeneration;
         ownership.Recover();
         if (startup != null) startup.Stop();
         if (poll != null) poll.Stop();
         if (providers != null) providers.Cancel();
-        if (engine != null && !engine.HasExited) engine.RequestPause();
-        else if (broker != null) broker.Pause(reason);
+        if (broker != null) broker.Pause(reason);
+        if (engine != null && !engine.HasExited) {
+            engine.RequestPause();
+            StopUnleasedHelper();
+        }
         if (claudeCheckFailed) reason = "claude-checkup-failed";
         else if (claudeStatusFailed) reason = "claude-sign-in-failed";
         recoveryReason = reason;
-        NativeRecovery.AttachTo(this, reason, help, build, ownership.Active, specificStopReason, helpReplyAddress);
-        web = null;
+        ShowRecovery();
+        if (!retryApproved) web = null;
+    }
+
+    private void ShowRecovery()
+    {
+        Log(LogEvent.RecoveryShown);
+        string checkpoint = NativeSetupProgress.Read(Environment.GetEnvironmentVariable("LOCALAPPDATA"));
+        NativeRecovery.AttachPanel(this, recoveryReason, help, build, ownership.Active, false, specificStopReason,
+            helpReplyAddress, checkpoint, launchLog == null ? null : launchLog.Tail(),
+            recoveryReason == "control-lost" ? (Action)RetrySetup : null, retryApproved ? web : null);
+    }
+
+    private async void RetrySetup()
+    {
+        if (IsDisposed || !recovering || ownership.Active) return;
+        Log(LogEvent.RetrySelected);
+        bool approved = retryApproved && web != null;
+        if (approved) {
+            try { onboarding.EngineEnvironment(); }
+            catch (InvalidDataException) { approved = false; }
+            catch (IOException) { approved = false; }
+            catch (UnauthorizedAccessException) { approved = false; }
+        }
+        try { ClearEngine(); }
+        catch (IOException) { ShowRecovery(); return; }
+        catch (UnauthorizedAccessException) { ShowRecovery(); return; }
+        ownership = new HostOwnership();
+        engineCycle = null;
+        selected = null;
+        finishOperation = null;
+        finishAddress = null;
+        finishClaudePending = finishGooglePending = reconnectOpening = false;
+        claudeCheckFailed = claudeStatusFailed = false;
+        recoveryReason = specificStopReason = null;
+        openingAttempts = 0;
+        fallbackExit = 1;
+        retryApproved = false;
+        recovering = false;
+        if (approved) {
+            for (int i = Controls.Count - 1; i >= 0; i--)
+                if (Controls[i] != web) Controls[i].Dispose();
+            web.Show();
+            ownership.Ready();
+            engineCycle = StartEngine();
+            await engineCycle;
+            return;
+        }
+        ShowOpening();
+        await Open();
     }
 
     private void Dispatch(Action action)
@@ -576,7 +767,10 @@ public sealed class VisualHost : Form
         if (!IsDisposed && IsHandleCreated) {
             try { BeginInvoke((MethodInvoker)(() => {
                 if (IsDisposed) return;
-                try { action(); } catch (Exception) { Recover("control-lost"); }
+                try { action(); } catch (Exception) {
+                    Log(LogEvent.UiDispatchFailed);
+                    Recover("control-lost");
+                }
             })); }
             catch (InvalidOperationException) { }
         }
@@ -596,6 +790,7 @@ public sealed class VisualHost : Form
 
     private void PollEvents()
     {
+        if (!broker.HandoffStarted) return;
         try {
             var status = broker.LatestStatus();
             if (status != null && status != renderedStatus) {
@@ -630,7 +825,10 @@ public sealed class VisualHost : Form
                 }
                 offset = stream.Position;
             }
-        } catch { Recover("control-lost"); }
+        } catch {
+            Log(LogEvent.ProgressReadFailed);
+            Recover("control-lost");
+        }
     }
 
 

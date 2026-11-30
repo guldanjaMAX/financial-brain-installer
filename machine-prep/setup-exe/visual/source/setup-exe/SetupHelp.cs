@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Security.Cryptography;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.IO;
 using System.Linq;
 using System.Net;
@@ -45,15 +47,108 @@ internal static class SetupFacts
     [DllImport("ntdll.dll")] private static extern int RtlGetVersion(ref VersionInfo version);
 }
 
+// This journal accepts fixed events only. It never receives child output, exceptions,
+// paths, environment variables, or control frames.
+internal sealed class SetupLaunchLog : IDisposable
+{
+    internal enum Event {
+        LauncherOpened, WindowOpened, WindowReady, WindowRetry, WindowLost, StartupTimeout,
+        DuplicateWindow, SdkLoadFailed, RuntimeMissing, EngineStart, EngineStarted, EngineStartFailed,
+        EngineExited, ControlListening, ControlGranted, ControlLost, ControlTimeout, TerminalLost,
+        ProviderBindingLost, UiDispatchFailed, ProgressReadFailed, HandoffRetry, RetrySelected, RecoveryShown
+    }
+    private static readonly Regex Line = new Regex(
+        @"\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z ([A-Za-z]+)\z",
+        RegexOptions.CultureInvariant);
+    private readonly Queue<string> recent = new Queue<string>();
+    private StreamWriter file;
+    private int written;
+
+    internal SetupLaunchLog(bool preview, string common = null, string local = null)
+    {
+        if (!preview) return;
+        common = common ?? Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
+        local = local ?? Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        file = OpenPreviewLog(common, true) ?? OpenPreviewLog(local, false);
+    }
+
+    private static StreamWriter OpenPreviewLog(string root, bool shared)
+    {
+        if (String.IsNullOrEmpty(root)) return null;
+        try {
+            string product = Path.Combine(root, shared ? "FinancialBrain" : "FinancialBrainSetup");
+            if (shared && !Directory.Exists(product)) return null;
+            Directory.CreateDirectory(product);
+            string logs = Path.Combine(product, "test-logs");
+            if ((File.GetAttributes(product) & FileAttributes.ReparsePoint) != 0) return null;
+            if (shared && !Directory.Exists(logs)) return null;
+            Directory.CreateDirectory(logs);
+            if ((File.GetAttributes(logs) & FileAttributes.ReparsePoint) != 0) return null;
+            string user = Environment.UserName;
+            if (String.IsNullOrWhiteSpace(user) || user == "." || user == ".." ||
+                user.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || user.TrimEnd(' ', '.') != user) return null;
+            string directory = Path.Combine(logs, user);
+            Directory.CreateDirectory(directory);
+            if ((File.GetAttributes(directory) & FileAttributes.ReparsePoint) != 0) return null;
+            using (var identity = WindowsIdentity.GetCurrent()) {
+                var owner = Directory.GetAccessControl(directory, AccessControlSections.Owner).GetOwner(typeof(SecurityIdentifier));
+                if (!Equals(owner, identity.User)) return null;
+            }
+            string name = "launcher-" + DateTime.UtcNow.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture) +
+                "-" + Guid.NewGuid().ToString("N") + ".log";
+            return new StreamWriter(new FileStream(Path.Combine(directory, name), FileMode.CreateNew, FileAccess.Write,
+                FileShare.Read), new UTF8Encoding(false)) { AutoFlush = true };
+        } catch (IOException) { return null; }
+        catch (UnauthorizedAccessException) { return null; }
+        catch (System.Security.SecurityException) { return null; }
+    }
+
+    internal void Add(Event code)
+    {
+        if (!Enum.IsDefined(typeof(Event), code)) return;
+        string line = DateTime.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture) + " " + code;
+        lock (recent) {
+            if (recent.Count == 30) recent.Dequeue();
+            recent.Enqueue(line);
+            if (file != null && written++ < 512) {
+                try { file.WriteLine(line); }
+                catch (IOException) { Dispose(); }
+                catch (UnauthorizedAccessException) { Dispose(); }
+            }
+        }
+    }
+
+    internal string[] Tail() { lock (recent) return recent.ToArray(); }
+    internal static bool Valid(string line)
+    {
+        if (line == null || line.Length > 64) return false;
+        var match = Line.Match(line);
+        Event code;
+        return match.Success && Enum.TryParse(match.Groups[1].Value, out code) && Enum.IsDefined(typeof(Event), code);
+    }
+    public void Dispose()
+    {
+        lock (recent) {
+            if (file == null) return;
+            try { file.Dispose(); }
+            catch (IOException) { }
+            finally { file = null; }
+        }
+    }
+}
+
 internal sealed class HelpEnvelope
 {
     internal const string Address = "help@financialbrain.ai";
     internal readonly string RequestId, ReplyTo, Build, Stage, ReasonCode, CheckpointClass;
     internal readonly int NoteVersion, OsBuild;
-    internal HelpEnvelope(string requestId, string replyTo, string build, string stage, string reason, string checkpoint, int noteVersion)
+    private readonly string[] launcherLog;
+    internal HelpEnvelope(string requestId, string replyTo, string build, string stage, string reason, string checkpoint,
+        int noteVersion, IEnumerable<string> launcherLog = null)
     {
         RequestId = requestId; ReplyTo = replyTo; Build = build; Stage = stage; ReasonCode = reason;
         CheckpointClass = checkpoint; NoteVersion = noteVersion; OsBuild = SetupFacts.OsBuild;
+        this.launcherLog = (launcherLog ?? Enumerable.Empty<string>()).Where(SetupLaunchLog.Valid).Take(30).ToArray();
     }
     private static readonly Encoding Utf8 = new UTF8Encoding(false, true);
     private static readonly Regex Email = new Regex(
@@ -78,23 +173,32 @@ internal sealed class HelpEnvelope
     internal string Note {
         get {
             return "Setup build " + Build + ". Windows " + OsBuild + ". Step " + Stage +
-                ". Reason " + ReasonCode + ". Saved progress " + CheckpointClass + ".";
+                ". Reason " + ReasonCode + ". Saved progress " + CheckpointClass + "." +
+                (launcherLog.Length == 0 ? "" : Environment.NewLine + "Launcher and broker log" +
+                    Environment.NewLine + String.Join(Environment.NewLine, launcherLog));
         }
     }
     internal string CopyText {
         get { return "Financial Brain Setup help" + Environment.NewLine + "Reference " + Reference +
-            Environment.NewLine + Note + Environment.NewLine + "Reply address " + ReplyTo; }
+            Environment.NewLine + Note + (String.IsNullOrEmpty(ReplyTo) ? "" : Environment.NewLine + "Reply address " + ReplyTo); }
     }
     internal byte[] Encode()
     {
         if (!IsId(RequestId) || !ValidReply(ReplyTo) || Build == null || !Regex.IsMatch(Build, @"\A[A-Za-z0-9][A-Za-z0-9._-]{0,79}\z") || Sensitive.IsMatch(Build) ||
             !SetupFacts.Stage(Stage) || !SetupFacts.Reason(ReasonCode) || !SetupFacts.Checkpoint(CheckpointClass) ||
             NoteVersion != 1 || OsBuild < 17763) throw new InvalidDataException("HELP_ENVELOPE");
-        byte[] bytes = Utf8.GetBytes(new JavaScriptSerializer().Serialize(new {
+        var json = new JavaScriptSerializer();
+        string encoded = json.Serialize(new {
             schema = 1, requestId = RequestId, replyTo = ReplyTo, build = Build,
             platform = new { os = "windows", build = OsBuild, arch = Environment.Is64BitOperatingSystem ? "x64" : "x86" },
             stage = Stage, reasonCode = ReasonCode, checkpointClass = CheckpointClass, noteVersion = NoteVersion
-        }));
+        });
+        if (launcherLog.Length != 0) {
+            var extended = json.Deserialize<Dictionary<string, object>>(encoded);
+            extended.Add("launcherLog", launcherLog);
+            encoded = json.Serialize(extended);
+        }
+        byte[] bytes = Utf8.GetBytes(encoded);
         if (bytes.Length > 4096) throw new InvalidDataException("HELP_ENVELOPE");
         return bytes;
     }
@@ -234,8 +338,10 @@ internal sealed class PinnedHelpTransport : ISetupHelpTransport
     {
         var json = new JavaScriptSerializer();
         var fields = json.Deserialize<Dictionary<string, object>>(Encoding.UTF8.GetString(envelope));
+        object log;
+        var lines = fields.TryGetValue("launcherLog", out log) ? ((System.Collections.IEnumerable)log).Cast<string>() : null;
         var note = new HelpEnvelope(id, (string)fields["replyTo"], (string)fields["build"], (string)fields["stage"],
-            (string)fields["reasonCode"], (string)fields["checkpointClass"], (int)fields["noteVersion"]);
+            (string)fields["reasonCode"], (string)fields["checkpointClass"], (int)fields["noteVersion"], lines);
         var version = Regex.Match(note.Build, @"\A(\d{1,3}\.\d{1,3}\.\d{1,3})(?:\.\d{1,3})?\z");
         if (!version.Success) throw new InvalidDataException("HELP_BUILD");
         byte[] payload = Encoding.UTF8.GetBytes(json.Serialize(new {

@@ -1,5 +1,5 @@
 # Windows signing runner only. Reuse the reviewed SDK and visual build gates.
-[CmdletBinding()]param([Parameter(Mandatory=$true)][string]$Root,[Parameter(Mandatory=$true)][string]$Output)
+[CmdletBinding()]param([Parameter(Mandatory=$true)][string]$Root,[Parameter(Mandatory=$true)][string]$Output,[switch]$Preview)
 Set-StrictMode -Version 2.0
 $ErrorActionPreference='Stop'
 if($PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1){throw 'POWERSHELL_51_REQUIRED'}
@@ -12,7 +12,7 @@ $pins=Join-Path $Root 'webview2-sdk.lock.example.json'
 & (Join-Path $Root 'source/setup-exe/prepare-webview-sdk.ps1') -LockFile $pins -Destination $sdk
 if(-not $?){throw 'SIGN_SDK_PREPARE_FAILED'}
 $build=Join-Path $Output 'visual-build'
-& (Join-Path $Root 'source/setup-exe/build.ps1') -Destination $build -WebViewSdk $sdk -DependencyPins $pins
+& (Join-Path $Root 'source/setup-exe/build.ps1') -Destination $build -WebViewSdk $sdk -DependencyPins $pins -Preview:$Preview
 if(-not $?){throw 'SIGN_VISUAL_BUILD_FAILED'}
 $compiled=Join-Path $build ('FinancialBrainSetup-'+$flow.version+'.exe')
 & (Join-Path $Root 'source/setup-exe/verify-ui-bundle.ps1') -Exe $compiled -SourceRoot $Root
