@@ -30,6 +30,9 @@ foreach ($file in @((Join-Path $source 'engine\setup.ps1'),(Join-Path $fixture '
 }
 # Same compiler as runtime. No CLI or engine entrypoint is run when loading FunctionsOnly.
 . (Get-VisualEngineScript (Join-Path $fixture 'steps.ps1')) -StepsFunctionsOnly
+# This is the standalone compatibility path. Stage one covers the visual broker separately.
+$sessionRoot=$env:BRAIN_SETUP_SESSION
+$env:BRAIN_SETUP_SESSION=$null
 Add-Type -AssemblyName System.Windows.Forms
 $script:Calls=New-Object 'System.Collections.Generic.List[string]'
 $script:RealLocalGuard=(Get-Command Assert-LocalPath).ScriptBlock
@@ -50,7 +53,7 @@ function Show-PasskeyChoice([switch]$OfferSetup) {
     if ($OfferSetup) { return 'create' }
     return 'verified'
 }
-function Read-VisualReply($Event) { $script:ReplyCalls++;return @{protocol=1;id=$Event.id;seq=$Event.seq;action=$script:Reply} }
+function Read-VisualReply { throw 'TEXT_PATH_UNEXPECTED_VISUAL_REPLY' }
 # The real picker runs; doubles implement only its native dialog edges and never show a window.
 function New-Object([string]$TypeName) {
     if ($TypeName -ceq 'System.Windows.Forms.Form') {
@@ -87,17 +90,12 @@ function Invoke-HealthCommand([double]$Seconds) {
 function Start-Sleep([int]$Seconds) { $script:Sleeps++;$script:Clock+=$Seconds }
 function Start-RemainingFirstFiles { $script:Calls.Add('remaining') }
 function Get-HelpNoteFolders { return @(Join-Path $env:HOME 'visible-notes') }
+$null=New-Item -ItemType Directory -Path (Join-Path $env:HOME 'visible-notes') -Force
 function Open-HelpNote([string]$Path) {
     $script:NoteOpens++
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { throw 'FIXTURE_NOTE_NOT_SAVED' }
     $script:OpenedNote=$Path
 }
-function Reset-Events {
-    $file=Join-Path $env:HOME 'events.jsonl'
-    if (Test-Path $file) { Move-Item $file ($file+'.previous-'+[Guid]::NewGuid().ToString('N')) }
-    $null=Write-VisualEvent 'kit' 'tools';$null=Write-VisualEvent 'kit' 'kit'
-}
-function Events { return @(Get-Content (Join-Path $env:HOME 'events.jsonl') | ForEach-Object { $_ | ConvertFrom-Json }) }
 function New-Run {
     $script:Run=Join-Path $env:HOME ('run-'+[Guid]::NewGuid().ToString('N'))
     $null=New-Item -ItemType Directory -Path (Join-Path $script:Run 'kit') -Force
@@ -113,39 +111,34 @@ function New-Run {
         $script:NodeCalls++
         $exit=0
         if ($script:FailMode -and ($args -ccontains $script:FailMode)) { $exit=17 }
+        if ($args -ccontains 'smoke') {
+            if ($script:FailMode -ceq 'smoke-address') {
+                $exit=17
+                'Smoke result: INSTALL_SMOKE_INGEST_UNCONFIRMED HTTP 404 retry=address'
+            } elseif ($script:FailMode -ceq 'smoke') {
+                'fail source freshness receipt was not accepted (409): fixture conflict'
+            }
+        }
         Set-Variable -Name LASTEXITCODE -Value $exit -Scope 1
         # A real native child also sets the global value; callers may read it after a nested wrapper returns.
         $global:LASTEXITCODE = $exit
     }
-    Reset-Events
 }
 function Run-Numbered { Invoke-NumberedFlow 2 { param($Number) Invoke-NumberedStage $Number } { $script:Calls.Add('open') } }
 New-Run
 Run-Numbered
-$events=Events
-Check ($script:PickerCalls -eq 1 -and $script:Disposes -eq 2 -and $script:ReplyCalls -eq 1 -and $script:NativeConfirms -ge 6) 'one-real-picker-and-original-native-approvals'
+Check ($script:PickerCalls -eq 1 -and $script:Disposes -eq 2 -and $script:ReplyCalls -eq 0 -and $script:NativeConfirms -ge 6) 'one-real-picker-and-original-native-approvals'
 Check ($script:Reached.Contains('bounded-setup-command') -and $script:Reached.Contains('google-wizard-file-present') -and $script:NodeCalls -ge 5) 'real-numbered-stages-reached-only-fixture-child-boundaries'
 Check ($script:Calls.Contains('remaining') -and $script:Calls.Contains('open') -and $script:HealthCalls -eq 1) 'green-numbered-flow-reaches-open-after-health-and-all-stages'
-Check ((@($events | Where-Object {$_.step -ceq 'folder'}).Count -eq 1) -and (@($events | Where-Object {$_.step -ceq 'cloudflare'}).Count -eq 1) -and (@($events | Where-Object {$_.step -ceq 'first-check-wait'}).Count -eq 1)) 'real-engine-emits-folder-cloudflare-and-first-check'
-Check (@($events[-1].completed).Count -eq 5 -and $events[-1].completed -ccontains 'claude') 'completion-only-after-last-successful-stage-marker'
 $state=Get-Content (Join-Path $script:Run 'CREATE-STARTED.json') -Raw | ConvertFrom-Json
 Check (@($state.arguments).Count -eq 7 -and $state.arguments[5] -ceq '--path' -and $state.arguments[6] -ceq $script:SelectedFolder) 'exact-one-folder-forwarded-in-original-saved-arguments'
-$positions=@{}
-foreach ($id in @('folder','cloudflare','create','first-check-wait','google-wait','connect-claude')) { $positions[$id]=[int](@($events | Where-Object {$_.step -ceq $id})[0].seq) }
-Check ($positions.folder -lt $positions.cloudflare -and $positions.cloudflare -lt $positions.create -and $positions.create -lt $positions.'first-check-wait' -and $positions.'first-check-wait' -lt $positions.'google-wait' -and $positions.'google-wait' -lt $positions.'connect-claude') 'actual-native-event-order-through-complete-real-path'
-$script:NodeCalls=0;$script:Calls.Clear();Reset-Events
+$script:NodeCalls=0;$script:Calls.Clear()
 Run-Numbered
-Check ($script:NodeCalls -eq 0 -and @((Events)[-1].completed).Count -eq 5 -and $script:Calls.Contains('open')) 'validated-resume-restores-progress-without-rerunning-child'
+Check ($script:NodeCalls -eq 0 -and $script:Calls.Contains('open')) 'validated-resume-restores-progress-without-rerunning-child'
 [IO.File]::WriteAllText((Join-Path $script:Run 'GOOGLE-CONNECTED.txt'),'fixture invalid marker')
-$script:Calls.Clear();Reset-Events;$before=$script:LocalChecks;$caught=$false
-$resumeProgress=@((Events)[-1].completed)
-Check ($resumeProgress.Count -eq 2 -and $resumeProgress -ccontains 'tools' -and $resumeProgress -ccontains 'kit') 'tampered-resume-starts-with-only-preparation-progress'
+$script:Calls.Clear();$before=$script:LocalChecks;$caught=$false
 try { Run-Numbered } catch { $caught=$_.Exception.Message -ceq 'STAGE_STATE_UNRECOGNIZED' }
 Check ($caught -and $script:LocalChecks -gt $before -and -not $script:Calls.Contains('open')) 'tampered-resume-stops-after-reaching-original-marker-validation'
-New-Run;$script:Reply='cancel';$caught=$false
-try { Run-Numbered } catch { $caught=$_.Exception.Message -ceq 'SETUP_NOT_APPROVED' }
-$state=Get-Content (Join-Path $script:Run 'CREATE-STARTED.json') -Raw | ConvertFrom-Json
-Check ($caught -and $script:ReplyCalls -eq 1 -and $script:PickerCalls -eq 1 -and @($state.arguments).Count -eq 7 -and $script:Reached.Contains('setup-approval') -and $script:NodeCalls -eq 0 -and -not $script:Calls.Contains('open')) 'cloudflare-cancel-reaches-native-approval-and-nonempty-plan-before-no-child'
 New-Run;$script:RejectQuestion='Approve these changes:';$caught=$false
 try { Run-Numbered } catch { $caught=$_.Exception.Message -ceq 'SETUP_NOT_APPROVED' }
 Check ($caught -and $script:Reached.Contains('setup-approval') -and $script:NativeConfirms -eq 2 -and $script:ReplyCalls -eq 0 -and $script:NodeCalls -eq 0) 'visual-layer-cannot-bypass-original-setup-consent'
@@ -161,23 +154,29 @@ try { Run-Numbered } catch { $caught=$_.Exception.Message -ceq 'FIRST_FILES_FOLD
 Check ($caught -and $script:Reached.Contains('first-files-folder-guard') -and $script:PickerCalls -eq 1 -and $script:Disposes -eq 2 -and $script:NodeCalls -eq 0) 'broad-folder-rejected-at-original-guard-after-real-picker'
 New-Run;$script:HealthReady=$false;$script:HealthAdvance=0;$caught=$false
 try { Run-Numbered } catch { $caught=$_.Exception.Message -ceq 'FIRST_FILES_NOT_READY' }
-Check ($caught -and $script:Reached.Contains('first-files-health-wait') -and $script:HealthCalls -eq 40 -and $script:Clock -eq 600 -and @($script:HealthBudgets | Where-Object {$_ -gt 15 -or $_ -le 0}).Count -eq 0) 'original-ten-minute-deadline-and-bounded-health-budgets'
-Check (-not $script:Calls.Contains('open') -and -not $script:Calls.Contains('remaining') -and -not (Test-Path (Join-Path $script:Run 'NUMBER-2-DONE.txt')) -and @((Events)[-1].completed).Count -eq 2) 'timeout-keeps-create-incomplete-and-never-opens-next-stage'
+Check ($caught -and $script:Reached.Contains('first-files-health-wait') -and $script:HealthCalls -eq 60 -and $script:Clock -eq 900 -and @($script:HealthBudgets | Where-Object {$_ -gt 15 -or $_ -le 0}).Count -eq 0) 'fifteen-minute-deadline-and-bounded-health-budgets'
+Check (-not $script:Calls.Contains('open') -and -not $script:Calls.Contains('remaining') -and -not (Test-Path (Join-Path $script:Run 'NUMBER-2-DONE.txt'))) 'timeout-keeps-create-incomplete-and-never-opens-next-stage'
 Stop-Launch $script:FailureNext
-Check ($script:NoteOpens -eq 1 -and (Test-Path $script:OpenedNote) -and (Get-Content $script:OpenedNote -Raw).Contains('10 minutes') -and @((Events) | Where-Object {$_.step -ceq 'first-check-stop'}).Count -eq 1 -and (Events)[-1].step -ceq 'stop') 'timeout-preserves-original-saved-help-note-and-shows-visual-help'
-New-Run;$script:HealthAdvance=600;$caught=$false
+Check ($script:NoteOpens -eq 1 -and (Test-Path $script:OpenedNote) -and (Get-Content $script:OpenedNote -Raw).Contains('15 minutes')) 'text-timeout-preserves-original-saved-help-note'
+New-Run;$script:HealthAdvance=900;$caught=$false
 try { Wait-FirstFilesReady } catch { $caught=$_.Exception.Message -ceq 'FIRST_FILES_NOT_READY' }
-Check ($caught -and $script:HealthCalls -eq 1 -and $script:HealthReady -and $script:Clock -eq 600) 'late-healthy-result-does-not-escape-original-deadline'
+Check ($caught -and $script:HealthCalls -eq 1 -and $script:HealthReady -and $script:Clock -eq 900) 'late-healthy-result-does-not-escape-fifteen-minute-deadline'
 New-Run;$script:FailMode='smoke';$caught=$false
 try { Run-Numbered } catch { $caught=$_.Exception.Message -ceq 'PRODUCT_SMOKE_FAILED' }
-Check ($caught -and $script:HealthCalls -eq 1 -and $script:NodeCalls -eq 5 -and $script:Sleeps -eq 3 -and -not $script:Calls.Contains('open')) 'failed-public-check-reaches-four-original-retries-and-stops'
+Check ($caught -and $script:HealthCalls -eq 1 -and $script:NodeCalls -eq 2 -and $script:Sleeps -eq 0 -and
+    $script:SmokeHttp -ceq '409' -and -not $script:Calls.Contains('open')) 'public-note-source-conflict-stops-after-one-attempt'
+New-Run;$script:FailMode='smoke-address';$caught=$false
+try { Run-Numbered } catch { $caught=$_.Exception.Message -ceq 'PRODUCT_SMOKE_FAILED' }
+Check ($caught -and $script:HealthCalls -eq 1 -and $script:NodeCalls -eq 5 -and $script:Sleeps -eq 3 -and
+    -not $script:Calls.Contains('open')) 'public-note-transient-address-failure-reaches-four-attempts'
 New-Run;$script:FailMode='google';$caught=$false
 try { Run-Numbered } catch { $caught=$_.Exception.Message -ceq 'GOOGLE_CONNECT_FAILED' }
-Check ($caught -and $script:Reached.Contains('google-file-present') -and @((Events)[-1].completed).Count -eq 3 -and -not (Test-Path (Join-Path $script:Run 'GOOGLE-CONNECTED.txt')) -and -not $script:Calls.Contains('open')) 'failed-google-never-marks-connected-or-opens-Claude'
+Check ($caught -and $script:Reached.Contains('google-file-present') -and -not (Test-Path (Join-Path $script:Run 'GOOGLE-CONNECTED.txt')) -and -not $script:Calls.Contains('open')) 'failed-google-never-marks-connected-or-opens-Claude'
 New-Run;$script:FailMode='--apply';$caught=$false
 try { Run-Numbered } catch { $caught=$_.Exception.Message -ceq 'PRODUCT_STEP_FAILED' }
-Check ($caught -and $script:Reached.Contains('claude-apply') -and @((Events)[-1].completed).Count -eq 4 -and -not (Test-Path (Join-Path $script:Run 'CLAUDE-CONNECTED.txt')) -and -not $script:Calls.Contains('open')) 'failed-Claude-apply-never-marks-complete'
+Check ($caught -and $script:Reached.Contains('claude-apply') -and -not (Test-Path (Join-Path $script:Run 'CLAUDE-CONNECTED.txt')) -and -not $script:Calls.Contains('open')) 'failed-Claude-apply-never-marks-complete'
 # Hash and anchor rejection are tested on private copies, then followed by the real green compiler.
+$env:BRAIN_SETUP_SESSION=$sessionRoot
 $drift=Join-Path $env:HOME 'start.ps1'
 Copy-Item (Join-Path $fixture 'start.ps1') $drift
 [IO.File]::AppendAllText($drift,"`n# fixture source drift")

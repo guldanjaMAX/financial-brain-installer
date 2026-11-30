@@ -37,28 +37,36 @@ $script:Payload = @(
 $script:Pins = @{
     'google-desktop-client.json' = 'b3556cddb69d737a3d29416e233eb9f0d92ceb42ae20723caf61cfd5631a6ea9'
     'START-HERE.txt' = '6db6068cf46176c3febd3ac270231ccc29ba67b7b43fea2efe59fbaec5fad486'
-    'brain-installer-0.4.36.tgz' = '04551ab87a7489b091153f70aad75e4a7c779fedc35c02dafee8c7684b38d609'
-    'brain-installer-0.4.36-runtime-identity.json' = '3e1439a2589f085ef6e0ea840bc1e6cddb837e4ba9c2e44c0c82784c0e229952'
+    'brain-installer-0.4.36.tgz' = '785995f15ea194b812d4d6e96480e655c5bdfd88163b6418e90a288a307d940b'
+    'brain-installer-0.4.36-runtime-identity.json' = '882fc353a915674cb47e171e1054f9c69f00eb4294f55aeba1791c9f48059436'
     'company-google.mjs' = 'e445bf75d83e0b57914cc137b02f6f2b09c4823077b90fbca37ab6c9fdb92e28'
     'pre-session-check.mjs' = '26cbd5f531243ae22c5f2b68b66a65b3b8c1f56ace532b993efd2ebeeee96a74'
 }
 function Set-Step([string]$Id, [string]$Line, [string]$Next) {
     $script:Stage = $Id
     $script:FailureNext = $Next
-    if ($Id -ceq 'computer') { Write-Host $Line }
+    if ($Id -ceq 'computer' -and -not $env:BRAIN_SETUP_SESSION) { Write-Host $Line }
 }
-function Assert-LocalPath([string]$Path) {
+function Assert-LocalPath([string]$Path,[switch]$AllowCloudDirectories) {
     if ($Path -notmatch '^[A-Za-z]:[\\/]' -or $Path -match '[\r\n]') { throw 'LOCAL_PATH_REQUIRED' }
     $full = [IO.Path]::GetFullPath($Path)
+    $parents = [System.Collections.Generic.Stack[string]]::new()
     $cursor = $full
     while ($cursor) {
-        if (Test-Path -LiteralPath $cursor) {
-            $item = Get-Item -LiteralPath $cursor -Force
-            if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'REPARSE_PATH' }
-        }
+        $parents.Push($cursor)
         $parent = Split-Path -Path $cursor -Parent
         if ($parent -eq $cursor) { break }
         $cursor = $parent
+    }
+    foreach ($cursor in $parents) {
+        if (Test-Path -LiteralPath $cursor) {
+            $item = Get-Item -LiteralPath $cursor -Force
+            if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                if (-not ($AllowCloudDirectories -and $item.PSIsContainer)) { throw 'REPARSE_PATH' }
+                Import-SetupWireType
+                if (-not [KitSetupFolder]::IsCloudDirectory($cursor)) { throw 'REPARSE_PATH' }
+            }
+        }
     }
     return $full
 }
@@ -122,16 +130,16 @@ function Test-ClientFiles([string]$Folder, [switch]$AllowRunFiles) {
     $identity = Get-Content -LiteralPath (Join-Path $Folder 'brain-installer-0.4.36-runtime-identity.json') -Raw | ConvertFrom-Json
     if ($identity.schema_version -ne 1 -or $identity.artifact_kind -cne 'financial_brain_package_runtime_identity' -or
         $identity.package_version -cne '0.4.36' -or $identity.package_filename -cne 'brain-installer-0.4.36.tgz' -or
-        $identity.package_bytes -ne 8538722 -or $identity.package_file_count -ne 998 -or
+        $identity.package_bytes -ne 8573776 -or $identity.package_file_count -ne 1008 -or
         $identity.package_sha256 -cne $script:Pins['brain-installer-0.4.36.tgz'] -or
-        $identity.source_sha -cne 'quickfix2-v0.4.36-smoke409' -or
+        $identity.source_sha -cne 'onewin-b-v0.4.36-combine' -or
         $identity.identity_scheme -cne 'brain.runtime-payload.sha256.v1' -or
-        $identity.runtime_payload_sha256 -cne '7ebde35be262931cb17d96e3f9046647eadc470c4a67f19d5d5161d635539ee8') { throw 'IDENTITY_MISMATCH' }
-    if ((Get-Item -LiteralPath (Join-Path $Folder 'brain-installer-0.4.36.tgz')).Length -ne 8538722) { throw 'PACKAGE_BYTES' }
+        $identity.runtime_payload_sha256 -cne '75d304be6540e060b2ce191ccc33612c0e6054588ca6d1e2ced23901fde792c8') { throw 'IDENTITY_MISMATCH' }
+    if ((Get-Item -LiteralPath (Join-Path $Folder 'brain-installer-0.4.36.tgz')).Length -ne 8573776) { throw 'PACKAGE_BYTES' }
 }
 function Test-PackageArchive([string]$Tar, [string]$Archive) {
     $members = @(& $Tar -tf $Archive 2>$null)
-    if ($LASTEXITCODE -ne 0 -or $members.Count -ne 998) { throw 'ARCHIVE_COUNT' }
+    if ($LASTEXITCODE -ne 0 -or $members.Count -ne 1008) { throw 'ARCHIVE_COUNT' }
     $seen = New-Object 'System.Collections.Generic.HashSet[string]' -ArgumentList ([StringComparer]::OrdinalIgnoreCase)
     foreach ($member in $members) {
         if ($member -cnotmatch '^package/.+' -or $member -match '\\|:|[\x00-\x1f]|[. ](/|$)' -or
@@ -140,7 +148,7 @@ function Test-PackageArchive([string]$Tar, [string]$Archive) {
             -not $seen.Add($member)) { throw 'ARCHIVE_PATH' }
     }
     $details = @(& $Tar -tvf $Archive 2>$null)
-    if ($LASTEXITCODE -ne 0 -or $details.Count -ne 998) { throw 'ARCHIVE_DETAILS' }
+    if ($LASTEXITCODE -ne 0 -or $details.Count -ne 1008) { throw 'ARCHIVE_DETAILS' }
     if (@($details | Where-Object { $_ -notmatch '^-' }).Count -ne 0) { throw 'ARCHIVE_FILE_TYPE' }
 }
 
@@ -169,7 +177,7 @@ function Get-PasskeyState([string]$Folder) {
 }
 function Write-PasskeyReminder {
     if (-not $script:PasskeyReminderShown -and (Get-PasskeyState $script:Run) -ceq 'later') {
-        Write-Host (Get-PasskeyLaterText)
+        if (-not $env:BRAIN_SETUP_SESSION) { Write-Host (Get-PasskeyLaterText) }
         $script:PasskeyReminderShown = $true
     }
 }
@@ -226,8 +234,8 @@ function Get-RunResume([string]$Folder,[string]$Source) {
     }
     $legacy=@{
         # Prior reviewed resume wrappers and the earlier round-4 wrappers.
-        'start.ps1'=@('cbfd9dd02fc7679d77f4527b350ad09bf6df993bc93c1fbca2fcf15551f73d15','968533683c0b80da17a3cb47194c0c1a2a3eea40382c430d81822eaa2996aee0','98de741c4f69656498a94d1a592be40a68afac3e46c70126891079e8ff854a0f','3db86a7290c2af620bc5348ef57eddbfc99e6c257e7fe9589f323846e86d7352','e931fa7992429c91be9386b4b6807626a489b8be3a0717fb1a9d413462258f9f','e5a7e252e9d960a61e1272212d86dbf943957cb509e32d932129f089f5c08c4c','2c03fdc6f0929afbb1eae2ae2c263fba26ef54af794d65d4c77b866b2995f91a','37c953d58015427db4f8182fff109a78ab9c97cc76623e244a08e9e68c1b1db5','f36299add71196a9d02690dcb9a294cffacd903bbf85dd65f0742817c333c702')
-        'steps.ps1'=@('25bf9f682d2d2644a07fe98b4dff963a4b74ab9c04055221bf6d207ce177b6a6','01423157ea20083b071ee31e0f5f7d7820821830b7b7c9b564f9e8e34c5cb75d','bc8baa4137d6cf39d13dffab54cf6423985f7ed1a7a4647fccfea7b2dc52b3e5','de0342525cbe604a94842d01760c7f85968859b53bf762df0b9aa3998cb00cb8','bc92486ce4ff4432a34560b110fd6012b6ab681ecb5d68f594ec3d5427bb683d','683b920cb686eec671487f98acada06b62e6a56e92f4c0d44f2c224c36905519')
+        'start.ps1'=@('7c980ebf179252c70ced75e8e96265a81cd56165231e016a8f04fd03c5564df7','cbfd9dd02fc7679d77f4527b350ad09bf6df993bc93c1fbca2fcf15551f73d15','968533683c0b80da17a3cb47194c0c1a2a3eea40382c430d81822eaa2996aee0','98de741c4f69656498a94d1a592be40a68afac3e46c70126891079e8ff854a0f','3db86a7290c2af620bc5348ef57eddbfc99e6c257e7fe9589f323846e86d7352','e931fa7992429c91be9386b4b6807626a489b8be3a0717fb1a9d413462258f9f','e5a7e252e9d960a61e1272212d86dbf943957cb509e32d932129f089f5c08c4c','2c03fdc6f0929afbb1eae2ae2c263fba26ef54af794d65d4c77b866b2995f91a','37c953d58015427db4f8182fff109a78ab9c97cc76623e244a08e9e68c1b1db5','f36299add71196a9d02690dcb9a294cffacd903bbf85dd65f0742817c333c702','aeb442c0da6ab6e6e7fce6b50430317ae32719b5e52e6f54eec25117661249bd')
+        'steps.ps1'=@('8ea0f57cf544b83a6ed2b2eec82a5c1398f1cb03eb9ebd90d1945f13a7004572','25bf9f682d2d2644a07fe98b4dff963a4b74ab9c04055221bf6d207ce177b6a6','01423157ea20083b071ee31e0f5f7d7820821830b7b7c9b564f9e8e34c5cb75d','bc8baa4137d6cf39d13dffab54cf6423985f7ed1a7a4647fccfea7b2dc52b3e5','de0342525cbe604a94842d01760c7f85968859b53bf762df0b9aa3998cb00cb8','bc92486ce4ff4432a34560b110fd6012b6ab681ecb5d68f594ec3d5427bb683d','683b920cb686eec671487f98acada06b62e6a56e92f4c0d44f2c224c36905519')
         'START-HERE.txt'='6db6068cf46176c3febd3ac270231ccc29ba67b7b43fea2efe59fbaec5fad486'
     }
     foreach ($row in @(Get-Content -LiteralPath (Join-Path $Folder 'SHA256SUMS'))) {
@@ -341,6 +349,11 @@ function Ensure-ClaudeSignedIn([string]$Claude) {
     $status=Invoke-ClaudeAuthStatus $Claude
     if ($status -ne 0 -and $status -ne 1) { throw 'CLAUDE_AUTH_STATUS_FAILED' }
     if ($status -eq 1) {
+        if ($env:BRAIN_SETUP_SESSION) {
+            Invoke-VisualClaudeLogin $Claude
+            if ((Invoke-ClaudeAuthStatus $Claude) -ne 0) { throw 'CLAUDE_SIGN_IN_STOPPED' }
+            return
+        }
         Confirm-Private 'Sign in to Claude in the browser window that just opened, then come back here.'
         try {
             # Inherit console input/output; never capture sign-in URLs, codes or prompts.
@@ -383,6 +396,7 @@ function Get-HelpNoteFolders {
     return @($documents)
 }
 function Open-HelpNote([string]$Path) {
+    if ($env:BRAIN_SETUP_SESSION) { return }
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return }
     try {
         $notepad = Join-Path $env:SystemRoot 'System32\notepad.exe'
@@ -436,6 +450,7 @@ function Set-StopReason([string]$Message) {
     if ($Message -ceq 'FIRST_FILES_FOLDER_TOO_BROAD') { $script:StopReasonLines = @('Please pick the one folder with your business files') }
 }
 function Stop-Launch([string]$Next) {
+    if ($env:BRAIN_SETUP_SESSION) { Show-VisualStop; return }
     foreach ($line in $script:StopReasonLines) { Write-Host $line }
     Write-Host $script:ClientStopMessage
     $said = if ($script:StopReasonLines.Count -gt 0) { @('What it said:') + @($script:StopReasonLines) } else { @() }
@@ -480,15 +495,31 @@ function Write-PreflightAdvisories([object[]]$Preflight) {
 }
 function Invoke-ToolsCommand([string]$Node,[string]$Brain,[string]$Manifest) {
     # REQUIRED: inherit stdin AND stdout. Capturing this output makes require-doctor fail.
+    if ($env:BRAIN_SETUP_SESSION) {
+        $adapter=Get-Command Invoke-InstallerDoctor -CommandType Function -ErrorAction SilentlyContinue
+        if (-not $adapter) { throw 'DOCTOR_ADAPTER_REQUIRED' }
+        & $adapter $Node $Brain $Manifest
+        return
+    }
+    $global:LASTEXITCODE=$null
     & $Node $Brain tools $Manifest --intent first_brain --require-doctor
-    $script:NativeExit=$LASTEXITCODE
-    if ($LASTEXITCODE -ne 0) { throw 'TOOLS_FAILED' }
+    $script:NativeExit=$global:LASTEXITCODE
+    if ($script:NativeExit -ne 0) { throw 'TOOLS_FAILED' }
 }
 function Invoke-ProductTools([string]$Claude,[string]$Node,[string]$Brain,[string]$Manifest) {
     Ensure-ClaudeSignedIn $Claude
     $script:Stage='tools'
     $script:FailureNext='Installer only: review the tools check with technical help before retrying; do not bypass it.'
     Invoke-ToolsCommand $Node $Brain $Manifest
+}
+function Invoke-CheckedNumberedSteps([string]$Source,[int]$First,[string]$ClaudeModel) {
+    $path=Join-Path $Source 'steps.ps1'
+    $global:LASTEXITCODE=$null
+    if ($env:BRAIN_SETUP_SESSION) {
+        & (Get-VisualEngineScript $path) -Step $First -ClaudeModel $ClaudeModel
+    } else {
+        & $path -Step $First -ClaudeModel $ClaudeModel
+    }
 }
 function Test-ClaudeConnection([string]$Folder) {
     $reached=New-Object 'System.Collections.Generic.List[string]'
@@ -500,6 +531,7 @@ function Test-ClaudeConnection([string]$Folder) {
     return [pscustomobject]@{Ready=$ready;Reached=@($reached.ToArray())}
 }
 function Open-Claude([string]$Claude, [string]$ClaudeModel) {
+    if ($env:BRAIN_SETUP_SESSION) { throw 'SETUP_JOURNEY_REQUIRED' }
     # Interactive session with initial prompt, never print mode or permission bypass.
     $prompt='Read INSTALL-STEPS.md, then connect my approved sources.'
     Confirm-Private 'Client: handle only Claude browser sign-in, account choice or codes privately. Installer: answer nonsecret product questions in this window.'
@@ -513,10 +545,16 @@ function Open-Claude([string]$Claude, [string]$ClaudeModel) {
     }
 }
 function Confirm-PreparationConsent {
+    if ($env:BRAIN_SETUP_SESSION) {
+        $context=@{scopeDigest=(Get-SetupScopeDigest 'welcome')}
+        if (-not (Confirm-SetupAction 'setup.welcome' $context 1 (Get-SetupBinding $context))) { throw 'PREPARATION_NOT_APPROVED' }
+        return
+    }
     if (-not (Show-YesNo 'This will install Node, Git and Claude Code and set up Financial Brain on this computer, including its local skill, bootstrap and PATH settings. This is your first Brain here, with no existing or interrupted setup. OK?')) { throw 'PREPARATION_NOT_APPROVED' }
 }
 
 function Show-YesNo([string]$Text) {
+    if ($env:BRAIN_SETUP_SESSION) { throw 'SETUP_UNMAPPED_PROMPT' }
     Add-Type -AssemblyName System.Windows.Forms
     $owner = New-Object System.Windows.Forms.Form
     $owner.TopMost = $true
@@ -529,6 +567,7 @@ function Show-YesNo([string]$Text) {
     } finally { $owner.Dispose() }
 }
 function Set-ReadableConsole {
+    if ($env:BRAIN_SETUP_SESSION) { return }
     $Host.UI.RawUI.WindowTitle = 'Financial Brain - number 1'
     try {
         Add-Type -TypeDefinition @'
@@ -558,6 +597,7 @@ public static class BrainConsole {
     } catch { Write-Host 'If needed, maximize this window and use Ctrl+plus to enlarge the text (about 10 seconds).' }
 }
 function Confirm-Private([string]$Action) {
+    if ($env:BRAIN_SETUP_SESSION) { return }
     Write-Host 'Installer: give control back to your client now.'
     Write-Host 'Client: stop sharing and recording. Keep remote control off for this private step.'
     Write-Host $Action
@@ -643,6 +683,12 @@ try {
         if ($source -cne (Join-Path $local 'FinancialBrainClient\0436')) { throw 'REOPEN_FOLDER' }
         Test-ClientFiles $source -AllowRunFiles
         if (-not (Test-Path -LiteralPath (Join-Path $source 'START-READY.txt') -PathType Leaf)) { throw 'PREPARATION_INCOMPLETE' }
+        if ($env:BRAIN_SETUP_SESSION) {
+            Test-ExpandedPackage $tar (Join-Path $source 'brain-installer-0.4.36.tgz') $source
+            Invoke-CheckedNumberedSteps $source 2 $Model
+            if ($global:LASTEXITCODE -ne 0) { throw 'NUMBERED_FLOW_STOPPED' }
+            exit 0
+        }
         if (-not (Test-ClaudeConnection $source).Ready) {
             $script:FailureNext='Open Financial Brain - files; use the numbered resume file only after technical review of the unfinished stage.'
             throw 'CONNECTION_INCOMPLETE'
@@ -666,8 +712,8 @@ try {
         $resume=$script:ResumeState
         if ($resume.Prepared) {
             Test-ExpandedPackage $tar (Join-Path $script:Run 'brain-installer-0.4.36.tgz') $script:Run
-            & (Join-Path $source 'steps.ps1') -Step ([Math]::Min($resume.First,4)) -ClaudeModel $Model
-            if ($LASTEXITCODE -ne 0) { throw 'NUMBERED_FLOW_STOPPED' }
+            Invoke-CheckedNumberedSteps $source ([Math]::Min($resume.First,4)) $Model
+            if ($global:LASTEXITCODE -ne 0) { throw 'NUMBERED_FLOW_STOPPED' }
             exit 0
         }
     } else {
@@ -777,7 +823,7 @@ installer when the owner is ready (about 2 minutes). Do not open a private link 
 start a device prompt automatically. A deferred passkey is not a failed answer or
 load check. Browser owner sign-in and actions needing it remain pending.
 '@
-    if (-not (Test-Path -LiteralPath (Join-Path $script:Run 'INSTALL-STEPS.md'))) {
+    if (-not $env:BRAIN_SETUP_SESSION -and -not (Test-Path -LiteralPath (Join-Path $script:Run 'INSTALL-STEPS.md'))) {
         [IO.File]::WriteAllText((Join-Path $script:Run 'INSTALL-STEPS.md'), $callGuide, [Text.UTF8Encoding]::new($false))
     }
     # Setup writes the canonical answer guide. Do not preempt it with a local CLAUDE.md.
@@ -785,8 +831,8 @@ load check. Browser owner sign-in and actions needing it remain pending.
     Write-FolderShortcut
     Write-SetupShortcut $Model
     [IO.File]::WriteAllText((Join-Path $script:Run 'START-READY.txt'), 'Preparation completed; this is not setup or release acceptance.', [Text.UTF8Encoding]::new($false))
-    & (Join-Path $source 'steps.ps1') -Step 2 -ClaudeModel $Model
-    if ($LASTEXITCODE -ne 0) { throw 'NUMBERED_FLOW_STOPPED' }
+    Invoke-CheckedNumberedSteps $source 2 $Model
+    if ($global:LASTEXITCODE -ne 0) { throw 'NUMBERED_FLOW_STOPPED' }
     exit 0
 } catch {
     if ($_.Exception.Message -ne 'NUMBERED_FLOW_STOPPED') {

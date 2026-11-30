@@ -1,0 +1,216 @@
+using System;
+using System.Drawing;
+using System.IO;
+using System.Reflection;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+
+// Thread-scoped request, released after the engine drains. Never changes the user's power settings.
+internal sealed class SetupAwake : IDisposable
+{
+    private readonly Func<uint, uint> set;
+    private readonly uint previous;
+    private bool held;
+    internal SetupAwake(Func<uint, uint> set)
+    {
+        this.set = set;
+        previous = set(0x80000001u); // ES_CONTINUOUS | ES_SYSTEM_REQUIRED; the display may turn off.
+        held = previous != 0;
+    }
+    internal static SetupAwake ForCurrentThread() { return new SetupAwake(SetThreadExecutionState); }
+    public void Dispose()
+    {
+        if (!held) return;
+        held = false;
+        set(previous);
+    }
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    private static extern uint SetThreadExecutionState(uint flags);
+}
+
+internal sealed class HostOwnership
+{
+    private readonly object gate = new object();
+    private bool ready, started, recovering, active;
+    internal bool Ready()
+    {
+        lock (gate) {
+            if (ready || recovering) return false;
+            ready = true;
+            return true;
+        }
+    }
+    internal bool TryStart(bool reviewed, bool preflight)
+    {
+        lock (gate) {
+            if (!ready || started || recovering || !reviewed || !preflight) return false;
+            active = started = true;
+            return true;
+        }
+    }
+    internal bool Active { get { lock (gate) return active; } }
+    internal bool Recover()
+    {
+        lock (gate) {
+            if (recovering) return false;
+            recovering = true;
+            return true;
+        }
+    }
+    internal bool AllowClose()
+    {
+        lock (gate) {
+            if (!active) return true;
+            recovering = true;
+            return false;
+        }
+    }
+    internal void Exited() { lock (gate) active = false; }
+}
+
+internal sealed class NativeHelpAction
+{
+    private readonly SetupHelp sender;
+    private readonly string build, stage, reason, checkpoint;
+    private HelpEnvelope last;
+    internal NativeHelpAction(SetupHelp sender, string build, string stage, string reason, string checkpoint)
+    {
+        this.sender = sender; this.build = build; this.stage = stage; this.reason = reason; this.checkpoint = checkpoint;
+    }
+    internal Task<DeliveryReceipt> SendAsync(string replyTo, CancellationToken cancellation)
+    {
+        if (cancellation.IsCancellationRequested) return Task.FromResult(new DeliveryReceipt(null, "cancelled"));
+        if (last == null || last.ReplyTo != replyTo)
+            last = new HelpEnvelope(Guid.NewGuid().ToString("N"), replyTo, build, stage, reason, checkpoint, 1);
+        return sender.SendAsync(last, cancellation);
+    }
+    internal static Task<DeliveryReceipt> SendAsync(SetupHelp sender, HelpEnvelope note, CancellationToken cancellation)
+    {
+        return sender.SendAsync(note, cancellation);
+    }
+}
+
+internal static class NativeRecovery
+{
+    private const string Title = "Financial Brain Setup";
+    internal static int ShowInitial(string reason)
+    {
+        using (var window = new Form()) {
+            window.Text = Title;
+            window.AutoScaleMode = AutoScaleMode.Dpi;
+            window.StartPosition = FormStartPosition.CenterScreen;
+            var work = Screen.PrimaryScreen.WorkingArea;
+            window.Size = new Size(Math.Min(work.Width, 920), Math.Min(work.Height, 690));
+            window.MinimumSize = new Size(Math.Min(work.Width, 370), Math.Min(work.Height, 440));
+            AttachTo(window, reason, SetupHelp.ForBuild(), Assembly.GetExecutingAssembly().GetName().Version.ToString(), false);
+            Application.Run(window);
+        }
+        return 1;
+    }
+
+    internal static string Instruction(string reason)
+    {
+        switch (reason) {
+            case "normal-user-required": return "Close Setup and open it normally from your downloads. Windows will ask for approval later if it is needed.";
+            case "runtime-missing": return "Setup needs Microsoft Edge WebView2 to continue. Ask your installer to repair it with the approved installation package. Reopen Setup afterward to check again.";
+            case "startup-timeout": return "The Setup page took too long to open. You can close and reopen Setup or send the help note below.";
+            case "active-close": return "Setup is pausing. Keep this window open while the current operation reaches a safe stopping point.";
+            case "engine-exited": return "Setup stopped. Send the note if you need help checking where to continue.";
+            case "claude-checkup-failed": return "Setup could not complete the Claude checkup. Get help to continue.";
+            case "claude-sign-in-failed": return "Setup could not verify your Claude sign-in. Get help to continue.";
+            case "first-files-timeout": return "Your first files were still being checked after 15 minutes. Setup paused. Open the help note with your installer before continuing; this does not mean your files are ready.";
+            case "preflight-failed": return "Setup could not verify the files needed to start. Use the help note to get the reviewed package.";
+            default: return "Setup paused. Use the help note below if you need help checking where to continue.";
+        }
+    }
+
+    internal static void AttachTo(Form window, string reason)
+    {
+        AttachTo(window, reason, SetupHelp.ForBuild(), Assembly.GetExecutingAssembly().GetName().Version.ToString(), false);
+    }
+    internal static void AttachTo(Form window, string reason, SetupHelp sender, string build, bool active, string detail = null)
+    {
+        AttachPanel(window, reason, sender, build, active, false, detail);
+    }
+    internal static Control AttachPanel(Form window, string reason, SetupHelp sender, string build, bool active, bool starting, string detail = null)
+    {
+        if (!SetupFacts.Reason(reason)) reason = "control-lost";
+        window.SuspendLayout();
+        try {
+            while (window.Controls.Count != 0) window.Controls[0].Dispose();
+            var surface = NewPanel();
+            window.Controls.Add(surface);
+            AddLabel(surface, starting || active ? "Setup is working" : "Your turn", 16, true);
+            bool claudeIssue = reason == "claude-checkup-failed" || reason == "claude-sign-in-failed";
+            AddLabel(surface, starting ? "Opening Setup" : claudeIssue ? "Get help" : "Setup needs attention", 26, true);
+            var instruction = AddLabel(surface, starting ? "Setup is checking the components it needs. The setup page will open here." : Instruction(detail ?? reason), 16, false);
+            instruction.Name = "RecoveryInstruction";
+            AddLabel(surface, "The help note includes your reply address, the Setup and Windows versions, and where Setup paused. The team uses your address to reply.", 14, false);
+            AddLabel(surface, "Reply address", 14, true);
+            var address = new TextBox { AccessibleName = "Reply address", Font = SystemFonts.MessageBoxFont, Dock = DockStyle.Top, MaxLength = 254 };
+            surface.Controls.Add(address);
+            var actions = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Top, WrapContents = true };
+            var send = Button("Send help note");
+            var cancel = Button("Cancel send"); cancel.Enabled = false;
+            var close = Button("Close Setup"); close.Name = "RecoveryClose"; close.Enabled = !active;
+            actions.Controls.Add(send); actions.Controls.Add(cancel); actions.Controls.Add(close);
+            surface.Controls.Add(actions);
+            var status = AddLabel(surface, "", 14, false);
+            status.AccessibleName = "Help delivery status";
+            var handler = new NativeHelpAction(sender, build, "launcher", reason, "unknown");
+            CancellationTokenSource delivery = null;
+            send.Click += async delegate {
+                if (delivery != null) return;
+                var current = new CancellationTokenSource();
+                delivery = current;
+                send.Enabled = false; address.Enabled = false; cancel.Enabled = true;
+                status.Text = "Sending help note.";
+                try {
+                    var receipt = await handler.SendAsync(address.Text, current.Token);
+                    if (surface.IsDisposed) return;
+                    status.Text = receipt.UserText;
+                    if (receipt.State == "delivered") send.Text = "Sent";
+                    else if (receipt.State == "accepted" || receipt.State == "pending") send.Text = "Check delivery";
+                    else send.Text = "Send help note";
+                } finally {
+                    delivery = null;
+                    current.Dispose();
+                    if (!surface.IsDisposed) {
+                        send.Enabled = send.Text != "Sent"; address.Enabled = send.Text != "Sent"; cancel.Enabled = false;
+                    }
+                }
+            };
+            cancel.Click += delegate { if (delivery != null) delivery.Cancel(); };
+            close.Click += delegate { window.Close(); };
+            surface.Disposed += delegate { if (delivery != null) delivery.Cancel(); };
+            return surface;
+        } finally { window.ResumeLayout(true); }
+    }
+
+    internal static void EngineStopped(Form window, string reason = "engine-exited")
+    {
+        foreach (Control control in window.Controls.Find("RecoveryClose", true)) control.Enabled = true;
+        foreach (Control control in window.Controls.Find("RecoveryInstruction", true)) control.Text = Instruction(reason);
+    }
+
+    internal static FlowLayoutPanel NewPanel()
+    {
+        return new FlowLayoutPanel { Dock = DockStyle.Fill, AutoScroll = true, FlowDirection = FlowDirection.TopDown,
+            WrapContents = false, Padding = new Padding(24), BackColor = SystemColors.Window, ForeColor = SystemColors.WindowText };
+    }
+    internal static Label AddLabel(FlowLayoutPanel panel, string copy, float size, bool bold)
+    {
+        var label = new Label { AutoSize = true, Text = copy, Margin = new Padding(3, 5, 3, 9),
+            Font = new Font(SystemFonts.MessageBoxFont.FontFamily, size, bold ? FontStyle.Bold : FontStyle.Regular) };
+        panel.SizeChanged += delegate { label.MaximumSize = new Size(Math.Max(140, panel.ClientSize.Width - 72), 0); };
+        label.MaximumSize = new Size(Math.Max(140, panel.ClientSize.Width - 72), 0);
+        panel.Controls.Add(label);
+        return label;
+    }
+    internal static Button Button(string copy)
+    {
+        return new Button { Text = copy, AutoSize = true, MinimumSize = new Size(96, 44), UseVisualStyleBackColor = true };
+    }
+}
+

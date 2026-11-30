@@ -1,88 +1,365 @@
-/* Pure renderer shared by the local page and offline tests. State comes only from the engine. */
+/* Version 1 progress validation and the trusted WebView page adapter. */
 (function (global) {
- 'use strict';
- const escape = value => String(value ?? '').replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
- const eq = (a,b) => JSON.stringify(a)===JSON.stringify(b);
- // Display every stage from the start; engine completion remains separate.
- function stepsFor(flow,screen) { return flow.steps.concat(flow.recordSteps); }
- function validate(flow,e) {
-  if (!flow || !e || !Object.hasOwn(flow.screens,e.step)) return false;
-  const fields=['protocol','seq','id','phase','step','minutes','state','message','completed','actions'];
-  if(Object.keys(e).length!==fields.length || Object.keys(e).some(k=>!fields.includes(k))) return false;
-  const s=flow.screens[e.step];
-  return e.protocol===1 && Number.isSafeInteger(e.seq) && e.seq>0 && typeof e.id==='string' && /^[a-zA-Z0-9-]{1,80}$/.test(e.id) &&
-   e.phase===s.phase && e.state===s.state && (e.minutes===null || (Number.isSafeInteger(e.minutes) && e.minutes>0 && e.minutes<=240)) && e.message===s.message && eq(e.actions,s.actions) &&
-   Array.isArray(e.completed) && new Set(e.completed).size===e.completed.length && e.completed.every(id=>s.allowedCompleted.includes(id)) && (!s.requiresAllCompleted || (s.recordProgress ? stepsFor(flow,s) : flow.steps).every(t=>e.completed.includes(t.id)));
- }
- function reduce(flow,current,next) { return validate(flow,next) && next.seq===(current ? current.seq+1 : 1) && (!current || current.completed.every(id=>next.completed.includes(id))) ? next : current; }
- function action(e,a) { return e && e.actions.includes(a) ? {type:'action',id:e.id,seq:e.seq,action:a} : null; }
- const clock='<svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="1.7"/><path d="M12 6v6l4 2" stroke="currentColor" stroke-width="1.7"/></svg>';
- const lock='<svg width="16" height="18" viewBox="0 0 14 16" fill="none" aria-hidden="true"><rect x="1.5" y="7" width="11" height="8" rx="2" stroke="currentColor" stroke-width="1.3"/><path d="M4 7V5a3 3 0 0 1 6 0v2" stroke="currentColor" stroke-width="1.3"/></svg>';
- function render(flow,e,platform='windows') {
-  if(!validate(flow,e)) throw new Error('EVENT_INVALID');
-  const s=flow.screens[e.step],c=flow.copy;
-  let html=`<div class="screen-top"><span class="status${e.state==='stop'?' warning':''}">${escape(e.state==='stop'?c.stopped:flow.copy.phases[e.phase])}</span>${!flow.timing.measured || e.minutes===null?'':`<span class="step-time">About ${escape(e.minutes)} min left</span>`}</div><h1 id="screen-title" tabindex="-1">${escape(s.title)}</h1>`;
-  if(s.intro) html+=`<p class="intro">${escape(s.intro)}</p>`;
-  html+=`<p class="intro screen-message" role="status">${escape(e.message)}</p>`;
-  if(e.step==='welcome') html+=`<p class="session-note welcome-eligibility">${escape(c.welcomeEligibility)}</p>`;
-  if(e.state==='stop') html+=`<p class="help-note" role="note">${escape(c.helpNote)}</p>`;
-  // Keep consent before reassurance and expandable content at every window size.
-  if(e.actions.length) html+=`<div class="actions">${e.actions.map(a=>`<button type="button" class="${a==='continue'?'primary':'secondary'}" data-action="${escape(a)}">${escape(e.step==='welcome'&&a==='continue'?c.consent:c[a])}</button>`).join('')}</div>`;
-  if(e.step==='welcome') {
-   const duration=flow.timing.measured && flow.timing.totalMinutes>0 ? c.measured.replace('{minutes}',flow.timing.totalMinutes) : c.unmeasured;
-   html+=`<div class="hero-split"><div><p class="time-pill">${clock}${escape(duration)}</p><p class="intro"><strong>${escape(c.welcomeBold)}</strong></p></div><div class="badge-stack" aria-label="Trust and release checks">`;
-   for(const b of flow.badges.filter(b=>b.platform==='all' || b.platform===platform)) html+=`<span class="badge">${lock}<span>${escape(b.label)}</span></span>`;
-   html+='</div></div>';
-   html+=`<ul class="trust">${flow.trust.map(t=>`<li>${lock}<span>${escape(t)}</span></li>`).join('')}</ul>`;
-   html+=`<details class="installer-details"><summary>${escape(c.detailsTitle)}</summary><p>${escape(c.preparationDetails)}</p></details>`;
+  'use strict';
+
+  const escape = value => String(value ?? '').replace(/[&<>"']/g, char =>
+    ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
+
+  function stepsFor(flow) {
+    return flow.steps.concat(flow.recordSteps);
   }
-  if(s.terminal) html+=`<section class="terminal"><h2>${escape(c.terminalTitle)}</h2><p>${escape(c.terminal)}</p></section>`;
-  if(e.step!=='welcome' && e.state!=='stop') {
-   const steps=stepsFor(flow,s);
-   const active=s.progressStage===null ? null : steps.find(t=>t.id===s.progressStage && !e.completed.includes(t.id)) || steps.find(t=>!e.completed.includes(t.id));
-   html+=`<section class="card" aria-label="${escape(c.progress)}"><div class="progress-head"><span>${escape(c.progress)}</span><span>${e.completed.length} / ${steps.length}</span></div><progress value="${e.completed.length}" max="${steps.length}" aria-label="${escape(c.progress)}"></progress><p class="current-stage">${escape(active ? active.label : e.completed.length===steps.length ? 'All stages complete' : s.title)}</p><details class="stage-details"><summary>Show all stages</summary><ol class="task-list">${steps.map(t=>`<li class="task${e.completed.includes(t.id)?' done':active?.id===t.id?' current':''}"${active?.id===t.id?' aria-current="step"':''}><span class="task-dot">${e.completed.includes(t.id)?'✓':active?.id===t.id?'›':'·'}</span><span class="task-text">${escape(t.label)}</span></li>`).join('')}</ol></details></section>`;
+
+  function validate(flow, event) {
+    if (!flow || !event || !Object.hasOwn(flow.screens, event.step)) return false;
+    const fields = ['protocol', 'seq', 'id', 'phase', 'step', 'minutes', 'state', 'message', 'completed', 'actions'];
+    if (Object.keys(event).length !== fields.length || Object.keys(event).some(key => !fields.includes(key))) return false;
+    const screen = flow.screens[event.step];
+    return event.protocol === 1 && Number.isSafeInteger(event.seq) && event.seq > 0 &&
+      typeof event.id === 'string' && /^[a-zA-Z0-9-]{1,80}$/.test(event.id) &&
+      event.phase === screen.phase && event.state === screen.state &&
+      (event.minutes === null || (Number.isSafeInteger(event.minutes) && event.minutes > 0 && event.minutes <= 240)) &&
+      event.message === screen.message && JSON.stringify(event.actions) === JSON.stringify(screen.actions) &&
+      Array.isArray(event.completed) && new Set(event.completed).size === event.completed.length &&
+      event.completed.every(id => screen.allowedCompleted.includes(id)) &&
+      (!screen.requiresAllCompleted || (screen.recordProgress ? stepsFor(flow) : flow.steps)
+        .every(step => event.completed.includes(step.id)));
   }
-  if(e.state==='handoff' || e.state==='ready-prompt') html+=`<p class="quiet footnote">${lock}<span>${escape(c.private)}</span></p>`;
-  return html;
- }
- const api={escape,validate,render,reduce,action,stepsFor};
- if(typeof module==='object' && module.exports) module.exports=api;
- if(!global.document) return;
- const doc=global.document;let flow=null,current=null,preview=false;
- function draw(e) {
-  const next=reduce(flow,current,e);if(next===current)return;
-  current=next;doc.getElementById('screen').innerHTML=render(flow,next);
-  doc.getElementById('phases').innerHTML=flow.copy.phases.map((name,i)=>`<li class="phase${i===e.phase?' active':''}${flow.steps.filter(t=>t.phase===i).length && flow.steps.filter(t=>t.phase===i).every(t=>e.completed.includes(t.id))?' complete':''}"${i===e.phase?' aria-current="step"':''}><span class="phase-circle">${i+1}</span>${escape(name)}</li>`).join('');
-  doc.getElementById('screen-title').focus({preventScroll:true});
-  if(preview && global.chrome?.webview) {
-   doc.fonts.ready.then(()=>global.requestAnimationFrame(()=>global.requestAnimationFrame(()=>{
-    global.chrome.webview.postMessage({type:'rendered',id:e.id,seq:e.seq,step:e.step});
-   })));
+
+  function reduce(flow, current, next) {
+    return validate(flow, next) && next.seq === (current ? current.seq + 1 : 1) &&
+      (!current || current.completed.every(id => next.completed.includes(id))) ? next : current;
   }
- }
- function receive(data) {
-  if(data.type==='boot' && !flow) {
-   flow=data.flow; preview=data.preview===true;
-   doc.getElementById('version').textContent=flow.copy.version.replace('{version}',flow.version);
-   doc.getElementById('footer-note').textContent=flow.copy.footer;
-   if(preview) { const banner=doc.getElementById('preview-banner');banner.textContent=flow.copy.preview;banner.hidden=false; }
-  } else if(data.type==='fixture-reset' && preview) current=null;
-  else if(data.type==='event' && flow) draw(data.event);
- }
- doc.addEventListener('click',e=>{
-  const btn=e.target.closest('[data-action]');if(!btn || !current || preview)return;
-  const message=action(current,btn.dataset.action);if(!message)return;
-  // Disable the whole action group. Engine acknowledgement produces the next state.
-  doc.querySelectorAll('[data-action]').forEach(b=>{b.disabled=true;});
-  global.chrome?.webview?.postMessage(message);
- });
- if(global.chrome?.webview) {
-  global.chrome.webview.addEventListener('message',e=>receive(e.data));
-  global.chrome.webview.postMessage({type:'ready'});
- }
- // Explicit fixture mode only, supplied by the host render harness before this script loads.
- if(global.__SETUP_REVIEW__) {
-  receive({type:'boot',flow:global.__SETUP_REVIEW__.flow,preview:true});
-  receive({type:'event',event:global.__SETUP_REVIEW__.event});
- }
-})(typeof window==='object'?window:globalThis);
+
+  function action(event, name) {
+    return event && event.actions.includes(name) ? { type: 'action', id: event.id, seq: event.seq, action: name } : null;
+  }
+
+  function stepTime(stage, time) {
+    return `<p class="step-time"><span class="stage-label sr-only">${escape(stage)}</span>` +
+      ` <span class="time-estimate">${escape(time)}</span></p>`;
+  }
+
+  function phaseFor(flow, progress, key, mode = 'joined') {
+    return mode === 'preview' && Object.hasOwn(flow.screens, key) ? flow.screens[key].phase :
+      /^(?:source[.-]|background$|await-answer$|answer\.|finish)/.test(key) ? 2 :
+      /^(?:opening$|setup\.|choices|slug\.|folder\.|prepare$|windows|reboot-required$)/.test(key) ? 0 :
+      /^(?:resume-review|resumed|network|paused|native-recovery|help\.send)$/.test(key) ? (progress?.phase ?? 0) : 1;
+  }
+
+  // This is a count of checked milestones, never a clock or a percent of time.
+  function journey(flow, progress, key, state, mode = 'joined') {
+    let phase = phaseFor(flow, progress, key, mode);
+    const completed = new Set(progress?.completed ?? []);
+    const checked = [0, 1].map(index => {
+      const required = flow.steps.filter(step => step.phase === index);
+      return required.length > 0 && required.every(step => completed.has(step.id));
+    });
+    const final = mode === 'preview' ? !!flow.screens[key]?.requiresAllCompleted &&
+      !!flow.screens[key]?.recordProgress && stepsFor(flow).every(step => completed.has(step.id)) :
+      !state?.fault && state?.proof?.kind === 'finish' &&
+      !!state.verifiedAnswer && state.verifiedAnswer === state.proof.answerReceipt;
+    checked.push(!!final);
+    if (final) phase = 2;
+    const notes = ['Step 1 of 3 done. This PC is ready.',
+      'Step 2 of 3 done. Your links are checked.',
+      'Step 3 of 3 done. Your first answer is checked.'];
+    const last = checked.lastIndexOf(true);
+    return { phase, checked, done: checked.filter(Boolean).length,
+      label: `Step ${phase + 1} of 3: ${flow.copy.phases[phase]}`,
+      note: last < 0 ? 'Each checked step will show here.' : notes[last] };
+  }
+
+  function phaseMarkup(flow, progress, key, mode = 'joined', state = null) {
+    const status = journey(flow, progress, key, state, mode);
+    const phase = status.phase;
+    return flow.copy.phases.map((label, index) => {
+      const completed = status.checked[index];
+      return `<li class="phase${index === phase ? ' active' : ''}${completed ? ' complete' : ''}"` +
+        `${index === phase ? ' aria-current="step"' : ''}><span class="phase-circle" aria-hidden="true">${completed ? '✓' : index + 1}</span>` +
+        `<span>${escape(label)}</span>${completed ? '<span class="sr-only">Completed</span>' : ''}</li>`;
+    }).join('');
+  }
+
+  // Presentation only. Approval rules and all bridge messages stay in SetupForms.
+  function present(html, screen, key) {
+    const line = `<p class="step-time">${escape(screen.stage)} · ${escape(screen.time)}</p>`;
+    let content = html.replace(line, stepTime(screen.stage, screen.time));
+    if (key === 'setup.welcome') {
+      // This exact item exists only when the form's insurance proof gate passed.
+      content = content.replace(/(<details><summary>Publisher and insurance<\/summary><ul>(?:<li>Microsoft-verified publisher<\/li>)?)<li>\$1M tech E&amp;O \+ cyber insurance<\/li>/,
+        '$1<li>Insured</li>');
+    }
+    return content + '<p id="live-work-status" class="detail work-status" aria-live="off" hidden></p>';
+  }
+
+  function presentationCatalogue(flow, progress, key) {
+    const current = key === 'prepare' && progress && ['node', 'git', 'tool-claude', 'kit'].includes(progress.step) ?
+      flow.screens[progress.step] : null;
+    if (!current) return flow.solo;
+    return { ...flow.solo, prepare: { ...flow.solo.prepare, title: current.title,
+      now: flow.solo.prepare.now, time: current.time, next: current.next } };
+  }
+
+  function render(flow, event) {
+    if (!validate(flow, event)) throw new Error('EVENT_INVALID');
+    const screen = flow.screens[event.step];
+    const shown = flow.solo[screen.replacementKey];
+    const message = shown?.now || event.message;
+    const actor = { setup: 'Working', device: 'On your device' }[screen.actor] ?? 'Your turn';
+    const actions = event.actions.map((name, index) =>
+      `<button type="button" class="${index === 0 ? 'primary' : 'secondary'}" data-action="${escape(name)}">${escape(flow.copy[name])}</button>`).join('') ||
+      '<button type="button" class="primary" data-action="help-panel">Get help</button>';
+    return `<div class="screen-top"><p class="actor">${escape(actor)}</p>${stepTime(flow.copy.phases[event.phase], screen.time)}</div>` +
+      `<h1 id="screen-title" tabindex="-1">${escape(screen.title)}</h1><p class="essential" role="status">${escape(message)}</p>` +
+      `<div class="actions">${actions}</div>${global.SetupPopupLoops?.markup(event.step) ?? ''}${screen.next ? `<details><summary>More</summary><p>${escape(screen.next)}</p></details>` : ''}`;
+  }
+
+  const hostTypes = new Set(['boot', 'event', 'hello-ack', 'prompt', 'consumed', 'lease-ready', 'status', 'heartbeat',
+    'provider-feedback', 'operation-open', 'operation-result', 'operations', 'disclosures', 'folder-services', 'folder-result', 'view', 'sources', 'answer-preview', 'finish-ready',
+    'claude-attempt', 'help-result', 'host-lost', 'prework-offer', 'cloudflare-upgrade-unavailable']);
+
+  function flowValid(flow, catalogue) {
+    return flow?.schema === 1 && flow.screens && flow.solo?.paused && Array.isArray(flow.engineEmits) &&
+      Array.isArray(flow.steps) && Array.isArray(flow.recordSteps) &&
+      flow.steps.every(step => typeof step?.id === 'string' && typeof step.label === 'string') &&
+      flow.engineEmits.every(key => Object.hasOwn(flow.screens, key) && Array.isArray(flow.screens[key].allowedCompleted)) &&
+      Object.values(flow.solo).every(screen => screen && ['client', 'ordinary', 'setup', 'device'].includes(screen.actor) &&
+        ['title', 'stage', 'time', 'now', 'next'].every(key => typeof screen[key] === 'string')) &&
+      Array.isArray(catalogue?.promptKeys) && catalogue.promptKeys.every(key => Object.hasOwn(flow.solo, key) &&
+        flow.solo[key].actions && typeof flow.solo[key].actions === 'object' && !Array.isArray(flow.solo[key].actions));
+  }
+
+  function bindPage({ document: doc, webview, forms, crypto, clock, interval, FormData: Data = global.FormData }) {
+    let flow = null;
+    let progress = null;
+    let state = forms.initial();
+    let display = '';
+    let displayedTask = '';
+    let preview = false;
+    const screen = doc.getElementById('screen');
+    const helpPanel = doc.getElementById('help-panel');
+    const lookup = id => doc.getElementById(id);
+    const newId = () => [...crypto.getRandomValues(new Uint8Array(16))].map(byte => byte.toString(16).padStart(2, '0')).join('');
+    const setText = (id, value) => {
+      const node = lookup(id);
+      if (node && node.textContent !== value) node.textContent = value;
+    };
+    const focus = id => lookup(id)?.focus();
+
+    function errors(previousError) {
+      const error = lookup('form-error');
+      if (!error) return;
+      const previousField = forms.errorSelectors[previousError];
+      if (previousField) screen.querySelector(previousField)?.removeAttribute('aria-invalid');
+      error.hidden = !state.error;
+      if (state.error !== previousError) error.textContent = state.error ? forms.errorCopy[state.error] : '';
+      const selector = forms.errorSelectors[state.error];
+      if (selector) screen.querySelector(selector)?.setAttribute('aria-invalid', 'true');
+    }
+
+    function timing() {
+      const times = forms.timing(state);
+      setText('provider-live', forms.providerStatus(state));
+      setText('provider-elapsed', times.elapsed);
+      const box = lookup('timing');
+      box.hidden = !times.elapsed;
+      for (const [id, time] of Object.entries(times)) setText(id, time);
+      const status = lookup('live-work-status');
+      if (status) {
+        const paused = state.fault || ['paused', 'plan-stop', 'first-files-stop', 'native-recovery', 'provider-paused'].includes(forms.viewKey(state));
+        status.hidden = !!paused || !times.elapsed;
+        setText('live-work-status', [times.elapsed, times.liveness].filter(Boolean).join(' · '));
+      }
+    }
+
+    function showJourney(key, mode = 'joined', shownProgress = progress) {
+      const status = journey(flow, shownProgress, key, state, mode);
+      setText('journey-label', status.label);
+      setText('journey-count', `${status.done} of 3 steps done`);
+      setText('journey-note', status.note);
+      const meter = lookup('journey-meter');
+      if (meter) meter.value = status.done;
+    }
+
+    function showProgress() {
+      // Some accepted engine events do not change the current form or view.
+      const key = forms.viewKey(state);
+      showJourney(key);
+      const phases = lookup('phases');
+      if (phases) phases.innerHTML = phaseMarkup(flow, progress, key, 'joined', state);
+      lookup('progress-details').hidden = !progress;
+      if (progress) {
+        const completed = flow.steps.filter(step => progress.completed.includes(step.id)).map(step => step.label);
+        setText('progress-summary', completed.length ? completed.join(' · ') : 'Setup is checking the first stage.');
+      }
+    }
+
+    function paint(previous, userAction) {
+      if (!flow) {
+        if (state.fault) {
+          setText('screen-title', 'Setup paused');
+          setText('opening-message', 'Setup could not open its questions. Return to the Financial Brain Setup window for help.');
+        }
+        return;
+      }
+      const key = forms.viewKey(state);
+      const changed = key !== display;
+      const taskChanged = key === 'prepare' && progress?.step !== displayedTask;
+      const replace = changed || taskChanged || previous.prework !== state.prework || previous.preworkBusy !== state.preworkBusy || previous.pending?.request !== state.pending?.request || previous.collection?.revision !== state.collection?.revision ||
+        previous.proof !== state.proof || previous.operations !== state.operations || previous.folderServices !== state.folderServices || previous.claudeAttempt !== state.claudeAttempt ||
+        (!state.pending && previous.sourceStates !== state.sourceStates &&
+          ['source-status', 'background', 'await-answer', 'finish'].includes(key)) ||
+        (state.pending?.key === 'folder.select' && previous.selectedFolder !== state.selectedFolder);
+      if (replace) {
+        const catalogue = presentationCatalogue(flow, progress, key);
+        screen.innerHTML = present(forms.render(state, catalogue), catalogue[key] ?? catalogue.paused, key);
+        displayedTask = progress?.step ?? '';
+        if (!state.help?.open && (changed || previous.pending?.binding !== state.pending?.binding)) focus('screen-title');
+      }
+      display = key;
+      const phases = lookup('phases');
+      const phaseHtml = phaseMarkup(flow, progress, key, 'joined', state);
+      showJourney(key);
+      if (phases && phases.innerHTML !== phaseHtml) phases.innerHTML = phaseHtml;
+      if (previous.assisted !== state.assisted) setText('screen-instruction', forms.instructionFor(state, flow.solo[key] ?? flow.solo.paused));
+      if (previous.assisted !== state.assisted) setText('actor', forms.actor(state, flow.solo[key] ?? flow.solo.paused));
+      if (state.view === 'choices' && !state.pending) {
+        setText('folder-label', state.selectedFolder?.label ?? 'Choose one folder, including subfolders, or add files later.');
+        if (previous.selectedFolder !== state.selectedFolder && state.selectedFolder) {
+          const choice = screen.querySelector('[name="folderMode"][value="selected"]');
+          if (choice) choice.checked = true;
+        }
+      }
+      screen.querySelectorAll('.folder-card').forEach(button => { button.disabled = !!state.folderRequest; });
+      const fields = screen.querySelector('form[data-form] > fieldset');
+      if (fields) fields.disabled = !!(state.sent || (state.view === 'choices' && !state.pending && state.collection.submitted));
+      const provider = screen.querySelector('[data-action="provider"]');
+      if (provider) provider.disabled = !!state.openRequested;
+      const claudeAction = screen.querySelector('[data-action="claude-closed"],[data-action="claude-retry"]');
+      if (claudeAction) claudeAction.disabled = !!state.claudeActionSent;
+      setText('submission-status', forms.submissionStatus(state));
+      if (replace || previous.error !== state.error) errors(previous.error);
+      if (state.error && (userAction || previous.error !== state.error)) focus('form-error');
+      if (previous.help !== state.help) {
+        const opening = state.help?.open && (!previous.help?.open || previous.help.noteVersion !== state.help.noteVersion);
+        const returning = previous.help?.open && !state.help?.open;
+        helpPanel.hidden = !state.help?.open;
+        screen.hidden = !!state.help?.open;
+        if (opening || returning) helpPanel.innerHTML = forms.renderHelp(state);
+        if (state.help?.open && !opening) {
+          const address = lookup('replyTo');
+          if (address && state.help.requestId) address.readOnly = true;
+          const error = lookup('help-error');
+          if (error) {
+            error.hidden = !state.help.error;
+            error.textContent = state.help.error ? 'Enter a reply email address to send the note.' : '';
+          }
+          setText('help-status', forms.helpStates[state.help.state]);
+          const send = helpPanel.querySelector('[data-action="send-help"]');
+          if (send) {
+            send.disabled = ['sending', 'delivered'].includes(state.help.state);
+            send.textContent = forms.helpButton(state);
+          }
+        }
+        if (opening) focus('help-title');
+        else if (state.help?.error) focus('help-error');
+        else if (returning) focus('help-entry');
+      }
+      timing();
+    }
+
+    function dispatch(message, userAction = false) {
+      if (!message) return;
+      const previous = state;
+      state = forms.reduce(state, message);
+      const outbound = state.outbox;
+      if (previous === state) return;
+      if (outbound) webview.postMessage(outbound);
+      paint(previous, userAction);
+    }
+
+    webview.addEventListener('message', ({ data }) => {
+      if (data?.type === 'boot' && data.preview === true && !flow && data.flow?.schema === 1) {
+        preview = true;
+        flow = data.flow;
+        webview.postMessage({ type: 'ready' });
+        return;
+      }
+      if (preview) {
+        if (data?.type === 'fixture-reset') return;
+        if (data?.type === 'event' && validate(flow, data.event)) {
+          screen.innerHTML = render(flow, data.event);
+          const phases = lookup('phases');
+          if (phases) phases.innerHTML = phaseMarkup(flow, data.event, data.event.step, 'preview');
+          showJourney(data.event.step, 'preview', data.event);
+          global.requestAnimationFrame(() => global.requestAnimationFrame(() =>
+            webview.postMessage({ type: 'rendered', id: data.event.id, seq: data.event.seq, step: data.event.step })));
+        }
+        return;
+      }
+      if (!data || !hostTypes.has(data.type)) return dispatch({ type: 'host-lost' });
+      if (data.type === 'event') {
+        if (!flow || !data.event || !flow.engineEmits.includes(data.event.step)) return;
+        const next = reduce(flow, progress, data.event);
+        if (next !== progress) {
+          progress = next;
+          showProgress();
+          const views = { node: 'prepare', git: 'prepare', 'tool-claude': 'prepare', kit: 'prepare',
+            create: 'create', 'first-check-wait': 'first-files', 'first-check-stop': 'first-files-stop',
+            check: 'check', 'resume-review': 'resume-review', stop: 'paused' };
+          const key = views[data.event.step];
+          if (key && (!state.pending || key === 'paused')) dispatch({ type: 'view', run: state.boot.run, key,
+            workTick: data.event.seq });
+        }
+        return;
+      }
+      if (data.type === 'boot' && !flow) {
+        const { flow: deliveredFlow, ...boot } = data;
+        if (!flowValid(deliveredFlow, boot.catalogue)) return dispatch({ type: 'host-lost' });
+        flow = deliveredFlow;
+        dispatch(boot);
+        lookup('help-entry').disabled = !state.boot;
+        return;
+      }
+      dispatch(data);
+    });
+
+    function act(button, form) {
+      if (!button || button.disabled) return;
+      const name = button.dataset.action;
+      const values = form ? new Data(form) : new Data();
+      dispatch(forms.actionMessage(state, name, values, name.startsWith('pick-folder') || name === 'send-help' || name.startsWith('prework-') ? newId() : null), true);
+    }
+
+    doc.addEventListener('submit', event => {
+      const form = event.target.closest('form[data-form]');
+      if (!form) return;
+      event.preventDefault();
+      act(event.submitter ?? form.querySelector('button[type="submit"]'), form);
+    });
+    doc.addEventListener('click', event => {
+      const button = event.target.closest('button[data-action]');
+      if (button?.type === 'button') {
+        if (button.dataset.action === 'help-panel' && state.help?.open) return focus('help-title');
+        act(button, button.form);
+      }
+    });
+    doc.addEventListener('input', event => {
+      if (event.target.id !== 'displayName' || forms.viewKey(state) !== 'choices') return;
+      const field = lookup('slug');
+      if (field && (!field.value || field.value === field.dataset.suggestion)) {
+        field.value = forms.suggestSlug(event.target.value);
+        field.dataset.suggestion = field.value;
+      }
+    });
+    lookup('assisted').addEventListener('change', event => dispatch({ type: 'assisted', value: event.target.checked }));
+    interval(() => dispatch({ type: 'clock', now: clock() }), 1000);
+  }
+
+  const api = { escape, validate, render, reduce, action, stepsFor, bindPage, stepTime, present, presentationCatalogue, phaseMarkup, journey };
+  if (typeof module === 'object' && module.exports) module.exports = api;
+  if (global.location?.origin === 'https://setup.invalid' && global.chrome?.webview && global.SetupForms) {
+    bindPage({ document: global.document, webview: global.chrome.webview, forms: global.SetupForms, crypto: global.crypto,
+      clock: () => Math.trunc(global.performance.now()), interval: global.setInterval.bind(global) });
+  }
+})(typeof window === 'object' ? window : globalThis);

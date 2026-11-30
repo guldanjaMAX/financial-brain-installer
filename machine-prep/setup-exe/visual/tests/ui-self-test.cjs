@@ -18,7 +18,7 @@ for (const screen of Object.keys(flow.screens)) test(`renders ${screen}`, () => 
 });
 test('no invented progress, timer or measured duration', () => {
  const html = ui.render(flow,event('welcome'));
- assert.ok(!html.includes('40 minutes')); assert.ok(html.includes(flow.copy.unmeasured));
+ assert.ok(!html.includes('40 minutes')); assert.ok(html.includes(flow.screens.welcome.time));
  assert.equal(ui.validate(flow,event('welcome')),true);
  assert.equal(ui.validate(flow,{...event('welcome'),minutes:0}),false);
 });
@@ -32,7 +32,7 @@ test('text escaping green and adversarial control', () => {
  assert.equal(ui.escape('safe'), 'safe'); assert.equal(ui.escape('<img onerror="x">'), '&lt;img onerror=&quot;x&quot;&gt;');
 });
 test('all storyboard screens explicitly mapped to boundaries or missing hooks', () => {
- assert.equal(flow.storyboard.length,23);
+ assert.equal(flow.storyboard.length,20);
  for (const id of flow.storyboard) { assert.ok(flow.screens[id]); assert.ok(flow.screens[id].boundary); }
  assert.ok(flow.storyboard.some(id=>flow.screens[id].support==='engine'));
  assert.ok(flow.storyboard.some(id=>flow.screens[id].support==='pending-product-hook'));
@@ -62,8 +62,18 @@ test('unknown envelope fields cannot carry private text', () => {
  assert.equal(ui.validate(flow,event('welcome')),true);
  assert.equal(ui.validate(flow,{...event('welcome'),terminalOutput:'fixture-private-text'}),false);
 });
-test('visual consent discloses all original preparation changes', () => {
- const html=ui.render(flow,event('welcome'));
- for(const word of ['Node','Git','Claude Code','skill','bootstrap','PATH','first Brain','interrupted setup']) assert.ok(html.includes(word),'Missing preparation disclosure: '+word);
+test('visual consent binds preparation scope and separates proof-dependent trust', () => {
+ const source=fs.readFileSync(path.join(root,'source/setup-exe/SetupOnboarding.cs'),'utf8');
+ for(const word of ['Node','Git','Claude Code','local skill','startup settings','PATH']) assert.ok(source.includes(word),word);
+ assert.match(source,/publisherVerified = false, insuranceVerified = false/);
+ assert.equal(flow.solo['setup.welcome'].actions.approve,'Set up my Brain');
+});
+test('asset pins cover the exact helper page without changing the trusted origin or CSP', () => {
+ const pins=JSON.parse(fs.readFileSync(path.join(root,'ui-manifest.json'),'utf8'));
+ const crypto=require('node:crypto');
+ for(const [name,sha] of Object.entries(pins.files)) assert.equal(crypto.createHash('sha256').update(fs.readFileSync(path.join(root,'ui',name))).digest('hex'),sha,name);
+ const page=fs.readFileSync(path.join(root,'ui/index.html'),'utf8');
+ assert.match(page,/connect-src 'none'/);assert.match(page,/form-action 'none'/);
+ assert.match(fs.readFileSync(path.join(root,'ui/setup-forms.js'),'utf8'),/Opening the page did not complete this step/);
 });
 process.stdout.write(`SUMMARY ${count}/${count} passed\n`);

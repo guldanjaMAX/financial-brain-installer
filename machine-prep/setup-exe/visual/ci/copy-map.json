@@ -91,8 +91,52 @@
       "destination": "machine-prep/setup-exe/visual/ci/webview-package-policy.ps1"
     },
     {
+      "source": "machine-prep/setup-exe/visual/contracts/reference.cjs",
+      "destination": "machine-prep/setup-exe/visual/contracts/reference.cjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/contracts/setup-catalog-v2.json",
+      "destination": "machine-prep/setup-exe/visual/contracts/setup-catalog-v2.json"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/contracts/setup-control-v2.json",
+      "destination": "machine-prep/setup-exe/visual/contracts/setup-control-v2.json"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/contracts/vectors.json",
+      "destination": "machine-prep/setup-exe/visual/contracts/vectors.json"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/source/setup-exe/ConPtyEngine.cs",
+      "destination": "machine-prep/setup-exe/visual/source/setup-exe/ConPtyEngine.cs"
+    },
+    {
       "source": "machine-prep/setup-exe/visual/source/setup-exe/FinancialBrainSetup.cs",
       "destination": "machine-prep/setup-exe/visual/source/setup-exe/FinancialBrainSetup.cs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/source/setup-exe/NativeRecovery.cs",
+      "destination": "machine-prep/setup-exe/visual/source/setup-exe/NativeRecovery.cs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/source/setup-exe/ProviderSurface.cs",
+      "destination": "machine-prep/setup-exe/visual/source/setup-exe/ProviderSurface.cs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/source/setup-exe/SetupBroker.cs",
+      "destination": "machine-prep/setup-exe/visual/source/setup-exe/SetupBroker.cs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/source/setup-exe/SetupHelp.cs",
+      "destination": "machine-prep/setup-exe/visual/source/setup-exe/SetupHelp.cs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/source/setup-exe/SetupOnboarding.cs",
+      "destination": "machine-prep/setup-exe/visual/source/setup-exe/SetupOnboarding.cs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/source/setup-exe/SyncFolders.cs",
+      "destination": "machine-prep/setup-exe/visual/source/setup-exe/SyncFolders.cs"
     },
     {
       "source": "machine-prep/setup-exe/visual/source/setup-exe/VisualHost.cs",
@@ -135,6 +179,10 @@
       "destination": "machine-prep/setup-exe/visual/source/setup-exe/self-test.ps1"
     },
     {
+      "source": "machine-prep/setup-exe/visual/source/setup-exe/setup-control.ps1",
+      "destination": "machine-prep/setup-exe/visual/source/setup-exe/setup-control.ps1"
+    },
+    {
       "source": "machine-prep/setup-exe/visual/source/setup-exe/setup-exe-smoke.ps1",
       "destination": "machine-prep/setup-exe/visual/source/setup-exe/setup-exe-smoke.ps1"
     },
@@ -171,6 +219,22 @@
       "destination": "machine-prep/setup-exe/visual/tests/ci-policy-self-test.ps1"
     },
     {
+      "source": "machine-prep/setup-exe/visual/tests/control-baseline-probe.cjs",
+      "destination": "machine-prep/setup-exe/visual/tests/control-baseline-probe.cjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/control-contract-self-test.cjs",
+      "destination": "machine-prep/setup-exe/visual/tests/control-contract-self-test.cjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/control-native-self-test.ps1",
+      "destination": "machine-prep/setup-exe/visual/tests/control-native-self-test.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/control-vector-self-test.ps1",
+      "destination": "machine-prep/setup-exe/visual/tests/control-vector-self-test.ps1"
+    },
+    {
       "source": "machine-prep/setup-exe/visual/tests/engine-source-self-test.ps1",
       "destination": "machine-prep/setup-exe/visual/tests/engine-source-self-test.ps1"
     },
@@ -195,12 +259,28 @@
       "destination": "machine-prep/setup-exe/visual/tests/fixtures/text-regression.json"
     },
     {
+      "source": "machine-prep/setup-exe/visual/tests/help-native-self-test.ps1",
+      "destination": "machine-prep/setup-exe/visual/tests/help-native-self-test.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/hidden-host-self-test.ps1",
+      "destination": "machine-prep/setup-exe/visual/tests/hidden-host-self-test.ps1"
+    },
+    {
       "source": "machine-prep/setup-exe/visual/tests/host-script-self-test.cjs",
       "destination": "machine-prep/setup-exe/visual/tests/host-script-self-test.cjs"
     },
     {
       "source": "machine-prep/setup-exe/visual/tests/integration-self-test.cjs",
       "destination": "machine-prep/setup-exe/visual/tests/integration-self-test.cjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/kit-control-self-test.ps1",
+      "destination": "machine-prep/setup-exe/visual/tests/kit-control-self-test.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/kit-resume-self-test.ps1",
+      "destination": "machine-prep/setup-exe/visual/tests/kit-resume-self-test.ps1"
     },
     {
       "source": "machine-prep/setup-exe/visual/tests/package-lock-self-test.ps1",
@@ -251,8 +331,28 @@
       "destination": "machine-prep/setup-exe/visual/tests/signed-candidate-policy-self-test.ps1"
     },
     {
+      "source": "machine-prep/setup-exe/visual/tests/solo-forms-self-test.cjs",
+      "destination": "machine-prep/setup-exe/visual/tests/solo-forms-self-test.cjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/solo-screen-coverage.json",
+      "destination": "machine-prep/setup-exe/visual/tests/solo-screen-coverage.json"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/stage-one-page-self-test.cjs",
+      "destination": "machine-prep/setup-exe/visual/tests/stage-one-page-self-test.cjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/stage-one-self-test.ps1",
+      "destination": "machine-prep/setup-exe/visual/tests/stage-one-self-test.ps1"
+    },
+    {
       "source": "machine-prep/setup-exe/visual/tests/state-fixtures.json",
       "destination": "machine-prep/setup-exe/visual/tests/state-fixtures.json"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/sync-folder-self-test.ps1",
+      "destination": "machine-prep/setup-exe/visual/tests/sync-folder-self-test.ps1"
     },
     {
       "source": "machine-prep/setup-exe/visual/tests/ui-self-test.cjs",
@@ -283,8 +383,140 @@
       "destination": "machine-prep/setup-exe/visual/ui/index.html"
     },
     {
+      "source": "machine-prep/setup-exe/visual/ui/setup-forms.js",
+      "destination": "machine-prep/setup-exe/visual/ui/setup-forms.js"
+    },
+    {
       "source": "machine-prep/setup-exe/visual/webview2-sdk.lock.example.json",
       "destination": "machine-prep/setup-exe/visual/webview2-sdk.lock.example.json"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/popup-patterns-self-test.cjs",
+      "destination": "machine-prep/setup-exe/visual/tests/popup-patterns-self-test.cjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/popup-native-self-test.ps1",
+      "destination": "machine-prep/setup-exe/visual/tests/popup-native-self-test.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/ui/media/claude-authorize-poster.png",
+      "destination": "machine-prep/setup-exe/visual/ui/media/claude-authorize-poster.png"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/ui/media/claude-authorize.webp",
+      "destination": "machine-prep/setup-exe/visual/ui/media/claude-authorize.webp"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/ui/media/claude-poster.png",
+      "destination": "machine-prep/setup-exe/visual/ui/media/claude-poster.png"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/ui/media/claude-wait-poster.png",
+      "destination": "machine-prep/setup-exe/visual/ui/media/claude-wait-poster.png"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/ui/media/claude-wait.webp",
+      "destination": "machine-prep/setup-exe/visual/ui/media/claude-wait.webp"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/ui/media/claude.webp",
+      "destination": "machine-prep/setup-exe/visual/ui/media/claude.webp"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/ui/media/download-warning-poster.png",
+      "destination": "machine-prep/setup-exe/visual/ui/media/download-warning-poster.png"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/ui/media/download-warning.webp",
+      "destination": "machine-prep/setup-exe/visual/ui/media/download-warning.webp"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/ui/media/google-poster.png",
+      "destination": "machine-prep/setup-exe/visual/ui/media/google-poster.png"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/ui/media/google-wait-poster.png",
+      "destination": "machine-prep/setup-exe/visual/ui/media/google-wait-poster.png"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/ui/media/google-wait.webp",
+      "destination": "machine-prep/setup-exe/visual/ui/media/google-wait.webp"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/ui/media/google-warning-continue-poster.png",
+      "destination": "machine-prep/setup-exe/visual/ui/media/google-warning-continue-poster.png"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/ui/media/google-warning-continue.webp",
+      "destination": "machine-prep/setup-exe/visual/ui/media/google-warning-continue.webp"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/ui/media/google.webp",
+      "destination": "machine-prep/setup-exe/visual/ui/media/google.webp"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/ui/media/passkey-poster.png",
+      "destination": "machine-prep/setup-exe/visual/ui/media/passkey-poster.png"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/ui/media/passkey-wait-poster.png",
+      "destination": "machine-prep/setup-exe/visual/ui/media/passkey-wait-poster.png"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/ui/media/passkey-wait.webp",
+      "destination": "machine-prep/setup-exe/visual/ui/media/passkey-wait.webp"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/ui/media/passkey.webp",
+      "destination": "machine-prep/setup-exe/visual/ui/media/passkey.webp"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/ui/media/plan-check-poster.png",
+      "destination": "machine-prep/setup-exe/visual/ui/media/plan-check-poster.png"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/ui/media/plan-check.webp",
+      "destination": "machine-prep/setup-exe/visual/ui/media/plan-check.webp"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/ui/media/plan-upgrade-poster.png",
+      "destination": "machine-prep/setup-exe/visual/ui/media/plan-upgrade-poster.png"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/ui/media/plan-upgrade.webp",
+      "destination": "machine-prep/setup-exe/visual/ui/media/plan-upgrade.webp"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/ui/media/ready-poster.png",
+      "destination": "machine-prep/setup-exe/visual/ui/media/ready-poster.png"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/ui/media/ready.webp",
+      "destination": "machine-prep/setup-exe/visual/ui/media/ready.webp"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/ui/media/windows-poster.png",
+      "destination": "machine-prep/setup-exe/visual/ui/media/windows-poster.png"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/ui/media/windows.webp",
+      "destination": "machine-prep/setup-exe/visual/ui/media/windows.webp"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/ui/popup-loops.js",
+      "destination": "machine-prep/setup-exe/visual/ui/popup-loops.js"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/source/setup-exe/SetupPrework.cs",
+      "destination": "machine-prep/setup-exe/visual/source/setup-exe/SetupPrework.cs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/zero-prework-self-test.cjs",
+      "destination": "machine-prep/setup-exe/visual/tests/zero-prework-self-test.cjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/zero-prework-native-self-test.ps1",
+      "destination": "machine-prep/setup-exe/visual/tests/zero-prework-native-self-test.ps1"
     }
   ]
 }

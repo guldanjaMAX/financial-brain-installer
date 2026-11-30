@@ -19,11 +19,16 @@ $version=[string]$flow.version
 if ($version -cnotmatch '^\d+\.\d+\.\d+\.\d+$') { throw 'BUILD_VERSION_INVALID' }
 $exe=Join-Path $Destination ('FinancialBrainSetup-'+$version+'.exe')
 if (Test-Path -LiteralPath $exe) { throw 'BUILD_DESTINATION_EXISTS' }
-$args=@('/nologo','/target:exe','/main:Program','/platform:x64','/optimize+',('/out:'+$exe),
+$target=if($TextOnly){'/target:exe'}else{'/target:winexe'}
+$compilerArgs=@('/nologo',$target,'/main:Program','/platform:x64','/optimize+',('/out:'+$exe),
     ('/win32manifest:'+(Join-Path $PSScriptRoot 'app.manifest')),
     ('/resource:'+$stagedEngine+',setup.ps1'),
     '/reference:System.Web.Extensions.dll','/reference:System.IO.Compression.dll','/reference:System.IO.Compression.FileSystem.dll')
-if (-not $TextOnly) {
+if ($TextOnly) {
+    $compilerArgs+='/define:TEXT_ONLY'
+} else {
+    $compilerArgs+=@('/reference:System.Windows.Forms.dll','/reference:System.Drawing.dll',
+        (Join-Path $PSScriptRoot 'NativeRecovery.cs'),(Join-Path $PSScriptRoot 'SetupHelp.cs'))
     # Reviewed SDK DLLs are explicit build inputs; absent pins are never guessed.
     if (-not $WebViewSdk -or -not $DependencyPins) { throw 'BUILD_REVIEWED_WEBVIEW_SDK_REQUIRED' }
     $pins=Get-Content -LiteralPath $DependencyPins -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -39,13 +44,22 @@ if (-not $TextOnly) {
     if(Test-Path -LiteralPath $bundle){throw 'BUILD_BUNDLE_EXISTS'}
     $null=New-Item -ItemType Directory -Path $bundle
     Copy-Item -LiteralPath (Split-Path $flowPath -Parent) -Destination (Join-Path $bundle 'ui') -Recurse
-    foreach($name in @('setup.ps1','visual-bridge.ps1','update.ps1','engine-observer.ps1','engine-hooks.json','visual-numbered.ps1')) {Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination (Join-Path $bundle $name)}
+    foreach($name in @('setup.ps1','visual-bridge.ps1','update.ps1','engine-observer.ps1','engine-hooks.json','visual-numbered.ps1','setup-control.ps1')) {Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination (Join-Path $bundle $name)}
+    $contracts=Join-Path (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) 'contracts'
+    $contractBundle=Join-Path $bundle 'contracts'
+    $null=New-Item -ItemType Directory -Path $contractBundle
+    foreach($name in 'setup-control-v2.json','setup-catalog-v2.json','reference.cjs','vectors.json'){
+        Copy-Item -LiteralPath (Join-Path $contracts $name) -Destination (Join-Path $contractBundle $name)
+    }
     foreach($name in $files) {Copy-Item -LiteralPath (Join-Path $WebViewSdk $name) -Destination (Join-Path $bundle $name)}
     $null=New-Item -ItemType Directory -Path (Join-Path $bundle 'engine')
     Copy-Item -LiteralPath $stagedEngine -Destination (Join-Path $bundle 'engine\setup.ps1')
     $hostDll=Join-Path $bundle 'VisualHost.dll'
-    & $csc /nologo /target:library /platform:x64 /optimize+ ('/out:'+$hostDll) /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll ('/reference:'+(Join-Path $WebViewSdk 'Microsoft.Web.WebView2.Core.dll')) ('/reference:'+(Join-Path $WebViewSdk 'Microsoft.Web.WebView2.WinForms.dll')) (Join-Path $PSScriptRoot 'VisualHost.cs')
-    if ($LASTEXITCODE -ne 0) { throw 'BUILD_VISUAL_HOST_FAILED' }
+    $hostSources=@('VisualHost.cs','SetupOnboarding.cs','SetupPrework.cs','SetupBroker.cs','ConPtyEngine.cs','ProviderSurface.cs','SyncFolders.cs','NativeRecovery.cs','SetupHelp.cs','SetupClaudeProcess.cs') |
+        ForEach-Object { Join-Path $PSScriptRoot $_ }
+    $global:LASTEXITCODE=0
+    & $csc /nologo /target:library /platform:x64 /optimize+ ('/out:'+$hostDll) /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll ('/reference:'+(Join-Path $WebViewSdk 'Microsoft.Web.WebView2.Core.dll')) ('/reference:'+(Join-Path $WebViewSdk 'Microsoft.Web.WebView2.WinForms.dll')) @hostSources
+    if ($global:LASTEXITCODE -ne 0) { throw 'BUILD_VISUAL_HOST_FAILED' }
     $manifest=[ordered]@{}
     foreach($file in @(Get-ChildItem -LiteralPath $bundle -File -Recurse | Sort-Object FullName)) {
         $rel=$file.FullName.Substring($bundle.Length+1).Replace('\','/')
@@ -67,13 +81,14 @@ if (-not $TextOnly) {
             }
         } finally { $archive.Dispose() }
     } finally { $zipStream.Dispose() }
-    $args+=@(('/resource:'+$zip+',bundle.zip'),('/resource:'+$manifestPath+',bundle.manifest.json'))
+    $compilerArgs+=@(('/resource:'+$zip+',bundle.zip'),('/resource:'+$manifestPath+',bundle.manifest.json'))
 }
 $assemblyInfo=Join-Path $Destination 'SetupVersion.cs'
 ('[assembly: System.Reflection.AssemblyVersion("'+$version+'")][assembly: System.Reflection.AssemblyFileVersion("'+$version+'")]') | Set-Content -LiteralPath $assemblyInfo -Encoding UTF8
-$args+=@($assemblyInfo,(Join-Path $PSScriptRoot 'FinancialBrainSetup.cs'),(Join-Path $PSScriptRoot 'VisualLauncher.cs'))
-& $csc @args
-if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $exe)) { throw 'BUILD_LAUNCHER_FAILED' }
+$compilerArgs+=@($assemblyInfo,(Join-Path $PSScriptRoot 'FinancialBrainSetup.cs'),(Join-Path $PSScriptRoot 'VisualLauncher.cs'))
+$global:LASTEXITCODE=0
+& $csc @compilerArgs
+if ($global:LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $exe)) { throw 'BUILD_LAUNCHER_FAILED' }
 $info=[Diagnostics.FileVersionInfo]::GetVersionInfo($exe)
 if ($info.FileVersion -cne $version -or $info.CompanyName -cne 'Financial Brain LLC' -or $info.ProductName -cne 'Financial Brain Setup') { throw 'BUILD_IDENTITY_INVALID' }
 & (Join-Path $PSScriptRoot 'verify-ui-bundle.ps1') -Exe $exe -SourceRoot (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) -TextOnly:$TextOnly

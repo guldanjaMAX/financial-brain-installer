@@ -41,24 +41,20 @@ $caught=$false; try { $null=Write-VisualEvent 'done' } catch { $caught=$_.Except
 Check ($caught -and $script:DecisionCount -eq 1 -and (Get-Item -LiteralPath (Join-Path $env:HOME 'events.jsonl')).Length -eq $before) 'unproved-completion-blocked-at-decision'
 $null=Write-VisualEvent 'create'
 Check ($script:DecisionCount -eq 2) 'emission-green-control-after-rejection'
-# Wait logic uses only fixture replies, with real correlation validation.
-$script:ReplyCalls=0
-function Read-VisualReply($Event) { $script:ReplyCalls++; return @{protocol=1;id=$Event.id;seq=$Event.seq;action='continue'} }
-Check (Wait-VisualAction (New-VisualEvent 'welcome' 7 @())) 'continue-green-control'
-function Read-VisualReply($Event) { $script:ReplyCalls++; return @{protocol=1;id=$Event.id;seq=$Event.seq;action='cancel'} }
-Check (-not (Wait-VisualAction (New-VisualEvent 'welcome' 8 @()))) 'cancel-decision-reached'
-function Read-VisualReply($Event) { $script:ReplyCalls++; return @{protocol=1;id='stale-event';seq=$Event.seq;action='continue'} }
-$caught=$false;try { $null=Wait-VisualAction (New-VisualEvent 'welcome' 9 @()) } catch { $caught=$_.Exception.Message -ceq 'VISUAL_REPLY_INVALID' }
-Check ($caught -and $script:ReplyCalls -eq 3) 'stale-approval-blocked-at-reply-decision'
+# Decisions use the separate native control suite. V1 remains exactly fixed progress.
+$progress=Write-VisualEvent 'create'
+Check ($progress.Count -eq 10 -and $progress.protocol -eq 1) 'v1-exact-ten-progress-fields'
+Check ($null -eq (Get-Command Wait-VisualAction -ErrorAction SilentlyContinue)) 'progress-does-not-expose-an-approval-entrypoint'
+Check (@(Get-ChildItem -LiteralPath $env:HOME -Filter '*.reply.json').Count -eq 0) 'no-approval-files-in-engine-session'
 Check ((@(Get-Content -LiteralPath (Join-Path $env:HOME 'events.jsonl')) | Measure-Object).Count -gt 0) 'nonempty-jsonl-plan'
 # Real event construction must reject premature completion with green controls.
 $readyStages=@($flow.steps)+@($flow.recordSteps)
 $good=New-VisualEvent 'done' 1 @($readyStages | ForEach-Object {$_.id})
-Check (@($good.completed).Count -eq 8 -and $null -eq $good.minutes) 'all-complete-fixture-green-control'
+Check (@($good.completed).Count -eq $readyStages.Count -and $null -eq $good.minutes) 'all-complete-fixture-green-control'
 foreach($stage in $readyStages){
  $partial=@($readyStages | Where-Object {$_.id -cne $stage.id} | ForEach-Object {$_.id})
  $caught=$false;try{$null=New-VisualEvent 'done' 1 $partial}catch{$caught=$_.Exception.Message -ceq 'VISUAL_DONE_INCOMPLETE'}
- Check ($caught -and $partial.Count -eq 7) ('incomplete-ready-rejected-'+$stage.id)
+ Check ($caught -and $partial.Count -eq ($readyStages.Count-1)) ('incomplete-ready-rejected-'+$stage.id)
 }
 $caught=$false;try{$null=New-VisualEvent 'node' 1 @('tools')}catch{$caught=$_.Exception.Message -ceq 'VISUAL_COMPLETED_INVALID'}
 Check $caught 'early-stage-cannot-claim-tools-complete'

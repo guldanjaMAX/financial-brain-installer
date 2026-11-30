@@ -1,0 +1,124 @@
+{
+  "protocol": "setup-control/2",
+  "wireVersion": 2,
+  "framing": {
+    "prefixBytes": 4,
+    "length": "unsigned little-endian payload byte count",
+    "minPayloadBytes": 1,
+    "maxPayloadBytes": 16384,
+    "encoding": "UTF-8 without BOM",
+    "value": "one JSON object",
+    "maxNesting": 128,
+    "allowDuplicateKeys": false,
+    "allowTerminator": false,
+    "partialFrame": "retain bounded bytes until complete or the applicable deadline; EOF pauses",
+    "negotiationTimeoutSeconds": 10
+  },
+  "limits": {
+    "idHexChars": 32,
+    "digestHexChars": 64,
+    "maxBuildBytes": 80,
+    "maxSequence": 2147483647,
+    "maxRevision": 2147483647,
+    "maxSafeInteger": 9007199254740991,
+    "maxTextScalars": 128,
+    "maxTextUtf8Bytes": 512,
+    "maxHostnameBytes": 253,
+    "maxReplyToBytes": 254
+  },
+  "fieldRules": {
+    "id": "exactly 32 lowercase ASCII hexadecimal characters",
+    "digest": "exactly 64 lowercase ASCII hexadecimal characters",
+    "build": "1–80 printable ASCII bytes, inclusive space through tilde",
+    "sequence": "exact integer 1–2147483647",
+    "revision": "exact integer 1–2147483647",
+    "nonnegativeInteger": "exact integer 0–9007199254740991",
+    "name": "1–128 Unicode scalar values and at most 512 UTF-8 bytes, with non-whitespace content; reject single-line controls, markup and known credential shapes",
+    "label": "1–128 Unicode scalar values and at most 512 UTF-8 bytes; render as escaped text and retain in memory only",
+    "slug": "2–41 ASCII characters; starts with a lowercase letter or digit, continues with lowercase letters, digits or hyphens",
+    "nullableDate": "valid calendar date in YYYY-MM-DD or null",
+    "hostname": "lowercase ASCII DNS labels separated by dots, no scheme, port, slash or trailing dot",
+    "navigationUri": "frame-bounded HTTPS URI, accepted only in the provider navigation channel for the registered exact HTTPS origin"
+  },
+  "enums": {
+    "producer": ["kit", "cli", "provider"],
+    "outcome": ["accepted", "declined", "paused", "invalid"],
+    "operationStage": ["setup", "tools", "choices", "claude", "doctor", "cloudflare", "creation", "smoke", "passkey", "model", "google", "connection", "sources", "answer", "help", "recovery"],
+    "statusState": ["running", "waiting", "verified", "paused", "failed"],
+    "reason": ["none", "awaiting-input", "awaiting-provider", "cancelled", "expired", "failed", "host-lost", "invalid", "offline", "setup-paused", "timed-out", "unavailable", "unverified", "callback-port-in-use", "wrong-account"],
+    "provider": ["claude", "cloudflare", "google", "brain", "model"],
+    "folderService": ["google-drive", "dropbox", "onedrive", "box"],
+    "mode": ["embedded", "browser"],
+    "result": ["verified", "cancelled", "expired", "failed"],
+    "providerControlAction": ["copy-link", "reopen", "cancel"],
+    "claudeBrowserAction": ["closed", "retry"]
+  },
+  "messages": {
+    "hello": { "run": "id", "build": "build", "catalog": "digest", "producer": "producer" },
+    "hello-ack": { "run": "id", "build": "build", "catalog": "digest", "lease": "id", "nextSeq": "sequence" },
+    "prompt": { "run": "id", "lease": "id", "seq": "sequence", "request": "id", "key": "promptKey", "revision": "revision", "binding": "digest", "context": "promptContext" },
+    "reply": { "run": "id", "lease": "id", "seq": "sequence", "request": "id", "key": "promptKey", "revision": "revision", "binding": "digest", "action": "actionId", "value": "replyValue" },
+    "consumed": { "run": "id", "lease": "id", "seq": "sequence", "request": "id", "outcome": "outcome" },
+    "lease-ready": { "run": "id", "lease": "id", "nextSeq": "sequence" },
+    "status": { "run": "id", "lease": "id", "operation": "operationStage", "state": "statusState", "reason": "reason", "workTick": "nonnegativeInteger" },
+    "heartbeat": { "run": "id", "lease": "id", "tick": "nonnegativeInteger" },
+    "operation-open": { "run": "id", "lease": "id", "seq": "sequence", "request": "id", "operation": "id", "provider": "provider", "binding": "digest", "mode": "mode" },
+    "operation-result": { "run": "id", "lease": "id", "request": "id", "operation": "id", "binding": "digest", "result": "result", "reason": "reason" }
+  },
+  "navigationMessages": {
+    "navigate": { "run": "id", "operation": "id", "provider": "provider", "uri": "navigationUri" },
+    "start": { "run": "id", "operation": "id", "provider": "provider" },
+    "opened": { "run": "id", "operation": "id" }
+  },
+  "pageMessages": {
+    "ui-ready": { "uiVersion": "build", "catalog": "digest" },
+    "collect": { "revision": "revision", "choices": "choices" },
+    "reply": "full control reply, including v:2 and type",
+    "folder-select": { "request": "id", "revision": "revision" },
+    "provider-open": { "operation": "id" },
+    "provider-control": { "operation": "id", "request": "id", "binding": "digest", "action": "providerControlAction" },
+    "cloudflare-upgrade": { "request": "id" },
+    "claude-action": { "operation": "id", "actionId": "id", "action": "claudeBrowserAction" },
+    "help-send": { "requestId": "id", "replyTo": "replyTo", "noteVersion": "revision" }
+  },
+  "providerRecovery": {
+    "authority": "UI recovery only; never sign-in or billing proof",
+    "correlation": ["operation", "request", "binding"],
+    "transport": "trusted local page to native host; active browser operation and deadline required",
+    "uriCustody": "URI stays in native memory; copy only on explicit action",
+    "feedback": { "type": "provider-feedback", "run": "id", "operation": "id", "request": "id", "binding": "digest", "action": ["open", "copy-link", "reopen", "cancel"], "outcome": ["done", "failed"] }
+  },
+  "pageOptionalFields": {
+    "folder-select": { "service": "folderService" }
+  },
+  "correlation": {
+    "reply": ["run", "lease", "seq", "request", "key", "revision", "binding"],
+    "consumed": ["run", "lease", "seq", "request"],
+    "operationResult": ["run", "lease", "request", "operation", "binding"],
+    "canonical": {
+      "algorithm": "SHA-256",
+      "encoding": "UTF-8",
+      "objectOrder": "ASCII keys sorted ordinally at every level",
+      "arrayOrder": "preserve",
+      "whitespace": "none outside strings",
+      "escape": "quote and backslash escaped; U+0000 through U+001F as lowercase six-byte escapes; other Unicode scalars appear directly",
+      "numbers": "base 10 exact safe integers; zero is 0",
+      "normalizeIdentifiers": false
+    },
+    "bindingInputs": {
+      "choices.review": ["schema", "build", "revision", "choices", "folderIdentity"],
+      "account/Paid": "exact account ID, OAuth attempt and actual pricing or scope revision where applicable",
+      "connection": "verified manifest identity and generated preview digest",
+      "source": "source ID, exact scope, count, date range and preview revision",
+      "passkey": "final hostname, exact account ID and attempt"
+    }
+  },
+  "oracle": {
+    "normalChannel": "control",
+    "trustedSession": "run, build, catalog; active lease and nextSeq for reducer; current revision and pinned capability registries supplied by host. Invalidate a pending review when its meaning changes.",
+    "trustedEvents": ["host-loss", "eof", "transport-loss", "oversize", "timeout"],
+    "approval": "single transition on matching accepted consumed only, for approving catalogue actions",
+    "pageTrust": "exact local origin checked by caller before setting pageVerified",
+    "navigationTrust": "caller injects verified peer, expected operation, provider and exact origin; raw URI is never retained by reducer"
+  }
+}

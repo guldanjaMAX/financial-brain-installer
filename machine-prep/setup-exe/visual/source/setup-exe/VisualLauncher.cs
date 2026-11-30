@@ -1,6 +1,11 @@
 using System;
 using System.Collections.Generic;
+#if !TEXT_ONLY
 using System.Diagnostics;
+#endif
+#if !TEXT_ONLY
+using System.Windows.Forms;
+#endif
 using System.IO;
 using System.IO.Compression;
 using System.Reflection;
@@ -42,41 +47,66 @@ internal static class Program
             return root;
         }
     }
-    private static void ClearBridgeEnvironment() {
-        foreach (string name in new string[] { "BRAIN_SETUP_SESSION", "BRAIN_SETUP_PARENT_PID" }) Environment.SetEnvironmentVariable(name, null);
+
+    private static void ClearBridgeEnvironment()
+    {
+        foreach (string name in new[] { "BRAIN_SETUP_SESSION", "BRAIN_SETUP_PARENT_PID", "BRAIN_SETUP_CONTROL_PIPE",
+            "BRAIN_SETUP_PROVIDER_PIPE", "BRAIN_SETUP_CONTROL_RUN", "BRAIN_SETUP_CONTROL_BUILD", "BRAIN_SETUP_CONTROL_CATALOG",
+            "BRAIN_SETUP_SCOPE_DIGESTS", "BRAIN_SETUP_CHOICES", "BRAIN_SETUP_FOLDER_SELECTION",
+            "BRAIN_SETUP_APPROVED_WELCOME", "BRAIN_SETUP_APPROVED_REVIEW",
+            "WEBVIEW2_BROWSER_EXECUTABLE_FOLDER", "WEBVIEW2_USER_DATA_FOLDER", "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
+            "WEBVIEW2_RELEASE_CHANNEL_PREFERENCE", "WEBVIEW2_WAIT_FOR_SCRIPT_DEBUGGER", "WEBVIEW2_PIPE_FOR_SCRIPT_DEBUGGER",
+            "WEBVIEW2_CHANNEL_SEARCH_KIND", "WEBVIEW2_RELEASE_CHANNELS" })
+            Environment.SetEnvironmentVariable(name, null);
     }
+
     [STAThread]
-    private static int Main(string[] args) {
+    private static int Main(string[] args)
+    {
         ClearBridgeEnvironment();
-        foreach (string name in new string[] { "WEBVIEW2_BROWSER_EXECUTABLE_FOLDER", "WEBVIEW2_USER_DATA_FOLDER", "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "WEBVIEW2_RELEASE_CHANNEL_PREFERENCE" }) Environment.SetEnvironmentVariable(name, null);
-        bool fallbackTest = Array.IndexOf(args, "--test-text-fallback") >= 0;
-        bool renderMode = fallbackTest || Array.IndexOf(args, "--render-screens") >= 0;
-        string renderOutput = null;
-        // Parse before any update, elevation or fallback decision. Test mode cannot install.
-        if (renderMode) {
-            if (args.Length != 2 || args[0] != (fallbackTest ? "--test-text-fallback" : "--render-screens") || String.IsNullOrWhiteSpace(args[1])) return 2;
+#if TEXT_ONLY
+        if (Array.IndexOf(args, "--render-screens") >= 0 || Array.IndexOf(args, "--test-native-recovery") >= 0 ||
+            Array.IndexOf(args, "--test-text-fallback") >= 0) return 2;
+        return LegacyProgram.Run();
+#else
+        bool fallbackTest = args.Length > 0 && args[0] == "--test-native-recovery";
+        bool renderTest = args.Length > 0 && args[0] == "--render-screens";
+        bool test = fallbackTest || renderTest;
+        string output = null;
+        if (test) {
+            if (args.Length != 2 || String.IsNullOrWhiteSpace(args[1])) return 2;
             try {
                 if (!Path.IsPathRooted(args[1])) return 2;
-                renderOutput = Path.GetFullPath(args[1]);
-                if (Directory.Exists(renderOutput) || File.Exists(renderOutput)) return 2;
+                output = Path.GetFullPath(args[1]);
+                if (Directory.Exists(output) || File.Exists(output)) return 2;
             } catch { return 2; }
+        } else if (args.Length != 0 && !(args.Length == 1 && args[0] == "--skip-update")) return 2;
+
+        if (!fallbackTest) {
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
         }
-        string root = null;
-        bool enteredHost = false;
+        bool ownsWindow = false;
         try {
             using (WindowsIdentity identity = WindowsIdentity.GetCurrent()) {
-                if (!renderMode && new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator)) return LegacyProgram.Run();
+                if (!test && new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator))
+                    return NativeRecovery.ShowInitial("normal-user-required");
             }
-            root = ExtractBundle();
-            if (root == null) { if (renderMode) return 2; return LegacyProgram.Run(); }
-            string powershell = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), @"System32\WindowsPowerShell\v1.0\powershell.exe");
-            if (!renderMode && Array.IndexOf(args, "--skip-update") < 0) {
+            if (fallbackTest)
+                return WriteRecoveryReceipt(output);
+            string root = ExtractBundle();
+            if (root == null) throw new InvalidDataException("BUNDLE_MISSING");
+            string powershell = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe");
+            if (!test && args.Length == 0) {
                 string result = Path.Combine(root, "update-started.txt");
-                ProcessStartInfo update = new ProcessStartInfo(powershell);
-                update.UseShellExecute = false; update.CreateNoWindow = true;
-                update.Arguments = "-NoLogo -NoProfile -ExecutionPolicy Bypass -File \"" + Path.Combine(root, "update.ps1") + "\" -CurrentVersion " + Assembly.GetExecutingAssembly().GetName().Version + " -WorkRoot \"" + root + "\" -ResultPath \"" + result + "\"";
-                using (Process process = Process.Start(update)) { if (process != null) process.WaitForExit(); }
-                if (File.Exists(result) && File.ReadAllText(result) == "started") return 0;
+                var update = new ProcessStartInfo(powershell) {
+                    UseShellExecute = false, CreateNoWindow = true,
+                    Arguments = "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"" + Path.Combine(root, "update.ps1") +
+                        "\" -CurrentVersion " + Assembly.GetExecutingAssembly().GetName().Version + " -WorkRoot \"" + root +
+                        "\" -ResultPath \"" + result + "\""
+                };
+                using (var process = Process.Start(update)) if (process != null) process.WaitForExit();
+                if (File.Exists(result)) return 0;
             }
             AppDomain.CurrentDomain.AssemblyResolve += delegate(object sender, ResolveEventArgs e) {
                 string name = new AssemblyName(e.Name).Name;
@@ -84,21 +114,36 @@ internal static class Program
                 return Assembly.LoadFrom(Path.Combine(root, name + ".dll"));
             };
             if (!SetDllDirectory(root)) throw new InvalidOperationException("SDK_NATIVE_PATH");
-            Assembly host = Assembly.LoadFrom(Path.Combine(root, "VisualHost.dll"));
-            enteredHost = true;
-            return (int)host.GetType("VisualHost").GetMethod(fallbackTest ? "TestTextFallback" : (renderMode ? "Render" : "Run")).Invoke(null,
-                renderMode ? new object[] { root, powershell, renderOutput } : new object[] { root, powershell });
-        } catch (Exception ex) {
-            if (renderMode) {
-                Exception inner = ex is TargetInvocationException && ex.InnerException != null ? ex.InnerException : ex;
-                try { Console.Error.WriteLine("RENDER_LAUNCHER_FAILED " + inner.GetType().Name + ": " + inner.Message); } catch { }
-                return 2;
-            }
-            // Never restart after handing ownership to the host. It could already own a live engine.
-            if (enteredHost) { Console.WriteLine("Setup paused. Open SEND-TO-INSTALLER.txt with your installer. If the help note could not be saved, keep the original console open for review."); return 1; }
-            Console.WriteLine("Opening the original setup console.");
-            ClearBridgeEnvironment();
-            return LegacyProgram.Run();
+            var host = Assembly.LoadFrom(Path.Combine(root, "VisualHost.dll")).GetType("VisualHost", true);
+            var method = host.GetMethod(renderTest ? "Render" : "Run", BindingFlags.Public | BindingFlags.Static);
+            object[] arguments = renderTest ? new object[] { root, powershell, output } :
+                new object[] { root, powershell, (Action)(() => ownsWindow = true) };
+            return (int)method.Invoke(null, arguments);
+        } catch {
+            if (test) return 2;
+            return ownsWindow ? 1 : NativeRecovery.ShowInitial("sdk-load-failed");
         }
+#endif
     }
+
+#if !TEXT_ONLY
+    private static int WriteRecoveryReceipt(string output)
+    {
+        var ownership = new HostOwnership();
+        ownership.Recover();
+        bool started = ownership.TryStart(true, true);
+        bool panelConstructed;
+        using (var window = new Form()) {
+            NativeRecovery.AttachTo(window, "runtime-missing");
+            panelConstructed = window.Controls.Find("RecoveryInstruction", true).Length == 1;
+        }
+        Directory.CreateDirectory(output);
+        File.WriteAllText(Path.Combine(output, "fallback-receipt.json"), Json.Serialize(new {
+            schema = 2, mode = "runtime-missing-native-recovery", runtimeProbeAttempts = 0, panelConstructed = panelConstructed,
+            engineStartAttempts = started ? 1 : 0, textFallbackAttempts = 0
+        }), new UTF8Encoding(false));
+        return started || !panelConstructed ? 2 : 0;
+    }
+#endif
 }
+

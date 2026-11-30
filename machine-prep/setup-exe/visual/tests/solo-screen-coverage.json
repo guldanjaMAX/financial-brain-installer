@@ -1,0 +1,1509 @@
+{
+  "schema": 1,
+  "originalScreenCount": 36,
+  "inventory": "in/out/JUDGING.md",
+  "original": [
+    {
+      "screen": "welcome",
+      "previousSupport": "engine",
+      "inventoryIds": [
+        "U02"
+      ],
+      "source": "setup.ps1 Invoke-Setup merged preparation consent",
+      "decision": "replace",
+      "replacementKey": "setup.welcome",
+      "actor": "client",
+      "nextAction": "First, choose what goes into your Brain.",
+      "timingBasis": "Unmeasured allowance from the screen contract and solo journey. About two hours, plus account waits.",
+      "producer": "02+03+05",
+      "requiredProof": "Scoped native preflight decision and initial choices metadata"
+    },
+    {
+      "screen": "node",
+      "previousSupport": "engine",
+      "inventoryIds": [
+        "U03",
+        "U04"
+      ],
+      "source": "setup.ps1 Write-Step node",
+      "decision": "keep",
+      "replacementKey": "prepare",
+      "actor": "setup",
+      "nextAction": "Next, Windows may ask you to approve an installation.",
+      "timingBasis": "Unmeasured allowance from the screen contract and solo journey. About 6 minutes, plus sign-in.",
+      "producer": "02+03",
+      "requiredProof": "Actual Node prerequisite check"
+    },
+    {
+      "screen": "git",
+      "previousSupport": "engine",
+      "inventoryIds": [
+        "U03",
+        "U05"
+      ],
+      "source": "setup.ps1 Write-Step git",
+      "decision": "keep",
+      "replacementKey": "prepare",
+      "actor": "setup",
+      "nextAction": "Next, Windows may ask you to approve an installation.",
+      "timingBasis": "Unmeasured allowance from the screen contract and solo journey. About 6 minutes, plus sign-in.",
+      "producer": "02+03",
+      "requiredProof": "Actual Git prerequisite check"
+    },
+    {
+      "screen": "tool-claude",
+      "previousSupport": "engine",
+      "inventoryIds": [
+        "U06",
+        "U08"
+      ],
+      "source": "setup.ps1 Write-Step claude",
+      "decision": "keep",
+      "replacementKey": "prepare",
+      "actor": "setup",
+      "nextAction": "Next, Windows may ask you to approve an installation.",
+      "timingBasis": "Unmeasured allowance from the screen contract and solo journey. About 6 minutes, plus sign-in.",
+      "producer": "02+03+04",
+      "requiredProof": "Actual Claude tool preparation"
+    },
+    {
+      "screen": "kit",
+      "previousSupport": "engine",
+      "inventoryIds": [
+        "U02"
+      ],
+      "source": "setup.ps1 Write-Step kit",
+      "decision": "keep",
+      "replacementKey": "prepare",
+      "actor": "setup",
+      "nextAction": "Next, Windows may ask you to approve an installation.",
+      "timingBasis": "Unmeasured allowance from the screen contract and solo journey. About 6 minutes, plus sign-in.",
+      "producer": "03",
+      "requiredProof": "Reviewed kit and asset verification"
+    },
+    {
+      "screen": "ready",
+      "previousSupport": "engine",
+      "inventoryIds": [
+        "U03",
+        "U04",
+        "U05"
+      ],
+      "source": "setup.ps1 Confirm-WindowsReady, immediately before existing Windows confirmation",
+      "decision": "replace",
+      "replacementKey": "windows.ready",
+      "actor": "client",
+      "nextAction": "Next, review that approval on this computer.",
+      "timingBasis": "No measured deadline. Approval time varies.",
+      "producer": "02+03+05",
+      "requiredProof": "Current installer publisher result and native Windows approval boundary"
+    },
+    {
+      "screen": "claude",
+      "previousSupport": "engine",
+      "inventoryIds": [
+        "U06",
+        "U07",
+        "U08",
+        "U09",
+        "U10"
+      ],
+      "source": "setup.ps1 Ensure-ClaudeSignedIn status=1 before auth login",
+      "decision": "replace",
+      "replacementKey": "claude-open",
+      "actor": "client",
+      "nextAction": "Next, Setup checks that Claude can run your Brain.",
+      "timingBasis": "No measured deadline. Sign-in time varies.",
+      "producer": "02+04+05",
+      "requiredProof": "Approved native Claude operation and reviewed doctor vocabulary"
+    },
+    {
+      "screen": "claude-wait",
+      "previousSupport": "engine",
+      "inventoryIds": [
+        "U07",
+        "U09"
+      ],
+      "source": "setup.ps1 immediately before Start-Process auth login",
+      "decision": "replace",
+      "replacementKey": "claude-wait",
+      "actor": "client",
+      "nextAction": "Next, Setup checks the sign-in and model.",
+      "timingBasis": "No measured deadline. Sign-in time varies.",
+      "producer": "02+04+05",
+      "requiredProof": "Current Claude operation-open and verified result lifecycle"
+    },
+    {
+      "screen": "create",
+      "previousSupport": "engine",
+      "inventoryIds": [
+        "U17",
+        "U19",
+        "U21",
+        "U26"
+      ],
+      "source": "steps.ps1 Invoke-SetupFromPlan immediately before RunCommand",
+      "decision": "replace",
+      "replacementKey": "create",
+      "actor": "setup",
+      "nextAction": "Next, Setup checks your first files.",
+      "timingBasis": "Unmeasured allowance from the screen contract and solo journey. About 5–10 minutes, plus service waits.",
+      "producer": "03+04+05",
+      "requiredProof": "Actual create operation after exact current account, Paid and choice approval"
+    },
+    {
+      "screen": "google",
+      "previousSupport": "engine",
+      "inventoryIds": [
+        "U27",
+        "U42",
+        "U43",
+        "U44"
+      ],
+      "source": "steps.ps1 Invoke-GoogleStep before its original consent",
+      "decision": "replace",
+      "replacementKey": "google-open",
+      "actor": "client",
+      "nextAction": "Next, Setup checks access before you choose records.",
+      "timingBasis": "Unmeasured allowance from the screen contract and solo journey. About 5–15 minutes.",
+      "producer": "03+04+05",
+      "requiredProof": "One native operation for the supported Google route"
+    },
+    {
+      "screen": "google-wait",
+      "previousSupport": "engine",
+      "inventoryIds": [
+        "U44"
+      ],
+      "source": "steps.ps1 Invoke-GoogleStep before RunCommand",
+      "decision": "replace",
+      "replacementKey": "google-wait",
+      "actor": "client",
+      "nextAction": "Next, Setup checks the app, account and access.",
+      "timingBasis": "Unmeasured allowance from the screen contract and solo journey. About 5–15 minutes.",
+      "producer": "02+03+04",
+      "requiredProof": "External operation with expected app, identity, scopes and connector checks"
+    },
+    {
+      "screen": "passkey",
+      "previousSupport": "engine",
+      "inventoryIds": [
+        "U29",
+        "U30",
+        "U31",
+        "U32"
+      ],
+      "source": "steps.ps1 Finish-Creation before passkey command",
+      "decision": "replace",
+      "replacementKey": "passkey.start",
+      "actor": "client",
+      "nextAction": "Next, test signing in to this Brain.",
+      "timingBasis": "Unmeasured allowance from the screen contract and solo journey. About 2 minutes.",
+      "producer": "02+03+06",
+      "requiredProof": "Exact final hostname and attempt ID"
+    },
+    {
+      "screen": "passkey-wait",
+      "previousSupport": "engine",
+      "inventoryIds": [
+        "U31",
+        "U32",
+        "U33"
+      ],
+      "source": "steps.ps1 before original PASSKEY_NOT_VERIFIED confirmation",
+      "decision": "replace",
+      "replacementKey": "passkey-wait",
+      "actor": "device",
+      "nextAction": "Next, Setup verifies both sign-in steps.",
+      "timingBasis": "Unmeasured allowance from the screen contract and solo journey. About 2 minutes.",
+      "producer": "03+06",
+      "requiredProof": "Enrollment, followed by fresh verified assertion"
+    },
+    {
+      "screen": "check",
+      "previousSupport": "engine",
+      "inventoryIds": [
+        "U28",
+        "U33",
+        "U37",
+        "U39",
+        "U47"
+      ],
+      "source": "steps.ps1 Finish-Creation before technician verify",
+      "decision": "replace",
+      "replacementKey": "check",
+      "actor": "setup",
+      "nextAction": "Next, review connections and the records to add.",
+      "timingBasis": "Unmeasured allowance from the screen contract and solo journey. About 2 minutes.",
+      "producer": "03+04+05",
+      "requiredProof": "Separate check receipts for address, setup, source and answer"
+    },
+    {
+      "screen": "connect-claude",
+      "previousSupport": "engine",
+      "inventoryIds": [
+        "U37",
+        "U38",
+        "U39",
+        "U45"
+      ],
+      "source": "steps.ps1 Invoke-ClaudeStep before mcp-config preview",
+      "decision": "replace",
+      "replacementKey": "connection.preview",
+      "actor": "client",
+      "nextAction": "Next, Setup checks that Claude connects to this Brain.",
+      "timingBasis": "Unmeasured allowance from the screen contract and solo journey. About 2–5 minutes.",
+      "producer": "03+04+05",
+      "requiredProof": "Manifest-bound preview and verified route readback"
+    },
+    {
+      "screen": "launcher-done",
+      "previousSupport": "engine",
+      "inventoryIds": [
+        "U46",
+        "U47"
+      ],
+      "source": "start.ps1 Open-Claude after process launch and completed numbered stages; setup.ps1 after Open-NumberOne returned zero",
+      "decision": "replace",
+      "replacementKey": "source-status",
+      "actor": "setup",
+      "nextAction": "Next, Setup checks a useful answer with a source you approved.",
+      "timingBasis": "No measured deadline. Time varies.",
+      "producer": "03+07",
+      "requiredProof": "Bounded journey results, which are separate from engine exit"
+    },
+    {
+      "screen": "stop",
+      "previousSupport": "engine",
+      "inventoryIds": [
+        "U48",
+        "U50",
+        "U51",
+        "U52",
+        "U53"
+      ],
+      "source": "setup.ps1 catch and bridge-entry catch; original stop note remains authoritative",
+      "decision": "replace",
+      "replacementKey": "paused",
+      "actor": "client",
+      "nextAction": "Send the help note to get help continuing.",
+      "timingBasis": "No measured deadline. Time varies.",
+      "producer": "02+05+08",
+      "requiredProof": "Real host/producer pause, fixed help code and explicit local help"
+    },
+    {
+      "screen": "resume-review",
+      "previousSupport": "engine",
+      "inventoryIds": [
+        "U12",
+        "U13"
+      ],
+      "source": "steps.ps1 Invoke-SetupFromPlan Retry branch before original proof gate",
+      "decision": "replace",
+      "replacementKey": "resume-review",
+      "actor": "setup",
+      "nextAction": "Next, Setup continues a checked step or offers help.",
+      "timingBasis": "No measured deadline. Time varies.",
+      "producer": "03",
+      "requiredProof": "Read-only checkpoint and same-account inventory"
+    },
+    {
+      "screen": "cloudflare",
+      "previousSupport": "engine",
+      "inventoryIds": [
+        "U18",
+        "U40",
+        "U41"
+      ],
+      "source": "steps.ps1 Invoke-SetupFromPlan after original setup approval, before the unchanged setup command; readiness only",
+      "decision": "replace",
+      "replacementKey": "cloudflare-open",
+      "actor": "client",
+      "nextAction": "Next, choose your Cloudflare account.",
+      "timingBasis": "No measured deadline. Sign-in time varies.",
+      "producer": "02+03+04",
+      "requiredProof": "Current approved Cloudflare operation, without a separate readiness gate"
+    },
+    {
+      "screen": "cloudflare-wait",
+      "previousSupport": "pending-product-hook",
+      "inventoryIds": [
+        "U18",
+        "U40",
+        "U41"
+      ],
+      "source": "product callback waiting",
+      "decision": "enable-after-proof",
+      "replacementKey": "cloudflare-wait",
+      "actor": "client",
+      "nextAction": "Next, Setup checks which accounts are available.",
+      "timingBasis": "No measured deadline. Sign-in time varies.",
+      "producer": "02+04",
+      "requiredProof": "Live OAuth operation state",
+      "gate": "Disabled for v1. Requires the matched native/product adapter and typed proof."
+    },
+    {
+      "screen": "cloudflare-timeout",
+      "previousSupport": "pending-product-hook",
+      "inventoryIds": [
+        "U18",
+        "U40",
+        "U41",
+        "U53"
+      ],
+      "source": "product callback timeout and durable-save proof",
+      "decision": "enable-after-proof",
+      "replacementKey": "provider-paused",
+      "actor": "client",
+      "nextAction": "Get help or continue when Setup offers the step again.",
+      "timingBasis": "No measured deadline. Time varies.",
+      "producer": "03+04",
+      "requiredProof": "Expired operation and state inspection before an offered retry",
+      "gate": "Disabled for v1. Requires the matched native/product adapter and typed proof."
+    },
+    {
+      "screen": "account",
+      "previousSupport": "pending-product-hook",
+      "inventoryIds": [
+        "U19"
+      ],
+      "source": "product account picker; no account list supplied",
+      "decision": "enable-after-proof",
+      "replacementKey": "cloudflare.account",
+      "actor": "client",
+      "nextAction": "Next, review the plan for that exact account.",
+      "timingBasis": "Unmeasured allowance from the screen contract and solo journey. About 1 minute.",
+      "producer": "04+05",
+      "requiredProof": "Current verified account page and opaque choice IDs",
+      "gate": "Disabled for v1. Requires the matched native/product adapter and typed proof."
+    },
+    {
+      "screen": "plan-check",
+      "previousSupport": "pending-product-hook",
+      "inventoryIds": [
+        "U20",
+        "U21",
+        "U22"
+      ],
+      "source": "product plan verification starts",
+      "decision": "enable-after-proof",
+      "replacementKey": "cloudflare.paid",
+      "actor": "client",
+      "nextAction": "Next, Setup asks whether to create your Brain here.",
+      "timingBasis": "Unmeasured allowance from the screen contract and solo journey. About 1 minute.",
+      "producer": "04+05",
+      "requiredProof": "Current exact-account plan-page receipt and owner's explicit choice",
+      "gate": "Disabled for v1. Requires the matched native/product adapter and typed proof."
+    },
+    {
+      "screen": "plan-stop",
+      "previousSupport": "pending-product-hook",
+      "inventoryIds": [
+        "U20",
+        "U21",
+        "U22"
+      ],
+      "source": "product rejected plan; no creation proof required",
+      "decision": "enable-after-proof",
+      "replacementKey": "plan-stop",
+      "actor": "client",
+      "nextAction": "Get help if you want to check how to continue.",
+      "timingBasis": "No measured deadline. Payment time varies.",
+      "producer": "04+05",
+      "requiredProof": "Paid decision reached, provisioning held",
+      "gate": "Disabled for v1. Requires the matched native/product adapter and typed proof."
+    },
+    {
+      "screen": "bank",
+      "previousSupport": "pending-product-hook",
+      "inventoryIds": [],
+      "source": "Outside the first-cohort source journey",
+      "decision": "exclude",
+      "replacementKey": null,
+      "actor": "outside-cohort",
+      "nextAction": "None",
+      "timingBasis": "Out of scope",
+      "excludedReason": "Bank connection is outside this cohort."
+    },
+    {
+      "screen": "bank-wait",
+      "previousSupport": "pending-product-hook",
+      "inventoryIds": [],
+      "source": "Outside the first-cohort source journey",
+      "decision": "exclude",
+      "replacementKey": null,
+      "actor": "outside-cohort",
+      "nextAction": "None",
+      "timingBasis": "Out of scope",
+      "excludedReason": "Bank provider follow-up is outside this cohort."
+    },
+    {
+      "screen": "walk-away",
+      "previousSupport": "pending-product-hook",
+      "inventoryIds": [
+        "U46",
+        "U47",
+        "U50"
+      ],
+      "source": "product unattended-safe proof missing",
+      "decision": "enable-after-proof",
+      "replacementKey": "background",
+      "actor": "setup",
+      "nextAction": "Check the status here when you return.",
+      "timingBasis": "No measured deadline. Time varies.",
+      "producer": "02+03+07",
+      "requiredProof": "Independent worker ownership with no pending approvals",
+      "gate": "Disabled for v1. Requires the matched native/product adapter and typed proof."
+    },
+    {
+      "screen": "history",
+      "previousSupport": "pending-product-hook",
+      "inventoryIds": [],
+      "source": "Outside the first-cohort source journey",
+      "decision": "exclude",
+      "replacementKey": null,
+      "actor": "outside-cohort",
+      "nextAction": "None",
+      "timingBasis": "Out of scope",
+      "excludedReason": "Bank history is outside this cohort."
+    },
+    {
+      "screen": "network",
+      "previousSupport": "pending-product-hook",
+      "inventoryIds": [
+        "U48",
+        "U51",
+        "U53"
+      ],
+      "source": "product connection-lost and durable checkpoint events missing",
+      "decision": "enable-after-proof",
+      "replacementKey": "network",
+      "actor": "client",
+      "nextAction": "Next, Setup checks where it can safely continue.",
+      "timingBasis": "No measured deadline. Time varies.",
+      "producer": "02+03+07",
+      "requiredProof": "Real interruption and operation or worker state",
+      "gate": "Disabled for v1. Requires the matched native/product adapter and typed proof."
+    },
+    {
+      "screen": "resumed",
+      "previousSupport": "pending-product-hook",
+      "inventoryIds": [
+        "U12",
+        "U13",
+        "U54"
+      ],
+      "source": "product reconnected and safe-resume events missing",
+      "decision": "enable-after-proof",
+      "replacementKey": "resumed",
+      "actor": "setup",
+      "nextAction": "Next, pick up at the checked step.",
+      "timingBasis": "No measured deadline. Time varies.",
+      "producer": "03",
+      "requiredProof": "Read-only revalidation of the same install",
+      "gate": "Disabled for v1. Requires the matched native/product adapter and typed proof."
+    },
+    {
+      "screen": "documents",
+      "previousSupport": "pending-product-hook",
+      "inventoryIds": [
+        "U14",
+        "U15",
+        "U16",
+        "U47"
+      ],
+      "source": "document ingestion progress missing",
+      "decision": "enable-after-proof",
+      "replacementKey": "source-status",
+      "actor": "setup",
+      "nextAction": "Next, Setup checks a useful answer with a source you approved.",
+      "timingBasis": "No measured deadline. Time varies.",
+      "producer": "05+07",
+      "requiredProof": "Separate folder and Drive source records with actual evidence",
+      "gate": "Disabled for v1. Requires the matched native/product adapter and typed proof."
+    },
+    {
+      "screen": "email",
+      "previousSupport": "pending-product-hook",
+      "inventoryIds": [
+        "U42",
+        "U44",
+        "U47"
+      ],
+      "source": "email ingestion progress missing",
+      "decision": "enable-after-proof",
+      "replacementKey": "source-status",
+      "actor": "setup",
+      "nextAction": "Next, Setup checks a useful answer with a source you approved.",
+      "timingBasis": "No measured deadline. Time varies.",
+      "producer": "05+07",
+      "requiredProof": "Gmail-selected, loaded and checked counts from its own receipts",
+      "gate": "Disabled for v1. Requires the matched native/product adapter and typed proof."
+    },
+    {
+      "screen": "done",
+      "previousSupport": "pending-product-hook",
+      "inventoryIds": [
+        "U39",
+        "U47"
+      ],
+      "source": "independent acceptance of approved sources and first answer missing",
+      "decision": "enable-after-proof",
+      "replacementKey": "finish",
+      "actor": "client",
+      "nextAction": "Next, open this same Brain. Bank connection is a separate step.",
+      "timingBasis": "Unmeasured allowance from the screen contract and solo journey. About 1 minute.",
+      "producer": "05+07",
+      "requiredProof": "Verified same-Brain reopen and independently checked answer/source",
+      "gate": "Disabled for v1. Requires the matched native/product adapter and typed proof."
+    },
+    {
+      "screen": "folder",
+      "previousSupport": "engine",
+      "inventoryIds": [
+        "U14",
+        "U15",
+        "U16"
+      ],
+      "source": "steps.ps1 Select-SourceFolder before the original single-folder picker",
+      "decision": "replace",
+      "replacementKey": "folder.select",
+      "actor": "ordinary",
+      "nextAction": "Next, review the scope of what is included.",
+      "timingBasis": "Unmeasured allowance from the screen contract and solo journey. About 2 minutes.",
+      "producer": "02+03+05",
+      "requiredProof": "Native selection ID and display label, followed by exact scope binding"
+    },
+    {
+      "screen": "first-check-wait",
+      "previousSupport": "engine",
+      "inventoryIds": [
+        "U28",
+        "U47"
+      ],
+      "source": "steps.ps1 Wait-FirstFilesReady entry; original monotonic 600-second deadline and health checks unchanged",
+      "decision": "keep-with-new-copy",
+      "replacementKey": "first-files",
+      "actor": "setup",
+      "nextAction": "Next, Setup checks access to your Brain address.",
+      "timingBasis": "Producer’s actual 600-second first-files deadline. Up to 10 minutes.",
+      "producer": "03+05",
+      "requiredProof": "Producer started the real ten-minute readiness wait"
+    },
+    {
+      "screen": "first-check-stop",
+      "previousSupport": "engine",
+      "inventoryIds": [
+        "U28",
+        "U48"
+      ],
+      "source": "steps.ps1 Wait-FirstFilesReady exhausted the unchanged ten-minute deadline",
+      "decision": "replace",
+      "replacementKey": "first-files-stop",
+      "actor": "client",
+      "nextAction": "Send the help note to continue from the checked step.",
+      "timingBasis": "Producer’s actual 600-second first-files deadline. 10-minute first check ended.",
+      "producer": "03+05+08",
+      "requiredProof": "Producer exhausted the real wait, with completed creation preserved"
+    }
+  ],
+  "newStates": [
+    {
+      "key": "opening",
+      "producer": "02",
+      "requiredProof": "Trusted local WebView boot",
+      "inventoryIds": [
+        "U02",
+        "U52"
+      ],
+      "actor": "setup",
+      "nextAction": "Next you’ll see what Setup needs.",
+      "timingBasis": "Unmeasured allowance from the screen contract and solo journey. Usually a few seconds."
+    },
+    {
+      "key": "setup.welcome",
+      "producer": "02+03",
+      "requiredProof": "Exact scope disclosure and host welcome binding",
+      "inventoryIds": [
+        "U02"
+      ],
+      "actor": "client",
+      "nextAction": "First, choose what goes into your Brain.",
+      "timingBasis": "Unmeasured allowance from the screen contract and solo journey. About two hours, plus account waits."
+    },
+    {
+      "key": "choices",
+      "producer": "02+03+05",
+      "requiredProof": "Welcome consumed and validated explicit fields, with native folder ID",
+      "inventoryIds": [
+        "U14",
+        "U15",
+        "U23",
+        "U24",
+        "U25",
+        "U34"
+      ],
+      "actor": "ordinary",
+      "nextAction": "Next, review the exact choices and costs.",
+      "timingBasis": "Unmeasured allowance from the screen contract and solo journey. About 2 minutes."
+    },
+    {
+      "key": "choices.review",
+      "producer": "02+03",
+      "requiredProof": "Exact submitted choices, cost/scope digests, actual native folder identity",
+      "inventoryIds": [
+        "U15",
+        "U16",
+        "U17",
+        "U25",
+        "U28",
+        "U34",
+        "U42",
+        "U45"
+      ],
+      "actor": "client",
+      "nextAction": "Next, Setup prepares this PC and checks the account before creation.",
+      "timingBasis": "Unmeasured allowance from the screen contract and solo journey. About 2 minutes."
+    },
+    {
+      "key": "setup.name",
+      "producer": "03+04",
+      "requiredProof": "Registered typed prompt and product name validation",
+      "inventoryIds": [
+        "U23"
+      ],
+      "actor": "ordinary",
+      "nextAction": "Next, check its short name.",
+      "timingBasis": "Unmeasured allowance from the screen contract and solo journey. About 1 minute."
+    },
+    {
+      "key": "setup.slug",
+      "producer": "03+04",
+      "requiredProof": "Registered typed prompt and product slug validation",
+      "inventoryIds": [
+        "U24"
+      ],
+      "actor": "ordinary",
+      "nextAction": "Next, review your setup choices.",
+      "timingBasis": "Unmeasured allowance from the screen contract and solo journey. About 1 minute."
+    },
+    {
+      "key": "slug.collision",
+      "producer": "03+04",
+      "requiredProof": "Current resource collision with revised review approval",
+      "inventoryIds": [
+        "U26"
+      ],
+      "actor": "ordinary",
+      "nextAction": "Next, review the updated choices.",
+      "timingBasis": "Unmeasured allowance from the screen contract and solo journey. About 1 minute."
+    },
+    {
+      "key": "setup.ocr",
+      "producer": "03+04",
+      "requiredProof": "Explicit boolean and current cost revision",
+      "inventoryIds": [
+        "U25"
+      ],
+      "actor": "client",
+      "nextAction": "Next, confirm where to get your records.",
+      "timingBasis": "Unmeasured allowance from the screen contract and solo journey. About 1 minute."
+    },
+    {
+      "key": "folder.select",
+      "producer": "02+03+05",
+      "requiredProof": "Native selection ID and display label, followed by exact scope binding",
+      "inventoryIds": [
+        "U14",
+        "U15",
+        "U16"
+      ],
+      "actor": "ordinary",
+      "nextAction": "Next, review the scope of what is included.",
+      "timingBasis": "Unmeasured allowance from the screen contract and solo journey. About 2 minutes."
+    },
+    {
+      "key": "folder.include",
+      "producer": "02+03",
+      "requiredProof": "Exact native selection, including subfolders",
+      "inventoryIds": [
+        "U14",
+        "U16"
+      ],
+      "actor": "client",
+      "nextAction": "Next, continue with this file scope.",
+      "timingBasis": "Unmeasured allowance from the screen contract and solo journey. About 1 minute."
+    },
+    {
+      "key": "folder.skip",
+      "producer": "03",
+      "requiredProof": "Explicit no-folder scope",
+      "inventoryIds": [
+        "U15"
+      ],
+      "actor": "client",
+      "nextAction": "Next, continue with the other sources you approve.",
+      "timingBasis": "Unmeasured allowance from the screen contract and solo journey. About 1 minute."
+    },
+    {
+      "key": "prepare",
+      "producer": "02+03",
+      "requiredProof": "Actual Node prerequisite check",
+      "inventoryIds": [
+        "U03",
+        "U04"
+      ],
+      "actor": "setup",
+      "nextAction": "Next, Windows may ask you to approve an installation.",
+      "timingBasis": "Unmeasured allowance from the screen contract and solo journey. About 6 minutes, plus sign-in."
+    },
+    {
+      "key": "windows.ready",
+      "producer": "02+03+05",
+      "requiredProof": "Current installer publisher result and native Windows approval boundary",
+      "inventoryIds": [
+        "U03",
+        "U04",
+        "U05"
+      ],
+      "actor": "client",
+      "nextAction": "Next, review that approval on this computer.",
+      "timingBasis": "No measured deadline. Approval time varies."
+    },
+    {
+      "key": "windows",
+      "producer": "02+03",
+      "requiredProof": "Observed operating-system approval handoff and installation readback",
+      "inventoryIds": [
+        "U01",
+        "U03",
+        "U04",
+        "U05"
+      ],
+      "actor": "device",
+      "nextAction": "Next, return to Setup while it checks the installation.",
+      "timingBasis": "No measured deadline. Approval time varies."
+    },
+    {
+      "key": "working",
+      "producer": "02+03",
+      "requiredProof": "Producer consumed the current choice or reported verified work",
+      "inventoryIds": [
+        "U03",
+        "U17",
+        "U45"
+      ],
+      "actor": "setup",
+      "nextAction": "Setup will show your next action here.",
+      "timingBasis": "No measured deadline. Timing depends on the current step."
+    },
+    {
+      "key": "claude-open",
+      "producer": "02+04+05",
+      "requiredProof": "Approved native Claude operation and reviewed doctor vocabulary",
+      "inventoryIds": [
+        "U06",
+        "U07",
+        "U08",
+        "U09",
+        "U10"
+      ],
+      "actor": "client",
+      "nextAction": "Next, Setup checks that Claude can run your Brain.",
+      "timingBasis": "No measured deadline. Sign-in time varies."
+    },
+    {
+      "key": "claude-wait",
+      "producer": "02+04+05",
+      "requiredProof": "Current Claude operation-open and verified result lifecycle",
+      "inventoryIds": [
+        "U07",
+        "U09"
+      ],
+      "actor": "client",
+      "nextAction": "Next, Setup checks the sign-in and model.",
+      "timingBasis": "No measured deadline. Sign-in time varies."
+    },
+    {
+      "key": "claude-closed",
+      "producer": "Claude adapter",
+      "requiredProof": "An explicit close action cancels the owned login process",
+      "inventoryIds": [
+        "U06",
+        "U09",
+        "U10"
+      ],
+      "actor": "client",
+      "nextAction": "Choose Try again.",
+      "timingBasis": "Up to five minutes per attempt."
+    },
+    {
+      "key": "claude-timeout",
+      "producer": "Claude adapter",
+      "requiredProof": "The owned authentication deadline elapsed",
+      "inventoryIds": [
+        "U06",
+        "U09",
+        "U10"
+      ],
+      "actor": "client",
+      "nextAction": "Choose Try again.",
+      "timingBasis": "Five-minute attempt deadline."
+    },
+    {
+      "key": "claude-failed",
+      "producer": "Claude adapter",
+      "requiredProof": "The auth status or login process returned a failure",
+      "inventoryIds": [
+        "U06",
+        "U09",
+        "U10"
+      ],
+      "actor": "client",
+      "nextAction": "Get help to continue.",
+      "timingBasis": "Setup is paused."
+    },
+    {
+      "key": "claude-signed-in",
+      "producer": "Claude adapter",
+      "requiredProof": "A successful status check or verified provider operation",
+      "inventoryIds": [
+        "U06",
+        "U09",
+        "U10"
+      ],
+      "actor": "setup",
+      "nextAction": "Wait for the checkup to start.",
+      "timingBasis": "Includes kit preparation when needed."
+    },
+    {
+      "key": "claude-checking",
+      "producer": "Claude adapter",
+      "requiredProof": "The kit reached the mandatory tools command",
+      "inventoryIds": [
+        "U06",
+        "U09",
+        "U10"
+      ],
+      "actor": "setup",
+      "nextAction": "Wait for the checkup result.",
+      "timingBasis": "Two-minute checkup deadline."
+    },
+    {
+      "key": "claude-check-passed",
+      "producer": "Claude adapter",
+      "requiredProof": "The required tools command and doctor exited successfully",
+      "inventoryIds": [
+        "U06",
+        "U09",
+        "U10"
+      ],
+      "actor": "setup",
+      "nextAction": "Keep Setup open for the next step.",
+      "timingBasis": "The checkup is complete."
+    },
+    {
+      "key": "claude-check-failed",
+      "producer": "Claude adapter",
+      "requiredProof": "The required tools command failed or reached its deadline",
+      "inventoryIds": [
+        "U06",
+        "U09",
+        "U10"
+      ],
+      "actor": "client",
+      "nextAction": "Get help to continue.",
+      "timingBasis": "Setup is paused."
+    },
+    {
+      "key": "doctor.action",
+      "producer": "03+04",
+      "requiredProof": "Version-pinned state vocabulary and genuine TTY doctor result",
+      "inventoryIds": [
+        "U06",
+        "U08",
+        "U10"
+      ],
+      "actor": "client",
+      "nextAction": "Next, Setup waits for the check to finish.",
+      "timingBasis": "No measured deadline. Time varies."
+    },
+    {
+      "key": "cloudflare-open",
+      "producer": "02+03+04",
+      "requiredProof": "Current approved Cloudflare operation, without a separate readiness gate",
+      "inventoryIds": [
+        "U18",
+        "U40",
+        "U41"
+      ],
+      "actor": "client",
+      "nextAction": "Next, choose your Cloudflare account.",
+      "timingBasis": "No measured deadline. Sign-in time varies."
+    },
+    {
+      "key": "cloudflare-wait",
+      "producer": "02+04",
+      "requiredProof": "Live OAuth operation state",
+      "inventoryIds": [
+        "U18",
+        "U40",
+        "U41"
+      ],
+      "actor": "client",
+      "nextAction": "Next, Setup checks which accounts are available.",
+      "timingBasis": "No measured deadline. Sign-in time varies."
+    },
+    {
+      "key": "cloudflare.account",
+      "producer": "04+05",
+      "requiredProof": "Current verified account page and opaque choice IDs",
+      "inventoryIds": [
+        "U19"
+      ],
+      "actor": "client",
+      "nextAction": "Next, review the plan for that exact account.",
+      "timingBasis": "Unmeasured allowance from the screen contract and solo journey. About 1 minute."
+    },
+    {
+      "key": "cloudflare.adopt",
+      "producer": "03+04",
+      "requiredProof": "Exact account and authorization attempt rechecked",
+      "inventoryIds": [
+        "U40"
+      ],
+      "actor": "client",
+      "nextAction": "Next, Setup checks the current authorization.",
+      "timingBasis": "No measured deadline. Sign-in time varies."
+    },
+    {
+      "key": "cloudflare.refresh",
+      "producer": "03+04",
+      "requiredProof": "Exact account and new provider callback",
+      "inventoryIds": [
+        "U41"
+      ],
+      "actor": "client",
+      "nextAction": "Next, Setup checks the new authorization.",
+      "timingBasis": "No measured deadline. Sign-in time varies."
+    },
+    {
+      "key": "plan-open",
+      "producer": "02+04",
+      "requiredProof": "Allowed handle for this account and attempt",
+      "inventoryIds": [
+        "U20"
+      ],
+      "actor": "client",
+      "nextAction": "Next, tell Setup which plan that page shows.",
+      "timingBasis": "No measured deadline. Payment time varies."
+    },
+    {
+      "key": "plan-wait",
+      "producer": "02+04",
+      "requiredProof": "Actual plan-page operation in progress",
+      "inventoryIds": [
+        "U20",
+        "U21"
+      ],
+      "actor": "client",
+      "nextAction": "Next, confirm the plan shown for this account.",
+      "timingBasis": "No measured deadline. Payment time varies."
+    },
+    {
+      "key": "cloudflare.paid",
+      "producer": "04+05",
+      "requiredProof": "Current exact-account plan-page receipt and owner's explicit choice",
+      "inventoryIds": [
+        "U20",
+        "U21",
+        "U22"
+      ],
+      "actor": "client",
+      "nextAction": "Next, Setup asks whether to create your Brain here.",
+      "timingBasis": "Unmeasured allowance from the screen contract and solo journey. About 1 minute."
+    },
+    {
+      "key": "plan-stop",
+      "producer": "04+05",
+      "requiredProof": "Paid decision reached, provisioning held",
+      "inventoryIds": [
+        "U20",
+        "U21",
+        "U22"
+      ],
+      "actor": "client",
+      "nextAction": "Get help if you want to check how to continue.",
+      "timingBasis": "No measured deadline. Payment time varies."
+    },
+    {
+      "key": "creation.approve",
+      "producer": "03+04",
+      "requiredProof": "Live same-account Paid, current choices, creation scope and product receipt",
+      "inventoryIds": [
+        "U17",
+        "U19",
+        "U21"
+      ],
+      "actor": "client",
+      "nextAction": "Next, Setup creates and checks your Brain.",
+      "timingBasis": "Unmeasured allowance from the screen contract and solo journey. About 1 minute."
+    },
+    {
+      "key": "create",
+      "producer": "03+04+05",
+      "requiredProof": "Actual create operation after exact current account, Paid and choice approval",
+      "inventoryIds": [
+        "U17",
+        "U19",
+        "U21",
+        "U26"
+      ],
+      "actor": "setup",
+      "nextAction": "Next, Setup checks your first files.",
+      "timingBasis": "Unmeasured allowance from the screen contract and solo journey. About 5–10 minutes, plus service waits."
+    },
+    {
+      "key": "first-files",
+      "producer": "03+05",
+      "requiredProof": "Producer started the real ten-minute readiness wait",
+      "inventoryIds": [
+        "U28",
+        "U47"
+      ],
+      "actor": "setup",
+      "nextAction": "Next, Setup checks access to your Brain address.",
+      "timingBasis": "Producer’s actual 600-second first-files deadline. Up to 10 minutes."
+    },
+    {
+      "key": "first-files-stop",
+      "producer": "03+05+08",
+      "requiredProof": "Producer exhausted the real wait, with completed creation preserved",
+      "inventoryIds": [
+        "U28",
+        "U48"
+      ],
+      "actor": "client",
+      "nextAction": "Send the help note to continue from the checked step.",
+      "timingBasis": "Producer’s actual 600-second first-files deadline. 10-minute first check ended."
+    },
+    {
+      "key": "smoke.approve",
+      "producer": "03+04",
+      "requiredProof": "Approved public test note and actual usage scope, folded into the review where ordinary",
+      "inventoryIds": [
+        "U28"
+      ],
+      "actor": "client",
+      "nextAction": "Next, Setup checks that the Brain can find that note.",
+      "timingBasis": "Unmeasured allowance from the screen contract and solo journey. About 1 minute."
+    },
+    {
+      "key": "host.approve",
+      "producer": "03+04",
+      "requiredProof": "Exact account and proved hostname",
+      "inventoryIds": [
+        "U29"
+      ],
+      "actor": "client",
+      "nextAction": "Next, set up sign-in at this address.",
+      "timingBasis": "Unmeasured allowance from the screen contract and solo journey. About 1 minute."
+    },
+    {
+      "key": "passkey.choice",
+      "producer": "02+03+05",
+      "requiredProof": "Verified final hostname and explicit now-or-later choice",
+      "inventoryIds": ["U29", "U30", "U32"],
+      "actor": "client",
+      "nextAction": "Next, Setup checks your answer model choice.",
+      "timingBasis": "About 2 minutes for the passkey ceremony."
+    },
+    {
+      "key": "passkey.start",
+      "producer": "02+03+06",
+      "requiredProof": "Exact final hostname and attempt ID",
+      "inventoryIds": [
+        "U29",
+        "U30",
+        "U31",
+        "U32"
+      ],
+      "actor": "client",
+      "nextAction": "Next, test signing in to this Brain.",
+      "timingBasis": "Unmeasured allowance from the screen contract and solo journey. About 2 minutes."
+    },
+    {
+      "key": "passkey-wait",
+      "producer": "03+06",
+      "requiredProof": "Enrollment, followed by fresh verified assertion",
+      "inventoryIds": [
+        "U31",
+        "U32",
+        "U33"
+      ],
+      "actor": "device",
+      "nextAction": "Next, Setup verifies both sign-in steps.",
+      "timingBasis": "Unmeasured allowance from the screen contract and solo journey. About 2 minutes."
+    },
+    {
+      "key": "model.choice",
+      "producer": "03+04",
+      "requiredProof": "Explicit skip or verified model with refreshed connection",
+      "inventoryIds": [
+        "U34",
+        "U35",
+        "U36"
+      ],
+      "actor": "client",
+      "nextAction": "Next, connect your approved services.",
+      "timingBasis": "Unmeasured allowance from the screen contract and solo journey. About 1 minute."
+    },
+    {
+      "key": "model-open",
+      "producer": "02+04",
+      "requiredProof": "Released official provider operation for the selected paid model",
+      "inventoryIds": [
+        "U35",
+        "U36"
+      ],
+      "actor": "client",
+      "nextAction": "Next, Setup checks the selected model and refreshes the connection.",
+      "timingBasis": "Unmeasured allowance from the screen contract and solo journey. About 5–15 minutes."
+    },
+    {
+      "key": "model-wait",
+      "producer": "02+04",
+      "requiredProof": "Actual provider-open handle and independently checked result",
+      "inventoryIds": [
+        "U35",
+        "U36",
+        "U37"
+      ],
+      "actor": "client",
+      "nextAction": "Next, Setup checks the model and connection.",
+      "timingBasis": "Unmeasured allowance from the screen contract and solo journey. About 5–15 minutes."
+    },
+    {
+      "key": "check",
+      "producer": "03+04+05",
+      "requiredProof": "Separate check receipts for address, setup, source and answer",
+      "inventoryIds": [
+        "U28",
+        "U33",
+        "U37",
+        "U39",
+        "U47"
+      ],
+      "actor": "setup",
+      "nextAction": "Next, review connections and the records to add.",
+      "timingBasis": "Unmeasured allowance from the screen contract and solo journey. About 2 minutes."
+    },
+    {
+      "key": "google-open",
+      "producer": "03+04+05",
+      "requiredProof": "One native operation for the supported Google route",
+      "inventoryIds": [
+        "U27",
+        "U42",
+        "U43",
+        "U44"
+      ],
+      "actor": "client",
+      "nextAction": "Next, Setup checks access before you choose records.",
+      "timingBasis": "Unmeasured allowance from the screen contract and solo journey. About 5–15 minutes."
+    },
+    {
+      "key": "google-wait",
+      "producer": "02+03+04",
+      "requiredProof": "External operation with expected app, identity, scopes and connector checks",
+      "inventoryIds": [
+        "U44"
+      ],
+      "actor": "client",
+      "nextAction": "Next, Setup checks the app, account and access.",
+      "timingBasis": "Unmeasured allowance from the screen contract and solo journey. About 5–15 minutes."
+    },
+    {
+      "key": "connection.preview",
+      "producer": "03+04+05",
+      "requiredProof": "Manifest-bound preview and verified route readback",
+      "inventoryIds": [
+        "U37",
+        "U38",
+        "U39",
+        "U45"
+      ],
+      "actor": "client",
+      "nextAction": "Next, Setup checks that Claude connects to this Brain.",
+      "timingBasis": "Unmeasured allowance from the screen contract and solo journey. About 2–5 minutes."
+    },
+    {
+      "key": "connection.replace",
+      "producer": "04+07",
+      "requiredProof": "Current collision and manifest/preview-bound replacement approval",
+      "inventoryIds": [
+        "U38",
+        "U45"
+      ],
+      "actor": "client",
+      "nextAction": "Next, Setup checks the new connection.",
+      "timingBasis": "Unmeasured allowance from the screen contract and solo journey. About 2–5 minutes."
+    },
+    {
+      "key": "source.review",
+      "producer": "07",
+      "requiredProof": "Exact source, date/count scope, and cost review including independent Calendar",
+      "inventoryIds": [
+        "U14",
+        "U15",
+        "U16",
+        "U42",
+        "U44",
+        "U46",
+        "U47"
+      ],
+      "actor": "client",
+      "nextAction": "Next, Setup checks what it could add from this source.",
+      "timingBasis": "Unmeasured allowance from the screen contract and solo journey. About 2 minutes."
+    },
+    {
+      "key": "source-status",
+      "producer": "03+07",
+      "requiredProof": "Bounded journey results, which are separate from engine exit",
+      "inventoryIds": [
+        "U46",
+        "U47"
+      ],
+      "actor": "setup",
+      "nextAction": "Next, Setup checks a useful answer with a source you approved.",
+      "timingBasis": "No measured deadline. Time varies."
+    },
+    {
+      "key": "background",
+      "producer": "02+03+07",
+      "requiredProof": "Independent worker ownership with no pending approvals",
+      "inventoryIds": [
+        "U46",
+        "U47",
+        "U50"
+      ],
+      "actor": "setup",
+      "nextAction": "Check the status here when you return.",
+      "timingBasis": "No measured deadline. Time varies."
+    },
+    {
+      "key": "await-answer",
+      "producer": "07",
+      "requiredProof": "An approved source is usable and the actual query is in progress",
+      "inventoryIds": [
+        "U47"
+      ],
+      "actor": "setup",
+      "nextAction": "Next, compare the answer with its source.",
+      "timingBasis": "Unmeasured allowance from the screen contract and solo journey. About 2 minutes after records are ready."
+    },
+    {
+      "key": "answer.check",
+      "producer": "07",
+      "requiredProof": "Five reviewed answer parts with a source and answer receipt for the same item",
+      "inventoryIds": [
+        "U46",
+        "U47"
+      ],
+      "actor": "client",
+      "nextAction": "Next, review your checked sources and how to reopen your Brain.",
+      "timingBasis": "Unmeasured allowance from the screen contract and solo journey. About 2 minutes after records are ready."
+    },
+    {
+      "key": "finish",
+      "producer": "02+07",
+      "requiredProof": "Matched useful answer and resulting same-Brain reopen receipt",
+      "inventoryIds": [
+        "U46",
+        "U47"
+      ],
+      "actor": "client",
+      "nextAction": "Next, open this same Brain. Bank connection is a separate step.",
+      "timingBasis": "Unmeasured allowance from the screen contract and solo journey. About 1 minute."
+    },
+    {
+      "key": "finish-wait",
+      "producer": "02+07",
+      "requiredProof": "Exact same-Brain open operation",
+      "inventoryIds": [
+        "U39",
+        "U47"
+      ],
+      "actor": "setup",
+      "nextAction": "Next, continue in your Brain.",
+      "timingBasis": "Unmeasured allowance from the screen contract and solo journey. Usually a few seconds."
+    },
+    {
+      "key": "resume-review",
+      "producer": "03",
+      "requiredProof": "Read-only checkpoint and same-account inventory",
+      "inventoryIds": [
+        "U12",
+        "U13"
+      ],
+      "actor": "setup",
+      "nextAction": "Next, Setup continues a checked step or offers help.",
+      "timingBasis": "No measured deadline. Time varies."
+    },
+    {
+      "key": "retry.proof",
+      "producer": "03",
+      "requiredProof": "Technical-review capability, current checkpoint classification and inventory",
+      "inventoryIds": [
+        "U12"
+      ],
+      "actor": "client",
+      "nextAction": "Next, use the help note if you need assistance.",
+      "timingBasis": "No measured deadline. Time varies."
+    },
+    {
+      "key": "retry.record",
+      "producer": "03",
+      "requiredProof": "Technical-review capability with exact current record",
+      "inventoryIds": [
+        "U13"
+      ],
+      "actor": "client",
+      "nextAction": "Next, use the help note if you need assistance.",
+      "timingBasis": "No measured deadline. Time varies."
+    },
+    {
+      "key": "resumed",
+      "producer": "03",
+      "requiredProof": "Read-only revalidation of the same install",
+      "inventoryIds": [
+        "U12",
+        "U13",
+        "U54"
+      ],
+      "actor": "setup",
+      "nextAction": "Next, pick up at the checked step.",
+      "timingBasis": "No measured deadline. Time varies."
+    },
+    {
+      "key": "network",
+      "producer": "02+03+07",
+      "requiredProof": "Real interruption and operation or worker state",
+      "inventoryIds": [
+        "U48",
+        "U51",
+        "U53"
+      ],
+      "actor": "client",
+      "nextAction": "Next, Setup checks where it can safely continue.",
+      "timingBasis": "No measured deadline. Time varies."
+    },
+    {
+      "key": "foreground-return",
+      "producer": "02",
+      "requiredProof": "Correlated verified provider result and taskbar guidance",
+      "inventoryIds": [
+        "U04",
+        "U05",
+        "U07",
+        "U09",
+        "U18",
+        "U20",
+        "U31",
+        "U32",
+        "U35",
+        "U36",
+        "U44"
+      ],
+      "actor": "setup",
+      "nextAction": "Next, follow the current step here.",
+      "timingBasis": "Unmeasured allowance from the screen contract and solo journey. Usually a few seconds."
+    },
+    {
+      "key": "provider-paused",
+      "producer": "03+04",
+      "requiredProof": "Expired operation and state inspection before an offered retry",
+      "inventoryIds": [
+        "U18",
+        "U40",
+        "U41",
+        "U53"
+      ],
+      "actor": "client",
+      "nextAction": "Get help or continue when Setup offers the step again.",
+      "timingBasis": "No measured deadline. Time varies."
+    },
+    {
+      "key": "reboot-required",
+      "producer": "02+03",
+      "requiredProof": "Actual restart-required result and subsequent revalidation",
+      "inventoryIds": [
+        "U54"
+      ],
+      "actor": "device",
+      "nextAction": "Then reopen Financial Brain Setup so it can check where to resume.",
+      "timingBasis": "No measured deadline. Restart time varies."
+    },
+    {
+      "key": "native-recovery",
+      "producer": "02",
+      "requiredProof": "Native route owns this panel even without WebView; no second engine",
+      "inventoryIds": [
+        "U49",
+        "U51",
+        "U52"
+      ],
+      "actor": "client",
+      "nextAction": "Use the recovery panel in this window to get help.",
+      "timingBasis": "No measured deadline. Time varies."
+    },
+    {
+      "key": "paused",
+      "producer": "02+05+08",
+      "requiredProof": "Real host/producer pause, fixed help code and explicit local help",
+      "inventoryIds": [
+        "U48",
+        "U50",
+        "U51",
+        "U52",
+        "U53"
+      ],
+      "actor": "client",
+      "nextAction": "Send the help note to get help continuing.",
+      "timingBasis": "No measured deadline. Time varies."
+    },
+    {
+      "key": "help.send",
+      "producer": "02+08",
+      "requiredProof": "Actual explicit click and idempotent host delivery receipt",
+      "inventoryIds": [
+        "U48",
+        "U49",
+        "U50",
+        "U51",
+        "U52",
+        "U53"
+      ],
+      "actor": "client",
+      "nextAction": "Send it when you’re ready.",
+      "timingBasis": "Unmeasured allowance from the screen contract and solo journey. About 1 minute."
+    }
+  ],
+  "platformAndCompatibility": [
+    {
+      "inventoryId": "U01",
+      "home": "Windows-owned trust UI",
+      "proof": "Expected signer and exact signed binary"
+    },
+    {
+      "inventoryId": "U11",
+      "home": "Direct-kit compatibility",
+      "proof": "Visual scoped welcome replaces a second consent"
+    },
+    {
+      "inventoryId": "U43",
+      "home": "Unsupported helper excluded",
+      "proof": "Actual supported direct Google adapter"
+    }
+  ]
+}

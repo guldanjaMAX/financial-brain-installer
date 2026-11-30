@@ -1,6 +1,47 @@
 # Structured progress only. Never pass product output, account details, links or errors here.
 Set-StrictMode -Version 2.0
-function Test-VisualSession { return [bool]$env:BRAIN_SETUP_SESSION }
+. (Join-Path $PSScriptRoot 'setup-control.ps1')
+function Get-SetupScopeDigest([string]$Scope) {
+    $spec=ConvertFrom-SetupJson $env:BRAIN_SETUP_SCOPE_DIGESTS
+    $digest=Get-SetupField $spec $Scope
+    if (-not (Test-SetupDigest $digest)) { throw 'SETUP_SCOPE_REQUIRED' }
+    return $digest
+}
+function Write-VisualClaudeStatus([string]$Operation,[string]$State,[string]$Reason='none') {
+    Write-SetupStatus $Operation $State $Reason ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())
+}
+function Import-VisualClaudeProcess {
+    if (-not ('SetupClaudeProcess' -as [type])) {
+        $null=[Reflection.Assembly]::LoadFrom((Join-Path $env:BRAIN_SETUP_SESSION 'VisualHost.dll'))
+    }
+}
+function Get-VisualClaudeAuthStatus([string]$Claude) {
+    try {
+        Import-VisualClaudeProcess
+        $status=[SetupClaudeProcess]::Status($Claude)
+    } catch { $status=-1 }
+    if ($status -eq 0) { Write-VisualClaudeStatus 'claude' 'verified' }
+    elseif ($status -ne 1) { Write-VisualClaudeStatus 'claude' 'failed' 'failed' }
+    return $status
+}
+function Invoke-VisualClaudeLogin([string]$Claude) {
+    if (-not [IO.File]::Exists($Claude)) { throw 'CLAUDE_SIGN_IN_STOPPED' }
+    $result=Open-SetupProvider $env:BRAIN_SETUP_CLAUDE_OPERATION 'claude' $env:BRAIN_SETUP_CLAUDE_BINDING
+    if ($result.result -cne 'verified') { throw 'CLAUDE_SIGN_IN_STOPPED' }
+}
+function Invoke-InstallerDoctor([string]$Node,[string]$Brain,[string]$Manifest) {
+    Write-VisualClaudeStatus 'doctor' 'running'
+    try {
+        Import-VisualClaudeProcess
+        $result=[SetupClaudeProcess]::RunTools($Node,$Brain,$Manifest,(Get-Location).ProviderPath,120000)
+    } catch { $result='failed' }
+    if ($result -cne 'verified') {
+        $reason=if ($result -ceq 'timeout') { 'timed-out' } else { 'failed' }
+        Write-VisualClaudeStatus 'doctor' 'failed' $reason
+        throw 'CLAUDE_CHECKUP_FAILED'
+    }
+    Write-VisualClaudeStatus 'doctor' 'verified'
+}
 function Get-VisualFlow {
     $path=Join-Path $env:BRAIN_SETUP_SESSION 'ui\flow.json'
     return (Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json)
@@ -52,24 +93,4 @@ function Write-VisualEvent([string]$Id,[string]$Complete='') {
     $stream=[IO.File]::Open($path,[IO.FileMode]::Append,[IO.FileAccess]::Write,[IO.FileShare]::Read)
     try { $bytes=[Text.Encoding]::UTF8.GetBytes($line);$stream.Write($bytes,0,$bytes.Length);$stream.Flush() } finally { $stream.Dispose() }
     return $event
-}
-function Read-VisualReply($Event) {
-    $path=Join-Path $env:BRAIN_SETUP_SESSION ($Event.id+'.reply.json')
-    while (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
-        $parent=Get-Process -Id ([int]$env:BRAIN_SETUP_PARENT_PID) -ErrorAction SilentlyContinue
-        if ($null -eq $parent) { throw 'VISUAL_HOST_CLOSED' }
-        Start-Sleep -Milliseconds 150
-    }
-    if ((Get-Item -LiteralPath $path).Length -gt 1024) { throw 'VISUAL_REPLY_INVALID' }
-    return (Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json)
-}
-function Wait-VisualAction($Event) {
-    $reply=Read-VisualReply $Event
-    if ($reply.protocol -ne 1 -or $reply.id -cne $Event.id -or $reply.seq -ne $Event.seq -or
-        @($Event.actions) -cnotcontains $reply.action) { throw 'VISUAL_REPLY_INVALID' }
-    return ($reply.action -ceq 'continue')
-}
-function Confirm-VisualAction([string]$Id) {
-    $event=Write-VisualEvent $Id
-    return (Wait-VisualAction $event)
 }

@@ -1,8 +1,13 @@
 # Windows PowerShell 5.1. Each CMD inherits a real console; no secret is captured.
 [CmdletBinding()]
 param([ValidateSet(2, 3, 4)][int]$Step = 2, [ValidateSet('fable','opus')][string]$ClaudeModel='fable', [switch]$StepsFunctionsOnly)
-. (Join-Path $PSScriptRoot 'start.ps1') -FunctionsOnly -Model $ClaudeModel
+$startPath=Join-Path $PSScriptRoot 'start.ps1'
+if ($env:BRAIN_SETUP_SESSION) { . (Get-VisualEngineScript $startPath) -FunctionsOnly -Model $ClaudeModel }
+else { . $startPath -FunctionsOnly -Model $ClaudeModel }
 $script:Reached = New-Object 'System.Collections.Generic.List[string]'
+$script:SetupSavedChoices=$null
+$script:SetupSavedState=$null
+$script:SetupModelNeedsConnectionRefresh=$false
 # The product's setup CLI has no --limit. Keep its published interactive,
 # credential and lifecycle boundaries; constrain only its first ingest callback.
 $script:FirstFilesRunner = @'
@@ -10,7 +15,18 @@ $script:FirstFilesRunner = @'
   const { readFileSync, writeFileSync, existsSync, lstatSync, realpathSync, statSync } = await import('node:fs');
   const { resolve, dirname, join, parse } = await import('node:path');
   const { pathToFileURL } = await import('node:url');
-  const [brain, mode, record, documents, selected, seconds] = process.argv.slice(3);
+  const [brain, mode, record, documents, selected, seconds, ...extra] = process.argv.slice(3);
+  const optionIndex = extra.indexOf('--kit-options');
+  const visual = optionIndex === 0;
+  const kit = visual ? JSON.parse(Buffer.from(extra[1], 'base64').toString('utf8')) : null;
+  if (visual) {
+    let permission = '';
+    for await (const chunk of process.stdin) {
+      permission += chunk.toString('ascii');
+      if (permission.length > 1) throw Error('SETUP_CONTROL_HANDOFF');
+    }
+    if (permission !== '1') throw Error('SETUP_CONTROL_HANDOFF');
+  }
   const folder = selected === '-' ? '' : selected;
   const key = value => resolve(value).toLowerCase();
   function checkFolder() {
@@ -27,7 +43,7 @@ $script:FirstFilesRunner = @'
       const parent = dirname(cursor); if (parent === cursor) break; cursor = parent;
     }
   }
-  if (mode !== 'health') checkFolder();
+  if (mode === 'setup' || mode === 'remaining') checkFolder();
   let healthTimer;
   if (mode === 'health') {
     const budget = Number(seconds);
@@ -43,9 +59,48 @@ $script:FirstFilesRunner = @'
     if (existsSync(path)) { if (readFileSync(path, 'utf8') !== text) throw Error(); }
     else writeFileSync(path, text, {flag: 'wx'});
   }
-  if (mode === 'setup') {
+  if (mode === 'model-text') {
+    const result = await product.runCliCommandWithCredentialBoundary('connect', () =>
+      product.cmdConnectAnthropic(record, {'key-set-in-dashboard': true}), {manifestPath: record});
+    if (result?.status === 'nothing_changed' || result?.rolled_back !== false ||
+        typeof result?.answer_model !== 'string' || typeof result?.gate_model !== 'string' ||
+        result?.worker_check?.answer?.model !== result?.answer_model ||
+        result?.worker_check?.check?.model !== result?.gate_model ||
+        !['written', 'verified'].includes(result?.guide_refresh?.outcome)) throw Error('MODEL_SETUP_PENDING');
+  } else if (mode === 'operation') {
+    if (!visual) throw Error();
+    const session = product.createNumberedInstallerSession(kit.control);
+    const output = process.stdout.write.bind(process.stdout);
+    try {
+      await session.ready();
+      const request = { operation: kit.operation, input: kit.input, manifest: record, session };
+      console.log = console.info = console.warn = console.error = () => {};
+      const receipt = await product.runNumberedKitOperation(request);
+      await session.returnToKit();
+      output(JSON.stringify(receipt));
+    } finally { await session.close?.(); }
+  } else if (mode === 'setup') {
     const flags = {'cloudflare-callback': true, 'cloudflare-account': 'create'};
     if (folder) flags.path = folder;
+    let session;
+    if (visual) {
+      if (kit.choices?.schema !== 2 || typeof kit.choices.ocr !== 'boolean' ||
+          typeof kit.choices.displayName !== 'string' || !kit.choices.displayName.trim() ||
+          !/^[a-z0-9][a-z0-9-]{1,40}$/.test(kit.choices.slug) || kit.deferGoogle !== true ||
+          (folder ? kit.choices.folderSelection?.mode !== 'selected' : kit.choices.folderSelection?.mode !== 'skip') ||
+          !/^[a-f0-9]{64}$/.test(kit.choicesDigest || '')) throw Error();
+      flags.name = kit.choices.displayName;
+      flags.slug = kit.choices.slug;
+      flags['no-connect'] = true;
+      session = product.createNumberedInstallerSession(kit.control);
+      try {
+        await session.ready();
+        console.log = console.info = console.warn = console.error = () => {};
+        await product.runNumberedKitSetup({manifest:record, session, kit, flags});
+        await session.returnToKit();
+      } finally { session.close(); }
+      return;
+    }
     const output = console.log;
     console.log = (...values) => output(...values.map(value => typeof value === 'string' ? value
       .replaceAll('creating your Brain \u00b7 about 3 min', 'creating your Brain \u00b7 about 5 to 10 minutes')
@@ -81,7 +136,7 @@ $script:FirstFilesRunner = @'
             if (!database || (cfg.d1_database_id && String(cfg.d1_database_id) === String(database.uuid))) break;
             const warning = `A Brain named "${slug}" already exists in this Cloudflare account. Setup will not touch it.`;
             // A saved resource id is a resume claim, never permission to rename that install.
-            if (cfg.d1_database_id || cfg.kv_namespace_id || cfg.r2_bucket) {
+            if (cfg.d1_database_id || cfg.kv_namespace_id || cfg.r2_bucket || cfg.vectorize_index || manifest.brain.domain) {
               throw Error(warning + '\nThis setup file already records resources. Keep it for review and start a separate Setup with a different name.');
             }
             const before = readFileSync(target, 'utf8');
@@ -113,7 +168,7 @@ $script:FirstFilesRunner = @'
           save(marker, batchText);
         }},
       }), {manifestPath: record});
-    } finally { console.log = output; product.closePromptsForTesting(); }
+    } finally { console.log = output; product.closePromptsForTesting(); await session?.close?.(); }
   } else if (mode === 'health') {
     if (!JSON.parse(readFileSync(record, 'utf8').replace(/^\uFEFF/, '')).brain?.domain) throw Error();
     try {
@@ -121,20 +176,16 @@ $script:FirstFilesRunner = @'
       // public /health plus authenticated /documents backlog and query visibility.
       await product.cmdHealth(record, {durableAdminKeyOnly: true, expectDrainMode: 'active', requireProjectionReady: true});
     } finally { clearTimeout(healthTimer); product.closePromptsForTesting(); }
-  } else if (mode === 'google') {
-    // The inner wizard labels the kit app as company-owned. Reuse the explicit
-    // manifest/kit route, rather than reclassifying it through environment IDs.
-    const { spawnSync } = await import('node:child_process');
-    const env = {};
-    for (const name of ['PATH','HOME','USER','LOGNAME','TMPDIR','SystemRoot','SYSTEMROOT',
-      'WINDIR','ComSpec','COMSPEC','TEMP','TMP','USERPROFILE','HOMEDRIVE','HOMEPATH',
-      'APPDATA','LOCALAPPDATA','USERNAME','USERDOMAIN','BRAIN_NO_WRANGLER_LOGIN','BRAIN_LAUNCHCTL']) {
-      if (typeof process.env[name] === 'string') env[name] = process.env[name];
-    }
-    const result = spawnSync(process.execPath, [brain,'connect','google','--manifest',record,
-      '--scopes','drive,gmail,calendar'], {env,stdio:'inherit',shell:false});
-    if (result.error || result.signal || result.status !== 0) throw Error();
   } else if (mode === 'remaining') {
+    if (extra[0] === '--worker-lease') {
+      if (!/^[a-f0-9]{32}$/.test(extra[1] || '') ||
+          Object.keys(process.env).some(name => /^BRAIN_SETUP_/i.test(name))) throw Error();
+      const lease = JSON.parse(readFileSync(join(dirname(record), 'FIRST-FILES-LEASE.json'), 'utf8'));
+      if (lease.schema !== 2 || lease.operation !== extra[1]) throw Error();
+      writeFileSync(join(dirname(record), 'FIRST-FILES-WORKER-CLAIM.json'), JSON.stringify({
+        schema: 2, operation: lease.operation, pid: process.pid, startedAt: Date.now(),
+      }), {flag: 'wx'});
+    }
     if (!folder || readFileSync(marker, 'utf8') !== batchText) throw Error();
     await product.runCliCommandWithCredentialBoundary('ingest', () =>
       product.cmdIngest(record, {flags: {path: folder, source: 'documents'}}), {manifestPath: record});
@@ -142,13 +193,14 @@ $script:FirstFilesRunner = @'
   } else throw Error();
 })().catch(async error => {
   const special = error?.code === 'FIRST_FILES_FOLDER_TOO_BROAD';
-  const reason = special ? ['Please pick the one folder with your business files'] : String(error?.message || '')
+  const foreground = process.argv[4] === 'operation' || process.argv[9] === '--kit-options';
+  const reason = special ? ['Please pick the one folder with your business files'] : foreground ? ['SETUP_PRODUCT_OPERATION_STOPPED'] : String(error?.message || '')
     .split(/\r\n|\r|\n/).slice(0, 8).map(line => line
       .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '').replace(/[\x00-\x1f\x7f-\x9f]/g, ''))
     .filter(line => line && !/token|secret|password|authorization|bearer/i.test(line));
   for (const line of reason) console.error(line);
   // A caller-owned unique file carries only sanitized reasons, preserving the real console/TTY.
-  if (process.argv[9]) {
+  if (!foreground && process.argv[9] && process.argv[9] !== '--worker-lease') {
     try {
       const {writeFileSync} = await import('node:fs');
       writeFileSync(process.argv[9], JSON.stringify(reason), {flag: 'wx'});
@@ -166,7 +218,9 @@ function Assert-FirstFilesFolder([string]$Folder) {
     if (-not $Folder) { return '' }
     $plain = 'Please pick the one folder with your business files'
     try {
-        $full = Assert-LocalPath $Folder
+        $full = if ($env:BRAIN_SETUP_SESSION) { Assert-LocalPath $Folder -AllowCloudDirectories } else { Assert-LocalPath $Folder }
+        $item=Get-Item -LiteralPath $full -Force
+        if (-not $item.PSIsContainer) { throw 'FIRST_FILES_FOLDER_TOO_BROAD' }
         $chosen = $full.TrimEnd('\','/')
         $root = [IO.Path]::GetPathRoot($full).TrimEnd('\','/')
         if ($chosen -ieq $root -or $full -match '["\x00-\x1f]') { throw 'FIRST_FILES_FOLDER_TOO_BROAD' }
@@ -175,6 +229,8 @@ function Assert-FirstFilesFolder([string]$Folder) {
             $other = [IO.Path]::GetFullPath($blocked).TrimEnd('\','/')
             if ($chosen -ieq $other -or $other.StartsWith($chosen+'\',[StringComparison]::OrdinalIgnoreCase)) { throw 'FIRST_FILES_FOLDER_TOO_BROAD' }
         }
+        $entries=[IO.Directory]::EnumerateFileSystemEntries($full).GetEnumerator()
+        try { $null=$entries.MoveNext() } finally { $entries.Dispose() }
         return $full
     } catch {
         $script:FailureNext = $plain
@@ -187,17 +243,34 @@ function Get-FirstFilesProcessArguments([string]$Mode, [string]$Folder, [double]
     $docs = [Environment]::GetFolderPath('MyDocuments')
     if (-not $docs) { $docs = '-' }
     if (-not $Folder) { $Folder = '-' }
-    return ,@('-e', "eval(Buffer.from(process.argv[1], 'base64').toString('utf8'))", $encoded,
+    $result=@('-e', "eval(Buffer.from(process.argv[1], 'base64').toString('utf8'))", $encoded,
         'financial-brain-wrapper', $script:Brain, $Mode, $script:Manifest, $docs, $Folder,
         $Seconds.ToString([Globalization.CultureInfo]::InvariantCulture))
+    if ($env:BRAIN_SETUP_SESSION -and $Mode -ceq 'setup') {
+        $settings=@{
+            choices=$script:SetupSavedChoices; deferGoogle=$true; control=(Get-SetupClientOptions)
+            choicesDigest=(Get-SetupField $script:SetupSavedState 'choicesDigest')
+            arguments=@($script:SetupSavedState.arguments)
+            folderIdentity=(Get-SetupField $script:SetupSavedState 'folderIdentity')
+            scopeDigest=(Get-SetupScopeDigest 'choices'); costRevision=(Get-SetupScopeDigest 'cost')
+        }
+        $result += @('--kit-options',[Convert]::ToBase64String([Text.UTF8Encoding]::new($false).GetBytes((ConvertTo-SetupCanonical $settings))))
+    }
+    return ,$result
 }
 function Invoke-FirstFilesCommand([string[]]$Arguments) {
     $script:StopReasonLines = @()
+    if ($env:BRAIN_SETUP_SESSION -and $Arguments -ccontains '--kit-options') {
+        $null=Invoke-SetupControlChild $script:Node $Arguments
+        return
+    }
     $reasonPath = Join-Path $script:Run ('SETUP-REASON-'+[Guid]::NewGuid().ToString('N')+'.json')
     $null = Assert-LocalPath $reasonPath
     try {
+        $global:LASTEXITCODE=$null
         & $script:Node @Arguments $reasonPath
-        $script:NativeExit = $LASTEXITCODE
+        $script:NativeExit = $global:LASTEXITCODE
+        if ($null -eq $script:NativeExit) { throw 'PRODUCT_STEP_FAILED' }
     } finally {
         if (Test-Path -LiteralPath $reasonPath -PathType Leaf) {
             $null = Assert-LocalPath $reasonPath
@@ -211,7 +284,10 @@ function Invoke-FirstFilesCommand([string[]]$Arguments) {
 function Invoke-SetupCommand([string[]]$Arguments) {
     $script:Reached.Add('bounded-setup-command')
     $folder = if ($Arguments.Count -eq 7) { Assert-FirstFilesFolder $Arguments[6] } else { '' }
-    $null = Install-WizardGoogleClient $script:Run
+    if ($env:BRAIN_SETUP_SESSION) {
+        $checkedFolder=Get-SetupSavedFolder $script:SetupSavedState -AllowUnbound
+        if ($folder -cne $checkedFolder) { throw 'SETUP_FOLDER_CHANGED' }
+    } else { $null = Install-WizardGoogleClient $script:Run }
     $nativeArguments = Get-FirstFilesProcessArguments 'setup' $folder
     Invoke-FirstFilesCommand $nativeArguments
     if ($script:NativeExit -ne 0) { throw 'PRODUCT_STEP_FAILED' }
@@ -250,9 +326,12 @@ function Wait-FirstFilesReady {
     while ($true) {
         $remaining = $deadline - (Get-ReadinessSeconds)
         if ($remaining -le 0) { break }
+        if ($env:BRAIN_SETUP_SESSION) { Write-SetupHeartbeat }
         if ($remaining -le $nextLine) {
             $minutes = [int][Math]::Ceiling($remaining / 60)
-            Write-Host ('Your new Brain is finishing its first files. About '+$minutes+' minutes at most; checking every few seconds.')
+            if (-not $env:BRAIN_SETUP_SESSION) {
+                Write-Host ('Your new Brain is finishing its first files. About '+$minutes+' minutes at most; checking every few seconds.')
+            }
             $nextLine = $remaining - 60
         }
         if (Invoke-HealthCommand ([Math]::Min(15,$remaining))) {
@@ -263,12 +342,57 @@ function Wait-FirstFilesReady {
         if ($remaining -gt 0) { Start-Sleep -Seconds ([int][Math]::Min(15,[Math]::Ceiling($remaining))) }
     }
     $script:FailureNext = 'Your new Brain is still finishing its first files after 15 minutes. Setup has paused. Open this help note with your installer, then run Setup again to continue here.'
-    Write-Host $script:FailureNext
+    if (-not $env:BRAIN_SETUP_SESSION) { Write-Host $script:FailureNext }
     throw 'FIRST_FILES_NOT_READY'
 }
 function ConvertTo-FirstFilesNativeArgument([string]$Value) {
     if ($Value -match '["\x00-\x1f]') { throw 'FIRST_FILES_ARGUMENT_INVALID' }
     return '"'+[regex]::Replace($Value,'(\\+)$','$1$1')+'"'
+}
+
+function New-SetupBackgroundStartInfo([string[]]$Arguments) {
+    $startup=[Diagnostics.ProcessStartInfo]::new()
+    $startup.FileName=$script:Node
+    $startup.Arguments=@($Arguments | ForEach-Object { ConvertTo-FirstFilesNativeArgument $_ }) -join ' '
+    $startup.WorkingDirectory=$script:Run
+    $startup.UseShellExecute=$false
+    $startup.CreateNoWindow=$true
+    $startup.WindowStyle=[Diagnostics.ProcessWindowStyle]::Hidden
+    # Build a new noninteractive child environment. No setup-control or navigation capability.
+    $startup.EnvironmentVariables.Clear()
+    foreach ($name in @('PATH','SystemRoot','WINDIR','ComSpec','TEMP','TMP','USERPROFILE','HOME',
+        'HOMEDRIVE','HOMEPATH','APPDATA','LOCALAPPDATA','BRAIN_LAUNCHCTL')) {
+        $value=[Environment]::GetEnvironmentVariable($name)
+        if ($null -ne $value) { $startup.EnvironmentVariables[$name]=$value }
+    }
+    $startup.EnvironmentVariables['BRAIN_NO_WRANGLER_LOGIN']='1'
+    return $startup
+}
+function Invoke-SetupBackgroundProcess($Startup) {
+    return [Diagnostics.Process]::Start($Startup)
+}
+function Start-VisualRemainingWorker([string[]]$Arguments,$State) {
+    if ($State.schema -ne 2 -or -not (Test-SetupDigest $State.identity.manifestIdentity)) { throw 'FIRST_FILES_WORKER_IDENTITY' }
+    $leasePath=Join-Path $script:Run 'FIRST-FILES-LEASE.json'
+    $lease=@{schema=2;operation=[Guid]::NewGuid().ToString('N');folderIdentity=$State.folderIdentity
+        manifestIdentity=$State.identity.manifestIdentity}
+    # Reserve atomically before launching. A lost process/host keeps the reservation for reconciliation.
+    try { Save-SetupRecord $leasePath $lease }
+    catch {
+        if (-not (Test-Path -LiteralPath $leasePath -PathType Leaf)) { throw }
+        $null=Assert-LocalPath $leasePath
+        if ((Get-Item -LiteralPath $leasePath).Length -gt 4096) { throw 'FIRST_FILES_WORKER_IDENTITY' }
+        $existing=ConvertFrom-SetupJson ([IO.File]::ReadAllText($leasePath))
+        if (-not (Test-SetupShape $existing @('schema','operation','folderIdentity','manifestIdentity')) -or
+            $existing.schema -ne 2 -or -not (Test-SetupId $existing.operation) -or
+            $existing.folderIdentity -cne $lease.folderIdentity -or $existing.manifestIdentity -cne $lease.manifestIdentity) {
+            throw 'FIRST_FILES_WORKER_IDENTITY'
+        }
+        return
+    }
+    $process=Invoke-SetupBackgroundProcess (New-SetupBackgroundStartInfo ($Arguments+@('--worker-lease',$lease.operation)))
+    if ($null -eq $process) { throw 'FIRST_FILES_WORKER_PENDING' }
+    $process.Dispose()
 }
 function Start-RemainingFirstFiles {
     if (-not $script:Run) { return }
@@ -276,19 +400,174 @@ function Start-RemainingFirstFiles {
         (Test-Path -LiteralPath (Join-Path $script:Run 'FIRST-FILES-BACKGROUND-DONE.txt'))) { return }
     $script:Reached.Add('remaining-first-files-plan')
     $path = Join-Path $script:Run 'CREATE-STARTED.json'; $null=Assert-LocalPath $path
-    $state = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
-    $arguments = @($state.arguments)
-    if ($state.schema -ne 1 -or $arguments.Count -ne 7 -or $arguments[0] -cne 'setup' -or
-        $arguments[1] -cne $script:Manifest -or $arguments[2] -cne '--cloudflare-callback' -or
-        $arguments[3] -cne '--cloudflare-account' -or $arguments[4] -cne 'create' -or
-        $arguments[5] -cne '--path') { throw 'SAVED_COMMAND_INVALID' }
-    $folder = Assert-FirstFilesFolder $arguments[6]
+    $state=Read-SetupSavedState $path
+    if ($env:BRAIN_SETUP_SESSION) {
+        $folder=Get-SetupSavedFolder $state
+        if (-not $folder) { throw 'SAVED_COMMAND_INVALID' }
+        $nativeArguments=Get-FirstFilesProcessArguments 'remaining' $folder
+        Start-VisualRemainingWorker $nativeArguments $state
+        return
+    }
+    $arguments=Get-LegacySetupArguments $state
+    if ($arguments.Count -ne 7) { throw 'SAVED_COMMAND_INVALID' }
+    $folder=Assert-FirstFilesFolder $arguments[6]
     $nativeArguments = Get-FirstFilesProcessArguments 'remaining' $folder
     $quoted = @($nativeArguments | ForEach-Object { ConvertTo-FirstFilesNativeArgument $_ }) -join ' '
     # Product lifecycle/source leases serialize retries; unchanged files resume.
     # No stdout/stderr files: private paths and contents never enter a help note.
     $null = Start-Process -FilePath $script:Node -ArgumentList $quoted -WorkingDirectory $script:Run -WindowStyle Hidden -PassThru
     Write-Host 'The rest of your chosen folder is continuing in the background. New files may take a while to become searchable.'
+}
+
+function Get-SetupRecordedArguments($State,[switch]$AllowUnbound) {
+    $schema=Get-SetupField $State 'schema'
+    if (-not (Test-SetupInteger $schema 1 2)) { throw 'SAVED_COMMAND_INVALID' }
+    $arguments=Get-SetupField $State 'arguments'
+    if ($arguments -isnot [Collections.IList] -or $arguments.Count -notin @(5,7)) { throw 'SAVED_COMMAND_INVALID' }
+    foreach ($item in $arguments) { if ($item -isnot [string]) { throw 'SAVED_COMMAND_INVALID' } }
+    if ($arguments[0] -cne 'setup' -or $arguments[1] -cne $script:Manifest -or
+        $arguments[2] -cne '--cloudflare-callback' -or $arguments[3] -cne '--cloudflare-account' -or
+        $arguments[4] -cne 'create' -or
+        ($arguments.Count -eq 7 -and ($arguments[5] -cne '--path' -or -not $arguments[6]))) { throw 'SAVED_COMMAND_INVALID' }
+    if ($schema -eq 1 -and -not (Test-SetupShape $State @('schema','arguments'))) { throw 'SAVED_COMMAND_INVALID' }
+    if ($schema -eq 2) {
+        if (-not (Test-SetupShape $State @('schema','build','arguments','choices','choicesDigest','folderIdentity','identity')) -or
+            -not (Test-SetupChoices $State.choices) -or -not (Test-SetupDigest $State.choicesDigest) -or
+            $State.build -cnotmatch '\A[\x20-\x7e]{1,80}\z' -or
+            ($State.choices.folderSelection.mode -ceq 'selected') -ne ($arguments.Count -eq 7) -or
+            ($arguments.Count -eq 7 -and -not (Test-SetupDigest $State.folderIdentity)) -or
+            ($arguments.Count -eq 5 -and $null -ne $State.folderIdentity) -or
+            -not (Test-SetupShape $State.identity @('accountId','manifestIdentity')) -or
+            (-not (Test-SetupId $State.identity.accountId) -and
+                -not ($AllowUnbound -and $null -eq $State.identity.accountId -and $null -eq $State.identity.manifestIdentity)) -or
+            ($null -ne $State.identity.manifestIdentity -and -not (Test-SetupDigest $State.identity.manifestIdentity))) { throw 'SAVED_COMMAND_INVALID' }
+        $digest=Get-SetupBinding @{schema=2;build=$State.build;revision=$State.choices.revision
+            choices=$State.choices;folderIdentity=$State.folderIdentity}
+        if ($digest -cne $State.choicesDigest) { throw 'SAVED_COMMAND_INVALID' }
+    }
+    return ,@($arguments)
+}
+function Read-SetupSavedState([string]$Path) {
+    $null=Assert-LocalPath $Path
+    $item=Get-Item -LiteralPath $Path -Force
+    if ($item.PSIsContainer -or $item.Length -gt 16384) { throw 'SAVED_COMMAND_INVALID' }
+    $text=[IO.File]::ReadAllText($Path,[Text.UTF8Encoding]::new($false,$true))
+    if ($env:BRAIN_SETUP_SESSION) { $state=ConvertFrom-SetupJson $text; $null=Get-SetupRecordedArguments $state }
+    else {
+        $state=ConvertFrom-Json $text
+        $null=Get-LegacySetupArguments $state
+    }
+    return $state
+}
+function Get-LegacySetupArguments($State) {
+    $arguments=@($State.arguments)
+    if ($State.schema -ne 1 -or $arguments.Count -notin @(5,7) -or
+        $arguments[0] -cne 'setup' -or $arguments[1] -cne $script:Manifest -or
+        $arguments[2] -cne '--cloudflare-callback' -or $arguments[3] -cne '--cloudflare-account' -or
+        $arguments[4] -cne 'create' -or
+        ($arguments.Count -eq 7 -and ($arguments[5] -cne '--path' -or -not $arguments[6]))) { throw 'SAVED_COMMAND_INVALID' }
+    return ,$arguments
+}
+function Get-SetupFolderIdentity([string]$Folder) {
+    $path=Assert-FirstFilesFolder $Folder
+    Import-SetupWireType
+    return Get-SetupBinding @{path=$path;fileId=[KitSetupFolder]::Identity($path)}
+}
+function Get-SetupSavedFolder($State,[switch]$AllowUnbound) {
+    if ($null -eq $State) { throw 'SAVED_COMMAND_INVALID' }
+    $arguments=Get-SetupRecordedArguments $State -AllowUnbound:$AllowUnbound
+    if ($arguments.Count -eq 5) { return '' }
+    $folder=Assert-FirstFilesFolder $arguments[6]
+    if ($State.schema -eq 2 -and (Get-SetupFolderIdentity $folder) -cne $State.folderIdentity) { throw 'SETUP_FOLDER_CHANGED' }
+    return $folder
+}
+function Save-SetupRecord([string]$Path,$State,[switch]$Replace) {
+    $null=Assert-LocalPath $Path
+    $temporary=$Path+'.'+[Guid]::NewGuid().ToString('N')
+    $bytes=[Text.UTF8Encoding]::new($false,$true).GetBytes((ConvertTo-SetupCanonical $State))
+    $security=[Security.AccessControl.FileSecurity]::new()
+    $security.SetAccessRuleProtection($true,$false)
+    $user=[Security.Principal.WindowsIdentity]::GetCurrent()
+    try {
+        $rule=[Security.AccessControl.FileSystemAccessRule]::new($user.User,'FullControl','Allow')
+        $security.AddAccessRule($rule)
+    } finally { $user.Dispose() }
+    try {
+        $file=[IO.FileStream]::new($temporary,[IO.FileMode]::CreateNew,[Security.AccessControl.FileSystemRights]::Write,
+            [IO.FileShare]::None,4096,[IO.FileOptions]::WriteThrough,$security)
+        try { $file.Write($bytes,0,$bytes.Length); $file.Flush($true) } finally { $file.Dispose() }
+        if ($Replace) { [IO.File]::Replace($temporary,$Path,[NullString]::Value) }
+        else { [IO.File]::Move($temporary,$Path) }
+    } finally { if ([IO.File]::Exists($temporary)) { [IO.File]::Delete($temporary) } }
+}
+function Get-SetupReviewedChoices($Evidence) {
+    $inputChoices=ConvertFrom-SetupJson $env:BRAIN_SETUP_CHOICES
+    if (-not (Test-SetupChoices $inputChoices)) { throw 'SETUP_CHOICES_INVALID' }
+    $script:Reached.Add('folder-picker')
+    $selection=$inputChoices.folderSelection
+    $folder=''; $folderIdentity=$null
+    if ($selection.mode -ceq 'selected') {
+        $selected=ConvertFrom-SetupJson $env:BRAIN_SETUP_FOLDER_SELECTION
+        if (-not (Test-SetupShape $selected @('selectionId','path')) -or
+            $selected.selectionId -cne $selection.selectionId -or -not $selected.path) {
+            $script:Reached.Add('picker-cancel')
+            throw 'SETUP_FOLDER_NOT_APPROVED'
+        }
+        $folder=Assert-FirstFilesFolder $selected.path
+        $folderIdentity=Get-SetupFolderIdentity $folder
+    }
+    $scope=Get-SetupScopeDigest 'choices'
+    $cost=Get-SetupScopeDigest 'cost'
+    $options=Get-SetupClientOptions
+    $binding=Get-SetupBinding @{schema=2;build=$options.build;revision=$inputChoices.revision;choices=$inputChoices;folderIdentity=$folderIdentity}
+    $context=@{choices=$inputChoices;scopeDigest=$scope;costRevision=$cost}
+    $script:Reached.Add('setup-approval')
+    if ($env:BRAIN_SETUP_APPROVED_REVIEW) {
+        Assert-SetupControlLive
+        $approved=$env:BRAIN_SETUP_APPROVED_REVIEW -ceq $binding
+    } else {
+        $approved=Confirm-SetupAction 'choices.review' $context $inputChoices.revision $binding
+    }
+    if (-not $approved) { throw 'SETUP_CHOICES_NOT_APPROVED' }
+    return @{
+        schema=2;build=$options.build;arguments=(New-SetupArguments $script:Manifest $folder)
+        choices=$inputChoices;choicesDigest=$binding;folderIdentity=$folderIdentity
+        identity=@{accountId=(Get-SetupField $Evidence 'accountId');manifestIdentity=$null}
+    }
+}
+function Invoke-InstallerKitOperation([string]$Operation,$InputData) {
+    if ($Operation -cnotin @('inspect-resume','resume','creation-status','stage-status','passkey-start',
+        'model','model-status','google','connection','journey','reopen')) { throw 'SETUP_PRODUCT_OPERATION_INVALID' }
+    $settings=@{control=(Get-SetupClientOptions);operation=$Operation;input=$InputData}
+    $settings.input.revision=$script:SetupSavedChoices.revision
+    $settings.input.costRevision=Get-SetupScopeDigest 'cost'
+    $payload=[Convert]::ToBase64String([Text.UTF8Encoding]::new($false).GetBytes((ConvertTo-SetupCanonical $settings)))
+    $arguments=Get-FirstFilesProcessArguments 'operation' ''
+    $result=Invoke-SetupControlChild $script:Node ($arguments + @('--kit-options',$payload))
+    if ($script:NativeExit -ne 0) { throw 'SETUP_PRODUCT_OPERATION_STOPPED' }
+    $json=$result -join ''
+    if ($json.Length -gt 16384) { throw 'SETUP_PRODUCT_RECEIPT_INVALID' }
+    return ConvertFrom-SetupJson $json
+}
+function Invoke-VisualSetupFromPlan($Plan,[bool]$Retrying,[bool]$RecordExists,$Saved,
+    [scriptblock]$Inspect,[scriptblock]$Save,[scriptblock]$Create,[scriptblock]$Resume) {
+    $script:Reached.Add('plan-decision')
+    $evidence=& $Inspect
+    if ($Retrying) { $script:Reached.Add('retry-proof'); $script:Reached.Add('retry-record') }
+    $decision=Get-SetupResumeDecision $Plan $Retrying $RecordExists $Saved $evidence
+    if ($decision -cin @('unknown','partial')) { throw 'SETUP_RESUME_HELP' }
+    if ($decision -ceq 'fresh') {
+        $state=Get-SetupReviewedChoices $evidence
+        $script:SetupSavedChoices=$state.choices
+        $script:SetupSavedState=$state
+        & $Save $state
+        $script:Reached.Add('setup-command')
+        & $Create $state.arguments
+    } else {
+        $script:SetupSavedState=$Saved
+        $script:SetupSavedChoices=$Saved.choices
+        if ($decision -ceq 'continue') { & $Resume $Saved }
+    }
 }
 function Get-SetupDecision($Plan, [bool]$Retrying, [bool]$RecordExists) {
     $script:Reached.Add('plan-decision')
@@ -308,6 +587,7 @@ function Get-SetupDecision($Plan, [bool]$Retrying, [bool]$RecordExists) {
     return 'stop'
 }
 function Select-SourceFolder {
+    if ($env:BRAIN_SETUP_SESSION) { throw 'SETUP_UNMAPPED_PROMPT' }
     Add-Type -AssemblyName System.Windows.Forms
     $owner = New-Object System.Windows.Forms.Form
     $owner.TopMost = $true
@@ -332,20 +612,8 @@ function Invoke-SetupFromPlan($Plan, [bool]$Retrying, [bool]$RecordExists, [stri
     if ($decision -ceq 'stop') { throw 'SETUP_PLAN_STOP' }
     if ($Retrying) {
         $script:Reached.Add('retry-proof')
-        if (-not (& $Confirm 'Choose No unless a technical reviewer has confirmed BOTH: the old setup has ended; the SAME approved Cloudflare account has NO Worker, database or index for this Brain in Workers & Pages, Storage & Databases > D1, and AI > Vectorize. If anything exists or is uncertain, choose No.')) {
-            throw 'RETRY_PROOF_MISSING'
-        }
-        if ($decision -ceq 'resume-unproven' -and
-            -not (& $Confirm 'Installer: have you reviewed and confirmed this is the exact saved setup file for this same unfinished install? No means preserve it for review.')) {
-            throw 'SAVED_RECORD_UNPROVEN'
-        }
-        $arguments = $SavedArguments
-        if ($arguments.Count -notin @(5, 7) -or $arguments[0] -cne 'setup' -or
-            $arguments[1] -cne $script:Manifest -or $arguments[2] -cne '--cloudflare-callback' -or
-            $arguments[3] -cne '--cloudflare-account' -or $arguments[4] -cne 'create' -or
-            ($arguments.Count -eq 7 -and ($arguments[5] -cne '--path' -or -not $arguments[6]))) {
-            throw 'SAVED_COMMAND_INVALID'
-        }
+        $null=Get-LegacySetupArguments @{schema=1;arguments=$SavedArguments}
+        throw 'RETRY_PROOF_MISSING'
     } else {
         $script:Reached.Add('folder-picker')
         $folder = Assert-FirstFilesFolder (& $Pick)
@@ -398,16 +666,35 @@ function Install-GoogleClient([string]$Folder) {
     if ((Get-FileHash -LiteralPath $client -Algorithm SHA256).Hash -cne $sourceHash) { throw 'GOOGLE_COPY_MISMATCH' }
     return $client
 }
+function Get-VisualGoogleClient([string]$Folder) {
+    $client=Assert-LocalPath (Join-Path $Folder 'kit\google-desktop-client.json')
+    if (-not (Test-Path -LiteralPath $client -PathType Leaf) -or
+        (Get-FileHash -LiteralPath $client).Hash.ToLowerInvariant() -cne $script:Pins['google-desktop-client.json']) {
+        throw 'GOOGLE_FILE_CONFLICT'
+    }
+    return $client
+}
 function Invoke-GoogleStep([string]$Folder, [scriptblock]$RunCommand) {
     $script:Reached.Add('google-file-check')
+    if ($env:BRAIN_SETUP_SESSION) {
+        # The numbered operation owns the explicit Google approval and its external-browser callback.
+        $client=Get-VisualGoogleClient $Folder
+        $script:Reached.Add('google-approval')
+        & $RunCommand @('connect','google','--manifest',$script:Manifest,'--client-json',$client,'--scopes','drive,gmail,calendar')
+        return
+    }
     $client=Install-GoogleClient $Folder
     $script:Reached.Add('google-file-present')
     if (-not (Show-YesNo 'Allow the supplied app to connect only your Google Drive, Gmail and Calendar? Your Workspace administrator may need to approve it. This connects access; adding and checking records is a separate step.')) { throw 'GOOGLE_NOT_APPROVED' }
     Confirm-Private 'Google will open. Client: choose your approved account and approve the stated access yourself (about 5 to 15 minutes; administrator preparation may take longer).'
-    & $RunCommand @((Join-Path $Folder 'company-google.mjs'), (Join-Path $Folder 'package\brain.mjs'), $client)
+    & $RunCommand @('connect','google','--manifest',$script:Manifest,'--client-json',$client,'--scopes','drive,gmail,calendar')
 }
 function Invoke-ClaudeStep([scriptblock]$RunCommand) {
     $script:Reached.Add('claude-preview')
+    if ($env:BRAIN_SETUP_SESSION) {
+        Invoke-VisualConnectionStep
+        return
+    }
     & $RunCommand @('mcp-config', $script:Manifest)
     $script:Reached.Add('claude-approval')
     if (-not (Show-YesNo 'Review the connection preview in this window. Does it match your expected Brain, and do you approve these local Claude connection changes? Choose No for anything unexpected.')) { throw 'CLAUDE_NOT_APPROVED' }
@@ -417,16 +704,18 @@ function Invoke-ClaudeStep([scriptblock]$RunCommand) {
 }
 function Get-ProductPlan([string]$Intent) {
     # Only read-only plan JSON is captured, in memory; never save it in a help note.
+    $global:LASTEXITCODE=$null
     $lines = @(& $script:Node $script:Brain technician $script:Manifest --intent $Intent --json 2>$null)
-    $script:NativeExit = $LASTEXITCODE
-    if ($LASTEXITCODE -ne 0) { throw 'PLAN_FAILED' }
+    $script:NativeExit = $global:LASTEXITCODE
+    if ($global:LASTEXITCODE -ne 0) { throw 'PLAN_FAILED' }
     return (($lines -join "`n") | ConvertFrom-Json)
 }
 function Invoke-BrainCommand([string[]]$Arguments) {
     # No redirection, shell evaluation, credential reading, or automatic prompt answers.
+    $global:LASTEXITCODE=$null
     & $script:Node $script:Brain @Arguments
-    $script:NativeExit = $LASTEXITCODE
-    if ($LASTEXITCODE -ne 0) { throw 'PRODUCT_STEP_FAILED' }
+    $script:NativeExit = $global:LASTEXITCODE
+    if ($global:LASTEXITCODE -ne 0) { throw 'PRODUCT_STEP_FAILED' }
 }
 function Save-Stage([string]$Name) {
     [IO.File]::WriteAllText((Join-Path $script:Run $Name), 'This stage returned exit zero; live acceptance is separate.', [Text.UTF8Encoding]::new($false))
@@ -494,8 +783,8 @@ function Invoke-SmokeCommand {
     # confined to the child boundary; exit status still decides success.
     & {
         $ErrorActionPreference = 'Continue'
-        # A local $LASTEXITCODE would hide the native exit code in Windows PowerShell 5.1; reset and read the global one.
-        $global:LASTEXITCODE = $null
+        # Windows PowerShell 5.1 can shadow the native exit code in a local scope.
+        $global:LASTEXITCODE=$null
         & $script:Node $script:Brain technician $script:Manifest --intent existing_this_computer --run smoke
         $script:NativeExit = $global:LASTEXITCODE
     } 2>&1 | ForEach-Object {
@@ -561,6 +850,7 @@ function Prepare-WindowsHello {
     } catch { return 'CheckError' }
 }
 function Show-PasskeyChoice([switch]$OfferSetup) {
+    if ($env:BRAIN_SETUP_SESSION) { throw 'SETUP_UNMAPPED_PROMPT' }
     Add-Type -AssemblyName System.Windows.Forms
     Add-Type -AssemblyName System.Drawing
     $form = New-Object System.Windows.Forms.Form
@@ -649,6 +939,138 @@ function Invoke-OwnerPasskey {
     if (-not $ceremonySucceeded) { throw 'PASSKEY_NOT_VERIFIED' }
     Save-Stage 'PASSKEY-DONE.txt'
 }
+function Invoke-VisualCreationStage([string]$StatePath) {
+    $retry=Test-Path -LiteralPath $StatePath
+    $record=Test-Path -LiteralPath $script:Manifest -PathType Leaf
+    $intent=if ($retry) { 'resume_interrupted' } else { 'first_brain' }
+    $plan=Get-ProductPlan $intent
+    $saved=$null
+    if ($retry) {
+        try { $saved=Read-SetupSavedState $StatePath } catch { $saved=$null }
+    }
+    if (-not $retry) {
+        if ((Get-SetupDecision $plan $false $record) -cne 'fresh') { throw 'SETUP_PLAN_STOP' }
+        $script:SetupSavedState=Get-SetupReviewedChoices @{}
+        $script:SetupSavedChoices=$script:SetupSavedState.choices
+        Invoke-SetupCommand $script:SetupSavedState.arguments
+        $script:SetupSavedState=Read-SetupSavedState $StatePath
+        $script:SetupSavedChoices=$script:SetupSavedState.choices
+    } else {
+        $script:SetupSavedChoices=Get-SetupField $saved 'choices'
+        if (-not (Test-SetupChoices $script:SetupSavedChoices)) { throw 'SETUP_RESUME_HELP' }
+        Invoke-VisualSetupFromPlan $plan $retry $record $saved {
+            Invoke-InstallerKitOperation 'inspect-resume' @{intent=$intent;savedIdentity=(Get-SetupField $saved 'identity')}
+        } {
+            param($state)
+            Save-SetupRecord $StatePath $state
+        } {
+            param($arguments)
+            Invoke-SetupCommand $arguments
+        } {
+            param($state)
+            $null=Get-SetupSavedFolder $state
+            $receipt=Invoke-InstallerKitOperation 'resume' @{identity=$state.identity;choicesDigest=$state.choicesDigest}
+            if ((Get-SetupField $receipt 'status') -cne 'verified') { throw 'SETUP_RESUME_HELP' }
+        }
+    }
+    $status=Invoke-InstallerKitOperation 'creation-status' @{
+        accountId=$script:SetupSavedState.identity.accountId; choicesDigest=$script:SetupSavedState.choicesDigest
+    }
+    if ((Get-SetupField $status 'status') -cne 'verified' -or $status.accountId -cne $script:SetupSavedState.identity.accountId -or
+        -not (Test-SetupDigest (Get-SetupField $status 'manifestIdentity')) -or
+        ($script:SetupSavedState.identity.manifestIdentity -and $status.manifestIdentity -cne $script:SetupSavedState.identity.manifestIdentity)) {
+        throw 'SETUP_CREATION_UNVERIFIED'
+    }
+    if ($null -eq $script:SetupSavedState.identity.manifestIdentity) {
+        $revised=Get-SetupField $status 'choices'
+        if ($null -ne $revised) {
+            if (-not (Test-SetupChoices $revised) -or $revised.revision -le $script:SetupSavedChoices.revision -or
+                $revised.ocr -ne $script:SetupSavedChoices.ocr -or $revised.displayName -cne $script:SetupSavedChoices.displayName -or
+                $revised.answerModel -cne $script:SetupSavedChoices.answerModel -or
+                (Get-SetupBinding $revised.folderSelection) -cne (Get-SetupBinding $script:SetupSavedChoices.folderSelection)) { throw 'SETUP_CHOICES_CHANGED' }
+            $updatedDigest=Get-SetupBinding @{schema=2;build=$script:SetupSavedState.build;revision=$revised.revision
+                choices=$revised;folderIdentity=$script:SetupSavedState.folderIdentity}
+            if ($updatedDigest -cne (Get-SetupField $status 'choicesDigest')) { throw 'SETUP_CHOICES_CHANGED' }
+            $script:SetupSavedState.choices=$revised
+            $script:SetupSavedState.choicesDigest=$updatedDigest
+            $script:SetupSavedChoices=$revised
+        }
+        $script:SetupSavedState.identity.manifestIdentity=$status.manifestIdentity
+        Save-SetupRecord $StatePath $script:SetupSavedState -Replace
+    }
+    Save-Stage 'CREATE-DONE.txt'
+    Finish-Creation
+}
+function Complete-SetupModel([string]$Preference,[scriptblock]$Configure) {
+    $script:Reached.Add('model-approval')
+    if ($Preference -ceq 'paid-requested') {
+        $result=& $Configure
+        if ((Get-SetupField $result 'status') -cne 'configured' -or
+            (Get-SetupField $result 'verified') -isnot [bool] -or -not $result.verified -or
+            (Get-SetupField $result 'connectionRefreshRequired') -isnot [bool]) { throw 'MODEL_SETUP_PENDING' }
+        $script:SetupModelNeedsConnectionRefresh=$result.connectionRefreshRequired
+    } elseif ($Preference -cne 'built-in') { throw 'MODEL_SETUP_PENDING' }
+    Save-Stage 'ANSWER-CHOICE-DONE.txt'
+}
+function Complete-SetupPasskey($Attempt,[scriptblock]$ReadStatus,[switch]$RecordedSuccess) {
+    $script:Reached.Add('passkey-proof')
+    $receipt=& $ReadStatus $Attempt
+    if (-not (Test-SetupShape $receipt @('attempt','rpId','enrollment','testSignIn','expiresAt')) -or
+        $receipt.attempt -cne $Attempt.attempt -or $receipt.rpId -cne $Attempt.hostname -or
+        $receipt.enrollment -cne 'verified' -or $receipt.testSignIn -cne 'verified' -or
+        -not (Test-SetupInteger $receipt.expiresAt 1 9007199254740991) -or
+        (-not $RecordedSuccess -and $receipt.expiresAt -le (Get-SetupClock).ToUnixTimeMilliseconds())) { throw 'PASSKEY_NOT_VERIFIED' }
+    Save-Stage 'PASSKEY-DONE.txt'
+}
+function Get-SetupClock { return [DateTimeOffset]::UtcNow }
+function Finish-VisualCreation {
+    $plan=Get-ProductPlan 'existing_this_computer'
+    $hostname=Get-SetupField (Get-SetupField $plan 'manifest') 'final_hostname'
+    if ($hostname -isnot [string] -or $hostname -cnotmatch '\A[a-z0-9][a-z0-9.-]{0,251}[a-z0-9]\z' -or
+        $hostname -notmatch '\.' -or $plan.manifest.final_hostname_invalid -or
+        $plan.manifest.record_state -cne 'provisioned') { throw 'FINAL_HOST_UNPROVEN' }
+    $identity=$script:SetupSavedState.identity
+    $revision=$script:SetupSavedState.choices.revision
+    $state=Invoke-InstallerKitOperation 'stage-status' @{stage='passkey';identity=$identity;hostname=$hostname}
+    if ((Get-SetupField $state 'status') -ceq 'verified') {
+        $knownAttempt=Get-SetupField $state 'attempt'
+        if ((Get-SetupField $knownAttempt 'attempt') -cnotmatch '\A[A-Za-z0-9_-]{24}\z' -or $knownAttempt.hostname -cne $hostname -or
+            $knownAttempt.accountId -cne $identity.accountId) { throw 'PASSKEY_NOT_VERIFIED' }
+        Complete-SetupPasskey $knownAttempt { Get-SetupField $state 'receipt' } -RecordedSuccess
+    } else {
+        $script:Reached.Add('host-approval')
+        $context=@{accountId=$identity.accountId;hostname=$hostname;planDigest=(Get-SetupBinding $identity)}
+        if (-not (Confirm-SetupAction 'host.approve' $context $revision (Get-SetupBinding $context))) { throw 'FINAL_HOST_NOT_APPROVED' }
+        $choiceContext=@{hostname=$hostname}
+        $choiceBinding=Get-SetupBinding @{context=$choiceContext;identity=$identity}
+        $choice=Request-SetupAnswer 'passkey.choice' $choiceContext $revision $choiceBinding
+        if ($choice.action -ceq 'later') {
+            Save-PasskeyLater
+        } elseif ($choice.action -ceq 'open') {
+            $script:Reached.Add('passkey-approval')
+            $finished=Invoke-InstallerKitOperation 'passkey-start' @{identity=$identity;hostname=$hostname}
+            $attempt=Get-SetupField $finished 'attempt'
+            if ((Get-SetupField $finished 'status') -cne 'verified' -or
+                (Get-SetupField $attempt 'hostname') -cne $hostname -or $attempt.accountId -cne $identity.accountId -or
+                $attempt.attempt -cnotmatch '\A[A-Za-z0-9_-]{24}\z') {
+                throw 'PASSKEY_NOT_VERIFIED'
+            }
+            Complete-SetupPasskey $attempt { Get-SetupField $finished 'receipt' }
+        } else { throw 'PASSKEY_NOT_VERIFIED' }
+    }
+    $preference=$script:SetupSavedState.choices.answerModel
+    Complete-SetupModel $preference {
+        $configured=Invoke-InstallerKitOperation 'model-status' @{identity=$identity}
+        if ((Get-SetupField $configured 'status') -ceq 'configured' -and (Get-SetupField $configured 'verified') -eq $true) { return $configured }
+        Invoke-InstallerKitOperation 'model' @{identity=$identity;choicesDigest=$script:SetupSavedState.choicesDigest;answerModel=$preference}
+    }
+}
+function Invoke-VisualConnectionStep {
+    $identity=$script:SetupSavedState.identity
+    $script:Reached.Add('claude-approval')
+    $receipt=Invoke-InstallerKitOperation 'connection' @{identity=$identity}
+    if ((Get-SetupField $receipt 'status') -cne 'verified' -or $receipt.manifestIdentity -cne $identity.manifestIdentity) { throw 'CLAUDE_CONNECTION_UNVERIFIED' }
+}
 function Finish-Creation {
     $script:Stage = 'finish-setup'
     $script:FailureNext = 'Preserve this folder and ask your installer to review the setup, public test note and passkey checks before continuing.'
@@ -656,15 +1078,27 @@ function Finish-Creation {
         Wait-FirstFilesReady
         $approval = Join-Path $script:Run 'SMOKE-APPROVED.txt'
         $approvedText = 'The owner approved the fixed public test note and its small usage cost.'
+        $visualApproval=Join-Path $script:Run 'SMOKE-APPROVED-v2.json'
+        if ($env:BRAIN_SETUP_SESSION) {
+            $approval=$visualApproval
+            $approvedText=Get-SetupBinding @{identity=$script:SetupSavedState.identity
+                choice=$script:SetupSavedState.choicesDigest;scope=(Get-SetupScopeDigest 'smoke');cost=(Get-SetupScopeDigest 'cost')}
+        }
         if (Test-Path -LiteralPath $approval) {
             $null = Assert-LocalPath $approval
             if (-not (Test-Path -LiteralPath $approval -PathType Leaf) -or
                 (Get-Content -LiteralPath $approval -Raw) -cne $approvedText) { throw 'SMOKE_APPROVAL_UNRECOGNIZED' }
         } else {
-            if (-not (Show-YesNo 'Approve adding one fixed public test note, with its small usage cost, to check your new Brain? No private file is used.')) { throw 'SMOKE_NOT_APPROVED' }
+            $script:Reached.Add('smoke-approval')
+            if ($env:BRAIN_SETUP_SESSION) {
+                $context=@{scopeDigest=(Get-SetupScopeDigest 'smoke');costRevision=(Get-SetupScopeDigest 'cost')}
+                $binding=Get-SetupBinding @{context=$context;identity=$script:SetupSavedState.identity}
+                $approved=Confirm-SetupAction 'smoke.approve' $context $script:SetupSavedState.choices.revision $binding
+            } else { $approved=Show-YesNo 'Approve adding one fixed public test note, with its small usage cost, to check your new Brain? No private file is used.' }
+            if (-not $approved) { throw 'SMOKE_NOT_APPROVED' }
             [IO.File]::WriteAllText($approval, $approvedText, [Text.UTF8Encoding]::new($false))
         }
-        Write-Host 'Checking your new Brain with the approved public test note.'
+        if (-not $env:BRAIN_SETUP_SESSION) { Write-Host 'Checking your new Brain with the approved public test note.' }
         $started = Get-ReadinessSeconds
         for ($attempt = 1; $attempt -le 4; $attempt++) {
             try {
@@ -675,7 +1109,9 @@ function Finish-Creation {
                 if ($_.Exception.Message -cne 'PRODUCT_SMOKE_FAILED') { throw }
                 if ($script:SmokeRetryAddress -and $attempt -lt 4) {
                     $seconds = 30 * $attempt
-                    Write-Host ("Your new Brain's address may still be coming online. Retrying in " + $seconds + ' seconds. Retry waits total up to three minutes, plus the checks.')
+                    if (-not $env:BRAIN_SETUP_SESSION) {
+                        Write-Host ("Your new Brain's address may still be coming online. Retrying in " + $seconds + ' seconds. Retry waits total up to three minutes, plus the checks.')
+                    }
                     Start-Sleep -Seconds $seconds
                     continue
                 }
@@ -693,18 +1129,22 @@ function Finish-Creation {
                 $elapsed = [int][Math]::Ceiling((Get-ReadinessSeconds) - $started)
                 $script:ProductFailureNotes += @("Test note attempts: $attempt", "Test note elapsed: $elapsed seconds")
                 $script:FailureNext = $plain + ' ' + $script:FailureNext
-                Write-Host $plain
+                if (-not $env:BRAIN_SETUP_SESSION) { Write-Host $plain }
                 throw
             }
         }
     }
+    if ($env:BRAIN_SETUP_SESSION) {
+        Finish-VisualCreation
+        return
+    }
     Invoke-OwnerPasskey
-    $script:FailureNext = 'Preserve this folder and ask your installer to review the unfinished setup check before continuing.'
     # Keep the key out of this wrapper. The optional dashboard entry stays owner-only.
     if (-not (Test-Path -LiteralPath (Join-Path $script:Run 'ANSWER-CHOICE-DONE.txt'))) {
         if (Show-YesNo 'Set up the optional paid Brain answer model now? It has a separate cost from your Claude subscription. Yes starts private setup; No saves your choice to skip it for now.') {
             Confirm-Private 'Client: review the separate model cost and enter any credential only in the official dashboard opened by the product. Keep sharing off (about 5 to 15 minutes).'
-            Invoke-BrainCommand @('technician', $script:Manifest, '--intent', 'existing_this_computer', '--run', 'anthropic', '--key-set-in-dashboard')
+            Invoke-FirstFilesCommand (Get-FirstFilesProcessArguments 'model-text' '')
+            if ($script:NativeExit -ne 0) { throw 'MODEL_SETUP_PENDING' }
         }
         Save-Stage 'ANSWER-CHOICE-DONE.txt'
     }
@@ -712,13 +1152,19 @@ function Finish-Creation {
     Invoke-BrainCommand @('technician', $script:Manifest, '--intent', 'existing_this_computer', '--run', 'verify')
 }
 function Invoke-NumberedFlow([int]$First, [scriptblock]$RunStage, [scriptblock]$OpenSession) {
-    if ($script:Run -and (Test-Path -LiteralPath (Join-Path $script:Run 'NUMBER-2-DONE.txt') -PathType Leaf) -and
+    if (-not $env:BRAIN_SETUP_SESSION -and $script:Run -and (Test-Path -LiteralPath (Join-Path $script:Run 'NUMBER-2-DONE.txt') -PathType Leaf) -and
         (Get-PasskeyState $script:Run) -ceq 'later') {
         Invoke-OwnerPasskey # Offer deferred setup even when number 2 is already complete.
     }
     $done=@{1='START-READY.txt';2='NUMBER-2-DONE.txt';3='GOOGLE-CONNECTED.txt';4='CLAUDE-CONNECTED.txt'}
+    if ($env:BRAIN_SETUP_SESSION) {
+        # Reconcile authoritative creation before considering any compatibility markers.
+        & $RunStage 2
+        $First=3
+    }
     foreach ($number in $First..4) {
-        if ($script:Run -and (Test-Path -LiteralPath (Join-Path $script:Run $done[$number]))) {
+        $refresh=$env:BRAIN_SETUP_SESSION -and $number -eq 4 -and $script:SetupModelNeedsConnectionRefresh
+        if (-not $refresh -and $script:Run -and (Test-Path -LiteralPath (Join-Path $script:Run $done[$number]))) {
             foreach ($previous in 1..$number) {
                 $path=Join-Path $script:Run $done[$previous]
                 $null=Assert-LocalPath $path
@@ -726,9 +1172,27 @@ function Invoke-NumberedFlow([int]$First, [scriptblock]$RunStage, [scriptblock]$
                 if (-not (Test-Path -LiteralPath $path -PathType Leaf) -or
                     (Get-Content -LiteralPath $path -Raw) -cne $expected) { throw 'STAGE_STATE_UNRECOGNIZED' }
             }
+            if ($env:BRAIN_SETUP_SESSION) {
+                $receipt=Invoke-InstallerKitOperation 'stage-status' @{
+                    stage=$(if ($number -eq 3) { 'google' } else { 'connection' })
+                    identity=$script:SetupSavedState.identity
+                }
+                if ((Get-SetupField $receipt 'status') -cne 'verified') { throw 'SETUP_RESUME_HELP' }
+            }
             continue
         }
         & $RunStage $number
+    }
+    if ($env:BRAIN_SETUP_SESSION) {
+        $known=Invoke-InstallerKitOperation 'stage-status' @{stage='journey';identity=$script:SetupSavedState.identity}
+        if ((Get-SetupField $known 'status') -ceq 'verified') {
+            $receipt=Invoke-InstallerKitOperation 'reopen' @{identity=$script:SetupSavedState.identity}
+        } else {
+            $receipt=Invoke-InstallerKitOperation 'journey' @{identity=$script:SetupSavedState.identity;selectedFolder=(Get-SetupSavedFolder $script:SetupSavedState)}
+        }
+        if ((Get-SetupField $receipt 'status') -cne 'verified' -or
+            (Get-SetupField $receipt 'manifestIdentity') -cne $script:SetupSavedState.identity.manifestIdentity) { throw 'SETUP_JOURNEY_PENDING' }
+        return
     }
     Start-RemainingFirstFiles
     & $OpenSession
@@ -736,22 +1200,26 @@ function Invoke-NumberedFlow([int]$First, [scriptblock]$RunStage, [scriptblock]$
 function Invoke-NumberedStage([int]$CurrentStep) {
     $script:Stage='number-'+$CurrentStep
     $script:Reached.Add('stage-'+$CurrentStep)
-    $Host.UI.RawUI.WindowTitle='Financial Brain - number '+$CurrentStep
+    if (-not $env:BRAIN_SETUP_SESSION) { $Host.UI.RawUI.WindowTitle='Financial Brain - number '+$CurrentStep }
     $runner = { param([string[]]$Arguments)
         if ($Arguments[0] -ceq 'setup') { Invoke-SetupCommand $Arguments }
         else { Invoke-BrainCommand $Arguments }
     }
     if ($CurrentStep -eq 2) {
-        Write-Host 'Number 2: creating your Brain and finishing its checks (about 30 to 60 minutes, plus sign-in or payment waits).'
+        if (-not $env:BRAIN_SETUP_SESSION) { Write-Host 'Number 2: creating your Brain and finishing its checks (about 30 to 60 minutes, plus sign-in or payment waits).' }
         $statePath = Join-Path $script:Run 'CREATE-STARTED.json'
+        if ($env:BRAIN_SETUP_SESSION) {
+            Invoke-VisualCreationStage $statePath
+            Save-Stage 'NUMBER-2-DONE.txt'
+            return
+        }
         if (-not (Test-Path -LiteralPath (Join-Path $script:Run 'CREATE-DONE.txt'))) {
             $retry = Test-Path -LiteralPath $statePath -PathType Leaf
             $saved = @()
             if ($retry) {
                 $null = Assert-LocalPath $statePath
-                $state = Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json
-                if ($state.schema -ne 1) { throw 'SAVED_COMMAND_INVALID' }
-                $saved = @($state.arguments)
+                $state=Read-SetupSavedState $statePath
+                $saved=Get-LegacySetupArguments $state
             }
             $plan = Get-ProductPlan $(if ($retry) { 'resume_interrupted' } else { 'first_brain' })
             $script:FailureNext = 'Confirm the old setup has ended; preserve this folder and ask your installer to check the saved setup plan and the same Cloudflare account before retrying number 2.'
@@ -765,26 +1233,42 @@ function Invoke-NumberedStage([int]$CurrentStep) {
     } elseif ($CurrentStep -eq 3) {
         $script:FailureNext = 'Keep this window open. Ask your installer for technical help with the Google file and any administrator approval before retrying number 3.'
         if (-not (Test-Path -LiteralPath (Join-Path $script:Run 'NUMBER-2-DONE.txt') -PathType Leaf)) { throw 'CREATE_CHECKS_INCOMPLETE' }
-        Write-Host 'Number 3: connecting Google (about 5 to 15 minutes, plus administrator approval).'
+        if (-not $env:BRAIN_SETUP_SESSION) { Write-Host 'Number 3: connecting Google (about 5 to 15 minutes, plus administrator approval).' }
+        if ($env:BRAIN_SETUP_SESSION) {
+            $status=Invoke-InstallerKitOperation 'stage-status' @{stage='google';identity=$script:SetupSavedState.identity}
+            if ((Get-SetupField $status 'status') -ceq 'verified' -and (Get-SetupField $status 'scopes') -ceq 'drive,gmail,calendar') {
+                Save-Stage 'GOOGLE-CONNECTED.txt'
+                return
+            }
+        }
         Invoke-GoogleStep $script:Run {
             param([string[]]$Arguments)
-            if (Test-Path -LiteralPath (Join-Path $script:Run 'financial-brain-google-client.json') -PathType Leaf) {
-                $null = Install-WizardGoogleClient $script:Run
-                $kitArguments = Get-FirstFilesProcessArguments 'google' ''
-                Invoke-FirstFilesCommand $kitArguments
+            if ($env:BRAIN_SETUP_SESSION) {
+                $receipt=Invoke-InstallerKitOperation 'google' @{identity=$script:SetupSavedState.identity;scopes='drive,gmail,calendar';
+                    clientPath=$Arguments[5];clientDigest=$script:Pins['google-desktop-client.json']}
+                if ((Get-SetupField $receipt 'status') -cne 'verified' -or
+                    (Get-SetupField $receipt 'scopes') -cne 'drive,gmail,calendar') { throw 'GOOGLE_CONNECT_FAILED' }
             } else {
-                & $script:Node @Arguments
+                $global:LASTEXITCODE=$null
+                & $script:Node $script:Brain @Arguments
+                $script:NativeExit=$global:LASTEXITCODE
+                if ($script:NativeExit -ne 0) { throw 'GOOGLE_CONNECT_FAILED' }
             }
-            $script:NativeExit = $LASTEXITCODE
-            if ($LASTEXITCODE -ne 0) { throw 'GOOGLE_CONNECT_FAILED' }
         }
         Save-Stage 'GOOGLE-CONNECTED.txt'
     } else {
         $script:FailureNext = 'Preserve this folder and ask your installer to review the connection preview before retrying number 4.'
         if (-not (Test-Path -LiteralPath (Join-Path $script:Run 'NUMBER-2-DONE.txt') -PathType Leaf)) { throw 'CREATE_CHECKS_INCOMPLETE' }
-        Write-Host 'Number 4: reviewing and connecting Claude (about 2 to 5 minutes).'
+        if (-not $env:BRAIN_SETUP_SESSION) { Write-Host 'Number 4: reviewing and connecting Claude (about 2 to 5 minutes).' }
         Confirm-Private 'This preview can show local account labels. Client: keep sharing off until you decide it is safe to show the preview (about 1 minute).'
         if (-not (Test-Path -LiteralPath (Join-Path $script:Run 'GOOGLE-CONNECTED.txt') -PathType Leaf)) { throw 'GOOGLE_CHECKS_INCOMPLETE' }
+        if ($env:BRAIN_SETUP_SESSION) {
+            $status=Invoke-InstallerKitOperation 'stage-status' @{stage='connection';identity=$script:SetupSavedState.identity;refreshRequired=$script:SetupModelNeedsConnectionRefresh}
+            if (-not $script:SetupModelNeedsConnectionRefresh -and (Get-SetupField $status 'status') -ceq 'verified') {
+                Save-Stage 'CLAUDE-CONNECTED.txt'
+                return
+            }
+        }
         Invoke-ClaudeStep $runner
         Save-Stage 'CLAUDE-CONNECTED.txt'
     }

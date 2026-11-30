@@ -12,9 +12,9 @@ $script:GitVersion = '2.56.1'
 $script:GitUrl = 'https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.1/Git-2.56.1-64-bit.exe'
 $script:GitSha256 = 'c330c72e10b408cc39994bfefdb63542b0d93d21699325c3e0bd874af8a5a559'
 $script:ClaudeUrl = 'https://claude.ai/install.ps1'
-$script:BundleUrl = 'https://financialbrain.ai/download/financial-brain-0.4.36-b6887bafd3dd3aeb.zip'
-$script:BundleSha256 = 'b6887bafd3dd3aebfc4d421c5e491680ca56872cac4d2af837a67b915f9ed810'
-$script:BundleBytes = 8562198
+$script:BundleUrl = 'https://financialbrain.ai/download/financial-brain-0.4.36-1b800daac64f3917.zip'
+$script:BundleSha256 = '1b800daac64f3917ab7a822f8c63a950310979dbdc0db7f05c6ecf6e543226cc'
+$script:BundleBytes = 8602924
 $script:BundleIsFixture = $false
 $script:BundleFiles = @('1-Start-here.cmd','2-Create-my-Brain.cmd','3-Connect-Google.cmd','4-Connect-Claude.cmd','SHA256SUMS','START-HERE.txt','What each file does.txt','brain-installer-0.4.36-runtime-identity.json','brain-installer-0.4.36.tgz','company-google.mjs','pre-session-check.mjs','start.ps1','steps.ps1','google-desktop-client.json')
 $script:Stage = 'computer-check'
@@ -90,6 +90,7 @@ function Test-Git {
     return $false
 }
 function Show-YesNo([string]$Text) {
+    if ($env:BRAIN_SETUP_SESSION) { throw 'SETUP_UNMAPPED_PROMPT' }
     Add-Type -AssemblyName System.Windows.Forms
     $owner=New-Object System.Windows.Forms.Form
     $owner.TopMost=$true; $owner.StartPosition='CenterScreen'
@@ -100,11 +101,22 @@ function Show-YesNo([string]$Text) {
             [System.Windows.Forms.MessageBoxDefaultButton]::Button2) -eq [System.Windows.Forms.DialogResult]::Yes)
     } finally { $owner.Dispose() }
 }
-function Confirm-WindowsReady {
-    Write-Host 'Client: Windows will ask for approval. Only you can click Yes; remote control cannot.'
-    Write-Host 'Installer: give control back to your client now.'
-    Write-Host 'Client: before any administrator sign-in, stop sharing and recording. You or your administrator signs in privately.'
-    if (-not (Show-YesNo 'Ready? Your client will now see a Windows prompt and click Yes.')) {
+function Test-SetupPublisher([string]$Path) {
+    $signature=Get-AuthenticodeSignature -LiteralPath $Path
+    return $signature.Status -eq 'Valid' -and $null -ne $signature.SignerCertificate
+}
+function Confirm-WindowsReady([string]$Tool,[string]$Installer) {
+    if ($env:BRAIN_SETUP_SESSION) {
+        $context=@{tool=$Tool;publisherVerified=(Test-SetupPublisher $Installer)}
+        $approval=Confirm-SetupAction 'windows.ready' $context 1 (Get-SetupBinding $context)
+        $ready=$context.publisherVerified -and $approval
+    } else {
+        Write-Host 'Client: Windows will ask for approval. Only you can click Yes; remote control cannot.'
+        Write-Host 'Installer: give control back to your client now.'
+        Write-Host 'Client: before any administrator sign-in, stop sharing and recording. You or your administrator signs in privately.'
+        $ready=Show-YesNo 'Ready? Your client will now see a Windows prompt and click Yes.'
+    }
+    if (-not $ready) {
         $script:Next='Run Financial Brain Setup again from financialbrain.ai/install'
         throw 'WINDOWS_NOT_READY'
     }
@@ -120,6 +132,7 @@ function Find-Claude {
     if ($found) { return $found.Source }; return $null
 }
 function Confirm-Private([string]$Action) {
+    if ($env:BRAIN_SETUP_SESSION) { return }
     Write-Host 'Installer: give control back to your client now.'
     Write-Host 'Client: stop sharing and recording. Keep remote control off for this private step.'
     Write-Host $Action
@@ -145,6 +158,11 @@ function Ensure-ClaudeSignedIn([string]$Claude) {
     $status=Invoke-ClaudeAuthStatus $Claude
     if ($status -ne 0 -and $status -ne 1) { throw 'CLAUDE_AUTH_STATUS_FAILED' }
     if ($status -eq 1) {
+        if ($env:BRAIN_SETUP_SESSION) {
+            Invoke-VisualClaudeLogin $Claude
+            if ((Invoke-ClaudeAuthStatus $Claude) -ne 0) { throw 'CLAUDE_SIGN_IN_STOPPED' }
+            return
+        }
         Confirm-Private 'Sign in to Claude in the browser window that just opened, then come back here.'
         try {
             # Inherit console input/output; never capture sign-in URLs, codes or prompts.
@@ -195,7 +213,7 @@ function Get-WorkFolder {
 function Install-Node {
     $msi=Join-Path (Get-WorkFolder) 'node.msi'
     Get-VerifiedDownload $script:NodeUrl $msi $script:NodeSha256 0 @('nodejs.org')
-    Confirm-WindowsReady
+    Confirm-WindowsReady 'node' $msi
     $process=Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\msiexec.exe') -ArgumentList ('/i "'+$msi+'" /passive /norestart') -Verb RunAs -Wait -PassThru
     $script:NativeExit=$process.ExitCode
     if ($process.ExitCode -eq 3010 -or $process.ExitCode -eq 1641) { return $true }
@@ -215,7 +233,7 @@ function Install-Git {
         $cause=$_.Exception
         while ($cause -and -not ($cause -is [ComponentModel.Win32Exception])) { $cause=$cause.InnerException }
         if (-not $cause -or $cause.NativeErrorCode -ne 740) { throw }
-        Confirm-WindowsReady
+        Confirm-WindowsReady 'git' $exe
         $process=Start-Process -FilePath $exe -ArgumentList $arguments -Verb RunAs -Wait -PassThru
     }
     $script:NativeExit=$process.ExitCode
@@ -268,6 +286,12 @@ function Get-ClientBundle {
 }
 function Open-NumberOne([string]$kit) {
     $launcher=Join-Path $kit 'start.ps1'
+    if ($env:BRAIN_SETUP_SESSION) {
+        $global:LASTEXITCODE=$null
+        & (Get-VisualEngineScript $launcher) -SetupConsent
+        if ($global:LASTEXITCODE -ne 0) { throw 'NUMBER_ONE_STOPPED' }
+        return
+    }
     $powershell=Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     $process=Start-Process -FilePath $powershell -ArgumentList ('-NoLogo -NoProfile -STA -ExecutionPolicy Bypass -File "'+$launcher+'" -SetupConsent') -WorkingDirectory $kit -NoNewWindow -Wait -PassThru
     $script:NativeExit=$process.ExitCode
@@ -276,7 +300,19 @@ function Open-NumberOne([string]$kit) {
 function Invoke-Setup {
     Assert-Platform; Assert-SetupPins; Refresh-Path
     $script:Stage='consent'
-    if (-not (Show-YesNo 'This will install Node, Git and Claude Code and set up Financial Brain on this computer, including its local skill, bootstrap and PATH settings. This is your first Brain here, with no existing or interrupted setup. OK?')) { throw 'PREPARATION_NOT_APPROVED' }
+    if ($env:BRAIN_SETUP_SESSION) {
+        $context=@{scopeDigest=(Get-SetupScopeDigest 'welcome')}
+        $binding=Get-SetupBinding $context
+        if ($env:BRAIN_SETUP_APPROVED_WELCOME) {
+            Assert-SetupControlLive
+            $approved=$env:BRAIN_SETUP_APPROVED_WELCOME -ceq $binding
+        } else {
+            $approved=Confirm-SetupAction 'setup.welcome' $context 1 $binding
+        }
+    } else {
+        $approved=Show-YesNo 'This will install Node, Git and Claude Code and set up Financial Brain on this computer, including its local skill, bootstrap and PATH settings. This is your first Brain here, with no existing or interrupted setup. OK?'
+    }
+    if (-not $approved) { throw 'PREPARATION_NOT_APPROVED' }
     Write-Step 1 'node' 'preparing a required tool: Node.js (about 2 minutes if needed)' 'Run Financial Brain Setup again from financialbrain.ai/install'
     $node=Get-NodeState
     if (-not $node.Ready) {
@@ -304,6 +340,7 @@ function Get-HelpNoteFolders {
     return @($documents)
 }
 function Open-HelpNote([string]$Path) {
+    if ($env:BRAIN_SETUP_SESSION) { return }
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return }
     try {
         $notepad = Join-Path $env:SystemRoot 'System32\notepad.exe'
@@ -348,6 +385,7 @@ function Save-SetupStopNote([string[]]$Lines) {
     return $original
 }
 function Write-StopNote {
+    if ($env:BRAIN_SETUP_SESSION) { Show-VisualStop; return }
     Write-Host $script:ClientStopMessage
     $lines=@('Financial Brain setup stopped.',('Stage: '+$script:Stage),'Launcher result: stopped (1)',('Last captured child exit: '+$(if ($null -eq $script:NativeExit) {'not available'} else {[string]$script:NativeExit})),('Next: '+$script:Next),'Share only this note with your installer if you choose.')
     $path=Save-SetupStopNote $lines
@@ -356,11 +394,11 @@ function Write-StopNote {
 }
 if ($FunctionsOnly) { return }
 try {
-    $Host.UI.RawUI.WindowTitle='Financial Brain Setup'
+    if (-not $env:BRAIN_SETUP_SESSION) { $Host.UI.RawUI.WindowTitle='Financial Brain Setup' }
     Invoke-Setup
     exit 0
 } catch {
     if ($_.Exception.Message -ne 'NUMBER_ONE_STOPPED') { Write-StopNote }
-    $null=Read-Host 'Press Enter when your installer has read this window'
+    if (-not $env:BRAIN_SETUP_SESSION) { $null=Read-Host 'Press Enter when your installer has read this window' }
     exit 1
 }

@@ -1,0 +1,173 @@
+{
+  "schema": 2,
+  "protocol": "setup-control/2",
+  "digest": "SHA-256 of the exact released UTF-8 catalogue file bytes",
+  "limits": { "accountChoicesPerPage": 25, "connectionChanges": 25 },
+  "enums": {
+    "tool": ["node", "git"],
+    "answerModel": ["built-in", "paid-requested"],
+    "slugReason": ["initial", "collision", "unavailable"],
+    "checkpointClass": ["fresh", "continue", "partial", "unknown"],
+    "changeKind": ["add", "update", "replace", "remove", "unchanged"],
+    "sourceId": ["folder", "drive", "gmail", "calendar"]
+  },
+  "shapes": {
+    "choices": { "schema": "two", "revision": "revision", "displayName": "name", "slug": "slug", "ocr": "boolean", "folderSelection": "folderSelection", "answerModel": "answerModel" },
+    "folderSelection": {
+      "skip": { "mode": "skipMode" },
+      "selected": { "mode": "selectedMode", "selectionId": "id" }
+    },
+    "accountChoice": { "id": "id", "label": "label", "accountId": "id" },
+    "connectionChange": { "changeKind": "changeKind", "targetLabel": "label" }
+  },
+  "prompts": {
+    "setup.welcome": {
+      "kind": "review", "actor": "client", "copy": "Review what Setup will prepare.",
+      "context": { "scopeDigest": "digest" },
+      "actions": { "approve": "true", "decline": "null", "pause": "null" }
+    },
+    "windows.ready": {
+      "kind": "boolean", "actor": "client", "copy": "Review the Windows approval for the required tool.",
+      "context": { "tool": "tool", "publisherVerified": "boolean" }, "gate": "publisherVerified",
+      "actions": { "approve": "true", "decline": "null", "pause": "null" }
+    },
+    "choices.review": {
+      "kind": "review", "actor": "client", "copy": "Review your setup choices.",
+      "context": { "choices": "choices", "scopeDigest": "digest", "costRevision": "digest" },
+      "constraint": "choicesRevision",
+      "actions": { "approve": "true", "edit": "null", "pause": "null" }
+    },
+    "setup.name": {
+      "kind": "text", "actor": "client", "copy": "Choose a display name for your Brain.",
+      "context": { "initial": "initialName" },
+      "actions": { "submit": "name", "pause": "null" }
+    },
+    "setup.slug": {
+      "kind": "text", "actor": "client", "copy": "Choose a short name for your Brain.",
+      "context": { "initial": "initialSlug", "reasonCode": "slugReason" },
+      "actions": { "submit": "slug", "pause": "null" }
+    },
+    "setup.ocr": {
+      "kind": "boolean", "actor": "client", "copy": "Choose whether to read scanned PDFs.",
+      "context": { "costRevision": "digest" },
+      "actions": { "submit": "boolean", "pause": "null" }
+    },
+    "folder.select": {
+      "kind": "folder", "actor": "client", "copy": "Choose a folder or continue without local files.",
+      "context": { "selectionId": "nullableId", "label": "nullableLabel" }, "constraint": "selectedFolder",
+      "actions": { "select": "null", "include": "currentSelection", "skip": "null", "pause": "null" }
+    },
+    "folder.include": {
+      "kind": "review", "actor": "client", "copy": "Review the selected folder and its subfolders.",
+      "context": { "selectionId": "id", "includesSubfolders": "true" },
+      "actions": { "approve": "true", "edit": "null", "decline": "null", "pause": "null" }
+    },
+    "folder.skip": {
+      "kind": "boolean", "actor": "client", "copy": "Continue setup without local files.",
+      "context": {},
+      "actions": { "skip": "true", "edit": "null", "pause": "null" }
+    },
+    "creation.approve": {
+      "kind": "review", "actor": "client", "copy": "Review what Setup will create for the selected account.",
+      "context": { "accountId": "id", "choicesDigest": "digest", "scopeDigest": "digest" },
+      "actions": { "approve": "true", "decline": "null", "pause": "null" }
+    },
+    "retry.proof": {
+      "kind": "review", "actor": "installer", "copy": "Review the evidence before resuming setup.",
+      "context": { "checkpointClass": "checkpointClass", "planDigest": "digest" }, "gate": "technicalReview",
+      "actions": { "reviewed-continue": "true", "help": "null", "pause": "null" }
+    },
+    "retry.record": {
+      "kind": "review", "actor": "installer", "copy": "Review the saved setup record before continuing.",
+      "context": { "checkpointClass": "checkpointClass", "planDigest": "digest" }, "gate": "technicalReview",
+      "actions": { "reviewed-continue": "true", "help": "null", "pause": "null" }
+    },
+    "cloudflare.adopt": {
+      "kind": "boolean", "actor": "client", "copy": "Confirm the account to use when resuming setup.",
+      "context": { "accountId": "id", "authAttempt": "id" },
+      "actions": { "approve": "true", "decline": "null", "pause": "null" }
+    },
+    "cloudflare.refresh": {
+      "kind": "boolean", "actor": "client", "copy": "Choose whether to reconnect the selected account.",
+      "context": { "accountId": "id", "authAttempt": "id" },
+      "actions": { "approve": "true", "decline": "null", "pause": "null" }
+    },
+    "cloudflare.account": {
+      "kind": "opaque choice", "actor": "client", "copy": "Choose the account Setup should use.",
+      "context": { "authAttempt": "id", "choices": "accountChoices", "page": "sequence", "totalPages": "sequence" },
+      "constraint": "accountPage",
+      "actions": { "submit": "listedChoice", "page": "listedPage", "switch": "null", "pause": "null" }
+    },
+    "cloudflare.paid": {
+      "kind": "review", "actor": "client", "copy": "Confirm the plan shown for your selected account.",
+      "context": { "accountId": "id", "label": "label", "authAttempt": "id", "costRevision": "digest" },
+      "actions": { "paid": "true", "free": "null", "decline": "null", "switch": "null", "pause": "null" }
+    },
+    "slug.collision": {
+      "kind": "text", "actor": "client", "copy": "Choose another short name for your Brain.",
+      "context": { "initial": "initialSlug", "reasonCode": "slugReason" },
+      "actions": { "submit": "slug", "pause": "null" }
+    },
+    "smoke.approve": {
+      "kind": "review", "actor": "client", "copy": "Review the public test note and its usage cost.",
+      "context": { "scopeDigest": "digest", "costRevision": "digest" },
+      "actions": { "approve": "true", "decline": "null", "pause": "null" }
+    },
+    "host.approve": {
+      "kind": "review", "actor": "client", "copy": "Review the address verified for your account.",
+      "context": { "accountId": "id", "hostname": "hostname", "planDigest": "digest" },
+      "actions": { "approve": "true", "decline": "null", "pause": "null" }
+    },
+    "passkey.choice": {
+      "kind": "status action", "actor": "client", "copy": "Create your passkey now or save this step for later.",
+      "context": { "hostname": "hostname" },
+      "actions": { "open": "null", "later": "null", "pause": "null" }
+    },
+    "passkey.start": {
+      "kind": "status action", "actor": "client", "copy": "Open the passkey setup for your Brain.",
+      "context": { "hostname": "hostname", "attempt": "id" },
+      "actions": { "open": "null", "pause": "null" }
+    },
+    "model.choice": {
+      "kind": "opaque choice", "actor": "client", "copy": "Choose the built-in option or request a paid answer model.",
+      "context": { "costRevision": "digest" },
+      "actions": { "skip": "builtIn", "submit": "paidRequested", "pause": "null" }
+    },
+    "connection.preview": {
+      "kind": "review", "actor": "client", "copy": "Review the proposed connection changes.",
+      "context": { "manifestIdentity": "digest", "previewDigest": "digest", "summary": "connectionChanges" },
+      "actions": { "approve": "true", "decline": "null", "pause": "null" }
+    },
+    "connection.replace": {
+      "kind": "review", "actor": "client", "copy": "Review the replacement connection.",
+      "context": { "manifestIdentity": "digest", "previewDigest": "digest", "summary": "connectionChanges" },
+      "actions": { "approve": "true", "decline": "null", "pause": "null" }
+    },
+    "source.review": {
+      "kind": "review", "actor": "client", "copy": "Review the data that will be loaded from this source.",
+      "context": { "sourceId": "sourceId", "scopeDigest": "digest", "previewRevision": "revision", "count": "nullableCount", "from": "nullableDate", "through": "nullableDate", "costRevision": "digest" },
+      "constraint": "sourceDateOrder",
+      "actions": { "approve": "true", "decline": "null", "pause": "null" }
+    },
+    "answer.check": {
+      "kind": "review", "actor": "client", "copy": "Check your first answer against the source you reviewed.",
+      "context": { "answerReceipt": "id", "sourceReceipt": "id" },
+      "actions": { "matched": "true", "needs-help": "null", "pause": "null" }
+    },
+    "doctor.action": {
+      "kind": "status action", "actor": "client", "copy": "Review the next step in the tool check.",
+      "context": { "toolVersion": "build", "stateId": "actionId" }, "gate": "doctorState",
+      "actions": { "approve": "true", "decline": "null", "pause": "null" }
+    },
+    "help.send": {
+      "kind": "status action", "actor": "client", "copy": "Send the setup help note.",
+      "context": { "noteVersion": "revision", "reasonCode": "reason" }, "localOnly": true,
+      "actions": { "send": "null", "cancel": "null" }
+    }
+  },
+  "actionOutcomes": {
+    "decline": "declined", "free": "declined", "cancel": "declined",
+    "pause": "paused", "help": "paused", "needs-help": "paused"
+  },
+  "approvalActions": ["approve", "paid", "reviewed-continue"]
+}

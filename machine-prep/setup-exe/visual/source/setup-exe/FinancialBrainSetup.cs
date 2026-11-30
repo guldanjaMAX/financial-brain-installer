@@ -7,6 +7,8 @@ using System.Text;
 [assembly: AssemblyCompany("Financial Brain LLC")]
 [assembly: AssemblyProduct("Financial Brain Setup")]
 [assembly: AssemblyTitle("Financial Brain Setup")]
+#if TEXT_ONLY
+// Only the explicit console compatibility build compiles this entry point.
 internal static class LegacyProgram
 {
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
@@ -78,3 +80,4 @@ internal static class LegacyProgram
         }
     }
 }
+#endif

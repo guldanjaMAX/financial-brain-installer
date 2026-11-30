@@ -6,24 +6,25 @@ const flow=JSON.parse(fs.readFileSync(path.join(root,'ui/flow.json'))),states=JS
 let passed=0,failed=0;
 function test(name,fn){try{fn();passed++;console.log('PASS '+name);}catch(e){failed++;console.log('FAIL '+name+': '+e.message);}}
 const event=id=>states.find(e=>e.step===id);
-const current=e=>ui.render(flow,e).match(/<li class="task current"[^>]*>[\s\S]*?<span class="task-text">([^<]+)/)?.[1];
-test('bank and records use honest current stages',()=>{
+const current=e=>ui.stepsFor(flow).find(step=>step.id===flow.screens[e.step].progressStage)?.label;
+test('solo records use explicitly supported sources',()=>{
  assert.equal(current(event('connect-claude')),'Connect Claude');
- for(const id of ['bank','bank-wait','history'])assert.equal(current(event(id)),'Connect your bank and add its history',id);
- assert.equal(current(event('documents')),'Add your documents');assert.equal(current(event('email')),'Add your email');
+ for(const id of ['bank','bank-wait','history']) assert.ok(!flow.storyboard.includes(id));
+ assert.ok(flow.solo['source-status']);
+ assert.ok(flow.solo['source.review']);
 });
 test('records sequence never loses ticks and ready requires every record stage',()=>{
  let previous=[],fraction=0;
- for(const id of ['connect-claude','launcher-done','bank','bank-wait','walk-away','history','network','resumed','documents','email','done']){
+ for(const id of ['connect-claude','launcher-done','documents','email','done']){
   const e=event(id);assert.equal(ui.validate(flow,e),true,id);assert.ok(previous.every(x=>e.completed.includes(x)),id);previous=e.completed;
   const next=e.completed.length/ui.stepsFor(flow,flow.screens[id]).length;assert.ok(next>=fraction,id+' progress fraction');fraction=next;
  }
  const ready=event('done');assert.equal(ui.validate(flow,ready),true);
- assert.ok(ready.completed.includes('bank'));
+ assert.ok(!ready.completed.includes('bank'));
  for(const id of ready.completed)assert.equal(ui.validate(flow,{...ready,completed:ready.completed.filter(x=>x!==id)}),false,id);
 });
-test('all 36 fixtures match declared completions and their current stage',()=>{
- assert.equal(states.length,36);
+test('all 33 supported fixtures match declared completions and their current stage',()=>{
+ assert.equal(states.length,33);
  for(const e of states){const s=flow.screens[e.step];assert.deepEqual(e.completed,s.previewCompleted);assert.equal(ui.validate(flow,e),true,e.step);
   if(e.step==='welcome'||e.state==='stop')continue;
   const html=ui.render(flow,e),stage=ui.stepsFor(flow,s).find(t=>t.id===s.progressStage);
@@ -31,12 +32,11 @@ test('all 36 fixtures match declared completions and their current stage',()=>{
   else assert.equal(current(e),undefined,e.step);
  }
 });
-test('consent comes before welcome reassurance and long stage lists',()=>{
+test('welcome rehearsal makes consent available above next-step details',()=>{
  const h=ui.render(flow,event('welcome'));
- assert.ok(h.indexOf('data-action="continue"')>h.indexOf('welcome-eligibility'));
- for(const text of ['class="hero-split"','class="trust"','class="installer-details"'])assert.ok(h.indexOf('data-action="continue"')<h.indexOf(text),text);
- const ready=ui.render(flow,event('ready'));assert.ok(ready.indexOf('data-action="continue"')<ready.indexOf('class="card"'));
- const bank=ui.render(flow,event('bank'));assert.match(bank,/<details class="stage-details"><summary>Show all stages<\/summary>/);assert.match(bank,/5 \/ 8/);
+ assert.ok(h.indexOf('data-action="continue"') > h.indexOf('screen-title'));
+ assert.ok(h.indexOf('data-action="continue"') < h.indexOf('class="next-step"'));
+ assert.equal(flow.solo['setup.welcome'].actions.approve,'Set up my Brain');
 });
 const host=fs.readFileSync(path.join(root,'source/setup-exe/VisualHost.cs'),'utf8');
 const script=host.match(/ExecuteScriptAsync\("(JSON.stringify[^\n]+)"\);/)[1];

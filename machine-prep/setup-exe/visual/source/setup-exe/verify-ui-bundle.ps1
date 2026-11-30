@@ -18,7 +18,8 @@ $meta=$assembly.GetManifestResourceStream('bundle.manifest.json')
 if(-not $meta){throw 'READBACK_MANIFEST_MISSING'}
 $reader=New-Object IO.StreamReader($meta,[Text.Encoding]::UTF8)
 try {$manifest=$reader.ReadToEnd() | ConvertFrom-Json}finally{$reader.Dispose()}
-$expected=@('ui/index.html','ui/app.css','ui/app.js','ui/flow.json','setup.ps1','visual-bridge.ps1','update.ps1','engine-observer.ps1','engine-hooks.json','visual-numbered.ps1','engine/setup.ps1','VisualHost.dll','Microsoft.Web.WebView2.Core.dll','Microsoft.Web.WebView2.WinForms.dll','WebView2Loader.dll')
+$expected=@('ui/index.html','ui/app.css','ui/app.js','ui/setup-forms.js','ui/flow.json','setup-control.ps1','contracts/setup-control-v2.json','contracts/setup-catalog-v2.json','contracts/reference.cjs','contracts/vectors.json','setup.ps1','visual-bridge.ps1','update.ps1','engine-observer.ps1','engine-hooks.json','visual-numbered.ps1','engine/setup.ps1','VisualHost.dll','Microsoft.Web.WebView2.Core.dll','Microsoft.Web.WebView2.WinForms.dll','WebView2Loader.dll')
+$expected+=@('ui/media/claude-authorize-poster.png','ui/media/claude-authorize.webp','ui/media/claude-poster.png','ui/media/claude-wait-poster.png','ui/media/claude-wait.webp','ui/media/claude.webp','ui/media/download-warning-poster.png','ui/media/download-warning.webp','ui/media/google-poster.png','ui/media/google-wait-poster.png','ui/media/google-wait.webp','ui/media/google-warning-continue-poster.png','ui/media/google-warning-continue.webp','ui/media/google.webp','ui/media/passkey-poster.png','ui/media/passkey-wait-poster.png','ui/media/passkey-wait.webp','ui/media/passkey.webp','ui/media/plan-check-poster.png','ui/media/plan-check.webp','ui/media/plan-upgrade-poster.png','ui/media/plan-upgrade.webp','ui/media/ready-poster.png','ui/media/ready.webp','ui/media/windows-poster.png','ui/media/windows.webp','ui/popup-loops.js')
 $actual=@($manifest.PSObject.Properties | ForEach-Object {$_.Name})
 if($actual.Count -ne $expected.Count -or @(Compare-Object $expected $actual -CaseSensitive).Count -ne 0){throw 'READBACK_ALLOWLIST'}
 $zip=$assembly.GetManifestResourceStream('bundle.zip')
@@ -33,7 +34,7 @@ try {
   $stream=$entry.Open()
   try {$hash=Hash-Stream $stream}finally{$stream.Dispose()}
   if($hash -cne $manifest.PSObject.Properties[$name].Value){throw 'READBACK_MANIFEST_HASH'}
-  $source=if($name.StartsWith('ui/')){Join-Path $SourceRoot $name}else{Join-Path $PSScriptRoot $name}
+  $source=if(($name.StartsWith('ui/') -or $name.StartsWith('contracts/'))){Join-Path $SourceRoot $name}else{Join-Path $PSScriptRoot $name}
   if($name -notmatch '\.dll$' -and (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash.ToLowerInvariant() -cne $hash){throw 'READBACK_SOURCE_HASH'}
  }
 } finally {$archive.Dispose();$zip.Dispose()}

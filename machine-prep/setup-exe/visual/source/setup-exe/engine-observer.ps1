@@ -5,8 +5,10 @@ function Get-VisualEngineScript([string]$File) {
     $plan=Get-Content -LiteralPath (Join-Path $env:BRAIN_SETUP_SESSION 'engine-hooks.json') -Raw -Encoding UTF8 | ConvertFrom-Json
     $name=[IO.Path]::GetFileName($File)
     $entry=$plan.files.PSObject.Properties[$name]
-    if ($null -eq $entry) { throw 'VISUAL_ENGINE_FILE_UNKNOWN' }
+    if ($null -eq $entry -or $entry.Name -cne $name -or $plan.schema -ne 1) { throw 'VISUAL_ENGINE_FILE_UNKNOWN' }
     $spec=$entry.Value
+    # Do not substitute the archive's observed checksum for the release pin.
+    if ([string]$spec.sha256 -cnotmatch '\A[a-f0-9]{64}\z') { throw 'VISUAL_ENGINE_SOURCE_CHANGED' }
     if ((Get-FileHash -LiteralPath $File -Algorithm SHA256).Hash.ToLowerInvariant() -cne $spec.sha256) { throw 'VISUAL_ENGINE_SOURCE_CHANGED' }
     $text=[IO.File]::ReadAllText($File).Replace("`r`n","`n")
     foreach ($hook in $spec.hooks) {
@@ -44,6 +46,7 @@ function Restore-VisualNumberedStage([int]$Number) {
     }
 }
 function Show-VisualStop {
-    # Fixed copy only. The unchanged engine saves and opens its actual note in the native window.
+    Close-SetupControl
+    # Fixed progress only. The native host retains ownership of visible help.
     try { $null=Write-VisualEvent 'stop' } catch { Write-Host 'Setup is paused. Keep the setup window open for your installer and its help note.' }
 }

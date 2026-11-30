@@ -17,6 +17,7 @@ $script:Results=New-Object 'System.Collections.Generic.List[object]'
 function Skip-Stage([string]$Name,[string]$Reason){$script:Results.Add([pscustomobject]@{stage=$Name;status='SKIP';reason=$Reason});Write-Host ('SKIP '+$Name+': '+$Reason)}
 try {
  $null=Run-Stage 'parse-ps51' (Join-Path $Root 'tests/parser-self-test.ps1') @('-Root',$Root)
+ $null=Run-Stage 'zero-prework-native' (Join-Path $Root 'tests/zero-prework-native-self-test.ps1') @('-Output',(Join-Path $Output 'zero-prework-native'))
  foreach($test in @('protocol-self-test.ps1','update-self-test.ps1','engine-visual-self-test.ps1','sdk-self-test.ps1','package-lock-self-test.ps1','ci-policy-self-test.ps1')){
   $null=Run-Stage $test.Replace('.ps1','') (Join-Path $Root ('tests/'+$test)) @('-Root',$Root)
  }
@@ -54,7 +55,7 @@ try {
  [ordered]@{schema=1;status=$status;sourceSha=$env:GITHUB_SHA;runId=$env:GITHUB_RUN_ID;psVersion=$PSVersionTable.PSVersion.ToString();compiler='Framework64/v4.0.30319/csc.exe';releaseEvidence=$false;stages=@($script:Results.ToArray())} | ConvertTo-Json -Depth 6 | Set-Content (Join-Path $Output 'summary.json') -Encoding UTF8
  $lines=@(('Result: '+$status),'','Unsigned visual CI using synthetic fixtures. No signing, setup, account operations or release approval.','','| Stage | Result |','| --- | --- |')
  foreach($row in $script:Results){$lines+=('| '+$row.stage+' | '+$row.status+' |')}
- $lines+=@('','A skipped or missing stage makes the overall result FAIL. Expect 15 PASS stages and 144 real WebView2 PNGs.','The existing 13-stage product smoke remains a separate signed-candidate gate; it is not these 15 CI stages.')
+ $lines+=@('','A skipped or missing stage makes the overall result FAIL. Expect 16 PASS stages and 144 real WebView2 PNGs.','The existing 13-stage product smoke remains a separate signed-candidate gate; it is not these 16 CI stages.')
  $lines | Set-Content (Join-Path $Output 'summary.md') -Encoding UTF8
 }
 if($status -cne 'PASS'){exit 1}

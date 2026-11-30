@@ -2,48 +2,27 @@
   "schema": 1,
   "files": {
     "setup.ps1": {
-      "sha256": "7a50a05eea284c07da31dd1a9ac40bd368475a2959747e41d6859c82ed1ccbfc",
+      "sha256": "066e5a584a4f05bbe2e5f869a0a8a6a298850220f8a56a6ca294642ac336a1fe",
       "hooks": [
         {
-          "id": "tools",
-          "kind": "before",
-          "anchor": "    Write-Host $Line",
-          "code": "    Write-VisualToolStage $Stage",
-          "count": 1
-        },
-        {
-          "id": "welcome",
-          "kind": "before",
-          "anchor": "    if (-not (Show-YesNo 'This will install Node, Git and Claude Code and set up Financial Brain on this computer, including its local skill, bootstrap and PATH settings. This is your first Brain here, with no existing or interrupted setup. OK?')) { throw 'PREPARATION_NOT_APPROVED' }",
-          "code": "    if (-not (Confirm-VisualAction 'welcome')) { throw 'PREPARATION_NOT_APPROVED' }",
-          "count": 1
-        },
-        {
-          "id": "windows-ready",
+          "id": "claude-status",
           "kind": "after",
-          "anchor": "function Confirm-WindowsReady {",
-          "code": "    if (-not (Confirm-VisualAction 'ready')) { throw 'WINDOWS_NOT_READY' }",
+          "anchor": "function Invoke-ClaudeAuthStatus([string]$Claude) {",
+          "code": "    if ($env:BRAIN_SETUP_SESSION) { return (Get-VisualClaudeAuthStatus $Claude) }",
           "count": 1
         },
         {
-          "id": "claude-auth",
-          "kind": "before",
-          "anchor": "        Confirm-Private 'Sign in to Claude in the browser window that just opened, then come back here.'",
-          "code": "        $null=Write-VisualEvent 'claude'",
-          "count": 1
-        },
-        {
-          "id": "claude-auth-wait",
-          "kind": "before",
-          "anchor": "            $process=Start-Process -FilePath $Claude -ArgumentList 'auth login' -NoNewWindow -Wait -PassThru",
-          "code": "            $null=Write-VisualEvent 'claude-wait'",
-          "count": 1
-        },
-        {
-          "id": "number-one-forward",
+          "id": "tools",
           "kind": "forward",
-          "anchor": "    $process=Start-Process -FilePath $powershell -ArgumentList ('-NoLogo -NoProfile -STA -ExecutionPolicy Bypass -File \"'+$launcher+'\" -SetupConsent') -WorkingDirectory $kit -NoNewWindow -Wait -PassThru",
-          "code": "    $process=Start-Process -FilePath $powershell -ArgumentList ('-NoLogo -NoProfile -STA -ExecutionPolicy Bypass -File \"'+(Join-Path $env:BRAIN_SETUP_SESSION 'visual-numbered.ps1')+'\" -Engine \"'+$launcher+'\" -SetupConsent') -WorkingDirectory $kit -NoNewWindow -Wait -PassThru",
+          "anchor": "    Write-Host $Line",
+          "code": "    if ($env:BRAIN_SETUP_SESSION) { Write-VisualToolStage $Stage } else { Write-Host $Line }",
+          "count": 1
+        },
+        {
+          "id": "git-location",
+          "kind": "forward",
+          "anchor": "    Write-Host ('Git found: '+$script:GitLocation+'.')",
+          "code": "    if (-not $env:BRAIN_SETUP_SESSION) { Write-Host ('Git found: '+$script:GitLocation+'.') }",
           "count": 1
         },
         {
@@ -59,24 +38,17 @@
           "anchor": "    Open-NumberOne $kit",
           "code": "    $null=Write-VisualEvent 'launcher-done'",
           "count": 1
-        },
-        {
-          "id": "setup-stop",
-          "kind": "after",
-          "anchor": "function Write-StopNote {",
-          "code": "    Show-VisualStop",
-          "count": 1
         }
       ]
     },
     "start.ps1": {
-      "sha256": "aeb442c0da6ab6e6e7fce6b50430317ae32719b5e52e6f54eec25117661249bd",
+      "sha256": "b303eb3b92f4c9318a3a0d5d198125f67ff4a2817379d57c6abac03adf92c70e",
       "hooks": [
         {
-          "id": "preparation-stop",
+          "id": "claude-status",
           "kind": "after",
-          "anchor": "function Stop-Launch([string]$Next) {",
-          "code": "    Show-VisualStop",
+          "anchor": "function Invoke-ClaudeAuthStatus([string]$Claude) {",
+          "code": "    if ($env:BRAIN_SETUP_SESSION) { return (Get-VisualClaudeAuthStatus $Claude) }",
           "count": 1
         },
         {
@@ -85,54 +57,12 @@
           "anchor": "function Resume-Preparation([string]$Folder,[string]$Source,[scriptblock]$Continue) {",
           "code": "    $null=Write-VisualEvent 'resume-review'",
           "count": 1
-        },
-        {
-          "id": "numbered-resume-forward",
-          "kind": "forward",
-          "anchor": "            & (Join-Path $source 'steps.ps1') -Step ([Math]::Min($resume.First,4)) -ClaudeModel $Model",
-          "code": "            & (Get-VisualEngineScript (Join-Path $source 'steps.ps1')) -Step ([Math]::Min($resume.First,4)) -ClaudeModel $Model",
-          "count": 1
-        },
-        {
-          "id": "numbered-fresh-forward",
-          "kind": "forward",
-          "anchor": "    & (Join-Path $source 'steps.ps1') -Step 2 -ClaudeModel $Model",
-          "code": "    & (Get-VisualEngineScript (Join-Path $source 'steps.ps1')) -Step 2 -ClaudeModel $Model",
-          "count": 1
         }
       ]
     },
     "steps.ps1": {
-      "sha256": "fb355b7cf286de2ec81d17059641edfb00856fa81d54c7fd17123d28a971a49a",
+      "sha256": "dc8a3d2d0fa0e8e5b3a5118cd44e0e24a98a605d9fdc2101d9cf29622e2ecca7",
       "hooks": [
-        {
-          "id": "start-definitions-forward",
-          "kind": "forward",
-          "anchor": ". (Join-Path $PSScriptRoot 'start.ps1') -FunctionsOnly -Model $ClaudeModel",
-          "code": ". (Get-VisualEngineScript (Join-Path $PSScriptRoot 'start.ps1')) -FunctionsOnly -Model $ClaudeModel",
-          "count": 1
-        },
-        {
-          "id": "folder",
-          "kind": "after",
-          "anchor": "function Select-SourceFolder {",
-          "code": "    $null=Write-VisualEvent 'folder'",
-          "count": 1
-        },
-        {
-          "id": "cloudflare-readiness",
-          "kind": "before",
-          "anchor": "    $script:Reached.Add('setup-command')",
-          "code": "    if (-not (Confirm-VisualAction 'cloudflare')) { throw 'SETUP_NOT_APPROVED' }",
-          "count": 1
-        },
-        {
-          "id": "create",
-          "kind": "before",
-          "anchor": "    & $RunCommand $arguments",
-          "code": "    $null=Write-VisualEvent 'create'",
-          "count": 1
-        },
         {
           "id": "first-check-wait",
           "kind": "after",
@@ -155,38 +85,10 @@
           "count": 1
         },
         {
-          "id": "passkey",
-          "kind": "after",
-          "anchor": "    $script:Reached.Add('passkey-choice')",
-          "code": "        $null=Write-VisualEvent 'passkey'",
-          "count": 1
-        },
-        {
-          "id": "passkey-wait",
-          "kind": "before",
-          "anchor": "    $choice = Show-PasskeyChoice\n    if ($choice -ceq 'later') { Save-PasskeyLater; return }\n    if ($choice -cne 'verified')",
-          "code": "        $null=Write-VisualEvent 'passkey-wait'",
-          "count": 1
-        },
-        {
-          "id": "verify",
-          "kind": "before",
-          "anchor": "    Invoke-BrainCommand @('technician', $script:Manifest, '--intent', 'existing_this_computer', '--run', 'verify')",
-          "code": "    $null=Write-VisualEvent 'check'",
-          "count": 1
-        },
-        {
           "id": "google",
           "kind": "after",
           "anchor": "function Invoke-GoogleStep([string]$Folder, [scriptblock]$RunCommand) {",
           "code": "    $null=Write-VisualEvent 'google'",
-          "count": 1
-        },
-        {
-          "id": "google-wait",
-          "kind": "after",
-          "anchor": "    Confirm-Private 'Google will open. Client: choose your approved account and approve the stated access yourself (about 5 to 15 minutes; administrator preparation may take longer).'",
-          "code": "    $null=Write-VisualEvent 'google-wait'",
           "count": 1
         },
         {
@@ -197,32 +99,46 @@
           "count": 1
         },
         {
-          "id": "create-complete",
-          "kind": "after",
-          "anchor": "        Save-Stage 'NUMBER-2-DONE.txt'",
-          "code": "        $null=Write-VisualEvent 'check' 'create'",
-          "count": 1
-        },
-        {
           "id": "google-complete",
           "kind": "after",
           "anchor": "        Save-Stage 'GOOGLE-CONNECTED.txt'",
           "code": "        $null=Write-VisualEvent 'google' 'google'",
-          "count": 1
+          "count": 2
         },
         {
           "id": "claude-complete",
           "kind": "after",
           "anchor": "        Save-Stage 'CLAUDE-CONNECTED.txt'",
           "code": "        $null=Write-VisualEvent 'connect-claude' 'claude'",
-          "count": 1
+          "count": 2
         },
         {
           "id": "validated-resume-completion",
-          "kind": "after",
-          "anchor": "{ throw 'STAGE_STATE_UNRECOGNIZED' }\n            }",
+          "kind": "before",
+          "anchor": "            continue\n        }\n        & $RunStage $number",
           "code": "            Restore-VisualNumberedStage $number",
           "count": 1
+        },
+        {
+          "count": 1,
+          "code": "        $null=Write-VisualEvent 'create'",
+          "id": "create-progress",
+          "anchor": "        Invoke-SetupCommand $script:SetupSavedState.arguments",
+          "kind": "before"
+        },
+        {
+          "count": 2,
+          "code": "        $null=Write-VisualEvent 'check' 'create'",
+          "id": "create-complete",
+          "anchor": "        Save-Stage 'NUMBER-2-DONE.txt'",
+          "kind": "after"
+        },
+        {
+          "count": 1,
+          "code": "    $null=Write-VisualEvent 'passkey'",
+          "id": "passkey-progress",
+          "anchor": "function Finish-VisualCreation {",
+          "kind": "after"
         }
       ]
     }

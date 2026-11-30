@@ -9,49 +9,23 @@
     "estimateBasis": "Planning estimate, not a measured install. Remaining minutes update only at engine events."
   },
   "copy": {
-    "unmeasured": "Allow about two hours, plus account waits",
-    "measured": "About {minutes} minutes total",
-    "welcomeBold": "Your installer handles setup. You approve your files, connections and private choices.",
+    "unmeasured": "About 2 hr + account waits",
     "phases": [
       "Get ready",
       "Your approvals",
       "Finish setup"
     ],
     "continue": "Continue",
-    "cancel": "Pause setup",
-    "consent": "Set up my Brain",
-    "private": "Your turn: pause sharing, recording and remote control for passwords, codes, account choices, payments and passkeys. Share again after private screens close.",
+    "cancel": "Pause",
     "version": "Setup {version}",
-    "footer": "Keep this window open during setup.",
-    "terminalTitle": "Your installer guides this step",
-    "terminal": "Your installer guides the setup questions in the original setup window. Private choices and approvals are your turn, with sharing, recording and remote control paused.",
-    "preview": "Offline review fixture. No installation or sign-ins. Some screens require product hooks.",
-    "progress": "Completed setup stages",
-    "stopped": "Setup is paused. Your installer will help with the next step.",
-    "waiting": "Waiting for setup.",
-    "hostKeepOpen": "Keep both setup windows open until your installer confirms the next step.",
-    "hostPaused": "Setup paused before it finished. Keep both setup windows open while your installer reviews the help note. If the help note could not be saved, keep both setup windows open for your installer.",
-    "hostDidNotStart": "Setup has not started. Keep both setup windows open while your installer reviews the help note. If the help note could not be saved, keep both setup windows open for your installer.",
-    "hostProgressPaused": "The progress display stopped updating. Keep both setup windows open while your installer reviews the help note. If the help note could not be saved, keep both setup windows open for your installer.",
-    "detailsTitle": "Installer details",
-    "preparationDetails": "Your installer prepares the tools and setup files. You approve your files and connections; sign-ins, payments and passkeys are your private turn. This prepares Node, Git and Claude Code and sets up Financial Brain, including its local skill, bootstrap and PATH settings. Continue only for your first Brain here, with no existing or interrupted setup. Request certificate from your installer.",
-    "welcomeEligibility": "For your first setup on this computer. If setup has already started, your installer will review where it stopped.",
-    "helpNote": "The help note explains what happened. It opens in Notepad and is saved on your Desktop, or in Documents if needed. Please send this to your installer. If the help note could not be saved or did not open, keep both setup windows open for your installer."
+    "footer": "Keep Setup open.",
+    "preview": "Offline fixture",
+    "hostKeepOpen": "Keep Financial Brain Setup open.",
+    "hostPaused": "Setup paused. Get help.",
+    "hostDidNotStart": "Setup needs help to start.",
+    "hostProgressPaused": "Checking the connection. Get help if needed."
   },
-  "badges": [
-    {
-      "label": "Apple-verified developer",
-      "platform": "macos"
-    },
-    {
-      "label": "Microsoft-verified publisher",
-      "platform": "windows"
-    },
-    {
-      "label": "$1M tech E&O + cyber insurance",
-      "platform": "all"
-    }
-  ],
+  "badges": [],
   "trust": [],
   "steps": [
     {
@@ -99,10 +73,7 @@
     "google-wait",
     "passkey",
     "passkey-wait",
-    "bank",
-    "bank-wait",
     "walk-away",
-    "history",
     "network",
     "resumed",
     "documents",
@@ -112,9 +83,9 @@
   ],
   "screens": {
     "welcome": {
-      "title": "Let's set up your Brain.",
-      "intro": "Your installer guides setup. Allow about two hours, plus account waits.",
-      "message": "We'll prepare this computer and connect only the services you approve.",
+      "title": "Set up your Brain",
+      "intro": "",
+      "message": "Choose your options, then review the costs.",
       "phase": 0,
       "state": "handoff",
       "minutes": null,
@@ -124,67 +95,78 @@
       ],
       "support": "engine",
       "boundary": "setup.ps1 Invoke-Setup merged preparation consent",
-      "terminal": false,
       "progressStage": "tools",
       "allowedCompleted": [],
-      "previewCompleted": []
+      "previewCompleted": [],
+      "actor": "client",
+      "time": "Plan for 120 min + account waits",
+      "next": "",
+      "replacementKey": "setup.welcome"
     },
     "node": {
-      "title": "Preparing the first tool.",
-      "intro": "Installer's turn. About 6 minutes for tools and Claude sign-in together.",
-      "message": "Setup is preparing a required tool. Your installer will let you know if Windows needs your approval.",
+      "title": "Preparing a setup tool",
+      "intro": "",
+      "message": "Setup is preparing a required tool.",
       "phase": 0,
       "state": "running",
       "minutes": null,
       "actions": [],
       "support": "engine",
       "boundary": "setup.ps1 Write-Step node",
-      "terminal": false,
       "progressStage": "tools",
       "allowedCompleted": [],
-      "previewCompleted": []
+      "previewCompleted": [],
+      "actor": "setup",
+      "time": "About 6 min + sign-in",
+      "next": "",
+      "replacementKey": "prepare"
     },
     "git": {
-      "title": "Preparing the next tool.",
-      "intro": "Installer's turn. Part of the same preparation step, about 6 minutes including Claude sign-in.",
-      "message": "Setup is preparing the next required tool. Your installer will let you know if Windows needs your approval.",
+      "title": "Preparing a setup tool",
+      "intro": "",
+      "message": "Setup is preparing a required tool.",
       "phase": 0,
       "state": "running",
       "minutes": null,
       "actions": [],
       "support": "engine",
       "boundary": "setup.ps1 Write-Step git",
-      "terminal": false,
       "progressStage": "tools",
       "allowedCompleted": [],
-      "previewCompleted": []
+      "previewCompleted": [],
+      "actor": "setup",
+      "time": "About 6 min + sign-in",
+      "next": "",
+      "replacementKey": "prepare"
     },
     "tool-claude": {
-      "title": "Getting Claude ready.",
-      "intro": "Installer's turn. Part of the same preparation step, about 6 minutes including Claude sign-in.",
-      "message": "Setup is preparing Claude. Your installer will hand control back when it is time for your private sign-in.",
+      "title": "Preparing your chat tool",
+      "intro": "",
+      "message": "Setup is preparing your Claude tools.",
       "phase": 0,
       "state": "running",
       "minutes": null,
       "actions": [],
       "support": "engine",
       "boundary": "setup.ps1 Write-Step claude",
-      "terminal": false,
       "progressStage": "tools",
       "allowedCompleted": [],
-      "previewCompleted": []
+      "previewCompleted": [],
+      "actor": "setup",
+      "time": "About 6 min + sign-in",
+      "next": "",
+      "replacementKey": "prepare"
     },
     "kit": {
-      "title": "Checking your setup files.",
-      "intro": "Installer's turn. This file check has not been timed.",
-      "message": "Setup is getting the files it needs and checking them before continuing.",
+      "title": "Checking setup files",
+      "intro": "",
+      "message": "Setup is checking your installation files.",
       "phase": 0,
       "state": "running",
       "minutes": null,
       "actions": [],
       "support": "engine",
       "boundary": "setup.ps1 Write-Step kit",
-      "terminal": false,
       "progressStage": "kit",
       "allowedCompleted": [
         "tools",
@@ -192,12 +174,16 @@
       ],
       "previewCompleted": [
         "tools"
-      ]
+      ],
+      "actor": "setup",
+      "time": "About 6 min + sign-in",
+      "next": "",
+      "replacementKey": "prepare"
     },
     "ready": {
-      "title": "Your turn to approve Windows.",
-      "intro": "Your turn. Approval time varies.",
-      "message": "Privately review the Windows approval at this computer. Choose Continue when you are ready.",
+      "title": "Check the Windows prompt",
+      "intro": "",
+      "message": "Check the publisher before opening the Windows prompt.",
       "phase": 0,
       "state": "ready-prompt",
       "minutes": null,
@@ -207,52 +193,60 @@
       ],
       "support": "engine",
       "boundary": "setup.ps1 Confirm-WindowsReady, immediately before existing Windows confirmation",
-      "terminal": false,
       "progressStage": "tools",
       "allowedCompleted": [],
-      "previewCompleted": []
+      "previewCompleted": [],
+      "actor": "client",
+      "time": "Approval varies",
+      "next": "",
+      "replacementKey": "windows.ready"
     },
     "claude": {
-      "title": "Sign in to Claude.",
-      "intro": "Your turn. Tools and Claude sign-in together take about 6 minutes; sign-in may take longer.",
-      "message": "Sign in to Claude privately in the browser, then return to your installer.",
+      "title": "Sign in to Claude",
+      "intro": "",
+      "message": "Sign in privately, then return here.",
       "phase": 1,
       "state": "handoff",
       "minutes": null,
       "actions": [],
       "support": "engine",
       "boundary": "setup.ps1 Ensure-ClaudeSignedIn status=1 before auth login",
-      "terminal": false,
       "progressStage": "tools",
       "allowedCompleted": [],
-      "previewCompleted": []
+      "previewCompleted": [],
+      "actor": "client",
+      "time": "Sign-in varies",
+      "next": "Pause sharing and remote control before private approvals.",
+      "replacementKey": "claude-open"
     },
     "claude-wait": {
-      "title": "Finish signing in to Claude.",
-      "intro": "Your turn. Sign-in time varies within the preparation step.",
-      "message": "Complete the Claude sign-in privately in the browser. Return to your installer when you are signed in.",
+      "title": "Finish Claude sign-in",
+      "intro": "",
+      "message": "Finish signing in, then return here for the check.",
       "phase": 1,
       "state": "handoff",
       "minutes": null,
       "actions": [],
       "support": "engine",
       "boundary": "setup.ps1 immediately before Start-Process auth login",
-      "terminal": false,
       "progressStage": "tools",
       "allowedCompleted": [],
-      "previewCompleted": []
+      "previewCompleted": [],
+      "actor": "client",
+      "time": "Sign-in varies",
+      "next": "Pause sharing and remote control before private approvals.",
+      "replacementKey": "claude-wait"
     },
     "create": {
-      "title": "Creating your Brain.",
-      "intro": "Installer's turn. About 5 to 10 minutes, plus file waits.",
-      "message": "Your installer handles the setup questions with your approval. They will hand control back for private sign-ins, payments and other private choices.",
+      "title": "Creating your Brain",
+      "intro": "",
+      "message": "Keep Setup open; the first-files check starts automatically.",
       "phase": 1,
       "state": "running",
       "minutes": null,
       "actions": [],
       "support": "engine",
       "boundary": "steps.ps1 Invoke-SetupFromPlan immediately before RunCommand",
-      "terminal": true,
       "progressStage": "create",
       "allowedCompleted": [
         "tools",
@@ -261,19 +255,22 @@
       "previewCompleted": [
         "tools",
         "kit"
-      ]
+      ],
+      "actor": "setup",
+      "time": "About 5–10 min + service waits",
+      "next": "",
+      "replacementKey": "create"
     },
     "google": {
-      "title": "Connect your Google account.",
-      "intro": "Your turn. About 5 to 15 minutes.",
-      "message": "Privately approve the agreed Google account and its three read-only permissions. This connects access; your records are added later.",
+      "title": "Connect your Google account",
+      "intro": "",
+      "message": "Review read access to Drive, Gmail and Calendar privately.",
       "phase": 1,
       "state": "handoff",
       "minutes": null,
       "actions": [],
       "support": "engine",
       "boundary": "steps.ps1 Invoke-GoogleStep before its original consent",
-      "terminal": false,
       "progressStage": "google",
       "allowedCompleted": [
         "tools",
@@ -285,19 +282,22 @@
         "tools",
         "kit",
         "create"
-      ]
+      ],
+      "actor": "client",
+      "time": "About 5–15 min",
+      "next": "Pause sharing and remote control before private approvals.",
+      "replacementKey": "google-open"
     },
     "google-wait": {
-      "title": "Finish connecting Google.",
-      "intro": "Your turn. About 5 to 15 minutes for this Google step.",
-      "message": "Finish reviewing the Google permissions privately in the browser. Return to your installer afterward.",
+      "title": "Review Google access",
+      "intro": "",
+      "message": "Approve the account and read access, then return here.",
       "phase": 1,
       "state": "handoff",
       "minutes": null,
       "actions": [],
       "support": "engine",
       "boundary": "steps.ps1 Invoke-GoogleStep before RunCommand",
-      "terminal": false,
       "progressStage": "google",
       "allowedCompleted": [
         "tools",
@@ -309,19 +309,22 @@
         "tools",
         "kit",
         "create"
-      ]
+      ],
+      "actor": "client",
+      "time": "About 5–15 min",
+      "next": "Pause sharing and remote control before private approvals.",
+      "replacementKey": "google-wait"
     },
     "passkey": {
-      "title": "Set up your sign-in.",
-      "intro": "Your turn. About 2 minutes.",
-      "message": "Setup checks Windows Hello first. If your computer needs a PIN, choose Yes to open Sign-in options and set one up. Then confirm your Brain address and choose Create my owner passkey, or choose Set it up later to finish Setup today.",
+      "title": "Create your passkey",
+      "intro": "",
+      "message": "Follow your device’s PIN, fingerprint or security-key prompt privately.",
       "phase": 1,
       "state": "handoff",
       "minutes": null,
       "actions": [],
       "support": "engine",
       "boundary": "steps.ps1 Finish-Creation before passkey command",
-      "terminal": false,
       "progressStage": "create",
       "allowedCompleted": [
         "tools",
@@ -330,19 +333,22 @@
       "previewCompleted": [
         "tools",
         "kit"
-      ]
+      ],
+      "actor": "client",
+      "time": "About 2 min",
+      "next": "Pause sharing and remote control before private approvals.",
+      "replacementKey": "passkey.start"
     },
     "passkey-wait": {
-      "title": "Check your new sign-in.",
-      "intro": "Your turn. About 2 minutes for this sign-in step.",
-      "message": "Follow your device prompt, using your Windows PIN if asked, then test signing in. Then choose Yes if it works, Set it up later, or Stop for help.",
+      "title": "Test your passkey",
+      "intro": "",
+      "message": "Create your passkey, test signing in, then return here.",
       "phase": 1,
       "state": "handoff",
       "minutes": null,
       "actions": [],
       "support": "engine",
       "boundary": "steps.ps1 before original PASSKEY_NOT_VERIFIED confirmation",
-      "terminal": false,
       "progressStage": "create",
       "allowedCompleted": [
         "tools",
@@ -351,19 +357,22 @@
       "previewCompleted": [
         "tools",
         "kit"
-      ]
+      ],
+      "actor": "device",
+      "time": "About 2 min",
+      "next": "Pause sharing and remote control before private approvals.",
+      "replacementKey": "passkey-wait"
     },
     "check": {
-      "title": "Checking your setup.",
-      "intro": "Installer's turn. About 2 minutes; keep sharing, recording and remote control paused.",
-      "message": "Your installer is checking the setup before the next step. Keep both setup windows open.",
+      "title": "Checking your setup",
+      "intro": "",
+      "message": "Keep Setup open; connection review follows automatically.",
       "phase": 2,
       "state": "running",
       "minutes": null,
       "actions": [],
       "support": "engine",
       "boundary": "steps.ps1 Finish-Creation before technician verify",
-      "terminal": false,
       "progressStage": "create",
       "allowedCompleted": [
         "tools",
@@ -373,19 +382,22 @@
       "previewCompleted": [
         "tools",
         "kit"
-      ]
+      ],
+      "actor": "setup",
+      "time": "About 2 min",
+      "next": "",
+      "replacementKey": "check"
     },
     "connect-claude": {
-      "title": "Approve the Claude connection.",
-      "intro": "Your turn. About 2 to 5 minutes; loading afterward varies.",
-      "message": "Privately review the connection in the setup window. Approve only the expected Brain; choose No if it is different.",
+      "title": "Review your Claude connection",
+      "intro": "",
+      "message": "Check this Brain and the changes before connecting.",
       "phase": 1,
       "state": "handoff",
       "minutes": null,
       "actions": [],
       "support": "engine",
       "boundary": "steps.ps1 Invoke-ClaudeStep before mcp-config preview",
-      "terminal": true,
       "progressStage": "claude",
       "allowedCompleted": [
         "tools",
@@ -399,19 +411,22 @@
         "kit",
         "create",
         "google"
-      ]
+      ],
+      "actor": "client",
+      "time": "About 2–5 min",
+      "next": "",
+      "replacementKey": "connection.preview"
     },
     "launcher-done": {
-      "title": "Setup is connected. Next, check your first answer.",
-      "intro": "Installer's turn. Allow 1 minute after reopening Claude; review and loading time vary.",
-      "message": "Claude has opened. Your installer will help approve any remaining sources, check a known answer against its source and explain any records still missing.",
+      "title": "Checking your records",
+      "intro": "",
+      "message": "Available records and remaining loads appear below.",
       "phase": 2,
       "state": "done",
       "minutes": null,
       "actions": [],
       "support": "engine",
       "boundary": "start.ps1 Open-Claude after process launch and completed numbered stages; setup.ps1 after Open-NumberOne returned zero",
-      "terminal": false,
       "progressStage": null,
       "allowedCompleted": [
         "tools",
@@ -427,19 +442,22 @@
         "google",
         "claude"
       ],
-      "requiresAllCompleted": true
+      "requiresAllCompleted": true,
+      "actor": "setup",
+      "time": "Time varies",
+      "next": "",
+      "replacementKey": "source-status"
     },
     "stop": {
-      "title": "Setup paused.",
-      "intro": "Installer's turn. Review time varies.",
-      "message": "Setup stopped before it finished. Your installer will review the help note before you reopen Setup.",
+      "title": "Setup paused",
+      "intro": "",
+      "message": "Keep Setup open and send a help note.",
       "phase": 2,
       "state": "stop",
       "minutes": null,
       "actions": [],
       "support": "engine",
       "boundary": "setup.ps1 catch and bridge-entry catch; original stop note remains authoritative",
-      "terminal": false,
       "progressStage": "create",
       "allowedCompleted": [
         "tools",
@@ -452,19 +470,22 @@
         "tools",
         "kit"
       ],
-      "helpNote": true
+      "helpNote": true,
+      "actor": "client",
+      "time": "Review time varies",
+      "next": "",
+      "replacementKey": "paused"
     },
     "resume-review": {
-      "title": "Checking where setup stopped.",
-      "intro": "Installer's turn. Review time varies.",
-      "message": "Your installer is checking the completed steps before continuing. Keep both setup windows open.",
+      "title": "Checking saved progress",
+      "intro": "",
+      "message": "Keep Setup open while it checks the last completed step.",
       "phase": 1,
       "state": "handoff",
       "minutes": null,
       "actions": [],
       "support": "engine",
       "boundary": "steps.ps1 Invoke-SetupFromPlan Retry branch before original proof gate",
-      "terminal": false,
       "progressStage": "create",
       "allowedCompleted": [
         "tools",
@@ -473,12 +494,16 @@
       "previewCompleted": [
         "tools",
         "kit"
-      ]
+      ],
+      "actor": "setup",
+      "time": "Time varies",
+      "next": "",
+      "replacementKey": "resume-review"
     },
     "cloudflare": {
-      "title": "Get ready to sign in to Cloudflare.",
-      "intro": "Your turn. Sign-in and payment time vary.",
-      "message": "Pause sharing, recording and remote control, then choose Continue when you are ready for private sign-in. The browser will open during the next step. Use the account agreed with your installer.",
+      "title": "Sign in to Cloudflare",
+      "intro": "",
+      "message": "Review access privately, then return here.",
       "phase": 1,
       "state": "handoff",
       "minutes": null,
@@ -488,7 +513,6 @@
       ],
       "support": "engine",
       "boundary": "steps.ps1 Invoke-SetupFromPlan after original setup approval, before the unchanged setup command; readiness only",
-      "terminal": false,
       "progressStage": "create",
       "allowedCompleted": [
         "tools",
@@ -497,19 +521,22 @@
       "previewCompleted": [
         "tools",
         "kit"
-      ]
+      ],
+      "actor": "client",
+      "time": "Sign-in varies",
+      "next": "Pause sharing and remote control before private approvals.",
+      "replacementKey": "cloudflare-open"
     },
     "cloudflare-wait": {
-      "title": "We'll wait right here.",
+      "title": "Finish Cloudflare sign-in",
       "intro": "",
-      "message": "Finish signing in and approving access in the other window.",
+      "message": "Approve access, then return here for the check.",
       "phase": 1,
       "state": "handoff",
       "minutes": null,
       "actions": [],
       "support": "pending-product-hook",
       "boundary": "product callback waiting",
-      "terminal": false,
       "progressStage": "create",
       "allowedCompleted": [
         "tools",
@@ -518,19 +545,22 @@
       "previewCompleted": [
         "tools",
         "kit"
-      ]
+      ],
+      "actor": "client",
+      "time": "Sign-in varies",
+      "next": "Pause sharing and remote control before private approvals.",
+      "replacementKey": "cloudflare-wait"
     },
     "cloudflare-timeout": {
-      "title": "Need a little more time?",
+      "title": "Sign-in needs attention",
       "intro": "",
-      "message": "Take your time. Your installer will check your progress before continuing.",
+      "message": "Keep Setup open and send a help note.",
       "phase": 1,
       "state": "running",
       "minutes": null,
       "actions": [],
       "support": "pending-product-hook",
       "boundary": "product callback timeout and durable-save proof",
-      "terminal": false,
       "progressStage": "create",
       "allowedCompleted": [
         "tools",
@@ -539,19 +569,22 @@
       "previewCompleted": [
         "tools",
         "kit"
-      ]
+      ],
+      "actor": "client",
+      "time": "Review time varies",
+      "next": "",
+      "replacementKey": "provider-paused"
     },
     "account": {
-      "title": "Which account is yours?",
+      "title": "Choose your Cloudflare account",
       "intro": "",
-      "message": "Choose your account in the original setup window with your installer.",
+      "message": "Choose the account that will hold your Brain.",
       "phase": 1,
       "state": "handoff",
       "minutes": null,
       "actions": [],
       "support": "pending-product-hook",
       "boundary": "product account picker; no account list supplied",
-      "terminal": false,
       "progressStage": "create",
       "allowedCompleted": [
         "tools",
@@ -560,19 +593,22 @@
       "previewCompleted": [
         "tools",
         "kit"
-      ]
+      ],
+      "actor": "client",
+      "time": "About 1 min",
+      "next": "",
+      "replacementKey": "cloudflare.account"
     },
     "plan-check": {
-      "title": "One quick check first.",
+      "title": "Does this account show Paid?",
       "intro": "",
-      "message": "Checking that your account has the plan your Brain needs.",
+      "message": "Choose Paid only when Workers & Pages shows Paid.",
       "phase": 1,
       "state": "running",
       "minutes": null,
       "actions": [],
       "support": "pending-product-hook",
       "boundary": "product plan verification starts",
-      "terminal": false,
       "progressStage": "create",
       "allowedCompleted": [
         "tools",
@@ -581,19 +617,22 @@
       "previewCompleted": [
         "tools",
         "kit"
-      ]
+      ],
+      "actor": "client",
+      "time": "About 1 min",
+      "next": "",
+      "replacementKey": "cloudflare.paid"
     },
     "plan-stop": {
-      "title": "Review the account plan.",
+      "title": "Paid plan required",
       "intro": "",
-      "message": "Your installer will help you choose the plan your Brain needs before continuing.",
+      "message": "Keep Setup open and get help with this account’s plan.",
       "phase": 1,
       "state": "stop",
       "minutes": null,
       "actions": [],
       "support": "pending-product-hook",
       "boundary": "product rejected plan; no creation proof required",
-      "terminal": false,
       "progressStage": "create",
       "allowedCompleted": [
         "tools",
@@ -603,270 +642,22 @@
         "tools",
         "kit"
       ],
-      "helpNote": true
-    },
-    "bank": {
-      "title": "Now, your bank.",
-      "intro": "",
-      "message": "Your installer will help you connect your bank. Approve only the accounts you choose.",
-      "phase": 1,
-      "state": "handoff",
-      "minutes": null,
-      "actions": [],
-      "support": "pending-product-hook",
-      "boundary": "not supported: supplied call guide explicitly excludes bank setup",
-      "terminal": false,
-      "progressStage": "bank",
-      "allowedCompleted": [
-        "tools",
-        "kit",
-        "create",
-        "google",
-        "claude",
-        "bank",
-        "documents",
-        "email"
-      ],
-      "previewCompleted": [
-        "tools",
-        "kit",
-        "create",
-        "google",
-        "claude"
-      ],
-      "recordProgress": true
-    },
-    "bank-wait": {
-      "title": "Finish with your bank.",
-      "intro": "",
-      "message": "Your bank sign-in and security checks stay private.",
-      "phase": 1,
-      "state": "handoff",
-      "minutes": null,
-      "actions": [],
-      "support": "pending-product-hook",
-      "boundary": "not supported: bank flow excluded from supplied kit",
-      "terminal": false,
-      "progressStage": "bank",
-      "allowedCompleted": [
-        "tools",
-        "kit",
-        "create",
-        "google",
-        "claude",
-        "bank",
-        "documents",
-        "email"
-      ],
-      "previewCompleted": [
-        "tools",
-        "kit",
-        "create",
-        "google",
-        "claude"
-      ],
-      "recordProgress": true
+      "helpNote": true,
+      "actor": "client",
+      "time": "Review time varies",
+      "next": "",
+      "replacementKey": "plan-stop"
     },
     "walk-away": {
-      "title": "You can step away when approvals finish.",
+      "title": "Loading your records",
       "intro": "",
-      "message": "Your approvals are finished. We’ll take care of the next steps.",
+      "message": "You can step away; keep this PC on and Setup open.",
       "phase": 2,
       "state": "running",
       "minutes": null,
       "actions": [],
       "support": "pending-product-hook",
       "boundary": "product unattended-safe proof missing",
-      "terminal": false,
-      "progressStage": "bank",
-      "allowedCompleted": [
-        "tools",
-        "kit",
-        "create",
-        "google",
-        "claude",
-        "bank",
-        "documents",
-        "email"
-      ],
-      "previewCompleted": [
-        "tools",
-        "kit",
-        "create",
-        "google",
-        "claude"
-      ],
-      "recordProgress": true
-    },
-    "history": {
-      "title": "Your records are on their way.",
-      "intro": "",
-      "message": "Bringing in the bank history you approved.",
-      "phase": 2,
-      "state": "running",
-      "minutes": null,
-      "actions": [],
-      "support": "pending-product-hook",
-      "boundary": "bank import progress missing",
-      "terminal": false,
-      "progressStage": "bank",
-      "allowedCompleted": [
-        "tools",
-        "kit",
-        "create",
-        "google",
-        "claude",
-        "bank",
-        "documents",
-        "email"
-      ],
-      "previewCompleted": [
-        "tools",
-        "kit",
-        "create",
-        "google",
-        "claude"
-      ],
-      "recordProgress": true
-    },
-    "network": {
-      "title": "Connection paused.",
-      "intro": "",
-      "message": "Keep this window open. Your installer will check the connection before continuing.",
-      "phase": 2,
-      "state": "running",
-      "minutes": null,
-      "actions": [],
-      "support": "pending-product-hook",
-      "boundary": "product connection-lost and durable checkpoint events missing",
-      "terminal": false,
-      "progressStage": "bank",
-      "allowedCompleted": [
-        "tools",
-        "kit",
-        "create",
-        "google",
-        "claude",
-        "bank",
-        "documents",
-        "email"
-      ],
-      "previewCompleted": [
-        "tools",
-        "kit",
-        "create",
-        "google",
-        "claude"
-      ],
-      "recordProgress": true
-    },
-    "resumed": {
-      "title": "Connected again.",
-      "intro": "",
-      "message": "The connection is back. Continuing from the last checked step.",
-      "phase": 2,
-      "state": "running",
-      "minutes": null,
-      "actions": [],
-      "support": "pending-product-hook",
-      "boundary": "product reconnected and safe-resume events missing",
-      "terminal": false,
-      "progressStage": "bank",
-      "allowedCompleted": [
-        "tools",
-        "kit",
-        "create",
-        "google",
-        "claude",
-        "bank",
-        "documents",
-        "email"
-      ],
-      "previewCompleted": [
-        "tools",
-        "kit",
-        "create",
-        "google",
-        "claude"
-      ],
-      "recordProgress": true
-    },
-    "documents": {
-      "title": "Making your documents useful.",
-      "intro": "",
-      "message": "Adding the documents you chose so your Brain can help with them.",
-      "phase": 2,
-      "state": "running",
-      "minutes": null,
-      "actions": [],
-      "support": "pending-product-hook",
-      "boundary": "document ingestion progress missing",
-      "terminal": false,
-      "progressStage": "documents",
-      "allowedCompleted": [
-        "tools",
-        "kit",
-        "create",
-        "google",
-        "claude",
-        "bank",
-        "documents",
-        "email"
-      ],
-      "previewCompleted": [
-        "tools",
-        "kit",
-        "create",
-        "google",
-        "claude",
-        "bank"
-      ],
-      "recordProgress": true
-    },
-    "email": {
-      "title": "Finding the useful details.",
-      "intro": "",
-      "message": "Adding the email you approved so your Brain can find useful details.",
-      "phase": 2,
-      "state": "running",
-      "minutes": null,
-      "actions": [],
-      "support": "pending-product-hook",
-      "boundary": "email ingestion progress missing",
-      "terminal": false,
-      "progressStage": "email",
-      "allowedCompleted": [
-        "tools",
-        "kit",
-        "create",
-        "google",
-        "claude",
-        "bank",
-        "documents",
-        "email"
-      ],
-      "previewCompleted": [
-        "tools",
-        "kit",
-        "create",
-        "google",
-        "claude",
-        "bank",
-        "documents"
-      ],
-      "recordProgress": true
-    },
-    "done": {
-      "title": "Your Brain is ready.",
-      "intro": "",
-      "message": "Your approved records and first answer have been checked with your installer.",
-      "phase": 2,
-      "state": "done",
-      "minutes": null,
-      "actions": [],
-      "support": "pending-product-hook",
-      "boundary": "independent acceptance of approved sources and first answer missing",
-      "terminal": false,
       "progressStage": null,
       "allowedCompleted": [
         "tools",
@@ -874,7 +665,138 @@
         "create",
         "google",
         "claude",
-        "bank",
+        "documents",
+        "email"
+      ],
+      "previewCompleted": [
+        "tools",
+        "kit",
+        "create",
+        "google",
+        "claude"
+      ],
+      "recordProgress": true,
+      "actor": "setup",
+      "time": "Time varies",
+      "next": "",
+      "replacementKey": "background"
+    },
+    "network": {
+      "title": "Connection interrupted",
+      "intro": "",
+      "message": "Keep Setup open while it checks the connection.",
+      "phase": 2,
+      "state": "running",
+      "minutes": null,
+      "actions": [],
+      "support": "pending-product-hook",
+      "boundary": "product connection-lost and durable checkpoint events missing",
+      "progressStage": null,
+      "allowedCompleted": [
+        "tools",
+        "kit",
+        "create",
+        "google",
+        "claude",
+        "documents",
+        "email"
+      ],
+      "previewCompleted": [
+        "tools",
+        "kit",
+        "create",
+        "google",
+        "claude"
+      ],
+      "recordProgress": true,
+      "actor": "client",
+      "time": "Time varies",
+      "next": "",
+      "replacementKey": "network"
+    },
+    "resumed": {
+      "title": "Continuing your setup",
+      "intro": "",
+      "message": "Setup checked saved progress and is continuing the verified step.",
+      "phase": 2,
+      "state": "running",
+      "minutes": null,
+      "actions": [],
+      "support": "pending-product-hook",
+      "boundary": "product reconnected and safe-resume events missing",
+      "progressStage": null,
+      "allowedCompleted": [
+        "tools",
+        "kit",
+        "create",
+        "google",
+        "claude",
+        "documents",
+        "email"
+      ],
+      "previewCompleted": [
+        "tools",
+        "kit",
+        "create",
+        "google",
+        "claude"
+      ],
+      "recordProgress": true,
+      "actor": "setup",
+      "time": "Time varies",
+      "next": "",
+      "replacementKey": "resumed"
+    },
+    "documents": {
+      "title": "Reading your documents",
+      "intro": "",
+      "message": "Available documents and remaining loads appear below.",
+      "phase": 2,
+      "state": "running",
+      "minutes": null,
+      "actions": [],
+      "support": "pending-product-hook",
+      "boundary": "document ingestion progress missing",
+      "progressStage": "documents",
+      "allowedCompleted": [
+        "tools",
+        "kit",
+        "create",
+        "google",
+        "claude",
+        "documents",
+        "email"
+      ],
+      "previewCompleted": [
+        "tools",
+        "kit",
+        "create",
+        "google",
+        "claude"
+      ],
+      "recordProgress": true,
+      "actor": "setup",
+      "time": "Time varies",
+      "next": "",
+      "replacementKey": "source-status"
+    },
+    "email": {
+      "title": "Reading your email",
+      "intro": "",
+      "message": "Available email and remaining loads appear below.",
+      "phase": 2,
+      "state": "running",
+      "minutes": null,
+      "actions": [],
+      "support": "pending-product-hook",
+      "boundary": "email ingestion progress missing",
+      "progressStage": "email",
+      "allowedCompleted": [
+        "tools",
+        "kit",
+        "create",
+        "google",
+        "claude",
         "documents",
         "email"
       ],
@@ -884,24 +806,60 @@
         "create",
         "google",
         "claude",
-        "bank",
+        "documents"
+      ],
+      "recordProgress": true,
+      "actor": "setup",
+      "time": "Time varies",
+      "next": "",
+      "replacementKey": "source-status"
+    },
+    "done": {
+      "title": "Your Brain is ready",
+      "intro": "",
+      "message": "Checked records and unfinished loads appear below.",
+      "phase": 2,
+      "state": "done",
+      "minutes": null,
+      "actions": [],
+      "support": "pending-product-hook",
+      "boundary": "independent acceptance of approved sources and first answer missing",
+      "progressStage": null,
+      "allowedCompleted": [
+        "tools",
+        "kit",
+        "create",
+        "google",
+        "claude",
+        "documents",
+        "email"
+      ],
+      "previewCompleted": [
+        "tools",
+        "kit",
+        "create",
+        "google",
+        "claude",
         "documents",
         "email"
       ],
       "requiresAllCompleted": true,
-      "recordProgress": true
+      "recordProgress": true,
+      "actor": "client",
+      "time": "About 1 min",
+      "next": "",
+      "replacementKey": "finish"
     },
     "folder": {
-      "title": "Choose your business-files folder.",
-      "intro": "Your turn. Allow a few minutes.",
-      "message": "Choose the one agreed folder with your business files; folders inside it are included. Cancel lets you review continuing without local files.",
+      "title": "Choose your business folder",
+      "intro": "",
+      "message": "Include one folder and its subfolders, or add files later.",
       "phase": 1,
       "state": "running",
       "minutes": null,
       "actions": [],
       "support": "engine",
       "boundary": "steps.ps1 Select-SourceFolder before the original single-folder picker",
-      "terminal": false,
       "progressStage": "create",
       "allowedCompleted": [
         "tools",
@@ -910,19 +868,22 @@
       "previewCompleted": [
         "tools",
         "kit"
-      ]
+      ],
+      "actor": "ordinary",
+      "time": "About 2 min",
+      "next": "",
+      "replacementKey": "folder.select"
     },
     "first-check-wait": {
-      "title": "Your Brain is finishing its first files.",
-      "intro": "Installer's turn. Up to 10 minutes for this first-files wait; later checks may take longer.",
-      "message": "Setup is waiting for your first files. Your installer will confirm whether you can step away. Keep both setup windows open.",
+      "title": "Checking your first files",
+      "intro": "",
+      "message": "Keep Setup open; the address check starts automatically.",
       "phase": 1,
       "state": "running",
       "minutes": null,
       "actions": [],
       "support": "engine",
-      "boundary": "steps.ps1 Wait-FirstFilesReady entry; original monotonic 600-second deadline and health checks unchanged",
-      "terminal": false,
+      "boundary": "steps.ps1 Wait-FirstFilesReady entry; original monotonic 900-second deadline and health checks unchanged",
       "progressStage": "create",
       "allowedCompleted": [
         "tools",
@@ -931,19 +892,22 @@
       "previewCompleted": [
         "tools",
         "kit"
-      ]
+      ],
+      "actor": "setup",
+      "time": "Up to 15 min",
+      "next": "",
+      "replacementKey": "first-files"
     },
     "first-check-stop": {
-      "title": "The first-files check has paused.",
-      "intro": "Installer's turn. The 10-minute wait ended; review time varies.",
-      "message": "Your first files were not ready after 10 minutes, so Setup paused. Your installer will review the help note before you reopen Setup.",
+      "title": "File check paused",
+      "intro": "",
+      "message": "Keep Setup open and send a help note.",
       "phase": 1,
       "state": "stop",
       "minutes": null,
       "actions": [],
       "support": "engine",
-      "boundary": "steps.ps1 Wait-FirstFilesReady exhausted the unchanged ten-minute deadline",
-      "terminal": false,
+      "boundary": "steps.ps1 Wait-FirstFilesReady exhausted the unchanged fifteen-minute deadline",
       "progressStage": "create",
       "allowedCompleted": [
         "tools",
@@ -953,7 +917,11 @@
         "tools",
         "kit"
       ],
-      "helpNote": true
+      "helpNote": true,
+      "actor": "client",
+      "time": "15 min check ended",
+      "next": "",
+      "replacementKey": "first-files-stop"
     }
   },
   "engineEmits": [
@@ -982,12 +950,6 @@
   ],
   "recordSteps": [
     {
-      "id": "bank",
-      "label": "Connect your bank and add its history",
-      "estimateMinutes": 0,
-      "phase": 2
-    },
-    {
       "id": "documents",
       "label": "Add your documents",
       "estimateMinutes": 0,
@@ -999,5 +961,698 @@
       "estimateMinutes": 0,
       "phase": 2
     }
-  ]
+  ],
+  "solo": {
+    "opening": {
+      "actor": "setup",
+      "stage": "Opening",
+      "time": "A few seconds",
+      "title": "Opening Setup",
+      "now": "Your first step will appear here.",
+      "next": ""
+    },
+    "setup.welcome": {
+      "actor": "client",
+      "stage": "Get ready",
+      "time": "Plan for 120 min + account waits",
+      "title": "Set up your Brain",
+      "now": "Ask about your files and email. First, let’s set up your Brain.",
+      "next": "",
+      "actions": {
+        "approve": "Start setup",
+        "pause": "Pause"
+      }
+    },
+    "choices": {
+      "actor": "ordinary",
+      "stage": "Choose options",
+      "time": "About 2 min",
+      "title": "Choose your options",
+      "now": "Give your Brain a name. You can edit these choices at review.",
+      "next": ""
+    },
+    "choices.review": {
+      "actor": "client",
+      "stage": "Review options",
+      "time": "About 2 min",
+      "title": "Review your choices",
+      "now": "Check your choices and costs. You can still edit them.",
+      "next": "",
+      "actions": {
+        "approve": "Use these choices",
+        "edit": "Edit choices",
+        "pause": "Pause"
+      }
+    },
+    "setup.name": {
+      "actor": "ordinary",
+      "stage": "Name your Brain",
+      "time": "About 1 min",
+      "title": "Name your Brain",
+      "now": "",
+      "next": "",
+      "actions": {
+        "submit": "Use this name",
+        "pause": "Pause"
+      }
+    },
+    "setup.slug": {
+      "actor": "ordinary",
+      "stage": "Name your Brain",
+      "time": "About 1 min",
+      "title": "Choose a short name",
+      "now": "Use the suggested name, or change it.",
+      "next": "",
+      "actions": {
+        "submit": "Use this name",
+        "pause": "Pause"
+      }
+    },
+    "slug.collision": {
+      "actor": "ordinary",
+      "stage": "Review current names",
+      "time": "About 1 min",
+      "title": "That name is taken",
+      "now": "That is OK. Try a new short name.",
+      "next": "",
+      "actions": {
+        "submit": "Review this name",
+        "pause": "Pause"
+      }
+    },
+    "setup.ocr": {
+      "actor": "client",
+      "stage": "Choose files",
+      "time": "About 1 min",
+      "title": "Read scanned PDFs?",
+      "now": "Scans are pictures of pages. Reading them costs extra.",
+      "next": "",
+      "actions": {
+        "submit": "Save choice",
+        "pause": "Pause"
+      }
+    },
+    "folder.select": {
+      "actor": "ordinary",
+      "stage": "Choose files",
+      "time": "About 2 min",
+      "title": "Choose your business folder",
+      "now": "Choose one folder. Its folders inside will be included too.",
+      "next": "",
+      "actions": {
+        "select": "Choose folder",
+        "include": "Use this folder",
+        "skip": "Add files later",
+        "pause": "Pause"
+      }
+    },
+    "folder.include": {
+      "actor": "client",
+      "stage": "Review files",
+      "time": "About 1 min",
+      "title": "Include this folder?",
+      "now": "Check this folder. Setup will also read the folders inside.",
+      "next": "",
+      "actions": {
+        "approve": "Include this folder",
+        "edit": "Change folder",
+        "decline": "Decline",
+        "pause": "Pause"
+      }
+    },
+    "folder.skip": {
+      "actor": "client",
+      "stage": "Review files",
+      "time": "About 1 min",
+      "title": "Add files later?",
+      "now": "",
+      "next": "",
+      "actions": {
+        "skip": "Add files later",
+        "edit": "Choose folder",
+        "pause": "Pause"
+      }
+    },
+    "prepare": {
+      "actor": "setup",
+      "stage": "Prepare this PC",
+      "time": "About 6 min + sign-in",
+      "title": "Preparing this PC",
+      "now": "No action now. Keep Setup open for the next step.",
+      "next": ""
+    },
+    "windows.ready": {
+      "actor": "client",
+      "stage": "Prepare this PC",
+      "time": "Approval varies",
+      "title": "Check the Windows prompt",
+      "now": "Check the tool’s publisher. Then open the Windows prompt.",
+      "next": "",
+      "actions": {
+        "approve": "Open Windows prompt",
+        "decline": "Decline",
+        "pause": "Pause"
+      }
+    },
+    "windows": {
+      "actor": "device",
+      "stage": "Prepare this PC",
+      "time": "Approval varies",
+      "title": "Approve in Windows",
+      "now": "Check the publisher, approve in Windows, then return here.",
+      "next": ""
+    },
+    "working": {
+      "actor": "setup",
+      "stage": "Setup",
+      "time": "Time varies",
+      "title": "Checking the next step",
+      "now": "No action now. Your next step will show here.",
+      "next": ""
+    },
+    "claude-open": {
+      "actor": "client",
+      "stage": "Connect Claude",
+      "time": "Sign-in varies",
+      "title": "Sign in to Claude",
+      "now": "A sign-in page opens. Come back here when you finish.",
+      "next": "Pause sharing and remote control before private approvals.",
+      "action": "Sign in to Claude"
+    },
+    "claude-wait": {
+      "actor": "client",
+      "stage": "Connect Claude",
+      "time": "Sign-in varies",
+      "title": "Finish Claude sign-in",
+      "now": "We’ll wait here. Finish sign-in, then come back for the check.",
+      "next": "Pause sharing and remote control before private approvals."
+    },
+    "claude-closed": {
+      "actor": "client",
+      "stage": "Connect Claude",
+      "time": "Up to 5 minutes per try",
+      "title": "The sign-in was interrupted",
+      "now": "Choose Try again to open Claude sign-in in your browser.",
+      "next": "Return to Financial Brain Setup when you finish."
+    },
+    "claude-timeout": {
+      "actor": "client",
+      "stage": "Connect Claude",
+      "time": "Up to 5 minutes per try",
+      "title": "Claude sign-in took too long",
+      "now": "Choose Try again to restart sign-in.",
+      "next": "Return to Financial Brain Setup when you finish."
+    },
+    "claude-failed": {
+      "actor": "client",
+      "stage": "Connect Claude",
+      "time": "Setup paused",
+      "title": "Claude sign-in could not finish",
+      "now": "Get help to continue in Setup.",
+      "next": "You can review a help note before sending it."
+    },
+    "claude-signed-in": {
+      "actor": "setup",
+      "stage": "Check Claude",
+      "time": "About 1 minute to prepare",
+      "title": "Getting ready to check Claude",
+      "now": "Use Financial Brain Setup on the taskbar if the window is behind your browser.",
+      "next": "Setup will start the checkup here."
+    },
+    "claude-checking": {
+      "actor": "setup",
+      "stage": "Check Claude",
+      "time": "Up to 2 minutes",
+      "title": "Checking Claude",
+      "now": "Setup is checking the Claude installation.",
+      "next": "The result will appear in this window."
+    },
+    "claude-check-passed": {
+      "actor": "setup",
+      "stage": "Check Claude",
+      "time": "Complete",
+      "title": "Claude checkup passed",
+      "now": "Setup is preparing the next step.",
+      "next": "Keep this window open."
+    },
+    "claude-check-failed": {
+      "actor": "client",
+      "stage": "Check Claude",
+      "time": "Setup paused",
+      "title": "Claude checkup could not finish",
+      "now": "Get help to continue in Setup.",
+      "next": "You can review a help note before sending it."
+    },
+    "doctor.action": {
+      "actor": "client",
+      "stage": "Check Claude",
+      "time": "Time varies",
+      "title": "Check Claude",
+      "now": "Follow the check below.",
+      "next": "",
+      "actions": {
+        "approve": "Continue",
+        "decline": "Decline",
+        "pause": "Pause"
+      }
+    },
+    "cloudflare-open": {
+      "actor": "client",
+      "stage": "Create your Brain",
+      "time": "Sign-in varies",
+      "title": "Sign in to Cloudflare",
+      "now": "Cloudflare hosts your Brain. Sign in on its page, then come back.",
+      "next": "Pause sharing and remote control before private approvals.",
+      "action": "Sign in to Cloudflare"
+    },
+    "cloudflare-wait": {
+      "actor": "client",
+      "stage": "Create your Brain",
+      "time": "Sign-in varies",
+      "title": "Finish Cloudflare sign-in",
+      "now": "We’ll wait here. Review access, then come back for the check.",
+      "next": "Pause sharing and remote control before private approvals."
+    },
+    "cloudflare.account": {
+      "actor": "client",
+      "stage": "Choose an account",
+      "time": "About 1 min",
+      "title": "Choose your Cloudflare account",
+      "now": "Choose where to keep your Brain. Check the account name.",
+      "next": "",
+      "actions": {
+        "submit": "Use this account",
+        "previous": "Previous accounts",
+        "next": "More accounts",
+        "switch": "Sign in with a different Cloudflare account",
+        "pause": "Pause"
+      }
+    },
+    "cloudflare.adopt": {
+      "actor": "client",
+      "stage": "Check Cloudflare",
+      "time": "Sign-in varies",
+      "title": "Check this account",
+      "now": "Review access on the account page. Then come back here.",
+      "next": "Pause sharing and remote control before private approvals.",
+      "actions": {
+        "approve": "Check this account",
+        "decline": "Decline",
+        "pause": "Pause"
+      }
+    },
+    "cloudflare.refresh": {
+      "actor": "client",
+      "stage": "Check Cloudflare",
+      "time": "Sign-in varies",
+      "title": "Sign in again",
+      "now": "Sign in again on the account page. Then come back here.",
+      "next": "Pause sharing and remote control before private approvals.",
+      "actions": {
+        "approve": "Sign in again",
+        "decline": "Decline",
+        "pause": "Pause"
+      }
+    },
+    "plan-open": {
+      "actor": "client",
+      "stage": "Review your plan",
+      "time": "Payment varies",
+      "title": "Check your Cloudflare plan",
+      "now": "Open this account’s Workers & Pages plan. Check the price there.",
+      "next": "Pause sharing and remote control before private approvals.",
+      "action": "Open account plan"
+    },
+    "plan-wait": {
+      "actor": "client",
+      "stage": "Review your plan",
+      "time": "Payment varies",
+      "title": "Review your plan",
+      "now": "We’ll wait here. Check the plan and price, then come back.",
+      "next": "Pause sharing and remote control before private approvals."
+    },
+    "cloudflare.paid": {
+      "actor": "client",
+      "stage": "Confirm your plan",
+      "time": "About 1 min",
+      "title": "Does this account show Paid?",
+      "now": "Check this account’s Workers & Pages plan. Choose what it shows.",
+      "next": "",
+      "actions": {
+        "paid": "It shows Paid",
+        "upgrade": "Upgrade in Cloudflare",
+        "switch": "Sign in with a different Cloudflare account",
+        "pause": "Pause"
+      }
+    },
+    "plan-stop": {
+      "actor": "client",
+      "stage": "Review your plan",
+      "time": "Review time varies",
+      "title": "Paid plan required",
+      "now": "This plan needs a check. Keep Setup open and get help.",
+      "next": ""
+    },
+    "creation.approve": {
+      "actor": "client",
+      "stage": "Approve creation",
+      "time": "About 1 min",
+      "title": "Create your Brain here?",
+      "now": "Check this account and what Setup will create.",
+      "next": "",
+      "actions": {
+        "approve": "Create my Brain",
+        "decline": "Pause"
+      }
+    },
+    "create": {
+      "actor": "setup",
+      "stage": "Create your Brain",
+      "time": "About 5–10 min + service waits",
+      "title": "Creating your Brain",
+      "now": "No action now. Keep Setup open. Your first files are next.",
+      "next": ""
+    },
+    "first-files": {
+      "actor": "setup",
+      "stage": "Check first files",
+      "time": "Up to 15 min",
+      "title": "Checking your first files",
+      "now": "No action now. Keep Setup open while we check your files.",
+      "next": ""
+    },
+    "first-files-stop": {
+      "actor": "client",
+      "stage": "Check first files",
+      "time": "15 min check ended",
+      "title": "File check paused",
+      "now": "The file check needs help. Keep Setup open and review a help note.",
+      "next": ""
+    },
+    "smoke.approve": {
+      "actor": "client",
+      "stage": "Check your Brain",
+      "time": "About 1 min",
+      "title": "Approve a test note",
+      "now": "This note tests the link. Check its cost before you approve.",
+      "next": "",
+      "actions": {
+        "approve": "Use test note",
+        "decline": "Pause"
+      }
+    },
+    "host.approve": {
+      "actor": "client",
+      "stage": "Check your Brain",
+      "time": "About 1 min",
+      "title": "Check your Brain address",
+      "now": "Confirm this address belongs to your chosen account.",
+      "next": "",
+      "actions": {
+        "approve": "Use this address",
+        "decline": "Pause"
+      }
+    },
+    "passkey.choice": {
+      "actor": "client",
+      "stage": "Set up your sign-in",
+      "time": "About 2 min",
+      "title": "Choose how to sign in",
+      "now": "A passkey lets you sign in with your device’s PIN or fingerprint.",
+      "next": "",
+      "actions": {
+        "open": "Create passkey",
+        "later": "Set up later",
+        "pause": "Pause"
+      }
+    },
+    "passkey.start": {
+      "actor": "client",
+      "stage": "Set up your sign-in",
+      "time": "About 2 min",
+      "title": "Create your passkey",
+      "now": "Your device will guide you. Keep your PIN private.",
+      "next": "Pause sharing and remote control before private approvals.",
+      "actions": {
+        "open": "Create passkey",
+        "pause": "Pause"
+      }
+    },
+    "passkey-wait": {
+      "actor": "device",
+      "stage": "Set up your sign-in",
+      "time": "About 2 min",
+      "title": "Test your passkey",
+      "now": "We’ll wait here. Make a passkey and test sign-in. Then come back.",
+      "next": "Pause sharing and remote control before private approvals."
+    },
+    "model.choice": {
+      "actor": "client",
+      "stage": "Choose your answer option",
+      "time": "About 1 min",
+      "title": "Choose your answer option",
+      "now": "Use included answers, or review a paid option. Paid answers cost extra.",
+      "next": "",
+      "actions": {
+        "skip": "Use included answers",
+        "submit": "Set up paid answers",
+        "pause": "Pause"
+      }
+    },
+    "model-open": {
+      "actor": "client",
+      "stage": "Set up paid answers",
+      "time": "About 5–15 min",
+      "title": "Set up paid answers",
+      "now": "Open the paid option. Check its price on the provider’s page.",
+      "next": "Pause sharing and remote control before private approvals.",
+      "action": "Open paid setup"
+    },
+    "model-wait": {
+      "actor": "client",
+      "stage": "Set up paid answers",
+      "time": "About 5–15 min",
+      "title": "Finish paid answer setup",
+      "now": "We’ll wait here. Finish on the provider’s page, then come back for the check.",
+      "next": "Pause sharing and remote control before private approvals."
+    },
+    "check": {
+      "actor": "setup",
+      "stage": "Check your setup",
+      "time": "About 2 min",
+      "title": "Checking your setup",
+      "now": "No action now. Setup will show the next step here.",
+      "next": ""
+    },
+    "google-open": {
+      "actor": "client",
+      "stage": "Connect Google",
+      "time": "About 5–15 min",
+      "title": "Connect your Google account",
+      "now": "Choose your Google account. Review read access to Drive, Gmail and Calendar.",
+      "next": "Pause sharing and remote control before private approvals.",
+      "action": "Connect Google"
+    },
+    "google-wait": {
+      "actor": "client",
+      "stage": "Connect Google",
+      "time": "About 5–15 min",
+      "title": "Review Google access",
+      "now": "We’ll wait here. Review the account and read access, then come back.",
+      "next": "Pause sharing and remote control before private approvals."
+    },
+    "connection.preview": {
+      "actor": "client",
+      "stage": "Connect Claude",
+      "time": "About 2–5 min",
+      "title": "Review your Claude connection",
+      "now": "Check this Brain and the changes listed below.",
+      "next": "",
+      "actions": {
+        "approve": "Connect this Brain",
+        "decline": "Pause"
+      }
+    },
+    "connection.replace": {
+      "actor": "client",
+      "stage": "Connect Claude",
+      "time": "About 2–5 min",
+      "title": "Replace this connection?",
+      "now": "Check the changes below. Replace only the link you mean to change.",
+      "next": "",
+      "actions": {
+        "approve": "Replace connection",
+        "decline": "Pause"
+      }
+    },
+    "source.review": {
+      "actor": "client",
+      "stage": "Add records",
+      "time": "About 2 min",
+      "title": "Review records to add",
+      "now": "Check which records to add, their dates and their cost.",
+      "next": "",
+      "actions": {
+        "approve": "Add these records",
+        "decline": "Decline",
+        "pause": "Pause"
+      }
+    },
+    "source-status": {
+      "actor": "setup",
+      "stage": "Add records",
+      "time": "Time varies",
+      "title": "Checking your records",
+      "now": "Last step: add your records. Then check an answer. Watch the counts below.",
+      "next": ""
+    },
+    "background": {
+      "actor": "setup",
+      "stage": "Add records",
+      "time": "Time varies",
+      "title": "Loading your records",
+      "now": "You can step away. Keep this PC on and Setup open.",
+      "next": ""
+    },
+    "await-answer": {
+      "actor": "setup",
+      "stage": "Check your first answer",
+      "time": "About 2 min after records load",
+      "title": "Preparing your first answer",
+      "now": "Your first answer is next. We’re checking it against your source.",
+      "next": ""
+    },
+    "answer.check": {
+      "actor": "client",
+      "stage": "Check your first answer",
+      "time": "About 2 min after records load",
+      "title": "Check your first answer",
+      "now": "Check each part with its source. Choose “It matches” only if all five match.",
+      "next": "",
+      "actions": {
+        "matched": "It matches",
+        "needs-help": "Get help with this answer",
+        "pause": "Pause"
+      }
+    },
+    "finish": {
+      "actor": "client",
+      "stage": "Finish setup",
+      "time": "About 1 min",
+      "title": "Your Brain is ready",
+      "now": "Your first answer is checked. Review any loads still in progress below.",
+      "next": "",
+      "action": "Open my Brain"
+    },
+    "finish-wait": {
+      "actor": "setup",
+      "stage": "Finish setup",
+      "time": "A few seconds",
+      "title": "Opening your Brain",
+      "now": "Continue in your Brain when it opens.",
+      "next": ""
+    },
+    "resume-review": {
+      "actor": "setup",
+      "stage": "Resume setup",
+      "time": "Time varies",
+      "title": "Checking saved progress",
+      "now": "Keep Setup open. We’re checking where to pick up.",
+      "next": ""
+    },
+    "retry.proof": {
+      "actor": "client",
+      "stage": "Resume setup",
+      "time": "Time varies",
+      "title": "Review unfinished setup",
+      "now": "Get help to review this step before you try again.",
+      "next": "",
+      "actions": {
+        "reviewed-continue": "Continue reviewed setup",
+        "help": "Get help",
+        "pause": "Pause"
+      }
+    },
+    "retry.record": {
+      "actor": "client",
+      "stage": "Resume setup",
+      "time": "Time varies",
+      "title": "Review unfinished setup",
+      "now": "Get help to review this step before you try again.",
+      "next": "",
+      "actions": {
+        "reviewed-continue": "Continue reviewed setup",
+        "help": "Get help",
+        "pause": "Pause"
+      }
+    },
+    "resumed": {
+      "actor": "setup",
+      "stage": "Resume setup",
+      "time": "Time varies",
+      "title": "Continuing your setup",
+      "now": "Saved progress is checked. Setup is back on the checked step.",
+      "next": ""
+    },
+    "network": {
+      "actor": "client",
+      "stage": "Resume setup",
+      "time": "Time varies",
+      "title": "Connection interrupted",
+      "now": "The link needs a check. Keep Setup open. Get help if you need it.",
+      "next": ""
+    },
+    "foreground-return": {
+      "actor": "setup",
+      "stage": "Return to Setup",
+      "time": "A few seconds",
+      "title": "Return to Setup",
+      "now": "That step is checked. You’re back in Setup.",
+      "next": ""
+    },
+    "provider-paused": {
+      "actor": "client",
+      "stage": "Return to Setup",
+      "time": "Review time varies",
+      "title": "Sign-in needs attention",
+      "now": "Sign-in needs a check. Keep Setup open and review a help note.",
+      "next": ""
+    },
+    "reboot-required": {
+      "actor": "device",
+      "stage": "Prepare this PC",
+      "time": "Restart varies",
+      "title": "Restart Windows",
+      "now": "Restart this PC. Then open Setup again.",
+      "next": ""
+    },
+    "native-recovery": {
+      "actor": "client",
+      "stage": "Recovery",
+      "time": "Review time varies",
+      "title": "Setup needs help",
+      "now": "Send a help note from this window.",
+      "next": ""
+    },
+    "paused": {
+      "actor": "client",
+      "stage": "Setup paused",
+      "time": "Review time varies",
+      "title": "Setup paused",
+      "now": "Keep Setup open. You can review a help note here.",
+      "next": ""
+    },
+    "help.send": {
+      "actor": "client",
+      "stage": "Help",
+      "time": "About 1 min",
+      "title": "Get setup help",
+      "now": "Review the note. Add the email where you want a reply.",
+      "next": "",
+      "actions": {
+        "send": "Send help note",
+        "cancel": "Close"
+      }
+    }
+  }
 }

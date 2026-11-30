@@ -7,16 +7,58 @@ const fixtures=()=>JSON.parse(fs.readFileSync(path.join(root,'tests/state-fixtur
 const event=id=>fixtures().find(e=>e.step===id);
 let passed=0,failed=0;
 function test(name,fn){try{fn();passed++;console.log('PASS '+name);}catch(e){failed++;console.log('FAIL '+name+': '+e.message);}}
-test('welcome has approved duration and bold promise',()=>{const h=ui.render(flow,event('welcome'));assert.ok(h.includes('Allow about two hours, plus account waits'));assert.ok(h.includes('<strong>'+ui.escape("Your installer handles setup. You approve your files, connections and private choices.")+'</strong>'));});
-test('technical consent stays inside an installer disclosure',()=>{const h=ui.render(flow,event('welcome'));assert.ok(h.includes('<details'));assert.ok(h.includes('Installer details'));const visible=h.replace(/<details[\s\S]*?<\/details>/g,'');assert.doesNotMatch(visible,/Node|Git\b|bootstrap|PATH|local skill/);for(const word of ['Node','Git','Claude Code','skill','bootstrap','PATH','first Brain','interrupted setup'])assert.ok(h.includes(word));});
-test('approved badges only and platform-specific visibility',()=>{const win=ui.render(flow,event('welcome'),'windows'),mac=ui.render(flow,event('welcome'),'macos');for(const s of ['Microsoft-verified publisher','$1M tech E&O + cyber insurance','Request certificate'])assert.ok(win.includes(ui.escape(s)));assert.ok(!win.includes('Apple-verified developer'));assert.ok(mac.includes('Apple-verified developer'));assert.ok(!mac.includes('Microsoft-verified publisher'));assert.doesNotMatch(win,/proof pending|certified|SOC 2/i);assert.deepEqual(flow.trust,[]);});
+test('welcome displays the unmeasured duration and the next decision',()=>{
+ const h=ui.render(flow,event('welcome'));
+ assert.ok(h.includes('About two hours, plus account waits'));
+ assert.ok(h.includes(flow.screens.welcome.next));
+ assert.equal(flow.solo['setup.welcome'].actor,'client');
+});
+test('visual welcome displays a bound preparation disclosure',()=>{
+ const pages=fs.readFileSync(path.join(root,'ui/setup-forms.js'),'utf8');
+ assert.match(pages,/getDisclosure\(state, context.scopeDigest\)/);
+ assert.match(pages,/Have a Windows 11 x64 PC/);
+ assert.match(pages,/installation permission/);
+});
+test('trust copy is gated on verified readiness for the Windows build',()=>{
+ const forms=fs.readFileSync(path.join(root,'ui/setup-forms.js'),'utf8');
+ assert.match(forms,/ready.publisherVerified && 'Microsoft-verified publisher'/);
+ assert.match(forms,/ready.insuranceVerified && '\$1M tech E&O \+ cyber insurance'/);
+ assert.doesNotMatch(forms,/Apple-verified developer|SOC 2/);
+ assert.deepEqual(flow.badges,[]);
+});
 test('all visible screen copy is plain and hides confidence',()=>{for(const [id,s] of Object.entries(flow.screens)){assert.doesNotMatch([s.title,s.intro,s.message].join(' '),/Node|Git\b|pinned|ZIP\b|bootstrap|PATH|console|hook|resources|saved-state|accepted .*records|confidence|\d+%/i,id);}});
-test('preview progress differs by actual phase and highlights current stage',()=>{const a=event('node'),b=event('create'),c=event('google'),d=event('launcher-done');assert.deepEqual(a.completed,[]);assert.deepEqual(b.completed,['tools','kit']);assert.deepEqual(c.completed,['tools','kit','create']);assert.deepEqual(d.completed,flow.steps.map(s=>s.id));for(const e of [a,b,c]){const h=ui.render(flow,e);assert.equal((h.match(/class="task done"/g)||[]).length,e.completed.length);assert.equal((h.match(/aria-current="step"/g)||[]).length,1);assert.ok(h.includes('<p class="intro">'+ui.escape(flow.screens[e.step].intro)+'</p>'));assert.ok(!h.includes('min left'));}});
-test('ready requires every stage even in fixture mode',()=>{const e=event('done');assert.equal(ui.validate(flow,e),true);assert.ok(ui.render(flow,e).includes('Your Brain is ready.'));for(const step of flow.steps){const bad={...e,completed:e.completed.filter(x=>x!==step.id)};assert.equal(ui.validate(flow,bad),false);assert.throws(()=>ui.render(flow,bad),/EVENT_INVALID/);}});
+test('preview progress differs by actual phase and identifies the current work',()=>{
+ const a=event('node'),b=event('create'),c=event('google'),d=event('launcher-done');
+ assert.deepEqual(a.completed,[]);assert.deepEqual(b.completed,['tools','kit']);assert.deepEqual(c.completed,['tools','kit','create']);
+ assert.deepEqual(d.completed,flow.steps.map(s=>s.id));
+ for(const e of [a,b,c]) {
+  const h=ui.render(flow,e);assert.ok(h.includes(flow.screens[e.step].time));assert.ok(h.includes(ui.escape(flow.screens[e.step].next)));
+  assert.ok(!h.includes('min left'));
+ }
+});
+test('ready requires every stage even in fixture mode',()=>{const e=event('done');assert.equal(ui.validate(flow,e),true);assert.ok(ui.render(flow,e).includes(ui.escape(flow.screens.done.title)));for(const step of ui.stepsFor(flow)){const bad={...e,completed:e.completed.filter(x=>x!==step.id)};assert.equal(ui.validate(flow,bad),false);assert.throws(()=>ui.render(flow,bad),/EVENT_INVALID/);}});
 test('sequence cannot erase completed stages or add unexplained completions',()=>{const e={...event('create'),seq:1};assert.equal(ui.reduce(flow,null,e),e);const good={...event('google'),seq:2};assert.equal(ui.reduce(flow,e,good),good);for(const bad of [{...good,completed:[]},{...good,completed:[...good.completed,'claude']}])assert.equal(ui.reduce(flow,e,bad),e);});
-test('minutes stay bounded but unmeasured events show the reviewed time line',()=>{const e=event('create');assert.equal(ui.validate(flow,e),true);const update={...e,minutes:17};assert.equal(ui.validate(flow,update),true);assert.ok(ui.render(flow,update).includes('<p class="intro">'+ui.escape(flow.screens.create.intro)+'</p>'));assert.equal(ui.render(flow,update),ui.render(flow,e));for(const minutes of [-1,0,1.5,'17',10000])assert.equal(ui.validate(flow,{...e,minutes}),false);assert.doesNotMatch(fs.readFileSync(path.join(root,'ui/app.js'),'utf8'),/setInterval|setTimeout/);});
-test('product panel is gentle, readable and retains separate private handling',()=>{const h=ui.render(flow,event('create'));assert.ok(h.includes('Your installer handles the setup questions with your approval. They will hand control back for private sign-ins, payments and other private choices.'));assert.ok(h.includes('class="terminal"'));assert.ok(h.includes('original setup window'));assert.match(fs.readFileSync(path.join(root,'ui/app.css'),'utf8'),/\.terminal p\{font-size:18px/);});
-test('questions panel stays above the longer progress list',()=>{const h=ui.render(flow,event('create'));assert.ok(h.indexOf('class="terminal"')<h.indexOf('class="task-list"'));});
-test('first-install restriction stays visible beside consent',()=>{const h=ui.render(flow,event('welcome')).replace(/<details[\s\S]*?<\/details>/g,'');assert.ok(h.includes('For your first setup on this computer.'));assert.ok(h.includes('If setup has already started'));});
+test('minutes stay bounded but unmeasured events show the reviewed time line',()=>{
+ const e=event('create'), update={...e,minutes:17};
+ assert.equal(ui.validate(flow,update),true);
+ assert.ok(ui.render(flow,update).includes(flow.screens.create.time));
+ assert.equal(ui.render(flow,update),ui.render(flow,e));
+ for(const minutes of [-1,0,1.5,'17',10000]) assert.equal(ui.validate(flow,{...e,minutes}),false);
+});
+test('product questions stay in the visual form; browser instructions stay on approved operations',()=>{
+ const forms=fs.readFileSync(path.join(root,'ui/setup-forms.js'),'utf8');
+ assert.match(forms,/Finish in your browser, then return to Financial Brain Setup/);
+ for(const key of ['creation.approve','cloudflare.paid','connection.preview']) assert.equal(flow.solo[key].actor,'client');
+});
+test('questions precede optional progress details',()=>{
+ const page=fs.readFileSync(path.join(root,'ui/index.html'),'utf8');
+ assert.ok(page.indexOf('id="screen"') < page.indexOf('id="progress-details"'));
+ assert.match(page,/<details id="progress-details" hidden>/);
+});
+test('welcome eligibility and technical continuation have distinct prompts',()=>{
+ assert.equal(flow.solo['setup.welcome'].actions.approve,'Set up my Brain');
+ assert.equal(flow.solo['retry.proof'].actor,'client');
+ assert.doesNotMatch(flow.solo['retry.proof'].now,/just choose yes/i);
+});
 test('fixture catalogue validates every screen and has diverse progress',()=>{const states=fixtures();assert.equal(states.length,Object.keys(flow.screens).length);assert.ok(states.every(e=>ui.validate(flow,e)));assert.ok(new Set(states.map(e=>e.completed.length)).size>=4);});
 console.log(`SUMMARY ${passed}/${passed+failed} passed`);process.exitCode=failed?1:0;

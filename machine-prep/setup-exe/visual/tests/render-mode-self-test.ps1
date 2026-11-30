@@ -1,5 +1,5 @@
 # MAIN Windows host only. Runs the real candidate WebView2 fixture host, never the setup engine.
-[CmdletBinding()]param([Parameter(Mandatory=$true)][string]$Exe,[Parameter(Mandatory=$true)][string]$Output,[string]$Root='')
+[CmdletBinding()]param([Parameter(Mandatory=$true)][string]$Exe,[Parameter(Mandatory=$true)][string]$Output,[string]$Root='',[switch]$Headless)
 Set-StrictMode -Version 2.0
 $ErrorActionPreference='Stop'
 if(-not $Root){$Root=Split-Path $PSScriptRoot -Parent}
@@ -17,6 +17,11 @@ if(Test-Path -LiteralPath $Output){throw 'RENDER_OUTPUT_MUST_BE_FRESH'}
 # Nonzero alone is insufficient: require the documented argument-decision code from the candidate.
 Check ((Run-Capture '--render-screens' 30000) -eq 2 -and $script:Launches -eq 1) 'missing-output-reaches-argument-decision'
 Check ((Run-Capture '--render-screens relative-output' 30000) -eq 2 -and $script:Launches -eq 2 -and -not (Test-Path (Join-Path $PWD 'relative-output'))) 'relative-output-rejected-with-no-write'
+if ($Headless) {
+ Write-Host 'SKIP actual WebView2 capture and post-capture controls require an interactive desktop'
+ Write-Host ('SUMMARY '+$script:Count+'/'+$script:Count+' headless argument checks passed')
+ return
+}
 $renderOut=Join-Path $env:HOME 'render-child.out.log';$renderErr=Join-Path $env:HOME 'render-child.err.log'
 $script:Launches++
 $exit=Invoke-CiChild $Exe ('--render-screens "'+[IO.Path]::GetFullPath($Output)+'"') 540000 $renderOut $renderErr

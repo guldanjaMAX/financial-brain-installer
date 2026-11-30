@@ -1,0 +1,1080 @@
+/* Pure page-side setup state. The native broker remains the authority for approvals. */
+(function (global) {
+  'use strict';
+
+  const exact = (value, ...keys) => value !== null && typeof value === 'object' &&
+    !Array.isArray(value) && Object.keys(value).length === keys.length &&
+    keys.every(key => Object.hasOwn(value, key));
+  const matches = (pattern, value) => typeof value === 'string' && pattern.test(value);
+  const id = value => matches(/^[a-f0-9]{32}$/, value);
+  const digest = value => matches(/^[a-f0-9]{64}$/, value);
+  const build = value => matches(/^[\x20-\x7e]{1,80}$/, value);
+  const seq = value => Number.isInteger(value) && value > 0 && value <= 2147483647;
+  const tick = value => Number.isSafeInteger(value) && value >= 0;
+  const code = value => matches(/^[a-z][a-z0-9-]{0,79}$/, value);
+  const bool = value => typeof value === 'boolean';
+  const oneOf = (...values) => value => values.includes(value);
+  const folderService = oneOf('google-drive', 'dropbox', 'onedrive', 'box');
+  const nil = value => value === null;
+  const yes = value => value === true;
+  const nullable = check => value => value === null || check(value);
+  const unicode = value => typeof value === 'string' &&
+    !/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/u.test(value) &&
+    !Array.from(value).some(char => matches(/^[\ud800-\udfff]$/u, char));
+  const label = value => unicode(value) && value.trim().length > 0 && Array.from(value).length <= 128;
+  const safeName = value => unicode(value) && Array.from(value).length <= 128 &&
+    !/(?:[<>]|https?:\/\/|bearer[ \t]+\S|(?:^|\s)(?:sk-|gh[pousr]_|github_pat_|ya29\.|eyJ)[a-z0-9._-]{16,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)/iu.test(value);
+  const name = value => safeName(value) && /\S/u.test(value);
+  const slug = value => matches(/^[a-z0-9][a-z0-9-]{1,40}$/, value);
+  const hostname = value => typeof value === 'string' && value.length <= 253 &&
+    value.split('.').every(part => matches(/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/, part));
+  const email = value => typeof value === 'string' && value.length <= 254 &&
+    matches(/^[a-z0-9.!#$%&'*+/=?^_{}|~-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i, value);
+  const answerModel = oneOf('built-in', 'paid-requested');
+  const date = value => matches(/^\d{4}-\d{2}-\d{2}$/, value) &&
+    Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value;
+  const range = (from, through) => nullable(date)(from) && nullable(date)(through) && (!from || !through || from <= through);
+  const sources = Object.freeze({ folder: 'Local folder', drive: 'Google Drive', gmail: 'Gmail', calendar: 'Google Calendar' });
+  const sourceId = value => typeof value === 'string' && Object.hasOwn(sources, value);
+  const fields = (value, checks) => exact(value, ...Object.keys(checks)) &&
+    Object.entries(checks).every(([key, check]) => check(value[key]));
+  function snapshot(value) {
+    if (value === null || typeof value !== 'object') return value;
+    return Object.freeze(Array.isArray(value) ? value.map(snapshot) :
+      Object.fromEntries(Object.entries(value).map(([key, item]) => [key, snapshot(item)])));
+  }
+  const folder = value => fields(value, { mode: oneOf('skip') }) ||
+    fields(value, { mode: oneOf('selected'), selectionId: id });
+  const choices = value => fields(value, {
+    schema: oneOf(2), revision: seq, displayName: name, slug, ocr: bool, folderSelection: folder, answerModel
+  });
+  const sameChoices = (a, b) => a.revision === b.revision && a.displayName === b.displayName &&
+    a.slug === b.slug && a.ocr === b.ocr && a.answerModel === b.answerModel &&
+    a.folderSelection.mode === b.folderSelection.mode && a.folderSelection.selectionId === b.folderSelection.selectionId;
+  const arrayOf = (check, maximum, minimum = 0) => value => Array.isArray(value) &&
+    value.length >= minimum && value.length <= maximum && value.every(check);
+  const accountChoice = value => fields(value, { id, label, accountId: id });
+  const change = value => fields(value, { changeKind: oneOf('add', 'update', 'replace', 'remove', 'unchanged'), targetLabel: label });
+  const accountPage = value => fields(value, { authAttempt: id, choices: arrayOf(accountChoice, 25), page: seq, totalPages: seq }) &&
+    value.page <= value.totalPages && new Set(value.choices.map(option => option.id)).size === value.choices.length;
+
+  const approve = { approve: yes, decline: nil, pause: nil };
+  const auth = { accountId: id, authAttempt: id };
+  const retry = { checkpointClass: oneOf('fresh', 'continue', 'partial', 'unknown'), planDigest: digest };
+  const preview = { manifestIdentity: digest, previewDigest: digest, summary: arrayOf(change, 25) };
+  const cost = { costRevision: digest };
+  const scope = { scopeDigest: digest };
+  const slugContext = { initial: value => value === '' || slug(value), reasonCode: oneOf('initial', 'collision', 'unavailable') };
+  const wireReason = oneOf('none', 'awaiting-input', 'awaiting-provider', 'cancelled', 'expired', 'failed', 'host-lost',
+    'invalid', 'offline', 'setup-paused', 'timed-out', 'unavailable', 'unverified', 'callback-port-in-use', 'wrong-account');
+  const wireStage = oneOf('setup', 'tools', 'choices', 'claude', 'doctor', 'cloudflare', 'creation', 'smoke', 'passkey',
+    'model', 'google', 'connection', 'sources', 'answer', 'help', 'recovery');
+  const rules = Object.freeze({
+    'setup.welcome': [scope, approve],
+    'windows.ready': [{ tool: oneOf('node', 'git'), publisherVerified: bool }, approve],
+    'choices.review': [{ choices, ...scope, ...cost }, { approve: yes, edit: nil, pause: nil }],
+    'setup.name': [{ initial: safeName }, { submit: name, pause: nil }],
+    'setup.slug': [slugContext, { submit: slug, pause: nil }],
+    'setup.ocr': [cost, { submit: bool, pause: nil }],
+    'folder.select': [{ selectionId: nullable(id), label: nullable(label) }, { select: nil, include: id, skip: nil, pause: nil }],
+    'folder.include': [{ selectionId: id, includesSubfolders: yes }, { ...approve, edit: nil }],
+    'folder.skip': [{}, { skip: yes, edit: nil, pause: nil }],
+    'creation.approve': [{ accountId: id, choicesDigest: digest, ...scope }, approve],
+    'retry.proof': [retry, { 'reviewed-continue': yes, help: nil, pause: nil }],
+    'retry.record': [retry, { 'reviewed-continue': yes, help: nil, pause: nil }],
+    'cloudflare.adopt': [auth, approve],
+    'cloudflare.refresh': [auth, approve],
+    'cloudflare.account': [accountPage, { submit: id, page: seq, switch: nil, pause: nil }],
+    'cloudflare.paid': [{ ...auth, label, ...cost }, { paid: yes, free: nil, decline: nil, switch: nil, pause: nil }],
+    'slug.collision': [slugContext, { submit: slug, pause: nil }],
+    'smoke.approve': [{ ...scope, ...cost }, approve],
+    'host.approve': [{ accountId: id, hostname, planDigest: digest }, approve],
+    'passkey.choice': [{ hostname }, { open: nil, later: nil, pause: nil }],
+    'passkey.start': [{ hostname, attempt: id }, { open: nil, pause: nil }],
+    'model.choice': [cost, { skip: oneOf('built-in'), submit: oneOf('paid-requested'), pause: nil }],
+    'connection.preview': [preview, approve],
+    'connection.replace': [preview, approve],
+    'source.review': [{ sourceId, ...scope, previewRevision: seq, count: nullable(tick), from: nullable(date), through: nullable(date), ...cost }, approve],
+    'answer.check': [{ answerReceipt: id, sourceReceipt: id }, { matched: yes, 'needs-help': nil, pause: nil }],
+    'doctor.action': [{ toolVersion: build, stateId: code }, approve],
+    'help.send': [{ noteVersion: seq, reasonCode: wireReason }, { send: nil, cancel: nil }]
+  });
+
+  const provider = oneOf('claude', 'cloudflare', 'google', 'brain', 'model');
+  const operationView = Object.freeze({ claude: 'claude', cloudflare: 'cloudflare', plan: 'cloudflare',
+    google: 'google', passkey: 'brain', model: 'model', finish: 'brain' });
+  const operationSpec = value => fields(value, { operation: id, view: code, provider, mode: oneOf('browser', 'embedded') }) &&
+    Object.hasOwn(operationView, value.view) && operationView[value.view] === value.provider &&
+    (value.provider !== 'google' || value.mode === 'browser');
+  const operations = value => arrayOf(operationSpec, 32)(value) && new Set(value.map(item => item.operation)).size === value.length &&
+    new Set(value.map(item => item.view)).size === value.length;
+  const disclosure = value => fields(value, { digest, text: label });
+  const doctorState = value => fields(value, { stateId: code, toolVersion: build, instruction: label, action: label });
+  const reason = value => fields(value, { id: wireReason, text: label });
+  const bootFields = {
+    type: oneOf('boot'), run: id, build, catalog: digest,
+    catalogue: value => fields(value, { promptKeys: arrayOf(key => typeof key === 'string' && Object.hasOwn(rules, key), 28, 1),
+      disclosures: arrayOf(disclosure, 64), doctorStates: arrayOf(doctorState, 32), reasons: arrayOf(reason, 64) }) &&
+      new Set(value.promptKeys).size === value.promptKeys.length &&
+      new Set(value.disclosures.map(entry => entry.digest)).size === value.disclosures.length &&
+      new Set(value.doctorStates.map(entry => JSON.stringify([entry.toolVersion, entry.stateId]))).size === value.doctorStates.length &&
+      new Set(value.reasons.map(entry => entry.id)).size === value.reasons.length,
+    allowedOperations: operations,
+    readiness: value => fields(value, { publisherVerified: bool, insuranceVerified: bool, technicalReview: nullable(digest),
+      helpNoteVersion: seq, certificateNoteVersion: nullable(seq), welcomeCosts: arrayOf(label, 8, 1) }) &&
+      value.helpNoteVersion !== value.certificateNoteVersion
+  };
+
+  function initial() {
+    return {
+      boot: null, pending: null, sent: false, outbox: null, fault: null, error: null,
+      lease: null, nextSeq: null, view: 'opening', stageTick: null, now: null, heartbeat: null, work: null,
+      collection: null, folderServices: [], folderRequest: null, selectedFolder: null, approvedChoices: null, approvedReview: null,
+      account: null, paid: null, cloudflareIssue: null, openRequested: null, operation: null, proof: null,
+      sourceStates: [], disclosures: [], operations: [], help: null, helpHistory: [], assisted: false,
+      verifiedAnswer: null, passkeyDeferred: false, claudeAttempt: null, claudeActionSent: false, claudeSignedIn: false, providerFeedback: null, prework: null, preworkBusy: null
+    };
+  }
+
+  function pause(state, reason = 'protocol') {
+    return { ...state, fault: reason, pending: null, sent: false, lease: null, nextSeq: null,
+      submitted: null, folderRequest: null, openRequested: null, operation: null, proof: null, error: null };
+  }
+
+  function knownReason(state, value) {
+    return state.boot.catalogue.reasons.find(item => item.id === value);
+  }
+
+  function doctorCopy(state, context) {
+    return state.boot.catalogue.doctorStates.find(item => item.toolVersion === context.toolVersion && item.stateId === context.stateId);
+  }
+
+  function promptValid(state, prompt) {
+    if (!fields(prompt, { v: oneOf(2), type: oneOf('prompt'), run: id, lease: id, seq, request: id,
+      key: value => typeof value === 'string' && state.boot.catalogue.promptKeys.includes(value), revision: seq,
+      binding: digest, context: value => value !== null && typeof value === 'object' })) return false;
+    const context = prompt.context;
+    const [schema] = rules[prompt.key];
+    if (!(typeof schema === 'function' ? schema(context) : fields(context, schema))) return false;
+    if (context.scopeDigest && !hasDisclosure(state, context.scopeDigest) || context.costRevision && !hasDisclosure(state, context.costRevision)) return false;
+    switch (prompt.key) {
+      case 'choices.review':
+        return prompt.revision === context.choices.revision && !!state.collection?.submitted &&
+          sameChoices(context.choices, state.collection.submitted) && (context.choices.folderSelection.mode === 'skip' ||
+          state.selectedFolder?.selectionId === context.choices.folderSelection.selectionId);
+      case 'folder.select': return (context.selectionId === null) === (context.label === null);
+      case 'folder.include': return state.selectedFolder?.selectionId === context.selectionId &&
+        !(state.approvedChoices?.folderSelection.selectionId === context.selectionId && state.approvedChoices.revision === prompt.revision);
+      case 'folder.skip': return !(state.approvedChoices?.folderSelection.mode === 'skip' && state.approvedChoices.revision === prompt.revision);
+      case 'cloudflare.paid': return matchesAccount(state, context) && context.label === state.account.label;
+      case 'creation.approve': return !!state.paid && !!state.approvedChoices && prompt.revision === state.approvedChoices.revision &&
+        context.accountId === state.paid.accountId && context.choicesDigest === state.approvedReview.binding;
+      case 'smoke.approve': return !(state.approvedChoices?.revision === prompt.revision &&
+        context.scopeDigest === state.approvedReview.scopeDigest && context.costRevision === state.approvedReview.costRevision);
+      case 'host.approve': return !!state.paid && context.accountId === state.paid.accountId;
+      case 'source.review': return range(context.from, context.through);
+      case 'doctor.action': return !!doctorCopy(state, context);
+      case 'help.send': return !!knownReason(state, context.reasonCode) &&
+        context.noteVersion === state.boot.readiness.helpNoteVersion;
+      default: return true;
+    }
+  }
+
+  function hasDisclosure(state, value) {
+    return !!getDisclosure(state, value);
+  }
+
+  function matchesAccount(state, context) {
+    return !!state.account && state.account.accountId === context.accountId && state.account.authAttempt === context.authAttempt;
+  }
+
+  function samePending(pending, message) {
+    return ['run', 'lease', 'seq', 'request', 'key', 'revision', 'binding'].every(key => message[key] === pending[key]);
+  }
+
+  function submit(state, message) {
+    const { pending } = state;
+    if (state.fault || !pending || state.sent) return state;
+    if (!exact(message, 'v', 'type', 'run', 'lease', 'seq', 'request', 'key', 'revision', 'binding', 'action', 'value') ||
+        !samePending(pending, message)) return { ...state, error: 'stale' };
+    const { action, value } = message;
+    const actions = rules[pending.key][1];
+    if (!Object.hasOwn(actions, action) || !actions[action](value) || !canAct(state, action, value)) {
+      const byKey = { 'setup.name': 'name', 'setup.slug': 'slug', 'slug.collision': 'slug',
+        'setup.ocr': 'ocr', 'cloudflare.account': 'account' };
+      return { ...state, error: action === 'submit' && byKey[pending.key] ? byKey[pending.key] : 'invalid' };
+    }
+    if (pending.key === 'folder.select' && action === 'select') {
+      return requestFolder(state, pending.request, pending.revision);
+    }
+    if (pending.key === 'help.send') return state;
+    const reply = { ...message, type: 'reply' };
+    return { ...state, sent: true, error: null, outbox: reply, submitted: reply };
+  }
+
+  function canAct(state, action, value) {
+    const { key, context } = state.pending;
+    if (action === 'pause' || action === 'decline' || action === 'edit' || action === 'needs-help' || action === 'help') return true;
+    switch (key) {
+      case 'windows.ready': return context.publisherVerified;
+      case 'folder.select': return action !== 'include' || value === context.selectionId && value === promptFolder(state)?.selectionId;
+      case 'cloudflare.account': return action === 'switch' || (action === 'page' ? value !== context.page && value <= context.totalPages :
+        context.choices.some(choice => choice.id === value));
+      case 'cloudflare.paid': return matchesAccount(state, context);
+      case 'retry.proof': case 'retry.record': return state.boot.readiness.technicalReview === context.planDigest;
+      case 'answer.check': return !!state.proof && state.proof.kind === 'answer' && state.proof.binding === state.pending.binding &&
+        state.proof.answerReceipt === context.answerReceipt && state.proof.sourceReceipt === context.sourceReceipt;
+      default: return true;
+    }
+  }
+
+  function consume(state, message) {
+    if (!fields(message, { v: oneOf(2), type: oneOf('consumed'), run: id, lease: id, seq, request: id,
+      outcome: oneOf('accepted', 'declined', 'paused', 'invalid') })) return pause(state);
+    const { pending, submitted } = state;
+    if (!pending || !state.sent || message.seq !== pending.seq || message.request !== pending.request) return state;
+    let next = { ...state, pending: null, sent: false, submitted: null, proof: null, folderRequest: null,
+      lastSeq: pending.seq, error: null, view: 'working', stageTick: state.now };
+    if (message.outcome === 'invalid') return pause(next);
+    if (message.outcome === 'paused' || submitted.action === 'pause' || submitted.action === 'help' || submitted.action === 'needs-help') return pause(next, 'paused');
+    if (message.outcome !== 'accepted' || ['decline', 'free'].includes(submitted.action)) return { ...next,
+      view: pending.key === 'cloudflare.paid' && submitted.action === 'free' ? 'plan-stop' : 'paused' };
+    switch (pending.key) {
+      case 'setup.welcome':
+        if (submitted.action === 'approve') next = { ...next, view: 'choices', collection: { revision: pending.revision, submitted: null } };
+        break;
+      case 'choices.review':
+        if (submitted.action === 'edit') return { ...next, view: 'choices', approvedChoices: null, approvedReview: null, paid: null,
+          collection: { revision: pending.revision + 1, submitted: null, draft: pending.context.choices } };
+        next = { ...next, approvedChoices: pending.context.choices, approvedReview: {
+          binding: pending.binding, scopeDigest: pending.context.scopeDigest, costRevision: pending.context.costRevision
+        } };
+        break;
+      case 'cloudflare.account': {
+        if (submitted.action === 'switch') next = { ...next, account: null, paid: null, cloudflareIssue: 'wrong-account' };
+        if (submitted.action !== 'submit') break;
+        const selected = pending.context.choices.find(item => item.id === submitted.value);
+        next = { ...next, account: { ...selected, authAttempt: pending.context.authAttempt }, paid: null };
+        break;
+      }
+      case 'cloudflare.refresh': case 'cloudflare.adopt':
+        if (submitted.action === 'approve') next = { ...next, account: null, paid: null };
+        break;
+      case 'folder.select':
+        if (submitted.action === 'include') next = { ...next, selectedFolder: promptFolder(state) };
+        break;
+      case 'cloudflare.paid':
+        if (submitted.action === 'paid') next = { ...next, paid: { ...state.account, binding: pending.binding } };
+        if (submitted.action === 'switch') next = { ...next, account: null, paid: null, cloudflareIssue: 'wrong-account' };
+        break;
+      case 'answer.check':
+        if (submitted.action === 'matched') next = { ...next, verifiedAnswer: pending.context.answerReceipt };
+        break;
+      case 'passkey.choice':
+        next = { ...next, passkeyDeferred: submitted.action === 'later' };
+        break;
+      case 'slug.collision': {
+        if (!state.approvedChoices) break;
+        const revision = state.approvedChoices.revision + 1;
+        const revised = { ...state.approvedChoices, revision, slug: submitted.value };
+        next = { ...next, approvedChoices: null, approvedReview: null, view: 'choices',
+          collection: { revision, submitted: revised, draft: revised } };
+        break;
+      }
+      default: break;
+    }
+    return next;
+  }
+
+  function requestFolder(state, request, revision, service) {
+    if (!id(request) || !seq(revision) || state.folderRequest || state.sent ||
+        (service !== undefined && !state.folderServices.includes(service))) return state;
+    return { ...state, folderRequest: { request, revision }, error: null,
+      outbox: { type: 'folder-select', request, revision, ...(service === undefined ? {} : { service }) } };
+  }
+
+  function promptFolder(state) {
+    const context = state.pending.context;
+    if (state.selectedFolder?.request === state.pending.request) return state.selectedFolder;
+    return context.selectionId ? { selectionId: context.selectionId, label: context.label } : null;
+  }
+
+  function collect(state, message) {
+    const { collection, selectedFolder } = state;
+    if (state.fault || state.pending || state.view !== 'choices' || collection.submitted) return state;
+    if (!fields(message, { type: oneOf('collect'), revision: seq, choices }) || message.revision !== collection.revision ||
+        message.choices.revision !== message.revision || (message.choices.folderSelection.mode === 'selected' &&
+        message.choices.folderSelection.selectionId !== selectedFolder?.selectionId)) {
+      const choice = message.choices;
+      const error = !name(choice?.displayName) ? 'name' : !slug(choice?.slug) ? 'slug' : !bool(choice?.ocr) ? 'ocr' :
+        !folder(choice?.folderSelection) ? 'folder' : !answerModel(choice?.answerModel) ? 'model' : 'invalid';
+      return { ...state, error };
+    }
+    const collected = snapshot(message);
+    return { ...state, collection: { ...collection, submitted: collected.choices }, folderRequest: null, outbox: collected, error: null };
+  }
+
+  function help(state, message) {
+    const { readiness } = state.boot;
+    const version = message.certificate ? readiness.certificateNoteVersion : readiness.helpNoteVersion;
+    switch (message.type) {
+      case 'show-help':
+        if (!fields(message, { type: oneOf('show-help'), certificate: bool }) || !version ||
+            (message.certificate && (!readiness.publisherVerified || !readiness.insuranceVerified))) return state;
+        if (state.help?.noteVersion === version || state.help?.state === 'sending') return { ...state, help: { ...state.help, open: true } };
+        return { ...state, helpHistory: state.help ? [...state.helpHistory.filter(note => note.noteVersion !== state.help.noteVersion), state.help] : state.helpHistory,
+          help: { ...(state.helpHistory.find(note => note.noteVersion === version) ??
+            { noteVersion: version, certificate: message.certificate, state: 'draft', error: null }), open: true } };
+      case 'close-help': return state.help ? { ...state, help: { ...state.help, open: false } } : state;
+      case 'help-send': {
+        const current = state.help;
+        if (!current?.open || ['sending', 'delivered'].includes(current.state)) return state;
+        if (!fields(message, { type: oneOf('help-send'), requestId: id, replyTo: email, noteVersion: seq }) ||
+            message.noteVersion !== current.noteVersion || (current.requestId &&
+            (current.requestId !== message.requestId || current.replyTo !== message.replyTo))) {
+          return { ...state, help: { ...current, error: 'address' } };
+        }
+        return { ...state, ...(state.pending?.key === 'help.send' && !current.certificate ? { sent: true, submitted: { action: 'send' } } : {}),
+          help: { ...current, state: 'sending', requestId: message.requestId, replyTo: message.replyTo,
+          error: null }, outbox: message };
+      }
+      case 'help-result': {
+        if (!fields(message, { type: oneOf('help-result'), requestId: id,
+          state: oneOf('accepted', 'pending', 'delivered', 'failed', 'offline'), receiptId: nullable(id) }) ||
+          (message.state === 'delivered' && !message.receiptId)) return pause(state);
+        if (message.requestId === state.help?.requestId && state.help.state !== 'delivered') {
+          return { ...state, help: { ...state.help, state: message.state, error: null } };
+        }
+        return { ...state, helpHistory: state.helpHistory.map(note => message.requestId === note.requestId && note.state !== 'delivered' ?
+          { ...note, state: message.state, error: null } : note) };
+      }
+      default: return state;
+    }
+  }
+
+  const sourcePhase = oneOf('not-selected', 'awaiting-approval', 'loading', 'partial', 'checked', 'needs-help');
+  const sourceState = value => fields(value, { sourceId, selected: bool, phase: sourcePhase, accepted: nullable(tick),
+    stored: nullable(tick), queryVisible: nullable(tick), remaining: nullable(tick), reasonCode: nullable(code),
+    coverage: nullable(value => exact(value, 'from', 'through') && range(value.from, value.through)) }) &&
+    value.selected === (value.phase !== 'not-selected') && (value.phase !== 'checked' || value.queryVisible > 0);
+  const safeAnswerText = value => unicode(value) && value.trim().length > 0 && Array.from(value).length <= 512;
+  const views = oneOf('working', 'prepare', 'windows', 'create', 'first-files', 'first-files-stop', 'check', 'resume-review',
+    'resumed', 'reboot-required', 'native-recovery', 'network', 'paused', 'source-status', 'background', 'await-answer',
+    'claude-open', 'cloudflare-open', 'plan-open', 'google-open', 'model-open');
+
+  function hostPresentation(state, message) {
+    if (message.run !== state.boot.run) return pause(state);
+    switch (message.type) {
+      case 'operations':
+        if (!fields(message, { type: oneOf('operations'), run: id, allowedOperations: operations }) || state.pending ||
+            state.operation || state.openRequested || state.view === 'finish') return pause(state);
+        return { ...state, operations: snapshot(message.allowedOperations) };
+      case 'claude-attempt':
+        if (!fields(message, { type: oneOf('claude-attempt'), run: id, operation: id, actionId: id,
+          step: oneOf('browser', 'closed', 'timeout', 'failed') })) return pause(state);
+        if (state.operation?.view !== 'claude' || state.operation.operation !== message.operation) return state;
+        if (state.claudeAttempt?.actionId === message.actionId) return state;
+        return { ...state, claudeAttempt: snapshot(message), claudeActionSent: false, stageTick: state.now };
+      case 'disclosures': {
+        if (!fields(message, { type: oneOf('disclosures'), run: id, entries: arrayOf(disclosure, 8, 1) }) ||
+            new Set(message.entries.map(item => item.digest)).size !== message.entries.length || state.disclosures.length >= 128) return pause(state);
+        if (message.entries.some(item => hasDisclosure(state, item.digest) && getDisclosure(state, item.digest) !== item.text)) return pause(state);
+        return { ...state, disclosures: [...state.disclosures, ...snapshot(message.entries.filter(item => !hasDisclosure(state, item.digest)))] };
+      }
+      case 'provider-feedback': {
+        if (!fields(message, { type: oneOf('provider-feedback'), run: id, operation: id, request: id, binding: digest,
+          action: oneOf('open', 'copy-link', 'reopen', 'cancel'), outcome: oneOf('done', 'failed') })) return pause(state);
+        const active = state.operation;
+        if (!active || active.operation !== message.operation || active.request !== message.request || active.binding !== message.binding) return state;
+        return { ...state, providerFeedback: snapshot(message) };
+      }
+      case 'folder-services':
+        if (!fields(message, { type: oneOf('folder-services'), run: id, services: arrayOf(folderService, 4) }) ||
+            new Set(message.services).size !== message.services.length) return pause(state);
+        return { ...state, folderServices: [...message.services] };
+      case 'folder-result': {
+        if (!fields(message, { type: oneOf('folder-result'), run: id, request: id, revision: seq,
+          selectionId: nullable(id), label: nullable(label), outcome: oneOf('selected', 'cancelled', 'rejected') }) ||
+          (message.outcome === 'selected' ? !message.selectionId || !message.label : !!message.selectionId || !!message.label)) return pause(state);
+        if (message.request !== state.folderRequest?.request || message.revision !== state.folderRequest.revision) return state;
+        return { ...state, folderRequest: null, error: message.outcome === 'rejected' ? 'folder' : null,
+          selectedFolder: message.outcome === 'selected' ? { ...message } : state.selectedFolder };
+      }
+      case 'view': {
+        if (!fields(message, { type: oneOf('view'), run: id, key: views, workTick: tick })) return pause(state);
+        if (['native-recovery', 'reboot-required', 'paused'].includes(message.key)) {
+          const stopped = pause(state);
+          // An outer catch must not erase the specific failure already shown.
+          const key = message.key === 'paused' && state.view === 'first-files-stop' ? state.view : message.key;
+          return { ...stopped, fault: null, view: key, stageTick: state.now };
+        }
+        if (state.pending || state.view === 'choices' || state.view === 'finish') return state;
+        if (message.key === 'prepare' && ['claude-signed-in', 'claude-checking'].includes(state.view)) return state;
+        if (Object.hasOwn(providerViews, message.key) &&
+            !state.operations.some(item => item.view === providerViews[message.key])) return pause(state);
+        if (message.key === 'background' && !state.sourceStates.some(item => ['loading', 'partial'].includes(item.phase))) return pause(state);
+        return { ...state, view: message.key, stageTick: message.key !== state.view ? state.now : state.stageTick };
+      }
+      case 'sources': {
+        if (!fields(message, { type: oneOf('sources'), run: id, states: arrayOf(sourceState, 4, 1) }) ||
+            new Set(message.states.map(item => item.sourceId)).size !== message.states.length) return pause(state);
+        return { ...state, sourceStates: snapshot(message.states) };
+      }
+      case 'answer-preview': {
+        if (!fields(message, { type: oneOf('answer-preview'), run: id, binding: digest, answerReceipt: id, sourceReceipt: id,
+          question: safeAnswerText, figurePeriod: safeAnswerText, coverage: safeAnswerText, gaps: safeAnswerText,
+          estimates: safeAnswerText, sourceCheck: safeAnswerText })) return pause(state);
+        if (state.pending?.key !== 'answer.check' || state.pending.binding !== message.binding ||
+            state.pending.context.answerReceipt !== message.answerReceipt || state.pending.context.sourceReceipt !== message.sourceReceipt) return state;
+        return { ...state, proof: { ...message, kind: 'answer' } };
+      }
+      case 'finish-ready': {
+        if (!fields(message, { type: oneOf('finish-ready'), run: id, hostname, answerReceipt: id, reopenReceipt: id,
+          operation: id })) return pause(state);
+        if (state.pending || state.verifiedAnswer !== message.answerReceipt || !state.sourceStates.some(item => item.phase === 'checked') ||
+            !state.operations.some(item => item.operation === message.operation && item.view === 'finish')) return state;
+        return { ...state, view: 'finish', proof: { ...message, kind: 'finish' }, stageTick: state.now };
+      }
+      default: return pause(state);
+    }
+  }
+
+  function status(state, message) {
+    if (!fields(message, { v: oneOf(2), type: oneOf('status'), run: id, lease: id, operation: wireStage,
+      state: oneOf('running', 'waiting', 'verified', 'paused', 'failed'), reason: wireReason, workTick: tick })) return pause(state);
+    if (state.work && (message.workTick < state.work.workTick || message.workTick === state.work.workTick &&
+        (message.operation !== 'doctor' || state.work.operation === 'doctor' && state.work.state === message.state))) return state;
+    const update = { ...state, work: { ...message, seenAt: state.now ?? 0 } };
+    if (state.pending || state.operation || state.view === 'finish') return update;
+    if (message.operation === 'claude' && message.state === 'verified' && !state.claudeSignedIn)
+      return { ...update, view: 'claude-signed-in', claudeSignedIn: true, stageTick: state.now };
+    if (message.operation !== 'doctor' || !state.claudeSignedIn) return update;
+    if (message.state !== 'running' && state.view !== 'claude-checking') return update;
+    const view = { running: 'claude-checking', verified: 'claude-check-passed', failed: 'claude-check-failed' }[message.state];
+    return view ? { ...update, view, stageTick: state.now } : update;
+  }
+
+  function operation(state, message) {
+    const registered = state.operations.find(item => item.operation === message.operation);
+    if (!registered) return pause(state);
+    if (message.type === 'operation-open') {
+      if (!fields(message, { v: oneOf(2), type: oneOf('operation-open'), run: id, lease: id, seq, request: id,
+        operation: id, provider, binding: digest, mode: oneOf('embedded', 'browser') }) || message.provider !== registered.provider ||
+        message.mode !== registered.mode) return pause(state);
+      if (state.pending || state.operation || state.nextSeq !== message.seq) return pause(state);
+      if (registered.view === 'plan' && !state.account) return pause(state);
+      return { ...state, nextSeq: null, openRequested: null, providerFeedback: null, operation: { ...message, view: registered.view,
+        accountId: state.account?.accountId, authAttempt: state.account?.authAttempt }, stageTick: state.now,
+        ...(registered.view === 'cloudflare' ? { account: null, paid: null, cloudflareIssue: null } : {}),
+        ...(registered.view === 'plan' ? { paid: null } : {}) };
+    }
+    if (!fields(message, { v: oneOf(2), type: oneOf('operation-result'), run: id, lease: id, request: id, operation: id,
+      binding: digest, result: oneOf('verified', 'cancelled', 'expired', 'failed'), reason: wireReason })) return pause(state);
+    const active = state.operation;
+    if (!active || active.request !== message.request || active.operation !== message.operation || active.binding !== message.binding) return state;
+    const verified = message.result === 'verified';
+    const signedIn = verified && active.view === 'claude';
+    return { ...state, operation: null, providerFeedback: null, lastSeq: active.seq, stageTick: state.now,
+      view: signedIn ? 'claude-signed-in' : verified ? 'foreground-return' : 'provider-paused', reason: message.reason,
+      claudeAttempt: null, claudeActionSent: false, claudeSignedIn: state.claudeSignedIn || signedIn,
+      cloudflareIssue: active.view === 'cloudflare' && !verified ?
+        (message.result === 'expired' ? 'timed-out' : message.reason) : state.cloudflareIssue };
+  }
+
+  function control(state, message) {
+    if (message.run !== state.boot.run) return pause(state);
+    if (message.type === 'hello-ack') {
+      if (!fields(message, { v: oneOf(2), type: oneOf('hello-ack'), run: id, build: oneOf(state.boot.build),
+        catalog: oneOf(state.boot.catalog), lease: id, nextSeq: seq })) return pause(state);
+      if (state.pending || state.operation || state.lease === message.lease || message.nextSeq <= (state.lastSeq ?? 0)) return pause(state);
+      return { ...state, lease: message.lease, nextSeq: message.nextSeq, heartbeat: null, work: null };
+    }
+    if (!state.lease || message.lease !== state.lease) return pause(state);
+    switch (message.type) {
+      case 'prompt':
+        if (!promptValid(state, message) || state.pending || state.operation || message.seq !== state.nextSeq) return pause(state);
+        return { ...state, pending: snapshot(message), nextSeq: null, sent: false, stageTick: state.now, error: null,
+          ...(message.key === 'cloudflare.account' && state.account?.authAttempt !== message.context.authAttempt ?
+            { account: null, paid: null } : {}) };
+      case 'consumed': return consume(state, message);
+      case 'lease-ready':
+        if (!fields(message, { v: oneOf(2), type: oneOf('lease-ready'), run: id, lease: id, nextSeq: seq })) return pause(state);
+        if (state.pending || state.operation || state.nextSeq !== null || message.nextSeq !== state.lastSeq + 1) return pause(state);
+        return { ...state, nextSeq: message.nextSeq };
+      case 'heartbeat':
+        if (!fields(message, { v: oneOf(2), type: oneOf('heartbeat'), run: id, lease: id, tick })) return pause(state);
+        return state.heartbeat && message.tick <= state.heartbeat.tick ? state :
+          { ...state, heartbeat: { tick: message.tick, seenAt: state.now ?? 0 } };
+      case 'status': return status(state, message);
+      case 'operation-open': case 'operation-result': return operation(state, message);
+      default: return pause(state);
+    }
+  }
+
+  function reduce(state = initial(), message) {
+    if (state.outbox) state = { ...state, outbox: null };
+    if (!message || typeof message.type !== 'string') return pause(state);
+    if (message.type === 'boot') {
+      if (state.boot || !fields(message, bootFields)) return pause(state);
+      const boot = snapshot(message);
+      return { ...state, boot, operations: boot.allowedOperations, outbox: { type: 'ui-ready', uiVersion: '2', catalog: boot.catalog } };
+    }
+    if (message.type === 'clock' && fields(message, { type: oneOf('clock'), now: tick })) {
+      return state.now !== null && message.now <= state.now ? state :
+        { ...state, now: message.now, stageTick: state.stageTick ?? message.now };
+    }
+    if (message.type === 'assisted' && fields(message, { type: oneOf('assisted'), value: bool })) return { ...state, assisted: message.value };
+    if (!state.boot) return pause(state);
+    if (['show-help', 'close-help', 'help-send', 'help-result'].includes(message.type)) return help(state, message);
+    if (state.fault) return state;
+    if (message.type === 'prework-offer') return preworkOffer(state, message);
+    if (message.type === 'prework-action') {
+      if (!fields(message, { type: oneOf('prework-action'), run: id, scope: id, request: id, action: preworkAction }) ||
+          message.run !== state.boot.run || message.scope !== state.prework?.scope || state.preworkBusy ||
+          !preworkActions(state).includes(message.action)) return state;
+      return { ...state, preworkBusy: message.request, outbox: message };
+    }
+    if (message.type === 'submit') return message.v === 2 ? submit(state, message) : state;
+    if (message.v === 2) return control(state, message);
+    switch (message.type) {
+      case 'collect': return collect(state, message);
+      case 'pick-folder': {
+        const localChoice = state.view === 'choices' && !state.pending && !state.collection.submitted &&
+          message.revision === state.collection.revision;
+        const activePrompt = state.pending?.key === 'folder.select' && message.request === state.pending.request &&
+          message.revision === state.pending.revision;
+        const shape = exact(message, 'type', 'request', 'revision') ||
+          (exact(message, 'type', 'request', 'revision', 'service') && folderService(message.service));
+        return (localChoice || activePrompt) && shape ?
+          requestFolder(state, message.request, message.revision, message.service) : state;
+      }
+      case 'host-lost': return pause(state, 'lost');
+      case 'provider-feedback': case 'operations': case 'claude-attempt': case 'disclosures': case 'folder-services': case 'folder-result': case 'view': case 'sources': case 'answer-preview': case 'finish-ready':
+        return hostPresentation(state, message);
+      case 'provider-control':
+        if (!fields(message, { type: oneOf('provider-control'), operation: id, request: id, binding: digest,
+          action: oneOf('copy-link', 'reopen', 'cancel') }) || !state.operation || state.operation.mode !== 'browser' ||
+          message.operation !== state.operation.operation || message.request !== state.operation.request ||
+          message.binding !== state.operation.binding) return state;
+        return { ...state, providerFeedback: null, outbox: message };
+      case 'claude-action':
+        if (!fields(message, { type: oneOf('claude-action'), operation: id, actionId: id, action: oneOf('closed', 'retry') }) ||
+            state.operation?.view !== 'claude' || state.operation.operation !== message.operation || state.claudeActionSent ||
+            state.claudeAttempt?.actionId !== message.actionId || claudeAction(state) !== message.action) return state;
+        return { ...state, claudeActionSent: true, outbox: message };
+      case 'provider-open':
+        if (!fields(message, { type: oneOf('provider-open'), operation: id }) || state.pending || state.openRequested ||
+            !availableOperations(state).some(item => item.operation === message.operation)) return state;
+        return { ...state, openRequested: message.operation, outbox: message };
+      case 'cloudflare-upgrade':
+      case 'cloudflare-upgrade-unavailable':
+        if (!exact(message, 'type', 'request') || state.pending?.key !== 'cloudflare.paid' ||
+            state.sent || state.pending.request !== message.request) return state;
+        return message.type === 'cloudflare-upgrade' ? { ...state, error: null, outbox: message } :
+          { ...state, error: 'upgrade' };
+      default: return pause(state);
+    }
+  }
+
+  const preworkAction = oneOf('hello-check', 'pin-enroll', 'pin-settings', 'workers-upgrade', 'claude-plans', 'claude-account',
+    'cloudflare-create', 'cloudflare-security', 'google-create', 'google-security');
+  const preworkStages = {
+    'passkey.choice': ['hello-check', 'pin-enroll', 'pin-settings'], 'passkey.start': ['hello-check', 'pin-enroll', 'pin-settings'],
+    'cloudflare.paid': ['workers-upgrade', 'cloudflare-security'],
+    'claude-open': ['claude-account', 'claude-plans'], 'claude-wait': ['claude-account', 'claude-plans'],
+    'cloudflare-open': ['cloudflare-create', 'cloudflare-security'], 'cloudflare-wait': ['cloudflare-create', 'cloudflare-security'],
+    'google-open': ['google-create', 'google-security'], 'google-wait': ['google-create', 'google-security']
+  };
+  function preworkActions(state) {
+    return state.prework?.stage === viewKey(state) && !state.sent && !state.fault ? preworkStages[viewKey(state)] ?? [] : [];
+  }
+  function preworkOffer(state, message) {
+    if (!fields(message, { type: oneOf('prework-offer'), run: id, scope: id,
+      stage: oneOf('none', ...Object.keys(preworkStages)), hello: oneOf('unknown', 'ready', 'needs-pin', 'unavailable', 'check-error'),
+      result: oneOf('idle', 'opened', 'open-failed', 'checked'), request: nullable(id) }) || message.run !== state.boot.run) return state;
+    if (message.request && (message.scope !== state.prework?.scope || message.request !== state.preworkBusy)) return state;
+    if (message.stage !== 'none' && message.stage !== viewKey(state)) return state;
+    return { ...state, prework: snapshot(message), preworkBusy: null };
+  }
+  function preworkPanel(state) {
+    const actions = preworkActions(state);
+    if (!actions.length) return '';
+    const labels = { 'hello-check': state.prework.result === 'idle' ? 'Check Windows Hello' : 'Check again',
+      'pin-enroll': 'Set up Windows PIN', 'pin-settings': 'Open sign-in options', 'workers-upgrade': 'Upgrade Workers plan',
+      'claude-account': 'Review Claude account', 'claude-plans': 'Review Claude plans',
+      'cloudflare-create': 'Create a Cloudflare account', 'cloudflare-security': 'Review Cloudflare security',
+      'google-create': 'Create a Google account', 'google-security': 'Review Google security' };
+    const helloCopy = { unknown: 'Setup can check Windows Hello before you create your passkey.',
+      ready: 'Windows Hello is ready. Your Brain still needs passkey creation and a test sign-in.',
+      'needs-pin': 'Windows Hello needs setup. Open Windows Settings and create your PIN privately, then check again.',
+      unavailable: 'Windows Hello is unavailable on this device or blocked by policy. Use the passkey choices or get help.',
+      'check-error': 'Setup could not check Windows Hello. Try again or use the passkey choices.' };
+    const copy = actions.includes('hello-check') ? helloCopy[state.prework.hello] : actions.includes('workers-upgrade') ?
+      'Setup cannot verify billing with this sign-in. Workers Paid has a minimum $5 USD per month, plus additional usage charges. Open the selected account and confirm Paid shows Current plan before answering the question above. A website plan is separate.' :
+      actions.includes('claude-plans') ? 'Already subscribed? Review Claude account, then Settings and Billing. Use your supported subscription or team access, then finish Claude sign-in and the required tool check here. Setup cannot verify your subscription from a browser visit. Console credits for the optional Brain answer model are separate. Review plans only if needed, then return to Setup.' :
+      actions.includes('google-create') ? 'Use the Google account that holds your records. A new account will not contain your existing mail or files. Review two-step sign-in in Google security. Workspace restrictions may need your administrator. Finish privately, then return to Setup and continue the original sign-in and access review.' :
+      'You can create this account now. Verify your email before setting up two-step sign-in in Cloudflare security. Finish privately in the provider page, then return to Setup and continue the original sign-in. Account creation alone does not grant access.';
+    const result = state.preworkBusy ? 'Waiting for this check or page to open.' : state.prework.result === 'open-failed' ?
+      'Setup could not open that page. Try again or get help.' : state.prework.result === 'opened' ?
+        'Finish privately, then return to Setup. Check again or continue the original question. Opening the page did not complete this step.' : '';
+    return `<aside class="prework" aria-label="Finish this step here">${text(copy, 'detail')}` +
+      `<div class="actions">${actions.map(action => button(labels[action], 'prework-' + action, 'secondary', 'button', !!state.preworkBusy)).join('')}</div>` +
+      `<p class="detail" role="status">${escape(result)}</p></aside>`;
+  }
+
+  function availableOperations(state) {
+    if (state.fault || state.pending || state.operation || !state.boot) return [];
+    return state.operations.filter(item => item.view === 'finish' ? state.view === 'finish' && state.proof.operation === item.operation :
+      providerViews[state.view] === item.view && (item.view !== 'plan' || !!state.account));
+  }
+
+  const providerViews = Object.freeze({ 'claude-open': 'claude', 'cloudflare-open': 'cloudflare', 'plan-open': 'plan',
+    'google-open': 'google', 'model-open': 'model' });
+
+  function claudeAction(state) {
+    return { browser: 'closed', closed: 'retry', timeout: 'retry' }[state.claudeAttempt?.step];
+  }
+
+  function submission(pending, action, value) {
+    const { run, lease, seq, request, key, revision, binding } = pending;
+    return { v: 2, type: 'submit', run, lease, seq, request, key, revision, binding, action, value };
+  }
+
+  // The renderer and the page adapter use the same form/action mapping below.
+  const escape = value => String(value ?? '').replace(/[&<>"']/g, char =>
+    ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
+  const button = (text, action, modifier = 'secondary', type = 'button', disabled = false) =>
+    `<button type="${type}" class="${modifier}" data-action="${escape(action)}"${disabled ? ' disabled' : ''}>${escape(text)}</button>`;
+  // The brand marks are inline so the folder screen needs no network resources.
+  const folders = {
+    'google-drive': ['Google Drive', '<path fill="#00832d" d="M3.2 21.5 0 16 7.5 3h6.4z"/><path fill="#2684fc" d="M3.2 21.5 6.4 16H24l-3.2 5.5z"/><path fill="#ffba00" d="M24 16h-6.4L10 3h6.4z"/>'],
+    dropbox: ['Dropbox', '<path fill="#0061ff" d="M6 1.807 0 5.629l6 3.822 6.001-3.822L6 1.807zM18 1.807l-6 3.822 6 3.822 6-3.822-6-3.822zM0 13.274l6 3.822 6.001-3.822L6 9.452l-6 3.822zM18 9.452l-6 3.822 6 3.822 6-3.822-6-3.822zM6 18.371l6.001 3.822 6-3.822-6-3.822L6 18.371z"/>'],
+    onedrive: ['OneDrive', '<path fill="#0364b8" d="M6.6 7.9a7.1 7.1 0 0 1 12.9 2 4.9 4.9 0 0 1-.4 9.8H6A6 6 0 0 1 6.6 7.9Z"/><path fill="#0f78d4" d="M1.3 17.4a6 6 0 0 1 7.9-8.9l4.8 2.9L3.2 19a6 6 0 0 1-1.9-1.6Z"/><path fill="#28a8ea" d="M3.2 19 17 10.5a4.9 4.9 0 1 1 2.1 9.2H6c-1 0-2-.2-2.8-.7Z"/>'],
+    box: ['Box', '<path fill="#0061d5" d="M.959 5.523c-.54 0-.959.42-.959.899v7.549a4.59 4.59 0 004.613 4.494 4.717 4.717 0 004.135-2.457c.779 1.438 2.337 2.457 4.074 2.457 2.577 0 4.674-2.037 4.674-4.613.06-2.457-2.037-4.495-4.613-4.495-1.738 0-3.295.959-4.074 2.397-.78-1.438-2.338-2.397-4.135-2.397-1.079 0-2.038.36-2.817.899V6.422a.92.92 0 00-.898-.899zM17.602 9.26a.95.95 0 00-.704.158c-.36.3-.479.899-.18 1.318l2.397 3.116-2.396 3.115c-.3.42-.24.96.18 1.26.419.3 1.016.298 1.316-.122l2.039-2.636 2.096 2.697c.3.36.899.419 1.318.12.36-.3.42-.84.121-1.259l-2.338-3.115 2.338-3.057c.3-.419.298-1.018-.121-1.318-.48-.3-1.019-.24-1.318.18l-2.096 2.576-2.04-2.695c-.149-.18-.373-.3-.612-.338zM4.613 11.154c1.558 0 2.817 1.26 2.817 2.758 0 1.558-1.259 2.756-2.817 2.756-1.558 0-2.816-1.198-2.816-2.756 0-1.498 1.258-2.758 2.816-2.758zm8.27 0c1.558 0 2.816 1.26 2.816 2.758-.06 1.558-1.318 2.756-2.816 2.756-1.558 0-2.817-1.198-2.817-2.756 0-1.498 1.259-2.758 2.817-2.758Z"/>']
+  };
+
+  function folderCards(state, prompt = false) {
+    const disabled = !!state.folderRequest;
+    const local = button('Choose a folder on this computer', prompt ? 'select' : 'pick-folder',
+      'secondary folder-card', prompt ? 'submit' : 'button', disabled);
+    const cards = state.folderServices.map(service => {
+      const [name, logo] = folders[service];
+      return `<button type="button" class="secondary folder-card" data-action="pick-folder-${service}"${disabled ? ' disabled' : ''}>
+        <svg class="folder-logo" aria-hidden="true" focusable="false" viewBox="0 0 24 24">${logo}</svg>
+        <span>Use my ${name} folder</span></button>`;
+    }).join('');
+    const hint = state.folderServices.includes('google-drive') ?
+      '<p class="detail">Connect Google Drive for ongoing updates later in Setup</p>' : '';
+    if (prompt) return `<div class="folder-cards">${local}${cards}</div>${hint}`;
+    const options = cards ? `<details class="sync-folder-options"><summary>Use a synced folder</summary>
+      <div class="folder-cards">${cards}</div>${hint}</details>` : '';
+    return `<div class="folder-cards">${local}</div>${options}`;
+  }
+
+  const details = (heading, content) => content ? `<details><summary>${escape(heading)}</summary>${content}</details>` : '';
+  const text = (value, className = '') => `<p${className ? ` class="${className}"` : ''}>${escape(value)}</p>`;
+  const list = values => `<ul>${values.map(value => `<li>${escape(value)}</li>`).join('')}</ul>`;
+  const facts = entries => `<dl class="facts">${entries.map(([key, value]) =>
+    `<div><dt>${escape(key)}</dt><dd>${escape(value)}</dd></div>`).join('')}</dl>`;
+  const input = (field, title, value = '', attrs = '') =>
+    `<label class="field" for="${field}">${escape(title)}</label><input id="${field}" name="${field}" value="${escape(value)}" ${attrs}>`;
+  const option = (field, value, title, selected = false) =>
+    `<label class="option"><input type="radio" name="${field}" value="${escape(value)}"${selected ? ' checked' : ''}>${escape(title)}</label>`;
+  const group = (legend, content) => `<fieldset><legend>${escape(legend)}</legend>${content}</fieldset>`;
+  // Illustrations teach what to expect. Native and provider dialogs own all real approval controls.
+  function popupPreview(kind) {
+    const examples = {
+      browser: ['Your browser', 'Sign in and review access', 'Setup stays open while you approve.'],
+      windows: ['Windows approval', 'Allow this app to make changes?', 'Check the app and verified publisher.'],
+      smartscreen: ['Windows protected your PC', 'Check this download', 'A warning can appear before Setup starts.'],
+      hello: ['Windows Security', 'Save or use your passkey', 'Use your face, fingerprint, PIN or another device.'],
+      folder: ['Choose a folder', 'Select one business folder', 'Cancel keeps your previous choice.']
+    };
+    const [title, heading, detail] = examples[kind];
+    return `<figure class="popup-preview"><svg viewBox="0 0 520 168" role="img" aria-label="${escape(title + ': ' + heading + '. ' + detail)}">` +
+      `<rect x="1" y="1" width="518" height="166" rx="12" fill="var(--popup-paper, #f3f6fc)" stroke="currentColor"/>` +
+      `<path d="M1 35H519" stroke="currentColor"/><circle cx="19" cy="18" r="4" fill="currentColor"/>` +
+      `<text x="34" y="24" font-size="16" fill="currentColor">${escape(title)}</text>` +
+      `<text x="22" y="76" font-size="19" font-weight="600" fill="currentColor">${escape(heading)}</text>` +
+      `<text x="22" y="111" font-size="16" fill="currentColor">${escape(detail)}</text>` +
+      `<path d="M22 138H185M206 138H285" stroke="currentColor" stroke-width="5" stroke-linecap="round"/></svg>` +
+      `<figcaption>Illustration. The actual prompt can look different.</figcaption></figure>`;
+  }
+
+  function providerStatus(state) {
+    if (!state.operation) return '';
+    const live = timing(state).liveness;
+    return `${live || 'Waiting for Setup to respond'}. Waiting for the provider to confirm this attempt.`;
+  }
+
+  function providerWait(state) {
+    if (!state.operation || state.operation.mode !== 'browser') return '';
+    return `<section class="provider-wait" aria-label="Browser sign-in status">` +
+      `<p id="provider-live" role="status" aria-live="polite">${escape(providerStatus(state))}</p>` +
+      `<p id="provider-elapsed" class="detail">${escape(timing(state).elapsed)}</p>` +
+      text('Setup checks the result and returns automatically. If Windows keeps your browser in front, select Setup in the taskbar.') +
+      `<div class="actions">${button('Open browser again', 'reopen')}${button('Copy link', 'copy-link')}${button('Cancel this step', 'cancel')}</div>` +
+      text('Copy link uses this same sign-in attempt. Keep the link private and open it in a browser on this PC.', 'detail') + '</section>';
+  }
+
+  const reviewLabels = { folder: 'Use this folder and its subfolders', guide: 'Install local Setup guides',
+    connection: 'Apply the reviewed local Claude connection', note: 'Use the public test note for the first check' };
+  const folderMode = value => value === 'selected' ? 'selected' : value === 'skip' ? 'skip' : null;
+  const modelLabel = value => value === 'paid-requested' ? 'Review the optional paid answer model' : 'Use the included answer option';
+
+  function getDisclosure(state, key) {
+    return state.boot.catalogue.disclosures.find(entry => entry.digest === key)?.text ??
+      state.disclosures.find(entry => entry.digest === key)?.text;
+  }
+
+  function review(state, context) {
+    const choice = context.choices;
+    const rows = [
+      ['Brain name', choice.displayName], ['Short name', choice.slug],
+      ['Local files', choice.folderSelection.mode === 'skip' ? 'Add files later' : state.selectedFolder.label + ' and its subfolders'],
+      ['Read scanned PDFs', choice.ocr ? 'Yes, with per-page usage charges' : 'No'], ['Answer option', modelLabel(choice.answerModel)]
+    ];
+    return facts([...rows, ['Scope', getDisclosure(state, context.scopeDigest)], ['Costs', getDisclosure(state, context.costRevision)]]) +
+      details('More', list([
+      reviewLabels.guide, reviewLabels.connection, reviewLabels.note,
+      'Google access covers Drive, Gmail and Calendar if you approve it at Google. Setup asks which records to add.'
+    ]));
+  }
+
+  function collectForm(state) {
+    const saved = state.collection.draft;
+    const busy = !!state.collection.submitted;
+    return `<form data-form="choices" novalidate><fieldset${busy ? ' disabled' : ''}><legend class="sr-only">Setup choices</legend>
+      <div class="choice-grid"><div>${input('displayName', 'Brain name', saved?.displayName, 'required maxlength="256"')}</div>
+      <div>${input('slug', 'Short name', saved?.slug, 'required maxlength="41" aria-describedby="slug-hint"')}
+      <p id="slug-hint" class="detail">Use 2–41 small letters, numbers or hyphens. Start with a letter or number.</p></div>
+      ${group('Business files', `<span id="folder-label" class="detail">${escape(state.selectedFolder?.label ?? 'One folder and its subfolders')}</span>
+      ${option('folderMode', 'selected', 'Selected folder', saved?.folderSelection.mode === 'selected')}
+      ${option('folderMode', 'skip', 'Add files later', saved?.folderSelection.mode === 'skip')}
+      ${folderCards(state)}`)}
+      ${group('Read scanned PDFs?', text('Scans are pictures of pages. Reading them costs extra.', 'detail') + option('ocr', 'true', 'Yes · per-page charges', saved?.ocr === true) + option('ocr', 'false', 'No', saved?.ocr === false))}
+      ${group('Answers', option('answerModel', 'built-in', 'Included', saved?.answerModel === 'built-in') +
+      option('answerModel', 'paid-requested', 'Review paid option later · costs extra', saved?.answerModel === 'paid-requested'))}</div>
+      ${button('Review choices', 'collect', 'primary', 'submit')}</fieldset></form>`;
+  }
+
+  const changeLabels = Object.freeze({ add: 'Add', update: 'Update', replace: 'Replace', unchanged: 'Keep', remove: 'Remove' });
+  const formatRange = (from, through) => from && through ? `${from} to ${through}` :
+    from ? `From ${from}` : through ? `Through ${through}` : 'Date coverage unavailable';
+
+  function answerPreview(proof) {
+    if (!proof || proof.kind !== 'answer') return text('Setup is waiting for the checked answer and its source.');
+    return text(proof.question, 'essential') + facts([
+      ['Figure and period', proof.figurePeriod], ['Coverage', proof.coverage], ['Gaps', proof.gaps],
+      ['Estimates', proof.estimates], ['How to check', proof.sourceCheck]
+    ]);
+  }
+
+  function sourceSummary(state) {
+    const statusLabels = { 'not-selected': 'Not selected', 'awaiting-approval': 'Awaiting approval', loading: 'Loading',
+      partial: 'Partially loaded', checked: 'Checked', 'needs-help': 'Needs attention' };
+    return facts(state.sourceStates.map(item => {
+      const parts = [statusLabels[item.phase]];
+      if (item.queryVisible !== null && item.selected) parts.push(`${item.queryVisible} available to ask about`);
+      if (item.coverage) parts.push(formatRange(item.coverage.from, item.coverage.through));
+      if (item.remaining !== null && item.selected) parts.push(`${item.remaining} remaining`);
+      return [sources[item.sourceId], parts.join(' · ')];
+    }));
+  }
+
+  function promptBody(state) {
+    const { key, context } = state.pending;
+    switch (key) {
+      case 'setup.welcome': {
+        const ready = state.boot.readiness;
+        const trust = [ready.publisherVerified && 'Microsoft-verified publisher', ready.insuranceVerified && 'Insured'].filter(Boolean);
+        return text(getDisclosure(state, context.scopeDigest), 'detail') + list(ready.welcomeCosts) +
+          text('Keep this PC connected to power and the internet, with the lid open.') +
+          text('Have your Windows Hello PIN ready, or choose to set up your passkey later. A supported phone or security key may also work.') +
+          details('Before you start', text('Use the Cloudflare account that will own this Brain. Workers Paid must be active on that same account. You can choose one business folder or add files later.')) +
+          details('About Windows download warnings', popupPreview('smartscreen') + text('SmartScreen can appear before Setup opens. Check the download source and publisher. If either is unexpected, cancel and get help.')) +
+          (trust.length ? `<ul class="trust-badges" aria-label="Verified assurances">${trust.map(item => `<li>${escape(item)}</li>`).join('')}</ul>` : '') +
+          details('More', text('Windows 11 x64, installation permission, and Claude, Cloudflare and Google sign-ins are needed.') +
+            text('Keep this PC on power and connected to the internet.') + (ready.publisherVerified && ready.insuranceVerified &&
+            ready.certificateNoteVersion ? button('Request certificate', 'certificate') : ''));
+      }
+      case 'windows.ready': return popupPreview('windows') + text('Windows may dim the screen and ask for permission. Review the real Windows prompt. Choose No if the publisher differs or you did not request the installation.') + text(context.publisherVerified ? `Publisher checked: ${context.tool === 'node' ? 'Node.js' : 'Git'}` :
+        'Publisher unverified');
+      case 'choices.review': return review(state, context);
+      case 'setup.name': return input('displayName', 'Brain name', context.initial, 'required maxlength="256"');
+      case 'setup.slug': case 'slug.collision': return input('slug', 'Short name', context.initial, 'required maxlength="41" aria-describedby="slug-hint"') +
+        '<p id="slug-hint" class="detail">Use 2–41 small letters, numbers or hyphens. Start with a letter or number.</p>';
+      case 'setup.ocr': return text(getDisclosure(state, context.costRevision)) + group('Read scanned PDFs',
+        option('ocr', 'true', 'Yes') + option('ocr', 'false', 'No'));
+      case 'folder.select': return `<p id="folder-label">${escape(promptFolder(state)?.label ?? 'No folder selected')}</p>${folderCards(state, true)}`;
+      case 'folder.include': return text(state.selectedFolder?.selectionId === context.selectionId ? state.selectedFolder.label : 'Review the folder from the current selection.');
+      case 'cloudflare.account': {
+        const single = onlyCloudflareAccount(context);
+        return group(single ? 'Cloudflare account' : 'Cloudflare accounts', '<div class="account-grid">' +
+          context.choices.map(choice => option('account', choice.id, single ? choice.label :
+            `${choice.label} (account ending ${choice.accountId.slice(-8)})`, single)).join('') + '</div>') +
+          (context.totalPages > 1 ? text(`Page ${context.page} of ${context.totalPages}`, 'detail') : '');
+      }
+      case 'cloudflare.paid': return facts([['Selected account', context.label], ['Plan and costs', getDisclosure(state, context.costRevision)]]);
+      case 'creation.approve': return facts([['Selected account', state.account.label], ['Creation scope', getDisclosure(state, context.scopeDigest)]]);
+      case 'cloudflare.adopt': case 'cloudflare.refresh': return matchesAccount(state, context) ? text(state.account.label) : '';
+      case 'smoke.approve': return facts([['Public test note', getDisclosure(state, context.scopeDigest)], ['Usage', getDisclosure(state, context.costRevision)]]);
+      case 'host.approve': return facts([['Brain address', context.hostname]]);
+      case 'passkey.choice': case 'passkey.start': return popupPreview('hello') + facts([['Brain address', context.hostname]]) +
+        text('Windows Security or your browser will ask where to save the passkey. Use your face, fingerprint, device PIN or another device there. Setup returns after it verifies this attempt.');
+      case 'model.choice': return text(getDisclosure(state, context.costRevision));
+      case 'doctor.action': return '';
+      case 'connection.preview': case 'connection.replace': return context.summary.length ? facts(context.summary.map(change =>
+        [changeLabels[change.changeKind], change.targetLabel])) : text('Setup listed no local changes for this connection.');
+      case 'source.review': return facts([
+        ['Source', sources[context.sourceId]], ['Records and dates', `${context.count ?? 'Count unavailable'} · ${formatRange(context.from, context.through)}`],
+        ['Scope', getDisclosure(state, context.scopeDigest)], ['Expected usage', getDisclosure(state, context.costRevision)]
+      ]);
+      case 'answer.check': return answerPreview(state.proof);
+      default: return '';
+    }
+  }
+
+  const errorCopy = Object.freeze({ invalid: 'Check the fields and choose an available option.',
+    stale: 'This choice has changed. Review the current question.', folder: 'Choose one readable business folder or add files later.',
+    name: 'Enter a Brain name of 1–128 characters.', slug: 'Enter a short name using 2–41 lowercase letters, digits or hyphens.',
+    ocr: 'Choose whether to read scanned PDFs.', model: 'Choose your answer option.', account: 'Choose an account from the current list.',
+    upgrade: 'Setup could not open Cloudflare. Check that Windows has a default browser and try again.' });
+  const errorSelectors = Object.freeze({ name: '#displayName', slug: '#slug', ocr: '[name="ocr"]', model: '[name="answerModel"]',
+    account: '[name="account"]', folder: '[data-action="pick-folder"], [data-action="select"]' });
+  const actionValues = { approve: true, paid: true, matched: true, decline: null, pause: null, free: null, later: null,
+    open: null, edit: null, select: null, help: null, switch: null, 'needs-help': null, 'reviewed-continue': true };
+
+  const onlyCloudflareAccount = context => context.totalPages === 1 && context.choices.length === 1;
+
+  function formValue(state, action, values) {
+    const { key, context } = state.pending;
+    if (action === 'skip') return key === 'model.choice' ? 'built-in' : key === 'folder.skip' ? true : null;
+    if (action === 'include') return promptFolder(state)?.selectionId ?? null;
+    if (action === 'previous' || action === 'next') return context.page + (action === 'next' ? 1 : -1);
+    if (action !== 'submit') return Object.hasOwn(actionValues, action) ? actionValues[action] : undefined;
+    if (key === 'setup.name') return values.get('displayName');
+    if (key === 'setup.slug' || key === 'slug.collision') return values.get('slug');
+    if (key === 'cloudflare.account') return onlyCloudflareAccount(context) ? context.choices[0].id : values.get('account');
+    if (key === 'model.choice') return 'paid-requested';
+    if (key === 'setup.ocr') {
+      const selected = values.get('ocr');
+      return selected === 'true' ? true : selected === 'false' ? false : null;
+    }
+    return undefined;
+  }
+
+  function actionMessage(state, action, values, request) {
+    if (['copy-link', 'reopen', 'cancel'].includes(action) && state.operation?.mode === 'browser') {
+      const { operation, request: activeRequest, binding } = state.operation;
+      return { type: 'provider-control', operation, request: activeRequest, binding, action };
+    }
+
+    if (action.startsWith('prework-')) {
+      const selected = action.slice('prework-'.length);
+      return !state.preworkBusy && id(request) && preworkActions(state).includes(selected) ?
+        { type: 'prework-action', run: state.boot.run, scope: state.prework.scope, request, action: selected } : null;
+    }
+    if (action === 'help-panel' || action === 'certificate') return { type: 'show-help', certificate: action === 'certificate' };
+    if (action === 'help-close') return { type: 'close-help' };
+    if (action === 'send-help' && state.help) return { type: 'help-send', requestId: state.help.requestId ?? request,
+      replyTo: state.help.replyTo ?? values.get('replyTo'), noteVersion: state.help.noteVersion };
+    if (action === 'provider') return { type: 'provider-open', operation: values.get('operation') };
+    if (action === 'upgrade' && state.pending?.key === 'cloudflare.paid')
+      return { type: 'cloudflare-upgrade', request: state.pending.request };
+    if ((action === 'claude-closed' || action === 'claude-retry') && state.claudeAttempt && state.operation)
+      return { type: 'claude-action', operation: state.operation.operation, actionId: state.claudeAttempt.actionId, action: action.slice(7) };
+    if (action === 'pick-folder' && state.collection) return { type: 'pick-folder', request, revision: state.collection.revision };
+    if (action.startsWith('pick-folder-')) {
+      const service = action.slice('pick-folder-'.length);
+      if (!state.folderServices.includes(service)) return null;
+      if (state.pending?.key === 'folder.select')
+        return { type: 'pick-folder', request: state.pending.request, revision: state.pending.revision, service };
+      if (state.collection) return { type: 'pick-folder', request, revision: state.collection.revision, service };
+    }
+    if (action === 'collect' && state.collection) {
+      const revision = state.collection.revision;
+      const mode = folderMode(values.get('folderMode'));
+      const scans = values.get('ocr');
+      return { type: 'collect', revision, choices: {
+        schema: 2, revision, displayName: values.get('displayName'), slug: values.get('slug'),
+        ocr: scans === 'true' ? true : scans === 'false' ? false : null,
+        folderSelection: mode === 'selected' ? { mode, selectionId: state.selectedFolder?.selectionId } : { mode },
+        answerModel: values.get('answerModel')
+      } };
+    }
+    if (!state.pending) return null;
+    return submission(state.pending, action === 'next' || action === 'previous' ? 'page' : action, formValue(state, action, values));
+  }
+
+  function promptForm(state, screen) {
+    if (state.pending.key === 'help.send') return button('Get help', 'help-panel', 'primary');
+    const key = state.pending.key;
+    const eligible = Object.entries(screen.actions).filter(([action]) => {
+      if (key === 'folder.select' && action === 'select') return false;
+      if (action === 'previous' && state.pending.context.page <= 1 || action === 'next' &&
+          state.pending.context.page >= state.pending.context.totalPages) return false;
+      if (action === 'include' && !canAct(state, action, promptFolder(state)?.selectionId) ||
+          action === 'reviewed-continue' && !canAct(state, action, true)) return false;
+      return !(action === 'approve' && key === 'windows.ready' && !state.pending.context.publisherVerified);
+    });
+    const primary = key === 'folder.select' ? (eligible.some(([action]) => action === 'include') ? 'include' : 'select') :
+      key === 'windows.ready' && !state.pending.context.publisherVerified ? null : eligible[0]?.[0];
+    const buttons = eligible.map(([action, title]) => {
+      const copy = action === 'approve' && key === 'doctor.action' ? doctorCopy(state, state.pending.context).action : title;
+      return button(copy, action, action === primary ? 'primary' : 'secondary', 'submit',
+        (action === 'matched' && !canAct(state, 'matched', true)) || (action === 'select' && !!state.folderRequest));
+    }).join('') + (!primary ? button('Get help', 'help-panel', 'primary') : '');
+    return `<form data-form="prompt" novalidate><fieldset${state.sent ? ' disabled' : ''}><legend class="sr-only">${escape(screen.title)}</legend>
+      ${promptBody(state)}<div class="actions">${buttons}</div></fieldset></form>`;
+  }
+
+  function viewKey(state) {
+    if (state.fault) return 'paused';
+    if (state.pending) return state.pending.key;
+    if (state.operation?.view === 'claude' && state.claudeAttempt?.step && state.claudeAttempt.step !== 'browser')
+      return `claude-${state.claudeAttempt.step}`;
+    if (state.operation) return `${state.operation.view}-wait`;
+    return state.view;
+  }
+
+  function actor(state, screen) {
+    if (screen.actor === 'device') return 'On your device';
+    if (screen.actor === 'setup') return 'Working';
+    return 'Your turn';
+  }
+
+  function instructionFor(state, screen) {
+    const key = viewKey(state);
+    if (state.fault === 'lost') return 'Setup lost its connection to this step.';
+    if (state.fault === 'protocol') return 'Setup could not verify its current question.';
+    if (key === 'doctor.action') return doctorCopy(state, state.pending.context).instruction;
+    if (state.assisted && /^(?:claude|cloudflare|google|plan-|model-|passkey)/.test(key))
+      return 'Pause sharing and remote control before private approvals, then return here.';
+    return screen.now;
+  }
+
+  function render(state, catalogue) {
+    const key = viewKey(state);
+    let screen = Object.hasOwn(catalogue, key) ? catalogue[key] : catalogue.paused;
+    if (key === 'cloudflare.account' && onlyCloudflareAccount(state.pending.context))
+      screen = { ...screen, title: 'Confirm your Cloudflare account', now: 'Confirm that this account should own your Brain.' };
+    let body = '';
+    if (state.pending) body = promptForm(state, screen);
+    else if (key === 'choices') body = collectForm(state);
+    else if (key === 'source-status' || key === 'background' || key === 'await-answer' || key === 'finish') body = sourceSummary(state);
+    if (key === 'finish') body = facts([['Brain address', state.proof.hostname]]) + body +
+      (state.passkeyDeferred ? text('Passkey: still needed for browser sign-in', 'detail') : '') +
+      text('Bank connection: separate step', 'detail') +
+      details('More', text('To check connections and records, ask “check my Brain”.'));
+    if (Object.hasOwn(providerViews, key)) body += popupPreview('browser') + text('Your default browser opens next. Finish there. Setup checks the result and returns automatically.');
+    if (key === 'choices') body += details('What the folder selector looks like', popupPreview('folder'));
+    if (['plan-open', 'plan-wait'].includes(key) && state.account) body += facts([['Selected account', state.account.label]]) +
+      text('Check that the browser shows this same account and its Workers Paid plan. A website plan is a separate service. If the account differs, cancel and return to Setup before confirming.');
+    if (key === 'setup.welcome') body += details('What to have nearby',
+      text('Have your supported Windows PC, payment card, password manager and verification phone nearby. Allow about two hours, plus account waits.') +
+      text('You can create accounts, review plans, set up your Windows PIN and choose files during Setup. You enter passwords, codes, card details and your PIN on the provider or Windows screen.') +
+      text('Work-managed computer or accounts? Arrange administrator permission beforehand. Choose files now or add them later. Bank approval and connection are separate; vendor approval may need advance time.'));
+    if (key === 'provider-paused' && state.reason) body += text(knownReason(state, state.reason)?.text);
+    if (key === 'cloudflare-open' && state.cloudflareIssue) body += text(cloudflareRetryCopy[state.cloudflareIssue] ?? cloudflareRetryCopy.failed);
+    if (state.operation && state.operation.view !== 'claude') body += state.operation.mode === 'browser' ? providerWait(state) :
+      text('Follow the instructions on the page shown in Setup.');
+    if (state.claudeSignedIn && ['claude-signed-in', 'claude-checking', 'claude-check-passed', 'claude-check-failed'].includes(key))
+      body += '<p class="verified" role="status"><span aria-hidden="true">&#10003;</span> Claude is signed in</p>';
+    if (state.operation?.view === 'claude' && claudeAction(state)) {
+      const action = claudeAction(state);
+      body += button(action === 'closed' ? 'I closed the browser' : 'Try again', `claude-${action}`,
+        action === 'closed' ? 'secondary' : 'primary', 'button', state.claudeActionSent);
+    }
+    if (key === 'claude-failed' || key === 'claude-check-failed') body += button('Get help', 'help-panel', 'primary');
+    if (state.operation?.mode === 'browser') body += text('Use Alt+Tab or the browser taskbar icon if the browser is behind Setup. Keep this window open.');
+    if (state.operation?.provider === 'google') body += text('If Google says access is blocked or administrator approval is needed, choose Cancel and return to Setup. Your Workspace administrator can review the app; use the help note for your installer.');
+    const operations = availableOperations(state);
+    if (operations.length === 1) {
+      body += `<form data-form="provider"><input type="hidden" name="operation" value="${escape(operations[0].operation)}">` +
+        button(screen.action, 'provider', 'primary', 'submit', !!state.openRequested) + '</form>';
+    }
+    // Waiting remains host-driven. Help never submits or retries a provider action.
+    if (!body.includes('class="primary"')) body += button('Get help', 'help-panel', 'primary', 'button', !state.boot);
+    body += global.SetupPopupLoops?.markup(key) ?? '';
+    const error = state.error ? errorCopy[state.error] : '';
+    const instruction = instructionFor(state, screen);
+    return `<div class="screen-top"><p id="actor" class="actor">${escape(actor(state, screen))}</p>` +
+      `<p class="step-time">${escape(screen.stage)} · ${escape(screen.time)}</p></div>` +
+      `<h1 id="screen-title" tabindex="-1">${escape(screen.title)}</h1><p id="screen-instruction" class="essential">${escape(instruction)}</p>` +
+      `<p id="form-error" class="error" role="alert" tabindex="-1"${error ? '' : ' hidden'}>${escape(error)}</p>` +
+      `${body}${preworkPanel(state)}${screen.next ? details('More', text(screen.next)) : ''}<p id="submission-status" class="detail" role="status">${escape(submissionStatus(state))}</p>`;
+  }
+
+  const cloudflareRetryCopy = Object.freeze({
+    cancelled: 'Sign-in was cancelled. When you are ready, sign in again.',
+    'timed-out': 'Sign-in timed out. Open a new sign-in and choose Allow before it expires.',
+    'callback-port-in-use': 'Another app is using Cloudflare\'s sign-in port (8976). Close any other Cloudflare sign-in and try again.',
+    'wrong-account': 'Sign in again and choose the Cloudflare login that can access the account for your Brain. If your browser keeps using the previous login, switch accounts in Cloudflare.',
+    failed: 'Setup could not verify the Cloudflare sign-in. Try again or open the help note.',
+  });
+
+  function submissionStatus(state) {
+    if (state.providerFeedback?.outcome === 'failed') return 'That action did not finish. Try again or copy the link to a browser on this PC.';
+    if (state.providerFeedback?.outcome === 'done') return { open: 'Browser launch requested. Finish sign-in there.',
+      'copy-link': 'Link copied. Paste it into a browser on this PC.', reopen: 'Browser launch requested again.', cancel: 'Cancellation requested. Waiting for Setup to confirm.' }[state.providerFeedback.action];
+    return state.sent ? 'Waiting for Setup to confirm your choice.' : state.collection?.submitted && state.view === 'choices' && !state.pending ?
+      'Waiting for the current review.' : state.openRequested ? 'Waiting for Setup to open this step.' : '';
+  }
+
+  const helpStates = Object.freeze({ draft: '', sending: 'Sending your help note…',
+    accepted: 'The service accepted your request. Delivery is still unconfirmed.', pending: 'Delivery is still unconfirmed.',
+    delivered: 'Help note sent.', failed: 'Not sent. Try again to send the same note.',
+    offline: 'Not sent. Reconnect, then try again to send the same note.' });
+
+  function helpButton(state) {
+    const help = state.help;
+    if (help?.state === 'sending') return 'Sending…';
+    if (help?.state === 'delivered') return 'Sent';
+    if (['failed', 'offline'].includes(help?.state)) return 'Try again';
+    if (['accepted', 'pending'].includes(help?.state)) return 'Try again';
+    return help?.certificate ? 'Send request' : 'Send help note';
+  }
+
+  function renderHelp(state) {
+    const current = state.help;
+    if (!current?.open) return '';
+    const locked = current.state === 'sending' || current.state === 'delivered';
+    return `<h1 id="help-title" tabindex="-1">${current.certificate ? 'Request certificate' : 'Get setup help'}</h1>` +
+      text(current.certificate ? 'Request the current insurance certificate from the Financial Brain team.' :
+        'Review the note and add your reply email.') +
+      facts([['Send to', 'help@financialbrain.ai'], ['Note', current.certificate ? 'Please send the current insurance certificate.' :
+        'Setup version, Windows version, stage, reason and saved progress status']]) +
+      `<form data-form="help" novalidate><p id="help-error" role="alert" tabindex="-1"${current.error ? '' : ' hidden'}>` +
+      `${current.error ? 'Enter a reply email address to send the note.' : ''}</p>` +
+      input('replyTo', 'Reply email address', current.replyTo, `type="email" required maxlength="254"${current.requestId ? ' readonly' : ''}`) +
+      `<p id="help-status" role="status">${escape(helpStates[current.state])}</p>` +
+      `<div class="actions">${button(helpButton(state), 'send-help', 'primary', 'submit', locked)}` +
+      `${button('Close help', 'help-close')}</div></form>`;
+  }
+
+  function elapsed(milliseconds) {
+    const seconds = Math.floor(Math.max(0, milliseconds) / 1000);
+    return `${Math.floor(seconds / 60)} min ${seconds % 60} sec`;
+  }
+
+  function timing(state) {
+    if (state.now === null || state.stageTick === null || !state.lease) return { elapsed: '', work: '', liveness: '' };
+    return { elapsed: `Elapsed ${elapsed(state.now - state.stageTick)}`,
+      work: state.work === null ? 'Waiting for a work update' : `Last work update ${elapsed(state.now - state.work.seenAt)} ago`,
+      liveness: state.heartbeat === null ? 'Waiting for Setup to respond' : state.now - state.heartbeat.seenAt > 15000 ?
+        'Setup status is out of date. Keep this window open.' : 'Setup is responding' };
+  }
+
+  function suggestSlug(value) {
+    if (!name(value)) return '';
+    const suggestion = value.toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 41).replace(/-+$/g, '');
+    return slug(suggestion) ? suggestion : '';
+  }
+
+  const api = { initial, reduce, render, renderHelp, timing, actionMessage, submission, submissionStatus, viewKey, actor,
+    errorCopy, errorSelectors, helpStates, helpButton, instructionFor, suggestSlug, providerStatus };
+  if (typeof module === 'object' && module.exports) module.exports = api;
+  if (global.document) global.SetupForms = api;
+})(typeof window === 'object' ? window : globalThis);

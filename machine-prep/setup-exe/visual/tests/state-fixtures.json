@@ -2,12 +2,12 @@
   {
     "protocol": 1,
     "seq": 1,
-    "id": "fixture-welcome",
+    "id": "00000000000000000000000000000001",
     "phase": 0,
     "step": "welcome",
-    "minutes": 105,
+    "minutes": null,
     "state": "handoff",
-    "message": "We'll prepare this computer and connect only the services you approve.",
+    "message": "We’ll guide you through setup. Review what you’ll need and what it costs.",
     "completed": [],
     "actions": [
       "continue",
@@ -17,48 +17,48 @@
   {
     "protocol": 1,
     "seq": 1,
-    "id": "fixture-node",
+    "id": "00000000000000000000000000000002",
     "phase": 0,
     "step": "node",
-    "minutes": 105,
+    "minutes": null,
     "state": "running",
-    "message": "Setup is preparing a required tool. Your installer will let you know if Windows needs your approval.",
+    "message": "Setup is checking and preparing the tools your Brain needs.",
     "completed": [],
     "actions": []
   },
   {
     "protocol": 1,
     "seq": 1,
-    "id": "fixture-git",
+    "id": "00000000000000000000000000000003",
     "phase": 0,
     "step": "git",
-    "minutes": 105,
+    "minutes": null,
     "state": "running",
-    "message": "Setup is preparing the next required tool. Your installer will let you know if Windows needs your approval.",
+    "message": "Setup is checking and preparing the tools your Brain needs.",
     "completed": [],
     "actions": []
   },
   {
     "protocol": 1,
     "seq": 1,
-    "id": "fixture-tool-claude",
+    "id": "00000000000000000000000000000004",
     "phase": 0,
     "step": "tool-claude",
-    "minutes": 105,
+    "minutes": null,
     "state": "running",
-    "message": "Setup is preparing Claude. Your installer will hand control back when it is time for your private sign-in.",
+    "message": "Setup is checking and preparing the tools your Brain needs.",
     "completed": [],
     "actions": []
   },
   {
     "protocol": 1,
     "seq": 1,
-    "id": "fixture-kit",
+    "id": "00000000000000000000000000000005",
     "phase": 0,
     "step": "kit",
-    "minutes": 95,
+    "minutes": null,
     "state": "running",
-    "message": "Setup is getting the files it needs and checking them before continuing.",
+    "message": "Setup is checking and preparing the tools your Brain needs.",
     "completed": [
       "tools"
     ],
@@ -67,12 +67,12 @@
   {
     "protocol": 1,
     "seq": 1,
-    "id": "fixture-ready",
+    "id": "00000000000000000000000000000006",
     "phase": 0,
     "step": "ready",
-    "minutes": 105,
+    "minutes": null,
     "state": "ready-prompt",
-    "message": "Privately review the Windows approval at this computer. Choose Continue when you are ready.",
+    "message": "Review the installer publisher before opening the Windows prompt.",
     "completed": [],
     "actions": [
       "continue",
@@ -82,36 +82,36 @@
   {
     "protocol": 1,
     "seq": 1,
-    "id": "fixture-claude",
+    "id": "00000000000000000000000000000007",
     "phase": 1,
     "step": "claude",
-    "minutes": 105,
+    "minutes": null,
     "state": "handoff",
-    "message": "Sign in to Claude privately in the browser, then return to your installer.",
+    "message": "Use your supported Claude account.",
     "completed": [],
     "actions": []
   },
   {
     "protocol": 1,
     "seq": 1,
-    "id": "fixture-claude-wait",
+    "id": "00000000000000000000000000000008",
     "phase": 1,
     "step": "claude-wait",
-    "minutes": 105,
+    "minutes": null,
     "state": "handoff",
-    "message": "Complete the Claude sign-in privately in the browser. Return to your installer when you are signed in.",
+    "message": "Complete the Claude sign-in.",
     "completed": [],
     "actions": []
   },
   {
     "protocol": 1,
     "seq": 1,
-    "id": "fixture-create",
+    "id": "00000000000000000000000000000009",
     "phase": 1,
     "step": "create",
-    "minutes": 90,
+    "minutes": null,
     "state": "running",
-    "message": "Your installer handles the setup questions with your approval. They will hand control back for private sign-ins, payments and other private choices.",
+    "message": "Setup is creating your Brain with the choices you approved.",
     "completed": [
       "tools",
       "kit"
@@ -121,12 +121,12 @@
   {
     "protocol": 1,
     "seq": 1,
-    "id": "fixture-google",
+    "id": "0000000000000000000000000000000a",
     "phase": 1,
     "step": "google",
-    "minutes": 25,
+    "minutes": null,
     "state": "handoff",
-    "message": "Privately approve the agreed Google account and its three read-only permissions. This connects access; your records are added later.",
+    "message": "Choose your Google account and review read access to Drive, Gmail and Calendar.",
     "completed": [
       "tools",
       "kit",
@@ -137,12 +137,12 @@
   {
     "protocol": 1,
     "seq": 1,
-    "id": "fixture-google-wait",
+    "id": "0000000000000000000000000000000b",
     "phase": 1,
     "step": "google-wait",
-    "minutes": 25,
+    "minutes": null,
     "state": "handoff",
-    "message": "Finish reviewing the Google permissions privately in the browser. Return to your installer afterward.",
+    "message": "Use your browser to review the account and permissions.",
     "completed": [
       "tools",
       "kit",
@@ -153,12 +153,12 @@
   {
     "protocol": 1,
     "seq": 1,
-    "id": "fixture-passkey",
+    "id": "0000000000000000000000000000000c",
     "phase": 1,
     "step": "passkey",
-    "minutes": 90,
+    "minutes": null,
     "state": "handoff",
-    "message": "With sharing, recording and remote control paused, check the Brain address belongs to your agreed Cloudflare account. Choose Create my owner passkey and follow your device prompt.",
+    "message": "Your device may ask for your PIN, fingerprint or security key.",
     "completed": [
       "tools",
       "kit"
@@ -168,12 +168,12 @@
   {
     "protocol": 1,
     "seq": 1,
-    "id": "fixture-passkey-wait",
+    "id": "0000000000000000000000000000000d",
     "phase": 1,
     "step": "passkey-wait",
-    "minutes": 90,
+    "minutes": null,
     "state": "handoff",
-    "message": "Privately test signing in to your Brain. If it does not work, answer No in the setup window so your installer can help.",
+    "message": "Follow your device’s instructions, then test signing in.",
     "completed": [
       "tools",
       "kit"
@@ -183,12 +183,12 @@
   {
     "protocol": 1,
     "seq": 1,
-    "id": "fixture-check",
+    "id": "0000000000000000000000000000000e",
     "phase": 2,
     "step": "check",
-    "minutes": 90,
+    "minutes": null,
     "state": "running",
-    "message": "Your installer is checking the setup before the next step. Keep both setup windows open.",
+    "message": "Setup is checking the services it prepared.",
     "completed": [
       "tools",
       "kit"
@@ -198,12 +198,12 @@
   {
     "protocol": 1,
     "seq": 1,
-    "id": "fixture-connect-claude",
+    "id": "0000000000000000000000000000000f",
     "phase": 1,
     "step": "connect-claude",
-    "minutes": 10,
+    "minutes": null,
     "state": "handoff",
-    "message": "Privately review the connection in the setup window. Approve only the expected Brain; choose No if it is different.",
+    "message": "Check the Brain and local changes shown below.",
     "completed": [
       "tools",
       "kit",
@@ -215,12 +215,12 @@
   {
     "protocol": 1,
     "seq": 1,
-    "id": "fixture-launcher-done",
+    "id": "00000000000000000000000000000010",
     "phase": 2,
     "step": "launcher-done",
     "minutes": null,
     "state": "done",
-    "message": "Claude has opened. Your installer will help approve any remaining sources, check a known answer against its source and explain any records still missing.",
+    "message": "See what you can ask about and what is still being added.",
     "completed": [
       "tools",
       "kit",
@@ -233,12 +233,12 @@
   {
     "protocol": 1,
     "seq": 1,
-    "id": "fixture-stop",
+    "id": "00000000000000000000000000000011",
     "phase": 2,
     "step": "stop",
-    "minutes": 90,
+    "minutes": null,
     "state": "stop",
-    "message": "Setup stopped before it finished. Your installer will review the help note before you reopen Setup.",
+    "message": "Setup is holding this step until it can verify what to do next.",
     "completed": [
       "tools",
       "kit"
@@ -248,12 +248,12 @@
   {
     "protocol": 1,
     "seq": 1,
-    "id": "fixture-resume-review",
+    "id": "00000000000000000000000000000012",
     "phase": 1,
     "step": "resume-review",
-    "minutes": 90,
+    "minutes": null,
     "state": "handoff",
-    "message": "Your installer is checking the completed steps before continuing. Keep both setup windows open.",
+    "message": "Setup is checking what finished on this computer and account.",
     "completed": [
       "tools",
       "kit"
@@ -263,12 +263,12 @@
   {
     "protocol": 1,
     "seq": 1,
-    "id": "fixture-cloudflare",
+    "id": "00000000000000000000000000000013",
     "phase": 1,
     "step": "cloudflare",
-    "minutes": 90,
+    "minutes": null,
     "state": "handoff",
-    "message": "Pause sharing, recording and remote control, then choose Continue when you are ready for private sign-in. The browser will open during the next step. Use the account agreed with your installer.",
+    "message": "Sign in and review the requested Cloudflare access.",
     "completed": [
       "tools",
       "kit"
@@ -281,12 +281,12 @@
   {
     "protocol": 1,
     "seq": 1,
-    "id": "fixture-cloudflare-wait",
+    "id": "00000000000000000000000000000014",
     "phase": 1,
     "step": "cloudflare-wait",
-    "minutes": 90,
+    "minutes": null,
     "state": "handoff",
-    "message": "Finish signing in and approving access in the other window.",
+    "message": "Finish reviewing access with Cloudflare.",
     "completed": [
       "tools",
       "kit"
@@ -296,12 +296,12 @@
   {
     "protocol": 1,
     "seq": 1,
-    "id": "fixture-cloudflare-timeout",
+    "id": "00000000000000000000000000000015",
     "phase": 1,
     "step": "cloudflare-timeout",
-    "minutes": 90,
+    "minutes": null,
     "state": "running",
-    "message": "Take your time. Your installer will check your progress before continuing.",
+    "message": "Setup is waiting for a checked result.",
     "completed": [
       "tools",
       "kit"
@@ -311,12 +311,12 @@
   {
     "protocol": 1,
     "seq": 1,
-    "id": "fixture-account",
+    "id": "00000000000000000000000000000016",
     "phase": 1,
     "step": "account",
-    "minutes": 90,
+    "minutes": null,
     "state": "handoff",
-    "message": "Choose your account in the original setup window with your installer.",
+    "message": "Choose the account where you want to create your Brain.",
     "completed": [
       "tools",
       "kit"
@@ -326,12 +326,12 @@
   {
     "protocol": 1,
     "seq": 1,
-    "id": "fixture-plan-check",
+    "id": "00000000000000000000000000000017",
     "phase": 1,
     "step": "plan-check",
-    "minutes": 90,
+    "minutes": null,
     "state": "running",
-    "message": "Checking that your account has the plan your Brain needs.",
+    "message": "Choose Paid only if Workers & Pages shows Paid for this account.",
     "completed": [
       "tools",
       "kit"
@@ -341,12 +341,12 @@
   {
     "protocol": 1,
     "seq": 1,
-    "id": "fixture-plan-stop",
+    "id": "00000000000000000000000000000018",
     "phase": 1,
     "step": "plan-stop",
-    "minutes": 90,
+    "minutes": null,
     "state": "stop",
-    "message": "Your installer will help you choose the plan your Brain needs before continuing.",
+    "message": "Setup stopped before creating your Brain. Review the plan for this account.",
     "completed": [
       "tools",
       "kit"
@@ -356,48 +356,12 @@
   {
     "protocol": 1,
     "seq": 1,
-    "id": "fixture-bank",
-    "phase": 1,
-    "step": "bank",
-    "minutes": null,
-    "state": "handoff",
-    "message": "Your installer will help you connect your bank. Approve only the accounts you choose.",
-    "completed": [
-      "tools",
-      "kit",
-      "create",
-      "google",
-      "claude"
-    ],
-    "actions": []
-  },
-  {
-    "protocol": 1,
-    "seq": 1,
-    "id": "fixture-bank-wait",
-    "phase": 1,
-    "step": "bank-wait",
-    "minutes": null,
-    "state": "handoff",
-    "message": "Your bank sign-in and security checks stay private.",
-    "completed": [
-      "tools",
-      "kit",
-      "create",
-      "google",
-      "claude"
-    ],
-    "actions": []
-  },
-  {
-    "protocol": 1,
-    "seq": 1,
-    "id": "fixture-walk-away",
+    "id": "00000000000000000000000000000019",
     "phase": 2,
     "step": "walk-away",
     "minutes": null,
     "state": "running",
-    "message": "Your approvals are finished. We’ll take care of the next steps.",
+    "message": "Keep this PC on while the approved load continues.",
     "completed": [
       "tools",
       "kit",
@@ -410,30 +374,12 @@
   {
     "protocol": 1,
     "seq": 1,
-    "id": "fixture-history",
-    "phase": 2,
-    "step": "history",
-    "minutes": null,
-    "state": "running",
-    "message": "Bringing in the bank history you approved.",
-    "completed": [
-      "tools",
-      "kit",
-      "create",
-      "google",
-      "claude"
-    ],
-    "actions": []
-  },
-  {
-    "protocol": 1,
-    "seq": 1,
-    "id": "fixture-network",
+    "id": "0000000000000000000000000000001a",
     "phase": 2,
     "step": "network",
     "minutes": null,
     "state": "running",
-    "message": "Keep this window open. Your installer will check the connection before continuing.",
+    "message": "Keep this window open while Setup checks the connection.",
     "completed": [
       "tools",
       "kit",
@@ -446,12 +392,12 @@
   {
     "protocol": 1,
     "seq": 1,
-    "id": "fixture-resumed",
+    "id": "0000000000000000000000000000001b",
     "phase": 2,
     "step": "resumed",
     "minutes": null,
     "state": "running",
-    "message": "The connection is back. Continuing from the last checked step.",
+    "message": "Setup checked the saved progress for this Brain.",
     "completed": [
       "tools",
       "kit",
@@ -464,38 +410,36 @@
   {
     "protocol": 1,
     "seq": 1,
-    "id": "fixture-documents",
+    "id": "0000000000000000000000000000001c",
     "phase": 2,
     "step": "documents",
     "minutes": null,
     "state": "running",
-    "message": "Adding the documents you chose so your Brain can help with them.",
+    "message": "See what you can ask about and what is still being added.",
     "completed": [
       "tools",
       "kit",
       "create",
       "google",
-      "claude",
-      "bank"
+      "claude"
     ],
     "actions": []
   },
   {
     "protocol": 1,
     "seq": 1,
-    "id": "fixture-email",
+    "id": "0000000000000000000000000000001d",
     "phase": 2,
     "step": "email",
     "minutes": null,
     "state": "running",
-    "message": "Adding the email you approved so your Brain can find useful details.",
+    "message": "See what you can ask about and what is still being added.",
     "completed": [
       "tools",
       "kit",
       "create",
       "google",
       "claude",
-      "bank",
       "documents"
     ],
     "actions": []
@@ -503,19 +447,18 @@
   {
     "protocol": 1,
     "seq": 1,
-    "id": "fixture-done",
+    "id": "0000000000000000000000000000001e",
     "phase": 2,
     "step": "done",
     "minutes": null,
     "state": "done",
-    "message": "Your approved records and first answer have been checked with your installer.",
+    "message": "Review what is checked and what is still loading.",
     "completed": [
       "tools",
       "kit",
       "create",
       "google",
       "claude",
-      "bank",
       "documents",
       "email"
     ],
@@ -524,12 +467,12 @@
   {
     "protocol": 1,
     "seq": 1,
-    "id": "fixture-folder",
+    "id": "0000000000000000000000000000001f",
     "phase": 1,
     "step": "folder",
-    "minutes": 90,
+    "minutes": null,
     "state": "running",
-    "message": "Choose the one agreed folder with your business files; folders inside it are included. Cancel lets you review continuing without local files.",
+    "message": "Choose one business folder and its subfolders, or add files later.",
     "completed": [
       "tools",
       "kit"
@@ -539,12 +482,12 @@
   {
     "protocol": 1,
     "seq": 1,
-    "id": "fixture-first-check-wait",
+    "id": "00000000000000000000000000000020",
     "phase": 1,
     "step": "first-check-wait",
-    "minutes": 90,
+    "minutes": null,
     "state": "running",
-    "message": "Setup is waiting for your first files. Your installer will confirm whether you can step away. Keep both setup windows open.",
+    "message": "Nothing to do right now. Keep Setup open.",
     "completed": [
       "tools",
       "kit"
@@ -554,12 +497,12 @@
   {
     "protocol": 1,
     "seq": 1,
-    "id": "fixture-first-check-stop",
+    "id": "00000000000000000000000000000021",
     "phase": 1,
     "step": "first-check-stop",
-    "minutes": 90,
+    "minutes": null,
     "state": "stop",
-    "message": "Your first files were not ready after 10 minutes, so Setup paused. Your installer will review the help note before you reopen Setup.",
+    "message": "Your first files were still being checked when the wait ended.",
     "completed": [
       "tools",
       "kit"

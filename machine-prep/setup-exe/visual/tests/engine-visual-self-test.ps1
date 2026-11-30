@@ -41,11 +41,17 @@ function Reset-FixtureEvents {
  if(Test-Path -LiteralPath $path){Move-Item -LiteralPath $path -Destination ($path+'.previous-'+[Guid]::NewGuid().ToString('N'))}
 }
 function Show-YesNo([string]$Text){$script:Calls.Add('native-confirm');return $true}
-function Read-VisualReply($Event){$script:Replies++;return @{protocol=1;id=$Event.id;seq=$Event.seq;action=$script:Reply}}
+$env:BRAIN_SETUP_SCOPE_DIGESTS='{"welcome":"' + ('a'*64) + '"}'
+function Test-SetupPublisher { return $true }
+function Confirm-SetupAction($Key,$Context,$Revision,$Binding) {
+ $script:Replies++
+ if ($Key -cnotin @('setup.welcome','windows.ready') -or $Revision -ne 1 -or -not (Test-SetupDigest $Binding)) { throw 'FIXTURE_TYPED_PROMPT' }
+ return $script:Reply -ceq 'continue'
+}
 Invoke-Setup
-Check ($script:Calls.Contains('number-one') -and $script:Calls.Contains('bundle') -and $script:Replies -eq 1 -and $script:Calls.Contains('native-confirm')) 'real-visual-engine-consent-retains-native-green-handoff'
+Check ($script:Calls.Contains('number-one') -and $script:Calls.Contains('bundle') -and $script:Replies -eq 1 -and -not $script:Calls.Contains('native-confirm')) 'one-typed-welcome-and-green-handoff'
 $lines=@(Get-Content -LiteralPath (Join-Path $env:HOME 'events.jsonl'))
-Check (($lines[0] | ConvertFrom-Json).step -ceq 'welcome' -and ($lines[-1] | ConvertFrom-Json).step -ceq 'launcher-done') 'real-engine-emitted-welcome-and-conservative-completion'
+Check (($lines[0] | ConvertFrom-Json).step -ceq 'node' -and ($lines[-1] | ConvertFrom-Json).step -ceq 'launcher-done') 'real-engine-emitted-progress-and-conservative-completion'
 $events=@($lines | ForEach-Object {$_ | ConvertFrom-Json})
 $kit=@($events | Where-Object {$_.step -ceq 'kit'})
 Check ($kit.Count -eq 2 -and @($kit[0].completed).Count -eq 1 -and @($kit[1].completed).Count -eq 2 -and $kit[0].minutes -gt $kit[1].minutes) 'real-engine-tools-and-kit-progress-with-event-estimates'
@@ -61,24 +67,28 @@ try{Invoke-Setup}catch{$caught=$_.Exception.Message -ceq 'PREPARATION_NOT_APPROV
 Check ($caught -and $script:Calls.Contains('platform') -and $script:Replies -eq 1 -and -not $script:Calls.Contains('node') -and -not $script:Calls.Contains('bundle')) 'cancel-reached-real-consent-and-stopped-before-tools'
 Reset-FixtureEvents
 $script:Calls.Clear();$script:Replies=0;$caught=$false
-try{Confirm-WindowsReady}catch{$caught=$_.Exception.Message -ceq 'WINDOWS_NOT_READY'}
+try{Confirm-WindowsReady 'node' 'fixture.msi'}catch{$caught=$_.Exception.Message -ceq 'WINDOWS_NOT_READY'}
 Check ($caught -and $script:Replies -eq 1 -and -not $script:Calls.Contains('native-confirm')) 'ready-cancel-reached-real-bridge-before-native-confirm'
 $script:Reply='continue';$script:Calls.Clear();$script:Replies=0
-Confirm-WindowsReady
-Check ($script:Replies -eq 1 -and $script:Calls.Contains('native-confirm')) 'ready-green-keeps-original-native-confirm'
-# The real parent handoff keeps every native flag while forwarding only the script entrypoint.
-$script:ProcessCalls=0;$script:ProcessExit=0;$script:ProcessRecord=$null
-function Start-Process {
- param($FilePath,$ArgumentList,$WorkingDirectory,[switch]$NoNewWindow,[switch]$Wait,[switch]$PassThru)
- $script:ProcessCalls++
- $script:ProcessRecord=@{args=$ArgumentList;work=$WorkingDirectory;sameWindow=[bool]$NoNewWindow;wait=[bool]$Wait;pass=[bool]$PassThru}
- return [pscustomobject]@{ExitCode=$script:ProcessExit}
+Confirm-WindowsReady 'node' 'fixture.msi'
+Check ($script:Replies -eq 1 -and -not $script:Calls.Contains('native-confirm')) 'ready-green-uses-one-typed-approval'
+# A visual handoff enters the verified in-memory script in the same PowerShell process.
+$script:ForwardCalls=0;$script:ForwardExit=0
+function Get-VisualEngineScript([string]$Path) {
+ if ($Path -cne 'fixture-kit\start.ps1') { throw 'FIXTURE_FORWARD_PATH' }
+ return {
+  param([switch]$SetupConsent)
+  if (-not $SetupConsent) { throw 'FIXTURE_FORWARD_CONSENT' }
+  $script:ForwardCalls++
+  $global:LASTEXITCODE=$script:ForwardExit
+ }
 }
+function Start-Process { throw 'FIXTURE_PROCESS_FORBIDDEN' }
 & $script:ActualNumberOne 'fixture-kit'
-Check ($script:ProcessCalls -eq 1 -and $script:ProcessRecord.args.Contains('visual-numbered.ps1') -and $script:ProcessRecord.args.Contains('-Engine "fixture-kit\start.ps1" -SetupConsent') -and $script:ProcessRecord.work -ceq 'fixture-kit' -and $script:ProcessRecord.sameWindow -and $script:ProcessRecord.wait -and $script:ProcessRecord.pass) 'real-number-one-forwards-original-console-flags-and-engine-path'
-$script:ProcessExit=29;$caught=$false
+Check ($script:ForwardCalls -eq 1) 'visual-number-one-forwards-checked-source-and-consent-in-process'
+$script:ForwardExit=29;$caught=$false
 try { & $script:ActualNumberOne 'fixture-kit' } catch { $caught=$_.Exception.Message -ceq 'NUMBER_ONE_STOPPED' }
-Check ($caught -and $script:ProcessCalls -eq 2 -and $script:NativeExit -eq 29) 'forwarded-child-failure-reaches-real-exit-decision'
+Check ($caught -and $script:ForwardCalls -eq 2 -and $global:LASTEXITCODE -eq 29) 'forwarded-native-error-is-never-treated-as-success'
 Write-Host ('SUMMARY '+$script:Count+'/'+$script:Count+' passed')
 
 & (Join-Path $Root 'tests\real-engine-self-test.ps1') -Root $Root
