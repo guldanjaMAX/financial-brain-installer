@@ -34,7 +34,7 @@ try {
     exit 0
 }
 catch {
-    # Drift or adapter failure has no raw exception in the UI or help note.
+    Write-VisualEngineFailure $_
     . $engine -FunctionsOnly
     $script:Stage='visual-handoff'
     $script:Next='Keep this window open. Ask your installer to review the checked visual setup files before continuing.'

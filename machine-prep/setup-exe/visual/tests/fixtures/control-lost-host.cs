@@ -102,6 +102,19 @@ internal static class ControlLostTest
                         Check(note.Contains("Step launcher. Reason control-lost. Saved progress safe-continuation.") &&
                             note.Contains("Launcher and broker log") && note.Contains("EngineExited") &&
                             !note.Contains(root) && !note.Contains("unknown"), "read checkpoint and copy only fixed diagnostics");
+                        if (mode == "pipe") {
+                            Check(note.Contains("Engine exit code 35") &&
+                                note.Contains("Engine error start.ps1:654 WINDOWS_REQUIRED") &&
+                                note.Split(new[] { "[engine output redacted]" }, StringSplitOptions.None).Length == 20 &&
+                                !note.Contains("T-UNSHAREABLE") && !note.Contains("DOWNLOAD_HASH"),
+                                "help shows the final stderr line and 19 sanitized stdout lines after the process drains");
+                            ((TextBox)Find(window, "RecoveryReplyAddress")).Text = "fixture@example.com";
+                            ((Button)Find(window, "RecoverySend")).PerformClick();
+                            await Wait(() => intake.EngineExit != null, "engine-note-sent-to-fixture");
+                            Check(Convert.ToInt32(intake.EngineExit["code"]) == 35 &&
+                                ((System.Collections.IList)intake.EngineExit["output"]).Count == 20 &&
+                                !intake.Payload.Contains("T-UNSHAREABLE"), "local intake receives only sanitized engine output");
+                        }
                         Capture(window, Path.Combine(root, "help-note.png"));
                         ((Button)Find(window, "RecoveryRetry")).PerformClick();
                         if (mode == "pipe") {
@@ -187,11 +200,16 @@ internal static class ControlLostTest
     private sealed class FixtureIntake : ISetupHelpTransport
     {
         internal HelpEnvelope Note;
+        internal string Payload;
+        internal Dictionary<string, object> EngineExit;
         public Task<byte[]> SendAsync(string request, byte[] payload, CancellationToken cancellation)
         {
-            var fields = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(Encoding.UTF8.GetString(payload));
+            Payload = Encoding.UTF8.GetString(payload);
+            var fields = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(Payload);
             Note = new HelpEnvelope(request, (string)fields["replyTo"], (string)fields["build"], (string)fields["stage"],
                 (string)fields["reasonCode"], (string)fields["checkpointClass"], (int)fields["noteVersion"]);
+            object engineExit;
+            if (fields.TryGetValue("engineExit", out engineExit)) EngineExit = (Dictionary<string, object>)engineExit;
             return Task.FromResult((byte[])null);
         }
         public Task<byte[]> LookupAsync(string request, CancellationToken cancellation)

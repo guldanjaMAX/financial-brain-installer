@@ -45,6 +45,13 @@
           "anchor": "function Ensure-ClaudeSignedIn([string]$Claude) {",
           "code": "    if ($env:BRAIN_SETUP_SESSION) { Invoke-VisualClaudeReadiness $Claude; return }",
           "count": 1
+        },
+        {
+          "id": "engine-stop-diagnostic",
+          "kind": "before",
+          "anchor": "    if ($_.Exception.Message -ne 'NUMBER_ONE_STOPPED') { Write-StopNote }",
+          "code": "    if ($env:BRAIN_SETUP_SESSION) { Write-VisualEngineFailure $_ }",
+          "count": 1
         }
       ]
     },
@@ -70,6 +77,13 @@
           "kind": "after",
           "anchor": "function Ensure-ClaudeSignedIn([string]$Claude) {",
           "code": "    if ($env:BRAIN_SETUP_SESSION) { Invoke-VisualClaudeReadiness $Claude; return }",
+          "count": 1
+        },
+        {
+          "id": "kit-start-stop-diagnostic",
+          "kind": "before",
+          "anchor": "    if ($_.Exception.Message -ne 'NUMBERED_FLOW_STOPPED') {",
+          "code": "    if ($env:BRAIN_SETUP_SESSION) { Write-VisualEngineFailure $_ }",
           "count": 1
         }
       ],
@@ -181,6 +195,13 @@
           "kind": "before",
           "anchor": "            $status=Invoke-InstallerKitOperation 'stage-status' @{stage='connection';identity=$script:SetupSavedState.identity;refreshRequired=$script:SetupModelNeedsConnectionRefresh}",
           "code": "            if ($env:BRAIN_SETUP_CLAUDE_DEFERRED -ceq '1') { return }",
+          "count": 1
+        },
+        {
+          "id": "kit-steps-stop-diagnostic",
+          "kind": "after",
+          "anchor": "    exit 0\n} catch {",
+          "code": "    if ($env:BRAIN_SETUP_SESSION) { Write-VisualEngineFailure $_ }",
           "count": 1
         }
       ]

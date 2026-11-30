@@ -16,6 +16,7 @@ internal sealed class EngineLaunch
     internal Action Pause;
     // Only a reviewed native semantic adapter may use these hooks. Production has no generic input.
     internal Action<EngineTerminal, string> ObserveTerminal;
+    internal Action<char[], int> CaptureTerminal;
     internal Action TerminalLost;
 }
 
@@ -25,12 +26,14 @@ internal sealed class EngineTerminal
     private readonly Decoder decoder = new UTF8Encoding(false).GetDecoder();
     private readonly char[] characters = new char[4096];
     private readonly Action<EngineTerminal, string> observe;
+    private readonly Action<char[], int> capture;
     private volatile bool paused;
 
-    internal EngineTerminal(Stream input, Action<EngineTerminal, string> observe)
+    internal EngineTerminal(Stream input, Action<EngineTerminal, string> observe, Action<char[], int> capture = null)
     {
         this.input = input;
         this.observe = observe;
+        this.capture = capture;
     }
 
     internal void Pause() { paused = true; }
@@ -38,8 +41,10 @@ internal sealed class EngineTerminal
     internal void Decode(byte[] bytes, int length, bool flush)
     {
         int used = decoder.GetChars(bytes, 0, length, characters, 0, flush);
-        if (!paused && used != 0 && observe != null) observe(this, new string(characters, 0, used));
-        Array.Clear(characters, 0, used);
+        try {
+            if (used != 0 && capture != null) capture(characters, used);
+            if (!paused && used != 0 && observe != null) observe(this, new string(characters, 0, used));
+        } finally { Array.Clear(characters, 0, used); }
     }
 
     internal void SendReviewedInput(string value)
@@ -60,7 +65,7 @@ internal sealed class EngineSession
     private const uint StartfUseStdHandles = 0x100;
     private static readonly IntPtr PseudoConsoleAttribute = new IntPtr(0x00020016);
     private static readonly string[] BaseEnvironment = {
-        "SystemRoot", "SystemDrive", "WINDIR", "COMSPEC", "PATH", "PATHEXT", "TEMP", "TMP", "USERPROFILE",
+        "OS", "SystemRoot", "SystemDrive", "WINDIR", "COMSPEC", "PATH", "PATHEXT", "TEMP", "TMP", "USERPROFILE",
         "HOME", "HOMEDRIVE", "HOMEPATH", "LOCALAPPDATA", "APPDATA", "PROGRAMDATA", "ProgramFiles",
         "ProgramFiles(x86)", "ProgramW6432", "PROCESSOR_ARCHITECTURE", "PSModulePath"
     };
@@ -74,6 +79,7 @@ internal sealed class EngineSession
     private volatile bool exited;
 
     internal bool HasExited { get { return exited; } }
+    internal bool HasDrained { get { return finished != null && finished.IsCompleted; } }
     internal int ExitCode {
         get { if (!exited) throw new InvalidOperationException("ENGINE_RUNNING"); return exitCode; }
     }
@@ -110,7 +116,7 @@ internal sealed class EngineSession
         var session = new EngineSession { pause = launch.Pause };
         try {
             session.CreateConsole();
-            session.terminal = new EngineTerminal(session.input, launch.ObserveTerminal);
+            session.terminal = new EngineTerminal(session.input, launch.ObserveTerminal, launch.CaptureTerminal);
             session.drain = Task.Factory.StartNew(() => session.Drain(launch.TerminalLost), CancellationToken.None,
                 TaskCreationOptions.LongRunning, TaskScheduler.Default);
             session.Launch(executable, arguments, launch);

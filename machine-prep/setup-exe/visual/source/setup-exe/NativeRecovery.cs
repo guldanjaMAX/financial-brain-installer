@@ -82,17 +82,23 @@ internal sealed class NativeHelpAction
     private readonly SetupHelp sender;
     private readonly string build, stage, reason, checkpoint;
     private readonly string[] launcherLog;
+    private readonly int? engineExitCode;
+    private readonly string[] engineOutput;
     private HelpEnvelope last;
     internal string CopyText { get { return last == null ? "" : last.CopyText; } }
-    internal NativeHelpAction(SetupHelp sender, string build, string stage, string reason, string checkpoint, string[] launcherLog = null)
+    internal NativeHelpAction(SetupHelp sender, string build, string stage, string reason, string checkpoint,
+        string[] launcherLog = null, int? engineExitCode = null, string[] engineOutput = null)
     {
         this.sender = sender; this.build = build; this.stage = stage; this.reason = reason; this.checkpoint = checkpoint;
         this.launcherLog = launcherLog;
+        this.engineExitCode = engineExitCode;
+        this.engineOutput = engineOutput;
     }
     internal string Draft()
     {
         if (last == null)
-            last = new HelpEnvelope(Guid.NewGuid().ToString("N"), "", build, stage, reason, checkpoint, 1, launcherLog);
+            last = new HelpEnvelope(Guid.NewGuid().ToString("N"), "", build, stage, reason, checkpoint, 1,
+                launcherLog, engineExitCode, engineOutput);
         return last.CopyText;
     }
     internal Task<DeliveryReceipt> SendAsync(string replyTo, CancellationToken cancellation)
@@ -101,7 +107,7 @@ internal sealed class NativeHelpAction
         replyTo = (replyTo ?? "").Trim();
         if (last == null || last.ReplyTo != replyTo)
             last = new HelpEnvelope(last != null && last.ReplyTo == "" ? last.RequestId : Guid.NewGuid().ToString("N"),
-                replyTo, build, stage, reason, checkpoint, 1, launcherLog);
+                replyTo, build, stage, reason, checkpoint, 1, launcherLog, engineExitCode, engineOutput);
         return sender.SendAsync(last, cancellation);
     }
     internal static Task<DeliveryReceipt> SendAsync(SetupHelp sender, HelpEnvelope note, CancellationToken cancellation)
@@ -219,7 +225,7 @@ internal static class NativeRecovery
     }
     internal static Control AttachPanel(Form window, string reason, SetupHelp sender, string build, bool active, bool starting,
         string detail = null, string replyTo = null, string checkpoint = "unknown", string[] launcherLog = null,
-        Action retry = null, Control preserve = null)
+        Action retry = null, Control preserve = null, int? engineExitCode = null, string[] engineOutput = null)
     {
         if (!SetupFacts.Reason(reason)) reason = "control-lost";
         window.SuspendLayout();
@@ -290,7 +296,7 @@ internal static class NativeRecovery
             };
             status.AccessibleName = "Help delivery status";
             string stage = reason == "claude-checkup-failed" ? "doctor" : reason == "claude-sign-in-failed" ? "claude" : "launcher";
-            var handler = new NativeHelpAction(sender, build, stage, reason, checkpoint, launcherLog);
+            var handler = new NativeHelpAction(sender, build, stage, reason, checkpoint, launcherLog, engineExitCode, engineOutput);
             if (viewNote != null) {
                 Control[] form = new Control[5];
                 for (int i = 0; i < form.Length; i++) {

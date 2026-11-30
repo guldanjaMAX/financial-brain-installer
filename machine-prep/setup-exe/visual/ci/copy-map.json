@@ -239,6 +239,10 @@
       "destination": "machine-prep/setup-exe/visual/tests/engine-source-self-test.ps1"
     },
     {
+      "source": "machine-prep/setup-exe/visual/tests/engine-startup-self-test.ps1",
+      "destination": "machine-prep/setup-exe/visual/tests/engine-startup-self-test.ps1"
+    },
+    {
       "source": "machine-prep/setup-exe/visual/tests/engine-visual-self-test.ps1",
       "destination": "machine-prep/setup-exe/visual/tests/engine-visual-self-test.ps1"
     },
@@ -253,6 +257,14 @@
     {
       "source": "machine-prep/setup-exe/visual/tests/fixtures/engine/steps.ps1",
       "destination": "machine-prep/setup-exe/visual/tests/fixtures/engine/steps.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/fixtures/engine-startup-host.cs",
+      "destination": "machine-prep/setup-exe/visual/tests/fixtures/engine-startup-host.cs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/fixtures/engine-startup-tool.cs",
+      "destination": "machine-prep/setup-exe/visual/tests/fixtures/engine-startup-tool.cs"
     },
     {
       "source": "machine-prep/setup-exe/visual/tests/fixtures/text-regression.json",

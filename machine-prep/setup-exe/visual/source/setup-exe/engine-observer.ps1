@@ -1,5 +1,29 @@
 # Visual-only in-memory overlay. The verified engine files on disk are never rewritten.
 Set-StrictMode -Version 2.0
+function Write-VisualEngineFailure([Management.Automation.ErrorRecord]$Failure) {
+    try {
+        $file='unknown'; $line=0
+        if ($Failure.InvocationInfo) {
+            $path=$Failure.InvocationInfo.ScriptName
+            $leaf=[IO.Path]::GetFileName($path)
+            if ($leaf -cin @('setup.ps1','start.ps1','steps.ps1','setup-control.ps1','visual-bridge.ps1','engine-observer.ps1')) {
+                $file=$leaf
+                if ($path -match '[\\/]engine[\\/]setup\.ps1$') { $file='engine/setup.ps1' }
+                $line=$Failure.InvocationInfo.ScriptLineNumber
+            }
+        }
+        $code='PowerShellError'
+        $message=$Failure.Exception.Message
+        if ($message -cin @('WINDOWS_REQUIRED','NUMBER_ONE_STOPPED','NUMBERED_FLOW_STOPPED','VISUAL_ENGINE_STOPPED',
+            'VISUAL_ENGINE_SOURCE_CHANGED','VISUAL_ENGINE_ANCHOR_CHANGED','VISUAL_ENGINE_PARSE_FAILED','DOWNLOAD_HASH','DOWNLOAD_SIZE')) {
+            $code=$message
+        } elseif ($Failure.CategoryInfo.Category -eq 'ParserError') { $code='ParseError' }
+        elseif ($Failure.FullyQualifiedErrorId -ceq 'HRESULT 0x80041003,Microsoft.Management.Infrastructure.CimCmdlets.GetCimInstanceCommand') {
+            $code='CimAccessDenied'
+        }
+        Write-Host ('Engine error {0}:{1} {2}' -f $file,$line,$code)
+    } catch { }
+}
 function Get-VisualEngineScript([string]$File) {
     $File=[IO.Path]::GetFullPath($File)
     $plan=Get-Content -LiteralPath (Join-Path $env:BRAIN_SETUP_SESSION 'engine-hooks.json') -Raw -Encoding UTF8 | ConvertFrom-Json

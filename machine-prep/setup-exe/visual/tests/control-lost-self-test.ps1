@@ -40,8 +40,11 @@ if ($mode -eq 'timeout' -and $attempt -eq 1) { Start-Sleep -Seconds 30; exit 34 
 . (Join-Path $PSScriptRoot 'setup-control.ps1')
 Assert-SetupControlLive
 if ($mode -eq 'pipe' -and $attempt -eq 1) {
+    Write-Host 'Engine error setup.ps1:11 DOWNLOAD_HASH'
+    1..19 | ForEach-Object { Write-Host ('private fixture token T-UNSHAREABLE-'+$_) }
     Close-SetupControl
     Start-Sleep -Milliseconds 2200
+    [Console]::Error.WriteLine('Engine error start.ps1:654 WINDOWS_REQUIRED')
     exit 35
 }
 if ($mode -eq 'retry' -or $mode -eq 'pipe') {

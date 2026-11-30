@@ -33,6 +33,7 @@ public sealed class VisualHost : Form
     private SetupBroker broker;
     private ProviderSurface providers;
     private EngineSession engine;
+    private EngineOutputTail engineOutput;
     private Task engineCycle;
     private System.Windows.Forms.Timer startup, poll;
     private Dictionary<string,object> flow, catalogue, contract, renderedStatus, renderedHeartbeat;
@@ -375,9 +376,11 @@ public sealed class VisualHost : Form
                             ownership.Active ? "prepare" : "welcome";
                         string helpReason = claudeCheckFailed ? "claude-checkup-failed" : claudeStatusFailed ?
                             "claude-sign-in-failed" : "help-requested";
+                        bool drained = engine != null && engine.HasDrained;
                         var note = new HelpEnvelope((string)message["requestId"], (string)message["replyTo"], build,
                             helpStage, helpReason, NativeSetupProgress.Read(Environment.GetEnvironmentVariable("LOCALAPPDATA")),
-                            1, launchLog == null ? null : launchLog.Tail());
+                            1, launchLog == null ? null : launchLog.Tail(),
+                            drained ? (int?)engine.ExitCode : null, drained ? engineOutput.Tail() : null);
                         if (HelpEnvelope.ValidReply(note.ReplyTo)) helpReplyAddress = note.ReplyTo;
                         var receipt = await NativeHelpAction.SendAsync(help, note, closed.Token);
                         bool copyable = receipt.State != "delivered" && HelpEnvelope.ValidReply(note.ReplyTo);
@@ -577,9 +580,12 @@ public sealed class VisualHost : Form
             environment.Add("BRAIN_SETUP_PROVIDER_PIPE", broker.NavigationPipeName);
             environment.Add("BRAIN_SETUP_CLAUDE_OPERATION", claudeOperation);
             environment.Add("BRAIN_SETUP_CLAUDE_BINDING", claudeBinding);
+            engineOutput = new EngineOutputTail();
+            var output = engineOutput;
             engine = await Task.Run(() => EngineSession.Start(new EngineLaunch {
                 ScriptPath = script, WorkingDirectory = root, Environment = environment, RegisterKit = currentBroker.RegisterKit,
                 Pause = () => currentBroker.Pause("control-lost"),
+                CaptureTerminal = output.Append,
                 TerminalLost = () => {
                     Log(LogEvent.TerminalLost);
                     currentBroker.Pause("control-lost");
@@ -633,6 +639,7 @@ public sealed class VisualHost : Form
         broker = null;
         if (oldBroker != null) oldBroker.Dispose();
         engine = null;
+        engineOutput = null;
         providers = null;
         string events = Path.Combine(root, "events.jsonl");
         if (File.Exists(events)) File.Move(events, events + "." + Guid.NewGuid().ToString("N"));
@@ -691,7 +698,7 @@ public sealed class VisualHost : Form
         if (fixtureOnly) { fallbackExit = 2; RenderError = reason; Close(); return; }
         if (recovering) {
             if (refresh && !ownership.Active) {
-                if (recoveryReason == "control-lost") ShowRecovery();
+                if (recoveryReason == "control-lost" || (engine != null && engine.HasDrained)) ShowRecovery();
                 else NativeRecovery.EngineStopped(this, specificStopReason ?? recoveryReason ?? "engine-exited");
             }
             return;
@@ -718,9 +725,11 @@ public sealed class VisualHost : Form
     {
         Log(LogEvent.RecoveryShown);
         string checkpoint = NativeSetupProgress.Read(Environment.GetEnvironmentVariable("LOCALAPPDATA"));
+        bool drained = engine != null && engine.HasDrained;
         NativeRecovery.AttachPanel(this, recoveryReason, help, build, ownership.Active, false, specificStopReason,
             helpReplyAddress, checkpoint, launchLog == null ? null : launchLog.Tail(),
-            recoveryReason == "control-lost" ? (Action)RetrySetup : null, retryApproved ? web : null);
+            recoveryReason == "control-lost" ? (Action)RetrySetup : null, retryApproved ? web : null,
+            drained ? (int?)engine.ExitCode : null, drained ? engineOutput.Tail() : null);
     }
 
     private async void RetrySetup()

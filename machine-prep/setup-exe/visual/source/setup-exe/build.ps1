@@ -62,6 +62,13 @@ if ($TextOnly) {
     $global:LASTEXITCODE=0
     & $csc /nologo /target:library /platform:x64 /optimize+ ('/out:'+$hostDll) /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll ('/reference:'+(Join-Path $WebViewSdk 'Microsoft.Web.WebView2.Core.dll')) ('/reference:'+(Join-Path $WebViewSdk 'Microsoft.Web.WebView2.WinForms.dll')) @hostSources
     if ($global:LASTEXITCODE -ne 0) { throw 'BUILD_VISUAL_HOST_FAILED' }
+    # Both numbered kit entry points require OS=Windows_NT. Check the host
+    # just compiled here, before it can be embedded in a release candidate.
+    $compiledHost=[Reflection.Assembly]::Load([IO.File]::ReadAllBytes($hostDll))
+    $session=$compiledHost.GetType('EngineSession',$true)
+    $narrow=$session.GetMethod('NarrowEnvironment',[Reflection.BindingFlags]'Static,NonPublic').Invoke($null,@())
+    if($narrow['OS'] -cne 'Windows_NT'){throw 'BUILD_ENGINE_WINDOWS_ENVIRONMENT'}
+    Write-Host 'PASS compiled engine forwards Windows_NT to the numbered kit'
     $manifest=[ordered]@{}
     foreach($file in @(Get-ChildItem -LiteralPath $bundle -File -Recurse | Sort-Object FullName)) {
         $rel=$file.FullName.Substring($bundle.Length+1).Replace('\','/')

@@ -137,18 +137,97 @@ internal sealed class SetupLaunchLog : IDisposable
     }
 }
 
+// ConPTY merges stdout and stderr. Retain only allowlisted diagnostics and a
+// placeholder for each other line. Paths, private prompts and tokens stay out of the note.
+internal sealed class EngineOutputTail
+{
+    private const string Redacted = "[engine output redacted]";
+    private static readonly Regex Diagnostic = new Regex(
+        @"\AEngine error (?:setup\.ps1|engine/setup\.ps1|start\.ps1|steps\.ps1|setup-control\.ps1|visual-bridge\.ps1|engine-observer\.ps1|unknown):[0-9]{1,5} (?:WINDOWS_REQUIRED|NUMBER_ONE_STOPPED|NUMBERED_FLOW_STOPPED|VISUAL_ENGINE_STOPPED|VISUAL_ENGINE_SOURCE_CHANGED|VISUAL_ENGINE_ANCHOR_CHANGED|VISUAL_ENGINE_PARSE_FAILED|DOWNLOAD_HASH|DOWNLOAD_SIZE|CimAccessDenied|ParseError|PowerShellError)\z",
+        RegexOptions.CultureInvariant);
+    private static readonly Regex ParserId = new Regex(
+        @"\A *\+ FullyQualifiedErrorId *: (?:UnexpectedToken|MissingEndCurlyBrace|TerminatorExpectedAtEndOfString) *\z",
+        RegexOptions.CultureInvariant);
+    private readonly Queue<string> recent = new Queue<string>();
+    private readonly char[] line = new char[128];
+    private enum Escape { None, Start, Csi, Osc, OscEnd }
+    private Escape escape;
+    private int length;
+    private bool overflow;
+
+    internal void Append(char[] text, int count)
+    {
+        for (int i = 0; i < count; i++) {
+            char value = text[i];
+            switch (escape) {
+                case Escape.Start:
+                    escape = value == '[' ? Escape.Csi : value == ']' ? Escape.Osc : Escape.None;
+                    continue;
+                case Escape.Csi:
+                    if (value >= '@' && value <= '~') escape = Escape.None;
+                    continue;
+                case Escape.Osc:
+                    if (value == '\a') escape = Escape.None;
+                    else if (value == '\x1b') escape = Escape.OscEnd;
+                    continue;
+                case Escape.OscEnd:
+                    escape = value == '\\' || value == '\a' ? Escape.None : Escape.Osc;
+                    continue;
+            }
+            if (value == '\x1b') escape = Escape.Start;
+            else if (value == '\n') EndLine();
+            else if (value != '\r') {
+                if (length < line.Length) line[length++] = value;
+                else overflow = true;
+            }
+        }
+    }
+
+    private void EndLine()
+    {
+        if (length == 0 && !overflow) return;
+        string sanitized = Redacted;
+        if (!overflow) {
+            string text = new string(line, 0, length);
+            if (Diagnostic.IsMatch(text)) sanitized = text;
+            else if (ParserId.IsMatch(text)) sanitized = "PowerShell parser error";
+        }
+        Array.Clear(line, 0, length);
+        length = 0;
+        overflow = false;
+        if (recent.Count == 20) recent.Dequeue();
+        recent.Enqueue(sanitized);
+    }
+
+    // Read only after the drain task completes. The drain thread is the sole writer.
+    internal string[] Tail()
+    {
+        EndLine();
+        return recent.ToArray();
+    }
+    internal static bool Valid(string text)
+    {
+        return text != null && text.Length <= 128 &&
+            (text == Redacted || text == "PowerShell parser error" || Diagnostic.IsMatch(text));
+    }
+}
+
 internal sealed class HelpEnvelope
 {
     internal const string Address = "help@financialbrain.ai";
     internal readonly string RequestId, ReplyTo, Build, Stage, ReasonCode, CheckpointClass;
     internal readonly int NoteVersion, OsBuild;
     private readonly string[] launcherLog;
+    private readonly int? engineExitCode;
+    private readonly string[] engineOutput;
     internal HelpEnvelope(string requestId, string replyTo, string build, string stage, string reason, string checkpoint,
-        int noteVersion, IEnumerable<string> launcherLog = null)
+        int noteVersion, IEnumerable<string> launcherLog = null, int? engineExitCode = null, IEnumerable<string> engineOutput = null)
     {
         RequestId = requestId; ReplyTo = replyTo; Build = build; Stage = stage; ReasonCode = reason;
         CheckpointClass = checkpoint; NoteVersion = noteVersion; OsBuild = SetupFacts.OsBuild;
         this.launcherLog = (launcherLog ?? Enumerable.Empty<string>()).Where(SetupLaunchLog.Valid).Take(30).ToArray();
+        this.engineExitCode = engineExitCode;
+        this.engineOutput = (engineOutput ?? Enumerable.Empty<string>()).Where(EngineOutputTail.Valid).Reverse().Take(20).Reverse().ToArray();
     }
     private static readonly Encoding Utf8 = new UTF8Encoding(false, true);
     private static readonly Regex Email = new Regex(
@@ -175,7 +254,11 @@ internal sealed class HelpEnvelope
             return "Setup build " + Build + ". Windows " + OsBuild + ". Step " + Stage +
                 ". Reason " + ReasonCode + ". Saved progress " + CheckpointClass + "." +
                 (launcherLog.Length == 0 ? "" : Environment.NewLine + "Launcher and broker log" +
-                    Environment.NewLine + String.Join(Environment.NewLine, launcherLog));
+                    Environment.NewLine + String.Join(Environment.NewLine, launcherLog)) +
+                (!engineExitCode.HasValue ? "" : Environment.NewLine + "Engine exit code " +
+                    engineExitCode.Value.ToString(CultureInfo.InvariantCulture) + Environment.NewLine +
+                    "Engine output (last 20 stdout and stderr lines)" + Environment.NewLine +
+                    (engineOutput.Length == 0 ? "(no output)" : String.Join(Environment.NewLine, engineOutput)));
         }
     }
     internal string CopyText {
@@ -193,9 +276,10 @@ internal sealed class HelpEnvelope
             platform = new { os = "windows", build = OsBuild, arch = Environment.Is64BitOperatingSystem ? "x64" : "x86" },
             stage = Stage, reasonCode = ReasonCode, checkpointClass = CheckpointClass, noteVersion = NoteVersion
         });
-        if (launcherLog.Length != 0) {
+        if (launcherLog.Length != 0 || engineExitCode.HasValue) {
             var extended = json.Deserialize<Dictionary<string, object>>(encoded);
-            extended.Add("launcherLog", launcherLog);
+            if (launcherLog.Length != 0) extended.Add("launcherLog", launcherLog);
+            if (engineExitCode.HasValue) extended.Add("engineExit", new { code = engineExitCode.Value, output = engineOutput });
             encoded = json.Serialize(extended);
         }
         byte[] bytes = Utf8.GetBytes(encoded);
