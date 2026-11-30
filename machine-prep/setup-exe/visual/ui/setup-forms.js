@@ -435,6 +435,15 @@
             !state.operations.some(item => item.operation === message.operation && item.view === 'finish')) return state;
         return { ...state, view: 'finish', proof: { ...message, kind: 'finish' }, stageTick: state.now };
       }
+      case 'installation-finish': {
+        if (!fields(message, { type: oneOf('installation-finish'), run: id, hostname, operation: id,
+          files: oneOf('skipped', 'empty', 'indexed', 'loading', 'partial', 'unconfirmed'),
+          connection: oneOf('verified', 'loading'), answerReceipt: nullable(id) })) return pause(state);
+        if (state.pending || (message.answerReceipt !== null &&
+            (message.answerReceipt !== state.verifiedAnswer || message.connection !== 'verified')) ||
+            !state.operations.some(item => item.operation === message.operation && item.view === 'finish')) return state;
+        return { ...state, view: 'finish', proof: { ...message, kind: 'finish' }, stageTick: state.now };
+      }
       default: return pause(state);
     }
   }
@@ -549,7 +558,7 @@
           requestFolder(state, message.request, message.revision, message.service) : state;
       }
       case 'host-lost': return pause(state, 'lost');
-      case 'provider-feedback': case 'operations': case 'claude-attempt': case 'disclosures': case 'folder-services': case 'folder-result': case 'view': case 'sources': case 'answer-preview': case 'finish-ready':
+      case 'provider-feedback': case 'operations': case 'claude-attempt': case 'disclosures': case 'folder-services': case 'folder-result': case 'view': case 'sources': case 'answer-preview': case 'finish-ready': case 'installation-finish':
         return hostPresentation(state, message);
       case 'provider-control':
         if (!fields(message, { type: oneOf('provider-control'), operation: id, request: id, binding: digest,
@@ -782,6 +791,22 @@
     }));
   }
 
+  function installationSummary(proof) {
+    const files = {
+      skipped: 'You can add a folder later.',
+      empty: 'No files were accepted from the chosen folder.',
+      indexed: 'The first files are indexed.',
+      loading: 'First files are still loading.',
+      partial: 'Some first files could not be loaded.',
+      unconfirmed: 'Setup could not confirm the first files. You can check them after opening your Brain.',
+    };
+    return list([
+      files[proof.files],
+      proof.answerReceipt ? 'The first answer was checked against the cited public test note.' : 'The first answer check is still loading.',
+      proof.connection === 'verified' ? 'The Claude connection was checked.' : 'The Claude connection check is still loading.',
+    ]);
+  }
+
   function promptBody(state) {
     const { key, context } = state.pending;
     switch (key) {
@@ -946,6 +971,8 @@
 
   function instructionFor(state, screen) {
     const key = viewKey(state);
+    if (key === 'finish' && state.proof.type === 'installation-finish')
+      return 'Your Brain is reachable. You can open it now.';
     if (state.fault === 'lost') return 'Setup lost its connection to this step.';
     if (state.fault === 'protocol') return 'Setup could not verify its current question.';
     if (key === 'doctor.action') return doctorCopy(state, state.pending.context).instruction;
@@ -963,7 +990,8 @@
     if (state.pending) body = promptForm(state, screen);
     else if (key === 'choices') body = collectForm(state);
     else if (key === 'source-status' || key === 'background' || key === 'await-answer' || key === 'finish') body = sourceSummary(state);
-    if (key === 'finish') body = facts([['Brain address', state.proof.hostname]]) + body +
+    if (key === 'finish') body = facts([['Brain address', state.proof.hostname]]) +
+      (state.proof.type === 'installation-finish' ? installationSummary(state.proof) : body) +
       (state.passkeyDeferred ? text('Passkey: still needed for browser sign-in', 'detail') : '') +
       text('Bank connection: separate step', 'detail') +
       details('More', text('To check connections and records, ask “check my Brain”.'));

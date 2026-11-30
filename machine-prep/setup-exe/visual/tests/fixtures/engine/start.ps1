@@ -37,8 +37,8 @@ $script:Payload = @(
 $script:Pins = @{
     'google-desktop-client.json' = 'b3556cddb69d737a3d29416e233eb9f0d92ceb42ae20723caf61cfd5631a6ea9'
     'START-HERE.txt' = '6db6068cf46176c3febd3ac270231ccc29ba67b7b43fea2efe59fbaec5fad486'
-    'brain-installer-0.4.36.tgz' = '785995f15ea194b812d4d6e96480e655c5bdfd88163b6418e90a288a307d940b'
-    'brain-installer-0.4.36-runtime-identity.json' = '882fc353a915674cb47e171e1054f9c69f00eb4294f55aeba1791c9f48059436'
+    'brain-installer-0.4.36.tgz' = '3105127d39e020c9bc9286074ef3afe8c843559299dc31fee6756a154fbe3a98'
+    'brain-installer-0.4.36-runtime-identity.json' = '8e82c4b364d6c2e5313a6fcaa1fefd20ee21d63217c2716ed82133f03113a853'
     'company-google.mjs' = 'e445bf75d83e0b57914cc137b02f6f2b09c4823077b90fbca37ab6c9fdb92e28'
     'pre-session-check.mjs' = '26cbd5f531243ae22c5f2b68b66a65b3b8c1f56ace532b993efd2ebeeee96a74'
 }
@@ -130,16 +130,16 @@ function Test-ClientFiles([string]$Folder, [switch]$AllowRunFiles) {
     $identity = Get-Content -LiteralPath (Join-Path $Folder 'brain-installer-0.4.36-runtime-identity.json') -Raw | ConvertFrom-Json
     if ($identity.schema_version -ne 1 -or $identity.artifact_kind -cne 'financial_brain_package_runtime_identity' -or
         $identity.package_version -cne '0.4.36' -or $identity.package_filename -cne 'brain-installer-0.4.36.tgz' -or
-        $identity.package_bytes -ne 8573776 -or $identity.package_file_count -ne 1008 -or
+        $identity.package_bytes -ne 8576252 -or $identity.package_file_count -ne 1009 -or
         $identity.package_sha256 -cne $script:Pins['brain-installer-0.4.36.tgz'] -or
-        $identity.source_sha -cne 'onewin-b-v0.4.36-combine' -or
+        $identity.source_sha -cne 'onewin-c-v0.4.36' -or
         $identity.identity_scheme -cne 'brain.runtime-payload.sha256.v1' -or
-        $identity.runtime_payload_sha256 -cne '75d304be6540e060b2ce191ccc33612c0e6054588ca6d1e2ced23901fde792c8') { throw 'IDENTITY_MISMATCH' }
-    if ((Get-Item -LiteralPath (Join-Path $Folder 'brain-installer-0.4.36.tgz')).Length -ne 8573776) { throw 'PACKAGE_BYTES' }
+        $identity.runtime_payload_sha256 -cne 'f376e53a1c53c509372e416c7bb4f38f16497cc576ba3e1b70f996a97e402b6c') { throw 'IDENTITY_MISMATCH' }
+    if ((Get-Item -LiteralPath (Join-Path $Folder 'brain-installer-0.4.36.tgz')).Length -ne 8576252) { throw 'PACKAGE_BYTES' }
 }
 function Test-PackageArchive([string]$Tar, [string]$Archive) {
     $members = @(& $Tar -tf $Archive 2>$null)
-    if ($LASTEXITCODE -ne 0 -or $members.Count -ne 1008) { throw 'ARCHIVE_COUNT' }
+    if ($LASTEXITCODE -ne 0 -or $members.Count -ne 1009) { throw 'ARCHIVE_COUNT' }
     $seen = New-Object 'System.Collections.Generic.HashSet[string]' -ArgumentList ([StringComparer]::OrdinalIgnoreCase)
     foreach ($member in $members) {
         if ($member -cnotmatch '^package/.+' -or $member -match '\\|:|[\x00-\x1f]|[. ](/|$)' -or
@@ -148,7 +148,7 @@ function Test-PackageArchive([string]$Tar, [string]$Archive) {
             -not $seen.Add($member)) { throw 'ARCHIVE_PATH' }
     }
     $details = @(& $Tar -tvf $Archive 2>$null)
-    if ($LASTEXITCODE -ne 0 -or $details.Count -ne 1008) { throw 'ARCHIVE_DETAILS' }
+    if ($LASTEXITCODE -ne 0 -or $details.Count -ne 1009) { throw 'ARCHIVE_DETAILS' }
     if (@($details | Where-Object { $_ -notmatch '^-' }).Count -ne 0) { throw 'ARCHIVE_FILE_TYPE' }
 }
 
@@ -234,8 +234,8 @@ function Get-RunResume([string]$Folder,[string]$Source) {
     }
     $legacy=@{
         # Prior reviewed resume wrappers and the earlier round-4 wrappers.
-        'start.ps1'=@('7c980ebf179252c70ced75e8e96265a81cd56165231e016a8f04fd03c5564df7','cbfd9dd02fc7679d77f4527b350ad09bf6df993bc93c1fbca2fcf15551f73d15','968533683c0b80da17a3cb47194c0c1a2a3eea40382c430d81822eaa2996aee0','98de741c4f69656498a94d1a592be40a68afac3e46c70126891079e8ff854a0f','3db86a7290c2af620bc5348ef57eddbfc99e6c257e7fe9589f323846e86d7352','e931fa7992429c91be9386b4b6807626a489b8be3a0717fb1a9d413462258f9f','e5a7e252e9d960a61e1272212d86dbf943957cb509e32d932129f089f5c08c4c','2c03fdc6f0929afbb1eae2ae2c263fba26ef54af794d65d4c77b866b2995f91a','37c953d58015427db4f8182fff109a78ab9c97cc76623e244a08e9e68c1b1db5','f36299add71196a9d02690dcb9a294cffacd903bbf85dd65f0742817c333c702','aeb442c0da6ab6e6e7fce6b50430317ae32719b5e52e6f54eec25117661249bd')
-        'steps.ps1'=@('8ea0f57cf544b83a6ed2b2eec82a5c1398f1cb03eb9ebd90d1945f13a7004572','25bf9f682d2d2644a07fe98b4dff963a4b74ab9c04055221bf6d207ce177b6a6','01423157ea20083b071ee31e0f5f7d7820821830b7b7c9b564f9e8e34c5cb75d','bc8baa4137d6cf39d13dffab54cf6423985f7ed1a7a4647fccfea7b2dc52b3e5','de0342525cbe604a94842d01760c7f85968859b53bf762df0b9aa3998cb00cb8','bc92486ce4ff4432a34560b110fd6012b6ab681ecb5d68f594ec3d5427bb683d','683b920cb686eec671487f98acada06b62e6a56e92f4c0d44f2c224c36905519')
+        'start.ps1'=@('7c980ebf179252c70ced75e8e96265a81cd56165231e016a8f04fd03c5564df7','cbfd9dd02fc7679d77f4527b350ad09bf6df993bc93c1fbca2fcf15551f73d15','968533683c0b80da17a3cb47194c0c1a2a3eea40382c430d81822eaa2996aee0','98de741c4f69656498a94d1a592be40a68afac3e46c70126891079e8ff854a0f','3db86a7290c2af620bc5348ef57eddbfc99e6c257e7fe9589f323846e86d7352','e931fa7992429c91be9386b4b6807626a489b8be3a0717fb1a9d413462258f9f','e5a7e252e9d960a61e1272212d86dbf943957cb509e32d932129f089f5c08c4c','2c03fdc6f0929afbb1eae2ae2c263fba26ef54af794d65d4c77b866b2995f91a','37c953d58015427db4f8182fff109a78ab9c97cc76623e244a08e9e68c1b1db5','f36299add71196a9d02690dcb9a294cffacd903bbf85dd65f0742817c333c702','aeb442c0da6ab6e6e7fce6b50430317ae32719b5e52e6f54eec25117661249bd','b303eb3b92f4c9318a3a0d5d198125f67ff4a2817379d57c6abac03adf92c70e')
+        'steps.ps1'=@('8ea0f57cf544b83a6ed2b2eec82a5c1398f1cb03eb9ebd90d1945f13a7004572','25bf9f682d2d2644a07fe98b4dff963a4b74ab9c04055221bf6d207ce177b6a6','01423157ea20083b071ee31e0f5f7d7820821830b7b7c9b564f9e8e34c5cb75d','bc8baa4137d6cf39d13dffab54cf6423985f7ed1a7a4647fccfea7b2dc52b3e5','de0342525cbe604a94842d01760c7f85968859b53bf762df0b9aa3998cb00cb8','bc92486ce4ff4432a34560b110fd6012b6ab681ecb5d68f594ec3d5427bb683d','683b920cb686eec671487f98acada06b62e6a56e92f4c0d44f2c224c36905519','dc8a3d2d0fa0e8e5b3a5118cd44e0e24a98a605d9fdc2101d9cf29622e2ecca7')
         'START-HERE.txt'='6db6068cf46176c3febd3ac270231ccc29ba67b7b43fea2efe59fbaec5fad486'
     }
     foreach ($row in @(Get-Content -LiteralPath (Join-Path $Folder 'SHA256SUMS'))) {

@@ -29,7 +29,7 @@ $script:FirstFilesRunner = @'
   }
   const folder = selected === '-' ? '' : selected;
   const key = value => resolve(value).toLowerCase();
-  function checkFolder() {
+  function checkFolder(folder) {
     if (!folder) return;
     const stop = () => { const error = Error(); error.code = 'FIRST_FILES_FOLDER_TOO_BROAD'; throw error; };
     const chosen = key(realpathSync(folder));
@@ -43,7 +43,8 @@ $script:FirstFilesRunner = @'
       const parent = dirname(cursor); if (parent === cursor) break; cursor = parent;
     }
   }
-  if (mode === 'setup' || mode === 'remaining') checkFolder();
+  if (mode === 'setup' || mode === 'remaining') checkFolder(folder);
+  if (mode === 'operation' && kit?.operation === 'journey') checkFolder(kit.input.selectedFolder);
   let healthTimer;
   if (mode === 'health') {
     const budget = Number(seconds);
@@ -75,6 +76,7 @@ $script:FirstFilesRunner = @'
       await session.ready();
       const request = { operation: kit.operation, input: kit.input, manifest: record, session };
       console.log = console.info = console.warn = console.error = () => {};
+      process.stdout.write = () => true;
       const receipt = await product.runNumberedKitOperation(request);
       await session.returnToKit();
       output(JSON.stringify(receipt));
@@ -163,7 +165,7 @@ $script:FirstFilesRunner = @'
           return product.prepareSetupAdminKey(target, manifest, options);
         }, cmdIngest: async target => {
           if (!folder || resolve(target) !== resolve(record)) throw Error();
-          checkFolder();
+          checkFolder(folder);
           await product.cmdIngest(target, {flags: {path: folder, source: 'documents', limit: '200'}});
           save(marker, batchText);
         }},
@@ -537,7 +539,7 @@ function Get-SetupReviewedChoices($Evidence) {
 }
 function Invoke-InstallerKitOperation([string]$Operation,$InputData) {
     if ($Operation -cnotin @('inspect-resume','resume','creation-status','stage-status','passkey-start',
-        'model','model-status','google','connection','journey','reopen')) { throw 'SETUP_PRODUCT_OPERATION_INVALID' }
+        'model','model-status','google','connection','journey','reopen','smoke')) { throw 'SETUP_PRODUCT_OPERATION_INVALID' }
     $settings=@{control=(Get-SetupClientOptions);operation=$Operation;input=$InputData}
     $settings.input.revision=$script:SetupSavedChoices.revision
     $settings.input.costRevision=Get-SetupScopeDigest 'cost'
@@ -775,6 +777,17 @@ function Add-SmokeDiagnostic([string]$Line) {
     if ($script:SmokeCode) { $script:SmokeCodeSource = 'matched 0.4.36 message' }
 }
 function Invoke-SmokeCommand {
+    $script:SmokeRecorded = $false
+    if ($env:BRAIN_SETUP_SESSION) {
+        $receipt=Invoke-InstallerKitOperation 'smoke' @{
+            identity=$script:SetupSavedState.identity;choicesDigest=$script:SetupSavedState.choicesDigest
+            scopeDigest=(Get-SetupScopeDigest 'smoke')
+        }
+        $status=Get-SetupField $receipt 'status'
+        if ($status -cnotin @('recorded','pending')) { throw 'SETUP_PRODUCT_RECEIPT_INVALID' }
+        $script:SmokeRecorded=$status -ceq 'recorded'
+        return
+    }
     $script:SmokeCode = ''; $script:SmokeCodeSource = ''; $script:SmokeHttp = ''
     $script:SmokeRetryAddress = $false
     $script:ProductFailureNotes = @()
@@ -1069,13 +1082,18 @@ function Invoke-VisualConnectionStep {
     $identity=$script:SetupSavedState.identity
     $script:Reached.Add('claude-approval')
     $receipt=Invoke-InstallerKitOperation 'connection' @{identity=$identity}
-    if ((Get-SetupField $receipt 'status') -cne 'verified' -or $receipt.manifestIdentity -cne $identity.manifestIdentity) { throw 'CLAUDE_CONNECTION_UNVERIFIED' }
+    $status=Get-SetupField $receipt 'status'
+    $configured=Get-SetupField $receipt 'configured'
+    if ((Get-SetupField $receipt 'manifestIdentity') -cne $identity.manifestIdentity -or
+        ($status -cne 'verified' -and ($status -cne 'pending' -or $configured -isnot [bool] -or -not $configured))) {
+        throw 'CLAUDE_CONNECTION_UNVERIFIED'
+    }
 }
 function Finish-Creation {
     $script:Stage = 'finish-setup'
     $script:FailureNext = 'Preserve this folder and ask your installer to review the setup, public test note and passkey checks before continuing.'
     if (-not (Test-Path -LiteralPath (Join-Path $script:Run 'SMOKE-DONE.txt'))) {
-        Wait-FirstFilesReady
+        if (-not $env:BRAIN_SETUP_SESSION) { Wait-FirstFilesReady }
         $approval = Join-Path $script:Run 'SMOKE-APPROVED.txt'
         $approvedText = 'The owner approved the fixed public test note and its small usage cost.'
         $visualApproval=Join-Path $script:Run 'SMOKE-APPROVED-v2.json'
@@ -1103,7 +1121,7 @@ function Finish-Creation {
         for ($attempt = 1; $attempt -le 4; $attempt++) {
             try {
                 Invoke-SmokeCommand
-                Save-Stage 'SMOKE-DONE.txt'
+                if (-not $env:BRAIN_SETUP_SESSION -or $script:SmokeRecorded) { Save-Stage 'SMOKE-DONE.txt' }
                 break
             } catch {
                 if ($_.Exception.Message -cne 'PRODUCT_SMOKE_FAILED') { throw }
@@ -1177,7 +1195,11 @@ function Invoke-NumberedFlow([int]$First, [scriptblock]$RunStage, [scriptblock]$
                     stage=$(if ($number -eq 3) { 'google' } else { 'connection' })
                     identity=$script:SetupSavedState.identity
                 }
-                if ((Get-SetupField $receipt 'status') -cne 'verified') { throw 'SETUP_RESUME_HELP' }
+                $status=Get-SetupField $receipt 'status'
+                $configured=Get-SetupField $receipt 'configured'
+                if ($status -cne 'verified' -and ($number -ne 4 -or $status -cne 'pending' -or
+                    $configured -isnot [bool] -or -not $configured -or
+                    (Get-SetupField $receipt 'manifestIdentity') -cne $script:SetupSavedState.identity.manifestIdentity)) { throw 'SETUP_RESUME_HELP' }
             }
             continue
         }
@@ -1188,10 +1210,26 @@ function Invoke-NumberedFlow([int]$First, [scriptblock]$RunStage, [scriptblock]$
         if ((Get-SetupField $known 'status') -ceq 'verified') {
             $receipt=Invoke-InstallerKitOperation 'reopen' @{identity=$script:SetupSavedState.identity}
         } else {
-            $receipt=Invoke-InstallerKitOperation 'journey' @{identity=$script:SetupSavedState.identity;selectedFolder=(Get-SetupSavedFolder $script:SetupSavedState)}
+            $receipt=Invoke-InstallerKitOperation 'journey' @{
+                identity=$script:SetupSavedState.identity;selectedFolder=(Get-SetupSavedFolder $script:SetupSavedState)
+                scopeDigest=(Get-SetupScopeDigest 'first-files')
+            }
         }
-        if ((Get-SetupField $receipt 'status') -cne 'verified' -or
-            (Get-SetupField $receipt 'manifestIdentity') -cne $script:SetupSavedState.identity.manifestIdentity) { throw 'SETUP_JOURNEY_PENDING' }
+        $status=Get-SetupField $receipt 'status'
+        $finishAllowed=Get-SetupField $receipt 'finishAllowed'
+        $items=Get-SetupField $receipt 'pendingItems'
+        $canFinish=$status -ceq 'pending' -and $finishAllowed -is [bool] -and $finishAllowed -and
+            ($items -is [Collections.IList]) -and $items.Count -gt 0 -and
+            @($items | Where-Object { $_ -cnotin @('first-files','first-answer','claude') }).Count -eq 0
+        if ((Get-SetupField $receipt 'manifestIdentity') -cne $script:SetupSavedState.identity.manifestIdentity -or
+            ($status -cne 'verified' -and -not $canFinish)) { throw 'SETUP_JOURNEY_PENDING' }
+        $remaining=Get-SetupField $receipt 'remainingFiles'
+        if ($canFinish -and $items -ccontains 'first-files' -and $remaining -is [bool] -and $remaining) {
+            try {
+                Save-Stage 'FIRST-FILES-BATCH-DONE.txt'
+                Start-RemainingFirstFiles
+            } catch { $script:Reached.Add('remaining-first-files-pending') }
+        }
         return
     }
     Start-RemainingFirstFiles
@@ -1264,7 +1302,8 @@ function Invoke-NumberedStage([int]$CurrentStep) {
         if (-not (Test-Path -LiteralPath (Join-Path $script:Run 'GOOGLE-CONNECTED.txt') -PathType Leaf)) { throw 'GOOGLE_CHECKS_INCOMPLETE' }
         if ($env:BRAIN_SETUP_SESSION) {
             $status=Invoke-InstallerKitOperation 'stage-status' @{stage='connection';identity=$script:SetupSavedState.identity;refreshRequired=$script:SetupModelNeedsConnectionRefresh}
-            if (-not $script:SetupModelNeedsConnectionRefresh -and (Get-SetupField $status 'status') -ceq 'verified') {
+            if (-not $script:SetupModelNeedsConnectionRefresh -and (Get-SetupField $status 'status') -ceq 'verified' -and
+                (Get-SetupField $status 'manifestIdentity') -ceq $script:SetupSavedState.identity.manifestIdentity) {
                 Save-Stage 'CLAUDE-CONNECTED.txt'
                 return
             }

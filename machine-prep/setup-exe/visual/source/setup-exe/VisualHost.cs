@@ -355,7 +355,7 @@ public sealed class VisualHost : Form
                     if (ControlJson.Enum(frame["operation"], "doctor")) claudeCheckFailed = ControlJson.Enum(frame["state"], "failed");
                     if (ControlJson.Enum(frame["operation"], "claude")) claudeStatusFailed = ControlJson.Enum(frame["state"], "failed");
                 }
-                if (ControlJson.Enum(frame["type"], "finish-ready")) {
+                if (ControlJson.Enum(frame["type"], "finish-ready", "installation-finish")) {
                     finishAddress = new Uri("https://" + (string)frame["hostname"] + "/");
                     finishOperation = (string)frame["operation"];
                 }

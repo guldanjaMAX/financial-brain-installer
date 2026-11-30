@@ -10,7 +10,8 @@ internal sealed class SetupOnboarding
         { "welcome", "Install Node, Git and Claude Code and prepare the local skill, startup settings and PATH for a new Financial Brain." },
         { "choices", "Use these names, scanned PDF and folder choices, and install local guides for Setup." },
         { "cost", "Cloudflare Paid is required. Scanned files and optional paid answers may add separate usage charges." },
-        { "smoke", "Add one public test note to check your Brain. This uses a small amount of your plan's allowance." }
+        { "smoke", "Add one public test note to check your Brain. This uses a small amount of your plan's allowance." },
+        { "first-files", SetupBroker.FirstFilesDisclosure }
     };
     internal readonly Dictionary<string, object> Scopes = Text.ToDictionary(item => item.Key,
         item => (object)ControlJson.Binding(item.Value), StringComparer.Ordinal);

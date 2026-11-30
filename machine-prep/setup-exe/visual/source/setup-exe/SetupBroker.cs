@@ -619,6 +619,9 @@ internal sealed class SetupBroker : IDisposable
         }
     }
 
+    internal const string FirstFilesDisclosure =
+        "Load your chosen folder and its subfolders. Setup checks the first batch and can load the rest after you finish.";
+
     internal Task<PromptReply> AskAsync(PromptRequest request, CancellationToken token)
     {
         Pending answer;
@@ -629,7 +632,8 @@ internal sealed class SetupBroker : IDisposable
             answer = new Pending { Request = new PromptRequest(request.Frame) };
             pending = answer;
         }
-        if (request.Key == "source.review" && active != null && active.Producer.Role == "cli") {
+        if (request.Key == "source.review" && active != null && active.Producer.Role == "cli" &&
+            !Object.Equals(ControlJson.Binding(FirstFilesDisclosure), request.Context["scopeDigest"])) {
             Project(ControlJson.Obj("type", "disclosures", "run", Run, "entries", new[] {
                 ControlJson.Obj("digest", request.Context["scopeDigest"], "text", "Use the selected source and the range shown here.")
             }));
@@ -1012,6 +1016,20 @@ internal sealed class SetupBroker : IDisposable
                         Object.Equals(payload["answerReceipt"], checkedAnswer) && SetupCatalogue.Hostname(payload["hostname"]) &&
                         (approvedHostname == null || Object.Equals(payload["hostname"], approvedHostname)) &&
                         ControlJson.Id(payload["reopenReceipt"]) && ControlJson.Id(payload["operation"]), "CONTROL_JOURNEY");
+                    Project(ControlJson.Obj("type", "operations", "run", Run, "allowedOperations", new[] {
+                        ControlJson.Obj("operation", payload["operation"], "view", "finish", "provider", "brain", "mode", "browser")
+                    }));
+                    break;
+                case "installation-finish":
+                    ControlJson.Fields(payload, "type", "run", "hostname", "operation", "files", "connection", "answerReceipt");
+                    ControlJson.Require(pending == null && SetupCatalogue.Hostname(payload["hostname"]) &&
+                        (approvedHostname == null || Object.Equals(payload["hostname"], approvedHostname)) &&
+                        ControlJson.Id(payload["operation"]) &&
+                        ControlJson.Enum(payload["files"], "skipped", "empty", "indexed", "loading", "partial", "unconfirmed") &&
+                        ControlJson.Enum(payload["connection"], "verified", "loading") &&
+                        (payload["answerReceipt"] == null || ControlJson.Id(payload["answerReceipt"]) &&
+                            Object.Equals(payload["answerReceipt"], checkedAnswer) && ControlJson.Enum(payload["connection"], "verified")),
+                        "CONTROL_JOURNEY");
                     Project(ControlJson.Obj("type", "operations", "run", Run, "allowedOperations", new[] {
                         ControlJson.Obj("operation", payload["operation"], "view", "finish", "provider", "brain", "mode", "browser")
                     }));

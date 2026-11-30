@@ -1,6 +1,8 @@
 ﻿# Fakes only. The real C# onboarding, ConPTY owner and PS5.1 wire drive the joined kit functions.
-param([Parameter(Mandatory=$true)][string]$Root,[Parameter(Mandatory=$true)][string]$Output,[switch]$PasskeyNow,[switch]$StageTwo)
+param([Parameter(Mandatory=$true)][string]$Root,[Parameter(Mandatory=$true)][string]$Output,[switch]$PasskeyNow,[switch]$StageTwo,[switch]$PendingJourney)
 $ErrorActionPreference='Stop'
+if ($PendingJourney -and (-not $StageTwo -or $PasskeyNow)) { throw 'PENDING_JOURNEY_FIXTURE_MODE' }
+$env:FIXTURE_PENDING_JOURNEY=if ($PendingJourney) { '1' } else { '0' }
 if ($PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1) { throw 'WINDOWS_POWERSHELL_51_REQUIRED' }
 $Root=(Resolve-Path -LiteralPath $Root).Path
 $Output=[IO.Path]::GetFullPath($Output)
@@ -59,7 +61,9 @@ try {
         $script:FixtureTiming=0
         function Get-ReadinessSeconds { $script:FixtureTiming++; return $script:FixtureTiming }
         function Invoke-HealthCommand { return $true }
-        function Invoke-SmokeCommand {}
+        if ($env:FIXTURE_STAGE_TWO -cne '1') {
+            function Invoke-SmokeCommand { $script:SmokeRecorded=$true }
+        }
         function Get-ProductPlan([string]$Intent) {
             if ($Intent -ceq 'first_brain') {
                 return @{schema_version=5;mode='read_only_plan';manifest=@{exists=$false;record_state='not_created'};
@@ -249,6 +253,8 @@ internal static class JoinFixture
             environment["FIXTURE_KIT"] = Path.Combine(visual, "tests", "fixtures", "engine");
             environment["FIXTURE_VISUAL"] = visual;
             environment["FIXTURE_STAGE_TWO"] = stageTwo ? "1" : "0";
+            bool pendingJourney = Environment.GetEnvironmentVariable("FIXTURE_PENDING_JOURNEY") == "1";
+            environment["FIXTURE_PENDING_JOURNEY"] = pendingJourney ? "1" : "0";
             if (stageTwo) environment["FIXTURE_NODE"] = args[4];
             var providerWindow = new FixtureProviderWindow();
             var surface = new ProviderSurface(providerWindow, () => DateTimeOffset.UtcNow);
@@ -342,7 +348,7 @@ internal static class JoinFixture
                 string expected = "windows.ready,cloudflare.account," + (stageTwo ? "cloudflare.account," : "") +
                     "cloudflare.paid,creation.approve,smoke.approve,host.approve,passkey.choice" +
                     (alternate ? ",passkey.start" : "") + ",connection.preview,connection.replace" +
-                    (stageTwo ? ",source.review,answer.check" : "");
+                    (stageTwo ? ",source.review" + (pendingJourney ? "" : ",answer.check") : "");
                 Check(String.Join(",", keys) == expected, "all-engine-questions-correlated-without-console-or-native-question");
             }
             Check(File.Exists(Path.Combine(output, "PASSKEY-DONE.txt")) == alternate &&
@@ -357,7 +363,15 @@ internal static class JoinFixture
                     projected.Any(frame => frame["type"].Equals("operation-result") && frame["reason"].Equals("timed-out")) &&
                     projected.Any(frame => frame["type"].Equals("operation-result") && frame["reason"].Equals("cancelled")),
                     "callback-conflict-timeout-and-cancel-retry-within-setup");
-                Check(projected.Count(frame => frame["type"].Equals("finish-ready")) == 1, "one-finish-after-checked-answer-and-reopen");
+                if (pendingJourney) {
+                    var finish = projected.Single(frame => frame["type"].Equals("installation-finish"));
+                    Check(finish["answerReceipt"] == null && finish["files"].Equals("loading") &&
+                        finish["connection"].Equals("verified") &&
+                        !projected.Any(frame => frame["type"].Equals("finish-ready")),
+                        "pending-first-files-and-answer-reach-native-finish-without-false-proof");
+                } else {
+                    Check(projected.Count(frame => frame["type"].Equals("finish-ready")) == 1, "one-finish-after-checked-answer-and-reopen");
+                }
                 Check(projected.Count(frame => frame["type"].Equals("operation-open") &&
                     frame["provider"].Equals("google")) == 1, "one-numbered-google-authorization");
                 Check(projected.All(frame => !frame.ContainsKey("uri")), "provider-navigation-never-enters-page-frames");

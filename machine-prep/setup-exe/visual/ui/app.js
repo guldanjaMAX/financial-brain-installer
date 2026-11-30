@@ -54,6 +54,8 @@
       const required = flow.steps.filter(step => step.phase === index);
       return required.length > 0 && required.every(step => completed.has(step.id));
     });
+    if (mode === 'joined' && state?.proof?.type === 'installation-finish' && state.proof.connection === 'loading')
+      checked[1] = false;
     const final = mode === 'preview' ? !!flow.screens[key]?.requiresAllCompleted &&
       !!flow.screens[key]?.recordProgress && stepsFor(flow).every(step => completed.has(step.id)) :
       !state?.fault && state?.proof?.kind === 'finish' &&
@@ -116,6 +118,7 @@
 
   const hostTypes = new Set(['boot', 'event', 'hello-ack', 'prompt', 'consumed', 'lease-ready', 'status', 'heartbeat',
     'provider-feedback', 'operation-open', 'operation-result', 'operations', 'disclosures', 'folder-services', 'folder-result', 'view', 'sources', 'answer-preview', 'finish-ready',
+    'installation-finish',
     'claude-attempt', 'help-result', 'host-lost', 'prework-offer', 'cloudflare-upgrade-unavailable']);
 
   function flowValid(flow, catalogue) {

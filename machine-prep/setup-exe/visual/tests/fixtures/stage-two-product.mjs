@@ -167,7 +167,15 @@ function fixtureJourney({input, manifestIdentity, brainIdentity}) {
 export async function runNumberedKitOperation(request) {
   const {operation,input,session} = request;
   const revision = input.revision;
+  const pendingJourney = process.env.FIXTURE_PENDING_JOURNEY === '1';
   switch (operation) {
+    case 'smoke':
+      if (pendingJourney) return productOperation(request, { production: { smoke: async (_manifest, options) => {
+        assert.equal(options.deferProjection, true);
+        return { document_status: 'created', source_status: 'ready', vector_remaining: null,
+          contains_customer_data: false, checked_via: 'deployed_authenticated_ingest', stored_identifiers: false };
+      } } });
+      return {status:'recorded'};
     case 'google': {
       assert.equal(input.scopes, 'drive,gmail,calendar');
       await browser(session, 'google','https://accounts.google.com/o/oauth2/v2/auth?fixture=role',
@@ -183,7 +191,16 @@ export async function runNumberedKitOperation(request) {
       await approve(session,'connection.replace',context,revision);
       return {status:'verified',manifestIdentity:context.manifestIdentity};
     }
+    case 'journey':
+      if (!pendingJourney) break;
+      return productOperation(request, { production: {
+        health: async () => ({ reachable: true, projectionReady: false, firstFilesStored: true }),
+        connection: async () => ({ configured: true, ready: true }),
+        ingest: async () => ({ created: 1, updated: 0, unchanged: 0, skipped: 0, docs_refused: 0, installerFilesRemaining: 0 }),
+        answer: async () => assert.fail('A missing note must not trigger the first answer'),
+      } });
     default:
-      return productOperation(request, {passkeyHttp:fakePasskey, journey:fixtureJourney});
+      break;
   }
+  return productOperation(request, {passkeyHttp:fakePasskey, journey:fixtureJourney});
 }

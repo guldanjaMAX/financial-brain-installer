@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
 const forms = require('../ui/setup-forms.js');
 
-function replay(file, passkeyNow) {
+function replay(file, passkeyNow, pendingJourney = false) {
   assert.ok(file, 'run the native stage two fixture before replay');
   const frames = JSON.parse(readFileSync(file, 'utf8'));
   let state = forms.initial();
@@ -64,19 +64,28 @@ function replay(file, passkeyNow) {
     assert.equal(state.fault, null, frame.type + ' ' + (frame.key ?? ''));
     if (['collect','reply','provider-open','folder-select','cloudflare-upgrade'].includes(frame.type)) assert.deepEqual(state.outbox,frame);
   }
-  assert.equal(checkedAnswer,true);
+  assert.equal(checkedAnswer, !pendingJourney);
   assert.deepEqual(cloudflareRecovery, ['cancelled','callback-port-in-use','timed-out','wrong-account']);
   assert.deepEqual(providers, [...Array(5).fill('cloudflare'),...(passkeyNow ? ['brain'] : []),'google']);
   assert.deepEqual(questions, ['setup.welcome','choices.review','windows.ready','cloudflare.account','cloudflare.account','cloudflare.paid',
     'creation.approve','smoke.approve','host.approve','passkey.choice',...(passkeyNow ? ['passkey.start'] : []),
-    'connection.preview','connection.replace','source.review','answer.check']);
+    'connection.preview','connection.replace','source.review',...(pendingJourney ? [] : ['answer.check'])]);
   assert.equal(forms.viewKey(state),'finish');
   const finish = forms.render(state,flow.solo);
   assert.match(finish,/Open my Brain/);
   assert.equal(finish.includes('Passkey: still needed for browser sign-in'), !passkeyNow);
+  if (pendingJourney) {
+    assert.match(finish, /First files are still loading\./);
+    assert.match(finish, /The first answer check is still loading\./);
+    assert.doesNotMatch(finish, /The first answer was checked/);
+  }
 }
 
 test('window replay reaches the checked first answer with passkey deferred',
   () => replay(process.env.SETUP_STAGE_TWO_LATER,false));
 test('window replay reaches the checked first answer with a verified passkey return',
   () => replay(process.env.SETUP_STAGE_TWO_NOW,true));
+if (process.env.SETUP_PRODUCTION_PENDING) {
+  test('window replay shows the production pending proof and keeps Finish available',
+    () => replay(process.env.SETUP_PRODUCTION_PENDING, false, true));
+}
