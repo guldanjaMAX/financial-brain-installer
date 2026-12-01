@@ -119,8 +119,18 @@ function Invoke-VisualClaudeReadiness([string]$Claude) {
         return
     }
 }
+function Initialize-VisualWranglerCache {
+    # The product's Wrangler check allows 2 minutes, but a fresh user's first npx fetch of the
+    # pinned Wrangler can take longer (128 s observed on a cold PC). Fetch it once here, best effort.
+    try {
+        $npx=Get-Command npx.cmd -CommandType Application -ErrorAction Stop | Select-Object -First 1
+        $p=Start-Process -FilePath $npx.Source -ArgumentList @('--yes','wrangler@4.131.1','--version') -WindowStyle Hidden -PassThru -RedirectStandardOutput ([IO.Path]::GetTempFileName()) -RedirectStandardError ([IO.Path]::GetTempFileName())
+        if (-not $p.WaitForExit(540000)) { try { $p.Kill() } catch { } }
+    } catch { }
+}
 function Invoke-InstallerDoctor([string]$Node,[string]$Brain,[string]$Manifest,[int]$TimeoutMilliseconds=600000) {
     Import-VisualClaudeProcess
+    Initialize-VisualWranglerCache
     $deferredTimeoutRetries=0
     while ($true) {
         $deferred=$env:BRAIN_SETUP_CLAUDE_DEFERRED -ceq '1'
