@@ -67,7 +67,9 @@ internal sealed class EngineSession
     private static readonly string[] BaseEnvironment = {
         "OS", "SystemRoot", "SystemDrive", "WINDIR", "COMSPEC", "PATH", "PATHEXT", "TEMP", "TMP", "USERPROFILE",
         "HOME", "HOMEDRIVE", "HOMEPATH", "LOCALAPPDATA", "APPDATA", "PROGRAMDATA", "ProgramFiles",
-        "ProgramFiles(x86)", "ProgramW6432", "PROCESSOR_ARCHITECTURE", "PSModulePath"
+        "ProgramFiles(x86)", "ProgramW6432", "PROCESSOR_ARCHITECTURE", "PSModulePath",
+        // Windows credential protection (DPAPI bridge) requires USERNAME; jaytest4 stopped at TOOLS_FAILED without it (11-30).
+        "USERNAME", "USERDOMAIN", "COMPUTERNAME"
     };
     private IntPtr pseudoConsole, processHandle;
     private readonly object processGate = new object();

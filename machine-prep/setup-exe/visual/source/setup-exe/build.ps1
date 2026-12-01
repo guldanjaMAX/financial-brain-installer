@@ -68,6 +68,7 @@ if ($TextOnly) {
     $session=$compiledHost.GetType('EngineSession',$true)
     $narrow=$session.GetMethod('NarrowEnvironment',[Reflection.BindingFlags]'Static,NonPublic').Invoke($null,@())
     if($narrow['OS'] -cne 'Windows_NT'){throw 'BUILD_ENGINE_WINDOWS_ENVIRONMENT'}
+    if([String]::IsNullOrEmpty($narrow['USERNAME'])){throw 'BUILD_ENGINE_USERNAME_ENVIRONMENT'}
     Write-Host 'PASS compiled engine forwards Windows_NT to the numbered kit'
     $manifest=[ordered]@{}
     foreach($file in @(Get-ChildItem -LiteralPath $bundle -File -Recurse | Sort-Object FullName)) {
