@@ -107,6 +107,13 @@
           "count": 1
         },
         {
+          "id": "windows-wrangler-keyring",
+          "kind": "before",
+          "anchor": "    $nativeArguments = Get-FirstFilesProcessArguments 'setup' $folder",
+          "code": "    if ($env:BRAIN_SETUP_SESSION) { Initialize-VisualWranglerKeyring $script:Node }",
+          "count": 1
+        },
+        {
           "id": "checkpoint-write-diagnostic-begin",
           "kind": "after",
           "anchor": "function Save-SetupRecord([string]$Path,$State,[switch]$Replace) {",

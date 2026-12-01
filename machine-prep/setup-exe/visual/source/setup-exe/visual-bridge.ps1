@@ -146,6 +146,37 @@ function Invoke-InstallerDoctor([string]$Node,[string]$Brain,[string]$Manifest,[
         }
     }
 }
+function Test-VisualWranglerKeyring([string]$Node) {
+    $ErrorActionPreference='Continue'
+    $global:LASTEXITCODE=$null
+    & $Node --eval "require('./node_modules/@napi-rs/keyring')" 2>$null | Out-Null
+    return $LASTEXITCODE -eq 0
+}
+function Initialize-VisualWranglerKeyring([string]$Node) {
+    try {
+        # Wrangler 4.131.1 only installs this binding from an interactive terminal.
+        # Use the same per-user destination and pin as its Windows keyring installer.
+        $legacy=Join-Path $env:USERPROFILE '.wrangler'
+        $roaming=if ($env:APPDATA) { $env:APPDATA } else { Join-Path $env:USERPROFILE 'AppData\Roaming' }
+        $config=if (Test-Path -LiteralPath $legacy -PathType Container) { $legacy }
+            else { Join-Path $roaming 'xdg.config\.wrangler' }
+        $directory=Assert-LocalPath (Join-Path $config 'native\keyring')
+        $null=[IO.Directory]::CreateDirectory($directory)
+        Push-Location -LiteralPath $directory
+        try {
+            if (Test-VisualWranglerKeyring $Node) { return }
+            $npm=Get-Command npm.cmd -CommandType Application -ErrorAction Stop | Select-Object -First 1
+            & {
+                $ErrorActionPreference='Continue'
+                & $npm.Source install '@napi-rs/keyring@1.3.0' --prefix . --global=false --include=optional --no-save --no-audit --no-fund --no-package-lock --ignore-scripts --fetch-retries=1 --fetch-timeout=30000 2>$null | Out-Null
+            }
+            if ($LASTEXITCODE -ne 0 -or -not (Test-VisualWranglerKeyring $Node)) { throw 'VISUAL_WRANGLER_KEYRING' }
+        } finally { Pop-Location }
+    } catch {
+        Write-Host 'Engine stop create wrangler 1'
+        throw 'VISUAL_WRANGLER_KEYRING'
+    }
+}
 function Get-VisualFlow {
     $path=Join-Path $env:BRAIN_SETUP_SESSION 'ui\flow.json'
     return (Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json)
