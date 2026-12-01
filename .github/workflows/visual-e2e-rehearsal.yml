@@ -1,0 +1,97 @@
+name: visual-e2e-rehearsal
+run-name: visual owner rehearsal ${{ github.run_id }} (${{ github.ref_name }})
+
+'on':
+  workflow_dispatch:
+    inputs:
+      exe_url:
+        description: HTTPS URL of the signed one-window EXE to rehearse
+        type: string
+        required: true
+        default: https://financialbrain.ai/install/preview/FinancialBrainSetup-OneWindow-0.4.36.exe
+      expected_sha256:
+        description: Independently reviewed SHA-256 of those exact EXE bytes (64 hex characters)
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: visual-e2e-rehearsal-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  fresh-windows-owner-path:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - name: Check out exactly the dispatched harness
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # inherited reviewed v7.0.1 pin
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Set up Node without installing or launching a browser
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # inherited reviewed v7.0.0 pin
+        with:
+          node-version: '24.13.1'
+          package-manager-cache: false
+      - name: Parse PowerShell and verify offline driver decisions
+        env:
+          BRAIN_NO_WRANGLER_LOGIN: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:HOME = Join-Path $env:GITHUB_WORKSPACE '.visual-e2e-test-home'
+          $null = New-Item -ItemType Directory -Path $env:HOME -Force
+          $root = 'machine-prep/setup-exe/visual/e2e'
+          foreach ($file in (Get-ChildItem -LiteralPath $root -Filter '*.ps1')) {
+            $tokens = $null; $errors = $null
+            $null = [Management.Automation.Language.Parser]::ParseFile($file.FullName, [ref]$tokens, [ref]$errors)
+            if ($errors.Count -gt 0) { $errors | ForEach-Object { Write-Host $_.Message }; throw 'E2E_POWERSHELL_PARSE_FAILED' }
+          }
+          node --check "$root/policy.mjs"
+          if ($LASTEXITCODE -ne 0) { throw 'E2E_NODE_PARSE_FAILED' }
+          node --test "$root/rehearsal.test.mjs"
+          if ($LASTEXITCODE -ne 0) { throw 'E2E_OFFLINE_PROBES_FAILED' }
+      - name: Ensure desktop video tool
+        timeout-minutes: 4
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not (Get-Command ffmpeg.exe -ErrorAction SilentlyContinue)) {
+            choco install ffmpeg --yes --no-progress --limit-output
+            if ($LASTEXITCODE -ne 0) { throw 'E2E_FFMPEG_INSTALL_FAILED' }
+            $env:PATH = [Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [Environment]::GetEnvironmentVariable('Path','User')
+            $env:PATH | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          }
+          ffmpeg -version
+          if ($LASTEXITCODE -ne 0) { throw 'E2E_FFMPEG_UNAVAILABLE' }
+      - name: Verify signed EXE, record desktop and walk the real Setup window
+        timeout-minutes: 26
+        env:
+          E2E_EXE_URL: ${{ inputs.exe_url }}
+          E2E_EXPECTED_SHA256: ${{ inputs.expected_sha256 }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & 'machine-prep/setup-exe/visual/e2e/run.ps1' -ExeUrl $env:E2E_EXE_URL -ExpectedSha256 $env:E2E_EXPECTED_SHA256 -Output (Join-Path $env:GITHUB_WORKSPACE 'visual-e2e-artifacts')
+          if ($LASTEXITCODE -ne 0) { throw 'E2E_REHEARSAL_FAILED: download the visual artifact and inspect SUMMARY.md' }
+      - name: Publish summary on success or failure
+        if: always()
+        run: |
+          $output = Join-Path $env:GITHUB_WORKSPACE 'visual-e2e-artifacts'
+          $null = New-Item -ItemType Directory -Path $output -Force
+          $summary = Join-Path $output 'SUMMARY.md'
+          if (-not (Test-Path -LiteralPath $summary)) {
+            'FAIL: rehearsal did not complete initialization. Inspect parser, tool and runner desktop logs. No visual pass is claimed.' | Set-Content -LiteralPath $summary -Encoding UTF8
+          }
+          Get-Content -LiteralPath $summary | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding UTF8
+      - name: Upload screenshots, contact sheet, video, timings and setup logs even on failure
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # inherited reviewed v7.0.1 pin
+        with:
+          name: visual-e2e-rehearsal-${{ github.run_id }}-${{ github.run_attempt }}
+          path: visual-e2e-artifacts/
+          if-no-files-found: error
+          retention-days: 7
