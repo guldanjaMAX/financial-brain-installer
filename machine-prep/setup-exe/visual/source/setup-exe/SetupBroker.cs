@@ -588,7 +588,7 @@ internal sealed class SetupBroker : IDisposable
     }
     private async void CheckNegotiation(ProcessIdentity identity)
     {
-        try { await Task.Delay(TimeSpan.FromSeconds(10), lifetime.Token).ConfigureAwait(false); }
+        try { await Task.Delay(TimeSpan.FromSeconds(90), lifetime.Token).ConfigureAwait(false); }
         catch (OperationCanceledException) { return; }
         bool missing;
         lock (gate) missing = !paused && next != null && next.Identity.Matches(identity);

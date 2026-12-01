@@ -337,7 +337,7 @@ private sealed class FakeWindow : IProviderWindow
             broker.Paused += value => { reason = value; paused.Set(); };
             broker.RegisterKit(Identity());
             broker.Start();
-            Check("unconnected_producer_hits_real_negotiation_deadline", paused.WaitOne(11500) && reason == "startup-timeout");
+            Check("unconnected_producer_hits_real_negotiation_deadline", paused.WaitOne(91500) && reason == "startup-timeout");
         }
         foreach (string reason in new[] { "startup-timeout", "runtime-missing", "malformed-message", "sdk-load-failed", "normal-user-required" }) {
             var owner = new HostOwnership();

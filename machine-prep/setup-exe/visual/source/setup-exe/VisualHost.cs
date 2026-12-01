@@ -146,7 +146,7 @@ public sealed class VisualHost : Form
         openingAttempts++;
         Log(LogEvent.WindowOpened);
         if (startup != null) startup.Dispose();
-        startup = new System.Windows.Forms.Timer { Interval = 15000 };
+        startup = new System.Windows.Forms.Timer { Interval = 120000 }; // cold first launch (Defender scan + first WebView2 profile) can exceed 15 s
         startup.Tick += async delegate { await WindowLost(generation, LogEvent.StartupTimeout); };
         startup.Start();
         try {
