@@ -188,10 +188,13 @@ internal sealed class SetupStop
 internal sealed class SetupStopJournal
 {
     private readonly object gate = new object();
+    private readonly object queue = new object();
+    private Task pendingWrite = Task.FromResult(true);
     private readonly string local, artifact;
     private string current;
-    private bool failed, sealedStop;
-    internal bool Failed { get { lock (gate) return failed; } }
+    private volatile bool failed;
+    private bool sealedStop;
+    internal bool Failed { get { return failed; } }
 
     internal SetupStopJournal(string local, Guid artifact)
     {
@@ -231,8 +234,24 @@ internal sealed class SetupStopJournal
         }
     }
 
-    internal void Stage(string step) { Write(SetupStop.Create(step, "setup-interrupted"), false); }
-    internal void Stop(SetupStop stop) { Write(stop, true); }
+    // Stage markers arrive on the UI and ConPTY drain threads. Queue their disk writes in order.
+    internal void Stage(string step)
+    {
+        var stop = SetupStop.Create(step, "setup-interrupted");
+        if (stop != null) QueueWrite(() => Write(stop, false));
+    }
+
+    internal void Stop(SetupStop stop)
+    {
+        if (stop != null) QueueWrite(() => Write(stop, true)).GetAwaiter().GetResult();
+    }
+
+    private Task QueueWrite(Action write)
+    {
+        lock (queue) return pendingWrite = pendingWrite.ContinueWith(_ => write(), CancellationToken.None,
+            TaskContinuationOptions.None, TaskScheduler.Default);
+    }
+
     private void Write(SetupStop stop, bool final)
     {
         if (stop == null) return;
@@ -267,6 +286,11 @@ internal sealed class SetupStopJournal
     }
 
     internal void Clear()
+    {
+        QueueWrite(ClearRecord).GetAwaiter().GetResult();
+    }
+
+    private void ClearRecord()
     {
         lock (gate) {
             try { File.Delete(PathForNote(false)); }

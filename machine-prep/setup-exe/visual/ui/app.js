@@ -304,7 +304,10 @@
             create: 'create', 'first-check-wait': 'first-files', 'first-check-stop': 'first-files-stop',
             check: 'check', 'resume-review': 'resume-review', stop: 'paused' };
           const key = views[data.event.step];
-          if (key && (!state.pending || key === 'paused')) dispatch({ type: 'view', run: state.boot.run, key,
+          // Keep counting progress while the provider owns the sign-in screen.
+          const signingIn = ['cloudflare', 'claude', 'google'].some(provider =>
+            state.view === `${provider}-open` || state.operation?.view === provider);
+          if (key && (key === 'paused' || (!state.pending && !signingIn))) dispatch({ type: 'view', run: state.boot.run, key,
             workTick: data.event.seq });
         }
         return;
