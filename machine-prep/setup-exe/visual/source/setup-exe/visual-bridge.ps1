@@ -1,6 +1,11 @@
 # Structured progress only. Never pass product output, account details, links or errors here.
 Set-StrictMode -Version 2.0
 . (Join-Path $PSScriptRoot 'setup-control.ps1')
+$script:VisualDiagnosticStage='prepare'
+function Write-VisualDiagnosticStage([string]$Stage) {
+    $script:VisualDiagnosticStage=$Stage
+    Write-Host ('Engine stage '+$Stage)
+}
 function Get-SetupScopeDigest([string]$Scope) {
     $spec=ConvertFrom-SetupJson $env:BRAIN_SETUP_SCOPE_DIGESTS
     $digest=Get-SetupField $spec $Scope
@@ -11,6 +16,7 @@ function Write-VisualClaudeStatus([string]$Operation,[string]$State,[string]$Rea
     Write-SetupStatus $Operation $State $Reason ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())
 }
 function Invoke-VisualAnswerSetup($Identity,[string]$Preference) {
+    Write-VisualDiagnosticStage 'model'
     $binding=Get-SetupBinding @{operation='claude-answers';identity=$Identity;choices=$script:SetupSavedState.choicesDigest}
     $record=Join-Path $script:Run 'CLAUDE-ANSWERS-SETUP.json'
     $saved=$null
@@ -100,6 +106,7 @@ function Request-VisualClaudeRecovery([string]$Operation,[string]$Reason) {
 }
 function Invoke-VisualClaudeReadiness([string]$Claude) {
     if ($env:BRAIN_SETUP_CLAUDE_DEFERRED -ceq '1') { return }
+    Write-VisualDiagnosticStage 'claude'
     if ($Claude -and (Invoke-ClaudeAuthStatus $Claude) -eq 0) { return }
     while ($true) {
         $result=Open-SetupProvider $env:BRAIN_SETUP_CLAUDE_OPERATION 'claude' $env:BRAIN_SETUP_CLAUDE_BINDING
@@ -112,20 +119,31 @@ function Invoke-VisualClaudeReadiness([string]$Claude) {
         return
     }
 }
-function Invoke-InstallerDoctor([string]$Node,[string]$Brain,[string]$Manifest) {
+function Invoke-InstallerDoctor([string]$Node,[string]$Brain,[string]$Manifest,[int]$TimeoutMilliseconds=120000) {
     Import-VisualClaudeProcess
     while ($true) {
         $deferred=$env:BRAIN_SETUP_CLAUDE_DEFERRED -ceq '1'
         if (-not $deferred) { Write-VisualClaudeStatus 'doctor' 'running' }
-        $result=[SetupClaudeProcess]::RunInstallerTools($Node,$Brain,$Manifest,(Get-Location).ProviderPath,120000,(Find-Claude),$deferred)
+        Write-VisualDiagnosticStage 'tools'
+        $attempt=[SetupClaudeProcess]::RunInstallerToolsWithDiagnostic($Node,$Brain,$Manifest,(Get-Location).ProviderPath,$TimeoutMilliseconds,$(if (!$deferred) { Find-Claude }),$deferred)
+        $result=$attempt.Result
         if ($result -ceq 'verified') {
             if ($deferred) { Write-VisualClaudeStatus 'doctor' 'paused' 'setup-paused' }
             else { Write-VisualClaudeStatus 'doctor' 'verified' }
             return
         }
-        if ($deferred -or $result -cnotin @('timeout','claude-pending')) { throw 'TOOLS_FAILED' }
+        if ($deferred -or $result -cnotin @('timeout','claude-pending')) {
+            Write-Host $attempt.DiagnosticLine
+            throw 'TOOLS_FAILED'
+        }
         $reason=if ($result -ceq 'timeout') { 'timed-out' } else { 'unverified' }
-        if ((Request-VisualClaudeRecovery 'doctor' $reason) -ceq 'open') { Invoke-VisualClaudeReadiness (Find-Claude) }
+        Write-Host ($attempt.DiagnosticLine.Replace('Engine stop ','Engine pending '))
+        try {
+            if ((Request-VisualClaudeRecovery 'doctor' $reason) -ceq 'open') { Invoke-VisualClaudeReadiness (Find-Claude) }
+        } catch {
+            Write-Host $attempt.DiagnosticLine
+            throw
+        }
     }
 }
 function Get-VisualFlow {
@@ -162,6 +180,16 @@ function New-VisualEvent([string]$Id,[int]$Sequence,[string[]]$Completed) {
 function Write-VisualEvent([string]$Id,[string[]]$Complete=@(), [switch]$AllowPendingConnections) {
     if (-not (Test-VisualSession)) { return $null }
     Assert-VisualEmittable $Id
+    switch -CaseSensitive ($Id) {
+        { $_ -cin @('node','git','tool-claude','kit','resume-review') } { Write-VisualDiagnosticStage 'prepare' }
+        'create' { Write-VisualDiagnosticStage 'create' }
+        'check' { Write-VisualDiagnosticStage 'create' }
+        'first-check-wait' { Write-VisualDiagnosticStage 'first-files' }
+        'passkey' { Write-VisualDiagnosticStage 'passkey' }
+        'google' { Write-VisualDiagnosticStage 'google' }
+        'connect-claude' { Write-VisualDiagnosticStage 'connection' }
+        'launcher-done' { Write-VisualDiagnosticStage 'finish' }
+    }
     $path=Join-Path $env:BRAIN_SETUP_SESSION 'events.jsonl'
     $sequence=1; $completed=@()
     if (Test-Path -LiteralPath $path) {

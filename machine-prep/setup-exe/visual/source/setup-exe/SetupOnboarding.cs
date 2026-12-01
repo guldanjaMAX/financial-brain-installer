@@ -24,6 +24,7 @@ internal sealed class SetupOnboarding
     private PromptRequest pending;
     private FolderSelection folder;
     internal bool Approved { get; private set; }
+    internal bool Stopped { get { return stopped; } }
     internal int NextSequence { get { return sequence; } }
     internal int Revision { get { return revision; } }
     internal bool CanPickFolder { get { return welcomed && pending == null && !stopped && !Approved; } }

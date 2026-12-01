@@ -17,6 +17,7 @@ internal sealed class EngineLaunch
     // Only a reviewed native semantic adapter may use these hooks. Production has no generic input.
     internal Action<EngineTerminal, string> ObserveTerminal;
     internal Action<char[], int> CaptureTerminal;
+    internal Action<int> ProcessCreated;
     internal Action TerminalLost;
 }
 
@@ -189,8 +190,10 @@ internal sealed class EngineSession
             Check(CreateProcessW(executable, command, IntPtr.Zero, IntPtr.Zero, false,
                 ExtendedStartupInfoPresent | CreateUnicodeEnvironment | CreateSuspended, environment, launch.WorkingDirectory, ref start, out created));
             processHandle = created.Process;
+            int processId = checked((int)created.ProcessId);
             try {
-                if (launch.RegisterKit != null) launch.RegisterKit(ProcessIdentity.Read(checked((int)created.ProcessId), processHandle));
+                if (launch.ProcessCreated != null) launch.ProcessCreated(processId);
+                if (launch.RegisterKit != null) launch.RegisterKit(ProcessIdentity.Read(processId, processHandle));
                 Check(ResumeThread(created.Thread) != UInt32.MaxValue);
             } finally { CloseHandle(created.Thread); }
         } finally {

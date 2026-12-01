@@ -21,13 +21,14 @@ internal static class SetupFacts
     }
     internal static bool Stage(object value) {
         return Is(value, "launcher", "welcome", "prepare", "choices", "cloudflare", "create", "first-files", "passkey",
-            "model", "google", "connection", "sources", "first-answer", "finish", "recovery", "claude", "doctor");
+            "model", "google", "connection", "sources", "first-answer", "finish", "recovery", "claude", "doctor", "tools");
     }
     internal static bool Reason(object value) {
         return Is(value, "none", "startup-timeout", "runtime-missing", "sdk-load-failed", "normal-user-required", "malformed-message",
             "preflight-failed", "control-lost", "active-close", "engine-exited", "engine-start-failed", "resume-unknown",
             "provider-cancelled", "provider-expired", "provider-failed", "help-requested", "certificate-requested",
-            "claude-checkup-failed", "claude-sign-in-failed");
+            "claude-checkup-failed", "claude-sign-in-failed", "setup-interrupted", "progress-invalid", "progress-io",
+            "bundle-invalid", "control-timeout", "first-files-timeout", "owner-paused");
     }
     internal static bool Is(object value, params string[] values) {
         return value is string && values.Contains((string)value, StringComparer.Ordinal);
@@ -45,6 +46,237 @@ internal static class SetupFacts
         [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string Description;
     }
     [DllImport("ntdll.dll")] private static extern int RtlGetVersion(ref VersionInfo version);
+}
+
+// These are checks, not terminal text. Each check has exactly one result and next action.
+internal sealed class SetupStop
+{
+    private static readonly Dictionary<string, string> Checks = new Dictionary<string, string>(StringComparer.Ordinal) {
+        { "normal-user", "failed reopen-as-standard-user" },
+        { "webview-runtime", "failed repair-webview" },
+        { "webview-sdk", "failed verify-setup-package" },
+        { "bundle-integrity", "failed verify-setup-package" },
+        { "window-ready", "timed-out reopen-setup" },
+        { "webview-process", "failed reopen-setup" },
+        { "engine-preflight", "failed verify-setup-package" },
+        { "windows-platform", "failed check-windows-version" },
+        { "node-missing", "failed check-node-installation" },
+        { "node-runtime", "failed check-node-installation" },
+        { "install-drive", "failed check-install-drive-space" },
+        { "git-runtime", "failed check-git-installation" },
+        { "claude-runtime", "failed check-claude-installation" },
+        { "claude-auth", "failed check-claude-sign-in" },
+        { "claude-doctor", "failed check-claude-doctor" },
+        { "claude-doctor-terminal", "failed check-setup-terminal" },
+        { "claude-doctor-timeout", "timed-out check-claude-doctor" },
+        { "claude-auth-timeout", "timed-out check-claude-sign-in" },
+        { "tools-options", "failed verify-setup-package" },
+        { "tools-launch", "failed check-tools-launch" },
+        { "tools-timeout", "timed-out check-local-tools" },
+        { "tools-receipt", "failed check-bootstrap-receipt" },
+        { "bootstrap-status-write", "failed check-bootstrap-folder-access" },
+        { "wrangler", "failed check-wrangler-installation" },
+        { "dpapi-runtime-discovery", "failed check-windows-profile" },
+        { "dpapi", "failed check-windows-credential-protection" },
+        { "technician-skill", "failed check-skill-folder-access" },
+        { "manifest", "failed review-install-record" },
+        { "preflight", "failed review-machine-prerequisites" },
+        { "engine-launch", "failed check-engine-launch" },
+        { "engine-exit", "failed review-engine-exit" },
+        { "broker-lease", "interrupted check-setup-helper" },
+        { "broker-startup", "timed-out check-setup-helper" },
+        { "window-close", "cancelled reopen-setup" },
+        { "setup-interrupted", "interrupted review-saved-progress" },
+        { "provider-cancelled", "cancelled retry-provider-check" },
+        { "provider-expired", "timed-out retry-provider-check" },
+        { "provider-failed", "failed retry-provider-check" },
+        { "owner-approval", "cancelled review-setup-choice" },
+        { "creation-readback", "unverified review-created-resources" },
+        { "saved-checkpoint", "unverified review-saved-progress" },
+        { "checkpoint-write", "failed check-checkpoint-folder-access" },
+        { "google-local-copy", "failed review-google-client-file" },
+        { "passkey-proof", "unverified check-passkey-proof" },
+        { "model-proof", "unverified check-model-configuration" },
+        { "connection-proof", "unverified check-assistant-connection" },
+        { "google-proof", "unverified check-google-connection" },
+        { "journey-proof", "unverified check-setup-completion" },
+        { "first-files-timeout", "timed-out check-first-files-progress" },
+        { "product-operation", "failed review-product-operation" },
+        { "receipt-shape", "failed verify-operation-receipt" },
+        { "control-message", "failed verify-setup-message" },
+        { "local-io", "failed check-local-file-access" },
+        { "help-note-write", "failed check-local-folder-access" },
+        { "check-unavailable", "unknown review-with-installer" }
+    };
+    private static readonly Regex Frame = new Regex(
+        @"\AEngine stop ([a-z-]{1,24}) ([a-z0-9-]{1,40}) (-|(?:-?[0-9]{1,10}))\z",
+        RegexOptions.CultureInvariant);
+
+    internal readonly string Step, Result, Check, NextAction;
+    internal readonly int? ExitCode;
+
+    private SetupStop(string step, string check, string result, string nextAction, int? exitCode)
+    {
+        Step = step; Check = check; Result = result; NextAction = nextAction; ExitCode = exitCode;
+    }
+
+    internal static SetupStop Create(string step, string check, int? exitCode = null)
+    {
+        string values;
+        if (!SetupFacts.Stage(step) || !Checks.TryGetValue(check ?? "", out values)) return null;
+        string[] parts = values.Split(' ');
+        return new SetupStop(step, check, parts[0], parts[1], exitCode);
+    }
+
+    internal string Line {
+        get { return "Engine stop " + Step + " " + Check + " " +
+            (ExitCode.HasValue ? ExitCode.Value.ToString(CultureInfo.InvariantCulture) : "-"); }
+    }
+    internal string Note {
+        get { return "Step " + Step + ". Result " + Result + ". Check " + Check + ". Next action " + NextAction + "." +
+            (ExitCode.HasValue ? " Exit code " + ExitCode.Value.ToString(CultureInfo.InvariantCulture) + "." : ""); }
+    }
+    internal object Record {
+        get { return new { step = Step, result = Result, check = Check, nextAction = NextAction, exitCode = ExitCode }; }
+    }
+
+    internal static SetupStop Parse(string line)
+    {
+        if (line == null || line.Length > 112) return null;
+        var match = Frame.Match(line);
+        if (!match.Success) return null;
+        string number = match.Groups[3].Value;
+        int exit = 0;
+        if (number != "-" && !Int32.TryParse(number, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out exit)) return null;
+        var stop = Create(match.Groups[1].Value, match.Groups[2].Value, number == "-" ? (int?)null : exit);
+        return stop != null && stop.Line == line ? stop : null;
+    }
+
+    internal static SetupStop ForRecovery(string reason, string stage = null, int? exit = null)
+    {
+        switch (reason) {
+            case "help-requested": return null;
+            case "normal-user-required": return Create("launcher", "normal-user");
+            case "runtime-missing": return Create("launcher", "webview-runtime");
+            case "sdk-load-failed": return Create("launcher", "webview-sdk");
+            case "bundle-invalid": return Create("launcher", "bundle-integrity");
+            case "startup-timeout": return Create("launcher", "window-ready");
+            case "webview-process": return Create(stage ?? "launcher", "webview-process");
+            case "preflight-failed": return Create("prepare", "engine-preflight");
+            case "claude-checkup-failed": return Create(stage ?? "doctor", "check-unavailable", exit);
+            case "claude-sign-in-failed": return Create(stage ?? "claude", "claude-auth", exit);
+            case "engine-start-failed": return Create(stage ?? "prepare", "engine-launch");
+            case "engine-exited": return Create(stage ?? "launcher", "engine-exit", exit);
+            case "control-lost": return Create(stage ?? "launcher", "broker-lease", exit);
+            case "control-timeout": return Create(stage ?? "launcher", "broker-startup", exit);
+            case "active-close": return Create(stage ?? "launcher", "window-close", exit);
+            case "setup-interrupted": return Create(stage ?? "launcher", "setup-interrupted");
+            case "first-files-timeout": return Create("first-files", "first-files-timeout", exit);
+            case "malformed-message": return Create(stage ?? "launcher", "control-message", exit);
+            case "progress-invalid": return Create(stage ?? "launcher", "receipt-shape", exit);
+            case "progress-io": return Create(stage ?? "launcher", "local-io", exit);
+            case "provider-cancelled": return Create(stage ?? "claude", "provider-cancelled");
+            case "provider-expired": return Create(stage ?? "claude", "provider-expired");
+            case "provider-failed": return Create(stage ?? "claude", "provider-failed");
+            default: return Create(stage ?? "launcher", "check-unavailable", exit);
+        }
+    }
+}
+
+// One bounded record in the per-user Setup directory. A closed or completed run
+// removes it. An abruptly terminated host leaves the last flushed work boundary.
+internal sealed class SetupStopJournal
+{
+    private readonly object gate = new object();
+    private readonly string local, artifact;
+    private string current;
+    private bool failed, sealedStop;
+    internal bool Failed { get { lock (gate) return failed; } }
+
+    internal SetupStopJournal(string local, Guid artifact)
+    {
+        this.local = local; this.artifact = artifact.ToString("N");
+    }
+
+    private string PathForNote(bool create)
+    {
+        if (String.IsNullOrEmpty(local) || !Path.IsPathRooted(local)) throw new IOException("STOP_NOTE_ROOT");
+        var directory = Path.Combine(local, "FinancialBrainSetup");
+        if ((File.GetAttributes(local) & FileAttributes.ReparsePoint) != 0) throw new IOException("STOP_NOTE_ROOT");
+        if (create) Directory.CreateDirectory(directory);
+        if ((File.GetAttributes(directory) & FileAttributes.ReparsePoint) != 0) throw new IOException("STOP_NOTE_ROOT");
+        return Path.Combine(directory, "interrupted-setup-v1.txt");
+    }
+
+    internal SetupStop Previous()
+    {
+        lock (gate) {
+            try {
+                string path = PathForNote(false);
+                if ((File.GetAttributes(path) & (FileAttributes.ReparsePoint | FileAttributes.Directory)) != 0)
+                    throw new InvalidDataException("STOP_NOTE_SHAPE");
+                using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+                using (var reader = new StreamReader(stream, new UTF8Encoding(false, true))) {
+                    if (stream.Length > 160 || reader.ReadLine() != artifact) throw new InvalidDataException("STOP_NOTE_SHAPE");
+                    var stop = SetupStop.Parse(reader.ReadLine());
+                    if (stop == null || reader.Read() != -1) throw new InvalidDataException("STOP_NOTE_SHAPE");
+                    return stop;
+                }
+            } catch (FileNotFoundException) { return null; }
+            catch (DirectoryNotFoundException) { return null; }
+            catch (InvalidDataException) { return SetupStop.Create("launcher", "saved-checkpoint"); }
+            catch (DecoderFallbackException) { return SetupStop.Create("launcher", "saved-checkpoint"); }
+            catch (IOException) { failed = true; return SetupStop.Create("launcher", "help-note-write"); }
+            catch (UnauthorizedAccessException) { failed = true; return SetupStop.Create("launcher", "help-note-write"); }
+        }
+    }
+
+    internal void Stage(string step) { Write(SetupStop.Create(step, "setup-interrupted"), false); }
+    internal void Stop(SetupStop stop) { Write(stop, true); }
+    private void Write(SetupStop stop, bool final)
+    {
+        if (stop == null) return;
+        lock (gate) {
+            if ((sealedStop && !final) || current == stop.Line) return;
+            sealedStop = final;
+            string temporary = null;
+            try {
+                string path = PathForNote(true);
+                temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None,
+                    4096, FileOptions.WriteThrough)) {
+                    byte[] bytes = Encoding.UTF8.GetBytes(artifact + "\n" + stop.Line + "\n");
+                    stream.Write(bytes, 0, bytes.Length);
+                    stream.Flush(true);
+                }
+                if (File.Exists(path)) {
+                    if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) throw new IOException("STOP_NOTE_ROOT");
+                    File.Replace(temporary, path, null);
+                } else File.Move(temporary, path);
+                current = stop.Line;
+            } catch (IOException) { failed = true; }
+            catch (UnauthorizedAccessException) { failed = true; }
+            finally {
+                if (temporary != null) {
+                    try { File.Delete(temporary); }
+                    catch (IOException) { failed = true; }
+                    catch (UnauthorizedAccessException) { failed = true; }
+                }
+            }
+        }
+    }
+
+    internal void Clear()
+    {
+        lock (gate) {
+            try { File.Delete(PathForNote(false)); }
+            catch (DirectoryNotFoundException) { }
+            catch (IOException) { failed = true; }
+            catch (UnauthorizedAccessException) { failed = true; }
+            current = null;
+            sealedStop = false;
+        }
+    }
 }
 
 // This journal accepts fixed events only. It never receives child output, exceptions,
@@ -154,6 +386,20 @@ internal sealed class EngineOutputTail
     private Escape escape;
     private int length;
     private bool overflow;
+    private readonly Action<string> observeLine, stageChanged;
+    private volatile string stage;
+    private volatile SetupStop stop, pending;
+    internal string Stage { get { return stage; } }
+    internal SetupStop Stop { get { return stop; } }
+    internal SetupStop Pending { get { return pending; } }
+
+    internal EngineOutputTail() : this(null, null) { }
+
+    internal EngineOutputTail(Action<string> observeLine, Action<string> stageChanged)
+    {
+        this.observeLine = observeLine;
+        this.stageChanged = stageChanged;
+    }
 
     internal void Append(char[] text, int count)
     {
@@ -187,14 +433,30 @@ internal sealed class EngineOutputTail
     {
         if (length == 0 && !overflow) return;
         string sanitized = Redacted;
+        // The Tools adapter may classify a bounded prefix, even if a private
+        // locator makes that line longer than the support allowlist permits.
+        if (observeLine != null) observeLine(new string(line, 0, length));
         if (!overflow) {
             string text = new string(line, 0, length);
-            if (Diagnostic.IsMatch(text)) sanitized = text;
+            if (text.StartsWith("Engine stage ", StringComparison.Ordinal) && SetupFacts.Stage(text.Substring(13))) {
+                stage = text.Substring(13);
+                pending = null;
+                if (stageChanged != null) stageChanged(stage);
+                sanitized = null;
+            } else if (text.StartsWith("Engine pending ", StringComparison.Ordinal) &&
+                SetupStop.Parse("Engine stop " + text.Substring(15)) != null) {
+                pending = SetupStop.Parse("Engine stop " + text.Substring(15));
+                sanitized = null;
+            } else if (SetupStop.Parse(text) != null) {
+                if (stop == null) stop = SetupStop.Parse(text);
+                sanitized = text;
+            } else if (Diagnostic.IsMatch(text)) sanitized = text;
             else if (ParserId.IsMatch(text)) sanitized = "PowerShell parser error";
         }
         Array.Clear(line, 0, length);
         length = 0;
         overflow = false;
+        if (sanitized == null) return;
         if (recent.Count == 20) recent.Dequeue();
         recent.Enqueue(sanitized);
     }
@@ -208,7 +470,7 @@ internal sealed class EngineOutputTail
     internal static bool Valid(string text)
     {
         return text != null && text.Length <= 128 &&
-            (text == Redacted || text == "PowerShell parser error" || Diagnostic.IsMatch(text));
+            (text == Redacted || text == "PowerShell parser error" || Diagnostic.IsMatch(text) || SetupStop.Parse(text) != null);
     }
 }
 
@@ -220,14 +482,23 @@ internal sealed class HelpEnvelope
     private readonly string[] launcherLog;
     private readonly int? engineExitCode;
     private readonly string[] engineOutput;
+    private readonly SetupStop stop;
+    private readonly bool noteStorageFailed;
     internal HelpEnvelope(string requestId, string replyTo, string build, string stage, string reason, string checkpoint,
-        int noteVersion, IEnumerable<string> launcherLog = null, int? engineExitCode = null, IEnumerable<string> engineOutput = null)
+        int noteVersion, IEnumerable<string> launcherLog = null, int? engineExitCode = null, IEnumerable<string> engineOutput = null,
+        SetupStop stop = null, bool noteStorageFailed = false)
     {
-        RequestId = requestId; ReplyTo = replyTo; Build = build; Stage = stage; ReasonCode = reason;
+        RequestId = requestId; ReplyTo = replyTo; Build = build; ReasonCode = reason;
         CheckpointClass = checkpoint; NoteVersion = noteVersion; OsBuild = SetupFacts.OsBuild;
         this.launcherLog = (launcherLog ?? Enumerable.Empty<string>()).Where(SetupLaunchLog.Valid).Take(30).ToArray();
         this.engineExitCode = engineExitCode;
-        this.engineOutput = (engineOutput ?? Enumerable.Empty<string>()).Where(EngineOutputTail.Valid).Reverse().Take(20).Reverse().ToArray();
+        var tail = (engineOutput ?? Enumerable.Empty<string>()).Where(EngineOutputTail.Valid).Reverse().Take(20).ToArray();
+        this.stop = stop ?? tail.Select(SetupStop.Parse).LastOrDefault(value => value != null);
+        Stage = this.stop == null ? stage : this.stop.Step;
+        int chars = 0;
+        this.engineOutput = tail.Where(line => SetupStop.Parse(line) == null)
+            .TakeWhile(line => (chars += line.Length + 4) <= 1400).Reverse().ToArray();
+        this.noteStorageFailed = noteStorageFailed;
     }
     private static readonly Encoding Utf8 = new UTF8Encoding(false, true);
     private static readonly Regex Email = new Regex(
@@ -253,6 +524,9 @@ internal sealed class HelpEnvelope
         get {
             return "Setup build " + Build + ". Windows " + OsBuild + ". Step " + Stage +
                 ". Reason " + ReasonCode + ". Saved progress " + CheckpointClass + "." +
+                (stop == null ? "" : Environment.NewLine + stop.Note) +
+                (!noteStorageFailed || (stop != null && stop.Check == "help-note-write") ? "" :
+                    Environment.NewLine + SetupStop.Create("recovery", "help-note-write").Note) +
                 (launcherLog.Length == 0 ? "" : Environment.NewLine + "Launcher and broker log" +
                     Environment.NewLine + String.Join(Environment.NewLine, launcherLog)) +
                 (!engineExitCode.HasValue ? "" : Environment.NewLine + "Engine exit code " +
@@ -276,10 +550,12 @@ internal sealed class HelpEnvelope
             platform = new { os = "windows", build = OsBuild, arch = Environment.Is64BitOperatingSystem ? "x64" : "x86" },
             stage = Stage, reasonCode = ReasonCode, checkpointClass = CheckpointClass, noteVersion = NoteVersion
         });
-        if (launcherLog.Length != 0 || engineExitCode.HasValue) {
+        if (launcherLog.Length != 0 || engineExitCode.HasValue || stop != null || noteStorageFailed) {
             var extended = json.Deserialize<Dictionary<string, object>>(encoded);
             if (launcherLog.Length != 0) extended.Add("launcherLog", launcherLog);
             if (engineExitCode.HasValue) extended.Add("engineExit", new { code = engineExitCode.Value, output = engineOutput });
+            if (stop != null) extended.Add("stop", stop.Record);
+            if (noteStorageFailed) extended.Add("storageCheck", "help-note-write");
             encoded = json.Serialize(extended);
         }
         byte[] bytes = Utf8.GetBytes(encoded);

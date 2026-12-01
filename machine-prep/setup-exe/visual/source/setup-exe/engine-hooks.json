@@ -100,6 +100,27 @@
           "count": 1
         },
         {
+          "id": "creation-diagnostic-stage",
+          "kind": "after",
+          "anchor": "function Invoke-VisualCreationStage([string]$StatePath) {",
+          "code": "    Write-VisualDiagnosticStage 'create'",
+          "count": 1
+        },
+        {
+          "id": "checkpoint-write-diagnostic-begin",
+          "kind": "after",
+          "anchor": "function Save-SetupRecord([string]$Path,$State,[switch]$Replace) {",
+          "code": "    try {",
+          "count": 1
+        },
+        {
+          "id": "checkpoint-write-diagnostic-end",
+          "kind": "after",
+          "anchor": "    } finally { if ([IO.File]::Exists($temporary)) { [IO.File]::Delete($temporary) } }",
+          "code": "    } catch [IO.IOException], [UnauthorizedAccessException] { throw 'SETUP_CHECKPOINT_WRITE' }",
+          "count": 1
+        },
+        {
           "id": "first-check-wait",
           "kind": "after",
           "anchor": "function Wait-FirstFilesReady {",

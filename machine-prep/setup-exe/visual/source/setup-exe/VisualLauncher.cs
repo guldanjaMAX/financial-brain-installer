@@ -94,6 +94,7 @@ internal static class Program
             Application.SetCompatibleTextRenderingDefault(false);
         }
         bool ownsWindow = false;
+        string startupFailure = "sdk-load-failed";
         SetupLaunchLock instance = null;
         try {
             using (WindowsIdentity identity = WindowsIdentity.GetCurrent()) {
@@ -112,8 +113,10 @@ internal static class Program
                     return 1;
                 }
             }
+            startupFailure = "bundle-invalid";
             string root = ExtractBundle();
             if (root == null) throw new InvalidDataException("BUNDLE_MISSING");
+            startupFailure = "sdk-load-failed";
             string powershell = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe");
             if (!test && args.Length == 0) {
                 string result = Path.Combine(root, "update-started.txt");
@@ -143,7 +146,7 @@ internal static class Program
             using (var log = new SetupLaunchLog(preview)) {
                 log.Add(SetupLaunchLog.Event.LauncherOpened);
                 log.Add(SetupLaunchLog.Event.SdkLoadFailed);
-                return NativeRecovery.ShowInitial("sdk-load-failed", log.Tail());
+                return NativeRecovery.ShowInitial(startupFailure, log.Tail());
             }
         } finally { if (instance != null) instance.Dispose(); }
 #endif

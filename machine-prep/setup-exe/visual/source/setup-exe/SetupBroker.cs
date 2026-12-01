@@ -525,6 +525,8 @@ internal sealed class SetupBroker : IDisposable
     private string pauseReason;
     internal bool HandoffStarted { get { lock (gate) return handoffStarted; } }
     internal string PauseReason { get { lock (gate) return pauseReason; } }
+    internal bool InvalidReceipt { get { lock (gate) return invalidReceipt; } }
+    private bool invalidReceipt;
     private Dictionary<string, object> lastStatus, lastHeartbeat;
     internal Dictionary<string, object> LatestHeartbeat() { lock (gate) return lastHeartbeat; }
     internal bool Completed { get { lock (gate) return completed && !paused; } }
@@ -671,11 +673,16 @@ internal sealed class SetupBroker : IDisposable
 
     internal void Pause(string reason)
     {
+        Pause(reason, false);
+    }
+    private void Pause(string reason, bool badReceipt)
+    {
         NamedPipeServerStream[] close;
         lock (gate) {
             if (paused) return;
             paused = true;
             pauseReason = reason;
+            invalidReceipt = badReceipt;
             active = null; next = null; navigationPeer = null; operation = wranglerCallback = null;
             if (pending != null) pending.Reply.TrySetCanceled();
             pending = null;
@@ -738,11 +745,11 @@ internal sealed class SetupBroker : IDisposable
             await ControlFrame.Write(pipe, ack, lifetime.Token).ConfigureAwait(false);
             Project(ack);
             await Exchange(pipe, owner).ConfigureAwait(false);
-        } catch (Exception) {
+        } catch (Exception error) {
             if (owner != null) {
                 bool lost;
                 lock (gate) lost = active == owner && next == null && !completed;
-                if (lost) Pause("control-lost");
+                if (lost) Pause("control-lost", error is InvalidDataException || error is DecoderFallbackException);
             }
         }
     }

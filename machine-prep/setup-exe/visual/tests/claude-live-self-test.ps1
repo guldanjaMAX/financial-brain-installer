@@ -113,7 +113,7 @@ public static class ClaudeOperationFixture {
     }
 }
 '@ | Set-Content -LiteralPath $testSource -Encoding UTF8
-$sources=@('ConPtyEngine.cs','SetupBroker.cs','ProviderSurface.cs','SetupClaudeProcess.cs') | ForEach-Object { Join-Path $source $_ }
+$sources=@('ConPtyEngine.cs','SetupBroker.cs','ProviderSurface.cs','SetupClaudeProcess.cs','SetupHelp.cs') | ForEach-Object { Join-Path $source $_ }
 & $compiler /nologo /warn:0 /platform:x64 /target:library ('/out:'+$binary) /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll $testSource @sources
 if ($LASTEXITCODE -ne 0) { throw 'ADAPTER_COMPILE' }
 $null=[Reflection.Assembly]::LoadFrom($binary)
@@ -170,11 +170,29 @@ $brain=Join-Path $Output 'fixture brain.cjs'
 @'
 const { spawnSync } = require('node:child_process');
 const { join } = require('node:path');
+const { readFileSync, renameSync, writeFileSync } = require('node:fs');
 const args = process.argv.slice(2);
 const base = ['tools', join(__dirname, 'fixture manifest.json'), '--intent', 'first_brain'];
 const required = [...base, '--require-doctor'];
+function publish(doctor, issue, wrangler = 'ok') {
+  const target = join(__dirname, '.financial-brain-bootstrap-status.json');
+  const temporary = target + '.' + process.pid + '.tmp';
+  writeFileSync(temporary, JSON.stringify({
+    schema_version: 2, command: 'bootstrap', release: { version: '0.4.36' },
+    setup_intent: { value: 'first_brain' }, manifest: { path: base[1] },
+    cli: { command: process.execPath, args: [process.argv[1]] }, status_file: target,
+    issue_code: issue, checks: { node: 'ok', install_drive: 'ok', install_session: 'ok', claude: 'ok',
+      wrangler, dpapi: 'ok', dpapi_rounds: 25, technician_skill: 'installed', claude_doctor: doctor }
+  }), { flag: 'wx' });
+  renameSync(temporary, target);
+}
 if (JSON.stringify(args) === JSON.stringify([...base, '--setup-claude', 'later'])) {
-  process.exit(require('node:fs').readFileSync(join(__dirname, 'mode'), 'utf8') === 'machine-check-failed' ? 31 : 0);
+  if (readFileSync(join(__dirname, 'mode'), 'utf8') === 'machine-check-failed') {
+    publish('not_run', 'WRANGLER_UNAVAILABLE', 'fail');
+    process.exit(1);
+  }
+  publish('deferred', 'BOOTSTRAP_READY_NO_MANIFEST');
+  process.exit(0);
 }
 const verify = JSON.stringify(args) === JSON.stringify([...required, '--setup-claude', 'verify']);
 if (!verify && JSON.stringify(args) !== JSON.stringify(required)) process.exit(31);
@@ -182,6 +200,8 @@ if (!process.stdin.isTTY || !process.stdout.isTTY || !process.stderr.isTTY) proc
 const executable = join(__dirname, 'claude.exe');
 if (verify && process.env.BRAIN_SETUP_CLAUDE_EXE !== executable) process.exit(34);
 const result = spawnSync(executable, ['doctor'], { stdio: 'inherit', windowsHide: true });
+if (verify && result.status === 0) publish('passed', 'BOOTSTRAP_READY_NO_MANIFEST');
+if (verify && result.status === 23) publish('failed', 'CLAUDE_DOCTOR_FAILED');
 process.exit(verify && result.status === 23 ? 42 : result.status ?? 33);
 '@ | Set-Content -LiteralPath $brain -Encoding Ascii
 $manifest=Join-Path $Output 'fixture manifest.json'

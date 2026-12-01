@@ -84,21 +84,25 @@ internal sealed class NativeHelpAction
     private readonly string[] launcherLog;
     private readonly int? engineExitCode;
     private readonly string[] engineOutput;
+    private readonly SetupStop stop;
+    private readonly bool noteStorageFailed;
     private HelpEnvelope last;
     internal string CopyText { get { return last == null ? "" : last.CopyText; } }
     internal NativeHelpAction(SetupHelp sender, string build, string stage, string reason, string checkpoint,
-        string[] launcherLog = null, int? engineExitCode = null, string[] engineOutput = null)
+        string[] launcherLog = null, int? engineExitCode = null, string[] engineOutput = null,
+        SetupStop stop = null, bool noteStorageFailed = false)
     {
         this.sender = sender; this.build = build; this.stage = stage; this.reason = reason; this.checkpoint = checkpoint;
         this.launcherLog = launcherLog;
         this.engineExitCode = engineExitCode;
         this.engineOutput = engineOutput;
+        this.stop = stop; this.noteStorageFailed = noteStorageFailed;
     }
     internal string Draft()
     {
         if (last == null)
             last = new HelpEnvelope(Guid.NewGuid().ToString("N"), "", build, stage, reason, checkpoint, 1,
-                launcherLog, engineExitCode, engineOutput);
+                launcherLog, engineExitCode, engineOutput, stop, noteStorageFailed);
         return last.CopyText;
     }
     internal Task<DeliveryReceipt> SendAsync(string replyTo, CancellationToken cancellation)
@@ -107,7 +111,7 @@ internal sealed class NativeHelpAction
         replyTo = (replyTo ?? "").Trim();
         if (last == null || last.ReplyTo != replyTo)
             last = new HelpEnvelope(last != null && last.ReplyTo == "" ? last.RequestId : Guid.NewGuid().ToString("N"),
-                replyTo, build, stage, reason, checkpoint, 1, launcherLog, engineExitCode, engineOutput);
+                replyTo, build, stage, reason, checkpoint, 1, launcherLog, engineExitCode, engineOutput, stop, noteStorageFailed);
         return sender.SendAsync(last, cancellation);
     }
     internal static Task<DeliveryReceipt> SendAsync(SetupHelp sender, HelpEnvelope note, CancellationToken cancellation)
@@ -225,7 +229,8 @@ internal static class NativeRecovery
     }
     internal static Control AttachPanel(Form window, string reason, SetupHelp sender, string build, bool active, bool starting,
         string detail = null, string replyTo = null, string checkpoint = "unknown", string[] launcherLog = null,
-        Action retry = null, Control preserve = null, int? engineExitCode = null, string[] engineOutput = null)
+        Action retry = null, Control preserve = null, int? engineExitCode = null, string[] engineOutput = null,
+        SetupStop stop = null, bool noteStorageFailed = false)
     {
         if (!SetupFacts.Reason(reason)) reason = "control-lost";
         window.SuspendLayout();
@@ -296,7 +301,11 @@ internal static class NativeRecovery
             };
             status.AccessibleName = "Help delivery status";
             string stage = reason == "claude-checkup-failed" ? "doctor" : reason == "claude-sign-in-failed" ? "claude" : "launcher";
-            var handler = new NativeHelpAction(sender, build, stage, reason, checkpoint, launcherLog, engineExitCode, engineOutput);
+            if (stop == null && engineOutput != null)
+                for (int i = 0; i < engineOutput.Length && stop == null; i++) stop = SetupStop.Parse(engineOutput[i]);
+            stop = stop ?? SetupStop.ForRecovery(detail ?? reason, exit: engineExitCode);
+            var handler = new NativeHelpAction(sender, build, stage, reason, checkpoint, launcherLog, engineExitCode, engineOutput,
+                stop, noteStorageFailed);
             if (viewNote != null) {
                 Control[] form = new Control[5];
                 for (int i = 0; i < form.Length; i++) {
@@ -311,6 +320,9 @@ internal static class NativeRecovery
                     viewNote.Visible = false;
                     address.Focus();
                 };
+            } else if (stop != null && !starting) {
+                note.Text = handler.Draft();
+                note.Visible = copy.Visible = true;
             }
             CancellationTokenSource delivery = null;
             send.Click += async delegate {

@@ -14,6 +14,43 @@ function Write-VisualEngineFailure([Management.Automation.ErrorRecord]$Failure) 
         }
         $code='PowerShellError'
         $message=$Failure.Exception.Message
+        $check=switch -CaseSensitive ($message) {
+            'WINDOWS_REQUIRED' { 'windows-platform' }
+            { $_ -cin @('NORMAL_USER_REQUIRED','ELEVATED') } { 'normal-user' }
+            { $_ -cin @('WINDOWS_NOT_READY','COMPUTER_PREREQUISITE','PREFLIGHT_STOP','TAR_MISSING','PREFLIGHT_ADVISORY_REVIEW') } { 'preflight' }
+            { $_ -cin @('NODE_UNREADABLE','NODE_INCOMPATIBLE','NODE_INSTALL','NODE_NOT_READY','REBOOT_REQUIRED') } { 'node-runtime' }
+            { $_ -cin @('GIT_UNREADABLE','GIT_INSTALL','GIT_NOT_READY') } { 'git-runtime' }
+            { $_ -cin @('CLAUDE_NOT_READY','CLAUDE_INSTALL','CLAUDE_MISSING') } { 'claude-runtime' }
+            { $_ -cin @('CLAUDE_AUTH_STATUS_FAILED','CLAUDE_SIGN_IN_STOPPED','CLAUDE_EXIT') } { 'claude-auth' }
+            { $_ -cin @('PREPARATION_NOT_APPROVED','FOLDER_CANCEL_STOP','FOLDER_NOT_APPROVED','SETUP_NOT_APPROVED','SETUP_CHOICES_NOT_APPROVED','FINAL_HOST_NOT_APPROVED','SMOKE_NOT_APPROVED') } { 'owner-approval' }
+            { $_ -cin @('VISUAL_ENGINE_SOURCE_CHANGED','VISUAL_ENGINE_ANCHOR_CHANGED','VISUAL_ENGINE_FILE_UNKNOWN','VISUAL_ENGINE_PARSE_FAILED','DOWNLOAD_HASH','DOWNLOAD_SIZE','CHECKSUM_MISMATCH','IDENTITY_MISMATCH','VERSION_MISMATCH','PACKAGE_INCOMPLETE') } { 'bundle-integrity' }
+            'SETUP_CREATION_UNVERIFIED' { 'creation-readback' }
+            { $_ -cin @('SETUP_RESUME_HELP','CREATE_CHECKS_INCOMPLETE','RUN_FOLDER_EXISTS','PREPARATION_INCOMPLETE','STAGE_STATE_UNRECOGNIZED','SAVED_COMMAND_INVALID') } { 'saved-checkpoint' }
+            'SETUP_CHECKPOINT_WRITE' { 'checkpoint-write' }
+            { $_ -cin @('GOOGLE_COPY_MISMATCH','GOOGLE_FILE_CONFLICT','GOOGLE_FILE_MISSING') } { 'google-local-copy' }
+            { $_ -cin @('PASSKEY_NOT_VERIFIED','FINAL_HOST_UNPROVEN','PASSKEY_STATE_UNRECOGNIZED') } { 'passkey-proof' }
+            'MODEL_SETUP_PENDING' { 'model-proof' }
+            { $_ -cin @('CLAUDE_CONNECTION_UNVERIFIED','CONNECTION_INCOMPLETE') } { 'connection-proof' }
+            'GOOGLE_CONNECT_FAILED' { 'google-proof' }
+            { $_ -cin @('SETUP_JOURNEY_PENDING','VISUAL_DONE_INCOMPLETE') } { 'journey-proof' }
+            'FIRST_FILES_NOT_READY' { 'first-files-timeout' }
+            { $_ -cin @('PLAN_FAILED','PRODUCT_STEP_FAILED','PRODUCT_SMOKE_FAILED','SETUP_PRODUCT_OPERATION_STOPPED') } { 'product-operation' }
+            { $_ -cin @('SETUP_PRODUCT_RECEIPT_INVALID','SETUP_CONTROL_JSON_INVALID','SETUP_PROVIDER_RESULT','SETUP_CHOICES_INVALID') } { 'receipt-shape' }
+            'INSTALLER_NOTE_NOT_SAVED' { 'help-note-write' }
+        }
+        if (!$check) {
+            for ($cause=$Failure.Exception; $null -ne $cause; $cause=$cause.InnerException) {
+                if ($cause -is [IO.IOException] -or $cause -is [UnauthorizedAccessException]) { $check='local-io'; break }
+            }
+        }
+        if (!$check -and $message -cnotin @('TOOLS_FAILED','NUMBER_ONE_STOPPED','NUMBERED_FLOW_STOPPED','VISUAL_ENGINE_STOPPED','SETUP_CONTROL_PAUSED')) {
+            $check='check-unavailable'
+        }
+        if ($check) {
+            $step=$script:VisualDiagnosticStage
+            if ($check -ceq 'first-files-timeout') { $step='first-files' }
+            Write-Host ('Engine stop {0} {1} -' -f $step,$check)
+        }
         if ($message -cin @('WINDOWS_REQUIRED','NUMBER_ONE_STOPPED','NUMBERED_FLOW_STOPPED','VISUAL_ENGINE_STOPPED',
             'VISUAL_ENGINE_SOURCE_CHANGED','VISUAL_ENGINE_ANCHOR_CHANGED','VISUAL_ENGINE_PARSE_FAILED','DOWNLOAD_HASH','DOWNLOAD_SIZE')) {
             $code=$message

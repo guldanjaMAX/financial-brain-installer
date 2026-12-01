@@ -11,6 +11,7 @@ try {
     if ($null -eq $global:LASTEXITCODE) { throw 'NUMBER_ONE_STOPPED' }
     exit $global:LASTEXITCODE
 } catch {
+    Write-VisualEngineFailure $_
     Show-VisualStop
     exit 1
 }

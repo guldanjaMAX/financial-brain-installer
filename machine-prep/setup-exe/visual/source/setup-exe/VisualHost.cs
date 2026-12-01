@@ -28,6 +28,7 @@ public sealed class VisualHost : Form
     private Dictionary<string, string[]> syncFolders;
     private readonly bool fixtureOnly;
     private readonly SetupLaunchLog launchLog;
+    private readonly SetupStopJournal stopJournal;
     private WebView2 web;
     private Control startupPanel;
     private SetupBroker broker;
@@ -42,6 +43,7 @@ public sealed class VisualHost : Form
     private FolderSelection selected;
     private PromptRequest visiblePrompt;
     private ProviderOperation visibleOperation;
+    private ProviderOperation diagnosticOperation;
     private ClaudeBrowserSignIn claudeSignIn;
     private string claudeOperation;
     private string passkeyApprovalBinding;
@@ -63,6 +65,7 @@ public sealed class VisualHost : Form
     private int renderSequence;
     private static string RenderError;
     private string specificStopReason, recoveryReason, helpReplyAddress;
+    private SetupStop attemptStop, providerStop;
     private HelpEnvelope copyableHelp;
 
     [System.Runtime.InteropServices.DllImport("user32.dll", SetLastError=true)]
@@ -72,6 +75,8 @@ public sealed class VisualHost : Form
     {
         this.root = root; this.renderOutput = renderOutput; fixtureOnly = renderOutput != null;
         this.launchLog = launchLog;
+        if (!fixtureOnly)
+            stopJournal = new SetupStopJournal(Environment.GetEnvironmentVariable("LOCALAPPDATA"), typeof(VisualHost).Module.ModuleVersionId);
         Text = "Financial Brain Setup";
         MaximumSize = new Size(4096, 4096);
         var work = Screen.PrimaryScreen.WorkingArea;
@@ -105,8 +110,16 @@ public sealed class VisualHost : Form
             using (var host = new VisualHost(root, launchLog: log)) {
                 host.ShowOpening();
                 claimWindow();
-                host.Shown += async delegate { await host.Open(); };
+                host.Shown += async delegate {
+                    var interrupted = host.stopJournal.Previous();
+                    if (interrupted == null) await host.Open();
+                    else {
+                        host.attemptStop = interrupted;
+                        host.Recover("setup-interrupted");
+                    }
+                };
                 Application.Run(host);
+                host.stopJournal.Clear();
                 return host.fallbackExit;
             }
         }
@@ -216,6 +229,11 @@ public sealed class VisualHost : Form
             await Open();
             return;
         }
+        if (!fixtureOnly) {
+            string check = reason == LogEvent.StartupTimeout ? "startup-timeout" :
+                reason == LogEvent.SdkLoadFailed ? "sdk-load-failed" : "webview-process";
+            attemptStop = SetupStop.ForRecovery(check, engineOutput == null ? null : engineOutput.Stage);
+        }
         Recover("control-lost");
     }
 
@@ -306,6 +324,9 @@ public sealed class VisualHost : Form
                     else if (onboarding.Submit(reply, Send)) {
                         engineCycle = StartEngine();
                         await engineCycle;
+                    } else if (onboarding.Stopped) {
+                        attemptStop = SetupStop.Create(reply.Frame["key"].Equals("setup.welcome") ? "welcome" : "choices", "owner-approval");
+                        Recover("owner-paused");
                     }
                     break;
                 case "folder-select":
@@ -380,7 +401,10 @@ public sealed class VisualHost : Form
                         var note = new HelpEnvelope((string)message["requestId"], (string)message["replyTo"], build,
                             helpStage, helpReason, NativeSetupProgress.Read(Environment.GetEnvironmentVariable("LOCALAPPDATA")),
                             1, launchLog == null ? null : launchLog.Tail(),
-                            drained ? (int?)engine.ExitCode : null, drained ? engineOutput.Tail() : null);
+                            drained ? (int?)engine.ExitCode : null, drained ? engineOutput.Tail() : null,
+                            (engineOutput == null ? null : engineOutput.Stop ?? engineOutput.Pending) ?? providerStop ??
+                                SetupStop.ForRecovery(helpReason),
+                            stopJournal.Failed);
                         if (HelpEnvelope.ValidReply(note.ReplyTo)) helpReplyAddress = note.ReplyTo;
                         var receipt = await NativeHelpAction.SendAsync(help, note, closed.Token);
                         bool copyable = receipt.State != "delivered" && HelpEnvelope.ValidReply(note.ReplyTo);
@@ -457,6 +481,7 @@ public sealed class VisualHost : Form
         if (!preflight) { Recover("preflight-failed"); return; }
         bool started = reconnect == null ? ownership.TryStart(onboarding.Approved, preflight) : ownership.TryRestart();
         if (!started) return;
+        stopJournal.Stage("prepare");
         string failure = "engine-start-failed";
         var awake = SetupAwake.ForCurrentThread();
         try {
@@ -488,7 +513,7 @@ public sealed class VisualHost : Form
             retryApproved = !recovering && reconnect == null && failure == "control-lost" &&
                 (broker == null || !broker.HandoffStarted);
             Recover(failure ?? "engine-exited", true);
-        }
+        } else if (failure == null) stopJournal.Clear();
     }
 
     private async Task<string> RunEngineAttempt(string script, Dictionary<string, string> environment, int nextSequence)
@@ -505,6 +530,9 @@ public sealed class VisualHost : Form
                 string view = surface.CurrentView(request);
                 if (view == null) return;
                 visibleOperation = request;
+                diagnosticOperation = request;
+                providerStop = null;
+                stopJournal.Stage(request.Provider == "brain" ? "passkey" : request.Provider);
                 Send(new { type = "operations", run = onboarding.Run, allowedOperations = new[] {
                     new { operation = request.Operation, view = view, provider = request.Provider, mode = request.Mode }
                 } });
@@ -528,6 +556,8 @@ public sealed class VisualHost : Form
             broker.Paused += reason => Dispatch(() => {
                 if (broker != currentBroker || recovering) return;
                 Log(reason == "startup-timeout" ? LogEvent.ControlTimeout : LogEvent.ControlLost);
+                if (reason == "startup-timeout")
+                    attemptStop = SetupStop.ForRecovery("control-timeout", engineOutput == null ? null : engineOutput.Stage);
                 if (!currentBroker.HandoffStarted) StopUnleasedHelper();
                 else Recover(reason == "startup-timeout" ? "control-lost" : reason);
             });
@@ -540,7 +570,19 @@ public sealed class VisualHost : Form
                 if (broker != currentBroker || recovering) return;
                 if (ControlJson.Enum(frame["type"], "hello-ack")) Log(LogEvent.ControlGranted);
                 if (ControlJson.Enum(frame["type"], "consumed")) visiblePrompt = null;
-                if (ControlJson.Enum(frame["type"], "operation-result")) visibleOperation = null;
+                if (ControlJson.Enum(frame["type"], "operation-result")) {
+                    visibleOperation = null;
+                    object operation, result;
+                    if (diagnosticOperation != null && frame.TryGetValue("operation", out operation) &&
+                        Object.Equals(operation, diagnosticOperation.Operation) && frame.TryGetValue("result", out result)) {
+                        string check = ControlJson.Enum(result, "cancelled") ? "provider-cancelled" :
+                            ControlJson.Enum(result, "expired") ? "provider-expired" :
+                            ControlJson.Enum(result, "failed") ? "provider-failed" : null;
+                        string provider = diagnosticOperation.Provider;
+                        providerStop = check == null ? null : SetupStop.ForRecovery(check, provider == "brain" ? "passkey" : provider);
+                        diagnosticOperation = null;
+                    }
+                }
                 if (ControlJson.Enum(frame["type"], "status")) {
                     if (ControlJson.Enum(frame["operation"], "doctor")) claudeCheckFailed = ControlJson.Enum(frame["state"], "failed");
                     if (ControlJson.Enum(frame["operation"], "claude")) claudeStatusFailed = ControlJson.Enum(frame["state"], "failed");
@@ -562,9 +604,14 @@ public sealed class VisualHost : Form
             providers.Register(new ProviderCapability(claudeOperation, "claude", claudeBinding, "browser",
                 new Uri("https://claude.ai/"), null, DateTimeOffset.UtcNow.AddMinutes(50), async (operation, cancellation) => {
                     var result = await signIn.Run(operation, (step, actionId) => Dispatch(() => {
-                        if (broker == currentBroker && !recovering) Send(new {
-                            type = "claude-attempt", run = onboarding.Run, operation = operation.Operation, actionId = actionId, step = step
-                        });
+                        if (broker == currentBroker && !recovering) {
+                            providerStop = step == "timeout" ? SetupStop.Create("claude", "claude-auth-timeout") :
+                                step == "failed" ? SetupStop.Create("claude", "claude-auth") :
+                                step == "closed" ? SetupStop.Create("claude", "provider-cancelled") : null;
+                            Send(new {
+                                type = "claude-attempt", run = onboarding.Run, operation = operation.Operation, actionId = actionId, step = step
+                            });
+                        }
                     }), cancellation).ConfigureAwait(false);
                     if (result.Result == "verified") Dispatch(() => {
                         if (broker == currentBroker && !recovering) SetupForeground.ForWindow(this).AfterVerified();
@@ -580,7 +627,7 @@ public sealed class VisualHost : Form
             environment.Add("BRAIN_SETUP_PROVIDER_PIPE", broker.NavigationPipeName);
             environment.Add("BRAIN_SETUP_CLAUDE_OPERATION", claudeOperation);
             environment.Add("BRAIN_SETUP_CLAUDE_BINDING", claudeBinding);
-            engineOutput = new EngineOutputTail();
+            engineOutput = new EngineOutputTail(null, stopJournal.Stage);
             var output = engineOutput;
             engine = await Task.Run(() => EngineSession.Start(new EngineLaunch {
                 ScriptPath = script, WorkingDirectory = root, Environment = environment, RegisterKit = currentBroker.RegisterKit,
@@ -605,7 +652,11 @@ public sealed class VisualHost : Form
             // Drain the final fixed stage event even if recovery already owns the window.
             PollEvents();
             fallbackExit = engine.ExitCode;
-            if (!currentBroker.HandoffStarted) return "control-lost";
+            if (!currentBroker.HandoffStarted) {
+                if (attemptStop == null && fallbackExit != 0)
+                    attemptStop = SetupStop.ForRecovery("engine-exited", engineOutput.Stage, fallbackExit);
+                return "control-lost";
+            }
             if (fallbackExit != 0 || !currentBroker.Completed) {
                 string paused = currentBroker.PauseReason;
                 if (paused == "startup-timeout") return "control-lost";
@@ -616,6 +667,7 @@ public sealed class VisualHost : Form
             return null;
         } catch {
             Log(LogEvent.EngineStartFailed);
+            attemptStop = SetupStop.ForRecovery("engine-start-failed", engineOutput == null ? null : engineOutput.Stage);
             if (broker != null) broker.Pause("engine-start-failed");
         }
         if (engine != null && !engine.HasExited) {
@@ -640,6 +692,7 @@ public sealed class VisualHost : Form
         if (oldBroker != null) oldBroker.Dispose();
         engine = null;
         engineOutput = null;
+        attemptStop = providerStop = null;
         providers = null;
         string events = Path.Combine(root, "events.jsonl");
         if (File.Exists(events)) File.Move(events, events + "." + Guid.NewGuid().ToString("N"));
@@ -650,6 +703,7 @@ public sealed class VisualHost : Form
         renderedStatus = renderedHeartbeat = null;
         visiblePrompt = null;
         visibleOperation = null;
+        diagnosticOperation = null;
         passkeyApprovalBinding = null;
     }
 
@@ -714,8 +768,10 @@ public sealed class VisualHost : Form
             engine.RequestPause();
             StopUnleasedHelper();
         }
-        if (claudeCheckFailed) reason = "claude-checkup-failed";
-        else if (claudeStatusFailed) reason = "claude-sign-in-failed";
+        if (reason == "control-lost" || reason == "engine-exited") {
+            if (claudeCheckFailed) reason = "claude-checkup-failed";
+            else if (claudeStatusFailed) reason = "claude-sign-in-failed";
+        }
         recoveryReason = reason;
         ShowRecovery();
         if (!retryApproved) web = null;
@@ -726,10 +782,24 @@ public sealed class VisualHost : Form
         Log(LogEvent.RecoveryShown);
         string checkpoint = NativeSetupProgress.Read(Environment.GetEnvironmentVariable("LOCALAPPDATA"));
         bool drained = engine != null && engine.HasDrained;
+        string[] tail = drained ? engineOutput.Tail() : null;
+        int? exit = drained ? (int?)engine.ExitCode : null;
+        string stage = engineOutput == null ? null : engineOutput.Stage;
+        var stop = engineOutput == null ? null : engineOutput.Stop;
+        if (stop == null && recoveryReason != "active-close") {
+            if (broker != null && broker.InvalidReceipt)
+                stop = SetupStop.ForRecovery("progress-invalid", stage, exit);
+            stop = stop ?? attemptStop ?? (engineOutput == null ? null : engineOutput.Pending);
+            if (stop == null && providerStop != null && (stage == null || stage == providerStop.Step)) stop = providerStop;
+            if (stop == null && checkpoint == "incomplete-remote-write" && stage == "create")
+                stop = SetupStop.Create("create", "creation-readback", exit);
+        }
+        stop = stop ?? SetupStop.ForRecovery(specificStopReason ?? recoveryReason, stage, exit);
+        stopJournal.Stop(stop);
         NativeRecovery.AttachPanel(this, recoveryReason, help, build, ownership.Active, false, specificStopReason,
             helpReplyAddress, checkpoint, launchLog == null ? null : launchLog.Tail(),
-            recoveryReason == "control-lost" ? (Action)RetrySetup : null, retryApproved ? web : null,
-            drained ? (int?)engine.ExitCode : null, drained ? engineOutput.Tail() : null);
+            recoveryReason == "control-lost" || recoveryReason == "setup-interrupted" ? (Action)RetrySetup : null,
+            retryApproved ? web : null, exit, tail, stop, stopJournal.Failed);
     }
 
     private async void RetrySetup()
@@ -744,8 +814,9 @@ public sealed class VisualHost : Form
             catch (UnauthorizedAccessException) { approved = false; }
         }
         try { ClearEngine(); }
-        catch (IOException) { ShowRecovery(); return; }
-        catch (UnauthorizedAccessException) { ShowRecovery(); return; }
+        catch (IOException) { attemptStop = SetupStop.ForRecovery("progress-io"); ShowRecovery(); return; }
+        catch (UnauthorizedAccessException) { attemptStop = SetupStop.ForRecovery("progress-io"); ShowRecovery(); return; }
+        stopJournal.Clear();
         ownership = new HostOwnership();
         engineCycle = null;
         selected = null;
@@ -834,8 +905,11 @@ public sealed class VisualHost : Form
                 }
                 offset = stream.Position;
             }
-        } catch {
+        } catch (Exception error) {
             Log(LogEvent.ProgressReadFailed);
+            var stage = engineOutput == null ? null : engineOutput.Stage;
+            attemptStop = SetupStop.ForRecovery(error is IOException || error is UnauthorizedAccessException ?
+                "progress-io" : "progress-invalid", stage);
             Recover("control-lost");
         }
     }
