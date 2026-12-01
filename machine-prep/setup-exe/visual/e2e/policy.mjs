@@ -2,6 +2,7 @@
 // real UI Automation snapshot; PowerShell invokes only those visible controls.
 import { readFileSync, writeFileSync, existsSync, statSync } from 'node:fs';
 import { join } from 'node:path';
+import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
 const flow = JSON.parse(readFileSync(new URL('../ui/flow.json', import.meta.url), 'utf8'));
@@ -36,7 +37,10 @@ export function decide(snapshot, state) {
     return !e ? { kind: 'wait', reason: 'FIELD_NOT_AVAILABLE' } :
       e.value === value ? null : { kind: 'fill', name, value, index: e.index };
   };
-  if (title === 'Sign in to Cloudflare') return click('Sign in to Cloudflare', 'oauth');
+  if (title === 'Sign in to Cloudflare') {
+    const action = click('Sign in to Cloudflare', 'stop');
+    return action.kind === 'stop' && snapshot.elements[action.index].offscreen ? { ...action, kind: 'reveal' } : action;
+  }
   if (title === 'Choose one folder') return { kind: 'folder' };
   if (title === 'Choose your options') {
     for (const action of [fill('displayName', 'Brain name', state.brainName), fill('slug', 'Short name', state.slug),
@@ -100,17 +104,42 @@ export function resumeVerdict(evidence) {
     evidence.newPid !== evidence.oldPid && evidence.expectedTitle === evidence.actualTitle && evidence.actionable ? 'PASS' : 'FAIL' };
 }
 
+// Evidence is measured by the standard-user Windows worker, never inferred from
+// an administrator-group check or a screenshot file's existence.
+export function calibrationVerdict(e) {
+  const checked = true;
+  const identity = typeof e.expectedSid === 'string' && /^S-1-5-21-/.test(e.expectedSid) &&
+    e.sid === e.expectedSid && e.integrityRid === 8192 && e.administrator === false &&
+    Number.isInteger(e.session) && e.session > 0 && e.session === e.expectedSession;
+  const desktop = String(e.station).toLowerCase() === 'winsta0' &&
+    String(e.desktop).toLowerCase() === 'default' && String(e.inputDesktop).toLowerCase() === 'default';
+  const uia = typeof e.nonce === 'string' && e.nonce.length > 0 &&
+    e.beforeName === `Before ${e.nonce}` && e.afterName === `After ${e.nonce}` &&
+    e.invokeCount === 1 && e.readbackCount >= 2 && Number.isInteger(e.driverPid) && e.driverPid > 0 &&
+    Number.isInteger(e.windowPid) && e.windowPid > 0 && e.windowPid !== e.driverPid;
+  const pixels = /^[a-f0-9]{64}$/.test(e.beforeHash) && /^[a-f0-9]{64}$/.test(e.afterHash) &&
+    e.beforeHash !== e.afterHash && e.beforeColor === true && e.afterColor === true &&
+    Number.isFinite(e.beforeMs) && e.beforeMs >= 0 && e.invokedMs >= e.beforeMs && e.afterMs > e.invokedMs;
+  return { ...e, checked, status: identity && desktop && uia && pixels ? 'PASS' : 'FAIL' };
+}
+
 export function summarize(events) {
   const end = events.findLast(e => e.type === 'end')?.atMs ?? events.at(-1)?.atMs ?? 0;
   const entries = events.filter(e => e.type === 'screen');
   const screens = entries.map((s, i) => ({ ...s, seconds: Math.round(((entries[i + 1]?.atMs ?? end) - s.atMs) / 10) / 100 }));
   const cloudflare = events.findLast(e => e.type === 'oauth')?.result ?? { status: 'NOT_REACHED' };
   const resume = events.findLast(e => e.type === 'resume')?.result ?? { status: 'NOT_REACHED' };
+  const calibration = calibrationVerdict(events.findLast(e => e.type === 'calibration')?.result ?? {});
+  const stop = events.findLast(e => e.type === 'stop')?.result ?? { status: 'NOT_REACHED' };
   const failures = events.filter(e => e.type === 'failure').map(e => e.code);
+  const calibrationIndex = events.findLastIndex(e => e.type === 'calibration');
+  const launchIndex = events.findIndex(e => e.type === 'launch');
+  const calibratedBeforeLaunch = calibrationIndex >= 0 && launchIndex > calibrationIndex;
   const status = events.some(e => e.type === 'complete') && screens.length > 0 && failures.length === 0 &&
-    screens.every(s => s.seconds <= 120) && cloudflare.status === 'PASS' && resume.status === 'PASS' ? 'PASS' : 'FAIL';
+    screens.every(s => s.seconds <= 120) && calibratedBeforeLaunch && calibration.status === 'PASS' &&
+    stop.status === 'PASS' && stop.title === 'Sign in to Cloudflare' && stop.buttonEnabled === true && stop.buttonVisible === true && stop.clickAttempted === false ? 'PASS' : 'FAIL';
   return { schema: 1, status, automation: 'Windows UI Automation (launcher clears WebView2 debugging environment)',
-    screens, cloudflare, resume, failures, events };
+    screens, calibration, stop, cloudflare, resume, failures, events };
 }
 
 export function finalize(output) {
@@ -122,7 +151,8 @@ export function finalize(output) {
   }
   const result = summarize(events);
   const required = ['contact-sheet.png', 'video.mp4', 'video-probe.json', 'build.json', 'logs/inventory.json',
-    'oauth-evidence.json', 'resume-evidence.json'];
+    'oauth-evidence.json', 'resume-evidence.json', 'stop-evidence.json', 'desktop-token.json', 'setup-token.json',
+    'calibration.json', 'screenshots/calibration-before-button.png', 'screenshots/calibration-after-button.png'];
   for (const event of events.filter(e => e.type === 'screen' || e.type === 'capture')) {
     if (!event.window || !event.page) result.failures.push('E2E_SCREEN_CAPTURE_PAIR_MISSING');
     else required.push(event.window, event.page);
@@ -141,18 +171,40 @@ export function finalize(output) {
         bytes.readUInt32BE(16) === 0 || bytes.readUInt32BE(20) === 0) result.failures.push(`E2E_INVALID_PNG:${name}`);
     }
   }
+  try {
+    const calibration = JSON.parse(readFileSync(join(output, 'calibration.json'), 'utf8').replace(/^\uFEFF/, ''));
+    const measured = calibrationVerdict(calibration);
+    if (measured.status !== 'PASS' || measured.afterHash !== result.calibration.afterHash ||
+      measured.nonce !== result.calibration.nonce) result.failures.push('E2E_CALIBRATION_EVIDENCE_INVALID');
+    for (const [name, hash] of [['screenshots/calibration-before-button.png', measured.beforeHash],
+      ['screenshots/calibration-after-button.png', measured.afterHash]]) {
+      if (createHash('sha256').update(readFileSync(join(output, name))).digest('hex') !== hash)
+        result.failures.push('E2E_CALIBRATION_CAPTURE_HASH_MISMATCH');
+    }
+    const stop = JSON.parse(readFileSync(join(output, 'stop-evidence.json'), 'utf8'));
+    if (stop.title !== result.stop.title || stop.buttonEnabled !== true || stop.buttonVisible !== true ||
+      stop.clickAttempted !== false || stop.setupPid !== result.stop.setupPid)
+      result.failures.push('E2E_STOP_EVIDENCE_MISMATCH');
+    const driver = JSON.parse(readFileSync(join(output, 'desktop-token.json'), 'utf8'));
+    const setup = JSON.parse(readFileSync(join(output, 'setup-token.json'), 'utf8'));
+    if (driver.sid !== measured.sid || setup.sid !== measured.sid || setup.integrityRid !== 8192 ||
+      driver.integrityRid !== 8192 || setup.session !== measured.session || setup.pid <= 0 ||
+      setup.pid !== result.stop.setupPid) result.failures.push('E2E_TOKEN_EVIDENCE_MISMATCH');
+  } catch { result.failures.push('E2E_NATIVE_EVIDENCE_MISSING_OR_INVALID'); }
   if (result.failures.length > 0) result.status = 'FAIL';
   writeFileSync(join(output, 'timings.json'), `${JSON.stringify(result, null, 2)}\n`);
   const cell = value => String(value ?? '').replace(/[|\r\n]/g, ' ');
   const rows = ['# Visual installer rehearsal', '', `Result: **${result.status}**`, '',
-    `Cloudflare browser launch: **${result.cloudflare.status}**`, `Resume at the same screen: **${result.resume.status}**`, '',
+    `Standard-user desktop calibration: **${result.calibration.status}**`,
+    `Stop at Cloudflare sign-in screen: **${result.stop.status}**`,
+    `Cloudflare browser launch (outside this run): **${result.cloudflare.status}**`, `Resume at the same screen: **${result.resume.status}**`, '',
     '[Contact sheet](contact-sheet.png) · [Desktop video](video.mp4) · [Timings and evidence](timings.json)', '',
     '| Screen | Seconds | Window | Visible page or native panel |', '| --- | ---: | --- | --- |',
     ...result.screens.map(s => `| ${cell(s.title)} | ${s.seconds.toFixed(2)} | ${s.window ? `[PNG](${s.window})` : 'missing'} | ${s.page ? `[PNG](${s.page})` : 'missing'} |`), '',
     ...result.failures.map(code => `FAIL: ${cell(code)}`), '',
     'The EXE runs normally, without fixture modes or synthetic bridge messages. Only the local files are synthetic.',
-    'OAuth URLs are matched from process command lines, then saved without query/fragment. No sign-in is automated.',
-    'UI Automation captures the visible page area, not off-screen DOM content. Desktop video also shows external browser windows.',
+    'This run stops before invoking Cloudflare sign-in. OAuth and resume files are explicit NOT_RUN receipts.',
+    'UI Automation captures the visible page area. Calibration requires a UIA label change, red-to-green pixels and different SHA-256 captures.',
     'No account access, consent, deployment, provisioning, ingestion, answer accuracy or release acceptance is proven.',
     'A hosted desktop is not proof of SmartScreen, UAC on a standard-user PC, Hello hardware or an actual owner account.', ''];
   writeFileSync(join(output, 'SUMMARY.md'), rows.join('\n'));
@@ -168,6 +220,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     const title = screenTitle(snapshot);
     process.stdout.write(JSON.stringify({ title, action: decide(snapshot, state),
       stalled: title === state.lastTitle && screenStalled({ enteredMs: state.enteredMs }, state.nowMs) }));
+  } else if (command === 'calibration') {
+    process.stdout.write(JSON.stringify(calibrationVerdict(read(a))));
   } else if (command === 'oauth' || command === 'resume') {
     process.stdout.write(JSON.stringify(command === 'oauth' ? oauthVerdict(read(a)) : resumeVerdict(read(a))));
   } else if (command === 'finalize') {

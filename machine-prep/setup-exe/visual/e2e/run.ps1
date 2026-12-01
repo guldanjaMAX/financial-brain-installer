@@ -6,6 +6,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'windows.ps1')
+. (Join-Path $PSScriptRoot 'standard-user.ps1')
 if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_OS -cne 'Windows') { throw 'E2E_DISPOSABLE_GITHUB_WINDOWS_RUNNER_ONLY' }
 $workspace = $env:GITHUB_WORKSPACE
 $runId = $env:GITHUB_RUN_ID
@@ -24,35 +25,9 @@ $null = New-Item -ItemType Directory -Path $scratch -Force
 $ffmpeg = $null; $video = $null; $videoErrors = $null
 $workerPid = 0; $workerComplete = $false
 $controllerFailed = $false
+$script:StandardUser = $null
 $configPath = Join-Path $scratch 'config.json'
 
-function Copy-SetupLogs {
-    # Exact paths from SetupHelp.cs: preview launch logs prefer ProgramData,
-    # then LocalAppData; the interruption note is a metadata-only local record.
-    # Never collect browser profiles, kit caches, manifests or credential stores.
-    $logs = Join-Path $script:Output 'logs'
-    $null = New-Item -ItemType Directory -Path $logs -Force
-    $locations = @(
-        @{ label = 'local'; path = (Join-Path $env:LOCALAPPDATA ('FinancialBrainSetup/test-logs/' + $env:USERNAME)) },
-        @{ label = 'common'; path = (Join-Path $env:PROGRAMDATA ('FinancialBrain/test-logs/' + $env:USERNAME)) }
-    )
-    $inventory = New-Object 'System.Collections.Generic.List[object]'
-    foreach ($location in $locations) {
-        $found = @()
-        if (Test-Path -LiteralPath $location.path) {
-            $found = @(Get-ChildItem -LiteralPath $location.path -Filter 'launcher-*.log' -File |
-                Where-Object { $_.LastWriteTimeUtc -ge $started -and -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) })
-        }
-        foreach ($file in $found) { Copy-Item -LiteralPath $file.FullName -Destination (Join-Path $logs ($location.label + '-' + $file.Name)) }
-        $inventory.Add([ordered]@{ source = ($location.label + '-preview-launcher-logs'); copied = $found.Count })
-    }
-    $note = Join-Path $env:LOCALAPPDATA 'FinancialBrainSetup/interrupted-setup-v1.txt'
-    if ((Test-Path -LiteralPath $note) -and (Get-Item -LiteralPath $note).LastWriteTimeUtc -ge $started) {
-        Copy-Item -LiteralPath $note -Destination (Join-Path $logs 'interrupted-setup-v1.txt')
-    }
-    Write-RehearsalJson (Join-Path $logs 'inventory.json') ([ordered]@{ entries = @($inventory.ToArray());
-        note = 'Launcher file logs exist only in preview builds. No raw CLI transcript or browser profile is uploaded.' })
-}
 function Stop-WorkerTree {
     if ($workerPid -gt 0 -and $null -ne (Get-Process -Id $workerPid -ErrorAction SilentlyContinue)) {
         & (Join-Path $env:SystemRoot 'System32/taskkill.exe') /PID $workerPid /T /F | Out-Null
@@ -60,6 +35,12 @@ function Stop-WorkerTree {
 }
 
 try {
+    $null = New-Item -ItemType Directory -Path $scratchHome -Force
+    $toolPath = $env:PATH
+    $desktopSid = New-RehearsalStandardUser @($scratch, $scratchHome, $script:Output)
+    # Explicitly grant read/execute on harness source; never grant it write access.
+    & icacls.exe $PSScriptRoot /grant ('*' + $desktopSid + ':(OI)(CI)RX') /Q | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'E2E_HARNESS_READ_ACCESS_FAILED' }
     Set-RehearsalEnvironment $scratchHome
     if ($ExpectedSha256 -cnotmatch '^[a-fA-F0-9]{64}$') { throw 'E2E_EXPECTED_SHA256_REQUIRED_64_HEX' }
     $expected = $ExpectedSha256.ToLowerInvariant()
@@ -105,25 +86,19 @@ try {
 
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
     Write-RehearsalJson $configPath ([ordered]@{ output = $script:Output; scratch = $scratch; scratchHome = $scratchHome;
-        node = $script:Node; exe = $exe; sha256 = $actual; runnerSid = $identity.User.Value;
+        node = $script:Node; exe = $exe; sha256 = $actual; runnerSid = $identity.User.Value; desktopSid = $desktopSid;
+        expectedSession = [Diagnostics.Process]::GetCurrentProcess().SessionId; toolPath = $toolPath;
         startedUtc = $started.ToString('o'); slug = ('visual-rehearsal-' + $runId) })
     $powershell = Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe'
     $workerScript = Join-Path $PSScriptRoot 'desktop.ps1'
     if ($workerScript.Contains('"') -or $configPath.Contains('"')) { throw 'E2E_UNSAFE_ARGUMENT_PATH' }
     $arguments = '-NoLogo -NoProfile -STA -ExecutionPolicy Bypass -File "' + $workerScript + '" -Config "' + $configPath + '"'
-    $principal = [Security.Principal.WindowsPrincipal]::new($identity)
-    if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-        # Use the existing Explorer's medium token. Shell.Application alone can
-        # be elevated; the desktop Document.Application belongs to Explorer.
-        $shell = New-Object -ComObject Shell.Application
-        $shellHandle = 0
-        $shellDesktop = $shell.Windows().FindWindowSW(0, 0, 8, [ref]$shellHandle, 1)
-        if ($null -eq $shellDesktop) { throw 'E2E_UNELEVATED_DESKTOP_SHELL_UNAVAILABLE' }
-        $shellDesktop.Document.Application.ShellExecute($powershell, $arguments, $workspace, 'open', 0)
-    } else {
-        $child = Start-Process -FilePath $powershell -ArgumentList $arguments -WorkingDirectory $workspace -WindowStyle Hidden -PassThru
-        $workerPid = $child.Id
-    }
+    $workerPid = [HostedDesktop]::Launch($script:StandardUser.name, $script:StandardUser.password,
+        $powershell, $arguments, $workspace)
+    $script:StandardUser.password = $null
+    Add-RehearsalEvent ([ordered]@{ type = 'standard-user-launch'; pid = $workerPid; sid = $desktopSid;
+        runnerSid = $identity.User.Value; expectedSession = [Diagnostics.Process]::GetCurrentProcess().SessionId;
+        method = 'CreateProcessWithLogonW:LOGON_WITH_PROFILE:winsta0\default' })
     $wait = [Diagnostics.Stopwatch]::StartNew()
     $resultPath = Join-Path $scratch 'worker-result.json'
     do {
@@ -153,9 +128,7 @@ try {
 } catch {
     $controllerFailed = $true
     if (-not $workerComplete) { Stop-WorkerTree }
-    $code = 'E2E_CONTROLLER_ERROR'
-    if ($_.Exception.Message -cmatch '^E2E_[A-Z0-9_]+$') { $code = $_.Exception.Message }
-    Add-RehearsalEvent ([ordered]@{ type = 'failure'; code = $code; exceptionType = $_.Exception.GetType().FullName })
+    Add-RehearsalFailure $_ 'E2E_CONTROLLER_ERROR'
 } finally {
     if ($null -ne $video) {
         try {
@@ -178,7 +151,13 @@ try {
             }
         } catch { Add-RehearsalEvent ([ordered]@{ type = 'failure'; code = 'E2E_VIDEO_FINALIZATION_FAILED' }) }
     }
-    try { Copy-SetupLogs } catch { Add-RehearsalEvent ([ordered]@{ type = 'failure'; code = 'E2E_LOG_COLLECTION_FAILED' }) }
+    try { Remove-RehearsalStandardUser } catch { Add-RehearsalEvent ([ordered]@{ type = 'failure'; code = 'E2E_STANDARD_USER_CLEANUP_FAILED' }) }
+    try {
+        if (-not (Test-Path -LiteralPath (Join-Path $script:Output 'logs/inventory.json'))) {
+            $null = New-Item -ItemType Directory -Path (Join-Path $script:Output 'logs') -Force
+            Write-RehearsalJson (Join-Path $script:Output 'logs/inventory.json') ([ordered]@{ entries = @(); status = 'WORKER_LOG_COLLECTION_NOT_REACHED' })
+        }
+    } catch { Add-RehearsalEvent ([ordered]@{ type = 'failure'; code = 'E2E_LOG_COLLECTION_FAILED' }) }
     try { New-ContactSheet } catch { Add-RehearsalEvent ([ordered]@{ type = 'failure'; code = 'E2E_CONTACT_SHEET_FAILED' }) }
     if (-not $workerComplete) { Add-RehearsalEvent ([ordered]@{ type = 'end' }) }
     & $script:Node (Join-Path $PSScriptRoot 'policy.mjs') finalize $script:Output

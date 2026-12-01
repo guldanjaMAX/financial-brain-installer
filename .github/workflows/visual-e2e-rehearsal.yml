@@ -46,15 +46,19 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $env:HOME = Join-Path $env:GITHUB_WORKSPACE '.visual-e2e-test-home'
           $null = New-Item -ItemType Directory -Path $env:HOME -Force
+          $env:TEMP = Join-Path $env:GITHUB_WORKSPACE '.visual-e2e-test-tmp'
+          $env:TMP = $env:TEMP
+          $null = New-Item -ItemType Directory -Path $env:TEMP -Force
           $root = 'machine-prep/setup-exe/visual/e2e'
           foreach ($file in (Get-ChildItem -LiteralPath $root -Filter '*.ps1')) {
             $tokens = $null; $errors = $null
             $null = [Management.Automation.Language.Parser]::ParseFile($file.FullName, [ref]$tokens, [ref]$errors)
             if ($errors.Count -gt 0) { $errors | ForEach-Object { Write-Host $_.Message }; throw 'E2E_POWERSHELL_PARSE_FAILED' }
           }
+          Add-Type -Path (Join-Path $root 'hosted-native.cs')
           node --check "$root/policy.mjs"
           if ($LASTEXITCODE -ne 0) { throw 'E2E_NODE_PARSE_FAILED' }
-          node --test "$root/rehearsal.test.mjs"
+          node --test "$root/rehearsal.test.mjs" "$root/hosted-desktop.test.mjs"
           if ($LASTEXITCODE -ne 0) { throw 'E2E_OFFLINE_PROBES_FAILED' }
       - name: Ensure desktop video tool
         timeout-minutes: 4
@@ -68,7 +72,7 @@ jobs:
           }
           ffmpeg -version
           if ($LASTEXITCODE -ne 0) { throw 'E2E_FFMPEG_UNAVAILABLE' }
-      - name: Verify signed EXE, record desktop and walk the real Setup window
+      - name: Create standard desktop user, calibrate UIA and pixels, stop at sign-in
         timeout-minutes: 26
         env:
           E2E_EXE_URL: ${{ inputs.exe_url }}

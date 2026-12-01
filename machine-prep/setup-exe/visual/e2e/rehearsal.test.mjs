@@ -4,8 +4,9 @@ import { readFileSync, writeFileSync, mkdtempSync, mkdirSync, rmSync, existsSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { decide, screenTitle, oauthVerdict, resumeVerdict, screenStalled, summarize, finalize } from './policy.mjs';
+import { calibrationVerdict, decide, screenTitle, oauthVerdict, resumeVerdict, screenStalled, summarize, finalize } from './policy.mjs';
 
 const element = (type, name, extra = {}) => ({ type, name, enabled: true, offscreen: false, ...extra });
 const snap = (title, elements = []) => ({ elements: [element('Text', title, { id: 'screen-title' }), ...elements] });
@@ -44,9 +45,9 @@ test('choices use real accessible controls and cannot skip the synthetic folder'
   assert.equal(decide(snap('Choose your options', notSelected), state).kind, 'select');
 });
 
-test('Cloudflare requires enabled real button; Claude tool and passkey can defer without sign-in', () => {
+test('Cloudflare stop requires enabled real button; Claude tool and passkey can defer without sign-in', () => {
   const ready = decide(snap('Sign in to Cloudflare', [button('Sign in to Cloudflare')]), state);
-  assert.equal(ready.kind, 'oauth');
+  assert.equal(ready.kind, 'stop');
   assert.equal(ready.index, 1);
   assert.equal(decide(snap('Sign in to Cloudflare', [element('Button', 'Sign in to Cloudflare', { enabled: false })]), state).kind, 'wait');
   assert.equal(decide(snap('Claude not connected yet', [button('Connect Claude'), button('Continue without it')]), state).name, 'Continue without it');
@@ -107,7 +108,7 @@ test('resume cannot pass by replaying onboarding, remaining in old process or ac
   }
 });
 
-test('partial run and OAuth/resume failures can never become an overall PASS', () => {
+test('partial run and missing calibration can never become an overall PASS', () => {
   const events = [{ type: 'screen', atMs: 100, title: 'Set up your Brain', window: 'screenshots/001-window.png', page: 'screenshots/001-page.png' },
     { type: 'screen', atMs: 1100, title: 'Choose your options' },
     { type: 'end', atMs: 1600 }];
@@ -163,7 +164,7 @@ test('finalization preserves partial evidence and fails if required artifacts ar
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test('green finalization requires all named captures and a complete rehearsal', () => {
+test('green finalization requires calibrated standard identity, all captures and a sign-in-screen stop', () => {
   const root = mkdtempSync(join(tmpdir(), 'visual-e2e-green-'));
   try {
     mkdirSync(join(root, 'screenshots')); mkdirSync(join(root, 'logs'));
@@ -172,11 +173,36 @@ test('green finalization requires all named captures and a complete rehearsal', 
     const png = Buffer.alloc(24); Buffer.from('89504e470d0a1a0a', 'hex').copy(png);
     png.writeUInt32BE(100, 16); png.writeUInt32BE(100, 20);
     for (const name of ['contact-sheet.png', 'screenshots/001-window.png', 'screenshots/001-page.png']) writeFileSync(join(root, name), png);
-    for (const name of ['video.mp4', 'video-probe.json', 'build.json', 'logs/inventory.json', 'oauth-evidence.json', 'resume-evidence.json']) writeFileSync(join(root, name), '{}');
-    const events = [{ type: 'screen', atMs: 0, title: 'Sign in to Cloudflare', window: 'screenshots/001-window.png', page: 'screenshots/001-page.png' },
-      { type: 'oauth', atMs: 30000, result: { status: 'PASS' } }, { type: 'resume', atMs: 31000, result: { status: 'PASS' } },
+    for (const name of ['video.mp4', 'video-probe.json', 'build.json', 'logs/inventory.json', 'oauth-evidence.json', 'resume-evidence.json', 'stop-evidence.json']) writeFileSync(join(root, name), '{}');
+    const after = Buffer.concat([png, Buffer.from([1])]);
+    writeFileSync(join(root, 'screenshots/calibration-before-button.png'), png);
+    writeFileSync(join(root, 'screenshots/calibration-after-button.png'), after);
+    const calibration = {
+      expectedSid: 'S-1-5-21-100-200-300-1001', sid: 'S-1-5-21-100-200-300-1001',
+      integrityRid: 8192, administrator: false, session: 1, expectedSession: 1,
+      station: 'WinSta0', desktop: 'Default', inputDesktop: 'Default',
+      nonce: 'synthetic', beforeName: 'Before synthetic', afterName: 'After synthetic', invokeCount: 1, readbackCount: 2,
+      beforeMs: 100, invokedMs: 200, afterMs: 300, beforeColor: true, afterColor: true,
+      beforeHash: createHash('sha256').update(png).digest('hex'), afterHash: createHash('sha256').update(after).digest('hex'),
+      driverPid: 10, windowPid: 12,
+    };
+    writeFileSync(join(root, 'calibration.json'), JSON.stringify(calibration));
+    writeFileSync(join(root, 'desktop-token.json'), JSON.stringify(calibration));
+    const setup = { sid: calibration.sid, integrityRid: 8192, session: 1, pid: 20 };
+    writeFileSync(join(root, 'setup-token.json'), JSON.stringify(setup));
+    const events = [{ type: 'calibration', atMs: 0, result: calibrationVerdict(calibration) }, { type: 'launch', atMs: 0, pid: 20 }, { type: 'screen', atMs: 0, title: 'Sign in to Cloudflare', window: 'screenshots/001-window.png', page: 'screenshots/001-page.png' },
+      { type: 'stop', atMs: 30000, result: { status: 'PASS', title: 'Sign in to Cloudflare', buttonEnabled: true, buttonVisible: true, clickAttempted: false, setupPid: 20 } },
       { type: 'complete', atMs: 31000 }, { type: 'end', atMs: 31500 }];
     writeFileSync(join(root, 'events.ndjson'), events.map(e => JSON.stringify(e)).join('\n') + '\n');
+    writeFileSync(join(root, 'stop-evidence.json'), JSON.stringify(events.find(e => e.type === 'stop').result));
+    assert.equal(finalize(root).status, 'PASS');
+    // Each negative starts from a proven green decision, not an incomplete fixture.
+    writeFileSync(join(root, 'setup-token.json'), JSON.stringify({ ...setup, sid: 'S-1-5-18' }));
+    assert.ok(finalize(root).failures.includes('E2E_TOKEN_EVIDENCE_MISMATCH'));
+    writeFileSync(join(root, 'setup-token.json'), JSON.stringify(setup));
+    writeFileSync(join(root, 'screenshots/calibration-after-button.png'), png);
+    assert.ok(finalize(root).failures.includes('E2E_CALIBRATION_CAPTURE_HASH_MISMATCH'));
+    writeFileSync(join(root, 'screenshots/calibration-after-button.png'), after);
     assert.equal(finalize(root).status, 'PASS');
     writeFileSync(join(root, 'screenshots/001-page.png'), 'not an image');
     const broken = finalize(root);

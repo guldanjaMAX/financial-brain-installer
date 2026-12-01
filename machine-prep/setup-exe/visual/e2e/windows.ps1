@@ -25,6 +25,7 @@ public static class RehearsalDesktop {
 '@
 $null = [RehearsalDesktop]::SetProcessDPIAware()
 $script:OffsetMs = 0
+Add-Type -Path (Join-Path $PSScriptRoot 'hosted-native.cs')
 
 function Set-RehearsalEnvironment([string]$ScratchHome) {
     $allow = @('PATH','PATHEXT','SystemRoot','WINDIR','COMSPEC','TEMP','TMP','SystemDrive','USERPROFILE','USERNAME','USERDOMAIN','COMPUTERNAME',
@@ -55,14 +56,23 @@ function Invoke-RehearsalPolicy([string]$Command, [string]$InputPath, [string]$S
     if ($LASTEXITCODE -ne 0) { throw 'E2E_POLICY_FAILED' }
     return ($result | ConvertFrom-Json)
 }
-function Test-NormalDesktop {
+function Test-NormalDesktop([string]$ExpectedSid, [int]$ExpectedSession) {
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
     $principal = [Security.Principal.WindowsPrincipal]::new($identity)
-    if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'E2E_MEDIUM_INTEGRITY_USER_REQUIRED' }
-    if ([RehearsalDesktop]::GetShellWindow() -eq [IntPtr]::Zero) { throw 'E2E_INTERACTIVE_EXPLORER_REQUIRED' }
-    $desktop = [RehearsalDesktop]::OpenInputDesktop(0, $false, 1)
-    if ($desktop -eq [IntPtr]::Zero) { throw 'E2E_INPUT_DESKTOP_UNAVAILABLE' }
-    $null = [RehearsalDesktop]::CloseDesktop($desktop)
+    $process = [Diagnostics.Process]::GetCurrentProcess()
+    $administrator = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    $integrity = [HostedDesktop]::Integrity($process.Handle)
+    if ($administrator -or $integrity -ne 8192) { throw 'E2E_MEDIUM_INTEGRITY_USER_REQUIRED' }
+    if ($identity.User.Value -cne $ExpectedSid) { throw 'E2E_STANDARD_USER_SID_MISMATCH' }
+    if ($process.SessionId -eq 0 -or $process.SessionId -ne $ExpectedSession) { throw 'E2E_STANDARD_USER_SESSION_MISMATCH' }
+    $station = [HostedDesktop]::Station(); $threadDesktop = [HostedDesktop]::Desktop()
+    $input = [HostedDesktop]::OpenInputDesktop(0, $false, 1)
+    if ($input -eq [IntPtr]::Zero) { throw 'E2E_INPUT_DESKTOP_UNAVAILABLE' }
+    try { $inputName = [HostedDesktop]::ObjectName($input) } finally { $null = [HostedDesktop]::CloseDesktop($input) }
+    if ($station -ine 'WinSta0' -or $threadDesktop -ine 'Default' -or $inputName -ine $threadDesktop) { throw 'E2E_INTERACTIVE_DEFAULT_DESKTOP_REQUIRED' }
+    return [ordered]@{ sid = $identity.User.Value; expectedSid = $ExpectedSid; integrityRid = $integrity;
+        administrator = $administrator; session = $process.SessionId; expectedSession = $ExpectedSession;
+        station = $station; desktop = $threadDesktop; inputDesktop = $inputName }
 }
 function Get-SetupWindow {
     $script:Setup.Refresh()
@@ -98,10 +108,7 @@ function Read-SetupSnapshot {
     }
     return [ordered]@{ elements = @($rows.ToArray()) }
 }
-function Set-SetupForeground {
-    $window = Get-SetupWindow
-    if ($null -eq $window) { throw 'E2E_SETUP_WINDOW_NOT_FOUND' }
-    $handle = $script:Setup.MainWindowHandle
+function Set-RehearsalForeground([IntPtr]$handle) {
     $null = [RehearsalDesktop]::ShowWindow($handle, 9)
     $thread = [RehearsalDesktop]::GetCurrentThreadId()
     $foregroundThread = [RehearsalDesktop]::GetWindowThreadProcessId([RehearsalDesktop]::GetForegroundWindow(), [IntPtr]::Zero)
@@ -117,6 +124,10 @@ function Set-SetupForeground {
     }
     Start-Sleep -Milliseconds 180
     if ([RehearsalDesktop]::GetForegroundWindow() -ne $handle) { throw 'E2E_SETUP_CANNOT_FOREGROUND' }
+}
+function Set-SetupForeground {
+    if ($null -eq (Get-SetupWindow)) { throw 'E2E_SETUP_WINDOW_NOT_FOUND' }
+    Set-RehearsalForeground $script:Setup.MainWindowHandle
 }
 function Save-Rectangle([Drawing.Rectangle]$Rectangle, [string]$Path) {
     if ($Rectangle.Width -lt 30 -or $Rectangle.Height -lt 30) { throw 'E2E_CAPTURE_RECTANGLE_INVALID' }
@@ -283,7 +294,7 @@ function Get-OAuthProcessSnapshot {
     return [ordered]@{ processes = @($processes.ToArray()); listeners = @($listeners.ToArray()) }
 }
 function New-ContactSheet {
-    $files = @(Get-ChildItem -LiteralPath (Join-Path $script:Output 'screenshots') -Filter '*-window.png' | Sort-Object Name)
+    $files = @(Get-ChildItem -LiteralPath (Join-Path $script:Output 'screenshots') -Filter '*.png' | Where-Object { $_.Name -like '*-window.png' -or $_.Name -like 'calibration-*-button.png' } | Sort-Object Name)
     if ($files.Count -eq 0) { return }
     $width = 420; $height = 340; $columns = 3
     $sheet = [Drawing.Bitmap]::new(($width * $columns), ($height * [int][Math]::Ceiling($files.Count / [double]$columns)))
@@ -304,4 +315,47 @@ function New-ContactSheet {
         }
         $sheet.Save((Join-Path $script:Output 'contact-sheet.png'), [Drawing.Imaging.ImageFormat]::Png)
     } finally { $font.Dispose(); $graphics.Dispose(); $sheet.Dispose() }
+}
+
+function Copy-SetupLogs([DateTime]$started) {
+    # Exact paths from SetupHelp.cs: preview launch logs prefer ProgramData,
+    # then LocalAppData; the interruption note is a metadata-only local record.
+    # Never collect browser profiles, kit caches, manifests or credential stores.
+    $logs = Join-Path $script:Output 'logs'
+    $null = New-Item -ItemType Directory -Path $logs -Force
+    $locations = @(
+        @{ label = 'local'; path = (Join-Path $env:LOCALAPPDATA ('FinancialBrainSetup/test-logs/' + $env:USERNAME)) },
+        @{ label = 'common'; path = (Join-Path $env:PROGRAMDATA ('FinancialBrain/test-logs/' + $env:USERNAME)) }
+    )
+    $inventory = New-Object 'System.Collections.Generic.List[object]'
+    foreach ($location in $locations) {
+        $found = @()
+        if (Test-Path -LiteralPath $location.path) {
+            $found = @(Get-ChildItem -LiteralPath $location.path -Filter 'launcher-*.log' -File |
+                Where-Object { $_.LastWriteTimeUtc -ge $started -and -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) })
+        }
+        foreach ($file in $found) { Copy-Item -LiteralPath $file.FullName -Destination (Join-Path $logs ($location.label + '-' + $file.Name)) }
+        $inventory.Add([ordered]@{ source = ($location.label + '-preview-launcher-logs'); copied = $found.Count })
+    }
+    $note = Join-Path $env:LOCALAPPDATA 'FinancialBrainSetup/interrupted-setup-v1.txt'
+    if ((Test-Path -LiteralPath $note) -and (Get-Item -LiteralPath $note).LastWriteTimeUtc -ge $started) {
+        Copy-Item -LiteralPath $note -Destination (Join-Path $logs 'interrupted-setup-v1.txt')
+    }
+    Write-RehearsalJson (Join-Path $logs 'inventory.json') ([ordered]@{ entries = @($inventory.ToArray());
+        note = 'Launcher file logs exist only in preview builds. No raw CLI transcript or browser profile is uploaded.' })
+}
+
+function Add-RehearsalFailure($Record, [string]$Fallback) {
+    $event = [ordered]@{ type = 'failure'; code = $Fallback; exceptionType = $Record.Exception.GetType().FullName }
+    $errorObject = $Record.Exception
+    while ($null -ne $errorObject) {
+        if ($errorObject.Message -cmatch '^E2E_[A-Z0-9_]+$') { $event.code = $errorObject.Message }
+        if ($errorObject -is [ComponentModel.Win32Exception]) {
+            $event.nativeErrorCode = $errorObject.NativeErrorCode
+            # Keep only our static stage marker; never emit arbitrary exception text.
+            if ($errorObject.Message -cmatch 'E2E_NATIVE_[A-Z_]+') { $event.nativeStage = $Matches[0] }
+        }
+        $errorObject = $errorObject.InnerException
+    }
+    Add-RehearsalEvent $event
 }
