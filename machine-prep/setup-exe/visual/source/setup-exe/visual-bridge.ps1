@@ -119,8 +119,9 @@ function Invoke-VisualClaudeReadiness([string]$Claude) {
         return
     }
 }
-function Invoke-InstallerDoctor([string]$Node,[string]$Brain,[string]$Manifest,[int]$TimeoutMilliseconds=120000) {
+function Invoke-InstallerDoctor([string]$Node,[string]$Brain,[string]$Manifest,[int]$TimeoutMilliseconds=600000) {
     Import-VisualClaudeProcess
+    $deferredTimeoutRetries=0
     while ($true) {
         $deferred=$env:BRAIN_SETUP_CLAUDE_DEFERRED -ceq '1'
         if (-not $deferred) { Write-VisualClaudeStatus 'doctor' 'running' }
@@ -131,6 +132,13 @@ function Invoke-InstallerDoctor([string]$Node,[string]$Brain,[string]$Manifest,[
             if ($deferred) { Write-VisualClaudeStatus 'doctor' 'paused' 'setup-paused' }
             else { Write-VisualClaudeStatus 'doctor' 'verified' }
             return
+        }
+        # Cold machine checks can outlast the allowance. Retry the deferred local
+        # check once; a failed check or a second timeout still blocks preparation.
+        if ($deferred -and $result -ceq 'timeout' -and $deferredTimeoutRetries -lt 1) {
+            $deferredTimeoutRetries++
+            Write-Host ($attempt.DiagnosticLine.Replace('Engine stop ','Engine pending '))
+            continue
         }
         if ($deferred -or $result -cnotin @('timeout','claude-pending')) {
             Write-Host $attempt.DiagnosticLine

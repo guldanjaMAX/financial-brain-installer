@@ -211,6 +211,8 @@ internal static class NativeRecovery
             case "active-close": return "Setup is pausing. Keep this window open while the current operation reaches a safe stopping point.";
             case "engine-exited": return "Setup stopped. Send the note if you need help checking where to continue.";
             case "control-lost": return "Setup lost track of its helper. Try again";
+            case "tools-timeout": return "Checking setup tools took longer than 10 minutes per attempt. Try again to check saved progress.";
+            case "setup-interrupted": return "Setup was interrupted. Try again to check saved progress.";
             case "claude-checkup-failed": return "Setup could not complete the Claude checkup. Get help to continue.";
             case "claude-sign-in-failed": return "Setup could not verify your Claude sign-in. Get help to continue.";
             case "first-files-timeout": return "Your first files were still being checked after 15 minutes. Setup paused. Open the help note with your installer before continuing; this does not mean your files are ready.";
@@ -246,7 +248,7 @@ internal static class NativeRecovery
             if (retry == null)
                 AddLabel(surface, starting ? "Opening Setup" : claudeIssue ? "Get help" : "Setup needs attention", 26, true);
             var instruction = AddLabel(surface, starting ? "Setup is checking the components it needs. The setup page will open here." :
-                retry == null ? Instruction(detail ?? reason) : Instruction("control-lost"), retry == null ? 16 : 26, retry != null);
+                stop != null && stop.Check == "tools-timeout" ? Instruction("tools-timeout") : Instruction(detail ?? reason), retry == null ? 16 : 26, retry != null);
             instruction.Name = "RecoveryInstruction";
             LinkLabel viewNote = null;
             int helpStart = surface.Controls.Count;
