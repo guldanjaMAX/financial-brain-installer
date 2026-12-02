@@ -14,9 +14,13 @@
   });
   const CODE = /^[a-z0-9][a-z0-9.:_-]{0,119}$/;
   const code = value => (typeof value === 'string' && CODE.test(value) ? value : 'unlisted');
+  // Setup's own finish checker retries every 10 s for up to 10 minutes and can still raise the
+  // answer.check prompt from the finish page. Wait that whole window plus a 2-minute margin.
+  const FINISH_CHECK_WAIT_MS = 12 * 60 * 1000;
 
   function start({accountId, slug}, api = global) {
     let pending = null, preview = null, done = false, collected = false, lastStep = 'none', waitingSince = 0;
+    let finishWaitUntil = 0, finishState = '';
     const sent = new Set(), actions = [];
     const doc = api.document, bridge = api.chrome.webview;
     function finish(pass, reason, cardText = '') {
@@ -47,6 +51,7 @@
     }
     function tick() {
       if (done) return;
+      if (finishWaitUntil && !pending && api.Date.now() > finishWaitUntil) return finish(false, 'finish-checks-overdue:' + finishState);
       if (pending?.key === 'answer.check') {
         // The actual prompt, presentation binding and visible five-part card must all agree.
         if (!preview || preview.run !== pending.run || preview.binding !== pending.binding ||
@@ -86,8 +91,14 @@
         if (['stop', 'first-check-stop'].includes(message.event.step)) finish(false, 'engine-stop');
       } else if (message?.type === 'operation-open' && ['cloudflare', 'claude'].includes(message.provider ?? message.view))
         finish(false, 'browser-sign-in-requested:' + (message.provider ?? message.view)); // test mode must not need a person
-      else if (message?.type === 'installation-finish')
-        finish(false, 'finish-without-answer:connection-' + code(message.connection) + ':files-' + code(message.files));
+      else if (message?.type === 'installation-finish') {
+        finishState = 'connection-' + code(message.connection) + ':files-' + code(message.files);
+        // "Setup saved; checks remain": Setup is still checking and may still show the answer card.
+        if (message.checks === 'checking' && !message.answerReceipt) {
+          if (!finishWaitUntil) finishWaitUntil = api.Date.now() + FINISH_CHECK_WAIT_MS;
+        } else if (message.checks === 'timeout') finish(false, 'finish-checks-timeout:' + finishState); // Setup gave up
+        else finish(false, 'finish-without-answer:' + finishState);
+      }
       else if (message?.type === 'host-lost') finish(false, 'host-lost');
     });
     const timer = api.setInterval(tick, 100);

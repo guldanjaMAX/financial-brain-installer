@@ -72,6 +72,32 @@ test('Finish without the answer card fails with the connection and files states'
  const f=fixture();f.emit({type:'installation-finish',connection:'loading',files:'skipped'});
  assert.equal(f.messages[0].reason,'finish-without-answer:connection-loading:files-skipped');assert.ok(codeShape.test(f.messages[0].reason));
 });
+const checking={type:'installation-finish',connection:'verified',files:'skipped',answerReceipt:null,checks:'checking',fileCount:null};
+test('"Setup saved; checks remain" waits through Setup\'s own checks and passes on the later answer card',()=>{
+ const f=fixture();f.emit({type:'event',event:{step:'sources'}});f.emit(checking);f.driver.tick();
+ f.clock.now=9*60*1000;f.emit(checking);f.driver.tick();assert.equal(f.messages.length,0);assert.equal(f.driver.done,false);
+ f.emit(prompt);f.emit(preview);f.setCard(preview);f.driver.tick();
+ assert.equal(f.messages.length,1);assert.equal(f.messages[0].pass,true);assert.deepEqual(f.clicks,[]);
+});
+test('Setup giving up on its finish checks stops with Setup\'s own reason and the last step',()=>{
+ const f=fixture();f.emit({type:'event',event:{step:'sources'}});f.emit(checking);f.driver.tick();assert.equal(f.messages.length,0);
+ f.clock.now=10*60*1000;f.emit({...checking,checks:'timeout'});
+ assert.equal(f.messages[0].pass,false);assert.equal(f.messages[0].reason,'finish-checks-timeout:connection-verified:files-skipped:at:sources');
+ assert.ok(codeShape.test(f.messages[0].reason));
+});
+test('finish checks that never report back stop only after the 10-minute window plus margin',()=>{
+ const f=fixture();f.emit(checking);f.clock.now=12*60*1000;f.driver.tick();assert.equal(f.messages.length,0);
+ f.clock.now=12*60*1000+1;f.driver.tick();
+ assert.equal(f.messages[0].reason,'finish-checks-overdue:connection-verified:files-skipped');
+});
+test('an answer card raised during finish checks is never cut off by the finish wait',()=>{
+ const f=fixture();f.emit(checking);f.emit(prompt);f.emit(preview);f.clock.now=30*60*1000;f.driver.tick();
+ assert.equal(f.messages.length,0);f.setCard(preview);f.driver.tick();assert.equal(f.messages[0].pass,true);
+});
+test('a finish with checks waiting (nothing left to check) still fails as finish-without-answer',()=>{
+ const f=fixture();f.emit({...checking,connection:'loading',checks:'waiting'});
+ assert.equal(f.messages[0].reason,'finish-without-answer:connection-loading:files-skipped');
+});
 for(const provider of ['cloudflare','claude'])test('a browser sign-in request fails the unattended run: '+provider,()=>{
  const f=fixture();f.emit({type:'operation-open',provider,view:provider,operation:'o',mode:'browser'});
  assert.equal(f.messages[0].pass,false);assert.equal(f.messages[0].reason,'browser-sign-in-requested:'+provider);
