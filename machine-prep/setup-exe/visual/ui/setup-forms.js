@@ -511,7 +511,8 @@
       view: signedIn ? 'claude-signed-in' : active.view === 'claude' ? 'working' : verified ? 'foreground-return' : 'provider-paused', reason: message.reason,
       claudeAttempt: null, claudeActionSent: false, claudeSignedIn: active.view === 'claude' ? signedIn : state.claudeSignedIn,
       cloudflareIssue: active.view === 'cloudflare' && !verified ?
-        (message.result === 'expired' ? 'timed-out' : message.reason) : state.cloudflareIssue };
+        (message.result === 'expired' ? 'timed-out' : message.reason) : state.cloudflareIssue,
+      googleCancelled: active.provider === 'google' ? message.result === 'cancelled' : state.googleCancelled };
   }
 
   function control(state, message) {
@@ -570,11 +571,16 @@
     if (message.type === 'submit') return message.v === 2 ? submit(state, message) : state;
     if (message.v === 2) return control(state, message);
     switch (message.type) {
-      case 'retry-draft':
-        if (!fields(message, {type: oneOf('retry-draft'), run: id, choices}) || message.run !== state.boot.run ||
+      case 'retry-draft': {
+        const restored = Object.hasOwn(message, 'selectedFolder');
+        if (!fields(message, {type: oneOf('retry-draft'), run: id, choices,
+              ...(restored ? { selectedFolder: nullable(value => fields(value, { selectionId: id, label })) } : {}) }) || message.run !== state.boot.run ||
             state.view !== 'opening' || state.lease || state.retryDraft || message.choices.revision !== 1 ||
-            message.choices.folderSelection.mode !== 'skip') return pause(state);
-        return {...state, retryDraft: snapshot(message.choices)};
+            (!restored && message.choices.folderSelection.mode !== 'skip') || (message.selectedFolder &&
+              (message.choices.folderSelection.mode !== 'selected' ||
+               message.selectedFolder.selectionId !== message.choices.folderSelection.selectionId))) return pause(state);
+        return {...state, retryDraft: snapshot(message.choices), selectedFolder: message.selectedFolder ? snapshot(message.selectedFolder) : null};
+      }
       case 'collect': return collect(state, message);
       case 'pick-folder': {
         const localChoice = state.view === 'choices' && !state.pending && !state.collection.submitted &&
@@ -827,8 +833,10 @@
     const saved = state.collection.draft;
     const busy = !!state.collection.submitted;
     const model = saved?.answerModel ?? 'paid-requested';
-    const folderChoice = state.retryDraft ? null : saved?.folderSelection.mode;
-    return `${state.retryDraft ? text('Your name and options were kept for this retry. Choose your folder again, then review your choices.', 'detail') : ''}<form data-form="choices" novalidate><fieldset${busy ? ' disabled' : ''}><legend class="sr-only">Setup choices</legend>
+    const folderChoice = saved?.folderSelection.mode;
+    const invalidFolder = state.retryDraft && folderChoice === 'selected' && !state.selectedFolder;
+    return `${state.retryDraft ? text(invalidFolder ? 'Your saved folder is no longer available. Choose your folder again, then review your choices.' :
+      'Your saved choices are selected below. Review your choices to continue.', 'detail') : ''}<form data-form="choices" novalidate><fieldset${busy ? ' disabled' : ''}><legend class="sr-only">Setup choices</legend>
       <div class="choice-grid"><div class="choice-fields"><div>${input('displayName', 'Brain name', saved?.displayName, 'required maxlength="256"')}</div>
       <div>${input('slug', 'Short name', saved?.slug, 'required maxlength="41" aria-describedby="slug-hint"')}
       <p id="slug-hint" class="detail">In your web address. Lowercase letters, numbers or hyphens.</p></div>
@@ -1087,10 +1095,31 @@
   function render(state, catalogue) {
     const key = viewKey(state);
     let screen = Object.hasOwn(catalogue, key) ? catalogue[key] : catalogue.paused;
+    // These pages retain their existing reducer/host actions. No new retry or reconnect policy.
+    if (!state.pending && !state.operation && !state.fault && ['network', 'paused', 'native-recovery', 'resume-review'].includes(key)) {
+      const network = key === 'network', welcome = key === 'resume-review';
+      const eyebrow = network ? 'WAITING FOR YOUR CONNECTION' : welcome ? 'WELCOME BACK' : 'PAUSED';
+      const headline = network ? "You're offline for a moment" : welcome ? "Let's pick up where you left off" : "Something didn't go as planned";
+      const instruction = network ? 'Check your internet connection and keep Setup open.' : welcome ?
+        'Setup is checking where to continue before starting again.' : 'Setup paused. Review a help note with the team to check the next step.';
+      const saved = welcome ? 'Saved steps will be checked before Setup continues.' :
+        'Setup will check completed steps before continuing. This pause does not confirm that setup is complete.';
+      const action = network || welcome ? '<div class="recovery-wait" role="status"><span class="recovery-spinner" aria-hidden="true"></span>' +
+        (network ? 'Waiting for your connection…' : 'Checking saved steps…') + '</div>' :
+        '<div class="actions">' + button('Send help note to the team', 'help-panel', 'primary', 'button', !state.boot) + '</div>';
+      return '<div class="recovery-page">' + screenFrame('<div class="screen-top"><p id="actor" class="actor">' + eyebrow + '</p></div>' +
+        '<h1 id="screen-title" tabindex="-1">' + escape(headline) + '</h1><p id="screen-instruction" class="essential">' + instruction + '</p>' +
+        '<div class="recovery-saved"><span aria-hidden="true">ⓘ</span><p>' + saved + '</p></div>' + action +
+        '<p id="form-error" class="error" role="alert" tabindex="-1" hidden></p><p id="submission-status" class="detail" role="status"></p>', '') + '</div>';
+    }
     if (key === 'finish' && state.proof.type === 'installation-finish' && state.proof.answerReceipt === null)
       screen = { ...screen, title: 'Setup saved; checks remain' };
     if (key === 'cloudflare.account' && onlyCloudflareAccount(state.pending.context))
       screen = { ...screen, title: 'Confirm your Cloudflare account', now: 'Confirm that this account should own your Brain.' };
+    if (key === 'google.choice' && state.googleCancelled)
+      screen = { ...screen, title: 'Google sign-in was cancelled',
+        now: 'Try again when you are ready, or connect Google later. Close the cancelled sign-in page in your browser.',
+        actions: { ...screen.actions, open: 'Try again', later: 'Connect Google later' } };
     if (key === 'model-wait' && state.modelState === 'verified')
       screen = { ...screen, actor: 'setup', title: 'Claude by Anthropic is ready', now: 'Setup verified that Claude can write and check answers.' };
     let body = '';
@@ -1148,7 +1177,9 @@
       body += `<div class="actions">${button('Get help', 'help-panel', 'primary', 'button', !state.boot)}</div>`;
     const publisherBlocked = key === 'windows.ready' && !state.pending.context.publisherVerified;
     const modelVerified = key === 'model-wait' && state.modelState === 'verified';
-    const visual = publisherBlocked || modelVerified ? '' : finishItems || global.SetupPopupLoops?.markup(key) || handoffGuide(key);
+    const pictures = global.SetupPopupLoops?.markup(key, screen.previewPictures);
+    const visual = publisherBlocked || modelVerified ? '' : finishItems ||
+      (pictures ? pictures + (key === 'model-open' || key === 'model-wait' ? handoffGuide(key) : '') : handoffGuide(key));
     const error = state.error ? errorCopy[state.error] : '';
     const instruction = instructionFor(state, screen);
     const note = screen.next && (screen.next !== 'Pause sharing and remote control before private approvals.' || !state.assisted) ?
@@ -1163,10 +1194,10 @@
       `<p id="form-error" class="error" role="alert" tabindex="-1"${error ? '' : ' hidden'}>${escape(error)}</p>` +
       `${body}${finishNext}${preworkPanel(state)}${support ? `<div class="step-links">${support}</div>` : ''}` +
       `<p id="submission-status" class="detail" role="status">${escape(submissionStatus(state))}</p>`, visual,
-      finishItems ? 'Remaining setup' : 'What to look for');
+      finishItems ? 'Remaining setup' : 'What you’ll see');
   }
 
-  function screenFrame(content, visual, label = 'What to look for') {
+  function screenFrame(content, visual, label = 'What you’ll see') {
     return `<div class="screen-frame"><div class="screen-content">${content}</div>${visual ?
       `<aside class="handoff-visual" aria-label="${label}">${visual}</aside>` : ''}</div>`;
   }

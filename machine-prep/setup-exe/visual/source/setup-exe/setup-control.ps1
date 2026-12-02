@@ -264,7 +264,7 @@ function Stop-SetupControl {
     $script:SetupWireFailed=$true
     throw 'SETUP_CONTROL_PAUSED'
 }
-function Get-SetupWire {
+function Get-SetupWire([int]$CancelledChild=0) {
     if (-not (Test-VisualSession)) { throw 'SETUP_CONTROL_NOT_VISUAL' }
     if ($script:SetupWireFailed) { throw 'SETUP_CONTROL_PAUSED' }
     if ($null -ne $script:SetupWire) { return $script:SetupWire }
@@ -284,12 +284,23 @@ function Get-SetupWire {
         $pipe.Connect(10000)
         Send-SetupFrame $pipe @{v=2;type='hello';run=$run;build=$build;catalog=$catalog;producer='kit'}
         $hello=Read-SetupFrame $pipe $clock
+        $cancelled=$false
+        if ($hello.type -ceq 'producer-cancelled') {
+            if (-not (Test-SetupShape $hello @('v','type','run','build','catalog','provider','pid')) -or
+                -not (Test-SetupInteger $hello.v 2 2) -or -not (Test-SetupInteger $hello.pid) -or
+                $hello.run -cne $run -or $hello.build -cne $build -or $hello.catalog -cne $catalog -or
+                $hello.provider -cne 'google' -or $CancelledChild -le 0 -or $hello.pid -ne $CancelledChild) {
+                throw 'SETUP_CONTROL_CANCELLATION'
+            }
+            $cancelled=$true
+            $hello=Read-SetupFrame $pipe $clock
+        }
         if (-not (Test-SetupShape $hello @('v','type','run','build','catalog','lease','nextSeq')) -or
             -not (Test-SetupInteger $hello.v 2 2) -or $hello.type -cne 'hello-ack' -or
             $hello.run -cne $run -or $hello.build -cne $build -or $hello.catalog -cne $catalog -or
             -not (Test-SetupId $hello.lease) -or -not (Test-SetupInteger $hello.nextSeq)) { throw 'SETUP_CONTROL_NEGOTIATION' }
         $script:SetupWireRun=$run
-        $script:SetupWire=@{pipe=$pipe;run=$run;lease=$hello.lease;nextSeq=$hello.nextSeq}
+        $script:SetupWire=@{pipe=$pipe;run=$run;lease=$hello.lease;nextSeq=$hello.nextSeq;cancelledChild=$cancelled}
         return $script:SetupWire
     } catch {
         if ($null -ne $pipe) { $pipe.Dispose() }
@@ -305,35 +316,41 @@ function Write-SetupHeartbeat {
 }
 function Invoke-SetupControlChild([string]$Node,[string[]]$Arguments) {
     if ($script:SetupWireBusy) { throw 'SETUP_CONTROL_BUSY' }
-    $wire=Get-SetupWire
-    $startup=[Diagnostics.ProcessStartInfo]::new()
-    $startup.FileName=$Node
-    $startup.Arguments=@($Arguments | ForEach-Object { ConvertTo-FirstFilesNativeArgument $_ }) -join ' '
-    $startup.UseShellExecute=$false
-    $startup.CreateNoWindow=$true
-    $startup.RedirectStandardInput=$true
-    $startup.RedirectStandardOutput=$true
-    $startup.RedirectStandardError=$true
-    $startup.StandardOutputEncoding=[Text.UTF8Encoding]::new($false,$true)
-    $child=[Diagnostics.Process]::Start($startup)
-    try {
-        $output=$child.StandardOutput.ReadToEndAsync()
-        $errors=$child.StandardError.ReadToEndAsync()
-        Send-SetupFrame $wire.pipe @{v=2;type='producer-handoff';run=$wire.run;lease=$wire.lease;pid=$child.Id}
-        $ack=Read-SetupFrame $wire.pipe ([Diagnostics.Stopwatch]::StartNew())
-        if (-not (Test-SetupShape $ack @('v','type','run','lease','pid')) -or $ack.v -ne 2 -or
-            $ack.type -cne 'producer-handoff-ack' -or $ack.run -cne $wire.run -or
-            $ack.lease -cne $wire.lease -or $ack.pid -ne $child.Id) { throw 'SETUP_CONTROL_HANDOFF' }
-        $child.StandardInput.Write('1')
-        $child.StandardInput.Close()
-        $child.WaitForExit()
-        $null=$errors.GetAwaiter().GetResult()
-        $script:NativeExit=$child.ExitCode
-        Close-SetupControl
-        Assert-SetupControlLive
-        $output.GetAwaiter().GetResult()
-    } catch { Stop-SetupControl }
-    finally { $child.Dispose() }
+    while ($true) {
+        $wire=Get-SetupWire
+        $startup=[Diagnostics.ProcessStartInfo]::new()
+        $startup.FileName=$Node
+        $startup.Arguments=@($Arguments | ForEach-Object { ConvertTo-FirstFilesNativeArgument $_ }) -join ' '
+        $startup.UseShellExecute=$false
+        $startup.CreateNoWindow=$true
+        $startup.WindowStyle=[Diagnostics.ProcessWindowStyle]::Hidden
+        $startup.RedirectStandardInput=$true
+        $startup.RedirectStandardOutput=$true
+        $startup.RedirectStandardError=$true
+        $startup.StandardOutputEncoding=[Text.UTF8Encoding]::new($false,$true)
+        $child=[Diagnostics.Process]::Start($startup)
+        try {
+            $output=$child.StandardOutput.ReadToEndAsync()
+            $errors=$child.StandardError.ReadToEndAsync()
+            Send-SetupFrame $wire.pipe @{v=2;type='producer-handoff';run=$wire.run;lease=$wire.lease;pid=$child.Id}
+            $ack=Read-SetupFrame $wire.pipe ([Diagnostics.Stopwatch]::StartNew())
+            if (-not (Test-SetupShape $ack @('v','type','run','lease','pid')) -or $ack.v -ne 2 -or
+                $ack.type -cne 'producer-handoff-ack' -or $ack.run -cne $wire.run -or
+                $ack.lease -cne $wire.lease -or $ack.pid -ne $child.Id) { throw 'SETUP_CONTROL_HANDOFF' }
+            $child.StandardInput.Write('1')
+            $child.StandardInput.Close()
+            $child.WaitForExit()
+            $null=$errors.GetAwaiter().GetResult()
+            $script:NativeExit=$child.ExitCode
+            Close-SetupControl
+            $wire=Get-SetupWire $child.Id
+            # Only the broker's receipt for this exact child permits retry. Discard
+            # cancelled output/exit status; the new operation asks Google choice again.
+            if ($wire.cancelledChild) { continue }
+            return $output.GetAwaiter().GetResult()
+        } catch { Stop-SetupControl }
+        finally { $child.Dispose() }
+    }
 }
 function Test-SetupReply($Prompt,$Reply) {
     if (-not (Test-SetupShape $Reply @('v','type','run','lease','seq','request','key','revision','binding','action','value')) -or

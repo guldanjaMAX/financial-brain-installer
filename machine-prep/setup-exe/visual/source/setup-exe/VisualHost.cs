@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -79,6 +79,7 @@ public sealed class VisualHost : Form
         if (!fixtureOnly)
             stopJournal = new SetupStopJournal(Environment.GetEnvironmentVariable("LOCALAPPDATA"), typeof(VisualHost).Module.ModuleVersionId);
         Text = "Financial Brain Setup";
+        try { Icon = System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
         MaximumSize = new Size(4096, 4096);
         var work = Screen.PrimaryScreen.WorkingArea;
         Size = new Size(Math.Min(work.Width, 1120), Math.Min(work.Height, 800));
@@ -158,7 +159,11 @@ public sealed class VisualHost : Form
                 using (var sha = SHA256.Create()) catalogHash = ControlJson.Hex(sha.ComputeHash(bytes));
                 catalogue = ControlJson.Parse(ControlJson.Utf8.GetString(bytes));
                 contract = ControlJson.Parse(File.ReadAllText(Path.Combine(root, "contracts", "setup-control-v2.json"), ControlJson.Utf8));
+                var previousOnboarding = onboarding;
                 onboarding = new SetupOnboarding(build, catalogHash);
+                var draftSource = previousOnboarding ?? onboarding;
+                retryDraft = draftSource.RetryDraft();
+                selected = draftSource.RetryFolder;
                 prework = new SetupPrework(onboarding.Run, SetupPrework.CheckHelloAsync, SetupPrework.OpenOfficialPage);
                 ControlJson.Require(ControlJson.Enum(catalogue["protocol"], "setup-control/2") && ControlJson.Integer(catalogue["schema"], 2, 2), "CONTROL_CATALOGUE");
                 syncFolders = await Task.Run(() => SyncFolders.Find());
@@ -196,8 +201,10 @@ public sealed class VisualHost : Form
                     if (args.IsSuccess && core.Source == Origin + "index.html") {
                         Send(fixtureOnly ? (object)new { type = "boot", flow = flow, preview = true } :
                             onboarding.Boot(flow, catalogue, contract));
+                        if (!fixtureOnly) SendSavedProgress();
                         if (!fixtureOnly && retryDraft != null) {
-                            Send(new { type = "retry-draft", run = onboarding.Run, choices = retryDraft });
+                            Send(new { type = "retry-draft", run = onboarding.Run, choices = retryDraft,
+                                selectedFolder = selected == null ? null : ControlJson.Obj("selectionId", selected.Id, "label", selected.Label) });
                             retryDraft = null;
                         }
                         if (!fixtureOnly && syncFolders.Count != 0)
@@ -807,6 +814,12 @@ public sealed class VisualHost : Form
             retryApproved ? web : null, exit, tail, stop, stopJournal.Failed);
     }
 
+    private void SendSavedProgress()
+    {
+        Send(new { type = "saved-progress", run = onboarding.Run,
+            completed = NativeSetupProgress.CompletedSteps(Environment.GetEnvironmentVariable("LOCALAPPDATA")) });
+    }
+
     private async void RetrySetup()
     {
         if (IsDisposed || !recovering || ownership.Active) return;
@@ -818,7 +831,6 @@ public sealed class VisualHost : Form
             catch (IOException) { approved = false; }
             catch (UnauthorizedAccessException) { approved = false; }
         }
-        if (!approved) retryDraft = onboarding == null ? null : onboarding.RetryDraft();
         try { ClearEngine(); }
         catch (IOException) { attemptStop = SetupStop.ForRecovery("progress-io"); ShowRecovery(); return; }
         catch (UnauthorizedAccessException) { attemptStop = SetupStop.ForRecovery("progress-io"); ShowRecovery(); return; }
@@ -839,6 +851,7 @@ public sealed class VisualHost : Form
             for (int i = Controls.Count - 1; i >= 0; i--)
                 if (Controls[i] != web) Controls[i].Dispose();
             web.Show();
+            SendSavedProgress();
             ownership.Ready();
             engineCycle = StartEngine();
             await engineCycle;
@@ -1137,7 +1150,7 @@ internal sealed class WebViewProviderWindow : IProviderWindow, IProviderControls
     private readonly Form host;
     private readonly string root;
     private readonly Action<Action> dispatch;
-    private TableLayoutPanel surface;
+    private Panel surface;
     private SetupForeground foreground;
     private Uri browserUri;
     private readonly Func<Uri, bool> browserLauncher;
@@ -1163,41 +1176,55 @@ internal sealed class WebViewProviderWindow : IProviderWindow, IProviderControls
                         return;
                     }
                 }
-                surface = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 3, ColumnCount = 1 };
-                surface.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-                surface.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-                surface.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-                var title = new Label { Text = capability.Mode == "browser" ?
-                    "Complete this step in your browser, then return to Financial Brain Setup. If the browser is behind this window, use Alt+Tab or its taskbar icon. Keep Setup open." :
-                    "Complete this provider step here. Setup will check the result.", AutoSize = true, Padding = new Padding(8) };
-                title.Font = new Font(SystemFonts.MessageBoxFont.FontFamily, 16);
-                surface.SizeChanged += delegate { title.MaximumSize = new Size(Math.Max(160, surface.ClientSize.Width - 32), 0); };
-                title.MaximumSize = new Size(Math.Max(160, host.ClientSize.Width - 32), 0);
-                var cancel = NativeRecovery.Button(uri == null ? "Cancel sign-in" : "Cancel and return to Setup");
-                cancel.Click += delegate { if (Cancel != null) Cancel(); };
-                if (uri == null)
-                    title.Text = "Finish signing in and choose Allow in Cloudflare. Setup will check which accounts are available. If you closed the browser, cancel sign-in to try again.";
-                surface.Controls.Add(title, 0, 0); surface.Controls.Add(cancel, 0, 1);
-                if (capability.Provider == "google") title.Text += " If Google says access is blocked or administrator approval is needed, choose Cancel and return to Setup. Your Workspace administrator can review the app with your installer.";
-                if (capability.View == "plan") title.Text += " Selected account: " + capability.AccountLabel + ". Check that the browser shows this same account and Workers Paid for it; a website plan is separate.";
-                host.Controls.Add(surface);
-                surface.BringToFront();
                 if (capability.Mode == "browser" && uri != null) {
-                    title.Text = "Setup could not open your browser. Open it again, or copy the sign-in link and paste it into your browser on this PC. Keep Setup open.";
-                    var actions = new FlowLayoutPanel { AutoSize = true };
-                    var reopen = NativeRecovery.Button("Open browser again");
-                    var copy = NativeRecovery.Button("Copy link");
-                    reopen.Click += delegate { title.Text = Control("reopen") ?
-                        "Finish this step in your browser, then return to Setup. Opening the browser does not verify sign-in." :
-                        "Setup still could not open your browser. Copy the link and paste it into your browser on this PC, or cancel to get help."; };
-                    copy.Click += delegate { title.Text = Control("copy-link") ?
-                        "Link copied. Paste it into your browser on this PC. Keep Setup open." :
-                        "Setup could not copy the link. Try opening the browser again, or cancel to get help."; };
-                    actions.Controls.Add(reopen); actions.Controls.Add(copy);
-                    surface.Controls.Add(actions, 0, 2);
-                } else if (uri != null) {
+                    var browserPage = RecoveryPage.For("browser-dispatch-failed");
+                    if (capability.Provider == "google") browserPage.Saved += " If Google blocks access, cancel sign-in and ask your Workspace administrator to review the app.";
+                    if (capability.View == "plan") browserPage.Saved += " Selected account: " + capability.AccountLabel + ". Check the same account and Workers Paid plan in your browser; a website plan is separate.";
+                    var recovery = new RecoveryPagePanel(browserPage);
+                    surface = recovery;
+                    recovery.Primary.Name = "ProviderReopen";
+                    recovery.Secondary.Name = "ProviderCopyLink";
+                    recovery.Primary.Click += delegate {
+                        recovery.Instruction.Text = Control("reopen") ?
+                            "Finish this step in your browser, then return to Setup. Opening the browser does not verify sign-in." :
+                            "Setup could not open your browser. Copy the sign-in link and paste it into a browser on this PC.";
+                        recovery.PerformLayout();
+                    };
+                    recovery.Secondary.LinkClicked += delegate {
+                        recovery.Instruction.Text = Control("copy-link") ?
+                            "Link copied. Paste it into a browser on this PC. Keep Setup open." :
+                            "Setup could not copy the link. Try opening the sign-in page again.";
+                        recovery.PerformLayout();
+                    };
+                    // Retain the existing cancellation action as a quiet top-right affordance.
+                    var cancel = new LinkLabel { Text = "Cancel sign-in", Name = "ProviderCancel", AutoSize = true,
+                        Anchor = AnchorStyles.Top | AnchorStyles.Right, LinkColor = RecoveryPagePanel.Muted };
+                    cancel.LinkClicked += delegate { if (Cancel != null) Cancel(); };
+                    recovery.Controls.Add(cancel);
+                    recovery.Layout += delegate { cancel.Location = new Point(recovery.ClientSize.Width - cancel.Width - 24, 110); };
+                    host.Controls.Add(surface);
+                    surface.BringToFront();
+                } else {
+                    surface = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 3, ColumnCount = 1 };
+                    var providerPanel = (TableLayoutPanel)surface;
+                    providerPanel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+                    providerPanel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+                    providerPanel.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+                    var title = new Label { Text = uri == null ?
+                        "Finish signing in and choose Allow in Cloudflare. Setup will check which accounts are available. If you closed the browser, cancel sign-in to try again." :
+                        "Complete this provider step here. Setup will check the result.", AutoSize = true, Padding = new Padding(8) };
+                    title.Font = new Font(SystemFonts.MessageBoxFont.FontFamily, 16);
+                    surface.SizeChanged += delegate { title.MaximumSize = new Size(Math.Max(160, surface.ClientSize.Width - 32), 0); };
+                    title.MaximumSize = new Size(Math.Max(160, host.ClientSize.Width - 32), 0);
+                    var cancel = NativeRecovery.Button(uri == null ? "Cancel sign-in" : "Cancel and return to Setup");
+                    cancel.Click += delegate { if (Cancel != null) Cancel(); };
+                    if (capability.Provider == "google") title.Text += " If Google says access is blocked or administrator approval is needed, choose Cancel and return to Setup. Your Workspace administrator can review the app with your installer.";
+                    if (capability.View == "plan") title.Text += " Selected account: " + capability.AccountLabel + ". Check that the browser shows this same account and Workers Paid for it; a website plan is separate.";
+                    providerPanel.Controls.Add(title, 0, 0); providerPanel.Controls.Add(cancel, 0, 1);
+                    host.Controls.Add(surface); surface.BringToFront();
+                    if (uri == null) { done.TrySetResult(true); return; }
                     var view = new WebView2 { Dock = DockStyle.Fill };
-                    surface.Controls.Add(view, 0, 2);
+                    providerPanel.Controls.Add(view, 0, 2);
                     var environment = await CoreWebView2Environment.CreateAsync(null, Path.Combine(root, "provider-profile", Guid.NewGuid().ToString("N")));
                     cancellation.ThrowIfCancellationRequested();
                     var options = environment.CreateCoreWebView2ControllerOptions();

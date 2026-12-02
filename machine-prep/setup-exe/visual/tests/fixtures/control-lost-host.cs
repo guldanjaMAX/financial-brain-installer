@@ -92,7 +92,7 @@ internal static class ControlLostTest
                         await run;
                         Check(Attempts(root) == (mode == "retry" ? 2 : 1) && Find(window, "RecoveryRetry").Enabled,
                             mode + " exposes retry only after the helper stopped");
-                        Check(Find(window, "RecoveryInstruction").Text == "Setup lost track of its helper. Try again", "plain recovery message");
+                        Check(Find(window, "RecoveryInstruction").Text == "Setup paused. Try again, or review a help note with the team.", "plain recovery message");
                         Check(!Find(window, "RecoverySend").Visible, "contact fields are hidden until help is opened");
                         Capture(window, Path.Combine(root, "recovery.png"));
                         var link = (LinkLabel)Find(window, "RecoveryViewNote");

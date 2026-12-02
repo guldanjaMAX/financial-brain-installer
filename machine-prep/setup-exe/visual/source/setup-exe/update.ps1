@@ -56,6 +56,7 @@ function Assert-SetupSignatureFacts($Facts,[string]$ExpectedVersion) {
 function Start-SetupUpdate([string]$Exe) {
     $info=New-Object Diagnostics.ProcessStartInfo
     $info.FileName=$Exe;$info.Arguments='--skip-update';$info.UseShellExecute=$false
+    $info.CreateNoWindow=$true
     $process=[Diagnostics.Process]::Start($info)
     if ($null -eq $process) { throw 'UPDATE_RELAUNCH_FAILED' }
     $process.Dispose()

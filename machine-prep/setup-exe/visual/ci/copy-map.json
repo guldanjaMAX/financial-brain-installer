@@ -529,6 +529,78 @@
     {
       "source": "machine-prep/setup-exe/visual/tests/zero-prework-native-self-test.ps1",
       "destination": "machine-prep/setup-exe/visual/tests/zero-prework-native-self-test.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/ui/media/cloudflare-consent.png",
+      "destination": "machine-prep/setup-exe/visual/ui/media/cloudflare-consent.png"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/ui/media/cloudflare-consent-poster.png",
+      "destination": "machine-prep/setup-exe/visual/ui/media/cloudflare-consent-poster.png"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/previews18-self-test.cjs",
+      "destination": "machine-prep/setup-exe/visual/tests/previews18-self-test.cjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/ui/media/cloudflare-signin.png",
+      "destination": "machine-prep/setup-exe/visual/ui/media/cloudflare-signin.png"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/ui/media/cloudflare-signin-poster.png",
+      "destination": "machine-prep/setup-exe/visual/ui/media/cloudflare-signin-poster.png"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/ui/media/cloudflare-account.png",
+      "destination": "machine-prep/setup-exe/visual/ui/media/cloudflare-account.png"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/ui/media/cloudflare-account-poster.png",
+      "destination": "machine-prep/setup-exe/visual/ui/media/cloudflare-account-poster.png"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/ui/media/anthropic-billing.png",
+      "destination": "machine-prep/setup-exe/visual/ui/media/anthropic-billing.png"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/ui/media/anthropic-billing-poster.png",
+      "destination": "machine-prep/setup-exe/visual/ui/media/anthropic-billing-poster.png"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/ui/media/anthropic-api-keys.png",
+      "destination": "machine-prep/setup-exe/visual/ui/media/anthropic-api-keys.png"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/ui/media/anthropic-api-keys-poster.png",
+      "destination": "machine-prep/setup-exe/visual/ui/media/anthropic-api-keys-poster.png"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/google-cancel-self-test.cjs",
+      "destination": "machine-prep/setup-exe/visual/tests/google-cancel-self-test.cjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/google-cancel-native-self-test.ps1",
+      "destination": "machine-prep/setup-exe/visual/tests/google-cancel-native-self-test.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/resume-after-passkey-self-test.cjs",
+      "destination": "machine-prep/setup-exe/visual/tests/resume-after-passkey-self-test.cjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/resume-after-passkey-self-test.ps1",
+      "destination": "machine-prep/setup-exe/visual/tests/resume-after-passkey-self-test.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/keep-choices-self-test.cjs",
+      "destination": "machine-prep/setup-exe/visual/tests/keep-choices-self-test.cjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/keep-choices-native-self-test.ps1",
+      "destination": "machine-prep/setup-exe/visual/tests/keep-choices-native-self-test.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/integ18b-self-test.cjs",
+      "destination": "machine-prep/setup-exe/visual/tests/integ18b-self-test.cjs"
     }
   ]
 }

@@ -1,4 +1,4 @@
-# Windows PowerShell 5.1 build host. Does not fetch dependencies, sign or publish.
+﻿# Windows PowerShell 5.1 build host. Does not fetch dependencies, sign or publish.
 [CmdletBinding()]
 param([string]$Destination='', [string]$WebViewSdk='', [string]$DependencyPins='', [switch]$TextOnly, [switch]$Preview)
 Set-StrictMode -Version 2.0
@@ -23,6 +23,7 @@ if (Test-Path -LiteralPath $exe) { throw 'BUILD_DESTINATION_EXISTS' }
 $target=if($TextOnly){'/target:exe'}else{'/target:winexe'}
 $compilerArgs=@('/nologo',$target,'/main:Program','/platform:x64','/optimize+',('/out:'+$exe),
     ('/win32manifest:'+(Join-Path $PSScriptRoot 'app.manifest')),
+    ('/win32icon:'+(Join-Path $PSScriptRoot 'brand.ico')),
     ('/resource:'+$stagedEngine+',setup.ps1'),
     '/reference:System.Web.Extensions.dll','/reference:System.IO.Compression.dll','/reference:System.IO.Compression.FileSystem.dll')
 if ($TextOnly) {

@@ -59,6 +59,20 @@
       "sha256": "5a54fdb14bb00a35d9778cc11897814d27bc5144ff8aaed7549ec706c3c61c2b",
       "hooks": [
         {
+          "id": "resume-passkey-after-creation",
+          "kind": "after",
+          "anchor": "    $passkeyState = Get-PasskeyState $Folder",
+          "code": "    # Visual setup can defer smoke completion until after passkey/model choices.\n    # CREATE-DONE was validated above; this does not mark smoke or any later step done.\n    if ($env:BRAIN_SETUP_SESSION) {\n        $last=Test-Path -LiteralPath (Join-Path $Folder 'CREATE-DONE.txt') -PathType Leaf\n    }",
+          "count": 1
+        },
+        {
+          "id": "installed-brain-preflight",
+          "kind": "before",
+          "anchor": "    $preflight = @(& $script:PowerShell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $script:Run 'package\\tools\\preflight.ps1') 2>&1)",
+          "code": "    Invoke-VisualInstalledBrainPreflight $node (Join-Path $script:Run 'package\\operations\\installed-manifest.mjs') $(if ($Reopen) { 'existing_this_computer' } elseif ($resume) { 'resume_interrupted' } else { 'first_brain' })",
+          "count": 1
+        },
+        {
           "id": "claude-status",
           "kind": "after",
           "anchor": "function Invoke-ClaudeAuthStatus([string]$Claude) {",

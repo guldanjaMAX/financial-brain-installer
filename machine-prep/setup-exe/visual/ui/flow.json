@@ -101,7 +101,11 @@
       "actor": "client",
       "time": "Reserve 1–2 hours; approvals can take longer",
       "next": "",
-      "replacementKey": "setup.welcome"
+      "replacementKey": "setup.welcome",
+      "previewPictures": [
+        "ready",
+        "download-warning"
+      ]
     },
     "node": {
       "title": "Preparing a setup tool",
@@ -199,7 +203,10 @@
       "actor": "client",
       "time": "Approval varies",
       "next": "",
-      "replacementKey": "windows.ready"
+      "replacementKey": "windows.ready",
+      "previewPictures": [
+        "windows"
+      ]
     },
     "claude": {
       "title": "Sign in to Claude",
@@ -217,7 +224,10 @@
       "actor": "client",
       "time": "Sign-in varies",
       "next": "Pause sharing and remote control before private approvals.",
-      "replacementKey": "claude-open"
+      "replacementKey": "claude-open",
+      "previewPictures": [
+        "claude"
+      ]
     },
     "claude-wait": {
       "title": "Finish Claude sign-in",
@@ -235,7 +245,11 @@
       "actor": "client",
       "time": "Sign-in varies",
       "next": "Pause sharing and remote control before private approvals.",
-      "replacementKey": "claude-wait"
+      "replacementKey": "claude-wait",
+      "previewPictures": [
+        "claude-wait",
+        "claude-authorize"
+      ]
     },
     "create": {
       "title": "Creating your Brain",
@@ -286,7 +300,12 @@
       "actor": "client",
       "time": "About 5–15 min",
       "next": "Pause sharing and remote control before private approvals.",
-      "replacementKey": "google-open"
+      "replacementKey": "google-open",
+      "previewPictures": [
+        "google",
+        "google-warning-continue",
+        "google-wait"
+      ]
     },
     "google-wait": {
       "title": "Review Google access",
@@ -313,7 +332,12 @@
       "actor": "client",
       "time": "About 5–15 min",
       "next": "Pause sharing and remote control before private approvals.",
-      "replacementKey": "google-wait"
+      "replacementKey": "google-wait",
+      "previewPictures": [
+        "google-wait",
+        "google",
+        "google-warning-continue"
+      ]
     },
     "passkey": {
       "title": "Create your passkey",
@@ -337,7 +361,11 @@
       "actor": "client",
       "time": "About 2 min",
       "next": "Pause sharing and remote control before private approvals.",
-      "replacementKey": "passkey.start"
+      "replacementKey": "passkey.start",
+      "previewPictures": [
+        "passkey",
+        "passkey-wait"
+      ]
     },
     "passkey-wait": {
       "title": "Test your passkey",
@@ -361,7 +389,10 @@
       "actor": "device",
       "time": "About 2 min",
       "next": "Pause sharing and remote control before private approvals.",
-      "replacementKey": "passkey-wait"
+      "replacementKey": "passkey-wait",
+      "previewPictures": [
+        "passkey-wait"
+      ]
     },
     "check": {
       "title": "Checking your setup",
@@ -525,7 +556,11 @@
       "actor": "client",
       "time": "Sign-in varies",
       "next": "Pause sharing and remote control before private approvals.",
-      "replacementKey": "cloudflare-open"
+      "replacementKey": "cloudflare-open",
+      "previewPictures": [
+        "cloudflare-signin",
+        "cloudflare-consent"
+      ]
     },
     "cloudflare-wait": {
       "title": "Finish Cloudflare sign-in",
@@ -549,7 +584,10 @@
       "actor": "client",
       "time": "Sign-in varies",
       "next": "Pause sharing and remote control before private approvals.",
-      "replacementKey": "cloudflare-wait"
+      "replacementKey": "cloudflare-wait",
+      "previewPictures": [
+        "cloudflare-consent"
+      ]
     },
     "cloudflare-timeout": {
       "title": "Sign-in needs attention",
@@ -597,7 +635,10 @@
       "actor": "client",
       "time": "About 1 min",
       "next": "",
-      "replacementKey": "cloudflare.account"
+      "replacementKey": "cloudflare.account",
+      "previewPictures": [
+        "cloudflare-account"
+      ]
     },
     "plan-check": {
       "title": "Does this account show Paid?",
@@ -621,7 +662,11 @@
       "actor": "client",
       "time": "About 1 min",
       "next": "",
-      "replacementKey": "cloudflare.paid"
+      "replacementKey": "cloudflare.paid",
+      "previewPictures": [
+        "plan-check",
+        "plan-upgrade"
+      ]
     },
     "plan-stop": {
       "title": "Paid plan required",
@@ -646,7 +691,11 @@
       "actor": "client",
       "time": "Review time varies",
       "next": "",
-      "replacementKey": "plan-stop"
+      "replacementKey": "plan-stop",
+      "previewPictures": [
+        "plan-upgrade",
+        "plan-check"
+      ]
     },
     "walk-away": {
       "title": "Loading your records",
@@ -982,7 +1031,11 @@
       "actions": {
         "approve": "Start setup",
         "pause": "Pause"
-      }
+      },
+      "previewPictures": [
+        "ready",
+        "download-warning"
+      ]
     },
     "choices": {
       "actor": "ordinary",
@@ -1113,7 +1166,10 @@
         "approve": "Open Windows prompt",
         "decline": "Decline",
         "pause": "Pause"
-      }
+      },
+      "previewPictures": [
+        "windows"
+      ]
     },
     "windows": {
       "actor": "device",
@@ -1121,7 +1177,10 @@
       "time": "Approval varies",
       "title": "Approve in Windows",
       "now": "Check the publisher, approve in Windows, then return here.",
-      "next": ""
+      "next": "",
+      "previewPictures": [
+        "windows"
+      ]
     },
     "working": {
       "actor": "setup",
@@ -1138,7 +1197,10 @@
       "title": "Claude not connected yet",
       "now": "Connect Claude now or continue Setup and connect it from Finish.",
       "next": "Pause sharing and remote control before private approvals.",
-      "action": "Connect Claude"
+      "action": "Connect Claude",
+      "previewPictures": [
+        "claude"
+      ]
     },
     "claude-wait": {
       "actor": "client",
@@ -1146,7 +1208,11 @@
       "time": "Sign-in varies",
       "title": "Finish Claude sign-in",
       "now": "We’ll wait here. Finish sign-in, then come back for the check.",
-      "next": "Pause sharing and remote control before private approvals."
+      "next": "Pause sharing and remote control before private approvals.",
+      "previewPictures": [
+        "claude-wait",
+        "claude-authorize"
+      ]
     },
     "claude-closed": {
       "actor": "client",
@@ -1154,7 +1220,10 @@
       "time": "Up to 5 minutes per try",
       "title": "The sign-in was interrupted",
       "now": "Connect Claude to reopen sign-in, or continue Setup and connect it later.",
-      "next": "Return to Financial Brain Setup when you finish."
+      "next": "Return to Financial Brain Setup when you finish.",
+      "previewPictures": [
+        "claude"
+      ]
     },
     "claude-timeout": {
       "actor": "client",
@@ -1162,7 +1231,10 @@
       "time": "Up to 5 minutes per try",
       "title": "Claude sign-in took too long",
       "now": "Connect Claude to restart sign-in, or continue Setup and connect it later.",
-      "next": "Return to Financial Brain Setup when you finish."
+      "next": "Return to Financial Brain Setup when you finish.",
+      "previewPictures": [
+        "claude"
+      ]
     },
     "claude-failed": {
       "actor": "client",
@@ -1170,7 +1242,10 @@
       "time": "Your choice",
       "title": "Claude not connected yet",
       "now": "Setup could not verify sign-in. Connect Claude again or continue Setup.",
-      "next": "You can connect Claude from Finish."
+      "next": "You can connect Claude from Finish.",
+      "previewPictures": [
+        "claude"
+      ]
     },
     "claude-signed-in": {
       "actor": "setup",
@@ -1214,7 +1289,10 @@
       "actions": {
         "open": "Connect Claude",
         "later": "Continue without it"
-      }
+      },
+      "previewPictures": [
+        "claude"
+      ]
     },
     "doctor.action": {
       "actor": "client",
@@ -1236,7 +1314,11 @@
       "title": "Sign in to Cloudflare",
       "now": "Cloudflare hosts your Brain. Sign in on its page, then come back.",
       "next": "Pause sharing and remote control before private approvals.",
-      "action": "Sign in to Cloudflare"
+      "action": "Sign in to Cloudflare",
+      "previewPictures": [
+        "cloudflare-signin",
+        "cloudflare-consent"
+      ]
     },
     "cloudflare-wait": {
       "actor": "client",
@@ -1244,7 +1326,10 @@
       "time": "Sign-in varies",
       "title": "Finish Cloudflare sign-in",
       "now": "We’ll wait here. Review access, then come back for the check.",
-      "next": "Pause sharing and remote control before private approvals."
+      "next": "Pause sharing and remote control before private approvals.",
+      "previewPictures": [
+        "cloudflare-consent"
+      ]
     },
     "cloudflare.account": {
       "actor": "client",
@@ -1259,7 +1344,10 @@
         "next": "More accounts",
         "switch": "Sign in with a different Cloudflare account",
         "pause": "Pause"
-      }
+      },
+      "previewPictures": [
+        "cloudflare-account"
+      ]
     },
     "cloudflare.adopt": {
       "actor": "client",
@@ -1272,7 +1360,10 @@
         "approve": "Check this account",
         "decline": "Decline",
         "pause": "Pause"
-      }
+      },
+      "previewPictures": [
+        "cloudflare-consent"
+      ]
     },
     "cloudflare.refresh": {
       "actor": "client",
@@ -1285,7 +1376,10 @@
         "approve": "Sign in again",
         "decline": "Decline",
         "pause": "Pause"
-      }
+      },
+      "previewPictures": [
+        "cloudflare-consent"
+      ]
     },
     "plan-open": {
       "actor": "client",
@@ -1294,7 +1388,11 @@
       "title": "Check your Cloudflare plan",
       "now": "Open this account’s Workers & Pages plan. Check the price there.",
       "next": "Pause sharing and remote control before private approvals.",
-      "action": "Open account plan"
+      "action": "Open account plan",
+      "previewPictures": [
+        "plan-upgrade",
+        "plan-check"
+      ]
     },
     "plan-wait": {
       "actor": "client",
@@ -1302,7 +1400,11 @@
       "time": "Payment varies",
       "title": "Review your plan",
       "now": "We’ll wait here. Check the plan and price, then come back.",
-      "next": "Pause sharing and remote control before private approvals."
+      "next": "Pause sharing and remote control before private approvals.",
+      "previewPictures": [
+        "plan-check",
+        "plan-upgrade"
+      ]
     },
     "cloudflare.paid": {
       "actor": "client",
@@ -1316,7 +1418,11 @@
         "upgrade": "Upgrade in Cloudflare",
         "switch": "Sign in with a different Cloudflare account",
         "pause": "Pause"
-      }
+      },
+      "previewPictures": [
+        "plan-check",
+        "plan-upgrade"
+      ]
     },
     "plan-stop": {
       "actor": "client",
@@ -1324,7 +1430,11 @@
       "time": "Review time varies",
       "title": "Paid plan required",
       "now": "This plan needs a check. Keep Setup open and get help.",
-      "next": ""
+      "next": "",
+      "previewPictures": [
+        "plan-upgrade",
+        "plan-check"
+      ]
     },
     "creation.approve": {
       "actor": "client",
@@ -1397,7 +1507,10 @@
         "open": "Create passkey",
         "later": "Set up later",
         "pause": "Pause"
-      }
+      },
+      "previewPictures": [
+        "passkey"
+      ]
     },
     "passkey.start": {
       "actor": "client",
@@ -1409,7 +1522,11 @@
       "actions": {
         "open": "Create passkey",
         "pause": "Pause"
-      }
+      },
+      "previewPictures": [
+        "passkey",
+        "passkey-wait"
+      ]
     },
     "passkey-wait": {
       "actor": "device",
@@ -1417,7 +1534,10 @@
       "time": "About 2 min",
       "title": "Test your passkey",
       "now": "We’ll wait here. Make a passkey and test sign-in. Then come back.",
-      "next": "Pause sharing and remote control before private approvals."
+      "next": "Pause sharing and remote control before private approvals.",
+      "previewPictures": [
+        "passkey-wait"
+      ]
     },
     "model.choice": {
       "actor": "client",
@@ -1439,7 +1559,11 @@
       "title": "Set up Claude by Anthropic",
       "now": "An Anthropic API key lets your Brain use Claude to write and check answers.",
       "next": "Pause sharing and remote control before private approvals.",
-      "action": "Open secure key setup"
+      "action": "Open secure key setup",
+      "previewPictures": [
+        "anthropic-billing",
+        "anthropic-api-keys"
+      ]
     },
     "model-wait": {
       "actor": "client",
@@ -1447,7 +1571,11 @@
       "time": "A few moments",
       "title": "Checking Claude by Anthropic",
       "now": "Setup checks that Claude can write an answer and a second model can check it.",
-      "next": ""
+      "next": "",
+      "previewPictures": [
+        "anthropic-billing",
+        "anthropic-api-keys"
+      ]
     },
     "check": {
       "actor": "setup",
@@ -1464,7 +1592,12 @@
       "title": "Connect your Google account",
       "now": "Choose your Google account. Review read access to Drive, Gmail and Calendar.",
       "next": "Pause sharing and remote control before private approvals.",
-      "action": "Connect Google"
+      "action": "Connect Google",
+      "previewPictures": [
+        "google",
+        "google-warning-continue",
+        "google-wait"
+      ]
     },
     "google-wait": {
       "actor": "client",
@@ -1472,7 +1605,12 @@
       "time": "About 5–15 min",
       "title": "Review Google access",
       "now": "We’ll wait here. Review the account and read access, then come back.",
-      "next": "Pause sharing and remote control before private approvals."
+      "next": "Pause sharing and remote control before private approvals.",
+      "previewPictures": [
+        "google-wait",
+        "google",
+        "google-warning-continue"
+      ]
     },
     "google.choice": {
       "actor": "client",
@@ -1484,7 +1622,12 @@
       "actions": {
         "open": "Connect Google",
         "later": "Connect later"
-      }
+      },
+      "previewPictures": [
+        "google",
+        "google-warning-continue",
+        "google-wait"
+      ]
     },
     "connection.preview": {
       "actor": "client",

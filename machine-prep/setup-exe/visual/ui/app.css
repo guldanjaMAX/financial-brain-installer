@@ -254,3 +254,66 @@ footer { border-top: 1px solid var(--line); padding-block-end: var(--space-1); c
   button:disabled, fieldset:disabled button { color: GrayText; border-color: GrayText; }
   .journey progress { border: 1px solid CanvasText; }
 }
+
+/* Recovery/pause surfaces follow the approved compact v13 page. */
+.recovery-page { --muted: #667085; }
+.recovery-page .screen-content { max-inline-size: 44rem; }
+.recovery-page .actor { font-size: 11px; letter-spacing: .09em; }
+.recovery-page h1 { font-size: 30px; letter-spacing: -.033em; margin-block: 12px 10px; }
+.recovery-page .essential { font-size: 15px; line-height: 1.6; max-inline-size: 40rem; }
+.recovery-saved { display: flex; gap: 12px; max-inline-size: 40rem; margin-block: 18px 28px; padding: 14px 16px;
+  background: #f5f8fd; border: 1px solid #dbe4f0; border-radius: 14px; font-size: 13.5px; line-height: 1.55; }
+.recovery-saved > span { flex: none; inline-size: 26px; block-size: 26px; display: grid; place-items: center;
+  background: white; border: 1px solid #dbe4f0; border-radius: 8px; color: #2256d8; }
+.recovery-page button.primary { border-radius: 12px; font-size: 15px; min-block-size: 46px; }
+.recovery-wait { display: flex; align-items: center; gap: 12px; color: #667085; font-size: 13px; }
+.recovery-spinner { inline-size: 16px; block-size: 16px; flex: none; border: 2px solid #dbe4f0;
+  border-top-color: #2256d8; border-radius: 50%; animation: recovery-turn 1.2s linear infinite; }
+@keyframes recovery-turn { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .recovery-spinner { animation: none; } }
+@media (forced-colors: active) { .recovery-saved, .recovery-saved > span { border-color: CanvasText; } }
+
+.trust { list-style: none; margin: 0; padding: 14px 0 10px; display: flex; flex-wrap: wrap; gap: 8px 22px; justify-content: center; }
+.trust li { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); white-space: nowrap; }
+.trust svg { width: 15px; height: 15px; color: var(--accent); flex-shrink: 0; }
+
+/* Small, optional pictures share the approved white surface with the action. */
+.popup-loops { border: 1px solid var(--line); border-radius: 14px; padding: 12px; background: #fff; }
+.popup-loops h2 { margin-block-end: 10px; font-size: 15px; }
+.popup-loops img { inline-size: 100%; block-size: 224px; object-fit: contain; border-radius: 8px; background: #fff; }
+.preview-picture { display: block; inline-size: 100%; padding: 0; border: 0; border-radius: 8px; background: #fff; }
+.preview-picture:hover { background: var(--surface); }
+.popup-loops figcaption { font-size: 13px; line-height: 1.45; margin-block-start: 10px; }
+.preview-nav { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-block-start: 10px; }
+.preview-nav .secondary { min-block-size: 44px; padding: 6px 10px; font-size: 13px; }
+.preview-nav [data-preview-count] { flex: none; font-size: 12px; }
+.preview-hint { font-size: 12px; line-height: 1.45; color: var(--muted); margin-block-start: 8px; }
+@media (min-width: 42rem) {
+  .screen-frame:has(> .handoff-visual .popup-loops) {
+    display: grid; grid-template-columns: minmax(0, 1fr) minmax(15rem, 19rem);
+    align-items: start; gap: 24px;
+  }
+  .screen-frame:has(.popup-loops) > .handoff-visual { margin-block-start: 0; }
+}
+@media (min-width: 42rem) and (max-width: 61.99rem) {
+  .shell { padding-inline: 24px; }
+  .screen-frame:has(.popup-loops) h1 { font-size: 30px; margin-block-end: 12px; }
+  .screen-frame:has(.popup-loops) .actor { font-size: 11px; letter-spacing: .09em; }
+  .screen-frame:has(.popup-loops) :is(.essential, .step-time) { font-size: 15px; }
+  .screen-frame:has(.popup-loops) .screen-content { font-size: 15px; }
+  .screen-frame:has(.popup-loops) form { margin-block-start: 16px; }
+  .screen-frame:has(.popup-loops) .actions { gap: 8px; margin-block-start: 16px; }
+  .screen-frame:has(.popup-loops) .step-links { margin-block-start: 12px; }
+}
+@media (max-width: 41.99rem) {
+  .screen-frame:has(.popup-loops) > .handoff-visual { max-inline-size: 24rem; }
+}
+@media (forced-colors: active) {
+  .preview-picture { border: 1px solid ButtonText; }
+}
+@media (min-width: 42rem) and (max-height: 37.5rem) {
+  .shell:has(.popup-loops) .topbar { min-block-size: 56px; }
+  .shell:has(.popup-loops) .setup-progress { padding-block-start: 8px; }
+  .shell:has(.popup-loops) .layout { padding-block-start: 16px; }
+  .popup-loops img { block-size: 200px; }
+}

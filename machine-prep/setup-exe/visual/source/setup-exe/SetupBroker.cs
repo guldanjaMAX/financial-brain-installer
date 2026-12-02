@@ -37,9 +37,27 @@ internal sealed class ProcessIdentity
             basic.Pid.ToInt64() != pid) throw new InvalidDataException("CONTROL_PEER");
         return new ProcessIdentity(pid, created, checked((int)basic.Parent.ToInt64()));
     }
+    internal void StopOwned()
+    {
+        // Hold one handle across identity verification, termination and exit.
+        // A recycled PID must never turn cancellation into killing another node.
+        using (SafeFileHandle process = OpenProcess(0x101001, false, Pid)) {
+            if (process.IsInvalid) {
+                if (Marshal.GetLastWin32Error() == 87) return; // Already gone.
+                throw new InvalidDataException("CONTROL_CHILD_STOP");
+            }
+            if (WaitForSingleObject(process, 0) == 0) return;
+            ControlJson.Require(Matches(Read(Pid, process.DangerousGetHandle())), "CONTROL_CHILD_IDENTITY");
+            if (!TerminateProcess(process, 1223) && WaitForSingleObject(process, 0) != 0)
+                throw new InvalidDataException("CONTROL_CHILD_STOP");
+            ControlJson.Require(WaitForSingleObject(process, 3000) == 0, "CONTROL_CHILD_RUNNING");
+        }
+    }
     [StructLayout(LayoutKind.Sequential)]
     private struct Basic { public IntPtr Status, Peb, Affinity, Priority, Pid, Parent; }
-    [DllImport("kernel32.dll")] private static extern SafeFileHandle OpenProcess(uint access, bool inherit, int pid);
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern SafeFileHandle OpenProcess(uint access, bool inherit, int pid);
+    [DllImport("kernel32.dll")] private static extern bool TerminateProcess(SafeFileHandle process, uint exit);
+    [DllImport("kernel32.dll")] private static extern uint WaitForSingleObject(SafeFileHandle process, uint milliseconds);
     [DllImport("kernel32.dll")] private static extern bool GetProcessTimes(IntPtr process, out long created, out long exited, out long kernel, out long user);
     [DllImport("ntdll.dll")] private static extern int NtQueryInformationProcess(IntPtr process, int type, ref Basic basic, int length, IntPtr returned);
 }
@@ -548,6 +566,7 @@ internal sealed class SetupBroker : IDisposable
         internal ProcessIdentity Identity;
         internal string Role;
         internal string TechnicalReview;
+        internal int CancelledChild;
     }
     private sealed class Lease
     {
@@ -726,6 +745,7 @@ internal sealed class SetupBroker : IDisposable
             ControlJson.Fields(hello, "v", "type", "run", "build", "catalog", "producer");
             Lease previous;
             Dictionary<string, object> ack;
+            int cancelledChild;
             lock (gate) {
                 ControlJson.Require(!paused && next != null && next.Identity.Matches(peer) && pending == null && operation == null &&
                     peer.Matches(ProcessIdentity.Read(peer.Pid)) && ControlJson.Integer(hello["v"], 2, 2) &&
@@ -734,6 +754,8 @@ internal sealed class SetupBroker : IDisposable
                     Object.Equals(hello["producer"], next.Role), "CONTROL_HELLO");
                 previous = active;
                 owner = active = new Lease { Producer = next, Pipe = pipe };
+                cancelledChild = next.CancelledChild;
+                next.CancelledChild = 0;
                 // Mark before writing: a failed write can still have delivered the grant.
                 handoffStarted = true;
                 next = null;
@@ -742,6 +764,11 @@ internal sealed class SetupBroker : IDisposable
                     "lease", owner.Id, "nextSeq", sequence);
             }
             if (previous != null) previous.Pipe.Dispose();
+            // Private wrapper receipt, never projected to the page or accepted
+            // from a producer. Only the registered kit can reclaim this turn.
+            if (cancelledChild != 0)
+                await ControlFrame.Write(pipe, ControlJson.Obj("v", 2, "type", "producer-cancelled", "run", Run,
+                    "build", Build, "catalog", Catalog, "provider", "google", "pid", cancelledChild), lifetime.Token).ConfigureAwait(false);
             await ControlFrame.Write(pipe, ack, lifetime.Token).ConfigureAwait(false);
             Project(ack);
             await Exchange(pipe, owner).ConfigureAwait(false);
@@ -813,6 +840,7 @@ internal sealed class SetupBroker : IDisposable
                 case "journey-presentation": ProjectJourney(frame, owner); break;
                 case "operation-open":
                     reading = await RunOperation(pipe, owner, frame).ConfigureAwait(false);
+                    if (reading == null) return; // Google cancellation retired this producer.
                     continue;
                 default: throw new InvalidDataException("CONTROL_TYPE");
             }
@@ -927,6 +955,38 @@ internal sealed class SetupBroker : IDisposable
         if (ControlJson.Enum(frame["operation"], "claude", "doctor")) Project(frame);
     }
 
+    private async Task CancelGoogleChild(Lease owner, ProviderOperation request, VerifiedOperationResult result)
+    {
+        await Task.Run(() => {
+            Producer parent = null;
+            lock (gate) {
+                RequireLease(request.Frame, owner);
+                var child = owner.Producer.Identity;
+                ControlJson.Require(operation == request && next == null && pending == null &&
+                    owner.Producer.Role == "cli" && producers.TryGetValue(child.ParentPid, out parent) &&
+                    parent.Role == "kit" && child.ParentPid == parent.Identity.Pid && child.Created >= parent.Identity.Created &&
+                    parent.Identity.Matches(ProcessIdentity.Read(parent.Identity.Pid)) && sequence < Int32.MaxValue,
+                    "CONTROL_GOOGLE_CANCEL");
+                // Keep exit and lease return under one gate: WaitForExit in the
+                // kit wakes immediately, and its hello must see the returned kit.
+                child.StopOwned();
+                ControlJson.Require(parent.Identity.Matches(ProcessIdentity.Read(parent.Identity.Pid)), "CONTROL_GOOGLE_CANCEL");
+                // No receipt from the retired child can grant Google consent.
+                // Clear the visible operation before a new kit hello is projected.
+                Project(result.Frame);
+                operation = wranglerCallback = null;
+                navigationPeer = null;
+                active = null;
+                producers.Remove(child.Pid);
+                ++sequence;
+                parent.CancelledChild = child.Pid;
+                next = parent;
+            }
+            owner.Pipe.Dispose();
+            CheckNegotiation(parent.Identity);
+        }).ConfigureAwait(false);
+    }
+
     private async Task<Task<Dictionary<string, object>>> RunOperation(NamedPipeServerStream pipe, Lease owner, Dictionary<string, object> frame)
     {
         var request = new ProviderOperation(frame);
@@ -944,6 +1004,10 @@ internal sealed class SetupBroker : IDisposable
         }
         var reading = await Until(pipe, owner, resultTask, request, productProof).ConfigureAwait(false);
         var result = await resultTask.ConfigureAwait(false);
+        if (request.Provider == "google" && result.Result == "cancelled" && productProof != null) {
+            await CancelGoogleChild(owner, request, result).ConfigureAwait(false);
+            return null;
+        }
         bool callback;
         lock (gate) {
             RequireLease(frame, owner);

@@ -23,6 +23,7 @@ internal sealed class SetupOnboarding
     private int revision = 1;
     private PromptRequest pending;
     private FolderSelection folder;
+    internal FolderSelection RetryFolder { get; private set; }
     internal bool Approved { get; private set; }
     internal bool Stopped { get { return stopped; } }
     internal int NextSequence { get { return sequence; } }
@@ -138,15 +139,101 @@ internal sealed class SetupOnboarding
         if (!stopped) send(ControlJson.Obj("v", 2, "type", "lease-ready", "run", Run, "lease", lease, "nextSeq", sequence));
         return Approved;
     }
-    // A retry draft is presentation only. Never carry approvals, provider identity,
-    // folder handles or paths into the new run; collect and review them again.
+    // Presentation only: restore choices, never approvals or provider capabilities.
+    // The kit checkpoint supersedes the original page, including an in-flow model deferral.
     internal Dictionary<string, object> RetryDraft()
     {
-        if (Choices == null) return null;
-        SetupCatalogue.Choices(Choices);
-        return ControlJson.Obj("schema", 2, "revision", 1, "displayName", Choices["displayName"],
-            "slug", Choices["slug"], "ocr", Choices["ocr"], "answerModel", Choices["answerModel"],
-            "folderSelection", ControlJson.Obj("mode", "skip"));
+        var choices = Choices;
+        string path = folder == null ? null : folder.Path;
+        string identity = null;
+        RetryFolder = null;
+        try {
+            if (folder != null) identity = folder.Revalidate();
+        } catch (InvalidDataException) { path = null; }
+          catch (IOException) { path = null; }
+          catch (UnauthorizedAccessException) { path = null; }
+          catch (System.Security.SecurityException) { path = null; }
+        string local = Environment.GetEnvironmentVariable("LOCALAPPDATA");
+        string model = null;
+        try {
+            var state = ReadRetryRecord(local, "FinancialBrainClient", "0436", "CREATE-STARTED.json");
+            if (state != null) {
+                ControlJson.Fields(state, "schema", "build", "arguments", "choices", "choicesDigest", "folderIdentity", "identity");
+                ControlJson.Require(ControlJson.Integer(state["schema"], 2, 2) && Object.Equals(state["build"], build), "RETRY_STATE");
+                var saved = ControlJson.Object(state["choices"]);
+                SetupCatalogue.Choices(saved);
+                var arguments = state["arguments"] as System.Collections.IList;
+                var selected = ControlJson.Enum(ControlJson.Object(saved["folderSelection"])["mode"], "selected");
+                ControlJson.Require(arguments != null && arguments.Count == (selected ? 7 : 5) &&
+                    arguments.Cast<object>().All(value => value is string) && Object.Equals(arguments[0], "setup") &&
+                    Object.Equals(arguments[1], Path.Combine(local, "FinancialBrainClient", "0436", "brain.manifest.json")) &&
+                    Object.Equals(arguments[2], "--cloudflare-callback") && Object.Equals(arguments[3], "--cloudflare-account") &&
+                    Object.Equals(arguments[4], "create") && (!selected || Object.Equals(arguments[5], "--path")) &&
+                    (selected ? ControlJson.Digest(state["folderIdentity"]) : state["folderIdentity"] == null) &&
+                    Object.Equals(state["choicesDigest"], ControlJson.Binding(ControlJson.Obj("schema", 2, "build", state["build"],
+                        "revision", saved["revision"], "choices", saved, "folderIdentity", state["folderIdentity"]))), "RETRY_STATE");
+                var owner = ControlJson.Object(state["identity"]);
+                ControlJson.Fields(owner, "accountId", "manifestIdentity");
+                ControlJson.Require((owner["accountId"] == null || ControlJson.Id(owner["accountId"])) &&
+                    (owner["manifestIdentity"] == null || ControlJson.Digest(owner["manifestIdentity"])), "RETRY_STATE");
+                choices = saved;
+                path = selected ? (string)arguments[6] : null;
+                identity = (string)state["folderIdentity"];
+                // A deferred receipt is bound to this checkpoint, not another installation.
+                try {
+                    var answer = ReadRetryRecord(local, "FinancialBrainClient", "0436", "CLAUDE-ANSWERS-SETUP.json");
+                    if (answer != null) {
+                        ControlJson.Fields(answer, "binding", "status", "connectionRefreshRequired");
+                        ControlJson.Require(Object.Equals(answer["binding"], ControlJson.Binding(ControlJson.Obj(
+                            "operation", "claude-answers", "identity", owner, "choices", state["choicesDigest"]))) &&
+                            answer["connectionRefreshRequired"] is bool && ControlJson.Enum(answer["status"], "verified", "deferred"), "RETRY_MODEL");
+                        model = ControlJson.Enum(answer["status"], "deferred") ? "built-in" : (string)saved["answerModel"];
+                    }
+                } catch (InvalidDataException) { } catch (IOException) { } catch (UnauthorizedAccessException) { }
+                  catch (System.Security.SecurityException) { }
+                  catch (System.Text.DecoderFallbackException) { }
+            }
+        } catch (InvalidDataException) { return null; }
+          catch (IOException) { return null; }
+          catch (UnauthorizedAccessException) { return null; }
+          catch (System.Security.SecurityException) { return null; }
+          catch (System.Text.DecoderFallbackException) { return null; }
+        if (choices == null) return null;
+        SetupCatalogue.Choices(choices);
+        if (path != null) {
+            try {
+                var restored = FolderSelection.Select(path, 1);
+                if (Object.Equals(restored.Revalidate(), identity)) RetryFolder = restored;
+            } catch (InvalidDataException) { } catch (IOException) { } catch (UnauthorizedAccessException) { }
+              catch (ArgumentException) { } catch (NotSupportedException) { }
+              catch (System.Security.SecurityException) { }
+        }
+        var draft = ControlJson.Parse(ControlJson.Utf8.GetString(ControlJson.Bytes(choices)));
+        draft["revision"] = 1;
+        if (model != null) draft["answerModel"] = model;
+        // Keep an invalid selected choice unresolved; never silently turn it into skip.
+        if (RetryFolder != null) draft["folderSelection"] = ControlJson.Obj("mode", "selected", "selectionId", RetryFolder.Id);
+        return draft;
+    }
+    private static Dictionary<string, object> ReadRetryRecord(string local, params string[] parts)
+    {
+        if (String.IsNullOrEmpty(local)) return null;
+        ControlJson.Require(Path.IsPathRooted(local), "RETRY_ROOT");
+        string path = local;
+        for (int index = -1; index < parts.Length; index++) {
+            if (index >= 0) path = Path.Combine(path, parts[index]);
+            FileAttributes attributes;
+            try { attributes = File.GetAttributes(path); }
+            catch (FileNotFoundException) { return null; }
+            catch (DirectoryNotFoundException) { return null; }
+            ControlJson.Require((attributes & FileAttributes.ReparsePoint) == 0 &&
+                ((attributes & FileAttributes.Directory) != 0) == (index < parts.Length - 1), "RETRY_PATH");
+        }
+        using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+        using (var reader = new StreamReader(stream, ControlJson.Utf8)) {
+            ControlJson.Require(stream.Length <= 16384, "RETRY_SIZE");
+            return ControlJson.Parse(reader.ReadToEnd());
+        }
     }
     internal Dictionary<string, string> EngineEnvironment()
     {

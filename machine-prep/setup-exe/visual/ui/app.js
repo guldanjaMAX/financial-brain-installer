@@ -108,14 +108,14 @@
       `${shown?.expect ? `<p class="welcome-expect detail">${escape(shown.expect)}</p>` : ''}${actions ? `<div class="actions">${actions}</div>` : ''}` +
       `${screen.next ? `<div class="step-links"><details class="disclosure"><summary>What happens next</summary><p>${escape(screen.next)}</p></details></div>` : ''}`;
     const forms = global.SetupForms;
-    const visual = global.SetupPopupLoops?.markup(event.step) || forms?.handoffGuide(event.step);
+    const visual = global.SetupPopupLoops?.markup(event.step, screen.previewPictures) || forms?.handoffGuide(event.step);
     return forms?.screenFrame(content, visual) ?? content;
   }
 
   const hostTypes = new Set(['boot', 'event', 'hello-ack', 'prompt', 'consumed', 'lease-ready', 'status', 'heartbeat',
     'provider-feedback', 'operation-open', 'operation-result', 'operations', 'disclosures', 'folder-services', 'folder-result', 'view', 'sources', 'answer-preview', 'finish-ready',
     'installation-finish', 'finish-reconnect-started', 'finish-reconnect-unavailable',
-    'claude-attempt', 'help-result', 'help-copy-result', 'host-lost', 'prework-offer', 'cloudflare-upgrade-unavailable', 'retry-draft']);
+    'claude-attempt', 'help-result', 'help-copy-result', 'host-lost', 'prework-offer', 'cloudflare-upgrade-unavailable', 'retry-draft', 'saved-progress']);
 
   function flowValid(flow, catalogue) {
     return flow?.schema === 1 && flow.screens && flow.solo?.paused && Array.isArray(flow.engineEmits) &&
@@ -129,8 +129,10 @@
   }
 
   function bindPage({ document: doc, webview, forms, crypto, clock, interval, FormData: Data = global.FormData }) {
+    global.SetupPopupLoops?.bind(doc);
     let flow = null;
     let progress = null;
+    let savedCompleted = [];
     let reconnectProgress = false;
     let state = forms.initial();
     let display = '';
@@ -172,7 +174,12 @@
       }
     }
 
-    function showJourney(key, mode = 'joined', shownProgress = progress) {
+    // Saved markers affect presentation only, never the engine event reducer.
+    function displayProgress() {
+      return { ...progress, completed: [...new Set([...savedCompleted, ...(progress?.completed ?? [])])] };
+    }
+
+    function showJourney(key, mode = 'joined', shownProgress = displayProgress()) {
       const status = journey(flow, shownProgress, key, state, mode);
       setText('journey-label', status.label);
       setText('journey-count', `${status.done} of 3 steps done`);
@@ -183,12 +190,13 @@
     function showProgress() {
       // Some accepted engine events do not change the current form or view.
       const key = forms.viewKey(state);
+      const shown = displayProgress();
       showJourney(key);
       const phases = lookup('phases');
-      if (phases) phases.innerHTML = phaseMarkup(flow, progress, key, 'joined', state);
-      lookup('progress-details').hidden = !progress;
-      if (progress) {
-        const completed = flow.steps.filter(step => progress.completed.includes(step.id)).map(step => step.label);
+      if (phases) phases.innerHTML = phaseMarkup(flow, shown, key, 'joined', state);
+      lookup('progress-details').hidden = !progress && !savedCompleted.length;
+      if (progress || savedCompleted.length) {
+        const completed = flow.steps.filter(step => shown.completed.includes(step.id)).map(step => step.label);
         setText('progress-summary', completed.length ? completed.join(' · ') : 'Setup is checking the first stage.');
       }
     }
@@ -219,7 +227,7 @@
       }
       display = key;
       const phases = lookup('phases');
-      const phaseHtml = phaseMarkup(flow, progress, key, 'joined', state);
+      const phaseHtml = phaseMarkup(flow, displayProgress(), key, 'joined', state);
       showJourney(key);
       if (phases && phases.innerHTML !== phaseHtml) phases.innerHTML = phaseHtml;
       if (previous.assisted !== state.assisted) setText('screen-instruction', forms.instructionFor(state, flow.solo[key] ?? flow.solo.paused));
@@ -292,6 +300,18 @@
         return;
       }
       if (!data || !hostTypes.has(data.type)) return dispatch({ type: 'host-lost' });
+      if (data.type === 'saved-progress') {
+        if (!flow || !state.boot || data.run !== state.boot.run ||
+            Object.keys(data).length !== 3 || !Array.isArray(data.completed) ||
+            new Set(data.completed).size !== data.completed.length ||
+            data.completed.some(id => !flow.steps.some(step => step.id === id)))
+          return dispatch({ type: 'host-lost' });
+        savedCompleted = data.completed.slice();
+        progress = null; // The host has cleared the prior engine; its new event sequence starts at one.
+        reconnectProgress = false;
+        showProgress();
+        return;
+      }
       if (data.type === 'event') {
         if (!flow || !data.event || !flow.engineEmits.includes(data.event.step)) return;
         const current = reconnectProgress ? null : progress;

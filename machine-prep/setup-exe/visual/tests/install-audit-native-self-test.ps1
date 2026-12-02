@@ -38,6 +38,10 @@ public static class InstallAuditHarness {
     private static void Click(Button button) {
         typeof(Button).GetMethod("OnClick", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(button, new object[] { EventArgs.Empty });
     }
+    private static void Click(LinkLabel link) {
+        typeof(LinkLabel).GetMethod("OnLinkClicked", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(link,
+            new object[] { new LinkLabelLinkClickedEventArgs(new LinkLabel.Link()) });
+    }
     public static void Run(string root) {
         var tail = new EngineOutputTail();
         var diagnostic = "Engine error start.ps1:240 RUN_FOLDER_EXISTS\n".ToCharArray();
@@ -53,7 +57,8 @@ public static class InstallAuditHarness {
         typeof(SetupOnboarding).GetProperty("Choices", BindingFlags.Instance | BindingFlags.NonPublic).GetSetMethod(true).Invoke(onboarding, new object[] { original });
         var draft = onboarding.RetryDraft();
         Check(Object.Equals(draft["displayName"], "Sample Books") && Object.Equals(draft["answerModel"], "built-in"), "actual onboarding preserves text choices");
-        Check(Object.Equals(draft["revision"], 1) && ControlJson.Enum(ControlJson.Object(draft["folderSelection"])["mode"], "skip"), "retry requires a fresh folder and revision");
+        Check(Object.Equals(draft["revision"], 1) && ControlJson.Enum(ControlJson.Object(draft["folderSelection"])["mode"], "selected") &&
+            onboarding.RetryFolder == null, "invalid selected folder remains unresolved with a fresh revision");
         Check(draft.Count == 7 && !onboarding.Approved && !Object.ReferenceEquals(draft, original), "draft carries no authorization or original object");
         var cap = new ProviderCapability(new string('a', 32), "google", new string('b', 64), "browser",
             new Uri("https://accounts.google.com/"), null, new DateTimeOffset(2030,1,1,0,0,0,TimeSpan.Zero),
@@ -66,12 +71,14 @@ public static class InstallAuditHarness {
                 });
                 window.Cancel = () => cancelled++;
                 window.OpenAsync(new Uri("https://accounts.google.com/"), cap, CancellationToken.None).GetAwaiter().GetResult();
-                Check(attempts == 1 && Below(form).OfType<Label>().Any(label => label.Text.Contains("could not open your browser")), "failed dispatch reached and explained");
+                Check(attempts == 1 && Below(form).OfType<Label>().Any(label => label.Text == "Your browser didn't open"), "failed dispatch reached and explained");
                 var buttons=Below(form).OfType<Button>().ToArray();
-                Check(buttons.Any(button => button.Text == "Copy link") && buttons.Any(button => button.Text == "Open browser again"), "fallback retains manual controls");
-                Click(buttons.Single(button => button.Text == "Open browser again"));
+                var links=Below(form).OfType<LinkLabel>().ToArray();
+                Check(buttons.Length == 1 && buttons.Any(button => button.Text == "Open sign-in page") &&
+                    links.Any(link => link.Text == "Copy sign-in link"), "fallback retains manual controls and one primary");
+                Click(buttons.Single(button => button.Text == "Open sign-in page"));
                 Check(attempts == 2, "reopen reaches the injected launcher exactly once");
-                Click(buttons.Single(button => button.Text == "Cancel and return to Setup"));
+                Click(links.Single(link => link.Text == "Cancel sign-in"));
                 Check(cancelled == 1, "cancel reaches the active owner without browser or proof");
             }
         }

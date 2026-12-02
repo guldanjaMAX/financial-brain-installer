@@ -58,13 +58,17 @@ test('failed browser dispatch reaches a visible recovery surface and retains man
 test('host keeps an unapproved draft for same-window retry and sends no folder path', () => {
   const adapter = read('ui/app.js');
   assert.match(adapter, /'retry-draft'/, 'page adapter accepts the host draft frame');
-  assert.match(host, /retryDraft = onboarding == null \? null : onboarding\.RetryDraft\(\)/);
+  assert.match(host, /var draftSource = previousOnboarding \?\? onboarding/);
+  assert.match(host, /retryDraft = draftSource\.RetryDraft\(\)/);
+  assert.match(host, /selected = draftSource\.RetryFolder/);
   assert.match(host, /type = "retry-draft", run = onboarding\.Run, choices = retryDraft/);
   const onboarding = read('source/setup-exe/SetupOnboarding.cs');
   const method = onboarding.slice(onboarding.indexOf('internal Dictionary<string, object> RetryDraft()'), onboarding.indexOf('internal Dictionary<string, string> EngineEnvironment()'));
-  assert.match(method, /"folderSelection", ControlJson\.Obj\("mode", "skip"\)/);
-  assert.match(method, /"revision", 1/);
-  assert.doesNotMatch(method, /Approved\s*=|"path"|"accountId"|"manifestIdentity"/);
+  assert.match(method, /draft\["revision"\] = 1/);
+  assert.match(method, /restored\.Revalidate\(\), identity/);
+  assert.doesNotMatch(method, /Approved\s*=/);
+  const frame = host.slice(host.indexOf('type = "retry-draft"'), host.indexOf('retryDraft = null'));
+  assert.doesNotMatch(frame, /selected\.Path|"path"|"accountId"|"manifestIdentity"/);
 });
 test('retry draft restores form values and still requires a fresh welcome and review', () => {
   let s = start();
@@ -89,8 +93,8 @@ test('retry draft restores form values and still requires a fresh welcome and re
   assert.equal(s.selectedFolder,null);
   const html=forms.render(s,flow.solo);
   assert.match(html,/Sample Books/);
-  assert.match(html,/Choose your folder again/);
-  assert.doesNotMatch(html,/name="folderMode"[^>]* checked/, 'retry cannot silently turn a selected folder into Add files later');
+  assert.match(html,/Your saved choices are selected below/);
+  assert.match(html,/name="folderMode" value="skip"[^>]* checked/, 'an explicit saved skip remains selected');
   const noFolder=forms.actionMessage(s,'collect',new Map([['displayName','Sample Books'],['slug','sample-books'],['ocr','false'],['answerModel','built-in']]));
   assert.ok(noFolder,'collect decision reached');
   const rejected=forms.reduce(s,noFolder);
@@ -140,7 +144,7 @@ test('production page receiver carries a retry draft through welcome to the rend
   assert.equal(sent.at(-1).action,'approve','actual page submitted welcome');
   send({v:2,type:'consumed',run:id,lease,seq:1,request,outcome:'accepted'});
   assert.match(get('screen').innerHTML,/Sample Books/);
-  assert.match(get('screen').innerHTML,/Choose your folder again/);
+  assert.match(get('screen').innerHTML,/Your saved choices are selected below/);
   assert.equal(sent.length,2,'draft itself sent no approval');
 });
 test('pending installation cannot use the ready headline before the first answer is checked', () => {

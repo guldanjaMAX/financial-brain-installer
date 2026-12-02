@@ -1,16 +1,26 @@
 {
   "schema": 1,
   "files": {
-    "app.css": "8a66461e72481d3d2ede53d8755435e1b65ea17f3dc0387bf487333bec91db4d",
-    "app.js": "1627b1f20f874eacb847f86979c7e0313312bbb0cfb855f8256429e74f98c602",
-    "flow.json": "6fe98ba829504cef20feb1e016ae3249bd575c1e7284ced8d3f08a89734284e3",
-    "index.html": "6f0a285403a85986bdd0309767d113bce76263d2a04640ab3c61a3b407a050c0",
+    "app.css": "f60beb68631af8c51dc460eeee59f9f7c439ab5fbd0b32527b7343446a18a0b4",
+    "app.js": "c6289c6a0529bd9cbfa6473b4aa0131b961003531877c1b4b893906c60d1686c",
+    "flow.json": "e1d9546acf848403fa48eb2ac96adca729c08f50627bee2d370628c63298f3ac",
+    "index.html": "61bb551f3cec49417fe0329e9c06afff964428a5db3d3d117de863d52cebc5c8",
+    "media/anthropic-api-keys-poster.png": "8594ac3679808e8969287edb19c6d02ccdc700b7aae7fa9ecd0955f79a142340",
+    "media/anthropic-api-keys.png": "8594ac3679808e8969287edb19c6d02ccdc700b7aae7fa9ecd0955f79a142340",
+    "media/anthropic-billing-poster.png": "5c634b2882e1679e78b53b171f63e45e0cd305cf694bb9eca77f4e9558b56e2f",
+    "media/anthropic-billing.png": "5c634b2882e1679e78b53b171f63e45e0cd305cf694bb9eca77f4e9558b56e2f",
     "media/claude-authorize-poster.png": "b7b97b7e0e99de1d3a80a687c3a6195024f190041afb1118586c5e10abb44ffa",
     "media/claude-authorize.webp": "c8c318a6b5a4ad44d70226ae843a2da8fb91719a50f6f63d9bc6162774f79b13",
     "media/claude-poster.png": "009b5c0636e6b4ba514cafb6819252cea5d7edea2de6e3fbe4a887efacacc9b5",
     "media/claude-wait-poster.png": "49710d6c225e20ce64816647c0e7cf2dce04fdbd39fed85f6d6b7549db348b5b",
     "media/claude-wait.webp": "a2f25b8070a9e5b6fe1072c659531a6a0dc40bbdfd18ce78a0d90b0c9e2240a6",
     "media/claude.webp": "589ed6de08305c122a967fa84302697cd1aaf66c6eafb19b7dd7b13c3ab63671",
+    "media/cloudflare-account-poster.png": "deab2c8e73a60610fb8060e3737e3b5e10a34c8a827e2e78c96621f8fa51b71c",
+    "media/cloudflare-account.png": "deab2c8e73a60610fb8060e3737e3b5e10a34c8a827e2e78c96621f8fa51b71c",
+    "media/cloudflare-consent-poster.png": "3f3cdcc04909ecb8b70d512d5fa024c069a2c4aa5e2b9f34785e019ab625205c",
+    "media/cloudflare-consent.png": "3f3cdcc04909ecb8b70d512d5fa024c069a2c4aa5e2b9f34785e019ab625205c",
+    "media/cloudflare-signin-poster.png": "e2cca92b5652a7728835d504f10964ad35fddef5fc86a0db8d7b641ca67d459e",
+    "media/cloudflare-signin.png": "e2cca92b5652a7728835d504f10964ad35fddef5fc86a0db8d7b641ca67d459e",
     "media/download-warning-poster.png": "b68bc555621adf4a1d03782cad89604bf03996f7dabe2a0cbfaee580ba3c6b7e",
     "media/download-warning.webp": "b053109333d850857f63f9123168c9857b71d29a9107b68308a19cd5290f47f6",
     "media/google-poster.png": "0dca248a9904712b64b0a88d1f572591676e4e97f9cdcdaea27529de959d8e4a",
@@ -31,7 +41,7 @@
     "media/ready.webp": "e51e58ddaa2f8095a9ef5adb47c30ebb275c8506b4c300c5c3b152f63c33bbfb",
     "media/windows-poster.png": "f8eba4f98284eb18c7ff4a293ffd7b97639488781f65d38727d59dcda191594d",
     "media/windows.webp": "f69c6586f4523ea080a686149a46eb126c11f7f0220df2d2f285002695e0a859",
-    "popup-loops.js": "01491e3568402ac10250c2c5c0bee6a68a865b1c30f2e636b5d175e3c1395528",
-    "setup-forms.js": "9860c7d40e307ea74c07893073aee09caa08bfb8864f44841a0ec4d3594096b7"
+    "popup-loops.js": "2b806711b6c013bde3a7f3549e0f24834a1a464dd20dcdfbc761fe8b02d64195",
+    "setup-forms.js": "6f935ada9a1e59d07466e624b1037d317f2afc4667626138c00e293e632e3156"
   }
 }

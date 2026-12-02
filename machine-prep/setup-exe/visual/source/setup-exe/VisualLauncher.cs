@@ -121,7 +121,7 @@ internal static class Program
             if (!test && args.Length == 0) {
                 string result = Path.Combine(root, "update-started.txt");
                 var update = new ProcessStartInfo(powershell) {
-                    UseShellExecute = false, CreateNoWindow = true,
+                    UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden,
                     Arguments = "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"" + Path.Combine(root, "update.ps1") +
                         "\" -CurrentVersion " + Assembly.GetExecutingAssembly().GetName().Version + " -WorkRoot \"" + root +
                         "\" -ResultPath \"" + result + "\""

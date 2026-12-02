@@ -15,6 +15,7 @@ function Write-VisualEngineFailure([Management.Automation.ErrorRecord]$Failure) 
         $code='PowerShellError'
         $message=$Failure.Exception.Message
         $check=switch -CaseSensitive ($message) {
+            'INSTALLED_BRAIN_UNREADABLE' { 'installed-brain' }
             'WINDOWS_REQUIRED' { 'windows-platform' }
             { $_ -cin @('NORMAL_USER_REQUIRED','ELEVATED') } { 'normal-user' }
             { $_ -cin @('WINDOWS_NOT_READY','COMPUTER_PREREQUISITE','PREFLIGHT_STOP','TAR_MISSING','PREFLIGHT_ADVISORY_REVIEW') } { 'preflight' }

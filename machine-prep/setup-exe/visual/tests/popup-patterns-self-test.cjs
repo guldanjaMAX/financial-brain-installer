@@ -37,8 +37,11 @@ for(const provider of ['cloudflare','claude','google']) {
     const d=drive(provider); assert.equal(forms.viewKey(d.state),provider+'-open');
     const html=d.render();
     assert.match(html,/class="handoff-visual"/);
-    if (provider === 'cloudflare') assert.match(html,/<strong>Allow<\/strong>/);
-    else assert.match(html,/<img alt="[^"]+" src="media\/[^"]+\.webp"/);
+    if (provider === 'cloudflare') {
+      assert.match(html,/src="media\/cloudflare-consent-poster.png"/);
+      assert.match(html,/Choose Authorize/);
+    }
+    else assert.match(html,/<img alt="[^"]+" src="media\/[^"]+-poster\.png"/);
     assert.doesNotMatch(html,/See a setup example|Sign in and review access/);
   });
   test(provider+' waits with live liveness and bound recovery controls',()=>{
@@ -84,7 +87,7 @@ test('Windows approval and passkey preflight include pictures without fake OS co
     const d=drive();const context=key==='windows.ready'?{tool:'git',publisherVerified:true}:
       key==='passkey.start'?{hostname:'brain.example.invalid',attempt:id(12)}:{hostname:'brain.example.invalid'};
     d.dispatch(wire('prompt',{seq:1,request,key,revision:1,binding,context}));
-    assert.ok(d.state.pending,key);assert.match(d.render(),/<img alt="[^"]+" src="media\/[^"]+\.webp"/);
+    assert.ok(d.state.pending,key);assert.match(d.render(),/<img alt="[^"]+" src="media\/[^"]+-poster\.png"/);
     assert.doesNotMatch(d.render(),/data-action="(?:yes|run-anyway|enter-pin)"/);
   }
 });

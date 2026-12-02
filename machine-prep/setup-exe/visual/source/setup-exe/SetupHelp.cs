@@ -28,7 +28,9 @@ internal static class SetupFacts
             "preflight-failed", "control-lost", "active-close", "engine-exited", "engine-start-failed", "resume-unknown",
             "provider-cancelled", "provider-expired", "provider-failed", "help-requested", "certificate-requested",
             "claude-checkup-failed", "claude-sign-in-failed", "setup-interrupted", "progress-invalid", "progress-io",
-            "bundle-invalid", "control-timeout", "first-files-timeout", "owner-paused");
+            "bundle-invalid", "control-timeout", "first-files-timeout", "owner-paused", "tools-timeout",
+            "reopen", "previous-brain", "installed-brain", "installed-manifest-missing", "installed-manifest-unsafe",
+            "browser-dispatch-failed", "network", "offline");
     }
     internal static bool Is(object value, params string[] values) {
         return value is string && values.Contains((string)value, StringComparer.Ordinal);
@@ -80,6 +82,11 @@ internal sealed class SetupStop
         { "dpapi", "failed check-windows-credential-protection" },
         { "technician-skill", "failed check-skill-folder-access" },
         { "manifest", "failed review-install-record" },
+        { "installed-brain", "failed review-install-record" },
+        { "installed-manifest-missing", "failed review-install-record" },
+        { "installed-manifest-unsafe", "failed review-install-record" },
+        { "browser-dispatch", "failed retry-provider-check" },
+        { "network", "interrupted check-connection" },
         { "preflight", "failed review-machine-prerequisites" },
         { "engine-launch", "failed check-engine-launch" },
         { "engine-exit", "failed review-engine-exit" },
@@ -170,6 +177,15 @@ internal sealed class SetupStop
             case "control-lost": return Create(stage ?? "launcher", "broker-lease", exit);
             case "control-timeout": return Create(stage ?? "launcher", "broker-startup", exit);
             case "active-close": return Create(stage ?? "launcher", "window-close", exit);
+            case "tools-timeout": return Create("tools", "tools-timeout", exit);
+            case "installed-brain": return Create("prepare", "installed-brain", exit);
+            case "previous-brain":
+            case "installed-manifest-missing": return Create("prepare", "installed-manifest-missing", exit);
+            case "installed-manifest-unsafe": return Create("prepare", "installed-manifest-unsafe", exit);
+            case "browser-dispatch-failed": return Create(stage ?? "cloudflare", "browser-dispatch", exit);
+            case "network":
+            case "offline": return Create(stage ?? "launcher", "network", exit);
+            case "reopen":
             case "setup-interrupted": return Create(stage ?? "launcher", "setup-interrupted");
             case "first-files-timeout": return Create("first-files", "first-files-timeout", exit);
             case "malformed-message": return Create(stage ?? "launcher", "control-message", exit);

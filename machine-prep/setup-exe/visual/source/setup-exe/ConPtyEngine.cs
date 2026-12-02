@@ -63,7 +63,7 @@ internal sealed class EngineTerminal
 internal sealed class EngineSession
 {
     private const uint ExtendedStartupInfoPresent = 0x00080000, CreateUnicodeEnvironment = 0x400, CreateSuspended = 0x4;
-    private const uint StartfUseStdHandles = 0x100;
+    private const uint StartfUseStdHandles = 0x100, StartfUseShowWindow = 0x1;
     private static readonly IntPtr PseudoConsoleAttribute = new IntPtr(0x00020016);
     private static readonly string[] BaseEnvironment = {
         "OS", "SystemRoot", "SystemDrive", "WINDIR", "COMSPEC", "PATH", "PATHEXT", "TEMP", "TMP", "USERPROFILE",
@@ -182,7 +182,8 @@ internal sealed class EngineSession
             Check(UpdateProcThreadAttribute(list, 0, PseudoConsoleAttribute, pseudoConsole, new IntPtr(IntPtr.Size), IntPtr.Zero, IntPtr.Zero));
             var start = new StartupInfoEx { Attributes = list };
             start.Startup.Size = Marshal.SizeOf(typeof(StartupInfoEx));
-            start.Startup.Flags = StartfUseStdHandles; // Null standard handles are intentional. ConPTY supplies the console.
+            start.Startup.Flags = StartfUseStdHandles | StartfUseShowWindow;
+            start.Startup.ShowWindow = 0; // SW_HIDE; ConPTY still supplies all three TTY handles.
             var command = new StringBuilder(QuoteArgument(executable));
             foreach (string argument in arguments) command.Append(' ').Append(QuoteArgument(argument));
             environment = Marshal.StringToHGlobalUni(EnvironmentBlock(launch.Environment));

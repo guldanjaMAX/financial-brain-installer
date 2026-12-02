@@ -319,7 +319,7 @@ public static class SetupClaudeProcess
             cancellation.ThrowIfCancellationRequested();
             if (!Path.IsPathRooted(path) || !File.Exists(path)) throw new InvalidOperationException("CLAUDE_NOT_READY");
             var info = new ProcessStartInfo(path, arguments) {
-                UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Path.GetDirectoryName(path),
+                UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden, WorkingDirectory = Path.GetDirectoryName(path),
                 RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true
             };
             info.EnvironmentVariables.Clear();

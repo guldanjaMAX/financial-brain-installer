@@ -6,6 +6,107 @@ function Write-VisualDiagnosticStage([string]$Stage) {
     $script:VisualDiagnosticStage=$Stage
     Write-Host ('Engine stage '+$Stage)
 }
+function Invoke-VisualInstalledBrainPreflight([string]$Node,[string]$Helper,[string]$Intent) {
+    # Only the fresh first-Brain doorway may set aside an absent target. The
+    # original product preflight still runs afterward with all its checks.
+    $installedBrainProbe=@'
+import * as fs from 'node:fs';
+import { dirname } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { randomUUID } from 'node:crypto';
+function fail(code) { throw Object.assign(new Error(code), { code }); }
+function same(a, b) {
+  return a.dev === b.dev && a.ino === b.ino && a.nlink === b.nlink &&
+    a.size === b.size && a.mtimeMs === b.mtimeMs && a.ctimeMs === b.ctimeMs &&
+    a.mode === b.mode && a.uid === b.uid;
+}
+function absent(path) {
+  try { fs.lstatSync(path); return false; }
+  catch (error) {
+    if (error.code === 'ENOENT') return true;
+    fail('INSTALLED_MANIFEST_TARGET_UNREADABLE');
+  }
+}
+try {
+  const api = await import(pathToFileURL(process.argv[1]).href);
+  const target = api.readInstalledManifest();
+  if (!target) {
+    process.stdout.write('none\n');
+  } else if (absent(target)) {
+    if (process.argv[2] !== 'first_brain') fail('INSTALLED_MANIFEST_TARGET_MISSING');
+    const pointer = api.installedManifestPointerPath();
+    const directory = dirname(pointer);
+    const state = fs.lstatSync(directory);
+    if (!state.isDirectory() || state.isSymbolicLink() ||
+        (typeof process.getuid === 'function' && state.uid !== process.getuid()) ||
+        (process.platform !== 'win32' && (state.mode & 0o077) !== 0)) {
+      fail('INSTALLED_MANIFEST_STATE_UNSAFE');
+    }
+    // A broken link in an ancestor is not proof that a regular file vanished.
+    for (let parent = dirname(target); ; parent = dirname(parent)) {
+      try {
+        if (fs.lstatSync(parent).isSymbolicLink()) fail('INSTALLED_MANIFEST_TARGET_UNSAFE');
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+      }
+      if (dirname(parent) === parent) break;
+    }
+    const before = fs.lstatSync(pointer);
+    if (api.readInstalledManifest() !== target || !same(before, fs.lstatSync(pointer)) ||
+        !same(state, fs.lstatSync(directory)) || !absent(target)) {
+      fail('INSTALLED_MANIFEST_POINTER_CHANGED');
+    }
+    const stamp = new Date().toISOString().replace(/[-:.]/g, '');
+    const archive = pointer + '.stale-' + stamp + '-' + randomUUID();
+    // Reserve a unique name exclusively: rename must never replace old evidence.
+    const reservation = fs.openSync(archive, fs.constants.O_WRONLY | fs.constants.O_CREAT |
+      fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW || 0), 0o600);
+    fs.closeSync(reservation);
+    if (!same(before, fs.lstatSync(pointer)) || !absent(target)) {
+      fail('INSTALLED_MANIFEST_POINTER_CHANGED');
+    }
+    fs.renameSync(pointer, archive);
+    const saved = fs.lstatSync(archive);
+    if (saved.dev !== before.dev || saved.ino !== before.ino || saved.size !== before.size ||
+        saved.mtimeMs !== before.mtimeMs || !absent(pointer)) {
+      fail('INSTALLED_MANIFEST_POINTER_CHANGED');
+    }
+    process.stdout.write('stale-pointer-set-aside\n');
+  } else {
+    const selected = api.inspectInstalledManifestForPreflight();
+    const before = fs.lstatSync(selected.manifestPath);
+    let fd;
+    try {
+      fd = fs.openSync(selected.manifestPath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+      if (!same(before, fs.fstatSync(fd))) fail('INSTALLED_MANIFEST_TARGET_UNSAFE');
+      fs.readSync(fd, Buffer.alloc(1), 0, 1, 0);
+      if (!same(before, fs.fstatSync(fd)) || !same(before, fs.lstatSync(selected.manifestPath))) {
+        fail('INSTALLED_MANIFEST_TARGET_UNSAFE');
+      }
+    } catch (error) {
+      if (error.code === 'INSTALLED_MANIFEST_TARGET_UNSAFE') throw error;
+      fail('INSTALLED_MANIFEST_TARGET_UNREADABLE');
+    } finally { if (fd !== undefined) fs.closeSync(fd); }
+    process.stdout.write('selected\n');
+  }
+} catch (error) {
+  const code = /^INSTALLED_MANIFEST_[A-Z_]+$/.test(error.code || '')
+    ? error.code : 'INSTALLED_MANIFEST_POINTER_UNREADABLE';
+  process.stdout.write(code + '\n');
+  process.exitCode = 3;
+}
+'@
+    $result=@(& $Node --input-type=module -e $installedBrainProbe $Helper $Intent 2>$null)
+    $script:NativeExit=$LASTEXITCODE
+    if ($LASTEXITCODE -ne 0 -or $result.Count -ne 1 -or
+        [string]$result[0] -cnotin @('none','selected','stale-pointer-set-aside')) {
+        $script:ClientStopMessage="Setup found a previous Brain on this computer that it can't open"
+        throw 'INSTALLED_BRAIN_UNREADABLE'
+    }
+    if ([string]$result[0] -ceq 'stale-pointer-set-aside') {
+        Write-Host 'Setup set aside a saved location for a previous Brain that is no longer here.'
+    }
+}
 function Get-SetupScopeDigest([string]$Scope) {
     $spec=ConvertFrom-SetupJson $env:BRAIN_SETUP_SCOPE_DIGESTS
     $digest=Get-SetupField $spec $Scope

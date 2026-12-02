@@ -148,6 +148,30 @@ internal static class NativeSetupProgress
         catch (System.Security.SecurityException) { return "incompatible"; }
     }
 
+    // Display only. Missing smoke, connections and answer proof stay unfinished;
+    // the engine independently revalidates all prerequisites before any action.
+    internal static string[] CompletedSteps(string local)
+    {
+        try {
+            string checkpoint = Read(local);
+            if (checkpoint != "safe-continuation" && checkpoint != "finished") return new string[0];
+            string run = Path.Combine(local, "FinancialBrainClient", "0436");
+            var completed = new System.Collections.Generic.List<string>();
+            if (!Marker(run, "START-READY.txt", "Preparation completed; this is not setup or release acceptance."))
+                return new string[0];
+            completed.Add("tools"); completed.Add("kit");
+            if (Marker(run, "CREATE-DONE.txt", Completed) && Marker(run, "NUMBER-2-DONE.txt", Completed)) {
+                if (Marker(run, "SMOKE-DONE.txt", Completed)) completed.Add("create");
+                if (Marker(run, "GOOGLE-CONNECTED.txt", Completed)) completed.Add("google");
+                if (Marker(run, "CLAUDE-CONNECTED.txt", Completed)) completed.Add("claude");
+            }
+            return completed.ToArray();
+        } catch (InvalidDataException) { return new string[0]; }
+        catch (IOException) { return new string[0]; }
+        catch (UnauthorizedAccessException) { return new string[0]; }
+        catch (System.Security.SecurityException) { return new string[0]; }
+    }
+
     private static bool Present(string path, bool directory)
     {
         FileAttributes attributes;
@@ -183,6 +207,253 @@ internal static class NativeSetupProgress
     }
 }
 
+// Presentation only: no engine dispatch, network probing, saved-state mutation or consent decision.
+internal sealed class RecoveryPage
+{
+    internal string Key, Eyebrow, Headline, Body, Saved, Primary, Link;
+    internal int Phase;
+    internal bool Waiting;
+    internal static RecoveryPage For(string reason, SetupStop stop = null, string checkpoint = "unknown", bool storageFailed = false)
+    {
+        string check = stop == null ? "" : stop.Check;
+        var page = new RecoveryPage { Key = "unexpected", Eyebrow = "PAUSED", Phase = 1,
+            Headline = "Something didn't go as planned", Body = "Setup paused. Try again, or review a help note with the team.",
+            Primary = "Try again", Link = "Send help note to the team" };
+        // Only typed checks/reasons select a page. Never classify raw terminal output or a path.
+        if (reason == "tools-timeout" || check == "tools-timeout") {
+            page.Key = "tools"; page.Phase = 0; page.Eyebrow = "TAKING A LITTLE LONGER";
+            page.Headline = "This step is taking longer than usual";
+            page.Body = "Checking setup tools took longer than 10 minutes per attempt. Try again to check saved progress.";
+            page.Link = "Get help";
+        } else if (reason == "installed-brain" || check == "installed-brain" ||
+            reason == "installed-manifest-missing" || reason == "installed-manifest-unsafe" || reason == "previous-brain" ||
+            check == "installed-manifest-missing" || check == "installed-manifest-unsafe") {
+            page.Key = "older"; page.Phase = 0; page.Eyebrow = "ONE QUICK THING";
+            page.Headline = "We found an older setup on this computer";
+            page.Body = NativeRecovery.Instruction("installed-brain");
+            // The typed stop means the guard blocked. A successful first-install
+            // set-aside logs once and continues; it does not reach this page.
+            page.Primary = "Try again"; page.Link = "Get help";
+        } else if (reason == "browser-dispatch-failed" || check == "browser-dispatch") {
+            page.Key = "browser"; page.Eyebrow = "YOUR TURN"; page.Headline = "Your browser didn't open";
+            page.Body = "Setup tried to open the sign-in page in your browser, but it didn't appear.";
+            page.Primary = "Open sign-in page"; page.Link = "Copy sign-in link";
+        } else if (reason == "network" || reason == "offline" || check == "network") {
+            page.Key = "network"; page.Phase = 2; page.Eyebrow = "WAITING FOR YOUR CONNECTION";
+            page.Headline = "You're offline for a moment";
+            page.Body = "Check your internet connection and keep Setup open.";
+            page.Primary = ""; page.Link = ""; page.Waiting = true;
+        } else if (reason == "setup-interrupted" || reason == "reopen" || check == "setup-interrupted") {
+            page.Key = "welcome"; page.Eyebrow = "WELCOME BACK"; page.Headline = "Let's pick up where you left off";
+            page.Body = "Setup was interrupted. We'll check where to continue before starting again.";
+            page.Primary = "Continue setup"; page.Link = "Get help";
+        }
+        if (stop != null) {
+            if (SetupFacts.Is(stop.Step, "welcome", "prepare", "tools")) page.Phase = 0;
+            else if (SetupFacts.Is(stop.Step, "first-files", "first-answer", "finish", "sources")) page.Phase = 2;
+        }
+        page.Saved = NativeSetupProgress.Summary(checkpoint);
+        if (page.Key == "older") page.Saved = "Get help to review the previous setup record before continuing.";
+        if (page.Key == "browser") page.Saved = "Try opening the page again, or copy the sign-in link into a browser on this PC. Setup still checks sign-in before continuing.";
+        if (page.Key == "network") page.Saved += " Setup will check completed steps before continuing.";
+        if (storageFailed) page.Saved = "Setup could not save its recovery note. Saved progress must be checked before continuing.";
+        return page;
+    }
+}
+
+// All dimensions are logical pixels, including Segoe UI pixel sizes (30 px headline).
+// The same panel is used with and without WebView2. Real controls retain keyboard/UIA support.
+internal sealed class RecoveryPagePanel : Panel
+{
+    internal static readonly Color Accent = Color.FromArgb(34, 86, 216), Ink = Color.FromArgb(23, 33, 59),
+        Muted = Color.FromArgb(102, 112, 133), Line = Color.FromArgb(219, 228, 240), Soft = Color.FromArgb(245, 248, 253);
+    internal readonly RecoveryPage Page;
+    internal readonly Label Headline, Instruction, Saved, Eyebrow, Status;
+    internal readonly Button Primary;
+    internal readonly LinkLabel Secondary;
+    internal float RenderScale; // Test-only override; production uses the display DPI.
+    private Rectangle card;
+    private float scale = 1;
+    private bool layingOut;
+    private int spinner;
+    private readonly System.Windows.Forms.Timer animation;
+    internal RecoveryPagePanel(RecoveryPage page)
+    {
+        Page = page; Dock = DockStyle.Fill; BackColor = Color.White; ForeColor = Ink;
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        AccessibleName = "Financial Brain Setup recovery";
+        Eyebrow = TextLabel(page.Eyebrow, "RecoveryEyebrow", Accent);
+        Headline = TextLabel(page.Headline, "RecoveryHeadline", Ink);
+        Instruction = TextLabel(page.Body, "RecoveryInstruction", Muted);
+        Saved = TextLabel(page.Saved, "RecoverySaved", Ink);
+        Status = TextLabel(page.Waiting ? "Waiting for your connection..." : "", "RecoveryStatus", Muted);
+        Status.AccessibleName = "Recovery status";
+        Primary = new RecoveryButton { Text = page.Primary, Name = "RecoveryRetry", AccessibleName = page.Primary,
+            Visible = !page.Waiting, TabIndex = 0 };
+        Secondary = new LinkLabel { Text = page.Link, Name = "RecoveryViewNote", AutoSize = false,
+            LinkColor = Accent, ActiveLinkColor = Accent, VisitedLinkColor = Accent, LinkBehavior = LinkBehavior.HoverUnderline,
+            TextAlign = ContentAlignment.MiddleLeft, Visible = !page.Waiting, TabIndex = 1 };
+        Controls.Add(Primary); Controls.Add(Secondary);
+        animation = new System.Windows.Forms.Timer { Interval = 100 };
+        animation.Tick += delegate { spinner = (spinner + 30) % 360; Invalidate(); };
+        if (page.Waiting) animation.Start();
+    }
+    private Label TextLabel(string text, string name, Color color)
+    {
+        var label = new Label { Text = text, Name = name, ForeColor = color, BackColor = Color.Transparent,
+            AutoSize = false, UseCompatibleTextRendering = false };
+        Controls.Add(label); return label;
+    }
+    private int U(float value) { return (int)Math.Round(value * scale); }
+    private void FontFor(Control control, float pixels, bool bold)
+    {
+        float size = pixels * scale;
+        if (control.Font.FontFamily.Name == "Segoe UI" && Math.Abs(control.Font.Size - size) < .05f &&
+            control.Font.Unit == GraphicsUnit.Pixel && control.Font.Bold == bold) return;
+        var previous = control.Font;
+        control.Font = new Font("Segoe UI", size, bold ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel);
+        // Only dispose fonts owned by this panel, never shared system fonts.
+        if (control.Tag as string == "recovery-font") previous.Dispose();
+        control.Tag = "recovery-font";
+    }
+    private int TextAt(Label label, int x, int y, int width, float size, bool bold)
+    {
+        FontFor(label, size, bold);
+        var measured = TextRenderer.MeasureText(label.Text, label.Font, new Size(width, Int32.MaxValue),
+            TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix | TextFormatFlags.TextBoxControl);
+        label.SetBounds(x, y, width, measured.Height + U(2));
+        return label.Bottom;
+    }
+    protected override void OnLayout(LayoutEventArgs e)
+    {
+        base.OnLayout(e);
+        if (Secondary == null || layingOut) return;
+        layingOut = true;
+        try {
+            float dpi;
+            using (var graphics = CreateGraphics()) dpi = graphics.DpiX / 96f;
+            scale = RenderScale > 0 ? RenderScale : dpi;
+            scale = Math.Min(scale, Math.Min(ClientSize.Width / 760f, ClientSize.Height / 480f));
+            scale = Math.Max(.5f, scale);
+            int x = U(32), width = Math.Min(ClientSize.Width - x * 2, U(704));
+            int y = TextAt(Eyebrow, x + U(16), U(132), width - U(16), 11, true) + U(12);
+            y = TextAt(Headline, x, y, width, 30, false) + U(10);
+            y = TextAt(Instruction, x, y, width, 15, false) + U(18);
+            int cardWidth = Math.Min(width, U(640));
+            int bottom = TextAt(Saved, x + U(54), y + U(14), cardWidth - U(70), 13.5f, false) + U(14);
+            card = new Rectangle(x, y, cardWidth, Math.Max(U(60), bottom - y));
+            FontFor(Primary, 15, true); FontFor(Secondary, 14, false); FontFor(Status, 12, false);
+            int buttonWidth = TextRenderer.MeasureText(Primary.Text, Primary.Font).Width + U(44);
+            int actionY = Math.Max(card.Bottom + U(22), ClientSize.Height - U(66));
+            Primary.SetBounds(x, actionY, buttonWidth, U(46));
+            int linkX = Primary.Right + U(18);
+            Secondary.SetBounds(linkX, actionY, Math.Max(U(60), ClientSize.Width - linkX - x), U(46));
+            Status.SetBounds(pageStatusX(x), actionY, width - U(30), U(44));
+            Status.Visible = Page.Waiting || !String.IsNullOrEmpty(Status.Text);
+        } finally { layingOut = false; }
+    }
+    private int pageStatusX(int x) { return Page.Waiting ? x + U(28) : x; }
+    internal bool Fits()
+    {
+        if (card.Bottom + U(14) > Primary.Top) return false;
+        foreach (Control control in Controls) {
+            if (!control.Visible) continue;
+            if (!ClientRectangle.Contains(control.Bounds)) return false;
+            var label = control as Label;
+            if (label != null && !String.IsNullOrEmpty(label.Text)) {
+                var need = TextRenderer.MeasureText(label.Text, label.Font, new Size(label.Width, Int32.MaxValue),
+                    TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix | TextFormatFlags.TextBoxControl);
+                if (need.Height > label.Height) return false;
+            }
+        }
+        return true;
+    }
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        base.OnPaint(e);
+        var g = e.Graphics; g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+        using (var line = new Pen(Line)) g.DrawLine(line, 0, U(64), Width, U(64));
+        using (var brush = new SolidBrush(Accent)) {
+            using (var mark = Round(new Rectangle(U(32), U(18), U(28), U(28)), U(8))) g.FillPath(brush, mark);
+            for (int i = 0; i < 3; i++) using (var bar = new SolidBrush(Color.FromArgb(153 + i * 51, Color.White)))
+                using (var shape = Round(new Rectangle(U(39 + i * 5), U(33 - i * 4), U(3), U(9 + i * 4)), U(1))) g.FillPath(bar, shape);
+        }
+        Draw(g, "Financial Brain", 70, 21, 16, Ink, true);
+        int secure = (int)(Width / scale) - 136;
+        using (var pen = new Pen(Muted, Math.Max(1, scale))) {
+            g.DrawArc(pen, U(secure), U(24), U(8), U(9), 180, 180);
+            g.DrawRectangle(pen, U(secure - 1), U(29), U(10), U(8));
+        }
+        Draw(g, "Private setup", secure + 16, 24, 12, Muted, false);
+        using (var brush = new SolidBrush(Accent)) g.FillEllipse(brush, U(32), U(137), U(7), U(7));
+        string[] phases = { "Get ready", "Your approvals", "Finish setup" };
+        for (int i = 0; i < 3; i++) {
+            int px = 32 + i * 160;
+            using (var pen = new Pen(i == Page.Phase ? Accent : Line, Math.Max(1, scale)))
+                g.DrawEllipse(pen, U(px), U(80), U(20), U(20));
+            Draw(g, (i + 1).ToString(), px + 7, 83, 10, i == Page.Phase ? Accent : Muted, true);
+            Draw(g, phases[i], px + 28, 82, 12, i == Page.Phase ? Ink : Muted, i == Page.Phase);
+        }
+        using (var path = Round(card, U(14))) using (var brush = new SolidBrush(Soft)) using (var pen = new Pen(Line)) {
+            g.FillPath(brush, path); g.DrawPath(pen, path);
+        }
+        var icon = new Rectangle(card.X + U(16), card.Y + U(15), U(26), U(26));
+        using (var path = Round(icon, U(8))) using (var brush = new SolidBrush(Color.White)) using (var pen = new Pen(Line)) {
+            g.FillPath(brush, path); g.DrawPath(pen, path);
+        }
+        using (var pen = new Pen(Accent, Math.Max(1, U(1.4f)))) {
+            g.DrawEllipse(pen, icon.X + U(6), icon.Y + U(6), U(14), U(14));
+            g.DrawLine(pen, icon.X + U(13), icon.Y + U(12), icon.X + U(13), icon.Y + U(17));
+            g.DrawLine(pen, icon.X + U(13), icon.Y + U(9), icon.X + U(13), icon.Y + U(10));
+        }
+        if (Page.Waiting) {
+            using (var pen = new Pen(Line, U(2))) g.DrawEllipse(pen, U(32), Status.Top + U(14), U(16), U(16));
+            using (var pen = new Pen(Accent, U(2))) g.DrawArc(pen, U(32), Status.Top + U(14), U(16), U(16), spinner, 100);
+        }
+    }
+    private void Draw(Graphics g, string text, int x, int y, float size, Color color, bool bold)
+    {
+        using (var font = new Font("Segoe UI", size * scale, bold ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel))
+            TextRenderer.DrawText(g, text, font, new Point(U(x), U(y)), color, TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+    }
+    internal static System.Drawing.Drawing2D.GraphicsPath Round(Rectangle rect, int radius)
+    {
+        var path = new System.Drawing.Drawing2D.GraphicsPath();
+        int d = Math.Max(1, Math.Min(radius * 2, Math.Min(rect.Width, rect.Height)));
+        path.AddArc(rect.Left, rect.Top, d, d, 180, 90); path.AddArc(rect.Right - d, rect.Top, d, d, 270, 90);
+        path.AddArc(rect.Right - d, rect.Bottom - d, d, d, 0, 90); path.AddArc(rect.Left, rect.Bottom - d, d, d, 90, 90);
+        path.CloseFigure(); return path;
+    }
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) {
+            animation.Dispose();
+            foreach (Control control in Controls) if (control.Tag as string == "recovery-font") control.Font.Dispose();
+        }
+        base.Dispose(disposing);
+    }
+}
+
+internal sealed class RecoveryButton : Button
+{
+    internal RecoveryButton()
+    {
+        FlatStyle = FlatStyle.Flat; FlatAppearance.BorderSize = 0; BackColor = RecoveryPagePanel.Accent;
+        ForeColor = Color.White; UseVisualStyleBackColor = false;
+    }
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+        e.Graphics.Clear(Parent == null ? Color.White : Parent.BackColor);
+        using (var path = RecoveryPagePanel.Round(ClientRectangle, (int)(Height * .26)))
+        using (var brush = new SolidBrush(SystemInformation.HighContrast ? SystemColors.Highlight :
+            Enabled ? RecoveryPagePanel.Accent : Color.FromArgb(130, 151, 204))) e.Graphics.FillPath(brush, path);
+        TextRenderer.DrawText(e.Graphics, Text, Font, ClientRectangle, SystemInformation.HighContrast ? SystemColors.HighlightText : Color.White,
+            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+        if (Focused && ShowFocusCues) ControlPaint.DrawFocusRectangle(e.Graphics, Rectangle.Inflate(ClientRectangle, -5, -5), Color.White, BackColor);
+    }
+}
+
 internal static class NativeRecovery
 {
     private const string Title = "Financial Brain Setup";
@@ -193,8 +464,9 @@ internal static class NativeRecovery
             window.AutoScaleMode = AutoScaleMode.Dpi;
             window.StartPosition = FormStartPosition.CenterScreen;
             var work = Screen.PrimaryScreen.WorkingArea;
-            window.Size = new Size(Math.Min(work.Width, 920), Math.Min(work.Height, 690));
-            window.MinimumSize = new Size(Math.Min(work.Width, 370), Math.Min(work.Height, 440));
+            window.Size = new Size(Math.Min(work.Width, 800), Math.Min(work.Height, 552));
+            window.MinimumSize = new Size(Math.Min(work.Width, 800), Math.Min(work.Height, 552));
+            window.BackColor = Color.White;
             AttachPanel(window, reason, SetupHelp.ForBuild(), Assembly.GetEntryAssembly().GetName().Version.ToString(),
                 false, false, checkpoint: NativeSetupProgress.Read(Environment.GetEnvironmentVariable("LOCALAPPDATA")), launcherLog: launcherLog);
             Application.Run(window);
@@ -210,7 +482,8 @@ internal static class NativeRecovery
             case "startup-timeout": return "The Setup page took too long to open. You can close and reopen Setup or send the help note below.";
             case "active-close": return "Setup is pausing. Keep this window open while the current operation reaches a safe stopping point.";
             case "engine-exited": return "Setup stopped. Send the note if you need help checking where to continue.";
-            case "control-lost": return "Setup lost track of its helper. Try again";
+            case "control-lost": return "Setup paused. Try again, or review a help note with the team.";
+            case "installed-brain": return "Setup found a previous Brain on this computer that it can't open";
             case "tools-timeout": return "Checking setup tools took longer than 10 minutes per attempt. Try again to check saved progress.";
             case "setup-interrupted": return "Setup was interrupted. Try again to check saved progress.";
             case "claude-checkup-failed": return "Setup could not complete the Claude checkup. Get help to continue.";
@@ -240,30 +513,46 @@ internal static class NativeRecovery
             for (int i = window.Controls.Count - 1; i >= 0; i--)
                 if (window.Controls[i] != preserve) window.Controls[i].Dispose();
             if (preserve != null) preserve.Hide();
-            var surface = NewPanel();
-            window.Controls.Add(surface);
-            surface.BringToFront();
-            if (retry == null) AddLabel(surface, starting || active ? "Setup is working" : "Your turn", 16, true);
-            bool claudeIssue = reason == "claude-checkup-failed" || reason == "claude-sign-in-failed";
-            if (retry == null)
-                AddLabel(surface, starting ? "Opening Setup" : claudeIssue ? "Get help" : "Setup needs attention", 26, true);
-            var instruction = AddLabel(surface, starting ? "Setup is checking the components it needs. The setup page will open here." :
-                stop != null && stop.Check == "tools-timeout" ? Instruction("tools-timeout") : Instruction(detail ?? reason), retry == null ? 16 : 26, retry != null);
-            instruction.Name = "RecoveryInstruction";
-            LinkLabel viewNote = null;
-            int helpStart = surface.Controls.Count;
-            if (retry != null) {
-                AddLabel(surface, active ? "Setup is waiting for its helper to stop safely." : NativeSetupProgress.Summary(checkpoint), 16, false);
-                var again = PrimaryButton("Try again");
-                again.Name = "RecoveryRetry";
-                again.Enabled = !active;
-                again.Click += delegate { if (again.Enabled) { again.Enabled = false; retry(); } };
-                surface.Controls.Add(again);
-                viewNote = new LinkLabel { Text = "View help note", Name = "RecoveryViewNote", AutoSize = true,
-                    Margin = new Padding(3, 12, 3, 9), Font = new Font(SystemFonts.MessageBoxFont.FontFamily, 14) };
-                surface.Controls.Add(viewNote);
-                helpStart = surface.Controls.Count;
+            // Parse the bounded typed stop before choosing copy. Raw output is never displayed.
+            if (stop == null && engineOutput != null)
+                for (int i = 0; i < engineOutput.Length && stop == null; i++) stop = SetupStop.Parse(engineOutput[i]);
+            stop = stop ?? SetupStop.ForRecovery(detail ?? reason, exit: engineExitCode);
+            var page = RecoveryPage.For(detail ?? reason, stop, checkpoint, noteStorageFailed);
+            if (SetupFacts.Is(reason, "normal-user-required", "runtime-missing", "startup-timeout", "sdk-load-failed",
+                "preflight-failed", "bundle-invalid", "engine-start-failed")) page.Phase = 0;
+            if (starting) {
+                page.Eyebrow = "GETTING READY"; page.Headline = "Opening Setup";
+                page.Body = "Setup is checking the components it needs. The setup page will open here.";
+                page.Primary = ""; page.Link = "Get help"; page.Phase = 0;
             }
+            // Keep actionable repair/security instructions visible; generic catch-all copy must not hide them.
+            page.Body = stop != null && stop.Check == "tools-timeout" ? Instruction("tools-timeout") : page.Body;
+            string instructionReason = stop != null && stop.Check == "first-files-timeout" ? "first-files-timeout" : detail ?? reason;
+            if (SetupFacts.Is(instructionReason, "normal-user-required", "runtime-missing", "preflight-failed",
+                "claude-checkup-failed", "claude-sign-in-failed", "first-files-timeout", "active-close"))
+                page.Body = Instruction(instructionReason);
+            var pageSurface = new RecoveryPagePanel(page);
+            window.Controls.Add(pageSurface);
+            pageSurface.BringToFront();
+            var surface = NewPanel();
+            surface.Name = "RecoveryHelp";
+            surface.Visible = false;
+            pageSurface.Controls.Add(surface);
+            var back = new LinkLabel { Text = "Back to Setup", Name = "RecoveryBack", AutoSize = true,
+                LinkColor = RecoveryPagePanel.Accent, Font = new Font("Segoe UI", 11) };
+            back.LinkClicked += delegate {
+                surface.Hide(); pageSurface.Secondary.Enabled = true;
+                pageSurface.Primary.Enabled = retry != null && !active && !starting;
+                pageSurface.Primary.Focus();
+            };
+            surface.Controls.Add(back);
+            AddLabel(surface, "Get setup help", 22, true);
+            var again = pageSurface.Primary;
+            again.Name = retry == null || starting ? "RecoveryUnavailable" : "RecoveryRetry";
+            again.Enabled = retry != null && !active && !starting;
+            again.Visible = !page.Waiting && !starting;
+            again.Click += delegate { if (again.Enabled && retry != null) { again.Enabled = false; retry(); } };
+            var viewNote = pageSurface.Secondary;
             AddLabel(surface, "The note includes the Setup and Windows versions and where Setup paused.", 14, false);
             AddLabel(surface, "Where should we reply?", 14, true);
             var address = new TextBox { AccessibleName = "Where should we reply?", Name = "RecoveryReplyAddress",
@@ -303,29 +592,17 @@ internal static class NativeRecovery
             };
             status.AccessibleName = "Help delivery status";
             string stage = reason == "claude-checkup-failed" ? "doctor" : reason == "claude-sign-in-failed" ? "claude" : "launcher";
-            if (stop == null && engineOutput != null)
-                for (int i = 0; i < engineOutput.Length && stop == null; i++) stop = SetupStop.Parse(engineOutput[i]);
-            stop = stop ?? SetupStop.ForRecovery(detail ?? reason, exit: engineExitCode);
             var handler = new NativeHelpAction(sender, build, stage, reason, checkpoint, launcherLog, engineExitCode, engineOutput,
                 stop, noteStorageFailed);
-            if (viewNote != null) {
-                Control[] form = new Control[5];
-                for (int i = 0; i < form.Length; i++) {
-                    form[i] = surface.Controls[helpStart + i];
-                    form[i].Visible = false;
-                }
-                status.Visible = false;
-                viewNote.LinkClicked += delegate {
-                    foreach (var field in form) field.Visible = true;
-                    status.Visible = note.Visible = copy.Visible = true;
-                    note.Text = handler.Draft();
-                    viewNote.Visible = false;
-                    address.Focus();
-                };
-            } else if (stop != null && !starting) {
+            viewNote.LinkClicked += delegate {
                 note.Text = handler.Draft();
                 note.Visible = copy.Visible = true;
-            }
+                pageSurface.Secondary.Enabled = false;
+                again.Enabled = false;
+                surface.Visible = true;
+                surface.BringToFront();
+                address.Focus();
+            };
             CancellationTokenSource delivery = null;
             send.Click += async delegate {
                 if (delivery != null) return;
@@ -359,7 +636,8 @@ internal static class NativeRecovery
             };
             cancel.LinkClicked += delegate { if (delivery != null) delivery.Cancel(); else window.Close(); };
             surface.Disposed += delegate { if (delivery != null) delivery.Cancel(); };
-            return surface;
+            pageSurface.PerformLayout();
+            return pageSurface;
         } finally { window.ResumeLayout(true); }
     }
 
@@ -369,7 +647,10 @@ internal static class NativeRecovery
             control.Parent.Parent.Tag = true;
             control.Enabled = true;
         }
-        foreach (Control control in window.Controls.Find("RecoveryInstruction", true)) control.Text = Instruction(reason);
+        foreach (Control control in window.Controls.Find("RecoveryInstruction", true)) {
+            control.Text = Instruction(reason);
+            control.Parent.PerformLayout();
+        }
     }
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
@@ -396,8 +677,8 @@ internal static class NativeRecovery
 
     private static Button PrimaryButton(string text)
     {
-        var button = Button(text);
-        button.Font = new Font(SystemFonts.MessageBoxFont.FontFamily, 12, FontStyle.Bold);
+        var button = new RecoveryButton { Text = text, AutoSize = true };
+        button.Font = new Font("Segoe UI", 12, FontStyle.Bold);
         button.MinimumSize = new Size(130, 48);
         if (!SystemInformation.HighContrast) {
             button.UseVisualStyleBackColor = false;
