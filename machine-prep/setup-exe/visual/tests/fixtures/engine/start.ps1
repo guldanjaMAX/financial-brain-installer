@@ -37,11 +37,249 @@ $script:Payload = @(
 $script:Pins = @{
     'google-desktop-client.json' = 'b3556cddb69d737a3d29416e233eb9f0d92ceb42ae20723caf61cfd5631a6ea9'
     'START-HERE.txt' = '6db6068cf46176c3febd3ac270231ccc29ba67b7b43fea2efe59fbaec5fad486'
-    'brain-installer-0.4.36.tgz' = 'bf86bb20816a6c376b8f27b507241499e3f9c66b352e7123aa9bf22da3260874'
-    'brain-installer-0.4.36-runtime-identity.json' = 'a2493a123e7188c19d20b95a1c7c36374ea3907db9abbe1d445d9358180923b4'
+    'brain-installer-0.4.36.tgz' = 'f2045d1939384af8f9667194fbc6592743057c6cc2b7052b65e856665b6c29ac'
+    'brain-installer-0.4.36-runtime-identity.json' = '36c578f1ee84c86ed30c454bf9d3256add05e257c7129a3b9159f877f326c8c0'
     'company-google.mjs' = 'e445bf75d83e0b57914cc137b02f6f2b09c4823077b90fbca37ab6c9fdb92e28'
     'pre-session-check.mjs' = '26cbd5f531243ae22c5f2b68b66a65b3b8c1f56ace532b993efd2ebeeee96a74'
 }
+# BEGIN shared Windows proxy support (see SetupHelp.cs; no secrets or user-level settings).
+function Import-SetupProxy {
+    if (-not ('BrainWindowsProxy' -as [type])) {
+        Add-Type -TypeDefinition @'
+// Process-only settings. Never persist or print a proxy address or use Windows credentials.
+using System;
+using System.Collections.Generic;
+using System.Net;
+using System.Runtime.InteropServices;
+
+public sealed class BrainProxyPlan
+{
+    public string Http, Https, Bypass;
+    public bool Configured { get { return Http != null || Https != null; } }
+}
+
+public static class BrainWindowsProxy
+{
+    private static bool initialized;
+    private static IWebProxy prepared;
+    private static readonly string[] ProbeAddresses = {
+        "https://nodejs.org", "https://github.com", "https://release-assets.githubusercontent.com",
+        "https://claude.ai", "https://financialbrain.ai", "https://registry.npmjs.org", "https://api.cloudflare.com"
+    };
+    [StructLayout(LayoutKind.Sequential)] private struct IeConfig {
+        [MarshalAs(UnmanagedType.Bool)] public bool AutoDetect;
+        public IntPtr AutoConfigUrl, Proxy, Bypass;
+    }
+    [StructLayout(LayoutKind.Sequential)] private struct HttpConfig {
+        public uint AccessType;
+        public IntPtr Proxy, Bypass;
+    }
+    [DllImport("winhttp.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool WinHttpGetIEProxyConfigForCurrentUser(out IeConfig config);
+    [DllImport("winhttp.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool WinHttpGetDefaultProxyConfiguration(out HttpConfig config);
+    [DllImport("kernel32.dll")] private static extern IntPtr GlobalFree(IntPtr memory);
+    private static string Text(IntPtr p) { return p == IntPtr.Zero ? null : Marshal.PtrToStringUni(p); }
+    private static void Free(IntPtr p) { if (p != IntPtr.Zero) GlobalFree(p); }
+    private static string Env(string name) { return Environment.GetEnvironmentVariable(name); }
+    private static Exception Stop(string code) { return new InvalidOperationException(code); }
+
+    // Public for offline fixture injection. No OS, network, credentials or environment mutation.
+    public static BrainProxyPlan Plan(string http, string https, string bypass)
+    {
+        var plan = new BrainProxyPlan { Http = Address(http), Https = Address(https) };
+        if (!plan.Configured) return plan;
+        // Some clients fall back from HTTPS_PROXY to HTTP_PROXY. A one-scheme Windows
+        // proxy cannot be exported faithfully, so ask IT instead of routing it wrongly.
+        if (plan.Http == null || plan.Https == null) throw Stop("PROXY_CONFIGURATION");
+        var tokens = new List<string> { "localhost", "127.0.0.1", "[::1]" };
+        foreach (string raw in (bypass ?? "").Split(new[] { ';', ',' }, StringSplitOptions.RemoveEmptyEntries)) {
+            string token = raw.Trim();
+            IPAddress ip;
+            if (token.IndexOf(':') != token.LastIndexOf(':') && !token.StartsWith("[", StringComparison.Ordinal) &&
+                IPAddress.TryParse(token, out ip)) token = "[" + ip.ToString() + "]";
+            if (token == "<local>" || token.IndexOf('/') >= 0 || token.IndexOf('\\') >= 0 ||
+                token.IndexOf('@') >= 0 || token.IndexOf('<') >= 0 || token.IndexOf('>') >= 0)
+                throw Stop("PROXY_CONFIGURATION");
+            foreach (char c in token) if (c > 127 || !(Char.IsLetterOrDigit(c) || ".-_:*[]".IndexOf(c) >= 0)) throw Stop("PROXY_CONFIGURATION");
+            if (token.Contains("*") && token != "*" && !(token.StartsWith("*.", StringComparison.Ordinal) && token.IndexOf('*', 1) < 0))
+                throw Stop("PROXY_CONFIGURATION");
+            if (!tokens.Contains(token)) tokens.Add(token);
+        }
+        plan.Bypass = String.Join(",", tokens.ToArray());
+        if (plan.Bypass.Length > 16384) throw Stop("PROXY_CONFIGURATION");
+        return plan;
+    }
+    private static string Address(string value)
+    {
+        if (String.IsNullOrEmpty(value)) return null;
+        foreach (char c in value) if (Char.IsWhiteSpace(c) || Char.IsControl(c)) throw Stop("PROXY_CONFIGURATION");
+        Uri uri;
+        if (!Uri.TryCreate(value.Contains("://") ? value : "http://" + value, UriKind.Absolute, out uri) ||
+            uri.Scheme != "http" || String.IsNullOrEmpty(uri.Host) || uri.AbsolutePath != "/" ||
+            !String.IsNullOrEmpty(uri.Query) || !String.IsNullOrEmpty(uri.Fragment)) throw Stop("PROXY_CONFIGURATION");
+        if (!String.IsNullOrEmpty(uri.UserInfo)) throw Stop("PROXY_AUTH_REQUIRED");
+        return uri.GetLeftPart(UriPartial.Authority);
+    }
+    public static BrainProxyPlan WindowsPlan(string proxy, string bypass)
+    {
+        if (String.IsNullOrWhiteSpace(proxy)) return Plan(null, null, null);
+        if (!proxy.Contains("=")) return Plan(proxy, proxy, bypass);
+        string http = null, https = null;
+        foreach (string entry in proxy.Split(';')) {
+            string[] pair = entry.Trim().Split(new[] { '=' }, 2);
+            if (pair.Length != 2) throw Stop("PROXY_CONFIGURATION");
+            if (pair[0].Equals("http", StringComparison.OrdinalIgnoreCase)) http = pair[1];
+            if (pair[0].Equals("https", StringComparison.OrdinalIgnoreCase)) https = pair[1];
+        }
+        if (http == null && https == null) throw Stop("PROXY_CONFIGURATION");
+        return Plan(http, https, bypass);
+    }
+    // Selection is separate from the Win32 snapshot so offline tests exercise the real decision.
+    public static BrainProxyPlan Select(string inetProxy, string inetBypass, string pacUrl, bool autoDetect,
+        string winProxy, string winBypass, Func<Uri, Uri> resolveAutomatic)
+    {
+        if (!String.IsNullOrEmpty(pacUrl)) throw Stop("PROXY_AUTOMATIC");
+        BrainProxyPlan manual = WindowsPlan(inetProxy, inetBypass);
+        if (autoDetect) {
+            IWebProxy expected = manual.Configured ? new RoutedProxy(manual) : null;
+            foreach (string address in ProbeAddresses) {
+                var target = new Uri(address);
+                Uri route = resolveAutomatic(target) ?? target;
+                Uri fallback = expected == null ? target : expected.GetProxy(target);
+                if (route != fallback) throw Stop("PROXY_AUTOMATIC");
+            }
+        }
+        return manual.Configured ? manual : WindowsPlan(winProxy, winBypass);
+    }
+    private static BrainProxyPlan Discover()
+    {
+        // Existing explicit environment settings take precedence, as npm/Wrangler expect.
+        string http = Env("HTTP_PROXY"), https = Env("HTTPS_PROXY");
+        if (!String.IsNullOrEmpty(http) || !String.IsNullOrEmpty(https))
+            return Plan(String.IsNullOrEmpty(http) ? https : http, String.IsNullOrEmpty(https) ? http : https, Env("NO_PROXY"));
+        IeConfig ie = new IeConfig();
+        HttpConfig win = new HttpConfig();
+        try {
+            // A fresh profile can have no WinINET key; still check machine WinHTTP.
+            if (!WinHttpGetIEProxyConfigForCurrentUser(out ie) && Marshal.GetLastWin32Error() != 2)
+                throw Stop("PROXY_CONFIGURATION");
+            if (!WinHttpGetDefaultProxyConfiguration(out win)) throw Stop("PROXY_CONFIGURATION");
+            // Resolve only if WPAD is enabled. Never request Windows credentials.
+            IWebProxy automatic = ie.AutoDetect ? WebRequest.GetSystemWebProxy() : null;
+            return Select(Text(ie.Proxy), Text(ie.Bypass), Text(ie.AutoConfigUrl), ie.AutoDetect,
+                win.AccessType == 3 ? Text(win.Proxy) : null, Text(win.Bypass),
+                target => automatic == null ? target : automatic.GetProxy(target));
+        } finally {
+            Free(ie.AutoConfigUrl); Free(ie.Proxy); Free(ie.Bypass); Free(win.Proxy); Free(win.Bypass);
+        }
+    }
+    public static void Initialize()
+    {
+        if (initialized) return;
+        try {
+            BrainProxyPlan plan;
+            if (Env("BRAIN_SETUP_PROXY") == "direct") { initialized = true; return; }
+            if (Env("BRAIN_SETUP_PROXY") == "v1") plan = Plan(Env("HTTP_PROXY"), Env("HTTPS_PROXY"), Env("NO_PROXY"));
+            else plan = Discover();
+            if (plan.Configured) {
+                Environment.SetEnvironmentVariable("HTTP_PROXY", plan.Http);
+                Environment.SetEnvironmentVariable("HTTPS_PROXY", plan.Https);
+                Environment.SetEnvironmentVariable("NO_PROXY", plan.Bypass);
+                Environment.SetEnvironmentVariable("npm_config_proxy", plan.Http);
+                Environment.SetEnvironmentVariable("npm_config_https_proxy", plan.Https);
+                Environment.SetEnvironmentVariable("npm_config_noproxy", plan.Bypass);
+                Environment.SetEnvironmentVariable("NODE_USE_ENV_PROXY", "1");
+                Environment.SetEnvironmentVariable("BRAIN_SETUP_PROXY", "v1");
+                prepared = new RoutedProxy(plan);
+                WebRequest.DefaultWebProxy = prepared;
+            } else Environment.SetEnvironmentVariable("BRAIN_SETUP_PROXY", "direct");
+            initialized = true;
+        } catch (Exception error) { throw Stop(Code(error)); }
+    }
+    public static void Apply(HttpWebRequest request)
+    {
+        Initialize();
+        if (prepared != null) request.Proxy = prepared;
+    }
+    public static bool IsProxyAuth(Exception error)
+    {
+        for (Exception cause = error; cause != null; cause = cause.InnerException) {
+            var web = cause as WebException;
+            var response = web == null ? null : web.Response as HttpWebResponse;
+            if (response != null && (int)response.StatusCode == 407) return true;
+        }
+        return false;
+    }
+    public static string Code(Exception error)
+    {
+        for (Exception cause = error; cause != null; cause = cause.InnerException)
+            if (cause.Message == "PROXY_AUTOMATIC" || cause.Message == "PROXY_CONFIGURATION" || cause.Message == "PROXY_AUTH_REQUIRED")
+                return cause.Message;
+        return IsProxyAuth(error) ? "PROXY_AUTH_REQUIRED" : "PROXY_CONFIGURATION";
+    }
+    private sealed class RoutedProxy : IWebProxy
+    {
+        private readonly BrainProxyPlan plan;
+        internal RoutedProxy(BrainProxyPlan value) { plan = value; }
+        public ICredentials Credentials { get; set; }
+        public Uri GetProxy(Uri destination) {
+            if (IsBypassed(destination)) return destination;
+            return new Uri(destination.Scheme == "https" ? plan.Https : plan.Http);
+        }
+        public bool IsBypassed(Uri destination) {
+            string host = destination.Host.Trim('[', ']').ToLowerInvariant();
+            foreach (string entry in plan.Bypass.Split(',')) {
+                string token = entry.ToLowerInvariant(), name = token;
+                if (token == "*") return true;
+                int colon = token.LastIndexOf(':');
+                if (token.StartsWith("[", StringComparison.Ordinal)) {
+                    int close = token.IndexOf(']');
+                    if (close < 0) continue;
+                    name = token.Substring(1, close - 1);
+                    if (close + 1 < token.Length) {
+                        int port;
+                        if (token[close + 1] != ':' || !Int32.TryParse(token.Substring(close + 2), out port) || port != destination.Port) continue;
+                    }
+                } else if (colon > 0 && token.IndexOf(':') == colon) {
+                    int port;
+                    if (!Int32.TryParse(token.Substring(colon + 1), out port) || port != destination.Port) continue;
+                    name = token.Substring(0, colon);
+                }
+                name = name.Trim('[', ']');
+                if (name.StartsWith("*.", StringComparison.Ordinal)) name = name.Substring(1);
+                if (name.StartsWith(".", StringComparison.Ordinal)) {
+                    if (host.EndsWith(name, StringComparison.Ordinal)) return true;
+                } else if (host == name) return true;
+            }
+            return false;
+        }
+    }
+}
+'@
+    }
+}
+function Stop-SetupProxy([string]$Code) {
+    $script:ClientStopMessage='Your office network needs an IT check before Setup can continue.'
+    $script:Next=switch ($Code) {
+        'PROXY_AUTH_REQUIRED' { 'Ask IT for an approved proxy route that does not require Windows integrated sign-in (NTLM/Kerberos) for Node, npm and Claude. Do not share a password with Setup. Reopen Setup after IT changes the route.' }
+        'PROXY_AUTOMATIC' { 'Ask IT for explicit HTTP and HTTPS proxy addresses and an explicit bypass list for this PC. Setup cannot export PAC or WPAD routing to Node safely. Reopen Setup after IT changes the Windows proxy settings.' }
+        'PROXY_NODE_RUNTIME' { 'Ask IT to install the reviewed Node 24 runtime with --use-env-proxy support, then reopen Setup.' }
+        default { 'Ask IT to check the Windows proxy address and bypass list. Setup supports HTTP forward proxies for both HTTP and HTTPS, with explicit host bypasses. It cannot export <local>, CIDR or other wildcard rules safely. Reopen Setup after IT reviews the settings.' }
+    }
+    $script:FailureNext=$script:Next
+    throw $Code
+}
+function Initialize-SetupProxy {
+    Import-SetupProxy
+    try { [BrainWindowsProxy]::Initialize() } catch { Stop-SetupProxy ([BrainWindowsProxy]::Code($_.Exception)) }
+}
+function Assert-SetupProxyNode([string]$Node) {
+    if ($env:BRAIN_SETUP_PROXY -cne 'v1') { return }
+    $supported=@(& $Node -p "process.allowedNodeEnvironmentFlags.has('--use-env-proxy')" 2>$null)
+    if ($LASTEXITCODE -ne 0 -or $supported.Count -ne 1 -or $supported[0] -cne 'true') { Stop-SetupProxy 'PROXY_NODE_RUNTIME' }
+}
+# END shared Windows proxy support.
 function Set-Step([string]$Id, [string]$Line, [string]$Next) {
     $script:Stage = $Id
     $script:FailureNext = $Next
@@ -142,12 +380,12 @@ function Test-ClientFiles([string]$Folder, [switch]$AllowRunFiles) {
         $seen += $name
     }
     $identity = Get-Content -LiteralPath (Join-Path $Folder 'brain-installer-0.4.36-runtime-identity.json') -Raw | ConvertFrom-Json
-    $archiveBytes=if ($legacy) { 8577048 } else { 8582349 }
-    $sourceTag=if ($legacy) { 'onewin-e-v0.4.36' } else { 'e42810273e64b15fd0e944c8ca76fc93a9cd2bb7' }
-    $runtimeHash=if ($legacy) { '1f5e4cb4200684727b0d9e334996f2e7ae52e35d7378b8e6596cf28b725a220f' } else { '8540dbbe920f9f0f95df699ec61e027c309f7f44eae211d476c6b1e6eabe821e' }
+    $archiveBytes=if ($legacy) { 8577048 } else { 8588113 }
+    $sourceTag=if ($legacy) { 'onewin-e-v0.4.36' } else { 'b79acbd740890eec122a8dd82ebaec338e933505' }
+    $runtimeHash=if ($legacy) { '1f5e4cb4200684727b0d9e334996f2e7ae52e35d7378b8e6596cf28b725a220f' } else { '96f2123724f6387fd3b1e302d182d81fc0563dbc331f63e0ab9fd564a9513ab7' }
     if ($identity.schema_version -ne 1 -or $identity.artifact_kind -cne 'financial_brain_package_runtime_identity' -or
         $identity.package_version -cne '0.4.36' -or $identity.package_filename -cne 'brain-installer-0.4.36.tgz' -or
-        $identity.package_bytes -ne $archiveBytes -or $identity.package_file_count -ne 1009 -or
+        $identity.package_bytes -ne $archiveBytes -or $identity.package_file_count -ne 1011 -or
         $identity.package_sha256 -cne $pins['brain-installer-0.4.36.tgz'] -or
         $identity.source_sha -cne $sourceTag -or
         $identity.identity_scheme -cne 'brain.runtime-payload.sha256.v1' -or
@@ -156,7 +394,7 @@ function Test-ClientFiles([string]$Folder, [switch]$AllowRunFiles) {
 }
 function Test-PackageArchive([string]$Tar, [string]$Archive) {
     $members = @(& $Tar -tf $Archive 2>$null)
-    if ($LASTEXITCODE -ne 0 -or $members.Count -ne 1009) { throw 'ARCHIVE_COUNT' }
+    if ($LASTEXITCODE -ne 0 -or $members.Count -ne 1011) { throw 'ARCHIVE_COUNT' }
     $seen = New-Object 'System.Collections.Generic.HashSet[string]' -ArgumentList ([StringComparer]::OrdinalIgnoreCase)
     foreach ($member in $members) {
         if ($member -cnotmatch '^package/.+' -or $member -match '\\|:|[\x00-\x1f]|[. ](/|$)' -or
@@ -165,7 +403,7 @@ function Test-PackageArchive([string]$Tar, [string]$Archive) {
             -not $seen.Add($member)) { throw 'ARCHIVE_PATH' }
     }
     $details = @(& $Tar -tvf $Archive 2>$null)
-    if ($LASTEXITCODE -ne 0 -or $details.Count -ne 1009) { throw 'ARCHIVE_DETAILS' }
+    if ($LASTEXITCODE -ne 0 -or $details.Count -ne 1011) { throw 'ARCHIVE_DETAILS' }
     if (@($details | Where-Object { $_ -notmatch '^-' }).Count -ne 0) { throw 'ARCHIVE_FILE_TYPE' }
 }
 
@@ -652,6 +890,7 @@ Set-ReadableConsole
 try {
     Set-Step 'computer' 'Number 1: checking this computer and preparing your files (about 5 to 10 minutes).' 'Ask your installer to check Windows, free space and the required tools.'
     if ($env:OS -ne 'Windows_NT') { throw 'WINDOWS_REQUIRED' }
+    Initialize-SetupProxy
     if (-not $Reopen -and -not $SetupConsent) { Confirm-PreparationConsent }
     $script:PowerShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     $tar = Join-Path $env:SystemRoot 'System32\tar.exe'
@@ -669,6 +908,7 @@ try {
     $nodeReady = $false
     if ($nodeCommand) {
         $node = [IO.Path]::GetFullPath($nodeCommand.Source)
+        Assert-SetupProxyNode $node
         $info = @(& $node -p 'JSON.stringify({version:process.versions.node,arch:process.arch,platform:process.platform})' 2>$null)
         if ($LASTEXITCODE -eq 0 -and $info.Count -eq 1) {
             $nodeInfo = $info[0] | ConvertFrom-Json

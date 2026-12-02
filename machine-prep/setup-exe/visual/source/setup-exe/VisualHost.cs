@@ -36,6 +36,9 @@ public sealed class VisualHost : Form
     private EngineSession engine;
     private EngineOutputTail engineOutput;
     private Task engineCycle;
+    private ClaudePreparation claudePreparation;
+    private string claudePreparationState = "running";
+    private bool claudePreparationViewReady;
     private bool engineStarting, retrying;
     private System.Windows.Forms.Timer recoveryRetry;
     private Stopwatch recoveryWait;
@@ -43,9 +46,12 @@ public sealed class VisualHost : Form
     private System.Windows.Forms.Timer startup, poll;
     private Dictionary<string,object> flow, catalogue, contract, renderedStatus, renderedHeartbeat;
     private SetupOnboarding onboarding;
+    private bool draftSourceWarning;
     private SetupPrework prework;
     private FolderSelection selected;
     private PromptRequest visiblePrompt;
+    private readonly AnthropicClipboardKey anthropicClipboard = new AnthropicClipboardKey(
+        () => Clipboard.ContainsText() ? Clipboard.GetText() : null, () => Clipboard.Clear());
     private ProviderOperation visibleOperation;
     private ProviderOperation diagnosticOperation;
     private ClaudeBrowserSignIn claudeSignIn;
@@ -58,6 +64,7 @@ public sealed class VisualHost : Form
     private int finishedRetrySequence;
     private string catalogHash;
     private bool recovering, helpInProgress, claudeCheckFailed, claudeStatusFailed;
+    private bool finishChecksActive, finishClosePending;
     private bool retryApproved;
     private Dictionary<string, object> retryDraft;
     private int fallbackExit = 1;
@@ -93,7 +100,26 @@ public sealed class VisualHost : Form
         StartPosition = FormStartPosition.CenterScreen;
         AutoScaleMode = AutoScaleMode.Dpi;
         if (fixtureOnly) { FormBorderStyle = FormBorderStyle.None; StartPosition = FormStartPosition.Manual; Location = Point.Empty; }
-        FormClosing += delegate(object sender, FormClosingEventArgs args) {
+        Activated += delegate {
+            if (fixtureOnly || recovering || WindowState == FormWindowState.Minimized) return;
+            var found = anthropicClipboard.Focus();
+            if (found.HasValue && visiblePrompt != null && visiblePrompt.Key == "model.choice")
+                Send(new {type="anthropic-clipboard", request=visiblePrompt.Frame["request"], found=found.Value});
+        };
+        Deactivate += delegate { anthropicClipboard.Blur(); };
+        FormClosed += delegate { anthropicClipboard.Dispose(); };
+        FormClosing += async delegate(object sender, FormClosingEventArgs args) {
+            if (finishClosePending) { args.Cancel = true; return; }
+            if (finishOperation != null && visiblePrompt == null && visibleOperation == null &&
+                (finishChecksActive || !finishedClaudeActive) && ownership.Active) {
+                args.Cancel = true;
+                RequestFinishCheckStop();
+                finishClosePending = true;
+                try { if (engineCycle != null) await engineCycle; }
+                finally { finishClosePending = false; }
+                if (!IsDisposed && !recovering && ownership.AllowClose()) Close();
+                return;
+            }
             if (!finishedClaudeActive && ownership.AllowClose()) return;
             args.Cancel = true;
             Recover("active-close");
@@ -119,6 +145,7 @@ public sealed class VisualHost : Form
                 host.ShowOpening();
                 claimWindow();
                 host.Shown += async delegate {
+                    host.BeginClaudePreparation();
                     var interrupted = host.stopJournal.Previous();
                     if (interrupted == null) await host.Open();
                     else {
@@ -148,8 +175,24 @@ public sealed class VisualHost : Form
         } catch { return 2; }
     }
 
+    private void BeginClaudePreparation()
+    {
+        if (fixtureOnly || claudePreparation != null) return;
+        claudePreparation = ClaudePreparation.Start(root, closed.Token, state => Dispatch(() => {
+            claudePreparationState = state;
+            SendClaudePreparation();
+        }));
+    }
+
+    private void SendClaudePreparation()
+    {
+        if (claudePreparationViewReady && claudePreparation != null && onboarding != null)
+            Send(new { type = "claude-preparation", run = onboarding.Run, state = claudePreparationState });
+    }
+
     private async Task Open()
     {
+        claudePreparationViewReady = false;
         int generation = ++openingGeneration;
         openingAttempts++;
         Log(LogEvent.WindowOpened);
@@ -169,6 +212,7 @@ public sealed class VisualHost : Form
                 onboarding = new SetupOnboarding(build, catalogHash);
                 var draftSource = previousOnboarding ?? onboarding;
                 retryDraft = draftSource.RetryDraft();
+                draftSourceWarning = draftSource.RetryWarning;
                 selected = draftSource.RetryFolder;
                 prework = new SetupPrework(onboarding.Run, SetupPrework.CheckHelloAsync, SetupPrework.OpenOfficialPage);
                 ControlJson.Require(ControlJson.Enum(catalogue["protocol"], "setup-control/2") && ControlJson.Integer(catalogue["schema"], 2, 2), "CONTROL_CATALOGUE");
@@ -213,6 +257,8 @@ public sealed class VisualHost : Form
                                 selectedFolder = selected == null ? null : ControlJson.Obj("selectionId", selected.Id, "label", selected.Label) });
                             retryDraft = null;
                         }
+                        if (!fixtureOnly && draftSourceWarning)
+                            Send(new { type = "saved-choices-warning", run = onboarding.Run });
                         if (!fixtureOnly && syncFolders.Count != 0)
                             Send(new { type = "folder-services", run = onboarding.Run, services = new List<string>(syncFolders.Keys).ToArray() });
                         return;
@@ -314,6 +360,8 @@ public sealed class VisualHost : Form
                 startup.Stop();
                 if (startupPanel != null) { startupPanel.Dispose(); startupPanel = null; }
                 onboarding.Open(Send);
+                claudePreparationViewReady = true;
+                SendClaudePreparation();
                 return;
             }
             switch (type) {
@@ -328,6 +376,29 @@ public sealed class VisualHost : Form
                     ControlJson.Require(ControlJson.Same(message["revision"], choices["revision"]), "CONTROL_CHOICES_REVISION");
                     onboarding.Collect(choices, selected, Send);
                     break;
+                case "anthropic-screen":
+                    ControlJson.Fields(message, "type", "request", "shown");
+                    ControlJson.Require(message["shown"] is bool, "CONTROL_KEY_SCOPE");
+                    bool shown = Object.Equals(message["shown"], true);
+                    bool matchesKeyScreen = visiblePrompt != null && visiblePrompt.Key == "model.choice" &&
+                        Object.Equals(message["request"], visiblePrompt.Frame["request"]);
+                    anthropicClipboard.Scope(shown && matchesKeyScreen ? (string)message["request"] : null);
+                    break;
+                case "anthropic-copy":
+                    // Match the entire leased prompt before touching the clipboard.
+                    message["type"] = "reply";
+                    string source = message["value"] as string;
+                    message["value"] = null;
+                    var copiedReply = new PromptReply(message);
+                    if (visiblePrompt == null || visiblePrompt.Key != "model.choice" ||
+                        !MatchesPrompt(visiblePrompt, copiedReply) || !ControlJson.Enum(source, "copied", "detected") ||
+                        copiedReply.Action != "submit") return;
+                    message["value"] = anthropicClipboard.Take((string)message["request"], source == "detected");
+                    if (message["value"] == null) {
+                        Send(new {type="anthropic-key-missing", request=message["request"]});
+                        return;
+                    }
+                    goto case "reply";
                 case "reply":
                     var reply = new PromptReply(message);
                     if (reply.Action == "select" && visiblePrompt != null && visiblePrompt.Key == "folder.select" &&
@@ -336,7 +407,14 @@ public sealed class VisualHost : Form
                         break;
                     }
                     if (broker != null) {
-                        if (broker.Submit(reply) && reply.Action == "open" && visiblePrompt != null && visiblePrompt.Key == "passkey.start")
+                        string enteredKey = message["value"] as string;
+                        bool accepted = broker.Submit(reply);
+                        if (accepted && visiblePrompt != null && visiblePrompt.Key == "model.choice") {
+                            if (AnthropicClipboardKey.Valid(enteredKey)) anthropicClipboard.Remember(enteredKey);
+                            anthropicClipboard.Scope(null);
+                        }
+                        enteredKey = null;
+                        if (accepted && reply.Action == "open" && visiblePrompt != null && visiblePrompt.Key == "passkey.start")
                             passkeyApprovalBinding = (string)reply.Frame["binding"];
                     }
                     else if (onboarding.Submit(reply, Send)) {
@@ -445,7 +523,10 @@ public sealed class VisualHost : Form
                 default: throw new InvalidDataException("CONTROL_PAGE_TYPE");
             }
         } catch {
-            Recover("malformed-message");
+            if (onboarding != null && onboarding.ChoiceSaveFailed) {
+                attemptStop = SetupStop.ForRecovery("progress-io", "choices");
+                Recover("control-lost");
+            } else Recover("malformed-message");
         }
     }
 
@@ -479,6 +560,7 @@ public sealed class VisualHost : Form
         if (reconnectOpening || !CanReconnect(operation, provider)) return;
         reconnectOpening = true;
         try {
+            RequestFinishCheckStop();
             if (engineCycle != null) await engineCycle;
             if (!CanReconnect(operation, provider)) return;
             if ((provider != "claude" || !finishedClaudeRetry) && (broker == null || !broker.Completed || fallbackExit != 0)) {
@@ -489,10 +571,28 @@ public sealed class VisualHost : Form
         } finally { reconnectOpening = false; }
     }
 
+    private bool RequestFinishCheckStop()
+    {
+        // Stop only this display checker. No setup approval or success proof is
+        // carried by this local signal, and an active answer review stays owned.
+        if (!finishChecksActive || finishOperation == null || visiblePrompt != null || visibleOperation != null) return false;
+        try {
+            File.WriteAllText(Path.Combine(root, "finish-checks-stop.txt"), finishOperation, new UTF8Encoding(false));
+            finishChecksActive = false;
+            return true;
+        } catch (IOException) { return false; }
+        catch (UnauthorizedAccessException) { return false; }
+    }
+
     private async Task StartEngine(string reconnect = null, string reconnectOperation = null)
     {
         string script = Path.Combine(root, "setup.ps1");
         var environment = onboarding.EngineEnvironment();
+        if (claudePreparation != null && await claudePreparation.Started) {
+            environment["BRAIN_SETUP_CLAUDE_PREPARE"] = claudePreparation.ResultPath;
+            environment["BRAIN_SETUP_CLAUDE_JOIN"] = claudePreparation.JoinName;
+        }
+        if (IsDisposed || closed.IsCancellationRequested || recovering) return;
         bool preflight = File.Exists(script) && File.Exists(Path.Combine(root, "setup-control.ps1")) &&
             File.Exists(Path.Combine(root, "contracts", "setup-control-v2.json")) && File.Exists(EngineSession.SystemPowerShell) &&
             File.Exists(Path.Combine(root, "VisualHost.dll"));
@@ -603,13 +703,14 @@ public sealed class VisualHost : Form
             });
             broker.Prompt += prompt => Dispatch(() => {
                 if (broker != currentBroker || recovering) return;
+                anthropicClipboard.Scope(null);
                 visiblePrompt = prompt;
                 Send(prompt.Frame);
             });
             broker.ControlChanged += frame => Dispatch(() => {
                 if (broker != currentBroker || recovering) return;
                 if (ControlJson.Enum(frame["type"], "hello-ack")) Log(LogEvent.ControlGranted);
-                if (ControlJson.Enum(frame["type"], "consumed")) visiblePrompt = null;
+                if (ControlJson.Enum(frame["type"], "consumed")) { visiblePrompt = null; anthropicClipboard.Scope(null); }
                 if (ControlJson.Enum(frame["type"], "operation-result")) {
                     visibleOperation = null;
                     object operation, result;
@@ -631,6 +732,8 @@ public sealed class VisualHost : Form
                     finishAddress = new Uri("https://" + (string)frame["hostname"] + "/");
                     finishOperation = (string)frame["operation"];
                     object google;
+                    object checks;
+                    finishChecksActive = frame.TryGetValue("checks", out checks) && ControlJson.Enum(checks, "checking");
                     finishClaudePending = ControlJson.Enum(frame["type"], "installation-finish") &&
                         ControlJson.Enum(frame["connection"], "loading");
                     finishGooglePending = frame.TryGetValue("google", out google) && ControlJson.Enum(google, "pending");
@@ -668,13 +771,25 @@ public sealed class VisualHost : Form
             environment.Add("BRAIN_SETUP_CLAUDE_OPERATION", claudeOperation);
             environment.Add("BRAIN_SETUP_CLAUDE_BINDING", claudeBinding);
             EngineOutputTail output = null;
-            output = new EngineOutputTail(null, stage => Dispatch(() => { if (engineOutput == output && !finishedAction) stopJournal.Stage(stage); }));
+            output = new EngineOutputTail(line => {
+                // Optional timing display cannot interrupt the engine or authorize a setup action.
+                try {
+                    var receipt = SetupCreationTiming.Parse(line);
+                    if (receipt != null) Dispatch(() => {
+                        if (engineOutput == output && !recovering)
+                            Send(new { type = "creation-timing", run = onboarding.Run, receipt });
+                    });
+                } catch { }
+            }, stage => Dispatch(() => { if (engineOutput == output && !finishedAction) stopJournal.Stage(stage); }));
             engineOutput = output;
             engineStarting = true;
             try {
                 engine = await Task.Run(() => EngineSession.Start(new EngineLaunch {
                 ScriptPath = script, WorkingDirectory = root, Environment = environment, RegisterKit = currentBroker.RegisterKit,
                 Pause = () => currentBroker.Pause("control-lost"),
+                // Clean exit may race the broker reading the final verified status;
+                // its pipe EOF releases the lease after buffered frames are read.
+                ProcessExited = code => { if (code != 0 && !currentBroker.Completed) currentBroker.Pause("engine-exited"); },
                 CaptureTerminal = output.Append,
                 TerminalLost = () => {
                     Log(LogEvent.TerminalLost);
@@ -755,6 +870,7 @@ public sealed class VisualHost : Form
         completedSeen.Clear();
         renderedStatus = renderedHeartbeat = null;
         visiblePrompt = null;
+        anthropicClipboard.Scope(null);
         visibleOperation = null;
         diagnosticOperation = null;
         passkeyApprovalBinding = null;
@@ -968,6 +1084,11 @@ public sealed class VisualHost : Form
     private void Send(object message)
     {
         if (!recovering && web != null && web.CoreWebView2 != null) {
+            var keyStatus = message as Dictionary<string, object>;
+            if (keyStatus != null && keyStatus.ContainsKey("operation") && keyStatus.ContainsKey("state") &&
+                Object.Equals(keyStatus["operation"], "model") &&
+                (Object.Equals(keyStatus["state"], "verified") || Object.Equals(keyStatus["state"], "waiting") &&
+                 keyStatus.ContainsKey("reason") && Object.Equals(keyStatus["reason"], "awaiting-provider"))) anthropicClipboard.Saved();
             string encoded = json.Serialize(message);
             web.CoreWebView2.PostWebMessageAsJson(encoded);
             if (prework != null) {

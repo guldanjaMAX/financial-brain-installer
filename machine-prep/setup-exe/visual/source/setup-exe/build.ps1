@@ -47,7 +47,7 @@ if ($TextOnly) {
     if(Test-Path -LiteralPath $bundle){throw 'BUILD_BUNDLE_EXISTS'}
     $null=New-Item -ItemType Directory -Path $bundle
     Copy-Item -LiteralPath (Split-Path $flowPath -Parent) -Destination (Join-Path $bundle 'ui') -Recurse
-    foreach($name in @('setup.ps1','visual-bridge.ps1','update.ps1','engine-observer.ps1','engine-hooks.json','visual-numbered.ps1','setup-control.ps1')) {Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination (Join-Path $bundle $name)}
+    foreach($name in @('setup.ps1','visual-bridge.ps1','update.ps1','engine-observer.ps1','engine-hooks.json','visual-numbered.ps1','setup-control.ps1','anthropic-key-runner.mjs')) {Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination (Join-Path $bundle $name)}
     $contracts=Join-Path (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) 'contracts'
     $contractBundle=Join-Path $bundle 'contracts'
     $null=New-Item -ItemType Directory -Path $contractBundle
@@ -58,7 +58,7 @@ if ($TextOnly) {
     $null=New-Item -ItemType Directory -Path (Join-Path $bundle 'engine')
     Copy-Item -LiteralPath $stagedEngine -Destination (Join-Path $bundle 'engine\setup.ps1')
     $hostDll=Join-Path $bundle 'VisualHost.dll'
-    $hostSources=@('VisualHost.cs','SetupOnboarding.cs','SetupPrework.cs','SetupBroker.cs','ConPtyEngine.cs','ProviderSurface.cs','SyncFolders.cs','NativeRecovery.cs','SetupHelp.cs','SetupClaudeProcess.cs') |
+    $hostSources=@('VisualHost.cs','SetupOnboarding.cs','SetupPrework.cs','SetupBroker.cs','ConPtyEngine.cs','ProviderSurface.cs','SyncFolders.cs','NativeRecovery.cs','SetupHelp.cs','SetupClaudeProcess.cs','SetupAnthropicKey.cs') |
         ForEach-Object { Join-Path $PSScriptRoot $_ }
     $global:LASTEXITCODE=0
     & $csc /nologo /target:library /platform:x64 /optimize+ ('/out:'+$hostDll) /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll ('/reference:'+(Join-Path $WebViewSdk 'Microsoft.Web.WebView2.Core.dll')) ('/reference:'+(Join-Path $WebViewSdk 'Microsoft.Web.WebView2.WinForms.dll')) @hostSources

@@ -41,7 +41,7 @@ test('flow maps all 13 existing assets and the available real Cloudflare consent
   for(const key of ['cloudflare-open','cloudflare-wait','google.choice','windows.ready','passkey.start','plan-open'])
     assert.ok(flow.solo[key].previewPictures?.length,key);
   assert.deepEqual(flow.solo['cloudflare.account'].previewPictures,['cloudflare-account']);
-  assert.equal(flow.solo['model.choice'].previewPictures,undefined,'the model choice retains its text guide');
+  assert.deepEqual(flow.solo['model.choice'].previewPictures,['anthropic-billing','anthropic-api-keys'],'secure entry retains the Console previews');
   for(const key of ['model-open','model-wait'])
     assert.deepEqual(flow.solo[key].previewPictures,['anthropic-billing','anthropic-api-keys'],key);
 });

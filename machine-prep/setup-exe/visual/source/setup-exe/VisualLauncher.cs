@@ -66,6 +66,7 @@ internal static class Program
     private static int Main(string[] args)
     {
         ClearBridgeEnvironment();
+        Environment.SetEnvironmentVariable("BRAIN_SETUP_PROXY", null);
 #if TEXT_ONLY
         if (Array.IndexOf(args, "--render-screens") >= 0 || Array.IndexOf(args, "--test-native-recovery") >= 0 ||
             Array.IndexOf(args, "--test-text-fallback") >= 0) return 2;
@@ -100,6 +101,15 @@ internal static class Program
             using (WindowsIdentity identity = WindowsIdentity.GetCurrent()) {
                 if (!test && new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator))
                     return NativeRecovery.ShowInitial("normal-user-required");
+            }
+            if (!test) {
+                startupFailure = "proxy-settings";
+                try { BrainWindowsProxy.Initialize(); }
+                catch (Exception proxyError) {
+                    string code = BrainWindowsProxy.Code(proxyError);
+                    return NativeRecovery.ShowInitial(code == "PROXY_AUTOMATIC" ? "proxy-auto" :
+                        code == "PROXY_AUTH_REQUIRED" ? "proxy-auth" : "proxy-settings");
+                }
             }
             if (fallbackTest)
                 return WriteRecoveryReceipt(output);

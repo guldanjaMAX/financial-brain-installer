@@ -2,7 +2,7 @@
   "schema": 1,
   "files": {
     "setup.ps1": {
-      "sha256": "a3d507488e70a49f24cb81ceb44b0ad6668f4a3ff225df6cb88db3e30e7ad777",
+      "sha256": "6075aab6b8c08e269557c929418e4082881da7c7b68c9b219ec18c2ac10666eb",
       "hooks": [
         {
           "id": "claude-status",
@@ -52,11 +52,25 @@
           "anchor": "    if ($_.Exception.Message -ne 'NUMBER_ONE_STOPPED') { Write-StopNote }",
           "code": "    if ($env:BRAIN_SETUP_SESSION) { Write-VisualEngineFailure $_ }",
           "count": 1
+        },
+        {
+          "id": "blocked-tool-node",
+          "kind": "forward",
+          "anchor": "    $value=@(& $command.Source -p 'JSON.stringify({major:Number(process.versions.node.split(String.fromCharCode(46))[0]),arch:process.arch})' 2>$null)",
+          "code": "    try {\n    $value=@(& $command.Source -p 'JSON.stringify({major:Number(process.versions.node.split(String.fromCharCode(46))[0]),arch:process.arch})' 2>$null)\n    } catch { Stop-VisualBlockedTool 'node' $command.Source $_; throw }",
+          "count": 1
+        },
+        {
+          "id": "blocked-tool-git",
+          "kind": "forward",
+          "anchor": "    $null=& $Path --version 2>$null",
+          "code": "    try {\n    $null=& $Path --version 2>$null\n    } catch { Stop-VisualBlockedTool 'git' $Path $_; throw }",
+          "count": 1
         }
       ]
     },
     "start.ps1": {
-      "sha256": "c577d7568cf899730ea47c78569d7fdaa65a74667a95b36f6780f98998c162e9",
+      "sha256": "aa9dd8c05994a4b3595d6c9c37cd6946daa066512f47366831b2ebecf65f8b80",
       "hooks": [
         {
           "id": "resume-passkey-after-creation",
@@ -104,7 +118,7 @@
       "legacySha256": "126a05a893bd54c3c2f58893df6f5d627a339b7d0f7245ceed672f48ca4d89a0"
     },
     "steps.ps1": {
-      "sha256": "e20986a8e99b0f880c09bcf80d53705b3321f985f7f09c7a85d79032b3d79343",
+      "sha256": "14cc7081eb573662c8885407520f98cfa6253d513d1b207508490b18ef2ee2bc",
       "hooks": [
         {
           "id": "claude-answer-setup",

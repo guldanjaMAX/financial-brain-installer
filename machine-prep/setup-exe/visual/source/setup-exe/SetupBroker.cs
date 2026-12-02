@@ -480,7 +480,7 @@ internal static class SetupCatalogue
                 ControlJson.Enum(action, "free", "decline", "switch") && value == null;
             case "passkey.choice": case "google.choice": case "claude.checkup": return (action == "open" || action == "later") && value == null;
             case "passkey.start": return action == "open" && value == null;
-            case "model.choice": return action == "skip" ? ControlJson.Enum(value, "built-in") : action == "submit" && ControlJson.Enum(value, "paid-requested");
+            case "model.choice": return action == "skip" ? ControlJson.Enum(value, "built-in") : action == "submit" && (ControlJson.Enum(value, "paid-requested") || AnthropicClipboardKey.Valid(value as string));
             case "answer.check": return action == "matched" ? Object.Equals(value, true) : action == "needs-help" && value == null;
             default: return false;
         }
@@ -703,7 +703,11 @@ internal sealed class SetupBroker : IDisposable
             pauseReason = reason;
             invalidReceipt = badReceipt;
             active = null; next = null; navigationPeer = null; operation = wranglerCallback = null;
-            if (pending != null) pending.Reply.TrySetCanceled();
+            if (pending != null) {
+                if (pending.Request.Key == "model.choice" && pending.Reply.Task.Status == TaskStatus.RanToCompletion)
+                    pending.Reply.Task.Result.Frame["value"] = null;
+                pending.Reply.TrySetCanceled();
+            }
             pending = null;
             close = pipes.ToArray();
         }
@@ -827,7 +831,9 @@ internal sealed class SetupBroker : IDisposable
                     var question = new PromptRequest(frame);
                     var answer = AskAsync(question, lifetime.Token);
                     reading = await Until(pipe, owner, answer).ConfigureAwait(false);
-                    await ControlFrame.Write(pipe, (await answer.ConfigureAwait(false)).Frame, lifetime.Token).ConfigureAwait(false);
+                    var answered = (await answer.ConfigureAwait(false)).Frame;
+                    try { await ControlFrame.Write(pipe, answered, lifetime.Token).ConfigureAwait(false); }
+                    finally { if (question.Key == "model.choice") answered["value"] = null; }
                     var consumed = await ReadConsumed(pipe, owner, reading).ConfigureAwait(false);
                     Dictionary<string, object> grant = Consume(owner, consumed);
                     Project(consumed);
@@ -1057,6 +1063,7 @@ internal sealed class SetupBroker : IDisposable
         return "https://dash.cloudflare.com/?to=/" + account + "/workers/plans";
     }
     private bool answerPresented, checkedSource;
+    private string installationOperation, installationHostname, installationAnswer;
 
     private void ProjectJourney(Dictionary<string, object> frame, Lease owner)
     {
@@ -1104,16 +1111,26 @@ internal sealed class SetupBroker : IDisposable
                         ControlJson.Obj("operation", payload["operation"], "view", "finish", "provider", "brain", "mode", "browser")
                     }));
                     break;
-                case "installation-finish":
+                case "installation-finish": {
+                    var finishFields = new Dictionary<string, object>(payload, StringComparer.Ordinal);
+                    if (payload.ContainsKey("checks") || payload.ContainsKey("fileCount")) {
+                        ControlJson.Require(payload.ContainsKey("checks") && payload.ContainsKey("fileCount") &&
+                            ControlJson.Enum(payload["checks"], "checking", "done", "waiting", "timeout") &&
+                            (payload["fileCount"] == null || ControlJson.Enum(payload["files"], "indexed") &&
+                                ControlJson.Integer(payload["fileCount"], 1, 9007199254740991L)) &&
+                            (!ControlJson.Enum(payload["checks"], "done") || payload["answerReceipt"] != null &&
+                                !ControlJson.Enum(payload["files"], "loading", "unconfirmed")), "CONTROL_JOURNEY");
+                        finishFields.Remove("checks"); finishFields.Remove("fileCount");
+                    }
                     if (payload.ContainsKey("claudeAction")) {
-                        ControlJson.Fields(payload, "type", "run", "hostname", "operation", "files", "connection", "answerReceipt", "google", "claudeAction");
+                        ControlJson.Fields(finishFields, "type", "run", "hostname", "operation", "files", "connection", "answerReceipt", "google", "claudeAction");
                         ControlJson.Require(ControlJson.Enum(payload["google"], "verified", "pending") &&
                             ControlJson.Enum(payload["claudeAction"], "sign-in", "connect") &&
                             ControlJson.Enum(payload["connection"], "loading"), "CONTROL_JOURNEY");
                     } else if (payload.ContainsKey("google")) {
-                        ControlJson.Fields(payload, "type", "run", "hostname", "operation", "files", "connection", "answerReceipt", "google");
+                        ControlJson.Fields(finishFields, "type", "run", "hostname", "operation", "files", "connection", "answerReceipt", "google");
                         ControlJson.Require(ControlJson.Enum(payload["google"], "verified", "pending"), "CONTROL_JOURNEY");
-                    } else ControlJson.Fields(payload, "type", "run", "hostname", "operation", "files", "connection", "answerReceipt");
+                    } else ControlJson.Fields(finishFields, "type", "run", "hostname", "operation", "files", "connection", "answerReceipt");
                     ControlJson.Require(pending == null && SetupCatalogue.Hostname(payload["hostname"]) &&
                         (approvedHostname == null || Object.Equals(payload["hostname"], approvedHostname)) &&
                         ControlJson.Id(payload["operation"]) &&
@@ -1122,10 +1139,18 @@ internal sealed class SetupBroker : IDisposable
                         (payload["answerReceipt"] == null || ControlJson.Id(payload["answerReceipt"]) &&
                             Object.Equals(payload["answerReceipt"], checkedAnswer) && ControlJson.Enum(payload["connection"], "verified")),
                         "CONTROL_JOURNEY");
-                    Project(ControlJson.Obj("type", "operations", "run", Run, "allowedOperations", new[] {
-                        ControlJson.Obj("operation", payload["operation"], "view", "finish", "provider", "brain", "mode", "browser")
-                    }));
+                    if (installationOperation == null) {
+                        installationOperation = (string)payload["operation"];
+                        installationHostname = (string)payload["hostname"];
+                        Project(ControlJson.Obj("type", "operations", "run", Run, "allowedOperations", new[] {
+                            ControlJson.Obj("operation", payload["operation"], "view", "finish", "provider", "brain", "mode", "browser")
+                        }));
+                    } else ControlJson.Require(Object.Equals(payload["operation"], installationOperation) &&
+                        Object.Equals(payload["hostname"], installationHostname) &&
+                        (installationAnswer == null || Object.Equals(payload["answerReceipt"], installationAnswer)), "CONTROL_JOURNEY");
+                    installationAnswer = (string)payload["answerReceipt"];
                     break;
+                }
                 default: throw new InvalidDataException("CONTROL_JOURNEY");
             }
         }
@@ -1281,3 +1306,68 @@ internal static class LocalPipe
     [DllImport("kernel32.dll")] private static extern bool GetNamedPipeClientProcessId(SafePipeHandle pipe, out uint client);
 }
 
+
+// No timer or global clipboard listener. VisualHost calls Focus only on Activated,
+// and Take only for an explicit click. The WebView receives only a found boolean.
+internal sealed class AnthropicClipboardKey : IDisposable
+{
+    private readonly Func<string> read;
+    private readonly Action clear;
+    private string request, copied;
+    private byte[] savedDigest;
+    private bool focused;
+    internal AnthropicClipboardKey(Func<string> read, Action clear) { this.read = read; this.clear = clear; }
+    internal static bool Valid(string text)
+    {
+        return text != null && text.Length >= 20 && text.Length <= 2048 &&
+            Regex.IsMatch(text, @"\Ask-ant-[\x21-\x7e]+\z", RegexOptions.CultureInvariant) &&
+            !text.StartsWith("sk-ant-admin", StringComparison.Ordinal) && !text.StartsWith("sk-ant-oat", StringComparison.Ordinal);
+    }
+    internal void Scope(string activeRequest) { if (request != activeRequest) copied = null; request = activeRequest; }
+    internal void Blur() { focused = false; }
+    internal bool? Focus()
+    {
+        if (focused) return null;
+        focused = true;
+        if (request == null) return null;
+        copied = Read();
+        return copied != null;
+    }
+    private string Read() { try { string text = read(); return Valid(text) ? text : null; } catch { return null; } }
+    internal string Take(string activeRequest, bool detected)
+    {
+        if (request == null || request != activeRequest) return null;
+        string text = detected ? copied : Read();
+        copied = null;
+        return text;
+    }
+    internal void Remember(string text)
+    {
+        ForgetDigest();
+        if (!Valid(text)) return;
+        byte[] bytes = Encoding.UTF8.GetBytes(text);
+        try { using (var sha = SHA256.Create()) savedDigest = sha.ComputeHash(bytes); }
+        finally { Array.Clear(bytes, 0, bytes.Length); }
+    }
+    internal void Saved()
+    {
+        if (savedDigest == null) return;
+        string text = null;
+        byte[] bytes = null, digest = null;
+        try {
+            text = read(); bytes = Encoding.UTF8.GetBytes(text);
+            using (var sha = SHA256.Create()) digest = sha.ComputeHash(bytes);
+            bool equal = digest.Length == savedDigest.Length;
+            for (int i = 0; i < digest.Length; i++) equal &= digest[i] == savedDigest[i];
+            if (equal) clear();
+        } catch { /* Clipboard belongs to the owner; a busy clipboard is left alone. */ }
+        finally {
+            text = null;
+            if (bytes != null) Array.Clear(bytes, 0, bytes.Length);
+            if (digest != null) Array.Clear(digest, 0, digest.Length);
+            ForgetDigest();
+        }
+    }
+    private void ForgetDigest() { if (savedDigest != null) Array.Clear(savedDigest, 0, savedDigest.Length); savedDigest = null; }
+    public void Dispose() { request = copied = null; ForgetDigest(); }
+}

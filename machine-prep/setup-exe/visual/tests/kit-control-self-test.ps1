@@ -1,5 +1,7 @@
 ﻿param([string]$Root,[string]$Output)
 $ErrorActionPreference='Stop'
+# Keep the existing offline fixture independent of this PC's proxy/PAC settings.
+$env:BRAIN_SETUP_PROXY='direct'
 if (-not $Root -or -not $Output) { throw 'FIXTURE_PATHS_REQUIRED' }
 $Root=[IO.Path]::GetFullPath($Root)
 $null=New-Item -ItemType Directory -Force -Path $Output

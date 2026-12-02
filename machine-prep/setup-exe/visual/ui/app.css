@@ -327,9 +327,14 @@ body:has(.work-page) { background: #fff; --muted: #667085; }
 .work-page .essential { font-size: 16px; line-height: 1.6; max-inline-size: 44rem; }
 .work-tasks { list-style: none; margin: 16px 0; padding: 12px 16px; border: 1px solid var(--line); border-radius: 14px; background: #fff; }
 .work-task { display: flex; align-items: baseline; gap: 10px; color: var(--muted); font-size: 16px; line-height: 1.5; }
+.work-task > span:last-child { min-inline-size: 0; overflow-wrap: anywhere; }
 .work-task + .work-task { margin-block-start: 8px; }
 .work-dot { inline-size: 18px; flex: none; color: var(--control-line); text-align: center; }
 .work-task.complete .work-dot { color: var(--accent); font-weight: 700; }
+.creation-timings { min-inline-size: 0; max-inline-size: 100%; }
+.creation-timings .work-task { font-size: 16px; }
+.creation-timings .work-dot { flex: 0 0 auto; }
+.creation-timings .work-task > span:last-child { min-inline-size: 0; overflow-wrap: anywhere; }
 .work-away { font-size: 16px; line-height: 1.55; max-inline-size: 38rem; }
 .work-keep { font-size: 16px; margin-block-start: 6px; }
 #screen:has(.work-page) > .work-status { font-size: 16px; margin-block-start: 16px; }
@@ -348,4 +353,32 @@ body:has(.work-page) { background: #fff; --muted: #667085; }
 @media (forced-colors: active) {
   .work-tasks { border-color: CanvasText; }
   .work-dot, .work-task.complete .work-dot { color: CanvasText; }
+}
+
+
+/* Keep both secure entry choices visible and readable in the small Setup window. */
+.model-form .actions { margin-block-start: .75rem; }
+.model-form .key-paste { margin-block-start: 1rem; }
+.key-paste-row { display: flex; flex-wrap: wrap; gap: .5rem; }
+.key-paste-row input { flex: 1 1 12rem; min-inline-size: 0; }
+.model-form .step-links { margin-block-start: .75rem; }
+.model-form #key-storage-note { margin-block-start: .5rem; font-size: 1rem; }
+.key-console ol { margin: 0; }
+.key-console .guide-link { margin-block-start: 0; }
+@media (max-width: 900px) {
+  .screen-frame:has(.model-form) h1 { font-size: 1.875rem; }
+  .screen-frame:has(.model-form) .essential { font-size: 1rem; }
+  .screen-frame:has(.model-form) form { margin-block-start: .75rem; }
+}
+
+.model-form .key-console { border: 0; padding: 0 0 .75rem; background: none; }
+.model-form .key-console .guide-link { display: inline-flex; min-block-size: 2.25rem; }
+@media (min-width: 740px) and (max-width: 1000px) {
+  .shell:has(.model-form) { padding-inline: 1rem; }
+  .screen-frame:has(.model-form) { display: grid; grid-template-columns: minmax(0, 1fr) 15rem; gap: 1rem; align-items: start; }
+  .screen-frame:has(.model-form) .screen-content { font-size: 1rem; }
+  .screen-frame:has(.model-form) .essential { font-size: 1rem; }
+  .screen-frame:has(.model-form) :is(button, input, summary) { min-block-size: 2.5rem; }
+  .screen-frame:has(.model-form) .step-links summary { padding-block: .25rem; min-block-size: 2rem; }
+  .screen-frame:has(.model-form) > .handoff-visual { margin-block-start: 0; }
 }

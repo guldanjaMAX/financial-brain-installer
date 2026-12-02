@@ -9,12 +9,12 @@ const crypto = require('node:crypto');
 const root = process.env.INSTALLER_REVIEW_ROOT || path.resolve(__dirname, '..');
 const read = rel => fs.readFileSync(path.join(root, rel), 'utf8');
 
-test('all nine diagnosed exits are in the real pinned engine sources', () => {
+test('all eleven exits, including both early-helper exits, are in the real pinned engine sources', () => {
   const pins = JSON.parse(read('source/setup-exe/engine-hooks.json')).files;
   const cases = [
-    ['start.ps1', 'tests/fixtures/engine/start.ps1', [713, 722, 740, 859, 865]],
-    ['steps.ps1', 'tests/fixtures/engine/steps.ps1', [1482, 1486]],
-    ['setup.ps1', 'source/setup-exe/engine/setup.ps1', [399, 403]],
+    ['start.ps1', 'tests/fixtures/engine/start.ps1', [953, 962, 980, 1099, 1105]],
+    ['steps.ps1', 'tests/fixtures/engine/steps.ps1', [1493, 1497]],
+    ['setup.ps1', 'source/setup-exe/engine/setup.ps1', [700, 704, 707, 711]],
   ];
   let sites = 0;
   for (const [name, rel, lines] of cases) {
@@ -24,7 +24,7 @@ test('all nine diagnosed exits are in the real pinned engine sources', () => {
     assert.deepEqual(exits.map(m => bytes.toString('utf8').slice(0, m.index).split('\n').length), lines);
     sites += exits.length;
   }
-  assert.equal(sites, 9, 'nonempty exact inventory');
+  assert.equal(sites, 11, 'nonempty exact inventory, including early success and failure');
 });
 
 test('the production compiler rewrites only script-scope AST exits before compilation', () => {

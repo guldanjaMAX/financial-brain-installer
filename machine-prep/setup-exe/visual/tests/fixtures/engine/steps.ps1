@@ -543,7 +543,7 @@ function Get-SetupReviewedChoices($Evidence) {
 }
 function Invoke-InstallerKitOperation([string]$Operation,$InputData) {
     if ($Operation -cnotin @('inspect-resume','resume','creation-status','stage-status','passkey-start',
-        'model','model-status','google','connection','journey','reopen','smoke')) { throw 'SETUP_PRODUCT_OPERATION_INVALID' }
+        'model','model-status','google','connection','journey','finish-checks','reopen','smoke')) { throw 'SETUP_PRODUCT_OPERATION_INVALID' }
     $settings=@{control=(Get-SetupClientOptions);operation=$Operation;input=$InputData}
     $settings.input.revision=$script:SetupSavedChoices.revision
     $settings.input.costRevision=Get-SetupScopeDigest 'cost'
@@ -1214,6 +1214,12 @@ function Save-FinishedSetupContext($Identity,[string]$Hostname,[string]$Selected
     } else { Save-SetupRecord $path $context }
     return $context
 }
+function Invoke-SetupFinishChecks($Receipt,$Identity) {
+    $check=Get-SetupField $Receipt 'finishCheck'
+    if ($null -eq $check) { return }
+    $script:Reached.Add('finish-checks')
+    $null=Invoke-InstallerKitOperation 'finish-checks' @{identity=$Identity;finishCheck=$check}
+}
 function Invoke-FinishedSetupFlow([switch]$ConnectClaude) {
     if (-not $env:BRAIN_SETUP_SESSION) { throw 'FINISHED_SETUP_CONTEXT_INVALID' }
     $script:Reached.Add('finished-entry')
@@ -1274,6 +1280,7 @@ function Invoke-FinishedSetupFlow([switch]$ConnectClaude) {
         @($items | Where-Object { $_ -cnotin @('first-files','first-answer','claude','google') }).Count -eq 0
     if ((Get-SetupField $receipt 'manifestIdentity') -cne $context.identity.manifestIdentity -or
         ($status -cne 'verified' -and -not $pending)) { throw 'SETUP_JOURNEY_PENDING' }
+    Invoke-SetupFinishChecks $receipt $context.identity
 }
 function Invoke-NumberedFlow([int]$First, [scriptblock]$RunStage, [scriptblock]$OpenSession) {
     if (-not $env:BRAIN_SETUP_SESSION -and $script:Run -and (Test-Path -LiteralPath (Join-Path $script:Run 'NUMBER-2-DONE.txt') -PathType Leaf) -and
@@ -1342,6 +1349,8 @@ function Invoke-NumberedFlow([int]$First, [scriptblock]$RunStage, [scriptblock]$
                 Start-RemainingFirstFiles
             } catch { $script:Reached.Add('remaining-first-files-pending') }
         }
+        # Keep the producer lease alive after Finish, after starting remaining files.
+        Invoke-SetupFinishChecks $receipt $script:SetupSavedState.identity
         return
     }
     Start-RemainingFirstFiles
@@ -1460,6 +1469,7 @@ Set-ReadableConsole
 try {
     $script:FailureNext='Open Financial Brain - files on your desktop. Keep this window open for technical review.'
     if ($env:OS -ne 'Windows_NT') { throw 'WINDOWS_REQUIRED' }
+    Initialize-SetupProxy
     $principal=[Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
     if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'NORMAL_USER_REQUIRED' }
     $script:Run=Assert-LocalPath (Join-Path $env:LOCALAPPDATA 'FinancialBrainClient\0436')
@@ -1469,6 +1479,7 @@ try {
     $script:Manifest=Join-Path $script:Run 'brain.manifest.json'
     $script:Brain=Join-Path $script:Run 'package\brain.mjs'
     $script:Node=(Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+    Assert-SetupProxyNode $script:Node
     Invoke-NumberedFlow $Step { param($Number) Invoke-NumberedStage $Number } {
         $claude=Find-Claude
         if (-not $claude -or (Invoke-ClaudeAuthStatus $claude) -ne 0) {

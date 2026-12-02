@@ -18,7 +18,12 @@ internal sealed class EngineLaunch
     internal Action<EngineTerminal, string> ObserveTerminal;
     internal Action<char[], int> CaptureTerminal;
     internal Action<int> ProcessCreated;
+    internal Action<int> ProcessExited;
+    // Opt in only for disposable preparation, never creation or background loading.
+    internal bool KillOwnedProcessesOnClose;
     internal Action TerminalLost;
+    // The early installer must prove that every child exited before serial fallback.
+    internal bool RetainOwnedProcessExitProof;
 }
 
 internal sealed class EngineTerminal
@@ -64,13 +69,17 @@ internal sealed class EngineSession
 {
     private const uint ExtendedStartupInfoPresent = 0x00080000, CreateUnicodeEnvironment = 0x400, CreateSuspended = 0x4;
     private const uint StartfUseStdHandles = 0x100, StartfUseShowWindow = 0x1;
+    private const uint JobObjectLimitKillOnJobClose = 0x2000;
     private static readonly IntPtr PseudoConsoleAttribute = new IntPtr(0x00020016);
     private static readonly string[] BaseEnvironment = {
         "OS", "SystemRoot", "SystemDrive", "WINDIR", "COMSPEC", "PATH", "PATHEXT", "TEMP", "TMP", "USERPROFILE",
         "HOME", "HOMEDRIVE", "HOMEPATH", "LOCALAPPDATA", "APPDATA", "PROGRAMDATA", "ProgramFiles",
         "ProgramFiles(x86)", "ProgramW6432", "PROCESSOR_ARCHITECTURE", "PSModulePath",
         // Windows credential protection (DPAPI bridge) requires USERNAME; jaytest4 stopped at TOOLS_FAILED without it (11-30).
-        "USERNAME", "USERDOMAIN", "COMPUTERNAME"
+        "USERNAME", "USERDOMAIN", "COMPUTERNAME", "BRAIN_NO_WRANGLER_LOGIN",
+        // Only the prepared proxy context, never NODE_OPTIONS or provider credentials.
+        "BRAIN_SETUP_PROXY", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "NODE_USE_ENV_PROXY",
+        "npm_config_proxy", "npm_config_https_proxy", "npm_config_noproxy"
     };
     private IntPtr pseudoConsole, processHandle;
     private SafeFileHandle processJob;
@@ -80,6 +89,8 @@ internal sealed class EngineSession
     private EngineTerminal terminal;
     private Task drain, finished;
     private Action pause;
+    private Action<int> processExited;
+    private bool killOwnedProcessesOnClose, retainOwnedProcessExitProof;
     private int pauseIssued, exitCode;
     private volatile bool exited, exitVerified;
 
@@ -128,6 +139,11 @@ internal sealed class EngineSession
             string value = Environment.GetEnvironmentVariable(name);
             if (value != null) result[name] = value;
         }
+        if (Environment.GetEnvironmentVariable("BRAIN_SETUP_PROXY") != "v1") {
+            // A direct context must preserve the original ambient-environment boundary.
+            foreach (string name in new[] { "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "NODE_USE_ENV_PROXY",
+                "npm_config_proxy", "npm_config_https_proxy", "npm_config_noproxy" }) result.Remove(name);
+        }
         // PowerShell supplies its default system/user module path. An ambient override can load unrelated code.
         result.Remove("PSModulePath");
         return result;
@@ -146,7 +162,9 @@ internal sealed class EngineSession
         if (!Environment.Is64BitProcess || !SupportedWindows()) throw new InvalidOperationException("ENGINE_WINDOWS_BUILD");
         if (launch == null || !Path.IsPathRooted(executable) || !File.Exists(executable) || !Path.IsPathRooted(launch.WorkingDirectory) ||
             !Directory.Exists(launch.WorkingDirectory)) throw new InvalidOperationException("ENGINE_SOURCE");
-        var session = new EngineSession { pause = launch.Pause };
+        var session = new EngineSession { pause = launch.Pause, processExited = launch.ProcessExited,
+            killOwnedProcessesOnClose = launch.KillOwnedProcessesOnClose,
+            retainOwnedProcessExitProof = launch.RetainOwnedProcessExitProof };
         try {
             session.CreateConsole();
             session.terminal = new EngineTerminal(session.input, launch.ObserveTerminal, launch.CaptureTerminal);
@@ -156,6 +174,7 @@ internal sealed class EngineSession
             session.finished = Task.Factory.StartNew(session.WaitAndClose, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
             return session;
         } catch {
+            if (launch.KillOwnedProcessesOnClose) session.StopOwnedProcesses();
             if (session.processHandle != IntPtr.Zero) {
                 // Only a child that failed to enter host ownership can reach this path.
                 TerminateProcess(session.processHandle, 125);
@@ -169,6 +188,14 @@ internal sealed class EngineSession
     {
         lock (processGate) {
             if (!exited && processHandle != IntPtr.Zero) TerminateProcess(processHandle, 125);
+        }
+    }
+
+    internal void StopOwnedProcesses()
+    {
+        lock (processGate) {
+            if (processJob != null && !processJob.IsInvalid && !processJob.IsClosed)
+                TerminateJobObject(processJob, 125);
         }
     }
 
@@ -223,9 +250,16 @@ internal sealed class EngineSession
             processHandle = created.Process;
             int processId = checked((int)created.ProcessId);
             try {
-                // No kill-on-close policy: this handle observes only this suspended child tree.
+                // The default job only observes. Disposable warmup jobs are held by
+                // the engine itself, so its death closes the last handle and stops
+                // just that warmup tree, including descendants without a lease.
                 processJob = CreateJobObjectW(IntPtr.Zero, null);
                 Check(!processJob.IsInvalid);
+                if (killOwnedProcessesOnClose) {
+                    var limits = new JobLimits();
+                    limits.Basic.LimitFlags = JobObjectLimitKillOnJobClose;
+                    Check(SetInformationJobObject(processJob, 9, ref limits, Marshal.SizeOf(typeof(JobLimits))));
+                }
                 Check(AssignProcessToJobObject(processJob, processHandle));
                 if (launch.ProcessCreated != null) launch.ProcessCreated(processId);
                 if (launch.RegisterKit != null) launch.RegisterKit(ProcessIdentity.Read(processId, processHandle));
@@ -295,13 +329,17 @@ internal sealed class EngineSession
             exitCode = exitVerified && GetExitCodeProcess(processHandle, out code) ? code : 125;
         } finally {
             exited = true;
-            CloseNative();
+            // An inherited pipe/ConPTY handle may outlive the engine. Revoke its
+            // grant before waiting for terminal drain, independently of helpers.
+            try { if (exitVerified && processExited != null) processExited(exitCode); }
+            finally { CloseNative(); }
         }
     }
 
 
     private void CloseNative()
     {
+        if (killOwnedProcessesOnClose && !retainOwnedProcessExitProof && processJob != null) processJob.Dispose();
         try {
             if (pseudoConsole != IntPtr.Zero) {
                 ClosePseudoConsole(pseudoConsole);
@@ -348,6 +386,25 @@ internal sealed class EngineSession
         public long UserTime, KernelTime, PeriodUserTime, PeriodKernelTime;
         public uint PageFaults, TotalProcesses, ActiveProcesses, TerminatedProcesses;
     }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct JobBasicLimits {
+        public long ProcessUserTime, JobUserTime;
+        public uint LimitFlags;
+        public UIntPtr MinimumWorkingSet, MaximumWorkingSet;
+        public uint ActiveProcessLimit;
+        public UIntPtr Affinity;
+        public uint PriorityClass, SchedulingClass;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct JobIoCounters {
+        public ulong ReadOperations, WriteOperations, OtherOperations, ReadBytes, WriteBytes, OtherBytes;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct JobLimits {
+        public JobBasicLimits Basic;
+        public JobIoCounters Io;
+        public UIntPtr ProcessMemory, JobMemory, PeakProcessMemory, PeakJobMemory;
+    }
 
     [DllImport("ntdll.dll")] private static extern int RtlGetVersion(ref OsVersion version);
     [DllImport("kernel32.dll", SetLastError = true)] private static extern bool CreatePipe(out SafeFileHandle read, out SafeFileHandle write, IntPtr attributes, uint size);
@@ -366,6 +423,8 @@ internal sealed class EngineSession
     [DllImport("kernel32.dll")] private static extern bool CloseHandle(IntPtr handle);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern SafeFileHandle CreateJobObjectW(IntPtr attributes, string name);
     [DllImport("kernel32.dll", SetLastError = true)] private static extern bool AssignProcessToJobObject(SafeFileHandle job, IntPtr process);
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern bool TerminateJobObject(SafeFileHandle job, uint exit);
     [DllImport("kernel32.dll", SetLastError = true)] private static extern bool QueryInformationJobObject(SafeFileHandle job, int information, ref JobAccounting accounting, int length, IntPtr returned);
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern bool SetInformationJobObject(SafeFileHandle job, int information, ref JobLimits limits, int length);
 }
 

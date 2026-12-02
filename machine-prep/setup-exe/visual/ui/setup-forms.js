@@ -48,6 +48,10 @@
   const choices = value => fields(value, {
     schema: oneOf(2), revision: seq, displayName: name, slug, ocr: bool, folderSelection: folder, answerModel
   });
+  const draftChoices = value => fields(value, {
+    schema: oneOf(2), revision: seq, displayName: nullable(name), slug: nullable(slug), ocr: nullable(bool),
+    folderSelection: nullable(folder), answerModel: nullable(answerModel)
+  });
   const sameChoices = (a, b) => a.revision === b.revision && a.displayName === b.displayName &&
     a.slug === b.slug && a.ocr === b.ocr && a.answerModel === b.answerModel &&
     a.folderSelection.mode === b.folderSelection.mode && a.folderSelection.selectionId === b.folderSelection.selectionId;
@@ -83,6 +87,57 @@
     connections: [['google', 'Google connection checked'], ['claude', 'Claude connection checked']],
     files: [['sources', 'Approved records checked'], ['answer', 'First answer checked']]
   });
+  const timingLabels = Object.freeze({
+    verify: 'Checking account access', storage: 'Creating storage', d1: 'Creating database',
+    r2: 'Creating file storage', vectorize: 'Creating search storage', 'vectorize-metadata': 'Preparing search filters',
+    migrations: 'Preparing database tables', migration: 'Applying database changes', deployment: 'Deploying your Brain',
+    'worker-build': 'Preparing Worker modules', 'worker-upload': 'Uploading Worker modules',
+    'index-schedule': 'Scheduling indexing', secrets: 'Saving Brain keys', 'secret-write': 'Saving keys on your Brain', readiness: 'Checking readiness',
+    'worker-inventory': 'Checking existing Worker', 'writer-pause': 'Waiting for safe database changes',
+    'first-files-load': 'Loading first files', 'first-index': 'Indexing first records'
+  });
+  function timingReceipt(value) {
+    return fields(value, { schema: value => value === 1, attempt: value => matches(/^[a-f0-9]{16}$/, value),
+      span: value => seq(value) && value <= 100000, parent: tick, step: value => Object.hasOwn(timingLabels, value),
+      startMs: tick, endMs: nullable(tick), elapsedMs: nullable(tick), items: nullable(tick),
+      status: oneOf('running', 'done', 'failed') }) && value.parent < value.span &&
+      (value.status === 'running' ? value.endMs === null && value.elapsedMs === null :
+        value.endMs !== null && value.elapsedMs !== null);
+  }
+  function acceptTiming(state, message) {
+    if (!fields(message, { type: oneOf('creation-timing'), run: id, receipt: timingReceipt }) ||
+        message.run !== state.boot.run) return state;
+    const row = message.receipt;
+    let timing = state.creationTiming;
+    if (!timing || timing.attempt !== row.attempt) {
+      if (row.span !== 1 || row.parent !== 0 || row.status !== 'running') return state;
+      timing = { attempt: row.attempt, rows: [] };
+    }
+    const prior = timing.rows.find(value => value.span === row.span);
+    if (prior ? prior.status !== 'running' || row.status === 'running' || row.step !== prior.step ||
+        row.startMs !== prior.startMs || row.parent !== prior.parent : row.status !== 'running' ||
+        timing.rows.length >= 512 || (row.parent !== 0 && !timing.rows.some(value => value.span === row.parent))) return state;
+    const rows = [...timing.rows.filter(value => value.span !== row.span), snapshot(row)].sort((a, b) => a.span - b.span);
+    return { ...state, creationTiming: { attempt: timing.attempt, rows } };
+  }
+  function measuredMarkup(state, screen) {
+    if (!['creation', 'files'].includes(screen.taskGroup) || !state.creationTiming) return '';
+    const rows = state.creationTiming.rows;
+    const steps = [...new Set(rows.map(row => row.step))];
+    const duration = ms => {
+      const seconds = Math.floor(ms / 1000);
+      return seconds < 1 ? 'under 1 sec' : seconds < 60 ? `${seconds} sec` :
+        `${Math.floor(seconds / 60)} min${seconds % 60 ? ` ${seconds % 60} sec` : ''}`;
+    };
+    return '<ul class="work-tasks creation-timings" aria-label="Measured setup steps">' + steps.map(step => {
+      const entries = rows.filter(row => row.step === step);
+      const running = entries.some(row => row.status === 'running'), failed = entries.some(row => row.status === 'failed');
+      const elapsed = entries.reduce((sum, row) => sum + (row.elapsedMs ?? 0), 0);
+      const text = running ? 'in progress' : `${failed ? 'stopped after' : 'done in'} ${duration(elapsed)}`;
+      return `<li class="work-task"><span class="work-dot" aria-hidden="true">${running ? '○' : failed ? '!' : '✓'}</span>` +
+        `<span>${escape(timingLabels[step])} — ${text}</span></li>`;
+    }).join('') + '</ul>';
+  }
   function setWork(state, step, completed = [], restart = false) {
     if (!workSteps(step)) return state;
     const workDone = [...new Set([...(state.workDone ?? []), ...completed.filter(workMarks)])];
@@ -101,14 +156,22 @@
     return catalogue?.workScreens?.[explicit ?? state.engineWork?.step ?? fallback] ?? null;
   }
   function workMarkup(state, screen) {
-    const tasks = workGroups[screen.taskGroup];
+    let tasks = workGroups[screen.taskGroup];
     const marks = state.workDone ?? [];
+    if (screen.taskGroup === 'preparation' && state.claudePreparation) {
+      const ready = marks.includes('tools') || state.claudePreparation === 'ready';
+      const label = ready ? 'Chat tool prepared' : state.claudePreparation === 'serial' ?
+        'Chat tool will retry at its step' : 'Chat tool preparing in background';
+      // Display only: this row grants no tool, doctor, connection or journey completion.
+      tasks = [['claude-preparation', label], ...tasks];
+    }
     const list = tasks ? '<ul class="work-tasks" aria-label="Reported setup checks">' + tasks.map(([key, text]) => {
-      const done = marks.includes(key);
+      const done = marks.includes(key) || key === 'claude-preparation' &&
+        (marks.includes('tools') || state.claudePreparation === 'ready');
       return `<li class="work-task${done ? ' complete' : ''}"><span class="work-dot" aria-hidden="true">${done ? '✓' : '○'}</span>` +
         `<span>${escape(text)}<span class="sr-only">${done ? ' — completed' : ' — not yet confirmed'}</span></span></li>`;
     }).join('') + '</ul>' : '';
-    return list + (screen.maxMinutes > 2 ?
+    return list + measuredMarkup(state, screen) + (screen.maxMinutes > 2 ?
       '<p class="work-away">You can step away. Setup keeps going and shows your next step here.</p>' : '') +
       '<p class="work-keep detail">Keep this window open.</p>';
   }
@@ -175,7 +238,8 @@
     return {
       boot: null, pending: null, sent: false, outbox: null, fault: null, error: null,
       lease: null, nextSeq: null, view: 'opening', stageTick: null, now: null, heartbeat: null, work: null,
-      engineWork: null, workDone: [],
+      engineWork: null, workDone: [], creationTiming: null,
+      claudePreparation: null,
       collection: null, retryDraft: null, folderServices: [], folderRequest: null, selectedFolder: null, approvedChoices: null, approvedReview: null,
       account: null, paid: null, cloudflareIssue: null, openRequested: null, operation: null, proof: null, reconnect: null,
       finishedConnection: null,
@@ -512,10 +576,16 @@
         if (!fields(message, { type: oneOf('installation-finish'), run: id, hostname, operation: id,
           files: oneOf('skipped', 'empty', 'indexed', 'loading', 'partial', 'unconfirmed'),
           connection: oneOf('verified', 'loading'), answerReceipt: nullable(id),
+          ...(Object.hasOwn(message, 'checks') || Object.hasOwn(message, 'fileCount') ? {
+            checks: oneOf('checking', 'done', 'waiting', 'timeout'), fileCount: nullable(tick) } : {}),
           ...(Object.hasOwn(message, 'google') ? { google: oneOf('verified', 'pending') } : {}),
           ...(Object.hasOwn(message, 'claudeAction') ? { claudeAction: oneOf('sign-in', 'connect') } : {}) }) ||
           (Object.hasOwn(message, 'claudeAction') && (message.connection !== 'loading' || !message.google))) return pause(state);
-        if (state.pending || (message.answerReceipt !== null &&
+        if ((message.fileCount !== undefined && message.fileCount !== null &&
+              (message.files !== 'indexed' || message.fileCount < 1)) ||
+            (message.checks === 'done' && (!message.answerReceipt || ['loading', 'unconfirmed'].includes(message.files)))) return pause(state);
+        if (state.pending || (state.proof?.type === 'installation-finish' &&
+              state.proof.operation !== message.operation) || (message.answerReceipt !== null &&
             (message.answerReceipt !== state.verifiedAnswer || message.connection !== 'verified')) ||
             !state.operations.some(item => item.operation === message.operation && item.view === 'finish')) return state;
         return { ...state, view: 'finish', proof: { ...message, kind: 'finish' }, finishedConnection: null, stageTick: state.now };
@@ -642,6 +712,13 @@
     }
     if (['show-help', 'close-help', 'help-send', 'help-result', 'help-copy', 'help-copy-result'].includes(message.type)) return help(state, message);
     if (state.fault) return state;
+    // Optional display facts never approve an action, advance a milestone, or pause setup.
+    if (message.type === 'creation-timing') return acceptTiming(state, message);
+    if (message.type === 'claude-preparation') {
+      if (!fields(message, { type: oneOf('claude-preparation'), run: id,
+        state: oneOf('running', 'ready', 'serial') }) || message.run !== state.boot.run) return state;
+      return { ...state, claudePreparation: message.state };
+    }
     if (message.type === 'engine-progress') {
       // app.js sends this only after validating the real, ordered v1 event.
       if (!fields(message, { type: oneOf('engine-progress'), step: workSteps,
@@ -655,19 +732,25 @@
           !preworkActions(state).includes(message.action)) return state;
       return { ...state, preworkBusy: message.request, outbox: message };
     }
+    if (message.type === 'anthropic-entry-retry' && state.pending?.key === 'model.choice')
+      return { ...state, sent: false, submitted: null, outbox: null };
     if (message.type === 'submit') return message.v === 2 ? submit(state, message) : state;
     if (message.v === 2) return control(state, message);
     switch (message.type) {
       case 'retry-draft': {
         const restored = Object.hasOwn(message, 'selectedFolder');
-        if (!fields(message, {type: oneOf('retry-draft'), run: id, choices,
+        if (!fields(message, {type: oneOf('retry-draft'), run: id, choices: draftChoices,
               ...(restored ? { selectedFolder: nullable(value => fields(value, { selectionId: id, label })) } : {}) }) || message.run !== state.boot.run ||
             state.view !== 'opening' || state.lease || state.retryDraft || message.choices.revision !== 1 ||
-            (!restored && message.choices.folderSelection.mode !== 'skip') || (message.selectedFolder &&
-              (message.choices.folderSelection.mode !== 'selected' ||
+            (!restored && message.choices.folderSelection?.mode !== 'skip') || (message.selectedFolder &&
+              (message.choices.folderSelection?.mode !== 'selected' ||
                message.selectedFolder.selectionId !== message.choices.folderSelection.selectionId))) return pause(state);
         return {...state, retryDraft: snapshot(message.choices), selectedFolder: message.selectedFolder ? snapshot(message.selectedFolder) : null};
       }
+      case 'saved-choices-warning':
+        if (!fields(message, { type: oneOf('saved-choices-warning'), run: id }) ||
+            message.run !== state.boot.run || state.view !== 'opening' || state.lease) return pause(state);
+        return { ...state, retryWarning: true };
       case 'collect': return collect(state, message);
       case 'pick-folder': {
         const localChoice = state.view === 'choices' && !state.pending && !state.collection.submitted &&
@@ -873,18 +956,17 @@
       guideLink('Open Spend limits', consoleSettings + 'spend-limits'));
   }
 
+  function modelConsoleGuide() {
+      return '<section class="handoff-guide key-console" aria-label="Claude Console guide">' +
+        '<ol><li>' + guideLink('Open API keys', consoleSettings + 'keys') + '</li>' +
+        '<li>Click <strong>Create key</strong>, then <strong>Copy</strong>.</li></ol>' +
+        text('If you need API credits, add them in Billing.', 'detail') + guideLink('Open Billing', consoleSettings + 'billing') + '</section>';
+  }
+
   function handoffGuide(key) {
     if (key === 'model.choice' || key === 'model-open' || key === 'model-wait') {
-      return '<section class="handoff-guide" aria-label="Claude Console guide">' +
-        '<h2>In the Claude Console</h2>' +
-        text('Pause screen sharing before creating or pasting the key.') + '<ol>' +
-        `<li>In Billing, choose <strong>Buy credits</strong> if your account needs them.<br>${guideLink('Open Billing', consoleSettings + 'billing')}</li>` +
-        `<li>Under API keys, choose <strong>Create key</strong>, then copy it.<br>${guideLink('Open API keys', consoleSettings + 'keys')}</li></ol></section>` +
-        '<section class="handoff-guide" aria-label="Secure key entry">' +
-        '<h2>Save your key in Cloudflare</h2>' +
-        text('In Workers & Pages, open your Brain’s Worker. Go to Settings → Variables and Secrets → Add.') +
-        text('Choose Secret. Name it ANTHROPIC_API_KEY, paste the key into the masked value field and save.') +
-        guideLink('Open Cloudflare dashboard', 'https://dash.cloudflare.com/') + '</section>';
+      if (key === 'model.choice') return '';
+      return modelConsoleGuide();
     }
     if (['cloudflare', 'cloudflare-open', 'cloudflare-wait', 'cloudflare-timeout', 'cloudflare.refresh', 'cloudflare.adopt'].includes(key)) {
       return '<section class="handoff-guide" aria-label="Cloudflare sign-in guide">' +
@@ -924,11 +1006,15 @@
   function collectForm(state) {
     const saved = state.collection.draft;
     const busy = !!state.collection.submitted;
-    const model = saved?.answerModel ?? 'paid-requested';
-    const folderChoice = saved?.folderSelection.mode;
+    const model = saved ? saved.answerModel : 'paid-requested';
+    const folderChoice = saved?.folderSelection?.mode;
     const invalidFolder = state.retryDraft && folderChoice === 'selected' && !state.selectedFolder;
-    return `${state.retryDraft ? text(invalidFolder ? 'Your saved folder is no longer available. Choose your folder again, then review your choices.' :
-      'Your saved choices are selected below. Review your choices to continue.', 'detail') : ''}<form data-form="choices" novalidate><fieldset${busy ? ' disabled' : ''}><legend class="sr-only">Setup choices</legend>
+    const missing = saved ? [['displayName', 'Brain name'], ['slug', 'Short name'], ['ocr', 'Read scanned PDFs'],
+      ['folderSelection', 'Business files'], ['answerModel', 'Answer model']].filter(([key]) => saved[key] === null).map(([, label]) => label) : [];
+    return `${state.retryDraft ? text('Your saved choices are selected below. ' +
+      (invalidFolder ? 'Your saved folder is no longer available. Choose your folder again, then review your choices.' :
+        'Review your choices to continue.'), 'detail') : ''}${missing.length ? text('Choose again: ' + missing.join(', ') + '.', 'error') : ''}${
+      state.retryWarning ? text('Setup could not read all of your saved choices. Check the fields below before continuing.', 'error') : ''}<form data-form="choices" novalidate><fieldset${busy ? ' disabled' : ''}><legend class="sr-only">Setup choices</legend>
       <div class="choice-grid"><div class="choice-fields"><div>${input('displayName', 'Brain name', saved?.displayName, 'required maxlength="256"')}</div>
       <div>${input('slug', 'Short name', saved?.slug, 'required maxlength="41" aria-describedby="slug-hint"')}
       <p id="slug-hint" class="detail">In your web address. Lowercase letters, numbers or hyphens.</p></div>
@@ -977,20 +1063,23 @@
   }
 
   function installationSummary(proof) {
+    const ended = proof.checks === 'timeout';
     const files = {
       skipped: 'You can add a folder later.',
       empty: 'No files were accepted from the chosen folder.',
-      indexed: 'The first files are indexed.',
-      loading: 'First files are still loading.',
+      indexed: proof.fileCount ? `✓ First files loaded: ${proof.fileCount}.` : 'The first files are indexed.',
+      loading: ended ? 'Setup could not confirm that the first files are searchable yet.' : 'First files are still loading.',
       partial: 'Some first files could not be loaded.',
       unconfirmed: 'Setup could not confirm the first files. You can check them after opening your Brain.',
     };
     return list([
       files[proof.files],
-      proof.answerReceipt ? 'The first answer was checked against the cited public test note.' :
-        proof.connection === 'verified' ? 'The first answer check is still loading.' : 'The first answer check is waiting for Claude.',
+      proof.answerReceipt ? '✓ First answer checked against the cited public test note.' :
+        proof.connection !== 'verified' ? 'The first answer check is waiting for Claude.' :
+        ended ? 'Setup could not confirm the first answer. Open your Brain to check it.' : 'The first answer check is still loading.',
       ...(proof.connection === 'verified' ? ['The Claude connection was checked.'] : []),
-    ]);
+    ]) + (proof.checks === 'checking' ? text('Setup checks again every 10 seconds for up to 10 minutes. You can close Setup; reopen it to check again.', 'detail') :
+      ended ? text('Automatic checks have stopped. Your setup is saved; you can close Setup. Reopen Setup to check again.', 'detail') : '');
   }
 
   function promptBody(state, screen) {
@@ -1032,8 +1121,13 @@
       case 'host.approve': return facts([['Brain address', context.hostname]]);
       case 'passkey.choice': case 'passkey.start': return facts([['Brain address', context.hostname]]) +
         text('Use your face, fingerprint, device PIN or another device when prompted.');
-      case 'model.choice': return state.modelState === 'failed' ?
-        text('Setup couldn’t verify the key. Check that you saved it and have API credits, then try again.', 'error') : modelBilling();
+      case 'model.choice': return (state.modelState === 'failed' ?
+        text(({'awaiting-provider':'Your key is saved safely. Its check is still pending. Click Check saved key to try again.',invalid:'Anthropic didn’t accept that key. Create a new API key, copy it and try again.',
+          unavailable:'Your Anthropic account needs API credits. Open Billing, add credits and try again.',
+          offline:'Setup couldn’t reach Anthropic to check the key. Check your connection and try again.'})[state.work?.reason] ||
+          'Setup couldn’t finish checking the key. Try again or use Get help.', 'error') : '') +
+        text('For security reasons, don’t paste your key anywhere else. Once you’ve copied it, click the button below.') +
+        text('Setup stores your key safely in your own Cloudflare account. It is never saved on this computer or sent to Financial Brain.', 'detail');
       case 'doctor.action': return '';
       case 'connection.preview': case 'connection.replace': return context.summary.length ? facts(context.summary.map(change =>
         [changeLabels[change.changeKind], change.targetLabel])) : text('Setup listed no local changes for this connection.');
@@ -1064,6 +1158,7 @@
 
   function formValue(state, action, values) {
     const { key, context } = state.pending;
+    if (action === 'dashboard' && key === 'model.choice') return 'paid-requested';
     if (action === 'skip') return key === 'model.choice' ? 'built-in' : key === 'folder.skip' ? true : null;
     if (action === 'include') return promptFolder(state)?.selectionId ?? null;
     if (action === 'previous' || action === 'next') return context.page + (action === 'next' ? 1 : -1);
@@ -1128,12 +1223,26 @@
       } };
     }
     if (!state.pending) return null;
-    return submission(state.pending, action === 'next' || action === 'previous' ? 'page' : action, formValue(state, action, values));
+    return submission(state.pending, action === 'dashboard' ? 'submit' : action === 'next' || action === 'previous' ? 'page' : action, formValue(state, action, values));
   }
 
   function promptForm(state, screen) {
     if (state.pending.key === 'help.send') return `<div class="actions">${button('Get help', 'help-panel', 'primary')}</div>`;
     const key = state.pending.key;
+    if (key === 'model.choice') return `<form data-form="prompt" class="model-form" autocomplete="off" novalidate><fieldset${state.sent ? ' disabled' : ''}>
+      <legend class="sr-only">${escape(screen.title)}</legend>${modelConsoleGuide()}${promptBody(state, screen)}
+      <p id="anthropic-copy-status" class="detail" role="status" aria-live="polite"></p>
+      <div class="actions"><button id="anthropic-copy-button" type="submit" class="primary" data-action="${state.work?.reason === 'awaiting-provider' ? 'dashboard' : 'copied'}">${state.work?.reason === 'awaiting-provider' ? 'Check saved key' : 'Use the key I copied'}</button></div>
+      <div class="key-paste"><label class="field" for="anthropicKeyText">Or paste your key here (it stays hidden)</label>
+      <div class="key-paste-row"><input id="anthropicKeyText" name="anthropicKeyText" type="password" autocomplete="off" spellcheck="false" autocapitalize="none" maxlength="2048" aria-describedby="key-storage-note">
+      ${button('Save my key', 'submit', 'secondary', 'submit')}</div></div>
+      <p id="key-storage-note" class="detail">Save and check my key — Setup checks it with Anthropic before continuing.</p>
+      <div class="model-links step-links">${details('Prefer to add it in Cloudflare yourself?',
+        text('Open your Brain’s Worker → Settings → Variables and Secrets → Add. Choose Secret and name it ANTHROPIC_API_KEY. Save it, then return here.') +
+        guideLink('Open Cloudflare dashboard', 'https://dash.cloudflare.com/') + button('Save and check my key', 'dashboard', 'secondary', 'submit'))}
+      ${modelBillingDetails()}<details class="defer-answers"><summary>I can’t set this up today</summary>
+      ${text('You can use the Private built-in model and switch to Claude in Settings.')}${button(screen.actions.skip, 'skip', 'quiet', 'submit')}</details></div>
+      </fieldset></form>`;
     const eligible = Object.entries(screen.actions).filter(([action]) => {
       if (key === 'folder.select' && action === 'select') return false;
       if (action === 'previous' && state.pending.context.page <= 1 || action === 'next' &&
@@ -1391,7 +1500,9 @@
     return slug(suggestion) ? suggestion : '';
   }
 
-  const api = { initial, reduce, render, renderHelp, timing, actionMessage, submission, submissionStatus, viewKey, actor,
+  const validAnthropicMemoryKey = value => typeof value === 'string' && value.length >= 20 && value.length <= 2048 &&
+    /^sk-ant-[\x21-\x7e]+$/.test(value) && !/^sk-ant-(?:admin|oat)/.test(value);
+  const api = { validAnthropicMemoryKey, initial, reduce, render, renderHelp, timing, actionMessage, submission, submissionStatus, viewKey, actor,
     errorCopy, errorSelectors, helpStates, helpButton, instructionFor, suggestSlug, providerStatus, screenFrame, handoffGuide, workScreen };
   if (typeof module === 'object' && module.exports) module.exports = api;
   if (global.document) global.SetupForms = api;

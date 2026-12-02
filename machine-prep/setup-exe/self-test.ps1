@@ -3,6 +3,8 @@
 param([string]$BundleWorkspace)
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
+# Keep the existing offline fixture independent of this PC's proxy/PAC settings.
+$env:BRAIN_SETUP_PROXY='direct'
 $script:Pass = 0
 $env:HOME=Join-Path $PSScriptRoot ('home-setup-'+[Guid]::NewGuid().ToString('N'))
 $null=New-Item -ItemType Directory -Path $env:HOME

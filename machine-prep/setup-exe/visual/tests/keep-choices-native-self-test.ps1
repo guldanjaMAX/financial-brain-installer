@@ -80,6 +80,10 @@ public static class KeepChoicesHarness {
             Object.Equals(ControlJson.Parse(resumed.EngineEnvironment()["BRAIN_SETUP_CHOICES"])["answerModel"], "built-in"),
             "fresh review passes the restored folder and latest model to the engine");
         Check(File.ReadAllText(statePath) == bytes && File.ReadAllText(modelPath) == modelBytes, "restoration leaves both durable records unchanged");
+        // Keep the existing legacy-checkpoint cases independent of the newly confirmed early draft.
+        // Coexistence and precedence are exercised by relaunch-choices-native-self-test.ps1.
+        File.Move(Path.Combine(local, "FinancialBrainSetup", "onboarding-choices-v1.json"),
+            Path.Combine(run, "confirmed-presentation-fixture.json"));
         var stale = New();
         var staleChoices = ControlJson.Parse(ControlJson.Utf8.GetString(ControlJson.Bytes(choices)));
         staleChoices["slug"] = "earlier-short-name";

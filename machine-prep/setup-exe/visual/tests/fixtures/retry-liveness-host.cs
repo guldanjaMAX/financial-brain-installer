@@ -121,6 +121,18 @@ internal static class RetryLivenessTest
             Check(panel.AutoScrollMinSize.Width == 0 && panel.Primary.Enabled && panel.Secondary.Text == "Get help",
                 "vertical-scroll-and-bounded-actions-" + width + "-" + dpi);
             if (width == 390) Check(panel.Secondary.Top > panel.Primary.Bottom, "narrow-actions-stack-" + dpi);
+            NativeRecovery.UpdateRetry(form, false, 15000, true); Application.DoEvents();
+            Check(!panel.Primary.Enabled && panel.Secondary.Visible && panel.Secondary.Text == "Get help" &&
+                panel.Status.Text.Contains("Choose Get help") && panel.Status.Text.Contains("Keep this window open"),
+                "15s-live-owner-has-help-without-retry-" + width + "-" + dpi);
+            Check(panel.Fits() && panel.AutoScrollMinSize.Width == 0,
+                "15s-help-text-fits-with-vertical-scroll-" + width + "-" + dpi);
+            foreach (Control control in panel.Controls) {
+                if (!control.Visible) continue;
+                Check(control.Left >= 0 && control.Right <= panel.ClientSize.Width &&
+                    control.Font.SizeInPoints * 96f / 72f >= 15.99f,
+                    "15s-readable-no-horizontal-overflow-" + width + "-" + dpi);
+            }
             using (var bitmap = new Bitmap(form.ClientSize.Width, form.ClientSize.Height)) {
                 form.DrawToBitmap(bitmap, form.ClientRectangle);
                 bitmap.Save(Path.Combine(output, "recovery-" + width + "-" + (int)(dpi * 100) + ".png"));
@@ -148,7 +160,8 @@ internal static class RetryLivenessTest
                         null, null, "unknown", null, () => {});
                     var unknown = noOwner.Controls.OfType<RecoveryPagePanel>().Single();
                     NativeRecovery.UpdateRetry(noOwner, false, 60000, false);
-                    Check(unknown.Primary.Enabled && unknown.Status.Text.Contains("could not confirm"), "missing-owner-retains-bounded-explanatory-action");
+                    Check(unknown.Primary.Enabled && unknown.Status.Text.Contains("Choose Get help") && unknown.Secondary.Text == "Get help",
+                        "missing-owner-retains-bounded-explanatory-action");
                 }
                 string seen = "";
                 engine = EngineSession.StartAttached(Executable, new[] { "parent", tree }, new EngineLaunch {

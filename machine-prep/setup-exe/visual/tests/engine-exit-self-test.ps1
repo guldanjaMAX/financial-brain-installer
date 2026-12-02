@@ -73,13 +73,13 @@ $fixed=Probe 'fixed'
 Check ($fixed.code -eq 0 -and $fixed.error -ceq '' -and ($fixed.lines -join '|') -ceq 'entered|after/LASTEXITCODE=0|setup/verified') 'rewritten-exit-reached-caller-with-zero-and-setup-verified'
 
 # Check the complete transformed text, including every production hook, against
-# the nine known exits in the pinned scripts. No real script is executed here.
+# the eleven known exits, including early-helper success/failure. No real script is executed here.
 Copy-Item (Join-Path $source 'engine-hooks.json') (Join-Path $env:BRAIN_SETUP_SESSION 'engine-hooks.json') -Force
 $plan=Get-Content (Join-Path $source 'engine-hooks.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 $cases=@(
-    @{name='start.ps1';path=(Join-Path $Kit 'start.ps1');lines=@(713,722,740,859,865)},
-    @{name='steps.ps1';path=(Join-Path $Kit 'steps.ps1');lines=@(1482,1486)},
-    @{name='setup.ps1';path=(Join-Path $source 'engine/setup.ps1');lines=@(399,403)}
+    @{name='start.ps1';path=(Join-Path $Kit 'start.ps1');lines=@(953,962,980,1099,1105)},
+    @{name='steps.ps1';path=(Join-Path $Kit 'steps.ps1');lines=@(1493,1497)},
+    @{name='setup.ps1';path=(Join-Path $source 'engine/setup.ps1');lines=@(700,704,707,711)}
 )
 $sites=0
 foreach ($case in $cases) {
@@ -105,7 +105,7 @@ foreach ($case in $cases) {
     Check ($compiled.Ast.Extent.Text -ceq $expected -and $compiled.File -ceq [IO.Path]::GetFullPath($case.path)) ('exact-overlay-and-source-location-'+$case.name)
     Check ((Get-FileHash -LiteralPath $case.path -Algorithm SHA256).Hash -ceq $beforeHash) ('pinned-bytes-unchanged-'+$case.name)
 }
-Check ($sites -eq 9) 'exactly-nine-real-exit-sites'
+Check ($sites -eq 11) 'exactly-eleven-real-exit-sites-including-early-helper'
 
 # Adversarial syntax: an anchored regex alone would corrupt these functions,
 # strings and deferred script blocks. Only the outer try exits may change.

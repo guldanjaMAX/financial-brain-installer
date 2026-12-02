@@ -121,6 +121,25 @@ function Get-SetupScopeDigest([string]$Scope) {
 function Write-VisualClaudeStatus([string]$Operation,[string]$State,[string]$Reason='none') {
     Write-SetupStatus $Operation $State $Reason ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())
 }
+# This dedicated child does not need a numbered-operation UI lease. The kit
+# retains its lease and heartbeat while the product uses its manifest-bound
+# Cloudflare session. Never put the key into kit settings or its argv payload.
+function Invoke-VisualModelKeyOperation([string]$SecretText) {
+    try {
+        Import-VisualClaudeProcess
+        $runner=Join-Path $env:BRAIN_SETUP_SESSION 'anthropic-key-runner.mjs'
+        $status=[SetupAnthropicKey]::Run($script:Node,$runner,$script:Brain,$script:Manifest,$SecretText,[Action]{ Write-SetupHeartbeat })
+        if ($status -ceq 'verified') {
+            return @{status='configured';verified=$true;connectionRefreshRequired=$true}
+        }
+        if ($status -ceq 'stored-pending') {
+            Write-VisualClaudeStatus 'model' 'waiting' 'awaiting-provider'
+            return @{status='pending';verified=$false;reason='awaiting-provider'}
+        }
+        $reason=if ($status -cin @('invalid','unavailable','offline')) { $status } else { 'unverified' }
+        return @{status='pending';verified=$false;reason=$reason}
+    } finally { $SecretText=$null }
+}
 function Invoke-VisualAnswerSetup($Identity,[string]$Preference) {
     Write-VisualDiagnosticStage 'model'
     $binding=Get-SetupBinding @{operation='claude-answers';identity=$Identity;choices=$script:SetupSavedState.choicesDigest}
@@ -171,9 +190,16 @@ function Invoke-VisualAnswerSetup($Identity,[string]$Preference) {
             return
         }
         Write-VisualClaudeStatus 'model' 'running'
-        $configured=Invoke-InstallerKitOperation 'model' @{
-            identity=$Identity;choicesDigest=$script:SetupSavedState.choicesDigest;answerModel=$Preference
-        }
+        $secretText=$reply.value
+        $reply.value=$null
+        try {
+            if ($secretText -ceq 'paid-requested') {
+                # Preserve the reviewed dashboard fallback exactly.
+                $configured=Invoke-InstallerKitOperation 'model' @{
+                    identity=$Identity;choicesDigest=$script:SetupSavedState.choicesDigest;answerModel=$Preference
+                }
+            } else { $configured=Invoke-VisualModelKeyOperation $secretText }
+        } finally { $secretText=$null }
         if ((Get-SetupField $configured 'status') -cne 'pending') {
             if ((Get-SetupField $configured 'status') -ceq 'configured' -and
                 (Get-SetupField $configured 'verified') -eq $true -and
@@ -186,7 +212,9 @@ function Invoke-VisualAnswerSetup($Identity,[string]$Preference) {
             Write-VisualClaudeStatus 'model' 'verified'
             return
         }
-        Write-VisualClaudeStatus 'model' 'failed' 'unverified'
+        $reason=Get-SetupField $configured 'reason'
+        if ($reason -cnotin @('invalid','unavailable','offline','awaiting-provider')) { $reason='unverified' }
+        Write-VisualClaudeStatus 'model' 'failed' $reason
     }
 }
 function Import-VisualClaudeProcess {
@@ -195,10 +223,16 @@ function Import-VisualClaudeProcess {
     }
 }
 function Get-VisualClaudeAuthStatus([string]$Claude) {
+    $attempt=$null
     try {
         Import-VisualClaudeProcess
-        $status=[SetupClaudeProcess]::Status($Claude)
+        $attempt=[SetupClaudeProcess]::StatusWithDiagnostic($Claude)
+        $status=[int]$attempt.Result
     } catch { $status=-1 }
+    if ($attempt -and $attempt.DiagnosticLine) {
+        Write-Host $attempt.DiagnosticLine
+        throw 'VISUAL_TOOL_BLOCKED'
+    }
     if ($status -eq 0) { Write-VisualClaudeStatus 'claude' 'verified' }
     elseif ($status -ne 1) { Write-VisualClaudeStatus 'claude' 'failed' 'failed' }
     return $status
@@ -234,8 +268,8 @@ function Initialize-VisualWranglerCache {
     # pinned Wrangler can take longer (128 s observed on a cold PC). Fetch it once here, best effort.
     try {
         $npx=Get-Command npx.cmd -CommandType Application -ErrorAction Stop | Select-Object -First 1
-        $p=Start-Process -FilePath $npx.Source -ArgumentList @('--yes','wrangler@4.131.1','--version') -WindowStyle Hidden -PassThru -RedirectStandardOutput ([IO.Path]::GetTempFileName()) -RedirectStandardError ([IO.Path]::GetTempFileName())
-        if (-not $p.WaitForExit(540000)) { try { $p.Kill() } catch { } }
+        Import-VisualClaudeProcess
+        [SetupClaudeProcess]::WarmWranglerCache($npx.Source,540000)
     } catch { }
 }
 function Invoke-InstallerDoctor([string]$Node,[string]$Brain,[string]$Manifest,[int]$TimeoutMilliseconds=600000) {

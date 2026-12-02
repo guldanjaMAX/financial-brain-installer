@@ -9,6 +9,8 @@ param(
 )
 Set-StrictMode -Version 2.0
 $ErrorActionPreference='Stop'
+# Keep the existing offline fixture independent of this PC's proxy/PAC settings.
+$env:BRAIN_SETUP_PROXY='direct'
 if (-not $Root) { $Root=Split-Path $PSScriptRoot -Parent }
 . (Join-Path $Root 'ci/child-process.ps1')
 if ($PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1) { throw 'POWERSHELL_51_REQUIRED' }

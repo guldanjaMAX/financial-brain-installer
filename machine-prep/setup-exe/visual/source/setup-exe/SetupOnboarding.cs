@@ -2,6 +2,8 @@
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Security.AccessControl;
+using System.Security.Principal;
 
 // The page uses the same prompt/reply lifecycle before the first engine process exists.
 internal sealed class SetupOnboarding
@@ -24,6 +26,8 @@ internal sealed class SetupOnboarding
     private PromptRequest pending;
     private FolderSelection folder;
     internal FolderSelection RetryFolder { get; private set; }
+    internal bool RetryWarning { get; private set; }
+    internal bool ChoiceSaveFailed { get; private set; }
     internal bool Approved { get; private set; }
     internal bool Stopped { get { return stopped; } }
     internal int NextSequence { get { return sequence; } }
@@ -120,8 +124,13 @@ internal sealed class SetupOnboarding
     {
         if (pending == null || !SetupCatalogue.Reply(pending, reply, null)) return false;
         var question = pending;
-        if (question.Key == "choices.review" && reply.Action == "approve" &&
-            !Object.Equals(ReviewBinding, CalculateReviewBinding())) throw new InvalidDataException("CONTROL_FOLDER_CHANGED");
+        if (question.Key == "choices.review" && reply.Action == "approve") {
+            if (!Object.Equals(ReviewBinding, CalculateReviewBinding())) throw new InvalidDataException("CONTROL_FOLDER_CHANGED");
+            // Do not acknowledge confirmation or start prepare/tools until the choices are durable.
+            ChoiceSaveFailed = true;
+            SaveConfirmedChoices();
+            ChoiceSaveFailed = false;
+        }
         pending = null;
         string outcome = "accepted";
         if (reply.Action == "pause" || reply.Action == "decline") {
@@ -139,6 +148,53 @@ internal sealed class SetupOnboarding
         if (!stopped) send(ControlJson.Obj("v", 2, "type", "lease-ready", "run", Run, "lease", lease, "nextSeq", sequence));
         return Approved;
     }
+    private void SaveConfirmedChoices()
+    {
+        string local = Environment.GetEnvironmentVariable("LOCALAPPDATA");
+        ControlJson.Require(!String.IsNullOrEmpty(local) && Path.IsPathRooted(local), "RETRY_ROOT");
+        // Walk every ancestor before reading or creating anything below it.
+        var parents = new Stack<DirectoryInfo>();
+        for (var parent = new DirectoryInfo(local); parent != null; parent = parent.Parent) parents.Push(parent);
+        foreach (var parent in parents) ControlJson.Require((File.GetAttributes(parent.FullName) &
+            (FileAttributes.ReparsePoint | FileAttributes.Directory)) == FileAttributes.Directory, "RETRY_PATH");
+        string directory = Path.Combine(local, "FinancialBrainSetup");
+        Directory.CreateDirectory(directory);
+        ControlJson.Require((File.GetAttributes(directory) & (FileAttributes.ReparsePoint | FileAttributes.Directory)) ==
+            FileAttributes.Directory, "RETRY_PATH");
+        string path = Path.Combine(directory, "onboarding-choices-v1.json");
+        string checkpointDigest = null;
+        try {
+            var checkpoint = ReadRetryRecord(local, "FinancialBrainClient", "0436", "CREATE-STARTED.json");
+            if (checkpoint != null) checkpointDigest = ControlJson.Binding(checkpoint);
+        } catch (InvalidDataException) { } catch (IOException) { } catch (UnauthorizedAccessException) { }
+          catch (System.Security.SecurityException) { } catch (System.Text.DecoderFallbackException) { }
+        var state = ControlJson.Obj("schema", 1, "build", build, "choices", Choices,
+            "folderPath", folder == null ? null : folder.Path, "folderIdentity", folder == null ? null : folder.Revalidate(),
+            "checkpointDigest", checkpointDigest);
+        state["binding"] = ControlJson.Binding(state);
+        byte[] bytes = ControlJson.Bytes(state);
+        ControlJson.Require(bytes.Length <= ControlJson.Limit, "RETRY_SIZE");
+        var security = new FileSecurity();
+        security.SetAccessRuleProtection(true, false);
+        using (var user = WindowsIdentity.GetCurrent())
+            security.AddAccessRule(new FileSystemAccessRule(user.User, FileSystemRights.FullControl, AccessControlType.Allow));
+        string temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try {
+            using (var stream = new FileStream(temporary, FileMode.CreateNew, FileSystemRights.Write, FileShare.None,
+                4096, FileOptions.WriteThrough, security)) {
+                stream.Write(bytes, 0, bytes.Length);
+                stream.Flush(true);
+            }
+            if (File.Exists(path)) {
+                ControlJson.Require((File.GetAttributes(path) & (FileAttributes.ReparsePoint | FileAttributes.Directory)) == 0, "RETRY_PATH");
+                File.Replace(temporary, path, null);
+                // Replace can retain the destination DACL. Apply the same owner-only protection.
+                File.SetAccessControl(path, security);
+            } else File.Move(temporary, path);
+        } finally {
+            if (File.Exists(temporary)) File.Delete(temporary);
+        }
+    }
     // Presentation only: restore choices, never approvals or provider capabilities.
     // The kit checkpoint supersedes the original page, including an in-flow model deferral.
     internal Dictionary<string, object> RetryDraft()
@@ -147,6 +203,7 @@ internal sealed class SetupOnboarding
         string path = folder == null ? null : folder.Path;
         string identity = null;
         RetryFolder = null;
+        RetryWarning = false;
         try {
             if (folder != null) identity = folder.Revalidate();
         } catch (InvalidDataException) { path = null; }
@@ -155,9 +212,22 @@ internal sealed class SetupOnboarding
           catch (System.Security.SecurityException) { path = null; }
         string local = Environment.GetEnvironmentVariable("LOCALAPPDATA");
         string model = null;
+        var early = ReadOnboardingDraft(local);
+        if (early != null) {
+            choices = DraftChoices(ControlJson.Object(early["choices"]));
+            path = early["folderPath"] as string;
+            identity = early["folderIdentity"] as string;
+            // A bad folder affects only this choice; never silently change it to Add files later.
+            if (!ControlJson.Digest(identity) || String.IsNullOrEmpty(path) ||
+                choices["folderSelection"] == null ||
+                !ControlJson.Enum(ControlJson.Object(choices["folderSelection"])["mode"], "selected")) path = null;
+        }
         try {
             var state = ReadRetryRecord(local, "FinancialBrainClient", "0436", "CREATE-STARTED.json");
+            // An unchanged checkpoint predates this confirmation. A new/updated kit checkpoint
+            // supersedes it, including a revised short name or a later model deferral.
             if (state != null) {
+                bool useCheckpoint = early == null || !Object.Equals(ControlJson.Binding(state), early["checkpointDigest"]);
                 ControlJson.Fields(state, "schema", "build", "arguments", "choices", "choicesDigest", "folderIdentity", "identity");
                 ControlJson.Require(ControlJson.Integer(state["schema"], 2, 2) && Object.Equals(state["build"], build), "RETRY_STATE");
                 var saved = ControlJson.Object(state["choices"]);
@@ -176,13 +246,22 @@ internal sealed class SetupOnboarding
                 ControlJson.Fields(owner, "accountId", "manifestIdentity");
                 ControlJson.Require((owner["accountId"] == null || ControlJson.Id(owner["accountId"])) &&
                     (owner["manifestIdentity"] == null || ControlJson.Digest(owner["manifestIdentity"])), "RETRY_STATE");
-                choices = saved;
-                path = selected ? (string)arguments[6] : null;
-                identity = (string)state["folderIdentity"];
+                string savedPath = selected ? (string)arguments[6] : null;
+                if (useCheckpoint) {
+                    choices = saved;
+                    path = savedPath;
+                    identity = (string)state["folderIdentity"];
+                }
+                bool modelMatches = useCheckpoint || (new[] { "displayName", "slug", "ocr", "answerModel" }
+                    .All(key => ControlJson.Same(choices[key], saved[key])) &&
+                    choices["folderSelection"] != null &&
+                    ControlJson.Same(ControlJson.Object(choices["folderSelection"])["mode"],
+                        ControlJson.Object(saved["folderSelection"])["mode"]) &&
+                    Object.Equals(path, savedPath) && Object.Equals(identity, state["folderIdentity"]));
                 // A deferred receipt is bound to this checkpoint, not another installation.
                 try {
                     var answer = ReadRetryRecord(local, "FinancialBrainClient", "0436", "CLAUDE-ANSWERS-SETUP.json");
-                    if (answer != null) {
+                    if (answer != null && modelMatches) {
                         ControlJson.Fields(answer, "binding", "status", "connectionRefreshRequired");
                         ControlJson.Require(Object.Equals(answer["binding"], ControlJson.Binding(ControlJson.Obj(
                             "operation", "claude-answers", "identity", owner, "choices", state["choicesDigest"]))) &&
@@ -193,15 +272,15 @@ internal sealed class SetupOnboarding
                   catch (System.Security.SecurityException) { }
                   catch (System.Text.DecoderFallbackException) { }
             }
-        } catch (InvalidDataException) { return null; }
-          catch (IOException) { return null; }
-          catch (UnauthorizedAccessException) { return null; }
-          catch (System.Security.SecurityException) { return null; }
-          catch (System.Text.DecoderFallbackException) { return null; }
+        } catch (InvalidDataException) { RetryWarning = true; }
+          catch (IOException) { RetryWarning = true; }
+          catch (UnauthorizedAccessException) { RetryWarning = true; }
+          catch (System.Security.SecurityException) { RetryWarning = true; }
+          catch (System.Text.DecoderFallbackException) { RetryWarning = true; }
         if (choices == null) return null;
-        SetupCatalogue.Choices(choices);
         if (path != null) {
             try {
+                ControlJson.Require(Path.IsPathRooted(path), "RETRY_PATH");
                 var restored = FolderSelection.Select(path, 1);
                 if (Object.Equals(restored.Revalidate(), identity)) RetryFolder = restored;
             } catch (InvalidDataException) { } catch (IOException) { } catch (UnauthorizedAccessException) { }
@@ -215,10 +294,53 @@ internal sealed class SetupOnboarding
         if (RetryFolder != null) draft["folderSelection"] = ControlJson.Obj("mode", "selected", "selectionId", RetryFolder.Id);
         return draft;
     }
+    private static Dictionary<string, object> DraftChoices(Dictionary<string, object> saved)
+    {
+        // Nullable values are presentation only. Collect still requires the full strict contract.
+        object value;
+        saved.TryGetValue("displayName", out value);
+        var name = SetupCatalogue.Text(value) && !String.IsNullOrWhiteSpace(value as string) ? value : null;
+        saved.TryGetValue("slug", out value); var slug = SetupCatalogue.Slug(value) ? value : null;
+        saved.TryGetValue("ocr", out value); var ocr = value is bool ? value : null;
+        saved.TryGetValue("answerModel", out value);
+        var model = ControlJson.Enum(value, "built-in", "paid-requested") ? value : null;
+        saved.TryGetValue("folderSelection", out value); var selection = value as Dictionary<string, object>;
+        if (selection != null) {
+            object mode, id;
+            selection.TryGetValue("mode", out mode); selection.TryGetValue("selectionId", out id);
+            if (!(selection.Count == 1 && ControlJson.Enum(mode, "skip")) &&
+                !(selection.Count == 2 && ControlJson.Enum(mode, "selected") && ControlJson.Id(id))) selection = null;
+        }
+        return ControlJson.Obj("schema", 2, "revision", 1, "displayName", name, "slug", slug,
+            "ocr", ocr, "answerModel", model, "folderSelection", selection);
+    }
+    private Dictionary<string, object> ReadOnboardingDraft(string local)
+    {
+        try {
+            var state = ReadRetryRecord(local, "FinancialBrainSetup", "onboarding-choices-v1.json");
+            if (state == null) return null;
+            ControlJson.Fields(state, "schema", "build", "choices", "folderPath", "folderIdentity", "checkpointDigest", "binding");
+            var payload = state.Where(item => item.Key != "binding").ToDictionary(item => item.Key, item => item.Value, StringComparer.Ordinal);
+            ControlJson.Require(ControlJson.Integer(state["schema"], 1, 1) && ControlJson.Build(state["build"]) &&
+                Object.Equals(state["binding"], ControlJson.Binding(payload)) &&
+                (state["checkpointDigest"] == null || ControlJson.Digest(state["checkpointDigest"])), "RETRY_DRAFT");
+            ControlJson.Object(state["choices"]);
+            return state;
+        } catch (InvalidDataException) { RetryWarning = true; }
+          catch (IOException) { RetryWarning = true; }
+          catch (UnauthorizedAccessException) { RetryWarning = true; }
+          catch (System.Security.SecurityException) { RetryWarning = true; }
+          catch (System.Text.DecoderFallbackException) { RetryWarning = true; }
+        return null;
+    }
     private static Dictionary<string, object> ReadRetryRecord(string local, params string[] parts)
     {
         if (String.IsNullOrEmpty(local)) return null;
         ControlJson.Require(Path.IsPathRooted(local), "RETRY_ROOT");
+        var parents = new Stack<DirectoryInfo>();
+        for (var parent = new DirectoryInfo(local).Parent; parent != null; parent = parent.Parent) parents.Push(parent);
+        foreach (var parent in parents) ControlJson.Require((File.GetAttributes(parent.FullName) &
+            (FileAttributes.ReparsePoint | FileAttributes.Directory)) == FileAttributes.Directory, "RETRY_PATH");
         string path = local;
         for (int index = -1; index < parts.Length; index++) {
             if (index >= 0) path = Path.Combine(path, parts[index]);

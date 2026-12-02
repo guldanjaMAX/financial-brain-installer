@@ -14,10 +14,13 @@ function Assert-SetupUpdatePointer($Pointer) {
         $url.UserInfo -or $url.Port -ne 443 -or $url.Query -or $url.Fragment -or $url.AbsolutePath -cne $expected) { throw 'UPDATE_URL_INVALID' }
 }
 function Save-SetupUpdate([string]$Url,[string]$Destination,[long]$MaximumBytes) {
+    if (-not (Get-Command Initialize-SetupProxy -CommandType Function -ErrorAction SilentlyContinue)) { . (Join-Path $PSScriptRoot 'engine\setup.ps1') -FunctionsOnly }
+    Initialize-SetupProxy
     [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12
     $uri=[Uri]$Url
     if ($uri.Scheme -cne 'https' -or $uri.Host -cne 'financialbrain.ai' -or $uri.UserInfo -or $uri.Port -ne 443 -or $uri.Query -or $uri.Fragment) { throw 'UPDATE_HOST_INVALID' }
     $request=[Net.HttpWebRequest]::Create($uri)
+    [BrainWindowsProxy]::Apply($request)
     $request.AllowAutoRedirect=$false;$request.Timeout=8000;$request.ReadWriteTimeout=8000
     $response=$request.GetResponse()
     try {

@@ -15,12 +15,101 @@ public sealed class InstallerToolsResult
     internal InstallerToolsResult(string result, SetupStop stop = null)
     {
         Result = result;
-        DiagnosticLine = stop == null ? null : stop.Line;
+        DiagnosticLine = stop == null ? null : stop.WireDiagnostic;
+    }
+}
+
+// One speculative attempt per visual host. The engine joins the owned child tree,
+// then takes the per-user mutex and repeats its normal executable/sign-in checks.
+internal sealed class ClaudePreparation
+{
+    internal readonly string ResultPath;
+    internal readonly string JoinName;
+    internal readonly Task<bool> Started;
+    private readonly EventWaitHandle joined, verified;
+    private readonly TaskCompletionSource<bool> started = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    private ClaudePreparation(string root)
+    {
+        string attempt = Guid.NewGuid().ToString("N");
+        ResultPath = Path.Combine(root, "claude-prepare-" + attempt + ".txt");
+        JoinName = @"Local\FinancialBrainSetup-Claude-" + attempt;
+        joined = new EventWaitHandle(false, EventResetMode.ManualReset, JoinName);
+        verified = new EventWaitHandle(false, EventResetMode.ManualReset, JoinName + "-ready");
+        Started = started.Task;
+    }
+
+    internal static ClaudePreparation Start(string root, CancellationToken cancellation, Action<string> progress)
+    {
+        try {
+            var preparation = new ClaudePreparation(root);
+            Task.Run(() => preparation.Run(root, cancellation, progress));
+            return preparation;
+        } catch { progress("serial"); return null; }
+    }
+
+    private async Task Run(string root, CancellationToken cancellation, Action<string> progress)
+    {
+        EngineSession session = null;
+        string state = "serial";
+        try {
+            cancellation.ThrowIfCancellationRequested();
+            string script = Path.Combine(root, "engine", "setup.ps1");
+            var environment = new Dictionary<string, string> { { "BRAIN_SETUP_CLAUDE_PREPARE", ResultPath } };
+            session = EngineSession.StartAttached(EngineSession.SystemPowerShell,
+                new[] { "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script, "-PrepareClaudeOnly" },
+                new EngineLaunch { ScriptPath = script, WorkingDirectory = root, Environment = environment,
+                    KillOwnedProcessesOnClose = true, RetainOwnedProcessExitProof = true });
+            started.TrySetResult(true);
+            using (cancellation.Register(() => session.StopOwnedProcesses())) {
+                // Do not publish completion or allow a retry while any installer child remains.
+                while (!session.HasOwnedProcessesExited) {
+                    if (session.HasExited && session.ExitCode != 0) session.StopOwnedProcesses();
+                    await Task.Delay(100).ConfigureAwait(false);
+                }
+                await session.DisposeAfterDrain().ConfigureAwait(false);
+                if (!cancellation.IsCancellationRequested && session.ExitCode == 0 &&
+                    File.Exists(ResultPath) && File.ReadAllText(ResultPath) == "ready") state = "ready";
+            }
+        } catch {
+            // A failed launch has no early-result environment in the engine; serial behavior is unchanged.
+            started.TrySetResult(false);
+        }
+        // Keep cleanup outside finally for the Windows framework's C# 5 compiler.
+        // Failure/cancellation must join descendants before releasing the engine.
+        if (session != null && !session.HasOwnedProcessesExited) {
+            session.StopOwnedProcesses();
+            while (!session.HasOwnedProcessesExited) await Task.Delay(100).ConfigureAwait(false);
+            await session.DisposeAfterDrain().ConfigureAwait(false);
+        }
+        if (state == "ready") verified.Set();
+        joined.Set();
+        if (!cancellation.IsCancellationRequested) progress(state);
     }
 }
 
 public static class SetupClaudeProcess
 {
+    // The PowerShell engine holds the only warmup job handle. If it is killed,
+    // Windows stops the entire warmup tree even while the outer host is alive.
+    public static void WarmWranglerCache(string npx, int timeoutMilliseconds)
+    {
+        if (!Path.IsPathRooted(npx) || !File.Exists(npx) || timeoutMilliseconds < 1)
+            throw new InvalidOperationException("WARMUP_SOURCE");
+        var engine = EngineSession.StartAttached(EngineSession.SystemPowerShell,
+            new[] { "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command",
+                "& $env:BRAIN_SETUP_WARM_NPX --yes wrangler@4.131.1 --version; exit $LASTEXITCODE" },
+            new EngineLaunch {
+                WorkingDirectory = Environment.CurrentDirectory,
+                Environment = new Dictionary<string, string> { { "BRAIN_SETUP_WARM_NPX", npx } },
+                KillOwnedProcessesOnClose = true
+            });
+        if (!engine.DisposeAfterDrain().Wait(timeoutMilliseconds)) {
+            engine.StopAttachedProcess();
+            if (!engine.DisposeAfterDrain().Wait(5000)) throw new InvalidOperationException("WARMUP_STOP_PENDING");
+        }
+    }
+
     private static readonly object authGate = new object();
     private static readonly List<Process> authProcesses = new List<Process>();
     internal static bool AuthProcessesExited {
@@ -63,6 +152,22 @@ public static class SetupClaudeProcess
             using (var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10)))
                 return ReadStatus(executable, deadline.Token).GetAwaiter().GetResult();
         } catch { return -1; }
+    }
+
+    // Preserve the existing Status API; the visual bridge needs the launch diagnostic too.
+    public static InstallerToolsResult StatusWithDiagnostic(string executable)
+    {
+        try {
+            using (var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10)))
+                return new InstallerToolsResult(ReadStatus(executable, deadline.Token).GetAwaiter().GetResult().ToString(CultureInfo.InvariantCulture));
+        } catch (Exception failure) {
+            return new InstallerToolsResult("-1", SetupStop.ForBlockedTool("claude", "claude", executable, failure));
+        }
+    }
+    public static string BlockedToolDiagnostic(string tool, string executable, Exception failure)
+    {
+        var stop = SetupStop.ForBlockedTool("prepare", tool, executable, failure);
+        return stop == null ? null : stop.WireDiagnostic;
     }
 
     private static async Task<int> ReadStatus(string executable, CancellationToken cancellation)

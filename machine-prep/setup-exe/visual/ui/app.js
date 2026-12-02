@@ -126,10 +126,10 @@
     return forms?.screenFrame(content, visual) ?? content;
   }
 
-  const hostTypes = new Set(['boot', 'event', 'hello-ack', 'prompt', 'consumed', 'lease-ready', 'status', 'heartbeat',
+  const hostTypes = new Set(['boot', 'event', 'hello-ack', 'prompt', 'consumed', 'lease-ready', 'status', 'heartbeat', 'claude-preparation',
     'provider-feedback', 'operation-open', 'operation-result', 'operations', 'disclosures', 'folder-services', 'folder-result', 'view', 'sources', 'answer-preview', 'finish-ready',
-    'installation-finish', 'finish-reconnect-started', 'finish-reconnect-unavailable',
-    'claude-attempt', 'help-result', 'help-copy-result', 'host-lost', 'prework-offer', 'cloudflare-upgrade-unavailable', 'retry-draft', 'saved-progress']);
+    'installation-finish', 'finish-reconnect-started', 'finish-reconnect-unavailable', 'creation-timing',
+    'claude-attempt', 'help-result', 'help-copy-result', 'host-lost', 'prework-offer', 'cloudflare-upgrade-unavailable', 'retry-draft', 'saved-choices-warning', 'saved-progress']);
 
   function flowValid(flow, catalogue) {
     return flow?.schema === 1 && flow.screens && flow.solo?.paused && Array.isArray(flow.engineEmits) &&
@@ -215,6 +215,7 @@
       }
     }
 
+    let keyScreen = null, copiedKeyFound = false;
     function paint(previous, userAction) {
       if (!flow) {
         if (state.fault) {
@@ -227,7 +228,7 @@
       const changed = key !== display;
       const taskChanged = key === 'prepare' && progress?.step !== displayedTask;
       const replace = changed || taskChanged || previous.modelState !== state.modelState ||
-        ((previous.engineWork !== state.engineWork || previous.workDone !== state.workDone) && !!forms.workScreen(state, { ...flow.solo, workScreens: flow.workScreens })) ||
+        ((previous.engineWork !== state.engineWork || previous.workDone !== state.workDone || previous.creationTiming !== state.creationTiming) && !!forms.workScreen(state, { ...flow.solo, workScreens: flow.workScreens })) ||
         previous.prework !== state.prework || previous.preworkBusy !== state.preworkBusy || previous.pending?.request !== state.pending?.request || previous.collection?.revision !== state.collection?.revision ||
         previous.proof !== state.proof || previous.operation?.request !== state.operation?.request ||
         previous.operations !== state.operations || previous.folderServices !== state.folderServices || previous.claudeAttempt !== state.claudeAttempt ||
@@ -241,6 +242,14 @@
         if (!state.help?.open && (changed || previous.pending?.binding !== state.pending?.binding)) focus('screen-title');
       }
       display = key;
+      const keyVisible = key === 'model.choice' && !state.help?.open && !state.sent && !state.fault;
+      const keyScope = keyVisible ? state.pending.request : null;
+      if (keyScope !== keyScreen) {
+        if (lookup('anthropicKeyText')) lookup('anthropicKeyText').value = '';
+        copiedKeyFound = false;
+        webview.postMessage({type:'anthropic-screen', request: keyScope ?? keyScreen, shown:keyVisible});
+        keyScreen = keyScope;
+      }
       const phases = lookup('phases');
       const phaseHtml = phaseMarkup(flow, displayProgress(), key, 'joined', state);
       showJourney(key);
@@ -284,7 +293,7 @@
       timing();
     }
 
-    function dispatch(message, userAction = false) {
+    function dispatch(message, userAction = false, transient = null) {
       if (!message) return;
       const previous = state;
       state = forms.reduce(state, message);
@@ -294,7 +303,13 @@
         savedCompleted = [...new Set([...savedCompleted, ...(progress?.completed ?? [])])];
         reconnectProgress = true;
       }
-      if (outbound) webview.postMessage(outbound);
+      if (outbound) {
+        // Secrets never enter the reducer, saved state, help or status. Only this
+        // one transport frame receives the transient value, after the field clears.
+        const wire = transient ? {...outbound, ...transient} : outbound;
+        try { webview.postMessage(wire); }
+        finally { if (transient) { wire.value = null; transient.value = null; } }
+      }
       paint(previous, userAction);
     }
 
@@ -315,6 +330,16 @@
           global.requestAnimationFrame(() => global.requestAnimationFrame(() =>
             webview.postMessage({ type: 'rendered', id: data.event.id, seq: data.event.seq, step: data.event.step })));
         }
+        return;
+      }
+      if (['anthropic-clipboard', 'anthropic-key-missing'].includes(data?.type)) {
+        if (state.pending?.key !== 'model.choice' || data.request !== state.pending.request || state.help?.open) return;
+        if (state.work?.reason === 'awaiting-provider') return;
+        copiedKeyFound = data.type === 'anthropic-clipboard' && data.found === true;
+        if (data.type === 'anthropic-key-missing') dispatch({type:'anthropic-entry-retry'});
+        setText('anthropic-copy-button', copiedKeyFound ? 'Save my key' : 'Use the key I copied');
+        setText('anthropic-copy-status', copiedKeyFound ? 'We found your copied key' : data.type === 'anthropic-key-missing' ?
+          'We didn’t find a copied key. Click Copy next to your new key in the Console, then come back.' : '');
         return;
       }
       if (!data || !hostTypes.has(data.type)) return dispatch({ type: 'host-lost' });
@@ -370,6 +395,24 @@
     function act(button, form) {
       if (!button || button.disabled) return;
       const name = button.dataset.action;
+      if (state.pending?.key === 'model.choice') {
+        const field = lookup('anthropicKeyText');
+        let secret = field?.value ?? '';
+        if (field) field.value = '';
+        if (state.sent || state.help?.open || state.fault) { secret = null; return; }
+        if (name === 'submit' && !forms.validAnthropicMemoryKey(secret)) {
+          secret = null;
+          setText('form-error', 'Paste the complete API key starting with sk-ant-. It stays hidden.');
+          lookup('form-error').hidden = false;
+          return;
+        }
+        const message = forms.actionMessage(state, name === 'copied' ? 'submit' : name, new Data(), null);
+        const transient = name === 'submit' ? {value:secret} : name === 'copied' ?
+          {type:'anthropic-copy', value:copiedKeyFound ? 'detected' : 'copied'} : null;
+        secret = null;
+        dispatch(message, true, transient);
+        return;
+      }
       const values = form ? new Data(form) : new Data();
       dispatch(forms.actionMessage(state, name, values, name.startsWith('pick-folder') || name === 'send-help' || name.startsWith('prework-') ? newId() : null), true);
     }
@@ -385,6 +428,12 @@
       if (button?.type === 'button') {
         if (button.dataset.action === 'help-panel' && state.help?.open) return focus('help-title');
         act(button, button.form);
+      }
+    });
+    doc.addEventListener('keydown', event => {
+      if (event.key === 'Enter' && event.target.id === 'anthropicKeyText' && state.pending?.key === 'model.choice') {
+        event.preventDefault();
+        act({disabled:false, dataset:{action:'submit'}}, event.target.form);
       }
     });
     doc.addEventListener('input', event => {

@@ -104,7 +104,10 @@ test('host restores durable choices and bound model receipt before sending the d
   assert.match(method, /restored\.Revalidate\(\), identity/);
   assert.match(method, /FileAttributes\.ReparsePoint/);
   assert.match(method, /stream\.Length <= 16384/);
-  assert.match(method, /catch \(InvalidDataException\) \{ return null; \}/);
+  // An unreadable creation checkpoint now discloses the problem and preserves a valid early draft.
+  assert.match(method, /catch \(InvalidDataException\) \{ RetryWarning = true; \}/);
+  assert.match(method, /var early = ReadOnboardingDraft\(local\)/);
+  assert.match(method, /if \(choices == null\) return null;/);
   assert.doesNotMatch(method, /Approved\s*=|File\.(Write|Move|Replace|Delete)|Process\.Start/);
   const host = fs.readFileSync(path.join(root, 'source/setup-exe/VisualHost.cs'), 'utf8');
   const restore = host.indexOf('retryDraft = draftSource.RetryDraft()');

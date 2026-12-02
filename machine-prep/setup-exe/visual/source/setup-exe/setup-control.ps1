@@ -243,8 +243,9 @@ function Read-SetupBytes($Pipe,[int]$Count,[Diagnostics.Stopwatch]$Deadline) {
 function Read-SetupFrame($Pipe,[Diagnostics.Stopwatch]$Deadline) {
     $size=[BitConverter]::ToUInt32((Read-SetupBytes $Pipe 4 $Deadline),0)
     if ($size -lt 2 -or $size -gt 16384) { throw 'SETUP_CONTROL_FRAME_SIZE' }
-    $body=[Text.UTF8Encoding]::new($false,$true).GetString((Read-SetupBytes $Pipe $size $Deadline))
-    return ConvertFrom-SetupJson $body
+    $bytes=Read-SetupBytes $Pipe $size $Deadline
+    try { $body=[Text.UTF8Encoding]::new($false,$true).GetString($bytes); return ConvertFrom-SetupJson $body }
+    finally { [Array]::Clear($bytes,0,$bytes.Length); $body=$null }
 }
 function Send-SetupFrame($Pipe,$Message) {
     $buffer=[Text.UTF8Encoding]::new($false,$true).GetBytes((ConvertTo-SetupCanonical $Message))
@@ -314,6 +315,20 @@ function Write-SetupHeartbeat {
     try { Send-SetupFrame $wire.pipe @{v=2;type='heartbeat';run=$wire.run;lease=$wire.lease;tick=$tick} }
     catch { Stop-SetupControl }
 }
+function Write-SetupTimingLine([string]$Line) {
+    # Only content-free, bounded timing frames reach the existing engine terminal observer.
+    if ($Line.Length -le 128 -and $Line -cmatch '\ASetup timing ([a-f0-9]{16}) ([1-9][0-9]{0,5}) (0|[1-9][0-9]{0,5}) (verify|storage|d1|r2|vectorize|vectorize-metadata|migrations|migration|deployment|worker-build|worker-upload|index-schedule|secrets|secret-write|readiness|worker-inventory|writer-pause|first-files-load|first-index) ([0-9]{1,13}) (-|[0-9]{1,13}) (-|[0-9]{1,10}) (-|[0-9]{1,10}) (running|done|failed)\z') {
+        try { Write-Host $Line } catch { }
+    }
+}
+function Receive-SetupTimingLines($Child,[ref]$Pending,[switch]$Finish) {
+    while ($null -ne $Pending.Value -and ($Finish -or $Pending.Value.IsCompleted)) {
+        $line=$Pending.Value.GetAwaiter().GetResult()
+        if ($null -eq $line) { $Pending.Value=$null;return }
+        Write-SetupTimingLine $line
+        $Pending.Value=$Child.StandardError.ReadLineAsync()
+    }
+}
 function Invoke-SetupControlChild([string]$Node,[string[]]$Arguments) {
     if ($script:SetupWireBusy) { throw 'SETUP_CONTROL_BUSY' }
     while ($true) {
@@ -331,7 +346,7 @@ function Invoke-SetupControlChild([string]$Node,[string[]]$Arguments) {
         $child=[Diagnostics.Process]::Start($startup)
         try {
             $output=$child.StandardOutput.ReadToEndAsync()
-            $errors=$child.StandardError.ReadToEndAsync()
+            $errors=$child.StandardError.ReadLineAsync()
             Send-SetupFrame $wire.pipe @{v=2;type='producer-handoff';run=$wire.run;lease=$wire.lease;pid=$child.Id}
             $ack=Read-SetupFrame $wire.pipe ([Diagnostics.Stopwatch]::StartNew())
             if (-not (Test-SetupShape $ack @('v','type','run','lease','pid')) -or $ack.v -ne 2 -or
@@ -339,8 +354,8 @@ function Invoke-SetupControlChild([string]$Node,[string[]]$Arguments) {
                 $ack.lease -cne $wire.lease -or $ack.pid -ne $child.Id) { throw 'SETUP_CONTROL_HANDOFF' }
             $child.StandardInput.Write('1')
             $child.StandardInput.Close()
-            $child.WaitForExit()
-            $null=$errors.GetAwaiter().GetResult()
+            while (-not $child.WaitForExit(150)) { Receive-SetupTimingLines $child ([ref]$errors) }
+            Receive-SetupTimingLines $child ([ref]$errors) -Finish
             $script:NativeExit=$child.ExitCode
             Close-SetupControl
             $wire=Get-SetupWire $child.Id
@@ -386,7 +401,12 @@ function Test-SetupReply($Prompt,$Reply) {
             if ($Reply.action -cin @('free','decline','switch')) { return $null -eq $value }
             return $Reply.action -ceq 'paid' -and $value -is [bool] -and $value
         }
-        'model.choice' { return ($Reply.action -ceq 'skip' -and $value -ceq 'built-in') -or ($Reply.action -ceq 'submit' -and $value -ceq 'paid-requested') }
+        'model.choice' {
+            $keyValid=$value -is [string] -and $value.Length -ge 20 -and $value.Length -le 2048 -and
+                $value -cmatch '\Ask-ant-[\x21-\x7e]+\z' -and $value -cnotmatch '\Ask-ant-(?:admin|oat)'
+            return ($Reply.action -ceq 'skip' -and $value -ceq 'built-in') -or
+                ($Reply.action -ceq 'submit' -and ($value -ceq 'paid-requested' -or $keyValid))
+        }
         { $_ -cin @('passkey.choice','claude.checkup') } { return $Reply.action -cin @('open','later') -and $null -eq $value }
         'passkey.start' { return $Reply.action -ceq 'open' -and $null -eq $value }
         { $_ -cin @('retry.proof','retry.record') } {

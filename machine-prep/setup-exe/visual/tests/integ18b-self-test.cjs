@@ -35,9 +35,10 @@ test('joined screens render the exact supplied picture sequences through the pro
     assert.match(html, /What you’ll see/);
     if (pictures.length > 1) assert.match(html, /Next picture/);
     if (key.startsWith('model-')) {
-      assert.match(html, /In the Claude Console/);
-      assert.match(html, /Save your key in Cloudflare/);
-      assert.match(html, /Pause screen sharing before creating or pasting the key/);
+      assert.match(html, /Open API keys/);
+      assert.match(html, /Create key/);
+      assert.match(html, /Copy/);
+      assert.doesNotMatch(html, /Settings → Variables and Secrets → Add/);
     }
   }
   assert.equal(reached, 4);

@@ -8,7 +8,7 @@ const path = require('node:path');
 const root = process.env.INSTALLER_REVIEW_ROOT || path.resolve(__dirname, '..');
 const read = file => fs.readFileSync(path.join(root, 'source/setup-exe', file), 'utf8');
 const method = (source, name) => {
-  const declaration = new RegExp('(?:private|internal|protected)\\s+(?:static\\s+|async\\s+|override\\s+)*(?:[A-Za-z0-9_<>]+\\s+)?' + name + '\\(');
+  const declaration = new RegExp('(?:private|internal|protected|public)\\s+(?:static\\s+|async\\s+|override\\s+)*(?:[A-Za-z0-9_<>]+\\s+)?' + name + '\\(');
   const match = declaration.exec(source);
   const start = match ? match.index : -1;
   assert.ok(start >= 0, 'reached production method ' + name);
@@ -85,7 +85,18 @@ test('engine exit evidence covers the owned process tree without terminating it'
   assert.match(source, /internal bool HasOwnedProcessesExited/);
   assert.match(source, /QueryInformationJobObject/);
   assert.match(source, /ActiveProcesses != 0/);
-  assert.doesNotMatch(source, /KILL_ON_JOB_CLOSE|TerminateJobObject/);
+  // Approved engine work still uses the observation-only job. Only the new
+  // speculative tool helpers may opt into termination when its host closes.
+  assert.match(source, /if \(killOwnedProcessesOnClose\) \{[\s\S]*?LimitFlags = JobObjectLimitKillOnJobClose/);
+  const host = read('VisualHost.cs');
+  const mainLaunch = host.slice(host.indexOf('private async Task<string> RunEngineAttempt('), host.indexOf('private void ClearEngine()'));
+  assert.ok(mainLaunch.includes('EngineSession.Start('), 'reached the approved engine launch');
+  assert.doesNotMatch(mainLaunch, /KillOwnedProcessesOnClose|StopOwnedProcesses/);
+  const adapter = read('SetupClaudeProcess.cs');
+  const helper = adapter.slice(adapter.indexOf('internal sealed class ClaudePreparation'), adapter.indexOf('public static class SetupClaudeProcess'));
+  assert.match(helper, /KillOwnedProcessesOnClose = true/);
+  assert.equal((adapter.match(/KillOwnedProcessesOnClose = true/g) || []).length, 2, 'exactly early Claude and disposable Wrangler opt in');
+  assert.match(method(adapter, 'WarmWranglerCache'), /KillOwnedProcessesOnClose = true/);
   assert.match(source, /exitVerified = wait == 0/);
 });
 

@@ -235,6 +235,10 @@
       "destination": "machine-prep/setup-exe/visual/tests/control-vector-self-test.ps1"
     },
     {
+      "source": "machine-prep/setup-exe/visual/tests/creation-timing-native-self-test.ps1",
+      "destination": "machine-prep/setup-exe/visual/tests/creation-timing-native-self-test.ps1"
+    },
+    {
       "source": "machine-prep/setup-exe/visual/tests/engine-source-self-test.ps1",
       "destination": "machine-prep/setup-exe/visual/tests/engine-source-self-test.ps1"
     },
@@ -629,6 +633,254 @@
     {
       "source": "machine-prep/setup-exe/visual/tests/font-size-self-test.cjs",
       "destination": "machine-prep/setup-exe/visual/tests/font-size-self-test.cjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/source/setup-exe/SetupAnthropicKey.cs",
+      "destination": "machine-prep/setup-exe/visual/source/setup-exe/SetupAnthropicKey.cs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/source/setup-exe/anthropic-key-runner.mjs",
+      "destination": "machine-prep/setup-exe/visual/source/setup-exe/anthropic-key-runner.mjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/masked-key-self-test.cjs",
+      "destination": "machine-prep/setup-exe/visual/tests/masked-key-self-test.cjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/masked-key-runner.test.mjs",
+      "destination": "machine-prep/setup-exe/visual/tests/masked-key-runner.test.mjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/masked-key-native-self-test.ps1",
+      "destination": "machine-prep/setup-exe/visual/tests/masked-key-native-self-test.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/refresh-ui-integrity.py",
+      "destination": "machine-prep/setup-exe/visual/refresh-ui-integrity.py"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/orphan-npx-self-test.cjs",
+      "destination": "machine-prep/setup-exe/visual/tests/orphan-npx-self-test.cjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/orphan-npx-self-test.ps1",
+      "destination": "machine-prep/setup-exe/visual/tests/orphan-npx-self-test.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/fixtures/orphan-npx-host.cs",
+      "destination": "machine-prep/setup-exe/visual/tests/fixtures/orphan-npx-host.cs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/finish-refresh-self-test.cjs",
+      "destination": "machine-prep/setup-exe/visual/tests/finish-refresh-self-test.cjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/finish-refresh-self-test.ps1",
+      "destination": "machine-prep/setup-exe/visual/tests/finish-refresh-self-test.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/fixtures/finish-refresh-native.cs",
+      "destination": "machine-prep/setup-exe/visual/tests/fixtures/finish-refresh-native.cs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/blocked-tool-native-self-test.ps1",
+      "destination": "machine-prep/setup-exe/visual/tests/blocked-tool-native-self-test.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/blocked-tool-self-test.cjs",
+      "destination": "machine-prep/setup-exe/visual/tests/blocked-tool-self-test.cjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/claude-live-self-test.cjs",
+      "destination": "machine-prep/setup-exe/visual/tests/claude-live-self-test.cjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/claude-live-self-test.ps1",
+      "destination": "machine-prep/setup-exe/visual/tests/claude-live-self-test.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/cloudflare-return-native-self-test.ps1",
+      "destination": "machine-prep/setup-exe/visual/tests/cloudflare-return-native-self-test.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/cloudflare-wait-native-self-test.ps1",
+      "destination": "machine-prep/setup-exe/visual/tests/cloudflare-wait-native-self-test.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/cloudflare-wait-self-test.cjs",
+      "destination": "machine-prep/setup-exe/visual/tests/cloudflare-wait-self-test.cjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/cold-tools-native-self-test.ps1",
+      "destination": "machine-prep/setup-exe/visual/tests/cold-tools-native-self-test.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/cold-tools-self-test.cjs",
+      "destination": "machine-prep/setup-exe/visual/tests/cold-tools-self-test.cjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/control-lost-self-test.ps1",
+      "destination": "machine-prep/setup-exe/visual/tests/control-lost-self-test.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/creation-resume-self-test.cjs",
+      "destination": "machine-prep/setup-exe/visual/tests/creation-resume-self-test.cjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/creation-resume-self-test.ps1",
+      "destination": "machine-prep/setup-exe/visual/tests/creation-resume-self-test.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/early-claude-native-self-test.ps1",
+      "destination": "machine-prep/setup-exe/visual/tests/early-claude-native-self-test.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/early-claude-self-test.cjs",
+      "destination": "machine-prep/setup-exe/visual/tests/early-claude-self-test.cjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/engine-exit-self-test.cjs",
+      "destination": "machine-prep/setup-exe/visual/tests/engine-exit-self-test.cjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/engine-exit-self-test.ps1",
+      "destination": "machine-prep/setup-exe/visual/tests/engine-exit-self-test.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/finish-claude-self-test.cjs",
+      "destination": "machine-prep/setup-exe/visual/tests/finish-claude-self-test.cjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/finish-claude-self-test.ps1",
+      "destination": "machine-prep/setup-exe/visual/tests/finish-claude-self-test.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/fixtures/control-lost-host.cs",
+      "destination": "machine-prep/setup-exe/visual/tests/fixtures/control-lost-host.cs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/fixtures/finish-claude-host.cs",
+      "destination": "machine-prep/setup-exe/visual/tests/fixtures/finish-claude-host.cs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/fixtures/retry-liveness-host.cs",
+      "destination": "machine-prep/setup-exe/visual/tests/fixtures/retry-liveness-host.cs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/fixtures/stage-two-product.mjs",
+      "destination": "machine-prep/setup-exe/visual/tests/fixtures/stage-two-product.mjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/hidden-process-native-self-test.ps1",
+      "destination": "machine-prep/setup-exe/visual/tests/hidden-process-native-self-test.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/install-audit-native-self-test.ps1",
+      "destination": "machine-prep/setup-exe/visual/tests/install-audit-native-self-test.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/install-audit-self-test.cjs",
+      "destination": "machine-prep/setup-exe/visual/tests/install-audit-self-test.cjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/installation-finish-self-test.cjs",
+      "destination": "machine-prep/setup-exe/visual/tests/installation-finish-self-test.cjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/integ18-self-test.cjs",
+      "destination": "machine-prep/setup-exe/visual/tests/integ18-self-test.cjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/integrated-helper-self-test.cjs",
+      "destination": "machine-prep/setup-exe/visual/tests/integrated-helper-self-test.cjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/integrated-proxy-self-test.cjs",
+      "destination": "machine-prep/setup-exe/visual/tests/integrated-proxy-self-test.cjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/joined-progress-fixtures.json",
+      "destination": "machine-prep/setup-exe/visual/tests/joined-progress-fixtures.json"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/passkey-return-self-test.ps1",
+      "destination": "machine-prep/setup-exe/visual/tests/passkey-return-self-test.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/practical-native-self-test.ps1",
+      "destination": "machine-prep/setup-exe/visual/tests/practical-native-self-test.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/practical-risks-self-test.cjs",
+      "destination": "machine-prep/setup-exe/visual/tests/practical-risks-self-test.cjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/proxy-native-self-test.ps1",
+      "destination": "machine-prep/setup-exe/visual/tests/proxy-native-self-test.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/proxy-self-test.cjs",
+      "destination": "machine-prep/setup-exe/visual/tests/proxy-self-test.cjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/recovery-pages-native-self-test.ps1",
+      "destination": "machine-prep/setup-exe/visual/tests/recovery-pages-native-self-test.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/recovery-pages-self-test.cjs",
+      "destination": "machine-prep/setup-exe/visual/tests/recovery-pages-self-test.cjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/recovery-provider-native-self-test.ps1",
+      "destination": "machine-prep/setup-exe/visual/tests/recovery-provider-native-self-test.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/relaunch-choices-native-self-test.ps1",
+      "destination": "machine-prep/setup-exe/visual/tests/relaunch-choices-native-self-test.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/relaunch-choices-self-test.cjs",
+      "destination": "machine-prep/setup-exe/visual/tests/relaunch-choices-self-test.cjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/render-overflow-self-test.cjs",
+      "destination": "machine-prep/setup-exe/visual/tests/render-overflow-self-test.cjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/retry-liveness-self-test.cjs",
+      "destination": "machine-prep/setup-exe/visual/tests/retry-liveness-self-test.cjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/retry-liveness-self-test.ps1",
+      "destination": "machine-prep/setup-exe/visual/tests/retry-liveness-self-test.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/stage-two-join-self-test.cjs",
+      "destination": "machine-prep/setup-exe/visual/tests/stage-two-join-self-test.cjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/stage-two-join-self-test.ps1",
+      "destination": "machine-prep/setup-exe/visual/tests/stage-two-join-self-test.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/stage-two-page-self-test.cjs",
+      "destination": "machine-prep/setup-exe/visual/tests/stage-two-page-self-test.cjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/stale-pointer-native-self-test.ps1",
+      "destination": "machine-prep/setup-exe/visual/tests/stale-pointer-native-self-test.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/stale-pointer-self-test.cjs",
+      "destination": "machine-prep/setup-exe/visual/tests/stale-pointer-self-test.cjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/creation-timing-self-test.cjs",
+      "destination": "machine-prep/setup-exe/visual/tests/creation-timing-self-test.cjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/bundle-integration-self-test.cjs",
+      "destination": "machine-prep/setup-exe/visual/tests/bundle-integration-self-test.cjs"
     }
   ]
 }

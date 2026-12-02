@@ -1682,15 +1682,19 @@
     "model.choice": {
       "actor": "client",
       "stage": "Model for your answers",
-      "time": "About 5–15 min",
+      "time": "About 1 min with your key",
       "title": "Set up Claude by Anthropic",
-      "now": "Claude writes your answers and a second model checks them. An Anthropic API key gives your Brain permission to use Claude.",
+      "now": "Use Claude to write and check answers. Copy your Anthropic API key to continue.",
       "next": "",
       "actions": {
-        "submit": "Check my key",
+        "submit": "Save and check my key",
         "skip": "Use the Private built-in model",
         "pause": "Pause"
-      }
+      },
+      "previewPictures": [
+        "anthropic-billing",
+        "anthropic-api-keys"
+      ]
     },
     "model-open": {
       "actor": "client",

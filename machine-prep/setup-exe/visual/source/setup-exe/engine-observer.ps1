@@ -1,5 +1,12 @@
 # Visual-only in-memory overlay. The verified engine files on disk are never rewritten.
 Set-StrictMode -Version 2.0
+function Stop-VisualBlockedTool([string]$Tool,[string]$Path,[Management.Automation.ErrorRecord]$Failure) {
+    # This helper is called only from the exact executable launch catches below.
+    # The classifier uses native Windows error codes, never localized error text.
+    Import-VisualClaudeProcess
+    $diagnostic=[SetupClaudeProcess]::BlockedToolDiagnostic($Tool,$Path,$Failure.Exception)
+    if ($diagnostic) { Write-Host $diagnostic; throw 'VISUAL_TOOL_BLOCKED' }
+}
 function Write-VisualEngineFailure([Management.Automation.ErrorRecord]$Failure) {
     try {
         $file='unknown'; $line=0
@@ -15,6 +22,9 @@ function Write-VisualEngineFailure([Management.Automation.ErrorRecord]$Failure) 
         $code='PowerShellError'
         $message=$Failure.Exception.Message
         $check=switch -CaseSensitive ($message) {
+            'PROXY_AUTH_REQUIRED' { 'proxy-auth' }
+            'PROXY_AUTOMATIC' { 'proxy-auto' }
+            { $_ -cin @('PROXY_CONFIGURATION','PROXY_NODE_RUNTIME') } { 'proxy-settings' }
             'INSTALLED_BRAIN_UNREADABLE' { 'installed-brain' }
             'WINDOWS_REQUIRED' { 'windows-platform' }
             { $_ -cin @('NORMAL_USER_REQUIRED','ELEVATED') } { 'normal-user' }
@@ -44,7 +54,7 @@ function Write-VisualEngineFailure([Management.Automation.ErrorRecord]$Failure) 
                 if ($cause -is [IO.IOException] -or $cause -is [UnauthorizedAccessException]) { $check='local-io'; break }
             }
         }
-        if (!$check -and $message -cnotin @('TOOLS_FAILED','NUMBER_ONE_STOPPED','NUMBERED_FLOW_STOPPED','VISUAL_ENGINE_STOPPED','SETUP_CONTROL_PAUSED')) {
+        if (!$check -and $message -cnotin @('TOOLS_FAILED','NUMBER_ONE_STOPPED','NUMBERED_FLOW_STOPPED','VISUAL_ENGINE_STOPPED','SETUP_CONTROL_PAUSED','VISUAL_TOOL_BLOCKED')) {
             $check='check-unavailable'
         }
         if ($check) {

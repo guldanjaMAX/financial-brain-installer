@@ -87,6 +87,8 @@ const types = {
   selectedMode: value => value === 'selected',
   builtIn: value => value === 'built-in',
   paidRequested: value => value === 'paid-requested',
+  anthropicEntry: value => value === 'paid-requested' || typeof value === 'string' && value.length >= 20 && value.length <= 2048 &&
+    /^sk-ant-[\x21-\x7e]+$/.test(value) && !/^sk-ant-(?:admin|oat)/.test(value),
   nullableId: nullable(id),
   nullableLabel: nullable(humanText),
   nullableCount: nullable(nonnegativeInteger),

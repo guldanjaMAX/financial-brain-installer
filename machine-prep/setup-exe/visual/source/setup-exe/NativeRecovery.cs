@@ -210,7 +210,7 @@ internal static class NativeSetupProgress
 // Presentation only: no engine dispatch, network probing, saved-state mutation or consent decision.
 internal sealed class RecoveryPage
 {
-    internal string Key, Eyebrow, Headline, Body, Saved, Primary, Link;
+    internal string Key, Eyebrow, Headline, Body, Saved, Primary, Link, ItRequest;
     internal int Phase;
     internal bool Waiting;
     internal static RecoveryPage For(string reason, SetupStop stop = null, string checkpoint = "unknown", bool storageFailed = false)
@@ -220,7 +220,23 @@ internal sealed class RecoveryPage
             Headline = "Something didn't go as planned", Body = "Setup paused. Try again, or review a help note with the team.",
             Primary = "Try again", Link = "Send help note to the team" };
         // Only typed checks/reasons select a page. Never classify raw terminal output or a path.
-        if (reason == "tools-timeout" || check == "tools-timeout") {
+        if (stop != null && stop.IsToolBlocked) {
+            page.Key = "tool-blocked"; page.Phase = 0; page.Eyebrow = "YOUR IT TEAM CAN HELP";
+            page.Headline = "Windows blocked " + stop.ToolName;
+            page.Body = "Windows did not allow this required tool to start. Nothing is broken. " + stop.ToolFacts +
+                " Ask IT to review the rule and allow this tool. Choose Try again after IT allows it.";
+            page.ItRequest = stop.ItRequest; page.Link = "Get help";
+        } else if (reason == "proxy-settings" || reason == "proxy-auto" || reason == "proxy-auth" ||
+            check == "proxy-settings" || check == "proxy-auto" || check == "proxy-auth") {
+            page.Key = "proxy"; page.Phase = 0; page.Eyebrow = "YOUR OFFICE NETWORK";
+            page.Headline = "Your network needs an IT check";
+            page.Body = reason == "proxy-auth" || check == "proxy-auth" ?
+                "Your proxy asks for sign-in. Node, npm and Claude cannot use Windows integrated proxy sign-in (NTLM/Kerberos). Ask IT for an approved route without that requirement. Close and reopen Setup after IT changes the route. Do not share a password with Setup." :
+                reason == "proxy-auto" || check == "proxy-auto" ?
+                "Windows uses automatic proxy routing (PAC or WPAD). Setup cannot pass those rules safely to Node. Ask IT for explicit HTTP and HTTPS proxy addresses and an explicit host bypass list. Close and reopen Setup after the change." :
+                "Ask IT to check the Windows HTTP and HTTPS proxy addresses and host bypass list, and the reviewed Node 24 runtime. Setup cannot export <local>, CIDR or complex wildcard bypass rules safely. Close and reopen Setup after IT makes a change.";
+            page.Primary = "Try again"; page.Link = "Get help";
+        } else if (reason == "tools-timeout" || check == "tools-timeout") {
             page.Key = "tools"; page.Phase = 0; page.Eyebrow = "TAKING A LITTLE LONGER";
             page.Headline = "This step is taking longer than usual";
             page.Body = "Checking setup tools took longer than 10 minutes per attempt. Try again to check saved progress.";
@@ -269,7 +285,8 @@ internal sealed class RecoveryPagePanel : Panel
         Muted = Color.FromArgb(102, 112, 133), Line = Color.FromArgb(219, 228, 240), Soft = Color.FromArgb(245, 248, 253);
     internal readonly RecoveryPage Page;
     internal readonly Label Headline, Instruction, Saved, Eyebrow, Status;
-    internal readonly Button Primary;
+    internal readonly Button Primary, CopyItRequest;
+    internal readonly TextBox ItRequest;
     internal readonly LinkLabel Secondary;
     internal float RenderScale; // Test-only override; production uses the display DPI.
     private Rectangle card;
@@ -296,6 +313,17 @@ internal sealed class RecoveryPagePanel : Panel
             LinkColor = Accent, ActiveLinkColor = Accent, VisitedLinkColor = Accent, LinkBehavior = LinkBehavior.HoverUnderline,
             TextAlign = ContentAlignment.MiddleLeft, Visible = !page.Waiting, TabIndex = 1 };
         Controls.Add(Primary); Controls.Add(Secondary);
+        ItRequest = new TextBox { Name = "RecoveryItRequest", AccessibleName = "Request for IT", Multiline = true,
+            ReadOnly = true, WordWrap = true, Text = page.ItRequest ?? "", Visible = page.ItRequest != null,
+            BorderStyle = BorderStyle.FixedSingle, ScrollBars = ScrollBars.Vertical, TabIndex = 2 };
+        CopyItRequest = new RecoveryButton { Name = "RecoveryCopyItRequest", AccessibleName = "Copy request for IT",
+            Text = "Copy request for IT", Visible = page.ItRequest != null, TabIndex = 3 };
+        CopyItRequest.Click += delegate {
+            try { Clipboard.SetText(Page.ItRequest); Status.Text = "Request for IT copied."; }
+            catch (ExternalException) { ItRequest.Focus(); ItRequest.SelectAll(); Status.Text = "Press Ctrl+C to copy the request for IT."; }
+            PerformLayout();
+        };
+        Controls.Add(ItRequest); Controls.Add(CopyItRequest);
         animation = new System.Windows.Forms.Timer { Interval = 100 };
         animation.Tick += delegate { spinner = (spinner + 30) % 360; Invalidate(); };
         if (page.Waiting) animation.Start();
@@ -312,19 +340,17 @@ internal sealed class RecoveryPagePanel : Panel
         retryEnabled = enabled;
         Primary.Enabled = enabled;
     }
-    internal void SetRetryState(bool enabled, bool processesExited)
+    internal void SetRetryState(bool enabled, bool processesExited, long elapsedMilliseconds = 0)
     {
         retryEnabled = enabled && RetryAvailable;
-        if (retryEnabled) {
+        if (retryEnabled || (!processesExited && elapsedMilliseconds >= 15000 && RetryAvailable)) {
             if (Page.Waiting) { Page.Waiting = false; animation.Stop(); }
             Primary.Text = Primary.AccessibleName = "Try again";
             Secondary.Text = "Get help";
             Primary.Visible = Secondary.Visible = true;
         }
         Primary.Enabled = retryEnabled && !retryInFlight && !HelpOpen;
-        Status.Text = retryInFlight ? "Checking your saved setup steps…" : !processesExited ?
-            (retryEnabled ? "Setup could not confirm that its helper has stopped. Try again to check, or get help." :
-                "Setup is still stopping at a safe point. Try again will be available when its helper finishes.") : "";
+        Status.Text = NativeRecovery.RetryStatus(processesExited, retryEnabled, retryInFlight, elapsedMilliseconds);
         if (processesExited)
             foreach (Control close in Controls.Find("RecoveryClose", true)) {
                 close.Parent.Parent.Tag = true;
@@ -358,7 +384,7 @@ internal sealed class RecoveryPagePanel : Panel
     protected override void OnLayout(LayoutEventArgs e)
     {
         base.OnLayout(e);
-        if (Secondary == null || layingOut) return;
+        if (Secondary == null || CopyItRequest == null || layingOut) return;
         layingOut = true;
         try {
             float dpi;
@@ -387,6 +413,12 @@ internal sealed class RecoveryPagePanel : Panel
             int linkY = stacked ? Primary.Bottom + U(8) : actionY;
             Secondary.SetBounds(linkX, linkY, Math.Max(1, ClientSize.Width - linkX - x), U(46));
             int contentBottom = Page.Waiting ? Status.Bottom : Math.Max(Primary.Bottom, Secondary.Bottom);
+            if (ItRequest.Visible) {
+                FontFor(ItRequest, 16, false); FontFor(CopyItRequest, 16, true);
+                ItRequest.SetBounds(x, contentBottom + U(16), width, U(112));
+                CopyItRequest.SetBounds(x, ItRequest.Bottom + U(8), width, U(46));
+                contentBottom = CopyItRequest.Bottom;
+            }
             AutoScrollMinSize = new Size(0, contentBottom - scroll + U(24));
         } finally { layingOut = false; }
     }
@@ -500,6 +532,13 @@ internal sealed class RecoveryButton : Button
 internal static class NativeRecovery
 {
     private const string Title = "Financial Brain Setup";
+    internal static string RetryStatus(bool processesExited, bool retryEnabled, bool retryInFlight, long elapsedMilliseconds)
+    {
+        return retryInFlight ? "Checking your saved setup steps…" : processesExited ? "" :
+            elapsedMilliseconds >= 15000 ? "Setup is taking longer to stop. Choose Get help to review a help note with the team. Keep this window open." :
+            retryEnabled ? "Setup could not confirm that its helper has stopped. Try again to check, or get help." :
+            "Setup is still stopping at a safe point. Try again will be available when its helper finishes.";
+    }
     internal static bool RetryEnabled(bool processesExited, long elapsedMilliseconds, bool ownedProcessFound = false)
     {
         return processesExited || (!ownedProcessFound && elapsedMilliseconds >= 60000);
@@ -508,7 +547,7 @@ internal static class NativeRecovery
     {
         foreach (Control control in window.Controls) {
             var panel = control as RecoveryPagePanel;
-            if (panel != null) panel.SetRetryState(RetryEnabled(processesExited, elapsedMilliseconds, ownedProcessFound), processesExited);
+            if (panel != null) panel.SetRetryState(RetryEnabled(processesExited, elapsedMilliseconds, ownedProcessFound), processesExited, elapsedMilliseconds);
         }
     }
     internal static void RetryStarting(Form window)
@@ -605,7 +644,7 @@ internal static class NativeRecovery
             // Keep actionable repair/security instructions visible; generic catch-all copy must not hide them.
             page.Body = stop != null && stop.Check == "tools-timeout" ? Instruction("tools-timeout") : page.Body;
             string instructionReason = stop != null && stop.Check == "first-files-timeout" ? "first-files-timeout" : detail ?? reason;
-            if (SetupFacts.Is(instructionReason, "normal-user-required", "runtime-missing", "preflight-failed",
+            if ((stop == null || !stop.IsToolBlocked) && SetupFacts.Is(instructionReason, "normal-user-required", "runtime-missing", "preflight-failed",
                 "claude-checkup-failed", "claude-sign-in-failed", "first-files-timeout", "active-close"))
                 page.Body = Instruction(instructionReason);
             var pageSurface = new RecoveryPagePanel(page);

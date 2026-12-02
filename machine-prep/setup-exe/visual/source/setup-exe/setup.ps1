@@ -16,6 +16,7 @@ try {
         Write-VisualDiagnosticStage $(if ($env:BRAIN_SETUP_RECONNECT -ceq 'claude') { 'connection' } else { 'finish' })
         . $engine -FunctionsOnly
         Assert-Platform; Assert-SetupPins; Refresh-Path
+        Initialize-SetupProxy
         $kit=Join-Path $env:LOCALAPPDATA ('FinancialBrainSetup\0.4.36\kit-'+$script:BundleSha256)
         Assert-PlainPath $kit
         . (Get-VisualEngineScript (Join-Path $kit 'steps.ps1')) -StepsFunctionsOnly
@@ -32,6 +33,7 @@ try {
     } elseif ($env:BRAIN_SETUP_RECONNECT -ceq 'google') {
         . $engine -FunctionsOnly
         Assert-Platform; Assert-SetupPins; Refresh-Path
+        Initialize-SetupProxy
         $kit=Join-Path $env:LOCALAPPDATA ('FinancialBrainSetup\0.4.36\kit-'+$script:BundleSha256)
         Assert-PlainPath $kit
         . (Get-VisualEngineScript (Join-Path $kit 'start.ps1')) -FunctionsOnly

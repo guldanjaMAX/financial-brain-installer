@@ -30,7 +30,7 @@ internal static class SetupFacts
             "claude-checkup-failed", "claude-sign-in-failed", "setup-interrupted", "progress-invalid", "progress-io",
             "bundle-invalid", "control-timeout", "first-files-timeout", "owner-paused", "tools-timeout",
             "reopen", "previous-brain", "installed-brain", "installed-manifest-missing", "installed-manifest-unsafe",
-            "browser-dispatch-failed", "network", "offline");
+            "browser-dispatch-failed", "network", "offline", "proxy-settings", "proxy-auto", "proxy-auth");
     }
     internal static bool Is(object value, params string[] values) {
         return value is string && values.Contains((string)value, StringComparer.Ordinal);
@@ -54,6 +54,9 @@ internal static class SetupFacts
 internal sealed class SetupStop
 {
     private static readonly Dictionary<string, string> Checks = new Dictionary<string, string>(StringComparer.Ordinal) {
+        { "proxy-settings", "failed ask-it-about-proxy" },
+        { "proxy-auto", "failed ask-it-about-proxy" },
+        { "proxy-auth", "failed ask-it-about-proxy" },
         { "normal-user", "failed reopen-as-standard-user" },
         { "webview-runtime", "failed repair-webview" },
         { "webview-sdk", "failed verify-setup-package" },
@@ -113,14 +116,45 @@ internal sealed class SetupStop
         { "control-message", "failed verify-setup-message" },
         { "local-io", "failed check-local-file-access" },
         { "help-note-write", "failed check-local-folder-access" },
+        { "tool-blocked", "failed ask-it-to-allow-tool" },
         { "check-unavailable", "unknown review-with-installer" }
     };
     private static readonly Regex Frame = new Regex(
-        @"\AEngine stop ([a-z-]{1,24}) ([a-z0-9-]{1,40}) (-|(?:-?[0-9]{1,10}))\z",
+        @"\AEngine stop ([a-z-]{1,24}) ([a-z0-9-]{1,40}) (-|(?:-?[0-9]{1,10}))(?: (node|git|claude) ([A-Za-z0-9+/]{1,1040}={0,2}))?\z",
         RegexOptions.CultureInvariant);
 
     internal readonly string Step, Result, Check, NextAction;
     internal readonly int? ExitCode;
+    internal const int MaxLine = 1200;
+    private string tool, toolPath;
+    internal bool IsToolBlocked { get { return Check == "tool-blocked" && toolPath != null; } }
+    internal string ToolName { get { return tool == "node" ? "Node.js" : tool == "git" ? "Git" : "Claude Code"; } }
+    internal string ExpectedPublisher { get { return tool == "node" ? "OpenJS Foundation" : tool == "git" ? "Johannes Schindelin" : "Anthropic, PBC"; } }
+    internal string ToolFacts { get { return "Tool: " + ToolName + ". Expected publisher: " + ExpectedPublisher +
+        " (signature not verified by this check). Path: " + toolPath + "."; } }
+    internal string ItRequest { get { return "Please review Windows app-control or antivirus rules and allow " + ToolName +
+        " at \"" + toolPath + "\" for Financial Brain Setup; verify its publisher is " + ExpectedPublisher + "."; } }
+
+    // Call ONLY around a known executable launch. Never infer policy from terminal text,
+    // an exit code, a missing executable, or an unrelated filesystem access failure.
+    internal static SetupStop ForBlockedTool(string step, string tool, string path, Exception failure)
+    {
+        bool blocked = false;
+        for (var cause = failure; cause != null; cause = cause.InnerException) {
+            var native = cause as System.ComponentModel.Win32Exception;
+            if (native != null && (native.NativeErrorCode == 5 || native.NativeErrorCode == 1260 ||
+                native.NativeErrorCode == 577 || native.NativeErrorCode == 225 || native.NativeErrorCode == 226)) blocked = true;
+        }
+        return blocked ? Blocked(step, tool, path) : null;
+    }
+    private static SetupStop Blocked(string step, string tool, string path)
+    {
+        if (!SetupFacts.Stage(step) || !SetupFacts.Is(tool, "node", "git", "claude") || path == null || path.Length > 260 ||
+            !Regex.IsMatch(path, @"\A[A-Za-z]:\\[^<>:""/|?*\x00-\x1f]+\z", RegexOptions.CultureInvariant) ||
+            !String.Equals(Path.GetFileName(path), tool + ".exe", StringComparison.OrdinalIgnoreCase) ||
+            path.Split('\\').Any(part => part == "." || part == "..")) return null;
+        return new SetupStop(step, "tool-blocked", "failed", "ask-it-to-allow-tool", null) { tool = tool, toolPath = path };
+    }
 
     private SetupStop(string step, string check, string result, string nextAction, int? exitCode)
     {
@@ -137,31 +171,63 @@ internal sealed class SetupStop
 
     internal string Line {
         get { return "Engine stop " + Step + " " + Check + " " +
-            (ExitCode.HasValue ? ExitCode.Value.ToString(CultureInfo.InvariantCulture) : "-"); }
+            (ExitCode.HasValue ? ExitCode.Value.ToString(CultureInfo.InvariantCulture) : "-") +
+            (!IsToolBlocked ? "" : " " + tool + " " + Convert.ToBase64String(Encoding.UTF8.GetBytes(toolPath))); }
+    }
+    // ConPTY is 132 columns wide. Keep each transport frame below 112 columns;
+    // the complete canonical line is used only in memory and the local journal.
+    internal string WireDiagnostic {
+        get {
+            if (!IsToolBlocked) return Line;
+            var frames = new StringBuilder();
+            string value = Line;
+            for (int offset = 0, part = 0; offset < value.Length; offset += 80, part++)
+                frames.Append("Engine blocked-part ").Append(part.ToString(CultureInfo.InvariantCulture)).Append(" ")
+                    .Append(value.Substring(offset, Math.Min(80, value.Length - offset))).Append('\n');
+            return frames.Append("Engine blocked-end").ToString();
+        }
     }
     internal string Note {
         get { return "Step " + Step + ". Result " + Result + ". Check " + Check + ". Next action " + NextAction + "." +
-            (ExitCode.HasValue ? " Exit code " + ExitCode.Value.ToString(CultureInfo.InvariantCulture) + "." : ""); }
+            (ExitCode.HasValue ? " Exit code " + ExitCode.Value.ToString(CultureInfo.InvariantCulture) + "." : "") +
+            (!IsToolBlocked ? "" : Environment.NewLine + ToolFacts + Environment.NewLine + ItRequest); }
     }
     internal object Record {
-        get { return new { step = Step, result = Result, check = Check, nextAction = NextAction, exitCode = ExitCode }; }
+        get {
+            var record = new Dictionary<string, object> { { "step", Step }, { "result", Result }, { "check", Check },
+                { "nextAction", NextAction }, { "exitCode", ExitCode } };
+            if (IsToolBlocked) record.Add("blockedTool", new { name = ToolName, expectedPublisher = ExpectedPublisher,
+                publisherVerified = false, path = toolPath, itRequest = ItRequest });
+            return record;
+        }
     }
 
     internal static SetupStop Parse(string line)
     {
-        if (line == null || line.Length > 112) return null;
+        if (line == null || line.Length > MaxLine) return null;
         var match = Frame.Match(line);
         if (!match.Success) return null;
         string number = match.Groups[3].Value;
         int exit = 0;
         if (number != "-" && !Int32.TryParse(number, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out exit)) return null;
         var stop = Create(match.Groups[1].Value, match.Groups[2].Value, number == "-" ? (int?)null : exit);
+        if (match.Groups[4].Success) {
+            if (stop == null || stop.Check != "tool-blocked" || number != "-") return null;
+            try {
+                stop = Blocked(stop.Step, match.Groups[4].Value,
+                    new UTF8Encoding(false, true).GetString(Convert.FromBase64String(match.Groups[5].Value)));
+            } catch (FormatException) { return null; }
+            catch (DecoderFallbackException) { return null; }
+        } else if (stop != null && stop.Check == "tool-blocked") return null;
         return stop != null && stop.Line == line ? stop : null;
     }
 
     internal static SetupStop ForRecovery(string reason, string stage = null, int? exit = null)
     {
         switch (reason) {
+            case "proxy-settings": return Create("prepare", "proxy-settings");
+            case "proxy-auto": return Create("prepare", "proxy-auto");
+            case "proxy-auth": return Create("prepare", "proxy-auth");
             case "help-requested": return null;
             case "normal-user-required": return Create("launcher", "normal-user");
             case "runtime-missing": return Create("launcher", "webview-runtime");
@@ -237,7 +303,7 @@ internal sealed class SetupStopJournal
                     throw new InvalidDataException("STOP_NOTE_SHAPE");
                 using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
                 using (var reader = new StreamReader(stream, new UTF8Encoding(false, true))) {
-                    if (stream.Length > 160 || reader.ReadLine() != artifact) throw new InvalidDataException("STOP_NOTE_SHAPE");
+                    if (stream.Length > SetupStop.MaxLine + 40 || reader.ReadLine() != artifact) throw new InvalidDataException("STOP_NOTE_SHAPE");
                     var stop = SetupStop.Parse(reader.ReadLine());
                     if (stop == null || reader.Read() != -1) throw new InvalidDataException("STOP_NOTE_SHAPE");
                     return stop;
@@ -411,7 +477,37 @@ internal sealed class SetupLaunchLog : IDisposable
 }
 
 // ConPTY merges stdout and stderr. Retain only allowlisted diagnostics and a
-// placeholder for each other line. Paths, private prompts and tokens stay out of the note.
+// placeholder for each other line. Only a validated blocked-tool executable path may
+// enter the reviewed help note; other paths, private prompts and tokens stay out.
+// Content-free diagnostic grammar only; these receipts are never installation proof.
+internal static class SetupCreationTiming
+{
+    private static readonly Regex Line = new Regex(
+        @"\ASetup timing ([a-f0-9]{16}) ([1-9][0-9]{0,5}) (0|[1-9][0-9]{0,5}) (verify|storage|d1|r2|vectorize|vectorize-metadata|migrations|migration|deployment|worker-build|worker-upload|index-schedule|secrets|secret-write|readiness|worker-inventory|writer-pause|first-files-load|first-index) ([0-9]{1,13}) (-|[0-9]{1,13}) (-|[0-9]{1,10}) (-|[0-9]{1,10}) (running|done|failed)\z",
+        RegexOptions.CultureInvariant);
+
+    internal static Dictionary<string, object> Parse(string text)
+    {
+        if (text == null || text.Length > 128) return null;
+        var match = Line.Match(text);
+        if (!match.Success) return null;
+        long span = Number(match.Groups[2].Value), parent = Number(match.Groups[3].Value);
+        long? end = NullableNumber(match.Groups[6].Value), elapsed = NullableNumber(match.Groups[7].Value),
+            items = NullableNumber(match.Groups[8].Value);
+        string status = match.Groups[9].Value;
+        if (span > 100000 || parent >= span || elapsed > Int32.MaxValue || items > Int32.MaxValue ||
+            (status == "running" ? end != null || elapsed != null : end == null || elapsed == null)) return null;
+        return new Dictionary<string, object> {
+            { "schema", 1 }, { "attempt", match.Groups[1].Value }, { "span", span }, { "parent", parent },
+            { "step", match.Groups[4].Value }, { "startMs", Number(match.Groups[5].Value) },
+            { "endMs", end }, { "elapsedMs", elapsed }, { "items", items }, { "status", status }
+        };
+    }
+
+    private static long Number(string value) { return Int64.Parse(value, NumberStyles.None, CultureInfo.InvariantCulture); }
+    private static long? NullableNumber(string value) { return value == "-" ? (long?)null : Number(value); }
+}
+
 internal sealed class EngineOutputTail
 {
     private const string Redacted = "[engine output redacted]";
@@ -422,6 +518,9 @@ internal sealed class EngineOutputTail
         @"\A *\+ FullyQualifiedErrorId *: (?:UnexpectedToken|MissingEndCurlyBrace|TerminatorExpectedAtEndOfString) *\z",
         RegexOptions.CultureInvariant);
     private readonly Queue<string> recent = new Queue<string>();
+    private readonly StringBuilder blockedFrame = new StringBuilder();
+    private int blockedPart;
+    private static readonly Regex BlockedPart = new Regex(@"\AEngine blocked-part ([0-9]{1,2}) ([\x20-\x7e]{1,80})\z", RegexOptions.CultureInvariant);
     private readonly char[] line = new char[128];
     private enum Escape { None, Start, Csi, Osc, OscEnd }
     private Escape escape;
@@ -479,7 +578,23 @@ internal sealed class EngineOutputTail
         if (observeLine != null) observeLine(new string(line, 0, length));
         if (!overflow) {
             string text = new string(line, 0, length);
-            if (text.StartsWith("Engine stage ", StringComparison.Ordinal) && SetupFacts.Stage(text.Substring(13))) {
+            var part = BlockedPart.Match(text);
+            if (part.Success && Int32.Parse(part.Groups[1].Value, CultureInfo.InvariantCulture) == blockedPart &&
+                blockedFrame.Length + part.Groups[2].Value.Length <= SetupStop.MaxLine) {
+                blockedFrame.Append(part.Groups[2].Value); blockedPart++;
+                sanitized = null;
+            } else if (text == "Engine blocked-end" && blockedPart > 0) {
+                var blocked = SetupStop.Parse(blockedFrame.ToString());
+                if (blocked != null && blocked.IsToolBlocked) {
+                    if (stop == null) stop = blocked;
+                    sanitized = blocked.Line;
+                }
+                blockedFrame.Clear(); blockedPart = 0;
+            } else {
+                blockedFrame.Clear(); blockedPart = 0;
+            }
+            if (sanitized == null || text == "Engine blocked-end") { }
+            else if (text.StartsWith("Engine stage ", StringComparison.Ordinal) && SetupFacts.Stage(text.Substring(13))) {
                 stage = text.Substring(13);
                 pending = null;
                 if (stageChanged != null) stageChanged(stage);
@@ -493,7 +608,7 @@ internal sealed class EngineOutputTail
                 sanitized = text;
             } else if (Diagnostic.IsMatch(text)) sanitized = text;
             else if (ParserId.IsMatch(text)) sanitized = "PowerShell parser error";
-        }
+        } else { blockedFrame.Clear(); blockedPart = 0; }
         Array.Clear(line, 0, length);
         length = 0;
         overflow = false;
@@ -510,7 +625,7 @@ internal sealed class EngineOutputTail
     }
     internal static bool Valid(string text)
     {
-        return text != null && text.Length <= 128 &&
+        return text != null && text.Length <= SetupStop.MaxLine &&
             (text == Redacted || text == "PowerShell parser error" || Diagnostic.IsMatch(text) || SetupStop.Parse(text) != null);
     }
 }
@@ -773,6 +888,7 @@ internal sealed class PinnedHelpTransport : ISetupHelpTransport
     private static async Task<byte[]> Post(Uri uri, byte[] payload, CancellationToken cancellation)
     {
         var request = (HttpWebRequest)WebRequest.Create(uri);
+        BrainWindowsProxy.Apply(request);
         request.AllowAutoRedirect = false;
         request.UseDefaultCredentials = false;
         request.Accept = "application/json";
@@ -820,6 +936,212 @@ internal sealed class PinnedHelpTransport : ISetupHelpTransport
                     throw;
                 }
             }
+        }
+    }
+}
+
+// BEGIN shared Windows proxy support.
+public sealed class BrainProxyPlan
+{
+    public string Http, Https, Bypass;
+    public bool Configured { get { return Http != null || Https != null; } }
+}
+
+public static class BrainWindowsProxy
+{
+    private static bool initialized;
+    private static IWebProxy prepared;
+    private static readonly string[] ProbeAddresses = {
+        "https://nodejs.org", "https://github.com", "https://release-assets.githubusercontent.com",
+        "https://claude.ai", "https://financialbrain.ai", "https://registry.npmjs.org", "https://api.cloudflare.com"
+    };
+    [StructLayout(LayoutKind.Sequential)] private struct IeConfig {
+        [MarshalAs(UnmanagedType.Bool)] public bool AutoDetect;
+        public IntPtr AutoConfigUrl, Proxy, Bypass;
+    }
+    [StructLayout(LayoutKind.Sequential)] private struct HttpConfig {
+        public uint AccessType;
+        public IntPtr Proxy, Bypass;
+    }
+    [DllImport("winhttp.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool WinHttpGetIEProxyConfigForCurrentUser(out IeConfig config);
+    [DllImport("winhttp.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool WinHttpGetDefaultProxyConfiguration(out HttpConfig config);
+    [DllImport("kernel32.dll")] private static extern IntPtr GlobalFree(IntPtr memory);
+    private static string Text(IntPtr p) { return p == IntPtr.Zero ? null : Marshal.PtrToStringUni(p); }
+    private static void Free(IntPtr p) { if (p != IntPtr.Zero) GlobalFree(p); }
+    private static string Env(string name) { return Environment.GetEnvironmentVariable(name); }
+    private static Exception Stop(string code) { return new InvalidOperationException(code); }
+
+    // Public for offline fixture injection. No OS, network, credentials or environment mutation.
+    public static BrainProxyPlan Plan(string http, string https, string bypass)
+    {
+        var plan = new BrainProxyPlan { Http = Address(http), Https = Address(https) };
+        if (!plan.Configured) return plan;
+        // Some clients fall back from HTTPS_PROXY to HTTP_PROXY. A one-scheme Windows
+        // proxy cannot be exported faithfully, so ask IT instead of routing it wrongly.
+        if (plan.Http == null || plan.Https == null) throw Stop("PROXY_CONFIGURATION");
+        var tokens = new List<string> { "localhost", "127.0.0.1", "[::1]" };
+        foreach (string raw in (bypass ?? "").Split(new[] { ';', ',' }, StringSplitOptions.RemoveEmptyEntries)) {
+            string token = raw.Trim();
+            IPAddress ip;
+            if (token.IndexOf(':') != token.LastIndexOf(':') && !token.StartsWith("[", StringComparison.Ordinal) &&
+                IPAddress.TryParse(token, out ip)) token = "[" + ip.ToString() + "]";
+            if (token == "<local>" || token.IndexOf('/') >= 0 || token.IndexOf('\\') >= 0 ||
+                token.IndexOf('@') >= 0 || token.IndexOf('<') >= 0 || token.IndexOf('>') >= 0)
+                throw Stop("PROXY_CONFIGURATION");
+            foreach (char c in token) if (c > 127 || !(Char.IsLetterOrDigit(c) || ".-_:*[]".IndexOf(c) >= 0)) throw Stop("PROXY_CONFIGURATION");
+            if (token.Contains("*") && token != "*" && !(token.StartsWith("*.", StringComparison.Ordinal) && token.IndexOf('*', 1) < 0))
+                throw Stop("PROXY_CONFIGURATION");
+            if (!tokens.Contains(token)) tokens.Add(token);
+        }
+        plan.Bypass = String.Join(",", tokens.ToArray());
+        if (plan.Bypass.Length > 16384) throw Stop("PROXY_CONFIGURATION");
+        return plan;
+    }
+    private static string Address(string value)
+    {
+        if (String.IsNullOrEmpty(value)) return null;
+        foreach (char c in value) if (Char.IsWhiteSpace(c) || Char.IsControl(c)) throw Stop("PROXY_CONFIGURATION");
+        Uri uri;
+        if (!Uri.TryCreate(value.Contains("://") ? value : "http://" + value, UriKind.Absolute, out uri) ||
+            uri.Scheme != "http" || String.IsNullOrEmpty(uri.Host) || uri.AbsolutePath != "/" ||
+            !String.IsNullOrEmpty(uri.Query) || !String.IsNullOrEmpty(uri.Fragment)) throw Stop("PROXY_CONFIGURATION");
+        if (!String.IsNullOrEmpty(uri.UserInfo)) throw Stop("PROXY_AUTH_REQUIRED");
+        return uri.GetLeftPart(UriPartial.Authority);
+    }
+    public static BrainProxyPlan WindowsPlan(string proxy, string bypass)
+    {
+        if (String.IsNullOrWhiteSpace(proxy)) return Plan(null, null, null);
+        if (!proxy.Contains("=")) return Plan(proxy, proxy, bypass);
+        string http = null, https = null;
+        foreach (string entry in proxy.Split(';')) {
+            string[] pair = entry.Trim().Split(new[] { '=' }, 2);
+            if (pair.Length != 2) throw Stop("PROXY_CONFIGURATION");
+            if (pair[0].Equals("http", StringComparison.OrdinalIgnoreCase)) http = pair[1];
+            if (pair[0].Equals("https", StringComparison.OrdinalIgnoreCase)) https = pair[1];
+        }
+        if (http == null && https == null) throw Stop("PROXY_CONFIGURATION");
+        return Plan(http, https, bypass);
+    }
+    // Selection is separate from the Win32 snapshot so offline tests exercise the real decision.
+    public static BrainProxyPlan Select(string inetProxy, string inetBypass, string pacUrl, bool autoDetect,
+        string winProxy, string winBypass, Func<Uri, Uri> resolveAutomatic)
+    {
+        if (!String.IsNullOrEmpty(pacUrl)) throw Stop("PROXY_AUTOMATIC");
+        BrainProxyPlan manual = WindowsPlan(inetProxy, inetBypass);
+        if (autoDetect) {
+            IWebProxy expected = manual.Configured ? new RoutedProxy(manual) : null;
+            foreach (string address in ProbeAddresses) {
+                var target = new Uri(address);
+                Uri route = resolveAutomatic(target) ?? target;
+                Uri fallback = expected == null ? target : expected.GetProxy(target);
+                if (route != fallback) throw Stop("PROXY_AUTOMATIC");
+            }
+        }
+        return manual.Configured ? manual : WindowsPlan(winProxy, winBypass);
+    }
+    private static BrainProxyPlan Discover()
+    {
+        // Existing explicit environment settings take precedence, as npm/Wrangler expect.
+        string http = Env("HTTP_PROXY"), https = Env("HTTPS_PROXY");
+        if (!String.IsNullOrEmpty(http) || !String.IsNullOrEmpty(https))
+            return Plan(String.IsNullOrEmpty(http) ? https : http, String.IsNullOrEmpty(https) ? http : https, Env("NO_PROXY"));
+        IeConfig ie = new IeConfig();
+        HttpConfig win = new HttpConfig();
+        try {
+            // A fresh profile can have no WinINET key; still check machine WinHTTP.
+            if (!WinHttpGetIEProxyConfigForCurrentUser(out ie) && Marshal.GetLastWin32Error() != 2)
+                throw Stop("PROXY_CONFIGURATION");
+            if (!WinHttpGetDefaultProxyConfiguration(out win)) throw Stop("PROXY_CONFIGURATION");
+            // Resolve only if WPAD is enabled. Never request Windows credentials.
+            IWebProxy automatic = ie.AutoDetect ? WebRequest.GetSystemWebProxy() : null;
+            return Select(Text(ie.Proxy), Text(ie.Bypass), Text(ie.AutoConfigUrl), ie.AutoDetect,
+                win.AccessType == 3 ? Text(win.Proxy) : null, Text(win.Bypass),
+                target => automatic == null ? target : automatic.GetProxy(target));
+        } finally {
+            Free(ie.AutoConfigUrl); Free(ie.Proxy); Free(ie.Bypass); Free(win.Proxy); Free(win.Bypass);
+        }
+    }
+    public static void Initialize()
+    {
+        if (initialized) return;
+        try {
+            BrainProxyPlan plan;
+            if (Env("BRAIN_SETUP_PROXY") == "direct") { initialized = true; return; }
+            if (Env("BRAIN_SETUP_PROXY") == "v1") plan = Plan(Env("HTTP_PROXY"), Env("HTTPS_PROXY"), Env("NO_PROXY"));
+            else plan = Discover();
+            if (plan.Configured) {
+                Environment.SetEnvironmentVariable("HTTP_PROXY", plan.Http);
+                Environment.SetEnvironmentVariable("HTTPS_PROXY", plan.Https);
+                Environment.SetEnvironmentVariable("NO_PROXY", plan.Bypass);
+                Environment.SetEnvironmentVariable("npm_config_proxy", plan.Http);
+                Environment.SetEnvironmentVariable("npm_config_https_proxy", plan.Https);
+                Environment.SetEnvironmentVariable("npm_config_noproxy", plan.Bypass);
+                Environment.SetEnvironmentVariable("NODE_USE_ENV_PROXY", "1");
+                Environment.SetEnvironmentVariable("BRAIN_SETUP_PROXY", "v1");
+                prepared = new RoutedProxy(plan);
+                WebRequest.DefaultWebProxy = prepared;
+            } else Environment.SetEnvironmentVariable("BRAIN_SETUP_PROXY", "direct");
+            initialized = true;
+        } catch (Exception error) { throw Stop(Code(error)); }
+    }
+    public static void Apply(HttpWebRequest request)
+    {
+        Initialize();
+        if (prepared != null) request.Proxy = prepared;
+    }
+    public static bool IsProxyAuth(Exception error)
+    {
+        for (Exception cause = error; cause != null; cause = cause.InnerException) {
+            var web = cause as WebException;
+            var response = web == null ? null : web.Response as HttpWebResponse;
+            if (response != null && (int)response.StatusCode == 407) return true;
+        }
+        return false;
+    }
+    public static string Code(Exception error)
+    {
+        for (Exception cause = error; cause != null; cause = cause.InnerException)
+            if (cause.Message == "PROXY_AUTOMATIC" || cause.Message == "PROXY_CONFIGURATION" || cause.Message == "PROXY_AUTH_REQUIRED")
+                return cause.Message;
+        return IsProxyAuth(error) ? "PROXY_AUTH_REQUIRED" : "PROXY_CONFIGURATION";
+    }
+    private sealed class RoutedProxy : IWebProxy
+    {
+        private readonly BrainProxyPlan plan;
+        internal RoutedProxy(BrainProxyPlan value) { plan = value; }
+        public ICredentials Credentials { get; set; }
+        public Uri GetProxy(Uri destination) {
+            if (IsBypassed(destination)) return destination;
+            return new Uri(destination.Scheme == "https" ? plan.Https : plan.Http);
+        }
+        public bool IsBypassed(Uri destination) {
+            string host = destination.Host.Trim('[', ']').ToLowerInvariant();
+            foreach (string entry in plan.Bypass.Split(',')) {
+                string token = entry.ToLowerInvariant(), name = token;
+                if (token == "*") return true;
+                int colon = token.LastIndexOf(':');
+                if (token.StartsWith("[", StringComparison.Ordinal)) {
+                    int close = token.IndexOf(']');
+                    if (close < 0) continue;
+                    name = token.Substring(1, close - 1);
+                    if (close + 1 < token.Length) {
+                        int port;
+                        if (token[close + 1] != ':' || !Int32.TryParse(token.Substring(close + 2), out port) || port != destination.Port) continue;
+                    }
+                } else if (colon > 0 && token.IndexOf(':') == colon) {
+                    int port;
+                    if (!Int32.TryParse(token.Substring(colon + 1), out port) || port != destination.Port) continue;
+                    name = token.Substring(0, colon);
+                }
+                name = name.Trim('[', ']');
+                if (name.StartsWith("*.", StringComparison.Ordinal)) name = name.Substring(1);
+                if (name.StartsWith(".", StringComparison.Ordinal)) {
+                    if (host.EndsWith(name, StringComparison.Ordinal)) return true;
+                } else if (host == name) return true;
+            }
+            return false;
         }
     }
 }
