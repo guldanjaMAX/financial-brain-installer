@@ -37,8 +37,8 @@ $script:Payload = @(
 $script:Pins = @{
     'google-desktop-client.json' = 'b3556cddb69d737a3d29416e233eb9f0d92ceb42ae20723caf61cfd5631a6ea9'
     'START-HERE.txt' = '6db6068cf46176c3febd3ac270231ccc29ba67b7b43fea2efe59fbaec5fad486'
-    'brain-installer-0.4.36.tgz' = '91ed871f020feb40dc76572e3b04db9e0f6737d07b151251bf5523f04e54f009'
-    'brain-installer-0.4.36-runtime-identity.json' = '55772ddcb6f12e886b29af26aaef5ccca7a1d7c7fc2998c2904f2981f8318be1'
+    'brain-installer-0.4.36.tgz' = '0cb46afcfc2adf5a129362bd9dcb50332115c6d6bedd65dc488525561109cec6'
+    'brain-installer-0.4.36-runtime-identity.json' = '6faa87eb608bdb1f32fdc4ae673dea14be129adbad6ad8a6e32970486dc8dbc4'
     'company-google.mjs' = 'e445bf75d83e0b57914cc137b02f6f2b09c4823077b90fbca37ab6c9fdb92e28'
     'pre-session-check.mjs' = '26cbd5f531243ae22c5f2b68b66a65b3b8c1f56ace532b993efd2ebeeee96a74'
 }
