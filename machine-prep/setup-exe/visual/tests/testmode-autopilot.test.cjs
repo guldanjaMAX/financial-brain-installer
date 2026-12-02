@@ -1,5 +1,7 @@
 const {test}=require('node:test'),assert=require('node:assert/strict');
-const {start}=require('../source/setup-exe/setup-test-driver.js');
+// The driver is a classic script (CommonJS-style export); load it as one even when an enclosing
+// package.json says "type": "module" (the repo root does), where require() would treat it as ESM.
+const {start}=(()=>{const m={exports:{}};new Function('module','exports',require('node:fs').readFileSync(require('node:path').join(__dirname,'../source/setup-exe/setup-test-driver.js'),'utf8'))(m,m.exports);return m.exports;})();
 const fields=['figurePeriod','coverage','gaps','estimates','sourceCheck'];
 function fixture(){
  const messages=[],clicks=[],listeners={},inputs={},blocked=new Set();let text='',hasCard=false,disabled=false,collect=false;
