@@ -498,7 +498,7 @@ public sealed class VisualHost : Form
                     if (visibleOperation != null && Object.Equals(visibleOperation.Operation, message["operation"]))
                         OpenVisibleOperation();
                     else if (finishAddress != null && Object.Equals(finishOperation, message["operation"])) {
-                        await ReopenConnection((string)message["operation"], "passkey");
+                        OpenFinishedBrain((string)message["operation"]);
                     }
                     break;
                 case "finish-reconnect":
@@ -601,6 +601,23 @@ public sealed class VisualHost : Form
     private void OpenFinishedAddress()
     {
         using (var browser = Process.Start(new ProcessStartInfo(finishAddress.AbsoluteUri) { UseShellExecute = true })) { }
+    }
+
+    private void OpenFinishedBrain(string operation)
+    {
+        if (operation != finishOperation) return;
+        bool opened = false;
+        try {
+            // The broker already bound this HTTPS address to the live Finish.
+            // Opening the page never enrolls a passkey or restarts Setup.
+            if (finishAddress != null && !reconnectOpening && CanReconnect(operation, "passkey") &&
+                visiblePrompt == null && visibleOperation == null) {
+                OpenFinishedAddress();
+                opened = true;
+            }
+        } catch (System.ComponentModel.Win32Exception) { }
+        catch (InvalidOperationException) { }
+        Send(new { type = "brain-open-result", operation, outcome = opened ? "done" : "failed" });
     }
 
     private async Task ReopenConnection(string operation, string provider)

@@ -587,7 +587,7 @@ if (process.env.SETUP_SOLO_BASELINE !== '1') {
     assert.equal(d.decisions, before + 2);
     assert.equal(d.state.error, 'invalid');
     d.dispatch(checkedAnswer);
-    assert.match(d.render(), /Figure and period/);
+    assert.match(d.render(), /Answer and dates/);
     assert.match(d.render(), /Compare the cited record/);
     d.act('matched'); d.consumed(); d.grant();
     d.dispatch(finish);

@@ -76,6 +76,9 @@
       !!flow.screens[key]?.recordProgress && stepsFor(flow).every(step => completed.has(step.id)) :
       !state?.fault && state?.proof?.kind === 'finish' &&
       !!state.verifiedAnswer && state.verifiedAnswer === state.proof.answerReceipt;
+    // An accepted Ready receipt supersedes missing or deferred earlier display
+    // ticks, including on a cold resume. It never bypasses answer approval.
+    if (mode === 'joined' && key === 'finish' && final) checked[0] = checked[1] = true;
     checked.push(!!final);
     const done = checked.filter(Boolean).length;
     const phase = Math.min(done, 2);
@@ -128,7 +131,7 @@
 
   const hostTypes = new Set(['boot', 'event', 'hello-ack', 'prompt', 'consumed', 'lease-ready', 'status', 'heartbeat', 'claude-preparation',
     'provider-feedback', 'operation-open', 'operation-result', 'operations', 'disclosures', 'folder-services', 'folder-result', 'view', 'sources', 'answer-preview', 'finish-ready',
-    'installation-finish', 'creation-restored', 'finish-reconnect-started', 'finish-reconnect-unavailable', 'finish-reconnect-complete', 'creation-timing',
+    'installation-finish', 'creation-restored', 'brain-open-result', 'finish-reconnect-started', 'finish-reconnect-unavailable', 'finish-reconnect-complete', 'creation-timing',
     'claude-attempt', 'help-result', 'help-copy-result', 'host-lost', 'prework-offer', 'cloudflare-upgrade-unavailable', 'retry-draft', 'saved-choices-warning', 'saved-progress']);
 
   function flowValid(flow, catalogue) {

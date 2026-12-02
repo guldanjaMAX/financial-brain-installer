@@ -10,6 +10,9 @@ $env:HOME=Join-Path $Root ('home-engine-gate-'+[Guid]::NewGuid().ToString('N'))
 $null=New-Item -ItemType Directory -Path $env:HOME
 $env:USERPROFILE=$env:HOME; $env:LOCALAPPDATA=$env:HOME; $env:APPDATA=$env:HOME
 $env:TEMP=$env:HOME; $env:TMP=$env:HOME; $env:BRAIN_NO_WRANGLER_LOGIN='1'
+# Finished-page regressions use isolated HOME and an inert native browser adapter.
+& (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $Root 'tests/finishpolish1202-self-test.ps1') -Root $Root -Output (Join-Path $Root ('home-finishpolish1202-'+[Guid]::NewGuid().ToString('N')))
+if ($LASTEXITCODE -ne 0) { throw 'FINISHPOLISH_SUITE_FAILED' }
 # Exercise the production passkey return page in a separate private process.
 & (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $Root 'tests/passkey-back-self-test.ps1') -Root $Root -Output (Join-Path $Root ('home-passkey-back-'+[Guid]::NewGuid().ToString('N')))
 if ($LASTEXITCODE -ne 0) { throw 'PASSKEY_BACK_SUITE_FAILED' }

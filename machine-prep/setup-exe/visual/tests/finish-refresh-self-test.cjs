@@ -71,7 +71,7 @@ async function fixture(options = {}) {
       state = forms.reduce(state, prompt);
       state = forms.reduce(state, preview);
       assert.equal(forms.viewKey(state), 'answer.check', 'owner review is actually reached after Finish');
-      assert.match(forms.render(state, flow.solo), /Figure and period|Coverage/);
+      assert.match(forms.render(state, flow.solo), /Answer and dates|Records used/);
       const action = options.reviewAction || 'matched';
       state = forms.reduce(state, forms.actionMessage(state, action));
       assert.equal(state.sent, true, 'the real owner review action was accepted');

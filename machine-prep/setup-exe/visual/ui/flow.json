@@ -1837,7 +1837,7 @@
       "stage": "Check your first answer",
       "time": "About 2 min after records load",
       "title": "Check your first answer",
-      "now": "Check each part with its source. Choose “It matches” only if all five match.",
+      "now": "Here is your Brain’s first answer, checked against the test note Setup added. Compare the answer, records, missing information, estimates and source with that note. Choose “It matches” only when they agree.",
       "next": "",
       "actions": {
         "matched": "It matches",

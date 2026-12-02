@@ -810,6 +810,12 @@
             state.operation?.view !== 'claude' || state.operation.operation !== message.operation || state.claudeActionSent ||
             state.claudeAttempt?.actionId !== message.actionId || claudeAction(state) !== message.action) return state;
         return { ...state, claudeActionSent: true, outbox: message };
+      case 'brain-open-result':
+        if (!fields(message, { type: oneOf('brain-open-result'), operation: id, outcome: oneOf('done', 'failed') }) ||
+            state.view !== 'finish' || state.proof?.kind !== 'finish' || state.finishedConnection ||
+            state.proof.operation !== message.operation || state.openRequested !== message.operation) return state;
+        return { ...state, openRequested: null, reconnect: null,
+          error: message.outcome === 'failed' ? 'brainOpen' : null };
       case 'provider-open': {
         const claudeReady = state.operation?.view === 'claude' && !state.claudeAttempt && state.operation.operation === message.operation;
         if (!fields(message, { type: oneOf('provider-open'), operation: id }) || state.pending || state.openRequested || state.reconnect ||
@@ -1076,9 +1082,11 @@
 
   function answerPreview(proof) {
     if (!proof || proof.kind !== 'answer') return text('Setup is waiting for the checked answer and its source.');
-    return text(proof.question, 'essential') + facts([
-      ['Figure and period', proof.figurePeriod], ['Coverage', proof.coverage], ['Gaps', proof.gaps],
-      ['Estimates', proof.estimates], ['How to check', proof.sourceCheck]
+    const question = proof.question === 'What does the first-install smoke proof establish?' ?
+      'Can your Brain find and answer from the test note?' : proof.question;
+    return text(question, 'essential') + facts([
+      ['Answer and dates', proof.figurePeriod], ['Records used', proof.coverage], ['What is missing', proof.gaps],
+      ['Any estimates', proof.estimates], ['Where to check', proof.sourceCheck]
     ]);
   }
 
@@ -1188,7 +1196,7 @@
   const errorCopy = Object.freeze({ invalid: 'Check the fields and choose an available option.',
     'reconnect-google': 'Google did not finish connecting. Try Connect Google again or use Get help.',
     'reconnect-claude': 'Claude did not finish connecting. Try Connect Claude again or use Get help.',
-    brainOpen: 'Setup could not open your Brain. Try again to finish passkey setup, or use Get help.',
+    brainOpen: 'Setup could not open your Brain. Check that Windows has a default browser, then try again or use Get help.',
     stale: 'This choice has changed. Review the current question.', folder: 'Choose one readable business folder or add files later.',
     name: 'Enter a Brain name of 1–128 characters.', slug: 'Enter a short name using 2–41 lowercase letters, digits or hyphens.',
     ocr: 'Choose whether to read scanned PDFs.', model: 'Select a model for your answers.', account: 'Choose an account from the current list.',
@@ -1404,7 +1412,7 @@
             button(provider === 'claude' ? 'Connect Claude' : 'Connect Google', `finish-connect-${provider}`, 'secondary', 'button', !!state.reconnect)
           ).join('') + '</div>' : '') + '</section>';
       }
-      body += text('Set up your passkey to open your Brain in a browser - about 2 minutes. You can still ask Claude now.', 'detail');
+      body += text('Open my Brain opens your Brain in your default browser. You can still ask Claude now.', 'detail');
       if (state.finishedConnection?.returning) body += text('Passkey setup is pausing safely.', 'detail');
       finishNext = text('Bank connections are a separate step.', 'detail finish-note');
     }

@@ -37,14 +37,14 @@ function started(deferred = true) {
   return state;
 }
 
-test('Open my Brain checks sign-in even after a cold resume loses the deferred display flag', () => {
+test('Open remains correlated after a cold resume loses the deferred display flag', () => {
   for (const deferred of [true, false]) assert.equal(clicked(deferred).reconnect, 'passkey');
 });
-test('Finish explains enrollment time before opening the existing ceremony', () => {
+test('Finish explains direct opening in the default browser', () => {
   const html = forms.render(finished(), flow.solo);
   assert.match(html, /Open my Brain/);
-  assert.match(html, /about 2 minutes/);
-  assert.match(html, /passkey/i);
+  assert.match(html, /default browser/);
+  assert.doesNotMatch(html, /Set up your passkey to open/);
 });
 test('enrollment keeps the original finish and cannot retry Open during work', () => {
   const state = started();
@@ -103,15 +103,23 @@ test('the production page receives completion and permits another checked Open',
   const count = sent.filter(m => m.type === 'provider-open').length;
   click(); assert.equal(sent.filter(m => m.type === 'provider-open').length, count + 1);
 });
-test('native Open routes only through the finished helper and opens only after verified exit', () => {
+test('native Open uses the checked Finish address directly and reports a retryable result', () => {
   const host = fs.readFileSync(path.join(root, 'source/setup-exe/VisualHost.cs'), 'utf8');
   const open = host.slice(host.indexOf('case "provider-open":'), host.indexOf('case "finish-reconnect":'));
   assert.ok(open.includes('finishOperation'), 'reached native Finish operation correlation');
-  assert.match(open, /await ReopenConnection\(\(string\)message\["operation"\], "passkey"\)/);
-  assert.doesNotMatch(open, /Process\.Start/);
+  assert.match(open, /OpenFinishedBrain/);
+  assert.doesNotMatch(open, /ReopenConnection/);
+  const method = host.slice(host.indexOf('private void OpenFinishedBrain('), host.indexOf('private async Task ReopenConnection('));
+  assert.match(method, /CanReconnect/);
+  assert.match(method, /OpenFinishedAddress/);
+  assert.match(method, /brain-open-result/);
+  assert.doesNotMatch(method, /StartEngine|Recover\(/);
+});
+test('the legacy enrollment helper still opens only after its verified exit', () => {
+  const host = fs.readFileSync(path.join(root, 'source/setup-exe/VisualHost.cs'), 'utf8');
   const engine = host.slice(host.indexOf('private async Task StartEngine('), host.indexOf('private async Task<string> RunEngineAttempt'));
   assert.match(engine, /reconnect == "passkey" && failure == null && !recovering/);
-  assert.ok(engine.indexOf('failure = await RunEngineAttempt') < engine.indexOf('OpenFinishedAddress();'), 'checked child completes before navigation');
+  assert.ok(engine.indexOf('failure = await RunEngineAttempt') < engine.indexOf('OpenFinishedAddress();'), 'checked child completes before legacy navigation');
   assert.match(engine, /finish-reconnect-complete/);
 });
 test('finished entry reuses receipt-bound enrollment and never reruns creation or answers for Open', () => {

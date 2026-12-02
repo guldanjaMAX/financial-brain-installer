@@ -1037,6 +1037,14 @@
     {
       "source": "machine-prep/setup-exe/visual/tests/kit-package-contract.cjs",
       "destination": "machine-prep/setup-exe/visual/tests/kit-package-contract.cjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/finishpolish1202-self-test.cjs",
+      "destination": "machine-prep/setup-exe/visual/tests/finishpolish1202-self-test.cjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/finishpolish1202-self-test.ps1",
+      "destination": "machine-prep/setup-exe/visual/tests/finishpolish1202-self-test.ps1"
     }
   ]
 }

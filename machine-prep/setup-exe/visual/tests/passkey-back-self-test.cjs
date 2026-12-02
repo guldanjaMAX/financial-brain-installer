@@ -61,9 +61,9 @@ function sameFinish(state, saved) {
   assert.equal(state.outbox, null, 'return does not request any setup recheck');
 }
 
-test('Finish explains the browser passkey requirement and immediate Claude use in one line', () => {
+test('Finish explains direct browser opening and immediate Claude use in one line', () => {
   const html = forms.render(finished(), flow.solo);
-  assert.match(html, /Set up your passkey to open your Brain in a browser - about 2 minutes\. You can still ask Claude now\./);
+  assert.match(html, /Open my Brain opens your Brain in your default browser\. You can still ask Claude now\./);
 });
 test('only the finished Open passkey prompt offers the quiet Not now action', () => {
   const html = forms.render(start(), flow.solo);
