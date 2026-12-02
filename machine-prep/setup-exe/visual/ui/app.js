@@ -160,7 +160,12 @@
       const node = lookup(id);
       if (node && node.textContent !== value) node.textContent = value;
     };
-    const focus = id => lookup(id)?.focus();
+    const focus = id => {
+      // A new screen starts at its header, even after a long form was scrolled.
+      // Keep keyboard/screen-reader focus without scrolling the heading to the top.
+      if (id === 'screen-title' && doc.scrollingElement) doc.scrollingElement.scrollTop = 0;
+      lookup(id)?.focus(id === 'screen-title' ? { preventScroll: true } : undefined);
+    };
 
     function errors(previousError) {
       const error = lookup('form-error');
@@ -303,7 +308,7 @@
       // rejected question must not strand the owner on a page with only help.
       if (state.fault === 'protocol' && previous.fault !== 'protocol' && state.boot)
         webview.postMessage({ type: 'question-unverified', run: state.boot.run });
-      if (message.type === 'finish-reconnect-started' && ['resume-review', 'connect-claude'].includes(state.view)) {
+      if (message.type === 'finish-reconnect-started' && ['resume-review', 'connect-claude', 'google-open'].includes(state.view)) {
         savedCompleted = [...new Set([...savedCompleted, ...(progress?.completed ?? [])])];
         reconnectProgress = true;
       }
@@ -399,6 +404,11 @@
     function act(button, form) {
       if (!button || button.disabled) return;
       const name = button.dataset.action;
+      if (name === 'setup-open-folder') {
+        if (preview || !state.boot) return;
+        webview.postMessage({ type: 'setup-open-folder' });
+        return;
+      }
       if (state.pending?.key === 'model.choice') {
         const field = lookup('anthropicKeyText');
         let secret = field?.value ?? '';

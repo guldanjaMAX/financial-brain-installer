@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "originalStartSha256": "248b1cce7a3c511e92207834da99306d28bcbad3b6c95820a7256b56dbf64569",
+  "sections": {
+    "payload": "759e294e9f0044aadb742fe55ae29c34a42856ee7140c3966215617cbf374b2e",
+    "pins": "2093c702bfa18b045f765611bb53e778786a5659daee36073fa8663016da1888",
+    "Test-ClientFiles": "8deab271f3fa2f638dc22758d00f6fecaf7e4efcc4fbb8ef9b689226c2a06327",
+    "Test-PackageArchive": "27e11d7234aedb5eb9395367f0c3dd8710ae224c179cecc3e11f38223ed28249",
+    "Test-ExpandedPackage": "e5768491c334a1d88b7cbb1200b4f47c9d68b02343820dd4d9459664888898db"
+  }
+}

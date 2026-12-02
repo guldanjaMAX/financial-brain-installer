@@ -18,6 +18,6 @@ $env:INSTALLER_REVIEW_ROOT=$Root
 $node=(Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
 $env:RESUME_SOURCES_KIT=Join-Path $Root 'tests/fixtures/engine'
 $env:INTEG18K_BASE_START=Join-Path $Root 'tests/fixtures/engine/start.ps1'
-& $node --test --test-reporter=tap (Join-Path $Root 'tests/passkey-back-self-test.cjs') (Join-Path $Root 'tests/integ18l-self-test.cjs')
+& $node --test --test-reporter=tap (Join-Path $Root 'tests/passkey-back-self-test.cjs') (Join-Path $Root 'tests/integ18l-self-test.cjs') (Join-Path $Root 'tests/later-connect-self-test.cjs') (Join-Path $Root 'tests/consolehelp-self-test.cjs') (Join-Path $Root 'tests/visualfit-self-test.cjs') (Join-Path $Root 'tests/integ18m-self-test.cjs')
 if ($LASTEXITCODE -ne 0) { throw 'PASSKEY_BACK_PAGE_SUITE_FAILED' }
 Write-Host 'PASS passkey return page regression; no browser, setup CLI, or endpoint'

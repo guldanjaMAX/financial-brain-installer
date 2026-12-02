@@ -37,8 +37,8 @@ $script:Payload = @(
 $script:Pins = @{
     'google-desktop-client.json' = 'b3556cddb69d737a3d29416e233eb9f0d92ceb42ae20723caf61cfd5631a6ea9'
     'START-HERE.txt' = '6db6068cf46176c3febd3ac270231ccc29ba67b7b43fea2efe59fbaec5fad486'
-    'brain-installer-0.4.36.tgz' = 'c9c708a2d7c9e88753973e0fbac84c661be57bb52b977850daff0a2f1f4dc15c'
-    'brain-installer-0.4.36-runtime-identity.json' = 'd646cc3aab0c2031b9ede0dedb115c27e23cefb448946ce75be227bb5e2d6dc5'
+    'brain-installer-0.4.36.tgz' = '521503539a90caf8c4e409d1e4466d15ac14b2e84a52bf53db1f370a3638a379'
+    'brain-installer-0.4.36-runtime-identity.json' = '95e048b41d0dcec5188a68a183f8b851c39f75ed5b5a5653ad4a657a4e9cfd77'
     'company-google.mjs' = 'e445bf75d83e0b57914cc137b02f6f2b09c4823077b90fbca37ab6c9fdb92e28'
     'pre-session-check.mjs' = '26cbd5f531243ae22c5f2b68b66a65b3b8c1f56ace532b993efd2ebeeee96a74'
 }
@@ -380,12 +380,12 @@ function Test-ClientFiles([string]$Folder, [switch]$AllowRunFiles) {
         $seen += $name
     }
     $identity = Get-Content -LiteralPath (Join-Path $Folder 'brain-installer-0.4.36-runtime-identity.json') -Raw | ConvertFrom-Json
-    $archiveBytes=if ($legacy) { 8577048 } else { 8590082 }
-    $sourceTag=if ($legacy) { 'onewin-e-v0.4.36' } else { 'f222e3a1858088b903c3484ab099815108e07dda' }
-    $runtimeHash=if ($legacy) { '1f5e4cb4200684727b0d9e334996f2e7ae52e35d7378b8e6596cf28b725a220f' } else { 'a9c82be151f12dd29d7d282f0750dcd5e6054f5c866cc657a730978d61015659' }
+    $archiveBytes=if ($legacy) { 8577048 } else { 8594194 }
+    $sourceTag=if ($legacy) { 'onewin-e-v0.4.36' } else { 'db0eaad6a70c4abbeb03cd584f0c55e1a9644d03' }
+    $runtimeHash=if ($legacy) { '1f5e4cb4200684727b0d9e334996f2e7ae52e35d7378b8e6596cf28b725a220f' } else { 'fa901909ec74cec7962914e081f4fe1f66c6ce43b081edfc00dd2f012e2ca964' }
     if ($identity.schema_version -ne 1 -or $identity.artifact_kind -cne 'financial_brain_package_runtime_identity' -or
         $identity.package_version -cne '0.4.36' -or $identity.package_filename -cne 'brain-installer-0.4.36.tgz' -or
-        $identity.package_bytes -ne $archiveBytes -or $identity.package_file_count -ne 1011 -or
+        $identity.package_bytes -ne $archiveBytes -or $identity.package_file_count -ne 1013 -or
         $identity.package_sha256 -cne $pins['brain-installer-0.4.36.tgz'] -or
         $identity.source_sha -cne $sourceTag -or
         $identity.identity_scheme -cne 'brain.runtime-payload.sha256.v1' -or
@@ -394,7 +394,7 @@ function Test-ClientFiles([string]$Folder, [switch]$AllowRunFiles) {
 }
 function Test-PackageArchive([string]$Tar, [string]$Archive) {
     $members = @(& $Tar -tf $Archive 2>$null)
-    if ($LASTEXITCODE -ne 0 -or $members.Count -ne 1011) { throw 'ARCHIVE_COUNT' }
+    if ($LASTEXITCODE -ne 0 -or $members.Count -ne 1013) { throw 'ARCHIVE_COUNT' }
     $seen = New-Object 'System.Collections.Generic.HashSet[string]' -ArgumentList ([StringComparer]::OrdinalIgnoreCase)
     foreach ($member in $members) {
         if ($member -cnotmatch '^package/.+' -or $member -match '\\|:|[\x00-\x1f]|[. ](/|$)' -or
@@ -403,7 +403,7 @@ function Test-PackageArchive([string]$Tar, [string]$Archive) {
             -not $seen.Add($member)) { throw 'ARCHIVE_PATH' }
     }
     $details = @(& $Tar -tvf $Archive 2>$null)
-    if ($LASTEXITCODE -ne 0 -or $details.Count -ne 1011) { throw 'ARCHIVE_DETAILS' }
+    if ($LASTEXITCODE -ne 0 -or $details.Count -ne 1013) { throw 'ARCHIVE_DETAILS' }
     if (@($details | Where-Object { $_ -notmatch '^-' }).Count -ne 0) { throw 'ARCHIVE_FILE_TYPE' }
 }
 
@@ -478,6 +478,16 @@ function Get-RunResume([string]$Folder,[string]$Source) {
             $lines[1] -cnotmatch '^Stage: (archive|early-screen|preflight|claude-sign-in|tools|shortcut|number-[234]|finish-setup)$') { throw 'RUN_FOLDER_EXISTS' }
         $owned=$true
         $prepareAt=$lines[1].Substring(7)
+        if ($prepareAt -ceq 'claude-sign-in') { $prepareAt='tools' }
+    }
+    $resumePath=Get-PreparationResumePath $Folder
+    if (Test-Path -LiteralPath $resumePath) {
+        $null=Assert-LocalPath $resumePath
+        if (-not (Test-Path -LiteralPath $resumePath -PathType Leaf) -or (Get-Item -LiteralPath $resumePath).Length -gt 1024) { throw 'RUN_FOLDER_EXISTS' }
+        $record=ConvertFrom-Json ([IO.File]::ReadAllText($resumePath))
+        if (@($record.PSObject.Properties).Count -ne 2 -or $record.schema -ne 1 -or
+            $record.stage -cnotmatch '^(archive|early-screen|preflight|claude-sign-in|tools|shortcut|number-[234]|finish-setup)$') { throw 'RUN_FOLDER_EXISTS' }
+        $owned=$true; $prepareAt=$record.stage
         if ($prepareAt -ceq 'claude-sign-in') { $prepareAt='tools' }
     }
     if (-not $owned) { throw 'RUN_FOLDER_EXISTS' }
@@ -626,9 +636,27 @@ function Ensure-ClaudeSignedIn([string]$Claude) {
     }
     $script:ClientStopMessage='Setup paused; keep this window open while your installer reviews the support note.'
 }
+function Get-PreparationResumePath([string]$Folder) {
+    $full=Assert-LocalPath $Folder
+    $hash=[Security.Cryptography.SHA256]::Create()
+    try { $digest=([BitConverter]::ToString($hash.ComputeHash([Text.Encoding]::UTF8.GetBytes($full)))).Replace('-','').ToLowerInvariant() }
+    finally { $hash.Dispose() }
+    return (Join-Path (Join-Path $env:LOCALAPPDATA 'FinancialBrain\help') ('kit-resume-'+$digest+'.json'))
+}
+function Get-StartMenuFolder {
+    $folder=Join-Path ([Environment]::GetFolderPath('Programs')) 'Financial Brain'
+    $null=Assert-LocalPath $folder
+    $null=[IO.Directory]::CreateDirectory($folder)
+    return $folder
+}
+function Get-OwnerFilesFolder {
+    $folder=Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'Financial Brain'
+    $null=Assert-LocalPath $folder -AllowCloudDirectories
+    $null=[IO.Directory]::CreateDirectory($folder)
+    return $folder
+}
 function Write-SetupShortcut([string]$ClaudeModel) {
-    $desktop = [Environment]::GetFolderPath('DesktopDirectory')
-    $shortcutPath = Join-Path $desktop 'Financial Brain - open in Claude.lnk'
+    $shortcutPath = Join-Path (Get-StartMenuFolder) 'Financial Brain - open in Claude.lnk'
     $shell = New-Object -ComObject WScript.Shell
     $existing=$null
     if (Test-Path -LiteralPath $shortcutPath) {
@@ -649,12 +677,7 @@ function Write-SetupShortcut([string]$ClaudeModel) {
     $shortcut.Save()
 }
 function Get-HelpNoteFolders {
-    $desktop = [Environment]::GetFolderPath('DesktopDirectory')
-    $documents = [Environment]::GetFolderPath('MyDocuments')
-    $ordinary = Join-Path $env:USERPROFILE 'Desktop'
-    if ($desktop -and $desktop.TrimEnd('\') -ieq $ordinary.TrimEnd('\')) { return @($desktop,$documents) }
-    # A redirected Desktop can be synced or unavailable; use the visible Documents folder.
-    return @($documents)
+    return @(Join-Path $env:LOCALAPPDATA 'FinancialBrain\help')
 }
 function Open-HelpNote([string]$Path) {
     if ($env:BRAIN_SETUP_SESSION) { return }
@@ -669,15 +692,23 @@ function Save-VisibleHelpNote([string[]]$Lines) {
         if (-not $destination) { continue }
         try {
             $null = Assert-LocalPath $destination
+            $null = [IO.Directory]::CreateDirectory($destination)
             $path = Join-Path $destination 'Financial Brain help note.txt'
             $null = Assert-LocalPath $path
             if (Test-Path -LiteralPath $path) {
-                # Preserve a prior note before replacing the visible copy.
                 if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { continue }
-                $backup = Join-Path $destination ('Financial Brain help note '+[Guid]::NewGuid().ToString('N')+'.txt')
-                [IO.File]::Move($path,$backup)
+                # Five fixed history slots. Never enumerate or remove Desktop items.
+                for ($slot=5; $slot -ge 1; $slot--) {
+                    $backup=Join-Path $destination ('Financial Brain help note.previous-'+$slot+'.txt')
+                    $previous=if ($slot -eq 1) { $path } else {
+                        Join-Path $destination ('Financial Brain help note.previous-'+($slot-1)+'.txt')
+                    }
+                    $null = Assert-LocalPath $backup
+                    $null = Assert-LocalPath $previous
+                    if (Test-Path -LiteralPath $previous -PathType Leaf) { [IO.File]::Copy($previous,$backup,$true) }
+                }
             }
-            $file=[IO.File]::Open($path,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+            $file=[IO.File]::Open($path,[IO.FileMode]::Create,[IO.FileAccess]::Write,[IO.FileShare]::None)
             try {
                 $bytes=[Text.UTF8Encoding]::new($false).GetBytes(($Lines -join [Environment]::NewLine)+[Environment]::NewLine)
                 $file.Write($bytes,0,$bytes.Length)
@@ -688,19 +719,19 @@ function Save-VisibleHelpNote([string[]]$Lines) {
     return $null
 }
 function Save-InstallerNote([string[]]$Lines) {
-    $original = $null
-    if ($script:Run -and (Test-Path -LiteralPath $script:Run)) {
-        try {
-            $null = Assert-LocalPath $script:Run
-            $folder = Join-Path $script:Run ('FinancialBrain-Help-'+[Guid]::NewGuid().ToString('N'))
-            $null = New-Item -ItemType Directory -Path $folder
-            $original = Join-Path $folder 'SEND-TO-INSTALLER.txt'
-            [IO.File]::WriteAllLines($original,$Lines,[Text.UTF8Encoding]::new($false))
-        } catch { $original = $null }
-    }
     $visible = Save-VisibleHelpNote $Lines
-    if ($visible) { return $visible }
-    return $original
+    # Resume metadata is not a second copy of the help note. Bind it to this run.
+    if ($script:Run -and (Test-Path -LiteralPath $script:Run -PathType Container)) {
+        try {
+            $resume=Get-PreparationResumePath $script:Run
+            $null=Assert-LocalPath $resume
+            $null=[IO.Directory]::CreateDirectory((Split-Path -Parent $resume))
+            if ($script:Stage -cmatch '^(archive|early-screen|preflight|claude-sign-in|tools|shortcut|number-[234]|finish-setup)$') {
+                [IO.File]::WriteAllText($resume,(@{schema=1;stage=$script:Stage} | ConvertTo-Json -Compress),[Text.UTF8Encoding]::new($false))
+            }
+        } catch { }
+    }
+    return $visible
 }
 function Set-StopReason([string]$Message) {
     $script:StopReasonLines = @($Message -split "`r`n|`r|`n" | Select-Object -First 8 | ForEach-Object {
@@ -728,7 +759,7 @@ function Stop-Launch([string]$Next) {
         ('Next: '+$Next))+@($said)+@($passkeyReminder)+@($script:AdvisoryNotes)+@($script:ProductFailureNotes)+@('Share only this note with your installer if you choose.')
     $path=Save-InstallerNote $note
     if ($path) { Write-Host ('Installer note: '+$path); Open-HelpNote $path }
-    else { Write-Host 'Installer note: SEND-TO-INSTALLER.txt could not be saved.' }
+    else { Write-Host 'Installer note: Financial Brain help note.txt could not be saved.' }
 }
 function Write-PreflightAdvisories([object[]]$Preflight) {
     $script:AdvisoryNotes=@()
@@ -864,8 +895,26 @@ function Confirm-Private([string]$Action) {
     Write-Host $Action
 
 }
+function Save-OwnerSetupFiles {
+    $source=Assert-LocalPath $PSScriptRoot
+    # Copy only the checked distribution, never the private app-data runtime.
+    Test-ClientFiles $source
+    $folder=Get-OwnerFilesFolder
+    if ((Split-Path -Parent $source) -ieq $folder) { return }
+    $digest=(Get-FileHash -LiteralPath (Join-Path $source 'SHA256SUMS') -Algorithm SHA256).Hash.ToLowerInvariant()
+    $destination=Join-Path $folder ('kit-'+$digest)
+    $null=Assert-LocalPath $destination
+    if (-not (Test-Path -LiteralPath $destination)) {
+        $null=New-Item -ItemType Directory -Path $destination
+        foreach ($name in (@($script:Payload) + @('SHA256SUMS'))) {
+            Copy-Item -LiteralPath (Join-Path $source $name) -Destination (Join-Path $destination $name)
+        }
+    }
+    Test-ClientFiles $destination
+}
 function Write-FolderShortcut {
-    $path = Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'Financial Brain - files.lnk'
+    Save-OwnerSetupFiles
+    $path = Join-Path (Get-StartMenuFolder) 'Financial Brain - files.lnk'
     $shell = New-Object -ComObject WScript.Shell
     $existing=$null
     if (Test-Path -LiteralPath $path) {
@@ -874,7 +923,7 @@ function Write-FolderShortcut {
     }
     $shortcut = $shell.CreateShortcut($path)
     $shortcut.TargetPath = Join-Path $env:SystemRoot 'explorer.exe'
-    $shortcut.Arguments = '"' + $script:Run + '"'
+    $shortcut.Arguments = '"' + (Get-OwnerFilesFolder) + '"'
     $shortcut.WorkingDirectory = $script:Run
     $shortcut.Description = 'Open your numbered Financial Brain setup files.'
     if ($existing) {
@@ -1090,7 +1139,7 @@ load check. Browser owner sign-in and actions needing it remain pending.
         [IO.File]::WriteAllText((Join-Path $script:Run 'INSTALL-STEPS.md'), $callGuide, [Text.UTF8Encoding]::new($false))
     }
     # Setup writes the canonical answer guide. Do not preempt it with a local CLAUDE.md.
-    Set-Step 'shortcut' 'Step 6 of 6: preparing your desktop shortcuts (about 1 minute).' 'Ask your installer to check both desktop shortcuts before continuing.'
+    Set-Step 'shortcut' 'Step 6 of 6: preparing your Start menu shortcuts (about 1 minute).' 'Ask your installer to check both Start menu shortcuts before continuing.'
     Write-FolderShortcut
     Write-SetupShortcut $Model
     [IO.File]::WriteAllText((Join-Path $script:Run 'START-READY.txt'), 'Preparation completed; this is not setup or release acceptance.', [Text.UTF8Encoding]::new($false))

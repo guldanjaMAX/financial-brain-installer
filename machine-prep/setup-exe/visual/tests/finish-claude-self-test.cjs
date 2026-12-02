@@ -52,7 +52,7 @@ for (const fault of [null, 'lost', 'protocol']) {
     const html = forms.render(state, flow.solo);
     assert.match(html, /Open my Brain/);
     assert.match(html, /The first answer check is waiting for Claude/);
-    assert.match(html, /Setup could not reopen this connection/);
+    assert.match(html, /Claude did not finish connecting/);
     assert.ok(forms.actionMessage(state, 'finish-connect-claude'), 'retry decision reached');
   });
 }
@@ -109,9 +109,9 @@ test('the real page receiver resets event sequencing for direct Claude work', ()
 test('the shipped entry point routes finished Claude work before general preparation', () => {
   const script = read('source/setup-exe/setup.ps1');
   assert.match(script, /BRAIN_SETUP_RECONNECT/, 'reached shipped reconnect branch');
-  const branch = script.slice(script.indexOf("if ($env:BRAIN_SETUP_RECONNECT -ceq 'claude'"),
-    script.indexOf("elseif ($env:BRAIN_SETUP_RECONNECT -ceq 'google')"));
-  assert.ok(branch.length > 0, 'dedicated Claude/finished entry is present');
+  const branch = script.slice(script.indexOf("if ($env:BRAIN_SETUP_RECONNECT -cin @('claude','google','passkey')"),
+    script.indexOf('    } else {'));
+  assert.ok(branch.length > 0, 'dedicated finished entry is present for both providers');
   assert.match(branch, /Invoke-FinishedSetupFlow/);
   assert.doesNotMatch(branch, /Resume-Preparation|Get-RunResume|& \$steps|Restore-VisualReconnectCreation/);
   assert.match(script, /SETUP-FINISHED\.json/, 'cold resume uses the durable finished record');
@@ -139,7 +139,7 @@ test('host connection failure drains its helper and returns to the finish capabi
   assert.match(host, /private async Task StartEngine\(/, 'reached real engine entry');
   assert.match(host, /private bool finishedClaudeActive/);
   assert.match(host, /if \(finishedClaudeActive\) \{[\s\S]*?broker\.Pause\(reason\)/);
-  assert.match(host, /if \(\(reconnect == "claude" && failure != null\) \|\| \(reconnect == "passkey" && failure != null\)\)/);
+  assert.match(host, /if \(\(reconnect == "claude" && failure != null\) \|\| \(reconnect == "google" && failure != null\) \|\| \(reconnect == "passkey" && failure != null\)\)/);
   assert.match(host, /finish-reconnect-unavailable/);
   assert.match(host, /finishedRetrySequence = broker == null \? nextSequence : broker.NextPromptSequence/,
     'an early child-start failure preserves the already-consumed prompt sequence');

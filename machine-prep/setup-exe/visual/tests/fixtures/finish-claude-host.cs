@@ -76,12 +76,14 @@ public sealed class FinishClaudeHostProbe {
     }
 /* START_ENGINE */
 /* OPTIONAL_RECOVER */
-    public static int Run(string root) {
+    public static int Run(string root) { return RunProvider(root, "claude"); }
+    public static int RunGoogle(string root) { return RunProvider(root, "google"); }
+    private static int RunProvider(string root, string provider) {
         int checks=0;
         foreach (string mode in new[]{"pause","throw","exit","before-broker"}) {
-            var host=new FinishClaudeHostProbe();host.root=root;host.mode=mode;
+            var host=new FinishClaudeHostProbe();host.root=root;host.mode=mode;host.expectedProvider=provider;
             host.ownership.Ready();host.ownership.TryStart(true,true);host.ownership.Exited();
-            host.StartEngine("claude","finished-operation").GetAwaiter().GetResult();
+            host.StartEngine(provider,"finished-operation").GetAwaiter().GetResult();
             if (host.childCalls!=1 || host.generalRecoveries!=0 || host.recovering || host.finishedClaudeActive)
                 throw new Exception("HOST_OPTIONAL_FAILURE_ESCAPED");
             checks++;
@@ -96,7 +98,7 @@ public sealed class FinishClaudeHostProbe {
             if (!host.ownership.TryRestart()) throw new Exception("HOST_FINISHED_CANNOT_RETRY");
             host.ownership.Exited();checks++;
             host.mode="success";
-            host.StartEngine("claude","finished-operation").GetAwaiter().GetResult();
+            host.StartEngine(provider,"finished-operation").GetAwaiter().GetResult();
             if (host.childCalls!=2 || host.finishedClaudeRetry || host.finishedClaudeActive || host.generalRecoveries!=0)
                 throw new Exception("HOST_RETRY_FAILED");
             checks++;

@@ -55,6 +55,9 @@ public static class SyncFolderFixtures {
         Func<string, string, string> setting, Func<IEnumerable<string>> volumes) {
         return SyncFolders.Find(environment, setting, volumes);
     }
+    public static string[] PickerRoots(string service, string[] roots, Func<string, string, string> setting) {
+        return SyncFolders.PickerRoots(service, roots, setting);
+    }
     public static string SelectChild(string path, string[] roots) {
         return SyncFolders.SelectChild(path, roots);
     }
@@ -129,6 +132,31 @@ public static class SyncFolderFixtures {
         $registry[$oneDriveKey]=$oneDrive
         Equal @((Find-Folders)['onedrive'] | Sort-Object) @($personal,$oneDrive)
         $settings.Remove('OneDriveConsumer')
+    }
+    Check 'OneDrive picker falls back for signed-out and stale roots after reaching local metadata' {
+        $script:accountReads=0
+        $roots=[SyncFolderFixtures]::PickerRoots('onedrive', [string[]]@($oneDrive),
+            [Func[string,string,string]] { param($key,$name) $script:accountReads++; return $null })
+        Equal $roots @()
+        if ($script:accountReads -ne 10) { throw 'ACCOUNT_DECISION_NOT_REACHED' }
+    }
+    Check 'OneDrive picker keeps only a signed-in existing account root' {
+        $script:accountReads=0
+        $roots=[SyncFolderFixtures]::PickerRoots('onedrive', [string[]]@($oneDrive,$settings.OneDrive),
+            [Func[string,string,string]] { param($key,$name)
+                $script:accountReads++
+                if ($key.EndsWith('Business1')) {
+                    if ($name -ceq 'UserEmail') { return 'fixture@example.invalid' }
+                    if ($name -ceq 'UserFolder') { return $oneDrive }
+                }
+                return $null
+            })
+        Equal $roots @($oneDrive)
+        if ($script:accountReads -ne 11) { throw 'ACCOUNT_DECISION_NOT_REACHED' }
+    }
+    Check 'other picker services retain their roots without any account lookup' {
+        Equal ([SyncFolderFixtures]::PickerRoots('box', [string[]]@($box),
+            [Func[string,string,string]] { throw 'UNEXPECTED_ACCOUNT_LOOKUP' })) @($box)
     }
     Check 'provider settings cannot turn the profile or its parent into a quick pick' {
         $settings.OneDrive=$settings.USERPROFILE

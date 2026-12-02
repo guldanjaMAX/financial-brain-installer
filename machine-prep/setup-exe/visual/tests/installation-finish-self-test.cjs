@@ -65,11 +65,11 @@ test('Finish reopens only the selected pending connection with the current Finis
     assert.equal(forms.reduce(opening, click).outbox, null);
     const retry = forms.reduce(opening, { ...click, type: 'finish-reconnect-unavailable' });
     assert.equal(retry.reconnect, null);
-    assert.match(forms.render(retry, solo), /Setup could not reopen this connection/);
+    assert.match(forms.render(retry, solo), new RegExp((provider === 'google' ? 'Google' : 'Claude') + ' did not finish connecting'));
     const started = forms.reduce(opening, { ...click, type: 'finish-reconnect-started' });
-    // Claude now enters only its optional connection lifecycle; Google retains its route.
-    assert.equal(forms.viewKey(started), provider === 'claude' ? 'connect-claude' : 'resume-review');
-    assert.equal(started.finishedConnection?.proof.operation ?? null, provider === 'claude' ? operation : null);
+    // Both finish connections retain a retryable Finish proof and bypass preparation.
+    assert.equal(forms.viewKey(started), provider === 'claude' ? 'connect-claude' : 'google-open');
+    assert.equal(started.finishedConnection?.proof.operation ?? null, operation);
     assert.equal(started.proof, null);
     assert.equal(forms.actionMessage(started, `finish-connect-${provider}`), null);
   }
@@ -100,4 +100,14 @@ test('wait screens keep browser recovery available and leave passive waits witho
   const page = forms.render({ ...initial, operation: browser }, solo);
   assert.match(page, /class="primary" data-action="reopen"[^>]*>Open browser again</);
   assert.doesNotMatch(page, /data-action="help-panel"|\b8976\b/);
+});
+
+
+test('Finish adds one Google loading line only after Google is verified', () => {
+  const initial = forms.reduce(forms.initial(), boot);
+  const verified = forms.reduce(initial, { ...finish, google: 'verified' });
+  const pending = forms.reduce(initial, { ...finish, google: 'pending', claudeAction: 'sign-in' });
+  assert.equal(forms.viewKey(verified),'finish');
+  assert.match(forms.render(verified,solo),/Your selected Google email, calendar and files are loading in the background\./);
+  assert.doesNotMatch(forms.render(pending,solo),/Your selected Google email, calendar and files are loading/);
 });

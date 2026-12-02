@@ -318,11 +318,35 @@ function Install-WizardGoogleClient([string]$Folder) {
     return $destination
 }
 function Get-ReadinessSeconds { return [Diagnostics.Stopwatch]::GetTimestamp() / [double][Diagnostics.Stopwatch]::Frequency }
+function New-SetupReadOnlyStartInfo([string[]]$Arguments) {
+    $startup=[Diagnostics.ProcessStartInfo]::new()
+    $startup.FileName=$script:Node
+    $startup.Arguments=@($Arguments | ForEach-Object { ConvertTo-FirstFilesNativeArgument $_ }) -join ' '
+    $startup.UseShellExecute=$false
+    $startup.CreateNoWindow=$true
+    $startup.WindowStyle=[Diagnostics.ProcessWindowStyle]::Hidden
+    # Preserve the inherited environment and current directory of the prior native call.
+    $startup.RedirectStandardOutput=$true
+    $startup.RedirectStandardError=$true
+    $startup.StandardOutputEncoding=[Console]::OutputEncoding
+    return $startup
+}
 function Invoke-HealthCommand([double]$Seconds) {
     $arguments = Get-FirstFilesProcessArguments 'health' '' $Seconds
     $script:HealthExit=$null
-    # The child has a hard time budget. Nothing from health is kept or printed.
-    & { $ErrorActionPreference='Continue'; $global:LASTEXITCODE=$null; & $script:Node @arguments 2>$null; $script:HealthExit=$global:LASTEXITCODE } | Out-Null
+    # Same hard child budget and discarded streams; launch without a real console.
+    $child=$null
+    try {
+        $child=Invoke-SetupBackgroundProcess (New-SetupReadOnlyStartInfo $arguments)
+        $output=$child.StandardOutput.BaseStream.CopyToAsync([IO.Stream]::Null)
+        $errors=$child.StandardError.BaseStream.CopyToAsync([IO.Stream]::Null)
+        $child.WaitForExit()
+        $null=$output.GetAwaiter().GetResult()
+        $null=$errors.GetAwaiter().GetResult()
+        $script:HealthExit=$child.ExitCode
+    } catch { $script:HealthExit=$null }
+    finally { if ($null -ne $child) { $child.Dispose() } }
+    $global:LASTEXITCODE=$script:HealthExit
     return $script:HealthExit -eq 0
 }
 function Wait-FirstFilesReady {
@@ -701,6 +725,26 @@ function Invoke-GoogleStep([string]$Folder, [scriptblock]$RunCommand, [ref]$Pend
     Confirm-Private 'Google will open. Client: choose your approved account and approve the stated access yourself (about 5 to 15 minutes; administrator preparation may take longer).'
     & $RunCommand @('connect','google','--manifest',$script:Manifest,'--client-json',$client,'--scopes','drive,gmail,calendar')
 }
+function Invoke-VisualGoogleConnectionStep {
+    $pending=$false
+    $googlePending=[ref]$pending
+    Invoke-GoogleStep $script:Run {
+        param([string[]]$Arguments)
+        $receipt=Invoke-InstallerKitOperation 'google' @{identity=$script:SetupSavedState.identity;scopes='drive,gmail,calendar';
+            clientPath=$Arguments[5];clientDigest=$script:Pins['google-desktop-client.json']}
+        if ((Get-SetupField $receipt 'status') -ceq 'pending' -and
+            (Get-SetupField $receipt 'reason') -ceq 'google-connection-pending' -and
+            (Get-SetupField $receipt 'manifestIdentity') -ceq $script:SetupSavedState.identity.manifestIdentity) {
+            $googlePending.Value=$true
+            return
+        }
+        if ((Get-SetupField $receipt 'status') -cne 'verified' -or
+            (Get-SetupField $receipt 'scopes') -cne 'drive,gmail,calendar') { throw 'GOOGLE_CONNECT_FAILED' }
+    } $googlePending
+    if (-not $pending) {
+        Save-Stage 'GOOGLE-CONNECTED.txt'
+    }
+}
 function Invoke-ClaudeStep([scriptblock]$RunCommand, [ref]$Pending) {
     $script:Reached.Add('claude-preview')
     if ($env:BRAIN_SETUP_SESSION) {
@@ -717,10 +761,24 @@ function Invoke-ClaudeStep([scriptblock]$RunCommand, [ref]$Pending) {
     & $RunCommand @('mcp-config', $script:Manifest, '--apply')
 
 }
+function Invoke-SetupCapturedNode([string[]]$Arguments) {
+    $global:LASTEXITCODE=$null
+    $child=$null
+    try {
+        $child=Invoke-SetupBackgroundProcess (New-SetupReadOnlyStartInfo $Arguments)
+        $output=$child.StandardOutput.ReadToEndAsync()
+        $errors=$child.StandardError.BaseStream.CopyToAsync([IO.Stream]::Null)
+        $child.WaitForExit()
+        $text=$output.GetAwaiter().GetResult()
+        $null=$errors.GetAwaiter().GetResult()
+        $global:LASTEXITCODE=$child.ExitCode
+        return $text
+    } finally { if ($null -ne $child) { $child.Dispose() } }
+}
 function Get-ProductPlan([string]$Intent) {
     # Only read-only plan JSON is captured, in memory; never save it in a help note.
     $global:LASTEXITCODE=$null
-    $lines = @(& $script:Node $script:Brain technician $script:Manifest --intent $Intent --json 2>$null)
+    $lines = Invoke-SetupCapturedNode @($script:Brain,'technician',$script:Manifest,'--intent',$Intent,'--json')
     $script:NativeExit = $global:LASTEXITCODE
     if ($global:LASTEXITCODE -ne 0) { throw 'PLAN_FAILED' }
     return (($lines -join "`n") | ConvertFrom-Json)
@@ -1228,7 +1286,7 @@ function Invoke-SetupFinishChecks($Receipt,$Identity) {
     $script:Reached.Add('finish-checks')
     $null=Invoke-InstallerKitOperation 'finish-checks' @{identity=$Identity;finishCheck=$check}
 }
-function Invoke-FinishedSetupFlow([switch]$ConnectClaude,[switch]$OpenBrain) {
+function Invoke-FinishedSetupFlow([switch]$ConnectClaude,[switch]$ConnectGoogle,[switch]$OpenBrain) {
     if (-not $env:BRAIN_SETUP_SESSION) { throw 'FINISHED_SETUP_CONTEXT_INVALID' }
     $script:Reached.Add('finished-entry')
     $plan=Get-ProductPlan 'existing_this_computer'
@@ -1237,10 +1295,11 @@ function Invoke-FinishedSetupFlow([switch]$ConnectClaude,[switch]$OpenBrain) {
     if ($hostname -isnot [string] -or $hostname -cnotmatch '\A[a-z0-9][a-z0-9.-]{0,251}[a-z0-9]\z' -or
         $hostname -notmatch '\.' -or (Get-SetupField $manifest 'final_hostname_invalid') -ne $false -or
         (Get-SetupField $manifest 'record_state') -cne 'provisioned' -or
-        (($ConnectClaude -or $OpenBrain) -and $env:BRAIN_SETUP_RECONNECT_HOST -cne $hostname)) { throw 'FINAL_HOST_UNPROVEN' }
+        (($ConnectClaude -or $ConnectGoogle -or $OpenBrain) -and $env:BRAIN_SETUP_RECONNECT_HOST -cne $hostname)) { throw 'FINAL_HOST_UNPROVEN' }
     $path=Join-Path $script:Run 'SETUP-FINISHED.json'
     if (Test-Path -LiteralPath $path) { $context=Read-FinishedSetupContext $path }
     elseif (($ConnectClaude -and $env:BRAIN_SETUP_RECONNECT -ceq 'claude') -or
+        ($ConnectGoogle -and $env:BRAIN_SETUP_RECONNECT -ceq 'google') -or
         ($OpenBrain -and $env:BRAIN_SETUP_RECONNECT -ceq 'passkey')) {
         # Upgrade an already-finished installer only after the native host authorizes
         # its live Finish capability. Read target data, never revalidate old stages.
@@ -1282,6 +1341,10 @@ function Invoke-FinishedSetupFlow([switch]$ConnectClaude,[switch]$OpenBrain) {
         Complete-SetupPasskey $attempt { Get-SetupField $state 'receipt' } -RecordedSuccess:$recorded
         return
     }
+    if ($ConnectGoogle) {
+        $script:Reached.Add('finished-google')
+        Invoke-VisualGoogleConnectionStep
+    }
     if ($ConnectClaude) {
         $script:Reached.Add('finished-claude')
         $null=Write-VisualEvent 'connect-claude'
@@ -1291,7 +1354,7 @@ function Invoke-FinishedSetupFlow([switch]$ConnectClaude,[switch]$OpenBrain) {
         }
     }
     # Refresh only the first-answer/Finish presentation. Do not run numbered flow,
-    # creation, passkey, model setup, Google, smoke, or background ingest here.
+    # creation, passkey, model setup, smoke, or background ingest here.
     $script:Reached.Add('finished-answer')
     $known=Invoke-InstallerKitOperation 'stage-status' @{stage='journey';identity=$context.identity}
     if ((Get-SetupField $known 'status') -ceq 'verified') {
@@ -1439,28 +1502,17 @@ function Invoke-NumberedStage([int]$CurrentStep) {
                 Save-Stage 'GOOGLE-CONNECTED.txt'
                 return
             }
+            Invoke-VisualGoogleConnectionStep
+            return
         }
         $pending=$false
         $googlePending=[ref]$pending
         Invoke-GoogleStep $script:Run {
             param([string[]]$Arguments)
-            if ($env:BRAIN_SETUP_SESSION) {
-                $receipt=Invoke-InstallerKitOperation 'google' @{identity=$script:SetupSavedState.identity;scopes='drive,gmail,calendar';
-                    clientPath=$Arguments[5];clientDigest=$script:Pins['google-desktop-client.json']}
-                if ((Get-SetupField $receipt 'status') -ceq 'pending' -and
-                    (Get-SetupField $receipt 'reason') -ceq 'google-connection-pending' -and
-                    (Get-SetupField $receipt 'manifestIdentity') -ceq $script:SetupSavedState.identity.manifestIdentity) {
-                    $googlePending.Value=$true
-                    return
-                }
-                if ((Get-SetupField $receipt 'status') -cne 'verified' -or
-                    (Get-SetupField $receipt 'scopes') -cne 'drive,gmail,calendar') { throw 'GOOGLE_CONNECT_FAILED' }
-            } else {
-                $global:LASTEXITCODE=$null
-                & $script:Node $script:Brain @Arguments
-                $script:NativeExit=$global:LASTEXITCODE
-                if ($script:NativeExit -ne 0) { throw 'GOOGLE_CONNECT_FAILED' }
-            }
+            $global:LASTEXITCODE=$null
+            & $script:Node $script:Brain @Arguments
+            $script:NativeExit=$global:LASTEXITCODE
+            if ($script:NativeExit -ne 0) { throw 'GOOGLE_CONNECT_FAILED' }
         } $googlePending
         if ($pending) { return }
         Save-Stage 'GOOGLE-CONNECTED.txt'
@@ -1495,7 +1547,7 @@ function Invoke-NumberedStage([int]$CurrentStep) {
 if ($StepsFunctionsOnly) { return }
 Set-ReadableConsole
 try {
-    $script:FailureNext='Open Financial Brain - files on your desktop. Keep this window open for technical review.'
+    $script:FailureNext='Open Financial Brain - files in Documents\Financial Brain. Keep this window open for technical review.'
     if ($env:OS -ne 'Windows_NT') { throw 'WINDOWS_REQUIRED' }
     Initialize-SetupProxy
     $principal=[Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())

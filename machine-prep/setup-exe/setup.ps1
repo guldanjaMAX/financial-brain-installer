@@ -12,9 +12,9 @@ $script:GitVersion = '2.56.1'
 $script:GitUrl = 'https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.1/Git-2.56.1-64-bit.exe'
 $script:GitSha256 = 'c330c72e10b408cc39994bfefdb63542b0d93d21699325c3e0bd874af8a5a559'
 $script:ClaudeUrl = 'https://claude.ai/install.ps1'
-$script:BundleUrl = 'https://financialbrain.ai/download/financial-brain-0.4.36-e8533f03d848f3af.zip'
-$script:BundleSha256 = 'e8533f03d848f3af36689c32404af61d69a80b8b6e559419bd00a160c332e791'
-$script:BundleBytes = 8626123
+$script:BundleUrl = 'https://financialbrain.ai/download/financial-brain-0.4.36-e8f03e9f9c166ffe.zip'
+$script:BundleSha256 = 'e8f03e9f9c166ffeb7a4133a601ce086a7d7061313739332ab59135c8cce9c12'
+$script:BundleBytes = 8631574
 $script:BundleIsFixture = $false
 $script:BundleFiles = @('1-Start-here.cmd','2-Create-my-Brain.cmd','3-Connect-Google.cmd','4-Connect-Claude.cmd','SHA256SUMS','START-HERE.txt','What each file does.txt','brain-installer-0.4.36-runtime-identity.json','brain-installer-0.4.36.tgz','company-google.mjs','pre-session-check.mjs','start.ps1','steps.ps1','google-desktop-client.json')
 $script:Stage = 'computer-check'
@@ -570,14 +570,17 @@ function Get-ClientBundle {
     } finally { $archive.Dispose() }
     $fresh=Join-Path $work 'verified-kit'
     [IO.Compression.ZipFile]::ExtractToDirectory($zip,$fresh)
-    $root=Join-Path $env:LOCALAPPDATA 'FinancialBrainSetup\0.4.36'
+    $root=Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'Financial Brain'
     Assert-PlainPath $root
     $null=New-Item -ItemType Directory -Path $root -Force
     $kit=Join-Path $root ('kit-'+$script:BundleSha256)
     if (Test-Path -LiteralPath $kit) { Assert-ClientTree $fresh $kit }
-    else { Move-Item -LiteralPath $fresh -Destination $kit }
+    else {
+        Copy-Item -LiteralPath $fresh -Destination $kit -Recurse
+        Assert-ClientTree $fresh $kit
+    }
     # Reverify against a freshly extracted pinned ZIP before changing zone marks.
-    # If moved, the kit itself is the fresh extraction; no existing files were reused.
+    # Reverify the copied files too, including when Documents is on another volume.
     foreach ($name in $script:BundleFiles) { Unblock-File -LiteralPath (Join-Path $kit $name) }
     return $kit
 }
@@ -631,12 +634,7 @@ function Invoke-Setup {
     Open-NumberOne $kit
 }
 function Get-HelpNoteFolders {
-    $desktop = [Environment]::GetFolderPath('DesktopDirectory')
-    $documents = [Environment]::GetFolderPath('MyDocuments')
-    $ordinary = Join-Path $env:USERPROFILE 'Desktop'
-    if ($desktop -and $desktop.TrimEnd('\') -ieq $ordinary.TrimEnd('\')) { return @($desktop,$documents) }
-    # A redirected Desktop can be synced or unavailable; use the visible Documents folder.
-    return @($documents)
+    return @(Join-Path $env:LOCALAPPDATA 'FinancialBrain\help')
 }
 function Open-HelpNote([string]$Path) {
     if ($env:BRAIN_SETUP_SESSION) { return }
@@ -651,15 +649,23 @@ function Save-VisibleHelpNote([string[]]$Lines) {
         if (-not $destination) { continue }
         try {
             $null = Assert-PlainPath $destination
+            $null = [IO.Directory]::CreateDirectory($destination)
             $path = Join-Path $destination 'Financial Brain help note.txt'
             $null = Assert-PlainPath $path
             if (Test-Path -LiteralPath $path) {
-                # Preserve a prior note before replacing the visible copy.
                 if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { continue }
-                $backup = Join-Path $destination ('Financial Brain help note '+[Guid]::NewGuid().ToString('N')+'.txt')
-                [IO.File]::Move($path,$backup)
+                # Five fixed history slots. Never enumerate or remove Desktop items.
+                for ($slot=5; $slot -ge 1; $slot--) {
+                    $backup=Join-Path $destination ('Financial Brain help note.previous-'+$slot+'.txt')
+                    $previous=if ($slot -eq 1) { $path } else {
+                        Join-Path $destination ('Financial Brain help note.previous-'+($slot-1)+'.txt')
+                    }
+                    $null = Assert-PlainPath $backup
+                    $null = Assert-PlainPath $previous
+                    if (Test-Path -LiteralPath $previous -PathType Leaf) { [IO.File]::Copy($previous,$backup,$true) }
+                }
             }
-            $file=[IO.File]::Open($path,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+            $file=[IO.File]::Open($path,[IO.FileMode]::Create,[IO.FileAccess]::Write,[IO.FileShare]::None)
             try {
                 $bytes=[Text.UTF8Encoding]::new($false).GetBytes(($Lines -join [Environment]::NewLine)+[Environment]::NewLine)
                 $file.Write($bytes,0,$bytes.Length)
@@ -670,18 +676,7 @@ function Save-VisibleHelpNote([string[]]$Lines) {
     return $null
 }
 function Save-SetupStopNote([string[]]$Lines) {
-    # Keep the original in the local temporary run folder, then add the visible copy.
-    $original = $null
-    try {
-        Assert-PlainPath $env:TEMP
-        $folder=Join-Path $env:TEMP ('FinancialBrain-Help-'+[Guid]::NewGuid().ToString('N'))
-        $null=New-Item -ItemType Directory -Path $folder
-        $original=Join-Path $folder 'SEND-TO-INSTALLER.txt'
-        [IO.File]::WriteAllLines($original,$Lines,[Text.UTF8Encoding]::new($false))
-    } catch { $original = $null }
-    $visible=Save-VisibleHelpNote $Lines
-    if ($visible) { return $visible }
-    return $original
+    return (Save-VisibleHelpNote $Lines)
 }
 function Write-StopNote {
     if ($env:BRAIN_SETUP_SESSION) { Show-VisualStop; return }
@@ -689,7 +684,7 @@ function Write-StopNote {
     $lines=@('Financial Brain setup stopped.',('Stage: '+$script:Stage),'Launcher result: stopped (1)',('Last captured child exit: '+$(if ($null -eq $script:NativeExit) {'not available'} else {[string]$script:NativeExit})),('Next: '+$script:Next),'Share only this note with your installer if you choose.')
     $path=Save-SetupStopNote $lines
     if ($path) { Write-Host ('Installer note: '+$path); Open-HelpNote $path }
-    else { Write-Host 'Installer note: SEND-TO-INSTALLER.txt could not be saved.' }
+    else { Write-Host 'Installer note: Financial Brain help note.txt could not be saved.' }
 }
 if ($FunctionsOnly) { return }
 try {

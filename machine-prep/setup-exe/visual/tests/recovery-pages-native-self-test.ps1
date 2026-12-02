@@ -34,6 +34,12 @@ internal static class RecoveryRenderHarness {
             string[] keys = { "welcome", "tools", "older", "browser", "network", "unexpected" };
             string[] titles = { "Let's pick up where you left off", "This step is taking longer than usual", "We found an older setup on this computer", "Your browser didn't open", "You're offline for a moment", "Something didn't go as planned" };
             foreach (string reason in reasons) Check(SetupFacts.Reason(reason), "typed-reason-" + reason);
+            var paused = RecoveryPage.For("owner-paused", SetupStop.Create("welcome", "owner-approval"), "fresh");
+            Check(paused.Key == "owner-paused" && paused.Headline == "Setup is paused" &&
+                paused.Body == "You paused Setup. Continue when you are ready." && paused.Primary == "Continue setup",
+                "deliberate-pause-reaches-calm-page");
+            Check(paused.Saved == NativeSetupProgress.Summary("fresh") && !paused.Waiting,
+                "deliberate-pause-does-not-invent-saved-work");
             Check(RecoveryPage.For("reopen").Key == "welcome", "reopen-map");
             Check(RecoveryPage.For("previous-brain").Key == "older", "previous-map");
             Check(RecoveryPage.For("installed-manifest-unsafe").Key == "older", "unsafe-map");

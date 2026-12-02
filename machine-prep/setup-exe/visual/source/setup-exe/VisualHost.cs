@@ -85,6 +85,9 @@ public sealed class VisualHost : Form
     [System.Runtime.InteropServices.DllImport("user32.dll", SetLastError=true)]
     private static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int cx, int cy, uint flags);
 
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern uint GetDpiForWindow(IntPtr window);
+
     private VisualHost(string root, string renderOutput = null, SetupLaunchLog launchLog = null)
     {
         this.root = root; this.renderOutput = renderOutput; fixtureOnly = renderOutput != null;
@@ -94,11 +97,10 @@ public sealed class VisualHost : Form
         Text = "Financial Brain Setup";
         try { Icon = System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
         MaximumSize = new Size(4096, 4096);
-        var work = Screen.PrimaryScreen.WorkingArea;
-        Size = new Size(Math.Min(work.Width, 1120), Math.Min(work.Height, 800));
-        MinimumSize = new Size(Math.Min(work.Width, 380), Math.Min(work.Height, 460));
+        // Bounds are physical pixels in this DPI-aware process. Apply the display
+        // scale explicitly once, after Windows has assigned the window its DPI.
+        AutoScaleMode = AutoScaleMode.None;
         StartPosition = FormStartPosition.CenterScreen;
-        AutoScaleMode = AutoScaleMode.Dpi;
         if (fixtureOnly) { FormBorderStyle = FormBorderStyle.None; StartPosition = FormStartPosition.Manual; Location = Point.Empty; }
         Activated += delegate {
             if (fixtureOnly || recovering || WindowState == FormWindowState.Minimized) return;
@@ -125,6 +127,27 @@ public sealed class VisualHost : Form
             args.Cancel = true;
             Recover("active-close");
         };
+    }
+
+    internal static int InitialExtent(int available, int preferred, int minimum, double scale)
+    {
+        int floor = Math.Min(available, (int)Math.Round(minimum * scale));
+        return Math.Max(floor, Math.Min((int)Math.Floor(available * .9), (int)Math.Round(preferred * scale)));
+    }
+
+    protected override void OnLoad(EventArgs args)
+    {
+        base.OnLoad(args);
+        // CaptureFixtures owns its exact CSS viewports, including 390px.
+        if (fixtureOnly) return;
+        var work = Screen.FromHandle(Handle).WorkingArea;
+        double scale = GetDpiForWindow(Handle) / 96d;
+        int width = InitialExtent(work.Width, 1120, 380, scale);
+        int height = InitialExtent(work.Height, 800, 460, scale);
+        MinimumSize = new Size(Math.Min(work.Width, (int)Math.Round(380 * scale)),
+            Math.Min(work.Height, (int)Math.Round(460 * scale)));
+        Bounds = new Rectangle(work.X + (work.Width - width) / 2,
+            work.Y + (work.Height - height) / 2, width, height);
     }
 
     private bool CanClosePausedSetup()
@@ -232,6 +255,9 @@ public sealed class VisualHost : Form
             if (!CurrentView(generation)) return;
             await web.EnsureCoreWebView2Async(environment);
             if (!CurrentView(generation)) return;
+            // Production uses normal CSS pixels. Frameless render fixtures name
+            // physical dimensions and must expose those exact CSS viewports at any DPI.
+            web.ZoomFactor = fixtureOnly ? 96d / GetDpiForWindow(Handle) : 1d;
             CoreWebView2 core = web.CoreWebView2;
             LockDown(core, true);
             core.NewWindowRequested += delegate(object s, CoreWebView2NewWindowRequestedEventArgs e) {
@@ -374,6 +400,12 @@ public sealed class VisualHost : Form
                 case "prework-action":
                     var preworkResult = await prework.ActAsync(message);
                     if (preworkResult != null) Send(preworkResult);
+                    break;
+                case "setup-open-folder":
+                    ControlJson.Fields(message, "type");
+                    string ownerFolder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "Financial Brain");
+                    Directory.CreateDirectory(ownerFolder);
+                    using (var folder = Process.Start(new ProcessStartInfo(ownerFolder) { UseShellExecute = true })) { }
                     break;
                 case "question-unverified":
                     ControlJson.Fields(message, "type", "run");
@@ -579,7 +611,7 @@ public sealed class VisualHost : Form
             RequestFinishCheckStop();
             if (engineCycle != null) await engineCycle;
             if (!CanReconnect(operation, provider)) return;
-            if (((provider != "claude" && provider != "passkey") || !finishedClaudeRetry) && (broker == null || !broker.Completed || fallbackExit != 0)) {
+            if (((provider != "claude" && provider != "google" && provider != "passkey") || !finishedClaudeRetry) && (broker == null || !broker.Completed || fallbackExit != 0)) {
                 Send(new { type = "finish-reconnect-unavailable", operation, provider });
                 return;
             }
@@ -613,14 +645,14 @@ public sealed class VisualHost : Form
             File.Exists(Path.Combine(root, "contracts", "setup-control-v2.json")) && File.Exists(EngineSession.SystemPowerShell) &&
             File.Exists(Path.Combine(root, "VisualHost.dll"));
         if (!preflight) {
-            if (reconnect == "claude" || reconnect == "passkey") Send(new { type = "finish-reconnect-unavailable", operation = reconnectOperation, provider = reconnect });
+            if (reconnect == "claude" || reconnect == "google" || reconnect == "passkey") Send(new { type = "finish-reconnect-unavailable", operation = reconnectOperation, provider = reconnect });
             else Recover("preflight-failed");
             return;
         }
         bool started = reconnect == null ? ownership.TryStart(onboarding.Approved, preflight) : ownership.TryRestart();
         if (!started) return;
-        // Both finished actions preserve the original Finish capability on failure.
-        finishedClaudeActive = reconnect == "claude" || reconnect == "passkey";
+        // All finished actions preserve the original Finish capability on failure.
+        finishedClaudeActive = reconnect == "claude" || reconnect == "google" || reconnect == "passkey";
         if (!finishedClaudeActive) stopJournal.Stage("prepare");
         string failure = "engine-start-failed";
         int nextSequence = finishedClaudeRetry ? finishedRetrySequence : onboarding.NextSequence;
@@ -631,7 +663,7 @@ public sealed class VisualHost : Form
                 ClearEngine();
                 environment.Add("BRAIN_SETUP_RECONNECT_HOST", finishAddress.IdnHost);
                 finishedClaudeRetry = false;
-                if (reconnect != "claude" && reconnect != "passkey") {
+                if (reconnect != "claude" && reconnect != "google" && reconnect != "passkey") {
                     finishOperation = null;
                     finishAddress = null;
                     finishClaudePending = finishGooglePending = false;
@@ -644,7 +676,7 @@ public sealed class VisualHost : Form
             for (int attempt = 1; attempt <= 2; attempt++) {
                 failure = await RunEngineAttempt(script, new Dictionary<string, string>(environment), nextSequence);
                 if (IsDisposed || recovering || failure != "control-lost" || attempt == 2 ||
-                    reconnect == "claude" || reconnect == "passkey" || (broker != null && broker.HandoffStarted)) break;
+                    reconnect == "claude" || reconnect == "google" || reconnect == "passkey" || (broker != null && broker.HandoffStarted)) break;
                 Log(LogEvent.HandoffRetry);
                 ClearEngine();
             }
@@ -659,7 +691,7 @@ public sealed class VisualHost : Form
                 Send(new { type = "finish-reconnect-complete", operation = reconnectOperation, provider = reconnect });
             } catch (System.ComponentModel.Win32Exception) { failure = "browser-open-failed"; }
         }
-        if ((reconnect == "claude" && failure != null) || (reconnect == "passkey" && failure != null)) {
+        if ((reconnect == "claude" && failure != null) || (reconnect == "google" && failure != null) || (reconnect == "passkey" && failure != null)) {
             // The helper has drained. Keep the original finished Brain capability,
             // including a retry sequence that cannot replay a consumed approval.
             finishedRetrySequence = broker == null ? nextSequence : broker.NextPromptSequence;
@@ -928,6 +960,7 @@ public sealed class VisualHost : Form
     private void PickFolder(string request, long revision, string service = null)
     {
         if (recovering || web == null || !web.Visible) return;
+        var roots = service == null ? null : SyncFolders.PickerRoots(service, syncFolders[service]);
         web.Visible = false;
         var picker = new NativeFolderPanel(selection => {
             if (recovering || web == null) return;
@@ -936,7 +969,7 @@ public sealed class VisualHost : Form
             Send(new { type = "folder-result", run = onboarding.Run, request = request, revision = revision,
                 selectionId = selection == null ? null : selection.Id, label = selection == null ? null : selection.Label,
                 outcome = selection == null ? "cancelled" : "selected" });
-        }, revision, service == null ? null : syncFolders[service], service);
+        }, revision, roots, service);
         Controls.Add(picker);
         picker.BringToFront();
         picker.OpenRoot();
@@ -1287,6 +1320,8 @@ internal sealed class NativeFolderPanel : FlowLayoutPanel
         NativeRecovery.AddLabel(this, serviceRoots == null ?
             "Open a drive and choose a folder. Setup will include its subfolders when you confirm." :
             "Choose a folder inside " + ServiceName(service) + ". Setup will include its subfolders when you confirm.", 16, false);
+        if (service == "onedrive" && serviceRoots == null)
+            NativeRecovery.AddLabel(this, "OneDrive is not signed in here. Choose a folder on this computer.", 16, false);
         tree.AccessibleName = "Folders";
         tree.Font = new Font(SystemFonts.MessageBoxFont.FontFamily, 14);
         tree.HideSelection = false;
@@ -1318,6 +1353,15 @@ internal sealed class NativeFolderPanel : FlowLayoutPanel
     internal void OpenRoot()
     {
         if (serviceRoots != null && tree.Nodes.Count == 1) tree.Nodes[0].Expand();
+        if (serviceRoots == null) {
+            string path = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+            if (FolderSelection.IsDirectoryPath(path)) {
+                var documents = Node("Documents", path);
+                tree.Nodes.Insert(0, documents);
+                tree.SelectedNode = documents;
+                documents.Expand();
+            }
+        }
     }
 
     private static string ServiceName(string service)

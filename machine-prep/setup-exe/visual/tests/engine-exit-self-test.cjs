@@ -12,9 +12,9 @@ const read = rel => fs.readFileSync(path.join(root, rel), 'utf8');
 test('all eleven exits, including both early-helper exits, are in the real pinned engine sources', () => {
   const pins = JSON.parse(read('source/setup-exe/engine-hooks.json')).files;
   const cases = [
-    ['start.ps1', 'tests/fixtures/engine/start.ps1', [953, 962, 980, 1099, 1105]],
-    ['steps.ps1', 'tests/fixtures/engine/steps.ps1', [1521, 1525]],
-    ['setup.ps1', 'source/setup-exe/engine/setup.ps1', [700, 704, 707, 711]],
+    ['start.ps1', 'tests/fixtures/engine/start.ps1', [1002, 1011, 1029, 1148, 1154]],
+    ['steps.ps1', 'tests/fixtures/engine/steps.ps1', [1573, 1577]],
+    ['setup.ps1', 'source/setup-exe/engine/setup.ps1', [695, 699, 702, 706]],
   ];
   let sites = 0;
   for (const [name, rel, lines] of cases) {

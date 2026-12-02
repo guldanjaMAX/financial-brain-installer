@@ -31,13 +31,33 @@ internal static class LegacyProgram
             SetCurrentConsoleFontEx(GetStdHandle(-11), false, ref font);
         } catch { /* Console hosts may manage font size themselves. */ }
     }
+    private static string SaveHelpNote(string[] lines)
+    {
+        string root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FinancialBrain", "help");
+        // Match the PowerShell path guard: never follow a linked app-data directory.
+        for (string parent = root; !String.IsNullOrEmpty(parent); parent = Path.GetDirectoryName(parent))
+            if (Directory.Exists(parent) && (File.GetAttributes(parent) & FileAttributes.ReparsePoint) != 0)
+                throw new IOException("HELP_PATH");
+        Directory.CreateDirectory(root);
+        string path = Path.Combine(root, "Financial Brain help note.txt");
+        for (int slot = 5; slot >= 1; slot--) {
+            string previous = slot == 1 ? path : Path.Combine(root, "Financial Brain help note.previous-" + (slot - 1) + ".txt");
+            string backup = Path.Combine(root, "Financial Brain help note.previous-" + slot + ".txt");
+            foreach (string item in new[] { previous, backup })
+                if (File.Exists(item) && (File.GetAttributes(item) & FileAttributes.ReparsePoint) != 0)
+                    throw new IOException("HELP_PATH");
+            if (File.Exists(previous)) File.Copy(previous, backup, true);
+        }
+        File.WriteAllLines(path, lines, new UTF8Encoding(false));
+        return path;
+    }
     internal static int Run()
     {
         ReadableConsole();
         string work = null;
         try {
             // A new directory per run; preserve it for review after any stop.
-            work = Path.Combine(Path.GetTempPath(), "FinancialBrainSetup-" + Guid.NewGuid().ToString("N"));
+            work = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FinancialBrain", "help", "FinancialBrainSetup-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(work);
             string script = Path.Combine(work, "setup.ps1");
             using (Stream resource = Assembly.GetExecutingAssembly().GetManifestResourceStream("setup.ps1"))
@@ -63,16 +83,12 @@ internal static class LegacyProgram
             Console.WriteLine("Setup paused. Keep this window open for technical review.");
             Console.WriteLine("Next: keep this window open and ask your installer to review Setup (about 5 minutes).");
             try {
-                if (work == null) {
-                    work = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "FinancialBrain-Help-" + Guid.NewGuid().ToString("N"));
-                    Directory.CreateDirectory(work);
-                }
-                File.WriteAllLines(Path.Combine(work, "SEND-TO-INSTALLER.txt"), new string[] {
+                string note = SaveHelpNote(new string[] {
                     "Financial Brain setup stopped.", "Stage: launcher", "Launcher result: stopped (1)",
                     "Next: ask your installer to review Setup before trying again.",
                     "Share only this note with your installer if you choose."
-                }, new UTF8Encoding(false));
-                Console.WriteLine("Share only SEND-TO-INSTALLER.txt in " + work + " if you choose.");
+                });
+                Console.WriteLine("Share only Financial Brain help note.txt in " + Path.GetDirectoryName(note) + " if you choose.");
             } catch { Console.WriteLine("A support note could not be saved; tell your installer Setup did not open."); }
             Console.WriteLine("Press Enter when your installer has read this window.");
             Console.ReadLine();

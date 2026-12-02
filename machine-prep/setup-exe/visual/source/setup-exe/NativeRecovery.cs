@@ -240,6 +240,11 @@ internal sealed class RecoveryPage
                 "Windows uses automatic proxy routing (PAC or WPAD). Setup cannot pass those rules safely to Node. Ask IT for explicit HTTP and HTTPS proxy addresses and an explicit host bypass list. Close and reopen Setup after the change." :
                 "Ask IT to check the Windows HTTP and HTTPS proxy addresses and host bypass list, and the reviewed Node 24 runtime. Setup cannot export <local>, CIDR or complex wildcard bypass rules safely. Close and reopen Setup after IT makes a change.";
             page.Primary = "Try again"; page.Link = "Get help";
+        } else if (reason == "owner-paused") {
+            page.Key = "owner-paused"; page.Eyebrow = "PAUSED";
+            page.Headline = "Setup is paused";
+            page.Body = "You paused Setup. Continue when you are ready.";
+            page.Primary = "Continue setup"; page.Link = "Get help";
         } else if (reason == "tools-timeout" || check == "tools-timeout") {
             page.Key = "tools"; page.Phase = 0; page.Eyebrow = "TAKING A LITTLE LONGER";
             page.Headline = "This step is taking longer than usual";

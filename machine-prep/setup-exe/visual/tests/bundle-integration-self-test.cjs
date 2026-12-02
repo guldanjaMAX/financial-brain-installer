@@ -1,6 +1,7 @@
 'use strict';
 // Offline integration contracts only. No engine, host tool, browser or endpoint.
 const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto');
+const {assertKitPackageIdentity}=require('./kit-package-contract.cjs');
 const root=process.env.INSTALLER_REVIEW_ROOT||path.resolve(__dirname,'..');
 const read=f=>fs.readFileSync(path.join(root,f),'utf8'),hash=b=>crypto.createHash('sha256').update(b).digest('hex');
 test('every UI asset has its actual final byte hash',()=>{
@@ -46,9 +47,7 @@ test('both kit Finish entry points share the checker after the remaining-files w
 });
 
 test('the embedded fixture retains the supplied kit package identity until MAIN repins the rebuilt artifact',()=>{
- const original=process.env.INTEG18K_BASE_START;
- assert.ok(original,'explicit original start source required');
  const source=fs.readFileSync(path.join(root,'tests/fixtures/engine/start.ps1'));
  assert.ok(source.length>1000,'real embedded kit source reached');
- assert.deepEqual(source,fs.readFileSync(original),'every package pin and byte remains the reviewed supplied source');
+ assertKitPackageIdentity(source);
 });

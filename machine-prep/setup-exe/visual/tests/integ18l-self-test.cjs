@@ -3,12 +3,12 @@ const {test}=require('node:test'), assert=require('node:assert/strict');
 const fs=require('node:fs'), path=require('node:path'), crypto=require('node:crypto');
 const root=process.env.INSTALLER_REVIEW_ROOT || path.resolve(__dirname,'..');
 const read=name=>fs.readFileSync(path.join(root,name),'utf8');
+const {assertKitPackageIdentity,contract}=require('./kit-package-contract.cjs');
 test('final kit bytes are the accepted CRLF sources without a package repin',()=>{
-  const kit=process.env.RESUME_SOURCES_KIT, original=process.env.INTEG18K_BASE_START;
-  assert.ok(kit && original,'explicit reviewed kit and original source required');
-  assert.equal(crypto.createHash('sha256').update(fs.readFileSync(original)).digest('hex'),
-    '248b1cce7a3c511e92207834da99306d28bcbad3b6c95820a7256b56dbf64569',
-    'the original is the supplied reviewed 18k package source, even in a staged Windows wrapper');
+  const kit=process.env.RESUME_SOURCES_KIT;
+  assert.ok(kit,'explicit reviewed kit required');
+  assert.equal(contract.originalStartSha256, '248b1cce7a3c511e92207834da99306d28bcbad3b6c95820a7256b56dbf64569',
+    'package contract is frozen from the supplied reviewed 18l kit');
   const plan=JSON.parse(read('source/setup-exe/engine-hooks.json')); let reached=0, anchors=0;
   for(const name of ['start.ps1','steps.ps1']) {
     const bytes=fs.readFileSync(path.join(kit,name)); reached++;
@@ -24,8 +24,8 @@ test('final kit bytes are the accepted CRLF sources without a package repin',()=
     }
   }
   assert.equal(reached,2);assert.ok(anchors>20,'actual staged observer decisions reached');
-  assert.deepEqual(fs.readFileSync(path.join(kit,'start.ps1')),fs.readFileSync(original),'all package identities and count checks retained byte for byte');
-  const start=fs.readFileSync(original,'utf8');
+  const start=fs.readFileSync(path.join(kit,'start.ps1'),'utf8');
+  assertKitPackageIdentity(start);
   assert.ok((start.match(/1011/g)||[]).length>=2,'actual package file-count checks reached');
 });
 test('both merged fixes and integration regression survive bundle staging and the mandatory gate',()=>{

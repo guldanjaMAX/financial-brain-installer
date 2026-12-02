@@ -13,9 +13,14 @@ $env:TEMP=$env:HOME; $env:TMP=$env:HOME; $env:BRAIN_NO_WRANGLER_LOGIN='1'
 # Exercise the production passkey return page in a separate private process.
 & (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $Root 'tests/passkey-back-self-test.ps1') -Root $Root -Output (Join-Path $Root ('home-passkey-back-'+[Guid]::NewGuid().ToString('N')))
 if ($LASTEXITCODE -ne 0) { throw 'PASSKEY_BACK_SUITE_FAILED' }
+# Finished Google/Claude paths use inert product/browser adapters and scratch HOME.
+& (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $Root 'tests/finish-claude-self-test.ps1') -Root $Root -Output (Join-Path $Root ('home-later-connect-'+[Guid]::NewGuid().ToString('N')))
+if ($LASTEXITCODE -ne 0) { throw 'LATER_CONNECT_NATIVE_SUITE_FAILED' }
 $source=if(Test-Path (Join-Path $Root 'source\setup-exe')){Join-Path $Root 'source\setup-exe'}else{Join-Path $Root 'machine-prep\setup-exe'}
 & (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $Root 'tests/open-brain-self-test.ps1') -Root $Root -Output (Join-Path $Root ('home-open-brain-'+[Guid]::NewGuid().ToString('N')))
 if ($LASTEXITCODE -ne 0) { throw 'OPEN_BRAIN_SUITE_FAILED' }
+& (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $Root 'tests/consolehelp-native-self-test.ps1') -Root $Root -Output (Join-Path $Root ('home-consolehelp-'+[Guid]::NewGuid().ToString('N')))
+if ($LASTEXITCODE -ne 0) { throw 'CONSOLEHELP_NATIVE_SUITE_FAILED' }
 # Run proxy selection and fake transport in a fresh process; no host proxy settings are read.
 & (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $Root 'tests/proxy-native-self-test.ps1') -Root $Root -Output (Join-Path $Root ('home-proxy-'+[Guid]::NewGuid().ToString('N')))
 if ($LASTEXITCODE -ne 0) { throw 'PROXY_NATIVE_SUITE_FAILED' }
@@ -37,6 +42,9 @@ if ($LASTEXITCODE -ne 0) { throw 'RELAUNCH_CHOICES_SUITE_FAILED' }
 if ($LASTEXITCODE -ne 0) { throw 'MASKED_KEY_SUITE_FAILED' }
 & (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $Root 'tests/creation-timing-native-self-test.ps1') -Root $Root
 if ($LASTEXITCODE -ne 0) { throw 'CREATION_TIMING_SUITE_FAILED' }
+# Compile exact production DPI arithmetic without a window or WebView.
+& (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $Root 'tests/visualfit-native-self-test.ps1') -Root $Root
+if ($LASTEXITCODE -ne 0) { throw 'VISUALFIT_NATIVE_SUITE_FAILED' }
 # Native accessibility is checked through real MSAA/UIA controls without WebView or network.
 & (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $Root 'tests/uxpolish1201-native-self-test.ps1') -Root $Root -Output (Join-Path $Root ('home-uxpolish1201-'+[Guid]::NewGuid().ToString('N')))
 if ($LASTEXITCODE -ne 0) { throw 'UXPOLISH1201_NATIVE_SUITE_FAILED' }

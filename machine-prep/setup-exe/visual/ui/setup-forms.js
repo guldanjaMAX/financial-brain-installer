@@ -263,7 +263,7 @@
       fault: null, pending: null, operation: null, reconnect: waiting ? 'passkey' : null, openRequested: null,
       lease: null, nextSeq: null, heartbeat: null, work: null, engineWork: null,
       sent: false, submitted: null, folderRequest: null, outbox: null,
-      error: complete || waiting || returning ? null : provider === 'passkey' ? 'brainOpen' : 'reconnect',
+      error: complete || waiting || returning ? null : provider === 'passkey' ? 'brainOpen' : 'reconnect-' + provider,
       passkeyDeferred: complete ? false : state.passkeyDeferred, claudeAttempt: null, stageTick: state.now };
   }
 
@@ -736,7 +736,7 @@
     // A failed optional connection restores the previously checked installation.
     // Correlate before the fault guard so a lost child channel cannot erase Finish.
     if (['finish-reconnect-unavailable', 'finish-reconnect-complete'].includes(message.type) && state.finishedConnection &&
-        fields(message, { type: oneOf('finish-reconnect-unavailable', 'finish-reconnect-complete'), operation: id, provider: oneOf('claude', 'passkey') }) &&
+        fields(message, { type: oneOf('finish-reconnect-unavailable', 'finish-reconnect-complete'), operation: id, provider: oneOf('claude', 'google', 'passkey') }) &&
         message.operation === state.finishedConnection.proof.operation && message.provider === state.finishedConnection.provider &&
         (message.type !== 'finish-reconnect-complete' || (message.provider === 'passkey' && !state.finishedConnection.returning))) {
       return restoreFinish(state, { complete: message.type === 'finish-reconnect-complete' });
@@ -828,9 +828,9 @@
           { ...state, reconnect: message.provider, error: null, outbox: message };
         if (state.reconnect !== message.provider) return state;
         if (message.type === 'finish-reconnect-unavailable') return { ...state, reconnect: null, openRequested: null,
-          error: message.provider === 'passkey' ? 'brainOpen' : 'reconnect' };
-        return { ...state, view: message.provider === 'claude' ? 'connect-claude' : 'resume-review',
-          finishedConnection: ['claude', 'passkey'].includes(message.provider) ? {
+          error: message.provider === 'passkey' ? 'brainOpen' : 'reconnect-' + message.provider };
+        return { ...state, view: message.provider === 'claude' ? 'connect-claude' : message.provider === 'google' ? 'google-open' : 'resume-review',
+          finishedConnection: ['claude', 'google', 'passkey'].includes(message.provider) ? {
             provider: message.provider,
             proof: state.proof, operations: state.operations, sourceStates: state.sourceStates,
             verifiedAnswer: state.verifiedAnswer, workDone: state.workDone
@@ -1186,7 +1186,8 @@
   }
 
   const errorCopy = Object.freeze({ invalid: 'Check the fields and choose an available option.',
-    reconnect: 'Setup could not reopen this connection. Try again or use Get help.',
+    'reconnect-google': 'Google did not finish connecting. Try Connect Google again or use Get help.',
+    'reconnect-claude': 'Claude did not finish connecting. Try Connect Claude again or use Get help.',
     brainOpen: 'Setup could not open your Brain. Try again to finish passkey setup, or use Get help.',
     stale: 'This choice has changed. Review the current question.', folder: 'Choose one readable business folder or add files later.',
     name: 'Enter a Brain name of 1–128 characters.', slug: 'Enter a short name using 2–41 lowercase letters, digits or hyphens.',
@@ -1394,6 +1395,7 @@
       body = (state.proof.type === 'installation-finish' ? facts([['Brain address', state.proof.hostname]]) + installationSummary(state.proof) :
         sourceSummary(state, state.proof.hostname)) + (model ? text(`Answers: ${modelLabels[model]}` +
         (model === 'built-in' ? ' (you can switch to Claude in Settings)' : ''), 'form-support') : '');
+      if (state.proof.google === 'verified') body += text('Your selected Google email, calendar and files are loading in the background.', 'detail');
       if (connections.length || state.passkeyDeferred) {
         finishItems = '<section class="finish-connections handoff-guide" aria-labelledby="finish-connections-title">' +
           '<h2 id="finish-connections-title">Still to do</h2>' +
@@ -1456,7 +1458,8 @@
       `${body}${finishNext}${preworkPanel(state)}${support ? `<div class="step-links">${support}</div>` : ''}` +
       `<p id="submission-status" class="detail" role="status">${escape(submissionStatus(state))}</p>`, visual,
       finishItems ? 'Remaining setup' : 'What you’ll see');
-    return activeWork ? `<div class="work-page">${content}</div>` : content;
+    return activeWork ? `<div class="work-page">${content}</div>` :
+      key === 'finish' ? `<div class="finish-page">${content}</div>` : content;
   }
 
   function screenFrame(content, visual, label = 'What you’ll see') {

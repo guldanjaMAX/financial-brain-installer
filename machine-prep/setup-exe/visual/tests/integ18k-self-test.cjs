@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto');
 const root = process.env.INSTALLER_REVIEW_ROOT || path.resolve(__dirname, '..');
 const read = file => fs.readFileSync(path.join(root, file), 'utf8');
+const {assertKitPackageIdentity}=require('./kit-package-contract.cjs');
 const sha = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
 test('capacity uses 2 GB TEMP and 6 GB install, with additive same-volume allowance', () => {
   const source = read('source/setup-exe/SetupHelp.cs');
@@ -28,8 +29,8 @@ test('capacity uses 2 GB TEMP and 6 GB install, with additive same-volume allowa
   assert.equal(temp, 2000000000); assert.equal(install, 6000000000);
 });
 test('actual supplied kit bytes, accepted source hashes and fixtures agree before MAIN repins', () => {
-  const kit = process.env.RESUME_SOURCES_KIT, original = process.env.INTEG18K_BASE_START;
-  assert.ok(kit && original, 'explicit kit and original start paths required');
+  const kit = process.env.RESUME_SOURCES_KIT;
+  assert.ok(kit, 'explicit kit path required');
   const hooks = JSON.parse(read('source/setup-exe/engine-hooks.json')).files;
   let reached = 0;
   for (const name of ['start.ps1', 'steps.ps1']) {
@@ -40,8 +41,7 @@ test('actual supplied kit bytes, accepted source hashes and fixtures agree befor
     assert.equal(bytes.toString().replace(/\r\n/g, '').includes('\n'), false);
   }
   assert.equal(reached, 2);
-  assert.deepEqual(fs.readFileSync(path.join(kit, 'start.ps1')), fs.readFileSync(original),
-    'the entire start source, including every package pin and file-count check, is unchanged');
+  assertKitPackageIdentity(fs.readFileSync(path.join(kit, 'start.ps1')));
 });
 test('both storage and deferred passkey companions survive the merged inventories', () => {
   const rows = JSON.parse(read('ci/copy-map.json')).files;

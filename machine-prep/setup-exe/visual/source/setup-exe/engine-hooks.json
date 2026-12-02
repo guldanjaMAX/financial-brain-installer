@@ -2,7 +2,7 @@
   "schema": 1,
   "files": {
     "setup.ps1": {
-      "sha256": "01e7675cbef5d2ba8e0cc438ec990a290e90615f6e1bf3e33e19bc2e00fce017",
+      "sha256": "ac647ca5bff9f7b6dab1c3b05ce7232ff92ebae109e7abbd2acd35d6475f2260",
       "hooks": [
         {
           "id": "claude-status",
@@ -105,7 +105,7 @@
       ]
     },
     "start.ps1": {
-      "sha256": "248b1cce7a3c511e92207834da99306d28bcbad3b6c95820a7256b56dbf64569",
+      "sha256": "b97977ac369b1c1008a1a4b1aa7130825421f6bbe1879cb0a7b66896f08bc79f",
       "hooks": [
         {
           "id": "resume-passkey-after-creation",
@@ -167,7 +167,7 @@
       "legacySha256": "126a05a893bd54c3c2f58893df6f5d627a339b7d0f7245ceed672f48ca4d89a0"
     },
     "steps.ps1": {
-      "sha256": "bdf0aa0d28d5a9ba755b3f6176d96561714fc9b3a30352ef8e2af098bf48583a",
+      "sha256": "ffd3c05ba55400c53bcc17d2126d865f69cfd56483d5693daa6903c2e4c6ffc1",
       "hooks": [
         {
           "id": "claude-answer-setup",
@@ -244,7 +244,7 @@
           "kind": "after",
           "anchor": "        Save-Stage 'GOOGLE-CONNECTED.txt'",
           "code": "        $null=Write-VisualEvent 'google' 'google'",
-          "count": 2
+          "count": 3
         },
         {
           "id": "claude-complete",

@@ -33,6 +33,7 @@ function Check([bool]$Value,[string]$Name) {
 function Get-RunResume { throw 'FORBIDDEN_SAVED_CHECKPOINT_REVALIDATION' }
 function Resume-Preparation { throw 'FORBIDDEN_PREPARATION' }
 function Read-SetupSavedState { throw 'FORBIDDEN_CREATION_CHECKPOINT_VALIDATION' }
+$script:LegacyReconnect=${function:Restore-VisualReconnectCreation}
 function Restore-VisualReconnectCreation { throw 'FORBIDDEN_CREATION_STATUS' }
 function Invoke-NumberedStage { throw 'FORBIDDEN_NUMBERED_STAGE' }
 function Invoke-NumberedFlow { throw 'FORBIDDEN_NUMBERED_FLOW' }
@@ -40,6 +41,7 @@ function Invoke-BrainCommand { throw 'FORBIDDEN_BRAIN_CLI' }
 function Invoke-SetupCommand { throw 'FORBIDDEN_SETUP_CLI' }
 function Start-RemainingFirstFiles { throw 'FORBIDDEN_BACKGROUND_INGEST' }
 function Start-Process { throw 'FORBIDDEN_PROCESS' }
+function Get-VisualGoogleClient($Folder) { $script:GoogleClientChecks++;return (Join-Path $Folder 'fixture-client.json') }
 function Find-Claude { return 'fixture-claude-never-executed' }
 function Write-VisualEvent([string]$Id) { $script:Calls+=@('event:'+ $Id) }
 function Get-SetupScopeDigest { return 'c'*64 }
@@ -68,6 +70,17 @@ function Invoke-SetupControlChild($Node,$Arguments) {
         'connection' {
             if ($script:Mode -ceq 'connection-failed') { throw 'FIXTURE_CONNECTION_FAILED' }
             return ConvertTo-SetupCanonical @{status=$script:Connection;reason='claude-connection-pending';manifestIdentity=$script:Identity.manifestIdentity}
+        }
+        'google' {
+            Check ($request.input.scopes -ceq 'drive,gmail,calendar' -and
+                $request.input.clientPath -ceq (Join-Path $script:Run 'fixture-client.json') -and
+                $request.input.clientDigest -ceq $script:Pins['google-desktop-client.json']) 'google-client-and-scope-binding'
+            if ($script:Mode -ceq 'google-failed') { throw 'FIXTURE_GOOGLE_FAILED' }
+            $digest=if ($script:Mode -ceq 'google-wrong-receipt') { 'd'*64 } else { $script:Identity.manifestIdentity }
+            $scopes=if ($script:Mode -ceq 'google-wrong-scopes') { 'drive' } else { 'drive,gmail,calendar' }
+            $status=if ($script:Mode -cin @('google-later','google-wrong-receipt')) { 'pending' } else { 'verified' }
+            if ($status -ceq 'verified') { return ConvertTo-SetupCanonical @{status=$status;scopes=$scopes} }
+            return ConvertTo-SetupCanonical @{status=$status;reason='google-connection-pending';scopes=$scopes;manifestIdentity=$digest}
         }
         'stage-status' {
             Check ($request.input.stage -ceq 'journey') 'only-journey-status'
@@ -107,7 +120,7 @@ Save-Stage 'NUMBER-2-DONE.txt'
 $savedReader=${function:Read-SetupSavedState}
 function Read-SetupSavedState { return @{identity=$script:Identity;choices=@{revision=7};choicesDigest=('c'*64)} }
 $script:SetupSavedChoices=$null;$script:SerializerInputs=0;$legacyFailure=$null
-try { Restore-VisualReconnectCreation } catch { $legacyFailure=$_ }
+try { & $script:LegacyReconnect } catch { $legacyFailure=$_ }
 Check ($script:Plans -eq 1 -and $script:SerializerInputs -eq 1 -and $script:Calls.Count -eq 0 -and
     $null -ne $legacyFailure -and $legacyFailure.FullyQualifiedErrorId -match 'PropertyNotFoundStrict') 'legacy-reconnect-reaches-real-null-revision-before-product-child'
 ${function:Read-SetupSavedState}=$savedReader
@@ -148,6 +161,42 @@ Invoke-FinishedSetupFlow -ConnectClaude
 Check ($script:Plans -eq 1 -and $script:Calls -ccontains 'connection' -and
     (Read-FinishedSetupContext (Join-Path $script:Run 'SETUP-FINISHED.json')).revision -eq 7) 'old-finish-upgrades-without-checkpoint-revalidation'
 
+# Google must reach only its actual connection helper and the finish projection.
+# The real serializer is retained; the product child (browser/token boundary) is inert.
+foreach ($mode in @('success','google-later','google-failed','google-wrong-receipt','google-wrong-scopes')) {
+    New-FinishedRun;$script:Mode=$mode;$script:GoogleClientChecks=0
+    $env:BRAIN_SETUP_RECONNECT='google'
+    Remove-Item -LiteralPath (Join-Path $script:Run 'GOOGLE-CONNECTED.txt')
+    $before=Snapshot;$code='OK'
+    try { Invoke-FinishedSetupFlow -ConnectGoogle } catch { $code=$_.Exception.Message }
+    $expected=switch ($mode) {
+        'google-failed' { 'FIXTURE_GOOGLE_FAILED' }
+        { $_ -cin @('google-wrong-receipt','google-wrong-scopes') } { 'GOOGLE_CONNECT_FAILED' }
+        default { 'OK' }
+    }
+    Check ($script:Plans -eq 1 -and $script:GoogleClientChecks -eq 1 -and $code -ceq $expected -and
+        $script:Calls -ccontains 'google' -and $script:Readiness -eq 0) ('google-real-helper-reached-'+$mode)
+    $after=Snapshot
+    if ($mode -ceq 'success') {
+        Check (Test-Path -LiteralPath (Join-Path $script:Run 'GOOGLE-CONNECTED.txt')) 'google-success-marker-only-after-bound-receipt'
+        Remove-Item -LiteralPath (Join-Path $script:Run 'GOOGLE-CONNECTED.txt')
+    } else {
+        Check (-not (Test-Path -LiteralPath (Join-Path $script:Run 'GOOGLE-CONNECTED.txt'))) ('google-no-false-success-'+$mode)
+    }
+    Check ((Snapshot) -ceq $before -and ($script:Calls -join ',') -notmatch 'create|prepare|smoke|connection|model|passkey') ('google-preserves-finished-state-'+$mode)
+}
+New-FinishedRun;$script:Mode='success';$env:BRAIN_SETUP_RECONNECT='google';$env:BRAIN_SETUP_RECONNECT_HOST='other.example.invalid'
+$script:GoogleClientChecks=0;$before=Snapshot;$code='OK'
+try { Invoke-FinishedSetupFlow -ConnectGoogle } catch { $code=$_.Exception.Message }
+Check ($script:Plans -eq 1 -and $script:GoogleClientChecks -eq 0 -and $script:Calls.Count -eq 0 -and
+    $code -ceq 'FINAL_HOST_UNPROVEN' -and (Snapshot) -ceq $before) 'google-wrong-target-reached-before-connection'
+New-FinishedRun -WithoutContext;$script:Mode='success';$env:BRAIN_SETUP_RECONNECT='google'
+$saved=@{identity=$script:Identity;choices=@{revision=7};arguments=@('setup',$script:Manifest,'--cloudflare-callback','--cloudflare-account','create')}
+[IO.File]::WriteAllText((Join-Path $script:Run 'CREATE-STARTED.json'),(ConvertTo-SetupCanonical $saved),$script:Utf8)
+Invoke-FinishedSetupFlow -ConnectGoogle
+Check ($script:Plans -eq 1 -and $script:Calls -ccontains 'google' -and $script:Readiness -eq 0 -and
+    (Read-FinishedSetupContext (Join-Path $script:Run 'SETUP-FINISHED.json')).revision -eq 7) 'google-old-finish-upgrades-without-revalidation'
+
 # Compile the real native optional-action methods against inert adapters. This
 # reaches lifecycle ownership, failure isolation, capability retention and retry.
 $hostSource=[IO.File]::ReadAllText((Join-Path $Root 'source/setup-exe/VisualHost.cs'))
@@ -173,4 +222,6 @@ $engineType=[FinishClaudeHostProbe].Assembly.GetType('EngineSession')
 $engineType.GetField('SystemPowerShell',[Reflection.BindingFlags]'Static,Public').SetValue($null,(Join-Path $hostRoot 'powershell-fixture'))
 $hostChecks=[FinishClaudeHostProbe]::Run($hostRoot)
 Check ($hostChecks -eq 20) 'real-native-start-recover-and-ownership-20-decisions'
+$googleHostChecks=[FinishClaudeHostProbe]::RunGoogle($hostRoot)
+Check ($googleHostChecks -eq 20) 'real-native-google-start-recover-and-ownership-20-decisions'
 Write-Host ('SUMMARY '+$script:Checks+'/'+$script:Checks+' offline assertions; real context, serializer and finished-flow functions; no external process')

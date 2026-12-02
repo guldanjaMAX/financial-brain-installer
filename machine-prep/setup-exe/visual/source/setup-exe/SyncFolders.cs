@@ -160,6 +160,25 @@ internal static class SyncFolders
           catch (UnauthorizedAccessException) { return null; }
     }
 
+    // Recheck local signed-in account metadata when clicked; a stale environment
+    // root or an installed OneDrive executable alone is not a signed-in account.
+    internal static string[] PickerRoots(string service, string[] roots,
+        Func<string, string, string> setting = null)
+    {
+        if (service != "onedrive") return roots;
+        if (setting == null) setting = ReadSetting;
+        var accounts = new[] { "Personal" }.Concat(Enumerable.Range(1, 9).Select(index => "Business" + index));
+        var signedIn = new List<string>();
+        foreach (string account in accounts) {
+            string key = User + @"Microsoft\OneDrive\Accounts\" + account;
+            if (String.IsNullOrWhiteSpace(setting(key, "UserEmail"))) continue;
+            string folder = LocalPath(setting(key, "UserFolder"));
+            if (folder != null && FolderSelection.IsDirectoryPath(folder)) signedIn.Add(folder);
+        }
+        var available = roots.Where(root => signedIn.Contains(root, StringComparer.OrdinalIgnoreCase)).ToArray();
+        return available.Length == 0 ? null : available;
+    }
+
     internal static string SelectChild(string path, IEnumerable<string> roots)
     {
         string full = LocalPath(path);

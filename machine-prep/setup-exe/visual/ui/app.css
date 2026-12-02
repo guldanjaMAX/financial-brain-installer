@@ -49,13 +49,13 @@ button:disabled, fieldset:disabled button { cursor: default; }
 .secure svg { color: var(--accent); flex: none; }
 .setup-progress {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 23rem);
+  grid-template-columns: minmax(0, 1fr);
   align-items: center;
   gap: var(--space-2) var(--space-4);
   padding-block-start: var(--space-2);
 }
 .layout { padding-block: var(--space-3) var(--space-2); }
-.phases { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-3); list-style: none; padding: 0; margin: 0; }
+.phases { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-1) var(--space-3); list-style: none; padding: 0; margin: 0; }
 .phase { display: flex; align-items: center; gap: var(--space-1); color: var(--muted); }
 .phase.active { color: #17213b; font-weight: 650; }
 .phase-circle { inline-size: var(--space-3); block-size: var(--space-3); display: grid; place-items: center; border: 1px solid var(--control-line); border-radius: 50%; flex: none; }
@@ -225,6 +225,7 @@ footer { border-top: 1px solid var(--line); padding-block-end: var(--space-1); c
 .model-links > details[open] { flex-basis: 100%; }
 .defer-answers summary { color: var(--muted); }
 @media (min-width: 62rem) {
+  .setup-progress { grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); }
   .screen-frame:has(> .handoff-visual) { display: grid; grid-template-columns: minmax(0, 1fr) minmax(29rem, var(--guide)); gap: var(--space-4); align-items: start; }
   .handoff-visual { margin-block-start: 0; }
   .choice-grid { grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); }
@@ -319,17 +320,20 @@ footer { border-top: 1px solid var(--line); padding-block-end: var(--space-1); c
   .popup-loops img { block-size: 200px; }
 }
 
-/* Engine work uses the same white, compact typography as the approved v13 page. */
-body:has(.work-page) { background: #fff; --muted: #667085; }
+/* Working and finish share v13's calm, single-column card. Natural document
+   flow keeps long/revealed content reachable without a second scroll region. */
+body:has(.work-page, .finish-page) { background: #fff; --muted: #475467; }
+.work-page, .finish-page { padding: 24px 28px; border: 1px solid var(--line); border-radius: 18px; background: #fff; }
+.work-page .screen-content, .finish-page .screen-content { max-inline-size: none; }
 .work-page .actor { font-size: 16px; letter-spacing: .09em; }
 .work-page .step-time { font-size: 16px; }
-.work-page h1 { font-size: 30px; letter-spacing: -.033em; margin-block: 12px 10px; }
+.work-page h1 { font-size: 40px; line-height: 1.16; letter-spacing: -.033em; margin-block: 0 12px; }
 .work-page .essential { font-size: 16px; line-height: 1.6; max-inline-size: 44rem; }
-.work-tasks { list-style: none; margin: 16px 0; padding: 12px 16px; border: 1px solid var(--line); border-radius: 14px; background: #fff; }
-.work-task { display: flex; align-items: baseline; gap: 10px; color: var(--muted); font-size: 16px; line-height: 1.5; }
+.work-tasks { list-style: none; margin: 12px 0; padding: 0; background: #fff; }
+.work-task { display: flex; align-items: baseline; gap: 12px; color: #344054; font-size: 16px; line-height: 1.5; padding-block: 2px; }
 .work-task > span:last-child { min-inline-size: 0; overflow-wrap: anywhere; }
-.work-task + .work-task { margin-block-start: 8px; }
-.work-dot { inline-size: 18px; flex: none; color: var(--control-line); text-align: center; }
+.work-task + .work-task { margin-block-start: 4px; }
+.work-dot { inline-size: 24px; flex: none; color: #475467; text-align: center; }
 .work-task.complete .work-dot { color: var(--accent); font-weight: 700; }
 .creation-timings { min-inline-size: 0; max-inline-size: 100%; }
 .creation-timings .work-task { font-size: 16px; }
@@ -337,18 +341,25 @@ body:has(.work-page) { background: #fff; --muted: #667085; }
 .creation-timings .work-task > span:last-child { min-inline-size: 0; overflow-wrap: anywhere; }
 .work-away { font-size: 16px; line-height: 1.55; max-inline-size: 38rem; }
 .work-keep { font-size: 16px; margin-block-start: 6px; }
-#screen:has(.work-page) > .work-status { font-size: 16px; margin-block-start: 16px; }
-@media (min-width: 37rem) and (max-height: 620px) {
-  body:has(.work-page) .topbar { min-block-size: 60px; }
-  body:has(.work-page) .layout { padding-block: 16px; }
-  body:has(.work-page) .phases { gap: 12px; font-size: 16px; }
-  body:has(.work-page) .journey { font-size: 16px; }
-  body:has(.work-page) .setup-progress { grid-template-columns: 1fr auto; gap: 16px; padding-block-start: 12px; }
-  body:has(.work-page) .trust { padding-block: 10px 6px; gap: 6px 16px; }
-  body:has(.work-page) .trust li { font-size: 16px; }
-  body:has(.work-page) footer summary { min-block-size: 32px; padding-block: 6px; font-size: 16px; }
-  .work-page .work-tasks { margin-block: 12px; padding: 0; border: 0; }
-  .work-page .work-task + .work-task { margin-block-start: 6px; }
+.work-page .step-links, .finish-page .step-links { margin-block-start: 12px; }
+#screen:has(.work-page, .finish-page) > .work-status { font-size: 16px; margin-block-start: 12px; color: #344054; }
+body:has(.work-page, .finish-page) .layout { padding-block: 16px 12px; }
+body:has(.work-page, .finish-page) .trust { gap: 6px 20px; }
+.finish-page .screen-frame { display: block; }
+.finish-page .essential { font-size: 16px; line-height: 1.6; }
+.finish-page .facts { padding: 12px 16px; margin-block-start: 16px; background: var(--surface); }
+.finish-page .handoff-visual { margin-block-start: 16px; max-inline-size: none; }
+.finish-page .finish-connections { margin-block: 0; padding: 16px; }
+.finish-page .actions { margin-block-start: 12px; gap: 12px; }
+@media (max-width: 49rem) {
+  .work-page, .finish-page { padding: 20px; }
+}
+@media (max-width: 36rem) {
+  .work-page, .finish-page { padding: 20px 16px; }
+  .work-page h1, .finish-page h1 { font-size: 32px; }
+  .phase { min-inline-size: 0; align-items: start; }
+  .phase-circle { inline-size: 24px; block-size: 24px; }
+  .phases { gap: 8px; }
 }
 @media (forced-colors: active) {
   .work-tasks { border-color: CanvasText; }
