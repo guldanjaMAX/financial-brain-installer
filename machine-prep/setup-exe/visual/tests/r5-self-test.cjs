@@ -23,8 +23,8 @@ test('records sequence never loses ticks and ready requires every record stage',
  assert.ok(!ready.completed.includes('bank'));
  for(const id of ready.completed)assert.equal(ui.validate(flow,{...ready,completed:ready.completed.filter(x=>x!==id)}),false,id);
 });
-test('all 33 supported fixtures match declared completions and their current stage',()=>{
- assert.equal(states.length,33);
+test('all 38 supported fixtures match declared completions and their current stage',()=>{
+ assert.equal(states.length,38);
  for(const e of states){const s=flow.screens[e.step];assert.deepEqual(e.completed,s.previewCompleted);assert.equal(ui.validate(flow,e),true,e.step);
   if(e.step==='welcome'||e.state==='stop')continue;
   const html=ui.render(flow,e),stage=ui.stepsFor(flow,s).find(t=>t.id===s.progressStage);

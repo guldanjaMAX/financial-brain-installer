@@ -6,6 +6,11 @@ function Write-VisualDiagnosticStage([string]$Stage) {
     $script:VisualDiagnosticStage=$Stage
     Write-Host ('Engine stage '+$Stage)
 }
+function Write-VisualWorkEvent([string]$Id) {
+    # Optional display detail must never change the product's approval or result.
+    if ($Id -cnotin @('preflight','creation-plan','warm-runtime','doctor','create','sources')) { return }
+    try { $null=Write-VisualEvent $Id } catch { }
+}
 function Invoke-VisualInstalledBrainPreflight([string]$Node,[string]$Helper,[string]$Intent) {
     # Only the fresh first-Brain doorway may set aside an absent target. The
     # original product preflight still runs afterward with all its checks.
@@ -221,6 +226,7 @@ function Invoke-VisualClaudeReadiness([string]$Claude) {
     }
 }
 function Initialize-VisualWranglerCache {
+    Write-VisualWorkEvent 'warm-runtime'
     # The product's Wrangler check allows 2 minutes, but a fresh user's first npx fetch of the
     # pinned Wrangler can take longer (128 s observed on a cold PC). Fetch it once here, best effort.
     try {
@@ -235,6 +241,7 @@ function Invoke-InstallerDoctor([string]$Node,[string]$Brain,[string]$Manifest,[
     $deferredTimeoutRetries=0
     while ($true) {
         $deferred=$env:BRAIN_SETUP_CLAUDE_DEFERRED -ceq '1'
+        Write-VisualWorkEvent 'doctor'
         if (-not $deferred) { Write-VisualClaudeStatus 'doctor' 'running' }
         Write-VisualDiagnosticStage 'tools'
         $attempt=[SetupClaudeProcess]::RunInstallerToolsWithDiagnostic($Node,$Brain,$Manifest,(Get-Location).ProviderPath,$TimeoutMilliseconds,$(if (!$deferred) { Find-Claude }),$deferred)
@@ -331,13 +338,15 @@ function Write-VisualEvent([string]$Id,[string[]]$Complete=@(), [switch]$AllowPe
     if (-not (Test-VisualSession)) { return $null }
     Assert-VisualEmittable $Id
     switch -CaseSensitive ($Id) {
-        { $_ -cin @('node','git','tool-claude','kit','resume-review') } { Write-VisualDiagnosticStage 'prepare' }
+        { $_ -cin @('node','git','tool-claude','kit','resume-review','preflight','warm-runtime','doctor') } { Write-VisualDiagnosticStage 'prepare' }
+        'creation-plan' { Write-VisualDiagnosticStage 'create' }
         'create' { Write-VisualDiagnosticStage 'create' }
         'check' { Write-VisualDiagnosticStage 'create' }
         'first-check-wait' { Write-VisualDiagnosticStage 'first-files' }
         'passkey' { Write-VisualDiagnosticStage 'passkey' }
         'google' { Write-VisualDiagnosticStage 'google' }
         'connect-claude' { Write-VisualDiagnosticStage 'connection' }
+        'sources' { Write-VisualDiagnosticStage 'sources' }
         'launcher-done' { Write-VisualDiagnosticStage 'finish' }
     }
     $path=Join-Path $env:BRAIN_SETUP_SESSION 'events.jsonl'

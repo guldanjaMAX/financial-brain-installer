@@ -508,5 +508,80 @@
       "kit"
     ],
     "actions": []
+  },
+  {
+    "protocol": 1,
+    "seq": 1,
+    "id": "fixture-preflight",
+    "phase": 0,
+    "step": "preflight",
+    "minutes": null,
+    "state": "running",
+    "message": "Setup is running the product checks before creating your Brain.",
+    "completed": [
+      "tools"
+    ],
+    "actions": []
+  },
+  {
+    "protocol": 1,
+    "seq": 1,
+    "id": "fixture-creation-plan",
+    "phase": 1,
+    "step": "creation-plan",
+    "minutes": null,
+    "state": "running",
+    "message": "Setup is checking the saved setup state before continuing with Brain creation.",
+    "completed": [
+      "tools",
+      "kit"
+    ],
+    "actions": []
+  },
+  {
+    "protocol": 1,
+    "seq": 1,
+    "id": "fixture-warm-runtime",
+    "phase": 0,
+    "step": "warm-runtime",
+    "minutes": null,
+    "state": "running",
+    "message": "Setup is preparing the Cloudflare tool files. The first run can take a few minutes.",
+    "completed": [
+      "tools"
+    ],
+    "actions": []
+  },
+  {
+    "protocol": 1,
+    "seq": 1,
+    "id": "fixture-doctor",
+    "phase": 0,
+    "step": "doctor",
+    "minutes": null,
+    "state": "running",
+    "message": "Setup is checking that the required tools can work together.",
+    "completed": [
+      "tools"
+    ],
+    "actions": []
+  },
+  {
+    "protocol": 1,
+    "seq": 1,
+    "id": "fixture-sources",
+    "phase": 2,
+    "step": "sources",
+    "minutes": null,
+    "state": "running",
+    "message": "Setup is loading and checking the records you approved so they can be found in search.",
+    "completed": [
+      "tools",
+      "kit",
+      "create",
+      "google",
+      "claude"
+    ],
+    "actions": []
   }
 ]

@@ -91,20 +91,25 @@ test('Windows approval and passkey preflight include pictures without fake OS co
     assert.doesNotMatch(d.render(),/data-action="(?:yes|run-anyway|enter-pin)"/);
   }
 });
-test('browser waiting status updates through the real page clock and heartbeat',()=>{
+test('browser elapsed and internal heartbeat update while YOUR TURN wording stays calm',()=>{
   const nodes=new Map(),sent=[];let receive,clockTick,now=0;
   const get=id=>{if(!nodes.has(id))nodes.set(id,{innerHTML:'',textContent:'',hidden:true,focus(){},addEventListener(){},querySelector(){return null;},querySelectorAll(){return [];}});return nodes.get(id);};
   const document={getElementById:get,addEventListener(){}};
   const webview={postMessage:m=>sent.push(m),addEventListener:(name,fn)=>{receive=fn;}};
   const app=require(path.join(root,'ui/app.js'));
-  app.bindPage({document,webview,forms,crypto:{},clock:()=>now,interval:fn=>{clockTick=fn;},FormData:Map});
+  const observed=[];
+  const timedForms={...forms,timing(state,screen){observed.push(forms.timing(state));return forms.timing(state,screen);}};
+  app.bindPage({document,webview,forms:timedForms,crypto:{},clock:()=>now,interval:fn=>{clockTick=fn;},FormData:Map});
   const d=drive(); // Reuse the production boot shape, not its state.
   receive({data:{...d.state.boot,flow}});receive({data:wire('hello-ack',{build:'fixture-build',catalog:digest(6),nextSeq:1})});
   clockTick();receive({data:{type:'view',run,key:'google-open',workTick:1}});
   receive({data:wire('operation-open',{seq:1,request,operation,provider:'google',binding,mode:'browser'})});
   receive({data:wire('heartbeat',{tick:1})});now=2000;clockTick();
-  assert.match(get('provider-live').textContent,/responding/);assert.match(get('provider-elapsed').textContent,/2 sec/);
-  now=17000;clockTick();assert.match(get('provider-live').textContent,/out of date/);
+  assert.match(observed.at(-1).liveness,/responding/);
+  assert.equal(get('provider-live').textContent,'Waiting for the provider to confirm this attempt.');
+  assert.match(get('provider-elapsed').textContent,/2 sec/);
+  now=17000;clockTick();assert.match(observed.at(-1).liveness,/out of date/);
+  assert.equal(get('liveness').textContent,'');assert.match(get('provider-elapsed').textContent,/17 sec/);
   assert.equal(sent.filter(m=>m.type==='ui-ready').length,1,'handshake decision point reached');
 });
 test('native browser path keeps the WebView status visible and gates native recovery by attempt',()=>{

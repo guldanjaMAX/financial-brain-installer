@@ -69,6 +69,49 @@
     'invalid', 'offline', 'setup-paused', 'timed-out', 'unavailable', 'unverified', 'callback-port-in-use', 'wrong-account');
   const wireStage = oneOf('setup', 'tools', 'choices', 'claude', 'doctor', 'cloudflare', 'creation', 'smoke', 'passkey',
     'model', 'google', 'connection', 'sources', 'answer', 'help', 'recovery');
+  // Display facts only. These never approve an action or mark the installation done.
+  const workSteps = oneOf('prepare', 'node', 'git', 'tool-claude', 'kit', 'preflight', 'warm-runtime', 'doctor',
+    'cloudflare', 'cloudflare-plan', 'creation-plan', 'create', 'check', 'first-files', 'passkey', 'model',
+    'google', 'connect-claude', 'sources', 'answer', 'resume-review');
+  const workStatusSteps = Object.freeze({ setup: 'prepare', tools: 'doctor', doctor: 'doctor',
+    claude: 'doctor', cloudflare: 'cloudflare', creation: 'create', smoke: 'check', passkey: 'passkey',
+    model: 'model', google: 'google', connection: 'connect-claude', sources: 'sources', answer: 'answer', recovery: 'resume-review' });
+  const workMarks = oneOf('tools', 'kit', 'doctor', 'cloudflare', 'create', 'smoke', 'google', 'claude', 'sources', 'answer');
+  const workGroups = Object.freeze({
+    preparation: [['tools', 'Required tools prepared'], ['kit', 'Setup files checked'], ['doctor', 'Tools check passed']],
+    creation: [['cloudflare', 'Cloudflare sign-in checked'], ['create', 'Brain creation checked'], ['smoke', 'Test note checked']],
+    connections: [['google', 'Google connection checked'], ['claude', 'Claude connection checked']],
+    files: [['sources', 'Approved records checked'], ['answer', 'First answer checked']]
+  });
+  function setWork(state, step, completed = [], restart = false) {
+    if (!workSteps(step)) return state;
+    const workDone = [...new Set([...(state.workDone ?? []), ...completed.filter(workMarks)])];
+    const current = state.engineWork;
+    return { ...state, workDone, engineWork: current?.step === step && !restart ? current :
+      { step, startedAt: state.now } };
+  }
+  function workScreen(state, catalogue) {
+    if (state.fault || state.pending || state.operation ||
+        !['opening', 'working', 'foreground-return', 'prepare', 'create', 'check', 'first-files', 'resume-review',
+          'source-status', 'background', 'await-answer', 'resumed', 'model-wait', 'claude-checking'].includes(viewKey(state))) return null;
+    const fallback = { prepare: 'prepare', create: 'create', check: 'check', 'first-files': 'first-files',
+      'resume-review': 'resume-review', 'claude-checking': 'doctor' }[state.view];
+    if (state.view === 'model-wait' && ['verified', 'deferred', 'failed'].includes(state.modelState)) return null;
+    const explicit = { 'source-status': 'sources', background: 'sources', 'await-answer': 'answer' }[state.view];
+    return catalogue?.workScreens?.[explicit ?? state.engineWork?.step ?? fallback] ?? null;
+  }
+  function workMarkup(state, screen) {
+    const tasks = workGroups[screen.taskGroup];
+    const marks = state.workDone ?? [];
+    const list = tasks ? '<ul class="work-tasks" aria-label="Reported setup checks">' + tasks.map(([key, text]) => {
+      const done = marks.includes(key);
+      return `<li class="work-task${done ? ' complete' : ''}"><span class="work-dot" aria-hidden="true">${done ? '✓' : '○'}</span>` +
+        `<span>${escape(text)}<span class="sr-only">${done ? ' — completed' : ' — not yet confirmed'}</span></span></li>`;
+    }).join('') + '</ul>' : '';
+    return list + (screen.maxMinutes > 2 ?
+      '<p class="work-away">You can step away. Setup keeps going and shows your next step here.</p>' : '') +
+      '<p class="work-keep detail">Keep this window open.</p>';
+  }
   const rules = Object.freeze({
     'setup.welcome': [scope, approve],
     'windows.ready': [{ tool: oneOf('node', 'git'), publisherVerified: bool }, approve],
@@ -131,6 +174,7 @@
     return {
       boot: null, pending: null, sent: false, outbox: null, fault: null, error: null,
       lease: null, nextSeq: null, view: 'opening', stageTick: null, now: null, heartbeat: null, work: null,
+      engineWork: null, workDone: [],
       collection: null, retryDraft: null, folderServices: [], folderRequest: null, selectedFolder: null, approvedChoices: null, approvedReview: null,
       account: null, paid: null, cloudflareIssue: null, openRequested: null, operation: null, proof: null, reconnect: null,
       sourceStates: [], disclosures: [], operations: [], help: null, helpHistory: [], assisted: false,
@@ -272,7 +316,8 @@
         if (submitted.action === 'switch') next = { ...next, account: null, paid: null, cloudflareIssue: 'wrong-account' };
         break;
       case 'answer.check':
-        if (submitted.action === 'matched') next = { ...next, verifiedAnswer: pending.context.answerReceipt };
+        if (submitted.action === 'matched') next = { ...next, verifiedAnswer: pending.context.answerReceipt,
+          workDone: [...new Set([...(next.workDone ?? []), 'answer'])] };
         break;
       case 'passkey.choice':
         next = { ...next, passkeyDeferred: submitted.action === 'later' };
@@ -290,6 +335,13 @@
       }
       default: break;
     }
+    // The next automatic phase starts after consent, excluding time spent answering.
+    const following = { 'creation.approve': 'create', 'smoke.approve': 'check',
+      'cloudflare.account': 'cloudflare-plan', 'cloudflare.paid': 'creation-plan',
+      'model.choice': 'model', 'google.choice': 'google', 'connection.preview': 'connect-claude',
+      'connection.replace': 'connect-claude', 'source.review': 'sources' }[pending.key];
+    if (following && !['edit', 'switch', 'later', 'skip', 'page'].includes(submitted.action))
+      next = setWork(next, following, [], true);
     return next;
   }
 
@@ -432,7 +484,10 @@
       case 'sources': {
         if (!fields(message, { type: oneOf('sources'), run: id, states: arrayOf(sourceState, 4, 1) }) ||
             new Set(message.states.map(item => item.sourceId)).size !== message.states.length) return pause(state);
-        return { ...state, sourceStates: snapshot(message.states) };
+        const update = { ...state, sourceStates: snapshot(message.states) };
+        const selected = message.states.filter(item => item.selected);
+        return selected.length && selected.every(item => item.phase === 'checked') ?
+          setWork(update, 'sources', ['sources']) : update;
       }
       case 'answer-preview': {
         if (!fields(message, { type: oneOf('answer-preview'), run: id, binding: digest, answerReceipt: id, sourceReceipt: id,
@@ -470,7 +525,16 @@
       state: oneOf('running', 'waiting', 'verified', 'paused', 'failed'), reason: wireReason, workTick: tick })) return pause(state);
     if (state.work && (message.workTick < state.work.workTick || message.workTick === state.work.workTick &&
         (message.operation !== 'doctor' || state.work.operation === 'doctor' && state.work.state === message.state))) return state;
-    const update = { ...state, work: { ...message, seenAt: state.now ?? 0 } };
+    let update = { ...state, work: { ...message, seenAt: state.now ?? 0 } };
+    const step = workStatusSteps[message.operation];
+    if (step && message.state === 'running') update = setWork(update, step);
+    if (step && message.state === 'verified') {
+      const marks = { creation: 'create', smoke: 'smoke', connection: 'claude', claude: null,
+        tools: 'doctor', recovery: null };
+      const mark = Object.hasOwn(marks, message.operation) ? marks[message.operation] : message.operation;
+      update = setWork(update, message.operation === 'creation' ? 'check' : update.engineWork?.step ?? step,
+        workMarks(mark) ? [mark] : []);
+    }
     if (message.operation === 'model') {
       if (message.state === 'paused' && message.reason === 'setup-paused') return { ...update, modelState: 'deferred' };
       if (message.state === 'verified') return { ...update, modelState: 'verified',
@@ -507,12 +571,13 @@
     if (!active || active.request !== message.request || active.operation !== message.operation || active.binding !== message.binding) return state;
     const verified = message.result === 'verified';
     const signedIn = verified && active.view === 'claude';
-    return { ...state, operation: null, openRequested: null, providerFeedback: null, lastSeq: active.seq, stageTick: state.now,
+    const returned = { ...state, operation: null, openRequested: null, providerFeedback: null, lastSeq: active.seq, stageTick: state.now,
       view: signedIn ? 'claude-signed-in' : active.view === 'claude' ? 'working' : verified ? 'foreground-return' : 'provider-paused', reason: message.reason,
       claudeAttempt: null, claudeActionSent: false, claudeSignedIn: active.view === 'claude' ? signedIn : state.claudeSignedIn,
       cloudflareIssue: active.view === 'cloudflare' && !verified ?
         (message.result === 'expired' ? 'timed-out' : message.reason) : state.cloudflareIssue,
       googleCancelled: active.provider === 'google' ? message.result === 'cancelled' : state.googleCancelled };
+    return verified && active.view === 'cloudflare' ? setWork(returned, 'cloudflare', ['cloudflare'], true) : returned;
   }
 
   function control(state, message) {
@@ -555,12 +620,20 @@
     }
     if (message.type === 'clock' && fields(message, { type: oneOf('clock'), now: tick })) {
       return state.now !== null && message.now <= state.now ? state :
-        { ...state, now: message.now, stageTick: state.stageTick ?? message.now };
+        { ...state, now: message.now, stageTick: state.stageTick ?? message.now,
+          engineWork: state.engineWork && state.engineWork.startedAt === null ?
+            { ...state.engineWork, startedAt: message.now } : state.engineWork };
     }
     if (message.type === 'assisted' && fields(message, { type: oneOf('assisted'), value: bool })) return { ...state, assisted: message.value };
     if (!state.boot) return pause(state);
     if (['show-help', 'close-help', 'help-send', 'help-result', 'help-copy', 'help-copy-result'].includes(message.type)) return help(state, message);
     if (state.fault) return state;
+    if (message.type === 'engine-progress') {
+      // app.js sends this only after validating the real, ordered v1 event.
+      if (!fields(message, { type: oneOf('engine-progress'), step: workSteps,
+        completed: arrayOf(oneOf('tools', 'kit', 'create', 'google', 'claude'), 5) })) return state;
+      return setWork(state, message.step, message.completed);
+    }
     if (message.type === 'prework-offer') return preworkOffer(state, message);
     if (message.type === 'prework-action') {
       if (!fields(message, { type: oneOf('prework-action'), run: id, scope: id, request: id, action: preworkAction }) ||
@@ -624,7 +697,8 @@
         if (message.type === 'finish-reconnect-unavailable') return { ...state, reconnect: null, error: 'reconnect' };
         return { ...state, view: 'resume-review', proof: null, verifiedAnswer: null, sourceStates: [],
           reconnect: null, openRequested: null, operations: [], claudeAttempt: null, claudeSignedIn: false,
-          lease: null, nextSeq: null, heartbeat: null, work: null, stageTick: state.now };
+          lease: null, nextSeq: null, heartbeat: null, work: null, stageTick: state.now, engineWork: null,
+          workDone: (state.workDone ?? []).filter(mark => ![message.provider, 'sources', 'answer'].includes(mark)) };
       case 'cloudflare-upgrade':
       case 'cloudflare-upgrade-unavailable':
         if (!exact(message, 'type', 'request') || state.pending?.key !== 'cloudflare.paid' ||
@@ -742,8 +816,7 @@
   const group = (legend, content) => `<fieldset><legend>${escape(legend)}</legend>${content}</fieldset>`;
   function providerStatus(state) {
     if (!state.operation) return '';
-    const live = timing(state).liveness;
-    return `${live || 'Waiting for Setup to respond'}. Waiting for the provider to confirm this attempt.`;
+    return 'Waiting for the provider to confirm this attempt.';
   }
 
   function providerWait(state) {
@@ -856,7 +929,7 @@
 
   const changeLabels = Object.freeze({ add: 'Add', update: 'Update', replace: 'Replace', unchanged: 'Keep', remove: 'Remove' });
   const formatRange = (from, through) => from && through ? `${from} to ${through}` :
-    from ? `From ${from}` : through ? `Through ${through}` : 'Date coverage unavailable';
+    from ? `From ${from}` : through ? `Through ${through}` : 'Dates will be checked when records load';
 
   function answerPreview(proof) {
     if (!proof || proof.kind !== 'answer') return text('Setup is waiting for the checked answer and its source.');
@@ -946,7 +1019,10 @@
       case 'connection.preview': case 'connection.replace': return context.summary.length ? facts(context.summary.map(change =>
         [changeLabels[change.changeKind], change.targetLabel])) : text('Setup listed no local changes for this connection.');
       case 'source.review': return facts([
-        ['Source', sources[context.sourceId]], ['Records and dates', `${context.count ?? 'Count unavailable'} · ${formatRange(context.from, context.through)}`],
+        ['Source', sources[context.sourceId]], [context.count === null ? 'Records to add' : 'Records and dates',
+          context.count === null ? (context.sourceId === 'folder' ?
+            `Your chosen folder${state.selectedFolder ? ` ${state.selectedFolder.label}` : ''} and its subfolders` :
+            `Your approved ${sources[context.sourceId]} records`) : `${context.count} · ${formatRange(context.from, context.through)}`],
         ['Scope', getDisclosure(state, context.scopeDigest)], ['Expected usage', getDisclosure(state, context.costRevision)]
       ]);
       case 'answer.check': return answerPreview(state.proof);
@@ -1047,7 +1123,8 @@
           action === 'reviewed-continue' && !canAct(state, action, true)) return false;
       return !(action === 'approve' && key === 'windows.ready' && !state.pending.context.publisherVerified);
     });
-    const primary = key === 'model.choice' ? 'submit' :
+    const primary = ['passkey.choice', 'google.choice', 'claude.checkup'].includes(key) ? 'open' :
+      key === 'model.choice' ? 'submit' :
       key === 'folder.select' ? (eligible.some(([action]) => action === 'include') ? 'include' : 'select') :
       key === 'windows.ready' && !state.pending.context.publisherVerified ? null : eligible[0]?.[0];
     const buttons = eligible.filter(([action]) => key !== 'model.choice' || action !== 'skip').map(([action, title]) => {
@@ -1088,15 +1165,19 @@
     if (state.fault === 'protocol') return 'Setup could not verify its current question.';
     if (key === 'doctor.action') return doctorCopy(state, state.pending.context).instruction;
     if (state.assisted && /^(?:claude|cloudflare|google|plan-|model[.-]|passkey)/.test(key))
-      return 'Pause sharing and remote control before private approvals, then return here.';
+      return 'If you are sharing your screen, type passwords privately. Everything else is fine to share.';
     return screen.now;
   }
 
   function render(state, catalogue) {
     const key = viewKey(state);
     let screen = Object.hasOwn(catalogue, key) ? catalogue[key] : catalogue.paused;
+    const activeWork = workScreen(state, catalogue);
+    if (activeWork) screen = activeWork;
+    if (activeWork && key === 'claude-checking')
+      screen = { ...screen, title: 'Checking Claude and your setup tools' };
     // These pages retain their existing reducer/host actions. No new retry or reconnect policy.
-    if (!state.pending && !state.operation && !state.fault && ['network', 'paused', 'native-recovery', 'resume-review'].includes(key)) {
+    if (!activeWork && !state.pending && !state.operation && !state.fault && ['network', 'paused', 'native-recovery', 'resume-review'].includes(key)) {
       const network = key === 'network', welcome = key === 'resume-review';
       const eyebrow = network ? 'WAITING FOR YOUR CONNECTION' : welcome ? 'WELCOME BACK' : 'PAUSED';
       const headline = network ? "You're offline for a moment" : welcome ? "Let's pick up where you left off" : "Something didn't go as planned";
@@ -1123,9 +1204,10 @@
     if (key === 'model-wait' && state.modelState === 'verified')
       screen = { ...screen, actor: 'setup', title: 'Claude by Anthropic is ready', now: 'Setup verified that Claude can write and check answers.' };
     let body = '';
+    if (activeWork) body = workMarkup(state, screen);
     if (state.pending) body = promptForm(state, screen);
     else if (key === 'choices') body = collectForm(state);
-    else if (key === 'source-status' || key === 'background' || key === 'await-answer') body = sourceSummary(state);
+    else if (key === 'source-status' || key === 'background' || key === 'await-answer') body += sourceSummary(state);
     let finishNext = '';
     let finishItems = '';
     if (key === 'finish') {
@@ -1156,7 +1238,7 @@
       body += '<p class="verified" role="status"><span aria-hidden="true">&#10003;</span> Claude is signed in</p>';
     const recovery = state.operation?.view === 'claude' ? claudeAction(state) : null;
     if (recovery) {
-      body += `<div class="actions">${button(recovery === 'closed' ? 'I closed the browser' : 'Connect Claude', `claude-${recovery}`,
+      body += `<div class="actions">${button(recovery === 'closed' ? 'I closed the browser' : 'Try again', `claude-${recovery}`,
         recovery === 'closed' ? 'quiet' : 'primary', 'button', state.claudeActionSent)}</div>`;
       if (recovery === 'closed')
         body += text('Use the taskbar to switch between Setup and your browser. Keep this window open.', 'detail');
@@ -1182,19 +1264,20 @@
       (pictures ? pictures + (key === 'model-open' || key === 'model-wait' ? handoffGuide(key) : '') : handoffGuide(key));
     const error = state.error ? errorCopy[state.error] : '';
     const instruction = instructionFor(state, screen);
-    const note = screen.next && (screen.next !== 'Pause sharing and remote control before private approvals.' || !state.assisted) ?
+    const note = screen.next && (screen.next !== 'If you are sharing your screen, type passwords privately. Everything else is fine to share.' || !state.assisted) ?
       text(screen.next) : '';
     const browserTips = state.operation?.mode === 'browser' && recovery !== 'closed' ?
       text('Use the taskbar to switch between Setup and your browser. Keep any copied sign-in link private and open it on this PC.') +
       (state.operation.provider === 'google' ? text('If Google blocks access, cancel and ask your Workspace administrator to review the app.') : '') : '';
     const support = details(state.operation?.mode === 'browser' ? 'Browser help' : 'What happens next', browserTips + note);
-    return screenFrame(`<div class="screen-top"><p id="actor" class="actor">${escape(actor(state, screen))}</p>` +
+    const content = screenFrame(`<div class="screen-top"><p id="actor" class="actor">${escape(actor(state, screen))}</p>` +
       `<p class="step-time">${escape(screen.stage)} · ${escape(screen.time)}</p></div>` +
       `<h1 id="screen-title" tabindex="-1">${escape(screen.title)}</h1><p id="screen-instruction" class="essential">${escape(instruction)}</p>` +
       `<p id="form-error" class="error" role="alert" tabindex="-1"${error ? '' : ' hidden'}>${escape(error)}</p>` +
       `${body}${finishNext}${preworkPanel(state)}${support ? `<div class="step-links">${support}</div>` : ''}` +
       `<p id="submission-status" class="detail" role="status">${escape(submissionStatus(state))}</p>`, visual,
       finishItems ? 'Remaining setup' : 'What you’ll see');
+    return activeWork ? `<div class="work-page">${content}</div>` : content;
   }
 
   function screenFrame(content, visual, label = 'What you’ll see') {
@@ -1260,12 +1343,26 @@
     return `${Math.floor(seconds / 60)} min ${seconds % 60} sec`;
   }
 
-  function timing(state) {
+  function timing(state, catalogue) {
     if (state.now === null || state.stageTick === null || !state.lease) return { elapsed: '', work: '', liveness: '' };
-    return { elapsed: `Elapsed ${elapsed(state.now - state.stageTick)}`,
+    const screen = workScreen(state, catalogue);
+    const started = screen && screen === catalogue?.workScreens?.[state.engineWork?.step] ?
+      state.engineWork?.startedAt ?? state.stageTick : state.stageTick;
+    const duration = Math.max(0, state.now - started);
+    const overdue = !!screen && duration > screen.maxMinutes * 60000;
+    const shown = screen ?? (catalogue?.actor ? catalogue : catalogue?.[viewKey(state)] ?? catalogue?.paused);
+    const working = shown?.actor === 'setup' || (viewKey(state) === 'model-wait' && state.modelState === 'verified');
+    // Heartbeat age stays available internally. Owner copy follows the rendered actor.
+    const diagnostic = state.heartbeat === null ? 'Waiting for Setup to respond' : state.now - state.heartbeat.seenAt > 15000 ?
+      'Setup status is out of date. Keep this window open.' : 'Setup is responding';
+
+    return { elapsed: `Elapsed ${elapsed(duration)}`,
       work: state.work === null ? 'Waiting for a work update' : `Last work update ${elapsed(state.now - state.work.seenAt)} ago`,
-      liveness: state.heartbeat === null ? 'Waiting for Setup to respond' : state.now - state.heartbeat.seenAt > 15000 ?
-        'Setup status is out of date. Keep this window open.' : 'Setup is responding' };
+      liveness: !catalogue ? diagnostic : !working ? '' : overdue ?
+        'This is taking longer than usual. Keep Setup open and choose Get help.' : screen ?
+          (state.heartbeat === null || state.now - state.heartbeat.seenAt > 15000 ?
+            'Keep Setup open. Your next step will appear here.' : 'Setup is responding') :
+          'Still working. This is normal.', overdue };
   }
 
   function suggestSlug(value) {
@@ -1276,7 +1373,7 @@
   }
 
   const api = { initial, reduce, render, renderHelp, timing, actionMessage, submission, submissionStatus, viewKey, actor,
-    errorCopy, errorSelectors, helpStates, helpButton, instructionFor, suggestSlug, providerStatus, screenFrame, handoffGuide };
+    errorCopy, errorSelectors, helpStates, helpButton, instructionFor, suggestSlug, providerStatus, screenFrame, handoffGuide, workScreen };
   if (typeof module === 'object' && module.exports) module.exports = api;
   if (global.document) global.SetupForms = api;
 })(typeof window === 'object' ? window : globalThis);

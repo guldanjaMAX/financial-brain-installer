@@ -55,17 +55,31 @@
       const required = flow.steps.filter(step => step.phase === index);
       return required.length > 0 && required.every(step => completed.has(step.id));
     });
+    let currentPhase = phaseFor(flow, progress, key, checked[0], mode);
+    const engineScreen = flow.workScreens?.[state?.engineWork?.step];
+    const engineWorking = mode === 'joined' && engineScreen && !state.fault && !state.pending && !state.operation &&
+      ['opening', 'working', 'foreground-return', 'prepare', 'create', 'check', 'first-files', 'resume-review',
+        'model-wait', 'claude-checking', 'resumed', 'source-status', 'background', 'await-answer'].includes(key);
+    if (engineWorking) currentPhase = engineScreen.phase;
+    // A real preparation event is still Step 1; a saved opening screen keeps its ticks.
+    if (engineWorking && currentPhase === 0) checked[0] = checked[1] = false;
+    if (engineWorking && currentPhase === 1 &&
+        !flow.steps.filter(step => step.phase === 1).every(step => state.workDone?.includes(step.id)))
+      checked[1] = false;
+    // Reaching records includes approvals the owner explicitly chose to defer.
+    // These are display ticks; final completion still needs the checked answer receipt.
+    if (mode === 'joined' && checked[0] && !state?.fault && currentPhase === 2) checked[1] = true;
     if (mode === 'joined' && state?.proof?.type === 'installation-finish' &&
         (state.proof.connection === 'loading' || state.proof.google === 'pending'))
       checked[1] = false;
-    let phase = phaseFor(flow, progress, key, checked[0], mode);
     const final = mode === 'preview' ? !!flow.screens[key]?.requiresAllCompleted &&
       !!flow.screens[key]?.recordProgress && stepsFor(flow).every(step => completed.has(step.id)) :
       !state?.fault && state?.proof?.kind === 'finish' &&
       !!state.verifiedAnswer && state.verifiedAnswer === state.proof.answerReceipt;
     checked.push(!!final);
-    if (final) phase = 2;
-    return { phase, checked, done: checked.filter(Boolean).length,
+    const done = checked.filter(Boolean).length;
+    const phase = Math.min(done, 2);
+    return { phase, checked, done,
       label: `Step ${phase + 1} of 3` };
   }
 
@@ -90,8 +104,8 @@
   function presentationCatalogue(flow, progress, key) {
     const current = key === 'prepare' && progress && ['node', 'git', 'tool-claude', 'kit'].includes(progress.step) ?
       flow.screens[progress.step] : null;
-    if (!current) return flow.solo;
-    return { ...flow.solo, prepare: { ...flow.solo.prepare, title: current.title,
+    if (!current) return { ...flow.solo, workScreens: flow.workScreens };
+    return { ...flow.solo, workScreens: flow.workScreens, prepare: { ...flow.solo.prepare, title: current.title,
       now: flow.solo.prepare.now, time: current.time, next: current.next } };
   }
 
@@ -160,12 +174,12 @@
     }
 
     function timing() {
-      const times = forms.timing(state);
+      const times = forms.timing(state, flow ? { ...flow.solo, workScreens: flow.workScreens } : null);
       setText('provider-live', forms.providerStatus(state));
       setText('provider-elapsed', times.elapsed);
       const box = lookup('timing');
       box.hidden = !times.elapsed;
-      for (const [id, time] of Object.entries(times)) setText(id, time);
+      for (const [id, time] of Object.entries(times)) if (typeof time === 'string') setText(id, time);
       const status = lookup('live-work-status');
       if (status) {
         const paused = state.fault || ['paused', 'plan-stop', 'first-files-stop', 'native-recovery', 'provider-paused'].includes(forms.viewKey(state));
@@ -213,6 +227,7 @@
       const changed = key !== display;
       const taskChanged = key === 'prepare' && progress?.step !== displayedTask;
       const replace = changed || taskChanged || previous.modelState !== state.modelState ||
+        ((previous.engineWork !== state.engineWork || previous.workDone !== state.workDone) && !!forms.workScreen(state, { ...flow.solo, workScreens: flow.workScreens })) ||
         previous.prework !== state.prework || previous.preworkBusy !== state.preworkBusy || previous.pending?.request !== state.pending?.request || previous.collection?.revision !== state.collection?.revision ||
         previous.proof !== state.proof || previous.operation?.request !== state.operation?.request ||
         previous.operations !== state.operations || previous.folderServices !== state.folderServices || previous.claudeAttempt !== state.claudeAttempt ||
@@ -319,10 +334,16 @@
         if (next !== current) {
           reconnectProgress = false;
           progress = next;
+          const workSteps = { 'first-check-wait': 'first-files', 'tool-claude': 'tool-claude',
+            'connect-claude': 'connect-claude' };
+          const workStep = workSteps[data.event.step] ?? data.event.step;
+          if (flow.workSteps?.includes(workStep)) dispatch({ type: 'engine-progress', step: workStep,
+            completed: data.event.completed });
           showProgress();
           const views = { node: 'prepare', git: 'prepare', 'tool-claude': 'prepare', kit: 'prepare',
             create: 'create', 'first-check-wait': 'first-files', 'first-check-stop': 'first-files-stop',
-            check: 'check', 'resume-review': 'resume-review', stop: 'paused' };
+            check: 'check', 'resume-review': 'resume-review', preflight: 'prepare',
+            'creation-plan': 'working', 'warm-runtime': 'working', doctor: 'working', sources: 'working', stop: 'paused' };
           const key = views[data.event.step];
           // Keep counting progress while the provider owns the sign-in screen.
           const signingIn = ['cloudflare', 'claude', 'google'].some(provider =>

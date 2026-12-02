@@ -191,7 +191,7 @@ test('native preview boot acknowledges every actual capture fixture with all thr
     assert.match(get('screen').innerHTML,/id="screen-title"/,step);
     if(step==='welcome')assert.match(get('screen').innerHTML,/data-preview-gallery/);
   }
-  assert.equal(reached,33);assert.equal(frames,2*reached);assert.equal(sent.length,0);
+  assert.equal(reached,38);assert.equal(frames,2*reached);assert.equal(sent.length,0);
 });
 
 test('visible gallery typography meets the unchanged native 16px capture gate',()=>{

@@ -1,4 +1,5 @@
 :root {
+  font-size: 16px;
   color-scheme: light;
   font-family: "Segoe UI", system-ui, sans-serif;
   font-synthesis: none;
@@ -258,15 +259,15 @@ footer { border-top: 1px solid var(--line); padding-block-end: var(--space-1); c
 /* Recovery/pause surfaces follow the approved compact v13 page. */
 .recovery-page { --muted: #667085; }
 .recovery-page .screen-content { max-inline-size: 44rem; }
-.recovery-page .actor { font-size: 11px; letter-spacing: .09em; }
+.recovery-page .actor { font-size: 16px; letter-spacing: .09em; }
 .recovery-page h1 { font-size: 30px; letter-spacing: -.033em; margin-block: 12px 10px; }
-.recovery-page .essential { font-size: 15px; line-height: 1.6; max-inline-size: 40rem; }
+.recovery-page .essential { font-size: 16px; line-height: 1.6; max-inline-size: 40rem; }
 .recovery-saved { display: flex; gap: 12px; max-inline-size: 40rem; margin-block: 18px 28px; padding: 14px 16px;
-  background: #f5f8fd; border: 1px solid #dbe4f0; border-radius: 14px; font-size: 13.5px; line-height: 1.55; }
+  background: #f5f8fd; border: 1px solid #dbe4f0; border-radius: 14px; font-size: 16px; line-height: 1.55; }
 .recovery-saved > span { flex: none; inline-size: 26px; block-size: 26px; display: grid; place-items: center;
   background: white; border: 1px solid #dbe4f0; border-radius: 8px; color: #2256d8; }
-.recovery-page button.primary { border-radius: 12px; font-size: 15px; min-block-size: 46px; }
-.recovery-wait { display: flex; align-items: center; gap: 12px; color: #667085; font-size: 13px; }
+.recovery-page button.primary { border-radius: 12px; font-size: 16px; min-block-size: 46px; }
+.recovery-wait { display: flex; align-items: center; gap: 12px; color: #667085; font-size: 16px; }
 .recovery-spinner { inline-size: 16px; block-size: 16px; flex: none; border: 2px solid #dbe4f0;
   border-top-color: #2256d8; border-radius: 50%; animation: recovery-turn 1.2s linear infinite; }
 @keyframes recovery-turn { to { transform: rotate(360deg); } }
@@ -274,7 +275,7 @@ footer { border-top: 1px solid var(--line); padding-block-end: var(--space-1); c
 @media (forced-colors: active) { .recovery-saved, .recovery-saved > span { border-color: CanvasText; } }
 
 .trust { list-style: none; margin: 0; padding: 14px 0 10px; display: flex; flex-wrap: wrap; gap: 8px 22px; justify-content: center; }
-.trust li { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); white-space: nowrap; }
+.trust li { display: inline-flex; align-items: center; gap: 6px; font-size: 16px; color: var(--muted); white-space: nowrap; }
 .trust svg { width: 15px; height: 15px; color: var(--accent); flex-shrink: 0; }
 
 /* Small, optional pictures share the approved white surface with the action. */
@@ -298,9 +299,9 @@ footer { border-top: 1px solid var(--line); padding-block-end: var(--space-1); c
 @media (min-width: 42rem) and (max-width: 61.99rem) {
   .shell { padding-inline: 24px; }
   .screen-frame:has(.popup-loops) h1 { font-size: 30px; margin-block-end: 12px; }
-  .screen-frame:has(.popup-loops) .actor { font-size: 11px; letter-spacing: .09em; }
-  .screen-frame:has(.popup-loops) :is(.essential, .step-time) { font-size: 15px; }
-  .screen-frame:has(.popup-loops) .screen-content { font-size: 15px; }
+  .screen-frame:has(.popup-loops) .actor { font-size: 16px; letter-spacing: .09em; }
+  .screen-frame:has(.popup-loops) :is(.essential, .step-time) { font-size: 16px; }
+  .screen-frame:has(.popup-loops) .screen-content { font-size: 16px; }
   .screen-frame:has(.popup-loops) form { margin-block-start: 16px; }
   .screen-frame:has(.popup-loops) .actions { gap: 8px; margin-block-start: 16px; }
   .screen-frame:has(.popup-loops) .step-links { margin-block-start: 12px; }
@@ -316,4 +317,35 @@ footer { border-top: 1px solid var(--line); padding-block-end: var(--space-1); c
   .shell:has(.popup-loops) .setup-progress { padding-block-start: 8px; }
   .shell:has(.popup-loops) .layout { padding-block-start: 16px; }
   .popup-loops img { block-size: 200px; }
+}
+
+/* Engine work uses the same white, compact typography as the approved v13 page. */
+body:has(.work-page) { background: #fff; --muted: #667085; }
+.work-page .actor { font-size: 16px; letter-spacing: .09em; }
+.work-page .step-time { font-size: 16px; }
+.work-page h1 { font-size: 30px; letter-spacing: -.033em; margin-block: 12px 10px; }
+.work-page .essential { font-size: 16px; line-height: 1.6; max-inline-size: 44rem; }
+.work-tasks { list-style: none; margin: 16px 0; padding: 12px 16px; border: 1px solid var(--line); border-radius: 14px; background: #fff; }
+.work-task { display: flex; align-items: baseline; gap: 10px; color: var(--muted); font-size: 16px; line-height: 1.5; }
+.work-task + .work-task { margin-block-start: 8px; }
+.work-dot { inline-size: 18px; flex: none; color: var(--control-line); text-align: center; }
+.work-task.complete .work-dot { color: var(--accent); font-weight: 700; }
+.work-away { font-size: 16px; line-height: 1.55; max-inline-size: 38rem; }
+.work-keep { font-size: 16px; margin-block-start: 6px; }
+#screen:has(.work-page) > .work-status { font-size: 16px; margin-block-start: 16px; }
+@media (min-width: 37rem) and (max-height: 620px) {
+  body:has(.work-page) .topbar { min-block-size: 60px; }
+  body:has(.work-page) .layout { padding-block: 16px; }
+  body:has(.work-page) .phases { gap: 12px; font-size: 16px; }
+  body:has(.work-page) .journey { font-size: 16px; }
+  body:has(.work-page) .setup-progress { grid-template-columns: 1fr auto; gap: 16px; padding-block-start: 12px; }
+  body:has(.work-page) .trust { padding-block: 10px 6px; gap: 6px 16px; }
+  body:has(.work-page) .trust li { font-size: 16px; }
+  body:has(.work-page) footer summary { min-block-size: 32px; padding-block: 6px; font-size: 16px; }
+  .work-page .work-tasks { margin-block: 12px; padding: 0; border: 0; }
+  .work-page .work-task + .work-task { margin-block-start: 6px; }
+}
+@media (forced-colors: active) {
+  .work-tasks { border-color: CanvasText; }
+  .work-dot, .work-task.complete .work-dot { color: CanvasText; }
 }

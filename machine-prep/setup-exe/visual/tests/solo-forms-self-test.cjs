@@ -507,9 +507,9 @@ if (process.env.SETUP_SOLO_BASELINE !== '1') {
     const work = wire('status', { operation: 'tools', state: 'running', reason: 'none', workTick: 50000 });
     d.dispatch(beat); d.dispatch(work);
     d.dispatch({ type: 'clock', now: 21000 });
-    assert.match(forms.timing(d.state).liveness, /out of date/);
+    assert.equal(forms.timing(d.state).liveness, 'Keep Setup open. Your next step will appear here.');
     d.dispatch(beat); d.dispatch(work);
-    assert.match(forms.timing(d.state).liveness, /out of date/);
+    assert.equal(forms.timing(d.state).liveness, 'Keep Setup open. Your next step will appear here.');
     d.dispatch({ ...beat, tick: 101000 });
     assert.equal(forms.timing(d.state).liveness, 'Setup is responding');
     assert.equal(forms.timing(d.state).work, 'Last work update 0 min 21 sec ago');
@@ -578,7 +578,7 @@ if (process.env.SETUP_SOLO_BASELINE !== '1') {
     assert.notEqual(d.state.view, 'finish');
     d.next('source.review', { sourceId: 'calendar', count: null, from: null, through: null, scopeDigest, previewRevision: 1, costRevision });
     assert.match(d.render(), /Google Calendar/);
-    assert.match(d.render(), /Count unavailable/);
+    assert.match(d.render(), /Your approved Google Calendar records/);
     d.act('approve'); d.consumed(); d.grant();
     d.next('answer.check', { answerReceipt: ids.answer, sourceReceipt: ids.source });
     const before = d.decisions;

@@ -111,11 +111,11 @@ test('an approved in-page retry starts a fresh engine sequence while keeping che
   const p = page();
   p.deliver(saved(['tools', 'kit']));
   p.deliver(event('check', 1, ['tools', 'kit', 'create']));
-  assert.ok(p.get('screen').innerHTML.includes(app.escape(flow.solo.check.title)), 'reached the first engine attempt');
+  assert.ok(p.get('screen').innerHTML.includes(app.escape(flow.workScreens.check.title)), 'reached the first engine attempt');
   p.deliver(saved(['tools', 'kit'])); // Host has cleared the drained engine before restarting it.
   p.deliver(event('resume-review', 1, []));
   assert.equal(p.decisions(), 5, 'reached both attempt boundaries and fresh sequence one');
-  assert.match(p.get('screen').innerHTML, /Checking saved steps/);
+  assert.ok(p.get('screen').innerHTML.includes(app.escape(flow.workScreens['resume-review'].title)), 'real resume work title is shown');
   assert.equal(p.get('journey-count').textContent, '1 of 3 steps done');
   assert.deepEqual(p.sent, []);
 });

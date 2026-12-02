@@ -69,7 +69,7 @@
           "id": "installed-brain-preflight",
           "kind": "before",
           "anchor": "    $preflight = @(& $script:PowerShell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $script:Run 'package\\tools\\preflight.ps1') 2>&1)",
-          "code": "    Invoke-VisualInstalledBrainPreflight $node (Join-Path $script:Run 'package\\operations\\installed-manifest.mjs') $(if ($Reopen) { 'existing_this_computer' } elseif ($resume) { 'resume_interrupted' } else { 'first_brain' })",
+          "code": "    Write-VisualWorkEvent 'preflight'\n    Invoke-VisualInstalledBrainPreflight $node (Join-Path $script:Run 'package\\operations\\installed-manifest.mjs') $(if ($Reopen) { 'existing_this_computer' } elseif ($resume) { 'resume_interrupted' } else { 'first_brain' })",
           "count": 1
         },
         {
@@ -117,7 +117,7 @@
           "id": "creation-diagnostic-stage",
           "kind": "after",
           "anchor": "function Invoke-VisualCreationStage([string]$StatePath) {",
-          "code": "    Write-VisualDiagnosticStage 'create'",
+          "code": "    Write-VisualDiagnosticStage 'create'\n    Write-VisualWorkEvent 'creation-plan'",
           "count": 1
         },
         {
@@ -244,6 +244,27 @@
           "kind": "after",
           "anchor": "    exit 0\n} catch {",
           "code": "    if ($env:BRAIN_SETUP_SESSION) { Write-VisualEngineFailure $_ }",
+          "count": 1
+        },
+        {
+          "id": "creation-retry-progress",
+          "kind": "before",
+          "anchor": "            Invoke-SetupCommand $arguments",
+          "code": "            Write-VisualWorkEvent 'create'",
+          "count": 1
+        },
+        {
+          "id": "creation-resume-progress",
+          "kind": "before",
+          "anchor": "            $receipt=Invoke-InstallerKitOperation 'resume' @{identity=$state.identity;choicesDigest=$state.choicesDigest}",
+          "code": "            Write-VisualWorkEvent 'create'",
+          "count": 1
+        },
+        {
+          "id": "records-progress",
+          "kind": "before",
+          "anchor": "            $receipt=Invoke-InstallerKitOperation 'journey' @{",
+          "code": "            Write-VisualWorkEvent 'sources'",
           "count": 1
         }
       ]
