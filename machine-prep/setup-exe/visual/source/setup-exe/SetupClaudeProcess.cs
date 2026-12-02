@@ -445,6 +445,9 @@ public static class SetupClaudeProcess
             };
             info.EnvironmentVariables.Clear();
             foreach (var pair in EngineSession.NarrowEnvironment()) info.EnvironmentVariables[pair.Key] = pair.Value;
+#if SETUP_TEST
+            TestSetup.AddClaudeEnvironment(info.EnvironmentVariables);
+#endif
             lock (authGate) {
                 cancellation.ThrowIfCancellationRequested();
                 Process = Process.Start(info);

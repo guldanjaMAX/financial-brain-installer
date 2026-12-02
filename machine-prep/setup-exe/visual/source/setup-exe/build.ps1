@@ -1,8 +1,11 @@
 ﻿# Windows PowerShell 5.1 build host. Does not fetch dependencies, sign or publish.
 [CmdletBinding()]
-param([string]$Destination='', [string]$WebViewSdk='', [string]$DependencyPins='', [switch]$TextOnly, [switch]$Preview)
+param([string]$Destination='', [string]$WebViewSdk='', [string]$DependencyPins='', [switch]$TextOnly, [switch]$Preview, [switch]$TestBuild, [string]$TestOverlay='')
 Set-StrictMode -Version 2.0
 $ErrorActionPreference='Stop'
+if ($TestBuild -and ($TextOnly -or $Preview)) { throw 'BUILD_TEST_REQUIRES_VISUAL' }
+if ($TestBuild -and -not $TestOverlay) { throw 'BUILD_TEST_OVERLAY_REQUIRED' }
+if ($TestOverlay -and -not $TestBuild) { throw 'BUILD_TEST_OVERLAY_REQUIRES_TEST_BUILD' }
 if ($Preview -and $TextOnly) { throw 'BUILD_PREVIEW_REQUIRES_VISUAL' }
 if (-not $Destination) { $Destination=Join-Path $PSScriptRoot 'dist' }
 . (Join-Path $PSScriptRoot 'engine-source.ps1')
@@ -18,7 +21,8 @@ $flowPath=Join-Path (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) 'ui\
 $flow=Get-Content -LiteralPath $flowPath -Raw -Encoding UTF8 | ConvertFrom-Json
 $version=[string]$flow.version
 if ($version -cnotmatch '^\d+\.\d+\.\d+\.\d+$') { throw 'BUILD_VERSION_INVALID' }
-$exe=Join-Path $Destination ('FinancialBrainSetup-'+$version+'.exe')
+$exeName=if($TestBuild){'FinancialBrainSetup-TEST-'+$version+'.exe'}else{'FinancialBrainSetup-'+$version+'.exe'}
+$exe=Join-Path $Destination $exeName
 if (Test-Path -LiteralPath $exe) { throw 'BUILD_DESTINATION_EXISTS' }
 $target=if($TextOnly){'/target:exe'}else{'/target:winexe'}
 $compilerArgs=@('/nologo',$target,'/main:Program','/platform:x64','/optimize+',('/out:'+$exe),
@@ -26,6 +30,7 @@ $compilerArgs=@('/nologo',$target,'/main:Program','/platform:x64','/optimize+',(
     ('/win32icon:'+(Join-Path $PSScriptRoot 'brand.ico')),
     ('/resource:'+$stagedEngine+',setup.ps1'),
     '/reference:System.Web.Extensions.dll','/reference:System.IO.Compression.dll','/reference:System.IO.Compression.FileSystem.dll')
+if ($TestBuild) { $compilerArgs+='/define:SETUP_TEST' }
 if ($TextOnly) {
     $compilerArgs+='/define:TEXT_ONLY'
 } else {
@@ -48,6 +53,30 @@ if ($TextOnly) {
     $null=New-Item -ItemType Directory -Path $bundle
     Copy-Item -LiteralPath (Split-Path $flowPath -Parent) -Destination (Join-Path $bundle 'ui') -Recurse
     foreach($name in @('setup.ps1','visual-bridge.ps1','update.ps1','engine-observer.ps1','engine-hooks.json','visual-numbered.ps1','setup-control.ps1','anthropic-key-runner.mjs')) {Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination (Join-Path $bundle $name)}
+    if ($TestBuild) {
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'setup-test-driver.js') -Destination (Join-Path $bundle 'setup-test-driver.js')
+        # TEST engine plan = the owner plan plus make-test-bundle.mjs's seven forward hooks
+        # (TEST client ZIP pins and source, TEST package pins). The owner file is never changed.
+        $plan=Get-Content -LiteralPath (Join-Path $PSScriptRoot 'engine-hooks.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+        $overlay=Get-Content -LiteralPath $TestOverlay -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($overlay.schema -ne 1 -or $overlay.kind -cne 'financial-brain-setup-test-overlay') { throw 'BUILD_TEST_OVERLAY_INVALID' }
+        $engineText=[IO.File]::ReadAllText($stagedEngine).Replace("`r`n","`n")
+        $added=0
+        foreach ($file in @('setup.ps1','start.ps1')) {
+            $spec=$plan.files.PSObject.Properties[$file].Value
+            if ([string]$overlay.expectedSha256.$file -cne [string]$spec.sha256) { throw 'BUILD_TEST_OVERLAY_SOURCE' }
+            $extra=@($overlay.files.PSObject.Properties[$file].Value)
+            foreach ($hook in $extra) {
+                if ([string]$hook.id -cnotmatch '^test-[a-z0-9-]+$' -or [string]$hook.kind -cne 'forward' -or [int]$hook.count -ne 1) { throw 'BUILD_TEST_OVERLAY_HOOK' }
+                if ($file -ceq 'setup.ps1' -and ([regex]::Matches($engineText,[regex]::Escape([string]$hook.anchor))).Count -ne 1) { throw 'BUILD_TEST_OVERLAY_ANCHOR' }
+            }
+            $spec.hooks=@(@($spec.hooks)+$extra); $added+=$extra.Count
+        }
+        if ($added -ne 7) { throw 'BUILD_TEST_OVERLAY_COUNT' }
+        $testPlan=Join-Path $Destination 'engine-hooks.test-build.json'
+        [IO.File]::WriteAllText($testPlan,($plan | ConvertTo-Json -Depth 8),(New-Object Text.UTF8Encoding($false)))
+        Copy-Item -LiteralPath $testPlan -Destination (Join-Path $bundle 'engine-hooks.json') -Force
+    }
     $contracts=Join-Path (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) 'contracts'
     $contractBundle=Join-Path $bundle 'contracts'
     $null=New-Item -ItemType Directory -Path $contractBundle
@@ -60,8 +89,11 @@ if ($TextOnly) {
     $hostDll=Join-Path $bundle 'VisualHost.dll'
     $hostSources=@('VisualHost.cs','SetupOnboarding.cs','SetupPrework.cs','SetupBroker.cs','ConPtyEngine.cs','ProviderSurface.cs','SyncFolders.cs','NativeRecovery.cs','SetupHelp.cs','SetupClaudeProcess.cs','SetupAnthropicKey.cs') |
         ForEach-Object { Join-Path $PSScriptRoot $_ }
+    $hostDefines=@()
+    if ($TestBuild) { $hostSources+=Join-Path $PSScriptRoot 'SetupTest.cs' }
+    if ($TestBuild) { $hostDefines=@('/define:SETUP_TEST') }
     $global:LASTEXITCODE=0
-    & $csc /nologo /target:library /platform:x64 /optimize+ ('/out:'+$hostDll) /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll ('/reference:'+(Join-Path $WebViewSdk 'Microsoft.Web.WebView2.Core.dll')) ('/reference:'+(Join-Path $WebViewSdk 'Microsoft.Web.WebView2.WinForms.dll')) @hostSources
+    & $csc @hostDefines /nologo /target:library /platform:x64 /optimize+ ('/out:'+$hostDll) /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll ('/reference:'+(Join-Path $WebViewSdk 'Microsoft.Web.WebView2.Core.dll')) ('/reference:'+(Join-Path $WebViewSdk 'Microsoft.Web.WebView2.WinForms.dll')) @hostSources
     if ($global:LASTEXITCODE -ne 0) { throw 'BUILD_VISUAL_HOST_FAILED' }
     # Both numbered kit entry points require OS=Windows_NT. Check the host
     # just compiled here, before it can be embedded in a release candidate.
@@ -102,5 +134,9 @@ $global:LASTEXITCODE=0
 if ($global:LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $exe)) { throw 'BUILD_LAUNCHER_FAILED' }
 $info=[Diagnostics.FileVersionInfo]::GetVersionInfo($exe)
 if ($info.FileVersion -cne $version -or $info.CompanyName -cne 'Financial Brain LLC' -or $info.ProductName -cne 'Financial Brain Setup') { throw 'BUILD_IDENTITY_INVALID' }
-& (Join-Path $PSScriptRoot 'verify-ui-bundle.ps1') -Exe $exe -SourceRoot (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) -TextOnly:$TextOnly
+& (Join-Path $PSScriptRoot 'verify-ui-bundle.ps1') -Exe $exe -SourceRoot (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) -TextOnly:$TextOnly -TestBuild:$TestBuild -TestPlan $(if($TestBuild){Join-Path $Destination 'engine-hooks.test-build.json'}else{''})
 if (-not $?) { throw 'BUILD_BUNDLE_VERIFICATION_FAILED' }
+if (-not $TextOnly) {
+    & (Join-Path $PSScriptRoot 'verify-test-separation.ps1') -Exe $exe -TestBuild:$TestBuild
+    if (-not $?) { throw 'BUILD_TEST_SEPARATION_FAILED' }
+}

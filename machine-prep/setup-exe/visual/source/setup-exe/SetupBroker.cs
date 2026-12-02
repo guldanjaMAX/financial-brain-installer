@@ -766,6 +766,10 @@ internal sealed class SetupBroker : IDisposable
                 lastStatus = lastHeartbeat = null;
                 ack = ControlJson.Obj("v", 2, "type", "hello-ack", "run", Run, "build", Build, "catalog", Catalog,
                     "lease", owner.Id, "nextSeq", sequence);
+#if SETUP_TEST
+                if (owner.Producer.Role == "cli" && TestSetup.Active != null)
+                    ack["testSession"] = ControlJson.Obj("schema", 1, "accountId", TestSetup.Active.AccountId);
+#endif
             }
             if (previous != null) previous.Pipe.Dispose();
             // Private wrapper receipt, never projected to the page or accepted
@@ -774,6 +778,10 @@ internal sealed class SetupBroker : IDisposable
                 await ControlFrame.Write(pipe, ControlJson.Obj("v", 2, "type", "producer-cancelled", "run", Run,
                     "build", Build, "catalog", Catalog, "provider", "google", "pid", cancelledChild), lifetime.Token).ConfigureAwait(false);
             await ControlFrame.Write(pipe, ack, lifetime.Token).ConfigureAwait(false);
+#if SETUP_TEST
+            // The account marker goes to the registered CLI only, never to the page.
+            if (ack.ContainsKey("testSession")) { ack = new Dictionary<string, object>(ack); ack.Remove("testSession"); }
+#endif
             Project(ack);
             await Exchange(pipe, owner).ConfigureAwait(false);
         } catch (Exception error) {

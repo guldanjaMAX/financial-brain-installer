@@ -78,6 +78,10 @@ public sealed class VisualHost : Form
     private string renderId, renderStep;
     private int renderSequence;
     private static string RenderError;
+#if SETUP_TEST
+    private Dictionary<string, object> testAnswerPreview;
+    private System.Windows.Forms.Timer testDeadline;
+#endif
     private string specificStopReason, recoveryReason, helpReplyAddress;
     private SetupStop attemptStop, providerStop;
     private HelpEnvelope copyableHelp;
@@ -189,6 +193,18 @@ public sealed class VisualHost : Form
         }
     }
 
+#if SETUP_TEST
+    public static int RunTest(string root, string powershell, Action claimWindow, string once, string result)
+    {
+        try { TestSetup.Active = TestSetup.Load(once, result); }
+        catch { TestSetup.FailLoad(result); return 2; }
+        try {
+            int status=Run(root, powershell, claimWindow, false);
+            if (!TestSetup.Active.Completed) TestSetup.Active.Complete(false, "", "host-exited-before-card");
+            return status;
+        } catch { TestSetup.Active.Complete(false, "", "host-exception"); return 2; }
+    }
+#endif
 
     public static int Render(string root, string powershell, string output)
     {
@@ -281,6 +297,18 @@ public sealed class VisualHost : Form
                 if (!CurrentView(generation)) return;
                 try {
                     if (args.IsSuccess && core.Source == Origin + "index.html") {
+#if SETUP_TEST
+                        if (TestSetup.Active != null) {
+                            await core.ExecuteScriptAsync(File.ReadAllText(Path.Combine(root, "setup-test-driver.js")));
+                            await core.ExecuteScriptAsync("SetupTestDriver.start(" + json.Serialize(new {
+                                accountId=TestSetup.Active.AccountId, slug=TestSetup.Active.Slug }) + ");");
+                            // Measured fleet preparation alone is 33-43 min to the Cloudflare step (results.tsv,
+                            // onewin18e-18o); creation, first files (up to 15 min), connection and the card follow.
+                            testDeadline = new System.Windows.Forms.Timer { Interval = 100 * 60 * 1000 };
+                            testDeadline.Tick += delegate { TestSetup.Active.Complete(false, "", "deadline-100-minutes"); testDeadline.Stop(); };
+                            testDeadline.Start();
+                        }
+#endif
                         Send(fixtureOnly ? (object)new { type = "boot", flow = flow, preview = true } :
                             onboarding.Boot(flow, catalogue, contract));
                         if (!fixtureOnly) SendSavedProgress();
@@ -380,6 +408,24 @@ public sealed class VisualHost : Form
         try {
             var message = ControlJson.Parse(args.WebMessageAsJson);
             string type = message["type"] as string;
+#if SETUP_TEST
+            if (TestSetup.Active != null && TestSetup.Active.Completed) return;
+            if (type == "setup-test-result" && TestSetup.Active != null) {
+                ControlJson.Fields(message, "type", "pass", "cardText", "reason");
+                bool pass=Object.Equals(message["pass"], true);
+                string card=message["cardText"] as string;
+                string reason=message["reason"] as string;
+                pass=pass && card!=null && card.Length<=32768 && visiblePrompt!=null && visiblePrompt.Key=="answer.check" &&
+                    testAnswerPreview!=null && Object.Equals(testAnswerPreview["binding"], visiblePrompt.Frame["binding"]) &&
+                    Object.Equals(testAnswerPreview["answerReceipt"], visiblePrompt.Context["answerReceipt"]) &&
+                    Object.Equals(testAnswerPreview["sourceReceipt"], visiblePrompt.Context["sourceReceipt"]);
+                if (pass) foreach (string field in new[] {"figurePeriod","coverage","gaps","estimates","sourceCheck"})
+                    pass=pass && card.Contains((string)testAnswerPreview[field]);
+                TestSetup.Active.Complete(pass, card, pass ? null : reason ?? "host-card-mismatch");
+                if (testDeadline!=null) testDeadline.Stop();
+                return;
+            }
+#endif
             if (fixtureOnly) {
                 await RenderMessage(type, message);
                 return;
@@ -1027,6 +1073,9 @@ public sealed class VisualHost : Form
     private void Recover(string reason, bool refresh = false)
     {
         if (IsDisposed) return;
+#if SETUP_TEST
+        if (TestSetup.Active != null) TestSetup.Active.Complete(false, "", "recover:" + TestSetup.Code(reason));
+#endif
         if (finishedClaudeActive) {
             // Stop only this optional action. Its exit is handled by StartEngine;
             // never journal a finished installation as an interrupted creation.
@@ -1178,6 +1227,17 @@ public sealed class VisualHost : Form
                 (Object.Equals(keyStatus["state"], "verified") || Object.Equals(keyStatus["state"], "waiting") &&
                  keyStatus.ContainsKey("reason") && Object.Equals(keyStatus["reason"], "awaiting-provider"))) anthropicClipboard.Saved();
             string encoded = json.Serialize(message);
+#if SETUP_TEST
+            if (TestSetup.Active != null) {
+                if (TestSetup.Active.ContainsSecret(encoded)) { TestSetup.Active.Complete(false, "", "secret-in-page-frame"); return; }
+                var testFrame=json.Deserialize<Dictionary<string, object>>(encoded);
+                if (Object.Equals(testFrame["type"], "answer-preview")) testAnswerPreview=testFrame;
+                object testEvent;
+                if (Object.Equals(testFrame["type"], "event") && testFrame.TryGetValue("event", out testEvent) &&
+                    testEvent is Dictionary<string, object> && ((Dictionary<string, object>)testEvent).ContainsKey("step"))
+                    TestSetup.Active.NoteStep(((Dictionary<string, object>)testEvent)["step"] as string);
+            }
+#endif
             web.CoreWebView2.PostWebMessageAsJson(encoded);
             if (prework != null) {
                 var offer = prework.Observe(json.Deserialize<Dictionary<string, object>>(encoded));

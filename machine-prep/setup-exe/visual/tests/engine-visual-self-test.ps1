@@ -148,3 +148,9 @@ if (-not $?) { throw 'REAL_ENGINE_SUITE_FAILED' }
 # Keep the speculative helper and real cross-process join in the existing engine gate.
 & (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $Root 'tests/early-claude-native-self-test.ps1') -Root $Root -Output (Join-Path $Root ('home-early-claude-'+[Guid]::NewGuid().ToString('N')))
 if ($LASTEXITCODE -ne 0) { throw 'EARLY_CLAUDE_SUITE_FAILED' }
+
+# SETUP_TEST-only file/ACL/result and automation regressions; no browser or service.
+& (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $Root 'tests/testmode-native-self-test.ps1') -Root $Root -Output (Join-Path $Root ('home-testmode-'+[Guid]::NewGuid().ToString('N')))
+if ($LASTEXITCODE -ne 0) { throw 'TESTMODE_NATIVE_SUITE_FAILED' }
+& node --test (Join-Path $Root 'tests/testmode-build-self-test.cjs') (Join-Path $Root 'tests/testmode-autopilot.test.cjs')
+if ($LASTEXITCODE -ne 0) { throw 'TESTMODE_NODE_SUITE_FAILED' }

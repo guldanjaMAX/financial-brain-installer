@@ -104,6 +104,10 @@ internal static class Program
 #else
         const bool preview = false;
 #endif
+#if SETUP_TEST
+        // TEST executable only (build.ps1 -TestBuild). An owner build has no such switch.
+        if (args.Length > 0 && args[0] == "--test-autopilot") return RunAutopilot(args);
+#endif
         bool fallbackTest = args.Length > 0 && args[0] == "--test-native-recovery";
         bool renderTest = args.Length > 0 && args[0] == "--render-screens";
         bool test = fallbackTest || renderTest;
@@ -191,6 +195,39 @@ internal static class Program
 #endif
     }
 
+#if SETUP_TEST
+    // Unattended cloud-test entry. No updater (a TEST build must never replace itself
+    // with an owner build), no admin token, one window per user, same bundle checks.
+    private static int RunAutopilot(string[] args)
+    {
+        if (args.Length != 3 || String.IsNullOrWhiteSpace(args[1]) || String.IsNullOrWhiteSpace(args[2]) ||
+            !Path.IsPathRooted(args[1]) || !Path.IsPathRooted(args[2])) return 2;
+        using (WindowsIdentity identity = WindowsIdentity.GetCurrent())
+            if (new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator)) return 2;
+        try { BrainWindowsProxy.Initialize(); } catch { return 2; }
+        SetupLaunchLock instance = SetupLaunchLock.TryAcquire();
+        if (instance == null) return 2;
+        try {
+            if (SetupStorage.Check("launcher", Path.GetTempPath(), Environment.GetEnvironmentVariable("LOCALAPPDATA"),
+                Application.ExecutablePath) != null) return 2;
+            string root = ExtractBundle();
+            if (root == null) return 2;
+            string powershell = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe");
+            AppDomain.CurrentDomain.AssemblyResolve += delegate(object sender, ResolveEventArgs e) {
+                string name = new AssemblyName(e.Name).Name;
+                if (name != "Microsoft.Web.WebView2.Core" && name != "Microsoft.Web.WebView2.WinForms") return null;
+                return Assembly.LoadFrom(Path.Combine(root, name + ".dll"));
+            };
+            if (!SetDllDirectory(root)) return 2;
+            var host = Assembly.LoadFrom(Path.Combine(root, "VisualHost.dll")).GetType("VisualHost", true);
+            var method = host.GetMethod("RunTest", BindingFlags.Public | BindingFlags.Static);
+            int status = (int)method.Invoke(null, new object[] { root, powershell, (Action)(() => { }),
+                Path.GetFullPath(args[1]), Path.GetFullPath(args[2]) });
+            return status == 3 ? 2 : status; // never loop back into Run() with a consumed one-shot file
+        } catch { return 2; }
+        finally { instance.Dispose(); }
+    }
+#endif
 #if !TEXT_ONLY
     private static int WriteRecoveryReceipt(string output)
     {

@@ -289,6 +289,9 @@ internal sealed class EngineSession
     private static string EnvironmentBlock(IDictionary<string, string> additions)
     {
         var values = new SortedDictionary<string, string>(NarrowEnvironment(), StringComparer.OrdinalIgnoreCase);
+#if SETUP_TEST
+        TestSetup.AddEngineEnvironment(values);
+#endif
         if (additions != null) {
             foreach (var item in additions) {
                 if (String.IsNullOrEmpty(item.Key) || item.Key.IndexOfAny(new[] { '=', '\0' }) >= 0 ||

@@ -1057,6 +1057,62 @@
     {
       "source": "machine-prep/setup-exe/visual/tests/fixtures/nopasskey1202-native.cs",
       "destination": "machine-prep/setup-exe/visual/tests/fixtures/nopasskey1202-native.cs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/source/setup-exe/SetupTest.cs",
+      "destination": "machine-prep/setup-exe/visual/source/setup-exe/SetupTest.cs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/source/setup-exe/setup-test-driver.js",
+      "destination": "machine-prep/setup-exe/visual/source/setup-exe/setup-test-driver.js"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/source/setup-exe/verify-test-separation.ps1",
+      "destination": "machine-prep/setup-exe/visual/source/setup-exe/verify-test-separation.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/source/setup-exe/make-test-bundle.mjs",
+      "destination": "machine-prep/setup-exe/visual/source/setup-exe/make-test-bundle.mjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/testmode-native-self-test.ps1",
+      "destination": "machine-prep/setup-exe/visual/tests/testmode-native-self-test.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/fixtures/testmode-native.cs",
+      "destination": "machine-prep/setup-exe/visual/tests/fixtures/testmode-native.cs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/testmode-build-self-test.cjs",
+      "destination": "machine-prep/setup-exe/visual/tests/testmode-build-self-test.cjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/testmode-autopilot.test.cjs",
+      "destination": "machine-prep/setup-exe/visual/tests/testmode-autopilot.test.cjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/testmode-owner-self-test.ps1",
+      "destination": "machine-prep/setup-exe/visual/tests/testmode-owner-self-test.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/fixtures/testmode-owner.cs",
+      "destination": "machine-prep/setup-exe/visual/tests/fixtures/testmode-owner.cs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/testmode-owner-projection.cjs",
+      "destination": "machine-prep/setup-exe/visual/tests/testmode-owner-projection.cjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/compare-owner-build.ps1",
+      "destination": "machine-prep/setup-exe/visual/tests/compare-owner-build.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/testmode-token.test.mjs",
+      "destination": "machine-prep/setup-exe/visual/tests/testmode-token.test.mjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/source/setup-exe/testmode-product.diff",
+      "destination": "machine-prep/setup-exe/visual/source/setup-exe/testmode-product.diff"
     }
   ]
 }

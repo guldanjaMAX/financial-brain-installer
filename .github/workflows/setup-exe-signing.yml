@@ -6,9 +6,16 @@ on:
       variant:
         description: Setup variant to build and sign
         type: choice
-        options: [text, visual]
+        options: [text, visual, visual-test]
         default: text
         required: true
+
+      test_request_id:
+        description: Optional visual-test dispatch correlation token (no secrets)
+        type: string
+        required: false
+
+run-name: Setup ${{ inputs.variant }} ${{ github.sha }} ${{ inputs.test_request_id }}
 
 permissions: {}
 
@@ -24,7 +31,7 @@ jobs:
       github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
       vars.SIGNING_REPOSITORY != '' &&
       github.repository == vars.SIGNING_REPOSITORY &&
-      inputs.variant != 'visual'
+      inputs.variant == 'text'
     runs-on: windows-latest
     timeout-minutes: 30
     environment: artifact-signing
@@ -291,3 +298,210 @@ jobs:
             ${{ runner.temp }}/setup-exe-smoke/smoke.log
           if-no-files-found: error
           retention-days: 7
+
+  windows-sign-visual-test:
+    name: build and sign the TEST visual Windows setup launcher
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+      vars.SIGNING_REPOSITORY != '' &&
+      github.repository == vars.SIGNING_REPOSITORY &&
+      inputs.variant == 'visual-test'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    environment: artifact-signing
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        shell: powershell
+    env:
+      BRAIN_NO_WRANGLER_LOGIN: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Build TEST and parallel owner binaries with independent readback and separation scans
+        id: test-build
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:HOME = Join-Path $env:RUNNER_TEMP 'visual-test-sign-home'
+          New-Item -ItemType Directory -Path $env:HOME -Force | Out-Null
+          if ($PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1) { throw 'POWERSHELL_51_REQUIRED' }
+          $root = Join-Path $env:GITHUB_WORKSPACE 'machine-prep/setup-exe/visual'
+          $source = Join-Path $root 'source/setup-exe'
+          $build = Join-Path $source 'build.ps1'
+          if (-not (Get-Command $build).Parameters.ContainsKey('TestBuild') -or
+              -not (Test-Path -LiteralPath (Join-Path $source 'verify-test-separation.ps1') -PathType Leaf)) {
+            throw 'TESTMODE_PREREQUISITE_MISSING: integrate the reviewed TESTMODE installer patch first'
+          }
+          $powershell = Join-Path $env:WINDIR 'System32/WindowsPowerShell/v1.0/powershell.exe'
+          function Invoke-CheckedScript([string]$Script, [string[]]$Arguments) {
+            & $powershell -NoProfile -NonInteractive -File $Script @Arguments
+            if ($LASTEXITCODE -ne 0) { throw 'TEST_SIGN_CHILD_SCRIPT_FAILED' }
+          }
+          Invoke-CheckedScript "$root/tests/parser-self-test.ps1" @('-Root', $root)
+          Invoke-CheckedScript "$root/tests/signed-candidate-policy-self-test.ps1" @('-Root', $root)
+          $flow = Get-Content -LiteralPath "$root/ui/flow.json" -Raw -Encoding UTF8 | ConvertFrom-Json
+          $version = [string]$flow.version
+          if ($flow.packageVersion -cne '0.4.36' -or $version -cnotmatch '^0\.4\.36\.[0-9]+$') { throw 'SIGN_VERSION_INVALID' }
+          $work = Join-Path $env:RUNNER_TEMP 'visual-test-sign-builds'
+          $dist = Join-Path $env:GITHUB_WORKSPACE 'dist'
+          if ((Test-Path -LiteralPath $work) -or (Test-Path -LiteralPath $dist)) { throw 'SIGN_OUTPUT_MUST_BE_FRESH' }
+          New-Item -ItemType Directory -Path $work, $dist | Out-Null
+          $sdk = Join-Path $work 'sdk'
+          $pins = Join-Path $root 'webview2-sdk.lock.example.json'
+          Invoke-CheckedScript "$source/prepare-webview-sdk.ps1" @('-LockFile', $pins, '-Destination', $sdk)
+          # Separate destinations AND processes: do not share loaded .NET assemblies.
+          $ownerBuild = Join-Path $work 'owner-build'
+          $testBuild = Join-Path $work 'test-build'
+          Invoke-CheckedScript $build @('-Destination', $ownerBuild, '-WebViewSdk', $sdk, '-DependencyPins', $pins)
+          $ownerExe = Join-Path $ownerBuild ('FinancialBrainSetup-' + $version + '.exe')
+          Invoke-CheckedScript "$source/verify-ui-bundle.ps1" @('-Exe', $ownerExe, '-SourceRoot', $root)
+          Invoke-CheckedScript "$source/verify-test-separation.ps1" @('-Exe', $ownerExe)
+          # TEST client ZIP: the owner ZIP pinned by this commit's setup.ps1 (public download, hash and
+          # bytes checked), with only the package replaced by owner package + testmode-product.diff.
+          $engine = Get-Content -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'machine-prep/setup-exe/setup.ps1') -Raw -Encoding UTF8
+          $url = [regex]::Match($engine, "(?m)^\`$script:BundleUrl = '(https://financialbrain\.ai/download/[A-Za-z0-9.-]+\.zip)'\r?$").Groups[1].Value
+          $zipSha = [regex]::Match($engine, "(?m)^\`$script:BundleSha256 = '([0-9a-f]{64})'\r?$").Groups[1].Value
+          $zipBytes = [regex]::Match($engine, "(?m)^\`$script:BundleBytes = ([0-9]+)\r?$").Groups[1].Value
+          if (-not $url -or -not $zipSha -or -not $zipBytes) { throw 'TEST_OWNER_ZIP_PIN_UNREADABLE' }
+          $ownerZip = Join-Path $work 'owner-client.zip'
+          Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $ownerZip -MaximumRedirection 0
+          if ((Get-Item -LiteralPath $ownerZip).Length -ne [long]$zipBytes -or
+              (Get-FileHash -LiteralPath $ownerZip -Algorithm SHA256).Hash.ToLowerInvariant() -cne $zipSha) { throw 'TEST_OWNER_ZIP_HASH' }
+          $ownerParts = Join-Path $work 'owner-client'
+          Expand-Archive -LiteralPath $ownerZip -DestinationPath $ownerParts
+          $testPackage = Join-Path $work 'test-package'
+          New-Item -ItemType Directory -Path $testPackage | Out-Null
+          & (Join-Path $env:SystemRoot 'System32/tar.exe') -xzf (Join-Path $ownerParts 'brain-installer-0.4.36.tgz') -C $testPackage
+          if ($LASTEXITCODE -ne 0) { throw 'TEST_PACKAGE_EXTRACT' }
+          Push-Location (Join-Path $testPackage 'package')
+          try { & git apply --check -p1 "$source/testmode-product.diff"; if ($LASTEXITCODE -ne 0) { throw 'TEST_PRODUCT_DIFF_DOES_NOT_APPLY' }
+                & git apply -p1 "$source/testmode-product.diff"; if ($LASTEXITCODE -ne 0) { throw 'TEST_PRODUCT_DIFF_FAILED' } }
+          finally { Pop-Location }
+          $testBundle = Join-Path $work 'test-bundle'
+          & node "$source/make-test-bundle.mjs" --setup-source (Join-Path $env:GITHUB_WORKSPACE 'machine-prep/setup-exe') --owner-zip $ownerZip --test-package (Join-Path $testPackage 'package') --out $testBundle
+          if ($LASTEXITCODE -ne 0) { throw 'TEST_BUNDLE_FAILED' }
+          # TEST-only native and Node suites (synthetic inputs; no browser, service or credential).
+          Invoke-CheckedScript "$root/tests/testmode-native-self-test.ps1" @('-Root', $root, '-Output', (Join-Path $work 'testmode-native'))
+          Invoke-CheckedScript "$root/tests/testmode-owner-self-test.ps1" @('-Root', $root, '-OwnerExe', $ownerExe, '-Output', (Join-Path $work 'testmode-owner'))
+          # testmode-token.test.mjs runs against the patched TEST package (stubbed Cloudflare reads, no network).
+          $env:TESTMODE_PRODUCT_PACKAGE = Join-Path $testPackage 'package'
+          & node --test "$root/tests/testmode-build-self-test.cjs" "$root/tests/testmode-autopilot.test.cjs" "$root/tests/testmode-token.test.mjs"
+          if ($LASTEXITCODE -ne 0) { throw 'TESTMODE_NODE_SUITES_FAILED' }
+          Remove-Item Env:TESTMODE_PRODUCT_PACKAGE
+          Invoke-CheckedScript $build @('-TestBuild', '-TestOverlay', (Join-Path $testBundle 'engine-hooks.test-overlay.json'), '-Destination', $testBuild, '-WebViewSdk', $sdk, '-DependencyPins', $pins)
+          foreach ($name in 'test-client.zip', 'test-bundle.json') { Copy-Item -LiteralPath (Join-Path $testBundle $name) -Destination (Join-Path $dist $name) }
+          Copy-Item -LiteralPath (Join-Path $testBuild 'engine-hooks.test-build.json') -Destination (Join-Path $dist 'engine-hooks.test-build.json')
+          $filename = 'FinancialBrainSetup-TEST-' + $version + '.exe'
+          $compiled = Join-Path $testBuild $filename
+          $candidate = Join-Path $dist $filename
+          Copy-Item -LiteralPath $compiled -Destination $candidate
+          if ((Get-FileHash -LiteralPath $compiled -Algorithm SHA256).Hash -cne
+              (Get-FileHash -LiteralPath $candidate -Algorithm SHA256).Hash) { throw 'SIGN_COPY_HASH' }
+          ('filename=' + $filename) | Add-Content -Encoding UTF8 $env:GITHUB_OUTPUT
+          ('version=' + $version) | Add-Content -Encoding UTF8 $env:GITHUB_OUTPUT
+          ('exe_path=' + $candidate) | Add-Content -Encoding UTF8 $env:GITHUB_OUTPUT
+          ('owner_sha256=' + (Get-FileHash -LiteralPath $ownerExe -Algorithm SHA256).Hash.ToLowerInvariant()) | Add-Content -Encoding UTF8 $env:GITHUB_OUTPUT
+      - name: sign in to Azure with GitHub OIDC
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: sign with Artifact Signing
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          endpoint: ${{ vars.ARTIFACT_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.ARTIFACT_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.ARTIFACT_SIGNING_PROFILE }}
+          files: ${{ steps.test-build.outputs.exe_path }}
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          exclude-environment-credential: true
+          exclude-workload-identity-credential: true
+          exclude-managed-identity-credential: true
+          exclude-shared-token-cache-credential: true
+          exclude-visual-studio-credential: true
+          exclude-visual-studio-code-credential: true
+          exclude-azure-cli-credential: false
+          exclude-azure-powershell-credential: true
+          exclude-azure-developer-cli-credential: true
+          exclude-interactive-browser-credential: true
+      - name: Verify signature and re-read the signed TEST bundle without launching it
+        env:
+          TEST_EXE: ${{ steps.test-build.outputs.exe_path }}
+          TEST_FILENAME: ${{ steps.test-build.outputs.filename }}
+          TEST_VERSION: ${{ steps.test-build.outputs.version }}
+          OWNER_SHA256: ${{ steps.test-build.outputs.owner_sha256 }}
+          TEST_REQUEST_ID: ${{ inputs.test_request_id }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:HOME = Join-Path $env:RUNNER_TEMP 'visual-test-sign-home'
+          $exe = (Resolve-Path -LiteralPath $env:TEST_EXE).Path
+          $signature = Get-AuthenticodeSignature -LiteralPath $exe
+          if (-not $signature.SignerCertificate -or $signature.SignerCertificate.GetNameInfo([Security.Cryptography.X509Certificates.X509NameType]::SimpleName,$false) -cne 'Financial Brain LLC') { throw 'VISUAL_SIGN_PUBLISHER' }
+          if ($signature.Status -ne 'Valid') { throw 'TEST_SIGN_SIGNATURE_INVALID' }
+          if (-not $signature.TimeStamperCertificate) { throw 'TEST_SIGN_TIMESTAMP_MISSING' }
+          $thumbprint = $signature.SignerCertificate.Thumbprint
+          if ($thumbprint -cnotmatch '^[0-9A-F]{40}$') { throw 'TEST_SIGN_THUMBPRINT_INVALID' }
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse -Filter signtool.exe |
+            Where-Object { $_.FullName -match '\\x64\\' } | Sort-Object FullName | Select-Object -Last 1
+          if (-not $signtool) { throw 'signtool.exe was not found' }
+          & $signtool.FullName verify /pa /v $exe
+          if ($LASTEXITCODE -ne 0) { throw 'TEST_SIGN_SIGNTOOL_FAILED' }
+          $root = Join-Path $env:GITHUB_WORKSPACE 'machine-prep/setup-exe/visual'
+          $powershell = Join-Path $env:WINDIR 'System32/WindowsPowerShell/v1.0/powershell.exe'
+          & $powershell -NoProfile -NonInteractive -File "$root/source/setup-exe/verify-ui-bundle.ps1" -Exe $exe -SourceRoot $root -TestBuild -TestPlan (Join-Path $env:GITHUB_WORKSPACE 'dist/engine-hooks.test-build.json')
+          if ($LASTEXITCODE -ne 0) { throw 'TEST_SIGN_READBACK_FAILED' }
+          & $powershell -NoProfile -NonInteractive -File "$root/source/setup-exe/verify-test-separation.ps1" -Exe $exe -TestBuild
+          if ($LASTEXITCODE -ne 0) { throw 'TEST_SIGN_SEPARATION_FAILED' }
+          $hash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          ($hash + '  ' + $env:TEST_FILENAME) | Set-Content -Encoding ascii ($exe + '.sha256')
+          [ordered]@{
+            schema = 1
+            variant = 'visual-test'
+            version = $env:TEST_VERSION
+            filename = $env:TEST_FILENAME
+            bytes = (Get-Item -LiteralPath $exe).Length
+            sha256 = $hash
+            signature = [string]$signature.Status
+            publisher = $signature.SignerCertificate.Subject
+            publisher_name = $signature.SignerCertificate.GetNameInfo([Security.Cryptography.X509Certificates.X509NameType]::SimpleName,$false)
+            signer_thumbprint = $thumbprint
+            timestamp_present = [bool]$signature.TimeStamperCertificate
+            source_sha = $env:GITHUB_SHA
+            run_id = $env:GITHUB_RUN_ID
+            run_attempt = $env:GITHUB_RUN_ATTEMPT
+            request_id = $env:TEST_REQUEST_ID
+            owner_sha256 = $env:OWNER_SHA256
+            owner_readback = $true
+            owner_no_test_hooks = $true
+            test_readback = $true
+            test_separation = $true
+            install_smoke = 'not-run'
+          } | ConvertTo-Json | Set-Content -Encoding utf8 dist/setup-artifact.json
+      # Artifact retention only: no release, site upload, preview URL, or owner smoke.
+      # This repository is PUBLIC: keep the signed TEST exe for one day only, and name the artifact so
+      # it can never be mistaken for an owner build (the owner artifacts start with FinancialBrainSetup-).
+      - name: upload the signed TEST EXE and identity (TEST ONLY, never for owners)
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: TEST-ONLY-NOT-FOR-OWNERS-fleet-autopilot-setup-${{ github.sha }}
+          path: |
+            dist/${{ steps.test-build.outputs.filename }}
+            dist/${{ steps.test-build.outputs.filename }}.sha256
+            dist/setup-artifact.json
+            dist/test-client.zip
+            dist/test-bundle.json
+            dist/engine-hooks.test-build.json
+          if-no-files-found: error
+          retention-days: 1
