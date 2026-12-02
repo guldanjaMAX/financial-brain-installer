@@ -263,7 +263,7 @@
       fault: null, pending: null, operation: null, reconnect: waiting ? 'passkey' : null, openRequested: null,
       lease: null, nextSeq: null, heartbeat: null, work: null, engineWork: null,
       sent: false, submitted: null, folderRequest: null, outbox: null,
-      error: complete || waiting || returning ? null : provider === 'passkey' ? 'brainOpen' : 'reconnect-' + provider,
+      error: complete || waiting || returning ? null : provider === 'passkey' ? 'passkeyOpen' : 'reconnect-' + provider,
       passkeyDeferred: complete ? false : state.passkeyDeferred, claudeAttempt: null, stageTick: state.now };
   }
 
@@ -846,7 +846,7 @@
           { ...state, reconnect: message.provider, error: null, outbox: message };
         if (state.reconnect !== message.provider) return state;
         if (message.type === 'finish-reconnect-unavailable') return { ...state, reconnect: null, openRequested: null,
-          error: message.provider === 'passkey' ? 'brainOpen' : 'reconnect-' + message.provider };
+          error: message.provider === 'passkey' ? 'passkeyOpen' : 'reconnect-' + message.provider };
         return { ...state, view: message.provider === 'claude' ? 'connect-claude' : message.provider === 'google' ? 'google-open' : 'resume-review',
           finishedConnection: ['claude', 'google', 'passkey'].includes(message.provider) ? {
             provider: message.provider, ...(message.openApproved === true ? { openApproved: true } : {}),
@@ -1209,6 +1209,7 @@
     'reconnect-google': 'Google did not finish connecting. Try Connect Google again or use Get help.',
     'reconnect-claude': 'Claude did not finish connecting. Try Connect Claude again or use Get help.',
     brainOpen: 'Setup could not open your Brain. Check that Windows has a default browser, then try again or use Get help.',
+    passkeyOpen: 'Setup could not open the passkey page for your Brain. Try again, or choose Get help.',
     stale: 'This choice has changed. Review the current question.', folder: 'Choose one readable business folder or add files later.',
     name: 'Enter a Brain name of 1–128 characters.', slug: 'Enter a short name using 2–41 lowercase letters, digits or hyphens.',
     ocr: 'Choose whether to read scanned PDFs.', model: 'Select a model for your answers.', account: 'Choose an account from the current list.',

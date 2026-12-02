@@ -92,16 +92,18 @@ test('failed enrollment preserves Ready and a fresh click can authorize a fresh 
   start(p); p.send(question);
   assert.equal(p.sent.filter(m => m.type === 'reply' && m.action === 'open').length, 2);
 });
-test('native Ready routes through the server receipt before any bare-address launch', () => {
+test('18p: native Ready opens the checked Brain directly; the passkey helper never runs from Open', () => {
+  // 18o routed Open through the finished passkey helper and Open stopped working on a real PC (Jay 12-02).
+  // Do not invert without a real Windows click-through of Ready -> Open my Brain -> browser.
   const host = fs.readFileSync(path.join(root, 'source/setup-exe/VisualHost.cs'), 'utf8');
   const dispatch = host.slice(host.indexOf('case "provider-open":'), host.indexOf('case "finish-reconnect":'));
   assert.match(dispatch, /finishOperation/, 'reached native Ready correlation');
-  assert.match(dispatch, /await OpenFinishedBrain/);
-  const start = host.indexOf('private async Task OpenFinishedBrain(');
-  assert.ok(start > 0, 'native async checked route exists');
+  assert.doesNotMatch(dispatch, /ReopenConnection|await OpenFinishedBrain/);
+  const start = host.indexOf('private void OpenFinishedBrain(');
+  assert.ok(start > 0, 'native direct route exists');
   const method = host.slice(start, host.indexOf('private async Task ReopenConnection(', start));
-  assert.match(method, /await ReopenConnection\(operation, "passkey"\)/);
-  assert.doesNotMatch(method, /OpenFinishedAddress/);
+  assert.match(method, /OpenFinishedAddress\(\)/);
+  assert.doesNotMatch(method, /ReopenConnection|StartEngine|RequestFinishCheckStop|passkey-start/);
   assert.match(host, /if \(finishedAction\) broker.BindFinishedBrain\(finishAddress\)/);
 });
 test('a fresh finished broker is bound to the already checked Brain host before registration', () => {

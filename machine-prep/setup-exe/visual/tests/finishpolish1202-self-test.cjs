@@ -141,18 +141,18 @@ test('first answer uses plain labels while preserving every supplied answer valu
   for (const key of ['figurePeriod', 'coverage', 'gaps', 'estimates', 'sourceCheck']) assert.ok(html.includes(p.preview[key]));
   for (const action of ['matched', 'needs-help', 'pause']) assert.ok(html.includes(`data-action="${action}"`));
 });
-test('native Open preserves Ready correlation and delegates destination choice to the receipt-bound helper', () => {
+test('native Open dispatches the existing default-browser launcher directly, without a helper', () => {
   const host = fs.readFileSync(path.join(root, 'source/setup-exe/VisualHost.cs'), 'utf8');
   const dispatch = host.slice(host.indexOf('case "provider-open":'), host.indexOf('case "finish-reconnect":'));
   assert.match(dispatch, /finishOperation/);
-  assert.match(dispatch, /await OpenFinishedBrain\(\(string\)message\["operation"\]\)/);
-  assert.doesNotMatch(dispatch, /OpenFinishedAddress/);
-  const method = host.slice(host.indexOf('private async Task OpenFinishedBrain('), host.indexOf('private async Task ReopenConnection('));
+  assert.match(dispatch, /OpenFinishedBrain\(\(string\)message\["operation"\]\)/);
+  assert.doesNotMatch(dispatch, /ReopenConnection/);
+  const method = host.slice(host.indexOf('private void OpenFinishedBrain('), host.indexOf('private async Task ReopenConnection('));
   assert.match(method, /CanReconnect\(operation, "passkey"\)/);
   assert.match(method, /visiblePrompt == null && visibleOperation == null/);
-  assert.match(method, /await ReopenConnection\(operation, "passkey"\)/);
+  assert.match(method, /OpenFinishedAddress\(\)/);
   assert.match(method, /brain-open-result/);
-  assert.doesNotMatch(method, /OpenFinishedAddress|Recover\(/);
+  assert.doesNotMatch(method, /StartEngine|RequestFinishCheckStop|passkey-start|Recover\(/);
   assert.match(host, /ProcessStartInfo\(finishAddress.AbsoluteUri\) \{ UseShellExecute = true \}/);
 });
 test('font floor and all UI element IDs remain intact', () => {

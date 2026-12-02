@@ -59,7 +59,7 @@ for (const fault of [false, true]) test('cancelled or failed enrollment restores
   assert.equal(state.fault, null);
   assert.equal(state.passkeyDeferred, true);
   assert.deepEqual(state.proof, { ...finish, kind: 'finish' });
-  assert.match(forms.render(state, flow.solo), /Setup could not open your Brain/);
+  assert.match(forms.render(state, flow.solo), /Setup could not open the passkey page for your Brain/);
   assert.equal(forms.reduce(state, { type: 'provider-open', operation }).outbox.type, 'provider-open');
 });
 test('verified completion restores Finish without inventing a first answer', () => {
@@ -103,16 +103,17 @@ test('the production page receives completion and permits another checked Open',
   const count = sent.filter(m => m.type === 'provider-open').length;
   click(); assert.equal(sent.filter(m => m.type === 'provider-open').length, count + 1);
 });
-test('native Open uses the checked finished helper before choosing its destination', () => {
+test('native Open uses the checked Finish address directly and reports a retryable result', () => {
   const host = fs.readFileSync(path.join(root, 'source/setup-exe/VisualHost.cs'), 'utf8');
   const open = host.slice(host.indexOf('case "provider-open":'), host.indexOf('case "finish-reconnect":'));
   assert.ok(open.includes('finishOperation'), 'reached native Finish operation correlation');
-  assert.match(open, /await OpenFinishedBrain/);
-  const method = host.slice(host.indexOf('private async Task OpenFinishedBrain('), host.indexOf('private async Task ReopenConnection('));
+  assert.match(open, /OpenFinishedBrain/);
+  assert.doesNotMatch(open, /ReopenConnection/);
+  const method = host.slice(host.indexOf('private void OpenFinishedBrain('), host.indexOf('private async Task ReopenConnection('));
   assert.match(method, /CanReconnect/);
-  assert.match(method, /await ReopenConnection\(operation, "passkey"\)/);
+  assert.match(method, /OpenFinishedAddress/);
   assert.match(method, /brain-open-result/);
-  assert.doesNotMatch(method, /OpenFinishedAddress|Recover\(/);
+  assert.doesNotMatch(method, /StartEngine|Recover\(/);
 });
 test('the legacy enrollment helper still opens only after its verified exit', () => {
   const host = fs.readFileSync(path.join(root, 'source/setup-exe/VisualHost.cs'), 'utf8');

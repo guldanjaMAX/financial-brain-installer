@@ -498,7 +498,7 @@ public sealed class VisualHost : Form
                     if (visibleOperation != null && Object.Equals(visibleOperation.Operation, message["operation"]))
                         OpenVisibleOperation();
                     else if (finishAddress != null && Object.Equals(finishOperation, message["operation"])) {
-                        await OpenFinishedBrain((string)message["operation"]);
+                        OpenFinishedBrain((string)message["operation"]);
                     }
                     break;
                 case "finish-reconnect":
@@ -603,17 +603,21 @@ public sealed class VisualHost : Form
         using (var browser = Process.Start(new ProcessStartInfo(finishAddress.AbsoluteUri) { UseShellExecute = true })) { }
     }
 
-    private async Task OpenFinishedBrain(string operation)
+    private void OpenFinishedBrain(string operation)
     {
         if (operation != finishOperation) return;
-        // Ready authorizes opening only this checked Brain. The finished helper
-        // reads its server receipt first and mints a private invitation if needed.
-        if (finishAddress != null && !reconnectOpening && CanReconnect(operation, "passkey") &&
-            visiblePrompt == null && visibleOperation == null) {
-            await ReopenConnection(operation, "passkey");
-            return;
-        }
-        Send(new { type = "brain-open-result", operation, outcome = "failed" });
+        bool opened = false;
+        try {
+            // The broker already bound this HTTPS address to the live Finish.
+            // Opening the page never enrolls a passkey or restarts Setup (18p: 18o's helper route broke Open).
+            if (finishAddress != null && !reconnectOpening && CanReconnect(operation, "passkey") &&
+                visiblePrompt == null && visibleOperation == null) {
+                OpenFinishedAddress();
+                opened = true;
+            }
+        } catch (System.ComponentModel.Win32Exception) { }
+        catch (InvalidOperationException) { }
+        Send(new { type = "brain-open-result", operation, outcome = opened ? "done" : "failed" });
     }
 
     private async Task ReopenConnection(string operation, string provider)
