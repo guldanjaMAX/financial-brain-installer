@@ -1969,7 +1969,7 @@
     "creation.resume": {
       "actor": "client",
       "stage": "Finish creation",
-      "time": "Usually 10–20 minutes",
+      "time": "Usually 15–30 minutes",
       "title": "Let’s finish creating your Brain",
       "now": "Setup will use the same name, Cloudflare account and saved setup file. It will reuse resources recorded by this setup, repeat the remaining creation checks and keep your selected files for the later loading step. Nothing is deleted.",
       "next": "Keep Setup open while creation finishes.",
@@ -2137,7 +2137,7 @@
     "create": {
       "actor": "setup",
       "stage": "Create your Brain",
-      "time": "Usually 10–20 minutes",
+      "time": "Usually 15–30 minutes",
       "title": "Creating your Brain in Cloudflare",
       "now": "Setup is creating your Brain’s services and preparing its storage and search.",
       "next": "",

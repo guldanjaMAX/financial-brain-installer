@@ -75,6 +75,17 @@ internal static class RetryLivenessTest
         Thread.Sleep(Timeout.Infinite);
         return 0;
     }
+    private static void ClosePaused(string output)
+    {
+        using (var host = (VisualHost)typeof(VisualHost).GetConstructors(Private).Single().Invoke(new object[] { output, null, null })) {
+            var owner = Get<HostOwnership>(host, "ownership");
+            Check(owner.Ready() && owner.TryStart(true, true) && owner.Recover(), "paused-close-active-ownership-reached");
+            Set(host, "recovering", true);
+            host.ShowInTaskbar = false; host.Show();
+            host.Close(); Application.DoEvents();
+            Check(host.IsDisposed, "paused-with-no-owned-work-closes-in-one-click");
+        }
+    }
     private static void AuthHandles()
     {
         string folder = Environment.GetEnvironmentVariable("LOCALAPPDATA");
@@ -189,6 +200,8 @@ internal static class RetryLivenessTest
                 Invoke(host, "Recover", "claude-sign-in-failed", false);
                 var panel = host.Controls.OfType<RecoveryPagePanel>().Single();
                 Check(!panel.Primary.Enabled && !engine.HasExited, "live-engine-disables-retry-before-bound");
+                host.Close(); Application.DoEvents();
+                Check(!host.IsDisposed && engine.HasLiveOwnedProcesses, "close-still-waits-for-running-owned-work");
                 NativeRecovery.UpdateRetry(host, false, 59999, engine.HasLiveOwnedProcesses);
                 Check(!panel.Primary.Enabled, "59999ms-still-waits-for-exit-proof");
                 Check(engine.HasLiveOwnedProcesses, "creation-tree-observer-reached");
@@ -228,6 +241,7 @@ internal static class RetryLivenessTest
                 cycle.TrySetResult(true); Application.DoEvents();
                 drainRelease.Set();
                 Wait(() => engine.HasDrained, "drain-fixture-released");
+                ClosePaused(output);
                 Layout(output);
                 string receipt = "PASS " + checks + "/" + checks + " checks; 9 native PNGs; no browser, product CLI, credentials or endpoint.";
                 File.WriteAllText(Path.Combine(output, "retry-receipt.txt"), receipt);

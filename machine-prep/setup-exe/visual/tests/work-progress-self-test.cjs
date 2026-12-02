@@ -23,7 +23,7 @@ const html=s=>forms.render(s,catalogue);
 
 test('creation status names the real long step and replaces the vague wait',()=>{
  const s=status(start(),'creation');assert.match(html(s),/Creating your Brain in Cloudflare/);
- assert.match(html(s),/Usually 10–20 minutes/);assert.match(html(s),/You can step away\. Setup keeps going and shows your next step here\./);
+ assert.match(html(s),/Usually 15–30 minutes/);assert.match(html(s),/You can step away\. Setup keeps going and shows your next step here\./);
  assert.doesNotMatch(html(s),/Checking the next step|Time varies/);
 });
 test('every engine work screen renders a plain name, range, reason and retained step line',()=>{

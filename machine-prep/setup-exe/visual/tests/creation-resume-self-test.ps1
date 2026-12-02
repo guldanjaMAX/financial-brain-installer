@@ -52,7 +52,7 @@ function Invoke-InstallerKitOperation {
     param([string]$Operation,$InputData)
     $script:statusCalls++
     if ($Operation -cne 'creation-status') { throw 'WRONG_OPERATION' }
-    return @{status=$(if ($script:mode -ceq 'pending') { 'pending' } else { 'verified' })
+    return @{status=$(if ($script:mode -cin @('pending','name-changed','interrupted-again')) { 'pending' } else { 'verified' })
         accountId=('a'*32);manifestIdentity=('c'*64)}
 }
 function Save-SetupRecord { param($Path,$State,[switch]$Replace) $script:saveCalls++ }
@@ -70,7 +70,7 @@ foreach ($case in @('incomplete','completed','pending','folder-changed','name-ch
     Check ($script:planCalls -eq 0) ($case+'-incomplete-plan-stub-not-invoked')
     if ($case -cin @('incomplete','completed')) {
         Check ($null -eq $failure -and $script:statusCalls -eq 1 -and $script:finishCalls -eq 1) ($case+'-status-reached-and-finish-continued')
-        Check ($script:createCalls -eq $(if ($case -ceq 'incomplete') {1} else {0})) ($case+'-exact-create-count')
+        Check ($script:createCalls -eq 0) ($case+'-verified-creation-needs-no-create-child')
         Check ($script:markers.Count -eq 1 -and $script:markers[0] -ceq 'CREATE-DONE.txt') ($case+'-only-creation-marker-written')
     } else {
         $expected=switch ($case) {'pending' {'SETUP_CREATION_UNVERIFIED'} 'folder-changed' {'SETUP_FOLDER_CHANGED'} 'name-changed' {'SETUP_CHOICES_CHANGED'} default {'PRODUCT_STEP_FAILED'}}

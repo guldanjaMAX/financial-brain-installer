@@ -1074,6 +1074,12 @@ internal sealed class SetupBroker : IDisposable
             ControlJson.Require(owner.Producer.Role == "cli" && ControlJson.Integer(frame["v"], 2, 2) &&
                 Object.Equals(payload["run"], Run), "CONTROL_JOURNEY");
             switch ((string)payload["type"]) {
+                case "creation-restored":
+                    ControlJson.Fields(payload, "type", "run", "accountId", "hostname", "planDigest", "revision");
+                    ControlJson.Require(pending == null && operation == null && ControlJson.Id(payload["accountId"]) &&
+                        SetupCatalogue.Hostname(payload["hostname"]) && ControlJson.Digest(payload["planDigest"]) &&
+                        SetupCatalogue.Revision(payload["revision"]), "CONTROL_JOURNEY");
+                    break;
                 case "sources":
                     ControlJson.Fields(payload, "type", "run", "states");
                     var rows = payload["states"] as IList;

@@ -965,16 +965,27 @@ function Invoke-OwnerPasskey {
     if (-not $ceremonySucceeded) { throw 'PASSKEY_NOT_VERIFIED' }
     Save-Stage 'PASSKEY-DONE.txt'
 }
+function Get-SetupCreationStatus($Saved) {
+    # A missing/unavailable proof is a reason to offer Finish, never completion.
+    try {
+        $status=Invoke-InstallerKitOperation 'creation-status' @{
+            accountId=$Saved.identity.accountId; choicesDigest=$Saved.choicesDigest
+        }
+        if ((Get-SetupField $status 'status') -cne 'verified' -or
+            (Get-SetupField $status 'accountId') -cne $Saved.identity.accountId -or
+            -not (Test-SetupDigest (Get-SetupField $status 'manifestIdentity')) -or
+            ($Saved.identity.manifestIdentity -and (Get-SetupField $status 'manifestIdentity') -cne $Saved.identity.manifestIdentity)) { return $null }
+        return $status
+    } catch { return $null }
+}
 function Invoke-VisualCreationStage([string]$StatePath) {
     $retry=Test-Path -LiteralPath $StatePath
     $record=Test-Path -LiteralPath $script:Manifest -PathType Leaf
     $intent=if ($retry) { 'resume_interrupted' } else { 'first_brain' }
-    $plan=$null
+    $plan=$null;$status=$null
     if (-not $retry) { $plan=Get-ProductPlan $intent }
     $saved=$null
-    if ($retry) {
-        try { $saved=Read-SetupSavedState $StatePath } catch { $saved=$null }
-    }
+    if ($retry) { $saved=Read-SetupSavedState $StatePath }
     if (-not $retry) {
         if ((Get-SetupDecision $plan $false $record) -cne 'fresh') { throw 'SETUP_PLAN_STOP' }
         $script:SetupSavedState=Get-SetupReviewedChoices @{}
@@ -983,32 +994,29 @@ function Invoke-VisualCreationStage([string]$StatePath) {
         $script:SetupSavedState=Read-SetupSavedState $StatePath
         $script:SetupSavedChoices=$script:SetupSavedState.choices
     } else {
-        # Read-SetupSavedState checks the original digest, arguments and account.
-        # Check the actual directory identity again before any creation child.
+        # Validate the original approval and folder before either proof or child.
         $null=Get-SetupSavedFolder $saved
-        if ($null -eq $saved.identity.manifestIdentity) {
+        $script:SetupSavedState=$saved
+        $script:SetupSavedChoices=$saved.choices
+        $status=Get-SetupCreationStatus $saved
+        if ($null -eq $status) {
             $reviewed=Get-SetupReviewedChoices @{accountId=$saved.identity.accountId}
             if ($reviewed.choices.displayName -cne $saved.choices.displayName -or
                 $reviewed.choices.slug -cne $saved.choices.slug -or $reviewed.choices.ocr -ne $saved.choices.ocr -or
                 $reviewed.choices.answerModel -cne $saved.choices.answerModel -or
-                (Get-SetupBinding $reviewed.choices.folderSelection) -cne (Get-SetupBinding $saved.choices.folderSelection) -or
+                $reviewed.choices.folderSelection.mode -cne $saved.choices.folderSelection.mode -or
                 $reviewed.folderIdentity -cne $saved.folderIdentity) { throw 'SETUP_CHOICES_CHANGED' }
             $script:SetupSavedState=$reviewed
             $script:SetupSavedChoices=$reviewed.choices
+            # The product presents creation.resume before credential/preflight work.
             Invoke-SetupCommand $saved.arguments
             $saved=Read-SetupSavedState $StatePath
         }
         $script:SetupSavedState=$saved
         $script:SetupSavedChoices=$saved.choices
     }
-    $status=Invoke-InstallerKitOperation 'creation-status' @{
-        accountId=$script:SetupSavedState.identity.accountId; choicesDigest=$script:SetupSavedState.choicesDigest
-    }
-    if ((Get-SetupField $status 'status') -cne 'verified' -or $status.accountId -cne $script:SetupSavedState.identity.accountId -or
-        -not (Test-SetupDigest (Get-SetupField $status 'manifestIdentity')) -or
-        ($script:SetupSavedState.identity.manifestIdentity -and $status.manifestIdentity -cne $script:SetupSavedState.identity.manifestIdentity)) {
-        throw 'SETUP_CREATION_UNVERIFIED'
-    }
+    if ($null -eq $status) { $status=Get-SetupCreationStatus $script:SetupSavedState }
+    if ($null -eq $status) { throw 'SETUP_CREATION_UNVERIFIED' }
     if ($null -eq $script:SetupSavedState.identity.manifestIdentity) {
         $revised=Get-SetupField $status 'choices'
         if ($null -ne $revised) {
@@ -1065,7 +1073,7 @@ function Finish-VisualCreation {
         if ((Get-SetupField $knownAttempt 'attempt') -cnotmatch '\A[A-Za-z0-9_-]{24}\z' -or $knownAttempt.hostname -cne $hostname -or
             $knownAttempt.accountId -cne $identity.accountId) { throw 'PASSKEY_NOT_VERIFIED' }
         Complete-SetupPasskey $knownAttempt { Get-SetupField $state 'receipt' } -RecordedSuccess
-    } else {
+    } elseif ((Get-PasskeyState $script:Run) -cne 'later') {
         $script:Reached.Add('host-approval')
         $context=@{accountId=$identity.accountId;hostname=$hostname;planDigest=(Get-SetupBinding $identity)}
         if (-not (Confirm-SetupAction 'host.approve' $context $revision (Get-SetupBinding $context))) { throw 'FINAL_HOST_NOT_APPROVED' }

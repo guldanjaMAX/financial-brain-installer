@@ -29,12 +29,14 @@ function runner(f,{approve=true,afterApproval=()=>{},onPrompt=()=>{},accountId=f
  const session={run:'1'.repeat(32),async askSetup(key,context,binding){calls.push(['prompt',key,context,binding]);onPrompt();return {action:approve?'approve':'decline',value:approve};}};
  const context={...fs,...path,Buffer,JSON,Object,Array,Error,Number,String,console,
  installerDigest:digest,installerPause:code=>Object.assign(Error(code),{code}),
+ loadManifest:file=>({m:JSON.parse(fs.readFileSync(file,'utf8'))}),
  verifiedInstallerSession:async s=>{assert.equal(s,session);calls.push(['verified-session']);return s;},
  runCliCommandWithCredentialBoundary:async (name,action)=>{calls.push(['credential-boundary',name]);return action();},
  cmdSetupInteractive:async (manifest,options)=>{calls.push(['setup',manifest,options.flags]);await options.authorizeCreation({id:accountId});afterApproval(options);calls.push(['provision-reached']);return {status:'synthetic-complete'};},
  closePrompts:()=>calls.push(['closed']),installerText:v=>v,createHash:crypto.createHash,randomBytes:crypto.randomBytes,
  };
- vm.createContext(context);vm.runInContext(fn('runNumberedKitSetup')+'; this.run=runNumberedKitSetup;',context);
+ const identityStart=source.indexOf('function numberedManifest('),identityEnd=source.indexOf('// Setup can find',identityStart);
+ vm.createContext(context);vm.runInContext(source.slice(identityStart,identityEnd)+fn('runNumberedKitSetup')+'; this.run=runNumberedKitSetup;',context);
  return {calls,run:()=>context.run({manifest:f.manifest,session,kit:f.kit,flags:{name:f.kit.choices.displayName,slug:f.kit.choices.slug,'cloudflare-callback':true,'no-connect':true}})};}
 
 test('known live creation tree stays disabled after 60 seconds and 15 minutes',()=>{
@@ -57,6 +59,39 @@ test('interrupted creation reruns the same manifest and name after one explicit 
  assert.equal(r.calls.filter(c=>c[0]==='setup').length,1);assert.equal(r.calls.find(c=>c[0]==='setup')[1],f.manifest);
  assert.equal(r.calls.find(c=>c[0]==='prompt')[1],'creation.resume');assert.equal(r.calls.filter(c=>c[0]==='provision-reached').length,1);
  assert.equal(fs.readFileSync(f.sidecar,'utf8'),before,'checkpoint is retained, never recreated');
+});
+function selectedHandleFixture(){
+ const f=fixture('folder-handle');
+ f.state.choices={...f.state.choices,folderSelection:{mode:'selected',selectionId:'1'.repeat(32)}};
+ f.kit.choices={...f.kit.choices,folderSelection:{mode:'selected',selectionId:'2'.repeat(32)}};
+ f.state.folderIdentity=f.kit.folderIdentity='a'.repeat(64);
+ f.state.arguments=f.kit.arguments=[...f.kit.arguments,'--path',path.join(f.folder,'selected')];
+ f.state.choicesDigest=digest({schema:2,build:f.state.build,revision:1,choices:f.state.choices,folderIdentity:f.state.folderIdentity});
+ f.kit.choicesDigest=digest({schema:2,build:f.kit.control.build,revision:1,choices:f.kit.choices,folderIdentity:f.kit.folderIdentity});
+ return f;
+}
+test('a reopened folder picker handle can change only with the same saved directory identity and arguments',async()=>{
+ const f=selectedHandleFixture();
+ fs.writeFileSync(f.manifest,JSON.stringify(f.m));fs.writeFileSync(f.sidecar,JSON.stringify(f.state));
+ const r=runner(f);await r.run();
+ assert.equal(r.calls.filter(c=>c[0]==='verified-session').length,1,'real saved-folder binding gate reached');
+ assert.equal(r.calls.find(c=>c[0]==='prompt')[1],'creation.resume');
+ assert.equal(r.calls.filter(c=>c[0]==='provision-reached').length,1);
+ const rebound=JSON.parse(fs.readFileSync(f.sidecar,'utf8'));assert.equal(rebound.folderIdentity,f.state.folderIdentity);
+ assert.equal(rebound.choices.folderSelection.selectionId,f.kit.choices.folderSelection.selectionId);
+ assert.equal(rebound.identity.accountId,f.state.identity.accountId);
+});
+for(const mode of ['directory-identity','command-path'])test('a fresh picker handle cannot hide a changed '+mode,async()=>{
+ const f=selectedHandleFixture();
+ if(mode==='directory-identity'){
+  f.kit.folderIdentity='b'.repeat(64);
+  f.kit.choicesDigest=digest({schema:2,build:f.kit.control.build,revision:1,choices:f.kit.choices,folderIdentity:f.kit.folderIdentity});
+ }else f.kit.arguments=[...f.kit.arguments.slice(0,-1),path.join(f.folder,'other')];
+ fs.writeFileSync(f.manifest,JSON.stringify(f.m));fs.writeFileSync(f.sidecar,JSON.stringify(f.state));
+ const before=fs.readFileSync(f.sidecar,'utf8'),r=runner(f);await assert.rejects(r.run(),/INSTALLER_RECORD_CHANGED/);
+ assert.equal(r.calls.filter(c=>c[0]==='verified-session').length,1,'real durable-folder decision reached');
+ assert.equal(r.calls.filter(c=>c[0]==='prompt'||c[0]==='credential-boundary'||c[0]==='provision-reached').length,0);
+ assert.equal(fs.readFileSync(f.sidecar,'utf8'),before);
 });
 test('real kit retry reaches setup instead of the permanently unverified inspection stub',()=>{
  const kit=fs.readFileSync(path.join(base?path.join(lane,'in/kit'):(process.env.CREATION_KIT_ROOT || path.join(lane,'out/kit')),'steps.ps1'),'utf8');
@@ -99,7 +134,7 @@ for(const [label,change] of Object.entries({
  'other index':f=>{f.m.infrastructure.cloudflare.vectorize_index='other-brain';},
  'changed OCR':f=>{f.m.safety.ocr.enabled=true;},
  'changed folder identity':f=>{f.kit.folderIdentity='a'.repeat(64);f.kit.choicesDigest=digest({schema:2,build:f.kit.control.build,revision:1,choices:f.kit.choices,folderIdentity:f.kit.folderIdentity});},
- 'completed creation':f=>{f.state.identity.manifestIdentity='c'.repeat(64);},
+ 'mismatched completed identity':f=>{f.m.brain.domain='sample.example.invalid';f.state.identity.manifestIdentity='c'.repeat(64);},
  'missing sidecar':f=>{f.noSidecar=true;},
 }))test('resume preserves all files and reaches no setup mutation for '+label,async()=>{
  const f=fixture('reject');change(f);fs.writeFileSync(f.manifest,JSON.stringify(f.m));if(!f.noSidecar)fs.writeFileSync(f.sidecar,JSON.stringify(f.state));

@@ -881,6 +881,26 @@
     {
       "source": "machine-prep/setup-exe/visual/tests/bundle-integration-self-test.cjs",
       "destination": "machine-prep/setup-exe/visual/tests/bundle-integration-self-test.cjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/createdone-self-test.cjs",
+      "destination": "machine-prep/setup-exe/visual/tests/createdone-self-test.cjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/createdone-self-test.ps1",
+      "destination": "machine-prep/setup-exe/visual/tests/createdone-self-test.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/resume-sources-self-test.cjs",
+      "destination": "machine-prep/setup-exe/visual/tests/resume-sources-self-test.cjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/resume-sources-self-test.ps1",
+      "destination": "machine-prep/setup-exe/visual/tests/resume-sources-self-test.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/integ18j-self-test.cjs",
+      "destination": "machine-prep/setup-exe/visual/tests/integ18j-self-test.cjs"
     }
   ]
 }

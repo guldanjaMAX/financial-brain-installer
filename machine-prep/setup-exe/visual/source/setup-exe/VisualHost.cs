@@ -110,6 +110,7 @@ public sealed class VisualHost : Form
         FormClosed += delegate { anthropicClipboard.Dispose(); };
         FormClosing += async delegate(object sender, FormClosingEventArgs args) {
             if (finishClosePending) { args.Cancel = true; return; }
+            if (CanClosePausedSetup()) return;
             if (finishOperation != null && visiblePrompt == null && visibleOperation == null &&
                 (finishChecksActive || !finishedClaudeActive) && ownership.Active) {
                 args.Cancel = true;
@@ -124,6 +125,11 @@ public sealed class VisualHost : Form
             args.Cancel = true;
             Recover("active-close");
         };
+    }
+
+    private bool CanClosePausedSetup()
+    {
+        return recovering && !finishedClaudeActive && RecoveryProcessesExited();
     }
 
     public static int Run(string root, string powershell, Action claimWindow, bool preview)
@@ -368,6 +374,11 @@ public sealed class VisualHost : Form
                 case "prework-action":
                     var preworkResult = await prework.ActAsync(message);
                     if (preworkResult != null) Send(preworkResult);
+                    break;
+                case "question-unverified":
+                    ControlJson.Fields(message, "type", "run");
+                    ControlJson.Require(Object.Equals(message["run"], onboarding.Run), "CONTROL_RUN");
+                    Recover("control-lost");
                     break;
                 case "collect":
                     ControlJson.Fields(message, "type", "revision", "choices");

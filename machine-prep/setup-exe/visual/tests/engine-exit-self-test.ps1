@@ -78,7 +78,7 @@ Copy-Item (Join-Path $source 'engine-hooks.json') (Join-Path $env:BRAIN_SETUP_SE
 $plan=Get-Content (Join-Path $source 'engine-hooks.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 $cases=@(
     @{name='start.ps1';path=(Join-Path $Kit 'start.ps1');lines=@(953,962,980,1099,1105)},
-    @{name='steps.ps1';path=(Join-Path $Kit 'steps.ps1');lines=@(1493,1497)},
+    @{name='steps.ps1';path=(Join-Path $Kit 'steps.ps1');lines=@(1501,1505)},
     @{name='setup.ps1';path=(Join-Path $source 'engine/setup.ps1');lines=@(700,704,707,711)}
 )
 $sites=0

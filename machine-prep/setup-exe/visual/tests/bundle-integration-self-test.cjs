@@ -45,8 +45,8 @@ test('both kit Finish entry points share the checker after the remaining-files w
  assert.match(finished,/Invoke-SetupFinishChecks \$receipt \$context.identity/);
 });
 
-test('the embedded fixture retains its original package identity until MAIN repins the rebuilt artifact',()=>{
+test('the embedded fixture retains its supplied 18i package identity until MAIN repins the rebuilt artifact',()=>{
  const source=read('tests/fixtures/engine/start.ps1');
- for(const value of ['91ed871f020feb40dc76572e3b04db9e0f6737d07b151251bf5523f04e54f009','55772ddcb6f12e886b29af26aaef5ccca7a1d7c7fc2998c2904f2981f8318be1',
-  "$archiveBytes=if ($legacy) { 8577048 } else { 8577766 }",'d56b681d8a333601eee04f7939902f1fe0e04abe','41ac6672123d3ede04c4d84c70e599b19823afa88e3fabc7835686596fed1a96']) assert.ok(source.includes(value),value);
+ for(const value of ['f2045d1939384af8f9667194fbc6592743057c6cc2b7052b65e856665b6c29ac','36c578f1ee84c86ed30c454bf9d3256add05e257c7129a3b9159f877f326c8c0',
+  "$archiveBytes=if ($legacy) { 8577048 } else { 8588113 }",'b79acbd740890eec122a8dd82ebaec338e933505','96f2123724f6387fd3b1e302d182d81fc0563dbc331f63e0ab9fd564a9513ab7']) assert.ok(source.includes(value),value);
 });

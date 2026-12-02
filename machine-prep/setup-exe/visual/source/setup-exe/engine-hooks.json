@@ -2,7 +2,7 @@
   "schema": 1,
   "files": {
     "setup.ps1": {
-      "sha256": "6075aab6b8c08e269557c929418e4082881da7c7b68c9b219ec18c2ac10666eb",
+      "sha256": "ee9ff7dad6fc4c9c5856b24ad0cc10365ea452915cea75875621e740450e23bd",
       "hooks": [
         {
           "id": "claude-status",
@@ -70,7 +70,7 @@
       ]
     },
     "start.ps1": {
-      "sha256": "aa9dd8c05994a4b3595d6c9c37cd6946daa066512f47366831b2ebecf65f8b80",
+      "sha256": "603fb330b9c204e53dbed66d333ea9aa96d841d7c5fc885f378f2174f1455fdf",
       "hooks": [
         {
           "id": "resume-passkey-after-creation",
@@ -118,7 +118,7 @@
       "legacySha256": "126a05a893bd54c3c2f58893df6f5d627a339b7d0f7245ceed672f48ca4d89a0"
     },
     "steps.ps1": {
-      "sha256": "14cc7081eb573662c8885407520f98cfa6253d513d1b207508490b18ef2ee2bc",
+      "sha256": "4a18ac8a771cd57107d01459a599df1be62664f68f5769db51b53614f0f4a027",
       "hooks": [
         {
           "id": "claude-answer-setup",
@@ -270,7 +270,7 @@
         {
           "id": "creation-resume-progress",
           "kind": "before",
-          "anchor": "    $status=Invoke-InstallerKitOperation 'creation-status' @{",
+          "anchor": "    if ($null -eq $status) { $status=Get-SetupCreationStatus $script:SetupSavedState }",
           "code": "    Write-VisualWorkEvent 'create'",
           "count": 1
         },

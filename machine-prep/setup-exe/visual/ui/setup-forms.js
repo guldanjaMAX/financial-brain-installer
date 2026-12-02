@@ -241,8 +241,8 @@
       engineWork: null, workDone: [], creationTiming: null,
       claudePreparation: null,
       collection: null, retryDraft: null, folderServices: [], folderRequest: null, selectedFolder: null, approvedChoices: null, approvedReview: null,
-      account: null, paid: null, cloudflareIssue: null, openRequested: null, operation: null, proof: null, reconnect: null,
-      finishedConnection: null,
+      account: null, paid: null, resumeCreationApproval: null, cloudflareIssue: null, openRequested: null, operation: null, proof: null, reconnect: null,
+      finishedConnection: null, restoredCreation: null,
       sourceStates: [], disclosures: [], operations: [], help: null, helpHistory: [], assisted: false,
       verifiedAnswer: null, passkeyDeferred: false, modelState: null, claudeAttempt: null, claudeActionSent: false, claudeSignedIn: false, providerFeedback: null, prework: null, preworkBusy: null
     };
@@ -279,11 +279,16 @@
         !(state.approvedChoices?.folderSelection.selectionId === context.selectionId && state.approvedChoices.revision === prompt.revision);
       case 'folder.skip': return !(state.approvedChoices?.folderSelection.mode === 'skip' && state.approvedChoices.revision === prompt.revision);
       case 'cloudflare.paid': return matchesAccount(state, context) && context.label === state.account.label;
-      case 'creation.approve': case 'creation.resume': return !!state.paid && !!state.approvedChoices && prompt.revision === state.approvedChoices.revision &&
+      case 'creation.resume': return !!state.approvedChoices && prompt.revision === state.approvedChoices.revision &&
+        context.choicesDigest === state.approvedReview.binding && (!state.paid || context.accountId === state.paid.accountId);
+      case 'creation.approve': return !!state.paid && !!state.approvedChoices && prompt.revision === state.approvedChoices.revision &&
         context.accountId === state.paid.accountId && context.choicesDigest === state.approvedReview.binding;
       case 'smoke.approve': return !(state.approvedChoices?.revision === prompt.revision &&
         context.scopeDigest === state.approvedReview.scopeDigest && context.costRevision === state.approvedReview.costRevision);
-      case 'host.approve': return !!state.paid && context.accountId === state.paid.accountId;
+      case 'host.approve': return state.paid ? context.accountId === state.paid.accountId : !state.restoredCreation ||
+        !!state.restoredCreation && context.accountId === state.restoredCreation.accountId &&
+        context.hostname === state.restoredCreation.hostname && context.planDigest === state.restoredCreation.planDigest &&
+        prompt.revision === state.restoredCreation.revision;
       case 'source.review': return range(context.from, context.through);
       case 'doctor.action': return !!doctorCopy(state, context);
       case 'help.send': return !!knownReason(state, context.reasonCode) &&
@@ -378,7 +383,11 @@
         if (submitted.action === 'include') next = { ...next, selectedFolder: promptFolder(state) };
         break;
       case 'cloudflare.paid':
-        if (submitted.action === 'paid') next = { ...next, paid: { ...state.account, binding: pending.binding } };
+        if (submitted.action === 'paid') next = { ...next, paid: { ...state.account, binding: pending.binding },
+          ...(state.resumeCreationApproval ? {creationApproved:
+            state.resumeCreationApproval.accountId === state.account.accountId &&
+            state.resumeCreationApproval.choicesDigest === state.approvedReview?.binding &&
+            state.resumeCreationApproval.revision === state.approvedChoices?.revision} : {}) };
         if (submitted.action === 'switch') next = { ...next, account: null, paid: null, cloudflareIssue: 'wrong-account' };
         break;
       case 'answer.check':
@@ -402,9 +411,11 @@
       default: break;
     }
     // The next automatic phase starts after consent, excluding time spent answering.
-    if (['creation.approve', 'creation.resume'].includes(pending.key) && submitted.action === 'approve')
+    if (pending.key === 'creation.resume' && submitted.action === 'approve')
+      next = { ...next, resumeCreationApproval: {...pending.context, revision:pending.revision}, creationApproved:!!state.paid };
+    if (pending.key === 'creation.approve' && submitted.action === 'approve')
       next = { ...next, creationApproved: true };
-    const following = { 'creation.approve': 'create', 'creation.resume': 'create', 'smoke.approve': 'check',
+    const following = { 'creation.approve': 'create', 'creation.resume': next.creationApproved ? 'create' : 'prepare', 'smoke.approve': 'check',
       'cloudflare.account': 'cloudflare-plan', 'cloudflare.paid': 'creation-plan',
       'model.choice': 'model', 'google.choice': 'google', 'connection.preview': 'connect-claude',
       'connection.replace': 'connect-claude', 'source.review': 'sources' }[pending.key];
@@ -499,6 +510,10 @@
   function hostPresentation(state, message) {
     if (message.run !== state.boot.run) return pause(state);
     switch (message.type) {
+      case 'creation-restored':
+        if (!fields(message, {type:oneOf('creation-restored'), run:id, accountId:id, hostname, planDigest:digest, revision:seq}) ||
+            state.pending || state.operation) return pause(state);
+        return {...state, restoredCreation:snapshot(message)};
       case 'operations':
         if (!fields(message, { type: oneOf('operations'), run: id, allowedOperations: operations }) || state.pending ||
             state.operation || state.openRequested || state.view === 'finish') return pause(state);
@@ -763,7 +778,7 @@
           requestFolder(state, message.request, message.revision, message.service) : state;
       }
       case 'host-lost': return pause(state, 'lost');
-      case 'provider-feedback': case 'operations': case 'claude-attempt': case 'disclosures': case 'folder-services': case 'folder-result': case 'view': case 'sources': case 'answer-preview': case 'finish-ready': case 'installation-finish':
+      case 'provider-feedback': case 'operations': case 'claude-attempt': case 'disclosures': case 'folder-services': case 'folder-result': case 'view': case 'sources': case 'answer-preview': case 'finish-ready': case 'installation-finish': case 'creation-restored':
         return hostPresentation(state, message);
       case 'provider-control':
         if (!fields(message, { type: oneOf('provider-control'), operation: id, request: id, binding: digest,
@@ -1115,7 +1130,10 @@
           (context.totalPages > 1 ? text(`Page ${context.page} of ${context.totalPages}`, 'detail') : '');
       }
       case 'cloudflare.paid': return facts([['Selected account', context.label], ['Plan and costs', getDisclosure(state, context.costRevision)]]);
-      case 'creation.approve': case 'creation.resume': return facts([['Selected account', state.account.label], ['Creation scope', getDisclosure(state, context.scopeDigest)]]);
+      case 'creation.resume': return facts([[state.account?.accountId === context.accountId ? 'Selected account' : 'Saved setup',
+        state.account?.accountId === context.accountId ? state.account.label : 'Your saved Cloudflare account and plan will be checked before creation continues.'],
+        ['Creation scope', getDisclosure(state, context.scopeDigest)]]);
+      case 'creation.approve': return facts([['Selected account', state.account.label], ['Creation scope', getDisclosure(state, context.scopeDigest)]]);
       case 'cloudflare.adopt': case 'cloudflare.refresh': return matchesAccount(state, context) ? text(state.account.label) : '';
       case 'smoke.approve': return facts([['Public test note', getDisclosure(state, context.scopeDigest)], ['Usage', getDisclosure(state, context.costRevision)]]);
       case 'host.approve': return facts([['Brain address', context.hostname]]);

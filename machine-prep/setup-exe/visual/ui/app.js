@@ -128,7 +128,7 @@
 
   const hostTypes = new Set(['boot', 'event', 'hello-ack', 'prompt', 'consumed', 'lease-ready', 'status', 'heartbeat', 'claude-preparation',
     'provider-feedback', 'operation-open', 'operation-result', 'operations', 'disclosures', 'folder-services', 'folder-result', 'view', 'sources', 'answer-preview', 'finish-ready',
-    'installation-finish', 'finish-reconnect-started', 'finish-reconnect-unavailable', 'creation-timing',
+    'installation-finish', 'creation-restored', 'finish-reconnect-started', 'finish-reconnect-unavailable', 'creation-timing',
     'claude-attempt', 'help-result', 'help-copy-result', 'host-lost', 'prework-offer', 'cloudflare-upgrade-unavailable', 'retry-draft', 'saved-choices-warning', 'saved-progress']);
 
   function flowValid(flow, catalogue) {
@@ -299,6 +299,10 @@
       state = forms.reduce(state, message);
       const outbound = state.outbox;
       if (previous === state) return;
+      // Let the host stop safely and offer its proof-checked continuation. A
+      // rejected question must not strand the owner on a page with only help.
+      if (state.fault === 'protocol' && previous.fault !== 'protocol' && state.boot)
+        webview.postMessage({ type: 'question-unverified', run: state.boot.run });
       if (message.type === 'finish-reconnect-started' && ['resume-review', 'connect-claude'].includes(state.view)) {
         savedCompleted = [...new Set([...savedCompleted, ...(progress?.completed ?? [])])];
         reconnectProgress = true;

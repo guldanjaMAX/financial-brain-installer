@@ -32,6 +32,10 @@ if ($LASTEXITCODE -ne 0) { throw 'MASKED_KEY_SUITE_FAILED' }
 if ($LASTEXITCODE -ne 0) { throw 'CREATION_TIMING_SUITE_FAILED' }
 & (Join-Path $Root 'tests/engine-source-self-test.ps1') -Root $Root
 if (-not $?) { throw 'ENGINE_SOURCE_SUITE_FAILED' }
+& (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $Root 'tests/createdone-self-test.ps1') -Root $Root -Kit (Join-Path $Root 'tests/fixtures/engine') -Output (Join-Path $Root ('home-createdone-'+[Guid]::NewGuid().ToString('N')))
+if ($LASTEXITCODE -ne 0) { throw 'CREATEDONE_SUITE_FAILED' }
+& (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $Root 'tests/resume-sources-self-test.ps1') -Root $Root -Kit (Join-Path $Root 'tests/fixtures/engine') -Output (Join-Path $Root ('home-resume-sources-'+[Guid]::NewGuid().ToString('N')))
+if ($LASTEXITCODE -ne 0) { throw 'RESUME_SOURCES_SUITE_FAILED' }
 $env:HOME=Join-Path $Root ('home-engine-'+[Guid]::NewGuid().ToString('N'))
 $env:BRAIN_NO_WRANGLER_LOGIN='1';$env:BRAIN_SETUP_SESSION=$env:HOME;$env:BRAIN_SETUP_PARENT_PID=[string]$PID
 $null=New-Item -ItemType Directory -Path (Join-Path $env:HOME 'ui')
