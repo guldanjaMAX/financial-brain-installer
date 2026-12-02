@@ -16,7 +16,7 @@ foreach ($directory in @($env:HOME,$env:LOCALAPPDATA,$env:APPDATA,$env:TEMP)) {
 }
 $env:INSTALLER_REVIEW_ROOT=$Root
 $node=(Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
-& $node --test --test-reporter=tap (Join-Path $Root 'tests/finishpolish1202-self-test.cjs')
+& $node --test --test-reporter=tap (Join-Path $Root 'tests/finishpolish1202-self-test.cjs') (Join-Path $Root 'tests/nopasskey1202-self-test.cjs')
 if ($LASTEXITCODE -ne 0) { throw 'FINISHPOLISH_PAGE_SUITE_FAILED' }
 $source=[IO.File]::ReadAllText((Join-Path $Root 'source/setup-exe/VisualHost.cs'))
 $start=$source.IndexOf('    private bool CanReconnect(')
@@ -27,11 +27,17 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Reflection;
+using System.Threading.Tasks;
 public sealed class FinishPolishNativeProbe {
     string finishOperation="fixture-operation";
     Uri finishAddress=new Uri("https://brain.example.invalid/");
     bool IsDisposed, recovering, finishedClaudeActive, finishClaudePending, finishGooglePending, reconnectOpening;
     object visiblePrompt, visibleOperation;
+    int helpers;
+    Task ReopenConnection(string operation, string provider) {
+        if (operation!="fixture-operation" || provider!="passkey") throw new Exception("HELPER_BINDING");
+        helpers++; return Task.FromResult(true);
+    }
     List<object> sent=new List<object>();
     void Send(object value) { sent.Add(value); }
     sealed class Process : IDisposable {
@@ -50,7 +56,7 @@ public sealed class FinishPolishNativeProbe {
     /* ACTUAL_METHODS */
     public static int Run() {
         int checks=0;
-        foreach (string mode in new[] {"done","win32","invalid","stale","no-address","disposed","recovering","active","opening","prompt","operation"}) {
+        foreach (string mode in new[] {"done","stale","no-address","disposed","recovering","active","opening","prompt","operation"}) {
             var probe=new FinishPolishNativeProbe();
             Process.calls=0;Process.failure=mode;
             probe.IsDisposed=mode=="disposed";probe.recovering=mode=="recovering";
@@ -58,24 +64,35 @@ public sealed class FinishPolishNativeProbe {
             if (mode=="no-address") probe.finishAddress=null;
             if (mode=="prompt") probe.visiblePrompt=new object();
             if (mode=="operation") probe.visibleOperation=new object();
-            probe.OpenFinishedBrain(mode=="stale"?"stale-operation":"fixture-operation");
-            int expected=(mode=="done" || mode=="win32" || mode=="invalid")?1:0;
-            if (Process.calls!=expected) throw new Exception("BROWSER_DECISION_"+mode);checks++;
-            if (probe.sent.Count!=(mode=="stale"?0:1)) throw new Exception("ACK_COUNT_"+mode);checks++;
+            probe.OpenFinishedBrain(mode=="stale"?"stale-operation":"fixture-operation").GetAwaiter().GetResult();
+            int expected=mode=="done"?1:0;
+            if (probe.helpers!=expected || Process.calls!=0) throw new Exception("CHECKED_HELPER_DECISION_"+mode);checks++;
+            if (probe.sent.Count!=((mode=="stale" || mode=="done")?0:1)) throw new Exception("ACK_COUNT_"+mode);checks++;
             if (probe.sent.Count>0) {
                 var ack=probe.sent[0];var type=ack.GetType();
                 if ((string)type.GetProperty("type").GetValue(ack,null)!="brain-open-result" ||
                     (string)type.GetProperty("operation").GetValue(ack,null)!="fixture-operation" ||
-                    (string)type.GetProperty("outcome").GetValue(ack,null)!=(mode=="done"?"done":"failed"))
+                    (string)type.GetProperty("outcome").GetValue(ack,null)!="failed")
                     throw new Exception("BOUND_ACK_"+mode);
                 checks++;
             }
             if (probe.finishOperation!="fixture-operation" || probe.finishedClaudeActive!=(mode=="active"))
                 throw new Exception("FINISH_PRESERVED_"+mode);checks++;
             if (mode=="done") {
-                probe.OpenFinishedBrain("fixture-operation");
-                if (Process.calls!=2 || probe.sent.Count!=2) throw new Exception("REPEAT_OPEN");checks++;
+                probe.OpenFinishedBrain("fixture-operation").GetAwaiter().GetResult();
+                if (probe.helpers!=2 || Process.calls!=0 || probe.sent.Count!=0) throw new Exception("REPEAT_OPEN");checks++;
             }
+        }
+        // The ordinary sign-in destination still uses the exact HTTPS default
+        // browser launcher after the helper verifies a stored passkey receipt.
+        foreach (string failure in new[]{"done","win32","invalid"}) {
+            var probe=new FinishPolishNativeProbe(); Process.calls=0; Process.failure=failure;
+            string caught="done";
+            try { probe.OpenFinishedAddress(); }
+            catch (System.ComponentModel.Win32Exception) { caught="win32"; }
+            catch (InvalidOperationException) { caught="invalid"; }
+            if (Process.calls!=1) throw new Exception("DEFAULT_BROWSER_NOT_REACHED");checks++;
+            if (caught!=failure) throw new Exception("DEFAULT_BROWSER_RESULT");checks++;
         }
         return checks;
     }
@@ -84,5 +101,8 @@ public sealed class FinishPolishNativeProbe {
 $harness=$harness.Replace('/* ACTUAL_METHODS */',$source.Substring($start,$end-$start))
 Add-Type -TypeDefinition $harness
 $count=[FinishPolishNativeProbe]::Run()
-if ($count -ne 44) { throw 'FINISHPOLISH_NATIVE_COUNT_INVALID' }
+if ($count -ne 41) { throw 'FINISHPOLISH_NATIVE_COUNT_INVALID' }
 Write-Host ('SUMMARY '+$count+'/'+$count+' native assertions; actual native methods; no browser or endpoint')
+
+& (Join-Path $Root 'tests/nopasskey1202-native-self-test.ps1') -Root $Root
+if (-not $?) { throw 'NOPASSKEY_NATIVE_SUITE_FAILED' }

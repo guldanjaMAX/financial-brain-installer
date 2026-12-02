@@ -1065,6 +1065,18 @@ internal sealed class SetupBroker : IDisposable
     private bool answerPresented, checkedSource;
     private string installationOperation, installationHostname, installationAnswer;
 
+    // The native Ready action owns this address, projected by the previous
+    // broker. Bind a new finished helper before it accepts any producer.
+    internal void BindFinishedBrain(Uri address)
+    {
+        lock (gate) {
+            ControlJson.Require(!listening && !paused && active == null && pending == null &&
+                approvedHostname == null && ProviderSurface.ValidHttps(address) &&
+                address.AbsoluteUri == "https://" + address.IdnHost + "/", "CONTROL_FINISHED_HOST");
+            approvedHostname = address.IdnHost;
+        }
+    }
+
     private void ProjectJourney(Dictionary<string, object> frame, Lease owner)
     {
         ControlJson.Fields(frame, "v", "type", "run", "lease", "payload");

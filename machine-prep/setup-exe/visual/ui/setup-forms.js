@@ -257,7 +257,7 @@
     state.finishedConnection?.provider === 'passkey';
 
   function restoreFinish(state, { waiting = false, complete = false } = {}) {
-    const { provider, returning, ...saved } = state.finishedConnection;
+    const { provider, returning, openApproved, passkeyApproved, ...saved } = state.finishedConnection;
     return { ...state, ...saved, view: 'finish',
       finishedConnection: waiting ? { ...state.finishedConnection, returning: true } : null,
       fault: null, pending: null, operation: null, reconnect: waiting ? 'passkey' : null, openRequested: null,
@@ -697,11 +697,21 @@
     }
     if (!state.lease || message.lease !== state.lease) return pause(state);
     switch (message.type) {
-      case 'prompt':
+      case 'prompt': {
         if (!promptValid(state, message) || state.pending || state.operation || message.seq !== state.nextSeq) return pause(state);
-        return { ...state, pending: snapshot(message), nextSeq: null, sent: false, stageTick: state.now, error: null,
+        let next = { ...state, pending: snapshot(message), nextSeq: null, sent: false, stageTick: state.now, error: null,
           ...(message.key === 'cloudflare.account' && state.account?.authAttempt !== message.context.authAttempt ?
             { account: null, paid: null } : {}) };
+        if (message.key === 'passkey.start' && state.finishedConnection?.provider === 'passkey' && state.finishedConnection.openApproved === true) {
+          // The correlated Ready click already requested this Brain. Carry that
+          // intent through the normal leased approval once, for the exact host.
+          if (state.finishedConnection.passkeyApproved || message.context.hostname !== state.finishedConnection.proof.hostname)
+            return pause(state);
+          next = { ...next, finishedConnection: { ...state.finishedConnection, passkeyApproved: true } };
+          return submit(next, submission(next.pending, 'open', null));
+        }
+        return next;
+      }
       case 'consumed': return consume(state, message);
       case 'lease-ready':
         if (!fields(message, { v: oneOf(2), type: oneOf('lease-ready'), run: id, lease: id, nextSeq: seq })) return pause(state);
@@ -827,7 +837,9 @@
       case 'finish-reconnect-started':
       case 'finish-reconnect-unavailable':
         if (!fields(message, { type: oneOf('finish-reconnect', 'finish-reconnect-started', 'finish-reconnect-unavailable'),
-          operation: id, provider: oneOf('claude', 'google', 'passkey') }) || state.proof?.operation !== message.operation ||
+          operation: id, provider: oneOf('claude', 'google', 'passkey'),
+          ...(message.type === 'finish-reconnect-started' && message.provider === 'passkey' && Object.hasOwn(message, 'openApproved') ?
+            { openApproved: yes } : {}) }) || state.proof?.operation !== message.operation ||
           !(message.provider === 'passkey' ? state.view === 'finish' && state.openRequested === message.operation :
             pendingConnections(state).includes(message.provider))) return state;
         if (message.type === 'finish-reconnect') return state.reconnect ? state :
@@ -837,7 +849,7 @@
           error: message.provider === 'passkey' ? 'brainOpen' : 'reconnect-' + message.provider };
         return { ...state, view: message.provider === 'claude' ? 'connect-claude' : message.provider === 'google' ? 'google-open' : 'resume-review',
           finishedConnection: ['claude', 'google', 'passkey'].includes(message.provider) ? {
-            provider: message.provider,
+            provider: message.provider, ...(message.openApproved === true ? { openApproved: true } : {}),
             proof: state.proof, operations: state.operations, sourceStates: state.sourceStates,
             verifiedAnswer: state.verifiedAnswer, workDone: state.workDone
           } : null,
@@ -1283,6 +1295,7 @@
   }
 
   function promptForm(state, screen) {
+    if (finishedPasskeyPrompt(state) && state.sent) return text('Opening the private passkey page for your Brain.', 'detail');
     if (state.pending.key === 'help.send') return `<div class="actions">${button('Get help', 'help-panel', 'primary')}</div>`;
     const key = state.pending.key;
     if (key === 'model.choice') return `<form data-form="prompt" class="model-form" autocomplete="off" novalidate><fieldset${state.sent ? ' disabled' : ''}>

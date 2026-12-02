@@ -498,7 +498,7 @@ public sealed class VisualHost : Form
                     if (visibleOperation != null && Object.Equals(visibleOperation.Operation, message["operation"]))
                         OpenVisibleOperation();
                     else if (finishAddress != null && Object.Equals(finishOperation, message["operation"])) {
-                        OpenFinishedBrain((string)message["operation"]);
+                        await OpenFinishedBrain((string)message["operation"]);
                     }
                     break;
                 case "finish-reconnect":
@@ -603,21 +603,17 @@ public sealed class VisualHost : Form
         using (var browser = Process.Start(new ProcessStartInfo(finishAddress.AbsoluteUri) { UseShellExecute = true })) { }
     }
 
-    private void OpenFinishedBrain(string operation)
+    private async Task OpenFinishedBrain(string operation)
     {
         if (operation != finishOperation) return;
-        bool opened = false;
-        try {
-            // The broker already bound this HTTPS address to the live Finish.
-            // Opening the page never enrolls a passkey or restarts Setup.
-            if (finishAddress != null && !reconnectOpening && CanReconnect(operation, "passkey") &&
-                visiblePrompt == null && visibleOperation == null) {
-                OpenFinishedAddress();
-                opened = true;
-            }
-        } catch (System.ComponentModel.Win32Exception) { }
-        catch (InvalidOperationException) { }
-        Send(new { type = "brain-open-result", operation, outcome = opened ? "done" : "failed" });
+        // Ready authorizes opening only this checked Brain. The finished helper
+        // reads its server receipt first and mints a private invitation if needed.
+        if (finishAddress != null && !reconnectOpening && CanReconnect(operation, "passkey") &&
+            visiblePrompt == null && visibleOperation == null) {
+            await ReopenConnection(operation, "passkey");
+            return;
+        }
+        Send(new { type = "brain-open-result", operation, outcome = "failed" });
     }
 
     private async Task ReopenConnection(string operation, string provider)
@@ -688,7 +684,9 @@ public sealed class VisualHost : Form
                 claudeCheckFailed = claudeStatusFailed = false;
                 specificStopReason = null;
                 environment.Add("BRAIN_SETUP_RECONNECT", reconnect);
-                Send(new { type = "finish-reconnect-started", operation = reconnectOperation, provider = reconnect });
+                if (reconnect == "passkey")
+                    Send(new { type = "finish-reconnect-started", operation = reconnectOperation, provider = reconnect, openApproved = true });
+                else Send(new { type = "finish-reconnect-started", operation = reconnectOperation, provider = reconnect });
             }
             for (int attempt = 1; attempt <= 2; attempt++) {
                 failure = await RunEngineAttempt(script, new Dictionary<string, string>(environment), nextSequence);
@@ -766,6 +764,7 @@ public sealed class VisualHost : Form
                 }
             });
             broker = new SetupBroker(onboarding.Run, build, catalogHash, () => EnvironmentTick(), providers, nextSequence);
+            if (finishedAction) broker.BindFinishedBrain(finishAddress);
             var currentBroker = broker;
             broker.OperationAllowed = providers.CanOpen;
             broker.PromptAllowed = AllowPrompt;

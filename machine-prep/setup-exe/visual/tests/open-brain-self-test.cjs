@@ -103,17 +103,16 @@ test('the production page receives completion and permits another checked Open',
   const count = sent.filter(m => m.type === 'provider-open').length;
   click(); assert.equal(sent.filter(m => m.type === 'provider-open').length, count + 1);
 });
-test('native Open uses the checked Finish address directly and reports a retryable result', () => {
+test('native Open uses the checked finished helper before choosing its destination', () => {
   const host = fs.readFileSync(path.join(root, 'source/setup-exe/VisualHost.cs'), 'utf8');
   const open = host.slice(host.indexOf('case "provider-open":'), host.indexOf('case "finish-reconnect":'));
   assert.ok(open.includes('finishOperation'), 'reached native Finish operation correlation');
-  assert.match(open, /OpenFinishedBrain/);
-  assert.doesNotMatch(open, /ReopenConnection/);
-  const method = host.slice(host.indexOf('private void OpenFinishedBrain('), host.indexOf('private async Task ReopenConnection('));
+  assert.match(open, /await OpenFinishedBrain/);
+  const method = host.slice(host.indexOf('private async Task OpenFinishedBrain('), host.indexOf('private async Task ReopenConnection('));
   assert.match(method, /CanReconnect/);
-  assert.match(method, /OpenFinishedAddress/);
+  assert.match(method, /await ReopenConnection\(operation, "passkey"\)/);
   assert.match(method, /brain-open-result/);
-  assert.doesNotMatch(method, /StartEngine|Recover\(/);
+  assert.doesNotMatch(method, /OpenFinishedAddress|Recover\(/);
 });
 test('the legacy enrollment helper still opens only after its verified exit', () => {
   const host = fs.readFileSync(path.join(root, 'source/setup-exe/VisualHost.cs'), 'utf8');
