@@ -10,6 +10,9 @@ $env:HOME=Join-Path $Root ('home-engine-gate-'+[Guid]::NewGuid().ToString('N'))
 $null=New-Item -ItemType Directory -Path $env:HOME
 $env:USERPROFILE=$env:HOME; $env:LOCALAPPDATA=$env:HOME; $env:APPDATA=$env:HOME
 $env:TEMP=$env:HOME; $env:TMP=$env:HOME; $env:BRAIN_NO_WRANGLER_LOGIN='1'
+# Exercise the production passkey return page in a separate private process.
+& (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $Root 'tests/passkey-back-self-test.ps1') -Root $Root -Output (Join-Path $Root ('home-passkey-back-'+[Guid]::NewGuid().ToString('N')))
+if ($LASTEXITCODE -ne 0) { throw 'PASSKEY_BACK_SUITE_FAILED' }
 $source=if(Test-Path (Join-Path $Root 'source\setup-exe')){Join-Path $Root 'source\setup-exe'}else{Join-Path $Root 'machine-prep\setup-exe'}
 & (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $Root 'tests/open-brain-self-test.ps1') -Root $Root -Output (Join-Path $Root ('home-open-brain-'+[Guid]::NewGuid().ToString('N')))
 if ($LASTEXITCODE -ne 0) { throw 'OPEN_BRAIN_SUITE_FAILED' }
@@ -34,6 +37,9 @@ if ($LASTEXITCODE -ne 0) { throw 'RELAUNCH_CHOICES_SUITE_FAILED' }
 if ($LASTEXITCODE -ne 0) { throw 'MASKED_KEY_SUITE_FAILED' }
 & (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $Root 'tests/creation-timing-native-self-test.ps1') -Root $Root
 if ($LASTEXITCODE -ne 0) { throw 'CREATION_TIMING_SUITE_FAILED' }
+# Native accessibility is checked through real MSAA/UIA controls without WebView or network.
+& (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $Root 'tests/uxpolish1201-native-self-test.ps1') -Root $Root -Output (Join-Path $Root ('home-uxpolish1201-'+[Guid]::NewGuid().ToString('N')))
+if ($LASTEXITCODE -ne 0) { throw 'UXPOLISH1201_NATIVE_SUITE_FAILED' }
 & (Join-Path $Root 'tests/engine-source-self-test.ps1') -Root $Root
 if (-not $?) { throw 'ENGINE_SOURCE_SUITE_FAILED' }
 & (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $Root 'tests/createdone-self-test.ps1') -Root $Root -Kit (Join-Path $Root 'tests/fixtures/engine') -Output (Join-Path $Root ('home-createdone-'+[Guid]::NewGuid().ToString('N')))

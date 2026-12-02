@@ -304,20 +304,22 @@ internal sealed class RecoveryPagePanel : Panel
     {
         Page = page; Dock = DockStyle.Fill; BackColor = Color.White; ForeColor = Ink; AutoScroll = true;
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        AccessibleRole = AccessibleRole.Grouping;
         AccessibleName = "Financial Brain Setup recovery";
         Eyebrow = TextLabel(page.Eyebrow, "RecoveryEyebrow", Accent);
         Headline = TextLabel(page.Headline, "RecoveryHeadline", Ink);
         Instruction = TextLabel(page.Body, "RecoveryInstruction", Muted);
         Saved = TextLabel(page.Saved, "RecoverySaved", Ink);
         Status = TextLabel(page.Waiting ? "Waiting for your connection..." : "", "RecoveryStatus", Muted);
-        Status.AccessibleName = "Recovery status";
+        Status.AccessibleDescription = "Recovery status";
         Primary = new RecoveryButton { Text = page.Primary, Name = "RecoveryRetry", AccessibleName = page.Primary,
             Visible = !page.Waiting, TabIndex = 0 };
         Secondary = new LinkLabel { Text = page.Link, Name = "RecoveryViewNote", AutoSize = false,
             LinkColor = Accent, ActiveLinkColor = Accent, VisitedLinkColor = Accent, LinkBehavior = LinkBehavior.HoverUnderline,
             TextAlign = ContentAlignment.MiddleLeft, Visible = !page.Waiting, TabIndex = 1 };
+        NativeRecovery.AccessibleText(Secondary, AccessibleRole.Link);
         Controls.Add(Primary); Controls.Add(Secondary);
-        ItRequest = new TextBox { Name = "RecoveryItRequest", AccessibleName = "Request for IT", Multiline = true,
+        ItRequest = new TextBox { Name = "RecoveryItRequest", AccessibleRole = AccessibleRole.Text, AccessibleName = "Request for IT", Multiline = true,
             ReadOnly = true, WordWrap = true, Text = page.ItRequest ?? "", Visible = page.ItRequest != null,
             BorderStyle = BorderStyle.FixedSingle, ScrollBars = ScrollBars.Vertical, TabIndex = 2 };
         CopyItRequest = new RecoveryButton { Name = "RecoveryCopyItRequest", AccessibleName = "Copy request for IT",
@@ -336,7 +338,30 @@ internal sealed class RecoveryPagePanel : Panel
     {
         var label = new Label { Text = text, Name = name, ForeColor = color, BackColor = Color.Transparent,
             AutoSize = false, UseCompatibleTextRendering = false };
+        NativeRecovery.AccessibleText(label, AccessibleRole.StaticText);
         Controls.Add(label); return label;
+    }
+    // Attaching can happen before the window opens or after a WebView failure.
+    // Queue focus until handles and visibility settle; never steal focus from help.
+    internal void QueuePrimaryFocus()
+    {
+        if (IsDisposed || Disposing) return;
+        if (!IsHandleCreated) return; // OnHandleCreated queues the first attempt.
+        BeginInvoke((Action)delegate {
+            if (IsDisposed || !Visible || HelpOpen) return;
+            if (Primary.CanSelect) Primary.Focus();
+            else if (Secondary.CanSelect) Secondary.Focus();
+        });
+    }
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        QueuePrimaryFocus();
+    }
+    protected override void OnVisibleChanged(EventArgs e)
+    {
+        base.OnVisibleChanged(e);
+        if (Visible) QueuePrimaryFocus();
     }
     private int U(float value) { return (int)Math.Round(value * scale); }
     internal void InitializeRetry(bool enabled)
@@ -346,6 +371,7 @@ internal sealed class RecoveryPagePanel : Panel
     }
     internal void SetRetryState(bool enabled, bool processesExited, long elapsedMilliseconds = 0)
     {
+        bool wasAvailable = Primary.Visible && Primary.Enabled;
         retryEnabled = enabled && RetryAvailable;
         if (retryEnabled || (!processesExited && elapsedMilliseconds >= 15000 && RetryAvailable)) {
             if (Page.Waiting) { Page.Waiting = false; animation.Stop(); }
@@ -361,6 +387,7 @@ internal sealed class RecoveryPagePanel : Panel
                 close.Enabled = true;
             }
         PerformLayout(); Invalidate();
+        if (!wasAvailable && Primary.Visible && Primary.Enabled) QueuePrimaryFocus();
     }
     internal void RetrySelected() { retryInFlight = true; Primary.Enabled = false; }
     internal void RetryWaiting() { retryInFlight = false; SetRetryState(false, false); }
@@ -517,6 +544,7 @@ internal sealed class RecoveryButton : Button
 {
     internal RecoveryButton()
     {
+        NativeRecovery.AccessibleText(this, AccessibleRole.PushButton);
         FlatStyle = FlatStyle.Flat; FlatAppearance.BorderSize = 0; BackColor = RecoveryPagePanel.Accent;
         ForeColor = Color.White; UseVisualStyleBackColor = false;
     }
@@ -670,6 +698,7 @@ internal static class NativeRecovery
             pageSurface.Controls.Add(surface);
             var back = new LinkLabel { Text = "Back to Setup", Name = "RecoveryBack", AutoSize = true,
                 LinkColor = RecoveryPagePanel.Accent, Font = new Font("Segoe UI", 12) };
+            AccessibleText(back, AccessibleRole.Link);
             back.LinkClicked += delegate {
                 surface.Hide(); pageSurface.Secondary.Enabled = true;
                 pageSurface.HelpOpen = false;
@@ -686,24 +715,26 @@ internal static class NativeRecovery
             var viewNote = pageSurface.Secondary;
             AddLabel(surface, "The note includes the Setup and Windows versions and where Setup paused.", 14, false);
             AddLabel(surface, "Where should we reply?", 14, true);
-            var address = new TextBox { AccessibleName = "Where should we reply?", Name = "RecoveryReplyAddress",
+            var address = new TextBox { AccessibleRole = AccessibleRole.Text, AccessibleName = "Where should we reply?", Name = "RecoveryReplyAddress",
                 Font = new Font(SystemFonts.MessageBoxFont.FontFamily, 14), BorderStyle = BorderStyle.FixedSingle,
                 Width = 356, Margin = new Padding(3, 2, 3, 9), MaxLength = 254,
                 Text = HelpEnvelope.ValidReply(replyTo) ? replyTo : "" };
             surface.Controls.Add(address);
             address.HandleCreated += delegate { SendMessage(address.Handle, 0x1501, IntPtr.Zero, "name@example.com"); };
             AddLabel(surface, "We'll reply within one business day.", 14, false);
-            var actions = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0, 4, 0, 4) };
+            var actions = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0, 4, 0, 4),
+                AccessibleRole = AccessibleRole.Grouping, AccessibleName = "Help note actions" };
             var send = PrimaryButton("Send help note");
             send.Name = "RecoverySend";
             var cancel = new LinkLabel { Text = "Cancel", Name = "RecoveryClose", AutoSize = true,
                 Enabled = !active, Margin = new Padding(12, 12, 3, 3), Font = new Font(SystemFonts.MessageBoxFont.FontFamily, 14) };
+            AccessibleText(cancel, AccessibleRole.Link);
             actions.Controls.Add(send); actions.Controls.Add(cancel);
             surface.Controls.Add(actions);
             var status = AddLabel(surface, "", 14, false);
             var destination = AddLabel(surface, "Email this note to " + HelpEnvelope.Address, 14, true);
             destination.Visible = false;
-            var note = new TextBox { Name = "RecoveryNote", AccessibleName = "Help note", Multiline = true, ReadOnly = true,
+            var note = new TextBox { Name = "RecoveryNote", AccessibleRole = AccessibleRole.Text, AccessibleName = "Help note", Multiline = true, ReadOnly = true,
                 ScrollBars = ScrollBars.Vertical, Width = 520, Height = retry == null ? 112 : 152, Visible = false, BackColor = SystemColors.Window,
                 Font = new Font(SystemFonts.MessageBoxFont.FontFamily, 12) };
             surface.Controls.Add(note);
@@ -769,6 +800,7 @@ internal static class NativeRecovery
             cancel.LinkClicked += delegate { if (delivery != null) delivery.Cancel(); else window.Close(); };
             surface.Disposed += delegate { if (delivery != null) delivery.Cancel(); };
             pageSurface.PerformLayout();
+            pageSurface.QueuePrimaryFocus();
             return pageSurface;
         } finally { window.ResumeLayout(true); }
     }
@@ -791,12 +823,14 @@ internal static class NativeRecovery
     internal static FlowLayoutPanel NewPanel()
     {
         return new FlowLayoutPanel { Dock = DockStyle.Fill, AutoScroll = true, FlowDirection = FlowDirection.TopDown,
+            AccessibleRole = AccessibleRole.Grouping, AccessibleName = "Setup help",
             WrapContents = false, Padding = new Padding(24), BackColor = SystemColors.Window, ForeColor = SystemColors.WindowText };
     }
     internal static Label AddLabel(FlowLayoutPanel panel, string copy, float size, bool bold)
     {
         var label = new Label { AutoSize = true, Text = copy, Margin = new Padding(3, 5, 3, 9),
             Font = new Font(SystemFonts.MessageBoxFont.FontFamily, size, bold ? FontStyle.Bold : FontStyle.Regular) };
+        AccessibleText(label, AccessibleRole.StaticText);
         panel.SizeChanged += delegate { label.MaximumSize = new Size(Math.Max(140, panel.ClientSize.Width - 72), 0); };
         label.MaximumSize = new Size(Math.Max(140, panel.ClientSize.Width - 72), 0);
         panel.Controls.Add(label);
@@ -804,7 +838,18 @@ internal static class NativeRecovery
     }
     internal static Button Button(string copy)
     {
-        return new Button { Text = copy, AutoSize = true, MinimumSize = new Size(96, 44), UseVisualStyleBackColor = true };
+        var button = new Button { Text = copy, AutoSize = true, MinimumSize = new Size(96, 44), UseVisualStyleBackColor = true };
+        AccessibleText(button, AccessibleRole.PushButton);
+        return button;
+    }
+
+    // Owner-drawn and standard controls expose the same MSAA/UIA semantics.
+    // Keep the name in sync when retry/help copy changes on an existing control.
+    internal static void AccessibleText(Control control, AccessibleRole role)
+    {
+        control.AccessibleRole = role;
+        control.AccessibleName = control.Text;
+        control.TextChanged += delegate { control.AccessibleName = control.Text; };
     }
 
     private static Button PrimaryButton(string text)

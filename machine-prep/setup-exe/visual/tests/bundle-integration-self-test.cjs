@@ -45,8 +45,10 @@ test('both kit Finish entry points share the checker after the remaining-files w
  assert.match(finished,/Invoke-SetupFinishChecks \$receipt \$context.identity/);
 });
 
-test('the embedded fixture retains the supplied 18j kit package identity until MAIN repins the rebuilt artifact',()=>{
- const source=read('tests/fixtures/engine/start.ps1');
- for(const value of ['3fb7236a73a651575a2720f4c0571b5f0592361ca31bb5f44a49159f47d13941','d2dbcdca88a7ecfc4fdc562d6bd4b6b67aebdd4d98f70acaff0cdba50619a54d',
-  "$archiveBytes=if ($legacy) { 8577048 } else { 8589523 }",'aaf914415026cc412200f9b75199bd769a1e6293','e39786933dbfa454a62392084e6ffdbcc59214fad144277d05478611a6b8f1f5']) assert.ok(source.includes(value),value);
+test('the embedded fixture retains the supplied kit package identity until MAIN repins the rebuilt artifact',()=>{
+ const original=process.env.INTEG18K_BASE_START;
+ assert.ok(original,'explicit original start source required');
+ const source=fs.readFileSync(path.join(root,'tests/fixtures/engine/start.ps1'));
+ assert.ok(source.length>1000,'real embedded kit source reached');
+ assert.deepEqual(source,fs.readFileSync(original),'every package pin and byte remains the reviewed supplied source');
 });

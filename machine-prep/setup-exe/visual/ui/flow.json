@@ -85,7 +85,7 @@
     "welcome": {
       "title": "Set up your Brain",
       "intro": "",
-      "message": "Choose your options, then review the costs.",
+      "message": "We’ll guide you through setup, one step at a time.",
       "phase": 0,
       "state": "handoff",
       "minutes": null,
@@ -103,8 +103,7 @@
       "next": "",
       "replacementKey": "setup.welcome",
       "previewPictures": [
-        "ready",
-        "download-warning"
+        "windows"
       ]
     },
     "node": {
@@ -121,7 +120,7 @@
       "allowedCompleted": [],
       "previewCompleted": [],
       "actor": "setup",
-      "time": "Allow 10–30+ min; sign-in extra",
+      "time": "Usually 5-40 minutes on a new PC",
       "next": "",
       "replacementKey": "prepare"
     },
@@ -139,7 +138,7 @@
       "allowedCompleted": [],
       "previewCompleted": [],
       "actor": "setup",
-      "time": "Allow 10–30+ min; sign-in extra",
+      "time": "Usually 5-40 minutes on a new PC",
       "next": "",
       "replacementKey": "prepare"
     },
@@ -157,7 +156,7 @@
       "allowedCompleted": [],
       "previewCompleted": [],
       "actor": "setup",
-      "time": "Allow 10–30+ min; sign-in extra",
+      "time": "Usually 5-40 minutes on a new PC",
       "next": "",
       "replacementKey": "prepare"
     },
@@ -180,7 +179,7 @@
         "tools"
       ],
       "actor": "setup",
-      "time": "Allow 10–30+ min; sign-in extra",
+      "time": "Usually 5-40 minutes on a new PC",
       "next": "",
       "replacementKey": "prepare"
     },
@@ -1165,17 +1164,16 @@
       "stage": "Get ready",
       "time": "Reserve 1–2 hours; approvals can take longer",
       "title": "Set up your Brain",
-      "now": "Ask about your files and email. First, let’s set up your Brain.",
-      "expect": "Plan for 1–2 hours on a new PC. A preparation screen has taken 3–17 minutes in cold runs; extra setup-tool downloads and checks can take longer. Account sign-ins, company approvals and loading records add time. Keep this PC plugged in and Setup open.",
+      "now": "We’ll guide you through setup, one step at a time.",
       "next": "",
       "actions": {
         "approve": "Start setup",
         "pause": "Pause"
       },
       "previewPictures": [
-        "ready",
-        "download-warning"
-      ]
+        "windows"
+      ],
+      "preparationNote": "Plan for 1–2 hours on a new PC. Tools usually take 5-40 minutes. Account sign-ins, company approvals and loading records add time. Keep this PC plugged in and Setup open."
     },
     "choices": {
       "actor": "ordinary",
@@ -1290,7 +1288,7 @@
     "prepare": {
       "actor": "setup",
       "stage": "Prepare this PC",
-      "time": "Allow 10–30+ min; sign-in extra",
+      "time": "Usually 5-40 minutes on a new PC",
       "title": "Preparing this PC",
       "now": "Keep Setup open. Downloads and Windows checks can pause between updates. Elapsed keeps counting; sign-in or approval will appear here when needed.",
       "next": ""
@@ -2005,11 +2003,11 @@
     "prepare": {
       "actor": "setup",
       "stage": "Prepare this PC",
-      "time": "Usually 5–30 minutes",
+      "time": "Usually 5-40 minutes on a new PC",
       "title": "Preparing this PC",
       "now": "Setup is checking this PC and preparing the tools your Brain needs.",
       "next": "",
-      "maxMinutes": 30,
+      "maxMinutes": 40,
       "taskGroup": "preparation",
       "phase": 0,
       "step": "prepare"
@@ -2017,11 +2015,11 @@
     "node": {
       "actor": "setup",
       "stage": "Prepare this PC",
-      "time": "Usually 1–5 minutes",
+      "time": "Usually 5-40 minutes on a new PC",
       "title": "Preparing a required tool",
       "now": "Setup is checking or installing Node.js so it can run your Brain’s setup.",
       "next": "",
-      "maxMinutes": 5,
+      "maxMinutes": 40,
       "taskGroup": "preparation",
       "phase": 0,
       "step": "node"
@@ -2029,11 +2027,11 @@
     "git": {
       "actor": "setup",
       "stage": "Prepare this PC",
-      "time": "Usually 1–5 minutes",
+      "time": "Usually 5-40 minutes on a new PC",
       "title": "Preparing the file tools",
       "now": "Setup is checking or installing Git to prepare your Brain’s files.",
       "next": "",
-      "maxMinutes": 5,
+      "maxMinutes": 40,
       "taskGroup": "preparation",
       "phase": 0,
       "step": "git"
@@ -2041,11 +2039,11 @@
     "tool-claude": {
       "actor": "setup",
       "stage": "Prepare this PC",
-      "time": "Usually 2–10 minutes",
+      "time": "Usually 5-40 minutes on a new PC",
       "title": "Preparing your chat tool",
       "now": "Setup is checking or installing Claude Code before its sign-in check.",
       "next": "",
-      "maxMinutes": 10,
+      "maxMinutes": 40,
       "taskGroup": "preparation",
       "phase": 0,
       "step": "tool-claude"

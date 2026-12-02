@@ -253,6 +253,20 @@
       submitted: null, folderRequest: null, openRequested: null, operation: null, proof: null, error: null };
   }
 
+  const finishedPasskeyPrompt = state => state.pending?.key === 'passkey.start' &&
+    state.finishedConnection?.provider === 'passkey';
+
+  function restoreFinish(state, { waiting = false, complete = false } = {}) {
+    const { provider, returning, ...saved } = state.finishedConnection;
+    return { ...state, ...saved, view: 'finish',
+      finishedConnection: waiting ? { ...state.finishedConnection, returning: true } : null,
+      fault: null, pending: null, operation: null, reconnect: waiting ? 'passkey' : null, openRequested: null,
+      lease: null, nextSeq: null, heartbeat: null, work: null, engineWork: null,
+      sent: false, submitted: null, folderRequest: null, outbox: null,
+      error: complete || waiting || returning ? null : provider === 'passkey' ? 'brainOpen' : 'reconnect',
+      passkeyDeferred: complete ? false : state.passkeyDeferred, claudeAttempt: null, stageTick: state.now };
+  }
+
   function knownReason(state, value) {
     return state.boot.catalogue.reasons.find(item => item.id === value);
   }
@@ -353,6 +367,10 @@
     let next = { ...state, pending: null, sent: false, submitted: null, proof: null, folderRequest: null,
       lastSeq: pending.seq, error: null, view: 'working', stageTick: state.now };
     if (message.outcome === 'invalid') return pause(next);
+    // Acknowledged deferral returns to the saved Finish immediately. Keep its
+    // actions locked until the native host confirms this helper has drained.
+    if (message.outcome === 'paused' && submitted.action === 'pause' && finishedPasskeyPrompt(state))
+      return restoreFinish(next, { waiting: true });
     if (message.outcome === 'paused' || submitted.action === 'pause' || submitted.action === 'help' || submitted.action === 'needs-help') return pause(next, 'paused');
     if (message.outcome === 'declined' && pending.key === 'connection.preview' && submitted.action === 'decline') return next;
     if (message.outcome !== 'accepted' || ['decline', 'free'].includes(submitted.action)) return { ...next,
@@ -720,17 +738,13 @@
     if (['finish-reconnect-unavailable', 'finish-reconnect-complete'].includes(message.type) && state.finishedConnection &&
         fields(message, { type: oneOf('finish-reconnect-unavailable', 'finish-reconnect-complete'), operation: id, provider: oneOf('claude', 'passkey') }) &&
         message.operation === state.finishedConnection.proof.operation && message.provider === state.finishedConnection.provider &&
-        (message.type !== 'finish-reconnect-complete' || message.provider === 'passkey')) {
-      const { provider, ...saved } = state.finishedConnection;
-      const complete = message.type === 'finish-reconnect-complete';
-      return { ...state, ...saved, view: 'finish', finishedConnection: null,
-        fault: null, pending: null, operation: null, reconnect: null, openRequested: null,
-        lease: null, nextSeq: null, heartbeat: null, work: null, engineWork: null,
-        sent: false, outbox: null, error: complete ? null : provider === 'passkey' ? 'brainOpen' : 'reconnect',
-        passkeyDeferred: complete ? false : state.passkeyDeferred, claudeAttempt: null, stageTick: state.now };
+        (message.type !== 'finish-reconnect-complete' || (message.provider === 'passkey' && !state.finishedConnection.returning))) {
+      return restoreFinish(state, { complete: message.type === 'finish-reconnect-complete' });
     }
     if (message.type === 'finish-reconnect-complete') return state;
     if (['show-help', 'close-help', 'help-send', 'help-result', 'help-copy', 'help-copy-result'].includes(message.type)) return help(state, message);
+    // Retired helper traffic cannot erase the checked Finish while it stops.
+    if (state.finishedConnection?.returning) return state;
     if (state.fault) return state;
     // Optional display facts never approve an action, advance a milestone, or pause setup.
     if (message.type === 'creation-timing') return acceptTiming(state, message);
@@ -1112,9 +1126,10 @@
       case 'setup.welcome': {
         const ready = state.boot.readiness;
         const trust = [ready.publisherVerified && 'Microsoft-verified publisher', ready.insuranceVerified && 'Insured'].filter(Boolean);
-        return text(screen.expect) +
+        return (screen.expect ? text(screen.expect) : '') +
           (trust.length ? `<ul class="trust-badges" aria-label="Verified assurances">${trust.map(item => `<li>${escape(item)}</li>`).join('')}</ul>` : '') +
           details('Before you start', text(getDisclosure(state, context.scopeDigest), 'detail') + list(ready.welcomeCosts) +
+            (screen.preparationNote ? text(screen.preparationNote) : '') +
             text('Have your sign-ins, payment card, verification phone and Windows Hello PIN ready. Use the Cloudflare account that will own your Brain. Workers Paid is required on that account.') +
             text('Keep this Windows PC plugged in and online. If a Windows warning appears, check the installer source and publisher.') +
             text('You can create accounts during Setup. On a work-managed PC, arrange administrator permission. Bank approval and connection are separate.') +
@@ -1203,6 +1218,10 @@
   }
 
   function actionMessage(state, action, values, request) {
+    if (action === 'finish-passkey-later') {
+      if (!finishedPasskeyPrompt(state)) return null;
+      action = 'pause';
+    }
     if (action === 'claude-defer' && state.operation?.view === 'claude') action = 'cancel';
     if (['copy-link', 'reopen', 'cancel'].includes(action) && state.operation?.mode === 'browser') {
       const { operation, request: activeRequest, binding } = state.operation;
@@ -1288,7 +1307,9 @@
       const style = action === primary ? 'primary' : ['pause', 'decline', 'switch', 'free', 'later'].includes(action) ? 'quiet' : 'secondary';
       return button(copy, action, style, 'submit',
         (action === 'matched' && !canAct(state, 'matched', true)) || (action === 'select' && !!state.folderRequest));
-    }).join('') + (!primary ? button('Get help', 'help-panel', 'primary') : '');
+    }).join('') + (finishedPasskeyPrompt(state) ?
+      button('Not now - back to the finish screen', 'finish-passkey-later', 'quiet', 'submit') : '') +
+      (!primary ? button('Get help', 'help-panel', 'primary') : '');
     const defer = key === 'model.choice' ? '<details class="defer-answers"><summary>I can’t set this up today</summary>' +
       text('Answers are much less accurate with the Private built-in model. You can switch to Claude in Settings.') +
       `<div class="actions">${button(screen.actions.skip, 'skip', 'quiet', 'submit')}</div></details>` : '';
@@ -1381,7 +1402,8 @@
             button(provider === 'claude' ? 'Connect Claude' : 'Connect Google', `finish-connect-${provider}`, 'secondary', 'button', !!state.reconnect)
           ).join('') + '</div>' : '') + '</section>';
       }
-      body += text('Open my Brain checks your sign-in. If you still need a passkey, Setup will help you create and test it (about 2 minutes).', 'detail');
+      body += text('Set up your passkey to open your Brain in a browser - about 2 minutes. You can still ask Claude now.', 'detail');
+      if (state.finishedConnection?.returning) body += text('Passkey setup is pausing safely.', 'detail');
       finishNext = text('Bank connections are a separate step.', 'detail finish-note');
     }
     if (['plan-open', 'plan-wait'].includes(key) && state.account) body += facts([['Selected account', state.account.label]]) +

@@ -32,12 +32,16 @@ test('real renderer presents a named picture with a still first',()=>{
   assert.match(html,/<button[^>]*type="button"[^>]*data-preview-toggle/);
 });
 
-test('flow maps all 13 existing assets and the available real Cloudflare consent',()=>{
-  const expected=['windows','download-warning','claude','claude-wait','claude-authorize','google','google-wait',
-    'google-warning-continue','passkey','passkey-wait','plan-check','plan-upgrade','ready',
+test('flow maps the upcoming approval assets and preserves retired welcome pictures offscreen',()=>{
+  const expected=['windows','claude','claude-wait','claude-authorize','google','google-wait',
+    'google-warning-continue','passkey','passkey-wait','plan-check','plan-upgrade',
     'cloudflare-consent'];
   const used=new Set(Object.values({...flow.screens,...flow.solo}).flatMap(s=>s.previewPictures??[]));
   for(const key of expected) assert.ok(used.has(key),key);
+  for(const key of ['download-warning','ready']) {
+    assert.equal(used.has(key),false,'obsolete welcome picture is not shown: '+key);
+    assert.match(load().api.markup('offline-retained-asset',[key]),/<img/,'original asset is preserved');
+  }
   for(const key of ['cloudflare-open','cloudflare-wait','google.choice','windows.ready','passkey.start','plan-open'])
     assert.ok(flow.solo[key].previewPictures?.length,key);
   assert.deepEqual(flow.solo['cloudflare.account'].previewPictures,['cloudflare-account']);
@@ -209,7 +213,9 @@ test('visible gallery typography meets the unchanged native 16px capture gate',(
     ['.preview-nav [data-preview-count]',/<span[^>]*data-preview-count[^>]*>[^<]+<\/span>/],
     ['.preview-hint',/<p class="preview-hint">[^<]+<\/p>/]
   ];
-  const welcome=app.render(flow,event('welcome'));
+  // A single welcome picture has no navigation. Exercise those same visible
+  // navigation leaves on the real multi-picture Google gallery instead.
+  const welcome=app.render(flow,event('welcome'))+app.render(flow,event('google'));
   let reached=0;const violations=[];
   for(const [selector,markup] of probes) {
     assert.match(welcome,markup,'reached visible welcome leaf: '+selector);

@@ -24,8 +24,9 @@ function start() {
   return s;
 }
 test('cold preparation copy covers measured time without claiming a completed install', () => {
-  assert.match(flow.solo.prepare.time, /10.30\+ min/);
-  assert.match(flow.solo['setup.welcome'].expect, /1.2 hours/);
+  assert.equal(flow.solo.prepare.time, 'Usually 5-40 minutes on a new PC');
+  assert.equal(flow.solo['setup.welcome'].now, 'We’ll guide you through setup, one step at a time.');
+  assert.equal(flow.solo['setup.welcome'].expect, undefined, 'one calm welcome line');
   assert.match(flow.solo.prepare.now, /Elapsed/);
   for (const key of ['node','git','tool-claude','kit']) assert.equal(flow.screens[key].time, flow.solo.prepare.time);
   assert.doesNotMatch(JSON.stringify(flow), /About 6 min/);
