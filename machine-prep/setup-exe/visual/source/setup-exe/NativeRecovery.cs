@@ -275,11 +275,13 @@ internal sealed class RecoveryPagePanel : Panel
     private Rectangle card;
     private float scale = 1;
     private bool layingOut;
+    internal bool RetryAvailable, HelpOpen;
+    private bool retryEnabled, retryInFlight;
     private int spinner;
     private readonly System.Windows.Forms.Timer animation;
     internal RecoveryPagePanel(RecoveryPage page)
     {
-        Page = page; Dock = DockStyle.Fill; BackColor = Color.White; ForeColor = Ink;
+        Page = page; Dock = DockStyle.Fill; BackColor = Color.White; ForeColor = Ink; AutoScroll = true;
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
         AccessibleName = "Financial Brain Setup recovery";
         Eyebrow = TextLabel(page.Eyebrow, "RecoveryEyebrow", Accent);
@@ -305,9 +307,35 @@ internal sealed class RecoveryPagePanel : Panel
         Controls.Add(label); return label;
     }
     private int U(float value) { return (int)Math.Round(value * scale); }
+    internal void InitializeRetry(bool enabled)
+    {
+        retryEnabled = enabled;
+        Primary.Enabled = enabled;
+    }
+    internal void SetRetryState(bool enabled, bool processesExited)
+    {
+        retryEnabled = enabled && RetryAvailable;
+        if (retryEnabled) {
+            if (Page.Waiting) { Page.Waiting = false; animation.Stop(); }
+            Primary.Text = Primary.AccessibleName = "Try again";
+            Secondary.Text = "Get help";
+            Primary.Visible = Secondary.Visible = true;
+        }
+        Primary.Enabled = retryEnabled && !retryInFlight && !HelpOpen;
+        Status.Text = retryEnabled && !processesExited ? "Setup is still stopping. Try again to check, or get help." : "";
+        if (processesExited)
+            foreach (Control close in Controls.Find("RecoveryClose", true)) {
+                close.Parent.Parent.Tag = true;
+                close.Enabled = true;
+            }
+        PerformLayout(); Invalidate();
+    }
+    internal void RetrySelected() { retryInFlight = true; Primary.Enabled = false; }
+    internal void RetryWaiting() { retryInFlight = false; SetRetryState(true, false); }
+    internal void RestoreRetry() { Primary.Enabled = retryEnabled && !retryInFlight && !HelpOpen; }
     private void FontFor(Control control, float pixels, bool bold)
     {
-        float size = pixels * scale;
+        float size = Math.Max(16, pixels) * scale;
         if (control.Font.FontFamily.Name == "Segoe UI" && Math.Abs(control.Font.Size - size) < .05f &&
             control.Font.Unit == GraphicsUnit.Pixel && control.Font.Bold == bold) return;
         var previous = control.Font;
@@ -332,33 +360,42 @@ internal sealed class RecoveryPagePanel : Panel
         try {
             float dpi;
             using (var graphics = CreateGraphics()) dpi = graphics.DpiX / 96f;
-            scale = RenderScale > 0 ? RenderScale : dpi;
-            scale = Math.Min(scale, Math.Min(ClientSize.Width / 760f, ClientSize.Height / 480f));
-            scale = Math.Max(.5f, scale);
-            int x = U(32), width = Math.Min(ClientSize.Width - x * 2, U(704));
-            int y = TextAt(Eyebrow, x + U(16), U(132), width - U(16), 11, true) + U(12);
+            scale = Math.Max(1, RenderScale > 0 ? RenderScale : dpi);
+            int x = U(24), width = Math.Max(1, Math.Min(ClientSize.Width - x * 2, U(704)));
+            int scroll = AutoScrollPosition.Y;
+            int y = TextAt(Eyebrow, x + U(16), U(132) + scroll, width - U(16), 16, true) + U(12);
             y = TextAt(Headline, x, y, width, 30, false) + U(10);
             y = TextAt(Instruction, x, y, width, 15, false) + U(18);
             int cardWidth = Math.Min(width, U(640));
             int bottom = TextAt(Saved, x + U(54), y + U(14), cardWidth - U(70), 13.5f, false) + U(14);
             card = new Rectangle(x, y, cardWidth, Math.Max(U(60), bottom - y));
             FontFor(Primary, 15, true); FontFor(Secondary, 14, false); FontFor(Status, 12, false);
-            int buttonWidth = TextRenderer.MeasureText(Primary.Text, Primary.Font).Width + U(44);
-            int actionY = Math.Max(card.Bottom + U(22), ClientSize.Height - U(66));
+            int buttonWidth = Math.Min(width, TextRenderer.MeasureText(Primary.Text, Primary.Font).Width + U(44));
+            int actionY = card.Bottom + U(22);
+            bool statusShown = Page.Waiting || !String.IsNullOrEmpty(Status.Text);
+            Status.Visible = statusShown;
+            int statusHeight = TextRenderer.MeasureText(Status.Text, Status.Font, new Size(width - U(30), Int32.MaxValue),
+                TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix | TextFormatFlags.TextBoxControl).Height + U(8);
+            Status.SetBounds(pageStatusX(x), actionY, width - U(30), statusHeight);
+            if (statusShown) actionY += statusHeight + U(12);
             Primary.SetBounds(x, actionY, buttonWidth, U(46));
-            int linkX = Primary.Right + U(18);
-            Secondary.SetBounds(linkX, actionY, Math.Max(U(60), ClientSize.Width - linkX - x), U(46));
-            Status.SetBounds(pageStatusX(x), actionY, width - U(30), U(44));
-            Status.Visible = Page.Waiting || !String.IsNullOrEmpty(Status.Text);
+            bool stacked = ClientSize.Width < U(620);
+            int linkX = stacked ? x : Primary.Right + U(18);
+            int linkY = stacked ? Primary.Bottom + U(8) : actionY;
+            Secondary.SetBounds(linkX, linkY, Math.Max(1, ClientSize.Width - linkX - x), U(46));
+            int contentBottom = Page.Waiting ? Status.Bottom : Math.Max(Primary.Bottom, Secondary.Bottom);
+            AutoScrollMinSize = new Size(0, contentBottom - scroll + U(24));
         } finally { layingOut = false; }
     }
     private int pageStatusX(int x) { return Page.Waiting ? x + U(28) : x; }
     internal bool Fits()
     {
         if (card.Bottom + U(14) > Primary.Top) return false;
+        // Narrow windows scroll vertically instead of reducing the text size.
+        var content = new Rectangle(0, AutoScrollPosition.Y, ClientSize.Width, Math.Max(ClientSize.Height, AutoScrollMinSize.Height));
         foreach (Control control in Controls) {
             if (!control.Visible) continue;
-            if (!ClientRectangle.Contains(control.Bounds)) return false;
+            if (!content.Contains(control.Bounds)) return false;
             var label = control as Label;
             if (label != null && !String.IsNullOrEmpty(label.Text)) {
                 var need = TextRenderer.MeasureText(label.Text, label.Font, new Size(label.Width, Int32.MaxValue),
@@ -380,19 +417,22 @@ internal sealed class RecoveryPagePanel : Panel
         }
         Draw(g, "Financial Brain", 70, 21, 16, Ink, true);
         int secure = (int)(Width / scale) - 136;
-        using (var pen = new Pen(Muted, Math.Max(1, scale))) {
-            g.DrawArc(pen, U(secure), U(24), U(8), U(9), 180, 180);
-            g.DrawRectangle(pen, U(secure - 1), U(29), U(10), U(8));
+        if (ClientSize.Width >= U(620)) {
+            using (var pen = new Pen(Muted, Math.Max(1, scale))) {
+                g.DrawArc(pen, U(secure), U(24), U(8), U(9), 180, 180);
+                g.DrawRectangle(pen, U(secure - 1), U(29), U(10), U(8));
+            }
+            Draw(g, "Private setup", secure + 16, 24, 16, Muted, false);
         }
-        Draw(g, "Private setup", secure + 16, 24, 12, Muted, false);
         using (var brush = new SolidBrush(Accent)) g.FillEllipse(brush, U(32), U(137), U(7), U(7));
         string[] phases = { "Get ready", "Your approvals", "Finish setup" };
         for (int i = 0; i < 3; i++) {
-            int px = 32 + i * 160;
+            if (ClientSize.Width < U(620) && i != Page.Phase) continue;
+            int px = 24 + (ClientSize.Width < U(620) ? 0 : i * 220);
             using (var pen = new Pen(i == Page.Phase ? Accent : Line, Math.Max(1, scale)))
-                g.DrawEllipse(pen, U(px), U(80), U(20), U(20));
-            Draw(g, (i + 1).ToString(), px + 7, 83, 10, i == Page.Phase ? Accent : Muted, true);
-            Draw(g, phases[i], px + 28, 82, 12, i == Page.Phase ? Ink : Muted, i == Page.Phase);
+                g.DrawEllipse(pen, U(px), U(80), U(28), U(28));
+            Draw(g, (i + 1).ToString(), px + 9, 84, 16, i == Page.Phase ? Accent : Muted, true);
+            Draw(g, phases[i], px + 36, 84, 16, i == Page.Phase ? Ink : Muted, i == Page.Phase);
         }
         using (var path = Round(card, U(14))) using (var brush = new SolidBrush(Soft)) using (var pen = new Pen(Line)) {
             g.FillPath(brush, path); g.DrawPath(pen, path);
@@ -413,7 +453,7 @@ internal sealed class RecoveryPagePanel : Panel
     }
     private void Draw(Graphics g, string text, int x, int y, float size, Color color, bool bold)
     {
-        using (var font = new Font("Segoe UI", size * scale, bold ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel))
+        using (var font = new Font("Segoe UI", Math.Max(16, size) * scale, bold ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel))
             TextRenderer.DrawText(g, text, font, new Point(U(x), U(y)), color, TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
     }
     internal static System.Drawing.Drawing2D.GraphicsPath Round(Rectangle rect, int radius)
@@ -457,6 +497,32 @@ internal sealed class RecoveryButton : Button
 internal static class NativeRecovery
 {
     private const string Title = "Financial Brain Setup";
+    internal static bool RetryEnabled(bool processesExited, long elapsedMilliseconds)
+    {
+        return processesExited || elapsedMilliseconds >= 60000;
+    }
+    internal static void UpdateRetry(Form window, bool processesExited, long elapsedMilliseconds)
+    {
+        foreach (Control control in window.Controls) {
+            var panel = control as RecoveryPagePanel;
+            if (panel != null) panel.SetRetryState(RetryEnabled(processesExited, elapsedMilliseconds), processesExited);
+        }
+    }
+    internal static void RetryWaiting(Form window)
+    {
+        foreach (Control control in window.Controls) {
+            var panel = control as RecoveryPagePanel;
+            if (panel != null) panel.RetryWaiting();
+        }
+    }
+    internal static bool IsHelpOpen(Form window)
+    {
+        foreach (Control control in window.Controls) {
+            var panel = control as RecoveryPagePanel;
+            if (panel != null && panel.HelpOpen) return true;
+        }
+        return false;
+    }
     internal static int ShowInitial(string reason, string[] launcherLog = null)
     {
         using (var window = new Form()) {
@@ -518,6 +584,7 @@ internal static class NativeRecovery
                 for (int i = 0; i < engineOutput.Length && stop == null; i++) stop = SetupStop.Parse(engineOutput[i]);
             stop = stop ?? SetupStop.ForRecovery(detail ?? reason, exit: engineExitCode);
             var page = RecoveryPage.For(detail ?? reason, stop, checkpoint, noteStorageFailed);
+            if (retry != null) page.Link = "Get help";
             if (SetupFacts.Is(reason, "normal-user-required", "runtime-missing", "startup-timeout", "sdk-load-failed",
                 "preflight-failed", "bundle-invalid", "engine-start-failed")) page.Phase = 0;
             if (starting) {
@@ -532,6 +599,7 @@ internal static class NativeRecovery
                 "claude-checkup-failed", "claude-sign-in-failed", "first-files-timeout", "active-close"))
                 page.Body = Instruction(instructionReason);
             var pageSurface = new RecoveryPagePanel(page);
+            pageSurface.RetryAvailable = retry != null && !starting;
             window.Controls.Add(pageSurface);
             pageSurface.BringToFront();
             var surface = NewPanel();
@@ -539,19 +607,20 @@ internal static class NativeRecovery
             surface.Visible = false;
             pageSurface.Controls.Add(surface);
             var back = new LinkLabel { Text = "Back to Setup", Name = "RecoveryBack", AutoSize = true,
-                LinkColor = RecoveryPagePanel.Accent, Font = new Font("Segoe UI", 11) };
+                LinkColor = RecoveryPagePanel.Accent, Font = new Font("Segoe UI", 12) };
             back.LinkClicked += delegate {
                 surface.Hide(); pageSurface.Secondary.Enabled = true;
-                pageSurface.Primary.Enabled = retry != null && !active && !starting;
+                pageSurface.HelpOpen = false;
+                pageSurface.RestoreRetry();
                 pageSurface.Primary.Focus();
             };
             surface.Controls.Add(back);
             AddLabel(surface, "Get setup help", 22, true);
             var again = pageSurface.Primary;
             again.Name = retry == null || starting ? "RecoveryUnavailable" : "RecoveryRetry";
-            again.Enabled = retry != null && !active && !starting;
+            pageSurface.InitializeRetry(retry != null && !active && !starting);
             again.Visible = !page.Waiting && !starting;
-            again.Click += delegate { if (again.Enabled && retry != null) { again.Enabled = false; retry(); } };
+            again.Click += delegate { if (again.Enabled && retry != null) { pageSurface.RetrySelected(); retry(); } };
             var viewNote = pageSurface.Secondary;
             AddLabel(surface, "The note includes the Setup and Windows versions and where Setup paused.", 14, false);
             AddLabel(surface, "Where should we reply?", 14, true);
@@ -595,6 +664,7 @@ internal static class NativeRecovery
             var handler = new NativeHelpAction(sender, build, stage, reason, checkpoint, launcherLog, engineExitCode, engineOutput,
                 stop, noteStorageFailed);
             viewNote.LinkClicked += delegate {
+                pageSurface.HelpOpen = true;
                 note.Text = handler.Draft();
                 note.Visible = copy.Visible = true;
                 pageSurface.Secondary.Enabled = false;

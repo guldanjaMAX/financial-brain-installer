@@ -181,6 +181,7 @@ $recover=$hostText.Substring($begin,$end-$begin)
 $harness=@'
 internal static class NativeRecovery {
     internal static void EngineStopped(object owner, string reason) { throw new Exception("UNEXPECTED_REFRESH"); }
+    internal static bool IsHelpOpen(object owner) { return false; }
 }
 internal sealed class RecoveryProbe {
     private sealed class Dependency {
@@ -203,6 +204,9 @@ internal sealed class RecoveryProbe {
     private void Close() { throw new Exception("UNEXPECTED_CLOSE"); }
     private void StopUnleasedHelper() { throw new Exception("UNEXPECTED_HELPER"); }
     private void ShowRecovery() { shown++; }
+    private object recoveryWait;
+    private void StartRecoveryRetryWatch() { }
+    private void RefreshRecoveryRetry() { throw new Exception("UNEXPECTED_REFRESH"); }
 __RECOVER__
     internal static int Run() {
         int count = 0;

@@ -21,6 +21,22 @@ public sealed class InstallerToolsResult
 
 public static class SetupClaudeProcess
 {
+    private static readonly object authGate = new object();
+    private static readonly List<Process> authProcesses = new List<Process>();
+    internal static bool AuthProcessesExited {
+        get {
+            // Starting a helper may be slow. The UI's bounded fallback must keep ticking.
+            if (!Monitor.TryEnter(authGate)) return false;
+            try {
+                foreach (var process in authProcesses) {
+                    try { if (!process.HasExited) return false; }
+                    catch (InvalidOperationException) { return false; }
+                    catch (System.ComponentModel.Win32Exception) { return false; }
+                }
+                return true;
+            } finally { Monitor.Exit(authGate); }
+        }
+    }
     internal static string FindClaude()
     {
         foreach (string home in new[] { Environment.GetEnvironmentVariable("USERPROFILE"), Environment.GetEnvironmentVariable("HOME") }) {
@@ -324,7 +340,11 @@ public static class SetupClaudeProcess
             };
             info.EnvironmentVariables.Clear();
             foreach (var pair in EngineSession.NarrowEnvironment()) info.EnvironmentVariables[pair.Key] = pair.Value;
-            Process = Process.Start(info);
+            lock (authGate) {
+                cancellation.ThrowIfCancellationRequested();
+                Process = Process.Start(info);
+                authProcesses.Add(Process);
+            }
             output = Process.StandardOutput.BaseStream.CopyToAsync(Stream.Null);
             error = Process.StandardError.BaseStream.CopyToAsync(Stream.Null);
         }
@@ -346,7 +366,13 @@ public static class SetupClaudeProcess
                 Process.StandardInput.Dispose();
                 Process.StandardOutput.Dispose();
                 Process.StandardError.Dispose();
-                Process.Dispose();
+                lock (authGate) {
+                    // A failed stop must retain its handle and keep retry from overlapping it.
+                    if (Process.HasExited) {
+                        authProcesses.Remove(Process);
+                        Process.Dispose();
+                    }
+                }
                 Discard(output);
                 Discard(error);
             }

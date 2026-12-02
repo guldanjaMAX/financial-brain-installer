@@ -73,15 +73,33 @@ internal sealed class EngineSession
         "USERNAME", "USERDOMAIN", "COMPUTERNAME"
     };
     private IntPtr pseudoConsole, processHandle;
+    private SafeFileHandle processJob;
+    private bool ownedExited;
     private readonly object processGate = new object();
     private FileStream input, output;
     private EngineTerminal terminal;
     private Task drain, finished;
     private Action pause;
     private int pauseIssued, exitCode;
-    private volatile bool exited;
+    private volatile bool exited, exitVerified;
 
     internal bool HasExited { get { return exited; } }
+    // The terminal may still be draining after the engine and its helpers exit.
+    // A job assigned before ResumeThread also includes helpers without a broker lease.
+    internal bool HasOwnedProcessesExited {
+        get {
+            lock (processGate) {
+                if (ownedExited) return true;
+                if (!exited || !exitVerified || processJob == null || processJob.IsInvalid) return false;
+                var accounting = new JobAccounting();
+                if (!QueryInformationJobObject(processJob, 1, ref accounting, Marshal.SizeOf(typeof(JobAccounting)), IntPtr.Zero) ||
+                    accounting.ActiveProcesses != 0) return false;
+                ownedExited = true;
+                processJob.Dispose();
+                return true;
+            }
+        }
+    }
     internal bool HasDrained { get { return finished != null && finished.IsCompleted; } }
     internal int ExitCode {
         get { if (!exited) throw new InvalidOperationException("ENGINE_RUNNING"); return exitCode; }
@@ -193,6 +211,10 @@ internal sealed class EngineSession
             processHandle = created.Process;
             int processId = checked((int)created.ProcessId);
             try {
+                // No kill-on-close policy: this handle observes only this suspended child tree.
+                processJob = CreateJobObjectW(IntPtr.Zero, null);
+                Check(!processJob.IsInvalid);
+                Check(AssignProcessToJobObject(processJob, processHandle));
                 if (launch.ProcessCreated != null) launch.ProcessCreated(processId);
                 if (launch.RegisterKit != null) launch.RegisterKit(ProcessIdentity.Read(processId, processHandle));
                 Check(ResumeThread(created.Thread) != UInt32.MaxValue);
@@ -256,7 +278,9 @@ internal sealed class EngineSession
     {
         try {
             int code;
-            exitCode = WaitForSingleObject(processHandle, UInt32.MaxValue) == 0 && GetExitCodeProcess(processHandle, out code) ? code : 125;
+            uint wait = WaitForSingleObject(processHandle, UInt32.MaxValue);
+            exitVerified = wait == 0;
+            exitCode = exitVerified && GetExitCodeProcess(processHandle, out code) ? code : 125;
         } finally {
             exited = true;
             CloseNative();
@@ -307,6 +331,11 @@ internal sealed class EngineSession
     }
     [StructLayout(LayoutKind.Sequential)] private struct StartupInfoEx { public StartupInfo Startup; public IntPtr Attributes; }
     [StructLayout(LayoutKind.Sequential)] private struct ProcessInfo { public IntPtr Process, Thread; public uint ProcessId, ThreadId; }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct JobAccounting {
+        public long UserTime, KernelTime, PeriodUserTime, PeriodKernelTime;
+        public uint PageFaults, TotalProcesses, ActiveProcesses, TerminatedProcesses;
+    }
 
     [DllImport("ntdll.dll")] private static extern int RtlGetVersion(ref OsVersion version);
     [DllImport("kernel32.dll", SetLastError = true)] private static extern bool CreatePipe(out SafeFileHandle read, out SafeFileHandle write, IntPtr attributes, uint size);
@@ -323,5 +352,8 @@ internal sealed class EngineSession
     [DllImport("kernel32.dll", SetLastError = true)] private static extern bool GetExitCodeProcess(IntPtr process, out int code);
     [DllImport("kernel32.dll")] private static extern bool TerminateProcess(IntPtr process, int code);
     [DllImport("kernel32.dll")] private static extern bool CloseHandle(IntPtr handle);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern SafeFileHandle CreateJobObjectW(IntPtr attributes, string name);
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern bool AssignProcessToJobObject(SafeFileHandle job, IntPtr process);
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern bool QueryInformationJobObject(SafeFileHandle job, int information, ref JobAccounting accounting, int length, IntPtr returned);
 }
 

@@ -36,6 +36,10 @@ public sealed class VisualHost : Form
     private EngineSession engine;
     private EngineOutputTail engineOutput;
     private Task engineCycle;
+    private bool engineStarting, retrying;
+    private System.Windows.Forms.Timer recoveryRetry;
+    private Stopwatch recoveryWait;
+    private TaskCompletionSource<bool> recoveryReleased = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
     private System.Windows.Forms.Timer startup, poll;
     private Dictionary<string,object> flow, catalogue, contract, renderedStatus, renderedHeartbeat;
     private SetupOnboarding onboarding;
@@ -639,9 +643,12 @@ public sealed class VisualHost : Form
             environment.Add("BRAIN_SETUP_PROVIDER_PIPE", broker.NavigationPipeName);
             environment.Add("BRAIN_SETUP_CLAUDE_OPERATION", claudeOperation);
             environment.Add("BRAIN_SETUP_CLAUDE_BINDING", claudeBinding);
-            engineOutput = new EngineOutputTail(null, stopJournal.Stage);
-            var output = engineOutput;
-            engine = await Task.Run(() => EngineSession.Start(new EngineLaunch {
+            EngineOutputTail output = null;
+            output = new EngineOutputTail(null, stage => Dispatch(() => { if (engineOutput == output) stopJournal.Stage(stage); }));
+            engineOutput = output;
+            engineStarting = true;
+            try {
+                engine = await Task.Run(() => EngineSession.Start(new EngineLaunch {
                 ScriptPath = script, WorkingDirectory = root, Environment = environment, RegisterKit = currentBroker.RegisterKit,
                 Pause = () => currentBroker.Pause("control-lost"),
                 CaptureTerminal = output.Append,
@@ -649,7 +656,8 @@ public sealed class VisualHost : Form
                     Log(LogEvent.TerminalLost);
                     currentBroker.Pause("control-lost");
                 }
-            }));
+                }));
+            } finally { engineStarting = false; }
             Log(LogEvent.EngineStarted);
             StopUnleasedHelper();
             if (recovering) engine.RequestPause();
@@ -657,6 +665,14 @@ public sealed class VisualHost : Form
                 poll = new System.Windows.Forms.Timer { Interval = 150 };
                 poll.Tick += delegate { PollEvents(); };
                 poll.Start();
+            }
+            await Task.WhenAny(engine.DisposeAfterDrain(), recoveryReleased.Task);
+            // Recovery releases only after every owned process has a verified exit.
+            // Do not read a tail still owned by the terminal drain thread.
+            if (!engine.HasDrained) {
+                fallbackExit = engine.ExitCode;
+                Log(LogEvent.EngineExited);
+                return "engine-exited";
             }
             await engine.DisposeAfterDrain();
             Log(LogEvent.EngineExited);
@@ -684,8 +700,8 @@ public sealed class VisualHost : Form
         }
         if (engine != null && !engine.HasExited) {
             StopUnleasedHelper();
-            if (broker.HandoffStarted) Recover("engine-start-failed");
-            await engine.DisposeAfterDrain();
+            Recover("engine-start-failed");
+            await Task.WhenAny(engine.DisposeAfterDrain(), recoveryReleased.Task);
         }
         return broker != null && broker.HandoffStarted ? "engine-start-failed" : "control-lost";
     }
@@ -704,6 +720,7 @@ public sealed class VisualHost : Form
         if (oldBroker != null) oldBroker.Dispose();
         engine = null;
         engineOutput = null;
+        recoveryReleased = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         attemptStop = providerStop = null;
         providers = null;
         string events = Path.Combine(root, "events.jsonl");
@@ -758,15 +775,37 @@ public sealed class VisualHost : Form
         picker.OpenRoot();
     }
 
+    private bool RecoveryProcessesExited()
+    {
+        return !engineStarting && (engine == null || engine.HasOwnedProcessesExited) && SetupClaudeProcess.AuthProcessesExited;
+    }
+
+    private void StartRecoveryRetryWatch()
+    {
+        if (recoveryRetry != null) recoveryRetry.Dispose();
+        recoveryWait = Stopwatch.StartNew();
+        recoveryRetry = new System.Windows.Forms.Timer { Interval = 150 };
+        recoveryRetry.Tick += delegate { RefreshRecoveryRetry(); };
+        recoveryRetry.Start();
+        RefreshRecoveryRetry();
+    }
+
+    private void RefreshRecoveryRetry()
+    {
+        if (IsDisposed || !recovering || retrying) return;
+        bool gone = RecoveryProcessesExited();
+        if (gone) recoveryReleased.TrySetResult(true);
+        NativeRecovery.UpdateRetry(this, gone, recoveryWait.ElapsedMilliseconds);
+        if (gone) recoveryRetry.Stop();
+    }
+
     private void Recover(string reason, bool refresh = false)
     {
         if (IsDisposed) return;
         if (fixtureOnly) { fallbackExit = 2; RenderError = reason; Close(); return; }
         if (recovering) {
-            if (refresh && !ownership.Active) {
-                if (recoveryReason == "control-lost" || (engine != null && engine.HasDrained)) ShowRecovery();
-                else NativeRecovery.EngineStopped(this, specificStopReason ?? recoveryReason ?? "engine-exited");
-            }
+            if (refresh && !ownership.Active && engine != null && engine.HasDrained && !NativeRecovery.IsHelpOpen(this)) ShowRecovery();
+            else if (refresh && recoveryWait != null) RefreshRecoveryRetry();
             return;
         }
         recovering = true;
@@ -786,6 +825,7 @@ public sealed class VisualHost : Form
         }
         recoveryReason = reason;
         ShowRecovery();
+        StartRecoveryRetryWatch();
         if (!retryApproved) web = null;
     }
 
@@ -810,8 +850,9 @@ public sealed class VisualHost : Form
         stopJournal.Stop(stop);
         NativeRecovery.AttachPanel(this, recoveryReason, help, build, ownership.Active, false, specificStopReason,
             helpReplyAddress, checkpoint, launchLog == null ? null : launchLog.Tail(),
-            recoveryReason == "control-lost" || recoveryReason == "setup-interrupted" ? (Action)RetrySetup : null,
+            (Action)RetrySetup,
             retryApproved ? web : null, exit, tail, stop, stopJournal.Failed);
+        if (recoveryWait != null && !retrying) RefreshRecoveryRetry();
     }
 
     private void SendSavedProgress()
@@ -822,7 +863,14 @@ public sealed class VisualHost : Form
 
     private async void RetrySetup()
     {
-        if (IsDisposed || !recovering || ownership.Active) return;
+        if (IsDisposed || !recovering || retrying) return;
+        if (!RecoveryProcessesExited()) { NativeRecovery.RetryWaiting(this); return; }
+        retrying = true;
+        recoveryReleased.TrySetResult(true);
+        if (engineCycle != null) await engineCycle;
+        if (IsDisposed) return;
+        if (recoveryRetry != null) { recoveryRetry.Dispose(); recoveryRetry = null; }
+        recoveryWait = null;
         Log(LogEvent.RetrySelected);
         bool approved = retryApproved && web != null;
         if (approved) {
@@ -832,8 +880,8 @@ public sealed class VisualHost : Form
             catch (UnauthorizedAccessException) { approved = false; }
         }
         try { ClearEngine(); }
-        catch (IOException) { attemptStop = SetupStop.ForRecovery("progress-io"); ShowRecovery(); return; }
-        catch (UnauthorizedAccessException) { attemptStop = SetupStop.ForRecovery("progress-io"); ShowRecovery(); return; }
+        catch (IOException) { retrying = false; attemptStop = SetupStop.ForRecovery("progress-io"); ShowRecovery(); return; }
+        catch (UnauthorizedAccessException) { retrying = false; attemptStop = SetupStop.ForRecovery("progress-io"); ShowRecovery(); return; }
         stopJournal.Clear();
         ownership = new HostOwnership();
         engineCycle = null;
@@ -847,6 +895,7 @@ public sealed class VisualHost : Form
         fallbackExit = 1;
         retryApproved = false;
         recovering = false;
+        retrying = false;
         if (approved) {
             for (int i = Controls.Count - 1; i >= 0; i--)
                 if (Controls[i] != web) Controls[i].Dispose();
@@ -1014,6 +1063,7 @@ public sealed class VisualHost : Form
             closed.Cancel();
             if (startup != null) startup.Dispose();
             if (poll != null) poll.Dispose();
+            if (recoveryRetry != null) recoveryRetry.Dispose();
             if (broker != null) broker.Dispose();
             if (engine != null && !engine.HasExited) engine.RequestPause();
         }
@@ -1168,6 +1218,12 @@ internal sealed class WebViewProviderWindow : IProviderWindow, IProviderControls
                 cancellation.ThrowIfCancellationRequested();
                 foreground = SetupForeground.ForWindow(host);
                 browserUri = capability.Mode == "browser" ? uri : null;
+                if (capability.Mode == "browser" && capability.View == "cloudflare" && uri == null) {
+                    // Wrangler opens its browser after this acknowledgement; the trusted
+                    // WebView already owns the Cloudflare wait page and cancellation controls.
+                    done.TrySetResult(true);
+                    return;
+                }
                 if (capability.Mode == "browser" && uri != null) {
                     // Keep the trusted WebView waiting screen and its live status visible.
                     // If launching fails, Copy link and Open browser again remain available.
