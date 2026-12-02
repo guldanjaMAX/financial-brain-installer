@@ -142,9 +142,9 @@ function Test-ClientFiles([string]$Folder, [switch]$AllowRunFiles) {
         $seen += $name
     }
     $identity = Get-Content -LiteralPath (Join-Path $Folder 'brain-installer-0.4.36-runtime-identity.json') -Raw | ConvertFrom-Json
-    $archiveBytes=if ($legacy) { 8577048 } else { 8577766 }
-    $sourceTag=if ($legacy) { 'onewin-e-v0.4.36' } else { 'd56b681d8a333601eee04f7939902f1fe0e04abe' }
-    $runtimeHash=if ($legacy) { '1f5e4cb4200684727b0d9e334996f2e7ae52e35d7378b8e6596cf28b725a220f' } else { '41ac6672123d3ede04c4d84c70e599b19823afa88e3fabc7835686596fed1a96' }
+    $archiveBytes=if ($legacy) { 8577048 } else { 8581492 }
+    $sourceTag=if ($legacy) { 'onewin-e-v0.4.36' } else { '9919a110ae458bb66d879fda19d9c2404a1354a0' }
+    $runtimeHash=if ($legacy) { '1f5e4cb4200684727b0d9e334996f2e7ae52e35d7378b8e6596cf28b725a220f' } else { '65dec035898d404d2b8831e1a224f2a947478fc095cd89602bba28bcee81c791' }
     if ($identity.schema_version -ne 1 -or $identity.artifact_kind -cne 'financial_brain_package_runtime_identity' -or
         $identity.package_version -cne '0.4.36' -or $identity.package_filename -cne 'brain-installer-0.4.36.tgz' -or
         $identity.package_bytes -ne $archiveBytes -or $identity.package_file_count -ne 1009 -or
