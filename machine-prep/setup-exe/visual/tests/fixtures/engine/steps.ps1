@@ -1228,7 +1228,7 @@ function Invoke-SetupFinishChecks($Receipt,$Identity) {
     $script:Reached.Add('finish-checks')
     $null=Invoke-InstallerKitOperation 'finish-checks' @{identity=$Identity;finishCheck=$check}
 }
-function Invoke-FinishedSetupFlow([switch]$ConnectClaude) {
+function Invoke-FinishedSetupFlow([switch]$ConnectClaude,[switch]$OpenBrain) {
     if (-not $env:BRAIN_SETUP_SESSION) { throw 'FINISHED_SETUP_CONTEXT_INVALID' }
     $script:Reached.Add('finished-entry')
     $plan=Get-ProductPlan 'existing_this_computer'
@@ -1237,10 +1237,11 @@ function Invoke-FinishedSetupFlow([switch]$ConnectClaude) {
     if ($hostname -isnot [string] -or $hostname -cnotmatch '\A[a-z0-9][a-z0-9.-]{0,251}[a-z0-9]\z' -or
         $hostname -notmatch '\.' -or (Get-SetupField $manifest 'final_hostname_invalid') -ne $false -or
         (Get-SetupField $manifest 'record_state') -cne 'provisioned' -or
-        ($ConnectClaude -and $env:BRAIN_SETUP_RECONNECT_HOST -cne $hostname)) { throw 'FINAL_HOST_UNPROVEN' }
+        (($ConnectClaude -or $OpenBrain) -and $env:BRAIN_SETUP_RECONNECT_HOST -cne $hostname)) { throw 'FINAL_HOST_UNPROVEN' }
     $path=Join-Path $script:Run 'SETUP-FINISHED.json'
     if (Test-Path -LiteralPath $path) { $context=Read-FinishedSetupContext $path }
-    elseif ($ConnectClaude -and $env:BRAIN_SETUP_RECONNECT -ceq 'claude') {
+    elseif (($ConnectClaude -and $env:BRAIN_SETUP_RECONNECT -ceq 'claude') -or
+        ($OpenBrain -and $env:BRAIN_SETUP_RECONNECT -ceq 'passkey')) {
         # Upgrade an already-finished installer only after the native host authorizes
         # its live Finish capability. Read target data, never revalidate old stages.
         $savedPath=Assert-LocalPath (Join-Path $script:Run 'CREATE-STARTED.json')
@@ -1262,6 +1263,25 @@ function Invoke-FinishedSetupFlow([switch]$ConnectClaude) {
     if ($context.hostname -cne $hostname) { throw 'FINAL_HOST_UNPROVEN' }
     $script:SetupSavedState=@{identity=$context.identity}
     $script:SetupSavedChoices=@{revision=$context.revision}
+    if ($OpenBrain) {
+        # Open never relies on PASSKEY-LATER/DONE markers. Read the server receipt
+        # for this exact manifest, account and hostname before opening the Brain.
+        $script:Reached.Add('finished-passkey')
+        $state=Invoke-InstallerKitOperation 'stage-status' @{stage='passkey';identity=$context.identity;hostname=$hostname}
+        $recorded=(Get-SetupField $state 'status') -ceq 'verified'
+        if (-not $recorded) {
+            # Existing ceremony asks passkey.start approval and privately navigates
+            # its single-use enrollment link; the owner keeps no recovery code.
+            $state=Invoke-InstallerKitOperation 'passkey-start' @{identity=$context.identity;hostname=$hostname}
+        }
+        $attempt=Get-SetupField $state 'attempt'
+        if ((Get-SetupField $state 'status') -cne 'verified' -or
+            (Get-SetupField $attempt 'hostname') -cne $hostname -or
+            (Get-SetupField $attempt 'accountId') -cne $context.identity.accountId -or
+            (Get-SetupField $attempt 'attempt') -cnotmatch '\A[A-Za-z0-9_-]{24}\z') { throw 'PASSKEY_NOT_VERIFIED' }
+        Complete-SetupPasskey $attempt { Get-SetupField $state 'receipt' } -RecordedSuccess:$recorded
+        return
+    }
     if ($ConnectClaude) {
         $script:Reached.Add('finished-claude')
         $null=Write-VisualEvent 'connect-claude'

@@ -11,7 +11,7 @@ try {
     Assert-SetupControlLive
     $global:LASTEXITCODE=$null
     $finished=Join-Path $env:LOCALAPPDATA 'FinancialBrainClient\0436\SETUP-FINISHED.json'
-    if ($env:BRAIN_SETUP_RECONNECT -ceq 'claude' -or
+    if ($env:BRAIN_SETUP_RECONNECT -ceq 'claude' -or $env:BRAIN_SETUP_RECONNECT -ceq 'passkey' -or
         ($env:BRAIN_SETUP_RECONNECT -cne 'google' -and (Test-Path -LiteralPath $finished))) {
         Write-VisualDiagnosticStage $(if ($env:BRAIN_SETUP_RECONNECT -ceq 'claude') { 'connection' } else { 'finish' })
         . $engine -FunctionsOnly
@@ -28,7 +28,7 @@ try {
         $script:Manifest=Join-Path $script:Run 'brain.manifest.json'
         $script:Brain=Join-Path $script:Run 'package\brain.mjs'
         $script:Node=(Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
-        Invoke-FinishedSetupFlow -ConnectClaude:($env:BRAIN_SETUP_RECONNECT -ceq 'claude')
+        Invoke-FinishedSetupFlow -ConnectClaude:($env:BRAIN_SETUP_RECONNECT -ceq 'claude') -OpenBrain:($env:BRAIN_SETUP_RECONNECT -ceq 'passkey')
         $global:LASTEXITCODE=0
     } elseif ($env:BRAIN_SETUP_RECONNECT -ceq 'google') {
         . $engine -FunctionsOnly
@@ -58,7 +58,7 @@ catch {
     Write-VisualEngineFailure $_
     # The native host restores its checked Finish capability after this child drains.
     # Do not write a preparation stop note into an already-finished run.
-    if ($env:BRAIN_SETUP_RECONNECT -ceq 'claude') { Close-SetupControl; exit 1 }
+    if ($env:BRAIN_SETUP_RECONNECT -cin @('claude','passkey')) { Close-SetupControl; exit 1 }
     . $engine -FunctionsOnly
     $script:Stage='visual-handoff'
     $script:Next='Keep this window open. Ask your installer to review the checked visual setup files before continuing.'

@@ -33,33 +33,45 @@ sealed class FakeEngine {
     public void RequestPause() { Paused=true; }
 }
 sealed class FakeProviders { public void Cancel() { } }
+sealed class FakePreparation {
+    public Task<bool> Started=Task.FromResult(false);
+    public string ResultPath, JoinName;
+}
 public sealed class FinishClaudeHostProbe {
     string root, finishOperation="finished-operation", specificStopReason;
     Uri finishAddress=new Uri("https://brain.example.invalid/");
     bool finishClaudePending=true, finishGooglePending=true;
     bool finishedClaudeActive, finishedClaudeRetry, recovering, IsDisposed, retryApproved;
     bool claudeCheckFailed, claudeStatusFailed;
-    int finishedRetrySequence, fallbackExit, childCalls, generalRecoveries;
+    int finishedRetrySequence, fallbackExit, childCalls, generalRecoveries, opens;
     readonly HostOwnership ownership=new HostOwnership();
     readonly FakeOnboarding onboarding=new FakeOnboarding();
     readonly FakeJournal stopJournal=new FakeJournal();
+    readonly System.Threading.CancellationTokenSource closed=new System.Threading.CancellationTokenSource();
+    FakePreparation claudePreparation;
     FakeBroker broker=new FakeBroker();
     FakeEngine engine;
     FakeProviders providers=new FakeProviders();
     readonly List<string> sent=new List<string>();
     string mode;
+    string expectedProvider="claude";
     void Log(string value) { }
     void Send(object message) { sent.Add((string)message.GetType().GetProperty("type").GetValue(message,null)); }
     void StopUnleasedHelper() { }
+    void OpenFinishedAddress() {
+        if (expectedProvider!="passkey") throw new Exception("CLAUDE_MUST_NOT_OPEN_BRAIN");
+        opens++;
+        if (mode=="browser-failed") throw new System.ComponentModel.Win32Exception("fixture browser failure");
+    }
     void ClearEngine() { broker=null;engine=null; }
     Task<string> RunEngineAttempt(string script, Dictionary<string,string> environment, int next) {
         childCalls++;
-        if (environment["BRAIN_SETUP_RECONNECT"]!="claude" || next < 9) throw new Exception("HOST_BINDING");
+        if (environment["BRAIN_SETUP_RECONNECT"]!=expectedProvider || next < 9) throw new Exception("HOST_BINDING");
         if (mode=="before-broker") { broker=null; throw new IOException("fixture early failure"); }
         broker=new FakeBroker();engine=new FakeEngine();
         if (mode=="throw") throw new IOException("fixture failure");
         if (mode=="pause") Recover("control-lost");
-        if (mode=="success") return Task.FromResult<string>(null);
+        if (mode=="success" || mode=="browser-failed") return Task.FromResult<string>(null);
         return Task.FromResult("engine-exited");
     }
 /* START_ENGINE */
@@ -88,6 +100,30 @@ public sealed class FinishClaudeHostProbe {
             if (host.childCalls!=2 || host.finishedClaudeRetry || host.finishedClaudeActive || host.generalRecoveries!=0)
                 throw new Exception("HOST_RETRY_FAILED");
             checks++;
+        }
+        return checks;
+    }
+    public static int RunPasskey(string root) {
+        int checks=0;
+        foreach (string mode in new[]{"pause","throw","exit","before-broker","browser-failed","success"}) {
+            var host=new FinishClaudeHostProbe();host.root=root;host.mode=mode;host.expectedProvider="passkey";
+            host.ownership.Ready();host.ownership.TryStart(true,true);host.ownership.Exited();
+            host.StartEngine("passkey","finished-operation").GetAwaiter().GetResult();
+            if (host.childCalls!=1 || host.generalRecoveries!=0 || host.recovering || host.finishedClaudeActive)
+                throw new Exception("HOST_PASSKEY_LIFECYCLE");
+            checks++;
+            if (host.finishOperation!="finished-operation" || host.finishAddress.Host!="brain.example.invalid" ||
+                !host.finishClaudePending || !host.finishGooglePending || host.stopJournal.Stages!=0)
+                throw new Exception("HOST_PASSKEY_FINISH_LOST");
+            checks++;
+            bool success=mode=="success", triedOpen=success || mode=="browser-failed";
+            if (host.opens!=(triedOpen?1:0) || String.Join(",",host.sent)!=
+                "finish-reconnect-started,"+(success?"finish-reconnect-complete":"finish-reconnect-unavailable"))
+                throw new Exception("HOST_PASSKEY_NAVIGATION_GATE");
+            checks++;
+            if (host.finishedClaudeRetry==success || (!success && host.finishedRetrySequence!=9) ||
+                !host.ownership.TryRestart()) throw new Exception("HOST_PASSKEY_RETRY");
+            host.ownership.Exited();checks++;
         }
         return checks;
     }

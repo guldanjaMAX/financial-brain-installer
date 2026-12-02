@@ -29,7 +29,11 @@ internal static class Program
             Dictionary<string, object> expected;
             using (StreamReader reader = new StreamReader(meta, Encoding.UTF8)) expected = Json.Deserialize<Dictionary<string, object>>(reader.ReadToEnd());
             string root = Path.Combine(Path.GetTempPath(), "FinancialBrainVisual-" + Guid.NewGuid().ToString("N"));
+            bool writing = false;
+            try {
+            writing = true;
             Directory.CreateDirectory(root);
+            writing = false;
             using (Stream bytes = assembly.GetManifestResourceStream("bundle.zip"))
             using (ZipArchive zip = new ZipArchive(bytes, ZipArchiveMode.Read)) {
                 HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -39,19 +43,28 @@ internal static class Program
                     if (!expected.ContainsKey(name) || !seen.Add(name) || name.Contains("..") || name.Contains("\\") || name.StartsWith("/") || name.Contains(":")) throw new InvalidDataException("BUNDLE_PATH");
                     string target = Path.GetFullPath(Path.Combine(root, name.Replace('/', Path.DirectorySeparatorChar)));
                     if (!target.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.Ordinal)) throw new InvalidDataException("BUNDLE_PATH");
+                    writing = true;
                     Directory.CreateDirectory(Path.GetDirectoryName(target));
                     using (Stream input = entry.Open())
                     using (FileStream output = new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None)) input.CopyTo(output);
+                    writing = false;
                     using (FileStream verify = File.OpenRead(target)) if (!String.Equals(Hash(verify), (string)expected[name], StringComparison.Ordinal)) throw new InvalidDataException("BUNDLE_HASH");
                 }
             }
             return root;
+            } catch (Exception error) {
+#if !TEXT_ONLY
+                var stop = writing ? SetupStorage.ForWriteFailure("launcher", root, Application.ExecutablePath, error) : null;
+                if (stop != null) throw new SetupStorageException(stop);
+#endif
+                throw;
+            }
         }
     }
 
     private static void ClearBridgeEnvironment()
     {
-        foreach (string name in new[] { "BRAIN_SETUP_SESSION", "BRAIN_SETUP_OPTIONAL_LINKS", "BRAIN_SETUP_RECONNECT",
+        foreach (string name in new[] { "BRAIN_SETUP_SESSION", "BRAIN_SETUP_EXE", "BRAIN_SETUP_OPTIONAL_LINKS", "BRAIN_SETUP_RECONNECT",
             "BRAIN_SETUP_RECONNECT_HOST", "BRAIN_SETUP_PARENT_PID", "BRAIN_SETUP_CONTROL_PIPE",
             "BRAIN_SETUP_PROVIDER_PIPE", "BRAIN_SETUP_CONTROL_RUN", "BRAIN_SETUP_CONTROL_BUILD", "BRAIN_SETUP_CONTROL_CATALOG",
             "BRAIN_SETUP_SCOPE_DIGESTS", "BRAIN_SETUP_CHOICES", "BRAIN_SETUP_FOLDER_SELECTION",
@@ -64,6 +77,20 @@ internal static class Program
 
     [STAThread]
     private static int Main(string[] args)
+    {
+#if !TEXT_ONLY
+        bool fallbackTest = args.Length > 0 && args[0] == "--test-native-recovery";
+        if (!fallbackTest) {
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+        }
+#endif
+        for (;;) {
+            int result = Run(args);
+            if (result != 3) return result;
+        }
+    }
+    private static int Run(string[] args)
     {
         ClearBridgeEnvironment();
         Environment.SetEnvironmentVariable("BRAIN_SETUP_PROXY", null);
@@ -90,10 +117,6 @@ internal static class Program
             } catch { return 2; }
         } else if (args.Length != 0 && !(args.Length == 1 && args[0] == "--skip-update")) return 2;
 
-        if (!fallbackTest) {
-            Application.EnableVisualStyles();
-            Application.SetCompatibleTextRenderingDefault(false);
-        }
         bool ownsWindow = false;
         string startupFailure = "sdk-load-failed";
         SetupLaunchLock instance = null;
@@ -123,6 +146,11 @@ internal static class Program
                     return 1;
                 }
             }
+            if (!test) {
+                var storage = SetupStorage.Check("launcher", Path.GetTempPath(),
+                    Environment.GetEnvironmentVariable("LOCALAPPDATA"), Application.ExecutablePath);
+                if (storage != null) throw new SetupStorageException(storage);
+            }
             startupFailure = "bundle-invalid";
             string root = ExtractBundle();
             if (root == null) throw new InvalidDataException("BUNDLE_MISSING");
@@ -150,13 +178,14 @@ internal static class Program
             object[] arguments = renderTest ? new object[] { root, powershell, output } :
                 new object[] { root, powershell, (Action)(() => ownsWindow = true), preview };
             return (int)method.Invoke(null, arguments);
-        } catch {
+        } catch (Exception failure) {
             if (test) return 2;
             if (ownsWindow) return 1;
             using (var log = new SetupLaunchLog(preview)) {
                 log.Add(SetupLaunchLog.Event.LauncherOpened);
                 log.Add(SetupLaunchLog.Event.SdkLoadFailed);
-                return NativeRecovery.ShowInitial(startupFailure, log.Tail());
+                var storage = failure as SetupStorageException;
+                return NativeRecovery.ShowInitial(startupFailure, log.Tail(), storage == null ? null : storage.Stop);
             }
         } finally { if (instance != null) instance.Dispose(); }
 #endif

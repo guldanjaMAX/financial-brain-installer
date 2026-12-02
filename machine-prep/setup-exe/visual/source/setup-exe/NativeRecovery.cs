@@ -220,7 +220,11 @@ internal sealed class RecoveryPage
             Headline = "Something didn't go as planned", Body = "Setup paused. Try again, or review a help note with the team.",
             Primary = "Try again", Link = "Send help note to the team" };
         // Only typed checks/reasons select a page. Never classify raw terminal output or a path.
-        if (stop != null && stop.IsToolBlocked) {
+        if (stop != null && stop.IsStorageStop) {
+            page.Key = stop.Check; page.Phase = 0; page.Eyebrow = stop.IsFolderBlocked ? "WINDOWS FOLDER PROTECTION" : "A LITTLE MORE SPACE";
+            page.Headline = stop.StorageHeadline; page.Body = stop.StorageAdvice;
+            page.ItRequest = stop.StorageItRequest; page.Link = "Get help";
+        } else if (stop != null && stop.IsToolBlocked) {
             page.Key = "tool-blocked"; page.Phase = 0; page.Eyebrow = "YOUR IT TEAM CAN HELP";
             page.Headline = "Windows blocked " + stop.ToolName;
             page.Body = "Windows did not allow this required tool to start. Nothing is broken. " + stop.ToolFacts +
@@ -572,8 +576,14 @@ internal static class NativeRecovery
         }
         return false;
     }
-    internal static int ShowInitial(string reason, string[] launcherLog = null)
+    internal static int ShowInitial(string reason, string[] launcherLog = null, SetupStop stop = null)
     {
+        bool retryRequested = false;
+        SetupStopJournal journal = null;
+        if (stop != null && stop.IsStorageStop) {
+            journal = new SetupStopJournal(Environment.GetEnvironmentVariable("LOCALAPPDATA"), Assembly.GetEntryAssembly().ManifestModule.ModuleVersionId);
+            journal.Stop(stop);
+        }
         using (var window = new Form()) {
             window.Text = Title;
             window.AutoScaleMode = AutoScaleMode.Dpi;
@@ -583,9 +593,12 @@ internal static class NativeRecovery
             window.MinimumSize = new Size(Math.Min(work.Width, 800), Math.Min(work.Height, 552));
             window.BackColor = Color.White;
             AttachPanel(window, reason, SetupHelp.ForBuild(), Assembly.GetEntryAssembly().GetName().Version.ToString(),
-                false, false, checkpoint: NativeSetupProgress.Read(Environment.GetEnvironmentVariable("LOCALAPPDATA")), launcherLog: launcherLog);
+                false, false, checkpoint: NativeSetupProgress.Read(Environment.GetEnvironmentVariable("LOCALAPPDATA")), launcherLog: launcherLog,
+                stop: stop, noteStorageFailed: journal != null && journal.Failed,
+                retry: journal == null ? (Action)null : () => { retryRequested = true; window.Close(); });
             Application.Run(window);
         }
+        if (retryRequested) { journal.Clear(); return 3; }
         return 1;
     }
 
@@ -644,7 +657,7 @@ internal static class NativeRecovery
             // Keep actionable repair/security instructions visible; generic catch-all copy must not hide them.
             page.Body = stop != null && stop.Check == "tools-timeout" ? Instruction("tools-timeout") : page.Body;
             string instructionReason = stop != null && stop.Check == "first-files-timeout" ? "first-files-timeout" : detail ?? reason;
-            if ((stop == null || !stop.IsToolBlocked) && SetupFacts.Is(instructionReason, "normal-user-required", "runtime-missing", "preflight-failed",
+            if ((stop == null || (!stop.IsToolBlocked && !stop.IsStorageStop)) && SetupFacts.Is(instructionReason, "normal-user-required", "runtime-missing", "preflight-failed",
                 "claude-checkup-failed", "claude-sign-in-failed", "first-files-timeout", "active-close"))
                 page.Body = Instruction(instructionReason);
             var pageSurface = new RecoveryPagePanel(page);

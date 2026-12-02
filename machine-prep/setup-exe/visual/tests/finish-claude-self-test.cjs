@@ -139,7 +139,7 @@ test('host connection failure drains its helper and returns to the finish capabi
   assert.match(host, /private async Task StartEngine\(/, 'reached real engine entry');
   assert.match(host, /private bool finishedClaudeActive/);
   assert.match(host, /if \(finishedClaudeActive\) \{[\s\S]*?broker\.Pause\(reason\)/);
-  assert.match(host, /if \(reconnect == "claude" && failure != null\)/);
+  assert.match(host, /if \(\(reconnect == "claude" && failure != null\) \|\| \(reconnect == "passkey" && failure != null\)\)/);
   assert.match(host, /finish-reconnect-unavailable/);
   assert.match(host, /finishedRetrySequence = broker == null \? nextSequence : broker.NextPromptSequence/,
     'an early child-start failure preserves the already-consumed prompt sequence');

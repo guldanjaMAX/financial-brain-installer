@@ -717,14 +717,19 @@
     if (!state.boot) return pause(state);
     // A failed optional connection restores the previously checked installation.
     // Correlate before the fault guard so a lost child channel cannot erase Finish.
-    if (message.type === 'finish-reconnect-unavailable' && state.finishedConnection &&
-        fields(message, { type: oneOf('finish-reconnect-unavailable'), operation: id, provider: oneOf('claude') }) &&
-        message.operation === state.finishedConnection.proof.operation) {
-      return { ...state, ...state.finishedConnection, view: 'finish', finishedConnection: null,
+    if (['finish-reconnect-unavailable', 'finish-reconnect-complete'].includes(message.type) && state.finishedConnection &&
+        fields(message, { type: oneOf('finish-reconnect-unavailable', 'finish-reconnect-complete'), operation: id, provider: oneOf('claude', 'passkey') }) &&
+        message.operation === state.finishedConnection.proof.operation && message.provider === state.finishedConnection.provider &&
+        (message.type !== 'finish-reconnect-complete' || message.provider === 'passkey')) {
+      const { provider, ...saved } = state.finishedConnection;
+      const complete = message.type === 'finish-reconnect-complete';
+      return { ...state, ...saved, view: 'finish', finishedConnection: null,
         fault: null, pending: null, operation: null, reconnect: null, openRequested: null,
         lease: null, nextSeq: null, heartbeat: null, work: null, engineWork: null,
-        sent: false, outbox: null, error: 'reconnect', claudeAttempt: null, stageTick: state.now };
+        sent: false, outbox: null, error: complete ? null : provider === 'passkey' ? 'brainOpen' : 'reconnect',
+        passkeyDeferred: complete ? false : state.passkeyDeferred, claudeAttempt: null, stageTick: state.now };
     }
+    if (message.type === 'finish-reconnect-complete') return state;
     if (['show-help', 'close-help', 'help-send', 'help-result', 'help-copy', 'help-copy-result'].includes(message.type)) return help(state, message);
     if (state.fault) return state;
     // Optional display facts never approve an action, advance a milestone, or pause setup.
@@ -795,20 +800,24 @@
         const claudeReady = state.operation?.view === 'claude' && !state.claudeAttempt && state.operation.operation === message.operation;
         if (!fields(message, { type: oneOf('provider-open'), operation: id }) || state.pending || state.openRequested || state.reconnect ||
             (!claudeReady && !availableOperations(state).some(item => item.operation === message.operation))) return state;
-        return { ...state, openRequested: message.operation, outbox: message };
+        return { ...state, openRequested: message.operation,
+          reconnect: state.view === 'finish' ? 'passkey' : state.reconnect, outbox: message };
       }
       case 'finish-reconnect':
       case 'finish-reconnect-started':
       case 'finish-reconnect-unavailable':
         if (!fields(message, { type: oneOf('finish-reconnect', 'finish-reconnect-started', 'finish-reconnect-unavailable'),
-          operation: id, provider: oneOf('claude', 'google') }) || state.proof?.operation !== message.operation ||
-          !pendingConnections(state).includes(message.provider)) return state;
+          operation: id, provider: oneOf('claude', 'google', 'passkey') }) || state.proof?.operation !== message.operation ||
+          !(message.provider === 'passkey' ? state.view === 'finish' && state.openRequested === message.operation :
+            pendingConnections(state).includes(message.provider))) return state;
         if (message.type === 'finish-reconnect') return state.reconnect ? state :
           { ...state, reconnect: message.provider, error: null, outbox: message };
         if (state.reconnect !== message.provider) return state;
-        if (message.type === 'finish-reconnect-unavailable') return { ...state, reconnect: null, error: 'reconnect' };
+        if (message.type === 'finish-reconnect-unavailable') return { ...state, reconnect: null, openRequested: null,
+          error: message.provider === 'passkey' ? 'brainOpen' : 'reconnect' };
         return { ...state, view: message.provider === 'claude' ? 'connect-claude' : 'resume-review',
-          finishedConnection: message.provider === 'claude' ? {
+          finishedConnection: ['claude', 'passkey'].includes(message.provider) ? {
+            provider: message.provider,
             proof: state.proof, operations: state.operations, sourceStates: state.sourceStates,
             verifiedAnswer: state.verifiedAnswer, workDone: state.workDone
           } : null,
@@ -1163,6 +1172,7 @@
 
   const errorCopy = Object.freeze({ invalid: 'Check the fields and choose an available option.',
     reconnect: 'Setup could not reopen this connection. Try again or use Get help.',
+    brainOpen: 'Setup could not open your Brain. Try again to finish passkey setup, or use Get help.',
     stale: 'This choice has changed. Review the current question.', folder: 'Choose one readable business folder or add files later.',
     name: 'Enter a Brain name of 1–128 characters.', slug: 'Enter a short name using 2–41 lowercase letters, digits or hyphens.',
     ocr: 'Choose whether to read scanned PDFs.', model: 'Select a model for your answers.', account: 'Choose an account from the current list.',
@@ -1371,6 +1381,7 @@
             button(provider === 'claude' ? 'Connect Claude' : 'Connect Google', `finish-connect-${provider}`, 'secondary', 'button', !!state.reconnect)
           ).join('') + '</div>' : '') + '</section>';
       }
+      body += text('Open my Brain checks your sign-in. If you still need a passkey, Setup will help you create and test it (about 2 minutes).', 'detail');
       finishNext = text('Bank connections are a separate step.', 'detail finish-note');
     }
     if (['plan-open', 'plan-wait'].includes(key) && state.account) body += facts([['Selected account', state.account.label]]) +

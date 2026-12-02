@@ -2,7 +2,7 @@
   "schema": 1,
   "files": {
     "setup.ps1": {
-      "sha256": "ee9ff7dad6fc4c9c5856b24ad0cc10365ea452915cea75875621e740450e23bd",
+      "sha256": "ddd5b27c9d9f7bb4585ea9706b1d119298ace4bb908cbeccfc613e601c8c6ec2",
       "hooks": [
         {
           "id": "claude-status",
@@ -66,11 +66,46 @@
           "anchor": "    $null=& $Path --version 2>$null",
           "code": "    try {\n    $null=& $Path --version 2>$null\n    } catch { Stop-VisualBlockedTool 'git' $Path $_; throw }",
           "count": 1
+        },
+        {
+          "id": "storage-work-base",
+          "kind": "forward",
+          "anchor": "        $null=New-Item -ItemType Directory -Path $base -Force",
+          "code": "    try {\n        $null=New-Item -ItemType Directory -Path $base -Force\n    } catch { Stop-VisualWriteFailure $base $_; throw }",
+          "count": 1
+        },
+        {
+          "id": "storage-work-attempt",
+          "kind": "forward",
+          "anchor": "        $null=New-Item -ItemType Directory -Path $script:Work",
+          "code": "    try {\n        $null=New-Item -ItemType Directory -Path $script:Work\n    } catch { Stop-VisualWriteFailure $script:Work $_; throw }",
+          "count": 1
+        },
+        {
+          "id": "storage-download",
+          "kind": "forward",
+          "anchor": "    Save-Https $Url $Destination $Hosts",
+          "code": "    try {\n    Save-Https $Url $Destination $Hosts\n    } catch { Stop-VisualWriteFailure (Split-Path -Parent $Destination) $_; throw }",
+          "count": 1
+        },
+        {
+          "id": "storage-kit-extract",
+          "kind": "forward",
+          "anchor": "    [IO.Compression.ZipFile]::ExtractToDirectory($zip,$fresh)",
+          "code": "    try {\n    [IO.Compression.ZipFile]::ExtractToDirectory($zip,$fresh)\n    } catch { Stop-VisualWriteFailure $fresh $_; throw }",
+          "count": 1
+        },
+        {
+          "id": "storage-kit-root",
+          "kind": "forward",
+          "anchor": "    $null=New-Item -ItemType Directory -Path $root -Force",
+          "code": "    try {\n    $null=New-Item -ItemType Directory -Path $root -Force\n    } catch { Stop-VisualWriteFailure $root $_; throw }",
+          "count": 1
         }
       ]
     },
     "start.ps1": {
-      "sha256": "603fb330b9c204e53dbed66d333ea9aa96d841d7c5fc885f378f2174f1455fdf",
+      "sha256": "2134bb14410c281574671ccf594d6765cf9454ab8e7f8f58fe7b57f9d4787f00",
       "hooks": [
         {
           "id": "resume-passkey-after-creation",
@@ -113,12 +148,26 @@
           "anchor": "    if ($_.Exception.Message -ne 'NUMBERED_FLOW_STOPPED') {",
           "code": "    if ($env:BRAIN_SETUP_SESSION) { Write-VisualEngineFailure $_ }",
           "count": 1
+        },
+        {
+          "id": "storage-run-create",
+          "kind": "forward",
+          "anchor": "        New-Item -ItemType Directory -Path $script:Run | Out-Null",
+          "code": "    try {\n        New-Item -ItemType Directory -Path $script:Run | Out-Null\n    } catch { Stop-VisualWriteFailure $script:Run $_; throw }",
+          "count": 1
+        },
+        {
+          "id": "storage-owned-marker",
+          "kind": "forward",
+          "anchor": "        [IO.File]::WriteAllText((Join-Path $script:Run 'SETUP-OWNED.txt'),'Financial Brain Setup 0.4.36',[Text.UTF8Encoding]::new($false))",
+          "code": "    try {\n        [IO.File]::WriteAllText((Join-Path $script:Run 'SETUP-OWNED.txt'),'Financial Brain Setup 0.4.36',[Text.UTF8Encoding]::new($false))\n    } catch { Stop-VisualWriteFailure $script:Run $_; throw }",
+          "count": 1
         }
       ],
       "legacySha256": "126a05a893bd54c3c2f58893df6f5d627a339b7d0f7245ceed672f48ca4d89a0"
     },
     "steps.ps1": {
-      "sha256": "4a18ac8a771cd57107d01459a599df1be62664f68f5769db51b53614f0f4a027",
+      "sha256": "bdf0aa0d28d5a9ba755b3f6176d96561714fc9b3a30352ef8e2af098bf48583a",
       "hooks": [
         {
           "id": "claude-answer-setup",
@@ -152,7 +201,7 @@
           "id": "checkpoint-write-diagnostic-end",
           "kind": "after",
           "anchor": "    } finally { if ([IO.File]::Exists($temporary)) { [IO.File]::Delete($temporary) } }",
-          "code": "    } catch [IO.IOException], [UnauthorizedAccessException] { throw 'SETUP_CHECKPOINT_WRITE' }",
+          "code": "    } catch [IO.IOException], [UnauthorizedAccessException] { Stop-VisualWriteFailure (Split-Path -Parent $Path) $_; throw 'SETUP_CHECKPOINT_WRITE' }",
           "count": 1
         },
         {

@@ -11,6 +11,8 @@ $null=New-Item -ItemType Directory -Path $env:HOME
 $env:USERPROFILE=$env:HOME; $env:LOCALAPPDATA=$env:HOME; $env:APPDATA=$env:HOME
 $env:TEMP=$env:HOME; $env:TMP=$env:HOME; $env:BRAIN_NO_WRANGLER_LOGIN='1'
 $source=if(Test-Path (Join-Path $Root 'source\setup-exe')){Join-Path $Root 'source\setup-exe'}else{Join-Path $Root 'machine-prep\setup-exe'}
+& (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $Root 'tests/open-brain-self-test.ps1') -Root $Root -Output (Join-Path $Root ('home-open-brain-'+[Guid]::NewGuid().ToString('N')))
+if ($LASTEXITCODE -ne 0) { throw 'OPEN_BRAIN_SUITE_FAILED' }
 # Run proxy selection and fake transport in a fresh process; no host proxy settings are read.
 & (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $Root 'tests/proxy-native-self-test.ps1') -Root $Root -Output (Join-Path $Root ('home-proxy-'+[Guid]::NewGuid().ToString('N')))
 if ($LASTEXITCODE -ne 0) { throw 'PROXY_NATIVE_SUITE_FAILED' }
@@ -22,6 +24,8 @@ if ($LASTEXITCODE -ne 0) { throw 'ENGINE_EXIT_SUITE_FAILED' }
 # Required blocked-tool regression runs in its own process; its probes never launch tools.
 & (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $Root 'tests/blocked-tool-native-self-test.ps1') -Root $Root -Output (Join-Path $Root ('home-blocked-tool-'+[Guid]::NewGuid().ToString('N')))
 if ($LASTEXITCODE -ne 0) { throw 'BLOCKED_TOOL_SUITE_FAILED' }
+& (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $Root 'tests/storage-stops-native-self-test.ps1') -Root $Root -Output (Join-Path $Root ('home-storage-stops-'+[Guid]::NewGuid().ToString('N')))
+if ($LASTEXITCODE -ne 0) { throw 'STORAGE_STOPS_SUITE_FAILED' }
 & (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $Root 'tests/finish-refresh-self-test.ps1') -Root $Root -Output (Join-Path $Root ('home-finish-refresh-'+[Guid]::NewGuid().ToString('N')))
 if ($LASTEXITCODE -ne 0) { throw 'FINISH_REFRESH_SUITE_FAILED' }
 & (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $Root 'tests/relaunch-choices-native-self-test.ps1') -Root $Root -Output (Join-Path $Root ('home-relaunch-choices-'+[Guid]::NewGuid().ToString('N')))

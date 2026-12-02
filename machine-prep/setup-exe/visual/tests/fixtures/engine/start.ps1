@@ -37,8 +37,8 @@ $script:Payload = @(
 $script:Pins = @{
     'google-desktop-client.json' = 'b3556cddb69d737a3d29416e233eb9f0d92ceb42ae20723caf61cfd5631a6ea9'
     'START-HERE.txt' = '6db6068cf46176c3febd3ac270231ccc29ba67b7b43fea2efe59fbaec5fad486'
-    'brain-installer-0.4.36.tgz' = '3fb7236a73a651575a2720f4c0571b5f0592361ca31bb5f44a49159f47d13941'
-    'brain-installer-0.4.36-runtime-identity.json' = 'd2dbcdca88a7ecfc4fdc562d6bd4b6b67aebdd4d98f70acaff0cdba50619a54d'
+    'brain-installer-0.4.36.tgz' = '52ac8291e6fd7a98ed38d5fa5baef67ae79c708dee2d770d8496e6b7bd384dc2'
+    'brain-installer-0.4.36-runtime-identity.json' = 'e0e19517f2fb70c1684d26cdf006711816b97efbb23bb34dac59d23477d98df2'
     'company-google.mjs' = 'e445bf75d83e0b57914cc137b02f6f2b09c4823077b90fbca37ab6c9fdb92e28'
     'pre-session-check.mjs' = '26cbd5f531243ae22c5f2b68b66a65b3b8c1f56ace532b993efd2ebeeee96a74'
 }
@@ -380,9 +380,9 @@ function Test-ClientFiles([string]$Folder, [switch]$AllowRunFiles) {
         $seen += $name
     }
     $identity = Get-Content -LiteralPath (Join-Path $Folder 'brain-installer-0.4.36-runtime-identity.json') -Raw | ConvertFrom-Json
-    $archiveBytes=if ($legacy) { 8577048 } else { 8589523 }
-    $sourceTag=if ($legacy) { 'onewin-e-v0.4.36' } else { 'aaf914415026cc412200f9b75199bd769a1e6293' }
-    $runtimeHash=if ($legacy) { '1f5e4cb4200684727b0d9e334996f2e7ae52e35d7378b8e6596cf28b725a220f' } else { 'e39786933dbfa454a62392084e6ffdbcc59214fad144277d05478611a6b8f1f5' }
+    $archiveBytes=if ($legacy) { 8577048 } else { 8590062 }
+    $sourceTag=if ($legacy) { 'onewin-e-v0.4.36' } else { 'dabca884cfaa2aeccc19f216718dbbd483342959' }
+    $runtimeHash=if ($legacy) { '1f5e4cb4200684727b0d9e334996f2e7ae52e35d7378b8e6596cf28b725a220f' } else { 'ed5eb060a1085fcae704bd743cb588d29911a0cfe1b2e68afa5bcb7033e1d08f' }
     if ($identity.schema_version -ne 1 -or $identity.artifact_kind -cne 'financial_brain_package_runtime_identity' -or
         $identity.package_version -cne '0.4.36' -or $identity.package_filename -cne 'brain-installer-0.4.36.tgz' -or
         $identity.package_bytes -ne $archiveBytes -or $identity.package_file_count -ne 1011 -or

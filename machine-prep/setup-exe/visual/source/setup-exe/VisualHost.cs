@@ -90,7 +90,7 @@ public sealed class VisualHost : Form
         this.root = root; this.renderOutput = renderOutput; fixtureOnly = renderOutput != null;
         this.launchLog = launchLog;
         if (!fixtureOnly)
-            stopJournal = new SetupStopJournal(Environment.GetEnvironmentVariable("LOCALAPPDATA"), typeof(VisualHost).Module.ModuleVersionId);
+            stopJournal = new SetupStopJournal(Environment.GetEnvironmentVariable("LOCALAPPDATA"), Assembly.GetEntryAssembly().ManifestModule.ModuleVersionId);
         Text = "Financial Brain Setup";
         try { Icon = System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
         MaximumSize = new Size(4096, 4096);
@@ -466,7 +466,7 @@ public sealed class VisualHost : Form
                     if (visibleOperation != null && Object.Equals(visibleOperation.Operation, message["operation"]))
                         OpenVisibleOperation();
                     else if (finishAddress != null && Object.Equals(finishOperation, message["operation"])) {
-                        using (var browser = Process.Start(new ProcessStartInfo(finishAddress.AbsoluteUri) { UseShellExecute = true })) { }
+                        await ReopenConnection((string)message["operation"], "passkey");
                     }
                     break;
                 case "finish-reconnect":
@@ -563,7 +563,12 @@ public sealed class VisualHost : Form
     private bool CanReconnect(string operation, string provider)
     {
         return !IsDisposed && !recovering && !finishedClaudeActive && operation == finishOperation &&
-            (provider == "claude" ? finishClaudePending : finishGooglePending);
+            (provider == "passkey" || (provider == "claude" ? finishClaudePending : finishGooglePending));
+    }
+
+    private void OpenFinishedAddress()
+    {
+        using (var browser = Process.Start(new ProcessStartInfo(finishAddress.AbsoluteUri) { UseShellExecute = true })) { }
     }
 
     private async Task ReopenConnection(string operation, string provider)
@@ -574,7 +579,7 @@ public sealed class VisualHost : Form
             RequestFinishCheckStop();
             if (engineCycle != null) await engineCycle;
             if (!CanReconnect(operation, provider)) return;
-            if ((provider != "claude" || !finishedClaudeRetry) && (broker == null || !broker.Completed || fallbackExit != 0)) {
+            if (((provider != "claude" && provider != "passkey") || !finishedClaudeRetry) && (broker == null || !broker.Completed || fallbackExit != 0)) {
                 Send(new { type = "finish-reconnect-unavailable", operation, provider });
                 return;
             }
@@ -608,13 +613,14 @@ public sealed class VisualHost : Form
             File.Exists(Path.Combine(root, "contracts", "setup-control-v2.json")) && File.Exists(EngineSession.SystemPowerShell) &&
             File.Exists(Path.Combine(root, "VisualHost.dll"));
         if (!preflight) {
-            if (reconnect == "claude") Send(new { type = "finish-reconnect-unavailable", operation = reconnectOperation, provider = reconnect });
+            if (reconnect == "claude" || reconnect == "passkey") Send(new { type = "finish-reconnect-unavailable", operation = reconnectOperation, provider = reconnect });
             else Recover("preflight-failed");
             return;
         }
         bool started = reconnect == null ? ownership.TryStart(onboarding.Approved, preflight) : ownership.TryRestart();
         if (!started) return;
-        finishedClaudeActive = reconnect == "claude";
+        // Both finished actions preserve the original Finish capability on failure.
+        finishedClaudeActive = reconnect == "claude" || reconnect == "passkey";
         if (!finishedClaudeActive) stopJournal.Stage("prepare");
         string failure = "engine-start-failed";
         int nextSequence = finishedClaudeRetry ? finishedRetrySequence : onboarding.NextSequence;
@@ -625,7 +631,7 @@ public sealed class VisualHost : Form
                 ClearEngine();
                 environment.Add("BRAIN_SETUP_RECONNECT_HOST", finishAddress.IdnHost);
                 finishedClaudeRetry = false;
-                if (reconnect != "claude") {
+                if (reconnect != "claude" && reconnect != "passkey") {
                     finishOperation = null;
                     finishAddress = null;
                     finishClaudePending = finishGooglePending = false;
@@ -638,7 +644,7 @@ public sealed class VisualHost : Form
             for (int attempt = 1; attempt <= 2; attempt++) {
                 failure = await RunEngineAttempt(script, new Dictionary<string, string>(environment), nextSequence);
                 if (IsDisposed || recovering || failure != "control-lost" || attempt == 2 ||
-                    reconnect == "claude" || (broker != null && broker.HandoffStarted)) break;
+                    reconnect == "claude" || reconnect == "passkey" || (broker != null && broker.HandoffStarted)) break;
                 Log(LogEvent.HandoffRetry);
                 ClearEngine();
             }
@@ -646,7 +652,14 @@ public sealed class VisualHost : Form
             Log(LogEvent.EngineStartFailed);
             failure = "engine-start-failed";
         } finally { ownership.Exited(); awake.Dispose(); }
-        if (reconnect == "claude" && failure != null) {
+        if (reconnect == "passkey" && failure == null && !recovering && !IsDisposed) {
+            try {
+                // The helper checked enrollment AND test sign-in before its verified exit.
+                OpenFinishedAddress();
+                Send(new { type = "finish-reconnect-complete", operation = reconnectOperation, provider = reconnect });
+            } catch (System.ComponentModel.Win32Exception) { failure = "browser-open-failed"; }
+        }
+        if ((reconnect == "claude" && failure != null) || (reconnect == "passkey" && failure != null)) {
             // The helper has drained. Keep the original finished Brain capability,
             // including a retry sequence that cannot replay a consumed approval.
             finishedRetrySequence = broker == null ? nextSequence : broker.NextPromptSequence;
@@ -672,6 +685,9 @@ public sealed class VisualHost : Form
         engineStartAttempts++;
         Log(LogEvent.EngineStart);
         try {
+            var storage = SetupStorage.Check("prepare", Path.GetTempPath(), Environment.GetEnvironmentVariable("LOCALAPPDATA"), Application.ExecutablePath);
+            if (storage != null) { attemptStop = storage; return "progress-io"; }
+            environment.Add("BRAIN_SETUP_EXE", Application.ExecutablePath);
             var providerWindow = new WebViewProviderWindow(this, root, Dispatch);
             providers = new ProviderSurface(providerWindow, () => DateTimeOffset.UtcNow);
             var surface = providers;
@@ -1012,6 +1028,14 @@ public sealed class VisualHost : Form
             if (stop == null && providerStop != null && (stage == null || stage == providerStop.Step)) stop = providerStop;
             if (stop == null && checkpoint == "incomplete-remote-write" && stage == "create")
                 stop = SetupStop.Create("create", "creation-readback", exit);
+        }
+        if (stop == null || SetupFacts.Is(stop.Check, "engine-exit", "engine-launch", "check-unavailable", "broker-lease")) {
+            try {
+                stop = SetupStorage.Check(stage ?? "launcher", Path.GetTempPath(), Environment.GetEnvironmentVariable("LOCALAPPDATA"),
+                    Application.ExecutablePath, write: _ => { }) ?? stop;
+            } catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            catch (System.ComponentModel.Win32Exception) { }
         }
         stop = stop ?? SetupStop.ForRecovery(specificStopReason ?? recoveryReason, stage, exit);
         stopJournal.Stop(stop);

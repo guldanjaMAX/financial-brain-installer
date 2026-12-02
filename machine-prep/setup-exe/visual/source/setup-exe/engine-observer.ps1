@@ -7,6 +7,12 @@ function Stop-VisualBlockedTool([string]$Tool,[string]$Path,[Management.Automati
     $diagnostic=[SetupClaudeProcess]::BlockedToolDiagnostic($Tool,$Path,$Failure.Exception)
     if ($diagnostic) { Write-Host $diagnostic; throw 'VISUAL_TOOL_BLOCKED' }
 }
+# Called only around a specific filesystem write, with that write's destination folder.
+function Stop-VisualWriteFailure([string]$Folder,[Management.Automation.ErrorRecord]$Failure) {
+    Import-VisualClaudeProcess
+    $diagnostic=[SetupStorage]::WriteDiagnostic($script:VisualDiagnosticStage,$Folder,$env:BRAIN_SETUP_EXE,$Failure.Exception)
+    if ($diagnostic) { Write-Host $diagnostic; throw 'VISUAL_STORAGE_STOP' }
+}
 function Write-VisualEngineFailure([Management.Automation.ErrorRecord]$Failure) {
     try {
         $file='unknown'; $line=0
@@ -54,7 +60,7 @@ function Write-VisualEngineFailure([Management.Automation.ErrorRecord]$Failure) 
                 if ($cause -is [IO.IOException] -or $cause -is [UnauthorizedAccessException]) { $check='local-io'; break }
             }
         }
-        if (!$check -and $message -cnotin @('TOOLS_FAILED','NUMBER_ONE_STOPPED','NUMBERED_FLOW_STOPPED','VISUAL_ENGINE_STOPPED','SETUP_CONTROL_PAUSED','VISUAL_TOOL_BLOCKED')) {
+        if (!$check -and $message -cnotin @('TOOLS_FAILED','NUMBER_ONE_STOPPED','NUMBERED_FLOW_STOPPED','VISUAL_ENGINE_STOPPED','SETUP_CONTROL_PAUSED','VISUAL_TOOL_BLOCKED','VISUAL_STORAGE_STOP')) {
             $check='check-unavailable'
         }
         if ($check) {

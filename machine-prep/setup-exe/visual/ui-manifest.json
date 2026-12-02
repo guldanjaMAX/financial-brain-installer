@@ -2,7 +2,7 @@
   "schema": 1,
   "files": {
     "app.css": "ce30ba6a6b3a11e63ba82c3e3686221b6af69f1931ec5d1292b1ee5e9a1ff278",
-    "app.js": "5fb00f0216a0cf8423ccc828a4d1b0ac2dab341ffae8f47ecf3cd0212ada6345",
+    "app.js": "c1c46895662c9790da4fbf58d732e46b787cd668057c36ff1bc21d8593cf9d0c",
     "flow.json": "cea1c55ca69a57ceaaa4f79f258100706092904eba235a70f8b5fd5fa8b241fd",
     "index.html": "61bb551f3cec49417fe0329e9c06afff964428a5db3d3d117de863d52cebc5c8",
     "media/anthropic-api-keys-poster.png": "8594ac3679808e8969287edb19c6d02ccdc700b7aae7fa9ecd0955f79a142340",
@@ -42,6 +42,6 @@
     "media/windows-poster.png": "f8eba4f98284eb18c7ff4a293ffd7b97639488781f65d38727d59dcda191594d",
     "media/windows.webp": "f69c6586f4523ea080a686149a46eb126c11f7f0220df2d2f285002695e0a859",
     "popup-loops.js": "2b806711b6c013bde3a7f3549e0f24834a1a464dd20dcdfbc761fe8b02d64195",
-    "setup-forms.js": "fed6ad0258beb6a00ffa47b599529779a95395a1f2c93d58f4f2130a1e1ce014"
+    "setup-forms.js": "778b58513d34ee9ae29c5f14a112fa5cc19dd87fa66b46c92a033c85a18b321f"
   }
 }

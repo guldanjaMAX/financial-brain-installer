@@ -13,7 +13,7 @@ test('all eleven exits, including both early-helper exits, are in the real pinne
   const pins = JSON.parse(read('source/setup-exe/engine-hooks.json')).files;
   const cases = [
     ['start.ps1', 'tests/fixtures/engine/start.ps1', [953, 962, 980, 1099, 1105]],
-    ['steps.ps1', 'tests/fixtures/engine/steps.ps1', [1501, 1505]],
+    ['steps.ps1', 'tests/fixtures/engine/steps.ps1', [1521, 1525]],
     ['setup.ps1', 'source/setup-exe/engine/setup.ps1', [700, 704, 707, 711]],
   ];
   let sites = 0;

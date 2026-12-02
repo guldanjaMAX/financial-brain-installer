@@ -117,15 +117,18 @@ internal sealed class SetupStop
         { "local-io", "failed check-local-file-access" },
         { "help-note-write", "failed check-local-folder-access" },
         { "tool-blocked", "failed ask-it-to-allow-tool" },
+        { "folder-blocked", "failed allow-setup-folder-write" },
+        { "disk-space", "failed free-disk-space" },
+        { "disk-full", "failed free-disk-space" },
         { "check-unavailable", "unknown review-with-installer" }
     };
     private static readonly Regex Frame = new Regex(
-        @"\AEngine stop ([a-z-]{1,24}) ([a-z0-9-]{1,40}) (-|(?:-?[0-9]{1,10}))(?: (node|git|claude) ([A-Za-z0-9+/]{1,1040}={0,2}))?\z",
+        @"\AEngine stop ([a-z-]{1,24}) ([a-z0-9-]{1,40}) (-|(?:-?[0-9]{1,10}))(?: (node|git|claude|storage) ([A-Za-z0-9+/]{1,3000}={0,2}))?\z",
         RegexOptions.CultureInvariant);
 
     internal readonly string Step, Result, Check, NextAction;
     internal readonly int? ExitCode;
-    internal const int MaxLine = 1200;
+    internal const int MaxLine = 3200;
     private string tool, toolPath;
     internal bool IsToolBlocked { get { return Check == "tool-blocked" && toolPath != null; } }
     internal string ToolName { get { return tool == "node" ? "Node.js" : tool == "git" ? "Git" : "Claude Code"; } }
@@ -134,6 +137,37 @@ internal sealed class SetupStop
         " (signature not verified by this check). Path: " + toolPath + "."; } }
     internal string ItRequest { get { return "Please review Windows app-control or antivirus rules and allow " + ToolName +
         " at \"" + toolPath + "\" for Financial Brain Setup; verify its publisher is " + ExpectedPublisher + "."; } }
+
+    private string storageFolder, setupExe, storageEvidence;
+    private int requiredGb;
+    internal bool IsStorageStop { get { return storageFolder != null; } }
+    internal bool IsFolderBlocked { get { return IsStorageStop && Check == "folder-blocked"; } }
+    internal string StorageFolder { get { return storageFolder; } }
+    internal string StorageHeadline { get { return IsFolderBlocked ?
+        "Windows protection blocked Setup from saving to " + storageFolder :
+        "Your PC needs about " + requiredGb.ToString(CultureInfo.InvariantCulture) + " GB free on the drive containing " + storageFolder; } }
+    internal string StorageAdvice { get { return IsFolderBlocked ?
+        "Windows denied a Setup write to this folder. Controlled folder access or folder permissions may be responsible. " +
+        "IT can check Windows Defender event 1123 for the blocked writer. " +
+        "Ask IT to allow Setup through Controlled folder access for this folder, or ask IT to move TEMP and the Windows app-data folder to an approved writable location. " +
+        "Keep Windows protection on. Choose Try again after the change." :
+        (Check == "disk-full" ? "The drive ran out of space while Setup was working. " : "Setup needs more space to continue. ") +
+        "Free space on this drive, then choose Try again. Setup will check saved progress before continuing."; } }
+    internal string StorageItRequest { get { return !IsFolderBlocked ? null :
+        "Please allow Financial Brain Setup at \"" + setupExe + "\" to save to \"" + storageFolder +
+        "\" through Controlled folder access, or provide an approved writable location for Setup." +
+        (storageEvidence == "-" ? "" : " Windows reported " + storageEvidence + "."); } }
+    internal static SetupStop Storage(string step, string check, string folder, string exe, int gb, string evidence = "-")
+    {
+        if (!SetupFacts.Stage(step) || !SetupFacts.Is(check, "folder-blocked", "disk-space", "disk-full") ||
+            !SetupStorage.ValidPath(folder) || !SetupStorage.ValidPath(exe) ||
+            !exe.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) || gb < 1 || gb > 100 ||
+            !Regex.IsMatch(evidence ?? "", @"\A(?:-|win32:[0-9]{1,5}|hresult:[0-9A-F]{8})\z", RegexOptions.CultureInvariant)) return null;
+        return new SetupStop(step, check, "failed", check == "folder-blocked" ? "allow-setup-folder-write" : "free-disk-space", null) {
+            storageFolder = folder, setupExe = exe, requiredGb = gb, storageEvidence = evidence
+        };
+    }
+    private string StorageData { get { return storageFolder + "\n" + setupExe + "\n" + requiredGb.ToString(CultureInfo.InvariantCulture) + "\n" + storageEvidence; } }
 
     // Call ONLY around a known executable launch. Never infer policy from terminal text,
     // an exit code, a missing executable, or an unrelated filesystem access failure.
@@ -172,13 +206,14 @@ internal sealed class SetupStop
     internal string Line {
         get { return "Engine stop " + Step + " " + Check + " " +
             (ExitCode.HasValue ? ExitCode.Value.ToString(CultureInfo.InvariantCulture) : "-") +
-            (!IsToolBlocked ? "" : " " + tool + " " + Convert.ToBase64String(Encoding.UTF8.GetBytes(toolPath))); }
+            (!IsToolBlocked ? "" : " " + tool + " " + Convert.ToBase64String(Encoding.UTF8.GetBytes(toolPath))) +
+            (!IsStorageStop ? "" : " storage " + Convert.ToBase64String(Encoding.UTF8.GetBytes(StorageData))); }
     }
     // ConPTY is 132 columns wide. Keep each transport frame below 112 columns;
     // the complete canonical line is used only in memory and the local journal.
     internal string WireDiagnostic {
         get {
-            if (!IsToolBlocked) return Line;
+            if (!IsToolBlocked && !IsStorageStop) return Line;
             var frames = new StringBuilder();
             string value = Line;
             for (int offset = 0, part = 0; offset < value.Length; offset += 80, part++)
@@ -190,7 +225,10 @@ internal sealed class SetupStop
     internal string Note {
         get { return "Step " + Step + ". Result " + Result + ". Check " + Check + ". Next action " + NextAction + "." +
             (ExitCode.HasValue ? " Exit code " + ExitCode.Value.ToString(CultureInfo.InvariantCulture) + "." : "") +
-            (!IsToolBlocked ? "" : Environment.NewLine + ToolFacts + Environment.NewLine + ItRequest); }
+            (!IsToolBlocked ? "" : Environment.NewLine + ToolFacts + Environment.NewLine + ItRequest) +
+            (!IsStorageStop ? "" : Environment.NewLine + StorageHeadline + Environment.NewLine + StorageAdvice +
+                (storageEvidence == "-" ? "" : Environment.NewLine + "Windows error " + storageEvidence + ".") +
+                (StorageItRequest == null ? "" : Environment.NewLine + StorageItRequest)); }
     }
     internal object Record {
         get {
@@ -198,6 +236,7 @@ internal sealed class SetupStop
                 { "nextAction", NextAction }, { "exitCode", ExitCode } };
             if (IsToolBlocked) record.Add("blockedTool", new { name = ToolName, expectedPublisher = ExpectedPublisher,
                 publisherVerified = false, path = toolPath, itRequest = ItRequest });
+            if (IsStorageStop) record.Add("storage", new { folder = storageFolder, setupExe, requiredGb, evidence = storageEvidence, itRequest = StorageItRequest });
             return record;
         }
     }
@@ -212,13 +251,21 @@ internal sealed class SetupStop
         if (number != "-" && !Int32.TryParse(number, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out exit)) return null;
         var stop = Create(match.Groups[1].Value, match.Groups[2].Value, number == "-" ? (int?)null : exit);
         if (match.Groups[4].Success) {
-            if (stop == null || stop.Check != "tool-blocked" || number != "-") return null;
+            if (stop == null || number != "-") return null;
             try {
-                stop = Blocked(stop.Step, match.Groups[4].Value,
-                    new UTF8Encoding(false, true).GetString(Convert.FromBase64String(match.Groups[5].Value)));
+                string data = new UTF8Encoding(false, true).GetString(Convert.FromBase64String(match.Groups[5].Value));
+                if (match.Groups[4].Value == "storage") {
+                    string[] fields = data.Split('\n');
+                    int gb;
+                    if (fields.Length != 4 || !Int32.TryParse(fields[2], NumberStyles.None, CultureInfo.InvariantCulture, out gb)) return null;
+                    stop = Storage(stop.Step, stop.Check, fields[0], fields[1], gb, fields[3]);
+                } else {
+                    if (stop.Check != "tool-blocked") return null;
+                    stop = Blocked(stop.Step, match.Groups[4].Value, data);
+                }
             } catch (FormatException) { return null; }
             catch (DecoderFallbackException) { return null; }
-        } else if (stop != null && stop.Check == "tool-blocked") return null;
+        } else if (stop != null && SetupFacts.Is(stop.Check, "tool-blocked", "folder-blocked", "disk-space", "disk-full")) return null;
         return stop != null && stop.Line == line ? stop : null;
     }
 
@@ -266,6 +313,140 @@ internal sealed class SetupStop
     }
 }
 
+// Only explicit write boundaries call this adapter. Read failures and executable launches do not.
+// Conservative integration allowances: 2 GB TEMP plus 6 GB install, additive on one volume.
+// No measured peak was supplied. No package pins change.
+public static class SetupStorage
+{
+    internal const long TempBytes = 2000000000L, InstallBytes = 6000000000L;
+    internal static bool ValidPath(string path)
+    {
+        return path != null && path.Length <= 260 && Regex.IsMatch(path,
+            @"\A[A-Za-z]:\\[^<>:""/|?*\x00-\x1f]*\z", RegexOptions.CultureInvariant) &&
+            !path.Split('\\').Any(part => part == "." || part == ".." || part.EndsWith(" ") || part.EndsWith("."));
+    }
+    internal static long SpaceDeficit(bool sharedVolume, long tempFree, long installFree, long tempNeed, long installNeed)
+    {
+        long need = sharedVolume ? tempNeed + installNeed : tempNeed;
+        if (tempFree < need) return need;
+        return !sharedVolume && installFree < installNeed ? installNeed : 0;
+    }
+    internal static string WriteFailureKind(Exception failure)
+    {
+        bool denied = false, full = false;
+        for (var cause = failure; cause != null; cause = cause.InnerException) {
+            var native = cause as System.ComponentModel.Win32Exception;
+            int code = native != null ? native.NativeErrorCode : cause.HResult & 0xffff;
+            if ((native != null || (cause.HResult & unchecked((int)0xffff0000)) == unchecked((int)0x80070000)) &&
+                (code == 112 || code == 39)) full = true;
+            if (cause is UnauthorizedAccessException || cause.HResult == unchecked((int)0x80070005) ||
+                (native != null && code == 5)) denied = true;
+        }
+        return full ? "disk-full" : denied ? "folder-blocked" : null;
+    }
+    internal static SetupStop ForWriteFailure(string step, string folder, string exe, Exception failure)
+    {
+        string kind = WriteFailureKind(failure);
+        if (kind == null) return null;
+        string evidence = "-";
+        for (var cause = failure; cause != null; cause = cause.InnerException) {
+            if (WriteFailureKind(cause) == null) continue;
+            var native = cause as System.ComponentModel.Win32Exception;
+            if (native != null) evidence = "win32:" + native.NativeErrorCode.ToString(CultureInfo.InvariantCulture);
+            else if (cause is UnauthorizedAccessException || (cause.HResult & unchecked((int)0xffff0000)) == unchecked((int)0x80070000))
+                evidence = "hresult:" + cause.HResult.ToString("X8", CultureInfo.InvariantCulture);
+        }
+        return SetupStop.Storage(step, kind, folder, exe, 6, evidence);
+    }
+    public static string WriteDiagnostic(string step, string folder, string exe, Exception failure)
+    {
+        var stop = ForWriteFailure(step, folder, exe, failure);
+        return stop == null ? null : stop.WireDiagnostic;
+    }
+    internal static SetupStop Check(string step, string temporary, string install, string exe,
+        Func<string, long> available = null, Action<string> write = null, Func<string, string> volume = null)
+    {
+        if (available == null) available = Available;
+        if (write == null) write = ProbeWrite;
+        if (volume == null) volume = Volume;
+        // Capacity is checked before creating directories, extracting, or starting any helper.
+        long tempFree = available(temporary), installFree = available(install);
+        bool shared = String.Equals(volume(temporary), volume(install), StringComparison.OrdinalIgnoreCase);
+        long need = SpaceDeficit(shared, tempFree, installFree, TempBytes, InstallBytes);
+        if (need != 0) {
+            var stop = SetupStop.Storage(step, "disk-space", shared || tempFree < TempBytes ? temporary : install,
+                exe, (int)Math.Ceiling(need / 1000000000d));
+            if (stop == null) throw new IOException("STORAGE_PATH");
+            return stop;
+        }
+        foreach (string folder in new[] { temporary, Path.Combine(install, "FinancialBrainSetup"), Path.Combine(install, "FinancialBrainClient") }) {
+            try { write(folder); }
+            catch (Exception error) {
+                var stop = ForWriteFailure(step, folder, exe, error);
+                if (stop == null) throw;
+                return stop;
+            }
+        }
+        return null;
+    }
+    public static string CheckDiagnostic(string temporary, string install, string exe)
+    {
+        var stop = Check("prepare", temporary, install, exe);
+        return stop == null ? null : stop.WireDiagnostic;
+    }
+    private static string Existing(string path)
+    {
+        if (!ValidPath(path)) throw new IOException("STORAGE_PATH");
+        string cursor = path;
+        while (!Directory.Exists(cursor)) {
+            string parent = Path.GetDirectoryName(cursor.TrimEnd('\\'));
+            if (String.IsNullOrEmpty(parent) || parent == cursor) throw new IOException("STORAGE_PATH");
+            cursor = parent;
+        }
+        return cursor;
+    }
+    private static long Available(string path)
+    {
+        ulong free, total, unused;
+        if (!GetDiskFreeSpaceEx(Existing(path), out free, out total, out unused))
+            throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+        return free > (ulong)Int64.MaxValue ? Int64.MaxValue : (long)free;
+    }
+    private static string Volume(string path)
+    {
+        var mount = new StringBuilder(261);
+        if (!GetVolumePathName(Existing(path), mount, mount.Capacity))
+            throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+        var name = new StringBuilder(261);
+        if (!GetVolumeNameForVolumeMountPoint(mount.ToString(), name, name.Capacity))
+            throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+        return name.ToString();
+    }
+    private static void ProbeWrite(string folder)
+    {
+        // Never overwrite an owner file. Preserve existing reparse-point protections.
+        for (string cursor = Existing(folder); !String.IsNullOrEmpty(cursor); cursor = Path.GetDirectoryName(cursor))
+            if ((File.GetAttributes(cursor) & FileAttributes.ReparsePoint) != 0) throw new IOException("STORAGE_REPARSE");
+        Directory.CreateDirectory(folder);
+        string probe = Path.Combine(folder, ".setup-write-" + Guid.NewGuid().ToString("N") + ".tmp");
+        using (var file = new FileStream(probe, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, FileOptions.DeleteOnClose)) {
+            file.WriteByte(0); file.Flush(true);
+        }
+    }
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool GetDiskFreeSpaceEx(string directory, out ulong available, out ulong total, out ulong free);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool GetVolumePathName(string file, StringBuilder volume, int length);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool GetVolumeNameForVolumeMountPoint(string mount, StringBuilder name, int length);
+}
+
+internal sealed class SetupStorageException : IOException
+{
+    internal readonly SetupStop Stop;
+    internal SetupStorageException(SetupStop stop) : base("SETUP_STORAGE_STOP") { Stop = stop; }
+}
+
 // One bounded record in the per-user Setup directory. A closed or completed run
 // removes it. An abruptly terminated host leaves the last flushed work boundary.
 internal sealed class SetupStopJournal
@@ -273,22 +454,24 @@ internal sealed class SetupStopJournal
     private readonly object gate = new object();
     private readonly object queue = new object();
     private Task pendingWrite = Task.FromResult(true);
-    private readonly string local, artifact;
+    private readonly string local, fallback, artifact;
     private string current;
     private volatile bool failed;
     private bool sealedStop;
     internal bool Failed { get { return failed; } }
 
-    internal SetupStopJournal(string local, Guid artifact)
+    internal SetupStopJournal(string local, Guid artifact, string fallback = null)
     {
         this.local = local; this.artifact = artifact.ToString("N");
+        this.fallback = fallback ?? Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
     }
+    private string[] Roots { get { return new[] { local, fallback }.Where(root => !String.IsNullOrEmpty(root)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray(); } }
 
-    private string PathForNote(bool create)
+    private string PathForNote(string root, bool create)
     {
-        if (String.IsNullOrEmpty(local) || !Path.IsPathRooted(local)) throw new IOException("STOP_NOTE_ROOT");
-        var directory = Path.Combine(local, "FinancialBrainSetup");
-        if ((File.GetAttributes(local) & FileAttributes.ReparsePoint) != 0) throw new IOException("STOP_NOTE_ROOT");
+        if (String.IsNullOrEmpty(root) || !Path.IsPathRooted(root)) throw new IOException("STOP_NOTE_ROOT");
+        var directory = Path.Combine(root, "FinancialBrainSetup");
+        if ((File.GetAttributes(root) & FileAttributes.ReparsePoint) != 0) throw new IOException("STOP_NOTE_ROOT");
         if (create) Directory.CreateDirectory(directory);
         if ((File.GetAttributes(directory) & FileAttributes.ReparsePoint) != 0) throw new IOException("STOP_NOTE_ROOT");
         return Path.Combine(directory, "interrupted-setup-v1.txt");
@@ -297,23 +480,31 @@ internal sealed class SetupStopJournal
     internal SetupStop Previous()
     {
         lock (gate) {
-            try {
-                string path = PathForNote(false);
-                if ((File.GetAttributes(path) & (FileAttributes.ReparsePoint | FileAttributes.Directory)) != 0)
-                    throw new InvalidDataException("STOP_NOTE_SHAPE");
-                using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
-                using (var reader = new StreamReader(stream, new UTF8Encoding(false, true))) {
-                    if (stream.Length > SetupStop.MaxLine + 40 || reader.ReadLine() != artifact) throw new InvalidDataException("STOP_NOTE_SHAPE");
-                    var stop = SetupStop.Parse(reader.ReadLine());
-                    if (stop == null || reader.Read() != -1) throw new InvalidDataException("STOP_NOTE_SHAPE");
-                    return stop;
-                }
-            } catch (FileNotFoundException) { return null; }
-            catch (DirectoryNotFoundException) { return null; }
-            catch (InvalidDataException) { return SetupStop.Create("launcher", "saved-checkpoint"); }
-            catch (DecoderFallbackException) { return SetupStop.Create("launcher", "saved-checkpoint"); }
-            catch (IOException) { failed = true; return SetupStop.Create("launcher", "help-note-write"); }
-            catch (UnauthorizedAccessException) { failed = true; return SetupStop.Create("launcher", "help-note-write"); }
+            SetupStop newest = null;
+            DateTime newestTime = DateTime.MinValue;
+            bool unreadable = false;
+            foreach (string root in Roots) {
+                try {
+                    string path = PathForNote(root, false);
+                    if ((File.GetAttributes(path) & (FileAttributes.ReparsePoint | FileAttributes.Directory)) != 0)
+                        throw new InvalidDataException("STOP_NOTE_SHAPE");
+                    using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+                    using (var reader = new StreamReader(stream, new UTF8Encoding(false, true))) {
+                        if (stream.Length > SetupStop.MaxLine + 40 || reader.ReadLine() != artifact) throw new InvalidDataException("STOP_NOTE_SHAPE");
+                        var stop = SetupStop.Parse(reader.ReadLine());
+                        if (stop == null || reader.Read() != -1) throw new InvalidDataException("STOP_NOTE_SHAPE");
+                        DateTime stamp = File.GetLastWriteTimeUtc(path);
+                        if (newest == null || stamp >= newestTime) { newest = stop; newestTime = stamp; }
+                    }
+                } catch (FileNotFoundException) { }
+                catch (DirectoryNotFoundException) { }
+                catch (InvalidDataException) { unreadable = true; }
+                catch (DecoderFallbackException) { unreadable = true; }
+                catch (IOException) { unreadable = true; }
+                catch (UnauthorizedAccessException) { unreadable = true; }
+            }
+            failed = newest == null && unreadable;
+            return newest ?? (unreadable ? SetupStop.Create("launcher", "saved-checkpoint") : null);
         }
     }
 
@@ -341,30 +532,35 @@ internal sealed class SetupStopJournal
         lock (gate) {
             if ((sealedStop && !final) || current == stop.Line) return;
             sealedStop = final;
-            string temporary = null;
-            try {
-                string path = PathForNote(true);
-                temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-                using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None,
-                    4096, FileOptions.WriteThrough)) {
-                    byte[] bytes = Encoding.UTF8.GetBytes(artifact + "\n" + stop.Line + "\n");
-                    stream.Write(bytes, 0, bytes.Length);
-                    stream.Flush(true);
-                }
-                if (File.Exists(path)) {
-                    if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) throw new IOException("STOP_NOTE_ROOT");
-                    File.Replace(temporary, path, null);
-                } else File.Move(temporary, path);
-                current = stop.Line;
-            } catch (IOException) { failed = true; }
-            catch (UnauthorizedAccessException) { failed = true; }
-            finally {
-                if (temporary != null) {
-                    try { File.Delete(temporary); }
-                    catch (IOException) { failed = true; }
-                    catch (UnauthorizedAccessException) { failed = true; }
+            foreach (string root in Roots) {
+                string temporary = null;
+                try {
+                    string path = PathForNote(root, true);
+                    temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                    using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None,
+                        4096, FileOptions.WriteThrough)) {
+                        byte[] bytes = Encoding.UTF8.GetBytes(artifact + "\n" + stop.Line + "\n");
+                        stream.Write(bytes, 0, bytes.Length);
+                        stream.Flush(true);
+                    }
+                    if (File.Exists(path)) {
+                        if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) throw new IOException("STOP_NOTE_ROOT");
+                        File.Replace(temporary, path, null);
+                    } else File.Move(temporary, path);
+                    current = stop.Line;
+                    failed = false;
+                    return;
+                } catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+                finally {
+                    if (temporary != null) {
+                        try { File.Delete(temporary); }
+                        catch (IOException) { }
+                        catch (UnauthorizedAccessException) { }
+                    }
                 }
             }
+            failed = true;
         }
     }
 
@@ -376,10 +572,12 @@ internal sealed class SetupStopJournal
     private void ClearRecord()
     {
         lock (gate) {
-            try { File.Delete(PathForNote(false)); }
-            catch (DirectoryNotFoundException) { }
-            catch (IOException) { failed = true; }
-            catch (UnauthorizedAccessException) { failed = true; }
+            foreach (string root in Roots) {
+                try { File.Delete(PathForNote(root, false)); }
+                catch (DirectoryNotFoundException) { }
+                catch (IOException) { failed = true; }
+                catch (UnauthorizedAccessException) { failed = true; }
+            }
             current = null;
             sealedStop = false;
         }
@@ -585,7 +783,7 @@ internal sealed class EngineOutputTail
                 sanitized = null;
             } else if (text == "Engine blocked-end" && blockedPart > 0) {
                 var blocked = SetupStop.Parse(blockedFrame.ToString());
-                if (blocked != null && blocked.IsToolBlocked) {
+                if ((blocked != null && blocked.IsToolBlocked) || (blocked != null && blocked.IsStorageStop)) {
                     if (stop == null) stop = blocked;
                     sanitized = blocked.Line;
                 }
