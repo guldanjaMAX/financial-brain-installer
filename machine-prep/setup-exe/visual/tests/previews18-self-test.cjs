@@ -162,3 +162,63 @@ test('bundle readback allowlist and staging map include the exact shipped UI',()
   for(const name of Object.keys(manifest.files)) assert.ok(staging.files.some(entry=>
     entry.source==='machine-prep/setup-exe/visual/ui/'+name && entry.destination===entry.source),name);
 });
+
+test('native preview boot acknowledges every actual capture fixture with all three page scripts loaded',()=>{
+  const nodes=new Map(),sent=[];let receive,frames=0;
+  const get=id=>{if(!nodes.has(id))nodes.set(id,{innerHTML:'',textContent:'',hidden:true,
+    addEventListener(){},querySelector(){return null;},querySelectorAll(){return [];}});return nodes.get(id);};
+  const document={getElementById:get,addEventListener(){},querySelectorAll(){return [];}};
+  const window={document,location:{origin:'https://setup.invalid'},setInterval(){},
+    requestAnimationFrame(fn){frames++;fn();},chrome:{webview:{
+      postMessage(message){sent.push(message);},addEventListener(type,fn){receive=fn;}}}};
+  const context=vm.createContext({window});
+  for(const name of ['popup-loops.js','setup-forms.js','app.js'])
+    vm.runInContext(fs.readFileSync(path.join(root,'ui',name),'utf8'),context,{filename:name});
+  assert.equal(typeof receive,'function','reached production page binding');
+  receive({data:{type:'boot',flow,preview:true}});
+  assert.equal(sent.shift().type,'ready');
+  let reached=0;
+  // CaptureFixtures builds these events from flow.json, not the older state-fixtures.json messages.
+  for(const [step,screen] of Object.entries(flow.screens)) {
+    const minutes=flow.steps.filter(item=>!screen.previewCompleted.includes(item.id))
+      .reduce((total,item)=>total+item.estimateMinutes,0);
+    const fixture={...event(step),id:String(++reached).padStart(32,'0'),minutes:minutes||null};
+    assert.equal(app.validate(flow,fixture),true,step);
+    receive({data:{type:'fixture-reset'}});
+    receive({data:{type:'event',event:fixture}});
+    assert.deepEqual(JSON.parse(JSON.stringify(sent.pop())),
+      {type:'rendered',id:fixture.id,seq:1,step},step);
+    assert.match(get('screen').innerHTML,/id="screen-title"/,step);
+    if(step==='welcome')assert.match(get('screen').innerHTML,/data-preview-gallery/);
+  }
+  assert.equal(reached,33);assert.equal(frames,2*reached);assert.equal(sent.length,0);
+});
+
+test('visible gallery typography meets the unchanged native 16px capture gate',()=>{
+  global.SetupPopupLoops=load().api;
+  const css=fs.readFileSync(path.join(root,'ui/app.css'),'utf8').replace(/\/\*[\s\S]*?\*\//g,'');
+  const host=fs.readFileSync(path.join(root,'source/setup-exe/VisualHost.cs'),'utf8');
+  assert.match(host,/Convert.ToDouble\(metrics\["minFont"\]\)<16/,'reached native font decision');
+  // Deliberately a declaration-level font probe, not a layout/browser simulation.
+  // These exact selectors set the visible leaf fonts measured by CaptureFixtures.
+  const rules=[...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)];
+  const probes=[
+    ['.popup-loops h2',/<h2>[^<]+<\/h2>/],
+    ['.popup-loops figcaption',/<figcaption>[^<]+<\/figcaption>/],
+    ['.preview-nav .secondary',/<button[^>]*class="secondary"[^>]*data-preview-step="1"[^>]*>[^<]+<\/button>/],
+    ['.preview-nav [data-preview-count]',/<span[^>]*data-preview-count[^>]*>[^<]+<\/span>/],
+    ['.preview-hint',/<p class="preview-hint">[^<]+<\/p>/]
+  ];
+  const welcome=app.render(flow,event('welcome'));
+  let reached=0;const violations=[];
+  for(const [selector,markup] of probes) {
+    assert.match(welcome,markup,'reached visible welcome leaf: '+selector);
+    const sizes=rules.filter(rule=>rule[1].trim()===selector)
+      .flatMap(rule=>[...rule[2].matchAll(/font-size:\s*(\d+(?:\.\d+)?)(px|rem)\s*;/g)]);
+    assert.ok(sizes.length,'reached font declaration: '+selector);reached++;
+    const [,size,unit]=sizes.at(-1);const pixels=Number(size)*(unit==='rem'?16:1);
+    if(pixels<16)violations.push(selector+'='+pixels+'px');
+  }
+  assert.equal(reached,5,'all five visible gallery font decisions reached');
+  assert.deepEqual(violations,[],'RENDER_LAYOUT_INVALID: gallery minFont below 16px');
+});

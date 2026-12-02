@@ -279,15 +279,15 @@ footer { border-top: 1px solid var(--line); padding-block-end: var(--space-1); c
 
 /* Small, optional pictures share the approved white surface with the action. */
 .popup-loops { border: 1px solid var(--line); border-radius: 14px; padding: 12px; background: #fff; }
-.popup-loops h2 { margin-block-end: 10px; font-size: 15px; }
+.popup-loops h2 { margin-block-end: 10px; font-size: 16px; }
 .popup-loops img { inline-size: 100%; block-size: 224px; object-fit: contain; border-radius: 8px; background: #fff; }
 .preview-picture { display: block; inline-size: 100%; padding: 0; border: 0; border-radius: 8px; background: #fff; }
 .preview-picture:hover { background: var(--surface); }
-.popup-loops figcaption { font-size: 13px; line-height: 1.45; margin-block-start: 10px; }
+.popup-loops figcaption { font-size: 16px; line-height: 1.45; margin-block-start: 10px; }
 .preview-nav { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-block-start: 10px; }
-.preview-nav .secondary { min-block-size: 44px; padding: 6px 10px; font-size: 13px; }
-.preview-nav [data-preview-count] { flex: none; font-size: 12px; }
-.preview-hint { font-size: 12px; line-height: 1.45; color: var(--muted); margin-block-start: 8px; }
+.preview-nav .secondary { min-block-size: 44px; padding: 6px 10px; font-size: 16px; }
+.preview-nav [data-preview-count] { flex: none; font-size: 16px; }
+.preview-hint { font-size: 16px; line-height: 1.45; color: var(--muted); margin-block-start: 8px; }
 @media (min-width: 42rem) {
   .screen-frame:has(> .handoff-visual .popup-loops) {
     display: grid; grid-template-columns: minmax(0, 1fr) minmax(15rem, 19rem);
