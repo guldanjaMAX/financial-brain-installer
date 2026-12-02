@@ -1,4 +1,5 @@
 import { customApiMoveMessage, customApiRedirectMessage } from "../worker/src/lib/custom-api-visibility.js";
+import { gmailSetAsideOwnerCopy } from "../worker/src/lib/source-receipt.js";
 
 const sourceLabels = {
   gmail: "Gmail", drive: "Google Drive", calendar: "Calendar", imap: "Email",
@@ -47,8 +48,11 @@ export function ownerSourceRows(sources, { daily, workerSchedule } = {}) {
     const kind = source.kind;
     const label = Object.hasOwn(sourceLabels, kind) ? sourceLabels[kind] : "Source";
     const subject = name && name !== kind ? `${label} (${name})` : label;
-    const omissions = kind === "gmail" && Number.isSafeInteger(source.gmail_unreadable_count) && source.gmail_unreadable_count > 0
+    const setAside = kind === "gmail" && gmailSetAsideOwnerCopy(source);
+    const unreadable = kind === "gmail" && Number.isSafeInteger(source.gmail_unreadable_count) && source.gmail_unreadable_count > 0
       ? [`${source.gmail_unreadable_count} Gmail message(s) could not be read and were skipped.`] : [];
+    const omissions = setAside
+      ? [...unreadable, `${subject} ${source.state === "ok" ? "ok, " : ""}${setAside}.`] : unreadable;
     if (source.state === "manual") return omissions;
     const scheduled = workerKinds.has(kind)
       ? workerSchedule === true && source.worker_refresh === "active"
@@ -58,7 +62,8 @@ export function ownerSourceRows(sources, { daily, workerSchedule } = {}) {
       return [`${subject} will continue on its next scheduled run.`, ...omissions];
     }
     const providerUnauthorized = source.last_failure?.http_status === 401 &&
-      source.last_failure?.operation_class !== "gmail_unknown";
+      !["gmail_unknown", "gmail_ingest_batch", "gmail_saved_mail_check", "gmail_coverage_check"]
+        .includes(source.last_failure?.operation_class);
     if (kind === "gmail" && (source.issue_code === "AUTH_EXPIRED" || providerUnauthorized)) {
       return ["Reconnect your Google account, then refresh Gmail again.", ...omissions];
     }
@@ -75,6 +80,7 @@ export function ownerSourceRows(sources, { daily, workerSchedule } = {}) {
     }
     const moves = kind === "custom_api" && Array.isArray(source.endpoint_moves)
       ? source.endpoint_moves.filter(isEndpointMove).map(move => singleLine(customApiMoveMessage(move))) : [];
+    if (setAside && source.state === "ok") return omissions;
     if (source.state === "ok" && !source.continuation && source.source_status !== "ready_with_warnings" &&
         source.coverage?.history?.state !== "needs_attention") {
       return omissions.length ? omissions : [pass(`${subject} is up to date`), ...moves];
@@ -82,7 +88,16 @@ export function ownerSourceRows(sources, { daily, workerSchedule } = {}) {
     if (kind === "custom_api" && typeof source.redirect_address === "string") {
       return [singleLine(customApiRedirectMessage(source.redirect_address)), ...moves];
     }
-    return [`${subject} could not finish updating. ${installer}`, ...moves, ...omissions];
+    if (kind === "drive" && source.state === "review" && source.source_status === "error" &&
+        Number.isSafeInteger(source.drive_partial_failed_count) && source.drive_partial_failed_count > 0) {
+      const count = source.drive_partial_failed_count;
+      return [`${subject} saved some files; ${count} ${count === 1 ? "file still needs" : "files still need"} attention. Ask your installer to check Drive sync status for each reason and retry those files.`];
+    }
+    // Omission measurements survive a later failed run. Do not imply that an
+    // unreadable message explains that run's separate operational failure.
+    const unreadableAction = kind === "gmail" && source.state === "broken" && omissions.length
+      ? ["Unreadable messages are set aside. Provide readable copies to include them; ask your installer to check the separate refresh failure."] : [];
+    return [`${subject} could not finish updating. ${installer}`, ...moves, ...omissions, ...unreadableAction];
   }));
 }
 
@@ -145,6 +160,8 @@ export function ownerAcceptanceRows({ results, sources }, scheduling = {}) {
       if (passed) rows.push({ label, text: pass(passed) });
     } else if (row.name === "embedding backlog is small" && row.status === "warn") {
       rows.push({ label, text: "Search indexing is still in progress." });
+    } else if (row.name === "corpus is not empty" && row.status === "warn") {
+      rows.push({ label, text: "No documents saved yet. Load your first documents, then check an answer with its source." });
     } else {
       failed.add(label);
     }

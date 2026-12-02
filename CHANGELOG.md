@@ -4,6 +4,26 @@ Read by `brain whatsnew`, so a client sees this in their terminal rather than
 having to be told. Newest first. Each entry is written for the person who OWNS
 the brain, not for whoever built it: what changed for them, and what to check.
 
+## 0.4.37 (2026-12-01)
+
+- **Every source gets its turn in the daily refresh.** One slow source no longer uses up the time the others need. Check Daily Status to see when each source last finished.
+- **Calendar finishes within the daily refresh time.** A slow Calendar read stops at the time limit and the next refresh continues where it left off.
+- **A Calendar safety hold no longer stops your other events from loading.** Only an event your Brain held back for safety waits. It stays listed until it is edited or cancelled. A Calendar event with a payment link keeps its readable details; only the link is hidden.
+- **Gmail keeps refreshing when a message is set aside.** Check Sources or Daily Status for the count. Your reviewed help note can include the count and failure codes.
+- **A credential-safety hold on one email no longer marks a healthy Gmail refresh as failed.** Messages that need your review still show as needing attention.
+- **Drive keeps loading new changes while it repairs older items.** Check Drive status for the last successful check.
+- **Drive can recover missing documents after clearing reviews for items your Brain never stored.** The daily refresh verifies those items, checks your approved folders, loads missing supported documents, and repeats its answer check automatically. Existing stored documents still require your approval before removal. Unsupported files are listed as set aside.
+- **A folder with nothing new counts as checked.** Daily Status no longer says that folder could not finish updating.
+- **Answers keep naming recent gaps in Gmail, Calendar and Drive.** An older complete check no longer hides a newer item that was set aside.
+- **Answer checks explain incomplete results.** Each money check has its own request and date window. Missing balance observations, reading limits, timeouts, and access problems have a reason and one next step.
+- **The first money question after an update answers normally.** A money read that fails right after an update now recovers within the same question.
+- **Bank syncs keep their daily schedule.** Background checks no longer repeat a SimpleFIN bank sync every 15 minutes and use up the day's requests. Waking your computer still checks today's sync.
+- **Banks in your Brain app works after you sign in.** It shows the last known sync and a plain reason when a bank needs attention.
+- **Messages capture on Mac catches up on texts it missed.** Check the source inventory for the newest captured message.
+- **Help notes include every check and source state.** A note no longer says a check did not finish when it did.
+- **A daily refresh that cannot start is recorded.** Check my Brain can now show a refresh that stopped before it began.
+- **Update and recovery finish on a Brain that has no documents yet.** A Brain that has lost documents still stops and says so.
+
 ## 0.4.36 (2026-11-26)
 
 - **Ask for help with your Brain.** Say “Help with my Brain” to review a short note and choose whether to send it. Check the reply email before sending. Keep the reference if you open an email draft instead.

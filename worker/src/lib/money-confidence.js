@@ -1,3 +1,4 @@
+import { simpleFinHistoryCoverageSql } from './simplefin-ledger.js';
 import { bankCoverageGaps } from './bank-coverage-intervals.js';
 import { moneyMinorText } from './money-format.js';
 import { moneyOverlapGroups } from './money-query-overlap.js';
@@ -49,11 +50,11 @@ export const MONEY_CONFIDENCE_SNAPSHOT_SQL = `SELECT 'confidence_accounts' AS sn
   'opened_on',a.opened_on,'closed_on',a.closed_on,'history',${MONEY_ACCOUNT_HISTORY_SQL},
   'connected',EXISTS(SELECT 1 FROM bank_feed_items b WHERE ${assignedFeed}),
   'last_sync',${ASSIGNED_MONEY_FEED_SYNC_SQL},
-  'covered_from',${historyCoverageStartSql('a',firstPostedSql,"c.coverage_status='complete' AND c.basis_state='confirmed'")},'covered_to',c.covered_to,
+  'covered_from',${historyCoverageStartSql('a',firstPostedSql,`c.coverage_status='complete' AND c.basis_state='confirmed' AND ${simpleFinHistoryCoverageSql()}`)},'covered_to',c.covered_to,
   'coverage_confirmed',CASE WHEN c.coverage_status='complete' AND c.basis_state='confirmed'
     AND date(c.covered_from,'+0 days')=c.covered_from AND date(c.covered_to,'+0 days')=c.covered_to
     AND c.covered_from<=c.covered_to AND COALESCE(c.basis_note,'') NOT LIKE 'Read from a bank export covering %'
-    THEN 1 ELSE 0 END
+    AND ${simpleFinHistoryCoverageSql()} THEN 1 ELSE 0 END
 ) AS value,NULL AS value2 FROM (SELECT * FROM fin_accounts WHERE superseded_by_id IS NULL ORDER BY tenant_id,account_slug LIMIT 1001) a
 LEFT JOIN fin_account_coverage c ON c.tenant_id=a.tenant_id AND c.account_slug=a.account_slug AND c.superseded_by_id IS NULL
 UNION ALL SELECT 'confidence_unassigned',json_object('tenant_id',p.tenant_id,'account_count',count(*),

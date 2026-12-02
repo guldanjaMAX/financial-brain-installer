@@ -160,10 +160,10 @@ for (const name of ['future month answered complete', 'partial-future window mar
     } else {
       const before = name.startsWith('future')
         ? "intent.kind !== 'balance' && ownerTime && intent.from > ownerTime.day"
-        : 'if (intent.partialFuturePeriod)';
+        : 'if (intent.partialFuturePeriod) {\n            answer.ledger.complete = false;';
       answer = await scratchModule(t, 'ledger-answer.js', s => {
         assert.equal(s.split(before).length - 1, 1);
-        const restored = s.replace(before, name.startsWith('future') ? 'false' : 'if (false)');
+        const restored = s.replace(before, name.startsWith('future') ? 'false' : 'if (false) {\n            answer.ledger.complete = false;');
         // Restore the original fixed future window as well as its admission;
         // retaining the clamp would test a different, partial-zero defect.
         return name.startsWith('future') ? restored.replace(

@@ -251,7 +251,7 @@ export function assertLedgerAnswer(body, expected) {
   });
   assert.equal(missing, 'Missing or counted twice: ' + body.confidence.missing.join(' ') + ' ' +
     (paymentLines.length ? paymentLines.join(' ') : Number.isSafeInteger(expected.ledger?.classification_uncertain_minor) ? `${dollars(expected.ledger.classification_uncertain_minor)} may be a card payment (unconfirmed); confirm account types and payment membership with original statements.` : 'Missing or duplicate dollar impact is unknown.'));
-  assert.equal(estimates, "Estimates: Recorded amounts retain the ledger reader's classifications; unproved movements and present completeness remain unverified.");
+  assert.equal(estimates, "Estimates: Unproved movements are likely classifications based on the recorded ledger, not confirmed source comparisons; completeness remains unverified. Lifecycle exclusion impact is unassessed unless separately checked.");
   assert.equal(check, 'How to check: Compare the named accounts and period with original statements and complete the money-tool evidence assessment.');
   assert.match(body.answer, /Coverage:.*Missing or counted twice:.*Estimates:.*How to check:/s);
   assert.equal(body.confidence?.percent, 0, 'a compatibility read cannot invent the missing feed assessment');

@@ -390,9 +390,16 @@ async function upgradeReplay(t, sf = product, pending = true, ids = ["hold-a", "
   assert.equal(r.f.first("SELECT count(*) AS n FROM fin_transactions").n, pending ? 3 : 2, "retired history is preserved");
   const coverage = r.f.first("SELECT coverage_status,covered_from,covered_to FROM fin_account_coverage");
   if (matchingBalances) {
-    assert.equal(coverage.coverage_status, "complete", "matching bank balances certify the retained span");
+    assert.equal(coverage.coverage_status, "partial", "matching net balances cannot certify complete gross history");
     assert.equal(coverage.covered_from, "2026-11-05");
     assert.equal(coverage.covered_to, "2026-11-06");
+    const before=r.f.seen.sql.length;
+    const accounts=await reader.readEffectiveAccounts(r.f.env);
+    assert.equal(accounts.length,1);
+    assert.ok(r.f.seen.sql.length>before,'real inventory decision reads the retained reconciled span');
+    assert.ok(accounts[0].members.some(member=>member.gross_history_review_required===1));
+    assert.equal(reader.effectivePeriodCovered(accounts[0],"2026-11-05","2026-11-06"),false);
+    assert.equal(r.f.first("SELECT count(*) AS n FROM simplefin_coverage_reviews WHERE revoked_at IS NULL").n,0);
     return;
   }
   assert.equal(coverage.coverage_status, "partial", "upgrade alone cannot grant a bank comparison");
@@ -621,7 +628,10 @@ test("reader oracle kills trust-retained-coverage-before-maintenance", async t =
   const original = readFileSync(origin, "utf8");
   const before = 'OR EXISTS (SELECT 1 FROM simplefin_account_assignments x';
   assert.equal(original.split(before).length, 2);
-  const source = original.replace(before, 'OR 0 AND EXISTS (SELECT 1 FROM simplefin_account_assignments x');
+  const gross = 'CASE WHEN NOT ${simpleFinHistoryCoverageSql()} THEN 1 ELSE 0 END AS gross_history_review_required,';
+  assert.equal(original.split(gross).length,2,'the new independent-history fence is actually present');
+  const source = original.replace(before, 'OR 0 AND EXISTS (SELECT 1 FROM simplefin_account_assignments x')
+    .replace(gross,'0 AS gross_history_review_required,');
   const mutant = await moduleCopy(t, source, "legacy-read-admission", origin);
   const r = await fixture(t, { start: "2026-10-01" });
   await r.pull("2026-11-04"); await r.assign(); await r.review();

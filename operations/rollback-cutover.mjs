@@ -1,11 +1,14 @@
+import { closeCloudCommitGate, requireCloudCommitExpiry } from "./cloud-commit-gate.mjs";
 import { ROLLBACK_WRITER_PROOF_SQL, rollbackWriterReading, rollbackProviderSettled } from './rollback-writer-proof.mjs';
 
 /** A destructive restore needs observed quiet, never an elapsed pause alone. */
 export async function requireRollbackWriterQuiescence({
   queryDatabase, accountId, databaseId, waitForCutover, wait, now = Date.now,
-  readProvider, cutoverOptions = {},
+  readProvider, cutoverOptions = {}, cloudGoogleEnabled = false, cloudWriterGraceMs = 20 * 60_000, reportCloudWait,
 }) {
   const readNow = cutoverOptions.now ?? now;
+  let cloudGatePause = null;
+  let cloudGateContext = null;
   const cutover = await waitForCutover(wait, {
     ...cutoverOptions, nextStep: 'the D1 restore', now: readNow,
     probe: async () => {
@@ -19,6 +22,11 @@ export async function requireRollbackWriterQuiescence({
           (row.owner !== null && (!Number.isSafeInteger(row.expires_at) || row.expires_at < 1))) {
         throw new Error('The rollback writer state could not be verified');
       }
+      if (cloudGoogleEnabled && !cloudGateContext) {
+        const context = { queryDatabase, accountId, databaseId, schemaVersion: row.schema_version };
+        cloudGatePause = await closeCloudCommitGate(context, { reason: "rollback" });
+        cloudGateContext = context;
+      }
       // A free lease alone misses accepted writes whose receipt was lost, and
       // an empty outbox alone cannot prove that the provider finished them.
       const reading = rollbackWriterReading(response);
@@ -30,5 +38,6 @@ export async function requireRollbackWriterQuiescence({
     throw Object.assign(new Error('Rollback stopped because writer quiescence was not verified. The Worker remains paused; no D1 restore was started.'),
       { supportCode: 'SAFETY_REVIEW_REQUIRED' });
   }
-  return cutover;
+  await requireCloudCommitExpiry(cloudGateContext, cloudGatePause, { wait, minimumMs: cloudWriterGraceMs, onWaiting: reportCloudWait });
+  return { ...cutover, cloudGatePause };
 }

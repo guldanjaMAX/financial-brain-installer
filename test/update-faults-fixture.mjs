@@ -21,6 +21,8 @@ export function createFaultFixture(root) {
     db.exec(readFileSync(new URL("../migrations/d1/0001_install_state.sql", import.meta.url), "utf8"));
     db.exec("INSERT INTO install_state (id, client_slug, product_version, schema_version, installed_at) VALUES (1, 'fixture', '0.4.1', 10, '2026-10-01T00:00:00.000Z')");
     db.exec("CREATE TABLE fixture_records (id INTEGER PRIMARY KEY); INSERT INTO fixture_records VALUES (1)");
+    // The schema-10 fixture must also answer the real pre-update corpus proof.
+    db.exec("CREATE TABLE documents (id INTEGER PRIMARY KEY); CREATE TABLE source_events (event TEXT, documents INTEGER)");
     db.close();
   }
   return { root, manifestPath, databasePath, targetVersion };
@@ -40,6 +42,7 @@ export async function runFaultUpgrade(f, { fault, afterPause, bookmarkOptions = 
   try {
     await cmdUpgrade(f.manifestPath, {
       saveUpgradeBookmark,
+      corpusGuardOptions: { directory: join(f.root, "corpus-history"), windowsAcl() {}, macAcl() {} },
       // Lifecycle fault arms inject native ACL work just like provider work.
       // Native ACL behavior has separate platform receipt regressions.
       bookmarkOptions: { directory: join(f.root, "bookmarks"), now: () => new Date("2026-10-10T12:00:00.000Z"), windowsAcl: () => {}, macAcl: () => {}, ...bookmarkOptions },

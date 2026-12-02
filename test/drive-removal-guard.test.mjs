@@ -699,7 +699,11 @@ function readOnlyDriveScenario({ preload, prefix, mode = null, root = "fixture-r
     const output = readOnlyDriveScenario({ preload: DRIVE_ACTIVE_SKIP_FETCH, prefix: "BRAIN_DRIVE_SKIP", mode,
       done: { "drive:active-migrated": "prior", "drive:active-stale": "prior", "drive:active-sensitive": "prior" } });
     assert.match(output, /dry run, nothing was sent/i);
-    if (mode === "mixed") assert.match(output, /WOULD be removed/i, "a populated skip reached the removal preview");
+    if (mode === "mixed") {
+      assert.match(output, /3 provider file\(s\) were set aside/i, "the populated skip decision reports its exact count");
+      assert.match(output, /provider-only preview has not checked for stored removals/i, "absence of Brain inventory stays explicit");
+      assert.doesNotMatch(output, /WOULD be removed/i, "unsupported provider entries cannot become invented removal targets");
+    }
   }
 }
 

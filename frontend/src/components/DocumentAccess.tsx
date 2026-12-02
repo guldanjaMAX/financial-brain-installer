@@ -44,7 +44,7 @@ export function documentAccessCreateBlocker({ scope, subject, selectedCount }: {
   return null;
 }
 
-export function DocumentAccess() {
+export function DocumentAccess({ compact = false }: { compact?: boolean } = {}) {
   const { scope, activeLabel, entities } = useFinanceScope();
   const [status, setStatus] = useState<DocumentAccessStatus | null>(null);
   const [statusError, setStatusError] = useState<string | null>(null);
@@ -170,11 +170,7 @@ export function DocumentAccess() {
   }
 
   const activeGrants = useMemo(() => status?.grants || [], [status]);
-  return (
-    <Section
-      title="Shared document access"
-      blurb="Share only the documents you choose, and end access at any time. Choosing a person or business only helps you find documents. It does not share everything they own."
-    >
+  const editor = <>
       <div className="p-4 border-b border-line"><FinanceScopeBar requireEntity /></div>
       <ScopedGrantEditor
         key={scope === null ? "no-scope" : `entity:${scope}`}
@@ -186,6 +182,19 @@ export function DocumentAccess() {
         publishInvite={publishInvite}
         onConfirmed={load}
       />
+  </>;
+  return (
+    <Section
+      title={compact ? "Shared documents" : "Shared document access"}
+      headerInCard={compact}
+      blurb={compact ? "A recipient can open only the documents you choose. You can end access at any time."
+        : "Share only the documents you choose, and end access at any time. Choosing a person or business only helps you find documents. It does not share everything they own."}
+    >
+      {compact ? <details className="border-b border-line">
+        <summary className="min-h-11 cursor-pointer content-center px-4 text-sm font-semibold text-accent">Share documents</summary>
+        <p className="px-4 text-sm text-ink-soft">Choosing a person or business helps you find the individual documents to share.</p>
+        {editor}
+      </details> : editor}
       {actionError && <div className="p-4 border-b border-line"><Attention>{actionError}</Attention></div>}
       {message && <Note>{message}</Note>}
       {invite?.enrollment_url && invite.invite_state === "active" && (
@@ -198,7 +207,7 @@ export function DocumentAccess() {
       )}
       {statusError && <Attention inset>{statusError}</Attention>}
       {!status && !statusError && <Empty>Reading document access status.</Empty>}
-      {status && activeGrants.length === 0 && <Empty>No document access has been created.</Empty>}
+      {status && activeGrants.length === 0 && <Empty>{compact ? "No documents are shared yet." : "No document access has been created."}</Empty>}
       {activeGrants.map((grant) => (
         <Row key={grant.grant_id}>
           <span className="min-w-0 flex-1">

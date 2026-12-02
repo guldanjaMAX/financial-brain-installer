@@ -66,6 +66,9 @@ export async function load(url, context, nextLoad) {
     return { format: "module", shortCircuit: true, source: `
       import { readFileSync, appendFileSync } from 'node:fs';
       export { buildDailyRefreshDefinition } from ${JSON.stringify(`${url}?fixture-real`)};
+      // Post-run capture repair imports the scheduler's other pure helpers.
+      // Preserve those exports while substituting only this fixture's reads.
+      export * from ${JSON.stringify(`${url}?fixture-real`)};
       const fixture = JSON.parse(readFileSync(process.env.DAILY_ENTRY_FIXTURE, 'utf8'));
       export function readDailyRefreshUpdateTransaction() { return null; }
       export function statusDailyRefreshSchedule() {

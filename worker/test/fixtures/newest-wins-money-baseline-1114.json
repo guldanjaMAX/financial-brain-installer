@@ -1622,7 +1622,7 @@
     {
       "id": "compatibility/125000",
       "answer": {
-        "answer": "Observed USD 125000 minor units.\n\nCoverage: Accounts: ending 1111. Dates: 2026-10-01 through 2026-10-31.\nMissing or counted twice: The money-tool assessment of connected accounts, synced dates, missing periods and uncertain movements. Missing or duplicate dollar impact is unknown.\nEstimates: Recorded amounts retain the ledger reader's classifications; unproved movements and present completeness remain unverified.\nHow to check: Compare the named accounts and period with original statements and complete the money-tool evidence assessment.",
+        "answer": "Observed USD 125000 minor units.\n\nCoverage: Accounts: ending 1111. Dates: 2026-10-01 through 2026-10-31.\nMissing or counted twice: The money-tool assessment of connected accounts, synced dates, missing periods and uncertain movements. Missing or duplicate dollar impact is unknown.\nEstimates: Unproved movements are likely classifications based on the recorded ledger, not confirmed source comparisons; completeness remains unverified. Lifecycle exclusion impact is unassessed unless separately checked.\nHow to check: Compare the named accounts and period with original statements and complete the money-tool evidence assessment.",
         "ledger": {
           "amount_minor": 125000,
           "from": "2026-10-01",
@@ -1657,7 +1657,7 @@
     {
       "id": "compatibility/-100",
       "answer": {
-        "answer": "Observed USD -100 minor units.\n\nCoverage: Accounts: ending 1111. Dates: 2026-10-01 through 2026-10-31.\nMissing or counted twice: The money-tool assessment of connected accounts, synced dates, missing periods and uncertain movements. Missing or duplicate dollar impact is unknown.\nEstimates: Recorded amounts retain the ledger reader's classifications; unproved movements and present completeness remain unverified.\nHow to check: Compare the named accounts and period with original statements and complete the money-tool evidence assessment.",
+        "answer": "Observed USD -100 minor units.\n\nCoverage: Accounts: ending 1111. Dates: 2026-10-01 through 2026-10-31.\nMissing or counted twice: The money-tool assessment of connected accounts, synced dates, missing periods and uncertain movements. Missing or duplicate dollar impact is unknown.\nEstimates: Unproved movements are likely classifications based on the recorded ledger, not confirmed source comparisons; completeness remains unverified. Lifecycle exclusion impact is unassessed unless separately checked.\nHow to check: Compare the named accounts and period with original statements and complete the money-tool evidence assessment.",
         "ledger": {
           "amount_minor": -100,
           "from": "2026-10-01",
@@ -1692,7 +1692,7 @@
     {
       "id": "compatibility/0",
       "answer": {
-        "answer": "Observed USD 0 minor units.\n\nCoverage: Accounts: ending 1111. Dates: 2026-10-01 through 2026-10-31.\nMissing or counted twice: The money-tool assessment of connected accounts, synced dates, missing periods and uncertain movements. Missing or duplicate dollar impact is unknown.\nEstimates: Recorded amounts retain the ledger reader's classifications; unproved movements and present completeness remain unverified.\nHow to check: Compare the named accounts and period with original statements and complete the money-tool evidence assessment.",
+        "answer": "Observed USD 0 minor units.\n\nCoverage: Accounts: ending 1111. Dates: 2026-10-01 through 2026-10-31.\nMissing or counted twice: The money-tool assessment of connected accounts, synced dates, missing periods and uncertain movements. Missing or duplicate dollar impact is unknown.\nEstimates: Unproved movements are likely classifications based on the recorded ledger, not confirmed source comparisons; completeness remains unverified. Lifecycle exclusion impact is unassessed unless separately checked.\nHow to check: Compare the named accounts and period with original statements and complete the money-tool evidence assessment.",
         "ledger": {
           "amount_minor": 0,
           "from": "2026-10-01",

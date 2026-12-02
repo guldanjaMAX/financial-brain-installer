@@ -30,8 +30,10 @@ describe("owner API response decoding", () => {
       await expect(api(path)).rejects.toBeInstanceOf(ApiError);
     }
     await expect(api("/auth/login/options")).rejects.toBeInstanceOf(ApiError);
+    await expect(apiGet("/api/bank-feed/status")).rejects.toBeInstanceOf(ApiError);
+    await expect(apiGet("/api/bank-feed/accounts")).rejects.toBeInstanceOf(ApiError);
 
-    expect(events).toHaveLength(4);
+    expect(events).toHaveLength(6);
   });
 
   it("keeps successful POST and GET JSON unchanged", async () => {

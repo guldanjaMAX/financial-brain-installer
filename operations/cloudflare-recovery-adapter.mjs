@@ -423,7 +423,7 @@ const RECOVERY_TEST_HUMAN_FIELD_GATES = Object.freeze([
 const RECOVERY_TEST_FIELD_IDENTITY = Object.freeze({
   clientSlug: "v048-field-proof",
   clientDisplayName: "Synthetic Field Gate v0.4.8",
-  productVersion: "0.4.36",
+  productVersion: "0.4.37",
   sourceResource: "brain-test-v048-field-source-recovery-gate-a48f1101",
   targetResource: "brain-test-v048-field-target-recovery-gate-a48f1102",
   sourceAdminKeySecret:
@@ -672,6 +672,11 @@ export const RECOVERY_DURABLE_TABLES = Object.freeze([
   "owner_removals",
   // The proof witness is local to one database history and rebuilds empty.
   "gmail_saved_proof_witness",
+  // Preserve the durable pause and replay receipts together.
+  "write_barrier",
+  "commit_receipts",
+  "google_cloud_connections",
+  "google_cloud_refresh_leases",
 ]);
 
 /**
@@ -686,10 +691,11 @@ export const RECOVERY_EXPORT_TABLES = Object.freeze(
       table !== "install_state" &&
       table !== "document_source_inventory" &&
       table !== "document_family_index" && table !== "document_family_index_state" &&
-      // Live single-use auth material never enters a resumable artifact: a
+      // Live authorization material never enters a resumable artifact: a
       // recovered brain re-issues challenges, invites, connector grants and
       // bank-authorisation sessions from scratch.
       table !== "auth_challenges" && table !== "enrollment_codes" &&
+      table !== "google_cloud_connections" && table !== "google_cloud_refresh_leases" &&
       table !== "support_sessions" && table !== "support_access_requests" &&
       table !== "support_enrollment_codes" && table !== "support_auth_challenges" &&
       table !== "support_passkeys" &&
@@ -967,6 +973,9 @@ const SCHEMA_63_TABLES = Object.freeze(["bank_feed_health"]);
 const SCHEMA_65_TABLES = Object.freeze(["retained_ingest_stages", "retained_ingest_activations"]);
 const SCHEMA_70_TABLES = Object.freeze(["owner_removals"]);
 const SCHEMA_72_TABLES = Object.freeze(["gmail_saved_proof_witness"]);
+const SCHEMA_73_TABLES = Object.freeze(["write_barrier", "commit_receipts"]);
+const SCHEMA_74_TABLES = Object.freeze(["google_cloud_connections"]);
+const SCHEMA_75_TABLES = Object.freeze(["google_cloud_refresh_leases"]);
 const SCHEMA_66_TABLES = Object.freeze(["plaid_item_replacements", "plaid_replacement_bindings", "plaid_replacement_events", "plaid_replacement_decisions", "plaid_replacement_aliases", "bank_account_coverage_intervals", "plaid_replacement_audit", "plaid_replacement_balance_evidence"]);
 
 const AGGREGATE_FIELDS = Object.freeze([
@@ -995,7 +1004,8 @@ const AGGREGATE_FIELDS = Object.freeze([
      ...SCHEMA_53_TABLES, ...SCHEMA_55_TABLES, ...SCHEMA_56_TABLES,
      ...SCHEMA_57_TABLES, ...SCHEMA_58_TABLES, ...SCHEMA_59_TABLES,
      ...SCHEMA_60_TABLES, ...SCHEMA_62_TABLES, ...SCHEMA_63_TABLES, ...SCHEMA_65_TABLES,
-     ...SCHEMA_66_TABLES, ...SCHEMA_70_TABLES, ...SCHEMA_72_TABLES].includes(table)
+     ...SCHEMA_66_TABLES, ...SCHEMA_70_TABLES, ...SCHEMA_72_TABLES,
+     ...SCHEMA_73_TABLES, ...SCHEMA_74_TABLES, ...SCHEMA_75_TABLES].includes(table)
       ? "SELECT 0"
       : `SELECT COUNT(*) FROM ${quoteIdentifier(table)}`,
   ]),
@@ -1640,7 +1650,7 @@ function inspectNpmPackedExecutionInventory(raw, code) {
       }
     }
     if (!packageJson || typeof packageJson !== "object" || Array.isArray(packageJson) ||
-        packageJson.name !== "brain-installer" || packageJson.version !== "0.4.36") refuse(code);
+        packageJson.name !== "brain-installer" || packageJson.version !== "0.4.37") refuse(code);
     return Object.freeze({
       name: packageJson.name,
       version: packageJson.version,
@@ -1916,7 +1926,7 @@ function inspectTestBootstrapCandidateEvidence(request, plan, pins) {
   ], code);
   if (!/^[0-9a-f]{40}$/.test(String(source.head_sha || "")) ||
       !/^[0-9a-f]{40}$/.test(String(source.tree_sha || "")) ||
-      source.package_name !== "brain-installer" || source.package_version !== "0.4.36" ||
+      source.package_name !== "brain-installer" || source.package_version !== "0.4.37" ||
       !SHA256_RE.test(String(source.package_json_sha256 || "")) ||
       !SHA256_RE.test(String(source.package_lock_sha256 || "")) ||
       source.working_tree_clean !== true || source.shallow_repository !== false ||
@@ -3147,7 +3157,7 @@ function readCompletedTestBootstrapCheckpoint(pins, plan) {
         candidateEvidence.seedVectorCount !== candidateEvidence.seedChunkCount ||
         candidateEvidence.seedReplayUnchangedDocuments !==
           DISPOSABLE_RECOVERY_SEED_DOCUMENTS ||
-        candidateEvidence.packageFilename !== "brain-installer-0.4.36.tgz" ||
+        candidateEvidence.packageFilename !== "brain-installer-0.4.37.tgz" ||
         candidateEvidence.wranglerRuntimeDirectory !==
           LOCKED_WRANGLER_RUNTIME_DIRECTORY ||
         candidateEvidence.wranglerRuntimeEntrypoint !== LOCKED_WRANGLER_ENTRYPOINT ||
@@ -4525,7 +4535,10 @@ function expectedRecoveryTables(migrations) {
     (latest >= 65 || !SCHEMA_65_TABLES.includes(table)) &&
     (latest >= 66 || !SCHEMA_66_TABLES.includes(table)) &&
     (latest >= 70 || !SCHEMA_70_TABLES.includes(table)) &&
-    (latest >= 72 || !SCHEMA_72_TABLES.includes(table)));
+    (latest >= 72 || !SCHEMA_72_TABLES.includes(table)) &&
+    (latest >= 73 || !SCHEMA_73_TABLES.includes(table)) &&
+    (latest >= 74 || !SCHEMA_74_TABLES.includes(table)) &&
+    (latest >= 75 || !SCHEMA_75_TABLES.includes(table)));
 }
 
 // The v0.4.8 disposal proof is a frozen campaign contract. Later product
@@ -4542,6 +4555,15 @@ export function recoveryExportTables(
   return RECOVERY_EXPORT_TABLES.filter((table) =>
     present.has(table) && (!excludeBankItems || table !== "bank_feed_items") &&
       (!excludeLlmCallLog || table !== "llm_call_log"));
+}
+
+// A fresh migration seeds an open gate. An artifact must replace that seed
+// with the source's exact pause/epoch before any restored writer can run.
+// Keep this in both single-file and multipart assembly, before data INSERTs.
+export function recoveryBoundarySeedResetSql(migrations) {
+  return Number(migrations?.at(-1)?.version || 0) >= 73
+    ? 'DELETE FROM "write_barrier";\n'
+    : '';
 }
 
 const V048_D1_DELETION_STATE_EXPORT_TABLES = Object.freeze([
@@ -7269,6 +7291,8 @@ export function createCloudflareRecoveryFieldGateAdapters(configInput, dependenc
       onPartVerified: normalizedDependencies.onRecoveryPartVerified ?? (() => {}),
       openUnits: async function* () {
         for (const migration of migrations) yield { sql: Buffer.from(`${migration.sql.trim()}\n\n`), coverage: [] };
+        const boundarySeedReset = recoveryBoundarySeedResetSql(migrations);
+        if (boundarySeedReset) yield { sql: Buffer.from(boundarySeedReset), coverage: [] };
         yield { sql: normalizedInstallState, coverage: [{ table: "install_state", first_row: 1, last_row: 1 }] };
         if (familyHistory) yield { sql: Buffer.from(markerOpen), coverage: [] };
         const counts = new Map();
@@ -7315,6 +7339,7 @@ export function createCloudflareRecoveryFieldGateAdapters(configInput, dependenc
         writeSync(output, bytes);
         bytes.fill(0);
       }
+      writeSync(output, Buffer.from(recoveryBoundarySeedResetSql(migrations)));
       const restoresPortableFamilyHistory = Number(migrations.at(-1)?.version || 0) >= 44;
       writeSync(output, normalizedInstallState);
       if (restoresPortableFamilyHistory) {

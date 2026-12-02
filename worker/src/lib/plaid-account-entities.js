@@ -8,6 +8,7 @@
  */
 
 import { minorRoundedFields } from "./fin-d1.js";
+import { bankConnectionRef } from "./bank-connection-ref.js";
 
 const TENANT_FALLBACK = "primary";
 const REQUEST_ID = /^[A-Za-z0-9_-]{1,128}$/;
@@ -213,7 +214,7 @@ export async function plaidOwnerAccountStatus(env, { now = null } = {}) {
     itemCount = Number(inventory?.item_count || 0);
     inventoriedItemCount = Number(inventory?.inventoried_item_count || 0);
     rows = (await env.DB.prepare(
-      `SELECT a.account_ref,a.entity_slug,e.entity_slug AS live_entity_slug,
+      `SELECT a.account_ref,a.item_ref,a.entity_slug,e.entity_slug AS live_entity_slug,
               e.display_label AS entity_label,e.legal_name AS entity_legal_name,
               i.institution_label,i.status AS item_status,i.status_detail,i.last_synced_at,
               b.state AS history_state,b.provider_history_state,b.pages_done,
@@ -264,7 +265,7 @@ export async function plaidOwnerAccountStatus(env, { now = null } = {}) {
       sections_unavailable: ["accounts"],
     };
   }
-  const accounts = rows.map((row) => {
+  const accounts = await Promise.all(rows.map(async (row) => {
     const assigned = Boolean(row.entity_slug && row.live_entity_slug);
     const sync = freshness(row.last_synced_at, stamp, interval);
     // Future scheduled polls are ordinary. Explicit debt from a webhook, owner
@@ -279,6 +280,7 @@ export async function plaidOwnerAccountStatus(env, { now = null } = {}) {
         ? "missing" : row.coverage_status || (historyPartial ? "pending" : "missing");
     return {
       account_ref: row.account_ref,
+      connection_ref: await bankConnectionRef(tenantId, row.item_ref),
       masked_identifier: maskedIdentifier(row.account_label, row.account_mask),
       institution_label: row.institution_label || null,
       assignment: {
@@ -314,7 +316,7 @@ export async function plaidOwnerAccountStatus(env, { now = null } = {}) {
         in_ledger: minorRoundedFields(row.latest_balance_locator),
       },
     };
-  });
+  }));
   const summary = {
     total: accounts.length,
     assignment_required: accounts.filter((account) => account.assignment.state === "assignment_required").length,

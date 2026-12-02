@@ -4,6 +4,7 @@ const BODY_METHODS = new Set(["POST", "PUT", "PATCH"]);
 const encoder = new TextEncoder();
 
 const POLICY = Object.freeze({
+  google_oauth_callback: { bodyBytes: 12 * 1024, windowSeconds: 60, ipLimit: 30, clientLimit: 0 },
   auth: { bodyBytes: 64 * 1024, windowSeconds: 60, ipLimit: 30, clientLimit: 20 },
   oauth_register: { bodyBytes: 32 * 1024, windowSeconds: 3600, ipLimit: 8, clientLimit: 0 },
   oauth_authorize: { bodyBytes: 32 * 1024, windowSeconds: 60, ipLimit: 30, clientLimit: 20 },
@@ -13,6 +14,7 @@ const POLICY = Object.freeze({
 });
 
 function routeClass(path) {
+  if (path === "/api/oauth/google/callback") return "google_oauth_callback";
   if (path === "/oauth/register") return "oauth_register";
   if (path === "/oauth/token") return "oauth_token";
   if (path.startsWith("/oauth/authorize")) return "oauth_authorize";

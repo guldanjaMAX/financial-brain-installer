@@ -123,6 +123,7 @@ import { classifyLedgerQuestion, companyShorthandCandidate, storeQuestionShape, 
 import { canExtractLedgerIntent, extractLedgerIntentDecision, ledgerIntentInterpretation, normalizeLedgerIntentWords, validateLedgerIntentDecision } from "./ledger-intent.js";
 import { ledgerDescriptorTotal, ledgerClauseRefusalReason, loanPaymentSubject, loanAccountSelector } from "./ledger-intent-contract.js";
 import { finalLedgerOffer, ledgerClarificationAnswer as composeLedgerClarification } from "./ledger-clarification.js";
+import { separateOffers } from "./answer-render.js";
 import { refundBasisForOperand } from "./ledger-refund-basis.js";
 import { resolveOwnershipScope } from "./ledger-owner-scope.js";
 import { monthlyLedgerAnswer } from "./ledger-monthly.js";
@@ -1072,7 +1073,15 @@ async function ledgerAnswer(env, intent, accounts, inventory) {
     withholdRefundNet(result);
   }
   if (evidence) result[namedSelectorEvidence] = evidence;
-  if (scope && observedSpendingPeriod(intent, scope)) labelObservedSpendingAnswer(result, scope, intent, money, safeDescription(intent.match));
+  if (intent.observedCoverage && result.ledger) {
+    // The same reader, account mapping and money membership produced this
+    // observed figure. Coverage can qualify it without deleting its operands.
+    result.ledger.complete = false;
+    result.ledger.complete_total_minor = null;
+    result.ledger.amount_basis = 'observed_records';
+    result.ledger.coverage = { ...scope.coverage, complete: false,
+      observed_accounts: accountCoverage(accounts) };
+  } else if (scope && observedSpendingPeriod(intent, scope)) labelObservedSpendingAnswer(result, scope, intent, money, safeDescription(intent.match));
   else if (scope) labelPartialPeriodAnswer(result, scope, intent);
   return guardNamedSelector(env, intent, result);
 }
@@ -1226,19 +1235,19 @@ async function ledgerPeriodAnswer(env, intent, accounts, inventory, scope, evide
           direction: row.direction, account_label: accountDisplay(bySlug.get(row.effective_account_slug)),
           account_mask: citations[index].account_mask })) } };
   }
-  if (accounts.some(a => a.members.some(m => m.coverage_review_required))) return { reason: "coverage_review_required" };
+  if (!intent.observedCoverage && accounts.some(a => a.members.some(m => m.coverage_review_required))) return { reason: "coverage_review_required" };
   const requestedAccounts = scope.requested;
   const namedOutflowRequest = intent.kind === "merchant" && intent.direction === "outflow" && Boolean(intent.match);
   const omittedAccounts = scope.omitted;
   const periodCovered = scope.coverage.complete;
-  if (!observedSpendingPeriod(intent, scope) &&
+  if (!intent.observedCoverage && !observedSpendingPeriod(intent, scope) &&
       (['expense_summary', 'largest', 'totals', 'recurring'].includes(intent.kind) || namedOutflowRequest)) {
     accounts = scope.covered;
     if (!scope.available) return { reason: "period_outside_coverage" };
   // Missing dates cannot erase readable, authorized spending postings. Keep
   // the requested accounts and label this observed subtotal after rendering;
   // coverage review, row validity, payment and snapshot guards still apply.
-  } else if (!periodCovered && !observedSpendingPeriod(intent, scope)) return { reason: "period_outside_coverage" };
+  } else if (!intent.observedCoverage && !periodCovered && !observedSpendingPeriod(intent, scope)) return { reason: "period_outside_coverage" };
   // Coverage selection can remove the only eligible account. Never let an
   // uncovered checking account authorize a zero over covered loan activity.
   if (intent.measure && !accounts.some(account => moveKind(account.account_kind))) {
@@ -2153,11 +2162,12 @@ async function ledgerActivityAnswer({ env, intent, accounts, inventory, requeste
     const lines = totals.map((total, index) => {
       const ownRefs = rows.filter(row => row.effective_account_slug === accounts[index].account_slug)
         .map(row => `[${citationById.get(row.id).n}]`).join(" ");
-      return `${masked(accounts[index])}, ${intent.presentation.period(intent.from, intent.to)}: credits ${money(total.credits_minor)}; debits ${money(total.debits_minor)} ${ownRefs || "(no completed income or expenses in the covered period)"}.`;
+      if (intent.observedCoverage && !ownRefs) return `${masked(accounts[index])}, ${intent.presentation.period(intent.from, intent.to)}: no saved completed transactions; the bank total is unverified.`;
+      return `${masked(accounts[index])}, ${intent.presentation.period(intent.from, intent.to)}: ${intent.observedCoverage ? 'saved ' : ''}credits ${money(total.credits_minor)}; ${intent.observedCoverage ? 'saved ' : ''}debits ${money(total.debits_minor)} ${ownRefs || "(no completed income or expenses in the covered period)"}.`;
     });
     return { answer: [loanNote + `Combined recorded inflow: ${money(combined)} gross across ${accounts.length} account${accounts.length === 1 ? "" : "s"} with records, ${intent.presentation.period(intent.from, intent.to)}; not established income.`,
       `Matched transfers between your own accounts: ${money(matchedInflowMinor)} across ${matchedTransfers.length} ${matchedTransfers.length === 1 ? "pair" : "pairs"}${matchedRefs ? ` ${matchedRefs}` : ""}.`,
-      `Inflow from outside your covered accounts: ${money(outsideInflowMinor)} (recorded gross inflow minus matched own transfers; includes any possible own transfer listed below).`,
+      `${intent.observedCoverage ? 'Observed inflow from outside these accounts' : 'Inflow from outside your covered accounts'}: ${money(outsideInflowMinor)} (recorded gross inflow minus matched own transfers; includes any possible own transfer listed below).`,
       "Transfers are counted by the inflow posting date; counterpart outflows may fall up to 3 days before or after it.",
       ...matchedTransfers.map(pair => `Matched own transfer pair: outgoing [${pair.outgoing_citation}]; incoming [${pair.incoming_citation}].`),
       ...lines, `Income is still unconfirmed; a deposit can be a transfer or another kind of credit, and the bank label alone does not prove its source.\n${balanceSuggestion}`,
@@ -2300,7 +2310,9 @@ async function ledgerActivityAnswer({ env, intent, accounts, inventory, requeste
     });
     answer = ledger.accounts.map((total, i) => {
       const ownRows = activity.filter(row => row.effective_account_slug === accounts[i].account_slug);
-      return `${masked(accounts[i])}, ${intent.presentation.period(intent.from, intent.to)}: credits ${money(total.credits_minor)}; debits ${money(total.debits_minor)} ${refs(ownRows) || "(no completed income or expenses in the covered period)"}.`;
+      const ownRefs = refs(ownRows);
+      if (intent.observedCoverage && !ownRefs) return `${masked(accounts[i])}, ${intent.presentation.period(intent.from, intent.to)}: no saved completed transactions; the bank total is unverified.`;
+      return `${masked(accounts[i])}, ${intent.presentation.period(intent.from, intent.to)}: ${intent.observedCoverage ? 'saved ' : ''}credits ${money(total.credits_minor)}; ${intent.observedCoverage ? 'saved ' : ''}debits ${money(total.debits_minor)} ${ownRefs || "(no completed income or expenses in the covered period)"}.`;
     }).join("\n");
     ledger.lead_accounts = accounts.map(account => {
       const ownRows = withoutLead(rows.filter(row => row.effective_account_slug === account.account_slug));
@@ -2311,7 +2323,9 @@ async function ledgerActivityAnswer({ env, intent, accounts, inventory, requeste
       ledger.inflow_citations = withoutLead(rows).filter(row => row.direction === 'inflow').map(row => cite(row).n);
       ledger.outflow_citations = withoutLead(rows).filter(row => row.direction === 'outflow').map(row => cite(row).n);
     }
-    leadDetail = ledger.lead_accounts.map((total, i) => `${masked(accounts[i])}, ${intent.presentation.period(intent.from, intent.to)}: money in ${money(total.credits_minor)}; money out ${money(total.debits_minor)}.`).join("\n");
+    leadDetail = ledger.lead_accounts.map((total, i) => intent.observedCoverage && total.transaction_count === 0
+      ? `${masked(accounts[i])}, ${intent.presentation.period(intent.from, intent.to)}: no saved completed transactions; the bank total is unverified.`
+      : `${masked(accounts[i])}, ${intent.presentation.period(intent.from, intent.to)}: ${intent.observedCoverage ? 'saved ' : ''}money in ${money(total.credits_minor)}; ${intent.observedCoverage ? 'saved ' : ''}money out ${money(total.debits_minor)}.`).join("\n");
     if (intent.measure) {
       ledger.measure = intent.measure;
       ledger.net_minor = sumMinor(ledger.lead_accounts.filter((_, i) => moveKind(accounts[i].account_kind)), a => a.credits_minor - a.debits_minor);
@@ -3216,19 +3230,22 @@ async function withHeadLedgerAnswer(options, next) {
 
 // These notices use the same inventory as the answer, including accounts that
 // coverage or kind guards omit. Never echo a provider's raw error payload.
-function accountStateDisclosure(accounts) {
+function accountStateDisclosure(accounts, { observed = false, presentation = null } = {}) {
+  const date = value => presentation && value ? presentation.date(value) : value;
   return accounts.flatMap(account => {
     const name = safeDescription(account.label || accountDisplay(account));
     const lines = [];
     if (account.members.some(member => member.institution_status === 'error'))
-      lines.push(`${name}: institution sync error; its money figures are unavailable, not zero.`);
+      lines.push(observed ? `${name}: institution sync error; the current bank update is unavailable. Amounts shown are dated saved records.`
+        : `${name}: institution sync error; its money figures are unavailable, not zero.`);
     if (account.members.some(member => member.backfill_state && member.backfill_state !== 'complete')) {
       const through = account.coverage_status === 'complete' && account.coverage_basis === 'confirmed'
         ? account.covered_to : null;
-      lines.push(`${name}: history is still loading (backfill). History complete through: ${through || 'no confirmed date yet'}; recorded through ${account.covered_to || 'an unknown date'}.`);
+      lines.push(`${name}: history is still loading${observed ? '' : ' (backfill)'}. History complete through: ${date(through) || 'no confirmed date yet'}; recorded through ${date(account.covered_to) || 'an unknown date'}.`);
     }
     if (account.account_kind === 'other' && account.account_kind_review?.state !== 'current')
-      lines.push(`${name}: not counted in cash or spending totals; account kind not confirmed (unconfirmed account type).`);
+      lines.push(observed ? `${name}: account type is unconfirmed; its saved movements do not establish cash or spending totals.`
+        : `${name}: not counted in cash or spending totals; account kind not confirmed (unconfirmed account type).`);
     return lines;
   }).join('\n');
 }
@@ -3656,6 +3673,66 @@ async function withParsedLedgerAnswer(options, next, intent) {
                       : answer.ledger.coverage?.complete === false ? "vendor subtotal limited to fully covered accounts"
                         : "read from covered ledger rows" } })),
           { headers: { "Content-Type": "application/json" } });
+        }
+      }
+      // Retain saved, authorized observations after a coverage or connection
+      // qualification. Never retry identity, currency, row or resource failures,
+      // and never use a different measure or document evidence as a substitute.
+      if (['period_outside_coverage', 'coverage_review_required', 'ledger_unavailable'].includes(reason) &&
+          !intent.monthlyBreakdown && !intent.projection && !intent.forecastRequested &&
+          ['expense_summary', 'totals', 'category', 'merchant', 'deposits', 'payment', 'largest', 'recurring'].includes(intent.kind) &&
+          accounts.length && accounts.every(usableAccount)) {
+        // A failed observation read must preserve the original qualification.
+        // In particular, uncertain twin precedence must not become a new error.
+        let observed;
+        try { observed = await ledgerAnswer(env, { ...intent, observedCoverage: true }, accounts, inventory); }
+        catch { observed = {}; }
+        const hasObservedRows = observed.ledger?.row_count > 0 ||
+          observed.ledger?.kind === 'totals' && observed.ledger.accounts.some(account => account.transaction_count > 0) ||
+          observed.ledger?.kind === 'largest' && observed.ledger.lead_rows?.length > 0 ||
+          observed.ledger?.kind === 'recurring' && observed.ledger.recurring?.some(series => series.occurrence_count >= 3) ||
+          // Positive dated payment receipts survive incomplete history. A
+          // missing match cannot prove absence when some history is missing.
+          observed.ledger?.kind === 'payment' && observed.ledger.found !== false && observed.citations?.length > 0;
+        if (observed.answer && observed.ledger && !observed.reason && hasObservedRows) {
+          const observationGap = gapFor(reason, accounts, intent);
+          const missingAccounts = reason === 'period_outside_coverage'
+            ? periodAccountScope(accounts, intent).omitted : accounts;
+          const history = intent.presentation.history(missingAccounts);
+          if (intent.partialFuturePeriod) {
+            observed.ledger.requested_to = intent.requestedTo;
+            observed.ledger.partial_reason = 'period_in_progress';
+          }
+          const futureQualification = intent.partialFuturePeriod
+            ? 'Partial period: recorded activity only through ' + intent.presentation.date(intent.to) + '. The rest of the requested period has not happened yet.' : '';
+          const stateDisclosure = accountStateDisclosure(accounts, { observed: true, presentation: intent.presentation });
+          const rankingQualification = observed.ledger.kind === 'largest' && intent.direction === 'outflow'
+            ? 'Expense candidates may include payments to loans or cards and transfers; check what each payment was for against the original statements.' : '';
+          const detail = [`These are saved observed figures for the requested accounts and dates. Complete gross history is unverified; additional or offsetting missing amounts are unknown.${reason === 'ledger_unavailable' ? ' The current bank connection has an error; these are dated saved records.' : ''}`, rankingQualification, stateDisclosure, futureQualification, history, 'Compare the named accounts and dates with original statements, and import statements covering any missing dates.'].filter(Boolean).join('\n');
+          observed.ledger.qualification = [observed.ledger.qualification, detail].filter(Boolean).join(' ');
+          observed.ledger.reason = reason;
+          if (intent.operandCoverage) observed.ledger.operand_coverage = {
+            ...intent.operandCoverage, complete: false };
+          const observedMinor = observed.ledger.kind === 'totals' ? observed.ledger.combined_inflow_minor
+            : observed.ledger.kind === 'payment' ? observed.ledger.found === true && !observed.ledger.ambiguous
+              ? observed.citations[0]?.amount_minor : null
+              : observed.ledger.kind === 'largest' ? observed.ledger.lead_rows[0]?.amount_minor
+                : observed.ledger.total_minor ?? observed.ledger.partial_subtotal_minor ?? observed.ledger.confirmed_category_subtotal_minor;
+          const label = observed.ledger.kind === 'totals' ? 'observed gross inflow'
+            : observed.ledger.kind === 'largest' ? intent.direction === 'inflow'
+              ? 'largest observed deposit' : 'largest observed expense candidate' : 'observed amount';
+          const heading = Number.isSafeInteger(observedMinor)
+            ? observed.ledger.kind === 'recurring'
+              ? `${money(observedMinor)} estimated monthly recurring amount, based on observed charges ${intent.presentation.period(intent.from, intent.to)}.\n`
+              : `${money(observedMinor)} ${label} for ${intent.presentation.period(intent.from, intent.to)}.\n` : '';
+          return Response.json(finalLedgerOffer({ mode: 'think', code: reason,
+            answer: heading + observed.answer + '\n' + detail, citations: observed.citations,
+            results: [], ledger: observed.ledger,
+            gaps: [...(observed.gaps || []), { ...observationGap, reason,
+              detail: [observationGap.detail, detail].filter(Boolean).join('\n'),
+              from: intent.from, to: intent.to, accounts: accountCoverage(accounts),
+              missing: 'Original statements for the named accounts and full requested period; the missing dollar impact is unknown.' }],
+            evidence_gate: { supported: true, complete: false, partial: true, reason } }, separateOffers(observationGap.detail).offers[0]));
         }
       }
       gap = gapFor(reason, reason === 'ledger_account_link_required' ? disputed : accounts, intent);

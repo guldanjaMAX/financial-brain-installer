@@ -54,6 +54,7 @@ import {
 import { parseLinkedInArchive } from "./linkedin-export.mjs";
 import { MessageSessionizer } from "./message-session.mjs";
 import { MboxStreamSplitter, mboxMessageKey } from "./mbox.mjs";
+import { validateDriveRepairCheckpoint } from "../operations/drive-repair.mjs";
 
 // Preserve the original ingest/run.mjs API while letting migration-only code
 // import the dependency-free boundary directly.
@@ -2132,6 +2133,7 @@ export function loadState(path, { strict = false } = {}) {
   }
   try {
     const s = JSON.parse(readFileSync(path, "utf-8"));
+    if (strict && s?.drive_repair !== undefined && s.drive_repair !== null) validateDriveRepairCheckpoint(s.drive_repair);
     const record = value => value && typeof value === "object" && !Array.isArray(value);
     const token = s?.sync_token;
     if (!record(s) || !record(s.done) || (strict && (

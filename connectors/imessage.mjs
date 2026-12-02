@@ -52,6 +52,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
+import { createHash } from "node:crypto";
 import { dirname, join } from "node:path";
 import {
   MESSAGE_SESSION_DEFAULTS,
@@ -328,12 +329,22 @@ export function fetchMessagesSince(db, sinceRowid, limit = IMESSAGE_PAGE_SIZE) {
        h.id             AS handle_identifier,
        h.service        AS handle_service,
        c.guid           AS chat_guid,
+       (SELECT json_group_array(guid) FROM (
+         SELECT DISTINCT linked.guid AS guid FROM chat_message_join joins
+         JOIN chat linked ON linked.ROWID = joins.chat_id
+         WHERE joins.message_id = m.ROWID AND linked.guid IS NOT NULL
+         ORDER BY linked.guid
+       )) AS chat_guids,
        c.display_name   AS chat_display_name,
        (SELECT COUNT(*) FROM chat_handle_join chj WHERE chj.chat_id = c.ROWID) AS chat_n_handles
      FROM message m
      LEFT JOIN handle h ON h.ROWID = m.handle_id
-     LEFT JOIN chat_message_join cmj ON cmj.message_id = m.ROWID
-     LEFT JOIN chat c ON c.ROWID = cmj.chat_id
+     -- Page messages, never joined pairs. A duplicate or multi-chat join must
+     -- not turn one purchase into several independently keyed documents.
+     LEFT JOIN chat c ON c.ROWID = (
+       SELECT MIN(linked.ROWID) FROM chat_message_join joins
+       JOIN chat linked ON linked.ROWID = joins.chat_id WHERE joins.message_id = m.ROWID
+     )
      WHERE m.ROWID > ?
      ORDER BY m.ROWID ASC
      LIMIT ?`
@@ -341,16 +352,29 @@ export function fetchMessagesSince(db, sinceRowid, limit = IMESSAGE_PAGE_SIZE) {
 }
 
 /** Map one chat.db row to the shape MessageSessionizer.push() consumes. */
+const digest = value => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+const chatGuids = row => JSON.parse(row.chat_guids || "[]");
+const rowCheck = row => ({
+  id: digest(String(row.guid || "").trim()),
+  // Titles and participant counts can change without changing attribution.
+  // Body edits, deletion, date, direction, handle and chat associations affect
+  // existing evidence. Detect them, retain a gap, and continue newer capture.
+  digest: digest([row.guid, row.text, row.attributed_body ? Buffer.from(row.attributed_body).toString("base64") : null,
+    row.date_raw, row.is_from_me, row.handle_identifier, platformOf(row.handle_service), chatGuids(row)]),
+});
+
 export function rowToSessionRow(row) {
   const text = row.text && String(row.text).trim() ? String(row.text) : null;
   const body = text || parseAttributedBody(row.attributed_body) || "";
   return {
-    id: String(row.guid || ""),
+    id: String(row.guid || "").trim(),
     ts: macAbsoluteToIso(row.date_raw),
     body,
     platform: platformOf(row.handle_service),
-    thread_id: String(row.chat_guid || "unknown"),
-    thread_title: String(row.chat_display_name || ""),
+    // Ambiguous attribution is explicit and isolated. Choosing either chat
+    // would attach one fact to an arbitrary preceding conversation.
+    thread_id: chatGuids(row).length > 1 ? `ambiguous:${digest(String(row.guid || "").trim())}` : String(row.chat_guid || "unknown"),
+    thread_title: chatGuids(row).length > 1 ? "Ambiguous chat attribution" : String(row.chat_display_name || ""),
     direction: row.is_from_me ? "out" : "in",
     // No contact-name resolution exists in this connector. Inbound speakers
     // appear as their raw handle (a phone number or an email address); the
@@ -418,6 +442,59 @@ export function finishStaleSessions(sessionizer, {
   return out;
 }
 
+/** Older scan checkpoints are not delivery proof. Rebase them once against
+ * live stored conversation identities, then use the normal atomic checkpoint.
+ * A conversation is keyed by its FIRST message, so replay its whole local day:
+ * starting at its last row could split another thread into a duplicate session.
+ */
+async function reconcileStoredHistory(previous, { readStoredSourceIds, chatDbPath, openDb, groupingTimezone, reconcilePageSize }) {
+  if (!readStoredSourceIds || previous.stored_history_checked === true) return previous;
+  if (previous.last_rowid === 0) return { ...previous, stored_history_checked: true };
+  const opened = await openDb(chatDbPath);
+  try {
+    const high = opened.db.prepare("SELECT COALESCE(MAX(ROWID), 0) AS high_water FROM message").get().high_water;
+    // Keep the existing replaced-database/retention check; that is not a
+    // delivery mismatch and cannot authorize a speculative rewind.
+    if (high < previous.last_rowid && !previous.row_checks) return previous;
+    const stored = await readStoredSourceIds();
+    if (!(stored instanceof Set) || [...stored].some(id => typeof id !== "string" || !id)) {
+      throw new Error("stored Messages history is unverified");
+    }
+    const ids = [...stored];
+    const through = previous.stored_history_search_through ?? high;
+    const rows = stored.size ? opened.db.prepare(`SELECT ROWID AS rowid, guid, CAST(date AS REAL) AS date_raw
+      FROM message WHERE ROWID <= ? ORDER BY ROWID DESC LIMIT ?`).all(through, reconcilePageSize) : [];
+    const newest = rows.find(row => stored.has(row.guid));
+    if (!newest && rows.length === reconcilePageSize && rows.at(-1).rowid > 1) {
+      // Search progress is separate from the delivery watermark. Never hold
+      // the Brain's lease for a whole large history just to find its anchor.
+      return { ...previous, stored_history_search_through: rows.at(-1).rowid - 1,
+        capture_reconcile_rows: rows.length, capture_reconcile_high: high };
+    }
+    if (newest?.rowid >= previous.last_rowid) return { ...previous, stored_history_checked: true,
+      capture_reconcile_rows: rows.length };
+    let before = 0;
+    if (newest && macAbsoluteToIso(newest.date_raw)) {
+      const formatter = new Intl.DateTimeFormat("en-CA", { timeZone: groupingTimezone,
+        year: "numeric", month: "2-digit", day: "2-digit" });
+      const day = formatter.format(new Date(macAbsoluteToIso(newest.date_raw)));
+      // Bound boundary discovery too. An exceptionally busy day falls back to
+      // zero, still replayed in ordinary bounded capture pages.
+      const rows = opened.db.prepare(`SELECT ROWID AS rowid, CAST(date AS REAL) AS date_raw
+        FROM message WHERE ROWID <= ? ORDER BY ROWID DESC LIMIT ?`).all(newest.rowid, IMESSAGE_PAGE_SIZE + 1);
+      let earliest = newest.rowid, foundBoundary = false;
+      for (const row of rows) {
+        const ts = macAbsoluteToIso(row.date_raw);
+        if (ts && formatter.format(new Date(ts)) !== day) { foundBoundary = true; break; }
+        earliest = row.rowid;
+      }
+      if (foundBoundary || rows.length <= IMESSAGE_PAGE_SIZE) before = earliest - 1;
+    }
+    return { ...previous, last_rowid: before, sessionizer: [], stored_history_checked: true,
+      replay_source_ids: ids, capture_reconcile_rows: rows.length };
+  } finally { opened.close(); }
+}
+
 /**
  * One complete capture pass: read every page strictly after the watermark,
  * sessionize, send closed documents, persist. Returns honest counts so an
@@ -443,11 +520,38 @@ export async function captureOnce({
   reset = false,
   verifyLocalRange = false,
   onPage = () => {},
+  auditPageSize = 128,
+  readStoredSourceIds = null,
+  reconcilePageSize = IMESSAGE_PAGE_SIZE,
 } = {}) {
   if (!statePath) throw new Error("captureOnce requires a statePath");
   if (typeof sendEnvelopes !== "function") throw new Error("captureOnce requires a sendEnvelopes function");
+  if (!Number.isSafeInteger(reconcilePageSize) || reconcilePageSize < 1 || reconcilePageSize > IMESSAGE_PAGE_SIZE) {
+    throw new Error("capture reconciliation page size is invalid");
+  }
 
-  const state = reset ? FRESH_CAPTURE_STATE() : loadCaptureState(statePath, { strict: verifyLocalRange });
+  const previous = loadCaptureState(statePath, { strict: verifyLocalRange });
+  const state = reset ? { ...FRESH_CAPTURE_STATE(), ...(readStoredSourceIds ? { stored_history_checked: true } : {}) }
+    : flushOnly ? previous : await reconcileStoredHistory(previous,
+    { readStoredSourceIds, chatDbPath, openDb, groupingTimezone, reconcilePageSize });
+  const reconciling = state.stored_history_checked !== true && state.stored_history_search_through !== undefined;
+  const replayStarts = new Set(state.replay_source_ids || []);
+  const checks = structuredClone(state.row_checks || {});
+  const pending = structuredClone(state.pending_rows || {});
+  const historyGaps = structuredClone(previous.history_gaps || {});
+  const refused = new Set(previous.refused_documents || []);
+  // A replay can prove the CURRENT local database. It cannot prove that old
+  // remotely stored sessions, deletions or changed history were reconciled.
+  // Preserve those holds across --reset; no automatic reset or remote removal.
+  const legacyUnverified = previous.legacy_history_unverified === true ||
+    (previous.last_rowid > 0 && (!previous.row_checks || reset));
+  const legacyCheckpoint = previous.legacy_checkpoint || (legacyUnverified && previous.last_rowid > 0 ? {
+    last_rowid: previous.last_rowid,
+    ...(previous.anchor ? { anchor: structuredClone(previous.anchor) } : {}),
+    ...(previous.prefix ? { prefix: structuredClone(previous.prefix) } : {}),
+  } : null);
+  let auditCursor = state.audit_cursor || 0;
+  let auditPending = false;
   const sessionizer = new MessageSessionizer({
     ownerLabel,
     groupingTimezone,
@@ -476,6 +580,12 @@ export async function captureOnce({
     first_delivered_at: null,
     delivered_through: null,
     dry_run: dryRun,
+    pending_rows: 0,
+    history_gaps: 0,
+    history: "verified",
+    refused_documents: 0,
+    audit_rows: 0,
+    reconciliation_rows: state.capture_reconcile_rows ?? 0,
   };
 
   const dispatch = async (envelopes) => {
@@ -484,7 +594,12 @@ export async function captureOnce({
       counts.documents_would_send += envelopes.length;
       return;
     }
-    await sendEnvelopes(envelopes);
+    const annotated = envelopes.map(envelope => envelope.metadata?.thread_id?.startsWith("ambiguous:")
+      ? { ...envelope, content: `${envelope.content}\n\nChat attribution is ambiguous; this message is represented once.`,
+        metadata: { ...envelope.metadata, chat_attribution: "ambiguous" } } : envelope);
+    const receipt = await sendEnvelopes(annotated);
+    for (const id of receipt?.refusedSourceIds || []) refused.add(id);
+    for (const id of receipt?.acceptedSourceIds || []) refused.delete(id);
     counts.documents_sent += envelopes.length;
   };
   // Delivery bookkeeping for the two counts above. `pushedThrough` is the
@@ -507,11 +622,28 @@ export async function captureOnce({
     if (!deliveredThrough) counts.first_delivered_at = null;
   };
 
+  const settleGaps = () => {
+    counts.pending_rows = Object.keys(pending).length;
+    counts.history_gaps = Object.keys(historyGaps).length;
+    counts.refused_documents = refused.size;
+    counts.history = legacyUnverified ? "legacy_unverified" : counts.history_gaps ? "changed" : auditPending ? "checking" : "verified";
+    counts.history_pending = legacyUnverified || auditPending;
+    counts.withheld = counts.pending_rows + counts.history_gaps + refused.size;
+    counts.history_held = counts.withheld > 0 || counts.history_pending;
+  };
   const persist = () => {
+    settleGaps();
     if (dryRun) return;
     saveCaptureState(statePath, {
       version: 1,
+      row_checks: checks, pending_rows: pending, history_gaps: historyGaps,
+      refused_documents: [...refused], legacy_history_unverified: legacyUnverified,
+      ...(legacyCheckpoint ? { legacy_checkpoint: legacyCheckpoint } : {}),
+      audit_cursor: auditCursor,
       last_rowid: counts.watermark,
+      ...(state.stored_history_checked ? { stored_history_checked: true } : {}),
+      ...(reconciling ? { stored_history_search_through: state.stored_history_search_through } : {}),
+      ...(!counts.caught_up && replayStarts.size ? { replay_source_ids: [...replayStarts] } : {}),
       sessionizer: sessionizer.snapshot(),
       updated_at: new Date(now()).toISOString(),
     });
@@ -525,13 +657,57 @@ export async function captureOnce({
     return counts;
   }
 
+  if (reconciling) {
+    counts.high_water = state.capture_reconcile_high;
+    counts.sessions_open = sessionizer.active.size;
+    persist();
+    return counts;
+  }
+
   const opened = await openDb(chatDbPath);
   try {
     if (verifyLocalRange) {
       counts.high_water = opened.db.prepare("SELECT COALESCE(MAX(ROWID), 0) AS high_water FROM message").get().high_water;
-      if (!Number.isSafeInteger(counts.high_water) || counts.high_water < counts.started_watermark) {
+      if (!Number.isSafeInteger(counts.high_water) || (counts.high_water < counts.started_watermark && !state.row_checks)) {
         throw Object.assign(new Error("capture history is unverified"), { reason: "history_rewind" });
       }
+      // Retention can remove the newest row. Never rewind the scan checkpoint.
+      // Its missing/changed evidence is audited separately from new progress.
+      counts.high_water = Math.max(counts.high_water, counts.started_watermark);
+    }
+    // A bounded audit reads pages before any network send. It never keeps a
+    // SQLite read transaction open while waiting for the Brain. Large histories
+    // stay visibly under review until the audit reaches the prior checkpoint.
+    const oldRows = Object.keys(checks).map(Number).sort((a, b) => a - b);
+    const auditRows = oldRows.filter(rowid => rowid > auditCursor).slice(0, auditPageSize);
+    for (const rowid of auditRows) {
+      const raw = fetchMessagesSince(opened.db, rowid - 1, 1)[0];
+      counts.audit_rows++;
+      if (!raw || raw.rowid !== rowid || rowCheck(raw).digest !== checks[rowid].digest) {
+        historyGaps[rowid] = true;
+        // A reused ROWID with a new GUID is new evidence, not the old message.
+        if (raw?.rowid === rowid && rowCheck(raw).id !== checks[rowid].id &&
+            !Object.values(checks).some(check => check.id === rowCheck(raw).id)) pending[rowid] = "reused_rowid";
+      }
+      auditCursor = rowid;
+    }
+    auditPending = oldRows.some(rowid => rowid > auditCursor);
+    if (!auditPending) auditCursor = 0;
+
+    // Bad rows live in a durable side queue rather than holding every newer
+    // page. Recheck from the real database; never guess a date or identity.
+    for (const rowid of Object.keys(pending).map(Number).sort((a,b) => a-b).slice(0, auditPageSize)) {
+      const raw = fetchMessagesSince(opened.db, rowid - 1, 1)[0];
+      if (!raw || raw.rowid !== rowid) continue;
+      const row = rowToSessionRow(raw);
+      if (!row.id || !row.ts) continue;
+      if (messageRowDisposition(row) === "represented") {
+        const retry = new MessageSessionizer({ ownerLabel, groupingTimezone });
+        retry.push(row);
+        await dispatch(retry.finish());
+      }
+      checks[rowid] = rowCheck(raw);
+      delete pending[rowid];
     }
     let remaining = maxRows;
     for (;;) {
@@ -558,8 +734,9 @@ export async function captureOnce({
           if (!counts.first_row_at || Date.parse(row.ts) < Date.parse(counts.first_row_at)) counts.first_row_at = row.ts;
           if (!counts.last_row_at || Date.parse(row.ts) > Date.parse(counts.last_row_at)) counts.last_row_at = row.ts;
         }
-        if (!row.id) { counts.rows_skipped.no_guid++; continue; }
-        if (!row.ts) { counts.rows_skipped.no_timestamp++; continue; }
+        if (!row.id) { counts.rows_skipped.no_guid++; pending[raw.rowid] = "no_guid"; continue; }
+        if (!row.ts) { counts.rows_skipped.no_timestamp++; pending[raw.rowid] = "no_timestamp"; continue; }
+        checks[raw.rowid] = rowCheck(raw);
         if (!row.body) {
           // Tapbacks, attachment-only rows and undecodable bodies land here.
           // They are counted, not silently dropped, so "why is this thread
@@ -587,6 +764,15 @@ export async function captureOnce({
         // no delivered bound rather than a guessed one.
         const key = messageThreadKey(row);
         const deliveredBefore = pushedThrough;
+        // Earlier manual flushes or quiet ticks may have closed a session
+        // inside this day. Preserve every stored start during recovery so a
+        // replay cannot merge that document into its predecessor.
+        const active = sessionizer.active.get(key);
+        if (replayStarts.has(row.id) && active && active.first_id !== row.id) {
+          const envelope = sessionEnvelope(active);
+          if (envelope) closed.push(envelope);
+          sessionizer.active.delete(key);
+        }
         closed.push(...sessionizer.push(row));
         if (sessionizer.active.get(key)?.first_id === row.id) {
           sessionOpenedAfter.set(key, deliveredBefore);
@@ -618,6 +804,8 @@ export async function captureOnce({
     await dispatch(stale);
     counts.sessions_open = sessionizer.active.size;
     settleDeliveredRange();
+    settleGaps();
+    if (counts.history_held) { counts.delivered_through = null; counts.first_delivered_at = null; }
     persist();
     return counts;
   } finally {

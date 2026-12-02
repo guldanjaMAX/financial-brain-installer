@@ -82,3 +82,25 @@ body {
   line-height: 1.65;
   margin-top: 0.65rem;
 }
+
+.owner-settings {
+  --color-ink: #17233a;
+  --color-ink-soft: #506078;
+  --color-paper: #f6f8fc;
+  --color-line: #dce3ee;
+  --color-line-strong: #b9c7e2;
+  --color-accent: #304dc9;
+  --color-accent-soft: #eff3ff;
+  --color-good: #176246;
+  --color-good-bg: #eaf7ef;
+  --color-act: #815000;
+  --color-act-bg: #fff5df;
+  background: white;
+  color: var(--color-ink);
+}
+
+.owner-settings .page-title {
+  font-size: clamp(2.25rem, 4vw, 3.25rem);
+  font-weight: 700;
+  letter-spacing: -0.055em;
+}

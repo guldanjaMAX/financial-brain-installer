@@ -1,3 +1,4 @@
+import { simpleFinHistoryCoverageSql } from './simplefin-ledger.js';
 import { moneyMinorSql } from './money-format.js';
 import { MONEY_KIND_DOUBTS } from './clean-money-evidence.js';
 import { coverageInPeriod } from './clean-money-period.js';
@@ -23,7 +24,8 @@ const validCoverage = `c.coverage_status='complete' AND c.basis_state='confirmed
   AND c.covered_from IS NOT NULL AND c.covered_to IS NOT NULL
   AND date(c.covered_from,'+0 days')=c.covered_from AND date(c.covered_to,'+0 days')=c.covered_to
   AND c.covered_from<=c.covered_to
-  AND COALESCE(c.basis_note,'') NOT LIKE 'Read from a bank export covering %'`;
+  AND COALESCE(c.basis_note,'') NOT LIKE 'Read from a bank export covering %'
+  AND ${simpleFinHistoryCoverageSql()}`;
 
 // Remove only locator/channel syntax; digit boundaries and the entire directed
 // shape are checked below. A bare amount or a longer account number is no proof.
@@ -351,7 +353,15 @@ const snapshotSelections = [snapshotRows('rows','mq_rows',ROW_FIELDS),
     ['tenant_id','account_slug','account','pending_on','posted_on','amount_minor','direction','currency','side','entity','account_identity']),
   snapshotRows('pending','mq_pending',['id','tenant_id','account_slug','posted_on','amount_minor','direction','currency']),
   `SELECT 'quality' AS snapshot_kind,json_object('tenant_id',tenant_id,'account_slug',account_slug,'posted_on',posted_on,'currency',currency,'direction',direction,'amount_minor',sum(amount_minor),'unreadable_rows',count(*)) AS value,NULL AS value2 FROM mq_posted WHERE amount_minor IS NULL OR direction IS NULL OR date(posted_on,'+0 days') IS NOT posted_on OR posted_on IS NULL GROUP BY tenant_id,account_slug,posted_on,currency,direction`,
-  `SELECT CASE WHEN kept THEN 'conflicts' ELSE 'excluded' END AS snapshot_kind,json_object('tenant_id',tenant_id,'account_slug',account_slug,'posted_on',posted_on,'currency',currency,'direction',direction,'reason',reason,'row_count',count(*),'amount_minor',sum(amount_minor)) AS value,NULL AS value2 FROM mq_row_status WHERE reason IS NOT NULL GROUP BY tenant_id,account_slug,posted_on,currency,direction,reason,kept`];
+  `SELECT CASE WHEN kept THEN 'conflicts' ELSE 'excluded' END AS snapshot_kind,json_object('tenant_id',tenant_id,'account_slug',account_slug,'posted_on',posted_on,'currency',currency,'direction',direction,'reason',reason,'row_count',count(*),'amount_minor',sum(amount_minor)) AS value,NULL AS value2 FROM mq_row_status WHERE reason IS NOT NULL GROUP BY tenant_id,account_slug,posted_on,currency,direction,reason,kept`,
+  `SELECT 'excluded' AS snapshot_kind,json_object('tenant_id',t.tenant_id,'account_slug',t.account_slug,
+    'posted_on',t.posted_on,'currency',t.currency,'direction',t.direction,
+    'reason',CASE WHEN t.removed_at IS NOT NULL THEN 'removed' ELSE 'superseded' END,
+    'row_count',count(*),'amount_minor',sum(t.amount_minor)) AS value,NULL AS value2
+    FROM main.fin_transactions t JOIN mq_accounts a ON a.tenant_id=t.tenant_id AND a.account_slug=t.account_slug
+    WHERE t.pending=0 AND (t.removed_at IS NOT NULL OR t.superseded_by_id IS NOT NULL)
+    GROUP BY t.tenant_id,t.account_slug,t.posted_on,t.currency,t.direction,
+      CASE WHEN t.removed_at IS NOT NULL THEN 'removed' ELSE 'superseded' END`];
 // D1 limits each compound chain to five terms, including this fixed inventory.
 export const CLEAN_MONEY_SNAPSHOT_SQL = Array.from({length:Math.ceil(snapshotSelections.length/5)},(_,index) =>
   'SELECT * FROM (' + snapshotSelections.slice(index*5,index*5+5).join(' UNION ALL ') + ')').join(' UNION ALL ');

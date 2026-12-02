@@ -1,6 +1,6 @@
 import { currentPartsFixture } from './helpers/current-sync-fixture.mjs';
 import assert from 'node:assert/strict';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -305,8 +305,11 @@ async function gmailCase(arm, expected) {
   const full = fullArms.has(arm);
   const since = ['full-date-floor', 'incremental-date-floor'].includes(arm) ? '2026-11-01' : null;
   let providerCalls = 0, listCalls = 0, itemCalls = 0, subjectLookups = 0, tombstones = 0, guardRefused = false;
-  let providerFailures = 0;
-  const providerRejection = status => { providerFailures++; return Response.json(providerFailure, { status }); };
+  let providerFailures = 0, controlPolicyReads = 0, quotaPauses = 0;
+  const providerRejection = (status, reason, headers) => {
+    providerFailures++;
+    return Response.json({ error: { ...providerFailure.error, ...(reason ? { errors: [{ reason }] } : {}) } }, { status, headers });
+  };
   let sourcePlanCalls = 0, lastQuery = null, witnessMode = false, witnessCalls = 0, witness = null;
   if (arm === 'preview-error') fixture.previewControl.error = new Error(providerFailure.error.message);
   if (arm === 'preview-invalid') fixture.previewControl.invalid = true;
@@ -369,7 +372,14 @@ async function gmailCase(arm, expected) {
     const messageId = path.split('/').at(-1);
     if (!witnessMode && messageId === targetId) subjectLookups++;
     if (arm === 'item-404') return Response.json({ error: { message: 'Synthetic missing item' } }, { status: 404 });
-    if (messageId !== targetId) return Response.json({ id: messageId, labelIds: ['INBOX'], internalDate: String(NOW), raw: shortBody });
+    if (arm === 'all-items-503') return providerRejection(503);
+    if (messageId !== targetId) {
+      if (['minimal', 'metadata'].includes(url.searchParams.get('format'))) controlPolicyReads++;
+      return Response.json({ id: messageId, labelIds: ['INBOX'], internalDate: String(NOW), raw: shortBody });
+    }
+    if (arm === 'item-auth-401') return providerRejection(401, 'authError');
+    if (arm === 'item-quota-429') return providerRejection(429, 'rateLimitExceeded', { 'Retry-After': '600' });
+    if (arm === 'item-permission-403') return providerRejection(403, 'insufficientPermissions');
     if (['item-403', 'item-410', 'item-503'].includes(arm)) return providerRejection(Number(arm.slice(-3)));
     if (arm === 'missing-labels') return Response.json({ id: messageId });
     if (['incremental-label-exclusion', 'full-label-exclusion', 'expired-history-label-exclusion'].includes(arm)) return Response.json({ id: messageId, labelIds: ['CATEGORY_PROMOTIONS'] });
@@ -414,6 +424,7 @@ async function gmailCase(arm, expected) {
   }, 'cmdIngestRemote');
   const options = {
     gmail: adapter, readCurrentIngestParts: parts.read, ingestNowMs: () => NOW,
+    gmailQuotaSleep: async () => {}, gmailQuotaRandom: () => 0,
     launchctl,
     withSourceIngestLock: async (_options, task) => task({ assertOwned: () => { lockChecks++; } }),
     resolveBaseUrl: async () => 'https://fixture.invalid', resolveAdminKey: () => readFileSync(keyFile, 'utf8'),
@@ -447,6 +458,11 @@ async function gmailCase(arm, expected) {
       assert.ok(subjectLookups - lookupsBefore <= 2,
         'each reached Gmail window bounds the current identity to metadata plus body');
       completedWindows++;
+      if (outcome.gmail_quota_paused) {
+        assert.equal(arm, 'item-quota-429', 'only the explicit quota control may pause this harness');
+        quotaPauses++;
+        break;
+      }
       if (!outcome.more_history || fixture.state.gmail_retry) break;
       if (window === 31) throw new Error('fixture continuation did not make progress');
     }
@@ -473,6 +489,32 @@ async function gmailCase(arm, expected) {
   const publicOutput = [...output, commandFailure?.ownerMessage || commandFailure?.message || '', JSON.stringify(receipts)].join('\n');
   assert.equal(publicOutput.includes(secret), false, 'no key reaches any command output or receipt');
   assert.equal(publicOutput.includes(providerText), false, 'provider free text never reaches output or receipts');
+  if (expected === 'set-aside') {
+    assert.ok(providerFailures > 0, 'the exact message read fault was reached');
+    assert.ok(controlPolicyReads > 0, 'isolation required a successful independent read of the same operation');
+    assert.equal(commandFailure, null);
+    const hash = createHash('sha256').update(targetId).digest('hex');
+    const record = fixture.state.gmail_set_aside?.[hash];
+    assert.ok(record, 'the failed identity has a durable set-aside record');
+    assert.equal(record.failure_class, arm === 'item-503' ? 'provider_5xx' : 'provider_4xx');
+    assert.ok(record.attempt_count >= 1);
+    assert.ok(fixture.stored.has(`gmail:${targetId}`), 'a read failure never deletes the accepted document');
+    assert.equal(fixture.saved(), null, 'a read failure never becomes a removal plan');
+    assert.equal(receipts.at(-1).status, 'ready');
+    assert.equal(receipts.at(-1).provider_check_complete, true);
+    assert.equal(receipts.at(-1).complete_sweep, false, 'set-aside mail cannot certify complete coverage');
+    assert.equal(receipts.at(-1).gmail_set_aside[record.failure_class], 1, 'the receipt keeps the failure reason visible');
+  }
+  if (expected === 'quota-paused') {
+    assert.equal(providerFailures, 1, 'a Retry-After beyond the wait budget reaches the quota decision once');
+    assert.equal(quotaPauses, 1, 'the real command returns its explicit quota pause');
+    assert.equal(commandFailure, null, 'quota uses the existing resumable pause');
+    assert.equal(fixture.state.history_id, 'fixture-history-before', 'quota cannot advance past unread mail');
+    assert.ok(fixture.state.gmail_batch_window.remaining_ids.includes(targetId));
+    assert.equal(fixture.state.gmail_set_aside, undefined, 'quota is never a message-specific isolation');
+    assert.equal(fixture.saved(), null);
+    assert.match(output.join('\n'), /Google asked us to slow down/);
+  }
   if (expected === 'error') {
     assert.ok(providerFailures > 0 || guardRefused || fixture.counters.preview > 0,
       'the injected provider fault, limit guard or failed preview was reached');
@@ -482,12 +524,13 @@ async function gmailCase(arm, expected) {
     assert.equal(commandFailure.ownerMessage, commandFailure.message, 'the CLI renders the fixed public message');
     const providerStatus = {
       'item-403': 403, 'item-410': 410, 'item-503': 503,
+      'item-auth-401': 401, 'item-permission-403': 403, 'all-items-503': 503,
       'full-page-error': 503, 'incremental-page-error': 503,
       'full-permission-403': 403, 'full-provider-503': 503, 'full-profile-error': 503,
     }[arm];
     assert.equal(commandFailure.supportCode, 'INGEST_FAILED');
     if (providerStatus) {
-      const issue = { 403: 'REMOTE_PERMISSION_DENIED', 503: 'REMOTE_UNAVAILABLE' }[providerStatus] || 'INGEST_FAILED';
+      const issue = { 401: 'AUTH_EXPIRED', 403: 'REMOTE_PERMISSION_DENIED', 429: 'RATE_LIMITED', 503: 'REMOTE_UNAVAILABLE' }[providerStatus] || 'INGEST_FAILED';
       assert.deepEqual({ ...commandFailure.sourceCause }, { issue_code: issue, http_status: providerStatus }, arm);
     }
     if (arm.startsWith('preview-')) {
@@ -590,7 +633,11 @@ if (!process.argv[2] || process.argv[2] === 'gmail') for (const [arm, expected] 
   ['full-missing-page-token', 'retained'], ['expired-history-label-exclusion', 'reviewed'],
   ['incremental-label-exclusion', 'reviewed'], ['incremental-date-floor', 'reviewed'],
   ['full-empty-body', 'retained'], ['incremental-empty-body', 'retained'], ['missing-labels', 'retained'],
-  ['item-403', 'error'], ['item-410', 'error'], ['item-503', 'error'],
+  // Isolated item failures retain data and record their reason. Connector-wide
+  // failures still throw, including a 5xx without an independent good read.
+  // Quota keeps the existing bounded pause with its unread cursor pinned.
+  ['item-403', 'set-aside'], ['item-410', 'set-aside'], ['item-503', 'set-aside'],
+  ['item-auth-401', 'error'], ['item-quota-429', 'quota-paused'], ['item-permission-403', 'error'], ['all-items-503', 'error'],
   ['preview-error', 'error'], ['preview-invalid', 'error'],
   ['full-limited', 'error'], ['full-page-error', 'error'], ['incremental-page-error', 'error'],
   ['full-malformed-page', 'error'], ['full-permission-403', 'error'], ['full-provider-503', 'error'],

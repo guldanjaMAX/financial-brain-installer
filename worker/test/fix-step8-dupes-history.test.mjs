@@ -75,7 +75,8 @@ for(const variant of ['same source repeats','different masks','different currenc
 });
 
 test('fold: equal postings repeated inside one account keep a flat review cost; a copy in another account record follows dollar share',async t=>{
-  const f=book(t);f.acct('a');f.acct('b',{mask:'2222',provider:'simplefin'});
+  // Isolate duplicate-review cost from the independent SimpleFIN history ceiling.
+  const f=book(t);f.acct('a');f.acct('b',{mask:'2222',provider:'plaid'});
   f.tx('a1','a','2026-10-07',450);f.tx('a2','a','2026-10-07',450);
   const repeat=await f.ask();assert.equal(repeat.rows[0].minor,900);
   assert.equal(repeat.evidence.accounts.find(a=>a.account_slug==='a').same_account_repeat_minor,450);
@@ -126,7 +127,7 @@ for(const proof of ['opened_on','opening deposit','simplefin certified'])test(`B
   if(proof==='simplefin certified')f.run("UPDATE fin_account_coverage SET basis_note='Owner reviewed complete statement history.'");
   if(proof==='opening deposit')f.run("INSERT INTO bank_feed_backfill(item_ref,requested_days,state,queued_at,finished_at,provider_history_state) VALUES ('a',730,'complete','2026-11-12T08:00:00Z','2026-11-12T08:30:00Z','HISTORICAL_UPDATE_COMPLETE')");
   const r=await f.ask("SELECT COALESCE(SUM(expense_minor),0) AS minor FROM txn WHERE posted_on BETWEEN '2026-06-01' AND '2026-06-30'",{period_from:'2026-06-01',period_to:'2026-06-30'});assert.equal(r.rows[0].minor,0);
-  if(proof==='simplefin certified'){assert.equal(r.confidence.level,'High');return;}
+  if(proof==='simplefin certified'){assert.equal(r.confidence.percent,30);assert.equal(r.evidence.accounts[0].coverage_verified,false);assert.match(r.confidence_text,/without confirmed complete coverage/);return;}
   // Candidate 4 review fix (audit b:B03): June lies wholly before the proved
   // account start, so no recorded account covers it and $0 is not proved.
   // 0.4.28 history proof no longer treats an opening-deposit memo as an opening date.
@@ -160,7 +161,7 @@ test('B17 SimpleFIN zero pending means not collected and unknown below High',asy
   const f=book(t);f.acct('a',{provider:'simplefin'});f.tx('posted','a','2026-10-03',10000,'outflow','SUPPLIER PURCHASE',{source_provider:'plaid'});
   const r=await f.ask('SELECT pending_rows,pending_out_minor,pending_collection FROM coverage');assert.equal(r.rows[0].pending_rows,null);assert.equal(r.rows[0].pending_out_minor,null);assert.equal(r.rows[0].pending_collection,'not_collected');assert.equal(r.evidence.accounts[0].pending.outflow_minor,null);assert.equal(r.evidence.accounts[0].pending.amount_known,false);assert.ok(r.confidence.percent<90);assert.match(r.confidence.reasons.join(' '),/pending not collected.*amount unknown/i);assert.ok(r.confidence.missing.length);
   // 0.4.28 party proof lowers this payee-less spending control independently of pending collection.
-  assert.equal((await f.ask()).confidence.percent,89,'unresolved party is below High');
+  const posted=await f.ask();assert.equal(posted.rows[0].minor,10000);assert.equal(posted.confidence.percent,60,'unverified gross history is below High independently of pending');assert.equal(posted.evidence.accounts[0].coverage_verified,false);
 });
 
 test('B18 per-side bank cash flow retains cross-side transfers and excludes liability postings',async t=>{

@@ -6,6 +6,10 @@ import { createInterface } from "node:readline";
 import { spawn } from "node:child_process";
 import { windowsFileChildEnvironment } from "./operations/current-user-file.mjs";
 import { previewSupportJournal, readSupportScratch, supportScratchDirectory, writeSupportScratch } from "./support-journal.mjs";
+import { gmailSetAsideFields, gmailSetAsideOwnerCopy, normalizeGmailSetAside } from "./worker/src/lib/source-receipt.js";
+
+import { buildHelpDiagnostics, completeHelpSummary, HELP_PASSED, isHelpDiagnosticLine } from "./help-diagnostics.mjs";
+import { buildHelpEvidence, completeHelpEvidence, validHelpEvidence, boundHelpEvidence, omitHelpEvidenceDetail } from "./help-evidence.mjs";
 
 const ENDPOINT = "https://financialbrain.ai/api/help-intake";
 const ADDRESS = "help@financialbrain.ai";
@@ -14,8 +18,8 @@ const VERSION = /^\d{1,3}\.\d{1,3}\.\d{1,3}(?:-(?:alpha|beta|rc)\.\d{1,3})?$/u;
 const REFERENCE = /^FB-(?:[A-F0-9]{4}-){3}[A-F0-9]{4}$/u;
 const SNAPSHOT = /^help-[0-9a-f]{32}\.json$/u;
 const TTL = 600_000;
-const MAX_BODY = 12_000;
-const MAX_ENVELOPE = 26_000;
+const MAX_BODY = 23_000;
+const MAX_ENVELOPE = 50_000;
 const QUESTION = "Send this to the Financial Brain team?";
 const KEPT = "Kept on this computer. Nothing was sent.";
 const CHANGED = "The note changed. Please review the current note before sending.";
@@ -33,11 +37,97 @@ const REFRESH = "The daily refresh needs attention.";
 const CONNECTION = "The connection needs review. Help is still needed.";
 const FIGURE = "A figure needs review. No financial records are included in this note.";
 const INCOMPLETE = "The check did not finish. Help is still needed.";
+const UNAVAILABLE = "The checkup result is unavailable. Help is still needed.";
 const EMPTY = "No recent issue note is available. Help is still needed.";
 const GENERIC = "An issue needs review.";
-const PHRASES = new Set([REFRESH, CONNECTION, FIGURE, INCOMPLETE, EMPTY, GENERIC]);
+const PHRASES = new Set([REFRESH, CONNECTION, FIGURE, INCOMPLETE, UNAVAILABLE, EMPTY, GENERIC]);
+// Only fixed product labels and status words can leave the local doctor result.
+// Details, fixes, source names and error text never enter this projection.
+const CHECK_NAMES = new Set([
+  "Node", "Install drive", "Install session", "wrangler", "Network", "wrangler login",
+  "Cloudflare:", "Cloudflare token", "Cloudflare credential", "Cloudflare plan:", "Vectorize",
+  "Answer model", "Claude Code", "Codex", "Windows credential protection", "Google connection",
+  "upgrade state", "Anthropic Worker key", "migration checksums", "Bank feed", "priority slice", "Other check",
+]);
+const CHECK_STATES = new Set(["ok", "warn", "fail"]);
+const SOURCE_KINDS = new Set([
+  "upload", "drive", "message", "email", "gmail", "imap", "calendar", "folder", "outlook",
+  "imessage", "whatsapp", "iphone-backup", "zoom", "plaid", "simplefin", "bank_feed",
+  "quickbooks", "custom_api", "dropbox", "box", "hubspot", "microsoft", "notion", "obsidian", "slack", "Other source",
+]);
+const SOURCE_STATES = new Set(["ok", "never_synced", "stale", "broken", "review", "indexing", "manual", "unscheduled", "unknown"]);
+const COMPLETE = "The checkup completed. Help is still requested.";
+const ATTENTION = "The checkup completed and found items needing attention. Help is still needed.";
+const CHECKUP_PHRASES = new Set([COMPLETE, HELP_PASSED, ATTENTION, INCOMPLETE]);
+const CHECKUP_FILE = /^doctor-(\d{13})-[0-9a-f]{32}\.json$/u;
+const CHECKUP_LINES = new Set([
+  ...[...CHECK_NAMES].flatMap(name => [...CHECK_STATES].map(state => `Check ${name}: ${state}`)),
+  ...[...SOURCE_KINDS].flatMap(kind => [...SOURCE_STATES].map(state => `Source ${kind}: ${state}`)),
+  "Source freshness: unknown", "Source freshness: none",
+]);
+const validSummary = summary => typeof summary === "string" && summary.length <= 4000 &&
+  summary.split("\n").every(line => PHRASES.has(line) || CHECKUP_PHRASES.has(line) || CHECKUP_LINES.has(line) || isHelpDiagnosticLine(line) || validGmailHelpLine(line));
+
+/** Immutable, short-lived local receipts, separate from the issue journal. */
+export function recordHelpCheckup(checkup, { temp = tmpdir(), now = Date.now, random = randomBytes, receiptPath } = {}) {
+  const root = scratchRoot(temp);
+  const path = receiptPath ?? join(root, `doctor-${now()}-${random(16).toString("hex")}.json`);
+  const match = CHECKUP_FILE.exec(basename(path));
+  if (!match || resolve(path) !== join(root, basename(path)) || !VERSION.test(checkup.productVersion)) {
+    throw new Error("Invalid checkup receipt");
+  }
+  const record = JSON.stringify({ format_version: 1, checked_at: Number(match[1]),
+    product_version: checkup.productVersion, summary: buildHelpDiagnostics(checkup, Number(match[1])),
+    diagnostics: buildHelpEvidence(checkup, Number(match[1])) });
+  writeSupportScratch(path + (receiptPath ? ".done" : ""), record);
+  return path;
+}
+
+function readHelpCheckup({ temp, now, productVersion }) {
+  const root = scratchRoot(temp);
+  const receipts = readdirSync(root).filter(name => CHECKUP_FILE.test(name)).sort();
+  const latest = receipts.at(-1);
+  if (!latest) return undefined;
+  // Random IDs are not an ordering signal. If the newest start times tie,
+  // neither result can be certified as the latest observation.
+  if (receipts.length > 1 && CHECKUP_FILE.exec(receipts.at(-2))[1] === CHECKUP_FILE.exec(latest)[1]) {
+    throw Object.assign(new Error("Unavailable checkup receipt"), { code: "AMBIGUOUS_RUN_ORDER" });
+  }
+  const path = join(root, latest);
+  const completedPath = path + ".done";
+  // Choose the latest started run, even if it stopped or its receipt is invalid.
+  // Never fall back to an earlier green run after a newer interrupted check.
+  const decode = path => {
+    const record = JSON.parse(readSupportScratch(path, MAX_ENVELOPE));
+    if (Number.isSafeInteger(record.checked_at) && now() < record.checked_at) throw Object.assign(new Error("Unavailable checkup receipt"), { code: "CHECKUP_CLOCK_INVALID" });
+    if (Number.isSafeInteger(record.checked_at) && now() >= record.checked_at + TTL) throw Object.assign(new Error("Unavailable checkup receipt"), { code: "CHECKUP_EXPIRED" });
+    if (record.product_version !== productVersion) throw Object.assign(new Error("Unavailable checkup receipt"), { code: "CHECKUP_VERSION_MISMATCH" });
+    if (!["checked_at,format_version,product_version,summary", "checked_at,diagnostics,format_version,product_version,summary"].includes(Object.keys(record).sort().join(",")) ||
+        record.format_version !== 1 || !Number.isSafeInteger(record.checked_at) ||
+        record.checked_at !== Number(CHECKUP_FILE.exec(latest)[1]) ||
+        now() < record.checked_at || now() >= record.checked_at + TTL ||
+        record.product_version !== productVersion || !validSummary(record.summary) ||
+        !CHECKUP_PHRASES.has(record.summary.split("\n")[0]) ||
+        (Object.hasOwn(record, "diagnostics") && !validHelpEvidence(record.diagnostics))) throw new Error("Unavailable checkup receipt");
+    return record;
+  };
+  const started = decode(path);
+  const record = lstatSync(completedPath, { throwIfNoEntry: false }) ? decode(completedPath) : started;
+  return { summary: record.summary, diagnostics: record.diagnostics };
+}
+
 const CONNECTION_CHECKS = new Set(["network", "cloudflare-sign-in", "google-connection", "bank-feed-redirect"]);
 const CREDENTIAL_INDICATOR = /(?:password|passcode|\bPIN\b|secret|sign[ -]?in code|recovery code|authorization|bearer|credential|(?:api|admin|access|private)[ _-]?key|token)/iu;
+
+function validGmailHelpLine(line) {
+  const match = /^Gmail has ([1-9]\d{0,15}) set aside \(([a-z0-9_, ]+)\)\.$/.exec(line);
+  if (!match) return false;
+  const codes = match[2].split(", ");
+  const count = Number(match[1]);
+  const summary = normalizeGmailSetAside(Object.fromEntries(codes.map(code => [code, 1])));
+  return Number.isSafeInteger(count) && summary?.count === codes.length &&
+    count >= codes.length && Object.keys(summary.reasons).join(", ") === match[2];
+}
 
 export function summarizeHelpJournal(content, diagnosisFailed) {
   if (diagnosisFailed) return INCOMPLETE;
@@ -48,7 +138,7 @@ export function summarizeHelpJournal(content, diagnosisFailed) {
     if (event.command === "schedule" || event.source === "scheduler") return REFRESH;
     if (event.error_code === "AUTH_REQUIRED" || CONNECTION_CHECKS.has(event.doctor_check)) return CONNECTION;
     if (event.command === "financial-picture") return FIGURE;
-    if (event.command === "doctor") return INCOMPLETE;
+    if (event.command === "doctor") return UNAVAILABLE;
     return GENERIC;
   }))].join("\n");
 }
@@ -75,17 +165,18 @@ function direct(payload) {
 }
 
 function validate(payload, manual = false) {
-  const { schema_version, product_version, platform, reference_id, summary, reply_to, note } = payload;
+  const { schema_version, product_version, platform, reference_id, summary, reply_to, note, diagnostics } = payload;
   const keys = ["schema_version", "product_version", "platform", "reference_id", "summary", "reply_to"];
   if (!keys.every((key) => Object.hasOwn(payload, key)) ||
-      Object.keys(payload).some((key) => !keys.includes(key) && key !== "note") ||
+      Object.keys(payload).some((key) => !keys.includes(key) && key !== "note" && key !== "diagnostics") ||
       schema_version !== 1 || typeof product_version !== "string" ||
       typeof platform !== "string" || (!manual && !direct(payload)) ||
       (manual && (!/^[a-z0-9.-]{1,32}$/iu.test(product_version) || !/^[a-z0-9]{1,16}$/u.test(platform))) ||
       typeof reference_id !== "string" || !REFERENCE.test(reference_id) ||
       typeof summary !== "string" || summary.length > 4000 ||
-      !summary.split("\n").every((line) => PHRASES.has(line)) || !safeText(summary) ||
+      !validSummary(summary) ||
       !validReply(reply_to) ||
+      (Object.hasOwn(payload, "diagnostics") && !validHelpEvidence(diagnostics)) ||
       (Object.hasOwn(payload, "note") && (typeof note !== "string" || note.length > 1000 || !safeText(note))) ||
       Buffer.byteLength(JSON.stringify(payload)) > MAX_BODY) throw new Error("Invalid help payload");
 }
@@ -101,6 +192,7 @@ export function renderHelpReview(payload) {
     "Computer: " + (COMPUTERS.get(payload.platform) ?? payload.platform) + " (" + payload.platform + ")",
     "Note format: " + payload.schema_version,
     "Summary: " + payload.summary,
+    ...(payload.diagnostics ? ["Diagnostics:", payload.diagnostics] : []),
     "Your note (optional): " + (payload.note ?? "None"),
     "Nothing has been sent.",
   ].join("\n");
@@ -229,15 +321,18 @@ async function send(payload, payloadJson, deps) {
 
 function mailUri(payload) {
   validate(payload, !direct(payload));
-  const { reference_id, reply_to, product_version, platform, summary, note } = payload;
+  const { reference_id, reply_to, product_version, platform, summary, note, diagnostics } = payload;
   const subject = "Help with my Brain: " + reference_id;
   const body = [
     "Reference: " + reference_id, "Reply email: " + reply_to, "Brain version: " + product_version,
     "Computer: " + platform, "Summary: " + summary,
+    ...(diagnostics ? ["Diagnostics:", diagnostics] : []),
     ...(note === undefined ? [] : ["Your note (optional): " + note]),
   ].join("\r\n");
   const uri = "mailto:" + ADDRESS + "?subject=" + encodeURIComponent(subject) + "&body=" + encodeURIComponent(body);
-  return uri.length <= 1800 ? uri : null;
+  // Keep the complete reviewed note together. The bounded URL is passed via
+  // stdin on Windows, never through a shell command line.
+  return uri.length <= 8000 && encodeURIComponent(note ?? "").length <= 1800 ? uri : null;
 }
 
 function draftUnavailable(payload) {
@@ -400,8 +495,36 @@ export async function runSupportSend(options, overrides = {}) {
       return local(KEPT, !options.prepare && reply === undefined ? "local" : "address-needed");
     }
     let summary;
-    try { summary = deps.summarize(deps.readJournal(), options.diagnosisFailed); }
-    catch { summary = INCOMPLETE; }
+    let journal;
+    let journalError;
+    let diagnostics;
+    let checkupError;
+    try { journal = deps.readJournal(); } catch (error) { journalError = error; }
+    try {
+      const receipt = (deps.readCheckup ?? readHelpCheckup)({ temp: deps.temp, now: deps.now, productVersion: deps.productVersion });
+      const text = typeof receipt === "string" ? receipt : receipt?.summary;
+      diagnostics = typeof receipt === "object" ? receipt?.diagnostics : undefined;
+      if (options.diagnosisFailed && !text?.startsWith(INCOMPLETE)) diagnostics = undefined;
+      summary = options.diagnosisFailed
+        ? text?.startsWith(INCOMPLETE) ? text : INCOMPLETE
+        : text ?? (journal === undefined ? UNAVAILABLE : deps.summarize(journal, false));
+    } catch (error) { checkupError = error; summary = options.diagnosisFailed ? INCOMPLETE : UNAVAILABLE; }
+    if (!diagnostics && deps.readLocalEvidence) {
+      try { diagnostics = buildHelpEvidence(deps.readLocalEvidence(), deps.now()); }
+      catch (error) {
+        diagnostics = buildHelpEvidence({ diagnostics: { collection: [
+          { part: "identity", status: "failed", code: error?.code },
+        ] } }, deps.now());
+      }
+    }
+    if (options.diagnosisFailed && !diagnostics) diagnostics = buildHelpEvidence({ completed: false,
+      productVersion: deps.productVersion }, deps.now());
+    if (options.diagnosisFailed) diagnostics = diagnostics.replace(/^Checkup completion: .+$/mu, "Checkup completion: interrupted");
+    summary = completeHelpSummary(summary, journal);
+    const gmail = gmailSetAsideOwnerCopy(gmailSetAsideFields(normalizeGmailSetAside(options.gmailSetAside)));
+    if (gmail) summary += `\nGmail has ${gmail}.`;
+    diagnostics = boundHelpEvidence(completeHelpEvidence(diagnostics, { journal, journalError, now: deps.now(),
+      productVersion: deps.productVersion, checkupError }));
     const digits = deps.random(8).toString("hex").toUpperCase().match(/.{4}/gu);
     payload = {
       schema_version: 1,
@@ -409,9 +532,19 @@ export async function runSupportSend(options, overrides = {}) {
       platform: deps.platform,
       reference_id: "FB-" + digits.join("-"),
       summary,
+      diagnostics,
       reply_to: reply,
       ...(options.note === undefined || options.note === "" ? {} : { note: options.note }),
     };
+    // Bound the final JSON and visible note together, after journal/run merging.
+    // Keep section totals and collection failures even when detail lists overflow.
+    let omitted = 0;
+    const rows = payload.diagnostics.split("\n");
+    while (Buffer.byteLength(JSON.stringify(payload)) >= MAX_BODY || Buffer.byteLength(renderHelpReview(payload)) >= 24000) {
+      if (!omitHelpEvidenceDetail(rows)) break;
+      omitted++;
+      payload.diagnostics = [...rows, `Omitted detail rows: ${omitted}`].join("\n");
+    }
     const manual = !direct(payload);
     try { validate(payload, manual); } catch { return local(manual ? UNSUPPORTED : UNSAFE, "invalid"); }
     payloadJson = JSON.stringify(payload);

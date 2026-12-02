@@ -113,6 +113,7 @@ export function updateAdapters(f, { interrupt = false } = {}) {
         resolveAccount: async () => ({ id: "fixture-account" }), d1Query: query,
         cf: async () => ({ bookmark: "fixture-before-update" }),
         saveUpgradeBookmark: bookmark.saveUpgradeBookmark,
+        corpusGuardOptions: { directory: join(f.root, "corpus-history"), windowsAcl() {}, macAcl() {} },
         readUpdateBacklog: async () => ({ pending: 0 }),
         waitForVectorDrainQuiescence: async () => {},
         cmdMigrate: async () => { calls.push("migrate"); },

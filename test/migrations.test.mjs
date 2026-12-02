@@ -122,6 +122,9 @@ check("the unshipped suffix is exactly OCR, custom API, SimpleFIN, bank-activity
       "0070_owner_removals.sql",
       "0071_support_session_signout.sql",
       "0072_gmail_saved_proof_witness.sql",
+      "0073_commit_boundary.sql",
+      "0074_google_cloud_consent.sql",
+      "0075_google_cloud_refresh.sql",
     ]),
   JSON.stringify(unshippedMigrationFiles));
 

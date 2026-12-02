@@ -81,7 +81,10 @@ export const IMESSAGE_SCHEDULER_SPEC = Object.freeze({
     admin_key_secret: reference.manifest?.operations?.admin_key_secret || null,
   }),
   childArgumentsOf: (plan) => ["ingest", plan.path, "--from", "imessage", "--scheduled-capture"],
-  childEnvironmentOf: (plan, environment) => safeIngestEnvironment(environment),
+  childEnvironmentOf: (plan, environment) => ({
+    ...safeIngestEnvironment(environment),
+    BRAIN_IMESSAGE_SCHEDULER_PID: String(process.pid),
+  }),
   configChangedError:
     "the manifest's scheduled iMessage configuration changed after this LaunchAgent was installed; reinstall the scheduler before it may read credentials",
   busyReason: "iMessage capture is already running",

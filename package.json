@@ -1,6 +1,6 @@
 {
   "name": "brain-installer",
-  "version": "0.4.36",
+  "version": "0.4.37",
   "private": true,
   "description": "Provision and manage a client-owned retrieval brain inside their own Cloudflare account",
   "type": "module",
@@ -104,6 +104,8 @@
     "skills/",
     "support-journal.mjs",
     "support-send.mjs",
+    "help-diagnostics.mjs",
+    "help-evidence.mjs",
     "support-recovery.mjs",
     "templates/",
     "worker/build-src/",

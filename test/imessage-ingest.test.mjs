@@ -858,7 +858,9 @@ try {
   {
     const statePath = join(sandbox, ".brain-ingest-imessage.json");
     const before = rowid;
-    imessage.saveCaptureState(statePath, { version: 1, last_rowid: before + 2, sessionizer: [] });
+    // This fixture exercises the normal post-reconciliation range/send checks.
+    // Legacy cursor recovery has its own synthetic catch-up suite.
+    imessage.saveCaptureState(statePath, { version: 1, last_rowid: before + 2, sessionizer: [], stored_history_checked: true });
     const capture = ({ script } = {}) => {
       const fakes = withImessageClock(makeBrainFakes({ script }), "2026-11-01T00:00:00Z");
       return { fakes, run: () => cmdIngest(manifestPath, {
@@ -875,7 +877,7 @@ try {
       stopped && rewind.fakes.receipts.length === 2 &&
       readImessageCaptureProof(manifestPath)?.reason === "history_rewind" &&
       imessage.loadCaptureState(statePath).last_rowid === before + 2);
-    imessage.saveCaptureState(statePath, { version: 1, last_rowid: before, sessionizer: [] });
+    imessage.saveCaptureState(statePath, { version: 1, last_rowid: before, sessionizer: [], stored_history_checked: true });
     addMessage({ guid: "IG-SCHEDULE", text: "Synthetic capture", ts: "2026-01-01T00:00:00Z" });
     const failing = capture({ script: () => "failed" });
     stopped = false;

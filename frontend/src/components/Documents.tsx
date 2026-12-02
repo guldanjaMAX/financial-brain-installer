@@ -29,14 +29,14 @@ type RegisterFilter = "all" | "attention" | "current" | "filed";
  * reconciled. Evidence search answers what the text inside all documents says.
  * Keeping the two modes distinct prevents a search hit from being mistaken for
  * proof that a required statement set is complete. */
-export function Documents() {
+export function Documents({ embedded = false }: { embedded?: boolean } = {}) {
   const [mode, setMode] = useState<Mode>("register");
   return (
     <div>
       <FinanceScopeBar />
       <header className="max-w-2xl">
         <p className="eyebrow">Evidence and custody</p>
-        <h1 className="page-title">Documents</h1>
+        {embedded ? <h2 className="page-title">Documents</h2> : <h1 className="page-title">Documents</h1>}
         <p className="page-intro">
           Check which financial records are present and readable, or search evidence inside one selected part of your finances or your whole Brain.
         </p>

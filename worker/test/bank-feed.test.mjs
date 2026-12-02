@@ -42,6 +42,7 @@ import {
   disconnectItem, connectPageHtml, handleBankFeed,
 } from "../src/lib/bank-feed.js";
 import { ledgerCashPosition, ledgerAccounts } from "../src/lib/fin-d1.js";
+import { mintSessionCookie } from "../src/lib/sessions.js";
 import Worker from "../src/index.js";
 
 let fail = 0, ran = 0;
@@ -846,6 +847,86 @@ const refuses = (db, sql, params = []) => {
   const statusBody = await statusResponse.json();
   check("an unconfigured brain reports that plainly rather than pretending to have no banks",
     statusBody.configured === false && statusBody.connections.length === 0, JSON.stringify(statusBody));
+}
+
+/* ============ owner app status, on the shipped D1 migration chain ============ */
+{
+  const db = freshDb();
+  const originalFetch = globalThis.fetch;
+  let outboundAttempts = 0;
+  globalThis.fetch = async () => { outboundAttempts++; throw new Error("Network access in bank status fixture"); };
+  try {
+    db.exec(`
+      INSERT INTO install_state (id,client_slug,product_version,installed_at,session_generation)
+      VALUES (1,'fixture','0.4.36','${NOW}',1);
+      INSERT INTO grants (grant_id,display_name,capabilities,created_at,created_by)
+      VALUES ('fixture-grant','Guest','["ask"]',1,'Owner');
+      INSERT INTO owner_passkeys (credential_id,public_key_jwk,alg,created_at,grant_id)
+      VALUES ('fixture-owner','{}',-7,1,NULL),('fixture-guest','{}',-7,1,'fixture-grant');
+      INSERT INTO bank_feed_items (item_ref,institution_label,access_ciphertext,access_iv,environment,status,connected_at)
+      VALUES ('fixture-bank','Example Bank','FixtureEncryptedValue','FixtureWrappedIV','sandbox','connected','${NOW}');
+      INSERT INTO bank_feed_health (tenant_id,item_ref,last_successful_sync_at)
+      VALUES ('primary','fixture-bank','${NOW}');
+      INSERT INTO plaid_account_entity_assignments (item_ref,provider_account_id,account_ref,discovered_at,last_seen_at,updated_at)
+      VALUES ('fixture-bank','fixture-provider-account','acct_${"0".repeat(32)}','${NOW}','${NOW}','${NOW}');
+    `);
+    const env = d1(db, { BANK_FEED_PROVIDER: "plaid", BRAIN_TIMEZONE: "America/Phoenix" });
+    const origin = "https://owner.fixture.invalid";
+    const session = async (credentialId, grantId) => ({
+      "X-Brain-App": "1",
+      Cookie: (await mintSessionCookie(env, 1, { credentialId, grantId })).split(";")[0],
+    });
+    const owner = await session("fixture-owner");
+    const guest = await session("fixture-guest", "fixture-grant");
+    const hit = (headers, path = "/api/bank-feed/status", method = "GET", runtime = env) =>
+      Worker.fetch(new Request(`${origin}${path}`, { headers, method }), runtime, { bankFeedNow: NOW });
+    const privateRead = (response) => /\bprivate\b.*\bno-store\b/.test(response.headers.get("cache-control") || "");
+
+    const me = await hit(owner, "/api/app/me", "POST");
+    const principal = (await me.json()).principal;
+    check("the fixture opens /api/app/me as the unscoped passkey owner", me.status === 200 && principal?.kind === "owner" && principal.grant_id === null);
+    const ownerBank = await hit(owner);
+    const status = await ownerBank.json();
+    check("the same passkey session reads verified bank status on the shipped schema", ownerBank.status === 200 && status.connections?.[0]?.health?.last_successful_sync_at === NOW);
+    check("the status is private and projects the active provider, setup and owner time zone", privateRead(ownerBank) && status.provider === "plaid" && status.setup_available === true && status.time_zone === "America/Phoenix");
+    const accountRead = await hit(owner, "/api/bank-feed/accounts");
+    const inventory = await accountRead.json();
+    const connection = inventory.accounts?.[0]?.connection_ref;
+    check("masked account inventory matches status through an opaque reference", accountRead.status === 200 && privateRead(accountRead) &&
+      /^bank_[0-9a-f]{32}$/.test(connection || "") && connection === status.connections?.[0]?.connection_ref &&
+      !/fixture-bank|fixture-provider-account/.test(JSON.stringify(inventory)));
+
+    const operator = await hit({ "X-Admin-Key": env.ADMIN_KEY });
+    check("the separate operator read keeps its existing access", operator.status === 200 && privateRead(operator));
+    const scoped = await hit(guest);
+    check("a guest cannot read Banks status", scoped.status === 403 && (await scoped.json()).code === "owner_required" && privateRead(scoped));
+    const unsigned = await hit({ Cookie: owner.Cookie });
+    check("an owner cookie requires the app header", unsigned.status === 401 && (await unsigned.json()).code === "session_required" && privateRead(unsigned));
+    db.exec("UPDATE install_state SET session_generation=2 WHERE id=1");
+    const stale = await hit(owner);
+    check("a stale session returns a private 401", stale.status === 401 && privateRead(stale));
+    db.exec("UPDATE install_state SET session_generation=1 WHERE id=1");
+
+    db.exec("UPDATE bank_feed_items SET status='reauth_required',status_detail='Sign in again.' WHERE item_ref='fixture-bank'");
+    const repair = await (await hit(owner)).json();
+    check("a configured Plaid link offers its existing same-link sign-in action", repair.connections?.[0]?.action === "reauthorise");
+    const disabled = await (await hit(owner, undefined, "GET", { ...env, BANK_FEED_CLIENT_ID: undefined, BRAIN_TIMEZONE: "invalid" })).json();
+    check("missing setup retains the row, suppresses repair and labels UTC", disabled.setup_available === false && disabled.time_zone === "UTC" && disabled.connections?.[0]?.action === null);
+    const simplefin = await (await hit(owner, undefined, "GET", { ...env, BANK_FEED_PROVIDER: "simplefin", BANK_FEED_API_BASE: undefined, [BANK_ACCESS_WRAPPING_KEY_SECRET]: undefined })).json();
+    check("SimpleFIN selection alone does not imply usable setup", simplefin.configured === true && simplefin.setup_available === false && simplefin.provider === "simplefin");
+
+    db.exec("DROP TABLE simplefin_connections");
+    const readFailure = await hit(owner);
+    const readError = await readFailure.json();
+    check("an unreadable bank dependency stays unavailable with a fixed private diagnostic", readFailure.status === 502 && privateRead(readFailure) && readError.code === "BANK_STATUS_UNAVAILABLE" && !JSON.stringify(readError).includes("simplefin_connections"));
+    db.exec("DROP TABLE owner_passkeys");
+    const authFailure = await hit(owner);
+    check("an unreadable session store has a distinct private diagnostic", authFailure.status === 502 && privateRead(authFailure) && (await authFailure.json()).code === "BANK_STATUS_AUTH_UNAVAILABLE");
+    check("status authorization and all projections made zero outbound requests", outboundAttempts === 0);
+  } finally {
+    globalThis.fetch = originalFetch;
+    db.close();
+  }
 }
 
 console.log(`\n${fail ? "FAILURES" : "bank-feed"}: ${ran - fail}/${ran} checks passed`);

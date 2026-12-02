@@ -6,7 +6,7 @@ const OWNER_SAFE_REQUEST_FAILURE = "Your Brain could not confirm what happened. 
 export const OWNER_SIGNED_OUT_EVENT = "financial-brain:owner-signed-out";
 
 function announceSignedOut(path: string, response: Response): void {
-  if (response.status !== 401 || !/^\/api\/(app|owner|fin|rag)(?:\/|$)/.test(path)) return;
+  if (response.status !== 401 || !/^\/api\/(app|owner|fin|rag|bank-feed)(?:\/|$)/.test(path)) return;
   if (typeof window !== "undefined" && typeof window.dispatchEvent === "function") {
     window.dispatchEvent(new Event(OWNER_SIGNED_OUT_EVENT));
   }
@@ -237,6 +237,7 @@ export type Connection = {
 /** A bank the owner linked. Timestamps here are ISO strings, not epoch ms. */
 export type BankConnection = {
   item_ref: string;
+  connection_ref?: string;
   institution_label: string | null;
   status: string;
   status_detail?: string | null;
@@ -245,6 +246,11 @@ export type BankConnection = {
   connected_at?: string | null;
   last_synced_at?: string | null;
   status_line?: string;
+  action?: "replace" | "reauthorise" | "assign" | null;
+  reconciliation?: { state?: string; refresh_pending?: boolean };
+  revocation?: { state?: string; outcome_unknown?: boolean };
+  provider_issues?: { kind: string }[];
+  history?: { partial?: boolean };
   health?: {
     state: string;
     overdue?: boolean;
@@ -254,13 +260,46 @@ export type BankConnection = {
     last_error_code?: string | null;
     last_successful_sync_at?: string | null;
     next_due_at?: string | null;
+    pending_state?: string | null;
   };
   accounts_needing_owner?: number;
+  revocation?: { state: string };
+  history?: { partial?: boolean };
 };
+export type BankAccountStatus = {
+  account_ref: string;
+  masked_identifier?: string | null;
+  institution_label?: string | null;
+  assignment?: { entity_label?: string | null };
+  history?: { partial?: boolean };
+  coverage?: {
+    covered_from?: string | null;
+    covered_to?: string | null;
+    from?: string | null;
+    to?: string | null;
+  };
+};
+
 export type BankStatus = {
   configured?: boolean;
+  setup_available?: boolean;
+  writes_paused?: boolean;
+  provider?: string | null;
+  time_zone?: string;
   connections?: BankConnection[];
-  needs_attention?: BankConnection[];
+  needs_attention?: Pick<BankConnection, "item_ref">[];
+};
+export type BankAccount = {
+  account_ref: string;
+  connection_ref?: string;
+  masked_identifier: string;
+  assignment?: { entity_label?: string | null };
+  history?: { partial?: boolean };
+  coverage?: {
+    state?: string; status?: string | null;
+    covered_from?: string | null; covered_to?: string | null;
+    from?: string | null; to?: string | null;
+  };
 };
 /** One problem the installer owns. `fix_owner` is always "installer" today:
  *  every diagnose remedy is a CLI command the owner cannot run. */
@@ -754,8 +793,8 @@ export type FinDocumentsResponse = {
 
 /** GET companion to `api`. The bank feed answers status on GET; the same
  *  X-Brain-App header still marks the request as coming from this app. */
-export async function apiGet<T = unknown>(path: string): Promise<T> {
-  const response = await fetch(path, { headers: { "X-Brain-App": "1" } });
-  announceSignedOut(path, response);
+export async function apiGet<T = unknown>(path: string, signal?: AbortSignal): Promise<T> {
+  const response = await fetch(path, { headers: { "X-Brain-App": "1" }, ...(signal ? { signal } : {}) });
+  if (!signal?.aborted) announceSignedOut(path, response);
   return decodeApiResponse<T>(response);
 }

@@ -9,6 +9,7 @@ import { prepareBankExportImport } from '../src/lib/fin-import.js';
 import { createProductFixture, seedOwnedEntity } from './product-contract-fixture.mjs';
 import { claimSimpleFinAccess, runSimpleFinMaintenance, assignSimpleFinAccountEntity, simpleFinFeedStatus, promoteSimpleFinWindows } from '../src/lib/simplefin-bank-feed.js';
 import { withLedgerAnswer } from '../src/lib/ledger-answer.js';
+import { finalizeOwnerLedgerAnswer } from '../src/lib/document-answer.js';
 import { maintainAccountKind } from '../src/lib/fin-account-kinds.js';
 import { reviewSimpleFinReplacement } from '../src/lib/simplefin-reconciliation.js';
 import { maintainSimpleFinCoverage } from '../src/lib/simplefin-coverage-review.js';
@@ -16,6 +17,7 @@ import { handleBankFeed } from '../src/lib/bank-feed.js';
 import { bindLegacySimpleFinAccount, simpleFinCoverageSummaryStatement } from '../src/lib/simplefin-ledger.js';
 import { classifyLedgerQuestion } from '../src/lib/ledger-question.js';
 import { businessFeed, NOW, epoch, decimal } from './fixtures/simplefin/business-feed.mjs';
+import { MONEY_JARGON } from './fixtures/plain-copy-expectations.mjs';
 
 // Fixture roles separate gross activity from payment-free activity. The loan
 // has reciprocal exact account labels, so its incoming leg leaves activity and
@@ -280,6 +282,18 @@ test('SF business: incomplete provider history refuses totals before independent
         assert.ok(body.citations.some(row => row.amount_minor === data.oracle.payment)); score = 'RIGHT';
       } else if (group === 2 || group === 3 || group === 4) {
         assert.equal(ledger.complete, false, 'unreviewed types and partial history cannot certify full money totals');
+        assert.equal(body.evidence_gate.complete,false);
+        assert.ok(finalizeOwnerLedgerAnswer(body).confidence.percent<90,'unverified positive observations stay below High');
+        if(group===4) {
+          assert.equal(ledger.kind,'largest');
+          const candidates=data.events.filter(row=>row.day>='2026-10-01' && row.day<='2026-10-31' && row.cents<0 && row.role!=='transfer')
+            .sort((a,b)=>a.cents-b.cents).slice(0,5);
+          assert.deepEqual(ledger.lead_rows.map(row=>[row.posted_on,row.amount_minor]),
+            candidates.map(row=>[row.day,-row.cents]),'unreviewed candidates retain independent saved source amounts and dates');
+          assert.match(body.answer,/^\$850\.00 largest observed expense candidate/);
+          assert.match(body.answer,/Expense candidates may include payments to loans or cards and transfers/);
+          assert.doesNotMatch(body.answer,MONEY_JARGON);
+        }
         score = 'PARTLY';
       } else assert.fail(`unexpected ledger result for question group ${group}`);
     } else {
@@ -288,11 +302,11 @@ test('SF business: incomplete provider history refuses totals before independent
         `only the measured coverage or account-type refusal is acceptable: ${JSON.stringify(body.gaps)}`);
       assert.equal(body.answer, null, 'refusal cannot print an unsupported figure');
     }
-    assert.equal(score, group < 2 ? 'PARTLY' : 'honest-refusal', 'ingest-only coverage cannot inherit the later synthetic certificate');
+    assert.equal(score, group === 5 ? 'RIGHT' : 'PARTLY', 'positive receipts answer without certifying complete history');
     scores[score]++;
     t.diagnostic(JSON.stringify({ group: group + 1, wording, score, reason: body.gaps?.[0]?.reason ?? null }));
   }
-  assert.deepEqual(scores, { RIGHT: 0, PARTLY: 8, 'honest-refusal': 16, WRONG: 0 });
+  assert.deepEqual(scores, { RIGHT: 4, PARTLY: 20, 'honest-refusal': 0, WRONG: 0 });
   // An explicit owner review is a separate product path, never a guessed kind.
   for (const [index, account] of f.rows('SELECT account_slug,label FROM fin_accounts ORDER BY id').entries()) {
     const kind = /Checking/.test(account.label) ? 'checking' : /Savings/.test(account.label) ? 'savings' : /Card/.test(account.label) ? 'card' : 'loan';
@@ -376,7 +390,9 @@ for (const boundary of ['before-lineage', 'after-lineage', 'after-import', 'befo
       assert.equal(f.first('SELECT COUNT(*) n FROM simplefin_transaction_lineage WHERE reviewed_at IS NULL AND revoked_at IS NULL').n, 1,
         'replay retains the proposal, including interruption before its insert');
       assert.equal(f.first('SELECT coverage_status FROM fin_account_coverage').coverage_status, 'partial');
-      assert.equal((await f.ask('Show money out this month')).gaps?.[0]?.reason, 'period_outside_coverage');
+      const qualified = await f.ask('Show money out this month');
+      assert.equal(qualified.gaps?.[0]?.reason, interrupted ? 'period_outside_coverage' : 'coverage_review_required');
+      assert.equal(qualified.evidence_gate.complete, false, 'stale comparison cannot certify gross history');
       const proposal = f.first('SELECT account_ref,predecessor_id,successor_id FROM simplefin_transaction_lineage');
       const options = { accountRef: proposal.account_ref, predecessorId: proposal.predecessor_id, successorId: proposal.successor_id, now: NOW };
       const preview = await reviewSimpleFinReplacement(f.env, options);
@@ -389,8 +405,11 @@ for (const boundary of ['before-lineage', 'after-lineage', 'after-import', 'befo
       // sync. The interrupted arm needs a successful pull before money returns.
       if (interrupted) {
         const held = await f.ask('Show money out this month');
-        assert.equal(held.ledger, undefined);
-        assert.match(held.gaps[0].detail, /institution sync error/);
+        assert.equal(held.ledger.accounts[0].debits_minor,4321,'saved supported cents survive the connection error');
+        assert.equal(held.ledger.complete,false);
+        assert.equal(held.evidence_gate.complete,false);
+        assert.equal(held.code,'ledger_unavailable');
+        assert.match(held.gaps.at(-1).detail, /current bank connection has an error/);
         assert.equal((await f.pull(value)).items[0].ok, true);
       }
       assert.equal((await f.ask('Show money out this month')).ledger?.accounts[0].debits_minor, 4321,
@@ -417,7 +436,9 @@ for (const [field, changed] of [
       'active stale approval reaches the derivation decision');
     await derive();
     assert.equal(f.first('SELECT coverage_status FROM fin_account_coverage').coverage_status, 'partial');
-    assert.equal((await f.ask('Show money out this month')).gaps?.[0]?.reason, 'period_outside_coverage');
+    const qualified = await f.ask('Show money out this month');
+      assert.equal(qualified.gaps?.[0]?.reason, 'coverage_review_required');
+      assert.equal(qualified.evidence_gate.complete, false, 'stale comparison cannot certify gross history');
     f.raw(`UPDATE fin_transactions SET ${field}=?`, row[field]);
     await derive();
     assert.equal((await f.ask('Show money out this month')).ledger?.accounts[0].debits_minor, 4321,
@@ -557,8 +578,11 @@ test('SF subset: an explicit warning-free transaction array cannot certify histo
   assert.equal(f.calls.length, 1, 'explicit provider subset was promoted');
   assert.equal(f.first('SELECT COUNT(*) n FROM fin_transactions').n, 1);
   const answer = await f.ask('Show money out this month');
-  assert.equal(answer.answer, null);
-  assert.equal(answer.gaps[0].reason, 'period_outside_coverage');
+  assert.equal(answer.ledger.accounts[0].debits_minor,4321,'partial listing retains its independently known observed amount');
+  assert.equal(answer.ledger.complete,false);
+  assert.equal(answer.evidence_gate.complete,false);
+  assert.match(answer.answer,/Complete gross history is unverified/);
+  assert.equal(answer.gaps[0].reason, 'coverage_review_required');
 });
 
 test('SF identity audit: connection-local account ids remain independent across pulls and within one response', async t => {
@@ -616,7 +640,8 @@ test('SF first session: completed owner review and covered periods answer all 24
   assert.equal((await f.pull(data.response, NOW, true)).items[0].ok, true);
   await f.assign();
   const unreviewed = await f.ask(QUESTION_GROUPS[4][0]);
-  assert.equal(unreviewed.gaps?.[0]?.reason, 'period_outside_coverage', 'named account kinds still require independent coverage');
+  assert.equal(unreviewed.gaps?.[0]?.reason, 'coverage_review_required', 'named account kinds still require independent coverage');
+  assert.equal(unreviewed.evidence_gate.complete,false);
   await reviewKinds(f);
   assert.equal(f.first('SELECT COUNT(*) n FROM fin_account_kind_reviews WHERE revoked_at IS NULL').n, 4);
   // Step 4: the synthetic owner compares the independent bank ledger for these
@@ -711,7 +736,9 @@ test('SF coverage review: missing arrays, unread data, stale approval and absent
   value.accounts[0].transactions[0].amount='-43.22';
   f.raw('UPDATE bank_feed_items SET last_synced_at=NULL');await f.pull(value);
   assert.equal(f.first('SELECT COUNT(*) n FROM simplefin_coverage_reviews WHERE revoked_at IS NULL').n,0,'changed cents revoke the comparison');
-  assert.equal((await f.ask('Show money out last month')).gaps[0].reason,'period_outside_coverage');
+  const qualified = await f.ask('Show money out last month');
+  assert.equal(qualified.gaps[0].reason,'coverage_review_required');
+  assert.equal(qualified.evidence_gate.complete,false);
 });
 
 test('SF replacement review: ambiguity, same-day repeats and reappearance preserve economic multiplicity', async t => {

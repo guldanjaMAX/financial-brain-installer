@@ -120,14 +120,24 @@ describe("opening and first Home", () => {
 });
 
 describe("principal workspace routing", () => {
+  it("shows Sources as the only page title while a scope choice is pending", () => {
+    const html = renderToStaticMarkup(
+      <FinanceScopeProvider>
+        <OwnerWorkspace owner="Fixture Owner" me={ownerMe} view="sources"
+          setView={() => undefined} refresh={async () => undefined} />
+      </FinanceScopeProvider>,
+    );
+    expect([...html.matchAll(/<h1\b[^>]*>(.*?)<\/h1>/g)].map(match => match[1])).toEqual(["Sources"]);
+  });
+
   it("explains a mid-session sign-out without losing the owner's place", () => {
     expect(SIGNED_OUT_NOTICE).toBe("Your sign-in ended. Sign in again to pick up where you left off.");
   });
 
   it("keeps the full owner navigation and limits a grant to Documents and Explore", () => {
-    expect(OWNER_VIEWS).toEqual(["home", "year", "financial-map", "documents", "ask", "review", "access"]);
+    expect(OWNER_VIEWS).toEqual(["home", "banks", "access", "sources", "help", "advanced", "ask", "documents", "year", "review", "financial-map", "tax", "history", "setup"]);
     expect(GRANT_VIEWS).toEqual(["documents", "ask"]);
-    for (const forbidden of ["home", "year", "financial-map", "review", "access"] as const) {
+    for (const forbidden of OWNER_VIEWS.filter((view) => view !== "ask" && view !== "documents")) {
       expect(visibleView("grant", forbidden)).toBe("documents");
     }
     expect(visibleView("grant", "ask")).toBe("ask");
@@ -141,16 +151,16 @@ describe("principal workspace routing", () => {
     expect(initialOwnerView()).toBe("home");
   });
 
-  it("uses a visible mobile menu and keeps Access and passkeys directly findable", () => {
+  it("offers the six owner destinations on the mobile grid and uses the brand mark", () => {
     const html = renderToStaticMarkup(
-      <OwnerHeader owner="Fixture Owner" now="home" go={() => undefined} />,
+      <OwnerHeader owner="Owner" now="access" go={() => undefined} />,
     );
 
-    expect(html).toContain("Access &amp; passkeys");
-    expect(html).toContain('aria-label="Open Access and passkeys"');
-    expect(html).toContain('aria-expanded="false"');
-    expect(html).toContain('aria-controls="owner-primary-navigation"');
-    expect(html).toContain("Menu");
+    expect(html).toContain('aria-label="Primary"');
+    expect(html).not.toContain("Menu");
+    expect(html).toMatch(/>Home<.*>Banks<.*aria-current="page"[^>]*>Access<.*>Sources<.*>Help<.*>More</);
+    expect(html).toContain("grid-cols-3");
+    expect(html).toContain('<svg');
     expect(html).not.toContain("overflow-x-auto");
   });
 
@@ -199,10 +209,20 @@ describe("principal workspace routing", () => {
     expect(access).not.toContain("Select one person, household, business, trust, property, or investment");
   });
 
+  it("links from Help to Ask & Explore", () => {
+    const html = renderToStaticMarkup(
+      <FinanceScopeProvider>
+        <OwnerWorkspace owner="Fixture Owner" me={ownerMe} view="help"
+          setView={() => undefined} refresh={async () => undefined} />
+      </FinanceScopeProvider>,
+    );
+    expect(html).toMatch(/<a\b[^>]*href="\?view=ask"[^>]*>Ask &amp; Explore<\/a>/);
+  });
+
   it("waits for inventory, quarantines saved scope, then allows safe fallback reads", () => {
-    expect(ownerViewScopeGate("home", false, "checking")).toBe("checking");
+    expect(ownerViewScopeGate("history", false, "checking")).toBe("checking");
     expect(ownerViewScopeGate("home", false, "required", false)).toBeNull();
-    expect(ownerViewScopeGate("home", false, "required", true)).toBe("choice");
+    expect(ownerViewScopeGate("history", false, "required", true)).toBe("choice");
     expect(ownerViewScopeGate("home", true, "required", true)).toBeNull();
     expect(ownerViewScopeGate("documents", false, "required", true)).toBe("choice");
     expect(ownerViewScopeGate("ask", false, "required", true)).toBe("choice");
@@ -219,7 +239,7 @@ describe("principal workspace routing", () => {
         <OwnerWorkspace
           owner="Fixture Owner"
           me={ownerMe}
-          view="home"
+          view="history"
           setView={() => undefined}
           refresh={async () => undefined}
         />
@@ -239,7 +259,7 @@ describe("principal workspace routing", () => {
         <OwnerWorkspace
           owner="Fixture Owner"
           me={ownerMe}
-          view="home"
+          view="history"
           setView={() => undefined}
           refresh={async () => undefined}
         />

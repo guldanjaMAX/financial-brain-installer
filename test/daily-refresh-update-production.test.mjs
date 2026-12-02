@@ -2404,6 +2404,7 @@ for (const arm of ["empty", "after-empty-read", "during-upload", "already-paused
         return receipt;
       };
       h.options.upgradeOptions.d1Query = async (_account, _db, sql, params) => {
+        if (/AS has_documents/u.test(sql)) return { results: [{ has_documents: 0, had_documents: 0 }] };
         if (sql.includes("sqlite_master")) return { results: [{ name: "install_state" }] };
         if (sql.includes("SELECT * FROM install_state")) return { results: [{ product_version: version, schema_version: 54, client_slug: "fixture" }] };
         if (sql.includes("vector_projection_status AS status")) {

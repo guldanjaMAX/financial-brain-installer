@@ -1,8 +1,12 @@
 import { useState } from "react";
 import { ApiError } from "../lib/api";
 import { enroll, signIn, passkeysSupported, PasskeyPromptError } from "../lib/passkey";
+import { BrandLogo } from "./BrandLogo";
 
 export type EnrollmentKind = "owner" | "document";
+
+const primaryButtonClass = "mt-6 w-full px-4 py-3 font-bold text-white enabled:hover:brightness-95 disabled:opacity-55";
+const primaryButtonStyle = { minHeight: 54, borderRadius: 16, backgroundColor: "#2359b8" };
 
 function rehearsalPasskeyNotice(kind: EnrollmentKind | null): string {
   return kind === "document"
@@ -43,7 +47,7 @@ export function gatePasskeyFailure(error: unknown, {
   if (!enrolling && (serverError === "unknown or expired challenge" ||
       serverError === "unknown, expired, or already used challenge")) {
     return {
-      message: "This sign-in expired before it finished. Choose Continue with a passkey to try again.",
+      message: "This sign-in expired before it finished. Choose “Use your passkey” to try again.",
       unavailable: false,
     };
   }
@@ -98,7 +102,6 @@ export function Gate({ owner, inviteCode, enrollmentKind, notice, onIn }: {
   const [errorCode, setErrorCode] = useState(rehearsal ? "PASSKEY_REHEARSAL" : "");
   const [errorDetails, setErrorDetails] = useState<string | null>(null);
   const [copyNotice, setCopyNotice] = useState<string | null>(null);
-  const [copyFailed, setCopyFailed] = useState(false);
   const supported = passkeysSupported();
   const setupUnavailable = enrolling && (unavailable || allowSignIn);
   const showInstructions = supported && !setupUnavailable;
@@ -182,38 +185,52 @@ export function Gate({ owner, inviteCode, enrollmentKind, notice, onIn }: {
   async function copyLink() {
     try {
       await navigator.clipboard.writeText(location.href);
-      setCopyFailed(false);
       setCopyNotice("Link copied. Open it in Safari or Chrome.");
     } catch {
-      setCopyFailed(true);
       setCopyNotice("Copy the link from your address bar, then open it in Safari or Chrome.");
     }
   }
 
   return (
-    <main className="min-h-dvh flex items-center justify-center px-4 py-8 sm:px-6">
-      <div className="w-full max-w-lg">
-        <div className="mb-6 text-[15px] text-ink-soft">{possessive} Brain</div>
+    <main
+      className="min-h-dvh flex items-center justify-center px-4 py-8 sm:px-6"
+      style={{
+        backgroundColor: "#fff",
+        color: "#0b1f3a",
+        fontFamily: 'Inter, "SF Pro Display", "Helvetica Neue", "Segoe UI", system-ui, sans-serif',
+      }}
+    >
+      <div className="w-full max-w-[560px]">
+        <header className="mb-5 px-1">
+          <BrandLogo size={38} />
+          {owner && <p className="ml-12 wrap-break-word text-[13px] text-[#52647d]">{possessive} Brain</p>}
+        </header>
 
-        <div className="bg-card border border-line rounded-2xl p-4 sm:p-5 shadow-[0_1px_2px_rgba(0,0,0,0.04)]">
-          {enrolling && !setupUnavailable && supported && <p className="mb-2 text-xs font-semibold tracking-wide text-accent">STEP 1 of 1</p>}
-          <h1 className="text-[26px] leading-tight tracking-tight font-semibold">
+        <section aria-labelledby="passkey-heading" className="rounded-[24px] border border-[#dbe4f0] p-5 sm:p-9">
+          <h1
+            id="passkey-heading"
+            className="text-balance leading-[1.08] tracking-[-0.04em]"
+            style={{
+              fontFamily: '"Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif',
+              fontSize: "clamp(2rem, 5vw, 2.75rem)",
+            }}
+          >
             {setupUnavailable
               ? "This setup link can't be used"
               : documentEnrollment
               ? "Set up your shared document access"
               : enrolling
               ? firstName ? `${firstName}, your Brain is ready` : "Your Brain is ready"
-              : "Welcome back"}
+              : "Sign in to your Financial Brain"}
           </h1>
-          <p className="text-sm text-ink-soft mt-3 leading-relaxed">
+          <p className="mt-3 text-base leading-relaxed text-[#52647d]">
             {setupUnavailable
               ? documentEnrollment ? "Ask the Brain owner for a fresh shared-access link, or sign in with a saved passkey." : "Sign in with a saved passkey, or ask your installer for a new setup link."
               : documentEnrollment
               ? "The Brain owner invited you to a private workspace containing only the exact documents they chose. You will not get owner controls or anything else in this Brain."
               : enrolling
               ? "Last step: save your passkey (about 10 seconds)."
-              : "Sign in to continue to the part of this Brain your passkey can access."}
+              : "Your passkey opens the part of this Brain you can access."}
           </p>
 
           {enrolling && !documentEnrollment && !setupUnavailable && (
@@ -232,16 +249,15 @@ export function Gate({ owner, inviteCode, enrollmentKind, notice, onIn }: {
             <div role="alert" className={`mt-4 rounded-xl border px-4 py-3 text-sm leading-relaxed break-words ${unavailable || errorCode === "PASSKEY_CANCELLED" || errorCode === "PASSKEY_INTERRUPTED" || errorCode === "PASSKEY_BROWSER_UNSUPPORTED"
               ? "border-act-line bg-act-bg text-act" : "border-bad-line bg-bad-bg text-bad"}`}>
               <p>{error}</p>
-              <p className="mt-1 text-xs text-ink-soft">Code {errorCode}</p>
               {errorDetails && <details className="mt-2 text-ink-soft">
-                <summary className="min-h-11 cursor-pointer py-3 font-medium">Not working?</summary>
+                <summary className="min-h-11 cursor-pointer py-3 font-medium">Passkey details</summary>
                 <p>{errorDetails}</p>
               </details>}
             </div>
           )}
 
           {showInstructions && (enrolling ? (
-            <div role="note" className="mt-4 rounded-xl border border-line bg-paper/60 p-4">
+            <div role="note" className="mt-4 rounded-2xl border border-[#dbe4f0] bg-[#f7faff] p-4">
               <h2 className="text-[15px] font-semibold">
                 {rehearsal
                   ? documentEnrollment ? "What happens on the real shared-access page" : "What happens on the real setup page"
@@ -272,36 +288,37 @@ export function Gate({ owner, inviteCode, enrollmentKind, notice, onIn }: {
               </details>
             </div>
           ) : (
-            <div role="note" className="mt-4 rounded-xl border border-line bg-paper/60 p-4 text-[14px] leading-relaxed text-ink-soft">
+            <p role="note" className="mt-4 rounded-2xl border border-[#dbe4f0] bg-[#f7faff] p-4 text-sm leading-relaxed text-[#52647d]">
               Your device will open its normal passkey window only after you choose the button
-              below. Check that this page is at <strong>{hostname}</strong>, then answer the system
-              prompt yourself. Financial Brain never receives your biometric data or device PIN.
-              <span className="block mt-2">New computer? In the passkey window choose to use your phone, then scan the code with the phone you set up. Lost your phone? Ask for a new setup link.</span>
-            </div>
+              below. Check that this page is at <strong className="wrap-break-word">{hostname}</strong>, then answer the system
+              prompt yourself.
+            </p>
           ))}
 
           {supported ? (
             <>
               {!allowSignIn && <button
+                type="button"
                 onClick={go}
                 disabled={busy || unavailable}
-                className="mt-6 min-h-11 w-full rounded-[10px] bg-accent px-4 py-3 text-white font-semibold
-                           disabled:opacity-55 transition-opacity"
+                className={primaryButtonClass}
+                style={primaryButtonStyle}
               >
                 {busy
                   ? "Waiting for your device…"
                   : unavailable
-                    ? "Passkey setup unavailable here"
+                    ? enrolling ? "Passkey setup unavailable here" : "Passkey sign-in unavailable"
                     : enrolling
                       ? enrollmentButton
-                      : "Continue with a passkey"}
+                      : "Use your passkey"}
               </button>}
               {allowSignIn && (
                 <button
                   type="button"
                   onClick={signInInstead}
                   disabled={busy}
-                  className="mt-6 min-h-11 w-full rounded-[10px] bg-accent px-4 py-3 text-white font-semibold disabled:opacity-55"
+                  className={primaryButtonClass}
+                  style={primaryButtonStyle}
                 >
                   Sign in instead
                 </button>
@@ -310,10 +327,18 @@ export function Gate({ owner, inviteCode, enrollmentKind, notice, onIn }: {
           ) : (
             <div className="mt-4 rounded-xl border border-act-line bg-act-bg px-4 py-3 text-sm text-act">
               <p role="status">△ This browser cannot use passkeys. Open this link in Safari or Chrome on a device with a screen lock.</p>
-              <p className="mt-1 text-xs text-ink-soft">Code PASSKEY_BROWSER_UNSUPPORTED</p>
               <button type="button" onClick={copyLink} className="mt-3 min-h-11 rounded-[10px] border border-line-strong bg-card px-4 py-3 font-semibold text-ink">Copy this link</button>
               {copyNotice && <p role="status" className="mt-3">{copyNotice}</p>}
-              {copyFailed && <p className="mt-1 text-xs text-ink-soft">Code PASSKEY_COPY_UNAVAILABLE</p>}
+            </div>
+          )}
+
+          <span role="status" className="sr-only">{busy ? "Waiting for your device…" : ""}</span>
+
+          {!enrolling && (
+            <div className="mt-5 text-sm leading-relaxed text-[#52647d]">
+              <p><strong className="font-semibold text-[#0b1f3a]">Trouble signing in?</strong></p>
+              <p className="mt-1">New computer? In the passkey window choose to use your phone, then scan the code with the phone you set up. Lost your phone? Ask for a new setup link.</p>
+              <p className="mt-4 border-t border-[#dbe4f0] pt-4 text-[13px]">Financial Brain never receives your biometric data or device PIN.</p>
             </div>
           )}
 
@@ -324,7 +349,7 @@ export function Gate({ owner, inviteCode, enrollmentKind, notice, onIn }: {
               passkey may sync through your chosen passkey provider.
             </p>
           )}
-        </div>
+        </section>
       </div>
     </main>
   );

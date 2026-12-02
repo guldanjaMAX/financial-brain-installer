@@ -87,14 +87,22 @@ test('different filters and duplicate row projections cannot borrow a certificat
   lowered(await query(f,detail.replace('FROM txn','FROM txn CROSS JOIN (SELECT 1 UNION ALL SELECT 2)'),{supports:h.certificate}),'support_shape_unproved');
 });
 test('raw pending, removed and superseded rows never inherit a posted headline certificate',async t=>{
-  const f=book(t);f.row('pending','operating',9000,{pending:1,payee:'Vendor three',direction:'outflow'});
+  const f=book(t),h=await control(f); // real High peer before lifecycle evidence changes
+  f.row('pending','operating',9000,{pending:1,payee:'Vendor three',direction:'outflow'});
   f.row('removed','operating',8000,{payee:'Vendor three',direction:'outflow'});
   f.row('superseded','operating',7000,{payee:'Vendor three',direction:'outflow'});
   f.run("UPDATE fin_transactions SET removed_at='2026-10-31T12:00:00Z',removal_reason='source_removed' WHERE txn_uid='removed'");
   f.run("UPDATE fin_transactions SET superseded_by_id=1 WHERE txn_uid='superseded'");
-  const h=await control(f);
-  for(const filter of ['pending=1','removed_at IS NOT NULL','superseded_by_id IS NOT NULL'])
-    lowered(await query(f,'SELECT * FROM fin_transactions WHERE '+filter,{supports:h.certificate}),'support_shape_unproved');
+  const assessed=await query(f,headline);
+  assert.equal(assessed.rows.reduce((n,row)=>n+row.cents,0),110000,'lifecycle disclosure never changes the posted figure');
+  assert.equal(assessed.confidence.percent,60,'excluded source rows require reconciliation before High');
+  assert.match(assessed.confidence_text,/\$80\.00 outflow excluded \(removed\)/);
+  assert.match(assessed.confidence_text,/\$70\.00 outflow excluded \(superseded\)/);
+  for(const filter of ['pending=1','removed_at IS NOT NULL','superseded_by_id IS NOT NULL']) {
+    const r=await query(f,'SELECT * FROM fin_transactions WHERE '+filter,{supports:h.certificate});
+    lowered(r,'support_shape_unproved');
+    assert.ok(r.support.inconsistencies.some(g=>g.code==='headline_assessment_changed'),'the earlier High assessment cannot survive the changed lifecycle evidence');
+  }
 });
 test('pre-existing rows from another account and groups outside a top-N headline lower confidence',async t=>{
   const f=book(t);f.account('reserve',{mode:'manual',mask:'2222'});f.coverage('reserve',period.period_from,period.period_to);

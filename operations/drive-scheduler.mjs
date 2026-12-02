@@ -1169,6 +1169,7 @@ export function captureInstalledSchedulerDefinition(manifestPath, options = {}) 
     path: reference.plistPath,
     service: reference.service,
     serialized,
+    ...(options.includeRuntime ? { runtime } : {}),
   });
 }
 
@@ -1302,12 +1303,17 @@ function parseLaunchctlStatus(output) {
   const runsText = text.match(/\bruns\s*=\s*(\d+)/)?.[1];
   const exitText = text.match(/\blast exit code\s*=\s*(-?\d+)/i)?.[1];
   const lastExitCode = exitText === undefined ? null : Number(exitText);
+  const properties = [...text.matchAll(/^\s*properties\s*=\s*([^\r\n]*)$/gmu)];
+  const runAtLoad = properties.length === 1
+    ? properties[0][1].split("|").some(value => value.trim().toLowerCase() === "runatload")
+    : null;
   return {
     state,
     pid: pidText ? Number(pidText) : null,
     running: state === "running",
     runs: runsText ? Number(runsText) : null,
     lastExitCode,
+    runAtLoad,
     lastRunSucceeded: lastExitCode === null ? null : lastExitCode === 0,
   };
 }

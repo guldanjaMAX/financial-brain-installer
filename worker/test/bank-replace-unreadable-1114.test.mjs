@@ -1,4 +1,4 @@
-import { bankRowHarness } from './bank-row-harness.mjs';
+import { bankSettingsHarness } from './bank-row-harness.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createProductFixture, seedOwnedEntity } from './product-contract-fixture.mjs';
@@ -441,21 +441,18 @@ test('same-id pending-to-posted correction never counts both observations',async
     assert.equal(f.first("SELECT COUNT(*) n FROM fin_transactions WHERE external_id='pending-same' AND removed_at IS NULL AND pending=0").n,1);
   } finally {f.close();}
 });
-test('Banks has one reconnect action for unreadable custody and a working repair control for readable consent errors',async()=>{
-  const {readFileSync}=await import('node:fs'),{transformSync}=await import('esbuild'),{runInNewContext}=await import('node:vm');
-  const source=readFileSync(new URL('../../frontend/src/components/Settings.tsx',import.meta.url),'utf8');
-  const a=source.indexOf('export function BankConnectionsSection('),b=source.indexOf('\nexport function ',a+1);
-  const compiled=transformSync(source.slice(a,b),{loader:'tsx',format:'cjs',jsx:'transform'}).code;
-  const outcomeSource=readFileSync(new URL('../../frontend/src/lib/bank-outcome.ts',import.meta.url),'utf8');
-  const outcome={exports:{}};
-  runInNewContext(transformSync(outcomeSource,{loader:'ts',format:'cjs'}).code,{module:outcome,exports:outcome.exports});
-  const module={exports:{}};runInNewContext(compiled,{module,exports:module.exports,bankRowOutcome:outcome.exports.bankRowOutcome,Date:class extends Date {static now(){return Date.parse('2026-11-14T12:00:00Z');}},...bankRowHarness({Date:class extends Date {static now(){return Date.parse('2026-11-14T12:00:00Z');}}}),Section:'section',Note:'note',Attention:'attention',Empty:'empty',Row:'row',Chip:'chip',Confirm:'confirm',agoISO:x=>x,DISCONNECT_BANK_QUESTION:'Confirm disconnect?'});
+test('Banks offers one re-link action for unreadable custody and sign-in for readable consent errors',()=>{
+  const { BankConnectionsSection }=bankSettingsHarness(NOW);
   for(const unreadable of [true,false]){
-    const rendered=JSON.stringify(module.exports.BankConnectionsSection({readState:'ready',busy:false,onDisconnect:()=>{},banks:{configured:true,connections:[{item_ref:'fixture',institution_label:'Fixture bank',status:'reauth_required',health:{state:unreadable?'needs_reconnect':'login_required',needs_reconnect:unreadable,needs_sign_in:!unreadable}}]}}));
+    const rendered=JSON.stringify(BankConnectionsSection({readState:'ready',busy:false,onDisconnect:()=>{},banks:{configured:true,
+      connections:[{item_ref:'fixture',institution_label:'Fixture bank',status:'reauth_required',
+        health:{state:unreadable?'needs_reconnect':'login_required',needs_reconnect:unreadable,needs_sign_in:!unreadable}}]}}));
     assert.match(rendered,/Fixture bank/);
-    assert.equal(rendered.includes('Replace unreadable connection'),unreadable);
-    assert.equal(rendered.includes('"Repair connection"'),!unreadable);
-    assert.equal(rendered.includes('"Disconnect"'),false);
+    assert.equal(rendered.includes('"Re-link bank"'),unreadable);
+    assert.equal(rendered.includes('mode=replace'),unreadable);
+    assert.equal(rendered.includes('"Sign in again"'),!unreadable);
+    assert.equal(rendered.includes('mode=reauthorise'),!unreadable);
+    assert.equal(rendered.includes('"label":"Disconnect"'),false);
   }
 });
 test('replacement coverage and unresolved cents enter real clean-money confidence without altering historical figures',async()=>{

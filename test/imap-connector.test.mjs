@@ -273,7 +273,8 @@ try {
   /* ============================================================ *
    * 4. The same document shape the Gmail path produces.
    * ============================================================ */
-  const gmailJson = (body) => ({ ok: true, status: 200, json: async () => body });
+  // Match the streamed response used by Gmail's bounded raw-message reader.
+  const gmailJson = (body) => Response.json(body);
   const gmailResult = await gmailToEnvelope(async () => "at-1", "gmail-imap-parity-01", { sourceName: "email" }, {
     fetchImpl: async () => gmailJson({
       raw: Buffer.from(ENGAGEMENT, "utf-8").toString("base64").replace(/\+/g, "-").replace(/\//g, "_"),

@@ -231,6 +231,7 @@ function installation({ manifestVersion = PRODUCT_VERSION } = {}) {
   const bookmarkWriter = createUpgradeBookmarkWriter();
   const upgradeOptions = {
     saveUpgradeBookmark: bookmarkWriter.saveUpgradeBookmark,
+    corpusGuardOptions: { directory: join(sandbox, "corpus-history"), windowsAcl() {}, macAcl() {} },
     resolveAccount: async () => ({ id: ACCOUNT_ID, name: "Harbor Fixture" }),
     d1Query,
     cf,

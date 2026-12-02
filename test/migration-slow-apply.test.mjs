@@ -688,8 +688,10 @@ async function capturedUpgradeFailure(migrationError, { paused = false, onMigrat
     try {
       await cmdUpgrade(manifestPath, {
         saveUpgradeBookmark: bookmarkWriter.saveUpgradeBookmark,
+        corpusGuardOptions: { directory: join(sandbox, "corpus-history"), windowsAcl() {}, macAcl() {} },
         resolveAccount: async () => ({ id: "fixture-account" }),
         d1Query: async (_account, _database, sql) => {
+          if (/AS has_documents/u.test(sql)) return { results: [{ has_documents: 0, had_documents: 0 }] };
           if (/sqlite_master/.test(sql)) return { results: [{ name: "install_state" }] };
           if (/SELECT \* FROM install_state/.test(sql)) {
             return { results: [{ client_slug: "fixture", product_version: "0.4.1", schema_version: 10 }] };

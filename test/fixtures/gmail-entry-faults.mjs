@@ -12,9 +12,9 @@ const add = (file, section, needle, identity, branch = "normal") => {
 const brain = (section, needle, identity = "id", branch) => add("brain.mjs", section, needle, identity, branch);
 for (const needle of [
   "let policy = policyById.get(id);",
-  "policy = await gmailRead(opts => gmail.messagePolicy",
-  "const resumedVersion = await resumableStoredRevision(id);",
-  "const fetched = await gmailRead(opts => gmail.toEnvelope",
+  'const read = await messageRead(id, "gmail_policy_read",',
+  "const resumedVersion = setAside ? null : await resumableStoredRevision(id);",
+  'const read = await messageRead(id, "gmail_message_read",',
 ]) brain("const readGmailEntry =", needle);
 for (const [needle, branch] of [
   ["gmailActiveUids.add(key);", "normal"],
@@ -53,11 +53,11 @@ brain("async function sendBatches({", "const { saveState: persistState } = await
 brain("async function sendBatches({", "const docs = group.map((g) => g.envelope);", "group[0].stateKey");
 brain("async function sendBatches({", "? await retryIngestFinalization({", "group[0].stateKey");
 brain("async function sendBatches({", "results = validateBatchReceipt(body, group);", "group[0].stateKey");
-brain("async function sendBatches({", "if (onResult) onResult(item, r);", "group[0].stateKey");
+brain("async function sendBatches({", "if (onResult) onResult(item, r, failureStatuses", "group[0].stateKey");
 brain("async function sendBatches({", "saveState(statePath, state);\n    if (!quiet)", "group[0].stateKey");
 for (const needle of [
   "response = await send(pending);",
-  "const results = validate(JSON.parse(raw), pending);",
+  "results = validate(JSON.parse(raw), pending);",
   "await sleep(2000 * (2 ** (attempt - 1)));",
 ]) add("operations/ingest-finalization-retry.mjs", "export async function retryIngestFinalization", needle, "docs[0].source_id", needle.startsWith("await sleep") ? "retry" : "normal");
 for (const needle of [
@@ -71,7 +71,7 @@ for (const [section, needle] of [
   ["export async function messagePolicy", "const decision = gmailLabelDecision("],
   ["export async function toEnvelope", "msg = await api(getAccessToken,"],
   ["export async function toEnvelope", "const observedDecision = gmailLabelDecision("],
-  ["export async function toEnvelope", "const got = await extract(fromB64Url(msg.raw), \"message.eml\");"],
+  ["export async function toEnvelope", "const got = await extract(fromB64Url(msg.raw), \"message.eml\", { checkAttachments: true });"],
   ["export async function toEnvelope", "const q = textQuality(got.text);"],
   ["export async function toEnvelope", "const ts = msg.internalDate ? Number(msg.internalDate) : null;"],
   ["export async function toEnvelope", "envelope: withFirstPartySourceProvenance({"],
@@ -92,7 +92,7 @@ add("operations/gmail-entry.mjs", "export async function processGmailEntries", "
 add("operations/gmail-entry.mjs", "export async function processGmailEntries", "await processEntry(entry.id, entry.value);", "entry.id");
 add("ingest/extract.mjs", "export async function extract", "const out = await entry.fn(buf, { name, ...opts });", "globalThis.__gmailEntryIdentity", "native");
 add("ingest/formats.mjs", "export async function parseEmailMessage", "const mail = await new PostalMime({ maxHeadersSize: 256 * 1024 }).parse(buf);", "globalThis.__gmailEntryIdentity", "native");
-add("ingest/formats.mjs", 'register(".eml", async (buf) =>', "const parsed = await parseEmailMessage(buf);", "globalThis.__gmailEntryIdentity", "native");
+add("ingest/formats.mjs", 'register(".eml", async (buf,', "const parsed = await parseEmailMessage(buf, { checkAttachments });", "globalThis.__gmailEntryIdentity", "native");
 brain("export async function requestIngestBatch", "return await retryTransient(async () => {", "docs[0].source_id");
 brain("export async function requestIngestBatch", "const res = await http(url, {", "docs[0].source_id");
 brain("export async function requestIngestBatch", "raw = await res.text();", "docs[0].source_id");

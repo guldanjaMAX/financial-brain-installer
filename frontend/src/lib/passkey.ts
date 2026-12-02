@@ -114,7 +114,7 @@ export function explainCeremonyFailure(
       );
     }
     return new PasskeyPromptError(
-      "Sign-in was cancelled or no passkey was found on this device. Tap Continue with a passkey to try again.",
+      "Sign-in was cancelled or no passkey was found on this device. Choose “Use your passkey” to try again.",
       "PASSKEY_CANCELLED",
       `Use a passkey saved for ${rpId}. A passkey saved under a different address for this Brain will not work here.`,
     );
@@ -174,7 +174,7 @@ export async function requestPasskeyAssertion(
       throw new PasskeyCeremonyCancelledError("No passkey was offered. Nothing was confirmed or changed.");
     }
     throw new PasskeyPromptError(
-      "Sign-in was cancelled or no passkey was found on this device. Tap Continue with a passkey to try again.",
+      "Sign-in was cancelled or no passkey was found on this device. Choose “Use your passkey” to try again.",
       "PASSKEY_CANCELLED",
       `Use a passkey saved for ${options.rp_id}. A passkey saved under a different address for this Brain will not work here.`,
     );

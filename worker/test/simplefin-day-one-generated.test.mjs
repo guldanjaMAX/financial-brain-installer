@@ -4,6 +4,7 @@ import { writeFileSync } from 'node:fs';
 import { createProductFixture, seedOwnedEntity } from './product-contract-fixture.mjs';
 const { withLedgerAnswer } = await import(process.env.SIMPLEFIN_DAY_ONE_ANSWER_MODULE || '../src/lib/ledger-answer.js');
 import { total, formatMinor, displayFigures } from '../../eval/fast-loop/money-oracle.mjs';
+import { finalizeOwnerLedgerAnswer } from '../src/lib/document-answer.js';
 
 // Deterministic finder and regression gate. The business-role wording group
 // remains diagnostic because that separate integration lane owns its grammar.
@@ -108,11 +109,21 @@ function violations(book, kind, body) {
   const displayed = displayFigures(body.answer).map(f => f.cents);
   const text = [body.answer, ...(body.gaps || []).map(g => g.detail)].join('\n');
   const accounts = book.accounts.filter(a => kind !== 'business' || a.entity === 'business');
+  const observed = ledger?.amount_basis === 'observed_records';
+  const posted = book.rows.filter(r => !r.pending && r.day >= '2026-11-01' && r.day <= '2026-11-06');
+  const sum = rows => total(rows.map(r => r.cents));
+  if(observed) check(ledger.complete===false && ledger.complete_total_minor===null && body.evidence_gate?.complete===false,
+    'observation-completeness','saved observations cannot certify complete bank totals',body.evidence_gate);
   for (const a of accounts.filter(a => a.error)) {
     const row = ledger?.accounts?.find(r => r.account_mask === a.mask);
     const zero = row && ['current_minor','credits_minor','debits_minor'].some(key => row[key] === 0);
-    check(text.includes(a.label) && /institution|unavailable|could not.*read|couldn't.*read|error/i.test(text) && !zero,
-      'institution-disclosure', `${a.label}: institution unavailable, no zero substitution`, text);
+    const saved=posted.filter(r=>r.account===a.id);
+    const qualifiedZero=observed && row && row.transaction_count===saved.length &&
+      String(row.credits_minor)===sum(saved.filter(r=>r.direction==='inflow')) &&
+      String(row.debits_minor)===sum(saved.filter(r=>r.direction==='outflow')) &&
+      new RegExp('ending '+a.mask+'[^\\n]*'+(saved.length?'saved (?:credits|money in)':'no saved completed transactions')).test(text);
+    check(text.includes(a.label) && /institution|unavailable|could not.*read|couldn't.*read|error/i.test(text) && (!zero || qualifiedZero),
+      'institution-disclosure', `${a.label}: current institution update unavailable; any saved-record zero must match exact source counts and cents, with no complete bank total`, text);
   }
   if (!ledger) {
     if (kind === 'business' && book.accounts.some(a => a.entity === 'business' && a.kind === 'checking') && book.complete && book.days >= 6 && !book.accounts.some(a => a.error || a.missing || a.kind === 'other'))
@@ -123,9 +134,8 @@ function violations(book, kind, body) {
   // liability balances are never cash. Omitted history cannot supply a subtotal.
   const expectedKind = { balance: 'balance', in: 'totals', spend: 'expense_summary', largest: 'largest', payment: 'payment', business: 'expense_summary' }[kind];
   check(ledger.kind === expectedKind, 'answer-kind', expectedKind, ledger.kind);
-  const eligible = accounts.filter(a => ['checking','savings','card'].includes(a.kind) && book.complete && book.days >= 6 && !a.error);
-  const posted = book.rows.filter(r => !r.pending && r.day >= '2026-11-01' && r.day <= '2026-11-06');
-  const sum = rows => total(rows.map(r => r.cents));
+  const eligible = accounts.filter(a => ['checking','savings','card'].includes(a.kind) &&
+    (observed || book.complete && book.days >= 6 && !a.error));
   if (kind === 'balance') {
     for (const a of accounts) {
       const row = ledger.accounts?.find(r => r.account_mask === a.mask);
@@ -162,7 +172,7 @@ function violations(book, kind, body) {
   return failures;
 }
 const KNOWN = new Set(['business-wording']);
-const FIGURES = new Set(['balance-figure','inflow-figure','payment-figure','liability-expense-membership','liability-cash','answer-figure']);
+const FIGURES = new Set(['observation-completeness','balance-figure','inflow-figure','payment-figure','liability-expense-membership','liability-cash','answer-figure']);
 
 // Delta debugging removes rows then accounts while preserving this exact
 // property's failure, followed by reducing every amount to one cent.
@@ -290,4 +300,48 @@ test('loading history and unknown kind notices name the account even on a refuse
     assert.match(balance.answer, /History complete through: 2026-11-06/);
     assert.equal(balance.ledger.history_loading, true);
   } finally { f.close(); }
+});
+
+
+test('partial saved card purchases retain exact cents with incomplete history',async()=>{
+ const book=structuredClone(generate().find(b=>b.seed===1106 && b.index===1));
+ book.complete=false;book.accounts=book.accounts.filter(a=>a.id==='card');
+ book.rows=[{id:'saved-cent',account:'card',cents:'1',direction:'outflow',pending:false,day:'2026-11-05'}];
+ const f=await fixture(book);
+ try {
+  const before=f.seen.sql.length;
+  for(const [kind,question] of questions(book).filter(([kind])=>['spend','largest'].includes(kind))) {
+   const answer=await ask(f,question);
+   assert.equal(answer.ledger.amount_basis,'observed_records');
+   assert.equal(answer.evidence_gate.complete,false);
+   assert.equal(answer.ledger.complete_total_minor,null);
+   if(kind==='spend')assert.equal(answer.ledger.expense_total_minor,1);
+   else assert.deepEqual(answer.ledger.lead_rows.map(row=>row.amount_minor),[1]);
+   assert.deepEqual(violations(book,kind,answer),[],'the independent one-cent book is never replaced by zero');
+   assert.ok(finalizeOwnerLedgerAnswer(answer).confidence.percent<90);
+  }
+  assert.ok(f.seen.sql.slice(before).some(sql=>sql.includes('JOIN fin_transactions')));
+  assert.equal(f.first('SELECT count(*) AS n FROM fin_transactions').n,1);
+ } finally {f.close();}
+});
+
+test('an institution error cannot substitute zero or certify an observed saved receipt',async()=>{
+ const book=structuredClone(generate().find(b=>b.seed===1106 && b.index===1));
+ book.accounts=book.accounts.filter(a=>a.id==='personal').map(a=>({...a,error:true,missing:false}));
+ book.rows=[{id:'saved-receipt',account:'personal',cents:'123',direction:'inflow',pending:false,day:'2026-11-05'}];
+ const f=await fixture(book);
+ try {
+  const before=f.seen.sql.length;
+  const green=await ask(f,'How much money came in this month?');
+  assert.equal(green.ledger.accounts[0].credits_minor,123);
+  assert.equal(green.ledger.accounts[0].transaction_count,1);
+  assert.ok(f.seen.sql.slice(before).some(sql=>sql.includes('JOIN fin_transactions')));
+  assert.deepEqual(violations(book,'in',green),[],'actual nonempty saved receipt is the green peer');
+  const zero=structuredClone(green);zero.ledger.accounts[0].credits_minor=0;
+  const rejected=violations(book,'in',zero);
+  assert.ok(rejected.some(v=>v.group==='inflow-figure'));
+  assert.ok(rejected.some(v=>v.group==='institution-disclosure'),'a false zero fails the exact source-cent and receipt-count guard');
+  const complete=structuredClone(green);complete.ledger.complete=true;complete.ledger.complete_total_minor=123;complete.evidence_gate.complete=true;
+  assert.ok(violations(book,'in',complete).some(v=>v.group==='observation-completeness'));
+ } finally {f.close();}
 });

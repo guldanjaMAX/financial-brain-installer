@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
+import vm from "node:vm";
 import test from "node:test";
 import { createHash } from "node:crypto";
 import {
-  existsSync, linkSync, lstatSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync,
+  existsSync, linkSync, lstatSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync,
   unlinkSync, utimesSync, writeFileSync,
 } from "node:fs";
 import { spawnSync } from "node:child_process";
@@ -13,6 +14,13 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { previewSupportJournal, recordSupportEvent } from "../support-journal.mjs";
 import { askHelpInput, runSupportSend, renderHelpReview, summarizeHelpJournal } from "../support-send.mjs";
 
+import { cmdDoctor } from "../brain.mjs";
+import { cliTestEnvironment } from "./helpers/cli-test-environment.mjs";
+
+const noCheckup = (summary, code = "unknown") => [summary, "Checkup items: unavailable",
+  "Source freshness: unknown", "Bank connection: unknown", "Claude answers: unknown",
+  "Update state: unknown", "Last error code: " + code].join("\n");
+
 const reply = "owner@example.invalid";
 const reference = "FB-ABAB-ABAB-ABAB-ABAB";
 function fixture(options = {}) {
@@ -20,7 +28,7 @@ function fixture(options = {}) {
   const calls = [];
   const deps = {
     readJournal: () => '{"command":"schedule","error_code":"SCHEDULE_RUN_FAILED"}\n',
-    productVersion: "0.4.36",
+    productVersion: "0.4.37",
     platform: "win32",
     now: () => 1795890000000,
     random: (length) => Buffer.alloc(length, 0xab),
@@ -179,7 +187,7 @@ test("mapper uses canonical metadata and no poison reaches review, POST, draft o
   assert.equal((await runSupportSend({ reply_to: reply }, deps)).status, "draft");
   assert.equal(JSON.parse(canonical).error_code, "SCHEDULE_RUN_FAILED");
   assert.match(lines[0], /The daily refresh needs attention/);
-  assert.equal(JSON.parse(sent).summary, "The daily refresh needs attention.");
+  assert.equal(JSON.parse(sent).summary, noCheckup("The daily refresh needs attention.", "SCHEDULE_RUN_FAILED"));
   assert.match(decodeURIComponent(draft), /The daily refresh needs attention/);
   for (const value of poison) {
     assert.ok(![canonical, ...lines, sent, decodeURIComponent(draft)].some((text) => text.includes(value)));
@@ -191,7 +199,7 @@ test("known and unknown metadata map to bounded truthful phrases", () => {
     [{ command: "doctor", doctor_check: "network" }, "The connection needs review. Help is still needed."],
     [{ command: "connect", error_code: "AUTH_REQUIRED" }, "The connection needs review. Help is still needed."],
     [{ command: "financial-picture" }, "A figure needs review. No financial records are included in this note."],
-    [{ command: "doctor", doctor_check: "node" }, "The check did not finish. Help is still needed."],
+    [{ command: "doctor", doctor_check: "node" }, "The checkup result is unavailable. Help is still needed."],
     [{ command: "unknown" }, "An issue needs review."],
     [{ source: "scheduler" }, "The daily refresh needs attention."],
   ];
@@ -199,16 +207,28 @@ test("known and unknown metadata map to bounded truthful phrases", () => {
   assert.equal(summarizeHelpJournal(rows.map(([event]) => JSON.stringify(event)).join("\n")).split("\n").length, 5);
 });
 
+test("the Gmail help line is part of the approved payload and accepts only closed failure classes", async () => {
+  const { deps, calls, lines } = fixture();
+  const sent = await runSupportSend({ gmailSetAside: { provider_5xx: 2, malformed_mime: 1 } }, deps);
+  assert.equal(sent.status, "sent");
+  const payload = JSON.parse(calls[0][1].body);
+  assert.equal(payload.summary.split("\n").at(-1), "Gmail has 3 set aside (malformed_mime, provider_5xx).");
+  assert.equal(renderHelpReview(payload), lines[0]);
+  const injected = fixture({ summarize: () => "Gmail has 3 set aside (private_subject)." });
+  assert.equal((await runSupportSend({}, injected.deps)).status, "invalid");
+  assert.equal(injected.calls.length, 0);
+});
+
 for (const [label, readJournal, diagnosisFailed, summary] of [
   ["empty", () => "", false, "No recent issue note is available. Help is still needed."],
-  ["reader failure", () => { throw new Error("raw synthetic error"); }, false, "The check did not finish. Help is still needed."],
+  ["reader failure", () => { throw new Error("raw synthetic error"); }, false, "The checkup result is unavailable. Help is still needed."],
   ["diagnosis failure", () => '{"command":"schedule"}', true, "The check did not finish. Help is still needed."],
 ]) {
   test(label + " still sends after explicit consent", async () => {
     const { deps, calls, lines } = fixture({ readJournal });
     assert.equal((await runSupportSend({ diagnosisFailed }, deps)).status, "sent");
     assert.equal(calls.length, 1);
-    assert.equal(JSON.parse(calls[0][1].body).summary, summary);
+    assert.equal(JSON.parse(calls[0][1].body).summary, noCheckup(summary, label === "empty" ? "none" : "unknown"));
     assert.ok(lines[0].includes(summary));
     assert.ok(!lines.join("\n").includes("raw synthetic error"));
   });
@@ -300,8 +320,8 @@ for (const [label, response] of [
     assert.equal(uri.searchParams.get("subject"), "Help with my Brain: " + reference);
     assert.match(opened, /%26/);
     assert.equal(uri.searchParams.get("body"), [
-      "Reference: " + reference, "Reply email: " + reply, "Brain version: 0.4.36",
-      "Computer: win32", "Summary: The daily refresh needs attention.", "Your note (optional): " + note,
+      "Reference: " + reference, "Reply email: " + reply, "Brain version: 0.4.37",
+      "Computer: win32", "Summary: " + noCheckup("The daily refresh needs attention.", "SCHEDULE_RUN_FAILED"), "Diagnostics:", JSON.parse(calls[0][1].body).diagnostics, "Your note (optional): " + note,
     ].join("\r\n"));
     assert.equal(lines.at(-1), "Your email app was asked to open a draft. Send it from your email app when you're ready.");
   });
@@ -616,4 +636,297 @@ test("CLI support skips the Wrangler credential wrapper entirely", async () => {
   });
   assert.equal(value, 1);
   assert.equal(ran, 1);
+});
+
+
+// Doctor-to-help regressions share the registered support suite and its privacy controls.
+{
+const NOW = 1795989600000;
+const reply = "owner@example.invalid";
+const complete = "The checkup passed. Help is still requested.";
+const attention = "The checkup completed and found items needing attention. Help is still needed.";
+const incomplete = "The check did not finish. Help is still needed.";
+const receiptRoot = temp => join(temp, process.getuid ? "financial-brain-help-" + process.getuid() : "financial-brain-help");
+const poison = ["private synthetic content", ["private", "sample.txt"].join("/"),
+  ["account", "12345678"].join(":"), "$" + "128.50", ["api", "key", "never-copy"].join("_")];
+
+function fixture(t) {
+  const temp = mkdtempSync(join(tmpdir(), "help-checkup-"));
+  t.after(() => rmSync(temp, { recursive: true, force: true }));
+  const manifest = join(temp, "fixture.manifest.json");
+  writeFileSync(manifest, JSON.stringify({ brain: { domain: "fixture.invalid", worker_name: "fixture-brain" },
+    infrastructure: { cloudflare: { account_id: "0".repeat(32), d1_database_id: "1".repeat(32),
+      vectorize_index: "fixture-index" } }, corpora: { gmail: { enabled: true } } }));
+  const calls = [];
+  const lines = [];
+  const receiptOptions = { temp, now: () => NOW, random: size => Buffer.alloc(size, 1) };
+  const check = (name, status = "ok") => ({ name, status, detail: poison.join(" "), fix: poison.join(" ") });
+  const options = {
+    helpCheckupOptions: receiptOptions,
+    doctorRunAll: async ({ onResult }) => {
+      calls.push("machine");
+      const checks = [check("Node"), check("Network")];
+      checks.forEach(onResult);
+      return checks;
+    },
+    withAvailableCloudflareToken: async run => run(),
+    buildUpgradePauseCheck: async () => { calls.push("upgrade"); return check("upgrade state"); },
+    buildAnthropicWorkerSecretCheck: async () => check("Anthropic Worker key"),
+    buildChecksumDriftCheck: async () => check("migration checksums"),
+    checkBankFeedRedirect: () => check("Bank feed"),
+    checkPrioritySlice: () => check("priority slice"),
+    readOwnerDaily: async () => null,
+    readOwnerFreshness: async () => {
+      calls.push("freshness");
+      return [{ name: poison.join(" "), kind: "gmail", state: "ok", message: poison.join(" ") }];
+    },
+    reportChecklist: () => {},
+  };
+  let posted;
+  const deps = {
+    ...receiptOptions, productVersion: "0.4.37", platform: "darwin", write: line => lines.push(line),
+    readJournal: () => '{"command":"doctor","doctor_check":"node"}\n',
+    ask: () => assert.fail("unexpected prompt"), openDraft: () => assert.fail("unexpected draft"),
+    fetch: async (_, request) => {
+      calls.push("transport"); posted = request.body;
+      return Response.json({ ok: true, reference_id: JSON.parse(request.body).reference_id });
+    },
+  };
+  const prepare = () => runSupportSend({ prepare: true, reply_to: reply }, deps);
+  return { temp, manifest, calls, lines, options, deps, check, prepare, posted: () => posted };
+}
+
+function summaryLines(prepared) {
+  assert.equal(prepared.status, "prepared");
+  assert.equal(prepared.review.includes(prepared.payload.summary), true);
+  return prepared.payload.summary.split("\n");
+}
+
+test("successful real doctor replaces an old incomplete journal summary with every safe check and source state", async t => {
+  const f = fixture(t);
+  await cmdDoctor(f.manifest, f.options);
+  assert.deepEqual(f.calls, ["machine", "upgrade", "freshness"]);
+  const prepared = await f.prepare();
+  assert.deepEqual(summaryLines(prepared), [complete,
+    "Check Node: pass (CHECK_OK)", "Check Network: pass (CHECK_OK)", "Check upgrade state: pass (CHECK_OK)", "Check Anthropic Worker key: pass (CHECK_OK)",
+    "Check migration checksums: pass (CHECK_OK)", "Check Bank feed: pass (CHECK_OK)", "Check priority slice: pass (CHECK_OK)", "Source 1 gmail: ok; last good run: unknown",
+    "Bank connection: off", "Claude answers: off", "Update state: ready", "Last error code: unknown"]);
+  assert.equal(prepared.payload.product_version, "0.4.37");
+  assert.equal(f.calls.includes("transport"), false);
+  assert.equal(prepared.payload.summary.includes(incomplete), false);
+  for (const value of poison) assert.equal(JSON.stringify(prepared).includes(value), false);
+});
+
+for (const status of ["warn", "fail"]) test(`completed doctor ${status} stays completed and retains its real outcome`, async t => {
+  const f = fixture(t);
+  f.options.doctorRunAll = async ({ onResult }) => {
+    f.calls.push("machine"); const checks = [f.check("Network", status)]; checks.forEach(onResult); return checks;
+  };
+  if (status === "fail") await assert.rejects(cmdDoctor(f.manifest, f.options), /checkup found a problem/);
+  else await cmdDoctor(f.manifest, f.options);
+  assert.equal(f.calls.includes("freshness"), true);
+  const prepared = await f.prepare();
+  assert.equal(summaryLines(prepared)[0], attention);
+  assert.equal(prepared.payload.summary.includes(`Check Network: ${status === "warn" ? "attention (CHECK_WARN)" : "fail (CHECK_FAIL)"}`), true);
+  assert.equal(prepared.payload.summary.includes(incomplete), false);
+});
+
+test("a thrown doctor check keeps partial results and supersedes an earlier successful checkup", async t => {
+  const f = fixture(t);
+  await cmdDoctor(f.manifest, f.options);
+  f.options.helpCheckupOptions = { ...f.options.helpCheckupOptions, now: () => NOW + 1 };
+  f.deps.now = () => NOW + 1;
+  f.options.doctorRunAll = async ({ onResult }) => {
+    f.calls.push("crash"); onResult(f.check("Node")); throw new Error("synthetic check stopped");
+  };
+  await assert.rejects(cmdDoctor(f.manifest, f.options), /synthetic check stopped/);
+  assert.equal(f.calls.includes("crash"), true);
+  assert.deepEqual(summaryLines(await f.prepare()), [incomplete, "Check Node: pass (CHECK_OK)", "Source freshness: unknown", "Bank connection: off", "Claude answers: off", "Update state: unknown", "Last error code: unknown"]);
+});
+
+for (const state of ["stale", "indexing", "broken", "review", "never_synced", "unknown", "manual", "unscheduled"]) {
+  test(`source freshness ${state} survives without source names or raw details`, async t => {
+    const f = fixture(t);
+    f.options.readOwnerFreshness = async () => { f.calls.push("freshness"); return [
+      { kind: "gmail", name: poison.join(" "), state }, { kind: "gmail", name: "other private source", state: "ok" },
+    ]; };
+    await cmdDoctor(f.manifest, f.options);
+    assert.equal(f.calls.includes("freshness"), true);
+    const prepared = await f.prepare();
+    assert.equal(summaryLines(prepared)[0], ["manual", "unscheduled"].includes(state) ? complete : attention);
+    assert.equal(prepared.payload.summary.includes(`Source 1 gmail: ${state}; last good run: unknown`), true);
+    assert.equal(prepared.payload.summary.includes("Source 2 gmail: ok; last good run: unknown"), true);
+    for (const value of poison) assert.equal(prepared.review.includes(value), false);
+  });
+}
+
+test("unavailable source checks say unknown while a green control reports observed states", async t => {
+  for (const unavailable of [false, true]) {
+    const f = fixture(t);
+    f.options.readOwnerFreshness = async () => {
+      f.calls.push("freshness");
+      if (unavailable) throw new Error(poison.join(" "));
+      return [{ kind: "drive", name: "private source", state: "ok" }];
+    };
+    await cmdDoctor(f.manifest, f.options);
+    assert.equal(f.calls.includes("freshness"), true);
+    const prepared = await f.prepare();
+    assert.equal(summaryLines(prepared)[0], unavailable ? attention : complete);
+    assert.equal(prepared.payload.summary.includes(unavailable ? "Source freshness: unknown" : "Source 1 drive: ok; last good run: unknown"), true);
+  }
+});
+
+test("unknown labels and states map to fixed vocabulary rather than copying content", async t => {
+  const f = fixture(t);
+  f.options.doctorRunAll = async () => { f.calls.push("machine"); return [f.check(poison.join(" "), "warn")]; };
+  f.options.readOwnerFreshness = async () => [{ kind: poison.join(" "), name: poison.join(" "), state: poison.join(" ") }];
+  await cmdDoctor(f.manifest, f.options);
+  assert.equal(f.calls.includes("machine"), true);
+  const prepared = await f.prepare();
+  assert.equal(summaryLines(prepared)[0], attention);
+  assert.equal(prepared.payload.summary.includes("Check Other check: attention (CHECK_WARN)"), true);
+  assert.equal(prepared.payload.summary.includes("Source 1 Other source: unknown; last good run: unknown"), true);
+  const root = receiptRoot(f.temp);
+  const stored = readdirSync(root).filter(name => name.startsWith("doctor-")).map(name => readFileSync(join(root, name), "utf8"));
+  assert.equal(stored.length, 2);
+  for (const value of poison) assert.equal([...stored, JSON.stringify(prepared)].some(text => text.includes(value)), false);
+});
+
+for (const change of ["expired", "future", "version", "malformed"]) test(`a ${change} receipt cannot present old success as current`, async t => {
+  const f = fixture(t);
+  await cmdDoctor(f.manifest, f.options);
+  assert.equal(summaryLines(await f.prepare())[0], complete, "green control reached receipt selection");
+  if (change === "expired") f.deps.now = () => NOW + 600_000;
+  if (change === "future") f.deps.now = () => NOW - 1;
+  if (change === "version") f.deps.productVersion = "0.4.38";
+  if (change === "malformed") {
+    const root = receiptRoot(f.temp);
+    const path = join(root, readdirSync(root).find(name => name.startsWith("doctor-")));
+    writeFileSync(path, "{}");
+  }
+  f.deps.random = size => Buffer.alloc(size, 2);
+  const prepared = await f.prepare();
+  assert.equal(summaryLines(prepared)[0], "The checkup result is unavailable. Help is still needed.");
+  assert.equal(prepared.payload.summary.includes("Check Node: pass (CHECK_OK)"), false);
+});
+
+test("an explicit incomplete diagnosis cannot reuse a successful cached receipt", async t => {
+  const f = fixture(t);
+  await cmdDoctor(f.manifest, f.options);
+  assert.equal(summaryLines(await f.prepare())[0], complete);
+  f.deps.random = size => Buffer.alloc(size, 2);
+  const prepared = await runSupportSend({ prepare: true, reply_to: reply, diagnosisFailed: true }, f.deps);
+  assert.equal(summaryLines(prepared)[0], incomplete);
+  assert.equal(prepared.payload.summary.includes("Check Node: pass (CHECK_OK)"), false);
+});
+
+test("reviewed checkup bytes stay frozen across later doctor changes and exact-hash approval", async t => {
+  const f = fixture(t);
+  await cmdDoctor(f.manifest, f.options);
+  const prepared = await f.prepare();
+  assert.equal(summaryLines(prepared)[0], complete);
+  const original = JSON.parse(readFileSync(prepared.path, "utf8")).payload_json;
+  f.deps.readJournal = () => assert.fail("approval reread diagnostics");
+  f.deps.readCheckup = () => assert.fail("approval reread checkup");
+  const options = { approvedPreview: prepared.path, expectSha: "0".repeat(64) };
+  assert.equal((await runSupportSend(options, f.deps)).status, "changed");
+  assert.equal(f.calls.includes("transport"), false);
+  options.expectSha = prepared.sha256;
+  assert.equal((await runSupportSend(options, f.deps)).status, "sent");
+  assert.equal(f.posted(), original);
+  assert.equal((await runSupportSend(options, f.deps)).status, "changed");
+  assert.equal(f.calls.filter(value => value === "transport").length, 1);
+});
+
+test("tampered diagnostic text cannot pass validation even with a new envelope hash", async t => {
+  const f = fixture(t);
+  await cmdDoctor(f.manifest, f.options);
+  const prepared = await f.prepare();
+  assert.equal(summaryLines(prepared)[0], complete);
+  const envelope = JSON.parse(readFileSync(prepared.path, "utf8"));
+  const payload = JSON.parse(envelope.payload_json);
+  payload.summary += "\nCheck " + poison.join(" ") + ": ok";
+  envelope.payload_json = JSON.stringify(payload);
+  const bytes = JSON.stringify(envelope);
+  writeFileSync(prepared.path, bytes);
+  assert.equal((await runSupportSend({ approvedPreview: prepared.path,
+    expectSha: createHash("sha256").update(bytes).digest("hex") }, f.deps)).status, "changed");
+  assert.equal(f.calls.includes("transport"), false);
+});
+
+for (const platform of new Set([process.platform, "win32"])) test(`public prepare uses real local diagnostics without contact on ${platform}`, async t => {
+  const f = fixture(t);
+  await cmdDoctor(f.manifest, f.options);
+  assert.equal(f.calls.includes("freshness"), true);
+  const preload = join(f.temp, "isolated-cli.mjs");
+  writeFileSync(preload, [
+    'import os from "node:os";',
+    'import { syncBuiltinESMExports } from "node:module";',
+    'os.tmpdir = () => process.env.BRAIN_TEST_HELP_TEMP;',
+    'Date.now = () => Number(process.env.BRAIN_TEST_HELP_NOW);',
+    'Object.defineProperty(process, "platform", { value: process.env.BRAIN_TEST_HELP_PLATFORM });',
+    'syncBuiltinESMExports();',
+  ].join("\n"));
+  const tripwire = new URL("./fixtures/cli-side-effect-tripwire.mjs", import.meta.url).href;
+  const env = cliTestEnvironment(f.temp, { BRAIN_TEST_HELP_TEMP: f.temp, BRAIN_TEST_HELP_NOW: String(NOW), BRAIN_TEST_HELP_PLATFORM: platform,
+    BRAIN_TEST_ADMIN_KEY_FILE: join(f.temp, "fixture-admin-key") });
+  writeFileSync(env.BRAIN_TEST_ADMIN_KEY_FILE, ["fixture", "admin"].join("-"), { mode: 0o600 });
+  const run = spawnSync(process.execPath, ["--import", tripwire,
+    "--import", new URL("./fixtures/support-journal-acl-preload.mjs", import.meta.url).href,
+    "--import", pathToFileURL(preload).href,
+    fileURLToPath(new URL("../brain.mjs", import.meta.url)), "support", "--send", "--prepare"], {
+    env, cwd: f.temp, input: JSON.stringify({ reply_to: reply, checkup: { summary: poison.join(" ") } }),
+    encoding: "utf8", timeout: 5000,
+  });
+  assert.equal(run.status, 0, run.stderr);
+  const prepared = JSON.parse(run.stdout);
+  assert.equal(summaryLines(prepared)[0], complete);
+  assert.equal(prepared.payload.summary.includes("Source 1 gmail: ok; last good run: unknown"), true);
+  assert.equal(run.stderr.includes("TEST_SIDE_EFFECT_BLOCKED"), false);
+  for (const value of poison) assert.equal(run.stdout.includes(value), false);
+});
+
+
+test("without a doctor receipt, a safe journal note still prepares without transport", async t => {
+  const f = fixture(t);
+  f.deps.readJournal = () => '{"command":"schedule"}\n';
+  const prepared = await f.prepare();
+  assert.deepEqual(summaryLines(prepared), noCheckup("The daily refresh needs attention.").split("\n"));
+  assert.deepEqual(f.calls, []);
+});
+
+
+test("missing checkup evidence says unavailable rather than inventing an interrupted run", async t => {
+  for (const available of [false, true]) {
+    const f = fixture(t);
+    let reads = 0;
+    f.deps.readJournal = () => '{"command":"schedule"}\n';
+    f.deps.readCheckup = () => { reads++; if (!available) throw new Error("synthetic receipt unreadable"); };
+    const prepared = await f.prepare();
+    assert.equal(reads, 1, "the receipt decision point was reached");
+    assert.equal(summaryLines(prepared)[0], available ? "The daily refresh needs attention."
+      : "The checkup result is unavailable. Help is still needed.");
+    assert.deepEqual(f.calls, []);
+  }
+});
+
+}
+
+
+test("the existing doctor selfcheck finish seam still works without a help-receipt option", async () => {
+  const source = readFileSync(new URL("../brain.mjs", import.meta.url), "utf8");
+  const start = source.indexOf("async function finishDoctor(");
+  const body = source.slice(start, source.indexOf("\n\n/**", start));
+  assert.ok(start > 0 && body.length > 100, "real finish decision body reached");
+  let freshnessReads = 0;
+  const finish = vm.runInNewContext(`(${body})`, {
+    doctorSummarize: () => ({ fatal: 0 }), ownerDoctorRow: () => null,
+    ownerDailyRefreshRow: () => null, ownerSourceRows: () => [], IS_MAIN: false,
+  });
+  await finish([{ name: "Network", status: "ok" }], {
+    ownerChecklist: true, doctorManifest: {}, manifestPath: "fixture.manifest.json",
+    options: { dailyRefreshOptions: { platform: "linux" }, reportChecklist: () => {},
+      readOwnerFreshness: async () => { freshnessReads++; return []; } },
+  });
+  assert.equal(freshnessReads, 1);
 });

@@ -10,7 +10,7 @@ export const mutations = {
   budget: ["retry", "const attempts = 5;", "const attempts = 1;"],
   lease: ["retry", "assertOwned?.();", "void 0;"],
   terminal_transport: ["retry", "if (error?.retryable !== true) throw error;", "if (false) throw error;"],
-  receipt: ["retry", "const results = validate(JSON.parse(raw), pending);", "const results = JSON.parse(raw).results;"],
+  receipt: ["retry", "results = validate(JSON.parse(raw), pending);", "results = JSON.parse(raw).results;"],
   accepted_subset: ["retry", "pending = pending.filter((doc) => retryIds.has(String(doc.source_id)));", "pending = pending;"],
   backoff: ["retry", "await sleep(2000 * (2 ** (attempt - 1)));", "await sleep(0);"],
   exhausted_failure: ["retry", 'source_id: doc.source_id, status: "failed",', 'source_id: doc.source_id, status: "unchanged",'],
@@ -36,7 +36,7 @@ export const mutations = {
   held_summary: ["brain", "if (gmailRetryBacklog) info(", "if (false) info("],
   completion: ["brain", "complete: !hasRemoteGap && !gmailMoreHistory", "complete: true"],
   retry_first: ["window", "[...new Set([...retryIds, ...history.ids])]", "[...new Set([...history.ids, ...retryIds])]"],
-  sweep_retry: ["brain", "const retryIds = gmailRetryMessageIds(state, sourceName)", "const retryIds = []"],
+  sweep_retry: ["brain", "const retryIds = [...new Set([...dueGmailSetAsides, ...gmailRetryMessageIds(state, sourceName)])]", "const retryIds = []"],
   sweep_dedup: ["window", "[...new Set([...retryIds, ...history.ids])]", "[...new Set([...retryIds, ...history.ids]), ...history.ids]"],
   // Policy gaps hold only their own identities; mutating that filter must
   // expose an unsafe send without restoring the former all-window veto.

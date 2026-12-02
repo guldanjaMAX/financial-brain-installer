@@ -217,10 +217,8 @@ try {
    *    `brain connect google --scopes gmail` OAuth consent flow, which
    *    remains unrun this session, exactly as evidence/WP-01.md states.
    * ================================================================ */
-  const gmailJson = (body, status = 200) => ({
-    ok: status < 400, status, json: async () => body,
-    arrayBuffer: async () => new TextEncoder().encode(JSON.stringify(body)).buffer,
-  });
+  // Raw Gmail reads enforce a byte bound through the real response stream.
+  const gmailJson = (body, status = 200) => Response.json(body, { status });
   const rawEmail = Buffer.from(
     "From: Priya Nair <priya.nair@acme-example.test>\r\n" +
     "To: owner@acme-example.test\r\n" +

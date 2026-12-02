@@ -119,9 +119,9 @@ export async function fixture(run, source = "gmail") {
           listMessages: async function* () { f.fullLists = (f.fullLists || 0) + 1; yield* f.ids; },
           listMessagePage: async (...args) => { f.listPages = (f.listPages || 0) + 1; return f.messagePage ? f.messagePage(...args) : { ids: f.ids, nextPageToken: null }; },
           messagePolicy: async (_token, id) => { f.policyReads.push(id); return f.policy(id); },
-          toEnvelope: async (_token, id) => {
+          toEnvelope: async (_token, id, envelopeOptions, readOptions) => {
             f.reads.push(id); f.onEnvelope?.(id);
-            if (f.customEnvelope) return f.customEnvelope(id);
+            if (f.customEnvelope) return f.customEnvelope(id, envelopeOptions, readOptions);
             return { version: "revision", envelope: {
               source_type: source, source_id: id, title: "Synthetic correspondence",
               content: (typeof f.content === "function" ? f.content(id) : f.content) || "Ordinary invented correspondence for the offline storage probe.",

@@ -30,6 +30,8 @@ export const SOURCE_TYPE = "email";
 export const GMAIL_MAX_PAGES = 2_000;
 export const GMAIL_EXTRACTION_POLICY_VERSION = 1;
 const GMAIL_PAGE_TOKEN_MAX_LENGTH = 8_192;
+const MAX_RAW_MESSAGE_BYTES = 48 * 1024 * 1024;
+const MAX_RAW_RESPONSE_BYTES = Math.ceil(MAX_RAW_MESSAGE_BYTES / 3) * 4 + 64 * 1024;
 export const GMAIL_OPERATIONS = Object.freeze({
   profile: "gmail_profile_read",
   history: "gmail_history_list",
@@ -449,13 +451,24 @@ export async function listHistory(getAccessToken, startHistoryId, opts = {}) {
 
 /**
  * A messages.get 404 is about one message: it was deleted after Gmail returned
- * its id, so retrying the same history window can never fetch it. Every other
- * failure belongs to the connector, not the message. In particular, treating a
- * broad 403 or an exhausted transient failure as a skip would let the caller
- * advance its history cursor past mail it never read.
+ * its id, so retrying the same history window can never fetch it. Other HTTP
+ * failures retain their operation and status for the caller's isolation check.
  */
 export function isPermanentMessageFailure(error) {
   return error instanceof DriveError && error.status === 404;
+}
+
+export function gmailMessageHttpFailure(error) {
+  const status = error?.providerStatus;
+  const reason = typeof error?.providerReason === "string"
+    ? error.providerReason.replace(/_/g, "").toLowerCase() : "";
+  if (!(error instanceof DriveError) || !Number.isInteger(status) || status < 400 || status > 599 ||
+      ![GMAIL_OPERATIONS.policy, GMAIL_OPERATIONS.message].includes(error.operationClass) ||
+      error.needsReauth || [401, 404, 429].includes(status) || error.reason === "googleQuotaResponse" ||
+      ["autherror", "unauthenticated", "accessnotconfigured", "insufficientpermissions", "failedprecondition",
+        "dailylimitexceeded", "quotaexceeded", "ratelimitexceeded", "userratelimitexceeded",
+        "resourceexhausted"].includes(reason)) return null;
+  return status >= 500 ? "provider_5xx" : "provider_4xx";
 }
 
 /**
@@ -511,13 +524,20 @@ export async function toEnvelope(
   { sourceName = SOURCE_TYPE, trustedEligible = false } = {},
   opts = {},
 ) {
+  const unreadable = (failureClass, reason) => ({
+    skip: { path: id, id, reason }, set_aside_class: failureClass,
+    unreadable_content: "parse", retain_existing: true, cursor_blocking: false,
+  });
+  const oversize = () => unreadable("message_oversize", "the message exceeded the Gmail extraction size limit");
   let msg;
   try {
-    msg = await api(getAccessToken, `/users/me/messages/${id}`, { search: { format: "raw" }, ...opts });
+    msg = await api(getAccessToken, `/users/me/messages/${id}`, {
+      search: { format: "raw" }, maxResponseBytes: MAX_RAW_RESPONSE_BYTES, ...opts,
+    });
   } catch (e) {
-    // Only a message-specific permanent condition is safe to forget. Network,
-    // token, auth, quota, server and connector-wide permission failures must
-    // escape so the sync runner withholds the Gmail history cursor.
+    if (e instanceof DriveError && e.reason === "responseLimit" && e.status === 200) return oversize();
+    // Only a confirmed deletion is a removal decision. The runner decides
+    // whether an annotated HTTP failure can be isolated.
     if (!isPermanentMessageFailure(e)) throw gmailOperationError(e, GMAIL_OPERATIONS.message);
     return {
       skip: { path: id, id, reason: `could not be fetched: ${e.message.slice(0, 120)}` },
@@ -555,14 +575,20 @@ export async function toEnvelope(
     };
   }
 
-  const got = await extract(fromB64Url(msg.raw), "message.eml");
+  if (Number(msg.sizeEstimate) > MAX_RAW_MESSAGE_BYTES ||
+      (typeof msg.raw === "string" && msg.raw.length > Math.ceil(MAX_RAW_MESSAGE_BYTES / 3) * 4)) {
+    return oversize();
+  }
+  if (typeof msg.raw !== "string" || !/^[A-Za-z0-9_-]+={0,2}$/.test(msg.raw) ||
+      msg.raw.replace(/=+$/, "").length % 4 === 1) {
+    return unreadable("malformed_mime", "the message could not be parsed");
+  }
+  const got = await extract(fromB64Url(msg.raw), "message.eml", { checkAttachments: true });
   if (got.error || got.text == null) {
-    return {
-      skip: { path: id, id, reason: "the message could not be parsed" },
-      ...(got.code === "email_unreadable" ? { unreadable_content: "parse" } : {}),
-      retain_existing: true,
-      cursor_blocking: false,
-    };
+    if (got.code === "email_attachment_unreadable") return unreadable("attachment_unreadable", "the message had an unreadable attachment");
+    if (got.code === "email_oversize") return oversize();
+    if (got.code === "email_unreadable") return unreadable("malformed_mime", "the message could not be parsed");
+    return { skip: { path: id, id, reason: "the message could not be parsed" }, retain_existing: true, cursor_blocking: false };
   }
   const q = textQuality(got.text);
   if (!q.ok) {

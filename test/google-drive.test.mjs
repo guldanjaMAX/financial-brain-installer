@@ -10,7 +10,10 @@ import * as XLSX from "@e965/xlsx";
 let fail = 0, ran = 0;
 const check = (n, c, d = "") => { ran++; console.log((c ? "PASS  " : "FAIL  ") + n + (c ? "" : "  " + String(d).slice(0, 240))); if (!c) fail++; };
 const tok = async () => "at-1";
-const json = (body, status = 200) => ({ ok: status < 400, status, json: async () => body, arrayBuffer: async () => new TextEncoder().encode(body).buffer });
+const json = (body, status = 200) => ({
+  ok: status < 400, status, body: Response.json(body, { status }).body,
+  json: async () => body, arrayBuffer: async () => new TextEncoder().encode(body).buffer,
+});
 const bytes = (s, status = 200) => ({ ok: status < 400, status, json: async () => ({}), arrayBuffer: async () => new TextEncoder().encode(s).buffer });
 const binary = (body, status = 200) => {
   const exact = Uint8Array.from(body);

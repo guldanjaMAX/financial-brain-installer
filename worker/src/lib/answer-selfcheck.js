@@ -1,6 +1,7 @@
 import { queryMoney } from './money-query.js';
 import { localDateFor } from './money-query-contract.js';
 import { DEFAULT_TENANT } from './fin-d1.js';
+import { answerSelfcheckErrorReason } from './answer-selfcheck-reasons.mjs';
 
 export const ANSWER_SELFCHECK_PATH = '/api/admin/brain/answer-selfcheck';
 
@@ -20,6 +21,15 @@ async function read(env, sql, ...binds) {
   const response = await (binds.length ? statement.bind(...binds) : statement).all();
   if (response?.success === false || !Array.isArray(response?.results)) throw new Error();
   return response.results;
+}
+
+async function boundedRead(action, ms = 10000) {
+  let timer;
+  try {
+    return await Promise.race([Promise.resolve().then(action), new Promise((_, reject) => {
+      timer = setTimeout(() => reject(Object.assign(new Error(), { name: 'TimeoutError' })), ms);
+    })]);
+  } finally { clearTimeout(timer); }
 }
 
 // This oracle deliberately has no dependency on txn or the engine's movement
@@ -126,6 +136,7 @@ function questions(today, tenant) {
   const sums = (engine, oracle, start = from, end = to) => [
     grouped(engine, 'txn', `WHERE ${filter(start, end)}`),
     rawQuery(grouped(oracle, 'activity'), start, end),
+    { from: start, through: end },
   ];
   const balance = (kind, date) => [balances(kind, date, tenant, true), [balances(kind, date, '?', false)]];
   // Owner rehearsal order. The affordability question checks its opening cash
@@ -138,11 +149,11 @@ function questions(today, tenant) {
     [largestPayer('txn', 'payer_group', 'income_minor', `${current} AND processor IS NULL`),
       rawQuery(largestPayer('activity', 'payer', 'received',
         `coalesce(payer,'') NOT LIKE 'stripe%' AND coalesce(payer,'') NOT LIKE 'paypal%'
-         AND coalesce(payer,'') NOT LIKE 'square%' AND coalesce(payer,'') NOT LIKE 'shopify%'`))],
+         AND coalesce(payer,'') NOT LIKE 'square%' AND coalesce(payer,'') NOT LIKE 'shopify%'`)), { from, through: to }],
     sums("sum(CASE WHEN money_kind='own_transfer' AND direction='outflow' THEN amount_minor ELSE 0 END)", 'sum(moved)'),
-    [overlap('txn', `WHERE ${current}`, true), rawQuery(overlap('activity', '', false))],
+    [overlap('txn', `WHERE ${current}`, true), rawQuery(overlap('activity', '', false)), { from, through: to }],
     [repeating('txn', 'payer_group', 'income_minor', `${filter(history, to)} AND processor IS NULL`, from),
-      rawQuery(repeating('activity', 'payer', 'received', '1=1', from), history, to)],
+      rawQuery(repeating('activity', 'payer', 'received', '1=1', from), history, to), { from: history, through: to }],
     sums('SUM(income_minor)', 'sum(received)', history, earlierEnd),
     balance(cash, today),
   ];
@@ -152,9 +163,15 @@ function verdict(result, truth, question) {
   const confidence = ['High', 'Medium', 'Low'].includes(result?.confidence?.level)
     ? result.confidence.level : 'unknown';
   const unavailable = { pass: false, difference: 'unknown', confidence, coverage: 'incomplete' };
-  if (confidence === 'unknown' || truth.some(row => row.overflow) ||
-      !result?.complete || result.truncated || !Array.isArray(result.rows) ||
-      [...result.rows, ...truth].some(row => !Number.isSafeInteger(row.figure))) return unavailable;
+  const unavailableBecause = (reason, reason_code) => ({ ...unavailable, reason, reason_code });
+  if (truth.some(row => row.overflow)) return unavailableBecause('oracle_limit', 'ORACLE_LIMIT_EXCEEDED');
+  if ([3, 4, 10].includes(question) && truth.some(row => row.figure === null))
+    return unavailableBecause('balance_observation_missing', 'FIGURE_UNAVAILABLE');
+  if (!result?.complete) return unavailableBecause('input_incomplete', 'ENGINE_INCOMPLETE');
+  if (result.truncated) return unavailableBecause('result_truncated', 'ENGINE_TRUNCATED');
+  if (!Array.isArray(result.rows) || [...result.rows, ...truth].some(row => !Number.isSafeInteger(row.figure)))
+    return unavailableBecause('figure_unavailable', 'FIGURE_UNAVAILABLE');
+  if (confidence === 'unknown') return unavailableBecause('confidence_unavailable', 'CONFIDENCE_UNAVAILABLE');
   const accounts = result.evidence?.accounts?.filter(account => account.open_in_period !== false) ?? [];
   const coverage = truth.length === 0 && result.rows.length === 0 ? 'no_records'
     : accounts.length && accounts.every(account => account.period_verified) ? 'verified' : 'limited';
@@ -163,14 +180,15 @@ function verdict(result, truth, question) {
   let difference = 0;
   for (const row of result.rows) {
     const value = expected.get(key(row));
-    if (value === undefined) return { ...unavailable, coverage };
+    if (value === undefined) return { ...unavailable, coverage, reason_code: 'RESULT_KEYS_MISMATCH' };
     difference = Math.max(difference, Math.abs(row.figure - value));
     expected.delete(key(row));
   }
-  if (expected.size) return { ...unavailable, coverage };
+  if (expected.size) return { ...unavailable, coverage, reason_code: 'RESULT_KEYS_MISMATCH' };
   return { pass: difference === 0 && (coverage !== 'no_records' || question === 9),
     difference: difference === 0 ? 'none' : difference < 100 ? 'small' : 'large',
-    confidence, coverage };
+    confidence, coverage, ...(coverage === 'no_records' && question !== 9 ? { reason: 'no_records' } : {}),
+    reason_code: difference ? 'FIGURE_MISMATCH' : coverage === 'no_records' && question !== 9 ? 'NO_RECORDS' : 'CHECK_OK' };
 }
 
 async function newestCitation(env, retrieve) {
@@ -181,26 +199,40 @@ async function newestCitation(env, retrieve) {
   return await retrieve(newest) === true;
 }
 
-export async function answerSelfcheck(env, { now = Date.now, query = queryMoney, retrieve } = {}) {
+export async function answerSelfcheck(env, { now = Date.now, query = queryMoney, retrieve, question: selected } = {}) {
+  if (selected !== undefined && (!Number.isInteger(selected) || selected < 1 || selected > 10))
+    throw new TypeError('The answer check needs a question number from 1 to 10.');
   const started = now();
   const today = localDateFor({ timeZone: env.BRAIN_TIMEZONE, now: started }).date;
   const tenant = env.BANK_FEED_TENANT || DEFAULT_TENANT;
   const money = [];
-  const document = newestCitation(env, retrieve).catch(() => false);
+  const document = selected === undefined || selected === 1
+    ? boundedRead(() => newestCitation(env, retrieve)).catch(() => false) : null;
   // A diagnostic timeout must not put ordinary owner queries on cooldown.
-  const queryOptions = { now: () => started, timeoutMs: 2500,
+  const queryOptions = { now: () => started, timeoutMs: 10000,
     cooldown: { get: async () => 0, set: async () => {} } };
   const tenantLiteral = "'" + tenant.replaceAll("'", "''") + "'";
-  for (const [sql, [truthSql, binds = []]] of questions(today, tenantLiteral)) {
-    const question = money.length + 1;
+  for (const [index, [sql, [truthSql, binds = []], window]] of questions(today, tenantLiteral).entries()) {
+    const question = index + 1;
+    if (selected !== undefined && selected !== question) continue;
+    let truth;
     try {
-      const truth = (await read(env, truthSql, tenant, ...binds))
+      truth = (await boundedRead(() => read(env, truthSql, tenant, ...binds)))
         .filter(row => row.evidence !== null || row.overflow);
-      const result = await query(env, { sql, max_rows: 100 }, queryOptions);
+    } catch (error) {
+      money.push({ question, ...verdict(null, [], question),
+        reason: error?.name === 'TimeoutError' ? 'query_timeout' : 'oracle_unavailable', reason_code: 'SELFCHECK_QUERY_FAILED' });
+      continue;
+    }
+    try {
+      // Literal SQL dates alone do not bound the frozen clean-money snapshot
+      // below its overflow threshold. Use the supported explicit period too.
+      const result = await query(env, { sql, max_rows: 100, ...window }, queryOptions);
       money.push({ question, ...verdict(result, truth, question) });
-    } catch {
-      money.push({ question, ...verdict(null, []) });
+    } catch (error) {
+      money.push({ question, ...verdict(null, [], question), reason: answerSelfcheckErrorReason(error), reason_code: 'SELFCHECK_QUERY_FAILED' });
     }
   }
-  return { money, document: await document };
+  return { money, document: await document,
+    ...(selected === undefined ? {} : { protocol: 2, checked_at: new Date(started).toISOString() }) };
 }

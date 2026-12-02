@@ -232,7 +232,7 @@ let ordinaryReleaseCopyDecisions = 0;
 function assertOrdinaryReleaseCopyPrecedesLimitations(section) {
   ordinaryReleaseCopyDecisions += 1;
   const rendered = renderCliCommands(section);
-  const ordinary = rendered.indexOf("Approve Cloudflare with a device code during setup.");
+  const ordinary = rendered.indexOf("Every source gets its turn in the daily refresh.");
   const limitations = rendered.indexOf("This release does NOT cover");
   assert.ok(ordinary >= 0 && (limitations === -1 || ordinary < limitations),
     "ordinary release copy must render before the final does-not-cover block");
@@ -256,7 +256,7 @@ function assertExactLimitationIds(block, registry = cases) {
 }
 assert.throws(() => assertOrdinaryReleaseCopyPrecedesLimitations(
   "### This release does NOT cover\n\n- **UPDATE-999:** Deferred fixture.\n\n" +
-    "- **Approve Cloudflare with a device code during setup.** Fixture.",
+    "- **Every source gets its turn in the daily refresh.** Fixture.",
 ), /ordinary release copy must render before/,
 "the prior layout must fail because whatsnew renders ordinary changes inside the limitation block");
 assert.doesNotThrow(() => assertOrdinaryReleaseCopyPrecedesLimitations(currentReleaseSection));

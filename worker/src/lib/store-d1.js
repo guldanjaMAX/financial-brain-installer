@@ -58,7 +58,7 @@ import {
   PUBLIC_INSTALL_SMOKE_TITLE,
   publicInstallSmokeContentHash,
 } from "./install-smoke.js";
-import { gmailUnreadableCountSql, parseProviderWithheldReason, parseStoredSourceFailureEvidence, providerNoChangeCheckAt, providerWithheldCheckAt, providerSetAsideOwnerCopy, sourceReceiptOwnerMessage, DRIVE_CHECKPOINT_PENDING } from "./source-receipt.js";
+import { gmailUnreadableCountSql, parseProviderWithheldReason, parseStoredSourceFailureEvidence, providerNoChangeCheckAt, providerWithheldCheckAt, providerSetAsideOwnerCopy, sourceReceiptOwnerMessage, DRIVE_CHECKPOINT_PENDING, gmailSetAsideFields, gmailSetAsideSql, parseGmailSetAside } from "./source-receipt.js";
 import { sourceCoverageFromEvidence } from "./source-coverage.js";
 import { zoomSourceStatus } from "./zoom-deliveries.js";
 import { scopeIsUnrestricted } from "./grants.js";
@@ -4139,6 +4139,9 @@ function operationalFreshness(s, now) {
   if (s.stale_reason === DRIVE_CHECKPOINT_PENDING) {
     return { state: "stale", reason: "Drive saved its checkpoint and will resume at the next scheduled refresh", indexingMs };
   }
+  if (s.kind === "imessage" && s.stale_reason === "IMESSAGE_OPEN_CONVERSATIONS") {
+    return { state: "stale", reason: "Messages capture saved open conversations locally; their text is waiting for delivery after six quiet hours or the day boundary", indexingMs };
+  }
   if (s.stale_reason === "NO_VERIFIED_WORK") {
     return {
       state: "review",
@@ -4225,6 +4228,7 @@ export const sourceFreshnessSql = ({
   includeUnregisteredCounts = false,
   includeCustomApiJobs = false,
   includeGmailOmissions = true,
+  includeGmailSetAside = false,
 } = {}) => `
   SELECT inventory.*
     FROM (
@@ -4237,7 +4241,8 @@ export const sourceFreshnessSql = ({
                     ORDER BY e.at DESC, e.id DESC LIMIT 1
                  ) END AS gmail_ingest_detail,
                  ${includeGmailOmissions ? `CASE WHEN s.kind = 'gmail' THEN ${gmailUnreadableCountSql} END`
-                   : "NULL"} AS gmail_unreadable_count, ${CUSTOM_API_ENDPOINT_EVENT_COLUMNS}`
+                   : "NULL"} AS gmail_unreadable_count,
+                 ${includeGmailSetAside ? gmailSetAsideSql + "," : ""} ${CUSTOM_API_ENDPOINT_EVENT_COLUMNS}`
                : ""}
              ${includeCustomApiJobs
                ? `COALESCE(
@@ -4273,7 +4278,11 @@ export const sourceFreshnessSql = ({
                     WHERE live_documents.source = source_inventory.source
                       AND live_documents.deleted_at IS NULL)`
                : "NULL"} AS document_count,
-             ${includeUnregisteredCounts ? "NULL AS gmail_ingest_detail, NULL AS gmail_unreadable_count, NULL AS custom_api_ingest_detail, NULL AS custom_api_error_detail," : ""}
+             ${includeUnregisteredCounts
+               ? `NULL AS gmail_ingest_detail, NULL AS gmail_unreadable_count,
+                  ${includeGmailSetAside ? "NULL AS gmail_set_aside," : ""}
+                  NULL AS custom_api_ingest_detail, NULL AS custom_api_error_detail,`
+               : ""}
              NULL AS indexing_started_at,
              NULL AS retired_at,
              0 AS registered
@@ -4337,7 +4346,17 @@ function assessCoverageRows(rows, {
     // Zero-work receipts must also stop aggregate-only update readers, even
     // while the previous successful date is inside the schedule grace period.
     const checkpointPending = s.stale_reason === DRIVE_CHECKPOINT_PENDING;
-    let sourceIsStale = s.stale_reason === "NO_VERIFIED_WORK" || checkpointPending;
+    const messagesPending = s.kind === "imessage" && s.stale_reason === "IMESSAGE_OPEN_CONVERSATIONS";
+    let sourceIsStale = s.stale_reason === "NO_VERIFIED_WORK" || checkpointPending || messagesPending;
+    if (messagesPending) {
+      gaps.push({
+        type: "coverage_stale",
+        source: s.name,
+        detail: `${operational.reason}. These conversations may contain corrections to older figures; their dollar impact is unknown until delivery.`,
+        missing: "The text saved in still-open Messages conversations has not been delivered or checked against the answer.",
+        remedy: "No permission change is needed for this queue. Leave capture running until the conversations close and the next receipt confirms delivery.",
+      });
+    }
     if (checkpointPending) {
       gaps.push({
         type: "coverage_stale",
@@ -4460,7 +4479,59 @@ async function coverageGapAssessment(env, { now = Date.now(), allowedSources = n
   }
   const activeCustomJobs = await activeCustomApiJobStarts(env, rows);
   const customApiReceipts = await currentCustomApiReceipts(env, rows);
-  return {...assessCoverageRows(rows, { now, allowedSources, activeCustomJobs, customApiReceipts }),
+  const assessment = assessCoverageRows(rows, { now, allowedSources, activeCustomJobs, customApiReceipts });
+  // A current check can accept siblings while earlier evidence stays omitted.
+  // A prior sweep cannot override the latest measured hold at answer scoring.
+  for (const source of rows.filter(row => ["imessage", "calendar", "gmail", "drive"].includes(row.kind) &&
+      (allowedSources === null || allowedSources.includes(row.name)))) {
+    let run;
+    try {
+      run = await env.DB.prepare(`SELECT docs_refused, docs_failed, refusal_reason, metrics_version, walk_complete
+        FROM sync_runs WHERE source=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1`).bind(source.name).first();
+      if (["gmail", "calendar"].includes(source.kind)) {
+        // Gmail bodies are immutable and quiet windows count only their own
+        // attempts. Keep a saved omission until a later complete mailbox walk
+        // proves coverage under the current policy; a zero-work check cannot.
+        // Calendar's typed safety state can settle exact edited events, but
+        // earlier unclassified omissions have no such reconciliation witness.
+        const sweepMs = Date.parse(source.last_complete_sweep_at || "");
+        const retainedOmission = source.kind === "gmail"
+          ? "refusal_reason GLOB 'provider_withheld_v1:*'"
+          : "(refusal_reason IS NULL OR refusal_reason NOT GLOB 'provider_withheld_v1:*')";
+        const held = await env.DB.prepare(`SELECT docs_refused, docs_failed, refusal_reason, metrics_version, walk_complete
+          FROM sync_runs WHERE source=?1 AND finished_at>?2 AND docs_refused>0 AND docs_failed=0
+            AND metrics_version=1 AND ${retainedOmission}
+          ORDER BY finished_at DESC, rowid DESC LIMIT 1`)
+          .bind(source.name, Number.isFinite(sweepMs) ? sweepMs : 0).first();
+        if (held && (source.kind === "calendar" || parseProviderWithheldReason(held.refusal_reason, "gmail", held.docs_refused))) run = held;
+      }
+    } catch {
+      return { gaps: assessment.gaps, unavailable: true, counts: assessment.counts, sources: [] };
+    }
+    // Accepted work proves delivery of that page, not the unread tail. A
+    // bounded/flush-only pass cannot borrow a prior sweep to certify current
+    // figures while newer corrections may still be waiting in the database.
+    if (source.kind === "imessage" && Number(run?.metrics_version) >= 1 && Number(run.walk_complete) !== 1) {
+      assessment.gaps.push({ type: "coverage_stale", source: source.name,
+        detail: "The latest measured Messages capture has not completed its current local walk. Later messages may contain corrections to older figures; their dollar impact is unknown until they are read and delivered.",
+        missing: "The Messages rows outside the latest completed walk have not been checked against the answer.",
+        remedy: "Leave scheduled capture running until a later receipt confirms the current local walk is complete." });
+    }
+    if (Number(run?.metrics_version) >= 1 && (Number(run.docs_refused) > 0 || Number(run.docs_failed) > 0 || run.refusal_reason)) {
+      const messages = source.kind === "imessage";
+      const label = source.kind === "calendar" ? "Calendar" : source.kind === "drive" ? "Google Drive" : "Gmail";
+      assessment.gaps.push({ type: "history_unproven", source: source.name,
+        detail: messages
+          ? "Messages capture can continue, but its latest measured receipt retains unresolved rows or earlier history. Older complete-sweep evidence does not establish current completeness; the missing or stale dollar impact is unknown."
+          : `${label}'s saved checks do not prove every omission or failed item was reconciled. An earlier complete read does not prove current completeness; their possible dollar impact is unknown.`,
+        missing: messages
+          ? "Review the saved capture gaps and reconcile the affected earlier Messages evidence against its originals."
+          : `Review the saved ${label} omissions and reconcile missing or retained older records against their originals.`,
+        remedy: messages ? "Keep the existing checkpoint and have support review the local capture evidence."
+          : "Keep the existing checkpoint, resolve the omitted items and let the next check verify them." });
+    }
+  }
+  return {...assessment,
     sources:rows.filter(row => allowedSources === null || allowedSources.includes(row.name))
       .map(row => ({name:row.name,kind:row.kind,last_ingest_at:row.last_ingest_at,last_complete_sweep_at:row.last_complete_sweep_at}))};
 }
@@ -4529,6 +4600,7 @@ export async function freshnessReport(env, { now = Date.now() } = {}) {
     ordered: true,
     includeUnregisteredCounts: true,
     includeGmailOmissions,
+    includeGmailSetAside: true,
   })).all())?.results || [];
   try {
     rows = await readRows(true);
@@ -4573,9 +4645,13 @@ export async function freshnessReport(env, { now = Date.now() } = {}) {
       `SELECT run_id,source,lane,started_at,finished_at,walk_complete,files_seen,
               docs_added,docs_updated,docs_unchanged,docs_refused,docs_failed,metrics_version,
               confirmed_from,confirmed_through,target_from,target_through,refusal_reason,error,
-              failure_evidence
+              failure_evidence,last_good_run_at
          FROM (
            SELECT sr.*,
+                  strftime('%Y-%m-%dT%H:%M:%fZ',
+                    MAX(CASE WHEN walk_complete=1 AND metrics_version=1 AND docs_failed=0 AND error IS NULL
+                      AND julianday(finished_at)>=julianday(started_at) THEN julianday(finished_at) END)
+                    OVER (PARTITION BY source)) AS last_good_run_at,
                   ROW_NUMBER() OVER (PARTITION BY source ORDER BY started_at DESC, run_id DESC) AS source_rank
              FROM sync_runs sr
          )
@@ -4583,9 +4659,13 @@ export async function freshnessReport(env, { now = Date.now() } = {}) {
     const coverageRunSql =
       `SELECT source,lane,started_at,finished_at,walk_complete,files_seen,
               docs_added,docs_updated,docs_unchanged,docs_refused,docs_failed,metrics_version,
-              confirmed_from,confirmed_through,target_from,target_through,refusal_reason,error
+              confirmed_from,confirmed_through,target_from,target_through,refusal_reason,error,last_good_run_at
          FROM (
            SELECT sr.*,
+                  strftime('%Y-%m-%dT%H:%M:%fZ',
+                    MAX(CASE WHEN walk_complete=1 AND metrics_version=1 AND docs_failed=0 AND error IS NULL
+                      AND julianday(finished_at)>=julianday(started_at) THEN julianday(finished_at) END)
+                    OVER (PARTITION BY source)) AS last_good_run_at,
                   ROW_NUMBER() OVER (PARTITION BY source ORDER BY started_at DESC, run_id DESC) AS source_rank
              FROM sync_runs sr
          )
@@ -4659,6 +4739,22 @@ export async function freshnessReport(env, { now = Date.now() } = {}) {
       else if (!unregistered && !Number.isFinite(last)) state = "never_synced";
       else if (!unregistered && (now - last) / 1000 > expected * 1.5) state = "stale";
       const latestRun = latestRuns.get(s.name) || null;
+      // Match the inventory's mixed Drive receipt classification. Accepted
+      // siblings are useful work, while failed files still need recovery.
+      // A set-aside count or an older successful run cannot prove this state.
+      const drivePartialFailedCount = !unregistered && !retirement.retired && s.kind === "drive" &&
+        s.status === "error" && s.stale_reason === "INGEST_FAILED" && latestRun?.lane === "incremental" &&
+        latestRun.error === "INGEST_FAILED" && latestRun.walk_complete === 0 &&
+        latestRun.metrics_version === 1 && latestRun.refusal_reason === null &&
+        Number.isFinite(timestampMs(latestRun.finished_at)) &&
+        Number.isSafeInteger(latestRun.docs_failed) && latestRun.docs_failed > 0 &&
+        [latestRun.docs_added, latestRun.docs_updated, latestRun.docs_unchanged].some(count =>
+          Number.isSafeInteger(count) && count > 0) ? latestRun.docs_failed : null;
+      if (drivePartialFailedCount !== null) {
+        state = "review";
+        reason = `Some Google Drive files were accepted. ${drivePartialFailedCount} ${drivePartialFailedCount === 1 ? "file needs" : "files need"} another attempt. See Drive sync status for each file's reason.`;
+      }
+      const gmailSetAside = gmailSetAsideFields(parseGmailSetAside(s.gmail_set_aside));
       const withheld = parseProviderWithheldReason(latestRun?.refusal_reason, s.kind, latestRun?.docs_refused);
       if (!unregistered && !retirement.retired && !operational.state && s.status === "ready" &&
           latestRun && Number(latestRun.walk_complete) === 1 && !latestRun.error && latestRun.docs_failed === 0 &&
@@ -4667,10 +4763,14 @@ export async function freshnessReport(env, { now = Date.now() } = {}) {
         reason = `ran ${new Date(last).toISOString()}${setAsideCopy ? `; ${setAsideCopy}` : ""}`;
       }
       const redirects = customApiEndpointStatus(s);
+      if (state === "ok" && gmailSetAside.gmail_set_aside_count) {
+        reason = `ok, ${gmailSetAside.gmail_set_aside_count} set aside`;
+      }
       if (state === "broken" && redirects?.redirect_address) reason = customApiRedirectMessage(redirects.redirect_address);
       if (redirects?.endpoint_moves) reason = [reason, ...redirects.endpoint_moves.map(customApiMoveMessage)].filter(Boolean).join(" ");
       const report = {
         name: s.name, kind: s.kind, state,
+        reason_code: s.stale_reason || latestRun?.error || (state === "ok" ? "CHECK_OK" : "NOT_RECORDED"),
         ...redirects,
         // Null is a real, owner-only unassigned state for registered sources.
         // Unregistered is distinguished by `state`; ownerSystemStatus converts
@@ -4679,10 +4779,14 @@ export async function freshnessReport(env, { now = Date.now() } = {}) {
         source_status: String(s.status || "").toLowerCase() === "ready" && customApiRefusedRows > 0
           ? "ready_with_warnings"
           : String(s.status || "") || null,
+        ...(drivePartialFailedCount !== null ? { drive_partial_failed_count: drivePartialFailedCount } : {}),
         refused_rows: customApiRefusedRows,
         documents: Number(s.document_count || 0),
         days_since_ingest: days,
         expected_every_days: expected ? Math.max(1, Math.round(expected / 86400)) : null,
+        // A failed or legacy run cannot advance this successful-run observation.
+        last_good_run_at: Number.isFinite(timestampMs(latestRun?.last_good_run_at)) &&
+          timestampMs(latestRun.last_good_run_at) <= now ? latestRun.last_good_run_at : null,
         last_complete_sweep_at: s.last_complete_sweep_at || null,
         indexing_started_at: Number.isFinite(timestampMs(effectiveIndexingStartedAt))
           ? new Date(timestampMs(effectiveIndexingStartedAt)).toISOString()
@@ -4713,6 +4817,7 @@ export async function freshnessReport(env, { now = Date.now() } = {}) {
       const unreadable = s.gmail_unreadable_count;
       return {
         ...report,
+        ...gmailSetAside,
         ...(Number.isSafeInteger(unreadable) && unreadable > 0 ? { gmail_unreadable_count: unreadable } : {}),
         ...(s.kind === "gmail" && latestRun?.run_id && !latestRun.error &&
           Number(latestRun.walk_complete) === 1 && Number(latestRun.metrics_version) === 1 &&
@@ -5096,6 +5201,7 @@ const drivePartialReceiptSql = (alias = "") => `
 export const sourceInventorySql = ({
   includeFailureEvidence = true,
   includeProviderCheck = true,
+  includeGmailSetAside = false,
   includeCurrentCustomApi = true,
   bounded = false,
   pagedReceipts = false,
@@ -5212,6 +5318,7 @@ export const sourceInventorySql = ({
          s.cursor_updated_at,
          s.expected_refresh_seconds,
          s.stale_reason,
+         ${includeGmailSetAside ? gmailSetAsideSql + "," : ""}
          s.document_count AS reported_logical_documents,
          CASE WHEN s.name IS NULL THEN 0 ELSE 1 END AS registered,
          COALESCE(d.physical_documents,0) AS physical_documents,
@@ -5377,6 +5484,7 @@ export async function sourceInventorySlice(env, {
       try {
         return await env.DB.prepare(sourceInventorySql({
           includeCurrentCustomApi, includeFailureEvidence, includeProviderCheck,
+          includeGmailSetAside: true,
           bounded: true, pagedReceipts: !!receiptPage,
         })).bind(...binds).all();
       } catch (error) {
@@ -5732,6 +5840,7 @@ export async function sourceInventorySlice(env, {
             reported_logical_documents: inventoryCount(row.reported_logical_documents),
             logical_matches_reported: inventoryCount(row.reported_logical_documents) === logicalDocuments,
             latest_run: latestRun,
+            ...gmailSetAsideFields(parseGmailSetAside(row.gmail_set_aside)),
             ...(lastWithheld ? { last_withheld: {
               at: inventoryTimestamp(row.withheld_at), count: lastWithheld.count, reasons: lastWithheld.reasons,
             } } : {}),

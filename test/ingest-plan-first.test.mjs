@@ -30,6 +30,7 @@ test("ordinary Drive changes preserve additions and retain a small removal decis
   const state = { version: 1, done: {}, skipped: {}, sync_token: "prior-cursor",
     credential_scanner_fingerprint: credentialScannerFingerprint(true) };
   let inventoryReads = 0;
+  const inventoryRequests = [];
   const sent = [];
   const forgotten = [];
   const key = randomBytes(32).toString("hex");
@@ -59,11 +60,10 @@ test("ordinary Drive changes preserve additions and retain a small removal decis
         content: "A readable synthetic document for the offline test.",
       } }),
     },
-    listStoredSourceFamilies: async ({ includeServerObservedAt }) => {
+    listStoredSourceFamilies: async ({ uids, requireIndexed }) => {
       inventoryReads++;
-      return includeServerObservedAt
-        ? { families: new Set(stored), malformedIdentities: new Set(), serverObservedAt: "2026-10-01T00:00:00Z" }
-        : new Set(stored);
+      inventoryRequests.push({uids,requireIndexed});
+      return new Set(uids.filter(uid=>stored.has(uid)));
     },
     sendBatches: async ({ groups, onResult }) => {
       for (const item of groups.flat()) {
@@ -93,11 +93,15 @@ test("ordinary Drive changes preserve additions and retain a small removal decis
     assert.deepEqual(sent, ["added"], "healthy addition landed beside the held decision");
     assert.equal(stored.size, 21);
     assert.deepEqual(forgotten, [], "incremental ingest never applies a removal");
-    assert.equal(inventoryReads, 0, "bounded changes cannot widen to a corpus inventory");
+    assert.equal(inventoryReads, 1, "the new decision receives one bounded absence check");
+    assert.deepEqual(inventoryRequests, [{uids:['drive:item0'],requireIndexed:true}],
+      "decision verification cannot widen to an unfiltered corpus inventory");
     assert.equal(store.calls.preview, 0);
     assert.equal(store.calls.apply, 0);
     assert.equal(state.ingest_removal_plan, undefined);
     assert.equal(state.drive_pending_removals["drive:item0"].reason, "source_policy");
+    assert.equal(state.drive_pending_removals["drive:item0"].stored_verified, true,
+      "the real held-family decision survives the reached indexed inventory check");
     assert.ok(stored.has("drive:item0"), "old source text remains available");
     assert.ok(state.done["drive:added"]);
     assert.equal(state.sync_token, "next-cursor");

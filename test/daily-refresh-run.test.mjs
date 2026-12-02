@@ -10,6 +10,8 @@ import {
   readdirSync,
   realpathSync,
   rmSync,
+  symlinkSync,
+  linkSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
@@ -22,7 +24,9 @@ import { buildDailyRefreshDefinition } from "../operations/daily-refresh-schedul
 import { runDailyRefresh, runDailyRefreshCli } from "../operations/daily-refresh-run.mjs";
 import { acquireBrainLifecycleLock } from "../operations/brain-lifecycle-lock.mjs";
 import { DriveRemovalReviewRequired } from "../operations/drive-removal-plan.mjs";
-import { appendDailyObservation } from "../operations/daily-refresh-observation.mjs";
+import { appendDailyObservation, dailyLogPaths, dailyRefreshTurnStore } from "../operations/daily-refresh-observation.mjs";
+import { planDailyRefresh } from "../operations/daily-refresh-plan.mjs";
+import { cliTestEnvironment } from "./helpers/cli-test-environment.mjs";
 
 const mkdtempSync = (...args) => realpathSync.native(makeTempDirectory(...args));
 
@@ -39,6 +43,326 @@ const plan = Object.freeze({
     { key: "folder", class: "machine-pull", owner: "existing-local-scheduler", status: "ready", run_key: "local_folder" },
     { key: "server", class: "server-managed", owner: "worker-cron", status: "skipped", run_key: null },
   ],
+});
+
+// Adapted from the reached P6 probe: actual planner/runner, synthetic receipts,
+// deterministic budget, and explicit lifecycle/state adapters. No CLI or IO.
+async function turnHarness({ platform = "darwin", heavy = "gmail", catchup = false, slow = true, backlog = true } = {}) {
+  const keys = [heavy, "calendar", "microsoft", "upload"];
+  const names = key => key === "google_drive" ? ["drive"] : key === "microsoft"
+    ? ["outlook_mail", "outlook_calendar", "onedrive"] : [key];
+  const manifest = {
+    brain: { domain: "fixture.invalid" },
+    corpora: Object.fromEntries(keys.map(key => [key, { enabled: true }])),
+    operations: { daily_refresh: { enabled: true, timezone: "UTC",
+      sources: Object.fromEntries(keys.map(key => [key, { state: "selected" }])) } },
+  };
+  let plans = 0;
+  const currentPlan = await planDailyRefresh({ m: manifest, manifestPath: "/fixtures/brain.json",
+    platform, principal: platform === "win32" ? "sid:S-1-0-0" : "uid:501", localTimezone: "UTC",
+    planLoadFn: async () => { plans++; return keys.map(key => ({ key, status: "ready",
+      legs: names(key).map(source => ({ source })) })); } });
+  assert.equal(currentPlan.ready, true);
+  const base = Date.parse("2026-11-01T10:00:00.000Z");
+  let clock = base, tick = 0, state = null, attempt = null, owned = false;
+  const calls = [], receipts = [], inventory = {}, counts = { plans, locks: 0, releases: 0, reads: 0, writes: 0, banks: 0 };
+  const assertOwned = () => assert.equal(owned, true, "all turn state and provider work stays under the lease");
+  const store = {
+    read() { assertOwned(); counts.reads++; return structuredClone(state); },
+    write(value) { assertOwned(); counts.writes++; state = structuredClone(value); },
+  };
+  const options = {
+    plan: currentPlan, platform, now: () => new Date(clock), lockNow: () => 0,
+    acquireLock() { counts.locks++; assert.equal(owned, false); owned = true;
+      return { assertOwned, release() { assertOwned(); counts.releases++; owned = false; } }; },
+    turnStore: store,
+    runSource: async source => {
+      assertOwned(); calls.push(source.key); clock += slow ? 45 * 60_000 : 1;
+      const more = backlog && source.key === heavy && (slow || calls.filter(key => key === heavy).length % 2 === 1);
+      for (const name of source.source_names) inventory[name] = { kind: name, status: "ready", state: "ok",
+        last_successful_run_at: more ? null : new Date(clock).toISOString(), latest_run: { outcome: more ? "partial" : "completed", walk_complete: !more,
+          started_at: new Date(clock).toISOString(), finished_at: new Date(clock).toISOString(),
+          docs_added: 1, docs_refused: 0, docs_failed: 0 } };
+      return { status: more ? "partial" : "complete", ...(source.key === heavy ? { more_history: more } : {}) };
+    },
+    readFreshness: async () => structuredClone(inventory), writeReceipt: receipt => receipts.push(receipt),
+    ...(catchup ? { scheduledCatchup: { definitionHash: `sha256:${"a".repeat(64)}`,
+      attemptStore: { read: () => attempt, write: value => { assertOwned(); attempt = value; } } } } : {}),
+  };
+  return { plan: currentPlan, keys, calls, receipts, counts, store, options,
+    get state() { return state; }, set state(value) { state = value; },
+    async run(overrides = {}) {
+      clock = base + tick++ * (catchup ? 2 * 60 * 60_000 : 24 * 60 * 60_000);
+      return runDailyRefresh({ ...options, ...overrides });
+    } };
+}
+
+for (const platform of ["darwin", "win32"]) {
+  for (const heavy of ["gmail", "google_drive"]) {
+    for (const catchup of [false, true]) {
+      test(`fair turns ${platform} ${heavy} ${catchup ? "catch-up" : "ordinary"}: deferred sources progress within four eligible runs`, async () => {
+        const h = await turnHarness({ platform, heavy, catchup });
+        const first = await h.run();
+        assert.deepEqual(h.calls, [heavy], "the first call actually consumed the budget");
+        assert.equal(first.sources.filter(row => row.reason_code === "daily_runtime_budget").length, 3);
+        assert.equal(first.sources[0].more_history, true);
+        assert.equal(first.sources[0].freshness_advanced, false, "partial provider history stays incomplete");
+        assert.equal(first.sources[0].status, "deferred");
+        const second = await h.run();
+        assert.equal(h.counts.locks, 2);
+        assert.equal(h.counts.releases, 2);
+        assert.ok(h.calls.includes("calendar"), "P6: later selected source must start within two eligible runs");
+        assert.equal(second.sources.filter(row => row.reason_code === "daily_runtime_budget").length, 3);
+        await h.run(); await h.run();
+        assert.deepEqual(h.calls, h.keys, "every selected source gets a turn within N=4 eligible runs");
+        assert.equal(h.counts.locks, 4); assert.equal(h.counts.releases, 4);
+        assert.equal(h.counts.reads, 4); assert.equal(h.counts.writes, 4);
+      });
+    }
+    test(`fair turns ${platform} ${heavy}: fast continuation control checks every selected source`, async () => {
+      const h = await turnHarness({ platform, heavy, slow: false });
+      const result = await h.run();
+      assert.deepEqual(h.calls, [heavy, ...h.keys]);
+      assert.ok(result.sources.every(row => row.status === "complete"));
+      assert.equal(result.sources.some(row => row.reason_code === "daily_runtime_budget"), false);
+      assert.equal(h.counts.locks, 1); assert.equal(h.counts.releases, 1);
+    });
+  }
+}
+
+test("fair turns reject corrupt, stale, future, wrong-plan and foreign-source ordering with a valid peer", async () => {
+  for (const corrupt of [
+    value => ({ ...value, schema_version: 2 }),
+    value => ({ ...value, identity: "v1-other" }),
+    value => ({ ...value, plan_hash: `sha256:${"f".repeat(64)}` }),
+    value => ({ ...value, updated_at: "2026-10-01T00:00:00.000Z" }),
+    value => ({ ...value, updated_at: "2027-01-01T00:00:00.000Z" }),
+    value => ({ ...value, order: [value.order[0], value.order[0], ...value.order.slice(2)] }),
+    value => ({ ...value, order: [`sha256:${"f".repeat(64)}`, ...value.order.slice(1)] }),
+    value => ({ ...value, order: null }),
+  ]) {
+    const h = await turnHarness();
+    await h.run();
+    assert.ok(h.state, "the first source reached durable turn reservation");
+    h.state = corrupt(h.state);
+    await h.run();
+    assert.deepEqual(h.calls, ["gmail", "gmail"], "rejected metadata restarts from the approved plan only");
+    assert.equal(h.counts.reads, 2); assert.equal(h.counts.writes, 2);
+    assert.equal(h.counts.releases, 2);
+  }
+  const peer = await turnHarness(); await peer.run(); await peer.run();
+  assert.deepEqual(peer.calls, ["gmail", "calendar"], "valid metadata changes the decision");
+});
+
+test("fair turns bind the post-lease plan and never call a newly held, removed or independently owned source", async () => {
+  const h = await turnHarness(); await h.run();
+  const changed = { ...h.plan, sources: [
+    h.plan.sources[0],
+    { ...h.plan.sources[1], class: "held", hold_reason: "review pending" },
+    { ...h.plan.sources[2], owner: "existing-local-scheduler" },
+    { ...h.plan.sources[3], key: "local_folder", run_key: "local_folder", source_names: ["documents"] },
+  ] };
+  let validations = 0;
+  const validatePlan = () => { validations++; return changed; };
+  const second = await h.run({ validatePlan });
+  await h.run({ validatePlan });
+  assert.equal(validations, 2, "new authority is read under both leases");
+  assert.deepEqual(h.calls, ["gmail", "gmail", "local_folder"]);
+  assert.equal(second.sources.filter(row => row.status === "held").length, 1);
+  assert.equal(h.calls.some(key => ["calendar", "microsoft", "upload"].includes(key)), false);
+  assert.equal(h.counts.releases, 3);
+  const peer = await turnHarness(); await peer.run(); await peer.run();
+  assert.ok(peer.calls.includes("calendar"), "an unchanged selected source gets the deferred turn");
+});
+
+test("fair turns leave ordering untouched on recovery, contention, cooldown and covered-slot deferrals", async () => {
+  const h = await turnHarness(); await h.run();
+  const saved = structuredClone(h.state);
+  let fences = 0, acquisitions = 0;
+  const fenced = await h.run({ recoveryRequired: () => { fences++; return true; } });
+  assert.equal(fenced.reason_code, "update_recovery_required");
+  const busy = await h.run({ platform: "win32", acquireLock: () => { acquisitions++;
+    throw Object.assign(new Error("busy"), { code: "brain_lifecycle_busy" }); } });
+  assert.equal(busy.reason_code, "brain_lifecycle_busy");
+  assert.equal(fences, 1); assert.equal(acquisitions, 1);
+  assert.deepEqual(h.state, saved); assert.deepEqual(h.calls, ["gmail"]);
+  assert.equal(h.counts.reads, 1); assert.equal(h.counts.writes, 1);
+  await h.run(); assert.deepEqual(h.calls, ["gmail", "calendar"]);
+
+  const retry = await turnHarness({ catchup: true });
+  // Reach an incomplete attempt without consuming the runtime clock.
+  let starts = 0;
+  await retry.run({ runSource: () => { starts++; return { status: "partial", more_history: true, gmail_window_stalled: true }; } });
+  const reserved = structuredClone(retry.state), writes = retry.counts.writes;
+  const cooldown = await retry.run({ now: () => new Date("2026-11-01T10:01:00.000Z") });
+  assert.equal(cooldown.reason_code, "daily_slot_retry_cooldown");
+  assert.equal(starts, 4, "the preceding incomplete attempt reached every selected source");
+  assert.equal(retry.counts.writes, writes); assert.deepEqual(retry.state, reserved);
+  const eligible = await retry.run(); assert.ok(eligible.sources.length > 0);
+  assert.equal(retry.counts.writes, writes + 1);
+
+  const covered = await turnHarness({ catchup: true, slow: false }); await covered.run();
+  const count = covered.calls.length, snapshot = structuredClone(covered.state);
+  const checked = await covered.run();
+  assert.equal(checked.reason_code, "daily_slot_already_checked");
+  assert.equal(covered.calls.length, count); assert.deepEqual(covered.state, snapshot);
+  assert.equal(covered.counts.locks, 2); assert.equal(covered.counts.releases, 2);
+});
+
+test("fair turns reserve before provider entry and preserve the next source after interruption", async () => {
+  const h = await turnHarness(); let entries = 0;
+  await assert.rejects(h.run({ runSource: () => { entries++;
+    assert.ok(h.state, "turn reservation precedes the provider");
+    throw new Error("synthetic interruption"); }, writeFailureLog: () => { throw new Error("synthetic stop"); } }), /synthetic stop/);
+  assert.equal(entries, 1); assert.equal(h.counts.releases, 1);
+  await h.run(); assert.deepEqual(h.calls, ["calendar"], "the next run starts deferred work after an interrupted first attempt");
+});
+
+test("fair turns preserve bank safety-net priority and cannot manufacture a source-start budget", async () => {
+  for (const exhausted of [false, true]) {
+    const h = await turnHarness(); const events = [];
+    const current = { ...h.plan, sources: [...h.plan.sources, { key: "bank_feed", enabled: true, class: "server-managed" }] };
+    const result = await h.run({ plan: current, runBankFeed: () => { events.push("bank"); return { complete: true }; },
+      ...(exhausted ? { now: (() => { let reads = 0; return () => new Date(Date.parse("2026-11-01T10:00:00.000Z") +
+        (reads++ > 0 ? 45 * 60_000 : 0)); })() } : {}),
+      runSource: source => { events.push(source.key); return { status: "partial", more_history: true, gmail_window_stalled: true }; } });
+    assert.equal(events[0], "bank"); assert.equal(result.sources[0].source, "bank_activity");
+    assert.equal(h.counts.releases, 1);
+    if (exhausted) { assert.deepEqual(events, ["bank"]); assert.equal(h.counts.writes, 0);
+      assert.equal(result.sources.filter(row => row.reason_code === "daily_runtime_budget").length, 4); }
+    else assert.ok(events.includes("calendar"));
+  }
+});
+
+for (const platform of ["darwin", "win32"]) {
+  test(`fair turns ${platform}: new CLI instances reload private ordering and retain failed-write custody`, async t => {
+    const h = await turnHarness({ platform });
+    const home = mkdtempSync(join(tmpdir(), "daily-turn-restart-"));
+    t.after(() => rmSync(home, { recursive: true, force: true }));
+    const path = join(home, "brain.json");
+    // The existing file backend resolves this adjacent fixture path. There is
+    // no invented manifest credential field and no key value in configuration.
+    writeFileSync(path, "{}\n");
+    writeFileSync(join(home, ".brain-admin-key"), createHash("sha256").update("synthetic fixture").digest("hex"), { mode: 0o600 });
+    const settings = { home, platform, username: "fixture", environment: { SystemRoot: "C:/Windows" },
+      runAcl: () => ({ status: 0 }) };
+    const cliPlan = { ...h.plan, manifest_path: path };
+    let acquired = 0, released = 0;
+    const acquireLock = options => {
+      const actual = acquireBrainLifecycleLock({ ...options, ...isolatedLifecycleOptions(home), platform: process.platform });
+      acquired++;
+      const injected = h.options.acquireLock();
+      return { assertOwned() { actual.assertOwned(); injected.assertOwned(); },
+        release() { actual.release(); released++; injected.release(); } };
+    };
+    const run = (overrides = {}) => runDailyRefreshCli(path, { ...h.options, turnStore: undefined, ...settings, acquireLock,
+      buildPlan: () => cliPlan, brainModule: {}, silent: true, writeFailureLog: () => {}, readUpdateTransaction: () => null,
+      ...overrides });
+    await run();
+    const file = join(dailyLogPaths(h.plan.identity, settings).directory, "turns.json");
+    const original = readFileSync(file, "utf8");
+    const state = JSON.parse(original);
+    assert.equal(state.order.length, 4); assert.ok(state.order.every(key => /^sha256:[a-f0-9]{64}$/u.test(key)));
+    let renames = 0;
+    const failed = dailyRefreshTurnStore(h.plan.identity, { ...settings, rename: () => { renames++;
+      throw Object.assign(new Error("synthetic state write failure"), { code: "EIO" }); } });
+    await assert.rejects(run({ turnStore: failed }), /synthetic state write failure/);
+    assert.equal(renames, 1, "the atomic replacement decision was reached");
+    assert.equal(readFileSync(file, "utf8"), original); assert.deepEqual(h.calls, ["gmail"]);
+    assert.equal(readdirSync(dailyLogPaths(h.plan.identity, settings).directory).some(name => name.endsWith(".tmp")), false);
+    await run();
+    assert.deepEqual(h.calls, ["gmail", "calendar"], "a newly constructed default CLI store reloads the deferred turn");
+    assert.equal(h.counts.locks, 3); assert.equal(h.counts.releases, 3);
+    assert.equal(acquired, 3); assert.equal(released, 3, "real isolated lifecycle leases were acquired and released");
+    if (process.platform !== "win32") assert.equal(lstatSync(file).mode & 0o777, 0o600);
+    assert.equal(lstatSync(file).nlink, 1);
+    const planFile = join(home, "plan.json");
+    writeFileSync(planFile, JSON.stringify(cliPlan));
+    const runner = new URL("../operations/daily-refresh-run.mjs", import.meta.url).href;
+    const locks = new URL("../operations/brain-lifecycle-lock.mjs", import.meta.url).href;
+    const isolation = new URL("./fixtures/isolated-update-schedulers.mjs", import.meta.url).href;
+    const program = `
+      import { readFileSync } from 'node:fs';
+      import { runDailyRefreshCli } from ${JSON.stringify(runner)};
+      import { acquireBrainLifecycleLock } from ${JSON.stringify(locks)};
+      import { isolatedLifecycleOptions } from ${JSON.stringify(isolation)};
+      const [home, path, planFile, platform] = process.argv.slice(1);
+      const plan = JSON.parse(readFileSync(planFile));
+      let clock = Date.parse('2026-11-02T10:00:00.000Z'), acquired = 0, released = 0;
+      const calls = [];
+      await runDailyRefreshCli(path, { home, platform, username: 'fixture', silent: true,
+        environment: { SystemRoot: 'C:/Windows' }, runAcl: () => ({ status: 0 }),
+        buildPlan: () => plan, brainModule: {}, readUpdateTransaction: () => null,
+        writeReceipt: () => {}, writeFailureLog: () => {}, readFreshness: () => ({}),
+        now: () => new Date(clock),
+        acquireLock(options) {
+          const lease = acquireBrainLifecycleLock({ ...options, ...isolatedLifecycleOptions(home), platform: process.platform });
+          acquired++;
+          return { assertOwned: lease.assertOwned, release() { lease.release(); released++; } };
+        },
+        runSource(source) { calls.push(source.key); clock += 45 * 60_000; return { status: 'partial' }; },
+      });
+      console.log(JSON.stringify({ calls, acquired, released }));
+    `;
+    const child = spawnSync(process.execPath, ["--input-type=module", "--eval", program, home, path, planFile, platform], {
+      encoding: "utf8", timeout: 30_000, env: cliTestEnvironment(home),
+    });
+    assert.equal(child.status, 0, child.stderr);
+    assert.deepEqual(JSON.parse(child.stdout), { calls: ["microsoft"], acquired: 1, released: 1 },
+      "a separate process resumes the next exact source with a real isolated lease");
+  });
+}
+
+test("fair turn storage rejects malformed bytes, oversized files and linked state with a normal peer", async t => {
+  const h = await turnHarness(); await h.run();
+  const home = mkdtempSync(join(tmpdir(), "daily-turn-storage-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const store = dailyRefreshTurnStore(h.plan.identity, { home, platform: "darwin" });
+  store.write(h.state); assert.deepEqual(store.read(), h.state);
+  const file = join(dailyLogPaths(h.plan.identity, { home }).directory, "turns.json");
+  for (const bytes of ["{", " ".repeat(16 * 1024 + 1), JSON.stringify({ ...h.state, extra: true })]) {
+    writeFileSync(file, bytes); assert.equal(store.read(), null);
+  }
+  store.write(h.state); const backup = join(home, "saved.json");
+  writeFileSync(backup, readFileSync(file)); rmSync(file);
+  linkSync(backup, file); assert.equal(store.read(), null);
+  assert.throws(() => store.write(h.state), /regular unlinked/); rmSync(file);
+  if (process.platform !== "win32") {
+    symlinkSync(backup, file); assert.equal(store.read(), null);
+    assert.throws(() => store.write(h.state), /owned safely/); rmSync(file);
+  }
+  store.write(h.state); assert.deepEqual(store.read(), h.state);
+});
+
+test("fair turn storage rechecks lease ownership before publication with a successful peer", async t => {
+  const h = await turnHarness(); await h.run();
+  const home = mkdtempSync(join(tmpdir(), "daily-turn-lease-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const store = dailyRefreshTurnStore(h.plan.identity, { home, platform: "darwin" });
+  store.write(h.state);
+  const file = join(dailyLogPaths(h.plan.identity, { home }).directory, "turns.json");
+  const bytes = readFileSync(file, "utf8");
+  const next = { ...h.state, order: [...h.state.order.slice(1), h.state.order[0]] };
+  let checks = 0;
+  assert.throws(() => store.write(next, { assertOwned() { checks++;
+    if (checks === 2) throw new Error("synthetic lease lost"); } }), /synthetic lease lost/);
+  assert.equal(checks, 2, "the staged write reached its publication ownership decision");
+  assert.equal(readFileSync(file, "utf8"), bytes);
+  assert.equal(readdirSync(dailyLogPaths(h.plan.identity, { home }).directory).some(name => name.endsWith(".tmp")), false);
+  let peerChecks = 0;
+  store.write(next, { assertOwned() { peerChecks++; } });
+  assert.equal(peerChecks, 2); assert.deepEqual(store.read(), next);
+});
+
+test("fair turns keep normal selected order on repeated zero-backlog runs", async () => {
+  const h = await turnHarness({ slow: false, backlog: false });
+  for (let tick = 0; tick < 2; tick++) {
+    const result = await h.run();
+    assert.equal(result.status, "complete");
+    assert.ok(result.sources.every(row => row.check_verified));
+  }
+  assert.deepEqual(h.calls, [...h.keys, ...h.keys]);
+  assert.equal(h.counts.writes, 8); assert.equal(h.counts.locks, 2); assert.equal(h.counts.releases, 2);
 });
 
 test("daily refresh runs ready owned legs sequentially and requires freshness to advance", async () => {

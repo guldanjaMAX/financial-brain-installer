@@ -1073,6 +1073,11 @@
       "type": "object",
       "description": "Machine-local unattended operations. daily_refresh is the cross-platform manifest-wide Windows/macOS contract; connector-specific cron fields retain their existing higher-frequency macOS LaunchAgents. Health reports and webhooks remain descriptive until their commands are implemented.",
       "properties": {
+        "cloud_google_enabled": {
+          "type": "boolean",
+          "default": false,
+          "description": "Staged D1 Google cloud consent and lifecycle fencing. Requires a reviewed Worker OAuth configuration."
+        },
         "google_connect": {
           "enum": ["ours", "own"],
           "description": "Google app choice recorded at setup. Fresh installs default to ours. Omit for an existing install that has no recorded choice. This field contains no OAuth credentials."

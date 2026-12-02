@@ -8,6 +8,7 @@ const config :Workerd.Config = (services = [
     (name = "worker/src/lib/app-page.js", esModule = embed "../../../src/lib/app-page.js"),
     (name = "worker/src/lib/auth-store.js", esModule = embed "../../../src/lib/auth-store.js"),
     (name = "worker/src/lib/bank-activity-doc.js", esModule = embed "../../../src/lib/bank-activity-doc.js"),
+    (name = "worker/src/lib/bank-connection-ref.js", esModule = embed "../../../src/lib/bank-connection-ref.js"),
     (name = "worker/src/lib/bank-coverage-intervals.js", esModule = embed "../../../src/lib/bank-coverage-intervals.js"),
     (name = "worker/src/lib/bank-custody.js", esModule = embed "../../../src/lib/bank-custody.js"),
     (name = "worker/src/lib/bank-feed-health.js", esModule = embed "../../../src/lib/bank-feed-health.js"),

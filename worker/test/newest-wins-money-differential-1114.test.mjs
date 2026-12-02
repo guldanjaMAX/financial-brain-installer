@@ -6,7 +6,9 @@ import { finalizeOwnerLedgerAnswer } from '../src/lib/document-answer.js';
 import { overviewFixture } from './helpers/money-overview-fixture.mjs';
 const NOW=Date.parse('2026-11-12T15:00:00Z');
 const baselineUrl=new URL('./fixtures/newest-wins-money-baseline-1114.json',import.meta.url);
-// Replay the existing dates/score, clean-money and compatibility-ledger arms.
+// Replay existing dates, scores, figures and source bindings byte for byte.
+// Only the three compatibility estimates lines were reviewed for the batch:
+// likely movement classifications and unassessed lifecycle impact stay explicit.
 test('D1: existing money answers and financial provenance are byte-identical to the pinned baseline',async t=>{
   const answers=[];
   for(const mode of ['manual','live']) for(const arm of ['complete','partial','ambiguous','currency','date-mismatch']) {

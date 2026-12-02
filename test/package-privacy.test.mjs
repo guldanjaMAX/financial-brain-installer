@@ -439,6 +439,8 @@ const expected = [
   // the CLI side calls the owner's own Brain with the admin key it already
   // uses for ingest. Listed at 0.4.30 integration.
   "operations/calendar-cancellations.mjs",
+  // Reviewed local safety state: digests and closed reasons, never event text.
+  "operations/calendar-refusal.mjs",
   "worker/src/lib/calendar-cancellation.js",
   "connectors/google-drive.mjs",
   "connectors/keychain-write.exp",
@@ -575,6 +577,8 @@ const expected = [
   // One structural validator keeps update, migrate, status, and repair honest.
   "operations/migration-ledger.mjs",
   "operations/upgrade-bookmark.mjs",
+  // Database-bound document-presence witness for safe empty-install acceptance.
+  "operations/update-corpus-guard.mjs",
   "operations/daily-refresh-plan.mjs",
   "operations/daily-catchup.mjs",
   "operations/daily-refresh-run.mjs",
@@ -884,6 +888,9 @@ const expected = [
   "migrations/d1/0070_owner_removals.sql",
   "migrations/d1/0071_support_session_signout.sql",
   "migrations/d1/0072_gmail_saved_proof_witness.sql",
+  "migrations/d1/0073_commit_boundary.sql",
+  "migrations/d1/0074_google_cloud_consent.sql",
+  "migrations/d1/0075_google_cloud_refresh.sql",
   "operations/bank-access-wrapping-key.mjs",
   // Generic owner-present bank secret custody. Reviewed 2026-09-17: takes only
   // injected list, write, and hidden-prompt callbacks; refuses ambient values
@@ -1024,6 +1031,7 @@ const expected = [
   "operations/answer-route-proof.mjs",
   "operations/install-smoke-reading.mjs",
   "operations/cloudflare-recovery-adapter.mjs",
+  "operations/cloud-commit-gate.mjs",
   "operations/locked-wrangler-runtime.mjs",
   "operations/package-bundle-verifier.mjs",
   "operations/verified-recovery.mjs",
@@ -1038,6 +1046,8 @@ const expected = [
   "skills/financial-brain-technician/SKILL.md",
   "support-journal.mjs",
   "support-send.mjs",
+  "help-diagnostics.mjs",
+  "help-evidence.mjs",
   "support-recovery.mjs",
   "templates/brain.manifest.json",
   "templates/owner-contract/answer-contract-v1.md",
@@ -1046,6 +1056,13 @@ const expected = [
   "templates/owner-contract/money-rules-v3-windows.md",
   "templates/owner-contract/money-rules-v3.md",
   "worker/src/index.js",
+  "worker/src/lib/google-consent.js",
+  "worker/src/lib/commit-families.js",
+  "worker/src/lib/commit-boundary.js",
+  "worker/src/lib/cloud-gmail-reader.js",
+  "worker/src/lib/cloud-drive-reader.js",
+  "worker/src/lib/doc-date.js",
+  "worker/src/lib/quality.js",
   "worker/src/lib/answer-render.js",
   "worker/src/lib/answer-sentences.js",
   "worker/src/lib/app-assets.js",
@@ -1053,6 +1070,8 @@ const expected = [
   "worker/src/lib/auth-store.js",
   "worker/src/lib/bank-feed.js",
   "worker/src/lib/bank-feed-health.js",
+  // Existing owner-build helper: tenant-bound, one-way connection references.
+  "worker/src/lib/bank-connection-ref.js",
   "worker/src/lib/public-health-flags.js",
   "worker/src/lib/bank-custody.js",
   "worker/src/lib/plaid-item-replacement.js",
@@ -1143,6 +1162,8 @@ const expected = [
   "worker/src/lib/money-query-plan.js",
   "worker/src/lib/money-query.js",
   "worker/src/lib/answer-selfcheck.js",
+  // Reviewed closed diagnostic codes and fixed copy only; no private data or I/O.
+  "worker/src/lib/answer-selfcheck-reasons.mjs",
   "worker/src/lib/money-query-quality.js",
   "worker/src/lib/money-query-risk.js",
   "worker/src/lib/money-query-confidence.js",
@@ -1227,10 +1248,13 @@ const expected = [
   // Instance identities and provider state remain injected, never packaged.
   "docs/gmail-bounded-rollout.md",
   "operations/drive-incremental.mjs",
+  // Reviewed bounded additions repair; runtime identities stay in private checkpoints.
+  "operations/drive-repair.mjs",
   "operations/gmail-batch-window.mjs",
   "operations/gmail-entry.mjs",
   "operations/gmail-part-progress.mjs",
   "operations/gmail-quota.mjs",
+  "operations/gmail-set-aside.mjs",
   "operations/rollback-cutover.mjs",
   "operations/rollback-writer-proof.mjs",
   "worker/src/lib/drive-family.js",

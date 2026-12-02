@@ -321,6 +321,18 @@ function* disclosureCases() {
 
 function warningRetained(warning, reasons, row, accounts) {
   if (reasons.includes(warning)) return true;
+  // A balance-only SimpleFIN label no longer proves the first covered day.
+  // A wider unknown-history warning retains every old missing day and impact.
+  const history=/^Account ending (\d{4})(?:: bank history only starts \d{4}-\d{2}-\d{2}; it)? has (\d+) days without confirmed complete coverage: (\d{4}-\d{2}-\d{2}) through (\d{4}-\d{2}-\d{2}); missing dollar impact is unknown\.$/;
+  const previous=history.exec(warning);
+  if(previous && accounts.some(a=>a.last4===previous[1] && a.coverage_confirmed===0)) {
+    return reasons.some(reason=>{
+      const current=history.exec(reason);
+      return current && current[1]===previous[1] && current[3]<=previous[3] && current[4]>=previous[4] &&
+        Number(current[2])>=Number(previous[2]) && Number(current[2])===
+          (Date.parse(current[4]+'T00:00:00Z')-Date.parse(current[3]+'T00:00:00Z'))/86400000+1;
+    });
+  }
   if (row.name.startsWith('impossible ') && warning.startsWith('Account ending 1234 has a stale feed:')) {
     return reasons.some(reason => reason.startsWith('Account ending 1234 has no verified successful sync time'));
   }
@@ -378,6 +390,7 @@ test('generated disclosures preserve the released warning evidence in both tools
       if (row.raw) assert.deepEqual(Object.fromEntries(query.rows.map(item => [item.direction, item.figure])), { inflow: 1234, outflow: 4321 });
       else assert.equal(query.rows[0].figure, 5555);
       const warnings = { query: query.confidence.reasons, overview: overview.confidence.reasons };
+      if(overview.accounts.some(a=>a.coverage_confirmed===0))assert.ok(overview.confidence.percent<90,'unverified gross history cannot retain High');
       for (const tool of ['query', 'overview']) {
         const missing = baseline.rows[row.name][tool].map(number => baseline.warnings[number])
           .filter(warning => !warningRetained(warning, warnings[tool], row, overview.accounts));
@@ -385,4 +398,25 @@ test('generated disclosures preserve the released warning evidence in both tools
       }
     });
   }
+});
+
+
+test('broader history-warning retention requires the same account and every missing day',()=>{
+  const old='Account ending 5678: bank history only starts 2025-12-03; it has 336 days without confirmed complete coverage: 2025-01-01 through 2025-12-02; missing dollar impact is unknown.';
+  const broad='Account ending 5678 has 337 days without confirmed complete coverage: 2025-01-01 through 2025-12-03; missing dollar impact is unknown.';
+  const accounts=[{last4:'5678',coverage_confirmed:0}];
+  const row={name:'history warning control'};
+  const decisions=[];
+  const retained=(...args)=>{const result=warningRetained(...args);decisions.push(result);return result;};
+  assert.equal(retained(old,[broad],row,accounts),true,'broader gap reaches the new qualification branch');
+  for(const changed of [broad.replace('5678','9999'),
+    broad.replace('337 days','338 days'),
+    broad.replace('337 days','336 days').replace('2025-01-01','2025-01-02'),
+    broad.replace('337 days','335 days').replace('2025-12-03','2025-12-01'),
+    broad.replace('missing dollar impact is unknown.','impact unassessed.')]) {
+    assert.notEqual(changed,broad);
+    assert.equal(retained(old,[changed],row,accounts),false,'narrowing or losing the old warning cannot count as retained');
+  }
+  assert.equal(retained(old,[broad],row,[{last4:'5678',coverage_confirmed:1}]),false,'confirmed coverage cannot silently rewrite the release warning');
+  assert.deepEqual(decisions,[true,false,false,false,false,false,false],'all seven actual warning decisions run, including the green peer');
 });

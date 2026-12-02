@@ -379,6 +379,24 @@ list or walk
   -> advance a remote cursor only after the run is complete
 ```
 
+Calendar keeps revision-bound credential safety omissions in private local state.
+Only a locally confirmed safety omission permits cursor progress; unrelated send
+refusals, transport failures and unverified cancellations still hold delivery.
+Quiet incremental checks retain the omitted count until a clean event edit is
+accepted or its cancellation is confirmed. These checks can be operationally
+current with explicit missing evidence, but cannot prove complete history.
+Daily Calendar lock waits, page reads and deliveries use the shared daily
+deadline; checkpoints remain replayable after that deadline.
+Answer scoring checks the latest Drive/Calendar/Gmail omission and failure evidence
+even when an older complete sweep remains saved. Gmail safety omissions survive
+quiet incremental windows until a later complete sweep proves coverage. These
+gaps lower the internal assessment and name missing evidence in a normal answer;
+they do not prevent an answer or add assessment labels to owner text.
+An unclassified Calendar omission also survives quiet incremental windows until
+a later complete traversal proves reconciliation; a zero-work window cannot
+identify which earlier skipped event was resolved. Typed safety omissions retain
+their narrower revision-bound edit/cancellation reconciliation path.
+
 Gmail can also advance after every failed stored part is covered by a durable
 logical-message retry identity. It retries those identities before new mail,
 including during reset and full sweeps, and clears them only through the
@@ -896,6 +914,39 @@ the hold visible. Pending
 decisions keep coverage partial without holding the change-feed cursor or
 stopping additions. Existing scanner migration proof is never replaced by a
 claim that the incremental window rechecked the entire old corpus.
+
+The default producer also reconciles unheld removal signals against the exact,
+indexed source-family inventory. A missing local acceptance marker alone never
+authorizes clearing a decision; restore obligations and pending family plans
+retain it. Verified absence schedules a durable additions-only repair, with a
+held-family inventory cursor and a separate rooted provider page/offset queue.
+Folder decisions settle after the held-family audit, whose current metadata
+checks preserve real descendant removal decisions. Repair pages share the
+ordinary scope, owner-removal, scanner, retained-writer and exact part-proof
+boundaries. They cannot call forget or replace the feed cursor. Each window
+checks the saved change feed before additive history work; expired or malformed
+pages remain safety stops. Newly observed unheld decisions are checked again in
+the same window. A genuinely missing first token is seeded once, with automatic
+daily continuation for these decisions. Each window reserves feed work;
+one-file windows alternate repair and feed turns. Failed
+repair offset saves restore the replay boundary. Unsupported formats, including
+shortcuts, remain counted set-asides. Finishing the repair queues an answer
+self-check; failed or budget-deferred checks stay queued for the next daily run.
+This proves the repair's current approved-folder walk, not deleted provider
+history or semantic-index readiness.
+
+The closed reason vocabulary shared by the Worker and CLI uses `.mjs`, so the
+existing private-update recovery copier includes it in its static dependency
+closure. Interrupted executable swaps retain a runnable recovery entry.
+
+The admin answer self-check compares ten deterministic money queries with an
+independent raw-record oracle and verifies a newest-document citation. It does
+not call an answer model or read an older answer baseline. Owner update and
+doctor use one question per request, pinning the first request's timestamp across
+the check. Transaction checks pass their literal date window to the clean reader
+and use its normal ten-second budget. The legacy batch response remains readable.
+Closed incomplete-reason codes reach owner copy but never copy provider errors,
+SQL, amounts or content into the existing five-field support-journal note.
 
 The incremental producer requires the authenticated schema-65 retained-revision
 capability before its first receipt or document write. `retained-ingest.js`
@@ -2565,6 +2616,14 @@ before a slice that owes history. It does not consume the three historical
 request slots, and all requests share the durable 24-request daily ceiling.
 Ordinary recovery slices preserve historical interval selection and their
 injected request bound. With no history debt, a current read needs no extra slot.
+The daily timer safety net bypasses a future due time only when no successful
+check exists or the last success is at least 24 hours old. Its existing
+15-minute attempt cooldown still applies to missing-success retries. Healthy
+minute-by-minute timer wakes therefore cannot spend the daily request allowance;
+recorded errors retain their next-day retry time.
+An explicit laptop daily wake keeps the existing 15-minute attempt cooldown,
+so it can prove its local daily slot even after a recent healthy timer pull.
+Only the shared timer sets the additional scheduled-cadence restriction.
 
 Shipped successful Plaid syncs already rebook pending reconciliation at the
 configured interval, even without another webhook. The 24-hour selector fallback

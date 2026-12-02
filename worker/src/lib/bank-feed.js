@@ -48,6 +48,8 @@ import { acceptsOwnerHtml, ownerMessageResponse } from "./owner-message-response
 import { ownerNavigationPrincipal, ownerSessionPrincipal } from "./owner-auth.js";
 import { importBankExport, balanceRoleFor } from "./fin-import.js";
 import { bankFeedProfile } from "./bank-feed-profiles.js";
+import { bankConnectionRef } from "./bank-connection-ref.js";
+import { ownerMoneyDay } from "./money-format.js";
 import {
   assignPlaidAccountEntity,
   PlaidAccountEntityError,
@@ -1539,7 +1541,7 @@ footer p + p { margin-top: var(--space-2); }
   clip: rect(0,0,0,0); white-space: nowrap; border: 0; }
 </style></head><body>
 <main class="task">
-<a class="back" href="/app">← Back to your Brain</a>
+<a class="back" href="/app?view=banks">← Back to Banks</a>
 <h1 class="h1">Connect your bank</h1>
 <section class="panel card" aria-labelledby="connect-heading">
   <h2 id="connect-heading">STEP 1 of 3 · Connect your bank</h2>
@@ -1584,7 +1586,7 @@ password or security codes. This connection reads your accounts and transactions
 <footer class="note">
   <p>${config.environment === "sandbox" ? "Test mode: practice banks, no real money." : "Environment: " + config.environment + "."}</p>
   <p>To disconnect a bank later, open your Brain and go to Access &gt; Banks &gt; Disconnect. Disconnecting is not done on this page, and your saved history stays.</p>
-  <div class="actions"><button id="refresh" class="secondary" type="button">Check again</button><a href="/app">Back to your Brain</a></div>
+  <div class="actions"><button id="refresh" class="secondary" type="button">Check again</button><a href="/app?view=banks">Back to Banks</a></div>
 </footer>
 </main>
 ${sdk ? `<script src="${sdk}"></script>` : ""}
@@ -2502,6 +2504,15 @@ async function readJson(request) {
   try { return await request.json(); } catch { return {}; }
 }
 
+function bankStatusAction(bank, provider) {
+  if (!provider ||
+      ["removed", "revocation_pending"].includes(bank.status) ||
+      (bank.revocation?.state && bank.revocation.state !== "none")) return null;
+  if (bank.replacement_ref || bank.health?.needs_reconnect) return provider === "plaid" ? "replace" : null;
+  if (bank.health?.needs_sign_in || ["reauth_required", "permission_revoked"].includes(bank.status)) return "reauthorise";
+  return ["plaid", "simplefin"].includes(provider) && bank.accounts_needing_owner > 0 ? "assign" : null;
+}
+
 /**
  * The connector's routes.
  *
@@ -2775,12 +2786,41 @@ export async function handleBankFeed(env, request, url, path, ctx) {
     }
 
     if (path === "/api/bank-feed/status" && request.method === "GET") {
-      const access = await ownerAccess();
-      if (!access.authorised && !operatorAuthorised()) return ownerRefusal(access);
-      const status = await feedStatus(env, {now:ctx?.bankFeedNow || null});
-      if ((url ?? new URL(request.url)).searchParams.get("update_selfcheck") !== "1") return jsonResponse(status);
-      const { bankReadabilityForStatus } = await import("./bank-custody.js");
-      return ownerJson({ update_selfcheck: await bankReadabilityForStatus(env, status) });
+      if ((url ?? new URL(request.url)).searchParams.get("update_selfcheck") === "1") {
+        const access = await ownerAccess();
+        if (!access.authorised && !operatorAuthorised()) return ownerRefusal(access);
+        const status = await feedStatus(env, { now: ctx?.bankFeedNow || null });
+        const { bankReadabilityForStatus } = await import("./bank-custody.js");
+        return ownerJson({ update_selfcheck: await bankReadabilityForStatus(env, status) });
+      }
+      let code = "BANK_STATUS_AUTH_UNAVAILABLE";
+      try {
+        const access = await ownerAccess();
+        if (!access.authorised && !operatorAuthorised()) return privateNoStore(ownerRefusal(access));
+        code = "BANK_STATUS_UNAVAILABLE";
+        const now = ctx?.bankFeedNow || new Date().toISOString();
+        const status = await feedStatus(env, { now });
+        const provider = status.provider || bankFeedProfile(env, status.environment).provider;
+        const setupAvailable = bankFeedEnabled(env);
+        const writesPaused = env.VECTOR_DRAIN_MODE === "paused-for-upgrade";
+        const zone = typeof env.BRAIN_TIMEZONE === "string" ? env.BRAIN_TIMEZONE.trim() : "";
+        const { tenantId } = tenantReference(env);
+        return ownerJson({
+          ...status,
+          provider,
+          setup_available: setupAvailable,
+          writes_paused: writesPaused,
+          time_zone: ownerMoneyDay(now, zone) ? zone : "UTC",
+          connections: await Promise.all(status.connections.map(async (bank) => ({
+            ...bank,
+            connection_ref: await bankConnectionRef(tenantId, bank.item_ref),
+            action: setupAvailable && !writesPaused ? bankStatusAction(bank, provider) : null,
+          }))),
+        });
+      } catch {
+        console.warn(code);
+        return ownerJson({ error: "unavailable", code }, 502);
+      }
     }
 
     if (path === "/api/bank-feed/accounts" && request.method === "GET") {

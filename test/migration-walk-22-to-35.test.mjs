@@ -103,8 +103,8 @@ const SHIPPED = shippedMigrations();
 const PENDING = newMigrations();
 // Keep an independent current-schema pin: directory-derived expectations alone
 // would let a missing newest migration make the whole rehearsal agree on less.
-const CURRENT_SCHEMA_VERSION = 72;
-const CURRENT_MIGRATION_NAME = "0072_gmail_saved_proof_witness";
+const CURRENT_SCHEMA_VERSION = 75;
+const CURRENT_MIGRATION_NAME = "0075_google_cloud_refresh";
 
 /* ---------------------------------------------------------------- applier */
 
@@ -276,7 +276,7 @@ const snapshot = (db) => ({
 console.log("\n--- baseline: a shipped v0.2.0 brain builds and is at schema 22 ---");
 const db = await buildShippedBrain();
 check("v0.2.0 ships exactly 22 migrations", SHIPPED.length === 22, `got ${SHIPPED.length}`);
-check("today's tree has 0023..0072 pending", PENDING.length === CURRENT_SCHEMA_VERSION - 22 &&
+check("today's tree has 0023..0075 pending", PENDING.length === CURRENT_SCHEMA_VERSION - 22 &&
   PENDING.at(-1).version === CURRENT_SCHEMA_VERSION && PENDING.at(-1).name === CURRENT_MIGRATION_NAME,
   `${PENDING.length} pending, last ${PENDING.at(-1)?.version}`);
 check("baseline schema_migrations is contiguous 1..22",
@@ -528,7 +528,7 @@ if (errors.length === 0) {
   }, "threw");
   check("cmdMigrate's install_state upsert runs against the upgraded schema", upsertError === null, String(upsertError));
   const state = probe(() => db.prepare("SELECT * FROM install_state WHERE id=1").get(), {});
-  check("migrate records schema_version 72", state?.schema_version === CURRENT_SCHEMA_VERSION, JSON.stringify(state?.schema_version));
+  check("migrate records schema_version 75", state?.schema_version === CURRENT_SCHEMA_VERSION, JSON.stringify(state?.schema_version));
   check("migrate does NOT advance product_version (only a verified upgrade does)",
     state?.product_version === "0.2.0", JSON.stringify(state?.product_version));
   check("migrate does NOT clobber an in-progress vector projection bootstrap",
@@ -672,6 +672,39 @@ for (const target of PENDING) {
   }
   check(`${target.name} resumes from any of its ${total} statement boundaries`,
     failures.length === 0, failures.slice(0, 3).join(" | "));
+}
+
+// The two release trees end at 0059 and 0070, respectively. Use their
+// unchanged prefixes and keep populated rows in both update fixtures.
+for (const [release, prefix] of [["fresh install", 0], ["0.4.26", 59], ["0.4.34", 70]]) {
+  const fixture = prefix ? await buildShippedBrain() : new DatabaseSync(":memory:");
+  try {
+    fixture.exec("PRAGMA foreign_keys = ON");
+    const migrations = [...SHIPPED, ...PENDING];
+    for (const migration of migrations.slice(prefix ? SHIPPED.length : 0, prefix)) {
+      await applyMigration(fixture, migration);
+    }
+    if (prefix) fixture.prepare("UPDATE install_state SET product_version = ?, schema_version = ? WHERE id = 1")
+      .run(release, prefix);
+    const documentCount = prefix ? count(fixture, "SELECT COUNT(*) c FROM documents") : 0;
+    const pending = migrations.filter(m => m.version > prefix);
+    const appliedVersions = [];
+    for (const migration of pending) {
+      await applyMigration(fixture, migration);
+      appliedVersions.push(migration.version);
+    }
+    const versions = fixture.prepare("SELECT version FROM schema_migrations ORDER BY version").all();
+    const tail = fixture.prepare("SELECT name FROM schema_migrations WHERE version >= 72 ORDER BY version").all();
+    check(release + " reaches schema 75 in order and retains document rows",
+      appliedVersions.length === 75 - prefix && appliedVersions.every((version, i) => version === prefix + i + 1) &&
+      versions.length === 75 && versions.every(({ version }, i) => version === i + 1) &&
+      tail.map(({ name }) => name).join(",") ===
+        "0072_gmail_saved_proof_witness,0073_commit_boundary,0074_google_cloud_consent,0075_google_cloud_refresh" &&
+      (!prefix || documentCount > 0) && count(fixture, "SELECT COUNT(*) c FROM documents") === documentCount &&
+      fixture.prepare("SELECT state FROM write_barrier WHERE id = 1").get().state === "open");
+  } finally {
+    fixture.close();
+  }
 }
 
 console.log(`\n${ran - fail}/${ran} passed`);

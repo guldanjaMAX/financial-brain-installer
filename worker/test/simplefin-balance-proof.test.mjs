@@ -69,16 +69,18 @@ async function agree(context, count = 3) {
   for (let i = 0; i < count; i++) await context.pull(dates[i], (99 - i) + ".00");
 }
 
-test("R1 three agreeing signed positions verify the bounded money answer", async t => {
+test("R1 three agreeing signed positions retain reconciliation without certifying gross history", async t => {
   const context = await setup(t);
   await agree(context);
   const answer = await context.query(dates[1], dates[2]);
   const coverage = context.coverage();
-  assert.equal(coverage.coverage_status, "complete");
+  assert.equal(coverage.coverage_status, "partial");
   assert.equal(coverage.covered_from, dates[1]);
   assert.equal(coverage.covered_to, dates[2]);
   assert.deepEqual(answer.rows.map(row => ({ ...row })), [{ postings: 2, figure: 200 }]);
-  assert.doesNotMatch(answer.confidence_text, /without confirmed complete coverage/);
+  assert.match(answer.confidence_text, /without confirmed complete coverage/);
+  assert.match(coverage.basis_note, /reconcile.*gross history.*unknown/);
+  assert.ok(answer.confidence.percent < 90);
 });
 
 test("R2 a removed posting makes the newest balance disagree with the prior three", async t => {
@@ -122,14 +124,15 @@ test("a disagreement breaks the proof even when every posting is present", async
   assert.match(answer.confidence_text, /without confirmed complete coverage/);
 });
 
-test("three agreeing observations certify only the ledger interval after the last disagreement", async t => {
+test("three agreeing observations retain the earlier disagreement without certifying gross history", async t => {
   const context = await setup(t);
   for (const [i, balance] of ["99.00", "97.00", "97.00", "96.00", "95.00"].entries()) {
     await context.pull(dates[i], balance);
   }
   const coverage = context.coverage();
-  assert.equal(coverage.coverage_status, "complete");
+  assert.equal(coverage.coverage_status, "partial");
   assert.equal(coverage.covered_from, dates[3]);
+  assert.match(coverage.basis_note, /disagree/);
   assert.equal(coverage.covered_to, dates[4]);
 });
 

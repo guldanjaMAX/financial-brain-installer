@@ -218,8 +218,11 @@ test('the money overview of a SimpleFIN book is not capped by pending collection
     f.run("UPDATE fin_transactions SET category='INCOME',category_basis_state='confirmed' WHERE direction='inflow'");
     const o = await overviewMoney(f.env, { now: () => Date.parse('2025-12-31T18:00:00Z') });
     // 0.4.28 grouped overview requires party attribution proof for High.
-    assert.equal(o.confidence.percent, 89, provider);
+    assert.equal(o.confidence.percent, provider === 'simplefin' ? 60 : 89, provider);
+    assert.equal(o.accounts[0].row_count,14,'all independent posted observations remain available');
     if (provider === 'simplefin') {
+      assert.equal(o.accounts[0].coverage_confirmed,0,'a label is not an independent gross-history comparison');
+      assert.match(o.confidence_text,/without confirmed complete coverage/);
       assert.match(o.coverage_text, /Pending not counted: not collected by this feed \(amount unknown\)/);
       assert.match(o.confidence.reasons.join(' '), /pending not collected by this feed/);
     } else assert.equal(o.confidence.percent, 89);

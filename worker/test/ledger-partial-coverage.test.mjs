@@ -100,6 +100,17 @@ function rankAmounts(result) {
   return result.body.ledger.lead_rows.map(row => row.amount_minor);
 }
 
+function observedUncovered(result) {
+  assert.ok(result.trace.inventory > 0 && result.trace.facts > 0 && result.trace.rows.length > 0,
+    'the actual nonempty account and transaction decisions were reached');
+  assert.equal(result.body.ledger.complete,false);
+  assert.equal(result.body.ledger.complete_total_minor,null);
+  assert.equal(result.body.ledger.amount_basis,'observed_records');
+  assert.equal(result.body.evidence_gate.complete,false);
+  assert.equal(result.body.gaps[0].reason,'period_outside_coverage');
+  assert.match(result.body.answer,/missing amounts are unknown/);
+}
+
 test('SimpleFIN ranking reports the current coverage decision with full, partial and unavailable controls', async () => {
   const simplefinAnswer = (options, next) => withLedgerAnswer({
     ...options, env: { ...options.env, BANK_FEED_PROVIDER: 'simplefin' },
@@ -124,9 +135,8 @@ test('SimpleFIN ranking reports the current coverage decision with full, partial
   for (const answer of [withLedgerAnswer, simplefinAnswer]) {
     const refused = await ask(QUESTIONS[0], 'unknown', { answer });
     assert.ok(refused.trace.inventory > 0, 'unavailable coverage reached the inventory decision');
-    assert.equal(refused.trace.facts, 0, 'no uncovered figures reach the ranking');
-    assert.equal(refused.body.ledger, null);
-    assert.equal(refused.body.gaps[0].reason, 'period_outside_coverage');
+    observedUncovered(refused);
+    assert.deepEqual(rankAmounts(refused),[900000,9000,4000],'same independent observed ranking, without complete history');
   }
 });
 
@@ -271,8 +281,11 @@ test('C1 totals: partial receipts retain a subtotal and withhold a complete comb
   assert.equal(mixed.body.evidence_gate.complete, false);
   assert.match(mixed.body.answer, /33 of 41 accounts/);
   const unknown = await ask(question, 'unknown', { setup });
-  assert.equal(unknown.body.ledger, null);
-  assert.equal(unknown.body.gaps[0].reason, 'period_outside_coverage');
+  observedUncovered(unknown);
+  assert.equal(unknown.body.ledger.combined_inflow_minor,915000);
+  assert.equal(unknown.body.ledger.outside_inflow_minor,915000);
+  assert.equal(unknown.body.ledger.coverage.covered_account_count,0);
+  assert.equal(unknown.body.ledger.coverage.omitted_account_count,41);
 });
 
 const cadence = db => {
@@ -296,8 +309,11 @@ test('C1 recurring: detected posted cadence survives mixed coverage without a su
   assert.match(mixed.body.answer, /33 of 41 accounts/);
   assert.match(mixed.body.answer, /future obligations/i);
   const unknown = await ask(question, 'unknown', { setup: cadence });
-  assert.equal(unknown.body.ledger, null);
-  assert.equal(unknown.body.gaps[0].reason, 'period_outside_coverage');
+  observedUncovered(unknown);
+  assert.equal(unknown.body.ledger.monthly_total_minor,5200);
+  assert.equal(unknown.body.ledger.recurring[0].cadence,'weekly');
+  assert.equal(unknown.body.ledger.recurring[0].occurrence_count,3);
+  assert.match(unknown.body.answer,/estimated monthly recurring amount/);
 });
 
 const MONTHLY = 'Could you retrieve Store One charges by month since August?';
@@ -333,9 +349,8 @@ test('C5 monthly: reads covered subsets, keeps zero certification and separate f
 test('C1 controls: unknown is refused, certified empty is distinct, explicit covered account is full', async () => {
   const question = QUESTIONS[0];
   const unknown = await ask(question, 'unknown');
-  assert.equal(unknown.trace.facts, 0, 'the period gate refused before facts, after inventory');
-  assert.equal(unknown.body.ledger, null);
-  assert.equal(unknown.body.gaps[0].reason, 'period_outside_coverage');
+  observedUncovered(unknown);
+  assert.deepEqual(rankAmounts(unknown),[900000,9000,4000]);
   const empty = await ask(question, 'empty');
   assert.ok(empty.trace.facts > 0, 'empty rows come from certified selected accounts');
   assert.equal(empty.body.ledger.kind, 'largest');
@@ -590,9 +605,8 @@ test('C1 no-covered-account control includes dated partial feed history', async 
   const green = await ask(QUESTIONS[0], 'full');
   assert.deepEqual(rankAmounts(green), [900000, 9000, 4000]);
   const refused = await ask(QUESTIONS[0], 'full', { setup: db => db.exec("UPDATE fin_account_coverage SET coverage_status='partial'") });
-  assert.equal(refused.trace.facts, 0);
-  assert.equal(refused.body.ledger, null);
-  assert.equal(refused.body.gaps[0].reason, 'period_outside_coverage');
+  observedUncovered(refused);
+  assert.deepEqual(rankAmounts(refused),[900000,9000,4000]);
 });
 
 test('C1 regression is registered in both exported offline command lists', () => {
@@ -1090,6 +1104,39 @@ const POLICY_CASES = [
 ];
 
 function policyOracle(body, state, name) {
+  if (state === 'unknown' && name !== 'monthly subtotals') {
+    assert.equal(body.evidence_gate.complete,false);
+    if (name === 'comparison') {
+      assert.equal(body.ledger.kind,'multi');
+      assert.ok(body.ledger.parts.every(part=>part.complete===false));
+      assert.equal(body.evidence_gate.partial,true);
+      assert.equal(body.ledger.parts.length,2);
+      assert.equal(body.ledger.comparison,undefined);
+      assert.equal(body.ledger.parts[0].combined_inflow_minor,915000);
+      assert.equal(body.ledger.parts[0].amount_basis,'observed_records');
+      assert.equal(body.ledger.parts[1].reason,'period_outside_coverage');
+      assert.equal(body.ledger.parts[1].combined_inflow_minor,undefined,'missing prior observations cannot become zero');
+    } else {
+      assert.equal(body.ledger.complete,false);
+      assert.equal(body.ledger.amount_basis,'observed_records');
+      assert.equal(body.ledger.complete_total_minor,null);
+      assert.equal(body.ledger.coverage.covered_account_count,0);
+      assert.equal(body.ledger.coverage.omitted_account_count,41);
+      if(name==='inflow')assert.equal(body.ledger.combined_inflow_minor,915000);
+      if(name==='outflow') {
+        assert.ok(['totals','expense_summary'].includes(body.ledger.kind));
+        const amount=body.ledger.kind==='totals'
+          ? body.ledger.accounts.reduce((sum,a)=>sum+a.debits_minor,0) : body.ledger.expense_total_minor;
+        assert.equal(amount,915000);
+      }
+      if(name==='ranking')assert.deepEqual(body.ledger.lead_rows.map(row=>row.amount_minor),[900000,9000,4000]);
+      if(name==='largest expense')assert.deepEqual(body.ledger.lead_rows.map(row=>row.amount_minor),[900000,9000,4000,2000]);
+    }
+    const explanation=[body.answer,...(body.gaps||[]).map(g=>g.detail)].join('\n');
+    assert.match(explanation,/1000/);assert.match(explanation,/1040/);
+    assert.match(explanation,/missing amounts are unknown/);assert.match(explanation,/statement|import|refresh/i);
+    return;
+  }
   if (state === 'unknown') {
     assert.notEqual(body.evidence_gate?.supported, true);
     const explanation = [body.answer, ...(body.gaps || []).map(gap => gap.detail)].filter(Boolean).join('\n');
@@ -1125,7 +1172,7 @@ for (const row of POLICY_CASES) for (const state of ['unknown', 'empty', 'mixed'
   test(`coverage policy: ${row.name}: ${state}`, async () => {
     const { body, trace } = await ask(row.question, state, { intent: row.intent,
       setup: db => { if (row.inflow) db.exec("UPDATE fin_transactions SET direction='inflow'"); } });
-    if (state === 'unknown') assert.equal(trace.facts, 0);
+    if (state === 'unknown' && row.name === 'monthly subtotals') assert.equal(trace.facts, 0);
     else assert.ok(trace.facts > 0);
     policyOracle(body, state, row.name);
   });
@@ -1147,9 +1194,13 @@ for (const missingSide of ['this_month', 'last_month']) test(`coverage policy: c
       ? "UPDATE fin_account_coverage SET covered_to='2026-09-30' WHERE covered_from IS NOT NULL"
       : "UPDATE fin_account_coverage SET covered_from='2026-10-01' WHERE covered_from IS NOT NULL");
   } });
-  assert.equal(body.evidence_gate.supported, false);
+  assert.equal(body.evidence_gate.supported, missingSide === 'this_month');
   assert.equal(body.evidence_gate.complete, false);
   assert.equal(body.ledger.comparison, undefined);
+  if(missingSide==='this_month') {
+    assert.equal(body.ledger.parts[0].combined_inflow_minor,915000);
+    assert.equal(body.ledger.parts[0].amount_basis,'observed_records');
+  }
   const index = missingSide === 'this_month' ? 0 : 1;
   assert.equal(body.ledger.parts[index].complete, false);
   assert.equal(body.ledger.parts[index].reason, 'period_outside_coverage');

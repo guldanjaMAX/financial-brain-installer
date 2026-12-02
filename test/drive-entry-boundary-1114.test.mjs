@@ -205,6 +205,8 @@ test('R6 fault sweep census covers every direct entry await and throw',()=>{
     ['prepare','const outcome = await processFile({ ...file, scope_root_ids: scope.rootIds }, folder, tally => {'],
     ['ownership/checkpoint',"if (error.checkpointFailure || error.code === 'source_ingest_lock_lost') throw error;"],
     ['global controls','if (!permanent && runWideFailure(error, recovery)) throw error;'],
+    ['decision-inventory','const checked = await reconcileDriveRemovalDecisions({state,sourceName,policyFingerprint,readStoredFamilies,save,'],
+    ['decision-global','if (runWideFailure(error, false)) throw error;'],
     ['family-read','const verified = await readDriveFamily({ base, adminKey, source: sourceName, id: file.id, request, assertOwned });'],
     ['cached-proof-read','? await readCurrentParts({base,adminKey,source:sourceName,proof:saved,request,assertOwned}) : null;'],
     ['cached-family-read','const familyVerified = await checkSingleFamily(file, version, [uid]);'],
@@ -224,7 +226,7 @@ test('R6 fault sweep census covers every direct entry await and throw',()=>{
     ['family-json','const body = await response.json();'],
   ];
   assert.deepEqual(actual,expected.map(([,line])=>line));
-  assert.equal(actual.length,25);
+  assert.equal(actual.length,27);
 });
 
 test('R6 metadata gap: a new failed identity explicitly records unavailable source version',async()=>{

@@ -45,16 +45,13 @@ function overviewSql(from, today, grossOnly = false) {
     'status',a.status,'feed_mode',a.feed_mode,'identity_basis',c.identity_basis,
     'first_row',c.first_row,'last_row',c.last_row,'row_count',c.row_count,
     'coverage_status',c.coverage_status,'covered_from',c.covered_from,'covered_to',c.covered_to,
-    'coverage_confirmed',CASE WHEN cc.coverage_status='complete' AND cc.basis_state='confirmed'
-      AND date(cc.covered_from,'+0 days')=cc.covered_from AND date(cc.covered_to,'+0 days')=cc.covered_to
-      AND cc.covered_from<=cc.covered_to AND COALESCE(cc.basis_note,'') NOT LIKE 'Read from a bank export covering %' THEN 1 ELSE 0 END,
+    'coverage_confirmed',c.coverage_verified,
     'opened_on',a.opened_on,'closed_on',a.closed_on,
     'unreadable_rows',c.unreadable_rows,'unconfirmed_rows',c.unconfirmed_rows,
     'duplicate_rows_removed',c.duplicate_rows_removed,'possible_duplicate_count',c.possible_duplicate_count,
     'last_observed_at',c.last_observed_at,'last_sync',c.last_sync,
     'pending_rows',c.pending_rows,'pending_collection',c.pending_collection,'pending_stale_rows',c.pending_stale_rows
   ) AS value FROM coverage c JOIN fin_accounts a ON a.tenant_id=c.tenant_id AND a.account_slug=c.account_slug AND a.superseded_by_id IS NULL
-    LEFT JOIN fin_account_coverage cc ON cc.tenant_id=a.tenant_id AND cc.account_slug=a.account_slug AND cc.superseded_by_id IS NULL
   UNION ALL SELECT 'month',json_object('month',substr(posted_on,1,7),'currency',currency,
     'money_in_minor',SUM(CASE WHEN direction='inflow' THEN amount_minor ELSE 0 END),
     'money_out_minor',SUM(CASE WHEN direction='outflow' THEN amount_minor ELSE 0 END),

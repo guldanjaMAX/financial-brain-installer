@@ -1,3 +1,4 @@
+import { simpleFinHistoryCoverageSql } from './simplefin-ledger.js';
 import { DEFAULT_TENANT } from "./fin-d1.js";
 import { ledgerDay, shiftLedgerDay } from "./ledger-question.js";
 import { accountLinkIdentity } from "./fin-account-links.js";
@@ -22,6 +23,7 @@ const ACCOUNTS_SQL = `SELECT a.id,a.account_slug,a.entity_slug,e.kind AS entity_
       a.status,a.currency,a.feed_mode,a.balance_role,a.basis_state,c.coverage_status,c.covered_from,c.covered_to,
       c.basis_state AS coverage_basis,i.last_synced_at,i.status AS institution_status,
       b.state AS backfill_state,
+      CASE WHEN NOT ${simpleFinHistoryCoverageSql()} THEN 1 ELSE 0 END AS gross_history_review_required,
       CASE WHEN (c.coverage_status='complete' AND c.basis_note LIKE 'Read from a bank export covering %')
         OR EXISTS (SELECT 1 FROM simplefin_account_assignments x
           WHERE x.tenant_id=a.tenant_id AND x.account_ref=a.external_ref
@@ -84,6 +86,11 @@ export async function readUncertainScopeAccounts(env, { tenantId = env.BANK_FEED
 
 function groupAccounts(accounts) {
   if (accounts.length > MAX_ACCOUNTS) throw new Error("ledger account limit");
+  // A missing independent gross-history comparison lowers completeness, not
+  // an otherwise current owner-approved source link or its saved precedence.
+  // Retain the original source/read guards separately from that new limit.
+  accounts = accounts.map(a => ({ ...a, source_coverage_review_required: a.coverage_review_required,
+    coverage_review_required: a.coverage_review_required || a.gross_history_review_required ? 1 : 0 }));
   const groups = new Map();
   const institution = a => String(a.institution || "").normalize("NFKC").trim().replace(/\s+/g, " ").toLowerCase();
   const identity = a => JSON.stringify([a.entity_slug, a.mask, a.account_kind]);
@@ -195,7 +202,10 @@ async function snapshotRows(env, accounts, sql, binds, { tenantId, mask, account
 }
 
 const unknownTwinCoverage = account => account.members.length > 1 && account.live &&
-  (!validWindow(account.live) || account.live.coverage_review_required || account.live.coverage_status !== "complete" || account.live.coverage_basis !== "confirmed");
+  (!validWindow(account.live) || account.live.source_coverage_review_required ||
+    (account.live.coverage_status !== "complete" &&
+      !(account.live.coverage_status === "partial" && account.live.gross_history_review_required === 1)) ||
+    account.live.coverage_basis !== "confirmed");
 
 export function effectivePeriodCovered(account, from, to) {
   // The legacy upsert preserved "complete" while replacing the basis with a

@@ -36,7 +36,7 @@ store. Pinned Wrangler 4.131.1 cannot request Vectorize permission for that
 profile, so the read-only preflight routes that exact refusal to an explicit,
 account-scoped recovery API-token choice before any mutation.
 
-**Package identity: brain-installer 0.4.36, schema72.** Publication, supported
+**Package identity: brain-installer 0.4.37, schema75.** Publication, supported
 platforms and field acceptance are established by the reviewed evidence for
 the exact package bytes, not by this README or its version number. Before an
 install or update, match the package to the current approved guide and release
@@ -50,7 +50,7 @@ until reviewed evidence closes it; a deferred capability remains unproven.
 Earlier candidate identities and their planning records remain historical and
 must not be reused as proof for changed bytes.
 
-The 41-row release audit has 37 unresolved incidents, zero 0.4.36 deferrals, and four
+The 41-row release audit has 37 unresolved incidents, zero 0.4.37 deferrals, and four
 rows closed on reviewed evidence.
 
 Engineering changes follow [the code, test, documentation, and tracking
@@ -951,6 +951,19 @@ The full-walk and absence-review details below apply only to the explicit
 `--full-walk-review --dry-run` provider path. Mutating full walks are refused;
 default incremental work never runs legacy removal planning.
 
+Unheld removal decisions now receive an exact indexed Brain family check on
+ordinary runs. Proven absence clears harmless bookkeeping and schedules a saved,
+additions-only repair of the approved folders. Held-family audit precedes folder
+decision settlement. The separate folder/page queue resumes without reseeding
+the change feed, uses the ordinary retained writer, and never authorizes removal.
+Expired or malformed change-feed pages stop before additive history work. A
+genuinely missing first token is seeded once; pending unheld decisions continue
+within that daily run. New feed decisions are rechecked in the same window.
+After its current-folder walk finishes, daily refresh reruns the answer check
+automatically and retains an unsuccessful check for the next run. Status shows
+the repair counts and check state. This is separate from general historical
+coverage, Vectorize readiness, or a live field gate.
+
 ---
 
 ## Using it: Claude Code and Codex
@@ -1137,7 +1150,22 @@ certifying full coverage. Kept Gmail removal decisions
 remain visible but do not veto the completed source check or daily run. Backup
 and rollback instructions are in `docs/gmail-bounded-rollout.md`.
 
-A per-document Worker `failed` result and an item-specific read/preparation or
+A malformed or oversized MIME message, an unreadable MIME attachment, or an
+isolated message HTTP failure can settle as set aside. For an ambiguous HTTP
+status, a different message must succeed at the same operation or the failure
+must already have been isolated on an earlier attempt. A proven message
+deletion, authorization failure, quota response, transport failure, and
+account-wide failure follow their own paths. The cursor advances only after
+the observed window and its set-aside decisions are durable. A pending retry
+keeps the exact provider ID locally, separate from the SHA-256 record that
+stores the class, attempts and first/last observation times. The retry delays
+are 15, 30, 60 and 120 minutes. After the fifth attempt only the hashed
+set-aside record is needed for reporting. A completed check is current and
+publishes a closed aggregate, while the set-aside count prevents a complete
+sweep claim. Use `brain support --send --prepare --manifest <manifest>` to
+include the count and failure codes in a reviewed help note.
+
+A per-document Worker `failed` result and other item-specific read/preparation or
 policy-evidence gap require the same exact recovery obligation. Gmail first
 saves the logical message identity in `gmail_retry`, then
 may commit the observed history marker while the source receipt remains
@@ -2211,14 +2239,50 @@ refuses links, hard links, foreign-owned files, and paths outside the per-user
 ### Messages capture repair on macOS
 
 The standalone update and daily refresh check opted-in Messages capture after
-releasing their lifecycle lease. Repair preserves native disabled intent, waits
-briefly for an occupied writer, and loads the job with the supported scheduler
-installer in registration-only mode. One bounded LaunchAgent pass checks the
-local ROWID range and writes a private completion proof with row bounds and
-counts. Pending history requires acknowledged delivery and durable ROWID
-readback. A database rewind preserves the existing checkpoint. When an update
-supplies an owner-action handler, the handler can offer one Full Disk Access
-switch and recheck the scheduled executable once.
+releasing their lifecycle lease. An explicit disconnect removes the plist and
+leaves the job paused. A disabled label with its plist still present is an
+unfinished update pause; repair reinstalls it after checking writer custody.
+The newly installed update child also registers a missing opted-in job after
+acceptance in registration-only mode. This works when its older package parent
+has no repair hook. Registration never claims delivery or starts ingestion
+under the update lease; the scheduled child obtains its own lease.
+
+Each page contains unique message ROWIDs. Several chat associations produce one
+isolated message with an explicit ambiguous-attribution caveat, rather than
+copies attached to arbitrary conversations. GUID validation uses the same
+normalization as the sessionizer. Rows without an identity or usable date enter
+a private durable retry queue. Newer valid rows continue; corrected queued rows
+are read from the source again and emitted once. Document refusals remain in a
+private source-ID ledger and stay visible on later receipts. Failed sends keep
+the last acknowledged page checkpoint.
+
+A private per-row digest ledger audits at most 128 consumed rows per pass,
+separately from the 5000-row forward budget. It includes content, dates, message
+identity, chat associations and handle attribution, excluding display names and
+participant counts. Edits, retention deletions and attribution changes leave
+historical coverage held while forward capture continues. No read transaction
+spans a network send. These local ledgers grow with the captured row count and
+need large-history performance verification before release.
+
+Older checkpoints, including anchor-only checkpoints, retain an explicit
+unverified historical range. They can capture newer rows without inventing
+proof for their consumed prefix. A local reset/replay does not clear that hold
+or delete remote documents: current local bytes cannot establish which older
+sessions remain remotely. Support must reconcile the earlier corpus before
+historical coverage can be promoted. The local replay is not automatic and is
+not an owner remedy for the capture stall.
+
+Tapbacks and attachment-only rows are counted separately from refusals. Open
+conversations are queued until quiet. Capture progress, batch acknowledgement
+and historical completeness are distinct observations. A partial receipt never
+borrows a prior complete sweep. A measured current-end check can refresh the
+local source-check date while retaining the historical hold. The answer
+coverage reader checks the latest Messages receipt as well as the earlier
+sweep, so accepted newer work cannot promote unresolved history to High.
+Native proof is bound to the kickstarted
+scheduler PID, a newer settled run and the loaded policy. Permission denial
+names the scheduled Node helper and Full Disk Access action; it never treats
+opening Settings or a foreground Terminal grant as scheduled permission proof.
 
 ### Unattended watched-folder refresh on macOS
 
@@ -5290,3 +5354,27 @@ No note is sent automatically and no later retry is scheduled by this check.
 Do not promise overnight checks or installer notification without separate,
 verified delivery or scheduling evidence. The Worker response remains unchanged;
 unknown differences cannot identify a timeout versus absent evidence.
+
+### Staged Google cloud connections
+
+Keep `operations.cloud_google_enabled` false or omitted on ordinary installs.
+A staged D1 test Brain can enable it after migrations 0073 through 0075 and
+review of the Worker Google OAuth configuration, callback logging, and token
+sealing. Update and rollback fence cloud writes while that setting is enabled.
+Keep the setting enabled through any supervised rollback of a cloud-enabled
+deployment. The readers return proposals and leave local Gmail and Drive refresh
+in place. Runner enrollment, approved Drive folders, and cursor reconciliation
+belong to the staged rollout.
+
+A measured Messages receipt also reports `sessions_open`. Pending local text
+keeps the check timestamp current but retains `IMESSAGE_OPEN_CONVERSATIONS`
+until a later receipt measures zero open sessions. Coverage then lowers answer
+confidence and identifies the queued text, including its unknown dollar impact.
+It does not count a normal open conversation as a refused document or close it
+early. Delivery after the normal quiet/day boundary clears the pending marker.
+An older receipt that omits the counter preserves an existing pending marker;
+omission is not evidence that the saved text was delivered.
+A measured incomplete Messages walk also keeps answer coverage provisional.
+Accepted documents prove that page was delivered; an older complete sweep
+cannot establish that an unread tail contains no correction. The next completed
+walk clears this pending-walk gap without resetting the checkpoint.

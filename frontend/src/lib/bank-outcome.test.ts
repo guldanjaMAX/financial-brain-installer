@@ -30,6 +30,24 @@ describe("bank row outcome", () => {
       health: { state: "healthy", last_successful_sync_at: new Date(NOW - 60_000).toISOString() } }, NOW)).toBe("CURRENT");
   });
 
+  it.each([null, "invalid", new Date(NOW + 1).toISOString(), new Date(NOW - 49 * 3_600_000).toISOString()])(
+    "requires valid recent complete sync evidence even when health says healthy: %s", (stamp) => {
+      const bank = { ...connected(1), last_synced_at: new Date(NOW).toISOString(),
+        health: { state: "healthy", last_successful_sync_at: stamp } };
+      expect(bankRowOutcome(bank, NOW)).not.toBe("CURRENT");
+    },
+  );
+
+  it("applies the complete-sync and pending-work boundaries", () => {
+    const bank = { ...connected(72), health: { state: "healthy", pending_state: "pending",
+      last_successful_sync_at: new Date(NOW - 48 * 3_600_000).toISOString(),
+      next_due_at: new Date(NOW - 12 * 3_600_000).toISOString() } };
+    expect(bankRowOutcome(bank, NOW)).toBe("CURRENT");
+    expect(bankRowOutcome({ ...bank, health: { ...bank.health,
+      last_successful_sync_at: new Date(NOW).toISOString() } }, NOW + 1)).toBe("PROBLEM");
+    expect(bankRowOutcome({ ...bank, reconciliation: { refresh_pending: true } }, NOW)).toBe("PROBLEM");
+  });
+
   it("keeps exactly 48 hours inside the first-sync wait", () => {
     expect(bankRowOutcome(connected(48), NOW)).toBe("WORKING");
     expect(bankRowOutcome(connected(48 + 1 / 3_600_000), NOW)).toBe("PROBLEM");

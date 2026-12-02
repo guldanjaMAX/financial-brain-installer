@@ -1,9 +1,12 @@
 import { fetchBrainWithAdminKey } from '../components/brain-http.mjs';
+import { ANSWER_SELFCHECK_REASONS } from '../worker/src/lib/answer-selfcheck-reasons.mjs';
 
 const ANSWER_SELFCHECK_PATH = '/api/admin/brain/answer-selfcheck';
 const differences = ['none', 'small', 'large', 'unknown'];
 const confidences = ['High', 'Medium', 'Low', 'unknown'];
 const coverages = ['verified', 'limited', 'no_records', 'incomplete'];
+const diagnosticReasons = new Set(['CONFIDENCE_UNAVAILABLE','ORACLE_LIMIT_EXCEEDED','ENGINE_INCOMPLETE','ENGINE_TRUNCATED',
+  'FIGURE_UNAVAILABLE','RESULT_KEYS_MISMATCH','FIGURE_MISMATCH','NO_RECORDS','CHECK_OK','SELFCHECK_QUERY_FAILED']);
 const mismatch = row => ['small', 'large'].includes(row?.difference) ||
   row?.pass === false && row?.difference === 'unknown' && ['verified', 'limited'].includes(row?.coverage);
 
@@ -47,26 +50,94 @@ function assessment(receipt) {
 
 export function answerSelfcheckLines(receipt, { details = false, noteSaved } = {}) {
   const { valid, state } = assessment(receipt);
+  const reasons = new Set(valid ? receipt.money.filter(row => !row.pass && !mismatch(row))
+    .map(row => Object.hasOwn(ANSWER_SELFCHECK_REASONS, row.reason) ? row.reason : 'receipt_invalid')
+    : [Object.hasOwn(ANSWER_SELFCHECK_REASONS, receipt?.reason) ? receipt.reason : 'receipt_invalid']);
+  if (valid && !receipt.document) reasons.add('citation_unavailable');
+  const explanation = state === 'mismatch' ? '' : [...reasons].map(reason => ANSWER_SELFCHECK_REASONS[reason]).join(' ');
+  const nextFor = reason => reason === 'balance_observation_missing'
+    ? ' Confirm or add the missing dated balance observation in the bank records.'
+    : reason === 'authentication' ? ' Restore the saved Brain access key, then run doctor.'
+    : ['query_limit','oracle_limit'].includes(reason) ? ' Ask the installer to review the reading limit for this check.'
+    : ' Run doctor after the next daily refresh; a pending automatic repair retries this check itself.';
+  const next = state === 'passed' || state === 'mismatch' ? '' : nextFor(
+    ['balance_observation_missing','authentication','query_limit','oracle_limit'].find(reason=>reasons.has(reason)));
   if (details && valid) return [
-    ...receipt.money.map(({ question, pass, difference, confidence, coverage }) =>
-      `Money answer ${question}: ${pass ? 'pass' : 'fail'} [difference=${difference}; coverage=${coverage}; confidence=${confidence}]`),
-    `Document citation check: ${receipt.document ? 'pass' : 'fail'}`,
+    ...receipt.money.map(row => {
+      const { question, pass, difference, confidence, coverage } = row;
+      const reason = Object.hasOwn(ANSWER_SELFCHECK_REASONS, row.reason) ? row.reason : 'receipt_invalid';
+      return `Money answer ${question}: ${pass ? 'pass' : 'fail'} [difference=${difference}; coverage=${coverage}; confidence=${confidence}]` +
+        (!pass && !mismatch(row) ? ` ${ANSWER_SELFCHECK_REASONS[reason]}${nextFor(reason)}` : '');
+    }),
+    `Document citation check: ${receipt.document ? 'pass' : 'fail'}` + (!receipt.document ? ` ${ANSWER_SELFCHECK_REASONS.citation_unavailable}${nextFor('citation_unavailable')}` : ''),
   ];
   if (state === 'passed') return ['Answer checks completed.'];
   const summary = state === 'mismatch' ? 'A money check needs an installer review.'
     : 'Some answer checks are not complete yet.';
   const note = noteSaved === true ? ' A local support note has been saved.'
     : noteSaved === false ? ' The local support note could not be saved.' : '';
-  return [summary + note];
+  return [summary + note + (explanation ? ' ' + explanation : '') + next];
 }
 
-export async function readAnswerSelfcheck({ baseUrl, request, resolveKey, details = false, recordNote }) {
+export async function readAnswerSelfcheck({ baseUrl, request, resolveKey, details = false, recordNote, perQuestion = false,
+  deadlineAt = Infinity, now = Date.now }) {
   let receipt;
-  try {
-    const response = await fetchBrainWithAdminKey(request, new URL(ANSWER_SELFCHECK_PATH, await baseUrl()),
-      { method: 'POST', headers: { Accept: 'application/json' } }, resolveKey);
-    receipt = response.ok ? await response.json() : null;
-  } catch { /* Keep transport failures distinct from a numeric mismatch. */ }
+  let collectionError;
+  const collectionErrors = new Map();
+  const money = [];
+  let document = false, checkedAt;
+  let keyRead = false, key, keyError, target;
+  const credential = () => {
+    if (!keyRead) {
+      keyRead = true;
+      try { key = resolveKey(); } catch { keyError = true; }
+      if (typeof key !== 'string' || !key) keyError = true;
+    }
+    if (keyError) throw Object.assign(new Error(), { selfcheckReason: 'authentication' });
+    return key;
+  };
+  for (let question = 1; question <= (perQuestion ? 10 : 1); question++) {
+    if (now() >= deadlineAt) {
+      money.push({ ...unknownNote(question), reason: 'time_budget' });
+      continue;
+    }
+    try {
+      target ??= new URL(ANSWER_SELFCHECK_PATH, await baseUrl());
+      const response = await fetchBrainWithAdminKey(request, target,
+        { method: 'POST', headers: { Accept: 'application/json', ...(perQuestion ? { 'Content-Type': 'application/json' } : {}) },
+          ...(perQuestion ? { body: JSON.stringify({ question, ...(checkedAt ? { checked_at: checkedAt } : {}) }) } : {}) }, credential);
+      if (!response.ok) throw Object.assign(new Error(), { status: response.status });
+      let value;
+      try { value = await response.json(); }
+      catch { throw Object.assign(new Error(), {selfcheckReason:'receipt_invalid', selfcheckCode:'INVALID_DATA'}); }
+      // A preceding Worker generation ignores question selection. Preserve even
+      // its partial legacy evidence; the strict assessment still cannot pass it.
+      if (!perQuestion || question === 1 && (validReceipt(value) ||
+          value?.protocol === undefined && Array.isArray(value?.money))) { receipt = value; break; }
+      if (value?.protocol !== 2 || value.money?.length !== 1 || value.money[0]?.question !== question ||
+          typeof value.checked_at !== 'string' || !Number.isFinite(Date.parse(value.checked_at)) ||
+          (checkedAt && value.checked_at !== checkedAt) ||
+          (question === 1 && typeof value.document !== 'boolean')) throw Object.assign(new Error(), {selfcheckReason:'receipt_invalid', selfcheckCode:'RECEIPT_INVALID'});
+      money.push(value.money[0]);
+      if (question === 1) {
+        document = value.document;
+        if (typeof value.checked_at === 'string' && Number.isFinite(Date.parse(value.checked_at))) checkedAt = value.checked_at;
+      }
+    } catch (error) {
+      const code = Number.isInteger(error?.status) && error.status >= 400 && error.status <= 599
+        ? `HTTP_${error.status}` : ['INVALID_DATA','RECEIPT_INVALID'].includes(error?.selfcheckCode)
+          ? error.selfcheckCode : 'TRANSPORT_FAILED';
+      collectionError ??= code;
+      collectionErrors.set(question, code);
+      const reason = ['authentication','receipt_invalid'].includes(error?.selfcheckReason) ? error.selfcheckReason
+        : [401,403].includes(error?.status) ? 'authentication'
+        : Number.isInteger(error?.status) ? 'service_unavailable'
+        : ['AbortError','TimeoutError'].includes(error?.name) ? 'query_timeout' : 'transport';
+      money.push({ ...unknownNote(question), reason });
+      if (!perQuestion) receipt = { reason };
+    }
+  }
+  if (!receipt && perQuestion) receipt = { money, document };
   const { state, notes } = assessment(receipt);
   let noteSaved;
   if (notes.length && typeof recordNote === 'function') {
@@ -78,5 +149,20 @@ export async function readAnswerSelfcheck({ baseUrl, request, resolveKey, detail
       } catch { noteSaved = false; }
     }
   }
-  return { lines: answerSelfcheckLines(receipt, { details, noteSaved }), passed: state === 'passed' };
+  // The support projection retains every question, including passed rows. The
+  // journal deliberately remains the smaller, existing issue-only contract.
+  const observedRows = Array.isArray(receipt?.money) ? receipt.money.filter(row =>
+    Number.isInteger(row?.question) && row.question >= 1 && row.question <= 10 && typeof row.pass === 'boolean' &&
+    differences.includes(row.difference) && confidences.includes(row.confidence) && coverages.includes(row.coverage)) : [];
+  const diagnostics = observedRows.length ? observedRows.map(row => ({
+    question: row.question,
+    status: mismatch(row) ? 'fail' : row.pass ? 'pass' : 'not-checked',
+    reason_code: collectionErrors.get(row.question) ?? (diagnosticReasons.has(row.reason_code) ? row.reason_code : mismatch(row) ? 'SAFETY_REVIEW_REQUIRED' : row.pass ? 'CHECK_OK'
+      : ['incomplete', 'no_records'].includes(row.coverage) ? 'COVERAGE_INCOMPLETE' : 'UPDATE_SELFCHECK_NOT_CHECKED'),
+    difference: row.difference, coverage: row.coverage,
+  })) : [{ question: null, status: 'not-checked', reason_code: collectionError ?? (receipt ? 'RECEIPT_INVALID' : 'TRANSPORT_FAILED'),
+    difference: 'unknown', coverage: 'incomplete' }];
+  return { lines: answerSelfcheckLines(receipt, { details, noteSaved }), passed: state === 'passed', diagnostics,
+    diagnosticDocument: typeof receipt?.document === 'boolean' ? receipt.document : undefined,
+    diagnosticReceiptCode: collectionError ?? (validReceipt(receipt) ? 'CHECK_OK' : receipt ? 'RECEIPT_INVALID' : 'TRANSPORT_FAILED') };
 }

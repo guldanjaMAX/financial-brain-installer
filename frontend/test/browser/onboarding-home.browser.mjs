@@ -36,10 +36,12 @@ try {
 
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.goto(`${origin}/app?state=populated`, { waitUntil: "networkidle" });
+  await page.getByRole("button", { name: "Sources", exact: true }).click();
   await page.getByRole("button", { name: "Whole Brain", exact: true }).waitFor();
-  await page.getByRole("button", { name: "Documents", exact: true }).click();
   assert.equal(await page.getByRole("button", { name: "Whole Brain", exact: true }).count(), 1);
-  await page.getByRole("button", { name: "Explore", exact: true }).click();
+  await page.getByRole("button", { name: "Home", exact: true }).click();
+  await page.getByRole("button", { name: "Ask a question", exact: true }).click();
+  await page.getByRole("button", { name: "Whole Brain", exact: true }).waitFor();
   assert.equal(await page.getByRole("button", { name: "Whole Brain", exact: true }).count(), 1);
 
   console.log(JSON.stringify({

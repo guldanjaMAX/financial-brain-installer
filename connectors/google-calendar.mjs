@@ -1000,20 +1000,32 @@ function firstErrorReason(body) {
   return body?.error?.status || null;
 }
 
+function calendarRemaining({ deadlineAt = Infinity, now = Date.now } = {}) {
+  const remaining = deadlineAt - now();
+  if (remaining <= 0) throw new CalendarApiError("Calendar daily deadline reached; resume saved delivery on the next run");
+  return Math.max(1, Math.min(30_000, remaining));
+}
+
+async function calendarBackoff(ctx, ms) {
+  await ctx.sleep(Math.min(ms, calendarRemaining(ctx)));
+}
+
 async function calendarGet(path, params, ctx) {
   const url = `${API_BASE}${path}?${params.toString()}`;
   let authRetried = false;
 
   for (let attempt = 0; ; attempt++) {
-    const token = await ctx.getAccessToken();
+    calendarRemaining(ctx);
+    const token = await ctx.getAccessToken({ deadlineAt: ctx.deadlineAt, now: ctx.now });
     let res;
     try {
       res = await ctx.fetchImpl(url, {
         headers: { authorization: `Bearer ${token}`, accept: "application/json" },
+        signal: AbortSignal.timeout(calendarRemaining(ctx)),
       });
     } catch (e) {
       if (attempt >= ctx.maxRetries) throw new CalendarApiError(`network error after ${attempt + 1} attempts: ${e.message}`);
-      await ctx.sleep(backoffMs(attempt));
+      await calendarBackoff(ctx, backoffMs(attempt));
       continue;
     }
 
@@ -1035,7 +1047,7 @@ async function calendarGet(path, params, ctx) {
     // still 401s is a scope or client problem, and retrying it just burns quota.
     if (res.status === 401 && !authRetried) {
       authRetried = true;
-      await ctx.getAccessToken({ force: true });
+      await ctx.getAccessToken({ force: true, deadlineAt: ctx.deadlineAt, now: ctx.now });
       continue;
     }
 
@@ -1044,7 +1056,7 @@ async function calendarGet(path, params, ctx) {
       res.status >= 500 ||
       (res.status === 403 && RETRYABLE_403_REASONS.has(reason));
     if (retryable && attempt < ctx.maxRetries) {
-      await ctx.sleep(backoffMs(attempt));
+      await calendarBackoff(ctx, backoffMs(attempt));
       continue;
     }
 
@@ -1116,11 +1128,12 @@ export async function syncCalendar({
   fetchImpl = fetch,
   sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
   now = () => Date.now(),
+  deadlineAt = Infinity,
 }) {
   const cfg = config.calendars ? config : normalizeConfig(config);
   const prev = { ...emptyState(), ...(state || {}) };
   const fingerprint = paramFingerprint(cfg, calendar);
-  const ctx = { getAccessToken, fetchImpl, sleep, maxRetries: cfg.maxRetries };
+  const ctx = { getAccessToken, fetchImpl, sleep, now, deadlineAt, maxRetries: cfg.maxRetries };
 
   const result = {
     calendar_key: calendar.key,
@@ -1258,7 +1271,7 @@ export async function syncCalendar({
  * error rather than each re-hammering the token endpoint, which is itself one
  * of the ways Google revokes a refresh token.
  */
-export async function syncAll({ config = {}, state = {}, getAccessToken, fetchImpl = fetch, sleep, now = () => Date.now() }) {
+export async function syncAll({ config = {}, state = {}, getAccessToken, fetchImpl = fetch, sleep, now = () => Date.now(), deadlineAt = Infinity }) {
   const cfg = normalizeConfig(config);
   const calendars = cfg.calendars;
   if (!calendars.length) throw new CalendarApiError("no calendars configured");
@@ -1293,6 +1306,7 @@ export async function syncAll({ config = {}, state = {}, getAccessToken, fetchIm
       fetchImpl,
       ...(sleep ? { sleep } : {}),
       now,
+      deadlineAt,
     });
     results.push(r);
     nextState[calendar.key] = r.state;
@@ -1337,6 +1351,8 @@ export async function ingestEnvelopes({
   fetchImpl = fetch,
   assertOwned = null,
   sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  deadlineAt = Infinity,
+  now = Date.now,
 }) {
   const out = { created: 0, updated: 0, unchanged: 0, refused: [], errors: [], total: envelopes.length };
   const url = `${baseUrl.replace(/\/$/, "")}/api/admin/brain/ingest`;
@@ -1346,12 +1362,13 @@ export async function ingestEnvelopes({
     let failure;
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       assertOwned?.();
+      const timeout = calendarRemaining({ deadlineAt, now });
       try {
         const res = await fetchBrainWithAdminKey(fetchImpl, url, {
           method: "POST",
           headers: { "content-type": "application/json" },
           body: JSON.stringify(envelope),
-          signal: AbortSignal.timeout(30_000),
+          signal: AbortSignal.timeout(timeout),
         }, () => adminKey);
         const body = await res.text().then((text) => {
           try { return JSON.parse(text); } catch { return null; }
@@ -1368,7 +1385,7 @@ export async function ingestEnvelopes({
         if (error?.code === "source_ingest_lock_lost") throw error;
         failure = { source_id, code: "INGEST_FAILED" };
       }
-      if (attempt < maxAttempts) await sleep(250 * attempt);
+      if (attempt < maxAttempts) await calendarBackoff({ deadlineAt, now, sleep }, 250 * attempt);
     }
     if (failure) {
       const failures = failure.code === "INPUT_REFUSED" ? out.refused : out.errors;

@@ -189,8 +189,11 @@ test('only a proven window without any inflows permits absence, even with an amo
   f.raw("UPDATE fin_account_coverage SET coverage_status='partial'");
   const before = f.calls.length;
   const unproven = await f.ask(payment);
-  assert.ok(f.calls.length > before, 'coverage decision reached');
-  assert.equal(unproven.ledger, undefined);
+  assert.ok(f.calls.slice(before).some(sql=>sql.includes('JOIN fin_transactions')), 'unproved coverage still reads the actual saved receipt');
+  uncertain(unproven);
+  assert.equal(unproven.ledger.amount_minor,null,'the unrelated receipt cannot establish the requested payment amount');
+  assert.equal(unproven.ledger.inflows[0].amount_minor,3900,'only the independent observed candidate is shown');
+  assert.equal(unproven.ledger.amount_basis,'observed_records');
   assert.equal(unproven.gaps[0].reason, 'period_outside_coverage');
 });
 

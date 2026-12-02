@@ -307,6 +307,8 @@ function installation(installed, { activeFolder = false } = {}) {
     const bookmarkWriter = createUpgradeBookmarkWriter();
     const upgradeOptions = {
       saveUpgradeBookmark: bookmarkWriter.saveUpgradeBookmark,
+      // Each synthetic database owns its witness; retries in this installation reuse it.
+      corpusGuardOptions: { directory: join(sandbox, "corpus-history"), windowsAcl() {}, macAcl() {} },
       resolveAccount: async () => ({ id: ACCOUNT_ID, name: "Harbor Fixture" }),
       d1Query,
       cf,
@@ -420,7 +422,7 @@ async function update(brain, release, { force = false, duringAcceptance = null }
   return run;
 }
 
-async function rollback(brain, release) {
+async function rollback(brain, release, overrides = {}) {
   const { cmdDeploy, cmdHealth, upgradeOptions } = brain.kit(release);
   return quietly(() => release.cli.cmdRollback(brain.manifestPath, BOOKMARK, {
     confirmed: true,
@@ -428,9 +430,11 @@ async function rollback(brain, release) {
     resolveAccount: upgradeOptions.resolveAccount,
     cf: brain.cf,
     d1Query: brain.d1Query,
+    corpusGuardOptions: upgradeOptions.corpusGuardOptions,
     cmdDeploy,
     cmdHealth,
     waitForVectorDrainQuiescence: async () => {},
+    ...overrides,
   }));
 }
 
@@ -985,5 +989,69 @@ for (const mode of ["active", "paused-for-upgrade"]) {
     } finally {
       brain.close();
     }
+  });
+}
+
+test("a verified populated update followed by supported rollback to empty resumes", async () => {
+ const brain=installation(CHECKED_OUT);
+ try {
+  const first=await update(brain,CHECKED_OUT);
+  assert.equal(first.error,null,first.error?.message);
+  assert.ok(brain.events.includes("acceptance"),"the populated update reached acceptance");
+  brain.restore.beforeFirstIngest=true;
+  const restored=await rollback(brain,CHECKED_OUT);
+  assert.equal(restored.error,null,restored.error?.message);
+  assert.ok(brain.events.includes("d1-restore"),"the explicit restore decision was reached");
+  assert.equal(brain.db.prepare("SELECT COUNT(*) AS n FROM documents").get().n,0);
+  const resumed=await update(brain,CHECKED_OUT);
+  assert.equal(resumed.error,null,resumed.error?.message);
+  assert.equal(brain.live.mode,"active");
+ } finally {brain.close();}
+});
+
+for (const failure of ["preview", "lost-reply", "unverified-projection"]) {
+  test(`rollback ${failure} retains the positive corpus witness`, async () => {
+    const brain = installation(CHECKED_OUT);
+    try {
+      const first = await update(brain, CHECKED_OUT);
+      assert.equal(first.error, null, first.error?.message);
+      assert.ok(brain.events.includes("acceptance"), "the populated control reached acceptance");
+      const directory = join(brain.sandbox, "corpus-history");
+      const file = join(directory, readdirSync(directory)[0]);
+      const before = readFileSync(file, "utf8");
+      brain.events.length = 0;
+      brain.restore.beforeFirstIngest = true;
+      let decisions = 0;
+      const restored = await rollback(brain, CHECKED_OUT, failure === "preview"
+        ? { confirmed: false }
+        : failure === "lost-reply"
+          ? { cf: async (...args) => {
+            const result = await brain.cf(...args);
+            if (args[0].includes("/time_travel/restore")) { decisions++; throw new Error("fixture restore reply lost"); }
+            return result;
+          } }
+          : { d1Query: async (...args) => {
+            if (args[2].includes("SELECT vector_projection_status AS status")) { decisions++; return { results: [] }; }
+            return brain.d1Query(...args);
+          } });
+      if (failure === "preview") {
+        assert.equal(restored.error, null);
+        assert.equal(restored.result.confirmed, false, "the actual preview decision was reached");
+        assert.ok(!brain.events.includes("d1-restore"), "preview dispatched no restore");
+        brain.db.exec("DELETE FROM chunks; DELETE FROM documents");
+      } else {
+        assert.ok(restored.error, "unverified recovery must fail");
+        assert.ok(decisions > 0 && brain.events.includes("d1-restore"), "restore and the injected failure were reached");
+        assert.equal(brain.live.mode, "paused-for-upgrade");
+      }
+      assert.equal(readFileSync(file, "utf8"), before, "failed or unapproved recovery cannot retire loss evidence");
+      const { rememberUpdateCorpus } = await import("../operations/update-corpus-guard.mjs");
+      let corpusReads = 0;
+      await assert.rejects(rememberUpdateCorpus({ accountId: ACCOUNT_ID, databaseId: DATABASE_ID, schemaVersion: HEAD_SCHEMA,
+        queryDatabase: (...args) => { corpusReads++; return brain.d1Query(...args); },
+      }, brain.kit(CHECKED_OUT).upgradeOptions.corpusGuardOptions), /previously had documents/iu);
+      assert.equal(corpusReads, 1, "the retained witness still reaches and blocks the actual empty-inventory decision");
+      assert.equal(readFileSync(file, "utf8"), before);
+    } finally { brain.close(); }
   });
 }

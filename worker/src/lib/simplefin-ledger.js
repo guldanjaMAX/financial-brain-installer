@@ -7,28 +7,14 @@ export const simpleFinReviewTransactionsSql = (from, to) => `SELECT json_group_a
   FROM (SELECT * FROM fin_transactions t WHERE t.tenant_id=a.tenant_id AND t.account_slug=a.account_slug
     AND (t.posted_on BETWEEN ${from} AND ${to} OR t.posted_on IS NULL) ORDER BY id LIMIT 10001)`;
 
-export function simpleFinCoverageStatements(env, { tenantId, itemRef, window, accounts, stamp }) {
-  return accounts.map(account =>
-    env.DB.prepare(`INSERT INTO simplefin_account_windows
-      (tenant_id,item_ref,account_ref,window_start,window_end,revision,complete,recorded_at)
-      VALUES (?,?,?,?,?,?,?,?)
-      ON CONFLICT(tenant_id,item_ref,account_ref,window_start,window_end) DO UPDATE SET
-        revision=excluded.revision,complete=excluded.complete,recorded_at=excluded.recorded_at`)
-      .bind(tenantId,itemRef,account.account_ref,window.window_start,window.window_end,window.revision,
-        account.complete ? 1 : 0,stamp));
-}
-
-export function simpleFinCoverageSummaryStatement(env,{tenantId,itemRef,account,stamp}) {
-  // A bounded period can be certified by an owner comparison or by saved
-  // daily bank balances that reconcile with the signed posted ledger.
-  // Subtract signed ledger deltas from each observed position. An unknown
-  // opening balance cancels when comparing residuals across snapshot days.
-  return env.DB.prepare(`WITH verified AS (
+// Shared by promotion and read qualification. A stored complete row is only
+// as current as the exact source revisions and independent comparison behind it.
+const verifiedIslandsSql = (tenant, item, account) => `verified AS (
       SELECT r.window_start,r.window_end FROM simplefin_account_windows r
       JOIN simplefin_sync_windows w ON w.tenant_id=r.tenant_id AND w.item_ref=r.item_ref
         AND w.window_start=r.window_start AND w.window_end=r.window_end
         AND w.revision=r.revision AND w.staging_revision=w.revision AND w.state='promoted'
-      WHERE r.tenant_id=?1 AND r.item_ref=?2 AND r.account_ref=?3 AND r.complete=1
+      WHERE r.tenant_id=${tenant} AND r.item_ref=${item} AND r.account_ref=${account} AND r.complete=1
         AND w.errlist_json='[]'
         AND substr(w.revision,1,${SIMPLEFIN_POSTED_HISTORY_REVISION.length})='${SIMPLEFIN_POSTED_HISTORY_REVISION}'
         AND NOT EXISTS (SELECT 1 FROM simplefin_account_windows bad
@@ -44,7 +30,47 @@ export function simpleFinCoverageSummaryStatement(env,{tenantId,itemRef,account,
     ), latest AS (
       SELECT MIN(window_start) AS start,MAX(window_end) AS end FROM islands GROUP BY island
       ORDER BY end DESC LIMIT 1
-    ), owner_review AS (
+    )`;
+
+export function simpleFinHistoryCoverageSql(a = 'a', c = 'c') {
+  const simpleFin = `(${a}.external_ref GLOB 'sfa_*' OR EXISTS (
+    SELECT 1 FROM simplefin_connections sc WHERE sc.tenant_id=${a}.tenant_id
+      AND ('bank-feed:'||sc.item_ref) IN (${a}.source_feed,${c}.source_feed)) OR EXISTS (
+    SELECT 1 FROM simplefin_account_assignments sa WHERE sa.tenant_id=${a}.tenant_id
+      AND (sa.account_ref=${a}.external_ref OR ('bank-feed:'||sa.item_ref) IN (${a}.source_feed,${c}.source_feed))))`;
+  return `(NOT COALESCE(${simpleFin},0) OR (${c}.source_feed=${a}.source_feed AND EXISTS (
+    SELECT 1 FROM simplefin_account_assignments s
+    WHERE s.tenant_id=${a}.tenant_id AND s.account_ref=${a}.external_ref
+      AND ${a}.source_feed=('bank-feed:'||s.item_ref) AND s.connection_id IS NOT NULL
+      AND EXISTS (WITH ${verifiedIslandsSql(`${a}.tenant_id`, 's.item_ref', `${a}.external_ref`)}
+        SELECT 1 FROM simplefin_coverage_reviews r JOIN latest l
+          ON r.covered_from>=l.start AND r.covered_to<=l.end
+        WHERE r.tenant_id=${a}.tenant_id AND r.account_ref=${a}.external_ref AND r.revoked_at IS NULL
+          AND r.covered_from<=${c}.covered_from AND r.covered_to>=${c}.covered_to
+          AND r.identity_json=json_array(${a}.id,${a}.account_slug,${a}.entity_slug,${a}.currency,${a}.external_ref,${a}.source_feed,${a}.institution)
+          AND r.transactions_json=(${simpleFinReviewTransactionsSql('r.covered_from','r.covered_to').replaceAll('a.', `${a}.`)})
+          AND json_array_length(r.transactions_json)<=10000
+          AND NOT EXISTS (SELECT 1 FROM simplefin_transaction_lineage pending
+            WHERE pending.tenant_id=${a}.tenant_id AND pending.account_ref=${a}.external_ref
+              AND pending.revoked_at IS NULL AND pending.reviewed_at IS NULL)))))`;
+}
+
+export function simpleFinCoverageStatements(env, { tenantId, itemRef, window, accounts, stamp }) {
+  return accounts.map(account =>
+    env.DB.prepare(`INSERT INTO simplefin_account_windows
+      (tenant_id,item_ref,account_ref,window_start,window_end,revision,complete,recorded_at)
+      VALUES (?,?,?,?,?,?,?,?)
+      ON CONFLICT(tenant_id,item_ref,account_ref,window_start,window_end) DO UPDATE SET
+        revision=excluded.revision,complete=excluded.complete,recorded_at=excluded.recorded_at`)
+      .bind(tenantId,itemRef,account.account_ref,window.window_start,window.window_end,window.revision,
+        account.complete ? 1 : 0,stamp));
+}
+
+export function simpleFinCoverageSummaryStatement(env,{tenantId,itemRef,account,stamp}) {
+  // Only an exact independent source comparison certifies gross history.
+  // Daily net reconciliation remains a diagnostic: omitted opposite postings
+  // can cancel at every balance while changing gross receipts and payments.
+  return env.DB.prepare(`WITH ${verifiedIslandsSql('?1','?2','?3')}, owner_review AS (
       SELECT r.covered_from AS start,r.covered_to AS end FROM simplefin_coverage_reviews r
       JOIN fin_accounts a ON a.tenant_id=r.tenant_id AND a.external_ref=r.account_ref AND a.superseded_by_id IS NULL
       JOIN latest l ON r.covered_from>=l.start AND r.covered_to<=l.end
@@ -104,19 +130,20 @@ export function simpleFinCoverageSummaryStatement(env,{tenantId,itemRef,account,
     ), certified AS (
       SELECT start,end,'Owner compared the bank history with these exact ledger rows for this bounded interval; SimpleFIN listings alone do not establish completeness.' AS note
       FROM owner_review
-      UNION ALL
-      SELECT start,end,'Saved daily bank balances reconcile with signed posted transactions for this bounded interval.'
-      FROM balance_proof WHERE NOT EXISTS(SELECT 1 FROM owner_review)
     ) UPDATE fin_account_coverage SET
       coverage_status=CASE WHEN EXISTS(SELECT 1 FROM certified) THEN 'complete' ELSE 'partial' END,
-      covered_from=(SELECT start FROM certified),covered_to=COALESCE((SELECT end FROM certified),covered_to),
+      -- Diagnostic bounds retain the established source precedence only.
+      -- coverage_status remains partial without the independent comparison.
+      covered_from=COALESCE((SELECT start FROM certified),(SELECT start FROM balance_proof)),
+      covered_to=COALESCE((SELECT end FROM certified),(SELECT end FROM balance_proof),covered_to),
       basis_note=COALESCE((SELECT note FROM certified),
         (SELECT 'Saved bank balances on '||d.days||
           CASE WHEN d.earlier_days=1 THEN ' and 1 earlier day'
             WHEN d.earlier_days>1 THEN ' and '||d.earlier_days||' earlier days' ELSE '' END||
           ' disagree with the signed posted history as of '||n.day||
           '. Compare the bank history and approve a bounded coverage review.' FROM disagreement d CROSS JOIN newest n),
-        'SimpleFIN supplies a subset. Compare the bank history and approve a bounded coverage review before totals or absence answers.'),
+        (SELECT 'Saved daily bank balances reconcile with signed posted transactions, but offsetting omissions and missing gross history remain unverified; the missing dollar impact is unknown. Compare original bank history for a bounded coverage review.' FROM balance_proof),
+        'SimpleFIN supplies a subset. Missing gross history and its dollar impact are unknown; compare original bank history for a bounded coverage review.'),
       computed_at=?5,recorded_at=?5
       WHERE tenant_id=?1 AND account_slug=?4 AND source_feed=('bank-feed:'||?2)
         AND superseded_by_id IS NULL`)

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { fixture } from './helpers/clean-money-fixture.mjs';
 import { answerSelfcheck } from '../src/lib/answer-selfcheck.js';
+import { ANSWER_SELFCHECK_REASONS } from '../src/lib/answer-selfcheck-reasons.mjs';
 import { answerSelfcheckLines } from '../../operations/answer-selfcheck.mjs';
 import { queryMoney } from '../src/lib/money-query.js';
 import worker from '../src/index.js';
@@ -60,12 +61,15 @@ test('citation must reference the newest item and output rejects malformed recei
   const { env } = ledger(t);
   const result = await answerSelfcheck(env, { now, retrieve: async newest => newest.doc_uid === 'synthetic-old' });
   assert.equal(result.document, false);
-  assert.equal(answerSelfcheckLines(result, { details: true }).at(-1), 'Document citation check: fail');
+  assert.equal(answerSelfcheckLines(result, { details: true }).at(-1), 'Document citation check: fail The newest document citation could not be verified. Run doctor after the next daily refresh; a pending automatic repair retries this check itself.');
   assert.equal(answerSelfcheckLines({ ...result, money: result.money.slice(1) }).length, 1);
 });
 
 test('admin route returns the sanitized receipt and exercises keyword retrieval', async t => {
-  const { env } = ledger(t);
+  t.mock.method(Date, 'now', now);
+  const f = ledger(t);
+  const { env } = f;
+  f.run("DELETE FROM fin_balance_snapshots WHERE account_slug='savings'");
   const key = crypto.randomUUID();
   const route = 'https://brain.invalid/api/admin/brain/answer-selfcheck';
   const request = (method, headers) => worker.fetch(new Request(route, { method, headers }), {
@@ -81,7 +85,19 @@ test('admin route returns the sanitized receipt and exercises keyword retrieval'
   assert.equal(receipt.document, true);
   assert.deepEqual(Object.keys(receipt).sort(), ['document', 'money']);
   for (const row of receipt.money) {
-    assert.deepEqual(Object.keys(row).sort(), ['confidence', 'coverage', 'difference', 'pass', 'question']);
+    const keys = ['confidence', 'coverage', 'difference', 'pass', 'question', 'reason_code'];
+    if (Object.hasOwn(row, 'reason')) {
+      assert.ok(Object.hasOwn(ANSWER_SELFCHECK_REASONS, row.reason), 'only a closed diagnostic reason may leave the route');
+      keys.push('reason');
+    }
+    assert.deepEqual(Object.keys(row).sort(), keys.sort());
+    assert.ok(['CONFIDENCE_UNAVAILABLE', 'ORACLE_LIMIT_EXCEEDED', 'ENGINE_INCOMPLETE', 'ENGINE_TRUNCATED',
+      'FIGURE_UNAVAILABLE', 'RESULT_KEYS_MISMATCH', 'FIGURE_MISMATCH', 'NO_RECORDS', 'CHECK_OK',
+      'SELFCHECK_QUERY_FAILED'].includes(row.reason_code), 'every observed question retains a closed support code');
   }
+  const missingBalance = receipt.money.find(row => row.question === 4);
+  assert.equal(missingBalance.pass, false, 'the route reaches the missing balance decision');
+  assert.equal(missingBalance.reason, 'balance_observation_missing');
+  assert.equal(missingBalance.reason_code, 'FIGURE_UNAVAILABLE');
   assert.doesNotMatch(JSON.stringify(receipt), /Synthetic|example\.invalid|synthetic-doc/);
 });

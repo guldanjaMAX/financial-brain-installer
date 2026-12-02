@@ -66,9 +66,18 @@ const error = (code = 'MONEY_QUERY_INVALID', reason = null, detail = null, limit
   MONEY_QUERY_TOO_HEAVY: reason==='pairing' ? `Too many possible transfer pairs fall in this period (about ${detail} candidates; the limit is ${limit}). Narrow from/through, or read fin_transactions without them using account_slug='...' AND posted_on BETWEEN 'YYYY-MM-DD' AND 'YYYY-MM-DD', with removed_at IS NULL AND superseded_by_id IS NULL AND pending=0. State that own transfers, card payments and duplicate feeds have not been removed.` : `This query would compare too many rows with each other (about ${detail} row visits; the limit is ${limit}). Join on id, account_identity, or an exact amount and date; aggregate with GROUP BY; use window functions such as SUM() OVER (ORDER BY posted_on) or LAG() instead of a self-join or correlated subquery; or narrow from/through.`,
   MONEY_QUERY_SCAN_LIMIT: detail==='raw' ? "This raw transaction input exceeds the scan budget. Read fin_transactions with id BETWEEN literal bounds, or account_slug='...' AND posted_on BETWEEN 'YYYY-MM-DD' AND 'YYYY-MM-DD', without from/through. Keep the selected input below the budget; a returned-row LIMIT does not reduce the input." : 'This Brain has more transaction rows than one query can read at once. Pass from and through (YYYY-MM-DD) to brain_money_query to read txn, coverage and transfer_pairs for a period. Split a long period into shorter ones and add the results. A returned-row LIMIT does not reduce the input.',
   MONEY_QUERY_HISTORY_LIMIT: "This Brain's transaction history is larger than the clean views can read (more than 200,000 stored rows), so txn, coverage and transfer_pairs are not available here. Read one account at a time from fin_transactions with account_slug='...' AND posted_on BETWEEN 'YYYY-MM-DD' AND 'YYYY-MM-DD', keep rows where removed_at IS NULL AND superseded_by_id IS NULL AND pending=0, and state that own transfers, card payments and duplicate feeds have not been removed.",
-  MONEY_QUERY_UNAVAILABLE: 'The money query could not complete. Check the guide and retry a narrower query.',
+  MONEY_QUERY_UNAVAILABLE: reason === 'transient_read_failed'
+    ? 'The database stayed temporarily unavailable after one bounded retry. Answer from available evidence and state which money rows are still missing.'
+    : 'The money query could not complete. Check the guide and retry a narrower query.',
 }[code] + (code === 'MONEY_QUERY_INVALID' && sentence ? ' Reason: ' + sentence : '')), { code, reason, detail, [internalError]: true });
 };
+
+// Only witnessed D1 interruptions can earn one replay of a rejected read.
+// Keep the marker and reason on the same line; quotas and SQL errors are final.
+function transientMoneyRead(failure) {
+  return [failure?.message, failure?.cause?.message].some(message => typeof message === 'string' &&
+    /^D1_ERROR:[^\S\r\n]*(?:network[^\S\r\n]+connection[^\S\r\n]+lost\b|D1[^\S\r\n]+DB[^\S\r\n]+is[^\S\r\n]+overloaded\b|(?:D1[^\S\r\n]+DB[^\S\r\n]+)?exceeded[^\S\r\n]+(?:its[^\S\r\n]+)?CPU[^\S\r\n]+time[^\S\r\n]+limit\b|D1 DB storage operation exceeded timeout which caused object to be reset\b)/i.test(message));
+}
 
 function sqlError(failure) {
   const detail = /(?:no such (?:column|table|function): [\w.$]{1,64}|ambiguous column name: [\w.$]{1,64}|near "[^"\n]{0,40}": syntax error|circular reference: [\w$]{1,64})(?![\w.$])/.exec(String(failure?.message ?? ''))?.[0] ?? null;
@@ -289,22 +298,39 @@ export async function queryMoney(env, body, { timeoutMs = 10000, supportTimeoutM
     void Promise.resolve(cooldown.set(now()+40000)).catch(()=>{});
     const reason = error('MONEY_QUERY_TIMEOUT'); controller.abort(reason); rejectDeadline(reason);
   }, timeoutMs);
+  let transientRetried = false;
   const read = async (sql, binds = []) => {
-    controller.signal.throwIfAborted();
-    // Native D1 all() has no AbortSignal parameter. An injected transport can
-    // cancel in flight; the native path can only prevent subsequent reads.
-
-    const result = await Promise.race([
-      Promise.resolve().then(() => {
+    for (;;) {
+      controller.signal.throwIfAborted();
+      try {
+        // D1 all() cannot cancel in flight. Retry only a rejected operation,
+        // never a still-running read, under this query's original deadline.
+        const result = await Promise.race([
+          Promise.resolve().then(() => {
+            controller.signal.throwIfAborted();
+            if (execute) return execute(sql, { signal: controller.signal, binds });
+            const statement = env.DB.prepare(sql);
+            return (binds.length ? statement.bind(...binds) : statement).all();
+          }), deadline,
+        ]);
         controller.signal.throwIfAborted();
-        if (execute) return execute(sql, { signal: controller.signal, binds });
-        const statement = env.DB.prepare(sql);
-        return (binds.length ? statement.bind(...binds) : statement).all();
-      }), deadline,
-    ]);
-    controller.signal.throwIfAborted();
-    if (result?.success === false || !Array.isArray(result?.results)) throw error('MONEY_QUERY_UNAVAILABLE');
-    return result.results;
+        if (result?.success === false) {
+          const failure = new Error(typeof result.error === 'string' ? result.error : '');
+          if (transientMoneyRead(failure)) throw failure;
+          throw error('MONEY_QUERY_UNAVAILABLE', 'read_failed');
+        }
+        if (!Array.isArray(result?.results)) throw error('MONEY_QUERY_UNAVAILABLE', 'read_result_invalid');
+        return result.results;
+      } catch (failure) {
+        controller.signal.throwIfAborted();
+        if (!transientMoneyRead(failure)) throw failure;
+        if (transientRetried) throw error('MONEY_QUERY_UNAVAILABLE', 'transient_read_failed');
+        transientRetried = true;
+        let retryTimer;
+        try { await Promise.race([new Promise(resolve => { retryTimer = setTimeout(resolve, 100); }), deadline]); }
+        finally { clearTimeout(retryTimer); }
+      }
+    }
   };
   const readCount = async sql => {
     const rows = await read(sql);
@@ -937,7 +963,7 @@ SELECT mq_result.* FROM mq_budget CROSS JOIN (SELECT * FROM (\n${sql}\n) LIMIT -
     if (e?.[internalError]) throw e;
     if(/(?:bad JSON path:|JSON path error near) 'mq_history_limit'/.test(String(e?.message??'')))throw error('MONEY_QUERY_HISTORY_LIMIT');
     if(/string or blob too big|SQLITE_TOOBIG/i.test(String(e?.message??'')))throw error('MONEY_QUERY_INVALID','value_too_big');
-    throw error('MONEY_QUERY_UNAVAILABLE');
+    throw error('MONEY_QUERY_UNAVAILABLE', 'read_failed');
   } finally { clearTimeout(timer); }
 }
 

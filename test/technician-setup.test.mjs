@@ -1517,11 +1517,11 @@ test('technician skill binds one owner consent to the reviewed help snapshot', (
   for (const trigger of ['Help with my Brain', 'my Brain is not working', 'something is wrong with my Brain']) {
     assert.ok(section.includes(`"${trigger}"`), `missing owner trigger: ${trigger}`);
   }
-  assert.deepEqual(Array.from(section.matchAll(/`(brain [^`]+)`/g), ([, command]) => command), [
+  assert.deepEqual(Array.from(section.matchAll(/`(brain [^`]+)`/g), ([, command]) => renderCliCommands(command)), [
     'brain doctor <manifest>',
-    'brain support --send --prepare',
+    'brain support --send --prepare --manifest <manifest>',
     'brain support --send --approved-preview <local-file> --expect-sha <digest>',
-  ]);
+  ].map(command => renderCliCommands(command)));
   const prose = section.replace(/\s+/g, ' ');
   assert.match(prose, /A repair needs its own approval\./);
   assert.equal(prose.split('Send this to the Financial Brain team?').length - 1, 1);

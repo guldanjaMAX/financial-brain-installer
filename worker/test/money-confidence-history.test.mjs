@@ -44,8 +44,9 @@ for (const provider of ['plaid', 'simplefin']) test(`${provider}: completed hist
   const result = await f.read();
   assert.equal(result.rows[0].paid_minor, 184500, 'real SQL returned the posted amount');
   assert.ok(f.calls.some(sql => sql.includes("'confidence_accounts'")), 'safe history projection was reached');
-  assert.equal(result.confidence.percent,64);
-  assert.match(result.confidence.missing.join(' '),/2025-01-01.*2025-11-17/);
+  assert.equal(result.confidence.percent,provider==='simplefin'?60:64);
+  if(provider==='simplefin')assert.equal(result.evidence.accounts[0].coverage_verified,false,'opening wording cannot substitute for an exact source comparison');
+  assert.match(result.confidence.missing.join(' '),provider==='simplefin'?/2025-01-01.*2025-12-31/:/2025-01-01.*2025-11-17/);
   const overview = await overviewMoney(f.env, { now: () => NOW });
   assert.equal(overview.accounts[0].row_count,2);
   assert.ok(overview.accounts[0].gaps.length,'the unknown lifetime reaches the coverage decision');
@@ -53,7 +54,10 @@ for (const provider of ['plaid', 'simplefin']) test(`${provider}: completed hist
   assert.equal(overview.accounts[0].account_start,null);
   if(provider==='simplefin')assert.match(overview.confidence.reasons.join(' '),/pending not collected/);
   f.run("UPDATE fin_accounts SET opened_on='2025-11-18'");
-  assert.equal((await f.read()).confidence.percent,95,'independent owner opening date supplies the green control');
+  const opened=await f.read();
+  assert.equal(opened.rows[0].paid_minor,184500,'opening evidence cannot erase the observed figure');
+  assert.equal(opened.confidence.percent,provider==='simplefin'?60:95,'an opening date establishes lifetime, not SimpleFIN gross-history completeness');
+  if(provider==='simplefin')assert.match(opened.confidence_text,/without confirmed complete coverage/);
 });
 
 test('truncated requested history retains a real gap and its exact start date', async t => {

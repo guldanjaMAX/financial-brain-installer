@@ -45,9 +45,10 @@ export const DEFAULT_SOURCE_RECEIPT_ISSUE_CODE = "INGEST_FAILED";
 
 /** A completed quiet walk is a check, never accepted work or history proof. */
 export function providerNoChangeCheckAt(kind, run) {
-  // Restrict this to connector receipts whose terminal walk flag proves provider
-  // enumeration. Re-reading an empty export folder cannot prove upstream work.
-  if (!["drive", "gmail", "imap", "calendar", "microsoft", "imessage", "whatsapp"].includes(kind)) return null;
+  // Upload is the durable kind for local_folder, upload, and --path loads.
+  // Its terminal walk proves the folder was checked, including an empty folder;
+  // it says nothing about the upstream service that produced an export.
+  if (!["drive", "gmail", "imap", "calendar", "microsoft", "imessage", "whatsapp", "upload"].includes(kind)) return null;
   if (run?.outcome !== "empty" || run.walk_complete !== true || run.metrics_version !== 1) return null;
   if ((run.status !== undefined && run.status !== "ready") || run.error || run.refusal_reason) return null;
   // Older Calendar walks could terminate without a valid nextSyncToken.
@@ -61,7 +62,7 @@ export function providerNoChangeCheckAt(kind, run) {
   if (!Number.isSafeInteger(run.files_seen) || run.files_seen < 0) return null;
   // Gmail can finish a label/deletion-only window without accepting a body.
   // Nonempty policy-only checks need the explicit saved cursor boundary.
-  if (!["imessage", "whatsapp"].includes(kind) && run.files_seen !== 0 &&
+  if (!["imessage", "whatsapp", "upload"].includes(kind) && run.files_seen !== 0 &&
       !(["drive", "gmail"].includes(kind) && run.provider_check_complete === true)) return null;
   if (!["docs_added", "docs_updated", "docs_unchanged", "docs_refused", "docs_failed"]
     .every(field => run[field] === 0)) return null;
@@ -74,7 +75,7 @@ export function providerNoChangeCheckAt(kind, run) {
 // Reuse the existing durable refusal_reason column with a versioned, closed
 // aggregate. It carries no document identities or arbitrary provider strings.
 const PROVIDER_WITHHELD_PREFIX = "provider_withheld_v1:";
-const PROVIDER_KINDS = new Set(["drive", "gmail", "microsoft", "slack", "notion", "dropbox", "hubspot", "quickbooks"]);
+const PROVIDER_KINDS = new Set(["drive", "gmail", "calendar", "microsoft", "slack", "notion", "dropbox", "hubspot", "quickbooks"]);
 const DRIVE_SET_ASIDE_REASONS = Object.freeze({
   drive_file_unsupported_type: "unsupported file type",
   drive_file_no_text: "media or binary files contain no readable text",
@@ -192,11 +193,63 @@ export const GMAIL_FAILURE_OPERATION_CLASSES = Object.freeze([
   "gmail_message_list",
   "gmail_policy_read",
   "gmail_message_read",
+  "gmail_ingest_batch",
+  "gmail_coverage_check",
+  "gmail_saved_mail_check",
   "gmail_unknown",
 ]);
+
+export const UNMEASURED_GMAIL_FAILURE = Object.freeze({
+  version: SOURCE_FAILURE_EVIDENCE_VERSION, operation_class: "gmail_unknown",
+  http_status: null, provider_reason: null, checkpoint_readback: "unverified",
+  checkpoint_done: null, checkpoint_skipped: null, cursor_preservation: "unverified",
+});
+
+const GMAIL_SET_ASIDE_CLASSES = new Set([
+  "attachment_unreadable", "malformed_mime", "message_oversize", "provider_4xx", "provider_5xx",
+]);
+
+export function normalizeGmailSetAside(reasons) {
+  if (!isPlainRecord(reasons)) return null;
+  const entries = Object.entries(reasons).sort(([a], [b]) => a.localeCompare(b));
+  if (entries.some(([code, n]) => !GMAIL_SET_ASIDE_CLASSES.has(code) || !Number.isSafeInteger(n) || n < 1)) return null;
+  const count = entries.reduce((sum, [, n]) => sum + n, 0);
+  return Number.isSafeInteger(count) ? { count, reasons: Object.fromEntries(entries) } : null;
+}
+
+export function gmailSetAsideFields(summary) {
+  return summary?.count > 0 ? {
+    gmail_set_aside_count: summary.count, gmail_set_aside_reasons: summary.reasons,
+  } : {};
+}
+
+export function gmailSetAsideOwnerCopy(source) {
+  const summary = normalizeGmailSetAside(source?.gmail_set_aside_reasons);
+  return summary?.count && summary.count === source.gmail_set_aside_count
+    ? `${summary.count} set aside (${Object.keys(summary.reasons).join(", ")})` : "";
+}
+
+export function parseGmailSetAside(value) {
+  try { return normalizeGmailSetAside(JSON.parse(value)); }
+  catch { return null; }
+}
+
+export function recordGmailSetAsideEvent(db, source, runId, completedAt, summary) {
+  return db.prepare(`INSERT INTO source_events (source_name,event,at,documents,detail)
+    SELECT ?1, 'gmail_set_aside', ?3, ?4, ?2 || ':' || ?5
+     WHERE NOT EXISTS (SELECT 1 FROM source_events
+       WHERE source_name = ?1 AND event = 'gmail_set_aside' AND substr(detail, 1, instr(detail, ':') - 1) = ?2)`)
+    .bind(source, runId, completedAt, summary.count, JSON.stringify(summary.reasons));
+}
+
+export const gmailSetAsideSql = `CASE WHEN s.kind = 'gmail' THEN (
+  SELECT substr(e.detail, instr(e.detail, ':') + 1) FROM source_events e
+   WHERE e.source_name = s.name AND e.event = 'gmail_set_aside' ORDER BY e.id DESC LIMIT 1
+) END AS gmail_set_aside`;
 export const GOOGLE_PROVIDER_REASON_CODES = Object.freeze([
   "access_not_configured",
   "auth_error",
+  "bad_request",
   "backend_error",
   "daily_limit_exceeded",
   "failed_precondition",
@@ -233,6 +286,7 @@ const SOURCE_FAILURE_EVIDENCE_KEYS = Object.freeze([
 const GOOGLE_PROVIDER_REASON_ALIASES = new Map([
   ["accessnotconfigured", "access_not_configured"],
   ["autherror", "auth_error"],
+  ["badrequest", "bad_request"],
   ["backenderror", "backend_error"],
   ["dailylimitexceeded", "daily_limit_exceeded"],
   ["failedprecondition", "failed_precondition"],

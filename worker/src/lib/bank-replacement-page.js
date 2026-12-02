@@ -8,7 +8,7 @@ export function replacementPage() {
 <title>Recover a bank connection</title><style nonce="${nonce}">
 ${OWNER_PAGE_CSS}
 [hidden]{display:none!important}main>p{margin-top:var(--space-3)}section{margin:var(--space-4) 0}button,select,input{font:inherit;max-width:100%;margin:var(--space-2) var(--space-2) var(--space-2) 0}button{min-height:var(--control-h)}button:disabled{opacity:.5;cursor:wait}label{display:block;margin-top:var(--space-3)}.row{display:block;border-top:1px solid var(--color-line);padding:var(--space-4) 0}.note{color:var(--color-ink-soft);font-size:var(--text-sm)}#message{padding:var(--space-3) var(--space-4);border:1px solid var(--color-line);border-radius:var(--radius-control);background:var(--color-neutral-bg)}#message:empty,section:empty{display:none}.back{min-height:var(--control-h);display:inline-flex;align-items:center}#content h2{font-size:var(--text-md);margin-top:var(--space-4)}#content p+p{margin-top:var(--space-3)}@media(max-width:540px){button,select{width:100%}}
-</style></head><body><main class="task"><a class="back" href="/app">Back to your Brain</a><h1 class="h1">Recover a bank connection</h1>
+</style></head><body><main class="task"><a class="back" href="/app?view=banks">Back to Banks</a><h1 class="h1">Recover a bank connection</h1>
 <p>Your saved accounts, transactions and older months stay available throughout recovery. Nothing is deleted.</p>
 <p class="note">The old bank permission is not revoked. Missing activity can affect recent answers; its dollar impact is unknown until reviewed.</p>
 <p id="message" role="status" aria-live="polite">Checking this saved connection.</p><p id="error-code" class="note" hidden></p><section class="card" id="content"></section>

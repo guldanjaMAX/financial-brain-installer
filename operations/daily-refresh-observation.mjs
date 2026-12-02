@@ -1,7 +1,7 @@
 /** Bounded local run evidence. Never retain source output or raw exceptions. */
 import { closeSync, constants, fchmodSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readSync, renameSync, writeSync, chmodSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { join, resolve } from "node:path";
 import { restrictWindowsDirectoryToCurrentUser, restrictWindowsFileToCurrentUser } from "./current-user-file.mjs";
 import { replaceFileWithRetrySync } from "./rename-retry.mjs";
@@ -57,6 +57,12 @@ export function dailyLogPaths(identity, { home = homedir() } = {}) {
   return { directory, log_path: join(directory, "daily.log"), history_path: join(directory, "daily.log.1") };
 }
 
+// Available before JSON, source planning or Windows SID discovery. Keep only a
+// digest of the invocation path; malformed manifests cannot supply an identity.
+export function dailyEntryIdentity(manifestPath) {
+  return { id: `v1-entry${createHash("sha256").update(resolve(manifestPath)).digest("hex").slice(0, 32)}` };
+}
+
 function statIfPresent(path) {
   try { return lstatSync(path); } catch (error) { if (error.code === "ENOENT") return null; throw error; }
 }
@@ -103,15 +109,8 @@ function prepare(identity, options, preparedDirectory) {
   return paths;
 }
 
-export function dailyCatchupAttemptStore(identity, options = {}, preparedDirectory = () => undefined) {
+function dailyStateStore(identity, options, preparedDirectory, filename, maxBytes, validRecord) {
   const settings = { ...options, platform: options.platform ?? process.platform };
-  const validAttempt = (record) => {
-    const digest = /^sha256:[a-f0-9]{64}$/u;
-    return record?.identity === identity.id && Object.keys(record).length === 6 &&
-      digest.test(record.definition_hash) && digest.test(record.source_plan_hash) &&
-      validTime(record.slot) && validTime(record.attempted_at) && record.slot <= record.attempted_at &&
-      ["started", "incomplete", "complete"].includes(record.outcome);
-  };
   return {
     read() {
       try {
@@ -122,27 +121,30 @@ export function dailyCatchupAttemptStore(identity, options = {}, preparedDirecto
           assertOwner(info, settings.platform);
           if (!info.isDirectory()) return null;
         }
-        const path = join(directory, "catchup.json");
+        const path = join(directory, filename);
         const info = assertFile(path, settings);
-        if (!info || info.size > 1024) return null;
+        if (!info || info.size > maxBytes) return null;
         const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW || 0));
         try {
           const opened = fstatSync(fd);
           assertOwner(opened, settings.platform);
           if (!opened.isFile() || opened.nlink !== 1 || opened.ino !== info.ino || opened.dev !== info.dev) return null;
-          const bytes = Buffer.alloc(1025);
+          const bytes = Buffer.alloc(maxBytes + 1);
           const count = readSync(fd, bytes, 0, bytes.length, 0);
-          const record = count <= 1024 ? JSON.parse(bytes.subarray(0, count).toString("utf8")) : null;
-          return validAttempt(record) ? record : null;
+          const record = count <= maxBytes ? JSON.parse(bytes.subarray(0, count).toString("utf8")) : null;
+          return validRecord(record) ? record : null;
         } finally { closeSync(fd); }
       } catch { return null; }
     },
-    write(record) {
-      if (!validAttempt(record)) throw new Error("invalid daily catch-up attempt");
+    write(record, { assertOwned = () => {} } = {}) {
+      assertOwned();
+      if (!validRecord(record) || Buffer.byteLength(JSON.stringify(record) + "\n") > maxBytes) {
+        throw new Error("invalid daily local state");
+      }
       const { directory } = prepare(identity, settings, preparedDirectory());
-      const path = join(directory, "catchup.json");
+      const path = join(directory, filename);
       assertFile(path, settings);
-      const temporary = join(directory, `catchup-${randomUUID()}.tmp`);
+      const temporary = join(directory, `${filename}-${randomUUID()}.tmp`);
       const fd = openSync(temporary, "wx", 0o600);
       try {
         try {
@@ -151,12 +153,36 @@ export function dailyCatchupAttemptStore(identity, options = {}, preparedDirecto
           writeSync(fd, JSON.stringify(record) + "\n");
           fsyncSync(fd);
         } finally { closeSync(fd); }
-        replaceFileWithRetrySync(temporary, path, settings);
+        replaceFileWithRetrySync(temporary, path, { ...settings, revalidate: () => {
+          assertOwned();
+          assertFile(path, settings);
+        } });
       } finally {
         try { unlinkSync(temporary); } catch {}
       }
     },
   };
+}
+
+export function dailyCatchupAttemptStore(identity, options = {}, preparedDirectory = () => undefined) {
+  return dailyStateStore(identity, options, preparedDirectory, "catchup.json", 1024, record => {
+    const digest = /^sha256:[a-f0-9]{64}$/u;
+    return record?.identity === identity.id && Object.keys(record).length === 6 &&
+      digest.test(record.definition_hash) && digest.test(record.source_plan_hash) &&
+      validTime(record.slot) && validTime(record.attempted_at) && record.slot <= record.attempted_at &&
+      ["started", "incomplete", "complete"].includes(record.outcome);
+  });
+}
+
+/** Ordering hints only. Neither a turn nor a local timestamp proves freshness. */
+export function dailyRefreshTurnStore(identity, options = {}, preparedDirectory = () => undefined) {
+  return dailyStateStore(identity, options, preparedDirectory, "turns.json", 16 * 1024, record => {
+    const digest = /^sha256:[a-f0-9]{64}$/u;
+    return record?.schema_version === 1 && record.identity === identity.id && Object.keys(record).length === 5 &&
+      digest.test(record.plan_hash) && validTime(record.updated_at) && Array.isArray(record.order) &&
+      record.order.length <= 128 && record.order.every(key => typeof key === "string" && digest.test(key)) &&
+      new Set(record.order).size === record.order.length;
+  });
 }
 
 function withLogAppendLock(directory, options, append) {
@@ -390,7 +416,12 @@ export async function observeDailyRun(identity, run, options = {}) {
 }
 
 export function dailyObservationStatus(plan, schedule, runtime, runnerUsable, options = {}) {
-  const observed = readDailyObservation(plan.identity, options);
+  let observed = readDailyObservation(plan.identity, options);
+  if (plan.manifest_path) {
+    const entry = readDailyObservation(dailyEntryIdentity(plan.manifest_path), options);
+    if (entry.record && (!observed.record || Date.parse(entry.record.completed_at || entry.record.started_at) >
+        Date.parse(observed.record.completed_at || observed.record.started_at))) observed = entry;
+  }
   const row = observed.record;
   const nativeTime = validTime(runtime?.last_run_at) ? runtime.last_run_at : null;
   const newerNativeRun = nativeTime && (!row || Date.parse(nativeTime) > Date.parse(row.completed_at || row.started_at));

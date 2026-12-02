@@ -61,7 +61,10 @@ test("saved unreadable retries settle with a healthy sibling and keep stored mai
   assert.equal(daily.sources[0].gmail_unreadable_count, 3);
   const status = await freshnessReport(product.env, { now: current.now });
   assert.equal(status.sources[0].gmail_verified_run_id, f.receipts.at(-1).run_id);
-  assert.deepEqual(ownerSourceRows(status.sources), ["3 Gmail message(s) could not be read and were skipped."]);
+  assert.deepEqual(ownerSourceRows(status.sources), [
+    "3 Gmail message(s) could not be read and were skipped.",
+    "Gmail 1 set aside (message_oversize).",
+  ]);
   assert.equal(f.state().gmail_retry, undefined);
   assert.equal(f.state().gmail_entry_failures, undefined);
   assert.equal(f.receipts.at(-1).status, "ready");

@@ -1,4 +1,4 @@
-import { bankRowHarness } from './bank-row-harness.mjs';
+import { bankSettingsHarness } from './bank-row-harness.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -25,15 +25,6 @@ const OVERDUE = '2026-10-30T13:00:00.000Z';
 const json = (body, status=200) => new Response(JSON.stringify(body), {status});
 const dailyRequest=sync=>async(url,init)=>new URL(url).pathname==='/health' ? json({status:'ok'})
   : init.method==='GET' ? json({configured:true,connections:[]}) : sync(url,init);
-
-async function bankOutcomeHarness() {
-  const {transformSync}=await import('esbuild');
-  const {runInNewContext}=await import('node:vm');
-  const source=readFileSync(new URL('../../frontend/src/lib/bank-outcome.ts',import.meta.url),'utf8');
-  const module={exports:{}};
-  runInNewContext(transformSync(source,{loader:'ts',format:'cjs'}).code,{module,exports:module.exports});
-  return module.exports.bankRowOutcome;
-}
 
 async function connected({fixture=null,itemRef='synthetic-item',accountId='synthetic-account',mask='1234',environment='sandbox'}={}) {
   const f = fixture || await createProductFixture({env:{ BANK_FEED_PROVIDER:'plaid', BANK_FEED_ENV:environment,
@@ -399,7 +390,7 @@ globalThis.fetch=async(url,options)=>{
   const result=JSON.parse(child.stdout);
   assert.equal(result.connections.length,3,'real CLI prints all three synthetic logins');
   assert.equal(result.connections[0].bank,'Bank 1111');
-  assert.match(result.connections[0].health_line,/sign in again.*Repair connection/i);
+  assert.match(result.connections[0].health_line,/sign in again.*Open Banks and choose Sign in again/i);
   assert.match(result.connections[1].health_line,/choose.*owner.*on the Connect a bank page/i);
   assert.match(result.connections[2].health_line,/48 hours.*Wait for the next sync/i);
   assert.doesNotMatch(child.stdout,/contact support|Disconnect/i);
@@ -494,30 +485,17 @@ test('R1B missing provider settings retain saved health and the laptop stall war
   }
 });
 
-test('R1B Banks renders plain health and sign-in text for the owner',async()=>{
-  const {readFileSync}=await import('node:fs');
-  const {transformSync}=await import('esbuild');
-  const {runInNewContext}=await import('node:vm');
-  const source=readFileSync(new URL('../../frontend/src/components/Settings.tsx',import.meta.url),'utf8');
-  const start=source.indexOf('export function BankConnectionsSection(');
-  const end=source.indexOf('\nexport function ',start+1);
-  const jsx=source.slice(start,end);
-  const compiled=transformSync(jsx,{loader:'tsx',format:'cjs',jsx:'transform'}).code;
-  const module={exports:{}};
-  runInNewContext(compiled,{module,exports:module.exports,
-    ...bankRowHarness({Date:class extends Date {static now(){return Date.parse(OVERDUE);}}}),
-    bankRowOutcome:await bankOutcomeHarness(),Date:class extends Date {static now(){return Date.parse(OVERDUE);}},
-    Section:'section',Note:'note',Attention:'attention',Empty:'empty',Row:'row',Chip:'chip',Confirm:'confirm',
-    agoISO:value=>value,DISCONNECT_BANK_QUESTION:'Disconnect this bank?'});
+test('R1B Banks renders plain health and sign-in text for the owner',()=>{
+  const { BankConnectionsSection }=bankSettingsHarness(OVERDUE);
   for(const [signIn,configured] of [[true,true],[false,true],[true,false]]) {
-    const tree=module.exports.BankConnectionsSection({readState:'ready',busy:false,onDisconnect:()=>{},banks:{configured,
+    const text=JSON.stringify(BankConnectionsSection({readState:'ready',busy:false,onDisconnect:()=>{},banks:{configured,
       connections:[{item_ref:'synthetic-item',institution_label:'Fixture bank',status:signIn?'reauth_required':'connected',
-        health:{state:signIn?'login_required':'healthy',needs_sign_in:signIn},status_line:signIn ? 'Your bank needs you to sign in again.' : 'Bank connection is up to date.'}],needs_attention:[]}});
-    const text=JSON.stringify(tree);
+        health:{state:signIn?'login_required':'healthy',needs_sign_in:signIn,last_successful_sync_at:OVERDUE}}],needs_attention:[]}}));
     assert.match(text,/Fixture bank/,'real component rendering reached');
-    assert.equal(text.includes('Your bank needs you to sign in again.'),signIn);
-    assert.equal(text.includes('Bank connection is up to date.'),!signIn);
-    assert.equal(text.includes('PROBLEM'),signIn,'health itself drives attention');
+    assert.equal(text.includes('Sign-in expired'),signIn);
+    assert.equal(text.includes('Up to date'),!signIn && configured);
+    assert.equal(text.includes('mode=reauthorise'),signIn && configured);
+    assert.equal(text.includes('Bank connections need setup'),!configured);
   }
 });
 
@@ -532,14 +510,14 @@ test('R2 the app shell serves the generated Banks health UI',async()=>{
   const asset=await handleOwnerAuth({},new Request(assetUrl),assetUrl,assetUrl.pathname);
   assert.equal(asset.status,200,'real served asset decision reached');
   assert.equal(await asset.text(),APP_JS,'green control: exact generated bytes served');
-  assert.ok(APP_JS.includes('Repair connection'),'existing Banks view control');
+  assert.ok(APP_JS.includes('Sign in again'),'existing Banks view control');
   assert.ok(APP_JS.includes('status_line'),'served Banks view reads the health line');
   assert.ok(APP_JS.includes('.overdue'),'served Banks view recognizes the overdue state');
   assert.ok(APP_JS.includes('answer_contract'),'F4 completed-answer branch remains in the served bytes');
   assert.ok(APP_JS.includes('Missing:') && APP_JS.includes('Confidence:'),'F4 confidence and missing-evidence rendering remains served');
-  assert.ok(APP_JS.includes('Bank syncing is not configured.'),'served missing-settings state');
+  assert.ok(APP_JS.includes('Bank connections need setup'),'served missing-settings state');
   assert.ok(APP_JS.includes('/app/connect/bank#accounts') && APP_JS.includes('Choose owners'),'served owner-choice next step');
-  assert.ok(APP_JS.includes('Your bank needs you to sign in again.') && APP_JS.includes('Repair connection'));
+  assert.ok(APP_JS.includes('Sign-in expired') && APP_JS.includes('Last complete sync'));
 });
 
 test('R2 CLI prerequisite has no POSIX shell or machine quiet-file default',async()=>{
@@ -1045,10 +1023,21 @@ test('L2 a real partial first download stays Working while server health remains
     assert.equal(bank.health.last_successful_sync_at,null,'no verified complete sync');
     assert.equal(bank.health.last_error_code,'BANK_SYNC_PARTIAL');
     assert.notEqual(bank.health.state,'healthy','server incomplete-data guard stays authoritative');
-    const outcome=await bankOutcomeHarness();
+    const { bankRowOutcome: outcome }=bankSettingsHarness(START);
     assert.equal(outcome(bank,Date.parse(START)),'WORKING');
     assert.equal(outcome(bank,Date.parse(OVERDUE)),'PROBLEM','49-hour control still escalates');
   } finally {f.close();}
+});
+
+test('bank recovery guidance matches the owner Banks controls',async()=>{
+  const {bankSyncError,bankConnectionHealth}=await import('../src/lib/bank-feed-health.js');
+  const replaceAction='Open Banks to review the connection.';
+  const signInAction='Open Banks and choose Sign in again.';
+  assert.deepEqual([
+    bankSyncError('BANK_ACCESS_REFERENCE_UNREADABLE').action,
+    bankConnectionHealth({last_error_code:'BANK_ACCESS_REFERENCE_UNREADABLE'}, '2026-11-28').action,
+    bankConnectionHealth({status:'reauth_required'}, '2026-11-28').action,
+  ], [replaceAction, `${replaceAction} Saved history is kept.`, signInAction]);
 });
 
 test('provider daily request-budget failures have a plain rate-limit meaning',async()=>{
@@ -1198,7 +1187,8 @@ test('schema 63 upgrade verifies a current SimpleFIN pull and removes the false 
   try {
     const before=await money();
     assert.equal(before.rows[0].total,1000,'available money remains answerable before verification');
-    assert.equal(before.confidence.percent,69,'unverified current health still caps confidence');
+    assert.equal(before.confidence.percent,60,'unverified gross history remains below High independently of health');
+    assert.equal(before.evidence.accounts[0].coverage_verified,false);
     assert.ok(before.confidence.reasons.length && before.confidence.missing.length);
     const {runSimpleFinMaintenance,simpleFinFeedStatus}=await import('../src/lib/simplefin-bank-feed.js');
     const report=await runSimpleFinMaintenance(f.env,{fetchImpl,now:START,maxRequestsPerItem:1});
@@ -1215,15 +1205,19 @@ test('schema 63 upgrade verifies a current SimpleFIN pull and removes the false 
     assert.equal(after.rows[0].total,1000,'verified pull preserves the supported figure');
     // Literal SQL proves the recorded selection, never undeclared accounts, so
     // 0.4.28 party certificates retain the figure below High for an unresolved payee.
-    assert.equal(after.confidence.percent,89,'a verified pull restores coverage but does not prove the party');
-    assert.match(after.confidence_text,/Confidence: Medium \(89%\)/);
+    assert.equal(after.confidence.percent,60,'a healthy pull does not establish an independent gross-history comparison');
+    assert.equal(after.evidence.accounts[0].coverage_verified,false);
+    assert.match(after.confidence_text,/without confirmed complete coverage/);
+    assert.match(after.confidence_text,/Confidence: Low \(60%\)/);
     assert.doesNotMatch(after.confidence.reasons.join(' '),/No complete bank sync recorded/);
-    assert.equal(after.confidence.reasons.length,2);
-    assert.equal(after.confidence.reasons[0],'The complete expected-account inventory is not independently verified.');
-    assert.match(after.confidence.reasons[1],/USD \$10\.00 for an unresolved party.*no complete party type certificate/);
-    assert.equal(after.confidence.missing.length,2);
-    assert.equal(after.confidence.missing[0],'Owner-confirmed expected accounts and verified statement coverage for the requested dates.');
-    assert.match(after.confidence.missing[1],/^Resolve every contributing payer\/vendor to one group/);
+    assert.equal(after.confidence.reasons.length,3);
+    assert.match(after.confidence.reasons[0],/without confirmed complete coverage/);
+    assert.equal(after.confidence.reasons[1],'The complete expected-account inventory is not independently verified.');
+    assert.match(after.confidence.reasons[2],/USD \$10\.00 for an unresolved party.*no complete party type certificate/);
+    assert.equal(after.confidence.missing.length,3);
+    assert.equal(after.confidence.missing[0],'Account ending 5678: 2026-10-28 through 2026-10-28 (1 days). Supply complete statements or successfully synced history and confirm these coverage dates.');
+    assert.equal(after.confidence.missing[1],'Owner-confirmed expected accounts and verified statement coverage for the requested dates.');
+    assert.match(after.confidence.missing[2],/^Resolve every contributing payer\/vendor to one group/);
     t.diagnostic(`verified upgrade confidence: ${after.confidence.percent}`);
   } finally {f.close();}
 });
@@ -1239,7 +1233,7 @@ test('an unseeded SimpleFIN partial pull keeps the figure answerable without cla
     assert.equal(partial.items[0].partial,true);
     assert.equal(f.first('SELECT last_successful_sync_at FROM bank_feed_health').last_successful_sync_at,null);
     const answer=await money();assert.equal(answer.rows[0].total,1000);
-    assert.equal(answer.confidence.percent,69);assert.ok(answer.confidence.reasons.length && answer.confidence.missing.length);
+    assert.equal(answer.confidence.percent,60);assert.equal(answer.evidence.accounts[0].coverage_verified,false);assert.ok(answer.confidence.reasons.length && answer.confidence.missing.length);
   } finally {f.close();}
 });
 
@@ -1279,7 +1273,7 @@ test('a genuinely stale SimpleFIN sync remains overdue and Low while a successfu
     assert.equal(status.connections[0].health.state,'overdue');
     assert.equal(f.first('SELECT COUNT(*) AS n FROM fin_exceptions WHERE resolved_at IS NULL').n,1);
     const answer=await money();assert.equal(answer.rows[0].total,1000);
-    assert.equal(answer.confidence.percent,69);assert.ok(answer.confidence.missing.length);
+    assert.equal(answer.confidence.percent,60);assert.equal(answer.evidence.accounts[0].coverage_verified,false);assert.ok(answer.confidence.missing.length);
     f.raw('UPDATE simplefin_connections SET next_pull_at=?',START);
     const recovered=await runSimpleFinMaintenance(f.env,{fetchImpl,now:START,maxRequestsPerItem:1});
     assert.equal(recovered.ran,1);assert.equal(calls.length,1,'green recovery control reaches the provider');
@@ -1522,26 +1516,22 @@ test('R3 three stale bank logins show distinct next steps in CLI status and Bank
       }});
     assert.deepEqual(paths,[['/health','GET'],['/api/bank-feed/status','GET']]);
     const byBank=new Map(result.connections.map(bank=>[bank.bank,bank]));
-    assert.match(byBank.get('Bank 1111').health_line,/sign in again.*Repair connection/i);
+    assert.match(byBank.get('Bank 1111').health_line,/sign in again.*Open Banks and choose Sign in again/i);
     assert.match(byBank.get('Bank 2222').health_line,/choose.*owner.*on the Connect a bank page/i);
     assert.match(byBank.get('Bank 3333').health_line,/48 hours.*Wait for the next sync/i);
     assert.doesNotMatch(output,/contact support|disconnect/i);
-    const {transformSync}=await import('esbuild');const {runInNewContext}=await import('node:vm');
-    const source=readFileSync(new URL('../../frontend/src/components/Settings.tsx',import.meta.url),'utf8');
-    const start=source.indexOf('export function BankConnectionsSection('),end=source.indexOf('\nexport function ',start+1);
-    const compiled=transformSync(source.slice(start,end),{loader:'tsx',format:'cjs',jsx:'transform'}).code;
-    const module={exports:{}};
-    runInNewContext(compiled,{module,exports:module.exports,
-      ...bankRowHarness({Date:class extends Date {static now(){return Date.parse(OVERDUE);}}}),
-      bankRowOutcome:await bankOutcomeHarness(),Date:class extends Date {static now(){return Date.parse(OVERDUE);}},
-      Section:'section',Note:'note',Attention:'attention',Empty:'empty',Row:'row',Chip:'chip',Confirm:'confirm',agoISO:value=>value,DISCONNECT_BANK_QUESTION:'Disconnect this bank?'});
-    const tree=module.exports.BankConnectionsSection({readState:'ready',banks,busy:false,onDisconnect:()=>assert.fail('repair must never disconnect')});
-    const rendered=JSON.stringify(tree);
+    const { BankConnectionsSection }=bankSettingsHarness(OVERDUE);
+    const rendered=JSON.stringify(BankConnectionsSection({readState:'ready',banks,busy:false,onCheck:()=>{},onDisconnect:()=>assert.fail('repair must never disconnect')}));
     for(const label of byBank.keys())assert.ok(rendered.includes(label),'each bank is visible');
-    assert.match(rendered,/sign in again.*Repair connection/i);
-    assert.match(rendered,/choose.*owner/i);
+    assert.match(rendered,/Sign-in expired/);
+    assert.match(rendered,/mode=reauthorise/);
+    assert.match(rendered,/Choose owners/);
+    assert.match(rendered,/Check status/);
+    assert.match(rendered,/Last complete sync/);
     assert.match(rendered,/48 hours/);
-    assert.doesNotMatch(rendered,/contact support|Disconnect/,'fixable states show recovery, never disconnect');
+    assert.match(rendered,/choose.*owner/i);
+    assert.doesNotMatch(rendered,/contact support/);
+    assert.doesNotMatch(rendered,/"label":"Disconnect"/,'fixable states show recovery without Disconnect');
   } finally {f.close();}
 });
 
@@ -1575,7 +1565,7 @@ test('R3 ordinary status includes per-bank next steps only for an enabled feed',
     if(enabled) {
       assert.deepEqual(requests,[['/health','GET'],['/api/bank-feed/status','GET']]);
       const text=lines.join('\n');
-      assert.match(text,/Bank 1111[\s\S]*sign in again.*Repair connection/i);
+      assert.match(text,/Bank 1111[\s\S]*sign in again.*Open Banks and choose Sign in again/i);
       assert.match(text,/Bank 2222[\s\S]*choose.*owner.*on the Connect a bank page/i);
       assert.match(text,/Bank 3333[\s\S]*48 hours.*Wait for the next sync/i);
       assert.doesNotMatch(text,/contact support|disconnect/i);

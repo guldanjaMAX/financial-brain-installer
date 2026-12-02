@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -8,11 +8,14 @@ import test from "node:test";
 import { cliTestEnvironment } from "./helpers/cli-test-environment.mjs";
 import { tokenStorageStatus } from "../connectors/google-auth.mjs";
 import { previewSupportJournal } from "../support-journal.mjs";
+import { validHelpEvidence } from "../help-evidence.mjs";
 
 const fixture = (name) => new URL(`./fixtures/${name}.mjs`, import.meta.url).href;
-function child(args, environment = {}, imports = [], { hostPlatform = null, captureJournal = false } = {}) {
+function child(args, environment = {}, imports = [], { hostPlatform = null, captureJournal = false, captureCheckup = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), "doctor-isolation-"));
   try {
+    const keyPath = join(root, "fixture-admin-key");
+    writeFileSync(keyPath, ["fixture", "admin"].join("-"), { mode: 0o600 });
     const result = spawnSync(process.execPath, [
       ...(hostPlatform ? ["--import", "data:text/javascript," + encodeURIComponent(
         `Object.defineProperty(process, "platform", { value: ${JSON.stringify(hostPlatform)} });`,
@@ -21,8 +24,14 @@ function child(args, environment = {}, imports = [], { hostPlatform = null, capt
       "--import", fixture("isolate-support-root"),
       "--import", fixture("support-journal-acl-preload"),
       ...imports.flatMap((name) => ["--import", fixture(name)]), ...args,
-    ], { encoding: "utf8", timeout: 20_000, cwd: root, env: cliTestEnvironment(root, { USERNAME: "fixture-user", SystemRoot: "C:\\Windows", ...environment }) });
+    ], { encoding: "utf8", timeout: 20_000, cwd: root, env: cliTestEnvironment(root, { USERNAME: "fixture-user", SystemRoot: "C:\\Windows", BRAIN_TEST_ADMIN_KEY_FILE: keyPath, ...environment }) });
     if (captureJournal) result.journal = previewSupportJournal({ root });
+    if (captureCheckup) {
+      const temp = join(root, "tmp");
+      const folder = join(temp, readdirSync(temp).find(name => /^financial-brain-help(?:-\d+)?$/u.test(name)) || "absent");
+      result.checkups = existsSync(folder) ? readdirSync(folder).filter(name => /^doctor-.*\.json(?:\.done)?$/u.test(name)).sort()
+        .map(name => JSON.parse(readFileSync(join(folder, name), "utf8"))) : [];
+    }
     return result;
   } finally { rmSync(root, { recursive: true, force: true }); }
 }
@@ -203,7 +212,11 @@ test("owner doctor defaults still reach the real local diagnostics boundary", ()
   const result = child([fileURLToPath(new URL("../brain.mjs", import.meta.url)), "doctor"]);
   assert.match(result.stdout, /Node/);
   assert.equal(result.status, 86);
-  assert.equal(result.stderr.trim(), "TEST_SIDE_EFFECT_BLOCKED:child_process.spawnSync");
+  const blocked = "TEST_SIDE_EFFECT_BLOCKED:child_process.spawnSync";
+  const aclReached = "TEST_SUPPORT_ACL_REACHED";
+  // Windows secures the help scratch directory and started receipt before diagnostics run.
+  const expected = process.platform === "win32" ? [aclReached, aclReached, blocked] : [blocked];
+  assert.deepEqual(result.stderr.trim().split(/\r?\n/), expected);
 });
 
 for (const mode of [0o600, 0o666])
@@ -240,4 +253,28 @@ test(`the errors ingest preload keeps Google file reads away from Windows DPAPI 
     assert.match(result.stdout, /TEST_STORAGE_WRITE_OK/);
     assert.doesNotMatch(result.stderr, /TEST_SIDE_EFFECT_BLOCKED/);
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+
+for (const state of ["ready", "missing", "crash"]) test(`real doctor CLI retains safe help diagnostics after ${state}`, () => {
+  const result = child([fileURLToPath(new URL("../brain.mjs", import.meta.url)), "doctor"], {
+    BRAIN_TEST_DOCTOR: state, BRAIN_TEST_DOCTOR_PLATFORM: "darwin",
+  }, ["doctor-cli-preload"], { captureCheckup: true });
+  assert.equal(result.status, state === "ready" ? 0 : 1, result.stderr);
+  assert.match(result.stdout, /TEST_DOCTOR_STAGE:dispatch/);
+  assert.match(result.stdout, /TEST_DOCTOR_STAGE:network/);
+  assert.doesNotMatch(result.stderr, /TEST_SIDE_EFFECT_BLOCKED/);
+  assert.equal(result.checkups.length, 2, "the real command wrote started and final receipts");
+  const [started, finished] = result.checkups;
+  assert.match(started.summary, /^The check did not finish\./);
+  assert.match(finished.summary, state === "crash" ? /^The check did not finish\./ : /^The checkup completed/);
+  assert.match(finished.summary, /Check Node: pass \(CHECK_OK\)/);
+  assert.match(finished.summary, /Source freshness: unknown/);
+  if (state !== "crash") assert.match(finished.summary, /Check Network: pass \(CHECK_OK\)/);
+  assert.equal(finished.product_version, JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version);
+  assert.deepEqual(Object.keys(finished).sort(), ["checked_at", "diagnostics", "format_version", "product_version", "summary"]);
+  assert.equal(validHelpEvidence(started.diagnostics), true, "starting receipt contains closed diagnostics");
+  assert.equal(validHelpEvidence(finished.diagnostics), true, "final receipt contains closed diagnostics");
+  assert.match(finished.diagnostics, /^Check Node: pass \(CHECK_OK\) This check passed\.$/mu);
+  assert.doesNotMatch(JSON.stringify(result.checkups), /fixture reachable|fixture unavailable|fixture failure/);
 });

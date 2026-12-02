@@ -580,8 +580,16 @@ register(".xls", (buf, { name } = {}) => sheetsToText(buf, name), "spreadsheet",
  * second mail parser next to this one is how two parts of the product start
  * disagreeing about what a message says.
  */
-export async function parseEmailMessage(buf) {
+export async function parseEmailMessage(buf, { checkAttachments = false } = {}) {
   const mail = await new PostalMime({ maxHeadersSize: 256 * 1024 }).parse(buf);
+  if (checkAttachments && mail.attachments?.some(part =>
+    part.rfc822DepthExceeded || (part.filename && part.content?.byteLength === 0))) {
+    return { text: null, error: "the message had an unreadable attachment", code: "email_attachment_unreadable" };
+  }
+  if (checkAttachments && !mail.text && !mail.html && !mail.attachments?.length &&
+      mail.headers?.some(header => header.key === "content-type" && /^multipart\//i.test(header.value))) {
+    return { text: null, error: "the message had no readable MIME parts" };
+  }
   const head = [
     mail.from ? `From: ${mail.from.name || ""} <${mail.from.address || ""}>`.trim() : null,
     mail.to?.length ? `To: ${mail.to.map((a) => a.address).join(", ")}` : null,
@@ -603,16 +611,17 @@ export async function parseEmailMessage(buf) {
   };
 }
 
-register(".eml", async (buf) => {
+register(".eml", async (buf, { checkAttachments = false } = {}) => {
   try {
-    const parsed = await parseEmailMessage(buf);
-    return parsed.error ? { text: null, error: parsed.error, code: "email_unreadable" } : { text: parsed.text };
+    const parsed = await parseEmailMessage(buf, { checkAttachments });
+    return parsed.error ? { text: null, error: parsed.error, code: parsed.code || "email_unreadable" } : { text: parsed.text };
   } catch (error) {
     // The parser's content limits are deterministic. Other extractor failures
     // remain recoverable and must not settle an unread Gmail identity.
     if (!["EMAXHEADERSIZE", "EMAXPARTCOUNT", "EMAXNESTINGDEPTH", "EMAXFORWARDEDADDRESSES"].includes(error?.code)) throw error;
     if (error.code === "EMAXHEADERSIZE") {
-      return { text: null, error: "the message exceeded the email header size limit", code: "email_unreadable" };
+      return { text: null, error: "the message exceeded the email header size limit",
+        code: checkAttachments ? "email_oversize" : "email_unreadable" };
     }
     return { text: null, error: "the message exceeded an email parser limit", code: "email_unreadable" };
   }

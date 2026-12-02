@@ -68,12 +68,23 @@ for (const [id, question] of [
 });
 
 for (const id of ['D6/months', 'D7/amount', 'D8/monthly', 'D9/combined']) test(`${id} incomplete coverage refuses with a reached green peer`, () => {
-  contract(run.observations.find(o => o.id === id));
+  const green=run.observations.find(o => o.id === id);
+  contract(green);
   const o = one(id, null, s => { s.accounts.forEach(a => { a.coverage = 'partial'; }); });
-  assert.equal(o.body.ledger, undefined);
   assert.equal(o.body.gaps[0].reason, 'period_outside_coverage');
   assert.ok(o.trace.sql.some(s => s.kind === 'inventory' && s.row_count === 3));
-  assert.equal(o.trace.dependencies.includes('transactions'), false);
+  assert.ok(o.trace.dependencies.includes('transactions'),'saved observations reach actual SQLite');
+  const l=o.body.ledger;
+  assert.equal(l.kind,green.body.ledger.kind);
+  assert.deepEqual([l.from,l.to],[green.body.ledger.from,green.body.ledger.to]);
+  assert.equal(l.complete,false);assert.equal(l.complete_total_minor,null);
+  assert.equal(l.amount_basis,'observed_records');assert.equal(o.body.evidence_gate.complete,false);
+  assert.deepEqual(o.body.citations,green.body.citations,'saved positive proofs retain the same source bindings');
+  if(id==='D6/months'){assert.equal(l.total_minor,null);assert.equal(l.partial_subtotal_minor,6000);}
+  if(id==='D7/amount'){assert.equal(l.found,true);assert.equal(l.amount_minor,17777);}
+  if(id==='D8/monthly')assert.equal(l.monthly_total_minor,1201);
+  if(id==='D9/combined'){assert.equal(l.combined_inflow_minor,74611);assert.equal(l.outside_inflow_minor,74611);}
+  assert.match(o.body.answer,/Complete gross history is unverified/);
 });
 
 test('D5 unknown types and inconsistent roles never become cash', () => {

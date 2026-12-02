@@ -13,7 +13,7 @@ whichever supported clients are present without placing a key in their config.
 
 ## Install it
 
-This package identifies itself as brain-installer 0.4.36. Its version alone does
+This package identifies itself as brain-installer 0.4.37. Its version alone does
 not establish whether it is approved for installation. Before installing or
 updating, use the current guided page at https://financialbrain.ai/install and
 match the exact approved package version, byte count and SHA-256. If the page
@@ -904,6 +904,11 @@ inventory, so stored messages omitted by the provider remain visible for review
 after history expires. Gmail keeps stored copies awaiting removal review and advances a
 completed source window without deleting them. Separately approved removals still
 require exact readback; retained copies do not certify a new scanner version.
+Gmail sets aside malformed, oversized or unreadable messages and isolated
+message-level HTTP failures. It finishes the observed window, retries the
+affected messages up to four times after the initial attempt and shows
+`ok, N set aside` after a completed check. The help note can include the
+count and failure codes from the local checkpoint.
 Scanner v5 makes local folders, Drive, Gmail, and IMAP recheck previously accepted documents with the corrected
 credential rules.
 If the Worker returns a recoverable failure for only some Gmail document parts,
@@ -1197,8 +1202,15 @@ claiming the original enumeration as the removal count.
   exact failures without network. Too-large, unreadable, unsupported and bounded
   storage-admission skips remain visible with their reasons while later changes
   proceed. A skipped update retains the older accepted text; coverage stays
-  incomplete until the gap is resolved. Historical
-  backfill, changed-folder descendants, and the new runner's live lifecycle
+  incomplete until the gap is resolved. Historical additions can also recover
+  automatically after a review is proved to concern an item the Brain does not
+  hold. A saved repair audits held families, walks approved folders in bounded
+  pages, and uses the ordinary additions writer. It never removes a document or
+  replaces the saved change token. Folder reviews settle only after held
+  descendants receive their own checks. The daily refresh repeats the answer
+  check after repair; interrupted repairs resume. Provider-only previews report
+  unsupported files as set aside, without claiming stored removals. General
+  historical backfill, changed-folder descendants, and the new runner's live lifecycle
   remain field gates. The paired schema-65 writer retains interrupted and
   superseded revisions; an invalid saved checkpoint stops for recovery. See the
   [backup-first apply procedure](docs/drive-incremental-recovery.md). Use `--full-walk-review --dry-run` only for an explicitly reviewed

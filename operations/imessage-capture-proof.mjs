@@ -10,8 +10,18 @@ export function writeImessageCaptureProof(path, proof) {
   const id = randomUUID();
   const target = proofPath(path);
   const staged = `${target}.tmp-${id}`;
+  let lastCaptured;
+  if (proof.last_captured_at == null) {
+    try {
+      const previous = readImessageCaptureProof(path)?.last_captured_at;
+      if (typeof previous === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/u.test(previous) &&
+          Number.isFinite(Date.parse(previous))) lastCaptured = previous;
+    } catch { /* Old metadata must never stop the current capture proof. */ }
+  }
   try {
-    writeFileSync(staged, JSON.stringify({ id, ...proof }), { flag: "wx", mode: 0o600 });
+    writeFileSync(staged, JSON.stringify({ id, ...proof,
+      ...(lastCaptured ? { last_captured_at: lastCaptured } : {}),
+    }), { flag: "wx", mode: 0o600 });
     renameSync(staged, target);
   } finally {
     try { unlinkSync(staged); } catch (error) { if (error.code !== "ENOENT") throw error; }

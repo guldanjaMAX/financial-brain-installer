@@ -799,6 +799,7 @@ async function importMutant(relativePath, replacements, dependencyPaths) {
     dependencies.push(
       "operations/repair/ledger.mjs",
       "operations/answer-selfcheck.mjs",
+      "worker/src/lib/answer-selfcheck-reasons.mjs",
       "components/brain-http.mjs",
     );
   }

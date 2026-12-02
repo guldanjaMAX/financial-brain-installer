@@ -1,3 +1,4 @@
+import { GOOGLE_CONSENT_PREFIX, handleGoogleConsent } from './lib/google-consent.js';
 import { handleCalendarCancellation } from './lib/calendar-cancellation.js';
 import { backfillSourceFamilyIndex } from "./lib/source-family-index.js";
 import { retainedIngestFailureReceipt } from "./lib/retained-ingest.js";
@@ -150,7 +151,8 @@ import { handleMcp } from "./lib/mcp-endpoint.js";
 import {
   isSourceKindConflict, normalizeSourceFailureEvidence, normalizeSourceReceiptIssueCode, parseProviderWithheldReason,
   resolveSourceKind, sourceReceiptOwnerMessage, providerNoChangeCheckAt, DRIVE_CHECKPOINT_PENDING,
-  preserveLegacyGmailOmission, recordGmailOmission,
+  preserveLegacyGmailOmission, recordGmailOmission, normalizeGmailSetAside, recordGmailSetAsideEvent,
+  UNMEASURED_GMAIL_FAILURE,
 } from "./lib/source-receipt.js";
 import {
   beginOwnerNoteWrite, completeOwnerNoteWrite, failOwnerNoteWrite, OwnerNoteLifecycleError,
@@ -2782,6 +2784,15 @@ async function handleSourceReceipt(env, request) {
   // Both fields opt the receipt into the versioned, measured outcome shape.
   // Missing counters remain unknown rather than defaulting to a clean zero.
   const metricsVersion = Object.hasOwn(body, "docs_refused") && Object.hasOwn(body, "docs_failed") ? 1 : 0;
+  // Open conversations are durable local work, not refused documents. Retain
+  // their measured presence without inventing a failure or a delivered row.
+  if (Object.hasOwn(body, "sessions_open") && (
+    requestedKind !== "imessage" || status !== "ready" || !runId || metricsVersion !== 1 ||
+    !Number.isSafeInteger(body.sessions_open) || body.sessions_open < 0
+  )) {
+    return jsonResponse({ error: "sessions_open requires a measured, ready Messages receipt and a non-negative safe integer" }, 400);
+  }
+  const messagesPending = requestedKind === "imessage" && body.sessions_open > 0;
   const resumed = receiptCount(body?.docs_resumed);
   if (Object.hasOwn(body, "docs_resumed") && (requestedKind !== "calendar" || metricsVersion !== 1 ||
       resumed > receiptCount(body.files_seen) - receiptCount(body.docs_added) -
@@ -2812,6 +2823,12 @@ async function handleSourceReceipt(env, request) {
     return jsonResponse({ error: "run_id is required when failure_evidence is supplied" }, 400);
   }
   let failureEvidence;
+  const gmailSetAside = normalizeGmailSetAside(body?.gmail_set_aside);
+  if (Object.hasOwn(body, "gmail_set_aside") &&
+      (!gmailSetAside || requestedKind !== "gmail" || status !== "ready" || !runId || metricsVersion !== 1 ||
+        (gmailSetAside.count > 0 && body.complete_sweep === true))) {
+    return jsonResponse({ error: "gmail_set_aside requires a measured Gmail ready receipt and closed counts" }, 400);
+  }
   try {
     // Validate the complete closed object before source identity resolution can
     // register anything. The later immutable-kind claim proves this requested
@@ -2838,6 +2855,9 @@ async function handleSourceReceipt(env, request) {
     }
     throw error;
   }
+  if (kind === "gmail" && status === "error" && runId && !failureEvidence) {
+    failureEvidence = UNMEASURED_GMAIL_FAILURE;
+  }
 
   const detailDefault = status === "indexing" ? "sync started" : status === "error" ? "sync failed" : "bulk-load receipt";
   const issueCode = status === "error"
@@ -2861,7 +2881,9 @@ async function handleSourceReceipt(env, request) {
          VALUES (?1,?2,'indexing',?3,NULL)
          ON CONFLICT(name) DO UPDATE SET
            status='indexing',
-           stale_reason=CASE WHEN sources.stale_reason=?4 THEN sources.stale_reason ELSE NULL END
+           stale_reason=CASE WHEN sources.stale_reason=?4 OR
+             (sources.kind='imessage' AND sources.stale_reason='IMESSAGE_OPEN_CONVERSATIONS')
+             THEN sources.stale_reason ELSE NULL END
          WHERE sources.kind=excluded.kind`
       ).bind(source, kind, startedAt, DRIVE_CHECKPOINT_PENDING),
       // A later attempt proves an older unfinished attempt is no longer live.
@@ -2944,6 +2966,15 @@ async function handleSourceReceipt(env, request) {
     error: errorReason, refusal_reason: refusalReason,
     started_at: new Date(startedMs).toISOString(), finished_at: completedAt,
   });
+  // A measured current-end Messages check remains a fresh check even when
+  // the connector durably retains earlier history gaps. It is not accepted
+  // work or a complete sweep; answer coverage reads the retained hold below.
+  const captureCheck = kind === "imessage" && status === "ready" && runId &&
+    body?.walk_complete === true && body?.provider_check_complete === true && metricsVersion === 1 &&
+    ["files_seen", "docs_added", "docs_updated", "docs_unchanged", "docs_refused", "docs_failed"]
+      .every(field => Object.hasOwn(body, field) && Number.isSafeInteger(body[field]) && body[field] >= 0) &&
+    body.docs_failed === 0 && typeof body.started_at === "string" && typeof body.completed_at === "string" &&
+    Number.isFinite(Date.parse(body.started_at)) && Date.parse(body.completed_at) >= Date.parse(body.started_at);
   const statements = [...legacyOmission];
 
   if (status === "ready") {
@@ -2952,14 +2983,18 @@ async function handleSourceReceipt(env, request) {
        VALUES (?1,?2,'ready',?3,CASE WHEN ?6 = 1 THEN ?3 ELSE NULL END,COALESCE(?4,0),CASE WHEN ?5 = 1 THEN ?3 ELSE NULL END,?7)
        ON CONFLICT(name) DO UPDATE SET
          status='ready', last_ingest_at=CASE WHEN ?6 = 1 THEN excluded.last_ingest_at ELSE sources.last_ingest_at END,
-         document_count=COALESCE(?4,sources.document_count), stale_reason=excluded.stale_reason,
+         document_count=COALESCE(?4,sources.document_count),
+         stale_reason=${kind === "imessage" && !Object.hasOwn(body, "sessions_open")
+           ? "CASE WHEN sources.stale_reason='IMESSAGE_OPEN_CONVERSATIONS' THEN sources.stale_reason ELSE excluded.stale_reason END"
+           : "excluded.stale_reason"},
          last_complete_sweep_at=CASE WHEN ?5 = 1 THEN excluded.last_ingest_at ELSE sources.last_complete_sweep_at END
        WHERE sources.kind=excluded.kind`
     ).bind(source, kind, completedAt, documents, completeSweep ? 1 : 0,
       // Keep the prior completed check while the checkpoint is pending.
       // Accepted work is still recorded in sync_runs below.
-      !checkpointPending && (verifiedWork || quietCheck || withheldCheck) ? 1 : 0,
-      checkpointPending ? DRIVE_CHECKPOINT_PENDING : verifiedWork || quietCheck || withheldCheck ? null : "NO_VERIFIED_WORK"));
+      !checkpointPending && (verifiedWork || quietCheck || withheldCheck || captureCheck) ? 1 : 0,
+      checkpointPending ? DRIVE_CHECKPOINT_PENDING : messagesPending ? "IMESSAGE_OPEN_CONVERSATIONS"
+        : verifiedWork || quietCheck || withheldCheck || captureCheck ? null : "NO_VERIFIED_WORK"));
   } else {
     // A failed attempt does not become the last successful ingest. Advancing
     // last_ingest_at here would make a broken daily sync look current for the
@@ -3017,6 +3052,7 @@ async function handleSourceReceipt(env, request) {
 
   if (kind === "gmail" && status === "ready" && runId && metricsVersion === 1) {
     statements.push(recordGmailOmission(env.DB, source, runId, completedAt, detail));
+    if (gmailSetAside) statements.push(recordGmailSetAsideEvent(env.DB, source, runId, completedAt, gmailSetAside));
   }
 
   await env.DB.batch(statements);
@@ -3716,6 +3752,11 @@ export default {
         : response;
     }
 
+    if (env.CLOUD_GOOGLE_ENABLED === "1" &&
+        (path === GOOGLE_CONSENT_PREFIX || path.startsWith(`${GOOGLE_CONSENT_PREFIX}/`))) {
+      return handleGoogleConsent(env, request, url, path);
+    }
+
     // The QuickBooks return leg. Intuit sends the owner back with a code in the
     // query string, so the callback is reachable without the whole-install
     // admin key and is rate-limited by the public guard instead. Callback
@@ -3968,7 +4009,22 @@ export default {
       if (!validateAdminKey(request, env)) return privateNoStore(jsonResponse({ error: "unauthorized" }, 401));
       if (request.method !== "POST") return privateNoStore(jsonResponse({ error: "Use POST." }, 405));
       if (env.STORAGE !== "d1" || !env.DB) return privateNoStore(jsonResponse({ error: "Self-check unavailable." }, 503));
+      let check = {};
+      if (request.body) {
+        try {
+          const text = await request.text();
+          if (text.length > 1024) throw new Error();
+          check = JSON.parse(text);
+          if (!check || Array.isArray(check) || Object.keys(check).some(key => !['question', 'checked_at'].includes(key)) ||
+              !Number.isInteger(check.question) || check.question < 1 || check.question > 10 ||
+              (check.checked_at !== undefined && (typeof check.checked_at !== 'string' ||
+                !Number.isFinite(Date.parse(check.checked_at)) ||
+                Math.abs(Date.now() - Date.parse(check.checked_at)) > 10 * 60_000))) throw new Error();
+        } catch { return privateNoStore(jsonResponse({ error: "Use a question number from 1 to 10." }, 400)); }
+      }
       const receipt = await answerSelfcheck(env, {
+        ...(check.question === undefined ? {} : { question: check.question }),
+        ...(check.checked_at === undefined ? {} : { now: () => Date.parse(check.checked_at) }),
         retrieve: async newest => {
           const internal = new URL("https://brain.invalid/api/rag/unified");
           internal.searchParams.set("q", newest.title.slice(0, 300));
@@ -4409,6 +4465,12 @@ export default {
             sources: report.sources.filter((r) => !r.setup_issue && allowed.has(r.source ?? r.name)),
           });
         }
+        // Only the unrestricted admin route receives this global bank label.
+        // Scoped source readers above must not learn about other connections.
+        const { helpBankConnectionDiagnostics } = await import("./lib/bank-feed-health.js");
+        const bank = await helpBankConnectionDiagnostics(env);
+        report.help_diagnostics = { bank_connection: bank.state, bank_connections: bank.connections,
+          schema: await installedSchemaVersion(env), accepting_documents: !upgradePauseHolds(env) };
         return jsonResponse(report);
       }
       /**
@@ -4761,7 +4823,7 @@ export default {
         })
         : Promise.resolve(),
       env.BANK_FEED_PROVIDER === "simplefin" && bankFeedEnabled(env)
-        ? runSimpleFinMaintenance(env, { daily: true }).then((result) => {
+        ? runSimpleFinMaintenance(env, { daily: true, scheduled: true }).then((result) => {
           const ran = Number(result?.ran || 0);
           const partial = Array.isArray(result?.items)
             ? result.items.filter((item) => item?.partial || item?.ok === false).length

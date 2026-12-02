@@ -836,6 +836,7 @@ test("work enqueued after the initial gate refuses at the immediate pre-pause ga
           saveUpgradeBookmark: bookmarkWriter.saveUpgradeBookmark,
           resolveAccount: async () => ({ id: "1".repeat(32) }),
           d1Query: async (_account, _database, sql) => {
+            if (/AS has_documents/u.test(sql)) return { results: [{ has_documents: 0, had_documents: 0 }] };
             if (/sqlite_master/iu.test(sql)) return { results: [{ name: "install_state" }] };
             if (/SELECT \* FROM install_state/iu.test(sql)) {
               events.push("install state");
@@ -921,6 +922,7 @@ test("a supervised-recovery queue refusal escapes update without a bookmark, rer
           saveUpgradeBookmark: bookmarkWriter.saveUpgradeBookmark,
           resolveAccount: async () => ({ id: "1".repeat(32) }),
           d1Query: async (_account, _database, sql) => {
+            if (/AS has_documents/u.test(sql)) return { results: [{ has_documents: 0, had_documents: 0 }] };
             if (/sqlite_master/iu.test(sql)) return { results: [{ name: "install_state" }] };
             if (/SELECT \* FROM install_state/iu.test(sql)) {
               events.push("install state");
@@ -1378,6 +1380,7 @@ async function prePauseGate(manifestPath, inventory) {
         saveUpgradeBookmark: bookmarkWriter.saveUpgradeBookmark,
         resolveAccount: async () => ({ id: "1".repeat(32) }),
         d1Query: async (_account, _database, sql) => {
+          if (/AS has_documents/u.test(sql)) return { results: [{ has_documents: 0, had_documents: 0 }] };
           if (/sqlite_master/iu.test(sql)) return { results: [{ name: "install_state" }] };
           if (/SELECT \* FROM install_state/iu.test(sql)) {
             return {
@@ -1652,6 +1655,7 @@ async function throughBothGates(manifestPath, {
         saveUpgradeBookmark: bookmarkWriter.saveUpgradeBookmark,
         resolveAccount: async () => ({ id: "1".repeat(32) }),
         d1Query: async (_account, _database, sql) => {
+          if (/AS has_documents/u.test(sql)) return { results: [{ has_documents: 0, had_documents: 0 }] };
           if (/sqlite_master/iu.test(sql)) return { results: [{ name: "install_state" }] };
           if (/SELECT \* FROM install_state/iu.test(sql)) {
             return {

@@ -1212,6 +1212,8 @@ export async function collectReportData({
   adminKey,
   manifest = {},
   installState = null,
+  priorCorpusHadDocuments = false,
+  emptyCorpusVerified = true,
   fetchImpl = fetch,
   answerLimit = 8,
 }) {
@@ -1220,7 +1222,7 @@ export async function collectReportData({
     .filter((question) => String(question || "").trim());
   const predicted = arr(manifest?.testing?.expected_to_fail);
 
-  const suite = new Acceptance({ base: root, adminKey, manifest, fetchImpl });
+  const suite = new Acceptance({ base: root, adminKey, manifest, fetchImpl, priorCorpusHadDocuments, emptyCorpusVerified });
   let acceptance = null;
   let acceptanceError = null;
   try {

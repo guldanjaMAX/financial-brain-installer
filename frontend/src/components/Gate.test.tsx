@@ -5,7 +5,9 @@ import { ApiError } from "../lib/api";
 import { explainCeremonyFailure } from "../lib/passkey";
 import { FinanceScopeProvider } from "./FinanceScope";
 import { Gate, gatePasskeyFailure } from "./Gate";
-import { AddPasskeyContext, BankConnectionsSection, DISCONNECT_BANK_QUESTION, Settings, addPasskeyFailure } from "./Settings";
+import { AddPasskeyContext, Settings, addPasskeyFailure } from "./Settings";
+import { BankConnectionsSection } from "./Banks";
+import { DISCONNECT_BANK_QUESTION } from "./BankConnectionRow";
 
 vi.mock("react", async (importOriginal) => {
   const original = await importOriginal<typeof import("react")>();
@@ -92,7 +94,7 @@ describe("bank page return after sign-in", () => {
     let verify!: (response: Response) => void;
     harness.fetch.mockImplementationOnce(async () => Response.json({ challenge: "Zml4dHVyZQ", rp_id: "brain.invalid" }));
     harness.fetch.mockImplementationOnce(() => new Promise<Response>((resolve) => { verify = resolve; }));
-    const signingIn = harness.button("Continue with a passkey").props.onClick();
+    const signingIn = harness.button("Use your passkey").props.onClick();
     await vi.waitFor(() => expect(harness.fetch).toHaveBeenCalledWith("/auth/login/verify", expect.anything()));
     expect(harness.get).toHaveBeenCalledOnce();
     expect(harness.assign).not.toHaveBeenCalled();
@@ -114,7 +116,7 @@ describe("bank page return after sign-in", () => {
     "?then=connect-bank%2Fanything-else",
   ])("keeps an ordinary or unrecognised destination on the app: %s", async (search) => {
     const harness = signInHarness(search);
-    await harness.button("Continue with a passkey").props.onClick();
+    await harness.button("Use your passkey").props.onClick();
     expect(harness.get).toHaveBeenCalledOnce();
     expect(harness.fetch).toHaveBeenCalledWith("/auth/login/verify", expect.anything());
     expect(harness.onIn).toHaveBeenCalledOnce();
@@ -124,7 +126,7 @@ describe("bank page return after sign-in", () => {
   it("does not navigate or open the workspace when bank sign-in fails (control)", async () => {
     const harness = signInHarness("?then=connect-bank");
     harness.get.mockRejectedValueOnce({ name: "NotAllowedError" });
-    await harness.button("Continue with a passkey").props.onClick();
+    await harness.button("Use your passkey").props.onClick();
     expect(harness.get).toHaveBeenCalledOnce();
     expect(harness.assign).not.toHaveBeenCalled();
     expect(harness.onIn).not.toHaveBeenCalled();
@@ -158,25 +160,25 @@ describe("calm passkey recovery", () => {
     expect(html).not.toContain("Usually");
     expect(html).not.toContain("Last step:");
     expect(html).not.toContain("Passkey setup unavailable here");
-    expect(html).toMatch(/<button[^>]*bg-accent[^>]*>Sign in instead<\/button>/);
+    expect(html).toMatch(/<button[^>]*>Sign in instead<\/button>/);
     await harness.button("Sign in instead").props.onClick();
     expect(harness.get).toHaveBeenCalledOnce();
     expect(harness.onIn).toHaveBeenCalledOnce();
   });
 
-  it.each(["create", "get"] as const)("puts a %s cancellation above the action in amber with a stable code", async (method) => {
+  it.each(["create", "get"] as const)("puts a %s cancellation above the action in amber with plain recovery copy", async (method) => {
     const harness = signInHarness("", method === "create" ? "fixture-invite" : null);
     harness.fetch.mockImplementationOnce(async () => Response.json(method === "create"
       ? { challenge: "Zml4dHVyZQ", rp: { id: "brain.invalid", name: "Fixture Brain" }, user_name: "owner" }
       : { challenge: "Zml4dHVyZQ", rp_id: "brain.invalid" }));
     harness[method].mockRejectedValueOnce({ name: "NotAllowedError" });
-    const label = method === "create" ? "Create my owner passkey" : "Continue with a passkey";
+    const label = method === "create" ? "Create my owner passkey" : "Use your passkey";
     await harness.button(label).props.onClick();
     expect(harness[method]).toHaveBeenCalledOnce();
     const html = harness.html();
     expect(html).toMatch(/role="alert"[^>]*bg-act-bg/);
     expect(html.indexOf('role="alert"')).toBeLessThan(html.indexOf("<button"));
-    expect(html).toContain("Code PASSKEY_CANCELLED");
+    expect(html).not.toContain("Code PASSKEY_CANCELLED");
     expect(html).not.toContain("NotAllowedError");
     expect(harness.onIn).not.toHaveBeenCalled();
     expect(harness.fetch).toHaveBeenCalledTimes(1);
@@ -188,9 +190,9 @@ describe("calm passkey recovery", () => {
       ? { challenge: "Zml4dHVyZQ", rp: { id: "brain.invalid", name: "Fixture Brain" }, user_name: "owner" }
       : { challenge: "Zml4dHVyZQ", rp_id: "brain.invalid" }));
     harness[method].mockResolvedValueOnce(null);
-    await harness.button(method === "create" ? "Create my owner passkey" : "Continue with a passkey").props.onClick();
+    await harness.button(method === "create" ? "Create my owner passkey" : "Use your passkey").props.onClick();
     expect(harness[method]).toHaveBeenCalledOnce();
-    expect(harness.html()).toContain("Code PASSKEY_CANCELLED");
+    expect(harness.html()).not.toContain("Code PASSKEY_CANCELLED");
     expect(harness.html()).toMatch(/role="alert"[^>]*bg-act-bg/);
     expect(harness.onIn).not.toHaveBeenCalled();
     expect(harness.fetch).toHaveBeenCalledTimes(1);
@@ -204,7 +206,7 @@ describe("calm passkey recovery", () => {
     expect(harness.create).toHaveBeenCalledOnce();
     const html = harness.html();
     expect(html).toContain("already has an owner passkey");
-    expect(html).toContain("Code PASSKEY_ALREADY_SAVED");
+    expect(html).not.toContain("Code PASSKEY_ALREADY_SAVED");
     expect(html).not.toContain("InvalidStateError");
     await harness.button("Sign in instead").props.onClick();
     expect(harness.onIn).toHaveBeenCalledOnce();
@@ -232,7 +234,7 @@ describe("calm passkey recovery", () => {
     await harness.button("Copy this link").props.onClick();
     expect(writeText).toHaveBeenCalledTimes(2);
     expect(harness.html()).toContain("Copy the link from your address bar");
-    expect(harness.html()).toContain("Code PASSKEY_COPY_UNAVAILABLE");
+    expect(harness.html()).not.toContain("Code PASSKEY_COPY_UNAVAILABLE");
     expect(harness.onIn).not.toHaveBeenCalled();
   });
 
@@ -249,6 +251,13 @@ describe("calm passkey recovery", () => {
 });
 
 describe("passkey ceremony context", () => {
+  it("renders the branded sign-in with recovery and a single passkey action", () => {
+    const html = signInHarness("").html();
+    expect(html).toContain("Sign in to your Financial Brain");
+    expect(html).toContain("Use your passkey");
+    expect(html).toContain("Trouble signing in?");
+    expect(html).toContain('<svg');
+  });
   it("explains owner enrollment without opening a system prompt during render", () => {
     const credentials = supportedPasskeyBrowser();
     const html = renderToStaticMarkup(
@@ -275,7 +284,6 @@ describe("passkey ceremony context", () => {
     expect(html).toContain("Canceling the device prompt does not use it");
     expect(html).toMatch(/material connected to your Brain[\s\S]{0,100}coverage it cannot prove/);
     expect(html).toContain("Last step: save your passkey (about 10 seconds).");
-    expect(html).toContain("STEP 1 of 1");
     expect(html).toContain("Fixture, your Brain is ready");
     expect(html).toContain("Fixture Owner&#x27;s Brain");
     expect(html).not.toContain("your Claude or Codex guide");
@@ -297,7 +305,7 @@ describe("passkey ceremony context", () => {
     expect(credentials.get).not.toHaveBeenCalled();
     expect(html).toContain("normal passkey window only after you choose the button below");
     expect(html).toContain("answer the system prompt yourself");
-    expect(html).toContain("Continue with a passkey");
+    expect(html).toContain("Use your passkey");
     expect(html).toContain("New computer? In the passkey window choose to use your phone, then scan the code with the phone you set up. Lost your phone? Ask for a new setup link.");
     expect(html).not.toContain("Welcome back, Fixture");
   });
@@ -308,7 +316,7 @@ describe("passkey ceremony context", () => {
       "brain.fixture.test",
       "sign_in",
     );
-    expect(failure.message).toBe("Sign-in was cancelled or no passkey was found on this device. Tap Continue with a passkey to try again.");
+    expect(failure.message).toBe("Sign-in was cancelled or no passkey was found on this device. Choose “Use your passkey” to try again.");
     expect(failure.message).not.toContain("NotAllowedError");
   });
 
@@ -448,7 +456,7 @@ describe("passkey ceremony context", () => {
     expect(settings).toContain("Adding a passkey is intentionally unavailable in this local rehearsal");
     expect(settings).toContain("Passkey setup unavailable");
     expect(settings).not.toContain("Continue to my device");
-    const ordered = ["Your passkeys", "Connected AI", "Banks", "Shared document access", "Owner preferences", "Signing out"];
+    const ordered = ["Your passkeys", "Connected AI", "Shared documents", "Manage banks", "Owner preferences", "Signing out"];
     for (let index = 1; index < ordered.length; index += 1) {
       expect(settings.indexOf(ordered[index - 1])).toBeLessThan(settings.indexOf(ordered[index]));
     }
@@ -525,7 +533,7 @@ describe("passkey ceremony context", () => {
       </FinanceScopeProvider>,
     );
 
-    expect(settings).toContain("Remote apps you approved in a browser with your passkey");
+    expect(settings).toContain("Apps you’ve approved to use your Brain.");
     expect(settings).toContain("https://127.0.0.1/mcp");
     expect(settings).toContain("Copy");
     expect(settings).toContain("In Claude on the web, open Settings, then Connectors, then Add custom connector.");
@@ -534,7 +542,7 @@ describe("passkey ceremony context", () => {
     expect(settings).toContain("It then works in the Claude phone app too.");
     expect(settings).toContain("Claude remote connector (Librarian)");
     expect(settings).toContain("Reads only");
-    expect(settings).toContain("Claude Code or Codex on your computer is connected separately and isn&#x27;t listed here.");
+    expect(settings).toContain("Claude Code and Codex on your computer use a separate connection.");
     expect(settings).not.toContain("brain_remember");
     expect(settings).toContain("Your installer also holds a recovery key. At handoff, ask them to replace it and tell you where the new one is kept.");
     expect(settings).not.toContain("Display-currency conversion and fiscal-year grouping");
@@ -569,38 +577,34 @@ describe("passkey ceremony context", () => {
     );
 
     expect(loading).toContain("Checking your banks…");
-    expect(unavailable).toContain("cannot say whether a bank is linked");
-    expect(unavailable).toContain("not the same as no bank");
-    expect(unavailable).toContain("reload Access");
-    expect(unconfigured).toContain("Bank connections aren&#x27;t set up for this Brain yet. Your installer can turn them on.");
+    expect(unavailable).toContain("We couldn’t check your banks");
+    expect(unavailable).toContain("Your saved records are still available.");
+    expect(unconfigured).toContain("Bank connections need setup");
     expect(unconfigured).not.toContain("Connect a bank");
     expect(configuredEmpty).toContain("Connect a bank");
     expect(configuredEmpty).toContain('href="/app/connect/bank"');
-    expect(rehearsalConfigured).toContain("Bank review and repair are intentionally unavailable");
-    expect(rehearsalConfigured).toContain("no real bank is connected");
+    expect(rehearsalConfigured).toContain("Bank changes are unavailable in this local rehearsal.");
     expect(rehearsalConfigured).not.toContain("Repair unavailable in rehearsal");
     expect(rehearsalConfigured).not.toContain("/app/connect/bank");
     expect(rehearsalConfigured).not.toContain("Repair connection");
   });
 
   it("shows a connection waiting on account owner choices as one plain sentence", () => {
-    const detail = "2 accounts need an owner choice before their transactions can load. Choose who owns each account on the Connect a bank page.";
     const waiting = renderToStaticMarkup(
       <BankConnectionsSection
         readState="ready"
         banks={{
           configured: true,
-          connections: [{ item_ref: "synthetic-bank", institution_label: "Example Bank", status: "connected", status_detail: detail }],
-          needs_attention: [{ item_ref: "synthetic-bank", institution_label: "Example Bank", status: "connected" }],
+          connections: [{ item_ref: "synthetic-bank", institution_label: "Example Bank", status: "connected", accounts_needing_owner: 2 }],
+          needs_attention: [{ item_ref: "synthetic-bank" }],
         }}
         busy={false}
         onDisconnect={() => undefined}
       />,
     );
-    expect(waiting).toContain("2 accounts need an owner choice before their transactions can load.");
-    expect(waiting).toContain("Choose who owns each account on the Connect a bank page.");
-    expect(waiting).toContain("Answers about money are missing anything that has happened here since the last complete bank sync.");
-    expect(waiting).toContain("+ Connect a bank");
+    expect(waiting).toContain("2 accounts need an owner.");
+    expect(waiting).toContain("Choose owners");
+    expect(waiting).toContain("Connect a bank");
     expect(DISCONNECT_BANK_QUESTION).toBe("Disconnect this bank? New transactions stop. Your saved history stays.");
     expect(waiting).not.toContain("page..");
   });

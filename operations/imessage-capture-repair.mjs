@@ -16,6 +16,11 @@ const OPEN = "Open conversations will be added after they go quiet.";
 const UNVERIFIED = "Messages capture has not been verified yet. Messages after the last confirmed capture may be missing.";
 const FDA = "In System Settings > Privacy & Security > Full Disk Access, turn on the switch for the Messages capture helper shown here. I will check capture again.";
 const unresolved = (reason, withheld = 0) => ({ status: "unverified", reason, message: UNVERIFIED, withheld });
+const permissionProblem = (reason, executable) => ({ status: "unverified", reason, withheld: 0,
+  message: "Messages capture needs macOS Full Disk Access for its scheduled Node helper. " +
+    "Open System Settings > Privacy & Security > Full Disk Access and enable the exact helper" +
+    (typeof executable === "string" && !/[\u0000-\u001f\u007f]/u.test(executable) ? `: ${executable}. ` : ". ") +
+    "A Terminal grant does not cover this helper. The next scheduled tick will check capture again." });
 
 function nativeEffects(path, native, lifecycle, sleep, now) {
   const launchctl = native.launchctl ?? ((args) => spawnSync("/bin/launchctl", args, {
@@ -33,16 +38,19 @@ function nativeEffects(path, native, lifecycle, sleep, now) {
     inspect() {
       const status = statusImessageScheduler(path, scheduler);
       if (readDisabledSchedulerLabels(scheduler).has(status.label)) {
-        return { enabled: false, installed: status.installed };
+        return { enabled: false, installed: status.installed,
+          busy: status.installed && (status.running || schedulerLockHeld(status, scheduler)) };
       }
       const busy = status.running || schedulerLockHeld(status, scheduler);
       if (busy) return { enabled: true, busy };
-      const snapshot = captureInstalledSchedulerDefinition(path, { ...scheduler, spec: IMESSAGE_SCHEDULER_SPEC });
+      const snapshot = captureInstalledSchedulerDefinition(path, { ...scheduler, spec: IMESSAGE_SCHEDULER_SPEC, includeRuntime: true });
+      const fullDefinition = snapshot.serialized === renderLaunchAgentPlist(status);
       return {
         enabled: true, loaded: snapshot.wasLoaded, installed: snapshot.exists,
         exact: status.definitionMatches && status.interpreterPresent &&
-          [renderLaunchAgentPlist(status), renderLaunchAgentPlist(status, { registrationOnly: true })].includes(snapshot.serialized),
-        lastExit: status.lastExitCode,
+          [renderLaunchAgentPlist(status), renderLaunchAgentPlist(status, { registrationOnly: true })].includes(snapshot.serialized) &&
+          snapshot.runtime?.runAtLoad === fullDefinition,
+        lastExit: status.lastExitCode, runs: status.runs, settled: status.state === "not running",
       };
     },
     executable: () => plan().nodePath,
@@ -50,17 +58,19 @@ function nativeEffects(path, native, lifecycle, sleep, now) {
     async run({ expectedExecutable } = {}) {
       if (io.fence()) return { reason: "update_recovery_required" };
       const current = io.inspect();
-      if (!(current.enabled && current.loaded && current.exact)) return null;
+      if (!(current.enabled && current.loaded && current.exact) || !Number.isSafeInteger(current.runs)) return null;
       const target = plan();
       if (expectedExecutable && target.nodePath !== expectedExecutable) return null;
       const before = readProof()?.id;
-      if (launchctl(["kickstart", target.service])?.status !== 0) return null;
+      const started = launchctl(["kickstart", "-p", target.service]);
+      const pid = Number(String(started?.stdout ?? "").trim());
+      if (started?.status !== 0 || !Number.isSafeInteger(pid) || pid <= 0) return null;
       const deadline = now() + 5000;
       for (let attempt = 0; attempt < 10 && now() <= deadline; attempt++) {
         const proof = readProof();
-        if (proof?.id && proof.id !== before) {
+        if (proof?.id && proof.id !== before && proof.schedulerPid === pid) {
           const status = io.inspect();
-          if (status.enabled && status.loaded && status.exact &&
+          if (status.enabled && status.loaded && status.exact && status.settled && status.runs > current.runs &&
               status.lastExit === (proof.complete || proof.reason === "backlog_pending" ? 0 : 1) &&
               plan().nodePath === target.nodePath) {
             return { ...proof, executable: target.nodePath };
@@ -120,9 +130,10 @@ export async function repairImessageCapture({ manifestPath, manifest, platform, 
       // is already present. Daily runs supply no action broker.
       const executable = proof.executable ?? io.executable();
       const switched = await ownerAction({ kind: "imessage_full_disk_access", message: FDA, executable });
-      if (switched === "switch_unavailable") return unresolved("full_disk_access_switch_unavailable");
+      if (switched === "switch_unavailable") return permissionProblem("full_disk_access_switch_unavailable", executable);
       if (switched === true) proof = await io.run({ expectedExecutable: executable });
     }
+    if (proof?.reason === "full_disk_access_denied") return permissionProblem(proof.reason, proof.executable ?? io.executable());
     const withheld = Number.isSafeInteger(proof?.withheld) && proof.withheld > 0 ? proof.withheld : 0;
     if (proof?.complete !== true) return unresolved([
       "full_disk_access_denied", "chat_db_missing", "chat_db_unreadable", "history_rewind",
@@ -130,16 +141,45 @@ export async function repairImessageCapture({ manifestPath, manifest, platform, 
     ].includes(proof?.reason) ? proof.reason : "capture_unverified", withheld);
     if (!Number.isSafeInteger(proof.highWater) || proof.highWater < before) return unresolved("history_rewind");
     const after = await io.readWatermark();
-    if (withheld) return unresolved("capture_partial", withheld);
+    if (after !== proof.highWater || after < before) return unresolved("delivery_unverified");
+    if (withheld) return { status: "partial", reason: "capture_partial", withheld,
+      message: "Messages capture is running. Some earlier rows or documents still need review; newer messages continue to be captured." };
+    const historyNote = proof.history && proof.history !== "verified"
+      ? " Earlier history has not been verified; this confirms current capture only." : "";
     // The capture checkpoint includes intentionally skipped rows and saved open conversations.
     if (after === proof.highWater && (after === before || proof.accepted === 0)) {
-      return { status: "quiet", message: proof.open > 0 ? `Messages capture is running. ${OPEN}` : RUNNING };
+      return { status: "quiet", message: (proof.open > 0 ? `Messages capture is running. ${OPEN}` : RUNNING) + historyNote };
     }
     if (after > before && after >= proof.highWater && proof.accepted > 0) {
-      return { status: "delivered", message: proof.open > 0 ? `Messages capture is running again. Completed conversations were added. ${OPEN}` : DELIVERED };
+      return { status: "delivered", message: (proof.open > 0 ? `Messages capture is running again. Completed conversations were added. ${OPEN}` : DELIVERED) + historyNote };
     }
     return unresolved("delivery_unverified");
   } catch (error) {
     return unresolved(error?.code === "brain_lifecycle_recovery_required" ? "update_recovery_required" : "capture_unverified");
+  }
+}
+
+/** The newly installed child can register a missing next tick even when its
+ * older package parent has no post-lease repair hook. This never runs capture
+ * or claims delivery. The scheduled child must obtain its own lifecycle lease. */
+export async function registerImessageCaptureAfterUpdate({ manifestPath, manifest, platform, native,
+  lifecycle, assertOwned = () => {} }, effects = {}) {
+  if (platform !== "darwin" || manifest?.corpora?.imessage?.enabled !== true) return null;
+  const io = { ...nativeEffects(manifestPath, { platform, ...native }, lifecycle, delay, Date.now), ...effects };
+  try {
+    assertOwned();
+    const current = await io.inspect();
+    if (current.enabled === false && current.installed === false) return { status: "paused" };
+    if (current.busy) return { status: "pending", reason: "capture_busy" };
+    if (current.enabled && current.installed && current.loaded && current.exact) return { status: "unchanged" };
+    if (current.enabled !== true && !(current.enabled === false && current.installed === true)) return unresolved("scheduler_unverified");
+    assertOwned();
+    await io.install();
+    assertOwned();
+    const installed = await io.inspect();
+    if (!(installed.enabled && installed.installed && installed.loaded && installed.exact)) return unresolved("scheduler_unverified");
+    return { status: "registered", message: "Messages capture is scheduled. Its next check will run after this update releases the Brain." };
+  } catch {
+    return unresolved("scheduler_unverified");
   }
 }

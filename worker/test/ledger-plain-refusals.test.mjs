@@ -47,7 +47,7 @@ for (const c of cases) test(`plain refusal: ${c.id}`, async t => {
   if (c.reason) assert.equal(body.gaps[0].reason, c.reason);
   if (['ranking-partial', 'ranking-empty'].includes(c.id)) {
     assert.equal(body.ledger ?? null, null);
-    assert.ok(f.calls.every(sql => !/JOIN fin_transactions/.test(sql)), 'no certified account refuses after inventory and before ranks');
+    assert.ok(f.calls.some(sql => /JOIN fin_transactions/.test(sql)), 'the guarded read reaches the unconfirmed or empty ranking decision without certifying a figure');
   }
   if (c.id === 'timezone') assert.ok((await f.ask('How much money came in and went out in September 2026?')).ledger, 'explicit historical alternative answers with the same invalid zone');
   assert.equal(f.first('SELECT total_changes() n').n, before, 'answer cannot write');

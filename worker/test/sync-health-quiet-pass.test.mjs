@@ -21,6 +21,7 @@ const quietKinds = [
   { kind: "drive" }, { kind: "gmail" }, { kind: "imap" },
   { kind: "calendar", provider_check_complete: true },
   { kind: "microsoft", provider_check_complete: true },
+  { kind: "upload", files_seen: 0 }, { kind: "upload", files_seen: 4 },
 ];
 
 async function post(fixture, path, body) {
@@ -112,7 +113,7 @@ const negativeArms = [
   { label: "bounded", kind: "imessage", walk_complete: false },
   { label: "all refused", kind: "gmail", files_seen: 3, docs_refused: 3 },
   { label: "failed", kind: "imessage", docs_failed: 1, expected: "broken" },
-  { label: "export folder", kind: "upload" },
+  { label: "incomplete export folder", kind: "upload", walk_complete: false },
   { label: "calendar without boundary", kind: "calendar" },
   { label: "microsoft without boundary", kind: "microsoft" },
   { label: "unsupported kind", kind: "slack" },

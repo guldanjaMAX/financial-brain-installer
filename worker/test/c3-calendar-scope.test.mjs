@@ -340,6 +340,9 @@ test('C3 restoring calendar, scope, transfer and fallback defects breaks green c
     ['if (!part.ledger && !hasForecast && !part.ownership_scope_empty && !coverageRefusal && !decision.comparison && !decision.scopePlan)', 'if (!part.ledger && !hasForecast)'],
   ]);
   f.raw("UPDATE fin_account_coverage SET covered_from='2026-10-01'");
+  // Exercise the no-observation fallback decision. Saved prior-quarter rows
+  // now answer provisionally and correctly bypass the old fallback defect.
+  f.raw("DELETE FROM fin_transactions WHERE posted_on<'2026-10-01'");
   const comparisonQ = 'Compare money in this quarter versus last quarter';
   const good = await ask(f,comparisonQ,raw(intent('totals'),intent('totals')));
   const bad = await ask(f,comparisonQ,raw(intent('totals'),intent('totals')),oldFallback.api.withLedgerAnswer);

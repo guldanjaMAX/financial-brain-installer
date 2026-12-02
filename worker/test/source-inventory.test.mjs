@@ -1104,13 +1104,17 @@ for (const arm of [
       console.log(JSON.stringify({probe:arm.name,batches:seen.batches,outcome:receipt.latest_run.outcome,advanced:receipt.last_successful_run_at===after}));
       assert.equal(receipt.last_successful_run_at,arm.advances?after:before,
         'zero accepted/unchanged documents must not advance success');
-      assert.equal(receipt.last_ingest_receipt_at, arm.advances ? after : before);
+      const quietFolder = arm.name === 'empty-measured';
+      assert.equal(receipt.last_ingest_receipt_at, arm.advances || quietFolder ? after : before,
+        'a completed quiet folder advances its check, while accepted-work history stays unchanged');
+      assert.equal(receipt.last_check_at, arm.advances || quietFolder ? after : before);
       assert.equal(receipt.latest_run.outcome, arm.failed ? 'failed' : arm.advances
         ? (arm.refused ? 'partial' : 'completed') : arm.refused ? 'refused' : 'empty');
       assert.equal(receipt.latest_run.docs_added, arm.added);
       assert.equal(receipt.latest_run.docs_unchanged, arm.unchanged || 0);
       if (!arm.advances) {
-        assert.equal(source.freshness.coverage.history.state, 'needs_attention');
+        assert.equal(source.freshness.coverage.history.state, quietFolder ? 'complete' : 'needs_attention',
+          'a quiet check preserves the prior complete sweep without creating a new one');
         assert.equal(source.freshness.coverage.counts.accepted, arm.added + (arm.unchanged || 0));
       }
       assert.equal(receipt.complete_history_through, arm.advances && !arm.refused ? after : before);
@@ -1119,13 +1123,14 @@ for (const arm of [
       db.prepare("UPDATE sources SET expected_refresh_seconds=86400 WHERE name='folder'").run();
       const counts = await sourceFreshnessCounts(env, { now: Date.parse('2026-10-07T12:00:00.000Z') });
       assert.equal(counts.total, 1, 'public freshness reached the registered source');
-      assert.equal(counts.stale, arm.advances ? 0 : 1);
+      assert.equal(counts.stale, arm.advances || quietFolder ? 0 : 1);
       const detail = await freshnessReport(env, { now: Date.parse('2026-10-07T12:00:00.000Z') });
-      assert.equal(detail.sources[0].state, arm.failed ? 'broken' : arm.advances ? 'ok' : 'review');
-      const daily = dailyFreshnessRows({ sources: [{ key: 'folder' }] }, { sources: [source] });
+      assert.equal(detail.sources[0].state, arm.failed ? 'broken' : arm.advances || quietFolder ? 'ok' : 'review');
+      const daily = dailyFreshnessRows({ sources: [{ key: 'folder' }] },
+        { sources: [source], as_of: '2026-10-07T12:00:00.000Z' });
       assert.equal(daily.length, 1);
-      assert.equal(daily[0].last_run_outcome, receipt.latest_run.outcome);
-      assert.equal(daily[0].current_state, arm.failed ? 'broken' : arm.advances ? 'manual' : 'review');
+      assert.equal(daily[0].last_run_outcome, quietFolder ? 'no_change' : receipt.latest_run.outcome);
+      assert.equal(daily[0].current_state, arm.failed ? 'broken' : quietFolder ? 'checked' : arm.advances ? 'manual' : 'review');
     } finally {db.close();}
   });
 }

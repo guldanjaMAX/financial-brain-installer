@@ -519,15 +519,33 @@ test("EA-R5 supported spend intents fail closed whenever the ledger cannot answe
       f.documentAnswer = "$9,999.99 from unrelated document text";
       const refused = await f.ask(refusalArm.question(intent));
 
-      assert.equal(refused.body.ledger, undefined);
-      assert.equal(refused.body.answer, null);
       assert.equal(refused.body.gaps?.[0]?.reason, refusalArm.reason,
         `${refusalArm.label} account decision reached`);
       assert.equal(f.fallbackCalls, 0, "document callback stayed closed");
       assert.ok(reachedAccounts(refused), `${refusalArm.label} reached account inventory`);
-      assert.equal(reachedTransactions(refused), false);
-      assert.doesNotMatch(JSON.stringify(refused.body), /\$\d/,
-        "a document-derived currency figure cannot cross the refusal boundary");
+      if (refusalArm.label === 'all accounts uncovered') {
+        assert.ok(reachedTransactions(refused),'same-scope saved observations are actually read');
+        assert.equal(refused.body.ledger.kind,intent.kind);
+        assert.equal(refused.body.ledger.total_minor,intent.total);
+        if (intent.matchBasis) {
+          assert.equal(refused.body.ledger.match_basis,intent.matchBasis);
+          assert.equal(refused.body.ledger.exact_subtotal_minor,intent.exactSubtotal);
+          assert.equal(refused.body.ledger.possible_subtotal_minor,intent.possibleSubtotal);
+        }
+        assert.equal(refused.body.ledger.complete,false);
+        assert.equal(refused.body.ledger.complete_total_minor,null);
+        assert.equal(refused.body.ledger.amount_basis,'observed_records');
+        assert.equal(refused.body.evidence_gate.complete,false);
+        assert.ok(refused.body.citations.length);
+        assert.match(refused.body.answer,/Complete gross history is unverified/);
+        assert.doesNotMatch(refused.body.answer,/9,999\.99/,'unrelated document cents stay excluded');
+      } else {
+        assert.equal(refused.body.ledger, undefined);
+        assert.equal(refused.body.answer, null);
+        assert.equal(reachedTransactions(refused), false);
+        assert.doesNotMatch(JSON.stringify(refused.body), /\$\d/,
+          "a document-derived currency figure cannot cross the refusal boundary");
+      }
       assert.equal(f.modelCalls(), 0);
     });
 
@@ -726,12 +744,23 @@ for (const oracle of EXPENSE_COVERAGE_ORACLE) test(`EA-R2 coverage oracle ${orac
     : "What are my expenses this month?";
   const result = await f.ask(question);
   if (oracle.coverage === "zero") {
-    assert.equal(result.body.ledger, undefined);
-    assert.equal(result.body.answer, null);
     assert.equal(result.body.gaps?.[0]?.reason, "period_outside_coverage");
-    assert.equal(f.fallbackCalls, 0, "oracle refusal stayed closed to document fallback");
-    assert.ok(reachedAccounts(result), "oracle zero control reached account inventory");
-    assert.equal(reachedTransactions(result), false);
+    assert.equal(f.fallbackCalls, 0, "oracle stays closed to document fallback");
+    assert.ok(reachedAccounts(result), "oracle uncovered control reached account inventory");
+    assert.ok(reachedTransactions(result),'uncovered observations reach actual transaction SQL');
+    const observed = oracle.uncovered.reduce((sum,[,amount]) => sum+amount,0);
+    assert.equal(observed,5000,'independent observed witness');
+    assert.equal(result.body.ledger.total_minor,observed);
+    assert.equal(result.body.ledger.row_count,2);
+    assert.equal(result.body.ledger.complete,false);
+    assert.equal(result.body.ledger.complete_total_minor,null);
+    assert.equal(result.body.ledger.amount_basis,'observed_records');
+    assert.equal(result.body.evidence_gate.complete,false);
+    assert.equal(result.body.ledger.coverage.covered_account_count,0);
+    assert.equal(result.body.ledger.coverage.omitted_account_count,2);
+    // The separate possible transfer keeps its source receipt as uncertainty.
+    exactCitationRows(f,result.body,transactions.filter(row=>row.direction==='outflow'),accounts);
+    assert.match(result.body.answer,/Complete gross history is unverified/);
   } else {
     assert.ok(reachedTransactions(result), "oracle figure decision reached transaction SQL");
     assert.equal(result.body.ledger?.total_minor, oracle.total);

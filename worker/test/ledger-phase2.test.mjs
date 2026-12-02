@@ -93,10 +93,18 @@ for (const [question, kind, seed] of [
     const outside = await f.ask(question);
     assert.equal(outside.gaps[0]?.reason, "period_outside_coverage");
     assert.ok(f.seen.sql.slice(readCount).some(sql => /FROM fin_accounts/.test(sql)), "coverage decision reached");
-    // 0.4.28 category coverage fallback retains its observed reading, below High.
-    if(kind==='category' && question.includes('spend on')) {
+    // Positive saved observations survive missing history; absence remains unproved.
+    if(kind==='largest' || kind==='recurring' || kind==='merchant' && question.includes('spend at') ||
+      kind==='category' && question.includes('spend on')) {
       assert.equal(outside.ledger.kind,kind); assert.equal(outside.ledger.complete,false);
       assert.equal(finalizeOwnerLedgerAnswer(outside).confidence.percent,0); assert.ok(outside.answer.length);
+      assert.ok(f.seen.sql.slice(readCount).some(sql=>/JOIN fin_transactions/.test(sql)),'saved observations are actually read');
+      if(kind==='largest')assert.deepEqual(outside.ledger.lead_rows.map(row=>row.amount_minor),[12001]);
+      if(kind==='recurring')assert.equal(outside.ledger.monthly_total_minor,12001);
+      if(kind==='merchant') {assert.equal(outside.ledger.total_minor,null);assert.equal(outside.ledger.partial_subtotal_minor,12001);}
+      if(kind==='category') {assert.equal(outside.ledger.total_minor,null);assert.equal(outside.ledger.observed_subtotal_minor,12001);assert.equal(outside.ledger.complete_total_minor,null);assert.equal(outside.ledger.amount_basis,'observed_lower_bound');}
+      assert.ok(outside.citations.length>0 && outside.citations.every(c=>c.amount_minor===12001));
+      assert.equal(outside.evidence_gate.complete,false);
     } else assert.equal(outside.ledger, undefined);
   });
 }

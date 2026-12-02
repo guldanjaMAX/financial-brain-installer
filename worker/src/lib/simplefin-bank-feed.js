@@ -1,9 +1,10 @@
-import { bankAttemptStatement, bankSuccessStatement, bankErrorStatement, bankHealthMap, reconcileBankFeedHealth } from './bank-feed-health.js';
+import { BANK_SYNC_SECONDS, bankAttemptStatement, bankSuccessStatement, bankErrorStatement, bankHealthMap, reconcileBankFeedHealth } from './bank-feed-health.js';
 import { accountKindReviewSql, applyAccountKindReview } from "./fin-account-kinds.js";
 import { balanceRoleFor, prepareBankExportImport } from "./fin-import.js";
 import { FINANCIAL_CURRENCY_EXPONENTS } from "./financial-money.js";
 import { SIMPLEFIN_EXACT_MINOR_MARK } from "./simplefin-minor-unit-evidence.js";
 import { SIMPLEFIN_POSTED_HISTORY_REVISION } from "./bank-feed-profiles.js";
+import { bankConnectionRef } from "./bank-connection-ref.js";
 import { simpleFinCoverageStatements, simpleFinCoverageSummaryStatement } from "./simplefin-ledger.js";
 import { simpleFinTransactionInventory, simpleFinRestoreStatements, simpleFinReconciliationPlan, simpleFinPromotionIntent } from "./simplefin-reconciliation.js";
 import {
@@ -1159,22 +1160,28 @@ export async function runSimpleFinMaintenance(env, {
   maxItems = 3,
   maxRequestsPerItem = DEFAULT_REQUESTS_PER_RUN,
   daily = false,
+  scheduled = false,
 } = {}) {
   const { tenantId } = tenantReference(env);
   const stamp = stampOf(now);
   if (env.VECTOR_DRAIN_MODE==='paused-for-upgrade') return {provider:PROVIDER,ran:0,items:[],paused:true};
   await reconcileBankFeedHealth(env,stamp);
+  // The shared Worker timer can tick every minute. Its daily safety net must
+  // not bypass tomorrow's due time every fifteen minutes after a healthy pull.
+  // Missing/stale success still gets the bounded retry; errors keep backoff.
   const connections = rowsOf(await env.DB.prepare(
     `SELECT c.*,i.access_ciphertext,i.access_iv,i.key_version,i.status,i.last_synced_at,h.last_successful_sync_at
        FROM simplefin_connections c
        JOIN bank_feed_items i ON i.tenant_id=c.tenant_id AND i.item_ref=c.item_ref
       LEFT JOIN bank_feed_health h ON h.tenant_id=i.tenant_id AND h.item_ref=i.item_ref
       WHERE c.tenant_id=?1 AND (c.next_pull_at<=?2 OR (?4 AND i.status='connected' AND h.last_error_code IS NULL
-        AND (h.last_attempt_at IS NULL OR h.last_attempt_at<=?5))) AND i.removed_at IS NULL
+        AND (h.last_attempt_at IS NULL OR h.last_attempt_at<=?5)
+        AND (?6=0 OR h.last_successful_sync_at IS NULL OR h.last_successful_sync_at<=?7))) AND i.removed_at IS NULL
         AND i.status IN ('connected','error')
       ORDER BY c.next_pull_at,c.item_ref LIMIT ?3`,
   ).bind(tenantId, stamp, Math.max(1, Math.min(Number(maxItems) || 1, 3)),daily ? 1:0,
-    new Date(Date.parse(stamp)-15*60_000).toISOString()).all());
+    new Date(Date.parse(stamp)-15*60_000).toISOString(), scheduled ? 1 : 0,
+    new Date(Date.parse(stamp)-BANK_SYNC_SECONDS*1_000).toISOString()).all());
   const report = [];
   for (const connection of connections) {
     const pulls = [];
@@ -1239,7 +1246,7 @@ export async function runSimpleFinMaintenance(env, {
 export async function simpleFinOwnerAccountStatus(env) {
   const { tenantId } = tenantReference(env);
   const accounts = rowsOf(await env.DB.prepare(
-    `SELECT a.account_ref,a.account_label,a.institution_label,a.currency,a.entity_slug,
+    `SELECT a.account_ref,a.item_ref,a.account_label,a.institution_label,a.currency,a.entity_slug,
             e.display_label,e.legal_name,f.account_slug,f.account_kind,f.balance_role,
             ${accountKindReviewSql('f')} AS account_kind_review_json,c.coverage_status,c.covered_from,c.covered_to
        FROM simplefin_account_assignments a
@@ -1251,8 +1258,9 @@ export async function simpleFinOwnerAccountStatus(env) {
        LEFT JOIN fin_account_coverage c ON c.tenant_id=f.tenant_id AND c.account_slug=f.account_slug AND c.superseded_by_id IS NULL
       WHERE a.tenant_id=? ORDER BY a.institution_label,a.account_label,a.account_ref`,
   ).bind(tenantId).all());
-  const shaped = accounts.map(applyAccountKindReview).map((row) => ({
+  const shaped = await Promise.all(accounts.map(applyAccountKindReview).map(async (row) => ({
     account_ref: row.account_ref,
+    connection_ref: await bankConnectionRef(tenantId, row.item_ref),
     masked_identifier: row.account_label || "Bank account",
     institution_label: row.institution_label || "SimpleFIN Bridge",
     currency: row.currency,
@@ -1265,7 +1273,7 @@ export async function simpleFinOwnerAccountStatus(env) {
       entity_slug: row.entity_slug,
       entity_label: row.display_label || row.legal_name,
     } : { state: "required" },
-  }));
+  })));
   const missing = shaped.filter((row) => row.assignment.state !== "assigned").length;
   return {
     provider: PROVIDER,
@@ -1332,7 +1340,9 @@ export async function simpleFinFeedStatus(env, {now=null}={}) {
             c.backfill_next,c.backfill_end,c.next_pull_at,c.request_day,c.requests_today,
             c.last_errlist_json,c.last_pull_partial,
             (SELECT COUNT(*) FROM simplefin_account_assignments a
-              WHERE a.tenant_id=i.tenant_id AND a.item_ref=i.item_ref AND a.entity_slug IS NULL)
+               LEFT JOIN fin_entities e ON e.tenant_id=a.tenant_id AND e.entity_slug=a.entity_slug
+                AND e.superseded_by_id IS NULL AND e.status='active' AND e.relationship='owned'
+              WHERE a.tenant_id=i.tenant_id AND a.item_ref=i.item_ref AND e.entity_slug IS NULL)
               AS accounts_needing_owner
        FROM bank_feed_items i
        JOIN simplefin_connections c ON c.tenant_id=i.tenant_id AND c.item_ref=i.item_ref
@@ -1438,7 +1448,7 @@ export function simpleFinConnectPageHtml(_config, { ownerEntityCount = null } = 
 <section class="panel"><h2>3. Review account types and bank dates</h2>
 <p>After assigning every account, confirm its type below. Then compare the full transaction list in your bank for the dates you want to ask about, including transfers and repayments. Matching balances alone is not enough. SimpleFIN supplies a subset and cannot certify complete history.</p><div id="reviews"></div><p id="review-status" role="status" aria-live="polite"></p></section>
 <section class="panel"><h2>Connection status</h2><div id="connections" aria-live="polite">Checking status…</div></section>
-<p><a href="/app">Back to your Brain</a></p>
+<p><a href="/app?view=banks">Back to Banks</a></p>
 <script>
 const byId=(id)=>document.getElementById(id);const headers={"Content-Type":"application/json","X-Brain-App":"1"};
 async function request(path,init){const response=await fetch(path,{credentials:"same-origin",...init,headers});const body=await response.json().catch(()=>({}));if(!response.ok){const error=new Error(body.code||"This step did not finish.");error.code=body.code;throw error}return body}

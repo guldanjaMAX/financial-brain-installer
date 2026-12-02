@@ -139,7 +139,7 @@ for (const scoped of [false, true]) {
           // Incomplete owner results lead with the repair action instead of a
           // provisional wall. Completed contracts still use the order above.
           expect(text).toContain('Try again');
-          expect(text).toContain('Code: coverage_incomplete');
+          expect(text).not.toContain('Code: coverage_incomplete');
           expect(text.split(expected)).toHaveLength(2);
           // CONF-HIDE-1117: no score for the owner; the plain note follows the
           // action and the internal score stays Low.

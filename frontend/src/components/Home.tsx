@@ -14,7 +14,21 @@ import {
   Attention, Badge, Chip, Critical, NextStep, Note, Row, Section, TruthNote,
 } from "./ui";
 import { FinanceScopeBar, useFinanceScope, type EntityScopeState } from "./FinanceScope";
+import { Banks } from "./Settings";
 import { OwnerActivity } from "./OwnerActivity";
+
+const homeAvailability: Record<BrainPhase, string> = {
+  unreachable: "We could not check your Brain's availability.",
+  paused: "You can ask questions while your Brain finishes updating.",
+  unknown: "We could not check whether your Brain can take new files.",
+  empty: "Your Brain is waiting for its first records.",
+  coverage_unknown: "Your Brain has saved records. We could not check every source.",
+  preparing: "Your first records are still being prepared.",
+  indexing: "You can ask questions while more records become searchable.",
+  problems: "Some records need your attention.",
+  backfilling: "You can ask questions while older records are still loading.",
+  ready: "Your Brain is available.",
+};
 
 const FIN_SECTIONS = [
   "accounts", "documents", "deadlines", "exceptions", "reconciliations", "obligations", "cash",
@@ -35,14 +49,14 @@ const FIN_LABELS: Record<string, string> = {
  * gaps. It never promotes installer commands into owner actions, and it does
  * not claim a ranked action list because the ledger has no common consequence
  * score, snooze state, or owner model across every collection. */
-export type HomeDestination = "year" | "review";
+export type HomeDestination = "year" | "review" | "setup" | "ask" | "banks" | "sources";
 
 export function needsFirstFinancialEntity(entityScopeState: EntityScopeState, entities: FinEntity[]): boolean {
   return entityScopeState === "required" && !entities.some((entity) => !entity.counterparty);
 }
 
-export function Home({ onNavigate }: { onNavigate?: (destination: HomeDestination) => void } = {}) {
-  const { scope, entities, activeLabel, entityScopeState } = useFinanceScope();
+export function Home({ onNavigate, everyday = false }: { onNavigate?: (destination: HomeDestination) => void; everyday?: boolean } = {}) {
+  const { scope, entities, activeLabel, entityScopeState, scopeChoiceMade } = useFinanceScope();
   const [status, setStatus] = useState<SystemStatus | null>(null);
   const [systemLoaded, setSystemLoaded] = useState(false);
   const [finance, setFinance] = useState<FinSnapshot | null>(null);
@@ -60,6 +74,7 @@ export function Home({ onNavigate }: { onNavigate?: (destination: HomeDestinatio
   }, []);
 
   useEffect(() => {
+    if (everyday && !scopeChoiceMade && ["checking", "required"].includes(entityScopeState)) return;
     let current = true;
     setFinanceBusy(true);
     setFinanceLoaded(false);
@@ -81,7 +96,7 @@ export function Home({ onNavigate }: { onNavigate?: (destination: HomeDestinatio
       if (current) setFinanceBusy(false);
     });
     return () => { current = false; };
-  }, [scope]);
+  }, [scope, everyday, entityScopeState, scopeChoiceMade]);
 
   const phase = derivePhase(status);
   const unavailable = finance?.sections_unavailable || [];
@@ -89,24 +104,24 @@ export function Home({ onNavigate }: { onNavigate?: (destination: HomeDestinatio
   const needsFirstEntity = needsFirstFinancialEntity(entityScopeState, entities);
 
   return (
-    <div aria-busy={!systemLoaded || financeBusy}>
-      {!needsFirstEntity && <FinanceScopeBar />}
+    <div aria-busy={!systemLoaded || financeBusy} className={everyday ? "mx-auto max-w-[42.5rem]" : undefined}>
+      {!everyday && !needsFirstEntity && <FinanceScopeBar />}
       <header className="max-w-3xl">
-        <p className="eyebrow">Owner view</p>
-        <h1 className="page-title">What deserves your attention</h1>
+        <p className="eyebrow">{everyday ? "Your Brain" : "Owner view"}</p>
+        <h1 className="page-title">{everyday ? "A little clarity. A lot less work." : "What deserves your attention"}</h1>
         <p className="page-intro">
-          {needsFirstEntity
+          {everyday ? "Your banks, paperwork and answers, together in one place." : needsFirstEntity
             ? "Start by listing one part of your finances."
             : <>Current records, visible gaps, and the evidence behind each answer for {activeLabel}.</>}
         </p>
       </header>
 
-      {needsFirstEntity && (
-        <FirstFinancialEntityPrompt onStart={onNavigate ? () => onNavigate("review") : undefined} />
+      {!everyday && needsFirstEntity && (
+        <FirstFinancialEntityPrompt onStart={onNavigate ? () => onNavigate("setup") : undefined} />
       )}
 
       <div className="mt-6 max-w-3xl">
-        {systemLoaded ? (
+        {everyday ? <p role="status" className="text-ink-soft">{systemLoaded ? homeAvailability[phase] : "Checking what is available..."}</p> : systemLoaded ? (
           <PhaseNotice phase={phase} status={status} />
         ) : (
           <TruthNote>Reading the current brain and source status.</TruthNote>
@@ -121,7 +136,7 @@ export function Home({ onNavigate }: { onNavigate?: (destination: HomeDestinatio
       {finance && !finance.ledger_installed && (
         <div className="mt-5 max-w-3xl">
           <TruthNote>
-            No financial records have been loaded into a ledger yet. The brain can still search documents, but it cannot show an owner-ready financial position from them.
+            {everyday ? "Your Brain can search saved documents. No financial records have been added yet." : "No financial records have been loaded into a ledger yet. The brain can still search documents, but it cannot show an owner-ready financial position from them."}
           </TruthNote>
         </div>
       )}
@@ -141,7 +156,7 @@ export function Home({ onNavigate }: { onNavigate?: (destination: HomeDestinatio
         </div>
       )}
 
-      {!needsFirstEntity && (
+      {!everyday && !needsFirstEntity && (
         <div className="mt-7 max-w-3xl">
           <OwnerActivity />
         </div>
@@ -151,23 +166,41 @@ export function Home({ onNavigate }: { onNavigate?: (destination: HomeDestinatio
         <div className="mt-7 grid gap-7 lg:grid-cols-[minmax(0,1.35fr)_minmax(19rem,0.85fr)] lg:items-start">
           <div>
             <AttentionList snapshot={finance} entities={entities} scopeName={activeLabel} onNavigate={onNavigate} />
-            <EntityStanding snapshot={finance} entities={entities} scope={scope} />
+            {!everyday && <EntityStanding snapshot={finance} entities={entities} scope={scope} />}
           </div>
           <div>
-            <Glance snapshot={finance} scopeName={activeLabel} />
+            {!everyday && <Glance snapshot={finance} scopeName={activeLabel} />}
             <Blindspots snapshot={finance} status={status} scopeName={activeLabel} />
           </div>
         </div>
       )}
 
-      {systemLoaded && (
+      {everyday && (
+        <div className="mt-7 space-y-6">
+          {systemLoaded && <>
+            {(!status?.problems || status.problems.length > 0) && <SystemProblems status={status} />}
+            <SourceAlerts status={status} onReview={() => onNavigate?.("sources")} />
+          </>}
+          <Banks summary onReview={() => onNavigate?.("banks")} actionAfterStatus={
+            <section className="my-6 rounded-2xl border border-accent/20 bg-accent-soft p-5 sm:p-7">
+              <h2 className="text-xl font-semibold">Ask your Brain</h2>
+              <p className="mt-2 max-w-xl">Ask your connected assistant about money or paperwork. Try "What did I spend this week?" or "Which records are missing?"</p>
+              <button className="mt-3 rounded-xl bg-accent px-4 text-white" onClick={() => onNavigate?.("ask")}>Ask a question</button>
+            </section>
+          } />
+          {systemLoaded && <SourceCoverage status={status} />}
+          {needsFirstEntity && <FirstFinancialEntityPrompt onStart={() => onNavigate?.("setup")} />}
+        </div>
+      )}
+
+      {!everyday && systemLoaded && (
         <div className="mt-9 grid gap-7 lg:grid-cols-2 lg:items-start [&>section]:mt-0">
           <SystemProblems status={status} />
           <SourceCoverage status={status} />
         </div>
       )}
 
-      {!financeLoaded && <p className="sr-only">Reading current financial records.</p>}
+      {!financeLoaded && financeBusy && <p className="sr-only">Reading current financial records.</p>}
     </div>
   );
 }
@@ -529,6 +562,36 @@ export function SystemProblems({ status }: { status: SystemStatus | null }) {
   );
 }
 
+function SourceAlerts({ status, onReview }: { status: SystemStatus | null; onReview: () => void }) {
+  const sources = status?.sources?.filter((source) =>
+    sourceIssueLabel(source.state) || ["stale", "unavailable"].includes(source.coverage?.live_updates.state || ""));
+  if (!sources?.length) return null;
+  return <div className="space-y-2">{sources.map((source, index) =>
+    <Attention key={index}>
+      <strong>{source.label} needs a look.</strong>{" "}
+      {source.reason || "Newer records could not be confirmed. You can still ask about saved records."}
+      <button className="block text-accent underline" onClick={onReview}>Review source</button>
+    </Attention>
+  )}</div>;
+}
+
+export function SourcesStatus() {
+  const [status, setStatus] = useState<SystemStatus | null | undefined>(undefined);
+  useEffect(() => {
+    let current = true;
+    api<SystemStatus>("/api/app/system")
+      .then((next) => { if (current) setStatus(next); })
+      .catch(() => { if (current) setStatus(null); });
+    return () => { current = false; };
+  }, []);
+  return (
+    <div className="mb-8">
+      <h1 className="page-title">Sources</h1>
+      {status === undefined ? <p role="status">Checking your sources...</p> : <SourceCoverage status={status} />}
+    </div>
+  );
+}
+
 function SourceCoverage({ status }: { status: SystemStatus | null }) {
   return (
     <Section title="What it has read" blurb="Where the brain's knowledge comes from and how current each source is.">
@@ -544,7 +607,7 @@ function SourceCoverage({ status }: { status: SystemStatus | null }) {
             <span className="text-[14.5px] font-medium">{source.label}</span>
             <span className="block text-[13px] text-ink-soft mt-0.5">
               {source.documents.toLocaleString()} {source.documents === 1 ? "document" : "documents"}
-              {source.days_since_ingest !== null && ` · read ${dayPhrase(source.days_since_ingest)}`}
+              {typeof source.days_since_ingest === "number" && ` · read ${dayPhrase(source.days_since_ingest)}`}
             </span>
             <span className={`block mt-1 text-[12.5px] ${COVERAGE_TONE_CLASS[zone.tone]}`}>
               {zone.text}

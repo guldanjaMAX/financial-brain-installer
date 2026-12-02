@@ -244,9 +244,13 @@ test("a quiet Drive command retains removal review when policy invalidates accep
       [uid]: { id: "outside", reason: "current_database_unconfirmed" },
     };
     let readbacks = 0;
+    let inventories = 0;
     const result = await driveIncrementalCommand({
       ...h.args, policyFingerprint: fingerprint === "old" ? "old" : "new",
-      flags: {}, now: () => 0, receipt: async () => {}, write: () => {}, display: String,
+      flags: fingerprint === 'absent' ? {limit:1} : {}, now: () => 0, receipt: async () => {}, write: () => {}, display: String,
+      readStoredFamilies: async () => {inventories++;return new Set();},
+      readStoredPage: async () => ({families:new Set(),nextCursor:null}),
+      drive:{...h.args.drive,listFolderPage:async()=>({files:[],nextToken:null})},
       base: "https://fixture.invalid",
       request: async (url, options) => {
         assert.equal(new URL(url).pathname, "/api/admin/brain/ingest-part-proof");
@@ -257,7 +261,9 @@ test("a quiet Drive command retains removal review when policy invalidates accep
       },
     });
     assert.equal(readbacks, fingerprint === "old" ? 2 : Number(hasProof));
-    assert.deepEqual(h.reads, [...(invalidated ? ["outside", "elsewhere"] : []), "changes", "watched", "also-watched"]);
+    assert.deepEqual(h.reads, [...(invalidated ? ["outside", "elsewhere"] : []), "changes", ...(fingerprint === 'absent' ? ['watched'] : []), "watched", "also-watched"],
+      'the saved feed is checked before an additive repair reads a folder');
+    assert.equal(inventories,Number(fingerprint === 'absent'),'only a proved absent family may lose its decision');
     assert.equal(h.state.done[uid], fingerprint === "old" ? "accepted" : undefined);
     assert.equal(Boolean(h.state.drive_accepted_parts?.[uid]), fingerprint === "old");
     assert.equal(Boolean(h.state.drive_restore_pending[uid]), invalidated);
@@ -277,6 +283,8 @@ for (const [label, parents] of Object.entries({
       { accepted: retained === "revision" ? { [uid]: "accepted" } : {} });
     if (retained === "parts") h.state.drive_accepted_parts = { [uid]: { revision: "accepted" } };
     h.state.drive_pending_removals = { [uid]: { id: "outside", reason: "left_configured_roots" } };
+    let inventories=0;
+    h.args.readStoredFamilies=async()=>{inventories++;return new Set();};
     const result = await settle(h);
     assert.equal(h.reads.filter(id => id === "outside").length,
       Number(retained !== "neither" || parents === undefined), "retained copies and omitted parents require current metadata");
@@ -285,11 +293,13 @@ for (const [label, parents] of Object.entries({
     assert.deepEqual(h.written, [["healthy", "Watched"]]);
     assert.equal(h.state.drive_pending_removals[uid]?.reason,
       retained === "neither" ? undefined : "left_configured_roots");
-    assert.equal(result.complete, retained === "neither");
+    assert.equal(inventories,Number(retained === 'neither'),'absence was checked against the synthetic Brain inventory');
+    assert.equal(result.complete,false,'a real hold or the queued additions repair still needs completion');
+    if(retained === 'neither'){assert.equal(result.more_history,true);assert.ok(h.state.drive_repair);}
   }
 });
 
-test("a quiet page reconciles carried outside decisions and preserves other review reasons", async () => {
+test("a quiet page reconciles every proved unheld decision and preserves the accepted family", async () => {
   const uid = "drive:outside";
   const h = fixture(null, [], { accepted: {} });
   h.state.sync_token = "after";
@@ -300,14 +310,17 @@ test("a quiet page reconciles carried outside decisions and preserves other revi
   };
   h.state.drive_accepted_parts = { "drive:retained": { revision: "accepted" } };
   h.state.skipped = { [uid]: "outside the watched folders" };
+  const inventories=[];
+  h.args.readStoredFamilies=async uids=>{inventories.push(uids);return new Set();};
   const result = await settle(h);
   assert.deepEqual(h.reads, ["changes", "watched", "also-watched"], "quiet terminal page and its root check reached");
   assert.deepEqual(h.saves.at(-1).drive_pending_removals, {
     "drive:retained": { id: "retained", reason: "left_configured_roots" },
-    "drive:removed": { id: "removed", reason: "removed_or_access_lost" },
   });
+  assert.deepEqual(inventories,[[uid,'drive:removed']],'both unheld reasons reached the exact inventory decision');
   assert.equal(h.state.skipped[uid], "outside the watched folders");
-  assert.equal(result.pending_removals, 2);
+  assert.equal(result.pending_removals, 1);
+  assert.ok(h.state.drive_repair,'settled orphan bookkeeping schedules the additions audit');
 });
 
 for (const [label, parents] of [

@@ -993,7 +993,7 @@ Say “I’ll run a read-only check and prepare a short help note for you to rev
 
 Use the owner's selected support email or show “Where should the team reply?” Text only: “Add the email address where you’d like the team to reply, then review the note before sending.” Offer “Anything you’d like to add? Please keep it brief and leave out private details.” Use only owner-authored text.
 
-Run `brain support --send --prepare` with UTF-8 stdin JSON (`reply_to`, optional `note`). Add `--diagnosis-failed` if doctor could not finish. An empty journal is fine. Show the plain-text review. Keep path and digest internal.
+`brain support --send --prepare --manifest <manifest>`: UTF-8 JSON stdin (`reply_to`, optional `note`); Gmail set-aside count/codes; journal optional. `--diagnosis-failed` only if interrupted. Show text review; hide path/digest.
 
 Ask “Send this to the Financial Brain team?” once with “Send” and “Keep on this computer”. Only an explicit yes to that preview permits `brain support --send --approved-preview <local-file> --expect-sha <digest>`. The CLI asks no second question. For No, silence or cancel say “Kept on this computer. Nothing was sent.” Changed or expired means fresh review and consent.
 

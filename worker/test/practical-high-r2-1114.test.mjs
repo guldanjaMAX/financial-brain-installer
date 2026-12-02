@@ -10,8 +10,12 @@ async function query(f,field,measure){return queryMoney(f.env,{sql:sql(field),..
 test('complete manual posted receipts use the same declared selection through null-safe category filters',async t=>{
  const f=book(t);f.row('receipt','operating',500000,{payee:'Customer',category:'CLIENT_INCOME'});
  const r=await query(f,'income_minor','net_receipts');assert.equal(r.rows[0].cents,500000);assert.ok(r.confidence.percent>=90,r.confidence_text);
- f.row('outside','operating',900000,{day:'2026-09-30',pending:1});f.row('removed','operating',900000,{day:'2026-10-10'});f.run("UPDATE fin_transactions SET removed_at='2026-10-11',removal_reason='removed' WHERE txn_uid='removed'");
- const again=await query(f,'income_minor','net_receipts');assert.equal(again.rows[0].cents,500000);assert.equal(again.confidence.percent,r.confidence.percent);assert.ok(f.calls.length>0);
+ f.row('outside','operating',900000,{day:'2026-09-30',pending:1});
+ const outside=await query(f,'income_minor','net_receipts');assert.equal(outside.rows[0].cents,500000);assert.equal(outside.confidence.percent,r.confidence.percent,'outside-period pending evidence does not change the declared selection');
+ f.row('removed','operating',900000,{day:'2026-10-10'});f.run("UPDATE fin_transactions SET removed_at='2026-10-11',removal_reason='removed' WHERE txn_uid='removed'");
+ assert.equal(f.db.prepare("SELECT count(*) AS n FROM fin_transactions WHERE txn_uid='removed' AND removed_at IS NOT NULL").get().n,1);
+ const before=f.calls.length;
+ const again=await query(f,'income_minor','net_receipts');assert.equal(again.rows[0].cents,500000);assert.equal(again.confidence.percent,60,'excluded in-period source dollars require reconciliation before High');assert.ok(again.confidence.reasons.includes('Account 1111: $9,000.00 inflow and $0.00 outflow excluded (removed) from 2026-10-10 through 2026-10-10.'));assert.ok(f.calls.length>before,'actual selected read reaches the lifecycle qualification');
 });
 test('a named expense category ignores other categories and keeps uncertain selected rows below High',async t=>{
  const f=book(t);f.row('ad','operating',50000,{direction:'outflow',payee:'Ad vendor',category:'ADVERTISING'});f.row('deposit','operating',600000,{memo:'Refundable bond'});

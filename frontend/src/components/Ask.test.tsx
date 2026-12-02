@@ -411,7 +411,7 @@ describe("calm Explore presentation", () => {
         const article = html.match(/<article\b[^>]*>([\s\S]*?)<\/article>/);
         expect(article, "real answer article rendered").not.toBeNull();
         const { visible, closed } = sections(article![1]);
-        expect(visible, "recovery branch reached").toContain(`Code: ${status}`);
+        expect(visible, "technical code stays hidden").not.toContain(`Code: ${status}`);
         expect(visible).toContain("Try again");
         const action = renderToStaticMarkup(<>{nextActionText(answer)}</>);
         expect(visible).toContain(action);
@@ -451,7 +451,7 @@ describe("calm Explore presentation", () => {
       confidence: { percent: 99, band: "High" },
     } as Answer;
     const { visible, closed } = sections(ownerView(answer));
-    expect(visible, "recovery branch reached").toContain("Code: coverage_incomplete");
+    expect(visible, "technical code stays hidden").not.toContain("Code: coverage_incomplete");
     expect(visible).toContain("The recorded fee is $42 for October 2026.");
     expect(visible).toContain("Likely relevant: As of 2026-10-31");
     plainLow(visible, answer);
@@ -460,14 +460,14 @@ describe("calm Explore presentation", () => {
     expect(closed).toContain("How to check:");
   });
 
-  it("offers the reviewed outage action and retry with a separate code, with the provisional wall collapsed", () => {
+  it("offers the reviewed outage action and retry with the provisional wall collapsed", () => {
     const answer = { ...ownerThinkResponse("empty"), status: "search_unavailable",
       gaps: [{ type: "search_unavailable" }],
     } as Answer;
     const html = ownerView(answer);
     expect(html).toContain("ask again in a minute");
     expect(html).toContain("Try again");
-    expect(html).toContain("Code: search_unavailable");
+    expect(html).not.toContain("Code: search_unavailable");
     plainLow(html, answer);
     expect(html).not.toContain("resolve: search_unavailable");
     expect(html).not.toContain("Coverage gap: search_unavailable");

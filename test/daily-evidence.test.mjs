@@ -467,7 +467,7 @@ test("provider check validator requires every terminal field independently", () 
     decisions++;
     assert.equal(providerNoChangeCheckAt("calendar", { ...run, [field]: value }), null, field);
   }
-  assert.equal(providerNoChangeCheckAt("upload", run), null);
+  assert.equal(providerNoChangeCheckAt("upload", run), NOW, "a completed empty local folder is a checked source");
   assert.equal(decisions, 16, "all validator decisions and green provider controls ran");
 });
 

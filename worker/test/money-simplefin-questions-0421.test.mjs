@@ -313,8 +313,10 @@ test("SimpleFIN-shaped partial history refuses until the selected account covers
   assert.equal(body.ledger ?? null, null);
   assert.equal(body.citations.length, 0);
   assert.equal(body.gaps[0]?.reason, "period_outside_coverage");
-  assert.equal(fixture.seen.sql.filter(sql => /json_each\(\?1\) m CROSS JOIN fin_transactions/.test(sql)).length, 0,
-    "no transaction ranking runs without a certified selected account");
+  assert.ok(fixture.seen.sql.some(sql => /json_each\(\?1\) m CROSS JOIN fin_transactions/.test(sql)),
+    "the guarded observation attempt reaches the real ranking reader before declining an unconfirmed expense figure");
+  assert.equal(fixture.first("SELECT count(*) AS n FROM fin_transactions WHERE account_slug=?",slug).n,2,
+    "both saved postings reach the partial-history decision; this is not an empty-fixture refusal");
   // This policy deliberately replaces the unbounded feed-only exception.
   // The identical posted rows remain readable after independent certification.
   fixture.raw("UPDATE fin_account_coverage SET coverage_status='complete',basis_note='Fixture complete coverage.' WHERE account_slug=?", slug);

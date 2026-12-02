@@ -34,8 +34,24 @@ for (const question of ['How much money came in during October 2026?', 'How much
       ledger_reads: f.calls.filter(sql => /JOIN fin_transactions/.test(sql)).length,
       selected_accounts: body.ledger?.accounts?.map(account => account.account_mask) || [] }));
     if (scope === 'absent') {
-      assert.notEqual(body.evidence_gate?.supported, true);
+      assert.equal(body.evidence_gate.supported,true,'missing coverage cannot erase saved observations');
+      assert.equal(body.evidence_gate.complete,false);
+      assert.equal(body.ledger.complete,false);
+      assert.equal(body.ledger.complete_total_minor,null);
+      assert.equal(body.ledger.amount_basis,'observed_records');
       assert.ok(body.gaps.some(gap => gap.reason === 'period_outside_coverage'));
+      assert.ok(f.calls.some(sql=>/JOIN fin_transactions/.test(sql)),'actual nonempty observation read reached');
+      assert.ok(body.confidence.percent<90);
+      assert.match(body.answer,/Coverage:.*Missing or counted twice:.*Estimates:.*How to check:/s);
+      if(body.ledger.kind==='totals')assert.deepEqual(body.ledger.accounts.map(a=>[a.account_mask,a.credits_minor,a.debits_minor]),
+        [['1234',1731,927],['5678',0,81000]]);
+      else if(body.ledger.kind==='expense_summary')assert.equal(body.ledger.expense_total_minor,81927);
+      else assert.deepEqual(body.ledger.lead_rows.map(row=>row.amount_minor),[81000,927]);
+      assert.ok(body.citations.some(ref=>ref.amount_minor===(question.includes('came in')?1731:81000)));
+      assert.equal(body.ledger.requested_to,'2026-10-31','the original requested end survives an observed continuation');
+      assert.equal(body.ledger.partial_reason,'period_in_progress');
+      assert.match(body.answer,/Partial period: recorded activity only through October 12/);
+      assert.match(body.answer,/The rest of the requested period has not happened yet/);
       return;
     }
     if (scope === 'empty-covered') {

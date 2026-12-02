@@ -1,6 +1,9 @@
 // Exact reviewed templates over a complete tiny relational envelope. A SQL
 // edit needs an explicit adapter review, rather than a successful empty read.
 export const SQL_CONTRACTS = new Map([
+  // Gross-history qualification adds a read-only review projection. Keep the
+  // exact inventory fingerprint, tenant/bind limits and real SQLite guard.
+  ['68f101b15dc053ba1b583d41c143ddc83304fd8c75d47c62e94cd04781c24e26', 'inventory'],
   // Pending observations suppress only a live posted twin with provider linkage
   // in the same tenant and source account. Completed-read bytes are unchanged.
   ['c27e481664b7f00c82d93f2ad6ebb1dee85da861fc18beef01845dba793cdad1', 'pending'],

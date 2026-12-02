@@ -580,7 +580,7 @@ test('role vocabulary in a document task retains its document response', async t
 test('ordinary reader retains the reviewed integrated implementation', () => {
   // The integrated reader pin includes the 0.4.35 expense exclusion repair.
   const pinned = {
-  "ledger-answer.js": "3f1daba6e5f9e659408772a5983fa1bb241a92fe43a864994c41aa1dcc5c5f10",
+  "ledger-answer.js": "d1ba687d916335462de002843f28e9e758824a83b5aa6baa4943e5de2566cdad",
   "ledger-intent.js": "2438262ce3d598dc0c0b0d1556d48ec37e55b442c5c7db401dde54c17ccde502",
   "ledger-intent-scope.js": "daffc71b55dc59c77b53c8c378ee899a0307bcecedcf015c6f3b4a23e81a7d42"
 };

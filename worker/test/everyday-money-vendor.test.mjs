@@ -165,11 +165,19 @@ test("vendor partial-coverage oracle keeps every supported figure bounded and pa
     const result = await f.ask(question);
 
     if (oracle.coverage === "zero") {
-      assert.equal(result.body.answer, null);
       assert.equal(result.body.gaps?.[0]?.reason, "period_outside_coverage", "zero-coverage decision reached");
       assert.equal(f.fallbackCalls, 0, "zero coverage stayed closed to document fallback");
-      assert.equal(reachedTransactions(result), false);
-      assert.equal(dollarFigures(result.body.answer).length, 0);
+      assert.ok(reachedTransactions(result),'supported vendor observations are actually read');
+      assert.equal(result.body.ledger.total_minor,null,'a complete vendor total stays unproved');
+      assert.equal(result.body.ledger.partial_subtotal_minor,oracle.controlTotal);
+      assert.equal(result.body.ledger.row_count,oracle.rows.length);
+      assert.equal(result.body.ledger.complete,false);
+      assert.equal(result.body.ledger.amount_basis,'observed_records');
+      assert.equal(result.body.evidence_gate.complete,false);
+      assert.deepEqual(result.body.citations.map(c=>c.amount_minor).sort((a,b)=>a-b),
+        oracle.rows.map(r=>r.amount).sort((a,b)=>a-b));
+      assert.deepEqual(dollarFigures(result.body.answer),['$30.00','$30.00']);
+      assert.match(result.body.answer,/missing amounts are unknown/);
 
       f.raw("UPDATE fin_account_coverage SET covered_from='2026-01-01'");
       const control = await f.ask(question);

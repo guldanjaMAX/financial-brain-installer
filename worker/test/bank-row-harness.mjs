@@ -3,21 +3,29 @@ import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { transformSync } from 'esbuild';
 
-// Settings delegates rendering to this module. Execute its real exports and
-// function components so source-only probes retain the bundle's dependencies.
-export function bankRowHarness({ Date: clock = Date, ...ui } = {}) {
+// Render the same presentation modules the owner app uses, with a fixed clock.
+export function bankSettingsHarness(now) {
+  class Clock extends Date { static now() { return Date.parse(now); } }
   const React = { Fragment: 'fragment', createElement: (tag, props, ...children) =>
     typeof tag === 'function' ? tag({ ...props, children }) : { tag, props, children } };
-  const source = readFileSync(new URL('../../frontend/src/components/BankConnectionRow.tsx', import.meta.url), 'utf8');
-  const module = { exports: {} };
-  runInNewContext(transformSync(source, { loader: 'tsx', format: 'cjs', jsx: 'transform' }).code, {
-    module, exports: module.exports, React, Date: clock,
-    require: (name) => {
-      assert.equal(name, './ui', 'only the shared UI primitives are substituted');
-      return { Row: 'row', Chip: 'chip', Confirm: 'confirm', agoISO: value => value, ...ui };
-    },
+  const load = (path, loader, dependencies = {}) => {
+    const source = readFileSync(new URL(`../../frontend/src/${path}`, import.meta.url), 'utf8');
+    const module = { exports: {} };
+    runInNewContext(transformSync(source, { loader, format: 'cjs', jsx: 'transform' }).code, {
+      module, exports: module.exports, React, Date: Clock,
+      require(name) {
+        assert.ok(Object.hasOwn(dependencies, name), `Unhandled presentation dependency ${name}`);
+        return dependencies[name];
+      },
+    });
+    return module.exports;
+  };
+  const outcome = load('lib/bank-outcome.ts', 'ts');
+  const row = load('components/BankConnectionRow.tsx', 'tsx', {
+    '../lib/bank-outcome': outcome, './ui': { Confirm: 'confirm' },
   });
-  assert.equal(typeof module.exports.BankConnectionRow, 'function');
-  assert.ok(module.exports.BANK_BUTTON.length > 0);
-  return { ...module.exports, React };
+  const { BankConnectionsSection } = load('components/Banks.tsx', 'tsx', {
+    react: React, '../lib/api': {}, '../lib/bank-outcome': outcome, './BankConnectionRow': row,
+  });
+  return { BankConnectionsSection, bankRowOutcome: outcome.bankRowOutcome };
 }

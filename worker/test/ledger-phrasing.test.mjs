@@ -420,8 +420,12 @@ test("named arrival absence is covered, scoped, token matched and never a model 
   f.raw("UPDATE fin_account_coverage SET covered_from='2026-10-01'");
   const before = f.seen.sql.length;
   const gap = await f.ask("Did the Paywire payment hit my bank account?");
-  assert.equal(gap.ledger, undefined); assert.equal(gap.gaps[0]?.reason, "period_outside_coverage");
-  assert.ok(f.seen.sql.slice(before).some(sql => /FROM fin_accounts/.test(sql)), "coverage decision reached");
+  assert.equal(gap.gaps[0]?.reason, "period_outside_coverage");
+  assert.equal(gap.ledger.found,true,'the independently known positive receipt survives missing history');
+  assert.equal(gap.ledger.complete,false);assert.equal(gap.evidence_gate.complete,false);
+  assert.equal(gap.ledger.amount_basis,'observed_records');
+  assert.deepEqual(gap.citations.map(c=>[c.posted_on,c.amount_minor,c.account_mask]),[['2026-10-08',1234,'4417']]);
+  assert.ok(f.seen.sql.slice(before).some(sql => /JOIN fin_transactions/.test(sql)), "saved receipt decision reached");
 });
 
 test("unsupported audit questions reach documents without reading the ledger, with a green control", async t => {
@@ -490,8 +494,15 @@ for (const [label, change] of [
   assert.ok(f.seen.sql.slice(before).some(sql => /FROM fin_accounts/.test(sql)), "coverage decision reached");
   const namedBefore = f.seen.sql.length;
   const refused = await f.ask(selectedQuestion);
-  assert.equal(refused.ledger, undefined); assert.equal(refused.gaps[0]?.reason, "period_outside_coverage");
-  assert.ok(f.seen.sql.slice(namedBefore).some(sql => /FROM fin_accounts/.test(sql)), "uncertified empty account refusal reached");
+  assert.equal(refused.gaps[0]?.reason, "period_outside_coverage");
+  if(label==='transaction activity') {
+    assert.deepEqual(refused.ledger.accounts.map(a=>[a.account_mask,a.credits_minor,a.debits_minor]),[['0002',1,0]]);
+    assert.equal(refused.ledger.complete,false);assert.equal(refused.ledger.complete_total_minor,null);
+    assert.equal(refused.ledger.amount_basis,'observed_records');assert.equal(refused.evidence_gate.complete,false);
+    assert.deepEqual(refused.citations.map(c=>[c.account_mask,c.amount_minor,c.posted_on]),[['0002',1,'2026-09-15']]);
+    assert.ok(f.seen.sql.slice(namedBefore).some(sql=>/JOIN fin_transactions/.test(sql)),'the saved one-cent observation was read');
+  } else assert.equal(refused.ledger, undefined);
+  assert.ok(f.seen.sql.slice(namedBefore).some(sql => /FROM fin_accounts/.test(sql)), "uncertified account decision reached");
 });
 
 test("top spending categories rank exact totals rather than posting order", async t => {

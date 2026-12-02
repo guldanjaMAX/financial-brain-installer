@@ -949,6 +949,8 @@ export class Acceptance {
   constructor({
     base, adminKey, manifest, expectVersion = null, fetchImpl = fetch, tolerateStaleSources = false,
     sleepImpl = null, retrievalRetry = null, deferInstallVersionCheck = false, versionReadbackAfterAcceptance = false,
+    priorCorpusHadDocuments = false,
+    emptyCorpusVerified = true,
   }) {
     this.base = String(base).replace(/\/+$/, "");
     this.key = adminKey;
@@ -957,6 +959,8 @@ export class Acceptance {
     this.expectVersion = expectVersion;
     this.deferInstallVersionCheck = deferInstallVersionCheck;
     this.versionReadbackAfterAcceptance = versionReadbackAfterAcceptance;
+    this.priorCorpusHadDocuments = priorCorpusHadDocuments === true;
+    this.emptyCorpusVerified = emptyCorpusVerified === true;
     // Freshness is a fact about a SOURCE, not about the brain or a release.
     // An update runs this suite after the new code is already live, and a
     // Google grant that lapsed last week made every such update report
@@ -1107,19 +1111,40 @@ export class Acceptance {
     const docs = await this.get("/api/admin/brain/documents");
     if (!docs.ok) return this.record(t, "corpus summary", FAIL, `HTTP ${docs.status}`);
 
-    const rows = docs.json?.rows || [];
+    const expectedBackend = String(
+      this.m.infrastructure?.cloudflare?.storage || "d1",
+    ).trim().toLowerCase();
+    const rows = docs.json?.rows;
     const informational = docs.json?.summary?.status === "informational";
+    // Missing or malformed inventory is never evidence of an empty install.
+    if (!Array.isArray(rows) || rows.some(row => !row || (informational
+      ? typeof row.has_documents !== "boolean"
+      : row.total === null || row.total === undefined ||
+        !["number", "string"].includes(typeof row.total) ||
+        (typeof row.total === "string" && !/^\d+$/u.test(row.total)) ||
+        !Number.isSafeInteger(Number(row.total)) || Number(row.total) < 0))) {
+      return this.record(t, "corpus summary", FAIL, "the Worker did not provide a valid document inventory");
+    }
     const total = informational
       ? null
       : rows.reduce((a, r) => a + Number(r.total || 0), 0);
     const hasDocuments = informational
       ? rows.some((row) => row?.has_documents === true)
       : total > 0;
+    this.corpusHasDocuments = expectedBackend === "d1" ? hasDocuments : undefined;
     this.record(
       t,
       "corpus is not empty",
-      hasDocuments ? PASS : FAIL,
-      informational
+      hasDocuments ? PASS : this.priorCorpusHadDocuments || !this.emptyCorpusVerified || expectedBackend !== "d1" ? FAIL : WARN,
+      !hasDocuments
+        ? this.priorCorpusHadDocuments
+          ? "Previously saved documents are now missing. Possible data loss; keep the recovery checkpoint and investigate before loading more documents."
+          : expectedBackend !== "d1"
+            ? "No documents were verified in the configured storage backend."
+            : !this.emptyCorpusVerified
+              ? "Document writes were not verified quiet during update; an empty inventory cannot be certified. Keep the recovery checkpoint and verify the writer state before retrying."
+              : "No documents saved yet; nothing to check yet. Load the first documents, then verify retrieval with a citation."
+        : informational
         ? `${rows.length} source type(s); exact size is not counted on large Brains; run \`brain report\` for the full count`
         : `${total} document(s) across ${rows.length} source type(s)`
     );
@@ -1150,9 +1175,6 @@ export class Acceptance {
     // Do not let an endpoint choose its own expected backend here: a misbound
     // Supabase Worker could otherwise make a manifest with omitted storage
     // silently skip every exact Vectorize readiness check.
-    const expectedBackend = String(
-      this.m.infrastructure?.cloudflare?.storage || "d1",
-    ).trim().toLowerCase();
     const actualBackend = String(docs.json?.backend || "").trim().toLowerCase();
     this.record(
       t,
@@ -1170,7 +1192,8 @@ export class Acceptance {
         Number.isSafeInteger(readiness.submitted) && readiness.submitted >= 0 &&
         readiness.submitted <= readiness.pending;
       const ready = valid && readiness.ready === true && readiness.pending === 0 &&
-        readiness.submitted === 0 && readiness.actual_vectors === readiness.expected_vectors;
+        readiness.submitted === 0 && readiness.actual_vectors === readiness.expected_vectors &&
+        (hasDocuments || readiness.expected_vectors === 0);
       const readinessPendingLabel = readiness?.pending_is_capped === true
         ? "10,000+"
         : String(readiness?.pending);
@@ -1215,13 +1238,15 @@ export class Acceptance {
     const savedQuestions = Array.isArray(probes)
       ? probes.filter((question) => String(question || "").trim())
       : [];
-    if (!savedQuestions.length) {
+    if (!savedQuestions.length || this.corpusHasDocuments === false) {
       this.untested.push("optional_owner_questions");
       return this.record(
         t,
         "optional owner-question checks",
         SKIP,
-        "none saved; zero are required for setup, adaptive acceptance, or handoff"
+        this.corpusHasDocuments === false
+          ? "No documents saved yet; optional document questions have nothing to check yet. Run them after loading the first documents."
+          : "none saved; zero are required for setup, adaptive acceptance, or handoff"
       );
     }
 

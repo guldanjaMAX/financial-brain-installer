@@ -2,8 +2,10 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { ApiError, OWNER_SIGNED_OUT_EVENT, api, type Me } from "./lib/api";
 import { Gate, type EnrollmentKind } from "./components/Gate";
 import { Ask, ScopedAsk } from "./components/Ask";
-import { Settings } from "./components/Settings";
-import { Home } from "./components/Home";
+import { Settings, isLocalRehearsalPage } from "./components/Settings";
+import { Banks } from "./components/Banks";
+import { BrandLogo } from "./components/BrandLogo";
+import { Home, SourcesStatus } from "./components/Home";
 import { Documents } from "./components/Documents";
 import { ThisYear } from "./components/ThisYear";
 import { AddReview } from "./components/AddReview";
@@ -44,11 +46,15 @@ export function enrollmentInviteFromHash(hash: string): EnrollmentInvite | null 
 const root = typeof document === "undefined" ? null : document.getElementById("root");
 const shellOwner = root?.dataset.owner || "";
 
-export type View = "home" | "year" | "financial-map" | "documents" | "ask" | "review" | "access";
-export const OWNER_VIEWS: readonly View[] = ["home", "year", "financial-map", "documents", "ask", "review", "access"];
+export type View = "home" | "banks" | "access" | "sources" | "help" | "advanced" | "year" | "financial-map" | "documents" | "ask" | "review" | "tax" | "history" | "setup";
+const MORE_VIEWS = [
+  ["ask", "Ask & Explore"], ["documents", "Documents"], ["year", "This Year"], ["review", "Add & Review"],
+  ["financial-map", "Financial Map"], ["tax", "Tax evidence"], ["history", "Activity & summaries"], ["setup", "Set up your financial list"],
+] as const;
+export const OWNER_VIEWS: readonly View[] = ["home", "banks", "access", "sources", "help", "advanced", ...MORE_VIEWS.map(([view]) => view)];
 export const GRANT_VIEWS: readonly View[] = ["documents", "ask"];
 const ENTITY_REQUIRED_VIEWS: readonly View[] = ["year", "review"];
-const SCOPE_CHOICE_VIEWS: readonly View[] = ["home", "documents", "ask"];
+const SCOPE_CHOICE_VIEWS: readonly View[] = ["documents", "sources", "ask", "history", "tax"];
 
 export function ownerViewRequiresEntity(view: View): boolean {
   return ENTITY_REQUIRED_VIEWS.includes(view);
@@ -67,7 +73,7 @@ export function ownerViewScopeGate(
   // A brand-new owner has no meaningful scope choice yet. Open Home so it can
   // explain the next step and offer one obvious path to the reviewed first-
   // entity form instead of trapping them behind an empty scope chooser.
-  if (view === "home" && entityScopeState === "required" && !hasOwnedEntities) return null;
+  if ((view === "home" || view === "history") && entityScopeState === "required" && !hasOwnedEntities) return null;
   if (SCOPE_CHOICE_VIEWS.includes(view) && !scopeChoiceMade) {
     if (entityScopeState === "checking") return "checking";
     if (entityScopeState === "required") return "choice";
@@ -140,6 +146,14 @@ export function App() {
     window.addEventListener(OWNER_SIGNED_OUT_EVENT, signedOut);
     return () => window.removeEventListener(OWNER_SIGNED_OUT_EVENT, signedOut);
   }, []);
+  useEffect(() => {
+    const restoreView = () => {
+      setView(initialOwnerView());
+      setPasskeyNotice(null);
+    };
+    window.addEventListener("popstate", restoreView);
+    return () => window.removeEventListener("popstate", restoreView);
+  }, []);
 
   // Keep the opening state neutral until the session is known so an already
   // signed-in owner never sees a flash of the sign-in screen.
@@ -188,7 +202,15 @@ export function App() {
         me={me}
         view={view}
         setView={(next) => {
+          if (next === view) return;
           if (next !== "home") setPasskeyNotice(null);
+          if (typeof history !== "undefined") {
+            const url = new URL(location.href);
+            url.searchParams.set("view", next);
+            url.hash = "";
+            history.pushState(null, "", url);
+            window.scrollTo(0, 0);
+          }
           setView(next);
         }}
         notice={passkeyNotice}
@@ -213,45 +235,60 @@ export function OwnerWorkspace({ owner, me, view, setView, refresh, notice }: {
     entityScopeState,
     entities.some((entity) => !entity.counterparty),
   );
-  const guardedTitle = view === "year" ? "This Year" : "Add & Review";
+  const guardedTitle = MORE_VIEWS.find(([id]) => view === id)?.[1] || "Home";
+  const showingAsk = (view === "ask" || view === "tax") && scopeGate === null;
+  const ownerPasskey = me.principal?.kind === "owner" && me.principal.grant_id === null;
 
   return (
-    <div className="min-h-dvh">
+    <div className={`min-h-dvh bg-white${["banks", "access", "advanced"].includes(view) ? " owner-settings" : ""}`}>
       <OwnerHeader owner={owner} now={view} go={setView} />
       <main className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-7 sm:py-9 pb-24">
         {view === "home" && notice && (
           <p role="status" className="mb-6 max-w-2xl rounded-xl border border-good-line bg-good-bg px-4 py-3 text-sm leading-relaxed text-good">{notice}</p>
         )}
+        {view === "sources" && <SourcesStatus />}
         {scopeGate ? (
-          <section className="max-w-2xl" aria-labelledby="scope-required-title">
-            <h1 id="scope-required-title" className="page-title">
-              {scopeGate === "entity" ? guardedTitle : view === "ask" ? "Ask & Explore" : view === "documents" ? "Documents" : "Home"}
-            </h1>
+          <section className="max-w-2xl" aria-labelledby={view === "sources" ? undefined : "scope-required-title"}>
+            {view !== "sources" && <h1 id="scope-required-title" className="page-title">
+              {guardedTitle}
+            </h1>}
             <div className="mt-6">
               <FinanceScopeBar requireEntity={scopeGateRequiresEntity(scopeGate)} />
             </div>
+            {view === "home" && <Banks summary onOpen={() => setView("banks")} />}
           </section>
         ) : (
           <>
-            {view === "home" && <Home onNavigate={setView} />}
+            {view === "home" && <Home onNavigate={setView} everyday />}
             {view === "year" && <ThisYear />}
             {view === "financial-map" && <FinancialMap />}
             {view === "documents" && <Documents />}
             {view === "review" && <AddReview />}
+            {view === "banks" && <Banks rehearsal={isLocalRehearsalPage()} />}
+            {view === "sources" && <Documents embedded />}
+            {view === "help" && <OwnerHelp go={setView} />}
+            {view === "advanced" && <OwnerMore go={setView} />}
+            {view === "history" && <Home onNavigate={setView} />}
+            {view === "setup" && <section className="max-w-3xl">
+              <h1 className="page-title">Set up your financial list</h1>
+              <div className="mt-5"><FinanceScopeBar requireEntity /></div>
+              {entityScopeState === "selected" && <button className="mt-3 min-h-11 font-semibold text-accent" onClick={() => setView("review")}>Open Add &amp; Review</button>}
+            </section>}
             {view === "access" && (
-              <Settings
+              <Settings workspace
                 devices={me.devices || []}
                 connections={me.connections || []}
                 onChange={refresh}
+                onBanks={() => setView("banks")}
               />
             )}
           </>
         )}
         {/* Keep an answer in place while the owner checks another page,
             including a page waiting for a financial-entity choice. */}
-        {(scopeChoiceMade || (view === "ask" && scopeGate === null)) && (
-          <div className={view === "ask" ? "" : "hidden"}>
-            <Ask owner={me.principal?.kind === "owner" && me.principal.grant_id === null} />
+        {(scopeChoiceMade || showingAsk) && (
+          <div className={showingAsk ? "" : "hidden"}>
+            <Ask owner={ownerPasskey} showTax={view === "tax"} taxOnly={view === "tax"} />
           </div>
         )}
       </main>
@@ -264,64 +301,66 @@ export function OwnerHeader({ owner, now, go }: {
   now: View;
   go: (view: View) => void;
 }) {
-  const [menuOpen, setMenuOpen] = useState(false);
-  const possessive = owner ? (/s$/i.test(owner) ? `${owner}'` : `${owner}'s`) : "Your";
-  const navigate = (view: View) => {
-    setMenuOpen(false);
-    go(view);
-  };
-
   return (
-    <header className="px-4 sm:px-6 lg:px-8 border-b border-line bg-card/90 backdrop-blur sticky top-0 z-20">
-      <div className="max-w-6xl mx-auto min-h-16 py-3 lg:flex lg:items-center lg:justify-between lg:gap-6">
-        <div className="flex items-center justify-between gap-3 min-w-0">
-          <button
-            type="button"
-            onClick={() => navigate("home")}
-            className="flex items-center gap-2 min-w-0 text-[14.5px] text-ink-soft hover:text-ink"
-          >
-            <span className="w-7 h-7 rounded-lg bg-ink text-white grid place-items-center text-[12px] font-semibold shrink-0" aria-hidden="true">FB</span>
-            <span className="truncate">{possessive} brain</span>
-          </button>
-          <div className="flex items-center gap-1.5 shrink-0 lg:hidden">
-            <button
-              type="button"
-              onClick={() => navigate("access")}
-              aria-label="Open Access and passkeys"
-              aria-current={now === "access" ? "page" : undefined}
-              className={`px-2.5 py-2 rounded-lg whitespace-nowrap text-[13px] font-medium ${
-                now === "access" ? "bg-accent-soft text-accent" : "text-accent hover:bg-accent-soft"
-              }`}
-            >
-              Access &amp; passkeys
-            </button>
-            <button
-              type="button"
-              aria-expanded={menuOpen}
-              aria-controls="owner-primary-navigation"
-              onClick={() => setMenuOpen((open) => !open)}
-              className="px-2.5 py-2 rounded-lg text-[13px] font-medium text-ink-soft hover:bg-paper hover:text-ink"
-            >
-              {menuOpen ? "Close" : "Menu"}
-            </button>
-          </div>
-        </div>
-        <nav
-          id="owner-primary-navigation"
-          aria-label="Primary"
-          className={`${menuOpen ? "grid" : "hidden"} grid-cols-2 gap-1 w-full pt-2 mt-2 border-t border-line text-[13.5px] lg:mt-0 lg:flex lg:items-center lg:w-auto lg:pt-0 lg:border-0`}
-        >
-          <Tab now={now} go={navigate} to="home">Home</Tab>
-          <Tab now={now} go={navigate} to="year">This Year</Tab>
-          <Tab now={now} go={navigate} to="financial-map">Financial Map</Tab>
-          <Tab now={now} go={navigate} to="documents">Documents</Tab>
-          <Tab now={now} go={navigate} to="ask">Explore</Tab>
-          <Tab now={now} go={navigate} to="review">Add &amp; Review</Tab>
-          <Tab now={now} go={navigate} to="access" mobileHidden>Access</Tab>
+    <header className="sticky top-0 z-20 border-b border-line bg-card px-4 sm:px-6 lg:px-8">
+      <div className="mx-auto flex min-h-16 max-w-5xl flex-col gap-2 py-2 sm:gap-3 lg:flex-row lg:items-center lg:justify-between">
+        <button type="button" title={owner ? `Owner workspace · ${owner}` : undefined} onClick={() => go("home")}
+          className="flex min-h-10 w-fit items-center">
+          <BrandLogo />
+        </button>
+        <nav aria-label="Primary" className="grid grid-cols-3 gap-1 lg:flex lg:items-center">
+          <Tab now={now} go={go} to="home">Home</Tab>
+          <Tab now={now} go={go} to="banks">Banks</Tab>
+          <Tab now={now} go={go} to="access">Access</Tab>
+          <Tab now={now} go={go} to="sources">Sources</Tab>
+          <Tab now={now} go={go} to="help">Help</Tab>
+          <Tab now={now} go={go} to="advanced" sectionActive={MORE_VIEWS.some(([view]) => view === now)}>More</Tab>
         </nav>
       </div>
     </header>
   );
+}
+
+function OwnerMore({ go }: { go: (view: View) => void }) {
+  return <section className="mx-auto max-w-5xl">
+    <h1 className="page-title">More</h1>
+    <ul className="mt-5 grid gap-3 sm:grid-cols-2">
+      {MORE_VIEWS.map(([view, label]) => <li key={view}>
+        <button type="button" onClick={() => go(view)}
+          className="flex min-h-12 w-full items-center justify-between rounded-xl border border-line bg-card px-4 py-3 text-left font-semibold hover:border-accent hover:text-accent">
+          {label}<span aria-hidden="true">›</span>
+        </button>
+      </li>)}
+    </ul>
+  </section>;
+}
+
+function OwnerHelp({ go }: { go: (view: View) => void }) {
+  return <section className="mx-auto max-w-5xl">
+    <h1 className="page-title">Help</h1>
+    <p className="mt-3">Say "Help with my Brain" or "Check my Brain" in your connected assistant. Tell it what you were trying to do and what happened.</p>
+    <p className="mt-2"><a className="text-accent underline" href="?view=ask" onClick={(event) => {
+      if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      go("ask");
+    }}>Ask &amp; Explore</a></p>
+    <div className="mt-5 divide-y divide-line rounded-2xl border border-line bg-card">
+      <div className="p-4">
+        <h2 className="font-semibold">Bank connections</h2>
+        <p className="mt-1 text-sm text-ink-soft">Open Banks to check the last complete sync or find the next step for a connection. Ask your installer for help if a retry fails.</p>
+        <button className="min-h-11 font-semibold text-accent" onClick={() => go("banks")}>Open Banks</button>
+      </div>
+      <div className="p-4">
+        <h2 className="font-semibold">Passkeys and access</h2>
+        <p className="mt-1 text-sm text-ink-soft">Manage devices, connected AI apps and shared documents. Access also has passkey details your installer can use.</p>
+        <button className="min-h-11 font-semibold text-accent" onClick={() => go("access")}>Open Access</button>
+      </div>
+      <div className="p-4">
+        <h2 className="font-semibold">Questions about your records</h2>
+        <button className="min-h-11 font-semibold text-accent" onClick={() => go("ask")}>Ask &amp; Explore</button>
+      </div>
+    </div>
+  </section>;
 }
 
 export function GrantWorkspace({ me, onAccessEnded }: { me: Me; onAccessEnded: () => void }) {
@@ -362,28 +401,21 @@ function UnavailableSession({ message }: { message: string }) {
   );
 }
 
-function Tab({ now, to, go, children, mobileHidden = false }: {
+function Tab({ now, to, go, children, sectionActive = false }: {
   now: View;
   to: View;
   go: (v: View) => void;
   children: ReactNode;
-  mobileHidden?: boolean;
+  sectionActive?: boolean;
 }) {
   const active = now === to;
-  const buttonRef = useRef<HTMLButtonElement>(null);
-
-  useEffect(() => {
-    if (active) buttonRef.current?.scrollIntoView({ block: "nearest", inline: "center" });
-  }, [active]);
-
   return (
     <button
-      ref={buttonRef}
       type="button"
       onClick={() => go(to)}
-      aria-current={active ? "page" : undefined}
-      className={`w-full px-3 py-2 rounded-lg whitespace-nowrap text-left lg:w-auto lg:text-center ${mobileHidden ? "hidden lg:block" : ""} ${
-        active ? "bg-accent-soft text-accent font-medium" : "text-ink-soft hover:bg-paper hover:text-ink"
+      aria-current={active ? "page" : sectionActive ? "location" : undefined}
+      className={`min-h-11 w-full rounded-lg px-3 py-2 text-[14px] whitespace-nowrap lg:w-auto ${
+        active || sectionActive ? "bg-accent-soft font-semibold text-accent" : "text-ink-soft hover:bg-paper hover:text-ink"
       }`}
     >
       {children}

@@ -49,7 +49,7 @@ export function readGmailBatchWindow(state, policyFingerprint) {
   if (window.skip_outcomes !== undefined &&
       (!window.skip_outcomes || typeof window.skip_outcomes !== "object" || Array.isArray(window.skip_outcomes) ||
         Object.entries(window.skip_outcomes).some(([id, kind]) => !all.has(id) ||
-          !["credential", "policy", "deleted", "quality", "retained", "unreadable", "retry_review"].includes(kind)))) invalid();
+          !["credential", "policy", "deleted", "quality", "retained", "unreadable", "retry_review", "set_aside"].includes(kind)))) invalid();
   if (window.refusal_counts !== undefined &&
       (!window.refusal_counts || typeof window.refusal_counts !== "object" || Array.isArray(window.refusal_counts) ||
         Object.entries(window.refusal_counts).some(([id, count]) => !all.has(id) ||

@@ -227,7 +227,7 @@ export function TaxEvidenceControl({ owner, scope, year, busy, onYear, onCheck }
   );
 }
 
-export function Ask({ owner = false }: { owner?: boolean }) {
+export function Ask({ owner = false, showTax = true, taxOnly = false }: { owner?: boolean; showTax?: boolean; taxOnly?: boolean }) {
   const { activeLabel, scope } = useFinanceScope();
   const [question, setQuestion] = useState(readAskDraft);
   const [taxYear, setTaxYear] = useState("");
@@ -280,14 +280,15 @@ export function Ask({ owner = false }: { owner?: boolean }) {
     <section aria-busy={busy}>
       <FinanceScopeBar />
       <header className="max-w-2xl mb-6">
-        <p className="eyebrow">Cited answers</p>
-        <h1 className="page-title">Ask &amp; Explore</h1>
+        {!taxOnly && <p className="eyebrow">Cited answers</p>}
+        <h1 className="page-title">{taxOnly ? "Tax evidence" : "Ask & Explore"}</h1>
         <p className="page-intro">
-          Ask a question in plain language. The answer keeps its sources beside it and names what the records do not cover.
+          {taxOnly ? "Check the saved evidence for one financial entity and tax year."
+            : "Ask a question in plain language. The answer keeps its sources beside it and names what the records do not cover."}
         </p>
       </header>
       <div className="max-w-3xl">
-      <textarea
+      {!taxOnly && <><textarea
         value={question}
         onChange={(e) => {
           setQuestion(e.target.value);
@@ -310,10 +311,10 @@ export function Ask({ owner = false }: { owner?: boolean }) {
           {busy ? "Thinking…" : "Ask"}
         </button>
         {isMac && <span className="hidden sm:inline text-[13px] text-ink-soft">⌘ + Enter</span>}
-      </div>
+      </div></>}
       {busy && <p role="status" className="mt-2 text-[14px] text-ink-soft">Reading your records. This usually takes under a minute.</p>}
 
-      <TaxEvidenceControl owner={owner} scope={scope} year={taxYear} busy={busy}
+      <TaxEvidenceControl owner={owner && showTax} scope={scope} year={taxYear} busy={busy}
         onYear={setTaxYear} onCheck={() => void checkTaxEvidence()} />
 
       {error && <div className="mt-4"><Attention>{error}</Attention></div>}
@@ -333,7 +334,6 @@ export function Ask({ owner = false }: { owner?: boolean }) {
           {unavailableSearch(answer) && !hasCompletedAnswer(answer) ? (
             <>
               <Attention>{nextActionText(answer) || 'Next: ask again in a minute; if it fails twice, say "check my Brain".'}</Attention>
-              <p className="mt-2 text-[12.5px] text-ink-soft">Code: {incompleteCode}</p>
               <button type="button" disabled={busy || !lastRequest}
                 onClick={async () => { if (!busy && lastRequest) await submit(lastRequest.body, lastRequest.scope, lastRequest.label); }}
                 className="mt-3 min-h-11 rounded-xl border border-line-strong bg-card px-4 py-2 text-[15px] font-semibold disabled:opacity-45">

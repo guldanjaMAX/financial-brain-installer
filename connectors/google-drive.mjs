@@ -155,6 +155,7 @@ export async function api(getAccessToken, path, {
   fetchImpl = fetch,
   sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
   deferQuota = false,
+  retryServerErrors = true,
 } = {}) {
   const remaining = () => {
     const ms = deadlineAt - now();
@@ -239,8 +240,9 @@ export async function api(getAccessToken, path, {
     const retryable =
       retryAuth ||
       res.status === 429 ||
-      res.status >= 500 ||
-      (res.status === 403 && /rateLimit|userRateLimit|quotaExceeded|backendError/i.test(reason));
+      (retryServerErrors && res.status >= 500) ||
+      (res.status === 403 && (/rateLimit|userRateLimit|quotaExceeded/i.test(reason) ||
+        (retryServerErrors && /backendError/i.test(reason))));
 
     lastErr = new DriveError(body?.error?.message || `HTTP ${res.status}`, res.status, reason, {
       retryable,
@@ -337,6 +339,25 @@ export async function getFileMetadata(getAccessToken, fileId, opts = {}) {
     search: { fields: FILE_FIELDS, supportsAllDrives: true },
     ...opts,
   });
+}
+
+/** One resumable additive-repair page. It supplies no deletion evidence. */
+export async function listFolderPage(getAccessToken, { folderId, pageToken, pageSize = 50, opts = {} } = {}) {
+  if (!validDriveChangeId(folderId) || !Number.isInteger(pageSize) || pageSize < 1 || pageSize > 50)
+    throw new DriveError('Drive repair needs a valid folder and bounded page size', 0, 'repairPageInvalid');
+  const token = googlePageToken(pageToken, 'repair');
+  const page = await api(getAccessToken, '/files', { ...opts,
+    search: { pageSize, ...(token ? {pageToken:token} : {}), fields:FIELDS,
+      supportsAllDrives:true, includeItemsFromAllDrives:true, corpora:'allDrives',
+      q:`'${driveQueryValue(folderId)}' in parents and trashed = false`, orderBy:'name' },
+  });
+  if (page.incompleteSearch === true || !Array.isArray(page.files) || page.files.length > pageSize ||
+      page.files.some(file => !validDriveChangeId(file?.id) || !Array.isArray(file.parents) ||
+        file.parents.some(id=>!validDriveChangeId(id))))
+    throw new DriveError('Drive repair listing is incomplete or invalid', 200, 'repairPageInvalid');
+  const nextToken = googlePageToken(page.nextPageToken, 'repair');
+  if (nextToken && nextToken === token) throw new DriveError('Drive repeated a repair page token', 200, 'repeatedPageToken');
+  return {files:page.files,nextToken};
 }
 
 /**

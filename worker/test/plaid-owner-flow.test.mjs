@@ -284,7 +284,7 @@ test("the bank task page carries the shared owner styles and a quiet way back", 
     const html = await pageHtml(fixture);
     assert.ok(html.includes(OWNER_PAGE_CSS), "the rendered page includes the shared style contract");
     assert.match(html, /<main class="task">/);
-    assert.match(html, /<a class="back" href="\/app">← Back to your Brain<\/a>\s*<h1 class="h1">/);
+    assert.match(html, /<a class="back" href="\/app\?view=banks">← Back to Banks<\/a>\s*<h1 class="h1">/);
   } finally { fixture.close(); }
 });
 

@@ -902,7 +902,11 @@ test("GMAIL-04: a scanner refusal cannot certify retained old mail while daily a
   assert.equal(safety.error, null);
   assert.equal(safety.state.credential_scanner_fingerprint, "old", "retained prior bytes remain uncertified");
   assert.equal(safety.state.gmail_recovery.awaiting_owner, true);
+  assert.ok(f.reads.includes("prior-sensitive"), "the actual scanner decision was reached");
+  assert.ok(safety.receipt.docs_refused > 0, "the stored safety page carries its measured refusal");
   assert.equal(safety.receipt.status, "error");
+  assert.equal(safety.receipt.walk_complete, false);
+  assert.equal(safety.receipt.provider_check_complete, false);
   assert.ok(f.stored.has("gmail:prior-sensitive"));
   assert.equal(f.forgotten, 0);
 }));
