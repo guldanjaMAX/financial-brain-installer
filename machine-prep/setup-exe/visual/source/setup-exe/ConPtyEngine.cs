@@ -100,6 +100,18 @@ internal sealed class EngineSession
             }
         }
     }
+    internal bool HasLiveOwnedProcesses {
+        get {
+            lock (processGate) {
+                if (ownedExited) return false;
+                if (processHandle != IntPtr.Zero && WaitForSingleObject(processHandle, 0) == 258) return true;
+                if (processJob == null || processJob.IsInvalid || processJob.IsClosed) return false;
+                var accounting = new JobAccounting();
+                return QueryInformationJobObject(processJob, 1, ref accounting,
+                    Marshal.SizeOf(typeof(JobAccounting)), IntPtr.Zero) && accounting.ActiveProcesses > 0;
+            }
+        }
+    }
     internal bool HasDrained { get { return finished != null && finished.IsCompleted; } }
     internal int ExitCode {
         get { if (!exited) throw new InvalidOperationException("ENGINE_RUNNING"); return exitCode; }

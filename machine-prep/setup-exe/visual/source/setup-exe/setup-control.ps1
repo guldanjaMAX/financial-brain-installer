@@ -10,7 +10,7 @@ $script:SetupKeys=@{
     'choices.review'='choices,scopeDigest,costRevision'; 'setup.name'='initial'
     'setup.slug'='initial,reasonCode'; 'setup.ocr'='costRevision'
     'folder.select'='selectionId,label'; 'folder.include'='selectionId,includesSubfolders'; 'folder.skip'=''
-    'creation.approve'='accountId,choicesDigest,scopeDigest'; 'retry.proof'='checkpointClass,planDigest'
+    'creation.approve'='accountId,choicesDigest,scopeDigest'; 'creation.resume'='accountId,choicesDigest,scopeDigest'; 'retry.proof'='checkpointClass,planDigest'
     'retry.record'='checkpointClass,planDigest'; 'cloudflare.adopt'='accountId,authAttempt'
     'cloudflare.refresh'='accountId,authAttempt'; 'cloudflare.account'='authAttempt,choices,page,totalPages'
     'cloudflare.paid'='accountId,label,authAttempt,costRevision'; 'slug.collision'='initial,reasonCode'

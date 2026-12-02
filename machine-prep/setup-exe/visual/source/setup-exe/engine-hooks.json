@@ -2,7 +2,7 @@
   "schema": 1,
   "files": {
     "setup.ps1": {
-      "sha256": "3c9f6ba228fd3c662064dc3ce05689b9e1d7de9e7a643064a37c1831be500e70",
+      "sha256": "a3d507488e70a49f24cb81ceb44b0ad6668f4a3ff225df6cb88db3e30e7ad777",
       "hooks": [
         {
           "id": "claude-status",
@@ -56,7 +56,7 @@
       ]
     },
     "start.ps1": {
-      "sha256": "ba5cf749fbc3df489fe9f68835b59d241e3353f40318adaca963055cb679fadb",
+      "sha256": "c577d7568cf899730ea47c78569d7fdaa65a74667a95b36f6780f98998c162e9",
       "hooks": [
         {
           "id": "resume-passkey-after-creation",
@@ -104,7 +104,7 @@
       "legacySha256": "126a05a893bd54c3c2f58893df6f5d627a339b7d0f7245ceed672f48ca4d89a0"
     },
     "steps.ps1": {
-      "sha256": "56a3c793aff99e4d13581c4247cd3f0097da9361cdf3b16f46ec2fe487ea9a33",
+      "sha256": "e20986a8e99b0f880c09bcf80d53705b3321f985f7f09c7a85d79032b3d79343",
       "hooks": [
         {
           "id": "claude-answer-setup",
@@ -213,7 +213,7 @@
         },
         {
           "count": 1,
-          "code": "        $null=Write-VisualEvent 'create'",
+          "code": "        Write-VisualWorkEvent 'creation-plan'",
           "id": "create-progress",
           "anchor": "        Invoke-SetupCommand $script:SetupSavedState.arguments",
           "kind": "before"
@@ -249,15 +249,15 @@
         {
           "id": "creation-retry-progress",
           "kind": "before",
-          "anchor": "            Invoke-SetupCommand $arguments",
-          "code": "            Write-VisualWorkEvent 'create'",
+          "anchor": "            Invoke-SetupCommand $saved.arguments",
+          "code": "            Write-VisualWorkEvent 'creation-plan'",
           "count": 1
         },
         {
           "id": "creation-resume-progress",
           "kind": "before",
-          "anchor": "            $receipt=Invoke-InstallerKitOperation 'resume' @{identity=$state.identity;choicesDigest=$state.choicesDigest}",
-          "code": "            Write-VisualWorkEvent 'create'",
+          "anchor": "    $status=Invoke-InstallerKitOperation 'creation-status' @{",
+          "code": "    Write-VisualWorkEvent 'create'",
           "count": 1
         },
         {

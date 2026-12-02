@@ -378,7 +378,7 @@ internal static class SetupCatalogue
                 ControlJson.Fields(context, "selectionId", "includesSubfolders");
                 valid = Ids(context, "selectionId") && Object.Equals(context["includesSubfolders"], true); break;
             case "folder.skip": ControlJson.Fields(context); valid = true; break;
-            case "creation.approve":
+            case "creation.approve": case "creation.resume":
                 ControlJson.Fields(context, "accountId", "choicesDigest", "scopeDigest");
                 valid = Identity(context["accountId"]) && Digests(context, "choicesDigest", "scopeDigest"); break;
             case "retry.proof": case "retry.record":
@@ -456,7 +456,7 @@ internal static class SetupCatalogue
         var c = pending.Context;
         if (action == "pause") return value == null;
         switch (pending.Key) {
-            case "setup.welcome": case "creation.approve": case "cloudflare.adopt": case "cloudflare.refresh":
+            case "setup.welcome": case "creation.approve": case "creation.resume": case "cloudflare.adopt": case "cloudflare.refresh":
             case "smoke.approve": case "host.approve": case "connection.preview": case "connection.replace":
             case "source.review": case "doctor.action":
                 return YesOrDecline(action, value);

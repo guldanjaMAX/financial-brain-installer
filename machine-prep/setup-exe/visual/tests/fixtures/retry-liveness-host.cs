@@ -46,10 +46,19 @@ internal static class RetryLivenessTest
     {
         Directory.CreateDirectory(folder);
         if (mode == "parent") {
-            using (var child = Child("child", folder)) {
-                while (!File.Exists(Path.Combine(folder, "child-ready"))) Thread.Sleep(15);
+            using (var child = Child("creation", folder)) {
+                while (!File.Exists(Path.Combine(folder, "creation-ready"))) Thread.Sleep(15);
                 while (!File.Exists(Path.Combine(folder, "engine-stop"))) Thread.Sleep(15);
                 Console.WriteLine("hold-drain");
+                return 0;
+            }
+        }
+        if (mode == "creation") {
+            using (var child = Child("child", folder)) {
+                while (!File.Exists(Path.Combine(folder, "child-ready"))) Thread.Sleep(15);
+                File.WriteAllText(Path.Combine(folder, "creation-pid"), Process.GetCurrentProcess().Id.ToString());
+                File.WriteAllText(Path.Combine(folder, "creation-ready"), "entered");
+                while (!File.Exists(Path.Combine(folder, "creation-stop"))) Thread.Sleep(15);
                 return 0;
             }
         }
@@ -120,19 +129,27 @@ internal static class RetryLivenessTest
     }
     [STAThread] private static int Main(string[] args)
     {
-        if (args[0] == "parent" || args[0] == "child") return Helper(args[0], args[1]);
+        if (args[0] == "parent" || args[0] == "creation" || args[0] == "child") return Helper(args[0], args[1]);
         if (args[0] == "auth") return Auth(args[1]);
         string output = args[0], tree = Path.Combine(output, "tree"), outsider = Path.Combine(output, "outside");
         Directory.CreateDirectory(tree); Directory.CreateDirectory(outsider);
         var drainEntered = new ManualResetEvent(false);
         var drainRelease = new ManualResetEvent(false);
         EngineSession engine = null;
+        Process creation = null;
         VisualHost host = null;
         var cycle = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         using (var independent = Child("child", outsider)) {
             try {
                 Application.EnableVisualStyles();
                 AuthHandles();
+                using (var noOwner = new Form()) {
+                    NativeRecovery.AttachPanel(noOwner, "setup-interrupted", new SetupHelp(null), "offline", false, false,
+                        null, null, "unknown", null, () => {});
+                    var unknown = noOwner.Controls.OfType<RecoveryPagePanel>().Single();
+                    NativeRecovery.UpdateRetry(noOwner, false, 60000, false);
+                    Check(unknown.Primary.Enabled && unknown.Status.Text.Contains("could not confirm"), "missing-owner-retains-bounded-explanatory-action");
+                }
                 string seen = "";
                 engine = EngineSession.StartAttached(Executable, new[] { "parent", tree }, new EngineLaunch {
                     WorkingDirectory = tree, Environment = new Dictionary<string, string>(),
@@ -144,7 +161,8 @@ internal static class RetryLivenessTest
                         }
                     }
                 });
-                Wait(() => File.Exists(Path.Combine(tree, "child-ready")), "owned-child-entered");
+                Wait(() => File.Exists(Path.Combine(tree, "creation-ready")), "owned-creation-and-grandchild-entered");
+                creation = Process.GetProcessById(Int32.Parse(File.ReadAllText(Path.Combine(tree, "creation-pid"))));
                 Wait(() => File.Exists(Path.Combine(outsider, "child-ready")), "unrelated-child-entered");
                 host = (VisualHost)typeof(VisualHost).GetConstructors(Private).Single().Invoke(new object[] { output, null, null });
                 Set(host, "help", new SetupHelp(null));
@@ -158,19 +176,26 @@ internal static class RetryLivenessTest
                 Invoke(host, "Recover", "claude-sign-in-failed", false);
                 var panel = host.Controls.OfType<RecoveryPagePanel>().Single();
                 Check(!panel.Primary.Enabled && !engine.HasExited, "live-engine-disables-retry-before-bound");
-                NativeRecovery.UpdateRetry(host, false, 59999);
+                NativeRecovery.UpdateRetry(host, false, 59999, engine.HasLiveOwnedProcesses);
                 Check(!panel.Primary.Enabled, "59999ms-still-waits-for-exit-proof");
-                NativeRecovery.UpdateRetry(host, false, 60000);
-                Check(panel.Primary.Enabled && panel.Secondary.Text == "Get help", "60-second-bound-exposes-both-actions");
-                panel.Primary.PerformClick();
-                Check(!Get<bool>(host, "retrying") && Get<int>(host, "engineStartAttempts") == 0 && panel.Primary.Enabled &&
-                    panel.Status.Text.Contains("still stopping"), "live-engine-click-rechecks-without-overlapping-launch");
+                Check(engine.HasLiveOwnedProcesses, "creation-tree-observer-reached");
+                NativeRecovery.UpdateRetry(host, false, 60000, engine.HasLiveOwnedProcesses);
+                Check(!panel.Primary.Enabled, "known-live-creation-blocks-at-60-seconds");
+                // Exercise the real click guard even if a stale/unknown UI enabled it.
+                Invoke(host, "RetrySetup");
+                Check(!Get<bool>(host, "retrying") && Get<int>(host, "engineStartAttempts") == 0 && !panel.Primary.Enabled &&
+                    panel.Status.Text.Contains("still stopping"), "live-engine-click-explains-wait-without-overlapping-launch");
                 File.WriteAllText(Path.Combine(tree, "engine-stop"), "release");
                 Wait(() => engine.HasExited && drainEntered.WaitOne(0), "engine-exit-with-held-output-drain");
                 Check(!engine.HasDrained && !engine.HasOwnedProcessesExited, "live-owned-helper-blocks-after-engine-exit");
-                NativeRecovery.UpdateRetry(host, false, 900000);
-                panel.Primary.PerformClick();
-                Check(!Get<bool>(host, "retrying") && !independent.HasExited, "15-minute-click-preserves-live-helper-and-unrelated-process");
+                NativeRecovery.UpdateRetry(host, false, 900000, engine.HasLiveOwnedProcesses);
+                Check(!panel.Primary.Enabled && engine.HasLiveOwnedProcesses, "known-live-creation-blocks-after-15-minutes");
+                File.WriteAllText(Path.Combine(tree, "creation-stop"), "release");
+                Wait(() => creation.HasExited, "creation-child-native-exit");
+                Check(engine.HasLiveOwnedProcesses && !engine.HasOwnedProcessesExited,
+                    "creation-grandchild-retains-ownership-after-both-parents-exit");
+                Invoke(host, "RetrySetup");
+                Check(!Get<bool>(host, "retrying") && !independent.HasExited, "late-click-preserves-live-grandchild-and-unrelated-process");
                 Link(panel.Secondary);
                 var help = host.Controls.Find("RecoveryHelp", true).Single();
                 Check(help.Visible, "help-panel-reached-before-final-helper-exit");
@@ -199,6 +224,8 @@ internal static class RetryLivenessTest
             } finally {
                 File.WriteAllText(Path.Combine(tree, "engine-stop"), "release");
                 File.WriteAllText(Path.Combine(tree, "child-stop"), "release");
+                File.WriteAllText(Path.Combine(tree, "creation-stop"), "release");
+                if (creation != null) creation.Dispose();
                 File.WriteAllText(Path.Combine(outsider, "child-stop"), "release");
                 drainRelease.Set();
                 if (host != null) host.Dispose();

@@ -10,7 +10,26 @@ if (-not $env:BRAIN_SETUP_SESSION) { & $engine; exit $LASTEXITCODE }
 try {
     Assert-SetupControlLive
     $global:LASTEXITCODE=$null
-    if ($env:BRAIN_SETUP_RECONNECT -cin @('claude','google')) {
+    $finished=Join-Path $env:LOCALAPPDATA 'FinancialBrainClient\0436\SETUP-FINISHED.json'
+    if ($env:BRAIN_SETUP_RECONNECT -ceq 'claude' -or
+        ($env:BRAIN_SETUP_RECONNECT -cne 'google' -and (Test-Path -LiteralPath $finished))) {
+        Write-VisualDiagnosticStage $(if ($env:BRAIN_SETUP_RECONNECT -ceq 'claude') { 'connection' } else { 'finish' })
+        . $engine -FunctionsOnly
+        Assert-Platform; Assert-SetupPins; Refresh-Path
+        $kit=Join-Path $env:LOCALAPPDATA ('FinancialBrainSetup\0.4.36\kit-'+$script:BundleSha256)
+        Assert-PlainPath $kit
+        . (Get-VisualEngineScript (Join-Path $kit 'steps.ps1')) -StepsFunctionsOnly
+        $script:Run=Assert-LocalPath (Join-Path $env:LOCALAPPDATA 'FinancialBrainClient\0436')
+        # Retain executable integrity checks; no preparation or saved-stage validator runs.
+        Test-ClientFiles $script:Run -AllowRunFiles
+        Test-ExpandedPackage (Join-Path $env:SystemRoot 'System32\tar.exe') (Join-Path $script:Run 'brain-installer-0.4.36.tgz') $script:Run
+        Set-Location -LiteralPath $script:Run
+        $script:Manifest=Join-Path $script:Run 'brain.manifest.json'
+        $script:Brain=Join-Path $script:Run 'package\brain.mjs'
+        $script:Node=(Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+        Invoke-FinishedSetupFlow -ConnectClaude:($env:BRAIN_SETUP_RECONNECT -ceq 'claude')
+        $global:LASTEXITCODE=0
+    } elseif ($env:BRAIN_SETUP_RECONNECT -ceq 'google') {
         . $engine -FunctionsOnly
         Assert-Platform; Assert-SetupPins; Refresh-Path
         $kit=Join-Path $env:LOCALAPPDATA ('FinancialBrainSetup\0.4.36\kit-'+$script:BundleSha256)
@@ -35,6 +54,9 @@ try {
 }
 catch {
     Write-VisualEngineFailure $_
+    # The native host restores its checked Finish capability after this child drains.
+    # Do not write a preparation stop note into an already-finished run.
+    if ($env:BRAIN_SETUP_RECONNECT -ceq 'claude') { Close-SetupControl; exit 1 }
     . $engine -FunctionsOnly
     $script:Stage='visual-handoff'
     $script:Next='Keep this window open. Ask your installer to review the checked visual setup files before continuing.'

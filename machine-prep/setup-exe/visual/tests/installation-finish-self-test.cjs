@@ -67,7 +67,9 @@ test('Finish reopens only the selected pending connection with the current Finis
     assert.equal(retry.reconnect, null);
     assert.match(forms.render(retry, solo), /Setup could not reopen this connection/);
     const started = forms.reduce(opening, { ...click, type: 'finish-reconnect-started' });
-    assert.equal(forms.viewKey(started), 'resume-review');
+    // Claude now enters only its optional connection lifecycle; Google retains its route.
+    assert.equal(forms.viewKey(started), provider === 'claude' ? 'connect-claude' : 'resume-review');
+    assert.equal(started.finishedConnection?.proof.operation ?? null, provider === 'claude' ? operation : null);
     assert.equal(started.proof, null);
     assert.equal(forms.actionMessage(started, `finish-connect-${provider}`), null);
   }

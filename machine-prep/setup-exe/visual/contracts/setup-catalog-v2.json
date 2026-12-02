@@ -73,6 +73,11 @@
       "context": { "accountId": "id", "choicesDigest": "digest", "scopeDigest": "digest" },
       "actions": { "approve": "true", "decline": "null", "pause": "null" }
     },
+    "creation.resume": {
+      "kind": "review", "actor": "client", "copy": "Review what Setup will create for the selected account.",
+      "context": { "accountId": "id", "choicesDigest": "digest", "scopeDigest": "digest" },
+      "actions": { "approve": "true", "pause": "null" }
+    },
     "retry.proof": {
       "kind": "review", "actor": "installer", "copy": "Review the evidence before resuming setup.",
       "context": { "checkpointClass": "checkpointClass", "planDigest": "digest" }, "gate": "technicalReview",

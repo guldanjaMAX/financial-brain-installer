@@ -290,7 +290,10 @@
       state = forms.reduce(state, message);
       const outbound = state.outbox;
       if (previous === state) return;
-      if (message.type === 'finish-reconnect-started' && state.view === 'resume-review') reconnectProgress = true;
+      if (message.type === 'finish-reconnect-started' && ['resume-review', 'connect-claude'].includes(state.view)) {
+        savedCompleted = [...new Set([...savedCompleted, ...(progress?.completed ?? [])])];
+        reconnectProgress = true;
+      }
       if (outbound) webview.postMessage(outbound);
       paint(previous, userAction);
     }

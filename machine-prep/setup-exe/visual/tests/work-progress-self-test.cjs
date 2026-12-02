@@ -15,7 +15,7 @@ const boot={type:'boot',run,build:'offline-progress',catalog:digest,
 const wire=(type,extra={})=>({v:2,type,run,lease,...extra});
 function start(){let s=forms.reduce(forms.initial(),{type:'clock',now:1000});s=forms.reduce(s,boot);
  s=forms.reduce(s,wire('hello-ack',{build:boot.build,catalog:digest,nextSeq:1}));
- assert.equal(s.fault,null,'real boot and lease accepted');return s;}
+ assert.equal(s.fault,null,'real boot and lease accepted');return {...s,creationApproved:true}; /* Existing work fixtures represent creation after owner approval. */}
 function status(s,operation,state='running',workTick=1){const next=forms.reduce(s,wire('status',{operation,state,reason:'none',workTick}));
  assert.equal(next.fault,null,'status decision reached');assert.equal(next.work.operation,operation);return next;}
 const catalogue={...flow.solo,workScreens:flow.workScreens};
@@ -72,7 +72,7 @@ test('prompts, provider sign-in and paused views retain their own instructions e
  assert.equal(prompt.pending.key,'setup.welcome','prompt decision reached');assert.match(html(prompt),/Set up your Brain/);
  assert.doesNotMatch(html(prompt),/Creating your Brain in Cloudflare/);
 });
-test('page adapter carries a real creation event across a generic working view',()=>{
+test('page adapter maps a pre-sign-in creation event to PC preparation',()=>{
  let receive,clockTick,now=1000;const nodes=new Map(),sent=[];
  const get=id=>{if(!nodes.has(id))nodes.set(id,{innerHTML:'',textContent:'',hidden:true,focus(){},addEventListener(){},querySelector(){return null;},querySelectorAll(){return [];}});return nodes.get(id);};
  app.bindPage({document:{getElementById:get,addEventListener(){}},webview:{addEventListener(type,fn){receive=fn;},postMessage(m){sent.push(m);}},
@@ -80,10 +80,11 @@ test('page adapter carries a real creation event across a generic working view',
  receive({data:{...boot,flow}});clockTick();receive({data:wire('hello-ack',{build:boot.build,catalog:digest,nextSeq:1})});
  const screen=flow.screens.create;receive({data:{type:'event',event:{protocol:1,seq:1,id:'progress-event',phase:screen.phase,step:'create',minutes:screen.minutes,state:screen.state,message:screen.message,completed:[],actions:screen.actions}}});
  receive({data:{type:'view',run,key:'working',workTick:2}});
- assert.equal(sent[0].type,'ui-ready','production page boot accepted');assert.match(get('screen').innerHTML,/Creating your Brain in Cloudflare/);
- now=1009000;clockTick();assert.match(get('live-work-status').textContent,/Elapsed 16 min 48 sec/);
+ assert.equal(sent[0].type,'ui-ready','production page boot accepted');assert.match(get('screen').innerHTML,/Preparing this PC/);
+ assert.doesNotMatch(get('screen').innerHTML,/Creating your Brain in Cloudflare/);
+ now=100000;clockTick();assert.match(get('live-work-status').textContent,/Elapsed 1 min 39 sec/);
  assert.doesNotMatch(get('live-work-status').textContent,/Waiting for Setup|out of date|Get help/);
- now=1202000;clockTick();assert.match(get('live-work-status').textContent,/Get help/);
+ now=1001+flow.workScreens.prepare.maxMinutes*60000;clockTick();assert.match(get('live-work-status').textContent,/Get help/);
  assert.equal(get('help-entry').disabled,false,'existing help action stays available at the overdue decision');
 });
 
@@ -191,7 +192,8 @@ test('reconnect clears the old provider and record display checks while preservi
  let s={...start(),view:'finish',reconnect:'claude',proof:{type:'installation-finish',operation:'a'.repeat(32),connection:'loading',google:'pending'},
   engineWork:{step:'sources',startedAt:1000},workDone:['tools','kit','create','claude','sources','answer']};
  s=forms.reduce(s,{type:'finish-reconnect-started',operation:'a'.repeat(32),provider:'claude'});
- assert.equal(s.view,'resume-review','real reconnect decision reached');assert.equal(s.engineWork,null);
+ assert.equal(s.view,'connect-claude','real optional-connection decision reached');assert.equal(s.engineWork,null);
+ assert.equal(s.finishedConnection.proof.operation,'a'.repeat(32),'finished setup remains recoverable');
  assert.deepEqual(s.workDone,['tools','kit','create']);assert.equal(s.verifiedAnswer,null);
 });
 test('the bounded record journey has an exact observer boundary before it starts',()=>{

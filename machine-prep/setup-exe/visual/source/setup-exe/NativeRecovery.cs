@@ -322,7 +322,9 @@ internal sealed class RecoveryPagePanel : Panel
             Primary.Visible = Secondary.Visible = true;
         }
         Primary.Enabled = retryEnabled && !retryInFlight && !HelpOpen;
-        Status.Text = retryEnabled && !processesExited ? "Setup is still stopping. Try again to check, or get help." : "";
+        Status.Text = retryInFlight ? "Checking your saved setup steps…" : !processesExited ?
+            (retryEnabled ? "Setup could not confirm that its helper has stopped. Try again to check, or get help." :
+                "Setup is still stopping at a safe point. Try again will be available when its helper finishes.") : "";
         if (processesExited)
             foreach (Control close in Controls.Find("RecoveryClose", true)) {
                 close.Parent.Parent.Tag = true;
@@ -331,7 +333,8 @@ internal sealed class RecoveryPagePanel : Panel
         PerformLayout(); Invalidate();
     }
     internal void RetrySelected() { retryInFlight = true; Primary.Enabled = false; }
-    internal void RetryWaiting() { retryInFlight = false; SetRetryState(true, false); }
+    internal void RetryWaiting() { retryInFlight = false; SetRetryState(false, false); }
+    internal void RetryStarting() { retryInFlight = true; SetRetryState(false, true); }
     internal void RestoreRetry() { Primary.Enabled = retryEnabled && !retryInFlight && !HelpOpen; }
     private void FontFor(Control control, float pixels, bool bold)
     {
@@ -497,15 +500,22 @@ internal sealed class RecoveryButton : Button
 internal static class NativeRecovery
 {
     private const string Title = "Financial Brain Setup";
-    internal static bool RetryEnabled(bool processesExited, long elapsedMilliseconds)
+    internal static bool RetryEnabled(bool processesExited, long elapsedMilliseconds, bool ownedProcessFound = false)
     {
-        return processesExited || elapsedMilliseconds >= 60000;
+        return processesExited || (!ownedProcessFound && elapsedMilliseconds >= 60000);
     }
-    internal static void UpdateRetry(Form window, bool processesExited, long elapsedMilliseconds)
+    internal static void UpdateRetry(Form window, bool processesExited, long elapsedMilliseconds, bool ownedProcessFound = false)
     {
         foreach (Control control in window.Controls) {
             var panel = control as RecoveryPagePanel;
-            if (panel != null) panel.SetRetryState(RetryEnabled(processesExited, elapsedMilliseconds), processesExited);
+            if (panel != null) panel.SetRetryState(RetryEnabled(processesExited, elapsedMilliseconds, ownedProcessFound), processesExited);
+        }
+    }
+    internal static void RetryStarting(Form window)
+    {
+        foreach (Control control in window.Controls) {
+            var panel = control as RecoveryPagePanel;
+            if (panel != null) panel.RetryStarting();
         }
     }
     internal static void RetryWaiting(Form window)

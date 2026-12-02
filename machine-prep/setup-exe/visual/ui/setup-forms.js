@@ -93,9 +93,9 @@
   function workScreen(state, catalogue) {
     if (state.fault || state.pending || state.operation ||
         !['opening', 'working', 'foreground-return', 'prepare', 'create', 'check', 'first-files', 'resume-review',
-          'source-status', 'background', 'await-answer', 'resumed', 'model-wait', 'claude-checking'].includes(viewKey(state))) return null;
+          'source-status', 'background', 'await-answer', 'resumed', 'model-wait', 'claude-checking', 'connect-claude'].includes(viewKey(state))) return null;
     const fallback = { prepare: 'prepare', create: 'create', check: 'check', 'first-files': 'first-files',
-      'resume-review': 'resume-review', 'claude-checking': 'doctor' }[state.view];
+      'resume-review': 'resume-review', 'claude-checking': 'doctor', 'connect-claude': 'connect-claude' }[state.view];
     if (state.view === 'model-wait' && ['verified', 'deferred', 'failed'].includes(state.modelState)) return null;
     const explicit = { 'source-status': 'sources', background: 'sources', 'await-answer': 'answer' }[state.view];
     return catalogue?.workScreens?.[explicit ?? state.engineWork?.step ?? fallback] ?? null;
@@ -123,6 +123,7 @@
     'folder.include': [{ selectionId: id, includesSubfolders: yes }, { ...approve, edit: nil }],
     'folder.skip': [{}, { skip: yes, edit: nil, pause: nil }],
     'creation.approve': [{ accountId: id, choicesDigest: digest, ...scope }, approve],
+    'creation.resume': [{ accountId: id, choicesDigest: digest, ...scope }, { approve: yes, pause: nil }],
     'retry.proof': [retry, { 'reviewed-continue': yes, help: nil, pause: nil }],
     'retry.record': [retry, { 'reviewed-continue': yes, help: nil, pause: nil }],
     'cloudflare.adopt': [auth, approve],
@@ -177,6 +178,7 @@
       engineWork: null, workDone: [],
       collection: null, retryDraft: null, folderServices: [], folderRequest: null, selectedFolder: null, approvedChoices: null, approvedReview: null,
       account: null, paid: null, cloudflareIssue: null, openRequested: null, operation: null, proof: null, reconnect: null,
+      finishedConnection: null,
       sourceStates: [], disclosures: [], operations: [], help: null, helpHistory: [], assisted: false,
       verifiedAnswer: null, passkeyDeferred: false, modelState: null, claudeAttempt: null, claudeActionSent: false, claudeSignedIn: false, providerFeedback: null, prework: null, preworkBusy: null
     };
@@ -213,7 +215,7 @@
         !(state.approvedChoices?.folderSelection.selectionId === context.selectionId && state.approvedChoices.revision === prompt.revision);
       case 'folder.skip': return !(state.approvedChoices?.folderSelection.mode === 'skip' && state.approvedChoices.revision === prompt.revision);
       case 'cloudflare.paid': return matchesAccount(state, context) && context.label === state.account.label;
-      case 'creation.approve': return !!state.paid && !!state.approvedChoices && prompt.revision === state.approvedChoices.revision &&
+      case 'creation.approve': case 'creation.resume': return !!state.paid && !!state.approvedChoices && prompt.revision === state.approvedChoices.revision &&
         context.accountId === state.paid.accountId && context.choicesDigest === state.approvedReview.binding;
       case 'smoke.approve': return !(state.approvedChoices?.revision === prompt.revision &&
         context.scopeDigest === state.approvedReview.scopeDigest && context.costRevision === state.approvedReview.costRevision);
@@ -336,7 +338,9 @@
       default: break;
     }
     // The next automatic phase starts after consent, excluding time spent answering.
-    const following = { 'creation.approve': 'create', 'smoke.approve': 'check',
+    if (['creation.approve', 'creation.resume'].includes(pending.key) && submitted.action === 'approve')
+      next = { ...next, creationApproved: true };
+    const following = { 'creation.approve': 'create', 'creation.resume': 'create', 'smoke.approve': 'check',
       'cloudflare.account': 'cloudflare-plan', 'cloudflare.paid': 'creation-plan',
       'model.choice': 'model', 'google.choice': 'google', 'connection.preview': 'connect-claude',
       'connection.replace': 'connect-claude', 'source.review': 'sources' }[pending.key];
@@ -502,7 +506,7 @@
           operation: id })) return pause(state);
         if (state.pending || state.verifiedAnswer !== message.answerReceipt || !state.sourceStates.some(item => item.phase === 'checked') ||
             !state.operations.some(item => item.operation === message.operation && item.view === 'finish')) return state;
-        return { ...state, view: 'finish', proof: { ...message, kind: 'finish' }, stageTick: state.now };
+        return { ...state, view: 'finish', proof: { ...message, kind: 'finish' }, finishedConnection: null, stageTick: state.now };
       }
       case 'installation-finish': {
         if (!fields(message, { type: oneOf('installation-finish'), run: id, hostname, operation: id,
@@ -514,7 +518,7 @@
         if (state.pending || (message.answerReceipt !== null &&
             (message.answerReceipt !== state.verifiedAnswer || message.connection !== 'verified')) ||
             !state.operations.some(item => item.operation === message.operation && item.view === 'finish')) return state;
-        return { ...state, view: 'finish', proof: { ...message, kind: 'finish' }, stageTick: state.now };
+        return { ...state, view: 'finish', proof: { ...message, kind: 'finish' }, finishedConnection: null, stageTick: state.now };
       }
       default: return pause(state);
     }
@@ -526,7 +530,7 @@
     if (state.work && (message.workTick < state.work.workTick || message.workTick === state.work.workTick &&
         (message.operation !== 'doctor' || state.work.operation === 'doctor' && state.work.state === message.state))) return state;
     let update = { ...state, work: { ...message, seenAt: state.now ?? 0 } };
-    const step = workStatusSteps[message.operation];
+    const step = message.operation === 'creation' && !state.creationApproved ? 'prepare' : workStatusSteps[message.operation];
     if (step && message.state === 'running') update = setWork(update, step);
     if (step && message.state === 'verified') {
       const marks = { creation: 'create', smoke: 'smoke', connection: 'claude', claude: null,
@@ -626,13 +630,23 @@
     }
     if (message.type === 'assisted' && fields(message, { type: oneOf('assisted'), value: bool })) return { ...state, assisted: message.value };
     if (!state.boot) return pause(state);
+    // A failed optional connection restores the previously checked installation.
+    // Correlate before the fault guard so a lost child channel cannot erase Finish.
+    if (message.type === 'finish-reconnect-unavailable' && state.finishedConnection &&
+        fields(message, { type: oneOf('finish-reconnect-unavailable'), operation: id, provider: oneOf('claude') }) &&
+        message.operation === state.finishedConnection.proof.operation) {
+      return { ...state, ...state.finishedConnection, view: 'finish', finishedConnection: null,
+        fault: null, pending: null, operation: null, reconnect: null, openRequested: null,
+        lease: null, nextSeq: null, heartbeat: null, work: null, engineWork: null,
+        sent: false, outbox: null, error: 'reconnect', claudeAttempt: null, stageTick: state.now };
+    }
     if (['show-help', 'close-help', 'help-send', 'help-result', 'help-copy', 'help-copy-result'].includes(message.type)) return help(state, message);
     if (state.fault) return state;
     if (message.type === 'engine-progress') {
       // app.js sends this only after validating the real, ordered v1 event.
       if (!fields(message, { type: oneOf('engine-progress'), step: workSteps,
         completed: arrayOf(oneOf('tools', 'kit', 'create', 'google', 'claude'), 5) })) return state;
-      return setWork(state, message.step, message.completed);
+      return setWork(state, message.step === 'create' && !state.creationApproved ? 'prepare' : message.step, message.completed);
     }
     if (message.type === 'prework-offer') return preworkOffer(state, message);
     if (message.type === 'prework-action') {
@@ -695,7 +709,12 @@
           { ...state, reconnect: message.provider, error: null, outbox: message };
         if (state.reconnect !== message.provider) return state;
         if (message.type === 'finish-reconnect-unavailable') return { ...state, reconnect: null, error: 'reconnect' };
-        return { ...state, view: 'resume-review', proof: null, verifiedAnswer: null, sourceStates: [],
+        return { ...state, view: message.provider === 'claude' ? 'connect-claude' : 'resume-review',
+          finishedConnection: message.provider === 'claude' ? {
+            proof: state.proof, operations: state.operations, sourceStates: state.sourceStates,
+            verifiedAnswer: state.verifiedAnswer, workDone: state.workDone
+          } : null,
+          proof: null, verifiedAnswer: null, sourceStates: [],
           reconnect: null, openRequested: null, operations: [], claudeAttempt: null, claudeSignedIn: false,
           lease: null, nextSeq: null, heartbeat: null, work: null, stageTick: state.now, engineWork: null,
           workDone: (state.workDone ?? []).filter(mark => ![message.provider, 'sources', 'answer'].includes(mark)) };
@@ -1007,7 +1026,7 @@
           (context.totalPages > 1 ? text(`Page ${context.page} of ${context.totalPages}`, 'detail') : '');
       }
       case 'cloudflare.paid': return facts([['Selected account', context.label], ['Plan and costs', getDisclosure(state, context.costRevision)]]);
-      case 'creation.approve': return facts([['Selected account', state.account.label], ['Creation scope', getDisclosure(state, context.scopeDigest)]]);
+      case 'creation.approve': case 'creation.resume': return facts([['Selected account', state.account.label], ['Creation scope', getDisclosure(state, context.scopeDigest)]]);
       case 'cloudflare.adopt': case 'cloudflare.refresh': return matchesAccount(state, context) ? text(state.account.label) : '';
       case 'smoke.approve': return facts([['Public test note', getDisclosure(state, context.scopeDigest)], ['Usage', getDisclosure(state, context.costRevision)]]);
       case 'host.approve': return facts([['Brain address', context.hostname]]);

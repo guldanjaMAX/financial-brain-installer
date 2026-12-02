@@ -969,7 +969,8 @@ function Invoke-VisualCreationStage([string]$StatePath) {
     $retry=Test-Path -LiteralPath $StatePath
     $record=Test-Path -LiteralPath $script:Manifest -PathType Leaf
     $intent=if ($retry) { 'resume_interrupted' } else { 'first_brain' }
-    $plan=Get-ProductPlan $intent
+    $plan=$null
+    if (-not $retry) { $plan=Get-ProductPlan $intent }
     $saved=$null
     if ($retry) {
         try { $saved=Read-SetupSavedState $StatePath } catch { $saved=$null }
@@ -982,22 +983,23 @@ function Invoke-VisualCreationStage([string]$StatePath) {
         $script:SetupSavedState=Read-SetupSavedState $StatePath
         $script:SetupSavedChoices=$script:SetupSavedState.choices
     } else {
-        $script:SetupSavedChoices=Get-SetupField $saved 'choices'
-        if (-not (Test-SetupChoices $script:SetupSavedChoices)) { throw 'SETUP_RESUME_HELP' }
-        Invoke-VisualSetupFromPlan $plan $retry $record $saved {
-            Invoke-InstallerKitOperation 'inspect-resume' @{intent=$intent;savedIdentity=(Get-SetupField $saved 'identity')}
-        } {
-            param($state)
-            Save-SetupRecord $StatePath $state
-        } {
-            param($arguments)
-            Invoke-SetupCommand $arguments
-        } {
-            param($state)
-            $null=Get-SetupSavedFolder $state
-            $receipt=Invoke-InstallerKitOperation 'resume' @{identity=$state.identity;choicesDigest=$state.choicesDigest}
-            if ((Get-SetupField $receipt 'status') -cne 'verified') { throw 'SETUP_RESUME_HELP' }
+        # Read-SetupSavedState checks the original digest, arguments and account.
+        # Check the actual directory identity again before any creation child.
+        $null=Get-SetupSavedFolder $saved
+        if ($null -eq $saved.identity.manifestIdentity) {
+            $reviewed=Get-SetupReviewedChoices @{accountId=$saved.identity.accountId}
+            if ($reviewed.choices.displayName -cne $saved.choices.displayName -or
+                $reviewed.choices.slug -cne $saved.choices.slug -or $reviewed.choices.ocr -ne $saved.choices.ocr -or
+                $reviewed.choices.answerModel -cne $saved.choices.answerModel -or
+                (Get-SetupBinding $reviewed.choices.folderSelection) -cne (Get-SetupBinding $saved.choices.folderSelection) -or
+                $reviewed.folderIdentity -cne $saved.folderIdentity) { throw 'SETUP_CHOICES_CHANGED' }
+            $script:SetupSavedState=$reviewed
+            $script:SetupSavedChoices=$reviewed.choices
+            Invoke-SetupCommand $saved.arguments
+            $saved=Read-SetupSavedState $StatePath
         }
+        $script:SetupSavedState=$saved
+        $script:SetupSavedChoices=$saved.choices
     }
     $status=Invoke-InstallerKitOperation 'creation-status' @{
         accountId=$script:SetupSavedState.identity.accountId; choicesDigest=$script:SetupSavedState.choicesDigest
@@ -1189,6 +1191,90 @@ function Finish-Creation {
     Confirm-Private 'These checks may show private account or source details. Client: keep sharing and remote control off while they run (about 2 minutes).'
     Invoke-BrainCommand @('technician', $script:Manifest, '--intent', 'existing_this_computer', '--run', 'verify')
 }
+# Finished setup is a separate lifecycle. This context is never a creation/resume claim.
+function Read-FinishedSetupContext([string]$Path) {
+    $null=Assert-LocalPath $Path
+    $item=Get-Item -LiteralPath $Path -Force
+    if ($item.PSIsContainer -or $item.Length -gt 16384) { throw 'FINISHED_SETUP_CONTEXT_INVALID' }
+    $context=ConvertFrom-SetupJson ([IO.File]::ReadAllText($Path,[Text.UTF8Encoding]::new($false,$true)))
+    if (-not (Test-SetupShape $context @('schema','identity','hostname','selectedFolder','revision')) -or
+        $context.schema -ne 1 -or -not (Test-SetupInteger $context.revision 1 9007199254740991) -or
+        -not (Test-SetupShape $context.identity @('accountId','manifestIdentity')) -or
+        -not (Test-SetupId $context.identity.accountId) -or -not (Test-SetupDigest $context.identity.manifestIdentity) -or
+        $context.hostname -isnot [string] -or $context.hostname -cnotmatch '\A[a-z0-9][a-z0-9.-]{0,251}[a-z0-9]\z' -or
+        $context.hostname -notmatch '\.' -or $context.selectedFolder -isnot [string]) { throw 'FINISHED_SETUP_CONTEXT_INVALID' }
+    return $context
+}
+function Save-FinishedSetupContext($Identity,[string]$Hostname,[string]$SelectedFolder,$Revision) {
+    $path=Join-Path $script:Run 'SETUP-FINISHED.json'
+    $context=@{schema=1;identity=$Identity;hostname=$Hostname;selectedFolder=$SelectedFolder;revision=$Revision}
+    if (Test-Path -LiteralPath $path) {
+        $known=Read-FinishedSetupContext $path
+        if ((Get-SetupBinding $known) -cne (Get-SetupBinding $context)) { throw 'FINISHED_SETUP_CONTEXT_INVALID' }
+    } else { Save-SetupRecord $path $context }
+    return $context
+}
+function Invoke-FinishedSetupFlow([switch]$ConnectClaude) {
+    if (-not $env:BRAIN_SETUP_SESSION) { throw 'FINISHED_SETUP_CONTEXT_INVALID' }
+    $script:Reached.Add('finished-entry')
+    $plan=Get-ProductPlan 'existing_this_computer'
+    $manifest=Get-SetupField $plan 'manifest'
+    $hostname=Get-SetupField $manifest 'final_hostname'
+    if ($hostname -isnot [string] -or $hostname -cnotmatch '\A[a-z0-9][a-z0-9.-]{0,251}[a-z0-9]\z' -or
+        $hostname -notmatch '\.' -or (Get-SetupField $manifest 'final_hostname_invalid') -ne $false -or
+        (Get-SetupField $manifest 'record_state') -cne 'provisioned' -or
+        ($ConnectClaude -and $env:BRAIN_SETUP_RECONNECT_HOST -cne $hostname)) { throw 'FINAL_HOST_UNPROVEN' }
+    $path=Join-Path $script:Run 'SETUP-FINISHED.json'
+    if (Test-Path -LiteralPath $path) { $context=Read-FinishedSetupContext $path }
+    elseif ($ConnectClaude -and $env:BRAIN_SETUP_RECONNECT -ceq 'claude') {
+        # Upgrade an already-finished installer only after the native host authorizes
+        # its live Finish capability. Read target data, never revalidate old stages.
+        $savedPath=Assert-LocalPath (Join-Path $script:Run 'CREATE-STARTED.json')
+        $item=Get-Item -LiteralPath $savedPath -Force
+        if ($item.PSIsContainer -or $item.Length -gt 16384) { throw 'FINISHED_SETUP_CONTEXT_INVALID' }
+        $saved=ConvertFrom-SetupJson ([IO.File]::ReadAllText($savedPath,[Text.UTF8Encoding]::new($false,$true)))
+        $identity=Get-SetupField $saved 'identity'
+        if (-not (Test-SetupShape $identity @('accountId','manifestIdentity')) -or
+            -not (Test-SetupId $identity.accountId) -or -not (Test-SetupDigest $identity.manifestIdentity)) { throw 'FINISHED_SETUP_CONTEXT_INVALID' }
+        $arguments=Get-SetupField $saved 'arguments'
+        if ($arguments -isnot [Collections.IList] -or $arguments.Count -notin @(5,7) -or
+            $arguments[1] -cne $script:Manifest -or
+            ($arguments.Count -eq 7 -and ($arguments[5] -cne '--path' -or $arguments[6] -isnot [string]))) { throw 'FINISHED_SETUP_CONTEXT_INVALID' }
+        $folder=if ($arguments.Count -eq 7) { $arguments[6] } else { '' }
+        $revision=Get-SetupField (Get-SetupField $saved 'choices') 'revision'
+        if (-not (Test-SetupInteger $revision 1 9007199254740991)) { throw 'FINISHED_SETUP_CONTEXT_INVALID' }
+        $context=Save-FinishedSetupContext $identity $hostname $folder $revision
+    } else { throw 'FINISHED_SETUP_CONTEXT_INVALID' }
+    if ($context.hostname -cne $hostname) { throw 'FINAL_HOST_UNPROVEN' }
+    $script:SetupSavedState=@{identity=$context.identity}
+    $script:SetupSavedChoices=@{revision=$context.revision}
+    if ($ConnectClaude) {
+        $script:Reached.Add('finished-claude')
+        $null=Write-VisualEvent 'connect-claude'
+        Invoke-VisualClaudeReadiness (Find-Claude)
+        if ($env:BRAIN_SETUP_CLAUDE_DEFERRED -cne '1') {
+            if ((Invoke-VisualConnectionStep) -cne 'pending') { Save-Stage 'CLAUDE-CONNECTED.txt' }
+        }
+    }
+    # Refresh only the first-answer/Finish presentation. Do not run numbered flow,
+    # creation, passkey, model setup, Google, smoke, or background ingest here.
+    $script:Reached.Add('finished-answer')
+    $known=Invoke-InstallerKitOperation 'stage-status' @{stage='journey';identity=$context.identity}
+    if ((Get-SetupField $known 'status') -ceq 'verified') {
+        $receipt=Invoke-InstallerKitOperation 'reopen' @{identity=$context.identity}
+    } else {
+        $receipt=Invoke-InstallerKitOperation 'journey' @{identity=$context.identity;selectedFolder=$context.selectedFolder;
+            scopeDigest=(Get-SetupScopeDigest 'first-files')}
+    }
+    $status=Get-SetupField $receipt 'status'
+    $items=Get-SetupField $receipt 'pendingItems'
+    $allowed=Get-SetupField $receipt 'finishAllowed'
+    $pending=$status -ceq 'pending' -and $allowed -is [bool] -and $allowed -and
+        $items -is [Collections.IList] -and $items.Count -gt 0 -and
+        @($items | Where-Object { $_ -cnotin @('first-files','first-answer','claude','google') }).Count -eq 0
+    if ((Get-SetupField $receipt 'manifestIdentity') -cne $context.identity.manifestIdentity -or
+        ($status -cne 'verified' -and -not $pending)) { throw 'SETUP_JOURNEY_PENDING' }
+}
 function Invoke-NumberedFlow([int]$First, [scriptblock]$RunStage, [scriptblock]$OpenSession) {
     if (-not $env:BRAIN_SETUP_SESSION -and $script:Run -and (Test-Path -LiteralPath (Join-Path $script:Run 'NUMBER-2-DONE.txt') -PathType Leaf) -and
         (Get-PasskeyState $script:Run) -ceq 'later') {
@@ -1244,6 +1330,11 @@ function Invoke-NumberedFlow([int]$First, [scriptblock]$RunStage, [scriptblock]$
             @($items | Where-Object { $_ -cnotin @('first-files','first-answer','claude','google') }).Count -eq 0
         if ((Get-SetupField $receipt 'manifestIdentity') -cne $script:SetupSavedState.identity.manifestIdentity -or
             ($status -cne 'verified' -and -not $canFinish)) { throw 'SETUP_JOURNEY_PENDING' }
+        try {
+            $finishedPlan=Get-ProductPlan 'existing_this_computer'
+            $finishedHost=Get-SetupField (Get-SetupField $finishedPlan 'manifest') 'final_hostname'
+            $null=Save-FinishedSetupContext $script:SetupSavedState.identity $finishedHost (Get-SetupSavedFolder $script:SetupSavedState) $script:SetupSavedState.choices.revision
+        } catch { $script:Reached.Add('finished-context-unavailable') }
         $remaining=Get-SetupField $receipt 'remainingFiles'
         if ($canFinish -and $items -ccontains 'first-files' -and $remaining -is [bool] -and $remaining) {
             try {

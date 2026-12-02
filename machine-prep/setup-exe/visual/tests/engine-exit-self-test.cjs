@@ -13,7 +13,7 @@ test('all nine diagnosed exits are in the real pinned engine sources', () => {
   const pins = JSON.parse(read('source/setup-exe/engine-hooks.json')).files;
   const cases = [
     ['start.ps1', 'tests/fixtures/engine/start.ps1', [713, 722, 740, 859, 865]],
-    ['steps.ps1', 'tests/fixtures/engine/steps.ps1', [1391, 1395]],
+    ['steps.ps1', 'tests/fixtures/engine/steps.ps1', [1482, 1486]],
     ['setup.ps1', 'source/setup-exe/engine/setup.ps1', [399, 403]],
   ];
   let sites = 0;

@@ -377,7 +377,7 @@ check('trusted page and provider navigation have distinct exact shapes and chann
 check('catalogue covers every SPEC key, actor and explicit action', ref => {
   const catalog = require('../contracts/setup-catalog-v2.json');
   const expected = ('setup.welcome windows.ready choices.review setup.name setup.slug setup.ocr ' +
-    'folder.select folder.include folder.skip creation.approve retry.proof retry.record ' +
+    'folder.select folder.include folder.skip creation.approve creation.resume retry.proof retry.record ' +
     'cloudflare.adopt cloudflare.refresh cloudflare.account cloudflare.paid slug.collision ' +
     'smoke.approve host.approve passkey.choice passkey.start google.choice model.choice connection.preview connection.replace ' +
     'source.review answer.check claude.checkup doctor.action help.send').split(' ').sort();

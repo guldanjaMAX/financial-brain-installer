@@ -1961,6 +1961,17 @@
         "send": "Send help note",
         "cancel": "Close"
       }
+    },
+    "creation.resume": {
+      "actor": "client",
+      "stage": "Finish creation",
+      "time": "Usually 10–20 minutes",
+      "title": "Let’s finish creating your Brain",
+      "now": "Setup will use the same name, Cloudflare account and saved setup file. It will reuse resources recorded by this setup, repeat the remaining creation checks and keep your selected files for the later loading step. Nothing is deleted.",
+      "next": "Keep Setup open while creation finishes.",
+      "actions": {
+        "approve": "Finish creating your Brain"
+      }
     }
   },
   "workSteps": [
@@ -2109,14 +2120,14 @@
     },
     "creation-plan": {
       "actor": "setup",
-      "stage": "Create your Brain",
+      "stage": "Prepare this PC",
       "time": "Usually 1–2 minutes",
-      "title": "Checking where to create your Brain",
+      "title": "Preparing this PC",
       "now": "Setup is checking the saved setup state before continuing with Brain creation.",
       "next": "",
       "maxMinutes": 2,
-      "taskGroup": "creation",
-      "phase": 1,
+      "taskGroup": "preparation",
+      "phase": 0,
       "step": "creation-plan"
     },
     "create": {

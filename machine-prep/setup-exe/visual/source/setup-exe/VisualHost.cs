@@ -54,6 +54,8 @@ public sealed class VisualHost : Form
     private string finishOperation;
     private Uri finishAddress;
     private bool finishClaudePending, finishGooglePending, reconnectOpening;
+    private bool finishedClaudeActive, finishedClaudeRetry;
+    private int finishedRetrySequence;
     private string catalogHash;
     private bool recovering, helpInProgress, claudeCheckFailed, claudeStatusFailed;
     private bool retryApproved;
@@ -92,7 +94,7 @@ public sealed class VisualHost : Form
         AutoScaleMode = AutoScaleMode.Dpi;
         if (fixtureOnly) { FormBorderStyle = FormBorderStyle.None; StartPosition = FormStartPosition.Manual; Location = Point.Empty; }
         FormClosing += delegate(object sender, FormClosingEventArgs args) {
-            if (ownership.AllowClose()) return;
+            if (!finishedClaudeActive && ownership.AllowClose()) return;
             args.Cancel = true;
             Recover("active-close");
         };
@@ -468,7 +470,7 @@ public sealed class VisualHost : Form
 
     private bool CanReconnect(string operation, string provider)
     {
-        return !IsDisposed && !recovering && operation == finishOperation &&
+        return !IsDisposed && !recovering && !finishedClaudeActive && operation == finishOperation &&
             (provider == "claude" ? finishClaudePending : finishGooglePending);
     }
 
@@ -479,7 +481,7 @@ public sealed class VisualHost : Form
         try {
             if (engineCycle != null) await engineCycle;
             if (!CanReconnect(operation, provider)) return;
-            if (broker == null || !broker.Completed || fallbackExit != 0) {
+            if ((provider != "claude" || !finishedClaudeRetry) && (broker == null || !broker.Completed || fallbackExit != 0)) {
                 Send(new { type = "finish-reconnect-unavailable", operation, provider });
                 return;
             }
@@ -494,21 +496,29 @@ public sealed class VisualHost : Form
         bool preflight = File.Exists(script) && File.Exists(Path.Combine(root, "setup-control.ps1")) &&
             File.Exists(Path.Combine(root, "contracts", "setup-control-v2.json")) && File.Exists(EngineSession.SystemPowerShell) &&
             File.Exists(Path.Combine(root, "VisualHost.dll"));
-        if (!preflight) { Recover("preflight-failed"); return; }
+        if (!preflight) {
+            if (reconnect == "claude") Send(new { type = "finish-reconnect-unavailable", operation = reconnectOperation, provider = reconnect });
+            else Recover("preflight-failed");
+            return;
+        }
         bool started = reconnect == null ? ownership.TryStart(onboarding.Approved, preflight) : ownership.TryRestart();
         if (!started) return;
-        stopJournal.Stage("prepare");
+        finishedClaudeActive = reconnect == "claude";
+        if (!finishedClaudeActive) stopJournal.Stage("prepare");
         string failure = "engine-start-failed";
+        int nextSequence = finishedClaudeRetry ? finishedRetrySequence : onboarding.NextSequence;
         var awake = SetupAwake.ForCurrentThread();
         try {
-            int nextSequence = onboarding.NextSequence;
             if (reconnect != null) {
-                nextSequence = broker.NextPromptSequence;
+                nextSequence = finishedClaudeRetry ? finishedRetrySequence : broker.NextPromptSequence;
                 ClearEngine();
                 environment.Add("BRAIN_SETUP_RECONNECT_HOST", finishAddress.IdnHost);
-                finishOperation = null;
-                finishAddress = null;
-                finishClaudePending = finishGooglePending = false;
+                finishedClaudeRetry = false;
+                if (reconnect != "claude") {
+                    finishOperation = null;
+                    finishAddress = null;
+                    finishClaudePending = finishGooglePending = false;
+                }
                 claudeCheckFailed = claudeStatusFailed = false;
                 specificStopReason = null;
                 environment.Add("BRAIN_SETUP_RECONNECT", reconnect);
@@ -517,7 +527,7 @@ public sealed class VisualHost : Form
             for (int attempt = 1; attempt <= 2; attempt++) {
                 failure = await RunEngineAttempt(script, new Dictionary<string, string>(environment), nextSequence);
                 if (IsDisposed || recovering || failure != "control-lost" || attempt == 2 ||
-                    (broker != null && broker.HandoffStarted)) break;
+                    reconnect == "claude" || (broker != null && broker.HandoffStarted)) break;
                 Log(LogEvent.HandoffRetry);
                 ClearEngine();
             }
@@ -525,6 +535,19 @@ public sealed class VisualHost : Form
             Log(LogEvent.EngineStartFailed);
             failure = "engine-start-failed";
         } finally { ownership.Exited(); awake.Dispose(); }
+        if (reconnect == "claude" && failure != null) {
+            // The helper has drained. Keep the original finished Brain capability,
+            // including a retry sequence that cannot replay a consumed approval.
+            finishedRetrySequence = broker == null ? nextSequence : broker.NextPromptSequence;
+            finishedClaudeRetry = true;
+            ClearEngine();
+            fallbackExit = 0;
+            finishedClaudeActive = false;
+            stopJournal.Clear();
+            Send(new { type = "finish-reconnect-unavailable", operation = reconnectOperation, provider = reconnect });
+            return;
+        }
+        finishedClaudeActive = false;
         if (!IsDisposed && (recovering || failure != null)) {
             retryApproved = !recovering && reconnect == null && failure == "control-lost" &&
                 (broker == null || !broker.HandoffStarted);
@@ -534,6 +557,7 @@ public sealed class VisualHost : Form
 
     private async Task<string> RunEngineAttempt(string script, Dictionary<string, string> environment, int nextSequence)
     {
+        bool finishedAction = finishedClaudeActive;
         engineStartAttempts++;
         Log(LogEvent.EngineStart);
         try {
@@ -548,7 +572,7 @@ public sealed class VisualHost : Form
                 visibleOperation = request;
                 diagnosticOperation = request;
                 providerStop = null;
-                stopJournal.Stage(request.Provider == "brain" ? "passkey" : request.Provider);
+                if (!finishedAction) stopJournal.Stage(request.Provider == "brain" ? "passkey" : request.Provider);
                 Send(new { type = "operations", run = onboarding.Run, allowedOperations = new[] {
                     new { operation = request.Operation, view = view, provider = request.Provider, mode = request.Mode }
                 } });
@@ -644,7 +668,7 @@ public sealed class VisualHost : Form
             environment.Add("BRAIN_SETUP_CLAUDE_OPERATION", claudeOperation);
             environment.Add("BRAIN_SETUP_CLAUDE_BINDING", claudeBinding);
             EngineOutputTail output = null;
-            output = new EngineOutputTail(null, stage => Dispatch(() => { if (engineOutput == output) stopJournal.Stage(stage); }));
+            output = new EngineOutputTail(null, stage => Dispatch(() => { if (engineOutput == output && !finishedAction) stopJournal.Stage(stage); }));
             engineOutput = output;
             engineStarting = true;
             try {
@@ -780,6 +804,11 @@ public sealed class VisualHost : Form
         return !engineStarting && (engine == null || engine.HasOwnedProcessesExited) && SetupClaudeProcess.AuthProcessesExited;
     }
 
+    private bool RecoveryOwnedProcessFound()
+    {
+        return engineStarting || (engine != null && engine.HasLiveOwnedProcesses) || !SetupClaudeProcess.AuthProcessesExited;
+    }
+
     private void StartRecoveryRetryWatch()
     {
         if (recoveryRetry != null) recoveryRetry.Dispose();
@@ -795,13 +824,24 @@ public sealed class VisualHost : Form
         if (IsDisposed || !recovering || retrying) return;
         bool gone = RecoveryProcessesExited();
         if (gone) recoveryReleased.TrySetResult(true);
-        NativeRecovery.UpdateRetry(this, gone, recoveryWait.ElapsedMilliseconds);
+        NativeRecovery.UpdateRetry(this, gone, recoveryWait.ElapsedMilliseconds, RecoveryOwnedProcessFound());
         if (gone) recoveryRetry.Stop();
     }
 
     private void Recover(string reason, bool refresh = false)
     {
         if (IsDisposed) return;
+        if (finishedClaudeActive) {
+            // Stop only this optional action. Its exit is handled by StartEngine;
+            // never journal a finished installation as an interrupted creation.
+            if (providers != null) providers.Cancel();
+            if (broker != null && broker.PauseReason == null) broker.Pause(reason);
+            if (engine != null && !engine.HasExited) {
+                engine.RequestPause();
+                StopUnleasedHelper();
+            }
+            return;
+        }
         if (fixtureOnly) { fallbackExit = 2; RenderError = reason; Close(); return; }
         if (recovering) {
             if (refresh && !ownership.Active && engine != null && engine.HasDrained && !NativeRecovery.IsHelpOpen(this)) ShowRecovery();
@@ -864,8 +904,9 @@ public sealed class VisualHost : Form
     private async void RetrySetup()
     {
         if (IsDisposed || !recovering || retrying) return;
-        if (!RecoveryProcessesExited()) { NativeRecovery.RetryWaiting(this); return; }
+        if (!RecoveryProcessesExited()) { NativeRecovery.RetryWaiting(this); RefreshRecoveryRetry(); return; }
         retrying = true;
+        NativeRecovery.RetryStarting(this);
         recoveryReleased.TrySetResult(true);
         if (engineCycle != null) await engineCycle;
         if (IsDisposed) return;

@@ -32,15 +32,16 @@ test('the real provider-stop callback decision offers retry after engine exit', 
   assert.equal(decide('engine-exited'), 'retry', 'generic engine exit remains actionable');
 });
 
-test('production retry decision releases immediately on verified exits and by 60 seconds otherwise', () => {
+test('production retry decision blocks known live owners and bounds only missing ownership', () => {
   const body = method(read('NativeRecovery.cs'), 'RetryEnabled');
   // This intentionally simple production C# boolean body is also valid JS.
-  assert.match(body, /return processesExited \|\| elapsedMilliseconds >= 60000;/);
-  const enabled = new Function('processesExited', 'elapsedMilliseconds', body);
-  assert.equal(enabled(true, 0), true, 'exit proof enables without waiting');
-  assert.equal(enabled(false, 59999), false, 'live or unknown process still reached decision');
-  assert.equal(enabled(false, 60000), true, 'bounded fallback');
-  assert.equal(enabled(false, 900000), true, '15-minute reproduction has an action');
+  assert.match(body, /return processesExited \|\| \(!ownedProcessFound && elapsedMilliseconds >= 60000\);/);
+  const enabled = new Function('processesExited', 'elapsedMilliseconds', 'ownedProcessFound', body);
+  assert.equal(enabled(true, 0, false), true, 'exit proof enables without waiting');
+  assert.equal(enabled(false, 59999, false), false, 'unknown process still reached decision');
+  assert.equal(enabled(false, 60000, false), true, 'bounded fallback without a known live owner');
+  assert.equal(enabled(false, 60000, true), false, 'live creation child blocks at the deadline');
+  assert.equal(enabled(false, 900000, true), false, 'live creation grandchild blocks after 15 minutes');
 });
 
 test('real host watches process exit separately from terminal drain and leases', () => {
@@ -68,7 +69,7 @@ test('every stopped host reason receives a retry callback and a live child canno
   const retry = method(host, 'RetrySetup');
   const guard = retry.indexOf('!RecoveryProcessesExited()');
   assert.ok(guard >= 0 && guard < retry.indexOf('ClearEngine()'), 'real retry guard precedes cleanup and launch');
-  assert.match(retry, /NativeRecovery\.RetryWaiting\(this\); return;/);
+  assert.match(retry, /NativeRecovery\.RetryWaiting\(this\); RefreshRecoveryRetry\(\); return;/);
   assert.match(retry, /await engineCycle/);
   assert.match(host, /Task\.WhenAny\(engine\.DisposeAfterDrain\(\), recoveryReleased\.Task\)/);
   assert.match(host, /if \(!engine\.HasDrained\) \{\s*fallbackExit = engine\.ExitCode;\s*Log\(LogEvent\.EngineExited\);\s*return "engine-exited";/);
@@ -102,7 +103,7 @@ test('native auth helpers retain process handles and cannot start after cancella
 test('recovery refresh preserves the help panel and retries only once per click', () => {
   const source = read('NativeRecovery.cs');
   const update = method(source, 'UpdateRetry');
-  assert.match(update, /RetryEnabled\(processesExited, elapsedMilliseconds\)/);
+  assert.match(update, /RetryEnabled\(processesExited, elapsedMilliseconds, ownedProcessFound\)/);
   assert.match(update, /panel\.SetRetryState/);
   assert.doesNotMatch(update, /AttachPanel|Dispose|Controls\.Clear/);
   assert.match(source, /retryInFlight/);
