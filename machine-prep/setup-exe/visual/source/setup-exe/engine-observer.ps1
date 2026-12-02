@@ -95,6 +95,29 @@ function Get-VisualEngineScript([string]$File) {
     # Keep the original source location: PSScriptRoot, relative kit paths and native arguments stay intact.
     $ast=[Management.Automation.Language.Parser]::ParseInput($text,$File,[ref]$tokens,[ref]$errors)
     if ($errors.Count -ne 0) { throw 'VISUAL_ENGINE_PARSE_FAILED' }
+    # Unlike a file script, exit in an in-memory script block ends powershell.exe.
+    # Keep the pinned scripts' exit-code contract while returning to their caller.
+    # AST extents exclude literals/comments; nested script blocks and expandable
+    # strings retain their own exits. Process backwards to keep offsets valid.
+    $exits=@($ast.FindAll({ param($node) $node -is [Management.Automation.Language.ExitStatementAst] },$true) |
+        Sort-Object { $_.Extent.StartOffset } -Descending)
+    foreach ($exit in $exits) {
+        $scriptScope=$true
+        for ($parent=$exit.Parent; $null -ne $parent -and $parent -ne $ast; $parent=$parent.Parent) {
+            if ($parent -is [Management.Automation.Language.ScriptBlockAst] -or
+                $parent -is [Management.Automation.Language.ExpandableStringExpressionAst]) {
+                $scriptScope=$false;break
+            }
+        }
+        if (-not $scriptScope -or $null -eq $exit.Pipeline) { continue }
+        $code=$exit.Pipeline.Extent.Text
+        if ($code -cnotmatch '\A[01]\z') { continue }
+        $replacement='$global:LASTEXITCODE='+$code+'; return'
+        $text=$text.Remove($exit.Extent.StartOffset,$exit.Extent.EndOffset-$exit.Extent.StartOffset).Insert($exit.Extent.StartOffset,$replacement)
+    }
+    $tokens=$null;$errors=$null
+    $ast=[Management.Automation.Language.Parser]::ParseInput($text,$File,[ref]$tokens,[ref]$errors)
+    if ($errors.Count -ne 0) { throw 'VISUAL_ENGINE_PARSE_FAILED' }
     return $ast.GetScriptBlock()
 }
 function Write-VisualToolStage([string]$Stage) {

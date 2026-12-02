@@ -275,7 +275,7 @@ footer { border-top: 1px solid var(--line); padding-block-end: var(--space-1); c
 @media (forced-colors: active) { .recovery-saved, .recovery-saved > span { border-color: CanvasText; } }
 
 .trust { list-style: none; margin: 0; padding: 14px 0 10px; display: flex; flex-wrap: wrap; gap: 8px 22px; justify-content: center; }
-.trust li { display: inline-flex; align-items: center; gap: 6px; font-size: 16px; color: var(--muted); white-space: nowrap; }
+.trust li { display: inline-flex; align-items: center; gap: 6px; font-size: 16px; color: var(--muted); white-space: normal; }
 .trust svg { width: 15px; height: 15px; color: var(--accent); flex-shrink: 0; }
 
 /* Small, optional pictures share the approved white surface with the action. */

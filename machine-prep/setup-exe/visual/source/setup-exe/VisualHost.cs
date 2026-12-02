@@ -782,7 +782,7 @@ public sealed class VisualHost : Form
         }
         if (reason == "control-lost" || reason == "engine-exited") {
             if (claudeCheckFailed) reason = "claude-checkup-failed";
-            else if (claudeStatusFailed) reason = "claude-sign-in-failed";
+            else if (claudeStatusFailed && engineOutput != null && engineOutput.Stage == "claude") reason = "claude-sign-in-failed";
         }
         recoveryReason = reason;
         ShowRecovery();

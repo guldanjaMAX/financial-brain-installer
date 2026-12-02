@@ -171,7 +171,8 @@ internal sealed class SetupStop
             case "webview-process": return Create(stage ?? "launcher", "webview-process");
             case "preflight-failed": return Create("prepare", "engine-preflight");
             case "claude-checkup-failed": return Create(stage ?? "doctor", "check-unavailable", exit);
-            case "claude-sign-in-failed": return Create(stage ?? "claude", "claude-auth", exit);
+            // A recovery exit belongs to the engine, not the Claude auth check.
+            case "claude-sign-in-failed": return Create(stage ?? "claude", "claude-auth");
             case "engine-start-failed": return Create(stage ?? "prepare", "engine-launch");
             case "engine-exited": return Create(stage ?? "launcher", "engine-exit", exit);
             case "control-lost": return Create(stage ?? "launcher", "broker-lease", exit);

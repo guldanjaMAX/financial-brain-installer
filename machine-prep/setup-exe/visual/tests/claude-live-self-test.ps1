@@ -241,7 +241,8 @@ function Request-SetupAnswer($Key,$Context,$Revision,$Binding) {
     return @{ action='later' }
 }
 $display=@(Invoke-ProductTools $fake $node $brain $manifest)
-Check ($display.Count -eq 0 -and ($script:reported -join '|') -ceq 'claude/verified/none|doctor/running/none|doctor/failed/unverified|doctor/paused/setup-paused' -and
+# The later reply also clears any prior auth failure before the doctor defers.
+Check ($display.Count -eq 0 -and ($script:reported -join '|') -ceq 'claude/verified/none|doctor/running/none|doctor/failed/unverified|claude/paused/setup-paused|doctor/paused/setup-paused' -and
     $env:BRAIN_SETUP_CLAUDE_DEFERRED -ceq '1') 'failed native doctor reaches the owner choice and continues with deferred Claude'
 Mode 'machine-check-failed'
 $caught=$false

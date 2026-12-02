@@ -207,7 +207,10 @@ function Request-VisualClaudeRecovery([string]$Operation,[string]$Reason) {
     Write-VisualClaudeStatus $Operation 'failed' $Reason
     $context=@{reason=$Reason}
     $reply=Request-SetupAnswer 'claude.checkup' $context 1 (Get-SetupBinding $context)
-    if ($reply.action -ceq 'later') { $env:BRAIN_SETUP_CLAUDE_DEFERRED='1' }
+    if ($reply.action -ceq 'later') {
+        $env:BRAIN_SETUP_CLAUDE_DEFERRED='1'
+        Write-VisualClaudeStatus 'claude' 'paused' 'setup-paused'
+    }
     return $reply.action
 }
 function Invoke-VisualClaudeReadiness([string]$Claude) {

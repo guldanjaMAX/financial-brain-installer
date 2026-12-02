@@ -4,6 +4,9 @@ Set-StrictMode -Version 2.0
 $ErrorActionPreference='Stop'
 if(-not $Root){$Root=Split-Path $PSScriptRoot -Parent}
 $source=if(Test-Path (Join-Path $Root 'source\setup-exe')){Join-Path $Root 'source\setup-exe'}else{Join-Path $Root 'machine-prep\setup-exe'}
+# Isolate the exit regression's environment and compiled harness from this suite.
+& (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $Root 'tests/engine-exit-self-test.ps1') -Root $Root -Output (Join-Path $Root ('home-engine-exit-'+[Guid]::NewGuid().ToString('N')))
+if ($LASTEXITCODE -ne 0) { throw 'ENGINE_EXIT_SUITE_FAILED' }
 & (Join-Path $Root 'tests/engine-source-self-test.ps1') -Root $Root
 if (-not $?) { throw 'ENGINE_SOURCE_SUITE_FAILED' }
 $env:HOME=Join-Path $Root ('home-engine-'+[Guid]::NewGuid().ToString('N'))
