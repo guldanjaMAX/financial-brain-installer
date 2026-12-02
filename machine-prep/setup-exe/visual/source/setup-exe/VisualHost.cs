@@ -53,6 +53,7 @@ public sealed class VisualHost : Form
     private string catalogHash;
     private bool recovering, helpInProgress, claudeCheckFailed, claudeStatusFailed;
     private bool retryApproved;
+    private Dictionary<string, object> retryDraft;
     private int fallbackExit = 1;
     private long offset;
     private readonly List<byte> buffered = new List<byte>();
@@ -195,6 +196,10 @@ public sealed class VisualHost : Form
                     if (args.IsSuccess && core.Source == Origin + "index.html") {
                         Send(fixtureOnly ? (object)new { type = "boot", flow = flow, preview = true } :
                             onboarding.Boot(flow, catalogue, contract));
+                        if (!fixtureOnly && retryDraft != null) {
+                            Send(new { type = "retry-draft", run = onboarding.Run, choices = retryDraft });
+                            retryDraft = null;
+                        }
                         if (!fixtureOnly && syncFolders.Count != 0)
                             Send(new { type = "folder-services", run = onboarding.Run, services = new List<string>(syncFolders.Keys).ToArray() });
                         return;
@@ -813,6 +818,7 @@ public sealed class VisualHost : Form
             catch (IOException) { approved = false; }
             catch (UnauthorizedAccessException) { approved = false; }
         }
+        if (!approved) retryDraft = onboarding == null ? null : onboarding.RetryDraft();
         try { ClearEngine(); }
         catch (IOException) { attemptStop = SetupStop.ForRecovery("progress-io"); ShowRecovery(); return; }
         catch (UnauthorizedAccessException) { attemptStop = SetupStop.ForRecovery("progress-io"); ShowRecovery(); return; }
@@ -1134,10 +1140,12 @@ internal sealed class WebViewProviderWindow : IProviderWindow, IProviderControls
     private TableLayoutPanel surface;
     private SetupForeground foreground;
     private Uri browserUri;
+    private readonly Func<Uri, bool> browserLauncher;
     internal Action Cancel;
 
-    internal WebViewProviderWindow(Form host, string root, Action<Action> dispatch) {
+    internal WebViewProviderWindow(Form host, string root, Action<Action> dispatch, Func<Uri, bool> browserLauncher = null) {
         this.host = host; this.root = root; this.dispatch = dispatch;
+        this.browserLauncher = browserLauncher;
     }
     public Task OpenAsync(Uri uri, ProviderCapability capability, CancellationToken cancellation)
     {
@@ -1150,9 +1158,10 @@ internal sealed class WebViewProviderWindow : IProviderWindow, IProviderControls
                 if (capability.Mode == "browser" && uri != null) {
                     // Keep the trusted WebView waiting screen and its live status visible.
                     // If launching fails, Copy link and Open browser again remain available.
-                    OpenBrowser();
-                    done.TrySetResult(true);
-                    return;
+                    if (OpenBrowser()) {
+                        done.TrySetResult(true);
+                        return;
+                    }
                 }
                 surface = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 3, ColumnCount = 1 };
                 surface.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -1173,7 +1182,20 @@ internal sealed class WebViewProviderWindow : IProviderWindow, IProviderControls
                 if (capability.View == "plan") title.Text += " Selected account: " + capability.AccountLabel + ". Check that the browser shows this same account and Workers Paid for it; a website plan is separate.";
                 host.Controls.Add(surface);
                 surface.BringToFront();
-                if (uri != null) {
+                if (capability.Mode == "browser" && uri != null) {
+                    title.Text = "Setup could not open your browser. Open it again, or copy the sign-in link and paste it into your browser on this PC. Keep Setup open.";
+                    var actions = new FlowLayoutPanel { AutoSize = true };
+                    var reopen = NativeRecovery.Button("Open browser again");
+                    var copy = NativeRecovery.Button("Copy link");
+                    reopen.Click += delegate { title.Text = Control("reopen") ?
+                        "Finish this step in your browser, then return to Setup. Opening the browser does not verify sign-in." :
+                        "Setup still could not open your browser. Copy the link and paste it into your browser on this PC, or cancel to get help."; };
+                    copy.Click += delegate { title.Text = Control("copy-link") ?
+                        "Link copied. Paste it into your browser on this PC. Keep Setup open." :
+                        "Setup could not copy the link. Try opening the browser again, or cancel to get help."; };
+                    actions.Controls.Add(reopen); actions.Controls.Add(copy);
+                    surface.Controls.Add(actions, 0, 2);
+                } else if (uri != null) {
                     var view = new WebView2 { Dock = DockStyle.Fill };
                     surface.Controls.Add(view, 0, 2);
                     var environment = await CoreWebView2Environment.CreateAsync(null, Path.Combine(root, "provider-profile", Guid.NewGuid().ToString("N")));
@@ -1202,6 +1224,7 @@ internal sealed class WebViewProviderWindow : IProviderWindow, IProviderControls
     {
         try {
             if (browserUri == null) return false;
+            if (browserLauncher != null) return browserLauncher(browserUri);
             using (var browser = Process.Start(new ProcessStartInfo(browserUri.AbsoluteUri) { UseShellExecute = true })) { }
             return true;
         } catch { return false; }

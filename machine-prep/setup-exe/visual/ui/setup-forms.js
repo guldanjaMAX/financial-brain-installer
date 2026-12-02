@@ -131,7 +131,7 @@
     return {
       boot: null, pending: null, sent: false, outbox: null, fault: null, error: null,
       lease: null, nextSeq: null, view: 'opening', stageTick: null, now: null, heartbeat: null, work: null,
-      collection: null, folderServices: [], folderRequest: null, selectedFolder: null, approvedChoices: null, approvedReview: null,
+      collection: null, retryDraft: null, folderServices: [], folderRequest: null, selectedFolder: null, approvedChoices: null, approvedReview: null,
       account: null, paid: null, cloudflareIssue: null, openRequested: null, operation: null, proof: null, reconnect: null,
       sourceStates: [], disclosures: [], operations: [], help: null, helpHistory: [], assisted: false,
       verifiedAnswer: null, passkeyDeferred: false, modelState: null, claudeAttempt: null, claudeActionSent: false, claudeSignedIn: false, providerFeedback: null, prework: null, preworkBusy: null
@@ -244,7 +244,8 @@
       view: pending.key === 'cloudflare.paid' && submitted.action === 'free' ? 'plan-stop' : 'paused' };
     switch (pending.key) {
       case 'setup.welcome':
-        if (submitted.action === 'approve') next = { ...next, view: 'choices', collection: { revision: pending.revision, submitted: null } };
+        if (submitted.action === 'approve') next = { ...next, view: 'choices', collection: {
+          revision: pending.revision, submitted: null, ...(state.retryDraft ? { draft: state.retryDraft } : {}) } };
         break;
       case 'choices.review':
         if (submitted.action === 'edit') return { ...next, view: 'choices', approvedChoices: null, approvedReview: null, paid: null,
@@ -569,6 +570,11 @@
     if (message.type === 'submit') return message.v === 2 ? submit(state, message) : state;
     if (message.v === 2) return control(state, message);
     switch (message.type) {
+      case 'retry-draft':
+        if (!fields(message, {type: oneOf('retry-draft'), run: id, choices}) || message.run !== state.boot.run ||
+            state.view !== 'opening' || state.lease || state.retryDraft || message.choices.revision !== 1 ||
+            message.choices.folderSelection.mode !== 'skip') return pause(state);
+        return {...state, retryDraft: snapshot(message.choices)};
       case 'collect': return collect(state, message);
       case 'pick-folder': {
         const localChoice = state.view === 'choices' && !state.pending && !state.collection.submitted &&
@@ -821,13 +827,14 @@
     const saved = state.collection.draft;
     const busy = !!state.collection.submitted;
     const model = saved?.answerModel ?? 'paid-requested';
-    return `<form data-form="choices" novalidate><fieldset${busy ? ' disabled' : ''}><legend class="sr-only">Setup choices</legend>
+    const folderChoice = state.retryDraft ? null : saved?.folderSelection.mode;
+    return `${state.retryDraft ? text('Your name and options were kept for this retry. Choose your folder again, then review your choices.', 'detail') : ''}<form data-form="choices" novalidate><fieldset${busy ? ' disabled' : ''}><legend class="sr-only">Setup choices</legend>
       <div class="choice-grid"><div class="choice-fields"><div>${input('displayName', 'Brain name', saved?.displayName, 'required maxlength="256"')}</div>
       <div>${input('slug', 'Short name', saved?.slug, 'required maxlength="41" aria-describedby="slug-hint"')}
       <p id="slug-hint" class="detail">In your web address. Lowercase letters, numbers or hyphens.</p></div>
       ${group('Business files', `<p id="folder-label" class="detail">${escape(state.selectedFolder?.label ?? 'No folder selected')}</p>
-      ${option('folderMode', 'selected', 'Use a folder', saved?.folderSelection.mode === 'selected')}
-      ${option('folderMode', 'skip', 'Add files later', saved?.folderSelection.mode === 'skip')}
+      ${option('folderMode', 'selected', 'Use a folder', folderChoice === 'selected')}
+      ${option('folderMode', 'skip', 'Add files later', folderChoice === 'skip')}
       ${folderCards(state)}`)}
       ${group('Read scanned PDFs?', text(scanHint, 'detail') + option('ocr', 'true', 'Yes', saved?.ocr === true) + option('ocr', 'false', 'No', saved?.ocr === false))}</div>
       <fieldset class="choice-answers" aria-describedby="answer-model-settings"><legend>${modelLegend}</legend>
@@ -1080,6 +1087,8 @@
   function render(state, catalogue) {
     const key = viewKey(state);
     let screen = Object.hasOwn(catalogue, key) ? catalogue[key] : catalogue.paused;
+    if (key === 'finish' && state.proof.type === 'installation-finish' && state.proof.answerReceipt === null)
+      screen = { ...screen, title: 'Setup saved; checks remain' };
     if (key === 'cloudflare.account' && onlyCloudflareAccount(state.pending.context))
       screen = { ...screen, title: 'Confirm your Cloudflare account', now: 'Confirm that this account should own your Brain.' };
     if (key === 'model-wait' && state.modelState === 'verified')

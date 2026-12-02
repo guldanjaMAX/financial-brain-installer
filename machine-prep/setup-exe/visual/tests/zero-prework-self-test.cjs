@@ -158,8 +158,8 @@ test('welcome replaces account homework with an honest in-window preparation lis
   assert.equal(forms.viewKey(state), 'setup.welcome', 'green control: welcome decision reached');
   assert.match(html, /payment card/);
   assert.match(html, /verification phone/);
-  assert.match(html, /Sign-ins usually take a few minutes each/);
-  assert.match(html, /Extra account approvals or service waits can take longer/);
+  assert.match(html, /Plan for 1–2 hours on a new PC/);
+  assert.match(html, /Account sign-ins, company approvals and loading records add time/);
   assert.match(html, /create accounts.*during Setup/i);
   assert.match(html, /bank approval.*separate/i);
   assert.match(html, /administrator permission/i);

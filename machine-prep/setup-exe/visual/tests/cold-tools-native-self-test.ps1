@@ -40,6 +40,7 @@ public static class SetupClaudeProcess {
 '@
 $null=Add-Type -TypeDefinition $stub
 function Import-VisualClaudeProcess { }
+function Initialize-VisualWranglerCache { } # This counted fake-tools suite must never fetch real npm packages.
 function Find-Claude { throw 'DEFERRED_CLAUDE_DISCOVERY_FORBIDDEN' }
 $script:statuses=[Collections.Generic.List[string]]::new()
 function Write-VisualClaudeStatus($Operation,$State,$Reason='none') { $script:statuses.Add("$Operation/$State/$Reason") }

@@ -138,6 +138,16 @@ internal sealed class SetupOnboarding
         if (!stopped) send(ControlJson.Obj("v", 2, "type", "lease-ready", "run", Run, "lease", lease, "nextSeq", sequence));
         return Approved;
     }
+    // A retry draft is presentation only. Never carry approvals, provider identity,
+    // folder handles or paths into the new run; collect and review them again.
+    internal Dictionary<string, object> RetryDraft()
+    {
+        if (Choices == null) return null;
+        SetupCatalogue.Choices(Choices);
+        return ControlJson.Obj("schema", 2, "revision", 1, "displayName", Choices["displayName"],
+            "slug", Choices["slug"], "ocr", Choices["ocr"], "answerModel", Choices["answerModel"],
+            "folderSelection", ControlJson.Obj("mode", "skip"));
+    }
     internal Dictionary<string, string> EngineEnvironment()
     {
         ControlJson.Require(Approved && Object.Equals(ReviewBinding, CalculateReviewBinding()), "CONTROL_REVIEW_REQUIRED");

@@ -3,7 +3,6 @@
 param([Parameter(Mandatory=$true)][string]$Config)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'windows.ps1')
-. (Join-Path $PSScriptRoot 'calibration.ps1')
 $configuration = Get-Content -LiteralPath $Config -Raw | ConvertFrom-Json
 $script:Output = $configuration.output
 $script:Node = $configuration.node
@@ -47,28 +46,97 @@ function Start-ExactSetup {
     $script:Setup = Start-Process -FilePath $configuration.exe -ArgumentList '--skip-update' -PassThru
     $script:LastTitle = ''
     $script:EnteredMs = $script:Clock.ElapsedMilliseconds
-    if ([HostedDesktop]::Integrity($script:Setup.Handle) -ne 8192 -or
-        [HostedDesktop]::ProcessSid($script:Setup.Handle) -cne $configuration.desktopSid -or
-        $script:Setup.SessionId -ne $configuration.expectedSession) { throw 'E2E_SETUP_TOKEN_MISMATCH' }
-    Write-RehearsalJson (Join-Path $script:Output 'setup-token.json') ([ordered]@{ pid = $script:Setup.Id;
-        sid = [HostedDesktop]::ProcessSid($script:Setup.Handle); integrityRid = [HostedDesktop]::Integrity($script:Setup.Handle);
-        session = $script:Setup.SessionId })
     Add-RehearsalEvent ([ordered]@{ type = 'launch'; pid = $script:Setup.Id; skipUpdate = $true })
+}
+function Close-SetupNormally {
+    $closeClock = [Diagnostics.Stopwatch]::StartNew()
+    $lastCloseMs = -2000
+    while (-not $script:Setup.HasExited) {
+        if ($closeClock.Elapsed.TotalSeconds -gt 120) { throw 'E2E_SETUP_DID_NOT_CLOSE' }
+        try { $null = Observe-Setup }
+        catch {
+            $script:Setup.Refresh()
+            if ($_.Exception.Message -ceq 'E2E_SETUP_EXITED' -and $script:Setup.HasExited) { break }
+            throw
+        }
+        if ($closeClock.ElapsedMilliseconds - $lastCloseMs -ge 1500) {
+            $null = $script:Setup.CloseMainWindow()
+            $lastCloseMs = $closeClock.ElapsedMilliseconds
+        }
+        Start-Sleep -Milliseconds 300
+        $script:Setup.Refresh()
+    }
+    Add-RehearsalEvent ([ordered]@{ type = 'closed'; pid = $script:Setup.Id; forced = $false })
+}
+function Watch-Cloudflare($Action, [string]$ExpectedTitle) {
+    $baseline = Get-OAuthProcessSnapshot
+    $samples = New-Object 'System.Collections.Generic.List[object]'
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    Invoke-VisibleControl $Action
+    Add-RehearsalEvent ([ordered]@{ type = 'oauth-click'; name = $Action.name; pid = $script:Setup.Id })
+    $lastSampleMs = -500
+    do {
+        if ($watch.ElapsedMilliseconds - $lastSampleMs -ge 400) {
+            $probe = Get-OAuthProcessSnapshot
+            $oldSockets = @($baseline.listeners | ForEach-Object { '{0}:{1}:{2}' -f $_.pid, $_.address, $_.port })
+            $newSockets = @($probe.listeners | Where-Object { ('{0}:{1}:{2}' -f $_.pid, $_.address, $_.port) -notin $oldSockets })
+            $samples.Add([ordered]@{ elapsedMs = $watch.ElapsedMilliseconds; processes = $probe.processes; listeners = $newSockets })
+            $lastSampleMs = $watch.ElapsedMilliseconds
+            $null = Observe-Setup
+        }
+        Start-Sleep -Milliseconds 100
+    } while ($watch.ElapsedMilliseconds -lt 30000)
+    # An explicit sample after 30s prevents a nominal 30s loop ending with its
+    # last evidence sample at 29.6s. Query strings never reach the artifact.
+    $probe = Get-OAuthProcessSnapshot
+    $newSockets = @($probe.listeners | Where-Object { ('{0}:{1}:{2}' -f $_.pid, $_.address, $_.port) -notin $oldSockets })
+    $samples.Add([ordered]@{ elapsedMs = $watch.ElapsedMilliseconds; processes = $probe.processes; listeners = $newSockets })
+    Save-DesktopCapture 'cloudflare-browser-after-30s'
+    Save-SetupCapture 'Cloudflare handoff after 30 seconds'
+    $evidencePath = Join-Path $script:Output 'oauth-evidence.json'
+    Write-RehearsalJson $evidencePath ([ordered]@{ clickAttempted = $true; baseline = $baseline.processes;
+        baselineListeners = $baseline.listeners; samples = @($samples.ToArray()) })
+    $oauth = Invoke-RehearsalPolicy 'oauth' $evidencePath
+    Add-RehearsalEvent ([ordered]@{ type = 'oauth'; result = $oauth })
+
+    # Failure of the launch check must still produce close/reopen evidence.
+    $oldPid = $script:Setup.Id
+    Close-SetupNormally
+    Start-ExactSetup
+    $resumeClock = [Diagnostics.Stopwatch]::StartNew()
+    $observed = $false; $actual = ''; $actionable = $false
+    $last = ''; $sameCount = 0
+    do {
+        $decision = Observe-Setup
+        $actual = $decision.title
+        if ($actual -ceq $last) { $sameCount++ } else { $sameCount = 0; $last = $actual }
+        if ($actual -notin @('Opening Setup', 'Waiting for accessible Setup screen', 'Checking saved progress', 'Checking the next step') -and $sameCount -ge 2) {
+            $observed = $true
+            $actionable = $decision.action.kind -ceq 'oauth'
+            break
+        }
+        Start-Sleep -Milliseconds 300
+    } while ($resumeClock.Elapsed.TotalSeconds -lt 120)
+    Save-SetupCapture ('Resume - ' + $actual)
+    $resumePath = Join-Path $script:Output 'resume-evidence.json'
+    Write-RehearsalJson $resumePath ([ordered]@{ observed = $observed; closed = $true; oldPid = $oldPid; newPid = $script:Setup.Id;
+        expectedTitle = $ExpectedTitle; actualTitle = $actual; actionable = $actionable; replayedOnboarding = $false })
+    $resume = Invoke-RehearsalPolicy 'resume' $resumePath
+    Add-RehearsalEvent ([ordered]@{ type = 'resume'; result = $resume })
+    if ($oauth.status -cne 'PASS') { throw 'E2E_CLOUDFLARE_BROWSER_NOT_LAUNCHED' }
+    if ($resume.status -cne 'PASS') { throw 'E2E_RESUME_DID_NOT_RETURN_TO_SAME_SCREEN' }
 }
 
 try {
-    $env:PATH = $configuration.toolPath
     Set-RehearsalEnvironment $configuration.scratchHome
+    Test-NormalDesktop
+    $sameUser = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value -ceq $configuration.runnerSid
+    if (-not $sameUser) { throw 'E2E_DESKTOP_USER_DIFFERS_FROM_RUNNER' }
     Write-RehearsalJson (Join-Path $configuration.scratch 'worker-pid.json') ([ordered]@{ pid = $PID })
     Write-RehearsalJson (Join-Path $configuration.scratch 'heartbeat.json') ([ordered]@{
-        title = 'Calibrating medium desktop'; enteredAtMs = $script:OffsetMs + $script:Clock.ElapsedMilliseconds })
-    $desktopEvidence = Test-NormalDesktop $configuration.desktopSid $configuration.expectedSession
-    if ($desktopEvidence.sid -ceq $configuration.runnerSid) { throw 'E2E_DISTINCT_STANDARD_ACCOUNT_REQUIRED' }
-    Write-RehearsalJson (Join-Path $script:Output 'desktop-token.json') $desktopEvidence
-    Add-RehearsalEvent ([ordered]@{ type = 'desktop'; evidence = $desktopEvidence; automation = 'UI Automation' })
-    Test-RehearsalCalibration $desktopEvidence
-    Write-RehearsalJson (Join-Path $configuration.scratch 'heartbeat.json') ([ordered]@{
         title = 'Starting exact Setup'; enteredAtMs = $script:OffsetMs + $script:Clock.ElapsedMilliseconds })
+    Add-RehearsalEvent ([ordered]@{ type = 'desktop'; sameRunnerUser = $sameUser; elevated = $false;
+        session = [Diagnostics.Process]::GetCurrentProcess().SessionId; automation = 'UI Automation'; cdp = 'launcher-clears-environment' })
     $folder = Join-Path $env:USERPROFILE $script:State.folderName
     if (Test-Path -LiteralPath $folder) { throw 'E2E_SYNTHETIC_FOLDER_MUST_BE_FRESH' }
     $null = New-Item -ItemType Directory -Path $folder
@@ -83,24 +151,8 @@ try {
         $decision = Observe-Setup
         $action = $decision.action
         if ($action.kind -ceq 'blocked') { throw ('E2E_' + $action.reason) }
-        if ($action.kind -ceq 'stop') {
-            # Stop at the visible screen. Never invoke OAuth, open a browser or consent.
-            Save-SetupCapture 'Sign in to Cloudflare - terminal stop'
-            $terminalSnapshot = Read-SetupSnapshot
-            Write-RehearsalJson $snapshotPath $terminalSnapshot
-            Write-RehearsalJson (Join-Path $script:Output 'stop-uia.json') $terminalSnapshot
-            $terminal = Invoke-RehearsalPolicy 'decide' $snapshotPath $statePath
-            if ($terminal.title -cne 'Sign in to Cloudflare' -or $terminal.action.kind -cne 'stop') { throw 'E2E_TERMINAL_SCREEN_CHANGED' }
-            $stop = [ordered]@{ status = 'PASS'; title = $decision.title; buttonEnabled = $true; buttonVisible = $true;
-                clickAttempted = $false; setupPid = $script:Setup.Id }
-            Write-RehearsalJson (Join-Path $script:Output 'stop-evidence.json') $stop
-            Add-RehearsalEvent ([ordered]@{ type = 'stop'; result = $stop })
-            $oauthNotRun = [ordered]@{ status = 'NOT_RUN'; reason = 'STOP_BEFORE_SIGN_IN'; clickAttempted = $false }
-            $resumeNotRun = [ordered]@{ status = 'NOT_RUN'; reason = 'SIGN_IN_SCREEN_ONLY' }
-            Write-RehearsalJson (Join-Path $script:Output 'oauth-evidence.json') $oauthNotRun
-            Write-RehearsalJson (Join-Path $script:Output 'resume-evidence.json') $resumeNotRun
-            Add-RehearsalEvent ([ordered]@{ type = 'oauth'; result = $oauthNotRun })
-            Add-RehearsalEvent ([ordered]@{ type = 'resume'; result = $resumeNotRun })
+        if ($action.kind -ceq 'oauth') {
+            Watch-Cloudflare $action $decision.title
             break
         }
         if ($action.kind -ceq 'folder') {
@@ -109,8 +161,6 @@ try {
                 $script:State.folderPicked = $true
                 Add-RehearsalEvent ([ordered]@{ type = 'action'; kind = 'folder'; synthetic = $true })
             }
-        } elseif ($action.kind -ceq 'reveal') {
-            Reveal-SetupElement $script:Elements[[int]$action.index]
         } elseif ($action.kind -ne 'wait') {
             $key = $decision.title + '|' + $action.kind + '|' + $action.name
             if (-not $attempts.ContainsKey($key)) { $attempts[$key] = 0 }
@@ -126,11 +176,13 @@ try {
     Add-RehearsalEvent ([ordered]@{ type = 'complete' })
     $exitCode = 0
 } catch {
-    Add-RehearsalFailure $_ 'E2E_DESKTOP_AUTOMATION_ERROR'
+    $code = 'E2E_DESKTOP_AUTOMATION_ERROR'
+    if ($_.Exception.Message -cmatch '^E2E_[A-Z0-9_]+$') { $code = $_.Exception.Message }
+    Add-RehearsalEvent ([ordered]@{ type = 'failure'; code = $code; exceptionType = $_.Exception.GetType().FullName })
     try { Save-DesktopCapture 'failure' } catch { }
     try { Save-SetupCapture ('Failure - ' + $script:LastTitle) } catch { }
 } finally {
-    # Cleanup is not sign-in or resume evidence.
+    # Force cleanup is explicitly excluded from close/resume proof above.
     if ($null -ne $script:Setup) {
         try {
             $script:Setup.Refresh()
@@ -142,8 +194,6 @@ try {
             }
         } catch { }
     }
-    try { Copy-SetupLogs ([DateTime]::Parse($configuration.startedUtc).ToUniversalTime()) }
-    catch { Add-RehearsalEvent ([ordered]@{ type = 'failure'; code = 'E2E_LOG_COLLECTION_FAILED' }); $exitCode = 1 }
     Add-RehearsalEvent ([ordered]@{ type = 'end' })
     Write-RehearsalJson (Join-Path $configuration.scratch 'worker-result.json') ([ordered]@{ exitCode = $exitCode })
 }

@@ -1,155 +1,153 @@
-# Hosted Windows standard-user calibration and installer stop
+# Visual end-to-end rehearsal
 
-This is a candidate for a MAIN-dispatched GitHub Windows run. Local offline
-checks do not prove a hosted desktop works. The run must first prove a usable
-medium-integrity standard-user process before it launches the signed installer.
-It stops at the visible, enabled **Sign in to Cloudflare** button, without
-invoking it. Browser handoff, sign-in and resume are outside this run.
+This manual workflow runs one signed one-window installer on a fresh
+`windows-latest` desktop, records what it actually displays, presses **Sign in
+to Cloudflare**, and stops without signing in. Use it to catch a missing
+browser handoff before asking an owner to try a build.
 
-## Integrate and dispatch
+## Dispatch any signed build and download its evidence
 
-MAIN copies `out/visual-e2e-rehearsal.yml` to
-`.github/workflows/visual-e2e-rehearsal.yml` and the complete `out/e2e/` directory
-to `machine-prep/setup-exe/visual/e2e/`, or applies `out/FIX.diff` to the full
-matching checkout. The surrounding `visual/ui/flow.json` and product C# files
-must exist; the supplied ZIP did not include them. No placeholder catalogue
-belongs in the repository. The workflow runs both test files without filtering.
+MAIN integrates the new workflow and scripts, then dispatches the reviewed
+harness ref. A new `workflow_dispatch` workflow must first be discoverable on
+the repository's default branch; a branch containing a new workflow alone may
+not yet be dispatchable. This lane performs no push, dispatch or endpoint call.
 
-Run required repository gates before pushing the reviewed harness branch. MAIN
-owns the push and dispatch. A new workflow needs to be discoverable on the
-repository's default branch before a branch dispatch can work; use the existing
-approved workflow registration process if it is not already there.
+From a checkout of the intended GitHub repository:
 
 ```bash
-HARNESS_REF='<reviewed-harness-branch>'
-EXE_URL='<HTTPS-URL-of-approved-signed-one-window-EXE>'
-EXPECTED_SHA256='<independently-reviewed-64-hex-build-hash>'
+HARNESS_REF='<reviewed-harness-ref>'
+EXE_URL='https://financialbrain.ai/install/preview/FinancialBrainSetup-OneWindow-0.4.36.exe'
+EXPECTED_SHA256='<64-hex-sha256-from-the-approved-build-receipt>'
 
 gh workflow run visual-e2e-rehearsal.yml --ref "$HARNESS_REF" \
   -f exe_url="$EXE_URL" -f expected_sha256="$EXPECTED_SHA256"
+
 gh run list --workflow visual-e2e-rehearsal.yml --branch "$HARNESS_REF" \
   --event workflow_dispatch --limit 5
-RUN_ID='<id-of-that-dispatch>'
+
+RUN_ID='<id-of-the-dispatch-just-created>'
 gh run watch "$RUN_ID" --exit-status
+# Download even when watch reports failure.
 gh run download "$RUN_ID" --pattern "visual-e2e-rehearsal-$RUN_ID-*" \
   --dir "./visual-e2e-$RUN_ID"
 ```
 
-Download the artifact even after a failed run. Never take the expected hash from
-the download being tested. Before launching Setup, the controller requires that
-hash, valid Authenticode and the exact existing publisher check. Setup launches
-with the inherited supported `--skip-update` flag and rechecks its hash.
+Do not obtain the expected hash by trusting the same download being tested.
+Both the SHA-256 and a valid Authenticode signature from **Financial Brain
+LLC** are required before execution. An absent or wrong hash, invalid signature
+or different publisher fails the run. No repository secrets are required.
 
-## Account and desktop mechanism
+The EXE is launched with its existing `--skip-update` flag so its updater cannot
+substitute different bytes after verification. This exercises the downloaded
+build's real onboarding and engine, while leaving the self-update path outside
+this rehearsal's scope. Both initial launch and reopen recheck the EXE hash.
 
-The administrator controller creates a random local account, adds it only to
-the built-in Users group (resolved by SID), and confirms it is absent from the
-Administrators group. Its random password remains only in process memory and
-is passed directly to the Windows API; it is never a command-line argument,
-environment variable, file, repository secret or artifact.
+## What runs
 
-The controller must already be in a nonzero `WinSta0\Default` session with an
-accessible input desktop. It grants only the new account SID window-station and
-desktop access, plus modify access to disposable scratch, home and artifact
-directories. Harness source gets read/execute access. Original desktop DACLs
-are saved in memory. `CreateProcessWithLogonW` with `LOGON_WITH_PROFILE`, an
-explicit `winsta0\default` desktop and a null environment starts the driver
-under that account's actual profile. A sanitized tool PATH is supplied through
-the controller config; runner credentials and environment are not inherited.
+- The workflow checks out the dispatched source SHA, parses all three new
+  PowerShell scripts with the Windows PowerShell parser, and runs the offline
+  Node decision tests. It uses the repository's existing 40-hex action pins.
+- The video tool is the runner's `ffmpeg`, or Chocolatey's `ffmpeg` package if
+  absent. This diagnostic dependency is not a product dependency or an EXE
+  identity pin. `ffmpeg -version` is in the job log. There is no Playwright or
+  Chrome installation, no browser rendering fixture, and no sign-in automation.
+- `run.ps1` verifies the EXE, then starts `ffmpeg` with `gdigrab`, four frames per
+  second and a hard 1,200-second bound. Fragmented MP4 preserves evidence after
+  an interruption; normal completion also flushes the encoder and checks the
+  resulting video stream with `ffprobe`.
+- GitHub's shell may be elevated. The driver starts through the existing
+  Explorer desktop's normal token when needed, then verifies it is the same
+  runner user and is not elevated. There is no password, account creation,
+  credential helper, `runas` or elevation bypass. No Explorer, inaccessible
+  input desktop or inability to obtain the normal user token means FAIL.
+- The owner path accepts local setup, fills synthetic names, selects **Claude
+  by Anthropic (recommended)** for answers, **No** for scanned-PDF OCR, and
+  selects `%USERPROFILE%\VisualE2ESynthetic` through the real native folder
+  tree. The two seeded text/CSV files contain fixed invented data. A visible
+  folder acknowledgement is required before reviewing the choices.
+- The separate Claude Code sign-in can use the real **Continue without it**
+  choice. It is distinct from the Claude answer-model option. **Set up later**
+  is selected for a passkey if offered before the stop. Fresh installs normally
+  offer passkeys after Cloudflare approval, so this run cannot reach that part.
+- Every detected screen-title change gets a full Setup-window PNG, a visible
+  WebView-area PNG (or native client-area PNG), and an event timestamp. Native
+  folder selection, scrolling, the 30-second handoff and the resumed screen get
+  extra named captures. PNGs must be nonuniform; a blocked or blank desktop is
+  a failure. The contact sheet uses every full-window PNG with its screen title.
+- Before pressing Cloudflare sign-in the driver snapshots processes and local
+  listeners. For at least 30 seconds afterward it polls `Get-Process`,
+  `Win32_Process.CommandLine` and `Get-NetTCPConnection`. PASS requires a new
+  external browser process, identified by PID **and creation time**, carrying
+  an exact HTTPS `dash.cloudflare.com/oauth...` or `/oauth2/...` URL. WebView2,
+  unrelated browser processes, old processes and a listener alone cannot pass.
+  URL query strings and fragments stay out of structured command-line evidence. New loopback or
+  wildcard listeners are recorded as callback candidates, not proof of login.
+- A new browser process is required by this packet. An existing browser that
+  opens a tab without a readable new process command line may produce FAIL;
+  it cannot be silently treated as proof. Very short-lived launch processes
+  can also escape polling. Inspect the desktop video in either case.
+- Even a failed browser check proceeds to normal close/reopen when automation
+  is still functioning. The first Close may show the real recovery panel while
+  the helper drains; subsequent Close requests wait for a normal exit. The
+  harness never kills a process to obtain a successful resume verdict. Reopen
+  must land on the original **Sign in to Cloudflare** screen with its button
+  enabled and a new Setup PID. It does not replay welcome or review screens.
 
-This shares the runner's existing desktop; it does not create a separate
-Winlogon/Explorer session for the new account. No reboot, autologon, UAC change,
-SYSTEM task, restricted administrator token, PsExec download or replacement
-Explorer is used. A fresh standard account avoids depending on a filtered token
-that UAC-disabled runners may not have.
+The driver's screen deadline is 120 seconds. A separate controller watchdog
+enforces the same deadline if an automation call hangs. The desktop driver has
+an 18-minute overall limit, the controller waits at most 19 minutes for it,
+video lasts at most 20 minutes, and the workflow reserves time for cleanup and
+artifact upload. Failures stay nonzero; no `continue-on-error` is used.
 
-The child measures its SID, `TokenIntegrityLevel` RID (exactly 8192), absence of
-administrator membership, matching nonzero session, window station, thread
-desktop and input-desktop name. A group check alone cannot pass. Setup's own
-process token and session are measured too. Missing desktop permission or an
-API failure remains a nonzero result; native failures include a static stage
-marker and Win32 error number without arbitrary exception text.
+## Artifact and limitations
 
-Cleanup stops remaining processes owned by that disposable account, restores
-both original desktop DACLs and removes the account. A cleanup failure makes
-the run fail. Its profile and SID-specific file ACL entries die with the hosted
-VM; profile files are not uploaded.
+The artifact is named `visual-e2e-rehearsal-<run-id>-<attempt>` and retained for
+seven days. Open `SUMMARY.md` or `contact-sheet.png` first. It contains:
 
-## Calibration must pass before Setup starts
+- `screenshots/*.png`: full windows, visible page/native panels and desktop
+  captures, with a sequence number and screen title in each filename.
+- `contact-sheet.png`, `video.mp4`, `video-probe.json`, `timings.json`,
+  `events.ndjson`, `build.json`, `oauth-evidence.json`, `resume-evidence.json`,
+  and `SUMMARY.md` with each screen's time and separate browser/resume verdicts.
+- `logs/`: new preview `launcher-*.log` files from
+  `%LOCALAPPDATA%\FinancialBrainSetup\test-logs\<runner-user>`, and from the
+  preferred `%PROGRAMDATA%\FinancialBrain\test-logs\<runner-user>` location
+  when present, plus `%LOCALAPPDATA%\FinancialBrainSetup\interrupted-setup-v1.txt`
+  if it still exists. These paths come from `SetupHelp.cs`. Logging to disk is
+  preview-only; a non-preview build's absent launcher logs appear as zero
+  counts in `logs/inventory.json`. Browser profiles, tokens, manifests and installer
+  package caches are excluded. A normal close may clear the interruption note.
 
-A separate PowerShell process under the same account displays a native form
-with a large red button and a random nonce in its label. The UIA driver:
+If trust, desktop, parser or tool setup fails early, the artifact contains the
+failure summary and whatever evidence was available; it cannot contain screens
+that never opened. Missing required capture files prevent an overall PASS.
 
-1. Checks the form PID, SID, medium token and session, foregrounds it and finds
-   the enabled on-screen button by AutomationId.
-2. Reads `Before <nonce>` through UIA and copies the visible button pixels.
-3. Invokes its UIA InvokePattern exactly once and reacquires the element until
-   UIA reads `After <nonce>`.
-4. Copies fresh visible button pixels and requires a red-to-green change across
-   more than 70% of a grid of over 100 pixels, ordered capture/invoke times and
-   different SHA-256 hashes. A hidden form, stale/blank image, wrong foreground,
-   missing readback or inaccessible desktop fails.
+**CDP premise:** `VisualLauncher.cs` calls `ClearBridgeEnvironment()` at startup
+and clears `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`. `VisualHost.cs` also disables
+developer tools. Setting the requested remote-debugging environment therefore
+does not expose port 9222 in this source. The driver sets the requested value
+but uses Windows UI Automation, without changing the EXE, registry, WebView
+policies or installer bridge. A page PNG captures the **visible** document area;
+it cannot show off-screen DOM content or claim Playwright full-page coverage.
 
-`calibration.json` contains the measurements and capture hashes. The Node
-policy must accept them before Setup is launched. Finalization rechecks the
-receipt, hashes of both uploaded captures, worker/Setup token receipts, terminal
-stop and event order. A late calibration, completed capture alone or claimed
-complete event cannot make the run pass.
+This run can see owner-visible stops, button availability, external browser
+launches, readable OAuth command-line evidence, candidate local callbacks,
+screen timings and the actual reopen destination. It cannot establish account
+login, consent, Workers Paid, creation, ingestion, answer correctness or final
+installation. It cannot substitute for a standard-user PC's SmartScreen/UAC,
+real credentials, Windows Hello hardware, or an owner's network policies.
+The hosted image's Node/Git and WebView2 inventory also differs from a new
+owner PC. There is no account operation beyond starting the sign-in handoff.
 
-The form closes automatically after 45 seconds. The parent worker has an
-18-minute limit, its controller a 19-minute wait and independent 120-second
-screen/heartbeat watchdog, and video a 20-minute bound. The job retains the
-35-minute limit and always-run summary/artifact steps.
+MAIN must inspect the first Windows run's desktop availability, Explorer token
+handoff, native parser result, UIA control exposure, labelled captures, playable
+video and close/resume outcome. A red run exposing a real installer defect is
+useful evidence; do not change the test to turn that defect green.
 
-## Installer scope and evidence
+Offline check (no browser or network):
 
-The inherited UIA path fills synthetic choices and uses the real native folder
-picker for two invented local files. It can defer the separate Claude Code
-connection and passkey setup through existing visible choices. It never
-approves provider provisioning, a plan purchase, account selection or key entry.
-At Cloudflare it reveals an off-screen sign-in button if needed, captures the
-screen and rechecks the visible enabled control, then stops without invoking it.
-Normal close is cleanup, not resume proof. No browser is launched by this harness.
-
-The existing artifact name, retention and output paths are preserved:
-`SUMMARY.md`, `timings.json`, `events.ndjson`, screenshots, `contact-sheet.png`,
-`video.mp4`, `video-probe.json`, `build.json`, launcher logs and inventory,
-`oauth-evidence.json` and `resume-evidence.json`. The last two explicitly say
-`NOT_RUN` at the terminal stop. New files include `calibration.json`, both
-calibration button PNGs, `desktop-token.json`, `setup-token.json`,
-`stop-evidence.json` and `stop-uia.json`. Launcher logs are collected by the
-standard-user worker from its own profile, not the administrator's profile.
-Early failures retain partial evidence and cannot claim a visual pass.
-
-A successful hosted run proves that this runner image and this account can
-operate the calibrated desktop and reach the signed installer's pre-auth
-Cloudflare screen. It does not prove a pristine owner machine, ordinary UAC or
-SmartScreen, dependency absence, browser OAuth, consent, passkeys, account
-access, deployment, ingestion, answer correctness, full installation or release
-acceptance. The founder's owner-answer contract and full release gates remain
-unchanged.
-
-## MAIN's one-run decision
-
-Inspect the native parser/C# compile step, both unfiltered Node suites,
-`desktop-token.json`, `calibration.json`, matching visible before/after PNGs,
-`setup-token.json`, terminal UIA/screenshot and playable video. If the hosted
-runner lacks an interactive session or this standard-account calibration fails,
-retain the failure evidence and drop hosted desktop automation at the time box.
-Use hosted build/offline checks and a controlled Windows desktop VM for UI smoke.
-Do not weaken the integrity, screenshot or readback guards to get green.
-
-Local/native syntax checks in the complete checkout:
-
-```powershell
-$root = 'machine-prep/setup-exe/visual/e2e'
-foreach ($file in (Get-ChildItem $root -Filter '*.ps1')) {
-    $tokens = $null; $errors = $null
-    $null = [Management.Automation.Language.Parser]::ParseFile($file.FullName, [ref]$tokens, [ref]$errors)
-    if ($errors.Count) { throw ($errors.Message -join "`n") }
-}
-Add-Type -Path (Join-Path $root 'hosted-native.cs')
-node --check "$root/policy.mjs"
-# Use a scratch HOME and BRAIN_NO_WRANGLER_LOGIN=1, as in the workflow.
-node --test "$root/rehearsal.test.mjs" "$root/hosted-desktop.test.mjs"
+```bash
+node --check machine-prep/setup-exe/visual/e2e/policy.mjs
+node --check machine-prep/setup-exe/visual/e2e/rehearsal.test.mjs
+node --test machine-prep/setup-exe/visual/e2e/rehearsal.test.mjs
 ```

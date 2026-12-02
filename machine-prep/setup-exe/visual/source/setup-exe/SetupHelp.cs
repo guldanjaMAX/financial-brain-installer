@@ -399,7 +399,7 @@ internal sealed class EngineOutputTail
 {
     private const string Redacted = "[engine output redacted]";
     private static readonly Regex Diagnostic = new Regex(
-        @"\AEngine error (?:setup\.ps1|engine/setup\.ps1|start\.ps1|steps\.ps1|setup-control\.ps1|visual-bridge\.ps1|engine-observer\.ps1|unknown):[0-9]{1,5} (?:WINDOWS_REQUIRED|NUMBER_ONE_STOPPED|NUMBERED_FLOW_STOPPED|VISUAL_ENGINE_STOPPED|VISUAL_ENGINE_SOURCE_CHANGED|VISUAL_ENGINE_ANCHOR_CHANGED|VISUAL_ENGINE_PARSE_FAILED|DOWNLOAD_HASH|DOWNLOAD_SIZE|CimAccessDenied|ParseError|PowerShellError)\z",
+        @"\AEngine error (?:setup\.ps1|engine/setup\.ps1|start\.ps1|steps\.ps1|setup-control\.ps1|visual-bridge\.ps1|engine-observer\.ps1|unknown):[0-9]{1,5} (?:WINDOWS_REQUIRED|NUMBER_ONE_STOPPED|NUMBERED_FLOW_STOPPED|VISUAL_ENGINE_STOPPED|VISUAL_ENGINE_SOURCE_CHANGED|VISUAL_ENGINE_ANCHOR_CHANGED|VISUAL_ENGINE_PARSE_FAILED|DOWNLOAD_HASH|DOWNLOAD_SIZE|RUN_FOLDER_EXISTS|CHECKSUM_MISMATCH|SOURCE_PIN_MISMATCH|IDENTITY_MISMATCH|PACKAGE_INCOMPLETE|CHECKSUM_COUNT|CHECKSUM_FORMAT|CHECKSUM_PATH|PACKAGE_BYTES|ARCHIVE_COUNT|ARCHIVE_DETAILS|ARCHIVE_FILE_TYPE|EXTRACTION_FAILED|VERSION_MISMATCH|EARLY_SCREEN|PREFLIGHT_STOP|TOOLS_FAILED|PLAN_FAILED|SETUP_RESUME_HELP|CimAccessDenied|ParseError|PowerShellError)\z",
         RegexOptions.CultureInvariant);
     private static readonly Regex ParserId = new Regex(
         @"\A *\+ FullyQualifiedErrorId *: (?:UnexpectedToken|MissingEndCurlyBrace|TerminatorExpectedAtEndOfString) *\z",

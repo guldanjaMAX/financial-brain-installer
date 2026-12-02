@@ -52,7 +52,10 @@ function Write-VisualEngineFailure([Management.Automation.ErrorRecord]$Failure) 
             Write-Host ('Engine stop {0} {1} -' -f $step,$check)
         }
         if ($message -cin @('WINDOWS_REQUIRED','NUMBER_ONE_STOPPED','NUMBERED_FLOW_STOPPED','VISUAL_ENGINE_STOPPED',
-            'VISUAL_ENGINE_SOURCE_CHANGED','VISUAL_ENGINE_ANCHOR_CHANGED','VISUAL_ENGINE_PARSE_FAILED','DOWNLOAD_HASH','DOWNLOAD_SIZE')) {
+            'VISUAL_ENGINE_SOURCE_CHANGED','VISUAL_ENGINE_ANCHOR_CHANGED','VISUAL_ENGINE_PARSE_FAILED','DOWNLOAD_HASH','DOWNLOAD_SIZE',
+            'RUN_FOLDER_EXISTS','CHECKSUM_MISMATCH','SOURCE_PIN_MISMATCH','IDENTITY_MISMATCH','PACKAGE_INCOMPLETE',
+            'CHECKSUM_COUNT','CHECKSUM_FORMAT','CHECKSUM_PATH','PACKAGE_BYTES','ARCHIVE_COUNT','ARCHIVE_DETAILS','ARCHIVE_FILE_TYPE',
+            'EXTRACTION_FAILED','VERSION_MISMATCH','EARLY_SCREEN','PREFLIGHT_STOP','TOOLS_FAILED','PLAN_FAILED','SETUP_RESUME_HELP')) {
             $code=$message
         } elseif ($Failure.CategoryInfo.Category -eq 'ParserError') { $code='ParseError' }
         elseif ($Failure.FullyQualifiedErrorId -ceq 'HRESULT 0x80041003,Microsoft.Management.Infrastructure.CimCmdlets.GetCimInstanceCommand') {

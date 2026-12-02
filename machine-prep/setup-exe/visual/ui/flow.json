@@ -9,7 +9,7 @@
     "estimateBasis": "Planning estimate, not a measured install. Remaining minutes update only at engine events."
   },
   "copy": {
-    "unmeasured": "About 30 minutes of your time",
+    "unmeasured": "Reserve 1–2 hours; approvals can take longer",
     "phases": [
       "Get ready",
       "Your approvals",
@@ -99,7 +99,7 @@
       "allowedCompleted": [],
       "previewCompleted": [],
       "actor": "client",
-      "time": "About 30 minutes of your time",
+      "time": "Reserve 1–2 hours; approvals can take longer",
       "next": "",
       "replacementKey": "setup.welcome"
     },
@@ -117,7 +117,7 @@
       "allowedCompleted": [],
       "previewCompleted": [],
       "actor": "setup",
-      "time": "About 6 min + sign-in",
+      "time": "Allow 10–30+ min; sign-in extra",
       "next": "",
       "replacementKey": "prepare"
     },
@@ -135,7 +135,7 @@
       "allowedCompleted": [],
       "previewCompleted": [],
       "actor": "setup",
-      "time": "About 6 min + sign-in",
+      "time": "Allow 10–30+ min; sign-in extra",
       "next": "",
       "replacementKey": "prepare"
     },
@@ -153,7 +153,7 @@
       "allowedCompleted": [],
       "previewCompleted": [],
       "actor": "setup",
-      "time": "About 6 min + sign-in",
+      "time": "Allow 10–30+ min; sign-in extra",
       "next": "",
       "replacementKey": "prepare"
     },
@@ -176,7 +176,7 @@
         "tools"
       ],
       "actor": "setup",
-      "time": "About 6 min + sign-in",
+      "time": "Allow 10–30+ min; sign-in extra",
       "next": "",
       "replacementKey": "prepare"
     },
@@ -966,7 +966,7 @@
     "opening": {
       "actor": "setup",
       "stage": "Opening",
-      "time": "A few seconds",
+      "time": "Usually under 2 min after the window opens",
       "title": "Opening Setup",
       "now": "Your first step will appear here.",
       "next": ""
@@ -974,10 +974,10 @@
     "setup.welcome": {
       "actor": "client",
       "stage": "Get ready",
-      "time": "About 30 minutes of your time",
+      "time": "Reserve 1–2 hours; approvals can take longer",
       "title": "Set up your Brain",
       "now": "Ask about your files and email. First, let’s set up your Brain.",
-      "expect": "Sign-ins usually take a few minutes each. Setup keeps working between prompts. Allow another 10–15 minutes for preparation and creation, and up to 15 minutes more for the first-files check. Extra account approvals or service waits can take longer.",
+      "expect": "Plan for 1–2 hours on a new PC. A preparation screen has taken 3–17 minutes in cold runs; extra setup-tool downloads and checks can take longer. Account sign-ins, company approvals and loading records add time. Keep this PC plugged in and Setup open.",
       "next": "",
       "actions": {
         "approve": "Start setup",
@@ -1097,9 +1097,9 @@
     "prepare": {
       "actor": "setup",
       "stage": "Prepare this PC",
-      "time": "About 6 min + sign-in",
+      "time": "Allow 10–30+ min; sign-in extra",
       "title": "Preparing this PC",
-      "now": "No action now. Keep Setup open for the next step.",
+      "now": "Keep Setup open. Downloads and Windows checks can pause between updates. Elapsed keeps counting; sign-in or approval will appear here when needed.",
       "next": ""
     },
     "windows.ready": {
