@@ -47,16 +47,21 @@ function page() {
   return { get, sent, snapshots, states, submit, receive, listeners };
 }
 
-test('masked screen preserves Console links, previews, quiet deferral and a dashboard fallback', () => {
+test('masked screen is one guided card with one primary, a hidden paste fallback and a visible deferral', () => {
   const p = page(), html = p.get('screen').innerHTML;
   assert.match(html, /type="password"[^>]*autocomplete="off"[^>]*spellcheck="false"/);
   assert.match(html, /Or paste your key here/);
-  assert.match(html, /Save and check my key/);
   assert.match(html, /Setup stores your key safely in your own Cloudflare account/);
   assert.match(html, /It is never saved on this computer or sent to Financial Brain/);
-  for (const label of ['Open Billing', 'Open API keys', 'I can’t set this up today', 'Prefer to add it in Cloudflare yourself?']) assert.ok(html.includes(label));
+  assert.match(html, /class="guide-card key-card/);
+  assert.match(html, /href="https:\/\/platform\.claude\.com\/settings\/keys"[^>]*>Open the key page</);
   assert.match(html, /Use the key I copied/);
-  assert.match(html, /For security reasons, don’t paste your key anywhere else/);
+  assert.equal((html.match(/class="primary"/g) ?? []).length, 1, 'one primary action');
+  assert.match(html, /data-action="skip"[^>]*>Use the Private built-in model</);
+  // QA 12-02 (items 8/10): no collapsed disclosures and no developer words on this screen.
+  assert.doesNotMatch(html, /<details|<summary/);
+  for (const label of ['Open Billing', 'Open API keys', 'API credits', 'ANTHROPIC_API_KEY', 'Variables and Secrets', 'Save my key',
+    'Prefer to add it in Cloudflare yourself?', 'How is this billed?']) assert.ok(!html.includes(label), label);
   assert.deepEqual(flow.solo['model.choice'].previewPictures, ['anthropic-billing', 'anthropic-api-keys']);
 });
 
@@ -107,8 +112,8 @@ test('native path restricts clipboard to scoped focus/click, uses stdin and clea
 test('copied-key feedback is only a boolean; retry restores the button without storing a key', () => {
   const p = page();
   p.receive({data:{type:'anthropic-clipboard',request,found:true}});
-  assert.equal(p.get('anthropic-copy-button').textContent, 'Save my key');
-  assert.equal(p.get('anthropic-copy-status').textContent, 'We found your copied key');
+  assert.equal(p.get('anthropic-copy-button').textContent, 'Use the key I copied');
+  assert.equal(p.get('anthropic-copy-status').textContent, 'We found your key. It stays hidden.');
   p.submit('', 'copied');
   const sent = p.sent.find(x => x.type === 'anthropic-copy');
   assert.ok(sent); assert.equal(sent.value, 'detected');

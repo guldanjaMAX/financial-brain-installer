@@ -29,7 +29,7 @@ function start() {
 }
 const catalogue = { ...flow.solo, workScreens: flow.workScreens };
 
-test('welcome prompt and rehearsal show only the upcoming Windows publisher example and one calm line', () => {
+test('welcome prompt and rehearsal show one calm line and no Windows picture', () => {
   const state = forms.reduce(start(), wire('prompt', { seq: 1, request: '4'.repeat(32),
     key: 'setup.welcome', revision: 1, binding: digest, context: { scopeDigest: digest } }));
   assert.equal(state.pending?.key, 'setup.welcome', 'real welcome consent reached');
@@ -39,8 +39,8 @@ test('welcome prompt and rehearsal show only the upcoming Windows publisher exam
     completed: screen.previewCompleted, actions: screen.actions };
   assert.equal(app.validate(flow, event), true, 'actual rehearsal boundary reached');
   for (const html of [forms.render(state, catalogue), app.render(flow, event)]) {
-    assert.match(html, /data-preview-gallery/);
-    assert.match(html, /media\/windows-poster\.png/);
+    assert.doesNotMatch(html, /data-preview-gallery/, 'the Windows picture waits for the step before the real prompt');
+    assert.doesNotMatch(html, /media\/windows-poster\.png|See the Windows prompt/);
     assert.doesNotMatch(html, /download-warning|media\/ready|may be dangerous|3–17 minutes/);
     assert.match(html, /We’ll guide you through setup, one step at a time\./);
   }
@@ -49,6 +49,30 @@ test('welcome prompt and rehearsal show only the upcoming Windows publisher exam
     'planning details remain inside the collapsed disclosure');
   assert.equal(forms.actionMessage(state, 'approve', new Map()).action, 'approve', 'consent stays available');
   assert.equal(state.outbox, null, 'pictures cannot approve setup');
+});
+
+test('the Windows picture and one calm line appear on the step right before the real Windows prompt', () => {
+  // 18q (founder item 7): the headline says Windows will ask; the one line names the tool and says Click Yes.
+  const line = /Click Yes on the Windows box to install Node\.js, the free tool your Brain runs on\./;
+  const checked = forms.reduce({ ...start(), boot: { ...boot, catalogue: { ...boot.catalogue, promptKeys: ['setup.welcome', 'windows.ready'] } } },
+    wire('prompt', { seq: 1, request: '5'.repeat(32), key: 'windows.ready', revision: 1, binding: digest, context: { tool: 'node', publisherVerified: true } }));
+  assert.equal(checked.pending?.key, 'windows.ready', 'real Windows-ready prompt reached');
+  const html = forms.render(checked, catalogue);
+  assert.match(html, /data-preview-gallery/);
+  assert.match(html, /<img alt="[^"]+" src="media\/windows-poster\.png"/);
+  assert.match(html, line);
+  assert.equal((html.match(/data-preview-gallery/g) || []).length, 1, 'one still picture, no second gallery beside it');
+  const unchecked = forms.reduce({ ...start(), boot: { ...boot, catalogue: { ...boot.catalogue, promptKeys: ['setup.welcome', 'windows.ready'] } } },
+    wire('prompt', { seq: 1, request: '6'.repeat(32), key: 'windows.ready', revision: 1, binding: digest, context: { tool: 'git', publisherVerified: false } }));
+  assert.equal(unchecked.pending?.key, 'windows.ready');
+  assert.doesNotMatch(forms.render(unchecked, catalogue), line, 'never says Click Yes before the publisher is checked');
+  const screen = flow.screens.ready;
+  const event = { protocol: 1, seq: 1, id: 'offline-ready', step: 'ready', phase: screen.phase, minutes: screen.minutes,
+    state: screen.state, message: screen.message, completed: screen.previewCompleted, actions: screen.actions };
+  assert.equal(app.validate(flow, event), true, 'rehearsal Windows-ready boundary reached');
+  const rehearsal = app.render(flow, event);
+  assert.match(rehearsal, /media\/windows-poster\.png/);
+  assert.match(rehearsal, line);
 });
 
 test('fresh-PC preparation names the measured range through every tool progress boundary', () => {
@@ -102,4 +126,20 @@ test('native recovery attach path explicitly describes real controls and schedul
   const gate = fs.readFileSync(path.join(root, 'tests/engine-visual-self-test.ps1'), 'utf8');
   assert.match(gate, /'tests\/uxpolish1201-native-self-test.ps1'/);
   assert.match(gate, /UXPOLISH1201_NATIVE_SUITE_FAILED/);
+});
+
+test('one slim progress bar replaces the named stages and reads 100% only on a checked finish', () => {
+  const html = fs.readFileSync(path.join(root, 'ui/index.html'), 'utf8');
+  const css = fs.readFileSync(path.join(root, 'ui/app.css'), 'utf8');
+  assert.match(html, /id="setup-bar" role="progressbar" aria-label="Setup progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"/);
+  assert.match(css, /\.setup-progress > \.phases, \.setup-progress > \.journey \{ display: none; \}/, 'stage names and step counter are not shown');
+  const percent = (key, completed, mode = 'preview') => app.progressPercent(flow, { completed }, key, null, mode);
+  const welcome = percent('welcome', []);
+  assert.ok(welcome > 0 && welcome <= 5, 'welcome starts near zero');
+  const mid = percent('google-wait', ['tools', 'kit', 'create']);
+  assert.ok(mid > 40 && mid < 95, 'mid-install shows real movement');
+  const all = flow.steps.map(step => step.id);
+  assert.ok(percent('walk-away', all) < 100, 'loading records is not finished');
+  assert.equal(percent('done', flow.screens.done.previewCompleted), 100, 'checked finish reads 100%');
+  assert.ok(app.progressPercent(flow, { completed: all }, 'finish', {}, 'joined') < 100, 'an unchecked live finish never reads 100%');
 });

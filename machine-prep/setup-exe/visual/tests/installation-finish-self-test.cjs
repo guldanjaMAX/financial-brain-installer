@@ -98,7 +98,8 @@ test('wait screens keep browser recovery available and leave passive waits witho
   }
   const browser = { view: 'cloudflare', mode: 'browser', operation, request: run, binding: '4'.repeat(64) };
   const page = forms.render({ ...initial, operation: browser }, solo);
-  assert.match(page, /class="primary" data-action="reopen"[^>]*>Open browser again</);
+  // 18q item 8: while the owner is in the browser the reopen control is secondary (no primary while waiting).
+  assert.match(page, /class="secondary" data-action="reopen"[^>]*>Open browser again</);
   assert.doesNotMatch(page, /data-action="help-panel"|\b8976\b/);
 });
 

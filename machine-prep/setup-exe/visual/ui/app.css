@@ -35,10 +35,12 @@ p, li, dt, dd, label, button, a { overflow-wrap: anywhere; }
 button, input { font: inherit; }
 button, summary { cursor: pointer; touch-action: manipulation; }
 button:disabled, fieldset:disabled button { cursor: default; }
-:focus-visible, [tabindex="-1"]:focus {
+:focus-visible {
   outline: 3px solid var(--accent);
   outline-offset: 3px;
 }
+/* Headings take focus on each new screen for screen readers; they are not controls. */
+h1[tabindex="-1"]:focus { outline: none; }
 .shell { max-inline-size: calc(var(--shell) + 2 * var(--space-6)); margin-inline: auto; padding-inline: var(--space-6); }
 .topbar, .topbar-actions, .brand, .secure { display: flex; align-items: center; gap: var(--space-2); }
 .topbar { justify-content: space-between; flex-wrap: wrap; min-block-size: 4.5rem; border-bottom: 1px solid var(--line); }
@@ -252,7 +254,7 @@ footer { border-top: 1px solid var(--line); padding-block-end: var(--space-1); c
   .actor, summary, .error, #help-error { color: CanvasText; }
   .primary, .secondary { color: ButtonText; background: ButtonFace; border-color: ButtonText; }
   .quiet, .guide-link { color: LinkText; }
-  :focus-visible, [tabindex="-1"]:focus { outline-color: Highlight; }
+  :focus-visible { outline-color: Highlight; }
   button:disabled, fieldset:disabled button { color: GrayText; border-color: GrayText; }
   .journey progress { border: 1px solid CanvasText; }
 }
@@ -392,4 +394,354 @@ body:has(.work-page, .finish-page) .trust { gap: 6px 20px; }
   .screen-frame:has(.model-form) :is(button, input, summary) { min-block-size: 2.5rem; }
   .screen-frame:has(.model-form) .step-links summary { padding-block: .25rem; min-block-size: 2rem; }
   .screen-frame:has(.model-form) > .handoff-visual { margin-block-start: 0; }
+}
+
+/* Top bar actions are quiet text buttons; they keep the 48px target. */
+.topbar-actions { gap: 4px; }
+.topbar-actions .secure { margin-inline-end: 8px; }
+.topbar-actions .secondary { border-color: transparent; background: transparent; color: var(--muted); padding-inline: 12px; }
+.topbar-actions .secondary:hover:not(:disabled) { background: var(--surface); color: #17213b; }
+/* Get help waits for Setup to connect; it should not look broken while it does. */
+.topbar-actions .secondary:disabled { border-color: transparent; background: transparent; color: var(--muted); }
+
+/* One slim progress bar under the header replaces the named stages on every screen.
+   It moves with checked milestones (app.js progressPercent); the old stage list and
+   step counter stay in the DOM for the engine and tests but are not shown. */
+.topbar { border-bottom-color: transparent; }
+.setup-progress { display: block; padding-block-start: 4px; }
+.setup-progress > .phases, .setup-progress > .journey { display: none; }
+.setup-bar { block-size: 6px; border-radius: 999px; background: #e7edf8; overflow: hidden; }
+.setup-bar-fill { display: block; block-size: 100%; inline-size: 0; border-radius: inherit; background: var(--accent);
+  transition: inline-size .6s cubic-bezier(.2, .7, .2, 1); }
+.shell:has(.popup-loops) .setup-progress { padding-block-start: 4px; }
+@media (prefers-reduced-motion: reduce) { .setup-bar-fill { transition: none; } }
+@media (forced-colors: active) { .setup-bar { border: 1px solid CanvasText; } .setup-bar-fill { background: Highlight; } }
+
+/* The Windows prompt picture: one still picture beside one calm line, shown on the
+   step right before Setup opens the real prompt. */
+.prompt-next { display: flex; align-items: center; gap: 24px; max-inline-size: var(--panel); margin-block: 24px 8px; }
+.prompt-next img { inline-size: 240px; block-size: auto; flex: none; border-radius: 10px; border: 1px solid var(--line); background: #fff;
+  box-shadow: 0 8px 24px -16px rgba(23, 33, 59, .45); }
+.prompt-next p { margin: 0; max-inline-size: 18rem; color: #17213b; font-size: 20px; font-weight: 600; line-height: 1.4; letter-spacing: -.01em; }
+@media (max-width: 36rem) {
+  .prompt-next { gap: 16px; margin-block: 18px 4px; }
+  .prompt-next img { inline-size: 136px; }
+  .prompt-next p { font-size: 18px; }
+}
+@media (forced-colors: active) { .prompt-next, .prompt-next img { border-color: CanvasText; } }
+
+/* Welcome: the approved v13/v15 first screen. Anchored to the top like v13, one
+   composed block (hero, then the trust band right under it), lined up with the
+   header. Every size is 16px or more. */
+/* About 40px from the progress bar to the headline (v13); a little more on tall windows. */
+body:has(.welcome-page) .layout { padding-block: clamp(48px, 14vh - 56px, 104px) 0; }
+#screen:has(> .welcome-page) > #live-work-status { display: none !important; }
+.welcome-page .screen-frame { display: block; }
+.welcome-page .screen-content { max-inline-size: none; }
+.welcome-hero { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 24rem); gap: 32px 64px; align-items: center; }
+.welcome-hero:has(details[open]) { align-items: start; }
+.welcome-page .welcome-lead h1 { font-size: 48px; font-weight: 650; line-height: 1.08; letter-spacing: -.035em; margin: 0; }
+.welcome-time { display: inline-flex; align-items: center; gap: 8px; margin-block-start: 20px; padding: 6px 14px 6px 12px;
+  border: 1px solid #d6e2fb; border-radius: 999px; background: #eef3fd; color: var(--accent); font-size: 16px; font-weight: 600; line-height: 1.35; }
+.welcome-time-icon { inline-size: 18px; block-size: 18px; flex: none; }
+.welcome-page .welcome-lead .welcome-instruction { margin-block-start: 18px; max-inline-size: 32rem; color: #17213b; font-size: 20px; font-weight: 600; line-height: 1.45; letter-spacing: -.01em; }
+.welcome-page .welcome-lead form { margin-block-start: 0; border: 0; padding: 0; }
+.welcome-page .welcome-lead .actions { margin-block-start: 28px; gap: 12px 16px; }
+.welcome-page .welcome-lead .error { margin-block-start: 16px; }
+.welcome-page .welcome-lead .primary { min-block-size: 56px; padding: 12px 26px; border-radius: 12px; font-size: 18px; gap: 12px;
+  box-shadow: 0 1px 2px rgba(23, 33, 59, .08), 0 10px 24px -12px rgba(34, 86, 216, .7); }
+.welcome-page .welcome-lead .primary::after { content: '→' / ''; font-size: 20px; line-height: 1; transition: transform .15s ease; }
+.welcome-page .welcome-lead .primary:hover:not(:disabled)::after { transform: translateX(3px); }
+/* Pause is a quiet secondary button, not stray text. */
+.welcome-page .welcome-lead .quiet[data-action="pause"], .welcome-page .welcome-lead .quiet[data-action="cancel"] {
+  min-block-size: 56px; padding: 12px 22px; border: 1px solid var(--line); border-radius: 12px; background: #fff; color: #344054; text-decoration: none; }
+.welcome-page .welcome-lead .quiet[data-action="pause"]:hover:not(:disabled), .welcome-page .welcome-lead .quiet[data-action="cancel"]:hover:not(:disabled) {
+  background: var(--surface); color: #17213b; }
+.welcome-steps { border-inline-start: 1px solid var(--line); padding-inline-start: 32px; }
+.welcome-steps h2 { margin-block-end: 18px; color: var(--muted); font-size: 16px; font-weight: 600; }
+.welcome-steps ol { display: grid; gap: 20px; margin: 0; padding: 0; list-style: none; }
+.welcome-steps li { display: flex; gap: 14px; margin: 0; }
+.welcome-step-number { display: grid; place-items: center; inline-size: 28px; block-size: 28px; flex: none; border-radius: 50%;
+  background: #eef3fd; color: var(--accent); font-size: 16px; font-weight: 650; line-height: 1; }
+.welcome-steps p { font-size: 16px; line-height: 1.45; }
+.welcome-steps strong { display: block; color: #17213b; font-weight: 650; }
+.welcome-steps p span { color: var(--muted); }
+.welcome-more { display: flex; flex-wrap: wrap; align-items: center; gap: 0 32px; margin-block-start: 16px; }
+.welcome-more > details, .welcome-more > .quiet { margin: 0; }
+.welcome-more > details[open] { flex-basis: 100%; order: 1; }
+.welcome-page #submission-status:empty { display: none; }
+/* The trust band follows the hero directly; it is part of the same block. */
+body:has(.welcome-page) footer { margin-block-start: clamp(48px, 9vh - 12px, 80px); padding-block: 22px 8px; }
+body:has(.welcome-page) .trust { display: flex; flex-wrap: wrap; justify-content: flex-start; gap: 10px 36px; padding: 0 0 4px; }
+body:has(.welcome-page) .trust li:nth-child(n + 4) { flex-basis: 100%; }
+body:has(.welcome-page) .trust li { align-items: flex-start; gap: 10px; margin: 0; line-height: 1.5; }
+body:has(.welcome-page) .trust svg { inline-size: 18px; block-size: 18px; margin-block-start: 3px; }
+body:has(.welcome-page) .setup-status { margin: 0; }
+body:has(.welcome-page) .setup-status summary { color: var(--muted); font-weight: 600; }
+/* Big monitors: a slightly wider, larger composition so the block holds the window. */
+@media (min-width: 90rem) and (min-height: 56rem) {
+  body:has(.welcome-page) { --shell: 72rem; }
+  .welcome-hero { grid-template-columns: minmax(0, 1fr) minmax(0, 27rem); gap: 40px 88px; }
+  .welcome-page .welcome-lead h1 { font-size: 58px; }
+  .welcome-time { margin-block-start: 24px; font-size: 17px; padding: 8px 16px 8px 14px; }
+  .welcome-page .welcome-lead .welcome-instruction { margin-block-start: 22px; font-size: 22px; max-inline-size: 36rem; }
+  .welcome-page .welcome-lead .actions { margin-block-start: 34px; }
+  .welcome-page .welcome-lead .primary, .welcome-page .welcome-lead .quiet[data-action="pause"],
+  .welcome-page .welcome-lead .quiet[data-action="cancel"] { min-block-size: 60px; font-size: 19px; }
+  .welcome-steps { padding-inline-start: 40px; }
+  .welcome-steps h2 { font-size: 17px; margin-block-end: 22px; }
+  .welcome-steps ol { gap: 26px; }
+  .welcome-steps p { font-size: 18px; }
+  .welcome-step-number { inline-size: 32px; block-size: 32px; font-size: 17px; }
+  body:has(.welcome-page) .trust { gap: 12px 40px; }
+  body:has(.welcome-page) .trust li { font-size: 17px; }
+}
+@media (max-width: 61.99rem) {
+  .welcome-hero { grid-template-columns: minmax(0, 1fr); align-items: start; }
+  .welcome-steps { border-inline-start: 0; border-block-start: 1px solid var(--line); padding: 24px 0 0; }
+}
+@media (max-width: 36rem) {
+  body:has(.welcome-page) .topbar-actions { margin-inline-start: -12px; }
+  body:has(.welcome-page) .layout { padding-block-start: 28px; }
+  .welcome-page .welcome-lead h1 { font-size: 34px; }
+  .welcome-time { border-radius: 14px; margin-block-start: 16px; }
+  .welcome-page .welcome-lead .welcome-instruction { font-size: 18px; margin-block-start: 16px; }
+  .welcome-page .welcome-lead .actions { margin-block-start: 24px; gap: 10px; }
+  .welcome-page .welcome-lead .primary, .welcome-page .welcome-lead .quiet[data-action="pause"],
+  .welcome-page .welcome-lead .quiet[data-action="cancel"] { inline-size: 100%; justify-content: center; align-self: stretch; }
+  .welcome-more { flex-direction: column; align-items: flex-start; gap: 0; margin-block-start: 12px; }
+  .welcome-more > details[open] { flex-basis: auto; inline-size: 100%; }
+  body:has(.welcome-page) footer { margin-block-start: 32px; }
+  body:has(.welcome-page) .trust { flex-direction: column; gap: 10px; }
+}
+@media (forced-colors: active) {
+  .welcome-time, .welcome-step-number { border: 1px solid CanvasText; }
+  .welcome-steps { border-color: CanvasText; }
+  .welcome-page .welcome-lead .quiet[data-action="pause"], .welcome-page .welcome-lead .quiet[data-action="cancel"] { border-color: ButtonText; }
+}
+
+/* ===================================================================== */
+/* 18q (founder screen notes 12-02): one calm column on every screen, a  */
+/* live checklist card for every wait, one guided card for every browser */
+/* hand-off, and a finish that feels like a finish. Header = logo,       */
+/* Private setup, Get help. Support tools live inside Get help.          */
+/* ===================================================================== */
+:root { --ink: #17213b; --accent-soft: #eef3fd; --col: 46rem; }
+
+/* Header never wraps, even at phone width (item 12). */
+.topbar, .topbar-actions { flex-wrap: nowrap; }
+.brand { white-space: nowrap; }
+
+/* The trust band belongs to the first screen only (item 8: no repeated trust lines). */
+body:not(:has(.welcome-page)) footer { display: none; }
+
+/* Support tools: inside Get help, below the help note (items 9 and 11). */
+.help-tools { max-inline-size: var(--panel); margin-block-start: 32px; padding-block-start: 24px; border-top: 1px solid var(--line); }
+.help-tools h2 { font-size: 18px; margin-block-end: 4px; }
+.help-tools .actions { margin-block-start: 16px; }
+.help-tools .setup-status { margin-block-start: 16px; }
+.help-tools summary { min-block-size: 48px; display: flex; align-items: center; }
+.help-tools .assisted { min-block-size: 48px; }
+
+/* One column everywhere: nothing sits in an empty side column. */
+#screen .screen-frame { display: block; }
+#screen .screen-content { max-inline-size: var(--col); }
+#screen .screen-frame:has(.folder-cards) .screen-content { max-inline-size: 56rem; }
+#screen .screen-frame:has(.choice-grid) .screen-content { max-inline-size: var(--shell); }
+
+/* The line above the title: who is acting, and an honest time (or nothing). */
+.screen-top { justify-content: flex-start; align-items: center; gap: 4px 20px; margin-block-end: 12px; }
+.actor { display: inline-flex; align-items: center; gap: 8px; font-size: 16px; font-weight: 650; letter-spacing: 0; text-transform: none; }
+.actor::before { content: ''; inline-size: 8px; block-size: 8px; border-radius: 50%; background: currentColor; flex: none; }
+.step-time { font-size: 16px; font-variant-numeric: tabular-nums; }
+#screen h1 { font-size: 36px; letter-spacing: -.03em; margin-block-end: 12px; }
+#screen .essential { color: #475467; }
+
+/* Prompt forms are not boxed; the action row sits right under the words. */
+#screen form.prompt-form { border: 0; padding: 0; background: none; }
+#screen form.prompt-form > fieldset > .actions:first-of-type { margin-block-start: 24px; }
+
+/* Waits: one live checklist card (item 5). */
+.work-page, .finish-page { padding: 0; border: 0; border-radius: 0; }
+.work-page .screen-top .step-time { display: none; }
+.work-page .actor { letter-spacing: 0; }
+.work-page .essential { font-size: 18px; }
+.wait-card { margin-block-start: 24px; max-inline-size: var(--col); border: 1px solid var(--line); border-radius: 18px; padding: 20px 24px; background: #fff;
+  box-shadow: 0 1px 2px rgba(23, 33, 59, .04); }
+.wait-head { display: flex; align-items: center; gap: 14px; }
+.wait-now { color: var(--ink); font-size: 18px; font-weight: 650; line-height: 1.4; }
+.wait-bars { display: flex; align-items: flex-end; gap: 4px; block-size: 24px; flex: none; }
+.wait-bars i { inline-size: 6px; border-radius: 3px; background: var(--accent); transform-origin: bottom; animation: fbq-rise 1.6s ease-in-out infinite; }
+.wait-bars i:nth-child(1) { block-size: 10px; opacity: .6; }
+.wait-bars i:nth-child(2) { block-size: 16px; opacity: .8; animation-delay: .2s; }
+.wait-bars i:nth-child(3) { block-size: 24px; animation-delay: .4s; }
+@keyframes fbq-rise { 0%, 100% { transform: scaleY(.55); } 50% { transform: scaleY(1); } }
+@keyframes fbq-spin { to { transform: rotate(360deg); } }
+/* Motion never hides content: if an animation does not run, the final state is already showing. */
+@keyframes fbq-pop { from { transform: scale(.85); } }
+.wait-card .work-tasks { margin: 16px 0 0; }
+.wait-card .work-task { align-items: center; min-block-size: 48px; margin: 0; padding-block: 8px; border-top: 1px solid var(--line); color: var(--muted); }
+.wait-card .work-task + .work-task { margin: 0; }
+.wait-card .work-dot { display: grid; place-items: center; inline-size: 24px; block-size: 24px; border: 1.5px solid #c9d4e5; border-radius: 50%; }
+.wait-card .work-dot svg { inline-size: 14px; block-size: 14px; }
+.wait-card .work-task.complete { color: var(--ink); }
+.wait-card .work-task.complete .work-dot { border-color: var(--accent); background: var(--accent); color: #fff; }
+.wait-card .work-task.complete .work-dot { animation: fbq-pop .3s ease-out; }
+.wait-card .work-task.now { color: var(--ink); font-weight: 650; }
+.wait-card .work-task.now .work-dot { border: 2px solid #d8e1ef; border-top-color: var(--accent); animation: fbq-spin 1.2s linear infinite; }
+.wait-card .creation-timings { margin: 0 0 4px; padding-inline-start: 36px; }
+.wait-card .creation-timings .work-task { min-block-size: 0; padding-block: 4px; border: 0; font-weight: 400; }
+.wait-card .creation-timings .work-dot { inline-size: 18px; block-size: 18px; border-width: 1.5px; font-size: 16px; line-height: 1; }
+.wait-card .creation-timings .work-task.now .work-dot { border-width: 2px; }
+.wait-foot { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 4px 16px; margin-block-start: 8px;
+  padding-block-start: 14px; border-top: 1px solid var(--line); color: var(--muted); font-variant-numeric: tabular-nums; }
+.wait-foot .work-status { margin: 0 !important; color: var(--muted); font-size: 16px; }
+.wait-card .work-away { display: inline-flex; align-items: center; gap: 8px; margin-block-start: 14px; padding: 8px 16px; border-radius: 999px;
+  background: var(--accent-soft); color: var(--accent); font-weight: 650; max-inline-size: 100%; }
+.wait-card .work-away::before { content: ''; inline-size: 8px; block-size: 8px; border-radius: 50%; background: currentColor; flex: none; }
+.wait-card .work-stay { margin-block-start: 12px; color: var(--muted); }
+.work-page .wait-card + .facts { margin-block-start: 16px; }
+
+/* Browser hand-offs: one guided card (item 10: say what to click, Setup carries on). */
+.guide-card { display: grid; gap: 20px 28px; margin-block-start: 24px; max-inline-size: var(--col); border: 1px solid var(--line); border-radius: 18px;
+  padding: 20px 24px; background: #fff; box-shadow: 0 1px 2px rgba(23, 33, 59, .04); }
+.guide-card.has-peek { grid-template-columns: minmax(0, 1fr) minmax(0, 15rem); align-items: start; }
+.guide-title { margin: 0 0 14px; color: var(--ink); font-size: 18px; font-weight: 650; }
+.guide-steps { display: grid; gap: 14px; margin: 0; padding: 0; list-style: none; }
+.guide-steps li { display: grid; grid-template-columns: 28px minmax(0, 1fr); gap: 12px; align-items: start; margin: 0; color: var(--muted); font-size: 16px; line-height: 1.5; }
+.guide-steps li + li { margin: 0; }
+.guide-steps b { display: grid; place-items: center; inline-size: 28px; block-size: 28px; border: 1px solid var(--line); border-radius: 50%;
+  color: var(--accent); font-size: 16px; font-weight: 650; line-height: 1; }
+.guide-steps b svg { inline-size: 14px; block-size: 14px; }
+.guide-steps li.now { color: var(--ink); font-weight: 600; }
+.guide-steps li.now b { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.guide-steps li.done b { border-color: var(--accent); background: var(--accent); color: #fff; }
+.guide-note { display: flex; align-items: flex-start; gap: 8px; margin-block-start: 16px; color: var(--muted); font-size: 16px; }
+.guide-note svg { inline-size: 16px; block-size: 16px; margin-block-start: 4px; color: var(--accent); flex: none; }
+#screen .guide-card > .handoff-visual { margin: 0; max-inline-size: none; }
+.guide-card > .handoff-visual .popup-loops, .inline-peek .popup-loops { border: 0; padding: 0; }
+.guide-card > .handoff-visual .popup-loops img { block-size: 168px; border: 1px solid var(--line); border-radius: 10px; }
+.guide-card > .handoff-visual .popup-loops figcaption, .inline-peek .popup-loops figcaption { margin-block-start: 8px; color: var(--muted); font-size: 16px; }
+.preview-dots { display: flex; justify-content: center; gap: 6px; margin-block-start: 8px; }
+.preview-dots i { inline-size: 6px; block-size: 6px; border-radius: 50%; background: #c9d4e5; }
+.preview-dots i.on { background: var(--accent); }
+#screen .inline-peek { margin-block-start: 24px; max-inline-size: 22rem; }
+#screen .inline-peek .popup-loops img { block-size: 180px; border: 1px solid var(--line); border-radius: 10px; }
+#screen .inline-peek .handoff-guide { margin-block-start: 12px; }
+/* While the browser is open: quiet recovery controls, one timer. */
+#screen .provider-wait { border: 0; padding: 0; margin-block-start: 16px; }
+#screen .provider-wait .actions { margin-block-start: 8px; }
+#provider-live { color: var(--ink); font-weight: 600; }
+@media (max-width: 41.99rem) {
+  .guide-card.has-peek { grid-template-columns: minmax(0, 1fr); }
+  #screen .guide-card > .handoff-visual { display: none; }
+}
+
+/* Windows prompt step (item 7): the picture of the box, then Continue and a small Pause. */
+.prompt-next { flex-direction: column; align-items: flex-start; gap: 10px; margin-block: 24px 0; }
+.prompt-next img { inline-size: 300px; max-inline-size: 100%; }
+.prompt-next figcaption { color: var(--muted); font-size: 16px; }
+.screen-frame:has(.prompt-next) .actions .quiet { font-weight: 400; color: var(--muted); }
+
+/* Finish (items 5 and 16): ready, first answer, Open my Brain, Connect your bank. */
+.finish-page .screen-top { display: none; }
+.done-mark { display: grid; place-items: center; inline-size: 64px; block-size: 64px; margin-block-end: 20px; border-radius: 20px;
+  background: var(--accent); color: #fff; box-shadow: 0 10px 24px -12px rgba(34, 86, 216, .7); }
+.done-mark svg { inline-size: 34px; block-size: 34px; }
+.done-mark { animation: fbq-pop .4s ease-out; }
+#screen .finish-page h1 { font-size: 44px; letter-spacing: -.035em; }
+.finish-actions { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 16px 20px; margin-block-start: 24px; }
+#screen .finish-actions form[data-form="provider"] { margin: 0; border: 0; padding: 0; }
+.finish-actions .primary { min-block-size: 56px; padding: 12px 26px; border-radius: 12px; font-size: 18px;
+  box-shadow: 0 1px 2px rgba(23, 33, 59, .08), 0 10px 24px -12px rgba(34, 86, 216, .7); }
+.finish-actions .primary::after { content: '→' / ''; font-size: 20px; line-height: 1; }
+.bank-row { display: grid; gap: 6px; max-inline-size: 22rem; }
+.bank-row .secondary { min-block-size: 56px; padding: 12px 22px; border-color: var(--line); border-radius: 12px; justify-self: start; }
+.bank-row .detail { font-size: 16px; }
+.finish-card { margin-block-start: 28px; max-inline-size: var(--col); border: 1px solid var(--line); border-radius: 18px; padding: 20px 24px; }
+.finish-card h2 { font-size: 18px; margin-block-end: 8px; }
+.finish-card ul { margin: 0; padding: 0; list-style: none; }
+.finish-card li { padding-block: 6px; color: var(--ink); }
+.finish-card li + li { margin: 0; border-top: 1px solid var(--line); }
+.finish-card .detail, .finish-card .form-support { margin-block-start: 10px; }
+#screen .finish-page .finish-connections { margin-block-start: 20px; padding: 20px 24px; border-radius: 18px; background: #fff; }
+
+@media (max-width: 36rem) {
+  #screen h1 { font-size: 30px; }
+  #screen .finish-page h1 { font-size: 34px; }
+  .wait-card, .guide-card, .finish-card { padding: 16px 18px; }
+  .finish-actions { flex-direction: column; align-items: stretch; }
+  .finish-actions .primary, .bank-row .secondary { inline-size: 100%; }
+  .bank-row { max-inline-size: none; }
+  .prompt-next img { inline-size: 220px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .wait-bars i, .wait-card .work-task.now .work-dot { animation: none; }
+  .wait-card .work-task.complete .work-dot, .done-mark { animation: none; }
+}
+@media (forced-colors: active) {
+  .wait-card, .guide-card, .finish-card { border-color: CanvasText; }
+  .wait-bars i, .done-mark { background: CanvasText; }
+}
+.wait-card .work-sub { list-style: none; margin: 0; padding: 0 0 6px; border: 0; }
+.wait-card .work-sub .creation-timings { margin: 0; }
+.help-team { margin-block-start: 32px; padding-block-start: 24px; border-top: 1px solid var(--line); }
+.help-team h2 { font-size: 18px; margin-block-end: 4px; }
+.help-team .actions { margin-block-start: 16px; }
+#help-tools.help-tools { margin-block-start: 8px; padding-block-start: 0; border-top: 0; }
+.guide-share { margin-block-start: 10px; font-size: 16px; }
+.check-path { stroke-width: 2px; }
+/* Phone width: the one action comes right under the words; the "how this works" card follows it. */
+@media (max-width: 41.99rem) {
+  #screen .screen-content:has(> .guide-card) { display: flex; flex-direction: column; }
+  #screen .screen-content > .guide-card { order: 1; }
+  #screen .screen-content > #submission-status { order: 2; }
+}
+
+/* ===================================================================== */
+/* 18q QA fixes (12-02)                                                  */
+/* ===================================================================== */
+/* One balanced column, centred under the header like v13 (no left-hugging column with an empty right
+   side). The welcome keeps its own approved two-part layout. */
+body:not(:has(.welcome-page)) #screen .screen-content,
+#help-panel, #help-tools.help-tools { margin-inline: auto; }
+body:not(:has(.welcome-page)) .layout { padding-block-start: clamp(24px, 5vh - 12px, 48px); }
+
+/* Review rows (records to add, create your Brain): one labelled row per fact, in one card. */
+#screen .facts.review-rows { display: block; margin-block-start: 24px; border: 1px solid var(--line); border-radius: 18px;
+  padding: 4px 24px; background: #fff; }
+.review-rows > div { display: grid; grid-template-columns: minmax(0, 12rem) minmax(0, 1fr); gap: 4px 20px; padding-block: 14px; }
+.review-rows > div + div { border-top: 1px solid var(--line); }
+.review-rows dt { color: var(--muted); font-weight: 600; }
+.review-rows dd { color: var(--ink); }
+@media (max-width: 36rem) {
+  .review-rows > div { grid-template-columns: minmax(0, 1fr); }
+  #screen .facts.review-rows { padding: 4px 18px; }
+}
+
+/* Claude key (item 4): one guided card, one primary, a quiet paste fallback, a plain cost line. */
+#screen form.model-form { margin-block-start: 0; border: 0; padding: 0; background: none; }
+.key-card .guide-link { display: inline; min-block-size: 0; margin: 0; padding: 0; font-weight: 650; color: var(--accent); }
+.key-card .guide-steps li > span .detail { display: block; font-weight: 400; }
+.key-card .guide-steps li:first-child > span { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; min-block-size: 28px; }
+.key-card .guide-steps li:first-child .guide-link { display: inline-flex; align-items: center; min-block-size: 48px; margin-block: -10px; }
+.model-form .key-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px; margin-block-start: 24px; }
+.model-form .key-actions .quiet { font-weight: 400; color: var(--muted); }
+#screen .model-form #anthropic-copy-status:not(:empty) { margin-block-start: 12px; color: var(--success); font-weight: 600; }
+.model-form .key-paste { margin-block-start: 20px; padding-block-start: 16px; border-top: 1px solid var(--line); }
+.model-form .key-paste .field { font-weight: 600; color: var(--ink); }
+.model-form .key-paste-row { align-items: center; gap: 8px 16px; }
+.model-form .key-paste-row input { flex: 1 1 14rem; inline-size: auto; }
+.model-form .key-paste-row .quiet { color: var(--accent); }
+.model-form .key-cost { margin-block-start: 16px; }
+.model-form .key-later { display: flex; flex-wrap: wrap; align-items: center; gap: 0 12px; margin-block-start: 8px; }
+.model-form .key-later .quiet { font-weight: 400; }
+#screen .screen-frame:has(.model-form) :is(button, input) { min-block-size: 48px; }
+#screen .screen-frame:has(.model-form) h1 { font-size: 36px; }
+#screen .screen-frame:has(.model-form) .essential { font-size: 18px; }
+@media (max-width: 36rem) { #screen .screen-frame:has(.model-form) h1 { font-size: 30px; } }
+#screen form .facts.review-rows { margin-block-start: 0; }
+@media (max-width: 36rem) {
+  .model-form .key-actions { flex-direction: column; align-items: stretch; gap: 8px; }
+  .model-form .key-actions .quiet { align-self: flex-start; }
 }

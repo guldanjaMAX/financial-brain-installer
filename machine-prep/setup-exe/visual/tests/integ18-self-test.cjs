@@ -47,12 +47,13 @@ test('combined web manifest readback matches every shipped asset', () => {
     assert.equal(crypto.createHash('sha256').update(fs.readFileSync(path.join(root, 'ui', rel))).digest('hex'), expected, rel);
   }
 });
-test('merged styles retain recovery and four trust items, and icon is a real build input', () => {
+test('merged styles retain recovery and five trust items, and icon is a real build input', () => {
   const css = read('ui/app.css'), html = read('ui/index.html');
   assert.ok(css.includes('.recovery-page') && css.includes('.trust li') && css.includes('.trust svg'));
   const trust = html.match(/<ul class="trust"[^>]*>([\s\S]*?)<\/ul>/);
   assert.ok(trust, 'reached actual trust footer');
-  assert.equal((trust[1].match(/<li>/g) || []).length, 4);
+  assert.equal((trust[1].match(/<li>/g) || []).length, 5);
+  assert.match(trust[1], /Read-only: your bank, Gmail, Outlook, calendars, Google Drive, OneDrive, SharePoint, Slack, HubSpot and QuickBooks\. Your system can never move money or change your email or files\./);
   assert.match(read('source/setup-exe/build.ps1'), /\/win32icon:'\+\(Join-Path \$PSScriptRoot 'brand\.ico'\)/);
   assert.match(read('source/setup-exe/VisualHost.cs'), /Icon = System\.Drawing\.Icon\.ExtractAssociatedIcon\(Application\.ExecutablePath\)/);
   const icon = fs.readFileSync(path.join(root, 'source/setup-exe/brand.ico'));

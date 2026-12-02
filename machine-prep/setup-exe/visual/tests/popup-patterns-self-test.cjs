@@ -39,7 +39,7 @@ for(const provider of ['cloudflare','claude','google']) {
     assert.match(html,/class="handoff-visual"/);
     if (provider === 'cloudflare') {
       assert.match(html,/src="media\/cloudflare-consent-poster.png"/);
-      assert.match(html,/Choose Authorize/);
+      assert.match(html,/click Authorize/i);
     }
     else assert.match(html,/<img alt="[^"]+" src="media\/[^"]+-poster\.png"/);
     assert.doesNotMatch(html,/See a setup example|Sign in and review access/);
@@ -106,7 +106,7 @@ test('browser elapsed and internal heartbeat update while YOUR TURN wording stay
   receive({data:wire('operation-open',{seq:1,request,operation,provider:'google',binding,mode:'browser'})});
   receive({data:wire('heartbeat',{tick:1})});now=2000;clockTick();
   assert.match(observed.at(-1).liveness,/responding/);
-  assert.equal(get('provider-live').textContent,'Waiting for the provider to confirm this attempt.');
+  assert.equal(get('provider-live').textContent,'Waiting for you to finish in your browser.');
   assert.match(get('provider-elapsed').textContent,/2 sec/);
   now=17000;clockTick();assert.match(observed.at(-1).liveness,/out of date/);
   assert.equal(get('liveness').textContent,'');assert.match(get('provider-elapsed').textContent,/17 sec/);

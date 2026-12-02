@@ -44,7 +44,8 @@ test('kit shortcuts only use Start menu, and files folder uses Documents',()=>{
  assert.match(body(start,'Get-OwnerFilesFolder'),/'Financial Brain'/);
 });
 test('Open folder has a fixed local host destination and a visible button',()=>{
- const ui=source('onewin18k-src/visual/ui/index.html');assert.match(ui,/>Open folder<\/button>/);
+ const ui=source('onewin18k-src/visual/ui/index.html');assert.doesNotMatch(ui,/data-action="setup-open-folder"/,'18q item 11: not in the header');
+ assert.match(source('onewin18k-src/visual/ui/setup-forms.js'),/data-action="setup-open-folder">Open Setup folder<\/button>/,'18q item 11: inside Get help');
  const host=source('onewin18k-src/visual/source/setup-exe/VisualHost.cs');
  assert.match(host,/case "setup-open-folder":/);assert.match(host,/SpecialFolder.MyDocuments\), "Financial Brain"/);
  assert.match(source('onewin18k-src/visual/ui/app.js'),/postMessage\(\{ type: 'setup-open-folder' \}\)/);

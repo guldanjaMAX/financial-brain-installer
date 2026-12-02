@@ -55,7 +55,7 @@ test('Cloudflare requires enabled real button; Claude tool and passkey can defer
 });
 
 test('title extraction handles native panels and missing HTML AutomationId', () => {
-  assert.equal(screenTitle({ elements: [element('Text', 'Set up your Brain')] }), 'Set up your Brain');
+  assert.equal(screenTitle({ elements: [element('Text', 'Let’s set up your Brain.')] }), 'Let’s set up your Brain.');
   assert.equal(screenTitle({ elements: [element('Text', 'Choose one folder'), element('Tree', 'Folders')] }), 'Choose one folder');
   assert.equal(screenTitle({ elements: [element('Text', 'Setup needs attention')] }), 'Setup needs attention');
   assert.equal(screenTitle({ elements: [] }), 'Waiting for accessible Setup screen');
@@ -63,7 +63,7 @@ test('title extraction handles native panels and missing HTML AutomationId', () 
 });
 
 test('off-screen controls are revealed by native scrolling, without losing the screen timer', () => {
-  const action = decide(snap('Set up your Brain', [element('Button', 'Start setup', { offscreen: true })]), state);
+  const action = decide(snap('Let’s set up your Brain.', [element('Button', 'Start setup', { offscreen: true })]), state);
   assert.equal(action.kind, 'click');
   assert.equal(action.index, 1);
   const windows = readFileSync(new URL('./windows.ps1', import.meta.url), 'utf8');
@@ -100,7 +100,7 @@ test('120 seconds is measured per title, not reset by progress text or repeated 
 test('resume cannot pass by replaying onboarding, remaining in old process or accepting a different screen', () => {
   const good = { closed: true, oldPid: 10, newPid: 20, expectedTitle: 'Sign in to Cloudflare', actualTitle: 'Sign in to Cloudflare', actionable: true, observed: true };
   assert.equal(resumeVerdict(good).status, 'PASS');
-  for (const delta of [{ closed: false }, { newPid: 10 }, { actualTitle: 'Set up your Brain' }, { actualTitle: 'Setup needs attention' }, { actionable: false }, { observed: false }]) {
+  for (const delta of [{ closed: false }, { newPid: 10 }, { actualTitle: 'Let’s set up your Brain.' }, { actualTitle: 'Setup needs attention' }, { actionable: false }, { observed: false }]) {
     const result = resumeVerdict({ ...good, ...delta });
     assert.equal(result.checked, true);
     assert.equal(result.status, 'FAIL');
@@ -108,7 +108,7 @@ test('resume cannot pass by replaying onboarding, remaining in old process or ac
 });
 
 test('partial run and OAuth/resume failures can never become an overall PASS', () => {
-  const events = [{ type: 'screen', atMs: 100, title: 'Set up your Brain', window: 'screenshots/001-window.png', page: 'screenshots/001-page.png' },
+  const events = [{ type: 'screen', atMs: 100, title: 'Let’s set up your Brain.', window: 'screenshots/001-window.png', page: 'screenshots/001-page.png' },
     { type: 'screen', atMs: 1100, title: 'Choose your options' },
     { type: 'end', atMs: 1600 }];
   const report = summarize(events);
@@ -137,7 +137,7 @@ test('the production policy CLI enforces screen timeout and exact resume verdict
     assert.equal(stalled.title, 'Preparing this PC');
     assert.equal(stalled.stalled, true);
     assert.equal(stalled.action.kind, 'wait');
-    writeFileSync(saved, JSON.stringify({ closed: true, oldPid: 1, newPid: 2, expectedTitle: 'Sign in to Cloudflare', actualTitle: 'Set up your Brain', observed: true, actionable: false }));
+    writeFileSync(saved, JSON.stringify({ closed: true, oldPid: 1, newPid: 2, expectedTitle: 'Sign in to Cloudflare', actualTitle: 'Let’s set up your Brain.', observed: true, actionable: false }));
     assert.equal(cli('resume', saved).status, 'FAIL');
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

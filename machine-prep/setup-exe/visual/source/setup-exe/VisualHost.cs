@@ -547,6 +547,11 @@ public sealed class VisualHost : Form
                         OpenFinishedBrain((string)message["operation"]);
                     }
                     break;
+                case "finish-open-bank":
+                    ControlJson.Fields(message, "type", "operation");
+                    ControlJson.Require(ControlJson.Id(message["operation"]), "CONTROL_PROVIDER");
+                    OpenFinishedBank((string)message["operation"]);
+                    break;
                 case "finish-reconnect":
                     ControlJson.Fields(message, "type", "operation", "provider");
                     ControlJson.Require(ControlJson.Id(message["operation"]) &&
@@ -664,6 +669,24 @@ public sealed class VisualHost : Form
         } catch (System.ComponentModel.Win32Exception) { }
         catch (InvalidOperationException) { }
         Send(new { type = "brain-open-result", operation, outcome = opened ? "done" : "failed" });
+    }
+
+    // Founder 12-02 item 16: the Brain's existing bank page (Access > Banks), opened
+    // directly in the browser like Open my Brain. Same bound address; only the path differs.
+    private void OpenFinishedBank(string operation)
+    {
+        if (operation != finishOperation) return;
+        bool opened = false;
+        try {
+            if (finishAddress != null && !reconnectOpening && CanReconnect(operation, "passkey") &&
+                visiblePrompt == null && visibleOperation == null) {
+                using (var browser = Process.Start(new ProcessStartInfo(new Uri(finishAddress, "/app/connect/bank").AbsoluteUri) { UseShellExecute = true })) { }
+                opened = true;
+            }
+        } catch (System.ComponentModel.Win32Exception) { }
+        catch (InvalidOperationException) { }
+        catch (UriFormatException) { }
+        Send(new { type = "bank-open-result", operation, outcome = opened ? "done" : "failed" });
     }
 
     private async Task ReopenConnection(string operation, string provider)

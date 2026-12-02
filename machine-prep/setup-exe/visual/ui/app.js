@@ -86,6 +86,21 @@
       label: `Step ${phase + 1} of 3` };
   }
 
+  // One slim bar replaces the named stages. It moves with checked milestones
+  // (weighted by each step's planning estimate), never with a clock, and reads
+  // 100% only when the finish receipt is checked.
+  function progressPercent(flow, progress, key, state, mode = 'joined') {
+    const status = journey(flow, progress, key, state, mode);
+    if (status.checked[2]) return 100;
+    const completed = new Set([...(progress?.completed ?? []), ...(mode === 'joined' ? state?.workDone ?? [] : [])]);
+    const steps = flow.steps ?? [];
+    const total = steps.reduce((sum, step) => sum + (step.estimateMinutes || 0), 0) || 1;
+    const done = steps.filter(step => completed.has(step.id)).reduce((sum, step) => sum + (step.estimateMinutes || 0), 0);
+    const floor = [3, 34, 67][Math.min(status.done, 2)];
+    const ceiling = key === 'finish' || /^(?:done|launcher-done)$/.test(key) ? 97 : 94;
+    return Math.round(Math.min(ceiling, Math.max(floor, 3 + (done / total) * 88)));
+  }
+
   function phaseMarkup(flow, progress, key, mode = 'joined', state = null) {
     const status = journey(flow, progress, key, state, mode);
     const phase = status.phase;
@@ -101,7 +116,8 @@
   function present(html, screen, key) {
     const line = `<p class="step-time">${escape(screen.stage)} · ${escape(screen.time)}</p>`;
     const content = html.replace(line, stepTime(screen.stage, screen.time));
-    return content + '<p id="live-work-status" class="detail work-status" aria-live="off" hidden></p>';
+    const status = '<p id="live-work-status" class="detail work-status" aria-live="off" hidden></p>';
+    return content.includes('<!--work-status-->') ? content.replace('<!--work-status-->', status) : content + status;
   }
 
   function presentationCatalogue(flow, progress, key) {
@@ -120,18 +136,56 @@
     const actor = { setup: 'Working', device: 'On your device' }[screen.actor] ?? 'Your turn';
     const actions = event.actions.map((name, index) =>
       `<button type="button" class="${index === 0 ? 'primary' : 'quiet'}" data-action="${escape(name)}">${escape(flow.copy[name])}</button>`).join('');
+    // The rehearsal welcome shares the live welcome layout.
+    if (event.step === 'welcome' && global.SetupForms?.welcomeFrame) {
+      const forms = global.SetupForms;
+      // Same button label as the live first screen ("Start setup"); the action names do not change.
+      const start = flow.solo?.['setup.welcome']?.actions?.approve;
+      const welcomeActions = event.actions.map((name, index) =>
+        `<button type="button" class="${index === 0 ? 'primary' : 'quiet'}" data-action="${escape(name)}">${escape(index === 0 && start ? start : flow.copy[name])}</button>`).join('');
+      return forms.welcomeFrame({ title: screen.title, time: screen.time, instruction: message, instructionRole: 'status',
+        actions: welcomeActions ? `<div class="actions">${welcomeActions}</div>` : '',
+        more: forms.welcomeMore(
+          shown?.preparationNote ? `<details class="disclosure"><summary>Before you start</summary><p>${escape(shown.preparationNote)}</p></details>` : '') });
+    }
+    // The rehearsal "Check the Windows prompt" step shows the same still picture and line as the live one.
+    const windowsNext = event.step === 'ready' ? global.SetupPopupLoops?.still?.('windows', global.SetupForms?.windowsNextLine ?? '') ?? '' : '';
+    const forms = global.SetupForms;
+    const waitCard = screen.actor === 'setup' && forms?.waitCard ? forms.waitCard({ time: screen.time,
+      now: 'Setup is working. Nothing is needed from you.', away: !/^(?:A few|About 1|About 2)/.test(screen.time),
+      rows: (() => {
+        const rows = stepsFor(flow).filter(step => step.phase === event.phase);
+        const current = rows.find(step => !event.completed.includes(step.id))?.id;
+        return '<ul class="work-tasks" aria-label="Setup progress">' + rows.map(step => {
+          const done = event.completed.includes(step.id), now = step.id === current;
+          return `<li class="work-task${done ? ' complete' : now ? ' now' : ''}"${now ? ' aria-current="step"' : ''}>` +
+            `<span class="work-dot" aria-hidden="true">${done ? forms.checkMark : ''}</span><span>${escape(step.label)}</span></li>`;
+        }).join('') + '</ul>';
+      })() }) : '';
+    const guide = forms?.guideCard?.(event.step, screen.previewPictures, /-wait$/.test(event.step)) ?? '';
+    const peek = windowsNext || guide || waitCard ? '' : global.SetupPopupLoops?.markup(event.step, screen.previewPictures) || forms?.handoffGuide(event.step) || '';
+    const finish = event.step === 'done' && forms?.checkMark;
+    // The rehearsal finish matches the live one: Open my Brain, Connect your bank and its line, then
+    // what is ready. The engine's done event carries no actions, so these are presentation only
+    // (data-preview: a click is ignored in rehearsal; the live finish sends the real messages).
+    const finishMarkup = finish ? '<div class="finish-actions">' +
+      `<button type="button" class="primary" data-action="provider" data-preview="finish">${escape(shown?.action ?? 'Open my Brain')}</button>` +
+      '<div class="bank-row"><button type="button" class="secondary" data-action="finish-open-bank" data-preview="finish">Connect your bank</button>' +
+      `<p class="detail">${escape(forms.bankLine ?? 'Connect your bank now, or any time later from your Brain.')}</p></div></div>` +
+      '<section class="finish-card" aria-labelledby="finish-ready-title"><h2 id="finish-ready-title">What is ready</h2><ul>' +
+      stepsFor(flow).filter(step => event.completed.includes(step.id)).map(step => `<li>✓ ${escape(step.label)}</li>`).join('') +
+      '</ul></section>' : '';
     const content = `<div class="screen-top"><p class="actor">${escape(actor)}</p>${stepTime(flow.copy.phases[event.phase], screen.time)}</div>` +
       `<h1 id="screen-title" tabindex="-1">${escape(screen.title)}</h1><p class="essential" role="status">${escape(message)}</p>` +
-      `${shown?.expect ? `<p class="welcome-expect detail">${escape(shown.expect)}</p>` : ''}${actions ? `<div class="actions">${actions}</div>` : ''}` +
-      `${screen.next ? `<div class="step-links"><details class="disclosure"><summary>What happens next</summary><p>${escape(screen.next)}</p></details></div>` : ''}`;
-    const forms = global.SetupForms;
-    const visual = global.SetupPopupLoops?.markup(event.step, screen.previewPictures) || forms?.handoffGuide(event.step);
-    return forms?.screenFrame(content, visual) ?? content;
+      `${windowsNext}${guide}${waitCard}${shown?.expect ? `<p class="welcome-expect detail">${escape(shown.expect)}</p>` : ''}${actions ? `<div class="actions">${actions}</div>` : ''}` +
+      `${finishMarkup}${peek ? `<div class="inline-peek handoff-visual">${peek}</div>` : ''}`;
+    const page = forms?.screenFrame((finish ? `<div class="done-mark" aria-hidden="true">${forms.checkMark}</div>` : '') + content, '') ?? content;
+    return waitCard ? `<div class="work-page">${page}</div>` : finish ? `<div class="finish-page">${page}</div>` : page;
   }
 
   const hostTypes = new Set(['boot', 'event', 'hello-ack', 'prompt', 'consumed', 'lease-ready', 'status', 'heartbeat', 'claude-preparation',
     'provider-feedback', 'operation-open', 'operation-result', 'operations', 'disclosures', 'folder-services', 'folder-result', 'view', 'sources', 'answer-preview', 'finish-ready',
-    'installation-finish', 'creation-restored', 'brain-open-result', 'finish-reconnect-started', 'finish-reconnect-unavailable', 'finish-reconnect-complete', 'creation-timing',
+    'installation-finish', 'creation-restored', 'brain-open-result', 'bank-open-result', 'finish-reconnect-started', 'finish-reconnect-unavailable', 'finish-reconnect-complete', 'creation-timing',
     'claude-attempt', 'help-result', 'help-copy-result', 'host-lost', 'prework-offer', 'cloudflare-upgrade-unavailable', 'retry-draft', 'saved-choices-warning', 'saved-progress']);
 
   function flowValid(flow, catalogue) {
@@ -190,9 +244,14 @@
       for (const [id, time] of Object.entries(times)) if (typeof time === 'string') setText(id, time);
       const status = lookup('live-work-status');
       if (status) {
-        const paused = state.fault || ['paused', 'plan-stop', 'first-files-stop', 'native-recovery', 'provider-paused'].includes(forms.viewKey(state));
-        status.hidden = !!paused || !times.elapsed;
-        setText('live-work-status', [times.elapsed, times.liveness].filter(Boolean).join(' · '));
+        const key = forms.viewKey(state);
+        const paused = state.fault || ['paused', 'plan-stop', 'first-files-stop', 'native-recovery', 'provider-paused'].includes(key);
+        const catalogue = flow ? { ...flow.solo, workScreens: flow.workScreens } : null;
+        const waiting = !!(catalogue && (forms.workScreen(state, catalogue) || (!state.pending && !state.operation && catalogue[key]?.actor === 'setup')));
+        // Item 7: short steps show no timer; only an overdue short step says it is taking longer.
+        const short = waiting && !!forms.shortStep?.(state, catalogue);
+        status.hidden = !!paused || !times.elapsed || !waiting || (short && !times.overdue);
+        setText('live-work-status', short ? times.liveness : [times.elapsed, times.liveness].filter(Boolean).join(' · '));
       }
     }
 
@@ -207,6 +266,18 @@
       setText('journey-count', `${status.done} of 3 steps done`);
       const meter = lookup('journey-meter');
       if (meter) meter.value = status.done;
+      const percent = progressPercent(flow, shownProgress, key, state, mode);
+      const bar = lookup('setup-bar');
+      if (bar?.setAttribute) {
+        bar.setAttribute('aria-valuenow', String(percent));
+        bar.setAttribute('aria-valuetext', percent === 100 ? 'Setup complete' : `About ${percent}% done`);
+      }
+      const fill = lookup('setup-bar-fill');
+      if (fill?.style) {
+        // Rehearsal fixtures jump between unrelated screens; only live progress animates.
+        fill.style.transition = mode === 'preview' ? 'none' : '';
+        fill.style.inlineSize = `${percent}%`;
+      }
     }
 
     function showProgress() {
@@ -286,6 +357,8 @@
         const opening = state.help?.open && (!previous.help?.open || previous.help.noteVersion !== state.help.noteVersion);
         const returning = previous.help?.open && !state.help?.open;
         helpPanel.hidden = !state.help?.open;
+        const tools = lookup('help-tools');
+        if (tools) tools.hidden = !state.help?.open;
         screen.hidden = !!state.help?.open;
         if (opening || returning || state.help?.open) {
           const draft = lookup('replyTo')?.value;
@@ -349,9 +422,10 @@
         if (state.work?.reason === 'awaiting-provider') return;
         copiedKeyFound = data.type === 'anthropic-clipboard' && data.found === true;
         if (data.type === 'anthropic-key-missing') dispatch({type:'anthropic-entry-retry'});
-        setText('anthropic-copy-button', copiedKeyFound ? 'Save my key' : 'Use the key I copied');
-        setText('anthropic-copy-status', copiedKeyFound ? 'We found your copied key' : data.type === 'anthropic-key-missing' ?
-          'We didn’t find a copied key. Click Copy next to your new key in the Console, then come back.' : '');
+        // One label for the one primary (QA 12-02): finding the key changes the status line, not the button.
+        setText('anthropic-copy-button', 'Use the key I copied');
+        setText('anthropic-copy-status', copiedKeyFound ? 'We found your key. It stays hidden.' : data.type === 'anthropic-key-missing' ?
+          'We didn’t find a copied key. Click Copy next to your new key on the key page, then come back.' : '');
         return;
       }
       if (!data || !hostTypes.has(data.type)) return dispatch({ type: 'host-lost' });
@@ -407,6 +481,7 @@
     function act(button, form) {
       if (!button || button.disabled) return;
       const name = button.dataset.action;
+      if (preview && button.dataset?.preview === 'finish') return;
       if (name === 'setup-open-folder') {
         if (preview || !state.boot) return;
         webview.postMessage({ type: 'setup-open-folder' });
@@ -465,7 +540,7 @@
     interval(() => dispatch({ type: 'clock', now: clock() }), 1000);
   }
 
-  const api = { escape, validate, render, reduce, action, stepsFor, bindPage, stepTime, present, presentationCatalogue, phaseMarkup, journey };
+  const api = { escape, validate, render, reduce, action, stepsFor, bindPage, stepTime, present, presentationCatalogue, phaseMarkup, journey, progressPercent };
   if (typeof module === 'object' && module.exports) module.exports = api;
   if (global.location?.origin === 'https://setup.invalid' && global.chrome?.webview && global.SetupForms) {
     bindPage({ document: global.document, webview: global.chrome.webview, forms: global.SetupForms, crypto: global.crypto,

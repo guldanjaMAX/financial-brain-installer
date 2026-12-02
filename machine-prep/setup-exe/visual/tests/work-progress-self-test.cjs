@@ -56,7 +56,7 @@ test('ticks need reported completion; a running step, elapsed time and heartbeat
  s=forms.reduce(s,{type:'clock',now:1009000});s=forms.reduce(s,wire('heartbeat',{tick:1}));
  assert.doesNotMatch(html(s),/class="work-task complete"/);
  s=status(s,'creation','verified',2);assert.ok(s.workDone.includes('create'));
- assert.match(html(s),/class="work-task complete"[^>]*>[\s\S]*?Brain creation checked/);
+ assert.match(html(s),/class="work-task complete"[^>]*>[\s\S]*?Build your Brain<span class="sr-only"> — completed/);
 });
 test('unknown progress keeps the fallback title without accepting arbitrary text',()=>{
  const s=start(),bad=forms.reduce(s,{type:'engine-progress',step:'private-value',completed:[]});
@@ -69,7 +69,7 @@ test('prompts, provider sign-in and paused views retain their own instructions e
  const paused=forms.reduce(s,{type:'view',run,key:'paused',workTick:2});assert.match(html(paused),/Something didn/);
  assert.doesNotMatch(html(paused),/Creating your Brain in Cloudflare/);
  const prompt=forms.reduce(s,wire('prompt',{seq:1,request:'4'.repeat(32),key:'setup.welcome',revision:1,binding:digest,context:{scopeDigest:digest}}));
- assert.equal(prompt.pending.key,'setup.welcome','prompt decision reached');assert.match(html(prompt),/Set up your Brain/);
+ assert.equal(prompt.pending.key,'setup.welcome','prompt decision reached');assert.match(html(prompt),/Let’s set up your Brain\./);
  assert.doesNotMatch(html(prompt),/Creating your Brain in Cloudflare/);
 });
 test('page adapter maps a pre-sign-in creation event to PC preparation',()=>{
@@ -80,7 +80,7 @@ test('page adapter maps a pre-sign-in creation event to PC preparation',()=>{
  receive({data:{...boot,flow}});clockTick();receive({data:wire('hello-ack',{build:boot.build,catalog:digest,nextSeq:1})});
  const screen=flow.screens.create;receive({data:{type:'event',event:{protocol:1,seq:1,id:'progress-event',phase:screen.phase,step:'create',minutes:screen.minutes,state:screen.state,message:screen.message,completed:[],actions:screen.actions}}});
  receive({data:{type:'view',run,key:'working',workTick:2}});
- assert.equal(sent[0].type,'ui-ready','production page boot accepted');assert.match(get('screen').innerHTML,/Preparing this PC/);
+ assert.equal(sent[0].type,'ui-ready','production page boot accepted');assert.match(get('screen').innerHTML,/Getting this PC ready/);
  assert.doesNotMatch(get('screen').innerHTML,/Creating your Brain in Cloudflare/);
  now=100000;clockTick();assert.match(get('live-work-status').textContent,/Elapsed 1 min 39 sec/);
  assert.doesNotMatch(get('live-work-status').textContent,/Waiting for Setup|out of date|Get help/);

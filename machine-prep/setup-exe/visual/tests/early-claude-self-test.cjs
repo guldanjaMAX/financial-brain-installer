@@ -88,8 +88,8 @@ test('early worker uses existing engine and waits for every child before publish
 test('preparation progress is visible in the real checklist without changing prompts or completion', () => {
   let state = initial();
   state = forms.reduce(state, { type: 'view', run, key: 'prepare', workTick: 1 });
-  for (const [status, label] of [ ['running', 'Chat tool preparing in background'],
-    ['ready', 'Chat tool prepared'], ['serial', 'Chat tool will retry at its step'] ]) {
+  for (const [status, label] of [ ['running', 'Get Claude ready (in the background)'],
+    ['ready', 'Get Claude ready<span class="sr-only"> — completed'], ['serial', 'Get Claude ready (at its own step)'] ]) {
     const next = forms.reduce(state, { type: 'claude-preparation', run, state: status });
     assert.equal(next.claudePreparation, status, 'production reducer accepted status ' + status);
     assert.equal(next.fault, null);
@@ -102,7 +102,7 @@ test('preparation progress is visible in the real checklist without changing pro
   }
   const waiting = forms.reduce(state, { type: 'claude-preparation', run, state: 'running' });
   const completed = forms.reduce(waiting, { type: 'engine-progress', step: 'kit', completed: ['tools'] });
-  assert.match(forms.render(completed, catalogue), /Chat tool prepared/);
+  assert.match(forms.render(completed, catalogue), /Get Claude ready<span class="sr-only"> — completed/);
   const prompt = forms.reduce(initial(), { v: 2, type: 'hello-ack', run, lease: '3'.repeat(32),
     build: boot.build, catalog: digest, nextSeq: 1 });
   const welcome = forms.reduce(prompt, { v: 2, type: 'prompt', run, lease: '3'.repeat(32), seq: 1,
@@ -111,7 +111,7 @@ test('preparation progress is visible in the real checklist without changing pro
   const progress = forms.reduce(welcome, { type: 'claude-preparation', run, state: 'ready' });
   assert.deepEqual(progress.pending, welcome.pending);
   assert.deepEqual(progress.workDone, []);
-  assert.match(forms.render(progress, flow.solo), /Set up your Brain/);
+  assert.match(forms.render(progress, flow.solo), /Let’s set up your Brain\./);
   assert.equal(forms.reduce(state, { type: 'claude-preparation', run: 'f'.repeat(32), state: 'ready' }), state);
 });
 
@@ -142,8 +142,8 @@ test('the real page adapter accepts the helper status instead of treating it as 
   assert.equal(sent[0].type, 'ui-ready', 'real page handshake reached');
   receive({ data: { type: 'view', run, key: 'prepare', workTick: 1 } });
   receive({ data: { type: 'claude-preparation', run, state: 'running' } });
-  assert.match(get('screen').innerHTML, /Chat tool preparing in background/);
+  assert.match(get('screen').innerHTML, /Get Claude ready \(in the background\)/);
   receive({ data: { type: 'claude-preparation', run, state: 'ready' } });
-  assert.match(get('screen').innerHTML, /Chat tool prepared/);
+  assert.match(get('screen').innerHTML, /Get Claude ready<span class="sr-only"> — completed/);
   assert.equal(sent.length, 1, 'progress emitted no approval or control message');
 });

@@ -82,19 +82,23 @@
     model: 'model', google: 'google', connection: 'connect-claude', sources: 'sources', answer: 'answer', recovery: 'resume-review' });
   const workMarks = oneOf('tools', 'kit', 'doctor', 'cloudflare', 'create', 'smoke', 'google', 'claude', 'sources', 'answer');
   const workGroups = Object.freeze({
-    preparation: [['tools', 'Required tools prepared'], ['kit', 'Setup files checked'], ['doctor', 'Tools check passed']],
-    creation: [['cloudflare', 'Cloudflare sign-in checked'], ['create', 'Brain creation checked'], ['smoke', 'Test note checked']],
-    connections: [['google', 'Google connection checked'], ['claude', 'Claude connection checked']],
-    files: [['sources', 'Approved records checked'], ['answer', 'First answer checked']]
+    preparation: [['tools', 'Add the setup tools'], ['kit', 'Get your setup files'], ['doctor', 'Check everything works together']],
+    creation: [['cloudflare', 'Connect your Cloudflare account'], ['create', 'Build your Brain'], ['smoke', 'Check your Brain answers']],
+    connections: [['google', 'Connect Google'], ['claude', 'Connect Claude']],
+    files: [['sources', 'Load your approved records'], ['answer', 'Check a first answer']],
+    // QA 12-02 (item 5): the answers and resume waits get the same live checklist. Their current row is
+    // pinned (screen.nowTask) because no engine mark reports it; rows still tick only from reported marks.
+    answers: [['create', 'Build your Brain'], ['model', 'Connect Claude to write your answers'], ['answer', 'Check a first answer']],
+    resume: [['resume', 'Check the steps you already finished'], ['continue', 'Pick up at the right step']]
   });
   const timingLabels = Object.freeze({
-    verify: 'Checking account access', storage: 'Creating storage', d1: 'Creating database',
+    verify: 'Checking account access', storage: 'Creating storage', d1: 'Creating your records storage',
     r2: 'Creating file storage', vectorize: 'Creating search storage', 'vectorize-metadata': 'Preparing search filters',
-    migrations: 'Preparing database tables', migration: 'Applying database changes', deployment: 'Deploying your Brain',
-    'worker-build': 'Preparing Worker modules', 'worker-upload': 'Uploading Worker modules',
-    'index-schedule': 'Scheduling indexing', secrets: 'Saving Brain keys', 'secret-write': 'Saving keys on your Brain', readiness: 'Checking readiness',
-    'worker-inventory': 'Checking existing Worker', 'writer-pause': 'Waiting for safe database changes',
-    'first-files-load': 'Loading first files', 'first-index': 'Indexing first records'
+    migrations: 'Preparing your records storage', migration: 'Updating your records storage', deployment: 'Starting your Brain',
+    'worker-build': 'Packing your Brain', 'worker-upload': 'Uploading your Brain',
+    'index-schedule': 'Scheduling search updates', secrets: 'Saving your Brain’s private keys', 'secret-write': 'Saving private keys on your Brain', readiness: 'Checking readiness',
+    'worker-inventory': 'Checking for an earlier Brain', 'writer-pause': 'Waiting for a safe moment to save',
+    'first-files-load': 'Loading first files', 'first-index': 'Making first records searchable'
   });
   function timingReceipt(value) {
     return fields(value, { schema: value => value === 1, attempt: value => matches(/^[a-f0-9]{16}$/, value),
@@ -129,12 +133,16 @@
       return seconds < 1 ? 'under 1 sec' : seconds < 60 ? `${seconds} sec` :
         `${Math.floor(seconds / 60)} min${seconds % 60 ? ` ${seconds % 60} sec` : ''}`;
     };
-    return '<ul class="work-tasks creation-timings" aria-label="Measured setup steps">' + steps.map(step => {
+    // The card never grows: the running step plus the latest finished ones.
+    const shown = steps.filter(step => rows.some(row => row.step === step && row.status === 'running'));
+    const finished = steps.filter(step => !shown.includes(step));
+    const visible = [...finished.slice(-Math.max(1, 4 - shown.length)), ...shown].slice(-4);
+    return '<ul class="work-tasks creation-timings" aria-label="Measured setup steps">' + visible.map(step => {
       const entries = rows.filter(row => row.step === step);
       const running = entries.some(row => row.status === 'running'), failed = entries.some(row => row.status === 'failed');
       const elapsed = entries.reduce((sum, row) => sum + (row.elapsedMs ?? 0), 0);
       const text = running ? 'in progress' : `${failed ? 'stopped after' : 'done in'} ${duration(elapsed)}`;
-      return `<li class="work-task"><span class="work-dot" aria-hidden="true">${running ? '○' : failed ? '!' : '✓'}</span>` +
+      return `<li class="work-task${running ? ' now' : ''}"><span class="work-dot" aria-hidden="true">${running ? '' : failed ? '!' : '✓'}</span>` +
         `<span>${escape(timingLabels[step])} — ${text}</span></li>`;
     }).join('') + '</ul>';
   }
@@ -155,25 +163,44 @@
     const explicit = { 'source-status': 'sources', background: 'sources', 'await-answer': 'answer' }[state.view];
     return catalogue?.workScreens?.[explicit ?? state.engineWork?.step ?? fallback] ?? null;
   }
+  // One live checklist card for every wait: what is happening now, what is done,
+  // an honest usual time, one timer (#live-work-status, placed in the foot by the page)
+  // and whether the owner can walk away. Rows only tick from reported completion.
+  const checkMark = '<svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path class="check-path" d="M3.5 8.4l3 3 6-6.4" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+  const waitBars = '<span class="wait-bars" aria-hidden="true"><i></i><i></i><i></i></span>';
+  const awayLine = 'You can step away. Setup keeps going and shows your next step here.';
+  const stayLine = 'Stay close. This part is usually quick.';
+  function waitCard({ rows = '', now = '', time = '', away = false, extra = '' }) {
+    return '<section class="wait-card" aria-label="What Setup is doing">' +
+      `<div class="wait-head">${waitBars}<p class="wait-now">${escape(now)}</p></div>${rows}${extra}` +
+      `<div class="wait-foot"><p class="wait-time">${escape(time)}</p><!--work-status--></div>` +
+      `<p class="${away ? 'work-away' : 'work-stay'}">${escape(away ? awayLine : stayLine)}</p></section>`;
+  }
   function workMarkup(state, screen) {
     let tasks = workGroups[screen.taskGroup];
     const marks = state.workDone ?? [];
     if (screen.taskGroup === 'preparation' && state.claudePreparation) {
       const ready = marks.includes('tools') || state.claudePreparation === 'ready';
-      const label = ready ? 'Chat tool prepared' : state.claudePreparation === 'serial' ?
-        'Chat tool will retry at its step' : 'Chat tool preparing in background';
+      const label = ready ? 'Get Claude ready' : state.claudePreparation === 'serial' ?
+        'Get Claude ready (at its own step)' : 'Get Claude ready (in the background)';
       // Display only: this row grants no tool, doctor, connection or journey completion.
       tasks = [['claude-preparation', label], ...tasks];
     }
-    const list = tasks ? '<ul class="work-tasks" aria-label="Reported setup checks">' + tasks.map(([key, text]) => {
-      const done = marks.includes(key) || key === 'claude-preparation' &&
-        (marks.includes('tools') || state.claudePreparation === 'ready');
-      return `<li class="work-task${done ? ' complete' : ''}"><span class="work-dot" aria-hidden="true">${done ? '✓' : '○'}</span>` +
-        `<span>${escape(text)}<span class="sr-only">${done ? ' — completed' : ' — not yet confirmed'}</span></span></li>`;
+    const isDone = key => marks.includes(key) || key === 'claude-preparation' &&
+      (marks.includes('tools') || state.claudePreparation === 'ready');
+    const pinned = screen.nowTask && tasks?.some(([key]) => key === screen.nowTask) && !isDone(screen.nowTask) ? screen.nowTask : null;
+    const current = pinned ?? tasks?.find(([key]) => !isDone(key) && key !== 'claude-preparation')?.[0] ?? null;
+    // Measured engine steps sit under the row they belong to (the current one), never at the end.
+    const measured = measuredMarkup(state, screen);
+    const list = tasks ? '<ul class="work-tasks" aria-label="Setup progress">' + tasks.map(([key, text]) => {
+      const done = isDone(key), now = !done && key === current;
+      return `<li class="work-task${done ? ' complete' : now ? ' now' : ''}"${now ? ' aria-current="step"' : ''}>` +
+        `<span class="work-dot" aria-hidden="true">${done ? checkMark : ''}</span>` +
+        `<span>${escape(text)}<span class="sr-only">${done ? ' — completed' : now ? ' — in progress' : ' — not yet confirmed'}</span></span></li>` +
+        (now && measured ? `<li class="work-sub">${measured}</li>` : '');
     }).join('') + '</ul>' : '';
-    return list + measuredMarkup(state, screen) + (screen.maxMinutes > 2 ?
-      '<p class="work-away">You can step away. Setup keeps going and shows your next step here.</p>' : '') +
-      '<p class="work-keep detail">Keep this window open.</p>';
+    const nowText = current ? 'Now: ' + tasks.find(([key]) => key === current)[1] : 'Setup is working. Nothing is needed from you.';
+    return waitCard({ rows: list, now: nowText, time: screen.time, away: screen.maxMinutes > 2, extra: current ? '' : measured });
   }
   const rules = Object.freeze({
     'setup.welcome': [scope, approve],
@@ -820,6 +847,14 @@
             state.operation?.view !== 'claude' || state.operation.operation !== message.operation || state.claudeActionSent ||
             state.claudeAttempt?.actionId !== message.actionId || claudeAction(state) !== message.action) return state;
         return { ...state, claudeActionSent: true, outbox: message };
+      case 'finish-open-bank':
+        if (!fields(message, { type: oneOf('finish-open-bank'), operation: id }) || state.view !== 'finish' || state.pending ||
+            state.proof?.operation !== message.operation || state.openRequested || state.reconnect || state.bankRequested) return state;
+        return { ...state, bankRequested: message.operation, error: null, outbox: message };
+      case 'bank-open-result':
+        if (!fields(message, { type: oneOf('bank-open-result'), operation: id, outcome: oneOf('done', 'failed') }) ||
+            state.bankRequested !== message.operation) return state;
+        return { ...state, bankRequested: null, error: message.outcome === 'failed' ? 'bankOpen' : null };
       case 'brain-open-result':
         if (!fields(message, { type: oneOf('brain-open-result'), operation: id, outcome: oneOf('done', 'failed') }) ||
             state.view !== 'finish' || state.proof?.kind !== 'finish' || state.finishedConnection ||
@@ -972,17 +1007,59 @@
   const option = (field, value, title, selected = false) =>
     `<label class="option"><input type="radio" name="${field}" value="${escape(value)}"${selected ? ' checked' : ''}>${escape(title)}</label>`;
   const group = (legend, content) => `<fieldset><legend>${escape(legend)}</legend>${content}</fieldset>`;
+  const trustLine = 'Read-only: your bank, Gmail, Outlook, calendars, Google Drive, OneDrive, SharePoint, Slack, HubSpot and QuickBooks. Your system can never move money or change your email or files.';
+  const lockIcon = '<svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><rect x="3.5" y="7" width="9" height="7" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M5.5 7V5.2a2.5 2.5 0 0 1 5 0V7" fill="none" stroke="currentColor" stroke-width="1.3"/></svg>';
+  // Every browser hand-off is the same three lines: we open it, you click one thing, Setup carries on.
+  const guides = Object.freeze({
+    claude: ['We open Claude in your browser.', 'Sign in the way you normally do. If the page says Claude Code, that is expected. Click Authorize if asked.',
+      'Come back here. Setup continues on its own.'],
+    cloudflare: ['We open Cloudflare in your browser.', 'Sign in, then click Authorize on the access page.', 'Come back here. Setup continues on its own.'],
+    plan: ['We open your Cloudflare plan page in your browser.', 'Check that Workers Paid says Current plan. If it does not, click Upgrade.',
+      'Come back here and choose what it showed.'],
+    google: ['We open Google in your browser.', 'Pick your work account, tick every box, then click Continue. If Google shows a warning, click Advanced, then the Financial Brain link.',
+      'Come back here. Setup continues on its own.'],
+    passkey: ['We open your Brain’s sign-in page in your browser.', 'Click Create my passkey, then confirm with your PIN, face or fingerprint.',
+      'Come back here. Setup continues on its own.'],
+    model: ['We open the Claude key page in your browser.', 'Click Create key, give it any name, then click Copy.', 'Come back here. Setup finds the copied key.']
+  });
+  const sharingLine = 'If you are sharing your screen, type passwords privately. Everything else is fine to share.';
+  const guideNotes = Object.freeze({ claude: 'Your password stays with Claude.', cloudflare: 'Your password stays with Cloudflare.',
+    google: trustLine, passkey: 'Your PIN never leaves this PC.' });
+  function guideGroup(key) {
+    if (['claude', 'claude-open', 'claude-wait', 'claude-closed', 'claude-timeout', 'claude-failed', 'claude.checkup', 'claude-browser'].includes(key)) return 'claude';
+    if (['cloudflare', 'cloudflare-open', 'cloudflare-wait', 'cloudflare.adopt', 'cloudflare.refresh'].includes(key)) return 'cloudflare';
+    if (['plan-open', 'plan-wait'].includes(key)) return 'plan';
+    if (['google', 'google-open', 'google-wait', 'google.choice'].includes(key)) return 'google';
+    if (['passkey', 'passkey.choice', 'passkey.start', 'passkey-wait'].includes(key)) return 'passkey';
+    if (key === 'model-open') return 'model';
+    return null;
+  }
+  function guideCard(key, pictures, waiting = false, sharing = '') {
+    const group = guideGroup(key);
+    if (!group) return '';
+    const at = waiting ? 1 : 0;
+    const steps = guides[group].map((line, index) =>
+      `<li class="${index < at ? 'done' : index === at ? 'now' : 'next'}"${index === at ? ' aria-current="step"' : ''}>` +
+      `<b aria-hidden="true">${index < at ? checkMark : index + 1}</b><span>${escape(line)}</span></li>`).join('');
+    const peek = global.SetupPopupLoops?.markup(key, pictures) ?? '';
+    return `<section class="guide-card${peek ? ' has-peek' : ''}" aria-label="What to do in your browser"><div class="guide-main">` +
+      `<h2 class="guide-title">${waiting ? 'Finish in your browser' : 'How this works'}</h2><ol class="guide-steps">${steps}</ol>` +
+      (guideNotes[group] ? `<p class="guide-note">${lockIcon}<span>${escape(guideNotes[group])}</span></p>` : '') +
+      (sharing ? `<p class="guide-share detail">${escape(sharing)}</p>` : '') + '</div>' +
+      (peek ? `<div class="handoff-visual">${peek}</div>` : '') + '</section>';
+  }
+
   function providerStatus(state) {
     if (!state.operation) return '';
-    return 'Waiting for the provider to confirm this attempt.';
+    return 'Waiting for you to finish in your browser.';
   }
 
   function providerWait(state) {
     if (!state.operation || state.operation.mode !== 'browser') return '';
     return `<section class="provider-wait" aria-label="Browser sign-in status">` +
+      // Item 7: browser hand-offs are short (about 2 minutes), so no elapsed timer here; Get help keeps the timing.
       `<p id="provider-live" role="status" aria-live="polite">${escape(providerStatus(state))}</p>` +
-      `<p id="provider-elapsed" class="detail">${escape(timing(state).elapsed)}</p>` +
-      `<div class="actions">${button('Open browser again', 'reopen', 'primary')}${button('Copy link', 'copy-link', 'quiet')}${button('Cancel this step', 'cancel', 'quiet')}</div>` +
+      `<div class="actions">${button('Open browser again', 'reopen', 'secondary')}${button('Copy link', 'copy-link', 'quiet')}${button('Cancel this step', 'cancel', 'quiet')}</div>` +
       '</section>';
   }
 
@@ -1012,6 +1089,38 @@
       guideLink('Open Spend limits', consoleSettings + 'spend-limits'));
   }
 
+  // QA 12-02 (item 4): the Claude key step is one guided card and one primary action. No collapsed
+  // links, no developer words, no second "Save" button competing with the first. The Cloudflare
+  // dashboard route is gone from the screen; 'dashboard' stays as the reply for a key saved earlier.
+  const keyStored = 'Your key stays hidden. Setup stores your key safely in your own Cloudflare account. It is never saved on this computer or sent to Financial Brain.';
+  function modelKeyCard() {
+    // No picture: a console screenshot is unreadable at card size; the step names the button instead.
+    const peek = '';
+    const steps = [`<span>${guideLink('Open the key page', consoleSettings + 'keys')} <span class="detail">It opens in your browser.</span></span>`,
+      '<span>Click <strong>Create key</strong>, give it any name, then click <strong>Copy</strong>.</span>',
+      '<span>Come back here and click <strong>Use the key I copied</strong>.</span>'];
+    return `<section class="guide-card key-card${peek ? ' has-peek' : ''}" aria-label="How to get your Claude key"><div class="guide-main">` +
+      '<h2 class="guide-title">How this works</h2><ol class="guide-steps">' + steps.map((line, index) =>
+        `<li class="${index ? 'next' : 'now'}"${index ? '' : ' aria-current="step"'}><b aria-hidden="true">${index + 1}</b>${line}</li>`).join('') +
+      `</ol><p class="guide-note">${lockIcon}<span>${escape(keyStored)}</span></p></div>` +
+      (peek ? `<div class="handoff-visual">${peek}</div>` : '') + '</section>';
+  }
+  function modelKeyForm(state, screen) {
+    const pending = state.work?.reason === 'awaiting-provider';
+    return `<form data-form="prompt" class="model-form" autocomplete="off" novalidate><fieldset${state.sent ? ' disabled' : ''}>
+      <legend class="sr-only">${escape(screen.title)}</legend>${modelKeyCard()}${promptBody(state, screen)}
+      <div class="actions key-actions"><button id="anthropic-copy-button" type="submit" class="primary" data-action="${pending ? 'dashboard' : 'copied'}">${pending ? 'Check saved key' : 'Use the key I copied'}</button>
+      ${button(screen.actions.pause, 'pause', 'quiet', 'submit')}</div>
+      <p id="anthropic-copy-status" class="detail" role="status" aria-live="polite"></p>
+      <div class="key-paste"><label class="field" for="anthropicKeyText">Or paste your key here (it stays hidden)</label>
+      <div class="key-paste-row"><input id="anthropicKeyText" name="anthropicKeyText" type="password" autocomplete="off" spellcheck="false" autocapitalize="none" maxlength="2048" aria-describedby="key-storage-note">
+      ${button('Use pasted key', 'submit', 'quiet', 'submit')}</div>
+      <p id="key-storage-note" class="detail">Setup checks the key with Claude before it continues.</p></div>
+      ${text('Claude bills you directly for answers: usually $18–$55 a month for 10–30 questions a day. Financial Brain never sees your card.', 'detail key-cost')}
+      <div class="key-later"><p class="detail">Can’t do this today?</p>${button(screen.actions.skip, 'skip', 'quiet', 'submit')}</div>
+      </fieldset></form>`;
+  }
+
   function modelConsoleGuide() {
       return '<section class="handoff-guide key-console" aria-label="Claude Console guide">' +
         '<ol><li>' + guideLink('Open API keys', consoleSettings + 'keys') + '</li>' +
@@ -1024,10 +1133,10 @@
       if (key === 'model.choice') return '';
       return modelConsoleGuide();
     }
-    if (['cloudflare', 'cloudflare-open', 'cloudflare-wait', 'cloudflare-timeout', 'cloudflare.refresh', 'cloudflare.adopt'].includes(key)) {
+    if (['cloudflare', 'cloudflare-open', 'cloudflare-wait', 'cloudflare.refresh', 'cloudflare.adopt'].includes(key)) {
       return '<section class="handoff-guide" aria-label="Cloudflare sign-in guide">' +
         '<h2>In your browser</h2><ol><li>Sign in to the Cloudflare account that will own your Brain.</li>' +
-        '<li>Review the access request. Choose <strong>Allow</strong>, then return to Setup.</li></ol></section>';
+        '<li>On the access page, click <strong>Authorize</strong>, then come back here.</li></ol></section>';
     }
     return '';
   }
@@ -1091,6 +1200,12 @@
   const changeLabels = Object.freeze({ add: 'Add', update: 'Update', replace: 'Replace', unchanged: 'Keep', remove: 'Remove' });
   const formatRange = (from, through) => from && through ? `${from} to ${through}` :
     from ? `From ${from}` : through ? `Through ${through}` : 'Dates will be checked when records load';
+  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const plainDate = value => {
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value ?? '');
+    return match && months[Number(match[2]) - 1] ? `${Number(match[3])}\u00a0${months[Number(match[2]) - 1]}\u00a0${match[1]}` : value;
+  };
+  const plainRange = (from, through) => formatRange(from && plainDate(from), through && plainDate(through));
 
   function answerPreview(proof) {
     if (!proof || proof.kind !== 'answer') return text('Setup is waiting for the checked answer and its source.');
@@ -1120,6 +1235,23 @@
     return [state.proof.connection === 'loading' ? 'claude' : null, state.proof.google === 'pending' ? 'google' : null].filter(Boolean);
   }
 
+  function finishSummary(state) {
+    const ready = state.sourceStates.filter(item => item.selected && item.phase === 'checked').map(item =>
+      `✓ ${sources[item.sourceId]}${item.queryVisible ? `: ${item.queryVisible.toLocaleString('en-US')} ready to ask about` : ''}`);
+    const labels = { loading: 'Loading on its own', partial: 'Partially loaded', 'awaiting-approval': 'Awaiting approval', 'needs-help': 'Needs attention' };
+    const loading = state.sourceStates.filter(item => item.selected && Object.hasOwn(labels, item.phase))
+      .map(item => `${sources[item.sourceId]}: ${labels[item.phase]}`);
+    return list([...ready, ...(state.verifiedAnswer ? ['✓ First answer checked against your records'] : []), ...loading]);
+  }
+
+  // Founder 12-02 item 16: the Brain's existing bank page, opened directly like Open my Brain.
+  const bankLine = 'Connect your bank now, or any time later from your Brain.';
+  function bankAction(state) {
+    if (state.view !== 'finish' || !state.proof?.operation) return '';
+    return '<div class="bank-row">' + button('Connect your bank', 'finish-open-bank', 'secondary', 'button',
+      !!state.openRequested || !!state.reconnect || !!state.bankRequested) + `<p class="detail">${escape(bankLine)}</p></div>`;
+  }
+
   function installationSummary(proof) {
     const ended = proof.checks === 'timeout';
     const files = {
@@ -1143,21 +1275,9 @@
   function promptBody(state, screen) {
     const { key, context } = state.pending;
     switch (key) {
-      case 'setup.welcome': {
-        const ready = state.boot.readiness;
-        const trust = [ready.publisherVerified && 'Microsoft-verified publisher', ready.insuranceVerified && 'Insured'].filter(Boolean);
-        return (screen.expect ? text(screen.expect) : '') +
-          (trust.length ? `<ul class="trust-badges" aria-label="Verified assurances">${trust.map(item => `<li>${escape(item)}</li>`).join('')}</ul>` : '') +
-          details('Before you start', text(getDisclosure(state, context.scopeDigest), 'detail') + list(ready.welcomeCosts) +
-            (screen.preparationNote ? text(screen.preparationNote) : '') +
-            text('Have your sign-ins, payment card, verification phone and Windows Hello PIN ready. Use the Cloudflare account that will own your Brain. Workers Paid is required on that account.') +
-            text('Keep this Windows PC plugged in and online. If a Windows warning appears, check the installer source and publisher.') +
-            text('You can create accounts during Setup. On a work-managed PC, arrange administrator permission. Bank approval and connection are separate.') +
-            (ready.publisherVerified && ready.insuranceVerified &&
-            ready.certificateNoteVersion ? `<div class="actions">${button('Request certificate', 'certificate')}</div>` : ''));
-      }
-      case 'windows.ready': return text('Windows may dim the screen. Choose No if the publisher differs or you did not request the installation.') + text(context.publisherVerified ? `Publisher checked: ${context.tool === 'node' ? 'Node.js' : 'Git'}` :
-        'Publisher unverified');
+      // The welcome page lays out its own details (welcomeBefore); the form holds only the actions.
+      case 'setup.welcome': return screen.expect ? text(screen.expect) : '';
+      case 'windows.ready': return '';
       case 'choices.review': return review(state, context);
       case 'setup.name': return input('displayName', 'Brain name', context.initial, 'required maxlength="256"');
       case 'setup.slug': case 'slug.collision': return input('slug', 'Short name', context.initial, 'required maxlength="41" aria-describedby="slug-hint"') +
@@ -1176,30 +1296,37 @@
       case 'cloudflare.paid': return facts([['Selected account', context.label], ['Plan and costs', getDisclosure(state, context.costRevision)]]);
       case 'creation.resume': return facts([[state.account?.accountId === context.accountId ? 'Selected account' : 'Saved setup',
         state.account?.accountId === context.accountId ? state.account.label : 'Your saved Cloudflare account and plan will be checked before creation continues.'],
-        ['Creation scope', getDisclosure(state, context.scopeDigest)]]);
-      case 'creation.approve': return facts([['Selected account', state.account.label], ['Creation scope', getDisclosure(state, context.scopeDigest)]]);
+        ['What Setup will create', getDisclosure(state, context.scopeDigest)]]);
+      case 'creation.approve': return facts([['Selected account', state.account.label], ['What Setup will create', getDisclosure(state, context.scopeDigest)]], 'review-rows');
       case 'cloudflare.adopt': case 'cloudflare.refresh': return matchesAccount(state, context) ? text(state.account.label) : '';
       case 'smoke.approve': return facts([['Public test note', getDisclosure(state, context.scopeDigest)], ['Usage', getDisclosure(state, context.costRevision)]]);
       case 'host.approve': return facts([['Brain address', context.hostname]]);
-      case 'passkey.choice': case 'passkey.start': return facts([['Brain address', context.hostname]]) +
-        text('Use your face, fingerprint, device PIN or another device when prompted.');
-      case 'model.choice': return (state.modelState === 'failed' ?
-        text(({'awaiting-provider':'Your key is saved safely. Its check is still pending. Click Check saved key to try again.',invalid:'Anthropic didn’t accept that key. Create a new API key, copy it and try again.',
-          unavailable:'Your Anthropic account needs API credits. Open Billing, add credits and try again.',
-          offline:'Setup couldn’t reach Anthropic to check the key. Check your connection and try again.'})[state.work?.reason] ||
-          'Setup couldn’t finish checking the key. Try again or use Get help.', 'error') : '') +
-        text('For security reasons, don’t paste your key anywhere else. Once you’ve copied it, click the button below.') +
-        text('Setup stores your key safely in your own Cloudflare account. It is never saved on this computer or sent to Financial Brain.', 'detail');
+      // The bound address stays visible quietly: it is the page the passkey is made for.
+      case 'passkey.choice': case 'passkey.start': return text(`Your Brain’s address: ${context.hostname}`, 'detail passkey-address');
+      // QA 12-02 (items 8/10): plain words only; the steps and the storage promise live in the guide card.
+      case 'model.choice': return state.modelState === 'failed' ?
+        text(({'awaiting-provider':'Your key is saved safely. Its check is still pending. Click Check saved key to try again.',invalid:'Claude didn’t accept that key. Make a new key on the key page, copy it and try again.',
+          unavailable:'Your Claude account needs credit before it can answer. Add credit on the Claude billing page, then try again.',
+          offline:'Setup couldn’t reach Claude to check the key. Check your internet connection and try again.'})[state.work?.reason] ||
+          'Setup couldn’t finish checking the key. Try again or use Get help.', 'error') +
+          (state.work?.reason === 'unavailable' ? guideLink('Open the billing page', consoleSettings + 'billing') : '') : '';
       case 'doctor.action': return '';
       case 'connection.preview': case 'connection.replace': return context.summary.length ? facts(context.summary.map(change =>
         [changeLabels[change.changeKind], change.targetLabel])) : text('Setup listed no local changes for this connection.');
-      case 'source.review': return facts([
-        ['Source', sources[context.sourceId]], [context.count === null ? 'Records to add' : 'Records and dates',
-          context.count === null ? (context.sourceId === 'folder' ?
-            `Your chosen folder${state.selectedFolder ? ` ${state.selectedFolder.label}` : ''} and its subfolders` :
-            `Your approved ${sources[context.sourceId]} records`) : `${context.count} · ${formatRange(context.from, context.through)}`],
-        ['Scope', getDisclosure(state, context.scopeDigest)], ['Expected usage', getDisclosure(state, context.costRevision)]
-      ]);
+      case 'source.review': {
+        // QA 12-02: labelled rows, plain dates that never break mid-date, and a cost row only when
+        // the engine supplies one that is not just the scope line again.
+        const scopeText = getDisclosure(state, context.scopeDigest), costText = getDisclosure(state, context.costRevision);
+        const rows = [['Source', sources[context.sourceId]]];
+        if (context.count === null) rows.push(['Records to add', context.sourceId === 'folder' ?
+          `Your chosen folder${state.selectedFolder ? ` ${state.selectedFolder.label}` : ''} and its subfolders` :
+          `Your approved ${sources[context.sourceId]} records`]);
+        else rows.push(['Records', `${context.count.toLocaleString('en-US')} ${context.count === 1 ? 'record' : 'records'}`],
+          ['Dates', plainRange(context.from, context.through)]);
+        rows.push(['What Setup will do', scopeText]);
+        if (costText && costText !== scopeText) rows.push(['Cost', costText]);
+        return facts(rows, 'review-rows');
+      }
       case 'answer.check': return answerPreview(state.proof);
       default: return '';
     }
@@ -1209,6 +1336,7 @@
     'reconnect-google': 'Google did not finish connecting. Try Connect Google again or use Get help.',
     'reconnect-claude': 'Claude did not finish connecting. Try Connect Claude again or use Get help.',
     brainOpen: 'Setup could not open your Brain. Check that Windows has a default browser, then try again or use Get help.',
+    bankOpen: 'Setup could not open your bank page. Open your Brain and choose Access, then Banks, or try again.',
     passkeyOpen: 'Setup could not open the passkey page for your Brain. Try again, or choose Get help.',
     stale: 'This choice has changed. Review the current question.', folder: 'Choose one readable business folder or add files later.',
     name: 'Enter a Brain name of 1–128 characters.', slug: 'Enter a short name using 2–41 lowercase letters, digits or hyphens.',
@@ -1264,6 +1392,8 @@
         replyTo, noteVersion: state.help.noteVersion };
     }
     if (action === 'provider') return { type: 'provider-open', operation: values.get('operation') };
+    if (action === 'finish-open-bank') return state.view === 'finish' && state.proof?.operation ?
+      { type: 'finish-open-bank', operation: state.proof.operation } : null;
     if (action.startsWith('finish-connect-')) {
       const provider = action.slice('finish-connect-'.length);
       return pendingConnections(state).includes(provider) ? { type: 'finish-reconnect', operation: state.proof.operation, provider } : null;
@@ -1299,26 +1429,14 @@
     if (finishedPasskeyPrompt(state) && state.sent) return text('Opening the private passkey page for your Brain.', 'detail');
     if (state.pending.key === 'help.send') return `<div class="actions">${button('Get help', 'help-panel', 'primary')}</div>`;
     const key = state.pending.key;
-    if (key === 'model.choice') return `<form data-form="prompt" class="model-form" autocomplete="off" novalidate><fieldset${state.sent ? ' disabled' : ''}>
-      <legend class="sr-only">${escape(screen.title)}</legend>${modelConsoleGuide()}${promptBody(state, screen)}
-      <p id="anthropic-copy-status" class="detail" role="status" aria-live="polite"></p>
-      <div class="actions"><button id="anthropic-copy-button" type="submit" class="primary" data-action="${state.work?.reason === 'awaiting-provider' ? 'dashboard' : 'copied'}">${state.work?.reason === 'awaiting-provider' ? 'Check saved key' : 'Use the key I copied'}</button></div>
-      <div class="key-paste"><label class="field" for="anthropicKeyText">Or paste your key here (it stays hidden)</label>
-      <div class="key-paste-row"><input id="anthropicKeyText" name="anthropicKeyText" type="password" autocomplete="off" spellcheck="false" autocapitalize="none" maxlength="2048" aria-describedby="key-storage-note">
-      ${button('Save my key', 'submit', 'secondary', 'submit')}</div></div>
-      <p id="key-storage-note" class="detail">Save and check my key — Setup checks it with Anthropic before continuing.</p>
-      <div class="model-links step-links">${details('Prefer to add it in Cloudflare yourself?',
-        text('Open your Brain’s Worker → Settings → Variables and Secrets → Add. Choose Secret and name it ANTHROPIC_API_KEY. Save it, then return here.') +
-        guideLink('Open Cloudflare dashboard', 'https://dash.cloudflare.com/') + button('Save and check my key', 'dashboard', 'secondary', 'submit'))}
-      ${modelBillingDetails()}<details class="defer-answers"><summary>I can’t set this up today</summary>
-      ${text('You can use the Private built-in model and switch to Claude in Settings.')}${button(screen.actions.skip, 'skip', 'quiet', 'submit')}</details></div>
-      </fieldset></form>`;
+    if (key === 'model.choice') return modelKeyForm(state, screen);
     const eligible = Object.entries(screen.actions).filter(([action]) => {
       if (key === 'folder.select' && action === 'select') return false;
       if (action === 'previous' && state.pending.context.page <= 1 || action === 'next' &&
           state.pending.context.page >= state.pending.context.totalPages) return false;
       if (action === 'include' && !canAct(state, action, promptFolder(state)?.selectionId) ||
           action === 'reviewed-continue' && !canAct(state, action, true)) return false;
+      if (key === 'windows.ready' && action === 'decline') return false;
       return !(action === 'approve' && key === 'windows.ready' && !state.pending.context.publisherVerified);
     });
     const primary = ['passkey.choice', 'google.choice', 'claude.checkup'].includes(key) ? 'open' :
@@ -1360,10 +1478,15 @@
   function instructionFor(state, screen) {
     const key = viewKey(state);
     if (key === 'finish' && state.proof.type === 'installation-finish')
-      return 'Your Brain is reachable. You can open it now.';
+      return state.proof.answerReceipt ? 'Your Brain is reachable and its first answer is checked. Open it and ask your first question.' :
+        'Your Brain is reachable. You can open it now.';
     if (state.fault === 'lost') return 'Setup lost its connection to this step.';
     if (state.fault === 'protocol') return 'Setup could not verify its current question.';
     if (key === 'doctor.action') return doctorCopy(state, state.pending.context).instruction;
+    if (key === 'windows.ready') return !state.pending.context.publisherVerified ?
+      'Setup could not confirm who made this tool, so it will not ask Windows. Choose Get help.' :
+      state.pending.context.tool === 'git' ? 'Click Yes on the Windows box to install Git, the free tool your Brain uses for its files.' :
+        'Click Yes on the Windows box to install Node.js, the free tool your Brain runs on.';
     if (state.assisted && /^(?:claude|cloudflare|google|plan-|model[.-]|passkey)/.test(key))
       return 'If you are sharing your screen, type passwords privately. Everything else is fine to share.';
     return screen.now;
@@ -1393,8 +1516,10 @@
         '<div class="recovery-saved"><span aria-hidden="true">ⓘ</span><p>' + saved + '</p></div>' + action +
         '<p id="form-error" class="error" role="alert" tabindex="-1" hidden></p><p id="submission-status" class="detail" role="status"></p>', '') + '</div>';
     }
-    if (key === 'finish' && state.proof.type === 'installation-finish' && state.proof.answerReceipt === null)
-      screen = { ...screen, title: 'Setup saved; checks remain' };
+    if (key === 'setup.welcome' && state.pending && Object.hasOwn(catalogue, key)) return welcomePage(state, catalogue);
+    // Honest headline: "ready" only once the first answer is checked.
+    if (key === 'finish') screen = { ...screen, title: state.proof.type === 'installation-finish' && state.proof.answerReceipt === null ?
+      'Your Brain is set up' : 'Your Brain is ready.' };
     if (key === 'cloudflare.account' && onlyCloudflareAccount(state.pending.context))
       screen = { ...screen, title: 'Confirm your Cloudflare account', now: 'Confirm that this account should own your Brain.' };
     if (key === 'google.choice' && state.googleCancelled)
@@ -1414,10 +1539,11 @@
       const connections = pendingConnections(state);
       const model = state.modelState === 'deferred' ? 'built-in' :
         state.modelState === 'verified' ? 'paid-requested' : state.approvedChoices?.answerModel;
-      body = (state.proof.type === 'installation-finish' ? facts([['Brain address', state.proof.hostname]]) + installationSummary(state.proof) :
-        sourceSummary(state, state.proof.hostname)) + (model ? text(`Answers: ${modelLabels[model]}` +
-        (model === 'built-in' ? ' (you can switch to Claude in Settings)' : ''), 'form-support') : '');
-      if (state.proof.google === 'verified') body += text('Your selected Google email, calendar and files are loading in the background.', 'detail');
+      body = '<section class="finish-card" aria-labelledby="finish-ready-title"><h2 id="finish-ready-title">What is ready</h2>' +
+        (state.proof.type === 'installation-finish' ? installationSummary(state.proof) : finishSummary(state)) +
+        (model ? text(`Answers: ${modelLabels[model]}` + (model === 'built-in' ? ' (you can switch to Claude in Settings)' : ''), 'form-support') : '') +
+        (state.proof.google === 'verified' ? text('Your selected Google email, calendar and files are loading in the background.', 'detail') : '') +
+        text('Open my Brain opens your Brain in your default browser. You can still ask Claude now.', 'detail') + '</section>';
       if (connections.length || state.passkeyDeferred) {
         finishItems = '<section class="finish-connections handoff-guide" aria-labelledby="finish-connections-title">' +
           '<h2 id="finish-connections-title">Still to do</h2>' +
@@ -1426,12 +1552,12 @@
             button(provider === 'claude' ? 'Connect Claude' : 'Connect Google', `finish-connect-${provider}`, 'secondary', 'button', !!state.reconnect)
           ).join('') + '</div>' : '') + '</section>';
       }
-      body += text('Open my Brain opens your Brain in your default browser. You can still ask Claude now.', 'detail');
       if (state.finishedConnection?.returning) body += text('Passkey setup is pausing safely.', 'detail');
-      finishNext = text('Bank connections are a separate step.', 'detail finish-note');
+      finishNext = finishItems;
+      finishItems = '';
     }
-    if (['plan-open', 'plan-wait'].includes(key) && state.account) body += facts([['Selected account', state.account.label]]) +
-      text('Check that the browser shows this same account and its Workers Paid plan. A website plan is a separate service. If the account differs, cancel and return to Setup before confirming.');
+    if (['plan-open', 'plan-wait'].includes(key) && state.account)
+      body += text(`Check that the browser shows this same account, ${state.account.label}, and its Workers Paid plan.`, 'form-support');
     if (key === 'provider-paused' && state.reason) body += text(knownReason(state, state.reason)?.text, 'form-support');
     if (key === 'cloudflare-open' && state.cloudflareIssue) body += text(cloudflareRetryCopy[state.cloudflareIssue] ?? cloudflareRetryCopy.failed, 'form-support');
     if (key === 'model-open') body += modelBilling();
@@ -1452,34 +1578,41 @@
     if (operations.length === 1) {
       const operation = `<form data-form="provider"><input type="hidden" name="operation" value="${escape(operations[0].operation)}">` +
         button(screen.action, 'provider', 'primary', 'submit', !!state.openRequested || !!state.reconnect) + '</form>';
-      body = key === 'finish' ? operation + body : body + operation;
+      // Finish: one primary (Open my Brain), then the bank page in the same browser, then what is ready.
+      body = key === 'finish' ? '<div class="finish-actions">' + operation + bankAction(state) + '</div>' + body : body + operation;
     }
     if (state.operation?.view === 'claude')
       body += `<div class="actions">${button('Continue without it', 'claude-defer', 'quiet')}</div>`;
     if (key === 'model-open') body += modelBillingDetails();
     const waiting = screen.actor === 'setup' || state.operation || key.endsWith('-wait') || key === 'windows';
+    // Browser hand-offs: say exactly what to click, and that Setup carries on by itself.
+    const guide = guideCard(key, screen.previewPictures, key.endsWith('-wait') || (!!state.operation && key !== 'claude-open'),
+      state.assisted ? '' : screen.next === sharingLine ? sharingLine : '');
+    if (guide) body = guide + body;
     if ((!waiting || key === 'claude-check-failed' || key === 'claude-failed') && !/class="primary[ "]/.test(body))
       body += `<div class="actions">${button('Get help', 'help-panel', 'primary', 'button', !state.boot)}</div>`;
     const publisherBlocked = key === 'windows.ready' && !state.pending.context.publisherVerified;
     const modelVerified = key === 'model-wait' && state.modelState === 'verified';
-    const pictures = global.SetupPopupLoops?.markup(key, screen.previewPictures);
-    const visual = publisherBlocked || modelVerified ? '' : finishItems ||
-      (pictures ? pictures + (key === 'model-open' || key === 'model-wait' ? handoffGuide(key) : '') : handoffGuide(key));
+    // windows.ready shows its one still picture inline (promptBody), not as a gallery beside the form.
+    // One column on every screen: pictures sit inside the card that uses them, never in an empty side column.
+    const pictures = key === 'windows.ready' || key === 'model.choice' || guide || publisherBlocked || modelVerified ? '' :
+      global.SetupPopupLoops?.markup(key, screen.previewPictures);
+    const extraGuide = key === 'model-open' || key === 'model-wait' ? handoffGuide(key) : '';
+    if (pictures || (extraGuide && !modelVerified)) body += `<div class="inline-peek handoff-visual">${pictures}${modelVerified ? '' : extraGuide}</div>`;
+    const visual = '';
     const error = state.error ? errorCopy[state.error] : '';
     const instruction = instructionFor(state, screen);
-    const note = screen.next && (screen.next !== 'If you are sharing your screen, type passwords privately. Everything else is fine to share.' || !state.assisted) ?
-      text(screen.next) : '';
-    const browserTips = state.operation?.mode === 'browser' && recovery !== 'closed' ?
-      text('Use the taskbar to switch between Setup and your browser. Keep any copied sign-in link private and open it on this PC.') +
-      (state.operation.provider === 'google' ? text('If Google blocks access, cancel and ask your Workspace administrator to review the app.') : '') : '';
-    const support = details(state.operation?.mode === 'browser' ? 'Browser help' : 'What happens next', browserTips + note);
-    const content = screenFrame(`<div class="screen-top"><p id="actor" class="actor">${escape(actor(state, screen))}</p>` +
+    // The Windows picture appears right before the real prompt, and only once the publisher is checked.
+    const windowsNext = key === 'windows.ready' && state.pending?.context?.publisherVerified ?
+      global.SetupPopupLoops?.still?.('windows', windowsNextLine) ?? '' : '';
+    // No collapsed "What happens next" / "Browser help" links: the card on screen already says it.
+    const finishMark = key === 'finish' ? `<div class="done-mark" aria-hidden="true">${checkMark}</div>` : '';
+    const content = screenFrame(`${finishMark}<div class="screen-top"><p id="actor" class="actor">${escape(actor(state, screen))}</p>` +
       `<p class="step-time">${escape(screen.stage)} · ${escape(screen.time)}</p></div>` +
-      `<h1 id="screen-title" tabindex="-1">${escape(screen.title)}</h1><p id="screen-instruction" class="essential">${escape(instruction)}</p>` +
+      `<h1 id="screen-title" tabindex="-1">${escape(screen.title)}</h1><p id="screen-instruction" class="essential">${escape(instruction)}</p>${windowsNext}` +
       `<p id="form-error" class="error" role="alert" tabindex="-1"${error ? '' : ' hidden'}>${escape(error)}</p>` +
-      `${body}${finishNext}${preworkPanel(state)}${support ? `<div class="step-links">${support}</div>` : ''}` +
-      `<p id="submission-status" class="detail" role="status">${escape(submissionStatus(state))}</p>`, visual,
-      finishItems ? 'Remaining setup' : 'What you’ll see');
+      `${body}${finishNext}${preworkPanel(state)}` +
+      `<p id="submission-status" class="detail" role="status">${escape(submissionStatus(state))}</p>`, visual);
     return activeWork ? `<div class="work-page">${content}</div>` :
       key === 'finish' ? `<div class="finish-page">${content}</div>` : content;
   }
@@ -1487,6 +1620,57 @@
   function screenFrame(content, visual, label = 'What you’ll see') {
     return `<div class="screen-frame"><div class="screen-content">${content}</div>${visual ?
       `<aside class="handoff-visual" aria-label="${label}">${visual}</aside>` : ''}</div>`;
+  }
+
+  // Welcome follows the approved v13/v15 first screen: one calm column, a time
+  // pill, one clear action and a short plain-language outline beside it.
+  const windowsNextLine = 'Click Yes.';
+  const welcomeSteps = Object.freeze([
+    ['You approve each step', 'Allow Windows prompts on this PC, then sign in to Cloudflare, Claude and Google.'],
+    ['Setup builds your Brain', 'In your own Cloudflare account. You own your data.'],
+    ['You check a first answer', 'Against a test note Setup adds, so you know it works.'],
+  ]);
+  const clockIcon = '<svg class="welcome-time-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true" focusable="false">' +
+    '<circle cx="10" cy="10" r="7.25" stroke="currentColor" stroke-width="1.6"/>' +
+    '<path d="M10 6v4.2l2.8 1.7" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+
+  function welcomeFrame({ title, time, instruction, instructionRole = '', actions = '', more = '', error = '', status = '' }) {
+    const steps = '<section class="welcome-steps" aria-labelledby="welcome-steps-title"><h2 id="welcome-steps-title">How setup works</h2><ol>' +
+      welcomeSteps.map(([step, detail], index) => `<li><span class="welcome-step-number" aria-hidden="true">${index + 1}</span>` +
+        `<p><strong>${escape(step)}</strong> <span>${escape(detail)}</span></p></li>`).join('') + '</ol></section>';
+    return '<div class="welcome-page">' + screenFrame('<p id="actor" class="sr-only">Your turn</p>' +
+      '<div class="welcome-hero"><div class="welcome-lead">' +
+      `<h1 id="screen-title" tabindex="-1">${escape(title)}</h1>` +
+      (time ? `<p class="welcome-time">${clockIcon}<span>${escape(time)}</span></p>` : '') +
+      `<p id="screen-instruction" class="essential welcome-instruction"${instructionRole ? ` role="${instructionRole}"` : ''}>${escape(instruction)}</p>` +
+      `<p id="form-error" class="error" role="alert" tabindex="-1"${error ? '' : ' hidden'}>${escape(error)}</p>` +
+      actions + (more ? `<div class="welcome-more">${more}</div>` : '') + `</div>${steps}</div>` +
+      `<p id="submission-status" class="detail" role="status">${escape(status)}</p>`, '') + '</div>';
+  }
+
+  // The Windows picture is shown on the step just before the real prompt (windows.ready), not on the welcome.
+  function welcomeMore(before = '', extra = '') {
+    return before + extra;
+  }
+
+  function welcomeBefore(state, screen) {
+    const ready = state.boot.readiness;
+    return details('Before you start', text(getDisclosure(state, state.pending.context.scopeDigest), 'detail') + list(ready.welcomeCosts) +
+      (screen.preparationNote ? text(screen.preparationNote) : '') +
+      text('Have your sign-ins, payment card, verification phone and Windows Hello PIN ready. Use the Cloudflare account that will own your Brain. Workers Paid is required on that account.') +
+      text('Keep this Windows PC plugged in and online. If a Windows warning appears, check the installer source and publisher.') +
+      text('You can create accounts during Setup. On a work-managed PC, arrange administrator permission. Bank approval and connection are separate.'));
+  }
+
+  function welcomePage(state, catalogue) {
+    const screen = catalogue['setup.welcome'];
+    const ready = state.boot.readiness;
+    // Released only with proved readiness; a visible quiet action, never inside a closed disclosure.
+    const certificate = ready.publisherVerified && ready.insuranceVerified && ready.certificateNoteVersion ?
+      button('Request certificate', 'certificate', 'quiet') : '';
+    return welcomeFrame({ title: screen.title, time: screen.time, instruction: instructionFor(state, screen),
+      actions: promptForm(state, screen), error: state.error ? errorCopy[state.error] : '', status: submissionStatus(state),
+      more: welcomeMore(welcomeBefore(state, screen), certificate) });
   }
 
   const cloudflareRetryCopy = Object.freeze({
@@ -1539,7 +1723,11 @@
       `<p id="help-status" role="status" tabindex="-1"${status ? '' : ' hidden'}>${escape(status)}</p>` +
       (current.note ? `<div class="help-note-header">` +
         `<label class="field" for="help-note">Email this note to help@financialbrain.ai</label>` +
-        `${button('Copy', 'copy-help', 'secondary')}</div><textarea id="help-note" rows="4" readonly>${escape(current.note)}</textarea>` : '');
+        `${button('Copy', 'copy-help', 'secondary')}</div><textarea id="help-note" rows="4" readonly>${escape(current.note)}</textarea>` : '') +
+      // Support tools (founder 12-02 items 9 and 11): only here, never in the header or footer.
+      '<section class="help-team" aria-labelledby="help-team-title"><h2 id="help-team-title">For the Financial Brain team</h2>' +
+      '<p class="detail">Use these only if the team asks you to.</p><div class="actions">' +
+      '<button id="open-folder" class="secondary" type="button" data-action="setup-open-folder">Open Setup folder</button></div></section>';
   }
 
   function elapsed(milliseconds) {
@@ -1569,6 +1757,16 @@
           'Still working. This is normal.', overdue };
   }
 
+  // Item 7: no elapsed timer on short steps (usually two minutes or less). If a short step runs
+  // past its usual time, the page still shows "taking longer than usual", just without a clock.
+  const shortTime = /^(?:A few|Under a minute|About 1|About 2|Usually 1[–-]2|Takes a few)/;
+  function shortStep(state, catalogue) {
+    const work = workScreen(state, catalogue);
+    if (work) return work.maxMinutes <= 2;
+    const shown = catalogue?.[viewKey(state)];
+    return !!shown && shortTime.test(shown.time ?? '');
+  }
+
   function suggestSlug(value) {
     if (!name(value)) return '';
     const suggestion = value.toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '')
@@ -1579,7 +1777,8 @@
   const validAnthropicMemoryKey = value => typeof value === 'string' && value.length >= 20 && value.length <= 2048 &&
     /^sk-ant-[\x21-\x7e]+$/.test(value) && !/^sk-ant-(?:admin|oat)/.test(value);
   const api = { validAnthropicMemoryKey, initial, reduce, render, renderHelp, timing, actionMessage, submission, submissionStatus, viewKey, actor,
-    errorCopy, errorSelectors, helpStates, helpButton, instructionFor, suggestSlug, providerStatus, screenFrame, handoffGuide, workScreen };
+    errorCopy, errorSelectors, helpStates, helpButton, instructionFor, suggestSlug, providerStatus, screenFrame, handoffGuide, workScreen,
+    welcomeFrame, welcomeMore, windowsNextLine, guideCard, guideGroup, waitCard, trustLine, bankLine, checkMark, shortStep };
   if (typeof module === 'object' && module.exports) module.exports = api;
   if (global.document) global.SetupForms = api;
 })(typeof window === 'object' ? window : globalThis);

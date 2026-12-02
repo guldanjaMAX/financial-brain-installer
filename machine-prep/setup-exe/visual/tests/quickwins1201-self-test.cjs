@@ -50,7 +50,7 @@ function page() {
 test('6: desired actions are blue; skips are quiet and keep the exact existing replies', () => {
   let reached = 0;
   for (const [key, context, title] of [
-    ['passkey.choice', { hostname: 'brain.example.invalid' }, 'Set up passkey'],
+    ['passkey.choice', { hostname: 'brain.example.invalid' }, 'Create my passkey'],
     ['google.choice', { manifestIdentity: digest }, 'Connect Google'],
     ['claude.checkup', { reason: 'unverified' }, 'Try again']
   ]) {
@@ -93,7 +93,8 @@ test('10: unknown records name the chosen folder and subfolders, with no unavail
   assert.doesNotMatch(unknown, /unavailable|Example <Books>/i);
   const known = { ...state, pending: { ...state.pending, context: { ...base, count: 0,
     from: '2026-01-01', through: '2026-01-31' } } };
-  assert.match(forms.render(known, flow.solo), /0 · 2026-01-01 to 2026-01-31/);
+  // QA 12-02: labelled rows and plain dates that never break mid-date.
+  assert.match(forms.render(known, flow.solo), /<dt>Records<\/dt><dd>0 records<\/dd>[\s\S]*<dt>Dates<\/dt><dd>1\u00a0Jan\u00a02026 to 31\u00a0Jan\u00a02026<\/dd>/);
   for (const sourceId of ['folder', 'gmail', 'drive', 'calendar']) {
     const other = prompt('source.review', { ...base, sourceId });
     const html = forms.render(other, flow.solo);

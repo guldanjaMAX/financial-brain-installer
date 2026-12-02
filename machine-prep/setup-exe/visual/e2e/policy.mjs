@@ -49,7 +49,7 @@ export function decide(snapshot, state) {
     return click('Review choices');
   }
   const approvals = {
-    'Set up your Brain': 'Start setup', 'Review your choices': 'Use these choices',
+    'Let’s set up your Brain.': 'Start setup', 'Review your choices': 'Use these choices',
     'Check the Windows prompt': 'Open Windows prompt', 'Include this folder?': 'Include this folder',
     'Choose your business folder': state.folderPicked ? 'Use this folder' : 'Choose folder',
     'Choose how to sign in': 'Set up later', 'Check Claude': 'Continue',

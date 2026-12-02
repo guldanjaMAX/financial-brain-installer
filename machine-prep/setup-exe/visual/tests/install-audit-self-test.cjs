@@ -27,7 +27,8 @@ test('cold preparation copy covers measured time without claiming a completed in
   assert.equal(flow.solo.prepare.time, 'Usually 5-40 minutes on a new PC');
   assert.equal(flow.solo['setup.welcome'].now, 'We’ll guide you through setup, one step at a time.');
   assert.equal(flow.solo['setup.welcome'].expect, undefined, 'one calm welcome line');
-  assert.match(flow.solo.prepare.now, /Elapsed/);
+  // 18q item 5: the elapsed timer lives in the wait card foot, so the lead line says plainly that nothing is needed.
+  assert.match(flow.solo.prepare.now, /Nothing is needed from you/);
   for (const key of ['node','git','tool-claude','kit']) assert.equal(flow.screens[key].time, flow.solo.prepare.time);
   assert.doesNotMatch(JSON.stringify(flow), /About 6 min/);
 });
@@ -155,7 +156,7 @@ test('pending installation cannot use the ready headline before the first answer
     files:'loading',connection:'loading',answerReceipt:null});
   assert.equal(s.view,'finish','pending finish decision reached');
   const html=forms.render(s,flow.solo);
-  assert.match(html,/Setup saved; checks remain/);
+  assert.match(html,/Your Brain is set up/);
   assert.doesNotMatch(html,/Your Brain is ready/);
   assert.match(html,/Open my Brain/);
   assert.match(html,/First files are still loading/);

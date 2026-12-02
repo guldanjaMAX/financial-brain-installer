@@ -44,7 +44,10 @@ test('flow maps the upcoming approval assets and preserves retired welcome pictu
   }
   for(const key of ['cloudflare-open','cloudflare-wait','google.choice','windows.ready','passkey.start','plan-open'])
     assert.ok(flow.solo[key].previewPictures?.length,key);
-  assert.deepEqual(flow.solo['cloudflare.account'].previewPictures,['cloudflare-account']);
+  // QA 12-02: the account picture was a screenshot of the old installer (removed phase row); the step shows none.
+  assert.equal(flow.solo['cloudflare.account'].previewPictures,undefined);
+  assert.equal(flow.screens.account.previewPictures,undefined);
+  assert.match(load().api.markup('offline-retained-asset',['cloudflare-account']),/<img/,'original asset is preserved offscreen');
   assert.deepEqual(flow.solo['model.choice'].previewPictures,['anthropic-billing','anthropic-api-keys'],'secure entry retains the Console previews');
   for(const key of ['model-open','model-wait'])
     assert.deepEqual(flow.solo[key].previewPictures,['anthropic-billing','anthropic-api-keys'],key);
@@ -55,7 +58,8 @@ test('Cloudflare uses sanitized local captures and retains the primary action',(
   const html=app.render(flow,event('cloudflare'));
   assert.match(html,/media\/cloudflare-consent-poster.png/);
   assert.match(html,/data-action="continue"/);
-  assert.match(html,/<aside[^>]*What you’ll see/);
+  // 18q (founder item 10): the picture sits inside the guided card, never in an empty side column.
+  assert.match(html,/class="guide-card[^"]*"[\s\S]*What you’ll see/);
   assert.doesNotMatch(html,/data-action="preview/);
 });
 
@@ -193,7 +197,8 @@ test('native preview boot acknowledges every actual capture fixture with all thr
     assert.deepEqual(JSON.parse(JSON.stringify(sent.pop())),
       {type:'rendered',id:fixture.id,seq:1,step},step);
     assert.match(get('screen').innerHTML,/id="screen-title"/,step);
-    if(step==='welcome')assert.match(get('screen').innerHTML,/data-preview-gallery/);
+    if(step==='welcome')assert.doesNotMatch(get('screen').innerHTML,/data-preview-gallery/);
+    if(step==='ready')assert.match(get('screen').innerHTML,/data-preview-gallery[^]*media\/windows-poster\.png/);
   }
   assert.equal(reached,38);assert.equal(frames,2*reached);assert.equal(sent.length,0);
 });
@@ -207,11 +212,11 @@ test('visible gallery typography meets the unchanged native 16px capture gate',(
   // These exact selectors set the visible leaf fonts measured by CaptureFixtures.
   const rules=[...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)];
   const probes=[
-    ['.popup-loops h2',/<h2>[^<]+<\/h2>/],
+    // 18q (founder item 10): no pager buttons or helper hint; the guided card's visible leaves instead.
     ['.popup-loops figcaption',/<figcaption>[^<]+<\/figcaption>/],
-    ['.preview-nav .secondary',/<button[^>]*class="secondary"[^>]*data-preview-step="1"[^>]*>[^<]+<\/button>/],
-    ['.preview-nav [data-preview-count]',/<span[^>]*data-preview-count[^>]*>[^<]+<\/span>/],
-    ['.preview-hint',/<p class="preview-hint">[^<]+<\/p>/]
+    ['.guide-title',/<h2 class="guide-title">[^<]+<\/h2>/],
+    ['.guide-steps li',/<li class="(?:now|next|done)"[^>]*>/],
+    ['.guide-note',/<p class="guide-note">/]
   ];
   // A single welcome picture has no navigation. Exercise those same visible
   // navigation leaves on the real multi-picture Google gallery instead.
@@ -225,6 +230,6 @@ test('visible gallery typography meets the unchanged native 16px capture gate',(
     const [,size,unit]=sizes.at(-1);const pixels=Number(size)*(unit==='rem'?16:1);
     if(pixels<16)violations.push(selector+'='+pixels+'px');
   }
-  assert.equal(reached,5,'all five visible gallery font decisions reached');
+  assert.equal(reached,4,'all four visible gallery font decisions reached');
   assert.deepEqual(violations,[],'RENDER_LAYOUT_INVALID: gallery minFont below 16px');
 });

@@ -13,7 +13,7 @@ test('the real shared trust footer can wrap its enlarged text at the phone viewp
   const footer = page.match(/<footer>([\s\S]*?)<\/footer>/)?.[1];
   assert.ok(footer, 'reached shipped footer');
   const badges = [...footer.matchAll(/<li>([\s\S]*?)<\/li>/g)];
-  assert.equal(badges.length, 4, 'reached all four real trust items');
+  assert.equal(badges.length, 5, 'reached all five real trust items');
   assert.ok(badges.some(([, html]) => html.replace(/<[^>]+>/g, '').trim().length > 50),
     'reached the real long badge, rather than an empty fixture');
   const rules = [...css.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^{}]*)\}/g)];

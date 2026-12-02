@@ -83,7 +83,7 @@
   ],
   "screens": {
     "welcome": {
-      "title": "Set up your Brain",
+      "title": "Let’s set up your Brain.",
       "intro": "",
       "message": "We’ll guide you through setup, one step at a time.",
       "phase": 0,
@@ -99,15 +99,12 @@
       "allowedCompleted": [],
       "previewCompleted": [],
       "actor": "client",
-      "time": "Reserve 1–2 hours; approvals can take longer",
+      "time": "About 20–40 minutes with your accounts ready",
       "next": "",
-      "replacementKey": "setup.welcome",
-      "previewPictures": [
-        "windows"
-      ]
+      "replacementKey": "setup.welcome"
     },
     "node": {
-      "title": "Preparing a setup tool",
+      "title": "Getting this PC ready",
       "intro": "",
       "message": "Setup is preparing a required tool.",
       "phase": 0,
@@ -125,7 +122,7 @@
       "replacementKey": "prepare"
     },
     "git": {
-      "title": "Preparing a setup tool",
+      "title": "Getting this PC ready",
       "intro": "",
       "message": "Setup is preparing a required tool.",
       "phase": 0,
@@ -143,7 +140,7 @@
       "replacementKey": "prepare"
     },
     "tool-claude": {
-      "title": "Preparing your chat tool",
+      "title": "Getting this PC ready",
       "intro": "",
       "message": "Setup is preparing your Claude tools.",
       "phase": 0,
@@ -161,7 +158,7 @@
       "replacementKey": "prepare"
     },
     "kit": {
-      "title": "Checking setup files",
+      "title": "Getting this PC ready",
       "intro": "",
       "message": "Setup is checking your installation files.",
       "phase": 0,
@@ -184,7 +181,7 @@
       "replacementKey": "prepare"
     },
     "ready": {
-      "title": "Check the Windows prompt",
+      "title": "Windows will ask for permission",
       "intro": "",
       "message": "Check the publisher before opening the Windows prompt.",
       "phase": 0,
@@ -200,7 +197,7 @@
       "allowedCompleted": [],
       "previewCompleted": [],
       "actor": "client",
-      "time": "Approval varies",
+      "time": "Takes a few seconds",
       "next": "",
       "replacementKey": "windows.ready",
       "previewPictures": [
@@ -221,7 +218,7 @@
       "allowedCompleted": [],
       "previewCompleted": [],
       "actor": "client",
-      "time": "Sign-in varies",
+      "time": "About 2 minutes",
       "next": "If you are sharing your screen, type passwords privately. Everything else is fine to share.",
       "replacementKey": "claude-open",
       "previewPictures": [
@@ -229,7 +226,7 @@
       ]
     },
     "claude-wait": {
-      "title": "Finish Claude sign-in",
+      "title": "Finish signing in to Claude",
       "intro": "",
       "message": "Finish signing in, then return here for the check.",
       "phase": 0,
@@ -242,7 +239,7 @@
       "allowedCompleted": [],
       "previewCompleted": [],
       "actor": "client",
-      "time": "Sign-in varies",
+      "time": "About 2 minutes",
       "next": "If you are sharing your screen, type passwords privately. Everything else is fine to share.",
       "replacementKey": "claude-wait",
       "previewPictures": [
@@ -270,7 +267,7 @@
         "kit"
       ],
       "actor": "setup",
-      "time": "About 5–10 min + service waits",
+      "time": "Usually 15–30 minutes",
       "next": "",
       "replacementKey": "create"
     },
@@ -297,7 +294,7 @@
         "create"
       ],
       "actor": "client",
-      "time": "About 5–15 min",
+      "time": "About 2 minutes",
       "next": "If you are sharing your screen, type passwords privately. Everything else is fine to share.",
       "replacementKey": "google-open",
       "previewPictures": [
@@ -307,7 +304,7 @@
       ]
     },
     "google-wait": {
-      "title": "Review Google access",
+      "title": "Finish connecting Google",
       "intro": "",
       "message": "Approve the account and read access, then return here.",
       "phase": 1,
@@ -329,7 +326,7 @@
         "create"
       ],
       "actor": "client",
-      "time": "About 5–15 min",
+      "time": "About 2 minutes",
       "next": "If you are sharing your screen, type passwords privately. Everything else is fine to share.",
       "replacementKey": "google-wait",
       "previewPictures": [
@@ -367,7 +364,7 @@
       ]
     },
     "passkey-wait": {
-      "title": "Test your passkey",
+      "title": "Lock your Brain",
       "intro": "",
       "message": "Create your passkey, test signing in, then return here.",
       "phase": 1,
@@ -419,7 +416,7 @@
       "replacementKey": "check"
     },
     "connect-claude": {
-      "title": "Review your Claude connection",
+      "title": "Link Claude to your Brain",
       "intro": "",
       "message": "Check this Brain and the changes before connecting.",
       "phase": 1,
@@ -448,7 +445,7 @@
       "replacementKey": "connection.preview"
     },
     "launcher-done": {
-      "title": "Checking your records",
+      "title": "Loading your records",
       "intro": "",
       "message": "Available records and remaining loads appear below.",
       "phase": 2,
@@ -474,7 +471,7 @@
       ],
       "requiresAllCompleted": true,
       "actor": "setup",
-      "time": "Time varies",
+      "time": "Usually 3 to 10 minutes",
       "next": "",
       "replacementKey": "source-status"
     },
@@ -502,12 +499,12 @@
       ],
       "helpNote": true,
       "actor": "client",
-      "time": "Review time varies",
+      "time": "",
       "next": "",
       "replacementKey": "paused"
     },
     "resume-review": {
-      "title": "Checking saved progress",
+      "title": "Picking up where you left off",
       "intro": "",
       "message": "Keep Setup open while it checks the last completed step.",
       "phase": 1,
@@ -526,7 +523,7 @@
         "kit"
       ],
       "actor": "setup",
-      "time": "Time varies",
+      "time": "",
       "next": "",
       "replacementKey": "resume-review"
     },
@@ -553,7 +550,7 @@
         "kit"
       ],
       "actor": "client",
-      "time": "Sign-in varies",
+      "time": "About 2 minutes",
       "next": "If you are sharing your screen, type passwords privately. Everything else is fine to share.",
       "replacementKey": "cloudflare-open",
       "previewPictures": [
@@ -581,7 +578,7 @@
         "kit"
       ],
       "actor": "client",
-      "time": "Sign-in varies",
+      "time": "About 2 minutes",
       "next": "If you are sharing your screen, type passwords privately. Everything else is fine to share.",
       "replacementKey": "cloudflare-wait",
       "previewPictures": [
@@ -589,7 +586,7 @@
       ]
     },
     "cloudflare-timeout": {
-      "title": "Sign-in needs attention",
+      "title": "Need a little more time?",
       "intro": "",
       "message": "Keep Setup open and send a help note.",
       "phase": 1,
@@ -608,7 +605,7 @@
         "kit"
       ],
       "actor": "client",
-      "time": "Review time varies",
+      "time": "",
       "next": "",
       "replacementKey": "provider-paused"
     },
@@ -634,10 +631,7 @@
       "actor": "client",
       "time": "About 1 min",
       "next": "",
-      "replacementKey": "cloudflare.account",
-      "previewPictures": [
-        "cloudflare-account"
-      ]
+      "replacementKey": "cloudflare.account"
     },
     "plan-check": {
       "title": "Does this account show Paid?",
@@ -668,7 +662,7 @@
       ]
     },
     "plan-stop": {
-      "title": "Paid plan required",
+      "title": "This account isn’t on the $5 plan yet",
       "intro": "",
       "message": "Keep Setup open and get help with this account’s plan.",
       "phase": 1,
@@ -688,7 +682,7 @@
       ],
       "helpNote": true,
       "actor": "client",
-      "time": "Review time varies",
+      "time": "",
       "next": "",
       "replacementKey": "plan-stop",
       "previewPictures": [
@@ -725,12 +719,12 @@
       ],
       "recordProgress": true,
       "actor": "setup",
-      "time": "Time varies",
+      "time": "Usually 3 to 10 minutes",
       "next": "",
       "replacementKey": "background"
     },
     "network": {
-      "title": "Connection interrupted",
+      "title": "A small pause",
       "intro": "",
       "message": "Keep Setup open while it checks the connection.",
       "phase": 2,
@@ -758,12 +752,12 @@
       ],
       "recordProgress": true,
       "actor": "client",
-      "time": "Time varies",
+      "time": "",
       "next": "",
       "replacementKey": "network"
     },
     "resumed": {
-      "title": "Continuing your setup",
+      "title": "We’re back",
       "intro": "",
       "message": "Setup checked saved progress and is continuing the verified step.",
       "phase": 2,
@@ -791,12 +785,12 @@
       ],
       "recordProgress": true,
       "actor": "setup",
-      "time": "Time varies",
+      "time": "",
       "next": "",
       "replacementKey": "resumed"
     },
     "documents": {
-      "title": "Reading your documents",
+      "title": "Loading your records",
       "intro": "",
       "message": "Available documents and remaining loads appear below.",
       "phase": 2,
@@ -824,12 +818,12 @@
       ],
       "recordProgress": true,
       "actor": "setup",
-      "time": "Time varies",
+      "time": "Usually 3 to 10 minutes",
       "next": "",
       "replacementKey": "source-status"
     },
     "email": {
-      "title": "Reading your email",
+      "title": "Loading your records",
       "intro": "",
       "message": "Available email and remaining loads appear below.",
       "phase": 2,
@@ -858,12 +852,12 @@
       ],
       "recordProgress": true,
       "actor": "setup",
-      "time": "Time varies",
+      "time": "Usually 3 to 10 minutes",
       "next": "",
       "replacementKey": "source-status"
     },
     "done": {
-      "title": "Your Brain is ready",
+      "title": "Your Brain is ready.",
       "intro": "",
       "message": "Checked records and unfinished loads appear below.",
       "phase": 2,
@@ -894,7 +888,7 @@
       "requiresAllCompleted": true,
       "recordProgress": true,
       "actor": "client",
-      "time": "About 1 min",
+      "time": "",
       "next": "",
       "replacementKey": "finish"
     },
@@ -947,7 +941,7 @@
       "replacementKey": "first-files"
     },
     "first-check-stop": {
-      "title": "File check paused",
+      "title": "We’ve stopped to be safe",
       "intro": "",
       "message": "Keep Setup open and send a help note.",
       "phase": 1,
@@ -967,12 +961,12 @@
       ],
       "helpNote": true,
       "actor": "client",
-      "time": "15 min check ended",
+      "time": "",
       "next": "",
       "replacementKey": "first-files-stop"
     },
     "preflight": {
-      "title": "Checking this PC for your Brain",
+      "title": "Getting this PC ready",
       "intro": "",
       "message": "Setup is running the product checks before creating your Brain.",
       "phase": 0,
@@ -998,7 +992,7 @@
       "replacementKey": "prepare"
     },
     "creation-plan": {
-      "title": "Checking where to create your Brain",
+      "title": "Getting ready to build your Brain",
       "intro": "",
       "message": "Setup is checking the saved setup state before continuing with Brain creation.",
       "phase": 1,
@@ -1025,7 +1019,7 @@
       "replacementKey": "create"
     },
     "warm-runtime": {
-      "title": "Preparing the Cloudflare tools",
+      "title": "Getting this PC ready",
       "intro": "",
       "message": "Setup is preparing the Cloudflare tool files. The first run can take a few minutes.",
       "phase": 0,
@@ -1051,7 +1045,7 @@
       "replacementKey": "prepare"
     },
     "doctor": {
-      "title": "Checking your setup tools",
+      "title": "Getting this PC ready",
       "intro": "",
       "message": "Setup is checking that the required tools can work together.",
       "phase": 0,
@@ -1077,7 +1071,7 @@
       "replacementKey": "prepare"
     },
     "sources": {
-      "title": "Preparing your approved records",
+      "title": "Loading your records",
       "intro": "",
       "message": "Setup is loading and checking the records you approved so they can be found in search.",
       "phase": 2,
@@ -1154,7 +1148,7 @@
     "opening": {
       "actor": "setup",
       "stage": "Opening",
-      "time": "Usually under 2 min after the window opens",
+      "time": "A few seconds",
       "title": "Opening Setup",
       "now": "Your first step will appear here.",
       "next": ""
@@ -1162,17 +1156,14 @@
     "setup.welcome": {
       "actor": "client",
       "stage": "Get ready",
-      "time": "Reserve 1–2 hours; approvals can take longer",
-      "title": "Set up your Brain",
+      "time": "About 20–40 minutes with your accounts ready",
+      "title": "Let’s set up your Brain.",
       "now": "We’ll guide you through setup, one step at a time.",
       "next": "",
       "actions": {
         "approve": "Start setup",
         "pause": "Pause"
       },
-      "previewPictures": [
-        "windows"
-      ],
       "preparationNote": "Plan for 1–2 hours on a new PC. Tools usually take 5-40 minutes. Account sign-ins, company approvals and loading records add time. Keep this PC plugged in and Setup open."
     },
     "choices": {
@@ -1289,19 +1280,19 @@
       "actor": "setup",
       "stage": "Prepare this PC",
       "time": "Usually 5-40 minutes on a new PC",
-      "title": "Preparing this PC",
-      "now": "Keep Setup open. Downloads and Windows checks can pause between updates. Elapsed keeps counting; sign-in or approval will appear here when needed.",
+      "title": "Getting this PC ready",
+      "now": "We are adding what your Brain needs to this PC. Nothing is needed from you.",
       "next": ""
     },
     "windows.ready": {
       "actor": "client",
       "stage": "Prepare this PC",
-      "time": "Approval varies",
-      "title": "Check the Windows prompt",
-      "now": "Check the tool’s publisher. Then open the Windows prompt.",
+      "time": "Takes a few seconds",
+      "title": "Windows will ask for permission",
+      "now": "Click Yes on the Windows box to install Node.js, the free tool your Brain runs on.",
       "next": "",
       "actions": {
-        "approve": "Open Windows prompt",
+        "approve": "Continue",
         "decline": "Decline",
         "pause": "Pause"
       },
@@ -1312,9 +1303,9 @@
     "windows": {
       "actor": "device",
       "stage": "Prepare this PC",
-      "time": "Approval varies",
-      "title": "Approve in Windows",
-      "now": "Check the publisher, approve in Windows, then return here.",
+      "time": "Takes a few seconds",
+      "title": "Click Yes on the Windows box",
+      "now": "Windows is asking for permission. Click Yes. Setup continues on its own.",
       "next": "",
       "previewPictures": [
         "windows"
@@ -1323,19 +1314,19 @@
     "working": {
       "actor": "setup",
       "stage": "Setup",
-      "time": "Timing not available for this step",
+      "time": "",
       "title": "Checking the next step",
-      "now": "No action now. Your next step will show here.",
+      "now": "One moment. Your next step will show here.",
       "next": ""
     },
     "claude-open": {
       "actor": "client",
       "stage": "Connect Claude",
-      "time": "Sign-in varies",
-      "title": "Claude not connected yet",
-      "now": "Connect Claude now or continue Setup and connect it from Finish.",
+      "time": "About 2 minutes",
+      "title": "Sign in to Claude",
+      "now": "Claude is where you will talk to your Brain.",
       "next": "If you are sharing your screen, type passwords privately. Everything else is fine to share.",
-      "action": "Connect Claude",
+      "action": "Open Claude sign-in",
       "previewPictures": [
         "claude"
       ]
@@ -1343,9 +1334,9 @@
     "claude-wait": {
       "actor": "client",
       "stage": "Connect Claude",
-      "time": "Sign-in varies",
-      "title": "Finish Claude sign-in",
-      "now": "We’ll wait here. Finish sign-in, then come back for the check.",
+      "time": "About 2 minutes",
+      "title": "Finish signing in to Claude",
+      "now": "Sign in on the page that opened in your browser.",
       "next": "If you are sharing your screen, type passwords privately. Everything else is fine to share.",
       "previewPictures": [
         "claude-wait",
@@ -1355,7 +1346,7 @@
     "claude-closed": {
       "actor": "client",
       "stage": "Connect Claude",
-      "time": "Up to 5 minutes per try",
+      "time": "About 2 minutes",
       "title": "The sign-in was interrupted",
       "now": "Connect Claude to reopen sign-in, or continue Setup and connect it later.",
       "next": "Return to Financial Brain Setup when you finish.",
@@ -1366,7 +1357,7 @@
     "claude-timeout": {
       "actor": "client",
       "stage": "Connect Claude",
-      "time": "Up to 5 minutes per try",
+      "time": "About 2 minutes",
       "title": "Claude sign-in took too long",
       "now": "Connect Claude to restart sign-in, or continue Setup and connect it later.",
       "next": "Return to Financial Brain Setup when you finish.",
@@ -1377,7 +1368,7 @@
     "claude-failed": {
       "actor": "client",
       "stage": "Connect Claude",
-      "time": "Your choice",
+      "time": "",
       "title": "Claude not connected yet",
       "now": "Setup could not verify sign-in. Connect Claude again or continue Setup.",
       "next": "You can connect Claude from Finish.",
@@ -1390,7 +1381,7 @@
       "stage": "Check Claude",
       "time": "About 1 minute to prepare",
       "title": "Getting ready to check Claude",
-      "now": "Use Financial Brain Setup on the taskbar if the window is behind your browser.",
+      "now": "Claude is signed in. Setup checks it next.",
       "next": "Setup will start the checkup here."
     },
     "claude-checking": {
@@ -1404,7 +1395,7 @@
     "claude-check-passed": {
       "actor": "setup",
       "stage": "Check Claude",
-      "time": "Complete",
+      "time": "",
       "title": "Claude checkup passed",
       "now": "Setup is preparing the next step.",
       "next": "Keep this window open."
@@ -1412,15 +1403,15 @@
     "claude-check-failed": {
       "actor": "client",
       "stage": "Check Claude",
-      "time": "Setup paused",
+      "time": "",
       "title": "Claude checkup could not finish",
-      "now": "Get help to continue in Setup.",
+      "now": "Your progress is saved. Choose Get help to carry on.",
       "next": "You can review a help note before sending it."
     },
     "claude.checkup": {
       "actor": "client",
       "stage": "Connect Claude",
-      "time": "Your choice",
+      "time": "",
       "title": "Claude not connected yet",
       "now": "Setup could not finish checking Claude. Try the connection again or continue Setup.",
       "next": "You can connect Claude from Finish.",
@@ -1435,7 +1426,7 @@
     "doctor.action": {
       "actor": "client",
       "stage": "Check Claude",
-      "time": "Time varies",
+      "time": "About 1 minute",
       "title": "Check Claude",
       "now": "Follow the check below.",
       "next": "",
@@ -1448,11 +1439,11 @@
     "cloudflare-open": {
       "actor": "client",
       "stage": "Create your Brain",
-      "time": "Sign-in varies",
+      "time": "About 2 minutes",
       "title": "Sign in to Cloudflare",
-      "now": "Cloudflare hosts your Brain. Sign in on its page, then come back.",
+      "now": "Cloudflare is the private home for your Brain.",
       "next": "If you are sharing your screen, type passwords privately. Everything else is fine to share.",
-      "action": "Sign in to Cloudflare",
+      "action": "Open Cloudflare sign-in",
       "previewPictures": [
         "cloudflare-signin",
         "cloudflare-consent"
@@ -1461,9 +1452,9 @@
     "cloudflare-wait": {
       "actor": "client",
       "stage": "Create your Brain",
-      "time": "Sign-in varies",
+      "time": "About 2 minutes",
       "title": "Finish Cloudflare sign-in",
-      "now": "We’ll wait here. Review access, then come back for the check.",
+      "now": "Sign in on the page that opened in your browser, then click Authorize.",
       "next": "If you are sharing your screen, type passwords privately. Everything else is fine to share.",
       "previewPictures": [
         "cloudflare-consent"
@@ -1482,15 +1473,12 @@
         "next": "More accounts",
         "switch": "Sign in with a different Cloudflare account",
         "pause": "Pause"
-      },
-      "previewPictures": [
-        "cloudflare-account"
-      ]
+      }
     },
     "cloudflare.adopt": {
       "actor": "client",
       "stage": "Check Cloudflare",
-      "time": "Sign-in varies",
+      "time": "About 2 minutes",
       "title": "Check this account",
       "now": "Review access on the account page. Then come back here.",
       "next": "If you are sharing your screen, type passwords privately. Everything else is fine to share.",
@@ -1506,7 +1494,7 @@
     "cloudflare.refresh": {
       "actor": "client",
       "stage": "Check Cloudflare",
-      "time": "Sign-in varies",
+      "time": "About 2 minutes",
       "title": "Sign in again",
       "now": "Sign in again on the account page. Then come back here.",
       "next": "If you are sharing your screen, type passwords privately. Everything else is fine to share.",
@@ -1522,11 +1510,11 @@
     "plan-open": {
       "actor": "client",
       "stage": "Review your plan",
-      "time": "Payment varies",
+      "time": "About 2 minutes",
       "title": "Check your Cloudflare plan",
-      "now": "Open this account’s Workers & Pages plan. Check the price there.",
+      "now": "Your Brain needs the Workers Paid plan ($5 a month, paid to Cloudflare).",
       "next": "If you are sharing your screen, type passwords privately. Everything else is fine to share.",
-      "action": "Open account plan",
+      "action": "Open my plan page",
       "previewPictures": [
         "plan-upgrade",
         "plan-check"
@@ -1535,9 +1523,9 @@
     "plan-wait": {
       "actor": "client",
       "stage": "Review your plan",
-      "time": "Payment varies",
-      "title": "Review your plan",
-      "now": "We’ll wait here. Check the plan and price, then come back.",
+      "time": "About 2 minutes",
+      "title": "Check your plan in the browser",
+      "now": "Look at the plan page that opened, then come back here.",
       "next": "If you are sharing your screen, type passwords privately. Everything else is fine to share.",
       "previewPictures": [
         "plan-check",
@@ -1565,9 +1553,9 @@
     "plan-stop": {
       "actor": "client",
       "stage": "Review your plan",
-      "time": "Review time varies",
-      "title": "Paid plan required",
-      "now": "This plan needs a check. Keep Setup open and get help.",
+      "time": "",
+      "title": "This account isn’t on the $5 plan yet",
+      "now": "Your Brain needs Workers Paid on this Cloudflare account. Nothing was created. Choose Get help if you are unsure.",
       "next": "",
       "previewPictures": [
         "plan-upgrade",
@@ -1591,7 +1579,7 @@
       "stage": "Create your Brain",
       "time": "About 5–10 min + service waits",
       "title": "Creating your Brain",
-      "now": "No action now. Keep Setup open. Your first files are next.",
+      "now": "This is the longest step. Nothing is needed from you.",
       "next": ""
     },
     "first-files": {
@@ -1599,15 +1587,15 @@
       "stage": "Check first files",
       "time": "Up to 15 min",
       "title": "Checking your first files",
-      "now": "No action now. Keep Setup open while we check your files.",
+      "now": "We are making your first files searchable. Nothing is needed from you.",
       "next": ""
     },
     "first-files-stop": {
       "actor": "client",
       "stage": "Check first files",
-      "time": "15 min check ended",
-      "title": "File check paused",
-      "now": "The file check needs help. Keep Setup open and review a help note.",
+      "time": "",
+      "title": "We’ve stopped to be safe",
+      "now": "We couldn’t confirm your first files were read. Your progress is saved. Choose Get help and we will sort it out.",
       "next": ""
     },
     "smoke.approve": {
@@ -1638,11 +1626,11 @@
       "actor": "client",
       "stage": "Set up your sign-in",
       "time": "About 2 min",
-      "title": "Choose how to sign in",
-      "now": "A passkey lets you sign in with your device’s PIN or fingerprint.",
+      "title": "Lock your Brain",
+      "now": "A passkey means only you can open your Brain, with your PIN, face or fingerprint.",
       "next": "",
       "actions": {
-        "open": "Set up passkey",
+        "open": "Create my passkey",
         "later": "Set up later",
         "pause": "Pause"
       },
@@ -1655,10 +1643,10 @@
       "stage": "Set up your sign-in",
       "time": "About 2 min",
       "title": "Create your passkey",
-      "now": "Your device will guide you. Keep your PIN private.",
+      "now": "A passkey means only you can open your Brain, with your PIN, face or fingerprint.",
       "next": "If you are sharing your screen, type passwords privately. Everything else is fine to share.",
       "actions": {
-        "open": "Set up passkey",
+        "open": "Create my passkey",
         "pause": "Pause"
       },
       "previewPictures": [
@@ -1670,8 +1658,8 @@
       "actor": "device",
       "stage": "Set up your sign-in",
       "time": "About 2 min",
-      "title": "Test your passkey",
-      "now": "We’ll wait here. Make a passkey and test sign-in. Then come back.",
+      "title": "Lock your Brain",
+      "now": "Finish on the page that opened in your browser.",
       "next": "If you are sharing your screen, type passwords privately. Everything else is fine to share.",
       "previewPictures": [
         "passkey-wait"
@@ -1682,7 +1670,7 @@
       "stage": "Model for your answers",
       "time": "About 1 min with your key",
       "title": "Set up Claude by Anthropic",
-      "now": "Use Claude to write and check answers. Copy your Anthropic API key to continue.",
+      "now": "Your Brain uses Claude to write its answers. This needs a key from your Claude account.",
       "next": "",
       "actions": {
         "submit": "Save and check my key",
@@ -1697,7 +1685,7 @@
     "model-open": {
       "actor": "client",
       "stage": "Model for your answers",
-      "time": "About 5–15 min",
+      "time": "About 5 minutes",
       "title": "Set up Claude by Anthropic",
       "now": "An Anthropic API key lets your Brain use Claude to write and check answers.",
       "next": "If you are sharing your screen, type passwords privately. Everything else is fine to share.",
@@ -1710,7 +1698,7 @@
     "model-wait": {
       "actor": "client",
       "stage": "Model for your answers",
-      "time": "A few moments",
+      "time": "Under a minute",
       "title": "Checking Claude by Anthropic",
       "now": "Setup checks that Claude can write an answer and a second model can check it.",
       "next": "",
@@ -1723,16 +1711,16 @@
       "actor": "setup",
       "stage": "Check your setup",
       "time": "About 2 min",
-      "title": "Checking your setup",
-      "now": "No action now. Setup will show the next step here.",
+      "title": "Checking your new Brain",
+      "now": "We are making sure your Brain answers at its new address. Nothing is needed from you.",
       "next": ""
     },
     "google-open": {
       "actor": "client",
       "stage": "Connect Google",
-      "time": "About 5–15 min",
+      "time": "About 2 minutes",
       "title": "Connect your Google account",
-      "now": "Choose your Google account. Review read access to Drive, Gmail and Calendar.",
+      "now": "So your Brain can read your email, calendar and Drive.",
       "next": "If you are sharing your screen, type passwords privately. Everything else is fine to share.",
       "action": "Connect Google",
       "previewPictures": [
@@ -1744,9 +1732,9 @@
     "google-wait": {
       "actor": "client",
       "stage": "Connect Google",
-      "time": "About 5–15 min",
-      "title": "Review Google access",
-      "now": "We’ll wait here. Review the account and read access, then come back.",
+      "time": "About 2 minutes",
+      "title": "Finish connecting Google",
+      "now": "Choose your account and tick every box on the page that opened in your browser.",
       "next": "If you are sharing your screen, type passwords privately. Everything else is fine to share.",
       "previewPictures": [
         "google-wait",
@@ -1757,9 +1745,9 @@
     "google.choice": {
       "actor": "client",
       "stage": "Connect Google",
-      "time": "About 5–15 min",
-      "title": "Connect Google now?",
-      "now": "Review read access to Drive, Gmail and Calendar in your browser.",
+      "time": "About 2 minutes",
+      "title": "Connect your Google account",
+      "now": "So your Brain can read your email, calendar and Drive.",
       "next": "If you are sharing your screen, type passwords privately. Everything else is fine to share.",
       "actions": {
         "open": "Connect Google",
@@ -1775,8 +1763,8 @@
       "actor": "client",
       "stage": "Connect Claude",
       "time": "About 2–5 min",
-      "title": "Review your Claude connection",
-      "now": "Check this Brain and the changes listed below.",
+      "title": "Link Claude to your Brain",
+      "now": "So you can ask your Brain questions from Claude on this PC.",
       "next": "",
       "actions": {
         "approve": "Connect this Brain",
@@ -1800,7 +1788,7 @@
       "stage": "Add records",
       "time": "About 2 min",
       "title": "Review records to add",
-      "now": "Check which records to add, their dates and their cost.",
+      "now": "Check the records Setup will add to your Brain.",
       "next": "",
       "actions": {
         "approve": "Add these records",
@@ -1811,17 +1799,17 @@
     "source-status": {
       "actor": "setup",
       "stage": "Add records",
-      "time": "Time varies",
-      "title": "Checking your records",
-      "now": "Last step: add your records. Then check an answer. Watch the counts below.",
+      "time": "",
+      "title": "Loading your records",
+      "now": "We are reading the records you approved so you can ask about them.",
       "next": ""
     },
     "background": {
       "actor": "setup",
       "stage": "Add records",
-      "time": "Time varies",
+      "time": "",
       "title": "Loading your records",
-      "now": "You can step away. Keep this PC on and Setup open.",
+      "now": "We are reading the records you approved. You can step away.",
       "next": ""
     },
     "await-answer": {
@@ -1829,7 +1817,7 @@
       "stage": "Check your first answer",
       "time": "About 2 min after records load",
       "title": "Preparing your first answer",
-      "now": "Your first answer is next. We’re checking it against your source.",
+      "now": "We are asking your Brain a first question and checking the answer.",
       "next": ""
     },
     "answer.check": {
@@ -1848,9 +1836,9 @@
     "finish": {
       "actor": "client",
       "stage": "Finish setup",
-      "time": "About 1 min",
-      "title": "Your Brain is ready",
-      "now": "Your first answer is checked. Review any loads still in progress below.",
+      "time": "",
+      "title": "Your Brain is ready.",
+      "now": "Your first answer is checked. Open your Brain and ask your first question.",
       "next": "",
       "action": "Open my Brain"
     },
@@ -1859,23 +1847,23 @@
       "stage": "Finish setup",
       "time": "A few seconds",
       "title": "Opening your Brain",
-      "now": "Continue in your Brain when it opens.",
+      "now": "Your Brain opens in your browser.",
       "next": ""
     },
     "resume-review": {
       "actor": "setup",
       "stage": "Resume setup",
-      "time": "Time varies",
-      "title": "Checking saved progress",
-      "now": "Keep Setup open. We’re checking where to pick up.",
+      "time": "",
+      "title": "Picking up where you left off",
+      "now": "We are checking your saved steps so Setup continues from the right place.",
       "next": ""
     },
     "retry.proof": {
       "actor": "client",
       "stage": "Resume setup",
-      "time": "Time varies",
-      "title": "Review unfinished setup",
-      "now": "Get help to review this step before you try again.",
+      "time": "",
+      "title": "Let’s check this step together",
+      "now": "Choose Get help so the team can look at this step before you try again.",
       "next": "",
       "actions": {
         "reviewed-continue": "Continue reviewed setup",
@@ -1886,9 +1874,9 @@
     "retry.record": {
       "actor": "client",
       "stage": "Resume setup",
-      "time": "Time varies",
-      "title": "Review unfinished setup",
-      "now": "Get help to review this step before you try again.",
+      "time": "",
+      "title": "Let’s check this step together",
+      "now": "Choose Get help so the team can look at this step before you try again.",
       "next": "",
       "actions": {
         "reviewed-continue": "Continue reviewed setup",
@@ -1899,57 +1887,57 @@
     "resumed": {
       "actor": "setup",
       "stage": "Resume setup",
-      "time": "Time varies",
-      "title": "Continuing your setup",
-      "now": "Saved progress is checked. Setup is back on the checked step.",
+      "time": "",
+      "title": "We’re back",
+      "now": "Your saved progress is checked. Setup is carrying on.",
       "next": ""
     },
     "network": {
       "actor": "client",
       "stage": "Resume setup",
-      "time": "Time varies",
-      "title": "Connection interrupted",
-      "now": "The link needs a check. Keep Setup open. Get help if you need it.",
+      "time": "",
+      "title": "A small pause",
+      "now": "The internet dropped. Your progress is saved, and Setup carries on when it is back.",
       "next": ""
     },
     "foreground-return": {
       "actor": "setup",
       "stage": "Return to Setup",
       "time": "A few seconds",
-      "title": "Return to Setup",
-      "now": "That step is checked. You’re back in Setup.",
+      "title": "Welcome back",
+      "now": "That step is done. Setup carries on from here.",
       "next": ""
     },
     "provider-paused": {
       "actor": "client",
       "stage": "Return to Setup",
-      "time": "Review time varies",
-      "title": "Sign-in needs attention",
-      "now": "Sign-in needs a check. Keep Setup open and review a help note.",
+      "time": "",
+      "title": "Need a little more time?",
+      "now": "The sign-in page closed before it finished. Nothing was created. Choose Get help if it happens again.",
       "next": ""
     },
     "reboot-required": {
       "actor": "device",
       "stage": "Prepare this PC",
-      "time": "Restart varies",
+      "time": "About 5 minutes",
       "title": "Restart Windows",
-      "now": "Restart this PC. Then open Setup again.",
+      "now": "Restart this PC, then open Setup again. It picks up where you left off.",
       "next": ""
     },
     "native-recovery": {
       "actor": "client",
       "stage": "Recovery",
-      "time": "Review time varies",
+      "time": "",
       "title": "Setup needs help",
-      "now": "Send a help note from this window.",
+      "now": "Your progress is saved. Send a help note from this window.",
       "next": ""
     },
     "paused": {
       "actor": "client",
       "stage": "Setup paused",
-      "time": "Review time varies",
+      "time": "",
       "title": "Setup paused",
-      "now": "Keep Setup open. You can review a help note here.",
+      "now": "Your progress is saved. Choose Get help and the team will check the next step with you.",
       "next": ""
     },
     "help.send": {
@@ -2004,8 +1992,8 @@
       "actor": "setup",
       "stage": "Prepare this PC",
       "time": "Usually 5-40 minutes on a new PC",
-      "title": "Preparing this PC",
-      "now": "Setup is checking this PC and preparing the tools your Brain needs.",
+      "title": "Getting this PC ready",
+      "now": "We are adding what your Brain needs to this PC. Nothing is needed from you.",
       "next": "",
       "maxMinutes": 40,
       "taskGroup": "preparation",
@@ -2016,8 +2004,8 @@
       "actor": "setup",
       "stage": "Prepare this PC",
       "time": "Usually 5-40 minutes on a new PC",
-      "title": "Preparing a required tool",
-      "now": "Setup is checking or installing Node.js so it can run your Brain’s setup.",
+      "title": "Getting this PC ready",
+      "now": "We are adding what your Brain needs to this PC. Nothing is needed from you.",
       "next": "",
       "maxMinutes": 40,
       "taskGroup": "preparation",
@@ -2028,8 +2016,8 @@
       "actor": "setup",
       "stage": "Prepare this PC",
       "time": "Usually 5-40 minutes on a new PC",
-      "title": "Preparing the file tools",
-      "now": "Setup is checking or installing Git to prepare your Brain’s files.",
+      "title": "Getting this PC ready",
+      "now": "We are adding what your Brain needs to this PC. Nothing is needed from you.",
       "next": "",
       "maxMinutes": 40,
       "taskGroup": "preparation",
@@ -2040,8 +2028,8 @@
       "actor": "setup",
       "stage": "Prepare this PC",
       "time": "Usually 5-40 minutes on a new PC",
-      "title": "Preparing your chat tool",
-      "now": "Setup is checking or installing Claude Code before its sign-in check.",
+      "title": "Getting this PC ready",
+      "now": "We are adding what your Brain needs to this PC. Nothing is needed from you.",
       "next": "",
       "maxMinutes": 40,
       "taskGroup": "preparation",
@@ -2052,8 +2040,8 @@
       "actor": "setup",
       "stage": "Prepare this PC",
       "time": "Usually 1–3 minutes",
-      "title": "Preparing your setup files",
-      "now": "Setup is downloading and checking the files needed to create your Brain.",
+      "title": "Getting this PC ready",
+      "now": "We are adding what your Brain needs to this PC. Nothing is needed from you.",
       "next": "",
       "maxMinutes": 3,
       "taskGroup": "preparation",
@@ -2064,8 +2052,8 @@
       "actor": "setup",
       "stage": "Prepare this PC",
       "time": "Usually 2–5 minutes",
-      "title": "Checking this PC for your Brain",
-      "now": "Setup is running the product checks before creating your Brain.",
+      "title": "Getting this PC ready",
+      "now": "We are adding what your Brain needs to this PC. Nothing is needed from you.",
       "next": "",
       "maxMinutes": 5,
       "taskGroup": "preparation",
@@ -2076,8 +2064,8 @@
       "actor": "setup",
       "stage": "Prepare this PC",
       "time": "Usually 1–9 minutes",
-      "title": "Preparing the Cloudflare tools",
-      "now": "Setup is preparing the Cloudflare tool files. The first run can take a few minutes.",
+      "title": "Getting this PC ready",
+      "now": "We are adding what your Brain needs to this PC. Nothing is needed from you.",
       "next": "",
       "maxMinutes": 9,
       "taskGroup": "preparation",
@@ -2088,8 +2076,8 @@
       "actor": "setup",
       "stage": "Prepare this PC",
       "time": "Usually 2–10 minutes",
-      "title": "Checking your setup tools",
-      "now": "Setup is checking that the required tools can work together.",
+      "title": "Getting this PC ready",
+      "now": "We are adding what your Brain needs to this PC. Nothing is needed from you.",
       "next": "",
       "maxMinutes": 10,
       "taskGroup": "preparation",
@@ -2101,7 +2089,7 @@
       "stage": "Create your Brain",
       "time": "Usually 1–2 minutes",
       "title": "Checking your Cloudflare account",
-      "now": "Setup is reading the accounts available after sign-in. You’ll confirm the account here.",
+      "now": "We are reading the accounts you can use. You will pick one next.",
       "next": "",
       "maxMinutes": 2,
       "taskGroup": "creation",
@@ -2113,7 +2101,7 @@
       "stage": "Create your Brain",
       "time": "Usually 1–2 minutes",
       "title": "Checking your Cloudflare plan",
-      "now": "Setup is preparing your plan check. You’ll confirm what Cloudflare shows; Setup cannot verify billing itself.",
+      "now": "We are getting the plan check ready. You will confirm what Cloudflare shows next.",
       "next": "",
       "maxMinutes": 2,
       "taskGroup": "creation",
@@ -2124,8 +2112,8 @@
       "actor": "setup",
       "stage": "Prepare this PC",
       "time": "Usually 1–2 minutes",
-      "title": "Preparing this PC",
-      "now": "Setup is checking the saved setup state before continuing with Brain creation.",
+      "title": "Getting this PC ready",
+      "now": "We are adding what your Brain needs to this PC. Nothing is needed from you.",
       "next": "",
       "maxMinutes": 2,
       "taskGroup": "preparation",
@@ -2137,7 +2125,7 @@
       "stage": "Create your Brain",
       "time": "Usually 15–30 minutes",
       "title": "Creating your Brain in Cloudflare",
-      "now": "Setup is creating your Brain’s services and preparing its storage and search.",
+      "now": "This is the longest step. Nothing is needed from you while we set up your Brain’s private storage and search.",
       "next": "",
       "maxMinutes": 20,
       "taskGroup": "creation",
@@ -2149,7 +2137,7 @@
       "stage": "Check your Brain",
       "time": "Usually 2–5 minutes",
       "title": "Checking your new Brain",
-      "now": "Setup is checking your Brain’s address and the approved test note. A new address can take a few minutes to come online.",
+      "now": "We are making sure your Brain answers at its new address. A new address can take a few minutes to come online.",
       "next": "",
       "maxMinutes": 5,
       "taskGroup": "creation",
@@ -2160,8 +2148,8 @@
       "actor": "setup",
       "stage": "Check first files",
       "time": "Usually 1–15 minutes",
-      "title": "Preparing your Brain’s first files",
-      "now": "Setup is checking that your first files are ready for search. Larger folders can take longer.",
+      "title": "Preparing your first files",
+      "now": "We are making your first files searchable. Larger folders take longer.",
       "next": "",
       "maxMinutes": 15,
       "taskGroup": "files",
@@ -2172,8 +2160,8 @@
       "actor": "setup",
       "stage": "Owner sign-in",
       "time": "Usually 1–2 minutes",
-      "title": "Preparing your owner sign-in",
-      "now": "Setup is preparing the passkey step. Any private approval will appear here.",
+      "title": "Getting your sign-in ready",
+      "now": "We are getting the passkey step ready. It will appear here in a moment.",
       "next": "",
       "maxMinutes": 2,
       "taskGroup": "",
@@ -2185,10 +2173,11 @@
       "stage": "Answer setup",
       "time": "Usually 5–15 minutes",
       "title": "Setting up your Brain’s answers",
-      "now": "Setup is checking the answer model you chose. Any private approval will appear here.",
+      "now": "We are checking that Claude can write and check answers for you.",
       "next": "",
       "maxMinutes": 15,
-      "taskGroup": "",
+      "taskGroup": "answers",
+      "nowTask": "model",
       "phase": 1,
       "step": "model"
     },
@@ -2197,7 +2186,7 @@
       "stage": "Connect Google",
       "time": "Usually 5–15 minutes",
       "title": "Checking your Google connection",
-      "now": "Setup is checking the Google connection you approved. Any account question will appear here.",
+      "now": "We are checking the Google access you approved. Nothing is needed from you.",
       "next": "",
       "maxMinutes": 15,
       "taskGroup": "connections",
@@ -2209,7 +2198,7 @@
       "stage": "Connect Claude",
       "time": "Usually 2–5 minutes",
       "title": "Connecting Claude to your Brain",
-      "now": "Setup is checking the connection between Claude and your Brain.",
+      "now": "We are linking Claude on this PC to your Brain so you can ask it questions.",
       "next": "",
       "maxMinutes": 5,
       "taskGroup": "connections",
@@ -2220,8 +2209,8 @@
       "actor": "setup",
       "stage": "Load your records",
       "time": "Usually 1–15 minutes",
-      "title": "Preparing your approved records",
-      "now": "Setup is loading and checking the records you approved so they can be found in search.",
+      "title": "Loading your records",
+      "now": "We are reading the records you approved so you can ask about them.",
       "next": "",
       "maxMinutes": 15,
       "taskGroup": "files",
@@ -2233,7 +2222,7 @@
       "stage": "Check your first answer",
       "time": "Usually 1–2 minutes",
       "title": "Checking your first answer",
-      "now": "Setup is checking the first answer against the approved records.",
+      "now": "We are asking your Brain a first question and checking the answer against your records.",
       "next": "",
       "maxMinutes": 2,
       "taskGroup": "files",
@@ -2244,11 +2233,12 @@
       "actor": "setup",
       "stage": "Check saved progress",
       "time": "Usually 2–5 minutes",
-      "title": "Checking your saved setup steps",
-      "now": "Setup is checking completed steps before continuing where you left off.",
+      "title": "Picking up where you left off",
+      "now": "We are checking your saved steps so Setup continues from the right place.",
       "next": "",
       "maxMinutes": 5,
-      "taskGroup": "",
+      "taskGroup": "resume",
+      "nowTask": "resume",
       "phase": 1,
       "step": "resume-review"
     }

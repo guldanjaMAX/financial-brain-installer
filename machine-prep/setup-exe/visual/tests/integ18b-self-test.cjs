@@ -15,7 +15,7 @@ global.SetupForms = forms;
 global.SetupPopupLoops = context.window.SetupPopupLoops;
 const mappings = [
   ['cloudflare-open', ['cloudflare-signin', 'cloudflare-consent']],
-  ['cloudflare.account', ['cloudflare-account']],
+  ['cloudflare.account', []],
   ['model-open', ['anthropic-billing', 'anthropic-api-keys']],
   ['model-wait', ['anthropic-billing', 'anthropic-api-keys']]
 ];
@@ -28,12 +28,14 @@ test('joined screens render the exact supplied picture sequences through the pro
     const html = forms.render(state, flow.solo);
     assert.match(html, /id="screen-title"/);
     reached++;
-    assert.deepEqual(flow.solo[key].previewPictures, pictures, key);
+    assert.deepEqual(flow.solo[key].previewPictures ?? [], pictures, key);
     const sources = [...html.matchAll(/<img[^>]*src="([^"]+)"/g)].map(match => match[1]);
     assert.deepEqual(sources, pictures.map(id => `media/${id}-poster.png`), key);
     assert.doesNotMatch(html, /data-preview-motion=/, 'the supplied captures are static');
-    assert.match(html, /What you’ll see/);
-    if (pictures.length > 1) assert.match(html, /Next picture/);
+    // QA 12-02: the account step shows no picture (its capture showed the old installer).
+    if (pictures.length) assert.match(html, /What you’ll see/); else assert.doesNotMatch(html, /What you’ll see|cloudflare-account/);
+    // 18q item 10: galleries change on their own with small dots, never Previous / Next picture buttons.
+    if (pictures.length > 1) { assert.match(html, /class="preview-dots"/); assert.doesNotMatch(html, /Next picture|preview-hint/); }
     if (key.startsWith('model-')) {
       assert.match(html, /Open API keys/);
       assert.match(html, /Create key/);
@@ -53,7 +55,8 @@ test('progress renderer agrees with joined Cloudflare sign-in and account mappin
       completed: screen.previewCompleted, actions: screen.actions });
     reached++;
     assert.deepEqual(screen.previewPictures, flow.solo[joined].previewPictures);
-    assert.match(html, /media\/cloudflare-(?:signin|account)-poster.png/);
+    if (step === 'cloudflare') assert.match(html, /media\/cloudflare-signin-poster.png/);
+    else assert.doesNotMatch(html, /media\/cloudflare-account-poster.png/, 'QA 12-02: no old-installer picture on the account step');
   }
   assert.equal(reached, 2);
 });
