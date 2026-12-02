@@ -179,8 +179,10 @@
       `<h1 id="screen-title" tabindex="-1">${escape(screen.title)}</h1><p class="essential" role="status">${escape(message)}</p>` +
       `${windowsNext}${guide}${waitCard}${shown?.expect ? `<p class="welcome-expect detail">${escape(shown.expect)}</p>` : ''}${actions ? `<div class="actions">${actions}</div>` : ''}` +
       `${finishMarkup}${peek ? `<div class="inline-peek handoff-visual">${peek}</div>` : ''}`;
-    const page = forms?.screenFrame((finish ? `<div class="done-mark" aria-hidden="true">${forms.checkMark}</div>` : '') + content, '') ?? content;
-    return waitCard ? `<div class="work-page">${page}</div>` : finish ? `<div class="finish-page">${page}</div>` : page;
+    // The rehearsal done screen only appears with every step complete, so it celebrates like the live finish.
+    const page = forms?.screenFrame((finish ? forms.finishMark?.(true) ?? `<div class="done-mark" aria-hidden="true">${forms.checkMark}</div>` : '') +
+      content, '') ?? content;
+    return waitCard ? `<div class="work-page">${page}</div>` : finish ? `<div class="finish-page celebrate">${page}</div>` : page;
   }
 
   const hostTypes = new Set(['boot', 'event', 'hello-ack', 'prompt', 'consumed', 'lease-ready', 'status', 'heartbeat', 'claude-preparation',

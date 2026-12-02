@@ -857,7 +857,7 @@
       "replacementKey": "source-status"
     },
     "done": {
-      "title": "Your Brain is ready.",
+      "title": "Congratulations! Your Brain is ready.",
       "intro": "",
       "message": "Checked records and unfinished loads appear below.",
       "phase": 2,
@@ -1837,8 +1837,8 @@
       "actor": "client",
       "stage": "Finish setup",
       "time": "",
-      "title": "Your Brain is ready.",
-      "now": "Your first answer is checked. Open your Brain and ask your first question.",
+      "title": "Congratulations! Your Brain is ready.",
+      "now": "Your private financial Brain is set up and its first answer is checked. Open it and ask your first question.",
       "next": "",
       "action": "Open my Brain"
     },

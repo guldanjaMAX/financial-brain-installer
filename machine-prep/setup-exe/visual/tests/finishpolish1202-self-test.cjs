@@ -115,7 +115,7 @@ function page() {
   return { get, send, sent, click, button, preview, approve() {
     click('matched'); assert.equal(sent.at(-1).action, 'matched', 'owner approval decision reached');
     send({ v: 2, type: 'consumed', run, lease, seq: 1, request, outcome: 'accepted' }); send(finish);
-    assert.match(get('screen').innerHTML, /Your Brain is ready/);
+    assert.match(get('screen').innerHTML, /Congratulations! Your Brain is ready\./);
   } };
 }
 test('the real page shows three done and enables every Open after shell acknowledgement', () => {
@@ -129,7 +129,7 @@ test('the real page shows three done and enables every Open after shell acknowle
     assert.equal(p.button.disabled, true);
     p.send(result(outcome));
     assert.equal(p.button.disabled, false);
-    assert.match(p.get('screen').innerHTML, /Your Brain is ready/);
+    assert.match(p.get('screen').innerHTML, /Congratulations! Your Brain is ready\./);
     assert.doesNotMatch(p.get('screen').innerHTML, /Setup paused/);
   }
 });

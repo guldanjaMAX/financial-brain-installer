@@ -157,7 +157,7 @@ test('pending installation cannot use the ready headline before the first answer
   assert.equal(s.view,'finish','pending finish decision reached');
   const html=forms.render(s,flow.solo);
   assert.match(html,/Your Brain is set up/);
-  assert.doesNotMatch(html,/Your Brain is ready/);
+  assert.doesNotMatch(html,/Your Brain is ready|Congratulations|done-confetti/);
   assert.match(html,/Open my Brain/);
   assert.match(html,/First files are still loading/);
   assert.match(html,/first answer check is waiting/);

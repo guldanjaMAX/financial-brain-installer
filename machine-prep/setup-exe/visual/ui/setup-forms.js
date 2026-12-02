@@ -167,6 +167,13 @@
   // an honest usual time, one timer (#live-work-status, placed in the foot by the page)
   // and whether the owner can walk away. Rows only tick from reported completion.
   const checkMark = '<svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path class="check-path" d="M3.5 8.4l3 3 6-6.4" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+  // 18r (founder 12-02): the finish is a real celebration once the first answer is checked.
+  // Decoration only: hidden from screen readers, no text, no assets; still when motion is reduced.
+  const celebrateTitle = 'Congratulations! Your Brain is ready.';
+  const celebrateLine = 'Your private financial Brain is set up and its first answer is checked. Open it and ask your first question.';
+  const finishMark = celebrate => celebrate ?
+    `<div class="done-celebrate" aria-hidden="true"><span class="done-confetti">${'<i></i>'.repeat(12)}</span>` +
+      `<div class="done-mark">${checkMark}</div></div>` : `<div class="done-mark" aria-hidden="true">${checkMark}</div>`;
   const waitBars = '<span class="wait-bars" aria-hidden="true"><i></i><i></i><i></i></span>';
   const awayLine = 'You can step away. Setup keeps going and shows your next step here.';
   const stayLine = 'Stay close. This part is usually quick.';
@@ -1478,7 +1485,7 @@
   function instructionFor(state, screen) {
     const key = viewKey(state);
     if (key === 'finish' && state.proof.type === 'installation-finish')
-      return state.proof.answerReceipt ? 'Your Brain is reachable and its first answer is checked. Open it and ask your first question.' :
+      return state.proof.answerReceipt ? celebrateLine :
         'Your Brain is reachable. You can open it now.';
     if (state.fault === 'lost') return 'Setup lost its connection to this step.';
     if (state.fault === 'protocol') return 'Setup could not verify its current question.';
@@ -1518,8 +1525,9 @@
     }
     if (key === 'setup.welcome' && state.pending && Object.hasOwn(catalogue, key)) return welcomePage(state, catalogue);
     // Honest headline: "ready" only once the first answer is checked.
-    if (key === 'finish') screen = { ...screen, title: state.proof.type === 'installation-finish' && state.proof.answerReceipt === null ?
-      'Your Brain is set up' : 'Your Brain is ready.' };
+    // Congratulations only once the first answer is checked (finish-ready always carries it).
+    const celebrate = key === 'finish' && !!state.proof?.answerReceipt;
+    if (key === 'finish') screen = { ...screen, title: celebrate ? celebrateTitle : 'Your Brain is set up' };
     if (key === 'cloudflare.account' && onlyCloudflareAccount(state.pending.context))
       screen = { ...screen, title: 'Confirm your Cloudflare account', now: 'Confirm that this account should own your Brain.' };
     if (key === 'google.choice' && state.googleCancelled)
@@ -1606,15 +1614,15 @@
     const windowsNext = key === 'windows.ready' && state.pending?.context?.publisherVerified ?
       global.SetupPopupLoops?.still?.('windows', windowsNextLine) ?? '' : '';
     // No collapsed "What happens next" / "Browser help" links: the card on screen already says it.
-    const finishMark = key === 'finish' ? `<div class="done-mark" aria-hidden="true">${checkMark}</div>` : '';
-    const content = screenFrame(`${finishMark}<div class="screen-top"><p id="actor" class="actor">${escape(actor(state, screen))}</p>` +
+    const doneMark = key === 'finish' ? finishMark(celebrate) : '';
+    const content = screenFrame(`${doneMark}<div class="screen-top"><p id="actor" class="actor">${escape(actor(state, screen))}</p>` +
       `<p class="step-time">${escape(screen.stage)} · ${escape(screen.time)}</p></div>` +
       `<h1 id="screen-title" tabindex="-1">${escape(screen.title)}</h1><p id="screen-instruction" class="essential">${escape(instruction)}</p>${windowsNext}` +
       `<p id="form-error" class="error" role="alert" tabindex="-1"${error ? '' : ' hidden'}>${escape(error)}</p>` +
       `${body}${finishNext}${preworkPanel(state)}` +
       `<p id="submission-status" class="detail" role="status">${escape(submissionStatus(state))}</p>`, visual);
     return activeWork ? `<div class="work-page">${content}</div>` :
-      key === 'finish' ? `<div class="finish-page">${content}</div>` : content;
+      key === 'finish' ? `<div class="finish-page${celebrate ? ' celebrate' : ''}">${content}</div>` : content;
   }
 
   function screenFrame(content, visual, label = 'What you’ll see') {
@@ -1704,15 +1712,23 @@
     return help?.certificate ? 'Send request' : 'Send help note';
   }
 
+  // 18r: "Setup needs attention" only when Setup actually stopped or paused with a problem;
+  // Get help opened by the owner at any other time is a plain offer of help.
+  const stoppedViews = new Set(['paused', 'native-recovery', 'provider-paused', 'help.send', 'claude-failed', 'claude-check-failed',
+    'claude-timeout', 'plan-stop', 'first-files-stop']);
+  const helpProblem = state => !!state.fault || stoppedViews.has(viewKey(state));
+
   function renderHelp(state) {
     const current = state.help;
     if (!current?.open) return '';
+    const problem = helpProblem(state);
     const locked = ['sending', 'delivered', 'accepted', 'pending'].includes(current.state);
     const status = current.copied === true ? 'Note copied.' : current.copied === false ?
       'Press Ctrl+C to copy the note.' : helpStates[current.state];
-    return `<h1 id="help-title" tabindex="-1">${current.certificate ? 'Request certificate' : 'Setup needs attention'}</h1>` +
-      text(current.certificate ? 'Request the current insurance certificate from the Financial Brain team.' :
-        'The note includes the Setup and Windows versions and where Setup paused.') +
+    return `<h1 id="help-title" tabindex="-1">${current.certificate ? 'Request certificate' : problem ? 'Setup needs attention' : 'How can we help?'}</h1>` +
+      text(current.certificate ? 'Request the current insurance certificate from the Financial Brain team.' : problem ?
+        'The note includes the Setup and Windows versions and where Setup paused.' :
+        'Send a note to the Financial Brain team. It includes the Setup and Windows versions and the step you are on.') +
       `<form data-form="help" novalidate><p id="help-error" role="alert" tabindex="-1"${current.error ? '' : ' hidden'}>` +
       `${current.error ? 'Enter an email address where we can reply.' : ''}</p>` +
       input('replyTo', 'Where should we reply?', current.replyTo,
@@ -1777,8 +1793,9 @@
   const validAnthropicMemoryKey = value => typeof value === 'string' && value.length >= 20 && value.length <= 2048 &&
     /^sk-ant-[\x21-\x7e]+$/.test(value) && !/^sk-ant-(?:admin|oat)/.test(value);
   const api = { validAnthropicMemoryKey, initial, reduce, render, renderHelp, timing, actionMessage, submission, submissionStatus, viewKey, actor,
-    errorCopy, errorSelectors, helpStates, helpButton, instructionFor, suggestSlug, providerStatus, screenFrame, handoffGuide, workScreen,
-    welcomeFrame, welcomeMore, windowsNextLine, guideCard, guideGroup, waitCard, trustLine, bankLine, checkMark, shortStep };
+    errorCopy, errorSelectors, helpStates, helpButton, helpProblem, instructionFor, suggestSlug, providerStatus, screenFrame, handoffGuide, workScreen,
+    welcomeFrame, welcomeMore, windowsNextLine, guideCard, guideGroup, waitCard, trustLine, bankLine, checkMark, shortStep,
+    finishMark, celebrateTitle, celebrateLine };
   if (typeof module === 'object' && module.exports) module.exports = api;
   if (global.document) global.SetupForms = api;
 })(typeof window === 'object' ? window : globalThis);

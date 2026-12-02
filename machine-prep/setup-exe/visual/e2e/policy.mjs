@@ -65,7 +65,7 @@ export function decide(snapshot, state) {
   // The rehearsal must never consent to resource creation, key entry, a plan
   // purchase or sign-in. Encountering these before the measured handoff fails.
   if (['Create your Brain here?', 'Choose your Cloudflare account', 'Confirm your Cloudflare account', 'Does this account show Paid?',
-    'Check your Cloudflare plan', 'Set up Claude by Anthropic', 'Your Brain is ready'].includes(title))
+    'Check your Cloudflare plan', 'Set up Claude by Anthropic', 'Your Brain is ready', 'Congratulations! Your Brain is ready.'].includes(title))
     return { kind: 'blocked', reason: 'UNEXPECTED_ACCOUNT_OR_POST_AUTH_SCREEN' };
   return { kind: 'wait', reason: 'WAITING_FOR_SCREEN_CHANGE' };
 }

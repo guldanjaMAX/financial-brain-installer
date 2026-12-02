@@ -745,3 +745,83 @@ body:not(:has(.welcome-page)) .layout { padding-block-start: clamp(24px, 5vh - 1
   .model-form .key-actions { flex-direction: column; align-items: stretch; gap: 8px; }
   .model-form .key-actions .quiet { align-self: flex-start; }
 }
+
+/* ===================================================================== */
+/* 18r (founder 12-02 15:49): the welcome is centred and balanced in the  */
+/* window like every other screen: one composed two-part block with equal */
+/* margins, and the trust lines centred under it.                         */
+/* ===================================================================== */
+:root { --welcome-lead: 26rem; --welcome-side: 24rem; --welcome-gap: 64px; }
+.welcome-page .welcome-lead h1, .welcome-page .welcome-lead .welcome-instruction { text-wrap: balance; }
+.welcome-time { text-wrap: balance; }
+/* The approved welcome headline size (the later 18q "#screen h1" rule had shrunk it to 36px). */
+#screen .welcome-page .welcome-lead h1 { font-size: 48px; margin: 0; }
+#screen .welcome-page .screen-content { max-inline-size: none; margin-inline: auto; }
+.welcome-hero { grid-template-columns: minmax(0, var(--welcome-lead)) minmax(0, var(--welcome-side)); justify-content: center;
+  gap: 32px var(--welcome-gap); }
+body:has(.welcome-page) footer { max-inline-size: calc(var(--welcome-lead) + var(--welcome-side) + var(--welcome-gap)); margin-inline: auto; }
+body:has(.welcome-page) .trust { justify-content: center; text-align: center; }
+/* Icons flow with the first line, so a wrapped line stays centred with its icon. */
+body:has(.welcome-page) .trust li { display: block; text-wrap: balance; }
+body:has(.welcome-page) .trust li svg { display: inline-block; vertical-align: -3px; margin: 0 10px 0 0; }
+@media (min-width: 90rem) and (min-height: 56rem) {
+  :root { --welcome-lead: 30rem; --welcome-side: 27rem; --welcome-gap: 88px; }
+  .welcome-hero { grid-template-columns: minmax(0, var(--welcome-lead)) minmax(0, var(--welcome-side)); }
+  #screen .welcome-page .welcome-lead h1 { font-size: 58px; }
+}
+@media (max-width: 61.99rem) {
+  .welcome-hero { grid-template-columns: minmax(0, 1fr); justify-content: stretch; }
+  #screen .welcome-page .screen-content { max-inline-size: var(--col); }
+  body:has(.welcome-page) footer { max-inline-size: var(--col); }
+}
+@media (max-width: 36rem) {
+  body:has(.welcome-page) .trust { align-items: center; }
+  #screen .welcome-page .welcome-lead h1 { font-size: 34px; }
+}
+
+/* 18r (founder 12-02): "for the end of the installer we want to have congratulations."
+   Once the first answer is checked, the finish celebrates: the check draws itself, a calm ring
+   and one short burst of confetti, then everything settles. Decoration only; with reduced motion
+   (or no animation at all) the pieces stay hidden and the finished check is already showing. */
+.done-celebrate { position: relative; inline-size: 72px; block-size: 72px; margin-block-end: 24px; }
+.done-celebrate .done-mark { inline-size: 72px; block-size: 72px; margin: 0; border-radius: 22px; position: relative; z-index: 1;
+  animation: fbr-pop .5s cubic-bezier(.2, 1.4, .4, 1) both; }
+.done-celebrate .done-mark svg { inline-size: 38px; block-size: 38px; }
+.done-celebrate .check-path { stroke-width: 2.2px; stroke-dasharray: 16; stroke-dashoffset: 0; animation: fbr-draw .45s ease-out .3s both; }
+.done-celebrate::after { content: ''; position: absolute; inset: 0; border-radius: 22px; box-shadow: 0 0 0 0 rgba(34, 86, 216, .35);
+  opacity: 0; animation: fbr-ring 1.2s ease-out .35s; }
+.done-confetti { position: absolute; inset-inline-start: 50%; inset-block-start: 50%; inline-size: 0; block-size: 0; }
+.done-confetti i { position: absolute; inset-inline-start: -4px; inset-block-start: -5px; inline-size: 8px; block-size: 10px; border-radius: 2px;
+  background: var(--c, var(--accent)); opacity: 0; animation: fbr-burst 1.5s cubic-bezier(.15, .7, .3, 1) .25s; }
+.done-confetti i:nth-child(1) { --a: -10deg; --d: 58px; --c: #2256d8; }
+.done-confetti i:nth-child(2) { --a: 20deg; --d: 72px; --c: #f5b83d; border-radius: 50%; }
+.done-confetti i:nth-child(3) { --a: 50deg; --d: 61px; --c: #22a06b; }
+.done-confetti i:nth-child(4) { --a: 80deg; --d: 78px; --c: #e86a92; border-radius: 50%; }
+.done-confetti i:nth-child(5) { --a: 110deg; --d: 62px; --c: #7aa2f7; }
+.done-confetti i:nth-child(6) { --a: 140deg; --d: 70px; --c: #f5b83d; }
+.done-confetti i:nth-child(7) { --a: 170deg; --d: 56px; --c: #2256d8; border-radius: 50%; }
+.done-confetti i:nth-child(8) { --a: 200deg; --d: 75px; --c: #22a06b; }
+.done-confetti i:nth-child(9) { --a: 230deg; --d: 61px; --c: #e86a92; }
+.done-confetti i:nth-child(10) { --a: 260deg; --d: 76px; --c: #7aa2f7; border-radius: 50%; }
+.done-confetti i:nth-child(11) { --a: 290deg; --d: 64px; --c: #f5b83d; }
+.done-confetti i:nth-child(12) { --a: 320deg; --d: 73px; --c: #2256d8; }
+@keyframes fbr-pop { from { transform: scale(.6); } }
+@keyframes fbr-draw { from { stroke-dashoffset: 16; } }
+@keyframes fbr-ring { 0% { opacity: 1; box-shadow: 0 0 0 0 rgba(34, 86, 216, .35); } 100% { opacity: 0; box-shadow: 0 0 0 26px rgba(34, 86, 216, 0); } }
+@keyframes fbr-burst {
+  0% { opacity: 1; transform: rotate(var(--a)) translateY(0) rotate(0deg) scale(.4); }
+  60% { opacity: 1; }
+  100% { opacity: 0; transform: rotate(var(--a)) translateY(calc(-1 * var(--d))) rotate(200deg) scale(1); }
+}
+#screen .finish-page.celebrate h1 { text-wrap: balance; }
+#screen .finish-page.celebrate .essential { color: var(--ink); font-size: 20px; font-weight: 600; line-height: 1.45; letter-spacing: -.01em;
+  max-inline-size: 36rem; text-wrap: pretty; }
+@media (max-width: 36rem) {
+  .done-celebrate, .done-celebrate .done-mark { inline-size: 64px; block-size: 64px; }
+  #screen .finish-page.celebrate .essential { font-size: 18px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .done-celebrate .done-mark, .done-celebrate .check-path, .done-celebrate::after { animation: none; }
+  .done-confetti { display: none; }
+}
+@media (forced-colors: active) { .done-confetti { display: none; } }
