@@ -862,6 +862,41 @@
         if (!fields(message, { type: oneOf('bank-open-result'), operation: id, outcome: oneOf('done', 'failed') }) ||
             state.bankRequested !== message.operation) return state;
         return { ...state, bankRequested: null, error: message.outcome === 'failed' ? 'bankOpen' : null };
+      // 18s (founder item 19): Claude on the phone and the web. Setup copies <brain>/mcp, opens Claude's
+      // connector page, and the owner approves on the Brain's own passkey page. Optional, any time on Finish.
+      case 'finish-copy-connector':
+        if (!fields(message, { type: oneOf('finish-copy-connector'), operation: id }) || state.view !== 'finish' || state.pending ||
+            state.proof?.operation !== message.operation || state.openRequested || state.reconnect || state.bankRequested ||
+            state.remote?.copying || state.remote?.opening || state.quickbooks ||
+            (state.remote && state.remote.operation !== message.operation)) return state;
+        return { ...state, remote: { operation: message.operation, copying: true, copied: state.remote?.copied ?? null,
+          opening: false, opened: state.remote?.opened ?? false }, error: null, outbox: message };
+      case 'connector-copy-result':
+        if (!fields(message, { type: oneOf('connector-copy-result'), operation: id, outcome: oneOf('done', 'failed') }) ||
+            !state.remote?.copying || state.remote.operation !== message.operation) return state;
+        return { ...state, remote: { ...state.remote, copying: false, copied: message.outcome === 'done' } };
+      case 'finish-open-claude-connectors':
+        if (!fields(message, { type: oneOf('finish-open-claude-connectors'), operation: id }) || !remoteOpen(state) ||
+            state.remote.operation !== message.operation || state.remote.opening) return state;
+        return { ...state, remote: { ...state.remote, opening: true }, error: null, outbox: message };
+      case 'claude-connectors-open-result':
+        if (!fields(message, { type: oneOf('claude-connectors-open-result'), operation: id, outcome: oneOf('done', 'failed') }) ||
+            !state.remote?.opening || state.remote.operation !== message.operation) return state;
+        return { ...state, remote: { ...state.remote, opening: false, opened: state.remote.opened || message.outcome === 'done' },
+          error: message.outcome === 'failed' ? 'claudeConnectorsOpen' : null };
+      case 'finish-quickbooks':
+        // Page-only QuickBooks directions (18s add-on): open, pick an edition, close. Nothing reaches the host.
+        if (!fields(message, { type: oneOf('finish-quickbooks'), step: oneOf('open', 'desktop', 'online', 'close') })) return state;
+        if (message.step === 'open') return state.view !== 'finish' || state.pending || !state.proof?.operation || state.quickbooks ||
+          state.remote || state.openRequested || state.reconnect || state.bankRequested ? state :
+          { ...state, quickbooks: { operation: state.proof.operation, edition: null }, error: null };
+        if (!state.quickbooks) return state;
+        return message.step === 'close' ? { ...state, quickbooks: null, error: null } :
+          quickbooksOpen(state) ? { ...state, quickbooks: { ...state.quickbooks, edition: message.step } } : state;
+      case 'finish-remote-close':
+        // Page-only: no read of new connector grants exists for Setup, so the owner says when it is done.
+        if (!fields(message, { type: oneOf('finish-remote-close'), outcome: oneOf('connected', 'later') }) || !state.remote) return state;
+        return { ...state, remote: null, remoteDone: state.remoteDone || message.outcome === 'connected', error: null };
       case 'brain-open-result':
         if (!fields(message, { type: oneOf('brain-open-result'), operation: id, outcome: oneOf('done', 'failed') }) ||
             state.view !== 'finish' || state.proof?.kind !== 'finish' || state.finishedConnection ||
@@ -1259,6 +1294,124 @@
       !!state.openRequested || !!state.reconnect || !!state.bankRequested) + `<p class="detail">${escape(bankLine)}</p></div>`;
   }
 
+  // Founder 12-02 item 19 (18s): one guided card for Claude on the phone and the web. The Brain is
+  // already a remote connector at <brain>/mcp. Setup copies that link and opens Claude's connector
+  // page (https://claude.ai/customize/connectors, Claude Help Center 12-02); the owner approves on the
+  // Brain's own passkey page. The Brain lists connected apps only to a signed-in browser, so Setup
+  // cannot see the new grant: the owner confirms with one button instead of Setup waiting.
+  const remoteTitle = 'Connect Claude on your phone and the web';
+  const remoteOfferLine = 'Optional. Ask your Brain from the Claude app, claude.ai and your phone.';
+  const remoteDoneLine = 'Added to Claude. Ask it a question on your phone to try it.';
+  const remoteLine = 'Read-only to start. Works on the Claude app, claude.ai and your phone.';
+  // Claude Help Center (12-02): custom connectors work on every plan; the free plan allows one.
+  const remotePlanLine = 'Works with any Claude plan. The free plan allows one custom connector.';
+  const remoteOpen = state => state.view === 'finish' && !state.pending && !state.fault && !!state.remote &&
+    !!state.proof?.operation && state.remote.operation === state.proof.operation;
+  function remoteAction(state) {
+    if (state.view !== 'finish' || !state.proof?.operation) return '';
+    return '<div class="bank-row remote-row">' + button(remoteTitle, 'finish-remote', 'secondary', 'button',
+      !!state.openRequested || !!state.reconnect || !!state.bankRequested) +
+      `<p class="detail">${state.remoteDone ? `<span class="remote-done">${checkMark}</span>` : ''}${escape(state.remoteDone ? remoteDoneLine : remoteOfferLine)}</p></div>`;
+  }
+  // 18s add-on (founder 12-02): Connect QuickBooks. Direct QuickBooks Desktop is held in this release and
+  // QuickBooks Online connects only to Intuit's sandbox (brain.mjs: "production connection is not available
+  // in this release"), so both editions use reports today. Gmail reads message text but not attachments
+  // (connectors/gmail.mjs, cloud-gmail-reader.js), so reports go to Google Drive, which reads PDF and Excel
+  // on its daily refresh. Page-only: no host message, nothing opened.
+  const quickbooksTitle = 'Connect QuickBooks';
+  const quickbooksOfferLine = 'Bring in your QuickBooks reports, from Desktop or Online.';
+  const quickbooksEditions = Object.freeze({
+    desktop: { title: 'Add your QuickBooks Desktop reports',
+      honest: 'Direct QuickBooks Desktop connection is coming; reports work today.',
+      steps: ['In QuickBooks Desktop, open the company.',
+        'Choose <strong>Reports</strong>, then <strong>Profit &amp; Loss</strong> (then Balance Sheet and General Ledger).',
+        'Choose <strong>File</strong> &gt; <strong>Save as PDF</strong>, or <strong>Excel</strong> &gt; <strong>Create New Worksheet</strong> and save it.'] },
+    // Founder 12-02: Online shows Coming soon, with no connect button.
+    online: { title: 'QuickBooks Online is coming soon', soon: true,
+      line: 'A direct QuickBooks Online connection is coming soon. Until then, you can export reports from QuickBooks Online and upload them to your Google Drive.' }
+  });
+  const quickbooksExample = 'Acme Co - Profit & Loss - Nov 2026';
+  const quickbooksOpen = state => state.view === 'finish' && !state.pending && !state.fault && !!state.quickbooks &&
+    !!state.proof?.operation && state.quickbooks.operation === state.proof.operation;
+  const driveConnected = state => state.proof?.google === 'verified' ||
+    state.sourceStates.some(item => item.sourceId === 'drive' && item.selected);
+  function quickbooksAction(state) {
+    if (state.view !== 'finish' || !state.proof?.operation) return '';
+    return '<div class="bank-row quickbooks-row">' + button(quickbooksTitle, 'finish-quickbooks', 'secondary', 'button',
+      !!state.openRequested || !!state.reconnect || !!state.bankRequested) + `<p class="detail">${escape(quickbooksOfferLine)}</p></div>`;
+  }
+  function quickbooksPage(state) {
+    const edition = quickbooksEditions[state.quickbooks.edition];
+    const top = '<div class="screen-top"><p id="actor" class="actor">Your turn</p>' +
+      `<p class="step-time">Optional${edition && !edition.soon ? ' · About 5 minutes per company' : ''}</p></div>`;
+    let body;
+    if (!edition) {
+      body = `<h1 id="screen-title" tabindex="-1">${escape(quickbooksTitle)}</h1>` +
+        '<p id="screen-instruction" class="essential">Which QuickBooks do you use?</p>' +
+        '<div class="actions quickbooks-choice">' + button('QuickBooks Desktop', 'finish-quickbooks-desktop', 'secondary') +
+        button('QuickBooks Online', 'finish-quickbooks-online', 'secondary') + '</div>' +
+        `<div class="actions">${button('Not now', 'finish-quickbooks-close', 'quiet')}</div>`;
+    } else if (edition.soon) {
+      body = `<h1 id="screen-title" tabindex="-1">${escape(edition.title)}</h1>` +
+        `<p id="screen-instruction" class="essential">${escape(edition.line)}</p>` +
+        '<div class="actions">' + button('Done', 'finish-quickbooks-close', 'primary') +
+        button('I use QuickBooks Desktop', 'finish-quickbooks-desktop', 'quiet') + '</div>';
+    } else {
+      const drive = driveConnected(state);
+      const steps = [...edition.steps,
+        // The Brain reads only the Drive folders chosen at connect time, and the computer folder works without Google.
+        (drive ? 'Save it in that company’s folder in a Google Drive folder your Brain reads, or in the computer folder you loaded.' :
+          'Save it in the computer folder you loaded, or connect Google to use Drive.') +
+          ` Put the company and month in the name, for example “${escape(quickbooksExample)}”.`,
+        'Do this for each company. Your Brain reads them on its next daily refresh.'];
+      body = `<h1 id="screen-title" tabindex="-1">${escape(edition.title)}</h1>` +
+        '<p id="screen-instruction" class="essential">Save your reports where your Brain reads them every day.</p>' +
+        '<section class="guide-card quickbooks-card" aria-label="How to add QuickBooks reports"><div class="guide-main">' +
+        '<h2 class="guide-title">How this works</h2><ol class="guide-steps">' + steps.map((line, index) =>
+          `<li class="${index ? 'next' : 'now'}"${index ? '' : ' aria-current="step"'}><b aria-hidden="true">${index + 1}</b><span>${line}</span></li>`).join('') +
+        `</ol><p class="guide-note">${lockIcon}<span>${escape(edition.honest)}</span></p></div></section>` +
+        '<div class="actions">' + button('Done', 'finish-quickbooks-close', 'primary') +
+        button(state.quickbooks.edition === 'desktop' ? 'I use QuickBooks Online' : 'I use QuickBooks Desktop',
+          state.quickbooks.edition === 'desktop' ? 'finish-quickbooks-online' : 'finish-quickbooks-desktop', 'quiet') + '</div>';
+    }
+    return '<div class="quickbooks-page">' + screenFrame(top + body +
+      '<p id="form-error" class="error" role="alert" tabindex="-1" hidden></p><p id="submission-status" class="detail" role="status"></p>', '') + '</div>';
+  }
+
+  const remoteStatus = state => !remoteOpen(state) ? '' : state.remote.opening ? 'Opening Claude in your browser…' :
+    state.remote.opened ? 'When Claude lists Financial Brain under Connectors, click I’ve connected it.' : '';
+  function remotePage(state) {
+    const remote = state.remote, link = `https://${state.proof.hostname}/mcp`;
+    const at = remote.copied !== true ? 0 : remote.opened ? 2 : 1;
+    const copy = button(remote.copied === false ? 'Copy the link' : 'Copy again', 'finish-remote-copy', 'quiet', 'button', !!remote.copying);
+    const first = remote.copied === true ? `<span>We copied your Brain’s connector link. ${copy}</span>` :
+      remote.copied === false ? `<span>Copy your Brain’s connector link: <span class="remote-link">${escape(link)}</span>${copy}</span>` :
+        `<span>Copying your Brain’s connector link… ${copy}</span>`;
+    const steps = [first,
+      '<span>In Claude, open <strong>Customize</strong> &gt; <strong>Connectors</strong>, click <strong>+ Add</strong> &gt; ' +
+        '<strong>Add custom connector</strong>. Name it Financial Brain, paste the link, click <strong>Add</strong>.</span>',
+      '<span>Approve with your passkey on your Brain’s page.</span>'];
+    const card = '<section class="guide-card remote-card" aria-label="How to connect Claude"><div class="guide-main">' +
+      '<h2 class="guide-title">How this works</h2><ol class="guide-steps">' + steps.map((line, index) =>
+        `<li class="${index < at ? 'done' : index === at ? 'now' : 'next'}"${index === at ? ' aria-current="step"' : ''}>` +
+        `<b aria-hidden="true">${index < at ? checkMark : index + 1}</b>${line}</li>`).join('') + '</ol>' +
+      `<p class="guide-note">${lockIcon}<span>${escape(remoteLine)}</span></p>` +
+      `<p class="detail remote-plan">${escape(remotePlanLine)}</p></div></section>`;
+    const busy = !!remote.opening;
+    const actions = remote.opened ?
+      button('I’ve connected it', 'finish-remote-done', 'primary', 'button') + button('Open Claude again', 'finish-remote-open', 'secondary', 'button', busy) :
+      button('Open Claude connectors', 'finish-remote-open', 'primary', 'button', busy) + button('I’ve connected it', 'finish-remote-done', 'secondary', 'button');
+    const status = remoteStatus(state);
+    const error = state.error ? errorCopy[state.error] : '';
+    return '<div class="remote-page">' + screenFrame('<div class="screen-top"><p id="actor" class="actor">Your turn</p>' +
+      '<p class="step-time">Optional · About 2 minutes</p></div>' +
+      `<h1 id="screen-title" tabindex="-1">${escape(remoteTitle)}</h1>` +
+      '<p id="screen-instruction" class="essential">Add your Brain to Claude once. Then ask it wherever you use Claude.</p>' +
+      `<p id="form-error" class="error" role="alert" tabindex="-1"${error ? '' : ' hidden'}>${escape(error)}</p>` +
+      card + `<div class="actions remote-actions">${actions}${button('Not now', 'finish-remote-later', 'quiet', 'button')}</div>` +
+      `<p id="submission-status" class="detail" role="status">${escape(status)}</p>`, '') + '</div>';
+  }
+
   function installationSummary(proof) {
     const ended = proof.checks === 'timeout';
     const files = {
@@ -1344,6 +1497,7 @@
     'reconnect-claude': 'Claude did not finish connecting. Try Connect Claude again or use Get help.',
     brainOpen: 'Setup could not open your Brain. Check that Windows has a default browser, then try again or use Get help.',
     bankOpen: 'Setup could not open your bank page. Open your Brain and choose Access, then Banks, or try again.',
+    claudeConnectorsOpen: 'Setup could not open Claude. Go to claude.ai, choose Customize, then Connectors, or try again.',
     passkeyOpen: 'Setup could not open the passkey page for your Brain. Try again, or choose Get help.',
     stale: 'This choice has changed. Review the current question.', folder: 'Choose one readable business folder or add files later.',
     name: 'Enter a Brain name of 1–128 characters.', slug: 'Enter a short name using 2–41 lowercase letters, digits or hyphens.',
@@ -1401,6 +1555,15 @@
     if (action === 'provider') return { type: 'provider-open', operation: values.get('operation') };
     if (action === 'finish-open-bank') return state.view === 'finish' && state.proof?.operation ?
       { type: 'finish-open-bank', operation: state.proof.operation } : null;
+    if (action === 'finish-remote' || action === 'finish-remote-copy') return state.view === 'finish' && state.proof?.operation ?
+      { type: 'finish-copy-connector', operation: state.proof.operation } : null;
+    if (action === 'finish-remote-open') return remoteOpen(state) ?
+      { type: 'finish-open-claude-connectors', operation: state.remote.operation } : null;
+    if (action === 'finish-quickbooks') return { type: 'finish-quickbooks', step: 'open' };
+    if (['finish-quickbooks-desktop', 'finish-quickbooks-online', 'finish-quickbooks-close'].includes(action))
+      return state.quickbooks ? { type: 'finish-quickbooks', step: action.slice('finish-quickbooks-'.length) } : null;
+    if (action === 'finish-remote-done' || action === 'finish-remote-later') return state.remote ?
+      { type: 'finish-remote-close', outcome: action === 'finish-remote-done' ? 'connected' : 'later' } : null;
     if (action.startsWith('finish-connect-')) {
       const provider = action.slice('finish-connect-'.length);
       return pendingConnections(state).includes(provider) ? { type: 'finish-reconnect', operation: state.proof.operation, provider } : null;
@@ -1524,6 +1687,9 @@
         '<p id="form-error" class="error" role="alert" tabindex="-1" hidden></p><p id="submission-status" class="detail" role="status"></p>', '') + '</div>';
     }
     if (key === 'setup.welcome' && state.pending && Object.hasOwn(catalogue, key)) return welcomePage(state, catalogue);
+    // 18s: the optional Claude connector card replaces the finish page until the owner closes it.
+    if (key === 'finish' && remoteOpen(state)) return remotePage(state);
+    if (key === 'finish' && quickbooksOpen(state)) return quickbooksPage(state);
     // Honest headline: "ready" only once the first answer is checked.
     // Congratulations only once the first answer is checked (finish-ready always carries it).
     const celebrate = key === 'finish' && !!state.proof?.answerReceipt;
@@ -1587,7 +1753,7 @@
       const operation = `<form data-form="provider"><input type="hidden" name="operation" value="${escape(operations[0].operation)}">` +
         button(screen.action, 'provider', 'primary', 'submit', !!state.openRequested || !!state.reconnect) + '</form>';
       // Finish: one primary (Open my Brain), then the bank page in the same browser, then what is ready.
-      body = key === 'finish' ? '<div class="finish-actions">' + operation + bankAction(state) + '</div>' + body : body + operation;
+      body = key === 'finish' ? '<div class="finish-actions">' + operation + bankAction(state) + remoteAction(state) + quickbooksAction(state) + '</div>' + body : body + operation;
     }
     if (state.operation?.view === 'claude')
       body += `<div class="actions">${button('Continue without it', 'claude-defer', 'quiet')}</div>`;
@@ -1690,6 +1856,7 @@
   });
 
   function submissionStatus(state) {
+    if (remoteOpen(state)) return remoteStatus(state);
     if (state.providerFeedback?.outcome === 'failed') return 'That action did not finish. Try again or copy the link to a browser on this PC.';
     if (state.providerFeedback?.outcome === 'done') return { open: 'Browser launch requested. Finish sign-in there.',
       'copy-link': 'Link copied. Paste it into a browser on this PC.', reopen: 'Browser launch requested again.', cancel: 'Cancellation requested. Waiting for Setup to confirm.' }[state.providerFeedback.action];
@@ -1795,7 +1962,7 @@
   const api = { validAnthropicMemoryKey, initial, reduce, render, renderHelp, timing, actionMessage, submission, submissionStatus, viewKey, actor,
     errorCopy, errorSelectors, helpStates, helpButton, helpProblem, instructionFor, suggestSlug, providerStatus, screenFrame, handoffGuide, workScreen,
     welcomeFrame, welcomeMore, windowsNextLine, guideCard, guideGroup, waitCard, trustLine, bankLine, checkMark, shortStep,
-    finishMark, celebrateTitle, celebrateLine };
+    finishMark, celebrateTitle, celebrateLine, remoteTitle, remoteOfferLine, remoteLine, remotePlanLine, quickbooksTitle, quickbooksOfferLine };
   if (typeof module === 'object' && module.exports) module.exports = api;
   if (global.document) global.SetupForms = api;
 })(typeof window === 'object' ? window : globalThis);

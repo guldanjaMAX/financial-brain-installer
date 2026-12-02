@@ -165,13 +165,19 @@
     const guide = forms?.guideCard?.(event.step, screen.previewPictures, /-wait$/.test(event.step)) ?? '';
     const peek = windowsNext || guide || waitCard ? '' : global.SetupPopupLoops?.markup(event.step, screen.previewPictures) || forms?.handoffGuide(event.step) || '';
     const finish = event.step === 'done' && forms?.checkMark;
-    // The rehearsal finish matches the live one: Open my Brain, Connect your bank and its line, then
+    // The rehearsal finish matches the live one: Open my Brain, Connect your bank and its line, Connect Claude on
+    // your phone and the web, Connect QuickBooks, then
     // what is ready. The engine's done event carries no actions, so these are presentation only
     // (data-preview: a click is ignored in rehearsal; the live finish sends the real messages).
     const finishMarkup = finish ? '<div class="finish-actions">' +
       `<button type="button" class="primary" data-action="provider" data-preview="finish">${escape(shown?.action ?? 'Open my Brain')}</button>` +
       '<div class="bank-row"><button type="button" class="secondary" data-action="finish-open-bank" data-preview="finish">Connect your bank</button>' +
-      `<p class="detail">${escape(forms.bankLine ?? 'Connect your bank now, or any time later from your Brain.')}</p></div></div>` +
+      `<p class="detail">${escape(forms.bankLine ?? 'Connect your bank now, or any time later from your Brain.')}</p></div>` +
+      // 18s: the same optional Claude connector button; in rehearsal it is presentation only.
+      `<div class="bank-row remote-row"><button type="button" class="secondary" data-action="finish-remote" data-preview="finish">${escape(forms.remoteTitle ?? 'Connect Claude on your phone and the web')}</button>` +
+      `<p class="detail">${escape(forms.remoteOfferLine ?? 'Optional. Ask your Brain from the Claude app, claude.ai and your phone.')}</p></div>` +
+      `<div class="bank-row quickbooks-row"><button type="button" class="secondary" data-action="finish-quickbooks" data-preview="finish">${escape(forms.quickbooksTitle ?? 'Connect QuickBooks')}</button>` +
+      `<p class="detail">${escape(forms.quickbooksOfferLine ?? 'Bring in your QuickBooks reports, from Desktop or Online.')}</p></div></div>` +
       '<section class="finish-card" aria-labelledby="finish-ready-title"><h2 id="finish-ready-title">What is ready</h2><ul>' +
       stepsFor(flow).filter(step => event.completed.includes(step.id)).map(step => `<li>✓ ${escape(step.label)}</li>`).join('') +
       '</ul></section>' : '';
@@ -187,7 +193,7 @@
 
   const hostTypes = new Set(['boot', 'event', 'hello-ack', 'prompt', 'consumed', 'lease-ready', 'status', 'heartbeat', 'claude-preparation',
     'provider-feedback', 'operation-open', 'operation-result', 'operations', 'disclosures', 'folder-services', 'folder-result', 'view', 'sources', 'answer-preview', 'finish-ready',
-    'installation-finish', 'creation-restored', 'brain-open-result', 'bank-open-result', 'finish-reconnect-started', 'finish-reconnect-unavailable', 'finish-reconnect-complete', 'creation-timing',
+    'installation-finish', 'creation-restored', 'brain-open-result', 'bank-open-result', 'connector-copy-result', 'claude-connectors-open-result', 'finish-reconnect-started', 'finish-reconnect-unavailable', 'finish-reconnect-complete', 'creation-timing',
     'claude-attempt', 'help-result', 'help-copy-result', 'host-lost', 'prework-offer', 'cloudflare-upgrade-unavailable', 'retry-draft', 'saved-choices-warning', 'saved-progress']);
 
   function flowValid(flow, catalogue) {
@@ -315,12 +321,16 @@
         previous.operations !== state.operations || previous.folderServices !== state.folderServices || previous.claudeAttempt !== state.claudeAttempt ||
         (!state.pending && previous.sourceStates !== state.sourceStates &&
           ['source-status', 'background', 'await-answer', 'finish'].includes(key)) ||
-        (state.pending?.key === 'folder.select' && previous.selectedFolder !== state.selectedFolder);
+        (state.pending?.key === 'folder.select' && previous.selectedFolder !== state.selectedFolder) ||
+        // 18s: the optional Claude connector and QuickBooks steps are sub-pages of the finish.
+        previous.remote !== state.remote || previous.remoteDone !== state.remoteDone || previous.quickbooks !== state.quickbooks;
+      const subpage = value => value.remote ? 'remote' : value.quickbooks ? 'quickbooks-' + (value.quickbooks.edition ?? '') : '';
       if (replace) {
         const catalogue = presentationCatalogue(flow, progress, key);
         screen.innerHTML = present(forms.render(state, catalogue), catalogue[key] ?? catalogue.paused, key);
         displayedTask = progress?.step ?? '';
-        if (!state.help?.open && (changed || previous.pending?.binding !== state.pending?.binding)) focus('screen-title');
+        if (!state.help?.open && (changed || previous.pending?.binding !== state.pending?.binding ||
+          subpage(previous) !== subpage(state))) focus('screen-title');
       }
       display = key;
       const keyVisible = key === 'model.choice' && !state.help?.open && !state.sent && !state.fault;

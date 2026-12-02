@@ -658,6 +658,18 @@ body:not(:has(.welcome-page)) footer { display: none; }
 .bank-row { display: grid; gap: 6px; max-inline-size: 22rem; }
 .bank-row .secondary { min-block-size: 56px; padding: 12px 22px; border-color: var(--line); border-radius: 12px; justify-self: start; }
 .bank-row .detail { font-size: 16px; }
+/* 18s: Claude connector and QuickBooks guided cards (optional steps from the finish screen). */
+.remote-done svg { inline-size: 14px; block-size: 14px; margin-inline-end: 6px; color: var(--accent); vertical-align: -2px; }
+.remote-link { display: block; margin-block-start: 6px; font-weight: 600; word-break: break-all; }
+.remote-card .guide-steps .quiet { display: inline-flex; align-items: center; min-block-size: 44px; margin-block: -10px; margin-inline-start: 6px; font-size: 16px; font-weight: 400; }
+#screen .remote-card .guide-steps .remote-link + .quiet { margin-block: 4px 0; margin-inline-start: 0; }
+.remote-row { max-inline-size: 24rem; }
+.remote-row .secondary { white-space: nowrap; }
+.quickbooks-row { max-inline-size: 20rem; }
+.remote-plan { margin-block-start: 8px; padding-inline-start: 24px; font-size: 16px; }
+.remote-actions, .quickbooks-page .actions { margin-block-start: 24px; }
+.quickbooks-choice .secondary { min-block-size: 56px; padding: 12px 22px; border-radius: 12px; }
+.quickbooks-card .guide-steps .detail { display: block; font-weight: 400; }
 .finish-card { margin-block-start: 28px; max-inline-size: var(--col); border: 1px solid var(--line); border-radius: 18px; padding: 20px 24px; }
 .finish-card h2 { font-size: 18px; margin-block-end: 8px; }
 .finish-card ul { margin: 0; padding: 0; list-style: none; }
@@ -671,7 +683,10 @@ body:not(:has(.welcome-page)) footer { display: none; }
   #screen .finish-page h1 { font-size: 34px; }
   .wait-card, .guide-card, .finish-card { padding: 16px 18px; }
   .finish-actions { flex-direction: column; align-items: stretch; }
-  .finish-actions .primary, .bank-row .secondary { inline-size: 100%; }
+  .finish-actions .primary, .bank-row .secondary, .quickbooks-choice .secondary { inline-size: 100%; }
+  .remote-row .secondary { white-space: normal; }
+  .remote-row, .quickbooks-row { max-inline-size: none; }
+  .remote-card .guide-steps .quiet { margin-inline-start: 0; }
   .bank-row { max-inline-size: none; }
   .prompt-next img { inline-size: 220px; }
 }

@@ -552,6 +552,16 @@ public sealed class VisualHost : Form
                     ControlJson.Require(ControlJson.Id(message["operation"]), "CONTROL_PROVIDER");
                     OpenFinishedBank((string)message["operation"]);
                     break;
+                case "finish-copy-connector":
+                    ControlJson.Fields(message, "type", "operation");
+                    ControlJson.Require(ControlJson.Id(message["operation"]), "CONTROL_PROVIDER");
+                    CopyFinishedConnector((string)message["operation"]);
+                    break;
+                case "finish-open-claude-connectors":
+                    ControlJson.Fields(message, "type", "operation");
+                    ControlJson.Require(ControlJson.Id(message["operation"]), "CONTROL_PROVIDER");
+                    OpenClaudeConnectors((string)message["operation"]);
+                    break;
                 case "finish-reconnect":
                     ControlJson.Fields(message, "type", "operation", "provider");
                     ControlJson.Require(ControlJson.Id(message["operation"]) &&
@@ -687,6 +697,50 @@ public sealed class VisualHost : Form
         catch (InvalidOperationException) { }
         catch (UriFormatException) { }
         Send(new { type = "bank-open-result", operation, outcome = opened ? "done" : "failed" });
+    }
+
+    // Founder 12-02 item 19 (18s): Claude on the phone and the web. The Brain is already a remote
+    // connector at <brain>/mcp. The link is built here from the same bound HTTPS finish address
+    // (never from the page), so the clipboard holds exactly https://<brain>/mcp. Same guards as
+    // OpenFinishedBank. Claude's page is a fixed constant (Claude Help Center, 12-02).
+    private const string ClaudeConnectorsPage = "https://claude.ai/customize/connectors";
+
+    private bool CanUseFinishedAddress(string operation)
+    {
+        return operation == finishOperation && finishAddress != null && !reconnectOpening &&
+            CanReconnect(operation, "passkey") && visiblePrompt == null && visibleOperation == null;
+    }
+
+    private void CopyFinishedConnector(string operation)
+    {
+        if (operation != finishOperation) return;
+        bool copied = false;
+        try {
+            if (CanUseFinishedAddress(operation) && finishAddress.Scheme == Uri.UriSchemeHttps) {
+                var connector = new Uri(finishAddress, "/mcp");
+                if (connector.Scheme == Uri.UriSchemeHttps && connector.IdnHost == finishAddress.IdnHost) {
+                    Clipboard.SetText(connector.AbsoluteUri);
+                    copied = true;
+                }
+            }
+        } catch (System.Runtime.InteropServices.ExternalException) { }
+        catch (InvalidOperationException) { }
+        catch (UriFormatException) { }
+        Send(new { type = "connector-copy-result", operation, outcome = copied ? "done" : "failed" });
+    }
+
+    private void OpenClaudeConnectors(string operation)
+    {
+        if (operation != finishOperation) return;
+        bool opened = false;
+        try {
+            if (CanUseFinishedAddress(operation)) {
+                using (var browser = Process.Start(new ProcessStartInfo(ClaudeConnectorsPage) { UseShellExecute = true })) { }
+                opened = true;
+            }
+        } catch (System.ComponentModel.Win32Exception) { }
+        catch (InvalidOperationException) { }
+        Send(new { type = "claude-connectors-open-result", operation, outcome = opened ? "done" : "failed" });
     }
 
     private async Task ReopenConnection(string operation, string provider)
