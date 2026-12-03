@@ -20,9 +20,22 @@
       }
       if(m?.type==='setup-test-bank-values'&&bank==='entry'&&m.operation===finish?.operation) {
         // This message is never sent to the robot channel, receipt, clipboard or console.
-        const ok=set('bankEnvironment','sandbox')&&set('bankClientId',m.clientId)&&set('bankSecret',m.secret)&&set('bankRegistered',true);
-        m.clientId=m.secret=null;
-        if(ok)bank='filled';else {cleanup();fail('bank-inputs-missing');}
+        // The key boxes render only after Setup leaves its "Preparing your bank settings" progress state,
+        // so wait for them (up to 90 s) instead of failing on the first message.
+        let cid=m.clientId, sec=m.secret; m.clientId=m.secret=null; bank='filling';
+        const started=Date.now();
+        const tryFill=()=>{
+          if(bank!=='filling'){cid=sec=null;return;}
+          if(doc.querySelector('#bankClientId')&&doc.querySelector('#bankSecret')){
+            const ok=set('bankEnvironment','sandbox')&&set('bankClientId',cid)&&set('bankSecret',sec)&&set('bankRegistered',true);
+            cid=sec=null;
+            if(ok)bank='filled';else {cleanup();fail('bank-inputs-missing');}
+            return;
+          }
+          if(typeof api.setTimeout!=='function'||Date.now()-started>90000){cid=sec=null;cleanup();fail('bank-inputs-missing');return;}
+          api.setTimeout(tryFill,500);
+        };
+        tryFill();
       }
       if(m?.type==='bank-keys-result') {
         if(m.outcome==='saved')bank='saved';
