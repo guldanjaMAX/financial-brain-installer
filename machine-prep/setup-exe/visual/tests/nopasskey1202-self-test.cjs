@@ -88,7 +88,7 @@ test('failed enrollment preserves Ready and a fresh click can authorize a fresh 
   const p = page(); start(p); p.send(question);
   assert.equal(p.sent.at(-1).action, 'open', 'first invitation reached');
   p.send(event('finish-reconnect-unavailable'));
-  assert.match(p.get('screen').innerHTML, /Open my Brain/);
+  assert.match(p.get('screen').innerHTML, /See your Brain in the browser/);
   start(p); p.send(question);
   assert.equal(p.sent.filter(m => m.type === 'reply' && m.action === 'open').length, 2);
 });

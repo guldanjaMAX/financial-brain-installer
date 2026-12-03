@@ -104,9 +104,10 @@ test('browser elapsed and internal heartbeat update while YOUR TURN wording stay
   receive({data:{...d.state.boot,flow}});receive({data:wire('hello-ack',{build:'fixture-build',catalog:digest(6),nextSeq:1})});
   clockTick();receive({data:{type:'view',run,key:'google-open',workTick:1}});
   receive({data:wire('operation-open',{seq:1,request,operation,provider:'google',binding,mode:'browser'})});
+  receive({data:{type:'browser-launch',run,operation,request,binding,status:'dispatched'}});
   receive({data:wire('heartbeat',{tick:1})});now=2000;clockTick();
   assert.match(observed.at(-1).liveness,/responding/);
-  assert.equal(get('provider-live').textContent,'Waiting for you to finish in your browser.');
+  assert.equal(get('provider-live').textContent,'Opening Google sign-in in your browser...');
   assert.match(get('provider-elapsed').textContent,/2 sec/);
   now=17000;clockTick();assert.match(observed.at(-1).liveness,/out of date/);
   assert.equal(get('liveness').textContent,'');assert.match(get('provider-elapsed').textContent,/17 sec/);

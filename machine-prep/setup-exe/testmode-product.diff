@@ -1,0 +1,224 @@
+--- a/brain.mjs
++++ b/brain.mjs
+@@ -2,7 +2,7 @@
+ import { withSetupTimings, setupTimingStep } from "./operations/setup-timings.mjs";
+ export { withSetupTimings } from "./operations/setup-timings.mjs";
+ import { setupProxyEnvironment } from "./operations/setup-proxy-environment.mjs";
+-import { verifiedInstallerSession, installerBinding, installerPause, installerErrorCode, installerText, installerChildEnvironment, installerDigest } from "./operations/installer-session.mjs";
++import { verifiedInstallerSession, installerBinding, installerPause, installerErrorCode, installerText, installerChildEnvironment, installerDigest, installerTestAccount } from "./operations/installer-session.mjs";
+ export { createNumberedInstallerSession } from "./operations/installer-session.mjs";
+ import { ensureWorkersDevSubdomain, maskedSubdomainMessage } from "./operations/workers-subdomain.mjs";
+ import { commitMissingDomain, saveMissingDomain } from "./operations/brain-domain-save.mjs";
+@@ -313,6 +313,7 @@
+   checkNode,
+   checkWindowsCredentialProtection,
+   localToolEnvironment,
++  claudeToolEnvironment,
+   persistWindowsClaudePath,
+   run,
+   windowsClaudePathState,
+@@ -32255,13 +32256,32 @@
+ }
+ 
+ export async function cmdSetupInteractive(manifestPath, options = {}) {
++  const session = options.installerSession ? await verifiedInstallerSession(options.installerSession) : null;
++  const account = session ? installerTestAccount(session) : null;
++  if (!account) return cmdSetupInteractiveImpl(manifestPath, options);
++  const environment = Object.freeze({... (options.environment ?? process.env)});
++  const flags = Object.freeze({... (options.flags ?? parseFlags(process.argv.slice(3)))});
++  if (flags["cloudflare-token"] !== undefined || flags["workers-paid-confirmed"] !== undefined ||
++      flags["cloudflare-account-id"] !== undefined && flags["cloudflare-account-id"] !== account) {
++    throw installerPause("INSTALLER_UNSCOPED_APPROVAL");
++  }
++  const {verifyInstallerTestToken} = await import('./operations/installer-session.mjs');
++  await verifyInstallerTestToken({accountId:account, environment, request:options.installerTestRequest});
++  const buffer = Buffer.from(environment.CLOUDFLARE_API_TOKEN, 'ascii');
++  try {
++    return await cloudflareTokenSession.run({buffer, source:'installer-test'}, () =>
++      cmdSetupInteractiveImpl(manifestPath, {...options, environment, flags}, account));
++  } finally { buffer.fill(0); }
++}
++
++async function cmdSetupInteractiveImpl(manifestPath, options = {}, testAccount = null) {
+   const installer = options.installerSession ? await verifiedInstallerSession(options.installerSession) : null;
+   const pin = installer ? installerBinding(options.installerBinding) : null;
+   let authAttempt = installer ? randomBytes(16).toString("hex") : null;
+   const flags = {...(options.flags ?? parseFlags(process.argv.slice(3)))};
+   const askFn = options.askFn ?? ask;
+   const environment = options.environment ?? process.env;
+-  if (installer && (flags["cloudflare-token"] !== undefined || environment.CLOUDFLARE_API_TOKEN || flags["workers-paid-confirmed"] !== undefined)) throw installerPause("INSTALLER_UNSCOPED_APPROVAL");
++  if (installer && (flags["cloudflare-token"] !== undefined || (!testAccount && environment.CLOUDFLARE_API_TOKEN) || flags["workers-paid-confirmed"] !== undefined)) throw installerPause("INSTALLER_UNSCOPED_APPROVAL");
+   if (installer && flags["cloudflare-callback"] !== true) throw installerPause("INSTALLER_CALLBACK_REQUIRED");
+   assertKnownFlags(
+     flags,
+@@ -32283,7 +32303,7 @@
+     ...options.oauthOptions,
+     ...(installer ? {installerSession: installer, installerBinding: pin, authAttempt, approvalMode: "callback"} : {}),
+   };
+-  const forceToken = flags["cloudflare-token"] === true;
++  const forceToken = Boolean(testAccount) || flags["cloudflare-token"] === true;
+   if (flags["cloudflare-token"] && flags["cloudflare-token"] !== true) {
+     die("--cloudflare-token is a recovery switch. Do not put a token after it; the next prompt hides what you type.");
+   }
+@@ -32328,7 +32348,8 @@
+   if (suppliedAccountId && savedAccountId && suppliedAccountId !== String(savedAccountId).toLowerCase()) {
+     die("--cloudflare-account-id does not match the account already bound to this Brain");
+   }
+-  let accountId = savedAccountId || suppliedAccountId;
++  if (testAccount && savedAccountId && savedAccountId !== testAccount) throw installerPause("INSTALLER_ACCOUNT_MISMATCH");
++  let accountId = savedAccountId || suppliedAccountId || testAccount;
+   const interactive = options.interactive ?? Boolean(process.stdin.isTTY && process.stdout.isTTY);
+   const automationToken = !interactive && Boolean(environment.CLOUDFLARE_API_TOKEN);
+   let authProfile = manifest?.infrastructure?.cloudflare?.auth_profile || null;
+@@ -32469,7 +32490,17 @@
+   const setupAction = createSetupControlAction({
+     readCurrentManifest: () => existsSync(target) ? loadManifest(target).m : null,
+     resolveSavedAccount: current => resolveAccount(current),
+-    chooseAccount: () => resolveAccount({ infrastructure: { cloudflare: { account_id: accountId } } }),
++    chooseAccount: async () => {
++      const account = await resolveAccount({ infrastructure: { cloudflare: { account_id: accountId } } });
++      if (testAccount) {
++        const selected = await promptForCloudflareOAuthAccount({accounts:[account]}, {
++          installerSession:installer, installerBinding:pin, authAttempt,
++        });
++        if (selected !== testAccount) throw installerPause("INSTALLER_ACCOUNT_MISMATCH");
++        reviewedSavedAccountId = selected;
++      }
++      return account;
++    },
+     confirmWorkersPaid: authorizeSelectedCreation,
+     ensureSubdomain: selectedAccount => reserveWorkersDevAddress({
+       accountId: selectedAccount.id, request: cf, registrationContext: "setup",
+@@ -33046,7 +33077,7 @@
+       ["doctor"],
+       {
+         stdio: "inherit",
+-        env: localToolEnvironment(environment),
++        env: claudeToolEnvironment(environment),
+         shell: !setupClaudeExecutable && process.platform === "win32",
+         windowsHide: true,
+       },
+--- a/doctor.mjs
++++ b/doctor.mjs
+@@ -250,6 +250,17 @@
+   return clean;
+ }
+ 
++// Test-package-only input, carried by SETUP_TEST's owned engine/Claude processes.
++// Ordinary tools keep localToolEnvironment's credential boundary unchanged.
++export function claudeToolEnvironment(environment = process.env, overrides = {}) {
++  const clean = localToolEnvironment(environment, overrides);
++  if (environment?.BRAIN_SETUP_TEST_AUTH === 'api-key-v1' &&
++      /^sk-ant-[A-Za-z0-9_-]{20,2040}$/.test(environment.ANTHROPIC_API_KEY ?? '')) {
++    clean.ANTHROPIC_API_KEY = environment.ANTHROPIC_API_KEY;
++  }
++  return clean;
++}
++
+ const WINDOWS_CLAUDE_PATH_REPAIR_SCRIPT = [
+   "$claudeBin = [IO.Path]::GetFullPath((Join-Path $env:USERPROFILE '.local\\bin'))",
+   "$userPath = [Environment]::GetEnvironmentVariable('Path', 'User')",
+@@ -739,7 +750,7 @@
+   const command = windowsState?.installed && !windowsState.onPath
+     ? windowsState.executable
+     : "claude";
+-  const environmentForProbe = localToolEnvironment(environment, windowsState?.installed && !windowsState.onPath
++  const environmentForProbe = claudeToolEnvironment(environment, windowsState?.installed && !windowsState.onPath
+     ? { PATH: [windowsState.bin, environment.PATH || environment.Path || ""].filter(Boolean).join(";") }
+     : {});
+   const r = runCommand(command, ["--version"], {
+@@ -748,7 +759,7 @@
+     env: environmentForProbe,
+   });
+   if (r.ok) {
+-    const version = (r.out.trim().split("\n")[0] || "present").slice(0, 40);
++    const version = environmentForProbe.ANTHROPIC_API_KEY ? "present" : (r.out.trim().split("\n")[0] || "present").slice(0, 40);
+     if (windowsState?.installed && !windowsState.onPath) {
+       return check(
+         "Claude Code",
+--- a/operations/installer-session.mjs
++++ b/operations/installer-session.mjs
+@@ -4,6 +4,7 @@
+ import { TextDecoder } from 'node:util';
+ 
+ const sessions = new WeakSet();
++const testAccounts = new WeakMap();
+ const created = new WeakSet();
+ const active = new WeakMap();
+ const ID = /^[a-f0-9]{32}$/;
+@@ -240,9 +241,13 @@
+         stream.on('data',data);stream.on('error',()=>fail('INSTALLER_TRANSPORT_LOST'));stream.on('end',()=>fail('INSTALLER_TRANSPORT_LOST'));stream.on('close',()=>fail('INSTALLER_TRANSPORT_LOST'));
+         const response=receive();handshakeTimer=setTimeout(()=>fail('INSTALLER_HANDSHAKE_TIMEOUT'),10_000);
+         send({v:2,type:'hello',run,build,catalog,producer:'cli'});const frame=await response;clearTimeout(handshakeTimer);
+-        if(!exact(frame,['v','type','run','build','catalog','lease','nextSeq']) || frame.v!==2 || frame.type!=='hello-ack' ||
++        const test = Object.hasOwn(frame, 'testSession');
++        if (test && (!exact(frame.testSession, ['schema','accountId']) || frame.testSession.schema !== 1 || !id(frame.testSession.accountId))) stop('INSTALLER_HANDSHAKE_INVALID');
++        if(!exact(frame,['v','type','run','build','catalog','lease','nextSeq', ...(test ? ['testSession'] : [])]) || frame.v!==2 || frame.type!=='hello-ack' ||
+           frame.run!==run || frame.build!==build || frame.catalog!==catalog || !id(frame.lease) || !integer(frame.nextSeq))stop('INSTALLER_HANDSHAKE_INVALID');
+-        lease=frame.lease;nextSeq=frame.nextSeq;sessions.add(session);return session;
++        lease=frame.lease;nextSeq=frame.nextSeq;sessions.add(session);
++        if (test) testAccounts.set(session, frame.testSession.accountId);
++        return session;
+       } catch(error) {fail(installerErrorCode(error,'INSTALLER_HANDSHAKE_INVALID'));throw failed;}
+     })();
+     return readyPromise;
+@@ -459,4 +464,59 @@
+     !id(base[CONTROL_ENV[1]]) || !/^[\x20-\x7e]{1,80}$/.test(base[CONTROL_ENV[2]]) || !digest(base[CONTROL_ENV[3]]))stop('INSTALLER_CHILD_ENV_INVALID');
+   if (typeof base[CONTROL_ENV[2]] !== "string") stop('INSTALLER_CHILD_ENV_INVALID');
+   return Object.fromEntries([...CONTROL_ENV, ...(provider===undefined?[]:['BRAIN_SETUP_PROVIDER_PIPE'])].map(k=>[k,base[k]]));
++}
++
++// The marker is accepted only from the negotiated control pipe, never options/env.
++export function installerTestAccount(session) {
++  assertVerifiedInstallerSession(session);
++  return testAccounts.get(session) ?? null;
++}
++
++// TEST package only (SETUP_TEST Setup negotiates testSession on the control pipe).
++// No credential persistence. Kept in this module so the package keeps its 1013 files.
++const TEST_ACCOUNT_ID = /^[a-f0-9]{32}$/;
++const deniedTestToken = () => { throw installerPause('INSTALLER_UNSCOPED_APPROVAL'); };
++async function cloudflareRead(route, token) {
++  const response = await fetch('https://api.cloudflare.com/client/v4' + route, {
++    method:'GET', redirect:'error', signal:AbortSignal.timeout(30_000),
++    headers:{Authorization:'Bearer ' + token},
++  });
++  if (!response.ok) deniedTestToken();
++  const body = await response.json();
++  if (body?.success !== true) deniedTestToken();
++  return body.result;
++}
++export async function verifyInstallerTestToken({ accountId, environment, request = cloudflareRead }) {
++  try {
++    const token = environment?.CLOUDFLARE_API_TOKEN;
++    if (!TEST_ACCOUNT_ID.test(accountId ?? '') || environment?.CLOUDFLARE_ACCOUNT_ID !== accountId ||
++        typeof token !== 'string' || !/^[A-Za-z0-9_-]{20,2048}$/.test(token)) deniedTestToken();
++    // The pinned doctor also supports this endpoint: an active account-owned
++    // token is bound by Cloudflare to the account in the URL. Prefer it; no
++    // global token-management permission is needed for the runner credential.
++    let accountOwned = false;
++    try {
++      const verified = await request(`/accounts/${accountId}/tokens/verify`, token);
++      accountOwned = verified?.status === 'active' && TEST_ACCOUNT_ID.test(verified?.id ?? '');
++    } catch { /* A user-owned token can instead prove its explicit policies. */ }
++    if (!accountOwned) {
++      const verified = await request('/user/tokens/verify', token);
++      if (verified?.status !== 'active' || !TEST_ACCOUNT_ID.test(verified?.id ?? '')) deniedTestToken();
++      // Status/visibility alone do not prove a user-owned token's scope. If the token can read its
++      // own policies, every policy must allow exactly the test account. If it cannot (Cloudflare 9109:
++      // no "API Tokens Read"; the read throws or returns no result), the exact GET /accounts check
++      // below bounds every account-scoped permission to the test account (founder decision 12-02).
++      let detail = null;
++      try { detail = await request('/user/tokens/' + verified.id, token); } catch { detail = null; }
++      if (detail != null && (detail.id !== verified.id || !Array.isArray(detail.policies) || !detail.policies.length ||
++          detail.policies.some(policy => policy?.effect !== 'allow' || !policy.resources ||
++            Object.keys(policy.resources).length !== 1 ||
++            policy.resources['com.cloudflare.api.account.' + accountId] !== '*'))) deniedTestToken();
++    }
++    const accounts = await request('/accounts', token);
++    if (!Array.isArray(accounts) || accounts.length !== 1 || accounts[0]?.id !== accountId) deniedTestToken();
++    installerText(accounts[0].name);
++    if (accounts[0].name.includes(token)) deniedTestToken();
++    return Object.freeze({id:accountId, name:accounts[0].name});
++  } catch { deniedTestToken(); } // Provider errors may contain credentials; never forward them.
+ }

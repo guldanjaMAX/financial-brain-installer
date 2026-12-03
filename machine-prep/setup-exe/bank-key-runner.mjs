@@ -1,0 +1,113 @@
+// Secret input crosses only bounded stdin. argv contains trusted paths and the
+// checked Finish hostname. No shell, clipboard reader, browser or secret file.
+import {readFileSync, lstatSync} from 'node:fs';
+import {pathToFileURL} from 'node:url';
+export function validPair(value) {
+  const token = text => typeof text === 'string' && text.trim().length > 0 &&
+    text.trim().length <= 256 && /^[\x21-\x7e]+$/.test(text.trim());
+  return value && Object.keys(value).sort().join(',') === 'clientId,environment,registered,secret' &&
+    token(value.clientId) && token(value.secret) && value.clientId.trim() !== value.secret.trim() &&
+    ['sandbox','production'].includes(value.environment) && value.registered === true;
+}
+export async function readInput(input) {
+  let chunks = [], size = 0, buffer;
+  try {
+    for await (const chunk of input) {
+      const bytes = Buffer.from(chunk); if (Buffer.isBuffer(chunk)) chunk.fill(0);
+      chunks.push(bytes); size += bytes.length;
+      if (size > 2048) throw Error('BANK_INPUT_INVALID');
+    }
+    buffer = Buffer.concat(chunks);
+    let value;
+    try { value = JSON.parse(buffer.toString('utf8')); } catch { throw Error('BANK_INPUT_INVALID'); }
+    if (!validPair(value)) throw Error('BANK_INPUT_INVALID');
+    return value;
+  } finally { buffer?.fill(0); chunks.forEach(chunk => chunk.fill(0)); chunks = null; }
+}
+const result = outcome => ({outcome});
+export async function saveBankKeys(product, manifest, expectedHost, input, progress = () => {}) {
+  let originalBytes, stagedBytes, changed = false, phase = 'prepare';
+  try {
+    if (!validPair(input)) return result('invalid');
+    const stat = lstatSync(manifest);
+    if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1) return result('unavailable');
+    originalBytes = readFileSync(manifest);
+    const original = JSON.parse(originalBytes.toString('utf8'));
+    const domain = String(original.brain?.domain || '');
+    const address = new URL(domain.includes('://') ? domain : 'https://' + domain);
+    if (address.protocol !== 'https:' || address.host !== expectedHost || address.username || address.password || address.port ||
+        address.pathname !== '/' || address.search || address.hash) return result('unavailable');
+    const prior = original.corpora?.bank_feed || {};
+    if (prior.provider && prior.provider !== 'plaid' || ['api_base','link_sdk_url','link_global'].some(name => Object.hasOwn(prior,name))) return result('provider-conflict');
+    if (prior.enabled === true && (prior.environment ?? 'sandbox') !== input.environment) return result('environment-conflict');
+    if (prior.registered_redirect_uris !== undefined && !Array.isArray(prior.registered_redirect_uris)) return result('unavailable');
+    const redirect = new URL('/app/connect/bank',address).href;
+    const next = structuredClone(original);
+    next.corpora ??= {};
+    next.corpora.bank_feed = {...prior,enabled:true,provider:'plaid',environment:input.environment,
+      registered_redirect_uris:[...new Set([...(prior.registered_redirect_uris || []),redirect])]};
+    changed = JSON.stringify(next) !== JSON.stringify(original);
+    // Use exactly the manifest-bound control session and product deploy/custody
+    // functions. No ambient token lookup, CLI dispatch or interactive fallback.
+    return await product.withManifestCloudflareControl(manifest, async () => {
+      if (changed) {
+        phase = 'manifest'; progress('configuring');
+        product.writeManifestAtomically(manifest,next,{backupLabel:'setup-bank',expectedOriginalBytes:originalBytes});
+        stagedBytes = readFileSync(manifest);
+      }
+      // Always redeploy, even on retry: a previous upload may have stopped at
+      // any point. Deploy alone creates/verifies the independent wrapping key.
+      phase = 'deploy'; progress('deploying');
+      try { await product.cmdDeploy(manifest,{nextSteps:false}); }
+      catch {
+        if (changed) {
+          try {
+            product.writeManifestAtomically(manifest,original,{backupLabel:'setup-bank-rollback',expectedOriginalBytes:stagedBytes});
+          } catch { return result('deploy-uncertain'); }
+        }
+        return result('deploy-failed');
+      }
+      phase = 'save'; progress('saving');
+      let values = [input.clientId.trim(),input.secret.trim()];
+      input.clientId = input.secret = null;
+      try {
+        // The existing hidden-input seam feeds the SAME validation, name
+        // inventory, wrapping-key prerequisite, PUTs and readback as the CLI.
+        const saved = await product.cmdConnectBank(manifest,{'replace-keys':true},{
+          open:false,readSecret:async () => {
+            if (!values.length) throw Error('BANK_INPUT_EXHAUSTED');
+            return values.shift();
+          },
+        });
+        if (saved?.provider !== 'plaid' || saved?.secrets_written?.length !== 2 ||
+            !['BANK_FEED_CLIENT_ID','BANK_FEED_SECRET'].every(name => saved.secrets_written.includes(name))) return result('save-failed');
+        return result('saved');
+      } catch (error) {
+        return result(error?.code === 'INVALID_API_KEYS' ||
+          /^Plaid rejected this client_id and secret for the (sandbox|production) environment\./.test(String(error?.message || '')) ? 'invalid-keys' : 'save-failed');
+      } finally { values.fill(null); values = null; }
+    },{interactive:false,command:'connect'});
+  } catch { return result(phase === 'save' ? 'save-failed' : 'unavailable'); }
+  finally {
+    if (input) input.clientId = input.secret = null;
+    originalBytes?.fill(0); stagedBytes?.fill(0);
+  }
+}
+async function main() {
+  // Silence before product import. Only fixed progress/result codes cross back
+  // to the host; arbitrary product/provider output cannot reach logs or help.
+  const output = process.stdout.write.bind(process.stdout);
+  console.log = console.info = console.warn = console.error = () => {};
+  process.stdout.write = process.stderr.write = () => true;
+  let input, phase = 'input';
+  try {
+    input = await readInput(process.stdin);
+    phase = 'runtime';
+    const product = await import(pathToFileURL(process.argv[2]).href);
+    const receipt = await saveBankKeys(product,process.argv[3],process.argv[4],input,
+      stage => output(JSON.stringify({stage}) + '\n'));
+    output(JSON.stringify(receipt) + '\n');
+  } catch { output(JSON.stringify(result(phase === 'input' ? 'invalid' : 'unavailable')) + '\n'); }
+  finally { if (input) input.clientId = input.secret = null; }
+}
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await main();

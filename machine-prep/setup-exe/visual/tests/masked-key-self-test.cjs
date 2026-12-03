@@ -47,16 +47,18 @@ function page() {
   return { get, sent, snapshots, states, submit, receive, listeners };
 }
 
-test('masked screen is one guided card with one primary, a hidden paste fallback and a visible deferral', () => {
+test('masked key screen puts opening before paste and keeps clipboard and deferral', () => {
   const p = page(), html = p.get('screen').innerHTML;
   assert.match(html, /type="password"[^>]*autocomplete="off"[^>]*spellcheck="false"/);
-  assert.match(html, /Or paste your key here/);
+  assert.match(html, /Paste your key here/);
   assert.match(html, /Setup stores your key safely in your own Cloudflare account/);
   assert.match(html, /It is never saved on this computer or sent to Financial Brain/);
   assert.match(html, /class="guide-card key-card/);
-  assert.match(html, /href="https:\/\/platform\.claude\.com\/settings\/keys"[^>]*>Open the key page</);
+  assert.match(html, /data-action="model-open"[^>]*>Open Anthropic to get your key</);
   assert.match(html, /Use the key I copied/);
-  assert.equal((html.match(/class="primary"/g) ?? []).length, 1, 'one primary action');
+  assert.equal((html.match(/class="primary"/g) ?? []).length, 1, 'one paste action');
+  assert.match(html,/id="anthropic-use-button"[^>]*disabled/,'paste action starts disabled');
+  assert.ok(html.indexOf('Open Anthropic')<html.indexOf('Paste your key here'),'two steps in order');
   assert.match(html, /data-action="skip"[^>]*>Use the Private built-in model</);
   // QA 12-02 (items 8/10): no collapsed disclosures and no developer words on this screen.
   assert.doesNotMatch(html, /<details|<summary/);

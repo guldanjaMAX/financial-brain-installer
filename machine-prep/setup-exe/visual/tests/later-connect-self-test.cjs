@@ -74,7 +74,7 @@ for (const provider of ['google', 'claude']) {
     assert.equal(get('journey-count').textContent, '1 of 3 steps done', 'new child sequence accepted without erasing completed preparation');
     assert.doesNotMatch(get('screen').innerHTML, /Checking your saved setup steps/);
     receive({ data: frame('finish-reconnect-unavailable') });
-    assert.match(get('screen').innerHTML, /Open my Brain/);
+    assert.match(get('screen').innerHTML, /See your Brain in the browser/);
   });
 }
 test('both finish providers enter the dedicated finished engine before any numbered flow', () => {
@@ -82,7 +82,7 @@ test('both finish providers enter the dedicated finished engine before any numbe
   assert.ok(source.includes('Invoke-FinishedSetupFlow'), 'real shipped finished dispatch reached');
   assert.match(source, /Invoke-FinishedSetupFlow[^\n]*-ConnectGoogle:/);
   assert.doesNotMatch(source, /elseif \(\$env:BRAIN_SETUP_RECONNECT -ceq 'google'\)/);
-  assert.match(source, /@\('claude','google','passkey'\)/, 'failure never writes a setup stop note');
+  assert.match(source, /@\('claude','google','passkey','daily'\)/, 'failure never writes a setup stop note');
 });
 test('native deliberate pause reaches calm recovery instead of unexpected failure', () => {
   const source = read('source/setup-exe/NativeRecovery.cs');

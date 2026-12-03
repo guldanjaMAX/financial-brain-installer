@@ -37,6 +37,18 @@ internal sealed class ProcessIdentity
             basic.Pid.ToInt64() != pid) throw new InvalidDataException("CONTROL_PEER");
         return new ProcessIdentity(pid, created, checked((int)basic.Parent.ToInt64()));
     }
+    // True only when this exact process has ended, or ends within the wait. A PID
+    // reused by another process means this one is gone. Any unreadable state is false.
+    internal bool ExitedWithin(uint milliseconds)
+    {
+        using (SafeFileHandle process = OpenProcess(0x101000, false, Pid)) {
+            if (process.IsInvalid) return Marshal.GetLastWin32Error() == 87;
+            long created, exited, kernel, user;
+            if (!GetProcessTimes(process.DangerousGetHandle(), out created, out exited, out kernel, out user)) return false;
+            if (created != Created) return true;
+            return WaitForSingleObject(process, milliseconds) == 0;
+        }
+    }
     internal void StopOwned()
     {
         // Hold one handle across identity verification, termination and exit.
@@ -788,9 +800,22 @@ internal sealed class SetupBroker : IDisposable
             if (owner != null) {
                 bool lost;
                 lock (gate) lost = active == owner && next == null && !completed;
-                if (lost) Pause("control-lost", error is InvalidDataException || error is DecoderFallbackException);
+                bool malformed = error is InvalidDataException || error is DecoderFallbackException;
+                string reason = lost ? LostReason(owner, malformed) : null;
+                // The exit check can wait up to 2 s; the lease must still be this owner's.
+                if (lost) lock (gate) lost = active == owner && next == null && !completed;
+                if (lost) Pause(reason, malformed);
             }
         }
+    }
+
+    // A product CLI that ended (its own error, or killed) closes its pipe end. That is
+    // an exited helper, not a lost control channel. Malformed frames stay control-lost.
+    private static string LostReason(Lease owner, bool malformed)
+    {
+        if (malformed || owner.Producer.Role != "cli") return "control-lost";
+        try { return owner.Producer.Identity.ExitedWithin(2000) ? "engine-exited" : "control-lost"; }
+        catch { return "control-lost"; }
     }
 
     private async Task<Dictionary<string, object>> InitialFrame(NamedPipeServerStream pipe)
@@ -1139,6 +1164,17 @@ internal sealed class SetupBroker : IDisposable
                     break;
                 case "installation-finish": {
                     var finishFields = new Dictionary<string, object>(payload, StringComparer.Ordinal);
+                    if (payload.ContainsKey("daily")) {
+                        var daily = ControlJson.Object(payload["daily"]);
+                        ControlJson.Fields(daily, "state", "nextRun");
+                        DateTimeOffset next;
+                        bool on = ControlJson.Enum(daily["state"], "on");
+                        ControlJson.Require(ControlJson.Enum(daily["state"], "on", "attention", "paused") &&
+                            (on ? daily["nextRun"] is string && DateTimeOffset.TryParseExact((string)daily["nextRun"],
+                                "yyyy-MM-dd'T'HH:mm:ss.fff'Z'", System.Globalization.CultureInfo.InvariantCulture,
+                                System.Globalization.DateTimeStyles.AssumeUniversal, out next) : daily["nextRun"] == null), "CONTROL_JOURNEY");
+                        finishFields.Remove("daily");
+                    }
                     if (payload.ContainsKey("checks") || payload.ContainsKey("fileCount")) {
                         ControlJson.Require(payload.ContainsKey("checks") && payload.ContainsKey("fileCount") &&
                             ControlJson.Enum(payload["checks"], "checking", "done", "waiting", "timeout") &&

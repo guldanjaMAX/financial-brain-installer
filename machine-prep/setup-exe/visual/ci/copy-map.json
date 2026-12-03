@@ -751,6 +751,14 @@
       "destination": "machine-prep/setup-exe/visual/tests/engine-exit-self-test.ps1"
     },
     {
+      "source": "machine-prep/setup-exe/visual/tests/ctrllost1202-self-test.cjs",
+      "destination": "machine-prep/setup-exe/visual/tests/ctrllost1202-self-test.cjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/ctrllost1202-native-self-test.ps1",
+      "destination": "machine-prep/setup-exe/visual/tests/ctrllost1202-native-self-test.ps1"
+    },
+    {
       "source": "machine-prep/setup-exe/visual/tests/finish-claude-self-test.cjs",
       "destination": "machine-prep/setup-exe/visual/tests/finish-claude-self-test.cjs"
     },
@@ -1165,6 +1173,94 @@
     {
       "source": "machine-prep/setup-exe/visual/tests/commonjs-self-test.cjs",
       "destination": "machine-prep/setup-exe/visual/tests/commonjs-self-test.cjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/browseropen1203-self-test.cjs",
+      "destination": "machine-prep/setup-exe/visual/tests/browseropen1203-self-test.cjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/browseropen1203-native-self-test.ps1",
+      "destination": "machine-prep/setup-exe/visual/tests/browseropen1203-native-self-test.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/fixtures/browseropen1203-native.cs",
+      "destination": "machine-prep/setup-exe/visual/tests/fixtures/browseropen1203-native.cs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/finishto1203-self-test.cjs",
+      "destination": "machine-prep/setup-exe/visual/tests/finishto1203-self-test.cjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/source/setup-exe/SetupBankKeys.cs",
+      "destination": "machine-prep/setup-exe/visual/source/setup-exe/SetupBankKeys.cs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/source/setup-exe/bank-key-runner.mjs",
+      "destination": "machine-prep/setup-exe/visual/source/setup-exe/bank-key-runner.mjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/bank-keys-self-test.cjs",
+      "destination": "machine-prep/setup-exe/visual/tests/bank-keys-self-test.cjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/bank-keys-runner.test.mjs",
+      "destination": "machine-prep/setup-exe/visual/tests/bank-keys-runner.test.mjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/bank-keys-page-self-test.cjs",
+      "destination": "machine-prep/setup-exe/visual/tests/bank-keys-page-self-test.cjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/bank-keys-native-self-test.ps1",
+      "destination": "machine-prep/setup-exe/visual/tests/bank-keys-native-self-test.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/runtime-package-pin.json",
+      "destination": "machine-prep/setup-exe/runtime-package-pin.json"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/runtime-pin-self-test.cjs",
+      "destination": "machine-prep/setup-exe/visual/tests/runtime-pin-self-test.cjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/runtime-pin-native-self-test.ps1",
+      "destination": "machine-prep/setup-exe/visual/tests/runtime-pin-native-self-test.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/INTEGRATION-NOTES.md",
+      "destination": "machine-prep/setup-exe/INTEGRATION-NOTES.md"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/browseropen2-self-test.cjs",
+      "destination": "machine-prep/setup-exe/visual/tests/browseropen2-self-test.cjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/browseropen2-copy-native-self-test.ps1",
+      "destination": "machine-prep/setup-exe/visual/tests/browseropen2-copy-native-self-test.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/fixtures/browseropen2-copy-native.cs",
+      "destination": "machine-prep/setup-exe/visual/tests/fixtures/browseropen2-copy-native.cs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/dailyfolder2-self-test.cjs",
+      "destination": "machine-prep/setup-exe/visual/tests/dailyfolder2-self-test.cjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/dailyfolder2-native-self-test.ps1",
+      "destination": "machine-prep/setup-exe/visual/tests/dailyfolder2-native-self-test.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/fixtures/dailyfolder2-native.cs",
+      "destination": "machine-prep/setup-exe/visual/tests/fixtures/dailyfolder2-native.cs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/finishui1203-self-test.cjs",
+      "destination": "machine-prep/setup-exe/visual/tests/finishui1203-self-test.cjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/wave2-integration-self-test.cjs",
+      "destination": "machine-prep/setup-exe/visual/tests/wave2-integration-self-test.cjs"
     }
   ]
 }

@@ -42,7 +42,7 @@ test('Open remains correlated after a cold resume loses the deferred display fla
 });
 test('Finish explains direct opening in the default browser', () => {
   const html = forms.render(finished(), flow.solo);
-  assert.match(html, /Open my Brain/);
+  assert.match(html, /See your Brain in the browser/);
   assert.match(html, /default browser/);
   assert.doesNotMatch(html, /Set up your passkey to open/);
 });
@@ -99,7 +99,7 @@ test('the production page receives completion and permits another checked Open',
   click(); assert.equal(sent.at(-1).type, 'provider-open');
   receive({ data: event('finish-reconnect-started') });
   receive({ data: event('finish-reconnect-complete') });
-  assert.match(get('screen').innerHTML, /Open my Brain/);
+  assert.match(get('screen').innerHTML, /See your Brain in the browser/);
   const count = sent.filter(m => m.type === 'provider-open').length;
   click(); assert.equal(sent.filter(m => m.type === 'provider-open').length, count + 1);
 });
@@ -119,7 +119,7 @@ test('the legacy enrollment helper still opens only after its verified exit', ()
   const host = fs.readFileSync(path.join(root, 'source/setup-exe/VisualHost.cs'), 'utf8');
   const engine = host.slice(host.indexOf('private async Task StartEngine('), host.indexOf('private async Task<string> RunEngineAttempt'));
   assert.match(engine, /reconnect == "passkey" && failure == null && !recovering/);
-  assert.ok(engine.indexOf('failure = await RunEngineAttempt') < engine.indexOf('OpenFinishedAddress();'), 'checked child completes before legacy navigation');
+  assert.ok(engine.indexOf('failure = await RunEngineAttempt') < engine.indexOf('OpenFinishedAddressAsync()'), 'checked child completes before legacy navigation');
   assert.match(engine, /finish-reconnect-complete/);
 });
 test('finished entry reuses receipt-bound enrollment and never reruns creation or answers for Open', () => {
@@ -144,7 +144,7 @@ test('changed Finish copy retains the authored 16px floor and wrapping at phone 
   assert.doesNotMatch(forms.render(finished(), flow.solo), /style=|<table|<pre|nowrap/);
 });
 
-// Execute the unchanged package's real enrollment page script in a VM. fetch
+// Execute the package's real enrollment page script in a VM. fetch
 // and authenticator calls are local adapters; no browser or endpoint is used.
 async function ceremony({ cancel = false, invalid = false } = {}) {
   const product = process.env.FINISH_PRODUCT_ROOT || path.resolve(root, '../../../product');
@@ -155,8 +155,8 @@ async function ceremony({ cancel = false, invalid = false } = {}) {
   const html = await response.text();
   const script = html.match(/<script nonce="[^"]+">([\s\S]+?)<\/script>/)?.[1];
   assert.ok(script, 'reached the shipped ceremony script');
-  const nodes = new Map(['address', 'status', 'continue'].map(key => [key, {
-    disabled: true, hidden: false, textContent: '', addEventListener(_, handler) { this.click = handler; }
+  const nodes = new Map(['address', 'status', 'continue', 'page-title'].map(key => [key, {
+    disabled: true, hidden: false, textContent: '', dataset: {}, addEventListener(_, handler) { this.click = handler; }
   }]));
   const calls = []; let creates = 0, gets = 0, replaced = 0;
   const bytes = Uint8Array.from([1, 2, 3]).buffer;
@@ -203,6 +203,7 @@ test('the existing enrollment page requires create, sign-out, and a separate ver
   assert.deepEqual(page.counts(), { creates: 1, gets: 0, replaced: 1 });
   await button.click();
   assert.equal(button.hidden, true);
+  assert.equal(page.nodes.get('status').dataset.success,'true');
   assert.deepEqual(page.counts(), { creates: 1, gets: 1, replaced: 1 });
   assert.deepEqual(page.calls, ['/api/app/signout', '/auth/register/options', '/auth/register/verify',
     '/api/app/signout', '/auth/login/options', '/auth/login/verify', '/api/app/signout']);
@@ -213,6 +214,7 @@ test('cancelling the actual device ceremony reaches approval and never claims su
   assert.deepEqual(page.calls, ['/api/app/signout', '/auth/register/options']);
   assert.equal(page.nodes.get('continue').disabled, false);
   assert.match(page.nodes.get('status').textContent, /did not finish/);
+  assert.notEqual(page.nodes.get('status').dataset.success,'true');
 });
 test('an enrollment page without its private invitation offers no bypass', async () => {
   const page = await ceremony({ invalid: true });

@@ -10,6 +10,14 @@ $env:HOME=Join-Path $Root ('home-engine-gate-'+[Guid]::NewGuid().ToString('N'))
 $null=New-Item -ItemType Directory -Path $env:HOME
 $env:USERPROFILE=$env:HOME; $env:LOCALAPPDATA=$env:HOME; $env:APPDATA=$env:HOME
 $env:TEMP=$env:HOME; $env:TMP=$env:HOME; $env:BRAIN_NO_WRANGLER_LOGIN='1'
+& node --test (Join-Path $Root 'tests/browseropen2-self-test.cjs') (Join-Path $Root 'tests/finishui1203-self-test.cjs') (Join-Path $Root 'tests/wave2-integration-self-test.cjs')
+if ($LASTEXITCODE -ne 0) { throw 'WAVE2_UI_SUITE_FAILED' }
+& (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $Root 'tests/browseropen2-copy-native-self-test.ps1') -Root $Root
+if ($LASTEXITCODE -ne 0) { throw 'BROWSEROPEN2_COPY_NATIVE_SUITE_FAILED' }
+& node --test (Join-Path $Root 'tests/dailyfolder2-self-test.cjs')
+if ($LASTEXITCODE -ne 0) { throw 'DAILYFOLDER_NODE_SUITE_FAILED' }
+& (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $Root 'tests/dailyfolder2-native-self-test.ps1') -Root $Root -Output (Join-Path $Root ('home-dailyfolder2-'+[Guid]::NewGuid().ToString('N')))
+if ($LASTEXITCODE -ne 0) { throw 'DAILYFOLDER_NATIVE_SUITE_FAILED' }
 & (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $Root 'tests/speedf3-native-self-test.ps1') -Root $Root -Output (Join-Path $Root ('home-speedf3-'+[Guid]::NewGuid().ToString('N')))
 if ($LASTEXITCODE -ne 0) { throw 'SPEEDF3_NATIVE_SUITE_FAILED' }
 & (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $Root 'tests/speedf4-native-self-test.ps1') -Root $Root -Kit (Join-Path $Root 'tests/fixtures/engine') -Output (Join-Path $Root ('home-speedf4-'+[Guid]::NewGuid().ToString('N')))
@@ -49,6 +57,8 @@ if ($LASTEXITCODE -ne 0) { throw 'STORAGE_STOPS_SUITE_FAILED' }
 if ($LASTEXITCODE -ne 0) { throw 'FINISH_REFRESH_SUITE_FAILED' }
 & (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $Root 'tests/relaunch-choices-native-self-test.ps1') -Root $Root -Output (Join-Path $Root ('home-relaunch-choices-'+[Guid]::NewGuid().ToString('N')))
 if ($LASTEXITCODE -ne 0) { throw 'RELAUNCH_CHOICES_SUITE_FAILED' }
+& (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $Root 'tests/bank-keys-native-self-test.ps1') -Root $Root -Output (Join-Path $Root ('home-bank-keys-'+[Guid]::NewGuid().ToString('N')))
+if ($LASTEXITCODE -ne 0) { throw 'BANK_KEYS_NATIVE_SUITE_FAILED' }
 & (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $Root 'tests/masked-key-native-self-test.ps1') -Root $Root -Output (Join-Path $Root ('home-masked-key-'+[Guid]::NewGuid().ToString('N')))
 if ($LASTEXITCODE -ne 0) { throw 'MASKED_KEY_SUITE_FAILED' }
 & (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $Root 'tests/creation-timing-native-self-test.ps1') -Root $Root
@@ -61,6 +71,8 @@ if ($LASTEXITCODE -ne 0) { throw 'VISUALFIT_NATIVE_SUITE_FAILED' }
 if ($LASTEXITCODE -ne 0) { throw 'UXPOLISH1201_NATIVE_SUITE_FAILED' }
 & (Join-Path $Root 'tests/engine-source-self-test.ps1') -Root $Root
 if (-not $?) { throw 'ENGINE_SOURCE_SUITE_FAILED' }
+& (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $Root 'tests/runtime-pin-native-self-test.ps1') -Root $Root -Output (Join-Path $Root ('home-runtime-pin-'+[Guid]::NewGuid().ToString('N')))
+if ($LASTEXITCODE -ne 0) { throw 'RUNTIME_PIN_NATIVE_SUITE_FAILED' }
 & (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $Root 'tests/createdone-self-test.ps1') -Root $Root -Kit (Join-Path $Root 'tests/fixtures/engine') -Output (Join-Path $Root ('home-createdone-'+[Guid]::NewGuid().ToString('N')))
 if ($LASTEXITCODE -ne 0) { throw 'CREATEDONE_SUITE_FAILED' }
 & (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $Root 'tests/resume-sources-self-test.ps1') -Root $Root -Kit (Join-Path $Root 'tests/fixtures/engine') -Output (Join-Path $Root ('home-resume-sources-'+[Guid]::NewGuid().ToString('N')))

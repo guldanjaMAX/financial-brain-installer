@@ -38,6 +38,10 @@
   const sourceId = value => typeof value === 'string' && Object.hasOwn(sources, value);
   const fields = (value, checks) => exact(value, ...Object.keys(checks)) &&
     Object.entries(checks).every(([key, check]) => check(value[key]));
+  const dailyProof = value => fields(value, {state: oneOf('on', 'attention', 'paused'),
+    nextRun: nullable(value => matches(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/, value) &&
+      Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value)}) &&
+    (value.state === 'on' ? value.nextRun !== null : value.nextRun === null);
   function snapshot(value) {
     if (value === null || typeof value !== 'object') return value;
     return Object.freeze(Array.isArray(value) ? value.map(snapshot) :
@@ -85,20 +89,20 @@
     preparation: [['tools', 'Add the setup tools'], ['kit', 'Get your setup files'], ['doctor', 'Check everything works together']],
     creation: [['cloudflare', 'Connect your Cloudflare account'], ['create', 'Build your Brain'], ['smoke', 'Check your Brain answers']],
     connections: [['google', 'Connect Google'], ['claude', 'Connect Claude']],
-    files: [['sources', 'Load your approved records'], ['answer', 'Check a first answer']],
+    files: [['files-ready', 'Getting ready'], ['sources', 'Reading your first files'], ['files-search', 'Making them searchable'], ['answer', 'Checking a first answer']],
     // QA 12-02 (item 5): the answers and resume waits get the same live checklist. Their current row is
     // pinned (screen.nowTask) because no engine mark reports it; rows still tick only from reported marks.
-    answers: [['create', 'Build your Brain'], ['model', 'Connect Claude to write your answers'], ['answer', 'Check a first answer']],
+    answers: [['create', 'Build your Brain'], ['model', 'Connect Claude to write your answers'], ['answer', 'Checking a first answer']],
     resume: [['resume', 'Check the steps you already finished'], ['continue', 'Pick up at the right step']]
   });
   const timingLabels = Object.freeze({
-    verify: 'Checking account access', storage: 'Creating storage', d1: 'Creating your records storage',
+    verify: 'Checking account access', storage: 'Creating storage', d1: 'Creating your file storage',
     r2: 'Creating file storage', vectorize: 'Creating search storage', 'vectorize-metadata': 'Preparing search filters',
-    migrations: 'Preparing your records storage', migration: 'Updating your records storage', deployment: 'Starting your Brain',
+    migrations: 'Preparing your file storage', migration: 'Updating your file storage', deployment: 'Starting your Brain',
     'worker-build': 'Packing your Brain', 'worker-upload': 'Uploading your Brain',
     'index-schedule': 'Scheduling search updates', secrets: 'Saving your Brain’s private keys', 'secret-write': 'Saving private keys on your Brain', readiness: 'Checking readiness',
     'worker-inventory': 'Checking for an earlier Brain', 'writer-pause': 'Waiting for a safe moment to save',
-    'first-files-load': 'Loading first files', 'first-index': 'Making first records searchable'
+    'first-files-load': 'Reading your first files', 'first-index': 'Making them searchable'
   });
   function timingReceipt(value) {
     return fields(value, { schema: value => value === 1, attempt: value => matches(/^[a-f0-9]{16}$/, value),
@@ -169,11 +173,11 @@
   const checkMark = '<svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path class="check-path" d="M3.5 8.4l3 3 6-6.4" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/></svg>';
   // 18r (founder 12-02): the finish is a real celebration once the first answer is checked.
   // Decoration only: hidden from screen readers, no text, no assets; still when motion is reduced.
-  const celebrateTitle = 'Congratulations! Your Brain is ready.';
-  const celebrateLine = 'Your private financial Brain is set up and its first answer is checked. Open it and ask your first question.';
+  const celebrateTitle = "You're ready. Your Brain is set up and tested.";
+  const celebrateLine = "Here's what Setup checked, how to use your Brain, and what comes next.";
   const finishMark = celebrate => celebrate ?
     `<div class="done-celebrate" aria-hidden="true"><span class="done-confetti">${'<i></i>'.repeat(12)}</span>` +
-      `<div class="done-mark">${checkMark}</div></div>` : `<div class="done-mark" aria-hidden="true">${checkMark}</div>`;
+      `<div class="done-mark">${checkMark}</div></div>` : '<div class="finish-pending-mark" aria-hidden="true"></div>';
   const waitBars = '<span class="wait-bars" aria-hidden="true"><i></i><i></i><i></i></span>';
   const awayLine = 'You can step away. Setup keeps going and shows your next step here.';
   const stayLine = 'Stay close. This part is usually quick.';
@@ -193,7 +197,7 @@
       // Display only: this row grants no tool, doctor, connection or journey completion.
       tasks = [['claude-preparation', label], ...tasks];
     }
-    const isDone = key => marks.includes(key) || key === 'claude-preparation' &&
+    const isDone = key => key === 'files-ready' ? (state.engineWork?.step === 'sources' || marks.includes('sources')) : key === 'files-search' ? marks.includes('sources') : marks.includes(key) || key === 'claude-preparation' &&
       (marks.includes('tools') || state.claudePreparation === 'ready');
     const pinned = screen.nowTask && tasks?.some(([key]) => key === screen.nowTask) && !isDone(screen.nowTask) ? screen.nowTask : null;
     const current = pinned ?? tasks?.find(([key]) => !isDone(key) && key !== 'claude-preparation')?.[0] ?? null;
@@ -280,15 +284,15 @@
       claudePreparation: null,
       collection: null, retryDraft: null, folderServices: [], folderRequest: null, selectedFolder: null, approvedChoices: null, approvedReview: null,
       account: null, paid: null, resumeCreationApproval: null, cloudflareIssue: null, openRequested: null, operation: null, proof: null, reconnect: null,
-      finishedConnection: null, restoredCreation: null,
+      finishedConnection: null, restoredCreation: null, bank: null,
       sourceStates: [], disclosures: [], operations: [], help: null, helpHistory: [], assisted: false,
-      verifiedAnswer: null, passkeyDeferred: false, modelState: null, claudeAttempt: null, claudeActionSent: false, claudeSignedIn: false, providerFeedback: null, prework: null, preworkBusy: null
+      verifiedAnswer: null, passkeyDeferred: false, modelState: null, claudeAttempt: null, claudeActionSent: false, claudeSignedIn: false, providerFeedback: null, browserLaunch: null, prework: null, preworkBusy: null
     };
   }
 
   function pause(state, reason = 'protocol') {
     return { ...state, fault: reason, pending: null, sent: false, lease: null, nextSeq: null,
-      submitted: null, folderRequest: null, openRequested: null, operation: null, proof: null, error: null };
+      submitted: null, folderRequest: null, openRequested: null, operation: null, proof: null, browserLaunch: null, error: null };
   }
 
   const finishedPasskeyPrompt = state => state.pending?.key === 'passkey.start' &&
@@ -586,6 +590,15 @@
         if (message.entries.some(item => hasDisclosure(state, item.digest) && getDisclosure(state, item.digest) !== item.text)) return pause(state);
         return { ...state, disclosures: [...state.disclosures, ...snapshot(message.entries.filter(item => !hasDisclosure(state, item.digest)))] };
       }
+      case 'browser-launch': {
+        if (!fields(message, { type: oneOf('browser-launch'), run: id, operation: id, request: id, binding: digest,
+          status: oneOf('opening', 'dispatched', 'failed') })) return pause(state);
+        const active = state.operation;
+        if (!active || active.mode !== 'browser' || active.operation !== message.operation ||
+            active.request !== message.request || active.binding !== message.binding) return state;
+        return { ...state, browserLaunch: { status: message.status,
+          startedAt: state.browserLaunch?.startedAt ?? state.stageTick ?? state.now } };
+      }
       case 'provider-feedback': {
         if (!fields(message, { type: oneOf('provider-feedback'), run: id, operation: id, request: id, binding: digest,
           action: oneOf('open', 'copy-link', 'reopen', 'cancel'), outcome: oneOf('done', 'failed') })) return pause(state);
@@ -647,6 +660,7 @@
         if (!fields(message, { type: oneOf('installation-finish'), run: id, hostname, operation: id,
           files: oneOf('skipped', 'empty', 'indexed', 'loading', 'partial', 'unconfirmed'),
           connection: oneOf('verified', 'loading'), answerReceipt: nullable(id),
+          ...(Object.hasOwn(message, 'daily') ? { daily: dailyProof } : {}),
           ...(Object.hasOwn(message, 'checks') || Object.hasOwn(message, 'fileCount') ? {
             checks: oneOf('checking', 'done', 'waiting', 'timeout'), fileCount: nullable(tick) } : {}),
           ...(Object.hasOwn(message, 'google') ? { google: oneOf('verified', 'pending') } : {}),
@@ -705,7 +719,7 @@
         message.mode !== registered.mode) return pause(state);
       if (state.pending || state.operation || state.nextSeq !== message.seq) return pause(state);
       if (registered.view === 'plan' && !state.account) return pause(state);
-      return { ...state, nextSeq: null, openRequested: registered.view === 'claude' ? state.openRequested : null, providerFeedback: null, operation: { ...message, view: registered.view,
+      return { ...state, nextSeq: null, openRequested: registered.view === 'claude' ? state.openRequested : null, providerFeedback: null, browserLaunch: null, operation: { ...message, view: registered.view,
         accountId: state.account?.accountId, authAttempt: state.account?.authAttempt }, stageTick: state.now,
         ...(registered.view === 'cloudflare' ? { account: null, paid: null, cloudflareIssue: null } : {}),
         ...(registered.view === 'plan' ? { paid: null } : {}) };
@@ -716,7 +730,7 @@
     if (!active || active.request !== message.request || active.operation !== message.operation || active.binding !== message.binding) return state;
     const verified = message.result === 'verified';
     const signedIn = verified && active.view === 'claude';
-    const returned = { ...state, operation: null, openRequested: null, providerFeedback: null, lastSeq: active.seq, stageTick: state.now,
+    const returned = { ...state, operation: null, openRequested: null, providerFeedback: null, browserLaunch: null, lastSeq: active.seq, stageTick: state.now,
       view: signedIn ? 'claude-signed-in' : active.view === 'claude' ? 'working' : verified ? 'foreground-return' : 'provider-paused', reason: message.reason,
       claudeAttempt: null, claudeActionSent: false, claudeSignedIn: active.view === 'claude' ? signedIn : state.claudeSignedIn,
       cloudflareIssue: active.view === 'cloudflare' && !verified ?
@@ -765,7 +779,7 @@
     }
   }
 
-  function reduce(state = initial(), message) {
+  function reduceCore(state = initial(), message) {
     if (state.outbox) state = { ...state, outbox: null };
     if (!message || typeof message.type !== 'string') return pause(state);
     if (message.type === 'boot') {
@@ -776,6 +790,8 @@
     if (message.type === 'clock' && fields(message, { type: oneOf('clock'), now: tick })) {
       return state.now !== null && message.now <= state.now ? state :
         { ...state, now: message.now, stageTick: state.stageTick ?? message.now,
+          browserLaunch: state.browserLaunch && state.browserLaunch.startedAt === null ?
+            { ...state.browserLaunch, startedAt: message.now } : state.browserLaunch,
           engineWork: state.engineWork && state.engineWork.startedAt === null ?
             { ...state.engineWork, startedAt: message.now } : state.engineWork };
     }
@@ -784,7 +800,7 @@
     // A failed optional connection restores the previously checked installation.
     // Correlate before the fault guard so a lost child channel cannot erase Finish.
     if (['finish-reconnect-unavailable', 'finish-reconnect-complete'].includes(message.type) && state.finishedConnection &&
-        fields(message, { type: oneOf('finish-reconnect-unavailable', 'finish-reconnect-complete'), operation: id, provider: oneOf('claude', 'google', 'passkey') }) &&
+        fields(message, { type: oneOf('finish-reconnect-unavailable', 'finish-reconnect-complete'), operation: id, provider: oneOf('claude', 'google', 'passkey', 'daily') }) &&
         message.operation === state.finishedConnection.proof.operation && message.provider === state.finishedConnection.provider &&
         (message.type !== 'finish-reconnect-complete' || (message.provider === 'passkey' && !state.finishedConnection.returning))) {
       return restoreFinish(state, { complete: message.type === 'finish-reconnect-complete' });
@@ -845,7 +861,7 @@
           requestFolder(state, message.request, message.revision, message.service) : state;
       }
       case 'host-lost': return pause(state, 'lost');
-      case 'provider-feedback': case 'operations': case 'claude-attempt': case 'disclosures': case 'folder-services': case 'folder-result': case 'view': case 'sources': case 'answer-preview': case 'finish-ready': case 'installation-finish': case 'creation-restored':
+      case 'browser-launch': case 'provider-feedback': case 'operations': case 'claude-attempt': case 'disclosures': case 'folder-services': case 'folder-result': case 'view': case 'sources': case 'answer-preview': case 'finish-ready': case 'installation-finish': case 'creation-restored':
         return hostPresentation(state, message);
       case 'provider-control':
         if (!fields(message, { type: oneOf('provider-control'), operation: id, request: id, binding: digest,
@@ -858,16 +874,42 @@
             state.operation?.view !== 'claude' || state.operation.operation !== message.operation || state.claudeActionSent ||
             state.claudeAttempt?.actionId !== message.actionId || claudeAction(state) !== message.action) return state;
         return { ...state, claudeActionSent: true, outbox: message };
+      case 'finish-start':
+      case 'finish-onboarding':
+        // Local guidance only. Opening an app or checking a service remains host-owned.
+        if (!fields(message, { type: oneOf('finish-start', 'finish-onboarding') }) ||
+            !finishIdle(state)) return state;
+        return { ...state, [message.type === 'finish-start' ? 'finishUse' : 'finishOnboarding']: true };
       case 'finish-open-bank':
         if (!fields(message, { type: oneOf('finish-open-bank'), operation: id }) || state.view !== 'finish' || state.pending ||
-            state.proof?.operation !== message.operation || state.openRequested || state.reconnect || state.bankRequested) return state;
-        return { ...state, bankRequested: message.operation, error: null, outbox: message };
+            state.proof?.operation !== message.operation || state.openRequested || state.reconnect || state.bank || state.remote || state.quickbooks) return state;
+        return { ...state, bank: {stage:'loading'}, bankRequested: message.operation, error: null, outbox: message };
+      case 'bank-keys-ready':
+        if (!fields(message, {type:oneOf('bank-keys-ready'),operation:id,environment:oneOf('sandbox','production'),environmentLocked:bool,registered:bool}) ||
+            state.bank?.stage !== 'loading' || state.bankRequested !== message.operation) return state;
+        return {...state,bank:{stage:'entry',environment:message.environment,environmentLocked:message.environmentLocked,registered:message.registered}};
+      case 'bank-keys-save':
+        if (!fields(message, {type:oneOf('bank-keys-save'),operation:id,environment:oneOf('sandbox','production'),registered:bool}) ||
+            state.bank?.stage !== 'entry' || state.help?.open || state.fault || state.bankRequested !== message.operation || !message.registered ||
+            (state.bank.environmentLocked && state.bank.environment !== message.environment)) return state;
+        return {...state,bank:{...state.bank,stage:'saving',environment:message.environment,registered:true,error:null},outbox:message};
+      case 'bank-keys-progress':
+        if (!fields(message,{type:oneOf('bank-keys-progress'),operation:id,stage:oneOf('configuring','deploying','saving')}) ||
+            state.bank?.stage !== 'saving' || state.bankRequested !== message.operation) return state;
+        return {...state,bank:{...state.bank,progress:message.stage}};
+      case 'bank-keys-result': {
+        if (!fields(message,{type:oneOf('bank-keys-result'),operation:id,outcome:oneOf('saved','invalid','invalid-keys','unavailable','provider-conflict',
+          'environment-conflict','deploy-failed','deploy-uncertain','save-failed','interrupted')}) ||
+            !['saving','loading'].includes(state.bank?.stage) || state.bankRequested !== message.operation) return state;
+        return {...state,bank:{...state.bank,stage:message.outcome === 'saved' ? 'saved' : state.bank.environment && ['invalid','invalid-keys','deploy-failed','save-failed'].includes(message.outcome) ? 'entry' : 'stopped',environmentLocked:state.bank.environmentLocked || ['invalid-keys','save-failed'].includes(message.outcome),error:message.outcome === 'saved' ? null : message.outcome}};
+      }
+      case 'bank-keys-later':
+        if (!fields(message,{type:oneOf('bank-keys-later'),operation:id}) || !state.bank || state.bank.stage === 'saving' || state.bankRequested !== message.operation) return state;
+        return {...state,bank:null,bankRequested:null,error:null,outbox:message};
       case 'bank-open-result':
         if (!fields(message, { type: oneOf('bank-open-result'), operation: id, outcome: oneOf('done', 'failed') }) ||
-            state.bankRequested !== message.operation) return state;
-        return { ...state, bankRequested: null, error: message.outcome === 'failed' ? 'bankOpen' : null };
-      // 18s (founder item 19): Claude on the phone and the web. Setup copies <brain>/mcp, opens Claude's
-      // connector page, and the owner approves on the Brain's own passkey page. Optional, any time on Finish.
+            state.bankRequested !== message.operation || state.bank?.stage !== 'saved') return state;
+        return { ...state, bank:{...state.bank,opened:message.outcome === 'done'}, error: message.outcome === 'failed' ? 'bankOpen' : null };
       case 'finish-copy-connector':
         if (!fields(message, { type: oneOf('finish-copy-connector'), operation: id }) || state.view !== 'finish' || state.pending ||
             state.proof?.operation !== message.operation || state.openRequested || state.reconnect || state.bankRequested ||
@@ -900,7 +942,8 @@
       case 'finish-remote-close':
         // Page-only: no read of new connector grants exists for Setup, so the owner says when it is done.
         if (!fields(message, { type: oneOf('finish-remote-close'), outcome: oneOf('connected', 'later') }) || !state.remote) return state;
-        return { ...state, remote: null, remoteDone: state.remoteDone || message.outcome === 'connected', error: null };
+        return { ...state, remote: null, remoteDone: state.remoteDone || message.outcome === 'connected',
+          remoteDoneOperation: message.outcome === 'connected' ? state.remote.operation : state.remoteDoneOperation, error: null };
       case 'brain-open-result':
         if (!fields(message, { type: oneOf('brain-open-result'), operation: id, outcome: oneOf('done', 'failed') }) ||
             state.view !== 'finish' || state.proof?.kind !== 'finish' || state.finishedConnection ||
@@ -918,18 +961,18 @@
       case 'finish-reconnect-started':
       case 'finish-reconnect-unavailable':
         if (!fields(message, { type: oneOf('finish-reconnect', 'finish-reconnect-started', 'finish-reconnect-unavailable'),
-          operation: id, provider: oneOf('claude', 'google', 'passkey'),
+          operation: id, provider: oneOf('claude', 'google', 'passkey', 'daily'),
           ...(message.type === 'finish-reconnect-started' && message.provider === 'passkey' && Object.hasOwn(message, 'openApproved') ?
             { openApproved: yes } : {}) }) || state.proof?.operation !== message.operation ||
           !(message.provider === 'passkey' ? state.view === 'finish' && state.openRequested === message.operation :
-            pendingConnections(state).includes(message.provider))) return state;
+            message.provider === 'daily' ? state.view === 'finish' : pendingConnections(state).includes(message.provider))) return state;
         if (message.type === 'finish-reconnect') return state.reconnect ? state :
           { ...state, reconnect: message.provider, error: null, outbox: message };
         if (state.reconnect !== message.provider) return state;
         if (message.type === 'finish-reconnect-unavailable') return { ...state, reconnect: null, openRequested: null,
           error: message.provider === 'passkey' ? 'passkeyOpen' : 'reconnect-' + message.provider };
-        return { ...state, view: message.provider === 'claude' ? 'connect-claude' : message.provider === 'google' ? 'google-open' : 'resume-review',
-          finishedConnection: ['claude', 'google', 'passkey'].includes(message.provider) ? {
+        return { ...state, view: message.provider === 'claude' ? 'connect-claude' : message.provider === 'google' ? 'google-open' : message.provider === 'daily' ? 'finish-wait' : 'resume-review',
+          finishedConnection: ['claude', 'google', 'passkey', 'daily'].includes(message.provider) ? {
             provider: message.provider, ...(message.openApproved === true ? { openApproved: true } : {}),
             proof: state.proof, operations: state.operations, sourceStates: state.sourceStates,
             verifiedAnswer: state.verifiedAnswer, workDone: state.workDone
@@ -984,7 +1027,7 @@
     const copy = actions.includes('hello-check') ? helloCopy[state.prework.hello] : actions.includes('workers-upgrade') ?
       'Setup cannot verify billing with this sign-in. Workers Paid has a minimum $5 USD per month, plus additional usage charges. Open the selected account and confirm Paid shows Current plan before answering the question above. A website plan is separate.' :
       actions.includes('claude-plans') ? 'Already subscribed? Review Claude account, then Settings and Billing. Use your supported subscription or team access, then finish Claude sign-in and the required tool check here. Setup cannot verify your subscription from a browser visit. Console credits for the optional Brain answer model are separate. Review plans only if needed, then return to Setup.' :
-      actions.includes('google-create') ? 'Use the Google account that holds your records. A new account will not contain your existing mail or files. Review two-step sign-in in Google security. Workspace restrictions may need your administrator. Finish privately, then return to Setup and continue the original sign-in and access review.' :
+      actions.includes('google-create') ? 'Use the Google account that holds your files and email. A new account will not contain your existing mail or files. Review two-step sign-in in Google security. Workspace restrictions may need your administrator. Finish privately, then return to Setup and continue the original sign-in and access review.' :
       'You can create this account now. Verify your email before setting up two-step sign-in in Cloudflare security. Finish privately in the provider page, then return to Setup and continue the original sign-in. Account creation alone does not grant access.';
     const result = state.preworkBusy ? 'Waiting for this check or page to open.' : state.prework.result === 'open-failed' ?
       'Setup could not open that page. Try again or get help.' : state.prework.result === 'opened' ?
@@ -1095,18 +1138,138 @@
       (peek ? `<div class="handoff-visual">${peek}</div>` : '') + '</section>';
   }
 
+  // One presentation for provider operations and direct browser links. Launching is
+  // never proof of sign-in; only the existing operation result may show Done.
+  const browserKinds = Object.freeze({
+    passkey: ["your Brain's sign-in page", 'Create your passkey, then test signing in.'],
+    google: ['Google sign-in', 'Choose your account and approve the requested access.'],
+    claude: ['Claude sign-in', 'Sign in and choose Authorize if asked.'],
+    cloudflare: ['Cloudflare sign-in', 'Sign in and choose Authorize.'],
+    plan: ['your Cloudflare plan page', 'Check that Workers Paid is your current plan.'],
+    model: ['Anthropic', 'Create a key, give it any name and copy it.'],
+    brain: ['your Brain', 'Sign in with your passkey.'],
+    bank: ['your bank connection page', 'Choose your bank and follow its sign-in steps.'],
+    billing: ['Anthropic billing', 'Check your credits or add credit to your account.'],
+    pricing: ['Anthropic pricing', 'Review the current API prices.'],
+    spend: ['Anthropic spending limits', 'Set the monthly limit you want.'],
+    dashboard: ['Cloudflare', 'Sign in to your Cloudflare account.'],
+    remote: ['Claude settings', 'Open Plugins, then Connectors and add your Brain.']
+  });
+  function browserStep(state) {
+    if (state.fault) return null;
+    if (state.browserStep) return state.browserStep;
+    const op = state.operation;
+    if (!op || op.mode !== 'browser' || op.view === 'finish') return null;
+    if (op.view === 'claude' && (state.claudeAttempt ? state.claudeAttempt.step !== 'browser' : !state.openRequested)) return null;
+    return { kind: op.view, startedAt: state.browserLaunch?.startedAt ?? state.stageTick, operation: true };
+  }
+  const browserHandoff = state => !!browserStep(state);
+  function browserFallback(state) {
+    const step = browserStep(state);
+    return !!step && (state.browserLaunch?.status === 'failed' || step.failed ||
+      state.now !== null && step.startedAt !== null && state.now - step.startedAt >= 10000);
+  }
   function providerStatus(state) {
-    if (!state.operation) return '';
-    return 'Waiting for you to finish in your browser.';
+    const step = browserStep(state);
+    return step ? 'Opening ' + (browserKinds[step.kind]?.[0] || 'the page') + ' in your browser...' :
+      state.operation ? 'Waiting for you to finish in your browser.' : '';
+  }
+  function providerWait(state) {
+    const step = browserStep(state);
+    if (!step) return '';
+    const op = state.operation, fallback = browserFallback(state);
+    const native = !state.browserStep && !!op && op.mode === 'browser' && op.view !== 'finish';
+    // Cloudflare's Wrangler-owned launch supplies no URI to Setup. Do not enable
+    // a Copy link control that cannot copy a sign-in URL.
+    const available = native ? !!state.browserLaunch : !!state.browserStep?.copyKind;
+    const opening = native && (!state.browserLaunch || state.browserLaunch.status === 'opening');
+    const controls = native ? button('Open browser again', 'reopen', 'secondary', 'button', opening) +
+      button('Copy link', 'copy-link', 'quiet', 'button', !available) + button('Cancel this step', 'cancel', 'quiet') :
+      (available ? button('Copy link', 'browser-copy', 'secondary', 'button') : '') +
+      button(step.kind === 'model' ? 'I have my key' : 'Back to Setup', 'browser-return', 'quiet', 'button');
+    return '<section class="provider-wait" aria-label="Browser opening status">' +
+      (fallback ? '<h2>Still opening...</h2><p>If nothing appears, <strong>Open it yourself</strong>.</p>' +
+        (!available ? '<p>The sign-in link is not available to Setup yet. Keep Setup open and check your browser. If nothing appears, use Get help or cancel this step and try again.</p>' :
+          '<p>Copy the link and paste it into your browser on this computer. Keep Setup open.</p>') : '') +
+      '<div class="actions">' + controls + '</div>' +
+      (step.copied === true ? '<p role="status">Link copied. Paste it into your browser on this computer.</p>' : step.copied === false ? '<p role="status">Setup could not copy the link. Go back and try Copy again.</p>' : '') + '</section>';
+  }
+  function browserWaitPage(state) {
+    const step = browserStep(state), info = browserKinds[step.kind] || ['the page', 'Finish the step on that page.'];
+    return '<div class="browser-wait-page">' + screenFrame('<div class="screen-top"><p class="actor">Opening your browser</p></div>' +
+      '<span class="recovery-spinner browser-spinner" aria-hidden="true"></span>' +
+      '<h1 id="screen-title" tabindex="-1">' + escape(providerStatus(state)) + '</h1>' +
+      '<p id="screen-instruction" class="essential">This can take up to 30 seconds the first time.</p>' +
+      '<p class="browser-next">When the page opens, ' + escape(info[1].charAt(0).toLowerCase() + info[1].slice(1)) + ' Then come back here.</p>' +
+      '<p id="provider-live" role="status" aria-live="polite" class="sr-only">'+escape(providerStatus(state))+'</p>' +
+      (step.kind === 'plan' && state.account ? text('Check that the browser shows this same account, '+state.account.label+', and its Workers Paid plan.','form-support') : '') +
+      (state.error ? text(errorCopy[state.error] || 'Setup could not open your browser. Copy the link or go back and try again.','error') : '') +
+      providerWait(state) + (state.operation?.view === 'claude' && claudeAction(state) ? '<div class="actions">'+button(claudeAction(state) === 'closed' ? 'I closed the browser' : 'Try again', 'claude-'+claudeAction(state), 'quiet', 'button', state.claudeActionSent)+'</div>' : '') + '<p id="form-error" class="error" role="alert" hidden></p>' +
+      '<p id="submission-status" class="detail" role="status">'+escape(submissionStatus(state))+'</p>', '') + '</div>';
   }
 
-  function providerWait(state) {
-    if (!state.operation || state.operation.mode !== 'browser') return '';
-    return `<section class="provider-wait" aria-label="Browser sign-in status">` +
-      // Item 7: browser hand-offs are short (about 2 minutes), so no elapsed timer here; Get help keeps the timing.
-      `<p id="provider-live" role="status" aria-live="polite">${escape(providerStatus(state))}</p>` +
-      `<div class="actions">${button('Open browser again', 'reopen', 'secondary')}${button('Copy link', 'copy-link', 'quiet')}${button('Cancel this step', 'cancel', 'quiet')}</div>` +
-      '</section>';
+  function reduce(state = initial(), message) {
+    // Direct-link waits do not change approval/credential state or fabricate a result.
+    if (message?.type === 'help-browser') {
+      if (!fields(message,{type:oneOf('help-browser'),run:id,linkId:id,kind:oneOf('billing','pricing','spend','dashboard','model'),status:oneOf('opening','dispatched','failed')}) ||
+          message.run !== state.boot?.run || state.fault) return state;
+      if (message.status !== 'opening' && state.browserStep?.linkId !== message.linkId) return state;
+      return {...state,outbox:null,browserStep:message.status === 'opening' ? {kind:message.kind,copyKind:'help',linkId:message.linkId,startedAt:state.now} :
+        {...state.browserStep,failed:message.status === 'failed'}};
+    }
+    if (message?.type === 'help-browser-copy') {
+      return fields(message,{type:oneOf('help-browser-copy'),linkId:id}) && state.browserStep?.copyKind === 'help' && message.linkId === state.browserStep.linkId ?
+        {...state,outbox:message} : {...state,outbox:null};
+    }
+    if (message?.type === 'help-browser-copy-result') {
+      return fields(message,{type:oneOf('help-browser-copy-result'),linkId:id,outcome:oneOf('done','failed')}) && state.browserStep?.copyKind === 'help' && message.linkId === state.browserStep.linkId ?
+        {...state,outbox:null,browserStep:{...state.browserStep,copied:message.outcome === 'done'}} : state;
+    }
+    if (message?.type === 'external-browser') {
+      if (state.fault || state.help?.open || state.pending?.key !== 'model.choice' || message.kind !== 'model') return state;
+      if (state.browserStep?.kind === 'model') return {...state,outbox:null};
+      return {...state, browserStep:{kind:'model', copyKind:'model', startedAt:state.now}, outbox:{type:'setup-browser-open',kind:'model',request:state.pending.request}};
+    }
+    if (message?.type === 'browser-return') return {...state, browserStep:null, outbox:null};
+    if (message?.type === 'setup-browser-copy') {
+      const step=browserStep(state);
+      if (!step?.copyKind || message.kind !== step.copyKind || message.operation !== (state.proof?.operation ?? null) ||
+          message.request !== (state.pending?.request ?? null)) return {...state,outbox:null};
+      return {...state,outbox:message};
+    }
+    if (message?.type === 'setup-browser-result' || message?.type === 'setup-browser-copy-result') {
+      const step=state.browserStep;
+      if (!fields(message,{type:oneOf('setup-browser-result','setup-browser-copy-result'),kind:oneOf('model','bank','brain','remote','plan'),
+          request:nullable(id),operation:nullable(id),outcome:oneOf('done','failed')}) || !step?.copyKind || step.copyKind !== message.kind ||
+          message.request !== (state.pending?.request ?? null) || message.operation !== (state.proof?.operation ?? null)) return state;
+      return {...state,outbox:null,browserStep:{...step,...(message.type === 'setup-browser-result' ? {failed:message.outcome === 'failed'} : {copied:message.outcome === 'done'})}};
+    }
+    if (message?.type === 'bank-browser-opening') {
+      return fields(message,{type:oneOf('bank-browser-opening'),operation:id}) &&
+        state.bank?.stage === 'saved' && state.bankRequested === message.operation && state.proof?.operation === message.operation ?
+        {...state,outbox:null,browserStep:{kind:'bank',copyKind:'bank',startedAt:state.now}} : state;
+    }
+    if (message?.type === 'local-clients') {
+      return fields(message,{type:oneOf('local-clients'),run:id,codexInstalled:bool}) && message.run === state.boot?.run ?
+        {...state,codexInstalled:message.codexInstalled,outbox:null} : state;
+    }
+    let next=reduceCore(state,message);
+    if (!next || next === state) return next;
+    const type=next.outbox?.type;
+    let kind=type === 'cloudflare-upgrade' ? 'plan' : type === 'finish-open-claude-connectors' ? 'remote' :
+      type === 'provider-open' && state.view === 'finish' ? 'brain' :
+      type === 'reply' && next.outbox.action === 'open' ? ({'google.choice':'google','passkey.start':'passkey'})[state.pending?.key] : null;
+    if (kind) next={...next,browserStep:{kind,startedAt:state.now,copyKind:['bank','brain','remote','plan'].includes(kind)?kind:null}};
+    if (message.type === 'brain-open-result' || message.type === 'bank-open-result' || message.type === 'claude-connectors-open-result') {
+      if (next.error && next.browserStep) next={...next,browserStep:{...next.browserStep,failed:true}};
+    }
+    if (message.type === 'clock' && next.browserStep?.startedAt === null) next={...next,browserStep:{...next.browserStep,startedAt:message.now}};
+    if (message.type === 'prompt' || message.type === 'operation-open') next={...next,browserDone:false};
+    if (next.fault || message.type === 'operation-open' || message.type === 'prompt' ||
+        message.type === 'bank-keys-later' || message.type === 'operation-result' || message.type === 'finish-reconnect-started' || message.type === 'finish-reconnect-complete' || message.type === 'finish-reconnect-unavailable' || message.type === 'finish-remote-close') next={...next,browserStep:null};
+    if (message.type === 'operation-result' && state.operation && !next.operation)
+      next={...next,browserDone:message.result === 'verified'};
+    return next;
   }
 
   const reviewLabels = { folder: 'Use this folder and its subfolders', guide: 'Install local Setup guides',
@@ -1129,7 +1292,7 @@
 
   function modelBillingDetails() {
     return details('How is this billed?',
-      text('Anthropic typically charges against prepaid API credits. The amount varies with the records read, the length of the answer and any extra checks.') +
+      text('Anthropic typically charges against prepaid API credits. The amount varies with the files and email read, the length of the answer and any extra checks.') +
       guideLink('Anthropic API pricing', pricing) +
       text('In the Claude Console, open Spend limits. Under Workspace limits, select the workspace used by your key and set its monthly limit.') +
       guideLink('Open Spend limits', consoleSettings + 'spend-limits'));
@@ -1140,30 +1303,27 @@
   // dashboard route is gone from the screen; 'dashboard' stays as the reply for a key saved earlier.
   const keyStored = 'Your key stays hidden. Setup stores your key safely in your own Cloudflare account. It is never saved on this computer or sent to Financial Brain.';
   function modelKeyCard() {
-    // No picture: a console screenshot is unreadable at card size; the step names the button instead.
-    const peek = '';
-    const steps = [`<span>${guideLink('Open the key page', consoleSettings + 'keys')} <span class="detail">It opens in your browser.</span></span>`,
-      '<span>Click <strong>Create key</strong>, give it any name, then click <strong>Copy</strong>.</span>',
-      '<span>Come back here and click <strong>Use the key I copied</strong>.</span>'];
-    return `<section class="guide-card key-card${peek ? ' has-peek' : ''}" aria-label="How to get your Claude key"><div class="guide-main">` +
-      '<h2 class="guide-title">How this works</h2><ol class="guide-steps">' + steps.map((line, index) =>
-        `<li class="${index ? 'next' : 'now'}"${index ? '' : ' aria-current="step"'}><b aria-hidden="true">${index + 1}</b>${line}</li>`).join('') +
-      `</ol><p class="guide-note">${lockIcon}<span>${escape(keyStored)}</span></p></div>` +
-      (peek ? `<div class="handoff-visual">${peek}</div>` : '') + '</section>';
+    return '<section class="guide-card key-card" aria-label="How to get your key"><div class="guide-main">' +
+      '<h2 class="guide-title">On Anthropic’s key page</h2><ol class="guide-steps">' +
+      ['Create key', 'Give it any name', 'Copy', 'Paste here'].map((line,i)=>
+        '<li><b aria-hidden="true">'+(i+1)+'</b><span>'+line+'</span></li>').join('') +
+      '</ol><p class="guide-note">'+lockIcon+'<span>'+escape(keyStored)+'</span></p></div></section>';
   }
   function modelKeyForm(state, screen) {
-    const pending = state.work?.reason === 'awaiting-provider';
+    const pending=state.work?.reason === 'awaiting-provider';
     return `<form data-form="prompt" class="model-form" autocomplete="off" novalidate><fieldset${state.sent ? ' disabled' : ''}>
-      <legend class="sr-only">${escape(screen.title)}</legend>${modelKeyCard()}${promptBody(state, screen)}
-      <div class="actions key-actions"><button id="anthropic-copy-button" type="submit" class="primary" data-action="${pending ? 'dashboard' : 'copied'}">${pending ? 'Check saved key' : 'Use the key I copied'}</button>
-      ${button(screen.actions.pause, 'pause', 'quiet', 'submit')}</div>
-      <p id="anthropic-copy-status" class="detail" role="status" aria-live="polite"></p>
-      <div class="key-paste"><label class="field" for="anthropicKeyText">Or paste your key here (it stays hidden)</label>
-      <div class="key-paste-row"><input id="anthropicKeyText" name="anthropicKeyText" type="password" autocomplete="off" spellcheck="false" autocapitalize="none" maxlength="2048" aria-describedby="key-storage-note">
-      ${button('Use pasted key', 'submit', 'quiet', 'submit')}</div>
-      <p id="key-storage-note" class="detail">Setup checks the key with Claude before it continues.</p></div>
+      <legend class="sr-only">${escape(screen.title)}</legend>${promptBody(state,screen)}
+      <div class="key-steps"><div class="key-entry"><section class="key-step" aria-labelledby="key-step-one">
+      <h2 id="key-step-one">1. Get your key</h2><button class="primary key-open" data-action="model-open" type="button">Open Anthropic to get your key</button></section>
+      <section class="key-step" aria-labelledby="key-step-two"><h2 id="key-step-two">2. Paste your key</h2>
+      <label class="field" for="anthropicKeyText">Paste your key here</label>
+      <input id="anthropicKeyText" name="anthropicKeyText" type="password" autocomplete="off" spellcheck="false" autocapitalize="none" maxlength="2048" aria-describedby="key-storage-note">
+      <button id="anthropic-use-button" type="submit" class="primary" data-action="submit" disabled>Use this key</button>
+      <p id="key-storage-note" class="detail">Setup checks the key with Anthropic before it continues.</p>
+      <button id="anthropic-copy-button" type="submit" class="quiet" data-action="${pending?'dashboard':'copied'}">${pending?'Check saved key':'Use the key I copied'}</button>
+      <p id="anthropic-copy-status" class="detail" role="status" aria-live="polite"></p></section></div>${modelKeyCard()}</div>
       ${text('Claude bills you directly for answers: usually $18–$55 a month for 10–30 questions a day. Financial Brain never sees your card.', 'detail key-cost')}
-      <div class="key-later"><p class="detail">Can’t do this today?</p>${button(screen.actions.skip, 'skip', 'quiet', 'submit')}</div>
+      <div class="key-later"><p class="detail">Can’t do this today?</p>${button(screen.actions.skip,'skip','quiet','submit')}${button(screen.actions.pause,'pause','quiet','submit')}</div>
       </fieldset></form>`;
   }
 
@@ -1202,7 +1362,8 @@
     return facts([...rows, ['Scope', getDisclosure(state, context.scopeDigest)], ['Costs', getDisclosure(state, context.costRevision)]], 'review-facts') +
       details('What Setup will add', list([
       reviewLabels.guide, reviewLabels.connection, reviewLabels.note,
-      'Google access covers Drive, Gmail and Calendar if you approve it at Google. Setup asks which records to add.'
+      'Google access covers Drive, Gmail and Calendar if you approve it at Google. Setup asks which files and email to read.',
+      'Turn on daily refresh for your chosen sources, including new and changed files in your chosen folder and subfolders. You can turn it off later.'
     ]));
   }
 
@@ -1236,7 +1397,7 @@
       ${group('Read scanned PDFs?', text(scanHint, 'detail') + option('ocr', 'true', 'Yes', saved?.ocr === true) + option('ocr', 'false', 'No', saved?.ocr === false))}</div>
       <fieldset class="choice-answers" aria-describedby="answer-model-settings"><legend>${modelLegend}</legend>
       ${modelOption('paid-requested', `${modelLabels['paid-requested']} (recommended)`,
-        "Best answers. Your question and the matching records go to Anthropic to write the answer; Anthropic doesn't train on them. Billed to your own Anthropic account, about $18-$55 a month.", model)}
+        "Best answers. Your question and the matching files and email go to Anthropic to write the answer; Anthropic doesn't train on them. Billed to your own Anthropic account, about $18-$55 a month.", model)}
       ${modelOption('built-in', modelLabels['built-in'],
         'Everything stays in your own Cloudflare account. Answers are much less accurate. Free.', model)}
       <p id="answer-model-settings" class="detail">You can change this later in Settings.</p></fieldset></div>
@@ -1245,7 +1406,7 @@
 
   const changeLabels = Object.freeze({ add: 'Add', update: 'Update', replace: 'Replace', unchanged: 'Keep', remove: 'Remove' });
   const formatRange = (from, through) => from && through ? `${from} to ${through}` :
-    from ? `From ${from}` : through ? `Through ${through}` : 'Dates will be checked when records load';
+    from ? `From ${from}` : through ? `Through ${through}` : 'Dates will be checked when files and email are read';
   const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   const plainDate = value => {
     const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value ?? '');
@@ -1258,7 +1419,7 @@
     const question = proof.question === 'What does the first-install smoke proof establish?' ?
       'Can your Brain find and answer from the test note?' : proof.question;
     return text(question, 'essential') + facts([
-      ['Answer and dates', proof.figurePeriod], ['Records used', proof.coverage], ['What is missing', proof.gaps],
+      ['Answer and dates', proof.figurePeriod], ['What it read', proof.coverage], ['What is missing', proof.gaps],
       ['Any estimates', proof.estimates], ['Where to check', proof.sourceCheck]
     ]);
   }
@@ -1281,26 +1442,174 @@
     return [state.proof.connection === 'loading' ? 'claude' : null, state.proof.google === 'pending' ? 'google' : null].filter(Boolean);
   }
 
+  const finishQuestions = Object.freeze([
+    'What did I spend on software last month?',
+    'Which clients owe us money?',
+    "Summarize this week's emails about <client>"
+  ]);
+  const onboardingUrl = 'https://financialbrain.ai/onboarding';
+  const finishIdle = state => state.view === 'finish' && state.proof?.kind === 'finish' &&
+    !state.pending && !state.operation && !state.fault && !state.help?.open && !state.remote && !state.quickbooks;
+  function finishItem(key, verified, title, detail = '', action = '') {
+    return `<li class="finish-item ${verified ? 'complete' : 'pending'}" data-finish-item="${key}">` +
+      `<span class="finish-check" aria-hidden="true">${verified ? checkMark : ''}</span>` +
+      `<div><span class="sr-only">${verified ? 'Verified: ' : 'Pending: '}</span>${escape(title)}` +
+      (detail ? `<p class="detail">${escape(detail)}</p>` : '') + action + '</div></li>';
+  }
+  function finishContent(state) {
+    const proof = state.proof, busy = !!(state.openRequested || state.reconnect || state.bankRequested);
+    const help = button('Review with Get help', 'help-panel', 'quiet', 'button', !state.boot);
+    const checked = state.sourceStates.filter(item => item.selected && item.phase === 'checked');
+    const countLabels = { gmail: 'emails', calendar: 'events', drive: 'Drive files' };
+    const counts = checked.filter(item => Object.hasOwn(countLabels, item.sourceId) && tick(item.queryVisible))
+      .map(item => `${item.queryVisible.toLocaleString('en-US')} ${countLabels[item.sourceId]} available`).join(' · ');
+    const google = proof.google === 'verified';
+    const claude = proof.connection === 'verified';
+    const answer = !!proof.answerReceipt && state.verifiedAnswer === proof.answerReceipt;
+    const remoteConfirmed = state.remoteDone && state.remoteDoneOperation === proof.operation;
+    const fileChecked = proof.files === 'indexed' || checked.some(item => item.sourceId === 'folder');
+    const fileCount = proof.files === 'indexed' && tick(proof.fileCount) ? proof.fileCount :
+      checked.find(item => item.sourceId === 'folder')?.queryVisible;
+    const model = state.modelState === 'deferred' ? 'built-in' :
+      state.modelState === 'verified' ? 'paid-requested' : state.approvedChoices?.answerModel;
+    const fileLine = fileChecked ? (tick(fileCount) ? `First files loaded: ${fileCount}` : 'First files loaded') :
+      ({ skipped: 'Folder loading skipped', empty: 'No files accepted from the chosen folder',
+        partial: 'Some first files could not be loaded', unconfirmed: 'First files not confirmed by Setup' }[proof.files] ??
+        (proof.checks === 'timeout' ? 'First files not confirmed by Setup' : 'First files are still loading.'));
+    const rows = [
+      finishItem('brain', true, 'Brain created and reachable'),
+      finishItem('passkey', false, 'Passkey sign-in not confirmed by Setup',
+        state.passkeyDeferred ? 'Passkey still needed for browser sign-in.' : '', help),
+      finishItem('google', google, google ? 'Gmail, Calendar and Drive connected' : 'Google connection not confirmed by Setup',
+        google ? counts : '', pendingConnections(state).includes('google') ?
+          button('Connect Google', 'finish-connect-google', 'quiet', 'button', busy) : ''),
+      finishItem('files', fileChecked, fileLine, '', !fileChecked && proof.checks === 'timeout' ? help : ''),
+      ...state.sourceStates.filter(item => item.selected).map(item => finishItem('source-' + item.sourceId,
+        item.phase === 'checked', sources[item.sourceId], [
+          { checked: 'Ready to ask about', loading: 'Loading on its own', partial: 'Partially loaded',
+            'awaiting-approval': 'Awaiting approval', 'needs-help': 'Needs attention', 'not-selected': 'Not selected' }[item.phase],
+          tick(item.queryVisible) ? `${item.queryVisible.toLocaleString('en-US')} available to ask about` : ''
+        ].filter(Boolean).join(' · '))),
+      finishItem('watch', false, 'Folder watch not confirmed by Setup', '', help),
+      finishItem('bank', false, 'Bank connection not checked by Setup', '',
+        button('Connect or review your bank', 'finish-open-bank', 'quiet', 'button', busy)),
+      finishItem('refresh', proof.daily?.state === 'on', proof.daily?.state === 'on' ? 'Daily refresh verified' : 'Daily refresh not confirmed by Setup', '', dailySummary(state)),
+      finishItem('claude', claude, claude ? 'Claude on this PC connected' : 'Claude on this PC still needs connecting',
+        claude ? 'Claude connection checked.' : '', pendingConnections(state).includes('claude') ?
+          button('Connect Claude', 'finish-connect-claude', 'quiet', 'button', busy) : ''),
+      finishItem('remote', false, remoteConfirmed ? 'Added to Claude on phone/web, confirmed by you' : 'Claude on your phone and the web',
+        remoteConfirmed ? 'Setup cannot check this connection yet.' : '',
+        button(remoteConfirmed ? 'Review connection' : 'Connect now · 2 min', 'finish-remote', 'quiet', 'button', busy)),
+      finishItem('answer', answer, answer ? 'First answer checked, with sources' : 'First answer still needs checking',
+        answer ? '' : !claude ? 'The first answer check is waiting for Claude.' : proof.checks === 'timeout' ?
+          'Setup could not confirm the first answer. Automatic checks have stopped. Reopen Setup to check again.' : 'The first answer check is still loading.')
+    ].join('');
+    const examples = '<h3>Try one</h3><div class="finish-questions">' + finishQuestions.map((question, index) =>
+      `<div class="finish-question"><span>${escape(question)}</span>` +
+      button('Copy', `finish-copy-question-${index}`, 'quiet', 'button').replace('<button ',
+        `<button aria-label="${escape('Copy question: ' + question)}" `) + '</div>').join('') + '</div>';
+    const start = state.finishUse ? '<section class="finish-use" aria-labelledby="finish-use-title">' +
+      '<h2 id="finish-use-title" tabindex="-1">Ask your first question in Claude</h2>' +
+      '<p>Open the Claude app on this PC. Choose the Code tab, then your Financial Brain folder. Paste the first question below and send it.</p>' +
+      button('Open your Financial Brain folder', 'setup-open-folder', 'secondary') + '</section>' : '';
+    const onboarding = state.finishOnboarding ? '<section class="finish-use" aria-labelledby="finish-onboarding-title">' +
+      '<h2 id="finish-onboarding-title" tabindex="-1">Welcome video + onboarding interview</h2>' +
+      '<p>Open this address in your browser for the welcome video and onboarding interview prompt.</p>' +
+      `<div class="finish-link-box"><input aria-label="Onboarding address" readonly value="${onboardingUrl}">` +
+      button('Copy', 'finish-copy-onboarding', 'quiet') + '</div></section>' : '';
+    return (state.finishedConnection?.returning ? text('Passkey setup is pausing safely.', 'detail') : '') +
+      start + onboarding + '<div class="finish-grid">' +
+      '<section class="finish-panel" aria-labelledby="finish-ready-title"><h2 id="finish-ready-title">Set up and tested</h2>' +
+      '<ul class="finish-checklist">' + rows + '</ul>' +
+      button('Connect QuickBooks', 'finish-quickbooks', 'quiet', 'button', busy) +
+      (proof.checks === 'checking' ? text('Setup checks again about every 10 seconds. It can keep checking a slow first load for up to 30 minutes. You can close Setup without cancelling background loading; reopen it to check again.', 'detail') : '') +
+      (proof.checks === 'timeout' ? text('Automatic checks have stopped. Your setup is saved; you can close Setup. Reopen Setup to check again.', 'detail') : '') +
+      (model ? text(`Answers: ${modelLabels[model]}` + (model === 'built-in' ? ' (you can switch to Claude in Settings)' : ''), 'form-support') : '') +
+      (google ? text('Your selected Google email, calendar and files are loading in the background.', 'detail') : '') + '</section>' +
+      '<div class="finish-guidance"><section class="finish-panel" aria-labelledby="finish-how-title">' +
+      '<h2 id="finish-how-title">How to use it in Claude</h2>' +
+      '<div class="finish-claude-picture" role="img" aria-label="In the Claude app, choose Code and open your Financial Brain folder">' +
+      '<span>Claude app</span><strong>Code</strong><span>Financial Brain folder</span></div>' +
+      '<ol class="finish-how"><li>Open Claude. On this PC, use the Claude app’s Code tab in your Financial Brain folder. On phone/web, use any chat with the Financial Brain connector on.</li>' +
+      '<li>Ask in plain English. Start with one of these questions.</li><li>Read the answer and its sources. It says what is missing when records are incomplete.</li></ol>' + examples + '</section>' +
+      '<section class="finish-panel" aria-labelledby="finish-expect-title"><h2 id="finish-expect-title">What to expect</h2>' +
+      '<ul class="finish-expect"><li>It keeps filling in over the next 1–2 weeks as connected email history, files and bank history load in the background.</li>' +
+      '<li>When daily refresh is on, it runs every morning. Check its status in the list here.</li>' +
+      '<li>Something look wrong? Say <strong>“Help with my Brain”</strong> in Claude on this PC.</li>' +
+      '<li>Next: the welcome video and your onboarding interview.</li></ul></section></div></div>' +
+      '<div class="finish-actions">' + button('Start using your Brain in Claude', 'finish-start', 'primary', 'button', busy) +
+      button('Welcome video + onboarding interview', 'finish-onboarding', 'quiet') +
+      (availableOperations(state).length === 1 ? '<form data-form="provider"><input type="hidden" name="operation" value="' +
+        escape(proof.operation) + '">' + button('See your Brain in the browser', 'provider', 'quiet', 'submit', busy) + '</form>' : '') + '</div>' +
+      '<p class="sr-only">The browser link opens your Brain in your default browser. You can still ask Claude now.</p>' +
+      '<p id="finish-copy-status" class="detail" role="status" aria-live="polite"></p>';
+  }
+
   function finishSummary(state) {
     const ready = state.sourceStates.filter(item => item.selected && item.phase === 'checked').map(item =>
       `✓ ${sources[item.sourceId]}${item.queryVisible ? `: ${item.queryVisible.toLocaleString('en-US')} ready to ask about` : ''}`);
     const labels = { loading: 'Loading on its own', partial: 'Partially loaded', 'awaiting-approval': 'Awaiting approval', 'needs-help': 'Needs attention' };
     const loading = state.sourceStates.filter(item => item.selected && Object.hasOwn(labels, item.phase))
       .map(item => `${sources[item.sourceId]}: ${labels[item.phase]}`);
-    return list([...ready, ...(state.verifiedAnswer ? ['✓ First answer checked against your records'] : []), ...loading]);
+    return list([...ready, ...(state.verifiedAnswer ? ['✓ First answer checked against your files and email'] : []), ...loading]);
   }
 
   // Founder 12-02 item 16: the Brain's existing bank page, opened directly like Open my Brain.
-  const bankLine = 'Connect your bank now, or any time later from your Brain.';
+  const bankLine = 'Add your Plaid keys and connect your bank here, or do this later in Setup.';
   function bankAction(state) {
     if (state.view !== 'finish' || !state.proof?.operation) return '';
     return '<div class="bank-row">' + button('Connect your bank', 'finish-open-bank', 'secondary', 'button',
       !!state.openRequested || !!state.reconnect || !!state.bankRequested) + `<p class="detail">${escape(bankLine)}</p></div>`;
   }
 
+  function bankInputError(clientId, secret, registered) {
+    const token = value => typeof value === 'string' && value.trim().length > 0 && value.trim().length <= 256 && /^[\x21-\x7e]+$/.test(value.trim());
+    if (!token(clientId)) return 'Paste your complete Client ID from Plaid Developers > Keys.';
+    if (!token(secret)) return 'Paste your complete Secret from Plaid Developers > Keys.';
+    if (clientId.trim() === secret.trim()) return 'Client ID and Secret must be two different keys. Copy each one from Plaid.';
+    if (!registered) return 'Add the return address in Plaid Developers > API, then check the box below.';
+    return null;
+  }
+  const bankErrors = {
+    invalid:'Copy both complete keys from Plaid and confirm the return address below.',
+    'invalid-keys':'Plaid did not accept these keys for the selected environment. Copy the matching Sandbox or Production secret and try again.',
+    unavailable:'Setup could not check this Brain’s bank settings. Close this step, reopen Setup and try again.',
+    'provider-conflict':'This Brain uses a different bank provider. Ask your installer to review its bank setup.',
+    'environment-conflict':'This Brain already uses a different Plaid environment. Setup stopped to protect its existing bank connections.',
+    'deploy-failed':'Deployment stopped before the keys were sent. Local bank settings were restored when changed; live setup may be incomplete. Try again.',
+    'deploy-uncertain':'Deployment stopped and local settings could not be restored safely. Keys were not sent. Ask your installer to check bank setup before continuing.',
+    'save-failed':'Setup could not confirm both saved keys. Bank setup is enabled. Paste both keys again to retry; do not connect a bank yet.',
+    interrupted:'Setup stopped before it could confirm the result. Bank settings or keys may have changed. Ask your installer to check before continuing.'
+  };
+  function bankPage(state) {
+    const bank=state.bank, later=button(bank.stage === 'saved' ? 'Back to Setup' : 'Do this later','bank-keys-later','quiet');
+    let body='';
+    if (bank.stage === 'loading') body=text('Checking this Brain’s bank settings…')+later;
+    else if (bank.stage === 'saving') body='<div role="status" aria-live="polite">'+
+      text(({configuring:'Preparing your bank settings…',deploying:'Updating your Brain for bank connections. This can take a minute. Keep Setup open.',saving:'Checking your Plaid keys and saving them securely…'})[bank.progress] || 'Preparing your bank settings…')+'</div>';
+    else if (bank.stage === 'saved') body='<div class="done-mark bank-saved" aria-hidden="true">'+checkMark+'</div><h2>Bank keys saved</h2>'+
+      text(bank.opened === false ? 'Your keys are saved, but Setup could not open your browser. Open your Brain and choose Access, then Banks.' : 'Continue in your browser to sign in to your Brain and connect your bank. Your bank data is not connected until you finish there.')+later;
+    else if (bank.stage === 'stopped') body=text(bankErrors[bank.error],'error')+later;
+    else body='<p class="essential">Plaid connects your bank securely. Its keys are the Client ID and Secret from your own Plaid account.</p>'+
+      '<a class="primary" href="https://dashboard.plaid.com/developers/keys" target="_blank" rel="noopener">Open Plaid to copy your keys</a>'+
+      '<p class="detail">In Plaid Dashboard, choose Developers > Keys. Copy the Client ID and the Secret for the environment below.</p>'+
+      '<form data-form="bank-keys" autocomplete="off" novalidate><label class="field" for="bankEnvironment">Plaid environment</label>'+
+      '<select id="bankEnvironment" name="bankEnvironment"'+(bank.environmentLocked?' disabled':'')+'>'+['sandbox','production'].map(env=>
+        '<option value="'+env+'"'+(bank.environment===env?' selected':'')+'>'+(env==='sandbox'?'Sandbox — test banks only':'Production — your real bank')+'</option>').join('')+'</select>'+
+      '<div class="bank-key-fields"><div><label class="field" for="bankClientId">Client ID</label><input id="bankClientId" type="text" autocomplete="off" spellcheck="false" autocapitalize="none" maxlength="512"></div>'+
+      '<div><label class="field" for="bankSecret">Secret</label><input id="bankSecret" type="password" autocomplete="off" spellcheck="false" autocapitalize="none" maxlength="512"></div></div>'+
+      '<p class="detail">In <a class="guide-link" href="https://dashboard.plaid.com/developers/api" target="_blank" rel="noopener">Plaid Developers > API</a>, add this return address:</p>'+
+      '<p class="bank-return">'+escape('https://'+state.proof.hostname+'/app/connect/bank')+'</p>'+
+      '<label class="check"><input id="bankRegistered" type="checkbox"'+(bank.registered?' checked':'')+'> I added this return address in Plaid.</label>'+
+      '<p class="detail">Your keys stay hidden after saving. Setup stores them in your own Brain, never in a file on this computer.</p>'+
+      '<p id="bank-error" class="error" role="alert"'+(bank.error?'':' hidden')+'>'+escape(bankErrors[bank.error] || '')+'</p>'+
+      '<div class="actions">'+button('Save my bank keys','bank-keys-save','primary','submit')+later+'</div></form>';
+    return screenFrame('<h1 id="screen-title" tabindex="-1">Connect your bank</h1>'+body,'');
+  }
+
   // Founder 12-02 item 19 (18s): one guided card for Claude on the phone and the web. The Brain is
   // already a remote connector at <brain>/mcp. Setup copies that link and opens Claude's connector
-  // page (https://claude.ai/customize/connectors, Claude Help Center 12-02); the owner approves on the
+  // page (https://claude.ai/new#settings/plugins/yours, supplied 12-03 screenshot); the owner approves on the
   // Brain's own passkey page. The Brain lists connected apps only to a signed-in browser, so Setup
   // cannot see the new grant: the owner confirms with one button instead of Setup waiting.
   const remoteTitle = 'Connect Claude on your phone and the web';
@@ -1383,28 +1692,27 @@
   }
 
   const remoteStatus = state => !remoteOpen(state) ? '' : state.remote.opening ? 'Opening Claude in your browser…' :
-    state.remote.opened ? 'When Claude lists Financial Brain under Connectors, click I’ve connected it.' : '';
+    state.remote.opened ? 'When Claude lists Financial Brain under Plugins, click I’ve connected it.' : '';
   function remotePage(state) {
     const remote = state.remote, link = `https://${state.proof.hostname}/mcp`;
-    const at = remote.copied !== true ? 0 : remote.opened ? 2 : 1;
-    const copy = button(remote.copied === false ? 'Copy the link' : 'Copy again', 'finish-remote-copy', 'quiet', 'button', !!remote.copying);
-    const first = remote.copied === true ? `<span>We copied your Brain’s connector link. ${copy}</span>` :
-      remote.copied === false ? `<span>Copy your Brain’s connector link: <span class="remote-link">${escape(link)}</span>${copy}</span>` :
-        `<span>Copying your Brain’s connector link… ${copy}</span>`;
-    const steps = [first,
-      '<span>In Claude, open <strong>Customize</strong> &gt; <strong>Connectors</strong>, click <strong>+ Add</strong> &gt; ' +
-        '<strong>Add custom connector</strong>. Name it Financial Brain, paste the link, click <strong>Add</strong>.</span>',
-      '<span>Approve with your passkey on your Brain’s page.</span>'];
+    const copy = button(remote.copied === true ? 'Copy again' : 'Copy', 'finish-remote-copy', 'quiet', 'button', !!remote.copying);
+    const steps = [
+      '<span>In your browser, go to <strong>claude.ai &gt; Plugins &gt; Add &gt; custom connector</strong>.</span>',
+      '<span>Name it <strong>Financial Brain</strong> and paste this connector link.</span>',
+      '<span>Add the connector, then approve with your passkey on your Brain’s page. Turn on Financial Brain in a Claude chat.</span>'];
     const card = '<section class="guide-card remote-card" aria-label="How to connect Claude"><div class="guide-main">' +
-      '<h2 class="guide-title">How this works</h2><ol class="guide-steps">' + steps.map((line, index) =>
-        `<li class="${index < at ? 'done' : index === at ? 'now' : 'next'}"${index === at ? ' aria-current="step"' : ''}>` +
-        `<b aria-hidden="true">${index < at ? checkMark : index + 1}</b>${line}</li>`).join('') + '</ol>' +
+      '<h2 class="guide-title">Connect once, use it on your phone and the web</h2>' +
+      '<label for="finish-connector-link">Your Brain’s connector link</label>' +
+      `<div class="finish-link-box"><input id="finish-connector-link" readonly value="${escape(link)}">${copy}</div>` +
+      (remote.copied === true ? text('Connector link copied.', 'detail') : remote.copied === false ?
+        text('Copy did not work. Select the link above and copy it yourself.', 'detail') : '') +
+      '<ol class="guide-steps">' + steps.map((line, index) =>
+        `<li><b aria-hidden="true">${index + 1}</b>${line}</li>`).join('') + '</ol>' +
       `<p class="guide-note">${lockIcon}<span>${escape(remoteLine)}</span></p>` +
-      `<p class="detail remote-plan">${escape(remotePlanLine)}</p></div></section>`;
-    const busy = !!remote.opening;
-    const actions = remote.opened ?
-      button('I’ve connected it', 'finish-remote-done', 'primary', 'button') + button('Open Claude again', 'finish-remote-open', 'secondary', 'button', busy) :
-      button('Open Claude connectors', 'finish-remote-open', 'primary', 'button', busy) + button('I’ve connected it', 'finish-remote-done', 'secondary', 'button');
+      `<p class="detail remote-plan">${escape(remotePlanLine)}</p><p class="detail">Claude’s menus change. Look for Settings, Plugins, Connectors and Add custom connector. If you already have a connector named Financial Brain, use Financial Brain 2.</p><figure class="connector-picture" aria-label="Picture guide"><div>Settings → Plugins → Connectors</div><figcaption>Look for Add custom connector.</figcaption></figure>` +
+      '<p class="detail">When Financial Brain appears in Plugins, choose I’ve connected it. Setup records your confirmation; it cannot check this connection yet.</p>' +
+      '</div></section>';
+    const actions = button('I’ve connected it', 'finish-remote-done', 'primary', 'button', !!remote.copying);
     const status = remoteStatus(state);
     const error = state.error ? errorCopy[state.error] : '';
     return '<div class="remote-page">' + screenFrame('<div class="screen-top"><p id="actor" class="actor">Your turn</p>' +
@@ -1414,6 +1722,17 @@
       `<p id="form-error" class="error" role="alert" tabindex="-1"${error ? '' : ' hidden'}>${escape(error)}</p>` +
       card + `<div class="actions remote-actions">${actions}${button('Not now', 'finish-remote-later', 'quiet', 'button')}</div>` +
       `<p id="submission-status" class="detail" role="status">${escape(status)}</p>`, '') + '</div>';
+  }
+
+  function dailySummary(state) {
+    const daily = state.proof?.daily;
+    if (daily?.state === 'on') {
+      const time = new Date(daily.nextRun).toLocaleString(undefined, {dateStyle:'medium', timeStyle:'short'});
+      return text(`Daily refresh on - next run ${time}`) +
+        text('This PC must be on and you must be signed in. Missed runs resume when you sign in.', 'detail');
+    }
+    return text(daily?.state === 'paused' ? 'Daily refresh is paused.' : 'Setup could not verify daily refresh.') +
+      button('Fix daily refresh', 'finish-fix-daily', 'secondary', 'button', !!state.reconnect);
   }
 
   function installationSummary(proof) {
@@ -1432,7 +1751,7 @@
         proof.connection !== 'verified' ? 'The first answer check is waiting for Claude.' :
         ended ? 'Setup could not confirm the first answer. Open your Brain to check it.' : 'The first answer check is still loading.',
       ...(proof.connection === 'verified' ? ['The Claude connection was checked.'] : []),
-    ]) + (proof.checks === 'checking' ? text('Setup checks again every 10 seconds for up to 10 minutes. You can close Setup; reopen it to check again.', 'detail') :
+    ]) + (proof.checks === 'checking' ? text('Setup checks again about every 10 seconds. It can keep checking a slow first load for up to 30 minutes. You can close Setup without cancelling background loading; reopen it to check again.', 'detail') :
       ended ? text('Automatic checks have stopped. Your setup is saved; you can close Setup. Reopen Setup to check again.', 'detail') : '');
   }
 
@@ -1475,17 +1794,19 @@
           'Setup couldn’t finish checking the key. Try again or use Get help.', 'error') +
           (state.work?.reason === 'unavailable' ? guideLink('Open the billing page', consoleSettings + 'billing') : '') : '';
       case 'doctor.action': return '';
-      case 'connection.preview': case 'connection.replace': return context.summary.length ? facts(context.summary.map(change =>
-        [changeLabels[change.changeKind], change.targetLabel])) : text('Setup listed no local changes for this connection.');
+      case 'connection.preview': case 'connection.replace': {
+        const shown=context.summary.filter(change=>change.targetLabel !== 'Codex' || state.codexInstalled === true);
+        return shown.length ? facts(shown.map(change=>[changeLabels[change.changeKind],change.targetLabel === 'Claude Code' ? 'Claude app' : change.targetLabel])) : text('Setup listed no local changes for this connection.');
+      }
       case 'source.review': {
         // QA 12-02: labelled rows, plain dates that never break mid-date, and a cost row only when
         // the engine supplies one that is not just the scope line again.
         const scopeText = getDisclosure(state, context.scopeDigest), costText = getDisclosure(state, context.costRevision);
         const rows = [['Source', sources[context.sourceId]]];
-        if (context.count === null) rows.push(['Records to add', context.sourceId === 'folder' ?
+        if (context.count === null) rows.push(['Files and email to read', context.sourceId === 'folder' ?
           `Your chosen folder${state.selectedFolder ? ` ${state.selectedFolder.label}` : ''} and its subfolders` :
-          `Your approved ${sources[context.sourceId]} records`]);
-        else rows.push(['Records', `${context.count.toLocaleString('en-US')} ${context.count === 1 ? 'record' : 'records'}`],
+          `Your connected ${sources[context.sourceId]} content`]);
+        else rows.push(['Items to read', `${context.count.toLocaleString('en-US')} ${context.count === 1 ? 'item' : 'items'}`],
           ['Dates', plainRange(context.from, context.through)]);
         rows.push(['What Setup will do', scopeText]);
         if (costText && costText !== scopeText) rows.push(['Cost', costText]);
@@ -1497,11 +1818,12 @@
   }
 
   const errorCopy = Object.freeze({ invalid: 'Check the fields and choose an available option.',
+    'reconnect-daily': 'Setup could not turn on daily refresh. Try Fix daily refresh again or use Get help.',
     'reconnect-google': 'Google did not finish connecting. Try Connect Google again or use Get help.',
     'reconnect-claude': 'Claude did not finish connecting. Try Connect Claude again or use Get help.',
     brainOpen: 'Setup could not open your Brain. Check that Windows has a default browser, then try again or use Get help.',
     bankOpen: 'Setup could not open your bank page. Open your Brain and choose Access, then Banks, or try again.',
-    claudeConnectorsOpen: 'Setup could not open Claude. Go to claude.ai, choose Customize, then Connectors, or try again.',
+    claudeConnectorsOpen: 'Setup could not open Claude. Go to claude.ai, open Settings, then Plugins and Connectors, or try again.',
     passkeyOpen: 'Setup could not open the passkey page for your Brain. Try again, or choose Get help.',
     stale: 'This choice has changed. Review the current question.', folder: 'Choose one readable business folder or add files later.',
     name: 'Enter a Brain name of 1–128 characters.', slug: 'Enter a short name using 2–41 lowercase letters, digits or hyphens.',
@@ -1533,6 +1855,12 @@
   }
 
   function actionMessage(state, action, values, request) {
+    if (action === 'model-open') return {type:'external-browser',kind:'model'};
+    if (action === 'browser-return') return {type:'browser-return'};
+    if (action === 'browser-copy' && browserStep(state)?.copyKind === 'help') return {type:'help-browser-copy',linkId:state.browserStep.linkId};
+    if (action === 'browser-copy') return browserStep(state)?.copyKind ? {type:'setup-browser-copy',kind:browserStep(state).copyKind,request:state.pending?.request ?? null,operation:state.proof?.operation ?? null} : null;
+    if (action === 'finish-start' || action === 'finish-onboarding')
+      return finishIdle(state) ? { type: action } : null;
     if (action === 'finish-passkey-later') {
       if (!finishedPasskeyPrompt(state)) return null;
       action = 'pause';
@@ -1557,6 +1885,10 @@
         replyTo, noteVersion: state.help.noteVersion };
     }
     if (action === 'provider') return { type: 'provider-open', operation: values.get('operation') };
+    if (['bank-keys-save','bank-keys-later'].includes(action)) return state.bank && state.proof?.operation ?
+      {type:action,operation:state.proof.operation,...(action === 'bank-keys-save' ? {environment:values.get('bankEnvironment'),registered:values.get('bankRegistered') === true} : {})} : null;
+    if (action === 'finish-fix-daily') return state.view === 'finish' && !state.pending && state.proof?.operation && !state.reconnect ?
+      {type:'finish-reconnect', operation:state.proof.operation, provider:'daily'} : null;
     if (action === 'finish-open-bank') return state.view === 'finish' && state.proof?.operation ?
       { type: 'finish-open-bank', operation: state.proof.operation } : null;
     if (action === 'finish-remote' || action === 'finish-remote-copy') return state.view === 'finish' && state.proof?.operation ?
@@ -1653,7 +1985,7 @@
     const key = viewKey(state);
     if (key === 'finish' && state.proof.type === 'installation-finish')
       return state.proof.answerReceipt ? celebrateLine :
-        'Your Brain is reachable. You can open it now.';
+        'Your Brain is reachable. Some checks are still pending below. You can start with the records already loaded.';
     if (state.fault === 'lost') return 'Setup lost its connection to this step.';
     if (state.fault === 'protocol') return 'Setup could not verify its current question.';
     if (key === 'doctor.action') return doctorCopy(state, state.pending.context).instruction;
@@ -1668,6 +2000,7 @@
 
   function render(state, catalogue) {
     const key = viewKey(state);
+    if (browserStep(state)) return browserWaitPage(state);
     let screen = Object.hasOwn(catalogue, key) ? catalogue[key] : catalogue.paused;
     const activeWork = workScreen(state, catalogue);
     if (activeWork) screen = activeWork;
@@ -1692,6 +2025,7 @@
     }
     if (key === 'setup.welcome' && state.pending && Object.hasOwn(catalogue, key)) return welcomePage(state, catalogue);
     // 18s: the optional Claude connector card replaces the finish page until the owner closes it.
+    if (key === 'finish' && state.bank) return bankPage(state);
     if (key === 'finish' && remoteOpen(state)) return remotePage(state);
     if (key === 'finish' && quickbooksOpen(state)) return quickbooksPage(state);
     // Honest headline: "ready" only once the first answer is checked.
@@ -1711,29 +2045,10 @@
     if (state.pending) body = promptForm(state, screen);
     else if (key === 'choices') body = collectForm(state);
     else if (key === 'source-status' || key === 'background' || key === 'await-answer') body += sourceSummary(state);
-    let finishNext = '';
-    let finishItems = '';
     if (key === 'finish') {
-      const connections = pendingConnections(state);
-      const model = state.modelState === 'deferred' ? 'built-in' :
-        state.modelState === 'verified' ? 'paid-requested' : state.approvedChoices?.answerModel;
-      body = '<section class="finish-card" aria-labelledby="finish-ready-title"><h2 id="finish-ready-title">What is ready</h2>' +
-        (state.proof.type === 'installation-finish' ? installationSummary(state.proof) : finishSummary(state)) +
-        (model ? text(`Answers: ${modelLabels[model]}` + (model === 'built-in' ? ' (you can switch to Claude in Settings)' : ''), 'form-support') : '') +
-        (state.proof.google === 'verified' ? text('Your selected Google email, calendar and files are loading in the background.', 'detail') : '') +
-        text('Open my Brain opens your Brain in your default browser. You can still ask Claude now.', 'detail') + '</section>';
-      if (connections.length || state.passkeyDeferred) {
-        finishItems = '<section class="finish-connections handoff-guide" aria-labelledby="finish-connections-title">' +
-          '<h2 id="finish-connections-title">Still to do</h2>' +
-          (state.passkeyDeferred ? text('Passkey still needed for browser sign-in.', 'detail') : '') +
-          (connections.length ? '<div class="actions">' + connections.map(provider =>
-            button(provider === 'claude' ? 'Connect Claude' : 'Connect Google', `finish-connect-${provider}`, 'secondary', 'button', !!state.reconnect)
-          ).join('') + '</div>' : '') + '</section>';
-      }
-      if (state.finishedConnection?.returning) body += text('Passkey setup is pausing safely.', 'detail');
-      finishNext = finishItems;
-      finishItems = '';
+      body = finishContent(state);
     }
+    if (state.browserDone || key === 'model-wait' && state.modelState === 'verified') body += '<p class="verified" role="status"><span aria-label="Success">✓</span> Done — come back here. Setup is continuing.</p>';
     if (['plan-open', 'plan-wait'].includes(key) && state.account)
       body += text(`Check that the browser shows this same account, ${state.account.label}, and its Workers Paid plan.`, 'form-support');
     if (key === 'provider-paused' && state.reason) body += text(knownReason(state, state.reason)?.text, 'form-support');
@@ -1753,11 +2068,10 @@
     const operations = availableOperations(state);
     if (state.operation?.view === 'claude' && !state.claudeAttempt && !state.openRequested)
       operations.push(state.operation);
-    if (operations.length === 1) {
+    if (operations.length === 1 && key !== 'finish') {
       const operation = `<form data-form="provider"><input type="hidden" name="operation" value="${escape(operations[0].operation)}">` +
         button(screen.action, 'provider', 'primary', 'submit', !!state.openRequested || !!state.reconnect) + '</form>';
-      // Finish: one primary (Open my Brain), then the bank page in the same browser, then what is ready.
-      body = key === 'finish' ? '<div class="finish-actions">' + operation + bankAction(state) + remoteAction(state) + quickbooksAction(state) + '</div>' + body : body + operation;
+      body += operation;
     }
     if (state.operation?.view === 'claude')
       body += `<div class="actions">${button('Continue without it', 'claude-defer', 'quiet')}</div>`;
@@ -1789,7 +2103,7 @@
       `<p class="step-time">${escape(screen.stage)} · ${escape(screen.time)}</p></div>` +
       `<h1 id="screen-title" tabindex="-1">${escape(screen.title)}</h1><p id="screen-instruction" class="essential">${escape(instruction)}</p>${windowsNext}` +
       `<p id="form-error" class="error" role="alert" tabindex="-1"${error ? '' : ' hidden'}>${escape(error)}</p>` +
-      `${body}${finishNext}${preworkPanel(state)}` +
+      `${body}${preworkPanel(state)}` +
       `<p id="submission-status" class="detail" role="status">${escape(submissionStatus(state))}</p>`, visual);
     return activeWork ? `<div class="work-page">${content}</div>` :
       key === 'finish' ? `<div class="finish-page${celebrate ? ' celebrate' : ''}">${content}</div>` : content;
@@ -1861,10 +2175,15 @@
 
   function submissionStatus(state) {
     if (remoteOpen(state)) return remoteStatus(state);
+    if (state.sent && state.submitted?.action === 'open' && state.pending?.key === 'passkey.start')
+      return "Opening your Brain's sign-in page in your browser... This can take up to 30 seconds the first time.";
+    if (state.sent && state.submitted?.action === 'open' && state.pending?.key === 'google.choice' ||
+        state.reconnect === 'google' || state.openRequested && state.operations.some(item => item.operation === state.openRequested && item.provider === 'google'))
+      return 'Opening Google sign-in in your browser... This can take up to 30 seconds the first time.';
     if (state.providerFeedback?.outcome === 'failed') return 'That action did not finish. Try again or copy the link to a browser on this PC.';
     if (state.providerFeedback?.outcome === 'done') return { open: 'Browser launch requested. Finish sign-in there.',
       'copy-link': 'Link copied. Paste it into a browser on this PC.', reopen: 'Browser launch requested again.', cancel: 'Cancellation requested. Waiting for Setup to confirm.' }[state.providerFeedback.action];
-    if (state.reconnect) return state.reconnect === 'claude' ? 'Opening Claude setup…' : 'Opening Google setup…';
+    if (state.reconnect) return state.reconnect === 'claude' ? 'Opening Claude setup…' : "Opening your Brain's sign-in page in your browser... This can take up to 30 seconds the first time.";
     return state.sent ? 'Waiting for Setup to confirm your choice.' : state.collection?.submitted && state.view === 'choices' && !state.pending ?
       'Waiting for the current review.' : state.openRequested ? 'Waiting for Setup to open this step.' : '';
   }
@@ -1964,9 +2283,9 @@
   const validAnthropicMemoryKey = value => typeof value === 'string' && value.length >= 20 && value.length <= 2048 &&
     /^sk-ant-[\x21-\x7e]+$/.test(value) && !/^sk-ant-(?:admin|oat)/.test(value);
   const api = { validAnthropicMemoryKey, initial, reduce, render, renderHelp, timing, actionMessage, submission, submissionStatus, viewKey, actor,
-    errorCopy, errorSelectors, helpStates, helpButton, helpProblem, instructionFor, suggestSlug, providerStatus, screenFrame, handoffGuide, workScreen,
-    welcomeFrame, welcomeMore, windowsNextLine, guideCard, guideGroup, waitCard, trustLine, bankLine, checkMark, shortStep,
-    finishMark, celebrateTitle, celebrateLine, remoteTitle, remoteOfferLine, remoteLine, remotePlanLine, quickbooksTitle, quickbooksOfferLine };
+    errorCopy, errorSelectors, helpStates, helpButton, helpProblem, instructionFor, suggestSlug, providerStatus, browserStep, browserFallback, screenFrame, handoffGuide, workScreen,
+    bankInputError, welcomeFrame, welcomeMore, windowsNextLine, guideCard, guideGroup, waitCard, trustLine, bankLine, checkMark, shortStep,
+    finishContent, finishQuestions, onboardingUrl, finishMark, celebrateTitle, celebrateLine, remoteTitle, remoteOfferLine, remoteLine, remotePlanLine, quickbooksTitle, quickbooksOfferLine };
   if (typeof module === 'object' && module.exports) module.exports = api;
   if (global.document) global.SetupForms = api;
 })(typeof window === 'object' ? window : globalThis);

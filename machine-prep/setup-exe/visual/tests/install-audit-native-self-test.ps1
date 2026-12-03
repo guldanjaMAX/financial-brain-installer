@@ -25,6 +25,19 @@ using System.Threading.Tasks;
 using System.Windows.Forms;
 public static class InstallAuditHarness {
     private static int checks;
+    private static void Pump(Task task) {
+        var timer=System.Diagnostics.Stopwatch.StartNew();
+        while (!task.IsCompleted && timer.ElapsedMilliseconds < 5000) { Application.DoEvents(); Thread.Sleep(1); }
+        if (!task.IsCompleted) throw new Exception("BROWSER_LAUNCH_TIMEOUT");
+        task.GetAwaiter().GetResult();
+    }
+    static void WaitBrowser(Func<bool> ready) {
+        var timer=System.Diagnostics.Stopwatch.StartNew();
+        while (!ready() && timer.ElapsedMilliseconds<5000) { Application.DoEvents(); Thread.Sleep(1); }
+        if (!ready()) throw new Exception("BROWSER_UI_TIMEOUT");
+    }
+
+
     private static void Check(bool value, string name) {
         if (!value) throw new InvalidOperationException("FAIL " + name);
         checks++; Console.WriteLine("PASS " + name);
@@ -70,13 +83,16 @@ public static class InstallAuditHarness {
                     attempts++; if (throws) throw new IOException("synthetic dispatch denial"); return attempts > 1;
                 });
                 window.Cancel = () => cancelled++;
-                window.OpenAsync(new Uri("https://accounts.google.com/"), cap, CancellationToken.None).GetAwaiter().GetResult();
+                Pump(window.OpenAsync(new Uri("https://accounts.google.com/"), cap, CancellationToken.None));
+                WaitBrowser(()=>Below(form).OfType<RecoveryPagePanel>().Any());
                 Check(attempts == 1 && Below(form).OfType<Label>().Any(label => label.Text == "Your browser didn't open"), "failed dispatch reached and explained");
                 var buttons=Below(form).OfType<Button>().ToArray();
                 var links=Below(form).OfType<LinkLabel>().ToArray();
                 Check(buttons.Length == 1 && buttons.Any(button => button.Text == "Open sign-in page") &&
                     links.Any(link => link.Text == "Copy sign-in link"), "fallback retains manual controls and one primary");
                 Click(buttons.Single(button => button.Text == "Open sign-in page"));
+                var reopened=System.Diagnostics.Stopwatch.StartNew();
+                while (attempts < 2 && reopened.ElapsedMilliseconds < 5000) { Application.DoEvents(); Thread.Sleep(1); }
                 Check(attempts == 2, "reopen reaches the injected launcher exactly once");
                 Click(links.Single(link => link.Text == "Cancel sign-in"));
                 Check(cancelled == 1, "cancel reaches the active owner without browser or proof");
@@ -85,7 +101,8 @@ public static class InstallAuditHarness {
         using (var form = new Form()) {
             int attempts=0;
             var window = new WebViewProviderWindow(form, root, action => action(), uri => { attempts++; return true; });
-            window.OpenAsync(new Uri("https://accounts.google.com/"), cap, CancellationToken.None).GetAwaiter().GetResult();
+            Pump(window.OpenAsync(new Uri("https://accounts.google.com/"), cap, CancellationToken.None));
+            WaitBrowser(()=>attempts==1);
             Check(attempts == 1 && form.Controls.Count == 0, "successful dispatch keeps the existing waiting page");
         }
         Console.WriteLine("NATIVE_CSHARP_CHECKS " + checks);

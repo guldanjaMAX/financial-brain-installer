@@ -5,6 +5,9 @@ $script:SetupWireFailed=$false
 $script:SetupWireBusy=$false
 $script:SetupWireRun=$null
 $script:SetupLastTick=-1
+# Last product step and sanitised stop code seen from the current CLI child (bounded, content-free).
+$script:SetupChildStep=$null
+$script:SetupChildStopCode=$null
 $script:SetupKeys=@{
     'setup.welcome'='scopeDigest'; 'windows.ready'='tool,publisherVerified'
     'choices.review'='choices,scopeDigest,costRevision'; 'setup.name'='initial'
@@ -318,8 +321,25 @@ function Write-SetupHeartbeat {
 function Write-SetupTimingLine([string]$Line) {
     # Only content-free, bounded timing frames reach the existing engine terminal observer.
     if ($Line.Length -le 128 -and $Line -cmatch '\ASetup timing ([a-f0-9]{16}) ([1-9][0-9]{0,5}) (0|[1-9][0-9]{0,5}) (verify|storage|d1|r2|vectorize|vectorize-metadata|migrations|migration|deployment|worker-build|worker-upload|index-schedule|secrets|secret-write|readiness|worker-inventory|writer-pause|first-files-load|first-index) ([0-9]{1,13}) (-|[0-9]{1,13}) (-|[0-9]{1,10}) (-|[0-9]{1,10}) (running|done|failed)\z') {
+        $script:SetupChildStep=$Matches[4]
         try { Write-Host $Line } catch { }
+    } elseif ($Line.Length -le 64 -and $Line -cmatch '\ASetup stop-code ([A-Z][A-Z0-9_]{2,47})\z') {
+        # The runner's sanitised code for a thrown product error (fixed shape, never message text).
+        $script:SetupChildStopCode=$Matches[1]
     }
+}
+# One bounded, content-free line for the host's support tail: last product step,
+# the runner's sanitised code and the exit. It is diagnostic only, never a typed stop.
+function Write-SetupProductStop([int]$Exit) {
+    $step=if ($script:SetupChildStep) { $script:SetupChildStep } else { '-' }
+    $code=if ($script:SetupChildStopCode) { $script:SetupChildStopCode } else { '-' }
+    try { Write-Host ('Engine product-stop {0} {1} {2}' -f $step,$code,$Exit) } catch { }
+}
+# A product error the child reported itself is a product stop, not a lost control
+# channel. INSTALLER_* codes (session/transport, host pauses) and the runner's
+# PRODUCT_* fallback keep the reviewed reconnect path and the host's own label.
+function Test-SetupProductStopCode {
+    return [bool]($script:SetupChildStopCode -and $script:SetupChildStopCode -cnotmatch '\A(INSTALLER|PRODUCT)_')
 }
 function Receive-SetupTimingLines($Child,[ref]$Pending,[switch]$Finish) {
     while ($null -ne $Pending.Value -and ($Finish -or $Pending.Value.IsCompleted)) {
@@ -333,6 +353,9 @@ function Invoke-SetupControlChild([string]$Node,[string[]]$Arguments) {
     if ($script:SetupWireBusy) { throw 'SETUP_CONTROL_BUSY' }
     while ($true) {
         $wire=Get-SetupWire
+        $script:SetupChildStep=$null
+        $script:SetupChildStopCode=$null
+        $productStopped=$false
         $startup=[Diagnostics.ProcessStartInfo]::new()
         $startup.FileName=$Node
         $startup.Arguments=@($Arguments | ForEach-Object { ConvertTo-FirstFilesNativeArgument $_ }) -join ' '
@@ -358,13 +381,23 @@ function Invoke-SetupControlChild([string]$Node,[string[]]$Arguments) {
             Receive-SetupTimingLines $child ([ref]$errors) -Finish
             $script:NativeExit=$child.ExitCode
             Close-SetupControl
-            $wire=Get-SetupWire $child.Id
-            # Only the broker's receipt for this exact child permits retry. Discard
-            # cancelled output/exit status; the new operation asks Google choice again.
-            if ($wire.cancelledChild) { continue }
-            return $output.GetAwaiter().GetResult()
+            # 1223 is the broker's own Google cancellation (TerminateProcess in SetupBroker.cs).
+            # A product-coded stop does not wait 10 s on a paused broker and is not
+            # relabelled as a lost control channel.
+            if ($script:NativeExit -ne 0 -and $script:NativeExit -ne 1223) { Write-SetupProductStop $script:NativeExit }
+            if ($script:NativeExit -ne 0 -and $script:NativeExit -ne 1223 -and (Test-SetupProductStopCode)) {
+                $script:SetupWireFailed=$true
+                $productStopped=$true
+            } else {
+                $wire=Get-SetupWire $child.Id
+                # Only the broker's receipt for this exact child permits retry. Discard
+                # cancelled output/exit status; the new operation asks Google choice again.
+                if ($wire.cancelledChild) { continue }
+                return $output.GetAwaiter().GetResult()
+            }
         } catch { Stop-SetupControl }
         finally { $child.Dispose() }
+        if ($productStopped) { throw 'SETUP_PRODUCT_OPERATION_STOPPED' }
     }
 }
 function Test-SetupReply($Prompt,$Reply) {

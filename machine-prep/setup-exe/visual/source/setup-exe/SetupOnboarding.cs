@@ -10,7 +10,7 @@ internal sealed class SetupOnboarding
 {
     private static readonly Dictionary<string, string> Text = new Dictionary<string, string>(StringComparer.Ordinal) {
         { "welcome", "Install Node and Claude Code and prepare the local skill, startup settings and PATH for a new Financial Brain." },
-        { "choices", "Use these names, scanned PDF and folder choices, and install local guides for Setup." },
+        { "choices", "Use these choices and local guides. Refresh chosen sources daily, including new or changed files in your folder and subfolders." },
         { "cost", "Cloudflare Workers Paid is required. Scanned PDFs and Claude by Anthropic can add usage charges." },
         { "smoke", "Add one public test note to check your Brain. This uses a small amount of your plan's allowance." },
         { "first-files", SetupBroker.FirstFilesDisclosure }

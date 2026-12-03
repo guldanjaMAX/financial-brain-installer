@@ -16,7 +16,7 @@ foreach ($directory in @($env:HOME,$env:LOCALAPPDATA,$env:APPDATA,$env:TEMP)) {
 }
 $env:INSTALLER_REVIEW_ROOT=$Root
 $node=(Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
-& $node --test --test-reporter=tap (Join-Path $Root 'tests/commonjs-self-test.cjs') (Join-Path $Root 'tests/finishpolish1202-self-test.cjs') (Join-Path $Root 'tests/nopasskey1202-self-test.cjs')
+& $node --test --test-reporter=tap (Join-Path $Root 'tests/commonjs-self-test.cjs') (Join-Path $Root 'tests/finishpolish1202-self-test.cjs') (Join-Path $Root 'tests/nopasskey1202-self-test.cjs') (Join-Path $Root 'tests/browseropen1203-self-test.cjs') (Join-Path $Root 'tests/browseropen2-self-test.cjs')
 if ($LASTEXITCODE -ne 0) { throw 'FINISHPOLISH_PAGE_SUITE_FAILED' }
 $source=[IO.File]::ReadAllText((Join-Path $Root 'source/setup-exe/VisualHost.cs'))
 $start=$source.IndexOf('    private bool CanReconnect(')
@@ -28,16 +28,32 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Reflection;
 using System.Threading.Tasks;
+using System.Threading;
 public sealed class FinishPolishNativeProbe {
     string finishOperation="fixture-operation";
     Uri finishAddress=new Uri("https://brain.example.invalid/");
-    bool IsDisposed, recovering, finishedClaudeActive, finishClaudePending, finishGooglePending, reconnectOpening;
+    bool IsDisposed, recovering, finishedClaudeActive, finishClaudePending, finishGooglePending, reconnectOpening, bankSaving;
     object visiblePrompt, visibleOperation;
     int helpers;
     Task ReopenConnection(string operation, string provider) {
         if (operation!="fixture-operation" || provider!="passkey") throw new Exception("HELPER_BINDING");
         helpers++; return Task.FromResult(true);
     }
+    sealed class Pump : SynchronizationContext {
+        readonly Queue<Action> queue=new Queue<Action>();
+        readonly AutoResetEvent ready=new AutoResetEvent(false);
+        public override void Post(SendOrPostCallback callback, object state) {
+            lock(queue) queue.Enqueue(()=>callback(state)); ready.Set();
+        }
+        public void Until(Func<bool> done) {
+            while(!done()) {
+                Action action=null; lock(queue) { if(queue.Count>0) action=queue.Dequeue(); }
+                if(action!=null) action();
+                else if(!ready.WaitOne(3000)) throw new Exception("ASYNC_DISPATCH_STALLED");
+            }
+        }
+    }
+    static Pump pump;
     List<object> sent=new List<object>();
     void Send(object value) { sent.Add(value); }
     static class Clipboard {
@@ -61,8 +77,9 @@ public sealed class FinishPolishNativeProbe {
         public void Dispose() { }
     }
     /* ACTUAL_METHODS */
+    /* ACTUAL_DISPATCH_HELPERS */
     public static int Run() {
-        int checks=0;
+        int checks=0; pump=new Pump(); SynchronizationContext.SetSynchronizationContext(pump);
         foreach (string mode in new[] {"done","stale","no-address","disposed","recovering","active","opening","prompt","operation"}) {
             var probe=new FinishPolishNativeProbe();
             Process.calls=0;Process.failure=mode;
@@ -71,45 +88,59 @@ public sealed class FinishPolishNativeProbe {
             if (mode=="no-address") probe.finishAddress=null;
             if (mode=="prompt") probe.visiblePrompt=new object();
             if (mode=="operation") probe.visibleOperation=new object();
-            probe.OpenFinishedBrain(mode=="stale"?"stale-operation":"fixture-operation").GetAwaiter().GetResult();
+            probe.OpenFinishedBrain(mode=="stale"?"stale-operation":"fixture-operation");
+            if(mode=="done") pump.Until(()=>probe.sent.Count==1);
             int expected=mode=="done"?1:0;
-            if (probe.helpers!=expected || Process.calls!=0) throw new Exception("CHECKED_HELPER_DECISION_"+mode);checks++;
-            if (probe.sent.Count!=((mode=="stale" || mode=="done")?0:1)) throw new Exception("ACK_COUNT_"+mode);checks++;
+            if (probe.helpers!=0 || Process.calls!=expected) throw new Exception("CHECKED_HELPER_DECISION_"+mode);checks++;
+            if (probe.sent.Count!=(mode=="stale"?0:1)) throw new Exception("ACK_COUNT_"+mode);checks++;
             if (probe.sent.Count>0) {
                 var ack=probe.sent[0];var type=ack.GetType();
                 if ((string)type.GetProperty("type").GetValue(ack,null)!="brain-open-result" ||
                     (string)type.GetProperty("operation").GetValue(ack,null)!="fixture-operation" ||
-                    (string)type.GetProperty("outcome").GetValue(ack,null)!="failed")
+                    (string)type.GetProperty("outcome").GetValue(ack,null)!=(mode=="done"?"done":"failed"))
                     throw new Exception("BOUND_ACK_"+mode);
                 checks++;
             }
             if (probe.finishOperation!="fixture-operation" || probe.finishedClaudeActive!=(mode=="active"))
                 throw new Exception("FINISH_PRESERVED_"+mode);checks++;
             if (mode=="done") {
-                probe.OpenFinishedBrain("fixture-operation").GetAwaiter().GetResult();
-                if (probe.helpers!=2 || Process.calls!=0 || probe.sent.Count!=0) throw new Exception("REPEAT_OPEN");checks++;
+                probe.OpenFinishedBrain("fixture-operation"); pump.Until(()=>probe.sent.Count==2);
+                if (probe.helpers!=0 || Process.calls!=2 || probe.sent.Count!=2) throw new Exception("REPEAT_OPEN");checks++;
             }
         }
         // The ordinary sign-in destination still uses the exact HTTPS default
         // browser launcher after the helper verifies a stored passkey receipt.
         foreach (string failure in new[]{"done","win32","invalid"}) {
             var probe=new FinishPolishNativeProbe(); Process.calls=0; Process.failure=failure;
-            string caught="done";
-            try { probe.OpenFinishedAddress(); }
-            catch (System.ComponentModel.Win32Exception) { caught="win32"; }
-            catch (InvalidOperationException) { caught="invalid"; }
+            probe.OpenFinishedAddress(); pump.Until(()=>probe.sent.Count==1);
             if (Process.calls!=1) throw new Exception("DEFAULT_BROWSER_NOT_REACHED");checks++;
-            if (caught!=failure) throw new Exception("DEFAULT_BROWSER_RESULT");checks++;
+            string outcome=(string)probe.sent[0].GetType().GetProperty("outcome").GetValue(probe.sent[0],null);
+            if (outcome!=(failure=="done"?"done":"failed")) throw new Exception("DEFAULT_BROWSER_RESULT");checks++;
         }
         return checks;
     }
 }
 '@
 $harness=$harness.Replace('/* ACTUAL_METHODS */',$source.Substring($start,$end-$start))
+$helperStart=$source.IndexOf('    private readonly Dictionary<string, BrowserDispatch> directBrowsers')
+$helperEnd=$source.IndexOf('    private void CopyBrowserLink(', $helperStart)
+if ($helperStart -lt 0 -or $helperEnd -le $helperStart) { throw 'BROWSEROPEN2_DISPATCH_SOURCE_MISSING' }
+$harness=$harness.Replace('/* ACTUAL_DISPATCH_HELPERS */',$source.Substring($helperStart,$helperEnd-$helperStart))
+$provider=[IO.File]::ReadAllText((Join-Path $Root 'source/setup-exe/ProviderSurface.cs'))
+$dispatchStart=$provider.IndexOf('internal sealed class BrowserDispatch')
+$dispatchEnd=$provider.IndexOf('internal sealed class FolderSelection', $dispatchStart)
+if ($dispatchStart -lt 0 -or $dispatchEnd -le $dispatchStart) { throw 'BROWSEROPEN2_DISPATCH_SOURCE_MISSING' }
+$harness=$harness+"`n"+$provider.Substring($dispatchStart,$dispatchEnd-$dispatchStart)
 Add-Type -TypeDefinition $harness
 $count=[FinishPolishNativeProbe]::Run()
-if ($count -ne 41) { throw 'FINISHPOLISH_NATIVE_COUNT_INVALID' }
+if ($count -ne 42) { throw 'FINISHPOLISH_NATIVE_COUNT_INVALID' }
 Write-Host ('SUMMARY '+$count+'/'+$count+' native assertions; actual native methods; no browser or endpoint')
 
 & (Join-Path $Root 'tests/nopasskey1202-native-self-test.ps1') -Root $Root
 if (-not $?) { throw 'NOPASSKEY_NATIVE_SUITE_FAILED' }
+
+& (Join-Path $Root 'tests/browseropen1203-native-self-test.ps1') -Root $Root
+if (-not $?) { throw 'BROWSEROPEN_NATIVE_SUITE_FAILED' }
+
+& (Join-Path $Root 'tests/browseropen2-copy-native-self-test.ps1') -Root $Root
+if (-not $?) { throw 'BROWSEROPEN2_COPY_NATIVE_SUITE_FAILED' }

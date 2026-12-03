@@ -1,0 +1,76 @@
+'use strict';
+const {test}=require('node:test'),assert=require('node:assert/strict');
+const fs=require('node:fs'),path=require('node:path');
+const forms=require('../ui/setup-forms.js'),app=require('../ui/app.js'),flow=require('../ui/flow.json');
+const operation='2'.repeat(32),run='1'.repeat(32),fake='TESTONLY-secret',client='TESTONLY-client';
+function page(){
+ const nodes=new Map(),sent=[],states=[],snapshots=[],listeners={};let receive;
+ const get=id=>{if(!nodes.has(id))nodes.set(id,{value:'',innerHTML:'',textContent:'',hidden:false,checked:false,focus(){},addEventListener(){},querySelector(){return null;},querySelectorAll(){return [];}});return nodes.get(id);};
+ let screenHtml='';
+ Object.defineProperty(get('screen'),'innerHTML',{get(){return screenHtml;},set(value){screenHtml=value;for(const id of ['bankClientId','bankSecret'])get(id).value='';}});
+ const doc={getElementById:get,addEventListener(type,fn){listeners[type]=fn;},querySelectorAll(){return [];}};
+ const adapter={...forms,reduce(s,m){assert.ok(!JSON.stringify(m).includes(fake),'secret never reaches reducer');
+  const next=forms.reduce(s,m);states.push(JSON.stringify(next));return next;}};
+ app.bindPage({document:doc,forms:adapter,webview:{addEventListener(_,fn){receive=fn;},postMessage(m){
+  if(m.type==='bank-keys-save'){assert.equal(get('bankSecret').value,'');assert.equal(get('bankClientId').value,'');}
+  sent.push(JSON.parse(JSON.stringify(m)));snapshots.push([...nodes.values()].map(n=>n.innerHTML+n.textContent).join(''));
+ }},crypto:{getRandomValues:b=>b.fill(1)},clock:()=>1000,interval(){},FormData:Map});
+ const send=data=>receive({data});
+ send({type:'boot',flow,run,build:'offline-bank',catalog:'4'.repeat(64),catalogue:{promptKeys:['setup.welcome'],disclosures:[],doctorStates:[],reasons:[]},
+ allowedOperations:[{operation,view:'finish',provider:'brain',mode:'browser'}],readiness:{publisherVerified:false,insuranceVerified:false,technicalReview:null,helpNoteVersion:1,certificateNoteVersion:null,welcomeCosts:['Reviewed costs']}});
+ send({type:'installation-finish',run,operation,hostname:'brain.example.invalid',files:'loading',connection:'loading',answerReceipt:null});
+ const click=name=>listeners.click({target:{closest(){return {type:'button',disabled:false,dataset:{action:name}};}}});
+ click('finish-open-bank');assert.equal(sent.at(-1).type,'finish-open-bank','actual owner action reached');
+ send({type:'bank-keys-ready',operation,environment:'sandbox',environmentLocked:false,registered:false});
+ function save(id=client,secret=fake,registered=true){
+  get('bankClientId').value=id;get('bankSecret').value=secret;get('bankRegistered').checked=registered;get('bankEnvironment').value='sandbox';
+  const form={closest(){return this;}};
+  listeners.submit({target:form,submitter:{disabled:false,dataset:{action:'bank-keys-save'}},preventDefault(){}});
+ }
+ return {get,sent,states,snapshots,save,click,send};
+}
+test('page transports a valid pair once, clears fields, and keeps all state, help and display sinks clean',()=>{
+ const p=page();p.save();p.save();
+ const saves=p.sent.filter(m=>m.type==='bank-keys-save');assert.equal(saves.length,1);assert.equal(saves[0].clientId,client);assert.equal(saves[0].secret,fake);
+ assert.equal(p.get('bankSecret').value,'');assert.equal(p.get('bankClientId').value,'');
+ assert.ok(![...p.states,...p.snapshots].join('').includes(fake));
+});
+test('empty, invalid and duplicate keys show plain validation errors after the real form action',()=>{
+ for(const [id,secret,registered,error] of [['',fake,true,/Client ID/],[client,'',true,/Secret/],['bad key',fake,true,/Client ID/],[client,client,true,/different/],[client,fake,false,/return address/]]){
+ const p=page();p.save(id,secret,registered);assert.equal(p.sent.filter(m=>m.type==='bank-keys-save').length,0);
+ assert.match(p.get('bank-error').textContent,error);assert.equal(p.get('bankSecret').value,'');assert.equal(p.get('bankClientId').value,'');}
+});
+test('Do this later clears a pending paste and sends only a close notification',()=>{
+ const p=page();p.get('bankSecret').value=fake;p.click('bank-keys-later');
+ assert.equal(p.sent.at(-1).type,'bank-keys-later');assert.ok(!JSON.stringify(p.sent).includes(fake));assert.ok(!p.states.join('').includes(fake));assert.equal(p.get('bankSecret').value,'');
+});
+test('native source binds hostname, uses bounded stdin without shell/console, and only opens after saved receipt',()=>{
+ const root=path.resolve(__dirname,'..'),read=p=>fs.readFileSync(path.join(root,p),'utf8');
+ const helper=read('source/setup-exe/SetupBankKeys.cs'),host=read('source/setup-exe/VisualHost.cs');
+ assert.match(helper,/start.CreateNoWindow = true/);assert.match(helper,/start.UseShellExecute = false/);
+ assert.match(helper,/child.StandardInput.Write\(payload\)/);assert.match(helper,/EnvironmentVariables.Clear/);
+ assert.doesNotMatch(helper,/File.Write|Log\(|Console\.|ConPTY|EnvironmentVariables\["(?:secret|clientId)"\]/i);
+ const save=host.slice(host.indexOf('private async Task SaveBankKeys'),host.indexOf('private void BeginRuntimePreparation'));
+ assert.ok(save.indexOf('outcome == "saved"') < save.indexOf('OpenFinishedBank(operation)'));
+ assert.match(save,/message\["clientId"\] = message\["secret"\] = null/);assert.match(save,/Clipboard.Clear\(\)/);
+ assert.match(host,/QueueFinishedBrowser\("bank", operation, new Uri\(finishAddress, "\/app\/connect\/bank"\), "bank-open-result"\)/);
+});
+test('a rejected native duplicate cannot release the active save lease (source probe; native replay required)',()=>{
+ const host=fs.readFileSync(path.resolve(__dirname,'../source/setup-exe/VisualHost.cs'),'utf8');
+ const method=host.slice(host.indexOf('private async Task SaveBankKeys'),host.indexOf('private void BeginRuntimePreparation'));
+ assert.ok(method.includes('if (bankSaving || operation != bankScreenOperation'),'native duplicate admission decision reached');
+ assert.match(method,/if \(ownsSave\) bankSaving = false/,'only the admitted native invocation may release the lease');
+});
+
+test('late finish receipts keep an in-progress bank paste intact without storing it in state',()=>{
+ const p=page();p.get('bankClientId').value=client;p.get('bankSecret').value=fake;
+ p.send({type:'installation-finish',run,operation,hostname:'brain.example.invalid',files:'loading',connection:'verified',answerReceipt:null});
+ assert.equal(p.get('bankSecret').value,fake,'actual late Finish receipt reached the page');
+ assert.equal(p.get('bankClientId').value,client);assert.ok(!p.states.join('').includes(fake));
+});
+test('opening help clears both paste fields and keeps the real help fixture free of key values',()=>{
+ const p=page();p.get('bankClientId').value=client;p.get('bankSecret').value=fake;p.click('help-panel');
+ assert.equal(p.get('bankSecret').value,'');assert.equal(p.get('bankClientId').value,'');
+ assert.ok(p.states.some(s=>JSON.parse(s).help?.open),'real help decision reached');
+ assert.ok(![...p.states,...p.snapshots,JSON.stringify(p.sent),p.get('help-panel').innerHTML].join('').includes(fake));
+});

@@ -115,7 +115,7 @@ function page() {
   return { get, send, sent, click, button, preview, approve() {
     click('matched'); assert.equal(sent.at(-1).action, 'matched', 'owner approval decision reached');
     send({ v: 2, type: 'consumed', run, lease, seq: 1, request, outcome: 'accepted' }); send(finish);
-    assert.match(get('screen').innerHTML, /Congratulations! Your Brain is ready\./);
+    assert.match(get('screen').innerHTML, /You&#39;re ready\. Your Brain is set up and tested\./);
   } };
 }
 test('the real page shows three done and enables every Open after shell acknowledgement', () => {
@@ -128,8 +128,10 @@ test('the real page shows three done and enables every Open after shell acknowle
     assert.equal(p.sent.filter(message => message.type === 'provider-open').length, count + 1);
     assert.equal(p.button.disabled, true);
     p.send(result(outcome));
+    assert.match(p.get('screen').innerHTML,/browser-wait-page/,'shell acknowledgement is not page confirmation');
+    p.click('browser-return');
     assert.equal(p.button.disabled, false);
-    assert.match(p.get('screen').innerHTML, /Congratulations! Your Brain is ready\./);
+    assert.match(p.get('screen').innerHTML, /You&#39;re ready\. Your Brain is set up and tested\./);
     assert.doesNotMatch(p.get('screen').innerHTML, /Setup paused/);
   }
 });
@@ -137,7 +139,7 @@ test('first answer uses plain labels while preserving every supplied answer valu
   const p = page(), html = p.get('screen').innerHTML;
   assert.match(html, /Here is your Brain’s first answer/);
   assert.doesNotMatch(html, /first-install smoke proof|all five match/);
-  for (const label of ['Answer and dates', 'Records used', 'What is missing', 'Any estimates', 'Where to check']) assert.ok(html.includes(label));
+  for (const label of ['Answer and dates', 'What it read', 'What is missing', 'Any estimates', 'Where to check']) assert.ok(html.includes(label));
   for (const key of ['figurePeriod', 'coverage', 'gaps', 'estimates', 'sourceCheck']) assert.ok(html.includes(p.preview[key]));
   for (const action of ['matched', 'needs-help', 'pause']) assert.ok(html.includes(`data-action="${action}"`));
 });
@@ -153,7 +155,9 @@ test('native Open dispatches the existing default-browser launcher directly, wit
   assert.match(method, /OpenFinishedAddress\(\)/);
   assert.match(method, /brain-open-result/);
   assert.doesNotMatch(method, /StartEngine|RequestFinishCheckStop|passkey-start|Recover\(/);
-  assert.match(host, /ProcessStartInfo\(finishAddress.AbsoluteUri\) \{ UseShellExecute = true \}/);
+  assert.match(host, /QueueFinishedBrowser\("brain", finishOperation, finishAddress, "brain-open-result"\)/);
+  assert.match(host,/new BrowserDispatch\(uri =>/);
+  assert.match(host,/ProcessStartInfo\(uri.AbsoluteUri\) \{UseShellExecute=true\}/);
 });
 test('font floor and all UI element IDs remain intact', () => {
   const floor = require(path.join(root, 'tests/check-font-sizes.cjs')).check(root);
@@ -167,7 +171,9 @@ for (const outcome of ['done', 'failed']) test(`pending Finish opens and still r
     connection: 'loading', claudeAction: 'sign-in', answerReceipt: null };
   const initial = forms.reduce(forms.reduce(forms.initial(), boot), pending);
   assert.equal(forms.viewKey(initial), 'finish', 'pending Finish decision reached');
-  const opened = forms.reduce(open(initial), result(outcome));
+  let opened = forms.reduce(open(initial), result(outcome));
+  assert.match(forms.render(opened,flow.solo),/browser-wait-page/);
+  opened=forms.reduce(opened,{type:'browser-return'});
   assert.equal(forms.viewKey(opened), 'finish');
   assert.deepEqual(opened.proof, initial.proof);
   assert.equal(opened.verifiedAnswer, null, 'opening cannot invent a checked answer');
@@ -213,6 +219,7 @@ test('Google loading copy remains conditional through repeated browser opens and
     state = forms.reduce(state, { ...pending, google });
     assert.equal(forms.viewKey(state), 'finish', 'refreshed Finish accepted');
     state = forms.reduce(open(state), result());
+    state = forms.reduce(state,{type:'browser-return'});
     const html = forms.render(state, flow.solo);
     const line = 'Your selected Google email, calendar and files are loading in the background.';
     assert.equal(html.split(line).length - 1, google === 'verified' ? 1 : 0);

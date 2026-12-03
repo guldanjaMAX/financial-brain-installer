@@ -23,11 +23,11 @@ test('the Finish screen names each outstanding check and lets the owner open the
   assert.match(page, /Your Brain is reachable/);
   assert.match(page, /First files are still loading\./);
   assert.match(page, /The first answer check is waiting for Claude\./);
-  assert.match(page, /Still to do/);
+  assert.match(page, /Pending: /);
   assert.match(page, /data-action="finish-connect-claude"[^>]*>Connect Claude</);
   assert.doesNotMatch(page, /\.(cmd|ps1)\b|data-action="finish-connect-google"/i);
   assert.doesNotMatch(page, /Your first answer is checked/);
-  assert.match(page, /Open my Brain/);
+  assert.match(page, /See your Brain in the browser/);
 });
 
 test('an installation finish cannot claim an answer receipt the owner has not checked', () => {

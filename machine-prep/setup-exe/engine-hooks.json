@@ -1,0 +1,370 @@
+{
+  "schema": 1,
+  "files": {
+    "setup.ps1": {
+      "sha256": "f284b1f75b2f81c73a08bbdc6550d41d742e2a2d0b234e393ba565595bed44af",
+      "hooks": [
+        {
+          "id": "claude-status",
+          "kind": "after",
+          "anchor": "function Invoke-ClaudeAuthStatus([string]$Claude) {",
+          "code": "    if ($env:BRAIN_SETUP_SESSION) { return (Get-VisualClaudeAuthStatus $Claude) }",
+          "count": 1
+        },
+        {
+          "id": "tools",
+          "kind": "forward",
+          "anchor": "    Write-Host $Line",
+          "code": "    if ($env:BRAIN_SETUP_SESSION) { Write-VisualToolStage $Stage } else { Write-Host $Line }",
+          "count": 1
+        },
+        {
+          "id": "git-location",
+          "kind": "forward",
+          "anchor": "    Write-Host ('Git found: '+$script:GitLocation+'.')",
+          "code": "    if (-not $env:BRAIN_SETUP_SESSION) { Write-Host ('Git found: '+$script:GitLocation+'.') }",
+          "count": 1
+        },
+        {
+          "id": "kit-ready",
+          "kind": "before",
+          "anchor": "    Open-NumberOne $kit",
+          "code": "    $null=Write-VisualEvent 'kit' 'kit'",
+          "count": 1
+        },
+        {
+          "id": "setup-complete",
+          "kind": "after",
+          "anchor": "    Open-NumberOne $kit",
+          "code": "    $null=Write-VisualEvent 'launcher-done' -AllowPendingConnections",
+          "count": 1
+        },
+        {
+          "id": "claude-readiness",
+          "kind": "after",
+          "anchor": "function Ensure-ClaudeSignedIn([string]$Claude) {",
+          "code": "    if ($env:BRAIN_SETUP_SESSION) { Invoke-VisualClaudeReadiness $Claude; return }",
+          "count": 1
+        },
+        {
+          "id": "engine-stop-diagnostic",
+          "kind": "before",
+          "anchor": "    if ($_.Exception.Message -ne 'NUMBER_ONE_STOPPED') { Write-StopNote }",
+          "code": "    if ($env:BRAIN_SETUP_SESSION) { Write-VisualEngineFailure $_ }",
+          "count": 1
+        },
+        {
+          "id": "blocked-tool-node",
+          "kind": "forward",
+          "anchor": "    $value=@(& $command.Source -p 'JSON.stringify({major:Number(process.versions.node.split(String.fromCharCode(46))[0]),arch:process.arch})' 2>$null)",
+          "code": "    try {\n    $value=@(& $command.Source -p 'JSON.stringify({major:Number(process.versions.node.split(String.fromCharCode(46))[0]),arch:process.arch})' 2>$null)\n    } catch { Stop-VisualBlockedTool 'node' $command.Source $_; throw }",
+          "count": 1
+        },
+        {
+          "id": "storage-work-base",
+          "kind": "forward",
+          "anchor": "        $null=New-Item -ItemType Directory -Path $base -Force",
+          "code": "    try {\n        $null=New-Item -ItemType Directory -Path $base -Force\n    } catch { Stop-VisualWriteFailure $base $_; throw }",
+          "count": 1
+        },
+        {
+          "id": "storage-work-attempt",
+          "kind": "forward",
+          "anchor": "        $null=New-Item -ItemType Directory -Path $script:Work",
+          "code": "    try {\n        $null=New-Item -ItemType Directory -Path $script:Work\n    } catch { Stop-VisualWriteFailure $script:Work $_; throw }",
+          "count": 1
+        },
+        {
+          "id": "storage-download",
+          "kind": "forward",
+          "anchor": "    Save-Https $Url $Destination $Hosts",
+          "code": "    try {\n    Save-Https $Url $Destination $Hosts\n    } catch { Stop-VisualWriteFailure (Split-Path -Parent $Destination) $_; throw }",
+          "count": 1
+        },
+        {
+          "id": "storage-kit-extract",
+          "kind": "forward",
+          "anchor": "    [IO.Compression.ZipFile]::ExtractToDirectory($zip,$fresh)",
+          "code": "    try {\n    [IO.Compression.ZipFile]::ExtractToDirectory($zip,$fresh)\n    } catch { Stop-VisualWriteFailure $fresh $_; throw }",
+          "count": 1
+        },
+        {
+          "id": "storage-kit-root",
+          "kind": "forward",
+          "anchor": "    $null=New-Item -ItemType Directory -Path $root -Force",
+          "code": "    try {\n    $null=New-Item -ItemType Directory -Path $root -Force\n    } catch { Stop-VisualWriteFailure $root $_; throw }",
+          "count": 1
+        },
+        {
+          "id": "runtime-node-ready",
+          "kind": "before",
+          "anchor": "    Use-ExistingGit",
+          "code": "    Signal-VisualRuntimeNodeReady",
+          "count": 1
+        }
+      ]
+    },
+    "start.ps1": {
+      "sha256": "7812c05202e0285630c603947f2e916b32e42dde906b3abf258c013a23de0834",
+      "hooks": [
+        {
+          "id": "resume-passkey-after-creation",
+          "kind": "after",
+          "anchor": "    $passkeyState = Get-PasskeyState $Folder",
+          "code": "    # Visual setup can defer smoke completion until after passkey/model choices.\n    # CREATE-DONE was validated above; this does not mark smoke or any later step done.\n    if ($env:BRAIN_SETUP_SESSION) {\n        $last=Test-Path -LiteralPath (Join-Path $Folder 'CREATE-DONE.txt') -PathType Leaf\n    }",
+          "count": 1
+        },
+        {
+          "id": "installed-brain-preflight",
+          "kind": "before",
+          "anchor": "    $preflight = @(& $script:PowerShell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $script:Run 'package\\tools\\preflight.ps1') 2>&1)",
+          "code": "    Write-VisualWorkEvent 'preflight'\n    Invoke-VisualInstalledBrainPreflight $node (Join-Path $script:Run 'package\\operations\\installed-manifest.mjs') $(if ($Reopen) { 'existing_this_computer' } elseif ($resume) { 'resume_interrupted' } else { 'first_brain' })",
+          "count": 1
+        },
+        {
+          "id": "claude-status",
+          "kind": "after",
+          "anchor": "function Invoke-ClaudeAuthStatus([string]$Claude) {",
+          "code": "    if ($env:BRAIN_SETUP_SESSION) { return (Get-VisualClaudeAuthStatus $Claude) }",
+          "count": 1
+        },
+        {
+          "id": "resume-review",
+          "kind": "after",
+          "anchor": "function Resume-Preparation([string]$Folder,[string]$Source,[scriptblock]$Continue) {",
+          "code": "    $null=Write-VisualEvent 'resume-review'",
+          "count": 1
+        },
+        {
+          "id": "claude-readiness",
+          "kind": "after",
+          "anchor": "function Ensure-ClaudeSignedIn([string]$Claude) {",
+          "code": "    if ($env:BRAIN_SETUP_SESSION) { Invoke-VisualClaudeReadiness $Claude; return }",
+          "count": 1
+        },
+        {
+          "id": "kit-start-stop-diagnostic",
+          "kind": "before",
+          "anchor": "    if ($_.Exception.Message -ne 'NUMBERED_FLOW_STOPPED') {",
+          "code": "    if ($env:BRAIN_SETUP_SESSION) { Write-VisualEngineFailure $_ }",
+          "count": 1
+        },
+        {
+          "id": "storage-run-create",
+          "kind": "forward",
+          "anchor": "        New-Item -ItemType Directory -Path $script:Run | Out-Null",
+          "code": "    try {\n        New-Item -ItemType Directory -Path $script:Run | Out-Null\n    } catch { Stop-VisualWriteFailure $script:Run $_; throw }",
+          "count": 1
+        },
+        {
+          "id": "storage-owned-marker",
+          "kind": "forward",
+          "anchor": "        [IO.File]::WriteAllText((Join-Path $script:Run 'SETUP-OWNED.txt'),'Financial Brain Setup 0.4.36',[Text.UTF8Encoding]::new($false))",
+          "code": "    try {\n        [IO.File]::WriteAllText((Join-Path $script:Run 'SETUP-OWNED.txt'),'Financial Brain Setup 0.4.36',[Text.UTF8Encoding]::new($false))\n    } catch { Stop-VisualWriteFailure $script:Run $_; throw }",
+          "count": 1
+        }
+      ]
+    },
+    "steps.ps1": {
+      "sha256": "ffd3c05ba55400c53bcc17d2126d865f69cfd56483d5693daa6903c2e4c6ffc1",
+      "hooks": [
+        {
+          "id": "claude-answer-setup",
+          "kind": "forward",
+          "anchor": "    $preference=$script:SetupSavedState.choices.answerModel\n    Complete-SetupModel $preference {\n        $configured=Invoke-InstallerKitOperation 'model-status' @{identity=$identity}\n        if ((Get-SetupField $configured 'status') -ceq 'configured' -and (Get-SetupField $configured 'verified') -eq $true) { return $configured }\n        Invoke-InstallerKitOperation 'model' @{identity=$identity;choicesDigest=$script:SetupSavedState.choicesDigest;answerModel=$preference}\n    }",
+          "code": "    Invoke-VisualAnswerSetup $identity $script:SetupSavedState.choices.answerModel",
+          "count": 1
+        },
+        {
+          "id": "creation-diagnostic-stage",
+          "kind": "after",
+          "anchor": "function Invoke-VisualCreationStage([string]$StatePath) {",
+          "code": "    Write-VisualDiagnosticStage 'create'\n    Write-VisualWorkEvent 'creation-plan'",
+          "count": 1
+        },
+        {
+          "id": "windows-wrangler-keyring",
+          "kind": "before",
+          "anchor": "    $nativeArguments = Get-FirstFilesProcessArguments 'setup' $folder",
+          "code": "    if ($env:BRAIN_SETUP_SESSION) { Initialize-VisualWranglerKeyring $script:Node }",
+          "count": 1
+        },
+        {
+          "id": "checkpoint-write-diagnostic-begin",
+          "kind": "after",
+          "anchor": "function Save-SetupRecord([string]$Path,$State,[switch]$Replace) {",
+          "code": "    try {",
+          "count": 1
+        },
+        {
+          "id": "checkpoint-write-diagnostic-end",
+          "kind": "after",
+          "anchor": "    } finally { if ([IO.File]::Exists($temporary)) { [IO.File]::Delete($temporary) } }",
+          "code": "    } catch [IO.IOException], [UnauthorizedAccessException] { Stop-VisualWriteFailure (Split-Path -Parent $Path) $_; throw 'SETUP_CHECKPOINT_WRITE' }",
+          "count": 1
+        },
+        {
+          "id": "first-check-wait",
+          "kind": "after",
+          "anchor": "function Wait-FirstFilesReady {",
+          "code": "    $null=Write-VisualEvent 'first-check-wait'",
+          "count": 1
+        },
+        {
+          "id": "first-check-timeout",
+          "kind": "before",
+          "anchor": "    throw 'FIRST_FILES_NOT_READY'",
+          "code": "    $null=Write-VisualEvent 'first-check-stop'",
+          "count": 1
+        },
+        {
+          "id": "first-public-check",
+          "kind": "after",
+          "anchor": "function Invoke-SmokeCommand {",
+          "code": "    $null=Write-VisualEvent 'check'",
+          "count": 1
+        },
+        {
+          "id": "google",
+          "kind": "after",
+          "anchor": "function Invoke-GoogleStep([string]$Folder, [scriptblock]$RunCommand, [ref]$Pending) {",
+          "code": "    $null=Write-VisualEvent 'google'",
+          "count": 1
+        },
+        {
+          "id": "claude-connection",
+          "kind": "after",
+          "anchor": "function Invoke-ClaudeStep([scriptblock]$RunCommand, [ref]$Pending) {",
+          "code": "    $null=Write-VisualEvent 'connect-claude'",
+          "count": 1
+        },
+        {
+          "id": "google-complete",
+          "kind": "after",
+          "anchor": "        Save-Stage 'GOOGLE-CONNECTED.txt'",
+          "code": "        $null=Write-VisualEvent 'google' 'google'",
+          "count": 3
+        },
+        {
+          "id": "claude-complete",
+          "kind": "after",
+          "anchor": "        Save-Stage 'CLAUDE-CONNECTED.txt'",
+          "code": "        $null=Write-VisualEvent 'connect-claude' 'claude'",
+          "count": 2
+        },
+        {
+          "id": "validated-resume-completion",
+          "kind": "before",
+          "anchor": "            continue\n        }\n        & $RunStage $number",
+          "code": "            Restore-VisualNumberedStage $number",
+          "count": 1
+        },
+        {
+          "id": "reconnect-creation-proof",
+          "kind": "forward",
+          "anchor": "        & $RunStage 2\n        $First=3",
+          "code": "        if ($env:BRAIN_SETUP_RECONNECT -cin @('claude','google')) { Restore-VisualReconnectCreation } else { & $RunStage 2 }\n        $First=3",
+          "count": 1
+        },
+        {
+          "id": "selected-reconnect",
+          "kind": "before",
+          "anchor": "        & $RunStage $number",
+          "code": "        if (($env:BRAIN_SETUP_RECONNECT -ceq 'claude' -and $number -eq 3) -or ($env:BRAIN_SETUP_RECONNECT -ceq 'google' -and $number -eq 4)) { continue }",
+          "count": 1
+        },
+        {
+          "count": 1,
+          "code": "        Write-VisualWorkEvent 'creation-plan'",
+          "id": "create-progress",
+          "anchor": "        Invoke-SetupCommand $script:SetupSavedState.arguments",
+          "kind": "before"
+        },
+        {
+          "count": 2,
+          "code": "        $null=Write-VisualEvent 'check' 'create'",
+          "id": "create-complete",
+          "anchor": "        Save-Stage 'NUMBER-2-DONE.txt'",
+          "kind": "after"
+        },
+        {
+          "count": 1,
+          "code": "    $null=Write-VisualEvent 'passkey'",
+          "id": "passkey-progress",
+          "anchor": "function Finish-VisualCreation {",
+          "kind": "after"
+        },
+        {
+          "id": "claude-deferred",
+          "kind": "before",
+          "anchor": "            $status=Invoke-InstallerKitOperation 'stage-status' @{stage='connection';identity=$script:SetupSavedState.identity;refreshRequired=$script:SetupModelNeedsConnectionRefresh}",
+          "code": "            if ($env:BRAIN_SETUP_CLAUDE_DEFERRED -ceq '1') { return }",
+          "count": 1
+        },
+        {
+          "id": "kit-steps-stop-diagnostic",
+          "kind": "after",
+          "anchor": "    exit 0\n} catch {",
+          "code": "    if ($env:BRAIN_SETUP_SESSION) { Write-VisualEngineFailure $_ }",
+          "count": 1
+        },
+        {
+          "id": "creation-retry-progress",
+          "kind": "before",
+          "anchor": "            Invoke-SetupCommand $saved.arguments",
+          "code": "            Write-VisualWorkEvent 'creation-plan'",
+          "count": 1
+        },
+        {
+          "id": "creation-resume-progress",
+          "kind": "before",
+          "anchor": "    if ($null -eq $status) { $status=Get-SetupCreationStatus $script:SetupSavedState }",
+          "code": "    Write-VisualWorkEvent 'create'",
+          "count": 1
+        },
+        {
+          "id": "records-progress",
+          "kind": "before",
+          "anchor": "            $receipt=Invoke-InstallerKitOperation 'journey' @{",
+          "code": "            Write-VisualWorkEvent 'sources'",
+          "count": 1
+        },
+        {
+          "id": "product-stop-code",
+          "kind": "before",
+          "anchor": "  for (const line of reason) console.error(line);",
+          "code": "  // Visual sessions only: one fixed-shape code for the kit, never message text (console is silenced here).\n  if (foreground && !special) {\n    const safe = value => typeof value === 'string' && value.length <= 48 && /^(?:[A-Z][A-Z0-9]*_[A-Z0-9_]{1,46}|E[A-Z]{3,15})$/.test(value) ? value : '';\n    let stopCode = '';\n    for (let cause = error, depth = 0; cause && typeof cause === 'object' && depth < 4 && !stopCode; cause = cause.cause, depth++) {\n      stopCode = safe(cause.supportCode) || safe(cause.code) || safe(cause.message) ||\n        (Number.isInteger(cause.status) && cause.status >= 400 && cause.status <= 599 ? 'HTTP_' + cause.status : '');\n    }\n    if (!stopCode) stopCode = 'PRODUCT_' + (String(error?.constructor?.name || error?.name || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 32) || 'ERROR');\n    try { process.stderr.write('Setup stop-code ' + stopCode + '\\n'); } catch {}\n  }",
+          "count": 1
+        },
+        {
+          "id": "daily-repair-entry",
+          "kind": "forward",
+          "anchor": "function Invoke-FinishedSetupFlow([switch]$ConnectClaude,[switch]$ConnectGoogle,[switch]$OpenBrain) {",
+          "code": "function Invoke-FinishedSetupFlow([switch]$ConnectClaude,[switch]$ConnectGoogle,[switch]$OpenBrain,[switch]$RepairDaily) {",
+          "count": 1
+        },
+        {
+          "id": "daily-repair-host",
+          "kind": "forward",
+          "anchor": "(($ConnectClaude -or $ConnectGoogle -or $OpenBrain) -and $env:BRAIN_SETUP_RECONNECT_HOST -cne $hostname)",
+          "code": "(($ConnectClaude -or $ConnectGoogle -or $OpenBrain -or $RepairDaily) -and $env:BRAIN_SETUP_RECONNECT_HOST -cne $hostname)",
+          "count": 1
+        },
+        {
+          "id": "daily-repair-finished-context",
+          "kind": "forward",
+          "anchor": "($OpenBrain -and $env:BRAIN_SETUP_RECONNECT -ceq 'passkey')) {",
+          "code": "($OpenBrain -and $env:BRAIN_SETUP_RECONNECT -ceq 'passkey') -or\n        ($RepairDaily -and $env:BRAIN_SETUP_RECONNECT -ceq 'daily')) {",
+          "count": 1
+        },
+        {
+          "id": "daily-repair-journey",
+          "kind": "forward",
+          "anchor": "            scopeDigest=(Get-SetupScopeDigest 'first-files')}\n    }\n    $status=Get-SetupField $receipt 'status'",
+          "code": "            scopeDigest=(Get-SetupScopeDigest 'first-files');repairDaily=[bool]$RepairDaily}\n    }\n    $status=Get-SetupField $receipt 'status'",
+          "count": 1
+        }
+      ]
+    }
+  }
+}

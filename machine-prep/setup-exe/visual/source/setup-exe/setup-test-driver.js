@@ -14,9 +14,11 @@
   });
   const CODE = /^[a-z0-9][a-z0-9.:_-]{0,119}$/;
   const code = value => (typeof value === 'string' && CODE.test(value) ? value : 'unlisted');
-  // Setup's own finish checker retries every 10 s for up to 10 minutes and can still raise the
-  // answer.check prompt from the finish page. Wait that whole window plus a 2-minute margin.
-  const FINISH_CHECK_WAIT_MS = 12 * 60 * 1000;
+  // Setup can observe a proven slow background load for up to 30 minutes and
+  // still raise answer.check. A final health call can take 142 s including
+  // its one transport retry, so allow a 3-minute margin. Only the actual
+  // bound five-part card can pass this test.
+  const FINISH_CHECK_WAIT_MS = 33 * 60 * 1000;
 
   function start({accountId, slug}, api = global) {
     let pending = null, preview = null, done = false, collected = false, lastStep = 'none', waitingSince = 0;

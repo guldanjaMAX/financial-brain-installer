@@ -96,5 +96,5 @@ test('work and finish have readable cards, natural page flow, and a shrinkable p
   assert.equal(forms.viewKey(state),'finish', 'real finish decision reached');
   const html=forms.render(state,flow.solo);
   assert.match(html, /class="finish-page"/);
-  assert.match(html, /Still to do|Open my Brain/);
+  assert.match(html, /Set up and tested/);
 });

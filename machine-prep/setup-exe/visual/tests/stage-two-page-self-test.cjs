@@ -72,7 +72,7 @@ function replay(file, passkeyNow, pendingJourney = false) {
     'connection.preview','connection.replace','source.review',...(pendingJourney ? [] : ['answer.check'])]);
   assert.equal(forms.viewKey(state),'finish');
   const finish = forms.render(state,flow.solo);
-  assert.match(finish,/Open my Brain/);
+  assert.match(finish,/See your Brain in the browser/);
   assert.equal(finish.includes('Passkey: still needed for browser sign-in'), !passkeyNow);
   if (pendingJourney) {
     assert.match(finish, /First files are still loading\./);

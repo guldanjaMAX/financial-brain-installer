@@ -31,7 +31,8 @@ test('the finish congratulates only with a checked first answer, and the burst i
   const mark = forms.finishMark(true);
   assert.match(mark, /^<div class="done-celebrate" aria-hidden="true">/);
   assert.doesNotMatch(mark.replace(/<[^>]+>/g, ''), /\S/, 'no text inside the celebration');
-  assert.equal(forms.finishMark(false), `<div class="done-mark" aria-hidden="true">${forms.checkMark}</div>`);
+  assert.equal(forms.finishMark(false), '<div class="finish-pending-mark" aria-hidden="true"></div>');
+  assert.doesNotMatch(forms.finishMark(false), /<svg/, 'pending header has no completion icon');
   assert.doesNotMatch(mark, /style=/, 'CSP: no inline styles');
   // Pieces are invisible unless the animation runs; reduced motion and forced colours hide them.
   assert.match(css, /\.done-confetti i \{[^}]*opacity: 0;/);

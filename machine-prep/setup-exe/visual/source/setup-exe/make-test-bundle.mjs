@@ -145,6 +145,8 @@ function line(text, pattern, code) {
 const hook = (id, anchor, code) => ({ id: 'test-' + id, kind: 'forward', anchor, code, count: 1 });
 const bundleLine = line(engine, /^\$script:BundleSha256 = '[0-9a-f]{64}'$/, 'BUNDLE_SHA');
 const bytesLine = line(engine, /^\$script:BundleBytes = \d+$/, 'BUNDLE_BYTES');
+const runtimeShaLine = line(engine, /^\$script:RuntimePackageSha256 = '[0-9a-f]{64}'$/, 'RUNTIME_SHA');
+const runtimeBytesLine = line(engine, /^\$script:RuntimePackageBytes = \d+$/, 'RUNTIME_BYTES');
 const downloadLine = line(engine, /^ {4}Get-VerifiedDownload \$script:BundleUrl \$zip \$script:BundleSha256 \$script:BundleBytes @\('financialbrain\.ai'\)$/, 'DOWNLOAD');
 const overlay = {
   schema: 1, kind: 'financial-brain-setup-test-overlay',
@@ -153,6 +155,8 @@ const overlay = {
     'setup.ps1': [
       hook('bundle-sha', bundleLine, `$script:BundleSha256 = '${sha(testZip)}'`),
       hook('bundle-bytes', bytesLine, `$script:BundleBytes = ${testZip.length}`),
+      hook('runtime-sha', runtimeShaLine, `$script:RuntimePackageSha256 = '${identity.package_sha256}'`),
+      hook('runtime-bytes', runtimeBytesLine, `$script:RuntimePackageBytes = ${testTgz.length}`),
       // TEST only: the runner stages the ZIP; no download, same size and hash checks.
       hook('bundle-source', downloadLine,
         "    if (-not $env:BRAIN_SETUP_TEST_BUNDLE) { throw 'TEST_BUNDLE_MISSING' }\n" +

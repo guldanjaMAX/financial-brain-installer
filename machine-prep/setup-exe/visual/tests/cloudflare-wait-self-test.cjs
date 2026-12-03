@@ -52,7 +52,7 @@ function waiting() {
 
 test('the real wait renderer retains its heading, live status and bound browser/cancel controls', () => {
   const state = waiting(), html = forms.render(state, flow.solo);
-  assert.match(html, /Finish Cloudflare sign-in/);
+  assert.match(html, /Opening Cloudflare sign-in in your browser/);
   assert.match(html, /id="provider-live" role="status" aria-live="polite"/);
   assert.match(html, /data-action="reopen"[^>]*>Open browser again/);
   assert.match(html, /data-action="copy-link"[^>]*>Copy link/);

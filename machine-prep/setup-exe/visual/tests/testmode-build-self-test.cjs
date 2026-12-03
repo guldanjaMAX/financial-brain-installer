@@ -35,7 +35,8 @@ test('test build defines both compilers and uses separately named executable and
   const autopilot=testSource.slice(testSource.indexOf('private static int RunAutopilot'),testSource.indexOf('private static int WriteRecoveryReceipt'));
   assert.ok(autopilot.length>200 && !autopilot.includes('update.ps1'), 'autopilot never starts the self-updater');
   assert.ok(autopilot.includes('WindowsBuiltInRole.Administrator') && autopilot.includes('SetupLaunchLock.TryAcquire'), 'autopilot keeps standard-user and one-window rules');
-  assert.ok(build.includes("BUILD_TEST_OVERLAY_REQUIRED") && build.includes("BUILD_TEST_OVERLAY_COUNT"), 'TEST build requires the seven-hook TEST bundle overlay');
+  assert.ok(build.includes("BUILD_TEST_OVERLAY_REQUIRED") && build.includes("BUILD_TEST_OVERLAY_COUNT"), 'TEST build requires the nine-hook TEST bundle overlay');
+  assert.ok(build.includes('$added -ne 9'), 'both added runtime pins are mandatory in the TEST overlay');
 });
 test('one-shot reader checks opened handle, DACL, owner, reparse, links and deletion before parsing',()=>{
   const s=read('SetupTest.cs');

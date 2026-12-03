@@ -52,12 +52,12 @@ if ($TextOnly) {
     if(Test-Path -LiteralPath $bundle){throw 'BUILD_BUNDLE_EXISTS'}
     $null=New-Item -ItemType Directory -Path $bundle
     Copy-Item -LiteralPath (Split-Path $flowPath -Parent) -Destination (Join-Path $bundle 'ui') -Recurse
-    foreach($name in @('setup.ps1','visual-bridge.ps1','update.ps1','engine-observer.ps1','engine-hooks.json','visual-numbered.ps1','setup-control.ps1','anthropic-key-runner.mjs')) {Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination (Join-Path $bundle $name)}
+    foreach($name in @('setup.ps1','visual-bridge.ps1','update.ps1','engine-observer.ps1','engine-hooks.json','visual-numbered.ps1','setup-control.ps1','anthropic-key-runner.mjs','bank-key-runner.mjs')) {Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination (Join-Path $bundle $name)}
     if ($TestBuild) {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'setup-test-driver.js') -Destination (Join-Path $bundle 'setup-test-driver.js')
         if ($TestBuild) { Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'setup-test-channel.js') -Destination (Join-Path $bundle 'setup-test-channel.js') } # robot channel page script
-        # TEST engine plan = the owner plan plus make-test-bundle.mjs's seven forward hooks
-        # (TEST client ZIP pins and source, TEST package pins). The owner file is never changed.
+        # TEST engine plan = the owner plan plus make-test-bundle.mjs's nine forward hooks
+        # (TEST client ZIP pins and source, Setup runtime pins, TEST package pins).
         $plan=Get-Content -LiteralPath (Join-Path $PSScriptRoot 'engine-hooks.json') -Raw -Encoding UTF8 | ConvertFrom-Json
         $overlay=Get-Content -LiteralPath $TestOverlay -Raw -Encoding UTF8 | ConvertFrom-Json
         if ($overlay.schema -ne 1 -or $overlay.kind -cne 'financial-brain-setup-test-overlay') { throw 'BUILD_TEST_OVERLAY_INVALID' }
@@ -73,7 +73,7 @@ if ($TextOnly) {
             }
             $spec.hooks=@(@($spec.hooks)+$extra); $added+=$extra.Count
         }
-        if ($added -ne 7) { throw 'BUILD_TEST_OVERLAY_COUNT' }
+        if ($added -ne 9) { throw 'BUILD_TEST_OVERLAY_COUNT' }
         $testPlan=Join-Path $Destination 'engine-hooks.test-build.json'
         [IO.File]::WriteAllText($testPlan,($plan | ConvertTo-Json -Depth 8),(New-Object Text.UTF8Encoding($false)))
         Copy-Item -LiteralPath $testPlan -Destination (Join-Path $bundle 'engine-hooks.json') -Force
@@ -88,7 +88,7 @@ if ($TextOnly) {
     $null=New-Item -ItemType Directory -Path (Join-Path $bundle 'engine')
     Copy-Item -LiteralPath $stagedEngine -Destination (Join-Path $bundle 'engine\setup.ps1')
     $hostDll=Join-Path $bundle 'VisualHost.dll'
-    $hostSources=@('VisualHost.cs','SetupOnboarding.cs','SetupPrework.cs','SetupBroker.cs','ConPtyEngine.cs','ProviderSurface.cs','SyncFolders.cs','NativeRecovery.cs','SetupHelp.cs','SetupClaudeProcess.cs','SetupAnthropicKey.cs') |
+    $hostSources=@('VisualHost.cs','SetupOnboarding.cs','SetupPrework.cs','SetupBroker.cs','ConPtyEngine.cs','ProviderSurface.cs','SyncFolders.cs','NativeRecovery.cs','SetupHelp.cs','SetupClaudeProcess.cs','SetupAnthropicKey.cs','SetupBankKeys.cs') |
         ForEach-Object { Join-Path $PSScriptRoot $_ }
     $hostDefines=@()
     if ($TestBuild) { $hostSources+=Join-Path $PSScriptRoot 'SetupTest.cs' }

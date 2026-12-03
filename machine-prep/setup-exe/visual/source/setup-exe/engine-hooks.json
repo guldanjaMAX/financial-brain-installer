@@ -2,7 +2,7 @@
   "schema": 1,
   "files": {
     "setup.ps1": {
-      "sha256": "422b3e4e91cca182b9996627538b4b0771b29a726a71404dd56d9120a856fcf7",
+      "sha256": "b08b23b7bf2379c2ec33f14df9708a8fb0ca9024b33fb222894eab18b7bbd606",
       "hooks": [
         {
           "id": "claude-status",
@@ -327,6 +327,41 @@
           "kind": "before",
           "anchor": "            $receipt=Invoke-InstallerKitOperation 'journey' @{",
           "code": "            Write-VisualWorkEvent 'sources'",
+          "count": 1
+        },
+        {
+          "id": "product-stop-code",
+          "kind": "before",
+          "anchor": "  for (const line of reason) console.error(line);",
+          "code": "  // Visual sessions only: one fixed-shape code for the kit, never message text (console is silenced here).\n  if (foreground && !special) {\n    const safe = value => typeof value === 'string' && value.length <= 48 && /^(?:[A-Z][A-Z0-9]*_[A-Z0-9_]{1,46}|E[A-Z]{3,15})$/.test(value) ? value : '';\n    let stopCode = '';\n    for (let cause = error, depth = 0; cause && typeof cause === 'object' && depth < 4 && !stopCode; cause = cause.cause, depth++) {\n      stopCode = safe(cause.supportCode) || safe(cause.code) || safe(cause.message) ||\n        (Number.isInteger(cause.status) && cause.status >= 400 && cause.status <= 599 ? 'HTTP_' + cause.status : '');\n    }\n    if (!stopCode) stopCode = 'PRODUCT_' + (String(error?.constructor?.name || error?.name || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 32) || 'ERROR');\n    try { process.stderr.write('Setup stop-code ' + stopCode + '\\n'); } catch {}\n  }",
+          "count": 1
+        },
+        {
+          "id": "daily-repair-entry",
+          "kind": "forward",
+          "anchor": "function Invoke-FinishedSetupFlow([switch]$ConnectClaude,[switch]$ConnectGoogle,[switch]$OpenBrain) {",
+          "code": "function Invoke-FinishedSetupFlow([switch]$ConnectClaude,[switch]$ConnectGoogle,[switch]$OpenBrain,[switch]$RepairDaily) {",
+          "count": 1
+        },
+        {
+          "id": "daily-repair-host",
+          "kind": "forward",
+          "anchor": "(($ConnectClaude -or $ConnectGoogle -or $OpenBrain) -and $env:BRAIN_SETUP_RECONNECT_HOST -cne $hostname)",
+          "code": "(($ConnectClaude -or $ConnectGoogle -or $OpenBrain -or $RepairDaily) -and $env:BRAIN_SETUP_RECONNECT_HOST -cne $hostname)",
+          "count": 1
+        },
+        {
+          "id": "daily-repair-finished-context",
+          "kind": "forward",
+          "anchor": "($OpenBrain -and $env:BRAIN_SETUP_RECONNECT -ceq 'passkey')) {",
+          "code": "($OpenBrain -and $env:BRAIN_SETUP_RECONNECT -ceq 'passkey') -or\n        ($RepairDaily -and $env:BRAIN_SETUP_RECONNECT -ceq 'daily')) {",
+          "count": 1
+        },
+        {
+          "id": "daily-repair-journey",
+          "kind": "forward",
+          "anchor": "            scopeDigest=(Get-SetupScopeDigest 'first-files')}\n    }\n    $status=Get-SetupField $receipt 'status'",
+          "code": "            scopeDigest=(Get-SetupScopeDigest 'first-files');repairDaily=[bool]$RepairDaily}\n    }\n    $status=Get-SetupField $receipt 'status'",
           "count": 1
         }
       ]

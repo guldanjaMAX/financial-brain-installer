@@ -29,7 +29,7 @@ test('direct noninteractive child launch policies hide consoles without dropping
 });
 test('browser failure reaches the shared native page while keeping trusted controls',()=>{
  const host=read('source/setup-exe/VisualHost.cs');
- assert.match(host,/if \(OpenBrowser\(\)\)/);assert.match(host,/RecoveryPage\.For\("browser-dispatch-failed"/);
+ assert.match(host,/if \(await opening\)/);assert.match(host,/RecoveryPage\.For\("browser-dispatch-failed"/);
  assert.match(host,/Control\("reopen"\)/);assert.match(host,/Control\("copy-link"\)/);
 });
 test('real web renderer shows the connection pause without an unsupported retry button',()=>{

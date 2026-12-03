@@ -48,14 +48,14 @@ test('fixed resume diagnostics retain the actual guard code without raw errors',
   assert.equal(diagnostic.test('Engine error start.ps1:240 private error text'),false);
 });
 test('failed browser dispatch reaches a visible recovery surface and retains manual controls', () => {
-  const body = host.slice(host.indexOf('public Task OpenAsync(Uri uri,'), host.indexOf('private bool OpenBrowser()'));
-  assert.match(body, /if \(OpenBrowser\(\)\) \{/);
-  assert.ok(body.indexOf('if (OpenBrowser())') < body.indexOf('surface = new TableLayoutPanel'));
+  const body = host.slice(host.indexOf('public Task OpenAsync(Uri uri,'), host.indexOf('private bool OpenBrowser(Uri target)'));
+  assert.match(body, /if \(await opening\) \{/);
+  assert.ok(body.indexOf('if (await opening)') < body.indexOf('surface = new TableLayoutPanel'));
   assert.match(body, /Setup could not open your browser/);
   assert.match(body, /Control\("reopen"\)/);
   assert.match(body, /Control\("copy-link"\)/);
   assert.match(body, /if \(Cancel != null\) Cancel\(\)/);
-  assert.match(host, /if \(browserLauncher != null\) return browserLauncher\(browserUri\)/, 'native probe can deny browser dispatch without launching one');
+  assert.match(host, /if \(browserLauncher != null\) return browserLauncher\(target\)/, 'native probe can deny browser dispatch without launching one');
 });
 test('host keeps an unapproved draft for same-window retry and sends no folder path', () => {
   const adapter = read('ui/app.js');
@@ -158,7 +158,7 @@ test('pending installation cannot use the ready headline before the first answer
   const html=forms.render(s,flow.solo);
   assert.match(html,/Your Brain is set up/);
   assert.doesNotMatch(html,/Your Brain is ready|Congratulations|done-confetti/);
-  assert.match(html,/Open my Brain/);
+  assert.match(html,/See your Brain in the browser/);
   assert.match(html,/First files are still loading/);
   assert.match(html,/first answer check is waiting/);
 });

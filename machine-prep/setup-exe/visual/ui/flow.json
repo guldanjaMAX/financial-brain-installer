@@ -416,7 +416,7 @@
       "replacementKey": "check"
     },
     "connect-claude": {
-      "title": "Link Claude to your Brain",
+      "title": "Let Claude use your Brain",
       "intro": "",
       "message": "Check this Brain and the changes before connecting.",
       "phase": 1,
@@ -445,9 +445,9 @@
       "replacementKey": "connection.preview"
     },
     "launcher-done": {
-      "title": "Loading your records",
+      "title": "Reading your files and email",
       "intro": "",
-      "message": "Available records and remaining loads appear below.",
+      "message": "Available files and email and remaining loads appear below.",
       "phase": 2,
       "state": "done",
       "minutes": null,
@@ -691,7 +691,7 @@
       ]
     },
     "walk-away": {
-      "title": "Loading your records",
+      "title": "Reading your files and email",
       "intro": "",
       "message": "You can step away; keep this PC on and Setup open.",
       "phase": 2,
@@ -790,7 +790,7 @@
       "replacementKey": "resumed"
     },
     "documents": {
-      "title": "Loading your records",
+      "title": "Reading your files and email",
       "intro": "",
       "message": "Available documents and remaining loads appear below.",
       "phase": 2,
@@ -823,7 +823,7 @@
       "replacementKey": "source-status"
     },
     "email": {
-      "title": "Loading your records",
+      "title": "Reading your files and email",
       "intro": "",
       "message": "Available email and remaining loads appear below.",
       "phase": 2,
@@ -857,9 +857,9 @@
       "replacementKey": "source-status"
     },
     "done": {
-      "title": "Congratulations! Your Brain is ready.",
+      "title": "You're ready. Your Brain is set up and tested.",
       "intro": "",
-      "message": "Checked records and unfinished loads appear below.",
+      "message": "Checked files and email and unfinished loads appear below.",
       "phase": 2,
       "state": "done",
       "minutes": null,
@@ -1071,9 +1071,9 @@
       "replacementKey": "prepare"
     },
     "sources": {
-      "title": "Loading your records",
+      "title": "Reading your files and email",
       "intro": "",
-      "message": "Setup is loading and checking the records you approved so they can be found in search.",
+      "message": "Setup is loading and checking the folder, email and calendar you connected so they can be found in search.",
       "phase": 2,
       "state": "running",
       "minutes": null,
@@ -1164,7 +1164,7 @@
         "approve": "Start setup",
         "pause": "Pause"
       },
-      "preparationNote": "Plan for 1–2 hours on a new PC. Tools usually take 5-20 minutes. Account sign-ins, company approvals and loading records add time. Keep this PC plugged in and Setup open."
+      "preparationNote": "Plan for 1–2 hours on a new PC. Tools usually take 5-20 minutes. Account sign-ins, company approvals and reading files and email add time. Keep this PC plugged in and Setup open."
     },
     "choices": {
       "actor": "ordinary",
@@ -1670,10 +1670,10 @@
       "stage": "Model for your answers",
       "time": "About 1 min with your key",
       "title": "Set up Claude by Anthropic",
-      "now": "Your Brain uses Claude to write its answers. This needs a key from your Claude account.",
+      "now": "Get a key from Anthropic, then paste it here so your Brain can write answers with Claude.",
       "next": "",
       "actions": {
-        "submit": "Save and check my key",
+        "submit": "Use this key",
         "skip": "Use the Private built-in model",
         "pause": "Pause"
       },
@@ -1763,11 +1763,11 @@
       "actor": "client",
       "stage": "Connect Claude",
       "time": "About 2–5 min",
-      "title": "Link Claude to your Brain",
-      "now": "So you can ask your Brain questions from Claude on this PC.",
+      "title": "Let Claude use your Brain",
+      "now": "So you can ask your Brain questions in Claude on this computer.",
       "next": "",
       "actions": {
-        "approve": "Connect this Brain",
+        "approve": "Connect Claude",
         "decline": "Connect later"
       }
     },
@@ -1785,37 +1785,37 @@
     },
     "source.review": {
       "actor": "client",
-      "stage": "Add records",
+      "stage": "Read files and email",
       "time": "About 2 min",
-      "title": "Review records to add",
-      "now": "Check the records Setup will add to your Brain.",
+      "title": "Review files and email to read",
+      "now": "Check the files and email Setup will read to your Brain.",
       "next": "",
       "actions": {
-        "approve": "Add these records",
+        "approve": "Read these files and email",
         "decline": "Decline",
         "pause": "Pause"
       }
     },
     "source-status": {
       "actor": "setup",
-      "stage": "Add records",
+      "stage": "Read files and email",
       "time": "",
-      "title": "Loading your records",
-      "now": "We are reading the records you approved so you can ask about them.",
+      "title": "Reading your files and email",
+      "now": "Your Brain is reading the folder, email and calendar you connected, so it can answer questions about them.",
       "next": ""
     },
     "background": {
       "actor": "setup",
-      "stage": "Add records",
+      "stage": "Read files and email",
       "time": "",
-      "title": "Loading your records",
-      "now": "We are reading the records you approved. You can step away.",
+      "title": "Reading your files and email",
+      "now": "Your Brain is reading the folder, email and calendar you connected, so it can answer questions about them.",
       "next": ""
     },
     "await-answer": {
       "actor": "setup",
       "stage": "Check your first answer",
-      "time": "About 2 min after records load",
+      "time": "About 2 min after files and email are read",
       "title": "Preparing your first answer",
       "now": "We are asking your Brain a first question and checking the answer.",
       "next": ""
@@ -1823,9 +1823,9 @@
     "answer.check": {
       "actor": "client",
       "stage": "Check your first answer",
-      "time": "About 2 min after records load",
+      "time": "About 2 min after files and email are read",
       "title": "Check your first answer",
-      "now": "Here is your Brain’s first answer, checked against the test note Setup added. Compare the answer, records, missing information, estimates and source with that note. Choose “It matches” only when they agree.",
+      "now": "Here is your Brain’s first answer, checked against the test note Setup added. Compare the answer, files and email, missing information, estimates and source with that note. Choose “It matches” only when they agree.",
       "next": "",
       "actions": {
         "matched": "It matches",
@@ -1837,10 +1837,10 @@
       "actor": "client",
       "stage": "Finish setup",
       "time": "",
-      "title": "Congratulations! Your Brain is ready.",
-      "now": "Your private financial Brain is set up and its first answer is checked. Open it and ask your first question.",
+      "title": "You're ready. Your Brain is set up and tested.",
+      "now": "Here's what Setup checked, how to use your Brain, and what comes next.",
       "next": "",
-      "action": "Open my Brain"
+      "action": "See your Brain in the browser"
     },
     "finish-wait": {
       "actor": "setup",
@@ -2207,10 +2207,10 @@
     },
     "sources": {
       "actor": "setup",
-      "stage": "Load your records",
+      "stage": "Read your files and email",
       "time": "Usually 1–15 minutes",
-      "title": "Loading your records",
-      "now": "We are reading the records you approved so you can ask about them.",
+      "title": "Reading your files and email",
+      "now": "Your Brain is reading the folder, email and calendar you connected, so it can answer questions about them.",
       "next": "",
       "maxMinutes": 15,
       "taskGroup": "files",
@@ -2222,7 +2222,7 @@
       "stage": "Check your first answer",
       "time": "Usually 1–2 minutes",
       "title": "Checking your first answer",
-      "now": "We are asking your Brain a first question and checking the answer against your records.",
+      "now": "We are asking your Brain a first question and checking the answer against your files and email.",
       "next": "",
       "maxMinutes": 2,
       "taskGroup": "files",

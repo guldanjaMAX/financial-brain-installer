@@ -11,8 +11,8 @@ test('live Setup, embedded resource source and observer pin agree',()=>{
  assert.deepEqual(embedded,live);
  assert.equal(JSON.parse(read('engine-hooks.json')).files['setup.ps1'].sha256,hash(live));
  assert.match(live.toString(),/BundleIsFixture = \$false/);
- assert.match(live.toString(),/financial-brain-0\.4\.36-cad967af8d689e78\.zip/);
- assert.match(live.toString(),/BundleBytes = 8631701/);
+ assert.match(live.toString(),/financial-brain-0\.4\.36-e948dd015a8c789e\.zip/);
+ assert.match(live.toString(),/BundleBytes = 8641285/);
  assert.match(fs.readFileSync(path.resolve(root,'../.gitattributes'),'utf8'),/^setup\.ps1 -text /m);
 });
 test('build stages the checked live source and readback independently requires it',()=>{
@@ -27,11 +27,11 @@ test('build stages the checked live source and readback independently requires i
  for(const code of ['VISUAL_ENGINE_SOURCE_MISSING','VISUAL_ENGINE_DRIFT','VISUAL_ENGINE_PIN'])assert.ok(guard.includes(code));
  assert.match(guard,/\.\.\\\.\.\\\.\.\\setup\.ps1/);
 });
-test('resource readback accepts exactly the twenty-two unique built resources',()=>{
+test('resource readback accepts exactly the twenty-three unique built resources',()=>{
  const line=read('verify-ui-bundle.ps1').match(/^\$expected=@\((.*)\)$/m);assert.ok(line);
  const actual=[...line[1].matchAll(/'([^']+)'/g)].map(match=>match[1]);
- const expected=['anthropic-key-runner.mjs','ui/index.html','ui/app.css','ui/app.js','ui/setup-forms.js','ui/flow.json','setup-control.ps1','contracts/setup-control-v2.json','contracts/setup-catalog-v2.json','contracts/reference.cjs','contracts/vectors.json','setup.ps1','visual-bridge.ps1','update.ps1','engine-observer.ps1','engine-hooks.json','visual-numbered.ps1','engine/setup.ps1','VisualHost.dll','Microsoft.Web.WebView2.Core.dll','Microsoft.Web.WebView2.WinForms.dll','WebView2Loader.dll'];
- assert.deepEqual(actual.sort(),expected.sort());assert.equal(new Set(actual).size,22);
+ const expected=['anthropic-key-runner.mjs','bank-key-runner.mjs','ui/index.html','ui/app.css','ui/app.js','ui/setup-forms.js','ui/flow.json','setup-control.ps1','contracts/setup-control-v2.json','contracts/setup-catalog-v2.json','contracts/reference.cjs','contracts/vectors.json','setup.ps1','visual-bridge.ps1','update.ps1','engine-observer.ps1','engine-hooks.json','visual-numbered.ps1','engine/setup.ps1','VisualHost.dll','Microsoft.Web.WebView2.Core.dll','Microsoft.Web.WebView2.WinForms.dll','WebView2Loader.dll'];
+ assert.deepEqual(actual.sort(),expected.sort());assert.equal(new Set(actual).size,23);
 });
 test('product smoke checks the live engine identity rather than the visual entrypoint',()=>{
  const smoke=read('setup-exe-smoke.ps1');

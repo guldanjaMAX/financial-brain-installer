@@ -85,9 +85,9 @@ test('Setup giving up on its finish checks stops with Setup\'s own reason and th
  assert.equal(f.messages[0].pass,false);assert.equal(f.messages[0].reason,'finish-checks-timeout:connection-verified:files-skipped:at:sources');
  assert.ok(codeShape.test(f.messages[0].reason));
 });
-test('finish checks that never report back stop only after the 10-minute window plus margin',()=>{
- const f=fixture();f.emit(checking);f.clock.now=12*60*1000;f.driver.tick();assert.equal(f.messages.length,0);
- f.clock.now=12*60*1000+1;f.driver.tick();
+test('finish checks that never report back stop only after the 30-minute window plus margin',()=>{
+ const f=fixture();f.emit(checking);f.clock.now=33*60*1000;f.driver.tick();assert.equal(f.messages.length,0);
+ f.clock.now=33*60*1000+1;f.driver.tick();
  assert.equal(f.messages[0].reason,'finish-checks-overdue:connection-verified:files-skipped');
 });
 test('an answer card raised during finish checks is never cut off by the finish wait',()=>{

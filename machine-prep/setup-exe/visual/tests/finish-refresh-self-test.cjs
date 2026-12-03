@@ -158,8 +158,8 @@ test('late indexing and MCP proof update the actual Finish only after the owner 
     assert.ok(f.frames.every(frame => frame.operation === f.result.finishCheck.operation));
     assert.equal(forms.viewKey(f.state), 'finish');
     const html = forms.render(f.state, flow.solo);
-    assert.match(html, /✓ First files loaded: 2/);
-    assert.match(html, /✓ First answer checked/);
+    assert.match(html, /data-finish-item="files"[\s\S]*?Verified: [\s\S]*?First files loaded: 2/);
+    assert.match(html, /data-finish-item="answer"[\s\S]*?Verified: [\s\S]*?First answer checked/);
     assert.doesNotMatch(html, /still loading|confidence|\d+%/i);
   } finally { f.cleanup(); }
 });

@@ -9,10 +9,14 @@ $script:NodeSha256 = '4a1ab5bdec5434bae58efae6c3e5077a011f6f1e76d2b47b7b10af043f
 # Offline source proves this version's ZIP only. MAIN must verify the MSI row at:
 # https://nodejs.org/dist/v24.22.3/SHASUMS256.txt and confirm current v24 LTS.
 $script:ClaudeUrl = 'https://claude.ai/install.ps1'
-$script:BundleUrl = 'https://financialbrain.ai/download/financial-brain-0.4.36-cad967af8d689e78.zip'
-$script:BundleSha256 = 'cad967af8d689e780cd64b0e447216690a4a83895f630d803dd46b93734bf204'
-$script:BundleBytes = 8631701
+$script:BundleUrl = 'https://financialbrain.ai/download/financial-brain-0.4.36-e948dd015a8c789e.zip'
+$script:BundleSha256 = 'e948dd015a8c789e2d153e9006e00d037fbf0288f2e27011f1c6c8561c28d4cb'
+$script:BundleBytes = 8641285
 $script:BundleIsFixture = $false
+$script:RuntimePackageFilename = 'brain-installer-0.4.36.tgz'
+$script:RuntimePackageSha256 = '47415a02f696bc33f6abf934f539471abdfbe600ccf0ff3b1c74a464b475ca69'
+$script:RuntimePackageBytes = 8603023
+$script:RuntimeBuildTag = 'integ2-1203'
 $script:BundleFiles = @('1-Start-here.cmd','2-Create-my-Brain.cmd','3-Connect-Google.cmd','4-Connect-Claude.cmd','SHA256SUMS','START-HERE.txt','What each file does.txt','brain-installer-0.4.36-runtime-identity.json','brain-installer-0.4.36.tgz','company-google.mjs','pre-session-check.mjs','start.ps1','steps.ps1','google-desktop-client.json')
 $script:Stage = 'computer-check'
 $script:Next = 'Keep this window open and ask your installer to review this step before trying again.'
@@ -567,6 +571,12 @@ function Assert-ClientTree([string]$Expected,[string]$Actual) {
         if ($file.Length -ne (Get-Item -LiteralPath $other).Length -or (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash -cne (Get-FileHash -LiteralPath $other -Algorithm SHA256).Hash) { throw 'EXISTING_KIT_CHANGED' }
     }
 }
+function Assert-SetupRuntimeArchive([string]$Folder) {
+    $package=Join-Path $Folder $script:RuntimePackageFilename
+    if (-not (Test-Path -LiteralPath $package -PathType Leaf)) { throw 'RUNTIME_PACKAGE_MISSING' }
+    if ((Get-Item -LiteralPath $package).Length -ne $script:RuntimePackageBytes) { throw 'RUNTIME_PACKAGE_SIZE' }
+    if ((Get-FileHash -LiteralPath $package -Algorithm SHA256).Hash.ToLowerInvariant() -cne $script:RuntimePackageSha256) { throw 'RUNTIME_PACKAGE_HASH' }
+}
 function Get-ClientBundle {
     $work=Get-WorkFolder
     $zip=Join-Path $work 'client.zip'
@@ -582,6 +592,7 @@ function Get-ClientBundle {
     } finally { $archive.Dispose() }
     $fresh=Join-Path $work 'verified-kit'
     [IO.Compression.ZipFile]::ExtractToDirectory($zip,$fresh)
+    Assert-SetupRuntimeArchive $fresh
     $root=Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'Financial Brain'
     Assert-PlainPath $root
     $null=New-Item -ItemType Directory -Path $root -Force

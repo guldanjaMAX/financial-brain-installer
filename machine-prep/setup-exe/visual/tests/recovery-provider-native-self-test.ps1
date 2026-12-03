@@ -17,9 +17,22 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 internal static class RecoveryProviderHarness {
     static int checks;
+    static void Pump(Task task) {
+        var timer=System.Diagnostics.Stopwatch.StartNew();
+        while (!task.IsCompleted && timer.ElapsedMilliseconds < 5000) { Application.DoEvents(); Thread.Sleep(1); }
+        if (!task.IsCompleted) throw new Exception("BROWSER_LAUNCH_TIMEOUT");
+        task.GetAwaiter().GetResult();
+    }
+    static void WaitBrowser(Func<bool> ready) {
+        var timer=System.Diagnostics.Stopwatch.StartNew();
+        while (!ready() && timer.ElapsedMilliseconds<5000) { Application.DoEvents(); Thread.Sleep(1); }
+        if (!ready()) throw new Exception("BROWSER_UI_TIMEOUT");
+    }
+
     static void Check(bool pass) { checks++; if (!pass) throw new Exception("PROVIDER_CHECK_" + checks); }
     static void Click(LinkLabel link) {
         typeof(LinkLabel).GetMethod("OnLinkClicked",BindingFlags.Instance|BindingFlags.NonPublic)
@@ -37,13 +50,17 @@ internal static class RecoveryProviderHarness {
                     attempts++; if (throws && attempts==1) throw new IOException("FIXTURE_DENIAL");return attempts>1;
                 });
                 window.Cancel=()=>cancels++;
-                window.OpenAsync(new Uri("https://provider.example.invalid/sign-in"),cap,CancellationToken.None).GetAwaiter().GetResult();
+                Pump(window.OpenAsync(new Uri("https://provider.example.invalid/sign-in"),cap,CancellationToken.None));
+                WaitBrowser(()=>form.Controls.OfType<RecoveryPagePanel>().Any());
                 form.Show(); Application.DoEvents();
                 var panel=form.Controls.OfType<RecoveryPagePanel>().Single();
                 Check(attempts==1 && proofs==0 && panel.Page.Key=="browser");
                 Check(panel.Primary.Text=="Open sign-in page" && panel.Secondary.Text=="Copy sign-in link" && panel.Fits());
                 Check(panel.Controls.OfType<Button>().Count(button=>button.Visible)==1);
-                panel.Primary.PerformClick(); Check(attempts==2 && proofs==0);
+                panel.Primary.PerformClick();
+                var reopened=System.Diagnostics.Stopwatch.StartNew();
+                while (attempts<2 && reopened.ElapsedMilliseconds<5000) { Application.DoEvents(); Thread.Sleep(1); }
+                Check(attempts==2 && proofs==0);
                 // Copy itself uses the existing Clipboard path; leave MAIN's clipboard unchanged in this test.
                 Check(!window.Control("verify") && attempts==2 && proofs==0);
                 Click((LinkLabel)panel.Controls.Find("ProviderCancel",true).Single()); Check(cancels==1);

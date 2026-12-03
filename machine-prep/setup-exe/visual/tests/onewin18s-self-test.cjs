@@ -29,15 +29,16 @@ const act = (state, action) => {
 const plain = html => html.replace(/<[^>]+>/g, ' ').replace(/&gt;/g, '>').replace(/&amp;/g, '&').replace(/\s+/g, ' ').replace(/ ([.,])/g, '$1');
 const actions = html => (html.match(/data-action="([^"]+)"/g) || []).map(item => item.slice(13, -1));
 
-test('the finish keeps Open my Brain and Connect your bank, and adds the two optional steps', () => {
+test('finish makes Claude primary and keeps the bank and optional connection steps', () => {
   const html = forms.render(ready(), flow.solo);
-  assert.match(html, /Congratulations! Your Brain is ready\./);
+  assert.match(html, /You&#39;re ready\. Your Brain is set up and tested\./);
   for (const action of ['provider', 'finish-open-bank', 'finish-remote', 'finish-quickbooks'])
     assert.ok(actions(html).includes(action), action);
   assert.ok(html.indexOf('finish-open-bank') < html.indexOf('finish-remote'), 'Claude sits after the bank');
   assert.ok(html.indexOf('finish-remote') < html.indexOf('finish-quickbooks'), 'QuickBooks sits after Claude');
-  assert.match(html, /Connect Claude on your phone and the web/);
-  assert.match(html, /class="primary"[^>]*data-action="provider"/, 'Open my Brain stays the one primary');
+  assert.match(html, /Claude on your phone and the web/);
+  assert.match(html, /class="primary"[^>]*data-action="finish-start"/, 'using Claude is the one primary');
+  assert.match(html, /class="quiet"[^>]*data-action="provider"/, 'browser remains secondary');
 });
 
 test('Connect Claude: Setup copies the link, opens Claude, and the owner confirms', () => {
@@ -47,19 +48,21 @@ test('Connect Claude: Setup copies the link, opens Claude, and the owner confirm
   assert.equal(forms.viewKey(state), 'finish', 'the finish view and its proof are kept');
   let html = forms.render(state, flow.solo);
   assert.match(html, /<h1 id="screen-title"[^>]*>Connect Claude on your phone and the web</);
-  assert.match(plain(html), /Copying your Brain’s connector link/);
+  assert.match(html, /readonly[^>]*value="https:\/\/brain.example.invalid\/mcp"/, 'connector link remains visible while copying');
   state = forms.reduce(state, { type: 'connector-copy-result', operation, outcome: 'done' });
   html = plain(forms.render(state, flow.solo));
-  for (const line of ['We copied your Brain’s connector link.',
-    'In Claude, open Customize > Connectors, click + Add > Add custom connector. Name it Financial Brain, paste the link, click Add.',
-    'Approve with your passkey on your Brain’s page.', forms.remoteLine, forms.remotePlanLine]) assert.ok(html.includes(line), line);
+  for (const line of ['Connector link copied.',
+    'claude.ai > Plugins > Add > custom connector', 'Name it Financial Brain and paste this connector link.',
+    'approve with your passkey on your Brain’s page.', forms.remoteLine]) assert.ok(html.includes(line), line);
   assert.equal(forms.remoteLine, 'Read-only to start. Works on the Claude app, claude.ai and your phone.');
-  assert.doesNotMatch(html, /brain\.example\.invalid\/mcp/, 'no link on screen when the copy worked');
+  assert.match(forms.render(state, flow.solo), /readonly[^>]*value="https:\/\/brain.example.invalid\/mcp"/, 'link stays visible after copying');
   ({ message, state } = act(state, 'finish-remote-open'));
   assert.deepEqual(message, { type: 'finish-open-claude-connectors', operation });
   assert.equal(state.remote.opening, true);
   assert.equal(act(state, 'finish-remote-open').state.outbox, null, 'one open at a time');
   state = forms.reduce(state, { type: 'claude-connectors-open-result', operation, outcome: 'done' });
+  assert.match(forms.render(state,flow.solo),/browser-wait-page/,'launch acknowledgement is not connection proof');
+  state=forms.reduce(state,{type:'browser-return'});
   html = forms.render(state, flow.solo);
   assert.match(html, /class="primary" data-action="finish-remote-done">I’ve connected it</);
   ({ message, state } = act(state, 'finish-remote-done'));
@@ -67,16 +70,16 @@ test('Connect Claude: Setup copies the link, opens Claude, and the owner confirm
   assert.equal(state.outbox, null, 'confirming is page-only');
   assert.equal(state.remote, null);
   html = forms.render(state, flow.solo);
-  assert.match(html, /Congratulations! Your Brain is ready\./);
-  assert.match(html, /Added to Claude\./);
+  assert.match(html, /You&#39;re ready\. Your Brain is set up and tested\./);
+  assert.match(html, /Added to Claude on phone\/web, confirmed by you/);
 });
 
 test('Connect Claude failures stay on the step with a plain way forward', () => {
   let { state } = act(ready(), 'finish-remote');
   state = forms.reduce(state, { type: 'connector-copy-result', operation, outcome: 'failed' });
   let html = plain(forms.render(state, flow.solo));
-  assert.ok(html.includes('https://brain.example.invalid/mcp'), 'the link is shown to copy by hand');
-  assert.ok(html.includes('Copy the link'));
+  assert.match(forms.render(state, flow.solo), /readonly[^>]*value="https:\/\/brain.example.invalid\/mcp"/, 'the link is shown to copy by hand');
+  assert.match(forms.render(state, flow.solo), /data-action="finish-remote-copy"[^>]*>Copy</);
   const again = act(state, 'finish-remote-copy');
   assert.equal(again.message.type, 'finish-copy-connector');
   state = act(state, 'finish-remote-open').state;
@@ -145,11 +148,11 @@ test('the rehearsal finish shows the same buttons as presentation only', () => {
 test('the host copies exactly the checked finish address plus /mcp and opens a fixed Claude page', () => {
   for (const pattern of [/case "finish-copy-connector":[\s\S]{0,260}CopyFinishedConnector\(\(string\)message\["operation"\]\);/,
     /case "finish-open-claude-connectors":[\s\S]{0,260}OpenClaudeConnectors\(\(string\)message\["operation"\]\);/,
-    /private const string ClaudeConnectorsPage = "https:\/\/claude\.ai\/customize\/connectors";/,
+    /private const string ClaudeConnectorsPage = "https:\/\/claude\.ai\/new#settings\/plugins\/yours";/,
     /new Uri\(finishAddress, "\/mcp"\)/, /Clipboard\.SetText\(connector\.AbsoluteUri\)/,
     /operation == finishOperation && finishAddress != null && !reconnectOpening &&\s*CanReconnect\(operation, "passkey"\) && visiblePrompt == null && visibleOperation == null/,
     /type = "connector-copy-result", operation, outcome = copied \? "done" : "failed"/,
-    /type = "claude-connectors-open-result", operation, outcome = opened \? "done" : "failed"/])
+    /QueueFinishedBrowser\("remote", operation, new Uri\(ClaudeConnectorsPage\), "claude-connectors-open-result"\)/])
     assert.match(host, pattern);
   assert.doesNotMatch(host, /message\["(?:link|url|address)"\]/, 'the page never supplies the link or the page to open');
   assert.match(host, /case "finish-open-bank":/, 'the bank action is kept');
@@ -189,20 +192,20 @@ function page() {
 
 test('the real page repaints the Claude and QuickBooks steps and returns to the finish', () => {
   const p = page();
-  assert.match(p.screen(), /Congratulations! Your Brain is ready\./);
+  assert.match(p.screen(), /You&#39;re ready\. Your Brain is set up and tested\./);
   p.click('finish-remote');
   assert.equal(p.sent.at(-1).type, 'finish-copy-connector');
   assert.match(p.screen(), /Connect Claude on your phone and the web</);
   p.send({ type: 'connector-copy-result', operation, outcome: 'done' });
-  assert.match(p.screen(), /We copied your Brain’s connector link\./);
+  assert.match(p.screen(), /Connector link copied\./);
   p.click('finish-remote-open');
   assert.equal(p.sent.at(-1).type, 'finish-open-claude-connectors');
   assert.equal(p.status(), 'Opening Claude in your browser…');
   p.send({ type: 'claude-connectors-open-result', operation, outcome: 'done' });
   assert.match(p.status(), /click I’ve connected it/);
   p.click('finish-remote-done');
-  assert.match(p.screen(), /Congratulations! Your Brain is ready\./);
-  assert.match(p.screen(), /Added to Claude\./);
+  assert.match(p.screen(), /You&#39;re ready\. Your Brain is set up and tested\./);
+  assert.match(p.screen(), /Added to Claude on phone\/web, confirmed by you/);
   p.click('finish-quickbooks');
   assert.match(p.screen(), /Which QuickBooks do you use\?/);
   p.click('finish-quickbooks-desktop');
@@ -210,6 +213,6 @@ test('the real page repaints the Claude and QuickBooks steps and returns to the 
   p.click('finish-quickbooks-online');
   assert.match(p.screen(), /QuickBooks Online is coming soon/);
   p.click('finish-quickbooks-close');
-  assert.match(p.screen(), /Congratulations! Your Brain is ready\./);
+  assert.match(p.screen(), /You&#39;re ready\. Your Brain is set up and tested\./);
   assert.ok(!p.sent.some(message => /quickbooks/.test(message.type)), 'QuickBooks never reaches the host');
 });

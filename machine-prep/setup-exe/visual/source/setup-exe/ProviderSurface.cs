@@ -280,6 +280,32 @@ internal sealed class SetupForeground
     [DllImport("user32.dll")] private static extern bool FlashWindowEx(ref Flash info);
 }
 
+// ShellExecute can wait for a new Windows browser profile. Keep that wait off
+// the UI thread, on an STA thread, and reuse an in-flight request on repeat clicks.
+internal sealed class BrowserDispatch
+{
+    private readonly object gate = new object();
+    private readonly Func<Uri, bool> launch;
+    private Task<bool> pending;
+    internal BrowserDispatch(Func<Uri, bool> launch) { this.launch = launch; }
+    internal bool IsPending { get { lock (gate) return pending != null && !pending.IsCompleted; } }
+    internal Task<bool> OpenAsync(Uri uri)
+    {
+        lock (gate) {
+            if (pending != null && !pending.IsCompleted) return pending;
+            var done = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            pending = done.Task;
+            var thread = new Thread(() => {
+                try { done.TrySetResult(launch(uri)); }
+                catch { done.TrySetResult(false); } // Never expose the private URL in an error.
+            }) { IsBackground = true };
+            try { thread.SetApartmentState(ApartmentState.STA); thread.Start(); }
+            catch { done.TrySetResult(false); }
+            return pending;
+        }
+    }
+}
+
 internal sealed class FolderSelection
 {
     internal readonly string Id = Guid.NewGuid().ToString("N");

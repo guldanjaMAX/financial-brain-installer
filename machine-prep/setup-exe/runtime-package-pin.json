@@ -1,0 +1,31 @@
+{
+  "schema": 1,
+  "artifact_kind": "local_integrated_runtime_candidate",
+  "build_tag": "integ2-1203",
+  "package_version": "0.4.36",
+  "artifact_filename": "brain-installer-0.4.36-integ2-1203.tgz",
+  "kit_filename": "brain-installer-0.4.36.tgz",
+  "sha256": "47415a02f696bc33f6abf934f539471abdfbe600ccf0ff3b1c74a464b475ca69",
+  "bytes": 8603023,
+  "files": 1014,
+  "changed_packaged_files": [
+    "package/brain.mjs",
+    "package/connectors/google-auth.mjs",
+    "package/connectors/provider-oauth.mjs",
+    "package/operations/daily-refresh-run.mjs",
+    "package/operations/installer-production-journey.mjs",
+    "package/package.json",
+    "package/scripts/run-test-chain.mjs",
+    "package/worker/src/index.js",
+    "package/worker/src/lib/bank-feed.js",
+    "package/worker/src/lib/consent-page-style.js",
+    "package/worker/src/lib/installer-passkey-page.js",
+    "package/worker/src/lib/oauth.js",
+    "package/worker/src/lib/owner-page-style.js"
+  ],
+  "source_sha": null,
+  "release_ready": false,
+  "baseline_sha256": "10f28e39030c4d7c5ba7f5b128585e841c256294cf040fced79cb63ed01df65e",
+  "identity_scheme": "brain.runtime-payload.sha256.v1",
+  "runtime_payload_sha256": "017fc594fb66d70633231e4f71ef76fe968dc024dbf2992e4e575e32af4639da"
+}

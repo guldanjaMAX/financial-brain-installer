@@ -710,7 +710,12 @@ internal sealed class EngineOutputTail
 {
     private const string Redacted = "[engine output redacted]";
     private static readonly Regex Diagnostic = new Regex(
-        @"\AEngine error (?:setup\.ps1|engine/setup\.ps1|start\.ps1|steps\.ps1|setup-control\.ps1|visual-bridge\.ps1|engine-observer\.ps1|unknown):[0-9]{1,5} (?:WINDOWS_REQUIRED|NUMBER_ONE_STOPPED|NUMBERED_FLOW_STOPPED|VISUAL_ENGINE_STOPPED|VISUAL_ENGINE_SOURCE_CHANGED|VISUAL_ENGINE_ANCHOR_CHANGED|VISUAL_ENGINE_PARSE_FAILED|DOWNLOAD_HASH|DOWNLOAD_SIZE|RUN_FOLDER_EXISTS|CHECKSUM_MISMATCH|SOURCE_PIN_MISMATCH|IDENTITY_MISMATCH|PACKAGE_INCOMPLETE|CHECKSUM_COUNT|CHECKSUM_FORMAT|CHECKSUM_PATH|PACKAGE_BYTES|ARCHIVE_COUNT|ARCHIVE_DETAILS|ARCHIVE_FILE_TYPE|EXTRACTION_FAILED|VERSION_MISMATCH|EARLY_SCREEN|PREFLIGHT_STOP|TOOLS_FAILED|PLAN_FAILED|SETUP_RESUME_HELP|CimAccessDenied|ParseError|PowerShellError)\z",
+        @"\AEngine error (?:setup\.ps1|engine/setup\.ps1|start\.ps1|steps\.ps1|setup-control\.ps1|visual-bridge\.ps1|engine-observer\.ps1|unknown):[0-9]{1,5} (?:WINDOWS_REQUIRED|NUMBER_ONE_STOPPED|NUMBERED_FLOW_STOPPED|VISUAL_ENGINE_STOPPED|VISUAL_ENGINE_SOURCE_CHANGED|VISUAL_ENGINE_ANCHOR_CHANGED|VISUAL_ENGINE_PARSE_FAILED|DOWNLOAD_HASH|DOWNLOAD_SIZE|RUNTIME_PACKAGE_MISSING|RUNTIME_PACKAGE_SIZE|RUNTIME_PACKAGE_HASH|RUN_FOLDER_EXISTS|CHECKSUM_MISMATCH|SOURCE_PIN_MISMATCH|IDENTITY_MISMATCH|PACKAGE_INCOMPLETE|CHECKSUM_COUNT|CHECKSUM_FORMAT|CHECKSUM_PATH|PACKAGE_BYTES|ARCHIVE_COUNT|ARCHIVE_DETAILS|ARCHIVE_FILE_TYPE|EXTRACTION_FAILED|VERSION_MISMATCH|EARLY_SCREEN|PREFLIGHT_STOP|TOOLS_FAILED|PLAN_FAILED|SETUP_RESUME_HELP|CimAccessDenied|ParseError|PowerShellError)\z",
+        RegexOptions.CultureInvariant);
+    // Kit summary of a product child's stop: last timing step, the runner's sanitised code, exit.
+    // Fixed vocabulary and shapes only, so it is safe in the support tail.
+    internal static readonly Regex ProductStop = new Regex(
+        @"\AEngine product-stop (-|verify|storage|d1|r2|vectorize|vectorize-metadata|migrations|migration|deployment|worker-build|worker-upload|index-schedule|secrets|secret-write|readiness|worker-inventory|writer-pause|first-files-load|first-index) (-|[A-Z][A-Z0-9_]{2,47}) (-?[0-9]{1,10})\z",
         RegexOptions.CultureInvariant);
     private static readonly Regex ParserId = new Regex(
         @"\A *\+ FullyQualifiedErrorId *: (?:UnexpectedToken|MissingEndCurlyBrace|TerminatorExpectedAtEndOfString) *\z",
@@ -804,7 +809,7 @@ internal sealed class EngineOutputTail
             } else if (SetupStop.Parse(text) != null) {
                 if (stop == null) stop = SetupStop.Parse(text);
                 sanitized = text;
-            } else if (Diagnostic.IsMatch(text)) sanitized = text;
+            } else if (Diagnostic.IsMatch(text) || ProductStop.IsMatch(text)) sanitized = text;
             else if (ParserId.IsMatch(text)) sanitized = "PowerShell parser error";
         } else { blockedFrame.Clear(); blockedPart = 0; }
         Array.Clear(line, 0, length);
@@ -824,7 +829,8 @@ internal sealed class EngineOutputTail
     internal static bool Valid(string text)
     {
         return text != null && text.Length <= SetupStop.MaxLine &&
-            (text == Redacted || text == "PowerShell parser error" || Diagnostic.IsMatch(text) || SetupStop.Parse(text) != null);
+            (text == Redacted || text == "PowerShell parser error" || Diagnostic.IsMatch(text) || ProductStop.IsMatch(text) ||
+                SetupStop.Parse(text) != null);
     }
 }
 

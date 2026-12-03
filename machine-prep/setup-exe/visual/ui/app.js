@@ -165,22 +165,17 @@
     const guide = forms?.guideCard?.(event.step, screen.previewPictures, /-wait$/.test(event.step)) ?? '';
     const peek = windowsNext || guide || waitCard ? '' : global.SetupPopupLoops?.markup(event.step, screen.previewPictures) || forms?.handoffGuide(event.step) || '';
     const finish = event.step === 'done' && forms?.checkMark;
-    // The rehearsal finish matches the live one: Open my Brain, Connect your bank and its line, Connect Claude on
-    // your phone and the web, Connect QuickBooks, then
-    // what is ready. The engine's done event carries no actions, so these are presentation only
-    // (data-preview: a click is ignored in rehearsal; the live finish sends the real messages).
-    const finishMarkup = finish ? '<div class="finish-actions">' +
-      `<button type="button" class="primary" data-action="provider" data-preview="finish">${escape(shown?.action ?? 'Open my Brain')}</button>` +
-      '<div class="bank-row"><button type="button" class="secondary" data-action="finish-open-bank" data-preview="finish">Connect your bank</button>' +
-      `<p class="detail">${escape(forms.bankLine ?? 'Connect your bank now, or any time later from your Brain.')}</p></div>` +
-      // 18s: the same optional Claude connector button; in rehearsal it is presentation only.
-      `<div class="bank-row remote-row"><button type="button" class="secondary" data-action="finish-remote" data-preview="finish">${escape(forms.remoteTitle ?? 'Connect Claude on your phone and the web')}</button>` +
-      `<p class="detail">${escape(forms.remoteOfferLine ?? 'Optional. Ask your Brain from the Claude app, claude.ai and your phone.')}</p></div>` +
-      `<div class="bank-row quickbooks-row"><button type="button" class="secondary" data-action="finish-quickbooks" data-preview="finish">${escape(forms.quickbooksTitle ?? 'Connect QuickBooks')}</button>` +
-      `<p class="detail">${escape(forms.quickbooksOfferLine ?? 'Bring in your QuickBooks reports, from Desktop or Online.')}</p></div></div>` +
-      '<section class="finish-card" aria-labelledby="finish-ready-title"><h2 id="finish-ready-title">What is ready</h2><ul>' +
-      stepsFor(flow).filter(step => event.completed.includes(step.id)).map(step => `<li>✓ ${escape(step.label)}</li>`).join('') +
-      '</ul></section>' : '';
+    // Rehearsal uses the same finish UI. Synthetic evidence stays local to preview mode.
+    if (finish && forms.finishContent) {
+      const operation = '0'.repeat(32), receipt = '1'.repeat(32);
+      const fixture = { ...forms.initial(), view: 'finish', boot: {}, verifiedAnswer: receipt,
+        operations: [{ operation, view: 'finish', provider: 'brain', mode: 'browser' }],
+        proof: { kind: 'finish', type: 'installation-finish', operation, hostname: 'brain.example.invalid',
+          files: 'indexed', fileCount: null, connection: 'verified', google: 'verified', answerReceipt: receipt } };
+      return forms.render(fixture, flow.solo).replace(/data-action="([^"]+)"/g,
+        'data-action="$1" data-preview="finish"');
+    }
+    const finishMarkup = '';
     const content = `<div class="screen-top"><p class="actor">${escape(actor)}</p>${stepTime(flow.copy.phases[event.phase], screen.time)}</div>` +
       `<h1 id="screen-title" tabindex="-1">${escape(screen.title)}</h1><p class="essential" role="status">${escape(message)}</p>` +
       `${windowsNext}${guide}${waitCard}${shown?.expect ? `<p class="welcome-expect detail">${escape(shown.expect)}</p>` : ''}${actions ? `<div class="actions">${actions}</div>` : ''}` +
@@ -193,8 +188,8 @@
 
   const hostTypes = new Set(['boot', 'event', 'hello-ack', 'prompt', 'consumed', 'lease-ready', 'status', 'heartbeat', 'claude-preparation',
     'provider-feedback', 'operation-open', 'operation-result', 'operations', 'disclosures', 'folder-services', 'folder-result', 'view', 'sources', 'answer-preview', 'finish-ready',
-    'installation-finish', 'creation-restored', 'brain-open-result', 'bank-open-result', 'connector-copy-result', 'claude-connectors-open-result', 'finish-reconnect-started', 'finish-reconnect-unavailable', 'finish-reconnect-complete', 'creation-timing',
-    'claude-attempt', 'help-result', 'help-copy-result', 'host-lost', 'prework-offer', 'cloudflare-upgrade-unavailable', 'retry-draft', 'saved-choices-warning', 'saved-progress']);
+    'installation-finish', 'creation-restored', 'brain-open-result', 'bank-open-result', 'bank-keys-ready', 'bank-keys-progress', 'bank-keys-result', 'bank-browser-opening', 'connector-copy-result', 'claude-connectors-open-result', 'finish-reconnect-started', 'finish-reconnect-unavailable', 'finish-reconnect-complete', 'creation-timing',
+    'help-browser', 'help-browser-copy-result', 'setup-browser-result', 'setup-browser-copy-result', 'local-clients', 'browser-launch', 'claude-attempt', 'help-result', 'help-copy-result', 'host-lost', 'prework-offer', 'cloudflare-upgrade-unavailable', 'retry-draft', 'saved-choices-warning', 'saved-progress']);
 
   function flowValid(flow, catalogue) {
     return flow?.schema === 1 && flow.screens && flow.solo?.paused && Array.isArray(flow.engineEmits) &&
@@ -207,7 +202,7 @@
         flow.solo[key].actions && typeof flow.solo[key].actions === 'object' && !Array.isArray(flow.solo[key].actions));
   }
 
-  function bindPage({ document: doc, webview, forms, crypto, clock, interval, FormData: Data = global.FormData }) {
+  function bindPage({ document: doc, webview, forms, crypto, clock, interval, FormData: Data = global.FormData, clipboard = global.navigator?.clipboard }) {
     global.SetupPopupLoops?.bind(doc);
     let flow = null;
     let progress = null;
@@ -293,6 +288,9 @@
       const key = forms.viewKey(state);
       const shown = displayProgress();
       showJourney(key);
+      if (state.help?.open || state.fault) {
+        for (const id of ['bankClientId','bankSecret']) if (lookup(id)) lookup(id).value = '';
+      }
       const phases = lookup('phases');
       if (phases) phases.innerHTML = phaseMarkup(flow, shown, key, 'joined', state);
       lookup('progress-details').hidden = !progress && !savedCompleted.length;
@@ -314,7 +312,10 @@
       const key = forms.viewKey(state);
       const changed = key !== display;
       const taskChanged = key === 'prepare' && progress?.step !== displayedTask;
-      const replace = changed || taskChanged || previous.modelState !== state.modelState ||
+      // Keep transient paste boxes in place while late Finish receipts arrive.
+      const bankUnchanged = key === 'finish' && previous.bank && previous.bank === state.bank &&
+        previous.proof?.hostname === state.proof?.hostname && previous.browserStep === state.browserStep;
+      const replace = !bankUnchanged && (changed || taskChanged || previous.browserStep !== state.browserStep || previous.codexInstalled !== state.codexInstalled || previous.browserLaunch !== state.browserLaunch || forms.browserFallback(previous) !== forms.browserFallback(state) || previous.modelState !== state.modelState ||
         ((previous.engineWork !== state.engineWork || previous.workDone !== state.workDone || previous.creationTiming !== state.creationTiming) && !!forms.workScreen(state, { ...flow.solo, workScreens: flow.workScreens })) ||
         previous.prework !== state.prework || previous.preworkBusy !== state.preworkBusy || previous.pending?.request !== state.pending?.request || previous.collection?.revision !== state.collection?.revision ||
         previous.proof !== state.proof || previous.operation?.request !== state.operation?.request ||
@@ -323,8 +324,8 @@
           ['source-status', 'background', 'await-answer', 'finish'].includes(key)) ||
         (state.pending?.key === 'folder.select' && previous.selectedFolder !== state.selectedFolder) ||
         // 18s: the optional Claude connector and QuickBooks steps are sub-pages of the finish.
-        previous.remote !== state.remote || previous.remoteDone !== state.remoteDone || previous.quickbooks !== state.quickbooks;
-      const subpage = value => value.remote ? 'remote' : value.quickbooks ? 'quickbooks-' + (value.quickbooks.edition ?? '') : '';
+        previous.bank !== state.bank || previous.remote !== state.remote || previous.remoteDone !== state.remoteDone || previous.quickbooks !== state.quickbooks || previous.finishUse !== state.finishUse || previous.finishOnboarding !== state.finishOnboarding);
+      const subpage = value => value.bank ? 'bank-' + value.bank.stage : value.remote ? 'remote' : value.quickbooks ? 'quickbooks-' + (value.quickbooks.edition ?? '') : '';
       if (replace) {
         const catalogue = presentationCatalogue(flow, progress, key);
         screen.innerHTML = present(forms.render(state, catalogue), catalogue[key] ?? catalogue.paused, key);
@@ -332,6 +333,8 @@
         if (!state.help?.open && (changed || previous.pending?.binding !== state.pending?.binding ||
           subpage(previous) !== subpage(state))) focus('screen-title');
       }
+      if (userAction && previous.finishUse !== state.finishUse && state.finishUse) focus('finish-use-title');
+      if (userAction && previous.finishOnboarding !== state.finishOnboarding && state.finishOnboarding) focus('finish-onboarding-title');
       display = key;
       const keyVisible = key === 'model.choice' && !state.help?.open && !state.sent && !state.fault;
       const keyScope = keyVisible ? state.pending.request : null;
@@ -405,7 +408,7 @@
         // one transport frame receives the transient value, after the field clears.
         const wire = transient ? {...outbound, ...transient} : outbound;
         try { webview.postMessage(wire); }
-        finally { if (transient) { wire.value = null; transient.value = null; } }
+        finally { if (transient) { wire.value = null; transient.value = null; wire.clientId = wire.secret = null; transient.clientId = transient.secret = null; } }
       }
       paint(previous, userAction);
     }
@@ -434,7 +437,7 @@
         if (state.work?.reason === 'awaiting-provider') return;
         copiedKeyFound = data.type === 'anthropic-clipboard' && data.found === true;
         if (data.type === 'anthropic-key-missing') dispatch({type:'anthropic-entry-retry'});
-        // One label for the one primary (QA 12-02): finding the key changes the status line, not the button.
+        // Clipboard feedback stays separate from the primary paste action.
         setText('anthropic-copy-button', 'Use the key I copied');
         setText('anthropic-copy-status', copiedKeyFound ? 'We found your key. It stays hidden.' : data.type === 'anthropic-key-missing' ?
           'We didn’t find a copied key. Click Copy next to your new key on the key page, then come back.' : '');
@@ -494,11 +497,46 @@
       if (!button || button.disabled) return;
       const name = button.dataset.action;
       if (preview && button.dataset?.preview === 'finish') return;
+      if (/^finish-copy-(?:question-[0-2]|onboarding)$/.test(name)) {
+        if (preview || forms.viewKey(state) !== 'finish' || state.pending || state.fault || state.remote || state.quickbooks || state.help?.open) return;
+        const value = name === 'finish-copy-onboarding' ? forms.onboardingUrl : forms.finishQuestions[Number(name.slice(-1))];
+        const status = lookup('finish-copy-status');
+        const fallback = name === 'finish-copy-onboarding' ? 'Select the address above and copy it yourself.' : 'Select the question above and copy it yourself.';
+        const announce = text => { if (status) status.textContent = text; };
+        announce('');
+        try {
+          if (!clipboard?.writeText) { announce(fallback); return; }
+          Promise.resolve(clipboard.writeText(value)).then(() => announce('Copied. Paste it in ' +
+            (name === 'finish-copy-onboarding' ? 'your browser.' : 'Claude.')), () => announce(fallback));
+        } catch (_) { announce(fallback); }
+        return;
+      }
       if (name === 'setup-open-folder') {
         if (preview || !state.boot) return;
         webview.postMessage({ type: 'setup-open-folder' });
         return;
       }
+      if (state.bank) {
+        const client = lookup('bankClientId'), secretField = lookup('bankSecret');
+        let clientId = client?.value ?? '', secret = secretField?.value ?? '';
+        if (client) client.value = ''; if (secretField) secretField.value = '';
+        if (state.help?.open || state.fault || state.bank.stage === 'saving') { clientId=secret=null; return; }
+        if (name === 'bank-keys-save') {
+          if (state.bank.stage !== 'entry') { clientId=secret=null; return; }
+          const registered = lookup('bankRegistered')?.checked === true;
+          const error = forms.bankInputError(clientId,secret,registered);
+          if (error) {
+            clientId=secret=null; setText('bank-error',error); lookup('bank-error').hidden=false; return;
+          }
+          const values = new Map([['bankEnvironment',lookup('bankEnvironment')?.value ?? state.bank.environment],['bankRegistered',registered]]);
+          const message = forms.actionMessage(state,name,values);
+          const transient = {clientId,secret}; clientId=secret=null;
+          dispatch(message,true,transient); return;
+        }
+        clientId=secret=null;
+        if (name === 'bank-keys-later') { dispatch(forms.actionMessage(state,name,new Map()),true); return; }
+      }
+      if (['model-open','browser-return','browser-copy'].includes(name)) { dispatch(forms.actionMessage(state,name,new Data(),null),true); return; }
       if (state.pending?.key === 'model.choice') {
         const field = lookup('anthropicKeyText');
         let secret = field?.value ?? '';
@@ -541,6 +579,11 @@
       }
     });
     doc.addEventListener('input', event => {
+      if (event.target.id === 'anthropicKeyText' && state.pending?.key === 'model.choice') {
+        const button=lookup('anthropic-use-button');
+        if (button) button.disabled=state.sent || !forms.validAnthropicMemoryKey(event.target.value);
+        return;
+      }
       if (event.target.id !== 'displayName' || forms.viewKey(state) !== 'choices') return;
       const field = lookup('slug');
       if (field && (!field.value || field.value === field.dataset.suggestion)) {

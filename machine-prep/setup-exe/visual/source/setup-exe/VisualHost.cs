@@ -61,6 +61,8 @@ public sealed class VisualHost : Form
     private string passkeyApprovalBinding;
     private string finishOperation;
     private Uri finishAddress;
+    private string bankScreenOperation;
+    private bool bankSaving;
     private bool finishClaudePending, finishGooglePending, reconnectOpening;
     private bool finishedClaudeActive, finishedClaudeRetry;
     private int finishedRetrySequence;
@@ -278,10 +280,10 @@ public sealed class VisualHost : Form
             web.ZoomFactor = fixtureOnly ? 96d / GetDpiForWindow(Handle) : 1d;
             CoreWebView2 core = web.CoreWebView2;
             LockDown(core, true);
-            core.NewWindowRequested += delegate(object s, CoreWebView2NewWindowRequestedEventArgs e) {
+            core.NewWindowRequested += async delegate(object s, CoreWebView2NewWindowRequestedEventArgs e) {
+                e.Handled = true;
                 if (!fixtureOnly && e.IsUserInitiated && core.Source == Origin + "index.html" && IsAnswerHelpLink(e.Uri))
-                    try { using (var browser = Process.Start(new ProcessStartInfo(e.Uri) { UseShellExecute = true })) { } }
-                    catch (System.ComponentModel.Win32Exception) { }
+                    await OpenHelpBrowser(e.Uri);
             };
             core.NavigationStarting += delegate(object s, CoreWebView2NavigationStartingEventArgs e) { if (e.Uri != Origin + "index.html") e.Cancel = true; };
             core.FrameNavigationStarting += delegate(object s, CoreWebView2NavigationStartingEventArgs e) { e.Cancel = true; };
@@ -327,6 +329,7 @@ public sealed class VisualHost : Form
 #endif
                         Send(fixtureOnly ? (object)new { type = "boot", flow = flow, preview = true } :
                             onboarding.Boot(flow, catalogue, contract));
+                        if (!fixtureOnly) Send(new {type="local-clients", run=onboarding.Run, codexInstalled=CodexInstalled()});
                         if (!fixtureOnly) SendSavedProgress();
                         if (!fixtureOnly && retryDraft != null) {
                             Send(new { type = "retry-draft", run = onboarding.Run, choices = retryDraft,
@@ -389,6 +392,90 @@ public sealed class VisualHost : Form
         if (launchLog != null) launchLog.Add(code);
     }
 
+    private string helpBrowserLink;
+    private Uri helpBrowserUri;
+    private async Task OpenHelpBrowser(string address)
+    {
+        if (!IsAnswerHelpLink(address)) return;
+        string kind=address == "https://www.anthropic.com/pricing" ? "pricing" :
+            address.EndsWith("/billing",StringComparison.Ordinal) ? "billing" :
+            address.EndsWith("/spend-limits",StringComparison.Ordinal) ? "spend" :
+            address == "https://dash.cloudflare.com/" ? "dashboard" : "model";
+        string link=Guid.NewGuid().ToString("N");
+        Uri target=new Uri(address);
+        helpBrowserLink=link; helpBrowserUri=target;
+        Send(new {type="help-browser",run=onboarding.Run,linkId=link,kind,status="opening"});
+        bool opened=await OpenDirectBrowser("help:"+address,target);
+        if (!IsDisposed && !recovering && helpBrowserLink == link)
+            Send(new {type="help-browser",run=onboarding.Run,linkId=link,kind,status=opened ? "dispatched" : "failed"});
+    }
+    private void CopyHelpBrowserLink(Dictionary<string,object> message)
+    {
+        ControlJson.Fields(message,"type","linkId");
+        ControlJson.Require(ControlJson.Id(message["linkId"]),"CONTROL_PROVIDER");
+        bool copied=false;
+        if (Object.Equals(message["linkId"],helpBrowserLink) && helpBrowserUri != null && IsAnswerHelpLink(helpBrowserUri.AbsoluteUri))
+            try { Clipboard.SetText(helpBrowserUri.AbsoluteUri); copied=true; }
+            catch (System.Runtime.InteropServices.ExternalException) { }
+        Send(new {type="help-browser-copy-result",linkId=message["linkId"],outcome=copied ? "done" : "failed"});
+    }
+
+    // Presentation-only local capability check: inspect executable locations, never
+    // run a client or enter a credential helper.
+    private static bool CodexInstalled()
+    {
+        try {
+            foreach (string directory in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator)) {
+                string folder=directory.Trim().Trim('"');
+                if (folder.Length != 0 && (File.Exists(Path.Combine(folder,"codex.exe")) || File.Exists(Path.Combine(folder,"codex.cmd")))) return true;
+            }
+            string local=Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            return File.Exists(Path.Combine(local, "Programs", "Codex", "Codex.exe")) ||
+                File.Exists(Path.Combine(local, "Microsoft", "WindowsApps", "codex.exe")) ||
+                File.Exists(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "npm", "codex.cmd"));
+        } catch { return false; }
+    }
+    private readonly Dictionary<string, BrowserDispatch> directBrowsers = new Dictionary<string, BrowserDispatch>();
+    private Task<bool> OpenDirectBrowser(string kind, Uri target)
+    {
+        BrowserDispatch launcher;
+        if (!directBrowsers.TryGetValue(kind, out launcher)) {
+            launcher = new BrowserDispatch(uri => {
+                using (var browser=Process.Start(new ProcessStartInfo(uri.AbsoluteUri) {UseShellExecute=true})) { }
+                return true;
+            });
+            directBrowsers.Add(kind,launcher);
+        }
+        return launcher.OpenAsync(target);
+    }
+    private async void QueueFinishedBrowser(string kind, string operation, Uri target, string resultType)
+    {
+        bool opened=await OpenDirectBrowser(kind,target);
+        if (!IsDisposed && !recovering && operation == finishOperation)
+            Send(new {type=resultType,operation,outcome=opened ? "done" : "failed"});
+    }
+    private void CopyBrowserLink(Dictionary<string, object> message)
+    {
+        ControlJson.Fields(message,"type","kind","request","operation");
+        string kind=message["kind"] as string;
+        Uri target=null;
+        if (kind == "model" && visiblePrompt != null && visiblePrompt.Key == "model.choice" &&
+            Object.Equals(message["request"],visiblePrompt.Frame["request"]) && message["operation"] == null)
+            target=new Uri("https://platform.claude.com/settings/keys");
+        else if (kind == "plan" && visiblePrompt != null && visiblePrompt.Key == "cloudflare.paid" &&
+            Object.Equals(message["request"],visiblePrompt.Frame["request"]) && message["operation"] == null)
+            target=broker == null ? null : broker.CloudflareUpgrade((string)message["request"]);
+        else if (message["request"] == null && ControlJson.Id(message["operation"]) && CanUseFinishedAddress((string)message["operation"])) {
+            if (kind == "brain") target=finishAddress;
+            if (kind == "bank") target=new Uri(finishAddress,"/app/connect/bank");
+            if (kind == "remote") target=new Uri(ClaudeConnectorsPage);
+        }
+        bool copied=false;
+        if (target != null) try { Clipboard.SetText(target.AbsoluteUri); copied=true; }
+        catch (System.Runtime.InteropServices.ExternalException) { }
+        Send(new {type="setup-browser-copy-result",kind,request=message["request"],operation=message["operation"],outcome=copied ? "done" : "failed"});
+    }
+
     private static bool IsAnswerHelpLink(string address)
     {
         switch (address) {
@@ -397,6 +484,8 @@ public sealed class VisualHost : Form
             case "https://platform.claude.com/settings/keys":
             case "https://platform.claude.com/settings/spend-limits":
             case "https://dash.cloudflare.com/":
+            case "https://dashboard.plaid.com/developers/keys":
+            case "https://dashboard.plaid.com/developers/api":
                 return true;
             default:
                 return false;
@@ -480,6 +569,21 @@ public sealed class VisualHost : Form
                     SetupCatalogue.Choices(choices);
                     ControlJson.Require(ControlJson.Same(message["revision"], choices["revision"]), "CONTROL_CHOICES_REVISION");
                     onboarding.Collect(choices, selected, Send);
+                    break;
+                case "help-browser-copy":
+                    CopyHelpBrowserLink(message);
+                    break;
+                case "setup-browser-open":
+                    ControlJson.Fields(message,"type","kind","request");
+                    if (Object.Equals(message["kind"],"model") && visiblePrompt != null && visiblePrompt.Key == "model.choice" &&
+                        Object.Equals(message["request"],visiblePrompt.Frame["request"]))
+                    {
+                        bool keyPageOpened=await OpenDirectBrowser("model",new Uri("https://platform.claude.com/settings/keys"));
+                        Send(new {type="setup-browser-result",kind="model",request=message["request"],operation=(string)null,outcome=keyPageOpened ? "done" : "failed"});
+                    }
+                    break;
+                case "setup-browser-copy":
+                    CopyBrowserLink(message);
                     break;
                 case "anthropic-screen":
                     ControlJson.Fields(message, "type", "request", "shown");
@@ -570,7 +674,14 @@ public sealed class VisualHost : Form
                 case "finish-open-bank":
                     ControlJson.Fields(message, "type", "operation");
                     ControlJson.Require(ControlJson.Id(message["operation"]), "CONTROL_PROVIDER");
-                    OpenFinishedBank((string)message["operation"]);
+                    ShowBankKeys((string)message["operation"]);
+                    break;
+                case "bank-keys-later":
+                    ControlJson.Fields(message, "type", "operation");
+                    if (!bankSaving && Object.Equals(bankScreenOperation, message["operation"])) bankScreenOperation = null;
+                    break;
+                case "bank-keys-save":
+                    await SaveBankKeys(message);
                     break;
                 case "finish-copy-connector":
                     ControlJson.Fields(message, "type", "operation");
@@ -585,7 +696,7 @@ public sealed class VisualHost : Form
                 case "finish-reconnect":
                     ControlJson.Fields(message, "type", "operation", "provider");
                     ControlJson.Require(ControlJson.Id(message["operation"]) &&
-                        ControlJson.Enum(message["provider"], "claude", "google"), "CONTROL_PROVIDER");
+                        ControlJson.Enum(message["provider"], "claude", "google", "daily"), "CONTROL_PROVIDER");
                     await ReopenConnection((string)message["operation"], (string)message["provider"]);
                     break;
                 case "cloudflare-upgrade":
@@ -593,8 +704,7 @@ public sealed class VisualHost : Form
                     ControlJson.Require(ControlJson.Id(message["request"]), "CONTROL_PROVIDER");
                     var upgrade = broker == null ? null : broker.CloudflareUpgrade((string)message["request"]);
                     if (upgrade != null) {
-                        try { using (var browser = Process.Start(new ProcessStartInfo(upgrade.AbsoluteUri) { UseShellExecute = true })) { } }
-                        catch (System.ComponentModel.Win32Exception) {
+                        if (!await OpenDirectBrowser("plan", upgrade)) {
                             Send(new { type = "cloudflare-upgrade-unavailable", request = message["request"] });
                         }
                     }
@@ -675,30 +785,26 @@ public sealed class VisualHost : Form
 
     private bool CanReconnect(string operation, string provider)
     {
-        return !IsDisposed && !recovering && !finishedClaudeActive && operation == finishOperation &&
-            (provider == "passkey" || (provider == "claude" ? finishClaudePending : finishGooglePending));
+        return !IsDisposed && !recovering && !finishedClaudeActive && !bankSaving && operation == finishOperation &&
+            (provider == "passkey" || provider == "daily" || (provider == "claude" ? finishClaudePending : finishGooglePending));
     }
 
     private void OpenFinishedAddress()
     {
-        using (var browser = Process.Start(new ProcessStartInfo(finishAddress.AbsoluteUri) { UseShellExecute = true })) { }
+        QueueFinishedBrowser("brain", finishOperation, finishAddress, "brain-open-result");
+    }
+
+    private Task<bool> OpenFinishedAddressAsync()
+    {
+        return OpenDirectBrowser("brain", finishAddress);
     }
 
     private void OpenFinishedBrain(string operation)
     {
         if (operation != finishOperation) return;
-        bool opened = false;
-        try {
-            // The broker already bound this HTTPS address to the live Finish.
-            // Opening the page never enrolls a passkey or restarts Setup (18p: 18o's helper route broke Open).
-            if (finishAddress != null && !reconnectOpening && CanReconnect(operation, "passkey") &&
-                visiblePrompt == null && visibleOperation == null) {
-                OpenFinishedAddress();
-                opened = true;
-            }
-        } catch (System.ComponentModel.Win32Exception) { }
-        catch (InvalidOperationException) { }
-        Send(new { type = "brain-open-result", operation, outcome = opened ? "done" : "failed" });
+        if (finishAddress != null && !reconnectOpening && CanReconnect(operation, "passkey") && visiblePrompt == null && visibleOperation == null)
+            OpenFinishedAddress();
+        else Send(new {type="brain-open-result", operation, outcome="failed"});
     }
 
     // Founder 12-02 item 16: the Brain's existing bank page (Access > Banks), opened
@@ -706,24 +812,18 @@ public sealed class VisualHost : Form
     private void OpenFinishedBank(string operation)
     {
         if (operation != finishOperation) return;
-        bool opened = false;
-        try {
-            if (finishAddress != null && !reconnectOpening && CanReconnect(operation, "passkey") &&
-                visiblePrompt == null && visibleOperation == null) {
-                using (var browser = Process.Start(new ProcessStartInfo(new Uri(finishAddress, "/app/connect/bank").AbsoluteUri) { UseShellExecute = true })) { }
-                opened = true;
-            }
-        } catch (System.ComponentModel.Win32Exception) { }
-        catch (InvalidOperationException) { }
-        catch (UriFormatException) { }
-        Send(new { type = "bank-open-result", operation, outcome = opened ? "done" : "failed" });
+        if (CanUseFinishedAddress(operation)) {
+            Send(new {type="bank-browser-opening",operation});
+            QueueFinishedBrowser("bank", operation, new Uri(finishAddress, "/app/connect/bank"), "bank-open-result");
+        }
+        else Send(new {type="bank-open-result", operation, outcome="failed"});
     }
 
     // Founder 12-02 item 19 (18s): Claude on the phone and the web. The Brain is already a remote
     // connector at <brain>/mcp. The link is built here from the same bound HTTPS finish address
     // (never from the page), so the clipboard holds exactly https://<brain>/mcp. Same guards as
     // OpenFinishedBank. Claude's page is a fixed constant (Claude Help Center, 12-02).
-    private const string ClaudeConnectorsPage = "https://claude.ai/customize/connectors";
+    private const string ClaudeConnectorsPage = "https://claude.ai/new#settings/plugins/yours";
 
     private bool CanUseFinishedAddress(string operation)
     {
@@ -752,15 +852,9 @@ public sealed class VisualHost : Form
     private void OpenClaudeConnectors(string operation)
     {
         if (operation != finishOperation) return;
-        bool opened = false;
-        try {
-            if (CanUseFinishedAddress(operation)) {
-                using (var browser = Process.Start(new ProcessStartInfo(ClaudeConnectorsPage) { UseShellExecute = true })) { }
-                opened = true;
-            }
-        } catch (System.ComponentModel.Win32Exception) { }
-        catch (InvalidOperationException) { }
-        Send(new { type = "claude-connectors-open-result", operation, outcome = opened ? "done" : "failed" });
+        if (CanUseFinishedAddress(operation))
+            QueueFinishedBrowser("remote", operation, new Uri(ClaudeConnectorsPage), "claude-connectors-open-result");
+        else Send(new {type="claude-connectors-open-result", operation, outcome="failed"});
     }
 
     private async Task ReopenConnection(string operation, string provider)
@@ -771,7 +865,7 @@ public sealed class VisualHost : Form
             RequestFinishCheckStop();
             if (engineCycle != null) await engineCycle;
             if (!CanReconnect(operation, provider)) return;
-            if (((provider != "claude" && provider != "google" && provider != "passkey") || !finishedClaudeRetry) && (broker == null || !broker.Completed || fallbackExit != 0)) {
+            if (((provider != "claude" && provider != "google" && provider != "passkey" && provider != "daily") || !finishedClaudeRetry) && (broker == null || !broker.Completed || fallbackExit != 0)) {
                 Send(new { type = "finish-reconnect-unavailable", operation, provider });
                 return;
             }
@@ -790,6 +884,61 @@ public sealed class VisualHost : Form
             return true;
         } catch (IOException) { return false; }
         catch (UnauthorizedAccessException) { return false; }
+    }
+
+    private void ShowBankKeys(string operation)
+    {
+        if (!CanUseFinishedAddress(operation) || bankSaving) return;
+        try {
+            var config = SetupBankKeys.ReadConfiguration(finishAddress.IdnHost);
+            bankScreenOperation = operation;
+            Send(new { type = "bank-keys-ready", operation, environment = config["environment"],
+                environmentLocked = config["environmentLocked"], registered = config["registered"] });
+        } catch { Send(new { type = "bank-keys-result", operation, outcome = "unavailable" }); }
+    }
+
+    private async Task SaveBankKeys(Dictionary<string, object> message)
+    {
+        string clientId = null, secret = null;
+        bool ownsSave = false;
+        try {
+            ControlJson.Fields(message, "type", "operation", "environment", "registered", "clientId", "secret");
+            string operation = message["operation"] as string;
+            if (bankSaving || operation != bankScreenOperation || !CanUseFinishedAddress(operation)) return;
+            clientId = message["clientId"] as string; secret = message["secret"] as string;
+            message["clientId"] = message["secret"] = null;
+            string environment = message["environment"] as string;
+            if (clientId == null || secret == null || clientId.Length > 512 || secret.Length > 512 ||
+                (environment != "sandbox" && environment != "production") || !Object.Equals(message["registered"], true)) {
+                Send(new { type = "bank-keys-result", operation, outcome = "invalid" }); return;
+            }
+            // Clear only a copied bank value, never unrelated clipboard content.
+            try { if (Clipboard.ContainsText()) { string copied = Clipboard.GetText();
+                if (copied.Trim() == clientId.Trim() || copied.Trim() == secret.Trim()) Clipboard.Clear(); } }
+            catch (System.Runtime.InteropServices.ExternalException) { }
+            bankSaving = true; ownsSave = true;
+            Send(new { type = "bank-keys-progress", operation, stage = "configuring" });
+            RequestFinishCheckStop();
+            if (engineCycle != null) await engineCycle;
+            if (IsDisposed || recovering || closed.IsCancellationRequested) return;
+            string idValue = clientId, secretValue = secret;
+            clientId = secret = null;
+            string outcome;
+            try {
+                outcome = await Task.Run(() => SetupBankKeys.Run(root, finishAddress.IdnHost, environment, true, idValue, secretValue,
+                    stage => { if (!IsDisposed && !closed.IsCancellationRequested) BeginInvoke(new Action(() =>
+                        Send(new { type = "bank-keys-progress", operation, stage }))); }, closed.Token));
+            } finally { idValue = secretValue = null; }
+            if (IsDisposed || closed.IsCancellationRequested) return;
+            Send(new { type = "bank-keys-result", operation, outcome });
+            bankSaving = false;
+            if (outcome == "saved") {
+                bankScreenOperation = null;
+                // Let the green saved receipt render before browser handoff.
+                await Task.Delay(350);
+                if (!IsDisposed && !closed.IsCancellationRequested) OpenFinishedBank(operation);
+            }
+        } finally { clientId = secret = null; message["clientId"] = message["secret"] = null; if (ownsSave) bankSaving = false; }
     }
 
     private void BeginRuntimePreparation()
@@ -815,14 +964,14 @@ public sealed class VisualHost : Form
             File.Exists(Path.Combine(root, "contracts", "setup-control-v2.json")) && File.Exists(EngineSession.SystemPowerShell) &&
             File.Exists(Path.Combine(root, "VisualHost.dll"));
         if (!preflight) {
-            if (reconnect == "claude" || reconnect == "google" || reconnect == "passkey") Send(new { type = "finish-reconnect-unavailable", operation = reconnectOperation, provider = reconnect });
+            if (reconnect == "claude" || reconnect == "google" || reconnect == "passkey" || reconnect == "daily") Send(new { type = "finish-reconnect-unavailable", operation = reconnectOperation, provider = reconnect });
             else Recover("preflight-failed");
             return;
         }
         bool started = reconnect == null ? ownership.TryStart(onboarding.Approved, preflight) : ownership.TryRestart();
         if (!started) return;
         // All finished actions preserve the original Finish capability on failure.
-        finishedClaudeActive = reconnect == "claude" || reconnect == "google" || reconnect == "passkey";
+        finishedClaudeActive = reconnect == "claude" || reconnect == "google" || reconnect == "passkey" || reconnect == "daily";
         if (!finishedClaudeActive) stopJournal.Stage("prepare");
         string failure = "engine-start-failed";
         int nextSequence = finishedClaudeRetry ? finishedRetrySequence : onboarding.NextSequence;
@@ -833,7 +982,7 @@ public sealed class VisualHost : Form
                 ClearEngine();
                 environment.Add("BRAIN_SETUP_RECONNECT_HOST", finishAddress.IdnHost);
                 finishedClaudeRetry = false;
-                if (reconnect != "claude" && reconnect != "google" && reconnect != "passkey") {
+                if (reconnect != "claude" && reconnect != "google" && reconnect != "passkey" && reconnect != "daily") {
                     finishOperation = null;
                     finishAddress = null;
                     finishClaudePending = finishGooglePending = false;
@@ -848,7 +997,7 @@ public sealed class VisualHost : Form
             for (int attempt = 1; attempt <= 2; attempt++) {
                 failure = await RunEngineAttempt(script, new Dictionary<string, string>(environment), nextSequence);
                 if (IsDisposed || recovering || failure != "control-lost" || attempt == 2 ||
-                    reconnect == "claude" || reconnect == "google" || reconnect == "passkey" || (broker != null && broker.HandoffStarted)) break;
+                    reconnect == "claude" || reconnect == "google" || reconnect == "passkey" || reconnect == "daily" || (broker != null && broker.HandoffStarted)) break;
                 Log(LogEvent.HandoffRetry);
                 ClearEngine();
             }
@@ -859,11 +1008,12 @@ public sealed class VisualHost : Form
         if (reconnect == "passkey" && failure == null && !recovering && !IsDisposed) {
             try {
                 // The helper checked enrollment AND test sign-in before its verified exit.
-                OpenFinishedAddress();
-                Send(new { type = "finish-reconnect-complete", operation = reconnectOperation, provider = reconnect });
+                if (await OpenFinishedAddressAsync())
+                    Send(new { type = "finish-reconnect-complete", operation = reconnectOperation, provider = reconnect });
+                else failure = "browser-open-failed";
             } catch (System.ComponentModel.Win32Exception) { failure = "browser-open-failed"; }
         }
-        if ((reconnect == "claude" && failure != null) || (reconnect == "google" && failure != null) || (reconnect == "passkey" && failure != null)) {
+        if ((reconnect == "claude" && failure != null) || (reconnect == "google" && failure != null) || (reconnect == "passkey" && failure != null) || (reconnect == "daily" && failure != null)) {
             // The helper has drained. Keep the original finished Brain capability,
             // including a retry sequence that cannot replay a consumed approval.
             finishedRetrySequence = broker == null ? nextSequence : broker.NextPromptSequence;
@@ -895,6 +1045,12 @@ public sealed class VisualHost : Form
             var providerWindow = new WebViewProviderWindow(this, root, Dispatch);
             providers = new ProviderSurface(providerWindow, () => DateTimeOffset.UtcNow);
             var surface = providers;
+            providerWindow.BrowserState = (operation, status) => {
+                var active = diagnosticOperation;
+                if (recovering || providers != surface || active == null || active.Operation != operation) return;
+                Send(new { type = "browser-launch", run = onboarding.Run, operation = active.Operation,
+                    request = active.Frame["request"], binding = active.Binding, status = status });
+            };
             providerWindow.Cancel = surface.Cancel;
             surface.Opening += request => Dispatch(() => {
                 if (recovering || providers != surface) return;
@@ -1636,11 +1792,15 @@ internal sealed class WebViewProviderWindow : IProviderWindow, IProviderControls
     private SetupForeground foreground;
     private Uri browserUri;
     private readonly Func<Uri, bool> browserLauncher;
+    private readonly BrowserDispatch browserDispatch;
+    private ProviderCapability browserCapability;
+    internal Action<string, string> BrowserState;
     internal Action Cancel;
 
     internal WebViewProviderWindow(Form host, string root, Action<Action> dispatch, Func<Uri, bool> browserLauncher = null) {
         this.host = host; this.root = root; this.dispatch = dispatch;
         this.browserLauncher = browserLauncher;
+        browserDispatch = new BrowserDispatch(OpenBrowser);
     }
     public Task OpenAsync(Uri uri, ProviderCapability capability, CancellationToken cancellation)
     {
@@ -1650,6 +1810,7 @@ internal sealed class WebViewProviderWindow : IProviderWindow, IProviderControls
                 cancellation.ThrowIfCancellationRequested();
                 foreground = SetupForeground.ForWindow(host);
                 browserUri = capability.Mode == "browser" ? uri : null;
+                browserCapability = capability;
                 if (capability.Mode == "browser" && capability.View == "cloudflare" && uri == null) {
                     // Wrangler opens its browser after this acknowledgement; the trusted
                     // WebView already owns the Cloudflare wait page and cancellation controls.
@@ -1659,12 +1820,21 @@ internal sealed class WebViewProviderWindow : IProviderWindow, IProviderControls
                 if (capability.Mode == "browser" && uri != null) {
                     // Keep the trusted WebView waiting screen and its live status visible.
                     // If launching fails, Copy link and Open browser again remain available.
-                    if (OpenBrowser()) {
+                    var opening = OpenBrowserAsync();
+                    // The validated link is ready. Do not make product verification
+                    // wait for ShellExecute or a new browser's first-run window.
+                    done.TrySetResult(true);
+                    if (await opening) {
                         done.TrySetResult(true);
                         return;
                     }
                 }
+                cancellation.ThrowIfCancellationRequested();
+                if (browserCapability != capability) { done.TrySetCanceled(); return; }
                 if (capability.Mode == "browser" && uri != null) {
+                    // The trusted page now owns the live Copy link fallback.
+                    // Keep native recovery for hosts without that page receiver.
+                    if (BrowserState != null) return;
                     var browserPage = RecoveryPage.For("browser-dispatch-failed");
                     if (capability.Provider == "google") browserPage.Saved += " If Google blocks access, cancel sign-in and ask your Workspace administrator to review the app.";
                     if (capability.View == "plan") browserPage.Saved += " Selected account: " + capability.AccountLabel + ". Check the same account and Workers Paid plan in your browser; a website plan is separate.";
@@ -1735,19 +1905,39 @@ internal sealed class WebViewProviderWindow : IProviderWindow, IProviderControls
         });
         return AwaitOpen(done, cancellation);
     }
-    private bool OpenBrowser()
+    private async Task<bool> OpenBrowserAsync()
+    {
+        Uri target = browserUri;
+        var capability = browserCapability;
+        if (target == null || capability == null) return false;
+        if (browserDispatch.IsPending) return false;
+        if (BrowserState != null) BrowserState(capability.Operation, "opening");
+        bool opened = await browserDispatch.OpenAsync(target);
+        if (browserCapability == capability && browserUri == target && BrowserState != null)
+            BrowserState(capability.Operation, opened ? "dispatched" : "failed");
+        return opened;
+    }
+    private async void ReopenBrowser()
+    {
+        try { await OpenBrowserAsync(); } catch { /* Original manual fallback remains available. */ }
+    }
+    private bool OpenBrowser(Uri target)
     {
         try {
-            if (browserUri == null) return false;
-            if (browserLauncher != null) return browserLauncher(browserUri);
-            using (var browser = Process.Start(new ProcessStartInfo(browserUri.AbsoluteUri) { UseShellExecute = true })) { }
+            if (target == null) return false;
+            if (browserLauncher != null) return browserLauncher(target);
+            using (var browser = Process.Start(new ProcessStartInfo(target.AbsoluteUri) { UseShellExecute = true })) { }
             return true;
         } catch { return false; }
     }
     public bool Control(string action)
     {
         if (browserUri == null) return false;
-        if (action == "reopen") return OpenBrowser();
+        if (action == "reopen") {
+            if (browserDispatch.IsPending) return false;
+            ReopenBrowser();
+            return true;
+        }
         if (action == "copy-link") {
             try { Clipboard.SetText(browserUri.AbsoluteUri); return true; }
             catch { return false; }
@@ -1770,6 +1960,7 @@ internal sealed class WebViewProviderWindow : IProviderWindow, IProviderControls
             if (surface != null) surface.Dispose();
             surface = null;
             browserUri = null;
+            browserCapability = null;
             if (verified && foreground != null) foreground.AfterVerified();
             foreground = null;
         });

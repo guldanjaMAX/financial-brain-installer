@@ -159,7 +159,7 @@ test('welcome replaces account homework with an honest in-window preparation lis
   assert.match(html, /payment card/);
   assert.match(html, /verification phone/);
   assert.match(html, /Plan for 1–2 hours on a new PC/);
-  assert.match(html, /Account sign-ins, company approvals and loading records add time/);
+  assert.match(html, /Account sign-ins, company approvals and reading files and email add time/);
   assert.match(html, /create accounts.*during Setup/i);
   assert.match(html, /bank approval.*separate/i);
   assert.match(html, /administrator permission/i);

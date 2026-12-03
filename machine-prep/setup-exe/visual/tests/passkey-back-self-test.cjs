@@ -63,7 +63,7 @@ function sameFinish(state, saved) {
 
 test('Finish explains direct browser opening and immediate Claude use in one line', () => {
   const html = forms.render(finished(), flow.solo);
-  assert.match(html, /Open my Brain opens your Brain in your default browser\. You can still ask Claude now\./);
+  assert.match(html, /The browser link opens your Brain in your default browser\. You can still ask Claude now\./);
 });
 test('only the finished Open passkey prompt offers the quiet Not now action', () => {
   const html = forms.render(start(), flow.solo);
@@ -84,7 +84,7 @@ for (const action of [back, 'pause']) for (const deferred of [true, false]) {
     assert.equal(forms.reduce(state, forms.actionMessage(state, 'finish-connect-claude', new Map())).outbox, null,
       'connection decision reached without overlapping optional helpers');
     const html = forms.render(state, flow.solo);
-    assert.match(html, /Open my Brain/);
+    assert.match(html, /See your Brain in the browser/);
     assert.match(html, /Passkey setup is pausing safely/);
     assert.match(html, /First files loaded: 2/);
     assert.doesNotMatch(html, /Setup paused|Setup could not open/);
@@ -177,7 +177,7 @@ test('the actual page submits both controls and repaints Finish before and after
     click(action);
     assert.equal(sent.at(-1).type, 'reply'); assert.equal(sent.at(-1).action, 'pause');
     send(consumed);
-    assert.match(get('screen').innerHTML, /Open my Brain/);
+    assert.match(get('screen').innerHTML, /See your Brain in the browser/);
     assert.match(get('screen').innerHTML, /First files loaded: 2/);
     assert.equal(provider.disabled, true, 'native helper still draining');
     send(event('finish-reconnect-unavailable'));

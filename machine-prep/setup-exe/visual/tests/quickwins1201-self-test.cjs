@@ -94,7 +94,7 @@ test('10: unknown records name the chosen folder and subfolders, with no unavail
   const known = { ...state, pending: { ...state.pending, context: { ...base, count: 0,
     from: '2026-01-01', through: '2026-01-31' } } };
   // QA 12-02: labelled rows and plain dates that never break mid-date.
-  assert.match(forms.render(known, flow.solo), /<dt>Records<\/dt><dd>0 records<\/dd>[\s\S]*<dt>Dates<\/dt><dd>1\u00a0Jan\u00a02026 to 31\u00a0Jan\u00a02026<\/dd>/);
+  assert.match(forms.render(known, flow.solo), /<dt>Items to read<\/dt><dd>0 items<\/dd>[\s\S]*<dt>Dates<\/dt><dd>1\u00a0Jan\u00a02026 to 31\u00a0Jan\u00a02026<\/dd>/);
   for (const sourceId of ['folder', 'gmail', 'drive', 'calendar']) {
     const other = prompt('source.review', { ...base, sourceId });
     const html = forms.render(other, flow.solo);
@@ -115,7 +115,7 @@ test('11: final approvals tick at the records boundary; phase, count and meter s
   p.deliver({ ...wire, type: 'prompt', seq: 1, request, key: 'source.review', revision: 1, binding: digest,
     context: { sourceId: 'folder', count: null, from: null, through: null, scopeDigest: digest,
       previewRevision: 1, costRevision: digest } });
-  assert.match(p.get('screen').innerHTML, /Review records to add/);
+  assert.match(p.get('screen').innerHTML, /Review files and email to read/);
   assert.equal(p.get('journey-label').textContent, 'Step 3 of 3');
   assert.equal(p.get('journey-count').textContent, '2 of 3 steps done');
   assert.equal(p.get('journey-meter').value, 2);

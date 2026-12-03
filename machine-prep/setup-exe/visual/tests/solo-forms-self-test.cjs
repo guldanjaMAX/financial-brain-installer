@@ -578,7 +578,7 @@ if (process.env.SETUP_SOLO_BASELINE !== '1') {
     assert.notEqual(d.state.view, 'finish');
     d.next('source.review', { sourceId: 'calendar', count: null, from: null, through: null, scopeDigest, previewRevision: 1, costRevision });
     assert.match(d.render(), /Google Calendar/);
-    assert.match(d.render(), /Your approved Google Calendar records/);
+    assert.match(d.render(), /Your connected Google Calendar content/);
     d.act('approve'); d.consumed(); d.grant();
     d.next('answer.check', { answerReceipt: ids.answer, sourceReceipt: ids.source });
     const before = d.decisions;
@@ -591,7 +591,7 @@ if (process.env.SETUP_SOLO_BASELINE !== '1') {
     assert.match(d.render(), /Compare the cited record/);
     d.act('matched'); d.consumed(); d.grant();
     d.dispatch(finish);
-    assert.match(d.render(), /Open my Brain/);
+    assert.match(d.render(), /See your Brain in the browser/);
     assert.match(d.render(), /Google Calendar/);
     assert.match(d.render(), /Partially loaded/);
     d.act('provider', { operation: ids.finish });
