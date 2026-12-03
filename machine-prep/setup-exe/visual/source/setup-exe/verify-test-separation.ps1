@@ -31,7 +31,7 @@ if ($channel -ne [bool]$TestBuild) { throw 'TEST_BUILD_CHANNEL_SEPARATION' }
 if ($journeyFiles -ne $(if($TestBuild){3}else{0})) { throw 'TEST_BUILD_JOURNEY_SEPARATION' }
 if ($null -eq $plan) { throw 'TEST_BUILD_PLAN_MISSING' }
 $testHooks=@(foreach($file in $plan.files.PSObject.Properties) { foreach($hook in @($file.Value.hooks)) { if ([string]$hook.id -clike 'test-*') { $hook.id } } })
-if ($TestBuild -and $testHooks.Count -ne 7) { throw 'TEST_BUILD_PLAN_OVERLAY_MISSING' }
+if ($TestBuild -and $testHooks.Count -ne 9) { throw 'TEST_BUILD_PLAN_OVERLAY_MISSING' }
 if (-not $TestBuild -and $testHooks.Count -ne 0) { throw 'TEST_BUILD_PLAN_SEPARATION' }
 function Test-Term([string]$term) {
     foreach($object in $objects) {
