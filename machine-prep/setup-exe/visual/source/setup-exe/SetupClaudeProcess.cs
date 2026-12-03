@@ -158,9 +158,10 @@ public static class SetupClaudeProcess
     {
         if (!Path.IsPathRooted(npx) || !File.Exists(npx) || timeoutMilliseconds < 1)
             throw new InvalidOperationException("WARMUP_SOURCE");
+        // Keep retries inside the same owned job and overall deadline, including serial fallback.
         var engine = EngineSession.StartAttached(EngineSession.SystemPowerShell,
             new[] { "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command",
-                "& $env:BRAIN_SETUP_WARM_NPX --yes wrangler@4.131.1 --version; exit $LASTEXITCODE" },
+                "for ($attempt=0; $attempt -lt 3; $attempt++) { if ($attempt -gt 0) { Start-Sleep -Seconds (5 * $attempt) }; & $env:BRAIN_SETUP_WARM_NPX --yes wrangler@4.131.1 --version; if ($LASTEXITCODE -eq 0) { break } }; exit $LASTEXITCODE" },
             new EngineLaunch {
                 WorkingDirectory = Environment.CurrentDirectory,
                 Environment = new Dictionary<string, string> { { "BRAIN_SETUP_WARM_NPX", npx } },

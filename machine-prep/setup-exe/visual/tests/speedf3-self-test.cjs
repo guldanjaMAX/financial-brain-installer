@@ -68,7 +68,8 @@ test('real one-attempt host gate also holds when launching the helper fails',()=
 for(const mode of ['success','timeout','nonzero']) test('actual pinned warmup return/descendant decision: '+mode,()=>{
  let body=method(read('SetupClaudeProcess.cs'),'WarmWranglerCache');
  body=body.replace(/new Dictionary<string, string> \{ \{ "BRAIN_SETUP_WARM_NPX", npx \} \}/,'{ "BRAIN_SETUP_WARM_NPX": npx }')
-  .replace(/new\[\] \{([^}]+)\}/g,'[$1]')
+  // The command now contains a retry block; braces inside C# strings are not array delimiters.
+  .replace(/new\[\] \{((?:[^"}]|"(?:\\.|[^"\\])*")*)\}/g,'[$1]')
   .replace(/new EngineLaunch /g,'')
   .replace(/\b(WorkingDirectory|Environment|KillOwnedProcessesOnClose|RetainOwnedProcessExitProof) = /g,'$1: ')
   .replace(/bool timedOut =/,'let timedOut =')
