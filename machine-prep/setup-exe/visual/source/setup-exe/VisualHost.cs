@@ -534,7 +534,13 @@ public sealed class VisualHost : Form
                 }
                 if(type=="setup-test-journey-stop") {
                     ControlJson.Fields(message,"type","reason");
-                    TestSetup.Active.Complete(false,"","journey-ui-failed");return;
+                    string reason=message["reason"] as string;
+                    if(!ControlJson.Enum(reason,"bank-environment-locked","bank-inputs-missing",
+                        "bank-result:invalid","bank-result:invalid-keys","bank-result:unavailable",
+                        "bank-result:provider-conflict","bank-result:environment-conflict",
+                        "bank-result:deploy-failed","bank-result:deploy-uncertain","bank-result:save-failed",
+                        "bank-result:interrupted","bank-result:unlisted"))reason="journey-ui-failed";
+                    TestSetup.Active.Complete(false,"",reason);return;
                 }
                 if(type=="setup-test-journey-probe") {
                     ControlJson.Fields(message,"type","operation");

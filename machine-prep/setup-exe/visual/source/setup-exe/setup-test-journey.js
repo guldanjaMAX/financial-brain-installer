@@ -2,7 +2,11 @@
 (function(global) {
   'use strict';
   function create(api) {
-    let folderReady=false, matched=false, finish=null, bank='waiting', requested=false, probing=false;
+    let folderReady=false, matched=false, finish=null, bank='waiting', requested=false, probing=false, failure='bank-ui-failed';
+    // Closed TEST diagnostics only; never echo provider text or bank values.
+    const bankFailures=['invalid','invalid-keys','unavailable','provider-conflict','environment-conflict',
+      'deploy-failed','deploy-uncertain','save-failed','interrupted'];
+    function fail(reason) {bank='failed';failure=reason;}
     const bridge=api.chrome.webview, doc=api.document;
     function cleanup() {for(const id of ['bankClientId','bankSecret']) {const input=doc.querySelector('#'+id);if(input)input.value='';}}
     const set=(id,value)=>{const input=doc.querySelector('#'+id);if(!input)return false;
@@ -11,20 +15,23 @@
     function receive(m) {
       if(m?.type==='folder-result'&&m.outcome==='selected') folderReady=true;
       if(m?.type==='bank-keys-ready') {
-        if(m.environment!=='sandbox'&&m.environmentLocked) { bank='failed';return; }
+        if(m.environment!=='sandbox'&&m.environmentLocked) { fail('bank-environment-locked');return; }
         bank='entry';
       }
       if(m?.type==='setup-test-bank-values'&&bank==='entry'&&m.operation===finish?.operation) {
         // This message is never sent to the robot channel, receipt, clipboard or console.
         const ok=set('bankEnvironment','sandbox')&&set('bankClientId',m.clientId)&&set('bankSecret',m.secret)&&set('bankRegistered',true);
         m.clientId=m.secret=null;
-        if(ok)bank='filled';else {cleanup();bank='failed';}
+        if(ok)bank='filled';else {cleanup();fail('bank-inputs-missing');}
       }
-      if(m?.type==='bank-keys-result') bank=m.outcome==='saved'?'saved':'failed';
+      if(m?.type==='bank-keys-result') {
+        if(m.outcome==='saved')bank='saved';
+        else fail('bank-result:'+(bankFailures.includes(m.outcome)?m.outcome:'unlisted'));
+      }
     }
     function tick(click) {
       if(!finish||!matched)return;
-      if(bank==='failed') {cleanup();bridge.postMessage({type:'setup-test-journey-stop',reason:'bank-ui-failed'});bank='stopped';return;}
+      if(bank==='failed') {cleanup();bridge.postMessage({type:'setup-test-journey-stop',reason:failure});bank='stopped';return;}
       if(bank==='waiting')click('finish-open-bank','journey-open-bank');
       if(bank==='entry'&&!requested) {requested=true;bridge.postMessage({type:'setup-test-bank-values',operation:finish.operation});}
       if(bank==='filled')click('bank-keys-save','journey-bank-save');
