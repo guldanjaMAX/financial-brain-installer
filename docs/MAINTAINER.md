@@ -421,8 +421,12 @@ applies pending migrations, drives the accelerated legacy vector bootstrap to
 its exact completion receipt while the pause still holds, and only then deploys
 and verifies active mode, reconciles only known obsolete provider secrets, runs
 exact-version health and the full acceptance suite, commits version state to
-D1, reads it back, and finally advances the local manifest. A failed update
-does not report or record the new version as live.
+D1, reads it back, and finally advances the local manifest. If only acceptance
+fails after active deployment and exact-version health, update still records
+the running version and completes daily and assistant recovery. It records
+`acceptance_failed`, returns a failure with the exact safe check identity, and
+does not claim the checks passed. Failures before verified active runtime keep
+the recovery fence and the existing safe retry path.
 
 That order is a hard requirement of the endpoints, not a preference.
 `POST /api/admin/brain/bootstrap` answers `409` unless

@@ -38,6 +38,7 @@ import { answerSetupOf, resolvedAnswerModels } from "./operations/answer-setup.m
 import { safeAnswerErrorText } from "./worker/src/lib/answer-render.js";
 import { ownerConfidenceLine } from "./worker/src/lib/confidence.js";
 import { documentAnswerHasRefusal, documentDateLabel, documentRecordTitle, documentResultTitle, markerSafe } from "./worker/src/lib/document-answer.js";
+import { updateRetrievalWarnings } from "./operations/update-acceptance-policy.mjs";
 
 const PASS = "pass";
 const FAIL = "fail";
@@ -951,6 +952,7 @@ export class Acceptance {
     sleepImpl = null, retrievalRetry = null, deferInstallVersionCheck = false, versionReadbackAfterAcceptance = false,
     priorCorpusHadDocuments = false,
     emptyCorpusVerified = true,
+    transientRetrievalAsWarnings = false,
   }) {
     this.base = String(base).replace(/\/+$/, "");
     this.key = adminKey;
@@ -961,6 +963,7 @@ export class Acceptance {
     this.versionReadbackAfterAcceptance = versionReadbackAfterAcceptance;
     this.priorCorpusHadDocuments = priorCorpusHadDocuments === true;
     this.emptyCorpusVerified = emptyCorpusVerified === true;
+    this.transientRetrievalAsWarnings = transientRetrievalAsWarnings === true;
     // Freshness is a fact about a SOURCE, not about the brain or a release.
     // An update runs this suite after the new code is already live, and a
     // Google grant that lapsed last week made every such update report
@@ -1257,7 +1260,17 @@ export class Acceptance {
     let recoveredProbes = 0;
     const finalReasons = new Set();
     const expectedStates = new Set();
+    const observations = [];
+    const diagnostic = readings => ({
+      reason_code: readings[0]?.reason ?? "acceptance-check-failed",
+      reason_codes: [...new Set(readings.map(reading => reading.reason))],
+      http_ok: readings.every(reading => reading.http === 200),
+      both_search_paths_failed: readings.some(reading => reading.degraded === "retrieval" ||
+        reading.reason === "keyword-and-vector-query-failed"),
+    });
+    let probeIndex = 0;
     for (const q of savedQuestions) {
+      probeIndex++;
       // Zero results and a degradation that means a retrieval path FAILED are
       // the two shapes the transient D1 saturation takes, and both clear on
       // their own within a minute on a brain that is actually healthy.
@@ -1280,10 +1293,13 @@ export class Acceptance {
             failure: isRetrievalFailureDegradation(degraded, r.json?.degraded_reason),
             why: workerDegradationDetail(r.json),
             status: workerStatusToken(r.json),
+            observation: { reason: r.json?.degraded_reason, http: r.status, degraded },
           },
         };
       });
-      const { n, degraded, failure, why, status } = attempt.value;
+      const { n, degraded, why, status, observation } = attempt.value;
+      const failure = attempt.value.failure || (this.transientRetrievalAsWarnings && observation.http !== 200);
+      if (failure || n === 0) observations.push(observation);
       if (n > 0) answered++;
       // Only the LAST attempt counts. A probe that recovered was a stall, not
       // a degraded brain, and must not be reported as one.
@@ -1309,10 +1325,11 @@ export class Acceptance {
       this.record(
         t,
         `probe: ${q.slice(0, 48)}`,
-        n > 0 ? PASS : FAIL,
+        n > 0 && !(this.transientRetrievalAsWarnings && observation.http !== 200) ? PASS : FAIL,
         `${n} result(s)` +
           observed +
-          retryNote(attempt.retries, attempt.recovered ? "recovered" : failure ? "degraded" : "empty")
+          retryNote(attempt.retries, attempt.recovered ? "recovered" : failure ? "degraded" : "empty"),
+        { ...diagnostic([observation]), probe_index: probeIndex },
       );
     }
     this.record(
@@ -1320,7 +1337,8 @@ export class Acceptance {
       "probe coverage",
       answered === savedQuestions.length ? PASS : answered > 0 ? WARN : FAIL,
       `${answered}/${savedQuestions.length} probes returned sources` +
-        (recoveredProbes ? `; ${recoveredProbes} recovered after a retry` : "")
+        (recoveredProbes ? `; ${recoveredProbes} recovered after a retry` : ""),
+      diagnostic(observations),
     );
     // The retry never softens this verdict; it only decides WHEN the verdict is
     // taken. What changed is that the detail now names the reason the Worker
@@ -1341,6 +1359,7 @@ export class Acceptance {
           (finalReasons.size
             ? `the Worker reported ${[...finalReasons].join(", ")}`
             : "the Worker reported no reason")) + expectedNote,
+      diagnostic(observations),
     );
 
     // `think` must degrade rather than 500. This is the path most likely to
@@ -1392,6 +1411,7 @@ export class Acceptance {
     thinkAttempt ??= ledgerAttempt;
     if (!thinkAttempt) return;
     const think = thinkAttempt.value;
+    this.documentAnswerHttpStatus = think.status;
     if (isRetrievalFailureDegradation(think.json?.degraded, think.json?.degraded_reason)) {
       const why = workerDegradationDetail(think.json);
       // `retrieval` means NEITHER modality ran. Calling that "keyword-only"
@@ -1408,6 +1428,7 @@ export class Acceptance {
         headline +
           (why ? `; the Worker reported ${why}` : "") +
           retryNote(thinkAttempt.retries, "degraded"),
+        diagnostic([{ reason: think.json?.degraded_reason, http: think.status, degraded: degradedToken(think.json?.degraded) }]),
       );
     } else if (recoveredRetries > 0) {
       // Recorded only when an answer probe actually had to recover, so a
@@ -1419,7 +1440,7 @@ export class Acceptance {
         `the answer path used semantic retrieval${retryNote(recoveredRetries, "recovered")}`,
       );
     }
-    if (!think.ok) {
+    if (!think.ok || (this.transientRetrievalAsWarnings && think.status !== 200)) {
       this.record(t, "think endpoint", FAIL, `HTTP ${think.status}`);
     } else if (ledgerAnswerProbe(think.json)) {
       this.record(t, "document answer probe", WARN,
@@ -1431,6 +1452,11 @@ export class Acceptance {
       // green merely because `answer` is truthy.
       const diagnostic = answerUnavailableDiagnostic(think.json);
       const answerPresent = typeof think.json?.answer === "string" && think.json.answer.trim().length > 0;
+      // Legacy acceptance admits an exact evidence refusal for compatibility.
+      // An update must instead prove the current five-part document reading;
+      // otherwise that refusal could incorrectly authorize retrieval warnings.
+      this.documentAnswerVerified = answerPresent && diagnostic.stage !== "response_contract" &&
+        think.json?.answer_contract?.kind === "document";
       // The finalizer can replace a missing or rejected draft with source
       // extracts or a bounded no-match/screened reading. The complete contract
       // above validates that answer; it does not certify model execution.
@@ -1473,8 +1499,10 @@ export class Acceptance {
           );
         }
       }
-      if (diagnostic.stage === "response_contract") {
-        this.record(t, "think response contract", FAIL, diagnostic.detail);
+      if (diagnostic.stage === "response_contract" ||
+          (this.transientRetrievalAsWarnings && !this.documentAnswerVerified)) {
+        this.record(t, "think response contract", FAIL, diagnostic.stage === "response_contract"
+          ? diagnostic.detail : "the Worker did not return the required document answer contract");
       } else if (think.json?.answer) {
         const answer = think.json.answer;
         this.record(t, "think returns an answer", PASS, `${answer.length} chars`);
@@ -1654,13 +1682,17 @@ export class Acceptance {
   }
 
   summary() {
+    const results = updateRetrievalWarnings(this.results, {
+      enabled: this.transientRetrievalAsWarnings, answerHttpStatus: this.documentAnswerHttpStatus,
+      documentAnswerVerified: this.documentAnswerVerified,
+    });
     const counts = { pass: 0, fail: 0, warn: 0, skip: 0 };
-    for (const r of this.results) counts[r.status]++;
+    for (const r of results) counts[r.status]++;
     return {
-      results: this.results,
+      results,
       counts,
       passed: counts.fail === 0,
-      firstFailedTier: this.tierFailed,
+      firstFailedTier: results.find(row => row.status === FAIL)?.tier ?? null,
       stoppedAtTier: this.stoppedAtTier,
       untested: [...this.untested],
     };

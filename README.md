@@ -13,7 +13,7 @@ whichever supported clients are present without placing a key in their config.
 
 ## Install it
 
-This package identifies itself as brain-installer 0.4.37. Its version alone does
+This package identifies itself as brain-installer 0.4.39. Its version alone does
 not establish whether it is approved for installation. Before installing or
 updating, use the current guided page at https://financialbrain.ai/install and
 match the exact approved package version, byte count and SHA-256. If the page
@@ -51,18 +51,18 @@ an example release URL, a package version alone, or a command copied from a
 candidate record as installation approval.
 
 On Mac or Linux, use the approved guide's normal current-user terminal flow.
-On Windows, prepare and verify the reviewed sources, then use the guide's
-separate Financial Brain window. The agent must not run installation commands
-inside its own embedded terminal.
+For Windows installs using a separate window, Claude follows the guide's
+native package-identity check and tiny LOCALAPPDATA physical-path probe before
+the install command runs. If the window is packaged, redirected or cannot
+be verified, stop before installing anything. Do not use Run as administrator
+or bypass Windows security controls. Preserve any partial-install checkpoint
+for review.
 
-On Windows, the separate window must pass the guide's native package-identity
-check and tiny LOCALAPPDATA physical-path probe before any install or update
-command runs. A visible window or ordinary-looking environment path is not
-proof that it is outside an app package. If the window is packaged, redirected
-or cannot be verified, stop before installing anything. Open ordinary
-PowerShell from the Start menu as the current user, review the same sources,
-and repeat the check there. Do not use Run as administrator or bypass Windows
-security controls. Preserve any partial-install checkpoint for review.
+For Windows updates, Claude starts from the update page's Windows step. The
+reviewed helper checks package identity and the install path before npm runs.
+When Claude is packaged, the helper verifies the identity of the current-user
+child process before it runs. If the handoff stops, Claude reports the support
+code and preserves any partial-install checkpoint.
 
 The full command path below is deliberate. It keeps working after Terminal is
 closed, without `sudo`, administrator access, or a shell-profile change.
@@ -708,12 +708,6 @@ Mac or Linux:
 "$HOME/.financial-brain/bin/brain" update
 ```
 
-Windows PowerShell:
-
-```powershell
-& "$env:LOCALAPPDATA\FinancialBrain\brain.cmd" update
-```
-
 If this Brain was installed before manifest remembering existed, name the full
 manifest path once. Every later update can use the no-manifest command above:
 
@@ -721,11 +715,15 @@ manifest path once. Every later update can use the no-manifest command above:
 "$HOME/.financial-brain/bin/brain" update "$HOME/Financial Brain/brain.manifest.json"
 ```
 
-On Windows, use:
-
-```powershell
-& "$env:LOCALAPPDATA\FinancialBrain\brain.cmd" update "$HOME\Financial Brain\brain.manifest.json"
-```
+On Windows, Claude starts the update from the update page's Windows step.
+After verifying the Windows archive, Claude can
+stage `scripts/invoke-public-npm-install.ps1` and its sibling
+`windows-public-install-breakaway.cs` from that archive in an ordinary user
+folder. Call the script with the guide's exact version, archive and SHA-256,
+and add `-Update` to run the normal update from the newly installed version. Pass
+`-ManifestPath` if the Brain needs an explicit manifest. The helper checks the
+archive before creating the versioned prefix. Windows daily scheduling reads
+back the actual task and opens its runner from the unpackaged process.
 
 The update verifies the Cloudflare account, requires a D1 restore bookmark,
 saves and verifies a private receipt under `~/.brain/upgrade-bookmarks/`,
@@ -748,8 +746,8 @@ restoring would discard newer writes.
 
 On Windows, update also pauses temporary `daily-refresh-<16 hex>` tasks in
 `\Financial Brain\` only after proving they belong to this Brain and the current
-Windows user. An unrecognized action or missing recovery proof requires repair
-in Task Scheduler before update. It verifies each pause before deployment and
+Windows user. If it cannot verify an action or its recovery record, the update stops and
+reports the repair status to Claude. It verifies each pause before deployment and
 keeps a private recovery fingerprint that detects task replacement after restart. After a verified
 update, it removes only the bridges it paused, and only when the permanent
 daily task reads back correctly. If daily imports are off, the old task stays
@@ -757,7 +755,12 @@ paused; run `brain daily on <manifest>` to turn on permanent daily imports.
 If update fails before any deployment or migration dispatch, it attempts to
 restore the bridges it paused and reports any restore failure. Once deployment
 or migration may have started, daily imports stay paused until the update is
-retried and completes. This boundary survives a restart. Other Brains' tasks
+retried and proves the migrated Worker active on the exact target version.
+After that proof, a failed acceptance check still completes daily schedule
+readback and the existing Claude Code and Codex tool switch before reporting
+the failure. The command remains unsuccessful, names the failing check, and
+offers “Help with my Brain”; it does not claim that acceptance passed.
+This boundary survives a restart. Other Brains' tasks
 and other users' tasks remain untouched.
 
 The fifteen-minute no-movement check counts only continuously observed waiting.

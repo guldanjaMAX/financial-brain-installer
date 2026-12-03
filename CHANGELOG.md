@@ -4,6 +4,19 @@ Read by `brain whatsnew`, so a client sees this in their terminal rather than
 having to be told. Newest first. Each entry is written for the person who OWNS
 the brain, not for whoever built it: what changed for them, and what to check.
 
+## 0.4.39 (2026-12-02)
+
+- **An update that stopped partway picks up where it left off when you run it again.** Say "Update my Brain" once more. It turns the daily refresh back on and updates Claude and Codex. If a check still needs attention, it says which one. Check that Daily Status shows the next refresh.
+- **An update no longer leaves your Brain half done when one check needs attention.** Once the new version is installed and healthy, the update still turns the daily refresh back on and updates Claude and Codex, then names the check that needs attention. Your help note includes that check.
+- **A short search delay while your Brain catches up is a note, not a failure.** When answers still work, the update shows it calmly and finishes. Missing documents or answers that do not work still stop the update and say so.
+- **Windows daily refresh keeps working after you update inside the Claude desktop app.** Check Daily Status after the next refresh.
+- **Windows help keeps existing Brain folders writable.** This includes the 0.4.38 fix that restores folder access for update, daily refresh and help. If access cannot be repaired, a plain message gives support code WINDOWS_BRAIN_FOLDER_ACCESS.
+- **Google reconnect opens your default browser on Windows.** If the browser cannot open or sign-in stalls, paste the link from your clipboard into your browser when Financial Brain asks.
+
+## 0.4.38 (2026-12-02)
+
+- **Windows help keeps existing Brain folders writable.** Update, daily refresh and help repair a missing inheritable permission for your Windows account before continuing. If repair cannot be verified, a plain message gives support code WINDOWS_BRAIN_FOLDER_ACCESS. Check that update and the next daily refresh finish.
+
 ## 0.4.37 (2026-12-01)
 
 - **Every source gets its turn in the daily refresh.** One slow source no longer uses up the time the others need. Check Daily Status to see when each source last finished.

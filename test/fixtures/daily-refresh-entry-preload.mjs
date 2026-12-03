@@ -34,7 +34,7 @@ export async function load(url, context, nextLoad) {
       import assert from 'node:assert/strict';
       import { realpathSync } from 'node:fs';
       import { dirname, isAbsolute, relative, sep } from 'node:path';
-      import { restrictWindowsFileToCurrentUser as file, restrictWindowsDirectoryToCurrentUser as directory } from ${JSON.stringify(`${url}?fixture-real`)};
+      import { restrictWindowsFileToCurrentUser as file, restrictWindowsDirectoryToCurrentUser as directory, ensureWindowsBrainDirectoryAccess as repair } from ${JSON.stringify(`${url}?fixture-real`)};
       export * from ${JSON.stringify(`${url}?fixture-real`)};
       function settings(path, options) {
         const root = realpathSync(dirname(process.env.DAILY_ENTRY_FIXTURE));
@@ -42,6 +42,17 @@ export async function load(url, context, nextLoad) {
         assert.ok(suffix && !isAbsolute(suffix) && suffix !== '..' && !suffix.startsWith('..' + sep));
         return { ...options, username: 'fixture-user', environment: { SystemRoot: 'C:/Windows' },
           runAcl(_file, args) { assert.equal(args[0], path); return { status: 0 }; } };
+      }
+      // The synthetic Windows entry still reaches the real DACL decision,
+      // while its already-healthy ACL read stays inside this scratch fixture.
+      export function ensureWindowsBrainDirectoryAccess(options = {}) {
+        return repair({ ...options, environment: { SystemRoot: 'C:/Windows' },
+          runProbe(_file, _args, native) {
+            settings(native.env.BRAIN_ACL_DIRECTORY, options);
+            return { status: 0, stdout: Buffer.from(JSON.stringify({ sid: 'S-1-5-21-1000', protected: false, inheritable: false })) };
+          },
+          runAcl() { assert.fail('healthy daily fixture unexpectedly requested ACL repair'); },
+        });
       }
       export function restrictWindowsFileToCurrentUser(path, options) { return file(path, settings(path, options)); }
       export function restrictWindowsDirectoryToCurrentUser(path, options) { return directory(path, settings(path, options)); }

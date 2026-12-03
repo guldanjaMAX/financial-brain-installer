@@ -1,0 +1,60 @@
+import { spawnSync } from "node:child_process";
+import { closeSync, fstatSync, openSync, realpathSync } from "node:fs";
+import { win32 } from "node:path";
+import { resolveWindowsPowerShellPath } from "./npm-cli-runtime.mjs";
+
+export const WINDOWS_UPDATE_PAGE_GUIDANCE =
+  "Claude must start this update from the update page's Windows step, which uses the reviewed helper (support code WINDOWS_UPDATE_PAGE_REQUIRED).";
+export const WINDOWS_RUNTIME_CONTEXT_GUIDANCE =
+  "Claude must use the reviewed Windows step for this operation (support code WINDOWS_RUNTIME_CONTEXT_REQUIRED).";
+export const WINDOWS_DAILY_TOOLS_MISSING =
+  "Daily refresh stopped because tools were not found at the scheduled path. Claude should start the update from the update page's Windows step, which uses the reviewed helper (support code WINDOWS_DAILY_TOOLS_MISSING).";
+export const WINDOWS_DAILY_TOOLS_MISSING_EXIT = 24;
+
+const PACKAGE_IDENTITY = String.raw`
+$ErrorActionPreference = 'Stop'
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class FinancialBrainRuntimeContext {
+    [DllImport("kernel32.dll")]
+    public static extern int GetPackageFullName(IntPtr process, ref uint length, IntPtr name);
+}
+'@
+$node = [Diagnostics.Process]::GetProcessById(NODE_PID)
+try {
+    [uint32]$length = 0
+    $code = [FinancialBrainRuntimeContext]::GetPackageFullName($node.Handle, [ref]$length, [IntPtr]::Zero)
+    if ($code -eq 15700) { exit 0 }
+    exit 1
+} finally { $node.Dispose() }
+`;
+
+const packageStorage = path => /(?:^|[\\/])Packages(?:[\\/]|$)/iu.test(String(path || ""));
+
+// Query the Node writer itself. A PowerShell child can have a different
+// package identity from the process that launches it.
+export function verifyWindowsRuntime(paths, environment = process.env) {
+  try {
+    const powershell = resolveWindowsPowerShellPath({ environment });
+    const systemRoot = environment.SystemRoot || environment.SYSTEMROOT;
+    const script = PACKAGE_IDENTITY.replace("NODE_PID", String(process.pid));
+    const result = spawnSync(powershell, [
+      "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64"),
+    ], {
+      windowsHide: true, timeout: 15_000, maxBuffer: 16_384,
+      env: { SystemRoot: systemRoot, TEMP: environment.TEMP, TMP: environment.TMP },
+    });
+    if (result.error || result.signal || result.status !== 0 ||
+        [environment.LOCALAPPDATA, environment.APPDATA].some(packageStorage)) return "context";
+  } catch { return "context"; }
+  try {
+    for (const path of paths) {
+      if (!win32.isAbsolute(path) || packageStorage(path) || packageStorage(realpathSync.native(path))) return "tools";
+      const descriptor = openSync(path, "r");
+      try { if (!fstatSync(descriptor).isFile()) return "tools"; }
+      finally { closeSync(descriptor); }
+    }
+  } catch { return "tools"; }
+  return "verified";
+}

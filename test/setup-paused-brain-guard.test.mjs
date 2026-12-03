@@ -425,10 +425,10 @@ try {
       authFailure?.code === "AUTH_REQUIRED", JSON.stringify({ code: authFailure?.code }));
     check(`${platform}: AUTH_REQUIRED never offers setup as the way out`,
       !authMessage.includes(shown("brain setup")), authMessage);
-    check(`${platform}: AUTH_REQUIRED names the supported update command and owner terminal`,
+    check(`${platform}: AUTH_REQUIRED names the supported update command and sign-in route`,
       authMessage.includes(shown(platform === "win32"
         ? "brain update <manifest> --adopt-cloudflare-profile" : "brain update <manifest>")) &&
-        (platform === "win32" ? /visible PowerShell window as the same Windows user/i : /interactive terminal/i).test(authMessage),
+        (platform === "win32" ? /Claude should follow the update page's Windows sign-in guidance/i : /interactive terminal/i).test(authMessage),
       authMessage);
     check(`${platform}: it names explicit consent without an environment bypass`,
       /--adopt-cloudflare-profile/.test(authMessage) &&

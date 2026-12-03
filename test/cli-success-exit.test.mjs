@@ -28,7 +28,7 @@ function assertUpdateIncomplete({ stdout, stderr }) {
 test("failed update rejects Done at the start of stderr after partial stdout", () => {
   assert.throws(() => assertUpdateIncomplete({
     stdout: "partial stdout",
-    stderr: "Done. Your Brain is now on version 0.4.37 and passed its checks.\n",
+    stderr: "Done. Your Brain is now on version 0.4.38 and passed its checks.\n",
   }), { code: "ERR_ASSERTION" });
 });
 

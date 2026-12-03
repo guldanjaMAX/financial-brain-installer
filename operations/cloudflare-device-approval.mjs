@@ -1,7 +1,7 @@
 ﻿import { spawn } from "node:child_process";
-import { join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { StringDecoder } from "node:string_decoder";
+import { openBrowser as openDesktopBrowser } from "./desktop-browser.mjs";
 
 const DURATION = String.raw`(?:\d+ minutes?(?: and \d+ seconds?)?|\d+ seconds?)`;
 const PROMPT = new RegExp(
@@ -10,12 +10,7 @@ const PROMPT = new RegExp(
 const EXPIRY = /Device code expired before the request was approved\.|Device authorization timed out after \d/;
 
 function openVerificationPage(url, { platformName, environment }) {
-  const systemRoot = environment.SystemRoot || environment.SYSTEMROOT || environment.WINDIR;
-  const command = platformName === "win32" ? (systemRoot ? join(systemRoot, "explorer.exe") : "explorer.exe")
-    : platformName === "darwin" ? "/usr/bin/open" : "/usr/bin/xdg-open";
-  const child = spawn(command, [url], { env: environment, detached: true, stdio: "ignore", windowsHide: true });
-  child.on("error", () => {}); // The owner already has the link for manual entry.
-  child.unref();
+  return openDesktopBrowser(url, { platform: platformName, environment });
 }
 
 export function runDeviceProcess(command, args, { onOutput, ...options }) {
@@ -70,7 +65,8 @@ export async function runCloudflareDeviceApproval({
         timer = setInterval(reportProgress, 15_000);
         timer.unref();
       }
-      try { openBrowser(url.href, browserOptions); } catch { /* Manual entry remains available. */ }
+      // The verification URL and code are already available for manual entry.
+      try { void Promise.resolve(openBrowser(url.href, browserOptions)).catch(() => {}); } catch {}
     };
     let result;
     try { result = await run(onOutput); } finally { clearInterval(timer); }

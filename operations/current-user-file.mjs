@@ -1,3 +1,6 @@
+import { lstatSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { win32 as win32Path } from "node:path";
 
@@ -73,4 +76,86 @@ export function restrictWindowsFileToCurrentUser(path, options = {}) {
  */
 export function restrictWindowsDirectoryToCurrentUser(path, options = {}) {
   return restrictWindowsPathToCurrentUser(path, "(OI)(CI)F", options);
+}
+
+// Read the DACL through .NET, rather than localized icacls output. The path is
+// data in a private child environment; it is never interpolated into PowerShell.
+const BRAIN_DIRECTORY_ACL_PROBE = `
+$ErrorActionPreference = 'Stop'
+$p = $env:BRAIN_ACL_DIRECTORY
+$item = Get-Item -LiteralPath $p -Force
+if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or !$item.PSIsContainer) { throw 'unsafe directory' }
+$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
+$acl = Get-Acl -LiteralPath $p
+$flags = [Security.AccessControl.InheritanceFlags]::ObjectInherit -bor [Security.AccessControl.InheritanceFlags]::ContainerInherit
+$full = [Security.AccessControl.FileSystemRights]::FullControl
+$found = $false
+foreach ($rule in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+  if ($rule.IdentityReference.Value -eq $sid.Value -and $rule.AccessControlType -eq [Security.AccessControl.AccessControlType]::Allow -and
+      ($rule.InheritanceFlags -band $flags) -eq $flags -and
+      ($rule.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly) -eq 0 -and
+      ($rule.PropagationFlags -band [Security.AccessControl.PropagationFlags]::NoPropagateInherit) -eq 0 -and
+      ($rule.FileSystemRights -band $full) -eq $full) { $found = $true }
+}
+@{ sid = $sid.Value; protected = $acl.AreAccessRulesProtected; inheritable = $found } | ConvertTo-Json -Compress
+`;
+
+export const WINDOWS_BRAIN_FOLDER_ACCESS = 'WINDOWS_BRAIN_FOLDER_ACCESS';
+export const WINDOWS_BRAIN_FOLDER_ACCESS_MESSAGE =
+  'Windows could not restore access to the local Brain folder. Stop here and ask support to repair its folder permissions, then retry. ' +
+  'Support code: WINDOWS_BRAIN_FOLDER_ACCESS.';
+
+/** Repair only the protected .brain DACL damaged by a file-only directory grant.
+ * No recursive traversal, inheritance reset, or content writes. A second probe
+ * proves the same SID has a grant that can reach existing and future children.
+ */
+export function ensureWindowsBrainDirectoryAccess(options = {}) {
+  if ((options.platform ?? process.platform) !== 'win32') return false;
+  const root = join(options.home ?? homedir(), '.brain');
+  let before;
+  try {
+    try { before = lstatSync(root); } catch (error) { if (error.code === 'ENOENT') return false; throw error; }
+    if (!before.isDirectory() || before.isSymbolicLink()) throw new Error('unsafe root');
+    const env = windowsFileChildEnvironment(options.environment ?? process.env);
+    if (!win32Path.isAbsolute(String(env.SystemRoot || ''))) throw new Error('missing system runtime');
+    const nativeOptions = {
+      encoding: null, env: {...env, BRAIN_ACL_DIRECTORY: root}, shell: false,
+      stdio: ['ignore', 'pipe', 'pipe'], timeout: options.timeoutMs || 15_000, windowsHide: true,
+      maxBuffer: 16 * 1024,
+    };
+    const assertIdentity = () => {
+      const after = lstatSync(root);
+      if (!after.isDirectory() || after.isSymbolicLink() || before.dev !== after.dev || before.ino !== after.ino) throw new Error('changed root');
+    };
+    const inspect = () => {
+      let result;
+      try {
+        assertIdentity();
+        result = (options.runProbe ?? spawnSync)(win32Path.join(env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+          ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(BRAIN_DIRECTORY_ACL_PROBE, 'utf16le').toString('base64')], nativeOptions);
+        if (result?.status !== 0 || result?.error) throw new Error('probe failed');
+        const state = JSON.parse(String(result.stdout));
+        if (!/^S-1-(?:\d+-)+\d+$/u.test(state.sid) || typeof state.protected !== 'boolean' || typeof state.inheritable !== 'boolean') throw new Error('invalid probe');
+        assertIdentity();
+        return state;
+      } finally { wipeChildResult(result); }
+    };
+    const state = inspect();
+    if (!state.protected || state.inheritable) return false;
+    let result;
+    try {
+      assertIdentity();
+      result = (options.runAcl ?? spawnSync)(win32Path.join(env.SystemRoot, 'System32', 'icacls.exe'),
+        [root, '/grant:r', `*${state.sid}:(OI)(CI)F`], nativeOptions);
+      if (result?.status !== 0 || result?.error) throw new Error('grant failed');
+    } finally { wipeChildResult(result); }
+    const verified = inspect();
+    if (verified.sid !== state.sid || !verified.inheritable) throw new Error('grant not verified');
+    return true;
+  } catch {
+    const error = new Error(WINDOWS_BRAIN_FOLDER_ACCESS_MESSAGE);
+    error.code = WINDOWS_BRAIN_FOLDER_ACCESS;
+    error.supportCode = WINDOWS_BRAIN_FOLDER_ACCESS;
+    throw error;
+  }
 }

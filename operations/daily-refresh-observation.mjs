@@ -6,6 +6,7 @@ import { join, resolve } from "node:path";
 import { restrictWindowsDirectoryToCurrentUser, restrictWindowsFileToCurrentUser } from "./current-user-file.mjs";
 import { replaceFileWithRetrySync } from "./rename-retry.mjs";
 import { removalReviewFacts, removalOwnerSentence } from "./load-removal-review.mjs";
+import { WINDOWS_DAILY_TOOLS_MISSING, WINDOWS_DAILY_TOOLS_MISSING_EXIT } from "./windows-runtime-context.mjs";
 
 export const DAILY_LOG_MAX_BYTES = 64 * 1024;
 const PRIVATE_DIRECTORY = Symbol("private daily log directory");
@@ -434,11 +435,16 @@ export function dailyObservationStatus(plan, schedule, runtime, runnerUsable, op
     result = "failed"; error = `Daily process terminated with signal ${runtime.signal}.`;
   }
   else if (Number.isInteger(runtime?.exit_code) && runtime.exit_code !== 0) {
-    result = "failed"; error = `Daily process exited with code ${runtime.exit_code}.`;
+    result = "failed";
+    error = runtime.exit_code === WINDOWS_DAILY_TOOLS_MISSING_EXIT && (options.platform ?? process.platform) === "win32"
+      ? WINDOWS_DAILY_TOOLS_MISSING : `Daily process exited with code ${runtime.exit_code}.`;
   }
   if (observed.unreadable && result !== "failed") result = "unknown";
   if (runnerUsable === false || schedule.registered_node_usable === false) {
-    result = "failed"; error = runnerUsable === false ? "The registered daily runner is missing or unreadable." : "The registered Node binary is missing or not executable.";
+    result = "failed";
+    error = runnerUsable === false
+      ? ((options.platform ?? process.platform) === "win32" ? WINDOWS_DAILY_TOOLS_MISSING : "The registered daily runner is missing or unreadable.")
+      : "The registered Node binary is missing or not executable.";
   }
   // This is the next planned local clock slot. Native Windows task info can
   // supply a more exact time; powered-off/logged-out machines cannot promise it.

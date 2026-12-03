@@ -36,7 +36,7 @@ store. Pinned Wrangler 4.131.1 cannot request Vectorize permission for that
 profile, so the read-only preflight routes that exact refusal to an explicit,
 account-scoped recovery API-token choice before any mutation.
 
-**Package identity: brain-installer 0.4.37, schema75.** Publication, supported
+**Package identity: brain-installer 0.4.39, schema75.** Publication, supported
 platforms and field acceptance are established by the reviewed evidence for
 the exact package bytes, not by this README or its version number. Before an
 install or update, match the package to the current approved guide and release
@@ -50,7 +50,7 @@ until reviewed evidence closes it; a deferred capability remains unproven.
 Earlier candidate identities and their planning records remain historical and
 must not be reused as proof for changed bytes.
 
-The 41-row release audit has 37 unresolved incidents, zero 0.4.37 deferrals, and four
+The 41-row release audit has 37 unresolved incidents, zero 0.4.39 deferrals, and four
 rows closed on reviewed evidence.
 
 Engineering changes follow [the code, test, documentation, and tracking
@@ -3510,6 +3510,16 @@ For plain doctor on a manifest with provisioned Cloudflare resource identities,
 the default output is the owner checklist. Use `brain doctor <manifest> --diagnostic`
 for detailed local and deployed check results. Update acceptance keeps its
 internal quality results in the private upgrade bookmark directory.
+Failed update rows also retain a fixed row name and reason code in that
+bookmark and the local help-run receipt. Saved questions become ordinal labels;
+question text, source names, raw errors and confidence never enter the help
+note. Warning rows use advisory copy instead of saying a check failed.
+Standalone acceptance keeps its strict retrieval verdicts. An update with a
+hard acceptance failure still finishes local daily and assistant recovery after
+verified active deployment and exact-version health, then exits unsuccessfully
+with the failing row and the help phrase. See
+`test/update-completion-1202.test.mjs` and `test/update-resume-1202.test.mjs` for
+the completion boundary and an interrupted prior-version retry.
 
 A successful `codex login status` makes a missing or signed-out Claude Code
 result advisory so the read-only technician sequence can reach health and

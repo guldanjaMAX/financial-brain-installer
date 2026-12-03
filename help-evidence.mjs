@@ -5,10 +5,11 @@ import { createHash, randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { SUPPORT_COMMANDS, SUPPORT_ERROR_CODES, supportJournalPaths, supportScratchDirectory, writeSupportScratch, readSupportScratch } from './support-journal.mjs';
 import { buildHelpDiagnostics, isHelpDiagnosticLine } from './help-diagnostics.mjs';
+import { ACCEPTANCE_REASON_CODES, safeAcceptanceFailures } from './operations/owner-checklist.mjs';
 
 // Support output is a closed language, never a redacted copy of arbitrary text.
 // Even a known error in a line containing a key or a message emits ONLY its code.
-const codes = new Set([...SUPPORT_ERROR_CODES, 'none', 'unknown', 'CHECK_OK', 'CHECK_WARN', 'CHECK_FAIL',
+const codes = new Set([...SUPPORT_ERROR_CODES, ...ACCEPTANCE_REASON_CODES, 'none', 'unknown', 'CHECK_OK', 'CHECK_WARN', 'CHECK_FAIL',
   ...Array.from({length:200},(_,i)=>`HTTP_${400+i}`),
   'EACCES', 'ENOENT', 'EPERM', 'INVALID_DATA', 'UNSAFE_FILE', 'NOT_RECORDED', 'COLLECTION_FAILED',
   'COVERAGE_INCOMPLETE', 'RECEIPT_INVALID', 'TRANSPORT_FAILED', 'CAPTURE_BLOCKED', 'WINDOWS_REQUIRED',
@@ -111,6 +112,7 @@ export function buildHelpEvidence(checkup = {}, now = Date.now(), journal) {
   if(!copies.length)lines.push('Installed copies: unknown (NOT_RECORDED)');
   const u=d.update ?? {};
   lines.push(`Last update: at: ${date(u.at,now)}; from: ${version(u.from)}; to: ${version(u.to)}; result: ${pick(results,u.result)}; step: ${pick(steps,u.step)}; prompt count: ${number(u.prompt_count)}`);
+  append('acceptance',safeAcceptanceFailures(u.acceptance_failures).map(row=>`Update acceptance: ${row.name} (${row.reason_code})`),DETAIL_BUDGET);
   lines.push(u.prompt_scope==='shared-cli'?'Update question coverage: shared CLI; other prompts: unknown.':'Update question coverage: unknown.');
   const promptRows=Array.isArray(u.prompts)?u.prompts:[];
   append('prompts',promptRows.map((p,i)=>`Update question ${i+1}: ${prompts.has(p)?p:'OTHER_PROMPT'}`),DETAIL_BUDGET);
@@ -145,6 +147,7 @@ export function omitHelpEvidenceDetail(rows){
   if(index<0)index=rows.findLastIndex(s=>/^(?:Source \d|Drive \d)/u.test(s));
   if(index<0)index=rows.findIndex(s=>/^Journal \d/u.test(s));
   if(index<0)index=rows.findIndex(s=>s.startsWith('Run line '));
+  if(index<0)index=rows.findLastIndex(s=>s.startsWith('Update acceptance: '));
   if(index<0)index=rows.findLastIndex(s=>/^(?:Bank connection \d|Installed copy \d|Update question \d|Question \d|Answer receipt:|Check )/u.test(s));
   if(index<0)return false;
   const [removed]=rows.splice(index,1);
@@ -221,13 +224,19 @@ export function validHelpEvidence(text) {
     new RegExp(`^Journal \\d+: ${dt}; command: (?:${[...commands,'unknown'].join('|')}); code: [A-Z_a-z0-9]+$`,'u'),
     new RegExp(`^Latest run: (?:doctor|update|installer|unknown); at: ${dt}; lines: \\d+; omitted older: \\d+$`,'u'),
     /^Run line \d+: [A-Z_a-z0-9]+ \(content redacted\)$/u,
-    /^Omitted (?:checks|source detail rows|capture|questions|copies|prompts|bank|journal|run|detail rows): \d+$/u,
+    /^Omitted (?:checks|source detail rows|capture|questions|copies|prompts|acceptance|bank|journal|run|detail rows): \d+$/u,
   ];
   return text.split('\n').every(line=>{
     if(line.startsWith('Brain address: '))return host(line.slice(15))===line.slice(15);
     if(line.startsWith('OS version: '))return osVersion(line.slice(12))===line.slice(12);
     if(line.startsWith('Observed at: '))return date(line.slice(13))===line.slice(13);
     if(line.startsWith('Check '))return ['This check passed.','This check failed.','This check needs attention.'].some(s=>line.endsWith(' '+s)&&isHelpDiagnosticLine(line.slice(0,-s.length-1)));
+    if(line.startsWith('Update acceptance: ')){
+      const m=/^Update acceptance: (.+) \(([^)]+)\)$/u.exec(line);
+      if(!m)return false;
+      const [safe]=safeAcceptanceFailures([{name:m[1],reason_code:m[2]}]);
+      return safe.name===m[1]&&safe.reason_code===m[2];
+    }
     if(!grammar.some(re=>re.test(line)))return false;
     for(const match of line.matchAll(/\(([^)]+)\)/gu))if(match[1]!=='content redacted'&&!codes.has(match[1]))return false;
     for(const match of line.matchAll(/(?:last answer error|code): ([A-Z_a-z0-9]+)/gu))if(!codes.has(match[1]))return false;
@@ -382,7 +391,7 @@ export function mergeHelpRunEvidence(diagnostics,run){
   if(!run?.diagnostics||!validHelpEvidence(run.diagnostics))return diagnostics;
   const oldTime=Date.parse(diagnostics?.match(/^Latest run: .*; at: ([^;]+)/mu)?.[1]??'');
   const newTime=Date.parse(run.diagnostics.match(/^Latest run: .*; at: ([^;]+)/mu)?.[1]??'');
-  const prefix=['Last update:','Update question ','Update questions:','Omitted prompts:',
+  const prefix=['Last update:','Update acceptance:','Omitted acceptance:','Update question ','Update questions:','Omitted prompts:',
     ...(!Number.isFinite(oldTime)||newTime>=oldTime?['Latest run:','Run line ','Omitted run:']:[])];
   const fresh=run.diagnostics.split('\n').filter(s=>prefix.some(p=>s.startsWith(p)));
   const original=(diagnostics??run.diagnostics).split('\n').filter(s=>!prefix.some(p=>s.startsWith(p)));

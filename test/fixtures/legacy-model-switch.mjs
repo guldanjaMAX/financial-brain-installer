@@ -5,6 +5,8 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createFaultFixture } from "../update-faults-fixture.mjs";
 import { createUpgradeBookmarkWriter } from "./upgrade-bookmark-writer.mjs";
+import { finalizeDocumentAnswer } from "../../worker/src/lib/document-answer.js";
+import { ownerConfidenceLine } from "../../worker/src/lib/confidence.js";
 
 export const SWITCH_LINE = "Your Brain uses an older Claude model name (claude-sonnet-5). This update switches it to the current pair: Opus answers, Sonnet checks. Same key, same data.";
 export const REFUSAL = "This model name isn't supported for updates yet. Nothing was changed. Contact your partner.";
@@ -94,7 +96,18 @@ export function updateAdapters(f, { interrupt = false } = {}) {
     if (path === "/api/rag/think") {
       if (interrupt) throw new Error("fixture interruption after deploy");
       const model = uploads.at(-1).bindings.find((binding) => binding.name === "ANSWER_MODEL").text;
-      return Response.json({ mode: "think", model, answer: "Synthetic record [1].", citations: [{ n: 1, title: candidate.title, source: candidate.source }], results: [candidate], gaps: [], evidence_gate: { supported: true, complete: true, evidence: [1] } });
+      // Model migration controls still run real acceptance. Supply the current
+      // five-part receipt rather than the legacy envelope it no longer admits
+      // during updates; no model or source assertion is bypassed.
+      const doc = { ...candidate, n: 1, snippet: "Synthetic record.", ts: "2026-11-30T00:00:00Z", date_reliable: true,
+        text_source: "native", text_reliable: true, read_complete: true };
+      const reading = finalizeDocumentAnswer({ question: "What is recorded?", draft: "Synthetic record [1].",
+        docs: [doc], approvedDocs: [doc], checks: [{ supported: true, complete: true, evidence: [1] }],
+        gaps: [], retrievedCount: 1, searchComplete: true, asOf: "2026-11-30" });
+      return Response.json({ ...reading, usedDocs: undefined, mode: "think", model,
+        confidence_text: ownerConfidenceLine(reading.confidence),
+        citations: reading.usedDocs.map(row => ({ n: row.n, title: row.title, source: row.source })),
+        results: [doc], gaps: [], evidence_gate: { supported: true, complete: true, evidence: [1] } });
     }
     throw new Error("unexpected fake Worker request");
   };

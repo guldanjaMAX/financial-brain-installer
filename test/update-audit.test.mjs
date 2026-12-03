@@ -232,7 +232,7 @@ let ordinaryReleaseCopyDecisions = 0;
 function assertOrdinaryReleaseCopyPrecedesLimitations(section) {
   ordinaryReleaseCopyDecisions += 1;
   const rendered = renderCliCommands(section);
-  const ordinary = rendered.indexOf("Every source gets its turn in the daily refresh.");
+  const ordinary = rendered.indexOf("Windows help keeps existing Brain folders writable.");
   const limitations = rendered.indexOf("This release does NOT cover");
   assert.ok(ordinary >= 0 && (limitations === -1 || ordinary < limitations),
     "ordinary release copy must render before the final does-not-cover block");
@@ -256,7 +256,7 @@ function assertExactLimitationIds(block, registry = cases) {
 }
 assert.throws(() => assertOrdinaryReleaseCopyPrecedesLimitations(
   "### This release does NOT cover\n\n- **UPDATE-999:** Deferred fixture.\n\n" +
-    "- **Every source gets its turn in the daily refresh.** Fixture.",
+    "- **Windows help keeps existing Brain folders writable.** Fixture.",
 ), /ordinary release copy must render before/,
 "the prior layout must fail because whatsnew renders ordinary changes inside the limitation block");
 assert.doesNotThrow(() => assertOrdinaryReleaseCopyPrecedesLimitations(currentReleaseSection));

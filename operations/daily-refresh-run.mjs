@@ -1,3 +1,4 @@
+import { ensureWindowsBrainDirectoryAccess, WINDOWS_BRAIN_FOLDER_ACCESS, WINDOWS_BRAIN_FOLDER_ACCESS_MESSAGE } from "./current-user-file.mjs";
 /** Sequential execution and per-source proof for the daily machine-pull plan. */
 import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -841,6 +842,7 @@ function dailyRefreshRecoveryCommand(manifestPath, platform = process.platform) 
 }
 
 export async function runDailyRefreshCli(manifestPath, options = {}) {
+  (options.ensureBrainDirectoryAccess ?? ensureWindowsBrainDirectoryAccess)({ home: options.home });
   const path = resolve(String(manifestPath || ""));
   let m;
   let identity;
@@ -1057,7 +1059,8 @@ if (IS_MAIN) {
   }).catch((error) => {
     // Only this typed failure may expose a concrete command. Rebuild it from
     // the entry arguments; arbitrary exception text stays private.
-    console.error(error?.code === "daily_schedule_definition_obsolete"
+    console.error(error?.code === WINDOWS_BRAIN_FOLDER_ACCESS ? WINDOWS_BRAIN_FOLDER_ACCESS_MESSAGE
+      : error?.code === "daily_schedule_definition_obsolete"
       ? `Daily refresh did not run: its approved definition is out of date. Next run: ${dailyRefreshRecoveryCommand(process.argv[3])}`
       : new Set(["daily_schedule_node_missing", "daily_schedule_node_unusable"]).has(error?.code)
         ? `Daily refresh did not run: the registered Node binary is ${error.code === "daily_schedule_node_missing" ? "missing" : "not executable"}. Turn daily imports on again from the normal Brain terminal to repair the schedule.`

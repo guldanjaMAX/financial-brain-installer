@@ -578,6 +578,9 @@ const expected = [
   "operations/migration-ledger.mjs",
   "operations/upgrade-bookmark.mjs",
   // Database-bound document-presence witness for safe empty-install acceptance.
+  "operations/update-acceptance-policy.mjs",
+  // Windows default-browser hand-off (0.4.39 GBROWSER): validates https/http/mailto URIs, no credentials, no network.
+  "operations/desktop-browser.mjs",
   "operations/update-corpus-guard.mjs",
   "operations/daily-refresh-plan.mjs",
   "operations/daily-catchup.mjs",
@@ -591,6 +594,7 @@ const expected = [
   "operations/windows-task-contract.mjs",
   "operations/windows-update-bridge.mjs",
   "operations/windows-current-launchers.mjs",
+  "operations/windows-runtime-context.mjs",
   // Current-user sign-in console: fixed helper, non-secret profile argv,
   // allowlisted environment, no captured output, no manifest or token handoff.
   "operations/windows-update-signin.mjs",
@@ -789,6 +793,7 @@ const expected = [
   "operations/npm-cli-runtime.mjs",
   "scripts/install-from-public-contract.mjs",
   "scripts/invoke-public-npm-install.ps1",
+  "scripts/windows-public-install-breakaway.cs",
   // Ported from the field line 2026-09-03. Reviewed for private identity and
   // live credentials before allowlisting; both scans clean.
   "CHANGELOG.md",

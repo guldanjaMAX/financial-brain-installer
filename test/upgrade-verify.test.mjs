@@ -3539,7 +3539,7 @@ globalThis.fetch = async (input, init = {}) => {
             failureOutput.includes(shown("brain support --explain AUTH_REQUIRED")) &&
             (process.platform === "win32"
               ? failureOutput.split(adoption).length === 2 &&
-                /visible PowerShell window as the same Windows user/i.test(failureOutput) &&
+                /Claude should follow the update page's Windows sign-in guidance/i.test(failureOutput) &&
                 /will not ask you to type a key/.test(failureOutput) &&
                 !/--cloudflare-token|--browser-sign-in|hidden token entry|recovery API.token|Stop here/i.test(failureOutput)
               : /terminal cannot prompt securely/i.test(failureOutput) &&

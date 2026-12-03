@@ -35,7 +35,7 @@ import { decodeLedger, encodeLedgerRecord, RepairLedgerError } from "./operation
 import { createHash, randomBytes } from "node:crypto";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
-import { restrictWindowsFileToCurrentUser } from "./operations/current-user-file.mjs";
+import { restrictWindowsFileToCurrentUser, restrictWindowsDirectoryToCurrentUser, ensureWindowsBrainDirectoryAccess } from "./operations/current-user-file.mjs";
 
 export const SUPPORT_SCHEMA_VERSION = 1;
 export const SUPPORT_MAX_EVENTS = 200;
@@ -111,6 +111,7 @@ export const SUPPORT_SOURCES = Object.freeze([
 ]);
 
 export const SUPPORT_ERROR_CODES = Object.freeze([
+  "WINDOWS_BRAIN_FOLDER_ACCESS",
   "ANSWER_MODEL_NOT_REVIEWED",
   "ANTHROPIC_ACCOUNT_NEEDS_CREDIT",
   "ANTHROPIC_CHECK_FAILED",
@@ -255,7 +256,7 @@ function supportError(message, code = "SUPPORT_JOURNAL_UNSAFE_PATH") {
 function restrictWindowsSupportPath(path, label, before) {
   if (process.platform !== "win32") return before;
   try {
-    restrictWindowsFileToCurrentUser(path, { label });
+    (before.isDirectory() ? restrictWindowsDirectoryToCurrentUser : restrictWindowsFileToCurrentUser)(path, { label });
   } catch {
     throw supportError(`${label} could not be restricted to the current Windows user`);
   }
@@ -420,7 +421,10 @@ function secureDirectory(path, label, expectedUid, { windowsPrivate = true } = {
   const before = lstatIfPresent(path);
   verifyDirectory(path, label, { stat: before, expectedUid });
   if (process.platform === "win32") {
-    if (!windowsPrivate) return before;
+    if (!windowsPrivate) {
+      ensureWindowsBrainDirectoryAccess({ home: dirname(path) });
+      return lstatIfPresent(path);
+    }
     const current = restrictWindowsSupportPath(path, label, before);
     return verifyDirectory(path, label, { stat: current, expectedUid });
   }
@@ -955,6 +959,7 @@ export function clearSupportJournal(options = {}) {
 
 /** Help scratch uses the journal's private file and identity checks. */
 export function supportScratchDirectory(path) {
+  ensureWindowsBrainDirectoryAccess();
   secureDirectory(path, "help scratch directory", ownershipUid());
 }
 

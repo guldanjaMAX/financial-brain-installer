@@ -68,13 +68,13 @@ assert.ok(heldDoorwayIndex > 0 && installWorkdirIndex > heldDoorwayIndex,
 assert.match(installRunner, /if \(process\.platform === "win32"\)[\s\S]*buildWindowsNpmPowerShellInvocation/,
   "the Windows path must enter the parsed npm.cmd contract through PowerShell");
 assert.match(windowsNpmHelper, /Get-Command -Name \$contract\.executable -CommandType Application/);
-assert.match(windowsNpmHelper, /& \$contract\.executable @arguments/);
+assert.match(windowsNpmHelper, /& \$resolvedCommand @arguments/);
 assert.match(windowsNpmHelper, /GetCurrentPackageFullName/);
 assert.match(windowsNpmHelper, /PUBLIC_NPM_REFUSED.*packaged_shell/s);
 assert.match(windowsNpmHelper, /PUBLIC_NPM_REFUSED.*package_identity_unverified/s);
 const packageIdentityIndex = windowsNpmHelper.indexOf("$packageContext = Get-WindowsPackageContext");
 const contractReadIndex = windowsNpmHelper.indexOf("ReadAllText($ContractPath)");
-const npmInvokeIndex = windowsNpmHelper.indexOf("& $contract.executable @arguments");
+const npmInvokeIndex = windowsNpmHelper.indexOf("& $resolvedCommand @arguments");
 assert.ok(packageIdentityIndex > 0 && contractReadIndex > packageIdentityIndex && npmInvokeIndex > contractReadIndex,
   "the Windows installer must prove it is outside an app package before reading the contract or invoking npm");
 

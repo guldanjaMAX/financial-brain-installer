@@ -351,11 +351,11 @@ test("update completion uses one authenticated bank JSON read per phase and pres
             assert.match(completion.join("\n"), /^Your Brain is now on version [\d.]+\.$/m);
           }
           if (category === "legacy-healthy") {
-            assert.match(lines[0], /Bank access needs attention/);
+            assert.match(lines[0], /Bank access could not be verified/);
             assert.doesNotMatch(lines[0], /UPDATE_SELFCHECK|older Worker/);
           } else if (category !== "unavailable") assert.match(lines[0], /^✔ Version /u);
           else {
-            assert.match(lines[0], /Bank access needs attention/);
+            assert.match(lines[0], /Bank access could not be verified/);
             assert.doesNotMatch(lines[0], /UPDATE_SELFCHECK|HTTP 502/);
             assert.equal(issue[0].error_code, "UPDATE_SELFCHECK_NOT_CHECKED");
           }

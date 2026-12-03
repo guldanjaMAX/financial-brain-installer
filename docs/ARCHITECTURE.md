@@ -251,7 +251,24 @@ refuses. Legacy, unreadable, or rebuild projection state cannot use the narrow
 completion path. The update accepts one exact authenticated aggregate as the pre-migration gate,
 waits the same old-invocation window, migrates, deploys active mode,
 reconciles allowed provider secrets, waits for the new version, and records
-success. Schema 13 changes that ordering only for an existing legacy
+the outcome. Update-only acceptance can treat the fixed transient retrieval
+reasons as warnings only after independent reach, populated-data and HTTP 200
+document-answer proof, including citation discipline and gap analysis. Updates require the current document answer contract and a returned reading; legacy refusal envelopes fail the answer-contract check. Invalid
+contracts, empty corpora, unknown reasons and both failed search paths stay
+hard failures. The raw semantic readiness failure is never downgraded.
+
+Once migration, active deployment and exact-version health have passed,
+`cmdUpgrade` can return a deferred acceptance failure to `cmdUpdate`. It still
+commits and reads back the runtime version, records `acceptance_failed` rather
+than verified acceptance, and resumes any cloud write gate. The outer update
+then reconciles and reads back daily scheduling, clears only the verified daily
+recovery transaction, and refreshes existing assistant connections and guides
+before returning the hard failure. Runtime proof authorizes safe daily writes;
+it does not assert query readiness when acceptance disproved it. Failures before
+that runtime boundary retain the existing recovery fence. Host reconciliation
+failures retain their own recovery errors and must never be called successful.
+
+Schema 13 changes that ordering only for an existing legacy
 projection: after migration, the verified write barrier stays active while the
 Worker rebuilds durable 1,000-row batches. A bounded number of disjoint provider
 mutations may be accepted concurrently. Every row carries its D1 generation,

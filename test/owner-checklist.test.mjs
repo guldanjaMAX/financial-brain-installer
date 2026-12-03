@@ -400,7 +400,7 @@ test("Check my Brain prints passes first and keeps a broken check to one calm li
     "✔ Daily update on, scheduled for 9:00 AM", "✔ Gmail is up to date",
   ]);
   assert.equal(ownerDoctorRow(unused, { googleExpected: true }),
-    "Google connection needs attention. Ask your installer to check it.");
+    "Google connection warning: this check could not be fully verified.");
 });
 
 test("doctor completes for a Windows Brain without a daily task", async t => {

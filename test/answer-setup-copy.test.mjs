@@ -4,7 +4,8 @@ import { test } from "node:test";
 import { runInNewContext } from "node:vm";
 import { cmdConnect } from "../brain.mjs";
 import { EventEmitter } from "node:events";
-import { openBrowser, exchangeCode, createTokenProvider, buildAuthUrl, pkce, redirectUri, DEFAULT_PORT, SCOPES } from "../connectors/google-auth.mjs";
+import { exchangeCode, createTokenProvider, buildAuthUrl, pkce, redirectUri, DEFAULT_PORT, SCOPES } from "../connectors/google-auth.mjs";
+import { copyWindowsSignInLink, openBrowser, startSignInHandoff } from "../operations/desktop-browser.mjs";
 import { DONE_LINES } from "../operations/answer-setup-copy.mjs";
 import { displayResetTime } from "../operations/answer-setup.mjs";
 
@@ -111,8 +112,12 @@ async function callbackProbe({ opens = true, error, mismatch = false, missingCod
     b64url: (buffer) => buffer.toString("base64url"),
     randomBytes: (length) => Buffer.alloc(length, 1),
     console: { log: (line) => seen.logs.push(line) },
-    setTimeout: () => ({ unref() {} }),
-    openBrowser: () => { seen.opens++; return opens; },
+    startSignInHandoff: (url, options) => startSignInHandoff(url, {
+      ...options,
+      launch: () => { seen.opens++; return opens; },
+      copy: () => false,
+      write: line => seen.logs.push(line),
+    }),
     exchangeCode: async () => { seen.exchanges++; return { fixture: true }; },
     createServer: (handle) => ({
       on() {}, close() { seen.closes++; },
@@ -189,7 +194,7 @@ test("browser-open success hides the URL; failed-open control also hides it", as
   assert.doesNotMatch(opened.logs.join("\n"), /https:\/\/accounts\.google/);
   const fallback = await callbackProbe({ opens: false });
   assert.equal(fallback.exchanges, 0);
-  assert.match(fallback.error, /Could not open a browser/);
+  assert.match(fallback.error, /Could not open the sign-in page/);
   assert.doesNotMatch(fallback.logs.join("\n"), /https:\/\/accounts\.google/);
 });
 
@@ -461,49 +466,82 @@ test("Google stored-client reconnect requests saved scopes unless explicitly ove
   }
 });
 
-for (const openCommand of [undefined, "fixture-browser"]) {
-  test(`Google distinguishes Windows exit 1 for the ${openCommand ? "custom" : "default"} launcher`, () => {
-    for (const code of [0, 1]) {
-      const child = new EventEmitter();
-      child.unref = () => {};
-      const received = [];
-      assert.equal(openBrowser("https://example.invalid/authorize", {
-        platform: "win32", openCommand, environment: {},
-        spawnChild: (command) => {
-          assert.equal(command, openCommand ?? "explorer.exe");
-          return child;
-        },
-        onError: (...args) => received.push(args),
-      }), true);
-      assert.equal(child.emit("exit", code, null), true, "the exit decision was reached");
-      assert.deepEqual(received, code === 1 && openCommand ? [[]] : []);
-    }
-  });
-}
+test("Windows browser receives the exact URL on stdin and reports a sanitized launch result", async () => {
+  const url = "https://example.invalid/authorize?state=fixture&scope=one%2Btwo&last=kept";
+  for (const event of [0, 1, "error", "timeout"]) {
+    const child = new EventEmitter();
+    child.stdin = new EventEmitter();
+    child.unref = () => {};
+    let killed = false;
+    child.kill = () => { killed = true; };
+    let sent;
+    child.stdin.end = text => { sent = text; };
+    const result = openBrowser(url, {
+      platform: "win32", timeoutMs: 20,
+      environment: { SystemRoot: "D:\\Windows", GOOGLE_CLIENT_SECRET: "fixture" },
+      spawnChild(command, args, options) {
+        assert.equal(command, "D:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe");
+        assert.match(args.at(-1), /UseShellExecute/);
+        assert.ok(args.every(arg => !arg.includes(url)));
+        assert.equal(options.shell, false);
+        assert.equal(options.detached, false);
+        assert.deepEqual(options.stdio, ["pipe", "ignore", "ignore"]);
+        assert.deepEqual(options.env, { SystemRoot: "D:\\Windows" });
+        return child;
+      },
+    });
+    assert.equal(sent, url);
+    if (event === "error") child.emit("error", new Error(url));
+    else if (event !== "timeout") child.emit("exit", event);
+    assert.equal(await result, event === 0);
+    assert.equal(killed, event === "timeout");
+  }
+  assert.equal(await openBrowser(url, { platform: "win32", environment: {} }), false);
+});
 
-test("Google reports a failed browser launcher without exposing launch details", () => {
-  const rows = [1, 3, 126, 127, null].map((code, index) => ({
-    code, platform: ["darwin", "win32", "linux"][(googleSeed + index) % 3],
-    openCommand: "fixture-browser", successCode: 0,
-  }));
-  rows.push({ code: 3, platform: "win32", successCode: 1 });
-  for (const { code, platform, openCommand, successCode } of rows) {
-    for (const [exitCode, signal, expected] of [[successCode, null, []], [code, code === null ? "SIGTERM" : null, [[]]]]) {
-      const child = new EventEmitter();
-      let launches = 0;
-      let detached = false;
-      child.unref = () => { detached = true; };
-      const received = [];
-      assert.equal(openBrowser("https://example.invalid/authorize", {
-        platform, openCommand,
-        spawnChild: () => { launches++; return child; },
-        onError: (...args) => received.push(args),
-      }), true);
-      assert.equal(launches, 1);
-      assert.equal(detached, true);
-      const handled = child.emit("exit", exitCode, signal);
-      if (expected.length) assert.equal(handled, true, "the exit decision was reached");
-      assert.deepEqual(received, expected);
+test("Windows clipboard fallback uses private stdin and excludes clipboard history", async () => {
+  const url = "https://example.invalid/authorize?state=fixture&last=kept";
+  const child = new EventEmitter();
+  child.stdin = new EventEmitter();
+  child.unref = () => {};
+  child.stdin.end = text => {
+    assert.equal(text, url);
+    queueMicrotask(() => child.emit("exit", 0));
+  };
+  const copied = await copyWindowsSignInLink(url, {
+    platform: "win32", environment: { SystemRoot: "C:\\Windows" },
+    spawnChild(_command, args, options) {
+      assert.match(args.at(-1), /ExcludeClipboardContentFromMonitorProcessing/);
+      assert.doesNotMatch(args.join(" "), /state=fixture/);
+      assert.equal(options.shell, false);
+      return child;
+    },
+  });
+  assert.equal(copied, true);
+});
+
+test("failed launch and callback timeout each allow one private clipboard retry", async () => {
+  const url = "https://example.invalid/authorize?state=fixture&last=kept";
+  for (const accepted of [false, true]) {
+    const copies = [], lines = [], failures = [];
+    const keepAlive = setTimeout(() => {}, 1000);
+    try {
+      await new Promise(resolve => {
+        const stop = startSignInHandoff(url, {
+          open: true, timeoutMs: 20,
+          launch: () => accepted,
+          copy: (text) => { copies.push(text); return true; },
+          write: line => lines.push(line),
+          onFailure: timedOut => { failures.push(timedOut); stop(); resolve(); },
+        });
+      });
+      assert.deepEqual(copies, [url]);
+      assert.deepEqual(failures, [true]);
+      assert.equal(lines.length, 1);
+      assert.match(lines[0], /Paste.*clipboard.*browser/);
+      assert.doesNotMatch(lines[0], /https:|state=fixture/);
+    } finally {
+      clearTimeout(keepAlive);
     }
   }
 });
@@ -531,16 +569,4 @@ test("Google OAuth callback does not echo arbitrary provider error text", async 
   assert.equal(seen.exchanges, 0);
   assert.ok(!seen.pages[0].html.includes(credential) && !seen.error.includes(credential),
     "callback failures exclude arbitrary provider text");
-});
-
-test("Google browser launch handles process errors without passing through the OAuth URL", () => {
-  const child = new EventEmitter();
-  child.unref = () => {};
-  const received = [];
-  assert.equal(openBrowser("https://accounts.google.test/authorize?client_id=synthetic", {
-    spawnChild: () => child,
-    onError: (...args) => received.push(args),
-  }), true);
-  child.emit("error", new Error("synthetic browser failure details"));
-  assert.deepEqual(received, [[]]);
 });

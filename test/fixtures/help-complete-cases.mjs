@@ -2,7 +2,7 @@ export const NOW = Date.parse('2026-11-30T18:00:00Z');
 const good = '2026-11-29T10:00:00Z';
 const source = (kind, extra = {}) => ({kind, state:'ok', reason_code:'CHECK_OK', last_good_run_at:good,
   documents:10, pending:0, skipped:0, unsupported:0, schedule:'on', next_run:'2026-12-01T10:00:00Z', ...extra});
-const base = () => ({productVersion:'0.4.37', completed:true, checks:[{name:'Node',status:'ok'}],
+const base = () => ({productVersion:'0.4.39', completed:true, checks:[{name:'Node',status:'ok'}],
   bankConnection:'connected', claudeConfigured:true, keyPresent:true,
   diagnostics:{brain_host:'owner-a.invalid',os_version:'15.1.1',worker_version:'0.4.36',schema:72,accepting_documents:true,
     copies:[{version:'0.4.36'}],daily:'on',bank:[{state:'connected'}],

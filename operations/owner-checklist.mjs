@@ -23,7 +23,8 @@ const selfcheckLabels = {
 
 export function ownerSelfcheckRows(report) {
   return (report?.checks ?? []).filter(check => check.status !== "passed").map(check =>
-    attention(selfcheckLabels[check.category] ?? "A Brain verification check"));
+    ["failed", "changed"].includes(check.status) ? attention(selfcheckLabels[check.category] ?? "A Brain verification check")
+      : `${selfcheckLabels[check.category] ?? "A Brain verification check"} could not be verified. ${installer}`);
 }
 
 function isEndpointMove(move) {
@@ -140,6 +141,47 @@ const internalChecks = new Set([
   "configured answer model ran",
 ]);
 
+// A support note is a closed vocabulary, never a redacted question or error.
+export const ACCEPTANCE_REASON_CODES = Object.freeze([
+  "bounded-keyword-recovery-failed", "projection-catching-up", "projection-incomplete",
+  "vector-query-failed", "keyword-and-vector-query-failed", "keyword-query-failed",
+  "answer-contract-invalid", "answer-citations-missing", "answer-gaps-missing",
+  "answer-http-failed", "corpus-empty", "acceptance-check-failed", "acceptance-check-unavailable",
+]);
+const acceptanceNames = new Set([...acceptanceLabels.keys(), ...internalChecks,
+  "source freshness", "acceptance check", "full acceptance test"]);
+const reasonCodes = new Set(ACCEPTANCE_REASON_CODES);
+const failureReasons = new Map([
+  ["think response contract", "answer-contract-invalid"],
+  ["answer carries inline citations", "answer-citations-missing"],
+  ["gap analysis present", "answer-gaps-missing"],
+  ["think endpoint", "answer-http-failed"],
+  ["corpus is not empty", "corpus-empty"],
+]);
+
+/** Project already-sanitized failure receipts for support; reject free text. */
+export function safeAcceptanceFailures(failures) {
+  return (Array.isArray(failures) ? failures : []).slice(0, 1000).map(row => ({
+    name: acceptanceNames.has(row?.name) || /^saved question #[1-9]\d{0,3}$/u.test(row?.name)
+      ? row.name : "acceptance check",
+    reason_code: reasonCodes.has(row?.reason_code) ? row.reason_code : "acceptance-check-failed",
+  }));
+}
+
+/** Preserve failed row identity without question text, source names or details. */
+export function acceptanceFailureDiagnostics({ results = [] } = {}) {
+  let probe = 0;
+  return safeAcceptanceFailures(results.flatMap(row => {
+    const savedQuestion = row.name.startsWith("probe: ");
+    if (savedQuestion) probe++;
+    if (row.status !== "fail") return [];
+    const index = row.diagnostic?.probe_index ?? probe;
+    return [{ name: savedQuestion ? `saved question #${index}`
+      : row.name.startsWith("freshness: ") ? "source freshness" : row.name,
+    reason_code: row.diagnostic?.reason_code ?? failureReasons.get(row.name) ?? "acceptance-check-failed" }];
+  }));
+}
+
 export function acceptanceDiagnostics({ results }) {
   // Keep the reviewed diagnostic copy only. Probe names can contain questions.
   return results.filter(row => internalChecks.has(row.name) && row.status !== "fail");
@@ -148,6 +190,7 @@ export function acceptanceDiagnostics({ results }) {
 export function ownerAcceptanceRows({ results, sources }, scheduling = {}) {
   const rows = [];
   const failed = new Set();
+  const warned = new Set();
   for (const row of results) {
     if (row.status === "skip" || (internalChecks.has(row.name) && row.status !== "fail")) continue;
     if (Array.isArray(sources) && (row.name.startsWith("freshness: ") ||
@@ -162,12 +205,20 @@ export function ownerAcceptanceRows({ results, sources }, scheduling = {}) {
       rows.push({ label, text: "Search indexing is still in progress." });
     } else if (row.name === "corpus is not empty" && row.status === "warn") {
       rows.push({ label, text: "No documents saved yet. Load your first documents, then check an answer with its source." });
-    } else {
+    } else if (row.status === "warn") {
+      warned.add(label);
+      rows.push({ label, text: label === retrieval[0]
+        ? "Document search warning: some checks were limited; matching records may be missing."
+        : label === answer[0]
+          ? "Document answer warning: this check was limited; some answer capabilities could not be verified."
+          : `${label} warning: this check could not be fully verified.` });
+    } else if (row.status === "fail") {
       failed.add(label);
     }
   }
   return checksFirst([
-    ...rows.filter(row => !failed.has(row.label)).map(row => row.text),
+    ...rows.filter(row => !failed.has(row.label) &&
+      !(warned.has(row.label) && row.text.startsWith("✔ "))).map(row => row.text),
     ...(Array.isArray(sources) ? ownerSourceRows(sources, scheduling) : []),
     ...[...failed].map(attention),
   ]);
@@ -196,6 +247,7 @@ export function ownerDoctorRow(check, { googleExpected = true } = {}) {
   if (check.name === "upgrade state" && check.status === "fail") {
     return "The Brain update is paused. Ask your installer to finish it.";
   }
+  if (check.status === "warn") return `${label} warning: this check could not be fully verified.`;
   return attention(label);
 }
 

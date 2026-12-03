@@ -855,7 +855,7 @@ test("the direct invite path renders the passkey explanation before minting a li
 test("the update guide keeps watching a background update and tools prints one copyable handoff", () => {
   const source = readFileSync(new URL("../brain.mjs", import.meta.url), "utf8");
   const skill = readFileSync(new URL("../skills/financial-brain-technician/SKILL.md", import.meta.url), "utf8");
-  assert.match(skill, /Start `brain update` as a background task, then read its output every few\s+minutes until it finishes\./u);
+  assert.match(skill, /Run the Windows helper or the macOS\/Linux update in the background, then\s+read its output every few minutes until it finishes\./u);
   assert.match(skill, /The update is running\. On a\s+large Brain it can take a while; I'll keep an eye on it here\. Please keep\s+this window open\./u);
   assert.match(source, /Open Terminal, paste this line, press Return, then come back and say done:/u);
   assert.match(source, /renderCliCommands\(`brain tools --intent \$\{base\.setup_intent\.value\}`\)/u);

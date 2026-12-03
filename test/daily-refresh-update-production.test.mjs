@@ -2379,12 +2379,17 @@ test("S2 failed mandatory acceptance cannot claim normal operation or no loss", 
     assert.equal(acceptance, 1);
     assert.ok(h.events.includes("health:active-final"));
     assert.ok(h.events.includes("deploy:active"));
-    assert.equal(h.state().enabled, false);
+    assert.equal(h.state().enabled, true, "verified active runtime resumes daily despite hard acceptance failure");
     assert.match(failure.message, /full acceptance test/);
-    assert.ok(failure.message.includes(`Daily recovery receipt: ${dailyRefreshUpdateTransactionPath(h.plan.identity, { home: dirname(manifestPath) })}`));
-    assert.ok(failure.message.includes("D1 recovery receipt: fixture-verified-bookmark-receipt"));
+    assert.match(failure.ownerMessage, /Help with my Brain/u);
+    assert.equal(readDailyRefreshUpdateTransaction(h.plan.identity, { home: dirname(manifestPath) }), null,
+      "daily recovery fence clears only after exact readback");
+    assert.ok(h.bookmarkWriter.receipts.some(row => row.acceptance_failures?.some(check =>
+      check.name === "full acceptance test" && check.reason_code === "acceptance-check-unavailable")),
+    "the safe failing row remains in the recovery bookmark");
     assert.doesNotMatch(failure.message, /working normally|nothing was lost/i);
-    assert.equal(h.finish.length, 0);
+    assert.equal(h.finish.length, 1, "local completion is reported without claiming acceptance passed");
+    assert.doesNotMatch(h.finish[0], /passed its checks/iu);
   });
 });
 

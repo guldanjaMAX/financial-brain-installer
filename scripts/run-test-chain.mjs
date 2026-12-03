@@ -28,6 +28,12 @@ const INTEGRATION_TEST_COMMANDS = [
 // 172-command chain and order. Add to this list when you add a test; never
 // weaken the projection itself.
 export const POST_LAUNCHER_TEST_COMMANDS = Object.freeze([
+  "node --test test/update-resume-1202.test.mjs",
+  "node --test test/update-completion-1202.test.mjs",
+  "node --test test/acceptance-update-1202.test.mjs",
+  "node --test test/owner-checklist-1202.test.mjs",
+  "node --test test/windows-msix-runtime.test.mjs",
+  "node --test test/windows-brain-acl-0438.test.mjs test/windows-brain-entry-0438.test.mjs",
   "node --test test/source-latest-holds-1201.test.mjs",
   "node --test worker/test/simplefin-cadence-1201.test.mjs",
   "node --test test/calendar-refusal-ok-1201.test.mjs",
@@ -666,6 +672,12 @@ export const POST_LAUNCHER_TEST_COMMANDS = Object.freeze([
   ...INTEGRATION_TEST_COMMANDS,
 ]);
 export const TEST_COMMANDS = Object.freeze([
+  "node --test test/windows-msix-runtime.test.mjs",
+  "node --test test/update-resume-1202.test.mjs",
+  "node --test test/update-completion-1202.test.mjs",
+  "node --test test/acceptance-update-1202.test.mjs",
+  "node --test test/owner-checklist-1202.test.mjs",
+  "node --test test/windows-brain-acl-0438.test.mjs test/windows-brain-entry-0438.test.mjs",
   "node --test test/source-latest-holds-1201.test.mjs",
   "node --test worker/test/simplefin-cadence-1201.test.mjs",
   "node --test test/calendar-refusal-ok-1201.test.mjs",

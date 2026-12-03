@@ -12,7 +12,7 @@ for(const [id,value] of Object.entries(cases())) test(`${id}: the real preparati
  const temp=mkdtempSync(join(tmpdir(),'help-complete-'));t.after(()=>rmSync(temp,{recursive:true,force:true}));
  const receipt=recordHelpCheckup(value,{temp,now:()=>NOW});assert.ok(receipt,'receipt decision reached');
  let reads=0;
- const result=await runSupportSend({prepare:true,reply_to:'owner@example.invalid'},{temp,now:()=>NOW,productVersion:'0.4.37',platform:id==='case-c'?'win32':'darwin',write:()=>{},readJournal:()=>{reads++;return '';},fetch:()=>assert.fail('unexpected transport')});
+ const result=await runSupportSend({prepare:true,reply_to:'owner@example.invalid'},{temp,now:()=>NOW,productVersion:'0.4.39',platform:id==='case-c'?'win32':'darwin',write:()=>{},readJournal:()=>{reads++;return '';},fetch:()=>assert.fail('unexpected transport')});
  assert.equal(reads,1,'journal read decision reached');assert.equal(result.status,'prepared');
  for(const fact of facts[id])assert.ok(result.review.includes(fact),`${id} missing ${fact}`);
  assert.ok(Buffer.byteLength(JSON.stringify(result.payload))<24000);

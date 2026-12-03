@@ -17,6 +17,13 @@ Written so you can fix it yourself. Every entry has what you see, why it happens
 
 ## Before anything else
 
+`WINDOWS_BRAIN_FOLDER_ACCESS` means Windows could not verify automatic repair
+of the local Brain folder permissions. Update, daily refresh and help stop before
+continuing their writes. Ask your installer contact to restore an inheritable
+full-control grant for the current Windows user’s SID on the local `.brain` folder,
+then retry the same command. This repair changes folder access only; it leaves
+existing file contents in place and uses no recursive ACL reset.
+
 The installer reads the brain admin key from its durable local storage. Keep
 `.brain-admin-key` in that storage rather than copying it into your shell. On Windows that file is a DPAPI
 CurrentUser ciphertext envelope, not the key itself. A Cloudflare token is

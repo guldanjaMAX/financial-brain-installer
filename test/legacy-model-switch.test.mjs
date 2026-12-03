@@ -137,13 +137,20 @@ test("update deploys both switched bindings, preserves the secret name, passes r
   assert.deepEqual(after, { ...f.manifest, brain: { ...f.manifest.brain, version: f.targetVersion }, retrieval: { ...f.manifest.retrieval, ...PAIR } });
 });
 
-test("interruption after deploy leaves the manifest byte-identical and retry completes", async (t) => {
+test("acceptance interruption after active deployment commits matching model IDs and retry completes", async (t) => {
   const f = fixture(t), before = readFileSync(f.manifestPath), run = await update(f, { interrupt: true });
   assert.equal(run.uploads.length, 2, "the interrupted arm reached active deploy");
   assert.ok(run.calls.includes("POST /api/rag/think"), "acceptance reached the failure injection");
-  assert.match(run.error?.message || "", /update stopped during full acceptance test: fixture interruption after deploy/);
-  assert.ok(renderCliCommands(run.error.message).includes(renderCliCommands(RETRY_LINE)), "the owner sees the model-specific retry instruction");
-  assert.deepEqual(readFileSync(f.manifestPath), before);
+  assert.match(run.error?.ownerMessage || "", /full acceptance test.*acceptance-check-unavailable.*Help with my Brain/);
+  assert.equal(renderCliCommands(run.error.message).includes(renderCliCommands(RETRY_LINE)), false,
+    "the completed local switch must not claim its model commit is still pending");
+  const original = JSON.parse(before);
+  assert.deepEqual(JSON.parse(readFileSync(f.manifestPath)), {
+    ...original, brain: { ...original.brain, version: f.targetVersion },
+    retrieval: { ...original.retrieval, ...PAIR },
+  }, "only the verified model and version fields advance after acceptance failure");
+  assert.equal(f.db.prepare("SELECT product_version FROM install_state WHERE id = 1").get().product_version, f.targetVersion);
+  assert.equal(f.db.prepare("SELECT status FROM upgrade_runs ORDER BY id DESC LIMIT 1").get().status, "acceptance_failed");
   assert.deepEqual(run.secretWrites, []);
   assert.equal((await update(f)).error, null, "green retry control");
 });
@@ -213,7 +220,10 @@ test("model retry notice is absent before deployment and on an interrupted revie
   const run = await update(reviewed, { interrupt: true });
   assert.equal(run.uploads.length, 2, "the reviewed-model control reached active deployment");
   assert.ok(run.calls.includes("POST /api/rag/think"));
-  assert.match(run.error?.message || "", /fixture interruption after deploy/);
+  assert.match(run.error?.ownerMessage || "", /full acceptance test.*acceptance-check-unavailable.*Help with my Brain/);
+  const saved = JSON.parse(readFileSync(reviewed.manifestPath));
+  assert.equal(saved.brain.version, reviewed.targetVersion);
+  assert.deepEqual(saved.retrieval, reviewed.manifest.retrieval, "the already reviewed model selection remains exact");
   assert.equal(renderCliCommands(run.error.message).includes(renderCliCommands(RETRY_LINE)), false);
 });
 

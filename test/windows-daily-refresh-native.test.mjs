@@ -106,8 +106,10 @@ test("Windows daily runtime uses exact native task info and reports denied inspe
   const identity = { id: "v1-fixture" };
   assert.equal(adapter.runtime(identity).exit_code, 5, "a process authorization failure is retained");
   assert.equal(calls[0].command, String.raw`C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`);
-  assert.ok(calls[0].args.at(-1).includes(String.raw`-TaskPath '\Financial Brain\'`));
-  assert.ok(calls[0].args.at(-1).includes("-TaskName 'Daily v1-fixture'"));
+  assert.ok(calls[0].args.includes("-Command"));
+  const query = calls[0].args.at(-1);
+  assert.ok(query.includes("Schedule.Service"));
+  assert.ok(query.includes(Buffer.from(String.raw`\Financial Brain\Daily v1-fixture`, "utf16le").toString("base64")));
   assert.deepEqual(calls[0].options.env, { SystemRoot: String.raw`C:\Windows` });
   response = { status: 5, stderr: "private native error" };
   assert.deepEqual(adapter.runtime(identity), { known: false });

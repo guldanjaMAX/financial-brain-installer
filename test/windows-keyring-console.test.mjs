@@ -39,7 +39,7 @@ function assertOneNextStep(message, expected) {
     ["account", /Sign in as an owner|Finish creating or joining/g],
     ["manifest", /Use the original manifest/g],
     ["stop", /Stop here and ask the technician/g],
-    ["adopt", /and run `brain update <manifest> --adopt-cloudflare-profile`/g],
+    ["adopt", /and run `[^`\n]+`|Claude should follow the update page's Windows sign-in guidance and confirm your approval before using/g],
     ["install", /Retry the same Brain command in a visible PowerShell window as the same Windows user/g],
     ["console_review", /Review that output with a technician/g],
     ["unseen_console", /Review the visible console result/g],
@@ -404,7 +404,7 @@ for (const [code, supportCode, nextStep] of [
   });
 }
 
-test("Windows token failure gives only the browser adoption next step", async () => {
+test("Windows token failure gives only the assistant-led browser approval next step", async () => {
   let reached = 0, actions = 0;
   const action = () => { actions++; return "complete"; };
   const options = {

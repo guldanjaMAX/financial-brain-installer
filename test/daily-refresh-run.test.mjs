@@ -2222,11 +2222,24 @@ test("daily CLI suites keep the ambient home log canary byte-identical", () => {
   // This is a disposable stand-in for the host home. Never inspect host logs.
   // Keep it writable so missing home injections reach the real append or
   // directory-creation decision on every host, including Windows.
+  // Windows PowerShell startup (the 0.4.38 .brain ACL probe) creates an empty
+  // %USERPROFILE%\AppData\Roaming. Skip exactly that empty pair and nothing else;
+  // any file or other folder under AppData still changes the listing.
+  const powershellProfileStub = (path) => {
+    if (process.platform !== "win32" || path !== join(canaryHome, "AppData")) return false;
+    const appData = lstatSync(path);
+    if (!appData.isDirectory() || appData.isSymbolicLink()) return false;
+    const names = readdirSync(path);
+    if (names.length !== 1 || names[0] !== "Roaming") return false;
+    const roaming = lstatSync(join(path, "Roaming"));
+    return roaming.isDirectory() && !roaming.isSymbolicLink() && readdirSync(join(path, "Roaming")).length === 0;
+  };
   const listing = () => {
     const entries = [];
     const visit = (directory) => {
       for (const name of readdirSync(directory).sort()) {
         const path = join(directory, name);
+        if (powershellProfileStub(path)) continue;
         const info = lstatSync(path);
         assert.ok(info.isDirectory() || info.isFile(), "the canary contains only owned plain entries");
         entries.push({ path: relative(canaryHome, path), mode: info.mode,
@@ -2299,6 +2312,16 @@ test("daily CLI suites keep the ambient home log canary byte-identical", () => {
 
     appendDailyObservation(plan.identity, row, { home: canaryHome, platform: "darwin" });
     assert.notEqual(listing(), before, "the bad control reached the real writer and changed the canary listing");
+
+    // The PowerShell profile tolerance is exact: the empty pair is ignored on
+    // Windows, and any content under it is still caught on every platform.
+    const roaming = join(canaryHome, "AppData", "Roaming");
+    const afterControl = listing();
+    mkdirSync(roaming, { recursive: true });
+    if (process.platform === "win32") assert.equal(listing(), afterControl, "only an empty AppData\\Roaming is tolerated");
+    const stubOnly = listing();
+    writeFileSync(join(roaming, "unexpected"), "x");
+    assert.notEqual(listing(), stubOnly, "content under AppData\\Roaming still changes the canary listing");
   } finally {
     rmSync(sandbox, { recursive: true, force: true });
   }

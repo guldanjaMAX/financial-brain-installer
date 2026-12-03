@@ -20,13 +20,13 @@ import { basename, dirname, join, resolve } from "node:path";
 import {
   googleAuthChildEnvironment,
   loadTokens,
-  openBrowser,
   pkce,
   saveTokens,
   tokenStorageDescription,
   tokenStorageStatus,
   verifyTokenStorageReadable,
 } from "./google-auth.mjs";
+import { openBrowser, startSignInHandoff } from "../operations/desktop-browser.mjs";
 import { ProviderSyncError, providerJson, providerRequest } from "./provider-sync.mjs";
 import {
   normalizeQuickBooksRealmId,
@@ -1946,11 +1946,11 @@ function loopbackCode({ provider, url, state, port, redirectUri, timeoutMs, open
   const expectedHost = new URL(redirectUri).host;
   return new Promise((resolve, reject) => {
     let settled = false;
-    let timer;
+    let stopHandoff;
     const finish = (callback, value) => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
+      stopHandoff?.();
       server.close();
       callback(value);
     };
@@ -2000,15 +2000,13 @@ function loopbackCode({ provider, url, state, port, redirectUri, timeoutMs, open
     // but the listener itself is always pinned to IPv4 loopback. No manifest
     // option can broaden it to a LAN or wildcard address.
     server.listen(port, PROVIDER_LOOPBACK_BIND_ADDRESS, () => {
-      if (!open) return;
-      const opened = openImpl(url);
-      log(opened
-        ? `A browser window should have opened. If it did not, open:\n\n  ${url}`
-        : `Could not open a browser. Open this URL yourself:\n\n  ${url}`);
+      stopHandoff = startSignInHandoff(url, {
+        open, timeoutMs, launch: openImpl, write: log,
+        onFailure: timedOut => finish(reject, new ProviderOAuthError(config.provider, "callback",
+          timedOut ? "timed out waiting for sign-in" : "could not open the sign-in page. Try again from a desktop session with a default browser",
+          { code: timedOut ? "callback_timeout" : "browser_unavailable" })),
+      });
     });
-    timer = setTimeout(() => finish(reject, new ProviderOAuthError(config.provider, "callback",
-      "timed out waiting for sign-in", { code: "callback_timeout" })), timeoutMs);
-    timer.unref?.();
   });
 }
 
@@ -2022,7 +2020,7 @@ export async function authorizeProvider(provider, {
   timeoutMs = 300_000,
   open = true,
   fetchImpl = fetch,
-  openImpl = (url) => openBrowser(url),
+  openImpl = openBrowser,
   log = console.log,
   now = Date.now(),
   storage = {},

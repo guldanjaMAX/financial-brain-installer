@@ -28,7 +28,7 @@ function fixture(options = {}) {
   const calls = [];
   const deps = {
     readJournal: () => '{"command":"schedule","error_code":"SCHEDULE_RUN_FAILED"}\n',
-    productVersion: "0.4.37",
+    productVersion: "0.4.39",
     platform: "win32",
     now: () => 1795890000000,
     random: (length) => Buffer.alloc(length, 0xab),
@@ -320,7 +320,7 @@ for (const [label, response] of [
     assert.equal(uri.searchParams.get("subject"), "Help with my Brain: " + reference);
     assert.match(opened, /%26/);
     assert.equal(uri.searchParams.get("body"), [
-      "Reference: " + reference, "Reply email: " + reply, "Brain version: 0.4.37",
+      "Reference: " + reference, "Reply email: " + reply, "Brain version: 0.4.39",
       "Computer: win32", "Summary: " + noCheckup("The daily refresh needs attention.", "SCHEDULE_RUN_FAILED"), "Diagnostics:", JSON.parse(calls[0][1].body).diagnostics, "Your note (optional): " + note,
     ].join("\r\n"));
     assert.equal(lines.at(-1), "Your email app was asked to open a draft. Send it from your email app when you're ready.");
@@ -458,8 +458,14 @@ test("public command protects local modes and sends an approved prepared body th
     'os.tmpdir = () => ' + JSON.stringify(root) + ';',
     'http.request = https.request = http.get = https.get = () => { process.exit(91); };',
     'cp.spawn = () => { process.exit(94); };',
-    'cp.spawnSync = (command) => {',
+    'cp.spawnSync = (command, args, options) => {',
     '  if (/icacls\\.exe$/i.test(command)) return { status: 0 };',
+    // The 0.4.38 .brain ACL probe is the only PowerShell child allowed: the exact
+    // System32 binary, flags and target. It reports a healthy inheritable DACL.
+    '  if (/\\\\System32\\\\WindowsPowerShell\\\\v1\\.0\\\\powershell\\.exe$/i.test(command) &&',
+    '      JSON.stringify(args.slice(0, 4)) === \'["-NoLogo","-NoProfile","-NonInteractive","-EncodedCommand"]\' &&',
+    '      args.length === 5 && options?.shell === false && options?.env?.BRAIN_ACL_DIRECTORY === ' + JSON.stringify(join(root, ".brain")) + ')',
+    '    return { status: 0, stdout: Buffer.from(\'{"sid":"S-1-5-21-1-2-3-1001","protected":true,"inheritable":true}\') };',
     '  process.exit(94);',
     '};',
     'const check = (path) => { if (path === ' + JSON.stringify(syntheticKey) + ') process.exit(92); };',
@@ -684,7 +690,7 @@ function fixture(t) {
   };
   let posted;
   const deps = {
-    ...receiptOptions, productVersion: "0.4.37", platform: "darwin", write: line => lines.push(line),
+    ...receiptOptions, productVersion: "0.4.39", platform: "darwin", write: line => lines.push(line),
     readJournal: () => '{"command":"doctor","doctor_check":"node"}\n',
     ask: () => assert.fail("unexpected prompt"), openDraft: () => assert.fail("unexpected draft"),
     fetch: async (_, request) => {
@@ -711,7 +717,7 @@ test("successful real doctor replaces an old incomplete journal summary with eve
     "Check Node: pass (CHECK_OK)", "Check Network: pass (CHECK_OK)", "Check upgrade state: pass (CHECK_OK)", "Check Anthropic Worker key: pass (CHECK_OK)",
     "Check migration checksums: pass (CHECK_OK)", "Check Bank feed: pass (CHECK_OK)", "Check priority slice: pass (CHECK_OK)", "Source 1 gmail: ok; last good run: unknown",
     "Bank connection: off", "Claude answers: off", "Update state: ready", "Last error code: unknown"]);
-  assert.equal(prepared.payload.product_version, "0.4.37");
+  assert.equal(prepared.payload.product_version, "0.4.39");
   assert.equal(f.calls.includes("transport"), false);
   assert.equal(prepared.payload.summary.includes(incomplete), false);
   for (const value of poison) assert.equal(JSON.stringify(prepared).includes(value), false);
@@ -798,7 +804,13 @@ for (const change of ["expired", "future", "version", "malformed"]) test(`a ${ch
   assert.equal(summaryLines(await f.prepare())[0], complete, "green control reached receipt selection");
   if (change === "expired") f.deps.now = () => NOW + 600_000;
   if (change === "future") f.deps.now = () => NOW - 1;
-  if (change === "version") f.deps.productVersion = "0.4.38";
+  if (change === "version") {
+    const previous = f.deps.productVersion;
+    const parts = previous.split(".").map(Number);
+    parts[2] += 1;
+    f.deps.productVersion = parts.join(".");
+    assert.notEqual(f.deps.productVersion, previous, "the mismatch probe must select a different release");
+  }
   if (change === "malformed") {
     const root = receiptRoot(f.temp);
     const path = join(root, readdirSync(root).find(name => name.startsWith("doctor-")));

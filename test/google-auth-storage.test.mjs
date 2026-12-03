@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { EventEmitter } from "node:events";
 import { cmdConnect } from "../brain.mjs";
 import {
   chmodSync, closeSync, existsSync, fchmodSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync,
@@ -9,10 +10,11 @@ import { join } from "node:path";
 import {
   saveTokens, loadTokens, loadTokensReadOnly, tokenStorageDescription, tokenStorageStatus,
   verifyTokenStorageReadable,
-  googleAuthChildEnvironment, openBrowser,
+  googleAuthChildEnvironment,
   fetchConnectedAccountEmail,
   GOOGLE_KEYCHAIN_SERVICE, GOOGLE_KEYCHAIN_ACCOUNT,
 } from "../connectors/google-auth.mjs";
+import { openBrowser } from "../operations/desktop-browser.mjs";
 
 // Simulated Windows calls carry a system root so the product resolves the real ACL tool path.
 const SIMULATED_WINDOWS_ENVIRONMENT = Object.freeze({ SystemRoot: "C:\\Windows" });
@@ -651,12 +653,15 @@ try {
       clean.DISPLAY === ":99" && clean.HOME === "/fixture/home");
 
     let browserCall;
-    const opened = openBrowser("https://accounts.google.test/authorize", {
+    const opened = await openBrowser("https://accounts.google.test/authorize", {
       platform: "linux",
       environment: ambientCredentials,
       spawnChild(command, args, options) {
         browserCall = { command, args: [...args], env: { ...options.env } };
-        return { once() {}, unref() {} };
+        const child = new EventEmitter();
+        child.unref = () => {};
+        queueMicrotask(() => child.emit("exit", 0));
+        return child;
       },
     });
     check("browser launch inherits no ambient credentials",

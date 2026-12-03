@@ -93,7 +93,7 @@ test('failed enrollment preserves Ready and a fresh click can authorize a fresh 
   assert.equal(p.sent.filter(m => m.type === 'reply' && m.action === 'open').length, 2);
 });
 test('18p: native Ready opens the checked Brain directly; the passkey helper never runs from Open', () => {
-  // 18o routed Open through the finished passkey helper and Open stopped working on a real PC (Jay 12-02).
+  // 18o routed Open through the finished passkey helper and Open stopped working on a real PC (partner PC 12-02).
   // Do not invert without a real Windows click-through of Ready -> Open my Brain -> browser.
   const host = fs.readFileSync(path.join(root, 'source/setup-exe/VisualHost.cs'), 'utf8');
   const dispatch = host.slice(host.indexOf('case "provider-open":'), host.indexOf('case "finish-reconnect":'));

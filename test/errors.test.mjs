@@ -366,7 +366,7 @@ for (const platform of new Set([process.platform, "win32", "darwin", "linux"])) 
   check("and it gives a safe next step instead of a shell-history command",
     (platform === "win32"
       ? failureOutput.includes(shown("brain update <manifest> --adopt-cloudflare-profile", platform)) &&
-        /visible PowerShell window as the same Windows user/i.test(failureOutput) &&
+        /Claude should follow the update page's Windows sign-in guidance/i.test(failureOutput) &&
         !/hidden token entry|--cloudflare-token|recovery API.token/i.test(failureOutput)
       : failureOutput.includes(shown("brain update <manifest>", platform)) &&
         /interactive terminal/i.test(failureOutput) && /hidden token entry/i.test(failureOutput)) &&

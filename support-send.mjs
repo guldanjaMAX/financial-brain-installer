@@ -1,10 +1,9 @@
 import { createHash, randomBytes } from "node:crypto";
 import { lstatSync, readdirSync, realpathSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
-import { spawn } from "node:child_process";
-import { windowsFileChildEnvironment } from "./operations/current-user-file.mjs";
+import { openBrowser } from "./operations/desktop-browser.mjs";
 import { previewSupportJournal, readSupportScratch, supportScratchDirectory, writeSupportScratch } from "./support-journal.mjs";
 import { gmailSetAsideFields, gmailSetAsideOwnerCopy, normalizeGmailSetAside } from "./worker/src/lib/source-receipt.js";
 
@@ -406,36 +405,7 @@ export function readHelpReviewInput(input = process.stdin) {
 }
 
 function openMailDraft(uri) {
-  const windows = process.platform === "win32";
-  const env = windows ? windowsFileChildEnvironment() : Object.fromEntries(
-    ["PATH", "HOME", "DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "LANG"]
-      .filter((name) => process.env[name]).map((name) => [name, process.env[name]]),
-  );
-  if (windows && !isAbsolute(env.SystemRoot ?? "")) return false;
-  const command = windows
-    ? join(env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
-    : process.platform === "darwin" ? "/usr/bin/open" : "/usr/bin/xdg-open";
-  const args = windows
-    ? ["-NoProfile", "-NonInteractive", "-Command", "try { Start-Process -FilePath ([Console]::In.ReadToEnd()) -ErrorAction Stop } catch { exit 1 }"]
-    : [uri];
-  return new Promise((resolveOpen) => {
-    const child = spawn(command, args, { env, shell: false, windowsHide: true,
-      stdio: [windows ? "pipe" : "ignore", "ignore", "ignore"] });
-    const timer = setTimeout(() => {
-      child.kill();
-      resolveOpen(false);
-    }, 4000);
-    const finish = (opened) => {
-      clearTimeout(timer);
-      resolveOpen(opened);
-    };
-    child.once("error", () => finish(false));
-    child.once("exit", (code) => finish(code === 0));
-    if (windows) {
-      child.stdin.on("error", () => finish(false));
-      child.stdin.end(uri);
-    }
-  });
+  return openBrowser(uri, { timeoutMs: 4000 });
 }
 
 /** Parsed modes. No Brain or connector credentials enter this flow. */

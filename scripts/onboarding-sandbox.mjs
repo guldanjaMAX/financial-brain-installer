@@ -16,6 +16,8 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { resolveNpmCliPath } from "../operations/npm-cli-runtime.mjs";
+import { openBrowser } from "../operations/desktop-browser.mjs";
+export { openBrowser } from "../operations/desktop-browser.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const FRONTEND = join(ROOT, "frontend");
@@ -280,21 +282,6 @@ async function proxyToFixture(request, response, fixtureOrigin, publicOrigin) {
   response.end(bytes);
 }
 
-export function openBrowser(url, {
-  platform = process.platform,
-  environment = process.env,
-  spawnChild = spawn,
-} = {}) {
-  const command = platform === "darwin" ? "open" : platform === "win32" ? "cmd" : "xdg-open";
-  const args = platform === "win32" ? ["/c", "start", "", url] : [url];
-  const child = spawnChild(command, args, {
-    detached: true,
-    stdio: "ignore",
-    env: onboardingSandboxEnvironment(environment, { platform }),
-  });
-  child.unref();
-}
-
 export function launchOnboardingFixture({
   root = ROOT,
   frontend = FRONTEND,
@@ -383,7 +370,9 @@ export async function startOnboardingSandbox({
       console.log("Press Control-C when finished.");
     }
   }
-  if (open) openBrowser(`${publicOrigin}/`, { platform, environment, spawnChild });
+  if (open && !await openBrowser(`${publicOrigin}/`, { platform, environment, spawnChild })) {
+    console.log(`Open ${publicOrigin}/ in your browser to start the rehearsal.`);
+  }
 
   const close = async () => {
     if (fixture.exitCode === null) fixture.kill("SIGTERM");

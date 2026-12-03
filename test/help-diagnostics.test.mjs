@@ -29,7 +29,7 @@ function fixture(t, config = {}) {
     readOwnerFreshness: async () => { calls.push("sources"); return [{ name: privateText, kind: "gmail", state: "ok", last_good_run_at: "2026-11-29T10:00:00.000Z" }]; },
     reportChecklist: () => {},
   };
-  const deps = { temp, now: () => NOW, productVersion: "0.4.37", platform: "darwin", write: () => {},
+  const deps = { temp, now: () => NOW, productVersion: "0.4.39", platform: "darwin", write: () => {},
     readJournal: () => '{"command":"doctor","error_code":"AUTH_EXPIRED"}\n',
     fetch: () => assert.fail("preparation contacted transport") };
   const prepare = more => runSupportSend({ prepare: true, reply_to: "owner@example.invalid", ...more }, deps);

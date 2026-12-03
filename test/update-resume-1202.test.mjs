@@ -1,0 +1,31 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {updateFixture} from './fixtures/update-completion-1202.mjs';
+import {VERSION,questions} from './fixtures/update-acceptance-1202.mjs';
+
+test('a migrated active 0.4.37 worker, open daily recovery and 0.4.36 assistants finish on retry',async t=>{
+  const f=updateFixture(t,{resume:true});
+  assert.equal(f.workerVersion(),'0.4.37');assert.equal(f.manifest().brain.version,'0.4.36');
+  assert.equal(f.recordedVersion(),'0.4.36');assert.equal(f.state().enabled,false);
+  assert.deepEqual(f.assistants,{'Claude Code':'0.4.36',Codex:'0.4.36'});
+  assert.equal(f.transaction()?.remote_mutation_may_have_started,true);
+  await f.run();
+  assert.ok(f.events.includes('migration')&&f.events.includes('deploy:active')&&f.events.includes('health:exact'));
+  assert.equal(f.transport.calls.filter(c=>c.path==='/api/rag/unified'&&questions.includes(c.q)).length,15,'every saved question was exercised');
+  const summary=f.reports.at(-1);
+  assert.equal(summary.passed,true);
+  assert.equal(summary.results.filter(r=>r.name.startsWith('probe: ')&&r.status==='warn').length,11);
+  assert.equal(f.state().enabled,true);assert.equal(f.transaction(),null);
+  assert.equal(f.manifest().brain.version,VERSION);assert.equal(f.recordedVersion(),VERSION);
+  assert.deepEqual(f.assistants,{'Claude Code':VERSION,Codex:VERSION});
+  const resumed=f.events.findIndex(e=>e==='daily:install'||e==='daily:true');
+  assert.ok(resumed>f.events.indexOf('acceptance'),'daily resumes only after the acceptance decision');
+  assert.ok(resumed<f.events.indexOf('assistants:refresh'),'assistant completion follows verified daily restoration');
+  assert.match(f.closing.at(-1),/Daily update on/u);
+  assert.doesNotMatch(f.closing.join('\n'),/needs attention|confidence|\d+%/iu);
+  await f.run();
+  assert.equal(f.transaction(),null,'same-version rerun is idempotent');
+  assert.equal(f.state().enabled,true);
+  assert.equal(f.history().length,2);
+  assert.ok(f.history().every(r=>r.status==='verified'));
+});

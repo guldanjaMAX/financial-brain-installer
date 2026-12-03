@@ -10,7 +10,7 @@
 
 import { createServer } from "node:http";
 import { createHash, randomBytes } from "node:crypto";
-import { spawn, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import {
   chmodSync, closeSync, constants as fsConstants, existsSync, fchmodSync,
   fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync,
@@ -21,6 +21,7 @@ import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { TextDecoder } from "node:util";
 import { restrictWindowsFileToCurrentUser } from "../operations/current-user-file.mjs";
+import { startSignInHandoff } from "../operations/desktop-browser.mjs";
 import {
   disposeWindowsDpapiSession, prepareWindowsDpapiSession, recordWindowsDpapiHelperInvocation,
   runWithWindowsDpapiHelper,
@@ -159,41 +160,6 @@ export function buildAuthUrl({ clientId, scopes, challenge, state, port = DEFAUL
   return u.toString();
 }
 
-export function openBrowser(url, options = {}) {
-  const platform = options.platform || process.platform;
-  const environment = options.environment || process.env;
-  const systemRoot = environment.SystemRoot || environment.SYSTEMROOT || environment.WINDIR;
-  const command = options.openCommand || (
-    platform === "darwin"
-      ? "/usr/bin/open"
-      : platform === "win32" && systemRoot
-        ? join(systemRoot, "explorer.exe")
-        : platform === "win32"
-          ? "explorer.exe"
-          : "/usr/bin/xdg-open"
-  );
-  try {
-    const child = (options.spawnChild || spawn)(command, [url], {
-      detached: true,
-      env: googleAuthChildEnvironment(environment, { platform, browser: true }),
-      shell: false,
-      stdio: "ignore",
-      windowsHide: true,
-    });
-    // Spawn errors can carry the authorization URL in their argument list.
-    child.once("error", () => options.onError?.());
-    child.once("exit", (code) => {
-      // Explorer can return 1 after handing the URL to the shell.
-      if (code === 0 || (code === 1 && platform === "win32" && !options.openCommand)) return;
-      options.onError?.();
-    });
-    child.unref();
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 const escapePageText = (value) => String(value).replace(/[&<>"']/g, (char) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
 const PAGE = (title, body, code = "") =>
@@ -210,7 +176,10 @@ const PAGE = (title, body, code = "") =>
  *
  * Blocks until the browser redirects back, the user cancels, or it times out.
  */
-export async function authorize({ clientId, clientSecret, scopes, port = DEFAULT_PORT, timeoutMs = 300_000, open = true } = {}) {
+export async function authorize({
+  clientId, clientSecret, scopes, port = DEFAULT_PORT, timeoutMs = 300_000, open = true,
+  openImpl, copyLink, log,
+} = {}) {
   if (!clientId) throw new Error("clientId is required");
   if (!scopes?.length) throw new Error("at least one scope is required");
 
@@ -219,6 +188,7 @@ export async function authorize({ clientId, clientSecret, scopes, port = DEFAULT
   const url = buildAuthUrl({ clientId, scopes, challenge, state, port });
 
   const code = await new Promise((resolve, reject) => {
+    let stopHandoff;
     const server = createServer((req, res) => {
       const got = new URL(req.url, redirectUri(port));
       if (got.pathname !== "/") {
@@ -229,6 +199,7 @@ export async function authorize({ clientId, clientSecret, scopes, port = DEFAULT
       const returnedState = got.searchParams.get("state");
       const finish = (status, page) => {
         res.writeHead(status, { "content-type": "text/html; charset=utf-8" }).end(page);
+        stopHandoff?.();
         server.close();
       };
       if (err) {
@@ -256,29 +227,30 @@ export async function authorize({ clientId, clientSecret, scopes, port = DEFAULT
       resolve(c);
     });
 
-    server.on("error", (e) =>
+    server.on("error", (e) => {
+      stopHandoff?.();
       reject(
         new Error(
           e.code === "EADDRINUSE"
             ? `port ${port} is already in use, so the sign-in cannot complete. Close whatever is using it, or pass --port with a different value.`
             : e.message
         )
-      )
-    );
+      );
+    });
 
     // Bound to loopback only. Nothing on the network can reach it.
     server.listen(port, "127.0.0.1", () => {
-      const browserFailed = () => {
-        server.close();
-        reject(new Error("Could not open a browser. Run Google connect again from a desktop session with a default browser."));
-      };
-      if (open && !openBrowser(url, { onError: browserFailed })) browserFailed();
+      stopHandoff = startSignInHandoff(url, {
+        open, timeoutMs, launch: openImpl, copy: copyLink, write: log,
+        onFailure: (timedOut) => {
+          stopHandoff();
+          server.close();
+          reject(timedOut
+            ? Object.assign(new Error("timed out waiting for the browser to complete sign-in"), { code: "callback_timeout" })
+            : Object.assign(new Error("Could not open the sign-in page. Run Google connect again from a desktop session with a default browser."), { code: "browser_unavailable" }));
+        },
+      });
     });
-
-    setTimeout(() => {
-      server.close();
-      reject(Object.assign(new Error("timed out waiting for the browser to complete sign-in"), { code: "callback_timeout" }));
-    }, timeoutMs).unref();
   });
 
   return exchangeCode({ clientId, clientSecret, code, verifier, port });

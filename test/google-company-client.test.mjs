@@ -6,8 +6,9 @@ import { join } from "node:path";
 import { runInNewContext } from "node:vm";
 import { createHash } from "node:crypto";
 import { cmdConnect, reportAnticipatedCliFailure } from "../brain.mjs";
-import { buildAuthUrl, createTokenProvider, DEFAULT_PORT, loadGoogleCompanyClient, openBrowser,
+import { buildAuthUrl, createTokenProvider, DEFAULT_PORT, loadGoogleCompanyClient,
   pkce, redirectUri, SCOPES } from "../connectors/google-auth.mjs";
+import { startSignInHandoff } from "../operations/desktop-browser.mjs";
 import { cmdGoogleConnection } from "../operations/google-connection.mjs";
 import { renderCliCommands } from "../operations/cli-guidance.mjs";
 
@@ -470,15 +471,8 @@ test("company consent uses the system browser, S256, loopback, state and exactly
       URL, DEFAULT_PORT, pkce, buildAuthUrl, redirectUri,
       b64url: (buffer) => buffer.toString("base64url"),
       randomBytes: (length) => Buffer.alloc(length, 1),
-      setTimeout: () => ({ unref() {} }),
-      openBrowser: (url) => openBrowser(url, {
-        platform: "darwin", environment: {},
-        spawnChild(command, [arg], options) {
-          assert.equal(command, "/usr/bin/open");
-          assert.equal(options.shell, false);
-          browserUrl = new URL(arg);
-          return { once() {}, unref() {} };
-        },
+      startSignInHandoff: (url, options) => startSignInHandoff(url, {
+        ...options, launch: link => { browserUrl = new URL(link); return true; },
       }),
       createServer: (handle) => ({
         on() {}, close() {},

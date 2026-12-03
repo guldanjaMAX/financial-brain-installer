@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { ensureWindowsBrainDirectoryAccess, WINDOWS_BRAIN_FOLDER_ACCESS, WINDOWS_BRAIN_FOLDER_ACCESS_MESSAGE } from "./operations/current-user-file.mjs";
 import { ensureWorkersDevSubdomain, maskedSubdomainMessage } from "./operations/workers-subdomain.mjs";
 import { CLOUD_COMMIT_GATE_SCHEMA, closeCloudCommitGate, resumeCloudCommitGate } from "./operations/cloud-commit-gate.mjs";
 import { commitMissingDomain, saveMissingDomain } from "./operations/brain-domain-save.mjs";
@@ -50,7 +51,7 @@ import {
   openUpdateSelfcheck, sourceSelfcheckRows, updateSelfcheckMessage, UPDATE_SELFCHECK_RECEIPT_FAILED,
 } from "./operations/update-selfcheck.mjs";
 import {
-  acceptanceDiagnostics, ownerAcceptanceRows, ownerDailyRefreshRow, ownerDoctorRow, ownerSelfcheckRows, ownerSourceRows, ownerUpdateRows,
+  acceptanceDiagnostics, acceptanceFailureDiagnostics, ownerAcceptanceRows, ownerDailyRefreshRow, ownerDoctorRow, ownerSelfcheckRows, ownerSourceRows, ownerUpdateRows,
 } from "./operations/owner-checklist.mjs";
 import { basename, delimiter, isAbsolute, join, dirname, relative, resolve, sep, posix } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -145,6 +146,7 @@ import {
   readMigrationLedger,
 } from "./operations/migration-ledger.mjs";
 import { createWindowsUpdateBridgeGuard, WindowsDailyTaskRepairRequired } from "./operations/windows-update-bridge.mjs";
+import { verifyWindowsRuntime, WINDOWS_RUNTIME_CONTEXT_GUIDANCE, WINDOWS_UPDATE_PAGE_GUIDANCE } from "./operations/windows-runtime-context.mjs";
 import {
   captureAdditionalUpdateSchedulers, pauseAdditionalUpdateScheduler, restoreAdditionalUpdateScheduler,
   reconcileAdditionalUpdateScheduler, schedulerUpdateRow, renderUpdateSchedulerRows, requireUpdateSchedulers,
@@ -294,7 +296,8 @@ async function firstSourceFileLib() {
 async function windowsNativeArchitectureLib() {
   return await import("./operations/windows-native-architecture.mjs");
 }
-import { authorize, readDesktopOAuthClient, fetchConnectedAccountEmail, inspectGoogleTokenStorage, loadTokens, loadTokensReadOnly, saveTokens, createTokenProvider, tokenStorageDescription, tokenStorageStatus, SCOPES, DEFAULT_PORT, openBrowser } from "./connectors/google-auth.mjs";
+import { authorize, readDesktopOAuthClient, fetchConnectedAccountEmail, inspectGoogleTokenStorage, loadTokens, loadTokensReadOnly, saveTokens, createTokenProvider, tokenStorageDescription, tokenStorageStatus, SCOPES, DEFAULT_PORT } from "./connectors/google-auth.mjs";
+import { openBrowser } from "./operations/desktop-browser.mjs";
 import { GOOGLE_INSTALL_KIT_FILENAME, GOOGLE_INSTALL_KIT_PACKAGE_EXCLUSION, GOOGLE_MANUAL_SETUP, readGoogleInstallKit,
   selectGoogleConnectClient, requireProtectedGoogleConnectStore } from "./connectors/google-connect-client.mjs";
 import { cmdGoogleConnection, googleTestingReminder } from "./operations/google-connection.mjs";
@@ -849,6 +852,12 @@ function observeHelpUpdateStep(step) {
   // Save progress before a potentially interrupted step. Diagnostic failure
   // must never change the actual update's control flow or exit status.
   try { recordHelpRunEvidence(run, run.settings); } catch { /* Best effort only. */ }
+}
+function observeHelpAcceptance(summary) {
+  const run = helpRunSession.getStore();
+  if (!run) return;
+  run.update.acceptance_failures = acceptanceFailureDiagnostics(summary);
+  try { recordHelpRunEvidence(run, run.settings); } catch { /* Best effort metadata only. */ }
 }
 const CLOUDFLARE_CREDENTIAL_SUPPRESSED = Object.freeze({ source: "credential-suppressed" });
 
@@ -1542,9 +1551,8 @@ function recoverableProvisionActionError(error) {
 function throwCloudflareTokenFailure(platformName = process.platform) {
   if (platformName === "win32") {
     const failure = new Fatal(
-      "Cloudflare access is not available. Open a visible PowerShell window as the same Windows user " +
-      "and run `brain update <manifest> --adopt-cloudflare-profile` to approve this Brain's browser sign-in. " +
-      "If keyring enable stops, follow its one-time binding install command. " +
+      "Cloudflare access is not available. Claude should follow the update page's Windows sign-in guidance and " +
+      "confirm your approval before using `brain update <manifest> --adopt-cloudflare-profile` for this Brain. " +
       "This command will not ask you to type a key.",
     );
     failure.code = "AUTH_REQUIRED";
@@ -1627,7 +1635,7 @@ export async function withCloudflareControlCredential(action, options = {}) {
           ? options.oauthOptions?.windowsSignInWindow === true
             ? "This Brain has no approved browser sign-in profile yet. The assistant must review sign-in approval before continuing."
             : "this manifest records no browser sign-in for this Brain. " +
-            "Use `brain update <manifest> --adopt-cloudflare-profile` in a visible PowerShell window to approve one. " +
+            "Claude should follow the update page's Windows sign-in guidance to review approval. " +
             "Windows has no saved Cloudflare-token recovery or supported hidden token entry in this release."
           : "this manifest records no browser sign-in for this Brain, so it is using the token lane.\n" +
         "  That is the recovery path, not the ordinary one. If this computer can sign in\n" +
@@ -7678,6 +7686,8 @@ export async function cmdUpgrade(manifestPath, options = {}) {
     info(`Updating your Brain from ${fromVersion} to ${toVersion}. For part of this your Brain won't accept new documents; asking questions keeps working. Keep this window open.`);
     let stage = "migration";
     let ownerAcceptanceFailure;
+    let acceptanceSummary;
+    let acceptanceCompletionFailure;
     // True from pause dispatch until active mode is itself verified. A lost
     // reply cannot prove the pause was not deployed.
     // Uploading the active Worker is not enough: during propagation the paused
@@ -8032,23 +8042,50 @@ export async function cmdUpgrade(manifestPath, options = {}) {
           expectVersion: toVersion,
           expectDrainMode: usesD1VectorOutbox ? "active" : null,
         }));
-      await runStage("full acceptance test", () =>
-        verifyAcceptance(executionPin.target, {
-          ...modelOptions, expectVersion: toVersion, staleSourcesAsWarnings: true,
-          deferInstallVersionCheck: process.platform === "win32",
-          versionReadbackAfterAcceptance: true,
-          priorCorpusHadDocuments,
-          emptyCorpusVerified,
-          ...(options.onOwnerAcceptance ? { onOwnerAcceptance: summary => {
-            if (!summary.passed) ownerAcceptanceFailure =
-              ownerAcceptanceRows(updateAcceptanceWithoutCustomApiAddresses(summary)).join("\n");
-            const checks = acceptanceDiagnostics(summary);
-            if (checks.length) persistBookmark({
-              ...bookmarkRecord, acceptance_diagnostics: checks,
-            }, options.bookmarkOptions);
-            options.onOwnerAcceptance(summary);
-          } } : {}),
-        }));
+      // Once migration, active deployment, projection and exact-version health
+      // have passed, an acceptance failure is a product failure, not authority
+      // to abandon the owner's local completion. Only update owns that handoff.
+      await runStage("full acceptance test", async () => {
+        try {
+          await verifyAcceptance(executionPin.target, {
+            ...modelOptions, expectVersion: toVersion, staleSourcesAsWarnings: true,
+            transientRetrievalAsWarnings: true,
+            deferInstallVersionCheck: process.platform === "win32",
+            versionReadbackAfterAcceptance: true,
+            priorCorpusHadDocuments,
+            emptyCorpusVerified,
+            onOwnerAcceptance: summary => {
+              acceptanceSummary = summary;
+              if (!summary.passed) ownerAcceptanceFailure =
+                ownerAcceptanceRows(updateAcceptanceWithoutCustomApiAddresses(summary)).join("\n");
+              const checks = acceptanceDiagnostics(summary);
+              const failures = acceptanceFailureDiagnostics(summary);
+              if (checks.length || failures.length) persistBookmark({
+                ...bookmarkRecord, acceptance_diagnostics: checks, acceptance_failures: failures,
+              }, options.bookmarkOptions);
+              observeHelpAcceptance(summary);
+              options.onOwnerAcceptance?.(summary);
+            },
+          });
+        } catch (error) {
+          if (options.completeLocalAfterAcceptanceFailure !== true) throw error;
+          // Missing or unverified documents keep the old fenced path: never resume daily imports over possible data loss.
+          if (acceptanceSummary?.results?.some(row => row.status === "fail" &&
+              (row.name === "corpus is not empty" || row.name === "corpus summary"))) throw error;
+          if (!acceptanceSummary || acceptanceSummary.passed) {
+            acceptanceSummary = { passed: false, results: [
+              ...(acceptanceSummary?.results ?? []),
+              { tier: 3, name: "full acceptance test", status: "fail",
+                diagnostic: { reason_code: "acceptance-check-unavailable" } },
+            ] };
+            const failures = acceptanceFailureDiagnostics(acceptanceSummary);
+            persistBookmark({ ...bookmarkRecord, acceptance_failures: failures }, options.bookmarkOptions);
+            observeHelpAcceptance(acceptanceSummary);
+            options.onOwnerAcceptance?.(acceptanceSummary);
+          }
+          acceptanceCompletionFailure = acceptanceFailureDiagnostics(acceptanceSummary);
+        }
+      });
       const sleepBeforeVersionRetry = options.d1VersionRetrySleep ??
         ((milliseconds) => new Promise((resolvePromise) => setTimeout(resolvePromise, milliseconds)));
       // Only the exact version assignment and its readback can be replayed here.
@@ -8116,7 +8153,10 @@ export async function cmdUpgrade(manifestPath, options = {}) {
       await assertStageContext(stage);
       switchedModelsCommitted = true;
 
-      await runStage("verified history commit", () => logRun("verified", null, { required: true }));
+      await runStage("verified history commit", () => logRun(
+        acceptanceCompletionFailure ? "acceptance_failed" : "verified",
+        acceptanceCompletionFailure ? "stage:full acceptance test" : null, { required: true },
+      ));
       if (cloudGatePause) {
         await runStage("verified cloud write gate resume", () => resumeCloudCommitGate(cloudGateContext, cloudGatePause));
         cloudGateMayBePaused = false;
@@ -8209,6 +8249,12 @@ export async function cmdUpgrade(manifestPath, options = {}) {
     // the owner manifest gain its Brain domain; immutable execution copies stay put.
     await saveMissingBrainDomain(originalPin.target, options.domainSaveOptions || {});
     if (customApiMoveLine) options.onCustomApiMove?.(customApiMoveLine, movedSourceName);
+    if (acceptanceCompletionFailure) return {
+      acceptance_failure: acceptanceCompletionFailure,
+      // These are runtime/version proofs, not claims of successful retrieval or
+      // acceptance. Daily writers can safely resume on the fully migrated Worker.
+      update_runtime: { active: true, version: toVersion },
+    };
     if (!options.onSelfcheckReceipt) ok(`upgrade verified, now at ${toVersion}`);
   } finally {
     if (movedExecutionPin) removePinnedExecutionManifest(movedExecutionPin);
@@ -8581,6 +8627,9 @@ export async function cmdTest(manifestPath, options = {}) {
     expectVersion: options.expectVersion || null,
     deferInstallVersionCheck: options.deferInstallVersionCheck,
     tolerateStaleSources: options.staleSourcesAsWarnings === true,
+    transientRetrievalAsWarnings: options.transientRetrievalAsWarnings === true,
+    sleepImpl: options.sleepImpl,
+    retrievalRetry: options.retrievalRetry,
     versionReadbackAfterAcceptance: options.versionReadbackAfterAcceptance === true,
     priorCorpusHadDocuments: options.priorCorpusHadDocuments === true,
     emptyCorpusVerified: options.emptyCorpusVerified !== false,
@@ -8615,7 +8664,7 @@ export async function cmdTest(manifestPath, options = {}) {
 
   const { pass, fail, warn: w, skip } = out.counts;
   console.log(`\n  ${pass} passed, ${fail} failed, ${w} warnings, ${skip} skipped`);
-  const stale = out.results.filter((r) => r.downgraded);
+  const stale = out.results.filter((r) => r.downgraded && r.downgrade_kind !== "transient-retrieval");
   if (stale.length) {
     warn(`${stale.length} source check(s) are stale and were counted as warnings, not failures: a source has not refreshed on schedule.`);
     info("That is separate from this update. `brain sources` shows which, and the checkup guide covers reconnecting.");
@@ -22083,6 +22132,7 @@ async function connectGoogleWithLock(flags, options, setupManifestPath = null) {
     );
   } catch (error) {
     if (error instanceof SourceIngestLockError) die(error.message);
+    if (error?.code === "browser_unavailable") die(error.message);
     if (error?.code === "callback_timeout") {
       dieWithSupportCode("The provider sign-in timed out. Nothing changed in your Brain and no new connection was saved. Run the same command again and complete sign-in.", "OAUTH_SIGN_IN_TIMEOUT");
     }
@@ -22577,7 +22627,7 @@ async function cmdConnectGoogle(flags, options = {}, assertLockOwned = null, set
     scopes: names.map((n) => SCOPES[n]),
     port,
   }).catch((error) => {
-    if (!kitClient) throw error;
+    if (!kitClient || error?.code === "browser_unavailable") throw error;
     if (error?.code === "callback_timeout") throw Object.assign(new Error("Google sign-in timed out."), { code: "callback_timeout" });
     die("Could not complete Google sign-in with the Financial Brain app. Run brain connect google to try again.");
   });
@@ -29582,6 +29632,7 @@ function supportCommandOperation(label, operation) {
     return operation();
   } catch (error) {
     if (error instanceof Fatal) throw error;
+    if (error?.code === WINDOWS_BRAIN_FOLDER_ACCESS) dieWithSupportCode(WINDOWS_BRAIN_FOLDER_ACCESS_MESSAGE, error.code);
     const explained = ["SUPPORT_JOURNAL_UNSAFE_PATH", "SUPPORT_JOURNAL_EXISTS"].includes(error?.code) ||
       error instanceof TypeError;
     die(explained
@@ -31602,7 +31653,7 @@ export async function prepareCloudflareAccountCeremony(options = {}) {
   for (const step of plan.human_steps) write(`    - ${step}`);
   write(`    - ${plan.multi_brain}`);
   write("");
-  const opened = (options.openBrowserImpl ?? openBrowser)(plan.start_url, options.openBrowserOptions || {});
+  const opened = await (options.openBrowserImpl ?? openBrowser)(plan.start_url, options.openBrowserOptions || {});
   if (opened) write("  Cloudflare opened in your browser. The installer is waiting here.");
   else write(`  Open this Cloudflare page in your browser: ${plan.start_url}`);
   write("  Select the account that should own this Brain in the Cloudflare dashboard.");
@@ -31634,7 +31685,7 @@ export async function confirmCloudflareWorkersPaidAccount(account, options = {})
   write(`  Workers Paid check for Cloudflare account \"${accountName}\" (${accountId})`);
   const interactive = options.interactive ?? Boolean(process.stdin.isTTY && process.stdout.isTTY);
   if (interactive) {
-    const opened = (options.openBrowserImpl ?? openBrowser)(plansUrl, options.openBrowserOptions || {});
+    const opened = await (options.openBrowserImpl ?? openBrowser)(plansUrl, options.openBrowserOptions || {});
     if (opened) write("  That exact account's Workers & Pages plan page opened in your browser.");
     else write(`  Open this exact account's Workers & Pages plan page: ${plansUrl}`);
     write("  Check the account name and plan on that page. The installer checks account access separately.");
@@ -32983,7 +33034,7 @@ async function cmdToken(manifestPath) {
       "      Provisioning commands load it automatically. Remove it with --forget after custody is no longer needed."
     : process.platform === "win32"
       ? "this older install has no saved Cloudflare-token recovery on Windows. " +
-        "Run `brain update <manifest> --adopt-cloudflare-profile` in a visible PowerShell window to approve browser sign-in. " +
+        "Claude should follow the update page's Windows sign-in guidance to review browser sign-in approval. " +
         "Hidden Cloudflare-token entry is unavailable in this release."
       : `this older install has no stored recovery token (${storedTokenReference(accountId)}). The next interactive control-plane command offers hidden entry.`);
 }
@@ -34974,6 +35025,7 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
   let ownerAgentPreparationFailed = false;
   let ownerAgentRefreshResult = null;
   let acceptance;
+  let deferredAcceptanceFailure;
   let customApiMoveLine;
   let movedSourceName;
   let verifiedDailyJob;
@@ -35183,6 +35235,7 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
         pin.target,
         {
           ...(options.upgradeOptions || {}),
+          completeLocalAfterAcceptanceFailure: true,
           applyKnownCustomApiMoves: true,
           ...(modelSwitch ? { legacyModelSwitch: true } : {}),
           ...(backlog ? { initialUpdateBacklog: backlog } : {}),
@@ -35202,6 +35255,12 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
           },
         },
       );
+      if (upgradeResult?.acceptance_failure) {
+        if (upgradeResult.update_runtime?.active !== true || upgradeResult.update_runtime?.version !== PRODUCT_VERSION) {
+          throw new Error("acceptance failed without verified active runtime and exact version; daily recovery remains fenced");
+        }
+        deferredAcceptanceFailure = upgradeResult.acceptance_failure;
+      }
       // A returned upgrade has crossed the mutation boundary even when an
       // injected adapter omitted its dispatch callback. Final-state failure
       // must never be reclassified as a pre-mutation refusal.
@@ -35210,7 +35269,7 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
         if (dailyTransactionActive) persistDailyTransaction("paused", true);
         remoteMutationMayHaveStarted = true;
       }
-      if (manageAnyLocalSchedule) {
+      if (manageAnyLocalSchedule && !deferredAcceptanceFailure) {
         const finalState = typeof options.dailyRefreshOptions?.verifyFinalUpdateState === "function"
           ? await options.dailyRefreshOptions.verifyFinalUpdateState(upgradeResult)
           : options.cmdUpgrade
@@ -35645,7 +35704,8 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
   }
   // Keep asynchronous capture registration outside the synchronous closing
   // composition below so its pinned report and restart bytes stay unchanged.
-  // Register only after verified acceptance. The previous package parent may
+  // Register after verified active runtime and local completion, including a
+  // deferred hard acceptance failure. The previous package parent may
   // predate the post-lease repair hook, so the installed child owns this part.
   const capturePlatform = options.platformName ?? options.platform ?? process.platform;
   if (capturePlatform === "darwin" && pin.manifest.corpora?.imessage?.enabled === true &&
@@ -35667,7 +35727,7 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
   const brainFolderWarning = ownerBrainFolderWarning(pin.target, options);
   const closing = ownerUpdateRows({
     version: PRODUCT_VERSION,
-    acceptance: updateAcceptanceWithoutCustomApiAddresses(acceptance, movedSourceName),
+    acceptance: deferredAcceptanceFailure ? undefined : updateAcceptanceWithoutCustomApiAddresses(acceptance, movedSourceName),
     daily: verifiedDailyJob,
     workerSchedule,
     bank: afterSelfcheck?.bank?.value,
@@ -35706,6 +35766,19 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
       `Next time, open Claude Code (or Codex) in your Financial Brain folder, ${displayPath(dirname(pin.target))}. This conversation runs in ${sessionFolderLabel}, which can be tidied away or synced.`,
     ] : []),
   ].join("\n");
+  if (deferredAcceptanceFailure) {
+    // This is deliberately after daily readback/fence release, assistant tool
+    // reconciliation and guide refresh. A hard acceptance failure still exits
+    // nonzero, but can no longer bypass those local completion steps.
+    safelyReportUpdateResult(options.reportUpdateGuidance ?? printOwnerChecklist, restart);
+    const row = deferredAcceptanceFailure.find(row => row.reason_code.startsWith("answer-")) ?? deferredAcceptanceFailure[0];
+    const message = `Your Brain is on version ${PRODUCT_VERSION}; the "${row.name}" check needs attention (${row.reason_code}). Say "Help with my Brain".`;
+    const failure = new Fatal(message);
+    failure.ownerMessage = message;
+    failure.ownerChecklist = true;
+    failure.supportCode = "UPGRADE_FAILED";
+    throw failure;
+  }
   // The lifecycle lock and private outcome receipt can still fail after this
   // point. Publish the completion marker only after the outer command's cleanup.
   failureState.reportCompletion = () => {
@@ -37174,7 +37247,7 @@ export async function cmdConnectBank(manifestPath, flags = {}, options = {}) {
     const opener = options.openImpl ?? openBrowser;
     let opened = false;
     if (shouldOpen) {
-      try { opened = opener(url) === true; } catch { opened = false; }
+      try { opened = await opener(url) === true; } catch { opened = false; }
     }
     if (opened) ok("opened the owner-only SimpleFIN connection page in the browser");
     else if (shouldOpen) warn("the browser did not open automatically. Use the link below in the owner's browser.");
@@ -37228,7 +37301,7 @@ export async function cmdConnectBank(manifestPath, flags = {}, options = {}) {
   const opener = options.openImpl ?? openBrowser;
   let opened = false;
   if (shouldOpen) {
-    try { opened = opener(url) === true; } catch { opened = false; }
+    try { opened = await opener(url) === true; } catch { opened = false; }
   }
 
   if (opened) ok("opened the owner-only bank connection page in the browser");
@@ -37953,6 +38026,13 @@ export function manifestHasSavedBrainDomain(manifestPath, { readFile = readFileS
 export function runCliCommandWithCredentialBoundary(command, run, options = {}) {
   if (typeof run !== "function") throw new TypeError("a CLI command function is required");
   const name = String(command || "");
+  if (name === "update" || name === "support" || name === "doctor" || name === "daily") {
+    try { (options.ensureBrainDirectoryAccess ?? ensureWindowsBrainDirectoryAccess)(); }
+    catch (error) {
+      if (error.code === WINDOWS_BRAIN_FOLDER_ACCESS) dieWithSupportCode(WINDOWS_BRAIN_FOLDER_ACCESS_MESSAGE, error.code);
+      throw error;
+    }
+  }
   // A private-package child must validate its carried binding under the update
   // lock before this outer credential lookup. Its normal control wrapper remains.
   if ((name === "update" && process.env[PRIVATE_UPDATE_BINDING_ENV] !== undefined) ||
@@ -38246,6 +38326,10 @@ if (IS_MAIN && (!cmd || helpRequested || !commands[cmd])) {
 }
 
 export function reportAnticipatedCliFailure(error, { write = console.log, support } = {}) {
+  if (error?.code === WINDOWS_BRAIN_FOLDER_ACCESS) {
+    error = new Fatal(WINDOWS_BRAIN_FOLDER_ACCESS_MESSAGE);
+    error.supportCode = WINDOWS_BRAIN_FOLDER_ACCESS;
+  }
   const reviewRequired = error instanceof DriveRemovalReviewRequired || error instanceof WindowsDailyTaskRepairRequired;
   if (!(error instanceof Fatal) && !reviewRequired) return false;
   if (error instanceof JsonFatal || error instanceof SetupPlanDeclined) {
@@ -38276,6 +38360,12 @@ if (IS_MAIN) {
   // or paste a token. Scoped to this one invocation.
   Promise.resolve().then(() => {
     const argv = process.argv.slice(3);
+    if (process.platform === "win32" && ["update", "setup", "upgrade", "tools"].includes(cliBoundaryCommand) &&
+        verifyWindowsRuntime([process.execPath, fileURLToPath(import.meta.url)]) !== "verified") {
+      console.log(cliBoundaryCommand === "update" ? WINDOWS_UPDATE_PAGE_GUIDANCE : WINDOWS_RUNTIME_CONTEXT_GUIDANCE);
+      process.exitCode = 1;
+      return;
+    }
     if (process.env[REPAIR_IN_FLIGHT_ENV] !== undefined && isRepairGuardedInvocation(cmd, argv)) {
       // Let the entry tripwire throw before the outer Wrangler credential wrapper.
       if (cmd === "setup") assertNotInRepair("setup profile adoption");

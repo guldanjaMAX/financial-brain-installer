@@ -464,10 +464,8 @@ final schema-45 verify confirming the exact resolution current and
 
 ## Route an update request first
 
-When the owner says "update my Brain," keep the work in this assistant
-conversation and take the next supported step yourself. Do not send the owner
-to a separate preflight call or ask them to collect versions, paths, logs, or
-other homework.
+For "update my Brain," act here. Never ask the owner to attend a separate
+preflight call or collect versions, paths or logs.
 
 1. Read `https://financialbrain.ai/update/manifest.json` before downloading,
    changing local state, or asking for credentials. If it is unavailable or
@@ -481,21 +479,22 @@ other homework.
    exact installed CLI's help. Stop if they disagree. Do not substitute
    `/install`, a field-test-only page, a cached package, or a different GitHub
    release.
+   On Windows, follow the update page's Windows step: stage its reviewed helper
+   and sibling C# file from the verified archive in an ordinary user folder,
+   then run its command. On a stop, preserve the checkpoint; report the support code here.
 3. The update request covers ordinary supported discovery, package
    verification, installation, update, safe retry, and final verification.
    Keep normal assistant, operating-system, and provider controls enabled. Give
    the owner one small action only when identity, sign-in, a required approval,
    a consequential choice, or a physical gesture actually needs them.
-   On Windows, the reviewed update opens its own separate Financial Brain
-   sign-in window when saved Cloudflare access expires. Tell the owner to sign
-   in there; keep the same background update running. The window handles only
-   protected credential storage and the package-pinned browser sign-in. Its
-   output and sign-in link must stay out of the assistant's capture. The update
-   continues only after the exact saved profile, account and permissions pass
-   readback. A cancelled or failed window leaves the update incomplete and its
-   checkpoint preserved. Ask the owner only to click back into this conversation;
-   handle the supported retry or review yourself, without a command for them
-   to type. Windows token recovery remains unavailable in this release.
+   On Windows, expired Cloudflare access opens a separate Financial Brain sign-in
+   window for protected credential storage and package-pinned browser sign-in only.
+   Keep the same background update running; ask the owner to sign in there, then
+   click back here. Never capture its output or sign-in link. Continue only after
+   exact saved profile, account and permission readback passes. Cancellation or
+   failure leaves the update incomplete with its checkpoint preserved. Handle
+   supported retry or review yourself; give the owner no command to type.
+   Windows token recovery remains unavailable.
    On Mac or Linux, if the released CLI reports that Cloudflare sign-in is needed, use its
    documented package-pinned browser-login command in the ordinary owner
    terminal, preserving any account or isolated-profile options. Obtain that
@@ -518,8 +517,8 @@ other homework.
    coordinator and has no update step. Never restart setup, restore a bookmark
    first, clear paused mode manually, accept checksum drift, or improvise a
    rollback.
-6. Start `brain update` as a background task, then read its output every few
-   minutes until it finishes. Tell the owner: "The update is running. On a
+6. Run the Windows helper or the macOS/Linux update in the background, then
+   read its output every few minutes until it finishes. Tell the owner: "The update is running. On a
    large Brain it can take a while; I'll keep an eye on it here. Please keep
    this window open." Stay through documented waits and safe retries. The
    safety wait can take twenty minutes with unchanged counts. Before the

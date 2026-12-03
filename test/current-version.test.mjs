@@ -88,7 +88,7 @@ const followingChangelogControl = [
 ].join("\n");
 
 assert.match(version, /^\d+\.\d+\.\d+$/, "package version must be a stable semantic version");
-assert.equal(version, "0.4.37", "the integrated candidate must use its own release identity");
+assert.equal(version, "0.4.39", "the integrated candidate must use its own release identity");
 assert.equal(packageLock.version, version, "package-lock top-level version drifted");
 assert.equal(packageLock.packages?.[""]?.version, version, "package-lock root package version drifted");
 assert.equal(manifestTemplate.brain?.version, version, "manifest template version drifted");
@@ -103,7 +103,7 @@ assert.equal(LOCKED_WRANGLER_LOCK_ROOT_VERSION, version,
 // matches the package, so it is pinned here with everything else.
 const workerVersion = read("worker/src/lib/version.js").match(/WORKER_VERSION = "([^"]+)"/)?.[1];
 assert.equal(workerVersion, version, "worker source version drifted from the package");
-assert.match(changelog, new RegExp(`^## ${escapedVersion} \\(2026-12-01\\)$`, "m"),
+assert.match(changelog, new RegExp(`^## ${escapedVersion} \\(2026-12-02\\)$`, "m"),
   "changelog has no dated current-version heading");
 assert.match(currentEvidencePlan, new RegExp(`^# v${escapedVersion} candidate release evidence plan$`, "m"),
   "current candidate has no version-matched evidence plan");
@@ -245,12 +245,14 @@ function assertInstallGuidance(document) {
     "the README must direct installation to the approved guide");
   assert.doesNotMatch(document, /(?:npm(?:\.cmd)?\s+install\b|releases\/download\/)/,
     "the install section must not supply a standalone bootstrap or release URL");
-  assert.match(document, /native package-identity\s+check and tiny LOCALAPPDATA physical-path probe before any install or update\s+command runs/,
+  assert.match(document, /native package-identity\s+check and tiny LOCALAPPDATA physical-path probe before\s+the install command runs/,
     "Windows requires both native identity and physical-path proof before commands");
-  assert.match(document, /If the window is packaged, redirected\s+or cannot be verified, stop before installing anything/,
+  assert.match(document, /If the window is packaged, redirected or cannot\s+be verified, stop before installing anything/,
     "unverified Windows contexts must stop");
-  assert.match(document, /Do not use Run as administrator or bypass Windows\s+security controls\. Preserve any partial-install checkpoint for review/,
-    "fallback must preserve Windows security and partial-install evidence");
+  assert.match(document, /Do not use Run as administrator\s+or bypass Windows security controls\. Preserve any partial-install checkpoint\s+for review/,
+    "guidance must preserve Windows security and partial-install evidence");
+  assert.match(document, /Claude starts from the update page's Windows step[\s\S]*?reviewed helper checks package identity and the install path before npm runs/,
+    "Claude must enter Windows updates through the reviewed helper");
 }
 assertInstallGuidance(installGuidance);
 for (const [before, after, failure] of [
@@ -293,7 +295,7 @@ const currentNotesOnly = await whatsnewStatusOutput(async () => ({
   status: "up_to_date", latest_version: version,
 }), { full: true });
 assert.match(currentNotesOnly, new RegExp(`## ${escapedVersion} \\(\\d{4}-\\d{2}-\\d{2}\\)`, "u"));
-assert.match(currentNotesOnly, /Every source gets its turn in the daily refresh/iu);
+assert.match(currentNotesOnly, /Windows help keeps existing Brain folders writable/iu);
 assert.doesNotMatch(currentNotesOnly, /## 0\.4\.9/u,
   "whatsnew must not repeat the already delivered 0.4.9 notes in the current entry");
 assert.doesNotMatch(currentNotesOnly, /## 0\.4\.6/u,
@@ -301,6 +303,7 @@ assert.doesNotMatch(currentNotesOnly, /## 0\.4\.6/u,
 const allNotes = await whatsnewStatusOutput(async () => ({
   status: "up_to_date", latest_version: version,
 }), { full: true, all: true });
+assert.match(allNotes, /Every source gets its turn in the daily refresh/iu, "the previous release notes remain available with --all");
 assert.match(allNotes, /## 0\.4\.6/u, "whatsnew --all must retain the full history");
 
 let checkedInstalledVersion = null;

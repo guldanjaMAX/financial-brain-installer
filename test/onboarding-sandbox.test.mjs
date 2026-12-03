@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -51,17 +52,17 @@ function plantedEnvironment() {
   };
 }
 
-function assertCredentialFree(environment, { fixturePort = null, npm = false } = {}) {
+function assertCredentialFree(environment, { fixturePort = null, npm = false, browser = false } = {}) {
   assert.equal(JSON.stringify(environment).includes(SENTINEL), false);
   for (const name of [
     "ADMIN_KEY", "CLOUDFLARE_API_TOKEN", "GOOGLE_CLIENT_SECRET", "ANTHROPIC_API_KEY",
     "NODE_AUTH_TOKEN", "NPM_TOKEN", "npm_config__authToken", "npm_config_registry",
     "VITE_PRIVATE_TOKEN", "VITE_ADMIN_KEY",
   ]) assert.equal(environment[name], undefined, `${name} reached a child`);
-  assert.equal(environment.PATH, "/safe/bin");
+  assert.equal(environment.PATH, browser ? undefined : "/safe/bin");
   assert.equal(environment.SystemRoot, "C:\\Windows");
   assert.equal(environment.TEMP, "C:\\safe-temp");
-  assert.equal(environment.HOME, "/safe/home");
+  assert.equal(environment.HOME, browser ? undefined : "/safe/home");
   assert.equal(environment.LOCALAPPDATA, "C:\\Users\\Safe\\AppData\\Local");
   if (fixturePort !== null) assert.equal(environment.BRAIN_VISUAL_PORT, String(fixturePort));
   else assert.equal(environment.BRAIN_VISUAL_PORT, undefined);
@@ -215,7 +216,7 @@ test("the rehearsal launches Vite through Node instead of a platform shell shim"
   }
 });
 
-test("npm, the fixture, and browser launch each receive only their explicit safe environment", () => {
+test("npm, the fixture, and browser launch each receive only their explicit safe environment", async () => {
   const root = mkdtempSync(join(tmpdir(), "brain-onboarding-sandbox-env-"));
   const npmCli = join(root, "npm-cli.js");
   mkdirSync(join(root, "frontend"), { recursive: true });
@@ -253,17 +254,24 @@ test("npm, the fixture, and browser launch each receive only their explicit safe
     assertCredentialFree(fixtureCall.options.env, { fixturePort: 43117 });
 
     let browserCall;
-    openBrowser("http://127.0.0.1:43116/", {
+    const url = "http://127.0.0.1:43116/?a=1&b=2";
+    const opened = await openBrowser(url, {
       environment: plantedEnvironment(),
       platform: "win32",
       spawnChild: (command, args, options) => {
         browserCall = { command, args, options };
-        return { unref() {} };
+        const child = new EventEmitter();
+        child.unref = () => {};
+        child.stdin = new EventEmitter();
+        child.stdin.end = value => { browserCall.input = value; queueMicrotask(() => child.emit("exit", 0)); };
+        return child;
       },
     });
-    assert.equal(browserCall.command, "cmd");
-    assert.deepEqual(browserCall.args, ["/c", "start", "", "http://127.0.0.1:43116/"]);
-    assertCredentialFree(browserCall.options.env);
+    assert.equal(opened, true);
+    assert.equal(browserCall.command, "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe");
+    assert.equal(browserCall.input, url);
+    assert.equal(browserCall.options.shell, false);
+    assertCredentialFree(browserCall.options.env, { browser: true });
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

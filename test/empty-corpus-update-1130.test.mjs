@@ -330,12 +330,11 @@ test("populated update losing all documents fails and retry preserves that evide
   assert.ok(f.transaction(), "retry cannot rebaseline known document loss as a new empty install");
 });
 
-test("previously fenced empty update clears recovery on its next healthy update", async t => {
+test("a failed acceptance on an empty update completes local recovery, then a healthy retry admits ingest", async t => {
   const f = fixture(t); f.reject(true);
   await assert.rejects(f.run(), /acceptance/iu);
   assert.ok(f.events.includes("acceptance"), "failed attempt reached the acceptance decision");
-  assert.ok(f.transaction());
-  await assert.rejects(f.ingest(), error => error.code === "brain_lifecycle_recovery_required");
+  assert.equal(f.transaction(), null, "a non-corpus acceptance failure cannot abandon the local completion (0.4.39)");
   f.reject(false);
   await f.run();
   assert.equal(f.transaction(), null);
