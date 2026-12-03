@@ -1,8 +1,21 @@
 # Windows PowerShell 5.1. Visual entrypoint; all engine decisions remain in the pinned source.
-[CmdletBinding()]param([switch]$FunctionsOnly)
+[CmdletBinding()]param([switch]$FunctionsOnly,[switch]$PrepareRuntimeOnly)
 Set-StrictMode -Version 2.0
 $ErrorActionPreference='Stop'
 $engine=Join-Path $PSScriptRoot 'engine\setup.ps1'
+if ($PrepareRuntimeOnly) {
+    try {
+        . $engine -FunctionsOnly
+        Assert-Platform; Assert-SetupPins; Refresh-Path
+        # The background entry has no visual lease and cannot approve anything.
+        $env:BRAIN_SETUP_SESSION=$null
+        $null=[Reflection.Assembly]::LoadFrom((Join-Path $PSScriptRoot 'VisualHost.dll'))
+        . (Join-Path $PSScriptRoot 'visual-bridge.ps1')
+        function Assert-LocalPath([string]$Path) { Assert-PlainPath $Path; return [IO.Path]::GetFullPath($Path) }
+        Invoke-VisualRuntimePreparation
+        exit 0
+    } catch { exit 1 }
+}
 if ($FunctionsOnly) { . $engine -FunctionsOnly; return }
 if (-not $env:BRAIN_SETUP_SESSION) { & $engine; exit $LASTEXITCODE }
 . (Join-Path $PSScriptRoot 'visual-bridge.ps1')

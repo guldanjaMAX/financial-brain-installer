@@ -2,7 +2,7 @@
   "schema": 1,
   "files": {
     "setup.ps1": {
-      "sha256": "0862bf9bd8f122dc5d24a42e09ceebfb161af8e47ac7da4edf45e98470fd5bdc",
+      "sha256": "422b3e4e91cca182b9996627538b4b0771b29a726a71404dd56d9120a856fcf7",
       "hooks": [
         {
           "id": "claude-status",
@@ -61,13 +61,6 @@
           "count": 1
         },
         {
-          "id": "blocked-tool-git",
-          "kind": "forward",
-          "anchor": "    $null=& $Path --version 2>$null",
-          "code": "    try {\n    $null=& $Path --version 2>$null\n    } catch { Stop-VisualBlockedTool 'git' $Path $_; throw }",
-          "count": 1
-        },
-        {
           "id": "storage-work-base",
           "kind": "forward",
           "anchor": "        $null=New-Item -ItemType Directory -Path $base -Force",
@@ -101,11 +94,18 @@
           "anchor": "    $null=New-Item -ItemType Directory -Path $root -Force",
           "code": "    try {\n    $null=New-Item -ItemType Directory -Path $root -Force\n    } catch { Stop-VisualWriteFailure $root $_; throw }",
           "count": 1
+        },
+        {
+          "id": "runtime-node-ready",
+          "kind": "before",
+          "anchor": "    Use-ExistingGit",
+          "code": "    Signal-VisualRuntimeNodeReady",
+          "count": 1
         }
       ]
     },
     "start.ps1": {
-      "sha256": "d3c1483c0e398aa93960e4b7bf5bc36154b8f1487dfc5da56f89cb809519cad6",
+      "sha256": "7812c05202e0285630c603947f2e916b32e42dde906b3abf258c013a23de0834",
       "hooks": [
         {
           "id": "resume-passkey-after-creation",
@@ -163,8 +163,7 @@
           "code": "    try {\n        [IO.File]::WriteAllText((Join-Path $script:Run 'SETUP-OWNED.txt'),'Financial Brain Setup 0.4.36',[Text.UTF8Encoding]::new($false))\n    } catch { Stop-VisualWriteFailure $script:Run $_; throw }",
           "count": 1
         }
-      ],
-      "legacySha256": "126a05a893bd54c3c2f58893df6f5d627a339b7d0f7245ceed672f48ca4d89a0"
+      ]
     },
     "steps.ps1": {
       "sha256": "ffd3c05ba55400c53bcc17d2126d865f69cfd56483d5693daa6903c2e4c6ffc1",

@@ -9,7 +9,7 @@ using System.Security.Principal;
 internal sealed class SetupOnboarding
 {
     private static readonly Dictionary<string, string> Text = new Dictionary<string, string>(StringComparer.Ordinal) {
-        { "welcome", "Install Node, Git and Claude Code and prepare the local skill, startup settings and PATH for a new Financial Brain." },
+        { "welcome", "Install Node and Claude Code and prepare the local skill, startup settings and PATH for a new Financial Brain." },
         { "choices", "Use these names, scanned PDF and folder choices, and install local guides for Setup." },
         { "cost", "Cloudflare Workers Paid is required. Scanned PDFs and Claude by Anthropic can add usage charges." },
         { "smoke", "Add one public test note to check your Brain. This uses a small amount of your plan's allowance." },
@@ -29,6 +29,7 @@ internal sealed class SetupOnboarding
     internal bool RetryWarning { get; private set; }
     internal bool ChoiceSaveFailed { get; private set; }
     internal bool Approved { get; private set; }
+    internal bool Welcomed { get { return welcomed && !stopped; } }
     internal bool Stopped { get { return stopped; } }
     internal int NextSequence { get { return sequence; } }
     internal int Revision { get { return revision; } }

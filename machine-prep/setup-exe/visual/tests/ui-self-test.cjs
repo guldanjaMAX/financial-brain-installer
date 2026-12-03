@@ -64,7 +64,8 @@ test('unknown envelope fields cannot carry private text', () => {
 });
 test('visual consent binds preparation scope and separates proof-dependent trust', () => {
  const source=fs.readFileSync(path.join(root,'source/setup-exe/SetupOnboarding.cs'),'utf8');
- for(const word of ['Node','Git','Claude Code','local skill','startup settings','PATH']) assert.ok(source.includes(word),word);
+ for(const word of ['Node','Claude Code','local skill','startup settings','PATH']) assert.ok(source.includes(word),word);
+ assert.doesNotMatch(source,/Install Node, Git/);
  assert.match(source,/publisherVerified = false, insuranceVerified = false/);
  assert.equal(flow.solo['setup.welcome'].actions.approve,'Set up my Brain');
 });

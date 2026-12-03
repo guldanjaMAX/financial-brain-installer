@@ -1125,6 +1125,30 @@
     {
       "source": "machine-prep/setup-exe/visual/source/setup-exe/testmode-product.diff",
       "destination": "machine-prep/setup-exe/visual/source/setup-exe/testmode-product.diff"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/speedf3-self-test.cjs",
+      "destination": "machine-prep/setup-exe/visual/tests/speedf3-self-test.cjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/speedf3-native-self-test.ps1",
+      "destination": "machine-prep/setup-exe/visual/tests/speedf3-native-self-test.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/speedf4-self-test.cjs",
+      "destination": "machine-prep/setup-exe/visual/tests/speedf4-self-test.cjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/speedf4-native-self-test.ps1",
+      "destination": "machine-prep/setup-exe/visual/tests/speedf4-native-self-test.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/onewin18u-self-test.cjs",
+      "destination": "machine-prep/setup-exe/visual/tests/onewin18u-self-test.cjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/onewin18u-git-native-self-test.ps1",
+      "destination": "machine-prep/setup-exe/visual/tests/onewin18u-git-native-self-test.ps1"
     }
   ]
 }

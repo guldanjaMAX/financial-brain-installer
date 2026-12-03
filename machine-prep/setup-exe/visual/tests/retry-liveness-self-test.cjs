@@ -95,7 +95,7 @@ test('engine exit evidence covers the owned process tree without terminating it'
   const adapter = read('SetupClaudeProcess.cs');
   const helper = adapter.slice(adapter.indexOf('internal sealed class ClaudePreparation'), adapter.indexOf('public static class SetupClaudeProcess'));
   assert.match(helper, /KillOwnedProcessesOnClose = true/);
-  assert.equal((adapter.match(/KillOwnedProcessesOnClose = true/g) || []).length, 2, 'exactly early Claude and disposable Wrangler opt in');
+  assert.equal((adapter.match(/KillOwnedProcessesOnClose = true/g) || []).length, 3, 'exactly early Claude, approved speculative runtime and disposable Wrangler opt in');
   assert.match(method(adapter, 'WarmWranglerCache'), /KillOwnedProcessesOnClose = true/);
   assert.match(source, /exitVerified = wait == 0/);
 });

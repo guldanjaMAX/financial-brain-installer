@@ -77,9 +77,9 @@ Check ($fixed.code -eq 0 -and $fixed.error -ceq '' -and ($fixed.lines -join '|')
 Copy-Item (Join-Path $source 'engine-hooks.json') (Join-Path $env:BRAIN_SETUP_SESSION 'engine-hooks.json') -Force
 $plan=Get-Content (Join-Path $source 'engine-hooks.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 $cases=@(
-    @{name='start.ps1';path=(Join-Path $Kit 'start.ps1');lines=@(1002,1011,1029,1148,1154)},
+    @{name='start.ps1';path=(Join-Path $Kit 'start.ps1');lines=@(995,1004,1022,1141,1147)},
     @{name='steps.ps1';path=(Join-Path $Kit 'steps.ps1');lines=@(1573,1577)},
-    @{name='setup.ps1';path=(Join-Path $source 'engine/setup.ps1');lines=@(695,699,702,706)}
+    @{name='setup.ps1';path=(Join-Path $source 'engine/setup.ps1');lines=@(706,710,713,717)}
 )
 $sites=0
 foreach ($case in $cases) {

@@ -223,10 +223,10 @@ Case 'welcome standalone asks once' {
     } finally { $env:BRAIN_SETUP_SESSION=$source }
     Check ($script:typed -eq 0 -and $script:native -eq 1 -and $script:handoffs -eq 1)
 }
-foreach ($tool in @('node','git')) {
+foreach ($tool in @('node')) {
     Case "$tool visual readiness grants one approval" {
         Reset $true
-        if ($tool -ceq 'node') { $null=Install-Node 6>$null } else { Install-Git 6>$null }
+        $null=Install-Node 6>$null
         Check ($script:typed -eq 1 -and $script:native -eq 0 -and $script:launches -eq 1)
         Check ($script:lastKey -ceq 'windows.ready' -and $script:lastContext.tool -ceq $tool)
     }
@@ -234,7 +234,7 @@ foreach ($tool in @('node','git')) {
         Reset $false
         $script:Next=''
         Expect-Stop {
-            if ($tool -ceq 'node') { Install-Node 6>$null } else { Install-Git 6>$null }
+            Install-Node 6>$null
         } 'WINDOWS_NOT_READY'
         Check ($script:typed -eq 1 -and $script:native -eq 0 -and $script:launches -eq 0 -and $script:Next)
     }
@@ -249,7 +249,7 @@ foreach ($tool in @('node','git')) {
             function Get-WorkFolder { $Output }
             function Assert-PlainPath { }
             function Refresh-Path { }
-            if ($tool -ceq 'node') { $null=Install-Node 6>$null } else { Install-Git 6>$null }
+            $null=Install-Node 6>$null
         } } finally { $env:BRAIN_SETUP_SESSION=$source }
         Check ($script:typed -eq 0 -and $script:native -eq 1 -and $script:launches -eq 1 -and $script:downloads -eq 1)
     }

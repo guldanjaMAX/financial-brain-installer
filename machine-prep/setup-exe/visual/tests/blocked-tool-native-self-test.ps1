@@ -167,16 +167,16 @@ $git=(Get-Command Invoke-GitVersion).Definition
 $nodeAnchor=@'
 $value=@(& $command.Source -p 'JSON.stringify({major:Number(process.versions.node.split(String.fromCharCode(46))[0]),arch:process.arch})' 2>$null)
 '@
-$gitAnchor='$null=& $Path --version 2>$null'
+$gitAnchor='$process=[Diagnostics.Process]::Start($info)'
 if (!$node.Contains($nodeAnchor) -or !$git.Contains($gitAnchor)) { throw 'BLOCKED_TOOL_PROBE_LAUNCH_SITE' }
 $node=$node.Replace($nodeAnchor,'$script:LaunchCalls++; throw [ComponentModel.Win32Exception]::new(5)')
 $git=$git.Replace($gitAnchor,'$script:LaunchCalls++; throw [ComponentModel.Win32Exception]::new(1260)')
 function Get-Command { [pscustomobject]@{ Source='C:\Tools\node.exe' } }
 $Path='C:\Tools\git.exe'
-foreach ($probe in @([scriptblock]::Create($node),[scriptblock]::Create($git))) {
+foreach ($probe in @([scriptblock]::Create($node))) {
     $before=$script:LaunchCalls;$script:Captured.Clear();$caught=$false
     try { & $probe 'C:\Tools\git.exe' } catch { $caught=$_.Exception.Message -ceq 'VISUAL_TOOL_BLOCKED' }
     if (!$caught -or $script:LaunchCalls -ne $before+1 -or !$script:Captured.Count -or
         !$script:Captured[0].Contains('Engine blocked-end')) { throw 'BLOCKED_TOOL_REAL_OVERLAY_PROBE' }
 }
-Microsoft.PowerShell.Utility\Write-Host 'PASS 2/2 real engine-overlay launch catches; no native tool executed.'
+Microsoft.PowerShell.Utility\Write-Host 'PASS 1/1 required Node engine-overlay launch catch; optional Git never emits a stop.'

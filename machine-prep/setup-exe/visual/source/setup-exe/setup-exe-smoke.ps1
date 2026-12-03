@@ -85,7 +85,7 @@ try {
     $reviewText = [IO.File]::ReadAllText($SmokeSource).Replace("`r`n", "`n")
     $reviewSha = [Security.Cryptography.SHA256]::Create()
     try { $reviewHash = ([BitConverter]::ToString($reviewSha.ComputeHash([Text.Encoding]::UTF8.GetBytes($reviewText)))).Replace('-', '').ToLowerInvariant() } finally { $reviewSha.Dispose() }
-    Assert-Smoke ($reviewHash -ceq '0862bf9bd8f122dc5d24a42e09ceebfb161af8e47ac7da4edf45e98470fd5bdc') 'SMOKE_REVIEWED_SOURCE_HASH'
+    Assert-Smoke ($reviewHash -ceq '422b3e4e91cca182b9996627538b4b0771b29a726a71404dd56d9120a856fcf7') 'SMOKE_REVIEWED_SOURCE_HASH'
     . $SmokeSource -FunctionsOnly
     Assert-SetupPins
     $SmokeExpectedFiles = @($script:BundleFiles)
@@ -183,17 +183,10 @@ Invoke-SmokeStage 'node' @('fresh-tools') {
 
 Invoke-SmokeStage 'git' @('node') {
     Set-SmokePath -Node
-    Assert-Smoke (-not (Test-Git)) 'SMOKE_GIT_DECISION'
-    Install-Git
-    Assert-Smoke ((Get-Item -LiteralPath (Join-Path $script:Work 'git.exe')).Length -gt 0) 'SMOKE_GIT_INSTALL_NOT_REACHED'
-    $found = @((Join-Path $env:LOCALAPPDATA 'Programs\Git\cmd\git.exe'), (Join-Path $env:ProgramFiles 'Git\cmd\git.exe') | Where-Object { Test-Path -LiteralPath $_ })
-    Write-SmokeLog ('EVIDENCE git.exe after install: ' + (($found | ForEach-Object { $_.Replace($env:LOCALAPPDATA,'LOCALAPPDATA').Replace($env:ProgramFiles,'ProgramFiles') }) -join ', '))
-    Set-SmokePath -Node -Git
-    $command = Get-Command git.exe -CommandType Application
-    Assert-Smoke ($command.Source -ieq $SmokeGit -and (Test-Git)) 'SMOKE_GIT_LOCATION'
-    $version = @(& $SmokeGit --version 2>$null); Assert-SmokeNative 'SMOKE_GIT_VERSION_EXIT'
-    Assert-Smoke ($version.Count -eq 1 -and $version[0] -ceq 'git version 2.56.1.windows.1') 'SMOKE_GIT_VERSION'
-    Write-SmokeLog 'EVIDENCE new per-user Git=2.56.1.windows.1 location=LOCALAPPDATA/Programs/Git/cmd'
+    Assert-Smoke (-not (Test-Git)) 'SMOKE_GIT_ABSENCE_DECISION'
+    Use-ExistingGit
+    Assert-Smoke (-not (Test-Git) -and -not (Test-Path -LiteralPath (Join-Path $script:Work 'git.exe'))) 'SMOKE_GIT_NEVER_INSTALLED'
+    Write-SmokeLog 'EVIDENCE optional Git absent before and after real reuse decision; no installer downloaded'
 }
 
 Invoke-SmokeStage 'claude' @('git') {
@@ -235,7 +228,7 @@ $watch = [Diagnostics.Stopwatch]::StartNew()
 if ($SmokeResults['kit']) {
     try {
         $start = Join-Path $SmokeKit 'start.ps1'
-        Assert-Smoke ((Get-FileHash -LiteralPath $start -Algorithm SHA256).Hash.ToLowerInvariant() -ceq 'd3c1483c0e398aa93960e4b7bf5bc36154b8f1487dfc5da56f89cb809519cad6') 'SMOKE_START_REVIEWED_HASH'
+        Assert-Smoke ((Get-FileHash -LiteralPath $start -Algorithm SHA256).Hash.ToLowerInvariant() -ceq '7812c05202e0285630c603947f2e916b32e42dde906b3abf258c013a23de0834') 'SMOKE_START_REVIEWED_HASH'
         . $start -FunctionsOnly
         Write-SmokeResult 'start-functions' $true $watch 'OK'
     } catch { Write-SmokeResult 'start-functions' $false $watch 'SMOKE_START_FUNCTIONS' }
@@ -256,14 +249,14 @@ Invoke-SmokeStage 'computer-checks' @('file-checksums') {
     $facts = [pscustomobject]@{
         WindowsMajor = [int](([string]$os.Version).Split('.')[0])
         X64 = [IntPtr]::Size -eq 8 -and $processors.Count -gt 0 -and @($processors | Where-Object { $_.Architecture -ne 9 }).Count -eq 0
-        Elevated = $elevated; NodeReady = (Get-NodeState).Ready; GitReady = (Test-Git)
+        Elevated = $elevated; NodeReady = (Get-NodeState).Ready
         FreeBytes = $(if ($drive.IsReady) { $drive.AvailableFreeSpace } else { 0 })
     }
     $assessment = Test-SystemFacts $facts
-    Assert-Smoke ($assessment.Reached.Count -eq 6) 'SMOKE_COMPUTER_DECISION_NOT_REACHED'
+    Assert-Smoke ($assessment.Reached.Count -eq 5) 'SMOKE_COMPUTER_DECISION_NOT_REACHED'
     $unexpected = @($assessment.Issues | Where-Object { $_.Id -cne 'elevated' })
     Assert-Smoke ($unexpected.Count -eq 0 -and $assessment.Ready -eq (-not $elevated) -and $assessment.Issues.Count -eq [int]$elevated) 'SMOKE_COMPUTER_FACTS'
-    Write-SmokeLog ('EVIDENCE computer checks reached=6 elevated=' + $elevated + ' actual_ready=' + $assessment.Ready + '; no elevated fact was changed')
+    Write-SmokeLog ('EVIDENCE computer checks reached=5 elevated=' + $elevated + ' actual_ready=' + $assessment.Ready + '; no elevated fact was changed')
     # Positive control and reached negative decision for the shipped pure function.
     $control = $facts.PSObject.Copy(); $control.Elevated = $false
     Assert-Smoke (Test-SystemFacts $control).Ready 'SMOKE_COMPUTER_GREEN_CONTROL'

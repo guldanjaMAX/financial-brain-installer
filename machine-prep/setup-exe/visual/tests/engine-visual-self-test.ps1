@@ -10,6 +10,12 @@ $env:HOME=Join-Path $Root ('home-engine-gate-'+[Guid]::NewGuid().ToString('N'))
 $null=New-Item -ItemType Directory -Path $env:HOME
 $env:USERPROFILE=$env:HOME; $env:LOCALAPPDATA=$env:HOME; $env:APPDATA=$env:HOME
 $env:TEMP=$env:HOME; $env:TMP=$env:HOME; $env:BRAIN_NO_WRANGLER_LOGIN='1'
+& (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $Root 'tests/speedf3-native-self-test.ps1') -Root $Root -Output (Join-Path $Root ('home-speedf3-'+[Guid]::NewGuid().ToString('N')))
+if ($LASTEXITCODE -ne 0) { throw 'SPEEDF3_NATIVE_SUITE_FAILED' }
+& (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $Root 'tests/speedf4-native-self-test.ps1') -Root $Root -Kit (Join-Path $Root 'tests/fixtures/engine') -Output (Join-Path $Root ('home-speedf4-'+[Guid]::NewGuid().ToString('N')))
+if ($LASTEXITCODE -ne 0) { throw 'SPEEDF4_NATIVE_SUITE_FAILED' }
+& (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $Root 'tests/onewin18u-git-native-self-test.ps1') -Root $Root -Output (Join-Path $Root ('home-onewin18u-git-'+[Guid]::NewGuid().ToString('N')))
+if ($LASTEXITCODE -ne 0) { throw 'ONEWIN18U_GIT_NATIVE_SUITE_FAILED' }
 # Finished-page regressions use isolated HOME and an inert native browser adapter.
 & (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $Root 'tests/finishpolish1202-self-test.ps1') -Root $Root -Output (Join-Path $Root ('home-finishpolish1202-'+[Guid]::NewGuid().ToString('N')))
 if ($LASTEXITCODE -ne 0) { throw 'FINISHPOLISH_SUITE_FAILED' }

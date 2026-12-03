@@ -5,7 +5,6 @@ Start at financialbrain.ai/install; allow about 2 hours, plus any account waits.
 | Input | Current identity | Remaining host proof |
 | --- | --- | --- |
 | Node x64 MSI | 24.22.3; SHA-256 4a1ab5bdec5434bae58efae6c3e5077a011f6f1e76d2b47b7b10af043f7db545 | Fresh standard-user Ready and Windows approval/reboot behavior |
-| Git x64 installer | 2.56.1; SHA-256 c330c72e10b408cc39994bfefdb63542b0d93d21699325c3e0bd874af8a5a559 | Explicit per-user directory; no unexpected elevation; both discovery locations |
 | Claude bootstrap | Official vendor-current native installer | Verify vendor documentation and native model/default-permission support on the host |
 | Client ZIP | financial-brain-0.4.36-ddb26002501832af.zip; 8537688 bytes; SHA-256 ddb26002501832af99438a212586c93143f894a2ef0f6bf8ca1a3f3db7a00445 | Native fetch/readback and owner release decision |
 | Setup executable | Not built or signed in this lane | Compile exact reviewed resource, sign, inspect publisher/signature, record new hash and bytes |

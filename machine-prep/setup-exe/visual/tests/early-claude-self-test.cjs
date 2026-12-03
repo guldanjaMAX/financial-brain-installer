@@ -43,7 +43,7 @@ test('join, recheck and serial fallback precede sign-in; text and embedded engin
   const engine = read('source/setup-exe/engine/setup.ps1');
   const invoke = engine.slice(engine.indexOf('function Invoke-Setup {'), engine.indexOf('function Get-HelpNoteFolders'));
   assert.ok(invoke.indexOf("Write-Step 3 'claude'") >= 0, 'reached real Claude step');
-  assert.match(invoke, /Ensure-ClaudeInstalled\s+Ensure-ClaudeSignedIn \(Find-Claude\)/);
+  assert.match(invoke, /Ensure-ClaudeInstalled\s+Add-ClaudeUserPath\s+Ensure-ClaudeSignedIn \(Find-Claude\)/);
   const ensure = engine.slice(engine.indexOf('function Ensure-ClaudeInstalled'), engine.indexOf('function Assert-ClientTree'));
   assert.match(ensure, /WaitOne\(\)/);
   assert.match(ensure, /AbandonedMutexException/);

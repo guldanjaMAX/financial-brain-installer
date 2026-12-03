@@ -45,7 +45,8 @@ Case 'present tools skip; green bundle handoff reached' {
 Case 'all missing tools install, recheck and hand off' {
     $script:Calls.Clear(); $script:Node=@{Present=$false;Ready=$false;Major=0;Arch=''}; $script:Git=$false; $script:Claude=$false
     Invoke-Setup
-    foreach ($call in @('platform','node-install','git-install','claude-install','bundle','number-one')) { Assert-True ($script:Calls.Contains($call)) ('missing call: '+$call) }
+    foreach ($call in @('platform','node-install','claude-install','bundle','number-one')) { Assert-True ($script:Calls.Contains($call)) ('missing call: '+$call) }
+    Assert-True ($script:Calls.Contains('git-check') -and -not $script:Calls.Contains('git-install')) 'optional Git decision must not install'
     Assert-True (@($script:Calls | Where-Object { $_ -eq 'node-check' }).Count -eq 2) 'no installed-node recheck'
     Assert-True ($script:Calls.IndexOf('claude-install') -lt $script:Calls.IndexOf('auth-status') -and
         $script:Calls.IndexOf('auth-status') -lt $script:Calls.IndexOf('bundle')) 'installed Claude must sign in before handoff'
@@ -157,28 +158,11 @@ Case 'Node Ready No reaches decision and never starts MSI' {
     Assert-True ($caught -and ($script:Events -join ',') -ceq 'verified-download,ready-decision' -and
         $script:Processes.Count -eq 0) 'Node No did not stop before MSI'
 }
-Case 'Git explicit user directory runs without elevation or ready box' {
-    Reset-Native; Install-Git
-    Assert-True ($script:Processes.Count -eq 1 -and $script:Processes[0].SameWindow -and
-        -not $script:Processes[0].Verb -and -not $script:Events.Contains('ready-decision') -and
-        $script:Processes[0].Args -ceq ('/CURRENTUSER /DIR="'+(Join-Path $env:LOCALAPPDATA 'Programs\Git')+'" /VERYSILENT /NORESTART /SP- /NOICONS /COMPONENTS=')) 'Git user target changed'
-}
-Case 'Git error 740 then Ready Yes elevates the same command' {
-    Reset-Native; $script:ElevationRequired=$true; Install-Git
-    Assert-True (($script:Events -join ',') -ceq 'verified-download,start-attempt,ready-decision,start-attempt,refresh' -and
-        $script:Processes.Count -eq 1 -and $script:Processes[0].Verb -ceq 'RunAs') 'Git elevation not gated'
-}
-Case 'Git error 740 then Ready No never launches installer' {
-    Reset-Native; $script:ElevationRequired=$true; $script:AllowReady=$false; $caught=$false
-    try { Install-Git } catch { $caught=$_.Exception.Message -ceq 'WINDOWS_NOT_READY' }
-    Assert-True ($caught -and ($script:Events -join ',') -ceq 'verified-download,start-attempt,ready-decision' -and
-        $script:Processes.Count -eq 0) 'Git No reached elevated process'
-}
-Case 'Git other start failure never requests elevation' {
-    Reset-Native; $script:StartError=5; $caught=$false
-    try { Install-Git } catch { $caught=$true }
-    Assert-True ($caught -and $script:Events.Contains('start-attempt') -and
-        -not $script:Events.Contains('ready-decision') -and $script:Processes.Count -eq 0) 'Git failure retried with elevation'
+# Git installation cases are replaced by reached optional-reuse cases above.
+Case 'Git installer is absent from the real engine' {
+    $engineText=Get-Content -LiteralPath (Join-Path $PSScriptRoot 'setup.ps1') -Raw
+    Assert-True ($engineText.Contains('function Use-ExistingGit') -and
+        -not $engineText.Contains('function Install-Git') -and -not $engineText.Contains('$script:GitUrl')) 'Git download/install remained reachable'
 }
 Case 'same console number-one handoff carries consent and waits' {
     Reset-Native; Open-NumberOne $PSScriptRoot

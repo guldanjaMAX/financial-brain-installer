@@ -24,6 +24,7 @@ internal sealed class EngineLaunch
     internal Action TerminalLost;
     // The early installer must prove that every child exited before serial fallback.
     internal bool RetainOwnedProcessExitProof;
+    internal bool BelowNormalPriority;
 }
 
 internal sealed class EngineTerminal
@@ -258,6 +259,10 @@ internal sealed class EngineSession
                 if (killOwnedProcessesOnClose) {
                     var limits = new JobLimits();
                     limits.Basic.LimitFlags = JobObjectLimitKillOnJobClose;
+                    if (launch.BelowNormalPriority) {
+                        limits.Basic.LimitFlags |= 0x20; // JOB_OBJECT_LIMIT_PRIORITY_CLASS
+                        limits.Basic.PriorityClass = 0x4000; // BELOW_NORMAL_PRIORITY_CLASS
+                    }
                     Check(SetInformationJobObject(processJob, 9, ref limits, Marshal.SizeOf(typeof(JobLimits))));
                 }
                 Check(AssignProcessToJobObject(processJob, processHandle));

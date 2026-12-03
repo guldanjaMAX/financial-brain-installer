@@ -59,7 +59,7 @@ test('reviewed sources keep their byte pins and every added overlay anchor is re
       if (hook.id.startsWith('blocked-tool-')) blockedSites++;
     }
   }
-  assert.equal(blockedSites, 2, 'both real Node and Git launch sites covered');
+  assert.equal(blockedSites, 1, 'required Node launch remains covered; optional Git cannot emit a blocking stop');
 });
 test('copy control, narrow viewport and 16px floor are wired in the real native panel', () => {
   assert.ok(/Name = "RecoveryItRequest"/.test(native));

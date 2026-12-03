@@ -88,11 +88,73 @@ internal sealed class ClaudePreparation
     }
 }
 
+// Same owned-job/whole-tree join as ClaudePreparation. Completion lives in named
+// events held by this host, never a stale file from a previous Setup window.
+internal sealed class RuntimePreparation
+{
+    internal readonly string JoinName;
+    internal readonly Task<bool> Started;
+    private readonly EventWaitHandle joined, ready, stop, node;
+    private readonly TaskCompletionSource<bool> started = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    private RuntimePreparation()
+    {
+        JoinName = @"Local\FinancialBrainSetup-Runtime-" + Guid.NewGuid().ToString("N");
+        joined = new EventWaitHandle(false, EventResetMode.ManualReset, JoinName);
+        ready = new EventWaitHandle(false, EventResetMode.ManualReset, JoinName + "-ready");
+        stop = new EventWaitHandle(false, EventResetMode.ManualReset, JoinName + "-stop");
+        node = new EventWaitHandle(false, EventResetMode.ManualReset, JoinName + "-node");
+        Started = started.Task;
+    }
+
+    internal static RuntimePreparation Start(string root, CancellationToken cancellation)
+    {
+        try {
+            var preparation = new RuntimePreparation();
+            Task.Run(() => preparation.Run(root, cancellation));
+            return preparation;
+        } catch { return null; }
+    }
+
+    private async Task Run(string root, CancellationToken cancellation)
+    {
+        EngineSession session = null;
+        bool verified = false;
+        try {
+            cancellation.ThrowIfCancellationRequested();
+            string script = Path.Combine(root, "setup.ps1");
+            var environment = new Dictionary<string, string> {
+                { "BRAIN_SETUP_RUNTIME_JOIN", JoinName }, { "BRAIN_SETUP_RUNTIME_ROOT", root }
+            };
+            session = EngineSession.StartAttached(EngineSession.SystemPowerShell,
+                new[] { "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script, "-PrepareRuntimeOnly" },
+                new EngineLaunch { ScriptPath = script, WorkingDirectory = root, Environment = environment,
+                    KillOwnedProcessesOnClose = true, RetainOwnedProcessExitProof = true, BelowNormalPriority = true });
+            started.TrySetResult(true);
+            using (cancellation.Register(() => session.StopOwnedProcesses())) {
+                while (!session.HasOwnedProcessesExited) {
+                    if (stop.WaitOne(0) || (session.HasExited && session.ExitCode != 0)) session.StopOwnedProcesses();
+                    await Task.Delay(100).ConfigureAwait(false);
+                }
+                await session.DisposeAfterDrain().ConfigureAwait(false);
+                verified = !cancellation.IsCancellationRequested && !stop.WaitOne(0) && session.ExitCode == 0;
+            }
+        } catch { started.TrySetResult(false); }
+        if (session != null && !session.HasOwnedProcessesExited) {
+            session.StopOwnedProcesses();
+            while (!session.HasOwnedProcessesExited) await Task.Delay(100).ConfigureAwait(false);
+            await session.DisposeAfterDrain().ConfigureAwait(false);
+        }
+        if (verified) ready.Set();
+        joined.Set(); // Only an empty owned job can release the foreground.
+    }
+}
+
 public static class SetupClaudeProcess
 {
     // The PowerShell engine holds the only warmup job handle. If it is killed,
     // Windows stops the entire warmup tree even while the outer host is alive.
-    public static void WarmWranglerCache(string npx, int timeoutMilliseconds)
+    public static bool WarmWranglerCache(string npx, int timeoutMilliseconds)
     {
         if (!Path.IsPathRooted(npx) || !File.Exists(npx) || timeoutMilliseconds < 1)
             throw new InvalidOperationException("WARMUP_SOURCE");
@@ -102,12 +164,19 @@ public static class SetupClaudeProcess
             new EngineLaunch {
                 WorkingDirectory = Environment.CurrentDirectory,
                 Environment = new Dictionary<string, string> { { "BRAIN_SETUP_WARM_NPX", npx } },
-                KillOwnedProcessesOnClose = true
+                KillOwnedProcessesOnClose = true, RetainOwnedProcessExitProof = true
             });
-        if (!engine.DisposeAfterDrain().Wait(timeoutMilliseconds)) {
-            engine.StopAttachedProcess();
-            if (!engine.DisposeAfterDrain().Wait(5000)) throw new InvalidOperationException("WARMUP_STOP_PENDING");
+        var deadline = Stopwatch.StartNew();
+        bool timedOut = false;
+        while (!engine.HasOwnedProcessesExited) {
+            if (deadline.ElapsedMilliseconds >= timeoutMilliseconds || (engine.HasExited && engine.ExitCode != 0)) {
+                timedOut = true;
+                engine.StopOwnedProcesses();
+            }
+            Thread.Sleep(100);
         }
+        engine.DisposeAfterDrain().GetAwaiter().GetResult();
+        return !timedOut && engine.ExitCode == 0;
     }
 
     private static readonly object authGate = new object();

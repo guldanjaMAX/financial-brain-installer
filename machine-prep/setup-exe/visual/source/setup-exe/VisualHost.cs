@@ -37,6 +37,8 @@ public sealed class VisualHost : Form
     private EngineOutputTail engineOutput;
     private Task engineCycle;
     private ClaudePreparation claudePreparation;
+    private RuntimePreparation runtimePreparation;
+    private bool runtimePreparationAttempted;
     private string claudePreparationState = "running";
     private bool claudePreparationViewReady;
     private bool engineStarting, retrying;
@@ -520,12 +522,16 @@ public sealed class VisualHost : Form
                         if (accepted && reply.Action == "open" && visiblePrompt != null && visiblePrompt.Key == "passkey.start")
                             passkeyApprovalBinding = (string)reply.Frame["binding"];
                     }
-                    else if (onboarding.Submit(reply, Send)) {
-                        engineCycle = StartEngine();
-                        await engineCycle;
-                    } else if (onboarding.Stopped) {
-                        attemptStop = SetupStop.Create(reply.Frame["key"].Equals("setup.welcome") ? "welcome" : "choices", "owner-approval");
-                        Recover("owner-paused");
+                    else {
+                        bool approved = onboarding.Submit(reply, Send);
+                        if (onboarding.Welcomed) BeginRuntimePreparation();
+                        if (approved) {
+                            engineCycle = StartEngine();
+                            await engineCycle;
+                        } else if (onboarding.Stopped) {
+                            attemptStop = SetupStop.Create(reply.Frame["key"].Equals("setup.welcome") ? "welcome" : "choices", "owner-approval");
+                            Recover("owner-paused");
+                        }
                     }
                     break;
                 case "folder-select":
@@ -786,10 +792,20 @@ public sealed class VisualHost : Form
         catch (UnauthorizedAccessException) { return false; }
     }
 
+    private void BeginRuntimePreparation()
+    {
+        if (fixtureOnly || runtimePreparation != null || runtimePreparationAttempted) return;
+        runtimePreparationAttempted = true;
+        runtimePreparation = RuntimePreparation.Start(root, closed.Token);
+    }
+
     private async Task StartEngine(string reconnect = null, string reconnectOperation = null)
     {
         string script = Path.Combine(root, "setup.ps1");
         var environment = onboarding.EngineEnvironment();
+        if (runtimePreparation != null && await runtimePreparation.Started) {
+            environment["BRAIN_SETUP_RUNTIME_JOIN"] = runtimePreparation.JoinName;
+        }
         if (claudePreparation != null && await claudePreparation.Started) {
             environment["BRAIN_SETUP_CLAUDE_PREPARE"] = claudePreparation.ResultPath;
             environment["BRAIN_SETUP_CLAUDE_JOIN"] = claudePreparation.JoinName;

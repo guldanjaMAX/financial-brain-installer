@@ -99,7 +99,7 @@
       "allowedCompleted": [],
       "previewCompleted": [],
       "actor": "client",
-      "time": "About 20–40 minutes with your accounts ready",
+      "time": "About 15–30 minutes with your accounts ready",
       "next": "",
       "replacementKey": "setup.welcome"
     },
@@ -117,7 +117,7 @@
       "allowedCompleted": [],
       "previewCompleted": [],
       "actor": "setup",
-      "time": "Usually 5-40 minutes on a new PC",
+      "time": "Usually 5-20 minutes on a new PC",
       "next": "",
       "replacementKey": "prepare"
     },
@@ -135,7 +135,7 @@
       "allowedCompleted": [],
       "previewCompleted": [],
       "actor": "setup",
-      "time": "Usually 5-40 minutes on a new PC",
+      "time": "Usually 5-20 minutes on a new PC",
       "next": "",
       "replacementKey": "prepare"
     },
@@ -153,7 +153,7 @@
       "allowedCompleted": [],
       "previewCompleted": [],
       "actor": "setup",
-      "time": "Usually 5-40 minutes on a new PC",
+      "time": "Usually 5-20 minutes on a new PC",
       "next": "",
       "replacementKey": "prepare"
     },
@@ -176,7 +176,7 @@
         "tools"
       ],
       "actor": "setup",
-      "time": "Usually 5-40 minutes on a new PC",
+      "time": "Usually 5-20 minutes on a new PC",
       "next": "",
       "replacementKey": "prepare"
     },
@@ -1156,7 +1156,7 @@
     "setup.welcome": {
       "actor": "client",
       "stage": "Get ready",
-      "time": "About 20–40 minutes with your accounts ready",
+      "time": "About 15–30 minutes with your accounts ready",
       "title": "Let’s set up your Brain.",
       "now": "We’ll guide you through setup, one step at a time.",
       "next": "",
@@ -1164,7 +1164,7 @@
         "approve": "Start setup",
         "pause": "Pause"
       },
-      "preparationNote": "Plan for 1–2 hours on a new PC. Tools usually take 5-40 minutes. Account sign-ins, company approvals and loading records add time. Keep this PC plugged in and Setup open."
+      "preparationNote": "Plan for 1–2 hours on a new PC. Tools usually take 5-20 minutes. Account sign-ins, company approvals and loading records add time. Keep this PC plugged in and Setup open."
     },
     "choices": {
       "actor": "ordinary",
@@ -1279,7 +1279,7 @@
     "prepare": {
       "actor": "setup",
       "stage": "Prepare this PC",
-      "time": "Usually 5-40 minutes on a new PC",
+      "time": "Usually 5-20 minutes on a new PC",
       "title": "Getting this PC ready",
       "now": "We are adding what your Brain needs to this PC. Nothing is needed from you.",
       "next": ""
@@ -1991,11 +1991,11 @@
     "prepare": {
       "actor": "setup",
       "stage": "Prepare this PC",
-      "time": "Usually 5-40 minutes on a new PC",
+      "time": "Usually 5-20 minutes on a new PC",
       "title": "Getting this PC ready",
       "now": "We are adding what your Brain needs to this PC. Nothing is needed from you.",
       "next": "",
-      "maxMinutes": 40,
+      "maxMinutes": 20,
       "taskGroup": "preparation",
       "phase": 0,
       "step": "prepare"
@@ -2003,11 +2003,11 @@
     "node": {
       "actor": "setup",
       "stage": "Prepare this PC",
-      "time": "Usually 5-40 minutes on a new PC",
+      "time": "Usually 5-20 minutes on a new PC",
       "title": "Getting this PC ready",
       "now": "We are adding what your Brain needs to this PC. Nothing is needed from you.",
       "next": "",
-      "maxMinutes": 40,
+      "maxMinutes": 20,
       "taskGroup": "preparation",
       "phase": 0,
       "step": "node"
@@ -2015,11 +2015,11 @@
     "git": {
       "actor": "setup",
       "stage": "Prepare this PC",
-      "time": "Usually 5-40 minutes on a new PC",
+      "time": "Usually 5-20 minutes on a new PC",
       "title": "Getting this PC ready",
       "now": "We are adding what your Brain needs to this PC. Nothing is needed from you.",
       "next": "",
-      "maxMinutes": 40,
+      "maxMinutes": 20,
       "taskGroup": "preparation",
       "phase": 0,
       "step": "git"
@@ -2027,11 +2027,11 @@
     "tool-claude": {
       "actor": "setup",
       "stage": "Prepare this PC",
-      "time": "Usually 5-40 minutes on a new PC",
+      "time": "Usually 5-20 minutes on a new PC",
       "title": "Getting this PC ready",
       "now": "We are adding what your Brain needs to this PC. Nothing is needed from you.",
       "next": "",
-      "maxMinutes": 40,
+      "maxMinutes": 20,
       "taskGroup": "preparation",
       "phase": 0,
       "step": "tool-claude"

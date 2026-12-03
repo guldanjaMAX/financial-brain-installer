@@ -80,30 +80,30 @@ test('fresh-PC preparation names the measured range through every tool progress 
   for (const step of ['prepare', 'node', 'git', 'tool-claude']) {
     const state = forms.reduce(start(), { type: 'engine-progress', step, completed: [] });
     assert.equal(state.engineWork?.step, step, 'production progress decision reached');
-    assert.match(forms.render(state, catalogue), /Usually 5-40 minutes on a new PC/);
-    assert.equal(flow.workScreens[step].maxMinutes, 40);
+    assert.match(forms.render(state, catalogue), /Usually 5-20 minutes on a new PC/);
+    assert.equal(flow.workScreens[step].maxMinutes, 20);
     reached++;
   }
   assert.equal(reached, 4);
   const fallback = forms.reduce(start(), { type: 'view', run, key: 'prepare', workTick: 1 });
   assert.equal(forms.viewKey(fallback), 'prepare');
-  assert.match(forms.render(fallback, catalogue), /Usually 5-40 minutes on a new PC/);
+  assert.match(forms.render(fallback, catalogue), /Usually 5-20 minutes on a new PC/);
   const setup = forms.reduce(start(), wire('status', { operation: 'setup', state: 'running', reason: 'none', workTick: 1 }));
   assert.equal(setup.work.operation, 'setup', 'real preparation status accepted');
-  assert.match(forms.render(setup, catalogue), /Usually 5-40 minutes on a new PC/);
+  assert.match(forms.render(setup, catalogue), /Usually 5-20 minutes on a new PC/);
 });
 
-test('fresh-PC warning waits strictly past forty minutes and cannot change work completion', () => {
+test('fresh-PC warning waits strictly past twenty minutes and cannot change work completion', () => {
   for (const step of ['git', 'prepare', 'node', 'tool-claude']) {
     let state = forms.reduce(start(), { type: 'engine-progress', step, completed: [] });
     assert.equal(forms.workScreen(state, catalogue).step, step, 'actual timed screen reached');
-    for (const minutes of [8, 20, 39, 40]) {
+    for (const minutes of [8, 15, 19, 20]) {
       state = forms.reduce(state, { type: 'clock', now: 1000 + minutes * 60000 });
       const timing = forms.timing(state, catalogue);
       assert.equal(timing.overdue, false, step + ' at ' + minutes);
       assert.doesNotMatch(timing.liveness, /longer than usual|Get help/);
     }
-    state = forms.reduce(state, { type: 'clock', now: 1000 + 40 * 60000 + 1 });
+    state = forms.reduce(state, { type: 'clock', now: 1000 + 20 * 60000 + 1 });
     assert.equal(forms.timing(state, catalogue).overdue, true);
     assert.match(forms.timing(state, catalogue).liveness, /taking longer than usual.*Get help/);
     assert.deepEqual(state.workDone, []);

@@ -316,7 +316,6 @@ function Test-SystemFacts($Facts) {
         @('architecture', $Facts.X64, 'Use an x64 Windows PC, not an ARM PC; see https://www.microsoft.com/windows (preparation time varies).'),
         @('elevated', (-not $Facts.Elevated), 'Close this window. Open Financial Brain Setup normally, without Run as administrator (about 1 minute).'),
         @('node', $Facts.NodeReady, 'Run Financial Brain Setup again from financialbrain.ai/install'),
-        @('git', $Facts.GitReady, 'Run Financial Brain Setup again from financialbrain.ai/install'),
         @('free-space', ($Facts.FreeBytes -ge 2GB), 'Ask your administrator to free at least 2 GiB on the drive holding your Windows app files, then reopen Financial Brain Setup (time varies).')
     )
     foreach ($check in $checks) {
@@ -842,7 +841,7 @@ function Confirm-PreparationConsent {
         if (-not (Confirm-SetupAction 'setup.welcome' $context 1 (Get-SetupBinding $context))) { throw 'PREPARATION_NOT_APPROVED' }
         return
     }
-    if (-not (Show-YesNo 'This will install Node, Git and Claude Code and set up Financial Brain on this computer, including its local skill, bootstrap and PATH settings. This is your first Brain here, with no existing or interrupted setup. OK?')) { throw 'PREPARATION_NOT_APPROVED' }
+    if (-not (Show-YesNo 'This will install Node and Claude Code and set up Financial Brain on this computer, including its local skill, bootstrap and PATH settings. This is your first Brain here, with no existing or interrupted setup. OK?')) { throw 'PREPARATION_NOT_APPROVED' }
 }
 
 function Show-YesNo([string]$Text) {
@@ -964,16 +963,10 @@ try {
             $nodeReady = $nodeInfo.arch -ceq 'x64' -and $nodeInfo.platform -ceq 'win32' -and [int]($nodeInfo.version.Split('.')[0]) -ge 22
         }
     }
-    $gitCommand = Get-Command git.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-    $gitReady = $false
-    if ($gitCommand) {
-        $gitInfo = @(& $gitCommand.Source --version 2>$null)
-        $gitReady = $LASTEXITCODE -eq 0 -and $gitInfo.Count -eq 1 -and $gitInfo[0] -match '^git version '
-    }
     $facts = [pscustomobject]@{
         WindowsMajor = [int](([string]$os.Version).Split('.')[0])
         X64 = [IntPtr]::Size -eq 8 -and $processors.Count -gt 0 -and @($processors | Where-Object { $_.Architecture -ne 9 }).Count -eq 0
-        Elevated = $elevated; NodeReady = $nodeReady; GitReady = $gitReady
+        Elevated = $elevated; NodeReady = $nodeReady
         FreeBytes = $(if ($drive.IsReady) { $drive.AvailableFreeSpace } else { 0 })
     }
     $assessment = Test-SystemFacts $facts

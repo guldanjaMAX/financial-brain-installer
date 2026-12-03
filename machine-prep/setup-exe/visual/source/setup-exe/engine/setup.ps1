@@ -8,13 +8,10 @@ $script:NodeUrl = 'https://nodejs.org/dist/v24.22.3/node-v24.22.3-x64.msi'
 $script:NodeSha256 = '4a1ab5bdec5434bae58efae6c3e5077a011f6f1e76d2b47b7b10af043f7db545'
 # Offline source proves this version's ZIP only. MAIN must verify the MSI row at:
 # https://nodejs.org/dist/v24.22.3/SHASUMS256.txt and confirm current v24 LTS.
-$script:GitVersion = '2.56.1'
-$script:GitUrl = 'https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.1/Git-2.56.1-64-bit.exe'
-$script:GitSha256 = 'c330c72e10b408cc39994bfefdb63542b0d93d21699325c3e0bd874af8a5a559'
 $script:ClaudeUrl = 'https://claude.ai/install.ps1'
-$script:BundleUrl = 'https://financialbrain.ai/download/financial-brain-0.4.36-ee7d7dd143aabe90.zip'
-$script:BundleSha256 = 'ee7d7dd143aabe90ae0a75004c3249e78705e9ac1940aa3b9cf42502cb251db6'
-$script:BundleBytes = 8631785
+$script:BundleUrl = 'https://financialbrain.ai/download/financial-brain-0.4.36-cad967af8d689e78.zip'
+$script:BundleSha256 = 'cad967af8d689e780cd64b0e447216690a4a83895f630d803dd46b93734bf204'
+$script:BundleBytes = 8631701
 $script:BundleIsFixture = $false
 $script:BundleFiles = @('1-Start-here.cmd','2-Create-my-Brain.cmd','3-Connect-Google.cmd','4-Connect-Claude.cmd','SHA256SUMS','START-HERE.txt','What each file does.txt','brain-installer-0.4.36-runtime-identity.json','brain-installer-0.4.36.tgz','company-google.mjs','pre-session-check.mjs','start.ps1','steps.ps1','google-desktop-client.json')
 $script:Stage = 'computer-check'
@@ -273,10 +270,8 @@ function Assert-Pin([string]$Url,[string]$Hash,[string[]]$Hosts) {
 function Assert-SetupPins {
     if ($script:BundleIsFixture) { throw 'BUNDLE_FIXTURE_NOT_RELEASE' }
     Assert-Pin $script:NodeUrl $script:NodeSha256 @('nodejs.org')
-    Assert-Pin $script:GitUrl $script:GitSha256 @('github.com')
     Assert-Pin $script:BundleUrl $script:BundleSha256 @('financialbrain.ai')
     if ($script:NodeVersion -cnotmatch '^24\.\d+\.\d+$' -or $script:NodeUrl -cne ('https://nodejs.org/dist/v'+$script:NodeVersion+'/node-v'+$script:NodeVersion+'-x64.msi')) { throw 'NODE_PIN_VERSION' }
-    if ($script:GitVersion -match 'PIN_ME_' -or $script:GitUrl -notmatch ('/Git-'+[regex]::Escape($script:GitVersion)+'-64-bit\.exe$')) { throw 'GIT_PIN_VERSION' }
 }
 function Assert-PlainPath([string]$Path) {
     if ($Path -notmatch '^[A-Za-z]:[\\/]' -or $Path -match '[";\r\n]') { throw 'LOCAL_PATH_REQUIRED' }
@@ -314,9 +309,27 @@ function Get-GitCandidates {
     $command=Get-Command git.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($command) { @{Path=$command.Source; Location='Windows PATH'} }
 }
-function Invoke-GitVersion([string]$Path) {
-    $null=& $Path --version 2>$null
-    if ($LASTEXITCODE -ne 0) { throw 'GIT_UNREADABLE' }
+function Stop-GitProbeTree($Process) {
+    # Stop the probe and everything it started; bounded, never fatal.
+    try {
+        $kill=New-Object Diagnostics.ProcessStartInfo((Join-Path $env:SystemRoot 'System32\taskkill.exe'),('/T /F /PID '+$Process.Id))
+        $kill.UseShellExecute=$false; $kill.CreateNoWindow=$true
+        $killer=[Diagnostics.Process]::Start($kill)
+        try { $null=$killer.WaitForExit(2000) } finally { $killer.Dispose() }
+    } catch { }
+    try { if (-not $Process.HasExited) { $Process.Kill() } } catch { }
+}
+function Invoke-GitVersion([string]$Path,[int]$TimeoutMs=10000) {
+    # Optional Git: the deadline is absolute. No output pipes are redirected (the probe gets a
+    # hidden console of its own), so a child that keeps output open cannot hold Setup. A
+    # timeout stops the whole tree. Timeout, launch failure or nonzero exit = "no usable Git".
+    $info=New-Object Diagnostics.ProcessStartInfo($Path,'--version')
+    $info.UseShellExecute=$false; $info.CreateNoWindow=$true
+    $process=[Diagnostics.Process]::Start($info)
+    try {
+        if (-not $process.WaitForExit($TimeoutMs)) { Stop-GitProbeTree $process; throw 'GIT_UNREADABLE' }
+        if ($process.ExitCode -ne 0) { throw 'GIT_UNREADABLE' }
+    } finally { $process.Dispose() }
 }
 function Test-Git {
     foreach ($candidate in @(Get-GitCandidates)) {
@@ -326,6 +339,12 @@ function Test-Git {
         return $true
     }
     return $false
+}
+function Use-ExistingGit {
+    # Git is optional. Keep any working installation available on PATH, and
+    # continue through PowerShell when Git is missing, unreadable or blocked.
+    try { if (-not (Test-Git)) { return } } catch { return }
+    Write-Host ('Git found: '+$script:GitLocation+'.')
 }
 function Show-YesNo([string]$Text) {
     if ($env:BRAIN_SETUP_SESSION) { throw 'SETUP_UNMAPPED_PROMPT' }
@@ -368,6 +387,18 @@ function Find-Claude {
     }
     $found=Get-Command claude.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($found) { return $found.Source }; return $null
+}
+function Add-ClaudeUserPath {
+    # Claude's official installer leaves %USERPROFILE%\.local\bin off the user PATH, so a
+    # later window or brain doctor could not find claude. Add only that missing folder,
+    # keep every existing entry (.NET API, never setx), and never stop Setup over it.
+    try {
+        $bin=[IO.Path]::GetFullPath((Join-Path $env:USERPROFILE '.local\bin'))
+        if (-not (Test-Path -LiteralPath (Join-Path $bin 'claude.exe') -PathType Leaf)) { return }
+        $parts=@([string][Environment]::GetEnvironmentVariable('Path','User') -split ';' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+        if (@($parts | Where-Object { [string]::Equals($_.TrimEnd('\'),$bin.TrimEnd('\'),[StringComparison]::OrdinalIgnoreCase) }).Count -gt 0) { return }
+        [Environment]::SetEnvironmentVariable('Path',(@($parts+$bin) -join ';'),'User')
+    } catch { }
 }
 function Confirm-Private([string]$Action) {
     if ($env:BRAIN_SETUP_SESSION) { return }
@@ -462,25 +493,6 @@ function Install-Node {
     if ($process.ExitCode -eq 3010 -or $process.ExitCode -eq 1641) { return $true }
     if ($process.ExitCode -ne 0) { throw 'NODE_INSTALL' }
     Refresh-Path; return $false
-}
-function Install-Git {
-    $exe=Join-Path (Get-WorkFolder) 'git.exe'
-    Get-VerifiedDownload $script:GitUrl $exe $script:GitSha256 0 @('github.com','release-assets.githubusercontent.com','objects.githubusercontent.com')
-    $target=Join-Path $env:LOCALAPPDATA 'Programs\Git'
-    Assert-PlainPath $target
-    $arguments='/CURRENTUSER /DIR="'+$target+'" /VERYSILENT /NORESTART /SP- /NOICONS /COMPONENTS='
-    try {
-        # No shell elevation: error 740 means no installer process was started.
-        $process=Start-Process -FilePath $exe -ArgumentList $arguments -NoNewWindow -Wait -PassThru
-    } catch {
-        $cause=$_.Exception
-        while ($cause -and -not ($cause -is [ComponentModel.Win32Exception])) { $cause=$cause.InnerException }
-        if (-not $cause -or $cause.NativeErrorCode -ne 740) { throw }
-        Confirm-WindowsReady 'git' $exe
-        $process=Start-Process -FilePath $exe -ArgumentList $arguments -Verb RunAs -Wait -PassThru
-    }
-    $script:NativeExit=$process.ExitCode
-    if ($process.ExitCode -ne 0) { throw 'GIT_INSTALL' }; Refresh-Path
 }
 function Install-Claude {
     # Official native PowerShell bootstrap, isolated so its exit cannot skip our checks.
@@ -611,7 +623,7 @@ function Invoke-Setup {
             $approved=Confirm-SetupAction 'setup.welcome' $context 1 $binding
         }
     } else {
-        $approved=Show-YesNo 'This will install Node, Git and Claude Code and set up Financial Brain on this computer, including its local skill, bootstrap and PATH settings. This is your first Brain here, with no existing or interrupted setup. OK?'
+        $approved=Show-YesNo 'This will install Node and Claude Code and set up Financial Brain on this computer, including its local skill, bootstrap and PATH settings. This is your first Brain here, with no existing or interrupted setup. OK?'
     }
     if (-not $approved) { throw 'PREPARATION_NOT_APPROVED' }
     Write-Step 1 'node' 'preparing a required tool: Node.js (about 2 minutes if needed)' 'Run Financial Brain Setup again from financialbrain.ai/install'
@@ -622,11 +634,10 @@ function Invoke-Setup {
         if (-not (Get-NodeState).Ready) { throw 'NODE_NOT_READY' }
     }
     if ($env:BRAIN_SETUP_PROXY -ceq 'v1') { Assert-SetupProxyNode (Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source }
-    Write-Step 2 'git' 'preparing a required tool: Git (about 1 minute if needed)' 'Run Financial Brain Setup again from financialbrain.ai/install'
-    if (-not (Test-Git)) { Install-Git; if (-not (Test-Git)) { throw 'GIT_NOT_READY' } }
-    Write-Host ('Git found: '+$script:GitLocation+'.')
+    Use-ExistingGit
     Write-Step 3 'claude' 'preparing Claude Code (about 2 minutes if needed)' 'Run Financial Brain Setup again from financialbrain.ai/install'
     Ensure-ClaudeInstalled
+    Add-ClaudeUserPath
     Ensure-ClaudeSignedIn (Find-Claude)
     Write-Step 4 'kit' 'downloading and checking your setup files (about 1 minute)' 'Keep the setup folder and ask your installer to review the download before retrying (about 5 minutes).'
     $kit=Get-ClientBundle

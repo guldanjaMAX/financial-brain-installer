@@ -48,11 +48,14 @@ test('only the fixed Wrangler warmup opts into kill on job close', () => {
   assert.match(stopOwned, /TerminateJobObject\(processJob, 125\)/);
   assert.match(stopOwned, /!processJob.IsInvalid && !processJob.IsClosed/);
   const helper = method(read('SetupClaudeProcess.cs'), 'WarmWranglerCache');
-  assert.doesNotMatch(helper, /StopOwnedProcesses|TerminateJobObject/);
+  assert.doesNotMatch(helper, /TerminateJobObject|taskkill|GetProcessesByName/);
+  assert.match(helper, /RetainOwnedProcessExitProof = true/);
+  assert.match(helper, /while \(!engine.HasOwnedProcessesExited\)/);
+  assert.match(helper, /engine.StopOwnedProcesses\(\)/);
   assert.match(helper, /KillOwnedProcessesOnClose = true/);
   assert.match(helper, /EngineSession.SystemPowerShell/);
   assert.match(helper, /wrangler@4\.131\.1 --version/);
-  assert.match(helper, /StopAttachedProcess\(\)/);
+  assert.ok(helper.indexOf('return !timedOut') > helper.indexOf('engine.DisposeAfterDrain()'), 'verified return follows full owned-tree exit and terminal drain');
   const host = read('VisualHost.cs');
   assert.doesNotMatch(host, /KillOwnedProcessesOnClose = true/);
   assert.match(host, /ProcessExited = code => \{ if \(code != 0 && !currentBroker.Completed\) currentBroker.Pause\("engine-exited"\); \}/);

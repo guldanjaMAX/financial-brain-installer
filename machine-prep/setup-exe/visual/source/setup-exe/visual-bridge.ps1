@@ -269,15 +269,42 @@ function Invoke-VisualClaudeReadiness([string]$Claude) {
         return
     }
 }
+function Signal-VisualRuntimeNodeReady {
+    if (-not $env:BRAIN_SETUP_RUNTIME_JOIN) { return }
+    $signal=$null
+    try {
+        $signal=[Threading.EventWaitHandle]::OpenExisting($env:BRAIN_SETUP_RUNTIME_JOIN+'-node')
+        $null=$signal.Set()
+    } catch { } finally { if ($signal) { $signal.Dispose() } }
+}
+function Join-VisualRuntimePreparation {
+    if (-not $env:BRAIN_SETUP_RUNTIME_JOIN) { return $false }
+    $joined=$null; $ready=$null; $stop=$null
+    try {
+        $joined=[Threading.EventWaitHandle]::OpenExisting($env:BRAIN_SETUP_RUNTIME_JOIN)
+        $stop=[Threading.EventWaitHandle]::OpenExisting($env:BRAIN_SETUP_RUNTIME_JOIN+'-stop')
+        $ready=[Threading.EventWaitHandle]::OpenExisting($env:BRAIN_SETUP_RUNTIME_JOIN+'-ready')
+        # At the original step an unfinished speculative job yields to serial work.
+        # Stop it, then prove all descendants exited before touching either cache.
+        if (-not $joined.WaitOne(0)) { $null=$stop.Set() }
+        while (-not $joined.WaitOne(250)) { Assert-SetupControlLive }
+        return $ready.WaitOne(0)
+    } finally {
+        foreach ($handle in @($joined,$ready,$stop)) { if ($handle) { $handle.Dispose() } }
+    }
+}
 function Initialize-VisualWranglerCache {
     Write-VisualWorkEvent 'warm-runtime'
+    if (Join-VisualRuntimePreparation) { return }
     # The product's Wrangler check allows 2 minutes, but a fresh user's first npx fetch of the
     # pinned Wrangler can take longer (128 s observed on a cold PC). Fetch it once here, best effort.
+    $mutex=$null
     try {
+        $mutex=Enter-VisualRuntimeMutex
         $npx=Get-Command npx.cmd -CommandType Application -ErrorAction Stop | Select-Object -First 1
         Import-VisualClaudeProcess
-        [SetupClaudeProcess]::WarmWranglerCache($npx.Source,540000)
-    } catch { }
+        $null=[SetupClaudeProcess]::WarmWranglerCache($npx.Source,540000)
+    } catch { } finally { if ($mutex) { $mutex.ReleaseMutex(); $mutex.Dispose() } }
 }
 function Invoke-InstallerDoctor([string]$Node,[string]$Brain,[string]$Manifest,[int]$TimeoutMilliseconds=600000) {
     Import-VisualClaudeProcess
@@ -323,7 +350,9 @@ function Test-VisualWranglerKeyring([string]$Node) {
     return $LASTEXITCODE -eq 0
 }
 function Initialize-VisualWranglerKeyring([string]$Node) {
+    $mutex=$null
     try {
+        $mutex=Enter-VisualRuntimeMutex
         # Wrangler 4.131.1 only installs this binding from an interactive terminal.
         # Use the same per-user destination and pin as its Windows keyring installer.
         $legacy=Join-Path $env:USERPROFILE '.wrangler'
@@ -345,7 +374,44 @@ function Initialize-VisualWranglerKeyring([string]$Node) {
     } catch {
         Write-Host 'Engine stop create wrangler 1'
         throw 'VISUAL_WRANGLER_KEYRING'
-    }
+    } finally { if ($mutex) { $mutex.ReleaseMutex(); $mutex.Dispose() } }
+}
+
+function Enter-VisualRuntimeMutex {
+    $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
+    try { $name='Global\FinancialBrainSetup-Runtime-'+$identity.User.Value }
+    finally { $identity.Dispose() }
+    $mutex=New-Object Threading.Mutex($false,$name)
+    try {
+        try {
+            while (-not $mutex.WaitOne(250)) {
+                if ($env:BRAIN_SETUP_SESSION) { Assert-SetupControlLive }
+            }
+        } catch [Threading.AbandonedMutexException] { }
+        return $mutex
+    } catch { $mutex.Dispose(); throw }
+}
+
+function Invoke-VisualRuntimePreparation {
+    # No account, sign-in, doctor or product operation. Only the original fetches.
+    $nodeReady=[Threading.EventWaitHandle]::OpenExisting($env:BRAIN_SETUP_RUNTIME_JOIN+'-node')
+    try {
+        Refresh-Path
+        if (-not (Get-NodeState).Ready) {
+            while (-not $nodeReady.WaitOne(250)) { }
+            Refresh-Path
+            if (-not (Get-NodeState).Ready) { throw 'NODE_NOT_READY' }
+        }
+    } finally { $nodeReady.Dispose() }
+    Initialize-SetupProxy
+    $node=(Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+    Assert-SetupProxyNode $node
+    $mutex=Enter-VisualRuntimeMutex
+    try {
+        $npx=Get-Command npx.cmd -CommandType Application -ErrorAction Stop | Select-Object -First 1
+        if (-not [SetupClaudeProcess]::WarmWranglerCache($npx.Source,540000)) { throw 'RUNTIME_WARM_FAILED' }
+        Initialize-VisualWranglerKeyring $node
+    } finally { $mutex.ReleaseMutex(); $mutex.Dispose() }
 }
 function Get-VisualFlow {
     $path=Join-Path $env:BRAIN_SETUP_SESSION 'ui\flow.json'
