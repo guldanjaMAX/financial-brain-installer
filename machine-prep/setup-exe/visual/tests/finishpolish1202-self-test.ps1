@@ -40,6 +40,13 @@ public sealed class FinishPolishNativeProbe {
     }
     List<object> sent=new List<object>();
     void Send(object value) { sent.Add(value); }
+    static class Clipboard {
+        internal static string text;
+        internal static void SetText(string value) { text=value; }
+        internal static bool ContainsText() { return text!=null; }
+        internal static string GetText() { return text; }
+        internal static void Clear() { text=null; }
+    }
     sealed class Process : IDisposable {
         internal static int calls;
         internal static string failure;
