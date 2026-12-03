@@ -13,12 +13,13 @@ $objects=New-Object 'System.Collections.Generic.List[byte[]]'
 $objects.Add($bytes)
 $zip=$assembly.GetManifestResourceStream('bundle.zip')
 if (-not $zip) { throw 'TEST_BUILD_BUNDLE_MISSING' }
-$driver=$false;$channel=$false;$plan=$null
+$driver=$false;$channel=$false;$plan=$null;$journeyFiles=0
 $archive=[IO.Compression.ZipArchive]::new($zip,[IO.Compression.ZipArchiveMode]::Read)
 try {
     foreach($entry in $archive.Entries) {
         if ($entry.FullName -ceq 'setup-test-driver.js') { $driver=$true }
         if ($entry.FullName -ceq 'setup-test-channel.js') { $channel=$true }
+        if (@('setup-test-journey.js','setup-test-owner.js','setup-test-observe.mjs') -ccontains $entry.FullName) { $journeyFiles++ }
         $inputStream=$entry.Open();$copy=[IO.MemoryStream]::new()
         try { $inputStream.CopyTo($copy);$objects.Add($copy.ToArray()) }
         finally { $inputStream.Dispose();$copy.Dispose() }
@@ -27,6 +28,7 @@ try {
 } finally { $archive.Dispose();$zip.Dispose() }
 if ($driver -ne [bool]$TestBuild) { throw 'TEST_BUILD_DRIVER_SEPARATION' }
 if ($channel -ne [bool]$TestBuild) { throw 'TEST_BUILD_CHANNEL_SEPARATION' }
+if ($journeyFiles -ne $(if($TestBuild){3}else{0})) { throw 'TEST_BUILD_JOURNEY_SEPARATION' }
 if ($null -eq $plan) { throw 'TEST_BUILD_PLAN_MISSING' }
 $testHooks=@(foreach($file in $plan.files.PSObject.Properties) { foreach($hook in @($file.Value.hooks)) { if ([string]$hook.id -clike 'test-*') { $hook.id } } })
 if ($TestBuild -and $testHooks.Count -ne 7) { throw 'TEST_BUILD_PLAN_OVERLAY_MISSING' }

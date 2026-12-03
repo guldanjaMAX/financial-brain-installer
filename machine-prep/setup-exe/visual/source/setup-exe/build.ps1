@@ -55,6 +55,9 @@ if ($TextOnly) {
     foreach($name in @('setup.ps1','visual-bridge.ps1','update.ps1','engine-observer.ps1','engine-hooks.json','visual-numbered.ps1','setup-control.ps1','anthropic-key-runner.mjs','bank-key-runner.mjs')) {Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination (Join-Path $bundle $name)}
     if ($TestBuild) {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'setup-test-driver.js') -Destination (Join-Path $bundle 'setup-test-driver.js')
+        foreach($testOnlyFile in @('setup-test-journey.js','setup-test-owner.js','setup-test-observe.mjs')) {
+            Copy-Item -LiteralPath (Join-Path $PSScriptRoot $testOnlyFile) -Destination (Join-Path $bundle $testOnlyFile)
+        }
         if ($TestBuild) { Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'setup-test-channel.js') -Destination (Join-Path $bundle 'setup-test-channel.js') } # robot channel page script
         # TEST engine plan = the owner plan plus make-test-bundle.mjs's nine forward hooks
         # (TEST client ZIP pins and source, Setup runtime pins, TEST package pins).
@@ -92,6 +95,7 @@ if ($TextOnly) {
         ForEach-Object { Join-Path $PSScriptRoot $_ }
     $hostDefines=@()
     if ($TestBuild) { $hostSources+=Join-Path $PSScriptRoot 'SetupTest.cs' }
+    if ($TestBuild) { $hostSources+=Join-Path $PSScriptRoot 'SetupTestJourney.cs' }
     if ($TestBuild) { $hostDefines=@('/define:SETUP_TEST') }
     $global:LASTEXITCODE=0
     & $csc @hostDefines /nologo /target:library /platform:x64 /optimize+ ('/out:'+$hostDll) /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll ('/reference:'+(Join-Path $WebViewSdk 'Microsoft.Web.WebView2.Core.dll')) ('/reference:'+(Join-Path $WebViewSdk 'Microsoft.Web.WebView2.WinForms.dll')) @hostSources

@@ -24,6 +24,7 @@ $expected+=@('ui/media/cloudflare-consent.png','ui/media/cloudflare-consent-post
 $expected+=@('ui/media/cloudflare-signin.png','ui/media/cloudflare-signin-poster.png','ui/media/cloudflare-account.png','ui/media/cloudflare-account-poster.png','ui/media/anthropic-billing.png','ui/media/anthropic-billing-poster.png','ui/media/anthropic-api-keys.png','ui/media/anthropic-api-keys-poster.png')
 if ($TestBuild) { $expected+='setup-test-driver.js' }
 if ($TestBuild) { $expected+='setup-test-channel.js' }
+if ($TestBuild) { $expected+=@('setup-test-journey.js','setup-test-owner.js','setup-test-observe.mjs') }
 $actual=@($manifest.PSObject.Properties | ForEach-Object {$_.Name})
 if($actual.Count -ne $expected.Count -or @(Compare-Object $expected $actual -CaseSensitive).Count -ne 0){throw 'READBACK_ALLOWLIST'}
 $zip=$assembly.GetManifestResourceStream('bundle.zip')

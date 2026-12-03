@@ -11,6 +11,17 @@ using System.Text.RegularExpressions;
 using System.Web.Script.Serialization;
 using Microsoft.Win32.SafeHandles;
 
+internal interface ITestOwnerJourney : IDisposable
+{
+    string Folder { get; }
+    object SelectFolder(long revision);
+    bool ContainsSecret(string text);
+    object BankValues(string operation);
+    System.Threading.Tasks.Task OpenEnrollment(System.Windows.Forms.Form owner,string root,Uri address);
+    bool Owns(Uri address);
+    System.Threading.Tasks.Task<Dictionary<string,object>> Probe(Uri address);
+}
+
 // This file is a compiler input only for -TestBuild. No ambient input enables it.
 internal sealed class TestSetup
 {
@@ -22,6 +33,10 @@ internal sealed class TestSetup
     // Last engine progress step the host forwarded to the page (fixed vocabulary, never input text).
     private volatile string lastStep;
     internal bool Completed { get; private set; }
+    internal ITestOwnerJourney Journey { get; private set; }
+    internal bool Continuation { get { return Journey!=null; } }
+    internal bool FirstAnswerMatched { get; set; }
+    internal static Func<TestSetup,string,ITestOwnerJourney> JourneyFactory;
     private readonly object gate = new object();
     private TestSetup(string account, string slug, string token, string key, string result, string bundle)
     { AccountId=account; Slug=slug; cloudflare=token; anthropic=key; resultPath=result; BundlePath=bundle; }
@@ -102,7 +117,10 @@ internal sealed class TestSetup
                     token!=null && Regex.IsMatch(token,@"\A[A-Za-z0-9_-]{20,2048}\z") &&
                     key!=null && Regex.IsMatch(key,@"\Ask-ant-[A-Za-z0-9_-]{20,2040}\z") &&
                     slug!=null && Regex.IsMatch(slug,@"\A[a-z0-9][a-z0-9-]{1,40}\z"));
-                return new TestSetup(account,slug,token,key,output,bundle);
+                var setup=new TestSetup(account,slug,token,key,output,bundle);
+                if(Environment.GetEnvironmentVariable("BRAIN_SETUP_TEST_CONTINUE")=="owner-journey-v1")
+                    setup.Journey=JourneyFactory(setup,output);
+                return setup;
             }
         } // Valid and malformed content are deleted before this method returns/throws.
     }
@@ -140,7 +158,8 @@ internal sealed class TestSetup
     }
     internal bool ContainsSecret(string text)
     {
-        return text!=null && ((cloudflare!=null && text.Contains(cloudflare)) || (anthropic!=null && text.Contains(anthropic)));
+        return text!=null && ((cloudflare!=null && text.Contains(cloudflare)) || (anthropic!=null && text.Contains(anthropic)) ||
+            (Journey!=null&&Journey.ContainsSecret(text)));
     }
     internal static void FailLoad(string result)
     {
@@ -170,6 +189,9 @@ internal sealed class TestSetup
     {
         lock(gate) {
             if (Completed) return;
+            if(Continuation) {
+                CompleteJourney(TestJourneyReceipt.Stopped(StopCode(reason)));return;
+            }
             if (ContainsSecret(text) || ContainsSecret(reason)) { pass=false; text=""; reason="secret-blocked"; }
             var result=new {schema=1,pass=pass,stoppedAt=pass?"answer.check":"failed",cardText=pass?text:null,
                 reason=pass?null:StopCode(reason),matched=false,utc=DateTime.UtcNow.ToString("o")};
@@ -177,7 +199,114 @@ internal sealed class TestSetup
             using(var stream=new FileStream(resultPath,FileMode.CreateNew,FileAccess.Write,FileShare.None))
             using(var writer=new StreamWriter(stream,new UTF8Encoding(false))) writer.Write(Json.Serialize(result));
             Completed=true;
+            if(Journey!=null)Journey.Dispose();
         }
+    }
+    internal void CompleteJourney(Dictionary<string,object> receipt)
+    {
+        lock(gate) {
+            if(Completed||!Continuation)return;
+            receipt["firstAnswerMatched"]=FirstAnswerMatched;
+            if(Object.Equals(receipt["pass"],true)&&!FirstAnswerMatched)throw new InvalidDataException("TEST_RECEIPT_UNMATCHED");
+            TestJourneyReceipt.Validate(receipt);
+            string text=Json.Serialize(receipt);
+            if(ContainsSecret(text))throw new InvalidDataException("TEST_RECEIPT_SECRET");
+            using(var stream=new FileStream(resultPath,FileMode.CreateNew,FileAccess.Write,FileShare.None))
+            using(var writer=new StreamWriter(stream,new UTF8Encoding(false)))writer.Write(text);
+            Completed=true;Journey.Dispose();
+        }
+    }
+}
+
+internal static class TestJourneyReceipt
+{
+    // Rebuild from allowlisted scalar fields; raw answers, source names, key material and tokens
+    // cannot ride a malicious/accidental page property into the machine-readable result.
+    private static Dictionary<string,object> Obj(object value) {
+        var obj=value as Dictionary<string,object>;
+        if(obj==null)throw new InvalidDataException("TEST_RECEIPT_OBJECT");return obj;
+    }
+    private static bool OneOf(object value,params string[] choices) {
+        foreach(string choice in choices)if(Object.Equals(choice,value))return true;return false;
+    }
+    internal static Dictionary<string,object> Stopped(string reason) {
+        var result=new Dictionary<string,object> { {"schema",1},{"kind","setup-test-owner-journey"},{"mode","LIVE_TEST"},
+            {"pass",false},{"stoppedReason",TestSetup.Code(reason)} };
+        foreach(string key in new[]{"bank","daily","folder","moneyAnswer","documentAnswer"})
+            result[key]=new Dictionary<string,object>{{"status","NOT TESTED"}};
+        result["connector"]=new Dictionary<string,object>{{"status","NOT TESTED"},{"claudeAiAddConnector","NOT TESTED"}};
+        return result;
+    }
+    internal static void Validate(Dictionary<string,object> receipt)
+    {
+        foreach(string key in receipt.Keys)
+            if(!new HashSet<string>{"schema","kind","mode","pass","bank","daily","folder","connector","moneyAnswer","documentAnswer","stoppedReason","firstAnswerMatched","finishReached"}.Contains(key))
+                throw new InvalidDataException("TEST_RECEIPT_SCHEMA");
+        if(!Object.Equals(receipt["schema"],1)||!Object.Equals(receipt["kind"],"setup-test-owner-journey")||
+            !Object.Equals(receipt["mode"],"LIVE_TEST"))throw new InvalidDataException("TEST_RECEIPT_SCHEMA");
+        bool all=true;
+        foreach(string proof in new[]{"firstAnswerMatched","finishReached"})
+            if(receipt.ContainsKey(proof)&&!(receipt[proof] is bool))throw new InvalidDataException("TEST_RECEIPT_SCHEMA");
+        if(Object.Equals(receipt["pass"],true)&&(!receipt.ContainsKey("firstAnswerMatched")||!Object.Equals(receipt["firstAnswerMatched"],true)||
+            !receipt.ContainsKey("finishReached")||!Object.Equals(receipt["finishReached"],true)))throw new InvalidDataException("TEST_RECEIPT_FINISH");
+        if(receipt.ContainsKey("stoppedReason")&&TestSetup.Code(receipt["stoppedReason"] as string)!=(receipt["stoppedReason"] as string))
+            throw new InvalidDataException("TEST_RECEIPT_REASON");
+        foreach(string key in new[]{"bank","daily","folder","connector","moneyAnswer","documentAnswer"}) {
+            var item=Obj(receipt[key]);
+            foreach(var pair in item)ValidateScalar(pair.Key,pair.Value);
+            if(!Object.Equals(item["status"],"PASS"))all=false;
+            else {
+                string[] required=key=="bank"?new[]{"allAssigned","syncComplete"}:
+                    key=="daily"?new[]{"folderWatched"}:key=="folder"?new[]{"watched","droppedAfterSchedule","searchable"}:
+                    key=="connector"?new[]{"ownerPasskey","pkce","search"}:new[]{"fiveParts","sources","figureChecked","missingDisclosed"};
+                foreach(string proof in required)if(!item.ContainsKey(proof)||!Object.Equals(item[proof],true))
+                    throw new InvalidDataException("TEST_RECEIPT_PROOF");
+                if(key=="daily") {
+                    if(!item.ContainsKey("sources")||!item.ContainsKey("nextRun"))throw new InvalidDataException("TEST_RECEIPT_DAILY");
+                    var rows=item["sources"] as System.Collections.IEnumerable;
+                    if(rows==null||item["sources"] is string)throw new InvalidDataException("TEST_RECEIPT_DAILY");
+                    int count=0;bool local=false;
+                    foreach(var row in rows) {
+                        var source=Obj(row);count++;
+                        if(source.Count!=5||!source.ContainsKey("nextRun")||!Object.Equals(source["connected"],true)||!Object.Equals(source["scheduled"],true))
+                            throw new InvalidDataException("TEST_RECEIPT_DAILY");
+                        local=local||Object.Equals(source["source"],"local_folder");
+                    }
+                    if(count==0||!local)throw new InvalidDataException("TEST_RECEIPT_DAILY");
+                }
+                if(key=="bank"&&(!item.ContainsKey("accounts")||!item.ContainsKey("transactions")||!item.ContainsKey("environment")))
+                    throw new InvalidDataException("TEST_RECEIPT_BANK");
+                if(key=="connector"&&(!item.ContainsKey("moneyTool")||!item.ContainsKey("sandboxMoneyTools")))
+                    throw new InvalidDataException("TEST_RECEIPT_CONNECTOR");
+            }
+        }
+        var connector=Obj(receipt["connector"]);
+        if(!Object.Equals(connector["claudeAiAddConnector"],"NOT TESTED")||!Object.Equals(receipt["pass"],all))
+            throw new InvalidDataException("TEST_RECEIPT_PASS");
+    }
+    private static void ValidateScalar(string key,object value)
+    {
+        if(key=="sources"&&value is bool)return;
+        if(key=="sources") {
+            var rows=value as System.Collections.IEnumerable;if(rows==null)throw new InvalidDataException("TEST_RECEIPT_SOURCES");
+            foreach(var row in rows)foreach(var pair in Obj(row))ValidateScalar(pair.Key,pair.Value);
+            return;
+        }
+        if(new HashSet<string>{"ownerPasskey","pkce","search","allAssigned","syncComplete","folderWatched","watched","droppedAfterSchedule",
+            "searchable","fiveParts","figureChecked","missingDisclosed","connected","scheduled"}.Contains(key)&&value is bool)return;
+        if((key=="accounts"||key=="transactions")&&value is int&&(int)value>0)return;
+        if(key=="status"&&OneOf(value,"PASS","FAIL","NOT TESTED"))return;
+        if(key=="environment"&&Object.Equals(value,"sandbox"))return;
+        if((key=="claudeAiAddConnector"||key=="plaidLinkUi")&&Object.Equals(value,"NOT TESTED"))return;
+        if(key=="moneyTool"&&Object.Equals(value,"brain_money_overview"))return;
+        if(key=="sandboxMoneyTools"&&Object.Equals(value,"excluded-by-product"))return;
+        if(key=="refreshTrigger"&&Object.Equals(value,"brain-daily-run"))return;
+        if(key=="reason"&&value is string&&System.Text.RegularExpressions.Regex.IsMatch((string)value,@"\A[a-z][a-z-]{1,63}\z"))return;
+        DateTimeOffset next;
+        if(key=="nextRun"&&value is string&&DateTimeOffset.TryParse((string)value,out next)&&next>DateTimeOffset.UtcNow)return;
+        if(key=="source"&&OneOf(value,"local_folder","bank_feed","gmail","gdrive","google_drive","gcal","calendar","drive","zoom","quickbooks","quickbooks_desktop","slack","notion","microsoft","dropbox","hubspot"))return;
+        if(key=="owner"&&OneOf(value,"daily-task","worker-cron"))return;
+        throw new InvalidDataException("TEST_RECEIPT_FIELD");
     }
 }
 

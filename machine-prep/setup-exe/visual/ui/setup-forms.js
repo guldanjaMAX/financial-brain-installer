@@ -1518,6 +1518,7 @@
       `<div class="finish-link-box"><input aria-label="Onboarding address" readonly value="${onboardingUrl}">` +
       button('Copy', 'finish-copy-onboarding', 'quiet') + '</div></section>' : '';
     return (state.finishedConnection?.returning ? text('Passkey setup is pausing safely.', 'detail') : '') +
+      '<div class="finish-actions">' + button('Start using your Brain in Claude', 'finish-start', 'primary', 'button', busy) + '</div>' +
       start + onboarding + '<div class="finish-grid">' +
       '<section class="finish-panel" aria-labelledby="finish-ready-title"><h2 id="finish-ready-title">Set up and tested</h2>' +
       '<ul class="finish-checklist">' + rows + '</ul>' +
@@ -1537,7 +1538,7 @@
       '<li>When daily refresh is on, it runs every morning. Check its status in the list here.</li>' +
       '<li>Something look wrong? Say <strong>“Help with my Brain”</strong> in Claude on this PC.</li>' +
       '<li>Next: the welcome video and your onboarding interview.</li></ul></section></div></div>' +
-      '<div class="finish-actions">' + button('Start using your Brain in Claude', 'finish-start', 'primary', 'button', busy) +
+      '<div class="finish-actions">' +
       button('Welcome video + onboarding interview', 'finish-onboarding', 'quiet') +
       (availableOperations(state).length === 1 ? '<form data-form="provider"><input type="hidden" name="operation" value="' +
         escape(proof.operation) + '">' + button('See your Brain in the browser', 'provider', 'quiet', 'submit', busy) + '</form>' : '') + '</div>' +

@@ -200,6 +200,7 @@ public sealed class VisualHost : Form
 #if SETUP_TEST
     public static int RunTest(string root, string powershell, Action claimWindow, string once, string result)
     {
+        TestSetup.JourneyFactory=(setup,output)=>new TestOwnerJourney(setup,output);
         try { TestSetup.Active = TestSetup.Load(once, result); }
         catch { TestSetup.FailLoad(result); return 2; }
         try {
@@ -317,13 +318,16 @@ public sealed class VisualHost : Form
 #endif
 #if SETUP_TEST
                         if (TestSetup.Active != null) {
+                            if(TestSetup.Active.Continuation)
+                                await core.ExecuteScriptAsync(File.ReadAllText(Path.Combine(root,"setup-test-journey.js")));
                             await core.ExecuteScriptAsync(File.ReadAllText(Path.Combine(root, "setup-test-driver.js")));
                             await core.ExecuteScriptAsync("SetupTestDriver.start(" + json.Serialize(new {
-                                accountId=TestSetup.Active.AccountId, slug=TestSetup.Active.Slug }) + ");");
+                                accountId=TestSetup.Active.AccountId, slug=TestSetup.Active.Slug, continuation=TestSetup.Active.Continuation }) + ");");
                             // Measured fleet preparation alone is 33-43 min to the Cloudflare step (results.tsv,
                             // onewin18e-18o); creation, first files (up to 15 min), connection and the card follow.
                             testDeadline = new System.Windows.Forms.Timer { Interval = 100 * 60 * 1000 };
-                            testDeadline.Tick += delegate { TestSetup.Active.Complete(false, "", "deadline-100-minutes"); testDeadline.Stop(); };
+                            if(TestSetup.Active.Continuation)testDeadline.Interval=200*60*1000;
+                            testDeadline.Tick += delegate { TestSetup.Active.Complete(false, "", TestSetup.Active.Continuation ? "deadline-200-minutes" : "deadline-100-minutes"); testDeadline.Stop(); };
                             testDeadline.Start();
                         }
 #endif
@@ -450,6 +454,11 @@ public sealed class VisualHost : Form
     }
     private async void QueueFinishedBrowser(string kind, string operation, Uri target, string resultType)
     {
+#if SETUP_TEST
+        if(TestSetup.Active!=null&&TestSetup.Active.Continuation&&kind=="bank"&&TestSetup.Active.Journey.Owns(target)) {
+            Send(new {type=resultType,operation,outcome="done"});return;
+        }
+#endif
         bool opened=await OpenDirectBrowser(kind,target);
         if (!IsDisposed && !recovering && operation == finishOperation)
             Send(new {type=resultType,operation,outcome=opened ? "done" : "failed"});
@@ -515,6 +524,29 @@ public sealed class VisualHost : Form
             string type = message["type"] as string;
 #if SETUP_TEST
             if (TestSetup.Active != null && TestSetup.Active.Completed) return;
+            if(TestSetup.Active!=null&&TestSetup.Active.Continuation) {
+                if(type=="setup-test-bank-values") {
+                    ControlJson.Fields(message,"type","operation");
+                    if(Object.Equals(message["operation"],bankScreenOperation)&&!bankSaving&&
+                        CanUseFinishedAddress((string)message["operation"]))
+                        web.CoreWebView2.PostWebMessageAsJson(json.Serialize(TestSetup.Active.Journey.BankValues((string)message["operation"])));
+                    return;
+                }
+                if(type=="setup-test-journey-stop") {
+                    ControlJson.Fields(message,"type","reason");
+                    TestSetup.Active.Complete(false,"","journey-ui-failed");return;
+                }
+                if(type=="setup-test-journey-probe") {
+                    ControlJson.Fields(message,"type","operation");
+                    if(!Object.Equals(message["operation"],finishOperation)||!CanUseFinishedAddress(finishOperation))return;
+                    try {
+                        var receipt=await TestSetup.Active.Journey.Probe(finishAddress);receipt["finishReached"]=true;
+                        TestSetup.Active.CompleteJourney(receipt);
+                    }
+                    catch {TestSetup.Active.Complete(false,"","journey-probe-failed");}
+                    if(testDeadline!=null)testDeadline.Stop();return;
+                }
+            }
             if (type == "setup-test-result" && TestSetup.Active != null) {
                 ControlJson.Fields(message, "type", "pass", "cardText", "reason");
                 bool pass=Object.Equals(message["pass"], true);
@@ -618,6 +650,10 @@ public sealed class VisualHost : Form
                     if (broker != null) {
                         string enteredKey = message["value"] as string;
                         bool accepted = broker.Submit(reply);
+#if SETUP_TEST
+                        if(accepted&&TestSetup.Active!=null&&TestSetup.Active.Continuation&&
+                            Object.Equals(reply.Frame["key"],"answer.check")&&reply.Action=="matched")TestSetup.Active.FirstAnswerMatched=true;
+#endif
                         if (accepted && visiblePrompt != null && visiblePrompt.Key == "model.choice") {
                             if (AnthropicClipboardKey.Valid(enteredKey)) anthropicClipboard.Remember(enteredKey);
                             anthropicClipboard.Scope(null);
@@ -1289,6 +1325,14 @@ public sealed class VisualHost : Form
     private void PickFolder(string request, long revision, string service = null)
     {
         if (recovering || web == null || !web.Visible) return;
+#if SETUP_TEST
+        if(TestSetup.Active!=null&&TestSetup.Active.Continuation) {
+            // Arrives only after the ordinary UI's folder request passed its revision checks.
+            selected=(FolderSelection)TestSetup.Active.Journey.SelectFolder(revision);
+            Send(new {type="folder-result",run=onboarding.Run,request,revision,
+                selectionId=selected.Id,label=selected.Label,outcome="selected"});return;
+        }
+#endif
         var roots = service == null ? null : SyncFolders.PickerRoots(service, syncFolders[service]);
         web.Visible = false;
         var picker = new NativeFolderPanel(selection => {
@@ -1809,6 +1853,13 @@ internal sealed class WebViewProviderWindow : IProviderWindow, IProviderControls
             try {
                 cancellation.ThrowIfCancellationRequested();
                 foreground = SetupForeground.ForWindow(host);
+#if SETUP_TEST
+                if(TestSetup.Active!=null&&TestSetup.Active.Continuation&&capability.View=="passkey"&&
+                    uri!=null&&Allowed(uri.AbsoluteUri,capability)) {
+                    await TestSetup.Active.Journey.OpenEnrollment(host,root,uri);
+                    done.TrySetResult(true);return;
+                }
+#endif
                 browserUri = capability.Mode == "browser" ? uri : null;
                 browserCapability = capability;
                 if (capability.Mode == "browser" && capability.View == "cloudflare" && uri == null) {

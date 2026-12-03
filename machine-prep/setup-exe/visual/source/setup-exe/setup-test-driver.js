@@ -1,5 +1,6 @@
 // Included only in the SETUP_TEST bundle. All actions use the ordinary DOM forms and
-// buttons, once per leased prompt. It never clicks "It matches" and never types a key.
+// buttons, once per leased prompt. Default mode stops at the first card. The explicit
+// continuation has its own TEST-only host, folder, bank and owner-session probe.
 (function(global) {
   'use strict';
   const FIELDS = ['figurePeriod', 'coverage', 'gaps', 'estimates', 'sourceCheck'];
@@ -20,13 +21,16 @@
   // bound five-part card can pass this test.
   const FINISH_CHECK_WAIT_MS = 33 * 60 * 1000;
 
-  function start({accountId, slug}, api = global) {
+  function start({accountId, slug, continuation}, api = global) {
+    const journey = continuation === true ? api.SetupTestJourney?.create(api) : null;
+    if (continuation === true && !journey) throw Error('SETUP_TEST_JOURNEY_MISSING');
     let pending = null, preview = null, done = false, collected = false, lastStep = 'none', waitingSince = 0;
     let finishWaitUntil = 0, finishState = '';
     const sent = new Set(), actions = [];
     const doc = api.document, bridge = api.chrome.webview;
     function finish(pass, reason, cardText = '') {
       if (done) return; done = true;
+      if (journey) journey.cleanup();
       api.clearInterval(timer);
       doc.addEventListener('click', event => { event.preventDefault(); event.stopImmediatePropagation(); }, true);
       doc.querySelectorAll('button').forEach(button => { button.disabled = true; });
@@ -62,16 +66,27 @@
         const button = doc.querySelector('button[data-action="matched"]');
         if (!button || button.disabled || FIELDS.some(field => typeof preview[field] !== 'string' || !preview[field] || !text.includes(preview[field]))) return;
         if (/\b(?:high|medium|low) confidence\b/i.test(text)) return finish(false, 'card-shows-confidence');
+        if (journey) {
+          if (!journey.card(preview, text)) return finish(false, 'card-shows-confidence');
+          click('matched', pending.request); return;
+        }
         return finish(true, null, text);
       }
       if (!pending && !collected && doc.querySelector('form[data-form="choices"]')) {
+        if (journey && !journey.folderReady) { click('pick-folder', 'journey-folder'); return; }
         if (!set('#displayName', 'Robot install') || !set('#slug', slug) ||
-            !set('[name="folderMode"][value="skip"]', true) || !set('[name="ocr"][value="false"]', true) ||
+            !set('[name="folderMode"][value="' + (journey ? 'selected' : 'skip') + '"]', true) || !set('[name="ocr"][value="false"]', true) ||
             !set('[name="answerModel"][value="built-in"]', true)) return;
         click('collect', 'collect'); collected = sent.has('collect'); return;
       }
-      if (!pending) return;
+      if (!pending) { if (journey) journey.tick(click); return; }
       const key = pending.key, context = pending.context, identity = pending.request;
+      if (journey && key === 'source.review' && context.sourceId === 'folder') {click('approve', identity); return;}
+      if (journey && key === 'folder.select') {click(context.selectionId ? 'include' : 'select', identity); return;}
+      if (journey && key === 'folder.skip') return finish(false, 'journey-folder-missing');
+      if (journey && ['passkey.choice', 'passkey.start', 'folder.include'].includes(key)) {
+        click(key === 'folder.include' ? 'approve' : 'open', identity); return;
+      }
       if (key === 'cloudflare.account') {
         const choices = context.choices.filter(choice => choice.accountId === accountId);
         if (choices.length !== 1 || context.choices.length !== 1) return finish(false, 'cloudflare-account-not-exact');
@@ -85,6 +100,7 @@
     bridge.addEventListener('message', event => {
       if (done) return;
       const message = event.data;
+      if (journey) journey.receive(message);
       if (message?.type === 'prompt') { pending = message; waitingSince = 0; }
       else if (message?.type === 'consumed' && pending?.request === message.request) pending = null;
       else if (message?.type === 'answer-preview') preview = message;
@@ -94,6 +110,7 @@
       } else if (message?.type === 'operation-open' && ['cloudflare', 'claude'].includes(message.provider ?? message.view))
         finish(false, 'browser-sign-in-requested:' + (message.provider ?? message.view)); // test mode must not need a person
       else if (message?.type === 'installation-finish') {
+        if (journey && journey.matched) { journey.finish(message); return; }
         finishState = 'connection-' + code(message.connection) + ':files-' + code(message.files);
         // "Setup saved; checks remain": Setup is still checking and may still show the answer card.
         if (message.checks === 'checking' && !message.answerReceipt) {
