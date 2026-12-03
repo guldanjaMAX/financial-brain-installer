@@ -158,6 +158,8 @@ internal static class Program
             startupFailure = "bundle-invalid";
             string root = ExtractBundle();
             if (root == null) throw new InvalidDataException("BUNDLE_MISSING");
+            // Preserve the normal finished flow when its current kit is available.
+            if (!test && FinishedSetupRerun.Offer(Environment.GetEnvironmentVariable("LOCALAPPDATA"), root)) return 0;
             startupFailure = "sdk-load-failed";
             string powershell = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe");
             if (!test && args.Length == 0) {
@@ -250,6 +252,112 @@ internal static class Program
 }
 
 #if !TEXT_ONLY
+// Missing-kit cold reruns need no product command, network check or checkpoint migration.
+// Completion markers select this screen only; they never authorize opening a Brain.
+internal static class FinishedSetupRerun
+{
+    private static void CheckPath(string path)
+    {
+        if (String.IsNullOrEmpty(path) || !Path.IsPathRooted(path)) throw new InvalidDataException("FINISHED_PATH");
+        for (string part = Path.GetFullPath(path); part != null; part = Path.GetDirectoryName(part)) {
+            try {
+                if ((File.GetAttributes(part) & FileAttributes.ReparsePoint) != 0)
+                    throw new InvalidDataException("FINISHED_PATH");
+            } catch (FileNotFoundException) { } catch (DirectoryNotFoundException) { }
+        }
+    }
+    internal static bool HasFinished(string local)
+    {
+        CheckPath(local);
+        string run = Path.Combine(local, "FinancialBrainClient", "0436");
+        CheckPath(run);
+        string context = Path.Combine(run, "SETUP-FINISHED.json");
+        CheckPath(context);
+        // Recognize both old marker-only installs and the newer context file.
+        // Do not parse or trust an old context's identity/hostname to launch anything.
+        return NativeSetupProgress.Read(local) == "finished" || File.Exists(context) || Directory.Exists(context);
+    }
+    internal static bool KitMissing(string documents, string digest)
+    {
+        if (String.IsNullOrEmpty(documents) || !System.Text.RegularExpressions.Regex.IsMatch(digest, @"\A[a-f0-9]{64}\z"))
+            throw new InvalidDataException("FINISHED_KIT_PIN");
+        string kit = Path.Combine(documents, "Financial Brain", "kit-" + digest);
+        CheckPath(kit);
+        return !File.Exists(Path.Combine(kit, "steps.ps1")) || !File.Exists(Path.Combine(kit, "start.ps1"));
+    }
+    internal static bool Offer(string local, string verifiedRoot)
+    {
+        return Offer(local, () => {
+            // ExtractBundle has checked this source against the embedded manifest.
+            // Read the current bundle pin, never an arbitrary cached kit or saved URL.
+            string engine = File.ReadAllText(Path.Combine(verifiedRoot, "engine", "setup.ps1"));
+            var pins = System.Text.RegularExpressions.Regex.Matches(engine, @"(?m)^\$script:BundleSha256 = '([a-f0-9]{64})'\r?$");
+            if (pins.Count != 1) throw new InvalidDataException("FINISHED_KIT_PIN");
+            return KitMissing(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), pins[0].Groups[1].Value);
+        }, ConfirmNewBrain, () => Archive(local), () => {
+            MessageBox.Show("Setup could not start again. Your earlier records were kept. Close Setup and use a new Windows user, or ask your installer to review the saved setup.",
+                "Financial Brain Setup", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        });
+    }
+    // True means stop startup. Close and every archive failure leave the engine stopped.
+    internal static bool Offer(string local, Func<bool> kitMissing, Func<bool> startNew, Action archive, Action failed)
+    {
+        try {
+            if (!HasFinished(local) || !kitMissing()) return false;
+            if (!startNew()) return true;
+            archive();
+            return false;
+        } catch {
+            try { failed(); } catch { }
+            return true;
+        }
+    }
+    private static bool ConfirmNewBrain()
+    {
+        using (var window = new Form())
+        using (var text = new Label())
+        using (var start = new Button())
+        using (var close = new Button()) {
+            window.Text = "Financial Brain Setup";
+            window.StartPosition = FormStartPosition.CenterScreen;
+            window.ClientSize = new System.Drawing.Size(560, 240);
+            window.AutoScaleMode = AutoScaleMode.Font;
+            window.FormBorderStyle = FormBorderStyle.FixedDialog;
+            window.MaximizeBox = window.MinimizeBox = false;
+            text.Text = "Setup found your completed setup, but its local setup files are missing.\r\n\r\nYou can keep using your existing Brain, or start setup for a new Brain. Starting again keeps your earlier setup records in a backup folder.";
+            text.SetBounds(24, 24, 512, 144);
+            start.Text = "Start a new Brain"; start.SetBounds(214, 184, 166, 36); start.DialogResult = DialogResult.OK;
+            close.Text = "Close"; close.SetBounds(392, 184, 144, 36); close.DialogResult = DialogResult.Cancel;
+            window.Controls.AddRange(new Control[] { text, start, close });
+            window.AcceptButton = close; window.CancelButton = close;
+            return window.ShowDialog() == DialogResult.OK;
+        }
+    }
+    internal static void Archive(string local)
+    {
+        Archive(local, Directory.Move, File.Move);
+    }
+    internal static void Archive(string local, Action<string, string> moveDirectory, Action<string, string> moveFile)
+    {
+        CheckPath(local);
+        string run = Path.Combine(local, "FinancialBrainClient", "0436");
+        string draft = Path.Combine(local, "FinancialBrainSetup", "onboarding-choices-v1.json");
+        CheckPath(run); CheckPath(draft);
+        if (!Directory.Exists(run) || Directory.Exists(draft)) throw new InvalidDataException("FINISHED_PATH");
+        string suffix = ".saved-" + Guid.NewGuid().ToString("N");
+        bool movedDraft = false;
+        try {
+            if (File.Exists(draft)) { moveFile(draft, draft + suffix); movedDraft = true; }
+            moveDirectory(run, run + suffix);
+        } catch {
+            // If rollback also fails, retain both copies for installer review.
+            // Offer still prevents the engine from starting after either failure.
+            if (movedDraft) moveFile(draft + suffix, draft);
+            throw;
+        }
+    }
+}
+
 internal sealed class SetupLaunchLock : IDisposable
 {
     private readonly Mutex mutex;

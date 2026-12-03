@@ -51,6 +51,34 @@ Case 'all missing tools install, recheck and hand off' {
     Assert-True ($script:Calls.IndexOf('claude-install') -lt $script:Calls.IndexOf('auth-status') -and
         $script:Calls.IndexOf('auth-status') -lt $script:Calls.IndexOf('bundle')) 'installed Claude must sign in before handoff'
 }
+# Replace the removed Git installation/elevation cases with real orchestration
+# decisions: missing Git, Windows elevation denial, and an unreadable executable.
+foreach ($gitOutcome in @('absent','elevation-denied','unreadable')) {
+    Case ('optional Git '+$gitOutcome+' reaches handoff without install or elevation') {
+        & {
+            $script:Calls.Clear(); $script:Node=@{Present=$true;Ready=$true;Major=24;Arch='x64'}
+            $script:Claude=$true
+            function Test-Git {
+                $script:Calls.Add('git-check')
+                if ($gitOutcome -ceq 'elevation-denied') { throw [ComponentModel.Win32Exception]::new(740) }
+                if ($gitOutcome -ceq 'unreadable') { throw 'GIT_UNREADABLE' }
+                return $false
+            }
+            function Get-VerifiedDownload { $script:Calls.Add('unexpected-download'); throw 'UNEXPECTED_DOWNLOAD' }
+            function Start-Process { $script:Calls.Add('unexpected-process'); throw 'UNEXPECTED_PROCESS' }
+            function Add-ClaudeUserPath { $script:Calls.Add('claude-path') }
+            Invoke-Setup
+            Assert-True (@($script:Calls | Where-Object { $_ -ceq 'git-check' }).Count -eq 1 -and
+                $script:Calls.Contains('auth-status') -and $script:Calls.Contains('bundle') -and
+                $script:Calls.Contains('number-one')) 'optional Git decision or handoff not reached'
+            Assert-True ($script:Calls.IndexOf('git-check') -lt $script:Calls.IndexOf('auth-status') -and
+                $script:Calls.IndexOf('auth-status') -lt $script:Calls.IndexOf('bundle') -and
+                $script:Calls.IndexOf('bundle') -lt $script:Calls.IndexOf('number-one')) 'optional Git handoff ordering changed'
+            Assert-True (@($script:Calls | Where-Object { $_ -like '*-install' -or $_ -like 'unexpected-*' }).Count -eq 0 -and
+                @($script:Calls | Where-Object { $_ -ceq 'consent' }).Count -eq 1) 'optional Git installed, downloaded or requested elevation'
+        }
+    }
+}
 Case 'rerun skips completed prerequisite installs' {
     $script:Calls.Clear(); Invoke-Setup
     Assert-True ($script:Calls.Contains('node-check') -and $script:Calls.Contains('bundle')) 'rerun decision not reached'
@@ -158,7 +186,7 @@ Case 'Node Ready No reaches decision and never starts MSI' {
     Assert-True ($caught -and ($script:Events -join ',') -ceq 'verified-download,ready-decision' -and
         $script:Processes.Count -eq 0) 'Node No did not stop before MSI'
 }
-# Git installation cases are replaced by reached optional-reuse cases above.
+# The three reached no-Git handoff cases above retain the removed branch coverage.
 Case 'Git installer is absent from the real engine' {
     $engineText=Get-Content -LiteralPath (Join-Path $PSScriptRoot 'engine/setup.ps1') -Raw
     Assert-True ($engineText.Contains('function Use-ExistingGit') -and

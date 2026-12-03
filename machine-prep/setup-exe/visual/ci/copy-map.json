@@ -1149,6 +1149,22 @@
     {
       "source": "machine-prep/setup-exe/visual/tests/onewin18u-git-native-self-test.ps1",
       "destination": "machine-prep/setup-exe/visual/tests/onewin18u-git-native-self-test.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/finishcrash1202-self-test.cjs",
+      "destination": "machine-prep/setup-exe/visual/tests/finishcrash1202-self-test.cjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/finishcrash1202-native-self-test.ps1",
+      "destination": "machine-prep/setup-exe/visual/tests/finishcrash1202-native-self-test.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/package.json",
+      "destination": "machine-prep/setup-exe/visual/package.json"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/commonjs-self-test.cjs",
+      "destination": "machine-prep/setup-exe/visual/tests/commonjs-self-test.cjs"
     }
   ]
 }

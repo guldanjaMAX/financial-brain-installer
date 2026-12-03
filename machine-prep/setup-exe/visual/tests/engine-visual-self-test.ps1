@@ -16,6 +16,8 @@ if ($LASTEXITCODE -ne 0) { throw 'SPEEDF3_NATIVE_SUITE_FAILED' }
 if ($LASTEXITCODE -ne 0) { throw 'SPEEDF4_NATIVE_SUITE_FAILED' }
 & (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $Root 'tests/onewin18u-git-native-self-test.ps1') -Root $Root -Output (Join-Path $Root ('home-onewin18u-git-'+[Guid]::NewGuid().ToString('N')))
 if ($LASTEXITCODE -ne 0) { throw 'ONEWIN18U_GIT_NATIVE_SUITE_FAILED' }
+& (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $Root 'tests/finishcrash1202-native-self-test.ps1') -Source (Split-Path $Root -Parent) -Output (Join-Path $Root ('home-finishcrash1202-'+[Guid]::NewGuid().ToString('N')))
+if ($LASTEXITCODE -ne 0) { throw 'FINISHCRASH1202_SUITE_FAILED' }
 # Finished-page regressions use isolated HOME and an inert native browser adapter.
 & (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $Root 'tests/finishpolish1202-self-test.ps1') -Root $Root -Output (Join-Path $Root ('home-finishpolish1202-'+[Guid]::NewGuid().ToString('N')))
 if ($LASTEXITCODE -ne 0) { throw 'FINISHPOLISH_SUITE_FAILED' }

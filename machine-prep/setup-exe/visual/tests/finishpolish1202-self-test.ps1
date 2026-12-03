@@ -16,7 +16,7 @@ foreach ($directory in @($env:HOME,$env:LOCALAPPDATA,$env:APPDATA,$env:TEMP)) {
 }
 $env:INSTALLER_REVIEW_ROOT=$Root
 $node=(Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
-& $node --test --test-reporter=tap (Join-Path $Root 'tests/finishpolish1202-self-test.cjs') (Join-Path $Root 'tests/nopasskey1202-self-test.cjs')
+& $node --test --test-reporter=tap (Join-Path $Root 'tests/commonjs-self-test.cjs') (Join-Path $Root 'tests/finishpolish1202-self-test.cjs') (Join-Path $Root 'tests/nopasskey1202-self-test.cjs')
 if ($LASTEXITCODE -ne 0) { throw 'FINISHPOLISH_PAGE_SUITE_FAILED' }
 $source=[IO.File]::ReadAllText((Join-Path $Root 'source/setup-exe/VisualHost.cs'))
 $start=$source.IndexOf('    private bool CanReconnect(')

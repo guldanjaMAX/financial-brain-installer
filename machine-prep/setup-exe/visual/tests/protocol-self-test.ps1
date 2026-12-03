@@ -36,6 +36,11 @@ foreach ($id in $flow.storyboard) {
 $script:DecisionCount=0
 $real=(Get-Command Assert-VisualEmittable).ScriptBlock
 function Assert-VisualEmittable([string]$Id) { $script:DecisionCount++; & $real $Id }
+# The emitter loop ends at sources with all five stages complete. This independent
+# rejection/green-control probe starts before create, so seed its own reached state.
+$prior=New-VisualEvent 'stop' 1 @($flow.screens.create.previewCompleted)
+$prior | ConvertTo-Json -Depth 5 -Compress | Set-Content -LiteralPath (Join-Path $env:HOME 'events.jsonl') -Encoding UTF8
+Check (($prior.completed -join ',') -ceq 'tools,kit') 'independent-create-probe-seeded'
 $before=(Get-Item -LiteralPath (Join-Path $env:HOME 'events.jsonl')).Length
 $caught=$false; try { $null=Write-VisualEvent 'done' } catch { $caught=$_.Exception.Message -ceq 'VISUAL_UNSUPPORTED_EVENT' }
 Check ($caught -and $script:DecisionCount -eq 1 -and (Get-Item -LiteralPath (Join-Path $env:HOME 'events.jsonl')).Length -eq $before) 'unproved-completion-blocked-at-decision'

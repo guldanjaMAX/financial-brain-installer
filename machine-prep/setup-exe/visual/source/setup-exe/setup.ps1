@@ -29,7 +29,9 @@ try {
         . $engine -FunctionsOnly
         Assert-Platform; Assert-SetupPins; Refresh-Path
         Initialize-SetupProxy
-        $kit=Join-Path $env:LOCALAPPDATA ('FinancialBrainSetup\0.4.36\kit-'+$script:BundleSha256)
+        # Match Get-ClientBundle's destination, including redirected Documents.
+        $kitRoot=Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'Financial Brain'
+        $kit=Join-Path $kitRoot ('kit-'+$script:BundleSha256)
         Assert-PlainPath $kit
         . (Get-VisualEngineScript (Join-Path $kit 'steps.ps1')) -StepsFunctionsOnly
         $script:Run=Assert-LocalPath (Join-Path $env:LOCALAPPDATA 'FinancialBrainClient\0436')
