@@ -180,4 +180,240 @@ internal sealed class TestSetup
         }
     }
 }
+
+// Robot automation channel (TEST build only; this whole file is absent from the owner build).
+// The host injects setup-test-channel.js and calls Attach. Every 250 ms Pump takes at most one
+// robot command from <temp>\FinancialBrainSetupTest\command.json, checks it against the screen
+// the page last reported, hands it to the page, then writes the page's screen id, visible
+// data-actions, fields and error code to state.json (atomic replace) when they change, and at
+// least every 5 s as a heartbeat. Nothing the page reports is echoed without a shape check.
+internal sealed class TestChannel
+{
+    internal const string FolderName = "FinancialBrainSetupTest";
+    internal static TestChannel Active;
+    private static readonly JavaScriptSerializer Json = new JavaScriptSerializer();
+    private static readonly Regex NameShape = new Regex(@"\A[a-z][a-z0-9.-]{0,47}\z");
+    private static readonly Regex IdShape = new Regex(@"\A[a-z0-9][a-z0-9-]{0,39}\z");
+    private static readonly Regex CodeShape = new Regex(@"\A[a-zA-Z0-9][a-zA-Z0-9.:_-]{0,119}\z");
+    private static readonly Regex TextShape = new Regex(@"\A[A-Za-z0-9 ._-]{0,64}\z");
+    private static readonly Regex ResultShape = new Regex(@"\A(?:clicked|filled|chosen|refused:[a-z-]{1,32})\z");
+    private static readonly Dictionary<string, Regex> FillShapes = new Dictionary<string, Regex> {
+        {"displayName", new Regex(@"\A[A-Za-z0-9 ._-]{1,64}\z")}, {"slug", new Regex(@"\A[a-z0-9][a-z0-9-]{1,40}\z")} };
+    private static readonly Dictionary<string, string[]> ChooseValues = new Dictionary<string, string[]> {
+        {"folderMode", new[] {"skip","selected"}}, {"ocr", new[] {"true","false"}}, {"answerModel", new[] {"built-in","paid-requested"}} };
+    internal readonly string StatePath, CommandPath;
+    private readonly int processId;
+    private Func<string, System.Threading.Tasks.Task<string>> page;
+    private System.Windows.Forms.Timer timer;
+    private bool busy;
+    private long sequence;
+    private string lastContent, recovery;
+    private DateTime lastWrite = DateTime.MinValue;
+    private Dictionary<string, object> view, lastCommand;
+    private readonly HashSet<string> known = new HashSet<string>(StringComparer.Ordinal), enabled = new HashSet<string>(StringComparer.Ordinal);
+
+    internal TestChannel(string directory, int pid)
+    {
+        Directory.CreateDirectory(directory);
+        if ((File.GetAttributes(directory)&FileAttributes.ReparsePoint)!=0) throw new IOException("TEST_CHANNEL_REPARSE");
+        StatePath=Path.Combine(directory,"state.json"); CommandPath=Path.Combine(directory,"command.json");
+        processId=pid;
+        // A previous Setup's state or an unanswered command never applies to this process.
+        foreach (string stale in new[] {StatePath, CommandPath, StatePath+".tmp"}) if (File.Exists(stale)) File.Delete(stale);
+    }
+    // Never throws: a channel that cannot open leaves Setup unchanged and the robot uses its fallback.
+    internal static TestChannel Open()
+    {
+        try { return new TestChannel(Path.Combine(Path.GetTempPath(), FolderName), System.Diagnostics.Process.GetCurrentProcess().Id); }
+        catch { return null; }
+    }
+    internal void Attach(Func<string, System.Threading.Tasks.Task<string>> run)
+    {
+        page=run; recovery=null; view=null; known.Clear(); enabled.Clear();
+        if (timer==null) {
+            timer=new System.Windows.Forms.Timer { Interval=250 };
+            timer.Tick+=async delegate { await Pump(); };
+            timer.Start();
+        }
+    }
+    internal void Recovery(string reason)
+    {
+        page=null; view=null; known.Clear(); enabled.Clear();
+        recovery=reason!=null && CodeShape.IsMatch(reason) ? reason : "unlisted";
+        try { Write(); } catch { }
+    }
+    internal async System.Threading.Tasks.Task Pump()
+    {
+        if (busy) return;
+        busy=true;
+        try {
+            string raw=TakeCommand();
+            if (raw!=null) await Run(raw);
+            var run=page;
+            if (run!=null) {
+                string snapshot=Json.Deserialize<string>(await run("SetupTestChannel.snapshot()"));
+                if (snapshot!=null && page==run) Remember(snapshot);
+            }
+            Write();
+        } catch { /* A page in transition or a busy state file is retried on the next tick. */ }
+        finally { busy=false; }
+    }
+    // At most once: a command runs only after its file is deleted.
+    private string TakeCommand()
+    {
+        if (!File.Exists(CommandPath)) return null;
+        string raw;
+        try {
+            var info=new System.IO.FileInfo(CommandPath);
+            if ((info.Attributes&FileAttributes.ReparsePoint)!=0 || info.Length>4096) raw="";
+            else using (var stream=new FileStream(CommandPath,FileMode.Open,FileAccess.Read,FileShare.None))
+                using (var reader=new StreamReader(stream,new UTF8Encoding(false,true))) raw=reader.ReadToEnd();
+            File.Delete(CommandPath);
+        } catch (IOException) { return null; } // the robot still holds it; take it next tick
+        catch (UnauthorizedAccessException) { return null; }
+        return raw;
+    }
+    private async System.Threading.Tasks.Task Run(string raw)
+    {
+        Dictionary<string, object> request; string id;
+        string result=Check(raw, known, enabled, out request, out id);
+        var run=page;
+        if (run==null && id!=null) result="refused:no-page"; // recovery or starting: no page to click
+        if (result==null) {
+            try {
+                string answer=Json.Deserialize<string>(await run("SetupTestChannel.command("+Json.Serialize(request)+")"));
+                var reply=answer==null ? null : Json.Deserialize<Dictionary<string, object>>(answer);
+                result=reply!=null && reply.ContainsKey("id") && Object.Equals(reply["id"], id) && reply.ContainsKey("result") &&
+                    reply["result"] is string && ResultShape.IsMatch((string)reply["result"]) ? (string)reply["result"] : "refused:page";
+            } catch { result="refused:page"; }
+        }
+        lastCommand=new Dictionary<string, object> { {"id", id}, {"result", result} };
+    }
+    // Shape and screen check for one robot command. Returns null when the command may go to the
+    // page (request = the exact fields passed on), or the refusal code. Pure; no page access.
+    internal static string Check(string raw, ICollection<string> visible, ICollection<string> usable,
+        out Dictionary<string, object> request, out string id)
+    {
+        request=null; id=null;
+        Dictionary<string, object> data;
+        if (raw==null || raw.Length==0 || raw.Length>4096 || raw.IndexOf('\\')>=0) return "refused:bad-json";
+        try { data=Json.Deserialize<Dictionary<string, object>>(raw); } catch { return "refused:bad-json"; }
+        if (data==null) return "refused:bad-json";
+        object value;
+        if (!data.TryGetValue("id",out value) || !(value is string) || !IdShape.IsMatch((string)value)) return "refused:bad-id";
+        id=(string)value;
+        if (!data.TryGetValue("schema",out value) || !Object.Equals(value,1)) return "refused:bad-schema";
+        string op=data.TryGetValue("op",out value) ? value as string : null;
+        if (op=="click") {
+            if (data.Count!=4 || !data.TryGetValue("action",out value) || !(value is string) || !NameShape.IsMatch((string)value)) return "refused:bad-action";
+            string action=(string)value;
+            if (!visible.Contains(action)) return "refused:unknown-action";
+            if (!usable.Contains(action)) return "refused:disabled";
+            request=new Dictionary<string, object> { {"id",id}, {"op",op}, {"action",action} };
+            return null;
+        }
+        if (op=="fill") {
+            object field;
+            if (data.Count!=5 || !data.TryGetValue("field",out field) || !(field is string) || !FillShapes.ContainsKey((string)field)) return "refused:unknown-field";
+            if (!data.TryGetValue("value",out value) || !(value is string) || !FillShapes[(string)field].IsMatch((string)value)) return "refused:bad-value";
+            request=new Dictionary<string, object> { {"id",id}, {"op",op}, {"field",field}, {"value",value} };
+            return null;
+        }
+        if (op=="choose") {
+            object name;
+            if (data.Count!=5 || !data.TryGetValue("name",out name) || !(name is string) || !ChooseValues.ContainsKey((string)name)) return "refused:unknown-field";
+            if (!data.TryGetValue("value",out value) || !(value is string) || Array.IndexOf(ChooseValues[(string)name],(string)value)<0) return "refused:bad-value";
+            request=new Dictionary<string, object> { {"id",id}, {"op",op}, {"name",name}, {"value",value} };
+            return null;
+        }
+        return "refused:unknown-op";
+    }
+    private void Remember(string snapshot)
+    {
+        HashSet<string> seen, usable;
+        view=Clean(snapshot, out seen, out usable);
+        known.Clear(); enabled.Clear();
+        if (view==null) return;
+        known.UnionWith(seen); enabled.UnionWith(usable);
+    }
+    private static string Text(object value, Regex shape) { var text=value as string; return text==null ? null : shape.IsMatch(text) ? text : "unlisted"; }
+    private static object Pick(Dictionary<string, object> data, string name, string[] allowed)
+    {
+        object value;
+        return data.TryGetValue(name,out value) && value is string && Array.IndexOf(allowed,(string)value)>=0 ? value : null;
+    }
+    // Rebuilds the page snapshot from checked fields only. Pure; returns null for a malformed one.
+    internal static Dictionary<string, object> Clean(string snapshot, out HashSet<string> visible, out HashSet<string> usable)
+    {
+        visible=new HashSet<string>(StringComparer.Ordinal); usable=new HashSet<string>(StringComparer.Ordinal);
+        Dictionary<string, object> data;
+        try { data=snapshot!=null && snapshot.Length<=65536 ? Json.Deserialize<Dictionary<string, object>>(snapshot) : null; } catch { return null; }
+        object value;
+        if (data==null || !data.TryGetValue("schema",out value) || !Object.Equals(value,1)) return null;
+        var view=new Dictionary<string, object>();
+        string screen=data.TryGetValue("screen",out value) ? value as string : null;
+        view["screen"]=screen!=null && NameShape.IsMatch(screen) ? screen : "unlisted";
+        string title=data.TryGetValue("title",out value) ? value as string : null;
+        view["title"]=title==null ? null : Regex.Replace(title.Substring(0,Math.Min(title.Length,160)),@"[\x00-\x1f\x7f]"," ");
+        view["help"]=data.TryGetValue("help",out value) && Object.Equals(value,true);
+        foreach (string name in new[] {"error","fault"}) view[name]=data.TryGetValue(name,out value) ? Text(value,CodeShape) : null;
+        var actions=new List<object>();
+        object list;
+        if (data.TryGetValue("actions",out list) && list is System.Collections.ArrayList)
+            foreach (object item in (System.Collections.ArrayList)list) {
+                var entry=item as Dictionary<string, object>;
+                if (entry==null || actions.Count>=64 || !entry.TryGetValue("action",out value) || !(value is string) || !NameShape.IsMatch((string)value) ||
+                    visible.Contains((string)value)) continue;
+                object flag;
+                bool on=entry.TryGetValue("enabled",out flag) && Object.Equals(flag,true);
+                visible.Add((string)value); if (on) usable.Add((string)value);
+                actions.Add(new Dictionary<string, object> { {"action",value}, {"enabled",on} });
+            }
+        view["actions"]=actions;
+        var fields=new Dictionary<string, object>();
+        var given=data.TryGetValue("fields",out value) ? value as Dictionary<string, object> : null;
+        if (given!=null) {
+            foreach (string name in FillShapes.Keys) if (given.TryGetValue(name,out value)) fields[name]=Text(value,TextShape);
+            var radios=new Dictionary<string, object>();
+            var chosen=given.TryGetValue("radios",out value) ? value as Dictionary<string, object> : null;
+            if (chosen!=null) foreach (string name in ChooseValues.Keys) { object pick=Pick(chosen,name,ChooseValues[name]); if (pick!=null) radios[name]=pick; }
+            fields["radios"]=radios;
+        }
+        view["fields"]=fields;
+        var review=data.TryGetValue("review",out value) ? value as Dictionary<string, object> : null;
+        if (review!=null) {
+            var clean=new Dictionary<string, object>();
+            foreach (string name in FillShapes.Keys) clean[name]=review.TryGetValue(name,out value) ? Text(value,TextShape) : null;
+            clean["folderMode"]=Pick(review,"folderMode",ChooseValues["folderMode"]);
+            clean["ocr"]=review.TryGetValue("ocr",out value) && value is bool ? value : null;
+            clean["answerModel"]=Pick(review,"answerModel",ChooseValues["answerModel"]);
+            view["review"]=clean;
+        } else view["review"]=null;
+        return view;
+    }
+    // Writes state.json when its content changed, or as a 5-second heartbeat. Atomic replace,
+    // so the robot never reads half a file.
+    internal void Write()
+    {
+        var state=new Dictionary<string, object> { {"schema",1}, {"kind","financial-brain-setup-test-channel"}, {"pid",processId},
+            {"window", recovery!=null ? "recovery" : page!=null ? "web" : "starting"} };
+        if (recovery!=null) { state["screen"]="recovery"; state["error"]=recovery; state["actions"]=new List<object>(); }
+        else if (view!=null) foreach (var pair in view) state[pair.Key]=pair.Value;
+        else { state["screen"]="starting"; state["actions"]=new List<object>(); }
+        state["command"]=lastCommand;
+        string content=Json.Serialize(state);
+        if (TestSetup.Active!=null && TestSetup.Active.ContainsSecret(content)) {
+            state=new Dictionary<string, object> { {"schema",1}, {"kind","financial-brain-setup-test-channel"}, {"pid",processId},
+                {"window","web"}, {"screen","unlisted"}, {"error","secret-blocked"}, {"actions",new List<object>()}, {"command",null} };
+            content=Json.Serialize(state);
+        }
+        DateTime now=DateTime.UtcNow;
+        if (content==lastContent && (now-lastWrite).TotalSeconds<5) return;
+        state["seq"]=sequence+1; state["utc"]=now.ToString("o");
+        string temp=StatePath+".tmp";
+        File.WriteAllText(temp,Json.Serialize(state),new UTF8Encoding(false));
+        if (File.Exists(StatePath)) File.Replace(temp,StatePath,null); else File.Move(temp,StatePath);
+        sequence++; lastContent=content; lastWrite=now;
+    }
+}
 #endif

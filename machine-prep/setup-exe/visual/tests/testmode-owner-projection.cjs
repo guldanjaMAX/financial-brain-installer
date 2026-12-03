@@ -15,7 +15,8 @@ const patched = path.resolve(__dirname, '../..');
 const baseline = process.env.TESTMODE_BASELINE ? path.resolve(process.env.TESTMODE_BASELINE) : null;
 const skip = baseline ? false : 'set TESTMODE_BASELINE to the untouched installer root';
 const TERMS = ['--test-autopilot', 'RunAutopilot', 'RunTest', 'TestSetup', 'testSession', 'setup-test-result',
-  'BRAIN_SETUP_TEST_AUTH', 'BRAIN_SETUP_TEST_BUNDLE', 'SetupTestDriver', 'test-client.zip', 'testAnswerPreview', 'testDeadline'];
+  'BRAIN_SETUP_TEST_AUTH', 'BRAIN_SETUP_TEST_BUNDLE', 'SetupTestDriver', 'test-client.zip', 'testAnswerPreview', 'testDeadline',
+  'TestChannel', 'SetupTestChannel', 'FinancialBrainSetupTest', 'setup-test-channel.js'];
 const NEW_FILES = new Set([
   'visual/source/setup-exe/SetupTest.cs', 'visual/source/setup-exe/setup-test-driver.js',
   'visual/source/setup-exe/verify-test-separation.ps1', 'visual/source/setup-exe/make-test-bundle.mjs',
@@ -24,13 +25,18 @@ const NEW_FILES = new Set([
   'visual/tests/testmode-build-self-test.cjs', 'visual/tests/testmode-autopilot.test.cjs',
   'visual/tests/testmode-owner-self-test.ps1', 'visual/tests/fixtures/testmode-owner.cs',
   'visual/tests/testmode-owner-projection.cjs',
-  'visual/tests/compare-owner-build.ps1', 'visual/tests/testmode-token.test.mjs']);
+  'visual/tests/compare-owner-build.ps1', 'visual/tests/testmode-token.test.mjs',
+  // Robot channel (robot-ids-1202): TEST-only page script and its tests.
+  'visual/source/setup-exe/setup-test-channel.js', 'visual/tests/robot-channel.test.cjs']);
 // Files allowed to differ: C# (proved by projection), build/readback scripts (proved by gating),
 // copy map (appended entries), and the test chain hook that runs the new suites.
 const CHANGED_OK = new Set(['visual/source/setup-exe/VisualLauncher.cs', 'visual/source/setup-exe/VisualHost.cs',
   'visual/source/setup-exe/SetupBroker.cs', 'visual/source/setup-exe/ConPtyEngine.cs', 'visual/source/setup-exe/SetupClaudeProcess.cs',
   'visual/source/setup-exe/build.ps1', 'visual/source/setup-exe/verify-ui-bundle.ps1', 'visual/ci/copy-map.json',
-  'visual/tests/engine-visual-self-test.ps1']);
+  'visual/tests/engine-visual-self-test.ps1',
+  // Robot channel: TEST-gated lines in the readback and the compiled parity scripts, native cases in the TEST fixture.
+  'visual/source/setup-exe/verify-test-separation.ps1', 'visual/tests/compare-owner-build.ps1', 'visual/tests/fixtures/testmode-native.cs',
+  'visual/tests/testmode-owner-projection.cjs', 'visual/tests/testmode-build-self-test.cjs']);
 
 function walk(root, base = root, list = []) {
   for (const name of fs.readdirSync(root)) {

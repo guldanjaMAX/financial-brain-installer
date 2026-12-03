@@ -298,6 +298,20 @@ public sealed class VisualHost : Form
                 try {
                     if (args.IsSuccess && core.Source == Origin + "index.html") {
 #if SETUP_TEST
+                        // Robot channel: before the boot frame, so the first paint already reports its screen id.
+                        // A channel failure never stops Setup; the robot then uses its text fallback.
+                        if (!fixtureOnly) {
+                            try {
+                                if (TestChannel.Active == null) TestChannel.Active = TestChannel.Open();
+                                if (TestChannel.Active != null) {
+                                    await core.ExecuteScriptAsync(File.ReadAllText(Path.Combine(root, "setup-test-channel.js")));
+                                    TestChannel.Active.Attach(script => core.ExecuteScriptAsync(script));
+                                }
+                            } catch { }
+                            if (!CurrentView(generation)) return;
+                        }
+#endif
+#if SETUP_TEST
                         if (TestSetup.Active != null) {
                             await core.ExecuteScriptAsync(File.ReadAllText(Path.Combine(root, "setup-test-driver.js")));
                             await core.ExecuteScriptAsync("SetupTestDriver.start(" + json.Serialize(new {
@@ -1171,6 +1185,10 @@ public sealed class VisualHost : Form
             return;
         }
         recovering = true;
+#if SETUP_TEST
+        // Robot channel: only a real recovery (the native window replaces the page) is reported.
+        if (TestChannel.Active != null) TestChannel.Active.Recovery(TestSetup.Code(reason));
+#endif
         if (!retryApproved) ++openingGeneration;
         ownership.Recover();
         if (startup != null) startup.Stop();

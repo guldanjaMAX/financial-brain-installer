@@ -47,7 +47,8 @@ function Normalized([string]$Path) {
 }
 # The solveA TEST-only terms (same list as verify-test-separation.ps1, plus the final-lane additions).
 $terms=@('--test-autopilot','RunAutopilot','RunTest','TestSetup','testSession','setup-test-result','BRAIN_SETUP_TEST_AUTH',
-    'BRAIN_SETUP_TEST_BUNDLE','SetupTestDriver','test-client.zip','deadline-100-minutes','NoteStep')
+    'BRAIN_SETUP_TEST_BUNDLE','SetupTestDriver','test-client.zip','deadline-100-minutes','NoteStep',
+    'SetupTestChannel','TestChannel','FinancialBrainSetupTest','setup-test-channel.js')
 function Markers([string]$Path) {
     $latin=[Text.Encoding]::GetEncoding(28591); $text=$latin.GetString([IO.File]::ReadAllBytes($Path)); $found=@()
     foreach ($m in $terms) {

@@ -206,7 +206,11 @@
         `<span>${escape(text)}<span class="sr-only">${done ? ' — completed' : now ? ' — in progress' : ' — not yet confirmed'}</span></span></li>` +
         (now && measured ? `<li class="work-sub">${measured}</li>` : '');
     }).join('') + '</ul>' : '';
-    const nowText = current ? 'Now: ' + tasks.find(([key]) => key === current)[1] : 'Setup is working. Nothing is needed from you.';
+    // 18t: a slow first Claude check (cold launch while Windows scans it) is retried once.
+    // Meanwhile the card says Setup is checking Claude, never that it is not connected.
+    const checkingClaude = state.work?.operation === 'claude' && state.work.state === 'running';
+    const nowText = checkingClaude ? 'Now: Checking Claude…' :
+      current ? 'Now: ' + tasks.find(([key]) => key === current)[1] : 'Setup is working. Nothing is needed from you.';
     return waitCard({ rows: list, now: nowText, time: screen.time, away: screen.maxMinutes > 2, extra: current ? '' : measured });
   }
   const rules = Object.freeze({

@@ -691,6 +691,10 @@
       "destination": "machine-prep/setup-exe/visual/tests/blocked-tool-self-test.cjs"
     },
     {
+      "source": "machine-prep/setup-exe/visual/tests/claude-cold-status-self-test.cjs",
+      "destination": "machine-prep/setup-exe/visual/tests/claude-cold-status-self-test.cjs"
+    },
+    {
       "source": "machine-prep/setup-exe/visual/tests/claude-live-self-test.cjs",
       "destination": "machine-prep/setup-exe/visual/tests/claude-live-self-test.cjs"
     },
@@ -1067,6 +1071,10 @@
       "destination": "machine-prep/setup-exe/visual/source/setup-exe/setup-test-driver.js"
     },
     {
+      "source": "machine-prep/setup-exe/visual/source/setup-exe/setup-test-channel.js",
+      "destination": "machine-prep/setup-exe/visual/source/setup-exe/setup-test-channel.js"
+    },
+    {
       "source": "machine-prep/setup-exe/visual/source/setup-exe/verify-test-separation.ps1",
       "destination": "machine-prep/setup-exe/visual/source/setup-exe/verify-test-separation.ps1"
     },
@@ -1089,6 +1097,10 @@
     {
       "source": "machine-prep/setup-exe/visual/tests/testmode-autopilot.test.cjs",
       "destination": "machine-prep/setup-exe/visual/tests/testmode-autopilot.test.cjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/robot-channel.test.cjs",
+      "destination": "machine-prep/setup-exe/visual/tests/robot-channel.test.cjs"
     },
     {
       "source": "machine-prep/setup-exe/visual/tests/testmode-owner-self-test.ps1",

@@ -6,6 +6,7 @@ using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
+using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 internal static class TestModeProbe
 {
@@ -33,6 +34,74 @@ internal static class TestModeProbe
         return path;
     }
     static bool Reject(string once,string result) {try{TestSetup.Load(once,result);return false;}catch{return true;}}
+    // Robot channel (robot-ids-1202): a fake page stands in for WebView2's ExecuteScriptAsync.
+    static Dictionary<string,object> State(TestChannel channel) { return Json.Deserialize<Dictionary<string,object>>(File.ReadAllText(channel.StatePath)); }
+    static Dictionary<string,object> Command(TestChannel channel,string raw) {
+        File.WriteAllText(channel.CommandPath,raw,new UTF8Encoding(false));channel.Pump().Wait();
+        Check(!File.Exists(channel.CommandPath),"channel-command-taken-once");
+        return (Dictionary<string,object>)State(channel)["command"];
+    }
+    static void Channel(string root,TestSetup secrets) {
+        TestSetup.Active=null;
+        string dir=Path.Combine(root,"channel");Directory.CreateDirectory(dir);
+        File.WriteAllText(Path.Combine(dir,"command.json"),"{\"schema\":1,\"id\":\"stale\",\"op\":\"click\",\"action\":\"approve\"}");
+        var channel=new TestChannel(dir,4242);
+        Check(!File.Exists(channel.CommandPath)&&!File.Exists(channel.StatePath),"channel-stale-files-dropped");
+        var clicks=new List<string>();
+        string title="Let's set up your Brain.";
+        Func<object> actions=()=>new object[]{new{action="approve",enabled=true},new{action="pause",enabled=true},new{action="help-panel",enabled=false},
+            new{action="<script>",enabled=true}};
+        string screen="setup.welcome";
+        Func<string,Task<string>> page=script=>{
+            if(script=="SetupTestChannel.snapshot()")return Task.FromResult(Json.Serialize(Json.Serialize(new{schema=1,screen=screen,title=title,help=false,
+                error=(string)null,fault=(string)null,actions=actions(),fields=new{displayName="FB Runner Test Brain",radios=new{ocr="false",folderMode="nowhere"}},review=(object)null})));
+            const string prefix="SetupTestChannel.command(";
+            if(script.StartsWith(prefix,StringComparison.Ordinal)&&script.EndsWith(")",StringComparison.Ordinal)){
+                var request=Json.Deserialize<Dictionary<string,object>>(script.Substring(prefix.Length,script.Length-prefix.Length-1));
+                clicks.Add((string)request["op"]+":"+(request.ContainsKey("action")?request["action"]:request.ContainsKey("field")?request["field"]:request["name"]));
+                return Task.FromResult(Json.Serialize(Json.Serialize(new{id=request["id"],result="clicked"})));
+            }
+            return Task.FromResult("null");
+        };
+        channel.Attach(page);channel.Pump().Wait();
+        var state=State(channel);
+        Check(Object.Equals(state["pid"],4242)&&Object.Equals(state["window"],"web")&&Object.Equals(state["screen"],"setup.welcome")&&Object.Equals(state["seq"],1),"channel-writes-screen-id");
+        var listed=(System.Collections.ArrayList)state["actions"];
+        Check(listed.Count==3&&Object.Equals(((Dictionary<string,object>)listed[0])["action"],"approve")&&Object.Equals(((Dictionary<string,object>)listed[2])["enabled"],false),"channel-writes-actions-and-drops-bad-names");
+        var fields=(Dictionary<string,object>)state["fields"];var radios=(Dictionary<string,object>)fields["radios"];
+        Check(Object.Equals(fields["displayName"],"FB Runner Test Brain")&&Object.Equals(radios["ocr"],"false")&&!radios.ContainsKey("folderMode"),"channel-fields-shape-checked");
+        channel.Pump().Wait();Check(Object.Equals(State(channel)["seq"],1),"channel-unchanged-screen-not-rewritten");
+        var reply=Command(channel,"{\"schema\":1,\"id\":\"c1\",\"op\":\"click\",\"action\":\"approve\"}");
+        Check(clicks.Count==1&&clicks[0]=="click:approve"&&Object.Equals(reply["id"],"c1")&&Object.Equals(reply["result"],"clicked"),"channel-obeys-click");
+        reply=Command(channel,"{\"schema\":1,\"id\":\"c2\",\"op\":\"click\",\"action\":\"delete-everything\"}");
+        Check(clicks.Count==1&&Object.Equals(reply["result"],"refused:unknown-action"),"channel-unknown-action-refused");
+        reply=Command(channel,"{\"schema\":1,\"id\":\"c3\",\"op\":\"click\",\"action\":\"help-panel\"}");
+        Check(clicks.Count==1&&Object.Equals(reply["result"],"refused:disabled"),"channel-disabled-action-refused");
+        reply=Command(channel,"{\"schema\":1,\"id\":\"c4\",\"op\":\"click\",\"action\":\"approve\",\"extra\":1}");
+        Check(clicks.Count==1&&Object.Equals(reply["result"],"refused:bad-action"),"channel-extra-field-refused");
+        reply=Command(channel,"{\"schema\":1,\"id\":\"c5\",\"op\":\"click\",\"action\":\"appr\\u006fve\"}");
+        Check(clicks.Count==1&&Object.Equals(reply["result"],"refused:bad-json"),"channel-escape-refused");
+        reply=Command(channel,"{\"schema\":1,\"op\":\"click\",\"action\":\"approve\"}");
+        Check(clicks.Count==1&&reply["id"]==null&&Object.Equals(reply["result"],"refused:bad-id"),"channel-missing-id-refused");
+        reply=Command(channel,"{\"schema\":1,\"id\":\"c6\",\"op\":\"fill\",\"field\":\"anthropicKeyText\",\"value\":\"x\"}");
+        Check(clicks.Count==1&&Object.Equals(reply["result"],"refused:unknown-field"),"channel-key-field-never-filled");
+        reply=Command(channel,"{\"schema\":1,\"id\":\"c7\",\"op\":\"fill\",\"field\":\"slug\",\"value\":\"fb-runner-0123456789ab\"}");
+        Check(clicks.Count==2&&clicks[1]=="fill:slug","channel-fill-allowed-field");
+        reply=Command(channel,"{\"schema\":1,\"id\":\"c8\",\"op\":\"choose\",\"name\":\"ocr\",\"value\":\"maybe\"}");
+        Check(clicks.Count==2&&Object.Equals(reply["result"],"refused:bad-value"),"channel-choose-value-checked");
+        reply=Command(channel,"{\"schema\":1,\"id\":\"c9\",\"op\":\"run\",\"action\":\"approve\"}");
+        Check(clicks.Count==2&&Object.Equals(reply["result"],"refused:unknown-op"),"channel-unknown-op-refused");
+        screen="Not A Screen";channel.Pump().Wait();
+        Check(Object.Equals(State(channel)["screen"],"unlisted"),"channel-free-text-screen-never-echoed");
+        channel.Recovery("control-lost");state=State(channel);
+        Check(Object.Equals(state["window"],"recovery")&&Object.Equals(state["screen"],"recovery")&&Object.Equals(state["error"],"control-lost"),"channel-recovery-state");
+        reply=Command(channel,"{\"schema\":1,\"id\":\"c10\",\"op\":\"click\",\"action\":\"approve\"}");
+        Check(clicks.Count==2&&Object.Equals(reply["result"],"refused:no-page"),"channel-no-page-refused");
+        TestSetup.Active=secrets;title=cf;screen="setup.welcome";channel.Attach(page);channel.Pump().Wait();
+        string written=File.ReadAllText(channel.StatePath);
+        Check(!written.Contains(cf)&&written.Contains("secret-blocked"),"channel-secret-never-written");
+        TestSetup.Active=null;
+    }
     public static int Main(string[] args) {
         try {
             string root=Path.GetFullPath(args[0]);
@@ -108,6 +177,7 @@ internal static class TestModeProbe
             value.NoteStep("deploy");value.Complete(false,"","engine-stop:at:create");
             receipt=File.ReadAllText(Path.Combine(folder,"result.json"));
             Check(Object.Equals(Json.Deserialize<Dictionary<string,object>>(receipt)["reason"],"engine-stop:at:create"),"driver-step-not-doubled");
+            Channel(root,value);
             Console.WriteLine("PASS "+checks+"/"+checks+" native test-mode checks; network=0, browser=0");return 0;
         } catch {Console.Error.WriteLine("SETUP_TEST_NATIVE_FAILED");return 1;}
     }

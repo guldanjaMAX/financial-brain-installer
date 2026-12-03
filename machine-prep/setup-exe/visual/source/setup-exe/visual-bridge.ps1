@@ -227,7 +227,14 @@ function Get-VisualClaudeAuthStatus([string]$Claude) {
     try {
         Import-VisualClaudeProcess
         $attempt=[SetupClaudeProcess]::StatusWithDiagnostic($Claude)
-        $status=[int]$attempt.Result
+        # 18t: a cold first launch (Defender scanning a fresh claude.exe) can outlast the first
+        # deadline. A timeout is not a sign-in answer: say Setup is checking Claude and try once
+        # more with the longer deadline. Only a real result or a second timeout reaches the choice.
+        if ($attempt.Result -ceq [SetupClaudeProcess]::StatusTimeout) {
+            Write-VisualClaudeStatus 'claude' 'running'
+            $attempt=[SetupClaudeProcess]::StatusWithDiagnostic($Claude,[SetupClaudeProcess]::StatusRetrySeconds)
+        }
+        $status=if ($attempt.Result -ceq [SetupClaudeProcess]::StatusTimeout) { -1 } else { [int]$attempt.Result }
     } catch { $status=-1 }
     if ($attempt -and $attempt.DiagnosticLine) {
         Write-Host $attempt.DiagnosticLine

@@ -146,20 +146,34 @@ public static class SetupClaudeProcess
         throw new InvalidOperationException("CLAUDE_NOT_READY");
     }
 
+    // 18t: a timed-out check is not a sign-in answer. Check once more with the longer
+    // deadline; only a real exit code, or a second timeout, ends as -1.
     public static int Status(string executable)
     {
-        try {
-            using (var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10)))
-                return ReadStatus(executable, deadline.Token).GetAwaiter().GetResult();
-        } catch { return -1; }
+        var attempt = StatusWithDiagnostic(executable);
+        if (attempt.Result == StatusTimeout) attempt = StatusWithDiagnostic(executable, StatusRetrySeconds);
+        int status;
+        return Int32.TryParse(attempt.Result, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out status) ? status : -1;
     }
 
     // Preserve the existing Status API; the visual bridge needs the launch diagnostic too.
     public static InstallerToolsResult StatusWithDiagnostic(string executable)
     {
+        return StatusWithDiagnostic(executable, StatusSeconds);
+    }
+    // 18t (fbwin5 12-02, inferred): the first launch of a fresh claude.exe took 4.5 s or more with
+    // Defender real-time scanning on, so a cold check can outlast 10 s. A deadline is reported as
+    // "timeout", never as "-1" (signed out or broken), so the caller can show "Checking Claude"
+    // and retry once with StatusRetrySeconds. Nothing from the helper's output is read or logged.
+    public const int StatusSeconds = 10, StatusRetrySeconds = 45;
+    public const string StatusTimeout = "timeout";
+    public static InstallerToolsResult StatusWithDiagnostic(string executable, int seconds)
+    {
         try {
-            using (var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10)))
+            using (var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(seconds)))
                 return new InstallerToolsResult(ReadStatus(executable, deadline.Token).GetAwaiter().GetResult().ToString(CultureInfo.InvariantCulture));
+        } catch (OperationCanceledException) {
+            return new InstallerToolsResult(StatusTimeout);
         } catch (Exception failure) {
             return new InstallerToolsResult("-1", SetupStop.ForBlockedTool("claude", "claude", executable, failure));
         }

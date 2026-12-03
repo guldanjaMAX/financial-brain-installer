@@ -13,11 +13,12 @@ $objects=New-Object 'System.Collections.Generic.List[byte[]]'
 $objects.Add($bytes)
 $zip=$assembly.GetManifestResourceStream('bundle.zip')
 if (-not $zip) { throw 'TEST_BUILD_BUNDLE_MISSING' }
-$driver=$false;$plan=$null
+$driver=$false;$channel=$false;$plan=$null
 $archive=[IO.Compression.ZipArchive]::new($zip,[IO.Compression.ZipArchiveMode]::Read)
 try {
     foreach($entry in $archive.Entries) {
         if ($entry.FullName -ceq 'setup-test-driver.js') { $driver=$true }
+        if ($entry.FullName -ceq 'setup-test-channel.js') { $channel=$true }
         $inputStream=$entry.Open();$copy=[IO.MemoryStream]::new()
         try { $inputStream.CopyTo($copy);$objects.Add($copy.ToArray()) }
         finally { $inputStream.Dispose();$copy.Dispose() }
@@ -25,6 +26,7 @@ try {
     }
 } finally { $archive.Dispose();$zip.Dispose() }
 if ($driver -ne [bool]$TestBuild) { throw 'TEST_BUILD_DRIVER_SEPARATION' }
+if ($channel -ne [bool]$TestBuild) { throw 'TEST_BUILD_CHANNEL_SEPARATION' }
 if ($null -eq $plan) { throw 'TEST_BUILD_PLAN_MISSING' }
 $testHooks=@(foreach($file in $plan.files.PSObject.Properties) { foreach($hook in @($file.Value.hooks)) { if ([string]$hook.id -clike 'test-*') { $hook.id } } })
 if ($TestBuild -and $testHooks.Count -ne 7) { throw 'TEST_BUILD_PLAN_OVERLAY_MISSING' }
@@ -37,7 +39,7 @@ function Test-Term([string]$term) {
     }
     return $false
 }
-$terms=@('--test-autopilot','RunAutopilot','RunTest','TestSetup','testSession','setup-test-result','BRAIN_SETUP_TEST_AUTH','BRAIN_SETUP_TEST_BUNDLE','SetupTestDriver','test-client.zip')
+$terms=@('--test-autopilot','RunAutopilot','RunTest','TestSetup','testSession','setup-test-result','BRAIN_SETUP_TEST_AUTH','BRAIN_SETUP_TEST_BUNDLE','SetupTestDriver','test-client.zip','SetupTestChannel','TestChannel','FinancialBrainSetupTest')
 foreach($term in $terms) { if ((Test-Term $term) -ne [bool]$TestBuild) { throw ('TEST_BUILD_STRING_SEPARATION '+$term) } }
 # Positive controls: the scan can see strings at all, and 18p's inherited diagnostics are kept.
 foreach($term in @('--render-screens','--test-native-recovery','hello-ack')) { if (-not (Test-Term $term)) { throw ('TEST_BUILD_SCAN_CONTROL '+$term) } }

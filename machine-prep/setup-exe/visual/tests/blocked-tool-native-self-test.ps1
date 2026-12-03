@@ -84,6 +84,13 @@ internal static class BlockedToolTest {
                 Check(SetupClaudeProcess.LaunchCalls==before+1 && status.Result=="-1","claude-status-launch-decision-reached");
                 Check((status.DiagnosticLine!=null)==(code==5 || code==1260),"claude-status-only-classifies-known-blocks");
             }
+            // 18t: a deadline (cold first launch) is reported as a timeout, never as -1 or a block.
+            foreach (Exception slow in new Exception[] { new OperationCanceledException(), new System.Threading.Tasks.TaskCanceledException() }) {
+                SetupClaudeProcess.LaunchFailure=slow;
+                var timedOut=SetupClaudeProcess.StatusWithDiagnostic(@"C:\Tools\claude.exe",SetupClaudeProcess.StatusRetrySeconds);
+                Check(timedOut.Result==SetupClaudeProcess.StatusTimeout && timedOut.DiagnosticLine==null,"claude-status-timeout-is-not-a-sign-in-answer");
+            }
+            Check(SetupClaudeProcess.StatusSeconds==10 && SetupClaudeProcess.StatusRetrySeconds==45,"claude-status-deadlines");
             string longPath=@"C:\Tools\"+new string('\u03a9',180)+@"\node.exe";
             var longStop=Classify("node",longPath,new Win32Exception(1260));
             Check(longStop!=null && Wire(longStop.WireDiagnostic+"\n").Stop.ItRequest==longStop.ItRequest,"long-unicode-path-survives-conpty-frames");
