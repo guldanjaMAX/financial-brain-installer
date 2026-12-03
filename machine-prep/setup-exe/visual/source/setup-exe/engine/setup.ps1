@@ -9,9 +9,9 @@ $script:NodeSha256 = '4a1ab5bdec5434bae58efae6c3e5077a011f6f1e76d2b47b7b10af043f
 # Offline source proves this version's ZIP only. MAIN must verify the MSI row at:
 # https://nodejs.org/dist/v24.22.3/SHASUMS256.txt and confirm current v24 LTS.
 $script:ClaudeUrl = 'https://claude.ai/install.ps1'
-$script:BundleUrl = 'https://financialbrain.ai/download/financial-brain-0.4.36-e948dd015a8c789e.zip'
-$script:BundleSha256 = 'e948dd015a8c789e2d153e9006e00d037fbf0288f2e27011f1c6c8561c28d4cb'
-$script:BundleBytes = 8641285
+$script:BundleUrl = 'https://financialbrain.ai/download/financial-brain-0.4.36-67678aa1fc16fb59.zip'
+$script:BundleSha256 = '67678aa1fc16fb59ddbc0fc5a96751d10a688c49001d9eabdefcc1467cda652a'
+$script:BundleBytes = 8641293
 $script:BundleIsFixture = $false
 $script:RuntimePackageFilename = 'brain-installer-0.4.36.tgz'
 $script:RuntimePackageSha256 = '47415a02f696bc33f6abf934f539471abdfbe600ccf0ff3b1c74a464b475ca69'
