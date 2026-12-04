@@ -50,7 +50,7 @@
       const response=await api.fetch(path,{method:body===undefined?'GET':'POST',credentials:'same-origin',
         cache:'no-store',redirect:'error',signal:api.AbortSignal.timeout(120000),
         headers:{'Content-Type':'application/json','X-Brain-App':'1',...headers},...(body===undefined?{}:{body:JSON.stringify(body)})});
-      need(response.ok,'owner-request-failed');return response.json();
+      if(!response.ok){const w={400:'badrequest',401:'unauthorized',403:'forbidden',404:'notfound',409:'conflict',413:'toolarge',429:'ratelimited',503:'unavailable'}[response.status]||(response.status>=500?'servererror':'httperror');fail(('owner-'+slug(lastStep).replace(/[0-9]/g,'')+'-'+w).replace(/-+/g,'-').slice(0,63));}return response.json();
     };
     const encode=bytes=>api.btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
     const random=()=>encode(api.crypto.getRandomValues(new Uint8Array(32)));
