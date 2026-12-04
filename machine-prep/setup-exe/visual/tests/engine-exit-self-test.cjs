@@ -14,7 +14,7 @@ test('all eleven exits, including both early-helper exits, are in the real pinne
   const cases = [
     ['start.ps1', 'tests/fixtures/engine/start.ps1', [995, 1004, 1022, 1141, 1147]],
     ['steps.ps1', 'tests/fixtures/engine/steps.ps1', [1573, 1577]],
-    ['setup.ps1', 'source/setup-exe/engine/setup.ps1', [717, 721, 724, 728]],
+    ['setup.ps1', 'source/setup-exe/engine/setup.ps1', [746, 750, 753, 757]],
   ];
   let sites = 0;
   for (const [name, rel, lines] of cases) {

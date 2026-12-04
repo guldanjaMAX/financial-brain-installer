@@ -2,7 +2,7 @@
   "schema": 1,
   "files": {
     "setup.ps1": {
-      "sha256": "f9f4e0f03021d1381ff95f16b27df10e982b51566460a81f224af72cfa2884d9",
+      "sha256": "c9edad076de4b4be90335a5d914fa66e00bfc0f86dbdef80b157fcea4beb766b",
       "hooks": [
         {
           "id": "claude-status",
@@ -161,6 +161,48 @@
           "kind": "forward",
           "anchor": "        [IO.File]::WriteAllText((Join-Path $script:Run 'SETUP-OWNED.txt'),'Financial Brain Setup 0.4.36',[Text.UTF8Encoding]::new($false))",
           "code": "    try {\n        [IO.File]::WriteAllText((Join-Path $script:Run 'SETUP-OWNED.txt'),'Financial Brain Setup 0.4.36',[Text.UTF8Encoding]::new($false))\n    } catch { Stop-VisualWriteFailure $script:Run $_; throw }",
+          "count": 1
+        },
+        {
+          "id": "visible-owner-folder",
+          "kind": "forward",
+          "anchor": "    $folder=Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'Financial Brain'\n    $null=Assert-LocalPath $folder -AllowCloudDirectories\n    $null=[IO.Directory]::CreateDirectory($folder)",
+          "code": "    try {\n        $folder=Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'Financial Brain'\n        $null=Assert-LocalPath $folder -AllowCloudDirectories\n        $null=[IO.Directory]::CreateDirectory($folder)\n    } catch {\n        # Keep the owner's numbered files visible when Documents redirects through a link.\n        $folder=Join-Path $env:USERPROFILE 'Financial Brain'\n        $null=Assert-LocalPath $folder\n        $null=[IO.Directory]::CreateDirectory($folder)\n    }",
+          "count": 1
+        },
+        {
+          "id": "owner-copy-directory-policy",
+          "kind": "forward",
+          "anchor": "function Test-ClientFiles([string]$Folder, [switch]$AllowRunFiles) {\n    $null = Assert-LocalPath $Folder",
+          "code": "function Test-ClientFiles([string]$Folder, [switch]$AllowRunFiles, [switch]$AllowCloudDirectories) {\n    $null = Assert-LocalPath $Folder -AllowCloudDirectories:$AllowCloudDirectories",
+          "count": 1
+        },
+        {
+          "id": "owner-copy-checksum-directory-policy",
+          "kind": "forward",
+          "anchor": "    $null = Assert-LocalPath $checksumPath",
+          "code": "    $null = Assert-LocalPath $checksumPath -AllowCloudDirectories:$AllowCloudDirectories",
+          "count": 1
+        },
+        {
+          "id": "owner-copy-file-directory-policy",
+          "kind": "forward",
+          "anchor": "        $null = Assert-LocalPath $file",
+          "code": "        $null = Assert-LocalPath $file -AllowCloudDirectories:$AllowCloudDirectories",
+          "count": 1
+        },
+        {
+          "id": "owner-copy-destination-policy",
+          "kind": "forward",
+          "anchor": "    $null=Assert-LocalPath $destination",
+          "code": "    $null=Assert-LocalPath $destination -AllowCloudDirectories",
+          "count": 1
+        },
+        {
+          "id": "owner-copy-verification-policy",
+          "kind": "forward",
+          "anchor": "    Test-ClientFiles $destination",
+          "code": "    Test-ClientFiles $destination -AllowCloudDirectories",
           "count": 1
         }
       ]
@@ -363,6 +405,13 @@
           "anchor": "            scopeDigest=(Get-SetupScopeDigest 'first-files')}\n    }\n    $status=Get-SetupField $receipt 'status'",
           "code": "            scopeDigest=(Get-SetupScopeDigest 'first-files');repairDaily=[bool]$RepairDaily}\n    }\n    $status=Get-SetupField $receipt 'status'",
           "count": 1
+        },
+        {
+          "id": "visible-owner-folder-guidance",
+          "kind": "forward",
+          "count": 1,
+          "anchor": "    $script:FailureNext='Open Financial Brain - files in Documents\\Financial Brain. Keep this window open for technical review.'",
+          "code": "    $script:FailureNext='Open Financial Brain - files from the Start menu. Keep this window open for technical review.'"
         }
       ]
     }

@@ -230,6 +230,11 @@ internal sealed class RecoveryPage
             page.Body = "Windows did not allow this required tool to start. Nothing is broken. " + stop.ToolFacts +
                 " Ask IT to review the rule and allow this tool. Choose Try again after IT allows it.";
             page.ItRequest = stop.ItRequest; page.Link = "Get help";
+        } else if (check == "kit-folder") {
+            page.Key = "kit-folder"; page.Phase = 0; page.Eyebrow = "SETUP FILES";
+            page.Headline = "Setup could not prepare its local files";
+            page.Body = "Ask your installer to check the local app-data folder and verified setup package, then choose Try again. Your Documents files were kept.";
+            page.Link = "Get help";
         } else if (reason == "proxy-settings" || reason == "proxy-auto" || reason == "proxy-auth" ||
             check == "proxy-settings" || check == "proxy-auto" || check == "proxy-auth") {
             page.Key = "proxy"; page.Phase = 0; page.Eyebrow = "YOUR OFFICE NETWORK";

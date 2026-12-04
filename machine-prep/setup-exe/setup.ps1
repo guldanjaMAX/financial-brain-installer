@@ -9,9 +9,9 @@ $script:NodeSha256 = '4a1ab5bdec5434bae58efae6c3e5077a011f6f1e76d2b47b7b10af043f
 # Offline source proves this version's ZIP only. MAIN must verify the MSI row at:
 # https://nodejs.org/dist/v24.22.3/SHASUMS256.txt and confirm current v24 LTS.
 $script:ClaudeUrl = 'https://claude.ai/install.ps1'
-$script:BundleUrl = 'https://financialbrain.ai/download/financial-brain-0.4.36-e2596377645ff17d.zip'
-$script:BundleSha256 = 'e2596377645ff17d14d7159b2954371ea1a297f93396504c2b306131fb86a2a5'
-$script:BundleBytes = 8641295
+$script:BundleUrl = 'https://financialbrain.ai/download/financial-brain-0.4.36-39cb5125565d1b60.zip'
+$script:BundleSha256 = '39cb5125565d1b604f090f27c35b22beae2f600582b6c88de79b013543881616'
+$script:BundleBytes = 8645948
 $script:BundleIsFixture = $false
 $script:RuntimePackageFilename = 'brain-installer-0.4.36.tgz'
 $script:RuntimePackageSha256 = '47415a02f696bc33f6abf934f539471abdfbe600ccf0ff3b1c74a464b475ca69'
@@ -593,17 +593,26 @@ function Get-ClientBundle {
     $fresh=Join-Path $work 'verified-kit'
     [IO.Compression.ZipFile]::ExtractToDirectory($zip,$fresh)
     Assert-SetupRuntimeArchive $fresh
-    $root=Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'Financial Brain'
+    $root=Join-Path $env:LOCALAPPDATA 'FinancialBrain'
     Assert-PlainPath $root
     $null=New-Item -ItemType Directory -Path $root -Force
     $kit=Join-Path $root ('kit-'+$script:BundleSha256)
-    if (Test-Path -LiteralPath $kit) { Assert-ClientTree $fresh $kit }
-    else {
+    if (Test-Path -LiteralPath $kit) {
+        try { Assert-ClientTree $fresh $kit }
+        catch {
+            if ($_.Exception.Message -cne 'EXISTING_KIT_CHANGED') { throw }
+            # Only this exact digest folder is ours. Keep its old contents without
+            # following or recursively deleting anything (including nested links).
+            Assert-PlainPath $kit
+            Move-Item -LiteralPath $kit -Destination (Join-Path $work 'previous-kit')
+        }
+    }
+    if (-not (Test-Path -LiteralPath $kit)) {
         Copy-Item -LiteralPath $fresh -Destination $kit -Recurse
         Assert-ClientTree $fresh $kit
     }
     # Reverify against a freshly extracted pinned ZIP before changing zone marks.
-    # Reverify the copied files too, including when Documents is on another volume.
+    # Reverify the copied files too; never reuse an unverified partial kit.
     foreach ($name in $script:BundleFiles) { Unblock-File -LiteralPath (Join-Path $kit $name) }
     return $kit
 }
@@ -616,9 +625,29 @@ function Open-NumberOne([string]$kit) {
         return
     }
     $powershell=Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-    $process=Start-Process -FilePath $powershell -ArgumentList ('-NoLogo -NoProfile -STA -ExecutionPolicy Bypass -File "'+$launcher+'" -SetupConsent') -WorkingDirectory $kit -NoNewWindow -Wait -PassThru
+    $command=Get-LocalKitLauncherCommand $launcher
+    $process=Start-Process -FilePath $powershell -ArgumentList ('-NoLogo -NoProfile -STA -ExecutionPolicy Bypass -EncodedCommand '+$command) -WorkingDirectory $kit -NoNewWindow -Wait -PassThru
     $script:NativeExit=$process.ExitCode
     if ($process.ExitCode -ne 0) { throw 'NUMBER_ONE_STOPPED' }
+}
+function Get-LocalKitLauncherCommand([string]$Launcher) {
+    Assert-PlainPath $Launcher
+    # Same reviewed substitutions as engine-hooks.json. Never rewrite the verified kit.
+    # JSON is UTF-8 source data, not evaluated PowerShell; ParseInput retains PSScriptRoot.
+    $command=@'
+$launcher='__KIT_START__'
+$text=[IO.File]::ReadAllText($launcher).Replace("`r`n","`n")
+$changes=ConvertFrom-Json ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('W3siYW5jaG9yIjoiICAgICRmb2xkZXI9Sm9pbi1QYXRoIChbRW52aXJvbm1lbnRdOjpHZXRGb2xkZXJQYXRoKCdNeURvY3VtZW50cycpKSAnRmluYW5jaWFsIEJyYWluJ1xuICAgICRudWxsPUFzc2VydC1Mb2NhbFBhdGggJGZvbGRlciAtQWxsb3dDbG91ZERpcmVjdG9yaWVzXG4gICAgJG51bGw9W0lPLkRpcmVjdG9yeV06OkNyZWF0ZURpcmVjdG9yeSgkZm9sZGVyKSIsImNvZGUiOiIgICAgdHJ5IHtcbiAgICAgICAgJGZvbGRlcj1Kb2luLVBhdGggKFtFbnZpcm9ubWVudF06OkdldEZvbGRlclBhdGgoJ015RG9jdW1lbnRzJykpICdGaW5hbmNpYWwgQnJhaW4nXG4gICAgICAgICRudWxsPUFzc2VydC1Mb2NhbFBhdGggJGZvbGRlciAtQWxsb3dDbG91ZERpcmVjdG9yaWVzXG4gICAgICAgICRudWxsPVtJTy5EaXJlY3RvcnldOjpDcmVhdGVEaXJlY3RvcnkoJGZvbGRlcilcbiAgICB9IGNhdGNoIHtcbiAgICAgICAgIyBLZWVwIHRoZSBvd25lcidzIG51bWJlcmVkIGZpbGVzIHZpc2libGUgd2hlbiBEb2N1bWVudHMgcmVkaXJlY3RzIHRocm91Z2ggYSBsaW5rLlxuICAgICAgICAkZm9sZGVyPUpvaW4tUGF0aCAkZW52OlVTRVJQUk9GSUxFICdGaW5hbmNpYWwgQnJhaW4nXG4gICAgICAgICRudWxsPUFzc2VydC1Mb2NhbFBhdGggJGZvbGRlclxuICAgICAgICAkbnVsbD1bSU8uRGlyZWN0b3J5XTo6Q3JlYXRlRGlyZWN0b3J5KCRmb2xkZXIpXG4gICAgfSJ9LHsiYW5jaG9yIjoiZnVuY3Rpb24gVGVzdC1DbGllbnRGaWxlcyhbc3RyaW5nXSRGb2xkZXIsIFtzd2l0Y2hdJEFsbG93UnVuRmlsZXMpIHtcbiAgICAkbnVsbCA9IEFzc2VydC1Mb2NhbFBhdGggJEZvbGRlciIsImNvZGUiOiJmdW5jdGlvbiBUZXN0LUNsaWVudEZpbGVzKFtzdHJpbmddJEZvbGRlciwgW3N3aXRjaF0kQWxsb3dSdW5GaWxlcywgW3N3aXRjaF0kQWxsb3dDbG91ZERpcmVjdG9yaWVzKSB7XG4gICAgJG51bGwgPSBBc3NlcnQtTG9jYWxQYXRoICRGb2xkZXIgLUFsbG93Q2xvdWREaXJlY3RvcmllczokQWxsb3dDbG91ZERpcmVjdG9yaWVzIn0seyJhbmNob3IiOiIgICAgJG51bGwgPSBBc3NlcnQtTG9jYWxQYXRoICRjaGVja3N1bVBhdGgiLCJjb2RlIjoiICAgICRudWxsID0gQXNzZXJ0LUxvY2FsUGF0aCAkY2hlY2tzdW1QYXRoIC1BbGxvd0Nsb3VkRGlyZWN0b3JpZXM6JEFsbG93Q2xvdWREaXJlY3RvcmllcyJ9LHsiYW5jaG9yIjoiICAgICAgICAkbnVsbCA9IEFzc2VydC1Mb2NhbFBhdGggJGZpbGUiLCJjb2RlIjoiICAgICAgICAkbnVsbCA9IEFzc2VydC1Mb2NhbFBhdGggJGZpbGUgLUFsbG93Q2xvdWREaXJlY3RvcmllczokQWxsb3dDbG91ZERpcmVjdG9yaWVzIn0seyJhbmNob3IiOiIgICAgJG51bGw9QXNzZXJ0LUxvY2FsUGF0aCAkZGVzdGluYXRpb24iLCJjb2RlIjoiICAgICRudWxsPUFzc2VydC1Mb2NhbFBhdGggJGRlc3RpbmF0aW9uIC1BbGxvd0Nsb3VkRGlyZWN0b3JpZXMifSx7ImFuY2hvciI6IiAgICBUZXN0LUNsaWVudEZpbGVzICRkZXN0aW5hdGlvbiIsImNvZGUiOiIgICAgVGVzdC1DbGllbnRGaWxlcyAkZGVzdGluYXRpb24gLUFsbG93Q2xvdWREaXJlY3RvcmllcyJ9XQ==')))
+foreach ($change in $changes) {
+    if (([regex]::Matches($text,[regex]::Escape($change.anchor))).Count -ne 1) { throw 'VISUAL_ENGINE_ANCHOR_CHANGED' }
+    $text=$text.Replace($change.anchor,$change.code)
+}
+$tokens=$null; $errors=$null
+$ast=[Management.Automation.Language.Parser]::ParseInput($text,$launcher,[ref]$tokens,[ref]$errors)
+if ($errors.Count -ne 0) { throw 'VISUAL_ENGINE_PARSE_FAILED' }
+& ($ast.GetScriptBlock()) -SetupConsent
+'@
+    return [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command.Replace('__KIT_START__',$Launcher.Replace("'","''"))))
 }
 function Invoke-Setup {
     Assert-Platform; Assert-SetupPins; Refresh-Path

@@ -31,6 +31,7 @@ function Write-VisualEngineFailure([Management.Automation.ErrorRecord]$Failure) 
             'PROXY_AUTH_REQUIRED' { 'proxy-auth' }
             'PROXY_AUTOMATIC' { 'proxy-auto' }
             { $_ -cin @('PROXY_CONFIGURATION','PROXY_NODE_RUNTIME') } { 'proxy-settings' }
+            { $_ -cin @('REPARSE_PATH','LOCAL_PATH_REQUIRED','EXISTING_KIT_CHANGED','ZIP_COUNT','ZIP_PATH') } { 'kit-folder' }
             'INSTALLED_BRAIN_UNREADABLE' { 'installed-brain' }
             'WINDOWS_REQUIRED' { 'windows-platform' }
             { $_ -cin @('NORMAL_USER_REQUIRED','ELEVATED') } { 'normal-user' }
@@ -68,7 +69,7 @@ function Write-VisualEngineFailure([Management.Automation.ErrorRecord]$Failure) 
             if ($check -ceq 'first-files-timeout') { $step='first-files' }
             Write-Host ('Engine stop {0} {1} -' -f $step,$check)
         }
-        if ($message -cin @('WINDOWS_REQUIRED','NUMBER_ONE_STOPPED','NUMBERED_FLOW_STOPPED','VISUAL_ENGINE_STOPPED',
+        if ($message -cin @('REPARSE_PATH','LOCAL_PATH_REQUIRED','EXISTING_KIT_CHANGED','ZIP_COUNT','ZIP_PATH','WINDOWS_REQUIRED','NUMBER_ONE_STOPPED','NUMBERED_FLOW_STOPPED','VISUAL_ENGINE_STOPPED',
             'VISUAL_ENGINE_SOURCE_CHANGED','VISUAL_ENGINE_ANCHOR_CHANGED','VISUAL_ENGINE_PARSE_FAILED','DOWNLOAD_HASH','DOWNLOAD_SIZE','RUNTIME_PACKAGE_MISSING','RUNTIME_PACKAGE_SIZE','RUNTIME_PACKAGE_HASH',
             'RUN_FOLDER_EXISTS','CHECKSUM_MISMATCH','SOURCE_PIN_MISMATCH','IDENTITY_MISMATCH','PACKAGE_INCOMPLETE',
             'CHECKSUM_COUNT','CHECKSUM_FORMAT','CHECKSUM_PATH','PACKAGE_BYTES','ARCHIVE_COUNT','ARCHIVE_DETAILS','ARCHIVE_FILE_TYPE',

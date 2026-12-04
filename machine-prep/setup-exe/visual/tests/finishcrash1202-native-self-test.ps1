@@ -32,7 +32,7 @@ if ($script:BundleSha256.Length -ne 64) { throw 'BUNDLE_PIN_ANCHOR_MISSING' }
 $script:Documents=Join-Path $Output 'documents'
 $null=New-Item -ItemType Directory -Path $script:Documents
 Invoke-Expression (Between $engine 'function Assert-PlainPath(' 'function Assert-Platform')
-$writer=Between $engine '    $root=Join-Path ([Environment]::GetFolderPath(''MyDocuments''))' '    if (Test-Path -LiteralPath $kit)'
+$writer=Between $engine '    $root=Join-Path $env:LOCALAPPDATA ''FinancialBrain''' '    if (Test-Path -LiteralPath $kit)'
 Invoke-Expression ($writer.Replace("[Environment]::GetFolderPath('MyDocuments')",'$script:Documents'))
 $written=$kit
 $finished=Join-Path $env:LOCALAPPDATA 'FinancialBrainClient\0436\SETUP-FINISHED.json'
@@ -55,6 +55,13 @@ $block=Get-VisualEngineScript (Join-Path $kit 'steps.ps1')
 if ($kit -cne $written -or $block -isnot [scriptblock]) { throw 'FINISHED_KIT_LOOKUP_FAILED' }
 # The original source fails above in Get-FileHash on the nonexistent LocalAppData kit.
 Write-Host 'PASS actual kit lookup and verified overlay; no script/product child executed'
+$legacyKit=Join-Path (Join-Path $script:Documents 'Financial Brain') ('kit-'+$script:BundleSha256)
+$null=New-Item -ItemType Directory -Path (Split-Path $legacyKit -Parent) -Force
+Move-Item -LiteralPath $written -Destination $legacyKit
+Invoke-Expression ($reader.Replace("[Environment]::GetFolderPath('MyDocuments')",'$script:Documents'))
+$legacyBlock=Get-VisualEngineScript (Join-Path $kit 'steps.ps1')
+if ($kit -cne $legacyKit -or $legacyBlock -isnot [scriptblock]) { throw 'LEGACY_FINISHED_KIT_LOOKUP_FAILED' }
+Write-Host 'PASS actual legacy Documents loader and verified overlay; no script/product child executed'
 $progress=Between $recovery 'internal static class NativeSetupProgress' '// Presentation only: no engine dispatch'
 $rerun=Between $launcher 'internal static class FinishedSetupRerun' 'internal sealed class SetupLaunchLock'
 # Compiles the actual candidate methods. UI methods compile but never run.
@@ -122,32 +129,47 @@ public static class FinishCrashProbe {
         string noDraft=NewLocal(output,"no-draft");OldFinish(noDraft);
         FinishedSetupRerun.Archive(noDraft);
         Check(!Directory.Exists(RunPath(noDraft)) && !FinishedSetupRerun.HasFinished(noDraft));
-        // SETUP-FINISHED plus the exact Documents kit keeps the existing Finish route.
+        // SETUP-FINISHED plus the exact local kit keeps the existing Finish route.
         string documents=Path.Combine(output,"redirected-documents"), digest=new string('a',64);
-        string kit=Path.Combine(documents,"Financial Brain","kit-"+digest);
+        string healthy=NewLocal(output,"healthy-context");
+        string kit=Path.Combine(healthy,"FinancialBrain","kit-"+digest);
         Directory.CreateDirectory(kit);
         File.WriteAllText(Path.Combine(kit,"steps.ps1"),"fixture");
         File.WriteAllText(Path.Combine(kit,"start.ps1"),"fixture");
-        string healthy=NewLocal(output,"healthy-context");
         Directory.CreateDirectory(RunPath(healthy));
         File.WriteAllText(Path.Combine(RunPath(healthy),"SETUP-FINISHED.json"),"{}");
         prompts=archives=failures=0;int decisions=0;
-        stopped=FinishedSetupRerun.Offer(healthy,()=>{decisions++;return FinishedSetupRerun.KitMissing(documents,digest);},
+        stopped=FinishedSetupRerun.Offer(healthy,()=>{decisions++;return FinishedSetupRerun.KitMissing(healthy,documents,digest);},
             ()=>{prompts++;return true;},()=>archives++,()=>failures++);
         Check(!stopped && decisions==1 && prompts==0 && archives==0 && failures==0);
         foreach(string missing in new[]{"steps.ps1","start.ps1"}) {
             string file=Path.Combine(kit,missing);File.Move(file,file+".saved");
             prompts=archives=failures=decisions=0;
-            stopped=FinishedSetupRerun.Offer(healthy,()=>{decisions++;return FinishedSetupRerun.KitMissing(documents,digest);},
+            stopped=FinishedSetupRerun.Offer(healthy,()=>{decisions++;return FinishedSetupRerun.KitMissing(healthy,documents,digest);},
                 ()=>{prompts++;return false;},()=>archives++,()=>failures++);
             Check(stopped && decisions==1 && prompts==1 && archives==0 && failures==0);
             Check(File.Exists(Path.Combine(RunPath(healthy),"SETUP-FINISHED.json")));
             File.Move(file+".saved",file);
         }
+        // Old owners have only the exact Documents kit. Do not offer archive/start-new.
+        string legacy=NewLocal(output,"legacy-context");
+        string legacyKit=Path.Combine(documents,"Financial Brain","kit-"+digest);
+        Directory.CreateDirectory(legacyKit);
+        foreach(string name in new[]{"start.ps1","steps.ps1"}) File.WriteAllText(Path.Combine(legacyKit,name),"fixture");
+        Directory.CreateDirectory(RunPath(legacy));File.WriteAllText(Path.Combine(RunPath(legacy),"SETUP-FINISHED.json"),"{}");
+        prompts=archives=failures=decisions=0;
+        stopped=FinishedSetupRerun.Offer(legacy,()=>{decisions++;return FinishedSetupRerun.KitMissing(legacy,documents,digest);},
+            ()=>{prompts++;return true;},()=>archives++,()=>failures++);
+        Check(!stopped && decisions==1 && prompts==0 && archives==0 && failures==0);
+        foreach(string missing in new[]{"start.ps1","steps.ps1"}) {
+            string file=Path.Combine(legacyKit,missing);File.Move(file,file+".saved");
+            Check(FinishedSetupRerun.KitMissing(legacy,documents,digest));File.Move(file+".saved",file);
+        }
+        Check(File.Exists(Path.Combine(RunPath(legacy),"SETUP-FINISHED.json")));
         // Entire current digest kit absent, including an upgrade with an old kit still present.
         string newDigest=new string('b',64);
         prompts=archives=failures=decisions=0;
-        stopped=FinishedSetupRerun.Offer(healthy,()=>{decisions++;return FinishedSetupRerun.KitMissing(documents,newDigest);},
+        stopped=FinishedSetupRerun.Offer(healthy,()=>{decisions++;return FinishedSetupRerun.KitMissing(healthy,documents,newDigest);},
             ()=>{prompts++;return true;},()=>{archives++;FinishedSetupRerun.Archive(healthy);},()=>failures++);
         Check(!stopped && decisions==1 && prompts==1 && archives==1 && failures==0);
         Check(!Directory.Exists(RunPath(healthy)) && Directory.Exists(kit));
@@ -164,5 +186,5 @@ public static class FinishCrashProbe {
 $code=$code.Replace('/* PROGRESS */',$progress).Replace('/* RERUN */',$rerun)
 Add-Type -TypeDefinition $code -ReferencedAssemblies @('System.Windows.Forms','System.Drawing')
 $count=[FinishCrashProbe]::Run($Output)
-if ($count -ne 34) { throw 'FINISHCRASH_COUNT_INVALID' }
-Write-Host ('SUMMARY '+$count+'/'+$count+' offline native assertions plus 1 actual loader probe; no UI or external process')
+if ($count -ne 38) { throw 'FINISHCRASH_COUNT_INVALID' }
+Write-Host ('SUMMARY '+$count+'/'+$count+' offline native assertions plus 2 actual loader probes; no UI or external process')

@@ -277,11 +277,22 @@ internal static class FinishedSetupRerun
         // Do not parse or trust an old context's identity/hostname to launch anything.
         return NativeSetupProgress.Read(local) == "finished" || File.Exists(context) || Directory.Exists(context);
     }
-    internal static bool KitMissing(string documents, string digest)
+    internal static bool KitMissing(string local, string digest)
     {
-        if (String.IsNullOrEmpty(documents) || !System.Text.RegularExpressions.Regex.IsMatch(digest, @"\A[a-f0-9]{64}\z"))
+        return KitMissing(local, Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), digest);
+    }
+    internal static bool KitMissing(string local, string documents, string digest)
+    {
+        if (String.IsNullOrEmpty(local) || !System.Text.RegularExpressions.Regex.IsMatch(digest, @"\A[a-f0-9]{64}\z"))
             throw new InvalidDataException("FINISHED_KIT_PIN");
-        string kit = Path.Combine(documents, "Financial Brain", "kit-" + digest);
+        string kit = Path.Combine(local, "FinancialBrain", "kit-" + digest);
+        CheckPath(kit);
+        if (Directory.Exists(kit))
+            return !File.Exists(Path.Combine(kit, "steps.ps1")) || !File.Exists(Path.Combine(kit, "start.ps1"));
+        // Previous Setup versions wrote this exact pinned kit under Documents.
+        // Keep existing owners on their Finish route; the loader still verifies its bytes.
+        if (String.IsNullOrEmpty(documents)) return true;
+        kit = Path.Combine(documents, "Financial Brain", "kit-" + digest);
         CheckPath(kit);
         return !File.Exists(Path.Combine(kit, "steps.ps1")) || !File.Exists(Path.Combine(kit, "start.ps1"));
     }
@@ -293,7 +304,7 @@ internal static class FinishedSetupRerun
             string engine = File.ReadAllText(Path.Combine(verifiedRoot, "engine", "setup.ps1"));
             var pins = System.Text.RegularExpressions.Regex.Matches(engine, @"(?m)^\$script:BundleSha256 = '([a-f0-9]{64})'\r?$");
             if (pins.Count != 1) throw new InvalidDataException("FINISHED_KIT_PIN");
-            return KitMissing(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), pins[0].Groups[1].Value);
+            return KitMissing(local, pins[0].Groups[1].Value);
         }, ConfirmNewBrain, () => Archive(local), () => {
             MessageBox.Show("Setup could not start again. Your earlier records were kept. Close Setup and use a new Windows user, or ask your installer to review the saved setup.",
                 "Financial Brain Setup", MessageBoxButtons.OK, MessageBoxIcon.Information);

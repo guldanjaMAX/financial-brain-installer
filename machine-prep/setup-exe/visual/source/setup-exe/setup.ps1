@@ -29,9 +29,14 @@ try {
         . $engine -FunctionsOnly
         Assert-Platform; Assert-SetupPins; Refresh-Path
         Initialize-SetupProxy
-        # Match Get-ClientBundle's destination, including redirected Documents.
-        $kitRoot=Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'Financial Brain'
+        # Match Get-ClientBundle's non-synced local destination.
+        $kitRoot=Join-Path $env:LOCALAPPDATA 'FinancialBrain'
         $kit=Join-Path $kitRoot ('kit-'+$script:BundleSha256)
+        if (-not (Test-Path -LiteralPath $kit)) {
+            # Existing owners keep the verified kit written by earlier Setup versions.
+            $kitRoot=Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'Financial Brain'
+            $kit=Join-Path $kitRoot ('kit-'+$script:BundleSha256)
+        }
         Assert-PlainPath $kit
         . (Get-VisualEngineScript (Join-Path $kit 'steps.ps1')) -StepsFunctionsOnly
         $script:Run=Assert-LocalPath (Join-Path $env:LOCALAPPDATA 'FinancialBrainClient\0436')

@@ -61,6 +61,7 @@ internal sealed class SetupStop
         { "webview-runtime", "failed repair-webview" },
         { "webview-sdk", "failed verify-setup-package" },
         { "bundle-integrity", "failed verify-setup-package" },
+        { "kit-folder", "failed check-local-kit-folder" },
         { "window-ready", "timed-out reopen-setup" },
         { "webview-process", "failed reopen-setup" },
         { "engine-preflight", "failed verify-setup-package" },
@@ -224,6 +225,7 @@ internal sealed class SetupStop
     }
     internal string Note {
         get { return "Step " + Step + ". Result " + Result + ". Check " + Check + ". Next action " + NextAction + "." +
+            (Check == "kit-folder" ? " Setup could not prepare its local setup files. Ask your installer to check the local app-data folder and verified setup package, then try again. Your Documents files were kept." : "") +
             (ExitCode.HasValue ? " Exit code " + ExitCode.Value.ToString(CultureInfo.InvariantCulture) + "." : "") +
             (!IsToolBlocked ? "" : Environment.NewLine + ToolFacts + Environment.NewLine + ItRequest) +
             (!IsStorageStop ? "" : Environment.NewLine + StorageHeadline + Environment.NewLine + StorageAdvice +
@@ -710,7 +712,7 @@ internal sealed class EngineOutputTail
 {
     private const string Redacted = "[engine output redacted]";
     private static readonly Regex Diagnostic = new Regex(
-        @"\AEngine error (?:setup\.ps1|engine/setup\.ps1|start\.ps1|steps\.ps1|setup-control\.ps1|visual-bridge\.ps1|engine-observer\.ps1|unknown):[0-9]{1,5} (?:WINDOWS_REQUIRED|NUMBER_ONE_STOPPED|NUMBERED_FLOW_STOPPED|VISUAL_ENGINE_STOPPED|VISUAL_ENGINE_SOURCE_CHANGED|VISUAL_ENGINE_ANCHOR_CHANGED|VISUAL_ENGINE_PARSE_FAILED|DOWNLOAD_HASH|DOWNLOAD_SIZE|RUNTIME_PACKAGE_MISSING|RUNTIME_PACKAGE_SIZE|RUNTIME_PACKAGE_HASH|RUN_FOLDER_EXISTS|CHECKSUM_MISMATCH|SOURCE_PIN_MISMATCH|IDENTITY_MISMATCH|PACKAGE_INCOMPLETE|CHECKSUM_COUNT|CHECKSUM_FORMAT|CHECKSUM_PATH|PACKAGE_BYTES|ARCHIVE_COUNT|ARCHIVE_DETAILS|ARCHIVE_FILE_TYPE|EXTRACTION_FAILED|VERSION_MISMATCH|EARLY_SCREEN|PREFLIGHT_STOP|TOOLS_FAILED|PLAN_FAILED|SETUP_RESUME_HELP|CimAccessDenied|ParseError|PowerShellError)\z",
+        @"\AEngine error (?:setup\.ps1|engine/setup\.ps1|start\.ps1|steps\.ps1|setup-control\.ps1|visual-bridge\.ps1|engine-observer\.ps1|unknown):[0-9]{1,5} (?:REPARSE_PATH|LOCAL_PATH_REQUIRED|EXISTING_KIT_CHANGED|ZIP_COUNT|ZIP_PATH|WINDOWS_REQUIRED|NUMBER_ONE_STOPPED|NUMBERED_FLOW_STOPPED|VISUAL_ENGINE_STOPPED|VISUAL_ENGINE_SOURCE_CHANGED|VISUAL_ENGINE_ANCHOR_CHANGED|VISUAL_ENGINE_PARSE_FAILED|DOWNLOAD_HASH|DOWNLOAD_SIZE|RUNTIME_PACKAGE_MISSING|RUNTIME_PACKAGE_SIZE|RUNTIME_PACKAGE_HASH|RUN_FOLDER_EXISTS|CHECKSUM_MISMATCH|SOURCE_PIN_MISMATCH|IDENTITY_MISMATCH|PACKAGE_INCOMPLETE|CHECKSUM_COUNT|CHECKSUM_FORMAT|CHECKSUM_PATH|PACKAGE_BYTES|ARCHIVE_COUNT|ARCHIVE_DETAILS|ARCHIVE_FILE_TYPE|EXTRACTION_FAILED|VERSION_MISMATCH|EARLY_SCREEN|PREFLIGHT_STOP|TOOLS_FAILED|PLAN_FAILED|SETUP_RESUME_HELP|CimAccessDenied|ParseError|PowerShellError)\z",
         RegexOptions.CultureInvariant);
     // Kit summary of a product child's stop: last timing step, the runner's sanitised code, exit.
     // Fixed vocabulary and shapes only, so it is safe in the support tail.
