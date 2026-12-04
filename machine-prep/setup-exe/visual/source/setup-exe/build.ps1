@@ -1,8 +1,11 @@
 ﻿# Windows PowerShell 5.1 build host. Does not fetch dependencies, sign or publish.
 [CmdletBinding()]
-param([string]$Destination='', [string]$WebViewSdk='', [string]$DependencyPins='', [switch]$TextOnly, [switch]$Preview, [switch]$TestBuild, [string]$TestOverlay='')
+param([string]$Destination='', [string]$WebViewSdk='', [string]$DependencyPins='', [switch]$TextOnly, [switch]$Preview, [switch]$TestBuild, [string]$TestOverlay='', [switch]$PrepareBundle, [switch]$CompleteBundle)
 Set-StrictMode -Version 2.0
 $ErrorActionPreference='Stop'
+if (($PrepareBundle -and $CompleteBundle) -or ($TextOnly -and ($PrepareBundle -or $CompleteBundle))) { throw 'BUILD_BUNDLE_PHASE_INVALID' }
+# Default builds remain unsigned development/test artifacts. Signing workflows
+# MUST prepare, sign inner PEs, then complete; only completion embeds signed bytes.
 if ($TestBuild -and ($TextOnly -or $Preview)) { throw 'BUILD_TEST_REQUIRES_VISUAL' }
 if ($TestBuild -and -not $TestOverlay) { throw 'BUILD_TEST_OVERLAY_REQUIRED' }
 if ($TestOverlay -and -not $TestBuild) { throw 'BUILD_TEST_OVERLAY_REQUIRES_TEST_BUILD' }
@@ -49,6 +52,7 @@ if ($TextOnly) {
         if ((Get-FileHash -LiteralPath (Join-Path $WebViewSdk $name) -Algorithm SHA256).Hash.ToLowerInvariant() -cne $pin.Value) { throw 'BUILD_SDK_HASH' }
     }
     $bundle=Join-Path $Destination 'bundle'
+    if (-not $CompleteBundle) {
     if(Test-Path -LiteralPath $bundle){throw 'BUILD_BUNDLE_EXISTS'}
     $null=New-Item -ItemType Directory -Path $bundle
     Copy-Item -LiteralPath (Split-Path $flowPath -Parent) -Destination (Join-Path $bundle 'ui') -Recurse
@@ -108,6 +112,14 @@ if ($TextOnly) {
     if($narrow['OS'] -cne 'Windows_NT'){throw 'BUILD_ENGINE_WINDOWS_ENVIRONMENT'}
     if([String]::IsNullOrEmpty($narrow['USERNAME'])){throw 'BUILD_ENGINE_USERNAME_ENVIRONMENT'}
     Write-Host 'PASS compiled engine forwards Windows_NT to the numbered kit'
+    }
+    if ($PrepareBundle) { return }
+    if ($CompleteBundle) {
+        # Recheck original SDK bytes after the signing action, before hashing.
+        Assert-ReviewedWebViewSdk $bundle $pins
+        . (Join-Path $PSScriptRoot 'verify-bundle-signatures.ps1')
+        $null=Assert-BundlePeSignatures $bundle
+    }
     $manifest=[ordered]@{}
     foreach($file in @(Get-ChildItem -LiteralPath $bundle -File -Recurse | Sort-Object FullName)) {
         $rel=$file.FullName.Substring($bundle.Length+1).Replace('\','/')

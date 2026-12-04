@@ -170,8 +170,8 @@ public sealed class VisualHost : Form
             bool available;
             try { available = !String.IsNullOrEmpty(CoreWebView2Environment.GetAvailableBrowserVersionString()); }
             catch (WebView2RuntimeNotFoundException) { available = false; }
-            catch (Exception) {
-                log.Add(LogEvent.SdkLoadFailed);
+            catch (Exception failure) {
+                log.AddSdkFailure(failure);
                 return NativeRecovery.ShowInitial("sdk-load-failed", log.Tail());
             }
             if (!available) {

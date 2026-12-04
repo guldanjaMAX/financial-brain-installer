@@ -642,9 +642,36 @@ internal sealed class SetupLaunchLog : IDisposable
         catch (System.Security.SecurityException) { return null; }
     }
 
+    private const string SdkTypes = "Exception|FileLoadException|FileNotFoundException|DllNotFoundException|BadImageFormatException|TypeLoadException|MissingMethodException|MethodAccessException|InvalidOperationException|COMException|Win32Exception|UnauthorizedAccessException|SecurityException";
+    private static readonly Regex SdkFailureLine = new Regex(
+        @"\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z SdkLoadFailed Type=(?:" +
+        SdkTypes + @") HResult=0x[0-9A-F]{8}\z", RegexOptions.CultureInvariant);
+
+    internal void AddSdkFailure(Exception failure)
+    {
+        // Reflection/JIT wrappers hide the load failure. Only known BCL type
+        // names and numeric HRESULTs may cross the help-note privacy boundary.
+        for (int depth = 0; depth < 8 && failure != null && failure.InnerException != null &&
+            (failure is System.Reflection.TargetInvocationException || failure is TypeInitializationException); depth++)
+            failure = failure.InnerException;
+        if (failure == null) return;
+        Type actual = failure.GetType();
+        Type known = new[] { typeof(FileLoadException), typeof(FileNotFoundException), typeof(DllNotFoundException),
+            typeof(BadImageFormatException), typeof(TypeLoadException), typeof(MissingMethodException),
+            typeof(MethodAccessException), typeof(InvalidOperationException), typeof(COMException),
+            typeof(System.ComponentModel.Win32Exception), typeof(UnauthorizedAccessException),
+            typeof(System.Security.SecurityException) }.FirstOrDefault(type => type == actual);
+        AddCode("SdkLoadFailed Type=" + (known == null ? "Exception" : known.Name) + " HResult=0x" +
+            failure.HResult.ToString("X8", CultureInfo.InvariantCulture));
+    }
+
     internal void Add(Event code)
     {
         if (!Enum.IsDefined(typeof(Event), code)) return;
+        AddCode(code.ToString());
+    }
+    private void AddCode(string code)
+    {
         string line = DateTime.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture) + " " + code;
         lock (recent) {
             if (recent.Count == 30) recent.Dequeue();
@@ -660,7 +687,8 @@ internal sealed class SetupLaunchLog : IDisposable
     internal string[] Tail() { lock (recent) return recent.ToArray(); }
     internal static bool Valid(string line)
     {
-        if (line == null || line.Length > 64) return false;
+        if (line == null || line.Length > 160) return false;
+        if (SdkFailureLine.IsMatch(line)) return true;
         var match = Line.Match(line);
         Event code;
         return match.Success && Enum.TryParse(match.Groups[1].Value, out code) && Enum.IsDefined(typeof(Event), code);

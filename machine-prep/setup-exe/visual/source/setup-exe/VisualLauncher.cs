@@ -189,7 +189,7 @@ internal static class Program
             if (ownsWindow) return 1;
             using (var log = new SetupLaunchLog(preview)) {
                 log.Add(SetupLaunchLog.Event.LauncherOpened);
-                log.Add(SetupLaunchLog.Event.SdkLoadFailed);
+                log.AddSdkFailure(failure);
                 var storage = failure as SetupStorageException;
                 return NativeRecovery.ShowInitial(startupFailure, log.Tail(), storage == null ? null : storage.Stop);
             }
