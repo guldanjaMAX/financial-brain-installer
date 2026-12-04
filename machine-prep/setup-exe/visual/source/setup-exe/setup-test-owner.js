@@ -63,7 +63,7 @@
       const result=await request('/auth/login/verify',{credentialId:credential.id,authenticatorData:encode(credential.response.authenticatorData),
         clientDataJSON:encode(credential.response.clientDataJSON),signature:encode(credential.response.signature)});
       need(result.signed_in===true,'owner-login');
-      const me=await request('/api/app/me');
+      const me=await request('/api/app/me',{});
       need(me.signed_in===true&&me.principal?.kind==='owner'&&me.principal.grant_id===null,'owner-principal');
     }
     async function oauth() {
