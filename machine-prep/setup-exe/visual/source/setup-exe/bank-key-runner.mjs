@@ -2,6 +2,7 @@
 // checked Finish hostname. No shell, clipboard reader, browser or secret file.
 import {readFileSync, lstatSync} from 'node:fs';
 import {pathToFileURL} from 'node:url';
+import {createBankDaily, dailyAttention, repairSetupDaily} from './bank-daily.mjs';
 export function validPair(value) {
   const token = text => typeof text === 'string' && text.trim().length > 0 &&
     text.trim().length <= 256 && /^[\x21-\x7e]+$/.test(text.trim());
@@ -25,7 +26,17 @@ export async function readInput(input) {
   } finally { buffer?.fill(0); chunks.forEach(chunk => chunk.fill(0)); chunks = null; }
 }
 const result = outcome => ({outcome});
-export async function saveBankKeys(product, manifest, expectedHost, input, progress = () => {}) {
+export async function saveBankKeys(product, manifest, expectedHost, input, progress = () => {}, options = {}) {
+  try {
+    const daily=await createBankDaily(product,manifest,options);
+    return await daily.withLock(async()=>{
+      const bank=await saveBankKeysLocked(product,manifest,expectedHost,input,progress,daily);
+      return {...bank,daily:await daily.finish()};
+    });
+  } catch {return {...result('unavailable'),daily:dailyAttention()};}
+  finally {if(input)input.clientId=input.secret=null;}
+}
+async function saveBankKeysLocked(product, manifest, expectedHost, input, progress, daily) {
   let originalBytes, stagedBytes, changed = false, phase = 'prepare';
   try {
     if (!validPair(input)) return result('invalid');
@@ -47,27 +58,28 @@ export async function saveBankKeys(product, manifest, expectedHost, input, progr
     next.corpora.bank_feed = {...prior,enabled:true,provider:'plaid',environment:input.environment,
       registered_redirect_uris:[...new Set([...(prior.registered_redirect_uris || []),redirect])]};
     changed = JSON.stringify(next) !== JSON.stringify(original);
+    await daily.capture(original,next);
     // Use exactly the manifest-bound control session and product deploy/custody
     // functions. No ambient token lookup, CLI dispatch or interactive fallback.
     return await product.withManifestCloudflareControl(manifest, async () => {
       if (changed) {
-        phase = 'manifest'; progress('configuring');
+        phase = 'manifest'; progress('configuring');daily.assertOwned();
         product.writeManifestAtomically(manifest,next,{backupLabel:'setup-bank',expectedOriginalBytes:originalBytes});
         stagedBytes = readFileSync(manifest);
       }
       // Always redeploy, even on retry: a previous upload may have stopped at
       // any point. Deploy alone creates/verifies the independent wrapping key.
-      phase = 'deploy'; progress('deploying');
+      phase = 'deploy'; progress('deploying');daily.assertOwned();
       try { await product.cmdDeploy(manifest,{nextSteps:false}); }
       catch {
         if (changed) {
           try {
-            product.writeManifestAtomically(manifest,original,{backupLabel:'setup-bank-rollback',expectedOriginalBytes:stagedBytes});
+            daily.assertOwned();product.writeManifestAtomically(manifest,original,{backupLabel:'setup-bank-rollback',expectedOriginalBytes:stagedBytes});
           } catch { return result('deploy-uncertain'); }
         }
         return result('deploy-failed');
       }
-      phase = 'save'; progress('saving');
+      phase = 'save'; progress('saving');daily.assertOwned();
       let values = [input.clientId.trim(),input.secret.trim()];
       input.clientId = input.secret = null;
       try {
@@ -101,13 +113,18 @@ async function main() {
   process.stdout.write = process.stderr.write = () => true;
   let input, phase = 'input';
   try {
-    input = await readInput(process.stdin);
+    if (process.argv[5] !== '--repair-daily') input = await readInput(process.stdin);
     phase = 'runtime';
-    const product = await import(pathToFileURL(process.argv[2]).href);
+    const runtimeURL=pathToFileURL(process.argv[2]);
+    const product = await import(runtimeURL.href);
+    if (process.argv[5] === '--repair-daily') {
+      // The checked target is validated again inside the lifecycle lease.
+      output(JSON.stringify({outcome:'saved',daily:await repairSetupDaily(product,process.argv[3],{runtimeURL,expectedHost:process.argv[4]})})+'\n');return;
+    }
     const receipt = await saveBankKeys(product,process.argv[3],process.argv[4],input,
-      stage => output(JSON.stringify({stage}) + '\n'));
+      stage => output(JSON.stringify({stage}) + '\n'),{runtimeURL});
     output(JSON.stringify(receipt) + '\n');
-  } catch { output(JSON.stringify(result(phase === 'input' ? 'invalid' : 'unavailable')) + '\n'); }
+  } catch { output(JSON.stringify({...result(phase === 'input' ? 'invalid' : 'unavailable'),daily:dailyAttention()}) + '\n'); }
   finally { if (input) input.clientId = input.secret = null; }
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await main();

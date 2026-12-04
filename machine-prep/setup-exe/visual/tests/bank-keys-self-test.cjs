@@ -48,3 +48,30 @@ test('uncertain deploy and interruption stop with no save action or automatic re
  assert.equal(forms.reduce(s,{type:'bank-keys-save',operation,environment:'sandbox',registered:true}),s);
  }
 });
+test('bank mutation retires cached daily success and consumes independent daily result',()=>{
+ let s=open();s={...s,proof:{...s.proof,daily:{state:'on',nextRun:'2030-01-02T09:00:00.000Z'}}};
+ s=forms.reduce(s,{type:'bank-keys-save',operation,environment:'sandbox',registered:true});
+ assert.equal(s.bank.stage,'saving','save decision reached');assert.equal(s.proof.daily.state,'attention');
+ s=forms.reduce(s,{type:'bank-keys-result',operation,outcome:'saved',daily:{state:'attention',nextRun:null}});
+ assert.equal(s.bank.stage,'saved');assert.equal(s.proof.daily.state,'attention');
+ s=forms.reduce(s,{type:'bank-keys-later',operation});assert.match(forms.render(s,flow.solo),/Fix daily refresh/);
+ assert.doesNotMatch(forms.render(s,flow.solo),/Daily refresh on - next run/);
+ const click=forms.actionMessage(s,'finish-fix-daily');s=forms.reduce(s,click);assert.equal(s.reconnect,'daily');
+ s=forms.reduce(s,{type:'daily-repair-result',operation,daily:{state:'on',nextRun:'2030-01-03T09:00:00.000Z'}});
+ assert.equal(s.reconnect,null);assert.equal(s.proof.daily.nextRun,'2030-01-03T09:00:00.000Z');
+});
+test('failed bank custody can return a real successful daily result without hiding the bank failure',()=>{
+ let s=forms.reduce(open(),{type:'bank-keys-save',operation,environment:'sandbox',registered:true});
+ s=forms.reduce(s,{type:'bank-keys-result',operation,outcome:'invalid-keys',daily:{state:'on',nextRun:'2030-01-02T09:00:00.000Z'}});
+ assert.equal(s.bank.error,'invalid-keys');assert.equal(s.proof.daily.state,'on');
+});
+test('a queued Finish presentation cannot restore cached daily proof after bank mutation',()=>{
+ let s=open();const old={state:'on',nextRun:'2030-01-02T09:00:00.000Z'};
+ s={...s,proof:{...s.proof,daily:old}};
+ const presentation={...s.proof};delete presentation.kind;
+ s=forms.reduce(s,{type:'bank-keys-save',operation,environment:'sandbox',registered:true});
+ assert.equal(s.bank.stage,'saving');
+ s=forms.reduce(s,presentation);assert.equal(s.proof.daily.state,'attention','queued stale success retired');
+ s=forms.reduce(s,{type:'bank-keys-result',operation,outcome:'saved',daily:{state:'absent',nextRun:null}});
+ s=forms.reduce(s,presentation);assert.equal(s.proof.daily.state,'absent','fresh readback survives late presentation');
+});

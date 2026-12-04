@@ -79,7 +79,9 @@ test('disabled feed deploy exceeding 90s is AFTER Save; real runner finishes and
     f.emit({type:'bank-keys-progress',operation:f.ids.operation,stage:'configuring'});
     const pending=saveBankKeys(product,manifest,'brain.example.invalid',
       {clientId:save.clientId,secret:save.secret,environment:save.environment,registered:save.registered},
-      stage=>f.emit({type:'bank-keys-progress',operation:f.ids.operation,stage}));
+      stage=>f.emit({type:'bank-keys-progress',operation:f.ids.operation,stage}),
+      {runtimeURL:new URL('file:///fixture/brain.mjs'),scheduler:{},schedulerOptions:{adapter:{read:()=>({exists:false})}},
+       lifecycle:{withBrainLifecycleLock:async(options,task)=>task({assertOwned:()=>true})}});
     await deployEntered;
     assert.equal(JSON.parse(fs.readFileSync(manifest)).corpora.bank_feed.enabled,true);
     assert.equal(f.state.bank.stage,'saving');assert.equal(f.state.bank.progress,'deploying');
@@ -89,7 +91,7 @@ test('disabled feed deploy exceeding 90s is AFTER Save; real runner finishes and
     assert.deepEqual(calls,['manifest','deploy'],'no key save until deploy resolves');
     release();const result=await pending;assert.equal(result.outcome,'saved');
     assert.deepEqual(calls,['manifest','deploy','save']);
-    f.emit({type:'bank-keys-result',operation:f.ids.operation,outcome:result.outcome});
+    f.emit({type:'bank-keys-result',operation:f.ids.operation,outcome:result.outcome,daily:result.daily});
     f.tick();f.tick();f.tick();f.tick();
     assert.equal(f.frames.filter(m=>m.type==='bank-keys-later').length,1);
     assert.equal(f.state.finishUse,true);

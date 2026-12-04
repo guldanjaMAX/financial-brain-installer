@@ -907,6 +907,17 @@ public sealed class VisualHost : Form
             RequestFinishCheckStop();
             if (engineCycle != null) await engineCycle;
             if (!CanReconnect(operation, provider)) return;
+            if (provider == "daily") {
+                if (finishAddress == null || visiblePrompt != null || visibleOperation != null) {
+                    Send(new {type="finish-reconnect-unavailable",operation,provider});return;
+                }
+                // Direct installed-scheduler repair also works after a verified
+                // journey. It never reruns bank custody or dispatches reopen.
+                var dailyReceipt = await Task.Run(() => SetupBankKeys.RepairDaily(root, finishAddress.IdnHost, closed.Token));
+                if (!IsDisposed && !closed.IsCancellationRequested)
+                    Send(new {type="daily-repair-result",operation,daily=dailyReceipt.Daily});
+                return;
+            }
             if (((provider != "claude" && provider != "google" && provider != "passkey" && provider != "daily") || !finishedClaudeRetry) && (broker == null || !broker.Completed || fallbackExit != 0)) {
                 Send(new { type = "finish-reconnect-unavailable", operation, provider });
                 return;
@@ -965,14 +976,15 @@ public sealed class VisualHost : Form
             if (IsDisposed || recovering || closed.IsCancellationRequested) return;
             string idValue = clientId, secretValue = secret;
             clientId = secret = null;
-            string outcome;
+            SetupBankKeys.Receipt receipt;
             try {
-                outcome = await Task.Run(() => SetupBankKeys.Run(root, finishAddress.IdnHost, environment, true, idValue, secretValue,
+                receipt = await Task.Run(() => SetupBankKeys.Run(root, finishAddress.IdnHost, environment, true, idValue, secretValue,
                     stage => { if (!IsDisposed && !closed.IsCancellationRequested) BeginInvoke(new Action(() =>
                         Send(new { type = "bank-keys-progress", operation, stage }))); }, closed.Token));
             } finally { idValue = secretValue = null; }
             if (IsDisposed || closed.IsCancellationRequested) return;
-            Send(new { type = "bank-keys-result", operation, outcome });
+            string outcome=receipt.Outcome;
+            Send(new { type = "bank-keys-result", operation, outcome, daily=receipt.Daily });
             bankSaving = false;
             if (outcome == "saved") {
                 bankScreenOperation = null;

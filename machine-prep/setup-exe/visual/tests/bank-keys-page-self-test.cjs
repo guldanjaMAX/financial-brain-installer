@@ -74,3 +74,27 @@ test('opening help clears both paste fields and keeps the real help fixture free
  assert.ok(p.states.some(s=>JSON.parse(s).help?.open),'real help decision reached');
  assert.ok(![...p.states,...p.snapshots,JSON.stringify(p.sent),p.get('help-panel').innerHTML].join('').includes(fake));
 });
+test('native bank/daily methods and staged helpers stay aligned without removing TEST seams',()=>{
+ const root=path.resolve(__dirname,'..'),staged=path.resolve(root,'..'),source=path.join(root,'source/setup-exe');
+ const read=(dir,name)=>fs.readFileSync(path.join(dir,name),'utf8');
+ for(const name of ['bank-key-runner.mjs','bank-daily.mjs'])assert.equal(read(staged,name),read(source,name),name);
+ for(const [from,to] of [['private async Task ReopenConnection(','private bool RequestFinishCheckStop('],['private async Task SaveBankKeys(','private void BeginRuntimePreparation(']]) {
+  const method=text=>text.slice(text.indexOf(from),text.indexOf(to,text.indexOf(from)));
+  const actual=method(read(source,'VisualHost.cs'));assert.ok(actual.length>100,'owning method reached');
+  assert.equal(method(read(staged,'VisualHost.cs')),actual);
+ }
+ const bank=read(source,'SetupBankKeys.cs');assert.match(bank,/#if SETUP_TEST\s+TestSetup.AddBankEnvironment/);
+ assert.equal(bank.replace('#if SETUP_TEST\n            TestSetup.AddBankEnvironment(start.EnvironmentVariables);\n#endif\n',''),read(staged,'SetupBankKeys.cs'));
+});
+test('the real page accepts a daily-only repair result after returning from bank save',()=>{
+ const p=page();p.save();p.send({type:'bank-keys-result',operation,outcome:'saved',daily:{state:'attention',nextRun:null}});
+ assert.match(p.get('screen').innerHTML,/Setup could not verify daily refresh/);
+ p.click('bank-keys-later');p.click('finish-fix-daily');
+ assert.equal(p.sent.at(-1).type,'finish-reconnect');assert.equal(p.sent.at(-1).provider,'daily');
+ p.send({type:'daily-repair-result',operation:'9'.repeat(32),daily:{state:'on',nextRun:'2030-01-03T09:00:00.000Z'}});
+ assert.equal(JSON.parse(p.states.at(-1)).reconnect,'daily','stale capability decision reached');
+ p.send({type:'daily-repair-result',operation,daily:{state:'on',nextRun:'2030-01-03T09:00:00.000Z'}});
+ assert.equal(JSON.parse(p.states.at(-1)).reconnect,null);
+ assert.match(p.get('screen').innerHTML,/Daily refresh on - next run/);
+ assert.equal(JSON.parse(p.states.at(-1)).fault,null);
+});

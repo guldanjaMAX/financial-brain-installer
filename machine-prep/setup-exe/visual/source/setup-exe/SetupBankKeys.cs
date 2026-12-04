@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Globalization;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -41,16 +42,24 @@ public static class SetupBankKeys
         return new Dictionary<string, object> { {"environment", environment},
             {"environmentLocked", feed.ContainsKey("enabled") && Object.Equals(feed["enabled"], true)}, {"registered", registered} };
     }
-    internal static string Run(string root, string hostname, string environment, bool registered, string clientId, string secret,
-        Action<string> progress, CancellationToken cancellation)
+    internal sealed class Receipt {
+        internal string Outcome;
+        internal Dictionary<string,object> Daily;
+        internal Receipt(string outcome) { Outcome=outcome; Daily=new Dictionary<string,object>{{"state","attention"},{"nextRun",null}}; }
+    }
+    internal static Receipt RepairDaily(string root, string hostname, CancellationToken cancellation) {
+        return Run(root,hostname,"sandbox",false,null,null,null,cancellation,true);
+    }
+    internal static Receipt Run(string root, string hostname, string environment, bool registered, string clientId, string secret,
+        Action<string> progress, CancellationToken cancellation, bool repairDaily = false)
     {
         var json = new JavaScriptSerializer();
         Process child = null;
         try {
             string manifest = Path.Combine(InstallDirectory, "brain.manifest.json"), brain = Path.Combine(InstallDirectory, "package", "brain.mjs");
             string runner = Path.Combine(root, "bank-key-runner.mjs");
-            PlainFile(manifest); PlainFile(brain); PlainFile(runner);
-            var start = new ProcessStartInfo(FindNode(), Quote(runner) + " " + Quote(brain) + " " + Quote(manifest) + " " + Quote(hostname));
+            PlainFile(manifest); PlainFile(brain); PlainFile(runner); PlainFile(Path.Combine(root,"bank-daily.mjs"));
+            var start = new ProcessStartInfo(FindNode(), Quote(runner) + " " + Quote(brain) + " " + Quote(manifest) + " " + Quote(hostname) + (repairDaily ? " --repair-daily" : ""));
             start.WorkingDirectory = InstallDirectory;
             start.UseShellExecute = false; start.CreateNoWindow = true;
             start.RedirectStandardInput = start.RedirectStandardOutput = start.RedirectStandardError = true;
@@ -62,46 +71,61 @@ public static class SetupBankKeys
 #endif
             start.EnvironmentVariables["BRAIN_NO_WRANGLER_LOGIN"] = "1";
             child = Process.Start(start);
-            Task<string> output = ReadReceipts(child.StandardOutput, progress);
+            Task<Receipt> output = ReadReceipts(child.StandardOutput, progress, () => DateTimeOffset.UtcNow);
             Task errors = Discard(child.StandardError);
-            string payload = json.Serialize(new { clientId, secret, environment, registered });
+            string payload = repairDaily ? "" : json.Serialize(new { clientId, secret, environment, registered });
             clientId = secret = null;
             try { child.StandardInput.Write(payload); } finally { payload = null; child.StandardInput.Close(); }
             var elapsed = Stopwatch.StartNew();
             while (!child.WaitForExit(250)) {
-                if (cancellation.IsCancellationRequested || elapsed.Elapsed > TimeSpan.FromMinutes(12)) return "interrupted";
+                if (cancellation.IsCancellationRequested || elapsed.Elapsed > TimeSpan.FromMinutes(12)) return new Receipt("interrupted");
             }
-            string outcome = output.GetAwaiter().GetResult(); errors.GetAwaiter().GetResult();
-            return child.ExitCode == 0 ? outcome : "interrupted";
-        } catch { return "interrupted"; }
+            Receipt outcome = output.GetAwaiter().GetResult(); errors.GetAwaiter().GetResult();
+            return child.ExitCode == 0 ? outcome : new Receipt("interrupted");
+        } catch { return new Receipt("interrupted"); }
         finally {
             clientId = secret = null;
             if (child != null) { try { if (!child.HasExited) child.Kill(); } catch { } child.Dispose(); }
         }
     }
-    private static async Task<string> ReadReceipts(StreamReader reader, Action<string> progress)
+    private static async Task<Receipt> ReadReceipts(StreamReader reader, Action<string> progress, Func<DateTimeOffset> now)
     {
         var bytes = new char[128]; var line = new StringBuilder(); int lines = 0; bool overflow = false;
-        string outcome = "interrupted"; bool completed = false;
+        var receipt = new Receipt("interrupted"); bool completed = false;
         try {
             int count;
             while ((count = await reader.ReadAsync(bytes, 0, bytes.Length).ConfigureAwait(false)) > 0) {
                 for (int i = 0; i < count; i++) {
                     char c = bytes[i];
-                    if (c != '\n') { if (line.Length < 128) line.Append(c); else overflow = true; continue; }
+                    if (c != '\n') { if (line.Length < 256) line.Append(c); else overflow = true; continue; }
                     if (++lines > 8) overflow = true;
                     string text = line.ToString(); line.Clear();
                     if (overflow) continue;
-                    bool known = false;
-                    foreach (string stage in new[] {"configuring", "deploying", "saving"}) {
-                        if (text == "{\"stage\":\"" + stage + "\"}" && !completed) { known = true; if (progress != null) progress(stage); }
-                    }
-                    foreach (string code in Outcomes) if (text == "{\"outcome\":\"" + code + "\"}" && !completed) { outcome = code; completed = true; known = true; }
-                    if (!known) overflow = true;
+                    if (completed) {overflow=true;continue;}
+                    try {
+                        var value=ControlJson.Object(new JavaScriptSerializer().DeserializeObject(text));
+                        if (value.Count==1 && value.ContainsKey("stage")) {
+                            string stage=value["stage"] as string;
+                            if (stage!="configuring" && stage!="deploying" && stage!="saving") throw new InvalidDataException();
+                            if(progress!=null)progress(stage);
+                        } else {
+                            if (value.Count!=2 || !value.ContainsKey("outcome") || !value.ContainsKey("daily")) throw new InvalidDataException();
+                            string outcome=value["outcome"] as string;
+                            if(Array.IndexOf(Outcomes,outcome)<0)throw new InvalidDataException();
+                            var daily=ControlJson.Object(value["daily"]);
+                            if(daily.Count!=2 || !daily.ContainsKey("state") || !daily.ContainsKey("nextRun"))throw new InvalidDataException();
+                            string state=daily["state"] as string; DateTimeOffset next;
+                            if(state!="on" && state!="attention" && state!="paused" && state!="absent")throw new InvalidDataException();
+                            if(state=="on" ? !(daily["nextRun"] is string) ||
+                                !DateTimeOffset.TryParseExact((string)daily["nextRun"],"yyyy-MM-dd'T'HH:mm:ss.fff'Z'",CultureInfo.InvariantCulture,
+                                  DateTimeStyles.AssumeUniversal,out next) || next<=now() : daily["nextRun"]!=null)throw new InvalidDataException();
+                            receipt=new Receipt(outcome);receipt.Daily=daily;completed=true;
+                        }
+                    } catch {overflow=true;}
                 }
                 Array.Clear(bytes, 0, bytes.Length);
             }
-            return !overflow && line.Length == 0 ? outcome : "interrupted";
+            return !overflow && line.Length == 0 && completed ? receipt : new Receipt("interrupted");
         } finally { Array.Clear(bytes, 0, bytes.Length); line.Clear(); }
     }
     private static async Task Discard(StreamReader reader)

@@ -56,3 +56,53 @@ $before=$script:Calls.Count;$env:BRAIN_SETUP_RECONNECT_HOST='other.example.inval
 try { Invoke-FinishedSetupFlow -RepairDaily } catch { $caught=$_.Exception.Message -ceq 'FINAL_HOST_UNPROVEN' }
 if (-not $caught -or $script:Calls.Count -ne $before -or $script:Reached.Count -lt 3) { throw 'DAILYFOLDER_HOST_GATE_NOT_REACHED' }
 Write-Host 'SUMMARY 8/8 daily broker/finished-route decisions; no external process'
+# Replay the actual native capability + daily-only dispatch, including a
+# completed journey. The old journey flag characterization above is separate.
+$hostSource=[IO.File]::ReadAllText((Join-Path $Root 'source/setup-exe/VisualHost.cs'))
+$reopen=Between $hostSource '    private async Task ReopenConnection(' '    private bool RequestFinishCheckStop('
+$capability=Between $hostSource '    private bool CanReconnect(' '    private void OpenFinishedAddress('
+$dispatch=@'
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+public sealed class DailyDispatchProbe {
+    string root="fixture",finishOperation="checked-operation";
+    Uri finishAddress=new Uri("https://brain.example.invalid/");
+    bool reconnectOpening,IsDisposed,recovering,finishedClaudeActive,bankSaving,finishClaudePending,finishGooglePending,finishedClaudeRetry;
+    object visiblePrompt,visibleOperation;
+    int fallbackExit,checks,stops,results;
+    Task engineCycle=Task.FromResult(true);
+    CancellationTokenSource closed=new CancellationTokenSource();
+    sealed class Broker {internal bool Completed;}
+    Broker broker;
+    bool RequestFinishCheckStop(){stops++;return true;}
+    Task StartEngine(string provider,string operation){throw new Exception("NO_JOURNEY_OR_REOPEN_ALLOWED");}
+    void Send(object value){if(value.GetType().GetProperty("daily")!=null)results++;}
+    static class SetupBankKeys {
+        internal sealed class Receipt {internal object Daily=new {state="attention",nextRun=(string)null};}
+        internal static int calls;
+        internal static Receipt RepairDaily(string root,string host,CancellationToken cancellation){
+            if(host!="brain.example.invalid")throw new Exception("HOST_BINDING");calls++;return new Receipt();
+        }
+    }
+    /* CAPABILITY */
+    /* REOPEN */
+    public static int Run(){
+        int count=0;
+        foreach(bool verified in new[]{false,true}){
+            var probe=new DailyDispatchProbe{broker=new Broker{Completed=verified},finishedClaudeRetry=verified,fallbackExit=verified?0:1};
+            int before=SetupBankKeys.calls;
+            probe.ReopenConnection("checked-operation","daily").GetAwaiter().GetResult();
+            if(SetupBankKeys.calls!=before+1||probe.results!=1||probe.stops!=1||probe.reconnectOpening||probe.checks<2)throw new Exception("DAILY_DISPATCH_NOT_REACHED");count++;
+            before=SetupBankKeys.calls;int checkedBefore=probe.checks;
+            probe.ReopenConnection("stale-operation","daily").GetAwaiter().GetResult();
+            if(SetupBankKeys.calls!=before||probe.checks!=checkedBefore+1)throw new Exception("STALE_CAPABILITY_DECISION");count++;
+        }
+        return count;
+    }
+}
+'@
+$capability=$capability.Replace('return !IsDisposed','checks++; return !IsDisposed')
+Add-Type -TypeDefinition $dispatch.Replace('/* CAPABILITY */',$capability).Replace('/* REOPEN */',$reopen)
+if([DailyDispatchProbe]::Run() -ne 4){throw 'DAILY_DISPATCH_COUNT'}
+Write-Host 'SUMMARY 4/4 actual daily-only pending/completed native dispatch and stale-capability decisions'

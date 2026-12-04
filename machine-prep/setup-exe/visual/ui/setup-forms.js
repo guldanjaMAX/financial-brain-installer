@@ -38,7 +38,7 @@
   const sourceId = value => typeof value === 'string' && Object.hasOwn(sources, value);
   const fields = (value, checks) => exact(value, ...Object.keys(checks)) &&
     Object.entries(checks).every(([key, check]) => check(value[key]));
-  const dailyProof = value => fields(value, {state: oneOf('on', 'attention', 'paused'),
+  const dailyProof = value => fields(value, {state: oneOf('on', 'attention', 'paused', 'absent'),
     nextRun: nullable(value => matches(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/, value) &&
       Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value)}) &&
     (value.state === 'on' ? value.nextRun !== null : value.nextRun === null);
@@ -673,7 +673,8 @@
               state.proof.operation !== message.operation) || (message.answerReceipt !== null &&
             (message.answerReceipt !== state.verifiedAnswer || message.connection !== 'verified')) ||
             !state.operations.some(item => item.operation === message.operation && item.view === 'finish')) return state;
-        return { ...state, view: 'finish', proof: { ...message, kind: 'finish' }, finishedConnection: null, stageTick: state.now };
+        return { ...state, view: 'finish', proof: { ...message, kind: 'finish',
+          ...(state.dailyOverride?.operation === message.operation ? {daily:state.dailyOverride.daily} : {}) }, finishedConnection: null, stageTick: state.now };
       }
       default: return pause(state);
     }
@@ -892,17 +893,22 @@
         if (!fields(message, {type:oneOf('bank-keys-save'),operation:id,environment:oneOf('sandbox','production'),registered:bool}) ||
             state.bank?.stage !== 'entry' || state.help?.open || state.fault || state.bankRequested !== message.operation || !message.registered ||
             (state.bank.environmentLocked && state.bank.environment !== message.environment)) return state;
-        return {...state,bank:{...state.bank,stage:'saving',environment:message.environment,registered:true,error:null},outbox:message};
+        return {...state,dailyOverride:{operation:message.operation,daily:{state:'attention',nextRun:null}},proof:state.proof?.daily ? {...state.proof,daily:{state:'attention',nextRun:null}} : state.proof,bank:{...state.bank,stage:'saving',environment:message.environment,registered:true,error:null},outbox:message};
       case 'bank-keys-progress':
         if (!fields(message,{type:oneOf('bank-keys-progress'),operation:id,stage:oneOf('configuring','deploying','saving')}) ||
             state.bank?.stage !== 'saving' || state.bankRequested !== message.operation) return state;
         return {...state,bank:{...state.bank,progress:message.stage}};
       case 'bank-keys-result': {
         if (!fields(message,{type:oneOf('bank-keys-result'),operation:id,outcome:oneOf('saved','invalid','invalid-keys','unavailable','provider-conflict',
-          'environment-conflict','deploy-failed','deploy-uncertain','save-failed','interrupted')}) ||
+          'environment-conflict','deploy-failed','deploy-uncertain','save-failed','interrupted'),
+          ...(Object.hasOwn(message,'daily') ? {daily:dailyProof} : {})}) ||
             !['saving','loading'].includes(state.bank?.stage) || state.bankRequested !== message.operation) return state;
-        return {...state,bank:{...state.bank,stage:message.outcome === 'saved' ? 'saved' : state.bank.environment && ['invalid','invalid-keys','deploy-failed','save-failed'].includes(message.outcome) ? 'entry' : 'stopped',environmentLocked:state.bank.environmentLocked || ['invalid-keys','save-failed'].includes(message.outcome),error:message.outcome === 'saved' ? null : message.outcome}};
+        return {...state,dailyOverride:{operation:message.operation,daily:message.daily || {state:'attention',nextRun:null}},proof:Object.hasOwn(message,'daily') ? {...state.proof,daily:message.daily} : state.proof,bank:{...state.bank,stage:message.outcome === 'saved' ? 'saved' : state.bank.environment && ['invalid','invalid-keys','deploy-failed','save-failed'].includes(message.outcome) ? 'entry' : 'stopped',environmentLocked:state.bank.environmentLocked || ['invalid-keys','save-failed'].includes(message.outcome),error:message.outcome === 'saved' ? null : message.outcome}};
       }
+      case 'daily-repair-result':
+        if (!fields(message,{type:oneOf('daily-repair-result'),operation:id,daily:dailyProof}) ||
+            state.view !== 'finish' || state.proof?.operation !== message.operation || state.reconnect !== 'daily') return state;
+        return {...state,reconnect:null,dailyOverride:{operation:message.operation,daily:message.daily},proof:{...state.proof,daily:message.daily}};
       case 'bank-keys-later':
         if (!fields(message,{type:oneOf('bank-keys-later'),operation:id}) || !state.bank || state.bank.stage === 'saving' || state.bankRequested !== message.operation) return state;
         return {...state,bank:null,bankRequested:null,error:null,outbox:message};
@@ -1605,7 +1611,8 @@
       '<p class="detail">Your keys stay hidden after saving. Setup stores them in your own Brain, never in a file on this computer.</p>'+
       '<p id="bank-error" class="error" role="alert"'+(bank.error?'':' hidden')+'>'+escape(bankErrors[bank.error] || '')+'</p>'+
       '<div class="actions">'+button('Save my bank keys','bank-keys-save','primary','submit')+later+'</div></form>';
-    return screenFrame('<h1 id="screen-title" tabindex="-1">Connect your bank</h1>'+body,'');
+    const dailyResult=bank.stage === 'saved' || bank.error ? '<div role="status">'+dailySummary(state,false)+'</div>' : '';
+    return screenFrame('<h1 id="screen-title" tabindex="-1">Connect your bank</h1>'+body+dailyResult,'');
   }
 
   // Founder 12-02 item 19 (18s): one guided card for Claude on the phone and the web. The Brain is
@@ -1725,15 +1732,15 @@
       `<p id="submission-status" class="detail" role="status">${escape(status)}</p>`, '') + '</div>';
   }
 
-  function dailySummary(state) {
+  function dailySummary(state,repair=true) {
     const daily = state.proof?.daily;
     if (daily?.state === 'on') {
       const time = new Date(daily.nextRun).toLocaleString(undefined, {dateStyle:'medium', timeStyle:'short'});
       return text(`Daily refresh on - next run ${time}`) +
         text('This PC must be on and you must be signed in. Missed runs resume when you sign in.', 'detail');
     }
-    return text(daily?.state === 'paused' ? 'Daily refresh is paused.' : 'Setup could not verify daily refresh.') +
-      button('Fix daily refresh', 'finish-fix-daily', 'secondary', 'button', !!state.reconnect);
+    return text(daily?.state === 'paused' ? 'Daily refresh is paused.' : daily?.state === 'absent' ? 'Daily refresh is not installed on this PC.' : 'Setup could not verify daily refresh.') +
+      (repair ? button('Fix daily refresh', 'finish-fix-daily', 'secondary', 'button', !!state.reconnect) : text('Return to Setup and choose Fix daily refresh.', 'detail'));
   }
 
   function installationSummary(proof) {

@@ -15,7 +15,7 @@ foreach($directory in @($env:HOME,$env:LOCALAPPDATA,$env:APPDATA,$env:TEMP)) { $
 if (-not $RuntimeRoot) { $RuntimeRoot=Join-Path $Root '../../..' }
 $env:BANK_RUNTIME_ROOT=[IO.Path]::GetFullPath($RuntimeRoot)
 $node=(Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
-& $node --test (Join-Path $Root 'tests/bank-keys-self-test.cjs') (Join-Path $Root 'tests/bank-keys-page-self-test.cjs') (Join-Path $Root 'tests/bank-keys-runner.test.mjs')
+& $node --test (Join-Path $Root 'tests/bank-keys-self-test.cjs') (Join-Path $Root 'tests/bank-keys-page-self-test.cjs') (Join-Path $Root 'tests/bank-keys-runner.test.mjs') (Join-Path $Root 'tests/bank-daily-runner.test.mjs')
 if ($LASTEXITCODE -ne 0) { throw 'BANK_KEYS_NODE_SUITE_FAILED' }
 $source=[IO.File]::ReadAllText((Join-Path $Root 'source/setup-exe/SetupBankKeys.cs'))
 $stubs=@'
@@ -43,15 +43,32 @@ public static class BankNativeProbe {
         config=SetupBankKeys.ReadConfiguration("brain.example.invalid");
         if(!object.Equals(config["environment"],"production") || !object.Equals(config["environmentLocked"],true) || !object.Equals(config["registered"],true)) throw new System.Exception("PRODUCTION_ENV"); count++;
         var parse=typeof(SetupBankKeys).GetMethod("ReadReceipts",System.Reflection.BindingFlags.Static|System.Reflection.BindingFlags.NonPublic);
-        string good="{\"stage\":\"configuring\"}\n{\"stage\":\"deploying\"}\n{\"stage\":\"saving\"}\n{\"outcome\":\"saved\"}\n";
-        foreach(string receipt in new[]{good,"{\"outcome\":\"saved\"}","TESTONLY-secret\n",new string('x',10000)+"\n",good+good}) {
+        string good="{\"stage\":\"configuring\"}\n{\"stage\":\"deploying\"}\n{\"stage\":\"saving\"}\n{\"outcome\":\"saved\",\"daily\":{\"state\":\"attention\",\"nextRun\":null}}\n";
+        foreach(string receipt in new[]{good,"{\"outcome\":\"saved\"}\n","{\"outcome\":\"saved\"}","TESTONLY-secret\n",new string('x',10000)+"\n",good+good}) {
             int progress=0;
             using(var stream=new System.IO.MemoryStream(System.Text.Encoding.UTF8.GetBytes(receipt)))
             using(var reader=new System.IO.StreamReader(stream)) {
-                var task=(System.Threading.Tasks.Task<string>)parse.Invoke(null,new object[]{reader,new System.Action<string>(stage=>{progress++;})});
-                string actual=task.GetAwaiter().GetResult();
-                if(actual!=(receipt==good?"saved":"interrupted"))throw new System.Exception("RECEIPT_DECISION"); count++;
+                var task=(System.Threading.Tasks.Task<SetupBankKeys.Receipt>)parse.Invoke(null,new object[]{reader,new System.Action<string>(stage=>{progress++;}),new System.Func<System.DateTimeOffset>(()=>System.DateTimeOffset.Parse("2026-12-03T17:00:00Z"))});
+                var actual=task.GetAwaiter().GetResult();
+                if(actual.Outcome!=(receipt==good?"saved":"interrupted"))throw new System.Exception("RECEIPT_DECISION"); count++;
                 if(receipt==good && progress!=3)throw new System.Exception("PROGRESS_NOT_REACHED");
+            }
+        }
+        var serializer=new System.Web.Script.Serialization.JavaScriptSerializer();
+        object[] dailyCases={
+            new {state="on",nextRun=(string)"2026-12-04T09:00:00.000Z"},
+            new {state="paused",nextRun=(string)null},new {state="absent",nextRun=(string)null},
+            new {state="on",nextRun=(string)"2026-12-02T09:00:00.000Z"},new {state="on",nextRun=(string)null},
+            new {state="attention",nextRun=(string)"2026-12-04T09:00:00.000Z"},
+            new {state="attention",nextRun=(string)null,xml="forbidden"},new {state="guessed",nextRun=(string)null}};
+        for(int index=0;index<dailyCases.Length;index++) {
+            string text=serializer.Serialize(new {outcome="saved",daily=dailyCases[index]})+"\n";
+            using(var stream=new System.IO.MemoryStream(System.Text.Encoding.UTF8.GetBytes(text)))
+            using(var reader=new System.IO.StreamReader(stream)) {
+                var task=(System.Threading.Tasks.Task<SetupBankKeys.Receipt>)parse.Invoke(null,new object[]{reader,null,
+                    new System.Func<System.DateTimeOffset>(()=>System.DateTimeOffset.Parse("2026-12-03T17:00:00Z"))});
+                var receipt=task.GetAwaiter().GetResult();
+                if(receipt.Outcome!=(index<3?"saved":"interrupted"))throw new System.Exception("DAILY_RECEIPT_BOUNDARY");count++;
             }
         }
         return count;
@@ -61,7 +78,7 @@ public static class BankNativeProbe {
 # Keep using declarations at the start of the compilation unit.
 Add-Type -TypeDefinition ($source+"`n"+$stubs) -ReferencedAssemblies 'System.dll','System.Web.Extensions.dll','System.Core.dll'
 $count=[BankNativeProbe]::Run()
-if($count -ne 8){throw 'BANK_NATIVE_COUNT'}
+if($count -ne 17){throw 'BANK_NATIVE_COUNT'}
 Write-Host ('PASS '+$count+'/'+$count+' native configuration and bounded-receipt decisions; no browser or endpoint')
 # Replay the actual native save method with only its process/browser dependencies
 # replaced. A duplicate must reach admission while the first save is still busy.
@@ -88,11 +105,18 @@ public sealed class BankSaveNativeProbe {
     void BeginInvoke(Action action){action();}
     static class Clipboard {internal static bool ContainsText(){return false;}internal static string GetText(){throw new Exception("NO_CLIPBOARD");}internal static void Clear(){throw new Exception("NO_CLIPBOARD");}}
     static class ControlJson {internal static void Fields(Dictionary<string,object> message,params string[] fields){if(message.Count!=fields.Length)throw new Exception("FIELDS");}}
+    static class SetupBankKeys {
+        internal sealed class Receipt {
+            internal string Outcome;
+            internal object Daily=new {state="attention",nextRun=(string)null};
+            internal Receipt(string outcome){Outcome=outcome;}
+        }
+    }
     static class BankRunFake {
         internal static int calls;
         internal static ManualResetEvent entered=new ManualResetEvent(false),release=new ManualResetEvent(false);
-        internal static string Run(string root,string host,string env,bool registered,string id,string secret,Action<string> progress,CancellationToken cancel){
-            Interlocked.Increment(ref calls);entered.Set();if(!release.WaitOne(5000))throw new Exception("DEADLINE");return "unavailable";
+        internal static SetupBankKeys.Receipt Run(string root,string host,string env,bool registered,string id,string secret,Action<string> progress,CancellationToken cancel){
+            Interlocked.Increment(ref calls);entered.Set();if(!release.WaitOne(5000))throw new Exception("DEADLINE");return new SetupBankKeys.Receipt("unavailable");
         }
     }
     /* ACTUAL_SAVE */

@@ -1261,6 +1261,30 @@
     {
       "source": "machine-prep/setup-exe/visual/tests/wave2-integration-self-test.cjs",
       "destination": "machine-prep/setup-exe/visual/tests/wave2-integration-self-test.cjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/source/setup-exe/bank-daily.mjs",
+      "destination": "machine-prep/setup-exe/visual/source/setup-exe/bank-daily.mjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/bank-daily-runner.test.mjs",
+      "destination": "machine-prep/setup-exe/visual/tests/bank-daily-runner.test.mjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/SetupBankKeys.cs",
+      "destination": "machine-prep/setup-exe/SetupBankKeys.cs"
+    },
+    {
+      "source": "machine-prep/setup-exe/VisualHost.cs",
+      "destination": "machine-prep/setup-exe/VisualHost.cs"
+    },
+    {
+      "source": "machine-prep/setup-exe/bank-key-runner.mjs",
+      "destination": "machine-prep/setup-exe/bank-key-runner.mjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/bank-daily.mjs",
+      "destination": "machine-prep/setup-exe/bank-daily.mjs"
     }
   ]
 }
