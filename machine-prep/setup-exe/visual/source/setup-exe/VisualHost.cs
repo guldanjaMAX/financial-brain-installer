@@ -288,6 +288,9 @@ public sealed class VisualHost : Form
             };
             core.NavigationStarting += delegate(object s, CoreWebView2NavigationStartingEventArgs e) { if (e.Uri != Origin + "index.html") e.Cancel = true; };
             core.FrameNavigationStarting += delegate(object s, CoreWebView2NavigationStartingEventArgs e) { e.Cancel = true; };
+#if SETUP_TEST
+            core.ProcessFailed += delegate { if (CurrentView(generation) && TestSetup.Active != null) TestSetup.Active.EngineDiagnostics.NoteProcessFailed(); };
+#endif
             core.ProcessFailed += async delegate { await WindowLost(generation, LogEvent.WindowLost); };
             core.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All);
             core.WebResourceRequested += delegate(object s, CoreWebView2WebResourceRequestedEventArgs e) {
@@ -368,6 +371,9 @@ public sealed class VisualHost : Form
             if (web != null) { web.Dispose(); web = null; }
         }
         if (!CurrentView(generation)) return;
+#if SETUP_TEST
+        if (TestSetup.Active != null) TestSetup.Active.EngineDiagnostics.NoteWindowLost();
+#endif
         Log(reason);
         if (!fixtureOnly && startup.Enabled && openingAttempts == 1) {
             Log(LogEvent.WindowRetry);
@@ -1228,6 +1234,9 @@ public sealed class VisualHost : Form
             try {
                 engine = await Task.Run(() => EngineSession.Start(new EngineLaunch {
                 ScriptPath = script, WorkingDirectory = root, Environment = environment, RegisterKit = currentBroker.RegisterKit,
+#if SETUP_TEST
+                TestDiagnostics = TestSetup.Active == null ? null : TestSetup.Active.EngineDiagnostics,
+#endif
                 Pause = () => currentBroker.Pause("control-lost"),
                 // Clean exit may race the broker reading the final verified status;
                 // its pipe EOF releases the lease after buffered frames are read.
@@ -1399,7 +1408,7 @@ public sealed class VisualHost : Form
     {
         if (IsDisposed) return;
 #if SETUP_TEST
-        if (TestSetup.Active != null) TestSetup.Active.Complete(false, "", "recover:" + TestSetup.Code(reason));
+        if (TestSetup.Active != null) TestSetup.Active.CompleteRecovery(reason);
 #endif
         if (finishedClaudeActive) {
             // Stop only this optional action. Its exit is handled by StartEngine;
@@ -1966,6 +1975,9 @@ internal sealed class WebViewProviderWindow : IProviderWindow, IProviderControls
                     core.FrameNavigationStarting += delegate(object sender, CoreWebView2NavigationStartingEventArgs args) {
                         if (!Allowed(args.Uri, capability)) args.Cancel = true;
                     };
+#if SETUP_TEST
+                    core.ProcessFailed += delegate { if (TestSetup.Active != null) TestSetup.Active.EngineDiagnostics.NoteProcessFailed(); };
+#endif
                     core.ProcessFailed += delegate { if (Cancel != null) Cancel(); };
                     core.Navigate(uri.AbsoluteUri);
                 }

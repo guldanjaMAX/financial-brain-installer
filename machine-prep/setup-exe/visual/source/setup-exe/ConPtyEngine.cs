@@ -10,6 +10,9 @@ using System.Threading.Tasks;
 
 internal sealed class EngineLaunch
 {
+#if SETUP_TEST
+    internal TestEngineDiagnostics TestDiagnostics;
+#endif
     internal string ScriptPath, WorkingDirectory;
     internal IDictionary<string, string> Environment;
     internal Action<ProcessIdentity> RegisterKit;
@@ -163,6 +166,21 @@ internal sealed class EngineSession
         if (!Environment.Is64BitProcess || !SupportedWindows()) throw new InvalidOperationException("ENGINE_WINDOWS_BUILD");
         if (launch == null || !Path.IsPathRooted(executable) || !File.Exists(executable) || !Path.IsPathRooted(launch.WorkingDirectory) ||
             !Directory.Exists(launch.WorkingDirectory)) throw new InvalidOperationException("ENGINE_SOURCE");
+#if SETUP_TEST
+        if (launch.TestDiagnostics != null) {
+            var diagnostics = launch.TestDiagnostics;
+            var capture = launch.CaptureTerminal;
+            var onExit = launch.ProcessExited;
+            launch.CaptureTerminal = (text, count) => {
+                diagnostics.Append(text, count);
+                if (capture != null) capture(text, count);
+            };
+            launch.ProcessExited = code => {
+                diagnostics.NoteExit(code);
+                if (onExit != null) onExit(code);
+            };
+        }
+#endif
         var session = new EngineSession { pause = launch.Pause, processExited = launch.ProcessExited,
             killOwnedProcessesOnClose = launch.KillOwnedProcessesOnClose,
             retainOwnedProcessExitProof = launch.RetainOwnedProcessExitProof };

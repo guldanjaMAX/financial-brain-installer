@@ -29,6 +29,8 @@ internal sealed class TestSetup
     internal static TestSetup Active;
     internal readonly string AccountId, Slug, BundlePath;
     private readonly string resultPath;
+    internal readonly TestEngineDiagnostics EngineDiagnostics;
+    private Dictionary<string,object> engineStop;
     private string cloudflare, anthropic;
     // Last engine progress step the host forwarded to the page (fixed vocabulary, never input text).
     private volatile string lastStep;
@@ -39,7 +41,10 @@ internal sealed class TestSetup
     internal static Func<TestSetup,string,ITestOwnerJourney> JourneyFactory;
     private readonly object gate = new object();
     private TestSetup(string account, string slug, string token, string key, string result, string bundle)
-    { AccountId=account; Slug=slug; cloudflare=token; anthropic=key; resultPath=result; BundlePath=bundle; }
+    {
+        AccountId=account; Slug=slug; cloudflare=token; anthropic=key; resultPath=result; BundlePath=bundle;
+        EngineDiagnostics=new TestEngineDiagnostics(ContainsSecret);
+    }
 
     [StructLayout(LayoutKind.Sequential)]
     private struct FileInfo { internal uint Attributes; internal System.Runtime.InteropServices.ComTypes.FILETIME Created, Accessed, Written;
@@ -193,6 +198,14 @@ internal sealed class TestSetup
         string at=code+":at:"+step;
         return Code(at)==at ? at : code;
     }
+    internal void CompleteRecovery(string reason)
+    {
+        lock(gate) {
+            if(Completed)return;
+            if(reason=="engine-exited") engineStop=EngineDiagnostics.Write(resultPath);
+            Complete(false, "", "recover:" + Code(reason));
+        }
+    }
     internal void Complete(bool pass, string text, string reason)
     {
         lock(gate) {
@@ -205,7 +218,11 @@ internal sealed class TestSetup
                 reason=pass?null:StopCode(reason),matched=false,utc=DateTime.UtcNow.ToString("o")};
             // CreateNew prevents overwriting an earlier result or following a pre-existing link.
             using(var stream=new FileStream(resultPath,FileMode.CreateNew,FileAccess.Write,FileShare.None))
-            using(var writer=new StreamWriter(stream,new UTF8Encoding(false))) writer.Write(Json.Serialize(result));
+            using(var writer=new StreamWriter(stream,new UTF8Encoding(false))) {
+                var fields=Json.Deserialize<Dictionary<string,object>>(Json.Serialize(result));
+                if(engineStop!=null)fields["engineStop"]=engineStop;
+                writer.Write(Json.Serialize(fields));
+            }
             Completed=true;
             if(Journey!=null)Journey.Dispose();
         }
@@ -215,6 +232,9 @@ internal sealed class TestSetup
         lock(gate) {
             if(Completed||!Continuation)return;
             receipt["firstAnswerMatched"]=FirstAnswerMatched;
+            // Only the native recovery path can add diagnostics; reject page-supplied ones.
+            if(receipt.ContainsKey("engineStop"))throw new InvalidDataException("TEST_ENGINE_STOP_SOURCE");
+            if(engineStop!=null)receipt["engineStop"]=engineStop;
             if(Object.Equals(receipt["pass"],true)&&!FirstAnswerMatched)throw new InvalidDataException("TEST_RECEIPT_UNMATCHED");
             TestJourneyReceipt.Validate(receipt);
             string text=Json.Serialize(receipt);
@@ -223,6 +243,101 @@ internal sealed class TestSetup
             using(var writer=new StreamWriter(stream,new UTF8Encoding(false)))writer.Write(text);
             Completed=true;Journey.Dispose();
         }
+    }
+}
+
+// TEST-only, in-memory projection of this engine's terminal. Raw lines are never
+// written. Keep a separate 40-line ring: the owner support tail has a different
+// contract and may be read only after drain. Recovery can race the terminal drain.
+internal sealed class TestEngineDiagnostics
+{
+    private const int MaxLines = 40, MaxLine = 256;
+    private readonly object gate = new object();
+    private readonly Queue<string> lines = new Queue<string>();
+    private readonly char[] line = new char[MaxLine];
+    private readonly Func<string,bool> containsSecret;
+    private int length;
+    private int? exit;
+    private bool overflow, truncated, windowLost, processFailed;
+    private static readonly Regex Stage = new Regex(@"\AEngine stage (launcher|welcome|prepare|choices|cloudflare|create|first-files|passkey|model|google|connection|sources|first-answer|finish|recovery|claude|doctor|tools)\z");
+    private static readonly Regex Error = new Regex(@"\AEngine error (?:setup\.ps1|engine/setup\.ps1|start\.ps1|steps\.ps1|setup-control\.ps1|visual-bridge\.ps1|engine-observer\.ps1|unknown):[0-9]{1,5} (WINDOWS_REQUIRED|NUMBER_ONE_STOPPED|NUMBERED_FLOW_STOPPED|VISUAL_ENGINE_STOPPED|VISUAL_ENGINE_SOURCE_CHANGED|VISUAL_ENGINE_ANCHOR_CHANGED|VISUAL_ENGINE_PARSE_FAILED|DOWNLOAD_HASH|DOWNLOAD_SIZE|RUNTIME_PACKAGE_MISSING|RUNTIME_PACKAGE_SIZE|RUNTIME_PACKAGE_HASH|RUN_FOLDER_EXISTS|CHECKSUM_MISMATCH|SOURCE_PIN_MISMATCH|IDENTITY_MISMATCH|PACKAGE_INCOMPLETE|CHECKSUM_COUNT|CHECKSUM_FORMAT|CHECKSUM_PATH|PACKAGE_BYTES|ARCHIVE_COUNT|ARCHIVE_DETAILS|ARCHIVE_FILE_TYPE|EXTRACTION_FAILED|VERSION_MISMATCH|EARLY_SCREEN|PREFLIGHT_STOP|TOOLS_FAILED|PLAN_FAILED|SETUP_RESUME_HELP|CimAccessDenied|ParseError|PowerShellError)\z");
+
+    internal TestEngineDiagnostics(Func<string,bool> containsSecret) { this.containsSecret=containsSecret; }
+    // These are code classes, not a causal diagnosis. Never infer OOM from 137,
+    // or intentional termination from an arbitrary nonzero Windows exit code.
+    internal static string ExitClass(int? code)
+    {
+        if (!code.HasValue) return "engine-exit-code-unavailable";
+        if (code.Value == 0) return "engine-exit-code-zero";
+        switch (unchecked((uint)code.Value)) {
+            case 0xC0000005u: case 0xC0000409u: case 0xC00000FDu: case 0xC000001Du:
+            case 0xC0000374u: case 0xE0434352u: case 0xE06D7363u: return "engine-exit-code-crash";
+            case 0xC0000017u: case 0xC000009Au: case 0x8007000Eu: return "engine-exit-code-oom";
+            case 0xC000013Au: return "engine-exit-code-killed";
+            default: return "engine-exit-code-nonzero";
+        }
+    }
+    internal void NoteExit(int code) { lock (gate) exit=code; }
+    internal void NoteWindowLost() { lock (gate) windowLost=true; }
+    internal void NoteProcessFailed() { lock (gate) processFailed=true; }
+    internal void Append(char[] text,int count)
+    {
+        lock (gate) {
+            for(int n=0;n<count;n++) {
+                char c=text[n];
+                if(c=='\n')EndLine();
+                else if(c!='\r') {
+                    if(length<MaxLine)line[length++]=c;
+                    else {overflow=true;truncated=true;}
+                }
+            }
+        }
+    }
+    private string Redact(string text)
+    {
+        if(!overflow && (containsSecret==null || !containsSecret(text))) {
+            if(Stage.IsMatch(text))return text;
+            var error=Error.Match(text);
+            if(error.Success)return "Engine error "+error.Groups[1].Value;
+        }
+        return "[engine output redacted]";
+    }
+    private void EndLine()
+    {
+        if(length==0&&!overflow)return;
+        string text=Redact(new string(line,0,length));
+        Array.Clear(line,0,length);length=0;overflow=false;
+        if (lines.Count == MaxLines) { lines.Dequeue(); truncated = true; }
+        lines.Enqueue(text);
+    }
+    internal Dictionary<string,object> Write(string resultPath)
+    {
+        lock (gate) {
+            // Snapshot only bytes already observed. Never wait on a still-live
+            // engine, query Windows event logs, or change the recovery decision.
+            EndLine();
+            string reason=ExitClass(exit),window=windowLost?"window-lost-seen":"window-lost-not-seen",
+                process=processFailed?"process-failed-seen":"process-failed-not-seen",status="engine-log-written";
+            try {
+                var payload=new {schema=1,kind="setup-test-engine-exit",reason,window,process,truncated,lines=lines.ToArray()};
+                string text=new JavaScriptSerializer().Serialize(payload);
+                if(containsSecret!=null&&containsSecret(text))throw new InvalidDataException("TEST_ENGINE_LOG_SECRET");
+                using(var stream=new FileStream(resultPath + ".engine-exit.json",FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                using(var writer=new StreamWriter(stream,new UTF8Encoding(false)))writer.Write(text);
+            } catch { status = "engine-log-write-failed"; }
+            return new Dictionary<string,object>{{"reason",reason},{"window",window},{"process",process},{"log",status}};
+        }
+    }
+    internal static void Validate(Dictionary<string,object> item)
+    {
+        if(item.Count!=4 || !item.ContainsKey("reason") || !item.ContainsKey("window") || !item.ContainsKey("process") || !item.ContainsKey("log") ||
+            !OneOf(item["reason"],"engine-exit-code-unavailable","engine-exit-code-zero","engine-exit-code-nonzero","engine-exit-code-crash","engine-exit-code-killed","engine-exit-code-oom") ||
+            !OneOf(item["window"],"window-lost-seen","window-lost-not-seen") ||
+            !OneOf(item["process"],"process-failed-seen","process-failed-not-seen") ||
+            !OneOf(item["log"],"engine-log-written","engine-log-write-failed"))throw new InvalidDataException("TEST_ENGINE_STOP_FIELD");
+    }
+    private static bool OneOf(object value,params string[] values) {
+        foreach(string item in values)if(Object.Equals(item,value))return true;return false;
     }
 }
 
@@ -248,7 +363,7 @@ internal static class TestJourneyReceipt
     internal static void Validate(Dictionary<string,object> receipt)
     {
         foreach(string key in receipt.Keys)
-            if(!new HashSet<string>{"schema","kind","mode","pass","bank","daily","folder","connector","moneyAnswer","documentAnswer","stoppedReason","firstAnswerMatched","finishReached"}.Contains(key))
+            if(!new HashSet<string>{"schema","kind","mode","pass","bank","daily","folder","connector","moneyAnswer","documentAnswer","stoppedReason","firstAnswerMatched","finishReached","engineStop"}.Contains(key))
                 throw new InvalidDataException("TEST_RECEIPT_SCHEMA");
         if(!Object.Equals(receipt["schema"],1)||!Object.Equals(receipt["kind"],"setup-test-owner-journey")||
             !Object.Equals(receipt["mode"],"LIVE_TEST"))throw new InvalidDataException("TEST_RECEIPT_SCHEMA");
@@ -259,6 +374,13 @@ internal static class TestJourneyReceipt
             !receipt.ContainsKey("finishReached")||!Object.Equals(receipt["finishReached"],true)))throw new InvalidDataException("TEST_RECEIPT_FINISH");
         if(receipt.ContainsKey("stoppedReason")&&TestSetup.Code(receipt["stoppedReason"] as string)!=(receipt["stoppedReason"] as string))
             throw new InvalidDataException("TEST_RECEIPT_REASON");
+        if(receipt.ContainsKey("engineStop")) {
+            TestEngineDiagnostics.Validate(Obj(receipt["engineStop"]));
+            string stopped=receipt.ContainsKey("stoppedReason")?receipt["stoppedReason"] as string:null;
+            if(!Object.Equals(receipt["pass"],false)||stopped==null||
+                !(stopped=="recover:engine-exited"||stopped.StartsWith("recover:engine-exited:at:",StringComparison.Ordinal)))
+                throw new InvalidDataException("TEST_ENGINE_STOP_REASON");
+        }
         foreach(string key in new[]{"bank","daily","folder","connector","moneyAnswer","documentAnswer"}) {
             var item=Obj(receipt[key]);
             foreach(var pair in item)ValidateScalar(pair.Key,pair.Value);

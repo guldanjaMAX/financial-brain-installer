@@ -1285,6 +1285,18 @@
     {
       "source": "machine-prep/setup-exe/bank-daily.mjs",
       "destination": "machine-prep/setup-exe/bank-daily.mjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/engine-stop-1203.test.cjs",
+      "destination": "machine-prep/setup-exe/visual/tests/engine-stop-1203.test.cjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/engine-stop-1203-native.ps1",
+      "destination": "machine-prep/setup-exe/visual/tests/engine-stop-1203-native.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/fixtures/engine-stop-1203-native.cs",
+      "destination": "machine-prep/setup-exe/visual/tests/fixtures/engine-stop-1203-native.cs"
     }
   ]
 }
