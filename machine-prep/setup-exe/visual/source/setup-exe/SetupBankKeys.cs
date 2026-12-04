@@ -57,6 +57,9 @@ public static class SetupBankKeys
             start.StandardOutputEncoding = new UTF8Encoding(false, true);
             start.EnvironmentVariables.Clear();
             foreach (var pair in EngineSession.NarrowEnvironment()) start.EnvironmentVariables[pair.Key] = pair.Value;
+#if SETUP_TEST
+            TestSetup.AddBankEnvironment(start.EnvironmentVariables);
+#endif
             start.EnvironmentVariables["BRAIN_NO_WRANGLER_LOGIN"] = "1";
             child = Process.Start(start);
             Task<string> output = ReadReceipts(child.StandardOutput, progress);

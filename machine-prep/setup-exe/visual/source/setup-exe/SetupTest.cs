@@ -151,6 +151,14 @@ internal sealed class TestSetup
         values["BRAIN_SETUP_TEST_AUTH"]="api-key-v1";
         if (Active!=null) values["BRAIN_SETUP_TEST_BUNDLE"]=Active.BundlePath;
     }
+    // Only TEST bank children receive control-plane access; never forward the answer key.
+    internal static void AddBankEnvironment(StringDictionary values)
+    {
+        string token,key,account;
+        if (!ForwardedCredentials(out token,out key,out account)) return;
+        values["CLOUDFLARE_API_TOKEN"]=token;
+        values["CLOUDFLARE_ACCOUNT_ID"]=account;
+    }
     internal static void AddClaudeEnvironment(StringDictionary values)
     {
         string token,key,account;
