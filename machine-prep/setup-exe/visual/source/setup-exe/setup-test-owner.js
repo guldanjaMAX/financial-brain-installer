@@ -6,30 +6,106 @@
   const parts=['figurePeriod','coverage','gaps','estimates','sourceCheck'];
   const visibleConfidence=/\b(?:high|medium|low)\s+confidence\b|\bconfidence\s*[:=(]?\s*(?:high|medium|low|\d)|\b\d+(?:\.\d+)?\s*%\s*confidence\b/i;
   const amount=value=>{
-    const m=/^(-?)(\d+)(?:\.(\d{2}))?$/.exec(String(value).replace(/,/g,''));
-    if(!m)return null;const n=Number(m[2])*100+Number(m[3]||0);return Number.isSafeInteger(n)?(m[1]?-n:n):null;
+    const m=/^([+-]?)(\d+|\d{1,3}(?:,\d{3})+)(?:\.(\d{1,2}))?$/.exec(String(value));
+    if(!m)return null;const n=Number(m[2].replace(/,/g,''))*100+Number((m[3]||'').padEnd(2,'0'));
+    return Number.isSafeInteger(n)?(m[1]==='-'?-n:n):null;
   };
-  function answerCheck(body,sourceId,expectedMinor,options={}) {
+  const currencyAmount=value=>{
+    value=value.replace(/−/g,'-');
+    if(/^\(.*\)$/.test(value)) {const n=currencyAmount(value.slice(1,-1));return n!==null&&n>=0?-n:null;}
+    const m=/^([+-]?)\s*(?:USD\s*|\$)\s*([+-]?)(.+)$/i.exec(value);
+    if(m)return m[1]&&m[2]?null:amount((m[1]||m[2])+m[3]);
+    const suffix=/^([+-]?\d[\d,]*(?:\.\d+)?)\s*(?:USD|(?:US\s+)?dollars?)$/i.exec(value);
+    return suffix?amount(suffix[1]):null;
+  };
+  const sameSource=(r,id)=>r&&(r.id===id||r.doc_uid===id||r.source_id===id||
+    r.source+':'+r.source_id===id||r.source+':'+r.ref===id);
+  const sourceIdFor=r=>r?.id||r?.doc_uid||(r?.source&&r?.ref?r.source+':'+r.ref:null);
+  const labels=[/^Coverage:\s*(\S.*)$/i,/^(?:Missing or counted twice|Missing|Gaps):\s*(\S.*)$/i,
+    /^Estimates:\s*(\S.*)$/i,/^(?:How to check|Source check):\s*(\S.*)$/i];
+  function figuresIn(text) {
+    let section='lead',offset=0;const figures=[];
+    for(const line of text.split('\n')) {
+      const label=labels.findIndex(re=>re.test(line.replace(/\r$/,'')));
+      if(label>=0)section=['coverage','gaps','estimates','sourceCheck'][label];
+      for(const m of line.matchAll(/\(?[+−-]?[ \t]*(?:(?:USD[ \t]*|\$)[ \t]*[+−-]?\d[\d,]*(?:\.\d+(?:\.\d+)*)?(?:[ \t]*(?:thousand\b|million\b|billion\b|[kmb]\b|e[+-]?\d+))?|\d[\d,]*(?:\.\d+(?:\.\d+)*)?(?:[ \t]*(?:thousand\b|million\b|billion\b|[kmb]\b|e[+-]?\d+))?[ \t]*(?:USD\b|(?:US[ \t]+)?dollars?\b))\)?/gi)) {
+        const token=m[0].trim(),index=offset+m.index+m[0].indexOf(token);
+        figures.push({index,end:index+token.length,section,minor:currencyAmount(token)});
+      }
+      offset+=line.length+1;
+    }
+    return figures;
+  }
+  // Local TEST diagnostics only. Native receipt fields are closed in SetupTest.cs;
+  // never attach this list to a journey receipt without a reviewed native schema.
+  function answerFigureReceipt(value) {
+    const figures=figuresIn(typeof value==='string'?value:'');
+    return {figures:figures.slice(0,128).map(({section,minor})=>({section,minor})),truncated:figures.length>128};
+  }
+  function quotedRecords(text) {
+    // Only whole attribution lines emitted by the document finalizer qualify.
+    // A true quoted number cannot excuse a false assertion before/after it.
+    return [...text.matchAll(/^(?:(?:Likely relevant: )?As of [^\r\n]+, the record "[^\r\n]*"|An additional retrieved excerpt from the same record) says: ("(?:\\.|[^"\\\r\n])*") \[(\d+)\]\.\r?$/gm)]
+      .map(m=>{const to=m.index+m[0].lastIndexOf(' [');return {from:to-m[1].length,to,
+        n:Number(m[2]),value:JSON.parse(m[1])};});
+  }
+  const flat=value=>String(value).replace(/\s+/g,' ').trim();
+  function containsQuote(source,value) {
+    const whole=flat(source),part=flat(value),money=figuresIn(whole);
+    if(!part)return false;
+    for(let start=whole.indexOf(part);start>=0;start=whole.indexOf(part,start+1)) {
+      const end=start+part.length;
+      // A substring ending inside 123.45 must not become a quote of 12.
+      // The same complete-token test protects signs, units and scale words.
+      if(money.every(m=>m.end<=start||m.index>=end||m.index>=start&&m.end<=end))return true;
+    }
+    return false;
+  }
+  function answerCheck(body,sourceId,expectedMinor,record={}) {
     const text=body?.answer;
     need(typeof text==='string'&&text.length>0&&!body.answer_error,'answer-unavailable');
     need(body.answer_contract?.version===1,'answer-contract');
     // The first part is the lead answer. The remaining four labels are the actual runtime contract.
-    need(/Coverage:/i.test(text)&&/Missing or counted twice:|Missing:|Gaps:/i.test(text)&&
-      /Estimates:/i.test(text)&&/How to check:|Source check:/i.test(text),'answer-parts');
+    const lines=text.split(/\r?\n/),indexes=labels.map(label=>lines.findIndex(line=>label.test(line)));
+    need(indexes[0]>0&&lines.slice(0,indexes[0]).join('\n').trim().length>0&&
+      indexes.every((n,i)=>n===indexes[0]+i)&&lines.slice(indexes[3]+1).every(line=>!line.trim()),'answer-parts');
+    const lead=lines.slice(0,indexes[0]).join('\n'),first=lines.find(line=>line.trim());
     need(!visibleConfidence.test(text)&&!/(?:^|\n)\s*(?:confidence|certainty)\s*[:=]|\(\s*\d+(?:\.\d+)?%\s*\)/i.test(text),'answer-confidence-visible');
     need(!/\b(?:cannot|can't|unable to) answer\b|^The documents do not answer/i.test(text),'answer-refusal');
-    const evidence=body.citations || [];
-    need(evidence.some(r=>r.id===sourceId||r.doc_uid===sourceId||r.source_id===sourceId||
-      r.source+':'+r.source_id===sourceId||r.source+':'+r.ref===sourceId),'answer-source');
-    need(evidence.some(r=>(r.source+':'+r.ref===sourceId||r.id===sourceId)&&Number.isInteger(r.n)&&
-      text.includes('['+r.n+']')),'answer-citation');
+    const evidence=Array.isArray(body.citations)?body.citations:[];
+    need(evidence.some(r=>sameSource(r,sourceId)),'answer-source');
+    const cited=(n,id)=>Number.isInteger(n)&&n>0&&evidence.some(r=>r.n===n&&sameSource(r,id))&&
+      evidence.every(r=>r.n!==n||sameSource(r,id));
+    need(evidence.some(r=>cited(r.n,sourceId)&&lead.includes('['+r.n+']')),'answer-citation');
     const score=body.confidence?.score ?? body.confidence?.percent;
     need(typeof score==='number'&&Number.isFinite(score)&&score>=0&&score<=100,'answer-internal-assessment');
     const missing=body.confidence?.missing;
     if(score<100)need(Array.isArray(missing)&&missing.length>0&&missing.every(s=>typeof s==='string'&&s.length>0&&text.includes(s)),'answer-missing-evidence');
-    const figures=[...text.matchAll(/(?:USD\s*|\$)\s*(-?[\d,]+\.\d{2})/g)].map(m=>amount(m[1]));
-    // A quoted bank table carries its neighbouring rows, so that one caller only requires the asked figure to be present.
-    need(figures.length>0&&(options.otherFigures===true?figures.includes(expectedMinor):figures.every(n=>n===expectedMinor)),'answer-figure');
+    const figures=figuresIn(text);
+    const records=[{id:sourceId,text:record.text},...(Array.isArray(record.context)?record.context:[])];
+    if(record.row!==undefined)need(typeof record.text==='string'&&typeof record.row==='string'&&
+      flat(record.row).length>0&&flat(record.text).includes(flat(record.row)),'answer-record');
+    if(record.clause!==undefined)need(typeof record.text==='string'&&typeof record.clause==='string'&&
+      flat(record.clause).length>0&&flat(record.text).includes(flat(record.clause)),'answer-record');
+    const grounded=quotedRecords(text).flatMap(q=>records.filter(r=>typeof r.text==='string'&&q.value.length>0&&
+      cited(q.n,r.id)&&containsQuote(r.text,q.value)).map(r=>({...q,id:r.id})));
+    need(Number.isSafeInteger(expectedMinor)&&figures.length>0,'answer-figure-absent');
+    const firstOffset=text.indexOf(first),firstEnd=firstOffset+first.length;
+    // These synthetic one-amount questions admit a complete affirmative claim,
+    // or the finalizer's exact target-record quotation. Finding the number in a
+    // negation, another field or an invented quote is never enough, even at 100.
+    const affirmative=[...text.matchAll(/^(?:(?:The[ \t]+)?(?:(?:recorded|listed)(?:[ \t]+(?:invoice|transaction))?[ \t]+amount|(?:invoice|transaction)[ \t]+amount)(?:[ \t]*:[ \t]*|[ \t]+(?:is|was)[ \t]+|[ \t]+))?([+-]?[ \t]*(?:USD[ \t]*|\$)[ \t]*[+-]?\d[\d,]*(?:\.\d+)?)[ \t]*\.?[ \t]*\[(\d+)\]\.?\r?$/gim)]
+      .filter(m=>currencyAmount(m[1])===expectedMinor&&cited(Number(m[2]),sourceId))
+      .map(m=>({from:m.index,to:m.index+m[0].length}));
+    const targetSpan=record.row??record.clause;
+    need(affirmative.some(a=>a.from===firstOffset&&a.to<=firstEnd)||grounded.some(q=>q.id===sourceId&&
+      q.from>=firstOffset&&q.to<=firstEnd&&(targetSpan===undefined||flat(q.value).includes(flat(targetSpan)))&&
+      figures.some(m=>m.minor===expectedMinor&&m.index>=q.from&&m.end<=q.to)),'answer-figure-lead');
+    // Every other amount needs an exact, independently read, cited quotation.
+    // Neither a section label nor a second occurrence of the target is proof.
+    for(const m of figures)need(m.minor!==null&&(m.minor===expectedMinor&&affirmative.some(a=>m.index>=a.from&&m.end<=a.to)||
+      grounded.some(q=>m.index>=q.from&&m.end<=q.to)),
+      'answer-figure-'+(m.section==='sourceCheck'?'source-check':m.section));
     // Return only booleans, never the internal confidence or answer/source contents.
     return {status:'PASS',fiveParts:true,sources:true,figureChecked:true,missingDisclosed:score===100||missing.length>0};
   }
@@ -124,6 +200,20 @@
     // Lookups inside a poll: a tool-level refusal while the index settles is an empty answer, not a failed journey.
     const find=async query=>{const result=await rpc('tools/call',{name:'search',arguments:{query}});return result.isError?{results:[]}:payload(result);};
     const read=async id=>{const result=await rpc('tools/call',{name:'fetch',arguments:{id}});return result.isError?null:payload(result);};
+    async function answerRecords(body,id,record) {
+      const context=[];
+      // Citation metadata contains no source text. Read each distinct context
+      // record whose quoted figure needs an exception, using the owner grant.
+      for(const q of quotedRecords(typeof body?.answer==='string'?body.answer:'')) {
+        if(!figuresIn(q.value).length)continue;
+        const r=(Array.isArray(body.citations)?body.citations:[]).find(r=>r.n===q.n),other=sourceIdFor(r);
+        if(!other||sameSource(r,id)||context.some(r=>r.id===other))continue;
+        need(context.length<32,'answer-context-limit');
+        const doc=await read(other);
+        if(typeof doc?.text==='string')context.push({id:other,text:doc.text});
+      }
+      return {...record,context};
+    }
     async function poll(fn,code,minutes) {
       const deadline=now()+minutes*60*1000;
       do {
@@ -158,7 +248,7 @@
           const rows=(typeof doc?.text==='string'?doc.text:'').split('\n').filter(s=>/^\|\s*\d{4}-\d{2}-\d{2}\s*\|/.test(s)&&
             [...s.matchAll(/USD\s*(-?[\d,]+\.\d{2})/g)].length===1);
           const row=rows.find(s=>!moneyWording.test(s.split('|')[2]||''))||rows[0];
-          if(row)return {id:r.id,row,minor:amount(/USD\s*(-?[\d,]+\.\d{2})/.exec(row)[1])};
+          if(row)return {id:r.id,text:doc.text,row,minor:amount(/USD\s*(-?[\d,]+\.\d{2})/.exec(row)[1])};
         }
       }
       return null;
@@ -210,6 +300,9 @@
         connector:{status:'NOT TESTED',claudeAiAddConnector:'NOT TESTED'},
         moneyAnswer:{status:'NOT TESTED'},documentAnswer:{status:'NOT TESTED'}};
       let stage='connector';
+      const failed=(stage,error)=>({status:'FAIL',reason:closed.test(error?.message||'')?error.message:('probe-'+slug(lastStep)+'-'+slug(error?.name)).replace(/[0-9]/g,'').replace(/-+/g,'-').slice(0,63),
+        ...(stage==='connector'?{claudeAiAddConnector:'NOT TESTED'}:{})});
+      const answerStage=async(name,fn)=>{try{receipt[name]=await fn();}catch(error){receipt[name]=failed(name,error);}};
       try {
         receipt.connector=await oauth();stage='bank';receipt.bank=await bank();stage='daily';
         const daily=await native('daily-status');
@@ -224,22 +317,27 @@
         const found=await poll(()=>locate(marker.marker),'folder-search-timeout',25);
         need(found.doc.text.includes('USD 731.29'),'folder-content');
         receipt.folder={status:'PASS',watched:true,droppedAfterSchedule:true,searchable:true,refreshTrigger:'brain-daily-run'};stage='documentAnswer';
-        const documentAnswer=await request('/api/rag/think',{q:'What is the invoice amount in '+marker.marker+'?'});
-        receipt.documentAnswer=answerCheck(documentAnswer,found.id,73129);stage='moneyAnswer';
-        // The bank activity record is written and indexed after the sync, so it is awaited rather than read once.
-        const record=await poll(bankRecord,()=>bankDocumentSeen?'bank-transaction-missing':'bank-document-missing',10);
-        need(record.minor!==null,'bank-figure-ambiguous');
-        // "What ... does the ... record list" is the Worker's record-question form. The earlier wording named a
-        // transaction amount without a record verb and was handed to the money tools, which this probe excludes.
-        const moneyAnswer=await request('/api/rag/think',{q:'What amount does the bank activity record list for this one Sandbox row: '+record.row+'? Quote this one row only, not a sum.'});
-        receipt.moneyAnswer=answerCheck(moneyAnswer,record.id,record.minor,{otherFigures:true});receipt.pass=true;
+        await answerStage('documentAnswer',async()=>{
+          const documentAnswer=await request('/api/rag/think',{q:'What is the invoice amount in '+marker.marker+'?'});
+          return answerCheck(documentAnswer,found.id,73129,await answerRecords(documentAnswer,found.id,
+            {text:found.doc.text,clause:'Invoice amount: USD 731.29.'}));
+        });stage='moneyAnswer';
+        await answerStage('moneyAnswer',async()=>{
+          // The bank activity record is written and indexed after the sync, so it is awaited rather than read once.
+          const record=await poll(bankRecord,()=>bankDocumentSeen?'bank-transaction-missing':'bank-document-missing',10);
+          need(record.minor!==null,'bank-figure-ambiguous');
+          // Preserve the Worker's record-question form without supplying the figure being tested.
+          const questionRow=record.row.replace(/USD\s*(-?[\d,]+\.\d{2})/,'[amount to verify]');
+          const moneyAnswer=await request('/api/rag/think',{q:'What amount does the bank activity record list for this one Sandbox row: '+questionRow+'? Quote this one row only, not a sum.'});
+          return answerCheck(moneyAnswer,record.id,record.minor,await answerRecords(moneyAnswer,record.id,record));
+        });
+        receipt.pass=receipt.documentAnswer.status==='PASS'&&receipt.moneyAnswer.status==='PASS';
       } catch(error) {
-        receipt[stage]={status:'FAIL',reason:closed.test(error?.message||'')?error.message:('probe-'+slug(lastStep)+'-'+slug(error?.name)).replace(/[0-9]/g,'').replace(/-+/g,'-').slice(0,63),
-          ...(stage==='connector'?{claudeAiAddConnector:'NOT TESTED'}:{})};
+        receipt[stage]=failed(stage,error);
       } finally {token=null;}
       return receipt;
     }
     return {run,oauth};
   }
-  if(typeof module==='object')module.exports={create,answerCheck,dailyCheck,parts};else global.SetupTestOwner={create};
+  if(typeof module==='object')module.exports={create,answerCheck,answerFigureReceipt,dailyCheck,parts};else global.SetupTestOwner={create};
 })(globalThis);
