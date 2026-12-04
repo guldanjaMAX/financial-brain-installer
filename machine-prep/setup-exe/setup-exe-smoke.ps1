@@ -84,7 +84,7 @@ try {
     $reviewText = [IO.File]::ReadAllText($SmokeSource).Replace("`r`n", "`n")
     $reviewSha = [Security.Cryptography.SHA256]::Create()
     try { $reviewHash = ([BitConverter]::ToString($reviewSha.ComputeHash([Text.Encoding]::UTF8.GetBytes($reviewText)))).Replace('-', '').ToLowerInvariant() } finally { $reviewSha.Dispose() }
-    Assert-Smoke ($reviewHash -ceq 'c9edad076de4b4be90335a5d914fa66e00bfc0f86dbdef80b157fcea4beb766b') 'SMOKE_REVIEWED_SOURCE_HASH'
+    Assert-Smoke ($reviewHash -ceq 'd4f312a795af4d9c308dd3e7f2dfbe0cbef8edb9f81f72bd383d59b8ab6540c0') 'SMOKE_REVIEWED_SOURCE_HASH'
     . $SmokeSource -FunctionsOnly
     Assert-SetupPins
     $SmokeExpectedFiles = @($script:BundleFiles)
