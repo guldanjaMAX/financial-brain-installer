@@ -104,7 +104,7 @@ internal sealed class TestOwnerJourney : ITestOwnerJourney
         await view.CoreWebView2.ExecuteScriptAsync(@"
           (()=>{const waiting=new Map();let seq=0;
           globalThis.SetupTestOwnerReply=(id,value)=>{const done=waiting.get(id);if(done){waiting.delete(id);done(value);}};
-          const api={Date,fetch,crypto,location,navigator,AbortSignal,btoa,atob,
+          const api={Date,fetch:(...a)=>fetch(...a),crypto,location,navigator,AbortSignal,btoa:s=>btoa(s),atob:s=>atob(s),
           sleep:ms=>new Promise(resolve=>setTimeout(resolve,ms)),
           native:action=>new Promise(resolve=>{const id=++seq;waiting.set(id,resolve);chrome.webview.postMessage({type:'test-owner-native',id,action});})};
           SetupTestOwner.create(api).run().then(receipt=>chrome.webview.postMessage({type:'test-owner-receipt',receipt}));})()");
