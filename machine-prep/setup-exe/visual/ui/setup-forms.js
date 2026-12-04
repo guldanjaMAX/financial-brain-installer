@@ -883,29 +883,44 @@
       case 'finish-open-bank':
         if (!fields(message, { type: oneOf('finish-open-bank'), operation: id }) || state.view !== 'finish' || state.pending ||
             state.proof?.operation !== message.operation || state.openRequested || state.reconnect || state.bank || state.remote || state.quickbooks) return state;
-        return { ...state, bank: {stage:'loading'}, bankRequested: message.operation, error: null, outbox: message };
+        return { ...state, bank: {stage:'loading'}, bankRequested: message.operation, bankCopy: null, error: null, outbox: message };
       case 'bank-keys-ready':
         if (!fields(message, {type:oneOf('bank-keys-ready'),operation:id,environment:oneOf('sandbox','production'),environmentLocked:bool,registered:bool}) ||
             state.bank?.stage !== 'loading' || state.bankRequested !== message.operation) return state;
         return {...state,bank:{stage:'entry',environment:message.environment,environmentLocked:message.environmentLocked,registered:message.registered}};
+      case 'bank-copy-open':
+        if (!fields(message,{type:oneOf('bank-copy-open'),operation:id,request:seq}) || state.bank?.stage !== 'entry' ||
+            state.help?.open || state.fault || state.bankRequested !== message.operation || state.proof?.operation !== message.operation ||
+            state.bankCopy?.pending || message.request <= (state.bankCopy?.request ?? 0)) return state;
+        return {...state,bankCopy:{request:message.request,pending:true},outbox:message};
+      case 'bank-copy-open-result':
+        if (!fields(message,{type:oneOf('bank-copy-open-result'),operation:id,request:seq,copied:bool,opened:bool}) ||
+            state.bank?.stage !== 'entry' || state.bankRequested !== message.operation || state.proof?.operation !== message.operation ||
+            !state.bankCopy?.pending || state.bankCopy.request !== message.request) return state;
+        return {...state,bankCopy:{request:message.request,copied:message.copied,opened:message.opened}};
       case 'bank-keys-save':
         if (!fields(message, {type:oneOf('bank-keys-save'),operation:id,environment:oneOf('sandbox','production'),registered:bool}) ||
             state.bank?.stage !== 'entry' || state.help?.open || state.fault || state.bankRequested !== message.operation || !message.registered ||
             (state.bank.environmentLocked && state.bank.environment !== message.environment)) return state;
-        return {...state,bank:{...state.bank,stage:'saving',environment:message.environment,registered:true,error:null},outbox:message};
+        return {...state,bank:{...state.bank,stage:'saving',progress:'checking',environment:message.environment,registered:true,error:null},bankCopy:null,outbox:message};
       case 'bank-keys-progress':
-        if (!fields(message,{type:oneOf('bank-keys-progress'),operation:id,stage:oneOf('configuring','deploying','saving')}) ||
+        if (!fields(message,{type:oneOf('bank-keys-progress'),operation:id,stage:oneOf('checking','configuring','deploying','saving')}) ||
             state.bank?.stage !== 'saving' || state.bankRequested !== message.operation) return state;
         return {...state,bank:{...state.bank,progress:message.stage}};
       case 'bank-keys-result': {
         if (!fields(message,{type:oneOf('bank-keys-result'),operation:id,outcome:oneOf('saved','invalid','invalid-keys','unavailable','provider-conflict',
-          'environment-conflict','deploy-failed','deploy-uncertain','save-failed','interrupted')}) ||
+          'environment-conflict','return-address-not-registered','plaid-unreachable','plaid-check-failed','deploy-failed','deploy-uncertain','save-failed','interrupted')}) ||
             !['saving','loading'].includes(state.bank?.stage) || state.bankRequested !== message.operation) return state;
-        return {...state,bank:{...state.bank,stage:message.outcome === 'saved' ? 'saved' : state.bank.environment && ['invalid','invalid-keys','deploy-failed','save-failed'].includes(message.outcome) ? 'entry' : 'stopped',environmentLocked:state.bank.environmentLocked || ['invalid-keys','save-failed'].includes(message.outcome),error:message.outcome === 'saved' ? null : message.outcome}};
+        const {outcome} = message;
+        const retry = ['invalid','invalid-keys','return-address-not-registered','plaid-unreachable','plaid-check-failed','deploy-failed','save-failed'].includes(outcome);
+        return {...state,bank:{...state.bank,stage:outcome === 'saved' ? 'saved' : state.bank.environment && retry ? 'entry' : 'stopped',
+          registered:state.bank.registered && outcome !== 'return-address-not-registered',
+          environmentLocked:state.bank.environmentLocked || outcome === 'save-failed' || (outcome === 'invalid-keys' && state.bank.progress === 'saving'),
+          error:outcome === 'saved' ? null : outcome}};
       }
       case 'bank-keys-later':
         if (!fields(message,{type:oneOf('bank-keys-later'),operation:id}) || !state.bank || state.bank.stage === 'saving' || state.bankRequested !== message.operation) return state;
-        return {...state,bank:null,bankRequested:null,error:null,outbox:message};
+        return {...state,bank:null,bankRequested:null,bankCopy:null,error:null,outbox:message};
       case 'bank-open-result':
         if (!fields(message, { type: oneOf('bank-open-result'), operation: id, outcome: oneOf('done', 'failed') }) ||
             state.bankRequested !== message.operation || state.bank?.stage !== 'saved') return state;
@@ -1568,12 +1583,15 @@
     if (!token(clientId)) return 'Paste your complete Client ID from Plaid Developers > Keys.';
     if (!token(secret)) return 'Paste your complete Secret from Plaid Developers > Keys.';
     if (clientId.trim() === secret.trim()) return 'Client ID and Secret must be two different keys. Copy each one from Plaid.';
-    if (!registered) return 'Add the return address in Plaid Developers > API, then check the box below.';
+    if (!registered) return 'Save the return address in Plaid under Build > API, then check the box.';
     return null;
   }
   const bankErrors = {
     invalid:'Copy both complete keys from Plaid and confirm the return address below.',
     'invalid-keys':'Plaid did not accept these keys for the selected environment. Copy the matching Sandbox or Production secret and try again.',
+    'return-address-not-registered':'Plaid hasn’t accepted this return address. Add the exact address shown here to Allowed redirect URIs and save it in Plaid. Then check the box, paste both keys again and retry.',
+    'plaid-unreachable':'Setup couldn’t reach Plaid to check the return address. Check your internet connection, then paste both keys again and retry.',
+    'plaid-check-failed':'Setup couldn’t confirm the return address with Plaid. Paste both keys again and retry.',
     unavailable:'Setup could not check this Brain’s bank settings. Close this step, reopen Setup and try again.',
     'provider-conflict':'This Brain uses a different bank provider. Ask your installer to review its bank setup.',
     'environment-conflict':'This Brain already uses a different Plaid environment. Setup stopped to protect its existing bank connections.',
@@ -1582,12 +1600,19 @@
     'save-failed':'Setup could not confirm both saved keys. Bank setup is enabled. Paste both keys again to retry; do not connect a bank yet.',
     interrupted:'Setup stopped before it could confirm the result. Bank settings or keys may have changed. Ask your installer to check before continuing.'
   };
+  function bankCopyStatus(copy) {
+    if (!copy) return '';
+    if (copy.pending) return 'Copying the return address and opening Plaid…';
+    const copied = copy.copied ? 'Return address copied.' : 'Setup couldn’t copy the address. Select the address above and copy it manually.';
+    return copied + (copy.opened ? ' Plaid opened in your browser.' :
+      ' Setup couldn’t open Plaid. Try the button again or go to dashboard.plaid.com and open Build > API.');
+  }
   function bankPage(state) {
     const bank=state.bank, later=button(bank.stage === 'saved' ? 'Back to Setup' : 'Do this later','bank-keys-later','quiet');
     let body='';
     if (bank.stage === 'loading') body=text('Checking this Brain’s bank settings…')+later;
     else if (bank.stage === 'saving') body='<div role="status" aria-live="polite">'+
-      text(({configuring:'Preparing your bank settings…',deploying:'Updating your Brain for bank connections. This can take a minute. Keep Setup open.',saving:'Checking your Plaid keys and saving them securely…'})[bank.progress] || 'Preparing your bank settings…')+'</div>';
+      text(({checking:'Checking your return address with Plaid…',configuring:'Preparing your bank settings…',deploying:'Updating your Brain for bank connections. This can take a minute. Keep Setup open.',saving:'Checking your Plaid keys and saving them securely…'})[bank.progress] || 'Checking your return address with Plaid…')+'</div>';
     else if (bank.stage === 'saved') body='<div class="done-mark bank-saved" aria-hidden="true">'+checkMark+'</div><h2>Bank keys saved</h2>'+
       text(bank.opened === false ? 'Your keys are saved, but Setup could not open your browser. Open your Brain and choose Access, then Banks.' : 'Continue in your browser to sign in to your Brain and connect your bank. Your bank data is not connected until you finish there.')+later;
     else if (bank.stage === 'stopped') body=text(bankErrors[bank.error],'error')+later;
@@ -1599,9 +1624,12 @@
         '<option value="'+env+'"'+(bank.environment===env?' selected':'')+'>'+(env==='sandbox'?'Sandbox — test banks only':'Production — your real bank')+'</option>').join('')+'</select>'+
       '<div class="bank-key-fields"><div><label class="field" for="bankClientId">Client ID</label><input id="bankClientId" type="text" autocomplete="off" spellcheck="false" autocapitalize="none" maxlength="512"></div>'+
       '<div><label class="field" for="bankSecret">Secret</label><input id="bankSecret" type="password" autocomplete="off" spellcheck="false" autocapitalize="none" maxlength="512"></div></div>'+
-      '<p class="detail">In <a class="guide-link" href="https://dashboard.plaid.com/developers/api" target="_blank" rel="noopener">Plaid Developers > API</a>, add this return address:</p>'+
+      '<p class="detail">Paste this return address in Plaid. In the left menu, go to Build &gt; API &gt; Allowed redirect URIs &gt; Configure &gt; Add new URI &gt; Save. Plaid may ask you to confirm with your sign-in.</p>'+
       '<p class="bank-return">'+escape('https://'+state.proof.hostname+'/app/connect/bank')+'</p>'+
-      '<label class="check"><input id="bankRegistered" type="checkbox"'+(bank.registered?' checked':'')+'> I added this return address in Plaid.</label>'+
+      button('Copy address and open Plaid','bank-copy-open','secondary','button',!!state.bankCopy?.pending)+
+      '<p id="bank-copy-status" class="detail" role="status" aria-live="polite">'+escape(bankCopyStatus(state.bankCopy))+'</p>'+
+      '<label class="check"><input id="bankRegistered" type="checkbox"'+(bank.registered?' checked':'')+'> I saved this return address in Plaid.</label>'+
+      '<p class="detail">Setup checks the address with Plaid before saving your keys.</p>'+
       '<p class="detail">Your keys stay hidden after saving. Setup stores them in your own Brain, never in a file on this computer.</p>'+
       '<p id="bank-error" class="error" role="alert"'+(bank.error?'':' hidden')+'>'+escape(bankErrors[bank.error] || '')+'</p>'+
       '<div class="actions">'+button('Save my bank keys','bank-keys-save','primary','submit')+later+'</div></form>';
@@ -1886,6 +1914,8 @@
         replyTo, noteVersion: state.help.noteVersion };
     }
     if (action === 'provider') return { type: 'provider-open', operation: values.get('operation') };
+    if (action === 'bank-copy-open') return state.bank && state.proof?.operation ?
+      {type:action,operation:state.proof.operation,request:values.get('request')} : null;
     if (['bank-keys-save','bank-keys-later'].includes(action)) return state.bank && state.proof?.operation ?
       {type:action,operation:state.proof.operation,...(action === 'bank-keys-save' ? {environment:values.get('bankEnvironment'),registered:values.get('bankRegistered') === true} : {})} : null;
     if (action === 'finish-fix-daily') return state.view === 'finish' && !state.pending && state.proof?.operation && !state.reconnect ?
@@ -2285,7 +2315,7 @@
     /^sk-ant-[\x21-\x7e]+$/.test(value) && !/^sk-ant-(?:admin|oat)/.test(value);
   const api = { validAnthropicMemoryKey, initial, reduce, render, renderHelp, timing, actionMessage, submission, submissionStatus, viewKey, actor,
     errorCopy, errorSelectors, helpStates, helpButton, helpProblem, instructionFor, suggestSlug, providerStatus, browserStep, browserFallback, screenFrame, handoffGuide, workScreen,
-    bankInputError, welcomeFrame, welcomeMore, windowsNextLine, guideCard, guideGroup, waitCard, trustLine, bankLine, checkMark, shortStep,
+    bankInputError, bankCopyStatus, welcomeFrame, welcomeMore, windowsNextLine, guideCard, guideGroup, waitCard, trustLine, bankLine, checkMark, shortStep,
     finishContent, finishQuestions, onboardingUrl, finishMark, celebrateTitle, celebrateLine, remoteTitle, remoteOfferLine, remoteLine, remotePlanLine, quickbooksTitle, quickbooksOfferLine };
   if (typeof module === 'object' && module.exports) module.exports = api;
   if (global.document) global.SetupForms = api;

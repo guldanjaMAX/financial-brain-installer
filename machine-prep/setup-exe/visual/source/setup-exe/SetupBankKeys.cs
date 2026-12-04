@@ -12,7 +12,8 @@ using System.Web.Script.Serialization;
 public static class SetupBankKeys
 {
     internal static readonly string[] Outcomes = { "saved", "invalid", "invalid-keys", "unavailable", "provider-conflict",
-        "environment-conflict", "deploy-failed", "deploy-uncertain", "save-failed", "interrupted" };
+        "environment-conflict", "return-address-not-registered", "plaid-unreachable", "plaid-check-failed",
+        "deploy-failed", "deploy-uncertain", "save-failed", "interrupted" };
     internal static string InstallDirectory {
         get { return Path.Combine(Environment.GetEnvironmentVariable("LOCALAPPDATA"), "FinancialBrainClient", "0436"); }
     }
@@ -32,13 +33,16 @@ public static class SetupBankKeys
         if (feed.ContainsKey("provider") && !Object.Equals(feed["provider"], "plaid")) throw new InvalidDataException("BANK_PROVIDER");
         string environment = feed.ContainsKey("environment") ? feed["environment"] as string : "sandbox";
         if (environment != "sandbox" && environment != "production") throw new InvalidDataException("BANK_ENVIRONMENT");
+        var returnAddress = new Uri(address, "/app/connect/bank");
+        // The manifest records the owner's registration. Setup checks it with
+        // Plaid again before writing this record or the provider keys.
         bool registered = false;
         if (feed.ContainsKey("registered_redirect_uris")) {
             var redirects = feed["registered_redirect_uris"] as System.Collections.IEnumerable;
             if (redirects == null) throw new InvalidDataException("BANK_REDIRECTS");
-            foreach (object redirect in redirects) if (Object.Equals(redirect, new Uri(address, "/app/connect/bank").AbsoluteUri)) registered = true;
+            foreach (object redirect in redirects) if (Object.Equals(redirect, returnAddress.AbsoluteUri)) registered = true;
         }
-        return new Dictionary<string, object> { {"environment", environment},
+        return new Dictionary<string, object> { {"environment", environment}, {"returnAddress", returnAddress},
             {"environmentLocked", feed.ContainsKey("enabled") && Object.Equals(feed["enabled"], true)}, {"registered", registered} };
     }
     internal static string Run(string root, string hostname, string environment, bool registered, string clientId, string secret,
@@ -93,7 +97,7 @@ public static class SetupBankKeys
                     string text = line.ToString(); line.Clear();
                     if (overflow) continue;
                     bool known = false;
-                    foreach (string stage in new[] {"configuring", "deploying", "saving"}) {
+                    foreach (string stage in new[] {"checking", "configuring", "deploying", "saving"}) {
                         if (text == "{\"stage\":\"" + stage + "\"}" && !completed) { known = true; if (progress != null) progress(stage); }
                     }
                     foreach (string code in Outcomes) if (text == "{\"outcome\":\"" + code + "\"}" && !completed) { outcome = code; completed = true; known = true; }

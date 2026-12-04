@@ -7,13 +7,17 @@ import {mkdtempSync,readFileSync,writeFileSync,rmSync} from 'node:fs';
 import {join,dirname} from 'node:path';
 import {Readable} from 'node:stream';
 import {saveBankKeys,readInput} from '../source/setup-exe/bank-key-runner.mjs';
+import {validatePlaidReturnAddress} from '../../../../operations/bank-feed-owner-secrets.mjs';
 const clientId='TESTONLY-client',secret='TESTONLY-secret';
+const redirectUri='https://brain.example.invalid/app/connect/bank',linkToken='TESTONLY-link-token';
 const input=(environment='sandbox')=>({clientId,secret,environment,registered:true});
 function fixture(feed={enabled:false}){
  const dir=mkdtempSync(join(dirname(fileURLToPath(import.meta.url)),'.bank-keys-')),manifest=join(dir,'manifest.json'),calls=[];
  const original={brain:{domain:'brain.example.invalid'},corpora:{bank_feed:feed},client:{slug:'fixture'}};
  writeFileSync(manifest,JSON.stringify(original));
- const product={writeManifestAtomically(p,m){calls.push('write');writeFileSync(p,JSON.stringify(m));},
+ const product={validatePlaidReturnAddress:pair=>validatePlaidReturnAddress({...pair,fetchImpl:async()=>{
+   calls.push('check');return Response.json({link_token:linkToken});}}),
+  writeManifestAtomically(p,m){calls.push('write');writeFileSync(p,JSON.stringify(m));},
   async withManifestCloudflareControl(p,fn,opts){calls.push('control');assert.equal(opts.interactive,false);return fn();},
   async cmdDeploy(){calls.push('deploy');},
   async cmdConnectBank(p,flags,opts){calls.push('save');assert.equal(flags['replace-keys'],true);assert.equal(opts.open,false);
@@ -28,14 +32,14 @@ test('bounded stdin refuses empty/invalid keys at the reached validation boundar
 });
 for(const environment of ['sandbox','production'])test(`explicit owner save enables, deploys, saves exactly once in ${environment}`,async()=>{
  const f=fixture();try{const result=await saveBankKeys(f.product,f.manifest,'brain.example.invalid',input(environment));
- assert.equal(result.outcome,'saved');assert.deepEqual(f.calls,['control','write','deploy','save']);
+ assert.equal(result.outcome,'saved');assert.deepEqual(f.calls,['check','control','write','deploy','save']);
  const feed=JSON.parse(readFileSync(f.manifest)).corpora.bank_feed;assert.equal(feed.enabled,true);assert.equal(feed.provider,'plaid');assert.equal(feed.environment,environment);
  assert.ok(!readFileSync(f.manifest,'utf8').includes(secret));assert.ok(!JSON.stringify(result).includes(secret));}finally{f.clean();}
 });
 test('deploy failure stops before key save and rolls local configuration back',async()=>{
  const f=fixture();try{f.product.cmdDeploy=async()=>{f.calls.push('deploy-failed');throw Error(secret);};
  const result=await saveBankKeys(f.product,f.manifest,'brain.example.invalid',input());
- assert.equal(result.outcome,'deploy-failed');assert.deepEqual(f.calls,['control','write','deploy-failed','write']);
+ assert.equal(result.outcome,'deploy-failed');assert.deepEqual(f.calls,['check','control','write','deploy-failed','write']);
  assert.deepEqual(JSON.parse(readFileSync(f.manifest)),f.original);assert.ok(!JSON.stringify(result).includes(secret));}finally{f.clean();}
 });
 test('existing production connection is not silently switched to sandbox',async()=>{
@@ -45,7 +49,7 @@ test('existing production connection is not silently switched to sandbox',async(
 test('partial key failure leaves enabled deployment for a complete-pair retry and never opens',async()=>{
  const f=fixture();try{f.product.cmdConnectBank=async()=>{f.calls.push('save-failed');throw Error(secret);};
  const result=await saveBankKeys(f.product,f.manifest,'brain.example.invalid',input());
- assert.equal(result.outcome,'save-failed');assert.deepEqual(f.calls,['control','write','deploy','save-failed']);
+ assert.equal(result.outcome,'save-failed');assert.deepEqual(f.calls,['check','control','write','deploy','save-failed']);
  assert.equal(JSON.parse(readFileSync(f.manifest)).corpora.bank_feed.enabled,true);assert.ok(!JSON.stringify(result).includes(secret));}finally{f.clean();}
 });
 
@@ -55,7 +59,12 @@ test('real cmdConnectBank proves the selected environment, requires wrapping key
  for(const environment of ['sandbox','production']) {
   const f=fixture();const writes=[],fetches=[];let inventories=0,saveCalls=0;
   try{
-   const product={...f.product,cmdConnectBank:async(p,flags,opts)=>{saveCalls++;
+   const product={...f.product,validatePlaidReturnAddress:pair=>runtime.validatePlaidReturnAddress({...pair,
+    fetchImpl:async(url,request)=>{fetches.push(url);const body=JSON.parse(request.body);
+     assert.equal(body.redirect_uri,redirectUri);assert.equal(body.webhook,'https://brain.example.invalid/api/webhooks/plaid');
+     assert.deepEqual(body.products,['transactions']);assert.deepEqual(body.transactions,{days_requested:730});
+     assert.equal(body.client_id,clientId);assert.equal(body.secret,secret);return Response.json({link_token:linkToken});}}),
+    cmdConnectBank:async(p,flags,opts)=>{saveCalls++;
     return runtime.cmdConnectBank(p,flags,{...opts,env:{},
      listWorkerSecretNames:async()=>{inventories++;return ['BANK_FEED_WRAPPING_KEY_V2',...writes.map(([name])=>name)];},
      putWorkerSecret:async(name,text)=>{writes.push([name,text]);},
@@ -65,7 +74,73 @@ test('real cmdConnectBank proves the selected environment, requires wrapping key
    const receipt=await saveBankKeys(product,f.manifest,'brain.example.invalid',input(environment));
    assert.equal(receipt.outcome,'saved');assert.equal(saveCalls,1);assert.equal(inventories,2);
    assert.deepEqual(writes,[['BANK_FEED_CLIENT_ID',clientId],['BANK_FEED_SECRET',secret]]);
-   assert.deepEqual(fetches,[`https://${environment}.plaid.com/institutions/get`]);
+   assert.deepEqual(fetches,[`https://${environment}.plaid.com/link/token/create`,`https://${environment}.plaid.com/institutions/get`]);
+   assert.deepEqual(JSON.parse(readFileSync(f.manifest)).corpora.bank_feed.registered_redirect_uris,[redirectUri]);
+   assert.ok(!JSON.stringify(receipt).includes(linkToken));
+  }finally{f.clean();}
+ }
+});
+
+test('Plaid must accept the exact URI before writes, even when locally recorded, and a retry checks again',async()=>{
+ const {pathToFileURL}=await import('node:url');
+ const runtime=await import(pathToFileURL(runtimeRoot+'/brain.mjs'));
+ for(const previouslyRecorded of [false,true]) {
+  const f=fixture(previouslyRecorded ? {enabled:true,provider:'plaid',environment:'sandbox',registered_redirect_uris:[redirectUri]} : undefined);
+  let requests=0,accepted=false;
+  try {
+   const product={...f.product,validatePlaidReturnAddress:pair=>runtime.validatePlaidReturnAddress({...pair,
+    fetchImpl:async(url,request)=>{
+     requests++;
+     assert.equal(url,'https://sandbox.plaid.com/link/token/create');
+     assert.equal(JSON.parse(request.body).redirect_uri,redirectUri);
+     return accepted ? Response.json({link_token:linkToken}) : Response.json({error_code:'INVALID_FIELD',
+      error_message:`redirect_uri is not registered: ${redirectUri} ${secret}`},{status:400});
+    }})};
+   const before=readFileSync(f.manifest);
+   const progress=[];
+   const rejected=await saveBankKeys(product,f.manifest,'brain.example.invalid',input(),stage=>progress.push(stage));
+   assert.deepEqual(rejected,{outcome:'return-address-not-registered'});
+   assert.equal(requests,1,'Plaid URI decision reached');
+   assert.deepEqual(progress,['checking']);assert.deepEqual(f.calls,[]);assert.deepEqual(readFileSync(f.manifest),before);
+   accepted=true;
+   assert.deepEqual(await saveBankKeys(product,f.manifest,'brain.example.invalid',input()),{outcome:'saved'});
+   assert.equal(requests,2,'retry reached Plaid again');
+   assert.deepEqual(f.calls,previouslyRecorded ? ['control','deploy','save'] : ['control','write','deploy','save']);
+  }finally{f.clean();}
+ }
+});
+
+test('wrong secret, unreachable Plaid and malformed replies stop at preflight with distinct fixed receipts',async()=>{
+ for(const [expected,reply] of [
+  ['invalid-keys',()=>Response.json({error_code:'INVALID_API_KEYS'},{status:400})],
+  ['plaid-unreachable',()=>{throw Error(secret);}],
+  ['plaid-check-failed',()=>new Response('malformed '+secret)],
+ ]) {
+  const f=fixture();let requests=0;
+  try {
+   f.product.validatePlaidReturnAddress=pair=>validatePlaidReturnAddress({...pair,fetchImpl:async url=>{
+    requests++;assert.equal(url,'https://production.plaid.com/link/token/create');return reply();}});
+   assert.deepEqual(await saveBankKeys(f.product,f.manifest,'brain.example.invalid',input('production')),{outcome:expected});
+   assert.equal(requests,1,'provider decision reached');assert.deepEqual(f.calls,[]);
+   assert.deepEqual(JSON.parse(readFileSync(f.manifest)),f.original);
+  }finally{f.clean();}
+ }
+});
+
+test('a hostname changed during Plaid preflight cannot deploy the new manifest, even if previously recorded',async()=>{
+ const {pathToFileURL}=await import('node:url');
+ const runtime=await import(pathToFileURL(runtimeRoot+'/brain.mjs'));
+ for(const enabled of [false,true]) {
+  const f=fixture({enabled,provider:'plaid',environment:'sandbox',registered_redirect_uris:[redirectUri]});
+  try {
+   const changed=structuredClone(f.original);changed.brain.domain='new-brain.example.invalid';
+   f.product.writeManifestAtomically=runtime.writeManifestAtomically;
+   let requests=0;
+   f.product.validatePlaidReturnAddress=pair=>validatePlaidReturnAddress({...pair,fetchImpl:async()=>{
+    requests++;writeFileSync(f.manifest,JSON.stringify(changed));return Response.json({link_token:linkToken});}});
+   const receipt=await saveBankKeys(f.product,f.manifest,'brain.example.invalid',input());
+   assert.deepEqual(receipt,{outcome:'unavailable'});assert.equal(requests,1,'old address reached Plaid');
+   assert.deepEqual(f.calls,[]);assert.deepEqual(JSON.parse(readFileSync(f.manifest)),changed);
   }finally{f.clean();}
  }
 });
@@ -96,6 +171,8 @@ test('stdin child suppresses import, provider and exception text; only fixed cod
  const module=join(f.manifest,'..','fake-product.mjs');
  writeFileSync(module,`import {writeFileSync} from 'node:fs';
  console.log('TESTONLY-secret');process.stderr.write('TESTONLY-secret');
+ export async function validatePlaidReturnAddress(pair){
+  if(pair.redirectUri!=='${redirectUri}')throw Error('bad');console.log('${linkToken}');return 'validated';}
  export async function withManifestCloudflareControl(p,fn,o){if(o.interactive!==false)throw Error('bad');return fn();}
  export function writeManifestAtomically(p,m){writeFileSync(p,JSON.stringify(m));}
  export async function cmdDeploy(){console.warn('TESTONLY-secret');}
@@ -105,8 +182,8 @@ test('stdin child suppresses import, provider and exception text; only fixed cod
  const child=spawnSync(process.execPath,[fileURLToPath(new URL('../source/setup-exe/bank-key-runner.mjs',import.meta.url)),module,f.manifest,'brain.example.invalid'],{
  input:JSON.stringify(input()),encoding:'utf8',timeout:10000,env:{PATH:process.env.PATH,HOME:process.env.HOME,USERPROFILE:process.env.HOME,BRAIN_NO_WRANGLER_LOGIN:'1'}});
  assert.equal(child.status,0);assert.equal(child.stderr,'');
- assert.deepEqual(child.stdout.trim().split('\n').map(JSON.parse),[{stage:'configuring'},{stage:'deploying'},{stage:'saving'},{outcome:'saved'}]);
- assert.ok(!child.stdout.includes(secret));assert.ok(!readFileSync(f.manifest,'utf8').includes(secret));
+ assert.deepEqual(child.stdout.trim().split('\n').map(JSON.parse),[{stage:'checking'},{stage:'configuring'},{stage:'deploying'},{stage:'saving'},{outcome:'saved'}]);
+ assert.ok(!child.stdout.includes(secret));assert.ok(!child.stdout.includes(linkToken));assert.ok(!readFileSync(f.manifest,'utf8').includes(secret));
  }finally{f.clean();}
 });
 

@@ -41,17 +41,26 @@ public static class BankNativeProbe {
         if(!rejected)throw new System.Exception("TARGET_NOT_REACHED"); count++;
         System.IO.File.WriteAllText(manifest,"{\"brain\":{\"domain\":\"brain.example.invalid\"},\"corpora\":{\"bank_feed\":{\"enabled\":true,\"environment\":\"production\",\"provider\":\"plaid\",\"registered_redirect_uris\":[\"https://brain.example.invalid/app/connect/bank\"]}}}");
         config=SetupBankKeys.ReadConfiguration("brain.example.invalid");
-        if(!object.Equals(config["environment"],"production") || !object.Equals(config["environmentLocked"],true) || !object.Equals(config["registered"],true)) throw new System.Exception("PRODUCTION_ENV"); count++;
+        if(!object.Equals(config["environment"],"production") || !object.Equals(config["environmentLocked"],true) || !object.Equals(config["registered"],true) ||
+           !object.Equals(config["returnAddress"],new System.Uri("https://brain.example.invalid/app/connect/bank"))) throw new System.Exception("PRODUCTION_ENV"); count++;
+        System.IO.File.WriteAllText(manifest,"{\"brain\":{\"domain\":\"changed.example.invalid\"},\"corpora\":{\"bank_feed\":{\"registered_redirect_uris\":[\"https://brain.example.invalid/app/connect/bank\"]}}}");
+        config=SetupBankKeys.ReadConfiguration("changed.example.invalid");
+        if(!object.Equals(config["registered"],false)||!object.Equals(config["returnAddress"],new System.Uri("https://changed.example.invalid/app/connect/bank")))throw new System.Exception("STALE_REGISTRATION"); count++;
         var parse=typeof(SetupBankKeys).GetMethod("ReadReceipts",System.Reflection.BindingFlags.Static|System.Reflection.BindingFlags.NonPublic);
-        string good="{\"stage\":\"configuring\"}\n{\"stage\":\"deploying\"}\n{\"stage\":\"saving\"}\n{\"outcome\":\"saved\"}\n";
-        foreach(string receipt in new[]{good,"{\"outcome\":\"saved\"}","TESTONLY-secret\n",new string('x',10000)+"\n",good+good}) {
+        string checking="{\"stage\":\"checking\"}\n";
+        string good=checking+"{\"stage\":\"configuring\"}\n{\"stage\":\"deploying\"}\n{\"stage\":\"saving\"}\n{\"outcome\":\"saved\"}\n";
+        string unregistered=checking+"{\"outcome\":\"return-address-not-registered\"}\n";
+        string unreachable=checking+"{\"outcome\":\"plaid-unreachable\"}\n";
+        string failed=checking+"{\"outcome\":\"plaid-check-failed\"}\n";
+        foreach(string receipt in new[]{good,unregistered,unreachable,failed,"{\"outcome\":\"saved\"}","TESTONLY-secret\n",new string('x',10000)+"\n",good+good}) {
             int progress=0;
             using(var stream=new System.IO.MemoryStream(System.Text.Encoding.UTF8.GetBytes(receipt)))
             using(var reader=new System.IO.StreamReader(stream)) {
                 var task=(System.Threading.Tasks.Task<string>)parse.Invoke(null,new object[]{reader,new System.Action<string>(stage=>{progress++;})});
                 string actual=task.GetAwaiter().GetResult();
-                if(actual!=(receipt==good?"saved":"interrupted"))throw new System.Exception("RECEIPT_DECISION"); count++;
-                if(receipt==good && progress!=3)throw new System.Exception("PROGRESS_NOT_REACHED");
+                string expected=receipt==good?"saved":receipt==unregistered?"return-address-not-registered":receipt==unreachable?"plaid-unreachable":receipt==failed?"plaid-check-failed":"interrupted";
+                if(actual!=expected)throw new System.Exception("RECEIPT_DECISION"); count++;
+                if(receipt==good && progress!=4 || receipt!=good && expected!="interrupted" && progress!=1)throw new System.Exception("PROGRESS_NOT_REACHED");
             }
         }
         return count;
@@ -61,12 +70,12 @@ public static class BankNativeProbe {
 # Keep using declarations at the start of the compilation unit.
 Add-Type -TypeDefinition ($source+"`n"+$stubs) -ReferencedAssemblies 'System.dll','System.Web.Extensions.dll','System.Core.dll'
 $count=[BankNativeProbe]::Run()
-if($count -ne 8){throw 'BANK_NATIVE_COUNT'}
+if($count -ne 12){throw 'BANK_NATIVE_COUNT'}
 Write-Host ('PASS '+$count+'/'+$count+' native configuration and bounded-receipt decisions; no browser or endpoint')
 # Replay the actual native save method with only its process/browser dependencies
 # replaced. A duplicate must reach admission while the first save is still busy.
 $hostSource=[IO.File]::ReadAllText((Join-Path $Root 'source/setup-exe/VisualHost.cs'))
-$start=$hostSource.IndexOf('    private async Task SaveBankKeys(')
+$start=$hostSource.IndexOf('    private async Task CopyBankReturnAddress(')
 $end=$hostSource.IndexOf('    private void BeginRuntimePreparation(',$start)
 if($start -lt 0 -or $end -le $start){throw 'BANK_NATIVE_SAVE_SOURCE'}
 $harness=@'
@@ -75,18 +84,36 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 public sealed class BankSaveNativeProbe {
-    string root="unused",bankScreenOperation="fixture-operation";
+    string root="unused",bankScreenOperation="fixture-operation",finishOperation="fixture-operation";
     Uri finishAddress=new Uri("https://brain.example.invalid/");
-    bool bankSaving,IsDisposed,recovering;
+    bool bankSaving,IsDisposed=false,recovering=false;
+    int bankCopySequence,browsers;
+    bool manifestMatches=true;
+    TaskCompletionSource<bool> browserResult;
     CancellationTokenSource closed=new CancellationTokenSource();
     Task engineCycle=Task.FromResult(true);
     int results;
-    bool CanUseFinishedAddress(string operation){return operation==bankScreenOperation&&!bankSaving;}
-    void Send(object value){if(value.GetType().GetProperty("outcome")!=null)results++;}
+    readonly List<object> copyResults=new List<object>();
+    bool CanUseFinishedAddress(string operation){return operation==finishOperation&&finishAddress!=null&&!bankSaving;}
+    void Send(object value){if(value.GetType().GetProperty("outcome")!=null)results++;if(value.GetType().GetProperty("copied")!=null)copyResults.Add(value);}
     void RequestFinishCheckStop(){}
     void OpenFinishedBank(string operation){throw new Exception("NO_BROWSER_ALLOWED");}
+    Task<bool> OpenDirectBrowser(string kind,Uri target){
+        if(kind!="bank-plaid"||target.AbsoluteUri!="https://dashboard.plaid.com/developers/api")throw new Exception("BROWSER_DESTINATION");
+        browsers++;return browserResult.Task;
+    }
     void BeginInvoke(Action action){action();}
-    static class Clipboard {internal static bool ContainsText(){return false;}internal static string GetText(){throw new Exception("NO_CLIPBOARD");}internal static void Clear(){throw new Exception("NO_CLIPBOARD");}}
+    static class Clipboard {
+        internal static bool Fails;
+        internal static string Value;
+        internal static int Calls;
+        internal static void SetText(string value){Calls++;if(Fails)throw new System.Runtime.InteropServices.ExternalException("CLIPBOARD_BUSY");Value=value;}
+        internal static bool ContainsText(){return false;}internal static string GetText(){throw new Exception("NO_CLIPBOARD");}internal static void Clear(){throw new Exception("NO_CLIPBOARD");}
+    }
+    Dictionary<string,object> ReadConfiguration(string hostname){
+        if(!manifestMatches||hostname!="brain.example.invalid")throw new System.IO.InvalidDataException("BANK_TARGET");
+        return new Dictionary<string,object>{{"returnAddress",new Uri("https://brain.example.invalid/app/connect/bank")}};
+    }
     static class ControlJson {internal static void Fields(Dictionary<string,object> message,params string[] fields){if(message.Count!=fields.Length)throw new Exception("FIELDS");}}
     static class BankRunFake {
         internal static int calls;
@@ -96,6 +123,32 @@ public sealed class BankSaveNativeProbe {
         }
     }
     /* ACTUAL_SAVE */
+    void CopyResult(int index,bool copied,bool opened){
+        var value=copyResults[index];var type=value.GetType();
+        if(!object.Equals(type.GetProperty("copied").GetValue(value,null),copied)||
+           !object.Equals(type.GetProperty("opened").GetValue(value,null),opened))throw new Exception("COPY_RESULT");
+    }
+    public static int RunCopy(){
+        var probe=new BankSaveNativeProbe();var operation=probe.finishOperation;
+        probe.browserResult=new TaskCompletionSource<bool>();
+        var pending=probe.CopyBankReturnAddress(operation,1);
+        if(Clipboard.Value!="https://brain.example.invalid/app/connect/bank"||probe.browsers!=1)throw new Exception("BOUND_COPY_NOT_REACHED");
+        probe.CopyBankReturnAddress(operation,1).GetAwaiter().GetResult();
+        probe.CopyBankReturnAddress("stale-operation",2).GetAwaiter().GetResult();
+        if(Clipboard.Calls!=1||probe.browsers!=1)throw new Exception("DUPLICATE_OR_STALE_COPY");
+        probe.bankScreenOperation=null;
+        probe.browserResult.SetResult(true);pending.GetAwaiter().GetResult();
+        if(probe.copyResults.Count!=0)throw new Exception("COPY_RESULT_AFTER_SKIP");
+        probe.bankScreenOperation=operation;
+        Clipboard.Fails=true;probe.browserResult=new TaskCompletionSource<bool>();probe.browserResult.SetResult(true);
+        probe.CopyBankReturnAddress(operation,2).GetAwaiter().GetResult();probe.CopyResult(0,false,true);
+        Clipboard.Fails=false;probe.browserResult=new TaskCompletionSource<bool>();probe.browserResult.SetResult(false);
+        probe.CopyBankReturnAddress(operation,3).GetAwaiter().GetResult();probe.CopyResult(1,true,false);
+        probe.manifestMatches=false;
+        probe.CopyBankReturnAddress(operation,4).GetAwaiter().GetResult();probe.CopyResult(2,false,false);
+        if(Clipboard.Calls!=3||probe.browsers!=3)throw new Exception("STALE_HOST_SIDE_EFFECT");
+        return 6;
+    }
     static Dictionary<string,object> Message(){return new Dictionary<string,object>{{"type","bank-keys-save"},{"operation","fixture-operation"},{"environment","sandbox"},{"registered",true},{"clientId","TESTONLY-client"},{"secret","TESTONLY-secret"}};}
     public static int Run(){
         var probe=new BankSaveNativeProbe();var firstMessage=Message();
@@ -112,8 +165,11 @@ public sealed class BankSaveNativeProbe {
     }
 }
 '@
-$method=$hostSource.Substring($start,$end-$start).Replace('SetupBankKeys.Run','BankRunFake.Run')
+$method=$hostSource.Substring($start,$end-$start).Replace('SetupBankKeys.Run','BankRunFake.Run').Replace('SetupBankKeys.ReadConfiguration','ReadConfiguration')
 Add-Type -TypeDefinition $harness.Replace('/* ACTUAL_SAVE */',$method)
 $saveCount=[BankSaveNativeProbe]::Run()
 if($saveCount -ne 4){throw 'BANK_NATIVE_SAVE_COUNT'}
 Write-Host ('PASS '+$saveCount+'/'+$saveCount+' actual native save admission/cleanup decisions; no process or browser')
+$copyCount=[BankSaveNativeProbe]::RunCopy()
+if($copyCount -ne 6){throw 'BANK_NATIVE_COPY_COUNT'}
+Write-Host ('PASS '+$copyCount+'/'+$copyCount+' actual native copy/open, stale operation, skip and failure decisions; injected clipboard and launch')

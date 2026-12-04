@@ -62,6 +62,7 @@ public sealed class VisualHost : Form
     private string finishOperation;
     private Uri finishAddress;
     private string bankScreenOperation;
+    private int bankCopySequence;
     private bool bankSaving;
     private bool finishClaudePending, finishGooglePending, reconnectOpening;
     private bool finishedClaudeActive, finishedClaudeRetry;
@@ -680,6 +681,12 @@ public sealed class VisualHost : Form
                     ControlJson.Fields(message, "type", "operation");
                     if (!bankSaving && Object.Equals(bankScreenOperation, message["operation"])) bankScreenOperation = null;
                     break;
+                case "bank-copy-open":
+                    ControlJson.Fields(message, "type", "operation", "request");
+                    ControlJson.Require(ControlJson.Id(message["operation"]) &&
+                        ControlJson.Integer(message["request"], 1, Int32.MaxValue), "CONTROL_PROVIDER");
+                    await CopyBankReturnAddress((string)message["operation"], Convert.ToInt32(message["request"], CultureInfo.InvariantCulture));
+                    break;
                 case "bank-keys-save":
                     await SaveBankKeys(message);
                     break;
@@ -897,6 +904,26 @@ public sealed class VisualHost : Form
         } catch { Send(new { type = "bank-keys-result", operation, outcome = "unavailable" }); }
     }
 
+    private async Task CopyBankReturnAddress(string operation, int request)
+    {
+        if (operation != bankScreenOperation || !CanUseFinishedAddress(operation) || request <= bankCopySequence) return;
+        bankCopySequence = request;
+        var address = finishAddress;
+        Uri target = null;
+        bool copied = false, opened = false;
+        try { target = (Uri)SetupBankKeys.ReadConfiguration(address.IdnHost)["returnAddress"]; }
+        catch { }
+        if (target != null) {
+            try { Clipboard.SetText(target.AbsoluteUri); copied = true; }
+            catch (System.Runtime.InteropServices.ExternalException) { }
+            catch (InvalidOperationException) { }
+            opened = await OpenDirectBrowser("bank-plaid", new Uri("https://dashboard.plaid.com/developers/api"));
+        }
+        if (operation == bankScreenOperation && request == bankCopySequence &&
+            CanUseFinishedAddress(operation) && address.Equals(finishAddress))
+            Send(new {type = "bank-copy-open-result", operation, request, copied, opened});
+    }
+
     private async Task SaveBankKeys(Dictionary<string, object> message)
     {
         string clientId = null, secret = null;
@@ -916,16 +943,19 @@ public sealed class VisualHost : Form
             try { if (Clipboard.ContainsText()) { string copied = Clipboard.GetText();
                 if (copied.Trim() == clientId.Trim() || copied.Trim() == secret.Trim()) Clipboard.Clear(); } }
             catch (System.Runtime.InteropServices.ExternalException) { }
+            string hostname = finishAddress.IdnHost;
             bankSaving = true; ownsSave = true;
-            Send(new { type = "bank-keys-progress", operation, stage = "configuring" });
             RequestFinishCheckStop();
             if (engineCycle != null) await engineCycle;
             if (IsDisposed || recovering || closed.IsCancellationRequested) return;
+            if (operation != finishOperation || finishAddress == null || hostname != finishAddress.IdnHost) {
+                Send(new { type = "bank-keys-result", operation, outcome = "unavailable" }); return;
+            }
             string idValue = clientId, secretValue = secret;
             clientId = secret = null;
             string outcome;
             try {
-                outcome = await Task.Run(() => SetupBankKeys.Run(root, finishAddress.IdnHost, environment, true, idValue, secretValue,
+                outcome = await Task.Run(() => SetupBankKeys.Run(root, hostname, environment, true, idValue, secretValue,
                     stage => { if (!IsDisposed && !closed.IsCancellationRequested) BeginInvoke(new Action(() =>
                         Send(new { type = "bank-keys-progress", operation, stage }))); }, closed.Token));
             } finally { idValue = secretValue = null; }

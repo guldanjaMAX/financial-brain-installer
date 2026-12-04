@@ -213,6 +213,7 @@ import {
   readBankWrappingKeyBeforeUpload,
   validatePlaidApplicationKeys,
 } from "./operations/bank-feed-owner-secrets.mjs";
+export { validatePlaidReturnAddress } from "./operations/bank-feed-owner-secrets.mjs";
 import {
   financialPictureRequestFromFlags,
   parseFinancialPictureArgv,

@@ -188,7 +188,7 @@
 
   const hostTypes = new Set(['boot', 'event', 'hello-ack', 'prompt', 'consumed', 'lease-ready', 'status', 'heartbeat', 'claude-preparation',
     'provider-feedback', 'operation-open', 'operation-result', 'operations', 'disclosures', 'folder-services', 'folder-result', 'view', 'sources', 'answer-preview', 'finish-ready',
-    'installation-finish', 'creation-restored', 'brain-open-result', 'bank-open-result', 'bank-keys-ready', 'bank-keys-progress', 'bank-keys-result', 'bank-browser-opening', 'connector-copy-result', 'claude-connectors-open-result', 'finish-reconnect-started', 'finish-reconnect-unavailable', 'finish-reconnect-complete', 'creation-timing',
+    'installation-finish', 'creation-restored', 'brain-open-result', 'bank-open-result', 'bank-keys-ready', 'bank-keys-progress', 'bank-keys-result', 'bank-copy-open-result', 'bank-browser-opening', 'connector-copy-result', 'claude-connectors-open-result', 'finish-reconnect-started', 'finish-reconnect-unavailable', 'finish-reconnect-complete', 'creation-timing',
     'help-browser', 'help-browser-copy-result', 'setup-browser-result', 'setup-browser-copy-result', 'local-clients', 'browser-launch', 'claude-attempt', 'help-result', 'help-copy-result', 'host-lost', 'prework-offer', 'cloudflare-upgrade-unavailable', 'retry-draft', 'saved-choices-warning', 'saved-progress']);
 
   function flowValid(flow, catalogue) {
@@ -300,7 +300,7 @@
       }
     }
 
-    let keyScreen = null, copiedKeyFound = false;
+    let keyScreen = null, copiedKeyFound = false, bankCopySequence = 0;
     function paint(previous, userAction) {
       if (!flow) {
         if (state.fault) {
@@ -332,6 +332,11 @@
         displayedTask = progress?.step ?? '';
         if (!state.help?.open && (changed || previous.pending?.binding !== state.pending?.binding ||
           subpage(previous) !== subpage(state))) focus('screen-title');
+      }
+      if (state.bank?.stage === 'entry' && previous.bankCopy !== state.bankCopy) {
+        setText('bank-copy-status', forms.bankCopyStatus(state.bankCopy));
+        const copy = screen.querySelector('[data-action="bank-copy-open"]');
+        if (copy) copy.disabled = !!state.bankCopy?.pending;
       }
       if (userAction && previous.finishUse !== state.finishUse && state.finishUse) focus('finish-use-title');
       if (userAction && previous.finishOnboarding !== state.finishOnboarding && state.finishOnboarding) focus('finish-onboarding-title');
@@ -517,6 +522,11 @@
       if (name === 'setup-open-folder') {
         if (preview || !state.boot) return;
         webview.postMessage({ type: 'setup-open-folder' });
+        return;
+      }
+      if (name === 'bank-copy-open') {
+        if (preview || state.bank?.stage !== 'entry' || state.bankCopy?.pending || state.help?.open || state.fault) return;
+        dispatch(forms.actionMessage(state,name,new Map([['request',++bankCopySequence]])),true);
         return;
       }
       if (state.bank) {

@@ -5,7 +5,7 @@
     let folderReady=false, matched=false, finish=null, bank='waiting', requested=false, probing=false, failure='bank-ui-failed';
     // Closed TEST diagnostics only; never echo provider text or bank values.
     const bankFailures=['invalid','invalid-keys','unavailable','provider-conflict','environment-conflict',
-      'deploy-failed','deploy-uncertain','save-failed','interrupted'];
+      'return-address-not-registered','plaid-unreachable','plaid-check-failed','deploy-failed','deploy-uncertain','save-failed','interrupted'];
     function fail(reason) {bank='failed';failure=reason;}
     const bridge=api.chrome.webview, doc=api.document;
     function cleanup() {for(const id of ['bankClientId','bankSecret']) {const input=doc.querySelector('#'+id);if(input)input.value='';}}
