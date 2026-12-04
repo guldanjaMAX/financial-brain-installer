@@ -256,7 +256,7 @@ test('owner compilation has no continuation, environment, native factory, virtua
     assert.equal(owner.includes(term),false,term);
   assert.ok(owner.includes('args.Length != 0'),'owner argument rejection positive control');
 });
-test('owner UI, engine, contracts and owner host compilation are byte-identical to the supplied combined source',()=>{
+test('owner UI, engine, contracts and owner host compilation match the reviewed baseline including TEST frame routing',()=>{
   const pinned=JSON.parse(fs.readFileSync(path.join(__dirname,'fixtures/testcont1203-owner-baseline.json'),'utf8'));
   const current=path.resolve(__dirname,'../..');
   for(const [rel,hash] of Object.entries(pinned.files)) {

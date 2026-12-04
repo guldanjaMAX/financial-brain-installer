@@ -443,6 +443,9 @@
           'We didn’t find a copied key. Click Copy next to your new key on the key page, then come back.' : '');
         return;
       }
+      // The private TEST values frame belongs only to its continuation listener.
+      // Keep its transient keys out of the owner reducer and host-loss handling.
+      if (data?.type === 'setup-test-bank-values' && global.SetupTestJourney) return;
       if (!data || !hostTypes.has(data.type)) return dispatch({ type: 'host-lost' });
       if (data.type === 'saved-progress') {
         if (!flow || !state.boot || data.run !== state.boot.run ||
