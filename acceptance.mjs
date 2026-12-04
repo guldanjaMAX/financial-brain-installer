@@ -126,7 +126,7 @@ function documentBoundaryDiagnostic(payload, cited = []) {
     date_reliable: row.date_reliable === true, date_source: row.date_source || null, question_time: row.question_time });
   const docs = cited.map(n => payload.results[n - 1]);
   const coverage = `Read ${read} of ${retrieved} retrieved records from ${[...new Set(docs.map(d => d.source || "?"))].join(", ") || "sources unverified"}, dated ${[...new Set(docs.map(dateLabel))].join(", ") || "dates unverified"}.`;
-  const footer = `\n\nCoverage: ${coverage}\nMissing or counted twice: ${c.missing.join(" ")} Any monetary impact or duplicate amount is unknown unless stated in the quoted records.\nEstimates: Likely record relevance; attributed statements are not confirmation of your identity, present status or bank payment.\nHow to check: ${read ? "Open the cited originals and reconcile their dates, subjects and figures" : "Complete the source search and read the matching originals"}.`;
+  const footer = `\n\nCoverage: ${coverage}\nMissing or counted twice: ${c.missing.join(" ")} Any monetary impact or duplicate amount is unknown unless stated in the quoted records.\nEstimates: ${rung === 1 ? "The cited statements are record evidence; present status and completeness remain unverified." : "Likely record relevance; attributed statements are not confirmation of your identity, present status or bank payment."}\nHow to check: ${read ? "Open the cited originals and reconcile their dates, subjects and figures" : "Complete the source search and read the matching originals"}.`;
   if (!answer.endsWith(footer)) return "the Worker returned an incompatible document boundary footer";
   let prose = answer.slice(0, -footer.length);
   if (rung === 4) {
@@ -174,6 +174,8 @@ function documentBoundaryDiagnostic(payload, cited = []) {
   // its numbered result so even labels containing newlines remain data.
   // The quote binding itself is checked below against the source snippet.
   const allowed = [
+    'The requested amount remains unverified because a unique applicable record and amount clause or row have not been established. The dated, cited readings follow.',
+    'The retrieved records provide dated statements below; which statement applies to this question remains unverified.',
     "Newer retrieved records were not cited in the draft:",
     "Retrieved records that are not provably older, or that name the same subject, were not cited in the draft:",
     ...docs.map((row, i) => `"${markerSafe(documentResultTitle(row.title))}" (${dateLabel(row)}) [${cited[i]}]; its statement is included above.`),
@@ -186,6 +188,9 @@ function documentBoundaryDiagnostic(payload, cited = []) {
     // documentRecordTitle): the whole stored title, "untitled" when empty.
     const attribution = `As of ${dateLabel(row)}, the record "${markerSafe(documentRecordTitle(row))}" says: ${match[1]} [${n}].`;
     allowed.push(attribution, "Likely relevant: " + attribution);
+    allowed.push(`As of ${dateLabel(row)}, the requested record says: ${match[1]} [${n}].`,
+      `As of ${dateLabel(row)}, the requested row says: ${match[1]} [${n}].`,
+      `The requested row says: ${match[1]} [${n}].`);
     // A record read past its 500-chunk page keeps each out-of-page retrieval
     // hit as its own line; it is admitted only as one of that row's spans.
     let span = null;
@@ -201,6 +206,50 @@ function documentBoundaryDiagnostic(payload, cited = []) {
     remaining = remaining.slice(next.length + 1);
   }
   return null;
+}
+
+// Validate the complete moved reading before treating it as source evidence.
+// Normalize only the layout for the existing closed-grammar oracle below;
+// never exempt arbitrary coverage prose or a forged ledger/handoff shortcut.
+function normalizeDocumentCoverage(payload) {
+  if (payload.answer_contract?.kind !== 'document' || typeof payload.answer !== 'string' ||
+      !payload.answer.includes('\nWhat it read:\n')) return {payload};
+  const match = /^([^\n]+)\n\n(Coverage: [^\n]+)\nWhat it read:\n([\s\S]+)\n(Missing or counted twice: [^\n]+\nEstimates: [^\n]+\nHow to check: [^\n]+)$/.exec(payload.answer);
+  if (!match || !Array.isArray(payload.confidence?.missing)) return {error:'the Worker returned an incompatible document boundary footer'};
+  const rung=payload.answer_contract.rung;
+  if (![1,2,3].includes(rung) || !Number.isInteger(payload.confidence.percent) ||
+      payload.confidence.percent > (rung===3?69:89)) return {error:"the Worker's document boundary counts or confidence contradicted its reading"};
+  const [,lead,coverage,reading,tail] = match;
+  const normalized = {...payload,answer:`${lead}\n${reading}\n\n${coverage}\n${tail}`};
+  const cited = payload.citations.map(row => row?.n);
+  if (new Set(cited).size !== cited.length || cited.some(n=>!Number.isSafeInteger(n)||n<1||n>payload.results.length))
+    return {error:"the Worker's document citation did not identify its numbered result"};
+  const markers = new Set([...`${lead}\n${reading}`.matchAll(/\[(\d+)\]/g)].map(m=>Number(m[1])));
+  if (markers.size !== new Set(cited).size || cited.some(n=>!markers.has(n)) || [...markers].some(n=>!cited.includes(n)))
+    return {error:"the Worker's document answer and citations did not agree"};
+  const diagnostic = documentBoundaryDiagnostic(normalized,cited);
+  if (diagnostic) return {error:diagnostic};
+  const flat = value => String(value || '').replace(/\s+/g,' ').trim();
+  const quotes = [...`${lead}\n${reading}`.matchAll(/says: ("(?:\\.|[^"\\])*") \[(\d+)\]/g)];
+  if (!quotes.length || quotes.some(quote => {
+    try {
+      const span = flat(JSON.parse(quote[1])), row = payload.results[Number(quote[2])-1];
+      return !span || !cited.includes(Number(quote[2])) ||
+        ![row?.snippet,...(row?.retrieval_excerpts || [])].some(value => wholeSourceSpan(flat(value),span));
+    } catch { return true; }
+  })) return {error:"the Worker's provisional document answer was not bound to its source text"};
+  return {payload:normalized};
+}
+
+function wholeSourceSpan(source,span) {
+  // Exact substrings may still truncate a monetary token, sign or multiplier.
+  const tokens=[...source.matchAll(/(?:[$€£]\s*|[A-Z]{3}\s*)?[+−-]?\d[\d,]*(?:\.\d+)?(?:\s*(?:thousand\b|million\b|billion\b|[kmb]\b|e[+-]?\d+|USD\b|EUR\b|GBP\b|dollars?\b|euros?\b|pounds?\b))?/gi)];
+  for(let at=source.indexOf(span);at>=0;at=source.indexOf(span,at+1)) {
+    const end=at+span.length;
+    if(tokens.every(token=>token.index+token[0].length<=at||token.index>=end||
+        token.index>=at&&token.index+token[0].length<=end))return true;
+  }
+  return false;
 }
 
 /**
@@ -251,6 +300,9 @@ export function answerResponseContractDiagnostic(payload) {
   const evidenceGateHasError = Boolean(evidenceGate) &&
     Object.prototype.hasOwnProperty.call(evidenceGate, "error");
 
+  const normalizedCoverage = normalizeDocumentCoverage(payload);
+  if (normalizedCoverage.error) return normalizedCoverage.error;
+  payload = normalizedCoverage.payload;
   const boundaryTextDiagnostic = documentBoundaryTextDiagnostic(payload);
   if (boundaryTextDiagnostic) return boundaryTextDiagnostic;
 

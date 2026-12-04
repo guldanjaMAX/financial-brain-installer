@@ -1,3 +1,4 @@
+import { documentAnswerProse } from './helpers/document-answer-contract.mjs';
 import { assertUnprovedDocument } from './helpers/doc-high-provenance.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -23,7 +24,7 @@ const finalize = (snippet, draft, question = 'What capacity does the specificati
   const docs = [...rows(snippet).map(d => title ? {...d, title:title(d.n)} : d), ...more];
   return finalizeDocumentAnswer({question,draft,docs,approvedDocs:docs.slice(0,3),checks:[approve],searchComplete:true});
 };
-const prose = body => body.answer.split('\n\nCoverage:')[0];
+const prose = documentAnswerProse;
 const contract = body => {
   assert.equal(typeof body.answer,'string');assert.ok(body.answer.trim(),'a non-empty answer');
   assert.ok(body.confidence && Number.isInteger(body.confidence.percent),'a confidence object');

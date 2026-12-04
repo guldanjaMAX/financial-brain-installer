@@ -30,6 +30,11 @@ const row = (n, snippet, extra = {}) => ({ chunk_uid: `records:d${n}:0`, doc_uid
   ts: `2026-11-${String(n).padStart(2, '0')}T00:00:00.000Z`, date_reliable: true, text_source: 'native', text_reliable: true,
   snippet, retrieval_excerpts: [], read_complete: true, ...extra });
 const withProse = (payload, edit) => {
+  const start=payload.answer.indexOf('\nWhat it read:\n'),end=payload.answer.indexOf('\nMissing or counted twice:');
+  if(start>=0) {
+    const at=start+'\nWhat it read:\n'.length;
+    return {...payload,answer:payload.answer.slice(0,at)+edit(payload.answer.slice(at,end))+payload.answer.slice(end)};
+  }
   const at = payload.answer.indexOf('\n\nCoverage:');
   return { ...payload, answer: edit(payload.answer.slice(0, at)) + payload.answer.slice(at) };
 };
@@ -125,4 +130,35 @@ test('acceptance uses the Worker date label for calendar rows and D1 integer fla
   const numeric = payloadFor([row(1, 'The vendor renews on 2026-12-01.', { ts: Date.parse('2026-11-03T00:00:00.000Z') })]);
   assert.match(numeric.answer, /As of 2026-11-03,/);
   assert.equal(answerResponseContractDiagnostic(numeric), null);
+});
+
+test('LEADWALL: acceptance validates source quotes under coverage without exempting the block',()=>{
+  const results=[row(1,'synthetic-invoice-proof. Invoice amount: USD 731.29.'),row(2,'Other bank amount: USD 42.19.')];
+  const payload=payloadFor(results,'What is the invoice amount in synthetic-invoice-proof?');
+  assert.match(payload.answer,/\nWhat it read:\n/,'new finalizer layout reached');
+  assert.equal(answerResponseContractDiagnostic(payload),null);
+  for(const [label,answer] of [
+    ['invented coverage figure',payload.answer.replace('USD 42.19','USD 99.11')],
+    ['unbound coverage prose',payload.answer.replace('\nMissing or counted twice:','\nPayment was USD 99.11.\nMissing or counted twice:')],
+    ['swapped citation',payload.answer.replace('USD 42.19.\" [2]','USD 42.19.\" [1]')],
+    ['extra confidence',payload.answer.replace('\nMissing or counted twice:','\nConfidence: High (100%).\nMissing or counted twice:')],
+    ['duplicate section',payload.answer.replace('\nMissing or counted twice:','\nCoverage: Another section.\nMissing or counted twice:')],
+  ]) {
+    assert.notEqual(answer,payload.answer,label+' mutation reached');
+    assert.ok(answerResponseContractDiagnostic({...payload,answer}),label+' rejected');
+  }
+});
+test('LEADWALL: moved readings reject truncated money, invalid citations and impossible High attribution',()=>{
+  const payload=payloadFor([row(1,'synthetic-invoice-proof. Invoice amount: USD 731.29.'),row(2,'Other bank amount: USD 42.19.')],
+    'What is the invoice amount in synthetic-invoice-proof?');
+  assert.equal(answerResponseContractDiagnostic(payload),null,'complete source-bound reading reached');
+  assert.ok(answerResponseContractDiagnostic({...payload,answer:payload.answer.replace('"Invoice amount: USD 731.29."','"Invoice amount: USD 731.2"')}));
+  const invalid={...payload,answer:payload.answer.replaceAll('[2]','[99]'),citations:payload.citations.map(c=>c.n===2?{...c,n:99}:c)};
+  assert.equal(typeof answerResponseContractDiagnostic(invalid),'string','out-of-range citation is rejected without throwing');
+  const confidence={...payload.confidence,percent:100,band:'High'};
+  const forged={...payload,confidence,confidence_text:ownerConfidenceLine(confidence),
+    answer_contract:{...payload.answer_contract,rung:1},evidence_gate:{supported:true,complete:true,evidence:[1,2]},
+    answer:payload.answer.replace('Likely record relevance; attributed statements are not confirmation of your identity, present status or bank payment.',
+      'The cited statements are record evidence; present status and completeness remain unverified.')};
+  assert.ok(answerResponseContractDiagnostic(forged),'an attributed moved reading can never be presented at High');
 });

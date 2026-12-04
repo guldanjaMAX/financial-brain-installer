@@ -5,6 +5,10 @@ import { documentFigureProvenance } from './document-answer-provenance.js';
 import { recordObservation } from './query-intent.js';
 
 const text = value => String(value || '').replace(/\s+/g, ' ').trim();
+// Conservative presentation admission, not a currency conversion table.
+// Unrecognized units remain quoted in coverage, never guessed as money.
+const LEAD_CURRENCY = '(?:USD|EUR|GBP|CAD|AUD|JPY|CHF|NZD|CNY|INR)';
+const currencyCell = new RegExp(`^(?:${LEAD_CURRENCY}\\s+|[$€£]\\s*)[+−-]?\\d+(?:,\\d{3})*(?:\\.\\d{1,2})?$`);
 const dateLabel = doc => {
   const observed=recordObservation(doc);
   const calendar=/^calendar:(?:event_start|all_day_start)$/.test(doc.date_source || '');
@@ -503,6 +507,11 @@ export function documentQuotationRows(value) {
   return rows.length<=128&&rows.every(row=>row.length<=2000)?rows:null;
 }
 
+export function documentQuotationLines(value) {
+  const lines=String(value || '').split(/\r?\n/).map(text).filter(Boolean);
+  return lines.length<=128&&lines.every(line=>line.length<=2000)?lines:null;
+}
+
 // A literal table-row question can nominate a quote, never a new financial
 // assertion. Every other cell must match in order and exactly. Ambiguity across
 // any readable primary records keeps the ordinary attributed reading.
@@ -520,19 +529,71 @@ function requestedTableRow(question, docs) {
   const matches = [];
   for (const doc of docs) {
     const candidates=Object.hasOwn(doc,'quotation_rows')?doc.quotation_rows:documentQuotationRows(doc.snippet || doc.text);
-    if (candidates===null || doc.selection?.state==='unresolved' || doc.read_complete!==true) return null;
+    if (candidates===null || doc.selection?.state && doc.selection.state!=='unknown' ||
+        doc.selection?.reason==='discovery_unavailable' || doc.read_complete!==true || doc.text_reliable!==true ||
+        doc.retrieval_excerpts?.length || DOUBT.test(doc.title || '')) return null;
     for (const row of candidates) {
     const values = cells(row);
     if (values.length !== query.length || !query.every((cell,i)=>i===hole || cell===values[i])) continue;
     // Only a complete numeric currency cell can fill the requested amount.
-    if (!/^(?:[A-Z]{3}\s+|[$€£]\s*)[+−-]?\d+(?:,\d{3})*(?:\.\d{1,2})?$/.test(values[hole])) continue;
-      const eligible=!booksReading(doc) &&
+      const eligible=currencyCell.test(values[hole]) && !booksReading(doc) &&
         (!(hasClaimContext(doc)||DOUBT.test(sourceText(doc))) || doc.source==='bank_activity'&&doc.source_kind==='bank_activity') &&
         sourceText({...doc,retrieval_excerpts:[]}).includes(text(row));
       if(!matches.some(match=>match.doc===doc&&match.row===row))matches.push({doc,row,eligible});
     }
   }
   return matches.length===1&&matches[0].eligible ? matches[0] : null;
+}
+
+// A quotation lead is a single source span, not a relevance-ranked financial
+// assertion. Never use a free-text title (it may contain another amount), an
+// out-of-page excerpt, a partial table or a competing identifier as its proof.
+const moneyTokens = value => [...String(value).matchAll(new RegExp(`(?:\\b${LEAD_CURRENCY}\\s+|[$€£]\\s*)[+−-]?\\d[\\d,]*(?:\\.\\d+)?|[+−-]?\\d[\\d,]*(?:\\.\\d+)?\\s*(?:${LEAD_CURRENCY}|(?:US\\s+)?dollars?|euros?|pounds?|cents?)\\b`,'gi'))];
+function requestedAmountClause(question, docs) {
+  const field = /\b(invoice|transaction|recorded|listed)\s+amount\b/i.exec(question)?.[1];
+  if (!field) return null;
+  const identifiers = value => new Set(text(value).toLowerCase().match(/[\p{L}\p{N}]+(?:[-_][\p{L}\p{N}]+)+/gu) || []);
+  const asked = [...identifiers(question)].filter(id => !/^\d{4}-\d{2}-\d{2}$/.test(id));
+  if (!asked.length) return null;
+  const named = docs.filter(doc => {
+    const ids = identifiers(`${doc.title || ''} ${sourceText({...doc,retrieval_excerpts:[]})}`);
+    return asked.every(id => ids.has(id));
+  });
+  if (named.length !== 1) return null;
+  const doc = named[0], primary = sourceText({...doc,retrieval_excerpts:[]});
+  if (doc.read_complete !== true || doc.text_reliable !== true ||
+      doc.selection?.state && doc.selection.state !== 'unknown' || doc.selection?.reason==='discovery_unavailable' || booksReading(doc) ||
+      hasClaimContext(doc) || DOUBT.test(`${doc.title || ''} ${sourceText(doc)}`)) return null;
+  if (/\b(?:hundreds?|thousands?|millions?|billions?|trillions?|cents?|pence|scaled?|multipl(?:y|ier)|per|each)\b|\b0{3}s\b/i.test(`${doc.title || ''} ${sourceText(doc)}`)) return null;
+  // Count every competing field claim before rejecting malformed or scaled
+  // values. Filtering first would let one valid-looking value hide a rival.
+  const label = new RegExp(`\\b${field}\\s+amount\\b`, 'gi');
+  if ([...primary.matchAll(label)].length !== 1) return null;
+  const lines = Object.hasOwn(doc,'quotation_lines') ? doc.quotation_lines : documentQuotationLines(doc.snippet || doc.text);
+  if (!lines) return null;
+  const sentence = lines.flatMap(line=>recordSentences(line)).find(clause => new RegExp(label.source,'i').test(clause));
+  if (!sentence || sentence.length > 1000 || sentence.includes('|')) return null;
+  const at = new RegExp(label.source,'i').exec(sentence).index;
+  const decoration = sentence.slice(0,at).split(`[${doc.title}]`).join(' ').trim();
+  if (decoration && !decoration.split(/\s+/).every(token => asked.includes(token.toLowerCase().replace(/[.]$/,'')))) return null;
+  const clause = sentence.slice(at);
+  const direct = new RegExp(`^${field}\\s+amount\\s*(?::|is\\b|was\\b)\\s*(?:${LEAD_CURRENCY}\\s+|[$€£]\\s*)[+−-]?\\d+(?:,\\d{3})*(?:\\.\\d{1,2})?[.]?$`,'i');
+  return direct.test(clause) && moneyTokens(clause).length === 1 && primary.includes(clause) ? {doc,clause} : null;
+}
+
+function documentReadingLead(question, readable, used, requested) {
+  if (requested && used.includes(requested.doc) && moneyTokens(requested.row).length === 1) {
+    const date = /\b\d{4}-\d{2}-\d{2}\b/.test(requested.row) ? '' : `As of ${dateLabel(requested.doc)}, `;
+    return `${date}${date ? 'the' : 'The'} requested row says: ${markerSafe(JSON.stringify(requested.row))} [${requested.doc.n}].`;
+  }
+  // Failure to isolate an explicitly asked row is not permission to answer
+  // a document-level field instead.
+  const amount = /\|/.test(question) ? null : requestedAmountClause(question, readable);
+  if (amount && used.includes(amount.doc))
+    return `As of ${dateLabel(amount.doc)}, the requested record says: ${markerSafe(JSON.stringify(amount.clause))} [${amount.doc.n}].`;
+  return /\bamount\b/i.test(question)
+    ? 'The requested amount remains unverified because a unique applicable record and amount clause or row have not been established. The dated, cited readings follow.'
+    : 'The retrieved records provide dated statements below; which statement applies to this question remains unverified.';
 }
 
 export function renderDocumentAttribution(attribution, likely) {
@@ -564,9 +625,9 @@ const missingFor = (gap, docs) => {
   return `Complete relevant coverage${source ? ` for ${source}` : ''}; resolve: ${gap.detail || gap.type || 'the reported gap'}`;
 };
 
-export function documentAnswerFooter({ read, retrieved, sources, dates, missing, rung }) {
+export function documentAnswerFooter({ read, retrieved, sources, dates, missing, rung, reading = '' }) {
   const coverage = `Read ${read} of ${retrieved} retrieved records from ${sources.join(', ') || 'sources unverified'}, dated ${dates.join(', ') || 'dates unverified'}.`;
-  return `\n\nCoverage: ${coverage}\nMissing or counted twice: ${missing.join(' ')} Any monetary impact or duplicate amount is unknown unless stated in the quoted records.\nEstimates: ${rung === 1 ? 'The cited statements are record evidence; present status and completeness remain unverified.' : 'Likely record relevance; attributed statements are not confirmation of your identity, present status or bank payment.'}\nHow to check: ${read ? 'Open the cited originals and reconcile their dates, subjects and figures' : 'Complete the source search and read the matching originals'}.`;
+  return `\n\nCoverage: ${coverage}${reading ? `\nWhat it read:\n${reading}` : ''}\nMissing or counted twice: ${missing.join(' ')} Any monetary impact or duplicate amount is unknown unless stated in the quoted records.\nEstimates: ${rung === 1 ? 'The cited statements are record evidence; present status and completeness remain unverified.' : 'Likely record relevance; attributed statements are not confirmation of your identity, present status or bank payment.'}\nHow to check: ${read ? 'Open the cited originals and reconcile their dates, subjects and figures' : 'Complete the source search and read the matching originals'}.`;
 }
 
 export const smokeSearchGap = 'Independent verification and a complete search of the relevant source periods.';
@@ -894,12 +955,17 @@ export function finalizeDocumentAnswer({ question = '', draft = null, docs = [],
     attributions: rung === 2 || rung === 3 ? used.map(d => documentAttribution(d, question, quoteLimit)) : [],
   } : null;
   const requested = requestedTableRow(question, readable);
-  if (requested && used.includes(requested.doc) && !smokeFacts) {
-    // Preserve the full attributed context below this exact source span. The
-    // lead neither approves the row's applicability nor changes confidence.
-    answer = `The requested row says: ${markerSafe(JSON.stringify(requested.row))} [${requested.doc.n}].\n${answer}`;
+  let reading = '';
+  if (!smokeFacts && attributedAnswer && used.length && (used.length > 1 || requested ||
+      /\bamount\b/i.test(question) || used.some(doc => doc.retrieval_excerpts?.length))) {
+    // All selection, reconciliation, provenance and confidence decisions are
+    // finished. Move their complete reading, including contrary statements,
+    // into coverage. A brief attributed lead cannot approve applicability or
+    // silently discard an inconvenient record, row, qualifier or excerpt.
+    reading = answer;
+    answer = documentReadingLead(question, readable, used, requested);
   }
-  answer += documentAnswerFooter({ read: used.length, retrieved: retrievedCount, sources, dates, missing, ...smokeFacts, rung });
+  answer += documentAnswerFooter({ read: used.length, retrieved: retrievedCount, sources, dates, missing, ...smokeFacts, rung, reading });
   if (typeof answer !== 'string' || !answer.trim()) throw new Error('DOCUMENT_ANSWER_EMPTY');
   return { answer, confidence, confidence_text: ownerConfidenceLine(confidence),
     answer_contract: {version:1, kind:'document', rung, read_count:used.length, retrieved_count:retrievedCount,

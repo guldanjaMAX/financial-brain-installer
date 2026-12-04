@@ -1,3 +1,4 @@
+import { documentAnswerProse } from './helpers/document-answer-contract.mjs';
 import { fileURLToPath } from 'node:url';
 import { assertUnprovedDocument } from './helpers/doc-high-provenance.mjs';
 import nodeTest from 'node:test';
@@ -100,7 +101,7 @@ const NOW = Date.parse('2026-11-13T06:30:00Z');
 const DOC_NOW = Date.parse('2026-11-12T19:00:00Z');
 const PERIOD = { period_from:'2026-11-01', period_to:'2026-11-12', time_zone:'America/Phoenix' };
 const approve = { supported:true, complete:true, evidence:[1,2,3], reason:'synthetic approval' };
-const prose = body => body.answer.split('\n\nCoverage:')[0];
+const prose = documentAnswerProse;
 const scales = [
   { id:'Q27', question:'For the shop signed contract (values in thousands), what is the monthly fee?',
     title:'Signed contract values in thousands', clause:'The monthly fee is $250.', scale:'Values in thousands', oracle:'$250,000' },

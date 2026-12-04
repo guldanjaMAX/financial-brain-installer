@@ -52,6 +52,19 @@ const RUNG4_FIXED = new Set([
   'No permitted readable text was available for this question; their contents remain unverified.',
 ]);
 const MISSING_SUFFIX = ' Any monetary impact or duplicate amount is unknown unless stated in the quoted records.';
+const READING_LEADS = [
+  'The requested amount remains unverified because a unique applicable record and amount clause or row have not been established. The dated, cited readings follow.',
+  'The retrieved records provide dated statements below; which statement applies to this question remains unverified.',
+];
+// Source assertions cover both the answer lead and the explicitly delimited
+// reading. Footer checks below still account for every remaining character.
+export function documentAnswerProse(body) {
+  const split = body.answer.indexOf('\n\nCoverage: ');
+  const lead = body.answer.slice(0,split);
+  const block = body.answer.slice(split+2).split('\n');
+  const end = block.findIndex(line=>line.startsWith('Missing or counted twice: '));
+  return block[1]==='What it read:' ? block.slice(2,end).join('\n') : lead;
+}
 const figureValues = value => (String(value).replace(/\[\d+\]/g,'').match(/\d[\d,]*(?:\.\d+)?/g) || []).map(v => v.replace(/,/g,''));
 // A list of record labels joined by ", " must be made only of known labels.
 function joinedFrom(value, labels) {
@@ -64,7 +77,13 @@ function joinedFrom(value, labels) {
 // and each contract line is the finalizer's template filled only from this
 // body's own metadata. An extra amount anywhere in the response fails.
 function assertContract(body, suffix) {
-  const lines = suffix.split('\n');
+  let lines = suffix.split('\n');
+  if (lines[1]==='What it read:') {
+    const end = lines.findIndex(line=>line.startsWith('Missing or counted twice: '));
+    assert.ok(end>2,'coverage contains a non-empty source reading');
+    assert.equal(lines.filter(line=>line==='What it read:').length,1,'one reading boundary');
+    lines=[lines[0],...lines.slice(end)];
+  }
   assert.equal(lines.length, 4, 'the answer ends with exactly the four contract lines');
   const [coverage, missing, estimates, check] = lines;
   const contract = body.answer_contract;
@@ -114,7 +133,7 @@ export function assertDocumentAnswer(body, { expected, provisional = false, empt
   if (provisional) assert.ok(c.percent < 90);
   const split = body.answer.indexOf('\n\nCoverage: ');
   assert.ok(split >= 0, 'the contract follows the answer');
-  const prose = body.answer.slice(0, split);
+  const prose = (body.answer.includes('\nWhat it read:\n') ? body.answer.slice(0,split)+'\n' : '')+documentAnswerProse(body);
   assertContract(body, body.answer.slice(split + 2));
   const quotes = [...prose.matchAll(/says: ("(?:\\.|[^"\\])*") \[(\d+)\]/g)];
   if (provisional && !empty) assert.ok(quotes.length, 'a provisional answer attributes readable source text');
@@ -167,6 +186,7 @@ export function assertDocumentAnswer(body, { expected, provisional = false, empt
   }
   // The finalizer's fixed section headers for uncited records.
   for (const header of UNCITED_HEADERS) residual = residual.split(header).join('');
+  for (const lead of READING_LEADS) residual = residual.replace(lead,'');
   residual = flat(residual);
   const expectedStatements = statements(expected || '').map(flat);
   if (exact) {

@@ -50,7 +50,7 @@ import {
 } from "./lib/core.js";
 import { resolvePrincipal, principalMay, scopeIsUnrestricted } from "./lib/grants.js";
 import { withLedgerAnswer } from "./lib/ledger-answer.js";
-import { documentPromptWindow, documentQuotationRows, documentResultTitle, finalizeDocumentAnswer, finalizeOwnerLedgerAnswer, readDocumentEvidence, SENSITIVE_SCREENING_INCOMPLETE } from "./lib/document-answer.js";
+import { documentPromptWindow, documentQuotationRows, documentQuotationLines, documentResultTitle, finalizeDocumentAnswer, finalizeOwnerLedgerAnswer, readDocumentEvidence, SENSITIVE_SCREENING_INCOMPLETE } from "./lib/document-answer.js";
 import {
   filterThinkCandidates, SENSITIVE_DOCUMENTS_NOTICE, SENSITIVE_DOCUMENTS_WITHHELD,
 } from "./lib/think-candidate-policy.js";
@@ -387,6 +387,7 @@ function citationCandidateForResult(result, index) {
     ref: result.ref_key || result.drive_file_id || null,
     snippet: (result.snippet || "").replace(/\s+/g, " "),
     quotation_rows: documentQuotationRows(result.snippet),
+    quotation_lines: documentQuotationLines(result.snippet),
     ...(result.retrieval_excerpts ? { retrieval_excerpts:result.retrieval_excerpts } : {}),
     read_complete: result.read_complete === true,
     read_coverage: result.read_coverage || null,

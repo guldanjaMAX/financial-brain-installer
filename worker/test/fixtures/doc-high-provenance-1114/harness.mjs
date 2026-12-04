@@ -13,7 +13,8 @@ const { finalizeDocumentAnswer } = await imp('worker/src/lib/document-answer.js'
 const { handleMcp } = await imp('worker/src/lib/mcp-endpoint.js');
 
 export const DOC_NOW = Date.parse('2026-11-12T19:00:00Z');
-export const prose = body => String(body.answer || '').split('\n\nCoverage:')[0];
+export { documentAnswerProse as prose } from '../../helpers/document-answer-contract.mjs';
+import { documentAnswerProse as prose } from '../../helpers/document-answer-contract.mjs';
 
 // probe.docs: [{key, source, title, content, occurred_at, date_reliable=true, uri, top_folder}]
 // probe.draft: string with {key} placeholders replaced by the citation number the

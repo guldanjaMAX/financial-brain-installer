@@ -1,3 +1,4 @@
+import { documentAnswerProse } from './helpers/document-answer-contract.mjs';
 // 0.4.28 reads whole stored records (up to 500 chunks each). On a large
 // Brain the source reading pasted every record whole (one answer ran past a
 // million characters), and bracketed digits copied from source text read as
@@ -17,7 +18,7 @@ import { assertDocumentAnswer } from './helpers/document-answer-contract.mjs';
 const QUOTE_MAX_CHARS = 4000;
 const READING_QUOTE_CHARS = 48000;
 const flat = value => String(value).replace(/\s+/g, ' ').trim();
-const prose = body => body.answer.split('\n\nCoverage:')[0];
+const prose = documentAnswerProse;
 const markers = value => [...new Set([...String(value).matchAll(/\[(\d+)\]/g)].map(m => Number(m[1])))].sort((a, b) => a - b);
 const quotes = value => [...String(value).matchAll(/says: ("(?:\\.|[^"\\])*") \[(\d+)\]/g)].map(m => ({ text: JSON.parse(m[1]), n: Number(m[2]) }));
 const range = n => Array.from({ length: n }, (_, i) => i + 1);

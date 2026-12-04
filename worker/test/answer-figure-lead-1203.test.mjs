@@ -93,3 +93,138 @@ test('a bounded-out table cannot certify unique row selection in another record'
   const b=finalizeDocumentAnswer({question:moneyQ,docs:[table,large],searchComplete:true,asOf});
   assert.equal(b.usedDocs.length,2);assert.doesNotMatch(b.answer.split('\n')[0],/^The requested row says:/);
 });
+
+// The entire first part, not merely its first line, is the owner lead.
+const leadOf=b=>b.answer.split('\n\nCoverage:')[0];
+const readingOf=b=>b.answer.split('\n\nCoverage:')[1]?.split('\nMissing or counted twice:')[0]||'';
+const moneyIn=value=>[...value.matchAll(/USD\s*[+−-]?\d[\d,]*(?:\.\d+)?/g)].map(m=>m[0]);
+for(const [label,extra] of [
+  ['rung 3',{}],
+  ['rejected model',{draft:'Bank activity: USD 42.19 [1].',checks:[{supported:false,complete:false}]}],
+  ['provenance rebuild',{draft:'Invoice amount: USD 731.29 [2].',checks:[check],approvedDocs:[invoice]}],
+  ['multiple draft citations',{draft:'Bank activity: USD 42.19 [1]. Invoice amount: USD 731.29 [2].',checks:[check],approvedDocs:[bank,invoice]}],
+])test('LEADWALL: one invoice clause in the whole lead; all records under coverage: '+label,()=>{
+  const b=finalizeDocumentAnswer({question,docs:[bank,invoice],searchComplete:true,asOf,...extra});
+  assert.equal(b.usedDocs.length,2,'both evidence records reached finalization');contract(b);
+  assert.deepEqual(moneyIn(leadOf(b)),['USD 731.29']);
+  assert.match(leadOf(b),/2026-12-03.*\[2\]/);
+  assert.match(readingOf(b),/What it read:\n/);
+  assert.match(readingOf(b),/Bank activity.*USD 42\.19.*\[1\]/);
+  assert.match(readingOf(b),/Invoice.*USD 731\.29.*\[2\]/);
+});
+test('LEADWALL: bank lead quotes exactly the requested row, with no table totals or other records',()=>{
+  const summary={...table,source_kind:'bank_activity',snippet:'Money in: USD 0.00. Money out: USD 1000.00. Net: USD -1000.00.\n'+table.snippet};
+  const b=finalizeDocumentAnswer({question:moneyQ,docs:[summary,invoice],searchComplete:true,asOf});
+  assert.equal(b.usedDocs.length,2);contract(b);
+  assert.deepEqual(moneyIn(leadOf(b)),['USD 19.17']);
+  assert.match(leadOf(b),/2026-12-02.*Synthetic shop.*\[1\]/);
+  assert.match(readingOf(b),/USD 0\.00.*USD 1000\.00.*USD -1000\.00/s);
+  assert.match(readingOf(b),/USD 42\.19/);assert.match(readingOf(b),/USD 731\.29/);
+});
+test('LEADWALL: ambiguous rows give a plain gap before both cited alternatives',()=>{
+  const duplicate={...table,snippet:table.snippet+'\n| 2026-12-02 | Synthetic shop | USD 21.33 | outflow |'};
+  const b=finalizeDocumentAnswer({question:moneyQ,docs:[duplicate],searchComplete:true,asOf});
+  assert.equal(b.usedDocs.length,1);contract(b);
+  assert.deepEqual(moneyIn(leadOf(b)),[]);assert.match(leadOf(b),/unverified|unresolved/i);
+  assert.match(readingOf(b),/USD 19\.17.*USD 21\.33/s);
+});
+test('LEADWALL: retrieval relevance alone never selects a target record',()=>{
+  const b=finalizeDocumentAnswer({question:'What is the amount?',docs:[bank,invoice],searchComplete:true,asOf});
+  assert.equal(b.usedDocs.length,2);contract(b);
+  assert.deepEqual(moneyIn(leadOf(b)),[]);assert.match(leadOf(b),/unverified|unresolved/i);
+  assert.match(readingOf(b),/USD 42\.19/);assert.match(readingOf(b),/USD 731\.29/);
+});
+test('LEADWALL: source title amounts and other fields never precede the requested invoice clause',()=>{
+  const target={...invoice,title:'Other quote USD 99.11',snippet:'synthetic-invoice-proof. Other amount: USD 99.11. Invoice amount: USD 731.29.'};
+  const b=finalizeDocumentAnswer({question,docs:[bank,target],searchComplete:true,asOf});
+  assert.equal(b.usedDocs.length,2);contract(b);
+  assert.deepEqual(moneyIn(leadOf(b)),['USD 731.29']);assert.match(leadOf(b),/2026-12-03.*\[2\]/);
+  assert.match(readingOf(b),/USD 99\.11/);
+});
+test('LEADWALL: multiple records with the exact identifier do not nominate one amount',()=>{
+  const correction={...invoice,n:3,snippet:invoice.snippet.replace('731.29','21.33')};
+  const b=finalizeDocumentAnswer({question,docs:[invoice,correction],searchComplete:true,asOf});
+  assert.equal(b.usedDocs.length,2);contract(b);assert.deepEqual(moneyIn(leadOf(b)),[]);
+  assert.match(readingOf(b),/USD 731\.29/);assert.match(readingOf(b),/USD 21\.33/);
+});
+test('LEADWALL: one general reading lead replaces a wall without silently losing context',()=>{
+  const docs=[{...invoice,n:1,snippet:'The review is on Monday.'},{...bank,n:2,snippet:'The review is on Tuesday.'}];
+  const b=finalizeDocumentAnswer({question:'When is the review?',docs,searchComplete:true,asOf});
+  assert.equal(b.usedDocs.length,2);contract(b);assert.ok(leadOf(b).split('\n').filter(Boolean).length===1);
+  assert.match(readingOf(b),/Monday.*\[1\]/);assert.match(readingOf(b),/Tuesday.*\[2\]/);
+});
+test('LEADWALL: the actual HTTP route puts neighboring rows and other records under coverage',async()=>{
+  const h=await build({sources:[{name:'documents',kind:'upload',lastIngestDaysAgo:0,sweepDaysAgo:0}],
+    docs:[doc('documents','table','Bank activity',table.snippet,1),doc('documents','invoice','Invoice',invoice.snippet,1)],
+    draft:'The documents do not answer the question.'});
+  try {
+    const r=await h.think(moneyQ);
+    assert.equal(r.http,200);assert.ok(h.fixture.seen.sql.some(s=>s.includes('LIMIT 501')),'full-record path reached');
+    assert.deepEqual(moneyIn(leadOf(r.body)),['USD 19.17']);
+    assert.match(readingOf(r.body),/USD 42\.19/);assert.match(readingOf(r.body),/USD 731\.29/);contract(r.body);
+  }finally{h.close();}
+});
+
+for(const [label,extra] of [
+  ['a different field after an unknown invoice amount',{snippet:'synthetic-invoice-proof. Invoice amount: unknown, deposit: USD 98.51.'}],
+  ['a suffix amount plus another field',{snippet:'synthetic-invoice-proof. Invoice amount: 250 dollars plus USD 98.51.'}],
+  ['a competing scaled amount',{snippet:invoice.snippet+' Invoice amount: USD 98.51 million.'}],
+  ['a cancelled title',{title:'Cancelled invoice'}],
+  ['a non-operative selection',{selection:{state:'superseded'}}],
+  ['a qualified additional excerpt',{retrieval_excerpts:['The remittance was void.']}],
+  ['a next-line scale',{snippet:'synthetic-invoice-proof.\nInvoice amount: USD 500.00\nmillion.'}],
+  ['a global scale',{snippet:'synthetic-invoice-proof.\nAll amounts in thousands.\nInvoice amount: USD 500.00.'}],
+  ['payment terms mistaken for currency',{snippet:'synthetic-invoice-proof. Invoice amount: NET 30.'}],
+])test('LEADWALL: unsafe requested amount retains all context without nominating a lead: '+label,()=>{
+  const b=finalizeDocumentAnswer({question,docs:[{...invoice,...extra}],searchComplete:true,asOf});
+  assert.equal(b.usedDocs.length,1);contract(b);assert.deepEqual(moneyIn(leadOf(b)),[]);
+  assert.doesNotMatch(leadOf(b),/requested record says:/);
+  assert.match(readingOf(b),/says:/);assert.ok(b.confidence.percent<90);
+});
+test('LEADWALL: a lone search result does not establish an unmatched named record',()=>{
+  const b=finalizeDocumentAnswer({question:'What is the invoice amount in OtherVendor?',docs:[invoice],searchComplete:true,asOf});
+  assert.equal(b.usedDocs.length,1);contract(b);assert.deepEqual(moneyIn(leadOf(b)),[]);
+  assert.match(readingOf(b),/USD 731\.29/);
+});
+test('LEADWALL: ambiguous explicit rows never fall back to a different document-level amount',()=>{
+  const duplicate={...table,snippet:'Transaction amount: USD 55.50.\n'+table.snippet+'\n| 2026-12-02 | Synthetic shop | USD 21.33 | outflow |'};
+  const b=finalizeDocumentAnswer({question:'What transaction amount for '+row+'?',docs:[duplicate],searchComplete:true,asOf});
+  assert.equal(b.usedDocs.length,1);contract(b);assert.deepEqual(moneyIn(leadOf(b)),[]);
+  assert.match(readingOf(b),/USD 55\.50.*USD 19\.17.*USD 21\.33/s);
+});
+test('LEADWALL: a second suffix money value inside a row prevents a single-figure nomination',()=>{
+  const q=moneyQ.replace('Synthetic shop','15 dollars at shop'),d={...table,snippet:table.snippet.replace('Synthetic shop','15 dollars at shop')};
+  const b=finalizeDocumentAnswer({question:q,docs:[d],searchComplete:true,asOf});
+  assert.equal(b.usedDocs.length,1);contract(b);assert.deepEqual(moneyIn(leadOf(b)),[]);
+  assert.doesNotMatch(leadOf(b),/15 dollars/);assert.match(readingOf(b),/15 dollars at shop/);
+});
+for(const [label,extra] of [
+  ['a noncanonical competing amount',{snippet:table.snippet+'\n| 2026-12-02 | Synthetic shop | USD 2 million | outflow |'}],
+  ['unverified text',{text_reliable:false}],
+  ['failed successor discovery',{selection:{state:'unknown',reason:'discovery_unavailable'}}],
+])test('LEADWALL: row uniqueness needs the full reliable inventory: '+label,()=>{
+  const b=finalizeDocumentAnswer({question:moneyQ,docs:[{...table,...extra}],searchComplete:true,asOf});
+  assert.equal(b.usedDocs.length,1);contract(b);assert.deepEqual(moneyIn(leadOf(b)),[]);
+  assert.match(readingOf(b),/USD 19\.17/);
+});
+test('LEADWALL: actual generated invoice heading and marker survive the HTTP field-clause read',async()=>{
+  const content='# Setup journey invoice\nsynthetic-invoice-proof\nInvoice amount: USD 731.29. Synthetic test record only.\n';
+  const h=await build({sources:[{name:'documents',kind:'upload',lastIngestDaysAgo:0,sweepDaysAgo:0}],
+    docs:[doc('documents','invoice','journey-invoice.md',content,1)],draft:'The documents do not answer the question.'});
+  try {
+    const r=await h.think(question);assert.equal(r.http,200);
+    assert.ok(h.fixture.seen.sql.some(s=>s.includes('LIMIT 501')),'generated record read reached');
+    assert.deepEqual(moneyIn(leadOf(r.body)),['USD 731.29']);
+    assert.match(leadOf(r.body),/As of .*\[1\]/);contract(r.body);
+  }finally{h.close();}
+});
+for(const q of [question,moneyQ])test('LEADWALL: field-shaped totals and many same-day records stay outside the lead: '+(q===question?'invoice':'bank row'),()=>{
+  const summary={...table,source_kind:'bank_activity',snippet:'Money in: USD 0.00. Money out: USD 1000.00. Net: USD -1000.00.\n'+table.snippet};
+  const context=Array.from({length:10},(_,i)=>({...bank,n:i+3,ref:'synthetic-context-'+i,
+    snippet:`Other account: USD ${100+i}.00. Other posting: USD ${200+i}.00.`}));
+  const b=finalizeDocumentAnswer({question:q,docs:[summary,invoice,...context],searchComplete:true,asOf});
+  assert.equal(b.usedDocs.length,12,'the entire field-shaped reading reached the decision');contract(b);
+  assert.deepEqual(moneyIn(leadOf(b)),[q===question?'USD 731.29':'USD 19.17']);
+  assert.ok(moneyIn(readingOf(b)).length>=26,'all original monetary occurrences remain in coverage');
+  for(const d of b.usedDocs)assert.ok(readingOf(b).includes('['+d.n+']'),'each read record stays cited');
+});

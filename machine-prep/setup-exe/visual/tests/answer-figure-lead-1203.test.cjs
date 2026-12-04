@@ -5,7 +5,7 @@ const source=path.resolve(__dirname,'../source/setup-exe');
 const {transport}=require('./fixtures/answer-figure-lead-transport.cjs');
 const target={text:'Invoice amount: USD 731.29.',clause:'Invoice amount: USD 731.29.',synthetic:true};
 const wrap=lead=>({answer:lead+'\nCoverage: Synthetic records.\nMissing or counted twice: Original verification.\nEstimates: None.\nHow to check: Open the source.',
-  answer_contract:{version:1,kind:'document'},confidence:{percent:70,missing:['Original verification.']},citations:[{source:'documents',ref:'fixture',n:1}]});
+  answer_contract:{version:1,kind:'document'},confidence:{percent:70,missing:['Original verification.']},citations:[{source:'documents',ref:'fixture',n:1,ts:'2026-12-03',date_reliable:true}]});
 const quoted=value=>'As of 2026-12-03, the record "Invoice" says: '+JSON.stringify(value)+' [1].';
 test('wrong first figure in the same source quotation is rejected at the reached lead decision',()=>{
   const text='Other amount: USD 42.19. Invoice amount: USD 731.29.';
@@ -78,4 +78,40 @@ test('an evidence write failure cannot hide the reached wrong-answer decision or
   const receipt=await owner.create(f.api).run();
   assert.equal(f.calls.filter(c=>c.path==='/api/rag/think').length,2);assert.equal(evidence.length,2);
   assert.equal(receipt.documentAnswer.reason,'answer-figure-lead');assert.equal(receipt.moneyAnswer.reason,'answer-figure-lead');
+});
+
+const contextRecord={id:'bank_activity:fixture',text:'Bank amount: USD 42.19.',synthetic:true};
+const contextQuote='As of 2026-12-03, the record "Bank activity" says: '+JSON.stringify(contextRecord.text)+' [2].';
+const contextBody=()=>{
+  const body=wrap(quoted(target.text));body.citations.push({source:'bank_activity',ref:'fixture',n:2,ts:'2026-12-03',date_reliable:true});return body;
+};
+test('LEADWALL robot rejects a target-first wall across the whole lead section',()=>{
+  const good=contextBody();
+  assert.equal(owner.answerCheck(good,'documents:fixture',73129,{...target,context:[contextRecord]}).status,'PASS','positive reached source and lead decision');
+  const bad={...good,answer:good.answer.replace('\nCoverage:','\n'+contextQuote+'\nCoverage:')};
+  assert.throws(()=>owner.answerCheck(bad,'documents:fixture',73129,{...target,context:[contextRecord]}),/answer-figure-lead/);
+});
+test('LEADWALL robot accepts source-bound context within coverage and retains its evidence section',()=>{
+  const body=contextBody();
+  body.answer=body.answer.replace('\nMissing or counted twice:','\nWhat it read:\n'+quoted(target.text)+'\n'+contextQuote+'\nMissing or counted twice:');
+  const record={...target,context:[contextRecord]};
+  assert.equal(owner.answerCheck(body,'documents:fixture',73129,record).status,'PASS');
+  assert.deepEqual(owner.answerLeadEvidence('document',body,'documents:fixture',73129,record).figures.map(f=>f.section),['lead','coverage','coverage']);
+  const bad={...body,answer:body.answer.replace(contextQuote,contextQuote+'\nInvented USD 19.17.')};
+  assert.throws(()=>owner.answerCheck(bad,'documents:fixture',73129,record),/answer-parts|answer-figure-coverage/);
+});
+test('LEADWALL robot does not excuse a second same-dollar row or repetition in the lead',()=>{
+  const body=wrap(quoted(target.text)+'\n'+quoted(target.text));
+  assert.equal(owner.answerCheck(wrap(quoted(target.text)),'documents:fixture',73129,target).status,'PASS');
+  assert.throws(()=>owner.answerCheck(body,'documents:fixture',73129,target),/answer-figure-lead/);
+});
+test('LEADWALL robot rejects duplicate labels and preserves the complete trailing-payload guard',()=>{
+  const good=wrap(quoted(target.text));assert.equal(owner.answerCheck(good,'documents:fixture',73129,target).status,'PASS');
+  for(const answer of [good.answer.replace('Missing or counted twice:','Coverage: Duplicate.\nMissing or counted twice:'),good.answer+'\nUnvalidated prose.'])
+    assert.throws(()=>owner.answerCheck({...good,answer},'documents:fixture',73129,target),/answer-parts/);
+});
+test('LEADWALL robot binds a dated requested-record lead to its citation date',()=>{
+  const good=wrap('As of 2026-12-03, the requested record says: '+JSON.stringify(target.text)+' [1].');
+  assert.equal(owner.answerCheck(good,'documents:fixture',73129,target).status,'PASS');
+  assert.throws(()=>owner.answerCheck({...good,answer:good.answer.replace('As of 2026-12-03','As of 1990-01-01')},'documents:fixture',73129,target),/answer-figure-lead/);
 });

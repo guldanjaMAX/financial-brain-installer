@@ -1,3 +1,4 @@
+import { documentAnswerProse } from './helpers/document-answer-contract.mjs';
 // The founder's 0.4.28 acceptance compares the live Worker's document answer
 // with its own rebuild. After the marker and size fixes, three mismatches
 // were next in line on a large real Brain:
@@ -20,7 +21,7 @@ import { createProductFixture } from './product-contract-fixture.mjs';
 import { assertDocumentAnswer } from './helpers/document-answer-contract.mjs';
 
 const BOUNDARY_TEXT = "the Worker's document boundary explanation or routing text contained a refusal, money figure or additional confidence label";
-const prose = body => body.answer.split('\n\nCoverage:')[0];
+const prose = documentAnswerProse;
 const explanation = body => JSON.stringify([body.confidence.basis, body.confidence.missing]);
 
 // The Worker's citation candidate projection (worker/src/index.js

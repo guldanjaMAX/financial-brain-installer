@@ -1,3 +1,4 @@
+import { documentAnswerProse } from './helpers/document-answer-contract.mjs';
 // The real /api/rag/think route over records longer than the 500-chunk read
 // page. The reading must stay bounded, keep every [n] a citation, pass the
 // Worker's own acceptance contract, and send the models a bounded window of
@@ -21,7 +22,7 @@ const STORED = 300;
 const TOTAL = 600;
 const QUESTION = 'What does the vendor renewal schedule say?';
 const markers = value => [...new Set([...String(value).matchAll(/\[(\d+)\]/g)].map(m => Number(m[1])))].sort((a, b) => a - b);
-const prose = body => body.answer.split('\n\nCoverage:')[0];
+const prose = documentAnswerProse;
 // One sentence per chunk, padded to exactly one chunk, so chunk i holds line i.
 const chunkLine = text => text.padEnd(CHUNK - 1, '.') + ' ';
 const lineAt = (lines, n, i) => chunkLine(lines[i] ?? `Archive item ${n}-${i} is routine filler text`);

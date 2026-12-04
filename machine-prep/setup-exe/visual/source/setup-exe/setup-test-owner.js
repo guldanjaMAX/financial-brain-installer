@@ -71,9 +71,9 @@
   function quotedRecords(text) {
     // Only whole attribution lines emitted by the document finalizer qualify.
     // A true quoted number cannot excuse a false assertion before/after it.
-    return [...text.matchAll(/^(?:(?:Likely relevant: )?As of [^\r\n]+, the record "[^\r\n]*"|An additional retrieved excerpt from the same record|The requested row) says: ("(?:\\.|[^"\\\r\n])*") \[(\d+)\]\.\r?$/gm)]
+    return [...text.matchAll(/^(?:(?:Likely relevant: )?As of [^\r\n]+, the record "[^\r\n]*"|As of [^\r\n]+, the requested (?:record|row)|An additional retrieved excerpt from the same record|The requested row) says: ("(?:\\.|[^"\\\r\n])*") \[(\d+)\]\.\r?$/gm)]
       .map(m=>{const to=m.index+m[0].lastIndexOf(' [');return {from:to-m[1].length,to,
-        n:Number(m[2]),value:JSON.parse(m[1])};});
+        n:Number(m[2]),value:JSON.parse(m[1]),date:/^(?:Likely relevant: )?As of (.*?), the (?:record|requested)/.exec(m[0])?.[1]};});
   }
   const flat=value=>String(value).replace(/\s+/g,' ').trim();
   function containsQuote(source,value) {
@@ -101,7 +101,14 @@
     // The first part is the lead answer. The remaining four labels are the actual runtime contract.
     const lines=text.split(/\r?\n/),indexes=labels.map(label=>lines.findIndex(line=>label.test(line)));
     need(indexes[0]>0&&lines.slice(0,indexes[0]).join('\n').trim().length>0&&
-      indexes.every((n,i)=>n===indexes[0]+i)&&lines.slice(indexes[3]+1).every(line=>!line.trim()),'answer-parts');
+      labels.every(label=>lines.filter(line=>label.test(line)).length===1)&&
+      indexes.every((n,i)=>n>=0&&(i===0||n>indexes[i-1]))&&indexes[2]===indexes[1]+1&&indexes[3]===indexes[2]+1&&
+      lines.slice(indexes[3]+1).every(line=>!line.trim()),'answer-parts');
+    const coverageLines=lines.slice(indexes[0]+1,indexes[1]);
+    if(coverageLines.length)need(coverageLines[0]==='What it read:'&&coverageLines.length>1&&
+      coverageLines.slice(1).every(line=>quotedRecords(line).length===1||
+        /^(?:Newer retrieved records were not cited in the draft:|Retrieved records that are not provably older, or that name the same subject, were not cited in the draft:)$/.test(line)||
+        /^"[^\r\n]*" \([^\r\n]+\) \[\d+\]; its statement is included above\.$/.test(line)),'answer-parts');
     const lead=lines.slice(0,indexes[0]).join('\n'),first=lines.find(line=>line.trim());
     need(!visibleConfidence.test(text)&&!/(?:^|\n)\s*(?:confidence|certainty)\s*[:=]|\(\s*\d+(?:\.\d+)?%\s*\)/i.test(text),'answer-confidence-visible');
     need(!/\b(?:cannot|can't|unable to) answer\b|^The documents do not answer/i.test(text),'answer-refusal');
@@ -120,8 +127,16 @@
       flat(record.row).length>0&&flat(record.text).includes(flat(record.row)),'answer-record');
     if(record.clause!==undefined)need(typeof record.text==='string'&&typeof record.clause==='string'&&
       flat(record.clause).length>0&&flat(record.text).includes(flat(record.clause)),'answer-record');
+    const dateFor=c=>{
+      const calendar=/^calendar:(?:event_start|all_day_start)$/.test(c.date_source||'');
+      const observed=calendar?c.record_observation||{}:c;
+      const raw=observed.ts,ts=typeof raw==='number'?new Date(raw).toISOString():raw;
+      return (ts?String(ts).slice(0,10)+(observed.date_reliable?'':' (date unverified)'):'date unverified')+
+        (c.question_time?'; '+(calendar?'event ':'')+c.question_time:'');
+    };
     const grounded=quotedRecords(text).flatMap(q=>records.filter(r=>typeof r.text==='string'&&q.value.length>0&&
-      cited(q.n,r.id)&&containsQuote(r.text,q.value)).map(r=>({...q,id:r.id})));
+      cited(q.n,r.id)&&containsQuote(r.text,q.value)&&
+      (q.date===undefined||evidence.some(c=>c.n===q.n&&q.date===dateFor(c)))).map(r=>({...q,id:r.id})));
     need(Number.isSafeInteger(expectedMinor)&&figures.length>0,'answer-figure-absent');
     const firstOffset=text.indexOf(first),firstEnd=firstOffset+first.length;
     // These synthetic one-amount questions admit a complete affirmative claim,
@@ -131,10 +146,12 @@
       .filter(m=>currencyAmount(m[1])===expectedMinor&&cited(Number(m[2]),sourceId))
       .map(m=>({from:m.index,to:m.index+m[0].length}));
     const targetSpan=record.row??record.clause;
-    need(figures[0].minor===expectedMinor&&figures[0].index>=firstOffset&&figures[0].end<=firstEnd,'answer-figure-lead');
+    need(figures.filter(m=>m.section==='lead').length===1&&figures[0].minor===expectedMinor&&
+      figures[0].index>=firstOffset&&figures[0].end<=firstEnd,'answer-figure-lead');
     need(affirmative.some(a=>a.from===firstOffset&&a.to<=firstEnd)||grounded.some(q=>q.id===sourceId&&
       q.from>=firstOffset&&q.to<=firstEnd&&figures[0].index>=q.from&&figures[0].end<=q.to&&
       (targetSpan===undefined||targetFigureFirst(q.value,targetSpan,expectedMinor))&&
+      (record.row===undefined||flat(q.value)===flat(record.row))&&
       figures.some(m=>m.minor===expectedMinor&&m.index>=q.from&&m.end<=q.to)),'answer-figure-lead');
     // Every other amount needs an exact, independently read, cited quotation.
     // Neither a section label nor a second occurrence of the target is proof.

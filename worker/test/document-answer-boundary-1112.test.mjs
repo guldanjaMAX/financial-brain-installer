@@ -1,5 +1,6 @@
 import { assertUnprovedDocument } from './helpers/doc-high-provenance.mjs';
 import test from 'node:test';
+import { documentAnswerProse } from './helpers/document-answer-contract.mjs';
 import { answerResponseContractDiagnostic } from '../../acceptance.mjs';
 import assert from 'node:assert/strict';
 import { createProductFixture } from './product-contract-fixture.mjs';
@@ -117,8 +118,8 @@ test('an approved wrong figure written in words is replaced by the cited value',
   const control=finalizeDocumentAnswer({question:'What is the notice period?',draft:'The notice period is sixty days [1][2][3].',docs:rows,approvedDocs:rows,checks:[approve],searchComplete:true});
   assert.match(control.answer,/sixty days/);assertUnprovedDocument(control,'sixty days');
   const wrong=finalizeDocumentAnswer({question:'What is the notice period?',draft:'The notice period is thirty days [1][2][3].',docs:rows,approvedDocs:rows,checks:[approve],searchComplete:true});
-  assert.match(wrong.answer.split('Coverage:')[0],/sixty days/);
-  assert.doesNotMatch(wrong.answer.split('Coverage:')[0],/thirty days/);
+  assert.match(documentAnswerProse(wrong),/sixty days/);
+  assert.doesNotMatch(documentAnswerProse(wrong),/thirty days/);
   assert.ok(wrong.confidence.percent<90);
 });
 
