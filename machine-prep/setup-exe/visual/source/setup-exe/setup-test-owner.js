@@ -42,9 +42,11 @@
     return {status:'PASS',nextRun:value.nextRun,sources:value.sources,folderWatched:true};
   }
   function create(api) {
-    let sequence=0, token=null;
+    let sequence=0, token=null, lastStep='start';
+    const slug=v=>String(v||'x').toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-+|-+$/g,'').slice(0,24)||'x';
     const now=()=>api.Date.now();
     const request=async(path,body,headers={})=>{
+      lastStep=String(path).split('?')[0];
       const response=await api.fetch(path,{method:body===undefined?'GET':'POST',credentials:'same-origin',
         cache:'no-store',redirect:'error',signal:api.AbortSignal.timeout(120000),
         headers:{'Content-Type':'application/json','X-Brain-App':'1',...headers},...(body===undefined?{}:{body:JSON.stringify(body)})});
@@ -55,6 +57,7 @@
     const decode=s=>Uint8Array.from(api.atob(s.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0));
     async function login() {
       const options=await request('/auth/login/options',{});
+      lastStep='passkey-get';
       const credential=await api.navigator.credentials.get({publicKey:{challenge:decode(options.challenge),rpId:options.rp_id,
         userVerification:'required',allowCredentials:[],timeout:60000}});
       const result=await request('/auth/login/verify',{credentialId:credential.id,authenticatorData:encode(credential.response.authenticatorData),
@@ -172,7 +175,7 @@
         const moneyAnswer=await request('/api/rag/think',{q:'What is the recorded amount for this one Sandbox transaction in the bank activity record: '+row+'? State this one transaction only, not a total.'});
         receipt.moneyAnswer=answerCheck(moneyAnswer,ref.id,amount(values[0][1]));receipt.pass=true;
       } catch(error) {
-        receipt[stage]={status:'FAIL',reason:/^[a-z][a-z-]{1,63}$/.test(error?.message||'')?error.message:'probe-failed',
+        receipt[stage]={status:'FAIL',reason:/^[a-z][a-z-]{1,63}$/.test(error?.message||'')?error.message:('probe-'+slug(lastStep)+'-'+slug(error?.name)).slice(0,63),
           ...(stage==='connector'?{claudeAiAddConnector:'NOT TESTED'}:{})};
       } finally {token=null;}
       return receipt;
