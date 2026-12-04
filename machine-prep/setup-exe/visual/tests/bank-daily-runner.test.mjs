@@ -35,6 +35,10 @@ async function fixture({feed={enabled:false}, state='on', platform='darwin', dai
   const options={runtimeURL,expectedHost:'brain.example.invalid',planOptions,schedulerOptions:{...schedulerOptions,adapter},now,
     lifecycleLockOptions:{home:dir,machineLockRoot:join(dir,'locks'),lockRootOptions:{windowsAccountHome:dir,environment:{HOME:dir,USERPROFILE:dir,LOCALAPPDATA:join(dir,'local'),ProgramData:join(dir,'shared')}}}};
   const product={...productRuntime,
+    validatePlaidReturnAddress:pair=>productRuntime.validatePlaidReturnAddress({...pair,fetchImpl:async(url,request)=>{
+      calls.push('check');assert.equal(url,'https://sandbox.plaid.com/link/token/create');
+      assert.equal(JSON.parse(request.body).redirect_uri,'https://brain.example.invalid/app/connect/bank');
+      return Response.json({link_token:'TESTONLY-link-token'});}}),
     writeManifestAtomically(p,m,opts){calls.push('write');productRuntime.writeManifestAtomically(p,m,{...opts,now});},
     async withManifestCloudflareControl(p,fn){calls.push('control');return fn();},
     async cmdDeploy(){calls.push('deploy');},
@@ -49,6 +53,10 @@ test('bank save rebinds exact daily definition and status matches this manifest'
   const f=await fixture();try {
     const receipt=await f.save(),status=await f.status();
     assert.equal(receipt.outcome,'saved');assert.equal(f.calls.filter(x=>x==='write').length,1);
+    assert.equal(f.calls.filter(x=>x==='check').length,1,'Plaid request builder reached');
+    assert.ok(f.calls.indexOf('check')<f.calls.indexOf('read'),'Plaid precedes daily baseline capture');
+    assert.ok(f.calls.indexOf('read')<f.calls.indexOf('write'),'baseline precedes manifest mutation');
+    assert.ok(f.calls.indexOf('save')<f.calls.indexOf('install'),'custody precedes daily rebind');
     assert.equal(f.calls.filter(x=>x==='save').length,1);assert.ok(f.calls.includes('read'),'native decision reached');
     assert.equal(status.verified,true,'bank save must not leave definition mismatch');
     assert.equal(status.definition_matches_plan,true);assert.equal(status.plan_matches_registered_definition,true);
@@ -226,6 +234,13 @@ test('one real lifecycle lease covers capture, bank mutation, custody and final 
  f.options.lifecycle={withBrainLifecycleLock:(options,task)=>lifecycle.withBrainLifecycleLock(options,async lease=>{
   held=lease;try{return await task(lease);}finally{held=null;}
  })};
+ const check=f.product.validatePlaidReturnAddress;let checks=0;
+ f.product.validatePlaidReturnAddress=async pair=>{
+  assert.equal(held.assertOwned(),true);checks++;
+  assert.throws(()=>lifecycle.acquireBrainLifecycleLock({...f.options.lifecycleLockOptions,manifestPath:f.manifest,operation:'fixture-preflight-contender'}),
+   error=>error.code==='brain_lifecycle_busy');
+  return check(pair);
+ };
  const read=f.adapter.read;
  f.adapter.read=identity=>{assert.equal(held.assertOwned(),true);captures++;return read(identity);};
  const deploy=f.product.cmdDeploy;
@@ -236,7 +251,25 @@ test('one real lifecycle lease covers capture, bank mutation, custody and final 
   });return deploy();
  };
  const receipt=await f.save();assert.equal(receipt.daily.state,'on',JSON.stringify({receipt,captures,contention,calls:f.calls}));assert.equal(contention,1);
- assert.ok(captures>=4);assert.equal(held,null);assert.ok(f.calls.includes('save'));
+ assert.ok(captures>=4);assert.equal(checks,1);assert.equal(held,null);assert.ok(f.calls.includes('save'));
+ }finally{f.clean();}
+});
+for(const recorded of [false,true])for(const outcome of ['return-address-not-registered','invalid-keys','plaid-unreachable','plaid-check-failed'])
+test(`Plaid ${outcome} preserves manifest and daily task before capture, recorded=${recorded}`,async()=>{
+ const f=await fixture({feed:recorded?enabledFeed:undefined});let checks=0;
+ try{
+  const bytes=readFileSync(f.manifest),native=structuredClone(f.native);
+  f.product.validatePlaidReturnAddress=pair=>productRuntime.validatePlaidReturnAddress({...pair,fetchImpl:async(url,request)=>{
+   checks++;assert.equal(url,'https://sandbox.plaid.com/link/token/create');
+   assert.equal(JSON.parse(request.body).redirect_uri,'https://brain.example.invalid/app/connect/bank');
+   if(outcome==='plaid-unreachable')throw Error('TESTONLY-network-failure');
+   if(outcome==='plaid-check-failed')return Response.json({});
+   return Response.json({error_code:outcome==='invalid-keys'?'INVALID_API_KEYS':'INVALID_FIELD',error_message:'redirect_uri is not registered'},{status:400});
+  }});
+  const receipt=await f.save();assert.equal(checks,1,'real provider decision reached');
+  assert.deepEqual(receipt,{outcome,daily:{state:'attention',nextRun:null}});
+  assert.deepEqual(f.calls,[],'no control, bank writes, daily capture or task writes');
+  assert.deepEqual(readFileSync(f.manifest),bytes);assert.deepEqual(f.native,native);
  }finally{f.clean();}
 });
 test('partial keys plus daily failure preserves both outcomes and requires only daily repair',async()=>{

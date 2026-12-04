@@ -56,6 +56,20 @@ test('locked production reaches its explicit stop before any values request',()=
   assert.equal(f.frames.filter(m=>m.type==='setup-test-bank-values').length,0);
   assert.equal(f.frames.find(m=>m.type==='setup-test-journey-stop')?.reason,'bank-environment-locked');
 });
+for(const outcome of ['return-address-not-registered','plaid-unreachable','plaid-check-failed'])
+test(`TEST journey preserves Plaid ${outcome} through the native stop allowlist`,()=>{
+ const f=replay();f.values();f.tick();
+ assert.equal(f.frames.filter(m=>m.type==='bank-keys-save').length,1,'real save admission reached');
+ f.emit({type:'bank-keys-result',operation:f.ids.operation,outcome,daily:{state:'attention',nextRun:null}});f.tick();
+ const stop=f.frames.find(m=>m.type==='setup-test-journey-stop');
+ assert.equal(stop?.reason,'bank-result:'+outcome,'real TEST page stop reached');
+ const host=fs.readFileSync(path.join(base,'visual/source/setup-exe/VisualHost.cs'),'utf8');
+ const branch=host.slice(host.indexOf('if(type=="setup-test-journey-stop")'),host.indexOf('if(type=="setup-test-journey-probe")'));
+ assert.ok(branch.includes('TestSetup.Active.Complete(false,"",reason)'),'native stop sink reached in source');
+ const allowed=branch.match(/ControlJson.Enum\(reason,([\s\S]*?)\)\)/);
+ assert.ok(allowed,'closed native reason decision found');
+ assert.ok([...allowed[1].matchAll(/"([^"]+)"/g)].map(m=>m[1]).includes(stop.reason),'native stop must preserve the emitted Plaid reason');
+});
 test('disabled feed deploy exceeding 90s is AFTER Save; real runner finishes and continuation probes once',async()=>{
   const {saveBankKeys}=await import(pathToFileURL(path.join(base,'visual/source/setup-exe/bank-key-runner.mjs')).href);
   const f=replay();f.values();f.tick();
@@ -67,6 +81,7 @@ test('disabled feed deploy exceeding 90s is AFTER Save; real runner finishes and
   const deployEntered=new Promise(resolve=>{entered=resolve;});
   const deployWait=new Promise(resolve=>{release=resolve;});
   const product={
+    async validatePlaidReturnAddress({redirectUri}){calls.push('check');assert.equal(redirectUri,'https://brain.example.invalid/app/connect/bank');return 'validated';},
     async withManifestCloudflareControl(p,fn,options){assert.equal(options.interactive,false);return fn();},
     writeManifestAtomically(p,m){calls.push('manifest');fs.writeFileSync(p,JSON.stringify(m));},
     async cmdDeploy(){calls.push('deploy');entered();await deployWait;},
@@ -88,9 +103,9 @@ test('disabled feed deploy exceeding 90s is AFTER Save; real runner finishes and
     f.advance(120000);f.tick();
     assert.equal(f.snapshot('slow deploy').keyBoxes,false);
     assert.equal(f.frames.filter(m=>m.type==='setup-test-journey-stop').length,0);
-    assert.deepEqual(calls,['manifest','deploy'],'no key save until deploy resolves');
+    assert.deepEqual(calls,['check','manifest','deploy'],'no key save until deploy resolves');
     release();const result=await pending;assert.equal(result.outcome,'saved');
-    assert.deepEqual(calls,['manifest','deploy','save']);
+    assert.deepEqual(calls,['check','manifest','deploy','save']);
     f.emit({type:'bank-keys-result',operation:f.ids.operation,outcome:result.outcome,daily:result.daily});
     f.tick();f.tick();f.tick();f.tick();
     assert.equal(f.frames.filter(m=>m.type==='bank-keys-later').length,1);

@@ -26,6 +26,7 @@ import {
   generateBankAccessWrappingKey,
 } from "./bank-access-wrapping-key.mjs";
 import { PLAID_PROFILE } from "../worker/src/lib/bank-feed-profiles.js";
+import { buildPlaidLinkTokenRequest, PLAID_WEBHOOK_PATH } from "../worker/src/lib/plaid-protocol.js";
 import { createHash } from "node:crypto";
 import {
   readCustomApiClipboard,
@@ -465,6 +466,59 @@ function normalizeProviderValue(name, raw) {
     );
   }
   return value;
+}
+
+// Setup checks the same Transactions request the Brain will use. Only the
+// decision leaves this function. The unused Link token is never handed to Link.
+export async function validatePlaidReturnAddress({
+  environment, clientId, secret, redirectUri, clientName, countryCodes,
+  fetchImpl = fetch, timeoutMs = VALIDATION_TIMEOUT_MS,
+} = {}) {
+  if (!Object.hasOwn(PLAID_PROFILE.apiBases, environment)) return "invalid";
+  let request;
+  try {
+    request = buildPlaidLinkTokenRequest({
+      clientName, countryCodes, redirectUri,
+      endUserRef: "setup-return-address-check",
+      webhookUri: new URL(PLAID_WEBHOOK_PATH, redirectUri).href,
+    });
+  } catch {
+    return "plaid-check-failed";
+  }
+
+  const controller = new AbortController();
+  let timer;
+  try {
+    const deadline = new Promise((resolve) => {
+      timer = setTimeout(() => {
+        resolve("plaid-unreachable");
+        controller.abort();
+      }, timeoutMs);
+    });
+    const check = async () => {
+      const response = await fetchImpl(`${PLAID_PROFILE.apiBases[environment]}/link/token/create`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...request, client_id: clientId, secret }),
+        redirect: "error",
+        signal: controller.signal,
+      });
+      const body = await response.json().catch(() => null);
+      if (response.ok) {
+        return typeof body?.link_token === "string" && body.link_token.trim() && !body.error_code
+          ? "validated" : "plaid-check-failed";
+      }
+      if (body?.error_code === "INVALID_API_KEYS") return "invalid-keys";
+      if (body?.error_code === "INVALID_FIELD" && typeof body.error_message === "string" &&
+          /\bredirect[_ ]uri\b/i.test(body.error_message)) return "return-address-not-registered";
+      return "plaid-check-failed";
+    };
+    return await Promise.race([deadline, check()]);
+  } catch {
+    return "plaid-unreachable";
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /**

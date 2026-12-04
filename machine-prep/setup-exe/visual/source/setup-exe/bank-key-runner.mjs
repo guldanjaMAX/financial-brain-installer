@@ -53,6 +53,15 @@ async function saveBankKeysLocked(product, manifest, expectedHost, input, progre
     if (prior.enabled === true && (prior.environment ?? 'sandbox') !== input.environment) return result('environment-conflict');
     if (prior.registered_redirect_uris !== undefined && !Array.isArray(prior.registered_redirect_uris)) return result('unavailable');
     const redirect = new URL('/app/connect/bank',address).href;
+    progress('checking');
+    const verification = await product.validatePlaidReturnAddress({
+      environment:input.environment, clientId:input.clientId.trim(), secret:input.secret.trim(), redirectUri:redirect,
+      clientName:String(original.client?.display_name || original.client?.slug || 'this brain'), countryCodes:prior.country_codes,
+    });
+    if (verification !== 'validated') return result(
+      ['return-address-not-registered','invalid-keys','plaid-unreachable','plaid-check-failed'].includes(verification)
+        ? verification : 'plaid-check-failed');
+    if (!readFileSync(manifest).equals(originalBytes)) return result('unavailable');
     const next = structuredClone(original);
     next.corpora ??= {};
     next.corpora.bank_feed = {...prior,enabled:true,provider:'plaid',environment:input.environment,
@@ -66,7 +75,7 @@ async function saveBankKeysLocked(product, manifest, expectedHost, input, progre
         phase = 'manifest'; progress('configuring');daily.assertOwned();
         product.writeManifestAtomically(manifest,next,{backupLabel:'setup-bank',expectedOriginalBytes:originalBytes});
         stagedBytes = readFileSync(manifest);
-      }
+      } else if (!readFileSync(manifest).equals(originalBytes)) return result('unavailable');
       // Always redeploy, even on retry: a previous upload may have stopped at
       // any point. Deploy alone creates/verifies the independent wrapping key.
       phase = 'deploy'; progress('deploying');daily.assertOwned();

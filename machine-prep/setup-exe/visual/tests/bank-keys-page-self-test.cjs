@@ -44,6 +44,44 @@ test('Do this later clears a pending paste and sends only a close notification',
  const p=page();p.get('bankSecret').value=fake;p.click('bank-keys-later');
  assert.equal(p.sent.at(-1).type,'bank-keys-later');assert.ok(!JSON.stringify(p.sent).includes(fake));assert.ok(!p.states.join('').includes(fake));assert.equal(p.get('bankSecret').value,'');
 });
+test('one native copy/open request preserves the paste, rejects stale replies and supports retry and manual copy',()=>{
+ const p=page(),type='bank-copy-open-result';
+ p.get('bankClientId').value=client;p.get('bankSecret').value=fake;p.get('bankRegistered').checked=true;
+ p.click('bank-copy-open');p.click('bank-copy-open');
+ assert.deepEqual(p.sent.filter(m=>m.type==='bank-copy-open'),[{type:'bank-copy-open',operation,request:1}]);
+ assert.match(p.get('bank-copy-status').textContent,/Copying/);
+ p.send({type,operation:'9'.repeat(32),request:1,copied:true,opened:true});
+ assert.match(p.get('bank-copy-status').textContent,/Copying/,'wrong operation was ignored');
+ p.send({type,operation,request:1,copied:false,opened:true});
+ assert.match(p.get('bank-copy-status').textContent,/copy it manually.*Plaid opened/);
+ p.click('bank-copy-open');
+ assert.equal(p.sent.at(-1).request,2,'retry reached the host');
+ p.send({type,operation,request:1,copied:true,opened:true});
+ assert.match(p.get('bank-copy-status').textContent,/Copying/,'stale result was ignored');
+ p.send({type,operation,request:2,copied:true,opened:false});
+ assert.match(p.get('bank-copy-status').textContent,/Return address copied.*Try the button again/);
+ assert.equal(p.get('bankSecret').value,fake);assert.equal(p.get('bankClientId').value,client);
+ assert.equal(p.get('bankRegistered').checked,true);assert.ok(!p.states.join('').includes(fake));
+});
+test('skipping invalidates an outstanding copy result even when reopened from the same Finish operation',()=>{
+ const p=page();p.click('bank-copy-open');
+ assert.equal(p.sent.at(-1).request,1);
+ p.click('bank-keys-later');assert.equal(p.sent.at(-1).type,'bank-keys-later');
+ p.click('finish-open-bank');p.send({type:'bank-keys-ready',operation,environment:'sandbox',environmentLocked:false,registered:false});
+ p.click('bank-copy-open');assert.equal(p.sent.at(-1).request,2);
+ p.send({type:'bank-copy-open-result',operation,request:1,copied:true,opened:true});
+ assert.match(p.get('bank-copy-status').textContent,/Copying/);
+});
+test('Plaid refusal clears the confirmation and offers the same address for an explicit save retry',()=>{
+ const p=page();p.save();assert.equal(p.sent.at(-1).type,'bank-keys-save');
+ p.send({type:'bank-keys-result',operation,outcome:'return-address-not-registered'});
+ const html=p.get('screen').innerHTML;
+ assert.match(html,/Add the exact address shown here to Allowed redirect URIs/);
+ assert.match(html,/id="bankRegistered" type="checkbox">/);
+ assert.match(html,/Do this later/);assert.doesNotMatch(html,/Bank keys saved/);
+ p.save(client,fake,false);assert.equal(p.sent.filter(m=>m.type==='bank-keys-save').length,1);
+ p.save();assert.equal(p.sent.filter(m=>m.type==='bank-keys-save').length,2);
+});
 test('native source binds hostname, uses bounded stdin without shell/console, and only opens after saved receipt',()=>{
  const root=path.resolve(__dirname,'..'),read=p=>fs.readFileSync(path.join(root,p),'utf8');
  const helper=read('source/setup-exe/SetupBankKeys.cs'),host=read('source/setup-exe/VisualHost.cs');
@@ -54,6 +92,7 @@ test('native source binds hostname, uses bounded stdin without shell/console, an
  assert.ok(save.indexOf('outcome == "saved"') < save.indexOf('OpenFinishedBank(operation)'));
  assert.match(save,/message\["clientId"\] = message\["secret"\] = null/);assert.match(save,/Clipboard.Clear\(\)/);
  assert.match(host,/QueueFinishedBrowser\("bank", operation, new Uri\(finishAddress, "\/app\/connect\/bank"\), "bank-open-result"\)/);
+ assert.match(host,/case "bank-copy-open":\s*ControlJson\.Fields\(message, "type", "operation", "request"\)/);
 });
 test('a rejected native duplicate cannot release the active save lease (source probe; native replay required)',()=>{
  const host=fs.readFileSync(path.resolve(__dirname,'../source/setup-exe/VisualHost.cs'),'utf8');
@@ -78,7 +117,7 @@ test('native bank/daily methods and staged helpers stay aligned without removing
  const root=path.resolve(__dirname,'..'),staged=path.resolve(root,'..'),source=path.join(root,'source/setup-exe');
  const read=(dir,name)=>fs.readFileSync(path.join(dir,name),'utf8');
  for(const name of ['bank-key-runner.mjs','bank-daily.mjs'])assert.equal(read(staged,name),read(source,name),name);
- for(const [from,to] of [['private async Task ReopenConnection(','private bool RequestFinishCheckStop('],['private async Task SaveBankKeys(','private void BeginRuntimePreparation(']]) {
+ for(const [from,to] of [['private async Task ReopenConnection(','private bool RequestFinishCheckStop('],['private async Task CopyBankReturnAddress(','private async Task SaveBankKeys('],['private async Task SaveBankKeys(','private void BeginRuntimePreparation(']]) {
   const method=text=>text.slice(text.indexOf(from),text.indexOf(to,text.indexOf(from)));
   const actual=method(read(source,'VisualHost.cs'));assert.ok(actual.length>100,'owning method reached');
   assert.equal(method(read(staged,'VisualHost.cs')),actual);
