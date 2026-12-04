@@ -18,30 +18,16 @@ test('owner click renders two paste boxes, Plaid primary, explicit environment a
   assert.match(html,/Client ID/);assert.match(html,/id="bankSecret"[^>]*type="password"/);
   assert.match(html,/Save my bank keys/);assert.match(html,/Do this later/);
   assert.match(html,/Developers/);assert.match(html,/Sandbox/);assert.match(html,/Production/);
-  assert.match(html,/<p class="bank-return">https:\/\/brain\.example\.invalid\/app\/connect\/bank<\/p>/);
-  assert.equal((html.match(/Copy address and open Plaid/g)||[]).length,1);
-  assert.match(html,/left menu, go to Build &gt; API &gt; Allowed redirect URIs &gt; Configure &gt; Add new URI &gt; Save\. Plaid may ask you to confirm with your sign-in/);
-  assert.match(html,/id="bank-copy-status"[^>]*role="status"/);
-  assert.doesNotMatch(html,/href="https:\/\/dashboard\.plaid\.com\/developers\/api"/);
+  assert.match(html,/brain.example.invalid\/app\/connect\/bank/);
 });
 test('success request is once, carries no key in state, progress and green result are explicit',()=>{
   let s=open();s=forms.reduce(s,{type:'bank-keys-save',operation,environment:'sandbox',registered:true});
   assert.equal(s.outbox.type,'bank-keys-save');assert.equal(s.bank.stage,'saving');s=forms.reduce(s,{type:'clock',now:1});
-  assert.match(forms.render(s,flow.solo),/Checking your return address with Plaid/);
   const duplicate=forms.reduce(s,{type:'bank-keys-save',operation,environment:'sandbox',registered:true});assert.equal(duplicate,s);
   s=forms.reduce(s,{type:'bank-keys-progress',operation,stage:'deploying'});
   assert.match(forms.render(s,flow.solo),/minute/);
   s=forms.reduce(s,{type:'bank-keys-result',operation,outcome:'saved'});
   assert.match(forms.render(s,flow.solo),/Bank keys saved/);
-});
-test('copy requests reject page URLs and stale operations at the reached bank entry',()=>{
-  const s=open();assert.equal(s.bank.stage,'entry');
-  const request=forms.actionMessage(s,'bank-copy-open',new Map([['request',1]]));
-  assert.deepEqual(request,{type:'bank-copy-open',operation,request:1});
-  assert.equal(forms.reduce(s,{...request,url:'https://elsewhere.example.invalid'}),s);
-  assert.equal(forms.reduce(s,{...request,operation:'9'.repeat(32)}),s);
-  const accepted=forms.reduce(forms.reduce(s,request),{type:'clock',now:1});assert.equal(accepted.bankCopy.pending,true);
-  assert.equal(forms.reduce(accepted,{...request,request:2}),accepted,'a copy is already pending');
 });
 test('Do this later returns to checked finish with only a close notification; busy cannot skip',()=>{
   const s=open();assert.ok(s.bank,'bank decision reached');

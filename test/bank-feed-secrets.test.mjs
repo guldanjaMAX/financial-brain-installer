@@ -624,7 +624,7 @@ try {
     });
     check("a Plaid feed with its return address registered passes with no webhook record",
       redirectOnly.status === OK &&
-      redirectOnly.detail.startsWith("return address recorded locally") &&
+      redirectOnly.detail.startsWith("return address saved in Plaid") &&
       !redirectOnly.detail.includes("/app/connect/bank") &&
       !redirectOnly.detail.includes("https://fixture-brain.example.workers.dev/api/webhooks/plaid") &&
       /included with each Link request and needs no dashboard registration/.test(redirectOnly.detail) &&

@@ -1279,7 +1279,7 @@ export function checkBankFeedRedirect(manifest) {
   if (missingConfig.length) {
     return check(
       "Bank feed", FAIL,
-      `return address recorded locally; ${missingConfig.length} setting(s) still undeclared`,
+      `return address registered; ${missingConfig.length} setting(s) still undeclared`,
       `  Add to the manifest: ${missingConfig.join(", ")}.\n` +
       "  Without them the worker has no provider host and the connect page has no\n" +
       "  library to load, so the connect button does nothing."
@@ -1298,7 +1298,7 @@ export function checkBankFeedRedirect(manifest) {
   const webhook = provider === "plaid" ? requiredWebhook : null;
   return check(
     "Bank feed", OK,
-    `return address recorded locally; ${environment}` +
+    `return address saved in ${provider === "plaid" ? "Plaid" : "the provider"}; ${environment}` +
       (webhook ? "; the signed webhook is included with each Link request and needs no dashboard registration" : ""),
     environment === "sandbox"
       ? "  Sandbox is right for a rehearsal, and it is what lets an install be practised\n" +

@@ -1,13 +1,13 @@
 {
   "schema": 1,
-  "source": "08e32b0b with plaidfix-1203",
+  "source": "integ2-1203",
   "files": {
     "visual/contracts/reference.cjs": "33b01976ed33b6e41ebeabfc42efcff04b7ec9e8db6c011e1a7ad13202875f63",
     "visual/contracts/setup-catalog-v2.json": "147c473e441067263a84bd91736fc90fb4cd0b732790e86e6924fe9cb62186e3",
     "visual/contracts/setup-control-v2.json": "1e4b104b4a1edde2afc14d035055e3ead35d4d5d957b4f2f4c06200d8bb2ab9c",
     "visual/contracts/vectors.json": "b5ece737bc83949af7189bbc6bad57b0ffc77d908ee1506de5b8e13ffa797b08",
     "visual/ui/app.css": "6fb1c9e17022594e3b4c6e369d6c9ea924c0691949daf913dcd1fef6a8e31344",
-    "visual/ui/app.js": "6992e76072b4d6c0588362395da9213624ee555f38f4f68d203047ec99af1111",
+    "visual/ui/app.js": "baa53e8bf7ad0ee0a3713fd5bc42422aec092650aa6f0bbe1692001b557e9280",
     "visual/ui/flow.json": "a02a703817f1c2b666e6d29fb83b432118eb631b6e5cc9eaeaa17c13d010266b",
     "visual/ui/index.html": "26c75f9f14477505ce453ae700a9d3f6a0d25d591528f9e8a9b2dfe3bc7b3c83",
     "visual/ui/media/anthropic-api-keys-poster.png": "8594ac3679808e8969287edb19c6d02ccdc700b7aae7fa9ecd0955f79a142340",
@@ -47,9 +47,9 @@
     "visual/ui/media/windows-poster.png": "f8eba4f98284eb18c7ff4a293ffd7b97639488781f65d38727d59dcda191594d",
     "visual/ui/media/windows.webp": "f69c6586f4523ea080a686149a46eb126c11f7f0220df2d2f285002695e0a859",
     "visual/ui/popup-loops.js": "532b5e6831cb5fe30db1ac72ce0efea3d0ee088fcfbb11ed33c10ef28dda0428",
-    "visual/ui/setup-forms.js": "414f25b7dc9e81cec154c333da112d375afa099ee65bd3ceb0bd8506f9129811",
-    "setup.ps1": "f9f4e0f03021d1381ff95f16b27df10e982b51566460a81f224af72cfa2884d9",
-    "visual/source/setup-exe/VisualHost.cs": "d89a3c5f5d4715b7a920141da28c6706d426b75cec3ce20e2ba250007d31cf91",
+    "visual/ui/setup-forms.js": "4e5a3890ea0e998f3471b085954621219aac4d590f01458b6e346b324a54c2ac",
+    "setup.ps1": "f284b1f75b2f81c73a08bbdc6550d41d742e2a2d0b234e393ba565595bed44af",
+    "visual/source/setup-exe/VisualHost.cs": "a07de2e75b45e1a76ceb225faf7b5b2314e41c9eb02ea404519c5d681e414a2a",
     "visual/source/setup-exe/VisualLauncher.cs": "615f89cf4cb8e71e4490a79e3ee29a43bce38d9618143a4fe3a4ae2975f20ab9"
   }
 }
