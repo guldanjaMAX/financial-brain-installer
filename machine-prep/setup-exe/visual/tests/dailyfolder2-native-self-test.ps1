@@ -68,8 +68,9 @@ using System.Threading.Tasks;
 public sealed class DailyDispatchProbe {
     string root="fixture",finishOperation="checked-operation";
     Uri finishAddress=new Uri("https://brain.example.invalid/");
-    bool reconnectOpening,IsDisposed,recovering,finishedClaudeActive,bankSaving,finishClaudePending,finishGooglePending,finishedClaudeRetry;
-    object visiblePrompt,visibleOperation;
+    bool reconnectOpening,finishedClaudeRetry;
+    bool IsDisposed=false,recovering=false,finishedClaudeActive=false,bankSaving=false,finishClaudePending=false,finishGooglePending=false;
+    object visiblePrompt=null,visibleOperation=null;
     int fallbackExit,checks,stops,results;
     Task engineCycle=Task.FromResult(true);
     CancellationTokenSource closed=new CancellationTokenSource();

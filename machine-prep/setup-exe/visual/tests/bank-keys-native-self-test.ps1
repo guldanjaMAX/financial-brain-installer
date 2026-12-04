@@ -87,7 +87,7 @@ public static class BankNativeProbe {
 # Keep using declarations at the start of the compilation unit.
 Add-Type -TypeDefinition ($source+"`n"+$stubs) -ReferencedAssemblies 'System.dll','System.Web.Extensions.dll','System.Core.dll'
 $count=[BankNativeProbe]::Run()
-if($count -ne 20){throw 'BANK_NATIVE_COUNT'}
+if($count -ne 21){throw 'BANK_NATIVE_COUNT'}
 Write-Host ('PASS '+$count+'/'+$count+' native configuration and bounded-receipt decisions; no browser or endpoint')
 # Replay the actual native save method with only its process/browser dependencies
 # replaced. A duplicate must reach admission while the first save is still busy.
@@ -190,10 +190,14 @@ public sealed class BankSaveNativeProbe {
 }
 '@
 $method=$hostSource.Substring($start,$end-$start).Replace('SetupBankKeys.Run','BankRunFake.Run').Replace('SetupBankKeys.ReadConfiguration','ReadConfiguration')
-Add-Type -TypeDefinition $harness.Replace('/* ACTUAL_SAVE */',$method)
-$saveCount=[BankSaveNativeProbe]::Run()
+# PowerShell 5.1 Add-Type registers compiler-generated anonymous types by name.
+# Load this separate fixture directly so its types cannot collide with BankNativeProbe's.
+$saveAssembly=Join-Path $Output 'bank-save-native.dll'
+Add-Type -TypeDefinition $harness.Replace('/* ACTUAL_SAVE */',$method) -OutputAssembly $saveAssembly
+$saveProbe=[Reflection.Assembly]::Load([IO.File]::ReadAllBytes($saveAssembly)).GetType('BankSaveNativeProbe',$true)
+$saveCount=$saveProbe::Run()
 if($saveCount -ne 4){throw 'BANK_NATIVE_SAVE_COUNT'}
 Write-Host ('PASS '+$saveCount+'/'+$saveCount+' actual native save admission/cleanup decisions; no process or browser')
-$copyCount=[BankSaveNativeProbe]::RunCopy()
+$copyCount=$saveProbe::RunCopy()
 if($copyCount -ne 6){throw 'BANK_NATIVE_COPY_COUNT'}
 Write-Host ('PASS '+$copyCount+'/'+$copyCount+' actual native copy/open, stale operation, skip and failure decisions; injected clipboard and launch')
