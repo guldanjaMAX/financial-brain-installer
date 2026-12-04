@@ -95,32 +95,73 @@ internal sealed class TestOwnerJourney : ITestOwnerJourney
     }
     public async Task<Dictionary<string,object>> Probe(Uri address)
     {
-        if (probing || !Owns(address)) throw new InvalidDataException("TEST_JOURNEY_ORIGIN");
-        // Re-read target from the installed manifest; never trust a page-supplied URL.
-        SetupBankKeys.ReadConfiguration(address.IdnHost);
-        probing=true;enrollment.Stop();
-        completion=new TaskCompletionSource<Dictionary<string,object>>(TaskCreationOptions.RunContinuationsAsynchronously);
-        await view.CoreWebView2.ExecuteScriptAsync(File.ReadAllText(Path.Combine(root,"setup-test-owner.js")));
-        await view.CoreWebView2.ExecuteScriptAsync(@"
+        // Every stop leaves here as a closed reason (letters and dashes only), never as an unnamed exception.
+        if (probing) throw new InvalidDataException("journey-probe-busy");
+        if (!Owns(address)) throw new InvalidDataException("journey-probe-origin");
+        string reason="journey-probe-bank-config";
+        try {
+            // Re-read target from the installed manifest; never trust a page-supplied URL.
+            SetupBankKeys.ReadConfiguration(address.IdnHost);
+            probing=true;enrollment.Stop();
+            completion=new TaskCompletionSource<Dictionary<string,object>>(TaskCreationOptions.RunContinuationsAsynchronously);
+            reason="journey-probe-script";
+            await view.CoreWebView2.ExecuteScriptAsync(File.ReadAllText(Path.Combine(root,"setup-test-owner.js")));
+            // A script that failed to load returns null instead of throwing, which would otherwise wait out the whole timeout.
+            if(await view.CoreWebView2.ExecuteScriptAsync("typeof SetupTestOwner==='object'&&typeof SetupTestOwner.create==='function'")!="true")
+                throw new InvalidDataException("journey-probe-script");
+            await view.CoreWebView2.ExecuteScriptAsync(@"
           (()=>{const waiting=new Map();let seq=0;
           globalThis.SetupTestOwnerReply=(id,value)=>{const done=waiting.get(id);if(done){waiting.delete(id);done(value);}};
           const api={Date,fetch:(...a)=>fetch(...a),crypto,location,navigator,AbortSignal,btoa:s=>btoa(s),atob:s=>atob(s),
           sleep:ms=>new Promise(resolve=>setTimeout(resolve,ms)),
           native:action=>new Promise(resolve=>{const id=++seq;waiting.set(id,resolve);chrome.webview.postMessage({type:'test-owner-native',id,action});})};
-          SetupTestOwner.create(api).run().then(receipt=>chrome.webview.postMessage({type:'test-owner-receipt',receipt}));})()");
-        var timeout=Task.Delay(TimeSpan.FromMinutes(110));
-        if(await Task.WhenAny(completion.Task,timeout)!=completion.Task) throw new InvalidDataException("TEST_JOURNEY_TIMEOUT");
-        return await completion.Task;
+          SetupTestOwner.create(api).run().then(receipt=>chrome.webview.postMessage({type:'test-owner-receipt',receipt}))
+            .catch(()=>chrome.webview.postMessage({type:'test-owner-crash'}));})()");
+            reason="journey-probe-timeout";
+            var timeout=Task.Delay(TimeSpan.FromMinutes(110));
+            if(await Task.WhenAny(completion.Task,timeout)!=completion.Task) throw new InvalidDataException("journey-probe-timeout");
+            reason="journey-probe-native";
+            return await completion.Task;
+        } catch(Exception error) {
+            return Stopped(Closed(error,reason));
+        }
+    }
+    private static string Closed(Exception error,string fallback)
+    {
+        string message=error is InvalidDataException?error.Message:null;
+        return message!=null&&System.Text.RegularExpressions.Regex.IsMatch(message,"^[a-z][a-z-]{1,63}$")?message:fallback;
+    }
+    // Same closed shape as a probe receipt that failed at its first stage, so the result file names the stop.
+    private Dictionary<string,object> Stopped(string reason)
+    {
+        var receipt=new Dictionary<string,object> {
+            {"schema",1},{"kind","setup-test-owner-journey"},{"mode","LIVE_TEST"},{"pass",false},
+            {"bank",new Dictionary<string,object>{{"status","NOT TESTED"}}},
+            {"daily",new Dictionary<string,object>{{"status","NOT TESTED"}}},
+            {"folder",new Dictionary<string,object>{{"status","NOT TESTED"}}},
+            {"connector",new Dictionary<string,object>{{"status","FAIL"},{"reason",reason},{"claudeAiAddConnector","NOT TESTED"}}},
+            {"moneyAnswer",new Dictionary<string,object>{{"status","NOT TESTED"}}},
+            {"documentAnswer",new Dictionary<string,object>{{"status","NOT TESTED"}}},
+            {"firstAnswerMatched",setup.FirstAnswerMatched},{"finishReached",true}};
+        try { TestJourneyReceipt.Validate(receipt); }
+        catch { throw new InvalidDataException(reason); }
+        return receipt;
     }
     private async void OwnerMessage(object sender,CoreWebView2WebMessageReceivedEventArgs args)
     {
+        string reason="journey-probe-native-message";
         try {
             if(!probing||!Owns(new Uri(args.Source)))return;
             var message=json.Deserialize<Dictionary<string,object>>(args.WebMessageAsJson);
+            if(Object.Equals(message["type"],"test-owner-crash")) {
+                completion.TrySetException(new InvalidDataException("journey-probe-script-crash"));return;
+            }
             if(Object.Equals(message["type"],"test-owner-receipt")) {
+                reason="journey-probe-receipt-shape";
                 var receipt=ControlJson.Object(message["receipt"]);
                 // Closed schema is checked again before anything reaches the result file.
                 receipt["firstAnswerMatched"]=setup.FirstAnswerMatched;receipt["finishReached"]=true;
+                reason="journey-probe-receipt-schema";
                 TestJourneyReceipt.Validate(receipt);
                 completion.TrySetResult(receipt);return;
             }
@@ -129,29 +170,65 @@ internal sealed class TestOwnerJourney : ITestOwnerJourney
             int id=Convert.ToInt32(message["id"]);if(id<1||id>12)return;
             string action=message["action"] as string;
             object result;
-            if(action=="marker-description") result=new {marker,title="Setup journey invoice"};
-            else if(action=="drop-marker") {
-                // The chosen folder's native identity is revalidated at the actual write.
-                if(selectedFolder==null)throw new InvalidDataException("TEST_JOURNEY_FOLDER");
-                selectedFolder.Revalidate();
-                using(var file=new FileStream(Path.Combine(folder,"journey-invoice.md"),FileMode.CreateNew,FileAccess.Write,FileShare.None))
-                using(var writer=new StreamWriter(file,new UTF8Encoding(false)))
-                    writer.Write("# Setup journey invoice\n"+marker+"\nInvoice amount: USD 731.29. Synthetic test record only.\n");
-                result=new {dropped=true};
-            } else if(action=="sandbox-public-token") result=await Task.Run(()=>SandboxToken());
-            else if(action=="daily-status"||action=="daily-run") result=await Task.Run(()=>Observe(action));
-            else throw new InvalidDataException("TEST_JOURNEY_ACTION");
+            try {
+                if(action=="marker-description") result=new {marker,title="Setup journey invoice"};
+                else if(action=="drop-marker") {
+                    // The chosen folder's native identity is revalidated at the actual write.
+                    if(selectedFolder==null)throw new InvalidDataException("TEST_JOURNEY_FOLDER");
+                    selectedFolder.Revalidate();
+                    using(var file=new FileStream(Path.Combine(folder,"journey-invoice.md"),FileMode.CreateNew,FileAccess.Write,FileShare.None))
+                    using(var writer=new StreamWriter(file,new UTF8Encoding(false)))
+                        writer.Write("# Setup journey invoice\n"+marker+"\nInvoice amount: USD 731.29. Synthetic test record only.\n");
+                    result=new {dropped=true};
+                } else if(action=="sandbox-public-token") result=await Task.Run(()=>SandboxToken());
+                else if(action=="daily-status"||action=="daily-run") result=await Task.Run(()=>Observe(action));
+                else throw new InvalidDataException("TEST_JOURNEY_ACTION");
+            } catch(Exception error) {
+                // The page turns this into a FAIL at the stage that asked, so the receipt names the step and the cause.
+                result=new {error=NativeReason(action,error)};
+            }
+            reason="journey-probe-native-reply";
             await view.CoreWebView2.ExecuteScriptAsync("SetupTestOwnerReply("+id+","+json.Serialize(result)+")");
         } catch {
-            if(completion!=null)completion.TrySetException(new InvalidDataException("TEST_JOURNEY_NATIVE"));
+            if(completion!=null)completion.TrySetException(new InvalidDataException(reason));
         }
+    }
+    // Closed grammar only: the step, then the kind of failure. No message text, status body or path leaves here.
+    private static string NativeReason(string action,Exception error)
+    {
+        string step=action=="sandbox-public-token"?"sandbox-token":action=="daily-status"?"daily-status":action=="daily-run"?"daily-run":
+            action=="drop-marker"?"drop-marker":action=="marker-description"?"marker":"action";
+        string why="failed";
+        var web=error as WebException;
+        if(web!=null) {
+            var http=web.Response as HttpWebResponse;
+            if(http!=null) {
+                int status=(int)http.StatusCode;http.Close();
+                why=status==400?"badrequest":status==401?"unauthorized":status==403?"forbidden":status==429?"ratelimited":status>=500?"servererror":"httperror";
+            } else why=web.Status==WebExceptionStatus.Timeout?"timeout":
+                web.Status==WebExceptionStatus.SecureChannelFailure||web.Status==WebExceptionStatus.TrustFailure?"tls":
+                web.Status==WebExceptionStatus.NameResolutionFailure?"dns":web.Status==WebExceptionStatus.ConnectFailure?"connect":"network";
+        } else if(error is InvalidDataException) {
+            // Existing fixed codes such as TEST_JOURNEY_NODE or TEST_SANDBOX_TOKEN keep their last word.
+            string code=(error.Message??"").ToLowerInvariant();
+            code=code.Substring(code.LastIndexOf('_')+1);
+            if(System.Text.RegularExpressions.Regex.IsMatch(code,"^[a-z]{2,16}$"))why=code;
+        } else if(error is IOException) why="io";
+        else if(error is UnauthorizedAccessException) why="access";
+        else if(error is System.ComponentModel.Win32Exception) why="process";
+        else if(error is KeyNotFoundException) why="shape";
+        return "native-"+step+"-"+why;
     }
     private object SandboxToken()
     {
+        // Plaid refuses anything below TLS 1.2, which older .NET Framework defaults do not offer.
+        ServicePointManager.SecurityProtocol|=SecurityProtocolType.Tls12;
         var request=(HttpWebRequest)WebRequest.Create("https://sandbox.plaid.com/sandbox/public_token/create");
         request.Method="POST";request.ContentType="application/json";request.AllowAutoRedirect=false;
         request.Timeout=request.ReadWriteTimeout=60000;
-        byte[] bytes=Encoding.UTF8.GetBytes(json.Serialize(new {client_id=clientId,secret,institution_id="ins_109508",initial_products=new[]{"transactions"}}));
+        // The real Link token names this Brain's signed webhook; without it a Sandbox Item never announces that its history is ready.
+        byte[] bytes=Encoding.UTF8.GetBytes(json.Serialize(new {client_id=clientId,secret,institution_id="ins_109508",initial_products=new[]{"transactions"},
+            options=new {webhook=origin+"/api/webhooks/plaid"}}));
         try {
             using(var stream=request.GetRequestStream())stream.Write(bytes,0,bytes.Length);
             using(var response=request.GetResponse())using(var reader=new StreamReader(response.GetResponseStream())) {
