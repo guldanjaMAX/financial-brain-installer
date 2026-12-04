@@ -482,6 +482,59 @@ function documentAttribution(doc, question, limit) {
   };
 }
 
+// Presentation only: retrieval order is not answer relevance. Keep the evidence
+// population and its confidence inputs unchanged, including contrary records.
+function questionOrderedRecords(records, question, cited) {
+  if (question===INSTALL_SMOKE_QUESTION) return records;
+  const words = terms(question);
+  const sets = records.map(doc => new Set(terms(`${doc.title || ''} ${sourceText(doc)}`)));
+  const identifiers=value=>new Set(text(value).toLowerCase().match(/[\p{L}\p{N}]+(?:[-_][\p{L}\p{N}]+)+/gu)||[]);
+  const asked=identifiers(question),named=records.map(doc=>identifiers(`${doc.title || ''} ${sourceText(doc)}`));
+  const weight = new Map(words.map(word => [word, 1 / Math.max(1, sets.filter(set => set.has(word)).length)]));
+  return records.map((doc, i) => ({doc, i, identifiers:[...asked].filter(id=>named[i].has(id)).length,
+    score:words.reduce((sum, word) => sum + (sets[i].has(word) ? weight.get(word) : 0), 0)}))
+    .sort((a,b) => b.identifiers-a.identifiers || b.score-a.score || Number(cited.has(b.doc.n))-Number(cited.has(a.doc.n)) || a.i-b.i).map(item=>item.doc);
+}
+
+// Keep table boundaries before the route flattens the primary record for
+// grounding. Oversized tables do not nominate a row from a partial inventory.
+export function documentQuotationRows(value) {
+  const rows=String(value || '').split(/\r?\n/).map(line=>line.trim()).filter(line=>/^\|.*\|$/.test(line));
+  return rows.length<=128&&rows.every(row=>row.length<=2000)?rows:null;
+}
+
+// A literal table-row question can nominate a quote, never a new financial
+// assertion. Every other cell must match in order and exactly. Ambiguity across
+// any readable primary records keeps the ordinary attributed reading.
+function requestedTableRow(question, docs) {
+  if (!/\bamount\b/i.test(question) || !/\b(?:row|transaction)\b/i.test(question)) return null;
+  const rows = value => [...String(value || '').matchAll(/\|[^\r\n]+\|/g)].map(m=>m[0].trim());
+  const queries = rows(question);
+  if (queries.length !== 1) return null;
+  const cells = row => row.slice(1,-1).split('|').map(text);
+  const query = cells(queries[0]);
+  const holes = query.map((cell,i)=>/^\[amount(?: to (?:verify|check|confirm))?\]$/i.test(cell)?i:-1).filter(i=>i>=0);
+  if (holes.length !== 1 || query.length < 3) return null;
+  const hole = holes[0];
+  if (query.filter((cell,i)=>i!==hole && cell).length < 2) return null;
+  const matches = [];
+  for (const doc of docs) {
+    const candidates=Object.hasOwn(doc,'quotation_rows')?doc.quotation_rows:documentQuotationRows(doc.snippet || doc.text);
+    if (candidates===null || doc.selection?.state==='unresolved' || doc.read_complete!==true) return null;
+    for (const row of candidates) {
+    const values = cells(row);
+    if (values.length !== query.length || !query.every((cell,i)=>i===hole || cell===values[i])) continue;
+    // Only a complete numeric currency cell can fill the requested amount.
+    if (!/^(?:[A-Z]{3}\s+|[$€£]\s*)[+−-]?\d+(?:,\d{3})*(?:\.\d{1,2})?$/.test(values[hole])) continue;
+      const eligible=!booksReading(doc) &&
+        (!(hasClaimContext(doc)||DOUBT.test(sourceText(doc))) || doc.source==='bank_activity'&&doc.source_kind==='bank_activity') &&
+        sourceText({...doc,retrieval_excerpts:[]}).includes(text(row));
+      if(!matches.some(match=>match.doc===doc&&match.row===row))matches.push({doc,row,eligible});
+    }
+  }
+  return matches.length===1&&matches[0].eligible ? matches[0] : null;
+}
+
 export function renderDocumentAttribution(attribution, likely) {
   const { n, date, title, quotation, excerpts } = attribution;
   // Source brackets must never become citation markers.
@@ -610,6 +663,8 @@ export function finalizeDocumentAnswer({ question = '', draft = null, docs = [],
   // Every quote in this reading shares one bound (see READING_QUOTE_CHARS).
   const quoteLimit = quoteLimitFor(readable.length);
   const quote = (d, likely = false) => renderDocumentAttribution(documentAttribution(d, question, quoteLimit), likely);
+  const renderQuotes = (records, likely = false) => questionOrderedRecords(records, question, new Set(citationNumbers(draft)))
+    .map(doc=>quote(doc,likely)).join('\n');
   const cleaned = cleanDraft(draft, docs);
   cleaned.ceiling=Math.min(cleaned.ceiling,selectionCeiling);
   const failures = checks.filter(check => check?.supported !== true || check?.complete !== true);
@@ -642,11 +697,11 @@ export function finalizeDocumentAnswer({ question = '', draft = null, docs = [],
     // consume, cannot be repaired by prefixing the draft with "the record
     // says". Quote the actual cited record, with its context.
     used = readable.filter(d => citationNumbers(cleaned.body).includes(d.n));
-    answer = used.map(d => quote(d)).join('\n');
+    answer = renderQuotes(used);
   }
   if (!answer && readable.length) {
     rung = 3; used = readable;
-    answer = used.map(d => quote(d, true)).join('\n');
+    answer = renderQuotes(used,true);
   }
   if (!answer) {
     const sources = (coverage?.sources || []).map(s => s.name || s.source).filter(Boolean);
@@ -762,7 +817,7 @@ export function finalizeDocumentAnswer({ question = '', draft = null, docs = [],
   const others = [...newer, ...alongside];
   if (others.length) {
     const additional = others.filter(d=>!used.includes(d));
-    if (additional.length) answer = used.map(d=>quote(d)).join('\n');
+    if (additional.length) answer = renderQuotes(used);
     const line = d => additional.includes(d) ? quote(d) : documentReconciliationReference(d);
     if (newer.length) answer += `\n${DOCUMENT_RECONCILIATION_HEADINGS.newer}\n${newer.map(line).join('\n')}`;
     if (alongside.length) answer += `\n${DOCUMENT_RECONCILIATION_HEADINGS.alongside}\n${alongside.map(line).join('\n')}`;
@@ -814,7 +869,7 @@ export function finalizeDocumentAnswer({ question = '', draft = null, docs = [],
     percent = Math.min(percent,89);
     if (rung===1) {
       if (wasHigh) rung=2;
-      answer=used.map(doc=>quote(doc)).join('\n');
+      answer=renderQuotes(used);
     }
   }
   if (!searchComplete) {
@@ -838,6 +893,12 @@ export function finalizeDocumentAnswer({ question = '', draft = null, docs = [],
     claim: answer, ...smokeFacts,
     attributions: rung === 2 || rung === 3 ? used.map(d => documentAttribution(d, question, quoteLimit)) : [],
   } : null;
+  const requested = requestedTableRow(question, readable);
+  if (requested && used.includes(requested.doc) && !smokeFacts) {
+    // Preserve the full attributed context below this exact source span. The
+    // lead neither approves the row's applicability nor changes confidence.
+    answer = `The requested row says: ${markerSafe(JSON.stringify(requested.row))} [${requested.doc.n}].\n${answer}`;
+  }
   answer += documentAnswerFooter({ read: used.length, retrieved: retrievedCount, sources, dates, missing, ...smokeFacts, rung });
   if (typeof answer !== 'string' || !answer.trim()) throw new Error('DOCUMENT_ANSWER_EMPTY');
   return { answer, confidence, confidence_text: ownerConfidenceLine(confidence),

@@ -18,7 +18,7 @@ internal sealed class TestOwnerJourney : ITestOwnerJourney
     private readonly TestSetup setup;
     private readonly JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength=262144 };
     private string clientId, secret, authenticator, root, origin;
-    private readonly string folder, marker;
+    private readonly string folder, marker, evidenceDirectory, evidencePrefix;
     private WebView2 view;
     private Form window;
     private Timer enrollment;
@@ -36,6 +36,8 @@ internal sealed class TestOwnerJourney : ITestOwnerJourney
     internal TestOwnerJourney(TestSetup setup, string result)
     {
         this.setup=setup;
+        evidenceDirectory=Path.GetDirectoryName(Path.GetFullPath(result));
+        evidencePrefix=Path.GetFileName(result)+".answer-lead-";
         clientId=Environment.GetEnvironmentVariable("BRAIN_SETUP_TEST_PLAID_CLIENT_ID");
         secret=Environment.GetEnvironmentVariable("BRAIN_SETUP_TEST_PLAID_SECRET");
         string registered=Environment.GetEnvironmentVariable("BRAIN_SETUP_TEST_PLAID_RETURN_REGISTERED");
@@ -114,7 +116,7 @@ internal sealed class TestOwnerJourney : ITestOwnerJourney
           globalThis.SetupTestOwnerReply=(id,value)=>{const done=waiting.get(id);if(done){waiting.delete(id);done(value);}};
           const api={Date,fetch:(...a)=>fetch(...a),crypto,location,navigator,AbortSignal,btoa:s=>btoa(s),atob:s=>atob(s),
           sleep:ms=>new Promise(resolve=>setTimeout(resolve,ms)),
-          native:action=>new Promise(resolve=>{const id=++seq;waiting.set(id,resolve);chrome.webview.postMessage({type:'test-owner-native',id,action});})};
+          native:(action,evidence)=>new Promise(resolve=>{const id=++seq;waiting.set(id,resolve);chrome.webview.postMessage({type:'test-owner-native',id,action,...(action==='answer-lead-evidence'?{evidence}:{})});})};
           SetupTestOwner.create(api).run().then(receipt=>chrome.webview.postMessage({type:'test-owner-receipt',receipt}))
             .catch(()=>chrome.webview.postMessage({type:'test-owner-crash'}));})()");
             reason="journey-probe-timeout";
@@ -166,12 +168,14 @@ internal sealed class TestOwnerJourney : ITestOwnerJourney
                 completion.TrySetResult(receipt);return;
             }
             if(!Object.Equals(message["type"],"test-owner-native"))return;
-            ControlJson.Fields(message,"type","id","action");
+            if(Object.Equals(message["action"],"answer-lead-evidence"))ControlJson.Fields(message,"type","id","action","evidence");
+            else ControlJson.Fields(message,"type","id","action");
             int id=Convert.ToInt32(message["id"]);if(id<1||id>12)return;
             string action=message["action"] as string;
             object result;
             try {
                 if(action=="marker-description") result=new {marker,title="Setup journey invoice"};
+                else if(action=="answer-lead-evidence") result=WriteAnswerEvidence(ControlJson.Object(message["evidence"]));
                 else if(action=="drop-marker") {
                     // The chosen folder's native identity is revalidated at the actual write.
                     if(selectedFolder==null)throw new InvalidDataException("TEST_JOURNEY_FOLDER");
@@ -193,11 +197,53 @@ internal sealed class TestOwnerJourney : ITestOwnerJourney
             if(completion!=null)completion.TrySetException(new InvalidDataException(reason));
         }
     }
+    // This separate file is TEST-only and never enters TestJourneyReceipt.
+    // No page-supplied path, arbitrary prose, titles, identifiers or raw errors.
+    private object WriteAnswerEvidence(Dictionary<string,object> value)
+    {
+        ControlJson.Fields(value,"schema","stage","route","leadLine","figures","truncated");
+        if(!Object.Equals(value["schema"],1)||!(value["truncated"] is bool))throw new InvalidDataException("TEST_EVIDENCE_SHAPE");
+        string stage=value["stage"] as string,route=value["route"] as string,line=value["leadLine"] as string;
+        if(stage!="document"&&stage!="money")throw new InvalidDataException("TEST_EVIDENCE_STAGE");
+        if(route!="document"&&route!="ledger"&&route!="bank_handoff"&&route!="unknown")throw new InvalidDataException("TEST_EVIDENCE_ROUTE");
+        if(line==null||line.Length>4096||!System.Text.RegularExpressions.Regex.IsMatch(line,
+            @"\A(?:\[unavailable\]|\[redacted\](?: (?:\[redacted figure\]|USD -?\d{1,14}\.\d{2}) \[redacted\]){0,32}(?: \[truncated\])?)\z"))
+            throw new InvalidDataException("TEST_EVIDENCE_LINE");
+        var figures=value["figures"] as System.Collections.IEnumerable;
+        if(figures==null||value["figures"] is string||value["figures"] is System.Collections.IDictionary)throw new InvalidDataException("TEST_EVIDENCE_FIGURES");
+        int count=0;
+        foreach(object item in figures) {
+            if(++count>128)throw new InvalidDataException("TEST_EVIDENCE_FIGURES");
+            var figure=ControlJson.Object(item);ControlJson.Fields(figure,"section","minor","origin");
+            string originKind=figure["origin"] as string;
+            if(originKind!="target"&&originKind!="synthetic-context"&&originKind!="unverified")throw new InvalidDataException("TEST_EVIDENCE_ORIGIN");
+            string section=figure["section"] as string;
+            if(section!="lead"&&section!="coverage"&&section!="gaps"&&section!="estimates"&&section!="sourceCheck")
+                throw new InvalidDataException("TEST_EVIDENCE_SECTION");
+            object minor=figure["minor"];
+            if((minor==null)!=(originKind=="unverified"))throw new InvalidDataException("TEST_EVIDENCE_ORIGIN");
+            if(minor!=null) {
+                if(!(minor is int)&&!(minor is long)&&!(minor is decimal))throw new InvalidDataException("TEST_EVIDENCE_NUMBER");
+                decimal number=Convert.ToDecimal(minor);
+                if(number!=Decimal.Truncate(number)||Math.Abs(number)>9007199254740991m)throw new InvalidDataException("TEST_EVIDENCE_NUMBER");
+            }
+        }
+        string content=json.Serialize(value);
+        if(ContainsSecret(content)||setup.ContainsSecret(content))throw new InvalidDataException("TEST_EVIDENCE_CONTENT");
+        // The one-shot reader already validated this protected parent. Recheck
+        // every directory at the write; CreateNew also refuses existing links.
+        for(string p=evidenceDirectory;!String.IsNullOrEmpty(p);p=Path.GetDirectoryName(p))
+            if((File.GetAttributes(p)&FileAttributes.ReparsePoint)!=0)throw new InvalidDataException("TEST_EVIDENCE_DIRECTORY");
+        string path=Path.Combine(evidenceDirectory,evidencePrefix+stage+".json");
+        using(var file=new FileStream(path,FileMode.CreateNew,FileAccess.Write,FileShare.None))
+        using(var writer=new StreamWriter(file,new UTF8Encoding(false)))writer.Write(content);
+        return new {written=true};
+    }
     // Closed grammar only: the step, then the kind of failure. No message text, status body or path leaves here.
     private static string NativeReason(string action,Exception error)
     {
         string step=action=="sandbox-public-token"?"sandbox-token":action=="daily-status"?"daily-status":action=="daily-run"?"daily-run":
-            action=="drop-marker"?"drop-marker":action=="marker-description"?"marker":"action";
+            action=="drop-marker"?"drop-marker":action=="marker-description"?"marker":action=="answer-lead-evidence"?"answer-evidence":"action";
         string why="failed";
         var web=error as WebException;
         if(web!=null) {

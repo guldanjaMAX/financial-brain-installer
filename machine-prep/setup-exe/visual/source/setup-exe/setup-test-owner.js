@@ -42,10 +42,36 @@
     const figures=figuresIn(typeof value==='string'?value:'');
     return {figures:figures.slice(0,128).map(({section,minor})=>({section,minor})),truncated:figures.length>128};
   }
+  // Separate TEST sidecar, never a receipt field. Arbitrary retrieved prose
+  // and unknown-origin figures are redacted, even in a synthetic journey.
+  function answerLeadEvidence(stage,body,id,expected,record={}) {
+    const text=typeof body?.answer==='string'?body.answer:'',all=figuresIn(text);
+    let quotes=[];
+    try {quotes=quotedRecords(text);}catch { /* Unreadable quotes establish no synthetic provenance. */ }
+    const records=[{...record,id},...(Array.isArray(record.context)?record.context:[])];
+    let affirmative=false;
+    if(record.synthetic===true)try{answerCheck(body,id,expected,record);affirmative=true;}catch{ /* A failed answer is still captured, without admitting its prose. */ }
+    const safe=all.map(m=>{
+      const cited=(Array.isArray(body?.citations)?body.citations:[]);
+      const grounded=records.find(r=>r.synthetic===true&&typeof r.text==='string'&&m.minor!==null&&
+        (r.onlyMinor===undefined||r.onlyMinor===m.minor)&&quotes.some(q=>
+          m.index>=q.from&&m.end<=q.to&&containsQuote(r.text,q.value)&&
+          cited.some(c=>c.n===q.n&&sameSource(c,r.id))&&cited.every(c=>c.n!==q.n||sameSource(c,r.id))));
+      const plain=affirmative&&m===all[0];
+      return {...m,minor:grounded||plain?m.minor:null,origin:grounded?(grounded.id===id?'target':'synthetic-context'):plain?'target':'unverified'};
+    });
+    const first=text.split(/\r?\n/).find(line=>line.trim())||'';
+    const start=text.indexOf(first),end=start+first.length,lead=safe.filter(m=>m.index>=start&&m.end<=end);
+    const money=minor=>'USD '+(minor<0?'-':'')+Math.floor(Math.abs(minor)/100)+'.'+String(Math.abs(minor)%100).padStart(2,'0');
+    const leadLine=first?'[redacted]'+lead.slice(0,32).map(m=>' '+(m.minor===null?'[redacted figure]':money(m.minor))+' [redacted]').join('')+
+      (lead.length>32?' [truncated]':''):'[unavailable]';
+    return {schema:1,stage,route:['document','ledger','bank_handoff'].includes(body?.answer_contract?.kind)?body.answer_contract.kind:'unknown',
+      leadLine,figures:safe.slice(0,128).map(({section,minor,origin})=>({section,minor,origin})),truncated:safe.length>128||lead.length>32};
+  }
   function quotedRecords(text) {
     // Only whole attribution lines emitted by the document finalizer qualify.
     // A true quoted number cannot excuse a false assertion before/after it.
-    return [...text.matchAll(/^(?:(?:Likely relevant: )?As of [^\r\n]+, the record "[^\r\n]*"|An additional retrieved excerpt from the same record) says: ("(?:\\.|[^"\\\r\n])*") \[(\d+)\]\.\r?$/gm)]
+    return [...text.matchAll(/^(?:(?:Likely relevant: )?As of [^\r\n]+, the record "[^\r\n]*"|An additional retrieved excerpt from the same record|The requested row) says: ("(?:\\.|[^"\\\r\n])*") \[(\d+)\]\.\r?$/gm)]
       .map(m=>{const to=m.index+m[0].lastIndexOf(' [');return {from:to-m[1].length,to,
         n:Number(m[2]),value:JSON.parse(m[1])};});
   }
@@ -59,6 +85,13 @@
       // The same complete-token test protects signs, units and scale words.
       if(money.every(m=>m.end<=start||m.index>=end||m.index>=start&&m.end<=end))return true;
     }
+    return false;
+  }
+  function targetFigureFirst(value,target,expected) {
+    const whole=flat(value),span=flat(target),first=figuresIn(whole)[0];
+    if(!span||first?.minor!==expected)return false;
+    for(let at=whole.indexOf(span);at>=0;at=whole.indexOf(span,at+1))
+      if(first.index>=at&&first.end<=at+span.length)return true;
     return false;
   }
   function answerCheck(body,sourceId,expectedMinor,record={}) {
@@ -98,8 +131,10 @@
       .filter(m=>currencyAmount(m[1])===expectedMinor&&cited(Number(m[2]),sourceId))
       .map(m=>({from:m.index,to:m.index+m[0].length}));
     const targetSpan=record.row??record.clause;
+    need(figures[0].minor===expectedMinor&&figures[0].index>=firstOffset&&figures[0].end<=firstEnd,'answer-figure-lead');
     need(affirmative.some(a=>a.from===firstOffset&&a.to<=firstEnd)||grounded.some(q=>q.id===sourceId&&
-      q.from>=firstOffset&&q.to<=firstEnd&&(targetSpan===undefined||flat(q.value).includes(flat(targetSpan)))&&
+      q.from>=firstOffset&&q.to<=firstEnd&&figures[0].index>=q.from&&figures[0].end<=q.to&&
+      (targetSpan===undefined||targetFigureFirst(q.value,targetSpan,expectedMinor))&&
       figures.some(m=>m.minor===expectedMinor&&m.index>=q.from&&m.end<=q.to)),'answer-figure-lead');
     // Every other amount needs an exact, independently read, cited quotation.
     // Neither a section label nor a second occurrence of the target is proof.
@@ -137,10 +172,11 @@
     const transient=error=>/-(?:unavailable|servererror|ratelimited)$/.test(error?.message||'')||
       ['TimeoutError','AbortError'].includes(error?.name)||(error?.name==='TypeError'&&/fetch|network/i.test(error.message||''));
     // A failed native step answers {error:<closed reason>}, so the receipt names the stage and the cause.
-    const native=async action=>{
+    const native=async (action,evidence)=>{
       lastStep='native-'+action;
-      const value=await api.native(action);
+      const value=await api.native(action,evidence);
       if(value&&typeof value.error==='string')fail(closed.test(value.error)?value.error:'native-failed');
+      if(action==='answer-lead-evidence')need(value?.written===true,'answer-evidence-write');
       return value;
     };
     async function login() {
@@ -210,9 +246,24 @@
         if(!other||sameSource(r,id)||context.some(r=>r.id===other))continue;
         need(context.length<32,'answer-context-limit');
         const doc=await read(other);
-        if(typeof doc?.text==='string')context.push({id:other,text:doc.text});
+        if(typeof doc?.text==='string')context.push({id:other,text:doc.text,
+          synthetic:other===syntheticInvoiceId||sandboxSource(other),...(other===syntheticInvoiceId?{onlyMinor:73129}:{})});
       }
       return {...record,context};
+    }
+    async function observedAnswer(kind,question,id,expected,record) {
+      let body=null,proof=null,issue=null,records=record;
+      try {
+        body=await request('/api/rag/think',{q:question});
+        records=await answerRecords(body,id,record);
+        proof=answerCheck(body,id,expected,records);
+      } catch(error) {issue=error;}
+      // Diagnostic I/O must never mask a reached answer-quality failure.
+      // Still require an acknowledged write for an otherwise passing stage.
+      try {await native('answer-lead-evidence',answerLeadEvidence(kind,body,id,expected,records));}
+      catch(error) {if(!issue)issue=error;}
+      if(issue)throw issue;
+      return proof;
     }
     async function poll(fn,code,minutes) {
       const deadline=now()+minutes*60*1000;
@@ -236,7 +287,8 @@
     }
     // A payee that reads as a payment question would hand the question to the money tools instead of the document reader.
     const moneyWording=/\b(?:pay\w*|paid|spen[dt]\w*|ow(?:e|ed|ing)|due|unpaid|refund\w*|tax\w*|i|we|did|has|have|had|is|are|was|were|and|or|but|if|when)\b|["'?!;,]/i;
-    let bankDocumentSeen=false;
+    let bankDocumentSeen=false,sandboxAccounts=[],syntheticInvoiceId=null;
+    const sandboxSource=id=>typeof id==='string'&&sandboxAccounts.some(ref=>id.startsWith('bank_activity:'+ref+':')&&/^\d{4}-\d{2}$/.test(id.slice(('bank_activity:'+ref+':').length)));
     async function bankRecord() {
       for(const query of ['bank activity Sandbox','bank activity latest settled transactions']) {
         const listed=await find(query);
@@ -248,7 +300,8 @@
           const rows=(typeof doc?.text==='string'?doc.text:'').split('\n').filter(s=>/^\|\s*\d{4}-\d{2}-\d{2}\s*\|/.test(s)&&
             [...s.matchAll(/USD\s*(-?[\d,]+\.\d{2})/g)].length===1);
           const row=rows.find(s=>!moneyWording.test(s.split('|')[2]||''))||rows[0];
-          if(row)return {id:r.id,text:doc.text,row,minor:amount(/USD\s*(-?[\d,]+\.\d{2})/.exec(row)[1])};
+          if(row)return {id:r.id,text:doc.text,row,minor:amount(/USD\s*(-?[\d,]+\.\d{2})/.exec(row)[1]),
+            synthetic:sandboxSource(r.id)};
         }
       }
       return null;
@@ -267,6 +320,7 @@
       sandbox.public_token=null;
       // The account list answers 503 until the first background sync has inventoried the new connection.
       const accounts=await poll(async()=>{const a=await request('/api/bank-feed/accounts');return a.accounts?.length?a:null;},'bank-accounts-timeout',10);
+      sandboxAccounts=accounts.accounts.map(a=>a.account_ref).filter(ref=>typeof ref==='string'&&ref.length>0);
       let entities=await request('/api/fin/snapshot',{sections:['entities']});
       need(Array.isArray(entities.entities),'bank-owner-list');
       if(entities.entities.length===0) {
@@ -316,11 +370,11 @@
         await native('daily-run');
         const found=await poll(()=>locate(marker.marker),'folder-search-timeout',25);
         need(found.doc.text.includes('USD 731.29'),'folder-content');
+        syntheticInvoiceId=found.id;
         receipt.folder={status:'PASS',watched:true,droppedAfterSchedule:true,searchable:true,refreshTrigger:'brain-daily-run'};stage='documentAnswer';
         await answerStage('documentAnswer',async()=>{
-          const documentAnswer=await request('/api/rag/think',{q:'What is the invoice amount in '+marker.marker+'?'});
-          return answerCheck(documentAnswer,found.id,73129,await answerRecords(documentAnswer,found.id,
-            {text:found.doc.text,clause:'Invoice amount: USD 731.29.'}));
+          const record={text:found.doc.text,clause:'Invoice amount: USD 731.29.',synthetic:true,onlyMinor:73129};
+          return observedAnswer('document','What is the invoice amount in '+marker.marker+'?',found.id,73129,record);
         });stage='moneyAnswer';
         await answerStage('moneyAnswer',async()=>{
           // The bank activity record is written and indexed after the sync, so it is awaited rather than read once.
@@ -328,8 +382,7 @@
           need(record.minor!==null,'bank-figure-ambiguous');
           // Preserve the Worker's record-question form without supplying the figure being tested.
           const questionRow=record.row.replace(/USD\s*(-?[\d,]+\.\d{2})/,'[amount to verify]');
-          const moneyAnswer=await request('/api/rag/think',{q:'What amount does the bank activity record list for this one Sandbox row: '+questionRow+'? Quote this one row only, not a sum.'});
-          return answerCheck(moneyAnswer,record.id,record.minor,await answerRecords(moneyAnswer,record.id,record));
+          return observedAnswer('money','What amount does the bank activity record list for this one Sandbox row: '+questionRow+'? Quote this one row only, not a sum.',record.id,record.minor,record);
         });
         receipt.pass=receipt.documentAnswer.status==='PASS'&&receipt.moneyAnswer.status==='PASS';
       } catch(error) {
@@ -339,5 +392,5 @@
     }
     return {run,oauth};
   }
-  if(typeof module==='object')module.exports={create,answerCheck,answerFigureReceipt,dailyCheck,parts};else global.SetupTestOwner={create};
+  if(typeof module==='object')module.exports={create,answerCheck,answerFigureReceipt,answerLeadEvidence,dailyCheck,parts};else global.SetupTestOwner={create};
 })(globalThis);

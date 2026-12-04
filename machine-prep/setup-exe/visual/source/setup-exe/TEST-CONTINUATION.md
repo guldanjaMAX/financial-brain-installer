@@ -80,6 +80,23 @@ The fleet runner must select this journey receipt contract instead of interpreti
 first-answer-only `matched: false` receipt. It must keep captures/logging paused while secret fields
 are present, scrub the child environment on teardown and preserve its usual one-shot cleanup.
 
+The TEST native action `answer-lead-evidence` writes two independent, bounded sidecars next to
+the protected result file: `<result-file>.answer-lead-document.json` and
+`<result-file>.answer-lead-money.json`. Collect those exact sibling paths into the existing fleet
+ZIP. They are outside the watched ingest folder and are never fields of the journey receipt.
+The collector is external to this repository; updating this host action alone does not prove
+that a fleet ZIP contains them. Retain the files for failed answer stages too.
+
+Each sidecar contains the closed route (`document`, `ledger`, `bank_handoff`, or `unknown`),
+a redacted projection of the first substantive line, and at most 128 section/minor-unit/origin
+entries. `target` identifies the requested synthetic record, not proof of the requested field.
+`synthetic-context` requires an independently fetched quotation bound either to this run's
+native marker document or to the current fresh Sandbox account's generated bank activity ID.
+Unknown-origin values are null with origin `unverified`; source titles and arbitrary prose are
+always redacted. No question, identifier, raw answer or internal assessment is stored.
+An HTTP answer failure records `[unavailable]`. A failed diagnostic write cannot replace an
+already reached answer-quality failure; an otherwise passing stage requires a successful write.
+
 ## Checks
 
 `visual/tests/testcont1203.test.cjs` runs without endpoints, credential stores or a browser. It loads
