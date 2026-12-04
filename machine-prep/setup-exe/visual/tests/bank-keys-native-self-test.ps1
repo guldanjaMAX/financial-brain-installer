@@ -94,7 +94,7 @@ using System.Threading.Tasks;
 public sealed class BankSaveNativeProbe {
     string root="unused",bankScreenOperation="fixture-operation";
     Uri finishAddress=new Uri("https://brain.example.invalid/");
-    bool bankSaving,IsDisposed,recovering;
+    bool bankSaving,IsDisposed=false,recovering=false;
     CancellationTokenSource closed=new CancellationTokenSource();
     Task engineCycle=Task.FromResult(true);
     int results;
@@ -137,7 +137,11 @@ public sealed class BankSaveNativeProbe {
 }
 '@
 $method=$hostSource.Substring($start,$end-$start).Replace('SetupBankKeys.Run','BankRunFake.Run')
-Add-Type -TypeDefinition $harness.Replace('/* ACTUAL_SAVE */',$method)
-$saveCount=[BankSaveNativeProbe]::Run()
+# PowerShell 5.1 Add-Type registers compiler-generated anonymous types by name.
+# Load this separate fixture directly so its types cannot collide with BankNativeProbe's.
+$saveAssembly=Join-Path $Output 'bank-save-native.dll'
+Add-Type -TypeDefinition $harness.Replace('/* ACTUAL_SAVE */',$method) -OutputAssembly $saveAssembly
+$saveProbe=[Reflection.Assembly]::Load([IO.File]::ReadAllBytes($saveAssembly)).GetType('BankSaveNativeProbe',$true)
+$saveCount=$saveProbe::Run()
 if($saveCount -ne 4){throw 'BANK_NATIVE_SAVE_COUNT'}
 Write-Host ('PASS '+$saveCount+'/'+$saveCount+' actual native save admission/cleanup decisions; no process or browser')
