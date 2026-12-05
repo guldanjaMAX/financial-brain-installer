@@ -136,10 +136,10 @@ test('argument parsing rejects unknown, duplicate and unpaired comparison option
 });
 test('export plan covers exact bounded money reads without credential columns', () => {
   const queries = exportQueries('primary');
-  assert.equal(Object.keys(queries).length, 13);
+  assert.equal(Object.keys(queries).length, 17);
   assert.ok(Object.hasOwn(queries, 'fin_account_kind_reviews.sql'));
-  assert.match(queries['simplefin_account_assignments.sql'], /^SELECT tenant_id,item_ref,account_ref FROM/);
-  assert.match(queries['simplefin_sync_windows.sql'], /^SELECT tenant_id,item_ref,state,revision,staging_revision,errlist_json FROM/);
+  assert.match(queries['simplefin_account_assignments.sql'], /^SELECT tenant_id,item_ref,account_ref,connection_id FROM/);
+  assert.match(queries['simplefin_sync_windows.sql'], /^SELECT tenant_id,item_ref,state,revision,staging_revision,errlist_json,window_start,window_end FROM/);
   for (const sql of Object.values(queries)) {
     assert.match(sql, /LIMIT 10001/);
     assert.doesNotMatch(sql, /access_ciphertext|access_iv|cursor|chunks|vectors|INSERT|UPDATE|DELETE/i);
@@ -172,7 +172,7 @@ test('in-memory worker executes three real paths without a disk output exception
   } });
   assert.equal(child.status, 0, child.stderr);
   const run = JSON.parse(child.output[3]);
-  assert.equal(run.invalid, 0);
+  assert.equal(run.invalid, 0, JSON.stringify(run.observations.map(o => o.fatal)));
   assert.equal(run.complete, 3);
   assert.equal(run.observations[0].body.ledger.expense_total_minor, 14690);
   assert.equal(run.observations[1].body.ledger.accounts[0].current_minor, 76543);
@@ -345,21 +345,33 @@ test('private replay requires versioned SimpleFIN evidence with real refusal and
   const f = await fixture(), r = request(f);
   Object.assign(r.tables.fin_accounts[0], { feed_mode: 'live', source_feed: 'bank-feed:synthetic-item', external_ref: 'synthetic-account' });
   Object.assign(r.tables.fin_account_coverage[0], { provenance: 'feed', source_feed: 'bank-feed:synthetic-item' });
-  r.tables.simplefin_account_assignments = [{ tenant_id: 'primary', item_ref: 'synthetic-item', account_ref: 'synthetic-account' }];
+  r.tables.simplefin_account_assignments = [{ tenant_id: 'primary', item_ref: 'synthetic-item', account_ref: 'synthetic-account', connection_id: 'synthetic-connection' }];
   const { SIMPLEFIN_POSTED_HISTORY_REVISION } = await import('../worker/src/lib/bank-feed-profiles.js');
   const proof = { tenant_id: 'primary', item_ref: 'synthetic-item', state: 'promoted',
-    revision: `${SIMPLEFIN_POSTED_HISTORY_REVISION}fixture`, staging_revision: `${SIMPLEFIN_POSTED_HISTORY_REVISION}fixture`, errlist_json: '[]' };
+    revision: `${SIMPLEFIN_POSTED_HISTORY_REVISION}fixture`, staging_revision: `${SIMPLEFIN_POSTED_HISTORY_REVISION}fixture`, errlist_json: '[]',
+    window_start:'2026-09-01',window_end:'2026-10-31' };
+  r.tables.simplefin_account_windows = [{tenant_id:'primary',item_ref:'synthetic-item',account_ref:'synthetic-account',
+    window_start:proof.window_start,window_end:proof.window_end,revision:proof.revision,complete:1,recorded_at:r.meta.now_utc}];
+  r.tables.simplefin_coverage_reviews = [{tenant_id:'primary',account_ref:'synthetic-account',covered_from:proof.window_start,covered_to:proof.window_end,
+    identity_json:JSON.stringify([1,'cash','owner','USD','synthetic-account','bank-feed:synthetic-item',null]),
+    transactions_json:JSON.stringify(r.tables.fin_transactions.filter(t=>t.posted_on<=proof.window_end).map(t=>
+      [t.id,t.txn_uid,t.posted_on,t.amount_minor,t.direction,null,'USD',t.description,t.payee,t.pending,t.basis_state,null,null])),
+    plan_hash:'synthetic-independent-comparison',reviewed_at:r.meta.now_utc,revoked_at:null}];
   for (const fault of [{ revision: 'legacy', staging_revision: 'legacy' }, { state: 'staged' }, { staging_revision: 'racing' }, { errlist_json: '["gap"]' }]) {
     r.tables.simplefin_sync_windows = [proof];
     const green = f.api.runPrivateArm(ROOT, r).observations[0];
     assert.equal(green.execution_status, 'complete');
-    assert.ok(green.body.ledger?.expense_total_minor > 0, 'versioned source reaches the real expense decision');
+    assert.equal(green.body.ledger?.expense_total_minor, 14690, 'independent source proof reaches the real expense decision');
+    assert.equal(green.trace.sql[0].rows[0].gross_history_review_required, 0, 'green history proof is independently bound');
     r.tables.simplefin_sync_windows = [{ ...proof, ...fault }];
     const refused = f.api.runPrivateArm(ROOT, r).observations[0];
     assert.equal(refused.execution_status, 'complete');
-    assert.equal(refused.body.answer, null);
+    assert.equal(refused.body.ledger.expense_total_minor, 14690, 'qualified observed rows retain the exact amount');
+    assert.match(refused.body.answer, /observed amount|partial view/i);
+    assert.match(refused.body.answer, /Complete gross history is unverified/);
     assert.equal(refused.trace.sql[0].row_count, 1, 'invalid evidence reaches the same nonempty inventory');
     assert.equal(refused.trace.sql[0].rows[0].coverage_review_required, 1);
+    assert.equal(refused.trace.sql[0].rows[0].gross_history_review_required, 1);
   }
 });
 
@@ -396,11 +408,11 @@ for (const [label, snippet, expected] of [
     assert.ok(o.trace.sql.some(call => call.kind === 'inventory' && call.row_count > 0), 'actual ledger path also ran');
   }
 });
-test('offline export plan names exactly twelve reviewed tables and no credential projection', async () => {
+test('offline export plan names exactly sixteen reviewed tables and no credential projection', async () => {
   const f = await fixture(), out = join(outputRoot(), 'plan');
   const child = cli(['--export-plan', out, '--tenant', 'primary']);
   assert.equal(child.status, 0, child.stderr);
-  assert.equal(readdirSync(out).filter(name => name.endsWith('.sql')).length, 13);
+  assert.equal(readdirSync(out).filter(name => name.endsWith('.sql')).length, 17);
   for (const table of f.api.TABLES) {
     const sql = readFileSync(join(out, `${table.name}.sql`), 'utf8');
     assert.match(sql, new RegExp(`FROM ${table.name} WHERE tenant_id='primary'`));
