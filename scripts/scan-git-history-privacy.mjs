@@ -602,7 +602,26 @@ export function evaluateStrictRelease(report, dispositions, { allowStaleDisposit
     approved.add(key);
   }
 
+  // Founder-approved privacy exceptions (12-04): each names ONE exact blob and ONE
+  // privacy category. Any other privacy finding, or the same category in another
+  // blob, still blocks. Only for history that cannot be rewritten without
+  // force-pushing public refs and a published release tag.
+  const approvedPrivacy = new Set();
+  const privacyExceptions = dispositions.approved_privacy_exceptions ?? [];
+  if (!Array.isArray(privacyExceptions)) throw new Error("privacy exception list must be an array");
+  for (const entry of privacyExceptions) {
+    if (!entry || !/^[0-9a-f]{40,64}$/.test(entry.object_id) || typeof entry.category !== "string" ||
+        typeof entry.approved_by !== "string" || !entry.approved_by ||
+        typeof entry.reason !== "string" || !entry.reason) {
+      throw new Error("privacy exception list contains a malformed entry");
+    }
+    const key = `${entry.object_id}:${entry.category}`;
+    if (approvedPrivacy.has(key)) throw new Error("privacy exception list contains a duplicate entry");
+    approvedPrivacy.add(key);
+  }
+
   const observedCandidates = new Set();
+  const observedPrivacy = new Set();
   const blockingObjects = new Set();
   for (const finding of report.finding_objects) {
     for (const classification of finding.classifications) {
@@ -610,18 +629,25 @@ export function evaluateStrictRelease(report, dispositions, { allowStaleDisposit
         const key = `${finding.object_id}:${classification.category}`;
         observedCandidates.add(key);
         if (!approved.has(key)) blockingObjects.add(finding.object_id);
+      } else if (classification.kind === "privacy" &&
+          approvedPrivacy.has(`${finding.object_id}:${classification.category}`)) {
+        observedPrivacy.add(`${finding.object_id}:${classification.category}`);
       } else {
-        // Ordinary privacy and known-revoked credentials are never allowlisted
-        // for a clean public release.
+        // Other privacy findings and known-revoked credentials are never
+        // allowlisted for a clean public release.
         blockingObjects.add(finding.object_id);
       }
     }
   }
-  const staleDispositions = [...approved].filter((key) => !observedCandidates.has(key));
+  const staleDispositions = [
+    ...[...approved].filter((key) => !observedCandidates.has(key)),
+    ...[...approvedPrivacy].filter((key) => !observedPrivacy.has(key)),
+  ];
   return {
     passes: blockingObjects.size === 0 && (allowStaleDispositions || staleDispositions.length === 0),
     blocking_object_count: blockingObjects.size,
     approved_candidate_count: approved.size,
+    approved_privacy_exception_count: approvedPrivacy.size,
     stale_disposition_count: staleDispositions.length,
     stale_dispositions_tolerated: allowStaleDispositions && staleDispositions.length > 0,
   };
