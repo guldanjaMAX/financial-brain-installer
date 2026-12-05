@@ -162,3 +162,28 @@ test('LEADWALL: moved readings reject truncated money, invalid citations and imp
       'The cited statements are record evidence; present status and completeness remain unverified.')};
   assert.ok(answerResponseContractDiagnostic(forged),'an attributed moved reading can never be presented at High');
 });
+
+test('bounded quotes may end at ordinary words while every monetary token stays whole', () => {
+  const payload = payloadFor([row(1, 'Archive item 12-1.'), row(2, 'A separate readable record.')], 'What does the archive say?');
+  const bounded = withProse(payload, prose => prose.replace(JSON.stringify('Archive item 12-1.'), JSON.stringify('Archive item')));
+  assert.notEqual(bounded.answer, payload.answer, 'the bounded source quote was reached');
+  assert.equal(answerResponseContractDiagnostic(bounded), null, 'item does not contain an embedded currency code');
+  for (const source of ['Invoice amount: USD -12,345.67 million.', 'Invoice amount: $12,345.67 million.']) {
+    const money = payloadFor([row(1, source), row(2, 'A separate readable record.')], 'What does the archive say?');
+    assert.equal(answerResponseContractDiagnostic(money), null, 'complete monetary source is the green peer');
+    for (const cut of [source.indexOf('67') + 1, source.indexOf(' million'), source.indexOf('million') + 3]) {
+      const altered = withProse(money, prose => prose.replace(JSON.stringify(source), JSON.stringify(source.slice(0, cut))));
+      assert.notEqual(altered.answer, money.answer, 'the monetary-token mutation was reached');
+      assert.equal(answerResponseContractDiagnostic(altered),
+        "the Worker's provisional document answer was not bound to its source text",
+        'the reached source-binding decision rejects a cut within a decimal or multiplier');
+    }
+    for (const start of new Set([source.indexOf('12'), source.indexOf('-')].filter(at => at >= 0))) {
+      const altered = withProse(money, prose => prose.replace(JSON.stringify(source), JSON.stringify(source.slice(start))));
+      assert.notEqual(altered.answer, money.answer, 'the currency/sign mutation was reached');
+      assert.equal(answerResponseContractDiagnostic(altered),
+        "the Worker's provisional document answer was not bound to its source text",
+        'currency and sign cannot be dropped from a source figure');
+    }
+  }
+});
