@@ -251,6 +251,10 @@
       "destination": "machine-prep/setup-exe/visual/tests/engine-visual-self-test.ps1"
     },
     {
+      "source": "machine-prep/setup-exe/visual/tests/bundle-retry-native-self-test.ps1",
+      "destination": "machine-prep/setup-exe/visual/tests/bundle-retry-native-self-test.ps1"
+    },
+    {
       "source": "machine-prep/setup-exe/visual/tests/fallback-self-test.ps1",
       "destination": "machine-prep/setup-exe/visual/tests/fallback-self-test.ps1"
     },

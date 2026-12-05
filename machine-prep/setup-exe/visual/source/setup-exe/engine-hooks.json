@@ -150,17 +150,24 @@
           "count": 1
         },
         {
-          "id": "storage-run-create",
+          "id": "atomic-run-publication",
           "kind": "forward",
-          "anchor": "        New-Item -ItemType Directory -Path $script:Run | Out-Null",
-          "code": "    try {\n        New-Item -ItemType Directory -Path $script:Run | Out-Null\n    } catch { Stop-VisualWriteFailure $script:Run $_; throw }",
+          "anchor": "        New-Item -ItemType Directory -Path $script:Run | Out-Null\n        [IO.File]::WriteAllText((Join-Path $script:Run 'SETUP-OWNED.txt'),'Financial Brain Setup 0.4.36',[Text.UTF8Encoding]::new($false))\n        $null=New-Item -ItemType Directory -Path (Join-Path $script:Run 'kit')\n        foreach ($name in (@($script:Payload) + @('SHA256SUMS'))) {\n            $destination=Join-Path $script:Run $name\n            if ($name -ceq 'google-desktop-client.json') { $destination=Join-Path $script:Run 'kit\\google-desktop-client.json' }\n            Copy-Item -LiteralPath (Join-Path $source $name) -Destination $destination\n        }\n        Test-ClientFiles $script:Run -AllowRunFiles",
+          "code": "        Publish-VisualRun $script:Run $source $script:Payload",
           "count": 1
         },
         {
-          "id": "storage-owned-marker",
+          "id": "runtime-atomic-extract",
           "kind": "forward",
-          "anchor": "        [IO.File]::WriteAllText((Join-Path $script:Run 'SETUP-OWNED.txt'),'Financial Brain Setup 0.4.36',[Text.UTF8Encoding]::new($false))",
-          "code": "    try {\n        [IO.File]::WriteAllText((Join-Path $script:Run 'SETUP-OWNED.txt'),'Financial Brain Setup 0.4.36',[Text.UTF8Encoding]::new($false))\n    } catch { Stop-VisualWriteFailure $script:Run $_; throw }",
+          "anchor": "    if (Test-Path -LiteralPath (Join-Path $script:Run 'package')) {\n        if (-not $resume) { throw 'PACKAGE_EXISTS' }\n        Test-ExpandedPackage $tar $archive $script:Run\n    } else {\n        & $tar -xf $archive -C $script:Run\n        if ($LASTEXITCODE -ne 0) { $script:NativeExit = $LASTEXITCODE; throw 'EXTRACTION_FAILED' }\n    }",
+          "code": "    Install-VisualRuntimePackage $tar $archive $script:Run $resume",
+          "count": 1
+        },
+        {
+          "id": "runtime-canonical-verify-root",
+          "kind": "forward",
+          "anchor": "    $null=New-Item -ItemType Directory -Path $check\n    & $Tar -xf $Archive -C $check",
+          "code": "    # FileInfo.FullName expands short TEMP names before the relative path is sliced.\n    $check=(New-Item -ItemType Directory -Path $check).FullName\n    & $Tar -xf $Archive -C $check",
           "count": 1
         },
         {

@@ -13,6 +13,85 @@ function Stop-VisualWriteFailure([string]$Folder,[Management.Automation.ErrorRec
     $diagnostic=[SetupStorage]::WriteDiagnostic($script:VisualDiagnosticStage,$Folder,$env:BRAIN_SETUP_EXE,$Failure.Exception)
     if ($diagnostic) { Write-Host $diagnostic; throw 'VISUAL_STORAGE_STOP' }
 }
+function New-VisualRunStagingDirectory([string]$Folder) {
+    $parent=Assert-LocalPath ([IO.Path]::GetDirectoryName($Folder))
+    $null=[IO.Directory]::CreateDirectory($parent)
+    # Use the same volume for the rename. A killed engine leaves only its private staging directory.
+    $stage=Assert-LocalPath (Join-Path $parent ('stage-'+[Guid]::NewGuid().ToString('N')))
+    return (New-Item -ItemType Directory -Path $stage).FullName
+}
+function Publish-VisualRun([string]$Folder,[string]$Source,[string[]]$Payload) {
+    try {
+        $stage=New-VisualRunStagingDirectory $Folder
+        [IO.File]::WriteAllText((Join-Path $stage 'SETUP-OWNED.txt'),'Financial Brain Setup 0.4.36')
+        [IO.File]::WriteAllText((Join-Path $stage 'SETUP-ATOMIC-RUNTIME.txt'),'1')
+        $null=New-Item -ItemType Directory -Path (Join-Path $stage 'kit')
+        foreach ($name in ($Payload + 'SHA256SUMS')) {
+            $destination=Join-Path $stage $name
+            if ($name -ceq 'google-desktop-client.json') { $destination=Join-Path $stage 'kit\google-desktop-client.json' }
+            Copy-Item -LiteralPath (Join-Path $Source $name) -Destination $destination
+        }
+        Test-ClientFiles $stage -AllowRunFiles
+        [IO.Directory]::Move($stage,$Folder)
+    } catch { Stop-VisualWriteFailure $Folder $_; throw }
+}
+function Assert-VisualPartialPackage([string]$Package,[string]$Expected) {
+    # Old Setup extracted in place. Salvage only an unprepared tree whose existing
+    # bytes match the archive, including a prefix left by an interrupted write.
+    $pending=[Collections.Generic.Stack[string]]::new()
+    $pending.Push((Assert-LocalPath $Package))
+    $sha=[Security.Cryptography.SHA256]::Create()
+    try {
+        while ($pending.Count -gt 0) {
+            foreach ($entry in (Get-ChildItem -LiteralPath ($pending.Pop()) -Force)) {
+                $null=Assert-LocalPath $entry.FullName
+                $reference=Join-Path $Expected $entry.FullName.Substring($Package.Length+1)
+                if ($entry.PSIsContainer) {
+                    if (-not (Test-Path -LiteralPath $reference -PathType Container)) { throw 'CHECKSUM_MISMATCH' }
+                    $pending.Push($entry.FullName)
+                    continue
+                }
+                if (-not (Test-Path -LiteralPath $reference -PathType Leaf)) { throw 'CHECKSUM_MISMATCH' }
+                $expectedBytes=[IO.File]::ReadAllBytes($reference)
+                if ($entry.Length -gt $expectedBytes.Length) { throw 'CHECKSUM_MISMATCH' }
+                $actualBytes=[IO.File]::ReadAllBytes($entry.FullName)
+                if ($actualBytes.Length -gt $expectedBytes.Length -or
+                    [Convert]::ToBase64String($sha.ComputeHash($actualBytes)) -cne
+                    [Convert]::ToBase64String($sha.ComputeHash($expectedBytes,0,$actualBytes.Length))) { throw 'CHECKSUM_MISMATCH' }
+            }
+        }
+    } finally { $sha.Dispose() }
+}
+function Install-VisualRuntimePackage([string]$Tar,[string]$Archive,[string]$Folder,$Resume) {
+    $package=Assert-LocalPath (Join-Path $Folder 'package')
+    $legacyPartial=$false
+    if (Test-Path -LiteralPath $package) {
+        if (-not $Resume) { throw 'PACKAGE_EXISTS' }
+        try { Test-ExpandedPackage $Tar $Archive $Folder; return }
+        catch {
+            $marker=Join-Path $Folder 'SETUP-ATOMIC-RUNTIME.txt'
+            if ($Resume.PrepareAt -cne 'archive' -or (Test-Path -LiteralPath $marker) -or
+                -not (Test-Path -LiteralPath $package -PathType Container) -or
+                $_.Exception.Message -cnotin @('PACKAGE_INCOMPLETE','CHECKSUM_MISMATCH')) { throw }
+            $legacyPartial=$true
+        }
+    }
+    $stage=New-VisualRunStagingDirectory $Folder
+    & $Tar -xf $Archive -C $stage
+    if ($LASTEXITCODE -ne 0) { $script:NativeExit=$LASTEXITCODE; throw 'EXTRACTION_FAILED' }
+    $fresh=Assert-LocalPath (Join-Path $stage 'package')
+    if ($legacyPartial) {
+        Assert-VisualPartialPackage $package $fresh
+        [IO.Directory]::Move($package,(Join-Path $stage 'previous-package'))
+    }
+    [IO.Directory]::Move($fresh,$package)
+    if (-not $legacyPartial) {
+        # A lock on the empty staging directory must not undo successful publication.
+        try { [IO.Directory]::Delete($stage) }
+        catch [IO.IOException] { }
+        catch [UnauthorizedAccessException] { }
+    }
+}
 function Write-VisualEngineFailure([Management.Automation.ErrorRecord]$Failure) {
     try {
         $file='unknown'; $line=0

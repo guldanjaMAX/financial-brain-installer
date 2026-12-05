@@ -90,8 +90,11 @@ test('real launcher and engine boundaries check space before starting helpers',(
   assert.ok(observer.includes('[SetupStorage]::WriteDiagnostic($script:VisualDiagnosticStage,$Folder,$env:BRAIN_SETUP_EXE,$Failure.Exception)'));
   const hooks=JSON.parse(read('source/setup-exe/engine-hooks.json')).files;
   const storage=Object.values(hooks).flatMap(spec=>spec.hooks).filter(h=>h.id.startsWith('storage-'));
-  assert.equal(storage.length,7,'all exact write sites present');
+  assert.equal(storage.length,5,'all exact engine write sites present');
   for(const hook of storage) assert.ok(hook.code.includes('catch { Stop-VisualWriteFailure'));
+  const publish=observer.slice(observer.indexOf('function Publish-VisualRun('),observer.indexOf('function Assert-VisualPartialPackage('));
+  assert.ok(publish.includes('catch { Stop-VisualWriteFailure $Folder $_; throw }'));
+  assert.ok(hooks['start.ps1'].hooks.some(hook => hook.code.includes('Publish-VisualRun $script:Run $source $script:Payload')));
   const native=read('tests/engine-visual-self-test.ps1');
   assert.ok(native.includes("'tests/storage-stops-native-self-test.ps1'"));
   assert.match(native, /Assert-GateResult \(\$LASTEXITCODE -eq 0\) 'STORAGE_STOPS_SUITE_FAILED'/);
