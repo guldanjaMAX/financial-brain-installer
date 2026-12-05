@@ -204,7 +204,7 @@ test("executable connect renders timeout recovery; regression mutation is red an
       if (url.endsWith("/connectors/google-auth.mjs")) {
         source = 'import { appendFileSync as recordFixtureDecision } from "node:fs";\n' + source;
         const inject = (name, code) => {
-          const pattern = new RegExp('export (?:async )?function ' + name + '\\([^\\n]*\\{\\r?\\n');
+          const pattern = new RegExp('export (?:async )?function ' + name + '\\([\\s\\S]*?\\)\\s*\\{\\r?\\n');
           if (!pattern.test(source)) throw new Error("fixture injection point missing");
           source = source.replace(pattern, (header) => header + code + '\n');
         };
