@@ -105,17 +105,22 @@ const expectedBrainCliPrefix = process.platform === "win32"
 // Native receipt protection and the full cutover grace have dedicated tests.
 // Simulated upgrades must not pay for PowerShell startup on Windows runners.
 const bookmarkWriter = createUpgradeBookmarkWriter();
-const cmdUpgrade = (manifestPath, options = {}) => cmdUpgradeWithRealQuiescence(
-  manifestPath,
-  {
-    saveUpgradeBookmark: bookmarkWriter.saveUpgradeBookmark,
-    waitForVectorDrainQuiescence: async () => {},
-    cmdBootstrap: async () => bootstrapCompletion(),
-    cmdDrain: async () => {},
-    readUpdateBacklog: async () => ({ pending: 0 }),
-    ...options,
-  },
-);
+const cmdUpgrade = async (manifestPath, options = {}) => {
+  // Independent upgrade scenarios must never inherit a populated-corpus witness
+  // from another synthetic database that happens to use the same fixture id.
+  const home = realpathSync.native(mkdtempSync(join(tmpdir(), "upgrade-corpus-")));
+  try {
+    return await cmdUpgradeWithRealQuiescence(manifestPath, {
+      saveUpgradeBookmark: bookmarkWriter.saveUpgradeBookmark,
+      waitForVectorDrainQuiescence: async () => {},
+      cmdBootstrap: async () => bootstrapCompletion(),
+      cmdDrain: async () => {},
+      readUpdateBacklog: async () => ({ pending: 0 }),
+      corpusGuardOptions: { home, directory: join(home, "corpus-history"), windowsAcl() {}, macAcl() {} },
+      ...options,
+    });
+  } finally { rmSync(home, { recursive: true, force: true }); }
+};
 
 let fail = 0, ran = 0;
 const check = (n, c, d = "") => { ran++; console.log((c ? "PASS  " : "FAIL  ") + n + (c ? "" : "  " + String(d).slice(0, 200))); if (!c) fail++; };

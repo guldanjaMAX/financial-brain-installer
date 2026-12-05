@@ -101,19 +101,30 @@ const legacyReplacementLineageSql = `, lineage AS (
       AND (t.source_feed IN ('bank-feed:'||v.old_item_ref,'bank-feed:'||v.new_item_ref) OR EXISTS(
         SELECT 1 FROM plaid_replacement_bindings b WHERE b.tenant_id=v.tenant_id AND b.operation_ref=v.operation_ref AND b.account_slug=t.account_slug))))
 )`;
-const replacementEffectsSql = `, effects AS (
-  SELECT 'saved' AS phase,posted_on AS date,currency,direction,amount_minor AS amount
-  FROM lineage WHERE account_slug=a.account_slug
-  UNION ALL SELECT 'incoming',json_extract(v.payload_json,'$.date'),json_extract(v.payload_json,'$.currency'),
-    json_extract(v.payload_json,'$.direction'),json_extract(v.payload_json,'$.amount') FROM pending_events v
-  WHERE json_extract(v.payload_json,'$.operation')<>'removed' AND (
-    EXISTS(SELECT 1 FROM plaid_replacement_bindings b WHERE b.tenant_id=v.tenant_id AND b.operation_ref=v.operation_ref
-      AND b.account_slug=a.account_slug AND b.new_provider_id=v.provider_account_id)
-    OR NOT EXISTS(SELECT 1 FROM plaid_replacement_bindings b WHERE b.tenant_id=v.tenant_id AND b.operation_ref=v.operation_ref))
-  UNION ALL SELECT 'unknown',NULL,NULL,NULL,NULL FROM pending_events v
-  WHERE (json_extract(v.payload_json,'$.operation') IN ('modified','removed') OR json_extract(v.payload_json,'$.pending_id') IS NOT NULL
-    OR EXISTS(SELECT 1 FROM plaid_replacement_aliases l WHERE l.tenant_id=v.tenant_id AND l.operation_ref=v.operation_ref AND l.provider_id=v.provider_id))
-    AND NOT EXISTS(SELECT 1 FROM lineage l WHERE l.operation_ref=v.operation_ref AND l.revision=v.revision AND l.event_index=v.event_index)
+// One lineage join projects every saved candidate and at most one incoming or
+// unresolved row per event. Repeating lineage expands its recursive CTEs.
+const replacementEffectsSql = `, event_lineage AS (
+  SELECT v.*,l.account_slug AS saved_slug,l.posted_on AS saved_date,l.currency AS saved_currency,
+    l.direction AS saved_direction,l.amount_minor AS saved_amount,l.event_index IS NOT NULL AS resolved,
+    row_number() OVER (PARTITION BY v.operation_ref,v.revision,v.event_index) AS event_row
+  FROM pending_events v LEFT JOIN lineage l
+    ON l.operation_ref=v.operation_ref AND l.revision=v.revision AND l.event_index=v.event_index
+), phases(phase) AS (VALUES ('saved'),('incoming'),('unknown')), effects AS (
+  SELECT phase,
+    CASE phase WHEN 'saved' THEN saved_date WHEN 'incoming' THEN json_extract(v.payload_json,'$.date') END AS date,
+    CASE phase WHEN 'saved' THEN saved_currency WHEN 'incoming' THEN json_extract(v.payload_json,'$.currency') END AS currency,
+    CASE phase WHEN 'saved' THEN saved_direction WHEN 'incoming' THEN json_extract(v.payload_json,'$.direction') END AS direction,
+    CASE phase WHEN 'saved' THEN saved_amount WHEN 'incoming' THEN json_extract(v.payload_json,'$.amount') END AS amount
+  FROM event_lineage v CROSS JOIN phases
+  WHERE (phase='saved' AND saved_slug=a.account_slug)
+    OR (phase='incoming' AND event_row=1 AND json_extract(v.payload_json,'$.operation')<>'removed' AND (
+      EXISTS(SELECT 1 FROM plaid_replacement_bindings b WHERE b.tenant_id=v.tenant_id AND b.operation_ref=v.operation_ref
+        AND b.account_slug=a.account_slug AND b.new_provider_id=v.provider_account_id)
+      OR NOT EXISTS(SELECT 1 FROM plaid_replacement_bindings b WHERE b.tenant_id=v.tenant_id AND b.operation_ref=v.operation_ref)))
+    OR (phase='unknown' AND NOT resolved AND (
+      json_extract(v.payload_json,'$.operation') IN ('modified','removed') OR json_extract(v.payload_json,'$.pending_id') IS NOT NULL
+      OR EXISTS(SELECT 1 FROM plaid_replacement_aliases l WHERE l.tenant_id=v.tenant_id AND l.operation_ref=v.operation_ref AND l.provider_id=v.provider_id)))
+  ORDER BY CASE phase WHEN 'saved' THEN 1 WHEN 'incoming' THEN 2 ELSE 3 END
 ) SELECT json_group_array(json_object('phase',phase,'date',date,'currency',currency,'direction',direction,'amount',amount)) FROM effects`;
 const legacyReplacementReviewValuesSql = pendingReplacementEventsSql+legacyReplacementLineageSql+replacementEffectsSql;
 
@@ -145,19 +156,18 @@ roots AS MATERIALIZED (
       AND i.item_ref IN (SELECT item_ref FROM retained_items WHERE tenant_id=v.tenant_id AND operation_ref=v.operation_ref)
       AND i.provider_id IN (v.provider_id,json_extract(v.payload_json,'$.pending_id')))
 ), forward AS (
-  SELECT DISTINCT origin_row_id,origin_row_id AS head_row_id FROM roots
-  UNION SELECT w.origin_row_id,l.successor_row_id FROM forward w JOIN retained_links l ON l.origin_row_id=w.head_row_id
-), root_heads AS MATERIALIZED (
-  SELECT w.origin_row_id,w.head_row_id FROM forward w
-  WHERE NOT EXISTS(SELECT 1 FROM retained_links l WHERE l.origin_row_id=w.head_row_id)
+  -- Event keys travel through both walks so the root query is expanded once.
+  SELECT operation_ref,revision,event_index,origin_row_id AS head_row_id FROM roots
+  UNION SELECT w.operation_ref,w.revision,w.event_index,l.successor_row_id
+  FROM forward w JOIN retained_links l ON l.origin_row_id=w.head_row_id
 ), history AS (
-  SELECT DISTINCT head_row_id,head_row_id AS row_id FROM root_heads
-  UNION SELECT b.head_row_id,l.origin_row_id FROM history b JOIN retained_links l ON l.successor_row_id=b.row_id
+  SELECT w.operation_ref,w.revision,w.event_index,w.head_row_id AS row_id FROM forward w
+  WHERE NOT EXISTS(SELECT 1 FROM retained_links l WHERE l.origin_row_id=w.head_row_id)
+  UNION SELECT b.operation_ref,b.revision,b.event_index,l.origin_row_id
+  FROM history b JOIN retained_links l ON l.successor_row_id=b.row_id
 ), lineage AS MATERIALIZED (
-  SELECT DISTINCT r.operation_ref,r.revision,r.event_index,t.account_slug,t.posted_on,t.currency,t.direction,t.amount_minor
-  FROM roots r JOIN root_heads h ON h.origin_row_id=r.origin_row_id
-  JOIN history ON history.head_row_id=h.head_row_id
-  JOIN main.fin_transactions t ON t.tenant_id=a.tenant_id AND t.id=history.row_id
+  SELECT DISTINCT h.operation_ref,h.revision,h.event_index,t.account_slug,t.posted_on,t.currency,t.direction,t.amount_minor
+  FROM history h JOIN main.fin_transactions t ON t.tenant_id=a.tenant_id AND t.id=h.row_id
 )`+replacementEffectsSql;
 
 export function moneyConfidenceSnapshotSql(replacementTables=false,occurrenceTables=replacementTables) {

@@ -802,7 +802,9 @@ await test("remote incomplete coverage retains newest metadata and unavailable s
   assert.equal(partial.results.length, 2);
   assert.deepEqual(partial.gaps, gaps);
   // 0.4.28 keeps readable candidates as attributed, likely statements with gaps.
-  assert.match(partial.note, /^Likely relevant:/);
+  assert.match(partial.note, /^The retrieved records provide dated statements below; which statement applies to this question remains unverified\./);
+  assert.match(partial.note, /\nLikely relevant: As of 2026-10-01 \(date unverified\)/);
+  assertOwnerEvidence(partial.note);
   const unavailable = await remoteCall({ status: "search_unavailable", results: [], gaps: [] }, "search");
   assert.deepEqual(Object.keys(unavailable).sort(), ["confidence", "confidence_text", "gaps", "note", "results"]);
   assert.equal(unavailable.confidence.band, "Low");

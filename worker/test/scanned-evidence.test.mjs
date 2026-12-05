@@ -81,7 +81,8 @@ const FIXED_NOW = Date.parse("2026-09-01T00:00:00.000Z");
 const ADMIN_KEY = `fixture-${"k".repeat(40)}`;
 const MCP_SERVER = fileURLToPath(new URL("../../components/brain-mcp.mjs", import.meta.url));
 
-// 0.4.28 candidates 5/6 changed record attribution and confidence copy; semantic guards remain below.
+// Refreshed pins retain the reviewed source, period, rate and original-document
+// qualifications. Source-span, authority, no-refusal and five-part guards remain.
 const digest = (text) => createHash("sha256").update(String(text), "utf8").digest("hex");
 
 // These tax snapshots retain the original evidence contract. Commits
@@ -707,7 +708,10 @@ test("native and partial ranked search responses are unchanged, byte for byte", 
 
   const partial = await unified({ rows: [contractRow("ocr_partial")] }, Q_SEARCH);
   assertNoScannedTrace(partial.text);
-  assert.equal(digest(partial.text), "6aa21f82790670cdf999a4da1c85409d092b90bb8c410212ffb46004d2888270", "partial /unified response bytes");
+  assertOwnerEvidence(partial.body.answer);
+  assert.match(partial.body.answer, /The signed or final current original, with later amendments checked through the answer date/);
+  assert.ok(partial.body.confidence.percent < 100);
+  assert.equal(digest(partial.text), "e8b5741d03604f78c331cdfb117efa6a9310dd77776ed68fbae89b042b78290d", "partial /unified response bytes");
 });
 
 /* ------------------------------------------ every surface that shows it */
@@ -967,10 +971,10 @@ const PINNED = Object.freeze({
   },
   markedUnified: "7f5294d3070b689c476d54c9f3a600fb947371871efebd56287b63b807d79ac1",
   markedGeneral: "8209b35b33b78e8f08ddcd90a9b083120b5ac1d821a5f6df5963215037ce5e6c",
-  markedGeneralMcpAsk: "d74342d52d33c9bb097f69a1eaf87247181ae628a2d7df9f4d5dc19e4003afbf",
-  markedGeneralCli: "6efe57421dafdba2e0bfbb4cfee19ae7fdc7f6647fdaffb6b4b1aa16374066d1",
+  markedGeneralMcpAsk: "80da37cff2ed4d1cfdec8129021f92c30261d5ff7960eb1865648cba576b7c29",
+  markedGeneralCli: "ba4d7d92b041c5f658313de687b343b43cd027d6e1b7a31007c47ca68d361bcb",
   scannedTaxModelRefusal: "16fb4ceadb752dd8bf5797a3203e0aaab23792f9744fd519e0264e242fa02fab",
-  markedTaxGateRefusal: "9e85b5ee396e6e630c71f817653396b3bf0dcd8be1151038757fbb00c2882c28",
+  markedTaxGateRefusal: "48252f59a57f48bd974d040bf7d50ae2e453c78981ecdfc2c22300f538013280",
   scannedTaxGateRefusal: "6183dbe16cb3a919b66e69f70879a2e2efd1c0d395b748353b58f536db2b39aa",
 });
 
@@ -1167,7 +1171,7 @@ test("a scanned filing whose cited chunk carries an unreadable mark keeps the me
   const modelRefusal = await think({ rows: [row], answer: REFUSAL }, Q_TAX);
   // 0.4.28 a rejected model draft still yields a source-bound owner reading before the disclosure pin.
   assertDocumentAnswer(modelRefusal.body, {provisional:true, empty:!modelRefusal.body.results?.length});
-  assertTaxResponseDigest(disclosureOf(modelRefusal.body), "6f6144d0b3711d988122ff65b28506f2b021831ecae9c15aba7c0832fd666917",
+  assertTaxResponseDigest(disclosureOf(modelRefusal.body), "5883ee1d0437847ae4cb3b4e97bd1e1e21ca4f3ad4819f768be5a1f34f32c533",
     "the model-refusal disclosure retains the reviewed wording");
 });
 

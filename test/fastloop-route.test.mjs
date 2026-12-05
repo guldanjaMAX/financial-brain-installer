@@ -1,4 +1,5 @@
 import { assertDocumentAnswer, assertLedgerAnswer } from '../worker/test/helpers/document-answer-contract.mjs';
+import { grossHistoryTapes } from '../eval/fast-loop/search-disclosure-tapes.mjs';
 import { decode } from '../eval/fast-loop/search-disclosure-tape-review.mjs';
 import nodeTest from 'node:test';
 import { knownLimitTests } from './helpers/known-limit-0428.mjs';
@@ -54,6 +55,7 @@ test('all twelve base cases execute through both actual paths and preserve ledge
     assert.equal(o.trace.ledger_entries.length, 1);
     assert.ok(o.trace.parsed_intents.length > 0);
     assert.equal(o.http_status, 200);
+  assert.ok(run.source_files['worker/src/lib/answer-selfcheck-reasons.mjs'], 'the real HTTP graph loads the shared pure module');
     assert.equal(o.trace.tasks, o.trace.drained_tasks);
     const peer = direct.observations.find(p => p.id === o.id);
     if (o.body.ledger) {
@@ -331,6 +333,7 @@ test('actual HTTP entry reaches owner ledger and preserves frozen response bytes
   assert.ok(o.trace.sql.length > 0);
   assert.equal(o.body.ledger.total_minor, 61000);
   assert.equal(o.http_status, 200);
+  assert.ok(run.source_files['worker/src/lib/answer-selfcheck-reasons.mjs'], 'the real HTTP graph loads the shared pure module');
   assert.equal(o.raw_body, replayRoute({ cases: [input], trace: false }).observations[0].raw_body);
 });
 
@@ -340,7 +343,7 @@ test('pending disclosure tapes keep a nonempty green peer and reject the untouch
   good(green);
   assert.equal(green.body.ledger.expense_total_minor, 61000);
   assert.ok(green.trace.rows_read.length > 0, 'real posted decision reached');
-  const stale = one({ cases: [control], fixtures: original });
+  const stale = one({ cases: [control], fixtures: grossHistoryTapes(original) });
   assert.equal(stale.execution_status, 'snapshot_miss');
   assert.ok(stale.trace.rows_read.length > 0, 'old stream reached posted facts before the additional pending read');
   assert.ok(stale.fatal.includes('SNAPSHOT_MISS'));

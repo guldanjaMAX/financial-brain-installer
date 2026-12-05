@@ -840,3 +840,26 @@ test("remote baseline refuses a rewritten reviewed branch", () => {
     rmSync(container, { recursive: true, force: true });
   }
 });
+
+test("an exact founder-approved privacy exception clears only its own blob and category", () => {
+  const blob = "6fa7710cd94cfb992a2f63360a58d238878022aa";
+  const other = "1".repeat(40);
+  const report = { finding_objects: [
+    { object_id: blob, object_type: "blob", classifications: [{ kind: "privacy", category: "collaborator first name" }], locations: ["content"] },
+  ] };
+  const exception = { object_id: blob, category: "collaborator first name", approved_by: "founder", reason: "exact reviewed blob" };
+  assert.equal(evaluateStrictRelease(report, { schema_version: 1, approved_candidates: [] }).passes, false);
+  const cleared = evaluateStrictRelease(report, { schema_version: 1, approved_candidates: [], approved_privacy_exceptions: [exception] });
+  assert.equal(cleared.passes, true);
+  assert.equal(cleared.approved_privacy_exception_count, 1);
+  // Same category in another blob still blocks.
+  const otherBlob = { finding_objects: [{ ...report.finding_objects[0], object_id: other }] };
+  assert.equal(evaluateStrictRelease(otherBlob, { schema_version: 1, approved_candidates: [], approved_privacy_exceptions: [exception] }).passes, false);
+  // Another privacy category in the same blob still blocks.
+  const otherCategory = { finding_objects: [{ ...report.finding_objects[0], classifications: [{ kind: "privacy", category: "client name" }] }] };
+  assert.equal(evaluateStrictRelease(otherCategory, { schema_version: 1, approved_candidates: [], approved_privacy_exceptions: [exception] }).passes, false);
+  // A stale exception fails the strict gate like a stale credential disposition.
+  assert.equal(evaluateStrictRelease({ finding_objects: [] }, { schema_version: 1, approved_candidates: [], approved_privacy_exceptions: [exception] }).passes, false);
+  // Missing approval or reason is malformed.
+  assert.throws(() => evaluateStrictRelease(report, { schema_version: 1, approved_candidates: [], approved_privacy_exceptions: [{ object_id: blob, category: "collaborator first name" }] }), /malformed/);
+});

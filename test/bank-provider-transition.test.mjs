@@ -7,6 +7,7 @@ import { forgetFamilies } from "../worker/src/lib/store-d1.js";
 import { classifiedMoneyCtes, CLEAN_MONEY_SNAPSHOT_SQL } from "../worker/src/lib/clean-money.js";
 import { queryMoney } from "../worker/src/lib/money-query.js";
 import { createProductFixture, seedOwnedEntity } from "../worker/test/product-contract-fixture.mjs";
+import { RECOVERY_EXPORT_TABLES, recoveryCoverageCountQueries } from "../operations/cloudflare-recovery-adapter.mjs";
 
 import {
   splitStatements,
@@ -474,7 +475,7 @@ function packageSources() {
 test("package source compound-operator joins have a bounded execution probe", async () => {
   const builders = packageSources().filter(([, source]) =>
     /\.join\(\s*["'`][^"'`]*\b(?:UNION|INTERSECT|EXCEPT)\b/iu.test(source)).map(([path]) => path);
-  assert.deepEqual(builders, ["worker/src/lib/clean-money.js", "worker/src/lib/store-d1.js"],
+  assert.deepEqual(builders, ["operations/cloudflare-recovery-adapter.mjs", "worker/src/lib/clean-money.js", "worker/src/lib/store-d1.js"],
     "a new compound join requires a real-path maximum-size probe");
   const queries = [];
   const env = { DB: { prepare(sql) {
@@ -489,6 +490,30 @@ test("package source compound-operator joins have a bounded execution probe", as
   assert.match(queries[0], /^SELECT cursor, complete FROM document_family_index_state/);
   assert.equal(compoundTerms(queries[1]), 2, "both structural and declared arms were built");
   assert.equal(receipt.dry_run, true);
+});
+
+test("the complete recovery coverage inventory executes in bounded compound groups", () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    assert.ok(RECOVERY_EXPORT_TABLES.length > 5, "the full inventory reaches the compound boundary");
+    const expected = RECOVERY_EXPORT_TABLES.map((table, index) => {
+      db.exec(`CREATE TABLE "${table}" (value INTEGER)`);
+      // Distinct, nonzero counts expose missing, duplicated or reordered arms.
+      for (let row = 0; row <= index; row++) db.prepare(`INSERT INTO "${table}" VALUES (?)`).run(row);
+      return { table_name: table, row_count: index + 1 };
+    });
+    const queries = recoveryCoverageCountQueries(RECOVERY_EXPORT_TABLES);
+    assert.equal(queries.length, Math.ceil(expected.length / 5));
+    assert.equal(compoundTerms(queries[0]), 5, "maximum-size execution was reached");
+    const actual = queries.flatMap(sql => {
+      assertD1CompoundLimit(sql);
+      assert.ok(Buffer.byteLength(sql) < 100_000);
+      return db.prepare(sql).all().map(row => ({ ...row }));
+    });
+    assert.deepEqual(actual, expected, "every table count survives once, in inventory order");
+    assert.deepEqual(recoveryCoverageCountQueries([]), []);
+    assert.throws(() => recoveryCoverageCountQueries(["invalid'name"]), { code: "RECOVERY_SCHEMA_CONTRACT_INVALID" });
+  } finally { db.close(); }
 });
 
 test('frozen money transport executes at both bind ceilings without a compound chain', () => {

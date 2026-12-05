@@ -19,17 +19,25 @@ The reviewed `ledger-reader.js` reads exactly seven financial tables:
 | `fin_transactions` | Posted transactions, including retained superseded rows |
 | `fin_balance_snapshots` | Dated observations |
 
-Three additional tables affect those exact SQL decisions. Omitting them changes
-freshness and empty-history coverage. Export only these columns:
+Six status projections affect those exact SQL decisions. Omitting them changes
+freshness and history coverage. Export only these columns:
 
 | Table | Columns |
 | --- | --- |
 | `bank_feed_items` | `tenant_id,item_ref,last_synced_at,status,removed_at` |
 | `bank_feed_backfill` | `tenant_id,item_ref,state,provider_history_state,unread_lines,requested_days,queued_at,finished_at` |
 | `plaid_sync_windows` | `tenant_id,item_ref` |
+| `simplefin_account_assignments` | `tenant_id,item_ref,account_ref,connection_id` |
+| `simplefin_sync_windows` | `tenant_id,item_ref,state,revision,staging_revision,errlist_json,window_start,window_end` |
+| `simplefin_connections` | `tenant_id,item_ref` |
+
+Three additional proof tables carry the independent history comparison:
+`simplefin_account_windows`, `simplefin_coverage_reviews`, and
+`simplefin_transaction_lineage`. Capture their complete rows; none contains
+provider credentials. Their identity and transaction evidence must stay local.
 
 The seven financial tables contain private owner records and must stay local.
-The three status projections exclude encrypted credentials, nonces, cursors,
+The six status projections exclude encrypted credentials, nonces, cursors,
 provider payloads and errors. Offline TEMP tables shadow these status tables
 after real migrations run, so no fake credential values are needed. No document,
 chunk, vector, source inventory or other financial table is exported.
@@ -71,7 +79,7 @@ node "$REPLAY_TREE/eval/fast-loop/private-ledger-replay.mjs" \
 mkdir -m 700 "$PRIVATE_ROOT/export"
 ```
 
-The plan contains eleven mode-600 SQL files. `counts.sql` performs ten bounded
+The plan contains seventeen mode-600 SQL files. `counts.sql` performs sixteen bounded
 counts, each over at most 10,001 rows in the exact tenant of one named table.
 These are approximate row counts: 10,001 means **over budget**, not a complete
 count. Stop if any count exceeds 10,000 or their sum exceeds 50,000. Even below
@@ -92,13 +100,15 @@ API. The plan contains SELECT statements only. No Wrangler command was run to
 verify this procedure; the flags, result shape and dispatch were read from the
 pinned installed source. Actual live read parity remains a MAIN field check.
 
-After checking the counts and budget, run exactly the ten reviewed row queries,
+After checking the counts and budget, run exactly the sixteen reviewed row queries,
 serially, with at least ten seconds between completed requests:
 
 ```sh
 for table in fin_entities fin_accounts fin_account_kind_reviews fin_account_coverage fin_account_links \
   fin_transactions fin_balance_snapshots bank_feed_items bank_feed_backfill \
-  plaid_sync_windows
+  plaid_sync_windows simplefin_account_assignments simplefin_sync_windows \
+  simplefin_connections simplefin_account_windows simplefin_coverage_reviews \
+  simplefin_transaction_lineage
 do
   "$CF_WRAPPER" d1 execute "$MONEY_DB" --config "$CF_CONFIG" --remote \
     --command "$(cat "$PRIVATE_ROOT/plan/$table.sql")" --json \
@@ -110,7 +120,7 @@ done
 Stop on any error, timeout, unexpected result, nonzero write count, missing
 receipt, rate limit or changed state. Do not retry. Inspect each result privately;
 every file must contain exactly one successful D1 result with `meta.changes=0`
-and `meta.rows_written=0`. There must be exactly ten table files, even for empty
+and `meta.rows_written=0`. There must be exactly sixteen table files, even for empty
 tables. A failed loop is incomplete and must never proceed as a valid export.
 Then repeat the identical bounded count query once into `counts-after.json`.
 Keep the independent stable-window evidence beside this private capture.

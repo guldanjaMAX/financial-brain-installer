@@ -6,7 +6,7 @@ import { ROOT, waitForQuiet, validateSourceOverrides } from './money-replay.mjs'
 import { BASE_CASES, evidence } from '../../test/fixtures/fastloop-money/input.mjs';
 import { sha256 } from './exact-tape.mjs';
 import { runReplayChild } from './child-run.mjs';
-import { searchDisclosureTapes, ownerAnswerTapes } from './search-disclosure-tapes.mjs';
+import { searchDisclosureTapes, ownerAnswerTapes, grossHistoryTapes } from './search-disclosure-tapes.mjs';
 
 export function replayRoute({ cases = BASE_CASES, capture = false, fixtures,
   authority = 'owner', fixtureId, trace = true, fault = null, arms = false, sourceOverrides = {} } = {}, { spawn, writeStderr } = {}) {
@@ -48,5 +48,5 @@ export function loadRouteTapes({ answer = true } = {}) {
       throw Error('ROUTE_DISCLOSURE_CASE_MISMATCH');
     base[change.id] = change.tape;
   }
-  return answer ? ownerAnswerTapes(searchDisclosureTapes(base)) : base;
+  return answer ? grossHistoryTapes(ownerAnswerTapes(searchDisclosureTapes(base))) : base;
 }
