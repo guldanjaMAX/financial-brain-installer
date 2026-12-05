@@ -37,6 +37,21 @@ internal sealed class ProcessIdentity
             basic.Pid.ToInt64() != pid) throw new InvalidDataException("CONTROL_PEER");
         return new ProcessIdentity(pid, created, checked((int)basic.Parent.ToInt64()));
     }
+    internal SafeFileHandle RetainForCompletion()
+    {
+        var process = OpenProcess(0x1000, false, Pid);
+        try {
+            ControlJson.Require(!process.IsInvalid && Matches(Read(Pid, process.DangerousGetHandle())), "CONTROL_PEER");
+            return process;
+        } catch { process.Dispose(); throw; }
+    }
+    internal static bool CanReportCompletion(SafeFileHandle process)
+    {
+        long created, exited, kernel, user;
+        uint code;
+        return GetProcessTimes(process.DangerousGetHandle(), out created, out exited, out kernel, out user) &&
+            (exited == 0 || (GetExitCodeProcess(process, out code) && code == 0));
+    }
     // True only when this exact process has ended, or ends within the wait. A PID
     // reused by another process means this one is gone. Any unreadable state is false.
     internal bool ExitedWithin(uint milliseconds)
@@ -69,6 +84,7 @@ internal sealed class ProcessIdentity
     private struct Basic { public IntPtr Status, Peb, Affinity, Priority, Pid, Parent; }
     [DllImport("kernel32.dll", SetLastError = true)] private static extern SafeFileHandle OpenProcess(uint access, bool inherit, int pid);
     [DllImport("kernel32.dll")] private static extern bool TerminateProcess(SafeFileHandle process, uint exit);
+    [DllImport("kernel32.dll")] private static extern bool GetExitCodeProcess(SafeFileHandle process, out uint exit);
     [DllImport("kernel32.dll")] private static extern uint WaitForSingleObject(SafeFileHandle process, uint milliseconds);
     [DllImport("kernel32.dll")] private static extern bool GetProcessTimes(IntPtr process, out long created, out long exited, out long kernel, out long user);
     [DllImport("ntdll.dll")] private static extern int NtQueryInformationProcess(IntPtr process, int type, ref Basic basic, int length, IntPtr returned);
@@ -585,6 +601,7 @@ internal sealed class SetupBroker : IDisposable
         internal readonly string Id = Guid.NewGuid().ToString("N");
         internal Producer Producer;
         internal NamedPipeServerStream Pipe;
+        internal SafeFileHandle KitProcess;
     }
     private sealed class Pending
     {
@@ -738,11 +755,16 @@ internal sealed class SetupBroker : IDisposable
             used.Add((string)frame["request"]), "CONTROL_TURN");
     }
 
-    private void RequireLease(Dictionary<string, object> frame, Lease owner)
+    private void RequireLease(Dictionary<string, object> frame, Lease owner, bool terminalStatus = false)
     {
         ControlJson.Require(!paused && active == owner && Object.Equals(frame["run"], Run) &&
-            Object.Equals(frame["lease"], owner.Id) && owner.Producer.Identity.Matches(ProcessIdentity.Read(owner.Producer.Identity.Pid)),
-            "CONTROL_LEASE");
+            Object.Equals(frame["lease"], owner.Id), "CONTROL_LEASE");
+        // The authenticated pipe can still contain the kit's final status after the
+        // process exits. Retaining its handle proves the exact process and exit code.
+        bool peerVerified = terminalStatus && owner.KitProcess != null
+            ? ProcessIdentity.CanReportCompletion(owner.KitProcess)
+            : owner.Producer.Identity.Matches(ProcessIdentity.Read(owner.Producer.Identity.Pid));
+        ControlJson.Require(peerVerified, "CONTROL_LEASE");
     }
 
     private Dictionary<string, object> NextSequence(Lease owner)
@@ -769,7 +791,8 @@ internal sealed class SetupBroker : IDisposable
                     Object.Equals(hello["build"], Build) && Object.Equals(hello["catalog"], Catalog) &&
                     Object.Equals(hello["producer"], next.Role), "CONTROL_HELLO");
                 previous = active;
-                owner = active = new Lease { Producer = next, Pipe = pipe };
+                owner = active = new Lease { Producer = next, Pipe = pipe,
+                    KitProcess = next.Role == "kit" ? peer.RetainForCompletion() : null };
                 cancelledChild = next.CancelledChild;
                 next.CancelledChild = 0;
                 // Mark before writing: a failed write can still have delivered the grant.
@@ -806,7 +829,7 @@ internal sealed class SetupBroker : IDisposable
                 if (lost) lock (gate) lost = active == owner && next == null && !completed;
                 if (lost) Pause(reason, malformed);
             }
-        }
+        } finally { if (owner != null && owner.KitProcess != null) owner.KitProcess.Dispose(); }
     }
 
     // A product CLI that ended (its own error, or killed) closes its pipe end. That is
@@ -842,9 +865,10 @@ internal sealed class SetupBroker : IDisposable
         var reading = ReadNext(pipe);
         while (!lifetime.IsCancellationRequested) {
             var frame = await reading.ConfigureAwait(false);
-            lock (gate) RequireLease(frame, owner);
             ControlJson.Require(ControlJson.Integer(frame["v"], 2, 2) && frame["type"] is string, "CONTROL_TYPE");
-            switch ((string)frame["type"]) {
+            string type = (string)frame["type"];
+            if (type != "heartbeat" && type != "status") lock (gate) RequireLease(frame, owner);
+            switch (type) {
                 case "producer-handoff":
                     ControlJson.Fields(frame, "v", "type", "run", "lease", "pid");
                     ControlJson.Require(owner.Producer.Role == "kit" && ControlJson.Integer(frame["pid"], 1, Int32.MaxValue), "CONTROL_HANDOFF");
@@ -973,8 +997,8 @@ internal sealed class SetupBroker : IDisposable
     {
         ControlJson.Require(ControlJson.Integer(frame["v"], 2, 2), "CONTROL_STATUS");
         lock (gate) {
-            RequireLease(frame, owner);
             if (ControlJson.Enum(frame["type"], "heartbeat")) {
+                RequireLease(frame, owner);
                 ControlJson.Fields(frame, "v", "type", "run", "lease", "tick");
                 ControlJson.Require(ControlJson.Integer(frame["tick"], lastTick + 1, now()), "CONTROL_HEARTBEAT");
                 lastTick = Convert.ToInt64(frame["tick"], CultureInfo.InvariantCulture);
@@ -985,10 +1009,12 @@ internal sealed class SetupBroker : IDisposable
             ControlJson.Require(ControlJson.Enum(frame["type"], "status") && ProviderOperation.KnownStatusOperation(frame["operation"]) &&
                 ControlJson.Enum(frame["state"], "running", "waiting", "verified", "paused", "failed") &&
                 ProviderOperation.KnownReason(frame["reason"]) && ControlJson.Integer(frame["workTick"], Math.Max(0, lastWorkTick), now()), "CONTROL_STATUS");
+            bool terminal = owner.Producer.Role == "kit" && next == null && pending == null && operation == null &&
+                ControlJson.Enum(frame["operation"], "setup") && ControlJson.Enum(frame["state"], "verified");
+            RequireLease(frame, owner, terminal);
             lastWorkTick = Convert.ToInt64(frame["workTick"], CultureInfo.InvariantCulture);
             lastStatus = frame;
-            if (active != null && active.Producer.Role == "kit" && pending == null && operation == null &&
-                ControlJson.Enum(frame["operation"], "setup") && ControlJson.Enum(frame["state"], "verified")) completed = true;
+            if (terminal) completed = true;
         }
         // Keep the two Claude milestones even when both arrive during one UI poll interval.
         if (ControlJson.Enum(frame["operation"], "claude", "doctor")) Project(frame);
