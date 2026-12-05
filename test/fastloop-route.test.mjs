@@ -54,6 +54,7 @@ test('all twelve base cases execute through both actual paths and preserve ledge
     assert.equal(o.trace.ledger_entries.length, 1);
     assert.ok(o.trace.parsed_intents.length > 0);
     assert.equal(o.http_status, 200);
+  assert.ok(run.source_files['worker/src/lib/answer-selfcheck-reasons.mjs'], 'the real HTTP graph loads the shared pure module');
     assert.equal(o.trace.tasks, o.trace.drained_tasks);
     const peer = direct.observations.find(p => p.id === o.id);
     if (o.body.ledger) {
@@ -331,6 +332,7 @@ test('actual HTTP entry reaches owner ledger and preserves frozen response bytes
   assert.ok(o.trace.sql.length > 0);
   assert.equal(o.body.ledger.total_minor, 61000);
   assert.equal(o.http_status, 200);
+  assert.ok(run.source_files['worker/src/lib/answer-selfcheck-reasons.mjs'], 'the real HTTP graph loads the shared pure module');
   assert.equal(o.raw_body, replayRoute({ cases: [input], trace: false }).observations[0].raw_body);
 });
 
