@@ -79,7 +79,7 @@ $plan=Get-Content (Join-Path $source 'engine-hooks.json') -Raw -Encoding UTF8 | 
 $cases=@(
     @{name='start.ps1';path=(Join-Path $Kit 'start.ps1');lines=@(995,1004,1022,1141,1147)},
     @{name='steps.ps1';path=(Join-Path $Kit 'steps.ps1');lines=@(1573,1577)},
-    @{name='setup.ps1';path=(Join-Path $source 'engine/setup.ps1');lines=@(889,893,896,900)}
+    @{name='setup.ps1';path=(Join-Path $source 'engine/setup.ps1');lines=@(920,924,927,931)}
 )
 $sites=0
 foreach ($case in $cases) {

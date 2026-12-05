@@ -91,7 +91,7 @@ $script:exitCode=0;$script:dispatches=0
 function Start-Process {
     param($FilePath,$ArgumentList,[switch]$NoNewWindow,[switch]$Wait,[switch]$PassThru)
     $script:dispatches++
-    if (-not $NoNewWindow -or -not $Wait -or -not $PassThru -or $ArgumentList -notmatch 'https://claude.ai/install.ps1') { throw 'FIXTURE_BOOTSTRAP_DISPATCH' }
+    if (-not $NoNewWindow -or -not $Wait -or -not $PassThru -or $ArgumentList -notmatch 'Invoke-ClaudeBootstrap') { throw 'FIXTURE_BOOTSTRAP_DISPATCH' }
     [pscustomobject]@{ExitCode=$script:exitCode}
 }
 & $script:realInstall

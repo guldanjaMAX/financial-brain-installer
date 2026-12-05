@@ -927,6 +927,10 @@
       "destination": "machine-prep/setup-exe/visual/tests/storage-stops-self-test.cjs"
     },
     {
+      "source": "machine-prep/setup-exe/visual/tests/stop-causes-native-self-test.ps1",
+      "destination": "machine-prep/setup-exe/visual/tests/stop-causes-native-self-test.ps1"
+    },
+    {
       "source": "machine-prep/setup-exe/visual/tests/storage-stops-native-self-test.ps1",
       "destination": "machine-prep/setup-exe/visual/tests/storage-stops-native-self-test.ps1"
     },

@@ -221,7 +221,7 @@ internal sealed class RecoveryPage
             Primary = "Try again", Link = "Send help note to the team" };
         // Only typed checks/reasons select a page. Never classify raw terminal output or a path.
         if (stop != null && stop.IsStorageStop) {
-            page.Key = stop.Check; page.Phase = 0; page.Eyebrow = stop.IsFolderBlocked ? "WINDOWS FOLDER PROTECTION" : "A LITTLE MORE SPACE";
+            page.Key = stop.Check; page.Phase = 0; page.Eyebrow = stop.IsFolderBlocked ? "WINDOWS FOLDER PROTECTION" : check == "npm-cache-blocked" ? "YOUR IT TEAM CAN HELP" : "A LITTLE MORE SPACE";
             page.Headline = stop.StorageHeadline; page.Body = stop.StorageAdvice;
             page.ItRequest = stop.StorageItRequest; page.Link = "Get help";
         } else if (stop != null && stop.IsToolBlocked) {
@@ -230,18 +230,40 @@ internal sealed class RecoveryPage
             page.Body = "Windows denied Setup permission to start this required tool. " + stop.ToolFacts +
                 " Choose Copy request for IT and send it to your IT team. Choose Try again after IT restores permission.";
             page.ItRequest = stop.ItRequest; page.Link = "Get help";
+        } else if (check == "powershell-policy") {
+            page.Key = check; page.Phase = 0; page.Eyebrow = "YOUR IT TEAM CAN HELP";
+            page.Headline = "PowerShell execution policy blocked Setup";
+            page.Body = "Windows PowerShell could not run a required Setup script. Ask IT to review the execution policy for this PC. Choose Try again after IT makes a change.";
+            page.ItRequest = "Please review the Windows PowerShell execution policy for Financial Brain Setup. " +
+                "Tool: Windows PowerShell. Publisher: Microsoft. Path: " + SetupStop.PowerShellPath +
+                ". Please provide an approved way to run the required Setup scripts.";
+            page.Link = "Get help";
+        } else if (SetupFacts.Is(check, "cloudflare-port-in-use", "cloudflare-port-unavailable")) {
+            page.Key = check; page.Eyebrow = "CLOUDFLARE SIGN-IN";
+            page.Headline = check == "cloudflare-port-in-use" ? "Port 8976 is already in use" : "Setup could not open port 8976";
+            page.Body = "Cloudflare sign-in needs this port on your PC. " +
+                (stop.CallbackOwner == null ? "" : "Port 8976 is in use by " + stop.CallbackOwner + ". ") +
+                (check == "cloudflare-port-in-use" ? "Close the app using it or ask IT for help, then choose Try again." :
+                    "Ask IT to check access to the port, then choose Try again.");
+            page.Link = "Get help";
         } else if (check == "kit-folder") {
             page.Key = "kit-folder"; page.Phase = 0; page.Eyebrow = "SETUP FILES";
             page.Headline = "Setup could not prepare its local files";
             page.Body = "Ask your installer to check the local app-data folder and verified setup package, then choose Try again. Your Documents files were kept.";
             page.Link = "Get help";
-        } else if (reason == "proxy-settings" || reason == "proxy-auto" || reason == "proxy-auth" ||
-            check == "proxy-settings" || check == "proxy-auto" || check == "proxy-auth") {
+        } else if (reason == "proxy-auth" || check == "proxy-auth") {
+            page.Key = "proxy-auth"; page.Phase = 0; page.Eyebrow = "YOUR OFFICE NETWORK";
+            page.Headline = "Your proxy asks for sign-in";
+            page.Body = "The network proxy requires sign-in (HTTP 407). Node, npm and Claude cannot use Windows integrated proxy sign-in (NTLM/Kerberos). " +
+                "Ask IT for an approved route without that requirement. Reopen Setup after IT changes the route. Do not share a password with Setup.";
+            page.ItRequest = "Financial Brain Setup needs an approved proxy route for Node, npm and Claude without interactive proxy sign-in (HTTP 407). " +
+                "Please review the Windows proxy configuration for this PC.";
+            page.Link = "Get help";
+        } else if (reason == "proxy-settings" || reason == "proxy-auto" ||
+            check == "proxy-settings" || check == "proxy-auto") {
             page.Key = "proxy"; page.Phase = 0; page.Eyebrow = "YOUR OFFICE NETWORK";
             page.Headline = "Your network needs an IT check";
-            page.Body = reason == "proxy-auth" || check == "proxy-auth" ?
-                "Your proxy asks for sign-in. Node, npm and Claude cannot use Windows integrated proxy sign-in (NTLM/Kerberos). Ask IT for an approved route without that requirement. Close and reopen Setup after IT changes the route. Do not share a password with Setup." :
-                reason == "proxy-auto" || check == "proxy-auto" ?
+            page.Body = reason == "proxy-auto" || check == "proxy-auto" ?
                 "Windows uses automatic proxy routing (PAC or WPAD). Setup cannot pass those rules safely to Node. Ask IT for explicit HTTP and HTTPS proxy addresses and an explicit host bypass list. Close and reopen Setup after the change." :
                 "Ask IT to check the Windows HTTP and HTTPS proxy addresses and host bypass list, and the reviewed Node 24 runtime. Setup cannot export <local>, CIDR or complex wildcard bypass rules safely. Close and reopen Setup after IT makes a change.";
             page.Primary = "Try again"; page.Link = "Get help";
@@ -714,7 +736,7 @@ internal static class NativeRecovery
             // Keep actionable repair/security instructions visible; generic catch-all copy must not hide them.
             page.Body = stop != null && stop.Check == "tools-timeout" ? Instruction("tools-timeout") : page.Body;
             string instructionReason = stop != null && stop.Check == "first-files-timeout" ? "first-files-timeout" : detail ?? reason;
-            if ((stop == null || (!stop.IsToolBlocked && !stop.IsStorageStop)) && SetupFacts.Is(instructionReason, "normal-user-required", "runtime-missing", "preflight-failed",
+            if (page.Key == "unexpected" && SetupFacts.Is(instructionReason, "normal-user-required", "runtime-missing", "preflight-failed",
                 "claude-checkup-failed", "claude-sign-in-failed", "first-files-timeout", "active-close"))
                 page.Body = Instruction(instructionReason);
             var pageSurface = new RecoveryPagePanel(page);

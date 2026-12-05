@@ -1,6 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Diagnostics.Eventing.Reader;
+using System.Net.Sockets;
+using System.Xml;
 using System.Security.Cryptography;
 using System.Security.AccessControl;
 using System.Security.Principal;
@@ -82,6 +85,10 @@ internal sealed class SetupStop
         { "tools-receipt", "failed check-bootstrap-receipt" },
         { "bootstrap-status-write", "failed check-bootstrap-folder-access" },
         { "wrangler", "failed check-wrangler-installation" },
+        { "npm-cache-blocked", "failed ask-it-to-allow-npm-cache" },
+        { "powershell-policy", "failed ask-it-about-powershell-policy" },
+        { "cloudflare-port-in-use", "failed free-cloudflare-callback-port" },
+        { "cloudflare-port-unavailable", "failed check-cloudflare-callback-port" },
         { "dpapi-runtime-discovery", "failed check-windows-profile" },
         { "dpapi", "failed check-windows-credential-protection" },
         { "technician-skill", "failed check-skill-folder-access" },
@@ -143,28 +150,48 @@ internal sealed class SetupStop
     private int requiredGb;
     internal bool IsStorageStop { get { return storageFolder != null; } }
     internal bool IsFolderBlocked { get { return IsStorageStop && Check == "folder-blocked"; } }
+    private bool DefenderConfirmed { get { return storageEvidence == "defender:1123"; } }
+    internal string CallbackOwner { get; set; }
+    internal static string PowerShellPath { get { return Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe"); } }
     internal string StorageFolder { get { return storageFolder; } }
-    internal string StorageHeadline { get { return IsFolderBlocked ?
-        "Windows protection blocked Setup from saving to " + storageFolder :
-        "Your PC needs about " + requiredGb.ToString(CultureInfo.InvariantCulture) + " GB free on the drive containing " + storageFolder; } }
-    internal string StorageAdvice { get { return IsFolderBlocked ?
-        "Windows denied a Setup write to this folder. Controlled folder access or folder permissions may be responsible. " +
-        "IT can check Windows Defender event 1123 for the blocked writer. " +
-        "Ask IT to allow Setup through Controlled folder access for this folder, or ask IT to move TEMP and the Windows app-data folder to an approved writable location. " +
-        "Keep Windows protection on. Choose Try again after the change." :
-        (Check == "disk-full" ? "The drive ran out of space while Setup was working. " : "Setup needs more space to continue. ") +
-        "Free space on this drive, then choose Try again. Setup will check saved progress before continuing."; } }
-    internal string StorageItRequest { get { return !IsFolderBlocked ? null :
-        "Please allow Financial Brain Setup at \"" + setupExe + "\" to save to \"" + storageFolder +
-        "\" through Controlled folder access, or provide an approved writable location for Setup." +
-        (storageEvidence == "-" ? "" : " Windows reported " + storageEvidence + "."); } }
+    internal string StorageHeadline { get {
+        if (Check == "npm-cache-blocked") return "Windows blocked the npm cache";
+        if (DefenderConfirmed) return "Controlled Folder Access blocked Setup";
+        return IsFolderBlocked ? "Windows denied Setup access to its working folder" :
+            "Your PC needs about " + requiredGb.ToString(CultureInfo.InvariantCulture) + " GB free on the drive containing " + storageFolder;
+    } }
+    internal string StorageAdvice { get {
+        if (Check == "npm-cache-blocked")
+            return "npm needs write access to " + storageFolder + " to prepare Wrangler for Cloudflare. " +
+                "Ask IT to restore write access to the npm cache. Choose Try again after the change.";
+        if (DefenderConfirmed)
+            return "Microsoft Defender recorded event 1123 when " + setupExe + " tried to write to " + storageFolder + ". " +
+                "Ask IT to review the blocked app and folder. Choose Try again after IT restores write access.";
+        if (IsFolderBlocked)
+            return "Setup could not write to " + storageFolder + ". Ask IT to check Controlled Folder Access and Windows folder permissions, " +
+                "then choose Try again. Windows Defender event 1123 can identify a blocked app.";
+        return (Check == "disk-full" ? "The drive ran out of space while Setup was working. " : "Setup needs more space to continue. ") +
+            "Free space on this drive, then choose Try again. Setup will check saved progress before continuing.";
+    } }
+    internal string StorageItRequest { get {
+        if (Check == "npm-cache-blocked")
+            return "Please restore npm write access to \"" + storageFolder + "\" so Financial Brain Setup can prepare Wrangler.";
+        if (DefenderConfirmed)
+            return "Please review Microsoft Defender Controlled Folder Access event 1123 for \"" + setupExe +
+                "\" writing to \"" + storageFolder + "\" and allow the approved app to write there.";
+        return !IsFolderBlocked ? null : "Please review Controlled Folder Access and folder permissions for Financial Brain Setup at \"" +
+            setupExe + "\" writing to \"" + storageFolder + "\"." +
+            (storageEvidence == "-" ? "" : " Windows reported " + storageEvidence + ".");
+    } }
     internal static SetupStop Storage(string step, string check, string folder, string exe, int gb, string evidence = "-")
     {
-        if (!SetupFacts.Stage(step) || !SetupFacts.Is(check, "folder-blocked", "disk-space", "disk-full") ||
+        if (!SetupFacts.Stage(step) || !SetupFacts.Is(check, "folder-blocked", "disk-space", "disk-full", "npm-cache-blocked") ||
             !SetupStorage.ValidPath(folder) || !SetupStorage.ValidPath(exe) ||
             !exe.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) || gb < 1 || gb > 100 ||
-            !Regex.IsMatch(evidence ?? "", @"\A(?:-|win32:[0-9]{1,5}|hresult:[0-9A-F]{8})\z", RegexOptions.CultureInvariant)) return null;
-        return new SetupStop(step, check, "failed", check == "folder-blocked" ? "allow-setup-folder-write" : "free-disk-space", null) {
+            (evidence == "defender:1123" ? check != "folder-blocked" :
+                !Regex.IsMatch(evidence ?? "", @"\A(?:-|win32:[0-9]{1,5}|hresult:[0-9A-F]{8})\z", RegexOptions.CultureInvariant))) return null;
+        var values = Checks[check].Split(' ');
+        return new SetupStop(step, check, values[0], values[1], null) {
             storageFolder = folder, setupExe = exe, requiredGb = gb, storageEvidence = evidence
         };
     }
@@ -267,7 +294,7 @@ internal sealed class SetupStop
                 }
             } catch (FormatException) { return null; }
             catch (DecoderFallbackException) { return null; }
-        } else if (stop != null && SetupFacts.Is(stop.Check, "tool-blocked", "folder-blocked", "disk-space", "disk-full")) return null;
+        } else if (stop != null && SetupFacts.Is(stop.Check, "tool-blocked", "folder-blocked", "disk-space", "disk-full", "npm-cache-blocked")) return null;
         return stop != null && stop.Line == line ? stop : null;
     }
 
@@ -358,7 +385,85 @@ public static class SetupStorage
             else if (cause is UnauthorizedAccessException || (cause.HResult & unchecked((int)0xffff0000)) == unchecked((int)0x80070000))
                 evidence = "hresult:" + cause.HResult.ToString("X8", CultureInfo.InvariantCulture);
         }
+        if (kind == "folder-blocked") {
+            var entry = System.Reflection.Assembly.GetEntryAssembly();
+            var confirmed = DefenderBlock(step, folder, exe, entry == null ? SetupStop.PowerShellPath : entry.Location);
+            if (confirmed != null) return confirmed;
+        }
         return SetupStop.Storage(step, kind, folder, exe, 6, evidence);
+    }
+
+    private static bool InFolder(string path, string folder)
+    {
+        return ValidPath(path) && ValidPath(folder) &&
+            (String.Equals(path, folder, StringComparison.OrdinalIgnoreCase) ||
+                path.StartsWith(folder.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase));
+    }
+
+    internal static SetupStop MatchDefenderBlock(string step, string folder, string exe, string child, string xml)
+    {
+        var document = new XmlDocument { XmlResolver = null };
+        document.LoadXml(xml);
+        var eventId = document.SelectSingleNode("/*[local-name()='Event']/*[local-name()='System']/*[local-name()='EventID']");
+        if (eventId == null || eventId.InnerText != "1123") return null;
+        string path = null, writer = null;
+        foreach (XmlElement data in document.GetElementsByTagName("Data").OfType<XmlElement>()) {
+            if (data.GetAttribute("Name") == "Path") path = data.InnerText;
+            if (data.GetAttribute("Name") == "Process Name") writer = data.InnerText;
+        }
+        if (!InFolder(path, folder) || writer == null ||
+            (!String.Equals(writer, exe, StringComparison.OrdinalIgnoreCase) &&
+             !String.Equals(writer, child, StringComparison.OrdinalIgnoreCase))) return null;
+        return SetupStop.Storage(step, "folder-blocked", folder, writer, 6, "defender:1123");
+    }
+
+    internal static SetupStop DefenderBlock(string step, string folder, string exe, string child)
+    {
+        if (!ValidPath(folder)) return null;
+        try {
+            var query = new EventLogQuery("Microsoft-Windows-Windows Defender/Operational", PathType.LogName,
+                "*[System[EventID=1123 and TimeCreated[timediff(@SystemTime) <= 15000]]]") { ReverseDirection = true };
+            using (var reader = new EventLogReader(query)) {
+                for (int i = 0; i < 16; i++) using (var entry = reader.ReadEvent(TimeSpan.FromMilliseconds(100))) {
+                    if (entry == null) return null;
+                    var stop = MatchDefenderBlock(step, folder, exe, child, entry.ToXml());
+                    if (stop != null) return stop;
+                }
+            }
+        } catch (EventLogException) { }
+        catch (UnauthorizedAccessException) { }
+        catch (System.Security.SecurityException) { }
+        catch (XmlException) { }
+        catch (TimeoutException) { }
+        return null;
+    }
+
+    // Late file errors can arrive outside a known write boundary. Require a matching
+    // Defender record or a denied target inside Setup's own directory.
+    public static string SetupFolderDiagnostic(string step, string local, string exe, string target, Exception failure)
+    {
+        if (!ValidPath(local) || WriteFailureKind(failure) != "folder-blocked") return null;
+        string folder = Path.Combine(local, "FinancialBrainSetup");
+        var stop = DefenderBlock(step, folder, exe, SetupStop.PowerShellPath);
+        if (stop == null && InFolder(target, folder))
+            stop = SetupStop.Storage(step, "folder-blocked", folder, exe, 6, "win32:5");
+        return stop == null ? null : stop.WireDiagnostic;
+    }
+
+    public static string NpmCacheDiagnostic(string cache, string exe)
+    {
+        if (!ValidPath(cache)) return null;
+        // npm creates its temporary packages under _npx and logs at the cache root.
+        foreach (string folder in new[] { cache, Path.Combine(cache, "_npx") }) {
+            try { ProbeWrite(folder); }
+            catch (Exception failure) {
+                if (!IsPathProbeFailure(failure)) throw;
+                var stop = WriteFailureKind(failure) == "folder-blocked" ?
+                    SetupStop.Storage("tools", "npm-cache-blocked", folder, exe, 6, "win32:5") : null;
+                if (stop != null) return stop.WireDiagnostic;
+            }
+        }
+        return null;
     }
     public static string WriteDiagnostic(string step, string folder, string exe, Exception failure)
     {
@@ -469,6 +574,80 @@ public static class SetupStorage
     private static extern bool GetVolumePathName(string file, StringBuilder volume, int length);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern bool GetVolumeNameForVolumeMountPoint(string mount, StringBuilder name, int length);
+}
+
+internal static class CloudflareCallback
+{
+    // The pinned Wrangler browser flow binds localhost on this fixed port.
+    private const int Port = 8976;
+
+    internal static SetupStop Check()
+    {
+        foreach (var address in new[] { IPAddress.Loopback, IPAddress.IPv6Loopback }) {
+            if (address.AddressFamily == AddressFamily.InterNetworkV6 && !Socket.OSSupportsIPv6) continue;
+            try {
+                using (var socket = new Socket(address.AddressFamily, SocketType.Stream, ProtocolType.Tcp)) {
+                    socket.ExclusiveAddressUse = true;
+                    socket.Bind(new IPEndPoint(address, Port));
+                }
+            } catch (SocketException error) {
+                // Winsock can report access denied for an exclusive listener.
+                int pid = ListenerPid(address);
+                var stop = SetupStop.Create("create", pid > 0 || error.SocketErrorCode == SocketError.AddressAlreadyInUse ?
+                    "cloudflare-port-in-use" : "cloudflare-port-unavailable");
+                if (pid > 0) stop.CallbackOwner = OwnerName(pid);
+                return stop;
+            }
+        }
+        return null;
+    }
+
+    private static string OwnerName(int pid)
+    {
+        string name = null;
+        try {
+            using (var process = System.Diagnostics.Process.GetProcessById(pid)) name = process.ProcessName;
+        } catch (ArgumentException) { }
+        catch (InvalidOperationException) { }
+        catch (System.ComponentModel.Win32Exception) { }
+        string id = pid.ToString(CultureInfo.InvariantCulture);
+        return name != null && Regex.IsMatch(name, @"\A[^\p{C}]{1,80}\z") ? name + " (PID " + id + ")" : "process " + id;
+    }
+
+    private static int ListenerPid(IPAddress address)
+    {
+        int family = (int)address.AddressFamily, size = 0;
+        const int listenerWithPid = 3, insufficientBuffer = 122;
+        for (int attempt = 0; attempt < 3; attempt++) {
+            if (size == 0) GetExtendedTcpTable(IntPtr.Zero, ref size, false, family, listenerWithPid, 0);
+            if (size < sizeof(int) || size > 8 * 1024 * 1024) return 0;
+            int capacity = size;
+            IntPtr table = Marshal.AllocHGlobal(capacity);
+            try {
+                uint result = GetExtendedTcpTable(table, ref size, false, family, listenerWithPid, 0);
+                if (result == insufficientBuffer) continue;
+                if (result != 0) return 0;
+                bool ipv6 = address.AddressFamily == AddressFamily.InterNetworkV6;
+                // MIB_TCP[6]ROW_OWNER_PID consists of 4-byte-aligned fields.
+                int count = Marshal.ReadInt32(table), rowSize = ipv6 ? 56 : 24;
+                if (count < 0 || count > (capacity - sizeof(int)) / rowSize) return 0;
+                byte[] expected = address.GetAddressBytes(), actual = new byte[expected.Length];
+                for (int i = 0; i < count; i++) {
+                    IntPtr row = IntPtr.Add(table, sizeof(int) + i * rowSize);
+                    int port = (ushort)IPAddress.NetworkToHostOrder(Marshal.ReadInt16(row, ipv6 ? 20 : 8));
+                    if (port != Port) continue;
+                    Marshal.Copy(IntPtr.Add(row, ipv6 ? 0 : 4), actual, 0, actual.Length);
+                    if (actual.SequenceEqual(expected) || actual.All(value => value == 0))
+                        return Marshal.ReadInt32(row, rowSize - sizeof(int));
+                }
+                return 0;
+            } finally { Marshal.FreeHGlobal(table); }
+        }
+        return 0;
+    }
+
+    [DllImport("iphlpapi.dll")]
+    private static extern uint GetExtendedTcpTable(IntPtr table, ref int size, bool sort, int family, int kind, int reserved);
 }
 
 internal sealed class SetupStorageException : IOException

@@ -133,6 +133,7 @@ internal sealed class ProviderSurface
         }
     }
     internal event Action<ProviderOperation> Opening;
+    internal Func<bool> CloudflareCallbackReady;
     internal string CurrentView(ProviderOperation request)
     {
         lock (gate) return current != null && current.Request == request ? current.Capability.View : null;
@@ -218,6 +219,8 @@ internal sealed class ProviderSurface
                 uri.GetLeftPart(UriPartial.Authority) == expected, "PROVIDER_ORIGIN");
             await lease.Authorized.Task.ConfigureAwait(false);
             lease.Lifetime.Token.ThrowIfCancellationRequested();
+            if (wrangler && CloudflareCallbackReady != null && !CloudflareCallbackReady())
+                throw new InvalidOperationException("CLOUDFLARE_CALLBACK_UNAVAILABLE");
             await window.OpenAsync(uri, lease.Capability, lease.Lifetime.Token).ConfigureAwait(false);
             // A native cancel after the wait panel appears returns through the
             // control pipe. Let the authorized starter receive its open ack.

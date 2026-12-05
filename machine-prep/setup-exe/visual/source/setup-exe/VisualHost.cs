@@ -1175,6 +1175,12 @@ public sealed class VisualHost : Form
             var providerWindow = new WebViewProviderWindow(this, root, Dispatch);
             providers = new ProviderSurface(providerWindow, () => DateTimeOffset.UtcNow);
             var surface = providers;
+            surface.CloudflareCallbackReady = () => {
+                var stop = CloudflareCallback.Check();
+                if (stop == null) return true;
+                Dispatch(() => { if (!recovering && providers == surface) RecoverCloudflareCallback(stop); });
+                return false;
+            };
             providerWindow.BrowserState = (operation, status) => {
                 var active = diagnosticOperation;
                 if (recovering || providers != surface || active == null || active.Operation != operation) return;
@@ -1186,6 +1192,7 @@ public sealed class VisualHost : Form
                 if (recovering || providers != surface) return;
                 string view = surface.CurrentView(request);
                 if (view == null) return;
+                if (view == "cloudflare" && StopForCloudflareCallback()) return;
                 visibleOperation = request;
                 diagnosticOperation = request;
                 providerStop = null;
@@ -1242,6 +1249,13 @@ public sealed class VisualHost : Form
                     object operation, result;
                     if (diagnosticOperation != null && frame.TryGetValue("operation", out operation) &&
                         Object.Equals(operation, diagnosticOperation.Operation) && frame.TryGetValue("result", out result)) {
+                        if (diagnosticOperation.Provider == "cloudflare" && ControlJson.Enum(frame["reason"], "callback-port-in-use")) {
+                            // The verified Wrangler result covers a listener that appeared after the host checks.
+                            var portStop = CloudflareCallback.Check();
+                            RecoverCloudflareCallback(portStop != null && portStop.Check == "cloudflare-port-in-use" ?
+                                portStop : SetupStop.Create("create", "cloudflare-port-in-use"));
+                            return;
+                        }
                         string check = ControlJson.Enum(result, "cancelled") ? "provider-cancelled" :
                             ControlJson.Enum(result, "expired") ? "provider-expired" :
                             ControlJson.Enum(result, "failed") ? "provider-failed" : null;
@@ -1421,9 +1435,25 @@ public sealed class VisualHost : Form
     private void OpenVisibleOperation()
     {
         var request = visibleOperation;
-        if (request == null || !providers.Authorize(request.Operation)) return;
+        if (request == null) return;
+        if (providers.CurrentView(request) == "cloudflare" && StopForCloudflareCallback()) return;
+        if (!providers.Authorize(request.Operation)) return;
         visibleOperation = null;
         if (request.Provider != "claude") Send(request.Frame);
+    }
+
+    private bool StopForCloudflareCallback()
+    {
+        var stop = CloudflareCallback.Check();
+        if (stop == null) return false;
+        RecoverCloudflareCallback(stop);
+        return true;
+    }
+
+    private void RecoverCloudflareCallback(SetupStop stop)
+    {
+        attemptStop = stop;
+        Recover("control-lost");
     }
 
     private bool AllowPrompt(PromptRequest prompt)
@@ -1560,6 +1590,9 @@ public sealed class VisualHost : Form
         int? exit = drained ? (int?)engine.ExitCode : null;
         string stage = engineOutput == null ? null : engineOutput.Stage;
         var stop = engineOutput == null ? null : engineOutput.Stop;
+        // Cancelling a blocked browser lease can produce a later generic create stop.
+        if (attemptStop != null && SetupFacts.Is(attemptStop.Check, "cloudflare-port-in-use", "cloudflare-port-unavailable"))
+            stop = attemptStop;
         if (stop == null && recoveryReason != "active-close") {
             if (broker != null && broker.InvalidReceipt)
                 stop = SetupStop.ForRecovery("progress-invalid", stage, exit);

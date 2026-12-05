@@ -641,12 +641,43 @@ function Install-Node {
     if ($process.ExitCode -ne 0) { throw 'NODE_INSTALL' }
     Refresh-Path; return $false
 }
+function Test-SetupProxyAuthentication([string]$Url) {
+    # A vendor bootstrap can handle its own HTTP error and return only a generic
+    # exit. Recheck the same approved route before calling it a Claude failure.
+    try {
+        $request=[Net.HttpWebRequest][Net.WebRequest]::Create($Url)
+        [BrainWindowsProxy]::Apply($request)
+        $request.Method='HEAD'
+        $request.Timeout=4000
+        $response=$request.GetResponse()
+        $response.Dispose()
+    } catch { return [BrainWindowsProxy]::IsProxyAuth($_.Exception) }
+    return $false
+}
+function Invoke-ClaudeBootstrap {
+    Import-SetupProxy
+    $ErrorActionPreference='Stop'
+    [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12
+    $Error.Clear()
+    try {
+        Initialize-SetupProxy
+        Invoke-RestMethod $script:ClaudeUrl | Invoke-Expression
+    } catch {
+        $code=if ([BrainWindowsProxy]::IsProxyAuth($_.Exception) -or $_.Exception.Message -ceq 'PROXY_AUTH_REQUIRED') { 47 } else { 1 }
+        exit $code
+    } finally {
+        # The bootstrap is isolated and can catch HTTP errors or exit on its own.
+        foreach ($failure in $Error) {
+            if ([BrainWindowsProxy]::IsProxyAuth($failure.Exception)) { exit 47 }
+        }
+    }
+}
 function Install-Claude {
     # Official native PowerShell bootstrap, isolated so its exit cannot skip our checks.
     # https://code.claude.com/docs/en/setup#install-claude-code (not fetched in this lane).
     $powershell=Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     $proxyScript=$PSCommandPath.Replace("'","''")
-    $command='& { . '''+$proxyScript+''' -FunctionsOnly; Initialize-SetupProxy; $ErrorActionPreference = ''Stop''; [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; try { Invoke-RestMethod https://claude.ai/install.ps1 | Invoke-Expression } catch { if ([BrainWindowsProxy]::IsProxyAuth($_.Exception)) { exit 47 }; exit 1 } }'
+    $command='& { . '''+$proxyScript+''' -FunctionsOnly; Invoke-ClaudeBootstrap }'
     $process=Start-Process -FilePath $powershell -ArgumentList ('-NoProfile -ExecutionPolicy Bypass -Command "'+$command+'"') -NoNewWindow -Wait -PassThru
     $script:NativeExit=$process.ExitCode
     if ($process.ExitCode -eq 47) { Stop-SetupProxy 'PROXY_AUTH_REQUIRED' }

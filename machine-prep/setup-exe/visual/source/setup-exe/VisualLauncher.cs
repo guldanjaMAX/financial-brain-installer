@@ -129,15 +129,6 @@ internal static class Program
                 if (!test && new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator))
                     return NativeRecovery.ShowInitial("normal-user-required");
             }
-            if (!test) {
-                startupFailure = "proxy-settings";
-                try { BrainWindowsProxy.Initialize(); }
-                catch (Exception proxyError) {
-                    string code = BrainWindowsProxy.Code(proxyError);
-                    return NativeRecovery.ShowInitial(code == "PROXY_AUTOMATIC" ? "proxy-auto" :
-                        code == "PROXY_AUTH_REQUIRED" ? "proxy-auth" : "proxy-settings");
-                }
-            }
             if (fallbackTest)
                 return WriteRecoveryReceipt(output);
             if (!test) {
@@ -158,6 +149,14 @@ internal static class Program
                 var storage = SetupStorage.Check("launcher", Path.GetTempPath(),
                     Environment.GetEnvironmentVariable("LOCALAPPDATA"), Application.ExecutablePath);
                 if (storage != null) throw new SetupStorageException(storage);
+            }
+            if (!test) {
+                try { BrainWindowsProxy.Initialize(); }
+                catch (Exception proxyError) {
+                    string code = BrainWindowsProxy.Code(proxyError);
+                    return NativeRecovery.ShowInitial(code == "PROXY_AUTOMATIC" ? "proxy-auto" :
+                        code == "PROXY_AUTH_REQUIRED" ? "proxy-auth" : "proxy-settings");
+                }
             }
             startupFailure = "bundle-invalid";
             string root = ExtractBundle();

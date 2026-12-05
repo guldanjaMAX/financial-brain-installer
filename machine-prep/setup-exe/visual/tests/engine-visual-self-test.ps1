@@ -75,6 +75,8 @@ Assert-GateResult ($LASTEXITCODE -eq 0) 'ORPHAN_NPX_SUITE_FAILED'
 Assert-GateResult ($LASTEXITCODE -eq 0) 'ENGINE_EXIT_SUITE_FAILED'
 & (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $Root 'tests/engine-resume-native-self-test.ps1') -Root $Root -Output (Join-Path $Root ('home-engine-resume-'+[Guid]::NewGuid().ToString('N')))
 Assert-GateResult ($LASTEXITCODE -eq 0) 'ENGINE_RESUME_SUITE_FAILED'
+& (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $Root 'tests/stop-causes-native-self-test.ps1') -Root $Root -Output (Join-Path $Root ('home-stop-causes-'+[Guid]::NewGuid().ToString('N')))
+Assert-GateResult ($LASTEXITCODE -eq 0) 'STOP_CAUSES_NATIVE_SUITE_FAILED'
 # Isolate the blocked-tool fixture and its local Node version probe from the other tests.
 & (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $Root 'tests/blocked-tool-native-self-test.ps1') -Root $Root -Output (Join-Path $Root ('home-blocked-tool-'+[Guid]::NewGuid().ToString('N')))
 Assert-GateResult ($LASTEXITCODE -eq 0) 'BLOCKED_TOOL_SUITE_FAILED'

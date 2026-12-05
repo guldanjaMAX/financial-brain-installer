@@ -106,6 +106,10 @@ function Write-VisualEngineFailure([Management.Automation.ErrorRecord]$Failure) 
         }
         $code='PowerShellError'
         $message=$Failure.Exception.Message
+        if ($message -cin @('CLAUDE_INSTALL','CLAUDE_NOT_READY') -and
+            $env:BRAIN_SETUP_PROXY -ceq 'v1' -and (Test-SetupProxyAuthentication $script:ClaudeUrl)) {
+            $message='PROXY_AUTH_REQUIRED'
+        }
         $check=switch -CaseSensitive ($message) {
             'PROXY_AUTH_REQUIRED' { 'proxy-auth' }
             'PROXY_AUTOMATIC' { 'proxy-auto' }
@@ -137,7 +141,16 @@ function Write-VisualEngineFailure([Management.Automation.ErrorRecord]$Failure) 
         }
         if (!$check) {
             for ($cause=$Failure.Exception; $null -ne $cause; $cause=$cause.InnerException) {
-                if ($cause -is [IO.IOException] -or $cause -is [UnauthorizedAccessException]) { $check='local-io'; break }
+                if ($cause -isnot [IO.IOException] -and $cause -isnot [UnauthorizedAccessException] -and
+                    $cause -isnot [ComponentModel.Win32Exception]) { continue }
+                $check='local-io'
+                if ($env:BRAIN_SETUP_EXE) {
+                    Import-VisualClaudeProcess
+                    $target=if ($Failure.TargetObject -is [string]) { $Failure.TargetObject } else { '' }
+                    $storage=[SetupStorage]::SetupFolderDiagnostic($script:VisualDiagnosticStage,$env:LOCALAPPDATA,$env:BRAIN_SETUP_EXE,$target,$Failure.Exception)
+                    if ($storage) { Write-Host $storage; return }
+                }
+                break
             }
         }
         if (!$check -and $message -cnotin @('TOOLS_FAILED','NUMBER_ONE_STOPPED','NUMBERED_FLOW_STOPPED','VISUAL_ENGINE_STOPPED','SETUP_CONTROL_PAUSED','VISUAL_TOOL_BLOCKED','VISUAL_STORAGE_STOP')) {

@@ -2,7 +2,7 @@
   "schema": 1,
   "files": {
     "setup.ps1": {
-      "sha256": "da89c6c3cfe3d3671dacaf1e3f400a9646041dabbd9cd6cc441ea4f4f1568a31",
+      "sha256": "aa5e6ecd92d9cb334411dad7fdb1eb7b635bfcb8ff679e103019f95e454b7812",
       "hooks": [
         {
           "id": "claude-status",

@@ -222,7 +222,7 @@ public static class KitPathHelpProbe {
     }
 }
 '@
-Add-Type -TypeDefinition ([IO.File]::ReadAllText((Join-Path $source 'SetupHelp.cs'))+$harness) -ReferencedAssemblies @('System.Web.Extensions','System.Core','System.Security')
+Add-Type -TypeDefinition ([IO.File]::ReadAllText((Join-Path $source 'SetupHelp.cs'))+$harness) -ReferencedAssemblies @('System.Web.Extensions','System.Core','System.Security','System.Xml')
 $script:Captured=New-Object 'System.Collections.Generic.List[string]'
 function Write-Host { param($Object) $script:Captured.Add([string]$Object) }
 $script:VisualDiagnosticStage='prepare'

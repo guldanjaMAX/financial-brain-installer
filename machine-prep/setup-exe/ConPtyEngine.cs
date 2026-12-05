@@ -157,8 +157,19 @@ internal sealed class EngineSession
             if (launch != null && launch.TerminalDrained != null) launch.TerminalDrained(null);
             throw new InvalidOperationException("ENGINE_SOURCE");
         }
-        return StartAttached(SystemPowerShell, new[] { "-NoLogo", "-NoProfile", "-STA", "-ExecutionPolicy", "Bypass",
-            "-File", Path.GetFullPath(launch.ScriptPath) }, launch);
+        return StartAttached(SystemPowerShell, ScriptArguments(launch.ScriptPath, "Bypass"), launch);
+    }
+
+    internal static string[] ScriptArguments(string script, string executionPolicy)
+    {
+        // Invoke the same file under normal policy enforcement. The command boundary
+        // can report a typed policy refusal even when no line of the file could run.
+        string path = Path.GetFullPath(script).Replace("'", "''");
+        string command = "try { & '" + path + "'; exit $LASTEXITCODE } " +
+            "catch [System.Management.Automation.PSSecurityException] { " +
+            "[Console]::WriteLine('Engine stop launcher powershell-policy -'); exit 1 }";
+        return new[] { "-NoLogo", "-NoProfile", "-STA", "-ExecutionPolicy", executionPolicy,
+            "-EncodedCommand", Convert.ToBase64String(Encoding.Unicode.GetBytes(command)) };
     }
 
     internal static EngineSession StartAttached(string executable, IEnumerable<string> arguments, EngineLaunch launch)
