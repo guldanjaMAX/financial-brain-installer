@@ -313,15 +313,158 @@ function Get-GitCandidates {
     $command=Get-Command git.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($command) { @{Path=$command.Source; Location='Windows PATH'} }
 }
+function Get-GitProbeProcessSnapshot([ref]$Started) {
+    # Tool Help provides parent PIDs even when the local WMI provider is unavailable.
+    if (-not ('GitProbeProcessSnapshot' -as [type])) {
+        Add-Type -ErrorAction Stop -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+
+public static class GitProbeProcessSnapshot {
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    public struct Entry {
+        public uint Size, Usage, ProcessId;
+        public UIntPtr HeapId;
+        public uint ModuleId, Threads, ParentProcessId;
+        public int BasePriority;
+        public uint Flags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
+        public string Image;
+    }
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern SafeFileHandle CreateToolhelp32Snapshot(uint flags, uint processId);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool Process32First(SafeFileHandle snapshot, ref Entry entry);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool Process32Next(SafeFileHandle snapshot, ref Entry entry);
+
+    public static List<Entry> Read() {
+        const uint ProcessSnapshot = 2;
+        const int NoMoreFiles = 18;
+        var entries = new List<Entry>();
+        using (var snapshot = CreateToolhelp32Snapshot(ProcessSnapshot, 0)) {
+            if (snapshot.IsInvalid) throw new Win32Exception();
+            var entry = new Entry { Size = (uint)Marshal.SizeOf(typeof(Entry)) };
+            if (!Process32First(snapshot, ref entry)) throw new Win32Exception();
+            do { entries.Add(entry); } while (Process32Next(snapshot, ref entry));
+            if (Marshal.GetLastWin32Error() != NoMoreFiles) throw new Win32Exception();
+        }
+        return entries;
+    }
+}
+'@
+    }
+    $Started.Value=[DateTime]::UtcNow
+    [GitProbeProcessSnapshot]::Read()
+}
+function Add-GitProbeDescendants($Tree,$Seen,$Rows,[DateTime]$SnapshotStarted,$Clock,[int]$BudgetMs,[switch]$Cim) {
+    if (-not $Rows) { return }
+    $byParent=$Rows | Group-Object -Property ParentProcessId -AsHashTable -AsString
+    # Appending descendants after their parents permits one reverse-order cleanup.
+    for ($i=0; $i -lt $Tree.Count -and $Clock.ElapsedMilliseconds -lt $BudgetMs; $i++) {
+        $parent=$Tree[$i]
+        $parentStarted=$parent.StartTime.ToUniversalTime()
+        $children=$byParent[[string]$parent.Id]
+        if (-not $children) { continue }
+        foreach ($row in $children) {
+            if ($Clock.ElapsedMilliseconds -ge $BudgetMs) { return }
+            $childId=[int]$row.ProcessId
+            if ($childId -le 0 -or $Seen.Contains($childId)) { continue }
+            $child=$null
+            try {
+                $child=[Diagnostics.Process]::GetProcessById($childId)
+                # Hold the actual process handle through Stop-Process so it cannot target a recycled PID.
+                $null=$child.Handle
+                $started=$child.StartTime.ToUniversalTime()
+                # A stale parent PID cannot identify a child created before that parent.
+                if ($child.HasExited -or $started -lt $parentStarted -or $started -gt $SnapshotStarted) { continue }
+                if ($Cim -and ($null -eq $row.CreationDate -or
+                    [Math]::Abs(($started - $row.CreationDate.ToUniversalTime()).Ticks) -ge 10)) { continue }
+                $Tree.Add($child)
+                $null=$Seen.Add($childId)
+                $child=$null
+            } catch { } finally {
+                if ($child) { $child.Dispose() }
+            }
+        }
+    }
+}
 function Stop-GitProbeTree($Process) {
-    # Stop the probe and everything it started; bounded, never fatal.
+    $clock=[Diagnostics.Stopwatch]::StartNew()
+    $budgetMs=2400
+    $tree=[Collections.Generic.List[Diagnostics.Process]]::new()
+    $seen=[Collections.Generic.HashSet[int]]::new()
+    $tree.Add($Process)
+    $null=$seen.Add($Process.Id)
+    $killer=$null
+    $reason='taskkill-not-run'
+    $stopped=$false
+    $snapshotStarted=$null; $rows=@()
     try {
-        $kill=New-Object Diagnostics.ProcessStartInfo((Join-Path $env:SystemRoot 'System32\taskkill.exe'),('/T /F /PID '+$Process.Id))
-        $kill.UseShellExecute=$false; $kill.CreateNoWindow=$true
-        $killer=[Diagnostics.Process]::Start($kill)
-        try { $null=$killer.WaitForExit(2000) } finally { $killer.Dispose() }
-    } catch { }
-    try { if (-not $Process.HasExited) { $Process.Kill() } } catch { }
+        # Keep identities before taskkill in case it stops an intermediate parent only.
+        try {
+            $rows=@(Get-GitProbeProcessSnapshot ([ref]$snapshotStarted))
+            Add-GitProbeDescendants $tree $seen $rows $snapshotStarted $clock $budgetMs
+        } catch { }
+        try {
+            $waitMs=[Math]::Min(750,$budgetMs - [int]$clock.ElapsedMilliseconds - 1000)
+            if ($waitMs -gt 0 -and -not $Process.HasExited) {
+                $kill=New-Object Diagnostics.ProcessStartInfo((Join-Path $env:SystemRoot 'System32\taskkill.exe'),('/T /F /PID '+$Process.Id))
+                $kill.UseShellExecute=$false; $kill.CreateNoWindow=$true
+                $kill.RedirectStandardOutput=$true; $kill.RedirectStandardError=$true
+                $killer=[Diagnostics.Process]::Start($kill)
+                $null=$killer.StandardOutput.BaseStream.CopyToAsync([IO.Stream]::Null)
+                $null=$killer.StandardError.BaseStream.CopyToAsync([IO.Stream]::Null)
+                $reason='taskkill-timeout'
+                if ($killer.WaitForExit($waitMs)) {
+                    $stopped=$killer.ExitCode -eq 0
+                    $reason='taskkill-nonzero-exit'
+                }
+            }
+        } catch {
+            $reason='taskkill-unavailable'
+        } finally {
+            if ($killer) {
+                try { if (-not $killer.HasExited) { $killer.Kill() } } catch { }
+                $killer.Dispose()
+            }
+        }
+        if ($stopped) { return }
+
+        Write-Host ('Git probe cleanup fallback ('+$reason+').')
+        try {
+            if (-not $rows -and $clock.ElapsedMilliseconds -le ($budgetMs - 1000)) {
+                $snapshotStarted=[DateTime]::UtcNow
+                $rows=@(Get-CimInstance -ClassName Win32_Process -Property ProcessId,ParentProcessId,CreationDate -OperationTimeoutSec 1 -ErrorAction Stop)
+                Add-GitProbeDescendants $tree $seen $rows $snapshotStarted $clock $budgetMs -Cim
+            }
+        } catch {
+            Write-Host 'Git probe cleanup could not query Win32_Process.'
+        }
+        if ($clock.ElapsedMilliseconds -lt $budgetMs) {
+            # Refresh native ancestry for children started after the first snapshot.
+            $rows=@(Get-GitProbeProcessSnapshot ([ref]$snapshotStarted))
+            Add-GitProbeDescendants $tree $seen $rows $snapshotStarted $clock $budgetMs
+        }
+    } catch {
+        Write-Host 'Git probe cleanup could not complete process discovery.'
+    } finally {
+        $incomplete=$false
+        for ($i=$tree.Count-1; $i -ge 0; $i--) {
+            $target=$tree[$i]
+            try {
+                if (-not $stopped -and -not $target.HasExited) {
+                    Stop-Process -InputObject $target -Force -ErrorAction Stop
+                }
+            } catch { $incomplete=$true } finally {
+                if ($i -gt 0) { $target.Dispose() }
+            }
+        }
+        if ($incomplete) { Write-Host 'Git probe cleanup could not stop every verified process.' }
+    }
 }
 function Invoke-GitVersion([string]$Path,[int]$TimeoutMs=10000) {
     # Optional Git: the deadline is absolute. No output pipes are redirected (the probe gets a
@@ -637,7 +780,7 @@ function Get-LocalKitLauncherCommand([string]$Launcher) {
     $command=@'
 $launcher='__KIT_START__'
 $text=[IO.File]::ReadAllText($launcher).Replace("`r`n","`n")
-$changes=ConvertFrom-Json ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('W3siYW5jaG9yIjoiICAgICRmb2xkZXI9Sm9pbi1QYXRoIChbRW52aXJvbm1lbnRdOjpHZXRGb2xkZXJQYXRoKCdNeURvY3VtZW50cycpKSAnRmluYW5jaWFsIEJyYWluJ1xuICAgICRudWxsPUFzc2VydC1Mb2NhbFBhdGggJGZvbGRlciAtQWxsb3dDbG91ZERpcmVjdG9yaWVzXG4gICAgJG51bGw9W0lPLkRpcmVjdG9yeV06OkNyZWF0ZURpcmVjdG9yeSgkZm9sZGVyKSIsImNvZGUiOiIgICAgdHJ5IHtcbiAgICAgICAgJGZvbGRlcj1Kb2luLVBhdGggKFtFbnZpcm9ubWVudF06OkdldEZvbGRlclBhdGgoJ015RG9jdW1lbnRzJykpICdGaW5hbmNpYWwgQnJhaW4nXG4gICAgICAgICRudWxsPUFzc2VydC1Mb2NhbFBhdGggJGZvbGRlciAtQWxsb3dDbG91ZERpcmVjdG9yaWVzXG4gICAgICAgICRudWxsPVtJTy5EaXJlY3RvcnldOjpDcmVhdGVEaXJlY3RvcnkoJGZvbGRlcilcbiAgICB9IGNhdGNoIHtcbiAgICAgICAgIyBLZWVwIHRoZSBvd25lcidzIG51bWJlcmVkIGZpbGVzIHZpc2libGUgd2hlbiBEb2N1bWVudHMgcmVkaXJlY3RzIHRocm91Z2ggYSBsaW5rLlxuICAgICAgICAkZm9sZGVyPUpvaW4tUGF0aCAkZW52OlVTRVJQUk9GSUxFICdGaW5hbmNpYWwgQnJhaW4nXG4gICAgICAgICRudWxsPUFzc2VydC1Mb2NhbFBhdGggJGZvbGRlclxuICAgICAgICAkbnVsbD1bSU8uRGlyZWN0b3J5XTo6Q3JlYXRlRGlyZWN0b3J5KCRmb2xkZXIpXG4gICAgfSJ9LHsiYW5jaG9yIjoiZnVuY3Rpb24gVGVzdC1DbGllbnRGaWxlcyhbc3RyaW5nXSRGb2xkZXIsIFtzd2l0Y2hdJEFsbG93UnVuRmlsZXMpIHtcbiAgICAkbnVsbCA9IEFzc2VydC1Mb2NhbFBhdGggJEZvbGRlciIsImNvZGUiOiJmdW5jdGlvbiBUZXN0LUNsaWVudEZpbGVzKFtzdHJpbmddJEZvbGRlciwgW3N3aXRjaF0kQWxsb3dSdW5GaWxlcywgW3N3aXRjaF0kQWxsb3dDbG91ZERpcmVjdG9yaWVzKSB7XG4gICAgJG51bGwgPSBBc3NlcnQtTG9jYWxQYXRoICRGb2xkZXIgLUFsbG93Q2xvdWREaXJlY3RvcmllczokQWxsb3dDbG91ZERpcmVjdG9yaWVzIn0seyJhbmNob3IiOiIgICAgJG51bGwgPSBBc3NlcnQtTG9jYWxQYXRoICRjaGVja3N1bVBhdGgiLCJjb2RlIjoiICAgICRudWxsID0gQXNzZXJ0LUxvY2FsUGF0aCAkY2hlY2tzdW1QYXRoIC1BbGxvd0Nsb3VkRGlyZWN0b3JpZXM6JEFsbG93Q2xvdWREaXJlY3RvcmllcyJ9LHsiYW5jaG9yIjoiICAgICAgICAkbnVsbCA9IEFzc2VydC1Mb2NhbFBhdGggJGZpbGUiLCJjb2RlIjoiICAgICAgICAkbnVsbCA9IEFzc2VydC1Mb2NhbFBhdGggJGZpbGUgLUFsbG93Q2xvdWREaXJlY3RvcmllczokQWxsb3dDbG91ZERpcmVjdG9yaWVzIn0seyJhbmNob3IiOiIgICAgJG51bGw9QXNzZXJ0LUxvY2FsUGF0aCAkZGVzdGluYXRpb24iLCJjb2RlIjoiICAgICRudWxsPUFzc2VydC1Mb2NhbFBhdGggJGRlc3RpbmF0aW9uIC1BbGxvd0Nsb3VkRGlyZWN0b3JpZXMifSx7ImFuY2hvciI6IiAgICBUZXN0LUNsaWVudEZpbGVzICRkZXN0aW5hdGlvbiIsImNvZGUiOiIgICAgVGVzdC1DbGllbnRGaWxlcyAkZGVzdGluYXRpb24gLUFsbG93Q2xvdWREaXJlY3RvcmllcyJ9XQ==')))
+$changes=ConvertFrom-Json ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('W3siYW5jaG9yIjoiICAgICRmb2xkZXI9Sm9pbi1QYXRoIChbRW52aXJvbm1lbnRdOjpHZXRGb2xkZXJQYXRoKCdNeURvY3VtZW50cycpKSAnRmluYW5jaWFsIEJyYWluJ1xuICAgICRudWxsPUFzc2VydC1Mb2NhbFBhdGggJGZvbGRlciAtQWxsb3dDbG91ZERpcmVjdG9yaWVzXG4gICAgJG51bGw9W0lPLkRpcmVjdG9yeV06OkNyZWF0ZURpcmVjdG9yeSgkZm9sZGVyKSIsImNvZGUiOiIgICAgdHJ5IHtcbiAgICAgICAgJGZvbGRlcj1Kb2luLVBhdGggKFtFbnZpcm9ubWVudF06OkdldEZvbGRlclBhdGgoJ015RG9jdW1lbnRzJykpICdGaW5hbmNpYWwgQnJhaW4nXG4gICAgICAgICRudWxsPUFzc2VydC1Mb2NhbFBhdGggJGZvbGRlciAtQWxsb3dDbG91ZERpcmVjdG9yaWVzXG4gICAgICAgICRudWxsPVtJTy5EaXJlY3RvcnldOjpDcmVhdGVEaXJlY3RvcnkoJGZvbGRlcilcbiAgICB9IGNhdGNoIHtcbiAgICAgICAgIyBLZWVwIHRoZSBvd25lcidzIG51bWJlcmVkIGZpbGVzIHZpc2libGUgd2hlbiBEb2N1bWVudHMgcmVkaXJlY3RzIHRocm91Z2ggYSBsaW5rLlxuICAgICAgICAkZm9sZGVyPUpvaW4tUGF0aCAkZW52OlVTRVJQUk9GSUxFICdGaW5hbmNpYWwgQnJhaW4nXG4gICAgICAgICRudWxsPUFzc2VydC1Mb2NhbFBhdGggJGZvbGRlclxuICAgICAgICAkbnVsbD1bSU8uRGlyZWN0b3J5XTo6Q3JlYXRlRGlyZWN0b3J5KCRmb2xkZXIpXG4gICAgfSJ9LHsiYW5jaG9yIjoiZnVuY3Rpb24gVGVzdC1DbGllbnRGaWxlcyhbc3RyaW5nXSRGb2xkZXIsIFtzd2l0Y2hdJEFsbG93UnVuRmlsZXMpIHtcbiAgICAkbnVsbCA9IEFzc2VydC1Mb2NhbFBhdGggJEZvbGRlciIsImNvZGUiOiJmdW5jdGlvbiBUZXN0LUNsaWVudEZpbGVzKFtzdHJpbmddJEZvbGRlciwgW3N3aXRjaF0kQWxsb3dSdW5GaWxlcywgW3N3aXRjaF0kQWxsb3dDbG91ZERpcmVjdG9yaWVzKSB7XG4gICAgJG51bGwgPSBBc3NlcnQtTG9jYWxQYXRoICRGb2xkZXIgLUFsbG93Q2xvdWREaXJlY3RvcmllczokQWxsb3dDbG91ZERpcmVjdG9yaWVzIn0seyJhbmNob3IiOiIgICAgJG51bGwgPSBBc3NlcnQtTG9jYWxQYXRoICRjaGVja3N1bVBhdGgiLCJjb2RlIjoiICAgICRudWxsID0gQXNzZXJ0LUxvY2FsUGF0aCAkY2hlY2tzdW1QYXRoIC1BbGxvd0Nsb3VkRGlyZWN0b3JpZXM6JEFsbG93Q2xvdWREaXJlY3RvcmllcyJ9LHsiYW5jaG9yIjoiICAgICAgICAkbnVsbCA9IEFzc2VydC1Mb2NhbFBhdGggJGZpbGUiLCJjb2RlIjoiICAgICAgICAkbnVsbCA9IEFzc2VydC1Mb2NhbFBhdGggJGZpbGUgLUFsbG93Q2xvdWREaXJlY3RvcmllczokQWxsb3dDbG91ZERpcmVjdG9yaWVzIn0seyJhbmNob3IiOiIgICAgJG51bGw9QXNzZXJ0LUxvY2FsUGF0aCAkZGVzdGluYXRpb24iLCJjb2RlIjoiICAgICRudWxsPUFzc2VydC1Mb2NhbFBhdGggJGRlc3RpbmF0aW9uIC1BbGxvd0Nsb3VkRGlyZWN0b3JpZXMifSx7ImFuY2hvciI6IiAgICBUZXN0LUNsaWVudEZpbGVzICRkZXN0aW5hdGlvbiIsImNvZGUiOiIgICAgVGVzdC1DbGllbnRGaWxlcyAkZGVzdGluYXRpb24gLUFsbG93Q2xvdWREaXJlY3RvcmllcyJ9LHsiYW5jaG9yIjoiZnVuY3Rpb24gV3JpdGUtRm9sZGVyU2hvcnRjdXQge1xuICAgIFNhdmUtT3duZXJTZXR1cEZpbGVzXG4gICAgJHBhdGggPSBKb2luLVBhdGggKEdldC1TdGFydE1lbnVGb2xkZXIpICdGaW5hbmNpYWwgQnJhaW4gLSBmaWxlcy5sbmsnXG4gICAgJHNoZWxsID0gTmV3LU9iamVjdCAtQ29tT2JqZWN0IFdTY3JpcHQuU2hlbGxcbiAgICAkZXhpc3Rpbmc9JG51bGxcbiAgICBpZiAoVGVzdC1QYXRoIC1MaXRlcmFsUGF0aCAkcGF0aCkge1xuICAgICAgICAkb2xkPSRzaGVsbC5DcmVhdGVTaG9ydGN1dCgkcGF0aClcbiAgICAgICAgJGV4aXN0aW5nPUAoJG9sZC5UYXJnZXRQYXRoLCRvbGQuQXJndW1lbnRzLCRvbGQuV29ya2luZ0RpcmVjdG9yeSlcbiAgICB9XG4gICAgJHNob3J0Y3V0ID0gJHNoZWxsLkNyZWF0ZVNob3J0Y3V0KCRwYXRoKVxuICAgICRzaG9ydGN1dC5UYXJnZXRQYXRoID0gSm9pbi1QYXRoICRlbnY6U3lzdGVtUm9vdCAnZXhwbG9yZXIuZXhlJ1xuICAgICRzaG9ydGN1dC5Bcmd1bWVudHMgPSAnXCInICsgKEdldC1Pd25lckZpbGVzRm9sZGVyKSArICdcIidcbiAgICAkc2hvcnRjdXQuV29ya2luZ0RpcmVjdG9yeSA9ICRzY3JpcHQ6UnVuXG4gICAgJHNob3J0Y3V0LkRlc2NyaXB0aW9uID0gJ09wZW4geW91ciBudW1iZXJlZCBGaW5hbmNpYWwgQnJhaW4gc2V0dXAgZmlsZXMuJ1xuICAgIGlmICgkZXhpc3RpbmcpIHtcbiAgICAgICAgaWYgKCRleGlzdGluZ1swXSAtY25lICRzaG9ydGN1dC5UYXJnZXRQYXRoIC1vciAkZXhpc3RpbmdbMV0gLWNuZSAkc2hvcnRjdXQuQXJndW1lbnRzIC1vclxuICAgICAgICAgICAgJGV4aXN0aW5nWzJdIC1jbmUgJHNob3J0Y3V0LldvcmtpbmdEaXJlY3RvcnkpIHsgdGhyb3cgJ0ZPTERFUl9TSE9SVENVVF9FWElTVFMnIH1cbiAgICAgICAgcmV0dXJuXG4gICAgfVxuICAgICRzaG9ydGN1dC5TYXZlKClcbn0iLCJjb2RlIjoiZnVuY3Rpb24gV3JpdGUtRm9sZGVyU2hvcnRjdXQge1xuICAgIFNhdmUtT3duZXJTZXR1cEZpbGVzXG4gICAgJHBhdGggPSBKb2luLVBhdGggKEdldC1TdGFydE1lbnVGb2xkZXIpICdGaW5hbmNpYWwgQnJhaW4gLSBmaWxlcy5sbmsnXG4gICAgJHNoZWxsID0gTmV3LU9iamVjdCAtQ29tT2JqZWN0IFdTY3JpcHQuU2hlbGxcbiAgICAkZXhpc3Rpbmc9JG51bGxcbiAgICBpZiAoVGVzdC1QYXRoIC1MaXRlcmFsUGF0aCAkcGF0aCkge1xuICAgICAgICAkbnVsbD1Bc3NlcnQtTG9jYWxQYXRoICRwYXRoXG4gICAgICAgICRvbGQ9JHNoZWxsLkNyZWF0ZVNob3J0Y3V0KCRwYXRoKVxuICAgICAgICAkZXhpc3Rpbmc9QCgkb2xkLlRhcmdldFBhdGgsJG9sZC5Bcmd1bWVudHMsJG9sZC5Xb3JraW5nRGlyZWN0b3J5KVxuICAgIH1cbiAgICAkc2hvcnRjdXQgPSAkc2hlbGwuQ3JlYXRlU2hvcnRjdXQoJHBhdGgpXG4gICAgJG93bmVyRm9sZGVyPUdldC1Pd25lckZpbGVzRm9sZGVyXG4gICAgJHNob3J0Y3V0LlRhcmdldFBhdGggPSBKb2luLVBhdGggJGVudjpTeXN0ZW1Sb290ICdleHBsb3Jlci5leGUnXG4gICAgJHNob3J0Y3V0LkFyZ3VtZW50cyA9ICdcIicgKyAkb3duZXJGb2xkZXIgKyAnXCInXG4gICAgJHNob3J0Y3V0LldvcmtpbmdEaXJlY3RvcnkgPSAkc2NyaXB0OlJ1blxuICAgICRzaG9ydGN1dC5EZXNjcmlwdGlvbiA9ICdPcGVuIHlvdXIgbnVtYmVyZWQgRmluYW5jaWFsIEJyYWluIHNldHVwIGZpbGVzLidcbiAgICBpZiAoJGV4aXN0aW5nKSB7XG4gICAgICAgICMgVGhlIGRlc3RpbmF0aW9uIGRlZmluZXMgcmV1c2UuIEEgcHJldmlvdXMgcnVudGltZSB3b3JraW5nIGRpcmVjdG9yeSBpcyBoYXJtbGVzcy5cbiAgICAgICAgJHNhbWVGb2xkZXI9JGZhbHNlXG4gICAgICAgIHRyeSB7XG4gICAgICAgICAgICAkdGFyZ2V0PVtJTy5QYXRoXTo6R2V0RnVsbFBhdGgoJGV4aXN0aW5nWzBdKS5UcmltRW5kKCdcXCcsJy8nKVxuICAgICAgICAgICAgJGFyZ3VtZW50PWlmIChbc3RyaW5nXTo6SXNOdWxsT3JFbXB0eSgkZXhpc3RpbmdbMV0pKSB7ICcnIH0gZWxzZSB7IFtJTy5QYXRoXTo6R2V0RnVsbFBhdGgoJGV4aXN0aW5nWzFdLlRyaW0oJ1wiJykpLlRyaW1FbmQoJ1xcJywnLycpIH1cbiAgICAgICAgICAgICRvd25lcj1bSU8uUGF0aF06OkdldEZ1bGxQYXRoKCRvd25lckZvbGRlcikuVHJpbUVuZCgnXFwnLCcvJylcbiAgICAgICAgICAgICRzYW1lRm9sZGVyPSgkdGFyZ2V0IC1pZXEgJHNob3J0Y3V0LlRhcmdldFBhdGggLWFuZCAkYXJndW1lbnQgLWllcSAkb3duZXIpIC1vclxuICAgICAgICAgICAgICAgICgkdGFyZ2V0IC1pZXEgJG93bmVyIC1hbmQgW3N0cmluZ106OklzTnVsbE9yRW1wdHkoJGV4aXN0aW5nWzFdKSlcbiAgICAgICAgfSBjYXRjaCB7ICRzYW1lRm9sZGVyPSRmYWxzZSB9XG4gICAgICAgIGlmICgkc2FtZUZvbGRlcikge1xuICAgICAgICAgICAgV3JpdGUtSG9zdCAnUmV1c2luZyB0aGUgRmluYW5jaWFsIEJyYWluIGZpbGVzIHNob3J0Y3V0LidcbiAgICAgICAgICAgIHJldHVyblxuICAgICAgICB9XG4gICAgICAgICRiYWNrdXA9Sm9pbi1QYXRoIChHZXQtU3RhcnRNZW51Rm9sZGVyKSAnRmluYW5jaWFsIEJyYWluIC0gZmlsZXMgKG9sZCkubG5rJ1xuICAgICAgICAkc2xvdD0yXG4gICAgICAgIHdoaWxlIChUZXN0LVBhdGggLUxpdGVyYWxQYXRoICRiYWNrdXApIHtcbiAgICAgICAgICAgICRiYWNrdXA9Sm9pbi1QYXRoIChHZXQtU3RhcnRNZW51Rm9sZGVyKSAoJ0ZpbmFuY2lhbCBCcmFpbiAtIGZpbGVzIChvbGQgJyskc2xvdCsnKS5sbmsnKVxuICAgICAgICAgICAgJHNsb3QrK1xuICAgICAgICB9XG4gICAgICAgIE1vdmUtSXRlbSAtTGl0ZXJhbFBhdGggJHBhdGggLURlc3RpbmF0aW9uICRiYWNrdXBcbiAgICAgICAgV3JpdGUtSG9zdCAnU2F2ZWQgdGhlIHByZXZpb3VzIEZpbmFuY2lhbCBCcmFpbiBmaWxlcyBzaG9ydGN1dCBhcyBhbiBvbGQgc2hvcnRjdXQuJ1xuICAgIH1cbiAgICAkc2hvcnRjdXQuU2F2ZSgpXG59In1d')))
 foreach ($change in $changes) {
     if (([regex]::Matches($text,[regex]::Escape($change.anchor))).Count -ne 1) { throw 'VISUAL_ENGINE_ANCHOR_CHANGED' }
     $text=$text.Replace($change.anchor,$change.code)

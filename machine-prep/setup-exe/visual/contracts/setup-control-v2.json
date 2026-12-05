@@ -51,7 +51,7 @@
     "mode": ["embedded", "browser"],
     "result": ["verified", "cancelled", "expired", "failed"],
     "providerControlAction": ["copy-link", "reopen", "cancel"],
-    "claudeBrowserAction": ["closed", "retry"]
+    "claudeBrowserAction": ["closed", "retry", "continue", "switch"]
   },
   "messages": {
     "hello": { "run": "id", "build": "build", "catalog": "digest", "producer": "producer" },

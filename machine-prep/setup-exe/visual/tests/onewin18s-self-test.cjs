@@ -32,9 +32,9 @@ const actions = html => (html.match(/data-action="([^"]+)"/g) || []).map(item =>
 test('finish makes Claude primary and keeps the bank and optional connection steps', () => {
   const html = forms.render(ready(), flow.solo);
   assert.match(html, /You&#39;re ready\. Your Brain is set up and tested\./);
-  for (const action of ['provider', 'finish-open-bank', 'finish-remote', 'finish-quickbooks'])
+  for (const action of ['provider', 'finish-review-bank', 'finish-remote', 'finish-quickbooks'])
     assert.ok(actions(html).includes(action), action);
-  assert.ok(html.indexOf('finish-open-bank') < html.indexOf('finish-remote'), 'Claude sits after the bank');
+  assert.ok(html.indexOf('finish-review-bank') < html.indexOf('finish-remote'), 'Claude sits after the bank');
   assert.ok(html.indexOf('finish-remote') < html.indexOf('finish-quickbooks'), 'QuickBooks sits after Claude');
   assert.match(html, /Claude on your phone and the web/);
   assert.match(html, /class="primary"[^>]*data-action="finish-start"/, 'using Claude is the one primary');
@@ -141,7 +141,7 @@ test('the rehearsal finish shows the same buttons as presentation only', () => {
   const html = app.render(flow, { protocol: 1, seq: 1, id: '9'.repeat(32), phase: flow.screens.done.phase, step: 'done',
     minutes: null, state: flow.screens.done.state, message: flow.screens.done.message,
     completed: flow.screens.done.previewCompleted, actions: flow.screens.done.actions });
-  for (const action of ['provider', 'finish-open-bank', 'finish-remote', 'finish-quickbooks'])
+  for (const action of ['provider', 'finish-review-bank', 'finish-remote', 'finish-quickbooks'])
     assert.match(html, new RegExp(`data-action="${action}" data-preview="finish"`), action);
 });
 

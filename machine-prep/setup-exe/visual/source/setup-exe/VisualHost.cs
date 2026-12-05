@@ -112,6 +112,8 @@ public sealed class VisualHost : Form
         if (fixtureOnly) { FormBorderStyle = FormBorderStyle.None; StartPosition = FormStartPosition.Manual; Location = Point.Empty; }
         Activated += delegate {
             if (fixtureOnly || recovering || WindowState == FormWindowState.Minimized) return;
+            if (finishOperation != null && !finishedClaudeActive && !reconnectOpening && !bankSaving &&
+                visiblePrompt == null && visibleOperation == null) Send(new {type="finish-focus",operation=finishOperation});
             var found = anthropicClipboard.Focus();
             if (found.HasValue && visiblePrompt != null && visiblePrompt.Key == "model.choice")
                 Send(new {type="anthropic-clipboard", request=visiblePrompt.Frame["request"], found=found.Value});
@@ -170,8 +172,8 @@ public sealed class VisualHost : Form
             bool available;
             try { available = !String.IsNullOrEmpty(CoreWebView2Environment.GetAvailableBrowserVersionString()); }
             catch (WebView2RuntimeNotFoundException) { available = false; }
-            catch (Exception) {
-                log.Add(LogEvent.SdkLoadFailed);
+            catch (Exception failure) {
+                log.AddSdkFailure(failure);
                 return NativeRecovery.ShowInitial("sdk-load-failed", log.Tail());
             }
             if (!available) {
@@ -719,6 +721,11 @@ public sealed class VisualHost : Form
                         OpenFinishedBrain((string)message["operation"]);
                     }
                     break;
+                case "finish-review-bank":
+                    ControlJson.Fields(message, "type", "operation");
+                    ControlJson.Require(ControlJson.Id(message["operation"]), "CONTROL_PROVIDER");
+                    OpenFinishedBank((string)message["operation"]);
+                    break;
                 case "finish-open-bank":
                     ControlJson.Fields(message, "type", "operation");
                     ControlJson.Require(ControlJson.Id(message["operation"]), "CONTROL_PROVIDER");
@@ -730,6 +737,9 @@ public sealed class VisualHost : Form
                     break;
                 case "bank-keys-save":
                     await SaveBankKeys(message);
+                    break;
+                case "finish-copy-text":
+                    CopyFinishedText(message);
                     break;
                 case "finish-copy-connector":
                     ControlJson.Fields(message, "type", "operation");
@@ -744,7 +754,7 @@ public sealed class VisualHost : Form
                 case "finish-reconnect":
                     ControlJson.Fields(message, "type", "operation", "provider");
                     ControlJson.Require(ControlJson.Id(message["operation"]) &&
-                        ControlJson.Enum(message["provider"], "claude", "google", "daily"), "CONTROL_PROVIDER");
+                        ControlJson.Enum(message["provider"], "claude", "google", "daily", "refresh"), "CONTROL_PROVIDER");
                     await ReopenConnection((string)message["operation"], (string)message["provider"]);
                     break;
                 case "cloudflare-upgrade":
@@ -760,7 +770,7 @@ public sealed class VisualHost : Form
                 case "claude-action":
                     ControlJson.Fields(message, "type", "operation", "actionId", "action");
                     ControlJson.Require(ControlJson.Id(message["operation"]) && ControlJson.Id(message["actionId"]) &&
-                        ControlJson.Enum(message["action"], "closed", "retry"), "CONTROL_PROVIDER");
+                        ControlJson.Enum(message["action"], "closed", "retry", "continue", "switch"), "CONTROL_PROVIDER");
                     if (claudeSignIn != null && Object.Equals(claudeOperation, message["operation"]))
                         claudeSignIn.Act((string)message["actionId"], (string)message["action"]);
                     break;
@@ -834,7 +844,7 @@ public sealed class VisualHost : Form
     private bool CanReconnect(string operation, string provider)
     {
         return !IsDisposed && !recovering && !finishedClaudeActive && !bankSaving && operation == finishOperation &&
-            (provider == "passkey" || provider == "daily" || (provider == "claude" ? finishClaudePending : finishGooglePending));
+            (provider == "passkey" || provider == "daily" || provider == "refresh" || (provider == "claude" ? finishClaudePending : finishGooglePending));
     }
 
     private void OpenFinishedAddress()
@@ -877,6 +887,26 @@ public sealed class VisualHost : Form
     {
         return operation == finishOperation && finishAddress != null && !reconnectOpening &&
             CanReconnect(operation, "passkey") && visiblePrompt == null && visibleOperation == null;
+    }
+
+    // Fixed public copy only. Message runs on the WebView's WinForms UI thread.
+    private void CopyFinishedText(Dictionary<string,object> message)
+    {
+        ControlJson.Fields(message,"type","operation","kind");
+        string operation=message["operation"] as string, kind=message["kind"] as string;
+        ControlJson.Require(ControlJson.Id(operation) && ControlJson.Enum(kind,"question-0","question-1","question-2","onboarding"),"CONTROL_COPY");
+        string value=null;
+        if (CanUseFinishedAddress(operation)) {
+            if (kind == "question-0") value="What did I spend on software last month?";
+            if (kind == "question-1") value="Which clients owe us money?";
+            if (kind == "question-2") value="Summarize this week's emails about <client>";
+            if (kind == "onboarding") value="https://financialbrain.ai/onboarding";
+        }
+        bool copied=false;
+        if (value != null) try { Clipboard.SetText(value); copied=true; }
+        catch (System.Runtime.InteropServices.ExternalException) { }
+        catch (InvalidOperationException) { }
+        Send(new {type="finish-text-copy-result",operation,kind,outcome=copied ? "done" : "failed"});
     }
 
     private void CopyFinishedConnector(string operation)
@@ -924,7 +954,7 @@ public sealed class VisualHost : Form
                     Send(new {type="daily-repair-result",operation,daily=dailyReceipt.Daily});
                 return;
             }
-            if (((provider != "claude" && provider != "google" && provider != "passkey" && provider != "daily") || !finishedClaudeRetry) && (broker == null || !broker.Completed || fallbackExit != 0)) {
+            if (((provider != "claude" && provider != "google" && provider != "passkey" && provider != "daily" && provider != "refresh") || !finishedClaudeRetry) && (broker == null || !broker.Completed || fallbackExit != 0)) {
                 Send(new { type = "finish-reconnect-unavailable", operation, provider });
                 return;
             }
@@ -1024,14 +1054,14 @@ public sealed class VisualHost : Form
             File.Exists(Path.Combine(root, "contracts", "setup-control-v2.json")) && File.Exists(EngineSession.SystemPowerShell) &&
             File.Exists(Path.Combine(root, "VisualHost.dll"));
         if (!preflight) {
-            if (reconnect == "claude" || reconnect == "google" || reconnect == "passkey" || reconnect == "daily") Send(new { type = "finish-reconnect-unavailable", operation = reconnectOperation, provider = reconnect });
+            if (reconnect == "claude" || reconnect == "google" || reconnect == "passkey" || reconnect == "daily" || reconnect == "refresh") Send(new { type = "finish-reconnect-unavailable", operation = reconnectOperation, provider = reconnect });
             else Recover("preflight-failed");
             return;
         }
         bool started = reconnect == null ? ownership.TryStart(onboarding.Approved, preflight) : ownership.TryRestart();
         if (!started) return;
         // All finished actions preserve the original Finish capability on failure.
-        finishedClaudeActive = reconnect == "claude" || reconnect == "google" || reconnect == "passkey" || reconnect == "daily";
+        finishedClaudeActive = reconnect == "claude" || reconnect == "google" || reconnect == "passkey" || reconnect == "daily" || reconnect == "refresh";
         if (!finishedClaudeActive) stopJournal.Stage("prepare");
         string failure = "engine-start-failed";
         int nextSequence = finishedClaudeRetry ? finishedRetrySequence : onboarding.NextSequence;
@@ -1042,7 +1072,7 @@ public sealed class VisualHost : Form
                 ClearEngine();
                 environment.Add("BRAIN_SETUP_RECONNECT_HOST", finishAddress.IdnHost);
                 finishedClaudeRetry = false;
-                if (reconnect != "claude" && reconnect != "google" && reconnect != "passkey" && reconnect != "daily") {
+                if (reconnect != "claude" && reconnect != "google" && reconnect != "passkey" && reconnect != "daily" && reconnect != "refresh") {
                     finishOperation = null;
                     finishAddress = null;
                     finishClaudePending = finishGooglePending = false;
@@ -1057,7 +1087,7 @@ public sealed class VisualHost : Form
             for (int attempt = 1; attempt <= 2; attempt++) {
                 failure = await RunEngineAttempt(script, new Dictionary<string, string>(environment), nextSequence);
                 if (IsDisposed || recovering || failure != "control-lost" || attempt == 2 ||
-                    reconnect == "claude" || reconnect == "google" || reconnect == "passkey" || reconnect == "daily" || (broker != null && broker.HandoffStarted)) break;
+                    reconnect == "claude" || reconnect == "google" || reconnect == "passkey" || reconnect == "daily" || reconnect == "refresh" || (broker != null && broker.HandoffStarted)) break;
                 Log(LogEvent.HandoffRetry);
                 ClearEngine();
             }
@@ -1073,7 +1103,7 @@ public sealed class VisualHost : Form
                 else failure = "browser-open-failed";
             } catch (System.ComponentModel.Win32Exception) { failure = "browser-open-failed"; }
         }
-        if ((reconnect == "claude" && failure != null) || (reconnect == "google" && failure != null) || (reconnect == "passkey" && failure != null) || (reconnect == "daily" && failure != null)) {
+        if ((reconnect == "claude" && failure != null) || (reconnect == "google" && failure != null) || (reconnect == "passkey" && failure != null) || (reconnect == "daily" && failure != null) || (reconnect == "refresh" && failure != null)) {
             // The helper has drained. Keep the original finished Brain capability,
             // including a retry sequence that cannot replay a consumed approval.
             finishedRetrySequence = broker == null ? nextSequence : broker.NextPromptSequence;
@@ -1189,6 +1219,14 @@ public sealed class VisualHost : Form
                 Send(frame);
             });
             claudeSignIn = new ClaudeBrowserSignIn();
+#if SETUP_TEST
+            // Unattended fixtures may review their supplied cached auth, never start a real
+            // browser sign-in. They still pass through the production account-review controller.
+            if (TestSetup.Active != null) claudeSignIn = new ClaudeBrowserSignIn(token => Task.Run(() => {
+                token.ThrowIfCancellationRequested();
+                return SetupClaudeProcess.Status(SetupClaudeProcess.FindClaude()) == 0 ? "verified" : "failed";
+            }, token));
+#endif
             var signIn = claudeSignIn;
             claudeOperation = Guid.NewGuid().ToString("N");
             string claudeBinding = ControlJson.Binding(ControlJson.Obj("run", onboarding.Run, "operation", claudeOperation));
@@ -1773,7 +1811,7 @@ internal sealed class NativeFolderPanel : FlowLayoutPanel
         if (serviceRoots != null && tree.Nodes.Count == 1) tree.Nodes[0].Expand();
         if (serviceRoots == null) {
             string path = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
-            if (FolderSelection.IsDirectoryPath(path)) {
+            if (FolderSelection.IsDirectoryPath(path) && CloudSourcePolicy.CanSuggestDocuments(path)) {
                 var documents = Node("Documents", path);
                 tree.Nodes.Insert(0, documents);
                 tree.SelectedNode = documents;
@@ -1831,6 +1869,8 @@ internal sealed class NativeFolderPanel : FlowLayoutPanel
     {
         var selected = tree.SelectedNode;
         if (selected == null || !(selected.Tag is string)) { status.Text = "Choose a folder first."; return; }
+        string cloudService = CloudSourcePolicy.RootService((string)selected.Tag);
+        if (cloudService != null) { status.Text = CloudSourcePolicy.RootMessage(cloudService); return; }
         if (serviceRoots != null && selected.Parent == null) { status.Text = "Choose a folder inside this location."; return; }
         Enabled = false;
         try {
@@ -1839,7 +1879,14 @@ internal sealed class NativeFolderPanel : FlowLayoutPanel
                 if (serviceRoots != null) path = SyncFolders.SelectChild(path, serviceRoots);
                 return FolderSelection.Select(path, revision);
             });
-            if (!IsDisposed) Finish(folder);
+            bool mostlyOnline = false;
+            try { mostlyOnline = await Task.Run(() => CloudSourcePolicy.MostlyOnlineOnly(folder.Path)); }
+            catch (IOException) { } catch (UnauthorizedAccessException) { }
+            if (!IsDisposed) {
+                if (mostlyOnline) MessageBox.Show(this, "Most files checked in this folder are online-only; make them available offline so your Brain can read them.",
+                    "Financial Brain Setup", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                Finish(folder);
+            }
         } catch {
             if (!IsDisposed) {
                 Enabled = true;

@@ -359,8 +359,8 @@ internal sealed class RecoveryPagePanel : Panel
         if (!IsHandleCreated) return; // OnHandleCreated queues the first attempt.
         BeginInvoke((Action)delegate {
             if (IsDisposed || !Visible || HelpOpen) return;
-            if (Primary.CanSelect) Primary.Focus();
-            else if (Secondary.CanSelect) Secondary.Focus();
+            if (Primary.CanSelect) Primary.Select();
+            else if (Secondary.CanSelect) Secondary.Select();
         });
     }
     protected override void OnHandleCreated(EventArgs e)
@@ -710,10 +710,12 @@ internal static class NativeRecovery
                 LinkColor = RecoveryPagePanel.Accent, Font = new Font("Segoe UI", 12) };
             AccessibleText(back, AccessibleRole.Link);
             back.LinkClicked += delegate {
-                surface.Hide(); pageSurface.Secondary.Enabled = true;
+                pageSurface.Secondary.Enabled = true;
                 pageSurface.HelpOpen = false;
                 pageSurface.RestoreRetry();
-                pageSurface.Primary.Focus();
+                if (pageSurface.Primary.CanSelect) pageSurface.Primary.Select();
+                else pageSurface.Secondary.Select();
+                surface.Hide();
             };
             surface.Controls.Add(back);
             AddLabel(surface, "Get setup help", 22, true);
@@ -770,11 +772,12 @@ internal static class NativeRecovery
                 pageSurface.HelpOpen = true;
                 note.Text = handler.Draft();
                 note.Visible = copy.Visible = true;
-                pageSurface.Secondary.Enabled = false;
-                again.Enabled = false;
                 surface.Visible = true;
                 surface.BringToFront();
-                address.Focus();
+                // Move focus before disabling the current recovery controls.
+                address.Select();
+                pageSurface.Secondary.Enabled = false;
+                again.Enabled = false;
             };
             CancellationTokenSource delivery = null;
             send.Click += async delegate {

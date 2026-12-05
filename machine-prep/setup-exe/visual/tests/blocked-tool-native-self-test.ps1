@@ -12,9 +12,8 @@ $adapter=[IO.File]::ReadAllText((Join-Path $source 'SetupClaudeProcess.cs'))
 $first=$adapter.IndexOf('    public static InstallerToolsResult StatusWithDiagnostic(')
 $last=$adapter.IndexOf('    private static async Task<int> ReadStatus(', $first)
 if ($first -lt 0 -or $last -le $first) { throw 'BLOCKED_TOOL_ADAPTER_MISSING' }
-$resultStart=$adapter.IndexOf('public sealed class InstallerToolsResult')
-$resultEnd=$adapter.IndexOf('public static class SetupClaudeProcess')
-$result=$adapter.Substring($resultStart,$resultEnd-$resultStart)
+$result=[regex]::Match($adapter,'(?ms)^public sealed class InstallerToolsResult\b.*?^\}').Value
+if (!$result) { throw 'BLOCKED_TOOL_RESULT_MISSING' }
 $adapter=$result+'public static class SetupClaudeProcess {'+$adapter.Substring($first,$last-$first)+@'
     public static Exception LaunchFailure;
     public static int LaunchCalls;
@@ -155,7 +154,7 @@ if ($LASTEXITCODE -ne 0) { throw 'BLOCKED_TOOL_NATIVE_COMPILE' }
 if ($LASTEXITCODE -ne 0) { throw 'BLOCKED_TOOL_NATIVE_FAILED' }
 # Load only functions from the actual verified engine overlay. All native launch
 # statements below are replaced with in-process throws before the probes execute.
-Add-Type -Path $exe
+$null=[Reflection.Assembly]::LoadFrom($exe)
 function Import-VisualClaudeProcess { }
 . (Join-Path $source 'engine-observer.ps1')
 Copy-Item (Join-Path $source 'engine-hooks.json') (Join-Path $Output 'engine-hooks.json')

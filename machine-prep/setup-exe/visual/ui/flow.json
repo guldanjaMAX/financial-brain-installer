@@ -1670,7 +1670,7 @@
       "stage": "Model for your answers",
       "time": "About 1 min with your key",
       "title": "Set up Claude by Anthropic",
-      "now": "Get a key from Anthropic, then paste it here so your Brain can write answers with Claude.",
+      "now": "Your Brain needs a key to write answers with Claude. Open Anthropic, create and copy a key, then paste it here.",
       "next": "",
       "actions": {
         "submit": "Use this key",

@@ -24,7 +24,8 @@ try {
     Assert-SetupControlLive
     $global:LASTEXITCODE=$null
     $finished=Join-Path $env:LOCALAPPDATA 'FinancialBrainClient\0436\SETUP-FINISHED.json'
-    if ($env:BRAIN_SETUP_RECONNECT -cin @('claude','google','passkey','daily') -or (Test-Path -LiteralPath $finished)) {
+    if ($env:BRAIN_SETUP_RECONNECT -cin @('claude','google','passkey','daily') -or $env:BRAIN_SETUP_RECONNECT -ceq 'refresh' -or (Test-Path -LiteralPath $finished)) {
+        if ($env:BRAIN_SETUP_RECONNECT -ceq 'refresh' -and -not (Test-Path -LiteralPath $finished)) { throw 'FINISHED_SETUP_CONTEXT_INVALID' }
         Write-VisualDiagnosticStage $(if ($env:BRAIN_SETUP_RECONNECT -ceq 'google') { 'google' } elseif ($env:BRAIN_SETUP_RECONNECT -ceq 'claude') { 'connection' } else { 'finish' })
         . $engine -FunctionsOnly
         Assert-Platform; Assert-SetupPins; Refresh-Path
@@ -61,7 +62,7 @@ catch {
     Write-VisualEngineFailure $_
     # The native host restores its checked Finish capability after this child drains.
     # Do not write a preparation stop note into an already-finished run.
-    if ($env:BRAIN_SETUP_RECONNECT -cin @('claude','google','passkey','daily')) { Close-SetupControl; exit 1 }
+    if ($env:BRAIN_SETUP_RECONNECT -cin @('claude','google','passkey','daily') -or $env:BRAIN_SETUP_RECONNECT -ceq 'refresh') { Close-SetupControl; exit 1 }
     . $engine -FunctionsOnly
     $script:Stage='visual-handoff'
     $script:Next='Keep this window open. Ask your installer to review the checked visual setup files before continuing.'

@@ -109,7 +109,7 @@ if ($LASTEXITCODE -ne 0) { throw 'STORAGE_NATIVE_COMPILE_FAILED' }
 if ($LASTEXITCODE -ne 0) { throw 'STORAGE_NATIVE_TEST_FAILED' }
 
 # Exercise the actual write boundary overlay in process; replace only the real write with a synthetic exception.
-Add-Type -Path $exe
+$null=[Reflection.Assembly]::LoadFrom($exe)
 $env:BRAIN_SETUP_SESSION=$Output; $env:BRAIN_SETUP_EXE='C:\Example\Setup.exe'
 $script:VisualDiagnosticStage='prepare'
 function Import-VisualClaudeProcess { }

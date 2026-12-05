@@ -5,6 +5,7 @@ param([Parameter(Mandatory=$true)][string]$Output,
     [string]$Kit=(Join-Path $PSScriptRoot 'fixtures/engine'))
 Set-StrictMode -Version 2.0
 $ErrorActionPreference='Stop'
+. (Join-Path $PSScriptRoot 'fixtures/native-source-block.ps1')
 if ($PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1) { throw 'POWERSHELL_51_REQUIRED' }
 $Output=[IO.Path]::GetFullPath($Output)
 if (Test-Path -LiteralPath $Output) { throw 'FINISH_REFRESH_OUTPUT_MUST_BE_FRESH' }
@@ -21,9 +22,9 @@ function Between([string]$Text,[string]$From,[string]$To) {
     return $Text.Substring($a,$b-$a)
 }
 $native=[IO.File]::ReadAllText((Join-Path $PSScriptRoot 'fixtures/finish-refresh-native.cs'))
-$native=$native.Replace('/* CONTROL_JSON */',(Between $broker 'internal static class ControlJson' 'internal static class ControlFrame'))
-$native=$native.Replace('/* PROJECT_JOURNEY */',(Between $broker '    private void ProjectJourney(' '    private TaskCompletionSource<VerifiedOperationResult> RegisterProductBrowser('))
-$native=$native.Replace('/* STOP_CHECKS */',(Between $hostSource '    private bool RequestFinishCheckStop(' '    private async Task StartEngine('))
+$native=$native.Replace('/* CONTROL_JSON */',(Get-NativeSourceBlock $broker 'internal static class ControlJson'))
+$native=$native.Replace('/* PROJECT_JOURNEY */',(Get-NativeSourceBlock $broker '    private void ProjectJourney('))
+$native=$native.Replace('/* STOP_CHECKS */',(Get-NativeSourceBlock $hostSource '    private bool RequestFinishCheckStop('))
 Add-Type -TypeDefinition $native
 $brokerChecks=[FinishRefreshNativeProbe]::RunBroker()
 $stopChecks=[FinishStopNativeProbe]::Run($Output)

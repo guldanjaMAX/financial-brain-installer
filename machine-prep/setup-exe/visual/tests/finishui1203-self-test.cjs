@@ -55,7 +55,7 @@ test('bank pending: opening a bank page never fabricates a green check', () => {
   const back = forms.reduce(returned, {type:'bank-keys-later',operation});
   const bank = row(html(back), 'bank');
   assert.match(bank, /finish-item pending/);
-  assert.match(bank, /data-action="finish-open-bank"/);
+  assert.match(bank, /data-action="finish-review-bank"/);
   assert.doesNotMatch(bank, /<svg|Verified:|Bank connected/);
 });
 

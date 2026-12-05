@@ -1309,6 +1309,74 @@
     {
       "source": "machine-prep/setup-exe/visual/tests/kitpath2-1204-self-test.cjs",
       "destination": "machine-prep/setup-exe/visual/tests/kitpath2-1204-self-test.cjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/source/setup-exe/verify-bundle-signatures.ps1",
+      "destination": "machine-prep/setup-exe/visual/source/setup-exe/verify-bundle-signatures.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/sacsign1204-self-test.cjs",
+      "destination": "machine-prep/setup-exe/visual/tests/sacsign1204-self-test.cjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/sacsign1204-native-self-test.ps1",
+      "destination": "machine-prep/setup-exe/visual/tests/sacsign1204-native-self-test.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/setupstart1204-self-test.cjs",
+      "destination": "machine-prep/setup-exe/visual/tests/setupstart1204-self-test.cjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/setupstart1204-native-self-test.ps1",
+      "destination": "machine-prep/setup-exe/visual/tests/setupstart1204-native-self-test.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/VisualLauncher.cs",
+      "destination": "machine-prep/setup-exe/VisualLauncher.cs"
+    },
+    {
+      "source": "machine-prep/setup-exe/ProviderSurface.cs",
+      "destination": "machine-prep/setup-exe/ProviderSurface.cs"
+    },
+    {
+      "source": "machine-prep/setup-exe/engine-hooks.json",
+      "destination": "machine-prep/setup-exe/engine-hooks.json"
+    },
+    {
+      "source": "machine-prep/setup-exe/engine/setup.ps1",
+      "destination": "machine-prep/setup-exe/engine/setup.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/finishkey1204-self-test.cjs",
+      "destination": "machine-prep/setup-exe/visual/tests/finishkey1204-self-test.cjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/acctswitch1204-self-test.cjs",
+      "destination": "machine-prep/setup-exe/visual/tests/acctswitch1204-self-test.cjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/acctswitch1204-native-self-test.ps1",
+      "destination": "machine-prep/setup-exe/visual/tests/acctswitch1204-native-self-test.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/native-extraction-self-test.cjs",
+      "destination": "machine-prep/setup-exe/visual/tests/native-extraction-self-test.cjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/fixtures/native-source-block.ps1",
+      "destination": "machine-prep/setup-exe/visual/tests/fixtures/native-source-block.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/SetupClaudeProcess.cs",
+      "destination": "machine-prep/setup-exe/SetupClaudeProcess.cs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual-bridge.ps1",
+      "destination": "machine-prep/setup-exe/visual-bridge.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/source/setup-exe/SetupTestJourney.cs",
+      "destination": "machine-prep/setup-exe/visual/source/setup-exe/SetupTestJourney.cs"
     }
   ]
 }

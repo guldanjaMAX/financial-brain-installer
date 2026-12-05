@@ -30,10 +30,10 @@ test('only a changed owned kit is set aside before a verified replacement',()=>{
   assert.ok(writer.indexOf('Copy-Item -LiteralPath $fresh',move)>move,'fresh copy follows the reached replacement decision');
   assert.doesNotMatch(writer,/Remove-Item/,'old kit contents are never recursively followed or deleted');
 });
-test('standalone and visual apply exactly the same owner policy without shortcut relaxation',()=>{
+test('standalone and visual apply exactly the same owner folder and shortcut preservation policy',()=>{
   const plan=JSON.parse(read('engine-hooks.json'));
-  const hooks=plan.files['start.ps1'].hooks.filter(h=>h.id==='visible-owner-folder'||h.id.startsWith('owner-copy-'));
-  assert.equal(hooks.length,6,'nonempty complete owner policy');
+  const hooks=plan.files['start.ps1'].hooks.filter(h=>h.id==='visible-owner-folder'||h.id.startsWith('owner-copy-')||h.id==='setupstart-shortcut-reuse');
+  assert.equal(hooks.length,7,'nonempty complete owner policy');
   const engine=read('engine/setup.ps1');
   const command=engine.slice(engine.indexOf('function Get-LocalKitLauncherCommand'),engine.indexOf('function Invoke-Setup'));
   const encoded=command.match(/FromBase64String\('([A-Za-z0-9+/=]+)'\)/);

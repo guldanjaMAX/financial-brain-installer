@@ -14,7 +14,7 @@ test('all eleven exits, including both early-helper exits, are in the real pinne
   const cases = [
     ['start.ps1', 'tests/fixtures/engine/start.ps1', [995, 1004, 1022, 1141, 1147]],
     ['steps.ps1', 'tests/fixtures/engine/steps.ps1', [1573, 1577]],
-    ['setup.ps1', 'source/setup-exe/engine/setup.ps1', [746, 750, 753, 757]],
+    ['setup.ps1', 'source/setup-exe/engine/setup.ps1', [889, 893, 896, 900]],
   ];
   let sites = 0;
   for (const [name, rel, lines] of cases) {
@@ -76,7 +76,7 @@ test('auth recovery never borrows the engine exit code', () => {
 test('the Windows engine stage requires the exit regression to pass', () => {
   const engine = read('tests/engine-visual-self-test.ps1');
   const call = engine.indexOf("'tests/engine-exit-self-test.ps1'");
-  const check = engine.indexOf("throw 'ENGINE_EXIT_SUITE_FAILED'");
+  const check = engine.indexOf("Assert-GateResult ($LASTEXITCODE -eq 0) 'ENGINE_EXIT_SUITE_FAILED'");
   assert.ok(call >= 0 && check > call, 'reached required native regression call and exit check');
   assert.ok(check < engine.indexOf("'tests/engine-source-self-test.ps1'"));
 });

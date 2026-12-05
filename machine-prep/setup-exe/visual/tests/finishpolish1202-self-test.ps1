@@ -4,6 +4,7 @@ param([Parameter(Mandatory=$true)][string]$Output,
     [string]$Root=(Split-Path $PSScriptRoot -Parent))
 Set-StrictMode -Version 2.0
 $ErrorActionPreference='Stop'
+. (Join-Path $PSScriptRoot 'fixtures/native-source-block.ps1')
 if ($PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1) { throw 'POWERSHELL_51_REQUIRED' }
 $Root=[IO.Path]::GetFullPath($Root);$Output=[IO.Path]::GetFullPath($Output)
 if (Test-Path -LiteralPath $Output) { throw 'FINISHPOLISH_OUTPUT_MUST_BE_FRESH' }
@@ -19,9 +20,6 @@ $node=(Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-
 & $node --test --test-reporter=tap (Join-Path $Root 'tests/commonjs-self-test.cjs') (Join-Path $Root 'tests/finishpolish1202-self-test.cjs') (Join-Path $Root 'tests/nopasskey1202-self-test.cjs') (Join-Path $Root 'tests/browseropen1203-self-test.cjs') (Join-Path $Root 'tests/browseropen2-self-test.cjs')
 if ($LASTEXITCODE -ne 0) { throw 'FINISHPOLISH_PAGE_SUITE_FAILED' }
 $source=[IO.File]::ReadAllText((Join-Path $Root 'source/setup-exe/VisualHost.cs'))
-$start=$source.IndexOf('    private bool CanReconnect(')
-$end=$source.IndexOf('    private async Task ReopenConnection(',$start)
-if ($start -lt 0 -or $end -le $start) { throw 'FINISHPOLISH_NATIVE_SOURCE_MISSING' }
 $harness=@'
 using System;
 using System.Collections.Generic;
@@ -32,7 +30,8 @@ using System.Threading;
 public sealed class FinishPolishNativeProbe {
     string finishOperation="fixture-operation";
     Uri finishAddress=new Uri("https://brain.example.invalid/");
-    bool IsDisposed, recovering, finishedClaudeActive, finishClaudePending, finishGooglePending, reconnectOpening, bankSaving;
+    bool IsDisposed, recovering, finishedClaudeActive, reconnectOpening;
+    bool finishClaudePending = false, finishGooglePending = false, bankSaving = false;
     object visiblePrompt, visibleOperation;
     int helpers;
     Task ReopenConnection(string operation, string provider) {
@@ -121,7 +120,12 @@ public sealed class FinishPolishNativeProbe {
     }
 }
 '@
-$harness=$harness.Replace('/* ACTUAL_METHODS */',$source.Substring($start,$end-$start))
+$methods=@(
+    (Get-NativeSourceBlock $source '    private bool CanReconnect(')
+    (Get-NativeSourceBlock $source '    private void OpenFinishedAddress(')
+    (Get-NativeSourceBlock $source '    private void OpenFinishedBrain(')
+) -join "`n"
+$harness=$harness.Replace('/* ACTUAL_METHODS */',$methods)
 $helperStart=$source.IndexOf('    private readonly Dictionary<string, BrowserDispatch> directBrowsers')
 $helperEnd=$source.IndexOf('    private void CopyBrowserLink(', $helperStart)
 if ($helperStart -lt 0 -or $helperEnd -le $helperStart) { throw 'BROWSEROPEN2_DISPATCH_SOURCE_MISSING' }
@@ -139,8 +143,9 @@ Write-Host ('SUMMARY '+$count+'/'+$count+' native assertions; actual native meth
 & (Join-Path $Root 'tests/nopasskey1202-native-self-test.ps1') -Root $Root
 if (-not $?) { throw 'NOPASSKEY_NATIVE_SUITE_FAILED' }
 
-& (Join-Path $Root 'tests/browseropen1203-native-self-test.ps1') -Root $Root
-if (-not $?) { throw 'BROWSEROPEN_NATIVE_SUITE_FAILED' }
+# Both probes compile BrowserDispatch, and Windows PowerShell retains loaded types.
+& (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $Root 'tests/browseropen1203-native-self-test.ps1') -Root $Root
+if ($LASTEXITCODE -ne 0) { throw 'BROWSEROPEN_NATIVE_SUITE_FAILED' }
 
 & (Join-Path $Root 'tests/browseropen2-copy-native-self-test.ps1') -Root $Root
 if (-not $?) { throw 'BROWSEROPEN2_COPY_NATIVE_SUITE_FAILED' }

@@ -202,7 +202,7 @@
         flow.solo[key].actions && typeof flow.solo[key].actions === 'object' && !Array.isArray(flow.solo[key].actions));
   }
 
-  function bindPage({ document: doc, webview, forms, crypto, clock, interval, FormData: Data = global.FormData, clipboard = global.navigator?.clipboard }) {
+  function bindPage({ document: doc, webview, forms, crypto, clock, interval, FormData: Data = global.FormData, clipboard = global.navigator?.clipboard, timeout = (fn, ms) => global.setTimeout?.(fn, ms) }) {
     global.SetupPopupLoops?.bind(doc);
     let flow = null;
     let progress = null;
@@ -212,6 +212,7 @@
     let display = '';
     let displayedTask = '';
     let preview = false;
+    let pendingTextCopy = null;
     const screen = doc.getElementById('screen');
     const helpPanel = doc.getElementById('help-panel');
     const lookup = id => doc.getElementById(id);
@@ -315,9 +316,11 @@
       // Keep transient paste boxes in place while late Finish receipts arrive.
       const bankUnchanged = key === 'finish' && previous.bank && previous.bank === state.bank &&
         previous.proof?.hostname === state.proof?.hostname && previous.browserStep === state.browserStep;
-      const replace = !bankUnchanged && (changed || taskChanged || previous.browserStep !== state.browserStep || previous.codexInstalled !== state.codexInstalled || previous.browserLaunch !== state.browserLaunch || forms.browserFallback(previous) !== forms.browserFallback(state) || previous.modelState !== state.modelState ||
+      const replace = !bankUnchanged && (changed || taskChanged || previous.browserStep !== state.browserStep || (state.browserStep?.copied === true &&
+        previous.now < state.browserStep.copiedAt + 2000 && state.now >= state.browserStep.copiedAt + 2000) || previous.codexInstalled !== state.codexInstalled || previous.browserLaunch !== state.browserLaunch || forms.browserFallback(previous) !== forms.browserFallback(state) || previous.modelState !== state.modelState ||
         ((previous.engineWork !== state.engineWork || previous.workDone !== state.workDone || previous.creationTiming !== state.creationTiming) && !!forms.workScreen(state, { ...flow.solo, workScreens: flow.workScreens })) ||
         previous.prework !== state.prework || previous.preworkBusy !== state.preworkBusy || previous.pending?.request !== state.pending?.request || previous.collection?.revision !== state.collection?.revision ||
+        previous.navigationIndex !== state.navigationIndex ||
         previous.proof !== state.proof || previous.operation?.request !== state.operation?.request ||
         previous.operations !== state.operations || previous.folderServices !== state.folderServices || previous.claudeAttempt !== state.claudeAttempt ||
         (!state.pending && previous.sourceStates !== state.sourceStates &&
@@ -432,6 +435,18 @@
         }
         return;
       }
+      if (data?.type === 'finish-text-copy-result') {
+        if (pendingTextCopy && data.operation === state.proof?.operation && data.operation === pendingTextCopy.operation &&
+            data.kind === pendingTextCopy.kind && ['done','failed'].includes(data.outcome)) {
+          const copy = pendingTextCopy; pendingTextCopy = null;
+          copy.complete(data.outcome === 'done');
+        }
+        return;
+      }
+      if (data?.type === 'finish-focus') {
+        if (data.operation === state.proof?.operation) dispatch(forms.actionMessage(state, 'finish-check-again'), true);
+        return;
+      }
       if (['anthropic-clipboard', 'anthropic-key-missing'].includes(data?.type)) {
         if (state.pending?.key !== 'model.choice' || data.request !== state.pending.request || state.help?.open) return;
         if (state.work?.reason === 'awaiting-provider') return;
@@ -506,12 +521,24 @@
         const status = lookup('finish-copy-status');
         const fallback = name === 'finish-copy-onboarding' ? 'Select the address above and copy it yourself.' : 'Select the question above and copy it yourself.';
         const announce = text => { if (status) status.textContent = text; };
+        const complete = copied => {
+          announce(copied ? 'Copied. Paste it in ' + (name === 'finish-copy-onboarding' ? 'your browser.' : 'Claude.') : fallback);
+          if (copied) {
+            button.textContent = 'Copied';
+            timeout(() => { button.textContent = 'Copy'; }, 2000);
+          }
+        };
+        const nativeCopy = () => {
+          announce(fallback);
+          const operation = state.proof.operation, kind = name.slice('finish-copy-'.length);
+          pendingTextCopy = {operation,kind,complete};
+          webview.postMessage({type:'finish-copy-text',operation,kind});
+        };
         announce('');
         try {
-          if (!clipboard?.writeText) { announce(fallback); return; }
-          Promise.resolve(clipboard.writeText(value)).then(() => announce('Copied. Paste it in ' +
-            (name === 'finish-copy-onboarding' ? 'your browser.' : 'Claude.')), () => announce(fallback));
-        } catch (_) { announce(fallback); }
+          if (!clipboard?.writeText) { nativeCopy(); return; }
+          Promise.resolve(clipboard.writeText(value)).then(() => complete(true), nativeCopy);
+        } catch (_) { nativeCopy(); }
         return;
       }
       if (name === 'setup-open-folder') {

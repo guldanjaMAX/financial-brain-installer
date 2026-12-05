@@ -30,10 +30,14 @@ test('owner copy permits cloud directory ancestors while retaining file and dige
   assert.match(text,/Test-ClientFiles \$destination -AllowCloudDirectories/);
   assert.match(text,/Assert-LocalPath \$destination -AllowCloudDirectories/);
 });
-test('shortcut still requires exact target arguments and working directory',()=>{
+test('shortcut reuses its owner destination and preserves a different destination',()=>{
   const text=overlay(), start=text.indexOf('function Write-FolderShortcut {');
   assert.ok(start>0,'effective shortcut decision reached');
-  assert.match(text.slice(start),/\$existing\[0\] -cne \$shortcut.TargetPath -or \$existing\[1\] -cne \$shortcut.Arguments -or\n\s*\$existing\[2\] -cne \$shortcut.WorkingDirectory\) \{ throw 'FOLDER_SHORTCUT_EXISTS' \}/);
+  const f=text.slice(start);
+  assert.ok(f.includes('$target -ieq $shortcut.TargetPath -and $argument -ieq $owner'));
+  assert.ok(f.includes('$target -ieq $owner -and [string]::IsNullOrEmpty($existing[1])'));
+  assert.ok(f.includes('Move-Item -LiteralPath $path -Destination $backup'));
+  assert.ok(!f.includes("throw 'FOLDER_SHORTCUT_EXISTS'"));
 });
 test('finished startup and loader retain the old Documents kit lookup',()=>{
   const native=read('VisualLauncher.cs'), loader=read('visual/source/setup-exe/setup.ps1');
