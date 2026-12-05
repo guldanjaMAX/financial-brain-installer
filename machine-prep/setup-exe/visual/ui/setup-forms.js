@@ -907,6 +907,9 @@
           'environment-conflict','deploy-failed','deploy-uncertain','save-failed','interrupted'),
           ...(Object.hasOwn(message,'daily') ? {daily:dailyProof} : {})}) ||
             !['saving','loading'].includes(state.bank?.stage) || state.bankRequested !== message.operation) return state;
+        if (state.bank.stage === 'loading') {
+          return message.outcome === 'unavailable' ? {...state,bank:{stage:'stopped',error:'unavailable'}} : state;
+        }
         return {...state,dailyOverride:{operation:message.operation,daily:message.daily || {state:'attention',nextRun:null}},proof:Object.hasOwn(message,'daily') ? {...state.proof,daily:message.daily} : state.proof,bank:{...state.bank,stage:message.outcome === 'saved' ? 'saved' : state.bank.environment && ['invalid','invalid-keys','deploy-failed','save-failed'].includes(message.outcome) ? 'entry' : 'stopped',environmentLocked:state.bank.environmentLocked || ['invalid-keys','save-failed'].includes(message.outcome),error:message.outcome === 'saved' ? null : message.outcome}};
       }
       case 'daily-repair-result':
@@ -1555,6 +1558,7 @@
         ].filter(Boolean).join(' · '))),
       finishItem('watch', false, 'Folder watch not confirmed by Setup', '', help),
       finishItem('bank', false, 'Bank connection not checked by Setup', '',
+        button('Set up Plaid keys', 'finish-open-bank', 'quiet', 'button', busy) +
         button('Connect or review your bank', 'finish-review-bank', 'quiet', 'button', busy)),
       finishItem('refresh', proof.daily?.state === 'on', proof.daily?.state === 'on' ? 'Daily refresh verified' : 'Daily refresh not confirmed by Setup', '', dailySummary(state)),
       finishItem('claude', claude, claude ? 'Claude on this PC connected' : 'Claude on this PC still needs connecting',
@@ -1617,14 +1621,6 @@
     const loading = state.sourceStates.filter(item => item.selected && Object.hasOwn(labels, item.phase))
       .map(item => `${sources[item.sourceId]}: ${labels[item.phase]}`);
     return list([...ready, ...(state.verifiedAnswer ? ['✓ First answer checked against your files and email'] : []), ...loading]);
-  }
-
-  // Founder 12-02 item 16: the Brain's existing bank page, opened directly like Open my Brain.
-  const bankLine = 'Add your Plaid keys and connect your bank here, or do this later in Setup.';
-  function bankAction(state) {
-    if (state.view !== 'finish' || !state.proof?.operation) return '';
-    return '<div class="bank-row">' + button('Connect your bank', 'finish-open-bank', 'secondary', 'button',
-      !!state.openRequested || !!state.reconnect || !!state.bankRequested) + `<p class="detail">${escape(bankLine)}</p></div>`;
   }
 
   function bankInputError(clientId, secret, registered) {
@@ -1885,6 +1881,7 @@
   }
 
   const errorCopy = Object.freeze({ invalid: 'Check the fields and choose an available option.',
+    'reconnect-refresh': 'Setup could not check progress just now. Finish any open Setup step, then choose Check again.',
     'reconnect-daily': 'Setup could not turn on daily refresh. Try Fix daily refresh again or use Get help.',
     'reconnect-google': 'Google did not finish connecting. Try Connect Google again or use Get help.',
     'reconnect-claude': 'Claude did not finish connecting. Try Connect Claude again or use Get help.',
@@ -2376,7 +2373,7 @@
     /^sk-ant-[\x21-\x7e]+$/.test(value) && !/^sk-ant-(?:admin|oat)/.test(value);
   const api = { validAnthropicMemoryKey, initial, reduce, render, renderHelp, timing, actionMessage, submission, submissionStatus, viewKey, actor,
     errorCopy, errorSelectors, helpStates, helpButton, helpProblem, instructionFor, suggestSlug, providerStatus, browserStep, browserFallback, screenFrame, handoffGuide, workScreen,
-    bankInputError, welcomeFrame, welcomeMore, windowsNextLine, guideCard, guideGroup, waitCard, trustLine, bankLine, checkMark, shortStep,
+    bankInputError, welcomeFrame, welcomeMore, windowsNextLine, guideCard, guideGroup, waitCard, trustLine, checkMark, shortStep,
     finishContent, finishQuestions, onboardingUrl, finishMark, celebrateTitle, celebrateLine, remoteTitle, remoteOfferLine, remoteLine, remotePlanLine, quickbooksTitle, quickbooksOfferLine };
   if (typeof module === 'object' && module.exports) module.exports = api;
   if (global.document) global.SetupForms = api;

@@ -25,10 +25,14 @@ $native=[IO.File]::ReadAllText((Join-Path $PSScriptRoot 'fixtures/finish-refresh
 $native=$native.Replace('/* CONTROL_JSON */',(Get-NativeSourceBlock $broker 'internal static class ControlJson'))
 $native=$native.Replace('/* PROJECT_JOURNEY */',(Get-NativeSourceBlock $broker '    private void ProjectJourney('))
 $native=$native.Replace('/* STOP_CHECKS */',(Get-NativeSourceBlock $hostSource '    private bool RequestFinishCheckStop('))
+$native=$native.Replace('/* CAN_RECONNECT */',(Get-NativeSourceBlock $hostSource '    private bool CanReconnect('))
+$native=$native.Replace('/* REOPEN_CONNECTION */',(Get-NativeSourceBlock $hostSource '    private async Task ReopenConnection('))
 Add-Type -TypeDefinition $native
 $brokerChecks=[FinishRefreshNativeProbe]::RunBroker()
 $stopChecks=[FinishStopNativeProbe]::Run($Output)
 if ($brokerChecks -ne 13 -or $stopChecks -ne 5) { throw 'FINISH_REFRESH_NATIVE_COUNT' }
+[FinishStopNativeProbe]::CheckRefreshDuringOwnedPrompt($Output)
+Write-Host 'PASS a Finish refresh denied by an active answer prompt returns without waiting for the engine'
 
 # Execute the actual kit follow-up adapter with an inert product boundary.
 $source=[IO.File]::ReadAllText((Join-Path $Kit 'steps.ps1'))

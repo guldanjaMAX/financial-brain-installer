@@ -70,6 +70,7 @@ public sealed class DailyDispatchProbe {
     string root="fixture",finishOperation="checked-operation";
     Uri finishAddress=new Uri("https://brain.example.invalid/");
     bool reconnectOpening,finishedClaudeRetry;
+    bool finishChecksActive=true;
     bool IsDisposed=false,recovering=false,finishedClaudeActive=false,bankSaving=false,finishClaudePending=false,finishGooglePending=false;
     object visiblePrompt=null,visibleOperation=null;
     int fallbackExit,checks,stops,results;
@@ -77,7 +78,7 @@ public sealed class DailyDispatchProbe {
     CancellationTokenSource closed=new CancellationTokenSource();
     sealed class Broker {internal bool Completed;}
     Broker broker;
-    bool RequestFinishCheckStop(){stops++;return true;}
+    bool RequestFinishCheckStop(){stops++;finishChecksActive=false;return true;}
     Task StartEngine(string provider,string operation){throw new Exception("NO_JOURNEY_OR_REOPEN_ALLOWED");}
     void Send(object value){if(value.GetType().GetProperty("daily")!=null)results++;}
     static class SetupBankKeys {
@@ -98,7 +99,7 @@ public sealed class DailyDispatchProbe {
             if(SetupBankKeys.calls!=before+1||probe.results!=1||probe.stops!=1||probe.reconnectOpening||probe.checks<2)throw new Exception("DAILY_DISPATCH_NOT_REACHED");count++;
             before=SetupBankKeys.calls;int checkedBefore=probe.checks;
             probe.ReopenConnection("stale-operation","daily").GetAwaiter().GetResult();
-            if(SetupBankKeys.calls!=before||probe.checks!=checkedBefore+1)throw new Exception("STALE_CAPABILITY_DECISION");count++;
+            if(SetupBankKeys.calls!=before||probe.checks!=checkedBefore||probe.stops!=1)throw new Exception("STALE_CAPABILITY_DECISION");count++;
         }
         return count;
     }

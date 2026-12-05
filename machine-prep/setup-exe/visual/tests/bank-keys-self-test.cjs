@@ -12,6 +12,15 @@ function ready(){
 }
 function open(){let s=ready(); s=forms.reduce(s,forms.actionMessage(s,'finish-open-bank',new Map()));
   assert.equal(s.outbox.type,'finish-open-bank');return forms.reduce(s,{type:'bank-keys-ready',operation,environment:'sandbox',environmentLocked:false,registered:false});}
+test('Finish exposes both the Setup keys form and the browser bank review',()=>{
+  const finish=ready(), html=forms.render(finish,flow.solo);
+  assert.match(html,/data-action="finish-open-bank"[^>]*>Set up Plaid keys<\/button>/);
+  assert.match(html,/data-action="finish-review-bank"[^>]*>Connect or review your bank<\/button>/);
+  const clicked=forms.reduce(finish,forms.actionMessage(finish,'finish-open-bank',new Map()));
+  assert.deepEqual(clicked.outbox,{type:'finish-open-bank',operation});
+  assert.equal(clicked.bank.stage,'loading');
+  assert.match(forms.render(open(),flow.solo),/Save my bank keys/);
+});
 test('owner click renders two paste boxes, Plaid primary, explicit environment and registration',()=>{
   const s=open(), html=forms.render(s,flow.solo);
   assert.match(html, /Connect your bank/);assert.match(html,/Open Plaid to copy your keys/);
@@ -59,6 +68,19 @@ test('bank mutation retires cached daily success and consumes independent daily 
  const click=forms.actionMessage(s,'finish-fix-daily');s=forms.reduce(s,click);assert.equal(s.reconnect,'daily');
  s=forms.reduce(s,{type:'daily-repair-result',operation,daily:{state:'on',nextRun:'2030-01-03T09:00:00.000Z'}});
  assert.equal(s.reconnect,null);assert.equal(s.proof.daily.nextRun,'2030-01-03T09:00:00.000Z');
+});
+test('an unavailable bank settings read preserves verified daily refresh',()=>{
+ const daily={state:'on',nextRun:'2030-01-02T09:00:00.000Z'};
+ let s=ready();s={...s,proof:{...s.proof,daily}};
+ s=forms.reduce(s,forms.actionMessage(s,'finish-open-bank',new Map()));
+ assert.equal(s.bank.stage,'loading');
+ s=forms.reduce(s,{type:'bank-keys-result',operation,outcome:'unavailable'});
+ assert.equal(s.bank.stage,'stopped');
+ s=forms.reduce(s,{type:'bank-keys-later',operation});
+ const presentation={...s.proof};delete presentation.kind;
+ s=forms.reduce(s,presentation);
+ assert.match(forms.render(s,flow.solo),/Daily refresh verified/);
+ assert.equal(s.dailyOverride,undefined);
 });
 test('failed bank custody can return a real successful daily result without hiding the bank failure',()=>{
  let s=forms.reduce(open(),{type:'bank-keys-save',operation,environment:'sandbox',registered:true});

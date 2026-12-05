@@ -93,6 +93,7 @@ test('refresh failure restores Finish and a later receipt repaints only proved r
  assert.equal(stale,s,'stale helper cannot restore another installation');
  const failed=f.reduce(s,{type:'finish-reconnect-unavailable',operation,provider:'refresh'});
  assert.equal(f.viewKey(failed),'finish');assert.equal(failed.proof,initial.proof);
+ assert.match(f.render(failed,cat),/Setup could not check progress just now/);
  const next=id('b');s=f.reduce(s,{type:'operations',run,allowedOperations:[{operation:next,view:'finish',provider:'brain',mode:'browser'}]});
  s=f.reduce(s,{type:'installation-finish',run,operation:next,hostname:'brain.example.invalid',files:'indexed',checks:'waiting',fileCount:3,connection:'verified',google:'verified',answerReceipt:null});
  assert.equal(f.viewKey(s),'finish');const html=f.render(s,cat);

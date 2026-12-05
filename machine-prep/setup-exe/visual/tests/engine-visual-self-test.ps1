@@ -35,7 +35,7 @@ Assert-GateResult ($LASTEXITCODE -eq 0) 'KITPATH1204_NATIVE_SUITE_FAILED'
 Assert-GateResult ($LASTEXITCODE -eq 0) 'ENGINE_STOP_NODE_SUITE_FAILED'
 & (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $Root 'tests/engine-stop-1203-native.ps1') -Root $Root -Output (Join-Path $Root ('home-engine-stop-'+[Guid]::NewGuid().ToString('N')))
 Assert-GateResult ($LASTEXITCODE -eq 0) 'ENGINE_STOP_NATIVE_SUITE_FAILED'
-& node --test (Join-Path $Root 'tests/finishkey1204-self-test.cjs') (Join-Path $Root 'tests/browseropen2-self-test.cjs') (Join-Path $Root 'tests/finishui1203-self-test.cjs') (Join-Path $Root 'tests/wave2-integration-self-test.cjs')
+& node --test (Join-Path $Root 'tests/finishkey1204-self-test.cjs') (Join-Path $Root 'tests/browseropen2-self-test.cjs') (Join-Path $Root 'tests/finishui1203-self-test.cjs') (Join-Path $Root 'tests/wave2-integration-self-test.cjs') (Join-Path $Root 'tests/bank-keys-self-test.cjs')
 Assert-GateResult ($LASTEXITCODE -eq 0) 'WAVE2_UI_SUITE_FAILED'
 & (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $Root 'tests/browseropen2-copy-native-self-test.ps1') -Root $Root
 Assert-GateResult ($LASTEXITCODE -eq 0) 'BROWSEROPEN2_COPY_NATIVE_SUITE_FAILED'
@@ -73,7 +73,7 @@ Assert-GateResult ($LASTEXITCODE -eq 0) 'PROXY_NATIVE_SUITE_FAILED'
 Assert-GateResult ($LASTEXITCODE -eq 0) 'ORPHAN_NPX_SUITE_FAILED'
 & (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $Root 'tests/engine-exit-self-test.ps1') -Root $Root -Output (Join-Path $Root ('home-engine-exit-'+[Guid]::NewGuid().ToString('N')))
 Assert-GateResult ($LASTEXITCODE -eq 0) 'ENGINE_EXIT_SUITE_FAILED'
-# Required blocked-tool regression runs in its own process; its probes never launch tools.
+# Isolate the blocked-tool fixture and its local Node version probe from the other tests.
 & (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $Root 'tests/blocked-tool-native-self-test.ps1') -Root $Root -Output (Join-Path $Root ('home-blocked-tool-'+[Guid]::NewGuid().ToString('N')))
 Assert-GateResult ($LASTEXITCODE -eq 0) 'BLOCKED_TOOL_SUITE_FAILED'
 & (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $Root 'tests/storage-stops-native-self-test.ps1') -Root $Root -Output (Join-Path $Root ('home-storage-stops-'+[Guid]::NewGuid().ToString('N')))

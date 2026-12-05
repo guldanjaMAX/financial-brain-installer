@@ -195,7 +195,16 @@ internal static class Program
                 log.Add(SetupLaunchLog.Event.LauncherOpened);
                 log.Add(SetupLaunchLog.Event.SdkLoadFailed);
                 var storage = failure as SetupStorageException;
-                return NativeRecovery.ShowInitial(startupFailure, log.Tail(), storage == null ? null : storage.Stop);
+                var stop = storage == null ? null : storage.Stop;
+                if (stop == null) {
+                    try {
+                        stop = SetupStorage.CheckSpace("launcher", Path.GetTempPath(),
+                            Environment.GetEnvironmentVariable("LOCALAPPDATA"), Application.ExecutablePath);
+                    } catch (Exception error) {
+                        if (!SetupStorage.IsPathProbeFailure(error)) throw;
+                    }
+                }
+                return NativeRecovery.ShowInitial(startupFailure, log.Tail(), stop);
             }
         } finally { if (instance != null) instance.Dispose(); }
 #endif

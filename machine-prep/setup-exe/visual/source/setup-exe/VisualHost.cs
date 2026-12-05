@@ -937,16 +937,22 @@ public sealed class VisualHost : Form
 
     private async Task ReopenConnection(string operation, string provider)
     {
-        if (reconnectOpening || !CanReconnect(operation, provider)) return;
+        if (reconnectOpening || IsDisposed || recovering || operation != finishOperation) return;
+        // A checker waiting on an owner prompt cannot drain for a Finish action.
+        if (!CanReconnect(operation, provider) || finishAddress == null || visiblePrompt != null || visibleOperation != null ||
+            (finishChecksActive && !RequestFinishCheckStop())) {
+            Send(new { type = "finish-reconnect-unavailable", operation, provider });
+            return;
+        }
         reconnectOpening = true;
         try {
-            RequestFinishCheckStop();
             if (engineCycle != null) await engineCycle;
-            if (!CanReconnect(operation, provider)) return;
+            if (IsDisposed || recovering || operation != finishOperation) return;
+            if (!CanReconnect(operation, provider) || finishAddress == null || visiblePrompt != null || visibleOperation != null) {
+                Send(new { type = "finish-reconnect-unavailable", operation, provider });
+                return;
+            }
             if (provider == "daily") {
-                if (finishAddress == null || visiblePrompt != null || visibleOperation != null) {
-                    Send(new {type="finish-reconnect-unavailable",operation,provider});return;
-                }
                 // Direct installed-scheduler repair also works after a verified
                 // journey. It never reruns bank custody or dispatches reopen.
                 var dailyReceipt = await Task.Run(() => SetupBankKeys.RepairDaily(root, finishAddress.IdnHost, closed.Token));
@@ -977,7 +983,11 @@ public sealed class VisualHost : Form
 
     private void ShowBankKeys(string operation)
     {
-        if (!CanUseFinishedAddress(operation) || bankSaving) return;
+        if (operation != finishOperation || bankSaving) return;
+        if (!CanUseFinishedAddress(operation)) {
+            Send(new { type = "bank-keys-result", operation, outcome = "unavailable" });
+            return;
+        }
         try {
             var config = SetupBankKeys.ReadConfiguration(finishAddress.IdnHost);
             bankScreenOperation = operation;
@@ -1337,7 +1347,7 @@ public sealed class VisualHost : Form
     private void StopUnleasedHelper()
     {
         // Pause closes the grant gate. A helper that could have received a lease must drain normally.
-        if (engine != null && broker.PauseReason != null && !broker.HandoffStarted) engine.StopAttachedProcess();
+        if (engine != null && broker.PauseReason != null && !broker.HandoffStarted) engine.StopOwnedProcesses();
     }
 
     private void ClearEngine()
@@ -1423,6 +1433,15 @@ public sealed class VisualHost : Form
         return engineStarting || (engine != null && engine.HasLiveOwnedProcesses) || !SetupClaudeProcess.AuthProcessesExited;
     }
 
+    private void StopOrphanedPreparation()
+    {
+        // The attached engine is already gone. Stop only its job, and only
+        // before a provider or creation can have been authorized.
+        if (engine == null || !engine.HasExited || engineOutput == null || broker == null ||
+            broker.PreparationEnded || !SetupFacts.Is(engineOutput.Stage, "prepare", "tools")) return;
+        if (!engine.HasOwnedProcessesExited) engine.StopOwnedProcesses();
+    }
+
     private void StartRecoveryRetryWatch()
     {
         if (recoveryRetry != null) recoveryRetry.Dispose();
@@ -1436,6 +1455,7 @@ public sealed class VisualHost : Form
     private void RefreshRecoveryRetry()
     {
         if (IsDisposed || !recovering || retrying) return;
+        StopOrphanedPreparation();
         bool gone = RecoveryProcessesExited();
         if (gone) recoveryReleased.TrySetResult(true);
         NativeRecovery.UpdateRetry(this, gone, recoveryWait.ElapsedMilliseconds, RecoveryOwnedProcessFound());
@@ -1507,13 +1527,13 @@ public sealed class VisualHost : Form
             if (stop == null && checkpoint == "incomplete-remote-write" && stage == "create")
                 stop = SetupStop.Create("create", "creation-readback", exit);
         }
-        if (stop == null || SetupFacts.Is(stop.Check, "engine-exit", "engine-launch", "check-unavailable", "broker-lease")) {
+        if (stop == null || SetupFacts.Is(stop.Check, "engine-exit", "engine-launch", "check-unavailable", "broker-lease", "setup-interrupted")) {
             try {
-                stop = SetupStorage.Check(stage ?? "launcher", Path.GetTempPath(), Environment.GetEnvironmentVariable("LOCALAPPDATA"),
-                    Application.ExecutablePath, write: _ => { }) ?? stop;
-            } catch (IOException) { }
-            catch (UnauthorizedAccessException) { }
-            catch (System.ComponentModel.Win32Exception) { }
+                stop = SetupStorage.CheckSpace(stage ?? "launcher", Path.GetTempPath(), Environment.GetEnvironmentVariable("LOCALAPPDATA"),
+                    Application.ExecutablePath) ?? stop;
+            } catch (Exception error) {
+                if (!SetupStorage.IsPathProbeFailure(error)) throw;
+            }
         }
         stop = stop ?? SetupStop.ForRecovery(specificStopReason ?? recoveryReason, stage, exit);
         stopJournal.Stop(stop);
@@ -1533,11 +1553,22 @@ public sealed class VisualHost : Form
     private async void RetrySetup()
     {
         if (IsDisposed || !recovering || retrying) return;
-        if (!RecoveryProcessesExited()) { NativeRecovery.RetryWaiting(this); RefreshRecoveryRetry(); return; }
+        if (!RecoveryProcessesExited()) {
+            if (recoveryWait.ElapsedMilliseconds >= 15000 || !RecoveryOwnedProcessFound())
+                NativeRecovery.RetryNeedsRestart(this);
+            else NativeRecovery.RetryWaiting(this);
+            RefreshRecoveryRetry();
+            return;
+        }
         retrying = true;
         NativeRecovery.RetryStarting(this);
         recoveryReleased.TrySetResult(true);
-        if (engineCycle != null) await engineCycle;
+        if (engineCycle != null && await Task.WhenAny(engineCycle, Task.Delay(15000)) != engineCycle) {
+            if (IsDisposed) return;
+            retrying = false;
+            NativeRecovery.RetryNeedsRestart(this);
+            return;
+        }
         if (IsDisposed) return;
         if (recoveryRetry != null) { recoveryRetry.Dispose(); recoveryRetry = null; }
         recoveryWait = null;

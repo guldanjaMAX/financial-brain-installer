@@ -227,8 +227,8 @@ internal sealed class RecoveryPage
         } else if (stop != null && stop.IsToolBlocked) {
             page.Key = "tool-blocked"; page.Phase = 0; page.Eyebrow = "YOUR IT TEAM CAN HELP";
             page.Headline = "Windows blocked " + stop.ToolName;
-            page.Body = "Windows did not allow this required tool to start. Nothing is broken. " + stop.ToolFacts +
-                " Ask IT to review the rule and allow this tool. Choose Try again after IT allows it.";
+            page.Body = "Windows denied Setup permission to start this required tool. " + stop.ToolFacts +
+                " Choose Copy request for IT and send it to your IT team. Choose Try again after IT restores permission.";
             page.ItRequest = stop.ItRequest; page.Link = "Get help";
         } else if (check == "kit-folder") {
             page.Key = "kit-folder"; page.Phase = 0; page.Eyebrow = "SETUP FILES";
@@ -307,7 +307,7 @@ internal sealed class RecoveryPagePanel : Panel
     private float scale = 1;
     private bool layingOut;
     internal bool RetryAvailable, HelpOpen;
-    private bool retryEnabled, retryInFlight;
+    private bool retryEnabled, retryInFlight, retryNeedsRestart;
     private int spinner;
     private readonly System.Windows.Forms.Timer animation;
     internal RecoveryPagePanel(RecoveryPage page)
@@ -382,7 +382,7 @@ internal sealed class RecoveryPagePanel : Panel
     internal void SetRetryState(bool enabled, bool processesExited, long elapsedMilliseconds = 0)
     {
         bool wasAvailable = Primary.Visible && Primary.Enabled;
-        retryEnabled = enabled && RetryAvailable;
+        retryEnabled = enabled && RetryAvailable && (!retryNeedsRestart || processesExited);
         if (retryEnabled || (!processesExited && elapsedMilliseconds >= 15000 && RetryAvailable)) {
             if (Page.Waiting) { Page.Waiting = false; animation.Stop(); }
             Primary.Text = Primary.AccessibleName = "Try again";
@@ -390,7 +390,9 @@ internal sealed class RecoveryPagePanel : Panel
             Primary.Visible = Secondary.Visible = true;
         }
         Primary.Enabled = retryEnabled && !retryInFlight && !HelpOpen;
-        Status.Text = NativeRecovery.RetryStatus(processesExited, retryEnabled, retryInFlight, elapsedMilliseconds);
+        Status.Text = retryNeedsRestart && !retryInFlight
+            ? (processesExited ? "Setup can check your saved progress now. Choose Try again." : "")
+            : NativeRecovery.RetryStatus(processesExited, retryEnabled, retryInFlight, elapsedMilliseconds);
         if (processesExited)
             foreach (Control close in Controls.Find("RecoveryClose", true)) {
                 close.Parent.Parent.Tag = true;
@@ -402,6 +404,16 @@ internal sealed class RecoveryPagePanel : Panel
     internal void RetrySelected() { retryInFlight = true; Primary.Enabled = false; }
     internal void RetryWaiting() { retryInFlight = false; SetRetryState(false, false); }
     internal void RetryStarting() { retryInFlight = true; SetRetryState(false, true); }
+    internal void RetryNeedsRestart()
+    {
+        retryInFlight = false;
+        retryNeedsRestart = true;
+        Page.Waiting = false;
+        animation.Stop();
+        Headline.Text = "Setup could not restart its helper";
+        Instruction.Text = "Restart this PC, then open Setup again to continue with your saved choices.";
+        SetRetryState(false, false, 15000);
+    }
     internal void RestoreRetry() { Primary.Enabled = retryEnabled && !retryInFlight && !HelpOpen; }
     private void FontFor(Control control, float pixels, bool bold)
     {
@@ -604,6 +616,13 @@ internal static class NativeRecovery
         foreach (Control control in window.Controls) {
             var panel = control as RecoveryPagePanel;
             if (panel != null) panel.RetryWaiting();
+        }
+    }
+    internal static void RetryNeedsRestart(Form window)
+    {
+        foreach (Control control in window.Controls) {
+            var panel = control as RecoveryPagePanel;
+            if (panel != null) panel.RetryNeedsRestart();
         }
     }
     internal static bool IsHelpOpen(Form window)

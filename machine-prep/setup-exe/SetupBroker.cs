@@ -567,9 +567,10 @@ internal sealed class SetupBroker : IDisposable
     private ProcessIdentity navigationPeer;
     private int sequence;
     private bool paused, listening, completed;
-    private bool handoffStarted;
+    private bool handoffStarted, preparationEnded;
     private string pauseReason;
     internal bool HandoffStarted { get { lock (gate) return handoffStarted; } }
+    internal bool PreparationEnded { get { lock (gate) return preparationEnded; } }
     internal string PauseReason { get { lock (gate) return pauseReason; } }
     internal bool InvalidReceipt { get { lock (gate) return invalidReceipt; } }
     private bool invalidReceipt;
@@ -653,6 +654,7 @@ internal sealed class SetupBroker : IDisposable
                 parent.Matches(ProcessIdentity.Read(parent.Pid)) && child.Matches(ProcessIdentity.Read(child.Pid)), "CONTROL_ANCESTRY");
             next = new Producer { Identity = child, Role = role, TechnicalReview = technicalReview };
             producers.Add(child.Pid, next);
+            preparationEnded = true;
         }
         CheckNegotiation(child);
     }
@@ -688,6 +690,7 @@ internal sealed class SetupBroker : IDisposable
         lock (gate) {
             RequireTurn(request.Frame);
             ControlJson.Require((request.Key != "doctor.action" || PromptAllowed != null) && (PromptAllowed == null || PromptAllowed(request)), "CONTROL_PROMPT_SCOPE");
+            if (ControlJson.Enum(request.Key, "creation.approve", "creation.resume")) preparationEnded = true;
             // Keep a private copy even when the UI adapter receives a display snapshot.
             answer = new Pending { Request = new PromptRequest(request.Frame) };
             pending = answer;
@@ -1063,6 +1066,7 @@ internal sealed class SetupBroker : IDisposable
             if (provider != null && owner.Producer.Role == "cli" && !provider.CanOpen(request))
                 productProof = RegisterProductBrowser(request);
             ControlJson.Require(provider != null && OperationAllowed != null && OperationAllowed(request), "CONTROL_PROVIDER");
+            if (request.Provider != "claude") preparationEnded = true;
             operation = request;
             // Establish the surface before a navigation client can claim this operation.
             resultTask = provider.OpenAsync(request);

@@ -1,9 +1,10 @@
 # Offline Windows PowerShell 5.1. Loads reviewed SDK DLLs for compilation only.
-# Never calls VisualHost.Run/Open/Render, WebView creation, product CLI or network.
+# The retry reaches Opening with a scratch bundle, before WebView creation.
 [CmdletBinding()]
 param([Parameter(Mandatory=$true)][string]$Root,
     [Parameter(Mandatory=$true)][string]$Bundle,
-    [Parameter(Mandatory=$true)][string]$Output)
+    [Parameter(Mandatory=$true)][string]$Output,
+    [ValidateSet('all','prepare','tools')][string]$Focus='all')
 Set-StrictMode -Version 2.0
 $ErrorActionPreference='Stop'
 if ($PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1) { throw 'WINDOWS_POWERSHELL_51_REQUIRED' }
@@ -18,7 +19,7 @@ $env:HOME=$scratch;$env:USERPROFILE=$scratch;$env:LOCALAPPDATA=$scratch;$env:APP
 $env:TEMP=$scratch;$env:TMP=$scratch;$env:BRAIN_NO_WRANGLER_LOGIN='1'
 $source=Join-Path $Root 'source/setup-exe'
 $files=@('VisualHost.cs','SetupOnboarding.cs','SetupPrework.cs','SetupBroker.cs','ConPtyEngine.cs','ProviderSurface.cs',
-    'SyncFolders.cs','NativeRecovery.cs','SetupHelp.cs','SetupClaudeProcess.cs','VisualLauncher.cs','FinancialBrainSetup.cs') |
+    'SyncFolders.cs','NativeRecovery.cs','SetupHelp.cs','SetupClaudeProcess.cs','SetupBankKeys.cs','VisualLauncher.cs','FinancialBrainSetup.cs') |
     ForEach-Object { Join-Path $source $_ }
 $exe=Join-Path $Output 'retry-liveness.exe'
 $arguments=@('/nologo','/warn:4','/target:exe','/platform:x64','/main:RetryLivenessTest',('/out:'+$exe),
@@ -32,5 +33,5 @@ foreach ($name in @('Microsoft.Web.WebView2.Core.dll','Microsoft.Web.WebView2.Wi
 }
 & (Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe') @arguments @files (Join-Path $Root 'tests/fixtures/retry-liveness-host.cs')
 if ($LASTEXITCODE -ne 0) { throw 'RETRY_NATIVE_COMPILE' }
-& $exe $Output
+& $exe $Output $Focus
 if ($LASTEXITCODE -ne 0) { throw 'RETRY_NATIVE_FAILED' }

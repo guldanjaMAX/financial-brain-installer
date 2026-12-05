@@ -69,15 +69,15 @@ test('every stopped host reason receives a retry callback and a live child canno
   const retry = method(host, 'RetrySetup');
   const guard = retry.indexOf('!RecoveryProcessesExited()');
   assert.ok(guard >= 0 && guard < retry.indexOf('ClearEngine()'), 'real retry guard precedes cleanup and launch');
-  assert.match(retry, /NativeRecovery\.RetryWaiting\(this\); RefreshRecoveryRetry\(\); return;/);
-  assert.match(retry, /await engineCycle/);
+  assert.match(retry, /NativeRecovery\.RetryWaiting\(this\);\s*RefreshRecoveryRetry\(\);\s*return;/);
+  assert.match(retry, /await Task\.WhenAny\(engineCycle, Task\.Delay\(15000\)\)/);
   assert.match(host, /Task\.WhenAny\(engine\.DisposeAfterDrain\(\), recoveryReleased\.Task\)/);
   assert.match(host, /if \(!engine\.HasDrained\) \{\s*fallbackExit = engine\.ExitCode;\s*Log\(LogEvent\.EngineExited\);\s*return "engine-exited";/);
   assert.equal((host.match(/Task\.WhenAny\(engine\.DisposeAfterDrain\(\), recoveryReleased\.Task\)/g) || []).length, 2,
     'normal and exceptional wait paths both release after verified process exit');
 });
 
-test('engine exit evidence covers the owned process tree without terminating it', () => {
+test('only unleased work and orphaned preparation can be terminated', () => {
   const source = read('ConPtyEngine.cs');
   const launch = method(source, 'Launch');
   assert.match(launch, /AssignProcessToJobObject/);
@@ -89,9 +89,13 @@ test('engine exit evidence covers the owned process tree without terminating it'
   // speculative tool helpers may opt into termination when its host closes.
   assert.match(source, /if \(killOwnedProcessesOnClose\) \{[\s\S]*?LimitFlags = JobObjectLimitKillOnJobClose/);
   const host = read('VisualHost.cs');
-  const mainLaunch = host.slice(host.indexOf('private async Task<string> RunEngineAttempt('), host.indexOf('private void ClearEngine()'));
+  const mainLaunch = host.slice(host.indexOf('private async Task<string> RunEngineAttempt('), host.indexOf('private void StopUnleasedHelper()'));
   assert.ok(mainLaunch.includes('EngineSession.Start('), 'reached the approved engine launch');
   assert.doesNotMatch(mainLaunch, /KillOwnedProcessesOnClose|StopOwnedProcesses/);
+  assert.match(method(host, 'StopUnleasedHelper'), /!broker\.HandoffStarted\) engine\.StopOwnedProcesses\(\)/);
+  const orphan = method(host, 'StopOrphanedPreparation');
+  assert.match(orphan, /!engine\.HasExited/);
+  assert.match(orphan, /broker\.PreparationEnded \|\| !SetupFacts\.Is\(engineOutput\.Stage, "prepare", "tools"\)/);
   const adapter = read('SetupClaudeProcess.cs');
   const helper = adapter.slice(adapter.indexOf('internal sealed class ClaudePreparation'), adapter.indexOf('public static class SetupClaudeProcess'));
   assert.match(helper, /KillOwnedProcessesOnClose = true/);

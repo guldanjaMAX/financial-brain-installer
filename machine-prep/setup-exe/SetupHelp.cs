@@ -368,19 +368,9 @@ public static class SetupStorage
     internal static SetupStop Check(string step, string temporary, string install, string exe,
         Func<string, long> available = null, Action<string> write = null, Func<string, string> volume = null)
     {
-        if (available == null) available = Available;
         if (write == null) write = ProbeWrite;
-        if (volume == null) volume = Volume;
-        // Capacity is checked before creating directories, extracting, or starting any helper.
-        long tempFree = available(temporary), installFree = available(install);
-        bool shared = String.Equals(volume(temporary), volume(install), StringComparison.OrdinalIgnoreCase);
-        long need = SpaceDeficit(shared, tempFree, installFree, TempBytes, InstallBytes);
-        if (need != 0) {
-            var stop = SetupStop.Storage(step, "disk-space", shared || tempFree < TempBytes ? temporary : install,
-                exe, (int)Math.Ceiling(need / 1000000000d));
-            if (stop == null) throw new IOException("STORAGE_PATH");
-            return stop;
-        }
+        var space = CheckSpace(step, temporary, install, exe, available, volume);
+        if (space != null) return space;
         foreach (string folder in new[] { temporary, Path.Combine(install, "FinancialBrainSetup"), Path.Combine(install, "FinancialBrainClient") }) {
             try { write(folder); }
             catch (Exception error) {
@@ -390,6 +380,44 @@ public static class SetupStorage
             }
         }
         return null;
+    }
+    internal static SetupStop CheckSpace(string step, string temporary, string install, string exe,
+        Func<string, long> available = null, Func<string, string> volume = null)
+    {
+        if (available == null) available = Available;
+        if (volume == null) volume = Volume;
+        // Capacity is checked before creating directories, extracting, or starting any helper.
+        long tempFree = available(temporary);
+        long installFree;
+        bool shared;
+        try {
+            installFree = available(install);
+        } catch (Exception error) {
+            if (tempFree >= TempBytes || !IsPathProbeFailure(error)) throw;
+            return SpaceStop(step, temporary, exe, TempBytes);
+        }
+        try {
+            shared = String.Equals(volume(temporary), volume(install), StringComparison.OrdinalIgnoreCase);
+        } catch (Exception error) {
+            if (!IsPathProbeFailure(error)) throw;
+            // Some Windows paths report capacity but cannot return a volume GUID
+            // (for example, a substituted drive). Keep a proven shortfall.
+            if (tempFree < TempBytes) return SpaceStop(step, temporary, exe, TempBytes);
+            if (installFree < InstallBytes) return SpaceStop(step, install, exe, InstallBytes);
+            throw;
+        }
+        long need = SpaceDeficit(shared, tempFree, installFree, TempBytes, InstallBytes);
+        return need == 0 ? null : SpaceStop(step, shared || tempFree < TempBytes ? temporary : install, exe, need);
+    }
+    private static SetupStop SpaceStop(string step, string folder, string exe, long need)
+    {
+        var stop = SetupStop.Storage(step, "disk-space", folder, exe, (int)Math.Ceiling(need / 1000000000d));
+        if (stop == null) throw new IOException("STORAGE_PATH");
+        return stop;
+    }
+    internal static bool IsPathProbeFailure(Exception error)
+    {
+        return error is IOException || error is UnauthorizedAccessException || error is System.ComponentModel.Win32Exception;
     }
     public static string CheckDiagnostic(string temporary, string install, string exe)
     {
@@ -490,10 +518,16 @@ internal sealed class SetupStopJournal
                     string path = PathForNote(root, false);
                     if ((File.GetAttributes(path) & (FileAttributes.ReparsePoint | FileAttributes.Directory)) != 0)
                         throw new InvalidDataException("STOP_NOTE_SHAPE");
-                    using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+                    using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete))
                     using (var reader = new StreamReader(stream, new UTF8Encoding(false, true))) {
                         if (stream.Length > SetupStop.MaxLine + 40 || reader.ReadLine() != artifact) throw new InvalidDataException("STOP_NOTE_SHAPE");
-                        var stop = SetupStop.Parse(reader.ReadLine());
+                        string record = reader.ReadLine();
+                        // A live work boundary is only evidence of interruption when
+                        // a new Setup instance opens the previous instance's journal.
+                        const string active = "Engine stage ";
+                        var stop = record != null && record.StartsWith(active, StringComparison.Ordinal)
+                            ? SetupStop.Create(record.Substring(active.Length), "setup-interrupted")
+                            : SetupStop.Parse(record);
                         if (stop == null || reader.Read() != -1) throw new InvalidDataException("STOP_NOTE_SHAPE");
                         DateTime stamp = File.GetLastWriteTimeUtc(path);
                         if (newest == null || stamp >= newestTime) { newest = stop; newestTime = stamp; }
@@ -532,7 +566,8 @@ internal sealed class SetupStopJournal
     {
         if (stop == null) return;
         lock (gate) {
-            if ((sealedStop && !final) || current == stop.Line) return;
+            string record = final ? stop.Line : "Engine stage " + stop.Step;
+            if ((sealedStop && !final) || current == record) return;
             sealedStop = final;
             foreach (string root in Roots) {
                 string temporary = null;
@@ -541,7 +576,7 @@ internal sealed class SetupStopJournal
                     temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
                     using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None,
                         4096, FileOptions.WriteThrough)) {
-                        byte[] bytes = Encoding.UTF8.GetBytes(artifact + "\n" + stop.Line + "\n");
+                        byte[] bytes = Encoding.UTF8.GetBytes(artifact + "\n" + record + "\n");
                         stream.Write(bytes, 0, bytes.Length);
                         stream.Flush(true);
                     }
@@ -549,7 +584,7 @@ internal sealed class SetupStopJournal
                         if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) throw new IOException("STOP_NOTE_ROOT");
                         File.Replace(temporary, path, null);
                     } else File.Move(temporary, path);
-                    current = stop.Line;
+                    current = record;
                     failed = false;
                     return;
                 } catch (IOException) { }

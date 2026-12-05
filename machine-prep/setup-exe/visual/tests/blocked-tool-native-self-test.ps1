@@ -1,4 +1,4 @@
-# Windows PowerShell 5.1; offline. No executable, credential, browser or endpoint is launched.
+# Windows PowerShell 5.1; offline. The only real tool launch is a local Node version probe.
 [CmdletBinding()]param([string]$Root='', [string]$Output='')
 Set-StrictMode -Version 2.0
 $ErrorActionPreference='Stop'
@@ -161,21 +161,33 @@ Copy-Item (Join-Path $source 'engine-hooks.json') (Join-Path $Output 'engine-hoo
 . (Get-VisualEngineScript (Join-Path $source 'engine/setup.ps1')) -FunctionsOnly
 $script:LaunchCalls=0;$script:Captured=New-Object 'System.Collections.Generic.List[string]'
 function Write-Host { param($Object) $script:Captured.Add([string]$Object) }
-$node=(Get-Command Get-NodeState).Definition
 $git=(Get-Command Invoke-GitVersion).Definition
-$nodeAnchor=@'
-$value=@(& $command.Source -p 'JSON.stringify({major:Number(process.versions.node.split(String.fromCharCode(46))[0]),arch:process.arch})' 2>$null)
-'@
 $gitAnchor='$process=[Diagnostics.Process]::Start($info)'
-if (!$node.Contains($nodeAnchor) -or !$git.Contains($gitAnchor)) { throw 'BLOCKED_TOOL_PROBE_LAUNCH_SITE' }
-$node=$node.Replace($nodeAnchor,'$script:LaunchCalls++; throw [ComponentModel.Win32Exception]::new(5)')
+if (!$git.Contains($gitAnchor)) { throw 'BLOCKED_TOOL_PROBE_LAUNCH_SITE' }
 $git=$git.Replace($gitAnchor,'$script:LaunchCalls++; throw [ComponentModel.Win32Exception]::new(1260)')
-function Get-Command { [pscustomobject]@{ Source='C:\Tools\node.exe' } }
-$Path='C:\Tools\git.exe'
-foreach ($probe in @([scriptblock]::Create($node))) {
-    $before=$script:LaunchCalls;$script:Captured.Clear();$caught=$false
-    try { & $probe 'C:\Tools\git.exe' } catch { $caught=$_.Exception.Message -ceq 'VISUAL_TOOL_BLOCKED' }
-    if (!$caught -or $script:LaunchCalls -ne $before+1 -or !$script:Captured.Count -or
-        !$script:Captured[0].Contains('Engine blocked-end')) { throw 'BLOCKED_TOOL_REAL_OVERLAY_PROBE' }
+$fixtureNode=Join-Path $Output 'node.exe'
+Copy-Item -LiteralPath (Get-Command node.exe -CommandType Application | Select-Object -First 1).Source -Destination $fixtureNode
+$originalAcl=Get-Acl -LiteralPath $fixtureNode
+$denial=Get-Acl -LiteralPath $fixtureNode
+$sid=[Security.Principal.WindowsIdentity]::GetCurrent().User
+$denial.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid,'ExecuteFile','Deny'))
+$originalPath=$env:Path
+try {
+    Set-Acl -LiteralPath $fixtureNode -AclObject $denial
+    $env:Path=$Output+';'+$originalPath
+    if ((Get-Command node.exe -CommandType Application | Select-Object -First 1).Source -ine $fixtureNode) { throw 'BLOCKED_NODE_PATH' }
+    $script:Captured.Clear()
+    $reason=''
+    try { $null=Get-NodeState } catch { $reason=$_.Exception.Message }
+    if ($reason -cne 'VISUAL_TOOL_BLOCKED' -or !$script:Captured.Count -or
+        !$script:Captured[0].Contains('Engine blocked-end')) { throw 'BLOCKED_NODE_REAL_ACL_UNTYPED' }
+    Microsoft.PowerShell.Utility\Write-Host 'PASS native ExecuteFile denial reaches typed blocked Node stop'
+    Set-Acl -LiteralPath $fixtureNode -AclObject $originalAcl
+    if (!(Get-NodeState).Ready) { throw 'BLOCKED_NODE_ALLOW_RULE_DID_NOT_RECOVER' }
+    Microsoft.PowerShell.Utility\Write-Host 'PASS retry after restoring execute permission reads Node version'
+} finally {
+    $env:Path=$originalPath
+    Set-Acl -LiteralPath $fixtureNode -AclObject $originalAcl
 }
+$Path='C:\Tools\git.exe'
 Microsoft.PowerShell.Utility\Write-Host 'PASS 1/1 required Node engine-overlay launch catch; optional Git never emits a stop.'

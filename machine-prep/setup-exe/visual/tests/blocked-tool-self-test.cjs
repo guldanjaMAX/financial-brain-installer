@@ -29,8 +29,9 @@ for (const tool of ['Node.js', 'Git', 'Claude Code']) {
     assert.equal(reached, before + 1, 'real selector executed');
     assert.equal(page.Key, 'tool-blocked');
     assert.match(page.Headline, new RegExp(tool.replace('.', '\\.')));
-    assert.match(page.Body, /Nothing is broken/);
-    assert.match(page.Body, /after IT allows/i);
+    assert.match(page.Body, /Windows denied Setup permission/);
+    assert.match(page.Body, /Copy request for IT/);
+    assert.match(page.Body, /after IT restores permission/);
     assert.match(page.Body, /Publisher: fixture publisher/);
     assert.match(page.Body, /Path: C:\\Tools/);
     assert.match(page.ItRequest, /^Please review and allow/);
@@ -101,7 +102,7 @@ test('bounded transport state belongs to the real output-tail class and native s
   assert.ok(tail.includes('new char[128]'), 'ordinary terminal capture stays bounded at its existing limit');
   const suite = read('tests/engine-visual-self-test.ps1');
   assert.ok(suite.includes("'tests/blocked-tool-native-self-test.ps1'"));
-  assert.ok(suite.includes("throw 'BLOCKED_TOOL_SUITE_FAILED'"));
+  assert.match(suite, /Assert-GateResult \(\$LASTEXITCODE -eq 0\) 'BLOCKED_TOOL_SUITE_FAILED'/);
   const bridge = read('source/setup-exe/visual-bridge.ps1');
   const method = bridge.slice(bridge.indexOf('function Get-VisualClaudeAuthStatus('), bridge.indexOf('function Request-VisualClaudeRecovery('));
   assert.ok(method.includes('StatusWithDiagnostic($Claude)'));

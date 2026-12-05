@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Text.RegularExpressions;
 public sealed class BrowserOpen2CopyProbe {
     string finishOperation=new string('4',32);
+    string bankScreenOperation;
     Uri finishAddress=new Uri("https://brain.example.invalid/");
     bool bankSaving = false, IsDisposed = false, recovering = false, finishedClaudeActive = false;
     bool finishClaudePending = false, finishGooglePending = false, reconnectOpening;
@@ -22,12 +23,39 @@ public sealed class BrowserOpen2CopyProbe {
         internal static int calls; internal static string text; internal static bool fail;
         internal static void SetText(string value) { calls++; if(fail) throw new System.Runtime.InteropServices.ExternalException(); text=value; }
     }
+    static class SetupBankKeys {
+        internal static int Reads;
+        internal static Dictionary<string,object> ReadConfiguration(string host) {
+            Reads++;
+            throw new InvalidOperationException("BANK_CONFIGURATION_READ_DURING_OWNED_PROMPT");
+        }
+    }
     List<object> sent=new List<object>();
     void Send(object value) { sent.Add(value); }
     /* ACTUAL_CAN_RECONNECT */
     /* ACTUAL_FINISH_GUARD */
     /* ACTUAL_COPY */
     /* ACTUAL_CLAUDE_PAGE */
+    /* ACTUAL_BANK_ENTRY */
+    public static void CheckBankEntryDuringOwnedPrompt() {
+        var p = new BrowserOpen2CopyProbe();
+        p.visiblePrompt = new Prompt { Key = "answer.check" };
+        string stale = new string('9', 32);
+        p.ShowBankKeys(stale);
+        if (p.sent.Count != 0) throw new Exception("STALE_BANK_ENTRY_ACKNOWLEDGED");
+        p.ShowBankKeys(p.finishOperation);
+        if (p.sent.Count != 1 || p.bankScreenOperation != null || SetupBankKeys.Reads != 0)
+            throw new Exception("BLOCKED_BANK_ENTRY_NOT_ACKNOWLEDGED");
+        var result = p.sent[0];
+        var type = result.GetType();
+        if (!Object.Equals(type.GetProperty("type").GetValue(result, null), "bank-keys-result") ||
+            !Object.Equals(type.GetProperty("operation").GetValue(result, null), p.finishOperation) ||
+            !Object.Equals(type.GetProperty("outcome").GetValue(result, null), "unavailable"))
+            throw new Exception("BLOCKED_BANK_ENTRY_WRONG_RESULT");
+        p.bankSaving = true;
+        p.ShowBankKeys(p.finishOperation);
+        if (p.sent.Count != 1 || SetupBankKeys.Reads != 0) throw new Exception("IN_FLIGHT_BANK_SAVE_INTERRUPTED");
+    }
     public static int Run() {
         int checks=0;
         foreach(string mode in new[]{"model","wrong-request","wrong-prompt","bad-kind","brain","bank","remote","plan","stale-finish","no-address","opening","prompt","copy-failed"}) {

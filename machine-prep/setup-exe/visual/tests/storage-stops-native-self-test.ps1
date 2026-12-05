@@ -1,8 +1,10 @@
 # Windows PowerShell 5.1. Offline native decisions; no application, browser, network or credential launch.
-[CmdletBinding()]param([string]$Root='', [Parameter(Mandatory=$true)][string]$Output)
+[CmdletBinding()]param([string]$Root='', [Parameter(Mandatory=$true)][string]$Output,
+    [ValidateSet('all','s12','cloudflare-wait')][string]$Focus='all')
 Set-StrictMode -Version 2.0
 $ErrorActionPreference='Stop'
 if (!$Root) { $Root=Split-Path $PSScriptRoot -Parent }
+$Output=[IO.Path]::GetFullPath($Output)
 $null=New-Item -ItemType Directory -Path $Output -Force
 $env:HOME=$Output; $env:USERPROFILE=$Output; $env:LOCALAPPDATA=$Output; $env:APPDATA=$Output
 $env:TEMP=$Output; $env:TMP=$Output; $env:BRAIN_NO_WRANGLER_LOGIN='1'
@@ -13,6 +15,7 @@ using System.ComponentModel;
 using System.Drawing;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Windows.Forms;
 internal static class StorageStopTest {
     static int checks, calls;
@@ -25,8 +28,54 @@ internal static class StorageStopTest {
         foreach(char c in text) tail.Append(new[]{c},1);
         tail.Tail(); return tail;
     }
+    static void LowTempSpace() {
+        foreach (bool installProbeFails in new[] {true, false}) {
+            var stop = SetupStorage.Check("launcher", @"T:\Temp", @"C:\AppData", @"C:\Setup.exe",
+                path => {
+                    if (path == @"T:\Temp") return 0L;
+                    if (installProbeFails) throw new Win32Exception(5);
+                    return Int64.MaxValue;
+                }, path => { throw new Exception("wrote-before-checking-capacity"); },
+                path => { throw new Win32Exception(3); });
+            var page = RecoveryPage.For("engine-exited", stop, "fresh");
+            Check(stop != null && page.Key == "disk-space" && page.Headline.Contains(@"T:\Temp") &&
+                page.Headline.Contains("GB free") && page.Primary == "Try again", "low-temp-capacity-survives-unavailable-volume-readback");
+        }
+        Console.WriteLine("PASS s12 stop names the TEMP drive and free-space target");
+    }
+    static string ReadPublishedMarker(string path) {
+        string record = null;
+        Check(SpinWait.SpinUntil(() => {
+            try {
+                using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                using (var reader = new StreamReader(stream)) {
+                    reader.ReadLine();
+                    record = reader.ReadLine();
+                    return record != null;
+                }
+            } catch (IOException) { return false; }
+        }, 5000), "work-boundary-published");
+        return record;
+    }
+    static void CloudflareWait(string folder) {
+        string marker = Path.Combine(folder, "FinancialBrainSetup", "interrupted-setup-v1.txt");
+        var journal = new SetupStopJournal(folder, Guid.Empty, folder);
+        journal.Stage("tools");
+        Check(ReadPublishedMarker(marker) == "Engine stage tools", "healthy-tools-wait-must-not-publish-an-engine-stop");
+        var reopened = new SetupStopJournal(folder, Guid.Empty, folder).Previous();
+        Check(reopened != null && reopened.Step == "tools" && reopened.Check == "setup-interrupted",
+            "next-host-recovers-interrupted-tools-boundary");
+        journal.Stop(SetupStop.Create("tools", "broker-lease"));
+        Check(ReadPublishedMarker(marker) == "Engine stop tools broker-lease -", "verified-stop-retains-stop-record");
+        journal.Clear();
+        Check(!File.Exists(marker), "successful-completion-clears-boundary");
+        Console.WriteLine("PASS healthy tools wait emits no false Cloudflare interruption");
+    }
     [STAThread] public static int Main(string[] args) {
         try {
+            if (args[1] != "cloudflare-wait") LowTempSpace();
+            if (args[1] != "s12") CloudflareWait(args[0]);
+            if (args[1] != "all") return 0;
             foreach(int code in new[]{5,112,39,2,3,1260}) {
                 int before=calls;
                 var stop=Failure(@"C:\Example\Documents",new InvalidOperationException("wrapper",new Win32Exception(code)));
@@ -105,8 +154,9 @@ $csc=Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $exe=Join-Path $Output 'storage-stop-test.exe'
 & $csc /nologo /target:exe /main:StorageStopTest /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll ('/out:'+$exe) @files $harnessPath
 if ($LASTEXITCODE -ne 0) { throw 'STORAGE_NATIVE_COMPILE_FAILED' }
-& $exe $Output
+& $exe $Output $Focus
 if ($LASTEXITCODE -ne 0) { throw 'STORAGE_NATIVE_TEST_FAILED' }
+if ($Focus -ne 'all') { return }
 
 # Exercise the actual write boundary overlay in process; replace only the real write with a synthetic exception.
 $null=[Reflection.Assembly]::LoadFrom($exe)

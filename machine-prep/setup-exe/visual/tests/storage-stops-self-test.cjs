@@ -94,5 +94,5 @@ test('real launcher and engine boundaries check space before starting helpers',(
   for(const hook of storage) assert.ok(hook.code.includes('catch { Stop-VisualWriteFailure'));
   const native=read('tests/engine-visual-self-test.ps1');
   assert.ok(native.includes("'tests/storage-stops-native-self-test.ps1'"));
-  assert.ok(native.includes("throw 'STORAGE_STOPS_SUITE_FAILED'"));
+  assert.match(native, /Assert-GateResult \(\$LASTEXITCODE -eq 0\) 'STORAGE_STOPS_SUITE_FAILED'/);
 });

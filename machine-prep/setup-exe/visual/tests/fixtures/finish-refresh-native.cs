@@ -8,6 +8,8 @@ using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
 /* CONTROL_JSON */
 static class SetupCatalogue {
     internal static bool Revision(object value) { return ControlJson.Integer(value, 1, Int32.MaxValue); }
@@ -88,8 +90,39 @@ public sealed class FinishStopNativeProbe {
     string root, finishOperation;
     bool finishChecksActive;
     object visiblePrompt, visibleOperation;
+    Uri finishAddress = new Uri("https://brain.example.invalid/");
+    bool reconnectOpening, IsDisposed = false, recovering = false, finishedClaudeActive = false, bankSaving = false;
+    bool finishClaudePending = true, finishGooglePending = true, finishedClaudeRetry = false;
+    int fallbackExit = 0;
+    readonly CancellationTokenSource closed = new CancellationTokenSource();
+    Task engineCycle;
+    sealed class Broker { internal bool Completed = true; }
+    sealed class SetupBankKeys {
+        internal string Daily { get; private set; }
+        internal static SetupBankKeys RepairDaily(string root, string host, CancellationToken token) {
+            throw new Exception("UNEXPECTED_SCHEDULER_REPAIR");
+        }
+    }
+    Broker broker = new Broker();
+    readonly List<object> messages = new List<object>();
+    void Send(object message) { messages.Add(message); }
+    Task StartEngine(string provider, string operation) { throw new Exception("UNEXPECTED_ENGINE_START"); }
 /* STOP_CHECKS */
+/* CAN_RECONNECT */
+/* REOPEN_CONNECTION */
     static void Check(bool value, string code) { if (!value) throw new Exception("FINISH_STOP_" + code); }
+    public static void CheckRefreshDuringOwnedPrompt(string directory) {
+        var probe = new FinishStopNativeProbe { root = directory, finishOperation = new string('2',32),
+            finishChecksActive = true, visiblePrompt = new object(), engineCycle = new TaskCompletionSource<bool>().Task };
+        var result = probe.ReopenConnection(probe.finishOperation, "refresh");
+        Check(result.Status == TaskStatus.RanToCompletion && probe.messages.Count == 1, "refresh_wedged_waiting_for_prompt");
+        var message = probe.messages[0];
+        var type = message.GetType();
+        Check(Object.Equals(type.GetProperty("type").GetValue(message, null), "finish-reconnect-unavailable") &&
+            Object.Equals(type.GetProperty("operation").GetValue(message, null), probe.finishOperation) &&
+            Object.Equals(type.GetProperty("provider").GetValue(message, null), "refresh"), "refresh_denial_correlation");
+        Check(probe.finishChecksActive && probe.visiblePrompt != null && !probe.reconnectOpening, "answer_review_still_owned");
+    }
     public static int Run(string directory) {
         var probe = new FinishStopNativeProbe { root = directory, finishOperation = new string('2',32) };
         string file = Path.Combine(directory, "finish-checks-stop.txt");
