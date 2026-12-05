@@ -4,8 +4,9 @@ using System.Text.RegularExpressions;
 public sealed class BrowserOpen2CopyProbe {
     string finishOperation=new string('4',32);
     Uri finishAddress=new Uri("https://brain.example.invalid/");
-    bool bankSaving,IsDisposed,recovering,finishedClaudeActive,finishClaudePending,finishGooglePending,reconnectOpening;
-    object visibleOperation;
+    bool bankSaving = false, IsDisposed = false, recovering = false, finishedClaudeActive = false;
+    bool finishClaudePending = false, finishGooglePending = false, reconnectOpening;
+    object visibleOperation = null;
     Prompt visiblePrompt;
     Broker broker=new Broker();
     sealed class Prompt { internal string Key; internal Dictionary<string,object> Frame; }

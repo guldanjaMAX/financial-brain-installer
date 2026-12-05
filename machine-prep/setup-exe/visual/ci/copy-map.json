@@ -1357,6 +1357,26 @@
     {
       "source": "machine-prep/setup-exe/visual/tests/acctswitch1204-native-self-test.ps1",
       "destination": "machine-prep/setup-exe/visual/tests/acctswitch1204-native-self-test.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/native-extraction-self-test.cjs",
+      "destination": "machine-prep/setup-exe/visual/tests/native-extraction-self-test.cjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/fixtures/native-source-block.ps1",
+      "destination": "machine-prep/setup-exe/visual/tests/fixtures/native-source-block.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/SetupClaudeProcess.cs",
+      "destination": "machine-prep/setup-exe/SetupClaudeProcess.cs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual-bridge.ps1",
+      "destination": "machine-prep/setup-exe/visual-bridge.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/source/setup-exe/SetupTestJourney.cs",
+      "destination": "machine-prep/setup-exe/visual/source/setup-exe/SetupTestJourney.cs"
     }
   ]
 }

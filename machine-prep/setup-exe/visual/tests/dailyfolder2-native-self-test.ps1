@@ -4,6 +4,7 @@
     [string]$Root=(Split-Path $PSScriptRoot -Parent))
 Set-StrictMode -Version 2.0
 $ErrorActionPreference='Stop'
+. (Join-Path $PSScriptRoot 'fixtures/native-source-block.ps1')
 if ($PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1) { throw 'POWERSHELL_51_REQUIRED' }
 $Output=[IO.Path]::GetFullPath($Output)
 if (Test-Path -LiteralPath $Output) { throw 'DAILYFOLDER_OUTPUT_MUST_BE_FRESH' }
@@ -19,8 +20,8 @@ function Between([string]$Text,[string]$From,[string]$To) {
 }
 $broker=[IO.File]::ReadAllText((Join-Path $Root 'source/setup-exe/SetupBroker.cs'))
 $native=[IO.File]::ReadAllText((Join-Path $Root 'tests/fixtures/dailyfolder2-native.cs'))
-$native=$native.Replace('/* CONTROL_JSON */',(Between $broker 'internal static class ControlJson' 'internal static class ControlFrame'))
-$native=$native.Replace('/* PROJECT_JOURNEY */',(Between $broker '    private void ProjectJourney(' '    private TaskCompletionSource<VerifiedOperationResult> RegisterProductBrowser('))
+$native=$native.Replace('/* CONTROL_JSON */',(Get-NativeSourceBlock $broker 'internal static class ControlJson'))
+$native=$native.Replace('/* PROJECT_JOURNEY */',(Get-NativeSourceBlock $broker '    private void ProjectJourney('))
 Add-Type -TypeDefinition $native
 if ([DailyFolderNativeProbe]::RunDaily() -ne 6) { throw 'DAILYFOLDER_NATIVE_COUNT' }
 $env:BRAIN_SETUP_SESSION=Join-Path $Root 'source/setup-exe'
@@ -59,8 +60,8 @@ Write-Host 'SUMMARY 8/8 daily broker/finished-route decisions; no external proce
 # Replay the actual native capability + daily-only dispatch, including a
 # completed journey. The old journey flag characterization above is separate.
 $hostSource=[IO.File]::ReadAllText((Join-Path $Root 'source/setup-exe/VisualHost.cs'))
-$reopen=Between $hostSource '    private async Task ReopenConnection(' '    private bool RequestFinishCheckStop('
-$capability=Between $hostSource '    private bool CanReconnect(' '    private void OpenFinishedAddress('
+$reopenSource=Get-NativeSourceBlock $hostSource '    private async Task ReopenConnection('
+$capability=Get-NativeSourceBlock $hostSource '    private bool CanReconnect('
 $dispatch=@'
 using System;
 using System.Threading;
@@ -104,6 +105,6 @@ public sealed class DailyDispatchProbe {
 }
 '@
 $capability=$capability.Replace('return !IsDisposed','checks++; return !IsDisposed')
-Add-Type -TypeDefinition $dispatch.Replace('/* CAPABILITY */',$capability).Replace('/* REOPEN */',$reopen)
+Add-Type -TypeDefinition $dispatch.Replace('/* CAPABILITY */',$capability).Replace('/* REOPEN */',$reopenSource)
 if([DailyDispatchProbe]::Run() -ne 4){throw 'DAILY_DISPATCH_COUNT'}
 Write-Host 'SUMMARY 4/4 actual daily-only pending/completed native dispatch and stale-capability decisions'

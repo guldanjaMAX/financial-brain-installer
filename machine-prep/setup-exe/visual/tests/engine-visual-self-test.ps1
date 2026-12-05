@@ -27,7 +27,7 @@ Assert-GateResult ($LASTEXITCODE -eq 0) 'ACCTSWITCH_NATIVE_SUITE_FAILED'
 Assert-GateResult ($LASTEXITCODE -eq 0) 'SETUPSTART_NODE_SUITE_FAILED'
 & (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $Root 'tests/setupstart1204-native-self-test.ps1') -Root $Root -Output (Join-Path $Root ('home-setupstart-'+[Guid]::NewGuid().ToString('N')))
 Assert-GateResult ($LASTEXITCODE -eq 0) 'SETUPSTART_NATIVE_SUITE_FAILED'
-& node --test (Join-Path $Root 'tests/kitpath1204-self-test.cjs') (Join-Path $Root 'tests/kitpath2-1204-self-test.cjs')
+& node --test (Join-Path $Root 'tests/kitpath1204-self-test.cjs') (Join-Path $Root 'tests/kitpath2-1204-self-test.cjs') (Join-Path $Root 'tests/native-extraction-self-test.cjs')
 Assert-GateResult ($LASTEXITCODE -eq 0) 'KITPATH1204_NODE_SUITE_FAILED'
 & (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $Root 'tests/kitpath1204-native-self-test.ps1') -Root $Root -Output (Join-Path $Root ('home-kitpath1204-'+[Guid]::NewGuid().ToString('N')))
 Assert-GateResult ($LASTEXITCODE -eq 0) 'KITPATH1204_NATIVE_SUITE_FAILED'

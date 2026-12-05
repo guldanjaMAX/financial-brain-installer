@@ -143,8 +143,11 @@ $tokens=$null; $errors=$null
 $originalAst=[Management.Automation.Language.Parser]::ParseInput($original,[ref]$tokens,[ref]$errors)
 $inert="param([switch]`$SetupConsent)`n`$ErrorActionPreference='Stop'`n"
 $inert+='function Assert-LocalPath([string]$Path,[switch]$AllowCloudDirectories) { return $Path }'+"`n"
-foreach ($name in @('Get-OwnerFilesFolder','Test-ClientFiles','Save-OwnerSetupFiles')) {
+# The standalone launcher validates every overlay anchor before executing.
+# Include the shortcut definition even though this inert entry never calls it.
+foreach ($name in @('Get-OwnerFilesFolder','Test-ClientFiles','Save-OwnerSetupFiles','Write-FolderShortcut')) {
     $function=$originalAst.Find({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq $name},$true)
+    if ($null -eq $function) { throw ('STANDALONE_FUNCTION_MISSING_'+$name) }
     $inert+=$function.Extent.Text+"`n"
 }
 $inert+='if (!$SetupConsent) { throw ''CONSENT_ARGUMENT_LOST'' }'+"`n"
@@ -228,5 +231,5 @@ foreach ($code in @('REPARSE_PATH','LOCAL_PATH_REQUIRED','EXISTING_KIT_CHANGED',
     try { throw $code } catch { Write-VisualEngineFailure $_ }
     Check ($script:Captured.Count -eq 2 -and [KitPathHelpProbe]::Verify($script:Captured.ToArray(),$code)) ('help-roundtrip-'+$code)
 }
-if ($script:Count -ne 26) { throw 'KITPATH_COUNT' }
-Microsoft.PowerShell.Utility\Write-Host 'SUMMARY 26/26 offline kit, visible-folder, shortcut and help decisions; cloud policy simulated; no network, browser or credentials'
+if ($script:Count -ne 38) { throw ('KITPATH_COUNT: expected 38, reached ' + $script:Count) }
+Microsoft.PowerShell.Utility\Write-Host 'SUMMARY 38/38 offline kit, visible-folder, shortcut and help decisions; cloud policy simulated; no network, browser or credentials'

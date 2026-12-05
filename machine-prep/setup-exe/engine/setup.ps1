@@ -313,15 +313,158 @@ function Get-GitCandidates {
     $command=Get-Command git.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($command) { @{Path=$command.Source; Location='Windows PATH'} }
 }
+function Get-GitProbeProcessSnapshot([ref]$Started) {
+    # Tool Help provides parent PIDs even when the local WMI provider is unavailable.
+    if (-not ('GitProbeProcessSnapshot' -as [type])) {
+        Add-Type -ErrorAction Stop -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+
+public static class GitProbeProcessSnapshot {
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    public struct Entry {
+        public uint Size, Usage, ProcessId;
+        public UIntPtr HeapId;
+        public uint ModuleId, Threads, ParentProcessId;
+        public int BasePriority;
+        public uint Flags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
+        public string Image;
+    }
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern SafeFileHandle CreateToolhelp32Snapshot(uint flags, uint processId);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool Process32First(SafeFileHandle snapshot, ref Entry entry);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool Process32Next(SafeFileHandle snapshot, ref Entry entry);
+
+    public static List<Entry> Read() {
+        const uint ProcessSnapshot = 2;
+        const int NoMoreFiles = 18;
+        var entries = new List<Entry>();
+        using (var snapshot = CreateToolhelp32Snapshot(ProcessSnapshot, 0)) {
+            if (snapshot.IsInvalid) throw new Win32Exception();
+            var entry = new Entry { Size = (uint)Marshal.SizeOf(typeof(Entry)) };
+            if (!Process32First(snapshot, ref entry)) throw new Win32Exception();
+            do { entries.Add(entry); } while (Process32Next(snapshot, ref entry));
+            if (Marshal.GetLastWin32Error() != NoMoreFiles) throw new Win32Exception();
+        }
+        return entries;
+    }
+}
+'@
+    }
+    $Started.Value=[DateTime]::UtcNow
+    [GitProbeProcessSnapshot]::Read()
+}
+function Add-GitProbeDescendants($Tree,$Seen,$Rows,[DateTime]$SnapshotStarted,$Clock,[int]$BudgetMs,[switch]$Cim) {
+    if (-not $Rows) { return }
+    $byParent=$Rows | Group-Object -Property ParentProcessId -AsHashTable -AsString
+    # Appending descendants after their parents permits one reverse-order cleanup.
+    for ($i=0; $i -lt $Tree.Count -and $Clock.ElapsedMilliseconds -lt $BudgetMs; $i++) {
+        $parent=$Tree[$i]
+        $parentStarted=$parent.StartTime.ToUniversalTime()
+        $children=$byParent[[string]$parent.Id]
+        if (-not $children) { continue }
+        foreach ($row in $children) {
+            if ($Clock.ElapsedMilliseconds -ge $BudgetMs) { return }
+            $childId=[int]$row.ProcessId
+            if ($childId -le 0 -or $Seen.Contains($childId)) { continue }
+            $child=$null
+            try {
+                $child=[Diagnostics.Process]::GetProcessById($childId)
+                # Hold the actual process handle through Stop-Process so it cannot target a recycled PID.
+                $null=$child.Handle
+                $started=$child.StartTime.ToUniversalTime()
+                # A stale parent PID cannot identify a child created before that parent.
+                if ($child.HasExited -or $started -lt $parentStarted -or $started -gt $SnapshotStarted) { continue }
+                if ($Cim -and ($null -eq $row.CreationDate -or
+                    [Math]::Abs(($started - $row.CreationDate.ToUniversalTime()).Ticks) -ge 10)) { continue }
+                $Tree.Add($child)
+                $null=$Seen.Add($childId)
+                $child=$null
+            } catch { } finally {
+                if ($child) { $child.Dispose() }
+            }
+        }
+    }
+}
 function Stop-GitProbeTree($Process) {
-    # Stop the probe and everything it started; bounded, never fatal.
+    $clock=[Diagnostics.Stopwatch]::StartNew()
+    $budgetMs=2400
+    $tree=[Collections.Generic.List[Diagnostics.Process]]::new()
+    $seen=[Collections.Generic.HashSet[int]]::new()
+    $tree.Add($Process)
+    $null=$seen.Add($Process.Id)
+    $killer=$null
+    $reason='taskkill-not-run'
+    $stopped=$false
+    $snapshotStarted=$null
     try {
-        $kill=New-Object Diagnostics.ProcessStartInfo((Join-Path $env:SystemRoot 'System32\taskkill.exe'),('/T /F /PID '+$Process.Id))
-        $kill.UseShellExecute=$false; $kill.CreateNoWindow=$true
-        $killer=[Diagnostics.Process]::Start($kill)
-        try { $null=$killer.WaitForExit(2000) } finally { $killer.Dispose() }
-    } catch { }
-    try { if (-not $Process.HasExited) { $Process.Kill() } } catch { }
+        # Keep identities before taskkill in case it stops an intermediate parent only.
+        try {
+            $rows=@(Get-GitProbeProcessSnapshot ([ref]$snapshotStarted))
+            Add-GitProbeDescendants $tree $seen $rows $snapshotStarted $clock $budgetMs
+        } catch { }
+        try {
+            $waitMs=[Math]::Min(750,$budgetMs - [int]$clock.ElapsedMilliseconds - 1000)
+            if ($waitMs -gt 0 -and -not $Process.HasExited) {
+                $kill=New-Object Diagnostics.ProcessStartInfo((Join-Path $env:SystemRoot 'System32\taskkill.exe'),('/T /F /PID '+$Process.Id))
+                $kill.UseShellExecute=$false; $kill.CreateNoWindow=$true
+                $kill.RedirectStandardOutput=$true; $kill.RedirectStandardError=$true
+                $killer=[Diagnostics.Process]::Start($kill)
+                $null=$killer.StandardOutput.BaseStream.CopyToAsync([IO.Stream]::Null)
+                $null=$killer.StandardError.BaseStream.CopyToAsync([IO.Stream]::Null)
+                $reason='taskkill-timeout'
+                if ($killer.WaitForExit($waitMs)) {
+                    $stopped=$killer.ExitCode -eq 0
+                    $reason='taskkill-nonzero-exit'
+                }
+            }
+        } catch {
+            $reason='taskkill-unavailable'
+        } finally {
+            if ($killer) {
+                try { if (-not $killer.HasExited) { $killer.Kill() } } catch { }
+                $killer.Dispose()
+            }
+        }
+        if ($stopped) { return }
+
+        Write-Host ('Git probe cleanup fallback ('+$reason+').')
+        try {
+            if ($clock.ElapsedMilliseconds -le ($budgetMs - 1000)) {
+                $snapshotStarted=[DateTime]::UtcNow
+                $rows=@(Get-CimInstance -ClassName Win32_Process -Property ProcessId,ParentProcessId,CreationDate -OperationTimeoutSec 1 -ErrorAction Stop)
+                Add-GitProbeDescendants $tree $seen $rows $snapshotStarted $clock $budgetMs -Cim
+            }
+        } catch {
+            Write-Host 'Git probe cleanup could not query Win32_Process.'
+        }
+        if ($clock.ElapsedMilliseconds -lt $budgetMs) {
+            # Refresh native ancestry for children started after the first snapshot.
+            $rows=@(Get-GitProbeProcessSnapshot ([ref]$snapshotStarted))
+            Add-GitProbeDescendants $tree $seen $rows $snapshotStarted $clock $budgetMs
+        }
+    } catch {
+        Write-Host 'Git probe cleanup could not complete process discovery.'
+    } finally {
+        $incomplete=$false
+        for ($i=$tree.Count-1; $i -ge 0; $i--) {
+            $target=$tree[$i]
+            try {
+                if (-not $stopped -and -not $target.HasExited) {
+                    Stop-Process -InputObject $target -Force -ErrorAction Stop
+                }
+            } catch { $incomplete=$true } finally {
+                if ($i -gt 0) { $target.Dispose() }
+            }
+        }
+        if ($incomplete) { Write-Host 'Git probe cleanup could not stop every verified process.' }
+    }
 }
 function Invoke-GitVersion([string]$Path,[int]$TimeoutMs=10000) {
     # Optional Git: the deadline is absolute. No output pipes are redirected (the probe gets a
