@@ -1,6 +1,8 @@
 // Exact reviewed templates over a complete tiny relational envelope. A SQL
 // edit needs an explicit adapter review, rather than a successful empty read.
 export const SQL_CONTRACTS = new Map([
+  // C3's exact entity-label negative projection retains the gross-history proof.
+  ['97ded5d7927fcdd8725e8bdaccc0f2cdeec99c9d61098eb78ca33c2e439cd72d', 'inventory'],
   // Gross-history qualification adds a read-only review projection. Keep the
   // exact inventory fingerprint, tenant/bind limits and real SQLite guard.
   ['68f101b15dc053ba1b583d41c143ddc83304fd8c75d47c62e94cd04781c24e26', 'inventory'],

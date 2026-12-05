@@ -1,4 +1,5 @@
 import { assertDocumentAnswer, assertLedgerAnswer } from '../worker/test/helpers/document-answer-contract.mjs';
+import { grossHistoryTapes } from '../eval/fast-loop/search-disclosure-tapes.mjs';
 import { decode } from '../eval/fast-loop/search-disclosure-tape-review.mjs';
 import nodeTest from 'node:test';
 import { knownLimitTests } from './helpers/known-limit-0428.mjs';
@@ -342,7 +343,7 @@ test('pending disclosure tapes keep a nonempty green peer and reject the untouch
   good(green);
   assert.equal(green.body.ledger.expense_total_minor, 61000);
   assert.ok(green.trace.rows_read.length > 0, 'real posted decision reached');
-  const stale = one({ cases: [control], fixtures: original });
+  const stale = one({ cases: [control], fixtures: grossHistoryTapes(original) });
   assert.equal(stale.execution_status, 'snapshot_miss');
   assert.ok(stale.trace.rows_read.length > 0, 'old stream reached posted facts before the additional pending read');
   assert.ok(stale.fatal.includes('SNAPSHOT_MISS'));
