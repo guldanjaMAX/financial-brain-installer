@@ -79,7 +79,7 @@ foreach ($saved in @('pending','later','done')) {
     foreach ($status in @('pending','verified')) {
         New-Run $saved;$script:Mode=$status
         Finish-VisualCreation
-        $expectQuestion=$saved -cne 'later' -and $status -ceq 'pending'
+        $expectQuestion=$saved -ceq 'pending' -and $status -ceq 'pending'
         Check ($script:StatusCalls -eq 1 -and $script:ModelCalls -eq 1) ('real-status-and-model-reached-'+$saved+'-'+$status)
         Check (($script:Questions -join ',') -ceq $(if ($expectQuestion) {'host.approve,passkey.choice'} else {''})) ('only-unfinished-question-'+$saved+'-'+$status)
         Check ($script:Operations -cnotcontains 'passkey-start') ('no-automatic-passkey-start-'+$saved+'-'+$status)

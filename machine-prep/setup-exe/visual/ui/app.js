@@ -189,7 +189,7 @@
   const hostTypes = new Set(['boot', 'event', 'hello-ack', 'prompt', 'consumed', 'lease-ready', 'status', 'heartbeat', 'claude-preparation',
     'provider-feedback', 'operation-open', 'operation-result', 'operations', 'disclosures', 'folder-services', 'folder-result', 'view', 'sources', 'answer-preview', 'finish-ready',
     'installation-finish', 'creation-restored', 'brain-open-result', 'bank-open-result', 'bank-keys-ready', 'bank-keys-progress', 'bank-keys-result', 'daily-repair-result', 'bank-browser-opening', 'connector-copy-result', 'claude-connectors-open-result', 'finish-reconnect-started', 'finish-reconnect-unavailable', 'finish-reconnect-complete', 'creation-timing',
-    'help-browser', 'help-browser-copy-result', 'setup-browser-result', 'setup-browser-copy-result', 'local-clients', 'browser-launch', 'claude-attempt', 'help-result', 'help-copy-result', 'host-lost', 'prework-offer', 'cloudflare-upgrade-unavailable', 'retry-draft', 'saved-choices-warning', 'saved-progress']);
+    'help-browser', 'help-browser-copy-result', 'setup-browser-result', 'setup-browser-copy-result', 'local-clients', 'browser-launch', 'claude-attempt', 'help-result', 'help-copy-result', 'host-lost', 'prework-offer', 'cloudflare-upgrade-unavailable', 'retry-draft', 'saved-choices-warning', 'saved-progress', 'engine-resuming']);
 
   function flowValid(flow, catalogue) {
     return flow?.schema === 1 && flow.screens && flow.solo?.paused && Array.isArray(flow.engineEmits) &&
@@ -462,6 +462,18 @@
       // Keep its transient keys out of the owner reducer and host-loss handling.
       if (data?.type === 'setup-test-bank-values' && global.SetupTestJourney) return;
       if (!data || !hostTypes.has(data.type)) return dispatch({ type: 'host-lost' });
+      if (data.type === 'engine-resuming') {
+        dispatch(data);
+        if (!state.fault && state.view === 'resume-review' && lookup('engine-resume-status')) {
+          lookup('engine-resume-status').hidden = false;
+          setText('engine-resume-status', 'Setup hit a snag and is picking up where it left off.');
+        }
+        return;
+      }
+      if (data.type === 'prompt' || data.type === 'finish-ready' || data.type === 'installation-finish') {
+        const notice = lookup('engine-resume-status');
+        if (notice) notice.hidden = true;
+      }
       if (data.type === 'saved-progress') {
         if (!flow || !state.boot || data.run !== state.boot.run ||
             Object.keys(data).length !== 3 || !Array.isArray(data.completed) ||

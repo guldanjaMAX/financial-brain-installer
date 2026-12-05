@@ -14,6 +14,7 @@ sealed class SetupAwake : IDisposable {
 static class EngineSession { public static string SystemPowerShell = null; }
 sealed class FakeOnboarding {
     public bool Approved=true;
+    public string Run="fixture-run";
     public int NextSequence=1;
     public Dictionary<string,string> EngineEnvironment() { return new Dictionary<string,string>(); }
 }
@@ -43,6 +44,7 @@ public sealed class FinishClaudeHostProbe {
     Uri finishAddress=new Uri("https://brain.example.invalid/");
     bool finishClaudePending=true, finishGooglePending=true;
     bool finishedClaudeActive, finishedClaudeRetry, recovering = false, IsDisposed = false;
+    bool passkeyOpened=false, finishChecksActive;
     internal bool retryApproved, claudeCheckFailed, claudeStatusFailed;
     int finishedRetrySequence, fallbackExit, childCalls, generalRecoveries, opens;
     readonly HostOwnership ownership=new HostOwnership();
@@ -68,6 +70,8 @@ public sealed class FinishClaudeHostProbe {
         return Task.FromResult(true);
     }
     void ClearEngine() { broker=null;engine=null; }
+    Task<bool> CanResumeEngineExit() { throw new Exception("FINISHED_ENGINE_CANNOT_RESUME_SETUP"); }
+    void SendSavedProgress() { throw new Exception("UNEXPECTED_SAVED_PROGRESS"); }
     Task<string> RunEngineAttempt(string script, Dictionary<string,string> environment, int next) {
         childCalls++;
         if (environment["BRAIN_SETUP_RECONNECT"]!=expectedProvider || next < 9) throw new Exception("HOST_BINDING");

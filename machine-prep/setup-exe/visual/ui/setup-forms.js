@@ -846,6 +846,12 @@
                message.selectedFolder.selectionId !== message.choices.folderSelection.selectionId))) return pause(state);
         return {...state, retryDraft: snapshot(message.choices), selectedFolder: message.selectedFolder ? snapshot(message.selectedFolder) : null};
       }
+      case 'engine-resuming':
+        if (!fields(message, { type: oneOf('engine-resuming'), run: oneOf(state.boot.run) })) return pause(state);
+        return { ...pause(state), fault: null, view: 'resume-review', stageTick: state.now,
+          work: null, engineWork: null, heartbeat: null, browserStep: null, providerFeedback: null,
+          claudeAttempt: null, claudeActionSent: false, navigationHistory: [], navigationIndex: null,
+          verifiedAnswer: null, restoredCreation: null, sourceStates: [] };
       case 'saved-choices-warning':
         if (!fields(message, { type: oneOf('saved-choices-warning'), run: id }) ||
             message.run !== state.boot.run || state.view !== 'opening' || state.lease) return pause(state);

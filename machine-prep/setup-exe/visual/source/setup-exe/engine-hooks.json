@@ -344,6 +344,13 @@
           "kind": "after"
         },
         {
+          "id": "passkey-proof-before-reprompt",
+          "kind": "forward",
+          "anchor": "    } elseif ((Get-PasskeyState $script:Run) -cne 'later') {",
+          "code": "    } elseif ((Get-PasskeyState $script:Run) -cnotin @('done','later')) {\n        # The previous browser may have enrolled the passkey before Setup exited.\n        # If its receipt is still pending, leave the existing Help path available.\n        if ($env:BRAIN_SETUP_RESUME_PASSKEY -ceq '1') { throw 'PASSKEY_NOT_VERIFIED' }",
+          "count": 1
+        },
+        {
           "id": "claude-deferred",
           "kind": "before",
           "anchor": "            $status=Invoke-InstallerKitOperation 'stage-status' @{stage='connection';identity=$script:SetupSavedState.identity;refreshRequired=$script:SetupModelNeedsConnectionRefresh}",

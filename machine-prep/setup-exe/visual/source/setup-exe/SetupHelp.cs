@@ -795,6 +795,8 @@ internal sealed class EngineOutputTail
     private int length;
     private bool overflow;
     private readonly Action<string> observeLine, stageChanged;
+    private StreamWriter log;
+    private int loggedLines;
     private volatile string stage;
     private volatile SetupStop stop, pending;
     internal string Stage { get { return stage; } }
@@ -803,10 +805,60 @@ internal sealed class EngineOutputTail
 
     internal EngineOutputTail() : this(null, null) { }
 
-    internal EngineOutputTail(Action<string> observeLine, Action<string> stageChanged)
+    internal EngineOutputTail(Action<string> observeLine, Action<string> stageChanged, string logRoot = null)
     {
         this.observeLine = observeLine;
         this.stageChanged = stageChanged;
+        log = OpenLog(logRoot);
+        WriteLog("Engine starting");
+    }
+
+    private static StreamWriter OpenLog(string local)
+    {
+        if (String.IsNullOrEmpty(local) || !Path.IsPathRooted(local)) return null;
+        try {
+            string product = Path.Combine(local, "FinancialBrainSetup");
+            string directory = Path.Combine(product, "logs");
+            foreach (string folder in new[] { local, product, directory }) {
+                if (folder != local) Directory.CreateDirectory(folder);
+                if ((File.GetAttributes(folder) & FileAttributes.ReparsePoint) != 0) return null;
+            }
+            string name = "engine-" + DateTime.UtcNow.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture) +
+                "-" + Guid.NewGuid().ToString("N") + ".log";
+            return new StreamWriter(new FileStream(Path.Combine(directory, name), FileMode.CreateNew, FileAccess.Write,
+                FileShare.Read), new UTF8Encoding(false)) { AutoFlush = true };
+        } catch (IOException) { return null; }
+        catch (UnauthorizedAccessException) { return null; }
+        catch (System.Security.SecurityException) { return null; }
+    }
+
+    private void WriteLog(string diagnostic, bool summary = false)
+    {
+        if (log == null || (!summary && loggedLines++ >= 4096)) return;
+        try {
+            log.WriteLine(DateTime.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture) + " " + diagnostic);
+        } catch (IOException) { CloseLog(); }
+        catch (UnauthorizedAccessException) { CloseLog(); }
+    }
+
+    private void CloseLog()
+    {
+        var writer = log;
+        log = null;
+        if (writer == null) return;
+        try { writer.Dispose(); }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+
+    // The session calls this after draining the terminal, even if the window has closed.
+    internal void Complete(int? exitCode)
+    {
+        try {
+            EndLine();
+            WriteLog("Engine exited " + (stage ?? "-") + " " +
+                (exitCode.HasValue ? exitCode.Value.ToString(CultureInfo.InvariantCulture) : "-"), true);
+        } finally { CloseLog(); }
     }
 
     internal void Append(char[] text, int count)
@@ -866,10 +918,12 @@ internal sealed class EngineOutputTail
                 stage = text.Substring(13);
                 pending = null;
                 if (stageChanged != null) stageChanged(stage);
+                WriteLog(text);
                 sanitized = null;
             } else if (text.StartsWith("Engine pending ", StringComparison.Ordinal) &&
                 SetupStop.Parse("Engine stop " + text.Substring(15)) != null) {
                 pending = SetupStop.Parse("Engine stop " + text.Substring(15));
+                WriteLog("Engine pending " + pending.Step + " " + pending.Check);
                 sanitized = null;
             } else if (SetupStop.Parse(text) != null) {
                 if (stop == null) stop = SetupStop.Parse(text);
@@ -883,6 +937,15 @@ internal sealed class EngineOutputTail
         if (sanitized == null) return;
         if (recent.Count == 20) recent.Dequeue();
         recent.Enqueue(sanitized);
+        if (log != null && loggedLines < 4096) {
+            // The local log omits the Help note's optional paths and the
+            // product's open-ended diagnostic code.
+            var parsed = SetupStop.Parse(sanitized);
+            var product = ProductStop.Match(sanitized);
+            if (parsed != null) sanitized = SetupStop.Create(parsed.Step, parsed.Check, parsed.ExitCode).Line;
+            else if (product.Success) sanitized = "Engine product-stop " + product.Groups[1].Value + " - " + product.Groups[3].Value;
+            WriteLog(sanitized);
+        }
     }
 
     // Read only after the drain task completes. The drain thread is the sole writer.

@@ -751,6 +751,10 @@
       "destination": "machine-prep/setup-exe/visual/tests/engine-exit-self-test.ps1"
     },
     {
+      "source": "machine-prep/setup-exe/visual/tests/engine-resume-native-self-test.ps1",
+      "destination": "machine-prep/setup-exe/visual/tests/engine-resume-native-self-test.ps1"
+    },
+    {
       "source": "machine-prep/setup-exe/visual/tests/ctrllost1202-self-test.cjs",
       "destination": "machine-prep/setup-exe/visual/tests/ctrllost1202-self-test.cjs"
     },
@@ -1297,6 +1301,10 @@
     {
       "source": "machine-prep/setup-exe/visual/tests/fixtures/engine-stop-1203-native.cs",
       "destination": "machine-prep/setup-exe/visual/tests/fixtures/engine-stop-1203-native.cs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/fixtures/engine-resume-native.cs",
+      "destination": "machine-prep/setup-exe/visual/tests/fixtures/engine-resume-native.cs"
     },
     {
       "source": "machine-prep/setup-exe/visual/tests/kitpath1204-self-test.cjs",

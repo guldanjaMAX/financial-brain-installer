@@ -19,6 +19,7 @@ internal sealed class EngineLaunch
     internal Action<char[], int> CaptureTerminal;
     internal Action<int> ProcessCreated;
     internal Action<int> ProcessExited;
+    internal Action<int?> TerminalDrained;
     // Opt in only for disposable preparation, never creation or background loading.
     internal bool KillOwnedProcessesOnClose;
     internal Action TerminalLost;
@@ -152,13 +153,21 @@ internal sealed class EngineSession
 
     internal static EngineSession Start(EngineLaunch launch)
     {
-        if (launch == null || !Path.IsPathRooted(launch.ScriptPath) || !File.Exists(launch.ScriptPath))
+        if (launch == null || !Path.IsPathRooted(launch.ScriptPath) || !File.Exists(launch.ScriptPath)) {
+            if (launch != null && launch.TerminalDrained != null) launch.TerminalDrained(null);
             throw new InvalidOperationException("ENGINE_SOURCE");
+        }
         return StartAttached(SystemPowerShell, new[] { "-NoLogo", "-NoProfile", "-STA", "-ExecutionPolicy", "Bypass",
             "-File", Path.GetFullPath(launch.ScriptPath) }, launch);
     }
 
     internal static EngineSession StartAttached(string executable, IEnumerable<string> arguments, EngineLaunch launch)
+    {
+        try { return StartAttachedCore(executable, arguments, launch); }
+        catch { if (launch != null && launch.TerminalDrained != null) launch.TerminalDrained(null); throw; }
+    }
+
+    private static EngineSession StartAttachedCore(string executable, IEnumerable<string> arguments, EngineLaunch launch)
     {
         if (!Environment.Is64BitProcess || !SupportedWindows()) throw new InvalidOperationException("ENGINE_WINDOWS_BUILD");
         if (launch == null || !Path.IsPathRooted(executable) || !File.Exists(executable) || !Path.IsPathRooted(launch.WorkingDirectory) ||
@@ -172,7 +181,7 @@ internal sealed class EngineSession
             session.drain = Task.Factory.StartNew(() => session.Drain(launch.TerminalLost), CancellationToken.None,
                 TaskCreationOptions.LongRunning, TaskScheduler.Default);
             session.Launch(executable, arguments, launch);
-            session.finished = Task.Factory.StartNew(session.WaitAndClose, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+            session.finished = Task.Factory.StartNew(() => session.WaitAndClose(launch.TerminalDrained), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
             return session;
         } catch {
             if (launch.KillOwnedProcessesOnClose) session.StopOwnedProcesses();
@@ -328,19 +337,24 @@ internal sealed class EngineSession
         } finally { Array.Clear(bytes, 0, bytes.Length); }
     }
 
-    private void WaitAndClose()
+    private void WaitAndClose(Action<int?> terminalDrained)
     {
+        int? observedExit = null;
         try {
             int code;
             uint wait = WaitForSingleObject(processHandle, UInt32.MaxValue);
             exitVerified = wait == 0;
-            exitCode = exitVerified && GetExitCodeProcess(processHandle, out code) ? code : 125;
+            if (exitVerified && GetExitCodeProcess(processHandle, out code)) observedExit = code;
+            exitCode = observedExit ?? 125;
         } finally {
             exited = true;
             // An inherited pipe/ConPTY handle may outlive the engine. Revoke its
             // grant before waiting for terminal drain, independently of helpers.
             try { if (exitVerified && processExited != null) processExited(exitCode); }
-            finally { CloseNative(); }
+            finally {
+                try { CloseNative(); }
+                finally { if (terminalDrained != null) terminalDrained(observedExit); }
+            }
         }
     }
 

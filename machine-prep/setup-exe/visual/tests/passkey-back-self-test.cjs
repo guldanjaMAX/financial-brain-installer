@@ -121,6 +121,32 @@ test('ordinary initial-install Pause retains its existing cancellation semantics
   assert.equal(forms.viewKey(state), 'paused');
   assert.equal(state.proof, null);
 });
+test('an engine restart retires the old passkey prompt and announces the restart once', () => {
+  const nodes = new Map(), sent = [];
+  let receive;
+  const get = id => {
+    if (!nodes.has(id)) nodes.set(id, { innerHTML: '', textContent: '', hidden: true, focus() {}, addEventListener() {},
+      querySelector() { return null; }, querySelectorAll() { return []; } });
+    return nodes.get(id);
+  };
+  app.bindPage({ document: { getElementById: get, addEventListener() {} }, forms,
+    webview: { addEventListener(_, fn) { receive = fn; }, postMessage(message) { sent.push(message); } },
+    crypto: { getRandomValues: bytes => bytes.fill(1) }, clock: () => 1000, interval() {} });
+  const send = data => receive({ data });
+  send({ ...boot, flow }); send(hello); send(prompt);
+  assert.match(get('screen').innerHTML, /data-form="prompt"/);
+  send({ type: 'engine-resuming', run });
+  assert.equal(get('engine-resume-status').textContent, 'Setup hit a snag and is picking up where it left off.');
+  assert.equal(get('engine-resume-status').hidden, false);
+  assert.doesNotMatch(get('screen').innerHTML, /data-form="prompt"/);
+  const nextLease = 'a'.repeat(32);
+  send({ ...hello, lease: nextLease, nextSeq: 8 });
+  assert.equal(get('engine-resume-status').hidden, false);
+  send({ ...prompt, lease: nextLease, seq: 8, request: 'b'.repeat(32) });
+  assert.match(get('screen').innerHTML, /data-form="prompt"/);
+  assert.equal(get('engine-resume-status').hidden, true);
+  assert.ok(!sent.some(message => message.type === 'reply' || message.type === 'question-unverified'));
+});
 test('deferral retains an already checked answer receipt and all completed work', () => {
   const receipt = 'a'.repeat(32);
   let saved = { ...finished(), verifiedAnswer: receipt, workDone: ['tools', 'kit', 'create', 'sources', 'answer'] };

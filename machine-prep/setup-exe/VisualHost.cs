@@ -59,6 +59,7 @@ public sealed class VisualHost : Form
     private ClaudeBrowserSignIn claudeSignIn;
     private string claudeOperation;
     private string passkeyApprovalBinding;
+    private bool passkeyOpened;
     private string finishOperation;
     private Uri finishAddress;
     private string bankScreenOperation;
@@ -1048,6 +1049,20 @@ public sealed class VisualHost : Form
             }
             for (int attempt = 1; attempt <= 2; attempt++) {
                 failure = await RunEngineAttempt(script, new Dictionary<string, string>(environment), nextSequence);
+                if (attempt == 1 && reconnect == null && failure == "engine-exited" && await CanResumeEngineExit()) {
+                    nextSequence = broker.NextPromptSequence;
+                    if (passkeyOpened) environment["BRAIN_SETUP_RESUME_PASSKEY"] = "1";
+                    ClearEngine();
+                    finishOperation = null;
+                    finishAddress = null;
+                    finishChecksActive = finishClaudePending = finishGooglePending = false;
+                    claudeCheckFailed = claudeStatusFailed = false;
+                    specificStopReason = null;
+                    Log(LogEvent.HandoffRetry);
+                    Send(new { type = "engine-resuming", run = onboarding.Run });
+                    SendSavedProgress();
+                    continue;
+                }
                 if (IsDisposed || recovering || failure != "control-lost" || attempt == 2 ||
                     reconnect == "claude" || reconnect == "google" || reconnect == "passkey" || reconnect == "daily" || reconnect == "refresh" || (broker != null && broker.HandoffStarted)) break;
                 Log(LogEvent.HandoffRetry);
@@ -1083,6 +1098,21 @@ public sealed class VisualHost : Form
                 (broker == null || !broker.HandoffStarted);
             Recover(failure ?? "engine-exited", true);
         } else if (failure == null) stopJournal.Clear();
+    }
+
+    private async Task<bool> CanResumeEngineExit()
+    {
+        if (recovering || IsDisposed || closed.IsCancellationRequested || engine == null || !engine.HasDrained ||
+            broker == null || broker.Completed || broker.InvalidReceipt || attemptStop != null || providerStop != null ||
+            engineOutput.Stop != null || engineOutput.Pending != null ||
+            !SetupFacts.Is(engineOutput.Stage, "create", "passkey", "model", "google", "claude", "connection",
+                "first-files", "sources", "first-answer", "finish")) return false;
+        // Wait briefly for the old job to leave. Windows must prove all of its
+        // helpers exited before a new broker can accept another engine.
+        for (int wait = 0; wait < 20 && !RecoveryProcessesExited(); wait++)
+            await Task.Delay(100);
+        return !recovering && !IsDisposed && !closed.IsCancellationRequested && RecoveryProcessesExited() &&
+            SetupFacts.Is(NativeSetupProgress.Read(Environment.GetEnvironmentVariable("LOCALAPPDATA")), "safe-continuation", "finished");
     }
 
     private async Task<string> RunEngineAttempt(string script, Dictionary<string, string> environment, int nextSequence)
@@ -1122,6 +1152,7 @@ public sealed class VisualHost : Form
                         return;
                     }
                     passkeyApprovalBinding = null;
+                    passkeyOpened = true;
                     OpenVisibleOperation();
                 } else {
                     Send(new { type = "view", run = onboarding.Run, key = view + "-open", workTick = EnvironmentTick() });
@@ -1139,7 +1170,14 @@ public sealed class VisualHost : Form
                 if (reason == "startup-timeout")
                     attemptStop = SetupStop.ForRecovery("control-timeout", engineOutput == null ? null : engineOutput.Stage);
                 if (!currentBroker.HandoffStarted) StopUnleasedHelper();
-                else Recover(reason == "startup-timeout" ? "control-lost" : reason);
+                else if (reason == "engine-exited") {
+                    // Prefer the drained attempt's final stage and typed stop.
+                    // Help is still available if the terminal or a helper stalls.
+                    Task.Delay(5000).ContinueWith(_ => Dispatch(() => {
+                        if (broker == currentBroker && !recovering && (engine == null || !engine.HasDrained))
+                            Recover(reason);
+                    }), TaskScheduler.Default);
+                } else Recover(reason == "startup-timeout" ? "control-lost" : reason);
             });
             broker.Prompt += prompt => Dispatch(() => {
                 if (broker != currentBroker || recovering) return;
@@ -1228,7 +1266,8 @@ public sealed class VisualHost : Form
                             Send(new { type = "creation-timing", run = onboarding.Run, receipt });
                     });
                 } catch { }
-            }, stage => Dispatch(() => { if (engineOutput == output && !finishedAction) stopJournal.Stage(stage); }));
+            }, stage => Dispatch(() => { if (engineOutput == output && !finishedAction) stopJournal.Stage(stage); }),
+                Environment.GetEnvironmentVariable("LOCALAPPDATA"));
             engineOutput = output;
             engineStarting = true;
             try {
@@ -1239,6 +1278,7 @@ public sealed class VisualHost : Form
                 // its pipe EOF releases the lease after buffered frames are read.
                 ProcessExited = code => { if (code != 0 && !currentBroker.Completed) currentBroker.Pause("engine-exited"); },
                 CaptureTerminal = output.Append,
+                TerminalDrained = output.Complete,
                 TerminalLost = () => {
                     Log(LogEvent.TerminalLost);
                     currentBroker.Pause("control-lost");
@@ -1322,6 +1362,7 @@ public sealed class VisualHost : Form
         visibleOperation = null;
         diagnosticOperation = null;
         passkeyApprovalBinding = null;
+        passkeyOpened = false;
     }
 
     private static long EnvironmentTick() { return DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(); }

@@ -835,11 +835,11 @@ internal sealed class SetupBroker : IDisposable
         } finally { if (owner != null && owner.KitProcess != null) owner.KitProcess.Dispose(); }
     }
 
-    // A product CLI that ended (its own error, or killed) closes its pipe end. That is
-    // an exited helper, not a lost control channel. Malformed frames stay control-lost.
+    // The kit or CLI may close its end of the pipe before the engine exit callback.
+    // Malformed frames still require the control-loss recovery path.
     private static string LostReason(Lease owner, bool malformed)
     {
-        if (malformed || owner.Producer.Role != "cli") return "control-lost";
+        if (malformed || !ControlJson.Enum(owner.Producer.Role, "kit", "cli")) return "control-lost";
         try { return owner.Producer.Identity.ExitedWithin(2000) ? "engine-exited" : "control-lost"; }
         catch { return "control-lost"; }
     }
