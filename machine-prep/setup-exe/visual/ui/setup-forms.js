@@ -281,7 +281,7 @@
       boot: null, pending: null, sent: false, outbox: null, fault: null, error: null,
       lease: null, nextSeq: null, view: 'opening', stageTick: null, now: null, heartbeat: null, work: null,
       engineWork: null, workDone: [], creationTiming: null,
-      claudePreparation: null,
+      claudePreparation: null, navigationHistory: [], navigationIndex: null,
       collection: null, retryDraft: null, folderServices: [], folderRequest: null, selectedFolder: null, approvedChoices: null, approvedReview: null,
       account: null, paid: null, resumeCreationApproval: null, cloudflareIssue: null, openRequested: null, operation: null, proof: null, reconnect: null,
       finishedConnection: null, restoredCreation: null, bank: null,
@@ -580,7 +580,7 @@
         return { ...state, operations: snapshot(message.allowedOperations) };
       case 'claude-attempt':
         if (!fields(message, { type: oneOf('claude-attempt'), run: id, operation: id, actionId: id,
-          step: oneOf('browser', 'closed', 'timeout', 'failed') })) return pause(state);
+          step: oneOf('browser', 'closed', 'timeout', 'failed', 'signed-in', 'signing-out', 'logout-failed') })) return pause(state);
         if (state.operation?.view !== 'claude' || state.operation.operation !== message.operation) return state;
         if (state.claudeAttempt?.actionId === message.actionId) return state;
         return { ...state, claudeAttempt: snapshot(message), claudeActionSent: false, stageTick: state.now };
@@ -871,9 +871,9 @@
           message.binding !== state.operation.binding) return state;
         return { ...state, providerFeedback: null, outbox: message };
       case 'claude-action':
-        if (!fields(message, { type: oneOf('claude-action'), operation: id, actionId: id, action: oneOf('closed', 'retry') }) ||
+        if (!fields(message, { type: oneOf('claude-action'), operation: id, actionId: id, action: oneOf('closed', 'retry', 'continue', 'switch') }) ||
             state.operation?.view !== 'claude' || state.operation.operation !== message.operation || state.claudeActionSent ||
-            state.claudeAttempt?.actionId !== message.actionId || claudeAction(state) !== message.action) return state;
+            state.claudeAttempt?.actionId !== message.actionId || !claudeActions(state).includes(message.action)) return state;
         return { ...state, claudeActionSent: true, outbox: message };
       case 'finish-start':
       case 'finish-onboarding':
@@ -1058,7 +1058,12 @@
     'google-open': 'google', 'model-open': 'model' });
 
   function claudeAction(state) {
-    return { browser: 'closed', closed: 'retry', timeout: 'retry', failed: 'retry' }[state.claudeAttempt?.step];
+    return { browser: 'closed', closed: 'retry', timeout: 'retry', failed: 'retry', 'logout-failed': 'retry' }[state.claudeAttempt?.step];
+  }
+
+  function claudeActions(state) {
+    return state.claudeAttempt?.step === 'signed-in' ? ['continue', 'switch'] :
+      [claudeAction(state)].filter(Boolean);
   }
 
   function submission(pending, action, value) {
@@ -1219,7 +1224,54 @@
       '<p id="submission-status" class="detail" role="status">'+escape(submissionStatus(state))+'</p>', '') + '</div>';
   }
 
+  const navigationSafe = state => !!state.boot && !state.fault && !state.sent && !state.operation &&
+    !state.browserStep && !state.openRequested && !state.folderRequest && !state.help?.open &&
+    !state.reconnect && !state.finishedConnection && state.view !== 'finish' &&
+    state.pending?.key !== 'model.choice' &&
+    (!!state.pending || state.view === 'choices' && !!state.collection && !state.collection.submitted);
+
   function reduce(state = initial(), message) {
+    if (message?.type === 'navigation-back') {
+      if (!navigationSafe(state) || !state.navigationHistory?.length) return {...state, outbox:null};
+      const index = state.navigationIndex ?? state.navigationHistory.length;
+      return {...state, outbox:null, navigationIndex:Math.max(0, index - 1)};
+    }
+    if (message?.type === 'navigation-forward') return {...state, outbox:null, navigationIndex:null};
+    // Saved screens are read-only. Even a stale click cannot reply to an old prompt.
+    if (state.navigationIndex != null && ['submit','collect','pick-folder','provider-open','provider-control',
+        'claude-action','prework-action','cloudflare-upgrade'].includes(message?.type)) return {...state,outbox:null};
+    let next = reduceLive(state, message);
+    if (!next || next === state) return next;
+    if (navigationSafe(state) && ['reply','collect'].includes(next.outbox?.type)) {
+      const {navigationHistory, navigationIndex, ...saved} = state;
+      // Keep only page state, never input text/DOM or key-entry screens. Use the accepted
+      // collection draft so Back shows what was submitted, not the blank initial form.
+      if (next.outbox.type === 'collect') saved.collection = {...saved.collection, draft:next.outbox.choices};
+      else saved.navigationReply = {action:next.outbox.action,value:next.outbox.value};
+      saved.outbox = null;
+      next = {...next, navigationHistory:[...(navigationHistory ?? []),saved].slice(-32), navigationIndex:null};
+    }
+    // Progress and heartbeats may continue while a previous screen is visible. Any
+    // authoritative decision transition closes it before new controls can appear.
+    if (state.navigationIndex != null && (next.fault || next.pending?.request !== state.pending?.request ||
+        next.view !== state.view || next.operation !== state.operation || next.browserStep !== state.browserStep))
+      next = {...next,navigationIndex:null};
+    return next;
+  }
+
+  function render(state, catalogue) {
+    if (state.navigationIndex != null && navigationSafe(state)) {
+      const saved = state.navigationHistory?.[state.navigationIndex];
+      if (saved) return '<div class="previous-step"><p class="detail">Previous step — already completed. Your current step is saved.</p>' +
+        '<fieldset disabled inert aria-label="Completed step">' + renderCurrent(saved,catalogue) + '</fieldset>' +
+        '<div class="actions">' + (state.navigationIndex > 0 ? button('Back','navigation-back','quiet') : '') +
+        button('Return to current step','navigation-forward','primary') + '</div></div>';
+    }
+    return renderCurrent(state,catalogue) + (navigationSafe(state) && state.navigationHistory?.length ?
+      '<div class="actions">'+button('Back','navigation-back','quiet')+'</div>' : '');
+  }
+
+  function reduceLive(state = initial(), message) {
     // Direct-link waits do not change approval/credential state or fabricate a result.
     if (message?.type === 'help-browser') {
       if (!fields(message,{type:oneOf('help-browser'),run:id,linkId:id,kind:oneOf('billing','pricing','spend','dashboard','model'),status:oneOf('opening','dispatched','failed')}) ||
@@ -1771,23 +1823,24 @@
 
   function promptBody(state, screen) {
     const { key, context } = state.pending;
+    const reviewed = state.navigationReply?.value;
     switch (key) {
       // The welcome page lays out its own details (welcomeBefore); the form holds only the actions.
       case 'setup.welcome': return screen.expect ? text(screen.expect) : '';
       case 'windows.ready': return '';
       case 'choices.review': return review(state, context);
-      case 'setup.name': return input('displayName', 'Brain name', context.initial, 'required maxlength="256"');
-      case 'setup.slug': case 'slug.collision': return input('slug', 'Short name', context.initial, 'required maxlength="41" aria-describedby="slug-hint"') +
+      case 'setup.name': return input('displayName', 'Brain name', typeof reviewed === 'string' ? reviewed : context.initial, 'required maxlength="256"');
+      case 'setup.slug': case 'slug.collision': return input('slug', 'Short name', typeof reviewed === 'string' ? reviewed : context.initial, 'required maxlength="41" aria-describedby="slug-hint"') +
         `<p id="slug-hint" class="detail">${shortNameHint}</p>`;
       case 'setup.ocr': return text(scanHint) + details('Scanning costs', text(getDisclosure(state, context.costRevision))) + group('Read scanned PDFs',
-        option('ocr', 'true', 'Yes') + option('ocr', 'false', 'No'));
+        option('ocr', 'true', 'Yes', reviewed === true) + option('ocr', 'false', 'No', reviewed === false));
       case 'folder.select': return `<p id="folder-label">${escape(promptFolder(state)?.label ?? 'No folder selected')}</p>${folderCards(state, true)}`;
       case 'folder.include': return text(state.selectedFolder?.selectionId === context.selectionId ? state.selectedFolder.label : 'Review the folder from the current selection.');
       case 'cloudflare.account': {
         const single = onlyCloudflareAccount(context);
         return group(single ? 'Cloudflare account' : 'Cloudflare accounts', '<div class="account-grid">' +
           context.choices.map(choice => option('account', choice.id, single ? choice.label :
-            `${choice.label} (account ending ${choice.accountId.slice(-8)})`, single)).join('') + '</div>') +
+            `${choice.label} (account ending ${choice.accountId.slice(-8)})`, single || reviewed === choice.id)).join('') + '</div>') +
           (context.totalPages > 1 ? text(`Page ${context.page} of ${context.totalPages}`, 'detail') : '');
       }
       case 'cloudflare.paid': return facts([['Selected account', context.label], ['Plan and costs', getDisclosure(state, context.costRevision)]]);
@@ -1869,6 +1922,10 @@
   }
 
   function actionMessage(state, action, values, request) {
+    if (action === 'navigation-back') return navigationSafe(state) && state.navigationHistory?.length ? {type:action} : null;
+    if (action === 'navigation-forward') return state.navigationIndex != null ? {type:action} : null;
+    if (state.navigationIndex != null) return null;
+
     if (action === 'model-open') return {type:'external-browser',kind:'model'};
     if (action === 'browser-return') return {type:'browser-return'};
     if (action === 'browser-copy' && browserStep(state)?.copyKind === 'help') return {type:'help-browser-copy',linkId:state.browserStep.linkId};
@@ -1924,7 +1981,8 @@
     }
     if (action === 'upgrade' && state.pending?.key === 'cloudflare.paid')
       return { type: 'cloudflare-upgrade', request: state.pending.request };
-    if ((action === 'claude-closed' || action === 'claude-retry') && state.claudeAttempt && state.operation)
+    if (['claude-closed', 'claude-retry', 'claude-continue', 'claude-switch'].includes(action) &&
+        state.claudeAttempt && state.operation && !state.claudeActionSent && claudeActions(state).includes(action.slice(7)))
       return { type: 'claude-action', operation: state.operation.operation, actionId: state.claudeAttempt.actionId, action: action.slice(7) };
     if (action === 'pick-folder' && state.collection) return { type: 'pick-folder', request, revision: state.collection.revision };
     if (action.startsWith('pick-folder-')) {
@@ -1986,6 +2044,10 @@
   function viewKey(state) {
     if (state.fault) return 'paused';
     if (state.pending) return state.pending.key;
+    if (state.operation?.view === 'claude') {
+      const review = {'signed-in':'claude-signed-in','signing-out':'claude-wait','logout-failed':'claude-failed'}[state.claudeAttempt?.step];
+      if (review) return review;
+    }
     if (state.operation?.view === 'claude' && !state.claudeAttempt && !state.openRequested) return 'claude-open';
     if (state.operation?.view === 'claude' && state.claudeAttempt?.step && state.claudeAttempt.step !== 'browser')
       return `claude-${state.claudeAttempt.step}`;
@@ -2016,11 +2078,20 @@
     return screen.now;
   }
 
-  function render(state, catalogue) {
+  function renderCurrent(state, catalogue) {
     const key = viewKey(state);
     if (browserStep(state)) return browserWaitPage(state);
     let screen = Object.hasOwn(catalogue, key) ? catalogue[key] : catalogue.paused;
     const activeWork = workScreen(state, catalogue);
+    if (state.operation?.view === 'claude') {
+      const copy = {
+        'signed-in': {actor:'client', title:'Signed in to Claude', now:'Check that you used the Claude account you want. Continue with it or sign out and choose another account. Your browser may remember the old login; choose the other account on Claude’s sign-in page.', next:''},
+        'signing-out': {actor:'setup', title:'Signing out of Claude', now:'Please wait. Setup is signing out of this Claude account.', next:''},
+        'logout-failed': {actor:'client', title:'Claude sign-out was not confirmed', now:'Setup could not confirm sign-out. Try signing out again before choosing another account.', next:''}
+      }[state.claudeAttempt?.step];
+      if (copy) screen = {...screen,...copy};
+    }
+
     if (activeWork) screen = activeWork;
     if (activeWork && key === 'claude-checking')
       screen = { ...screen, title: 'Checking Claude and your setup tools' };
@@ -2078,7 +2149,7 @@
       body += '<p class="verified" role="status"><span aria-hidden="true">&#10003;</span> Claude is signed in</p>';
     const recovery = state.operation?.view === 'claude' ? claudeAction(state) : null;
     if (recovery) {
-      body += `<div class="actions">${button(recovery === 'closed' ? 'I closed the browser' : 'Try again', `claude-${recovery}`,
+      body += `<div class="actions">${button(recovery === 'closed' ? 'I closed the browser' : state.claudeAttempt?.step === 'logout-failed' ? 'Try signing out again' : 'Try again', `claude-${recovery}`,
         recovery === 'closed' ? 'quiet' : 'primary', 'button', state.claudeActionSent)}</div>`;
       if (recovery === 'closed')
         body += text('Use the taskbar to switch between Setup and your browser. Keep this window open.', 'detail');
@@ -2091,7 +2162,10 @@
         button(screen.action, 'provider', 'primary', 'submit', !!state.openRequested || !!state.reconnect) + '</form>';
       body += operation;
     }
-    if (state.operation?.view === 'claude')
+    if (state.operation?.view === 'claude' && state.claudeAttempt?.step === 'signed-in')
+      body += '<div class="actions">' + button('Continue', 'claude-continue', 'primary', 'button', state.claudeActionSent) +
+        button('Use a different account', 'claude-switch', 'quiet', 'button', state.claudeActionSent) + '</div>';
+    if (state.operation?.view === 'claude' && state.claudeAttempt?.step !== 'signing-out')
       body += `<div class="actions">${button('Continue without it', 'claude-defer', 'quiet')}</div>`;
     if (key === 'model-open') body += modelBillingDetails();
     const waiting = screen.actor === 'setup' || state.operation || key.endsWith('-wait') || key === 'windows';

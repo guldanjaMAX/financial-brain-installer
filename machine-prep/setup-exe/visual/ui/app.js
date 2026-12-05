@@ -320,6 +320,7 @@
         previous.now < state.browserStep.copiedAt + 2000 && state.now >= state.browserStep.copiedAt + 2000) || previous.codexInstalled !== state.codexInstalled || previous.browserLaunch !== state.browserLaunch || forms.browserFallback(previous) !== forms.browserFallback(state) || previous.modelState !== state.modelState ||
         ((previous.engineWork !== state.engineWork || previous.workDone !== state.workDone || previous.creationTiming !== state.creationTiming) && !!forms.workScreen(state, { ...flow.solo, workScreens: flow.workScreens })) ||
         previous.prework !== state.prework || previous.preworkBusy !== state.preworkBusy || previous.pending?.request !== state.pending?.request || previous.collection?.revision !== state.collection?.revision ||
+        previous.navigationIndex !== state.navigationIndex ||
         previous.proof !== state.proof || previous.operation?.request !== state.operation?.request ||
         previous.operations !== state.operations || previous.folderServices !== state.folderServices || previous.claudeAttempt !== state.claudeAttempt ||
         (!state.pending && previous.sourceStates !== state.sourceStates &&

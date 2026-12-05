@@ -257,7 +257,7 @@ function Request-VisualClaudeRecovery([string]$Operation,[string]$Reason) {
 function Invoke-VisualClaudeReadiness([string]$Claude) {
     if ($env:BRAIN_SETUP_CLAUDE_DEFERRED -ceq '1') { return }
     Write-VisualDiagnosticStage 'claude'
-    if ($Claude -and (Invoke-ClaudeAuthStatus $Claude) -eq 0) { return }
+    # Cached and newly signed-in accounts both require the same owner review.
     while ($true) {
         $result=Open-SetupProvider $env:BRAIN_SETUP_CLAUDE_OPERATION 'claude' $env:BRAIN_SETUP_CLAUDE_BINDING
         if ($result.result -ceq 'verified') { return }

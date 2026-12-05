@@ -93,13 +93,15 @@ public static class ClaudeOperationFixture {
         try {
             var result = surface.OpenAsync(request);
             if (attempts != 0 || !surface.Authorize(operation) || surface.Authorize(operation)) return false;
-            Tuple<string, string> waiting, closed, retry;
+            Tuple<string, string> waiting, closed, retry, review;
             if (!states.TryTake(out waiting, 2500) || waiting.Item1 != "browser") return false;
             if (!auth.Act(waiting.Item2, "closed")) return false;
             if (!states.TryTake(out closed, 2500) || closed.Item1 != "closed" || auth.Act(waiting.Item2, "closed")) return false;
             File.WriteAllText(Path.Combine(Path.GetDirectoryName(executable), "mode"), "success");
             if (!auth.Act(closed.Item2, "retry") || auth.Act(closed.Item2, "retry")) return false;
             if (!states.TryTake(out retry, 2500) || retry.Item1 != "browser" || retry.Item2 == waiting.Item2) return false;
+            if (!states.TryTake(out review, 8000) || review.Item1 != "signed-in" || result.IsCompleted ||
+                !auth.Act(review.Item2, "continue") || auth.Act(review.Item2, "continue")) return false;
             if (!result.Wait(8000) || result.Result.Result != "verified" || !window.Verified || attempts != 2) return false;
             var nextFrame = new System.Collections.Generic.Dictionary<string, object>(request.Frame);
             nextFrame["request"] = new string('5', 32);

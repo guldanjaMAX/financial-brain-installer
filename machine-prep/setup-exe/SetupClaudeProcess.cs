@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
@@ -259,6 +259,25 @@ public static class SetupClaudeProcess
         using (var status = new AuthProcess(executable, "auth status", cancellation)) {
             while (!status.Process.HasExited) await Task.Delay(50, cancellation).ConfigureAwait(false);
             return status.Process.ExitCode;
+        }
+    }
+
+    // Official Claude CLI auth command family: auth logout. Drain all provider output;
+    // only a clean exit plus a fresh signed-out status permits a replacement login.
+    public static async Task<bool> SignOut(string executable, CancellationToken cancellation)
+    {
+        using (var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation)) {
+            deadline.CancelAfter(45000);
+            try {
+                using (var logout = new AuthProcess(executable, "auth logout", deadline.Token)) {
+                    while (!logout.Process.HasExited) await Task.Delay(50, deadline.Token).ConfigureAwait(false);
+                    if (logout.Process.ExitCode != 0) return false;
+                }
+                return await ReadStatus(executable, deadline.Token).ConfigureAwait(false) == 1;
+            } catch (OperationCanceledException) {
+                cancellation.ThrowIfCancellationRequested();
+                return false;
+            } catch (Exception) { return false; }
         }
     }
 
@@ -576,25 +595,29 @@ internal sealed class ClaudeBrowserSignIn
 {
     private readonly object gate = new object();
     private readonly Func<CancellationToken, Task<string>> authenticate;
+    private readonly Func<CancellationToken, Task<bool>> signOut;
     private string actionId, allowedAction;
-    private TaskCompletionSource<bool> action;
+    private TaskCompletionSource<string> action;
 
-    internal ClaudeBrowserSignIn(Func<CancellationToken, Task<string>> start = null)
+    internal ClaudeBrowserSignIn(Func<CancellationToken, Task<string>> start = null,
+        Func<CancellationToken, Task<bool>> logout = null)
     {
         authenticate = start ?? (token => SetupClaudeProcess.Authenticate(SetupClaudeProcess.FindClaude(), token, 300000, 1500));
+        signOut = logout ?? (token => SetupClaudeProcess.SignOut(SetupClaudeProcess.FindClaude(), token));
     }
 
     internal bool Act(string id, string verb)
     {
-        lock (gate) return id == actionId && verb == allowedAction && action != null && action.TrySetResult(true);
+        lock (gate) return id == actionId && allowedAction != null &&
+            Array.IndexOf(allowedAction.Split(','), verb) >= 0 && action != null && action.TrySetResult(verb);
     }
 
-    private Task<bool> Present(string step, string verb, Action<string, string> publish)
+    private Task<string> Present(string step, string verb, Action<string, string> publish)
     {
         lock (gate) {
             actionId = Guid.NewGuid().ToString("N");
             allowedAction = verb;
-            action = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            action = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
             publish(step, actionId);
             return action.Task;
         }
@@ -620,7 +643,28 @@ internal sealed class ClaudeBrowserSignIn
                     cancellation.ThrowIfCancellationRequested();
                     if (next == browserClosed && result != "verified") result = "closed";
                 }
-                if (result == "verified") return new VerifiedOperationResult(request, "verified", "none");
+                if (result == "verified") {
+                    var review = Present("signed-in", "continue,switch", publish);
+                    await Task.WhenAny(review, ending).ConfigureAwait(false);
+                    cancellation.ThrowIfCancellationRequested();
+                    if (await review.ConfigureAwait(false) == "continue")
+                        return new VerifiedOperationResult(request, "verified", "none");
+                    // Keep the operation pending until logout is proven. Never fall through to
+                    // Authenticate on failure: that could silently reuse the unwanted account.
+                    while (true) {
+                        cancellation.ThrowIfCancellationRequested();
+                        Present("signing-out", "", publish);
+                        bool signedOut;
+                        try { signedOut = await signOut(cancellation).ConfigureAwait(false); }
+                        catch (OperationCanceledException) { throw; }
+                        catch (Exception) { signedOut = false; }
+                        cancellation.ThrowIfCancellationRequested();
+                        if (signedOut) break;
+                        var retryLogout = Present("logout-failed", "retry", publish);
+                        await Task.WhenAny(retryLogout, ending).ConfigureAwait(false);
+                    }
+                    continue;
+                }
                 var retry = Present(result, "retry", publish);
                 await Task.WhenAny(retry, ending).ConfigureAwait(false);
             }

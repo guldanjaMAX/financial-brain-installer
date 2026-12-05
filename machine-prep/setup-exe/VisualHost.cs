@@ -722,7 +722,7 @@ public sealed class VisualHost : Form
                 case "claude-action":
                     ControlJson.Fields(message, "type", "operation", "actionId", "action");
                     ControlJson.Require(ControlJson.Id(message["operation"]) && ControlJson.Id(message["actionId"]) &&
-                        ControlJson.Enum(message["action"], "closed", "retry"), "CONTROL_PROVIDER");
+                        ControlJson.Enum(message["action"], "closed", "retry", "continue", "switch"), "CONTROL_PROVIDER");
                     if (claudeSignIn != null && Object.Equals(claudeOperation, message["operation"]))
                         claudeSignIn.Act((string)message["actionId"], (string)message["action"]);
                     break;
@@ -1171,6 +1171,14 @@ public sealed class VisualHost : Form
                 Send(frame);
             });
             claudeSignIn = new ClaudeBrowserSignIn();
+#if SETUP_TEST
+            // Unattended fixtures may review their supplied cached auth, never start a real
+            // browser sign-in. They still pass through the production account-review controller.
+            if (TestSetup.Active != null) claudeSignIn = new ClaudeBrowserSignIn(token => Task.Run(() => {
+                token.ThrowIfCancellationRequested();
+                return SetupClaudeProcess.Status(SetupClaudeProcess.FindClaude()) == 0 ? "verified" : "failed";
+            }, token));
+#endif
             var signIn = claudeSignIn;
             claudeOperation = Guid.NewGuid().ToString("N");
             string claudeBinding = ControlJson.Binding(ControlJson.Obj("run", onboarding.Run, "operation", claudeOperation));

@@ -19,6 +19,10 @@ $env:HOME=Join-Path $Root ('home-engine-gate-'+[Guid]::NewGuid().ToString('N'))
 $null=New-Item -ItemType Directory -Path $env:HOME
 $env:USERPROFILE=$env:HOME; $env:LOCALAPPDATA=$env:HOME; $env:APPDATA=$env:HOME
 $env:TEMP=$env:HOME; $env:TMP=$env:HOME; $env:BRAIN_NO_WRANGLER_LOGIN='1'
+& node --test (Join-Path $Root 'tests/acctswitch1204-self-test.cjs')
+Assert-GateResult ($LASTEXITCODE -eq 0) 'ACCTSWITCH_NODE_SUITE_FAILED'
+& (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $Root 'tests/acctswitch1204-native-self-test.ps1') -Root $Root -Output (Join-Path $Root ('home-acctswitch-'+[Guid]::NewGuid().ToString('N')))
+Assert-GateResult ($LASTEXITCODE -eq 0) 'ACCTSWITCH_NATIVE_SUITE_FAILED'
 & node --test (Join-Path $Root 'tests/setupstart1204-self-test.cjs')
 Assert-GateResult ($LASTEXITCODE -eq 0) 'SETUPSTART_NODE_SUITE_FAILED'
 & (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $Root 'tests/setupstart1204-native-self-test.ps1') -Root $Root -Output (Join-Path $Root ('home-setupstart-'+[Guid]::NewGuid().ToString('N')))

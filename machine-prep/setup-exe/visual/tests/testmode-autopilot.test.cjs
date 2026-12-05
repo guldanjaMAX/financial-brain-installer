@@ -98,9 +98,28 @@ test('a finish with checks waiting (nothing left to check) still fails as finish
  const f=fixture();f.emit({...checking,connection:'loading',checks:'waiting'});
  assert.equal(f.messages[0].reason,'finish-without-answer:connection-loading:files-skipped');
 });
-for(const provider of ['cloudflare','claude'])test('a browser sign-in request fails the unattended run: '+provider,()=>{
+for(const provider of ['cloudflare'])test('a browser sign-in request fails the unattended run: '+provider,()=>{
  const f=fixture();f.emit({type:'operation-open',provider,view:provider,operation:'o',mode:'browser'});
  assert.equal(f.messages[0].pass,false);assert.equal(f.messages[0].reason,'browser-sign-in-requested:'+provider);
+});
+test('cached Claude account review uses the normal buttons once without switching accounts',()=>{
+ const f=fixture();
+ f.emit({type:'operation-open',provider:'claude',view:'claude',operation:'fixture-operation',request:'fixture-request',mode:'browser'});
+ assert.equal(f.messages.length,0,'new cached-auth decision is reached without failing the run');
+ f.driver.tick();f.driver.tick();assert.deepEqual(f.clicks,['provider']);
+ f.emit({type:'claude-attempt',operation:'fixture-operation',actionId:'fixture-review',step:'signed-in'});
+ f.driver.tick();f.driver.tick();assert.deepEqual(f.clicks,['provider','claude-continue']);
+ assert.equal(f.messages.length,0);assert.equal(f.driver.done,false);
+ f.emit({type:'operation-result',operation:'fixture-operation',result:'verified'});
+ f.driver.tick();assert.deepEqual(f.clicks,['provider','claude-continue']);
+});
+test('an unattended Claude auth failure stops instead of launching login or choosing another account',()=>{
+ const f=fixture();
+ f.emit({type:'operation-open',provider:'claude',operation:'fixture-operation',request:'fixture-request',mode:'browser'});
+ f.driver.tick();
+ f.emit({type:'claude-attempt',operation:'fixture-operation',actionId:'fixture-failure',step:'failed'});
+ assert.equal(f.messages.length,1);assert.equal(f.messages[0].pass,false);
+ assert.equal(f.messages[0].reason,'claude-not-signed-in');assert.deepEqual(f.clicks,['provider']);
 });
 test('engine stop screen fails at once with the last engine step',()=>{
  const f=fixture();f.emit({type:'event',event:{step:'create'}});f.emit({type:'event',event:{step:'stop'}});

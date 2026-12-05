@@ -104,5 +104,6 @@ test('signed-out (exit 1) is a real answer: no retry, no failed status, straight
   assert.match(method, /elseif \(\$status -ne 1\)/);
   const bridge = read('source/setup-exe/visual-bridge.ps1');
   const readiness = bridge.slice(bridge.indexOf('function Invoke-VisualClaudeReadiness('), bridge.indexOf('function Initialize-VisualWranglerCache'));
-  assert.match(readiness, /if \(\$Claude -and \(Invoke-ClaudeAuthStatus \$Claude\) -eq 0\) \{ return \}/);
+  assert.doesNotMatch(readiness, /if \(\$Claude -and \(Invoke-ClaudeAuthStatus \$Claude\) -eq 0\) \{ return \}/);
+  assert.match(readiness, /Open-SetupProvider \$env:BRAIN_SETUP_CLAUDE_OPERATION 'claude'/, 'signed-in and signed-out owners reach the same account-review operation');
 });
