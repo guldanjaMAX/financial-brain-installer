@@ -28,6 +28,8 @@ const INTEGRATION_TEST_COMMANDS = [
 // 172-command chain and order. Add to this list when you add a test; never
 // weaken the projection itself.
 export const POST_LAUNCHER_TEST_COMMANDS = Object.freeze([
+  "node --test test/drive-feed-fairness-1130.test.mjs",
+  "node --test worker/test/bank-row-lifecycle.test.mjs",
   "node --test worker/test/answer-figure-lead-1203.test.mjs",
   "node --test test/update-resume-1202.test.mjs",
   "node --test test/update-completion-1202.test.mjs",
@@ -673,6 +675,8 @@ export const POST_LAUNCHER_TEST_COMMANDS = Object.freeze([
   ...INTEGRATION_TEST_COMMANDS,
 ]);
 export const TEST_COMMANDS = Object.freeze([
+  "node --test test/drive-feed-fairness-1130.test.mjs",
+  "node --test worker/test/bank-row-lifecycle.test.mjs",
   "node --test worker/test/answer-figure-lead-1203.test.mjs",
   "node --test test/windows-msix-runtime.test.mjs",
   "node --test test/update-resume-1202.test.mjs",
