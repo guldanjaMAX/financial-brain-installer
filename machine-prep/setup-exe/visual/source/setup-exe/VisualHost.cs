@@ -1773,7 +1773,7 @@ internal sealed class NativeFolderPanel : FlowLayoutPanel
         if (serviceRoots != null && tree.Nodes.Count == 1) tree.Nodes[0].Expand();
         if (serviceRoots == null) {
             string path = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
-            if (FolderSelection.IsDirectoryPath(path)) {
+            if (FolderSelection.IsDirectoryPath(path) && CloudSourcePolicy.CanSuggestDocuments(path)) {
                 var documents = Node("Documents", path);
                 tree.Nodes.Insert(0, documents);
                 tree.SelectedNode = documents;
@@ -1831,6 +1831,8 @@ internal sealed class NativeFolderPanel : FlowLayoutPanel
     {
         var selected = tree.SelectedNode;
         if (selected == null || !(selected.Tag is string)) { status.Text = "Choose a folder first."; return; }
+        string cloudService = CloudSourcePolicy.RootService((string)selected.Tag);
+        if (cloudService != null) { status.Text = CloudSourcePolicy.RootMessage(cloudService); return; }
         if (serviceRoots != null && selected.Parent == null) { status.Text = "Choose a folder inside this location."; return; }
         Enabled = false;
         try {
@@ -1839,7 +1841,14 @@ internal sealed class NativeFolderPanel : FlowLayoutPanel
                 if (serviceRoots != null) path = SyncFolders.SelectChild(path, serviceRoots);
                 return FolderSelection.Select(path, revision);
             });
-            if (!IsDisposed) Finish(folder);
+            bool mostlyOnline = false;
+            try { mostlyOnline = await Task.Run(() => CloudSourcePolicy.MostlyOnlineOnly(folder.Path)); }
+            catch (IOException) { } catch (UnauthorizedAccessException) { }
+            if (!IsDisposed) {
+                if (mostlyOnline) MessageBox.Show(this, "Most files checked in this folder are online-only; make them available offline so your Brain can read them.",
+                    "Financial Brain Setup", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                Finish(folder);
+            }
         } catch {
             if (!IsDisposed) {
                 Enabled = true;

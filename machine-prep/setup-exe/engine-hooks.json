@@ -2,7 +2,7 @@
   "schema": 1,
   "files": {
     "setup.ps1": {
-      "sha256": "d4f312a795af4d9c308dd3e7f2dfbe0cbef8edb9f81f72bd383d59b8ab6540c0",
+      "sha256": "bc4a2ff77795943dc578ab604e797023c00917a517f8af9ddba10c2958e7e6fa",
       "hooks": [
         {
           "id": "claude-status",
@@ -203,6 +203,13 @@
           "kind": "forward",
           "anchor": "    Test-ClientFiles $destination",
           "code": "    Test-ClientFiles $destination -AllowCloudDirectories",
+          "count": 1
+        },
+        {
+          "id": "setupstart-shortcut-reuse",
+          "kind": "forward",
+          "anchor": "function Write-FolderShortcut {\n    Save-OwnerSetupFiles\n    $path = Join-Path (Get-StartMenuFolder) 'Financial Brain - files.lnk'\n    $shell = New-Object -ComObject WScript.Shell\n    $existing=$null\n    if (Test-Path -LiteralPath $path) {\n        $old=$shell.CreateShortcut($path)\n        $existing=@($old.TargetPath,$old.Arguments,$old.WorkingDirectory)\n    }\n    $shortcut = $shell.CreateShortcut($path)\n    $shortcut.TargetPath = Join-Path $env:SystemRoot 'explorer.exe'\n    $shortcut.Arguments = '\"' + (Get-OwnerFilesFolder) + '\"'\n    $shortcut.WorkingDirectory = $script:Run\n    $shortcut.Description = 'Open your numbered Financial Brain setup files.'\n    if ($existing) {\n        if ($existing[0] -cne $shortcut.TargetPath -or $existing[1] -cne $shortcut.Arguments -or\n            $existing[2] -cne $shortcut.WorkingDirectory) { throw 'FOLDER_SHORTCUT_EXISTS' }\n        return\n    }\n    $shortcut.Save()\n}",
+          "code": "function Write-FolderShortcut {\n    Save-OwnerSetupFiles\n    $path = Join-Path (Get-StartMenuFolder) 'Financial Brain - files.lnk'\n    $shell = New-Object -ComObject WScript.Shell\n    $existing=$null\n    if (Test-Path -LiteralPath $path) {\n        $null=Assert-LocalPath $path\n        $old=$shell.CreateShortcut($path)\n        $existing=@($old.TargetPath,$old.Arguments,$old.WorkingDirectory)\n    }\n    $shortcut = $shell.CreateShortcut($path)\n    $ownerFolder=Get-OwnerFilesFolder\n    $shortcut.TargetPath = Join-Path $env:SystemRoot 'explorer.exe'\n    $shortcut.Arguments = '\"' + $ownerFolder + '\"'\n    $shortcut.WorkingDirectory = $script:Run\n    $shortcut.Description = 'Open your numbered Financial Brain setup files.'\n    if ($existing) {\n        # The destination defines reuse. A previous runtime working directory is harmless.\n        $sameFolder=$false\n        try {\n            $target=[IO.Path]::GetFullPath($existing[0]).TrimEnd('\\','/')\n            $argument=if ([string]::IsNullOrEmpty($existing[1])) { '' } else { [IO.Path]::GetFullPath($existing[1].Trim('\"')).TrimEnd('\\','/') }\n            $owner=[IO.Path]::GetFullPath($ownerFolder).TrimEnd('\\','/')\n            $sameFolder=($target -ieq $shortcut.TargetPath -and $argument -ieq $owner) -or\n                ($target -ieq $owner -and [string]::IsNullOrEmpty($existing[1]))\n        } catch { $sameFolder=$false }\n        if ($sameFolder) {\n            Write-Host 'Reusing the Financial Brain files shortcut.'\n            return\n        }\n        $backup=Join-Path (Get-StartMenuFolder) 'Financial Brain - files (old).lnk'\n        $slot=2\n        while (Test-Path -LiteralPath $backup) {\n            $backup=Join-Path (Get-StartMenuFolder) ('Financial Brain - files (old '+$slot+').lnk')\n            $slot++\n        }\n        Move-Item -LiteralPath $path -Destination $backup\n        Write-Host 'Saved the previous Financial Brain files shortcut as an old shortcut.'\n    }\n    $shortcut.Save()\n}",
           "count": 1
         }
       ]
@@ -412,6 +419,13 @@
           "count": 1,
           "anchor": "    $script:FailureNext='Open Financial Brain - files in Documents\\Financial Brain. Keep this window open for technical review.'",
           "code": "    $script:FailureNext='Open Financial Brain - files from the Start menu. Keep this window open for technical review.'"
+        },
+        {
+          "id": "setupstart-source-root",
+          "kind": "after",
+          "anchor": "        $full = if ($env:BRAIN_SETUP_SESSION) { Assert-LocalPath $Folder -AllowCloudDirectories } else { Assert-LocalPath $Folder }",
+          "code": "        if ($env:BRAIN_SETUP_SESSION) {\n            if (-not ('CloudSourcePolicy' -as [type])) {\n                $null=[Reflection.Assembly]::LoadFrom((Join-Path $env:BRAIN_SETUP_SESSION 'VisualHost.dll'))\n            }\n            [CloudSourcePolicy]::RequireSubfolder($full)\n        }",
+          "count": 1
         }
       ]
     }

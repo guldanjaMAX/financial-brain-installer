@@ -159,19 +159,24 @@ $encoded=[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
 & (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -EncodedCommand $encoded
 Check ($LASTEXITCODE -eq 0 -and [IO.File]::ReadAllText((Join-Path $Output 'standalone-folder.txt')) -ceq $plain) 'standalone-visible-folder-and-psscriptroot'
 Check ([IO.File]::ReadAllText($start) -ceq $inert) 'standalone-original-bytes-untouched'
-# Exact-match shortcut guards: normal is reused; legacy-different/custom are rejected.
+# Reuse the owner destination; preserve a different destination without overwriting backups.
 Invoke-Expression (FunctionText 'Write-FolderShortcut')
 function Save-OwnerSetupFiles { $script:OwnerCopies++ }
 $script:ShortcutFolder=Join-Path $Output 'shortcuts'; $null=New-Item -ItemType Directory -Path $script:ShortcutFolder
-[IO.File]::WriteAllText((Join-Path $script:ShortcutFolder 'Financial Brain - files.lnk'),'synthetic shortcut')
 function Get-StartMenuFolder { return $script:ShortcutFolder }
 $script:Run=Join-Path $env:LOCALAPPDATA 'FinancialBrainClient/0436'
-foreach ($mode in @('healthy','legacy','custom')) {
+$priorBackup=Join-Path $script:ShortcutFolder 'Financial Brain - files (old).lnk'
+[IO.File]::WriteAllText($priorBackup,'preserved earlier backup')
+foreach ($mode in @('healthy','stale-working-directory','direct-folder','legacy','custom')) {
+    $link=Join-Path $script:ShortcutFolder 'Financial Brain - files.lnk'
+    [IO.File]::WriteAllText($link,('synthetic shortcut '+$mode))
     $script:ShortcutCalls=0; $script:ShortcutSaves=0; $script:OwnerCopies=0
     $arguments='"'+$plain+'"'
     if ($mode -ceq 'legacy') { $arguments='"'+(Join-Path $env:LOCALAPPDATA 'FinancialBrain')+'"' }
     if ($mode -ceq 'custom') { $arguments='"custom-folder"' }
-    $script:OldShortcut=[pscustomobject]@{TargetPath=(Join-Path $env:SystemRoot 'explorer.exe');Arguments=$arguments;WorkingDirectory=$script:Run}
+    $target=Join-Path $env:SystemRoot 'explorer.exe'
+    if ($mode -ceq 'direct-folder') { $target=$plain; $arguments='' }
+    $script:OldShortcut=[pscustomobject]@{TargetPath=$target;Arguments=$arguments;WorkingDirectory=$(if($mode -ceq 'stale-working-directory'){'old-runtime'}else{$script:Run})}
     $script:NewShortcut=[pscustomobject]@{TargetPath='';Arguments='';WorkingDirectory='';Description=''}
     $script:NewShortcut | Add-Member -MemberType ScriptMethod -Name Save -Value { $script:ShortcutSaves++ }
     $script:Shell=[pscustomobject]@{}
@@ -182,10 +187,18 @@ foreach ($mode in @('healthy','legacy','custom')) {
         return $script:NewShortcut
     }
     function New-Object { param([string]$ComObject) if ($ComObject -cne 'WScript.Shell') { throw 'COM_FORBIDDEN' }; return $script:Shell }
-    $caught=$false
-    try { Write-FolderShortcut } catch { $caught=$_.Exception.Message -ceq 'FOLDER_SHORTCUT_EXISTS' }
-    Remove-Item Function:\New-Object
-    Check ($script:OwnerCopies -eq 1 -and $script:ShortcutCalls -eq 2 -and $caught -eq ($mode -cne 'healthy') -and $script:ShortcutSaves -eq 0) ('shortcut-exact-'+$mode)
+    $before=@(Get-ChildItem -LiteralPath $script:ShortcutFolder).Count
+    try { Write-FolderShortcut } finally { Remove-Item Function:\New-Object }
+    $different=$mode -cin @('legacy','custom')
+    Check ($script:OwnerCopies -eq 1 -and $script:ShortcutCalls -eq 2 -and $script:ShortcutSaves -eq [int]$different) ('shortcut-decision-reached-'+$mode)
+    if ($different) {
+        $slot=if($mode -ceq 'legacy'){2}else{3}
+        $backup=Join-Path $script:ShortcutFolder ('Financial Brain - files (old '+$slot+').lnk')
+        Check ([IO.File]::ReadAllText($backup) -ceq ('synthetic shortcut '+$mode)) ('shortcut-original-preserved-'+$mode)
+    } else {
+        Check ([IO.File]::ReadAllText($link) -ceq ('synthetic shortcut '+$mode) -and @(Get-ChildItem -LiteralPath $script:ShortcutFolder).Count -eq $before) ('shortcut-reused-'+$mode)
+    }
+    Check ([IO.File]::ReadAllText($priorBackup) -ceq 'preserved earlier backup') ('shortcut-backup-untouched-'+$mode)
 }
 . (Join-Path $source 'engine-observer.ps1')
 $harness=@'
