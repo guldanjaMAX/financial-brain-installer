@@ -910,13 +910,14 @@ for (const scenario of [
   { name: "a throwing preflight preserves the entry", extension: "exe", platform: "win32", blocked: true, throws: true },
 ]) {
   test(scenario.name, async (t) => {
-    const home = mkdtempSync(join(tmpdir(), "brain-launcher-test-"));
+    const home = mkdtempSync(join(tmpdir(), "brain launcher test-"));
     t.after(() => rmSync(home, { recursive: true, force: true }));
     const config = join(home, ".claude.json");
     const locator = join(home, "brain.manifest.json");
     const baseUrl = "https://fixture.invalid";
-    const serverPath = "C:\\fixture\\components\\brain-mcp.mjs";
-    const nodePath = "C:\\fixture\\node.exe";
+    const serverPath = join(home, "components", "brain-mcp.mjs");
+    // Runtime ownership follows this host; only launcher delivery is simulated.
+    const nodePath = process.execPath;
     const desired = mcpRegistrationDescriptor(manifest, locator, { baseUrl, serverPath, nodePath });
     const { BRAIN_AGENT_PROFILE, ...oldEnv } = desired.env;
     const prior = { ...desired, env: scenario.legacy ? { ...oldEnv, BRAIN_KEY: "synthetic-placeholder" } : oldEnv };
