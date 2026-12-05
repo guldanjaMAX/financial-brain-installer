@@ -1345,6 +1345,10 @@
     {
       "source": "machine-prep/setup-exe/engine/setup.ps1",
       "destination": "machine-prep/setup-exe/engine/setup.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/finishkey1204-self-test.cjs",
+      "destination": "machine-prep/setup-exe/visual/tests/finishkey1204-self-test.cjs"
     }
   ]
 }

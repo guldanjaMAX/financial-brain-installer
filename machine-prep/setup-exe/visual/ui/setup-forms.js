@@ -801,7 +801,7 @@
     // A failed optional connection restores the previously checked installation.
     // Correlate before the fault guard so a lost child channel cannot erase Finish.
     if (['finish-reconnect-unavailable', 'finish-reconnect-complete'].includes(message.type) && state.finishedConnection &&
-        fields(message, { type: oneOf('finish-reconnect-unavailable', 'finish-reconnect-complete'), operation: id, provider: oneOf('claude', 'google', 'passkey', 'daily') }) &&
+        fields(message, { type: oneOf('finish-reconnect-unavailable', 'finish-reconnect-complete'), operation: id, provider: oneOf('claude', 'google', 'passkey', 'daily', 'refresh') }) &&
         message.operation === state.finishedConnection.proof.operation && message.provider === state.finishedConnection.provider &&
         (message.type !== 'finish-reconnect-complete' || (message.provider === 'passkey' && !state.finishedConnection.returning))) {
       return restoreFinish(state, { complete: message.type === 'finish-reconnect-complete' });
@@ -881,6 +881,10 @@
         if (!fields(message, { type: oneOf('finish-start', 'finish-onboarding') }) ||
             !finishIdle(state)) return state;
         return { ...state, [message.type === 'finish-start' ? 'finishUse' : 'finishOnboarding']: true };
+      case 'finish-review-bank':
+        if (!fields(message, {type:oneOf('finish-review-bank'),operation:id}) || !finishIdle(state) ||
+            state.proof.operation !== message.operation || state.bank || state.reconnect || state.bankRequested || state.openRequested) return state;
+        return {...state,bankRequested:message.operation,error:null,outbox:message};
       case 'finish-open-bank':
         if (!fields(message, { type: oneOf('finish-open-bank'), operation: id }) || state.view !== 'finish' || state.pending ||
             state.proof?.operation !== message.operation || state.openRequested || state.reconnect || state.bank || state.remote || state.quickbooks) return state;
@@ -914,8 +918,9 @@
         return {...state,bank:null,bankRequested:null,error:null,outbox:message};
       case 'bank-open-result':
         if (!fields(message, { type: oneOf('bank-open-result'), operation: id, outcome: oneOf('done', 'failed') }) ||
-            state.bankRequested !== message.operation || state.bank?.stage !== 'saved') return state;
-        return { ...state, bank:{...state.bank,opened:message.outcome === 'done'}, error: message.outcome === 'failed' ? 'bankOpen' : null };
+            state.proof?.operation !== message.operation || state.bankRequested !== message.operation ||
+            (state.bank && state.bank.stage !== 'saved')) return state;
+        return { ...state, bankRequested: state.bank ? state.bankRequested : null, bank:state.bank ? {...state.bank,opened:message.outcome === 'done'} : null, error: message.outcome === 'failed' ? 'bankOpen' : null };
       case 'finish-copy-connector':
         if (!fields(message, { type: oneOf('finish-copy-connector'), operation: id }) || state.view !== 'finish' || state.pending ||
             state.proof?.operation !== message.operation || state.openRequested || state.reconnect || state.bankRequested ||
@@ -967,18 +972,18 @@
       case 'finish-reconnect-started':
       case 'finish-reconnect-unavailable':
         if (!fields(message, { type: oneOf('finish-reconnect', 'finish-reconnect-started', 'finish-reconnect-unavailable'),
-          operation: id, provider: oneOf('claude', 'google', 'passkey', 'daily'),
+          operation: id, provider: oneOf('claude', 'google', 'passkey', 'daily', 'refresh'),
           ...(message.type === 'finish-reconnect-started' && message.provider === 'passkey' && Object.hasOwn(message, 'openApproved') ?
             { openApproved: yes } : {}) }) || state.proof?.operation !== message.operation ||
           !(message.provider === 'passkey' ? state.view === 'finish' && state.openRequested === message.operation :
-            message.provider === 'daily' ? state.view === 'finish' : pendingConnections(state).includes(message.provider))) return state;
+            ['daily', 'refresh'].includes(message.provider) ? state.view === 'finish' : pendingConnections(state).includes(message.provider))) return state;
         if (message.type === 'finish-reconnect') return state.reconnect ? state :
           { ...state, reconnect: message.provider, error: null, outbox: message };
         if (state.reconnect !== message.provider) return state;
         if (message.type === 'finish-reconnect-unavailable') return { ...state, reconnect: null, openRequested: null,
           error: message.provider === 'passkey' ? 'passkeyOpen' : 'reconnect-' + message.provider };
-        return { ...state, view: message.provider === 'claude' ? 'connect-claude' : message.provider === 'google' ? 'google-open' : message.provider === 'daily' ? 'finish-wait' : 'resume-review',
-          finishedConnection: ['claude', 'google', 'passkey', 'daily'].includes(message.provider) ? {
+        return { ...state, view: message.provider === 'claude' ? 'connect-claude' : message.provider === 'google' ? 'google-open' : ['daily', 'refresh'].includes(message.provider) ? 'finish-wait' : 'resume-review',
+          finishedConnection: ['claude', 'google', 'passkey', 'daily', 'refresh'].includes(message.provider) ? {
             provider: message.provider, ...(message.openApproved === true ? { openApproved: true } : {}),
             proof: state.proof, operations: state.operations, sourceStates: state.sourceStates,
             verifiedAnswer: state.verifiedAnswer, workDone: state.workDone
@@ -1191,7 +1196,7 @@
     const opening = native && (!state.browserLaunch || state.browserLaunch.status === 'opening');
     const controls = native ? button('Open browser again', 'reopen', 'secondary', 'button', opening) +
       button('Copy link', 'copy-link', 'quiet', 'button', !available) + button('Cancel this step', 'cancel', 'quiet') :
-      (available ? button('Copy link', 'browser-copy', 'secondary', 'button') : '') +
+      (available ? button(step.copied === true && state.now !== null && state.now < step.copiedAt + 2000 ? 'Copied' : 'Copy link', 'browser-copy', 'secondary', 'button') : '') +
       button(step.kind === 'model' ? 'I have my key' : 'Back to Setup', 'browser-return', 'quiet', 'button');
     return '<section class="provider-wait" aria-label="Browser opening status">' +
       (fallback ? '<h2>Still opening...</h2><p>If nothing appears, <strong>Open it yourself</strong>.</p>' +
@@ -1248,7 +1253,7 @@
       if (!fields(message,{type:oneOf('setup-browser-result','setup-browser-copy-result'),kind:oneOf('model','bank','brain','remote','plan'),
           request:nullable(id),operation:nullable(id),outcome:oneOf('done','failed')}) || !step?.copyKind || step.copyKind !== message.kind ||
           message.request !== (state.pending?.request ?? null) || message.operation !== (state.proof?.operation ?? null)) return state;
-      return {...state,outbox:null,browserStep:{...step,...(message.type === 'setup-browser-result' ? {failed:message.outcome === 'failed'} : {copied:message.outcome === 'done'})}};
+      return {...state,outbox:null,browserStep:{...step,...(message.type === 'setup-browser-result' ? {failed:message.outcome === 'failed'} : {copied:message.outcome === 'done',copiedAt:state.now})}};
     }
     if (message?.type === 'bank-browser-opening') {
       return fields(message,{type:oneOf('bank-browser-opening'),operation:id}) &&
@@ -1262,7 +1267,7 @@
     let next=reduceCore(state,message);
     if (!next || next === state) return next;
     const type=next.outbox?.type;
-    let kind=type === 'cloudflare-upgrade' ? 'plan' : type === 'finish-open-claude-connectors' ? 'remote' :
+    let kind=type === 'finish-review-bank' ? 'bank' : type === 'cloudflare-upgrade' ? 'plan' : type === 'finish-open-claude-connectors' ? 'remote' :
       type === 'provider-open' && state.view === 'finish' ? 'brain' :
       type === 'reply' && next.outbox.action === 'open' ? ({'google.choice':'google','passkey.start':'passkey'})[state.pending?.key] : null;
     if (kind) next={...next,browserStep:{kind,startedAt:state.now,copyKind:['bank','brain','remote','plan'].includes(kind)?kind:null}};
@@ -1464,7 +1469,7 @@
   }
   function finishContent(state) {
     const proof = state.proof, busy = !!(state.openRequested || state.reconnect || state.bankRequested);
-    const help = button('Review with Get help', 'help-panel', 'quiet', 'button', !state.boot);
+    const help = state.boot?.readiness?.helpNoteVersion ? button('Review with Get help', 'help-panel', 'quiet') : '';
     const checked = state.sourceStates.filter(item => item.selected && item.phase === 'checked');
     const countLabels = { gmail: 'emails', calendar: 'events', drive: 'Drive files' };
     const counts = checked.filter(item => Object.hasOwn(countLabels, item.sourceId) && tick(item.queryVisible))
@@ -1498,7 +1503,7 @@
         ].filter(Boolean).join(' · '))),
       finishItem('watch', false, 'Folder watch not confirmed by Setup', '', help),
       finishItem('bank', false, 'Bank connection not checked by Setup', '',
-        button('Connect or review your bank', 'finish-open-bank', 'quiet', 'button', busy)),
+        button('Connect or review your bank', 'finish-review-bank', 'quiet', 'button', busy)),
       finishItem('refresh', proof.daily?.state === 'on', proof.daily?.state === 'on' ? 'Daily refresh verified' : 'Daily refresh not confirmed by Setup', '', dailySummary(state)),
       finishItem('claude', claude, claude ? 'Claude on this PC connected' : 'Claude on this PC still needs connecting',
         claude ? 'Claude connection checked.' : '', pendingConnections(state).includes('claude') ?
@@ -1508,7 +1513,7 @@
         button(remoteConfirmed ? 'Review connection' : 'Connect now · 2 min', 'finish-remote', 'quiet', 'button', busy)),
       finishItem('answer', answer, answer ? 'First answer checked, with sources' : 'First answer still needs checking',
         answer ? '' : !claude ? 'The first answer check is waiting for Claude.' : proof.checks === 'timeout' ?
-          'Setup could not confirm the first answer. Automatic checks have stopped. Reopen Setup to check again.' : 'The first answer check is still loading.')
+          'Setup could not confirm the first answer. Choose Check again to recheck.' : 'The first answer check is still loading.')
     ].join('');
     const examples = '<h3>Try one</h3><div class="finish-questions">' + finishQuestions.map((question, index) =>
       `<div class="finish-question"><span>${escape(question)}</span>` +
@@ -1528,9 +1533,10 @@
       start + onboarding + '<div class="finish-grid">' +
       '<section class="finish-panel" aria-labelledby="finish-ready-title"><h2 id="finish-ready-title">Set up and tested</h2>' +
       '<ul class="finish-checklist">' + rows + '</ul>' +
+      button('Check again', 'finish-check-again', 'secondary', 'button', busy) +
       button('Connect QuickBooks', 'finish-quickbooks', 'quiet', 'button', busy) +
       (proof.checks === 'checking' ? text('Setup checks again about every 10 seconds. It can keep checking a slow first load for up to 30 minutes. You can close Setup without cancelling background loading; reopen it to check again.', 'detail') : '') +
-      (proof.checks === 'timeout' ? text('Automatic checks have stopped. Your setup is saved; you can close Setup. Reopen Setup to check again.', 'detail') : '') +
+      (proof.checks === 'timeout' ? text('Automatic checks have stopped. Your setup is saved; you can close Setup. Choose Check again to recheck.', 'detail') : '') +
       (model ? text(`Answers: ${modelLabels[model]}` + (model === 'built-in' ? ' (you can switch to Claude in Settings)' : ''), 'form-support') : '') +
       (google ? text('Your selected Google email, calendar and files are loading in the background.', 'detail') : '') + '</section>' +
       '<div class="finish-guidance"><section class="finish-panel" aria-labelledby="finish-how-title">' +
@@ -1760,7 +1766,7 @@
         ended ? 'Setup could not confirm the first answer. Open your Brain to check it.' : 'The first answer check is still loading.',
       ...(proof.connection === 'verified' ? ['The Claude connection was checked.'] : []),
     ]) + (proof.checks === 'checking' ? text('Setup checks again about every 10 seconds. It can keep checking a slow first load for up to 30 minutes. You can close Setup without cancelling background loading; reopen it to check again.', 'detail') :
-      ended ? text('Automatic checks have stopped. Your setup is saved; you can close Setup. Reopen Setup to check again.', 'detail') : '');
+      ended ? text('Automatic checks have stopped. Your setup is saved; you can close Setup. Choose Check again to recheck.', 'detail') : '');
   }
 
   function promptBody(state, screen) {
@@ -1895,8 +1901,12 @@
     if (action === 'provider') return { type: 'provider-open', operation: values.get('operation') };
     if (['bank-keys-save','bank-keys-later'].includes(action)) return state.bank && state.proof?.operation ?
       {type:action,operation:state.proof.operation,...(action === 'bank-keys-save' ? {environment:values.get('bankEnvironment'),registered:values.get('bankRegistered') === true} : {})} : null;
+    if (action === 'finish-check-again') return finishIdle(state) && !state.bank && !state.reconnect && !state.openRequested && !state.bankRequested ?
+      {type:'finish-reconnect', operation:state.proof.operation, provider:'refresh'} : null;
     if (action === 'finish-fix-daily') return state.view === 'finish' && !state.pending && state.proof?.operation && !state.reconnect ?
       {type:'finish-reconnect', operation:state.proof.operation, provider:'daily'} : null;
+    if (action === 'finish-review-bank') return finishIdle(state) ?
+      {type:'finish-review-bank',operation:state.proof.operation} : null;
     if (action === 'finish-open-bank') return state.view === 'finish' && state.proof?.operation ?
       { type: 'finish-open-bank', operation: state.proof.operation } : null;
     if (action === 'finish-remote' || action === 'finish-remote-copy') return state.view === 'finish' && state.proof?.operation ?

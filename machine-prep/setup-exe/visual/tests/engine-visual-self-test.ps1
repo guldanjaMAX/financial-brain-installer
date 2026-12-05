@@ -22,7 +22,7 @@ if ($LASTEXITCODE -ne 0) { throw 'KITPATH1204_NATIVE_SUITE_FAILED' }
 if ($LASTEXITCODE -ne 0) { throw 'ENGINE_STOP_NODE_SUITE_FAILED' }
 & (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $Root 'tests/engine-stop-1203-native.ps1') -Root $Root -Output (Join-Path $Root ('home-engine-stop-'+[Guid]::NewGuid().ToString('N')))
 if ($LASTEXITCODE -ne 0) { throw 'ENGINE_STOP_NATIVE_SUITE_FAILED' }
-& node --test (Join-Path $Root 'tests/browseropen2-self-test.cjs') (Join-Path $Root 'tests/finishui1203-self-test.cjs') (Join-Path $Root 'tests/wave2-integration-self-test.cjs')
+& node --test (Join-Path $Root 'tests/finishkey1204-self-test.cjs') (Join-Path $Root 'tests/browseropen2-self-test.cjs') (Join-Path $Root 'tests/finishui1203-self-test.cjs') (Join-Path $Root 'tests/wave2-integration-self-test.cjs')
 if ($LASTEXITCODE -ne 0) { throw 'WAVE2_UI_SUITE_FAILED' }
 & (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $Root 'tests/browseropen2-copy-native-self-test.ps1') -Root $Root
 if ($LASTEXITCODE -ne 0) { throw 'BROWSEROPEN2_COPY_NATIVE_SUITE_FAILED' }
