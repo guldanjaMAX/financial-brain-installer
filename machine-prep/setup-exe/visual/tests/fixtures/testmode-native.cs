@@ -19,7 +19,8 @@ internal static class TestModeProbe
     static void Protect(string path,bool directory) {
         using(var identity=WindowsIdentity.GetCurrent()) {
             FileSystemSecurity acl=directory?(FileSystemSecurity)new DirectorySecurity():new FileSecurity();
-            acl.SetOwner(identity.User);acl.SetAccessRuleProtection(true,false);
+            // Creation assigns the current owner. Update only the DACL to keep the probe usable without WRITE_OWNER.
+            acl.SetAccessRuleProtection(true,false);
             acl.AddAccessRule(new FileSystemAccessRule(identity.User,FileSystemRights.FullControl,AccessControlType.Allow));
             if(directory)Directory.SetAccessControl(path,(DirectorySecurity)acl);else File.SetAccessControl(path,(FileSecurity)acl);
         }

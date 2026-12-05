@@ -23,7 +23,7 @@ function Between([string]$Text,[string]$From,[string]$To) {
 $native=[IO.File]::ReadAllText((Join-Path $PSScriptRoot 'fixtures/finish-refresh-native.cs'))
 $native=$native.Replace('/* CONTROL_JSON */',(Between $broker 'internal static class ControlJson' 'internal static class ControlFrame'))
 $native=$native.Replace('/* PROJECT_JOURNEY */',(Between $broker '    private void ProjectJourney(' '    private TaskCompletionSource<VerifiedOperationResult> RegisterProductBrowser('))
-$native=$native.Replace('/* STOP_CHECKS */',(Between $hostSource '    private bool RequestFinishCheckStop(' '    private async Task StartEngine('))
+$native=$native.Replace('/* STOP_CHECKS */',(Between $hostSource '    private bool RequestFinishCheckStop(' '    private void ShowBankKeys('))
 Add-Type -TypeDefinition $native
 $brokerChecks=[FinishRefreshNativeProbe]::RunBroker()
 $stopChecks=[FinishStopNativeProbe]::Run($Output)

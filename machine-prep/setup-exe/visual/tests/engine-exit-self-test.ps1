@@ -188,6 +188,7 @@ internal sealed class RecoveryProbe {
         internal bool Active, HasDrained, HasExited = true;
         internal int RecoverCalls, Pauses;
         internal string LastReason;
+        internal string PauseReason { get { return LastReason; } }
         internal void Recover() { RecoverCalls++; }
         internal void Pause(string reason) { Pauses++; LastReason = reason; }
         internal void Stop() { }
@@ -195,6 +196,7 @@ internal sealed class RecoveryProbe {
         internal void RequestPause() { throw new Exception("UNEXPECTED_ENGINE_PAUSE"); }
     }
     private bool IsDisposed, fixtureOnly, recovering, retryApproved, claudeCheckFailed, claudeStatusFailed;
+    private bool finishedClaudeActive = false;
     private int fallbackExit, openingGeneration, shown;
     private string RenderError, recoveryReason, specificStopReason;
     private readonly Dependency ownership = new Dependency(), startup = new Dependency(), poll = new Dependency(),

@@ -55,7 +55,11 @@ internal static class UxPolishHarness {
             if (control is Button) { Role(control, AccessibleRole.PushButton, control.Text); Uia(control, ControlType.Button, control.Text, true); }
             else if (control is LinkLabel) { Role(control, AccessibleRole.Link, control.Text); Uia(control, ControlType.Hyperlink, control.Text); }
             else if (control is Label && !String.IsNullOrEmpty(control.Text)) { Role(control, AccessibleRole.StaticText, control.Text); Uia(control, ControlType.Text, control.Text); }
-            else if (control is TextBox) { Role(control, AccessibleRole.Text, control.AccessibleName); Uia(control, ControlType.Edit, control.AccessibleName); }
+            else if (control is TextBox) {
+                var box = (TextBox)control;
+                Role(box, AccessibleRole.Text, box.AccessibleName);
+                Uia(box, box.ReadOnly && box.Multiline ? ControlType.Document : ControlType.Edit, box.AccessibleName);
+            }
             else if (control is Panel) Role(control, AccessibleRole.Grouping, control.AccessibleName);
             if (!(control is Panel)) Check(control.Font.SizeInPoints * 96f / 72f >= 16f, "minimum-16px-" + control.Name);
             Children(control);
