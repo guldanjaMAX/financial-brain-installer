@@ -402,7 +402,7 @@ function Stop-GitProbeTree($Process) {
     $killer=$null
     $reason='taskkill-not-run'
     $stopped=$false
-    $snapshotStarted=$null
+    $snapshotStarted=$null; $rows=@()
     try {
         # Keep identities before taskkill in case it stops an intermediate parent only.
         try {
@@ -436,7 +436,7 @@ function Stop-GitProbeTree($Process) {
 
         Write-Host ('Git probe cleanup fallback ('+$reason+').')
         try {
-            if ($clock.ElapsedMilliseconds -le ($budgetMs - 1000)) {
+            if (-not $rows -and $clock.ElapsedMilliseconds -le ($budgetMs - 1000)) {
                 $snapshotStarted=[DateTime]::UtcNow
                 $rows=@(Get-CimInstance -ClassName Win32_Process -Property ProcessId,ParentProcessId,CreationDate -OperationTimeoutSec 1 -ErrorAction Stop)
                 Add-GitProbeDescendants $tree $seen $rows $snapshotStarted $clock $budgetMs -Cim

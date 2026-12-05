@@ -156,7 +156,9 @@ public static class RelaunchChoicesHarness {
                 Confirm(local, false, false);
                 Check(!File.Exists(Path.Combine(local, "FinancialBrainClient", "0436", "CREATE-STARTED.json")),
                     "kill boundary reached before kit creation checkpoint");
-                File.WriteAllText(Path.Combine(local, "boundary-reached.txt"), mode);
+                string boundary = Path.Combine(local, "boundary-reached.txt");
+                File.WriteAllText(boundary + ".tmp", mode);
+                File.Move(boundary + ".tmp", boundary);
                 Thread.Sleep(Timeout.Infinite);
             } else if (mode == "confirm-skip") Confirm(local, true, false);
             else if (mode == "write-failure") Confirm(local, false, true);
