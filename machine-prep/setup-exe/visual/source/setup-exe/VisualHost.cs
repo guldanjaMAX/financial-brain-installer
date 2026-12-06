@@ -59,7 +59,6 @@ public sealed class VisualHost : Form
     private ClaudeBrowserSignIn claudeSignIn;
     private string claudeOperation;
     private string passkeyApprovalBinding;
-    private bool passkeyOpened;
     private string finishOperation;
     private Uri finishAddress;
     private string bankScreenOperation;
@@ -1095,11 +1094,13 @@ public sealed class VisualHost : Form
                     Send(new { type = "finish-reconnect-started", operation = reconnectOperation, provider = reconnect, openApproved = true });
                 else Send(new { type = "finish-reconnect-started", operation = reconnectOperation, provider = reconnect });
             }
-            for (int attempt = 1; attempt <= 2; attempt++) {
+            for (int attempt = 1; ; attempt++) {
                 failure = await RunEngineAttempt(script, new Dictionary<string, string>(environment), nextSequence);
-                if (attempt == 1 && reconnect == null && failure == "engine-exited" && await CanResumeEngineExit()) {
+                bool interruptedPasskey = engineOutput != null && engineOutput.Stage == "passkey";
+                if (reconnect == null && failure == "engine-exited" && (attempt == 1 || interruptedPasskey) && await CanResumeEngineExit()) {
                     nextSequence = broker.NextPromptSequence;
-                    if (passkeyOpened) environment["BRAIN_SETUP_RESUME_PASSKEY"] = "1";
+                    if (interruptedPasskey) environment["BRAIN_SETUP_RESUME_PASSKEY"] = "1";
+                    else environment.Remove("BRAIN_SETUP_RESUME_PASSKEY");
                     ClearEngine();
                     finishOperation = null;
                     finishAddress = null;
@@ -1111,7 +1112,7 @@ public sealed class VisualHost : Form
                     SendSavedProgress();
                     continue;
                 }
-                if (IsDisposed || recovering || failure != "control-lost" || attempt == 2 ||
+                if (IsDisposed || recovering || failure != "control-lost" || attempt >= 2 ||
                     reconnect == "claude" || reconnect == "google" || reconnect == "passkey" || reconnect == "daily" || reconnect == "refresh" || (broker != null && broker.HandoffStarted)) break;
                 Log(LogEvent.HandoffRetry);
                 ClearEngine();
@@ -1155,6 +1156,10 @@ public sealed class VisualHost : Form
             engineOutput.Stop != null || engineOutput.Pending != null ||
             !SetupFacts.Is(engineOutput.Stage, "create", "passkey", "model", "google", "claude", "connection",
                 "first-files", "sources", "first-answer", "finish")) return false;
+        // A proof-polling CLI can survive the attached PowerShell process.
+        // Retire only that interrupted passkey job before granting a new lease.
+        if (engineOutput.Stage == "passkey" && engine.HasExited && engine.HasLiveOwnedProcesses)
+            engine.StopOwnedProcesses();
         // Wait briefly for the old job to leave. Windows must prove all of its
         // helpers exited before a new broker can accept another engine.
         for (int wait = 0; wait < 20 && !RecoveryProcessesExited(); wait++)
@@ -1207,7 +1212,6 @@ public sealed class VisualHost : Form
                         return;
                     }
                     passkeyApprovalBinding = null;
-                    passkeyOpened = true;
                     OpenVisibleOperation();
                 } else {
                     Send(new { type = "view", run = onboarding.Run, key = view + "-open", workTick = EnvironmentTick() });
@@ -1427,7 +1431,6 @@ public sealed class VisualHost : Form
         visibleOperation = null;
         diagnosticOperation = null;
         passkeyApprovalBinding = null;
-        passkeyOpened = false;
     }
 
     private static long EnvironmentTick() { return DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(); }

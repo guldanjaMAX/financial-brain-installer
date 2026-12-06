@@ -17,7 +17,7 @@ $env:APPDATA=Join-Path $Output 'roaming';$env:LOCALAPPDATA=Join-Path $Output 'lo
 $env:TEMP=Join-Path $Output 'temp';$env:TMP=$env:TEMP;$env:BRAIN_NO_WRANGLER_LOGIN='1'
 foreach ($directory in @($env:HOME,$env:APPDATA,$env:LOCALAPPDATA,$env:TEMP)) { $null=New-Item -ItemType Directory -Path $directory }
 $env:BRAIN_SETUP_SESSION=Join-Path $Root 'source/setup-exe'
-. (Join-Path $env:BRAIN_SETUP_SESSION 'setup-control.ps1')
+. (Join-Path $env:BRAIN_SETUP_SESSION 'visual-bridge.ps1')
 . (Join-Path $env:BRAIN_SETUP_SESSION 'engine-observer.ps1')
 . (Get-VisualEngineScript (Join-Path $Kit 'steps.ps1')) -StepsFunctionsOnly
 $script:Checks=0;$script:StatusCalls=0;$script:ModelCalls=0;$script:Questions=@();$script:Operations=@()

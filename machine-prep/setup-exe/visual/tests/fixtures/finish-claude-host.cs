@@ -33,6 +33,7 @@ sealed class FakeEngine {
     public bool HasExited = false, Paused;
     public void RequestPause() { Paused=true; }
 }
+sealed class FakeEngineOutput { public string Stage = null; }
 sealed class FakeProviders { public void Cancel() { } }
 sealed class FakePreparation {
     public Task<bool> Started=Task.FromResult(false);
@@ -44,7 +45,7 @@ public sealed class FinishClaudeHostProbe {
     Uri finishAddress=new Uri("https://brain.example.invalid/");
     bool finishClaudePending=true, finishGooglePending=true;
     bool finishedClaudeActive, finishedClaudeRetry, recovering = false, IsDisposed = false;
-    bool passkeyOpened=false, finishChecksActive;
+    bool finishChecksActive;
     internal bool retryApproved, claudeCheckFailed, claudeStatusFailed;
     int finishedRetrySequence, fallbackExit, childCalls, generalRecoveries, opens;
     readonly HostOwnership ownership=new HostOwnership();
@@ -55,6 +56,7 @@ public sealed class FinishClaudeHostProbe {
     FakePreparation runtimePreparation = null;
     FakeBroker broker=new FakeBroker();
     FakeEngine engine;
+    FakeEngineOutput engineOutput = null;
     FakeProviders providers=new FakeProviders();
     readonly List<string> sent=new List<string>();
     string mode;

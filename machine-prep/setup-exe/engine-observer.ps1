@@ -174,6 +174,24 @@ function Write-VisualEngineFailure([Management.Automation.ErrorRecord]$Failure) 
         Write-Host ('Engine error {0}:{1} {2}' -f $file,$line,$code)
     } catch { }
 }
+function Reset-VisualPasskeyAttempt([string]$Folder,$State) {
+    # Only an authoritative pending status can retire the previous local handle.
+    # The next approved passkey-start issues a new attempt and new proof.
+    if ((Get-SetupField $State 'status') -cne 'pending') { throw 'PASSKEY_NOT_VERIFIED' }
+    $attempt=Assert-LocalPath (Join-Path $Folder 'SETUP-PASSKEY-ATTEMPT.json')
+    [IO.File]::Delete($attempt)
+}
+function Save-VisualPasskeyDone([string]$Folder) {
+    # A kill during this write must leave either the old state or a whole marker.
+    $marker=Assert-LocalPath (Join-Path $Folder 'PASSKEY-DONE.txt')
+    $temporary='PASSKEY-DONE.'+[Guid]::NewGuid().ToString('N')+'.tmp'
+    $path=Join-Path $Folder $temporary
+    try {
+        Save-Stage $temporary
+        if ([IO.File]::Exists($marker)) { [IO.File]::Replace($path,$marker,[NullString]::Value) }
+        else { [IO.File]::Move($path,$marker) }
+    } finally { [IO.File]::Delete($path) }
+}
 function Get-VisualEngineScript([string]$File) {
     $File=[IO.Path]::GetFullPath($File)
     $plan=Get-Content -LiteralPath (Join-Path $env:BRAIN_SETUP_SESSION 'engine-hooks.json') -Raw -Encoding UTF8 | ConvertFrom-Json

@@ -351,10 +351,24 @@
           "kind": "after"
         },
         {
-          "id": "passkey-proof-before-reprompt",
+          "id": "passkey-restart",
           "kind": "forward",
           "anchor": "    } elseif ((Get-PasskeyState $script:Run) -cne 'later') {",
-          "code": "    } elseif ((Get-PasskeyState $script:Run) -cnotin @('done','later')) {\n        # The previous browser may have enrolled the passkey before Setup exited.\n        # If its receipt is still pending, leave the existing Help path available.\n        if ($env:BRAIN_SETUP_RESUME_PASSKEY -ceq '1') { throw 'PASSKEY_NOT_VERIFIED' }",
+          "code": "    } elseif ((Get-PasskeyState $script:Run) -cnotin @('done','later')) {\n        if ($env:BRAIN_SETUP_RESUME_PASSKEY -ceq '1') { Reset-VisualPasskeyAttempt $script:Run $state }",
+          "count": 1
+        },
+        {
+          "id": "passkey-proof-commit",
+          "kind": "forward",
+          "anchor": "    Save-Stage 'PASSKEY-DONE.txt'\n}\nfunction Get-SetupClock",
+          "code": "    Save-VisualPasskeyDone $script:Run\n}\nfunction Get-SetupClock",
+          "count": 1
+        },
+        {
+          "id": "model-progress",
+          "kind": "before",
+          "anchor": "    Invoke-VisualAnswerSetup $identity $script:SetupSavedState.choices.answerModel",
+          "code": "    Write-VisualDiagnosticStage 'model'",
           "count": 1
         },
         {
