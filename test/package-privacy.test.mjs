@@ -939,6 +939,9 @@ const expected = [
   "operations/windows-dpapi-session.mjs",
   "privacy/credential-dispositions.json",
   "privacy/history-baseline.json",
+  // Reviewed metadata for exact founder-approved history classifications;
+  // contains object IDs and generic approval text, with no matched identity.
+  "privacy/privacy-history-exceptions.json",
   "privacy/public-refs.json",
   "privacy/reviewed-package-bundles.json",
   "scripts/build-windows-onboarding-kit.mjs",

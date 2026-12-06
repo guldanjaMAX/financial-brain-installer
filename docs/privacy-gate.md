@@ -33,6 +33,25 @@ call-created directory identities are pinned during creation and cleanup.
 `npm test` runs the full gate. `--scan-only` remains the identity half on its
 own and does not pack or read the npm cache.
 
+## Public history exceptions
+
+The strict history gate (`npm run privacy:history` and
+`npm run privacy:history:remote`) loads
+`privacy/privacy-history-exceptions.json` separately from credential dispositions.
+The scanner also accepts `--privacy-exceptions FILE` beside
+`--credential-dispositions FILE`. Schema version 1 has an `entries` array; each
+entry requires a full lowercase 40-hex `object_id`, `kind: "privacy"`, the exact
+scanner `category`, and nonempty `approved_by`, `approved_on`, `reason`, and
+`reference` strings. Summary output counts approved, matched, and stale exceptions.
+
+Founder approval recorded in `HISTORY-EXCEPTION-0439.md`, extended to this
+repository on 2026-12-06, covers only object
+`6fa7710cd94cfb992a2f63360a58d238878022aa` and category
+`collaborator first name`. An entry passes only that exact object, kind, and
+category. Every other privacy finding and every known-revoked credential still
+blocks. Malformed or duplicate entries fail; unused exceptions fail even during
+local field preparation. The zero-finding policy continues to reject all findings.
+
 ## Updating the reviewed bundle manifest
 
 `privacy/reviewed-package-bundles.json` is a compact review checkpoint, not an
