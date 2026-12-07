@@ -165,6 +165,39 @@ for (const failure of ["digest", "bytes", "expired", "future", "wrong mode", "mi
   });
 }
 
+for (const field of ["note", "to"]) {
+  test(`a rehashed approval cannot send a ${field === "note" ? "credential-bearing note" : "note to another recipient"}`, async t => {
+    const { deps, calls, lines } = fixture({ temp: scratch(t) });
+    const prepared = await runSupportSend({ prepare: true, reply_to: reply, note: "Please help with the checkup." }, deps);
+    assert.equal(prepared.status, "prepared");
+    const envelope = JSON.parse(readFileSync(prepared.path, "utf8"));
+    const payload = JSON.parse(envelope.payload_json);
+    payload[field] = field === "note" ? ["api", "key"].join("_") + "=" + ["fixture", "value"].join("-")
+      : "other@example.invalid";
+    envelope.payload_json = JSON.stringify(payload);
+    const bytes = JSON.stringify(envelope);
+    writeFileSync(prepared.path, bytes);
+    const expectSha = createHash("sha256").update(bytes).digest("hex");
+    let approvalClockReads = 0;
+    deps.now = () => { approvalClockReads++; return envelope.prepared_at; };
+    deps.ask = () => assert.fail("approval must not prompt");
+    const result = await runSupportSend({ approvedPreview: prepared.path, expectSha }, deps);
+    assert.equal(result.status, "changed");
+    assert.equal(approvalClockReads, 1, "the rehashed snapshot reached approval validation");
+    assert.match(lines.at(-1), /^The note changed\./);
+    assert.equal(calls.length, 0);
+    assert.equal(existsSync(prepared.path + ".consumed"), false);
+    assert.equal(readFileSync(prepared.path, "utf8"), bytes);
+
+    const green = fixture({ temp: scratch(t) });
+    const safe = await runSupportSend({ prepare: true, reply_to: reply, note: "Please help with the checkup." }, green.deps);
+    assert.equal(safe.status, "prepared");
+    assert.match(safe.review, /^To: help@financialbrain\.ai$/mu);
+    assert.equal((await runSupportSend(approval(safe), green.deps)).status, "sent");
+    assert.equal(green.calls.length, 1, "the untampered reviewed note reaches the injected transport");
+  });
+}
+
 test("mapper uses canonical metadata and no poison reaches review, POST, draft or output", async (t) => {
   const root = scratch(t);
   const poison = [
