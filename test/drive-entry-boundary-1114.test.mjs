@@ -202,12 +202,13 @@ test('R6 fault sweep census covers every direct entry await and throw',()=>{
   const expected=[
     ['failure-checkpoint','catch (error) { throw Object.assign(error, { checkpointFailure:true }); }'],
     ['provisional-scope','try { scope = await drive.changeScope(getToken, file, { ...policy, metadata }); }'],
-    ['metadata','file = await drive.getFileMetadata(getToken, id);'],
+    ['metadata','file = await drive.getFileMetadata(getToken, id, opts);'],
     ['metadata-validation','throw new Error("Drive current file metadata is incomplete or mismatched");'],
-    ['scope','const scope = await drive.changeScope(getToken, file, { ...policy, metadata });'],
+    ['scope','const scope = await drive.changeScope(getToken, file, { ...policy, metadata, opts });'],
+    ['first-load folder scope',"throw Object.assign(new Error('A Drive first-load folder scope could not be proved.'), {"],
     ['owner-removal','if (await isOwnerRemoved(uid)) {'],
     ['prepare','const outcome = await processFile({ ...file, scope_root_ids: scope.rootIds }, folder, tally => {'],
-    ['ownership/checkpoint',"if (error.checkpointFailure || error.code === 'source_ingest_lock_lost') throw error;"],
+    ['ownership/checkpoint/deadline',"firstLoad && (error.reason === 'requestDeadline' || now() >= deadlineAt)) throw error;"],
     ['global controls','if (!permanent && runWideFailure(error, recovery)) throw error;'],
     ['decision-inventory','const checked = await reconcileDriveRemovalDecisions({state,sourceName,policyFingerprint,readStoredFamilies,save,'],
     ['decision-global','if (runWideFailure(error, false)) throw error;'],
@@ -215,7 +216,7 @@ test('R6 fault sweep census covers every direct entry await and throw',()=>{
     ['cached-proof-read','? await readCurrentParts({base,adminKey,source:sourceName,proof:saved,request,assertOwned}) : null;'],
     ['cached-family-read','const familyVerified = await checkSingleFamily(file, version, [uid]);'],
     // The existing prepare fault and global controls reach this redaction/rethrow.
-    ['prepare','try { prepared = await drive.toEnvelope(getToken, file, { sourceName, pathOf: () => folder, ocr }); }'],
+    ['prepare','try { prepared = await drive.toEnvelope(getToken, file, { sourceName, pathOf: () => folder, ocr }, opts); }'],
     ['prepare-error-redaction','throw error;'],
     ['missing-outcome','if (!prepared) throw new Error("Drive produced no document outcome");'],
     ['batch-next/end','for await (const group of batchStream([file], async () => ({ envelopes: parts,'],
@@ -230,7 +231,7 @@ test('R6 fault sweep census covers every direct entry await and throw',()=>{
     ['family-json','const body = await response.json();'],
   ];
   assert.deepEqual(actual,expected.map(([,line])=>line));
-  assert.equal(actual.length,27);
+  assert.equal(actual.length,28);
 });
 
 test('R6 metadata gap: a new failed identity explicitly records unavailable source version',async()=>{

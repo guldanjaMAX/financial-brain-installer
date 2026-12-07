@@ -72,6 +72,36 @@ export async function enrollRefreshSources(env, inputs, guards, reconnects = [],
   }
 }
 
+/** Adopt a reviewed Drive scope and its additive cursor under one source fence. */
+export async function expandDriveRefreshScope(env, row, {previous,scope,binding,cursor}) {
+  if (row.source !== 'drive' || row.kind !== 'drive' || !exactText(cursor,65536)) throw closed('configuration');
+  const lease = crypto.randomUUID();
+  const generation = row.generation + 1;
+  try {
+    await save(env,[
+      guard(`EXISTS(SELECT 1 FROM refresh_sources WHERE source='drive' AND binding=? AND cursor=? AND generation=?
+        AND mode=? AND expires_at<=${clock}) AND EXISTS(SELECT 1 FROM sources WHERE name='drive' AND kind='drive' AND scope=?)
+        AND EXISTS(SELECT 1 FROM drive_source_accounts a JOIN google_cloud_connections c
+          ON c.tenant_id='primary' AND c.drive_account_id=a.account_id AND c.grant_generation=a.grant_generation
+          WHERE a.source='drive' AND a.account_id=? AND c.token_sealed IS NOT NULL)`,
+        [row.binding,row.cursor,row.generation,row.mode,previous,JSON.parse(binding).account_id]),
+      prepare(`UPDATE refresh_sources SET generation=?,lease_id=?,lease_actor=mode,expires_at=${clock}+?
+        WHERE source='drive'`).bind(generation,lease,REFRESH_LEASE_MS),
+      prepare("INSERT INTO refresh_commit_guard VALUES('drive',?,?)").bind(generation,lease),
+      prepare("UPDATE sources SET scope=?,status='indexing',stale_reason='DRIVE_CHECKPOINT_PENDING' WHERE name='drive'").bind(scope),
+      prepare("DELETE FROM refresh_commit_guard WHERE source='drive'"),
+      prepare("DELETE FROM refresh_progress WHERE source='drive'"),
+      prepare(`UPDATE refresh_sources SET binding=?,cursor=?,lease_id=NULL,lease_actor=NULL,expires_at=0,
+        attempts=0,next_attempt_at=0,next_cloud_at=0,outcome='partial' WHERE source='drive'`).bind(binding,cursor),
+    ]);
+  } catch (error) {
+    if (error.code === 'fenced') return false;
+    throw error;
+  }
+  const saved = await sourceState(env,'drive');
+  return saved?.generation === generation && saved.binding === binding && saved.cursor === cursor;
+}
+
 export async function acquireRun(env) {
   const id=crypto.randomUUID();
   try {

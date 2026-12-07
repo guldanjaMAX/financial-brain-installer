@@ -114,8 +114,9 @@ prevent a current check. This local checkpoint policy needs no schema change.
    ```
 
    With a valid saved token, it consumes that exact feed. With genuinely absent
-   state, it only seeds a token and reports historical coverage incomplete;
-   nothing before that token is claimed recovered. The owner must provide one
+   state, it captures a token and starts a bounded load of the visible files in
+   the approved folders. The status shows how far that walk has reached.
+   The owner must provide one
    reviewed added/modified file under a configured root to prove an actual write.
    A removal/trashed/out-of-root event creates an owner decision and retains the
    indexed document. Never use `--full-walk-review`, `--apply-removals`, or

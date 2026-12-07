@@ -41,6 +41,7 @@ function fixture(t) {
     `drive:${f.id}`,'accepted-prior'])),skipped:{},credential_scanner_fingerprint:credentialScannerFingerprint(true),
     drive_pending_removals:Object.fromEntries(Array.from({length:21},(_,i)=>[`drive:unheld-${i}`,{id:`unheld-${i}`,
       reason:i<9?'trashed':i<18?'removed_or_access_lost':'folder_change_needs_descendant_review'}]))};
+  state.drive_first_load=[{id:'reviewed',shallow:false}]; // Exercise the separate repair after initial coverage.
   const calls=[],sent=[],receipts=[],snapshots=[],output=[];
   const byId=new Map([folder('reviewed'),...files].map(f=>[f.id,f]));
   const opts={attempts:1,fetchImpl:async input=>{

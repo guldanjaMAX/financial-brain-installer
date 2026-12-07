@@ -1059,9 +1059,12 @@ Flags: `--dry-run`, `--source <name>`, `--limit <n>`, `--reset`, Drive-only
 separate `--apply-removals <fingerprint>` command. Keep the additional
 `--approve-removals <fingerprint>` argument when the printed command includes it.
 
-Drive defaults to `operations/drive-incremental.mjs`: no saved token means seed
-only, preserving every indexed document. Each subsequent run admits at most 100
-events, in pages of 50, with a 60-second budget checked between files. Existing
+Drive defaults to `operations/drive-incremental.mjs`. It captures the starting
+change token before enumerating an approved folder for the first time. Each
+folder walk saves its page and offset. Exact stored identities keep their
+accepted text, and owner removals are honored. The first load uses the same
+bounded windows as the change feed, up to 100 entries and a 60-second work
+budget per window. Existing
 request, extraction and D1 batch limits still apply. A page snapshot and offset
 make a mid-page failure resumable. `--limit` can lower the event bound to 1-100.
 `--reset` retries up to ten held identities with a durable rotation cursor saved

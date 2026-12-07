@@ -1,3 +1,4 @@
+import { driveFirstLoadStatus } from './drive-refresh.js';
 import { validSourceProgress } from './source-progress-policy.js';
 import {startDriveHistory,promoteDriveHistory,driveHistoryProgress} from './google-drive-history-load.js';
 import { startGmailHistory, promoteGmailHistory, historyLoadProgress } from './google-history-load.js';
@@ -33,7 +34,8 @@ export async function handleRefreshControl(env,request) {
     // laptop bridges, never provider credentials or a live lease capability.
     let progress; try { progress=JSON.parse(row.progress_receipt); } catch {}
     const history = ['gmail-history-v1','drive-history-v1'].includes(row.cursor_format);
-    return respond({...(validSourceProgress(progress)?{progress}:{}),code:'verified',source:row.source,kind:row.kind,mode:row.mode,generation:row.generation,
+    let firstLoad; try { if(row.kind==='drive')firstLoad=driveFirstLoadStatus(row.cursor); } catch {}
+    return respond({...(validSourceProgress(progress)?{progress}:{}),...(firstLoad?{first_load:firstLoad}:{}),code:'verified',source:row.source,kind:row.kind,mode:row.mode,generation:row.generation,
       cursor:row.cursor,cursorFormat:row.cursor_format,bridgeVersion:row.bridge_version,
       leased:row.lease_id!==null && (!history || row.expires_at>row.progress_now),binding:row.binding,retryAt:row.next_attempt_at});
   } catch {return respond({code:'unavailable'},503);}

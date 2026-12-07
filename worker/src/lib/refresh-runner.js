@@ -173,6 +173,10 @@ async function runDocumentCloudRefresh(env,{adapters,...options}) {
   const result=receipt('complete',{sources:0});
   try {
     lease=await acquireRun(scoped);if(!lease) return receipt('busy');
+    if(env.GOOGLE_CLOUD_SOURCES) {
+      const {reconcileApprovedDriveRoots}=await import('./google-cloud-enroll.js');
+      await reconcileApprovedDriveRoots(scoped);
+    }
     // Filter provider switches, cooldowns and active leases before allocating slots.
     const kinds = Object.keys(adapters).filter(kind => kind !== 'plaid' && adapters[kind] &&
       (kind === 'microsoft' ? env.CLOUD_MICROSOFT_ENABLED === '1' : env.CLOUD_GOOGLE_ENABLED === '1'));

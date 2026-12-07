@@ -49,12 +49,15 @@ export async function driveRefreshBinding(env,source,rawScope,identity) {
 }
 function cursorOf(raw) {
   let s;try{s=JSON.parse(raw);}catch{fail();}
-  const keys=s && Object.keys(s).sort().join(',');
+  const keys=s && Object.keys(s).filter(key=>key!=='firstLoad').sort().join(',');
   if(!s || !['feed,folders,phase,position,v,window','feed,folders,phase,position,review,v,window',
     'feed,folders,phase,position,review,v,window,work'].includes(keys) || s.v!==1 ||
     !['start','walk','delta'].includes(s.phase) || !Number.isSafeInteger(s.position) || s.position<0 ||
     !Array.isArray(s.folders) || s.folders.length>256 ||
-    s.folders.some(f=>!f || Object.keys(f).sort().join(',')!=='id,page' || !idOK(f.id) || f.page!==null && !tokenOK(f.page)) ||
+    s.folders.some(f=>!f || Object.keys(f).sort().join(',')!==(s.firstLoad?'id,page,root':'id,page') || !idOK(f.id) ||
+      f.page!==null && !tokenOK(f.page) || s.firstLoad && !idOK(f.root)) ||
+    Object.hasOwn(s,'firstLoad') && (!Number.isSafeInteger(s.firstLoad) || s.firstLoad<1 || s.firstLoad>100 || s.phase==='start') ||
+    s.firstLoad && new Set(s.folders.map(f=>f.root)).size>s.firstLoad ||
     s.phase==='start' && (s.feed!==null || s.folders.length || s.position!==0) ||
     s.phase!=='start' && !tokenOK(s.feed) || s.phase==='walk' && !s.folders.length || s.phase==='delta' && s.folders.length ||
     s.review!==undefined && (s.phase!=='delta' || !['pending','gap'].includes(s.review)) ||
@@ -64,6 +67,25 @@ function cursorOf(raw) {
     !Number.isSafeInteger(w.startedAt) || w.startedAt<0 || typeof w.baseline!=='boolean' || typeof w.complete!=='boolean' ||
     ['seen','added','updated','unchanged'].some(k=>!Number.isSafeInteger(w[k]) || w[k]<0)))fail();
   return s;
+}
+export function addedDriveRootsCursor(raw, previous, next) {
+  const prior = parseDriveScope(previous), approved = parseDriveScope(next);
+  const added = approved.roots.filter(id=>!prior.roots.includes(id));
+  if(!added.length || prior.roots.some(id=>!approved.roots.includes(id)) ||
+    JSON.stringify([...new Set(prior.excluded)].sort())!==JSON.stringify([...new Set(approved.excluded)].sort()))return null;
+  const s=cursorOf(raw);
+  if(s.phase==='start')return raw;
+  // Finish any retained folder reconciliation before changing its authority.
+  if(s.phase!=='delta' || s.review || s.work)return null;
+  return encode({...s,phase:'walk',folders:added.map(id=>({id,page:null,root:id})),firstLoad:added.length,
+    window:s.window?.complete ? null : s.window});
+}
+export function driveFirstLoadStatus(raw) {
+  const s=cursorOf(raw);
+  if(!s.firstLoad)return null;
+  const done=s.firstLoad-new Set(s.folders.map(f=>f.root)).size;
+  const counts=s.window?.baseline ? ` (${s.window.seen} files checked)` : '';
+  return `Drive first load ${done} of ${s.firstLoad} approved folder selections checked${counts}.`;
 }
 /** The Worker selects the next durably queued folder job and certifies coverage.
  * The laptop predicts the feed, baseline walk and position and checks the codec. */
@@ -86,7 +108,7 @@ function acceptedProof(read,scope,id) {
 // Worker validates it again; no SQL, source identity, or arbitrary cursor is
 // accepted from the laptop. Owners already hold ordinary ingest authority.
 function transition(raw,p,scope) {
-  if(!p || p.from!==raw || Object.keys(p).some(k=>!['from','kind','token','page','read'].includes(k)))fail();
+  if(!p || p.from!==raw || Object.keys(p).some(k=>!['from','kind','token','page','read','keep'].includes(k)))fail();
   const s=cursorOf(raw);let id=null,read=null,complete=false,folderEvent=null;
   const work=s.work;
   let fileReview=null;
@@ -107,8 +129,10 @@ function transition(raw,p,scope) {
       if(!idOK(entry?.id) || !Array.isArray(entry.parents) || !entry.parents.includes(current.id) || entry.trashed!==false)fail();
       if(!scope.excluded.includes(entry.id)) {
         if(entry.mimeType===FOLDER) {
-          if(s.folders.some(f=>f.id===entry.id) || scope.roots.includes(entry.id))fail();
-          s.folders.push({id:entry.id,page:null});
+          if(!s.firstLoad || !scope.roots.includes(entry.id)) {
+            if(s.folders.some(f=>f.id===entry.id) || scope.roots.includes(entry.id))fail();
+            s.folders.push({id:entry.id,page:null,...(s.firstLoad?{root:current.root}:{})});
+          }
         } else {id=entry.id;read=p.read;}
       }
     }
@@ -137,16 +161,19 @@ function transition(raw,p,scope) {
     }
     s.feed=page.nextCursor;complete=page.complete!==false && !folderEvent && !fileReview;
   }
-  if(id) {
+  const additive=p.kind==='walk' && Boolean(s.firstLoad);
+  if(Object.hasOwn(p,'keep') && (!additive || !id || p.keep!==true || read!==undefined))fail();
+  if(complete)delete s.firstLoad;
+  if(id && !p.keep) {
     if(read?.outcome==='ok')acceptedProof(read,scope,id);
     else if(!['not_read','out_of_scope'].includes(read?.outcome) || read.fileId!==id ||
       read.outcome==='not_read' && !['source_unavailable','file_unavailable','permission_denied','trashed','folder_metadata',
       'shortcut_not_followed','unsupported_type','download_limit','binary_content','extraction_incomplete','extraction_failed',
       'scanned_pdf','extracted_text_limit','no_readable_text'].includes(read.reason))fail();
   }
-  return {state:s,id,read,complete,folderEvent,fileReview,work};
+  return {state:s,id,read,complete,folderEvent,fileReview,work,additive};
 }
-export function createDriveProducer({source,scope,readToken,now=Date.now,grantGeneration}) {
+export function createDriveProducer({source,scope,readToken,hasStored,now=Date.now,grantGeneration}) {
   return {origins:[ORIGIN],async nextProposal({cursor,budget,context}) {
     const s=cursorOf(cursor);
     const {work}=s;
@@ -172,7 +199,10 @@ export function createDriveProducer({source,scope,readToken,now=Date.now,grantGe
       const f=s.folders[0];p.page=await drive.listFolder({folderId:f.id,pageToken:f.page},deps);
       if(p.page.code)fail();
       const e=p.page.entry;
-      if(e && e.mimeType!==FOLDER && !scope.excluded.includes(e.id))p.read=await drive.readFile(e.id,{approvedFolderIds:scope.roots,excludedFileIds:scope.excluded,sourceName:source},deps);
+      if(e && e.mimeType!==FOLDER && !scope.excluded.includes(e.id)) {
+        if(s.firstLoad && await hasStored?.(e.id))p.keep=true;
+        else p.read=await drive.readFile(e.id,{approvedFolderIds:scope.roots,excludedFileIds:scope.excluded,sourceName:source},deps);
+      }
     } else {
       p.page=await drive.listChanges({cursor:s.feed,approvedFolderIds:scope.roots,excludedFileIds:scope.excluded,pageSize:1,maxPages:1,
         accountForItems:true,deferScopedFailures:!!s.review},deps);
@@ -206,6 +236,16 @@ export async function driveRefreshFactory(row,env,{readToken,now=Date.now}={}) {
   const scope=parseDriveScope(saved.scope),binding=await driveRefreshBinding(env,row.source,saved.scope,identity);
   if(row.binding!==binding || row.cursor_format!==DRIVE_CURSOR_FORMAT || row.bridge_version!==DRIVE_CURSOR_FORMAT)fail();
   const folderQueue=driveFolderWork(env,{source:row.source,binding},identity.grant_generation);
+  async function storedFamily(id) {
+    const uid=row.source+':'+id;
+    return env.DB.prepare(`SELECT
+      (SELECT doc_uid FROM document_family_index WHERE family_doc_uid=?1 AND live=1 AND doc_uid<>?1 ORDER BY doc_uid LIMIT 1) AS member,
+      (SELECT doc_uid FROM documents WHERE doc_uid>=?2 AND doc_uid<?3 ORDER BY doc_uid LIMIT 1) AS part,
+      (SELECT meta FROM documents WHERE doc_uid=?1) AS meta,
+      EXISTS(SELECT 1 FROM owner_removals WHERE family_uid=?1 AND restored_at IS NULL) AS removed`)
+      .bind(uid,uid+'#part',uid+'#paru').first();
+  }
+  const keepFamily = family => Boolean(family?.member || family?.part || family?.meta != null || family?.removed);
   async function authorized(budget) {
     const before=await env.DB.prepare("SELECT token_sealed,state_hash,drive_account_id,grant_generation FROM google_cloud_connections WHERE tenant_id='primary'").first();
     if(!before?.token_sealed || before.drive_account_id!==identity.account_id || before.grant_generation!==identity.grant_generation)fail();
@@ -274,6 +314,8 @@ export async function driveRefreshFactory(row,env,{readToken,now=Date.now}={}) {
         THEN ?1 ELSE json_extract('{}','refresh-fence') END,'drive','pending','1970-01-01')
       ON CONFLICT(name) DO NOTHING`).bind(row.source,uid));
     if(removed)return {};
+    if(plan.additive && keepFamily(await storedFamily(fileId)))return {kept:true};
+    if(p.keep)fail();
     if(work && (!plan.id || plan.read.preserveExisting)) {
       const retained=await env.DB.prepare(`SELECT 1 FROM document_family_index
         WHERE family_doc_uid=? AND live=1 LIMIT 1`).bind(uid).first();
@@ -364,10 +406,11 @@ export async function driveRefreshFactory(row,env,{readToken,now=Date.now}={}) {
           ON CONFLICT(source,item_id) DO UPDATE SET state='blocked',obligation=excluded.obligation`).bind(row.source,plan.folderEvent.fileId));
       }
     }
-    const {built,envelope,issue,obligation}=await prepareFile(plan,p,guards);
+    const {built,envelope,issue,obligation,kept}=await prepareFile(plan,p,guards);
     const itemId=work?.kind==='file'?work.id:plan.id;
-    if(itemId)guards.push(googleContentObligation(row.source,itemId,obligation??
+    if(itemId && !kept)guards.push(googleContentObligation(row.source,itemId,obligation??
       (issue==='outside_approved_folders'||issue==='family_review'?'DRIVE_CLOUD_RECONCILE_PENDING':issue?'DRIVE_CLOUD_CURRENT_STATE_PENDING':null)));
+    if(kept) {window.seen++;window.unchanged++;}
     if(built) {
       window.seen++;
       if(built.action==='unchanged')window.unchanged++;
@@ -424,7 +467,8 @@ export async function driveRefreshFactory(row,env,{readToken,now=Date.now}={}) {
     proposalContext:{driveGrantGeneration:identity.grant_generation,driveScope:scope},
     async next(args) {
       const auth=await authorized(args.budget);
-      const producer=createDriveProducer({source:row.source,scope,readToken:()=>auth.token,now,grantGeneration:identity.grant_generation});
+      const producer=createDriveProducer({source:row.source,scope,readToken:()=>auth.token,now,grantGeneration:identity.grant_generation,
+        hasStored:async id=>keepFamily(await storedFamily(id))});
       const result=await producer.nextProposal(args);
       return build(result.proposal,{cursor:args.cursor},auth);
     },

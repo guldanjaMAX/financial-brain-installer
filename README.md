@@ -1245,9 +1245,11 @@ claiming the original enumeration as the removal count.
   is split into its individual messages, each keeping its own subject, sender
   and date. (Before this version half that sentence was false — there was no
   `.mbox` reader and the archive was silently skipped.)
-- **Google Drive defaults to bounded additions and updates.** With no saved
-  change token, its first run seeds one and retains the existing index. Later
-  manual runs read the change feed in bounded windows for up to 30 minutes.
+- **Google Drive loads already-present files from approved folders.** Setup
+  starts with up to three files. The daily refresh resumes the first load from
+  its saved page, including when another folder is approved later. Indexed
+  files keep their existing copies during this walk. Manual runs read the
+  change feed in bounded windows for up to 30 minutes.
   Use `--max-minutes N` to lower the cap. The next run resumes from the saved
   checkpoint. Removal signals become owner decisions and cannot pause
   additions. `brain ingest <manifest> --from drive
@@ -1263,7 +1265,7 @@ claiming the original enumeration as the removal count.
   descendants receive their own checks. The daily refresh repeats the answer
   check after repair; interrupted repairs resume. Provider-only previews report
   unsupported files as set aside, without claiming stored removals. General
-  historical backfill, changed-folder descendants, and the new runner's live lifecycle
+  live coverage of first loads, changed-folder descendants, and the new runner's lifecycle
   remain field gates. The paired schema-65 writer retains interrupted and
   superseded revisions; an invalid saved checkpoint stops for recovery. See the
   [backup-first apply procedure](docs/drive-incremental-recovery.md). Use `--full-walk-review --dry-run` only for an explicitly reviewed

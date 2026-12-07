@@ -4,7 +4,8 @@ import { createHash } from 'node:crypto';
 import { validDriveChangeId } from '../connectors/google-drive.mjs';
 import { driveFailureDetail, driveFileAttentionPresentation, providerSetAsideOwnerCopy, providerWithheldReason } from '../worker/src/lib/source-receipt.js';
 import { readCurrentIngestParts, revalidateIngestProgress } from './ingest-part-proof.mjs';
-import { reconcileDriveRemovalDecisions, runDriveRepair, driveRepairPending, pendingDriveDecisionChecks } from './drive-repair.mjs';
+import { reconcileDriveRemovalDecisions, runDriveRepair, driveRepairPending, pendingDriveDecisionChecks,
+  syncDriveFirstLoad, driveFirstLoadProgress, runDriveFirstLoad } from './drive-repair.mjs';
 import { removalKept, removalObservation, settleWaitingRemovals } from './removal-review-policy.mjs';
 export const DRIVE_CHANGE_LIMITS = Object.freeze({ pageSize: 50, maxPages: 2, maxFiles: 100, timeBudgetMs: 60_000 });
 const ROOT_VERIFICATION_BUDGET_MS = 120_000;
@@ -114,6 +115,12 @@ function setAsideReason(failure) {
 
 const hasRetainedDriveCopy = (state, uid) => Boolean(state.done?.[uid] || state.drive_accepted_parts?.[uid] || state.drive_restore_pending?.[uid]);
 const retainedSetAsideGap = (state, uid, failure) => Boolean(setAsideReason(failure) && hasRetainedDriveCopy(state, uid));
+const firstLoadPending = state => {
+  const progress = driveFirstLoadProgress(state);
+  return Boolean(progress && progress.complete < progress.total);
+};
+const firstLoadMessage = progress => progress &&
+  `Drive first load ${progress.complete} of ${progress.total} approved folder selections checked (${progress.checked} entries checked).`;
 
 function driveReceiptMetrics(state) {
   const withheld_reasons = {};
@@ -153,6 +160,7 @@ export function driveIncrementalStatus(state = {}) {
     last_successful_change_token_at: state.drive_change_token_at || null,
     change_feed_position: state.drive_change_feed_position || null,
     last_run: state.drive_incremental_last_run || null,
+    first_load: driveFirstLoadProgress(state),
     pending_removals: decisions.filter(decision => decision?.reason !== 'legacy_owner_review' && !removalKept(decision)).length,
     retained_removals: decisions.filter(removalKept).length,
     retained_old_reviews: retainedReviews,
@@ -163,8 +171,8 @@ export function driveIncrementalStatus(state = {}) {
     page_pending: Boolean(state.drive_change_page),
     recovery_pending: Object.keys(state.drive_restore_pending || {}).length,
     failure_detail: driveFailureDetail(state, {feedCaughtUp:state.drive_incremental_last_run?.feed_caught_up,
-      blocked:Boolean(state.drive_incremental_last_run?.progress_checked !== true || state.drive_change_page || state.drive_removal_recheck_error || driveRepairPending(state))}),
-    history_backfill_complete: false,
+      blocked:Boolean(state.drive_incremental_last_run?.progress_checked !== true || state.drive_change_page || state.drive_removal_recheck_error || driveRepairPending(state) || firstLoadPending(state))}),
+    history_backfill_complete: Boolean(driveFirstLoadProgress(state) && !firstLoadPending(state)),
   };
 }
 
@@ -188,7 +196,9 @@ export function renderDriveIncrementalStatus(state, display = String) {
   ]).size;
   return [
     "Drive: incremental, add/update only",
-    ...(status.last_run?.complete && !status.error
+    ...(status.first_load ? [firstLoadMessage(status.first_load)] : []),
+    ...(status.last_run?.first_load_error ? [display(status.last_run.first_load_error)] : []),
+    ...(status.last_run?.complete && !status.error && !firstLoadPending(state)
       ? [`Drive is up to date${status.pending_removals ? `, ${status.pending_removals} decisions waiting` : ""}.`]
       : []),
     `Last successful change-token time: ${status.last_successful_change_token_at || "never"}`,
@@ -217,7 +227,7 @@ export function renderDriveIncrementalStatus(state, display = String) {
     ...(state.drive_removal_recheck_error ? [state.drive_removal_recheck_error] : []),
     ...(!status.error && status.last_run?.cause?.stage === "approved_root" ? [ROOT_VERIFICATION_TIMEOUT] : []),
     ...status.skipped_items.map((failure) => `  ${display(failure.name || failure.id)} [${display(failure.id)}]: ${display(failure.reason)} [${display(failure.code || 'file_failed')}; ${display(setAsideReason(failure) ? 'set aside' : failure.retry_class || (failure.retryable === false ? 'owner_recovery' : 'retry'))}${failure.version ? `; version ${display(failure.version)}` : '; version unavailable'}]${failure.prior_skip ? `; prior skip: ${display(failure.prior_skip.reason)} [${display(failure.prior_skip.code)}]` : ''}`),
-    "Existing indexed documents are retained. Historical backfill and semantic-index completion are not proven by this check.",
+    ...(status.history_backfill_complete ? [] : ["Historical backfill and semantic-index completion are not proven by this check."]),
   ].join("\n");
 }
 
@@ -228,7 +238,7 @@ export async function runDriveIncremental({
   validateProgress = async () => true,
   // "Clean my Brain": true when the owner removed this file from the Brain.
   isOwnerRemoved = async () => false,
-  readStoredFamilies, readStoredPage,
+  readStoredFamilies, readStoredPage, firstLoadInventory,
 }) {
   if (!Number.isInteger(bootstrapLimit) || bootstrapLimit < 0 || bootstrapLimit > 3) throw new TypeError("Setup Drive sample must be bounded by three");
   const budget = { ...DRIVE_CHANGE_LIMITS, ...limits };
@@ -308,14 +318,15 @@ export async function runDriveIncremental({
   // This is the ONE entry boundary, shared by saved-page work and fair
   // retries. Every delegated step and synchronous decision lives inside it.
   // Feed settlement follows only a successful result or a durable visible gap.
-  const process = async (change, { recovery = false, repair = false, page, index } = {}) => {
+  const process = async (change, { recovery = false, repair = false, firstLoad = false, deadlineAt, page, index } = {}) => {
     const id = change.fileId, uid = `${sourceName}:${id}`;
     let file = change.file, version, folder = '', metadataRead = false, written = false;
+    const opts = firstLoad ? {deadlineAt,now} : undefined;
     result.scanned++;
     if (!recovery) changesScanned++;
     try {
       // Replayed item work invalidates any earlier post-write scope proof.
-      if (state.drive_change_page?.root_verification) {
+      if (!firstLoad && state.drive_change_page?.root_verification) {
         delete state.drive_change_page.root_verification;
         save();
       }
@@ -328,13 +339,15 @@ export async function runDriveIncremental({
         return;
       }
       if (change.removed === true || file?.trashed === true) {
-        pending(id, change.removed ? "removed_or_access_lost" : "trashed", file?.name);
-        delete state.drive_failures[uid];
+        if (!firstLoad) {
+          pending(id, change.removed ? "removed_or_access_lost" : "trashed", file?.name);
+          delete state.drive_failures[uid];
+        }
         return;
       }
       // A page snapshot can cheaply exclude an unseen file, but never admit
       // content or make a decision about a retained copy.
-      if (!hasRetainedCopy(uid) && Array.isArray(file?.parents) && file.parents.every(validDriveChangeId)) {
+      if (!firstLoad && !hasRetainedCopy(uid) && Array.isArray(file?.parents) && file.parents.every(validDriveChangeId)) {
         let scope;
         try { scope = await drive.changeScope(getToken, file, { ...policy, metadata }); }
         catch { /* Let the current metadata path determine the durable outcome. */ }
@@ -344,36 +357,51 @@ export async function runDriveIncremental({
         }
       }
       // Admission and retained-copy decisions still use current file metadata.
-      file = await drive.getFileMetadata(getToken, id);
+      file = await drive.getFileMetadata(getToken, id, opts);
       metadataRead = true;
       if (file?.id !== id || (file.trashed !== true &&
           file.parents != null && !Array.isArray(file.parents))) {
         throw new Error("Drive current file metadata is incomplete or mismatched");
       }
-      if (file.trashed === true) { pending(id, "trashed", file.name); delete state.drive_failures[uid]; return; }
-      const scope = await drive.changeScope(getToken, file, { ...policy, metadata });
+      if (file.trashed === true) {
+        if (!firstLoad) { pending(id, "trashed", file.name); delete state.drive_failures[uid]; }
+        return;
+      }
+      const scope = await drive.changeScope(getToken, file, { ...policy, metadata, opts });
       if (scope.unresolved) {
+        if (firstLoad && file.mimeType === drive.FOLDER_MIME) {
+          throw Object.assign(new Error('A Drive first-load folder scope could not be proved.'), {
+            driveRunWide:true, driveFailure:{code:'first_load_folder_scope',reason:scope.unresolved.reason},
+          });
+        }
         failure(file, scope.unresolved.reason, scope.unresolved.code, false,
           { version: drive.driveVersion(file, '') });
         result.skipped++;
         return;
       }
       if (!scope.inScope) {
-        settleOutsideScope(id, uid, file);
+        if (!firstLoad) settleOutsideScope(id, uid, file);
         return;
       }
       const priorDecision = state.drive_pending_removals[uid];
-      if (priorDecision?.reason !== "replacement_family_needs_review") delete state.drive_pending_removals[uid];
+      if (!firstLoad && priorDecision?.reason !== "replacement_family_needs_review") delete state.drive_pending_removals[uid];
       if (file.mimeType === drive.FOLDER_MIME) {
         if (!repair) pending(id, "folder_change_needs_descendant_review", file.name);
-        return;
+        if (firstLoad && state.drive_failures[uid]?.code === 'first_load_folder_scope') {
+          delete state.drive_failures[uid];
+          delete state.skipped[uid];
+        }
+        return firstLoad ? {descend:true} : undefined;
       }
       if (scope.parentId !== undefined && file.parents.length > 1) {
         file = { ...file, parents: [scope.parentId], scope_parent_id: scope.parentId };
       }
       folder = drive.folderPathFor(file, scope.folders);
       const excluded = drive.exclusionReason(file, folder, policy);
-      if (excluded) { pending(id, "source_policy", file.name, repair); state.skipped[uid] = display(excluded); delete state.drive_failures[uid]; result.skipped++; return; }
+      if (excluded) {
+        if (!firstLoad) pending(id, "source_policy", file.name, repair);
+        state.skipped[uid] = display(excluded); delete state.drive_failures[uid]; result.skipped++; return;
+      }
       // The owner removed this file with Clean my Brain: a later edit does not
       // bring it back. Settled like a policy skip: not downloaded, not a retry,
       // not a removal decision (it is already gone), and the feed moves on.
@@ -386,7 +414,7 @@ export async function runDriveIncremental({
       const outcome = await processFile({ ...file, scope_root_ids: scope.rootIds }, folder, tally => {
         written = true;
         for (const key of ["created", "updated", "unchanged", "refused"]) result[key] += tally[key] || 0;
-      });
+      }, opts);
       if (outcome.familyReview) pending(id, "replacement_family_needs_review", file.name);
       else if (outcome.familyVerified && state.drive_pending_removals[uid]?.reason === 'replacement_family_needs_review') {
         delete state.drive_pending_removals[uid];
@@ -404,9 +432,10 @@ export async function runDriveIncremental({
       delete state.drive_restore_pending[uid];
       return { prepared: true };
     } catch (error) {
-      if (error.checkpointFailure || error.code === 'source_ingest_lock_lost') throw error;
+      if (error.checkpointFailure || error.code === 'source_ingest_lock_lost' ||
+          firstLoad && (error.reason === 'requestDeadline' || now() >= deadlineAt)) throw error;
       const permanent = drive.isPermanentFileFailure(error);
-      if (permanent) pending(id, "removed_or_access_lost", file?.name);
+      if (permanent && !firstLoad) pending(id, "removed_or_access_lost", file?.name);
       // A failure in version calculation must not defeat the failure recorder.
       // Accepted-version fallback is marked when current metadata is unavailable.
       try { if (metadataRead) version = drive.driveVersion(file, folder); } catch { /* prior accepted version remains evidence */ }
@@ -432,19 +461,33 @@ export async function runDriveIncremental({
     }
   };
   const canComplete = () => progressChecked && Object.keys(state.drive_restore_pending).length === 0 &&
-    !driveRepairPending(state) &&
+    !driveRepairPending(state) && !firstLoadPending(state) &&
     Object.entries(state.drive_failures).every(([uid,failure])=>setAsideReason(failure) && !retainedSetAsideGap(state,uid,failure)) &&
     Object.values(state.drive_pending_removals).every(decision => decision?.reason === 'legacy_owner_review');
   try {
     settleWaitingRemovals({decisions:state.drive_pending_removals,sourceName,now:now(),save});
+    const canWalk = typeof drive.listFolderPage === 'function' && typeof firstLoadInventory === 'function';
+    if (canWalk) syncDriveFirstLoad(state,policy,save);
+    const firstLoad = async (maxFiles, end) => {
+      if (!canWalk || !firstLoadPending(state)) return;
+      try {
+        await runDriveFirstLoad({drive,getToken,state,sourceName,policy,process,readStoredFamilies:firstLoadInventory,save,now,
+          deadlineAt:end,maxFiles,maxPages:budget.maxPages});
+      } catch (error) {
+        if (error.reason === 'requestDeadline' || now() >= end && ['AbortError','TimeoutError'].includes(error.name)) return;
+        if (error.checkpointFailure || error.code === 'source_ingest_lock_lost' || result.seeded) throw error;
+        result.first_load_error = display(error.message || 'Drive could not finish checking an approved folder.');
+      }
+    };
     if (!state.sync_token) {
-      // Deliberately seed only: no claim that the old corpus or missed history
-      // has been rebuilt. Never replace a saved token with a newer one here.
-      state.sync_token = await drive.startPageToken(getToken);
+      // Capture the feed before listing so changes during the walk replay.
+      state.sync_token = await drive.startPageToken(getToken, canWalk ? {deadlineAt:windowDeadline,now} : undefined);
       state.drive_change_token_at = timestamp();
       result.seeded = true;
       save();
-      if (bootstrapLimit) {
+      if (canWalk) {
+        await firstLoad(bootstrapLimit || Math.max(1,Math.floor(budget.maxFiles / 2)), windowDeadline);
+      } else if (bootstrapLimit) {
         // A Setup-only sample, never a mirror walk or removal baseline. The
         // token is saved BEFORE sampling, so edits during the sample replay.
         // Reuse current metadata, scope, exclusion, owner-removal and scanner
@@ -460,7 +503,26 @@ export async function runDriveIncremental({
       }
       return result;
     }
+    if (bootstrapLimit) return result;
     feedStarted = true;
+    if (canWalk && firstLoadPending(state) && withinBudget()) {
+      // A saved, covered page anchors this new work to the existing feed.
+      // An expired or malformed feed must still go through reviewed recovery.
+      const prior = state.drive_change_page;
+      if (!prior) {
+        if (requested.has(state.sync_token)) throw new Error("Drive repeated a change page token");
+        const observed = await drive.listChangePage(getToken,state.sync_token,{pageSize:budget.pageSize,deadlineAt:windowDeadline,now});
+        const page = {token:state.sync_token,...observed,offset:0};
+        if (!validChangeCheckpoint(page,state.sync_token)) throw new Error("Drive saved page checkpoint is invalid; preserve it for review");
+        state.drive_change_page = page;
+        save();
+      } else if (!validChangeCheckpoint(prior,state.sync_token)) {
+        throw new Error("Drive saved page checkpoint is invalid; preserve it for review");
+      }
+      const feedTurn = budget.maxFiles === 1 && state.drive_first_load_feed_turn === true;
+      if (budget.maxFiles === 1) { state.drive_first_load_feed_turn = !feedTurn; save(); }
+      if (!feedTurn) await firstLoad(Math.max(1,Math.floor(budget.maxFiles / 2)), Math.min(windowDeadline,started + budget.timeBudgetMs / 2));
+    }
     progressChecked = await validateProgress({deadlineAt:Math.min(deadlineAt, started + budget.timeBudgetMs / 3), maxEntries:100});
     await recheckDecisions();
     // A held-family repair can spend the entire time budget at any file limit.
@@ -490,6 +552,7 @@ export async function runDriveIncremental({
       // every later run. Ordinary runs also resolve old false family holds.
       const candidates = [...new Set([
         ...Object.keys(state.drive_failures).filter(uid => state.drive_failures[uid].id !== null &&
+          state.drive_failures[uid].code !== 'first_load_folder_scope' &&
           (retryFailures || state.drive_failures[uid].retryable === true || retryUnread(uid)) &&
           (retryFailures || !unreadEntry(state,uid) || unreadEntry(state,uid).status === "retrying" || retryUnread(uid))),
         ...Object.keys(state.drive_pending_removals).filter(uid =>
@@ -649,8 +712,9 @@ export async function runDriveIncremental({
     result.set_aside = Object.keys(state.drive_failures).length - failures.length;
     result.retryable_failures = Object.values(state.drive_failures).filter(failure => failure.retryable === true).length;
     result.recovery_pending = Object.keys(state.drive_restore_pending).length;
+    result.first_load = driveFirstLoadProgress(state);
     result.drive_feed_checked = !windowFailed && result.feed_caught_up === true && progressChecked &&
-      result.recovery_pending === 0 && !state.drive_change_page && !state.drive_removal_recheck_error && !driveRepairPending(state);
+      result.recovery_pending === 0 && !state.drive_change_page && !state.drive_removal_recheck_error && !driveRepairPending(state) && !firstLoadPending(state);
     const checking = typeof readStoredFamilies === 'function' ? pendingDriveDecisionChecks(state,sourceName) : new Set();
     const operationalGap = failures.some(([uid, failure]) => !isOwnerReviewFailure(state, uid, failure)) ||
       result.recovery_pending > 0 || checking.size > 0 && Boolean(state.drive_removal_recheck_error);
@@ -659,10 +723,9 @@ export async function runDriveIncremental({
     result.review_required = !operationalGap && hasOwnerDecision;
     // A terminal token can precede completion of the bounded D1 recheck.
     // Continue from the saved token and proof checkpoint without certifying it.
-    // Seeding itself still performs no history work. Existing unheld decisions
-    // keep the daily continuation eligible, so repair need not wait a day.
-    result.more_history = (feedStarted || result.seeded && checking.size > 0) && !windowFailed && !operationalGap &&
-      (!result.feed_caught_up || !progressChecked || driveRepairPending(state) || checking.size > 0);
+    result.more_history = (feedStarted || result.seeded && (checking.size > 0 || result.first_load)) &&
+      !windowFailed && !operationalGap && !result.first_load_error &&
+      (!result.feed_caught_up || !progressChecked || driveRepairPending(state) || firstLoadPending(state) || checking.size > 0);
     state.drive_incremental_last_run = { ...result, completed_at: timestamp() };
     save();
     onWindow?.(result, changesScanned);
@@ -678,7 +741,7 @@ export async function driveIncrementalCommand({
   maxMinutes = 30, bootstrapLimit = 0,
   isOwnerRemoved = async () => false,
   readDriveFamily = readDriveSingleFamily, readCurrentParts = readCurrentIngestParts, request = fetch,
-  readStoredFamilies, readStoredPage, rerunAnswerSelfcheck,
+  readStoredFamilies, readStoredPage, firstLoadInventory, rerunAnswerSelfcheck,
 }) {
   save = checkpointWriter(save);
   const started = now();
@@ -717,7 +780,7 @@ export async function driveIncrementalCommand({
     }
     return true;
   };
-  const processFile = async (file, folder, recordWritten) => {
+  const processFile = async (file, folder, recordWritten, opts) => {
     const uid = `${sourceName}:${file.id}`, version = drive.driveVersion(file, folder);
     const unreadVersion = unreadVersionFor(version);
     const force = flags.reset && !forcedUnread.has(uid);
@@ -749,7 +812,7 @@ export async function driveIncrementalCommand({
       }
     }
     let prepared;
-    try { prepared = await drive.toEnvelope(getToken, file, { sourceName, pathOf: () => folder, ocr }); }
+    try { prepared = await drive.toEnvelope(getToken, file, { sourceName, pathOf: () => folder, ocr }, opts); }
     catch (error) {
       // Unexpected extractor exceptions may contain source text or paths. Keep
       // typed provider/OCR/ownership failures intact for the shared boundary.
@@ -830,7 +893,7 @@ export async function driveIncrementalCommand({
     do {
       result = await runDriveIncremental({
         drive, getToken, state, save, sourceName, policy, policyFingerprint, processFile, now, deadlineAt, isOwnerRemoved, requested, bootstrapLimit, retryUnread,
-        readStoredFamilies, readStoredPage,
+        readStoredFamilies, readStoredPage, firstLoadInventory,
         onWindow: (window, changesScanned) => {
           for (const key of Object.keys(totals)) totals[key] += window[key];
           write(`Drive window ${++windowNumber}: ${window.pages} ${window.pages === 1 ? "page" : "pages"}, ${changesScanned} changes scanned, ${window.created} added, ${window.updated} updated`);
@@ -846,8 +909,8 @@ export async function driveIncrementalCommand({
         }),
         display, limits: { ...limits, ...(flags.limit ? { maxFiles: Number(flags.limit) } : {}) }, retryFailures: !!flags.reset,
       });
-      if (result.feed_caught_up && (driveRepairPending(state) || decisionCheckPending())) requested.clear();
-    } while (drain && !result.seeded && (!result.feed_caught_up || driveRepairPending(state) ||
+      if (result.feed_caught_up && (driveRepairPending(state) || firstLoadPending(state) || decisionCheckPending())) requested.clear();
+    } while (drain && !bootstrapLimit && !result.first_load_error && (!result.seeded || result.first_load) && (!result.feed_caught_up || driveRepairPending(state) || firstLoadPending(state) ||
       decisionCheckPending()) && now() < deadlineAt);
     windowsFinished = true;
     Object.assign(result, totals);
@@ -869,10 +932,12 @@ export async function driveIncrementalCommand({
       // The checkpoint receipt measures only accepted work. Publish the
       // saved set-aside tally when the provider check finishes.
       ...(checkpointPending ? { docs_refused: 0, docs_failed: 0 } : metrics.counters),
-      provider_check_complete: !checkpointPending && result.feed_caught_up === true,
+      provider_check_complete: !checkpointPending && !firstLoadPending(state) && result.feed_caught_up === true,
       ...(checkpointPending ? { checkpoint_pending: true } : {}),
       detail: [
-        result.complete ? `Drive is up to date; pending_owner_decisions=${result.pending_removals}; historical_backfill_unproven=1`
+        firstLoadMessage(result.first_load),
+        result.first_load_error,
+        result.complete ? `Drive is up to date; pending_owner_decisions=${result.pending_removals}; historical_backfill_unproven=${firstLoadPending(state) || !result.first_load ? 1 : 0}`
           : ready ? result.cause?.stage === "approved_root" ? ROOT_VERIFICATION_TIMEOUT
             : "Drive checkpoint saved; the bounded changes check will resume." : null,
         metrics.detail,
@@ -899,7 +964,7 @@ export async function driveIncrementalCommand({
       await receipt({ source: sourceName, kind: "drive", status: "error", lane: "incremental", started_at: startedAt,
         completed_at: new Date(now()).toISOString(), complete_sweep: false, walk_complete: false, provider_check_complete: false,
         files_seen: totals.scanned, docs_added: totals.created, docs_updated: totals.updated, docs_unchanged: totals.unchanged,
-        ...metrics.counters, detail: metrics.detail,
+        ...metrics.counters, detail: [firstLoadMessage(driveFirstLoadProgress(state)),metrics.detail].filter(Boolean).join(" "),
         docs_failed: Math.max(1, metrics.counters.docs_failed), issue_code: error.driveCause?.issue_code || "INGEST_FAILED",
         failure_evidence: driveFailureDetail(state, {error}),
         ...(error?.provider_help ? { help_provider: error.provider_help } : {}),

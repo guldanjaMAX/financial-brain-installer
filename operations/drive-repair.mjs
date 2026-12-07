@@ -153,14 +153,18 @@ export async function runDriveRepair({ drive, getToken, state, sourceName, polic
       }
     }); } catch (error) {state.drive_pending_removals = pending; throw error;}
   }
+  if (repair.phase !== 'walk') return;
+  await walkDriveFolders({drive,getToken,repair,policy,process,save,now,deadlineAt,maxFiles:maxFiles-files,maxPages:maxPages-pages});
+  if (!repair.folders.length) commitRepair(repair,save,()=>{
+    repair.phase = 'done'; repair.completed_at = new Date(now()).toISOString();
+    repair.selfcheck_pending = true;
+  });
+}
+
+async function walkDriveFolders({drive,getToken,repair,policy,process,save,now,deadlineAt,maxFiles,maxPages,inventory}) {
   const seen = new Set(repair.seen_folders);
-  while (within() && repair.phase === 'walk') {
-    if (!repair.folders.length) {
-      commitRepair(repair,save,()=>{
-        repair.phase = 'done'; repair.completed_at = new Date(now()).toISOString();
-        repair.selfcheck_pending = true; delete repair.page;
-      }); break;
-    }
+  let files = 0, pages = 0;
+  while (repair.folders.length && files < maxFiles && pages < maxPages && now() < deadlineAt) {
     const folder = repair.folders[0];
     if (!repair.page) {
       // Do not follow a queued folder after it moves outside approved scope.
@@ -168,9 +172,9 @@ export async function runDriveRepair({ drive, getToken, state, sourceName, polic
       if (!current?.id || (folder.id !== 'root' && current.id !== folder.id) || current.trashed || current.mimeType !== drive.FOLDER_MIME)
         throw new Error('A Drive repair folder is unavailable; the saved page was retained.');
       if (!folder.shallow) {
-        const scope = await drive.changeScope(getToken, current, {...policy, metadata:new Map()});
+        const scope = await drive.changeScope(getToken, current, {...policy, metadata:new Map(),opts:{deadlineAt,now}});
         if (scope.unresolved) throw new Error('A Drive repair folder scope could not be proved.');
-        if (!scope.inScope && !(policy.rootFolderIds || []).includes(current.id)) {
+        if (!scope.inScope && !(policy.rootFolderIds || []).includes(folder.id)) {
           commitRepair(repair,save,()=>repair.folders.shift()); continue;
         }
       }
@@ -179,12 +183,16 @@ export async function runDriveRepair({ drive, getToken, state, sourceName, polic
       commitRepair(repair,save,()=>{repair.page = {...page,offset:0};}); pages++;
     }
     const page = repair.page;
+    const stored = inventory && await inventory(page.files.slice(page.offset).filter(file => file.mimeType !== drive.FOLDER_MIME), deadlineAt);
     while (page.offset < page.files.length && files < maxFiles && now() < deadlineAt) {
       const file = page.files[page.offset];
       if (!(folder.shallow && file.mimeType === drive.FOLDER_MIME)) {
-        const outcome = await process({fileId:file.id,file}, {recovery:true,repair:true});
+        const outcome = stored?.has(file.id) ? { prepared:true } :
+          await process({fileId:file.id,file}, {recovery:true,repair:true,firstLoad:Boolean(inventory),deadlineAt});
+        const descend = file.mimeType === drive.FOLDER_MIME && !seen.has(file.id) &&
+          (!inventory || outcome?.descend);
         commitRepair(repair,save,()=>{
-          if (file.mimeType === drive.FOLDER_MIME && !seen.has(file.id)) {
+          if (descend) {
             if (seen.size >= MAX_FOLDERS) throw new Error('Drive repair reached its folder limit; existing documents were retained.');
             repair.seen_folders.push(file.id);
             repair.folders.push({id:file.id,shallow:false});
@@ -194,7 +202,7 @@ export async function runDriveRepair({ drive, getToken, state, sourceName, polic
           if (outcome?.setAside) repair.set_aside++;
           page.offset++;
         });
-        if (file.mimeType === drive.FOLDER_MIME) seen.add(file.id);
+        if (descend) seen.add(file.id);
       } else {
         commitRepair(repair,save,()=>{page.offset++;});
       }
@@ -209,5 +217,45 @@ export async function runDriveRepair({ drive, getToken, state, sourceName, polic
     } else repair.folders.shift();
       delete repair.page;
     });
+  }
+}
+
+export function syncDriveFirstLoad(state, policy, save) {
+  const deep = [...new Set(policy.rootFolderIds || [])];
+  const selections = deep.map(id => ({id,shallow:false}));
+  if (policy.includeMyDriveRootFiles && !deep.includes('root')) selections.push({id:'root',shallow:true});
+  const previous = state.drive_first_load;
+  const next = selections.map(folder => previous?.find(root => root.id === folder.id && root.shallow === folder.shallow) ?? {
+    ...folder, walk: {version:1,policy_fingerprint:'first_load',phase:'walk',held_cursor:null,pending_folders:[],
+      folders:[folder],seen_folders:[folder.id],scanned:0,prepared:0,set_aside:0},
+  });
+  if ((!previous && !next.length) || (previous?.length === next.length && next.every((root,i) => root === previous[i]))) return;
+  state.drive_first_load = next;
+  try { save(); } catch (error) { state.drive_first_load = previous; throw error; }
+}
+
+export function driveFirstLoadProgress(state) {
+  const total = state.drive_first_load?.length || 0;
+  return total ? { complete:state.drive_first_load.filter(root => !root.walk).length, total,
+    checked:state.drive_first_load.reduce((sum,root) => sum + (root.walk?.scanned ?? root.checked ?? 0),0) } : null;
+}
+
+export async function runDriveFirstLoad({drive,getToken,state,sourceName,policy,process,readStoredFamilies,save,now,
+  deadlineAt,maxFiles,maxPages}) {
+  const root = state.drive_first_load?.find(root => root.walk);
+  if (!root || now() >= deadlineAt) return;
+  const walk = root.walk;
+  validateDriveRepairCheckpoint(walk);
+  const inventory = async (files, deadlineAt) => {
+    const uids = files.map(file => `${sourceName}:${file.id}`);
+    const stored = uids.length ? await readStoredFamilies(uids, {deadlineAt}) : new Set();
+    if (!(stored instanceof Set)) throw new Error('Drive first-load inventory is incomplete.');
+    return new Set([...stored].map(uid => uid.slice(sourceName.length + 1)));
+  };
+  await walkDriveFolders({drive,getToken,repair:walk,policy,process,save,now,deadlineAt,maxFiles,maxPages,inventory});
+  if (!walk.folders.length) {
+    delete root.walk;
+    root.checked = walk.scanned;
+    try { save(); } catch (error) { delete root.checked; root.walk = walk; throw error; }
   }
 }

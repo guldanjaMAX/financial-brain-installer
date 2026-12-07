@@ -3,18 +3,42 @@ import { driveAccountIdOK } from './drive-account-identity.js';
 import { googleCloudPlan } from './google-cloud-plan.js';
 import { readGoogleCloudToken } from './google-consent.js';
 import { gmailRefreshBinding, gmailRefreshCursor, GMAIL_CURSOR_FORMAT, GMAIL_BRIDGE_VERSION } from './gmail-refresh.js';
-import { driveRefreshBinding, initialDriveCursor, DRIVE_CURSOR_FORMAT } from './drive-refresh.js';
+import { addedDriveRootsCursor, driveRefreshBinding, initialDriveCursor, DRIVE_CURSOR_FORMAT } from './drive-refresh.js';
 import { driveHistoryAuthority } from './drive-history.js';
 import { DRIVE_HISTORY_FORMAT, reviewedDriveScope } from './drive-history-protocol.js';
 import { calendarRefreshBinding } from './calendar-refresh.js';
 import { CALENDAR_REFRESH_FORMAT, initialCalendarCursor } from './calendar-refresh-protocol.js';
-import { sourceState, enrollRefreshSources } from './refresh-store.js';
+import { sourceState, enrollRefreshSources, expandDriveRefreshScope } from './refresh-store.js';
 import { prepare } from './commit-boundary.js';
 import { parseGmailBinding, gmailDigest } from './gmail-refresh-protocol.js';
 import { readMailboxProfile } from './cloud-gmail-reader.js';
 const unavailable = () => { throw new Error('Google source preparation is incomplete.'); };
 const guard = (sql, ...args) => prepare(`INSERT INTO refresh_run_lock(id) VALUES(CASE WHEN ${sql}
   THEN 1 ELSE json_extract('{}','refresh-fence') END) ON CONFLICT(id) DO NOTHING`).bind(...args);
+
+export async function reconcileApprovedDriveRoots(env) {
+  if (!env.GOOGLE_CLOUD_SOURCES) return false;
+  let plan;
+  try { plan = googleCloudPlan(JSON.parse(env.GOOGLE_CLOUD_SOURCES)).drive; }
+  catch { return false; }
+  if (!plan) return false;
+  const scope = JSON.stringify(plan.scope);
+  const saved = await env.DB.prepare("SELECT scope FROM sources WHERE name='drive' AND kind='drive'").first();
+  if (!saved?.scope || saved.scope === scope) return false;
+  const row = await sourceState(env,'drive');
+  if (!row || !['cloud','laptop'].includes(row.mode) || row.kind !== 'drive' || row.cursor_format !== DRIVE_CURSOR_FORMAT ||
+      row.bridge_version !== DRIVE_CURSOR_FORMAT || row.expires_at > row.progress_now) return false;
+  const identity = await env.DB.prepare("SELECT account_id FROM drive_source_accounts WHERE source='drive'").first();
+  if (!driveAccountIdOK(identity?.account_id)) return false;
+  let cursor, binding;
+  try {
+    if (row.binding !== await driveRefreshBinding(env,'drive',saved.scope,identity)) return false;
+    cursor = addedDriveRootsCursor(row.cursor,saved.scope,scope);
+    if (!cursor) return false;
+    binding = await driveRefreshBinding(env,'drive',scope,identity);
+  } catch { return false; }
+  return expandDriveRefreshScope(env,row,{previous:saved.scope,scope,cursor,binding});
+}
 async function preparation(env) {
   const plan = googleCloudPlan(JSON.parse(env.GOOGLE_CLOUD_SOURCES));
   const consent = await env.DB.prepare("SELECT state_hash,token_sealed,drive_account_id,grant_generation FROM google_cloud_connections WHERE tenant_id='primary'").first();

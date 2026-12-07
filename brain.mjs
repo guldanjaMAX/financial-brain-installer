@@ -19715,6 +19715,9 @@ const cmdIngestRemoteRun = async (
       });
       const drive = options.drive ?? await import("./connectors/google-drive.mjs");
       const incrementalRunId = `sync_${randomBytes(16).toString("hex")}`;
+      const readStoredFamilies = (uids, {deadlineAt = options.ingestDeadlineAt} = {}) =>
+        listPreparedSourceFamilies({base,adminKey,source:sourceName,uids,
+          requireIndexed:true,deadlineAt,now:options.driveNow ?? Date.now});
       return driveIncrementalCommand({
         drive, getToken, state, save: () => saveState(statePath, state), sourceName,
         policy: sourcePolicy, policyFingerprint, scannerOn, scannerFingerprint, ocr: ocrCallback,
@@ -19728,8 +19731,7 @@ const cmdIngestRemoteRun = async (
         bootstrapLimit: options.installerGoogleSample === true ? Math.min(limit,3) : 0,
         maxMinutes: driveMaxMinutes,
         readDriveFamily: options.readDriveFamily, readCurrentParts: options.readCurrentIngestParts, request: http,
-        readStoredFamilies: uids => listPreparedSourceFamilies({base,adminKey,source:sourceName,uids,
-          requireIndexed:true,deadlineAt:options.ingestDeadlineAt,now:options.driveNow ?? Date.now}),
+        readStoredFamilies, firstLoadInventory:readStoredFamilies,
         readStoredPage: pageCursor => listPreparedSourceFamilies({base,adminKey,source:sourceName,
           requireIndexed:true,singlePage:true,pageCursor,deadlineAt:options.ingestDeadlineAt,now:options.driveNow ?? Date.now}),
         rerunAnswerSelfcheck: () => (options.readAnswerSelfcheck ?? readAnswerSelfcheck)({

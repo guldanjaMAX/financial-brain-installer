@@ -320,6 +320,52 @@ test('a descendant feed event with a restricted ancestor leaves a review and the
   assert.ok(!downloads(f).some(c=>c.path.endsWith('/'+child.id)));
 });
 
+test('a fresh managed connection walks 50 already-present files in bounded scheduled runs',async t=>{
+ const f=await fixture(t);
+ f.lists.allowed=Array.from({length:50},(_,i)=>`existing${i}`);
+ for(const id of f.lists.allowed)f.files.set(id,doc(id));
+ await scheduled(f);
+ const first=f.count();
+ await scheduled(f,f.makeWorker());
+ const second=f.count();
+ console.log(`Managed new approved root: ${first}/50 then ${second}/50`);
+ assert.equal(first,1);
+ assert.equal(second,3);
+ for(let i=0;i<26 && f.state().outcome!=='complete';i++)await scheduled(f);
+ assert.equal(f.count(),50);
+ assert.equal(f.state().outcome,'complete');
+ assert.equal(f.calls.filter(c=>c.path.endsWith('startPageToken')).length,1);
+});
+
+test('a reviewed managed root expansion loads history under the original cursor and preserves stored text',async t=>{
+ const f=await fixture(t);
+ await settled(f);
+ const old=f.first("SELECT content_hash FROM documents WHERE doc_uid='drive:item1'");
+ const feed=JSON.parse(f.state().cursor).feed;
+ f.files.set('added',folder('added'));
+ f.lists.added=['item1',...Array.from({length:49},(_,i)=>`addition${i}`)];
+ for(const id of f.lists.added)f.files.set(id,doc(id,['added']));
+ f.bodies.set('item1','New provider text must not replace the indexed copy during a first load.');
+ f.env.GOOGLE_CLOUD_SOURCES=JSON.stringify({drive:{scope:{...scope,root_folder_ids:['allowed','added']},writers_quiescent:true}});
+ await scheduled(f);
+ const first=f.count();
+ const progress=await clientFor(f).read('drive');
+ const firstFeed=JSON.parse(f.state().cursor).feed;
+ await scheduled(f,f.makeWorker());
+ console.log(`Managed added root: ${first-1}/49 new then ${f.count()-1}/49 new; 1 already stored`);
+ assert.equal(first,2);
+ assert.equal(f.count(),4);
+ assert.equal(firstFeed,feed);
+ assert.match(progress.first_load,/first load 0 of 1 approved folder selections checked/);
+ assert.deepEqual(f.first("SELECT content_hash FROM documents WHERE doc_uid='drive:item1'"),old);
+ assert.equal(downloads(f).filter(c=>c.path.endsWith('/item1')).length,1);
+ for(let i=0;i<26 && f.state().outcome!=='complete';i++)await scheduled(f);
+ assert.equal(f.count(),50);
+ assert.equal(f.state().outcome,'complete');
+ assert.equal(f.calls.filter(c=>c.path.endsWith('startPageToken')).length,1);
+});
+
+
 test('production scheduled Drive imports through sealed consent, canonical chunks, provenance and index debt',async t=>{
  const f=await fixture(t,{realToken:true});f.env.AI={run(){throw Error('synthetic index unavailable');}};await scheduled(f);
  assert.ok(f.seen.sql.some(s=>s.includes("WHERE mode='cloud'")),'coordinator source decision reached');

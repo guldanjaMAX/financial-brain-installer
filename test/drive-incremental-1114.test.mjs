@@ -41,6 +41,7 @@ function harness({ state = {}, pages = {}, entries = [], fault = null, compactSa
     return Response.json(byId.get(id === "root" ? "account-root" : id));
   } };
   const connector = new Proxy(drive, { get(target, name) {
+    if (name === "listFolderPage") return undefined; // These fixtures exercise change-feed and recovery paths.
     if (name === "startPageToken") return get => target[name](get, opts);
     if (name === "getFileMetadata") return (get, id, config) => target[name](get, id, { ...opts, ...config });
     if (name === "listChanges") return (get, page) => target[name](get, page, opts);
@@ -120,7 +121,7 @@ test("daily Drive reports access restoration when a root denies readback after a
     before: { changes: [{ fileId: added.id, file: added }], newStartPageToken: "after" },
   } });
   const connector = h.options.drive;
-  h.options.drive = { ...drive,
+  h.options.drive = { ...connector,
     listChangePage: connector.listChangePage, changeScope: connector.changeScope, toEnvelope: connector.toEnvelope,
     getFileMetadata: async (get, id, config) => {
       if (id === "reviewed" && h.sent.length > 0) throw new drive.DriveError("synthetic denial", 403, "forbidden");
@@ -688,7 +689,7 @@ test("image-only PDFs, oversized files and extensionless files are set aside wit
 test("expired change tokens fail visibly and preserve the token without walk or reseed", async () => {
   const h = harness({ state: { sync_token: "expired-page" } });
   let reached = 0;
-  h.options.drive = { ...drive, listChangePage: async () => { reached++; throw new drive.DriveError("expired", 410, "expired"); } };
+  h.options.drive = { ...h.options.drive, listChangePage: async () => { reached++; throw new drive.DriveError("expired", 410, "expired"); } };
   await assert.rejects(h.run(), (error) => error.status === 410);
   assert.equal(reached, 1);
   assert.equal(h.state.sync_token, "expired-page");
@@ -917,7 +918,7 @@ test("cheap Drive skip only settles proved outside files without a retained copy
       newStartPageToken: "done-page" } },
     fault: url => url.pathname.endsWith("/unavailable") });
   const connector = h.options.drive;
-  h.options.drive = { ...drive,
+  h.options.drive = { ...connector,
     getFileMetadata: connector.getFileMetadata, listChangePage: connector.listChangePage,
     toEnvelope: connector.toEnvelope,
     changeScope: (get, f, config) => f.parents[0] === "unavailable"
@@ -937,7 +938,7 @@ test("Drive persists the cleared retry turn before attempting a feed item", asyn
     fault: url => url.pathname.endsWith("/control") });
   const connector = h.options.drive;
   let attempted = false;
-  h.options.drive = { ...drive, listChangePage: connector.listChangePage,
+  h.options.drive = { ...connector, listChangePage: connector.listChangePage,
     getFileMetadata: async (get, id, config) => {
       if (id === "control") {
         attempted = true;

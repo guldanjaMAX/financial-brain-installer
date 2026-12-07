@@ -90,8 +90,10 @@ their connection. [Google OAuth setup](../docs/google-oauth-setup.md)
 Connected with **read-only** access. It can look at documents. It cannot change, move, or delete anything, and that is enforced by the permission itself rather than by good behavior.
 
 Normal refresh uses the change feed, with at most 100 events per run and a
-60-second budget checked between files. With no saved token, the first run seeds
-one without walking or changing the existing index. Removed, trashed, and
+60-second budget checked between files. Setup starts a first load from the
+approved folders. The scheduled refresh resumes from the saved page, and a
+folder approved later gets its own first load. Previously indexed copies are
+kept during first load. Removed, trashed, and
 out-of-scope files become pending owner decisions and never pause additions.
 Use `brain ingest <manifest> --from drive --status` for local token-check time,
 file counts, pending decisions, and exact failure reasons. Too-large, unreadable,
@@ -99,7 +101,7 @@ unsupported and bounded storage-admission failures become visible skipped items
 without holding later changes. A skipped update retains its old accepted text
 and leaves coverage incomplete. Transient failures resume the saved page.
 A token-expiry error needs reviewed
-recovery. Seeding does not backfill missed history, and folder changes need
+recovery. Folder changes need
 descendant review. `--full-walk-review --dry-run` selects read-only provider
 comparison; mutating full walks are refused before credentials or database work. No live proof is claimed for this new runner.
 

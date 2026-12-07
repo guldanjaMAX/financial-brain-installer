@@ -12,11 +12,15 @@ export function readSourceCheckpoint(plan, source) {
     try { state = JSON.parse(readFileSync(canonicalSourceIngestStatePath({manifestPath:plan.manifest_path,sourceName:name}), 'utf8')); }
     catch { return { checkpoint_revision:null, phase:'unknown', queued_work:null }; }
     const w = state.gmail_batch_window, page = state.drive_change_page;
+    const firstLoad = state.drive_first_load;
+    const pendingRoots = firstLoad?.filter(root => root.walk) ?? [];
     rows.push({ position: [state.history_id ?? null,state.sync_token ?? null,state.done ?? null,state.gmail_part_progress ?? null,
       w ? [w.from_history_id,w.to_history_id,w.remaining_ids,w.continuation,w.recovery?.page_token,w.recovery?.pages_completed] : null,
-      page ? [page.token,page.offset,page.nextPageToken] : null,state.drive_change_feed_position ?? null],
-      phase: w?.mode === 'bootstrap' || !state.history_id && !state.sync_token ? 'history' : 'live',
-      queued_work: w?.remaining_ids?.length ?? (page?.changes ? Math.max(0,page.changes.length-page.offset) : null) });
+      page ? [page.token,page.offset,page.nextPageToken] : null,state.drive_change_feed_position ?? null,
+      ...(firstLoad ? [firstLoad.map(({id,shallow,walk}) => [id,shallow,
+        walk?.folders.map(folder => [folder.id,folder.page_token ?? null]),walk?.page?.offset ?? null])] : [])],
+      phase: w?.mode === 'bootstrap' || pendingRoots.length || !state.history_id && !state.sync_token ? 'history' : 'live',
+      queued_work: w?.remaining_ids?.length ?? (pendingRoots.length || (page?.changes ? Math.max(0,page.changes.length-page.offset) : null)) });
   }
   return { checkpoint_revision:digest(rows.map(r=>r.position)), phase:rows.some(r=>r.phase==='history')?'history':'live',
     queued_work:rows.every(r=>r.queued_work!==null)?rows.reduce((n,r)=>n+r.queued_work,0):null };

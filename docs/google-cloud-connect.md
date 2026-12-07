@@ -60,6 +60,11 @@ real Google, mobile and joined-answer acceptance remain separate field checks.
    to an existing client or callback need separate review; secret-name readback
    cannot verify existing secret values.
 
+After a settled Drive connection, an updated reviewed plan may add folder IDs
+while keeping its existing roots and exclusions. The next managed refresh walks
+the new folders and keeps the saved change cursor and indexed copies. Existing
+Google consent remains in use.
+
 **Owner**
 
 Open the printed Brain link, sign in with your passkey, and choose **Access >
