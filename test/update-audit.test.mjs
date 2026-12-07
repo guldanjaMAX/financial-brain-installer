@@ -229,7 +229,10 @@ function currentReleaseNotCoveredBlock(section) {
 }
 
 let ordinaryReleaseCopyDecisions = 0;
-const ordinaryReleaseCopy = "Gmail and Drive keep importing available items while Sources tracks items whose contents still need work.";
+// Keep the ordering contract tied to the current owner's notes, not an older
+// release's exact sentence. The negative control below still inverts this copy.
+const ordinaryReleaseCopy = renderCliCommands(currentReleaseSection).match(/^- (.+)$/m)?.[1];
+assert.ok(ordinaryReleaseCopy, "the current release must contain ordinary owner copy");
 function assertOrdinaryReleaseCopyPrecedesLimitations(section) {
   ordinaryReleaseCopyDecisions += 1;
   const rendered = renderCliCommands(section);

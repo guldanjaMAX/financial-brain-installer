@@ -112,6 +112,22 @@ globalThis.fetch = async (input, options = {}) => {
     return json({ retained_revision_protocol: 1, bounded_source_receipts: true, schema_version: 65, writes_paused: false });
   }
 
+  if (scenario.startsWith("drive") && url.hostname === "www.googleapis.com" &&
+      url.pathname === "/drive/v3/about" && url.searchParams.get("fields") === "user(permissionId)") {
+    console.log("TEST_DRIVE_IDENTITY_READ");
+    return json({ user: { permissionId: "fixture-permission-id" } });
+  }
+  if (scenario.startsWith("drive") && url.hostname === "fixture.invalid" &&
+      url.pathname === "/api/admin/brain/drive-account") {
+    const body = JSON.parse(String(options.body || "{}"));
+    if (options.method !== "POST" || body.source !== "drive" ||
+        body.account_id !== "fixture-permission-id" || body.grant_generation !== 1 ||
+        body.legacy_original !== true) throw new Error("unexpected fixture Drive binding");
+    console.log("TEST_DRIVE_BINDING_VERIFIED");
+    return json({ bound: true, source: body.source, account_id: body.account_id,
+      grant_generation: body.grant_generation });
+  }
+
   if (url.hostname === "www.googleapis.com" && url.pathname === "/drive/v3/changes/startPageToken") {
     return json({ startPageToken: "fixture-next-cursor" });
   }
@@ -175,6 +191,7 @@ globalThis.fetch = async (input, options = {}) => {
       return json({ created:docs.length, updated:0, unchanged:0, refused:0, failed:0,
         results:docs.map(doc=>({source_id:doc.source_id,status:'created'})) });
     }
+    if (scenario === "drive-failed") console.log("TEST_REMOTE_WRITE_FAILED");
     const refused = scenario.endsWith("-refused");
     return json({
       created: 0,

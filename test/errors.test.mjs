@@ -297,6 +297,11 @@ function ingestExitCli(scenario) {
     const boundary = String(result.stderr || "").match(/TEST_SIDE_EFFECT_BLOCKED:[^\r\n]*/)?.[0] || `exit ${result.status}`;
     throw new Error(`Ingest fixture attempted an uninjected host action (${boundary})`);
   }
+  if (scenario.startsWith("drive")) {
+    const output = strip(`${result.stdout || ""}${result.stderr || ""}`);
+    check(`synthetic ${scenario} reaches account identity and exact binding before ingest`,
+      output.includes("TEST_DRIVE_IDENTITY_READ") && output.includes("TEST_DRIVE_BINDING_VERIFIED"));
+  }
   const statePath = join(dir, `.brain-ingest-${scenario.startsWith("drive") ? "drive" : "upload"}.json`);
   check(`synthetic ${scenario} ingest reached its recovery-state write`,
     existsSync(statePath), strip(`${result.stdout || ""}${result.stderr || ""}`));
@@ -476,6 +481,8 @@ for (const platform of new Set([process.platform, "win32", "darwin", "linux"])) 
   // R6 settles the feed independently from the durable item retry. The public
   // CLI still signals incomplete work only after saving state and its receipt.
   const failureAt = r.out.indexOf("1 Drive file failed, so this ingest is incomplete");
+  check("the failed Drive control reaches the real document sender",
+    r.out.includes("TEST_REMOTE_WRITE_FAILED"));
   check("a Drive document failure exits non-zero for launchd", r.code === 1, r.out.slice(-600));
   check("Drive settles the feed while preserving its durable document retry",
     state.sync_token === "fixture-next-cursor" && state.drive_change_page === undefined &&
