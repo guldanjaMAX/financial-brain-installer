@@ -6,6 +6,7 @@ import { reportDailyHealth } from './health-causes.mjs';
 import { ensureWindowsBrainDirectoryAccess, WINDOWS_BRAIN_FOLDER_ACCESS, WINDOWS_BRAIN_FOLDER_ACCESS_MESSAGE } from "./current-user-file.mjs";
 import { configuredGmailLaptopBridge } from './gmail-refresh-bridge.mjs';
 import { configuredCalendarLaptopBridge } from './calendar-refresh-bridge.mjs';
+import {createConfiguredDriveHistoryBridge} from './drive-history-refresh-bridge.mjs';
 import {createConfiguredDriveBridge} from './drive-refresh-bridge.mjs';
 import { configuredRefreshClient, laptopOwnershipRunner } from "./refresh-ownership.mjs";
 /** Sequential execution and per-source proof for the daily machine-pull plan. */
@@ -1134,7 +1135,7 @@ async function executeDailyRefreshCli(path, m, options, beginObservation, prepar
     });
     let savedRefreshClient=options.refreshClient;
     const managedClient=()=>savedRefreshClient??=configuredRefreshClient(path,m,options.refreshAccess);
-    const refreshClient=options.refreshClient??Object.fromEntries(['read','claimLaptop','coverLaptop','finishLaptop'].map(method=>
+    const refreshClient=options.refreshClient??Object.fromEntries(['read','claimLaptop','coverLaptop','finishLaptop','historyProgress','verifyHistoryParts'].map(method=>
       [method,async(...args)=>(await managedClient())[method](...args)]));
     const refreshNow=options.now?()=>options.now().getTime():Date.now;
     const managedRunSource = laptopOwnershipRunner({ client: refreshClient,
@@ -1144,6 +1145,7 @@ async function executeDailyRefreshCli(path, m, options, beginObservation, prepar
       },
       legacy: legacyRunSource,
       bridgeFactory:state=>createConfiguredDriveBridge({manifest:m,client:refreshClient,state,
+        ...options.driveRefresh,now:refreshNow}) ?? createConfiguredDriveHistoryBridge({manifest:m,client:refreshClient,state,
         ...options.driveRefresh,now:refreshNow}),
       now: refreshNow });
     const runSource = (source, lease) => m.operations?.cloud_google_enabled === true ||

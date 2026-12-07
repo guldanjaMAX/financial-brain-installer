@@ -16,7 +16,7 @@ export function createLocalDriveHistoryReader({manifest,readToken,loadStore,extr
  return r;
  })});
 }
-export async function runDriveHistorySlice({client,source='drive',read,now=Date.now,maxUnits=20,limits,transport,monotonicNow,power=()=>({onBattery:false}),verifyParts=true}={}) {
+export async function runDriveHistorySlice({client,source='drive',read,now=Date.now,maxUnits=20,limits,transport,monotonicNow,power=()=>({onBattery:false}),verifyParts=true,pollChanges=false}={}) {
  if(!client||typeof read!=='function'||!Number.isSafeInteger(maxUnits)||maxUnits<1||maxUnits>20)throw driveHistoryError();
  const state=await client.read(source);if(state.mode==='cloud')return client.historyProgress(source);
  if(state.cursorFormat!==DRIVE_HISTORY_FORMAT||state.bridgeVersion!==DRIVE_HISTORY_BRIDGE)throw driveHistoryError();
@@ -30,7 +30,7 @@ export async function runDriveHistorySlice({client,source='drive',read,now=Date.
  let opened=0;
  if(parseDriveHistoryCursor(cursor).phase==='ready') {
  const progress=await client.historyProgress(source);
- if(progress.blocked>0||progress.pending>0||progress.unreconciled>0||progress.phase==='indexing') {
+ if(pollChanges||progress.blocked>0||progress.pending>0||progress.unreconciled>0||progress.phase==='indexing') {
  budget.check();cursor=(await client.coverLaptop(source,owned,{from:cursor,type:'catchup'})).cursor;opened=1;
  }
  }

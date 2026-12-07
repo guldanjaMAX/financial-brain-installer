@@ -112,9 +112,11 @@ export function createDriveHistoryAdapter({env,row,reader}) {
  await settle();
  const next={nextCursor:enc(c),complete:c.phase==='ready',checkpoint:true};parseDriveHistoryCursor(next.nextCursor);
  const settled=`NOT EXISTS(SELECT 1 FROM refresh_history_items WHERE source='drive' AND (state IN ('pending','blocked') OR epoch<>?2))`;
+// A promoted source returned to the PC may clear stale status only after
+ // the same complete, settled provider check. Initial PC loading stays held.
  const receipts=()=>[
- prepare(`UPDATE sources SET status=CASE WHEN EXISTS(SELECT 1 FROM refresh_history_items WHERE source='drive' AND state='blocked') THEN 'pending' WHEN ?1 AND ${settled} AND ?3='cloud' THEN 'ready' ELSE 'error' END,
- stale_reason=CASE WHEN ?1 AND ${settled} AND ?3='cloud' THEN NULL WHEN EXISTS(SELECT 1 FROM refresh_history_items WHERE source='drive' AND state='blocked') THEN 'GOOGLE_CONTENT_PENDING' ELSE 'DRIVE_CHECKPOINT_PENDING' END,
+ prepare(`UPDATE sources SET status=CASE WHEN EXISTS(SELECT 1 FROM refresh_history_items WHERE source='drive' AND state='blocked') THEN 'pending' WHEN ?1 AND ${settled} AND (?3='cloud' OR EXISTS(SELECT 1 FROM refresh_history_loads WHERE source='drive' AND promoted_generation IS NOT NULL)) THEN 'ready' ELSE 'error' END,
+ stale_reason=CASE WHEN ?1 AND ${settled} AND (?3='cloud' OR EXISTS(SELECT 1 FROM refresh_history_loads WHERE source='drive' AND promoted_generation IS NOT NULL)) THEN NULL WHEN EXISTS(SELECT 1 FROM refresh_history_items WHERE source='drive' AND state='blocked') THEN 'GOOGLE_CONTENT_PENDING' ELSE 'DRIVE_CHECKPOINT_PENDING' END,
  last_ingest_at=CASE WHEN ?1 AND ${settled} THEN strftime('%Y-%m-%dT%H:%M:%fZ',unixepoch('subsec'),'unixepoch') ELSE last_ingest_at END WHERE name='drive'`).bind(Number(next.complete),c.epoch,row.mode),
  prepare(`INSERT INTO sync_runs(run_id,source,lane,started_at,finished_at,walk_complete,provider_check_complete,files_seen,docs_added,docs_updated,docs_unchanged,docs_refused,docs_failed,metrics_version,error)
  SELECT 'drive-history:'||job_id,'drive','incremental',?1,CASE WHEN ?2 THEN ?1 END,?2 AND ${settled.replaceAll('?2','?3')},?2,

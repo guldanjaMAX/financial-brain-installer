@@ -1434,6 +1434,7 @@ const expected = [
   "worker/src/lib/drive-refresh.js",
   "worker/src/lib/drive-folder-work.js",
   "operations/drive-refresh-bridge.mjs",
+  "operations/drive-history-refresh-bridge.mjs",
   "worker/src/lib/refresh-control.js",
   "operations/refresh-ownership.mjs",
   "migrations/d1/0085_refresh_runner.sql",
