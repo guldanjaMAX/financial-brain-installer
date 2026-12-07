@@ -38,7 +38,7 @@ function gateFixture() {
     advance(ms) { clock += ms; }, row() { return db.prepare("SELECT state,epoch,reason FROM write_barrier").get(); } };
 }
 
-async function rollbackFixture({ schema = 73, assertGate = true } = {}) {
+async function rollbackFixture({ schema = 73, assertGate = true, microsoft = false } = {}) {
   const f = gateFixture(); const events = []; let restores = 0;
   const home = realpathSync.native(mkdtempSync(join(tmpdir(), "cloud-gate-lifecycle-")));
   const keyPath = join(home, "admin-key.fixture");
@@ -47,7 +47,7 @@ async function rollbackFixture({ schema = 73, assertGate = true } = {}) {
   writeFileSync(manifestPath, JSON.stringify({ client: { slug: "fixture" },
     brain: { worker_name: "fixture-brain", version: "0.4.36" },
     infrastructure: { cloudflare: { account_id: "fixture-account", d1_database_id: "fixture-database", storage: "d1", vectorize_index: "fixture-index" } },
-    operations: { admin_key_secret: keyPath, cloud_google_enabled: true },
+    operations: { admin_key_secret: keyPath, [microsoft ? "cloud_microsoft_enabled" : "cloud_google_enabled"]: true },
   }));
   const options = { confirmed: true, lifecycleLockHeld: true,
     resolveAccount: async () => ({ id: "fixture-account" }),
@@ -295,4 +295,14 @@ test("unconfigured rollback has identical output and operations before and after
   const base = await run(72);
   assert.ok(base.operations.includes("restore"));
   assert.deepEqual(await run(75), base);
+});
+
+test("Microsoft-only rollback closes the shared cloud epoch before restore", async () => {
+  const f=await rollbackFixture({microsoft:true});
+  try {
+    const result=await cmdRollback(f.manifestPath,"fixture-bookmark",f.options);
+    assert.equal(result.restored,true);assert.equal(f.restores,1);
+    assert.ok(f.events.indexOf("cloud-gate")<f.events.indexOf("restore"));
+    assert.equal(f.f.row().state,"paused");assert.ok(f.f.clock-START>=20*60_000);
+  } finally {f.db.close();}
 });

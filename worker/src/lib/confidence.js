@@ -34,6 +34,10 @@ export function documentConfidence({ rows = [], gaps = [], degraded = null, unav
   percent+=adjust.delta; basis.push(...adjust.basis);
   if (degraded) missing.push('A healthy complete retrieval over the relevant sources.');
   if (unavailable) { percent=Math.min(percent,30); basis.push('Document search is unavailable or incomplete.'); missing.push('A completed search and readable source evidence.'); }
+  if (gaps.some(gap => gap?.reason_code === "unread_inputs")) {
+    percent=Math.min(percent,69);
+    missing.push("The unread source contents and any facts or corrections they contain.");
+  }
   return { ...ownerConfidence({percent:Math.max(0,percent)}), basis, missing };
 }
 
@@ -106,6 +110,10 @@ function gapAdjustments(gaps, degraded) {
   if (types.has("stale")) {
     delta -= 8;
     basis.push("newest evidence in the corpus is old for this topic");
+  }
+  if ((gaps || []).some(gap => gap?.reason_code === "local_cloud_waiting")) {
+    delta -= 15;
+    basis.push("relevant local folder coverage omits files still waiting to be read");
   }
   if ((gaps || []).some((gap) => /stopped updating/i.test(String(gap?.detail || "")))) {
     delta -= 8;
@@ -247,11 +255,19 @@ export function computeAnswerConfidence({ approvedDocs = [], gaps = [], degraded
       ? "Microsoft's current location or schedule is unverified; missing a current provider record for the retained item"
       : "Microsoft marks this meeting cancelled; the retained scheduled time is historical, not a current appointment");
   }
+  if (gaps.some(gap => gap?.reason_code === "unread_inputs")) {
+    score = Math.min(score, 69);
+    basis.push("relevant source originals contain unread contents; their effect is unknown");
+  }
+  const googlePending=approvedDocs.some(doc=>doc.google_content_obligation || /\[Google content pending\]/.test(String(doc.snippet||doc.text||'')));
+  if(googlePending) {score=Math.min(score,69);basis.push('Google content or current provider state is unverified for retained evidence.');}
   const percent = clamp(score, 5, 95);
   return { percent, band: band(percent), basis,
-    ...((unknownProviderState || cancelledProviderState) ? { missing: [unknownProviderState
-      ? "A current Microsoft provider record establishing the retained item's location or schedule."
-      : "A current Microsoft provider record before treating the historical scheduled time as an upcoming appointment."] } : {}) };
+    ...((googlePending || unknownProviderState || cancelledProviderState) ? { missing: [
+      ...(googlePending?['Complete Google content and current provider state for the retained record.']:[]),
+      ...((unknownProviderState || cancelledProviderState)?[unknownProviderState
+        ? "A current Microsoft provider record establishing the retained item's location or schedule."
+        : "A current Microsoft provider record before treating the historical scheduled time as an upcoming appointment."]:[]) ] } : {}) };
 }
 
 /**

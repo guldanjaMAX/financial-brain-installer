@@ -10,7 +10,8 @@
 import { createHash, randomBytes } from "node:crypto";
 import { batches, splitOversized } from "../ingest/envelope-batching.mjs";
 import { ingestionOutcome } from "../ingest/outcome.mjs";
-import { providerWithheldReason, sourceReceiptIssueCode } from "../worker/src/lib/source-receipt.js";
+import { DROPBOX_COVERAGE_VERSION, parseProviderWithheldReason, providerWithheldReason, sourceReceiptIssueCode } from "../worker/src/lib/source-receipt.js";
+import { providerAuthCode } from '../worker/src/lib/provider-signin.js';
 import { restampFirstPartySourceProvenance } from "../worker/src/lib/provenance-receipt.js";
 import { credentialRefusalReason } from "../worker/src/lib/secret-scan.js";
 import { MICROSOFT_ADD_ONLY, MICROSOFT_FILE_SKIP_CODES } from "./microsoft-week1-rules.mjs";
@@ -182,13 +183,17 @@ export async function deliverProviderDocuments(documents, {
   base,
   adminKey,
   assertOwned = null,
+  deadlineAt = Infinity,
+  nowMs = Date.now,
 } = {}) {
   if (typeof sendBatch !== "function") throw new TypeError("provider delivery needs sendBatch");
   const expanded = documents.flatMap((document) => splitOversized(document));
   const tally = { created: 0, updated: 0, unchanged: 0, refused: 0, failed: 0, withheld: 0, refusal_reasons: {}, sent: expanded.length };
   for (const group of batches(expanded.map((envelope) => ({ envelope })))) {
     assertOwned?.();
-    const sent = await sendBatch({ base, adminKey, docs: group.map((item) => item.envelope) });
+    const sent = await sendBatch({ base, adminKey, docs: group.map((item) => item.envelope),
+      ...(Number.isFinite(deadlineAt) ? { deadlineAt, now: nowMs } : {}),
+      ...(assertOwned ? { assertOwned } : {}) });
     const body = receiptBody(sent);
     if (!receiptOkay(sent) || !body) {
       throw new ProviderDeliveryError(`the ingest batch was not accepted${sent?.res?.status ? ` (HTTP ${sent.res.status})` : ""}`, {
@@ -239,6 +244,7 @@ function resultDetail(result, tally, removal, cursorAdvanced) {
     ? "provider sync completed"
     : `provider sync ${result.outcome.kind}: ${clean(result.outcome.reason || result.warnings?.[0] || "explicit provider limitation")}`;
   return [
+    ...(result.progress_detail ? [result.progress_detail] : []),
     prefix,
     `${tally.created} created`, `${tally.updated} updated`, `${tally.unchanged} unchanged`,
     `${tally.withheld} item(s) withheld by design`, `${tally.refused - tally.withheld} unresolved refusals`,
@@ -274,6 +280,13 @@ export async function runProviderConnector({
   reset = false,
   reviewRemovals = null,
   assertOwned = null,
+  checkpointPath = null,
+  deadlineAt = Infinity,
+  nowMs = Date.now,
+  deadlineReserveMs = 5_000,
+  expectedFiles = null,
+  dropboxScope = null,
+  prepareSync = null,
 } = {}) {
   const sourceName = clean(source).toLowerCase();
   if (!SAFE_SOURCE.test(sourceName)) throw new TypeError("provider runner needs a safe source name");
@@ -286,25 +299,89 @@ export async function runProviderConnector({
   const startedAt = now().toISOString();
   let opened = false;
   let terminalEvidence = null;
+  let closeCheckpoint = null;
   assertOwned?.();
-  await postReceipt(base, adminKey, {
+  const openingReceipt = await postReceipt(base, adminKey, {
     source: sourceName, kind, status: "indexing", run_id: runId,
     lane, started_at: startedAt, detail: `${provider} sync started`,
   });
   opened = true;
 
   try {
+    // An older Worker accepted the same generic receipts while ignoring
+    // Dropbox omissions in answer scoring. Prove the matching data-plane
+    // contract before provider credentials, reads, batches or cursor custody.
+    if (provider === "dropbox" && checkpointPath && openingReceipt?.dropbox_coverage_version !== DROPBOX_COVERAGE_VERSION) {
+      throw new ProviderDeliveryError("Finish the software update before loading Dropbox so unread files stay visible in answers. Your saved records remain available.", {
+        code: "provider_coverage_contract_required",
+      });
+    }
     const stored = await loadState();
+    assertOwned?.();
+    let access = null;
+    if (provider === "dropbox" && prepareSync) {
+      access = await resolveAccess();
+      const prepared = await prepareSync({ access });
+      assertOwned?.();
+      if (!/^[a-f0-9]{64}$/.test(prepared?.configurationFingerprint || "") ||
+          !["home", "root", "namespace_id"].includes(prepared?.dropboxScope?.path_root)) {
+        throw new ProviderDeliveryError("Dropbox root discovery returned no exact source binding", { code: "invalid_dropbox_selection" });
+      }
+      configurationFingerprint = prepared.configurationFingerprint;
+      dropboxScope = prepared.dropboxScope;
+    }
     const cursor = reset || (configurationFingerprint && stored?.configuration_fingerprint !== configurationFingerprint)
       ? null
       : stored?.cursor ?? null;
-    assertOwned?.();
-    const access = await resolveAccess();
+    access ||= await resolveAccess();
+    let streamedTally = null;
     let normalized = normalizeProviderResult(sourceName, await sync({
       accessToken: access.accessToken,
       connection: access.connection,
       cursor,
+      ...(provider === "dropbox" && checkpointPath ? {
+        checkpointPath, deadlineAt, nowMs, deadlineReserveMs, expectedFiles, assertOwned,
+        resumeCheckpoint: reset || (configurationFingerprint && stored?.configuration_fingerprint !== configurationFingerprint)
+          ? null : stored?.dropbox_checkpoint ?? null,
+        resetCheckpoint: reset || Boolean(configurationFingerprint && stored?.configuration_fingerprint !== configurationFingerprint),
+        onCheckpoint: async checkpoint => {
+          assertOwned?.();
+          await saveState({ ...stored, cursor, configuration_fingerprint: configurationFingerprint,
+            dropbox_checkpoint: checkpoint });
+        },
+        onBatch: async documents => {
+          const batch = normalizeProviderResult(sourceName, {
+            provider: "dropbox", documents, deletions: [], outcome: ingestionOutcome("partial"),
+          });
+          const gapDocuments = batch.documents.filter(doc => doc.metadata?.dropbox_coverage_gap);
+          if (gapDocuments.length) {
+            const gapTally = await deliverProviderDocuments(gapDocuments, { sendBatch, base, adminKey, assertOwned, deadlineAt, nowMs });
+            if (gapTally.failed || gapTally.refused) throw new ProviderDeliveryError(
+              "Dropbox coverage records were not accepted; their files remain pending.", { code: "provider_delivery_incomplete", tally: gapTally });
+          }
+          const tally = await deliverProviderDocuments(batch.documents.filter(doc => !doc.metadata?.dropbox_coverage_gap), {
+            sendBatch, base, adminKey, assertOwned, deadlineAt, nowMs });
+          assertOwned?.();
+          if (tally.failed || tally.refused !== tally.withheld) throw new ProviderDeliveryError(
+            "Dropbox batch delivery is incomplete; its checkpoint was kept.", { code: "provider_delivery_incomplete", tally });
+          if (!streamedTally) streamedTally = tally;
+          else {
+            for (const key of ["created", "updated", "unchanged", "refused", "failed", "withheld", "sent"]) streamedTally[key] += tally[key];
+            for (const [key, value] of Object.entries(tally.refusal_reasons)) streamedTally.refusal_reasons[key] = (streamedTally.refusal_reasons[key] || 0) + value;
+          }
+        },
+      } : {}),
     }));
+    closeCheckpoint = normalized.close_checkpoint || null;
+    const coverageGapCount = normalized.dropbox_streamed ? normalized.coverage_gap_count : 0;
+    const coverageGapReasons = normalized.dropbox_streamed
+      ? Object.fromEntries(Object.entries(normalized.coverage_gap_reasons || {}).map(([code,count]) => [`dropbox_file_${code}`,count])) : {};
+    if (normalized.dropbox_streamed && (normalized.provider !== "dropbox" ||
+        !Number.isSafeInteger(coverageGapCount) || coverageGapCount < 0 ||
+        (coverageGapCount === 0 ? Object.keys(coverageGapReasons).length !== 0
+          : !parseProviderWithheldReason(providerWithheldReason(coverageGapReasons), "dropbox", coverageGapCount)))) {
+      throw new ProviderDeliveryError("Dropbox missing-file counts need exact recognized causes", { code: "invalid_provider_deferred_coverage" });
+    }
     const adapterWalkComplete = normalized.walk_complete === true ||
       (normalized.walk_complete === undefined && normalized.outcome.kind === "completed");
     // A proven calendar deferral does not require the optional file workload
@@ -356,8 +433,10 @@ export async function runProviderConnector({
       }
       const storedFamilies = await listStoredFamilies({ base, adminKey, source: sourceName });
       storedFamiliesBefore = storedFamilies;
-      const seen = new Set((normalized.snapshot_source_ids || normalized.documents.map((item) => item.source_id))
-        .map((id) => `${sourceName}:${String(id || "")}`));
+      const seen = normalized.dropbox_streamed && typeof normalized.snapshot_has_source_id === "function"
+        ? { has: uid => normalized.snapshot_has_source_id(uid.slice(sourceName.length + 1)) }
+        : new Set((normalized.snapshot_source_ids || normalized.documents.map((item) => item.source_id))
+          .map((id) => `${sourceName}:${String(id || "")}`));
       if (seen.has(`${sourceName}:`)) {
         throw new ProviderDeliveryError("the provider snapshot contains an empty source identity", {
           code: "invalid_provider_identity",
@@ -368,12 +447,60 @@ export async function runProviderConnector({
         source_id: uid.slice(sourceName.length + 1),
       }));
       snapshotNeedsRemovalReview = stale.length > 0;
+      // Snapshot absence is weaker evidence than an item-specific tombstone.
+      // Keep both the first cause and its order while deduplicating in O(n).
+      const snapshotRemovals = new Map(normalized.deletions.map(item => [item.source_id, item]));
+      for (const item of stale) {
+        if (!snapshotRemovals.has(item.source_id)) snapshotRemovals.set(item.source_id, item);
+      }
       normalized = {
         ...normalized,
-        deletions: [...normalized.deletions, ...stale].filter((item, index, all) =>
-          all.findIndex((other) => other.source_id === item.source_id) === index),
+        deletions: [...snapshotRemovals.values()],
         snapshot_reconciled: true,
       };
+    }
+    if (normalized.provider === "dropbox" &&
+        (normalized.deletions.length || normalized.replacement_source_ids?.length || normalized.dropbox_has_removals)) {
+      const replacements = normalized.replacement_source_ids || [];
+      const inventory = normalized.snapshot_source_ids || [];
+      if (!Array.isArray(replacements) || !Array.isArray(inventory)) {
+        throw new ProviderDeliveryError("invalid Dropbox removal inventory", { code: "invalid_provider_tombstone" });
+      }
+      const knownLive = normalized.dropbox_streamed && typeof normalized.snapshot_has_source_id === "function"
+        ? { has: normalized.snapshot_has_source_id } : new Set(inventory);
+      const paths = [...normalized.deletions.map(item => item.source_id), ...replacements];
+      if (
+          paths.some(id => typeof id !== "string" || !id.startsWith("path:/")) ||
+          replacements.some(id => !knownLive.has(id))) {
+        throw new ProviderDeliveryError("invalid Dropbox removal inventory", { code: "invalid_provider_tombstone" });
+      }
+      if (typeof listStoredFamilies !== "function") {
+        throw new ProviderDeliveryError("Dropbox removals need authenticated stored-family inventory", {
+          code: "provider_deletion_inventory_unavailable",
+        });
+      }
+      storedFamiliesBefore ||= await listStoredFamilies({ base, adminKey, source: sourceName });
+      const removed = normalized.dropbox_streamed && typeof normalized.removal_has_source_id === "function"
+        ? { has: uid => normalized.removal_has_source_id(uid.slice(sourceName.length + 1)) }
+        : new Set(paths.map(id => `${sourceName}:${id}`));
+      const live = { has: uid => knownLive.has(uid.slice(sourceName.length + 1)) };
+      // DeletedMetadata names a path, which may be a folder. Expand against
+      // stored identities with slash boundaries, never string-prefix guessing.
+      // Walk ancestors once per family instead of paths x families at scale.
+      const expanded = [];
+      for (const uid of storedFamiliesBefore) {
+        if (live.has(uid)) continue;
+        let candidate = uid;
+        while (candidate.startsWith(`${sourceName}:path:/`)) {
+          if (removed.has(candidate)) {
+            expanded.push({ source_type: sourceName, source_id: uid.slice(sourceName.length + 1) });
+            break;
+          }
+          candidate = candidate.slice(0, candidate.lastIndexOf("/"));
+        }
+      }
+      normalized = { ...normalized, deletions: [...new Map([...normalized.deletions, ...expanded]
+        .map(item => [item.source_id, item])).values()] };
     }
     if (normalized.deletions.length) {
       if (typeof listStoredFamilies !== "function") {
@@ -412,11 +539,12 @@ export async function runProviderConnector({
         : `Provider cleanup would remove ${planned.length} from ${storedFamiliesBefore.size} stored families.`;
       normalized = { ...normalized, deletions: planned };
     }
-    const deliveryTally = await deliverProviderDocuments(normalized.documents, {
+    const finalTally = await deliverProviderDocuments(normalized.documents, {
       sendBatch, base, adminKey, assertOwned,
     });
+    const deliveryTally = streamedTally || finalTally;
     terminalEvidence = {
-      files_seen: normalized.documents.length + normalized.deletions.length,
+      files_seen: normalized.dropbox_streamed ? deliveryTally.sent : normalized.documents.length + normalized.deletions.length,
       docs_added: deliveryTally.created, docs_updated: deliveryTally.updated, docs_unchanged: deliveryTally.unchanged,
       docs_refused: deliveryTally.refused, docs_failed: deliveryTally.failed,
       refusal_reason: providerWithheldReason(deliveryTally.refusal_reasons),
@@ -490,15 +618,22 @@ export async function runProviderConnector({
         refusal_reasons: { ...tally.refusal_reasons, ...Object.fromEntries(Object.entries(normalized.skip_reasons)
           .map(([code, count]) => [`microsoft_file_${code}`, count])) } };
     }
-    const filesSeen = normalized.documents.length + normalized.deletions.length + (tally.deferred || 0) + (tally.skipped || 0);
+    // A coverage record is accepted metadata, never accepted source text.
+    // Use the existing measured-refusal boundary so source coverage and answer
+    // scoring retain missing evidence even when the folder check is current.
+    const receiptRefused = tally.refused + coverageGapCount;
+    const receiptRefusalReason = providerWithheldReason({ ...tally.refusal_reasons, ...coverageGapReasons });
+    const filesSeen = (normalized.dropbox_streamed ? deliveryTally.sent : normalized.documents.length + normalized.deletions.length) + (tally.deferred || 0) + (tally.skipped || 0);
     const detail = resultDetail(normalized, tally, removal, cursorAdvanced);
+    const checkpointPending = provider === "dropbox" && !sourceWalkComplete && normalized.budget_continuation != null &&
+      openingReceipt?.dropbox_checkpoint_pending === true;
     terminalEvidence = {
-      files_seen: filesSeen,
+      files_seen: filesSeen + coverageGapCount,
       docs_added: tally.created,
       docs_updated: tally.updated,
       docs_unchanged: tally.unchanged,
-      docs_refused: tally.refused,
-      refusal_reason: providerWithheldReason(tally.refusal_reasons),
+      docs_refused: receiptRefused,
+      refusal_reason: receiptRefusalReason,
       docs_failed: tally.failed,
       walk_complete: sourceWalkComplete,
       complete_sweep: false,
@@ -510,24 +645,32 @@ export async function runProviderConnector({
     }
     assertOwned?.();
     await postReceipt(base, adminKey, {
-      source: sourceName, kind, status: sourceWalkComplete ? "ready" : "error", run_id: runId, lane,
+      source: sourceName, kind, status: sourceWalkComplete || checkpointPending ? "ready" : "error", run_id: runId, lane,
       started_at: startedAt, completed_at: completedAt,
-      files_seen: filesSeen,
+      files_seen: filesSeen + coverageGapCount,
       docs_added: tally.created, docs_updated: tally.updated, docs_unchanged: tally.unchanged,
-      docs_refused: tally.refused, docs_failed: tally.failed,
-      refusal_reason: providerWithheldReason(tally.refusal_reasons),
+      docs_refused: receiptRefused, docs_failed: tally.failed,
+      refusal_reason: receiptRefusalReason,
       walk_complete: sourceWalkComplete,
+      ...(provider === "dropbox" && providerCheckComplete && dropboxScope && /^[a-f0-9]{64}$/.test(configurationFingerprint || "") ? {
+        dropbox_configuration: { version: 1, scope_fingerprint: configurationFingerprint,
+          path_root: dropboxScope.path_root,
+          cursor_fingerprint: createHash("sha256").update(JSON.stringify(normalized.proposed_cursor)).digest("hex") },
+      } : {}),
       // Publish boundary proof only after the selected cursor has been saved.
       // Incomplete walks and an explicit adapter refusal of proof stay unverified.
       provider_check_complete: providerCheckComplete,
-      complete_sweep: tally.refused === 0 && sourceWalkComplete && sourceComplete && normalized.authoritative_snapshot === true,
-      outcome_kind: normalized.outcome.kind,
+      complete_sweep: tally.refused === 0 && sourceWalkComplete && sourceComplete && normalized.authoritative_snapshot === true && !normalized.coverage_incomplete,
+      outcome_kind: normalized.coverage_incomplete && sourceComplete ? "partial" : normalized.outcome.kind,
       deletion_authority: normalized.deletion_authority,
-      ...(sourceWalkComplete ? { detail } : { issue_code: "INGEST_FAILED" }),
+      ...(checkpointPending ? { checkpoint_pending: true } : sourceWalkComplete ? { detail } : { issue_code: "INGEST_FAILED" }),
     });
     assertOwned?.();
+    const { snapshot_has_source_id: _hasSource, close_checkpoint: _closeCheckpoint,
+      removal_has_source_id: _hasRemoval, ...publicResult } = normalized;
     return {
-      ...normalized,
+      ...publicResult,
+      ...(normalized.budget_continuation && tally.withheld > 0 ? { budget_continuation: {} } : {}),
       // A finished provider walk may have incomplete indexed coverage. Keep
       // that partial outcome separate from successful operational refresh.
       outcome: (tally.withheld > 0 || normalized.coverage_incomplete) && sourceComplete
@@ -551,6 +694,7 @@ export async function runProviderConnector({
           source: sourceName, kind, status: "error", run_id: runId, lane,
           started_at: startedAt, completed_at: now().toISOString(),
           issue_code: sourceReceiptIssueCode(error),
+          ...(providerAuthCode(error, kind) ? { provider_auth_code: providerAuthCode(error, kind) } : {}),
           ...(terminalEvidence || {}),
         });
         assertOwned?.();
@@ -561,7 +705,7 @@ export async function runProviderConnector({
       }
     }
     throw finalError;
-  }
+  } finally { closeCheckpoint?.(); }
 }
 
 export function providerPartialOutcome(reason) {

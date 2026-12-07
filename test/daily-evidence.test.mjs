@@ -191,7 +191,11 @@ test("a later legacy failure stays visible after a quiet Calendar check", async 
   const lines = [];
   t.mock.method(console, "log", line => lines.push(String(line)));
   await f.readSources({ flags: {} });
-  assert.match(lines.join("\n"), /calendar\s+calendar[^\n]+broken/);
+  assert.match(lines.join("\n"), /^  calendar \(calendar\)$/m);
+  assert.doesNotMatch(lines.join("\n"), /\b(?:broken|error)\b/i);
+  lines.length = 0;
+  await f.readSources({ flags: { diagnostics: true } });
+  assert.match(lines.join("\n"), /calendar\s+calendar[^\n]+refresh failed/);
   assert.equal(project(inventory.rows).current_state, "broken");
   assert.equal(project(inventory.rows).last_check_at, NOW, "retain separate earlier check evidence");
 });
@@ -266,9 +270,14 @@ test("Zoom source failures take precedence over reconciliation in daily and sour
   writeFileSync(manifestPath, JSON.stringify({ brain: { domain: "brain.example.invalid" } }));
   const lines = [];
   t.mock.method(console, "log", line => lines.push(String(line)));
-  await cmdSources(manifestPath, { flags: {}, resolveAdminKey: () => readFileSync(f.keyPath, "utf8"),
+  const readSources = flags => cmdSources(manifestPath, { flags, resolveAdminKey: () => readFileSync(f.keyPath, "utf8"),
     fetchImpl: (_url, init) => f.call(new Request(`${ORIGIN}/api/admin/brain/sources`, init)) });
-  assert.match(lines.join("\n"), /zoom\s+zoom[^\n]+broken/);
+  await readSources({});
+  assert.match(lines.join("\n"), /^  zoom \(zoom\)$/m);
+  assert.doesNotMatch(lines.join("\n"), /\b(?:broken|error)\b/i);
+  lines.length = 0;
+  await readSources({ diagnostics: true });
+  assert.match(lines.join("\n"), /zoom\s+zoom[^\n]+refresh failed/);
 });
 
 test("Zoom delivery totals follow real claims, duplicates, retries, failures, rollback and deletion", async t => {
@@ -495,7 +504,7 @@ test("daily quiet control reaches Calendar enumeration, Worker receipt and CLI i
   assert.equal(status.last_run_outcome, "no_change");
   const lines = [];
   t.mock.method(console, "log", line => lines.push(String(line)));
-  await f.readSources({ flags: {} });
+  await f.readSources({ flags: { diagnostics: true } });
   assert.match(lines.join("\n"), /checked \(no changes\)/);
   assert.match(lines.join("\n"), /last ingest 2026-10-08T12:00:00.000Z/);
 });
@@ -913,8 +922,11 @@ test("permanent provider refusals remain visible through Worker receipts, source
       });
       assert.equal(scheduleReads, 1, "status uses the injected native scheduler");
       assert.equal(result.sources.length, 1);
-      if (result.sources[0].docs_withheld) assert.match(lines.join("\n"), /ran 2026-10-10T12:00:00.000Z; 1 item set aside \(1 item held by the credential safety check for review\)/);
-      else assert.match(lines.join("\n"), /last withholding: 1 item\(s\) on 2026-10-10T12:00:00.000Z/);
+      if (result.sources[0].docs_withheld) assert.match(lines.join("\n"), /1 item set aside \(1 item held by the credential safety check for review\)/);
+      else {
+        assert.equal(result.sources[0].last_withheld_count, 1, "the historical measurement remains in the diagnostic receipt");
+        assert.doesNotMatch(lines.join("\n"), /last withholding:/);
+      }
     }
   };
   await readDailyStatus(inventory);

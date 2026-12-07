@@ -88,7 +88,7 @@ const followingChangelogControl = [
 ].join("\n");
 
 assert.match(version, /^\d+\.\d+\.\d+$/, "package version must be a stable semantic version");
-assert.equal(version, "0.4.39", "the integrated candidate must use its own release identity");
+assert.equal(version, changelog.match(/^## (\d+\.\d+\.\d+) /m)?.[1], "the integrated candidate must use its own release identity");
 assert.equal(packageLock.version, version, "package-lock top-level version drifted");
 assert.equal(packageLock.packages?.[""]?.version, version, "package-lock root package version drifted");
 assert.equal(manifestTemplate.brain?.version, version, "manifest template version drifted");
@@ -103,7 +103,9 @@ assert.equal(LOCKED_WRANGLER_LOCK_ROOT_VERSION, version,
 // matches the package, so it is pinned here with everything else.
 const workerVersion = read("worker/src/lib/version.js").match(/WORKER_VERSION = "([^"]+)"/)?.[1];
 assert.equal(workerVersion, version, "worker source version drifted from the package");
-assert.match(changelog, new RegExp(`^## ${escapedVersion} \\(2026-12-02\\)$`, "m"),
+const preparedDate = currentEvidencePlan.match(/^- Prepared: (\d{4}-\d{2}-\d{2})$/m)?.[1];
+assert.ok(preparedDate, "the current evidence plan must give its preparation date");
+assert.match(changelog, new RegExp(`^## ${escapedVersion} \\(${preparedDate}\\)$`, "m"),
   "changelog has no dated current-version heading");
 assert.match(currentEvidencePlan, new RegExp(`^# v${escapedVersion} candidate release evidence plan$`, "m"),
   "current candidate has no version-matched evidence plan");
@@ -251,8 +253,10 @@ function assertInstallGuidance(document) {
     "unverified Windows contexts must stop");
   assert.match(document, /Do not use Run as administrator\s+or bypass Windows security controls\. Preserve any partial-install checkpoint\s+for review/,
     "guidance must preserve Windows security and partial-install evidence");
-  assert.match(document, /Claude starts from the update page's Windows step[\s\S]*?reviewed helper checks package identity and the install path before npm runs/,
-    "Claude must enter Windows updates through the reviewed helper");
+  assert.match(document, /Claude starts from the update page's Windows step\. The\s+reviewed helper starts the update through Task Scheduler at least privilege\.\s+If Task Scheduler refuses, the helper uses WMI to start the same worker in the\s+owner's session\./,
+    "Claude must enter Windows updates through the reviewed Scheduler-first helper");
+  assert.match(document, /The worker verifies its package identity and the physical\s+tools path before npm runs\./,
+    "the detached update worker must verify its identity and physical tools path before npm");
 }
 assertInstallGuidance(installGuidance);
 for (const [before, after, failure] of [
@@ -262,6 +266,8 @@ for (const [before, after, failure] of [
   ["physical-path probe", "environment string", /physical-path proof/],
   ["stop before installing anything", "continue installing", /Windows contexts must stop/],
   ["Preserve any partial-install checkpoint", "Discard any partial-install checkpoint", /partial-install evidence/],
+  ["Task Scheduler at least privilege", "an elevated worker", /reviewed Scheduler-first helper/],
+  ["physical\ntools path before npm runs", "tools path after npm runs", /detached update worker must verify/],
 ]) {
   const changed = installGuidance.replace(before, after);
   assert.notEqual(changed, installGuidance, "each negative arm must reach its copy decision");
@@ -271,8 +277,8 @@ const bootstrapProbe = `${installGuidance}\n\`\`\`sh\nnpm install ./package.tgz\
 assert.ok(bootstrapProbe.length > installGuidance.length,
   "the bootstrap refusal probe must add an actual command");
 assert.throws(() => assertInstallGuidance(bootstrapProbe), /standalone bootstrap or release URL/);
-assert.equal(installGuidanceChecks, 8,
-  "the guidance validator must reach the green control and all seven negative decisions");
+assert.equal(installGuidanceChecks, 10,
+  "the guidance validator must reach the green control and all nine negative decisions");
 
 async function whatsnewStatusOutput(readStatus, options = {}) {
   const manifestPath = Object.prototype.hasOwnProperty.call(options, "manifestPath")
@@ -295,7 +301,10 @@ const currentNotesOnly = await whatsnewStatusOutput(async () => ({
   status: "up_to_date", latest_version: version,
 }), { full: true });
 assert.match(currentNotesOnly, new RegExp(`## ${escapedVersion} \\(\\d{4}-\\d{2}-\\d{2}\\)`, "u"));
-assert.match(currentNotesOnly, /Windows help keeps existing Brain folders writable/iu);
+assert.match(currentNotesOnly, /Gmail adds new messages while it catches up on older mail/iu);
+assert.doesNotMatch(currentNotesOnly, /Gmail resumes saved imports when attachment contents still need review/iu);
+assert.doesNotMatch(currentNotesOnly, /Dropbox can read a selected team-space folder/iu);
+assert.doesNotMatch(currentNotesOnly, /Gmail and Drive keep importing available items/iu);
 assert.doesNotMatch(currentNotesOnly, /## 0\.4\.9/u,
   "whatsnew must not repeat the already delivered 0.4.9 notes in the current entry");
 assert.doesNotMatch(currentNotesOnly, /## 0\.4\.6/u,
@@ -303,6 +312,9 @@ assert.doesNotMatch(currentNotesOnly, /## 0\.4\.6/u,
 const allNotes = await whatsnewStatusOutput(async () => ({
   status: "up_to_date", latest_version: version,
 }), { full: true, all: true });
+assert.match(allNotes, /Dropbox can read a selected team-space folder/iu);
+assert.match(allNotes, /Drive can load again after the first account binding/iu);
+assert.match(allNotes, /Gmail and Drive keep importing available items/iu);
 assert.match(allNotes, /Every source gets its turn in the daily refresh/iu, "the previous release notes remain available with --all");
 assert.match(allNotes, /## 0\.4\.6/u, "whatsnew --all must retain the full history");
 

@@ -1,6 +1,12 @@
 const dayNumber = day => Math.floor(Date.parse(day + 'T00:00:00Z') / 86400000);
 const order = (a,b) => a.posted_on.localeCompare(b.posted_on) || a.id-b.id;
 
+// Masks and posting coincidences are not account identity. Connector account
+// ids are scoped to their feed; missing or conflicting evidence stays counted.
+const sameAccount = (a,b) => ['institution','account_external_ref','account_source_feed']
+  .every(key => typeof a[key]==='string' && /\S/.test(a[key]) && a[key]===b[key]) &&
+  a.account_kind===b.account_kind;
+
 // Amount coincidence is a review signal, never owner-approved identity. Only
 // a dense mirrored feed can lose a likely copy; unmatched dollars stay counted.
 export function markFeedDuplicates(rows, decisions, provedIds = new Set(), coverage = []) {
@@ -15,7 +21,7 @@ export function markFeedDuplicates(rows, decisions, provedIds = new Set(), cover
     accounts.get(r.account_slug).push(r);
   }
   const used=new Set();
-  const match=(a,b) => {
+  const match=(a,b,matchedIds=used) => {
     const buckets=new Map(), matches=[];
     for (const r of b.sort(order)) {
       const k=JSON.stringify([r.direction,r.amount_minor,dayNumber(r.posted_on)]);
@@ -24,12 +30,12 @@ export function markFeedDuplicates(rows, decisions, provedIds = new Set(), cover
     }
     // Date buckets avoid quadratic pair materialization on repeated amounts.
     for (let gap=0;gap<=3;gap++) for (const r of a.sort(order)) {
-      if (used.has(r.id)) continue;
+      if (matchedIds.has(r.id)) continue;
       for (const offset of gap ? [-gap,gap] : [0]) {
         const peers=buckets.get(JSON.stringify([r.direction,r.amount_minor,dayNumber(r.posted_on)+offset]));
-        while (peers?.length && used.has(peers[0].id)) peers.shift();
+        while (peers?.length && matchedIds.has(peers[0].id)) peers.shift();
         if (!peers?.length) continue;
-        const p=peers.shift(); used.add(r.id); used.add(p.id); matches.push([r,p]); break;
+        const p=peers.shift(); matchedIds.add(r.id); matchedIds.add(p.id); matches.push([r,p]); break;
       }
     }
     return matches;
@@ -43,12 +49,14 @@ export function markFeedDuplicates(rows, decisions, provedIds = new Set(), cover
     for (let i=0;i<entries.length;i++) for (let j=i+1;j<entries.length;j++) {
       const [as,a]=entries[i], [bs,b]=entries[j];
       if (!/^\d{4}$/.test(a[0].account || '') || a[0].account_identity===b[0].account_identity) continue;
-      const matches=match(a,b); if (!matches.length) continue;
+      const same=sameAccount(a[0],b[0]);
+      // Review-only coincidences must not consume a later true mirror's rows.
+      const matches=match(a,b,same ? used : new Set()); if (!matches.length) continue;
       const first=Math.max(dayNumber(a[0].posted_on),dayNumber(b[0].posted_on)),
         last=Math.min(dayNumber(a.at(-1).posted_on),dayNumber(b.at(-1).posted_on));
       const overlap=rs=>rs.filter(r=>dayNumber(r.posted_on)>=first && dayNumber(r.posted_on)<=last).length;
       const uniqueDay=rs=>{const counts=new Map();for(const r of rs){const k=JSON.stringify([r.posted_on,r.direction,r.amount_minor]);counts.set(k,(counts.get(k)||0)+1);}return [...counts.values()].every(n=>n===1);};
-      const mirror=uniqueDay(a) && uniqueDay(b) && a[0].entity===b[0].entity && a[0].identity_basis==='separate_account' && b[0].identity_basis==='separate_account' &&
+      const mirror=same && uniqueDay(a) && uniqueDay(b) && a[0].entity===b[0].entity && a[0].identity_basis==='separate_account' && b[0].identity_basis==='separate_account' &&
         matches.length>=5 && matches.length*5>=4*Math.min(overlap(a),overlap(b));
       const ca=coverage.find(c=>c.tenant_id===a[0].tenant_id && c.account_slug===as),
         cb=coverage.find(c=>c.tenant_id===b[0].tenant_id && c.account_slug===bs);

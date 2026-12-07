@@ -34,10 +34,22 @@ syncBuiltinESMExports();
 // Windows. Read the fixture with native filesystem rules, without migrating
 // a read. Explicit writes use an in-memory protection double and ACL adapter.
 const googleStorage = new URL("../../connectors/google-auth.mjs", import.meta.url).href;
+const cloudAvailability = new URL("../../ingest/cloud-availability.mjs", import.meta.url).href;
 const storageOptions = { backend: "file", platform: process.platform, migrateLegacy: false,
   path: join(userRoot, ".brain", "google-tokens.json"), env: {} };
 registerHooks({
   load(url, context, nextLoad) {
+    if (url === cloudAvailability) {
+      // These ordinary synthetic files are resident. Inject their metadata at
+      // the production reader seam; keep the subprocess tripwire fully armed.
+      const original = `${cloudAvailability}?isolated-ingest-metadata`;
+      return { format: "module", shortCircuit: true,
+        source: `export * from ${JSON.stringify(original)};
+          import { createCloudAvailabilityReader as reader } from ${JSON.stringify(original)};
+          export const createCloudAvailabilityReader = (options = {}) => reader({
+            readMetadata: () => ({ attributes: 0, flags: 0 }), ...options,
+          });` };
+    }
     if (url !== googleStorage) return nextLoad(url, context);
     const original = `${googleStorage}?isolated-ingest-storage`;
     const readers = ["loadTokens", "loadTokensReadOnly", "inspectGoogleTokenStorage", "tokenStorageDescription", "tokenStorageStatus", "verifyTokenStorageReadable"];

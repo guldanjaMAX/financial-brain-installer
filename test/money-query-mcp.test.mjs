@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { once } from 'node:events';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -102,6 +102,57 @@ const documentControls = [
   'Show the bank statement with charges.',
   'List the tax receipts with payment dates.',
 ];
+
+test('money MCP sends a small ordered page and gives the next offset without changing cents', async t => {
+  const f = ledgerFixture(t);
+  t.mock.method(globalThis, 'fetch', () => assert.fail('network forbidden'));
+  for (let i = 1; i <= 23; i++) f.add(`page-${i}`, 'Synthetic posting', 'Synthetic payer', { cents: i });
+  const url = new URL('https://brain.invalid/mcp');
+  const sql = 'SELECT id, amount_minor FROM fin_transactions ORDER BY id';
+  const call = async args => {
+    const response = await handleMcp(f.env, new Request(url, { method: 'POST', body: JSON.stringify({ id: 1,
+      method: 'tools/call', params: { name: 'brain_money_query', arguments: args } }) }), url, {});
+    const wire = await response.text();
+    assert.ok(Buffer.byteLength(wire) <= 64000);
+    return JSON.parse(JSON.parse(wire).result.content[0].text);
+  };
+  const first = await call({ sql });
+  assert.equal(first.row_count, 20);
+  assert.equal(first.truncated, true);
+  assert.ok(first.confidence.percent < 70);
+  assert.equal(first.page.next_offset, 20);
+  assert.match(first.page.more, /offset.*20/);
+  const next = await call({ sql, offset: first.page.next_offset });
+  assert.equal(next.row_count, 3);
+  assert.equal(next.page.next_offset, null);
+  assert.deepEqual([...first.rows, ...next.rows].map(row => row.amount_minor),
+    Array.from({ length: 23 }, (_, i) => i + 1));
+
+  const unordered = await call({ sql: 'SELECT amount_minor FROM fin_transactions' });
+  assert.equal(unordered.truncated, true);
+  assert.equal(unordered.page.next_offset, null);
+  assert.match(unordered.page.more, /ORDER BY/);
+
+  const description = 'Synthetic wide posting. '.repeat(170);
+  for (let i = 24; i <= 120; i++) f.add(`page-${i}`, description, 'Synthetic payer', { cents: i });
+  const wideArgs = { sql: 'SELECT id, amount_minor, description FROM fin_transactions ORDER BY id', max_rows: 48 };
+  const wideRows = [];
+  let offset = 0;
+  for (;;) {
+    const page = await call({ ...wideArgs, offset });
+    wideRows.push(...page.rows);
+    if (!page.truncated) break;
+    assert.equal(page.byte_limited, true);
+    assert.ok(page.confidence.percent < 70);
+    assert.ok(page.page.next_offset > offset);
+    assert.equal(page.page.next_offset, wideRows.length);
+    offset = page.page.next_offset;
+  }
+  assert.ok(offset > 0);
+  assert.deepEqual(wideRows.map(row => row.amount_minor), Array.from({ length: 120 }, (_, i) => i + 1));
+  assert.equal(wideRows.at(-1).description, description);
+});
+
 const assertHandoff = value => {
   assert.match(value, /brain_money_guide.*brain_money_query/s, 'the hand-off decision names the guide before the query');
   assert.doesNotMatch(value, /withheld|cannot|can.t confirm|unconfirmed|cash flow gets tricky|documents do not answer/i);
@@ -115,6 +166,9 @@ test('the shared answer contract and hand-off require amounts, uncertainty and a
     assert.match(instructions, /impact is unknown/);
     assert.match(instructions, /Label each estimate and explain its assumptions and missing data/);
     assert.match(instructions, /concrete way to check/);
+    assert.match(instructions, /Show one representative supporting row/);
+    assert.match(instructions, /I can show the supporting transactions/);
+    assert.match(instructions, /truncated or byte_limited, say which part is incomplete/);
   }
 });
 
@@ -488,6 +542,26 @@ test('isolated limited money dispatch reaches both profile refusals before guide
   }
 });
 
+test('local owner money dispatch forwards the year coverage preset without SQL', async () => {
+  const fixture = isolatedRunTool('owner-assistant');
+  await fixture.runTool('brain_money_query', { preset: 'year_coverage', year: 2024 });
+  assert.equal(fixture.calls.length, 1);
+  assert.equal(fixture.calls[0].path, '/api/admin/brain/money-query');
+  assert.equal(fixture.calls[0].method, 'POST');
+  assert.equal(JSON.stringify(fixture.calls[0].body), '{"preset":"year_coverage","year":2024}');
+});
+
+test('owner money dispatch forwards the tax preset and the guide names it in step 4', async () => {
+  const fixture = isolatedRunTool('owner-assistant');
+  await fixture.runTool('brain_money_query', { preset: 'tax_payments', year: 2025 });
+  const body = JSON.parse(JSON.stringify(fixture.calls[0].body));
+  assert.deepEqual(body, { preset: 'tax_payments', year: 2025, time_zone: 'UTC' });
+  assert.match(moneyContract.MONEY_GUIDE, /4\. Tax payments\..*brain_money_query\(\{"preset":"tax_payments"\}\)/);
+  const schema = moneyContract.MONEY_TOOLS[0].inputSchema;
+  assert.deepEqual(schema.properties.preset.enum, ['year_coverage', 'tax_payments', 'summary']);
+  assert.equal(schema.properties.year.type, 'integer');
+});
+
 test('isolated owner query forwards document payment facts without changing their source or amount', async () => {
   const fixture = isolatedRunTool('owner-assistant');
   const payment_evidence = [{ source_ref: 'payment-email-fixture', paid_on: '2025-03-14', amount_minor: 73500,
@@ -838,6 +912,52 @@ test('MO-1112-02 ordered real stdio reads complete a scoped five-part answer aft
   });
 });
 
+test('tax prep reaches the bounded skill, the money guide and both MCP connections', async t => {
+  const skill = readFileSync(new URL('../skills/financial-brain-technician/SKILL.md', import.meta.url), 'utf8');
+  const frozen = skill.match(/^## Answer from the Brain\n[\s\S]*?(?=^## Credential boundary\n)/m)?.[0];
+  assert.ok(frozen, 'the frozen skill section is present');
+  assert.equal(createHash('sha256').update(frozen).digest('hex'), '2afaabf3421d192af67d5a41e0f61fafafd170f21c153c653540e23e067fcc48');
+  assert.ok(Buffer.byteLength(skill) <= 72 * 1024, 'the whole skill fits the existing budget');
+  assert.ok(Buffer.byteLength(skill.replace(/\r?\n/g, '\r\n')) <= 70_000, 'the CRLF checkout retains its existing headroom');
+  const skillPlaybook = skill.match(/^## Tax prep with the Brain\n[\s\S]*?(?=^## Answer from the Brain\n)/m)?.[0];
+  assert.ok(skillPlaybook, 'tax prep sits outside the frozen section');
+  assert.deepEqual([...skillPlaybook.matchAll(/^(\d)\. /gm)].map(match => Number(match[1])), [1, 2, 3, 4, 5, 6, 7]);
+  assert.match(skillPlaybook, /cited document checklist/);
+  assert.match(skillPlaybook, /^2\. .*year_coverage/m);
+  assert.match(moneyContract.MONEY_GUIDE, /2\. Year coverage\. Call brain_money_query with \{"preset":"year_coverage"\}/);
+  assert.match(skillPlaybook, /Finish all five answer parts from available evidence/);
+
+  const { replies } = local(t, 'owner-assistant');
+  const remote = async (method, params, profile = 'librarian') => {
+    const url = new URL('https://brain.invalid/mcp');
+    const request = new Request(url, { method: 'POST', body: JSON.stringify({ id: 1, method, params }) });
+    const response = await handleMcp({}, request, url, { grant: { profile } });
+    return (await response.json()).result;
+  };
+  const connectorInstructions = (await remote('initialize', {})).instructions;
+  const connectorGuide = (await remote('tools/call', { name: 'brain_money_guide', arguments: {} })).content[0].text;
+  const documentOnly = (await remote('initialize', {}, 'technician')).instructions;
+  assert.match(documentOnly, /This connection cannot read bank rows/);
+  const served = [replies.find(reply => reply.id === 1).result.instructions,
+    replies.find(reply => reply.id === 3).result.content[0].text, connectorInstructions, connectorGuide, documentOnly];
+  for (const text of served) {
+    const playbook = text.match(/Tax prep playbook\.[^\n]*?Keep confidence labels and percentages internal\./)?.[0];
+    assert.ok(playbook, 'the actual MCP reply includes the tax playbook');
+    assert.deepEqual([...playbook.matchAll(/\b\d\. ([^.]+)\./g)].map(match => match[1]),
+      ['Scope', 'Year coverage', 'Income and expenses', 'Tax payments', 'Loans', 'Documents', 'Gaps and actions']);
+    assert.match(playbook, /\(1\) answer and exact period.*\(2\) coverage.*\(3\) exact and estimated.*\(4\) supporting rows.*document checklist.*\(5\) missing data/);
+    assert.match(playbook, /If all evidence is missing, give the scoped checklist and actions/);
+    assert.match(playbook, /1099, W-2, K-1, mortgage interest Form 1098, property tax, charitable records, receipts and invoices/);
+  }
+  for (const text of [skillPlaybook, ...served]) {
+    assert.match(text, /Help me prep for my taxes this year/);
+    assert.match(text, /zero-row accounts/);
+    assert.match(text, /found, type unproved[\s\S]*identify type/);
+    assert.match(text, /interest split unknown/);
+    assert.match(text, /Keep confidence labels and percentages internal/);
+  }
+});
+
 test('owner-assistant stdio MCP advertises and calls all three money tools with file-backed fixture auth and no network', t => {
   for (const setup of ['built-in', 'opus-sonnet']) {
     const { replies, calls } = local(t, 'owner-assistant', setup);
@@ -918,9 +1038,9 @@ test('the owner OAuth connector answers cash-flow questions from available recor
     assert.equal(reply.id, 1, 'the remote metadata decision is reached');
     const text = method === 'initialize' ? reply.result.instructions : reply.result.tools.find(tool => tool.name === 'ask').description;
     assert.match(text, /For money questions, call brain_money_overview first, read brain_money_guide, then go straight to brain_money_query/);
-    assert.match(text, /ANSWER CONTRACT:[\s\S]*1\. Put the number first[\s\S]*2\. Say what it covers[\s\S]*3\. Say what may be missing or counted twice[\s\S]*4\. Say what is an estimate[\s\S]*5\. Say how to check/);
+    assert.match(text, /ANSWER CONTRACT:[\s\S]*1\. Put the number first[\s\S]*2\. [^\n]*Say what it covers[\s\S]*3\. Say what may be missing or counted twice[\s\S]*4\. Say what is an estimate[\s\S]*5\. Say how to check/);
     assert.match(text, /from <date> through <date>/);
-    assert.match(text, /\$0 quantified; amount unknown/);
+    assert.match(text, /amount not known yet/);
     assert.doesNotMatch(text, /Cash flow is unsupported|cash_flow_unsupported/);
   }
 });
@@ -977,8 +1097,8 @@ async function realMoneyRouteBodies(t) {
     ['HISTORY_LIMIT', { sql: 'SELECT SUM(income_minor) FROM txn', from: '2026-10-01', through: '2026-10-31' }, /200,000.*posted_on BETWEEN/,
       f => {
         const prepare = f.env.DB.prepare;
-        f.env.DB.prepare = sql => sql === 'SELECT count(*) AS n FROM (SELECT 1 FROM main.fin_transactions LIMIT 200001)'
-          ? { all: async () => { f.calls.push(sql); return { success: true, results: [{ n: 200001 }] }; } } : prepare(sql);
+        f.env.DB.prepare = sql => prepare(sql.replace("n>200000 THEN json_extract('{}', 'mq_history_limit')",
+          "200001>200000 THEN json_extract('{}', 'mq_history_limit')"));
       }],
     ['TOO_HEAVY', { sql: 'SELECT SUM(income_minor) FROM txn' }, /possible transfer pairs.*Narrow from\/through/,
       f => {
@@ -1006,9 +1126,9 @@ async function realMoneyRouteBodies(t) {
     const pending = route(f.env, { sql: 'SELECT 1' });
     await started;
     t.mock.timers.tick(10001);
-    await keep('TIMEOUT', await pending, /Wait 40 seconds.*narrower query/, before, f);
+    await keep('TIMEOUT', await pending, /shorter date range or one account/, before, f);
     f.calls.push('busy decision');
-    await keep('BUSY', await route(f.env, { sql: 'SELECT 1' }), /Wait 40 seconds.*narrower query/, before, f);
+    await keep('BUSY', await route(f.env, { sql: 'SELECT 1' }), /one account or a shorter period/, before, f);
   });
   assert.deepEqual([...new Set(bodies.map(b => b.suffix))].sort(), moneyContract.MONEY_QUERY_ERROR_CODES.map(code => code.replace('MONEY_QUERY_', '')).sort(),
     'every reviewed money error code has a real route body');

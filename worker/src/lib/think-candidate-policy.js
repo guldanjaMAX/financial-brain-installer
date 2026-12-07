@@ -1,11 +1,13 @@
 import { hasSensitiveTransportIdentity, scanEnvelope } from './secret-scan.js';
 import { taxEvidenceScope } from './tax-evidence-scope.js';
 
+export const DOCUMENT_SET_ASIDE_NOTICE = 'For now, I can work with the matching records available here and leave the others open.';
+export const DOCUMENT_SET_ASIDE_EMPTY = 'I haven’t found a readable answer among the matching records I can use here yet.';
 export const SENSITIVE_DOCUMENTS_WITHHELD = Object.freeze({
   type: 'sensitive_documents_withheld',
-  detail: 'Some retrieved material was withheld because it contains credentials or unsolicited sensitive records. This is not evidence that no matching record exists.',
+  detail: DOCUMENT_SET_ASIDE_NOTICE,
+  missing: 'Readable records that directly address the question.',
 });
-export const SENSITIVE_DOCUMENTS_NOTICE = 'Retrieved material was withheld by the sensitive-record check. The permitted evidence does not support an answer. This does not establish that no matching record exists.';
 
 const normalized = value => String(value || '').normalize('NFKC').toLowerCase().replace(/[\s_]+/g, ' ').trim();
 const recordType = /\b(?:tax[\s_-]+returns?|credit[\s_-]+reports?|consumer[\s_-]+reports?|passport|driver['’]?s?[\s_-]+licen[cs]e|identity[\s_-]+(?:card|document)|national[\s_-]+id|social[\s_-]+security[\s_-]+card|birth[\s_-]+certificate)\b/i;

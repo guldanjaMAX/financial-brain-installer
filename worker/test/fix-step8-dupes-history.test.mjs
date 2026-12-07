@@ -6,18 +6,112 @@ import { overviewMoney } from '../src/lib/money-overview.js';
 import { MONEY_GUIDE } from '../src/lib/money-query-contract.js';
 import { markFeedDuplicates } from '../src/lib/clean-money-duplicates.js';
 import { moneyQueryQuality } from '../src/lib/money-query-quality.js';
+import { fixture as cleanMoneyFixture } from './helpers/clean-money-fixture.mjs';
+import { compareFixtureBankBalances } from './helpers/bank-balance-comparison-fixture.mjs';
 
 const NOW=Date.parse('2026-11-12T15:00:00Z');
 const PERIOD={period_from:'2026-10-01',period_to:'2026-10-31'};
 const dates="posted_on BETWEEN '2026-10-01' AND '2026-10-31'";
 const spending=`SELECT SUM(expense_minor) AS minor FROM txn WHERE ${dates}`;
 const recipe=name=>MONEY_GUIDE.split('\n').find((line,i,all)=>line.startsWith('SELECT ') && all[i-1].startsWith(name+':')).replaceAll('2026-09','2026-10');
+
+// Account metadata uses the production fin_accounts shape; transaction source
+// metadata deliberately differs so it cannot stand in for account identity.
+function identityBook(t, overrides = {}, gap = 0) {
+  const f = cleanMoneyFixture(t);
+  const evidence = { institution: 'Fixture bank A', external_ref: 'fixture-account-a', source_feed: 'bank-feed:fixture-a' };
+  for (const [slug, mode, changes] of [['statement', 'manual', {}], ['feed', 'live', overrides]]) {
+    f.account(slug, { mode, mask: changes.mask ?? '1111' });
+    const account = { ...evidence, ...changes };
+    f.run('UPDATE fin_accounts SET institution=?,external_ref=?,source_feed=? WHERE account_slug=?',
+      account.institution, account.external_ref, account.source_feed, slug);
+    f.coverage(slug, '2026-10-01', '2026-10-31');
+    for (let i = 0; i < 5; i++) {
+      f.row(`${slug}-${i}`, slug, (i + 1) * 1000, {
+        day: `2026-10-${String(2 + i * 5 + (slug === 'feed' ? gap : 0)).padStart(2, '0')}`,
+        direction: 'outflow', memo: `Fixture purchase ${i}`,
+      });
+    }
+  }
+  f.run("UPDATE fin_transactions SET source_feed='fixture-transaction-source',source_provider='plaid'");
+  f.row('unmatched', 'statement', 777, { day: '2026-10-29', direction: 'outflow', memo: 'Unmatched purchase' });
+  f.ask = sql => queryMoney(f.env, { sql, ...PERIOD }, { now: () => NOW });
+  return f;
+}
+
+for (const [label, overrides] of [
+  ['different banks', { institution: 'Fixture bank B' }],
+  ['different account ids', { external_ref: 'fixture-account-b' }],
+  ['different account id namespaces', { source_feed: 'bank-feed:fixture-b' }],
+  ['missing bank', { institution: null }],
+  ['missing account id', { external_ref: null }],
+  ['missing account id namespace', { source_feed: null }],
+  ['empty bank', { institution: '' }],
+  ['blank bank', { institution: '   ' }],
+  ['empty account id', { external_ref: '' }],
+  ['blank account id', { external_ref: '   ' }],
+  ['last four alone', { institution: null, external_ref: null, source_feed: null }],
+  ['account id whitespace is significant', { external_ref: 'fixture-account-a ' }],
+]) test(`MONEYDUP2 ${label}: dense coincidences keep every purchase`, async t => {
+  const f = identityBook(t, overrides);
+  const detail = await f.ask('SELECT * FROM txn ORDER BY id');
+  assert.equal(detail.rows.length, 11, 'all candidates and unmatched control reached the money query');
+  assert.equal(new Set(detail.rows.map(r => r.account_identity)).size, 2);
+  assert.equal(detail.rows.filter(r => r.account === '1111').length, 11);
+  assert.ok(detail.rows.some(r => r.estimate_reason === 'possible_duplicate_feed_counted'),
+    'the duplicate decision ran and left review evidence');
+  assert.equal(detail.rows.reduce((n, r) => n + r.expense_minor, 0), 30777);
+  assert.ok(detail.rows.every(r => r.money_kind === 'ordinary'), 'conflicting or missing identity never excludes purchases');
+  const total = await f.ask(spending);
+  assert.equal(total.rows[0].minor, 30777, 'aggregate spending includes both accounts');
+});
+
+for (const gap of [0, 1, 3]) test(`MONEYDUP2 same bank and scoped account id still remove true mirrors (${gap}-day drift)`, async t => {
+  const f = identityBook(t, {}, gap);
+  const detail = await f.ask('SELECT * FROM txn ORDER BY id');
+  assert.equal(detail.rows.length, 11, 'both feeds and unmatched control reached the decision');
+  const copies = detail.rows.filter(r => r.money_kind === 'likely_duplicate');
+  assert.equal(copies.length, 5);
+  assert.ok(copies.every(r => r.account_slug === 'statement' && r.expense_minor === 0));
+  assert.equal(detail.rows.find(r => r.txn_uid === 'unmatched').expense_minor, 777);
+  assert.equal((await f.ask(spending)).rows[0].minor, 15777);
+});
+
+test('MONEYDUP2 negative control: different masks retain the same ten purchases', async t => {
+  const f = identityBook(t, { mask: '2222', institution: 'Fixture bank B', external_ref: 'fixture-account-b' });
+  const detail = await f.ask('SELECT * FROM txn ORDER BY id');
+  assert.equal(detail.rows.length, 11, 'negative control reached the real query');
+  assert.equal(new Set(detail.rows.map(r => r.account)).size, 2);
+  assert.ok(detail.rows.every(r => r.money_kind === 'ordinary'));
+  assert.equal((await f.ask(spending)).rows[0].minor, 30777);
+});
+
+test('MONEYDUP2 an unrelated same-mask account cannot consume the real mirror matches', async t => {
+  const f = identityBook(t);
+  f.account('a-unrelated');
+  f.run("UPDATE fin_accounts SET institution='Fixture bank B',external_ref='fixture-account-b',source_feed='bank-feed:fixture-b' WHERE account_slug='a-unrelated'");
+  for (let i = 0; i < 5; i++) f.row(`other-${i}`, 'a-unrelated', (i + 1) * 1000, {
+    day: `2026-10-${String(2 + i * 5).padStart(2, '0')}`, direction: 'outflow', memo: 'Independent purchase',
+  });
+  const detail = await f.ask('SELECT * FROM txn ORDER BY id');
+  assert.equal(detail.rows.length, 16, 'all three account populations reached the decision');
+  const copies = detail.rows.filter(r => r.money_kind === 'likely_duplicate');
+  assert.equal(copies.length, 5);
+  assert.ok(copies.every(r => r.account_slug === 'statement'), 'only the true mirror is excluded');
+  assert.equal(detail.rows.filter(r => r.account_slug === 'a-unrelated').reduce((n, r) => n + r.expense_minor, 0), 15000);
+  assert.equal((await f.ask(spending)).rows[0].minor, 30777);
+});
+
 function book(t) {
   const f=overviewFixture(t); f.env.BRAIN_TIMEZONE='UTC';
   f.run("INSERT INTO fin_entities(entity_slug,legal_name,kind,provenance,basis_state,recorded_at) VALUES ('biz','Business role','business','owner_stated','confirmed','2025-01-01T00:00:00Z')");
   f.acct=(slug,{mask='1111',kind='checking',side='business',provider='plaid',mode='live'}={})=>{
     f.account(slug,mode,kind==='loan'?'card':kind);f.run('UPDATE fin_accounts SET account_kind=? WHERE account_slug=?',kind,slug);f.run('UPDATE fin_accounts SET entity_slug=?,mask=? WHERE account_slug=?',side==='business'?'biz':'owner',mask,slug);
-    if(mode==='live'){f.connection(slug,provider);f.run('UPDATE bank_feed_items SET last_synced_at=? WHERE item_ref=?','2026-11-12T12:00:00Z',slug);}
+    if(mode==='live'){
+      f.connection(slug,provider);
+      if(provider==='plaid')f.run('UPDATE plaid_account_entity_assignments SET entity_slug=? WHERE item_ref=?',side==='business'?'biz':'owner',slug);
+      f.run('UPDATE bank_feed_items SET last_synced_at=? WHERE item_ref=?','2026-11-12T12:00:00Z',slug);
+    }
     f.coverage(slug,'2026-01-01','2026-11-12');
   };
   f.tx=(id,slug,day,minor,direction='outflow',description='SUPPLIER PURCHASE',extra={})=>{
@@ -30,7 +124,10 @@ function book(t) {
 }
 
 for(const gap of [0,1,3])test(`B15 mirrored feeds with ${gap}-day drift correct spending and cash flow, unmatched dollars survive`,async t=>{
-  const f=book(t);f.acct('feed-a');f.acct('feed-b',{provider:'simplefin'});
+  const f=book(t);f.acct('feed-a');f.acct('feed-b',{mode:'manual'});
+  // A statement carrying the bank feed's scoped account identity is a mirror;
+  // unrelated provider ids and a shared mask alone do not prove that identity.
+  f.run("UPDATE fin_accounts SET institution='Fixture bank',external_ref='synthetic',source_feed='bank-feed:feed-a'");
   for(let i=0;i<5;i++)for(const [slug,offset] of [['feed-a',0],['feed-b',gap]])
     f.tx(slug+i,slug,`2026-10-${String(2+i*5+offset).padStart(2,'0')}`,(i+1)*10000);
   f.tx('unmatched','feed-a','2026-10-29',5000);
@@ -78,6 +175,7 @@ test('fold: equal postings repeated inside one account keep a flat review cost; 
   // Isolate duplicate-review cost from the independent SimpleFIN history ceiling.
   const f=book(t);f.acct('a');f.acct('b',{mask:'2222',provider:'plaid'});
   f.tx('a1','a','2026-10-07',450);f.tx('a2','a','2026-10-07',450);
+  await compareFixtureBankBalances(f.db, f.env, NOW, [{ itemRef: 'a' }, { itemRef: 'b' }]);
   const repeat=await f.ask();assert.equal(repeat.rows[0].minor,900);
   assert.equal(repeat.evidence.accounts.find(a=>a.account_slug==='a').same_account_repeat_minor,450);
   assert.equal(repeat.confidence.level,'Medium');assert.equal(repeat.confidence.percent,80);
@@ -90,7 +188,7 @@ test('fold: equal postings repeated inside one account keep a flat review cost; 
 });
 
 test('B15 duplicate marking is deterministic and stable when called twice',()=>{
-  const rows=[];for(let i=0;i<5;i++)for(const slug of ['a','b'])rows.push({id:rows.length+1,tenant_id:'primary',account_slug:slug,account_identity:slug,account:'1111',currency:'USD',entity:'biz',identity_basis:'separate_account',feed_kind:'plaid',posted_on:`2026-10-${String(i+1).padStart(2,'0')}`,amount_minor:i+1,direction:'outflow'});
+  const rows=[];for(let i=0;i<5;i++)for(const slug of ['a','b'])rows.push({id:rows.length+1,tenant_id:'primary',account_slug:slug,account_identity:slug,account:'1111',institution:'Fixture bank',account_external_ref:'fixture-account',account_source_feed:'bank-feed:fixture',account_kind:'checking',currency:'USD',entity:'biz',identity_basis:'separate_account',feed_kind:'plaid',posted_on:`2026-10-${String(i+1).padStart(2,'0')}`,amount_minor:i+1,direction:'outflow'});
   const ds=rows.map(r=>({id:r.id,money_kind:'ordinary',estimated:0}));markFeedDuplicates(rows,ds);const once=structuredClone(ds);markFeedDuplicates(rows,ds);assert.deepEqual(ds,once);assert.equal(ds.filter(d=>d.money_kind==='likely_duplicate').length,5);
 });
 
@@ -116,6 +214,7 @@ test('B11 interior hole in a busy account lowers confidence and names exact date
   for(let d=1;d<=30;d++)if(d<10 || d>20)f.tx('d'+d,'a',`2026-10-${String(d).padStart(2,'0')}`,100000,'inflow','CUSTOMER PAYMENT',{payee:'Customer role'});
   const r=await f.ask(`SELECT SUM(income_minor) AS minor FROM txn WHERE ${dates}`);assert.equal(r.rows[0].minor,1900000);assert.ok(r.confidence.percent<90);assert.match(r.confidence.reasons.join(' '),/possible feed hole.*2026-10-10 through 2026-10-20/i);
   const overview=await overviewMoney(f.env,{now:()=>NOW});assert.ok(overview.accounts[0].gaps.some(g=>g.reason==='possible_feed_hole' && g.from==='2026-10-10' && g.to==='2026-10-20'));
+  await compareFixtureBankBalances(f.db, f.env, NOW, [{ itemRef: 'a' }]);
   const quiet=await f.ask("SELECT COALESCE(SUM(expense_minor),0) AS minor FROM txn WHERE posted_on BETWEEN '2026-09-01' AND '2026-09-30'",{period_from:'2026-09-01',period_to:'2026-09-30'});assert.equal(quiet.rows[0].minor,0);assert.equal(quiet.confidence.level,'High');
 });
 
@@ -124,6 +223,7 @@ for(const proof of ['opened_on','opening deposit','simplefin certified'])test(`B
   f.run("UPDATE fin_account_coverage SET basis_note='Plaid completed the requested history window.'");
   f.tx('first','a','2026-08-03',100,'inflow',proof==='opening deposit'?'OPENING DEPOSIT':'CUSTOMER PAYMENT',{category:'OWNER_CONTRIBUTION',category_basis_state:'confirmed'});
   if(proof==='opened_on')f.run("UPDATE fin_accounts SET opened_on='2026-08-01'");
+  if(proof==='opened_on') await compareFixtureBankBalances(f.db, f.env, NOW, [{ itemRef: 'a' }]);
   if(proof==='simplefin certified')f.run("UPDATE fin_account_coverage SET basis_note='Owner reviewed complete statement history.'");
   if(proof==='opening deposit')f.run("INSERT INTO bank_feed_backfill(item_ref,requested_days,state,queued_at,finished_at,provider_history_state) VALUES ('a',730,'complete','2026-11-12T08:00:00Z','2026-11-12T08:30:00Z','HISTORICAL_UPDATE_COMPLETE')");
   const r=await f.ask("SELECT COALESCE(SUM(expense_minor),0) AS minor FROM txn WHERE posted_on BETWEEN '2026-06-01' AND '2026-06-30'",{period_from:'2026-06-01',period_to:'2026-06-30'});assert.equal(r.rows[0].minor,0);
@@ -140,6 +240,7 @@ for(const proof of ['opened_on','opening deposit','simplefin certified'])test(`B
 test('B17 exact provider twins disappear from all pending evidence; unproved matches remain visible',async t=>{
   const f=book(t);f.acct('a');f.tx('hold','a','2026-10-30',8000,'outflow','HOLD',{pending:true,source_provider:'plaid',external_id:'hold-role'});
   f.tx('post','a','2026-11-07',8000,'outflow','PURCHASE',{source_provider:'plaid',pending_transaction_id:'hold-role'});
+  await compareFixtureBankBalances(f.db, f.env, NOW, [{ itemRef: 'a' }]);
   // A coverage-only read is outside candidate 4's proved txn grammar (Low 40);
   // the twin's effect on confidence is checked on the proved spending total.
   const r=await f.ask('SELECT pending_rows,pending_out_minor FROM coverage');assert.equal(r.rows[0].pending_rows,0);assert.equal(r.evidence.accounts[0].pending.rows,0);assert.doesNotMatch(r.confidence.reasons.join(' '),/pending/i);
@@ -199,6 +300,7 @@ for(const description of ['IRS TREAS 310 TAX REF','STATE ROLE TAX REFUND','AMAZO
 
 for(const confirmed of [false,true])test(`S5 business draws excluded from spending but retained in cash (${confirmed?'confirmed':'memo only'})`,async t=>{
   const f=book(t);f.acct('a');f.tx('purchase','a','2026-10-05',100000);f.tx('draw','a','2026-10-15',250000,'outflow',confirmed?'CHECK 1042':'OWNER DRAW',confirmed?{category:'Owner Draw',category_basis_state:'confirmed'}:{});
+  if(confirmed) await compareFixtureBankBalances(f.db, f.env, NOW, [{ itemRef: 'a' }]);
   const r=await f.ask();assert.equal(r.rows[0].minor,100000);assert.equal((await f.ask(recipe('Cash flow'))).rows[0].cash_out_minor,350000);
   // 0.4.28 party certificates leave the payee-less purchase below High.
   if(confirmed)assert.equal(r.confidence.level,'Medium');else assert.ok(r.confidence.percent<90);

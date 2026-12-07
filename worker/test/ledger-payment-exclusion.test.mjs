@@ -200,7 +200,7 @@ for (const [name, readerName, from, to, analysisMutation] of [
   // S7 and S8 independently enforce these memberships. The injected attack
   // removes both defenses, while all production protections remain active.
   const extra = name === 'predicate dropped from recurring'
-    ? ['|LOAN_PAYMENTS(?:_|$)', '']
+    ? ["    /^LOAN_PAYMENTS(?:_|$)/i.test(row.category || '') ||\n", '']
     : name === 'predicate dropped from category grouping'
       ? ['if (bankKind) return bankKind;', 'if (false && bankKind) return bankKind;'] : analysisMutation;
   const mutant = await mutatedAnswer(from, to, extra), f = paymentFixture(t);

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fixture } from './helpers/clean-money-fixture.mjs';
 import { queryMoney } from '../src/lib/money-query.js';
+import { compareFixtureBankBalances } from './helpers/bank-balance-comparison-fixture.mjs';
 const period={period_from:'2026-10-01',period_to:'2026-10-31'};
 const now=()=>Date.parse('2026-11-14T18:00:00Z');
 function book(t){const f=fixture(t);f.env.BRAIN_TIMEZONE='UTC';f.account('operating',{mode:'manual'});f.coverage('operating',period.period_from,period.period_to);return f;}
@@ -102,6 +103,7 @@ test('outside-period duplicate history does not lower a complete live question',
  const {overviewFixture}=await import('./helpers/money-overview-fixture.mjs');const f=overviewFixture(t);f.env.BRAIN_TIMEZONE='UTC';
  f.account('operating','live');f.connection('operating');f.coverage('operating','2026-10-01','2026-10-31');
  f.row('receipt','operating','2026-10-10',500000,'inflow',{description:'Customer payment'});f.run("UPDATE fin_transactions SET payee='Customer' WHERE txn_uid='receipt'");f.run("UPDATE bank_feed_items SET last_synced_at='2026-11-14T17:00:00Z'");
+ await compareFixtureBankBalances(f.db, f.env, now(), [{ itemRef: 'operating' }]);
  const body={sql:`SELECT SUM(income_minor) AS cents FROM txn WHERE posted_on BETWEEN '2026-10-01' AND '2026-10-31'`,...period};
  const green=await queryMoney(f.env,body,{now});assert.equal(green.rows[0].cents,500000);assert.ok(green.confidence.percent>=90,green.confidence_text);
  for(const uid of ['old-first','old-copy'])f.row(uid,'operating','2026-09-28',50000,'outflow',{description:'Vendor purchase',category:'PURCHASE'});

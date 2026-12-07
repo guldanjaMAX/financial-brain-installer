@@ -102,3 +102,7 @@ test/fixtures/fastloop-route/search-disclosure-v1.json text eol=lf
 machine-prep/installers/windows/payload.mjs text eol=lf
 machine-prep/installers/windows/launcher.mjs text eol=lf
 machine-prep/installers/windows/start-brain-setup.ps1 text eol=lf
+
+# PDF cross-reference and original MIME bytes must survive every checkout unchanged.
+test/fixtures/yearend/*.pdf binary
+test/fixtures/yearend/*.eml binary

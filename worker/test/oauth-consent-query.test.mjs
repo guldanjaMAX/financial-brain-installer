@@ -55,6 +55,10 @@ async function consentPage(fixture, { clientName = "Claude", state = "xyz", scop
     client_name: clientName, redirect_uris: [REDIRECT],
   })).json();
   assert.ok(registered.client_id, "dynamic registration must succeed before consent can be tested");
+  assert.deepEqual(registered.grant_types,
+    fixture.env.BRAIN_CONNECTOR_CONSENT_PILOT === '1' || fixture.env.CONNECTOR_RENEWAL_PILOT === '1'
+      ? ['authorization_code', 'refresh_token'] : ['authorization_code'],
+    'renewal is advertised only under the common pilot opt-in');
 
   const verifier = b64u(randomBytes(48));
   const challenge = b64u(createHash("sha256").update(verifier).digest());
@@ -68,6 +72,7 @@ async function consentPage(fixture, { clientName = "Claude", state = "xyz", scop
       code_challenge: challenge,
       code_challenge_method: "S256",
       ...(scope ? { scope } : {}),
+      ...(fixture.env.BRAIN_CONNECTOR_CONSENT_PILOT === '1' ? { resource: ORIGIN + '/mcp' } : {}),
     }).toString();
 
   const response = await fixture.worker.fetch(new Request(`${ORIGIN}/oauth/authorize?${query}`), fixture.env, ctx);
@@ -107,7 +112,7 @@ function jsonResponse(status, body) {
   return { status, ok: status >= 200 && status < 300, json: async () => body };
 }
 
-async function runConsentApproval(html, responses) {
+async function runConsentApproval(html, responses, { click = 'approve', credentialResult } = {}) {
   const script = html.match(/<script>([\s\S]*?)<\/script>/);
   assert.ok(script, "the real consent page must provide the script under test");
   const elements = new Map([
@@ -116,20 +121,26 @@ async function runConsentApproval(html, responses) {
     ["err", { hidden: true, textContent: "" }],
   ]);
   const calls = [];
-  const fetch = async (path) => {
+  const requests = [];
+  let credentialCalls = 0;
+  const fetch = async (path, options) => {
     calls.push(path);
+    requests.push(options?.body ? JSON.parse(options.body) : null);
     assert.ok(responses.length > 0, `unexpected consent-page request: ${path}`);
     return responses.shift();
   };
   const location = { origin: ORIGIN, href: "" };
-  const navigator = { credentials: { get: async () => ({
+  const navigator = { credentials: { get: async () => {
+    credentialCalls++;
+    return credentialResult !== undefined ? credentialResult : ({
     id: "fixture-passkey",
     response: {
       authenticatorData: new Uint8Array([1]),
       clientDataJSON: new Uint8Array([2]),
       signature: new Uint8Array([3]),
     },
-  }) } };
+    });
+  } } };
   const execute = new Function(
     "document", "fetch", "navigator", "location", "URLSearchParams",
     "Uint8Array", "atob", "btoa", "encodeURIComponent",
@@ -148,9 +159,81 @@ async function runConsentApproval(html, responses) {
   );
   const approve = elements.get("approve");
   assert.equal(typeof approve.onclick, "function", "the approval decision point must be wired");
-  await approve.onclick();
-  return { calls, error: elements.get("err") };
+  await elements.get(click).onclick();
+  return { calls, requests, credentialCalls, location, error: elements.get("err") };
 }
+
+test('pilot page always requests fresh consent with a warm session', async t => {
+  t.mock.method(Date, 'now', () => Date.parse('2026-11-29T12:00:00Z'));
+  const fixture = await createProductFixture({ env: { BRAIN_CONNECTOR_CONSENT_PILOT: '1' } });
+  try {
+    const { html } = await consentPage(fixture, { clientName: 'Assistant' });
+    const run = await runConsentApproval(html, [
+      jsonResponse(200, { challenge: 'AQ', rp_id: 'brain.invalid' }),
+      jsonResponse(200, { redirect: 'https://assistant.invalid/callback' }),
+    ]);
+    assert.equal(run.calls.length, 2);
+    assert.ok(run.calls.every(path => path.startsWith('/oauth/authorize/decision?')));
+    assert.deepEqual(run.requests[0], { action: 'options' });
+    assert.ok(run.requests[1].assertion.signature);
+    assert.equal(run.credentialCalls, 1);
+    assert.equal(run.location.href, 'https://assistant.invalid/callback');
+    assert.equal(run.error.hidden, true);
+  } finally { fixture.close(); }
+});
+
+test('pilot page signs in when needed and then runs a separate fresh consent ceremony', async t => {
+  t.mock.method(Date, 'now', () => Date.parse('2026-11-29T12:00:00Z'));
+  const fixture = await createProductFixture({ env: { BRAIN_CONNECTOR_CONSENT_PILOT: '1' } });
+  try {
+    const { html } = await consentPage(fixture, { clientName: 'Assistant' });
+    const run = await runConsentApproval(html, [
+      jsonResponse(401, { code: 'session_required' }),
+      jsonResponse(200, { challenge: 'AQ', rp_id: 'brain.invalid' }),
+      jsonResponse(200, {}),
+      jsonResponse(200, { challenge: 'Ag', rp_id: 'brain.invalid' }),
+      jsonResponse(200, { redirect: 'https://assistant.invalid/callback' }),
+    ]);
+    assert.equal(run.calls[1], '/auth/login/options');
+    assert.equal(run.calls[2], '/auth/login/verify');
+    assert.equal(run.credentialCalls, 2);
+    assert.deepEqual(run.requests[3], { action: 'options' });
+    assert.ok(run.requests[4].assertion);
+    assert.equal(run.location.href, 'https://assistant.invalid/callback');
+  } finally { fixture.close(); }
+});
+
+test('pilot cancellation persists abandonment before redirecting and never asks for a passkey', async t => {
+  t.mock.method(Date, 'now', () => Date.parse('2026-11-29T12:00:00Z'));
+  const fixture = await createProductFixture({ env: { BRAIN_CONNECTOR_CONSENT_PILOT: '1' } });
+  try {
+    const { html } = await consentPage(fixture, { clientName: 'Assistant' });
+    const run = await runConsentApproval(html, [jsonResponse(200, { cancelled: true })], { click: 'deny' });
+    assert.equal(run.calls.length, 1);
+    assert.deepEqual(run.requests[0], { action: 'cancel' });
+    assert.equal(run.credentialCalls, 0);
+    assert.equal(new URL(run.location.href).searchParams.get('error'), 'access_denied');
+    assert.equal(new URL(run.location.href).searchParams.get('iss'), ORIGIN);
+    const failed = await runConsentApproval(html, [jsonResponse(503, { code: 'connector_consent_unavailable' })], { click: 'deny' });
+    assert.equal(failed.calls.length, 1, 'cancellation persistence was attempted');
+    assert.equal(failed.location.href, '');
+    assert.equal(failed.error.hidden, false);
+  } finally { fixture.close(); }
+});
+
+test('closing the pilot passkey window reaches the prompt and sends no approval', async t => {
+  t.mock.method(Date, 'now', () => Date.parse('2026-11-29T12:00:00Z'));
+  const fixture = await createProductFixture({ env: { BRAIN_CONNECTOR_CONSENT_PILOT: '1' } });
+  try {
+    const { html } = await consentPage(fixture, { clientName: 'Assistant' });
+    const run = await runConsentApproval(html, [jsonResponse(200, { challenge: 'AQ', rp_id: 'brain.invalid' })], { credentialResult: null });
+    assert.equal(run.credentialCalls, 1);
+    assert.equal(run.calls.length, 1);
+    assert.deepEqual(run.requests[0], { action: 'options' });
+    assert.equal(run.location.href, '');
+    assert.match(run.error.textContent, /Nothing was connected/);
+  } finally { fixture.close(); }
+});
 
 test("the consent page hands its script a parseable query, not HTML-escaped text", async () => {
   const fixture = await createProductFixture();
@@ -267,6 +350,7 @@ test("Approve completes end to end using only what the page gave the browser", a
     const { redirect } = await decision.json();
     const back = new URL(redirect);
     assert.equal(back.origin + back.pathname, REDIRECT);
+    assert.equal(back.searchParams.get("iss"), ORIGIN);
     assert.equal(back.searchParams.get("state"), "st&ate=1");
     const code = back.searchParams.get("code");
     assert.ok(code, "approval must return an authorization code");

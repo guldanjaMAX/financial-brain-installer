@@ -1,4 +1,5 @@
 import { ownerMoneyDay } from './money-format.js';
+import { moneyLedgerScopeSql } from './money-feed-assignment.js';
 
 // Infer a scope only for one raw-table SELECT whose WHERE is a conjunction of
 // literal indexed bounds. Never push dates into txn: feed precedence depends
@@ -63,6 +64,9 @@ function indexedScope({ tokens, references }) {
   if (['tenant_id', 'account_slug', 'posted_on'].every(k => bounds.has(k))) {
     return { index: ' INDEXED BY idx_fin_transactions_account', where: scopeValues.join(' AND ') };
   }
+  if (bounds.has('tenant_id') && bounds.has('posted_on')) {
+    return { where: scopeValues.join(' AND ') };
+  }
   if (!bounds.has('tenant_id') && ['account_slug','posted_on'].every(k => bounds.has(k))) {
     return { index: ' INDEXED BY idx_fin_transactions_account', needsTenantProof: true,
       where: `tenant_id IN (SELECT DISTINCT tenant_id FROM main.fin_accounts) AND ${scopeValues.join(' AND ')}` };
@@ -70,18 +74,23 @@ function indexedScope({ tokens, references }) {
   return null;
 }
 
-export function transactionInput(checked, maxScanRows, window = null, tenantProof = false, {clean=false,partial=false} = {}) {
+export function transactionInput(checked, maxScanRows, window = null, tenantProof = false, {clean=false,partial=false,environment='production'} = {}) {
   let scope = indexedScope(checked);
   if (scope?.needsTenantProof && !tenantProof) scope = null;
   // Reading one extra row proves overflow without ever counting the corpus.
+  // An explicit alias survives the connector's scoped table replacement.
+  const provenance = moneyLedgerScopeSql('fin_transactions', 'mq_input', environment);
+  const windowProvenance = moneyLedgerScopeSql('fin_transactions', 't', environment);
   const base = window ? `SELECT t.* FROM (SELECT DISTINCT tenant_id,account_slug FROM main.fin_accounts) k
 JOIN main.fin_transactions t INDEXED BY idx_fin_transactions_account
 ON t.tenant_id=k.tenant_id AND t.account_slug=k.account_slug
-AND t.posted_on BETWEEN '${window.scanFrom}' AND '${window.scanThrough}'${clean?' WHERE t.removed_at IS NULL AND t.superseded_by_id IS NULL':''}
+AND t.posted_on BETWEEN '${window.scanFrom}' AND '${window.scanThrough}'
+WHERE ${windowProvenance}${clean?' AND t.removed_at IS NULL AND t.superseded_by_id IS NULL':''}
 UNION ALL SELECT t.* FROM main.fin_transactions t
 WHERE (t.posted_on IS NULL OR date(t.posted_on,'+0 days') IS NOT t.posted_on)
-  AND (t.posted_on IS NULL OR t.posted_on NOT BETWEEN '${window.scanFrom}' AND '${window.scanThrough}')${clean?' AND t.removed_at IS NULL AND t.superseded_by_id IS NULL':''}` :
-    `SELECT * FROM main.fin_transactions${scope?.index ?? ''}${scope ? ` WHERE ${scope.where}` : ''}${clean ? `${scope?' AND ':' WHERE '}removed_at IS NULL AND superseded_by_id IS NULL` : ''}`;
+  AND (t.posted_on IS NULL OR t.posted_on NOT BETWEEN '${window.scanFrom}' AND '${window.scanThrough}')
+  AND ${windowProvenance}${clean?' AND t.removed_at IS NULL AND t.superseded_by_id IS NULL':''}` :
+    `SELECT * FROM main.fin_transactions mq_input${scope?.index ?? ''} WHERE ${provenance}${scope ? ` AND ${scope.where}` : ''}${clean ? ' AND removed_at IS NULL AND superseded_by_id IS NULL' : ''}`;
   const input = `${base} LIMIT ${maxScanRows + 1}`;
   return {
     base,
@@ -96,8 +105,9 @@ fin_transactions AS MATERIALIZED (
   };
 }
 
-export const TENANT_PROOF_SQL = `SELECT NOT EXISTS(SELECT 1 FROM main.fin_transactions t
-  WHERE NOT EXISTS(SELECT 1 FROM main.fin_accounts a WHERE a.tenant_id=t.tenant_id)) AS ok`;
+export const tenantProofSql = environment => `SELECT NOT EXISTS(SELECT 1 FROM main.fin_transactions t
+  WHERE NOT EXISTS(SELECT 1 FROM main.fin_accounts a WHERE a.tenant_id=t.tenant_id)
+    AND ${moneyLedgerScopeSql('fin_transactions', 't', environment)}) AS ok`;
 export function needsTenantProof(checked) { return indexedScope(checked)?.needsTenantProof === true; }
 
 export function pairingWorkProbe(ctes) {

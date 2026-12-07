@@ -49,6 +49,16 @@ beforeEach(() => {
 afterEach(() => { screenState.enabled = false; vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 describe("answer messages", () => {
+  it("opens a report row through the owner’s own Brain", () => {
+    const ref = `${"a".repeat(64)}/profit_loss_month/${"b".repeat(64)}/4`;
+    const link = `/api/owner/monthly-report/${ref}`;
+    const markup = renderToStaticMarkup(<CitationSources citations={[{ n: 1, title: "Profit and Loss", ref,
+      href: `https://brain.invalid${link}` }]} />);
+    expect(markup).toContain(`href="${link}"`);
+    expect(markup).not.toContain("https://brain.invalid");
+    expect(markup).not.toMatch(/confidence|\d+%/iu);
+  });
+
   it("keeps the typed owner question across a sign-in round trip", () => {
     const saved = new Map<string, string>();
     Object.defineProperty(globalThis, "sessionStorage", {

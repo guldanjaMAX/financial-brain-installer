@@ -67,7 +67,7 @@ function jsonFetch(value, { status = 200 } = {}) {
   return async (url, options) => {
     assert.equal(url, updateStatusContract.manifest_url);
     assert.equal(options.method, "GET");
-    assert.equal(options.redirect, "error");
+    assert.equal(options.redirect, "manual");
     assert.equal(options.headers.Accept, "application/json");
     assert.equal("body" in options, false, "the update check sends no client payload");
     return new Response(JSON.stringify(value), {

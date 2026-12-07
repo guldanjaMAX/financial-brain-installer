@@ -22,7 +22,11 @@ export function ownerEvidenceNote(confidence, answer = '') {
   const comparable = text => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
   const shown = comparable(String(answer));
   const seen = new Set();
+  const list = values => Array.isArray(values) ? values : [];
+  const connectorDetails = new Set(list(confidence?.deductions).filter(item => item?.connector === true || item?.private_detail === true)
+    .flatMap(item => [item.reason, item.missing]));
   const remaining = values => (Array.isArray(values) ? values : []).filter(value => typeof value === 'string')
+    .filter(value => !connectorDetails.has(value))
     .map(value => ownerOutputText(metadataWording(value))
       .trim().replace(/[.!?;\s]+$/, ''))
     .filter(value => {
@@ -31,7 +35,6 @@ export function ownerEvidenceNote(confidence, answer = '') {
       seen.add(key);
       return !` ${shown} `.includes(` ${key} `);
     });
-  const list = values => Array.isArray(values) ? values : [];
   const reasons = remaining([...list(confidence?.basis), ...list(confidence?.reasons)]);
   const missing = remaining(confidence?.missing);
   if (!reasons.length && !missing.length && seen.size) return '';

@@ -1,3 +1,4 @@
+import { CURRENT_VERSION } from './helpers/package-version.mjs';
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -416,7 +417,7 @@ test("public whatsnew copy matches the fail-closed provenance repair command", a
   )?.[1] || "";
   // The current whatsnew prints the current entry, preserving the historical repair guards.
   const currentEntry = normalizedOutput.match(
-    /(?:^|\n)## 0\.4\.39(?: \(\d{4}-\d{2}-\d{2}\))?\s*\n([\s\S]*?)(?=\n## |\s*$)/,
+    new RegExp(String.raw`(?:^|\n)## ${CURRENT_VERSION.replaceAll(".", "\\.")}(?: \(\d{4}-\d{2}-\d{2}\))?\s*\n([\s\S]*?)(?=\n## |\s*$)`),
   )?.[1] || "";
   assert.ok(shippedEntry, "the shipped 0.4.9 changelog section must be present");
   assert.ok(currentEntry, "the current whatsnew entry must be present before applying its negative guard");

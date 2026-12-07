@@ -1,0 +1,211 @@
+import { sourceProgress, refreshCheckpoint, providerRetryAt } from './source-progress-policy.js';
+import { commit, openWriter, prepare, preparedPayloadDigest } from './commit-boundary.js';
+import { signInAttemptStatement } from './provider-signin.js';
+
+export const REFRESH_LEASE_MS = 150_000;
+const clock = "CAST(unixepoch('subsec') * 1000 AS INTEGER)";
+const closed = code => Object.assign(new Error('Refresh state could not be verified.'), { code });
+export const exactText = (v, max = 16384) => typeof v === 'string' && v.length > 0 && v.length <= max;
+const guard = (predicate, args) => prepare(`/* AS refresh_guard */ INSERT INTO refresh_run_lock(id)
+  VALUES(CASE WHEN ${predicate} THEN 1 ELSE json_extract('{}','refresh-fence') END)
+  ON CONFLICT(id) DO NOTHING`).bind(...args);
+export const sourceState = (env, source) => env.DB.prepare(`SELECT s.*, p.receipt AS progress_receipt, ${clock} AS progress_now FROM (SELECT * FROM refresh_sources WHERE source=?) s LEFT JOIN refresh_progress p ON p.source=s.source`).bind(source).first();
+
+// All refresh control and data writes share the existing update/rollback epoch
+// boundary. The source fence is the FIRST payload in that same atomic batch.
+export async function saveRefreshState(env, statements) {
+  const writer = await openWriter(env, { family: 'ingest', writeClass: 'record' });
+  const key = crypto.randomUUID();
+  try {
+    return await commit(env, writer, { writeClass: 'record', identity: { kind: 'refresh', id: key },
+      revision: { id: key, order: 1 }, idempotencyKey: key, statements });
+  } catch (error) {
+    if ([error?.message, error?.cause?.message].some(x => typeof x === 'string' && x.includes('refresh-fence'))) throw closed('fenced');
+    throw error;
+  }
+}
+const save = saveRefreshState;
+
+export async function enrollRefreshSource(env, input) {
+  const {source,kind,binding,cursorFormat,cursor,bridgeVersion,mode='laptop'}=input;
+  if (![source,kind,binding,cursorFormat,bridgeVersion].every(v=>exactText(v)) || typeof cursor !== 'string' || cursor.length>65536 ||
+      !['cloud','laptop'].includes(mode)) throw closed('configuration');
+  // Only a reviewed caller that proves both cursor codecs and all writers
+  // quiescent may enroll. The owner route uses a separate guarded batch after the same review.
+  await save(env,[prepare(`INSERT INTO refresh_sources(source,kind,binding,cursor_format,bridge_version,cursor,mode)
+    VALUES(?,?,?,?,?,?,?) ON CONFLICT(source) DO NOTHING`).bind(source,kind,binding,cursorFormat,bridgeVersion,cursor,mode)]);
+  const row=await sourceState(env,source);
+  if (!row || row.kind!==kind || row.binding!==binding || row.cursor_format!==cursorFormat || row.bridge_version!==bridgeVersion ||
+      row.mode!==mode || row.cursor!==cursor) throw closed('binding');
+  return row;
+}
+
+/** One transaction admits the entire reviewed owner plan or none of it. */
+export async function enrollRefreshSources(env, inputs, guards, reconnects = [], receipts = []) {
+  if (!Array.isArray(inputs) || inputs.length + reconnects.length < 1 || inputs.length + reconnects.length > 3 || !Array.isArray(guards)) throw closed('configuration');
+  const statements = [...guards];
+  for (const r of reconnects) {
+    if (!exactText(r.source) || !exactText(r.binding) || !exactText(r.nextBinding)) throw closed('configuration');
+    statements.push(guard(`EXISTS(SELECT 1 FROM refresh_sources WHERE source=? AND binding=? AND generation=? AND cursor=? AND mode='cloud')`,
+      [r.source,r.binding,r.generation,r.cursor]),
+      prepare(`UPDATE refresh_sources SET binding=?,generation=generation+1,lease_id=NULL,lease_actor=NULL,expires_at=0,
+        attempts=0,next_attempt_at=0,next_cloud_at=0,outcome='ready' WHERE source=?`)
+        .bind(r.nextBinding,r.source));
+  }
+  for (const i of inputs) {
+    const {source,kind,binding,cursorFormat,cursor,bridgeVersion,mode} = i;
+    if (![source,kind,binding,cursorFormat,bridgeVersion].every(v => exactText(v)) ||
+        typeof cursor !== 'string' || cursor.length > 65536 || !['cloud', 'laptop'].includes(mode)) throw closed('configuration');
+    statements.push(prepare(`INSERT INTO refresh_sources(source,kind,binding,cursor_format,bridge_version,cursor,mode)
+      VALUES(?,?,?,?,?,?,?)`).bind(source,kind,binding,cursorFormat,bridgeVersion,cursor,mode));
+  }
+  await save(env, [...statements, ...receipts]);
+  for (const i of inputs) {
+    const row = await sourceState(env, i.source);
+    if (!row || row.kind !== i.kind || row.binding !== i.binding || row.cursor_format !== i.cursorFormat ||
+        row.bridge_version !== i.bridgeVersion || row.mode !== i.mode) throw closed('readback');
+  }
+  for (const r of reconnects) {
+    const row = await sourceState(env, r.source);
+    if (!row || row.binding !== r.nextBinding || row.cursor !== r.cursor || row.mode !== 'cloud' || row.attempts !== 0)
+      throw closed('readback');
+  }
+}
+
+export async function acquireRun(env) {
+  const id=crypto.randomUUID();
+  try {
+    await save(env,[guard(`EXISTS(SELECT 1 FROM refresh_run_lock WHERE id=1 AND expires_at<=${clock})`,[]),
+      prepare(`UPDATE refresh_run_lock SET lease_id=?,expires_at=${clock}+? WHERE id=1`).bind(id,REFRESH_LEASE_MS)]);
+    const row=await env.DB.prepare('SELECT lease_id FROM refresh_run_lock WHERE id=1').first();
+    if(row?.lease_id!==id) throw closed('fenced');
+    return id;
+  } catch(e) { if(e.code==='fenced') return null; throw e; }
+}
+export async function releaseRun(env,id) {
+  await save(env,[prepare('UPDATE refresh_run_lock SET lease_id=NULL,expires_at=0 WHERE id=1 AND lease_id=?').bind(id)]);
+}
+export async function acquireSource(env,row,actor) {
+  if(row.mode!==actor) return null;
+  const id=crypto.randomUUID();
+  try {
+    await save(env,[guard(`EXISTS(SELECT 1 FROM refresh_sources WHERE source=? AND mode=? AND generation=?
+      AND binding=? AND cursor=? AND expires_at<=${clock}
+      AND (attempts<3 OR cursor_format IN ('gmail-history-v1','drive-history-v1') OR EXISTS(SELECT 1 FROM refresh_progress p WHERE p.source=refresh_sources.source
+        AND json_extract(p.receipt,'$.reason_code') IN ('stalled','provider_cooldown') AND json_extract(p.receipt,'$.next_retry_at')<=${clock}))
+      AND next_attempt_at<=${clock}
+      AND (?='laptop' OR next_cloud_at<=${clock}))`,
+      [row.source,actor,row.generation,row.binding,row.cursor,actor]),
+    prepare(`UPDATE refresh_sources SET lease_id=?,lease_actor=?,expires_at=${clock}+?,generation=generation+1,
+      attempts=MIN(3,attempts+1),last_attempt_at=${clock},outcome='running'
+      WHERE source=?`).bind(id,actor,REFRESH_LEASE_MS,row.source)]);
+    const owned=await sourceState(env,row.source);
+    if(owned?.lease_id!==id) throw closed('fenced');
+    return owned;
+  } catch(e) { if(e.code==='fenced') return null; throw e; }
+}
+function fence(row,cursor) {
+  return guard(`EXISTS(SELECT 1 FROM refresh_sources WHERE source=? AND generation=? AND lease_id=? AND lease_actor=?
+    AND mode=? AND binding=? AND cursor_format=? AND bridge_version=? AND cursor=? AND expires_at>${clock})`,
+    [row.source,row.generation,row.lease_id,row.lease_actor,row.mode,row.binding,row.cursor_format,row.bridge_version,cursor]);
+}
+export async function completeUnit(env,row,{cursor,nextCursor,complete,item,guards=[]}) {
+  if(typeof nextCursor!=='string' || nextCursor.length>65536 || (!complete && nextCursor===cursor)) throw closed('cursor');
+  if(!Array.isArray(guards) || guards.length>20)throw closed('guards');
+  guards=[...guards];
+  if(guards.length)await preparedPayloadDigest(guards);
+  const writes=[fence(row,cursor), prepare('INSERT INTO refresh_commit_guard VALUES(?,?,?)').bind(row.source,row.generation,row.lease_id),...guards];
+  let outcome='checkpoint';
+  if(item) {
+    if(!exactText(item.id) || !exactText(item.revision) || !exactText(item.payloadHash) || !Number.isSafeInteger(item.order) || item.order<0 ||
+      !Array.isArray(item.statements) || !Array.isArray(item.debt) || !item.statements.length || !item.debt.length) throw closed('item');
+    item={...item,statements:[...item.statements],debt:[...item.debt]};
+    const payloadHash=JSON.stringify([item.payloadHash,await preparedPayloadDigest([...item.statements,...item.debt])]);
+    const prior=await env.DB.prepare('SELECT * FROM refresh_items WHERE source=? AND item_id=?').bind(row.source,item.id).first();
+    if(prior && (prior.revision_order===item.order || prior.revision===item.revision) &&
+      (prior.revision!==item.revision || prior.revision_order!==item.order || prior.payload_hash!==payloadHash)) throw closed('conflict');
+    // Replays advance covered progress but do not repeat record/debt mutations.
+    if(prior && prior.revision_order>=item.order) outcome=prior.revision_order===item.order?'replayed':'superseded';
+    else {
+      outcome='committed';
+      writes.push(...item.statements,...item.debt,prepare(`INSERT INTO refresh_items VALUES(?,?,?,?,?)
+        ON CONFLICT(source,item_id) DO UPDATE SET revision=excluded.revision,revision_order=excluded.revision_order,payload_hash=excluded.payload_hash`)
+        .bind(row.source,item.id,item.revision,item.order,payloadHash));
+    }
+  }
+  writes.push(prepare(`UPDATE refresh_sources SET cursor=?,attempts=CASE WHEN ? THEN 0 ELSE 1 END,next_attempt_at=0,
+    next_cloud_at=CASE WHEN mode='cloud' AND ? THEN ${clock}+CASE WHEN kind='microsoft' THEN 86400000 ELSE 900000 END ELSE next_cloud_at END,
+    last_success_at=CASE WHEN ? THEN ${clock} ELSE last_success_at END,
+    ${row.kind==='microsoft' && complete ? 'last_failure_code=NULL,' : ''}outcome=? WHERE source=?`)
+    .bind(nextCursor,Number(complete),Number(complete),Number(complete),complete?'complete':'partial',row.source));
+  writes.push(prepare('DELETE FROM refresh_commit_guard WHERE source=? AND generation=? AND lease_id=?').bind(row.source,row.generation,row.lease_id));
+  await save(env,writes);
+  const saved=await sourceState(env,row.source);
+  if(saved?.generation!==row.generation || saved.cursor!==nextCursor || saved.lease_id!==row.lease_id) throw closed('fenced');
+  return outcome;
+}
+export async function releaseSource(env,row,{failed=false,trackProgress=false,hold=null,retryAfter=null,authCode=null,checked=false,retryAt=0,failureCode=null}={}) {
+  let progress = null;
+  if (trackProgress) {
+    const current = await sourceState(env,row.source);
+    if (current?.generation !== row.generation || current.lease_id !== row.lease_id) return null;
+    const checkpoint = refreshCheckpoint(current.cursor);
+    const fingerprint = async position => 'sha256:' + [...new Uint8Array(await crypto.subtle.digest('SHA-256',
+      new TextEncoder().encode(JSON.stringify(position))))].map(x=>x.toString(16).padStart(2,'0')).join('');
+    let prior; try { prior=JSON.parse(row.progress_receipt); } catch {}
+    const complete = current.outcome === 'complete' && current.last_success_at >= row.last_attempt_at;
+    progress = sourceProgress(prior, { checkpoint_revision:await fingerprint(checkpoint.position), phase:checkpoint.phase,
+      queued_work:checkpoint.queued_work, folder_pending:checkpoint.folder_pending, advanced:await fingerprint(refreshCheckpoint(row.cursor).position) !== await fingerprint(checkpoint.position),
+      provider_check_complete:complete, unfinished:!complete, hold, retry_at:providerRetryAt(retryAfter,current.progress_now) }, current.progress_now);
+  }
+  const authAttempt = signInAttemptStatement(prepare, { source:row.source,kind:row.kind,
+    attemptId:row.lease_id,startedAt:row.last_attempt_at,attemptedAt:row.last_attempt_at,code:authCode,success:checked },
+    { admission: 'EXISTS(SELECT 1 FROM refresh_sources WHERE source=? AND generation=? AND lease_id=?)',
+      bindings: [row.source,row.generation,row.lease_id] });
+  // An old finalizer cannot clear its successor's lease or retry ledger.
+  const attention = row.kind==='microsoft' && failed ? [
+    prepare(`INSERT INTO refresh_commit_guard SELECT source,generation,lease_id FROM refresh_sources
+      WHERE source=? AND generation=? AND lease_id=? AND expires_at>${clock}`)
+      .bind(row.source,row.generation,row.lease_id),
+    prepare(`UPDATE sources SET status='error',stale_reason=? WHERE name=? AND kind='microsoft'
+      AND EXISTS(SELECT 1 FROM refresh_sources WHERE source=? AND generation=? AND lease_id=? AND expires_at>${clock})`).bind(
+      ['needs_reconnect','renew_credential'].includes(failureCode)?'MICROSOFT_RECONNECT_REQUIRED':'OUTLOOK_REFRESH_INCOMPLETE',
+      row.source,row.source,row.generation,row.lease_id),
+    prepare(`UPDATE refresh_sources SET last_failure_code=?
+      WHERE source=? AND generation=? AND lease_id=? AND expires_at>${clock}`)
+      .bind(failureCode,row.source,row.generation,row.lease_id),
+    prepare('DELETE FROM refresh_commit_guard WHERE source=? AND generation=? AND lease_id=?').bind(row.source,row.generation,row.lease_id),
+  ] : [];
+  await save(env,[...(authAttempt && (failed || checked) ? [authAttempt] : []),...(progress ? [prepare(`INSERT INTO refresh_progress(source,receipt) SELECT ?,?
+    WHERE EXISTS(SELECT 1 FROM refresh_sources WHERE source=? AND generation=? AND lease_id=?)
+    ON CONFLICT(source) DO UPDATE SET receipt=excluded.receipt`)
+    .bind(row.source,JSON.stringify(progress),row.source,row.generation,row.lease_id)] : []),
+    // Source presentation is a source write too: open and close the same
+    // temporary commit capability used by completeUnit in this atomic batch.
+    ...(progress && !attention.length ? [prepare(`INSERT INTO refresh_commit_guard SELECT source,generation,lease_id FROM refresh_sources
+      WHERE source=? AND generation=? AND lease_id=? AND expires_at>${clock}`)
+      .bind(row.source,row.generation,row.lease_id),
+      prepare(`UPDATE sources SET stale_reason=CASE WHEN ? THEN 'SOURCE_PROGRESS_STALLED' ELSE NULL END,
+      status=CASE WHEN ? THEN 'error' ELSE CASE WHEN ? THEN 'ready' ELSE 'indexing' END END
+      WHERE name=? AND (? OR stale_reason='SOURCE_PROGRESS_STALLED')
+      AND EXISTS(SELECT 1 FROM refresh_sources WHERE source=? AND generation=? AND lease_id=? AND expires_at>${clock})`)
+      .bind(Number(progress.reason_code==='stalled'),Number(progress.reason_code==='stalled'),Number(progress.reason_code==='current'),
+        row.source,Number(progress.reason_code==='stalled'),row.source,row.generation,row.lease_id),
+      prepare('DELETE FROM refresh_commit_guard WHERE source=? AND generation=? AND lease_id=?')
+        .bind(row.source,row.generation,row.lease_id)] : []),
+    ...attention,
+    prepare(`UPDATE refresh_sources SET lease_id=NULL,lease_actor=NULL,expires_at=0,
+    next_attempt_at=CASE WHEN ? IS NOT NULL THEN MAX(?,?) WHEN ? THEN MAX(?,${clock}+CASE WHEN attempts<2 THEN 2000 ELSE 5000 END) ELSE next_attempt_at END,
+    outcome=CASE WHEN ? THEN CASE WHEN attempts>=3 THEN 'held' ELSE 'retry' END ELSE outcome END
+    WHERE source=? AND generation=? AND lease_id=?`).bind(progress?.next_retry_at ?? null,progress?.next_retry_at ?? null,retryAt,Number(failed),retryAt,Number(failed),row.source,row.generation,row.lease_id)]);
+  return progress;
+}
+export async function returnRefreshToLaptop(env,source) {
+  if(!exactText(source)) throw closed('configuration');
+  await save(env,[guard('EXISTS(SELECT 1 FROM refresh_sources WHERE source=?)',[source]),
+    prepare(`UPDATE refresh_sources SET generation=generation+CASE WHEN mode='cloud' OR lease_id IS NOT NULL THEN 1 ELSE 0 END,
+      mode='laptop',lease_id=NULL,lease_actor=NULL,expires_at=0,outcome='returned' WHERE source=?`).bind(source)]);
+  const saved=await sourceState(env,source);
+  if(saved?.mode!=='laptop' || saved.lease_id!==null || saved.expires_at!==0) throw closed('readback');
+  return saved;
+}

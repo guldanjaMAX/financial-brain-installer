@@ -35,7 +35,8 @@ const KNOWN_LIMIT_HIGH_0428 = new Set([
 const KNOWN_LIMIT_REASON_0428 = "known limit 0.4.28 (2026-11-15): this positive High control now scores Medium/Low after the query-shape allow-list and party certificate (c69688660) and category guard (d4ad00639); figure unchanged, confidence only lowered; in-test guards in skipped cases are also paused, while highwrong-frozen wrong-at-High guards still run; restore in 0.4.29";
 const test = knownLimitTests(nodeTest, KNOWN_LIMIT_HIGH_0428, KNOWN_LIMIT_REASON_0428);
 import assert from 'node:assert/strict';
-import { book, W, day, recipe } from './helpers/balances-high-fixture.mjs';
+import { book, W, day, recipe, NOW } from './helpers/balances-high-fixture.mjs';
+import { compareFixtureBankBalances } from './helpers/bank-balance-comparison-fixture.mjs';
 import { maintainAccountKind, accountKindIdentity } from '../src/lib/fin-account-kinds.js';
 
 const D = '2026-10-31';
@@ -444,6 +445,7 @@ test('read-time BAL-02 old holder-sign liability normalizes with statement arith
       (tenant_id,account_id,identity_json,kind,role,reviewer,source,reviewed_at,review_plan_hash)
       VALUES ('primary',?,?,?,'liability','owner','owner_account_kind','2026-11-01',?)`,a.id,accountKindIdentity(a),kind,'c'.repeat(64));
     control(b,{kind:'card',amount:80000,slug:'feed-card',mask:'5555'});
+    await compareFixtureBankBalances(b.db, b.env, NOW, [{ itemRef: 'feed-card', positionMinor: -80000 }]);
     const before=storedBook(b);
     for(let i=0;i<2;i++) {const r=await b.q(W.owed(D),day(D));answer(r,200000,'owed_minor');corrected(r);assert.match(r.confidence_text,/corrected from the imported statement's rows/);}
     const accounts=await b.q(recipe('Accounts',D),day(D));assert.equal(accounts.rows.find(x=>x.account_slug===a.account_slug).account_kind,kind);

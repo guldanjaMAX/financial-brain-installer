@@ -22,6 +22,7 @@ import { pairOwnTransfers } from '../src/lib/money-analysis.js';
 import { accountLinkIdentity } from '../src/lib/fin-account-links.js';
 import { mintSessionCookie } from '../src/lib/sessions.js';
 import { overviewFixture } from './helpers/money-overview-fixture.mjs';
+import { fixture as cleanMoneyFixture } from './helpers/clean-money-fixture.mjs';
 
 test('founder query confidence reads support behind aggregates and never certifies bounded or ambiguous scope', async t => {
   const { queryMoney } = await import(modulePath); const f = overviewFixture(t);
@@ -287,25 +288,194 @@ async function rpc(env, method, params) {
     new URL('https://brain.invalid/mcp'), { grant: { profile: 'librarian' } })).json();
 }
 
+test('year-end MCP retains the certified receipt row and annual spending evidence within 64 KB', async t => {
+  // The ledger portion of the 137-posting synthetic year-end probe.
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-05T17:00:00Z') });
+  const f = cleanMoneyFixture(t);
+  f.env.BRAIN_TIMEZONE = 'America/Phoenix';
+  for (const [slug, mask, kind, entity] of [
+    ['operating', '1111', 'checking', 'business'], ['reserve', '2222', 'savings', 'business'],
+    ['personal', '3333', 'checking', 'household'], ['card', '4444', 'card', 'business'],
+  ]) {
+    f.account(slug, { mask, kind, entity, mode: 'manual' });
+    f.coverage(slug, '2025-01-01', '2025-12-31');
+  }
+  for (let m = 1; m <= 12; m++) {
+    const month = `2025-${String(m).padStart(2, '0')}`;
+    const put = (id, account, cents, day, direction, payee, memo, category) =>
+      f.row(`${id}-${m}`, account, cents, { day: `${month}-${day}`, direction, payee, memo, category });
+    put('income', 'operating', 1_000_000, '05', 'inflow', 'Synthetic customer', 'INVOICE PAYMENT', 'Sales');
+    put('rent', 'operating', 150_000, '01', 'outflow', 'Synthetic landlord', 'Office rent', 'Rent');
+    put('software', 'operating', 20_000, '08', 'outflow', 'Synthetic software', 'Subscription', 'Software');
+    put('contractor', 'operating', 100_000, '12', 'outflow', 'Synthetic contractor', 'ACH consulting', 'Contract labor');
+    put('supplies', 'card', 30_000, '10', 'outflow', 'Synthetic supplier', 'Office supplies', 'Office supplies');
+    put('card-out', 'operating', 30_000, '20', 'outflow', 'Card payment', 'PAYMENT TO CARD 4444');
+    put('card-in', 'card', 30_000, '20', 'inflow', 'Payment received', 'PAYMENT FROM CHECKING 1111');
+    put('transfer-out', 'operating', 200_000, '22', 'outflow', null, 'TRANSFER FROM X1111 TO X2222');
+    put('transfer-in', 'reserve', 200_000, '22', 'inflow', null, 'TRANSFER FROM X1111 TO X2222');
+    put('draw-out', 'operating', 150_000, '25', 'outflow', null, 'OWNER DRAW TRANSFER FROM X1111 TO X3333');
+    put('draw-in', 'personal', 150_000, '25', 'inflow', null, 'OWNER DRAW TRANSFER FROM X1111 TO X3333');
+  }
+  for (const day of ['2025-01-15', '2025-04-15', '2025-06-16', '2025-09-15', '2026-01-15']) {
+    f.row(`tax-${day}`, 'personal', 250_000, { day, direction: 'outflow', payee: 'IRS', memo: 'USATAXPYMT estimated tax 2025' });
+  }
+  assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM fin_transactions').get().n, 137);
+  const scope = { from: '2025-01-01', through: '2025-12-31', period_from: '2025-01-01', period_to: '2025-12-31',
+    account_slugs: ['operating', 'reserve', 'card'], time_zone: 'America/Phoenix', max_rows: 1000 };
+  const where = "tenant_id='primary' AND entity='business' AND posted_on BETWEEN '2025-01-01' AND '2025-12-31'";
+  const { queryMoney } = await import(modulePath);
+  const call = async (label, args) => {
+    const reply = await rpc(f.env, 'tools/call', { name: 'brain_money_query', arguments: args });
+    const bytes = Buffer.byteLength(JSON.stringify(reply));
+    assert.ok(bytes <= 64_000);
+    t.diagnostic(`${label} wire bytes: ${bytes}`);
+    const payload = JSON.parse(reply.result.content[0].text);
+    assert.deepEqual(reply.result.structuredContent, payload);
+    return payload;
+  };
+  const receiptQuery = { ...scope, sql: `SELECT currency,SUM(income_minor) AS received_minor FROM txn WHERE ${where} GROUP BY currency` };
+  const receipts = await call('annual receipts', receiptQuery);
+  assert.equal(receipts.rows[0].received_minor, 12_000_000);
+  assert.ok(receipts.certificate);
+  assert.deepEqual(receipts.certificate, (await queryMoney(f.env, receiptQuery)).certificate);
+  const args = { ...scope, supports: receipts.certificate,
+    sql: `SELECT id,posted_on,account,amount_minor,income_minor FROM txn WHERE ${where} ORDER BY id LIMIT 1` };
+  const direct = await queryMoney(f.env, args);
+  assert.equal(direct.support.checked, true);
+  assert.equal(direct.support.consistent_with_certificate, true);
+  const remote = await call('certified receipt row', args);
+  assert.equal(remote.rows[0].income_minor, 1_000_000);
+  assert.equal(remote.support?.checked, true);
+  assert.equal(remote.support.consistent_with_certificate, true);
+  assert.deepEqual(remote.rows, direct.rows.map(row => ({ ...row })));
+  assert.deepEqual(remote.support, direct.support);
+  assert.equal(remote.support.matched_rows, 1);
+  assert.equal(remote.support.population_rows, 120);
+  assert.equal(remote.support.certificate_id, receipts.certificate.id);
+  assert.equal(remote.truncated, false);
+  assert.equal(remote.evidence.detail_compacted, true);
+  assert.match(remote.evidence.requery, /original certificate in supports/);
+  assert.equal(remote.answer_confidence.percent, direct.answer_confidence.percent);
+
+  const spendingQuery = { ...scope, sql: `SELECT currency,SUM(expense_minor) AS spending_minor FROM txn WHERE ${where} GROUP BY currency` };
+  const spending = await call('annual spending', spendingQuery);
+  const directSpending = await queryMoney(f.env, spendingQuery);
+  assert.equal(spending.rows[0].spending_minor, 3_600_000);
+  assert.ok(spending.certificate);
+  assert.deepEqual(spending.certificate, directSpending.certificate);
+  assert.equal(spending.confidence.percent, directSpending.confidence.percent);
+  assert.deepEqual(spending.confidence.reasons, directSpending.confidence.reasons);
+  assert.deepEqual(spending.confidence.missing, directSpending.confidence.missing);
+  assert.equal(spending.evidence.detail_compacted, true);
+  assert.match(spending.evidence.requery, /certificate unchanged as supports/);
+  assert.ok(spending.confidence.gaps.some(gap => gap.code === 'prior_estimate' &&
+    gap.amounts.some(amount => amount.currency === 'USD' && amount.outflow_minor === 1_800_000)));
+  assert.ok(spending.confidence.percent < 90);
+});
+
 test('money guide starts with the five answer lines and keeps examples before internals', async t => {
   const { MONEY_GUIDE, MONEY_ANSWER_INSTRUCTIONS } = await import('../src/lib/money-query-contract.js');
   for (const text of [MONEY_GUIDE, MONEY_ANSWER_INSTRUCTIONS]) {
     const lines = text.split('\n');
     assert.match(lines[0], /^ANSWER CONTRACT/);
-    assert.match(lines[1], /^1\. .*number first.*period in words/i);
+    assert.match(lines[1], /^1\. .*number first.*dates it actually covers/i);
     assert.match(lines[2], /^2\. .*last 4.*from <date> through <date>/i);
     assert.match(lines[3], /^3\. .*missing.*counted twice.*dollar amount/i);
     assert.match(lines[4], /^4\. .*likely.*why/i);
-    assert.match(lines[5], /^5\. .*top rows.*compare/i);
+    assert.match(lines[5], /^5\. .*one supporting row that is part of the headline figure.*I can show the supporting transactions/i);
+    assert.match(lines[6], /^Write every line in the owner's words\./);
     assert.match(text, /always answer.*never refuse/i);
     assert.doesNotMatch(text, /withheld|unsupported|coverage incomplete|\u2014/i);
-    assert.match(text, /\$0 quantified; amount unknown/);
+    assert.match(text, /amount not known yet/);
     assert.match(text, /code.*number beside it/i);
   }
   assert.ok(MONEY_GUIDE.split('\n').length < 60, 'rendered guide stays below 60 plain lines');
   assert.ok(MONEY_GUIDE.indexOf('Income:') < MONEY_GUIDE.indexOf('Internals:'), 'examples precede internal detail');
   assert.match(MONEY_GUIDE, /^Balances:.*as of <date>.*last 4.*currency.*basis/m);
+  assert.match(MONEY_GUIDE, /^Coverage:.*Year coverage .*\{"preset":"year_coverage"\}.*named holes/m);
+  assert.match(MONEY_GUIDE, /name the history start and say "amount not known yet"/);
+  assert.match(MONEY_GUIDE, /Missing September 16-30: amount not known yet/);
   t.diagnostic(`guide_lines=${MONEY_GUIDE.split('\n').length}`);
+});
+
+test('year coverage names empty months and expected accounts through the money and Help routes', async t => {
+  t.mock.method(Date, 'now', () => Date.parse('2026-01-01T07:15:00Z'));
+  const f = overviewFixture(t);
+  f.account('full');
+  f.account('thin', 'live', 'card');
+  f.account('empty', 'none', 'savings');
+  for (const [slug, name] of [['full', 'Full checking'], ['thin', 'Thin card'], ['empty', 'Empty savings']])
+    f.run('UPDATE fin_accounts SET label=? WHERE account_slug=?', name, slug);
+  f.connection('thin');
+  const lastSync = '2025-12-31T22:30:00Z';
+  f.run('UPDATE bank_feed_items SET last_synced_at=?', lastSync);
+  f.coverage('full', '2025-01-01', '2025-12-31');
+  for (let month = 1; month <= 12; month++) {
+    const posted = `2025-${String(month).padStart(2, '0')}-10`;
+    f.row(`full-${month}`, 'full', posted, 1050);
+    if (month !== 3 && month !== 8) f.row(`thin-${month}`, 'thin', posted, 1500);
+  }
+  f.row('full-january-extra', 'full', '2025-01-20', 1050);
+  f.row('pending', 'thin', '2025-03-02', 2000, 'outflow', { pending: true });
+  f.row('removed', 'thin', '2025-08-02', 1000, 'outflow', { removed: true });
+  f.row('older', 'empty', '2024-12-30', 5000);
+  f.row('new-year', 'thin', '2026-01-01', 1600);
+  const changes = f.db.prepare('SELECT total_changes() AS n').get().n;
+  const remote = await rpc(f.env, 'tools/call', { name: 'brain_money_query', arguments: { preset: 'year_coverage' } });
+  assert.notEqual(remote.result.isError, true);
+  const result = JSON.parse(remote.result.content[0].text);
+  assert.equal(result.year, 2025, 'defaults to the owner calendar at the UTC year boundary');
+  assert.equal(result.rows.length, 3);
+  const [full, thin, empty] = ['Full checking', 'Thin card', 'Empty savings'].map(label => result.rows.find(row => row.label === label));
+  assert.deepEqual(full.months.map(month => month.row_count), [2, ...Array(11).fill(1)]);
+  assert.deepEqual(full.holes, []);
+  assert.deepEqual([full.first_row, full.last_row, full.covered_from, full.covered_to],
+    ['2025-01-10', '2025-12-10', '2025-01-01', '2025-12-31']);
+  assert.equal(full.coverage_verified, true);
+  assert.deepEqual(thin.holes, ['March', 'August']);
+  assert.deepEqual(thin.months.map(month => month.row_count), [1, 1, 0, 1, 1, 1, 1, 0, 1, 1, 1, 1]);
+  assert.equal(thin.last_sync, lastSync);
+  assert.equal(thin.coverage_verified, false, 'a successful sync cannot certify the year');
+  assert.equal(thin.covered_to, null);
+  assert.equal(empty.expected_without_rows, true);
+  assert.equal(empty.expected_from, 'financial_map');
+  assert.deepEqual([empty.first_row, empty.last_row, empty.last_sync], [null, null, null]);
+  assert.equal(empty.holes.length, 12);
+  assert.doesNotMatch(JSON.stringify(result.rows), /amount|_minor/);
+
+  const past = await worker.fetch(request(f.env, { preset: 'year_coverage', year: 2024 }), f.env, {});
+  assert.equal(past.status, 200);
+  const historical = await past.json();
+  assert.equal(historical.rows.find(row => row.label === 'Empty savings').months[11].row_count, 1);
+  const freshness = await worker.fetch(new Request('https://brain.invalid/api/admin/brain/freshness',
+    { headers: { 'X-Admin-Key': f.env.ADMIN_KEY } }), f.env, {});
+  assert.equal(freshness.status, 200);
+  assert.deepEqual((await freshness.json()).help_diagnostics.bank_year_coverage,
+    { elapsed_months: 12, months_with_rows: [0, 10, 12] });
+  assert.equal(f.db.prepare('SELECT total_changes() AS n').get().n, changes, 'coverage and Help do not write');
+});
+
+test('year coverage includes an account discovered by a connected feed before ledger assignment', async t => {
+  t.mock.method(Date, 'now', () => Date.parse('2025-07-02T18:00:00Z'));
+  const f = overviewFixture(t);
+  f.connection('discovered', 'simplefin');
+  f.run("UPDATE simplefin_account_assignments SET account_label='New checking',entity_slug=NULL,assigned_at=NULL");
+  f.run('UPDATE bank_feed_items SET last_synced_at=?', '2025-07-01T18:00:00Z');
+  const response = await worker.fetch(request(f.env, { preset: 'year_coverage' }), f.env, {});
+  const result = await response.json();
+  assert.equal(response.status, 200);
+  assert.equal(result.observed_through, '2025-07-02');
+  assert.equal(result.elapsed_months, 7);
+  assert.deepEqual(result.future_months, ['August', 'September', 'October', 'November', 'December']);
+  assert.equal(result.rows.length, 1);
+  const [account] = result.rows;
+  assert.equal(account.label, 'New checking');
+  assert.equal(account.expected_from, 'connected_feed');
+  assert.equal(account.expected_without_rows, true);
+  assert.equal(account.last_sync, '2025-07-01T18:00:00Z');
+  assert.equal(account.coverage_verified, false);
+  const mixed = await worker.fetch(request(f.env, { preset: 'year_coverage', sql: 'SELECT 1' }), f.env, {});
+  assert.equal(mixed.status, 400);
 });
 
 // These are independent expected cents, not totals computed from the view under test.
@@ -467,6 +637,78 @@ test('B1 M3 M8: unknown deposits, excluded card/loan payments, refunds and owner
   assert.equal(totals.find(r=>r.money_kind==='owner_money').likely_minor,8000);
 });
 
+test('G05: year-end operating spending sets memo-only draws aside and honors recorded categories', async t => {
+  const f = cleanMoneyFixture(t);
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-05T17:00:00Z') });
+  f.env.BRAIN_TIMEZONE = 'America/Phoenix';
+  f.run("INSERT INTO install_state(id,client_slug,product_version,installed_at) VALUES (1,'synthetic','0.4.40','2026-01-01T00:00:00Z')");
+
+  // The year-end probe's synthetic bank postings and statement coverage.
+  const from = '2025-01-01', through = '2025-12-31';
+  for (const [slug, mask, kind, entity] of [
+    ['operating', '1111', 'checking', 'business'], ['reserve', '2222', 'savings', 'business'],
+    ['personal', '3333', 'checking', 'household'], ['card', '4444', 'card', 'business'],
+  ]) {
+    f.account(slug, { mask, kind, entity, mode: 'manual' });
+    f.coverage(slug, from, through);
+  }
+  const transfer = 'TRANSFER FROM X1111 TO X2222';
+  const draw = 'OWNER DRAW TRANSFER FROM X1111 TO X3333';
+  for (let month = 1; month <= 12; month++) {
+    const put = (id, account, cents, day, direction, payee, memo, category) =>
+      f.row(`${id}-${month}`, account, cents, {
+        day: `2025-${String(month).padStart(2, '0')}-${day}`, direction, payee, memo, category,
+      });
+    put('income', 'operating', 1_000_000, '05', 'inflow', 'Synthetic customer', 'INVOICE PAYMENT', 'Sales');
+    put('rent', 'operating', 150_000, '01', 'outflow', 'Synthetic landlord', 'Office rent', 'Rent');
+    put('software', 'operating', 20_000, '08', 'outflow', 'Synthetic software', 'Subscription', 'Software');
+    put('contractor', 'operating', 100_000, '12', 'outflow', 'Synthetic contractor', 'ACH consulting', 'Contract labor');
+    put('supplies', 'card', 30_000, '10', 'outflow', 'Synthetic supplier', 'Office supplies', 'Office supplies');
+    put('card-out', 'operating', 30_000, '20', 'outflow', 'Card payment', 'PAYMENT TO CARD 4444');
+    put('card-in', 'card', 30_000, '20', 'inflow', 'Payment received', 'PAYMENT FROM CHECKING 1111');
+    put('transfer-out', 'operating', 200_000, '22', 'outflow', null, transfer);
+    put('transfer-in', 'reserve', 200_000, '22', 'inflow', null, transfer);
+    put('draw-out', 'operating', 150_000, '25', 'outflow', null, draw);
+    put('draw-in', 'personal', 150_000, '25', 'inflow', null, draw);
+  }
+  for (const day of ['2025-01-15', '2025-04-15', '2025-06-16', '2025-09-15', '2026-01-15']) {
+    f.row(`tax-${day}`, 'personal', 250_000, { day, direction: 'outflow', payee: 'IRS', memo: 'Estimated federal tax for 2025' });
+  }
+  assert.equal(f.db.prepare('SELECT COUNT(*) AS count FROM fin_transactions').get().count, 137);
+
+  const scope = { from, through, period_from: from, period_to: through, account_slugs: ['operating', 'reserve', 'card'] };
+  const report = async sql => {
+    const reply = await rpc(f.env, 'tools/call', { name: 'brain_money_query', arguments: { ...scope, sql } });
+    assert.notEqual(reply.result.isError, true);
+    return JSON.parse(reply.result.content[0].text);
+  };
+  const totalsSql = (await recipe('Totals')).replace("'2026-09-01' AND '2026-09-30'", `'${from}' AND '${through}' AND entity='business'`);
+  const totals = (await report(totalsSql)).rows;
+  assert.equal(totals.reduce((sum, row) => sum + row.expense_minor, 0), 3_600_000, '2025 operating spending excludes memo-only draws');
+  assert.equal(totals.reduce((sum, row) => sum + row.income_minor, 0), 12_000_000);
+  const draws = totals.find(row => row.money_kind === 'owner_money' && row.direction === 'outflow');
+  assert.equal(draws.row_count, 12);
+  assert.equal(draws.amount_minor, 1_800_000);
+  assert.equal(draws.likely_minor, 1_800_000);
+
+  f.run("UPDATE fin_transactions SET description='OWNER DISTRIBUTION TRANSFER FROM X1111 TO X3333' WHERE txn_uid='draw-out-1'");
+  f.run("UPDATE fin_transactions SET category='Software',category_basis_state='confirmed' WHERE txn_uid='draw-out-2'");
+  f.run("UPDATE fin_transactions SET category='Owner draw',category_basis_state='confirmed' WHERE txn_uid='draw-out-3'");
+  f.run("UPDATE fin_transactions SET description='VENDOR OWNER DRAW TRANSFER FROM X1111 TO X3333' WHERE txn_uid='draw-out-4'");
+  const controls = (await report(`SELECT txn_uid,money_kind,expense_minor,estimated,estimate_reason FROM txn
+    WHERE posted_on BETWEEN '${from}' AND '${through}' AND txn_uid IN ('draw-out-1','draw-out-2','draw-out-3','draw-out-4') ORDER BY txn_uid`)).rows;
+  assert.deepEqual(controls.map(row => [row.money_kind, row.expense_minor]), [
+    ['owner_money', 0],
+    ['ordinary', 150_000],
+    ['owner_money', 0],
+    ['ordinary', 150_000],
+  ]);
+  assert.equal(controls[0].estimated, 1);
+  assert.equal(controls[0].estimate_reason, 'likely_owner_draw_left_out');
+  const { MONEY_GUIDE } = await guideModule();
+  assert.match(MONEY_GUIDE, /^Spending:.*separate owner draws\/distributions line.*likely_minor.*equity ledger/m);
+});
+
 test('B2: latest prior balance keeps null accounts, tenants, sides, liabilities and one deterministic observation', async t => {
   const f = guideFixture(t);
   f.raw("UPDATE fin_accounts SET account_kind='card',balance_role='liability' WHERE account_slug='reserve'");
@@ -525,7 +767,7 @@ test('M5: guide date is supplied on both surfaces and handles local midnight and
   const m = await guideModule(); assert.equal(typeof m.moneyGuideFor,'function');
   for (const [zone,instant,date] of [['America/Chicago',Date.UTC(2026,10,12,3),'2026-11-11'],['Pacific/Auckland',Date.UTC(2026,10,12,20),'2026-11-13'],[undefined,Date.UTC(2026,10,12,3),'2026-11-12'],['Not/AZone',Date.UTC(2026,10,12,3),'2026-11-12']]) {
     const guide = m.moneyGuideFor({timeZone:zone,now:instant});
-    assert.ok(guide.startsWith(m.MONEY_GUIDE)); assert.ok(guide.split('\n').length<60);
+    assert.ok(guide.startsWith(m.MONEY_GUIDE)); assert.ok(guide.split('\n').length <= 60);
     assert.match(guide.split('\n').at(-1),new RegExp(`Today is ${date}`));
     if (!zone || zone === 'Not/AZone') assert.match(guide,/UTC; the owner's time zone is not configured/);
   }
@@ -762,10 +1004,11 @@ test('guard rejects each write, schema, statement and table bypass before execut
   const { queryMoney, MONEY_TABLES } = await import(modulePath);
   const f = fixture(t);
   assert.equal((await queryMoney(f.env, { sql: 'SELECT count(*) AS n FROM fin_transactions' })).rows[0].n, 0);
-  assert.equal(f.calls.length,9,'catalogue, two compilation proofs, raw budget, owner execution with fixed SimpleFIN evidence, optional clean budget/pairing/snapshot and health');
+  assert.equal(f.calls.length,10,'catalogue, two compilation proofs, raw budget, owner execution with fixed SimpleFIN evidence, optional clean budget/pairing/snapshot, health and bank tie-out');
   assert.match(f.calls[4],/FROM main\.fin_transactions t[\s\S]*t\.source_provider='simplefin'[\s\S]*mq_budget AS MATERIALIZED/);
   assert.match(f.calls[5],/^SELECT count\(\*\) AS n/);assert.match(f.calls[7],/snapshot_kind/);
-  assert.match(f.calls.at(-1), /FROM bank_feed_items i LEFT JOIN bank_feed_health/, 'health access stays in the fixed private projection');
+  assert.match(f.calls.at(-2), /FROM bank_feed_items i LEFT JOIN bank_feed_health/, 'health access stays in the fixed private projection');
+  assert.match(f.calls.at(-1), /LEFT JOIN bank_balance_checks b[\s\S]*LIMIT 1001/, 'tie-out access stays in its bounded fixed private projection');
   const denied = [
     'UPDATE fin_transactions SET pending=1', 'SELECT 1; SELECT 2', 'PRAGMA table_info(fin_accounts)',
     "ATTACH DATABASE 'owner' AS other", 'WITH x AS (DELETE FROM fin_transactions RETURNING *) SELECT * FROM x',
@@ -797,8 +1040,8 @@ test('clean views prefer live history, retain earlier imports, and drop lifecycl
   f.account('old-import', 'manual'); f.account('live-feed', 'live');
   f.link('old-import', 'live-feed');
   f.row('prior', 'old-import', '2026-08-01', 10);
-  f.row('duplicate', 'old-import', '2026-09-01', 20);
-  f.row('live', 'live-feed', '2026-09-01', 20, 'inflow', { provider: 'plaid' });
+  f.row('duplicate', 'old-import', '2026-09-01', 20, 'inflow', { description: 'Synthetic deposit' });
+  f.row('live', 'live-feed', '2026-09-01', 20, 'inflow', { provider: 'plaid', description: 'Synthetic deposit' });
   for (const state of ['pending', 'removed', 'superseded']) f.row(state, 'live-feed', '2026-09-02', 999, 'inflow', { [state]: true });
   const result = await queryMoney(f.env, { sql: 'SELECT side, SUM(amount_minor) AS total, count(*) AS n FROM txn GROUP BY side' });
   assert.deepEqual({ ...result.rows[0] }, { side: 'business', total: 30, n: 2 });
@@ -816,8 +1059,8 @@ test('SimpleFIN and unknown identities remain generic and do not collide across 
   f.account('archive', 'manual'); f.account('connected', 'live');
   f.link('archive', 'connected');
   f.account('personal', 'live', 'household'); f.account('unmasked', 'manual', 'business', null);
-  f.row('archive-old', 'archive', '2026-08-01', 10); f.row('archive-copy', 'archive', '2026-09-01', 20);
-  f.row('connected-row', 'connected', '2026-09-01', 20, 'inflow', { provider: 'simplefin' });
+  f.row('archive-old', 'archive', '2026-08-01', 10); f.row('archive-copy', 'archive', '2026-09-01', 20, 'inflow', { description: 'Synthetic deposit' });
+  f.row('connected-row', 'connected', '2026-09-01', 20, 'inflow', { provider: 'simplefin', description: 'Synthetic deposit' });
   f.row('household-row', 'personal', '2026-09-01', 30); f.row('unmasked-row', 'unmasked', '2026-09-01', 40);
   const result = await queryMoney(f.env, { sql: 'WITH selected AS (SELECT * FROM txn) SELECT SUM(amount_minor) AS total FROM selected' });
   assert.equal(result.rows[0].total, 100);
@@ -850,6 +1093,20 @@ test('query caps rows, detects truncation, reports timing, and bounds waits with
   f.account('bounded', 'live');
   for (let i = 0; i < 1002; i++) f.row(`row-${i}`, 'bounded', '2026-09-01', 1);
   const sql = 'SELECT id AS x FROM fin_transactions ORDER BY id';
+  const defaultReply = await queryMoney(f.env, { sql });
+  assert.equal(defaultReply.row_count, 25);
+  assert.deepEqual(defaultReply.rows.map(row => row.x), Array.from({length:25}, (_, index) => index + 1));
+  assert.equal(defaultReply.truncated, true);
+  assert.equal(defaultReply.truncated_reason, 'rows');
+  assert.match(defaultReply.note, /Showing 25 rows.*Increase max_rows/);
+  assert.equal(defaultReply.page.next_offset, 25);
+  const expanded = await queryMoney(f.env, { sql, max_rows: 40 });
+  assert.equal(expanded.row_count, 40);
+  assert.deepEqual(expanded.rows.slice(0, 25), defaultReply.rows);
+  const total = await queryMoney(f.env, { sql:'SELECT SUM(amount_minor) AS total FROM fin_transactions' });
+  assert.equal(total.row_count, 1);
+  assert.equal(total.rows[0].total, 1002);
+  assert.equal(total.truncated, false);
   const capped = await queryMoney(f.env, { sql, max_rows: 5000 });
   assert.equal(capped.row_count, 1000); assert.equal(capped.rows.length, 1000); assert.equal(capped.truncated, true);
   assert.equal(typeof capped.ms, 'number');
@@ -917,6 +1174,42 @@ test('unapproved overlapping feeds, tenants and currencies remain separate, incl
   assert.equal(empty.row_count, 0); assert.equal(empty.first_row, null); assert.equal(empty.last_row, null);
 });
 
+test('own-account transfer memos keep paired and possible transfers out of income and spending', async t => {
+  const f = fixture(t);
+  f.account('first-checking', 'manual', 'household', '1101');
+  f.account('second-checking', 'manual', 'household', '2202');
+  for (const [id, account, day, amount, direction, description, payee, category] of [
+    ['paired-out', 'first-checking', '17', 25000, 'outflow', 'TRANSFER TO OWN ACCOUNT 2202', 'second-checking', 'TRANSFER_OUT'],
+    ['paired-in', 'second-checking', '17', 25000, 'inflow', 'TRANSFER FROM OWN ACCOUNT 1101', 'first-checking', 'TRANSFER_IN'],
+    ['possible-out', 'first-checking', '21', 7500, 'outflow', 'TRANSFER TO OWN ACCOUNT 2202', 'second-checking', 'TRANSFER_OUT'],
+    ['wages', 'second-checking', '21', 7500, 'inflow', 'Direct deposit payroll', 'Employer', 'INCOME_WAGES'],
+    ['possible-in', 'second-checking', '26', 9000, 'inflow', 'TRANSFER FROM OWN ACCOUNT 1101', 'first-checking', 'TRANSFER_IN'],
+    ['purchase', 'first-checking', '26', 9000, 'outflow', 'Groceries', 'Market', 'FOOD_AND_DRINK'],
+  ]) {
+    f.row(id, account, '2026-11-' + day, amount, direction, { description });
+    f.raw("UPDATE fin_transactions SET payee=?,category=?,category_basis_state='confirmed' WHERE txn_uid=?", payee, category, id);
+  }
+  const query = async sql => {
+    const reply = await rpc(f.env, 'tools/call', { name: 'brain_money_query', arguments: { sql } });
+    assert.notEqual(reply.result.isError, true);
+    return JSON.parse(reply.result.content[0].text).rows;
+  };
+  assert.deepEqual(await query(`SELECT SUM(income_minor) AS income,SUM(expense_minor) AS spending FROM txn
+    WHERE posted_on BETWEEN '2026-11-01' AND '2026-11-30'`), [{ income: 7500, spending: 9000 }]);
+  const rows = await query(`SELECT txn_uid,money_kind,possible_transfer,income_minor,expense_minor FROM txn
+    WHERE posted_on BETWEEN '2026-11-01' AND '2026-11-30' ORDER BY txn_uid`);
+  assert.deepEqual(rows.map(r => [r.txn_uid, r.money_kind, r.possible_transfer, r.income_minor, r.expense_minor]), [
+    ['paired-in', 'own_transfer', 0, 0, 0],
+    ['paired-out', 'own_transfer', 0, 0, 0],
+    ['possible-in', 'own_transfer', 1, 0, 0],
+    ['possible-out', 'own_transfer', 1, 0, 0],
+    ['purchase', 'ordinary', 1, 0, 9000],
+    ['wages', 'ordinary', 1, 7500, 0],
+  ]);
+  const guide = await rpc(f.env, 'tools/call', { name: 'brain_money_guide' });
+  assert.match(guide.result.content[0].text.match(/^Own transfers:.*$/m)[0], /say you set them aside/i);
+});
+
 test('guide example retains ambiguous amounts while directed owned endpoints have independent membership', async t => {
   const { queryMoney, MONEY_EXAMPLE_SQL } = await import(modulePath); const f = fixture(t);
   f.account('outgoing', 'live'); f.account('incoming', 'live', 'household', String(2).repeat(4));
@@ -972,7 +1265,8 @@ test('transaction inputs have an inner budget and oversized scans fail before th
   const sql = 'SELECT sum(amount_minor) AS total FROM fin_transactions';
   assert.equal((await queryMoney(f.env, { sql }, options)).rows[0].total, 30, 'at-budget aggregate control');
   assert.match(f.calls.find(sql=>sql.startsWith('SELECT * FROM (\n')), /CASE WHEN n>2[\s\S]*LIMIT 3/, 'same-statement check detects input overflow');
-  assert.match(f.calls.at(-1), /FROM bank_feed_items i LEFT JOIN bank_feed_health/, 'only the trusted health projection follows owner execution');
+  assert.match(f.calls.at(-2), /FROM bank_feed_items i LEFT JOIN bank_feed_health/, 'the trusted health projection follows owner execution');
+  assert.match(f.calls.at(-1), /LEFT JOIN bank_balance_checks b[\s\S]*LIMIT 1001/, 'the trusted tie-out projection also follows owner execution');
   f.row('three', 'selected', '2026-09-03', 40);
   for (const statement of [sql, 'SELECT * FROM fin_transactions LIMIT 1']) {
     const before = f.calls.length;
@@ -1162,10 +1456,9 @@ test('caller CTE shadows stay separate from trusted clean-view definitions', asy
 
 test('validation shapes compile every actual clean-view column without private review access', async t => {
   const { validateMoneySql, CLEAN_MONEY_CTES, CLEAN_MONEY_VIEWS } = await import(modulePath); const f = fixture(t);
-  const { CONTRIBUTION_FIELDS } = await import('../src/lib/clean-money-contributions.js');
-  const membershipColumns=['id','classification','money_kind','estimated','estimate_reason','uncertain_kind','processor_name',...CONTRIBUTION_FIELDS];
+  const { EMPTY_MONEY_MEMBERSHIP_CTE } = await import('../src/lib/clean-money.js');
   for (const name of CLEAN_MONEY_VIEWS) {
-    const columns = f.db.prepare(`WITH mq_membership(${membershipColumns.join(',')}) AS (SELECT ${membershipColumns.map(()=>'NULL').join(',')} WHERE 0),${CLEAN_MONEY_CTES} SELECT * FROM ${name}`).columns();
+    const columns = f.db.prepare(`WITH ${EMPTY_MONEY_MEMBERSHIP_CTE},${CLEAN_MONEY_CTES} SELECT * FROM ${name}`).columns();
     const sql = `SELECT ${columns.map(c => '"' + c.name.replaceAll('"','""') + '"').join(',')} FROM ${name}`;
     const checked = await validateMoneySql(sql, async statement => f.db.prepare(statement).all());
     assert.ok(checked.references.has(name), 'all actual public columns resolve through the validation shapes');
@@ -1211,7 +1504,7 @@ test('1112 B1 exact heavy queries stop before caller execution; ordinary money S
     [MONEY_EXAMPLE_SQL,200],
     ["WITH m AS (SELECT strftime('%Y-%m',posted_on) AS month, sum(income_minor) AS inc FROM txn GROUP BY 1) SELECT month, inc, inc - LAG(inc) OVER (ORDER BY month) AS change FROM m",6],
   ];
-  for (const [sql, count] of ordinary) assert.equal((await queryMoney(f.env, { sql }, { maxLoopWork:10000 })).row_count, count, sql);
+  for (const [sql, count] of ordinary) assert.equal((await queryMoney(f.env, { sql, max_rows:200 }, { maxLoopWork:10000 })).row_count, count, sql);
   assert.equal(loopWork([{id:2,parent:0,detail:'SCAN a'},{id:3,parent:0,detail:'SEARCH b USING AUTOMATIC COVERING INDEX (x=?)'},
     {id:4,parent:0,detail:'CORRELATED SCALAR SUBQUERY 1'},{id:5,parent:4,detail:'SCAN c'}], n => ({a:100,c:50})[n] ?? 1), 5100);
 });
@@ -1230,6 +1523,56 @@ test('1112 B1 timeout cool-down is checked before any database work', async t =>
   assert.equal(calls,1);
   clock += 40000;
   assert.equal((await queryMoney(f.env,{sql:'SELECT 1 AS n'},options)).rows[0].n,1);
+});
+
+test('only the same pending read is held, and it can be repeated as soon as it settles', async t => {
+  const { queryMoney } = await import(modulePath);
+  const f = fixture(t);
+  const completion = [];
+  let settle, calls = 0;
+  const waiting = new Promise(resolve => { settle = resolve; });
+  const options = { timeoutMs: 20, waitUntil: promise => completion.push(promise), execute: async sql => {
+    if (++calls === 1) await waiting;
+    return { success: true, results: f.db.prepare(sql).all() };
+  } };
+  await assert.rejects(queryMoney(f.env, { sql: 'SELECT 1' }, options), { code: 'MONEY_QUERY_TIMEOUT' });
+  await assert.rejects(queryMoney(f.env, { sql: 'SELECT 1' }, options), { code: 'MONEY_QUERY_BUSY' });
+  assert.equal(calls, 1);
+  const ready = { ...options, timeoutMs: 1000 };
+  assert.equal((await queryMoney(f.env, { sql: 'SELECT 2 AS n' }, ready)).rows[0].n, 2);
+  settle();
+  assert.equal(completion.length, 1);
+  await completion[0];
+  assert.equal((await queryMoney(f.env, { sql: 'SELECT 1' }, ready)).row_count, 1);
+});
+
+test('recurring bank transfers group by memo without terminal confirmation numbers', async t => {
+  const { queryMoney } = await import(modulePath);
+  const f = fixture(t);
+  f.account('acct-a', 'live', 'business', '1111');
+  for (const [month, confirmation] of [['08', '153817'], ['09', '225104'], ['10', '373012']]) {
+    const memo = `ACH Transfer from Synthetic Tenant Confirmation Number ${confirmation}`;
+    f.row(`repeat-${month}`, 'acct-a', `2026-${month}-15`, 23123, 'inflow', { description: memo });
+    f.raw('UPDATE fin_transactions SET payee=? WHERE txn_uid=?', memo, `repeat-${month}`);
+  }
+  f.row('other-party', 'acct-a', '2026-10-15', 109, 'inflow', {
+    description: 'ACH Transfer from Another Tenant Confirmation #373012',
+  });
+  f.row('literal-payee', 'acct-a', '2026-10-14', 217, 'inflow', {
+    description: 'ACH Transfer from Synthetic Tenant Confirmation #554899',
+  });
+  f.raw("UPDATE fin_transactions SET payee='Actual Confirmation 554899' WHERE txn_uid='literal-payee'");
+  f.row('nonterminal', 'acct-a', '2026-10-13', 317, 'inflow', {
+    description: 'ACH Transfer from Synthetic Tenant Confirmation #554899 Unit B',
+  });
+  const result = await queryMoney(f.env, { sql: `SELECT payer_group,COUNT(*) AS n,SUM(amount_minor) AS total
+    FROM txn GROUP BY payer_group ORDER BY payer_group` });
+  assert.deepEqual(result.rows.map(row => ({ ...row })), [
+    { payer_group: 'ach transfer from another tenant', n: 1, total: 109 },
+    { payer_group: 'ach transfer from synthetic tenant', n: 3, total: 69369 },
+    { payer_group: 'ach transfer from synthetic tenant confirmation #554899 unit b', n: 1, total: 317 },
+    { payer_group: 'actual confirmation 554899', n: 1, total: 217 },
+  ]);
 });
 
 test('1112 B2 windows preserve full-history membership, edge pairs and coverage', async t => {
@@ -1275,16 +1618,16 @@ test('1112 B2 invalid window inputs give actionable closed reasons', async t => 
   ]) await assert.rejects(queryMoney(f.env,{sql:'SELECT * FROM txn',...body}),e=>e.code==='MONEY_QUERY_INVALID'&&e.reason===reason);
 });
 
-test('1112 B2 a window retains whole-history feed precedence when the live feed has no rows in the period',async t=>{
+test('1112 B2 a window retains unique statement income when the live feed has no rows in the period',async t=>{
   const {queryMoney}=await import(modulePath);const f=fixture(t);f.account('archive','manual');f.account('connected','live');f.link('archive','connected');
   f.row('early-import','archive','2025-01-01',10);f.row('overlap-import','archive','2026-10-15',100);
   f.row('live-first','connected','2026-09-01',20);f.row('live-last','connected','2026-12-31',30);
   const sql="SELECT coalesce(sum(income_minor),0) AS income FROM txn WHERE posted_on BETWEEN '2026-10-01' AND '2026-10-31'";
   const full=await queryMoney(f.env,{sql});
   const window=await queryMoney(f.env,{sql,from:'2026-10-01',through:'2026-10-31'},{maxScanRows:2});
-  assert.equal(full.rows[0].income,0);assert.equal(window.rows[0].income,0);
+  assert.equal(full.rows[0].income,100);assert.equal(window.rows[0].income,100);
   const coverage=(await queryMoney(f.env,{sql:"SELECT duplicate_rows_removed,history_first_row FROM coverage WHERE account_slug='archive'",from:'2026-10-01',through:'2026-10-31'},{maxScanRows:2})).rows[0];
-  assert.deepEqual({...coverage},{duplicate_rows_removed:1,history_first_row:'2025-01-01'});
+  assert.deepEqual({...coverage},{duplicate_rows_removed:0,history_first_row:'2025-01-01'});
 });
 
 test('1112 B2 exact review queries answer a 10800-row lifetime history through an ordinary month window',async t=>{
@@ -1302,7 +1645,10 @@ test('1112 B2 exact review queries answer a 10800-row lifetime history through a
   for(const sql of queries) {
     const expanded=await queryMoney(f.env,{sql});assert.equal(expanded.complete,true);
     if(sql===queries[0])assert.equal(expanded.rows[0].income,450);
-    else assert.equal(expanded.row_count,sql===queries[1]?3:200);
+    else {
+      assert.equal(expanded.row_count,sql===queries[1]?3:25);
+      assert.equal(expanded.truncated,sql===queries[2]);
+    }
     const result=await queryMoney(f.env,{sql,from:'2026-10-01',through:'2026-10-31',max_rows:1000});
     assert.equal(result.truncated,false);
     if(sql===queries[0])assert.equal(result.rows[0].income,450);
@@ -1598,12 +1944,30 @@ test('QUALITY confidence is deterministic, follows frozen evidence and always ex
 });
 
 
+const historyGuard = /CASE WHEN n>200000 THEN json_extract\('\{\}', 'mq_history_limit'\)/g;
+const withHistoryCount = (sql, count) => sql.replace(historyGuard, `CASE WHEN ${count}>200000 THEN json_extract('{}', 'mq_history_limit')`);
+
+test('tenant posting ranges admit exact raw cents without an account selector', async t => {
+  const { queryMoney } = await import(modulePath);
+  const f = fixture(t);
+  f.account('first', 'live');
+  f.account('second', 'live');
+  f.row('first-posted', 'first', '2026-10-02', 1201);
+  f.row('second-posted', 'second', '2026-10-02', 1202);
+  for (let i = 0; i < 20; i++) f.row(`older-${i}`, 'first', '2025-01-01', 1234);
+  const sql = `SELECT sum(amount_minor) AS cents FROM fin_transactions WHERE tenant_id='primary'
+    AND posted_on BETWEEN '2026-10-01' AND '2026-10-31' AND pending=0 AND removed_at IS NULL AND superseded_by_id IS NULL`;
+  assert.equal((await queryMoney(f.env, { sql }, { maxScanRows: 2 })).rows[0].cents, 2403);
+  assert.match(f.db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all().map(row => row.detail).join('\n'),
+    /idx_fin_transactions_tenant_posted_on.*tenant_id=.*posted_on>/);
+});
+
 test('R1 M1 history overflow names a working raw route and preserves the exact boundary',async t=>{
   const {queryMoney,handleMoneyQuery}=await import(modulePath);const f=fixture(t);
   f.account('bank','live');f.row('receipt','bank','2026-10-02',1234);
   const body={sql:'SELECT sum(income_minor) AS income FROM txn',from:'2026-10-01',through:'2026-10-31'};
   let history=200001;
-  const execute=async(sql,{binds})=>({success:true,results:sql==='SELECT count(*) AS n FROM (SELECT 1 FROM main.fin_transactions LIMIT 200001)'?[{n:history}]:f.db.prepare(sql).all(...binds)});
+  const execute=async(sql,{binds})=>({success:true,results:f.db.prepare(withHistoryCount(sql, history)).all(...binds)});
   await assert.rejects(queryMoney(f.env,body,{execute}),e=>e.code==='MONEY_QUERY_HISTORY_LIMIT'&&/account_slug=/.test(e.message)&&!/Split a long period/.test(e.message));
   history=200000;
   assert.equal((await queryMoney(f.env,body,{execute})).rows[0].income,1234);
@@ -1612,7 +1976,7 @@ test('R1 M1 history overflow names a working raw route and preserves the exact b
   const raw="SELECT sum(amount_minor) AS total FROM fin_transactions WHERE account_slug='bank' AND posted_on BETWEEN '2026-10-01' AND '2026-10-31' AND removed_at IS NULL AND superseded_by_id IS NULL AND pending=0";
   assert.equal((await queryMoney(f.env,{sql:raw},{maxScanRows:2})).rows[0].total,1234);
   const prepare=f.env.DB.prepare;
-  f.env.DB.prepare=sql=>sql==='SELECT count(*) AS n FROM (SELECT 1 FROM main.fin_transactions LIMIT 200001)'?{all:async()=>({success:true,results:[{n:200001}]})}:prepare(sql);
+  f.env.DB.prepare=sql=>prepare(withHistoryCount(sql, 200001));
   const response=await handleMoneyQuery(f.env,request(f.env,body));
   assert.equal(response.status,400);assert.equal((await response.json()).code,'MONEY_QUERY_HISTORY_LIMIT');
 });
@@ -1885,8 +2249,7 @@ test('MJ2 real money route bodies retain each reviewed repair and its code', asy
     ['HISTORY_LIMIT', { sql: 'SELECT SUM(income_minor) FROM txn', from: '2026-10-01', through: '2026-10-31' }, /200,000.*account_slug=.*posted_on BETWEEN/,
       f => {
         const prepare = f.env.DB.prepare;
-        f.env.DB.prepare = sql => sql === 'SELECT count(*) AS n FROM (SELECT 1 FROM main.fin_transactions LIMIT 200001)'
-          ? { all: async () => { f.calls.push(sql); return { success: true, results: [{ n: 200001 }] }; } } : prepare(sql);
+        f.env.DB.prepare = sql => prepare(withHistoryCount(sql, 200001));
       }],
     ['TOO_HEAVY', { sql: 'SELECT SUM(income_minor) FROM txn' }, /possible transfer pairs.*limit is 20000.*Narrow from\/through/,
       f => {
@@ -1922,7 +2285,7 @@ test('MJ2 real money route bodies retain each reviewed repair and its code', asy
   });
 });
 
-test('MJ2 real timeout and busy route bodies retain the wait and narrower-query repairs', async t => {
+test('MJ2 real timeout and busy route bodies offer a shorter period or one account', async t => {
   const { handleMoneyQuery } = await import(modulePath);
   const { MONEY_GUIDE, moneyQueryErrorText } = await import('../src/lib/money-query-contract.js');
   const f = fixture(t);
@@ -1943,7 +2306,8 @@ test('MJ2 real timeout and busy route bodies retain the wait and narrower-query 
       assert.equal(reads, 1, 'timeout reached a stalled read; busy was decided before any further read');
       assert.equal(response.status, 200);
       assert.equal(envelope.code, `MONEY_QUERY_${suffix}`);
-      assert.match(envelope.error, /Wait 40 seconds.*narrower query.*[Dd]o not resend the same query/);
+      assert.match(envelope.error, /shorter (?:date range|period)/);
+      assert.doesNotMatch(envelope.error, /Wait 40 seconds/);
       assert.equal(envelope.confidence.percent, 0);
       assert.ok(envelope.confidence.reasons.length && envelope.confidence.missing.length);
       assert.match(moneyQueryErrorText(envelope), new RegExp(suffix));
@@ -1953,7 +2317,7 @@ test('MJ2 real timeout and busy route bodies retain the wait and narrower-query 
   f.env.DB.prepare = prepare;
   const control = await handleMoneyQuery(f.env, request(f.env, { sql: 'SELECT 7 AS value' }));
   assert.equal((await control.json()).rows[0].value, 7, 'completed read resumes after the cool-down');
-  assert.match(MONEY_GUIDE, /MONEY_QUERY_BUSY:.*[Ww]ait 40 seconds.*narrower query.*[Dd]o not resend the same query/);
+  assert.match(MONEY_GUIDE, /MONEY_QUERY_BUSY:.*same read.*one account or a shorter period/);
 });
 
 test('R2 minor1 pair limit names a bounded raw route instead of caller join advice', async t => {

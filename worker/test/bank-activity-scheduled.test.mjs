@@ -283,9 +283,8 @@ async function drain(fixture) {
   assert.equal(fixture.first("SELECT COUNT(*) AS n FROM vector_outbox").n, 0);
 }
 
-async function promotedFixture() {
+async function promotedFixture(provider = new BankActivityPlaidFake()) {
   const fixture = await newFixture();
-  const provider = new BankActivityPlaidFake();
   const control = await prepareBlocked(fixture, provider);
   assert.equal(control.bank_activity.decision, "promotion_gate_checked");
   assert.equal(control.bank_activity.outcome, "no_committed_promotion");
@@ -301,6 +300,73 @@ async function promotedFixture() {
   assert.equal(fixture.first("SELECT COUNT(*) AS n FROM documents WHERE source='bank_activity'").n, 6);
   return { fixture, provider };
 }
+
+test("a money fallback excludes retained bank summaries from the other Plaid environment", async () => {
+  const { fixture } = await promotedFixture();
+  try {
+    fixture.env.BANK_FEED_ENV = "production";
+    const q = "What did I spend at Fixture Bakery Supply in September 2026?";
+    const source = "bank_activity";
+    const discovered = await search(fixture, { q, source });
+    assert.ok(discovered.results.some(row => row.source === source), "generic search found the saved summaries");
+    assert.match(JSON.stringify(discovered.results), /12\.50/, "a saved summary contains the Sandbox figure");
+    const response = await ownerPost(fixture, "/api/rag/think", { q, source });
+    assert.equal(response.status, 200);
+    const result = await response.json();
+    assert.ok(result.gaps.some(gap => gap.type === "derived_bank_activity_omitted"), "the money fallback reached a retained summary");
+    assert.deepEqual(result.results, []);
+    assert.deepEqual(result.citations, []);
+    assert.doesNotMatch(result.answer, /12\.50/);
+  } finally {
+    fixture.close();
+  }
+});
+
+test("one requested bank activity row is backed by a unique current posting in the saved environment", async () => {
+  const provider = new BankActivityPlaidFake();
+  const transactions = provider.initialTransactions();
+  Object.assign(transactions[0], {
+    amount: -25, authorized_date: "2026-09-17", payment_channel: "online",
+    personal_finance_category: { primary: "INCOME", detailed: "INCOME_OTHER_INCOME", confidence_level: "HIGH" },
+    counterparties: [{ name: "Fixture Bakery Supply", type: "merchant", confidence_level: "HIGH" }],
+  });
+  provider.initialTransactions = () => transactions;
+  const { fixture } = await promotedFixture(provider);
+  try {
+    for (const kind of ["gmail", "drive", "calendar"]) {
+      fixture.raw(`INSERT INTO sources(name,kind,status,created_at,stale_reason,expected_refresh_seconds)
+        VALUES (?,?,'error','2026-10-05T12:00:00Z','AUTH_EXPIRED',86400)`, kind, kind);
+    }
+    const row = '| 2026-09-18 | Fixture Bakery Supply | USD 25.00 | in |';
+    const q = `What amount does the bank activity record list for this one Sandbox row: ${row.replace('USD 25.00', '[amount to verify]')}? Quote this one row only, not a sum.`;
+    const read = async () => (await ownerPost(fixture, '/api/rag/think', { q })).json();
+    const answer = await read();
+    assert.equal(answer.answer_contract.kind, 'ledger');
+    assert.equal(answer.answer.split('\n')[0], `The requested row says: ${JSON.stringify(row)} [1].`);
+    assert.equal(answer.citations.length, 1);
+    assert.equal(answer.citations[0].source, 'bank_activity');
+    assert.match(answer.answer, /Coverage:.*test data \(Plaid Sandbox\)/);
+    assert.doesNotMatch(answer.answer, /USD 12\.50/);
+    assert.doesNotMatch(answer.answer, /email|drive|calendar|reconnect|failed/i);
+    assert.equal(answer.source_coverage_note, undefined);
+    assert.equal(answer.confidence.percent, 0, 'a row lookup does not assess coverage or completeness');
+
+    fixture.env.BANK_FEED_ENV = 'production';
+    assert.deepEqual((await read()).citations, []);
+    fixture.env.BANK_FEED_ENV = 'sandbox';
+    const duplicate = fixture.first(`SELECT id, payee, direction FROM fin_transactions
+      WHERE posted_on='2026-09-18' AND direction='outflow' LIMIT 1`);
+    fixture.raw("UPDATE fin_transactions SET direction='inflow', payee='Fixture Bakery Supply' WHERE id=?", duplicate.id);
+    assert.deepEqual((await read()).citations, [], 'two current postings cannot nominate one row');
+    fixture.raw('UPDATE fin_transactions SET direction=?, payee=? WHERE id=?', duplicate.direction, duplicate.payee, duplicate.id);
+    fixture.raw("UPDATE fin_transactions SET amount_minor=2600 WHERE posted_on='2026-09-18' AND direction='inflow'");
+    const changed = await read();
+    assert.deepEqual(changed.citations, []);
+    assert.doesNotMatch(changed.answer, /USD 25\.00|USD 26\.00/);
+  } finally {
+    fixture.close();
+  }
+});
 
 test("A-R6 scheduled writer separates bilateral legs and fails closed when cross-account analysis fails", async () => {
   const { fixture } = await promotedFixture();

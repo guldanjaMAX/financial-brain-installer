@@ -5,12 +5,22 @@ import { queryMoney, MONEY_GUIDE, MONEY_EXAMPLE_SQL } from '../../src/lib/money-
 import { accountLinkIdentity } from '../../src/lib/fin-account-links.js';
 import { moneyMovementReading } from '../../src/lib/money-analysis.js';
 const at = '2026-10-31T12:00:00Z';
-export function fixture(t) {
+export function fixture(t, { throughSchema = Infinity } = {}) {
   t.mock.method(globalThis, 'fetch', () => assert.fail('network forbidden'));
   const db = new DatabaseSync(':memory:');
-  for (const name of readdirSync(new URL('../../../migrations/d1/', import.meta.url)).filter(n => n.endsWith('.sql')).sort())
-    db.exec(readFileSync(new URL(`../../../migrations/d1/${name}`, import.meta.url), 'utf8'));
   t.after(() => db.close());
+  const migrationDir = new URL('../../../migrations/d1/', import.meta.url);
+  const migrations = readdirSync(migrationDir).filter(name => /^\d{4}_.*\.sql$/.test(name)).sort();
+  const applied = new Set();
+  function applyMigrations(through = Infinity) {
+    const pending = migrations.filter(name => Number(name.slice(0, 4)) <= through && !applied.has(name));
+    for (const name of pending) {
+      db.exec(readFileSync(new URL(name, migrationDir), 'utf8'));
+      applied.add(name);
+    }
+    return pending;
+  }
+  applyMigrations(throughSchema);
   const calls = [];
   const statement = (sql, binds = []) => ({
     bind: (...values) => statement(sql, values),
@@ -48,5 +58,5 @@ export function fixture(t) {
       provenance,basis_state,computed_at,recorded_at) VALUES (?,'complete',?,?,'owner_stated','confirmed',?,?)`, slug, from, to, at, at);
   }
   const query = async sql => (await queryMoney(env, { sql })).rows.map(r => ({ ...r }));
-  return { db, env, run, calls, account, row, link, coverage, query };
+  return { db, env, run, calls, account, row, link, coverage, query, applyMigrations };
 }

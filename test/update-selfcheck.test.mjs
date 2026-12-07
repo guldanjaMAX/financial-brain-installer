@@ -226,7 +226,7 @@ test("an unverified bank link cannot hide a verified failure on another link", a
   assert.equal((await check("BANK_ACCESS_REFERENCE_UNREADABLE", false)).status, "changed");
 });
 
-test("update completion uses one authenticated bank JSON read per phase and preserves private evidence", async t => {
+test("update completion verifies authenticated bank JSON and preserves private evidence", async t => {
   const { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");
@@ -234,7 +234,7 @@ test("update completion uses one authenticated bank JSON read per phase and pres
   const { previewSupportJournal, recordSupportEvent } = await import("../support-journal.mjs");
   const { saveUpgradeBookmark } = await import("../operations/upgrade-bookmark.mjs");
   for (const category of ["healthy", "bank", "secrets", "sources", "source-kind", "daily", "claude",
-    "unavailable", "legacy-healthy", "legacy-broken"]) {
+    "unavailable", "bank-502-once", "bank-403", "bank-timeout", "legacy-healthy", "legacy-broken"]) {
     await t.test(category, async t => {
       const root = realpathSync.native(mkdtempSync(join(tmpdir(), "brain-selfcheck-")));
       try {
@@ -254,6 +254,9 @@ test("update completion uses one authenticated bank JSON read per phase and pres
         if (category === "healthy") t.mock.method(console, "log", line => completion.push(line));
         const receipts = [];
         const calls = [];
+        const sleeps = [];
+        const timeouts = [];
+        let elapsed = 0;
         let after = false;
         let bankFault = "missing";
         const answerRequests = [];
@@ -284,6 +287,7 @@ test("update completion uses one authenticated bank JSON read per phase and pres
           reportSkillRefreshWarning: () => {},
           recordSelfcheckIssue: recordIssue,
           selfcheckCheckpointOptions: writers,
+          updateReadRetryOptions: { now: () => elapsed, sleep: async ms => { sleeps.push(ms); elapsed += ms; } },
           selfcheckReaders: {
             secrets: value("secrets", ["ADMIN_KEY", "OTHER_NAME"]),
             daily: value("daily", { present: false }),
@@ -306,14 +310,21 @@ test("update completion uses one authenticated bank JSON read per phase and pres
               receipt: { latest_run: { outcome: after && category === "sources" ? "failed" : "completed" } },
             }] }),
             resolveKey: () => ["simulated", "credential"].join("-"),
-            request: async (url, init) => {
+            request: async (url, init, { timeoutMs }) => {
               const address = new URL(url);
               calls.push(address.pathname + address.search);
               assert.equal(init.method, "GET");
               assert.equal(new Headers(init.headers).get("accept"), "application/json");
               assert.equal(new Headers(init.headers).get("content-type"), "application/json");
               assert.equal(new Headers(init.headers).get("x-admin-key"), ["simulated", "credential"].join("-"));
-              if (after && (category === "unavailable" || (category === "bank" && bankFault === "unavailable"))) {
+              if (after && category === "bank-403") return new Response(null, { status: 403 });
+              if (after && category === "bank-timeout") {
+                timeouts.push(timeoutMs);
+                elapsed += timeoutMs;
+                throw Object.assign(new Error(), { name: "TimeoutError" });
+              }
+              if (after && (category === "unavailable" || (category === "bank" && bankFault === "unavailable") ||
+                  (category === "bank-502-once" && calls.length === 2))) {
                 return Response.json({ detail: canary }, { status: 502 });
               }
               const missing = after && category === "bank" && bankFault === "missing";
@@ -340,7 +351,8 @@ test("update completion uses one authenticated bank JSON read per phase and pres
             after = true;
           },
         });
-        if (["healthy", "unavailable", "legacy-healthy"].includes(category)) {
+        const unavailable = ["unavailable", "bank-403", "bank-timeout"].includes(category);
+        if (["healthy", "bank-502-once", "legacy-healthy"].includes(category) || unavailable) {
           await update();
           assert.equal(lines.length, 1);
           if (category === "healthy") {
@@ -353,7 +365,7 @@ test("update completion uses one authenticated bank JSON read per phase and pres
           if (category === "legacy-healthy") {
             assert.match(lines[0], /Bank access could not be verified/);
             assert.doesNotMatch(lines[0], /UPDATE_SELFCHECK|older Worker/);
-          } else if (category !== "unavailable") assert.match(lines[0], /^✔ Version /u);
+          } else if (!unavailable) assert.match(lines[0], /^✔ Version /u);
           else {
             assert.match(lines[0], /Bank access could not be verified/);
             assert.doesNotMatch(lines[0], /UPDATE_SELFCHECK|HTTP 502/);
@@ -383,12 +395,19 @@ test("update completion uses one authenticated bank JSON read per phase and pres
             bankFault = null;
             await update();
             assert.match(lines[0], /^✔ Version /u);
-            assert.equal(calls.length, 6, "each retry reads the bank only for its after observation");
+            assert.equal(calls.length, 10, "resumed runs retain the original baseline even when bank replays are exhausted");
           }
         }
         const statusPath = "/api/bank-feed/status?update_selfcheck=1";
+        const callCount = { bank: 10, unavailable: 6, "bank-502-once": 3, "bank-timeout": 4 };
         assert.deepEqual(calls, legacy ? ["/api/bank-feed/custody", statusPath] :
-          Array(category === "bank" ? 6 : 2).fill(statusPath));
+          Array(callCount[category] ?? 2).fill(statusPath));
+        assert.deepEqual(sleeps, category === "bank" || category === "unavailable" ? [10000, 20000, 30000, 40000]
+          : category === "bank-timeout" ? [10000, 20000] : category === "bank-502-once" ? [10000] : []);
+        if (category === "bank-timeout") {
+          assert.deepEqual(timeouts, [30000, 30000, 30000]);
+          assert.equal(elapsed, 120000);
+        }
         assert.equal(receipts.length, category === "bank" ? 10 : 2);
         const receiptText = receipts.map(path => readFileSync(path, "utf8")).join("\n");
         const journalText = previewSupportJournal({ root });

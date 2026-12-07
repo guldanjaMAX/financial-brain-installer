@@ -62,8 +62,9 @@ async function fixture(book) {
   f.raw("UPDATE fin_entities SET kind='person' WHERE entity_slug='personal'");
   for (const a of book.accounts) {
     const item = `feed-${a.id}`;
+    // SimpleFIN connection code saves production Items; Plaid owns Sandbox.
     f.raw(`INSERT INTO bank_feed_items (item_ref,institution_label,access_ciphertext,access_iv,environment,connected_at,last_synced_at,status,status_detail)
-      VALUES (?,'Institution unit',?,?,'sandbox',?,?,?,?)`, item, 'A'.repeat(24), 'B'.repeat(12), NOW, NOW, a.error ? 'error' : 'connected', a.error ? 'institution unavailable' : null);
+      VALUES (?,'Institution unit',?,?,'production',?,?,?,?)`, item, 'A'.repeat(24), 'B'.repeat(12), NOW, NOW, a.error ? 'error' : 'connected', a.error ? 'institution unavailable' : null);
     const start = new Date(Date.parse('2026-11-06T00:00:00Z') - Math.max(0, book.days - 1) * 86400000).toISOString().slice(0, 10);
     f.raw(`INSERT INTO simplefin_connections (item_ref,backfill_start,backfill_next,backfill_end,next_pull_at,last_errlist_json,last_pull_partial,updated_at)
       VALUES (?,?,?,?,?,?,?,?)`, item, start, book.complete ? '2026-11-07' : start, '2026-11-06', NOW,

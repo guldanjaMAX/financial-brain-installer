@@ -89,8 +89,17 @@ export function decodeWindowsTaskXml(value, { spawn, systemRoot, environment, ta
   if (!Buffer.isBuffer(value)) return String(value || "");
   const encoding = utf16Encoding(value);
   const utf8Bom = value.subarray(0, 3).equals(Buffer.from([0xef, 0xbb, 0xbf]));
-  const ascii = !encoding && !utf8Bom && value.every(byte => byte < 0x80);
-  reportDecodeBytes(value, encoding || (utf8Bom ? "utf-8-bom" : ascii ? "ascii" : "com"), onDecode);
+  const ascii = !encoding && !utf8Bom && value.every(byte => byte < 0x80) ? value.toString("ascii") : null;
+  // schtasks can substitute '?' for characters outside the console code page,
+  // leaving pure ASCII even though an action path or owner name lost data.
+  const argumentsText = ascii?.match(/<Arguments>([^<]*)<\/Arguments>/u)?.[1]?.replaceAll("&quot;", '"') ?? "";
+  const argumentsList = argumentsText.match(/"(?:\\.|[^"\\])*"|[^\s"]+/gu) ?? [];
+  const lossyArgument = argumentsList.some(argument => {
+    const path = argument.startsWith('"') ? argument.slice(1, -1) : argument;
+    return path.includes("?") && win32.isAbsolute(path);
+  });
+  const exactAscii = ascii !== null && !lossyArgument && !/<(?:Command|WorkingDirectory|UserId)>[^<]*\?/u.test(ascii);
+  reportDecodeBytes(value, encoding || (utf8Bom ? "utf-8-bom" : exactAscii ? "ascii" : "com"), onDecode);
   if (encoding) {
     new TextDecoder(encoding, { fatal: true }).decode(value);
     // Preserve receipt serialization; registration normalizes its own BOM.
@@ -100,9 +109,7 @@ export function decodeWindowsTaskXml(value, { spawn, systemRoot, environment, ta
     new TextDecoder("utf-8", { fatal: true }).decode(value);
     return value.toString("utf8");
   }
-  // ASCII bytes are code-page invariant. A lossy '?' path still cannot match
-  // the expected execution projection; do not require PowerShell for ASCII.
-  if (ascii) return value.toString("ascii");
+  if (exactAscii) return ascii;
   // Non-ASCII OEM/ANSI bytes can also look like valid UTF-8. Never guess.
   // Read the same registered task's Unicode XML directly through Task Scheduler
   // COM instead of corrupting paths or replaying lossy XML during rollback.
@@ -230,7 +237,7 @@ function taskEnabled(serialized) {
   } catch { return null; }
 }
 
-export function observedWindowsContract(serialized, { repetition = false, dailyLogonOwnerSid = null, resolveUserId = value => value } = {}) {
+export function observedWindowsContract(serialized, { repetition = false, dailyLogonOwnerSid = null, historyLoadOwnerSid = null, resolveUserId = value => value } = {}) {
   try {
     const root = parse(serialized);
     const task = children(root, ["RegistrationInfo", "Triggers", "Principals", "Settings", "Actions"], ["Triggers", "Principals", "Settings", "Actions"]);
@@ -242,8 +249,10 @@ export function observedWindowsContract(serialized, { repetition = false, dailyL
     const actions = children(task.Actions, ["Exec"], ["Exec"]);
     const exec = children(actions.Exec, ["Command", "Arguments", "WorkingDirectory"], ["Command", "Arguments"]);
     if (leaf(exec.WorkingDirectory, "") !== "") return invalid();
-    if (dailyLogonOwnerSid !== null && (repetition || !SID.test(dailyLogonOwnerSid))) return invalid();
-    const triggerNames = dailyLogonOwnerSid === null ? ["CalendarTrigger"] : ["CalendarTrigger", "LogonTrigger"];
+    const historyLoad=historyLoadOwnerSid!==null;
+    if(historyLoad) {if(!SID.test(historyLoadOwnerSid) || dailyLogonOwnerSid!==null || !repetition)return invalid();dailyLogonOwnerSid=historyLoadOwnerSid;}
+    if (dailyLogonOwnerSid !== null && (repetition && !historyLoad || !SID.test(dailyLogonOwnerSid))) return invalid();
+    const triggerNames = dailyLogonOwnerSid === null ? ["CalendarTrigger"] : ["CalendarTrigger", "LogonTrigger", ...(historyLoad?["EventTrigger"]:[])];
     const triggers = children(task.Triggers, triggerNames, triggerNames);
     const calendar = children(triggers.CalendarTrigger, ["StartBoundary", "Enabled", "ScheduleByDay", ...(repetition ? ["Repetition"] : [])], ["StartBoundary", "ScheduleByDay", ...(repetition ? ["Repetition"] : [])]);
     const day = children(calendar.ScheduleByDay, ["DaysInterval"], ["DaysInterval"]);
@@ -300,6 +309,11 @@ export function observedWindowsContract(serialized, { repetition = false, dailyL
           !contract.trigger_enabled || contract.days_interval !== 1) return invalid();
       contract.logon_trigger = { user_id: userId, delay, enabled };
     }
+    if(historyLoad) {
+      const event=children(triggers.EventTrigger,["Enabled","Subscription","Delay"],["Subscription","Delay"]);
+      if(!bool(event.Enabled,true))return invalid();
+      contract.wake_trigger={subscription:leaf(event.Subscription),delay:duration(leaf(event.Delay))};
+    }
     if (repetition) {
       const repeat = children(calendar.Repetition, ["Interval", "Duration", "StopAtDurationEnd"], ["Interval", "Duration"]);
       // Preserve the public repetition shape used by the QuickBooks scheduler.
@@ -314,8 +328,11 @@ export function observedWindowsContract(serialized, { repetition = false, dailyL
 }
 
 
-/** Windows-only lock: publish owner metadata atomically, recover only a proven dead owner. */
-export function withWindowsTaskMutationLock(home, identity, task, { platform = process.platform } = {}) {
+/** Publish owner metadata atomically and recover only a proven dead owner. */
+export function withWindowsTaskMutationLock(home, identity, task, {
+  platform = process.platform,
+  busyMessage = "this owned daily schedule is already being changed; no concurrent mutation was attempted",
+} = {}) {
   if (!/^[a-z0-9-]{1,100}$/u.test(identity?.id || "")) throw new Error("invalid Windows task lock identity");
   const root = join(resolve(home), ".brain", "schedule-mutations");
   mkdirSync(root, { recursive: true, mode: 0o700 });
@@ -324,7 +341,7 @@ export function withWindowsTaskMutationLock(home, identity, task, { platform = p
   const token = randomBytes(16).toString("hex");
   const owner = `owner-${process.pid}-${token}.json`;
   const pending = join(root, `.${identity.id}-${token}.pending`);
-  const busy = () => new Error("this owned daily schedule is already being changed; no concurrent mutation was attempted");
+  const busy = () => new Error(busyMessage);
   // A nonempty directory is the atomic acquisition unit. Killing a process
   // between mkdir and writing its owner can no longer publish an orphan lock.
   mkdirSync(pending, { mode: 0o700 });

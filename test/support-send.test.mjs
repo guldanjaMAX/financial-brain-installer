@@ -1,3 +1,4 @@
+import { CURRENT_VERSION } from './helpers/package-version.mjs';
 import assert from "node:assert/strict";
 import vm from "node:vm";
 import test from "node:test";
@@ -12,9 +13,13 @@ import { dirname, join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { previewSupportJournal, recordSupportEvent } from "../support-journal.mjs";
-import { askHelpInput, runSupportSend, renderHelpReview, summarizeHelpJournal } from "../support-send.mjs";
+import { askHelpInput, probeHelpIntake, runSupportSend, renderHelpReview, summarizeHelpJournal } from "../support-send.mjs";
+import { GOOGLE_PROVIDER_REASON_CODES, SOURCE_DETAIL_CLASSES,
+  SOURCE_DETAIL_OPERATIONS, validHelpEvidence } from "../help-intake-contract.mjs";
+import * as sourceReceipt from "../worker/src/lib/source-receipt.js";
 
 import { cmdDoctor } from "../brain.mjs";
+import { ownerCloudSyncRows } from "../operations/owner-checklist.mjs";
 import { cliTestEnvironment } from "./helpers/cli-test-environment.mjs";
 
 const noCheckup = (summary, code = "unknown") => [summary, "Checkup items: unavailable",
@@ -28,7 +33,7 @@ function fixture(options = {}) {
   const calls = [];
   const deps = {
     readJournal: () => '{"command":"schedule","error_code":"SCHEDULE_RUN_FAILED"}\n',
-    productVersion: "0.4.39",
+    productVersion: CURRENT_VERSION,
     platform: "win32",
     now: () => 1795890000000,
     random: (length) => Buffer.alloc(length, 0xab),
@@ -320,7 +325,7 @@ for (const [label, response] of [
     assert.equal(uri.searchParams.get("subject"), "Help with my Brain: " + reference);
     assert.match(opened, /%26/);
     assert.equal(uri.searchParams.get("body"), [
-      "Reference: " + reference, "Reply email: " + reply, "Brain version: 0.4.39",
+      "Reference: " + reference, "Reply email: " + reply, `Brain version: ${CURRENT_VERSION}`,
       "Computer: win32", "Summary: " + noCheckup("The daily refresh needs attention.", "SCHEDULE_RUN_FAILED"), "Diagnostics:", JSON.parse(calls[0][1].body).diagnostics, "Your note (optional): " + note,
     ].join("\r\n"));
     assert.equal(lines.at(-1), "Your email app was asked to open a draft. Send it from your email app when you're ready.");
@@ -411,12 +416,76 @@ test("unsupported platforms and versions allow only a reviewed manual action", a
 });
 
 
+test("a validation rejection prints the complete reviewed draft", async () => {
+  for (const status of [400, 422]) {
+    const { deps, lines } = fixture({ ask: async () => "yes" });
+    deps.fetch = async () => Response.json({ code: "INVALID_PAYLOAD", error: "Please prepare the note again." }, { status });
+    await runSupportSend({ reply_to: reply, note: "Help with the checkup." }, deps);
+    const output = lines.slice(1).join("\n");
+    assert.match(output, /Could not send\. Here is the note so you can email it to help@financialbrain\.ai/);
+    assert.match(output, /Help with the checkup\./);
+    assert.doesNotMatch(output, /may include private information|Sending could not be confirmed/);
+  }
+});
+
+test("the shared help schema matches the site revision and the product's diagnostic allowlists", () => {
+  const schema = readFileSync(new URL("../help-intake-contract.mjs", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+  assert.equal(createHash("sha256").update(schema).digest("hex"),
+    "b73b62e88629f259bb969dbaf7830428fdb7a95740152b2e4292d4275072ebfb",
+    "Copy the same schema and update both repos' contract pins together");
+  assert.deepEqual(SOURCE_DETAIL_OPERATIONS, sourceReceipt.SOURCE_DETAIL_OPERATIONS);
+  const localReviewClasses = ["removal_hold", "removal_kept", "identity_review", "family_review", "item_retry"];
+  assert.deepEqual(SOURCE_DETAIL_CLASSES, sourceReceipt.SOURCE_DETAIL_CLASSES.filter(code => !localReviewClasses.includes(code)));
+  assert.deepEqual(sourceReceipt.SOURCE_DETAIL_CLASSES.filter(code => !SOURCE_DETAIL_CLASSES.includes(code)), localReviewClasses);
+  assert.deepEqual(GOOGLE_PROVIDER_REASON_CODES, sourceReceipt.GOOGLE_PROVIDER_REASON_CODES);
+});
+
+test("synthetic help sends the real diagnostic projection and requires an exact synthetic receipt", async () => {
+  const options = { platform: "win32", now: () => Date.UTC(2026, 11, 5, 12), random: n => Buffer.alloc(n, 0xab) };
+  const peer = process.env.BRAIN_HELP_SITE_CHECKOUT;
+  const route = peer && await import(pathToFileURL(join(peer, "app/api/help-intake/route.ts")).href);
+  const priorFetch = globalThis.fetch;
+  globalThis.fetch = () => assert.fail("no network or email provider may be contacted");
+  try {
+    for (const [receipt, expected] of [[{ synthetic: true }, "confirmed"], [{}, "unconfirmed"],
+      [{ synthetic: true, reference_id: "FB-AAAA-AAAA-AAAA-AAAA" }, "unconfirmed"], [null, "rejected"]]) {
+      let posted = false;
+      const status = await probeHelpIntake("0.4.40", { ...options, async fetch(url, init) {
+        posted = true;
+        assert.equal(url, "https://financialbrain.ai/api/help-intake");
+        assert.equal(init.credentials, "omit");
+        assert.equal(init.redirect, "error");
+        const body = JSON.parse(init.body);
+        assert.equal(body.synthetic, true);
+        assert.equal(body.contract_probe, true);
+        assert.equal(body.reply_to, "help-probe@example.invalid");
+        assert.equal(body.reference_id, reference);
+        assert.ok(validHelpEvidence(body.diagnostics));
+        assert.match(body.diagnostics, /Brain base URL: https:\/\/brain\.example\.invalid/);
+        assert.match(body.diagnostics, /Update acceptance: source freshness \(projection-catching-up\)/);
+        if (route && expected === "confirmed") {
+          const peerSchema = readFileSync(join(peer, "help-intake-contract.mjs"), "utf8").replace(/\r\n/g, "\n");
+          assert.equal(peerSchema, readFileSync(new URL("../help-intake-contract.mjs", import.meta.url), "utf8").replace(/\r\n/g, "\n"));
+          assert.deepEqual(body, JSON.parse(readFileSync(join(peer, "test/fixtures/help-intake-synthetic.json"), "utf8")));
+          return route.POST(new Request(url, init));
+        }
+        return receipt ? Response.json({ ok: true, reference_id: body.reference_id, ...receipt })
+          : Response.json({ code: "INVALID_DIAGNOSTICS" }, { status: 400 });
+      } });
+      assert.equal(status, expected);
+      assert.equal(posted, true);
+    }
+  } finally {
+    globalThis.fetch = priorFetch;
+  }
+});
+
 test("a privacy rejection from intake cannot be routed through email", async (t) => {
   const temp = scratch(t);
   const { deps, calls, lines } = fixture({ temp, ask: () => assert.fail("unexpected prompt") });
   deps.fetch = (...args) => {
     calls.push(args);
-    return Response.json({ message: "This note may include private information. Remove it and review the note again before sending." }, { status: 422 });
+    return Response.json({ code: "UNSAFE_CONTENT", error: "This note may include private information. Remove it and review the note again before sending." }, { status: 400 });
   };
   const prepared = await runSupportSend({ reply_to: reply, prepare: true }, deps);
   assert.equal(prepared.status, "prepared");
@@ -475,7 +544,10 @@ test("public command protects local modes and sends an approved prepared body th
     'globalThis.fetch = async (url, request) => {',
     '  if (!process.argv.includes("--approved-preview") || url !== "https://financialbrain.ai/api/help-intake") process.exit(93);',
     '  fs.writeFileSync(' + JSON.stringify(sink) + ', request.body, { flag: "wx" });',
-    '  if (JSON.parse(request.body).note === "The check stopped.") return new Response(null, { status: 500 });',
+    '  const note = JSON.parse(request.body).note;',
+    '  if (note === "The check stopped.") return new Response(null, { status: 500 });',
+    '  if (note === "Help with the checkup.") return Response.json({ code: "INVALID_PAYLOAD", error: "Please prepare the note again." }, { status: 400 });',
+    '  if (note === "Help with the daily update.") return new Response(null, { status: 422 });',
     '  return Response.json({ ok: true, reference_id: JSON.parse(request.body).reference_id });',
     '};',
   ].join("\n"));
@@ -543,6 +615,21 @@ test("public command protects local modes and sends an approved prepared body th
   assert.doesNotMatch(unconfirmed.stdout, /^Sent\./m);
   assert.equal(readFileSync(sink, "utf8"), JSON.parse(readFileSync(failed.path)).payload_json);
   assert.equal(unconfirmed.status, 1, unconfirmed.stderr);
+  for (const note of ["Help with the checkup.", "Help with the daily update."]) {
+    unlinkSync(sink);
+    const preview = cli(["--send", "--prepare"], JSON.stringify({ reply_to: reply, note }));
+    assert.equal(preview.status, 0, preview.stderr);
+    const reviewed = JSON.parse(preview.stdout);
+    const rejected = cli(["--send", "--approved-preview", reviewed.path, "--expect-sha", reviewed.sha256]);
+    assert.equal(rejected.status, 1);
+    assert.equal(rejected.stderr, "");
+    assert.match(rejected.stdout, /Could not send\. Here is the note so you can email it to help@financialbrain\.ai/);
+    assert.ok(rejected.stdout.includes(reviewed.payload.reference_id));
+    assert.ok(rejected.stdout.includes(reviewed.payload.summary));
+    assert.ok(rejected.stdout.includes(note));
+    assert.doesNotMatch(rejected.stdout, /may include private information|Sending could not be confirmed/);
+    assert.equal(readFileSync(sink, "utf8"), JSON.parse(readFileSync(reviewed.path)).payload_json);
+  }
 });
 
 
@@ -684,13 +771,13 @@ function fixture(t) {
     readOwnerDaily: async () => null,
     readOwnerFreshness: async () => {
       calls.push("freshness");
-      return [{ name: poison.join(" "), kind: "gmail", state: "ok", message: poison.join(" ") }];
+      return [{ name: poison.join(" "), kind: "gmail", state: "ok", days_since_ingest: 0, message: poison.join(" ") }];
     },
     reportChecklist: () => {},
   };
   let posted;
   const deps = {
-    ...receiptOptions, productVersion: "0.4.39", platform: "darwin", write: line => lines.push(line),
+    ...receiptOptions, productVersion: CURRENT_VERSION, platform: "darwin", write: line => lines.push(line),
     readJournal: () => '{"command":"doctor","doctor_check":"node"}\n',
     ask: () => assert.fail("unexpected prompt"), openDraft: () => assert.fail("unexpected draft"),
     fetch: async (_, request) => {
@@ -717,7 +804,7 @@ test("successful real doctor replaces an old incomplete journal summary with eve
     "Check Node: pass (CHECK_OK)", "Check Network: pass (CHECK_OK)", "Check upgrade state: pass (CHECK_OK)", "Check Anthropic Worker key: pass (CHECK_OK)",
     "Check migration checksums: pass (CHECK_OK)", "Check Bank feed: pass (CHECK_OK)", "Check priority slice: pass (CHECK_OK)", "Source 1 gmail: ok; last good run: unknown",
     "Bank connection: off", "Claude answers: off", "Update state: ready", "Last error code: unknown"]);
-  assert.equal(prepared.payload.product_version, "0.4.39");
+  assert.equal(prepared.payload.product_version, CURRENT_VERSION);
   assert.equal(f.calls.includes("transport"), false);
   assert.equal(prepared.payload.summary.includes(incomplete), false);
   for (const value of poison) assert.equal(JSON.stringify(prepared).includes(value), false);
@@ -754,12 +841,13 @@ for (const state of ["stale", "indexing", "broken", "review", "never_synced", "u
   test(`source freshness ${state} survives without source names or raw details`, async t => {
     const f = fixture(t);
     f.options.readOwnerFreshness = async () => { f.calls.push("freshness"); return [
-      { kind: "gmail", name: poison.join(" "), state }, { kind: "gmail", name: "other private source", state: "ok" },
+      { kind: "gmail", name: poison.join(" "), state },
+      { kind: "gmail", name: "other private source", state: "ok", days_since_ingest: 0 },
     ]; };
     await cmdDoctor(f.manifest, f.options);
     assert.equal(f.calls.includes("freshness"), true);
     const prepared = await f.prepare();
-    assert.equal(summaryLines(prepared)[0], ["manual", "unscheduled"].includes(state) ? complete : attention);
+    assert.equal(summaryLines(prepared)[0], state === "manual" ? complete : attention);
     assert.equal(prepared.payload.summary.includes(`Source 1 gmail: ${state}; last good run: unknown`), true);
     assert.equal(prepared.payload.summary.includes("Source 2 gmail: ok; last good run: unknown"), true);
     for (const value of poison) assert.equal(prepared.review.includes(value), false);
@@ -772,7 +860,7 @@ test("unavailable source checks say unknown while a green control reports observ
     f.options.readOwnerFreshness = async () => {
       f.calls.push("freshness");
       if (unavailable) throw new Error(poison.join(" "));
-      return [{ kind: "drive", name: "private source", state: "ok" }];
+      return [{ kind: "drive", name: "private source", state: "ok", days_since_ingest: 0 }];
     };
     await cmdDoctor(f.manifest, f.options);
     assert.equal(f.calls.includes("freshness"), true);
@@ -934,6 +1022,7 @@ test("the existing doctor selfcheck finish seam still works without a help-recei
   const finish = vm.runInNewContext(`(${body})`, {
     doctorSummarize: () => ({ fatal: 0 }), ownerDoctorRow: () => null,
     ownerDailyRefreshRow: () => null, ownerSourceRows: () => [], IS_MAIN: false,
+    ownerCloudSyncRows,
   });
   await finish([{ name: "Network", status: "ok" }], {
     ownerChecklist: true, doctorManifest: {}, manifestPath: "fixture.manifest.json",

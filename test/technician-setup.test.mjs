@@ -856,7 +856,8 @@ test("the update guide keeps watching a background update and tools prints one c
   const source = readFileSync(new URL("../brain.mjs", import.meta.url), "utf8");
   const skill = readFileSync(new URL("../skills/financial-brain-technician/SKILL.md", import.meta.url), "utf8");
   assert.match(skill, /Run the Windows helper or the macOS\/Linux update in the background, then\s+read its output every few minutes until it finishes\./u);
-  assert.match(skill, /The update is running\. On a\s+large Brain it can take a while; I'll keep an eye on it here\. Please keep\s+this window open\./u);
+  assert.match(skill, /The update is running\. On a\s+large Brain it can take a while\. I'll keep an eye on it here\./u);
+  assert.match(skill, /The worker can finish if Claude closes\./u);
   assert.match(source, /Open Terminal, paste this line, press Return, then come back and say done:/u);
   assert.match(source, /renderCliCommands\(`brain tools --intent \$\{base\.setup_intent\.value\}`\)/u);
 });
@@ -1518,16 +1519,17 @@ test('technician skill binds one owner consent to the reviewed help snapshot', (
     assert.ok(section.includes(`"${trigger}"`), `missing owner trigger: ${trigger}`);
   }
   assert.deepEqual(Array.from(section.matchAll(/`(brain [^`]+)`/g), ([, command]) => renderCliCommands(command)), [
-    'brain doctor <manifest>',
+    'brain doctor <manifest> --sealed-help',
     'brain support --send --prepare --manifest <manifest>',
-    'brain support --send --approved-preview <local-file> --expect-sha <digest>',
+    'brain support --send --approved-preview <local-file> --expect-sha <digest> --encrypt',
   ].map(command => renderCliCommands(command)));
   const prose = section.replace(/\s+/g, ' ');
   assert.match(prose, /A repair needs its own approval\./);
   assert.equal(prose.split('Send this to the Financial Brain team?').length - 1, 1);
-  assert.match(prose, /Only an explicit yes to that preview permits/);
+  assert.equal(prose.split("Encrypt this and send it securely to Financial Brain support? Only our team can unlock it. Passwords, keys, documents, emails and bank transactions are never included.").length - 1, 1);
+  assert.match(prose, /For “Send the short note only”, run the same approved command without `--encrypt`/u);
   assert.match(prose, /The CLI asks no second question/);
-  assert.match(prose, /Wait for “Open email” before appending `--open-email` to the approved command/);
+  assert.match(prose, /Wait for “Open email” before appending `--open-email` to the short note command/);
   assert.match(prose, /Never send credentials, keys, balances, account numbers, source file contents or source message text\./);
   assert.match(prose, /Never claim a note was sent without a matching success response\./);
   assert.doesNotMatch(section, /--(?:clear|yes|diagnostic|repair|rollback)\b|\bbrain\s+(?:update|setup|secrets|forget|rollback|upgrade|deploy|tools|mcp-config)\b/);

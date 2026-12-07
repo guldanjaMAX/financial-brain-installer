@@ -45,6 +45,7 @@ import { isProxy } from "node:util/types";
 import { gunzipSync } from "node:zlib";
 import { exportMultipartRecovery, inspectMultipartRecovery, restoreMultipartRecovery } from "./recovery-multipart.mjs";
 import { recoveryDataStatements, recoveryInsertCoverage, verifyRecoverySqlParts } from "./recovery-sql-parts.mjs";
+import { legacyProductMigration } from "./migration-ledger.mjs";
 
 import { localToolEnvironment } from "../doctor.mjs";
 import { evaluateProfileCoverage } from "../eval/profile.mjs";
@@ -423,7 +424,7 @@ const RECOVERY_TEST_HUMAN_FIELD_GATES = Object.freeze([
 const RECOVERY_TEST_FIELD_IDENTITY = Object.freeze({
   clientSlug: "v048-field-proof",
   clientDisplayName: "Synthetic Field Gate v0.4.8",
-  productVersion: "0.4.39",
+  productVersion: "0.4.41",
   sourceResource: "brain-test-v048-field-source-recovery-gate-a48f1101",
   targetResource: "brain-test-v048-field-target-recovery-gate-a48f1102",
   sourceAdminKeySecret:
@@ -480,6 +481,7 @@ export const RECOVERY_DURABLE_TABLES = Object.freeze([
   "fin_documents",
   "fin_statements",
   "fin_transactions",
+  "fin_plaid_transaction_evidence",
   "fin_balance_snapshots",
   "fin_obligations",
   "fin_deadlines",
@@ -653,6 +655,8 @@ export const RECOVERY_DURABLE_TABLES = Object.freeze([
   // so it travels with the ledger it describes. sources restores before
   // bank_feed_items, so 0063's bank_activity triggers do not fire on restore.
   "bank_feed_health",
+  "bank_balance_checks",
+  "bank_balance_check_attempts",
   // Accepted revision history and interrupted replacements are durable text.
   "retained_ingest_stages",
   "retained_ingest_activations",
@@ -677,6 +681,38 @@ export const RECOVERY_DURABLE_TABLES = Object.freeze([
   "commit_receipts",
   "google_cloud_connections",
   "google_cloud_refresh_leases",
+  "microsoft_cloud_connections", "microsoft_cloud_refresh_leases",
+  "connector_consent_intents",
+  "connector_grants",
+  "connector_code_grants",
+  "connector_token_grants",
+  "oauth_consents", "oauth_refresh_families", "oauth_refresh_tokens",
+  "mcp_call_receipts",
+  "connector_disclosure_usage",
+  // Schema 81: signed audit history and its transient append claim.
+  "security_audit_head", "security_audit_events", "security_audit_checkpoints",
+  "security_audit_spool_deliveries", "security_audit_append_guard",
+  // Schema 82: verified mailbox bindings and private delivery snapshots.
+  "owner_mail_addresses", "owner_mail_address_changes", "owner_mail_receipts",
+  "owner_mail_events", "owner_mail_outbox",
+  // Schema 83: live quota reservations rebuild empty with fresh grants.
+  "connector_limit_state",
+  // Schema 85: enrollment is live authority. Recovery requires an explicit
+  // cursor/dedup reconciliation before either location may resume refresh.
+  "refresh_sources", "refresh_items", "refresh_run_lock", "refresh_commit_guard", "refresh_progress",
+  "refresh_history_loads", "refresh_history_items", "refresh_history_pages",
+  // Schema 84: ephemeral account-authorized passkey recovery state.
+  "owner_recovery_ceremonies", "owner_recovery_commits", "owner_auth_epoch_guards",
+  // Schema 88: owner-authored report versions and deletion tombstones cannot
+  // be reconstructed from ingested text or the current assistant session.
+  "owner_report_versions",
+  "qbd_monthly_report_revisions",
+  // Schema 92: content-free provider sign-in attempts survive recovery.
+  "provider_signin_attempts",
+  // Preserve which user owns retained Drive evidence; this grants no access.
+  "drive_source_accounts",
+  // Managed folder work is bound to a live refresh source and grant generation.
+  "drive_folder_work",
 ]);
 
 /**
@@ -694,8 +730,23 @@ export const RECOVERY_EXPORT_TABLES = Object.freeze(
       // Live authorization material never enters a resumable artifact: a
       // recovered brain re-issues challenges, invites, connector grants and
       // bank-authorisation sessions from scratch.
+      table !== "security_audit_append_guard" &&
+      // Mailbox proofs bind this installation; restored recipient snapshots
+      // must not replay queued notices or reinstate old mailbox authority.
+      !["owner_mail_addresses", "owner_mail_address_changes", "owner_mail_receipts",
+        "owner_mail_events", "owner_mail_outbox"].includes(table) &&
+      table !== "owner_recovery_ceremonies" && table !== "owner_recovery_commits" && table !== "owner_auth_epoch_guards" &&
       table !== "auth_challenges" && table !== "enrollment_codes" &&
+      !["refresh_sources", "refresh_items", "refresh_run_lock", "refresh_commit_guard", "refresh_progress", "drive_folder_work", "refresh_history_loads", "refresh_history_items", "refresh_history_pages"].includes(table) &&
       table !== "google_cloud_connections" && table !== "google_cloud_refresh_leases" &&
+      table !== "microsoft_cloud_connections" && table !== "microsoft_cloud_refresh_leases" &&
+      table !== "connector_consent_intents" && table !== "connector_grants" &&
+      table !== "connector_code_grants" && table !== "connector_token_grants" &&
+      table !== "oauth_consents" && table !== "oauth_refresh_families" && table !== "oauth_refresh_tokens" &&
+      // Private retry snapshots rebuild empty; new consent must never replay an old response.
+      table !== "mcp_call_receipts" && table !== "connector_disclosure_usage" &&
+      // Old in-flight quota leases cannot authorize work on the recovered installation.
+      table !== "connector_limit_state" &&
       table !== "support_sessions" && table !== "support_access_requests" &&
       table !== "support_enrollment_codes" && table !== "support_auth_challenges" &&
       table !== "support_passkeys" &&
@@ -976,6 +1027,33 @@ const SCHEMA_72_TABLES = Object.freeze(["gmail_saved_proof_witness"]);
 const SCHEMA_73_TABLES = Object.freeze(["write_barrier", "commit_receipts"]);
 const SCHEMA_74_TABLES = Object.freeze(["google_cloud_connections"]);
 const SCHEMA_75_TABLES = Object.freeze(["google_cloud_refresh_leases"]);
+const SCHEMA_81_TABLES = Object.freeze([
+  "security_audit_head", "security_audit_events", "security_audit_checkpoints",
+  "security_audit_spool_deliveries", "security_audit_append_guard",
+]);
+const SCHEMA_82_TABLES = Object.freeze([
+  "owner_mail_addresses", "owner_mail_address_changes", "owner_mail_receipts",
+  "owner_mail_events", "owner_mail_outbox",
+]);
+const SCHEMA_83_TABLES = Object.freeze(["connector_limit_state"]);
+const SCHEMA_85_TABLES = Object.freeze(["refresh_sources", "refresh_items", "refresh_run_lock", "refresh_commit_guard"]);
+const SCHEMA_90_TABLES = Object.freeze(["qbd_monthly_report_revisions"]);
+const SCHEMA_89_TABLES = Object.freeze(["fin_plaid_transaction_evidence"]);
+const SCHEMA_91_TABLES = Object.freeze(["refresh_progress"]);
+const SCHEMA_93_TABLES = Object.freeze(["bank_balance_checks","bank_balance_check_attempts"]);
+const SCHEMA_88_TABLES = Object.freeze(["owner_report_versions"]);
+const SCHEMA_92_TABLES = Object.freeze(["provider_signin_attempts"]);
+const SCHEMA_94_TABLES = Object.freeze(["drive_source_accounts"]);
+const SCHEMA_101_TABLES = Object.freeze(["refresh_history_loads", "refresh_history_items", "refresh_history_pages"]);
+const MICROSOFT_CLOUD_TABLES = Object.freeze(["microsoft_cloud_connections", "microsoft_cloud_refresh_leases"]);
+const SCHEMA_97_TABLES = Object.freeze(["drive_folder_work"]);
+const SCHEMA_84_TABLES = Object.freeze(["owner_recovery_ceremonies", "owner_recovery_commits", "owner_auth_epoch_guards"]);
+const SCHEMA_80_TABLES = Object.freeze(["connector_disclosure_usage"]);
+const SCHEMA_79_TABLES = Object.freeze(["mcp_call_receipts"]);
+const SCHEMA_77_TABLES = Object.freeze(["oauth_consents", "oauth_refresh_families", "oauth_refresh_tokens"]);
+const SCHEMA_76_TABLES = Object.freeze([
+  "connector_consent_intents", "connector_grants", "connector_code_grants", "connector_token_grants",
+]);
 const SCHEMA_66_TABLES = Object.freeze(["plaid_item_replacements", "plaid_replacement_bindings", "plaid_replacement_events", "plaid_replacement_decisions", "plaid_replacement_aliases", "bank_account_coverage_intervals", "plaid_replacement_audit", "plaid_replacement_balance_evidence"]);
 
 const AGGREGATE_FIELDS = Object.freeze([
@@ -1005,7 +1083,8 @@ const AGGREGATE_FIELDS = Object.freeze([
      ...SCHEMA_57_TABLES, ...SCHEMA_58_TABLES, ...SCHEMA_59_TABLES,
      ...SCHEMA_60_TABLES, ...SCHEMA_62_TABLES, ...SCHEMA_63_TABLES, ...SCHEMA_65_TABLES,
      ...SCHEMA_66_TABLES, ...SCHEMA_70_TABLES, ...SCHEMA_72_TABLES,
-     ...SCHEMA_73_TABLES, ...SCHEMA_74_TABLES, ...SCHEMA_75_TABLES].includes(table)
+     ...SCHEMA_73_TABLES, ...SCHEMA_74_TABLES, ...SCHEMA_75_TABLES, ...SCHEMA_76_TABLES, ...SCHEMA_77_TABLES, ...SCHEMA_79_TABLES, ...SCHEMA_80_TABLES, ...SCHEMA_81_TABLES, ...SCHEMA_82_TABLES, ...SCHEMA_83_TABLES, ...SCHEMA_84_TABLES, ...SCHEMA_85_TABLES, ...SCHEMA_88_TABLES, ...SCHEMA_89_TABLES, ...SCHEMA_90_TABLES, ...SCHEMA_91_TABLES, ...SCHEMA_92_TABLES, ...SCHEMA_93_TABLES, ...SCHEMA_94_TABLES,
+     ...SCHEMA_97_TABLES, ...MICROSOFT_CLOUD_TABLES, ...SCHEMA_101_TABLES].includes(table)
       ? "SELECT 0"
       : `SELECT COUNT(*) FROM ${quoteIdentifier(table)}`,
   ]),
@@ -1650,7 +1729,7 @@ function inspectNpmPackedExecutionInventory(raw, code) {
       }
     }
     if (!packageJson || typeof packageJson !== "object" || Array.isArray(packageJson) ||
-        packageJson.name !== "brain-installer" || packageJson.version !== "0.4.39") refuse(code);
+        packageJson.name !== "brain-installer" || packageJson.version !== "0.4.41") refuse(code);
     return Object.freeze({
       name: packageJson.name,
       version: packageJson.version,
@@ -1926,7 +2005,7 @@ function inspectTestBootstrapCandidateEvidence(request, plan, pins) {
   ], code);
   if (!/^[0-9a-f]{40}$/.test(String(source.head_sha || "")) ||
       !/^[0-9a-f]{40}$/.test(String(source.tree_sha || "")) ||
-      source.package_name !== "brain-installer" || source.package_version !== "0.4.39" ||
+      source.package_name !== "brain-installer" || source.package_version !== "0.4.41" ||
       !SHA256_RE.test(String(source.package_json_sha256 || "")) ||
       !SHA256_RE.test(String(source.package_lock_sha256 || "")) ||
       source.working_tree_clean !== true || source.shallow_repository !== false ||
@@ -3157,7 +3236,7 @@ function readCompletedTestBootstrapCheckpoint(pins, plan) {
         candidateEvidence.seedVectorCount !== candidateEvidence.seedChunkCount ||
         candidateEvidence.seedReplayUnchangedDocuments !==
           DISPOSABLE_RECOVERY_SEED_DOCUMENTS ||
-        candidateEvidence.packageFilename !== "brain-installer-0.4.39.tgz" ||
+        candidateEvidence.packageFilename !== "brain-installer-0.4.41.tgz" ||
         candidateEvidence.wranglerRuntimeDirectory !==
           LOCKED_WRANGLER_RUNTIME_DIRECTORY ||
         candidateEvidence.wranglerRuntimeEntrypoint !== LOCKED_WRANGLER_ENTRYPOINT ||
@@ -4189,11 +4268,12 @@ export function validateMigrationContract(rows) {
     const name = exactString(row?.name, "RECOVERY_MIGRATION_CONTRACT_INVALID");
     const checksum = String(row?.checksum ?? "");
     const local = available[index];
-    if (version !== index + 1 || !local || local.version !== version || local.name !== name ||
-        local.checksum !== checksum) {
+    if (version !== index + 1 || !local || local.version !== version || local.name !== name) {
       refuse("RECOVERY_MIGRATION_CONTRACT_INVALID");
     }
-    selected.push(local);
+    const exact = local.checksum === checksum ? local : legacyProductMigration(local, checksum);
+    if (!exact) refuse("RECOVERY_MIGRATION_CONTRACT_INVALID");
+    selected.push(Object.freeze(exact));
   }
   return Object.freeze(selected);
 }
@@ -4538,7 +4618,26 @@ function expectedRecoveryTables(migrations) {
     (latest >= 72 || !SCHEMA_72_TABLES.includes(table)) &&
     (latest >= 73 || !SCHEMA_73_TABLES.includes(table)) &&
     (latest >= 74 || !SCHEMA_74_TABLES.includes(table)) &&
-    (latest >= 75 || !SCHEMA_75_TABLES.includes(table)));
+    (latest >= 75 || !SCHEMA_75_TABLES.includes(table)) &&
+    (latest >= 76 || !SCHEMA_76_TABLES.includes(table)) &&
+    (latest >= 77 || !SCHEMA_77_TABLES.includes(table)) &&
+    (latest >= 79 || !SCHEMA_79_TABLES.includes(table)) &&
+    (latest >= 80 || !SCHEMA_80_TABLES.includes(table)) &&
+    (latest >= 81 || !SCHEMA_81_TABLES.includes(table)) &&
+    (latest >= 82 || !SCHEMA_82_TABLES.includes(table)) &&
+    (latest >= 83 || !SCHEMA_83_TABLES.includes(table)) &&
+    (latest >= 84 || !SCHEMA_84_TABLES.includes(table)) &&
+    (latest >= 85 || !SCHEMA_85_TABLES.includes(table)) &&
+    (latest >= 88 || !SCHEMA_88_TABLES.includes(table)) &&
+    (latest >= 89 || !SCHEMA_89_TABLES.includes(table)) &&
+    (latest >= 90 || !SCHEMA_90_TABLES.includes(table)) &&
+    (latest >= 91 || !SCHEMA_91_TABLES.includes(table)) &&
+    (latest >= 92 || !SCHEMA_92_TABLES.includes(table)) &&
+    (latest >= 93 || !SCHEMA_93_TABLES.includes(table)) &&
+    (latest >= 94 || !SCHEMA_94_TABLES.includes(table)) &&
+    (latest >= 97 || !SCHEMA_97_TABLES.includes(table)) &&
+    (latest >= 99 || !MICROSOFT_CLOUD_TABLES.includes(table)) &&
+    (latest >= 101 || !SCHEMA_101_TABLES.includes(table)));
 }
 
 // The v0.4.8 disposal proof is a frozen campaign contract. Later product
@@ -4561,12 +4660,18 @@ export function recoveryExportTables(
 // with the source's exact pause/epoch before any restored writer can run.
 // Keep this in both single-file and multipart assembly, before data INSERTs.
 export function recoveryBoundarySeedResetSql(migrations) {
-  return Number(migrations?.at(-1)?.version || 0) >= 73
+  const latest = Number(migrations?.at(-1)?.version || 0);
+  const boundary = latest >= 73
     ? 'DELETE FROM "write_barrier";\n'
     : '';
+  // Replace the migration seed with the source head before historical rows.
+  return boundary + (latest >= 81 ? 'DELETE FROM "security_audit_head";\n' : '');
 }
 
 const V048_D1_DELETION_STATE_EXPORT_TABLES = Object.freeze([
+  // Deletion proof covers the whole current database, including live authority
+  // omitted from restoration. Omitting it here rejects a complete inventory
+  // and would leave changes in those tables outside the deletion fingerprint.
   ...RECOVERY_DURABLE_TABLES,
   ...V048_D1_DELETION_STATE_FTS_SHADOW_TABLES,
 ]);
@@ -9278,8 +9383,8 @@ function wipeImplementationGraph(graph) {
 
 /**
  * Bind approvals to every executable local import, the eval subprocess graph,
- * the packed package metadata, and every checked-in D1 migration consumed by
- * this runner. The separately sealed Wrangler runtime continues to bind the
+ * the packaged assets those paths read, and every checked-in D1 migration
+ * consumed by this runner. The separately sealed Wrangler runtime continues to bind the
  * source package lock used to materialize its dependency closure.
  */
 function loadRecoveryImplementationGraph() {
@@ -9301,7 +9406,8 @@ function loadRecoveryImplementationGraph() {
       }
     }
 
-    for (const path of [join(ROOT, "package.json")]) {
+    // check-policy.mjs reads its baseline at import time without a module edge.
+    for (const path of [join(ROOT, "package.json"), join(HERE, "check-baseline.json")]) {
       if (visited.has(path)) continue;
       const loaded = readStableImplementationFile(path);
       visited.add(path);

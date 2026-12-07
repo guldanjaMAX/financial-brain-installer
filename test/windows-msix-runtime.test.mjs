@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync,
+  statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -15,8 +16,133 @@ import {
   verifyWindowsRuntime, WINDOWS_UPDATE_PAGE_GUIDANCE, WINDOWS_DAILY_TOOLS_MISSING_EXIT,
 } from "../operations/windows-runtime-context.mjs";
 import { cliTestEnvironment } from "./helpers/cli-test-environment.mjs";
+import { mcpRegistrationDescriptor, refreshOwnerAssistantConnectionsAfterUpdate,
+  windowsPublicUpdateCheckpoint } from "../brain.mjs";
 
 const windows = process.platform === "win32";
+
+for (const [label, leaf] of [["spaced", "disposable profile"], ["Unicode", "測試用戶"]]) {
+  test(`Windows runtime identity and install guard accept ${label} profile and TEMP paths`, { skip: !windows }, (t) => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "runtime-identity-")));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const profile = join(root, leaf);
+    const environment = cliTestEnvironment(profile);
+    const runtime = join(profile, "fixture runtime.mjs");
+    writeFileSync(runtime, "");
+    assert.equal(verifyWindowsRuntime([process.execPath, runtime], environment), "verified");
+    assert.equal(verifyWindowsRuntime([process.execPath, runtime], {
+      ...environment, LOCALAPPDATA: join(profile, "Packages", "fixture"),
+    }), "context");
+    const invalid = spawnSync(join(process.env.SystemRoot, "System32/WindowsPowerShell/v1.0/powershell.exe"),
+      ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File",
+        fileURLToPath(new URL("../scripts/invoke-public-npm-install.ps1", import.meta.url)), join(profile, "missing.json")],
+      { env: environment, encoding: "utf8", windowsHide: true, timeout: 30_000 });
+    assert.equal(invalid.status, 1, invalid.stderr);
+    assert.match(invalid.stderr, /PUBLIC_NPM_REFUSED contract_unreadable/u);
+    assert.deepEqual(readdirSync(environment.TEMP), []);
+  });
+}
+
+test("the Windows install guard refuses a native redirected write before npm", { skip: !windows }, (t) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "update location ")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const subst = join(process.env.SystemRoot, "System32", "subst.exe");
+  const drives = spawnSync(subst, [], { encoding: "utf8", windowsHide: true });
+  assert.equal(drives.status, 0);
+  const drive = ["Z:", "Y:", "X:", "W:"].find(name =>
+    !existsSync(`${name}\\`) && !drives.stdout.includes(name));
+  assert.ok(drive, "a disposable drive letter must be available");
+  assert.equal(spawnSync(subst, [drive, root], { windowsHide: true }).status, 0);
+  t.after(() => assert.equal(spawnSync(subst, [drive, "/D"], { windowsHide: true }).status, 0));
+  const prefix = join(root, "tools");
+  mkdirSync(prefix);
+  const shim = join(root, "npm.cmd");
+  writeFileSync(shim, "@echo OFF\r\necho fixture-npm-ran\r\n");
+  const archive = join(root, "local.tgz");
+  writeFileSync(archive, "");
+  const contract = join(root, "contract.json");
+  const helper = fileURLToPath(new URL("../scripts/invoke-public-npm-install.ps1", import.meta.url));
+  const environment = cliTestEnvironment(root);
+  const run = path => {
+    writeFileSync(contract, JSON.stringify({
+      schema: 1, executable: "npm.cmd", expected_command: shim,
+      arguments: ["install", "--global", "--ignore-scripts", "--no-audit", "--no-fund", "--prefix", path, archive],
+    }));
+    return spawnSync(join(process.env.SystemRoot, "System32/WindowsPowerShell/v1.0/powershell.exe"),
+      ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", helper, contract], {
+        env: { ...environment, PATH: `${root};${environment.PATH}` },
+        encoding: "utf8", windowsHide: true, timeout: 30_000,
+      });
+  };
+  const redirected = run(`${drive}\\tools`);
+  assert.equal(redirected.status, 1, `${redirected.stderr}\n${redirected.stdout}`);
+  assert.match(redirected.stderr, /PUBLIC_NPM_REFUSED redirected_tools/u);
+  assert.doesNotMatch(redirected.stdout, /fixture-npm-ran/u);
+  const ordinary = run(prefix);
+  assert.equal(ordinary.status, 0, ordinary.stderr);
+  assert.match(ordinary.stdout, /fixture-npm-ran/u);
+  assert.deepEqual(readdirSync(prefix), [], "the same verified handle removes each physical probe");
+});
+
+test("Windows update reconnects an owned Claude entry atomically and rechecks the completion receipt", {
+  skip: !windows,
+}, async (t) => {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), "Windows update proof ")));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const manifestPath = join(home, "fixture manifest.json");
+  const version = JSON.parse(readFileSync(new URL("../package.json", import.meta.url))).version;
+  const manifest = { client: { slug: "fixture" }, brain: { domain: "fixture.invalid", version } };
+  writeFileSync(manifestPath, JSON.stringify(manifest));
+  const prior = join(home, "FinancialBrain-v0.4.36", "node_modules", "brain-installer");
+  mkdirSync(join(prior, "components"), { recursive: true });
+  writeFileSync(join(prior, "package.json"), '{"name":"brain-installer","version":"0.4.36"}');
+  const oldServer = join(prior, "components", "brain-mcp.mjs");
+  writeFileSync(oldServer, 'throw new Error("prior runtime must never execute");');
+  const environment = cliTestEnvironment(home);
+  const serverPath = join(environment.LOCALAPPDATA, `FinancialBrain-v${version}`,
+    "node_modules", "brain-installer", "components", "brain-mcp.mjs");
+  mkdirSync(join(serverPath, ".."), { recursive: true });
+  writeFileSync(serverPath, "");
+  const desired = mcpRegistrationDescriptor(manifest, manifestPath, { baseUrl: "https://fixture.invalid", serverPath });
+  const entry = { type: "stdio", command: desired.command, args: [oldServer], env: desired.env };
+  const config = join(home, ".claude.json");
+  const setConfig = (entry, project = "") => writeFileSync(config,
+    `{"number":9007199254740993,${project}"mcpServers":{"fixture":${JSON.stringify(entry)}}}\n`);
+  setConfig(entry);
+  const agentOptions = { environment, claudeConfigPath: config, serverPath };
+  const dailyOptions = {
+    planDailyRefresh: () => ({ identity: { id: "v1-fixture" }, enabled: false, ready: true, sources: [] }),
+    schedulerAdapter: { read: () => ({ exists: false }) },
+    schedulerOptions: { home },
+  };
+  const checkpoint = (complete = false) => windowsPublicUpdateCheckpoint(manifestPath,
+    { complete, receiptRoot: home, agentOptions, dailyOptions });
+  const reconcile = () => refreshOwnerAssistantConnectionsAfterUpdate(manifest, manifestPath, {
+    baseUrl: "https://fixture.invalid", reportInfo() {}, reportOk() {}, reportWarning() {},
+    agentOptions: {
+      ...agentOptions, targets: ["claude-code-mcp"], updateClaudeConfigInPlace: true, quiet: true,
+      adminKeyPersistencePlan: () => ({}), readAdminKeyDurably: () => true,
+      verifyMcpRuntime: () => true, runCommand: () => assert.fail("requires no standalone Claude process"),
+    },
+  });
+  assert.equal(await checkpoint(), false);
+  setConfig(entry, `"projects":{${JSON.stringify(home)}:{"mcpServers":{"fixture":{}}}},`);
+  const collision = readFileSync(config);
+  await assert.rejects(checkpoint(), /WINDOWS_PUBLIC_UPDATE_CHECK/u);
+  assert.deepEqual((await reconcile()).failures, ["Claude Code"]);
+  assert.deepEqual(readFileSync(config), collision);
+  setConfig(entry);
+  assert.deepEqual((await reconcile()).wired, ["Claude Code"]);
+  assert.match(readFileSync(config, "utf8"), /"number":9007199254740993/u);
+  assert.equal(await checkpoint(true), true);
+  const receipt = join(home, readdirSync(home).find(name => name.startsWith(".brain-update-")));
+  const times = [statSync(config).mtimeMs, statSync(receipt).mtimeMs];
+  assert.equal(await checkpoint(), true);
+  assert.deepEqual([statSync(config).mtimeMs, statSync(receipt).mtimeMs], times);
+  setConfig(entry);
+  await assert.rejects(checkpoint(), /WINDOWS_PUBLIC_UPDATE_CHECK/u);
+  assert.equal(statSync(receipt).mtimeMs, times[1]);
+});
 
 test("the actual Windows writer refuses package-private paths before touching update state", { skip: !windows }, (t) => {
   const home = mkdtempSync(join(tmpdir(), "MSIX CLI-"));

@@ -39,7 +39,9 @@ for (const provider of ["google", "slack"]) {
       env: { GOOGLE_CLIENT_ID: "fixture-client" },
       sourceIngestLockOptions: { home: f.home },
       loadGoogleTokens: () => ({}), saveGoogleTokens: () => { saves++; },
-      authorizeGoogle: authorize, fetchConnectedAccountEmail: async () => null,
+      authorizeGoogle: authorize, readGoogleDriveAccountId: async () => "00000000000000000001",
+      createGoogleTokenProvider: () => async () => "fixture-old-access",
+      fetchConnectedAccountEmail: async () => null,
       tokenStorageDescription: () => "fixture protected store",
       providerOptions: {
         quiet: true, sourceIngestLockOptions: { home: f.home },
@@ -162,6 +164,8 @@ test("a killed CLI connect is reclaimed immediately and reports recovery", async
       sourceIngestLockOptions: { home: f.home, onRecovered: () => { recovered++; } },
       loadGoogleTokens: () => ({}),
       authorizeGoogle: async ({ scopes }) => { authorizations++; return { access_token: "fixture-access", refresh_token: "fixture-refresh", scope: scopes.join(" ") }; },
+      readGoogleDriveAccountId: async () => "00000000000000000001",
+      createGoogleTokenProvider: () => async () => "fixture-old-access",
       fetchConnectedAccountEmail: async () => null,
       saveGoogleTokens: () => {}, tokenStorageDescription: () => "fixture protected store",
     };
@@ -199,7 +203,7 @@ test("executable connect renders timeout recovery; regression mutation is red an
   function installFixtureHooks() {
     registerHooks({ load(url, context, next) {
       const result = next(url, context);
-      if (!url.endsWith("/connectors/google-auth.mjs") && !url.endsWith("/brain.mjs")) return result;
+      if (!url.endsWith("/connectors/google-auth.mjs") && !url.endsWith("/worker/src/lib/drive-account-identity.js") && !url.endsWith("/brain.mjs")) return result;
       let source = String(result.source).replace(/\r?\n/g, process.env.FIXTURE_NEWLINE === "crlf" ? "\r\n" : "\n");
       if (url.endsWith("/connectors/google-auth.mjs")) {
         source = 'import { appendFileSync as recordFixtureDecision } from "node:fs";\n' + source;
@@ -213,6 +217,10 @@ test("executable connect renders timeout recovery; regression mutation is red an
         inject("fetchConnectedAccountEmail", 'return null;');
         inject("tokenStorageDescription", 'return "fixture protected store";');
         inject("authorize", 'recordFixtureDecision(process.env.FIXTURE_EVENTS, "authorize\\n"); if (process.env.FIXTURE_MODE !== "success") throw Object.assign(new Error("fixture callback timeout"), { code: "callback_timeout" }); return { access_token: "fixture-access", refresh_token: "fixture-refresh", scope: SCOPES.drive };');
+      } else if (url.endsWith("/worker/src/lib/drive-account-identity.js")) {
+        const header = 'export async function readDriveAccountId(accessToken, fetchImpl = globalThis.fetch, { manualRedirect = false } = {}) {';
+        if (!source.includes(header)) throw new Error("Drive identity fixture injection point missing");
+        source = source.replace(header, `${header} return "00000000000000000001";`);
       } else if (process.env.FIXTURE_MODE === "regression") {
         const match = 'if (error?.code === "callback_timeout") {';
         if (!source.includes(match)) throw new Error("fixture mutation point missing");

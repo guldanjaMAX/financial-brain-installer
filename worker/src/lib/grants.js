@@ -19,9 +19,11 @@
  */
 
 import { constantTimeEquals } from "./core.js";
+import { parseSourceIngest, SOURCE_INGEST_ROUTE } from './source-ingest.js';
 
 /**
- * The whole vocabulary. Deliberately five, deliberately coarse.
+ * Human access stays coarse. The separate source_ingest capability is an
+ * isolated machine credential; it cannot be combined with human capabilities.
  *
  * A finer set is tempting and is how permission systems become unusable: the
  * owner is a person deciding what their bookkeeper may do, on a video call,
@@ -33,11 +35,12 @@ export const CAPABILITIES = Object.freeze([
   "diagnose",   // see health, counts, freshness, what is stale
   "administer", // secrets, grants, upgrades, connectors
   "destroy",    // forget a source, purge, delete the corpus
+  "source_ingest", // isolated unattended report writer; cannot be combined
 ]);
 
 const CAPABILITY_SET = new Set(CAPABILITIES);
 
-/** The owner, and anyone holding the full admin key, can do all five. */
+/** The owner retains all existing permissions. */
 export const OWNER_CAPABILITIES = Object.freeze([...CAPABILITIES]);
 
 /**
@@ -53,6 +56,7 @@ export const ROUTE_CAPABILITY = Object.freeze({
   "/api/rag/think": "ask",
   "/api/admin/brain/ingest": "file",
   "/api/admin/brain/ingest/batch": "file",
+  "/api/agent/brain/ingest/batch": "source_ingest",
   "/api/admin/brain/freshness": "diagnose",
   "/api/admin/brain/diagnose": "diagnose",
   // Drain is deliberately NOT grantable, despite reading like a filing step.
@@ -94,6 +98,7 @@ export function parseCapabilities(value) {
     if (typeof entry !== "string" || !CAPABILITY_SET.has(entry)) return null;
     if (!out.includes(entry)) out.push(entry);
   }
+  if (out.includes('source_ingest') && out.length !== 1) return null;
   return out;
 }
 
@@ -176,11 +181,14 @@ export async function resolvePrincipal(request, env, { lookupCredential } = {}, 
     if (grantIsLive(row, now) && !row.credential_revoked_at) {
       const capabilities = parseCapabilities(row.capabilities);
       if (capabilities) {
+        const sourceIngest = capabilities.includes('source_ingest') ? parseSourceIngest(row.source_ingest) : null;
+        if (capabilities.includes('source_ingest') && (!sourceIngest || !Number.isSafeInteger(row.expires_at) || row.expires_at <= now)) return null;
         return {
           kind: "grant",
           grantId: row.grant_id,
           capabilities: new Set(capabilities),
           scope: parseScope(row),
+          ...(sourceIngest ? { sourceIngest } : {}),
         };
       }
     }
@@ -191,5 +199,8 @@ export async function resolvePrincipal(request, env, { lookupCredential } = {}, 
 /** Does this principal hold what the route needs? */
 export function principalMay(principal, path) {
   if (!principal) return false;
+  if (principal.kind === 'grant' && principal.capabilities.has('source_ingest')) {
+    return principal.capabilities.size === 1 && Boolean(principal.sourceIngest) && path === SOURCE_INGEST_ROUTE;
+  }
   return principal.capabilities.has(capabilityForRoute(path));
 }

@@ -6,6 +6,22 @@ and Worker together. The package version alone does not identify this change.
 Placeholders below are private local paths or non-secret receipt values. Never
 paste credentials into a command, transcript, report, or manifest.
 
+## Item holds and current checks
+
+A removal review protects the affected copy. Additions and changes continue
+through the ordinary writer. After seven days from the first recorded miss,
+a waiting removal resolves to KEEP. Repeated misses do not restart that clock.
+The saved decision and retained copy remain available, and status says that
+nothing was deleted. A missing or future observation starts a new waiting
+period. Unresolved document-family checks still require their exact readback.
+
+A durably checked change feed can be current while coverage is partial.
+Unreadable items, older retained copies and waiting decisions stay counted in
+the source receipt and daily result. The check date can advance without
+advancing a complete sweep or declaring historical coverage complete. Shared
+access failures, rate limits, failed checkpoints and unverified receipts still
+prevent a current check. This local checkpoint policy needs no schema change.
+
 ## Backup first
 
 1. Record the exact existing CLI entrypoint, complete runtime identity and SHA-256,

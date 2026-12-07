@@ -1,3 +1,4 @@
+import { linkedPostingMatchCtes } from './ledger-reader.js';
 import { simpleFinHistoryCoverageSql } from './simplefin-ledger.js';
 import { moneyMinorSql } from './money-format.js';
 import { MONEY_KIND_DOUBTS } from './clean-money-evidence.js';
@@ -8,9 +9,10 @@ import { historyCoverageStartSql } from './money-history.js';
 import { accountKindReviewSql, applyAccountKindReview } from './fin-account-kinds.js';
 import { cleanMoneyContributions, CONTRIBUTION_FIELDS } from './clean-money-contributions.js';
 import { matchPlatformReserves } from './money-platform.js';
-import { refineTransferPairs, processorSweepEstimates } from './clean-money-transfers.js';
+import { refineTransferPairs, processorSweepEstimates, ownedEntityTransferReading } from './clean-money-transfers.js';
 import { refineLoanDrawPairs, loanDrawReading } from './clean-money-loan-proceeds.js';
-import { PLAID_LEDGER_REFERENCE_SQL, SIMPLEFIN_LEDGER_REFERENCE_SQL } from './money-feed-assignment.js';
+import { PLAID_LEDGER_REFERENCE_SQL, SIMPLEFIN_LEDGER_REFERENCE_SQL, assignedMoneyFeedSyncSql, moneyLedgerScopeSql } from './money-feed-assignment.js';
+import { transferGroupMemo } from './transfer-group-label.js';
 
 // Request-local definitions shared by the money route and available to other
 // SQL readers. Nothing creates a stored view or changes owner truth.
@@ -66,23 +68,25 @@ const processorSql = row => `CASE ${['stripe', 'square', 'paypal', 'shopify'].ma
 const transferLeg = row => `((${transferCategory(row)}) OR ${row}.memo='transfer' OR ${row}.memo GLOB 'transfer *')`;
 const outsideRail = row => ['zelle', 'venmo', 'cash app', 'payroll', 'wire', 'check']
   .map(word => `${words(row)} GLOB '* ${word} *'`).join(' OR ');
-export function cleanMoneyCtes(window = null, frozenMembership = false) {
+export function cleanMoneyCtes(window = null, frozenMembership = false, environment = 'production', instant) {
   const within = alias => window ? `${alias}.posted_on BETWEEN '${window.from}' AND '${window.through}'` : '1';
   const membership = name => frozenMembership ? `t.mq_${name}` : `m.${name}`;
+  const scope = (table, alias) => moneyLedgerScopeSql(table, alias, environment);
   return `mq_base_accounts AS MATERIALIZED (
   -- Masks and kinds describe accounts; only a current owner-approved link
-  -- authorizes suppressing another account's overlapping rows.
+  -- authorizes comparing another account's postings for duplicates.
   SELECT a.*,e.kind AS entity_kind,e.relationship,e.basis_state AS entity_basis,
+    ${assignedMoneyFeedSyncSql(environment, instant)} AS last_sync,
     CASE WHEN e.kind IN ('person','household') THEN 'personal'
       WHEN e.kind IN ('business','property') THEN 'business' ELSE 'unassigned' END AS side,
     json_array(a.tenant_id,'account',a.account_slug) AS base_identity
   FROM fin_accounts a LEFT JOIN fin_entities e ON e.tenant_id=a.tenant_id
     AND e.entity_slug=a.entity_slug AND e.superseded_by_id IS NULL
-  WHERE a.superseded_by_id IS NULL
+  WHERE a.superseded_by_id IS NULL AND ${scope('fin_accounts', 'a')}
 ), mq_links AS MATERIALIZED (
   SELECT l.tenant_id,l.manual_account_slug,l.live_account_slug,json_array(v.tenant_id,'account',v.account_slug) AS account_identity
-  FROM fin_account_links l JOIN fin_accounts m ON m.tenant_id=l.tenant_id AND m.account_slug=l.manual_account_slug
-  JOIN fin_accounts v ON v.tenant_id=l.tenant_id AND v.account_slug=l.live_account_slug
+  FROM fin_account_links l JOIN mq_base_accounts m ON m.tenant_id=l.tenant_id AND m.account_slug=l.manual_account_slug
+  JOIN mq_base_accounts v ON v.tenant_id=l.tenant_id AND v.account_slug=l.live_account_slug
   JOIN fin_entities e ON e.tenant_id=m.tenant_id AND e.entity_slug=m.entity_slug AND e.superseded_by_id IS NULL
   WHERE l.unlinked_at IS NULL AND m.feed_mode='manual' AND v.feed_mode='live'
     AND m.superseded_by_id IS NULL AND v.superseded_by_id IS NULL
@@ -100,18 +104,19 @@ export function cleanMoneyCtes(window = null, frozenMembership = false) {
     AND (l.manual_account_slug=a.account_slug OR l.live_account_slug=a.account_slug)
 ), mq_posted AS MATERIALIZED (
   SELECT t.*,a.account_identity,a.mask AS account,a.label AS account_label,
-    a.institution,a.account_kind,a.basis_state AS account_basis,a.entity_slug AS entity,a.relationship,a.entity_basis,a.side,a.identity_basis,
+    a.institution,a.external_ref AS account_external_ref,a.source_feed AS account_source_feed,
+    a.account_kind,a.basis_state AS account_basis,a.entity_slug AS entity,a.relationship,a.entity_basis,a.side,a.identity_basis,
     a.opened_on,a.closed_on,a.status AS account_status,a.feed_mode
   FROM fin_transactions t JOIN mq_accounts a
     ON a.tenant_id=t.tenant_id AND a.account_slug=t.account_slug
-  WHERE t.removed_at IS NULL AND t.superseded_by_id IS NULL AND t.pending=0
+  WHERE t.removed_at IS NULL AND t.superseded_by_id IS NULL AND t.pending=0 AND ${scope('fin_transactions', 't')}
 ), mq_pending AS MATERIALIZED (
-  SELECT t.* FROM fin_transactions t JOIN fin_accounts a
+  SELECT t.* FROM fin_transactions t JOIN mq_base_accounts a
     ON a.tenant_id=t.tenant_id AND a.account_slug=t.account_slug
-  WHERE a.superseded_by_id IS NULL AND t.removed_at IS NULL AND t.superseded_by_id IS NULL AND t.pending=1
+  WHERE t.removed_at IS NULL AND t.superseded_by_id IS NULL AND t.pending=1 AND ${scope('fin_transactions', 't')}
     AND NOT EXISTS(SELECT 1 FROM main.fin_transactions p WHERE p.removed_at IS NULL AND p.superseded_by_id IS NULL AND p.pending=0 AND p.tenant_id=t.tenant_id AND p.account_slug=t.account_slug
       AND p.source_provider IS t.source_provider AND t.external_id IS NOT NULL
-      AND p.pending_transaction_id=t.external_id)
+      AND p.pending_transaction_id=t.external_id AND ${scope('fin_transactions', 'p')})
 ), mq_history AS MATERIALIZED (
   -- Feed edges and coverage describe the whole history, even when pairing
   -- uses an indexed period plus its six-day uniqueness margin.
@@ -120,34 +125,36 @@ export function cleanMoneyCtes(window = null, frozenMembership = false) {
     count(*) AS raw_row_count,total(NOT ok) AS unreadable_rows,total(basis_state<>'confirmed') AS unconfirmed_rows
   FROM (SELECT tenant_id,account_slug,posted_on,basis_state,
     (amount_minor IS NOT NULL AND direction IS NOT NULL AND date(posted_on,'+0 days') IS posted_on AND posted_on IS NOT NULL) AS ok
-    FROM main.fin_transactions WHERE removed_at IS NULL AND superseded_by_id IS NULL AND pending=0)
+    FROM main.fin_transactions t WHERE removed_at IS NULL AND superseded_by_id IS NULL AND pending=0
+      AND ${scope('fin_transactions', 't')})
   GROUP BY tenant_id,account_slug
+), mq_coverage_proof AS MATERIALIZED (
+  -- Reuse the exact account/coverage proof; expanding it at every reference
+  -- can exceed D1's SQL-text limit before any transaction is read.
+  SELECT c.*,COALESCE((${validCoverage}),0) AS mq_verified
+  FROM fin_account_coverage c JOIN mq_base_accounts a
+    ON a.tenant_id=c.tenant_id AND a.account_slug=c.account_slug
+  WHERE c.superseded_by_id IS NULL AND ${scope('fin_account_coverage', 'c')}
 ), mq_ranges AS MATERIALIZED (
   SELECT a.tenant_id,a.account_slug,a.account_identity,a.feed_mode,
-    CASE WHEN ${validCoverage} THEN c.covered_from ELSE h.first_posted END AS first_posted,
-    CASE WHEN ${validCoverage} THEN c.covered_to ELSE h.last_posted END AS last_posted,
-    COALESCE((${validCoverage}),0) AS verified
+    CASE WHEN c.mq_verified THEN c.covered_from ELSE h.first_posted END AS first_posted,
+    CASE WHEN c.mq_verified THEN c.covered_to ELSE h.last_posted END AS last_posted,
+    COALESCE(c.mq_verified,0) AS verified
   FROM mq_accounts a LEFT JOIN mq_history h ON h.tenant_id=a.tenant_id AND h.account_slug=a.account_slug
-  LEFT JOIN fin_account_coverage c ON c.tenant_id=a.tenant_id AND c.account_slug=a.account_slug AND c.superseded_by_id IS NULL
+  LEFT JOIN mq_coverage_proof c ON c.tenant_id=a.tenant_id AND c.account_slug=a.account_slug
   GROUP BY a.tenant_id,a.account_slug
 ), mq_duplicate_rows AS MATERIALIZED (
   -- Distinct nonempty account groups have different min/max slugs. One scan
   -- also avoids expanding the posting CTE twice when compiling coverage.
-  SELECT tenant_id,account_slug,posted_on,
+  SELECT id,tenant_id,account_slug,posted_on,
     min(account_slug) OVER duplicates <> max(account_slug) OVER duplicates AS possible_duplicate
   FROM mq_posted
   WHERE posted_on IS NOT NULL AND amount_minor IS NOT NULL AND direction IS NOT NULL AND currency IS NOT NULL
   WINDOW duplicates AS (PARTITION BY tenant_id,posted_on,amount_minor,direction,currency)
-), mq_decisions AS MATERIALIZED (
-  -- Both flags use the same overlapping peers. Expanding that account-range
-  -- lookup twice for each snapshot branch can exceed SQLite's cursor limit.
+), ${linkedPostingMatchCtes('mq_posted')}, mq_decisions AS MATERIALIZED (
   SELECT t.*,own.first_posted AS effective_from,own.last_posted AS effective_to,own.verified AS coverage_verified,
-    (SELECT json_object('source_duplicate',COALESCE(max(other.feed_mode='live' AND own.feed_mode<>'live'
-          OR other.feed_mode=own.feed_mode AND (other.first_posted>own.first_posted
-            OR other.first_posted=own.first_posted AND other.account_slug<own.account_slug)),0),
-        'manual_peer',COALESCE(max(other.feed_mode<>'live'),0))
-      FROM mq_ranges other WHERE other.account_identity=t.account_identity
-        AND other.account_slug<>t.account_slug AND t.posted_on BETWEEN other.first_posted AND other.last_posted
+    (SELECT json_object('source_duplicate',EXISTS(SELECT 1 FROM mq_source_matches p
+      WHERE p.id=t.id AND p.row_matches=1 AND p.peer_matches=1))
     ) AS precedence
   FROM mq_posted t JOIN mq_ranges own ON own.tenant_id=t.tenant_id AND own.account_slug=t.account_slug
 ), mq_row_status AS MATERIALIZED (
@@ -159,9 +166,7 @@ export function cleanMoneyCtes(window = null, frozenMembership = false) {
     WHEN t.account_status='closed' AND t.closed_on IS NULL THEN 'closed_without_date'
     WHEN t.feed_mode='live' AND t.posted_on NOT BETWEEN t.effective_from AND t.effective_to THEN 'outside_confirmed_coverage'
     END AS reason,
-    CASE WHEN json_extract(t.precedence,'$.source_duplicate')=0 AND
-      (t.feed_mode<>'live' OR t.identity_basis<>'owner_link' OR t.posted_on BETWEEN t.effective_from AND t.effective_to
-        OR json_extract(t.precedence,'$.manual_peer')=0)
+    CASE WHEN json_extract(t.precedence,'$.source_duplicate')=0
     THEN 1 ELSE 0 END AS kept
   FROM mq_decisions t
   WHERE t.amount_minor IS NOT NULL AND t.direction IS NOT NULL AND date(t.posted_on,'+0 days')=t.posted_on
@@ -172,8 +177,14 @@ export function cleanMoneyCtes(window = null, frozenMembership = false) {
     CASE WHEN t.feed_mode='live' THEN COALESCE(t.source_provider,'live') ELSE 'import' END AS feed_kind,
     ${memoSql('t.description')} AS memo
   FROM mq_kept t
-), mq_out AS MATERIALIZED (SELECT * FROM mq_rows WHERE direction='outflow'),
-mq_in AS MATERIALIZED (SELECT * FROM mq_rows WHERE direction='inflow'), mq_candidates AS (
+), mq_pair_readings AS MATERIALIZED (
+  -- D1 caps SQL text at 100,000 bytes as well as values at 2 MB. Repeating
+  -- these grammars for both endpoints and both proof branches overflowed the
+  -- statement limit. Keep each exact expression once, with its NULL semantics.
+  SELECT t.*,(${expenseSql('t')}) AS pair_expense,(${outsideMoney('t')}) AS pair_outside_money,
+    ${processorSql('t')} AS pair_processor FROM mq_rows t
+), mq_out AS MATERIALIZED (SELECT * FROM mq_pair_readings WHERE direction='outflow'),
+mq_in AS MATERIALIZED (SELECT * FROM mq_pair_readings WHERE direction='inflow'), mq_candidates AS (
   SELECT o.id AS out_id,i.id AS in_id,o.tenant_id,o.amount_minor,o.currency,
     o.posted_on AS out_date,i.posted_on AS in_date,
     o.account_identity AS out_account_identity,i.account_identity AS in_account_identity,
@@ -183,14 +194,14 @@ mq_in AS MATERIALIZED (SELECT * FROM mq_rows WHERE direction='inflow'), mq_candi
       AND o.basis_state='confirmed' AND i.basis_state='confirmed' AND o.account_basis='confirmed' AND i.account_basis='confirmed'
       AND o.account_kind IN ('merchant','point_of_sale') AND i.account_kind IN ('checking','savings') AND o.entity=i.entity
       AND (${transferCategory('o')}) AND (${transferCategory('i')})
-      AND ${processorSql('o')} IS NOT NULL AND ${processorSql('o')}=${processorSql('i')}
-      AND NOT (${expenseSql('o')}) AND NOT (${expenseSql('i')})
-      AND NOT (${outsideMoney('o')}) AND NOT (${outsideMoney('i')}) THEN 'processor_sweep'
+      AND o.pair_processor IS NOT NULL AND o.pair_processor=i.pair_processor
+      AND NOT o.pair_expense AND NOT i.pair_expense
+      AND NOT o.pair_outside_money AND NOT i.pair_outside_money THEN 'processor_sweep'
     WHEN o.relationship='owned' AND i.relationship='owned' AND o.entity_basis='confirmed' AND i.entity_basis='confirmed'
       AND o.basis_state='confirmed' AND i.basis_state='confirmed' AND o.account_basis='confirmed' AND i.account_basis='confirmed'
       AND ${supportedPayee('o', 'i')} AND ${supportedPayee('i', 'o')}
-      AND NOT (${expenseSql('o')}) AND NOT (${expenseSql('i')})
-      AND NOT (${outsideMoney('o')}) AND NOT (${outsideMoney('i')})
+      AND NOT o.pair_expense AND NOT i.pair_expense
+      AND NOT o.pair_outside_money AND NOT i.pair_outside_money
       AND (o.memo NOT GLOB 'transfer *' OR ${directedMemo('o', 'o', 'i', 'to')})
       AND (i.memo NOT GLOB 'transfer *' OR ${directedMemo('i', 'o', 'i', 'from')})
       THEN CASE WHEN ((${transferCategory('o')}) OR (${transferCategory('i')}))
@@ -240,6 +251,7 @@ mq_in AS MATERIALIZED (SELECT * FROM mq_rows WHERE direction='inflow'), mq_candi
   SELECT t.*,
     COALESCE(${membership('money_kind')},'ordinary') AS movement_kind,
     ${membership('classification')} AS movement_classification,${membership('processor_name')} AS recorded_processor,
+    ${membership('transfer_group')} AS transfer_group,
     ${membership('uncertain_kind')} AS uncertain_kind,
     ${CONTRIBUTION_FIELDS.map(k=>membership(k)+' AS '+k).join(',')},
     COALESCE(${membership('estimated')},1) AS estimated,${membership('estimate_reason')} AS estimate_reason,
@@ -255,7 +267,7 @@ mq_in AS MATERIALIZED (SELECT * FROM mq_rows WHERE direction='inflow'), mq_candi
     identity_basis,movement_classification,estimated,estimate_reason,uncertain_kind,
     CASE WHEN uncertain_kind IS NOT NULL THEN amount_minor ELSE 0 END AS uncertain_minor,CASE WHEN processor IS NOT NULL AND movement_kind='ordinary' THEN 'payout' ELSE movement_kind END AS money_kind,
     possible_transfer,transfer_basis,processor,${CONTRIBUTION_FIELDS.join(',')},
-    COALESCE(reversal_payer_group,CASE WHEN processor IS NOT NULL THEN 'processor:'||processor ELSE lower(trim(COALESCE(payee,description))) END) AS payer_group,
+    COALESCE(reversal_payer_group,CASE WHEN processor IS NOT NULL THEN 'processor:'||processor ELSE COALESCE(transfer_group,lower(trim(COALESCE(payee,description)))) END) AS payer_group,
     COALESCE(income_adjust_minor,0)+CASE WHEN direction='inflow' AND movement_kind='ordinary' AND account_kind NOT IN ('card','loan','line_of_credit') THEN amount_minor ELSE 0 END AS income_minor,
     CASE WHEN direction='outflow' AND movement_kind='ordinary' THEN amount_minor ELSE 0 END AS expense_minor
   FROM mq_processors
@@ -277,20 +289,24 @@ mq_in AS MATERIALIZED (SELECT * FROM mq_rows WHERE direction='inflow'), mq_candi
     COALESCE(h.raw_row_count,0) AS raw_row_count,
     COALESCE(x.duplicate_rows_removed,0) AS duplicate_rows_removed,
     (SELECT count(*) FROM mq_duplicate_rows t WHERE t.tenant_id=a.tenant_id AND t.account_slug=a.account_slug
-      AND t.possible_duplicate AND ${within('t')}) AS possible_duplicate_count,
+      AND (t.possible_duplicate OR EXISTS(SELECT 1 FROM mq_source_matches p WHERE p.id=t.id
+        UNION ALL SELECT 1 FROM mq_source_matches p WHERE p.peer_id=t.id))
+      AND ${within('t')}) AS possible_duplicate_count,
     COALESCE(h.unreadable_rows,0) AS unreadable_rows,COALESCE(h.unconfirmed_rows,0) AS unconfirmed_rows,
     COALESCE(r.rows_outside_account_dates,0) AS rows_outside_account_dates,
     COALESCE(pending.pending_rows,0) AS pending_rows,COALESCE(pending.pending_in_minor,0) AS pending_in_minor,
     COALESCE(pending.pending_out_minor,0) AS pending_out_minor,pending.pending_oldest_on,
-    NULL AS last_sync,'unavailable_private_connection_state' AS sync_basis,
+    a.last_sync,CASE WHEN a.last_sync IS NOT NULL THEN 'successful_feed_sync' ELSE 'unavailable' END AS sync_basis,
     (SELECT MAX(observed_at) FROM (
-      SELECT p.last_seen_at AS observed_at FROM plaid_account_entity_assignments p WHERE p.tenant_id=a.tenant_id AND ${PLAID_LEDGER_REFERENCE_SQL}
-      UNION ALL SELECT s.last_seen_at FROM simplefin_account_assignments s WHERE s.tenant_id=a.tenant_id AND ${SIMPLEFIN_LEDGER_REFERENCE_SQL})) AS last_observed_at,
-    COALESCE((${validCoverage}),0) AS coverage_verified,
+      SELECT p.last_seen_at AS observed_at FROM plaid_account_entity_assignments p WHERE p.tenant_id=a.tenant_id
+        AND ${PLAID_LEDGER_REFERENCE_SQL} AND ${scope('plaid_account_entity_assignments', 'p')}
+      UNION ALL SELECT s.last_seen_at FROM simplefin_account_assignments s WHERE s.tenant_id=a.tenant_id
+        AND ${SIMPLEFIN_LEDGER_REFERENCE_SQL} AND ${scope('simplefin_account_assignments', 's')})) AS last_observed_at,
+    COALESCE(c.mq_verified,0) AS coverage_verified,
     COALESCE(x.excluded_rows,0) AS excluded_rows,COALESCE(x.excluded_inflow_minor,0) AS excluded_inflow_minor,
     COALESCE(x.excluded_outflow_minor,0) AS excluded_outflow_minor,
     c.computed_at AS coverage_computed_at,c.basis_state AS coverage_basis_state,c.coverage_status,
-    ${historyCoverageStartSql('a','h.first_posted',validCoverage)} AS covered_from,c.covered_to,
+    ${historyCoverageStartSql('a','h.first_posted','c.mq_verified')} AS covered_from,c.covered_to,
     'recorded' AS pending_collection,0 AS pending_stale_rows,0 AS pending_stale_in_minor,0 AS pending_stale_out_minor,0 AS history_gap_days,
     ${window ? `'${window.from}'` : 'NULL'} AS window_from,${window ? `'${window.through}'` : 'NULL'} AS window_through,
     h.first_posted AS history_first_row,h.last_posted AS history_last_row
@@ -298,8 +314,7 @@ mq_in AS MATERIALIZED (SELECT * FROM mq_rows WHERE direction='inflow'), mq_candi
   LEFT JOIN mq_coverage_rows r ON r.tenant_id=a.tenant_id AND r.account_slug=a.account_slug
   LEFT JOIN mq_coverage_pending pending ON pending.tenant_id=a.tenant_id AND pending.account_slug=a.account_slug
   LEFT JOIN mq_coverage_excluded x ON x.tenant_id=a.tenant_id AND x.account_slug=a.account_slug
-  LEFT JOIN fin_account_coverage c ON c.tenant_id=a.tenant_id
-    AND c.account_slug=a.account_slug AND c.superseded_by_id IS NULL
+  LEFT JOIN mq_coverage_proof c ON c.tenant_id=a.tenant_id AND c.account_slug=a.account_slug
 )`;
 }
 export const CLEAN_MONEY_CTES = cleanMoneyCtes();
@@ -318,10 +333,10 @@ ORDER BY posted_on,id`;
 // Read all membership evidence in one statement. SQL consumes these decisions
 // instead of maintaining its own payment grammar or endpoint resolver.
 const ROW_FIELDS = ['id','tenant_id','txn_uid','account_slug','posted_on','amount_minor','direction','currency','payee','description','category','category_basis_state','basis_state','provenance','source_doc_uid','source_feed','source_provider','external_id',
-  'amount','account_identity','account','account_label','institution','account_kind','account_basis','entity','relationship','entity_basis','side','identity_basis','feed_kind','memo'];
+  'amount','account_identity','account','account_label','institution','account_external_ref','account_source_feed','account_kind','account_basis','entity','relationship','entity_basis','side','identity_basis','feed_kind','memo'];
 const PAIR_FIELDS = ['out_id','in_id','tenant_id','amount_minor','currency','out_date','in_date','out_account_identity','in_account_identity','out_kind','in_kind','out_matches','in_matches','evidence','unique_match','proved'];
 const COVERAGE_FIELDS = ['tenant_id','account_identity','account_slug','account','account_label','entity','side','currency','identity_basis','opened_on','closed_on','status','feed_kind','first_row','last_row','row_count','raw_row_count','duplicate_rows_removed','possible_duplicate_count','unreadable_rows','unconfirmed_rows','rows_outside_account_dates','pending_rows','pending_in_minor','pending_out_minor','pending_oldest_on','last_sync','sync_basis','last_observed_at','coverage_computed_at','coverage_basis_state','coverage_status','covered_from','covered_to','coverage_verified','excluded_rows','excluded_inflow_minor','excluded_outflow_minor','window_from','window_through','history_first_row','history_last_row','pending_collection','pending_stale_rows','pending_stale_in_minor','pending_stale_out_minor','history_gap_days'];
-const ACCOUNT_FIELDS = ['tenant_id','account_slug','account_identity','mask','label','institution','account_kind','balance_role','basis_state','relationship','entity_basis','feed_mode','account_kind_review_json','status','opened_on','closed_on'];
+const ACCOUNT_FIELDS = ['tenant_id','account_slug','entity_slug','account_identity','mask','label','institution','account_kind','balance_role','basis_state','relationship','entity_basis','feed_mode','account_kind_review_json','status','opened_on','closed_on'];
 const snapshotRows = (kind, table, fields) => {
   const object = group => 'json_object(' + group.map(k => "'" + k + "'," + k).join(',') + ')';
   // D1 limits functions to 32 arguments. Coverage grows independently of the
@@ -334,10 +349,14 @@ const snapshotRows = (kind, table, fields) => {
 };
 // Each record stays a separate result row; aggregating a whole corpus into one
 // JSON cell would exceed native row/transport limits before the scan budget.
-const snapshotSelections = [snapshotRows('rows','mq_rows',ROW_FIELDS),
+const snapshotSelections = (environment, plaidEvidence) => [snapshotRows('rows',
+  plaidEvidence
+    ? '(SELECT t.*,p.plaid_details_json FROM mq_rows t LEFT JOIN main.fin_plaid_transaction_evidence p ON p.transaction_id=t.id)'
+    : '(SELECT t.*,NULL AS plaid_details_json FROM mq_rows t)',
+  [...ROW_FIELDS,'plaid_details_json']),
   snapshotRows('accounts',`(SELECT a.*,${accountKindReviewSql('a')} AS account_kind_review_json FROM mq_accounts a)`,ACCOUNT_FIELDS),
-  snapshotRows('entities','(SELECT tenant_id,legal_name,display_label,kind FROM fin_entities WHERE superseded_by_id IS NULL)',
-    ['tenant_id','legal_name','display_label','kind']),
+  snapshotRows('entities','(SELECT tenant_id,entity_slug,legal_name,display_label,kind FROM fin_entities WHERE superseded_by_id IS NULL)',
+    ['tenant_id','entity_slug','legal_name','display_label','kind']),
   snapshotRows('pairs','mq_pairs_all',PAIR_FIELDS),
   snapshotRows('coverage','coverage',COVERAGE_FIELDS),
   snapshotRows('unreadable',`(SELECT t.id,t.tenant_id,t.account_slug,t.account,t.posted_on,t.amount_minor,t.direction,t.currency,t.side,t.entity,t.account_identity,
@@ -349,7 +368,9 @@ const snapshotSelections = [snapshotRows('rows','mq_rows',ROW_FIELDS),
     FROM fin_transactions t JOIN mq_accounts a ON a.tenant_id=t.tenant_id AND a.account_slug=t.account_slug
     JOIN main.fin_transactions p ON p.tenant_id=t.tenant_id AND p.account_slug=t.account_slug AND p.source_provider IS t.source_provider
     AND t.external_id IS NOT NULL AND p.pending_transaction_id=t.external_id AND p.pending=0 AND p.removed_at IS NULL AND p.superseded_by_id IS NULL
-    WHERE t.pending=1 AND t.removed_at IS NULL AND t.superseded_by_id IS NULL)`,
+    WHERE t.pending=1 AND t.removed_at IS NULL AND t.superseded_by_id IS NULL
+      AND ${moneyLedgerScopeSql('fin_transactions', 't', environment)}
+      AND ${moneyLedgerScopeSql('fin_transactions', 'p', environment)})`,
     ['tenant_id','account_slug','account','pending_on','posted_on','amount_minor','direction','currency','side','entity','account_identity']),
   snapshotRows('pending','mq_pending',['id','tenant_id','account_slug','posted_on','amount_minor','direction','currency']),
   `SELECT 'quality' AS snapshot_kind,json_object('tenant_id',tenant_id,'account_slug',account_slug,'posted_on',posted_on,'currency',currency,'direction',direction,'amount_minor',sum(amount_minor),'unreadable_rows',count(*)) AS value,NULL AS value2 FROM mq_posted WHERE amount_minor IS NULL OR direction IS NULL OR date(posted_on,'+0 days') IS NOT posted_on OR posted_on IS NULL GROUP BY tenant_id,account_slug,posted_on,currency,direction`,
@@ -360,11 +381,21 @@ const snapshotSelections = [snapshotRows('rows','mq_rows',ROW_FIELDS),
     'row_count',count(*),'amount_minor',sum(t.amount_minor)) AS value,NULL AS value2
     FROM main.fin_transactions t JOIN mq_accounts a ON a.tenant_id=t.tenant_id AND a.account_slug=t.account_slug
     WHERE t.pending=0 AND (t.removed_at IS NOT NULL OR t.superseded_by_id IS NOT NULL)
+      AND ${moneyLedgerScopeSql('fin_transactions', 't', environment)}
     GROUP BY t.tenant_id,t.account_slug,t.posted_on,t.currency,t.direction,
       CASE WHEN t.removed_at IS NOT NULL THEN 'removed' ELSE 'superseded' END`];
 // D1 limits each compound chain to five terms, including this fixed inventory.
-export const CLEAN_MONEY_SNAPSHOT_SQL = Array.from({length:Math.ceil(snapshotSelections.length/5)},(_,index) =>
-  'SELECT * FROM (' + snapshotSelections.slice(index*5,index*5+5).join(' UNION ALL ') + ')').join(' UNION ALL ');
+export function cleanMoneySnapshotSql(environment = 'production', plaidEvidence = true) {
+  const selections = snapshotSelections(environment, plaidEvidence);
+  return Array.from({length:Math.ceil(selections.length/5)},(_,index) =>
+    'SELECT * FROM (' + selections.slice(index*5,index*5+5).join(' UNION ALL ') + ')').join(' UNION ALL ');
+}
+export const CLEAN_MONEY_SNAPSHOT_SQL = cleanMoneySnapshotSql();
+
+// The preset names individual copies already suppressed by feed precedence.
+export const CLEAN_MONEY_DUPLICATE_ROWS_SQL = snapshotRows('duplicate_rows',
+  "mq_row_status WHERE kept=0 AND reason='duplicate_feed' AND direction='outflow'",
+  ['id','tenant_id','txn_uid','account_slug','posted_on','amount_minor','direction','currency','payee','description','category','category_basis_state','account']);
 
 export class MoneySnapshotLimitError extends Error {
   constructor() { super('Money snapshot exceeds the bounded input.'); this.code='MONEY_QUERY_SCAN_LIMIT'; }
@@ -474,9 +505,13 @@ export function moneyMembershipDecisions(snapshot) {
       // policy layered over the shared reader, never a change to owner Ask.
       row.clean_transfer_reason=likelyPairs.get(row.id);
       row.clean_processor_sweep=processorSweeps.get(row.id);
-      const reading = moneyMovementReading(row, accounts, pairs, {clean:true,candidateIds,conflictingPairIds,possiblePayments,hasRowsNear,payeeFlow,depositOriginal,incomplete:snapshot.partial});
+      const reading = ownedEntityTransferReading(row,
+        moneyMovementReading(row, accounts, pairs, {clean:true,candidateIds,conflictingPairIds,possiblePayments,hasRowsNear,payeeFlow,depositOriginal,incomplete:snapshot.partial}),
+        accounts,snapshot.entities,snapshot.partial || candidateIds.has(row.id));
       const {classification,money_kind,estimated,estimate_reason,uncertain_kind} = loanDrawReading(row,reading,accounts,pairs);
-      decisions.push({id:row.id,classification,money_kind,estimated:Number(estimated),estimate_reason,uncertain_kind,processor_name:moneyProcessor(row)});
+      const transferGroup = money_kind === 'own_transfer' ? null : transferGroupMemo(row);
+      decisions.push({id:row.id,classification,money_kind,estimated:Number(estimated),estimate_reason,uncertain_kind,processor_name:moneyProcessor(row),
+        ...(transferGroup && { transfer_group: transferGroup.toLowerCase() })});
       if(processorSweeps.has(row.id))decisions.at(-1).sweep_covered_minor=processorSweeps.get(row.id).covered_minor;
       const pair=payingPairs.get(row.id);
       const target=pair ? accounts.get(pair.in.effective_account_slug) : row.direction==='outflow' && ['card_payment','loan_payment'].includes(money_kind)
@@ -498,8 +533,12 @@ export function moneyMembershipDecisions(snapshot) {
   return decisions;
 }
 
+const membershipFields = ['classification','money_kind','estimated','estimate_reason','uncertain_kind','processor_name','transfer_group',...CONTRIBUTION_FIELDS];
+const membershipColumns = ['id', ...membershipFields];
+export const EMPTY_MONEY_MEMBERSHIP_CTE = `mq_membership(${membershipColumns.join(',')}) AS (SELECT ${membershipColumns.map(()=>'NULL').join(',')} WHERE 0)`;
+
 export function moneyMembershipCte(snapshot, binds, decisions = moneyMembershipDecisions(snapshot)) {
-  return snapshotCte('mq_membership',['id','classification','money_kind','estimated','estimate_reason','uncertain_kind','processor_name',...CONTRIBUTION_FIELDS],decisions,binds);
+  return snapshotCte('mq_membership',membershipColumns,decisions,binds);
 }
 
 // Freeze the evidence used for classification. A sync between the snapshot and
@@ -520,9 +559,11 @@ export function classifiedMoneyCtes(snapshot, binds, window = null, decisions = 
   // JSON-backed relations have tiny planner estimates. Joining 10,000 frozen
   // decisions back to 10,000 rows chose a quadratic scan in SQLite. Bind the
   // shared classifier's decision beside its exact row instead (same snapshot).
-  const rows = snapshot.rows.map(row => ({...row,mq_classification:membership.get(row.id)?.classification,
-    mq_money_kind:membership.get(row.id)?.money_kind,mq_estimated:membership.get(row.id)?.estimated,mq_estimate_reason:membership.get(row.id)?.estimate_reason,mq_uncertain_kind:membership.get(row.id)?.uncertain_kind,mq_processor_name:membership.get(row.id)?.processor_name,...Object.fromEntries(CONTRIBUTION_FIELDS.map(k=>['mq_'+k,membership.get(row.id)?.[k]]))}));
-  const tables=[['mq_rows',[...ROW_FIELDS,'mq_classification','mq_money_kind','mq_estimated','mq_estimate_reason','mq_uncertain_kind','mq_processor_name',...CONTRIBUTION_FIELDS.map(k=>'mq_'+k)],rows],
+  const rows = snapshot.rows.map(({ plaid_details_json, ...row }) => {
+    const decision = membership.get(row.id);
+    return { ...row, ...Object.fromEntries(membershipFields.map(key => [`mq_${key}`, decision?.[key]])) };
+  });
+  const tables=[['mq_rows',[...ROW_FIELDS,...membershipFields.map(k=>'mq_'+k)],rows],
     ['mq_accounts',ACCOUNT_FIELDS,snapshot.accounts],['mq_pairs_all',PAIR_FIELDS,snapshot.pairs],['coverage',COVERAGE_FIELDS,snapshot.coverage]];
   const start=binds.length;
   let frozen=tables.map(([name,fields,data])=>snapshotCte(name,fields,data,binds,name==='mq_rows'?{amount:moneyMinorSql("json_extract(value,'$.amount_minor')", "json_extract(value,'$.currency')")}:{}));

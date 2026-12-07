@@ -114,7 +114,7 @@ async function verifyHeadlineSupport({body,result,checked,snapshot,replay}) {
     if(!ref || typeof ref!=='object' || Array.isArray(ref) || !/^[a-f0-9]{64}$/.test(ref.id) ||
       !ref.query || typeof ref.query!=='object' || Array.isArray(ref.query) ||
       Object.keys(ref).some(k=>!['id','query','parts'].includes(k)) ||
-      !ref.parts || !['figures','population','assessment'].every(k=>/^[a-f0-9]{64}$/.test(ref.parts[k])) ||
+      (ref.parts !== undefined && !['figures','population','assessment'].every(k=>/^[a-f0-9]{64}$/.test(ref.parts?.[k]))) ||
       Object.keys(ref.query).some(k=>!requestKeys.includes(k)) || JSON.stringify(ref.query).length>40000)
       throw Error('invalid reference');
     head=await replay(ref.query,p=>{proof=p;});
@@ -122,7 +122,7 @@ async function verifyHeadlineSupport({body,result,checked,snapshot,replay}) {
       fail('certificate_unverified','The supplied certificate identifier is not verified by the replayed headline.');
       fail(head.certificate?'certificate_changed':'certificate_unverified',
         'The headline certificate no longer matches its rows, total, count, classification or evidence; changed dollar impact requires reconciliation.');
-      if(head.certificate)for(const [key,why] of Object.entries({
+      if(head.certificate && ref.parts)for(const [key,why] of Object.entries({
         figures:'The headline aggregate figures or group counts changed on replay.',
         population:'The stored row population, lifecycle, classification, account or coverage evidence changed on replay, even if aggregate sums stayed the same.',
         assessment:'The computed headline confidence evidence or owner calendar changed on replay.'}))
@@ -196,7 +196,7 @@ async function verifyHeadlineSupport({body,result,checked,snapshot,replay}) {
     g.code==='support_selection_uncertified'?result.confidence.percent:Math.min(69,result.confidence.percent));
   return {support:{certificate_id:typeof ref?.id==='string'?ref.id:null,checked:true,
     consistent_with_certificate:!inconsistencies.length,matched_rows:matched,proof_basis:'population_membership_only',
-    subset:populationSize===null?null:matched<populationSize,row_use:rowUse,inconsistencies},
+    population_rows:populationSize,subset:populationSize===null?null:matched<populationSize,row_use:rowUse,inconsistencies},
     answer_confidence:{...confidence,line:confidenceText(confidence).split('\n')[0],may_only_lower:true},
     answer_confidence_text:confidenceText(confidence)};
 }
@@ -209,7 +209,7 @@ export async function checkHeadlineSupport(options) {
       const g=gap('support_replay_timeout','The supporting rows were read, but the optional headline replay or membership proof exceeded its separate time budget. The headline confidence could not be verified; disputed dollar impact is unknown.');
       const confidence=unknownMoneyConfidence(g.why,g.missing);
       resolve({support:{certificate_id:options.body.supports?.id??null,checked:true,
-        consistent_with_certificate:false,matched_rows:0,proof_basis:'population_membership_only',subset:null,row_use:[],inconsistencies:[g]},
+        consistent_with_certificate:false,matched_rows:0,proof_basis:'population_membership_only',population_rows:null,subset:null,row_use:[],inconsistencies:[g]},
         answer_confidence:{...confidence,may_only_lower:true},answer_confidence_text:confidenceText(confidence)});
     },options.timeoutMs??2000);
   });

@@ -6,7 +6,6 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { writeAdminKeyFile } from "../operations/admin-key-file.mjs";
 import { createProductFixture, seedOwnedEntity } from "../worker/test/product-contract-fixture.mjs";
 import { withLedgerAnswer } from "../worker/src/lib/ledger-answer.js";
 import { handleMcp } from "../worker/src/lib/mcp-endpoint.js";
@@ -124,13 +123,9 @@ test("legacy ledger response formatting survives document requests through local
   mkdirSync(home);
   const manifest = join(root, "brain.manifest.json");
   writeFileSync(manifest, JSON.stringify({ operations: { admin_key_secret: null } }));
-  // Windows protects the key with DPAPI through the fixed Node bridge, which
-  // needs the real system environment and account name, as in the MCP search
-  // contract test.
-  writeAdminKeyFile(join(root, ".brain-admin-key"), randomBytes(24).toString("hex"),
-    process.platform === "win32"
-      ? { environment: process.env, username: process.env.USERNAME || process.env.USER }
-      : { environment: { HOME: home } });
+  // The real reader accepts the legacy adjacent-file format on both systems.
+  // Keep host credential storage out of this response-formatting fixture.
+  writeFileSync(join(root, ".brain-admin-key"), randomBytes(24).toString("hex") + "\n", { mode: 0o600 });
   const launchctl = join(root, "launchctl-fixture");
   writeFileSync(launchctl, "#!/bin/sh\nexit 99\n", { mode: 0o700 });
   const replies = { empty: [{ answer: null, citations: [], results: [], gaps: [] }] };
@@ -143,21 +138,19 @@ test("legacy ledger response formatting survives document requests through local
 import cp from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
 const deny = () => { throw new Error('host child process forbidden'); };
-const spawnSync = cp.spawnSync;
-const bridge = ${JSON.stringify(fileURLToPath(new URL('../operations/windows-dpapi-bridge.mjs', import.meta.url)))};
 for (const name of ['spawn', 'spawnSync', 'exec', 'execSync', 'execFile', 'execFileSync']) cp[name] = deny;
-// The real key reader may launch only the reviewed Node DPAPI bridge.
-cp.spawnSync = (command, args, options) => process.platform === 'win32' && command === process.execPath && args?.[0] === bridge
-  ? spawnSync(command, args, options) : deny();
 syncBuiltinESMExports();
 const replies = JSON.parse(readFileSync(new URL('./responses.json', import.meta.url), 'utf8'));
+const fixtureKey = readFileSync(new URL('./.brain-admin-key', import.meta.url), 'utf8').trimEnd();
 globalThis.fetch = async (url, init) => {
   if (String(url) !== 'https://brain.invalid/api/rag/think') throw new Error('unexpected fixture route');
+  if (new Headers(init.headers).get('X-Admin-Key') !== fixtureKey) throw new Error('adjacent fixture key was not used');
   const body = JSON.parse(init.body);
   appendFileSync(new URL('./calls.txt', import.meta.url), body.q + '\\n');
   return new Response(JSON.stringify(replies[body.q].shift()), { headers: { 'Content-Type': 'application/json' } });
 };\n`);
-  const env = { HOME: home, BRAIN_URL: "https://brain.invalid", BRAIN_NAME: "fixture",
+  const env = { HOME: home, USERPROFILE: home, APPDATA: home, LOCALAPPDATA: home,
+    BRAIN_URL: "https://brain.invalid", BRAIN_NAME: "fixture",
     BRAIN_MANIFEST: manifest, BRAIN_NO_WRANGLER_LOGIN: "1", BRAIN_TEST_LAUNCHCTL: launchctl };
   for (const name of ["SystemRoot", "WINDIR", "ComSpec", "USERNAME", "USER", "LOGNAME", "PATH", "TMPDIR", "TEMP", "TMP"])
     if (process.env[name]) env[name] = process.env[name];

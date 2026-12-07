@@ -34,7 +34,7 @@ function fixture(item, entries = [], { accepted, roots = ["watched", "also-watch
       getFileMetadata: (get, id) => drive.getFileMetadata(get, id, opts),
       changeScope: (get, entry, config) => drive.changeScope(get, entry, { ...config, opts }),
     },
-    getToken: async () => "synthetic",
+    getToken: async () => "synthetic", now: () => 0,
     state, save: () => saves.push(structuredClone(state)), sourceName: "drive",
     policy: { rootFolderIds: roots },
     processFile: async (entry, folder) => {
@@ -230,7 +230,7 @@ for (const nested of [false, true]) test(`malformed ${nested ? "ancestor" : "dir
 
 test("a quiet Drive command retains removal review when policy invalidates accepted parts", async () => {
   const uid = "drive:outside";
-  const decision = { id: "outside", reason: "left_configured_roots" };
+  const decision = { id: "outside", reason: "left_configured_roots", observed_at: new Date(0).toISOString() };
   for (const fingerprint of ["old", "new", "awaiting restore", "absent"]) {
     const invalidated = fingerprint === "new" || fingerprint === "awaiting restore";
     const hasProof = fingerprint === "old" || fingerprint === "new";
@@ -305,7 +305,7 @@ test("a quiet page reconciles every proved unheld decision and preserves the acc
   h.state.sync_token = "after";
   h.state.drive_pending_removals = {
     [uid]: { id: "outside", reason: "left_configured_roots" },
-    "drive:retained": { id: "retained", reason: "left_configured_roots" },
+    "drive:retained": { id: "retained", reason: "left_configured_roots", observed_at: new Date(0).toISOString() },
     "drive:removed": { id: "removed", reason: "removed_or_access_lost" },
   };
   h.state.drive_accepted_parts = { "drive:retained": { revision: "accepted" } };
@@ -315,7 +315,7 @@ test("a quiet page reconciles every proved unheld decision and preserves the acc
   const result = await settle(h);
   assert.deepEqual(h.reads, ["changes", "watched", "also-watched"], "quiet terminal page and its root check reached");
   assert.deepEqual(h.saves.at(-1).drive_pending_removals, {
-    "drive:retained": { id: "retained", reason: "left_configured_roots" },
+    "drive:retained": { id: "retained", reason: "left_configured_roots", observed_at: new Date(0).toISOString() },
   });
   assert.deepEqual(inventories,[[uid,'drive:removed']],'both unheld reasons reached the exact inventory decision');
   assert.equal(h.state.skipped[uid], "outside the watched folders");

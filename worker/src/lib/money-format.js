@@ -68,6 +68,15 @@ export function moneyPresentation({ now, timeZone }) {
     const text = `${months[day.month - 1]} ${day.day}${day.year === today?.year ? '' : `, ${day.year}`}`;
     return `last updated ${text}${sameDay ? ` at ${day.time}` : ''}`;
   };
+  const balanceUpdate = (sync, recorded) => {
+    const syncText = updated(sync);
+    if (syncText !== 'last update unavailable') return syncText;
+    // A stored balance has its own observation and save dates. Saving a
+    // statement or a manual entry cannot stand in for a successful bank sync.
+    const saved = Date.parse(recorded) <= new Date(now).getTime() && !calendarDay(recorded) ? localParts(recorded, timeZone) : null;
+    return saved ? `balance saved ${months[saved.month - 1]} ${saved.day}${yearSuffix(saved)} at ${saved.time}; bank sync time unavailable`
+      : syncText;
+  };
   const history = accounts => {
     if (!accounts.length) return '';
     const [account] = accounts;
@@ -79,7 +88,7 @@ export function moneyPresentation({ now, timeZone }) {
     const more = accounts.length > 1 ? `; ${accounts.length - 1} more account${accounts.length === 2 ? '' : 's'}` : '';
     return `${moneyAccount(account).replace(/^your/, 'Your')} has records ${span}, ${updated(account.last_synced_at)}${more}.`;
   };
-  return { date, month, period, updated, history };
+  return { date, month, period, updated, balanceUpdate, history };
 }
 
 // Match the reviewed statement-import units. Unknown codes keep the importer's

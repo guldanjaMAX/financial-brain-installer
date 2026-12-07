@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import { createProductFixture, seedOwnedEntity } from "./product-contract-fixture.mjs";
 import { classifyLedgerQuestion } from "../src/lib/ledger-question.js";
 import { withLedgerAnswer } from "../src/lib/ledger-answer.js";
-import { readEffectiveAccounts, readEffectiveTransactions } from "../src/lib/ledger-reader.js";
+import { readEffectiveAccounts, readEffectiveBalances, readEffectiveTransactions } from "../src/lib/ledger-reader.js";
 
 import { linkAccounts } from "./fixtures/money-fix/fixture.mjs";
 
@@ -35,7 +35,7 @@ async function fixtureFor(t) {
   seedOwnedEntity(fixture, "owner-company", "Owner Company");
   fixture.raw(`INSERT INTO bank_feed_items
     (item_ref,institution_label,access_ciphertext,access_iv,environment,connected_at,last_synced_at)
-    VALUES ('fixture-feed','Fixture Bank',?,?,'sandbox',?,?)`,
+    VALUES ('fixture-feed','Fixture Bank',?,?,'production',?,?)`,
   randomBytes(32).toString("base64"), randomBytes(12).toString("base64"), stamp, stamp);
   for (const [slug, mode, start, end] of [
     ["manual-account", "manual", "2026-08-01", "2026-09-30"],
@@ -91,6 +91,35 @@ test("Think totals exclude the manual twin inside live coverage", async (t) => {
   assert.match(body.answer, /no rows were removed as transfers/);
   assert.ok(f.seen.sql.some(sql => /fin_transactions/.test(sql)), "transaction decision was reached");
   assert.equal(f.sqlite.prepare("SELECT total_changes() AS n").get().n, before);
+});
+
+test('the owner ledger reads only the selected Plaid environment and isolates retained observations', async t => {
+  const f = await fixtureFor(t);
+  f.raw(`INSERT INTO bank_feed_items (item_ref,access_ciphertext,access_iv,environment,status,status_detail,connected_at,removed_at)
+    VALUES ('fixture-sandbox',?,?,'sandbox','removed','Synthetic removal',?,?)`,
+  randomBytes(32).toString('base64'), randomBytes(12).toString('base64'), stamp, stamp);
+  f.raw(`INSERT INTO fin_accounts (account_slug,entity_slug,account_kind,balance_role,mask,feed_mode,provenance,source_feed,basis_state,recorded_at)
+    VALUES ('test-account','owner-company','checking','asset','1234','live','feed','bank-feed:fixture-sandbox','confirmed',?)`, stamp);
+  f.add('test-posting', 'test-account', '2026-09-17', 54321);
+  f.add('other-item-posting', 'live-account', '2026-09-18', 65432);
+  f.raw(`UPDATE fin_transactions SET source_feed='bank-feed:fixture-sandbox' WHERE txn_uid IN ('test-posting','other-item-posting')`);
+  f.raw(`INSERT INTO fin_balance_snapshots (account_slug,as_of_date,current_minor,provenance,source_feed,basis_state,recorded_at)
+    VALUES ('test-account','2026-10-11',654321,'feed','bank-feed:fixture-sandbox','confirmed',?),
+      ('live-account','2026-10-12',765432,'feed','bank-feed:fixture-sandbox','confirmed',?)`, stamp, stamp);
+  assert.equal(f.sqlite.prepare("SELECT count(*) AS n FROM fin_transactions WHERE source_feed='bank-feed:fixture-sandbox'").get().n, 2);
+
+  for (const [environment, slug, amounts, balance] of [
+    ['production', 'live-account', [12001, 2300], 98765],
+    ['sandbox', 'test-account', [54321], 654321],
+  ]) {
+    Object.assign(f.env, { BANK_FEED_PROVIDER: 'plaid', BANK_FEED_ENV: environment });
+    const accounts = await readEffectiveAccounts(f.env);
+    assert.deepEqual(accounts.map(a => a.account_slug), [slug]);
+    const transactions = await readEffectiveTransactions(f.env, accounts, { from: '2026-09-01', to: '2026-09-30' });
+    assert.deepEqual(transactions.map(row => row.amount_minor), amounts);
+    const balances = await readEffectiveBalances(f.env, accounts, { observationTo: '2026-10-12' });
+    assert.deepEqual(balances.map(row => row.current_minor), [balance]);
+  }
 });
 
 test("C-R4: real Think propagates owner time zone and refuses only derived invalid windows", async (t) => {
@@ -370,7 +399,7 @@ test("Think routes all ten reviewed everyday forms like their canonical controls
   assert.deepEqual({ sqlRows, matchingRows, documentRows }, { sqlRows: 10, matchingRows: 10, documentRows: 10 });
 });
 
-test("reader preserves manual rows outside both live-window edges and records each supplier", async (t) => {
+test("reader preserves unique manual rows inside and outside live-window edges and records each supplier", async (t) => {
   const f = await fixtureFor(t);
   f.add("later-manual", "manual-account", "2026-10-12", 700);
   f.add("first-manual", "manual-account", "2026-09-01", 800);
@@ -379,8 +408,9 @@ test("reader preserves manual rows outside both live-window edges and records ea
   assert.equal(accounts.length, 1);
   const rows = await readEffectiveTransactions(f.env, accounts, { from: "2026-08-01", to: "2026-10-31" });
   assert.deepEqual(rows.map(r => [r.posted_on, r.amount_minor, r.source_account_slug]), [
-    ["2026-08-31", 1100, "manual-account"], ["2026-09-15", 12001, "live-account"],
-    ["2026-09-16", 2300, "live-account"], ["2026-10-12", 700, "manual-account"],
+    ["2026-08-31", 1100, "manual-account"], ["2026-09-01", 800, "manual-account"],
+    ["2026-09-15", 12001, "live-account"], ["2026-09-16", 2300, "live-account"],
+    ["2026-10-11", 900, "manual-account"], ["2026-10-12", 700, "manual-account"],
   ]);
   const older = await direct(f, "How much money came in August 2026?");
   assert.equal(older.ledger.accounts[0].credits_minor, 1100);
@@ -516,7 +546,7 @@ test("pending, removed and superseded transactions never count; descriptions red
   f.raw("UPDATE fin_transactions SET removed_at=?,removal_reason='fixture' WHERE txn_uid='removed'", stamp);
   f.raw("UPDATE fin_transactions SET superseded_by_id=999 WHERE txn_uid='superseded'");
   const number = Array.from({ length: 12 }, (_, i) => i % 10).join("");
-  f.raw("UPDATE fin_transactions SET description=? WHERE txn_uid='live-deposit'", `Deposit account ${number}`);
+  f.raw("UPDATE fin_transactions SET description=? WHERE txn_uid IN ('live-deposit','duplicate-manual')", `Deposit account ${number}`);
   const body = await direct(f, "Did the payment of $120.01 arrive on 2026-09-15?");
   assert.equal(body.citations.length, 1);
   assert.ok(!JSON.stringify(body).includes(number));
@@ -527,10 +557,10 @@ test("mutation controls kill dedup exclusion and exact amount comparison in real
   const f = await fixtureFor(t);
   const accounts = await readEffectiveAccounts(f.env);
   const source = readFileSync(new URL("../src/lib/ledger-reader.js", import.meta.url), "utf8");
-  assert.ok(source.includes("NOT (t.posted_on BETWEEN"));
+  assert.ok(source.includes("p.id=t.id AND p.row_matches=1 AND p.peer_matches=1"));
   assert.ok(source.includes("t.amount_minor = ?5"));
   const mutations = [
-    ["dedup", sql => sql.replace("NOT (t.posted_on BETWEEN", "(t.posted_on BETWEEN"), null, 24002],
+    ["dedup", sql => sql.replace("p.id=t.id AND p.row_matches=1 AND p.peer_matches=1", "0 AND p.id=t.id AND p.row_matches=1 AND p.peer_matches=1"), null, 24002],
     ["amount", sql => sql.replace("t.amount_minor = ?5", "t.amount_minor <> ?5"), 12002, 12001],
   ];
   for (const [name, mutate, amountMinor, expected] of mutations) {

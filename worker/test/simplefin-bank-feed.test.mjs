@@ -162,6 +162,7 @@ test("the demo response stages owner choices, promotes four deduplicated transac
     const pageHtml = await page.text();
     assert.equal(page.status, 200);
     assert.match(pageHtml, /Connect SimpleFIN Bridge/);
+    assert.match(pageHtml, /Daily bank checks run in your Cloudflare account, even when this computer is off\./);
     assert.match(pageHtml, /connection\.provider_errors/,
       "the owner page renders provider errlist entries from status");
 

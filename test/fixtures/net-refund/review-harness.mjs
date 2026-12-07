@@ -18,6 +18,7 @@ import { answerText as workerText } from '../../../worker/src/lib/answer-render.
 import { sourceLabel } from '../../../frontend/src/lib/words.ts';
 // Ask.tsx imports this reader directly (UX-4); the VM context mirrors that import.
 import { legacyDocumentResponse } from '../../../worker/src/lib/document-answer-reading.js';
+import { MONTHLY_REPORT_ANSWER, MONTHLY_REPORT_CITATION_PATH, MONTHLY_REPORT_REFERENCE } from '../../../worker/src/lib/monthly-report-contract.js';
 import { cmdAsk } from '../../../brain.mjs';
 import { handleMcp } from '../../../worker/src/lib/mcp-endpoint.js';
 import { ledgerFixture, NOW } from '../../../worker/test/ledger-review-fixture.mjs';
@@ -126,6 +127,7 @@ assert.deepEqual(compiled.errors, []);
 export function app(o, question) {
   let state = 0, textCalls = 0;
   const context = { React, Date, ...rendering, sourceLabel, legacyDocumentResponse,
+    MONTHLY_REPORT_ANSWER, MONTHLY_REPORT_CITATION_PATH, MONTHLY_REPORT_REFERENCE,
     useState: () => [[question, '', o.body, false, null, 'All accounts'][state++], () => {}],
     useFinanceScope: () => ({ activeLabel: 'All accounts', scope: null }), readAskDraft: () => '',
     FinanceScopeBar: () => null, Attention: () => null,

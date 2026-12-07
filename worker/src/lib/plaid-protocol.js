@@ -320,6 +320,11 @@ function validateSyncTransaction(transaction) {
 export function normalisePlaidTransaction(transaction) {
   validateSyncTransaction(transaction);
   const providerTransactionId = requiredText(transaction?.transaction_id, "transaction.transaction_id");
+  const categoryPrimary = optionalText(transaction.personal_finance_category?.primary);
+  const categoryDetailed = optionalText(transaction.personal_finance_category?.detailed);
+  const counterparties = (Array.isArray(transaction.counterparties) ? transaction.counterparties : [])
+    .filter(party => typeof party?.name === "string" && party.name.trim() && typeof party.type === "string")
+    .map(party => ({ name: party.name, type: party.type, entity_id: optionalText(party.entity_id) }));
   return {
     providerTransactionId,
     pendingTransactionId: optionalText(transaction?.pending_transaction_id),
@@ -332,8 +337,15 @@ export function normalisePlaidTransaction(transaction) {
     pending: transaction?.pending === true,
     name: requiredText(transaction?.merchant_name || transaction?.name, "transaction.name"),
     merchantName: optionalText(transaction?.merchant_name),
-    categoryPrimary: optionalText(transaction?.personal_finance_category?.primary),
-    categoryDetailed: optionalText(transaction?.personal_finance_category?.detailed),
+    categoryPrimary,
+    categoryDetailed,
+    plaidDetails: {
+      original_description: typeof transaction.original_description === "string" ? transaction.original_description : null,
+      payment_channel: optionalText(transaction.payment_channel),
+      counterparties,
+      category_primary: categoryPrimary,
+      category_detailed: categoryDetailed,
+    },
     provenance: {
       provider: PLAID_PROFILE.provider,
       endpoint: "/transactions/sync",

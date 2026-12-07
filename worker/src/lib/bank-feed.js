@@ -42,6 +42,7 @@
  */
 
 import { jsonResponse, privateNoStore, validateAdminKey } from "./core.js";
+import { isD1Busy, d1BusyResponse } from "./d1-busy.js";
 import { FAVICON } from "./app-page.js";
 import { OWNER_PAGE_CSS } from "./owner-page-style.js";
 import { acceptsOwnerHtml, ownerMessageResponse } from "./owner-message-response.js";
@@ -1243,10 +1244,10 @@ export function classifyItemError(code) {
  * Returns a progress report rather than a checkmark, because the operator has
  * to be able to tell the client where the load has got to.
  */
-export async function runFeedSlice(env, { maxItems = 3, maxPages = MAX_PAGES_PER_SLICE, fetchImpl = fetch, now = null, daily = false } = {}) {
+export async function runFeedSlice(env, { maxItems = 3, maxPages = MAX_PAGES_PER_SLICE, fetchImpl = fetch, now = null, daily = false, actor = null } = {}) {
   if (bankFeedConfig(env).provider === "plaid") {
     const { runPlaidFeedSlice } = await import("./plaid-bank-feed.js");
-    return runPlaidFeedSlice(env, { maxItems, fetchImpl, now, daily });
+    return runPlaidFeedSlice(env, { maxItems, fetchImpl, now, daily, actor });
   }
   if (bankFeedConfig(env).provider === "simplefin") {
     const { runSimpleFinMaintenance } = await import("./simplefin-bank-feed.js");
@@ -2291,7 +2292,7 @@ function bankRowOutcome(bank, now) {
   if (bank.status === "connected" && health.state === "healthy" && Number.isFinite(successAge) && successAge >= 0 && successAge <= 48 * 60 * 60 * 1000 &&
       !health.overdue && !health.pending_overdue && !health.needs_sign_in && !health.needs_reconnect &&
       !bank.replacement_ref && bank.access_reference_state !== "unreadable" && !code) return {
-    kind: "current", line: "● Current · Last checked " + health.last_successful_sync_at,
+    kind: health.tie_out_reason ? "problem" : "current", line: (health.tie_out_reason ? "✕ Bank balance needs attention · Last checked " : "● Current · Last checked ") + health.last_successful_sync_at + (health.tie_out_text ? " · " + health.tie_out_text : ""),
   };
   return { kind: "problem", line: "✕ Problem · " + (bank.status_line || health.status_line || "This connection needs attention.") };
 }
@@ -2368,6 +2369,21 @@ async function loadConnections() {
     for (const connection of data.connections) {
       const row = make("div", null, "connection-row");
       row.append(make("h3", connection.institution_label || "Saved bank connection"));
+      if (connection.health?.cloud_sync_line) row.append(make("p", connection.health.cloud_sync_line, "note"));
+      if (connection.refresh_status_line) {
+        row.append(make("p", connection.refresh_status_line, "note"));
+        const ownership = make("button", connection.refresh_owner === "cloud" ? "Use my computer for bank refresh" : "Refresh banks in my cloud");
+        ownership.type = "button";
+        ownership.addEventListener("click", async () => {
+          ownership.disabled = true;
+          try {
+            await post("/api/bank-feed/refresh-owner", {item_ref:connection.item_ref,mode:connection.refresh_owner === "cloud" ? "laptop" : "cloud"});
+            await loadConnections();
+          } catch (error) { say(error.message || "The refresh switch could not be verified. Try again shortly.", true); }
+          finally { ownership.disabled = false; }
+        });
+        row.append(ownership);
+      }
       const outcome = bankRowOutcome(connection, Date.now());
       row.append(make("p", outcome.line, outcome.kind === "problem" ? "err" : "note"));
       if (connection.health?.needs_reconnect || connection.replacement_ref) {
@@ -2907,6 +2923,23 @@ export async function handleBankFeed(env, request, url, path, ctx) {
       return ownerJson(reassigned.body, reassigned.status);
     }
 
+    if (path === "/api/bank-feed/refresh-owner" && request.method === "POST") {
+      const access = await ownerAccess();
+      if (!access.authorised) return ownerRefusal(access);
+      if (env.BANK_FEED_PROVIDER !== "plaid") return ownerJson({code:"unavailable"},400);
+      if (env.VECTOR_DRAIN_MODE === "paused-for-upgrade") return ownerJson({code:"paused"},409);
+      const body = await readJson(request);
+      if (!body || Object.keys(body).some(k=>!["item_ref","mode"].includes(k)) ||
+          typeof body.item_ref !== "string" || !body.item_ref || body.item_ref.length>256 ||
+          !["cloud","laptop"].includes(body.mode)) return ownerJson({code:"invalid"},400);
+      const {tenantId} = tenantReference(env);
+      const {setPlaidRefreshOwner} = await import('./plaid-refresh.js');
+      if (!await setPlaidRefreshOwner(env,{tenantId,itemRef:body.item_ref,mode:body.mode})) {
+        return ownerJson({code:"busy",detail:"A bank refresh or recovery is still running. Try the switch again after it finishes."},409);
+      }
+      return ownerJson({code:"verified",refresh_owner:body.mode});
+    }
+
     if (path === "/api/bank-feed/sync" && request.method === "POST") {
       if (!operatorAuthorised()) return jsonResponse({ error: "unauthorized" }, 401);
       const body = await readJson(request);
@@ -2919,6 +2952,7 @@ export async function handleBankFeed(env, request, url, path, ctx) {
       }
       return jsonResponse(await runFeedSlice(env, {
         daily: body.daily === true,
+        actor: body.daily === true && env.BANK_FEED_PROVIDER === "plaid" ? "laptop" : null,
         fetchImpl: ctx?.bankFeedFetchImpl || fetch,
         now: ctx?.bankFeedNow || null,
         maxItems: Math.min(Number(body.max_items) || 3, 10),
@@ -3016,6 +3050,10 @@ export async function handleBankFeed(env, request, url, path, ctx) {
         ...(error.status === 503 ? { unavailable: true } : {}),
       }, error.status));
     }
+    // Only repeatable status reads receive retry guidance. Preserve uncertain
+    // one-time handoffs and every mutating route's existing recovery contract.
+    if (request.method === "GET" && ["/api/bank-feed/status", "/api/bank-feed/custody"].includes(path) &&
+        error?.outcome_unknown !== true && isD1Busy(error)) return d1BusyResponse();
     const outcomeUnknown = error?.outcome_unknown === true;
     const reason = bankFeedRefusalReason(error);
     let environment = null;

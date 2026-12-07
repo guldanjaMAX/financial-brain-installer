@@ -21,6 +21,7 @@
  * statement refused, so this route behaves exactly as 0.4.22 through 0.4.28 rc4
  * do on an old schema; every other read is the real code.
  */
+import "./helpers/credential-helper-guard.cjs";
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
 import { mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -709,6 +710,8 @@ test("brain update on a stuck Brain defers its first read to the pre-pause gate 
   host.deployment.build = BUILDS.beforeFix;
   host.deployment.mode = "paused-for-upgrade";
   const events = [];
+  let googleStatusReads = 0;
+  let googleCredentialReads = 0;
   const { options: upgrade } = upgradeOptions(host, { uploadedBuild: BUILDS.fixed, readUpdateBacklog });
   upgrade.cmdDeploy = async (_path, deployOptions = {}) => {
     events.push(deployOptions.pauseVectorDrainForUpgrade === true ? "paused deployment" : "active deployment");
@@ -717,7 +720,16 @@ test("brain update on a stuck Brain defers its first read to the pre-pause gate 
   try {
     const { output } = await silently(() => cmdUpdate(manifestPath, {
       discoverInstalledManifest: () => ({ path: manifestPath, source: "remembered" }),
-      dailyRefreshOptions: isolatedUpdateSchedulerOptions(dirname(manifestPath)),
+      dailyRefreshOptions: isolatedUpdateSchedulerOptions(dirname(manifestPath), {
+        googleTokenStorageStatus: () => {
+          googleStatusReads++;
+          return { exists: false, backend: "file", description: "fixture Google store" };
+        },
+        inspectGoogleCredential: () => {
+          googleCredentialReads++;
+          throw new Error("update planning must only inspect the injected Google metadata");
+        },
+      }),
       readUpdateBacklog: async (...args) => {
         events.push("initial backlog read");
         return readUpdateBacklog(...args);
@@ -732,6 +744,8 @@ test("brain update on a stuck Brain defers its first read to the pre-pause gate 
     })).catch((error) => ({ output: error.output, error }));
     assert.deepEqual(events, ["initial backlog read", "profile adoption", "verification", "paused deployment"],
       output.join("\n"));
+    assert.equal(googleStatusReads, 1, "the real update planner reached the injected Google storage-status decision");
+    assert.equal(googleCredentialReads, 0, "the metadata-only plan never opened a credential record");
     assert.ok(output.some((line) => line.includes(
       "This Brain is still paused by an earlier update whose Worker cannot read this Brain's older database layout",
     )), output.join("\n"));

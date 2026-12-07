@@ -68,9 +68,10 @@ export function fixture({ approve = true, answerMs = 7000, verifierMs = 4000,
               return clock.operation('keyword', 1200, { results: rows }, keywordFails);
             }
             if (/FROM chunks c JOIN documents/.test(sql)) {
-              const selected = /AS total_chunks/.test(sql)
-                ? rows.map(row => ({...row,total_chunks:rows.length})) : rows;
-              return clock.operation('hydration', 100, { results: selected });
+              if (/AS total_chunks/.test(sql)) {
+                return clock.operation('screening', 100, { results: rows.map(row => ({ ...row, total_chunks: rows.length })) });
+              }
+              return clock.operation('hydration', 100, { results: rows });
             }
             return { results: [] };
           },

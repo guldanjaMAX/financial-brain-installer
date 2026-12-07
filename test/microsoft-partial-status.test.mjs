@@ -127,7 +127,7 @@ async function scenario(t, { accepted = 0, withheld = true, failure = null, know
     log: line => logs.push(String(line)),
   });
   const runLogEnd = logs.length;
-  const inventory = await cmdSources(manifestPath, { resolveAdminKey: () => readFileSync(keyPath, "utf8"),
+  const inventory = await cmdSources(manifestPath, { flags: { diagnostics: true }, resolveAdminKey: () => readFileSync(keyPath, "utf8"),
     fetchImpl: (_url, init) => { calls.sources++; return call(new Request(`${ORIGIN}/api/admin/brain/sources`, init)); } });
   const sourcesLogEnd = logs.length;
   const daily = await cmdDaily(["status", manifestPath], { platform: "darwin", schedulerOptions: { platform: "darwin", home: root },
@@ -172,9 +172,10 @@ for (const accepted of [0, 1]) {
     assert.equal(f.owner.coverage.live_updates.state, "current");
     assert.equal(f.owner.coverage.history.state, "needs_attention", "set-aside coverage is still incomplete");
     for (const surface of f.surfaces) {
-      assert.match(surface, /ran 2026-11-04T12:00:00.000Z; 41 items set aside/);
+      assert.match(surface, /41 items set aside/);
       assert.match(surface, /39 incomplete calendar items queued for retry; 2 items held/);
     }
+    assert.equal(f.owner.owner_status.tier, "needs_you", "41 omissions exceed the presentation cutoff; raw freshness stays current");
     assert.doesNotMatch(f.logs, /BROKEN|INGEST_FAILED/);
   });
 }
@@ -192,7 +193,7 @@ for (const failure of ["delivery", "calendar"]) {
     assert.match(f.health.reason, /did not finish/);
     assert.equal(f.health.days_since_ingest, 39);
     assert.equal(f.row.receipt.last_ingest_receipt_at, BEFORE);
-    assert.match(f.logs, /broken/);
+    assert.match(f.logs, /Needs you:/);
   });
 }
 
@@ -213,7 +214,9 @@ test("Microsoft run with no set-aside items prints plain ran time", async t => {
   assert.equal(f.calls.saves, 1);
   assert.equal(f.result.status, "complete");
   assert.equal(f.health.state, "ok");
-  for (const surface of f.surfaces) assert.match(surface, /ran 2026-11-04T12:00:00.000Z/);
+  assert.equal(f.row.receipt.last_check_at, NOW, "the exact completed check time remains available in the receipt");
+  assert.equal(f.owner.owner_status.tier, "ok");
+  for (const [index, surface] of f.surfaces.entries()) assert.match(surface, index === 0 || index === 2 ? /up to date/ : /ran 2026-11-04T12:00:00.000Z/);
   assert.doesNotMatch(f.logs, /items set aside/);
 });
 
@@ -242,7 +245,10 @@ for (const labels of [["env_assignment"], ["private_key_header"], ["env_assignme
       } else {
         assert.equal(f.daily.sources[0].current_state, "checked");
         assert.equal(f.calls.saves, 1);
-        assert.match(dailyText, /ran 2026-11-04T12:00:00.000Z;/);
+        assert.equal(f.row.receipt.last_check_at, NOW);
+        assert.equal(f.row.storage.readable_documents, 0, "this synthetic writer has no readable stored control record");
+        assert.equal(f.owner.owner_status.tier, "needs_you");
+        assert.match(dailyText, /Needs you: Microsoft 365.*missing readable records/);
       }
     });
   }
@@ -273,7 +279,8 @@ for (const kind of ["microsoft", "slack", "notion", "dropbox", "hubspot", "quick
         readSourceInventory: async () => { reads++; return inventory; }, log: line => lines.push(line) });
       assert.equal(reads, 1, "the injected inventory reached real daily status");
       assert.equal(result.sources[0].docs_withheld, run.docs_withheld);
-      return lines.find(line => line.startsWith(`${kind} |`));
+      if (run.docs_withheld === 0) assert.equal(result.sources[0].last_withheld_count, 9, "past omissions stay in the diagnostic receipt");
+      return lines.find(line => line.startsWith("Needs you:"));
     };
     for (const outcome of ["failed", "refused", "empty", "missing_history", "in_progress", "partial", "completed"]) {
       for (const withheld_reasons of reasons) {
@@ -281,14 +288,15 @@ for (const kind of ["microsoft", "slack", "notion", "dropbox", "hubspot", "quick
           started_at: NOW, finished_at: NOW, walk_complete: false, provider_check_complete: false,
           metrics_version: 1, files_seen: 3, docs_added: 0, docs_updated: 0, docs_unchanged: 0 };
         const line = await render(run, { status: "error", state: "broken" });
-        assert.match(line, /\| broken \|/);
+        assert.match(line, /Needs you:/);
         const grouped = withheld_reasons?.credential_detected === 2 || withheld_reasons?.calendar_event_incomplete === 1;
-        assert.match(line, grouped ? /2 items set aside/ : /2 item\(s\) withheld by design/);
+        assert.match(line, /2 items set aside/);
+        assert.match(line, grouped ? /safety check|incomplete calendar/ : /reasons could not be confirmed/);
         assert.doesNotMatch(line, /\bran |future_policy|9 item/);
         // The zero-count green control differs only in the measured field.
         const zero = await render({ ...run, docs_withheld: 0 }, { status: "error", state: "broken" });
         assert.doesNotMatch(zero, /items set aside|2 item\(s\) withheld/);
-        assert.match(zero, /last withholding: 9 item\(s\)/);
+        assert.doesNotMatch(zero, /last withholding: 9 item\(s\)/, "past item detail is available on request, not the current owner sentence");
       }
     }
     const positive = { outcome: "partial", docs_withheld: 2, docs_refused: 2, docs_failed: 1,

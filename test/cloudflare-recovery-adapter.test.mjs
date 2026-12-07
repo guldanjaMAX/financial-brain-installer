@@ -1,3 +1,4 @@
+import { CURRENT_VERSION } from './helpers/package-version.mjs';
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -424,7 +425,7 @@ const wrapperPath = join(sandbox, "wrangler-owner-wrapper");
 const goldenPath = join(sandbox, "brain.golden.json");
 const fieldPreparationDirectory = join(sandbox, "private-v048-field-preparation");
 const fieldReceiptPath = join(fieldPreparationDirectory, "field-prepare-receipt.json");
-const fieldPackagePath = join(fieldPreparationDirectory, "brain-installer-0.4.39.tgz");
+const fieldPackagePath = join(fieldPreparationDirectory, `brain-installer-${CURRENT_VERSION}.tgz`);
 const fieldSourcePreflightReceiptPath = join(
   fieldPreparationDirectory,
   DISPOSABLE_RECOVERY_SOURCE_PREFLIGHT_RECEIPT_NAME,
@@ -537,7 +538,7 @@ const syntheticFieldSourceManifest = {
   ...structuredClone(sourceManifest),
   client: { slug: "v048-field-proof", display_name: "Synthetic Field Gate v0.4.8" },
   brain: {
-    version: "0.4.39",
+    version: CURRENT_VERSION,
     worker_name: syntheticFieldSourceResource,
     domain: `${syntheticFieldSourceResource}.fixture.workers.dev`,
   },
@@ -612,7 +613,7 @@ function npmPackageFixture(destination) {
   assert.equal(packed.status, 0, "focused recovery test must build its exact local npm package");
   const metadata = JSON.parse(packed.stdout);
   assert.equal(metadata.length, 1);
-  assert.equal(metadata[0].filename, "brain-installer-0.4.39.tgz");
+  assert.equal(metadata[0].filename, `brain-installer-${CURRENT_VERSION}.tgz`);
   assert.equal(metadata[0].entryCount, metadata[0].files.length);
   return Object.freeze({
     bytes: readFileSync(join(destination, metadata[0].filename)),
@@ -769,13 +770,13 @@ function fullFieldPreparationReceipt(candidateSha, packageBytes, packageFileCoun
       head_sha: candidateSha,
       tree_sha: "b".repeat(40),
       package_name: "brain-installer",
-      package_version: "0.4.39",
+      package_version: CURRENT_VERSION,
       package_alignment: {
         aligned: true,
         package_lock_name: "brain-installer",
-        package_lock_version: "0.4.39",
+        package_lock_version: CURRENT_VERSION,
         package_lock_root_name: "brain-installer",
-        package_lock_root_version: "0.4.39",
+        package_lock_root_version: CURRENT_VERSION,
       },
       package_json_sha256: hash(readFileSync(join(process.cwd(), "package.json"))),
       package_lock_sha256: hash(readFileSync(join(process.cwd(), "package-lock.json"))),
@@ -786,7 +787,7 @@ function fullFieldPreparationReceipt(candidateSha, packageBytes, packageFileCoun
       end_clean: true,
     },
     package: {
-      filename: "brain-installer-0.4.39.tgz",
+      filename: `brain-installer-${CURRENT_VERSION}.tgz`,
       bytes: packageBytes.length,
       sha256: hash(packageBytes),
       identity_scheme: UPDATE_RUNTIME_IDENTITY_SCHEME,
@@ -1469,7 +1470,7 @@ function fullDisposableSeedReceipt(binding, {
       independently_verified_empty: true,
     },
     d1: {
-      worker_version: "0.4.39",
+      worker_version: CURRENT_VERSION,
       documents: DISPOSABLE_RECOVERY_SEED_DOCUMENTS,
       chunks,
       fts: chunks,
@@ -5261,7 +5262,7 @@ try {
   );
   const mismatchedRuntimePackagePath = join(
     mismatchedRuntimeDirectory,
-    "brain-installer-0.4.39.tgz",
+    `brain-installer-${CURRENT_VERSION}.tgz`,
   );
   mkdirSync(mismatchedRuntimeDirectory, { mode: 0o700 });
   if (process.platform !== "win32") chmodSync(mismatchedRuntimeDirectory, 0o700);
@@ -5305,7 +5306,7 @@ try {
   );
   const omittedRuntimePackagePath = join(
     omittedRuntimeDirectory,
-    "brain-installer-0.4.39.tgz",
+    `brain-installer-${CURRENT_VERSION}.tgz`,
   );
   mkdirSync(omittedRuntimeDirectory, { mode: 0o700 });
   if (process.platform !== "win32") chmodSync(omittedRuntimeDirectory, 0o700);
@@ -5376,7 +5377,7 @@ try {
   // field-preparation receipt. A copied approval cannot authorize a later run.
   const replayReceiptDirectory = join(sandbox, "private-v048-field-preparation-replay");
   const replayReceiptPath = join(replayReceiptDirectory, "field-prepare-receipt.json");
-  const replayPackagePath = join(replayReceiptDirectory, "brain-installer-0.4.39.tgz");
+  const replayPackagePath = join(replayReceiptDirectory, `brain-installer-${CURRENT_VERSION}.tgz`);
   const replaySourcePreflightReceiptPath = join(
     replayReceiptDirectory,
     DISPOSABLE_RECOVERY_SOURCE_PREFLIGHT_RECEIPT_NAME,
@@ -6853,6 +6854,19 @@ try {
   const stagedSnapshot = stageSealedExecutionSnapshot(artifactDirectory);
   try {
     assert.equal(assertSealedExecutionSnapshotUnchanged(stagedSnapshot), true);
+    const stagedBaselinePath = join(stagedSnapshot.path, "operations", "check-baseline.json");
+    const baseline = readFileSync(new URL("../operations/check-baseline.json", import.meta.url));
+    assert.deepEqual(readFileSync(stagedBaselinePath), baseline);
+    assert.equal(
+      stagedSnapshot.filePins.find(({ path }) => path === stagedBaselinePath)?.hash,
+      createHash("sha256").update(baseline).digest("hex"),
+    );
+    const stagedPolicyUrl = pathToFileURL(join(stagedSnapshot.path, "operations", "check-policy.mjs"));
+    const policyChild = spawnSync(process.execPath, [
+      "--input-type=module", "-e", `await import(${JSON.stringify(stagedPolicyUrl.href)});`,
+    ], { encoding: "utf8", windowsHide: true });
+    assert.ifError(policyChild.error);
+    assert.equal(policyChild.status, 0, policyChild.stderr);
     const stagedAdapterPath = join(
       stagedSnapshot.path,
       "operations",

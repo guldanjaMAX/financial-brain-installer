@@ -1,6 +1,7 @@
 import { moneyMinorText } from './money-format.js';
 import { MONEY_TABLE_COLUMNS } from './money-query-columns.js';
 import { applyAccountKindReview, accountKindReviewSql } from './fin-account-kinds.js';
+import { moneyLedgerScopeSql } from './money-feed-assignment.js';
 
 const CSV = new Set(['csv_paired_debit_and_credit_columns','csv_signed_amount_with_type_column',
   'csv_signed_amount_verified_against_running_balance']);
@@ -117,15 +118,19 @@ const txnFields='tenant_id account_slug statement_uid posted_on amount_minor dir
 // figures below High at the caller, never to a refusal or an invented zero.
 // Bound ledger visits before filtering: a sparse statement in a large feed
 // must not scan the entire history before the fallback can retain its figure.
-export async function readBalanceRecomputeSnapshot(read, minorUnitEvidenceSql = '') {
+export async function readBalanceRecomputeSnapshot(read, minorUnitEvidenceSql = '', environment = 'production') {
   // Nest the optional receipt inside the transaction arm to keep D1's
   // five-term compound limit at the outer level.
-  const records=await read(`WITH mq_rb AS MATERIALIZED (SELECT * FROM main.fin_balance_snapshots LIMIT 10001),
-    mq_rs AS MATERIALIZED (SELECT * FROM main.fin_statements LIMIT 10001),
-    mq_rc AS MATERIALIZED (SELECT * FROM main.fin_account_coverage WHERE superseded_by_id IS NULL LIMIT 1001),
-    mq_ra AS MATERIALIZED (SELECT a.*,${accountKindReviewSql('a')} AS account_kind_review_json FROM main.fin_accounts a LIMIT 1001),
+  const records=await read(`WITH mq_rb AS MATERIALIZED (SELECT b.* FROM main.fin_balance_snapshots b
+      WHERE ${moneyLedgerScopeSql('fin_balance_snapshots', 'b', environment)} LIMIT 10001),
+    mq_rs AS MATERIALIZED (SELECT s.* FROM main.fin_statements s
+      WHERE ${moneyLedgerScopeSql('fin_statements', 's', environment)} LIMIT 10001),
+    mq_rc AS MATERIALIZED (SELECT c.* FROM main.fin_account_coverage c WHERE c.superseded_by_id IS NULL
+      AND ${moneyLedgerScopeSql('fin_account_coverage', 'c', environment)} LIMIT 1001),
+    mq_ra AS MATERIALIZED (SELECT a.*,${accountKindReviewSql('a')} AS account_kind_review_json FROM main.fin_accounts a
+      WHERE ${moneyLedgerScopeSql('fin_accounts', 'a', environment)} LIMIT 1001),
     mq_rt AS MATERIALIZED (SELECT * FROM
-      (SELECT * FROM main.fin_transactions LIMIT 10001) t
+      (SELECT t.* FROM main.fin_transactions t WHERE ${moneyLedgerScopeSql('fin_transactions', 't', environment)} LIMIT 10001) t
       WHERE EXISTS (SELECT 1 FROM mq_rb b WHERE b.provenance='extracted' AND b.provider_position_minor IS NULL))
     SELECT 'balances' AS kind,${objectSql('b',fields.fin_balance_snapshots)} AS value FROM mq_rb b
     UNION ALL SELECT 'statements',${objectSql('s',fields.fin_statements)} FROM mq_rs s

@@ -1,4 +1,6 @@
 import { vendorAliasesFor } from "./vendor-aliases.js";
+import { bankTransferMemo, directedTransferEndpoints, hasPlaidOutsideParty, isUnqualifiedWire, normalizeTransferMemo, plaidTransferPairEvidence,
+  possiblePlaidOwnCredit, transferCounterparty, transferGroupMemo } from './transfer-group-label.js';
 
 // All analysis is ephemeral over the deduplicated, bounded reader snapshot.
 // Neither a transfer hint nor a detected cadence changes stored owner truth.
@@ -41,7 +43,9 @@ export function refundCreditMembership(rows, pairs, accounts) {
 }
 export function senderFor(row) {
   if (row.payee) return normalizeMerchantText(row.payee);
-  const text = normalizeMerchantText(row.description);
+  const counterparty = transferCounterparty(row);
+  if (counterparty) return normalizeMerchantText(counterparty);
+  const text = normalizeMerchantText(normalizeTransferMemo(bankTransferMemo(row)));
   const directed = text.match(/\b(?:from|by) (.+)/);
   // A subject after "for" is never the sender, even without an explicit
   // payee. Preserve the opening-sender form used by plain bank descriptions.
@@ -50,9 +54,13 @@ export function senderFor(row) {
 }
 // Description-only identity can support a positive conditional figure, never
 // payer absence or zero income. Every payer selector shares this basis.
-export const payerAttributionBasis = row => row.payee ? 'structured'
+export const payerAttributionBasis = row => row.payee || transferCounterparty(row) ? 'structured'
   : row.amount_minor > 0 ? 'description_assumption' : 'unconfirmed';
 export const merchantFor = row => row.direction === "inflow" ? senderFor(row) : normalizeMerchantText(row.payee || row.description);
+export function merchantGroupFor(row) {
+  const memo = transferGroupMemo(row);
+  return memo ? merchantFor({ ...row, description: memo, payee: row.payee ? memo : null }) : merchantFor(row);
+}
 const containsTokens = (haystack, needle) => Boolean(needle) && ` ${haystack} `.includes(` ${needle} `);
 // An explicit payee controls attribution. A memo about another merchant cannot
 // turn a payment to this payee into that merchant's income or spend.
@@ -62,7 +70,7 @@ export function merchantMatchBasis(row, query) {
   // A structured merchant/payee can prove exact identity after normalization.
   // Existing inflow sender parsing remains only an attributed, incomplete
   // subtotal in ledger-answer. Outflow description text is never exact.
-  if ((row.payee || row.direction === "inflow" && payerAttributionBasis(row) === "description_assumption") && merchant === wanted) return "exact";
+  if ((row.payee || row.direction === "inflow" && payerAttributionBasis(row) !== "unconfirmed") && merchant === wanted) return "exact";
   return containsTokens(merchant, wanted) ? "possible" : "none";
 }
 export const matchesMerchant = (row, query) => merchantMatchBasis(row, query) === "exact";
@@ -148,7 +156,9 @@ export function sumMinor(rows, get = row => row.amount_minor) {
 }
 const dayNumber = day => Date.parse(`${day}T00:00:00Z`) / 86400000;
 export function isTransferCandidate(row) {
+  if (hasPlaidOutsideParty(row)) return false;
   return /^TRANSFER_(?:IN|OUT)(?:_|$)/i.test(row.category || "") ||
+    Boolean(directedTransferEndpoints(bankTransferMemo(row))) ||
     /\btransfer (?:to|from)\b/.test(normalizeLedgerText(row.description));
 }
 function conflictsWithAccountKind(row, account) {
@@ -164,7 +174,7 @@ function conflictsWithAccountKind(row, account) {
   return false;
 }
 function namesOwnedAccount(row, account, accounts) {
-  const text = `${row.description || ""} ${row.payee || ""}`;
+  const text = `${normalizeTransferMemo(bankTransferMemo(row))} ${normalizeTransferMemo(row.payee)}`;
   for (const member of account?.members || []) {
     const label = normalizeLedgerText(member.label);
     if (label && containsTokens(normalizeLedgerText(text), label) &&
@@ -217,14 +227,13 @@ const hasExplicitExpenseCategory = row =>
   /\b(?:fees?|interest|purchases?|merchandise|services?|food|drink|entertainment|home improvement|medical|personal care|government|transportation|travel|rent|utilities)\b/.test(normalizeLedgerText(row.category));
 
 export function transferEndpoints(description, { loanAdvance = false } = {}) {
+  const endpoints = directedTransferEndpoints(description);
+  if (endpoints) return endpoints;
   const text = normalizeLedgerText(description);
   const channel = "(?:(?:online|automatic|mobile|internet) )?";
-  const transfer = `${channel}transfer`;
-  const bilateral = text.match(new RegExp(`^${transfer} from (.+?) to (.+)$`));
-  if (bilateral) return { form: "bilateral", source: bilateral[1], destination: bilateral[2] };
   const verb = loanAdvance
-    ? `(?:${transfer}|(?:loan |credit )?(?:advance|disbursement|proceeds))`
-    : `(?:${transfer}|${channel}(?:loan )?payment)`;
+    ? "(?:loan |credit )?(?:advance|disbursement|proceeds)"
+    : `${channel}(?:loan )?payment`;
   const unary = text.match(new RegExp(`^(${verb}) (to|from) (.+)$`));
   return unary ? { form: "unary", verb: unary[1], direction: unary[2], locator: unary[3] } : null;
 }
@@ -246,7 +255,7 @@ export const isOwnedMovementChannel = (payee, { liabilityOnly = false, cardOnly 
 // Reuse the whole bounded locator grammar, including kind syntax, to distinguish
 // a recorded uncertain account from outside payees or malformed endpoint text.
 export function uncertainOwnedMovementEndpoint(row, uncertainAccounts) {
-  const endpoint = transferEndpoints(row.description);
+  const endpoint = transferEndpoints(bankTransferMemo(row));
   if (endpoint?.form !== 'unary' || endpoint.direction !== (row.direction === 'outflow' ? 'to' : 'from')) return false;
   return uncertainAccounts.some(account => {
     if (account.account_slug === row.effective_account_slug) return false;
@@ -258,7 +267,7 @@ const payeeSupportsOwnedCounterparty = (payee, account, accounts) => {
   const text = normalizeLedgerText(payee);
   // Some feeds repeat the directed movement memo as the payee. Resolve its
   // whole endpoint, never a substring or an outside party's account mention.
-  const endpoint = transferEndpoints(text);
+  const endpoint = transferEndpoints(payee);
   return !text || isOwnedMovementChannel(text) || resolvesExactAccount(text, account, accounts) ||
     endpoint?.form === 'unary' && resolvesExactAccount(endpoint.locator, account, accounts);
 };
@@ -267,7 +276,7 @@ const payeeSupportsOwnedCounterparty = (payee, account, accounts) => {
 // Feed labels and fully resolved owned endpoints do not assert an outside party.
 export function hasIndependentOutsidePayee(row, accounts) {
   const payee = normalizeLedgerText(row.payee);
-  return Boolean(payee && payee !== normalizeLedgerText(row.description) && !isOwnedMovementChannel(payee) &&
+  return Boolean(hasPlaidOutsideParty(row) || payee && payee !== normalizeLedgerText(row.description) && !isOwnedMovementChannel(payee) &&
     ![...accounts.values()].some(account => payeeSupportsOwnedCounterparty(payee, account, accounts)));
 }
 
@@ -275,7 +284,7 @@ function ownedLiabilityPaymentAccount(row, accounts) {
   if (row.direction !== "outflow" || row.amount_minor <= 0 || hasExplicitExpenseCategory(row)) return null;
   const source = accounts.get(row.effective_account_slug);
   if (!["checking", "savings"].includes(source?.account_kind)) return null;
-  const endpoint = transferEndpoints(row.description);
+  const endpoint = transferEndpoints(bankTransferMemo(row));
   if (endpoint?.form !== "unary" || endpoint.direction !== "to") return null;
   const liabilities = [...accounts.values()].filter(account =>
     ["card", "loan", "line_of_credit"].includes(account.account_kind) &&
@@ -373,7 +382,8 @@ function ownMovementDestination(text) {
 // The same closed movement grammar read on any posting's own text: the role
 // it names (an owner contribution or draw, a transfer to an own account), or
 // null. It never resolves or proves an endpoint.
-export const ownMovementRole = row => ownMovementDestination(normalizeLedgerText(row.description))?.role || null;
+export const ownMovementRole = row => hasPlaidOutsideParty(row) ? null
+  : ownMovementDestination(normalizeLedgerText(normalizeTransferMemo(bankTransferMemo(row))))?.role || null;
 
 // An owner-confirmed category that is not itself a movement code is the
 // owner's expense classification. It vetoes the own-movement exclusion.
@@ -564,20 +574,23 @@ export function isDirectedOwnedTransfer(pair, accounts, { loanAdvance = false } 
       pair.out.direction !== "outflow" || pair.in.direction !== "inflow" ||
       pair.out.amount_minor <= 0 || pair.out.amount_minor !== pair.in.amount_minor ||
       pair.out.currency !== pair.in.currency) return false;
+  if (!loanAdvance && ![pair.out, pair.in].some(hasExplicitExpenseCategory) &&
+      plaidTransferPairEvidence(pair, accounts, resolvesExactAccount) === 'plaid_transfer_endpoint') return true;
   const unconflicted = (row, other) => {
     const text = normalizeLedgerText(`${row.description || ""} ${row.payee || ""} ${row.category || ""}`);
     if (/\b(?:customer|client|invoice|refund|refunded|reversal|reversed|reimbursement|chargeback|income|revenue|sale|sales)\b/.test(text)) return false;
-    if (!payeeSupportsOwnedCounterparty(row.payee, other, accounts)) return false;
+    if (hasPlaidOutsideParty(row) || !payeeSupportsOwnedCounterparty(row.payee, other, accounts)) return false;
     return !conflictsWithAccountKind(row, other);
   };
   if (!unconflicted(pair.out, inAccount) || !unconflicted(pair.in, outAccount)) return false;
   const directed = (endpoints, direction, other) => endpoints?.form === "unary" &&
-    endpoints.direction === direction && resolvesExactAccount(endpoints.locator, other, accounts);
+    !isUnqualifiedWire(endpoints) && endpoints.direction === direction &&
+    resolvesExactAccount(endpoints.locator, other, accounts);
   const bilateral = endpoints => endpoints?.form === "bilateral" &&
     resolvesExactAccount(endpoints.source, outAccount, accounts) &&
     resolvesExactAccount(endpoints.destination, inAccount, accounts);
-  const outgoing = transferEndpoints(pair.out.description, { loanAdvance });
-  const incoming = transferEndpoints(pair.in.description, { loanAdvance });
+  const outgoing = transferEndpoints(bankTransferMemo(pair.out), { loanAdvance });
+  const incoming = transferEndpoints(bankTransferMemo(pair.in), { loanAdvance });
   // Validate each memo against its posting account and unique owned
   // counterparty. A complete bilateral memo and a compatible unary memo carry
   // the same directed evidence even when a provider formats the legs differently.
@@ -603,9 +616,11 @@ export function isLoanAdvance(pair, accounts) {
 // money reached that account. Income/spending readers exclude and disclose the
 // nomination; money out and net retain it until a reciprocal unique pair exists.
 export function possibleOwnedMovement(row, accounts) {
-  if (row.amount_minor <= 0) return null;
-  const endpoint = transferEndpoints(row.description) || transferEndpoints(row.description, { loanAdvance: true });
-  if (!endpoint) return null;
+  if (row.amount_minor <= 0 || hasPlaidOutsideParty(row)) return null;
+  const memo = bankTransferMemo(row);
+  const endpoint = transferEndpoints(memo) || transferEndpoints(memo, { loanAdvance: true });
+  if (!endpoint) return possiblePlaidOwnCredit(row, accounts.get(row.effective_account_slug), accounts, resolvesExactAccount)
+    ? { kind: 'own_account', destination: 'account' } : null;
   let locator;
   if (endpoint.form === 'unary') {
     if (endpoint.direction !== (row.direction === 'outflow' ? 'to' : 'from')) return null;
@@ -626,7 +641,8 @@ export function possibleOwnedMovement(row, accounts) {
   // provider also supplies a sender label. That label does not prove income.
   const own = /^(?:(?:my|our|your|own|unconnected|external|linked|another|other) )+(?:(?:own|unconnected) )*(?:account|acct)$/.test(locator) ||
     ownDestinationRole(locator) || ownMaskPattern.test(locator) || /^\d{1,4}(?: |$)/.test(locator);
-  return own ? { kind: 'own_account', destination: ownDestinationRole(locator) || 'account' } : null;
+  return own || possiblePlaidOwnCredit(row, accounts.get(row.effective_account_slug), accounts, resolvesExactAccount)
+    ? { kind: 'own_account', destination: ownDestinationRole(locator) || 'account' } : null;
 }
 
 // Both answer renderers share the same proof-versus-possibility decision.
@@ -705,7 +721,7 @@ export function pairOwnTransfers(rows, accounts = new Map(), { directedEvidence 
     const incoming = peers.get(out.id);
     // A deterministic tie-break would invent an ownership match in the
     // three-account case. Require mutual uniqueness, even for equal dates.
-    if (!incoming || peers.get(incoming.id)?.id !== out.id) continue;
+    if (!incoming || peers.get(incoming.id)?.id !== out.id || [out, incoming].some(hasPlaidOutsideParty)) continue;
     const outAccount = accounts.get(out.effective_account_slug), inAccount = accounts.get(incoming.effective_account_slug);
     if (conflictsWithAccountKind(out, inAccount) || conflictsWithAccountKind(incoming, outAccount)) continue;
     const outsidePayee = (row, other) => normalizeLedgerText(row.payee) &&
@@ -715,7 +731,9 @@ export function pairOwnTransfers(rows, accounts = new Map(), { directedEvidence 
     // The existing advisory/outflow path keeps its original admission rule.
     if (outsidePayee(out, inAccount) && outsidePayee(incoming, outAccount) &&
         !(directedEvidence && isDirectedOwnedTransfer({ out, in: incoming }, accounts))) continue;
-    const reason = namesOwnedAccount(out, inAccount, accounts) || namesOwnedAccount(incoming, outAccount, accounts);
+    const reason = namesOwnedAccount(out, inAccount, accounts) || namesOwnedAccount(incoming, outAccount, accounts) ||
+      (plaidTransferPairEvidence({ out, in: incoming }, accounts, resolvesExactAccount) && 'bank transfer details agree') ||
+      (isDirectedOwnedTransfer({ out, in: incoming }, accounts) && 'both bank memos name the accounts');
     if (!reason) continue;
     // Pairs never change stored rows. The answer may leave qualifying pairs
     // out of its lead figures, but always prints the unchanged gross figures.
@@ -729,7 +747,7 @@ export function detectRecurring(rows, to) {
   const groups = new Map();
   for (const row of rows) {
     if (row.direction !== "outflow" || row.amount_minor <= 0) continue;
-    const merchant = merchantFor(row);
+    const merchant = merchantGroupFor(row);
     if (!merchant) continue;
     if (!groups.has(merchant)) groups.set(merchant, []);
     groups.get(merchant).push(row);
@@ -762,7 +780,8 @@ export function detectRecurring(rows, to) {
 // charge list, and text-only account identity never proves an external payee.
 export function recurringReading(rows, to, accounts, provedRows = new Set(), possibleRows = new Set()) {
   const proved = row => provedRows.has(row.id) ||
-    /^(?:TRANSFER_(?:IN|OUT)(?:_|$)|LOAN_PAYMENTS(?:_|$))/i.test(row.category || '');
+    /^LOAN_PAYMENTS(?:_|$)/i.test(row.category || '') ||
+    row.source_provider !== 'plaid' && /^TRANSFER_(?:IN|OUT)(?:_|$)/i.test(row.category || '');
   const available = rows.filter(row => !proved(row));
   const unresolved = available.filter(row => possibleRows.has(row.id) || isOwnedMovement(row, accounts));
   const unresolvedIds = new Set(unresolved.map(row => row.id));

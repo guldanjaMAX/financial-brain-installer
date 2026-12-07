@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cmdUpdate } from "../brain.mjs";
-import { fixture, dailyFixture } from "./helpers/gmail-batch-fixture.mjs";
+import { fixture, dailyFixture, storeReadableGmail } from "./helpers/gmail-batch-fixture.mjs";
 import { ownerSourceRows } from "../operations/owner-checklist.mjs";
 import { listHistory, toEnvelope } from "../connectors/gmail.mjs";
 import { createProductFixture } from "../worker/test/product-contract-fixture.mjs";
@@ -49,6 +49,8 @@ test("saved unreadable retries settle with a healthy sibling and keep stored mai
         const response = await product.post("/api/admin/brain/source-receipt", receipt, { "X-Admin-Key": product.env.ADMIN_KEY });
         assert.equal(response.status, 200);
       }
+      if (f.stored.has("gmail:healthy")) storeReadableGmail(product, "healthy");
+      product.raw("UPDATE sources SET expected_refresh_seconds=86400 WHERE name='gmail'");
       current.now = Date.now();
     },
     async readFreshness() {
@@ -61,10 +63,10 @@ test("saved unreadable retries settle with a healthy sibling and keep stored mai
   assert.equal(daily.sources[0].gmail_unreadable_count, 3);
   const status = await freshnessReport(product.env, { now: current.now });
   assert.equal(status.sources[0].gmail_verified_run_id, f.receipts.at(-1).run_id);
-  assert.deepEqual(ownerSourceRows(status.sources), [
-    "3 Gmail message(s) could not be read and were skipped.",
-    "Gmail 1 set aside (message_oversize).",
-  ]);
+  const ownerCopy = ownerSourceRows(status.sources, { now: current.now });
+  assert.equal(status.sources[0].owner_status.tier, "ok");
+  assert.equal(ownerCopy.length, 1);
+  assert.match(ownerCopy[0], /OK.*3 emails.*latest set-aside check: 1 \(above the reading size limit\).*may overlap/);
   assert.equal(f.state().gmail_retry, undefined);
   assert.equal(f.state().gmail_entry_failures, undefined);
   assert.equal(f.receipts.at(-1).status, "ready");
@@ -550,6 +552,7 @@ test("schedule-off update reads real Gmail and reports the matching Worker recei
           const response = await product.post("/api/admin/brain/source-receipt", receipt, { "X-Admin-Key": product.env.ADMIN_KEY });
           assert.equal(response.status, 200);
         }
+        storeReadableGmail(product, "new-after-update");
         return run.result;
       } },
       log() {},
@@ -656,6 +659,7 @@ test("R2 review action survives each provider continuation outcome in daily CLI 
     assert.match(result.sources[0].reason, /--reset/);
     const line = logs.find(line => /1 Gmail message.*--reset/.test(line));
     assert.ok(line);
+    assert.match(line, /^Needs you:/);
     if (process.platform === "win32") assert.doesNotMatch(line, /\bbrain ingest <manifest>/);
   }));
 });

@@ -13,18 +13,20 @@ export const WINDOWS_DAILY_TOOLS_MISSING_EXIT = 24;
 
 const PACKAGE_IDENTITY = String.raw`
 $ErrorActionPreference = 'Stop'
-Add-Type -TypeDefinition @'
-using System;
-using System.Runtime.InteropServices;
-public static class FinancialBrainRuntimeContext {
-    [DllImport("kernel32.dll")]
-    public static extern int GetPackageFullName(IntPtr process, ref uint length, IntPtr name);
-}
-'@
+# Windows PowerShell's C# compiler can fail before reaching the API when
+# TEMP contains non-ASCII characters. Bind this signature in memory.
+$assembly = [AppDomain]::CurrentDomain.DefineDynamicAssembly(
+    [Reflection.AssemblyName]::new('FinancialBrainRuntimeContext'), [Reflection.Emit.AssemblyBuilderAccess]::Run)
+$type = $assembly.DefineDynamicModule('Native').DefineType('FinancialBrainRuntimeContext', 'Public')
+$method = $type.DefinePInvokeMethod('GetPackageFullName', 'kernel32.dll', 'Public, Static, PinvokeImpl',
+    [Reflection.CallingConventions]::Standard, [int], [type[]]@([IntPtr], [uint32].MakeByRefType(), [IntPtr]),
+    [Runtime.InteropServices.CallingConvention]::Winapi, [Runtime.InteropServices.CharSet]::Unicode)
+$method.SetImplementationFlags($method.GetMethodImplementationFlags() -bor [Reflection.MethodImplAttributes]::PreserveSig)
+$native = $type.CreateType()
 $node = [Diagnostics.Process]::GetProcessById(NODE_PID)
 try {
     [uint32]$length = 0
-    $code = [FinancialBrainRuntimeContext]::GetPackageFullName($node.Handle, [ref]$length, [IntPtr]::Zero)
+    $code = $native::GetPackageFullName($node.Handle, [ref]$length, [IntPtr]::Zero)
     if ($code -eq 15700) { exit 0 }
     exit 1
 } finally { $node.Dispose() }

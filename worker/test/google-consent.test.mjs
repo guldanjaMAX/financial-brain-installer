@@ -21,7 +21,7 @@ async function fixture(t) {
   db.exec(`INSERT INTO install_state (id,client_slug,product_version,installed_at) VALUES (1,'fixture','0.0.0-test','2026-01-01');
     INSERT INTO owner_passkeys (credential_id,public_key_jwk,alg,sign_count,nickname,created_at,grant_id,document_grant_id)
     VALUES ('fixture-owner','{}',-7,0,'Owner',1,NULL,NULL);`);
-  const calls = { sql: [], provider: [] };
+  const calls = { sql: [], provider: [], identity: [] };
   const statement = (sql, params = []) => ({
     bind: (...next) => statement(sql, next),
     first: async () => { calls.sql.push(sql); return db.prepare(sql).get(...params) ?? null; },
@@ -29,7 +29,10 @@ async function fixture(t) {
     run: async () => { calls.sql.push(sql); return { meta: { changes: Number(db.prepare(sql).run(...params).changes) } }; },
   });
   const env = {
-    STORAGE: 'd1', DB: { prepare: sql => statement(sql) }, VECTORIZE: {},
+    STORAGE: 'd1', DB: { prepare: sql => statement(sql), async batch(statements) {
+      db.exec('BEGIN');try { const results=[];for(const s of statements)results.push(await s.run());db.exec('COMMIT');return results; }
+      catch(error){db.exec('ROLLBACK');throw error;}
+    } }, VECTORIZE: {},
     ADMIN_KEY: 'fixture-admin', SESSION_SIGNING_KEY: 'fixture-session-signing-key-0123456789',
     GOOGLE_CLIENT_ID: 'fixture-web-client', GOOGLE_CLIENT_SECRET: 'fixture-client-secret',
     GOOGLE_TOKEN_SEAL_KEY: Buffer.alloc(32, 7).toString('base64'),
@@ -83,8 +86,10 @@ async function flow(f) {
 }
 function provider(t, f, { grant = {}, duringExchange } = {}) {
   t.mock.method(globalThis, 'fetch', async (url, options) => {
+    if(new URL(url).pathname==='/drive/v3/about'){f.calls.identity.push(String(url));return Response.json({user:{permissionId:'00000000000000000001'}});}
     f.calls.provider.push({ url: String(url), options });
     assert.equal(String(url), 'https://oauth2.googleapis.com/token');
+    assert.equal(options.redirect, 'manual');
     if (duringExchange) await duringExchange();
     return Response.json({ access_token: 'fixture-access-token', refresh_token: 'fixture-refresh-token',
       scope: SCOPES.join(' '), token_type: 'Bearer', expires_in: 3600, ...grant });
@@ -110,7 +115,7 @@ test('callback exchanges PKCE once and stores only sealed tokens; status never r
   cleanReturn(await f.call(consent.callback, { headers: { Cookie: consent.cookie } }));
   assert.equal(f.calls.provider.length, 1);
   const exchange = f.calls.provider[0];
-  assert.equal(exchange.options.redirect, 'error');
+  assert.equal(exchange.options.redirect, 'manual');
   assert.equal(exchange.options.method, 'POST');
   assert.ok(exchange.options.signal instanceof AbortSignal);
   const body = new URLSearchParams(exchange.options.body);
@@ -270,6 +275,24 @@ test('disconnect removes the sealed credential even if the Google client secret 
   assert.equal(response.status, 200);
   assert.equal(tokenRow(f), undefined);
   assert.equal(f.calls.provider.length, 1, 'disconnect never contacts Google');
+});
+
+test('the real consent callback works with the Worker manual-redirect transport contract', async t => {
+  const f=await fixture(t),consent=await flow(f);const calls=[];
+  t.mock.method(globalThis,'fetch',async(url,options)=>{
+    const endpoint=new URL(url);
+    calls.push([endpoint.origin,endpoint.pathname,options.redirect]);
+    assert.equal(options.redirect,'manual','Workerd must never follow a provider redirect');
+    if(endpoint.origin==='https://www.googleapis.com' && endpoint.pathname==='/drive/v3/about') {
+      return Response.json({user:{permissionId:'00000000000000000001'}});
+    }
+    assert.equal(endpoint.href,'https://oauth2.googleapis.com/token');
+    return Response.json({access_token:'fixture-access',refresh_token:'fixture-refresh',token_type:'Bearer',expires_in:3600,scope:SCOPES.join(' ')});
+  });
+  cleanReturn(await f.call(consent.callback,{headers:{Cookie:consent.cookie}}));
+  assert.deepEqual(calls,[['https://oauth2.googleapis.com','/token','manual'],
+    ['https://www.googleapis.com','/drive/v3/about','manual']]);
+  assert.ok(tokenRow(f).token_sealed,'the Worker-compatible exchange reached sealed persistence');
 });
 
 test('missing configuration, cross-origin writes and upgrade pause do not start consent', async t => {

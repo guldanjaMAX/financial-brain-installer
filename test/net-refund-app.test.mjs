@@ -10,6 +10,7 @@ import * as rendering from '../frontend/src/lib/answer-render.js';
 import { sourceLabel } from '../frontend/src/lib/words.ts';
 // Ask.tsx imports this reader directly (UX-4); the VM context mirrors that import.
 import { legacyDocumentResponse } from '../worker/src/lib/document-answer-reading.js';
+import { MONTHLY_REPORT_ANSWER, MONTHLY_REPORT_CITATION_PATH, MONTHLY_REPORT_REFERENCE } from '../worker/src/lib/monthly-report-contract.js';
 
 import { execute } from './fixtures/net-refund/execute.mjs';
 import { phraseCases, grossPeer } from './fixtures/net-refund/review-cases.mjs';
@@ -28,6 +29,7 @@ for (const c of phraseCases) test(`${c.id}: actual app answer article preserves 
   let state = 0, textCalls = 0, selectedBody = o.grossBody;
   const empty = () => null;
   const context = { React, Date, ...rendering, sourceLabel, legacyDocumentResponse,
+    MONTHLY_REPORT_ANSWER, MONTHLY_REPORT_CITATION_PATH, MONTHLY_REPORT_REFERENCE,
     useState: () => [[o.question, '', selectedBody, false, null, 'All accounts'][state++], () => {}],
     useFinanceScope: () => ({ activeLabel: 'All accounts', scope: null }), readAskDraft: () => '',
     FinanceScopeBar: empty, Attention: empty, TruthNote: ({ children }) => React.createElement('div', null, children),

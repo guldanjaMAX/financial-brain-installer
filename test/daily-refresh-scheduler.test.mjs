@@ -17,7 +17,8 @@ import {
   statusDailyRefreshSchedule,
 } from "../operations/daily-refresh-scheduler.mjs";
 import { runDailyRefreshCli } from "../operations/daily-refresh-run.mjs";
-import { cmdScheduleAllConfigured, dailyFreshnessRows } from "../brain.mjs";
+import { dailySourceCoverage } from "../operations/daily-source-coverage.mjs";
+import { buildConfiguredDailyPlan, cmdSchedule, cmdScheduleAllConfigured, dailyFreshnessRows } from "../brain.mjs";
 
 const mkdtempSync = (...args) => realpathSync.native(makeTempDirectory(...args));
 const WINDOWS_TASK_MISSING = Object.freeze({
@@ -63,6 +64,150 @@ function memoryAdapter(initial = null) {
     remove(identity) { calls.push(["remove", identity.id]); value = null; },
   };
 }
+
+test("a missing Windows daily runner cannot predict source imports from an exact task", () => {
+  const plan = { ...basePlan, sources: [{
+    key: "gmail", run_key: "gmail", enabled: true, class: "machine-pull",
+    owner: "daily-task", status: "ready", source_names: ["gmail"],
+  }] };
+  const options = { ...WINDOWS_DEFINITION_OPTIONS,
+    nodeRealpath: path => path, nodePathExists: () => true,
+    nodePathStat: () => ({ isFile: () => true }), nodePathAccess() {},
+    runnerPathUsable: () => false,
+    home: mkdtempSync(join(tmpdir(), "daily-missing-runner-")),
+    now: () => new Date("2026-12-04T16:00:00.000Z"),
+  };
+  const definition = buildDailyRefreshDefinition(plan, options);
+  const adapter = memoryAdapter({ exists: true, owned: true, enabled: true, definition });
+  const schedule = statusDailyRefreshSchedule(plan, { ...options, adapter });
+  assert.equal(adapter.calls.length, 1, "the native task read decision was reached");
+  assert.equal(schedule.verified, true, "task XML still matches even though its runner vanished");
+  assert.equal(schedule.registered_runner_usable, false);
+  assert.equal(schedule.last_result, "failed");
+  const [row] = dailyFreshnessRows(plan, { sources: [] }, schedule);
+  assert.equal(row.next_run, "not scheduled");
+  assert.equal(row.owner, "none");
+});
+
+test("local all-configured status names held Google sources without reading the Brain or changing the task", async t => {
+  const directory = mkdtempSync(join(tmpdir(), "daily-local-coverage-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const manifestPath = join(directory, "brain.manifest.json");
+  const manifest = {
+    client: { slug: "fixture", timezone: "America/Phoenix" },
+    corpora: { gmail: { enabled: true }, google_drive: { enabled: true }, calendar: { enabled: true },
+      bank_feed: { enabled: true }, zoom: { enabled: true } },
+    operations: { daily_refresh: { enabled: true, sources: {
+      gmail: { state: "selected" }, google_drive: { state: "held", reason: "Waiting for the selected folders to be reviewed" },
+      calendar: { state: "selected" },
+    } } },
+  };
+  writeFileSync(manifestPath, JSON.stringify(manifest));
+  let probes = 0, inventoryReads = 0;
+  const connected = () => { probes++; return { connected: true }; };
+  const options = {
+    platform: "win32", principal: "sid:S-1-5-21-100-200-300-1001", localTimezone: "America/Phoenix",
+    existingSchedulerOwners: [], probes: { gmail: connected, google_drive: connected, calendar: connected },
+    schedulerOptions: { ...WINDOWS_DEFINITION_OPTIONS, home: directory,
+      nodeRealpath: path => path, nodePathExists: () => true,
+      nodePathStat: () => ({ isFile: () => true }), nodePathAccess() {}, runnerPathUsable: () => true,
+      now: () => new Date("2026-12-04T16:00:00.000Z"),
+    },
+    readSourceInventory: async () => { inventoryReads++; return { sources: [] }; },
+  };
+  const plan = await buildConfiguredDailyPlan(manifest, manifestPath, options);
+  assert.equal(plan.ready, true);
+  assert.equal(probes, 3, "the real load planner checked all configured Google sources");
+  const definition = buildDailyRefreshDefinition(plan, { ...options.schedulerOptions, includeOwnerLogon: true });
+  const adapter = memoryAdapter({ exists: true, owned: true, enabled: true, definition });
+  const before = readFileSync(manifestPath, "utf8");
+  const lines = [];
+  const result = await cmdSchedule(manifestPath, { ...options, schedulerAdapter: adapter,
+    flags: { status: true, "all-configured": true, "local-only": true }, log: line => lines.push(line) });
+  assert.equal(probes, 6, "status reached the real source planning decisions again");
+  assert.equal(adapter.calls.length, 1, "status reached native readback exactly once");
+  assert.equal(adapter.calls[0][0], "read");
+  assert.equal(readFileSync(manifestPath, "utf8"), before);
+  assert.equal(inventoryReads, 0, "the local check never dispatched source inventory transport");
+  assert.deepEqual(result.daily_coverage.scheduled_sources, ["gmail", "calendar"]);
+  assert.deepEqual(result.daily_coverage.will_not_run.map(row => [row.source, row.reason_code]), [
+    ["google_drive", "source_held"], ["bank_feed", "worker_managed"], ["zoom", "push_managed"],
+  ]);
+  assert.match(lines.join("\n"), /Outside the daily task: google_drive\. Waiting for the selected folders to be reviewed/);
+  assert.match(lines.join("\n"), /Source freshness was not read/);
+  assert.doesNotMatch(lines.join("\n"), /warning|danger|refus|confidence|unscheduled/i);
+  assert.equal(result.freshness.reason_code, "local_only");
+});
+
+test("daily source coverage accounts for every task gate and preserves the usable registered Node path", () => {
+  const plan = { ...basePlan, sources: [{ key: "gmail", run_key: "gmail", enabled: true,
+    class: "machine-pull", owner: "daily-task", status: "ready", source_names: ["gmail"] }] };
+  const ready = { installed: true, enabled: true, verified: true, registered_node_usable: true, registered_runner_usable: true };
+  for (const [change, planChange, code] of [
+    [{ installed: false }, {}, "task_not_installed"],
+    [{ enabled: false }, {}, "task_paused"],
+    [{ registered_node_present: false }, {}, "task_node_unavailable"],
+    [{ registered_node_usable: false }, {}, "task_node_unavailable"],
+    [{ registered_runner_usable: false }, {}, "task_runner_unavailable"],
+    [{}, { enabled: false }, "daily_plan_paused"],
+    [{}, { ready: false }, "daily_plan_not_ready"],
+    [{ verified: false }, {}, "task_definition_changed"],
+  ]) {
+    const actualPlan = { ...plan, ...planChange }, schedule = { ...ready, ...change };
+    const result = dailySourceCoverage(actualPlan, schedule);
+    assert.equal(result.will_not_run.length, 1, `${code}: the configured source decision was reached`);
+    assert.equal(result.will_not_run[0].source, "gmail");
+    assert.equal(result.will_not_run[0].reason_code, code);
+    assert.deepEqual(result.scheduled_sources, []);
+    assert.equal(dailyFreshnessRows(actualPlan, { sources: [] }, schedule)[0].next_run, "not scheduled");
+  }
+  const moved = { ...ready, verified: false, plan_matches_registered_definition: true, node_path_changed: true };
+  assert.deepEqual(dailySourceCoverage(plan, moved).scheduled_sources, ["gmail"]);
+  assert.equal(dailySourceCoverage(plan, moved).will_not_run.length, 0);
+});
+
+test("one unavailable Google source explains the whole daily plan's pause without guessing at token readability", async () => {
+  let calls = 0;
+  const connected = () => { calls++; return { connected: true }; };
+  const plan = await buildConfiguredDailyPlan({ client: { slug: "fixture", timezone: "America/Phoenix" },
+    corpora: { gmail: { enabled: true }, google_drive: { enabled: true }, calendar: { enabled: true } },
+  }, "/fixture/manifest.json", { platform: "win32", principal: "sid:S-1-5-21-100-200-300-1001",
+    localTimezone: "America/Phoenix", existingSchedulerOwners: [], probes: {
+      gmail: connected, calendar: connected,
+      google_drive: () => { calls++; return { connected: false, reason: "no Google account is connected on this machine" }; },
+    } });
+  assert.equal(calls, 3, "all real source readiness decisions were reached");
+  assert.equal(plan.ready, false);
+  const coverage = dailySourceCoverage(plan, { installed: true, enabled: true, verified: true });
+  assert.deepEqual(coverage.will_not_run.map(row => [row.source, row.reason_code]), [
+    ["gmail", "daily_plan_not_ready"], ["google_drive", "source_not_ready"], ["calendar", "daily_plan_not_ready"],
+  ]);
+  assert.match(coverage.will_not_run[1].reason, /no Google account is connected/);
+  assert.deepEqual(coverage.scheduled_sources, []);
+});
+
+test("ordinary all-configured status prints why an unconnected Gmail source will not run", async t => {
+  const directory = mkdtempSync(join(tmpdir(), "daily-unconnected-status-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const manifestPath = join(directory, "brain.manifest.json");
+  writeFileSync(manifestPath, JSON.stringify({ client: { slug: "fixture" },
+    corpora: { gmail: { enabled: true } }, operations: { daily_refresh: { enabled: true } } }));
+  let checks = 0, reads = 0;
+  const adapter = memoryAdapter();
+  const lines = [];
+  const result = await cmdScheduleAllConfigured(manifestPath, "status", {
+    platform: "win32", principal: "sid:S-1-5-21-100-200-300-1001", existingSchedulerOwners: [],
+    probes: { gmail: () => { checks++; return { connected: false, reason: "no Google account is connected on this machine" }; } },
+    schedulerAdapter: adapter, schedulerOptions: { home: directory },
+    readSourceInventory: async () => { reads++; return { sources: [] }; }, log: line => lines.push(line),
+  });
+  assert.equal(checks, 1, "the actual Gmail connection decision was reached");
+  assert.equal(reads, 1, "ordinary status still reads the inventory through its transport seam");
+  assert.equal(adapter.calls.length, 1, "the native task was inspected");
+  assert.equal(result.plan.ready, false);
+  assert.match(lines.join("\n"), /no Google account is connected on this machine/);
+  assert.equal(result.daily_coverage.will_not_run[0].reason_code, "source_not_ready");
+});
 
 for (const platform of ["darwin", "win32"]) {
   test(`${platform} definition binds one Brain, one user, and no secret`, () => {
@@ -235,6 +380,7 @@ test("Node-only schedule drift stays runnable in owner freshness while requestin
     nodePath: "/current/runtime/node",
     brainPath: registered.brain_path,
     runnerPath: registered.runner_path,
+    runnerPathUsable: () => true,
     nodePathExists: () => true,
     nodeRealpath: (path) => path,
     nodePathStat: () => ({ isFile: () => true }),
@@ -1165,9 +1311,10 @@ test("the public all-configured command installs on Windows and prints stable fr
     schedulerOptions: WINDOWS_DEFINITION_OPTIONS,
     syncSourceExpectations: false,
     readSourceInventory: async () => ({
+      as_of: "2026-10-06T17:00:00.000Z",
       sources: [{
-        name: "drive",
-        freshness: { state: "current" },
+        name: "drive", kind: "drive",
+        freshness: { state: "ok" },
         receipt: { last_successful_run_at: "2026-10-06T16:00:00.000Z" },
       }],
     }),
@@ -1175,7 +1322,7 @@ test("the public all-configured command installs on Windows and prints stable fr
   });
   assert.equal(result.schedule.verified, true);
   assert.deepEqual(lines, [
-    "google_drive | current | 2026-10-06T16:00:00.000Z | 0 9 * * * America/Phoenix | daily-task",
+    "OK: Google Drive is up to date.",
   ]);
   assert.ok(adapter.calls.some(([name]) => name === "install"), "the native install decision point was reached");
 });

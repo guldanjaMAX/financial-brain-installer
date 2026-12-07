@@ -37,7 +37,7 @@ async function runWithInventoryOutage(t, inventoryDiagnostic) {
     now: () => new Date("2026-10-02T00:00:00.000Z"),
     log: line => lines.push(line),
   });
-  const line = lines.find(value => value.startsWith("drive |"));
+  const line = lines.find(value => value.startsWith("Needs you: drive."));
   assert.ok(line, "daily refresh printed the source line");
   return { result, line, otherLines: lines.filter(value => value !== line) };
 }

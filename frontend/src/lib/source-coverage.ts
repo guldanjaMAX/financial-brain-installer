@@ -13,21 +13,15 @@ export const COVERAGE_DIMENSIONS: Array<{ key: CoverageDimension; label: string 
 const PRESENTATION: Record<string, { text: string; glyph: string; tone: "good" | "work" | "attention" | "quiet" }> = {
   preparing: { text: "Preparing", glyph: "○", tone: "work" },
   ready: { text: "Ready", glyph: "●", tone: "good" },
-  degraded: { text: "Needs attention", glyph: "✕", tone: "attention" },
   catching_up: { text: "Catching up", glyph: "○", tone: "work" },
   current: { text: "Current", glyph: "●", tone: "good" },
-  stale: { text: "Stale", glyph: "✕", tone: "attention" },
-  unavailable: { text: "Not live", glyph: "■", tone: "quiet" },
-  not_started: { text: "Not started", glyph: "■", tone: "quiet" },
   running: { text: "Loading", glyph: "○", tone: "work" },
   complete: { text: "Complete", glyph: "●", tone: "good" },
-  needs_attention: { text: "Needs attention", glyph: "✕", tone: "attention" },
   projecting: { text: "Indexing", glyph: "○", tone: "work" },
-  unknown: { text: "Not yet proven", glyph: "△", tone: "attention" },
 };
 
 export function coveragePresentation(state: string) {
-  return PRESENTATION[state] || PRESENTATION.unknown;
+  return Object.hasOwn(PRESENTATION, state) ? PRESENTATION[state] : null;
 }
 
 const shortDate = (value: string) => new Intl.DateTimeFormat(undefined, {
@@ -42,14 +36,8 @@ export function coverageFacts(coverage: SourceCoverageDetail): string[] {
   else if (from) facts.push(`Confirmed start ${shortDate(from)}; end unconfirmed`);
   else if (through) facts.push(`Confirmed through ${shortDate(through)}; start unconfirmed`);
 
-  if (coverage.counts.seen !== null) facts.push(`${coverage.counts.seen.toLocaleString()} checked in the latest run`);
-  if (coverage.counts.accepted !== null) facts.push(`${coverage.counts.accepted.toLocaleString()} accepted`);
-  if (coverage.counts.refused !== null && coverage.counts.refused > 0) {
-    facts.push(`${coverage.counts.refused.toLocaleString()} refused`);
-  }
-  if (coverage.counts.failed !== null && coverage.counts.failed > 0) {
-    facts.push(`${coverage.counts.failed.toLocaleString()} failed`);
-  }
+  if (coverage.counts.seen !== null && coverage.counts.seen > 0) facts.push(`${coverage.counts.seen.toLocaleString()} checked in the latest run`);
+  if (coverage.counts.accepted !== null && coverage.counts.accepted > 0) facts.push(`${coverage.counts.accepted.toLocaleString()} accepted`);
   if (coverage.last_progress_at) facts.push(`Last progress ${shortDate(coverage.last_progress_at)}`);
   if (coverage.projection_pending !== null && coverage.projection_pending > 0) {
     facts.push(`${coverage.projection_pending.toLocaleString()} waiting for meaning search`);

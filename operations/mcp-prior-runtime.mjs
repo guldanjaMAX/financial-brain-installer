@@ -19,6 +19,7 @@ const SEMVER_PATTERN = new RegExp(`^${SEMVER}$`);
 const SESSION_SUFFIX = "(?:-(?:[0-9]{8}|[0-9]{4}-[0-9]{2}-[0-9]{2})(?:-[0-9]{6})?|\\.parked-[0-9a-z]+(?:[.-][0-9a-z]+)*)?";
 const INSTALLER_PREFIX = new RegExp(`^(?:\\.financial-brain|financialbrain|\\.financial-brain-v${SEMVER}|\\.financial-brain-owner-session-[0-9]{4}${SESSION_SUFFIX}/install)$`, "i");
 const WINDOWS_VERSIONED_PREFIX = new RegExp(`^financialbrain-v(${NUMBER}\\.${NUMBER}\\.${NUMBER})$`, "iu");
+const STAMPED_POSIX_PREFIX = /^\.financial-brain-[a-z0-9]+(?:-[a-z0-9]+)*-[0-9]{4}-[0-9]{4}$/u;
 
 function semverParts(value) {
   if (typeof value !== "string" || !SEMVER_PATTERN.test(value)) return null;
@@ -67,7 +68,33 @@ function priorInstallerPackageRoot(runtimePath) {
     ? `${basename(dirname(prefix))}/${basename(prefix)}` : basename(prefix);
   const windowsVersion = process.platform === "win32" && prefix === container
     ? WINDOWS_VERSIONED_PREFIX.exec(prefixShape)?.[1] : null;
-  return windowsVersion || INSTALLER_PREFIX.test(prefixShape) ? { packageRoot, windowsVersion } : null;
+  const updatePrefix = (prefix !== container && STAMPED_POSIX_PREFIX.test(prefixShape)) ||
+    (process.platform === "win32" && prefix === container &&
+      (Boolean(windowsVersion) || prefixShape.toLowerCase() === "financialbrain"));
+  return updatePrefix || INSTALLER_PREFIX.test(prefixShape) ? { packageRoot, windowsVersion, updatePrefix } : null;
+}
+
+export function isInstallerUpdateRuntimePath(runtimePath) {
+  return priorInstallerPackageRoot(runtimePath)?.updatePrefix === true;
+}
+
+/** A retired absolute path can still identify an exact, locator-bound owner
+ * entry. Only the documented versioned prefix directly under this user counts. */
+export function recognizedMovedPriorInstallerRuntime(runtimePath, {
+  runningVersion, home, localAppData,
+} = {}) {
+  const location = priorInstallerPackageRoot(runtimePath);
+  if (!location) return false;
+  const container = dirname(dirname(location.packageRoot));
+  const prefix = basename(container).toLowerCase() === "lib" ? dirname(container) : container;
+  const outsideClaude = process.platform === "win32"
+    ? localAppData && dirname(prefix).toLowerCase() === resolve(localAppData).toLowerCase()
+    : home && dirname(prefix) === resolve(home);
+  const version = location.windowsVersion ?? /^\.financial-brain-v(.+)$/u.exec(basename(prefix))?.[1];
+  if (!outsideClaude || !structuralPriorVersion(version, runningVersion)) return false;
+  try { lstatSync(runtimePath); }
+  catch (error) { return error.code === "ENOENT"; }
+  return false;
 }
 
 function pathHasNoSymlinks(path) {
@@ -87,7 +114,7 @@ function sameOpenedFile(before, opened) {
 export function recognizedPriorInstallerRuntime(runtimePath, { runningVersion, allowStructural = false } = {}) {
   const location = priorInstallerPackageRoot(runtimePath);
   if (!location) return false;
-  const { packageRoot, windowsVersion } = location;
+  const { packageRoot, windowsVersion, updatePrefix } = location;
   try {
     const packageRootStat = lstatSync(packageRoot);
     const runtimeStat = lstatSync(runtimePath);
@@ -127,7 +154,10 @@ export function recognizedPriorInstallerRuntime(runtimePath, { runningVersion, a
       }
       // Later kits have no complete fingerprint catalogue. The caller must
       // prove the exact current owner locator before this bounded replacement.
-      return allowStructural && structuralPriorVersion(pkg.version, runningVersion);
+      // Multiple installed builds can carry the same product version. Only
+      // update prefix layouts and the exact owner locator allow that rebind.
+      return allowStructural && (structuralPriorVersion(pkg.version, runningVersion) ||
+        (updatePrefix && pkg.version === runningVersion));
     } finally {
       closeSync(fd);
     }

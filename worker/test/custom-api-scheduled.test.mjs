@@ -39,9 +39,10 @@ function scheduledEnv() {
       at TEXT NOT NULL, documents INTEGER, detail TEXT
     );
     CREATE TABLE documents (
-      id TEXT PRIMARY KEY, source TEXT NOT NULL, source_id TEXT,
+      doc_uid TEXT PRIMARY KEY, source TEXT NOT NULL, source_id TEXT,
       meta TEXT, deleted_at TEXT
     );
+    CREATE TABLE chunks (doc_uid TEXT NOT NULL, text TEXT NOT NULL);
     CREATE TABLE document_source_inventory (source TEXT PRIMARY KEY);
     CREATE TABLE sync_runs (
       run_id TEXT PRIMARY KEY, source TEXT, lane TEXT, started_at TEXT, finished_at TEXT,
@@ -199,6 +200,30 @@ test("source freshness shows setup failures even before the custom source can be
   assert.equal(database.prepare("SELECT COUNT(*) AS n FROM sources").get().n, 1);
 });
 
+test("a storage count outage cannot hide an invalid Worker setting", async (t) => {
+  const { database, env } = scheduledEnv();
+  t.after(() => database.close());
+  env.CUSTOM_API_CONFIG = "{";
+  const prepare = env.DB.prepare;
+  let countReads = 0;
+  env.DB.prepare = (sql) => {
+    if (sql.includes("WITH source_storage AS")) {
+      countReads++;
+      throw new Error("synthetic storage read unavailable");
+    }
+    return prepare(sql);
+  };
+
+  const freshness = await freshnessReport(env);
+  assert.equal(countReads, 1);
+  assert.equal(freshness.storage_counts_unavailable, true);
+  assert.deepEqual(freshness.sources.map(({ kind, state, issue_code, reason, documents }) =>
+    ({ kind, state, issue_code, reason, documents })), [{
+    kind: "custom_api", state: "broken", issue_code: "CONFIG_WORKER_SETTING_INVALID",
+    reason: "The custom API Worker setting is invalid and needs to be redeployed.", documents: null,
+  }]);
+});
+
 test("source freshness names a refused permanent redirect destination", async (t) => {
   const { database, env } = scheduledEnv();
   t.after(() => database.close());
@@ -211,7 +236,7 @@ test("source freshness names a refused permanent redirect destination", async (t
   const { sources: [source] } = await freshnessReport(env);
   assert.equal(source.state, "broken");
   assert.equal(source.issue_code, "CONFIG_ENDPOINT_REDIRECT");
-  assert.equal(source.reason, "The custom API moved to https://redirect.invalid/private. Review the new address before changing the setting.");
+  assert.equal(source.reason, "The custom API moved to https://redirect.invalid/private. Review the new address before changing the setting. No records are stored for this source.");
   assert.equal(JSON.stringify(database.prepare("SELECT detail FROM source_events").all()).includes(TOKEN), false);
 });
 

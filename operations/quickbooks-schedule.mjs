@@ -318,9 +318,9 @@ export async function reregisterAfterManifestChange(manifestPath, options = {}) 
     // Existing installs never call it until a new path is explicitly enabled.
     const writer = options.writeManifestAtomically || cli.writeManifestAtomically;
     const intended = { ...m, operations: { ...m.operations, quickbooks_schedule: { enabled: true } } };
-    writer(manifestPath, intended, { backupLabel: 'quickbooks-connect-schedule' });
+    await writer(manifestPath, intended, { backupLabel: 'quickbooks-connect-schedule' });
     try { return await reregisterAfterManifestChange(manifestPath, options); }
-    catch (error) { writer(manifestPath, m, { backupLabel: 'quickbooks-connect-schedule-rollback' }); throw error; }
+    catch (error) { await writer(manifestPath, m, { backupLabel: 'quickbooks-connect-schedule-rollback' }); throw error; }
   }
   const plan = planQuickBooksSchedule({ m, manifestPath, ...options });
   if (!plan.ready) throw failure('SCHEDULE_INSTALL_FAILED', 'QuickBooks scheduling requires a supported platform and the same timezone as this machine.');
@@ -360,7 +360,7 @@ export async function reregisterAfterManifestChange(manifestPath, options = {}) 
         else removeDailyRefreshSchedule(beforePlan, dailyOptions);
         const current = readManifest(manifestPath, options);
         if (JSON.stringify(current.operations?.daily_refresh) !== JSON.stringify(m.operations?.daily_refresh)) {
-          (options.writeManifestAtomically || cli.writeManifestAtomically)(manifestPath, m, { backupLabel: 'quickbooks-daily-intent-rollback' });
+          await (options.writeManifestAtomically || cli.writeManifestAtomically)(manifestPath, m, { backupLabel: 'quickbooks-daily-intent-rollback' });
         }
       } catch { restored = false; }
     }
@@ -395,13 +395,13 @@ export async function commandQuickBooksSchedule(argv, options = {}) {
     const m = readManifest(manifestPath, options);
     const next = { ...m, operations: { ...m.operations, quickbooks_schedule: { ...m.operations?.quickbooks_schedule, enabled: action === 'on' } } };
     const writer = options.writeManifestAtomically || cli.writeManifestAtomically;
-    writer(manifestPath, next, { backupLabel: 'quickbooks-schedule-intent' });
+    await writer(manifestPath, next, { backupLabel: 'quickbooks-schedule-intent' });
     try {
       const result = await reregisterAfterManifestChange(manifestPath, { ...options, cli, lifecycleLockHeld: true });
       if (!options.quiet) console.log(JSON.stringify({ verified: result.verified, enabled: action === 'on' }));
       return result;
     } catch (error) {
-      writer(manifestPath, m, { backupLabel: 'quickbooks-schedule-intent-rollback' });
+      await writer(manifestPath, m, { backupLabel: 'quickbooks-schedule-intent-rollback' });
       throw error;
     }
   });

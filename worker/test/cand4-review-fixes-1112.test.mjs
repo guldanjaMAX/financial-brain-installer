@@ -10,6 +10,7 @@ import { overviewFixture } from './helpers/money-overview-fixture.mjs';
 import { queryMoney } from '../src/lib/money-query.js';
 import { overviewMoney } from '../src/lib/money-overview.js';
 import { MONEY_GUIDE } from '../src/lib/money-query-contract.js';
+import { compareFixtureBankBalances } from './helpers/bank-balance-comparison-fixture.mjs';
 
 const NOW = Date.parse('2026-11-12T15:00:00Z');
 const SYNC = '2026-11-12T09:00:00Z';
@@ -31,7 +32,11 @@ function book(t, { entity = 'biz' } = {}) {
     f.run('UPDATE fin_accounts SET mask=?,balance_role=?,entity_slug=?,label=?,institution=? WHERE account_slug=?',
       o.mask ?? '1111', kind === 'card' ? 'liability' : 'asset', o.entity ?? entity, o.label ?? slug, o.institution ?? null, slug);
     if (o.opened) f.run('UPDATE fin_accounts SET opened_on=? WHERE account_slug=?', o.opened, slug);
-    if (mode === 'live') { f.connection(slug, o.provider ?? 'plaid'); f.run('UPDATE bank_feed_items SET last_synced_at=? WHERE item_ref=?', SYNC, slug); }
+    if (mode === 'live') {
+      f.connection(slug, o.provider ?? 'plaid');
+      if ((o.provider ?? 'plaid') === 'plaid') f.run('UPDATE plaid_account_entity_assignments SET entity_slug=? WHERE item_ref=?', o.entity ?? entity, slug);
+      f.run('UPDATE bank_feed_items SET last_synced_at=? WHERE item_ref=?', SYNC, slug);
+    }
     const [a, b] = o.cover ?? ['2025-01-01', '2026-11-12']; f.coverage(slug, a, b);
   };
   f.tx = (uid, slug, day, cents, direction, x = {}) => {
@@ -76,6 +81,7 @@ test("R1: a LIKE '%fee%' or '%interest%' detail filter is not a closed fee or in
   c.tx('f1', 'chk', '2026-10-03', 1500, 'outflow', { description: 'MONTHLY SERVICE FEE' });
   c.tx('f2', 'chk', '2026-10-04', 2500, 'outflow', { description: 'WIRE TRANSFER FEE' });
   c.tx('s1', 'chk', '2026-10-05', 6400, 'outflow', { description: 'SAFEWAY 1234', payee: 'Safeway' });
+  await compareFixtureBankBalances(c.db, c.env, NOW, [{ itemRef: 'chk' }]);
   const control = await c.ask(fees);
   assert.equal(control.rows[0].fees_minor, 4000); controlConfidence(control, 'clean fee book');
 });
@@ -104,6 +110,7 @@ test('R2: a windowed read cannot certify payee deposits as income at High', asyn
   controlConfidence(await c.ask(PROFIT, { ...OCT, from: '2026-10-01', through: '2026-10-31' }), 'categorized income, windowed');
   const d = book(t); d.acct('chk');
   d.tx('c1', 'chk', '2026-10-02', 350000, 'inflow', { description: 'ACME CORP ACH PMT', payee: 'Acme Corp' });
+  await compareFixtureBankBalances(d.db, d.env, NOW, [{ itemRef: 'chk' }]);
   controlConfidence(await d.ask(PROFIT), 'customer payment, full read');
 });
 
@@ -115,6 +122,7 @@ test('R3: income keywords do not switch off the vendor-credit check', async t =>
   }
   const c = book(t, { entity: 'owner' }); c.acct('chk');
   c.tx('c1', 'chk', '2026-10-02', 350000, 'inflow', { description: 'ACME PAYROLL', payee: 'Acme Corp' });
+  await compareFixtureBankBalances(c.db, c.env, NOW, [{ itemRef: 'chk' }]);
   controlConfidence(await c.ask(INC), 'payroll control');
 });
 
@@ -188,6 +196,7 @@ test("guide Income recipe (income_minor<>0) keeps the proved scope on a complete
   f.tx('s', 'chk', '2026-10-05', 120000, 'outflow', { description: 'OFFICE DEPOT', payee: 'Office Depot', category: 'GENERAL_MERCHANDISE' });
   const sql = recipe('Income');
   assert.match(sql, /income_minor<>0/);
+  await compareFixtureBankBalances(f.db, f.env, NOW, [{ itemRef: 'chk' }]);
   const r = await f.ask(sql);
   assert.equal(r.rows.reduce((n, row) => n + row.income_minor, 0), 300000); controlConfidence(r, 'guide Income');
   const positive = await f.ask(sql.replace('income_minor<>0', 'income_minor>0'));
@@ -200,6 +209,7 @@ test('a period before every recorded account is not a proved zero; the control p
   const r = await f.ask("SELECT SUM(income_minor) AS x FROM txn WHERE posted_on BETWEEN '2019-01-01' AND '2019-12-31'", {});
   assert.equal(r.rows[0].x, null); assert.ok(r.confidence.percent < 70, `${r.confidence.percent}`);
   assert.match(r.confidence.reasons.join(' '), /No recorded account was open between 2019-01-01 and 2019-12-31/);
+  await compareFixtureBankBalances(f.db, f.env, NOW, [{ itemRef: 'op' }]);
   controlConfidence(await f.ask("SELECT SUM(income_minor) AS x FROM txn WHERE posted_on BETWEEN '2026-10-01' AND '2026-10-31'"), 'October 2026');
 });
 
@@ -216,6 +226,8 @@ test('the money overview of a SimpleFIN book is not capped by pending collection
     }
     f.run("UPDATE fin_transactions SET category='PURCHASE',category_basis_state='confirmed' WHERE direction='outflow'");
     f.run("UPDATE fin_transactions SET category='INCOME',category_basis_state='confirmed' WHERE direction='inflow'");
+    if (provider === 'simplefin') f.run("UPDATE simplefin_account_assignments SET source_account_id=provider_account_id WHERE item_ref='deposit'");
+    await compareFixtureBankBalances(f.db, f.env, Date.parse('2025-12-31T18:00:00Z'), [{ itemRef: 'deposit' }]);
     const o = await overviewMoney(f.env, { now: () => Date.parse('2025-12-31T18:00:00Z') });
     // 0.4.28 grouped overview requires party attribution proof for High.
     assert.equal(o.confidence.percent, provider === 'simplefin' ? 60 : 89, provider);

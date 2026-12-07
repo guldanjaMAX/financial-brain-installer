@@ -27,6 +27,7 @@ import {
   verifyTokenStorageReadable,
 } from "./google-auth.mjs";
 import { openBrowser, startSignInHandoff } from "../operations/desktop-browser.mjs";
+import { providerResponseAuthCode, providerAuthCode } from '../worker/src/lib/provider-signin.js';
 import { ProviderSyncError, providerJson, providerRequest } from "./provider-sync.mjs";
 import {
   normalizeQuickBooksRealmId,
@@ -112,7 +113,7 @@ export const PROVIDER_OAUTH = Object.freeze({
     label: "Dropbox",
     authorizationUrl: "https://www.dropbox.com/oauth2/authorize",
     tokenUrl: "https://api.dropboxapi.com/oauth2/token",
-    scopes: Object.freeze([]),
+    scopes: Object.freeze(["account_info.read", "files.metadata.read", "files.content.read"]),
     clientAuth: "body",
     clientSecretRequired: false,
     omitClientSecret: true,
@@ -1234,13 +1235,15 @@ async function exchangeToken(provider, fields, credentials, {
   }
   const payload = tokenPayload(config, data);
   if (!response.ok || payload.error || !clean(payload.access_token)) {
-    throw new ProviderOAuthError(config.provider, phase, safeDetail(
+    const failure = new ProviderOAuthError(config.provider, phase, safeDetail(
       payload.error_description || payload.error || data?.message,
       `token exchange failed with HTTP ${response.status}`,
     ), {
       status: response.status,
       code: clean(payload.error || data?.code || `http_${response.status}`).slice(0, 80),
     });
+    failure.providerAuthCode = providerResponseAuthCode(config.provider, data, response.status);
+    throw failure;
   }
   if (config.provider === "microsoft") {
     assertMicrosoftAccountSupported({ tenantId: microsoftTokenTenant(payload.id_token) });
@@ -1603,9 +1606,9 @@ async function refreshProviderCredentialsOnce(provider, connection, {
     if (quickbooks && quickBooksBinding) assertQuickBooksSourceBinding(latestBefore, quickBooksBinding);
     if ((latestBefore.quickbooks_refresh_fence || latestBefore.oauth_refresh_fence) &&
         !canRecoverMicrosoftTimeout(config.provider, latestBefore)) {
-      throw new ProviderOAuthError(config.provider, "refresh", "the last refresh outcome is unknown; reconnect before trying again", {
+      throw Object.assign(new ProviderOAuthError(config.provider, "refresh", "the last refresh outcome is unknown; reconnect before trying again", {
         code: "refresh_outcome_unknown",
-      });
+      }), { providerAuthCode: providerAuthCode(latestBefore.oauth_refresh_fence, config.provider) });
     }
     if (!latestBefore.oauth_refresh_fence && latestBefore?.refresh_token &&
         (latestBefore.refresh_token !== connection.refresh_token || latestBefore.access_token !== connection.access_token)) {
@@ -1656,6 +1659,12 @@ async function refreshProviderCredentialsOnce(provider, connection, {
       fetchImpl, phase: "refresh", now, tokenRequestTimeoutMs,
     });
   } catch (error) {
+    const authCode = providerAuthCode(error, config.provider);
+    if (authCode && config.provider === 'microsoft') {
+      credentialLock?.assertOwned?.();
+      saveProviderCredentialsUnlocked(config.provider, { ...connection,
+        oauth_refresh_fence: { ...connection.oauth_refresh_fence, providerAuthCode: authCode } }, storage);
+    }
     if (config.provider === "microsoft" && (error.microsoft_before_send || error.microsoft_timeout)) {
       credentialLock?.assertOwned?.();
       const latest = loadProviderCredentials(config.provider, storage);
@@ -1808,9 +1817,9 @@ export async function providerAccessToken(provider, {
       tenantId: microsoftTokenTenant(current.access_token) || current.provider_metadata?.microsoft_tenant_id });
     if ((current.quickbooks_refresh_fence || current.oauth_refresh_fence) &&
         !canRecoverMicrosoftTimeout(config.provider, current)) {
-      throw new ProviderOAuthError(provider, "load", "this connection requires reconnect; sign in again before using it", {
+      throw Object.assign(new ProviderOAuthError(provider, "load", "this connection requires reconnect; sign in again before using it", {
         code: "refresh_outcome_unknown",
-      });
+      }), { providerAuthCode: providerAuthCode(current.oauth_refresh_fence, provider) });
     }
     if (config.provider === "microsoft" &&
         (!Array.isArray(current.scopes) || !current.scopes.includes("Calendars.Read"))) {
@@ -1869,6 +1878,21 @@ export function providerDataFetch(provider, {
   provider = providerOAuthConfig(provider).provider;
   let currentToken = accessToken;
   let stopped = false;
+  let dropboxDenial = null;
+  const reconnectError = message => Object.assign(new ProviderSyncError(provider,
+    dropboxDenial ? dropboxDenial.message.replace(/^dropbox: /, "") : message, {
+      kind: "unavailable", status: 401, code: "reconnect_required", ...(dropboxDenial ? { cause: dropboxDenial } : {}),
+    }), dropboxDenial ? { dropbox_tag: dropboxDenial.dropbox_tag,
+      dropbox_request_id: dropboxDenial.dropbox_request_id } : {});
+  const rememberDropboxDenial = async (response, url, headers) => {
+    if (provider !== "dropbox") return;
+    try {
+      // Decode this same bounded response locally; never send another request.
+      await providerJson(provider, url, { fetchImpl: async () => response.clone(), headers, maxAttempts: 1 });
+    } catch (error) {
+      if (error instanceof ProviderSyncError) dropboxDenial = error;
+    }
+  };
   return async (url, init = {}) => {
     if (stopped) throw new ProviderSyncError(provider, "this connection requires reconnect; sign in again", {
       kind: "unavailable", status: 401, code: "reconnect_required",
@@ -1886,6 +1910,7 @@ export function providerDataFetch(provider, {
     const rejectedToken = currentToken;
     let response = await send(rejectedToken);
     if (response.status !== 401) return response;
+    await rememberDropboxDenial(response, url, headers);
     await response.body?.cancel?.();
     // The shared HTTP deadline can expire while local renewal is in flight.
     // Stop this wrapper then, so an outer transport retry cannot send another
@@ -1905,6 +1930,7 @@ export function providerDataFetch(provider, {
       const retryToken = currentToken;
       response = await send(retryToken);
       if (response.status !== 401) return response;
+      await rememberDropboxDenial(response, url, headers);
       await response.body?.cancel?.();
       stopped = true;
       await withQuickBooksCredentialLock(provider, storage, async ({ assertOwned }) => {
@@ -1920,6 +1946,7 @@ export function providerDataFetch(provider, {
     } catch (error) {
       stopped = true;
       if (error instanceof ProviderSyncError && error.code === "reconnect_required") throw error;
+      if (dropboxDenial) throw reconnectError("Dropbox token renewal could not finish; reconnect Dropbox.");
       if (error instanceof ProviderOAuthError && error.code === "refresh_persistence_unverified") {
         throw new ProviderSyncError(provider, error.message, {
           kind: "unavailable", status: 401, code: "reconnect_required",
@@ -1927,9 +1954,14 @@ export function providerDataFetch(provider, {
       }
       // Preserve a sanitized reconnect outcome across the shared HTTP layer;
       // token-exchange failures must never become generic transport retries.
+      const code = providerAuthCode(error, provider);
+      if (code) throw Object.assign(new ProviderSyncError(provider, 'the provider sign-in must be renewed', {
+        kind: 'unavailable', status: 401, code: 'reconnect_required',
+      }), { providerAuthCode: code });
     } finally {
       init.signal?.removeEventListener?.("abort", stop);
     }
+    if (dropboxDenial) throw reconnectError("Dropbox token renewal could not finish; reconnect Dropbox.");
     throw new ProviderSyncError(provider, "the connection could not be renewed; sign in again", {
       kind: "unavailable", status: 401, code: "reconnect_required",
     });

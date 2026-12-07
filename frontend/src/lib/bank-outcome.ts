@@ -30,6 +30,7 @@ export function bankRowOutcome(bank: BankConnection, now: number, needsAttention
   const reconciliation = bank.reconciliation?.state;
   const reconciliationFailed = reconciliation === "unavailable" || reconciliation === "refused" ||
     (reconciliation === "retryable" && code !== "BANK_SYNC_PARTIAL");
+  if (health?.tie_out_reason === "tie_out_gap") return "PROBLEM";
   if (bank.status !== "connected" || health?.overdue || health?.pending_overdue ||
       health?.needs_sign_in || health?.needs_reconnect || bank.replacement_ref ||
       bank.replacement_state === "history_review" || bankRevocationPending(bank) || pendingOverdue ||

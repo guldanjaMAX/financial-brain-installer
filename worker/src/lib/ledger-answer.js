@@ -2,8 +2,10 @@ import { ledgerReadingQualification } from './ledger-reading-qualification.js';
 import { refundBasisAnswer } from './ledger-refund-wording.js';
 import { callLLM } from "./core.js";
 import { activityReading } from './ledger-activity-reading.js';
+import { accountIdentityDecision, ledgerLiteralIdentityDecision, identityClarificationAnswer } from './answer-identity.js';
 import { withRoleLedgerAnswer } from "./ledger-answer-role.js";
 import { ledgerRoleQuestionShape } from "./ledger-role-boundary.js";
+import { moneyDataLabel, moneyPlaidEnvironment } from './money-feed-assignment.js';
 
 // All ledger renderers, including monthly and explicit operands, converge here.
 // The trusted nomination plans stay request-local and never come from the model
@@ -12,13 +14,16 @@ export async function withLedgerAnswer(options, next) {
   const refundBoundary = { requested: false, plans: [] };
   const reading = ledgerReadingQualification(options.question);
   const response = await uncheckedLedgerAnswer({ ...options, question: reading.question, refundBoundary }, next);
-  if ((!refundBoundary.requested && !reading.unapplied) || !response.ok) return response;
+  const dataLabel = moneyDataLabel(moneyPlaidEnvironment(options.env));
+  if ((!refundBoundary.requested && !reading.unapplied && !dataLabel.data_label) || !response.ok) return response;
   let body;
   try { body = await response.clone().json(); }
   catch (error) { if (refundBoundary.requested) throw error; return response; }
+  if (body?.identity_resolution?.state === 'ambiguous') return response;
   // A document continuation retains its exact bytes and response identity.
   // The reading qualification applies only after an actual bank decision.
   if (!body?.ledger && !refundBoundary.requested) return response;
+  if (body.ledger) Object.assign(body, dataLabel);
   if (refundBoundary.requested) enforceRefundDisclosure(body, refundBoundary);
   if (reading.unapplied && body.ledger) {
     body.answer += '\n' + (reading.detail || `Qualification not applied: '${reading.unapplied}'. The figures use the stated accounts and periods; no return or store-credit adjustment or event cutoff was inferred.`);
@@ -129,8 +134,8 @@ import { resolveOwnershipScope } from "./ledger-owner-scope.js";
 import { monthlyLedgerAnswer } from "./ledger-monthly.js";
 import { compoundBalanceOperands, compoundBalanceAnswer } from "./ledger-balance-compound.js";
 import { isBoundedVendorAbsence, labelObservedSpendingAnswer, labelPartialPeriodAnswer, periodAccountScope } from "./ledger-period-scope.js";
-import { accountLinkRequiredInWindow, effectivePeriodCovered, readEffectiveAccounts, readEffectiveBalances, readEffectiveTransactions, readUncertainScopeAccounts } from "./ledger-reader.js";
-import { accountKindReviewRequired, hasIndependentOutsidePayee, possibleUnconnectedPayment, isOwnedMovementChannel, uncertainOwnedMovementEndpoint, categoryFor, possibleOwnedMovement, recurringReading, classifyOwnedMovement, detectRecurring, isDirectedOwnedTransfer, isOwnedMovement, isLoanAdvance, isTransferCandidate, isUncategorizedBucket, matchesCategory, matchesMerchant, matchesSender, merchantFor, merchantMatchBasis, normalizeLedgerText, normalizeMerchantText, loanCardPaymentKind, loanCardPaymentAccount, ownedLiabilityPaymentKind, ordinaryMoneyMembership, payerAttributionBasis, pairOwnTransfers, selectVendorFamily, sumMinor, transferEndpoints } from "./ledger-analysis.js";
+import { accountLinkPairsInWindow, accountLinkRequiredInWindow, effectivePeriodCovered, readEffectiveAccounts, readEffectiveBalances, readEffectiveTransactions, readUncertainScopeAccounts } from "./ledger-reader.js";
+import { accountKindReviewRequired, hasIndependentOutsidePayee, possibleUnconnectedPayment, isOwnedMovementChannel, uncertainOwnedMovementEndpoint, categoryFor, possibleOwnedMovement, recurringReading, classifyOwnedMovement, detectRecurring, isDirectedOwnedTransfer, isOwnedMovement, isLoanAdvance, isTransferCandidate, isUncategorizedBucket, matchesCategory, matchesMerchant, matchesSender, merchantFor, merchantGroupFor, merchantMatchBasis, normalizeLedgerText, normalizeMerchantText, loanCardPaymentKind, loanCardPaymentAccount, ownedLiabilityPaymentKind, ordinaryMoneyMembership, payerAttributionBasis, pairOwnTransfers, selectVendorFamily, sumMinor, transferEndpoints } from "./ledger-analysis.js";
 
 import { REFUND_MATCH_DAYS, refundCreditMembership, refundCandidateIds, ownMovementRole } from "./ledger-analysis.js";
 
@@ -1157,7 +1162,7 @@ async function ledgerPeriodAnswer(env, intent, accounts, inventory, scope, evide
       account_mask: /^\d{1,4}$/.test(account.mask || "") ? account.mask : null,
       balance_group: balanceGroup(account),
       ...(intent.balancePurposeComparison ? { account_kind: account.account_kind || null } : {}),
-      current_minor: row.current_minor, as_of: row.as_of_date, last_synced_at: row.last_synced_at || null,
+      current_minor: row.current_minor, as_of: row.as_of_date, last_synced_at: row.last_synced_at || null, balance_recorded_at: row.balance_recorded_at,
       ...(intent.balanceMeasures ? { available_minor: Number.isSafeInteger(row.available_minor) ? row.available_minor : null } : {}),
     }));
     const plan = await balanceObservationPlan(env, intent, ordered, inventory);
@@ -1170,7 +1175,7 @@ async function ledgerPeriodAnswer(env, intent, accounts, inventory, scope, evide
       ? `I can show your recorded balances, but future balances and payments are unknown.\n${balanceSuggestion}`
       : `I can show your recorded balances, but future balances and payments are unknown.\n${balanceSuggestion}`] : []),
       ...(missingAccounts.length ? [`Partial recorded balances for ${ordered.length} of ${accounts.length} accounts.`,
-        ...missingAccounts.map(account => `${accountDisplay(account)}: no recorded balance is available; its amount is unknown.`)] : ["Your latest synced balances are below."]),
+        ...missingAccounts.map(account => `${accountDisplay(account)}: no recorded balance is available; its amount is unknown.`)] : [ordered.every(({ row }) => row.last_synced_at) ? "Your latest synced balances are below." : "Your latest recorded balances are below."]),
       ...plan.lines, "Here are your recorded balances, with the date for each account; these do not show live or available cash.\nWant help refreshing the bank connection for a newer balance?",
       ...(intent.cashOnlyBalance ? [cashTotal === null ? 'I can show the balances below, but no checking or savings balance is available to confirm a cash total. Want to review the account types?'
         : `${missingAccounts.length ? 'Partial cash in depository accounts with recorded balances' : 'Cash in depository accounts only'}: ${money(cashTotal)}. Card balances are not netted against this amount.`] : []),
@@ -1178,7 +1183,7 @@ async function ledgerPeriodAnswer(env, intent, accounts, inventory, scope, evide
       const group = intent.cashOnlyBalance && account.account_kind === 'card' ? 'card' : balanceGroup(account);
       const heading = group !== previousGroup ? [group === 'card' ? 'Card balances (listed separately, not netted):' : headings[group]] : [];
       previousGroup = group;
-      return [...heading, `${accountDisplay(account)}${intent.balancePurposeComparison ? ` [recorded kind: ${account.account_kind || "unknown"}]` : ""}: ${money(row.current_minor)} as of ${intent.presentation.date(row.as_of_date)}; ${intent.presentation.updated(row.last_synced_at)} [${index + 1}].`,
+      return [...heading, `${accountDisplay(account)}${intent.balancePurposeComparison ? ` [recorded kind: ${account.account_kind || "unknown"}]` : ""}: ${money(row.current_minor)} as of ${intent.presentation.date(row.as_of_date)}; ${intent.presentation.balanceUpdate(row.last_synced_at, row.balance_recorded_at)} [${index + 1}].`,
         ...(intent.balanceMeasures ? [`${masked(account)} available balance: ${Number.isSafeInteger(row.available_minor) ? money(row.available_minor) : 'unavailable in these records'} [${index + 1}].`] : [])];
     }), ...(ordered.length > cited.length ? [`and ${ordered.length - cited.length} more accounts`] : []),
       ...(intent.balancePurposeComparison ? ["Here is each account by its ending digits and recorded type; personal and business roles are unconfirmed, so no personal account is inferred. Want to review the account types?"] : []),
@@ -1193,7 +1198,7 @@ async function ledgerPeriodAnswer(env, intent, accounts, inventory, scope, evide
         account_mask:/^\d{1,4}$/.test(account.mask || '') ? account.mask : null,reason:'balance_unavailable'}))} : {}),
       ...(intent.balanceSelectionAmbiguous ? { selector_ambiguous: true } : {}),
       ...(intent.answerAddOn === 'freshness' ? { freshness: ledgerAccounts.map(row => ({
-        account_mask: row.account_mask, as_of: row.as_of, last_synced_at: row.last_synced_at })) } : {}),
+        account_mask: row.account_mask, as_of: row.as_of, last_synced_at: row.last_synced_at, balance_recorded_at: row.balance_recorded_at })) } : {}),
       ...(intent.cashOnlyBalance ? { cash_only: { total_minor: cashTotal, account_masks: cashAccounts.map(({ account }) => /^\d{1,4}$/.test(account.mask || '') ? account.mask : null) } } : {}),
       ...(intent.forecastRequested ? { forecast_supported: false, complete: false } : {}) } };
   }
@@ -2567,7 +2572,7 @@ async function ledgerActivityAnswer({ env, intent, accounts, inventory, requeste
     const groups = new Map();
     const familyBreakdown = namedOutflowMerchant && withoutLead(namedOutflowMerchant.family).length > 0;
     for (const row of matched) {
-      const label = intent.kind === "category" ? categoryFor(row) : familyBreakdown ? row.payee : merchantFor(row) || "unknown merchant";
+      const label = intent.kind === "category" ? categoryFor(row) : familyBreakdown ? row.payee : (intent.match ? merchantFor(row) : merchantGroupFor(row)) || "unknown merchant";
       if (intent.kind === "category" && !label) continue;
       const state = intent.kind === "category" ? row.category_basis_state : null;
       const key = JSON.stringify([label, state]);
@@ -3024,6 +3029,11 @@ async function withHeadLedgerAnswer(options, next) {
         }
       }
       const resolved = resolvedLedgerScopePlan(inventory, decision.scopePlan);
+      if (resolved.reason === 'scope_unresolved') {
+        const literals = decision.scopePlan.type === 'transfer' ? [decision.scopePlan.source, decision.scopePlan.destination] : decision.scopePlan.selectors;
+        const identity = literals.map(literal => ledgerLiteralIdentityDecision(inventory,literal)).find(Boolean);
+        if (identity) return Response.json(identityClarificationAnswer(identity));
+      }
       const scopeLiterals = decision.scopePlan.type === 'transfer' ? [decision.scopePlan.source, decision.scopePlan.destination] : decision.scopePlan.selectors;
       const emptyOwnership = scopeLiterals.map(literal => typeof literal === 'string' ? resolveOwnershipScope(inventory, literal) : null);
       if (resolved.reason && emptyOwnership.every(scope => scope && !resolveLedgerScope(inventory, scope.selector).length)) return Response.json({
@@ -3366,14 +3376,28 @@ async function withParsedLedgerAnswer(options, next, intent) {
         }
       }
       if (intent.modelAccountScope && !intent.scopePlan && !ownershipScope) {
+        const entityAccounts = inventory.filter(account => account.members.every(member =>
+          normalizeAccountText(member.entity_label) === normalizeAccountText(intent.modelAccountScope)));
+        if (entityAccounts.length && !intent.unresolvedAccountRole) {
+          const identity = ledgerLiteralIdentityDecision(entityAccounts,intent.modelAccountScope);
+          if (identity?.kind === 'subject') return Response.json(identityClarificationAnswer(identity));
+          accounts = entityAccounts;
+          intent.entityScopeResolved = true;
+          intent.accountScopeUnresolved = false;
+        }
         // A model selector containing an account or own-business term never
         // filters payees. An unresolved account remains a labeled broad reading.
         const selected = intent.unresolvedAccountRole ? [] : accountsForSelector(inventory, intent.modelAccountScope, true);
-        if (selected.length > 0) intent.accountSelector = intent.modelAccountScope;
-        else intent.accountScopeUnresolved = true;
+        if (!intent.entityScopeResolved) {
+          if (selected.length > 0) intent.accountSelector = intent.modelAccountScope;
+          else intent.accountScopeUnresolved = true;
+        }
         intent.interpretation = ledgerIntentInterpretation(intent);
       }
-      if (intent.accountSelector) {
+      if (intent.entityScopeResolved) {
+        if (intent.mask) accounts = accounts.filter(a => a.mask === intent.mask);
+        if (intent.accountKind) accounts = accounts.filter(a => a.members.every(m => m.account_kind === intent.accountKind));
+      } else if (intent.accountSelector) {
         // Literal labels and masks are stronger than account-kind words that
         // happen to occur inside a label, including unreviewed feed accounts.
         // Balance identity must see every accepted label equivalent, including
@@ -3445,6 +3469,14 @@ async function withParsedLedgerAnswer(options, next, intent) {
           covered_from: account.covered_from || null, covered_to: account.covered_to || null,
           complete: effectivePeriodCovered(account, intent.from, intent.to) })) };
       options.onAccountScope?.(accounts);
+      const identity = accountIdentityDecision(accounts, intent);
+      if (identity) {
+        // A disputed import/feed pair has its own recovery path with separate source readings.
+        const linkPair = accounts.length === 2 && accountLinkPairsInWindow(accounts[0], intent).some(pair =>
+          accounts[1].members.some(member => member.account_slug === pair.manual.account_slug ||
+            member.account_slug === pair.live.account_slug));
+        if (!linkPair) return Response.json(identityClarificationAnswer(identity));
+      }
       const balanceScope = intent.kind === 'balance' ? balanceAccountScope(accounts, intent) : null;
       if (balanceScope) {
         accounts = balanceScope.accounts;
@@ -3573,11 +3605,11 @@ async function withParsedLedgerAnswer(options, next, intent) {
               freshness = accounts.map(account => {
                 const row = snapshots.find(row => row.effective_account_slug === account.account_slug && row.basis_state === 'confirmed');
                 return { account_mask: /^\d{1,4}$/.test(account.mask || '') ? account.mask : null,
-                  as_of: row?.as_of_date || null, last_synced_at: row?.last_synced_at || null };
+                  as_of: row?.as_of_date || null, last_synced_at: row?.last_synced_at || null, balance_recorded_at: row?.balance_recorded_at || null };
               });
             }
             answer.ledger.freshness = freshness;
-            answer.answer += `\nFreshness: ${freshness.map(row => `${masked({ mask: row.account_mask })}: as of ${intent.presentation.date(row.as_of)}; ${intent.presentation.updated(row.last_synced_at)}`).join('; ')}.`;
+            answer.answer += `\nFreshness: ${freshness.map(row => `${masked({ mask: row.account_mask })}: as of ${intent.presentation.date(row.as_of)}; ${intent.presentation.balanceUpdate(row.last_synced_at, row.balance_recorded_at)}`).join('; ')}.`;
           } else if (intent.answerAddOn === 'account') {
             answer.answer += `\nWhich account: ${answer.citations.length ? answer.citations.map(ref => `[${ref.n}] ${masked({ mask: ref.account_mask })}`).join('; ') : 'no matching row was found'}.`;
           } else if (intent.answerAddOn === 'owed') {
@@ -3770,6 +3802,7 @@ async function withParsedLedgerAnswer(options, next, intent) {
 async function mergeLedgerGap(response, gap) {
   if (!response.ok) return response;
   const body = await response.json();
+  if (body.identity_resolution?.state === 'ambiguous') return Response.json(body, {status:response.status,headers:response.headers});
   if (body.answer && body.evidence_gate?.supported !== false && !/^The documents do not answer/i.test(body.answer)) {
     gap = { ...gap, detail: `${documentMoneyNotice}\n${gap.detail}` };
   }

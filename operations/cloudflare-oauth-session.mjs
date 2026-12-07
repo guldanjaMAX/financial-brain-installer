@@ -1,3 +1,5 @@
+import { setupProxyEnvironment } from "./setup-proxy-environment.mjs";
+import { installerChildEnvironment, verifiedInstallerSession, assertVerifiedInstallerSession, installerPause } from "./installer-session.mjs";
 /**
  * Cloudflare control-plane OAuth custody for one Financial Brain install.
  *
@@ -20,10 +22,11 @@ import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { REVIEWED_WRANGLER_SPEC } from "./wrangler-runtime-contract.mjs";
 import { runCloudflareDeviceApproval, runDeviceProcess } from "./cloudflare-device-approval.mjs";
-import { findWranglerPackageOnPath } from "./wrangler-named-device.mjs";
+import { findWranglerPackageOnPath, reviewedWranglerCliPath } from "./wrangler-named-device.mjs";
 import { cloudflareKeyringFailureMessage } from "./cloudflare-keyring-guidance.mjs";
 import { launchWindowsCloudflareSignIn, WINDOWS_SIGNIN_EXIT } from "./windows-update-signin.mjs";
 import { prepareWindowsWranglerKeyring } from "./windows-wrangler-keyring.mjs";
+import { runSetupCloudflareSignIn, runSetupWrangler } from "./installer-cloudflare-return.mjs";
 
 export const CLOUDFLARE_OAUTH_WRANGLER_PACKAGE = REVIEWED_WRANGLER_SPEC;
 export const CLOUDFLARE_OAUTH_CALLBACK_HOST = "localhost";
@@ -98,7 +101,8 @@ const emptyWranglerEnvFile = (platformName) => platformName === "win32" ? "NUL" 
 
 // This is an allowlist, not a filter. In particular it excludes every ambient
 // Cloudflare/API/provider credential, CI (which disables browser login),
-// NODE_OPTIONS, proxy URL, and npm-token variable inherited by the desktop.
+// NODE_OPTIONS, ambient proxy URL, and npm-token variable inherited by the desktop.
+// The separate Setup proxy context below admits only reviewed, credential-free routes.
 const CHILD_ENV_ALLOWLIST = Object.freeze([
   "PATH", "Path", "HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH",
   "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "ALLUSERSPROFILE",
@@ -213,6 +217,8 @@ export function cloudflareOAuthChildEnvironment({
   for (const [name, value] of Object.entries(environment || {})) {
     if (name.startsWith("LC_") && typeof value === "string" && value) clean[name] = value;
   }
+  Object.assign(clean, setupProxyEnvironment(environment));
+  Object.assign(clean, installerChildEnvironment(environment));
   clean.CLOUDFLARE_AUTH_USE_KEYRING = "true";
   const selectedAccount = cleanAccountId(accountId, { required: false });
   if (selectedAccount) clean.CLOUDFLARE_ACCOUNT_ID = selectedAccount;
@@ -301,7 +307,9 @@ function runWrangler(args, {
   windowsHide = true,
   device = false,
   capturesToken = false,
-  locateDeviceRuntime = false,
+  quiet = false,
+  locateRuntime = false,
+  directCli = null,
   devicePackagePath,
   onOutput,
 } = {}) {
@@ -315,12 +323,17 @@ function runWrangler(args, {
       "BRAIN_TEST_CHAIN refused real Wrangler authentication without an injected process runner",
     );
   }
-  const run = processRunner ?? ((command, argv, options) => spawnSync(command, argv, options));
-  const useShell = !device && platformName === "win32";
-  const exactArgs = locateDeviceRuntime ? args : [...args, `--env-file=${emptyWranglerEnvFile(platformName)}`];
+  // Windows argv has already been quoted for the command-line parser below.
+  const run = processRunner ?? ((command, argv, options) => options.shell
+    ? spawnSync([command, ...argv].join(" "), [], options)
+    : spawnSync(command, argv, options));
+  const useNode = device || directCli !== null;
+  const useShell = !useNode && platformName === "win32";
+  const cliArgs = directCli === null ? args : ["--no-warnings", directCli, ...args.slice(1)];
+  const exactArgs = locateRuntime ? cliArgs : [...cliArgs, `--env-file=${emptyWranglerEnvFile(platformName)}`];
   const argv = useShell ? exactArgs.map(quoteWindowsArgument) : exactArgs;
   try {
-    return run(device ? process.execPath : "npx", argv, {
+    return run(useNode ? process.execPath : "npx", argv, {
       cwd: cloudflareOAuthWorkingDirectory({ workingDirectory, tmpDirectory, statImpl, accessImpl }),
       encoding: null,
       env: {
@@ -328,7 +341,7 @@ function runWrangler(args, {
         // Keyring enable is local and should send no telemetry.
         ...(args.includes("keyring") ? { WRANGLER_SEND_METRICS: "false" } : {}),
         // Wrangler's auth token command prints the full grant through its logger.
-        ...(device || capturesToken ? {
+        ...(device || capturesToken || quiet ? {
           WRANGLER_SEND_METRICS: "false",
           WRANGLER_SEND_ERROR_REPORTS: "false",
           WRANGLER_WRITE_LOGS: "false",
@@ -346,6 +359,23 @@ function runWrangler(args, {
     // Keep only a closed error-code vocabulary, never the exception's text.
     const code = ["ENOENT", "ETIMEDOUT"].includes(error?.code) ? error.code : "UNKNOWN";
     return { status: null, error: { code }, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) };
+  }
+}
+
+function locatePinnedWrangler(options) {
+  const located = runWrangler([
+    "--yes", `--package=${CLOUDFLARE_OAUTH_WRANGLER_PACKAGE}`, "--", "node", "-p", "process.env.PATH",
+  ], {
+    ...options, locateRuntime: true, accountId: null,
+    timeoutMs: options.keyringTimeoutMs ?? 120_000,
+    stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024,
+  });
+  try {
+    return processSucceeded(located) && Buffer.isBuffer(located.stdout)
+      ? findWranglerPackageOnPath(located.stdout.toString("utf8").trim())
+      : null;
+  } finally {
+    wipeProcessOutput(located);
   }
 }
 
@@ -401,7 +431,7 @@ export function enableCloudflareOAuthKeyring(options = {}) {
   const platformName = options.platformName ?? process.platform;
   const input = options.input ?? process.stdin;
   const output = options.output ?? process.stdout;
-  const ownerConsole = platformName === "win32" && Boolean(input.isTTY && output.isTTY);
+  const ownerConsole = !options.installerSession && platformName === "win32" && Boolean(input.isTTY && output.isTTY);
   const restoreConsole = ownerConsole ? releaseOwnerConsole(input, options.suspendPrompts) : () => {};
   let result;
   try {
@@ -449,6 +479,9 @@ export function enableCloudflareOAuthKeyring(options = {}) {
 /** Run the owner-visible ceremony for the exact named profile. */
 export function createCloudflareOAuthProfile({ installIdentity = null, profile = null, ...options } = {}) {
   const exactProfile = requestedProfile({ profile, installIdentity });
+  if (options.installerSession) assertVerifiedInstallerSession(options.installerSession);
+  if (options.installerSession && (options.approvalMode !== "callback" || !options.installerCallbackSignal))
+    throw installerPause("INSTALLER_CALLBACK_ADAPTER_REQUIRED");
   const useDevice = options.approvalMode === "device" ||
     (options.approvalMode !== "callback" && options.registrationContext === "setup");
   if (!useDevice && options.windowsSignInWindow === true && (options.platformName ?? process.platform) === "win32" &&
@@ -488,20 +521,7 @@ export function createCloudflareOAuthProfile({ installIdentity = null, profile =
     if (!options.processRunner && runner) {
       // Ask pinned npx where it installed Wrangler, then launch Node directly
       // so spaces in the runtime and install paths never cross npm's shell.
-      const located = runWrangler([
-        "--yes", `--package=${CLOUDFLARE_OAUTH_WRANGLER_PACKAGE}`, "--", "node", "-p", "process.env.PATH",
-      ], {
-        ...options, locateDeviceRuntime: true, accountId: null,
-        timeoutMs: options.keyringTimeoutMs ?? 120_000,
-        stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024,
-      });
-      try {
-        if (processSucceeded(located) && Buffer.isBuffer(located.stdout)) {
-          devicePackagePath = findWranglerPackageOnPath(located.stdout.toString("utf8").trim());
-        }
-      } finally {
-        wipeProcessOutput(located);
-      }
+      devicePackagePath = locatePinnedWrangler(options);
       if (!devicePackagePath) {
         throw oauthError(
           "CLOUDFLARE_OAUTH_REAUTH_REQUIRED", "authorize",
@@ -544,6 +564,28 @@ export function createCloudflareOAuthProfile({ installIdentity = null, profile =
     // `auth token` below is a separate captured invocation.
     stdio: "inherit",
   };
+  if (options.installerSession) {
+    return (async () => {
+      if (!options.processRunner && (options.environment?.BRAIN_TEST_CHAIN === "1" || process.env.BRAIN_TEST_CHAIN === "1"))
+        throw installerPause("INSTALLER_CALLBACK_ADAPTER_REQUIRED");
+      const signal = options.installerCallbackSignal;
+      // Launch the reviewed CLI directly so cancelling can close its listener
+      // with the process handle, even in a standard Windows session.
+      const directCli = options.processRunner ? null : reviewedWranglerCliPath(locatePinnedWrangler(options));
+      const runner = options.processRunner
+        ? (command, argv, settings) => options.processRunner(command, argv, { ...settings, signal })
+        : (command, argv, settings) => runSetupWrangler(command, argv, settings, { signal });
+      const result = await runWrangler(args, {
+        ...runOptions, directCli, quiet: true, stdio: ["ignore", "pipe", "pipe"], processRunner: runner,
+      });
+      try {
+        return finish(result);
+      } catch (error) {
+        error.setupReason = result?.reason;
+        throw error;
+      } finally { wipeProcessOutput(result); }
+    })();
+  }
   if (options.showApprovalProgress) {
     const write = options.writeLine ?? console.log;
     const now = options.now ?? Date.now;
@@ -836,6 +878,7 @@ async function readBoundedResponse(response, token, subdomainRequest = false) {
 async function cloudflareGet(path, token, {
   fetchImpl = globalThis.fetch,
   requestTimeoutMs = 30_000,
+  signal,
   method = "GET",
   body,
 } = {}) {
@@ -864,6 +907,7 @@ async function cloudflareGet(path, token, {
   }
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), requestTimeoutMs);
+  const requestSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
   try {
     const response = await fetchImpl(url, {
       method,
@@ -875,7 +919,7 @@ async function cloudflareGet(path, token, {
         ...(body === undefined ? {} : { "Content-Type": "application/json" }),
         Authorization: `Bearer ${token.toString("utf8")}`,
       },
-      signal: controller.signal,
+      signal: requestSignal,
     });
     return await readBoundedResponse(response, token, path.endsWith("/workers/subdomain"));
   } catch (error) {
@@ -1019,6 +1063,7 @@ export async function listCloudflareOAuthAccounts(token, options = {}) {
 export async function selectCloudflareOAuthAccount(accounts, {
   expectedAccountId = null,
   prompt,
+  installerSession = null,
 } = {}) {
   if (!Array.isArray(accounts)) {
     throw oauthError(
@@ -1027,7 +1072,12 @@ export async function selectCloudflareOAuthAccount(accounts, {
       "Cloudflare returned an invalid account list",
     );
   }
-  const normalized = Object.freeze(accounts.map(normalizeAccount));
+  if (installerSession) {
+    await verifiedInstallerSession(installerSession);
+    if (accounts.some(a => !/^[a-f0-9]{32}$/.test(a?.id || "")) ||
+        (expectedAccountId !== null && !/^[a-f0-9]{32}$/.test(expectedAccountId))) throw installerPause("INSTALLER_ACCOUNT_INVALID");
+  }
+  let normalized = Object.freeze(accounts.map(normalizeAccount));
   const expected = cleanAccountId(expectedAccountId, { required: false });
   if (expected) {
     const match = normalized.find((account) => account.id === expected);
@@ -1038,7 +1088,8 @@ export async function selectCloudflareOAuthAccount(accounts, {
         "this OAuth profile cannot reach the Cloudflare account bound to this Brain",
       );
     }
-    return match;
+    if (!installerSession) return match;
+    normalized = Object.freeze([match]);
   }
   if (normalized.length === 0) {
     throw oauthError(
@@ -1047,7 +1098,7 @@ export async function selectCloudflareOAuthAccount(accounts, {
       "this Cloudflare login has no account available for installation",
     );
   }
-  if (normalized.length === 1) return normalized[0];
+  if (normalized.length === 1 && !installerSession) return normalized[0];
   if (typeof prompt !== "function") {
     throw oauthError(
       "CLOUDFLARE_ACCOUNT_SELECTION_REQUIRED",
@@ -1060,7 +1111,7 @@ export async function selectCloudflareOAuthAccount(accounts, {
     answer: "account_id",
     accounts: normalized,
   }));
-  const chosenId = typeof answer === "string" ? answer.trim().toLowerCase() : "";
+  const chosenId = typeof answer === "string" ? (installerSession ? answer : answer.trim().toLowerCase()) : "";
   if (!chosenId) {
     throw oauthError(
       "CLOUDFLARE_ACCOUNT_SELECTION_CANCELLED",
@@ -1098,6 +1149,10 @@ export async function preflightCloudflareOAuthAccount(token, account, options = 
       "Cloudflare did not confirm the exact selected account",
     );
   }
+  // Recovery verifies its pinned Worker/DB after this exact-account proof.
+  if (options.preflightMode === "passkey-recovery") return Object.freeze({
+    status: "ready", account: reached, checks: Object.freeze(["account"]),
+  });
   // Wrangler's OAuth scopes omit Billing Read. Setup checks the plan in
   // the dashboard and binds the owner's confirmation to this verified ID.
   await options.beforeProductPreflight?.(reached);
@@ -1191,48 +1246,95 @@ export async function withCloudflareOAuthSession({
   action,
   ...options
 } = {}) {
+  if (options.installerSession) {
+    await verifiedInstallerSession(options.installerSession);
+    if (expectedAccountId !== null && !/^[a-f0-9]{32}$/.test(expectedAccountId)) throw installerPause("INSTALLER_ACCOUNT_INVALID");
+  }
   const profile = requestedProfile({ profile: savedProfile, installIdentity });
   const boundAccountId = cleanAccountId(expectedAccountId, { required: false });
-  if (reauthorize) {
-    await createCloudflareOAuthProfile({ profile, ...options });
-  } else if (!readOnlyExistingProfile) {
+  if (!reauthorize && !readOnlyExistingProfile) {
     enableCloudflareOAuthKeyring(options);
   }
 
-  const token = captureCloudflareOAuthToken({
-    profile,
-    accountId: boundAccountId,
-    ...options,
-  });
-  try {
-    let accounts;
+  async function authenticatedAccounts(signal) {
+    const token = captureCloudflareOAuthToken({ profile, accountId: boundAccountId, ...options });
     try {
-      accounts = await listCloudflareOAuthAccounts(token, options);
+      const accounts = await listCloudflareOAuthAccounts(token, { ...options, signal });
+      return { token, accounts };
     } catch (error) {
+      token.fill(0);
       throw annotatePreflightFailure(error, boundAccountId, "accounts");
     }
-    const account = await selectCloudflareOAuthAccount(accounts, {
-      expectedAccountId: boundAccountId,
-      prompt,
+  }
+
+  async function signIn() {
+    if (!options.installerSession) {
+      await createCloudflareOAuthProfile({ profile, ...options });
+      return authenticatedAccounts(options.signal);
+    }
+    return runSetupCloudflareSignIn({
+      session: options.installerSession,
+      binding: options.installerBinding,
+      discard: ({ token }) => token.fill(0),
+      attempt: async signal => {
+        try {
+          await createCloudflareOAuthProfile({ profile, ...options, installerCallbackSignal: signal });
+        } catch (error) { return { reason: error.setupReason }; }
+        if (signal.aborted) return { reason: "cancelled" };
+        const value = await authenticatedAccounts(signal);
+        if (!value.accounts.length || boundAccountId && !value.accounts.some(account => account.id === boundAccountId)) {
+          value.token.fill(0);
+          return { reason: "wrong-account" };
+        }
+        return { value };
+      },
     });
-    let preflight;
+  }
+
+  let needsSignIn = reauthorize;
+  for (;;) {
+    const { token, accounts } = await (needsSignIn ? signIn() : authenticatedAccounts(options.signal));
     try {
-      preflight = await preflightCloudflareOAuthAccount(token, account, options);
-    } catch (error) {
-      // Re-Allow helps only when the current shipped list can request the
-      // missing grant. Old profiles keep their grant until one fresh Allow.
-      if (!reauthorize && error?.requiredSurface === "workers_subdomain" &&
+      let account;
+      try {
+        account = await selectCloudflareOAuthAccount(accounts, {
+          expectedAccountId: boundAccountId,
+          prompt,
+          installerSession: options.installerSession,
+        });
+      } catch (error) {
+        if (!options.installerSession || error?.code !== "INSTALLER_CLOUDFLARE_SWITCH") throw error;
+        needsSignIn = true;
+        continue;
+      }
+      let preflight;
+      try {
+        preflight = await preflightCloudflareOAuthAccount(token, account, options);
+      } catch (error) {
+        if (options.installerSession && error?.code === "INSTALLER_CLOUDFLARE_SWITCH") {
+          needsSignIn = true;
+          continue;
+        }
+        // Re-Allow helps only when the current shipped list can request the
+        // missing grant. Old profiles keep their grant until one fresh Allow.
+        if (!needsSignIn && error?.requiredSurface === "workers_subdomain" &&
           [401, 403].includes(error.status) &&
           (options.scopes ?? CLOUDFLARE_OAUTH_SCOPES).includes("workers_scripts:write")) {
-        const grants = readCloudflareOAuthGrantedScopes({ ...options, profile });
-        if (grants !== null) error.grantedScopes = grants;
+          const grants = readCloudflareOAuthGrantedScopes({ ...options, profile });
+          if (grants !== null) error.grantedScopes = grants;
+        }
+        throw error;
       }
-      throw error;
+      const safeSession = Object.freeze({ profile, account: preflight.account, preflight });
+      if (typeof action !== "function") return safeSession;
+      return await action({ ...safeSession, token });
+    } finally {
+      token.fill(0);
     }
-    const safeSession = Object.freeze({ profile, account: preflight.account, preflight });
-    if (typeof action !== "function") return safeSession;
-    return await action({ ...safeSession, token });
-  } finally {
-    token.fill(0);
   }
+}
+
+/** Bounded fixed-origin control-plane transport; never targets a Brain URL. */
+export async function cloudflareOAuthRequest(path, token, options = {}) {
+  return (await cloudflareGet(path, token, options)).result;
 }

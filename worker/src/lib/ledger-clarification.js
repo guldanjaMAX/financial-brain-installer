@@ -39,6 +39,7 @@ export function finalLedgerOffer(body, clarificationQuestion, refundBusiness = b
 }
 
 export function ledgerClarificationAnswer(body, decision) {
+  if (body.identity_resolution?.state === 'ambiguous') return body;
   const intent = decision.intents[0];
   const period = decision.period;
   const alternatives = decision.intents.length > 1 ? ['these separate readings', 'a different period or account']

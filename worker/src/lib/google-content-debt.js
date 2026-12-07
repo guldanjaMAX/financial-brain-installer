@@ -1,0 +1,88 @@
+import { prepare } from './commit-boundary.js';
+
+export const GOOGLE_CONTENT_PENDING = 'GOOGLE_CONTENT_PENDING';
+
+// Reuse the managed-history item ledger. An accounted provider event can be
+// covered, but its missing content cannot disappear in a later quiet window.
+// These inert statements must share the source fence and covered cursor batch.
+export function googleContentObligation(source, id, obligation) {
+  return obligation
+    ? prepare(`INSERT INTO refresh_history_items(source,item_id,epoch,state,obligation)
+        VALUES(?,?,0,'blocked',?) ON CONFLICT(source,item_id) DO UPDATE SET
+        state='blocked',obligation=excluded.obligation`).bind(source,id,obligation)
+    : prepare(`DELETE FROM refresh_history_items WHERE source=? AND item_id=?
+        AND state='blocked' AND obligation GLOB '*_CLOUD_*'`).bind(source,id);
+}
+
+export const googlePendingSql = source =>
+  `(SELECT count(*) FROM refresh_history_items WHERE source=${source} AND state='blocked')`;
+
+export function googleContentNotice(obligation) {
+  if (!obligation) return '';
+  const missing = /ATTACHMENTS/.test(obligation) ? 'Attachment text is missing.'
+    : /BODY/.test(obligation) ? 'A complete readable message body is missing.'
+    : /CURRENT_STATE|REMOV|RECONCILE|PERMISSION|FOLDER/.test(obligation)
+      ? 'The retained record is historical; its current provider state is unverified.'
+      : 'A complete current file reading is missing; retained text is historical.';
+  return `[Google content pending] ${missing}`;
+}
+
+export function withGoogleContentNotice(text, obligation) {
+  const notice=googleContentNotice(obligation),value=String(text??'');
+  return notice && !value.startsWith(notice) ? notice+'\n'+value : value;
+}
+
+// Targets have already passed the caller's document authorization. Read only
+// their closed obligation codes, never sibling text, identities or filenames.
+export async function attachGoogleContentDebt(env, rows) {
+  const targets=rows.filter(r=>['gmail','drive'].includes(r.source_kind));
+  if(!targets.length)return rows;
+  const byId=new Map();
+  for(let offset=0;offset<targets.length;offset+=80) {
+    const batch=targets.slice(offset,offset+80);
+    try {
+      const result=await env.DB.prepare(`/* google_content_status */ SELECT d.doc_uid,h.obligation
+        FROM documents d JOIN refresh_history_items h ON h.source=d.source AND h.state='blocked'
+        AND h.item_id=CASE WHEN json_valid(d.meta) AND json_type(d.meta,'$.part_of')='text'
+          THEN CASE WHEN substr(json_extract(d.meta,'$.part_of'),1,length(d.source)+1)=d.source||':'
+            THEN substr(json_extract(d.meta,'$.part_of'),length(d.source)+2) ELSE json_extract(d.meta,'$.part_of') END
+          ELSE d.source_id END
+        WHERE d.doc_uid IN (${batch.map(()=>'?').join(',')}) AND d.deleted_at IS NULL`)
+        .bind(...batch.map(r=>r.doc_uid)).all();
+      for(const row of result.results??[])byId.set(row.doc_uid,row.obligation);
+    } catch(error) {
+      // Old schemas have no cloud debt. An unavailable current-schema read is
+      // uncertainty, never permission to certify retained evidence as current.
+      if(!/no such table: refresh_history_items/.test(String(error?.message)))
+        for(const row of batch)byId.set(row.doc_uid,'GOOGLE_CURRENT_STATE_PENDING');
+    }
+  }
+  return rows.map(row=>byId.has(row.doc_uid)?{...row,google_content_obligation:byId.get(row.doc_uid),
+    text:withGoogleContentNotice(row.text,byId.get(row.doc_uid))}:row);
+}
+
+export async function attachGoogleContentCounts(env, rows) {
+  const result=[];
+  for(const row of rows) {
+    if(row.stale_reason!==GOOGLE_CONTENT_PENDING){result.push(row);continue;}
+    let count;
+    try {count=await env.DB.prepare(`SELECT count(*) n FROM refresh_history_items WHERE source=? AND state='blocked'`)
+      .bind(row.name).first();} catch { /* metadata failure cannot discard an otherwise supported answer */ }
+    const measured=Number.isSafeInteger(count?.n)&&count.n>=0;
+    result.push({...row,content_pending_count:measured?count.n:null,
+      ...(!measured?{content_pending_unavailable:true}:{})});
+  }
+  return result;
+}
+
+export function googleContentSummary(source) {
+  const count=Number.isSafeInteger(source.content_pending_count)?source.content_pending_count:null;
+  const label=source.kind==='gmail'?(count===1?'message':'messages'):(count===1?'file':'files');
+  return `Catching up${count===null?'':`: ${count} ${label}`}. Missing content or current provider state is still being accounted for. Healthy updates continue.`;
+}
+
+export function driveContentObligation(reason) {
+  return ['source_unavailable','file_unavailable','trashed','out_of_scope','current_state_unverified'].includes(reason)
+    ? 'DRIVE_CLOUD_CURRENT_STATE_PENDING'
+    : reason==='permission_denied'?'DRIVE_CLOUD_PERMISSION_PENDING':'DRIVE_CLOUD_EXTRACTION_PENDING';
+}

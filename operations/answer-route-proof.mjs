@@ -1,3 +1,4 @@
+import { setupProxyEnvironment } from "./setup-proxy-environment.mjs";
 import { readFileSync } from "node:fs";
 import { spawn, spawnSync } from "node:child_process";
 import { isAbsolute, win32 } from "node:path";
@@ -19,6 +20,8 @@ import {
 import { renderLegacyInstallSmokeAnswer } from "./install-smoke-reading.mjs";
 import { ownerOutputText } from "../worker/src/lib/owner-evidence.js";
 import { partBReceiptTimingGap, partBRouteReceiptFromTiming, partBRouteTimingShowsFailure } from "../components/brain-mcp-timing.mjs";
+import { projectQueryTiming } from "../worker/src/lib/query-timing.js";
+import { BUILT_IN_ANSWER_MODEL } from "./answer-setup.mjs";
 import { mcpRegistrationDescriptor } from "../brain.mjs";
 
 export const PART_B_ROUTE_CONTROL = Object.freeze({
@@ -56,10 +59,30 @@ function matchesAttributedClaim(claim, readings, citations) {
   return headings.includes(lines[0]) && new Set(lines).size === lines.length && lines.every(line => allowed.has(line));
 }
 
-function provesInstallSmokeAnswer(body, timing) {
+// Setup also supports the private built-in pair. During projection catch-up
+// its completed answer/check calls prove that route, not the paid Part B pair.
+// Keep this exception local to Setup; the five-part reading and exact public
+// note checks below still apply, and paid Part B readiness remains unchanged.
+function installerBuiltInTiming(timing) {
+  const local = projectQueryTiming(timing);
+  if (local?.route !== 'mcp.brain_think' || local.outcome !== 'ok' ||
+      local.stages.mcp_backend.calls !== 1 || local.stages.mcp_backend.errors !== 0 ||
+      !Array.isArray(timing.backend) || timing.backend.length !== 1) return false;
+  const backend = projectQueryTiming(timing.backend[0]);
+  if (backend?.route !== 'think' || backend.outcome !== 'ok') return false;
+  return ['answer_llm', 'verifier_llm'].every(stage => {
+    const rows = backend.models.filter(row => row.stage === stage);
+    return rows.length === 1 && rows[0].provider === 'cloudflare-workers-ai' &&
+      rows[0].id === BUILT_IN_ANSWER_MODEL && rows[0].calls > 0 && rows[0].errors === 0 &&
+      backend.stages[stage].calls > 0 && backend.stages[stage].errors === 0;
+  });
+}
+
+function provesInstallSmokeAnswer(body, timing, { installer = false } = {}) {
   const contract = body.answer_contract;
   const boundedCatchUp = body.degraded === "vector" && body.degraded_reason === PROJECTION_CATCHING_UP;
-  if ((body.degraded || body.degraded_reason) && (!boundedCatchUp || !partBRouteReceiptFromTiming(timing)) ||
+  const catchUpRoute = partBRouteReceiptFromTiming(timing) || installer && installerBuiltInTiming(timing);
+  if ((body.degraded || body.degraded_reason) && (!boundedCatchUp || !catchUpRoute) ||
       body.finalized_answer_mismatch || contract?.version !== 1 || contract.kind !== "document" ||
       ![1, 2, 3].includes(contract.rung) ||
       !Number.isSafeInteger(contract.read_count) || contract.read_count < 1 ||
@@ -82,7 +105,7 @@ function provesInstallSmokeAnswer(body, timing) {
       body.confidence.band !== ownerConfidence(body.confidence).band ||
       body.confidence.percent > installSmokeConfidenceCeiling(contract, [...byNumber.values()]))) return false;
   const reserved = [...byNumber.values()].filter(citation => citation.source === PUBLIC_INSTALL_SMOKE_SOURCE &&
-    citation.source_kind === PUBLIC_INSTALL_SMOKE_SOURCE && citation.ref === PUBLIC_INSTALL_SMOKE_ID);
+    (citation.source_kind === PUBLIC_INSTALL_SMOKE_SOURCE || installer && citation.source_kind === "upload") && citation.ref === PUBLIC_INSTALL_SMOKE_ID);
   if (reserved.length !== 1) return false;
   const [smoke] = reserved;
   const marker = `[${smoke.n}]`;
@@ -481,12 +504,13 @@ function mcpChildEnvironment(descriptorEnvironment) {
     const value = process.env[name];
     if (typeof value === "string" && value) environment[name] = value;
   }
+  Object.assign(environment, setupProxyEnvironment(process.env));
   for (const [name, value] of Object.entries(descriptorEnvironment)) environment[name] = value;
   return environment;
 }
 
 /** Spawn exactly one absolute stdio descriptor and expose only MCP request/close. */
-export async function openPartBMcpTransport(descriptor) {
+export async function openPartBMcpTransport(descriptor, { signal } = {}) {
   const expectedKeys = ["args", "command", "env", "name", "type"];
   if (!descriptor || typeof descriptor !== "object" || Array.isArray(descriptor) ||
       JSON.stringify(Object.keys(descriptor).sort()) !== JSON.stringify(expectedKeys) ||
@@ -504,6 +528,7 @@ export async function openPartBMcpTransport(descriptor) {
     shell: false,
     stdio: ["pipe", "pipe", "pipe"],
     windowsHide: true,
+    signal,
   });
   const pending = new Map();
   let nextId = 1;
@@ -612,6 +637,32 @@ function manifestBaseUrl(manifest) {
     return url.protocol === "https:" && url.host === domain && url.pathname === "/" &&
       !url.username && !url.password && !url.search && !url.hash ? url.origin : null;
   } catch { return null; }
+}
+
+/** Check the installed stdio route with either included or paid answers. */
+export async function readInstallerMcpProof(descriptor, { answer = false, open = openPartBMcpTransport } = {}) {
+  let transport;
+  let proved = false;
+  try {
+    transport = await open(descriptor, { signal: AbortSignal.timeout(answer ? 120_000 : 15_000) });
+    const initialized = await transport.request('initialize', INITIALIZE_PARAMS);
+    if (initialized?.error || !initialized?.result?.capabilities?.tools) return false;
+    if (answer) {
+      const reply = await transport.request('tools/call', PART_B_ROUTE_CONTROL);
+      const body = singleToolObject(reply?.result?.content);
+      proved = !reply?.error && reply?.result?.isError !== true && !!body &&
+        !body.answer_error && !body.answer_error_code && !body.search_status &&
+        reply.result._meta?.timing?.outcome !== 'error' && provesInstallSmokeAnswer(body, reply.result._meta?.timing, { installer: true });
+    } else {
+      const reply = await transport.request('tools/list');
+      proved = !reply?.error && Array.isArray(reply?.result?.tools) &&
+        reply.result.tools.some(tool => tool?.name === PART_B_ROUTE_CONTROL.name);
+    }
+  } catch { return false; }
+  finally {
+    try { await transport?.close(); } catch { proved = false; }
+  }
+  return proved === true;
 }
 
 /**

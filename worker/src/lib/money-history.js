@@ -1,5 +1,8 @@
-export const openingRowSql = (account, day) => `EXISTS(SELECT 1 FROM main.fin_transactions o
+import { moneyLedgerScopeSql } from './money-feed-assignment.js';
+
+export const openingRowSql = (account, day, environment) => `EXISTS(SELECT 1 FROM main.fin_transactions o
   WHERE o.tenant_id=${account}.tenant_id AND o.account_slug=${account}.account_slug
+    AND ${moneyLedgerScopeSql('fin_transactions', 'o', environment)}
     AND o.pending=0 AND o.removed_at IS NULL AND o.superseded_by_id IS NULL AND o.posted_on=${day}
     AND (lower(COALESCE(o.description,'')) GLOB '*opening deposit*'
       OR lower(COALESCE(o.description,'')) GLOB '*initial deposit*'
@@ -14,6 +17,29 @@ export const historyCoverageStartSql = (account, first, valid) => `CASE WHEN (${
 
 const day = d => Date.parse(d+'T00:00:00Z')/86400000;
 const iso = n => new Date(n*86400000).toISOString().slice(0,10);
+const validDay = d => typeof d==='string' && /^\d{4}-\d{2}-\d{2}$/.test(d) && Number.isFinite(Date.parse(d)) && iso(day(d))===d;
+
+// An approved link establishes one account, not two coverage obligations. An
+// empty import needs no independent feed when its selected live twin covers
+// the whole period. Keep every posting and unresolved evidence flag; masks or
+// the first observed posting alone never establish identity or account life.
+export function requiredMoneyCoverage(coverage = [], period, rows = []) {
+  if (!validDay(period?.from) || !validDay(period?.to) || period.from>period.to) return coverage;
+  return coverage.filter(c => {
+    if (c.identity_basis!=='owner_link' || c.feed_kind!=='import' || !c.account_identity ||
+        ['unreadable_rows','unconfirmed_rows','possible_duplicate_count','pending_rows','pending_stale_rows','excluded_rows','rows_outside_account_dates'].some(k=>c[k]>0) ||
+        rows.some(r=>r.tenant_id===c.tenant_id && r.account_slug===c.account_slug &&
+          (!validDay(r.posted_on) || r.posted_on>=period.from && r.posted_on<=period.to))) return true;
+    return !coverage.some(peer => peer.account_slug!==c.account_slug && peer.tenant_id===c.tenant_id &&
+      peer.account_identity===c.account_identity && peer.identity_basis==='owner_link' &&
+      peer.feed_kind!=='import' && peer.currency===c.currency && peer.entity===c.entity && peer.side===c.side &&
+      peer.coverage_verified===1 && validDay(peer.covered_from) && validDay(peer.covered_to) &&
+      peer.covered_from<=period.from && peer.covered_to>=period.to &&
+      (!peer.opened_on || validDay(peer.opened_on) && peer.opened_on<=period.from) &&
+      (!peer.closed_on || validDay(peer.closed_on) && peer.closed_on>=period.to));
+  });
+}
+
 export function historyHoles(rows, account, period) {
   // A confirmed complete statement import already accounts for quiet days.
   // Cadence is a feed diagnostic, not contrary evidence to that statement.

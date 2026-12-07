@@ -1,3 +1,4 @@
+import { checkDecision } from './check-policy.mjs';
 import { BANK_ACCESS_WRAPPING_KEY_SECRET } from "./bank-access-wrapping-key.mjs";
 import { createHash, randomBytes } from "node:crypto";
 import { upgradeSelfcheckCheckpoint } from "./upgrade-bookmark.mjs";
@@ -388,6 +389,15 @@ export function compareUpdateSelfcheck(before, after, { resumed = false } = {}) 
     }
     return { ...evidence, status: "passed" };
   });
+  for (const check of checks) {
+    const decision = checkDecision('finish', check.category,
+      check.status === 'changed' ? 'fail' : check.status === 'passed' ? 'pass' : 'skip');
+    if (decision.observed_status === 'fail') {
+      check.observed_status = check.status;
+      check.status = 'not_checked';
+      check.check_id = decision.check_id;
+    }
+  }
   const status = checks.some(check => check.status === "changed") ? "changed"
     : checks.some(check => check.status === "not_checked") ? "not_checked" : "passed";
   return { status, checks };

@@ -141,7 +141,10 @@ test("Drive incremental ingest keeps removals pending with a reached addition co
   assert.equal(result.feed_caught_up, true);
   assert.equal(result.complete, false, "a pending owner removal cannot claim completed coverage");
   assert.equal(receipts.at(-1).status, "error");
-  assert.equal(receipts.at(-1).issue_code, "SAFETY_REVIEW_REQUIRED");
+  assert.equal(receipts.at(-1).issue_code, "INGEST_FAILED");
+  assert.equal(receipts.at(-1).provider_check_complete, true);
+  assert.equal(receipts.at(-1).failure_evidence.reason_counts.removal_hold, 1);
+  assert.equal(receipts.at(-1).failure_evidence.retained_old_count, 1);
   assert.equal(receipts.at(-1).docs_failed, 0);
 });
 

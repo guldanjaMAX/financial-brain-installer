@@ -117,7 +117,9 @@ test("Desktop setup and weekly reconnect preserve client custody and source cove
       assert.deepEqual(scopes, all.map(name => SCOPES[name]));
       return { refresh_token: google.refresh_token, scope: grantAll ? scopes.join(" ") : scopes[0] };
     },
-    fetchConnectedAccountEmail: async () => null,
+    readGoogleDriveAccountId: async () => "00000000000000000001",
+      createGoogleTokenProvider: () => async () => "fixture-old-access",
+      fetchConnectedAccountEmail: async () => null,
   };
   const run = (...flags) => cmdConnect("google", { ...options, argv: ["node", "brain", "connect", "google", ...flags] });
   await run("--client-json", "private.json", "--scopes", all.join(","));

@@ -4,11 +4,11 @@ import { shiftDay } from './money-query-budget.js';
 import { applyAccountKindReview } from './fin-account-kinds.js';
 import { moneyAccountStart } from './money-confidence.js';
 import { moneyOverlapGroups } from './money-query-overlap.js';
-import { historyHoles } from './money-history.js';
+import { historyHoles, requiredMoneyCoverage } from './money-history.js';
 
 // Confidence describes evidence, not model certainty. A closed account/date
 // selection can prove a complete historical interval; opaque SQL cannot.
-export function moneyQueryQuality(snapshot, decisions = [], {truncated=false,selection=null,readsRawTransactions=false,accountEvidence=[],measure=null,asOf=null,pendingRequested=false,immaterialRisk=false} = {}) {
+export function moneyQueryQuality(snapshot, decisions = [], {truncated=false,selection=null,accountSlugs,readsRawTransactions=false,accountEvidence=[],measure=null,asOf=null,pendingRequested=false,immaterialRisk=false} = {}) {
   const gaps=[],caveats=[];let score=100;
   const gap=(code,penalty,why,missing,details={})=>{score-=penalty;gaps.push({code,why,missing,...details});};
   const sum=rows=>{const n=rows.reduce((n,r)=>n+BigInt(r.amount_minor || 0),0n),v=Number(n);return Number.isSafeInteger(v)?v:n.toString();};
@@ -16,7 +16,7 @@ export function moneyQueryQuality(snapshot, decisions = [], {truncated=false,sel
     inflow_minor:sum(rows.filter(r=>r.currency===currency && r.direction==='inflow')),
     outflow_minor:sum(rows.filter(r=>r.currency===currency && r.direction==='outflow'))}));
   const accounts=rows=>rows.map(c=>({account:c.account,account_slug:c.account_slug,from:c.covered_from,to:c.covered_to}));
-  const selected=r=>!selection || ['account_slug','account_identity','account','tenant_id','side','currency','entity'].every(k=>!selection[k] || r[k]===selection[k]);
+  const selected=r=>(!accountSlugs || accountSlugs.includes(r.account_slug)) && (!selection || ['account_slug','account_identity','account','tenant_id','side','currency','entity'].every(k=>!selection[k] || r[k]===selection[k]));
   const byId=new Map(decisions.map(d=>[d.id,d]));
   const selectedRow=r=>selected(r) && (!selection?.direction || selection.direction===r.direction) &&
     (!selection?.money_kind || selection.money_kind===(byId.get(r.id)?.money_kind==='ordinary' && r.direction==='inflow' && byId.get(r.id)?.processor_name?'payout':byId.get(r.id)?.money_kind));
@@ -31,7 +31,8 @@ export function moneyQueryQuality(snapshot, decisions = [], {truncated=false,sel
           to:missing.map(r=>r.last).filter(Boolean).sort().at(-1)??null,
           amounts:amounts(missing.map(r=>({currency:r.currency,direction:r.direction,amount_minor:r.minor})))});
     }
-    const coverage=coverageInPeriod(snapshot,selection,asOf).filter(selected).map(c=>{
+    const coverage=requiredMoneyCoverage(coverageInPeriod(snapshot,selection,asOf).filter(selected),selection,
+      [...snapshot.rows,...(snapshot.pending || []),...(snapshot.excluded || []),...(snapshot.conflicts || [])]).map(c=>{
       // Only matching private evidence can supply completed history and sync.
       const account=accountEvidence.find(a=>a.tenant_id===c.tenant_id && a.account_slug===c.account_slug);
       const recorded=snapshot.accounts.find(a=>a.tenant_id===c.tenant_id && a.account_slug===c.account_slug);
@@ -68,7 +69,7 @@ export function moneyQueryQuality(snapshot, decisions = [], {truncated=false,sel
     if(incomplete.length)gap('incomplete_coverage',25,'Some selected account date ranges are not confirmed complete.',
       'Complete statements or synced history for the listed accounts and dates.',{accounts:accounts(incomplete),from:selection?.from,to:selection?.to});
     const holes=coverage.flatMap(c=>historyHoles(snapshot.historyRows || snapshot.rows,c,selection).map(h=>({...h,account:c.account,account_slug:c.account_slug})));
-    if(holes.length)gap('possible_feed_hole',11,'A busy account has an unusually long silent run inside stated coverage; $0 quantified; amount unknown.',
+    if(holes.length)gap('possible_feed_hole',11,'A busy account has an unusually long silent run inside stated coverage; amount not known yet.',
       'Complete statements or a bank history reconciliation for the listed dates.',{dates:holes});
     const uncertain=rows.filter(r=>byId.get(r.id)?.estimated);
     if(uncertain.length){
@@ -239,7 +240,7 @@ export function moneyQueryQuality(snapshot, decisions = [], {truncated=false,sel
       'Loan repayments may include interest or escrow absent from spending; the full payment amount is shown without an invented split. '+
       amounts(loanPayments).map(a=>{const money=n=>new Intl.NumberFormat('en-US',{style:'currency',currency:a.currency}).format(moneyMinorNumber(n,a.currency));
         return [a.outflow_minor?money(a.outflow_minor)+' paid':null,a.inflow_minor?money(a.inflow_minor)+' received on the lender account':null].filter(Boolean).join(' and ');}).join('; ')+
-      '; $0 interest quantified; interest amount unknown. Confirm these rows.',
+      '; interest amount not known yet. Confirm these rows.',
       'The lender statement separating principal, interest and escrow for these payments.',{accounts:accounts(loanPayments),amounts:amounts(loanPayments),rows:loanPayments.map(r=>({account:r.account,posted_on:r.posted_on,amount_minor:r.amount_minor,currency:r.currency}))});
     if(bounded) {
       const outside=r=>r.posted_on<selection.from || r.posted_on>selection.to;

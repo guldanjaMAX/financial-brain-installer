@@ -48,6 +48,8 @@ test("fresh init selects the release company app and reaches Google authorizatio
         }));
         return { scope: SCOPES.drive };
       },
+      readGoogleDriveAccountId: async () => "00000000000000000001",
+      createGoogleTokenProvider: () => async () => "fixture-old-access",
       fetchConnectedAccountEmail: async () => null,
       saveGoogleTokens: (store) => { saved = store.google; },
       write: (line) => output.push(line),
@@ -405,6 +407,8 @@ test("fresh and resumed setup use the company client only when selected and unsa
         authorizations.push(pair);
         return { scope: Object.values(SCOPES).join(" ") };
       },
+      readGoogleDriveAccountId: async () => "00000000000000000001",
+      createGoogleTokenProvider: () => async () => "fixture-old-access",
       fetchConnectedAccountEmail: async () => null,
       saveGoogleTokens: (store) => { saved = store.google; },
     } });

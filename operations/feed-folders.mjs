@@ -14,6 +14,7 @@ import {
 } from "node:path";
 
 import { retiredFolderLocationVariant } from "./folder-retirement.mjs";
+import { REPORT_SOURCE_PREFIX, validateReportCompanyMap } from "./client-map.mjs";
 
 export const MAX_FEED_FOLDERS = 6;
 export const DEFAULT_FEED_FOLDERS = Object.freeze([
@@ -75,7 +76,10 @@ export function uploadFolderEntriesOf(corpus) {
     if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
       throw new Error("each corpora.upload.folders entry must be a path or an object");
     }
-    return { path: entry.path, source: entry.source || null, feed: entry.feed === true };
+    return {
+      path: entry.path, source: entry.source || null, feed: entry.feed === true,
+      ...(entry.report_company !== undefined ? { report_company: entry.report_company } : {}),
+    };
   });
 }
 
@@ -122,11 +126,16 @@ function inspectNamedPathComponents(path, io, platform, pathApi, { allowMissing 
   let current = root;
   for (const component of parts.filter(Boolean)) {
     current = pathApi.join(current, component);
-    if (!io.existsSync(current)) {
-      if (allowMissing) return;
-      continue;
+    let state;
+    try {
+      state = io.lstatSync(current);
+    } catch (error) {
+      if (error.code === "ENOENT" || error.code === "ENOTDIR") {
+        if (allowMissing) return;
+        continue;
+      }
+      throw error;
     }
-    const state = io.lstatSync(current);
     if (state.isSymbolicLink?.()) {
       throw new Error("a symbolic link or reparse point cannot be a Brain feed");
     }
@@ -154,6 +163,55 @@ function configuredNonUploadSources(manifest) {
     sources.add(String(corpus.source || defaultNames[key] || key));
   }
   return sources;
+}
+
+export function reportCompanyMap(manifest, options = {}) {
+  const watched = manifest?.corpora?.local_folder;
+  const pathsOverlap = (left, right) => feedPathsOverlap(left, right, options);
+  const map = validateReportCompanyMap(manifest?.corpora?.upload, uploadFolderEntries(manifest), {
+    ...options, conflictsWithRoot: pathsOverlap, otherSources: [...configuredNonUploadSources(manifest)],
+  });
+  if (map && watched?.path && pathsOverlap(watched.path, map.root)) {
+    throw new Error("the watched folder overlaps the dedicated QuickBooks report parent");
+  }
+  return map;
+}
+
+/** Only the approved parent and leaf are listed. The upload walker reads the files. */
+export function inspectReportFolder(reportRoot, companyPath, options = {}) {
+  const platform = options.platform || process.platform;
+  const pathApi = options.pathApi || platformPath(platform);
+  const io = feedFs(options.fs);
+  for (const path of [reportRoot, companyPath]) {
+    inspectNamedPathComponents(path, io, platform, pathApi);
+    let canonical;
+    try {
+      if (!io.lstatSync(path).isDirectory()) throw new Error("not a directory");
+      canonical = io.realpathNative(path);
+    } catch {
+      throw new Error("the approved QuickBooks report folder could not be read safely");
+    }
+    if (normalizedPath(path, platform, pathApi) !== normalizedPath(canonical, platform, pathApi)) {
+      throw new Error("a linked or redirected path cannot be an approved QuickBooks report folder");
+    }
+    const cloudReason = cloudManagedReason(canonical, platform);
+    if (cloudReason) throw new Error(cloudReason);
+  }
+
+  let parentEntries;
+  let companyEntries;
+  try {
+    parentEntries = io.readdirSync(reportRoot, { withFileTypes: true });
+    companyEntries = io.readdirSync(companyPath, { withFileTypes: true });
+  } catch {
+    throw new Error("the approved QuickBooks report directory could not be read");
+  }
+  if (parentEntries.some((entry) => !entry.isDirectory())) {
+    throw new Error("the QuickBooks report parent contains a loose file or link");
+  }
+  if (companyEntries.some((entry) => !entry.isFile() || /\.qb[wbm](?:\.|$)/iu.test(entry.name))) {
+    throw new Error("the company report folder must contain only loose report files, without links, subfolders, or QuickBooks working copies or backups");
+  }
 }
 
 function cloudManagedReason(path, platform) {
@@ -247,10 +305,15 @@ export function prepareFeedAddition(manifest, requestedPath, source, options = {
   if (cloudReason) return refuse(cloudReason);
 
   let folders;
+  let map;
   try {
     folders = uploadFolderEntries(manifest);
+    map = reportCompanyMap(manifest, options);
   } catch (error) {
     return refuse(String(error?.message || error));
+  }
+  if (map && (sourceName.startsWith(REPORT_SOURCE_PREFIX) || feedPathsOverlap(rawPath, map.root, options))) {
+    return refuse("QuickBooks report folders and source IDs require an explicit manifest company mapping");
   }
   const lexical = normalizedPath(rawPath, platform, pathApi);
   const local = manifest?.corpora?.local_folder;
@@ -284,14 +347,14 @@ export function prepareFeedAddition(manifest, requestedPath, source, options = {
     }
   }
 
-  const exists = io.existsSync(rawPath);
-  if (!exists && !options.allowMissing) return refuse("the selected feed folder does not exist");
-  let canonical = rawPath;
   try {
     inspectNamedPathComponents(rawPath, io, platform, pathApi, { allowMissing: options.allowMissing === true });
   } catch (error) {
     return refuse(String(error?.message || error));
   }
+  const exists = io.existsSync(rawPath);
+  if (!exists && !options.allowMissing) return refuse("the selected feed folder does not exist");
+  let canonical = rawPath;
   if (exists) {
     let named;
     try {
@@ -341,7 +404,7 @@ export function prepareFeedAddition(manifest, requestedPath, source, options = {
       return refuse("the selected path is a parent or child of another declared feed");
     }
   }
-  if (folders.filter((folder) => folder.feed).length >= MAX_FEED_FOLDERS) {
+  if (folders.filter((folder) => folder.feed && folder.report_company === undefined).length >= MAX_FEED_FOLDERS) {
     return refuse(`this Brain already has the maximum of ${MAX_FEED_FOLDERS} feeds`);
   }
 
@@ -435,6 +498,13 @@ export function inspectFeedFolder(entry, options = {}) {
   if (!path || !io.existsSync(path)) {
     return Object.freeze({ path, source, exists: false, fileCount: 0, newestFileTime: null, readable: false });
   }
+  if (entry.report_company !== undefined) {
+    try {
+      inspectReportFolder(options.reportRoot, path, options);
+    } catch {
+      return Object.freeze({ path, source, exists: true, fileCount: null, newestFileTime: null, readable: false });
+    }
+  }
   let root;
   try {
     root = io.lstatSync(path);
@@ -459,7 +529,7 @@ export function inspectFeedFolder(entry, options = {}) {
       const full = pathApi.join(directory, child.name);
       if (child.isSymbolicLink?.()) continue;
       if (child.isDirectory?.()) {
-        visit(full);
+        if (entry.report_company === undefined) visit(full);
       } else if (child.isFile?.()) {
         fileCount += 1;
         try {

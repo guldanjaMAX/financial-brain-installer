@@ -1,5 +1,8 @@
 # Fix-loop test picker
 
+The [never-worse gate](NEVER-WORSE.md) defines quarantine, retry receipts, cache
+preflight, the ten-minute owner smoke and the separate final promotion decision.
+
 This developer tool selects a section of the ordered test chain. A section run
 never certifies a release, even when a conservative fallback selects every
 command. The final build still needs MAIN's full host gate.

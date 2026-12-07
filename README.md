@@ -13,7 +13,7 @@ whichever supported clients are present without placing a key in their config.
 
 ## Install it
 
-This package identifies itself as brain-installer 0.4.39. Its version alone does
+This package identifies itself as brain-installer 0.4.45. Its version alone does
 not establish whether it is approved for installation. Before installing or
 updating, use the current guided page at https://financialbrain.ai/install and
 match the exact approved package version, byte count and SHA-256. If the page
@@ -59,10 +59,16 @@ or bypass Windows security controls. Preserve any partial-install checkpoint
 for review.
 
 For Windows updates, Claude starts from the update page's Windows step. The
-reviewed helper checks package identity and the install path before npm runs.
-When Claude is packaged, the helper verifies the identity of the current-user
-child process before it runs. If the handoff stops, Claude reports the support
-code and preserves any partial-install checkpoint.
+reviewed helper starts the update through Task Scheduler at least privilege.
+If Task Scheduler refuses, the helper uses WMI to start the same worker in the
+owner's session. The worker verifies its package identity and the physical
+tools path before npm runs. It can continue after Claude closes.
+An interrupted install stages again in a fresh folder.
+Once the verified tools are installed, the same approved release resumes the
+Brain update. The in-app update verifies the daily task and the existing
+installer-owned Claude Code connection. Claude can check those bindings
+without reinstalling a completed update. If a check stops, Claude reports the
+support code and preserves the saved update.
 
 The full command path below is deliberate. It keeps working after Terminal is
 closed, without `sudo`, administrator access, or a shell-profile change.
@@ -636,6 +642,32 @@ setup as instructed; the migration boundary is already safe and resumable.
 
 ## Update it
 
+`brain owner-update [manifest]` runs the updater from the already installed,
+reviewed release. It uses the updater's existing checks, backup, verification
+and recovery state. Run the same command after an interruption to continue.
+If Cloudflare opens a sign-in window, finish signing in there.
+
+`brain owner-help [manifest]` runs the existing read-only help check and
+review. Use your own interactive terminal to enter a reply email, review the
+note and choose whether to send it. A pipe can supply the existing UTF-8 JSON
+review input with `reply_to` and optional `note`. That prepares a private
+preview only. Run the help command again to make a fresh review.
+
+Both commands print owner wording on stdout and end with exactly one
+`SHOW THE OWNER: <text>` line. Relay the preceding owner lines and the text
+after that label verbatim. Normal command results use these exit codes.
+
+| Code | Meaning |
+| --- | --- |
+| 0 | The update verified, or the help note was prepared, kept, sent with confirmation, or handed to the email app. Read the final words for the exact result. |
+| 1 | The update or help flow stopped before a verified finish. Follow the printed next step. |
+| 2 | The command needs an owner action, a valid Brain location or corrected arguments. |
+| 3 | The update completed and reported a check that still needs attention. |
+
+The website's short guide is enabled separately for an exact reviewed
+release. The existing release and tools installation steps still provide
+the reviewed launcher.
+
 First install the exact release named on `financialbrain.ai/update`. Then run
 the update command from any folder. It uses the manifest location saved by
 setup, even after Terminal has been closed and reopened.
@@ -715,15 +747,24 @@ manifest path once. Every later update can use the no-manifest command above:
 "$HOME/.financial-brain/bin/brain" update "$HOME/Financial Brain/brain.manifest.json"
 ```
 
-On Windows, Claude starts the update from the update page's Windows step.
-After verifying the Windows archive, Claude can
-stage `scripts/invoke-public-npm-install.ps1` and its sibling
-`windows-public-install-breakaway.cs` from that archive in an ordinary user
-folder. Call the script with the guide's exact version, archive and SHA-256,
-and add `-Update` to run the normal update from the newly installed version. Pass
-`-ManifestPath` if the Brain needs an explicit manifest. The helper checks the
-archive before creating the versioned prefix. Windows daily scheduling reads
-back the actual task and opens its runner from the unpackaged process.
+On Windows, Claude starts from the update page's Windows step. Stage the
+verified archive and its three scripts in the same ordinary user folder under
+`%USERPROFILE%`. Keep `invoke-public-npm-install.ps1`,
+`windows-public-update-handoff.ps1` and `windows-public-update-worker.ps1`
+together. From Claude Code, call the reviewed helper with the guide's exact
+version, archive and SHA-256:
+
+```powershell
+powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "<staged-helper>" -Version "<version>" -Archive "<archive>" -ExpectedSha256 "<sha256>" -Update -ClaudeCode -ManifestPath "<manifest>"
+```
+
+Omit `-ManifestPath` only when the saved manifest identifies the intended Brain.
+The helper verifies the archive, installs into `FinancialBrain-v<version>`, and
+tracks progress under `%USERPROFILE%\.brain\update`. A retry uses the same
+approved release and Brain. The Windows daily task, the installer-owned
+Claude Code entries and any active tools shadow are checked before the
+completion lines. Claude Code can then check the new connection after one
+full app restart.
 
 The update verifies the Cloudflare account, requires a D1 restore bookmark,
 saves and verifies a private receipt under `~/.brain/upgrade-bookmarks/`,
@@ -943,6 +984,15 @@ behaviors have offline fixture evidence.
 If an earlier Microsoft connection has no provable account identity, a fresh
 sign-in starts a separate mailbox binding. Earlier items stay in the Brain;
 the new mailbox starts fresh cursors and cannot overwrite those items.
+
+Dropbox can resolve one selected folder in a member home or team space when
+`corpora.dropbox.path_root` is omitted or set to `{".tag":"auto"}`. An existing
+explicit home selection keeps using home. The connection needs Full Dropbox
+content access and only the three read scopes `account_info.read`,
+`files.metadata.read` and `files.content.read`; no team-admin permission is
+needed. Sources reports the saved cursor's custody as `owner_machine` without
+copying the cursor or selected folder path to the Brain. Team-space installation
+still needs its real-account acceptance check.
 
 Microsoft, Slack, Notion, Dropbox, HubSpot and QuickBooks also finish a completed
 provider check when their only omissions have a closed withholding reason.
@@ -1376,3 +1426,16 @@ npm test
 npm --prefix frontend test
 npm run audit:regressions
 ```
+
+## Microsoft cloud Outlook (offline candidate)
+
+`brain connect microsoft --cloud <manifest> --dry-run` plans an owner-owned
+single-tenant Entra app without credentials or network. Omit `--dry-run` for owner
+device-code setup, Worker secret custody and the admin-consent link. Access >
+Microsoft then uses the owner's passkey session and PKCE to connect and enroll
+source `outlook` (kind `microsoft`). Inbox, Sent Items and Archive use bounded daily
+delta refresh with canonical D1/outbox commits and sealed rotating refresh tokens.
+Attachments are metadata only and remain an explicit incomplete source status.
+Connected does not certify mailbox/history completeness; OneDrive, SharePoint,
+calendar and older-source reconciliation are outside this slice. Revocation and
+claims challenges require Reconnect Microsoft. See [Microsoft cloud connection](docs/microsoft-cloud-connect.md). Defaults remain off; live acceptance is pending.

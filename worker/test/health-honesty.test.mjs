@@ -305,10 +305,10 @@ function flagFixture(t) {
       VALUES ('primary',?,?)`).run(id, success);
   };
   env.ANSWER_MODEL = privateFixture.email;
-  const addAnswer = (status, label = "answer-check-outcome") =>
+  const addAnswer = (status, label = "answer-check-outcome", ts = new Date(Date.now()).toISOString()) =>
     db.prepare(`INSERT INTO llm_call_log (ts,day,label,model,status)
-      VALUES ('2026-11-17','2026-11-17',?,?,?)`)
-      .run(label, JSON.stringify([env.ANSWER_MODEL, env.GATE_MODEL || env.ANSWER_MODEL]), status);
+      VALUES (?,?,?,?,?)`)
+      .run(ts, ts.slice(0,10), label, JSON.stringify([env.ANSWER_MODEL, env.GATE_MODEL || env.ANSWER_MODEL]), status);
   return { db, env, reads, failures, addBank, addAnswer };
 }
 
@@ -354,11 +354,24 @@ test("healthy bank and latest answer check are ok, and the entire JSON omits pri
     sources_total: 0,
     sources_stale: 0,
     sources_unscheduled: 0,
+    source_status_summary: "No overdue source refresh was reported; this does not confirm complete history.",
     vector_writer_protocol: "lease-v1",
     vector_drain_mode: "active",
     rollback_write_fence: false,
     bank: "ok",
     answers: "ok",
+    bank_reason: "none",
+    bank_links_needing_attention: 0,
+    answers_reason: "checked",
+    answers_check_age_h: 0,
+    answers_check_kind: "model_access",
+    daily_last_run_age_h: null,
+    daily_last_result: "never",
+    local_version: null,
+    sources_external: 0,
+    sources_needs_you: 0,
+    sources_oldest_stale_days: 0,
+    sources_worst_reason: "none",
     ts: body.ts,
   });
   assert.deepEqual([body.bank, body.answers], ["ok", "ok"]);
@@ -451,7 +464,7 @@ test("fresh cached flags never cross D1 bindings or bank tenants", async t => {
 
 test("old or unrecognized model checks cannot establish answer health", async t => {
   const old = flagFixture(t);
-  old.addAnswer("ok");
+  old.addAnswer("ok", "answer-check-outcome", new Date(Date.now() - 72 * 3600_000).toISOString());
   old.db.exec(`
     WITH RECURSIVE tail(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM tail WHERE n<256)
     INSERT INTO llm_call_log (ts,day,label,status)

@@ -103,10 +103,11 @@ If you say yes, your part is: sign in to Anthropic, add a card if it asks, click
 export const SKILL_ON_REQUEST = "For an existing Brain, set up Claude answers only when the owner asks for it, for example 'set up Claude answers'. Never offer it on your own after an update. An update preserves the configured models except for the exact legacy name claude-sonnet-5: it announces the switch to Opus answers, Sonnet checks and uses the same stored key.";
 export const SKILL_CREDENTIAL_LINE = "Anthropic API keys: entered only through brain connect anthropic (clipboard or the masked Cloudflare field). Never in chat, an environment variable, a command argument or a file.";
 
-export const CONTRACT_SECTION = `## If answers are paused
-- If a gap has type anthropic_key_missing, tell the owner once that answers are paused until the Anthropic key is reconnected, and offer to run {{CONNECT_COMMAND}} after they copy a new key. brain_search still works meanwhile.
+export const CONTRACT_SECTION = `## If the Brain's answer step is unavailable
+Use available returned records or brain_search now and write the supported answer with citations and all five answer parts. Name the missing evidence plainly; keep scores internal. If no readable record was returned, say what is unknown and what original or completed search would resolve it. This also applies to model timeouts, spending limits, no match and partial searches. Do not retry the failed model call for this answer.
+- If a gap has type anthropic_key_missing, say once that the Brain's answer model needs its Anthropic key reconnected, and offer to run {{CONNECT_COMMAND}} after they copy a new key. brain_search still works meanwhile.
 - If answer_error says the Anthropic account needs attention, say once that the key was not accepted or the credit ran out, and offer to open the Claude Console. Do not retry the same question.
-- If answer_error says today's spending limit was reached, give the time answers start again in the owner's own time zone (answer_resumes_at, which is midnight UTC), and say the limit can be raised with {{CAP_COMMAND}}. The same limit also covers reading scanned pages. Do not retry.
-- If answer_error says answers are paused for a few minutes, wait a few minutes before asking again.`;
+- If answer_error says today's spending limit was reached, give the time the Brain's answer model resumes in the owner's own time zone (answer_resumes_at, which is midnight UTC), and say the limit can be raised with {{CAP_COMMAND}}. The same limit also covers reading scanned pages. Do not retry.
+- If answer_error says answers are paused for a few minutes, continue from returned records or brain_search now; only the model retry needs to wait.`;
 export const MONEY_RULES_LINE = "For money questions, call brain_money_overview first, read brain_money_guide, then go straight to brain_money_query.";
 

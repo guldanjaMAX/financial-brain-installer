@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { answerSentences } from '../../src/lib/answer-sentences.js';
 import { documentRecordReference, documentRecordReferences, markerSafe } from '../../src/lib/document-answer-reading.js';
+import { DOCUMENT_SET_ASIDE_EMPTY } from '../../src/lib/think-candidate-policy.js';
 const flat = value => String(value).replace(/\s+/g, ' ').trim();
 const clause = value => flat(String(value).replace(/\[\d+\]/g,'')).replace(/[.\s]+$/,'');
 const recordDate = row => {
@@ -49,7 +50,7 @@ const BOOKS_NOTICES = new Set([
 ]);
 const RUNG4_FIXED = new Set([
   'The available reading contains no readable matching statement.',
-  'No permitted readable text was available for this question; their contents remain unverified.',
+  DOCUMENT_SET_ASIDE_EMPTY,
 ]);
 const MISSING_SUFFIX = ' Any monetary impact or duplicate amount is unknown unless stated in the quoted records.';
 const READING_LEADS = [
@@ -96,8 +97,26 @@ function assertContract(body, suffix) {
   assert.ok(m[3] === 'sources unverified' || joinedFrom(m[3], sources), `coverage names only record sources: ${m[3]}`);
   const dates = new Set(rows.map(recordDate));
   assert.ok(m[4] === 'dates unverified' || joinedFrom(m[4], dates), `coverage names only record dates: ${m[4]}`);
-  assert.equal(missing, `Missing or counted twice: ${body.confidence.missing.join(' ')}${MISSING_SUFFIX}`,
-    'the missing line is exactly the confidence object\'s missing evidence');
+  const { confidence } = body;
+  const smoke = contract.smoke_reading;
+  if (smoke) assert.deepEqual(confidence.missing, smoke.missing, 'the reserved check keeps its canonical evidence limits');
+  const connectorDeductions = (confidence.deductions || []).filter(item => item.connector === true);
+  const connectorMissing = new Set(connectorDeductions.map(item => item.missing));
+  for (const { reason, missing: evidence } of connectorDeductions) {
+    assert.ok(confidence.basis.includes(reason), 'the connector deduction retains its structured reason');
+    if (smoke) {
+      const gap = body.gaps.find(item => (item.detail || `Coverage gap: ${item.type}.`) === reason);
+      assert.ok(gap, 'the reserved check retains the diagnostic gap');
+      const source = gap.source || gap.source_name;
+      assert.equal(evidence, gap.missing || `Complete relevant coverage${source ? ` for ${source}` : ''}; resolve: ${gap.detail || gap.type}`);
+    } else {
+      assert.ok(confidence.missing.includes(evidence), 'the connector deduction retains its structured missing evidence');
+    }
+    assert.ok(!body.answer.includes(reason), 'the owner answer keeps the connector detail private');
+  }
+  const ownerMissing = confidence.missing.filter(evidence => !connectorMissing.has(evidence));
+  assert.equal(missing, `Missing or counted twice: ${ownerMissing.join(' ')}${MISSING_SUFFIX}`,
+    'the missing line retains the exact owner-facing evidence limits');
   const metadata = JSON.stringify([body.gaps, body.evidence_gate, body.withheld_documents, body.meaning_search, body.time_window,
     rows.map(row => [row.title, row.snippet, row.retrieval_excerpts, row.ts, row.record_observation, row.source])]).replace(/(\d),(?=\d{3}\b)/g, '$1');
   // The finalizer names a record in explanation text by its citation number
@@ -150,6 +169,12 @@ export function assertDocumentAnswer(body, { expected, provisional = false, empt
   const excerpts=[...prose.matchAll(/^An additional retrieved excerpt from the same record says: ("(?:\\.|[^"\\])*") \[(\d+)\]\.$/gm)];
   assert.equal(attributions.length+excerpts.length,quotes.length,'each source quote has a complete attribution');
   let residual = prose;
+  const sourceNotes = prose.match(/^For now, I'm using the saved records I can check while (?:your (?:email|Drive|calendar) coverage|coverage for this question) is being confirmed\.$/gm) || [];
+  if (sourceNotes.length) {
+    assert.equal(sourceNotes.length, 1, 'the owner gets one source coverage sentence');
+    assert.ok(c.deductions?.some(item => item.connector === true), 'the source coverage sentence has a diagnostic deduction');
+    residual = residual.replace(sourceNotes[0], '');
+  }
   for (const excerpt of excerpts) {
     const source=body.results?.[Number(excerpt[2])-1];
     assert.ok(attributions.some(attribution=>attribution[3]===excerpt[2]),'an additional excerpt retains its primary record attribution');
@@ -206,7 +231,6 @@ export function assertDocumentAnswer(body, { expected, provisional = false, empt
       const timestamp = '\\d{4}-\\d{2}-\\d{2}(?:T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?Z)?';
       const through = `(?:dates unverified|${sourceName}: ${timestamp}(?:, ${sourceName}: ${timestamp})*)`;
       if (count === 0 && new RegExp(`^Not found in 0 records returned by this search from ${sourceList}, read through ${through}\\.$`).test(sentence)) continue;
-      if (body.withheld_documents?.count > 0 && sentence === `${body.withheld_documents.count} retrieved record(s) reached the sensitive-record screen.`) continue;
       if (sentence === `${count} record(s) were returned; the search is incomplete and matching records may be missing.` ||
           sentence === `${count} record(s) were returned; their missing text is unverified.`) continue;
       if (RUNG4_FIXED.has(sentence)) continue;

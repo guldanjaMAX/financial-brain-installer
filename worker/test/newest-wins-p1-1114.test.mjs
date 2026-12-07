@@ -253,18 +253,29 @@ test('A1/A4/A5/A6: related instruments stay attributed, future/draft records nev
   } finally {Date.now=saved;}
 });
 
-test('MCP: remote search preserves successor, reading and recovery receipts and the prepared answer',async()=>{
+test('MCP: remote search preserves successor, reading and recovery receipts with the source excerpt',async()=>{
   const {handleMcp}=await import('../src/lib/mcp-endpoint.js');
   const f=await records([{source_id:'memo',content:'The taskword fee is USD 1250 monthly.',occurred_at:'2026-11-10'}]);
   try {
     overload(f);f.control.vectorQueryFails=true;let calls=0;
+    let prepared;
     const response=await handleMcp(f.env,new Request('https://fixture.invalid/mcp',{method:'POST',body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'search',arguments:{query:'taskword'}}})}),new URL('https://fixture.invalid/mcp'),{
-      grant:{profile:'librarian'},think:async()=>assert.fail('no recursive think'),search:async args=>{calls++;return (await f.post('/api/rag/unified',args,{'X-Admin-Key':f.env.ADMIN_KEY})).json();},
+      grant:{profile:'librarian'},think:async()=>assert.fail('no recursive think'),
+      search:async args=>{
+        calls++;
+        prepared=await (await f.post('/api/rag/unified',args,{'X-Admin-Key':f.env.ADMIN_KEY})).json();
+        return prepared;
+      },
     });
     const rpc=await response.json();const b=JSON.parse(rpc.result.content[0].text);
     assert.equal(calls,1);assert.ok(b.results.length);assert.equal(b.retrieval_coverage.plan,'bounded_keyword');
     assert.equal(b.results[0].read_coverage.kind,'excerpt');assert.ok(b.results[0].selection);
-    assert.match(b.answer,/1250/);assert.ok(b.answer_contract);assert.match(b.confidence_text,/Confidence: Low/);
+    assert.match(prepared.answer,/1250/);
+    assert.equal(b.answer,undefined);
+    assert.equal(b.results[0].snippet,'[Review memo] The taskword fee is USD 1250 monthly.');
+    assert.ok(b.answer_contract);
+    assert.deepEqual(b.answer_contract,prepared.answer_contract);
+    assert.match(b.confidence_text,/Confidence: Low/);
   } finally {f.close();}
 });
 

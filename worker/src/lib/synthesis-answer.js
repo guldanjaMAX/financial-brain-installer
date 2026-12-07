@@ -48,7 +48,7 @@ export async function verifySynthesis({ question, answer, docs, owner = 'the own
   }
   let verdict;
   try { verdict = JSON.parse(raw.slice(raw.indexOf('{'), raw.lastIndexOf('}') + 1)); } catch { verdict = null; }
-  const kept = [], approved = new Set();
+  const kept = [], claims = [], approved = new Set();
   for (const item of proposal) {
     const checks = Array.isArray(verdict?.items) ? verdict.items.filter(check => check?.item === item.item) : [];
     const check = checks.length === 1 ? checks[0] : null;
@@ -65,12 +65,13 @@ export async function verifySynthesis({ question, answer, docs, owner = 'the own
           return doc && quote.length >= 8 && normalize(doc.snippet).includes(quote);
         })) continue;
     kept.push(item.text);
+    claims.push({ text: item.text, evidence });
     for (const n of item.citations) approved.add(n);
   }
   return {
     answer: kept.join('\n'),
     verdict: { supported: kept.length > 0, complete: kept.length === items.length,
-      evidence: [...approved], reason: kept.length === items.length ? 'each item has verified cited spans' : 'one or more list items lacked supporting evidence' },
+      evidence: [...approved], claims, reason: kept.length === items.length ? 'each item has verified cited spans' : 'one or more list items lacked supporting evidence' },
     dropped: items.length - kept.length,
   };
 }

@@ -377,6 +377,7 @@ test("an unprofiled MCP fails closed while the installed owner assistant can rem
   ]);
   assert.deepEqual(await localMcpTools(LOCAL_OWNER_AGENT_PROFILE), [
     "brain_money_query", "brain_money_overview", "brain_money_guide",
+    "brain_save_report", "brain_list_reports", "brain_run_report", "brain_update_report", "brain_delete_report",
     "brain_think", "brain_search", "brain_fetch", "brain_remember", "brain_health", "brain_financial_map",
   ]);
   const remember = (await localMcpToolDefinitions(LOCAL_OWNER_AGENT_PROFILE))

@@ -29,12 +29,13 @@ function answerRules(text, contract = false) {
   assert.match(text, /always answer/i);
   if (contract) {
     assert.ok(text.includes(money.MONEY_ANSWER_INSTRUCTIONS), 'the full ordered answer contract reaches the model');
-    assert.match(text, /number first, with the period in words/);
+    assert.match(text, /number first, with the dates it actually covers/);
     assert.match(text, /accounts by last 4/);
     assert.match(text, /from <date> through <date>/);
-    assert.match(text, /missing or counted twice, each with a dollar amount/);
+    assert.match(text, /missing or counted twice in one calm sentence, with the dollar amount when the tool gives one/);
     assert.match(text, /likely.*why/);
-    assert.match(text, /top rows.*compare/);
+    assert.match(text, /one supporting row that is part of the headline figure.*I can show the supporting transactions/);
+    assert.match(text, /truncated or byte_limited, say which part is incomplete/);
     assert.match(text, /zero bank rows[\s\S]*\$0 recorded in the available bank rows/);
   } else {
     assert.match(text, /accounts and dates/);
@@ -142,7 +143,9 @@ test('runtime self-check accepts exactly the owner money tools and preserves oth
     const base = ['brain_think', 'brain_search', 'brain_fetch'];
     if (['owner-assistant', 'structured-contributor'].includes(profile)) base.push('brain_remember');
     if (['owner-assistant', 'technician'].includes(profile)) base.push('brain_health', 'brain_financial_map');
-    const tools = profile === 'owner-assistant' ? [...base, 'brain_money_query', 'brain_money_overview', 'brain_money_guide'] : base;
+    const reports = ['brain_save_report', 'brain_list_reports', 'brain_run_report', 'brain_update_report', 'brain_delete_report'];
+    const moneyTools = ['brain_money_query', 'brain_money_overview', 'brain_money_guide'];
+    const tools = profile === 'owner-assistant' ? [...base, ...moneyTools, ...reports] : base;
     const descriptor = { type: 'stdio', command: process.execPath, args: ['fixture.mjs'], env: { BRAIN_NAME: 'fixture', BRAIN_AGENT_PROFILE: configuredProfile } };
     let calls = 0;
     const verify = names => cli.verifyMcpRuntime(descriptor, { environment: {}, spawn(_cmd, _args, opts) {
@@ -155,8 +158,13 @@ test('runtime self-check accepts exactly the owner money tools and preserves oth
     } });
     assert.equal(verify(tools.toReversed()), true, 'exact set green control');
     for (const extra of [tools.slice(1), [...tools, tools[0]], [...tools, 'unexpected_tool']]) assert.equal(verify(extra), false);
-    if (profile === 'owner-assistant') assert.equal(verify(base), false, 'old owner list cannot certify new runtime');
-    else assert.equal(verify([...tools, 'brain_money_query', 'brain_money_overview', 'brain_money_guide']), false);
+    if (profile === 'owner-assistant') {
+      assert.equal(verify(base), false, 'old owner list cannot certify new runtime');
+      assert.equal(verify([...base, ...moneyTools]), false, 'pre-report owner list cannot certify new runtime');
+    } else {
+      assert.equal(verify([...tools, ...moneyTools]), false);
+      for (const report of reports) assert.equal(verify([...tools, report]), false, 'other profiles cannot acquire report authority');
+    }
     assert.ok(calls >= 5, 'every refusal reached the injected tools/list decision');
   }
 });

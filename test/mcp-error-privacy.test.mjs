@@ -6,7 +6,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
-import { ANSWER_ERROR_MESSAGES } from "../worker/src/lib/answer-render.js";
 
 const MCP = fileURLToPath(new URL("../components/brain-mcp.mjs", import.meta.url));
 const CANARY = "Synthetic private title; count=731; incidental private marker";
@@ -89,7 +88,8 @@ for (const profile of ["librarian", "owner-assistant"]) {
     assert.match(initialized.instructions, /Excerpts are partial/);
     if (profile === "owner-assistant") {
       assert.match(initialized.instructions, /go straight to brain_money_query/);
-      assert.match(initialized.instructions, /what is missing, and what is an estimate/);
+      assert.match(initialized.instructions, /^3\. Say what may be missing or counted twice in one calm sentence, with the dollar amount when the tool gives one\./m);
+      assert.match(initialized.instructions, /^4\. Say what is an estimate: use "likely" and explain why, with the pattern or document and its date; keep confirmed amounts separate\./m);
     } else {
       assert.match(initialized.instructions, /This connection cannot read bank rows/);
       assert.match(initialized.instructions, /still answer in five parts/);
@@ -107,7 +107,11 @@ for (const profile of ["librarian", "owner-assistant"]) {
 for (const status of [400, 401, 403, 429, 503]) {
   test(`stdio HTTP ${status} retains status without relaying a private body`, t => {
     const reply = runFixture(t, { status, body: CANARY });
-    assert.equal(reply.isError, true);
+    assert.notEqual(reply.isError, true, 'a failed read still returns a qualified owner answer');
+    const body = JSON.parse(reply.content[0].text);
+    assert.match(body.answer, /Coverage:.*Missing or counted twice:.*Estimates:.*How to check:/s);
+    assert.equal(body.confidence.percent, 0);
+    assert.doesNotMatch(body.answer, /\$0\b|Confidence:/);
     assert.match(reply.content[0].text, new RegExp(`HTTP ${status}`));
     assert.match(reply.content[0].text, /Support code: MCP_/);
   });
@@ -115,13 +119,22 @@ for (const status of [400, 401, 403, 429, 503]) {
 for (const mode of ["throw", "non-json", "body-read"]) {
   test(`stdio ${mode} uses a reviewed error`, t => {
     const reply = runFixture(t, { mode, body: CANARY });
-    assert.equal(reply.isError, true);
+    assert.notEqual(reply.isError, true, 'a failed read still returns a qualified owner answer');
+    const body = JSON.parse(reply.content[0].text);
+    assert.match(body.answer, /Coverage:.*Missing or counted twice:.*Estimates:.*How to check:/s);
+    assert.equal(body.confidence.percent, 0);
+    assert.doesNotMatch(body.answer, /\$0\b|Confidence:/);
     assert.match(reply.content[0].text, /Support code: MCP_/);
   });
 }
-test("stdio answer error uses reviewed copy", t => {
+test("stdio answer error returns a complete unknown reading without the private error", t => {
   const failed = runFixture(t, { body: JSON.stringify({ answer: null, answer_error: CANARY }) });
-  assert.equal(JSON.parse(failed.content[0].text).answer_error, ANSWER_ERROR_MESSAGES.unavailable);
+  const body = JSON.parse(failed.content[0].text);
+  assert.notEqual(failed.isError, true);
+  assert.equal(body.answer_error, undefined);
+  assert.equal(body.confidence.percent, 0);
+  assert.match(body.answer, /Coverage:.*Missing or counted twice:.*Estimates:.*How to check:/s);
+  assert.doesNotMatch(body.answer, /\$0\b|Confidence:/);
 });
 test("stdio successful answer stays distinct from errors", t => {
   const passed = runFixture(t, { body: JSON.stringify({ answer: "The amount is 42.", citations: [] }) });

@@ -8,7 +8,7 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { cmdUpdate, workerBindings } from "../brain.mjs";
-import { applyCustomApiKnownMove, openCustomApiKnownMove } from "../operations/custom-api-known-moves.mjs";
+import { applyCustomApiKnownMove, openCustomApiKnownMove, planCustomApiKnownMove } from "../operations/custom-api-known-moves.mjs";
 import { LOCAL_FILE_LOCKED } from "../operations/rename-retry.mjs";
 
 const before = "https://old-store.invalid/api/financialbrain";
@@ -21,7 +21,12 @@ const digest = (value) => createHash("sha256").update(value).digest();
 function seal(destination = after) {
   const cipher = createCipheriv("aes-256-gcm", digest("fb-moved-origin:key:" + before), Buffer.alloc(12));
   const sealed = Buffer.concat([cipher.update(destination), cipher.final(), cipher.getAuthTag()]).toString("base64");
-  return [{ match: digest("fb-moved-origin:match:" + before).toString("hex"), sealed, sales_row_key: newKey }];
+  return [{
+    match: digest("fb-moved-origin:match:" + before).toString("hex"),
+    destination_match: digest("fb-moved-origin:destination:" + after).toString("hex"),
+    sealed,
+    sales_row_key: newKey,
+  }];
 }
 
 function source(base_url = before, row_key = oldKey) {
@@ -51,12 +56,20 @@ test("known move normalizes the lookup and changes only the legacy sales key", (
 });
 
 test("a current or custom sales key stays intact", () => {
-  for (const key of [newKey, ["period", "store"], ["store", "period", "other"]]) {
+  for (const key of [newKey, ["store", "period", "other"]]) {
     const original = source(before, key);
     const moved = applyCustomApiKnownMove(original, seal());
     assert.equal(moved.base_url, after);
     assert.equal(moved.endpoints[0], original.endpoints[0]);
   }
+});
+
+test("a known destination also repairs a two-part key and recognizes a completed move", () => {
+  const moved = source(after, newKey);
+  assert.deepEqual(planCustomApiKnownMove(moved, seal()), { source: moved, changed: false });
+  assert.deepEqual(planCustomApiKnownMove(source(after, ["period", "store"]), seal()), { source: moved, changed: true });
+  assert.deepEqual(planCustomApiKnownMove(source(before, ["period", "store"]), seal()), { source: moved, changed: true });
+  assert.equal(planCustomApiKnownMove(source(after + "/unrelated"), seal()), null);
 });
 
 test("an unknown address and a second migration are no-ops", () => {
@@ -89,7 +102,7 @@ test("production entry opens to the expected HTTPS path", {
     new URL(opened.address).pathname.endsWith("/api/financialbrain"), "Production move did not verify");
 });
 
-for (const outcome of ["completed", "EBUSY", "EPERM", "error", "refused rows", "wrong mode", "wrong source", "wrong binding", "upload error", "first deploy error"]) {
+for (const outcome of ["completed", "EBUSY", "EPERM", "error", "refused rows", "all refused", "empty feed", "redirect", "wrong mode", "wrong source", "wrong binding", "upload error", "first deploy error"]) {
   test(`update handles a store preview with ${outcome} without printing feed details`, async (t) => {
     const directory = mkdtempSync(join(tmpdir(), "brain-known-move-"));
     t.after(() => rmSync(directory, { recursive: true, force: true }));
@@ -138,12 +151,16 @@ for (const outcome of ["completed", "EBUSY", "EPERM", "error", "refused rows", "
             return Response.json({ error: `${before} ${after} fixture-admin-sentinel` }, { status: 502 });
           }
           return Response.json({
-            status: "completed", dry_run: outcome !== "wrong mode", saved: outcome === "wrong mode",
+            status: outcome === "all refused" ? "refused" : "completed",
+            dry_run: outcome !== "wrong mode", saved: outcome === "wrong mode",
             source: outcome === "wrong source" ? "another-fixture" : config.source, endpoints: 1,
-            refused_rows: outcome === "refused rows" ? 1 : 0,
+            refused_rows: ["refused rows", "all refused"].includes(outcome) ? 1 : 0,
             rows: { created: 1, updated: 0, unchanged: 0 }, documents: 1,
-            endpoint_results: [{ name: "sales", rows_received: 1, documents: 1, rows_refused: 0,
-              endpoint_moves: [{ old_path: before, new_path: after }] }],
+            endpoint_results: [{
+              name: "sales", rows_received: 1, documents: 1, rows_refused: 0,
+              rows_accepted: ["all refused", "empty feed"].includes(outcome) ? 0 : 1,
+              ...(outcome === "redirect" && { endpoint_moves: [{ old_path: before, new_path: after }] }),
+            }],
           });
         },
       },
@@ -211,7 +228,7 @@ for (const outcome of ["completed", "EBUSY", "EPERM", "error", "refused rows", "
     }
     await cmdUpdate(path, options);
     const moved = { ...config, base_url: after, endpoints: [{ ...config.endpoints[0], row_key: newKey }] };
-    const success = outcome === "completed" || sharingError;
+    const success = ["completed", "refused rows"].includes(outcome) || sharingError;
     if (sharingError) assert.equal(renameAttempts, 2);
     assert.deepEqual(events, success ? [config, moved, "preview"] : [config, moved, "preview", config]);
     assert.deepEqual(readSource(path), success ? moved : config);
@@ -221,9 +238,16 @@ for (const outcome of ["completed", "EBUSY", "EPERM", "error", "refused rows", "
       assert.deepEqual(readFileSync(join(directory, backups[0])), originalBytes);
     }
     const lines = output.flatMap((block) => block.split("\n")).filter((line) => line.includes("Your store"));
+    const reasons = {
+      "all refused": "the new feed had no readable rows",
+      "empty feed": "the new feed had no readable rows",
+      redirect: "the feed redirected again",
+      "wrong binding": "the Worker settings could not be verified",
+    };
+    const warning = outcome === "refused rows" ? " The preview skipped 1 unreadable row." : "";
     assert.deepEqual(lines, [success
-      ? "Your store dashboard's new address is now in your Brain."
-      : "Your store link still needs attention."]);
+      ? `Your store dashboard's new address is now in your Brain.${warning}`
+      : `Your store dashboard address was not moved because ${reasons[outcome] ?? "the new feed could not be previewed"}.`]);
     assert.ok(!output.some((line) => line.includes("Business data connection")));
     for (const privateText of privateDetails) {
       assert.ok(!output.some((line) => line.includes(privateText)), "Update output exposed a feed detail");
@@ -232,8 +256,10 @@ for (const outcome of ["completed", "EBUSY", "EPERM", "error", "refused rows", "
       events.length = 0;
       output.length = 0;
       await cmdUpdate(path, options);
-      assert.deepEqual(events, [moved, moved]);
-      assert.ok(!output.some((line) => line.includes("Your store")));
+      assert.deepEqual(events, [moved, moved, "preview"]);
+      assert.deepEqual(readSource(path), moved);
+      assert.equal(readdirSync(directory).filter((name) => name.includes(".before-update-")).length, 1);
+      assert.ok(output.some((line) => line.includes("Your store dashboard was already using the new address.")));
       assert.ok(!output.some((line) => line.includes(after)), "Update output exposed a feed detail");
     }
   });

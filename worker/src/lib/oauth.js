@@ -7,17 +7,14 @@
  * of it lives HERE, in the owner's worker — no third-party identity service,
  * which is the same custody stance as everything else.
  *
- * The authorize step IS the passkey page: a connector's consent screen is
- * gated by the owner's session cookie, which only a Face ID / fingerprint
- * ceremony can mint. A connector therefore cannot be approved by anyone but
- * the person whose face opens the brain.
+ * The existing owner session gates approval. Fresh passkey/intent proof is
+ * the preceding consent job's prerequisite, not supplied by that session.
  *
- * Codes and tokens are stored hashed and are live security state:
- *   - codes are single-use with a five-minute TTL;
- *   - tokens are opaque 32-byte values, individually revocable, 30-day
- *     expiry, and BORN INTO the current session generation — the owner's
- *     "Sign out everywhere" bumps the generation and every connector token
- *     dies with the cookies. One revocation story, no special cases.
+ * The default-off renewal pilot binds hashed codes and opaque tokens to the
+ * canonical resource and consent-time session/connection epochs. Access lasts
+ * ten minutes; rotating refresh families expire absolutely after 30 days.
+ * Existing nonpilot clients keep their prior flow. Once a client approves a
+ * pilot grant, rollback cannot revive its older unbound credentials.
  *
  * Tokens grant one exact named agent profile. The default librarian is
  * read-only. Other profiles are explicit, fixed bundles, and none can execute
@@ -25,19 +22,26 @@
  * still requires a fresh owner passkey on the owner-only HTTP surface.
  */
 
+import { connectorConsentPilot, createConnectorConsent, handleConnectorConsent,
+  connectorGrantForToken, connectorGrantLive, CONNECTOR_SAVE_PROFILE } from './connector-consent.js';
+import { metadataEnabled, resolveOAuthClient, validRedirectUri, redirectMatches,
+  parseOAuthScope, authorizationRedirect } from './oauth-client-identity.js';
 import { jsonResponse } from "./core.js";
 import { acceptsOwnerHtml, ownerMessageResponse } from "./owner-message-response.js";
 import { FAVICON } from "./app-page.js";
 import { randomToken, sessionGeneration } from "./auth-store.js";
 import { ownerSessionPrincipal } from "./owner-auth.js";
+import { securityRun, securityFirst, securityBatch, recordAuditEvent } from "./security-audit.js";
+import { connectorNow, connectorRenewalEnabled, legacyOAuthRead, legacyConnectionAllowed } from "./connections.js";
 import {
   CONNECTOR_AGENT_PROFILE_NAMES, DEFAULT_AGENT_PROFILE,
   profileDescription, profileFromScope, profileHas,
 } from "./agent-authority.js";
 
 const CODE_TTL_MS = 5 * 60 * 1000;
-const TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000;
-const MIGRATION_HINT = "connector tables are missing; run `brain setup <manifest>` to apply migration 0015";
+const TOKEN_TTL_MS = 10 * 60 * 1000;
+const REFRESH_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const MIGRATION_HINT = "connector tables are missing; run `brain setup <manifest>` to apply migration 0078";
 
 function guard(error) {
   if (/no such table/i.test(String(error?.message || error))) throw new Error(MIGRATION_HINT);
@@ -60,18 +64,6 @@ async function pkceMatches(verifier, challenge) {
   if (typeof verifier !== "string" || verifier.length < 43 || verifier.length > 128) return false;
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier)));
   return b64uSha256Bytes(digest) === String(challenge);
-}
-
-function validRedirectUri(value) {
-  let url;
-  try {
-    url = new URL(String(value));
-  } catch {
-    return false;
-  }
-  // Connectors are hosted services; loopback is allowed for local MCP tooling.
-  const loopback = url.hostname === "localhost" || url.hostname === "127.0.0.1";
-  return (url.protocol === "https:" || (url.protocol === "http:" && loopback)) && !url.username && !url.hash;
 }
 
 /**
@@ -100,7 +92,7 @@ export const jsLiteral = (value) => JSON.stringify(String(value ?? ""))
 
 /* ------------------------------------------------------------- discovery */
 
-export function handleOAuthMetadata(url) {
+export function handleOAuthMetadata(url, env = {}) {
   // RFC 8414 + RFC 9728: both documents point at this same origin. MCP
   // clients read one or both to find the authorize and token endpoints.
   return jsonResponse({
@@ -109,19 +101,21 @@ export function handleOAuthMetadata(url) {
     token_endpoint: `${url.origin}/oauth/token`,
     registration_endpoint: `${url.origin}/oauth/register`,
     response_types_supported: ["code"],
-    grant_types_supported: ["authorization_code"],
+    grant_types_supported: connectorRenewalEnabled(env) ? ["authorization_code", "refresh_token"] : ["authorization_code"],
     code_challenge_methods_supported: ["S256"],
     token_endpoint_auth_methods_supported: ["none"],
-    scopes_supported: CONNECTOR_AGENT_PROFILE_NAMES,
+    scopes_supported: connectorRenewalEnabled(env) ? ['librarian', CONNECTOR_SAVE_PROFILE, 'offline_access'] : CONNECTOR_AGENT_PROFILE_NAMES,
+    authorization_response_iss_parameter_supported: true,
+    ...(metadataEnabled(env) ? { client_id_metadata_document_supported: true } : {}),
   });
 }
 
-export function handleProtectedResourceMetadata(url) {
+export function handleProtectedResourceMetadata(url, env = {}) {
   return jsonResponse({
     resource: `${url.origin}/mcp`,
     authorization_servers: [url.origin],
     bearer_methods_supported: ["header"],
-    scopes_supported: CONNECTOR_AGENT_PROFILE_NAMES,
+    scopes_supported: connectorRenewalEnabled(env) ? ['librarian', CONNECTOR_SAVE_PROFILE] : CONNECTOR_AGENT_PROFILE_NAMES,
   });
 }
 
@@ -140,9 +134,9 @@ export async function handleRegister(env, request) {
   }
   const clientId = randomToken(16);
   try {
-    await env.DB.prepare(
+    await securityRun(env, { kind: "grant", action: "client_register", actor: clientId }, env.DB.prepare(
       "INSERT INTO oauth_clients (client_id, client_name, redirect_uris, created_at) VALUES (?, ?, ?, ?)",
-    ).bind(clientId, String(body.client_name || "").slice(0, 120) || null, JSON.stringify(redirectUris), Date.now()).run();
+    ).bind(clientId, String(body.client_name || "").slice(0, 120) || null, JSON.stringify(redirectUris), connectorNow(env)));
   } catch (error) {
     guard(error);
   }
@@ -151,24 +145,14 @@ export async function handleRegister(env, request) {
     client_name: body.client_name || undefined,
     redirect_uris: redirectUris,
     token_endpoint_auth_method: "none",
-    grant_types: ["authorization_code"],
+    grant_types: connectorRenewalEnabled(env) ? ["authorization_code", "refresh_token"] : ["authorization_code"],
     response_types: ["code"],
   }, 201);
 }
 
 /* ------------------------------------------------------------- authorize */
 
-async function loadClient(env, clientId) {
-  try {
-    const row = await env.DB.prepare(
-      "SELECT client_id, client_name, redirect_uris FROM oauth_clients WHERE client_id = ?",
-    ).bind(String(clientId || "")).first();
-    if (!row) return null;
-    return { ...row, redirect_uris: JSON.parse(row.redirect_uris) };
-  } catch (error) {
-    guard(error);
-  }
-}
+const loadClient = resolveOAuthClient;
 
 /**
  * OAuth stores one named agent profile in its existing scope field. More than
@@ -176,7 +160,7 @@ async function loadClient(env, clientId) {
  * librarian. A client cannot combine roles into an unreviewed capability set.
  */
 export function normalizeScope(requested) {
-  return profileFromScope(requested || DEFAULT_AGENT_PROFILE);
+  return profileFromScope(parseOAuthScope(requested).profile);
 }
 
 function authorizeParams(url) {
@@ -189,8 +173,12 @@ function authorizeParams(url) {
     code_challenge: p.get("code_challenge") || "",
     code_challenge_method: p.get("code_challenge_method") || "",
     response_type: p.get("response_type") || "",
+    resource: p.get("resource") || "",
+    consent: p.get("consent") || "",
   };
 }
+
+const offersSaveChoice = scope => scope === 'librarian' || scope === CONNECTOR_SAVE_PROFILE;
 
 /**
  * GET /oauth/authorize — the consent screen. Invalid client/redirect fails
@@ -200,7 +188,7 @@ function authorizeParams(url) {
 export async function handleAuthorizePage(env, url, request) {
   const params = authorizeParams(url);
   const client = await loadClient(env, params.client_id);
-  if (!client || !client.redirect_uris.includes(params.redirect_uri)) {
+  if (!client || !client.redirect_uris.some(uri => redirectMatches(uri, params.redirect_uri))) {
     if (acceptsOwnerHtml(request)) {
       return ownerMessageResponse({
         title: "This link is out of date",
@@ -211,30 +199,33 @@ export async function handleAuthorizePage(env, url, request) {
     }
     return jsonResponse({ error: "unknown client or redirect_uri" }, 400);
   }
-  const back = (error) => Response.redirect(
-    `${params.redirect_uri}${params.redirect_uri.includes("?") ? "&" : "?"}error=${error}` +
-    (params.state ? `&state=${encodeURIComponent(params.state)}` : ""), 302);
+  const back = error => Response.redirect(authorizationRedirect(params.redirect_uri,
+    { error, state: params.state }, url.origin), 302);
   if (params.response_type !== "code") return back("unsupported_response_type");
   if (params.code_challenge_method !== "S256" || !/^[A-Za-z0-9_-]{43}$/.test(params.code_challenge)) {
     return back("invalid_request");
   }
 
+  const pilot = connectorConsentPilot(env);
+  const consent = pilot ? await createConnectorConsent(env, url, client) : null;
+  if (pilot && !consent) return jsonResponse({ error: 'invalid_scope_or_resource' }, 400);
+
   const name = esc(client.client_name || "A connector");
-  const profile = profileDescription(params.scope);
+  const saveChoice = offersSaveChoice(params.scope);
+  const profile = profileDescription(saveChoice ? 'librarian' : params.scope);
   const profileSentences = {
-    librarian: "It can ask questions, read documents, and read bank transactions. It cannot add, diagnose, change, or remove anything.",
-    "structured-contributor": "It can read documents and bank transactions and add contract-checked facts, decisions, preferences, notes, or corrections. It cannot diagnose or remove anything.",
+    librarian: "This connection lets the app ask questions and read documents and bank transactions. You can also choose to let it save approved notes.",
     technician: "It can read documents and whole-brain diagnostics. It cannot add, change, or remove anything.",
     "break-glass": "It can read, diagnose, and prepare an exact short-lived deletion preview. It cannot execute a deletion. Execution always requires your fresh passkey in the owner app.",
   };
-  const grantSentence = `${esc(client.client_name || "A connector")} is requesting the ${profile.label} profile. ` +
+  const grantSentence = (saveChoice
+    ? `With the box clear, ${name} is requesting the Librarian profile. `
+    : `${name} is requesting the ${profile.label} profile. `) +
     profileSentences[profile.name] + (profileHas(profile.name, "money:read")
       ? " It can also read your bank and card transactions, balances, account names with last 4 digits, and money records, through read-only money tools."
       : " It cannot read bank or card transactions, balances, or money SQL. Those reads need a separately owner-approved librarian or structured-contributor connection.");
   const owner = String(env.BRAIN_OWNER || "").trim();
-  // "Dana's brain", not "acme-brain-shadow". The consent screen is the
-  // second thing a client ever sees and the first that names a third party, so
-  // it has to look like the same product the invite did.
+  // The consent screen keeps the same owner branding as the invite.
   const brain = esc(owner
     ? (/s$/i.test(owner) ? `${owner}' brain` : `${owner}'s brain`)
     : (env.BRAIN_NAME || "your brain"));
@@ -247,9 +238,10 @@ export async function handleAuthorizePage(env, url, request) {
     client_id: client.client_id,
     redirect_uri: params.redirect_uri,
     response_type: "code",
-    scope: params.scope,
+    scope: pilot ? (url.searchParams.get("scope") ?? "librarian") : params.scope,
     code_challenge: params.code_challenge,
     code_challenge_method: "S256",
+    ...(consent ? { resource: consent.request.resource, consent_intent: consent.id } : {}),
     ...(params.state ? { state: params.state } : {}),
   }).toString();
   const page = `<!doctype html>
@@ -269,6 +261,27 @@ export async function handleAuthorizePage(env, url, request) {
     </p>
 
     <p class="mt-4 text-ink-soft leading-relaxed">${grantSentence}</p>
+    <div class="mt-4 text-ink-soft leading-relaxed">
+      <p>Client identity: ${esc(client.identity_origin || client.client_id)}</p>
+      <p>Callback origin: ${esc(new URL(params.redirect_uri).origin)}</p>
+      <p>Exact callback: ${esc(params.redirect_uri)}</p>
+      <p>The supplied app name is not verified. Public metadata does not attest to a native app or the local process receiving this callback.</p>
+      ${!pilot ? '<p>Use Settings to review this connection and disconnect it.</p>' : parseOAuthScope(url.searchParams.get('scope')).offline ? '<p>Renew sign-in for up to 30 days. This adds no data permissions.</p>' : '<p>Sign-in lasts up to 10 minutes without background renewal.</p>'}
+    </div>
+    ${consent ? `<div class="mt-4 text-ink-soft leading-relaxed">
+      <p>Reads can cover all sources, document categories and accounts.</p>
+      <p>Read tools: ${consent.tools.map(esc).join(', ')}</p>
+      <p>Assistant callback: ${esc(consent.request.redirect_uri)}</p>
+      <p>Brain connection: ${esc(consent.request.resource)}</p>
+      <p>Access expires: ${esc(new Date(consent.grant_expires_at).toISOString())}</p>
+      <p>Approve before: ${esc(new Date(consent.expires_at).toISOString())}</p>
+      <p>Approve with your passkey now, even if you are already signed in.</p>
+    </div>` : ''}
+
+    ${saveChoice ? `<label class="mt-5 flex cursor-pointer items-start gap-3">
+      <input id="save-notes" type="checkbox" class="mt-1">
+      <span>Let this app save notes to my Brain (each save still asks you first)</span>
+    </label>` : ''}
 
     <button id="approve"
       class="mt-7 w-full rounded-xl bg-accent px-5 py-3.5 text-white font-semibold disabled:opacity-55 transition-opacity">
@@ -289,6 +302,8 @@ export async function handleAuthorizePage(env, url, request) {
 (() => {
   "use strict";
   const q = ${jsLiteral(query)};
+  const pilot = ${pilot};
+  let consentQuery = q;
   const b64uToBytes = (s) => Uint8Array.from(atob(s.replace(/-/g,"+").replace(/_/g,"/") + "=".repeat((4 - s.length % 4) % 4)), c => c.charCodeAt(0));
   const bytesToB64u = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\\+/g,"-").replace(/\\//g,"_").replace(/=+$/,"");
   const api = (path, payload) => fetch(path, { method: "POST", headers: { "Content-Type": "application/json", "X-Brain-App": "1" }, body: JSON.stringify(payload || {}) })
@@ -305,6 +320,12 @@ export async function handleAuthorizePage(env, url, request) {
   const ownerMessage = (error) => {
     const code = String(error && (error.code || error.message) || "");
     const status = Number(error && error.status || 0);
+    if (code === "consent_already_decided" || code === "consent_confirmation_raced") {
+      return "This request has already been decided. Check Access > Connected AI before trying again.";
+    }
+    if (code === "consent_expired" || code === "consent_challenge_invalid") {
+      return "This approval has expired or was already used. Start the connection again from your assistant.";
+    }
     if ((error && error.name === "NotAllowedError") || code === "passkey_cancelled") {
       return "The passkey window was closed. Nothing was connected. Choose Approve access to try again.";
     }
@@ -344,13 +365,54 @@ export async function handleAuthorizePage(env, url, request) {
     });
   }
   const approve = document.getElementById("approve");
+  const saveNotes = document.getElementById("save-notes");
   approve.onclick = async () => {
     document.getElementById("err").hidden = true;
     approve.disabled = true;
+    if (saveNotes) saveNotes.disabled = true;
+    const save = saveNotes?.checked === true;
     try {
-      let decision = await fetch("/oauth/authorize/decision?" + q, { method: "POST", headers: { "X-Brain-App": "1" } });
-      if (decision.status === 401) { await signIn(); decision = await fetch("/oauth/authorize/decision?" + q, { method: "POST", headers: { "X-Brain-App": "1" } }); }
-      const body = await decision.json();
+      let decision;
+      let body;
+      if (pilot) {
+        const payload = { action: "options", ...(save ? { save_notes: true } : {}) };
+        let options;
+        try { options = await api("/oauth/authorize/decision?" + consentQuery, payload); }
+        catch (error) {
+          if (error.status !== 401) throw error;
+          await signIn();
+          options = await api("/oauth/authorize/decision?" + consentQuery, payload);
+        }
+        if (options.consent_intent) {
+          const params = new URLSearchParams(consentQuery);
+          params.set("consent_intent", options.consent_intent);
+          consentQuery = params.toString();
+        }
+        const assertion = await navigator.credentials.get({ publicKey: {
+          challenge: b64uToBytes(options.challenge), rpId: options.rp_id,
+          userVerification: "required", allowCredentials: [],
+        }});
+        if (!assertion) { const error = new Error("passkey_cancelled"); throw error; }
+        body = await api("/oauth/authorize/decision?" + consentQuery, { assertion: {
+          credentialId: assertion.id,
+          authenticatorData: bytesToB64u(assertion.response.authenticatorData),
+          clientDataJSON: bytesToB64u(assertion.response.clientDataJSON),
+          signature: bytesToB64u(assertion.response.signature),
+        }});
+        decision = { ok: true };
+      } else if (save) {
+        try { body = await api("/oauth/authorize/decision?" + q, { save_notes: true }); }
+        catch (error) {
+          if (error.status !== 401) throw error;
+          await signIn();
+          body = await api("/oauth/authorize/decision?" + q, { save_notes: true });
+        }
+        decision = { ok: true };
+      } else {
+        decision = await fetch("/oauth/authorize/decision?" + q, { method: "POST", headers: { "X-Brain-App": "1" } });
+        if (decision.status === 401) { await signIn(); decision = await fetch("/oauth/authorize/decision?" + q, { method: "POST", headers: { "X-Brain-App": "1" } }); }
+        body = await decision.json();
+      }
       if (!decision.ok || !body.redirect) {
         const error = new Error(body.error || "request_failed");
         error.status = decision.status;
@@ -364,12 +426,26 @@ export async function handleAuthorizePage(env, url, request) {
       el.hidden = false;
     } finally {
       approve.disabled = false;
+      if (saveNotes) saveNotes.disabled = false;
     }
   };
-  document.getElementById("deny").onclick = () => {
+  document.getElementById("deny").onclick = async () => {
+    if (pilot) {
+      try { await api("/oauth/authorize/decision?" + consentQuery, { action: "cancel" }); }
+      catch (error) {
+        const el = document.getElementById("err");
+        el.textContent = ownerMessage(error); el.hidden = false; return;
+      }
+    }
     const p = new URLSearchParams(q);
     const u = p.get("redirect_uri");
-    location.href = u + (u.includes("?") ? "&" : "?") + "error=access_denied" + (p.get("state") ? "&state=" + encodeURIComponent(p.get("state")) : "");
+    const target = new URL(u);
+    target.searchParams.delete("code");
+    target.searchParams.set("error", "access_denied");
+    target.searchParams.set("iss", ${jsLiteral(url.origin)});
+    if (p.get("state")) target.searchParams.set("state", p.get("state"));
+    else target.searchParams.delete("state");
+    location.href = target.href;
   };
 })();
 </script></html>`;
@@ -383,14 +459,194 @@ export async function handleAuthorizePage(env, url, request) {
         "img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
       "Referrer-Policy": "no-referrer",
       "X-Content-Type-Options": "nosniff",
+      "Cache-Control": "private, no-store, max-age=0",
     },
   });
 }
 
 /** POST /oauth/authorize/decision — passkey-session-gated approval. */
+/** Pilot aliases share the fresh, immutable consent ceremony. */
 export async function handleAuthorizeDecision(env, request, url) {
-  let principal;
+  env.OAUTH_DECISION?.('consent');
+  if (connectorConsentPilot(env)) return handleConnectorConsent(env, request, url);
+  if (url.searchParams.has('consent_intent')) return jsonResponse({ error: 'pilot_disabled' }, 403);
+  return legacyAuthorizeDecision(env, request, url);
+}
+
+/* ----------------------------------------------------------------- token */
+
+const tokenResponse = (body, status = 200) => new Response(JSON.stringify(body), {
+  status,
+  headers: { "Content-Type": "application/json", "Cache-Control": "no-store", Pragma: "no-cache" },
+});
+const invalidGrant = () => tokenResponse({ error: "invalid_grant" }, 400);
+const currentGeneration = "(SELECT session_generation FROM install_state WHERE id = 1)";
+const currentEpoch = alias => `(SELECT authorization_epoch FROM oauth_clients WHERE client_id = ${alias}.client_id)`;
+const liveFamily = alias => `${alias}.revoked_at IS NULL AND ${alias}.expires_at > ?
+  AND ${alias}.session_generation = ${currentGeneration}
+  AND ${alias}.authorization_epoch = ${currentEpoch(alias)}
+  AND EXISTS (SELECT 1 FROM connector_grants g JOIN oauth_clients c ON c.client_id = g.client_id
+    WHERE g.grant_id = ${alias}.grant_id AND g.revoked_at IS NULL AND g.expires_at > ?
+      AND g.authorization_epoch = ${currentGeneration} AND g.client_authorization_epoch = c.authorization_epoch
+      AND g.client_id = ${alias}.client_id AND g.resource = ${alias}.resource AND g.scope = ${alias}.scope)`;
+
+function accessStatement(env, { tokenHash, familyId, now }) {
+  return env.DB.prepare(`INSERT INTO oauth_tokens
+    (token_hash, client_id, scope, session_generation, created_at, expires_at,
+     resource, authorization_epoch, family_id)
+    SELECT ?, f.client_id, f.scope, f.session_generation, ?, MIN(?, f.expires_at),
+           f.resource, f.authorization_epoch, f.family_id
+      FROM oauth_refresh_families f WHERE f.family_id = ? AND ${liveFamily('f')}`)
+    .bind(tokenHash, now, now + TOKEN_TTL_MS, familyId, now, now);
+}
+
+export async function handleToken(env, request) {
+  if (!connectorRenewalEnabled(env)) return legacyToken(env, request);
+  let params;
   try {
+    const contentType = request.headers.get("Content-Type") || "";
+    if (contentType.includes("json")) {
+      const body = await request.json();
+      if (!body || Array.isArray(body) || typeof body !== "object" ||
+          Object.values(body).some(value => typeof value !== "string")) throw new Error("invalid parameters");
+      params = new Map(Object.entries(body));
+    } else {
+      const form = new URLSearchParams(await request.text());
+      if ([...form.keys()].some(key => form.getAll(key).length !== 1)) throw new Error("duplicate parameters");
+      params = new Map(form);
+    }
+  } catch {
+    return tokenResponse({ error: "invalid_request" }, 400);
+  }
+  const resource = `${new URL(request.url).origin}/mcp`;
+  // The pilot requires an explicit, exact resource. Legacy omission is
+  // handled only by the separate default-off compatibility path.
+  const grantType = params.get("grant_type");
+  if (grantType === "refresh_token") return refreshToken(env, params, resource);
+  if (grantType !== "authorization_code") return tokenResponse({ error: "unsupported_grant_type" }, 400);
+  const codeHash = await sha256Hex(params.get("code") || "");
+  const row = await env.DB.prepare("SELECT * FROM oauth_codes WHERE code_hash = ?").bind(codeHash).first();
+  if (!row || row.used_at !== null || row.resource !== resource ||
+      (params.get("resource") !== resource) ||
+      row.client_id !== (params.get("client_id") || "") || row.redirect_uri !== (params.get("redirect_uri") || "") ||
+      !(await pkceMatches(params.get("code_verifier"), row.code_challenge))) return invalidGrant();
+
+  const access = randomToken(32), refresh = randomToken(32), familyId = randomToken(24), claim = randomToken(24);
+  const [tokenHash, refreshHash] = await Promise.all([sha256Hex(access), sha256Hex(refresh)]);
+  const now = connectorNow(env);
+  const grant = await env.DB.prepare(`SELECT g.* FROM connector_grants g
+    JOIN connector_code_grants c ON c.grant_id = g.grant_id WHERE c.code_hash = ?`).bind(codeHash).first();
+  if (!await connectorGrantLive(env, grant, resource) || grant.scope !== row.scope) return invalidGrant();
+  const { profile, offline } = parseOAuthScope(row.oauth_scope);
+  if (profile !== grant.scope) return invalidGrant();
+  const results = await securityBatch(env, { kind: 'grant', action: 'token_issue', grant: grant.grant_id, actor: row.client_id }, [
+    env.DB.prepare(`UPDATE oauth_codes SET used_at = ?, exchange_id = ?
+      WHERE code_hash = ? AND used_at IS NULL AND expires_at > ?
+        AND session_generation = ${currentGeneration} AND authorization_epoch = ${currentEpoch('oauth_codes')}
+        AND EXISTS (SELECT 1 FROM connector_code_grants cg JOIN connector_grants g ON g.grant_id = cg.grant_id
+          WHERE cg.code_hash = oauth_codes.code_hash AND g.grant_id = ? AND g.revoked_at IS NULL
+            AND g.expires_at > ? AND g.authorization_epoch = ${currentGeneration}
+            AND g.client_authorization_epoch = ${currentEpoch('oauth_codes')})`)
+      .bind(now, claim, codeHash, now, grant.grant_id, now),
+    env.DB.prepare(`INSERT INTO oauth_refresh_families
+      (family_id, client_id, scope, resource, authorization_epoch, session_generation, created_at, expires_at, grant_id, oauth_scope)
+      SELECT ?, client_id, scope, resource, authorization_epoch, session_generation, ?, ?, ?, oauth_scope
+        FROM oauth_codes WHERE code_hash = ? AND exchange_id = ?`)
+      .bind(familyId, now, Math.min(grant.expires_at, now + (offline ? REFRESH_TTL_MS : TOKEN_TTL_MS)), grant.grant_id, codeHash, claim),
+    env.DB.prepare(`INSERT INTO oauth_refresh_tokens (token_hash, family_id, created_at)
+      SELECT ?, family_id, ? FROM oauth_refresh_families WHERE family_id = ? AND oauth_scope LIKE '%offline_access%'`)
+      .bind(refreshHash, now, familyId),
+    accessStatement(env, { tokenHash, familyId, now }),
+    env.DB.prepare(`INSERT INTO connector_token_grants(token_hash, grant_id)
+      SELECT t.token_hash, f.grant_id FROM oauth_tokens t JOIN oauth_refresh_families f ON f.family_id = t.family_id
+        WHERE t.token_hash = ?`).bind(tokenHash),
+  ]);
+  if (Number(results[3]?.meta?.changes) !== 1) return invalidGrant();
+  return tokenResponse({ access_token: access, ...(offline ? { refresh_token: refresh } : {}), token_type: "Bearer",
+    expires_in: Math.floor((Math.min(now + TOKEN_TTL_MS, grant.expires_at) - now) / 1000), scope: row.oauth_scope });
+}
+
+async function refreshToken(env, params, resource) {
+  const oldHash = await sha256Hex(params.get("refresh_token") || "");
+  const row = await env.DB.prepare(`SELECT r.consumed_at, f.* FROM oauth_refresh_tokens r
+    JOIN oauth_refresh_families f ON f.family_id = r.family_id WHERE r.token_hash = ?`)
+    .bind(oldHash).first();
+  if (!row || !parseOAuthScope(row.oauth_scope).offline || row.client_id !== (params.get("client_id") || "") || row.resource !== resource ||
+      (params.get("resource") !== resource) ||
+      (params.has("scope") && params.get("scope") !== row.oauth_scope)) return invalidGrant();
+  const access = randomToken(32), refresh = randomToken(32), claim = randomToken(24);
+  const [tokenHash, refreshHash] = await Promise.all([sha256Hex(access), sha256Hex(refresh)]);
+  const now = connectorNow(env);
+  const results = await securityBatch(env, { kind: 'renewal', action: 'token_issue', grant: row.grant_id, actor: row.client_id }, [
+    // Replay, including a concurrent losing rotation, ends only this family.
+    env.DB.prepare(`UPDATE oauth_refresh_families SET revoked_at = COALESCE(revoked_at, ?)
+      WHERE family_id = ? AND EXISTS (SELECT 1 FROM oauth_refresh_tokens
+        WHERE token_hash = ? AND consumed_at IS NOT NULL)`)
+      .bind(now, row.family_id, oldHash),
+    env.DB.prepare(`UPDATE oauth_refresh_tokens SET consumed_at = ?, consumed_by = ?
+      WHERE token_hash = ? AND consumed_at IS NULL AND EXISTS (
+        SELECT 1 FROM oauth_refresh_families f WHERE f.family_id = oauth_refresh_tokens.family_id AND ${liveFamily('f')})`)
+      .bind(now, claim, oldHash, now, now),
+    env.DB.prepare(`INSERT INTO oauth_refresh_tokens (token_hash, family_id, created_at)
+      SELECT ?, family_id, ? FROM oauth_refresh_tokens WHERE token_hash = ? AND consumed_by = ?`)
+      .bind(refreshHash, now, oldHash, claim),
+    env.DB.prepare(`INSERT INTO oauth_tokens
+      (token_hash, client_id, scope, session_generation, created_at, expires_at, resource, authorization_epoch, family_id)
+      SELECT ?, f.client_id, f.scope, f.session_generation, ?, MIN(?, f.expires_at),
+             f.resource, f.authorization_epoch, f.family_id
+        FROM oauth_refresh_families f JOIN oauth_refresh_tokens r ON r.family_id = f.family_id
+       WHERE r.token_hash = ? AND r.consumed_by = ? AND ${liveFamily('f')}`)
+      .bind(tokenHash, now, now + TOKEN_TTL_MS, oldHash, claim, now, now),
+    env.DB.prepare(`INSERT INTO connector_token_grants(token_hash, grant_id)
+      SELECT t.token_hash, f.grant_id FROM oauth_tokens t JOIN oauth_refresh_families f ON f.family_id = t.family_id
+        WHERE t.token_hash = ?`).bind(tokenHash),
+  ]);
+  if (Number(results[3]?.meta?.changes) !== 1) return invalidGrant();
+  return tokenResponse({ access_token: access, refresh_token: refresh, token_type: "Bearer",
+    expires_in: Math.floor((Math.min(now + TOKEN_TTL_MS, row.expires_at) - now) / 1000), scope: row.oauth_scope });
+}
+
+/* ------------------------------------------------------------ validation */
+
+/** The conditional write is the admission point. No stale read authorizes MCP. */
+export async function validateConnectorToken(request, env) {
+  if (!connectorRenewalEnabled(env)) return legacyValidateToken(request, env);
+  const match = (request.headers.get("Authorization") || "").match(/^Bearer\s+([A-Za-z0-9_-]{20,})$/);
+  if (!match) return false;
+  const now = connectorNow(env), resource = `${new URL(request.url).origin}/mcp`;
+  let row;
+  try {
+    row = await env.DB.prepare(`UPDATE oauth_tokens SET last_used_at = ?
+      WHERE token_hash = ? AND revoked_at IS NULL AND expires_at > ? AND resource = ?
+        AND session_generation = ${currentGeneration} AND authorization_epoch = ${currentEpoch('oauth_tokens')}
+        AND EXISTS (SELECT 1 FROM oauth_refresh_families f WHERE f.family_id = oauth_tokens.family_id
+          AND f.client_id = oauth_tokens.client_id AND f.resource = oauth_tokens.resource
+          AND f.authorization_epoch = oauth_tokens.authorization_epoch
+          AND f.session_generation = oauth_tokens.session_generation AND ${liveFamily('f')})
+      RETURNING token_hash, client_id, scope`)
+      .bind(now, await sha256Hex(match[1]), now, resource, now, now).first();
+  } catch (error) {
+    if (/no such table|no such column/i.test(String(error?.message || error))) return false;
+    throw error;
+  }
+  if (!row) return legacyValidateToken(request, env);
+  const grant = await connectorGrantForToken(env, row.token_hash);
+  if (!await connectorGrantLive(env, grant, resource) || grant.scope !== row.scope || grant.client_id !== row.client_id) return false;
+  const profile = profileFromScope(row.scope);
+  return { scope: profile, profile, clientId: row.client_id, tokenHash: row.token_hash,
+    consentGrantId: grant.grant_id, tools: JSON.parse(grant.tools_json), boundaries: JSON.parse(grant.boundaries_json), resource: grant.resource,
+    authorizationEpoch: Number(grant.client_authorization_epoch), ownerGeneration: Number(grant.authorization_epoch),
+    canWrite: profileHas(profile, "curated:write") };
+}
+
+/* Existing nonpilot flow. A pilot code/token never enters this path. */
+
+async function legacyAuthorizeDecision(env, request, url) {
+  let principal, generation;
+  try {
+    // Snapshot BEFORE checking the cookie, so an approval already in flight
+    // cannot store a usable code after Sign out everywhere commits.
+    generation = await sessionGeneration(env);
     principal = await ownerSessionPrincipal(request, env);
   } catch {
     return jsonResponse({ error: "unavailable", code: "owner_auth_unavailable" }, 503);
@@ -401,28 +657,42 @@ export async function handleAuthorizeDecision(env, request, url) {
   }
   const params = authorizeParams(url);
   const client = await loadClient(env, params.client_id);
-  if (!client || !client.redirect_uris.includes(params.redirect_uri)) {
+  if (!client || !client.redirect_uris.some(uri => redirectMatches(uri, params.redirect_uri))) {
     return jsonResponse({ error: "unknown client or redirect_uri" }, 400);
+  }
+  if (params.consent || !(await legacyConnectionAllowed(env, params.client_id))) {
+    return jsonResponse({ error: "invalid_grant" }, 400);
   }
   if (params.code_challenge_method !== "S256" || !/^[A-Za-z0-9_-]{43}$/.test(params.code_challenge)) {
     return jsonResponse({ error: "invalid_request" }, 400);
   }
+  let scope = params.scope;
+  if (offersSaveChoice(scope)) {
+    scope = 'librarian';
+    if (request.headers.get('X-Brain-App') === '1' && request.body &&
+        (!request.headers.has('Origin') || request.headers.get('Origin') === url.origin)) {
+      const choice = await request.json().catch(() => null);
+      if (choice?.save_notes === true && Object.keys(choice).length === 1) scope = CONNECTOR_SAVE_PROFILE;
+    }
+  }
   const code = randomToken(32);
+  const codeHash = await sha256Hex(code);
   try {
-    await env.DB.prepare(
-      "INSERT INTO oauth_codes (code_hash, client_id, redirect_uri, code_challenge, scope, expires_at) VALUES (?, ?, ?, ?, ?, ?)",
-    ).bind(await sha256Hex(code), client.client_id, params.redirect_uri, params.code_challenge, params.scope, Date.now() + CODE_TTL_MS).run();
+    const stored = await securityRun(env, { kind: "consent", action: "consent_approve", grant: codeHash, actor: client.client_id }, env.DB.prepare(
+      `INSERT INTO oauth_codes (code_hash, client_id, redirect_uri, code_challenge, scope, expires_at)
+       SELECT ?, ?, ?, ?, ?, ? WHERE ${currentGeneration} = ?`,
+    ).bind(codeHash, client.client_id, params.redirect_uri, params.code_challenge, scope, connectorNow(env) + CODE_TTL_MS, generation));
+    if (Number(stored?.meta?.changes) !== 1) return invalidGrant();
   } catch (error) {
     guard(error);
   }
-  const redirect = `${params.redirect_uri}${params.redirect_uri.includes("?") ? "&" : "?"}code=${code}` +
-    (params.state ? `&state=${encodeURIComponent(params.state)}` : "");
+  const redirect = authorizationRedirect(params.redirect_uri, { code, state: params.state }, url.origin);
   return jsonResponse({ redirect });
 }
 
 /* ----------------------------------------------------------------- token */
 
-export async function handleToken(env, request) {
+async function legacyToken(env, request) {
   let params;
   const contentType = request.headers.get("Content-Type") || "";
   try {
@@ -436,39 +706,47 @@ export async function handleToken(env, request) {
     return jsonResponse({ error: "unsupported_grant_type" }, 400);
   }
   const codeHash = await sha256Hex(String(params.get("code") || ""));
+  // A code consumed before signout may resume after its row has disappeared.
+  // Keep that exchange in its original generation, including at token commit.
+  const generation = await sessionGeneration(env);
   let row;
   try {
     // Single use, deleted on sight: a replayed code proves interception and
     // must not stay replayable while anyone reasons about it. One statement
     // reads and deletes, so concurrent exchanges of the same code cannot all
     // see the row before any delete lands; exactly one of them gets it.
-    row = await env.DB.prepare(
-      "DELETE FROM oauth_codes WHERE code_hash = ? RETURNING client_id, redirect_uri, code_challenge, scope, expires_at, used_at",
-    ).bind(codeHash).first();
+    row = await legacyOAuthRead(env,
+      "DELETE FROM oauth_codes WHERE code_hash = ? AND resource IS NULL RETURNING client_id, redirect_uri, code_challenge, scope, expires_at, used_at",
+    [codeHash], "first", statement => securityFirst(env, { kind: "grant", action: "code_consume", grant: codeHash }, statement));
   } catch (error) {
     guard(error);
   }
-  if (!row || row.used_at || Number(row.expires_at) <= Date.now() ||
+  if (!row || row.used_at || Number(row.expires_at) <= connectorNow(env) ||
       String(row.client_id) !== String(params.get("client_id") || "") ||
       String(row.redirect_uri) !== String(params.get("redirect_uri") || "")) {
+    await recordAuditEvent(env, { kind: row ? "grant" : "replay", phase: "complete", outcome: "denied", grant: codeHash });
     return jsonResponse({ error: "invalid_grant" }, 400);
   }
   if (!(await pkceMatches(params.get("code_verifier"), row.code_challenge))) {
+    await recordAuditEvent(env, { kind: "grant", phase: "complete", outcome: "denied", grant: codeHash });
     return jsonResponse({ error: "invalid_grant" }, 400);
   }
+  if (!(await legacyConnectionAllowed(env, row.client_id))) return jsonResponse({ error: "invalid_grant" }, 400);
   const token = randomToken(32);
-  const generation = await sessionGeneration(env);
+  const tokenHash = await sha256Hex(token);
   try {
-    await env.DB.prepare(
-      "INSERT INTO oauth_tokens (token_hash, client_id, scope, session_generation, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)",
-    ).bind(await sha256Hex(token), row.client_id, row.scope || DEFAULT_AGENT_PROFILE, generation, Date.now(), Date.now() + TOKEN_TTL_MS).run();
+    const stored = await securityRun(env, { kind: "grant", action: "token_issue", grant: tokenHash, actor: row.client_id }, env.DB.prepare(
+      `INSERT INTO oauth_tokens (token_hash, client_id, scope, session_generation, created_at, expires_at)
+       SELECT ?, ?, ?, ?, ?, ? WHERE ${currentGeneration} = ?`,
+    ).bind(tokenHash, row.client_id, row.scope || DEFAULT_AGENT_PROFILE, generation, connectorNow(env), connectorNow(env) + REFRESH_TTL_MS, generation));
+    if (Number(stored?.meta?.changes) !== 1) return invalidGrant();
   } catch (error) {
     guard(error);
   }
   return jsonResponse({
     access_token: token,
     token_type: "Bearer",
-    expires_in: Math.floor(TOKEN_TTL_MS / 1000),
+    expires_in: Math.floor(REFRESH_TTL_MS / 1000),
     scope: row.scope || DEFAULT_AGENT_PROFILE,
   });
 }
@@ -476,23 +754,24 @@ export async function handleToken(env, request) {
 /* ------------------------------------------------------------ validation */
 
 /** Bearer check for /mcp: unexpired, unrevoked, current-generation. */
-export async function validateConnectorToken(request, env) {
+async function legacyValidateToken(request, env) {
   const header = request.headers.get("Authorization") || "";
   const match = header.match(/^Bearer\s+([A-Za-z0-9_-]{20,})$/);
   if (!match) return false;
   let row;
   try {
-    row = await env.DB.prepare(
-      "SELECT token_hash, client_id, scope, session_generation, expires_at, revoked_at FROM oauth_tokens WHERE token_hash = ?",
-    ).bind(await sha256Hex(match[1])).first();
+    row = await legacyOAuthRead(env,
+      "SELECT token_hash, client_id, scope, session_generation, expires_at, revoked_at FROM oauth_tokens WHERE token_hash = ? AND family_id IS NULL",
+    [await sha256Hex(match[1])]);
   } catch (error) {
     if (/no such table/i.test(String(error?.message || error))) return false;
     throw error;
   }
-  if (!row || row.revoked_at || Number(row.expires_at) <= Date.now()) return false;
+  if (!row || row.revoked_at || Number(row.expires_at) <= connectorNow(env)) return false;
+  if (!(await legacyConnectionAllowed(env, row.client_id))) return false;
   if (Number(row.session_generation) !== (await sessionGeneration(env))) return false;
   await env.DB.prepare("UPDATE oauth_tokens SET last_used_at = ? WHERE token_hash = ?")
-    .bind(Date.now(), row.token_hash).run();
+    .bind(connectorNow(env), row.token_hash).run();
   const profile = profileFromScope(row.scope);
   return {
     scope: profile,

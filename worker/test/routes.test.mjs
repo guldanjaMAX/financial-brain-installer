@@ -544,11 +544,11 @@ const call = (env, path) => {
   });
   const ordinary = await (await call(env, "/api/rag/think?q=retainer&limit=5")).json();
   const synthesis = await (await call(env, "/api/rag/think?q=list+all+retainer+decisions&limit=5")).json();
-  check("Workers AI answer and gate caps remain byte-for-byte at 1000, 300, and 2000",
+  check("Workers AI source-span evidence checks have room for claims at 1000 tokens; answer and synthesis caps stay 1000 and 2000",
     ordinary.evidence_gate?.supported === true && synthesis.evidence_gate?.supported === true &&
       JSON.stringify(workerRequests) === JSON.stringify([
         { kind: "answer", max_tokens: 1000 },
-        { kind: "evidence", max_tokens: 300 },
+        { kind: "evidence", max_tokens: 1000 },
         { kind: "answer", max_tokens: 1000 },
         { kind: "synthesis", max_tokens: 2000 },
       ]),

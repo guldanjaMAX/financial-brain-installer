@@ -313,7 +313,7 @@ async function runDocumentBoundary(t, {
           const response = await f.post(path, JSON.parse(init.body), Object.fromEntries(new Headers(init.headers)));
           const body = await response.json();
           assert.equal(response.status, 200);
-          assert.equal(body.results.length, 1, "search found the populated synthetic record");
+          assert.equal(body.results.length + (body.documents_set_aside || 0), 1, "search accounted for the populated synthetic record");
           assert.equal(body.degraded, undefined, "the synthetic search completed both retrieval paths");
           return Response.json(body);
         }
@@ -347,6 +347,9 @@ function assertBoundaryReading(run, { rung, screened = false } = {}) {
   assert.ok(body.confidence.percent < 90, "a provisional reading never claims High confidence");
   if (screened) {
     assert.equal(body.withheld_documents?.count, 1, "the populated record reached the sensitive-record decision");
+    assert.equal(body.documents_set_aside, 1, "the bounded reading carries its count separately");
+    assert.match(answerResponseContractDiagnostic({ ...body, documents_set_aside: 2 }), /outside the finalized bounded-reading shapes/);
+    assert.match(answerResponseContractDiagnostic({ ...body, documents_set_aside: undefined }), /outside the finalized bounded-reading shapes/);
     assert.deepEqual(body.results, []);
     assert.deepEqual(body.citations, []);
     assert.doesNotMatch(body.answer, /\$2,000/, "screened text does not become an owner claim");

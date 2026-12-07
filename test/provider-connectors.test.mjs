@@ -253,7 +253,7 @@ const json = (value, status = 200, headers = {}) => new Response(JSON.stringify(
   });
   check("Dropbox baseline requests recursive inventory and exact deletions", baselineShape && result.deletions[0].source_id === "path:/gone.txt");
   check("Dropbox downloads and extracts file bodies through the content endpoint",
-    contentArg.path === "id:plan" && /reviewed Dropbox plan/.test(result.documents[0].content));
+    contentArg.path === "rev:1" && /reviewed Dropbox plan/.test(result.documents[0].content));
   check("Dropbox baseline retains the terminal cursor and reconciliation inventory",
     result.proposed_cursor === "cursor-1" && result.authoritative_snapshot === true && result.cursor_can_advance === true);
 }

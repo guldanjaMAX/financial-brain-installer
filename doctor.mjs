@@ -1,3 +1,4 @@
+import { checkDecision } from './operations/check-policy.mjs';
 /**
  * Preflight for an install.
  *
@@ -16,6 +17,7 @@
  * EVERY CHECK IS INDEPENDENT AND NON-DESTRUCTIVE. Doctor never creates anything.
  */
 
+import { setupProxyEnvironment } from "./operations/setup-proxy-environment.mjs";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, statfsSync } from "node:fs";
@@ -241,6 +243,7 @@ export function localToolEnvironment(environment = process.env, overrides = {}) 
   for (const [name, value] of Object.entries(environment || {})) {
     if (name.startsWith("LC_") && typeof value === "string" && value) clean[name] = value;
   }
+  Object.assign(clean, setupProxyEnvironment(environment));
   for (const [name, value] of Object.entries(overrides || {})) {
     if (value === undefined) delete clean[name];
     else clean[name] = String(value);
@@ -1482,9 +1485,10 @@ export async function runAll({
   // Each result is handed to the caller the moment it exists, so a slow check
   // shows the ones before it rather than holding the whole report hostage.
   const push = (x) => {
-    out.push(x);
-    if (onResult) onResult(x);
-    return x;
+    const observed = { ...x, ...checkDecision('doctor', x.name, x.status) };
+    out.push(observed);
+    if (onResult) onResult(observed);
+    return observed;
   };
   const checkAndPush = (name, run) => withDoctorCheck(name, async () => push(await run()));
   await checkAndPush("node", checkNode);

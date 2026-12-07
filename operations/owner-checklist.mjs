@@ -1,5 +1,10 @@
+import { unreadInputsOwnerCopy, unreadInputsRemedy } from "../worker/src/lib/unread-inputs.js";
 import { customApiMoveMessage, customApiRedirectMessage } from "../worker/src/lib/custom-api-visibility.js";
+import { ownerSourceStatus } from "../worker/src/lib/owner-source-status.js";
 import { gmailSetAsideOwnerCopy } from "../worker/src/lib/source-receipt.js";
+import { ACCEPTANCE_REASON_CODES, isHelpAcceptanceName } from "../help-intake-contract.mjs";
+export { ACCEPTANCE_REASON_CODES } from "../help-intake-contract.mjs";
+import { cloudSyncLine, cloudSyncStatus } from "../worker/src/lib/cloud-sync-status.js";
 
 const sourceLabels = {
   gmail: "Gmail", drive: "Google Drive", calendar: "Calendar", imap: "Email",
@@ -43,63 +48,40 @@ function localSourceScheduled(daily, name) {
     daily?.replacementSources?.includes(name);
 }
 
-export function ownerSourceRows(sources, { daily, workerSchedule } = {}) {
+export function ownerSourceRows(sources, { daily, workerSchedule, now = Date.now() } = {}) {
   return checksFirst(sources.flatMap(source => {
-    const name = singleLine(source.name);
     const kind = source.kind;
     const label = Object.hasOwn(sourceLabels, kind) ? sourceLabels[kind] : "Source";
-    const subject = name && name !== kind ? `${label} (${name})` : label;
-    const setAside = kind === "gmail" && gmailSetAsideOwnerCopy(source);
-    const unreadable = kind === "gmail" && Number.isSafeInteger(source.gmail_unreadable_count) && source.gmail_unreadable_count > 0
-      ? [`${source.gmail_unreadable_count} Gmail message(s) could not be read and were skipped.`] : [];
-    const omissions = setAside
-      ? [...unreadable, `${subject} ${source.state === "ok" ? "ok, " : ""}${setAside}.`] : unreadable;
-    if (source.state === "manual") return omissions;
+    const unreadCopy = unreadInputsOwnerCopy(source.unread_inputs);
+    const unread = unreadCopy ? [unreadCopy, unreadInputsRemedy(source.unread_inputs)] : [];
     const scheduled = workerKinds.has(kind)
       ? workerSchedule === true && source.worker_refresh === "active"
       : localSourceScheduled(daily, source.name);
-    if (source.state === "unscheduled" && !scheduled) return omissions;
-    if (scheduled && source.continuation === "rate_limited") {
-      return [`${subject} will continue on its next scheduled run.`, ...omissions];
-    }
-    const providerUnauthorized = source.last_failure?.http_status === 401 &&
-      !["gmail_unknown", "gmail_ingest_batch", "gmail_saved_mail_check", "gmail_coverage_check"]
-        .includes(source.last_failure?.operation_class);
-    if (kind === "gmail" && (source.issue_code === "AUTH_EXPIRED" || providerUnauthorized)) {
-      return ["Reconnect your Google account, then refresh Gmail again.", ...omissions];
-    }
-    if (source.continuation === "checking_saved_mail") {
-      return [scheduled ? subject + " will continue checking saved messages on its next scheduled run."
-        : "Run the Gmail refresh again to continue checking saved messages.", ...omissions];
-    }
-    if (source.continuation === "catching_up" && !scheduled) {
-      return ["Run the Gmail refresh again to continue loading older messages.", ...omissions];
-    }
-    if (source.state === "indexing" || (scheduled && source.continuation === "catching_up")) {
-      return [scheduled ? `${subject} is catching up and will finish on its own.`
-        : `${subject} has more records to process.`, ...omissions];
-    }
+    const status = source.owner_status && (source.owner_status.tier !== "catching_up" || scheduled)
+      ? source.owner_status : ownerSourceStatus(source, { label, scheduled: scheduled === true, now });
     const moves = kind === "custom_api" && Array.isArray(source.endpoint_moves)
       ? source.endpoint_moves.filter(isEndpointMove).map(move => singleLine(customApiMoveMessage(move))) : [];
-    if (setAside && source.state === "ok") return omissions;
-    if (source.state === "ok" && !source.continuation && source.source_status !== "ready_with_warnings" &&
-        source.coverage?.history?.state !== "needs_attention") {
-      return omissions.length ? omissions : [pass(`${subject} is up to date`), ...moves];
-    }
-    if (kind === "custom_api" && typeof source.redirect_address === "string") {
-      return [singleLine(customApiRedirectMessage(source.redirect_address)), ...moves];
-    }
-    if (kind === "drive" && source.state === "review" && source.source_status === "error" &&
-        Number.isSafeInteger(source.drive_partial_failed_count) && source.drive_partial_failed_count > 0) {
-      const count = source.drive_partial_failed_count;
-      return [`${subject} saved some files; ${count} ${count === 1 ? "file still needs" : "files still need"} attention. Ask your installer to check Drive sync status for each reason and retry those files.`];
-    }
-    // Omission measurements survive a later failed run. Do not imply that an
-    // unreadable message explains that run's separate operational failure.
-    const unreadableAction = kind === "gmail" && source.state === "broken" && omissions.length
-      ? ["Unreadable messages are set aside. Provide readable copies to include them; ask your installer to check the separate refresh failure."] : [];
-    return [`${subject} could not finish updating. ${installer}`, ...moves, ...omissions, ...unreadableAction];
+    const redirect = kind === "custom_api" && typeof source.redirect_address === "string"
+      ? [singleLine(customApiRedirectMessage(source.redirect_address))] : [];
+    return [`${status.tier === "ok" ? "✔ " : ""}${status.label}: ${status.sentence}`, ...unread, ...redirect, ...moves];
   }));
+}
+
+export function ownerCloudSyncRows(connections) {
+  const labels = { plaid: "Plaid bank", simplefin: "SimpleFIN bank", microsoft: "Outlook" };
+  const checks = Array.isArray(connections) ? connections : [];
+  const positions = new Map();
+  return checks.flatMap(connection => {
+    const check = cloudSyncStatus(connection?.provider, connection?.code, connection?.last_attempt_at, connection?.last_success_at);
+    const line = cloudSyncLine(check);
+    if (!line) return [];
+    const position = (positions.get(check.provider) ?? 0) + 1;
+    positions.set(check.provider, position);
+    const many = checks.filter(candidate => candidate?.provider === check.provider).length > 1;
+    const label = many ? `${labels[check.provider]} ${position}` : labels[check.provider];
+    const row = `${label} · ${line}`;
+    return [check.code ? row : pass(row)];
+  });
 }
 
 const access = "Brain access protection";
@@ -141,15 +123,6 @@ const internalChecks = new Set([
   "configured answer model ran",
 ]);
 
-// A support note is a closed vocabulary, never a redacted question or error.
-export const ACCEPTANCE_REASON_CODES = Object.freeze([
-  "bounded-keyword-recovery-failed", "projection-catching-up", "projection-incomplete",
-  "vector-query-failed", "keyword-and-vector-query-failed", "keyword-query-failed",
-  "answer-contract-invalid", "answer-citations-missing", "answer-gaps-missing",
-  "answer-http-failed", "corpus-empty", "acceptance-check-failed", "acceptance-check-unavailable",
-]);
-const acceptanceNames = new Set([...acceptanceLabels.keys(), ...internalChecks,
-  "source freshness", "acceptance check", "full acceptance test"]);
 const reasonCodes = new Set(ACCEPTANCE_REASON_CODES);
 const failureReasons = new Map([
   ["think response contract", "answer-contract-invalid"],
@@ -162,8 +135,7 @@ const failureReasons = new Map([
 /** Project already-sanitized failure receipts for support; reject free text. */
 export function safeAcceptanceFailures(failures) {
   return (Array.isArray(failures) ? failures : []).slice(0, 1000).map(row => ({
-    name: acceptanceNames.has(row?.name) || /^saved question #[1-9]\d{0,3}$/u.test(row?.name)
-      ? row.name : "acceptance check",
+    name: isHelpAcceptanceName(row?.name) ? row.name : "acceptance check",
     reason_code: reasonCodes.has(row?.reason_code) ? row.reason_code : "acceptance-check-failed",
   }));
 }
@@ -184,7 +156,8 @@ export function acceptanceFailureDiagnostics({ results = [] } = {}) {
 
 export function acceptanceDiagnostics({ results }) {
   // Keep the reviewed diagnostic copy only. Probe names can contain questions.
-  return results.filter(row => internalChecks.has(row.name) && row.status !== "fail");
+  return results.filter(row => (internalChecks.has(row.name) && row.status !== "fail") ||
+    (row.name === "think response contract" && row.status === "warn"));
 }
 
 export function ownerAcceptanceRows({ results, sources }, scheduling = {}) {

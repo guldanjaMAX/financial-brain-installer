@@ -1,21 +1,20 @@
-import { normalizeLedgerText, cleanBankMemo, cleanPairEvidence, transferEndpoints, resolvesExactAccount,
+import { normalizeLedgerText, cleanBankMemo, cleanPairEvidence, cleanPlaidTransferEvidence, transferEndpoints, resolvesExactAccount,
   hasExplicitExpenseCategory, cleanFee, trustedCode, hasIndependentOutsidePayee, isOwnedMovementChannel } from './money-analysis.js';
 import { platformIdentity, accountProcessor, platformCategory } from './money-platform.js';
+import { bankTransferMemo } from './transfer-group-label.js';
 
 const bank = a => ['checking','savings'].includes(a?.account_kind);
 const merchant = a => ['merchant','point_of_sale'].includes(a?.account_kind);
 const kinds = /^(?:(?:my|the|your) )?(checking|savings)(?: (?:account|acct))?$/;
 const transferCode = row => trustedCode(row) && /^(?:transfer|internal transfer|bank transfer)(?: in| out)?(?: account transfer)?$/.test(platformCategory(row));
 const outside = row => hasExplicitExpenseCategory(row) || cleanFee(row) ||
-  /\b(?:customer|client|invoice|refunds?|refunded|reversals?|reversed|reimbursement|chargebacks?|disputes?|income|revenue|sales?|reward|cashback|bonus|payroll|wages)\b/.test(normalizeLedgerText(row.description)+' '+platformCategory(row));
+  /\b(?:customer|client|invoice|refunds?|refunded|reversals?|reversed|reimbursement|chargebacks?|disputes?|income|revenue|sales?|reward|cashback|bonus|payroll|wages)\b/.test(normalizeLedgerText(bankTransferMemo(row))+' '+platformCategory(row));
 const deposit = row => Boolean(platformIdentity(row)) ||
   /\b(?:mobile|remote|atm|cash|check|cheque|branch|counter|teller|night|lockbox|merchant|card|bankcard|direct|payroll) (?:deposit|dep)\b|\bdeposited (?:item|check)\b|\b(?:interest|dividend) (?:paid|payment|earned|credit)\b/.test(normalizeLedgerText(row.description)) ||
   trustedCode(row) && /^(?:income|wages|payroll|sales)(?: |$)/.test(platformCategory(row));
 
 function directedMemo(row) {
-  return cleanBankMemo(row.description)
-    .replace(/^online transfer ref [a-z0-9]+ (to|from) /,'online transfer $1 ')
-    .replace(/ on \d{2} \d{2} \d{2,4}$/,'')
+  return cleanBankMemo(bankTransferMemo(row))
     .replace(/\b(?:business market rate|business) (checking|savings) /,'$1 ')
     .replace(/\bx+(?=\d{4}\b)/g,'');
 }
@@ -50,9 +49,50 @@ function outsidePayee(row,self,other,accounts,side) {
   // Require that whole payee to name the actual counterpart kind.
   return !['exact','kind'].includes(legLocator({...row,description:row.payee},self,other,accounts,side));
 }
-function pairProof(pair,accounts) {
+function namedEntity(row, entity, entities) {
+  const payee=normalizeLedgerText(row.payee);
+  const matches=entities.filter(e=>e.tenant_id===row.tenant_id &&
+    [e.legal_name,e.display_label].some(name=>payee && normalizeLedgerText(name)===payee));
+  return matches.length===1 && matches[0].entity_slug===entity;
+}
+const entityChannel=row=>transferCode(row) && /^(?:ach (?:credit|debit)|(?:online |internal |bank )?transfer|intercompany loan|inter entity loan)$/.test(normalizeLedgerText(row.description));
+export function ownedEntityTransferReading(row,reading,accounts,entities=[],candidate=false) {
+  if(candidate || reading.money_kind!=='ordinary' || row.basis_state!=='confirmed' ||
+      !bank(accounts.get(row.effective_account_slug)) || !transferCode(row) || outside(row))return reading;
+  const counterpart=[...accounts.values()].some(a=>a.account_slug!==row.effective_account_slug &&
+    (entityChannel(row) || legLocator(row,accounts.get(row.effective_account_slug),a,accounts,row.direction==='outflow'?'out':'in')==='exact') &&
+    a.members.some(m=>entities.some(e=>e.entity_slug!==row.entity &&
+      m.entity_slug===e.entity_slug && namedEntity(row,e.entity_slug,entities))));
+  if(!counterpart)return reading;
+  return {...reading,classification:'own_transfer',money_kind:'own_transfer',estimated:true,
+    estimate_reason:'own_transfer_counter_entry_missing_excluded',uncertain_kind:null};
+}
+function pairProof(pair,accounts,entities=[]) {
   const out=accounts.get(pair.out.effective_account_slug),into=accounts.get(pair.in.effective_account_slug);
   if(!out || !into || out===into || [pair.out,pair.in].some(r=>r.basis_state!=='confirmed'))return null;
+  // An entity name identifies the counterparty only with a confirmed owned
+  // account on both sides and a mutually unique opposite posting. Keep this
+  // clean-view policy separate from the historical owner ledger reader.
+  if(bank(out) && bank(into) && pair.out.entity!==pair.in.entity &&
+      [out,into].every(a=>!a.account_kind_balance_conflict) &&
+      [pair.out,pair.in].every(r=>transferCode(r) && !outside(r)) &&
+      (entityChannel(pair.out) || legLocator(pair.out,out,into,accounts,'out')==='exact') &&
+      (entityChannel(pair.in) || legLocator(pair.in,into,out,accounts,'in')==='exact') &&
+      namedEntity(pair.out,pair.in.entity,entities) && namedEntity(pair.in,pair.out.entity,entities))
+    return {evidence:'owned_entity_transfer'};
+  // A whole payment channel plus the exact recorded card identity and its
+  // acknowledgement closes the payment. A lender name or amount alone cannot.
+  if(bank(out) && into.account_kind==='card' && [out,into].every(a=>!a.account_kind_balance_conflict) &&
+      ![pair.out,pair.in].some(outside) &&
+      (!platformCategory(pair.out) || /^(?:(?:loan payments )?credit card payment|card payment)$/.test(platformCategory(pair.out))) &&
+      /^(?:(?:credit )?card (?:online |mobile |automatic )?(?:payment|pmt|pymt)|(?:online |automatic )?(?:credit )?card payment)$/.test(normalizeLedgerText(pair.out.description)) &&
+      resolvesExactAccount(pair.out.payee,into,accounts) &&
+      /^(?:(?:autopay|auto|online|automatic|mobile|internet) )*payment (?:thank you|received)(?: thank you)?$/.test(normalizeLedgerText(pair.in.description)) &&
+      (!pair.in.payee || isOwnedMovementChannel(pair.in.payee) ||
+        resolvesExactAccount(pair.in.payee,out,accounts)))return {evidence:'linked_card_payment_acknowledgement'};
+  const plaidEvidence = cleanPlaidTransferEvidence(pair, accounts);
+  if (plaidEvidence) return { evidence: plaidEvidence, ...(plaidEvidence === 'plaid_transfer_categories' &&
+    { likely: 'own_transfer_bank_code_only_excluded' }) };
   if(merchant(out) && bank(into) && pair.out.entity===pair.in.entity) {
     const P=platformIdentity(pair.in),A=accountProcessor(out),O=platformIdentity(pair.out);
     if(P && (A||O) && (!A||A===P) && (!O||O===P) && ![pair.out,pair.in].some(outside)) {
@@ -82,7 +122,7 @@ export function refineTransferPairs(snapshot,rows,accounts) {
   if(snapshot.partial)return {likelyPairs};
   const counts=(pairs,key)=>{const m=new Map();for(const p of pairs)m.set(p[key],(m.get(p[key])||0)+1);return m;};
   const exact=tenantPairs.filter(p=>!p.unique_match && byId.get(p.out_id).entity===byId.get(p.in_id).entity &&
-    pairProof(asPair(p),accounts)?.evidence==='reciprocal_bank_locators');
+    pairProof(asPair(p),accounts,snapshot.entities)?.evidence==='reciprocal_bank_locators');
   const exactOut=counts(exact,'out_id'),exactIn=counts(exact,'in_id');
   const resolvedOut=new Map(),resolvedIn=new Map();
   for(const p of exact)if(exactOut.get(p.out_id)===1 && exactIn.get(p.in_id)===1) {
@@ -103,12 +143,21 @@ export function refineTransferPairs(snapshot,rows,accounts) {
       p.proved=0;p.evidence=null;rejected=true;
     }
     if(p.proved && ['bank_category','counterpart_memo'].includes(p.evidence)) {
-      if(deposit(pair.in) && pairProof(pair,accounts)?.evidence!=='processor_sweep'){p.proved=0;p.evidence=null;rejected=true;}
+      // A legacy SQL match sees the display memo. Recheck it when Plaid
+      // supplied original descriptions, counterparties or a payment channel.
+      if ([pair.out, pair.in].some(row => row.plaid_details_json)) {
+        const proof = pairProof(pair, accounts);
+        p.evidence = proof?.evidence ?? null;
+        p.proved = Number(Boolean(proof));
+        rejected = !proof;
+        if (proof?.likely) for (const id of [p.out_id, p.in_id]) likelyPairs.set(id, proof.likely);
+      }
+      else if(deposit(pair.in) && pairProof(pair,accounts)?.evidence!=='processor_sweep'){p.proved=0;p.evidence=null;rejected=true;}
       else if(p.evidence==='bank_category' && (!movementOnly(pair.out,out,into,accounts,'out') || !movementOnly(pair.in,into,out,accounts,'in')))
         for(const id of [p.out_id,p.in_id])likelyPairs.set(id,'own_transfer_bank_code_only_excluded');
     }
     if(!rejected && !p.proved && p.unique_match) {
-      const proof=pairProof(pair,accounts);
+      const proof=pairProof(pair,accounts,snapshot.entities);
       if(proof){p.proved=1;p.evidence=proof.evidence;if(proof.likely)for(const id of [p.out_id,p.in_id])likelyPairs.set(id,proof.likely);}
     }
   }

@@ -318,9 +318,12 @@ export function isBulkMail(headers, policy = BULK_POLICY) {
  * fingerprint forces a full pass, which the content-stable document id below
  * makes cheap.
  */
+export const IMAP_EXTRACTION_POLICY_VERSION = 2;
+
 export function imapPolicyFingerprint(policy = BULK_POLICY, folders = []) {
   const shape = JSON.stringify({
     version: policy.version,
+    extraction_policy_version: IMAP_EXTRACTION_POLICY_VERSION,
     min_signals: policy.min_signals,
     signals: [...policy.signals].sort(),
     skip_roles: [...policy.skip_roles].sort(),
@@ -1136,6 +1139,7 @@ export async function toEnvelope(message, { sourceName = SOURCE_TYPE, host = "",
   }
 
   return {
+    ...(parsed.unread ? { unread: parsed.unread } : {}),
     envelope: withFirstPartySourceProvenance({
       source_type: sourceName,
       // Bare connector identity: the store adds the source type exactly once,
@@ -1155,6 +1159,7 @@ export async function toEnvelope(message, { sourceName = SOURCE_TYPE, host = "",
       metadata: {
         category: sourceName,
         extracted_as: "imap",
+        ...(parsed.unread ? { extraction_incomplete: true } : {}),
         folder: message.folder,
         uid: message.uid,
         uidvalidity: message.uidvalidity,

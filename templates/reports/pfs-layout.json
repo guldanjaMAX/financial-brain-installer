@@ -1,0 +1,3451 @@
+{
+  "version": 1,
+  "pages": [
+    {
+      "name": "PAGE 1",
+      "labels": {
+        "O1": "CONFIDENTIAL",
+        "A8": "Name:",
+        "K8": "  Date of Birth",
+        "A10": "Address:",
+        "K10": "  Social Security No.",
+        "A12": "City, State,  Zip",
+        "K12": "  Residence Phone",
+        "A14": "Position or Occupation",
+        "A16": "Business Name",
+        "A18": "Business Street Address",
+        "K18": "  Business Phone",
+        "A20": "City, State, Zip",
+        "A22": "Check one",
+        "I22": "  Joint financial statement with spouse.  If Joint, complete the following:",
+        "A24": "Spouse ",
+        "K24": "  Date of Birth",
+        "K26": "  Social Security No.",
+        "A28": "Position or Occupation",
+        "A30": "Business Name",
+        "A32": "Business Address",
+        "K32": "  Business Phone",
+        "A34": "City, State, Zip",
+        "A38": "If you are applying for joint credit with a party other than your spouse, the joint applicant must complete a separate financial statement.",
+        "A39": "Reflect in this statement your personal financial condition as well as the financial condition of your spouse if:",
+        "A40": "  1. You are applying for credit jointly with your spouse, or",
+        "A41": "  2. You are relying on your spouse's income or assets in requesting credit, or",
+        "A42": "  3. You are providing this statement to support previously extended joint credit with your spouse",
+        "A44": "List all amounts in dollars and cents.",
+        "A45": "ASSETS",
+        "G45": "AMOUNT",
+        "J45": "LIABILITIES AND NET WORTH",
+        "O45": "AMOUNT",
+        "A46": "Deposits in Banks & Other Financial Inst  (Sch 1 pg 2)",
+        "A47": "Cash Value of Life Insurance (Sch 2 pg 2)",
+        "A48": "Notes and Accounts Receivable",
+        "A49": "Marketable Stocks & Bonds (Sch 3 pg 2)",
+        "A50": "Stocks in Closely Held Corporations (Sch 4 pg 2)",
+        "A52": "Assets of Proprietorships",
+        "A53": "Assets of Partnerships & Joint Ventures",
+        "A54": "Vehicles, Boats, Machinery, & Equipment (Sch 5 pg 2)",
+        "A55": "Wholly Owned Real Estate (Sch 6 pg 2)",
+        "A56": "Partially Owned Real Estate (Sch 7 pg 3)",
+        "A57": "Vested Interest in Pension/Retirement Accounts (Sch 8 pg 3)",
+        "A58": "Personal Property (furniture, etc.)",
+        "A59": "Other Assets: (list)",
+        "A62": "TOTAL ASSETS",
+        "A63": "Please complete all appropriate schedules.  If space is inadequate, attach an additional sheet.",
+        "J46": "Other Loans Payable (Sch 9 pg 3)",
+        "J47": "Loans on Life Insurance (Sch 2 pg 3) ",
+        "J48": "Income Taxes Due",
+        "J49": "Credit Cards or Accounts Payable",
+        "J50": "Liabilities of Proprietorships",
+        "J52": "Liabilities of Partnerships/Joint Ventures",
+        "J53": "Loans on Vehcl, Boats, Mach, & Equip (Sch 5 pg 2)",
+        "J54": "Loans on Wholly Owned Real Estate (Sch 6 pg 3)",
+        "J55": "Loans on Partially Owned Real Estate (Sch 7 pg 3)",
+        "J58": "Total Liabilities",
+        "J60": "Net Worth",
+        "J62": "TOTAL LIABILITIES & NET WORTH",
+        "A2": "Personal Financial Statement",
+        "F5": "DATE:"
+      },
+      "merges": [
+        "D28:J28",
+        "D18:J18",
+        "M10:O10",
+        "D12:J12",
+        "B8:J8",
+        "D30:J30",
+        "M12:O12",
+        "A3:O3",
+        "D14:J14",
+        "A2:O2",
+        "B10:J10",
+        "M18:O18",
+        "D20:J20",
+        "D34:J34",
+        "M8:O8",
+        "M26:O26",
+        "J45:N45",
+        "M24:O24",
+        "B24:J24",
+        "J55:N55",
+        "M32:O32",
+        "D32:J32",
+        "A45:F45",
+        "D16:J16",
+        "G5:J5"
+      ],
+      "columns": [
+        {
+          "width": 8.75
+        },
+        {
+          "width": 9.0
+        },
+        {
+          "width": 2.38
+        },
+        {
+          "width": 6.0
+        },
+        {
+          "width": 7.0
+        },
+        {
+          "width": 10.5
+        },
+        {
+          "width": 12.0
+        },
+        {
+          "width": 2.38
+        },
+        {
+          "width": 1.25
+        },
+        {
+          "width": 8.25
+        },
+        {
+          "width": 8.25
+        },
+        {
+          "width": 8.25
+        },
+        {
+          "width": 8.88
+        },
+        {
+          "width": 3.63
+        },
+        {
+          "width": 12.0
+        }
+      ],
+      "rows": [
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 41.25
+        },
+        {
+          "hpt": 1.5
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 20.25
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 23.25
+        },
+        {
+          "hpt": 20.25
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 9.75
+        },
+        {
+          "hpt": 9.75
+        },
+        {
+          "hpt": 9.75
+        },
+        {
+          "hpt": 9.75
+        },
+        {
+          "hpt": 9.75
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 15.75
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        }
+      ],
+      "range": "A1:O74",
+      "page_setup": {
+        "orientation": "landscape",
+        "paperSize": "1"
+      },
+      "label_wrap": {
+        "O1": false,
+        "A8": false,
+        "K8": false,
+        "A10": false,
+        "K10": false,
+        "A12": false,
+        "K12": false,
+        "A14": false,
+        "A16": false,
+        "A18": false,
+        "K18": false,
+        "A20": false,
+        "A22": false,
+        "I22": false,
+        "A24": false,
+        "K24": false,
+        "K26": false,
+        "A28": false,
+        "A30": false,
+        "A32": false,
+        "K32": false,
+        "A34": false,
+        "A38": false,
+        "A39": false,
+        "A40": false,
+        "A41": false,
+        "A42": false,
+        "A44": false,
+        "A45": false,
+        "G45": false,
+        "J45": false,
+        "O45": false,
+        "A46": false,
+        "A47": false,
+        "A48": false,
+        "A49": false,
+        "A50": false,
+        "A52": false,
+        "A53": false,
+        "A54": false,
+        "A55": false,
+        "A56": false,
+        "A57": false,
+        "A58": false,
+        "A59": false,
+        "A62": false,
+        "A63": false,
+        "J46": false,
+        "J47": false,
+        "J48": false,
+        "J49": false,
+        "J50": false,
+        "J52": false,
+        "J53": false,
+        "J54": false,
+        "J55": false,
+        "J58": false,
+        "J60": false,
+        "J62": false,
+        "A2": false,
+        "F5": false
+      }
+    },
+    {
+      "name": "PAGE 2",
+      "labels": {
+        "A5": "Schedule 1 - DEPOSIT ACCOUNTS",
+        "A6": "NAME OF FINANCIAL INSTITUITON \nAND LOCATION",
+        "H6": "DEMAND\nDEPOSITS",
+        "J6": "TIME \nDEPOSITS",
+        "M6": "NAME OF FINANCIAL INSTITUITON \nAND LOCATION",
+        "T6": "DEMAND\nDEPOSITS",
+        "V6": "TIME \nDEPOSITS",
+        "A13": "Schedule 2 - LIFE INSURANCE",
+        "A14": "Name of Person\nInsured",
+        "E14": "Beneficiary",
+        "I14": "Face Amount",
+        "L14": "Cash Value",
+        "N14": "Policy Loans",
+        "P14": "Policy\nAssigned? ",
+        "R14": "If Assigned, to whom?",
+        "A22": "TOTALS",
+        "A24": "Schedule 3 - MARKETABLE STOCKS/BONDS - NYSE, AMEX, NASDAQ \n(If stocks or bonds are held in a brokerage account, summarize the account as one entry and attach copy of statement)",
+        "A25": "NUMBER OF SHARES/\nFACE VALUE (BONDS)",
+        "D25": "DESCRIPTION",
+        "I25": "REGISTERED IN \nNAME OF",
+        "N25": "IF PLEDGED,\nTO WHOM?",
+        "R25": "DATE\nACQUIRED",
+        "T25": "COST",
+        "V25": "MARKET\nVALUE",
+        "T41": "TOTAL",
+        "A43": "Schedule 4 -  NON-MARKETABLE OR STOCK IN CLOSELY HELD CORPORATIONS (Please provide financials if total value exceeds 10% of your net worth)",
+        "A44": "  NUMBER OF\nSHARES OWNED/\n% OWNERSHIP",
+        "D44": "CORPORATION NAME",
+        "I44": "STOCK HELD IN THE NAME OF",
+        "N44": "STOCKHOLDER'S EQUITY",
+        "R44": "ANNUAL \nSTATEMENT\nDATE",
+        "T44": "VALUE OF \nSHARES",
+        "S53": "TOTAL",
+        "A55": "Schedule 5 - VEHICLES, BOATS, MACHINERY, AND EQUIPMENT",
+        "A56": "DESCRIPTION",
+        "A57": "YR",
+        "B57": "MAKE",
+        "D57": "MODEL",
+        "G57": "YR\nACQ",
+        "H57": "COST",
+        "J57": "MARKET\nVALUE",
+        "L57": "LOAN\nBALANCE, IF ANY",
+        "O57": "LOAN PAYABLE TO",
+        "R57": "PAYMENT\nAMOUNT",
+        "T57": "PAYMENT\nFREQUENCY",
+        "V57": "ORIGINAL TERM (in Mths)",
+        "I65": "TOTAL",
+        "A1": "Personal Financial Statement",
+        "H3": "DATE:",
+        "B3": "NAME:"
+      },
+      "merges": [
+        "J59:K59",
+        "H9:I9",
+        "J9:K9",
+        "N27:Q27",
+        "I32:M32",
+        "T62:U62",
+        "A52:C52",
+        "T64:U64",
+        "R51:S51",
+        "T51:U51",
+        "V51:W51",
+        "A34:C34",
+        "D39:H39",
+        "H62:I62",
+        "J62:K62",
+        "M7:S7",
+        "I50:M50",
+        "N38:Q38",
+        "J64:K64",
+        "T33:U33",
+        "N40:Q40",
+        "V33:W33",
+        "J57:K57",
+        "V8:W8",
+        "I45:M45",
+        "T35:U35",
+        "V35:W35",
+        "O59:Q59",
+        "L63:N63",
+        "T10:U10",
+        "V10:W10",
+        "I47:M47",
+        "N35:Q35",
+        "O64:Q64",
+        "O61:Q61",
+        "A29:C29",
+        "V39:W39",
+        "E14:H14",
+        "A44:C44",
+        "A31:C31",
+        "P14:Q14",
+        "T57:U57",
+        "T29:U29",
+        "A56:F56",
+        "A50:C50",
+        "T58:U58",
+        "J65:K65",
+        "R27:S27",
+        "V36:W36",
+        "T60:U60",
+        "I48:M48",
+        "R38:S38",
+        "V29:W29",
+        "R40:S40",
+        "H64:I64",
+        "L15:M15",
+        "V31:W31",
+        "O57:Q57",
+        "V60:W60",
+        "V45:W45",
+        "V32:W32",
+        "V26:W26",
+        "A45:C45",
+        "I3:L3",
+        "D33:H33",
+        "V57:W57",
+        "H8:I8",
+        "J8:K8",
+        "D35:H35",
+        "A46:C46",
+        "H10:I10",
+        "J10:K10",
+        "V58:W58",
+        "R28:S28",
+        "V52:W52",
+        "A26:C26",
+        "R30:S30",
+        "D28:H28",
+        "T41:U41",
+        "D30:H30",
+        "T7:U7",
+        "L21:M21",
+        "D29:H29",
+        "B63:C63",
+        "L16:M16",
+        "N16:O16",
+        "V48:W48",
+        "I21:K21",
+        "R59:S59",
+        "A10:G10",
+        "R34:S34",
+        "R25:S25",
+        "A32:C32",
+        "T25:U25",
+        "D49:H49",
+        "R36:S36",
+        "I37:M37",
+        "N50:Q50",
+        "N25:Q25",
+        "T31:U31",
+        "V53:W53",
+        "D25:H25",
+        "V46:W46",
+        "V61:W61",
+        "R64:S64",
+        "I27:M27",
+        "R57:S57",
+        "D31:H31",
+        "H58:I58",
+        "B58:C58",
+        "I25:M25",
+        "H60:I60",
+        "L18:M18",
+        "N18:O18",
+        "B60:C60",
+        "D32:H32",
+        "N17:O17",
+        "P17:Q17",
+        "L65:N65",
+        "H57:I57",
+        "N19:O19",
+        "D59:F59",
+        "T8:U8",
+        "P19:Q19",
+        "N33:Q33",
+        "R62:S62",
+        "I38:M38",
+        "T34:U34",
+        "T28:U28",
+        "M6:S6",
+        "R52:S52",
+        "D50:H50",
+        "R39:S39",
+        "A14:D14",
+        "I40:M40",
+        "T39:U39",
+        "D44:H44",
+        "N28:Q28",
+        "T30:U30",
+        "B59:C59",
+        "D61:F61",
+        "T32:U32",
+        "N30:Q30",
+        "D45:H45",
+        "D62:F62",
+        "O60:Q60",
+        "I19:K19",
+        "D64:F64",
+        "H7:I7",
+        "J7:K7",
+        "J63:K63",
+        "R50:S50",
+        "A48:C48",
+        "I35:M35",
+        "T52:U52",
+        "I30:M30",
+        "N20:O20",
+        "A37:C37",
+        "P20:Q20",
+        "I46:M46",
+        "N34:Q34",
+        "N22:O22",
+        "J60:K60",
+        "N49:Q49",
+        "D52:H52",
+        "N36:Q36",
+        "O62:Q62",
+        "B61:C61",
+        "T50:U50",
+        "T44:U44",
+        "V44:W44",
+        "L59:N59",
+        "V6:W6",
+        "D47:H47",
+        "L61:N61",
+        "B64:C64",
+        "N15:O15",
+        "P15:Q15",
+        "R58:S58",
+        "R33:S33",
+        "J58:K58",
+        "D57:F57",
+        "I34:M34",
+        "N31:Q31",
+        "I22:K22",
+        "R60:S60",
+        "I36:M36",
+        "T53:U53",
+        "C3:F3",
+        "N26:Q26",
+        "A38:C38",
+        "A40:C40",
+        "D60:F60",
+        "A51:C51",
+        "N52:Q52",
+        "I51:M51",
+        "N39:Q39",
+        "T37:U37",
+        "N44:Q44",
+        "V37:W37",
+        "J61:K61",
+        "O63:Q63",
+        "L62:N62",
+        "T38:U38",
+        "V38:W38",
+        "L64:N64",
+        "T63:U63",
+        "R15:V15",
+        "V63:W63",
+        "D58:F58",
+        "N32:Q32",
+        "A28:C28",
+        "T40:U40",
+        "A6:G6",
+        "V27:W27",
+        "I52:M52",
+        "A30:C30",
+        "I39:M39",
+        "L57:N57",
+        "T6:U6",
+        "I16:K16",
+        "R29:S29",
+        "A27:C27",
+        "T45:U45",
+        "I18:K18",
+        "R31:S31",
+        "N45:Q45",
+        "H6:I6",
+        "J6:K6",
+        "T59:U59",
+        "O58:Q58",
+        "V59:W59",
+        "N47:Q47",
+        "V40:W40",
+        "R26:S26",
+        "T26:U26",
+        "V41:W41",
+        "A36:C36",
+        "D26:H26",
+        "L17:M17",
+        "R44:S44",
+        "M8:S8",
+        "L19:M19",
+        "L58:N58",
+        "V34:W34",
+        "V28:W28",
+        "L60:N60",
+        "I17:K17",
+        "L14:M14",
+        "N14:O14",
+        "V30:W30",
+        "R32:S32",
+        "T61:U61",
+        "I33:M33",
+        "D37:H37",
+        "N46:Q46",
+        "N48:Q48",
+        "D38:H38",
+        "V62:W62",
+        "T27:U27",
+        "H63:I63",
+        "R63:S63",
+        "I14:K14",
+        "D27:H27",
+        "I28:M28",
+        "T9:U9",
+        "V9:W9",
+        "R45:S45",
+        "N51:Q51",
+        "L20:M20",
+        "V11:W11",
+        "L22:M22",
+        "V50:W50",
+        "N29:Q29",
+        "A25:C25",
+        "I49:M49",
+        "D46:H46",
+        "D40:H40",
+        "V64:W64",
+        "I20:K20",
+        "B57:C57",
+        "R35:S35",
+        "I15:K15",
+        "I29:M29",
+        "R46:S46",
+        "T46:U46",
+        "R61:S61",
+        "I31:M31",
+        "R48:S48",
+        "B62:C62",
+        "T48:U48",
+        "D34:H34",
+        "A24:W24",
+        "D36:H36",
+        "I26:M26",
+        "A33:C33",
+        "N21:O21",
+        "H59:I59",
+        "P21:Q21",
+        "R14:U14",
+        "R37:S37",
+        "H61:I61",
+        "A35:C35",
+        "D48:H48",
+        "N37:Q37",
+        "P16:Q16",
+        "A39:C39",
+        "D63:F63",
+        "P18:Q18",
+        "V7:W7",
+        "I44:M44",
+        "V25:W25",
+        "D51:H51",
+        "T36:U36"
+      ],
+      "columns": [
+        {
+          "width": 4.75
+        },
+        {
+          "width": 4.75
+        },
+        {
+          "width": 4.75
+        },
+        {
+          "width": 4.75
+        },
+        {
+          "width": 4.75
+        },
+        {
+          "width": 4.75
+        },
+        {
+          "width": 4.75
+        },
+        {
+          "width": 4.75
+        },
+        {
+          "width": 4.75
+        },
+        {
+          "width": 4.75
+        },
+        {
+          "width": 4.75
+        },
+        {
+          "width": 1.75
+        },
+        {
+          "width": 8.63
+        },
+        {
+          "width": 5.63
+        },
+        {
+          "width": 5.63
+        },
+        {
+          "width": 4.75
+        },
+        {
+          "width": 4.75
+        },
+        {
+          "width": 4.75
+        },
+        {
+          "width": 4.75
+        },
+        {
+          "width": 4.75
+        },
+        {
+          "width": 4.75
+        },
+        {
+          "width": 4.75
+        },
+        {
+          "width": 4.75
+        }
+      ],
+      "rows": [
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 9.75
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 26.25
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 24.75
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 30.0
+        },
+        {
+          "hpt": 25.5
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 37.5
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 13.5
+        },
+        {
+          "hpt": 24.75
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        }
+      ],
+      "range": "A1:W65",
+      "page_setup": {
+        "orientation": "portrait",
+        "paperSize": "1"
+      },
+      "label_wrap": {
+        "A5": false,
+        "A6": true,
+        "H6": true,
+        "J6": true,
+        "M6": true,
+        "T6": true,
+        "V6": true,
+        "A13": false,
+        "A14": true,
+        "E14": true,
+        "I14": false,
+        "L14": false,
+        "N14": false,
+        "P14": true,
+        "R14": false,
+        "A22": false,
+        "A24": true,
+        "A25": true,
+        "D25": false,
+        "I25": true,
+        "N25": true,
+        "R25": true,
+        "T25": false,
+        "V25": true,
+        "T41": false,
+        "A43": false,
+        "A44": true,
+        "D44": false,
+        "I44": true,
+        "N44": true,
+        "R44": true,
+        "T44": true,
+        "S53": false,
+        "A55": false,
+        "A56": true,
+        "A57": false,
+        "B57": false,
+        "D57": false,
+        "G57": true,
+        "H57": false,
+        "J57": true,
+        "L57": true,
+        "O57": false,
+        "R57": true,
+        "T57": true,
+        "V57": true,
+        "I65": false,
+        "A1": false,
+        "H3": false,
+        "B3": false
+      }
+    },
+    {
+      "name": "PAGE 3",
+      "labels": {
+        "A5": "Schedule 6 - PERSONAL RESIDENCE (S) AND WHOLLY OWNED REAL ESTATE (attach schedule if needed)",
+        "A6": "LOCATION OR ADDRESS\n DESCRIPTION OF PROPERTY",
+        "H6": "TITLE IN THE NAME OF",
+        "M6": "COST/\nYR ACQUIRED",
+        "O6": "MARKET\nVALUE",
+        "P6": "MORTGAGE\nBALANCE",
+        "Q6": "MORTGAGE PAYABLE TO\nHOW PAYABLE (Amt per month)",
+        "M23": "TOTAL",
+        "A25": "Schedule 7 - PARTIALLY OWNED REAL ESTATE (attach schedule if needed)",
+        "A26": "LOCATION OR ADDRESS\n DESCRIPTION OF PROPERTY",
+        "H26": "TITLE IN THE NAME OF",
+        "M26": "COST AT ACQUISITION",
+        "O26": "MARKET\nVALUE",
+        "P26": "MORTGAGE\nBALANCE",
+        "Q26": "% of\nOwnership / value",
+        "R26": "% of Mortage Balance",
+        "S26": "Lender",
+        "T26": "Description",
+        "M40": "TOTAL",
+        "A43": "Schedule 8 - VESTED INTEREST IN PENSION/RETIREMENT ACCOUNTS",
+        "A44": "ACCOUNT TYPE",
+        "H44": "IN NAME OF",
+        "M44": "INVESTED WITH",
+        "P44": "MARKET\nVALUE",
+        "A52": "Schedule 9 - OTHER LOAN PAYABLES",
+        "A53": "NAME OF LENDER",
+        "E53": "PURPOSE",
+        "G53": "ORIGINAL\nAMOUNT",
+        "I53": "LOAN\nBALANCE",
+        "K53": "REPAYMENT\nTERMS",
+        "M53": "PAYMENT\nAMOUNT",
+        "O53": "COLLATERAL PLEDGED",
+        "Q53": "OTHER COMAKERS\nENDORSERS",
+        "A1": "Personal Financial Statement",
+        "H3": "DATE:",
+        "B3": "NAME:"
+      },
+      "merges": [
+        "M59:N59",
+        "O53:P53",
+        "A22:G22",
+        "A35:G35",
+        "P34:P35",
+        "P21:P22",
+        "A19:G19",
+        "A28:G28",
+        "Q6:S6",
+        "Q15:S15",
+        "M60:N60",
+        "M35:N35",
+        "A9:G9",
+        "A58:D58",
+        "R30:R31",
+        "Q38:Q39",
+        "A39:G39",
+        "M10:N10",
+        "M54:N54",
+        "O54:P54",
+        "A48:G48",
+        "A30:G30",
+        "G57:H57",
+        "H49:L49",
+        "P7:P8",
+        "A11:G11",
+        "R32:R33",
+        "A60:D60",
+        "A45:G45",
+        "K58:L58",
+        "M16:N16",
+        "I58:J58",
+        "H17:L17",
+        "H11:L11",
+        "O55:P55",
+        "O17:O18",
+        "A54:D54",
+        "P32:P33",
+        "M36:N36",
+        "G58:H58",
+        "M18:N18",
+        "M33:N33",
+        "Q56:S56",
+        "H19:L19",
+        "M8:N8",
+        "A37:G37",
+        "M17:N17",
+        "A46:G46",
+        "O19:O20",
+        "K53:L53",
+        "A56:D56",
+        "O60:P60",
+        "H12:L12",
+        "A21:G21",
+        "H48:L48",
+        "O9:O10",
+        "A26:G26",
+        "M19:N19",
+        "E53:F53",
+        "Q58:S58",
+        "G59:H59",
+        "H29:L29",
+        "Q19:S19",
+        "A8:G8",
+        "P9:P10",
+        "H38:L38",
+        "A53:D53",
+        "E55:F55",
+        "Q60:S60",
+        "H44:L44",
+        "I61:J61",
+        "O36:O37",
+        "K55:L55",
+        "H31:L31",
+        "O30:O31",
+        "A10:G10",
+        "P11:P12",
+        "I57:J57",
+        "O32:O33",
+        "Q59:S59",
+        "C3:F3",
+        "H21:L21",
+        "I54:J54",
+        "A34:G34",
+        "A59:D59",
+        "P36:P37",
+        "R36:R37",
+        "A49:G49",
+        "I56:J56",
+        "M13:N13",
+        "K56:L56",
+        "A36:G36",
+        "M7:N7",
+        "M21:N21",
+        "P13:P14",
+        "H7:L7",
+        "H16:L16",
+        "Q13:S13",
+        "M27:N27",
+        "O56:P56",
+        "Q7:S7",
+        "H22:L22",
+        "P15:P16",
+        "O58:P58",
+        "P30:P31",
+        "A12:G12",
+        "I59:J59",
+        "O34:O35",
+        "O57:P57",
+        "M53:N53",
+        "G60:H60",
+        "E58:F58",
+        "I60:J60",
+        "A32:G32",
+        "H30:L30",
+        "A14:G14",
+        "P38:P39",
+        "M34:N34",
+        "R38:R39",
+        "H20:L20",
+        "M55:N55",
+        "A38:G38",
+        "M9:N9",
+        "R34:R35",
+        "M39:N39",
+        "K54:L54",
+        "K60:L60",
+        "M46:O46",
+        "M11:N11",
+        "H6:L6",
+        "P17:P18",
+        "H46:L46",
+        "Q17:S17",
+        "M31:N31",
+        "O21:O22",
+        "M40:N40",
+        "P19:P20",
+        "E59:F59",
+        "M15:N15",
+        "H45:L45",
+        "O59:P59",
+        "Q30:Q31",
+        "M12:N12",
+        "A6:G6",
+        "M37:N37",
+        "H32:L32",
+        "O11:O12",
+        "A16:G16",
+        "H13:L13",
+        "O7:O8",
+        "H47:L47",
+        "M26:N26",
+        "Q21:S21",
+        "M44:O44",
+        "H27:L27",
+        "E57:F57",
+        "E54:F54",
+        "A18:G18",
+        "M29:N29",
+        "G54:H54",
+        "H15:L15",
+        "M38:N38",
+        "M23:N23",
+        "O38:O39",
+        "H18:L18",
+        "Q32:Q33",
+        "H33:L33",
+        "K57:L57",
+        "A57:D57",
+        "Q54:S54",
+        "E56:F56",
+        "H8:L8",
+        "Q55:S55",
+        "A47:G47",
+        "M58:N58",
+        "G56:H56",
+        "H26:L26",
+        "H35:L35",
+        "H10:L10",
+        "A20:G20",
+        "A29:G29",
+        "H34:L34",
+        "H9:L9",
+        "A44:G44",
+        "H39:L39",
+        "M20:N20",
+        "A31:G31",
+        "M45:O45",
+        "Q9:S9",
+        "H36:L36",
+        "G53:H53",
+        "A15:G15",
+        "I53:J53",
+        "E60:F60",
+        "M22:N22",
+        "M47:O47",
+        "K59:L59",
+        "M30:N30",
+        "Q11:S11",
+        "Q34:Q35",
+        "M6:N6",
+        "I55:J55",
+        "Q57:S57",
+        "M28:N28",
+        "H28:L28",
+        "A7:G7",
+        "Q53:S53",
+        "H37:L37",
+        "Q36:Q37",
+        "G55:H55",
+        "M57:N57",
+        "M49:O49",
+        "O13:O14",
+        "A27:G27",
+        "I3:L3",
+        "M32:N32",
+        "M48:O48",
+        "M14:N14",
+        "A55:D55",
+        "H14:L14",
+        "A33:G33",
+        "O15:O16",
+        "M56:N56"
+      ],
+      "columns": [
+        {
+          "width": 4.75
+        },
+        {
+          "width": 4.75
+        },
+        {
+          "width": 4.75
+        },
+        {
+          "width": 4.75
+        },
+        {
+          "width": 4.75
+        },
+        {
+          "width": 4.75
+        },
+        {
+          "width": 4.75
+        },
+        {
+          "width": 4.75
+        },
+        {
+          "width": 4.75
+        },
+        {
+          "width": 4.75
+        },
+        {
+          "width": 4.75
+        },
+        {
+          "width": 4.75
+        },
+        {
+          "width": 4.75
+        },
+        {
+          "width": 4.75
+        },
+        {
+          "width": 9.13
+        },
+        {
+          "width": 10.75
+        },
+        {
+          "width": 11.88
+        },
+        {
+          "width": 13.13
+        },
+        {
+          "width": 21.0
+        },
+        {
+          "width": 21.88
+        }
+      ],
+      "rows": [
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 9.75
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 30.75
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 30.75
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 22.5
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 29.25
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        }
+      ],
+      "range": "A1:T61",
+      "page_setup": {
+        "orientation": "portrait",
+        "paperSize": "1"
+      },
+      "label_wrap": {
+        "A5": false,
+        "A6": true,
+        "H6": false,
+        "M6": true,
+        "O6": true,
+        "P6": true,
+        "Q6": true,
+        "M23": false,
+        "A25": false,
+        "A26": true,
+        "H26": false,
+        "M26": true,
+        "O26": true,
+        "P26": true,
+        "Q26": true,
+        "R26": true,
+        "S26": false,
+        "T26": false,
+        "M40": false,
+        "A43": false,
+        "A44": false,
+        "H44": false,
+        "M44": false,
+        "P44": true,
+        "A52": false,
+        "A53": false,
+        "E53": true,
+        "G53": true,
+        "I53": true,
+        "K53": true,
+        "M53": true,
+        "O53": false,
+        "Q53": true,
+        "A1": false,
+        "H3": false,
+        "B3": false
+      }
+    },
+    {
+      "name": "PAGE 4",
+      "labels": {
+        "A5": "SOURCE OF INCOME",
+        "A7": "FOR YEAR ENDED",
+        "E8": "(Most Recent Yr-Ended)",
+        "A9": "(Attach copies of your 3 most recent Income Tax Returns and K-1's)",
+        "A12": "Salaries - Yours",
+        "A14": "Salaries - Your spouse's, if applicable",
+        "A16": "Bonuses & Commissions",
+        "A18": "Dividends",
+        "A20": "Interest",
+        "A22": "Net Profits from:",
+        "A24": "   Rental Property",
+        "A26": "   Proprietorships",
+        "A28": "   Partnerships",
+        "A30": "   Joint Ventures",
+        "A32": "Capital Gains",
+        "A35": "Other Income: (Alimony, child support or separate maintenance",
+        "A36": "income, need not be revealed if you do not wish to have it considered as a basis for repaying this debt)",
+        "A44": "TOTAL INCOME",
+        "M5": "CONTINGENT LIABILITIES",
+        "M6": " Are you indirectly liable for obligations of others as guarantor, co-signer, or endorser",
+        "M7": " on loans, leases, letters of credit, or surety bonds?",
+        "M8": "  If yes, list and describe.  If the obligation is for a business or if you need",
+        "M9": "  additional space, list and describe on an attachment.",
+        "M10": "   Name of Borrower",
+        "Q10": "See Page 3, Schedule 7",
+        "M11": "   Total Amount Owed",
+        "M12": "   Lender:",
+        "M13": "   Description",
+        "M15": "   Name of Borrower",
+        "M16": "   Total Amount Owed",
+        "M17": "   Lender:",
+        "M18": "   Description",
+        "M20": "  Total on loans, leases, letters of credit\\",
+        "M21": "PERSONAL INFORMATION",
+        "M22": "  Number of Dependants",
+        "M23": "  Are you obligated to pay alimony, child support, or separate maintenance payments?",
+        "M24": "  If so, provide details:",
+        "M28": "  Are you a defendant in any suits or legal actions?",
+        "M29": "  If so, describe:",
+        "M33": "  Have you ever declared bankruptcy or had any judgments recorded against you?",
+        "M34": "  If so, explain circumstances.  (Please include dates, location, amounts)",
+        "M39": "  Do you have a will?",
+        "M40": "  If so, who is the executor?",
+        "M42": "  Do you have disability insurance?",
+        "M43": "  If so, what is the monthly amounts?",
+        "M44": "  What years are covered?",
+        "A46": "REPRESENTATIONS AND WARRANTIES",
+        "A47": "   The information contained in this statement is provided to induce Citibank to extend or to continue the extension of credit to the undersigned or to others upon the",
+        "A48": "   guaranty of the undersigned.  The undersigned acknowledge and understand that Citibank is relying on the information provided herein in deciding to grant or continue",
+        "A49": "   credit or to accept a guaranty thereof.  Each of the undersigned represents, warrants, and certifies that the information provided herein is true, correct, and complete.",
+        "A50": "   Each of the undersigned agrees to notify Citibank immediately and in writing of any change in name, address, or employment and of any material adverse change",
+        "A51": "   (1) in any of the information contained in this statement or (2) in the financial condition of any of the undersigned or (3) in the ability of any of the undersigned to",
+        "A52": "   perform its obligations to CitiBank.  In the absence of such notice or a new full written statement, this should be considered a continuing statement and substantially correct.",
+        "A53": "   If the undersigned fail to notify EagleBank as required above, or if any information herein should prove to be inaccurate or incomplete in any material respect, CitiBank may",
+        "A54": "   declare the indebtedness of the undersigned or the indebtedness guaranteed by the undersigned, as the case may be, immediately due and payable.  CitiBank is authorized to make",
+        "A55": "   all inquires it deems necessary to verify the accuracy of the information contained herein and to determine the creditworthiness of the undersigned.  The undersigned authorize any",
+        "A56": "   person or consumer reporting agency to give CitiBank any information they may have on the undersigned.  Each of the undersigned authorizes CitiBank to answer questions",
+        "A57": "   about CitiBank credit experience with the undersigned.  As long as any obligation or guaranty of the undersigned to CitiBank is outstanding, the undersigned shall supply annually",
+        "A58": "   an updated financial statement.  This personal financial statement and any other financial or other information that the undersigned give CitiBank shall be CitiBank's property.",
+        "A60": "THE UNDERSIGNED HAVE READ AND FULLY UNDERSTAND THE FOREGOING REPRESENTATIONS AND WARRANTIES",
+        "A62": "________________________",
+        "M62": "_________________________________________",
+        "A63": "DATE",
+        "M63": "YOUR SIGNATURE",
+        "M66": "I intend to apply for joint Credit. ",
+        "A69": "________________________",
+        "M69": "_________________________________________",
+        "A70": "DATE",
+        "M70": "YOUR SIGNATURE",
+        "A72": "This statement received by: ____________________________",
+        "A74": "Date ________________   Location ________________________",
+        "A1": "Personal Financial Statement",
+        "H3": "DATE:",
+        "B3": "NAME:"
+      },
+      "merges": [
+        "I23:K24",
+        "I19:K20",
+        "I35:K36",
+        "I31:K32",
+        "A36:H36",
+        "E8:I8",
+        "M5:W5",
+        "A60:W60",
+        "I15:K16",
+        "C3:F3",
+        "I11:K12",
+        "I27:K28",
+        "A46:W46",
+        "I41:K42",
+        "Q11:S11",
+        "M21:W21",
+        "I25:K26",
+        "A7:D7",
+        "Q16:S16",
+        "A5:K5",
+        "I21:K22",
+        "I17:K18",
+        "I37:K38",
+        "I33:K34",
+        "R43:S43",
+        "I3:L3",
+        "I43:K44",
+        "U20:V20",
+        "I39:K40",
+        "F7:H7",
+        "I13:K14",
+        "A9:K9",
+        "I29:K30"
+      ],
+      "columns": [
+        {
+          "width": 4.75
+        },
+        {
+          "width": 4.75
+        },
+        {
+          "width": 4.75
+        },
+        {
+          "width": 4.75
+        },
+        {
+          "width": 4.75
+        },
+        {
+          "width": 4.75
+        },
+        {
+          "width": 4.75
+        },
+        {
+          "width": 4.75
+        },
+        {
+          "width": 4.75
+        },
+        {
+          "width": 4.75
+        },
+        {
+          "width": 3.0
+        },
+        {
+          "width": 2.13
+        },
+        {
+          "width": 4.75
+        },
+        {
+          "width": 4.75
+        },
+        {
+          "width": 4.75
+        },
+        {
+          "width": 4.75
+        },
+        {
+          "width": 4.75
+        },
+        {
+          "width": 4.75
+        },
+        {
+          "width": 8.75
+        },
+        {
+          "width": 4.75
+        },
+        {
+          "width": 4.75
+        },
+        {
+          "width": 4.75
+        },
+        {
+          "width": 4.75
+        }
+      ],
+      "rows": [
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 9.75
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 16.5
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 17.25
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        },
+        {
+          "hpt": 12.0
+        }
+      ],
+      "range": "A1:W74",
+      "page_setup": {
+        "orientation": "landscape",
+        "paperSize": "1"
+      },
+      "label_wrap": {
+        "A5": false,
+        "A7": false,
+        "E8": false,
+        "A9": false,
+        "A12": false,
+        "A14": false,
+        "A16": false,
+        "A18": false,
+        "A20": false,
+        "A22": false,
+        "A24": false,
+        "A26": false,
+        "A28": false,
+        "A30": false,
+        "A32": false,
+        "A35": false,
+        "A36": true,
+        "A44": false,
+        "M5": false,
+        "M6": false,
+        "M7": false,
+        "M8": false,
+        "M9": false,
+        "M10": false,
+        "Q10": false,
+        "M11": false,
+        "M12": false,
+        "M13": false,
+        "M15": false,
+        "M16": false,
+        "M17": false,
+        "M18": false,
+        "M20": false,
+        "M21": false,
+        "M22": false,
+        "M23": false,
+        "M24": false,
+        "M28": false,
+        "M29": false,
+        "M33": false,
+        "M34": false,
+        "M39": false,
+        "M40": false,
+        "M42": false,
+        "M43": false,
+        "M44": false,
+        "A46": false,
+        "A47": false,
+        "A48": false,
+        "A49": false,
+        "A50": false,
+        "A51": false,
+        "A52": false,
+        "A53": false,
+        "A54": false,
+        "A55": false,
+        "A56": false,
+        "A57": false,
+        "A58": false,
+        "A60": false,
+        "A62": false,
+        "M62": false,
+        "A63": false,
+        "M63": false,
+        "M66": false,
+        "A69": false,
+        "M69": false,
+        "A70": false,
+        "M70": false,
+        "A72": false,
+        "A74": false,
+        "A1": false,
+        "H3": false,
+        "B3": false
+      }
+    }
+  ],
+  "fields": {
+    "PAGE 1!G46": {
+      "kind": "amount",
+      "section": "Assets",
+      "label": "Deposits in Banks & Other Financial Inst  (Sch 1 pg 2)"
+    },
+    "PAGE 1!G47": {
+      "kind": "amount",
+      "section": "Assets",
+      "label": "Cash Value of Life Insurance (Sch 2 pg 2)"
+    },
+    "PAGE 1!G48": {
+      "kind": "amount",
+      "section": "Assets",
+      "label": "Notes and Accounts Receivable"
+    },
+    "PAGE 1!G49": {
+      "kind": "amount",
+      "section": "Assets",
+      "label": "Marketable Stocks & Bonds (Sch 3 pg 2)"
+    },
+    "PAGE 1!G50": {
+      "kind": "amount",
+      "section": "Assets",
+      "label": "Stocks in Closely Held Corporations (Sch 4 pg 2)"
+    },
+    "PAGE 1!G52": {
+      "kind": "amount",
+      "section": "Assets",
+      "label": "Assets of Proprietorships"
+    },
+    "PAGE 1!G53": {
+      "kind": "amount",
+      "section": "Assets",
+      "label": "Assets of Partnerships & Joint Ventures"
+    },
+    "PAGE 1!G54": {
+      "kind": "amount",
+      "section": "Assets",
+      "label": "Vehicles, Boats, Machinery, & Equipment (Sch 5 pg 2)"
+    },
+    "PAGE 1!G55": {
+      "kind": "amount",
+      "section": "Assets",
+      "label": "Wholly Owned Real Estate (Sch 6 pg 2)"
+    },
+    "PAGE 1!G56": {
+      "kind": "amount",
+      "section": "Assets",
+      "label": "Partially Owned Real Estate (Sch 7 pg 3)"
+    },
+    "PAGE 1!G57": {
+      "kind": "amount",
+      "section": "Assets",
+      "label": "Vested Interest in Pension/Retirement Accounts (Sch 8 pg 3)"
+    },
+    "PAGE 1!G58": {
+      "kind": "amount",
+      "section": "Assets",
+      "label": "Personal Property (furniture, etc.)"
+    },
+    "PAGE 1!G59": {
+      "kind": "amount",
+      "section": "Assets",
+      "label": "Other Assets: (list)"
+    },
+    "PAGE 1!G60": {
+      "kind": "amount",
+      "section": "Assets",
+      "label": "G60"
+    },
+    "PAGE 1!G61": {
+      "kind": "amount",
+      "section": "Assets",
+      "label": "G61"
+    },
+    "PAGE 1!G62": {
+      "kind": "amount",
+      "section": "Assets",
+      "label": "TOTAL ASSETS"
+    },
+    "PAGE 1!O46": {
+      "kind": "amount",
+      "section": "Liabilities and Net Worth",
+      "label": "Other Loans Payable (Sch 9 pg 3)"
+    },
+    "PAGE 1!O47": {
+      "kind": "amount",
+      "section": "Liabilities and Net Worth",
+      "label": "Loans on Life Insurance (Sch 2 pg 3) "
+    },
+    "PAGE 1!O48": {
+      "kind": "amount",
+      "section": "Liabilities and Net Worth",
+      "label": "Income Taxes Due"
+    },
+    "PAGE 1!O49": {
+      "kind": "amount",
+      "section": "Liabilities and Net Worth",
+      "label": "Credit Cards or Accounts Payable"
+    },
+    "PAGE 1!O50": {
+      "kind": "amount",
+      "section": "Liabilities and Net Worth",
+      "label": "Liabilities of Proprietorships"
+    },
+    "PAGE 1!O52": {
+      "kind": "amount",
+      "section": "Liabilities and Net Worth",
+      "label": "Liabilities of Partnerships/Joint Ventures"
+    },
+    "PAGE 1!O53": {
+      "kind": "amount",
+      "section": "Liabilities and Net Worth",
+      "label": "Loans on Vehcl, Boats, Mach, & Equip (Sch 5 pg 2)"
+    },
+    "PAGE 1!O54": {
+      "kind": "amount",
+      "section": "Liabilities and Net Worth",
+      "label": "Loans on Wholly Owned Real Estate (Sch 6 pg 3)"
+    },
+    "PAGE 1!O55": {
+      "kind": "amount",
+      "section": "Liabilities and Net Worth",
+      "label": "Loans on Partially Owned Real Estate (Sch 7 pg 3)"
+    },
+    "PAGE 1!O56": {
+      "kind": "amount",
+      "section": "Liabilities and Net Worth",
+      "label": "O56"
+    },
+    "PAGE 1!O57": {
+      "kind": "amount",
+      "section": "Liabilities and Net Worth",
+      "label": "O57"
+    },
+    "PAGE 1!O58": {
+      "kind": "amount",
+      "section": "Liabilities and Net Worth",
+      "label": "Total Liabilities"
+    },
+    "PAGE 1!O60": {
+      "kind": "amount",
+      "section": "Liabilities and Net Worth",
+      "label": "Net Worth"
+    },
+    "PAGE 1!O62": {
+      "kind": "amount",
+      "section": "Liabilities and Net Worth",
+      "label": "TOTAL LIABILITIES & NET WORTH"
+    },
+    "PAGE 2!H7": {
+      "kind": "amount",
+      "section": "Schedule 1 - DEPOSIT ACCOUNTS",
+      "label": "DEMAND DEPOSITS (row 7)"
+    },
+    "PAGE 2!J7": {
+      "kind": "amount",
+      "section": "Schedule 1 - DEPOSIT ACCOUNTS",
+      "label": "TIME DEPOSITS (row 7)"
+    },
+    "PAGE 2!T7": {
+      "kind": "amount",
+      "section": "Schedule 1 - DEPOSIT ACCOUNTS",
+      "label": "DEMAND DEPOSITS (row 7)"
+    },
+    "PAGE 2!V7": {
+      "kind": "amount",
+      "section": "Schedule 1 - DEPOSIT ACCOUNTS",
+      "label": "TIME DEPOSITS (row 7)"
+    },
+    "PAGE 2!H8": {
+      "kind": "amount",
+      "section": "Schedule 1 - DEPOSIT ACCOUNTS",
+      "label": "DEMAND DEPOSITS (row 8)"
+    },
+    "PAGE 2!J8": {
+      "kind": "amount",
+      "section": "Schedule 1 - DEPOSIT ACCOUNTS",
+      "label": "TIME DEPOSITS (row 8)"
+    },
+    "PAGE 2!T8": {
+      "kind": "amount",
+      "section": "Schedule 1 - DEPOSIT ACCOUNTS",
+      "label": "DEMAND DEPOSITS (row 8)"
+    },
+    "PAGE 2!V8": {
+      "kind": "amount",
+      "section": "Schedule 1 - DEPOSIT ACCOUNTS",
+      "label": "TIME DEPOSITS (row 8)"
+    },
+    "PAGE 2!H9": {
+      "kind": "amount",
+      "section": "Schedule 1 - DEPOSIT ACCOUNTS",
+      "label": "DEMAND DEPOSITS (row 9)"
+    },
+    "PAGE 2!J9": {
+      "kind": "amount",
+      "section": "Schedule 1 - DEPOSIT ACCOUNTS",
+      "label": "TIME DEPOSITS (row 9)"
+    },
+    "PAGE 2!T9": {
+      "kind": "amount",
+      "section": "Schedule 1 - DEPOSIT ACCOUNTS",
+      "label": "DEMAND DEPOSITS (row 9)"
+    },
+    "PAGE 2!V9": {
+      "kind": "amount",
+      "section": "Schedule 1 - DEPOSIT ACCOUNTS",
+      "label": "TIME DEPOSITS (row 9)"
+    },
+    "PAGE 2!H10": {
+      "kind": "amount",
+      "section": "Schedule 1 - DEPOSIT ACCOUNTS",
+      "label": "DEMAND DEPOSITS (row 10)"
+    },
+    "PAGE 2!J10": {
+      "kind": "amount",
+      "section": "Schedule 1 - DEPOSIT ACCOUNTS",
+      "label": "TIME DEPOSITS (row 10)"
+    },
+    "PAGE 2!T10": {
+      "kind": "amount",
+      "section": "Schedule 1 - DEPOSIT ACCOUNTS",
+      "label": "DEMAND DEPOSITS (row 10)"
+    },
+    "PAGE 2!V10": {
+      "kind": "amount",
+      "section": "Schedule 1 - DEPOSIT ACCOUNTS",
+      "label": "TIME DEPOSITS (row 10)"
+    },
+    "PAGE 2!I15": {
+      "kind": "amount",
+      "section": "Schedule 2 - LIFE INSURANCE",
+      "label": "FACE AMOUNT (row 15)"
+    },
+    "PAGE 2!L15": {
+      "kind": "amount",
+      "section": "Schedule 2 - LIFE INSURANCE",
+      "label": "CASH VALUE (row 15)"
+    },
+    "PAGE 2!N15": {
+      "kind": "amount",
+      "section": "Schedule 2 - LIFE INSURANCE",
+      "label": "POLICY LOANS (row 15)"
+    },
+    "PAGE 2!I16": {
+      "kind": "amount",
+      "section": "Schedule 2 - LIFE INSURANCE",
+      "label": "FACE AMOUNT (row 16)"
+    },
+    "PAGE 2!L16": {
+      "kind": "amount",
+      "section": "Schedule 2 - LIFE INSURANCE",
+      "label": "CASH VALUE (row 16)"
+    },
+    "PAGE 2!N16": {
+      "kind": "amount",
+      "section": "Schedule 2 - LIFE INSURANCE",
+      "label": "POLICY LOANS (row 16)"
+    },
+    "PAGE 2!I17": {
+      "kind": "amount",
+      "section": "Schedule 2 - LIFE INSURANCE",
+      "label": "FACE AMOUNT (row 17)"
+    },
+    "PAGE 2!L17": {
+      "kind": "amount",
+      "section": "Schedule 2 - LIFE INSURANCE",
+      "label": "CASH VALUE (row 17)"
+    },
+    "PAGE 2!N17": {
+      "kind": "amount",
+      "section": "Schedule 2 - LIFE INSURANCE",
+      "label": "POLICY LOANS (row 17)"
+    },
+    "PAGE 2!I18": {
+      "kind": "amount",
+      "section": "Schedule 2 - LIFE INSURANCE",
+      "label": "FACE AMOUNT (row 18)"
+    },
+    "PAGE 2!L18": {
+      "kind": "amount",
+      "section": "Schedule 2 - LIFE INSURANCE",
+      "label": "CASH VALUE (row 18)"
+    },
+    "PAGE 2!N18": {
+      "kind": "amount",
+      "section": "Schedule 2 - LIFE INSURANCE",
+      "label": "POLICY LOANS (row 18)"
+    },
+    "PAGE 2!I19": {
+      "kind": "amount",
+      "section": "Schedule 2 - LIFE INSURANCE",
+      "label": "FACE AMOUNT (row 19)"
+    },
+    "PAGE 2!L19": {
+      "kind": "amount",
+      "section": "Schedule 2 - LIFE INSURANCE",
+      "label": "CASH VALUE (row 19)"
+    },
+    "PAGE 2!N19": {
+      "kind": "amount",
+      "section": "Schedule 2 - LIFE INSURANCE",
+      "label": "POLICY LOANS (row 19)"
+    },
+    "PAGE 2!I20": {
+      "kind": "amount",
+      "section": "Schedule 2 - LIFE INSURANCE",
+      "label": "FACE AMOUNT (row 20)"
+    },
+    "PAGE 2!L20": {
+      "kind": "amount",
+      "section": "Schedule 2 - LIFE INSURANCE",
+      "label": "CASH VALUE (row 20)"
+    },
+    "PAGE 2!N20": {
+      "kind": "amount",
+      "section": "Schedule 2 - LIFE INSURANCE",
+      "label": "POLICY LOANS (row 20)"
+    },
+    "PAGE 2!I21": {
+      "kind": "amount",
+      "section": "Schedule 2 - LIFE INSURANCE",
+      "label": "FACE AMOUNT (row 21)"
+    },
+    "PAGE 2!L21": {
+      "kind": "amount",
+      "section": "Schedule 2 - LIFE INSURANCE",
+      "label": "CASH VALUE (row 21)"
+    },
+    "PAGE 2!N21": {
+      "kind": "amount",
+      "section": "Schedule 2 - LIFE INSURANCE",
+      "label": "POLICY LOANS (row 21)"
+    },
+    "PAGE 2!T26": {
+      "kind": "amount",
+      "section": "Schedule 3 - MARKETABLE STOCKS/BONDS",
+      "label": "COST (row 26)"
+    },
+    "PAGE 2!V26": {
+      "kind": "amount",
+      "section": "Schedule 3 - MARKETABLE STOCKS/BONDS",
+      "label": "MARKET VALUE (row 26)"
+    },
+    "PAGE 2!T27": {
+      "kind": "amount",
+      "section": "Schedule 3 - MARKETABLE STOCKS/BONDS",
+      "label": "COST (row 27)"
+    },
+    "PAGE 2!V27": {
+      "kind": "amount",
+      "section": "Schedule 3 - MARKETABLE STOCKS/BONDS",
+      "label": "MARKET VALUE (row 27)"
+    },
+    "PAGE 2!T28": {
+      "kind": "amount",
+      "section": "Schedule 3 - MARKETABLE STOCKS/BONDS",
+      "label": "COST (row 28)"
+    },
+    "PAGE 2!V28": {
+      "kind": "amount",
+      "section": "Schedule 3 - MARKETABLE STOCKS/BONDS",
+      "label": "MARKET VALUE (row 28)"
+    },
+    "PAGE 2!T29": {
+      "kind": "amount",
+      "section": "Schedule 3 - MARKETABLE STOCKS/BONDS",
+      "label": "COST (row 29)"
+    },
+    "PAGE 2!V29": {
+      "kind": "amount",
+      "section": "Schedule 3 - MARKETABLE STOCKS/BONDS",
+      "label": "MARKET VALUE (row 29)"
+    },
+    "PAGE 2!T30": {
+      "kind": "amount",
+      "section": "Schedule 3 - MARKETABLE STOCKS/BONDS",
+      "label": "COST (row 30)"
+    },
+    "PAGE 2!V30": {
+      "kind": "amount",
+      "section": "Schedule 3 - MARKETABLE STOCKS/BONDS",
+      "label": "MARKET VALUE (row 30)"
+    },
+    "PAGE 2!T31": {
+      "kind": "amount",
+      "section": "Schedule 3 - MARKETABLE STOCKS/BONDS",
+      "label": "COST (row 31)"
+    },
+    "PAGE 2!V31": {
+      "kind": "amount",
+      "section": "Schedule 3 - MARKETABLE STOCKS/BONDS",
+      "label": "MARKET VALUE (row 31)"
+    },
+    "PAGE 2!T32": {
+      "kind": "amount",
+      "section": "Schedule 3 - MARKETABLE STOCKS/BONDS",
+      "label": "COST (row 32)"
+    },
+    "PAGE 2!V32": {
+      "kind": "amount",
+      "section": "Schedule 3 - MARKETABLE STOCKS/BONDS",
+      "label": "MARKET VALUE (row 32)"
+    },
+    "PAGE 2!T33": {
+      "kind": "amount",
+      "section": "Schedule 3 - MARKETABLE STOCKS/BONDS",
+      "label": "COST (row 33)"
+    },
+    "PAGE 2!V33": {
+      "kind": "amount",
+      "section": "Schedule 3 - MARKETABLE STOCKS/BONDS",
+      "label": "MARKET VALUE (row 33)"
+    },
+    "PAGE 2!T34": {
+      "kind": "amount",
+      "section": "Schedule 3 - MARKETABLE STOCKS/BONDS",
+      "label": "COST (row 34)"
+    },
+    "PAGE 2!V34": {
+      "kind": "amount",
+      "section": "Schedule 3 - MARKETABLE STOCKS/BONDS",
+      "label": "MARKET VALUE (row 34)"
+    },
+    "PAGE 2!T35": {
+      "kind": "amount",
+      "section": "Schedule 3 - MARKETABLE STOCKS/BONDS",
+      "label": "COST (row 35)"
+    },
+    "PAGE 2!V35": {
+      "kind": "amount",
+      "section": "Schedule 3 - MARKETABLE STOCKS/BONDS",
+      "label": "MARKET VALUE (row 35)"
+    },
+    "PAGE 2!T36": {
+      "kind": "amount",
+      "section": "Schedule 3 - MARKETABLE STOCKS/BONDS",
+      "label": "COST (row 36)"
+    },
+    "PAGE 2!V36": {
+      "kind": "amount",
+      "section": "Schedule 3 - MARKETABLE STOCKS/BONDS",
+      "label": "MARKET VALUE (row 36)"
+    },
+    "PAGE 2!T37": {
+      "kind": "amount",
+      "section": "Schedule 3 - MARKETABLE STOCKS/BONDS",
+      "label": "COST (row 37)"
+    },
+    "PAGE 2!V37": {
+      "kind": "amount",
+      "section": "Schedule 3 - MARKETABLE STOCKS/BONDS",
+      "label": "MARKET VALUE (row 37)"
+    },
+    "PAGE 2!T38": {
+      "kind": "amount",
+      "section": "Schedule 3 - MARKETABLE STOCKS/BONDS",
+      "label": "COST (row 38)"
+    },
+    "PAGE 2!V38": {
+      "kind": "amount",
+      "section": "Schedule 3 - MARKETABLE STOCKS/BONDS",
+      "label": "MARKET VALUE (row 38)"
+    },
+    "PAGE 2!T39": {
+      "kind": "amount",
+      "section": "Schedule 3 - MARKETABLE STOCKS/BONDS",
+      "label": "COST (row 39)"
+    },
+    "PAGE 2!V39": {
+      "kind": "amount",
+      "section": "Schedule 3 - MARKETABLE STOCKS/BONDS",
+      "label": "MARKET VALUE (row 39)"
+    },
+    "PAGE 2!T40": {
+      "kind": "amount",
+      "section": "Schedule 3 - MARKETABLE STOCKS/BONDS",
+      "label": "COST (row 40)"
+    },
+    "PAGE 2!V40": {
+      "kind": "amount",
+      "section": "Schedule 3 - MARKETABLE STOCKS/BONDS",
+      "label": "MARKET VALUE (row 40)"
+    },
+    "PAGE 2!N45": {
+      "kind": "amount",
+      "section": "Schedule 4 - STOCK IN CLOSELY HELD CORPORATIONS",
+      "label": "STOCKHOLDER'S EQUITY (row 45)"
+    },
+    "PAGE 2!T45": {
+      "kind": "amount",
+      "section": "Schedule 4 - STOCK IN CLOSELY HELD CORPORATIONS",
+      "label": "VALUE OF SHARES (row 45)"
+    },
+    "PAGE 2!N46": {
+      "kind": "amount",
+      "section": "Schedule 4 - STOCK IN CLOSELY HELD CORPORATIONS",
+      "label": "STOCKHOLDER'S EQUITY (row 46)"
+    },
+    "PAGE 2!T46": {
+      "kind": "amount",
+      "section": "Schedule 4 - STOCK IN CLOSELY HELD CORPORATIONS",
+      "label": "VALUE OF SHARES (row 46)"
+    },
+    "PAGE 2!N47": {
+      "kind": "amount",
+      "section": "Schedule 4 - STOCK IN CLOSELY HELD CORPORATIONS",
+      "label": "STOCKHOLDER'S EQUITY (row 47)"
+    },
+    "PAGE 2!T47": {
+      "kind": "amount",
+      "section": "Schedule 4 - STOCK IN CLOSELY HELD CORPORATIONS",
+      "label": "VALUE OF SHARES (row 47)"
+    },
+    "PAGE 2!N48": {
+      "kind": "amount",
+      "section": "Schedule 4 - STOCK IN CLOSELY HELD CORPORATIONS",
+      "label": "STOCKHOLDER'S EQUITY (row 48)"
+    },
+    "PAGE 2!T48": {
+      "kind": "amount",
+      "section": "Schedule 4 - STOCK IN CLOSELY HELD CORPORATIONS",
+      "label": "VALUE OF SHARES (row 48)"
+    },
+    "PAGE 2!N49": {
+      "kind": "amount",
+      "section": "Schedule 4 - STOCK IN CLOSELY HELD CORPORATIONS",
+      "label": "STOCKHOLDER'S EQUITY (row 49)"
+    },
+    "PAGE 2!T49": {
+      "kind": "amount",
+      "section": "Schedule 4 - STOCK IN CLOSELY HELD CORPORATIONS",
+      "label": "VALUE OF SHARES (row 49)"
+    },
+    "PAGE 2!N50": {
+      "kind": "amount",
+      "section": "Schedule 4 - STOCK IN CLOSELY HELD CORPORATIONS",
+      "label": "STOCKHOLDER'S EQUITY (row 50)"
+    },
+    "PAGE 2!T50": {
+      "kind": "amount",
+      "section": "Schedule 4 - STOCK IN CLOSELY HELD CORPORATIONS",
+      "label": "VALUE OF SHARES (row 50)"
+    },
+    "PAGE 2!N51": {
+      "kind": "amount",
+      "section": "Schedule 4 - STOCK IN CLOSELY HELD CORPORATIONS",
+      "label": "STOCKHOLDER'S EQUITY (row 51)"
+    },
+    "PAGE 2!T51": {
+      "kind": "amount",
+      "section": "Schedule 4 - STOCK IN CLOSELY HELD CORPORATIONS",
+      "label": "VALUE OF SHARES (row 51)"
+    },
+    "PAGE 2!N52": {
+      "kind": "amount",
+      "section": "Schedule 4 - STOCK IN CLOSELY HELD CORPORATIONS",
+      "label": "STOCKHOLDER'S EQUITY (row 52)"
+    },
+    "PAGE 2!T52": {
+      "kind": "amount",
+      "section": "Schedule 4 - STOCK IN CLOSELY HELD CORPORATIONS",
+      "label": "VALUE OF SHARES (row 52)"
+    },
+    "PAGE 2!H58": {
+      "kind": "amount",
+      "section": "Schedule 5 - VEHICLES, BOATS, MACHINERY, AND EQUIPMENT",
+      "label": "COST (row 58)"
+    },
+    "PAGE 2!J58": {
+      "kind": "amount",
+      "section": "Schedule 5 - VEHICLES, BOATS, MACHINERY, AND EQUIPMENT",
+      "label": "MARKET VALUE (row 58)"
+    },
+    "PAGE 2!L58": {
+      "kind": "amount",
+      "section": "Schedule 5 - VEHICLES, BOATS, MACHINERY, AND EQUIPMENT",
+      "label": "LOAN BALANCE, IF ANY (row 58)"
+    },
+    "PAGE 2!R58": {
+      "kind": "amount",
+      "section": "Schedule 5 - VEHICLES, BOATS, MACHINERY, AND EQUIPMENT",
+      "label": "PAYMENT AMOUNT (row 58)"
+    },
+    "PAGE 2!H59": {
+      "kind": "amount",
+      "section": "Schedule 5 - VEHICLES, BOATS, MACHINERY, AND EQUIPMENT",
+      "label": "COST (row 59)"
+    },
+    "PAGE 2!J59": {
+      "kind": "amount",
+      "section": "Schedule 5 - VEHICLES, BOATS, MACHINERY, AND EQUIPMENT",
+      "label": "MARKET VALUE (row 59)"
+    },
+    "PAGE 2!L59": {
+      "kind": "amount",
+      "section": "Schedule 5 - VEHICLES, BOATS, MACHINERY, AND EQUIPMENT",
+      "label": "LOAN BALANCE, IF ANY (row 59)"
+    },
+    "PAGE 2!R59": {
+      "kind": "amount",
+      "section": "Schedule 5 - VEHICLES, BOATS, MACHINERY, AND EQUIPMENT",
+      "label": "PAYMENT AMOUNT (row 59)"
+    },
+    "PAGE 2!H60": {
+      "kind": "amount",
+      "section": "Schedule 5 - VEHICLES, BOATS, MACHINERY, AND EQUIPMENT",
+      "label": "COST (row 60)"
+    },
+    "PAGE 2!J60": {
+      "kind": "amount",
+      "section": "Schedule 5 - VEHICLES, BOATS, MACHINERY, AND EQUIPMENT",
+      "label": "MARKET VALUE (row 60)"
+    },
+    "PAGE 2!L60": {
+      "kind": "amount",
+      "section": "Schedule 5 - VEHICLES, BOATS, MACHINERY, AND EQUIPMENT",
+      "label": "LOAN BALANCE, IF ANY (row 60)"
+    },
+    "PAGE 2!R60": {
+      "kind": "amount",
+      "section": "Schedule 5 - VEHICLES, BOATS, MACHINERY, AND EQUIPMENT",
+      "label": "PAYMENT AMOUNT (row 60)"
+    },
+    "PAGE 2!H61": {
+      "kind": "amount",
+      "section": "Schedule 5 - VEHICLES, BOATS, MACHINERY, AND EQUIPMENT",
+      "label": "COST (row 61)"
+    },
+    "PAGE 2!J61": {
+      "kind": "amount",
+      "section": "Schedule 5 - VEHICLES, BOATS, MACHINERY, AND EQUIPMENT",
+      "label": "MARKET VALUE (row 61)"
+    },
+    "PAGE 2!L61": {
+      "kind": "amount",
+      "section": "Schedule 5 - VEHICLES, BOATS, MACHINERY, AND EQUIPMENT",
+      "label": "LOAN BALANCE, IF ANY (row 61)"
+    },
+    "PAGE 2!R61": {
+      "kind": "amount",
+      "section": "Schedule 5 - VEHICLES, BOATS, MACHINERY, AND EQUIPMENT",
+      "label": "PAYMENT AMOUNT (row 61)"
+    },
+    "PAGE 2!H62": {
+      "kind": "amount",
+      "section": "Schedule 5 - VEHICLES, BOATS, MACHINERY, AND EQUIPMENT",
+      "label": "COST (row 62)"
+    },
+    "PAGE 2!J62": {
+      "kind": "amount",
+      "section": "Schedule 5 - VEHICLES, BOATS, MACHINERY, AND EQUIPMENT",
+      "label": "MARKET VALUE (row 62)"
+    },
+    "PAGE 2!L62": {
+      "kind": "amount",
+      "section": "Schedule 5 - VEHICLES, BOATS, MACHINERY, AND EQUIPMENT",
+      "label": "LOAN BALANCE, IF ANY (row 62)"
+    },
+    "PAGE 2!R62": {
+      "kind": "amount",
+      "section": "Schedule 5 - VEHICLES, BOATS, MACHINERY, AND EQUIPMENT",
+      "label": "PAYMENT AMOUNT (row 62)"
+    },
+    "PAGE 2!H63": {
+      "kind": "amount",
+      "section": "Schedule 5 - VEHICLES, BOATS, MACHINERY, AND EQUIPMENT",
+      "label": "COST (row 63)"
+    },
+    "PAGE 2!J63": {
+      "kind": "amount",
+      "section": "Schedule 5 - VEHICLES, BOATS, MACHINERY, AND EQUIPMENT",
+      "label": "MARKET VALUE (row 63)"
+    },
+    "PAGE 2!L63": {
+      "kind": "amount",
+      "section": "Schedule 5 - VEHICLES, BOATS, MACHINERY, AND EQUIPMENT",
+      "label": "LOAN BALANCE, IF ANY (row 63)"
+    },
+    "PAGE 2!R63": {
+      "kind": "amount",
+      "section": "Schedule 5 - VEHICLES, BOATS, MACHINERY, AND EQUIPMENT",
+      "label": "PAYMENT AMOUNT (row 63)"
+    },
+    "PAGE 2!H64": {
+      "kind": "amount",
+      "section": "Schedule 5 - VEHICLES, BOATS, MACHINERY, AND EQUIPMENT",
+      "label": "COST (row 64)"
+    },
+    "PAGE 2!J64": {
+      "kind": "amount",
+      "section": "Schedule 5 - VEHICLES, BOATS, MACHINERY, AND EQUIPMENT",
+      "label": "MARKET VALUE (row 64)"
+    },
+    "PAGE 2!L64": {
+      "kind": "amount",
+      "section": "Schedule 5 - VEHICLES, BOATS, MACHINERY, AND EQUIPMENT",
+      "label": "LOAN BALANCE, IF ANY (row 64)"
+    },
+    "PAGE 2!R64": {
+      "kind": "amount",
+      "section": "Schedule 5 - VEHICLES, BOATS, MACHINERY, AND EQUIPMENT",
+      "label": "PAYMENT AMOUNT (row 64)"
+    },
+    "PAGE 3!M7": {
+      "kind": "amount",
+      "section": "Schedule 6 - WHOLLY OWNED REAL ESTATE",
+      "label": "COST / YR ACQUIRED (row 7)"
+    },
+    "PAGE 3!O7": {
+      "kind": "amount",
+      "section": "Schedule 6 - WHOLLY OWNED REAL ESTATE",
+      "label": "MARKET VALUE (row 7)"
+    },
+    "PAGE 3!P7": {
+      "kind": "amount",
+      "section": "Schedule 6 - WHOLLY OWNED REAL ESTATE",
+      "label": "MORTGAGE BALANCE (row 7)"
+    },
+    "PAGE 3!M9": {
+      "kind": "amount",
+      "section": "Schedule 6 - WHOLLY OWNED REAL ESTATE",
+      "label": "COST / YR ACQUIRED (row 9)"
+    },
+    "PAGE 3!O9": {
+      "kind": "amount",
+      "section": "Schedule 6 - WHOLLY OWNED REAL ESTATE",
+      "label": "MARKET VALUE (row 9)"
+    },
+    "PAGE 3!P9": {
+      "kind": "amount",
+      "section": "Schedule 6 - WHOLLY OWNED REAL ESTATE",
+      "label": "MORTGAGE BALANCE (row 9)"
+    },
+    "PAGE 3!M11": {
+      "kind": "amount",
+      "section": "Schedule 6 - WHOLLY OWNED REAL ESTATE",
+      "label": "COST / YR ACQUIRED (row 11)"
+    },
+    "PAGE 3!O11": {
+      "kind": "amount",
+      "section": "Schedule 6 - WHOLLY OWNED REAL ESTATE",
+      "label": "MARKET VALUE (row 11)"
+    },
+    "PAGE 3!P11": {
+      "kind": "amount",
+      "section": "Schedule 6 - WHOLLY OWNED REAL ESTATE",
+      "label": "MORTGAGE BALANCE (row 11)"
+    },
+    "PAGE 3!M13": {
+      "kind": "amount",
+      "section": "Schedule 6 - WHOLLY OWNED REAL ESTATE",
+      "label": "COST / YR ACQUIRED (row 13)"
+    },
+    "PAGE 3!O13": {
+      "kind": "amount",
+      "section": "Schedule 6 - WHOLLY OWNED REAL ESTATE",
+      "label": "MARKET VALUE (row 13)"
+    },
+    "PAGE 3!P13": {
+      "kind": "amount",
+      "section": "Schedule 6 - WHOLLY OWNED REAL ESTATE",
+      "label": "MORTGAGE BALANCE (row 13)"
+    },
+    "PAGE 3!M15": {
+      "kind": "amount",
+      "section": "Schedule 6 - WHOLLY OWNED REAL ESTATE",
+      "label": "COST / YR ACQUIRED (row 15)"
+    },
+    "PAGE 3!O15": {
+      "kind": "amount",
+      "section": "Schedule 6 - WHOLLY OWNED REAL ESTATE",
+      "label": "MARKET VALUE (row 15)"
+    },
+    "PAGE 3!P15": {
+      "kind": "amount",
+      "section": "Schedule 6 - WHOLLY OWNED REAL ESTATE",
+      "label": "MORTGAGE BALANCE (row 15)"
+    },
+    "PAGE 3!M17": {
+      "kind": "amount",
+      "section": "Schedule 6 - WHOLLY OWNED REAL ESTATE",
+      "label": "COST / YR ACQUIRED (row 17)"
+    },
+    "PAGE 3!O17": {
+      "kind": "amount",
+      "section": "Schedule 6 - WHOLLY OWNED REAL ESTATE",
+      "label": "MARKET VALUE (row 17)"
+    },
+    "PAGE 3!P17": {
+      "kind": "amount",
+      "section": "Schedule 6 - WHOLLY OWNED REAL ESTATE",
+      "label": "MORTGAGE BALANCE (row 17)"
+    },
+    "PAGE 3!M19": {
+      "kind": "amount",
+      "section": "Schedule 6 - WHOLLY OWNED REAL ESTATE",
+      "label": "COST / YR ACQUIRED (row 19)"
+    },
+    "PAGE 3!O19": {
+      "kind": "amount",
+      "section": "Schedule 6 - WHOLLY OWNED REAL ESTATE",
+      "label": "MARKET VALUE (row 19)"
+    },
+    "PAGE 3!P19": {
+      "kind": "amount",
+      "section": "Schedule 6 - WHOLLY OWNED REAL ESTATE",
+      "label": "MORTGAGE BALANCE (row 19)"
+    },
+    "PAGE 3!M21": {
+      "kind": "amount",
+      "section": "Schedule 6 - WHOLLY OWNED REAL ESTATE",
+      "label": "COST / YR ACQUIRED (row 21)"
+    },
+    "PAGE 3!O21": {
+      "kind": "amount",
+      "section": "Schedule 6 - WHOLLY OWNED REAL ESTATE",
+      "label": "MARKET VALUE (row 21)"
+    },
+    "PAGE 3!P21": {
+      "kind": "amount",
+      "section": "Schedule 6 - WHOLLY OWNED REAL ESTATE",
+      "label": "MORTGAGE BALANCE (row 21)"
+    },
+    "PAGE 3!M27": {
+      "kind": "amount",
+      "section": "Schedule 7 - PARTIALLY OWNED REAL ESTATE",
+      "label": "COST / YR ACQUIRED (row 27)"
+    },
+    "PAGE 3!O27": {
+      "kind": "amount",
+      "section": "Schedule 7 - PARTIALLY OWNED REAL ESTATE",
+      "label": "MARKET VALUE (row 27)"
+    },
+    "PAGE 3!P27": {
+      "kind": "amount",
+      "section": "Schedule 7 - PARTIALLY OWNED REAL ESTATE",
+      "label": "MORTGAGE BALANCE (row 27)"
+    },
+    "PAGE 3!M28": {
+      "kind": "amount",
+      "section": "Schedule 7 - PARTIALLY OWNED REAL ESTATE",
+      "label": "COST / YR ACQUIRED (row 28)"
+    },
+    "PAGE 3!O28": {
+      "kind": "amount",
+      "section": "Schedule 7 - PARTIALLY OWNED REAL ESTATE",
+      "label": "MARKET VALUE (row 28)"
+    },
+    "PAGE 3!P28": {
+      "kind": "amount",
+      "section": "Schedule 7 - PARTIALLY OWNED REAL ESTATE",
+      "label": "MORTGAGE BALANCE (row 28)"
+    },
+    "PAGE 3!M29": {
+      "kind": "amount",
+      "section": "Schedule 7 - PARTIALLY OWNED REAL ESTATE",
+      "label": "COST / YR ACQUIRED (row 29)"
+    },
+    "PAGE 3!O29": {
+      "kind": "amount",
+      "section": "Schedule 7 - PARTIALLY OWNED REAL ESTATE",
+      "label": "MARKET VALUE (row 29)"
+    },
+    "PAGE 3!P29": {
+      "kind": "amount",
+      "section": "Schedule 7 - PARTIALLY OWNED REAL ESTATE",
+      "label": "MORTGAGE BALANCE (row 29)"
+    },
+    "PAGE 3!M30": {
+      "kind": "amount",
+      "section": "Schedule 7 - PARTIALLY OWNED REAL ESTATE",
+      "label": "COST / YR ACQUIRED (row 30)"
+    },
+    "PAGE 3!O30": {
+      "kind": "amount",
+      "section": "Schedule 7 - PARTIALLY OWNED REAL ESTATE",
+      "label": "MARKET VALUE (row 30)"
+    },
+    "PAGE 3!P30": {
+      "kind": "amount",
+      "section": "Schedule 7 - PARTIALLY OWNED REAL ESTATE",
+      "label": "MORTGAGE BALANCE (row 30)"
+    },
+    "PAGE 3!M31": {
+      "kind": "amount",
+      "section": "Schedule 7 - PARTIALLY OWNED REAL ESTATE",
+      "label": "COST / YR ACQUIRED (row 31)"
+    },
+    "PAGE 3!M32": {
+      "kind": "amount",
+      "section": "Schedule 7 - PARTIALLY OWNED REAL ESTATE",
+      "label": "COST / YR ACQUIRED (row 32)"
+    },
+    "PAGE 3!O32": {
+      "kind": "amount",
+      "section": "Schedule 7 - PARTIALLY OWNED REAL ESTATE",
+      "label": "MARKET VALUE (row 32)"
+    },
+    "PAGE 3!P32": {
+      "kind": "amount",
+      "section": "Schedule 7 - PARTIALLY OWNED REAL ESTATE",
+      "label": "MORTGAGE BALANCE (row 32)"
+    },
+    "PAGE 3!M33": {
+      "kind": "amount",
+      "section": "Schedule 7 - PARTIALLY OWNED REAL ESTATE",
+      "label": "COST / YR ACQUIRED (row 33)"
+    },
+    "PAGE 3!M34": {
+      "kind": "amount",
+      "section": "Schedule 7 - PARTIALLY OWNED REAL ESTATE",
+      "label": "COST / YR ACQUIRED (row 34)"
+    },
+    "PAGE 3!O34": {
+      "kind": "amount",
+      "section": "Schedule 7 - PARTIALLY OWNED REAL ESTATE",
+      "label": "MARKET VALUE (row 34)"
+    },
+    "PAGE 3!P34": {
+      "kind": "amount",
+      "section": "Schedule 7 - PARTIALLY OWNED REAL ESTATE",
+      "label": "MORTGAGE BALANCE (row 34)"
+    },
+    "PAGE 3!M35": {
+      "kind": "amount",
+      "section": "Schedule 7 - PARTIALLY OWNED REAL ESTATE",
+      "label": "COST / YR ACQUIRED (row 35)"
+    },
+    "PAGE 3!M36": {
+      "kind": "amount",
+      "section": "Schedule 7 - PARTIALLY OWNED REAL ESTATE",
+      "label": "COST / YR ACQUIRED (row 36)"
+    },
+    "PAGE 3!O36": {
+      "kind": "amount",
+      "section": "Schedule 7 - PARTIALLY OWNED REAL ESTATE",
+      "label": "MARKET VALUE (row 36)"
+    },
+    "PAGE 3!P36": {
+      "kind": "amount",
+      "section": "Schedule 7 - PARTIALLY OWNED REAL ESTATE",
+      "label": "MORTGAGE BALANCE (row 36)"
+    },
+    "PAGE 3!M37": {
+      "kind": "amount",
+      "section": "Schedule 7 - PARTIALLY OWNED REAL ESTATE",
+      "label": "COST / YR ACQUIRED (row 37)"
+    },
+    "PAGE 3!M38": {
+      "kind": "amount",
+      "section": "Schedule 7 - PARTIALLY OWNED REAL ESTATE",
+      "label": "COST / YR ACQUIRED (row 38)"
+    },
+    "PAGE 3!O38": {
+      "kind": "amount",
+      "section": "Schedule 7 - PARTIALLY OWNED REAL ESTATE",
+      "label": "MARKET VALUE (row 38)"
+    },
+    "PAGE 3!P38": {
+      "kind": "amount",
+      "section": "Schedule 7 - PARTIALLY OWNED REAL ESTATE",
+      "label": "MORTGAGE BALANCE (row 38)"
+    },
+    "PAGE 3!M39": {
+      "kind": "amount",
+      "section": "Schedule 7 - PARTIALLY OWNED REAL ESTATE",
+      "label": "COST / YR ACQUIRED (row 39)"
+    },
+    "PAGE 3!P45": {
+      "kind": "amount",
+      "section": "Schedule 8 - PENSION/RETIREMENT ACCOUNTS",
+      "label": "MARKET VALUE (row 45)"
+    },
+    "PAGE 3!P46": {
+      "kind": "amount",
+      "section": "Schedule 8 - PENSION/RETIREMENT ACCOUNTS",
+      "label": "MARKET VALUE (row 46)"
+    },
+    "PAGE 3!P47": {
+      "kind": "amount",
+      "section": "Schedule 8 - PENSION/RETIREMENT ACCOUNTS",
+      "label": "MARKET VALUE (row 47)"
+    },
+    "PAGE 3!P48": {
+      "kind": "amount",
+      "section": "Schedule 8 - PENSION/RETIREMENT ACCOUNTS",
+      "label": "MARKET VALUE (row 48)"
+    },
+    "PAGE 3!P49": {
+      "kind": "amount",
+      "section": "Schedule 8 - PENSION/RETIREMENT ACCOUNTS",
+      "label": "MARKET VALUE (row 49)"
+    },
+    "PAGE 3!G54": {
+      "kind": "amount",
+      "section": "Schedule 9 - OTHER LOAN PAYABLES",
+      "label": "ORIGINAL AMOUNT (row 54)"
+    },
+    "PAGE 3!I54": {
+      "kind": "amount",
+      "section": "Schedule 9 - OTHER LOAN PAYABLES",
+      "label": "LOAN BALANCE (row 54)"
+    },
+    "PAGE 3!M54": {
+      "kind": "amount",
+      "section": "Schedule 9 - OTHER LOAN PAYABLES",
+      "label": "PAYMENT AMOUNT (row 54)"
+    },
+    "PAGE 3!G55": {
+      "kind": "amount",
+      "section": "Schedule 9 - OTHER LOAN PAYABLES",
+      "label": "ORIGINAL AMOUNT (row 55)"
+    },
+    "PAGE 3!I55": {
+      "kind": "amount",
+      "section": "Schedule 9 - OTHER LOAN PAYABLES",
+      "label": "LOAN BALANCE (row 55)"
+    },
+    "PAGE 3!M55": {
+      "kind": "amount",
+      "section": "Schedule 9 - OTHER LOAN PAYABLES",
+      "label": "PAYMENT AMOUNT (row 55)"
+    },
+    "PAGE 3!G56": {
+      "kind": "amount",
+      "section": "Schedule 9 - OTHER LOAN PAYABLES",
+      "label": "ORIGINAL AMOUNT (row 56)"
+    },
+    "PAGE 3!I56": {
+      "kind": "amount",
+      "section": "Schedule 9 - OTHER LOAN PAYABLES",
+      "label": "LOAN BALANCE (row 56)"
+    },
+    "PAGE 3!M56": {
+      "kind": "amount",
+      "section": "Schedule 9 - OTHER LOAN PAYABLES",
+      "label": "PAYMENT AMOUNT (row 56)"
+    },
+    "PAGE 3!G57": {
+      "kind": "amount",
+      "section": "Schedule 9 - OTHER LOAN PAYABLES",
+      "label": "ORIGINAL AMOUNT (row 57)"
+    },
+    "PAGE 3!I57": {
+      "kind": "amount",
+      "section": "Schedule 9 - OTHER LOAN PAYABLES",
+      "label": "LOAN BALANCE (row 57)"
+    },
+    "PAGE 3!M57": {
+      "kind": "amount",
+      "section": "Schedule 9 - OTHER LOAN PAYABLES",
+      "label": "PAYMENT AMOUNT (row 57)"
+    },
+    "PAGE 3!G58": {
+      "kind": "amount",
+      "section": "Schedule 9 - OTHER LOAN PAYABLES",
+      "label": "ORIGINAL AMOUNT (row 58)"
+    },
+    "PAGE 3!I58": {
+      "kind": "amount",
+      "section": "Schedule 9 - OTHER LOAN PAYABLES",
+      "label": "LOAN BALANCE (row 58)"
+    },
+    "PAGE 3!M58": {
+      "kind": "amount",
+      "section": "Schedule 9 - OTHER LOAN PAYABLES",
+      "label": "PAYMENT AMOUNT (row 58)"
+    },
+    "PAGE 3!G59": {
+      "kind": "amount",
+      "section": "Schedule 9 - OTHER LOAN PAYABLES",
+      "label": "ORIGINAL AMOUNT (row 59)"
+    },
+    "PAGE 3!I59": {
+      "kind": "amount",
+      "section": "Schedule 9 - OTHER LOAN PAYABLES",
+      "label": "LOAN BALANCE (row 59)"
+    },
+    "PAGE 3!M59": {
+      "kind": "amount",
+      "section": "Schedule 9 - OTHER LOAN PAYABLES",
+      "label": "PAYMENT AMOUNT (row 59)"
+    },
+    "PAGE 3!G60": {
+      "kind": "amount",
+      "section": "Schedule 9 - OTHER LOAN PAYABLES",
+      "label": "ORIGINAL AMOUNT (row 60)"
+    },
+    "PAGE 3!I60": {
+      "kind": "amount",
+      "section": "Schedule 9 - OTHER LOAN PAYABLES",
+      "label": "LOAN BALANCE (row 60)"
+    },
+    "PAGE 3!M60": {
+      "kind": "amount",
+      "section": "Schedule 9 - OTHER LOAN PAYABLES",
+      "label": "PAYMENT AMOUNT (row 60)"
+    },
+    "PAGE 4!I11": {
+      "kind": "income",
+      "section": "Source of Income",
+      "label": "I11"
+    },
+    "PAGE 4!I13": {
+      "kind": "income",
+      "section": "Source of Income",
+      "label": "I13"
+    },
+    "PAGE 4!I15": {
+      "kind": "income",
+      "section": "Source of Income",
+      "label": "I15"
+    },
+    "PAGE 4!I17": {
+      "kind": "income",
+      "section": "Source of Income",
+      "label": "I17"
+    },
+    "PAGE 4!I19": {
+      "kind": "income",
+      "section": "Source of Income",
+      "label": "I19"
+    },
+    "PAGE 4!I21": {
+      "kind": "income",
+      "section": "Source of Income",
+      "label": "I21"
+    },
+    "PAGE 4!I23": {
+      "kind": "income",
+      "section": "Source of Income",
+      "label": "I23"
+    },
+    "PAGE 4!I25": {
+      "kind": "income",
+      "section": "Source of Income",
+      "label": "I25"
+    },
+    "PAGE 4!I27": {
+      "kind": "income",
+      "section": "Source of Income",
+      "label": "I27"
+    },
+    "PAGE 4!I29": {
+      "kind": "income",
+      "section": "Source of Income",
+      "label": "I29"
+    },
+    "PAGE 4!I31": {
+      "kind": "income",
+      "section": "Source of Income",
+      "label": "I31"
+    },
+    "PAGE 4!I33": {
+      "kind": "income",
+      "section": "Source of Income",
+      "label": "I33"
+    },
+    "PAGE 4!I35": {
+      "kind": "income",
+      "section": "Source of Income",
+      "label": "I35"
+    },
+    "PAGE 4!I37": {
+      "kind": "income",
+      "section": "Source of Income",
+      "label": "I37"
+    },
+    "PAGE 4!I39": {
+      "kind": "income",
+      "section": "Source of Income",
+      "label": "I39"
+    },
+    "PAGE 4!I41": {
+      "kind": "income",
+      "section": "Source of Income",
+      "label": "I41"
+    },
+    "PAGE 4!I43": {
+      "kind": "income",
+      "section": "Total Income",
+      "label": "I43"
+    },
+    "PAGE 4!S20": {
+      "kind": "amount",
+      "section": "Contingent Liabilities",
+      "label": "S20"
+    },
+    "PAGE 2!V11": {
+      "kind": "subtotal",
+      "section": "Schedule subtotals",
+      "label": "Subtotal at V11"
+    },
+    "PAGE 2!I22": {
+      "kind": "subtotal",
+      "section": "Schedule subtotals",
+      "label": "Subtotal at I22"
+    },
+    "PAGE 2!L22": {
+      "kind": "subtotal",
+      "section": "Schedule subtotals",
+      "label": "Subtotal at L22"
+    },
+    "PAGE 2!N22": {
+      "kind": "subtotal",
+      "section": "Schedule subtotals",
+      "label": "Subtotal at N22"
+    },
+    "PAGE 2!V41": {
+      "kind": "subtotal",
+      "section": "Schedule subtotals",
+      "label": "Subtotal at V41"
+    },
+    "PAGE 2!T53": {
+      "kind": "subtotal",
+      "section": "Schedule subtotals",
+      "label": "Subtotal at T53"
+    },
+    "PAGE 2!J65": {
+      "kind": "subtotal",
+      "section": "Schedule subtotals",
+      "label": "Subtotal at J65"
+    },
+    "PAGE 2!L65": {
+      "kind": "subtotal",
+      "section": "Schedule subtotals",
+      "label": "Subtotal at L65"
+    },
+    "PAGE 3!O23": {
+      "kind": "subtotal",
+      "section": "Schedule subtotals",
+      "label": "Subtotal at O23"
+    },
+    "PAGE 3!P23": {
+      "kind": "subtotal",
+      "section": "Schedule subtotals",
+      "label": "Subtotal at P23"
+    },
+    "PAGE 3!O40": {
+      "kind": "subtotal",
+      "section": "Schedule subtotals",
+      "label": "Subtotal at O40"
+    },
+    "PAGE 3!P40": {
+      "kind": "subtotal",
+      "section": "Schedule subtotals",
+      "label": "Subtotal at P40"
+    },
+    "PAGE 3!Q40": {
+      "kind": "subtotal",
+      "section": "Schedule subtotals",
+      "label": "Subtotal at Q40"
+    },
+    "PAGE 3!R40": {
+      "kind": "subtotal",
+      "section": "Schedule subtotals",
+      "label": "Subtotal at R40"
+    },
+    "PAGE 3!P50": {
+      "kind": "subtotal",
+      "section": "Schedule subtotals",
+      "label": "Subtotal at P50"
+    },
+    "PAGE 3!I61": {
+      "kind": "subtotal",
+      "section": "Schedule subtotals",
+      "label": "Subtotal at I61"
+    }
+  }
+}

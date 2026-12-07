@@ -15,7 +15,7 @@ import {
   readBrainRecoveryFenceReadOnly,
   withBrainLifecycleLock,
 } from "./brain-lifecycle-lock.mjs";
-import { writeManifestAtomically } from "./folder-retirement.mjs";
+import { commitManifestDailyTransaction, preflightManifestDailyTransaction } from "./manifest-daily-transaction.mjs";
 import { manifestBankFeedProvider } from "../worker/src/lib/bank-feed-profiles.js";
 
 // Read lazily: recovery runtimes import this module from a fixed file graph
@@ -717,7 +717,8 @@ export async function runBankProviderCommand(input, options = {}) {
       operation: "bank-provider",
       retryCommand: `brain bank-provider ${options.displayManifestPath || manifestPath} --set simplefin --enable`,
     }, task)),
-    writeManifest: options.writeManifest ?? writeManifestAtomically,
+    writeManifest: options.writeManifest ?? ((path, value, writeOptions) =>
+      commitManifestDailyTransaction(path, value, { ...writeOptions, dailyRefreshOptions: options.dailyRefreshOptions })),
     establishTransition: options.establishTransition,
   };
   if (typeof deps.inspectBankState !== "function") {
@@ -794,6 +795,13 @@ export async function runBankProviderCommand(input, options = {}) {
     if (plan.transition_pending && !plan.write_required) {
       return publicReceipt(plan, { mode: "apply", status: "transition_pending" });
     }
+    // A bank approval does not authorize expanding the existing daily task.
+    // Check that boundary before establishing a remote provider transition.
+    if (plan.write_required && options.writeManifest === undefined) {
+      await preflightManifestDailyTransaction(manifestPath, plan.intended, {
+        expectedOriginalBytes: bytes, dailyRefreshOptions: options.dailyRefreshOptions,
+      });
+    }
     let transitionEstablished = false;
     if (plan.transition_required && !plan.transition_pending) {
       if (typeof deps.establishTransition !== "function") {
@@ -828,7 +836,7 @@ export async function runBankProviderCommand(input, options = {}) {
     lock?.assertOwned?.();
     let writeResult;
     try {
-      writeResult = deps.writeManifest(manifestPath, plan.intended, {
+      writeResult = await deps.writeManifest(manifestPath, plan.intended, {
         expectedOriginalBytes: bytes,
         backupTag: "bank-provider",
         operationLabel: "bank-provider apply",

@@ -1,11 +1,18 @@
+import { maskedDropboxScope, dropboxCursorCustody } from "./dropbox-configuration.js";
+import { ownerSourceStatus } from "./owner-source-status.js";
+import { sourceHealthProjection } from './health-causes.js';
+import { parseUnreadInputs, unreadInputsFields, unreadInputsOwnerCopy, unreadInputsRemedy } from "./unread-inputs.js";
+import { GOOGLE_CONTENT_PENDING, attachGoogleContentCounts, googleContentSummary, attachGoogleContentDebt } from './google-content-debt.js';
 import { attachMicrosoftRetainedStatus } from "./microsoft-retained-status.js";
+import { sourceSignIns, signInCopy, reconnectUrl, signInProvider } from './provider-signin.js';
 import { calendarCancellationPresentation } from './calendar-cancellation.js';
 import { activeChunkSql } from "./retained-ingest.js";
 import { documentEvidenceRevision } from './document-read-coverage.js';
 import { discoverDocumentSuccessors, discoverCorrectionSearchSeeds } from './document-successors.js';
 import { sourceFamilyIndexReady } from "./source-family-index.js";
 import { collapseTitleFamilies, titleFamily, domainExpansion, queryNames, containsName, metadataNameVariant } from './retrieval-expansion.js';
-import { measureQueryStage, startQueryStage } from "./query-timing.js";
+import { measureQueryStage, startQueryStage, searchFailureCategory } from "./query-timing.js";
+export { searchFailureCategory } from "./query-timing.js";
 /**
  * store-d1 — retrieval over Cloudflare alone: D1 for text and keywords,
  * Vectorize for vectors, fusion in the Worker.
@@ -58,7 +65,9 @@ import {
   PUBLIC_INSTALL_SMOKE_TITLE,
   publicInstallSmokeContentHash,
 } from "./install-smoke.js";
-import { gmailUnreadableCountSql, parseProviderWithheldReason, parseStoredSourceFailureEvidence, providerNoChangeCheckAt, providerWithheldCheckAt, providerSetAsideOwnerCopy, sourceReceiptOwnerMessage, DRIVE_CHECKPOINT_PENDING, gmailSetAsideFields, gmailSetAsideSql, parseGmailSetAside } from "./source-receipt.js";
+import { driveFileAttentionPresentation, gmailUnreadableCountSql, parseProviderWithheldReason, parseStoredSourceFailureEvidence, providerNoChangeCheckAt, providerWithheldCheckAt, providerSetAsideOwnerCopy, sourceReceiptOwnerMessage, sourceCheckpointPending, DROPBOX_CHECKPOINT_PENDING, DRIVE_FOLDER_REVIEW_PENDING, gmailSetAsideFields, gmailSetAsideSql, parseGmailSetAside, GOOGLE_REFRESH_KINDS, googleRefreshRecovery, normalizeSourceReceiptIssueCode, SOURCE_RECEIPT_ISSUE_CODES } from "./source-receipt.js";
+import { helpProviderForSource, parseStoredHelpProvider } from "./help-provider-diagnostics.js";
+import { parseLocalCloudWaiting, localCloudWaitingFields } from "./local-cloud-waiting.js";
 import { sourceCoverageFromEvidence } from "./source-coverage.js";
 import { zoomSourceStatus } from "./zoom-deliveries.js";
 import { scopeIsUnrestricted } from "./grants.js";
@@ -249,6 +258,33 @@ export function projectionCatchupEligible(projection, { now = Date.now() } = {})
   if (age < 0 || age >= PROJECTION_CATCHUP_MAX_AGE_MS) return false;
   return pending / expected < PROJECTION_CATCHUP_MAX_PENDING_RATIO &&
     (expected - actual) / expected < PROJECTION_CATCHUP_MAX_PENDING_RATIO;
+}
+
+// Query availability is narrower than the existing catch-up classification.
+// Exact health, promotion and write fences continue to require `ready`.
+export function projectionQueryCatchupEligible(projection, { now = Date.now() } = {}) {
+  if (!projectionCatchupEligible(projection, { now })) return false;
+  const expected = projection.expected_vectors;
+  const actual = projection.actual_vectors;
+  const pending = projection.proportional_pending ?? projection.pending;
+  if (![expected, actual, pending, projection.oldest_queued_at].every(Number.isSafeInteger)) return false;
+  const bound = Math.min(500, expected * 0.001);
+  return actual > 0 && pending <= bound && expected - actual <= bound;
+}
+
+export const SEARCH_READINESS_TIMEOUT_MS = 2_000;
+async function searchProjectionReadiness(env, now) {
+  const controller = new AbortController();
+  let timer;
+  try {
+    const deadline = new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        controller.abort();
+        reject(new Error("Vectorize readiness timed out"));
+      }, SEARCH_READINESS_TIMEOUT_MS);
+    });
+    return await Promise.race([vectorReadiness(env, { now, signal: controller.signal }), deadline]);
+  } finally { clearTimeout(timer); }
 }
 
 /**
@@ -593,35 +629,33 @@ function keywordCandidateLimit(value) {
   return String(value);
 }
 
+function keywordQueryPlan(query) {
+  // User text is never an FTS expression. Tokenize punctuation and controls
+  // before quoting, including NUL (SQLite otherwise sees an unterminated term).
+  // Keep apostrophes inside a word so names retain their existing phrase match.
+  const raw = String(query || "").match(/[\p{L}\p{M}\p{N}]+(?:['’][\p{L}\p{M}\p{N}]+)*/gu) || [];
+  // Common framing walks corpus-sized posting lists without useful ranking
+  // signal (the earlier 900,000-chunk replay measured seconds of extra work).
+  const content = raw.filter(t => !FTS_STOPWORDS.has(t.toLowerCase()));
+  // FTS OR and BM25 already tolerate question framing. Bound both the number
+  // of posting lists and bound-text size, retaining the all-stopword fallback.
+  // Omit an overlong token whole rather than inventing a truncated identity.
+  const seen = new Set();
+  const use = [];
+  let truncated = false;
+  for (const term of content.length ? content : raw) {
+    const key = term.toLowerCase();
+    if (seen.has(key)) continue;
+    if (new TextEncoder().encode(term).length > 128) { truncated = true; continue; }
+    if (use.length === 16) { truncated = true; break; }
+    seen.add(key);
+    use.push(term);
+  }
+  return { terms: use.map(t => `"${t}"`).join(" OR "), truncated };
+}
+
 export function keywordSearchTerms(query) {
-  // FTS5 treats bare punctuation as syntax. A user question with an apostrophe
-  // or a hyphen is not a query language expression, so it is quoted as a
-  // phrase-free bag of terms rather than passed through raw.
-  const raw = String(query || "")
-    .replace(/["()*:^-]/g, " ")
-    .split(/\s+/)
-    .filter(Boolean);
-
-  // Drop stopwords before they reach FTS5.
-  //
-  // BM25 already scores a word that appears in every document at near zero, so
-  // "what did we say about" contributes no ranking signal. It does contribute
-  // the entire cost: each term is a posting list to walk, and a stopword's list
-  // is most of the corpus.
-  //
-  // Measured on a 900,000 chunk corpus with this exact schema:
-  //   selective single term                 0.2 ms
-  //   the question OR'd as-is            2,034 ms
-  //   the same question, stopwords gone  1,046 ms
-  // At roughly 1,000 chunks the difference is invisible, which is why this
-  // shipped. It grows with the corpus and reads as "retrieval feels slow"
-  // rather than as a fault.
-  const content = raw.filter((t) => !FTS_STOPWORDS.has(t.toLowerCase()));
-
-  // A query made entirely of stopwords is still a query. Falling back to the
-  // raw terms is slow but correct, and returning nothing would not be.
-  const use = content.length ? content : raw;
-  return use.map((t) => `"${t}"`).join(" OR ");
+  return keywordQueryPlan(query).terms;
 }
 
 // Omit an oversized field before it crosses the binding. A partial projection
@@ -793,8 +827,13 @@ async function nameVariantMetadata(env, { filters, access, scope, boundThinkText
   // Match oversized fields inside the authorized page. The bit is a recall
   // hint only. Omitted metadata still cannot clear the sensitive-record check.
   const fields = {doc_uid:'d.doc_uid', client:'d.client', title:'d.title', authority_meta:'d.meta'};
-  const nameMatches = boundThinkText ? names.map((_, index) => {
-    const matches = value => `(' ' || lower(${value}) || ' ') GLOB ?${a.nextParam + index}`;
+  const nameMatches = boundThinkText ? names.map((name, index) => {
+    // Preserve exact word boundaries for ordinary names. A longer name cannot
+    // fit D1's 50-byte GLOB pattern bound, so use a conservative recall hint
+    // only for omitted oversized metadata; hydration still checks authority.
+    const matches = value => name.length + 14 <= 50
+      ? `(' ' || lower(${value}) || ' ') GLOB ?${a.nextParam + index}`
+      : `instr(lower(${value}), ?${a.nextParam + index}) > 0`;
     const matchesMeta = ['sender','from','attendees','participants'].map(key =>
       matches(`json_extract(d.meta, '$.${key}')`)).join(' OR ');
     return `CASE
@@ -811,7 +850,8 @@ async function nameVariantMetadata(env, { filters, access, scope, boundThinkText
         ${f.clause}${sc.clause}${a.clause}${customApiVisibilitySql("d", withCurrentPointer)}${memoryClause}
         ORDER BY d.rowid DESC LIMIT 500`)
       .bind(...f.params, ...sc.params, ...a.params,
-        ...(boundThinkText ? names.map(name => '*[^a-z]' + name.toLowerCase() + '[^a-z]*') : [])).all());
+        ...(boundThinkText ? names.map(name => name.length + 14 <= 50
+          ? '*[^a-z]' + name.toLowerCase() + '[^a-z]*' : name.toLowerCase()) : [])).all());
   try { return (await run(currentMemorySql("d"))).results || []; }
   catch (error) {
     if (!await legacySchemaMayReadWithoutMemorySupersessions(env, error)) throw error;
@@ -997,45 +1037,6 @@ export async function searchVector(env, embedding, { limit, filters = {}, scope 
   return resolved.map((id) => byVector.get(id) || byUid.get(id)).filter(Boolean);
 }
 
-const SEARCH_FAILURE_MESSAGES = Object.freeze({
-  d1_overloaded: "D1 refused the search because it is overloaded.",
-  d1_timeout: "D1 search timed out.",
-  d1_sql_error: "D1 search failed because of a SQL or schema error.",
-  d1_bind_limit: "D1 search exceeded the parameter limit.",
-  vectorize_error: "The vector index could not complete the search stage.",
-  network: "A network failure interrupted the search stage.",
-  unknown: "The search stage failed for an unclassified reason.",
-});
-
-function searchFailureCategory(error) {
-  // Error names and messages can contain document text, SQL, transformed
-  // bindings or escaped queries. Inspect bounded strings only; none is ever
-  // copied to a log. Redacting known request strings cannot enforce privacy.
-  const name = typeof error?.name === "string" ? error.name.slice(0, 128) : "";
-  const message = typeof error?.message === "string" ? error.message.slice(0, 1024) : "";
-  const rawCode = error?.code;
-  const codeText = typeof rawCode === "string" ? rawCode.slice(0, 64) : "";
-  // Only reviewed constants may cross the logging boundary. The exact
-  // structured string code is also a reviewed signature mapped to 7429.
-  // Never parse message markers: echoed content can precede a real overload.
-  const overloaded = rawCode === 7429 || rawCode === "7429"
-    || /\b(?:D1 DB is overloaded|D1_ERROR:\s*overloaded)\b/i.test(message);
-  const code = overloaded ? 7429 : rawCode === 1 ? 1 : rawCode === 17 ? 17 : undefined;
-  const signature = `${name} ${codeText} ${message}`;
-  let category = "unknown";
-  if (overloaded) category = "d1_overloaded";
-  else if (/\bD1(?:_TIMEOUT|TimeoutError)\b/i.test(signature)
-    || (/\bD1(?:_ERROR|_EXEC_ERROR)?\b/i.test(signature) && /\b(?:timeout|timed out)\b/i.test(signature))) category = "d1_timeout";
-  else if (/\b(?:too many (?:SQL variables|bound parameters)|SQLITE_RANGE|D1_BIND_LIMIT)\b/i.test(signature)
-    || /variable number must be between \?1 and \?\d{1,6}\b/i.test(message)) category = "d1_bind_limit";
-  else if (/\b(?:syntax error|no such (?:table|column)|has no column named|SQLITE_(?:ERROR|SCHEMA))\b/i.test(signature)
-    || (name === "SqliteError" && (code === 1 || code === 17))) category = "d1_sql_error";
-  else if (/\b(?:NetworkError|TimeoutError|ETIMEDOUT|ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN)\b/i.test(signature)
-    || /\b(?:fetch failed|network (?:error|failure)|failed to fetch)\b/i.test(message)) category = "network";
-  else if (/\b(?:VECTORIZE_ERROR|VectorizeError|Vectorize)\b/i.test(signature)
-    || /\bthe vector index (?:could not report readiness|returned an invalid vector count)\b/i.test(message)) category = "vectorize_error";
-  return { category, message: SEARCH_FAILURE_MESSAGES[category], ...(code === undefined ? {} : { code }) };
-}
 
 function warnSearchStageFailure(stage, error) {
   console.warn(JSON.stringify({
@@ -1054,6 +1055,7 @@ function warnSearchStageFailure(stage, error) {
 export async function search(env, {
   query, embedding, limit = 10, filters = {}, weights = {}, rrfK = RRF_K, access = null, scope = null,
   projectionReadiness = null, supplementalFilters = [], now = Date.now(), timing = null, readPlan = "standard", boundThinkText = false,
+  requireKeywordRead = false,
 }) {
   // Refuse malformed or schema-skewed scope before the first D1 or Vectorize
   // call. If each modality caught this independently, the invalid scope could
@@ -1067,7 +1069,7 @@ export async function search(env, {
   }
   for (const hint of supplementalFilters) validatedFilterDates(hint);
   const pool = RETRIEVAL_CANDIDATE_DEPTH;
-  let retrievalProjectionIncomplete = false;
+  let retrievalProjectionIncomplete = keywordQueryPlan(query).truncated;
   const onIncompleteProjection = () => { retrievalProjectionIncomplete = true; };
   const fusionK = Math.min(Math.max(Number(rrfK) || RRF_K, 1), 1e3);
 
@@ -1133,7 +1135,7 @@ export async function search(env, {
     // advertises partial projection instead of looking fully healthy.
     vectorEligible
       ? projectionReadiness === null
-        ? measureQueryStage(timing, "projection_readiness", () => vectorReadiness(env)).catch((error) => {
+        ? measureQueryStage(timing, "projection_readiness", () => searchProjectionReadiness(env, now)).catch((error) => {
           warnStage("projection_readiness", error);
           return { ready: false };
         })
@@ -1151,6 +1153,8 @@ export async function search(env, {
   ]
     .find((error) => memorySupersessionIntegrityFailure(error));
   if (integrityFailure) throw integrityFailure;
+  // A citation proof needs to distinguish a failed keyword read from no match.
+  if (requireKeywordRead && keywordAttempt.error) throw keywordAttempt.error;
   const expansionRows = [];
   let expansionFailed = false;
   const extraKeyword = async (text, depth = pool) => {
@@ -1267,7 +1271,8 @@ export async function search(env, {
   } else if (!scopeIsUnrestricted(scope)) {
     degraded = "scoped-vector";
     degradedReason = "zone-scope-keyword-only";
-  } else if (resolvedEmbedding && projection?.ready !== true && projection?.query_ready !== true) {
+  } else if (resolvedEmbedding && projection?.ready !== true &&
+      (projection?.query_ready !== true || projectionQueryCatchupEligible(projection, { now }))) {
     degraded = "vector";
     degradedReason = projection?.reason === "vector_count_mismatch"
       ? "projection-count-mismatch"
@@ -1443,6 +1448,7 @@ export async function search(env, {
   // hoisted above better-ranked documents; a linked row that collapse removed
   // stays, directly after the row that took its family slot.
   fused = await attachMicrosoftRetainedStatus(env, fused, { access, scope });
+  fused = await attachGoogleContentDebt(env, fused);
   const collapsed = collapseTitleFamilies(fused, query);
   const kept = new Set(collapsed.map(row => row.doc_uid));
   const removedLinked = fused.filter(row => row.selection?.state === 'unresolved' && !kept.has(row.doc_uid));
@@ -1500,6 +1506,7 @@ export async function search(env, {
       ? {
           retrieval_receipt: "keyword_only_indexing",
           meaning_search: {
+            ...(projectionQueryCatchupEligible(projection, { now }) ? { query_ready: true, pending: projection.pending } : {}),
             visible: Number.isSafeInteger(projection?.actual_vectors) && projection.actual_vectors >= 0
               ? projection.actual_vectors
               : null,
@@ -1878,12 +1885,13 @@ function retainingRevisionDeleteStatements(env, {
  * the block above upsertChunks. It keeps the statement count and the single
  * transaction exactly as they are, so the 48-chunk staging bound is unchanged.
  */
-export async function stageDocumentRevision(env, {
+export async function prepareDocumentRevisionStatements(env, {
   documentStatement,
   docUid,
   chunks,
   expectedContentHash,
   reuseProjectedVectors = false,
+  queuedAt = Date.now(),
 }) {
   if (!documentStatement || typeof docUid !== "string" || !docUid ||
       typeof expectedContentHash !== "string" || !expectedContentHash ||
@@ -1891,7 +1899,6 @@ export async function stageDocumentRevision(env, {
     throw new Error("document revision is not eligible for atomic D1 staging");
   }
 
-  const queuedAt = Date.now();
   const shape = reuseProjectedVectors === true ? projectedChunkShape(docUid, chunks) : null;
   const statements = shape ? [
     documentStatement,
@@ -1993,6 +2000,15 @@ export async function stageDocumentRevision(env, {
          attempts=0, last_error=NULL`
     ).bind(chunk.chunk_uid, chunk.vector_id, queuedAt, chunk.doc_uid, expectedContentHash));
   }
+
+  return { statements, requiredWriteIndexes, conditionalOutboxIndexes };
+}
+
+export async function stageDocumentRevision(env, input) {
+  const { statements, requiredWriteIndexes, conditionalOutboxIndexes } = await prepareDocumentRevisionStatements(env, input);
+  const chunks = input.chunks;
+  // The refresh coordinator commits these inert writes with its cursor fence.
+  if (input.prepareOnly === true) return { statements };
 
   const results = await env.DB.batch(statements);
   if (!Array.isArray(results) || results.length !== statements.length) {
@@ -4029,6 +4045,30 @@ function timestampMs(value) {
   return Number.isFinite(parsed) ? parsed : NaN;
 }
 
+function latestGoogleRefreshFailure(source, run) {
+  if (!GOOGLE_REFRESH_KINDS.has(source.kind) || !run?.error || run.error === GOOGLE_CONTENT_PENDING) return null;
+  const attempt = timestampMs(run.finished_at);
+  const last = timestampMs(source.last_ingest_at);
+  return Number.isFinite(attempt) && (!Number.isFinite(last) || attempt >= last)
+    ? normalizeSourceReceiptIssueCode(run.error) : null;
+}
+
+async function cloudGoogleRefreshFailures(env, sourceNames = null) {
+  if (env.CLOUD_GOOGLE_ENABLED !== "1") return new Map();
+  // A saved source receipt can predate a failure before the next cloud page
+  // commits. Read only the fenced outcome and whether consent still exists.
+  const sourceFilter = sourceNames?.length ? ` AND source IN (${sourceNames.map(() => "?").join(",")})` : "";
+  const statement = env.DB.prepare(`WITH consent AS (
+    SELECT EXISTS(SELECT 1 FROM google_cloud_connections
+      WHERE tenant_id='primary' AND token_sealed IS NOT NULL) AS connected
+  ) SELECT source, CASE WHEN connected THEN 'INGEST_FAILED' ELSE 'AUTH_REQUIRED' END AS code
+    FROM refresh_sources CROSS JOIN consent WHERE mode='cloud' AND kind IN ('gmail','drive')
+      AND (outcome IN ('retry','held') OR NOT connected)${sourceFilter}`);
+  const result = await (sourceFilter ? statement.bind(...sourceNames) : statement).all();
+  if (!Array.isArray(result?.results)) throw new Error("cloud Google freshness is unavailable");
+  return new Map(result.results.map(row => [row.source, row.code]));
+}
+
 function missingCoverageRunColumns(error) {
   const message = String(error?.message || error || "").toLowerCase();
   return [
@@ -4136,7 +4176,16 @@ function operationalFreshness(s, now) {
   const started = timestampMs(s.indexing_started_at);
   const indexingMs = Number.isFinite(started) ? Math.max(0, now - started) : null;
 
-  if (s.stale_reason === DRIVE_CHECKPOINT_PENDING) {
+  if (s.stale_reason === GOOGLE_CONTENT_PENDING) {
+    return { state: "indexing", reason: googleContentSummary(s), indexingMs };
+  }
+  if (s.stale_reason === DRIVE_FOLDER_REVIEW_PENDING) {
+    return { state: "stale", reason: "Some Drive files or folders still need checking. Other changes can be saved while this is pending.", indexingMs };
+  }
+  if (s.stale_reason === DROPBOX_CHECKPOINT_PENDING) {
+    return { state: "stale", reason: "Dropbox is still loading and saved its progress", indexingMs };
+  }
+  if (sourceCheckpointPending(s.stale_reason)) {
     return { state: "stale", reason: "Drive saved its checkpoint and will resume at the next scheduled refresh", indexingMs };
   }
   if (s.kind === "imessage" && s.stale_reason === "IMESSAGE_OPEN_CONVERSATIONS") {
@@ -4225,16 +4274,28 @@ export function sourceRetirementState(row) {
 // rule without making SQLite sort every event for a long-lived source.
 export const sourceFreshnessSql = ({
   ordered = false,
-  includeUnregisteredCounts = false,
+  includeDetails = false,
+  includeStorageCounts = false,
   includeCustomApiJobs = false,
   includeGmailOmissions = true,
   includeGmailSetAside = false,
+  includeCurrentCustomApi = true,
+  sourceCount = 0,
 } = {}) => `
-  SELECT inventory.*
+  ${includeStorageCounts ? `WITH source_storage AS (
+    SELECT d.source, COUNT(*) AS stored_documents,
+           SUM(EXISTS (SELECT 1 FROM chunks c WHERE c.doc_uid=d.doc_uid AND trim(c.text) <> '')) AS text_documents
+      FROM documents d
+     WHERE d.deleted_at IS NULL${customApiVisibilitySql('d', includeCurrentCustomApi)}${freshnessSourceFilter('d.source', sourceCount)}
+     GROUP BY d.source
+  )` : ''}
+  SELECT inventory.*${includeStorageCounts ? `,
+         COALESCE(storage.stored_documents,0) AS stored_documents,
+         COALESCE(storage.text_documents,0) AS text_documents` : ''}
     FROM (
       SELECT s.name, s.kind, s.zone, s.status, s.last_ingest_at, s.last_complete_sweep_at,
              s.expected_refresh_seconds, s.stale_reason, s.document_count,
-             ${includeUnregisteredCounts
+             ${includeDetails
                ? `CASE WHEN s.kind = 'gmail' THEN (
                    SELECT e.detail FROM source_events e
                     WHERE e.source_name = s.name AND e.event = 'ingest'
@@ -4267,18 +4328,14 @@ export const sourceFreshnessSql = ({
                     AND latest.event IN ('retired','unretired','ingest','error','registered','forget')
                )) AS retired_at,
              1 AS registered
-        FROM sources s
+        FROM sources s${freshnessSourceFilter('s.name', sourceCount, 'WHERE')}
       UNION ALL
       SELECT source_inventory.source AS name,
              'unregistered' AS kind, NULL AS zone, 'unregistered' AS status,
              NULL AS last_ingest_at, NULL AS last_complete_sweep_at,
              NULL AS expected_refresh_seconds, NULL AS stale_reason,
-             ${includeUnregisteredCounts
-               ? `(SELECT COUNT(*) FROM documents live_documents
-                    WHERE live_documents.source = source_inventory.source
-                      AND live_documents.deleted_at IS NULL)`
-               : "NULL"} AS document_count,
-             ${includeUnregisteredCounts
+             NULL AS document_count,
+             ${includeDetails
                ? `NULL AS gmail_ingest_detail, NULL AS gmail_unreadable_count,
                   ${includeGmailSetAside ? "NULL AS gmail_set_aside," : ""}
                   NULL AS custom_api_ingest_detail, NULL AS custom_api_error_detail,`
@@ -4289,8 +4346,14 @@ export const sourceFreshnessSql = ({
         FROM document_source_inventory source_inventory
         LEFT JOIN sources registered_source
           ON registered_source.name = source_inventory.source
-       WHERE registered_source.name IS NULL
-    ) inventory${ordered ? " ORDER BY inventory.name" : ""}`;
+       WHERE registered_source.name IS NULL${freshnessSourceFilter('source_inventory.source', sourceCount)}
+    ) inventory${includeStorageCounts ? ' LEFT JOIN source_storage storage ON storage.source=inventory.name' : ''}${ordered ? " ORDER BY inventory.name" : ""}`;
+
+function freshnessSourceFilter(column, sourceCount, conjunction = 'AND') {
+  if (!sourceCount) return '';
+  const placeholders = Array.from({ length: sourceCount }, (_, index) => `?${index + 1}`);
+  return ` ${conjunction} ${column} IN (${placeholders.join(',')})`;
+}
 
 function assessCoverageRows(rows, {
   now,
@@ -4345,9 +4408,14 @@ function assessCoverageRows(rows, {
     }, now);
     // Zero-work receipts must also stop aggregate-only update readers, even
     // while the previous successful date is inside the schedule grace period.
-    const checkpointPending = s.stale_reason === DRIVE_CHECKPOINT_PENDING;
+    const contentPending = s.stale_reason === GOOGLE_CONTENT_PENDING;
+    if (contentPending) gaps.push({type:"cloud_content_pending",source:s.name,
+      detail: googleContentSummary(s)+" Attachment/body or file extraction and current-state evidence is missing. The missing dollar impact is unknown.",
+      missing:"Complete readings and current provider state for the saved item obligations.",
+      remedy:"Keep background refresh running; reconcile the saved unread or unavailable items against their originals."});
+    const checkpointPending = sourceCheckpointPending(s.stale_reason);
     const messagesPending = s.kind === "imessage" && s.stale_reason === "IMESSAGE_OPEN_CONVERSATIONS";
-    let sourceIsStale = s.stale_reason === "NO_VERIFIED_WORK" || checkpointPending || messagesPending;
+    let sourceIsStale = s.stale_reason === "NO_VERIFIED_WORK" || contentPending || checkpointPending || messagesPending;
     if (messagesPending) {
       gaps.push({
         type: "coverage_stale",
@@ -4363,7 +4431,10 @@ function assessCoverageRows(rows, {
         source: s.name,
         days_since_ingest: days,
         detail: `${operational.reason}. Material after the checkpoint may be missing.`,
-        remedy: "No action needed.",
+        ...(s.stale_reason === DRIVE_FOLDER_REVIEW_PENDING ? {
+          missing: "The latest content or access for some Drive files is still unverified. Saved copies may be older.",
+          remedy: "Check sharing for files you still want the Brain to refresh.",
+        } : { remedy: "No action needed." }),
       });
     }
 
@@ -4473,21 +4544,52 @@ async function coverageGapAssessment(env, { now = Date.now(), allowedSources = n
   let rows;
   try {
     const r = await env.DB.prepare(sourceFreshnessSql()).all();
-    rows = r?.results || [];
+    const cloudFailures = await cloudGoogleRefreshFailures(env);
+    rows = (r?.results || []).map(row => cloudFailures.has(row.name)
+      ? { ...row, stale_reason: cloudFailures.get(row.name) } : row);
   } catch {
     return { gaps: [], unavailable: true, counts: null };
   }
   const activeCustomJobs = await activeCustomApiJobStarts(env, rows);
   const customApiReceipts = await currentCustomApiReceipts(env, rows);
+  rows = await attachGoogleContentCounts(env, rows);
   const assessment = assessCoverageRows(rows, { now, allowedSources, activeCustomJobs, customApiReceipts });
   // A current check can accept siblings while earlier evidence stays omitted.
   // A prior sweep cannot override the latest measured hold at answer scoring.
-  for (const source of rows.filter(row => ["imessage", "calendar", "gmail", "drive"].includes(row.kind) &&
+  for (const source of rows.filter(row => ["imessage", "calendar", "gmail", "drive", "dropbox", "upload"].includes(row.kind) &&
       (allowedSources === null || allowedSources.includes(row.name)))) {
-    let run;
+    let run, latestUnread, dropboxGaps = 0;
     try {
-      run = await env.DB.prepare(`SELECT docs_refused, docs_failed, refusal_reason, metrics_version, walk_complete
+      run = await env.DB.prepare(`SELECT docs_refused, docs_failed, refusal_reason, metrics_version, walk_complete, error, finished_at
         FROM sync_runs WHERE source=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1`).bind(source.name).first();
+      const failure = latestGoogleRefreshFailure(source, run);
+      if (failure && !sourceRetirementState(source).retired &&
+          !assessment.gaps.some(gap => gap.source === source.name && gap.type === "sync_broken")) {
+        assessment.gaps.push(gapWithRemedy(source, "refresh", {
+          type: "sync_broken", source: source.name,
+          detail: `The latest ${historicalSourceLabel(source.kind)} refresh did not finish. Saved records remain available.`,
+        }));
+      }
+      latestUnread = parseUnreadInputs(run?.refusal_reason);
+      if (source.kind === "dropbox") {
+        // A delta or quiet check cannot settle a previously unread revision.
+        // Read the durable gap records themselves, so even a newer sweep
+        // receipt cannot certify retained old multipart text as complete.
+        const held = await env.DB.prepare(`SELECT COUNT(*) AS count FROM documents WHERE source=?1 AND deleted_at IS NULL
+          AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.dropbox_coverage_gap') END IS NOT NULL`)
+          .bind(source.name).first();
+        dropboxGaps = Number(held?.count || 0);
+        // Withheld bodies have no gap document. Preserve their receipt (and
+        // unresolved failed windows) across quiet deltas until a later full
+        // sweep, while the named records above remain independent evidence.
+        const sweepMs = Date.parse(source.last_complete_sweep_at || "");
+        const omission = await env.DB.prepare(`SELECT docs_refused, docs_failed, refusal_reason, metrics_version,
+            walk_complete, error, finished_at FROM sync_runs WHERE source=?1 AND finished_at>?2
+            AND (docs_refused>0 OR docs_failed>0 OR walk_complete=0 OR error IS NOT NULL)
+          ORDER BY finished_at DESC, rowid DESC LIMIT 1`)
+          .bind(source.name, Number.isFinite(sweepMs) ? sweepMs : 0).first();
+        if (omission && Number(omission.metrics_version) >= 1) run = omission;
+      }
       if (["gmail", "calendar"].includes(source.kind)) {
         // Gmail bodies are immutable and quiet windows count only their own
         // attempts. Keep a saved omission until a later complete mailbox walk
@@ -4511,15 +4613,43 @@ async function coverageGapAssessment(env, { now = Date.now(), allowedSources = n
     // Accepted work proves delivery of that page, not the unread tail. A
     // bounded/flush-only pass cannot borrow a prior sweep to certify current
     // figures while newer corrections may still be waiting in the database.
+    const unread = latestUnread || parseUnreadInputs(run?.refusal_reason);
+    if (unread) {
+      assessment.gaps.push({ type: "history_unproven", reason_code: "unread_inputs", source: source.name,
+        detail: unreadInputsOwnerCopy(unread), missing: `${unreadInputsOwnerCopy(unread)} The unread contents may contain additional facts or corrections; their effect on this answer is unknown.`,
+        remedy: unreadInputsRemedy(unread) });
+    }
+    const cloudWaiting = parseLocalCloudWaiting(run?.refusal_reason, source.kind);
+    if (cloudWaiting) {
+      // This precise missing-evidence line replaces the generic history line
+      // for the same folder; waiting must not multiply owner-facing warnings.
+      assessment.gaps = assessment.gaps.filter(gap => gap.source !== source.name || gap.type !== "history_unproven");
+      assessment.gaps.push({ type: "history_unproven", reason_code: "local_cloud_waiting", source: source.name,
+        detail: cloudWaiting.metadata_unavailable
+          ? "Some files are not yet available to read, so this answer uses the ones checked on this computer."
+          : cloudWaiting.files || cloudWaiting.folders
+          ? "Some files are still in the cloud, so this answer uses the ones on this computer."
+          : "This answer uses the files checked so far on this computer.",
+        missing: "The remaining files in this folder have not been read.",
+        remedy: "Make the files you need available on this computer, then load the selected folder again." });
+    }
+    if (source.kind === "upload") continue;
+    if (source.kind === "dropbox" && dropboxGaps > 0) {
+      assessment.gaps.push({ type: "history_unproven", reason_code: "dropbox_unread_files", source: source.name,
+        detail: `${dropboxGaps} Dropbox file(s) have no readable contents for their saved revision. Readable files remain available; a current folder check does not resolve these omissions.`,
+        missing: `${dropboxGaps} Dropbox file(s) were not read. Their named coverage records identify the missing revisions; retained older copies may be out of date.`,
+        remedy: "Keep the saved checkpoint, resolve the named unread files and let a later check verify their readable revisions." });
+    }
     if (source.kind === "imessage" && Number(run?.metrics_version) >= 1 && Number(run.walk_complete) !== 1) {
       assessment.gaps.push({ type: "coverage_stale", source: source.name,
         detail: "The latest measured Messages capture has not completed its current local walk. Later messages may contain corrections to older figures; their dollar impact is unknown until they are read and delivered.",
         missing: "The Messages rows outside the latest completed walk have not been checked against the answer.",
         remedy: "Leave scheduled capture running until a later receipt confirms the current local walk is complete." });
     }
-    if (Number(run?.metrics_version) >= 1 && (Number(run.docs_refused) > 0 || Number(run.docs_failed) > 0 || run.refusal_reason)) {
+    if (Number(run?.metrics_version) >= 1 && (Number(run.docs_refused) > 0 || Number(run.docs_failed) > 0 || run.refusal_reason ||
+        (source.kind === "dropbox" && (Number(run.walk_complete) !== 1 || run.error)))) {
       const messages = source.kind === "imessage";
-      const label = source.kind === "calendar" ? "Calendar" : source.kind === "drive" ? "Google Drive" : "Gmail";
+      const label = source.kind === "calendar" ? "Calendar" : source.kind === "drive" ? "Google Drive" : source.kind === "dropbox" ? "Dropbox" : "Gmail";
       assessment.gaps.push({ type: "history_unproven", source: source.name,
         detail: messages
           ? "Messages capture can continue, but its latest measured receipt retains unresolved rows or earlier history. Older complete-sweep evidence does not establish current completeness; the missing or stale dollar impact is unknown."
@@ -4542,7 +4672,7 @@ export async function coverageGapReport(env, options = {}) {
 }
 
 /** Aggregate-only freshness for the public health receipt. */
-export async function sourceFreshnessCounts(env, { now = Date.now() } = {}) {
+export async function sourceFreshnessCounts(env, { now = Date.now(), includeCauses = false, externalSources = {} } = {}) {
   try {
     let result;
     try {
@@ -4556,7 +4686,11 @@ export async function sourceFreshnessCounts(env, { now = Date.now() } = {}) {
       // bounded compatibility retry keeps every older source classification.
       result = await env.DB.prepare(sourceFreshnessSql()).all();
     }
-    const assessment = assessCoverageRows(result?.results || [], { now });
+    const cloudFailures = await cloudGoogleRefreshFailures(env);
+    const rows = (result?.results || []).map(row => cloudFailures.has(row.name)
+      ? { ...row, stale_reason: cloudFailures.get(row.name) } : row);
+    if (includeCauses) return sourceHealthProjection(rows, assessCoverageRows, now, externalSources);
+    const assessment = assessCoverageRows(rows, { now });
     const { total, stale, unscheduled } = assessment.counts || {};
     if (![total, stale, unscheduled].every((value) =>
       Number.isSafeInteger(value) && value >= 0) || stale + unscheduled > total) {
@@ -4593,29 +4727,50 @@ export function sourceRefreshContinuation(source, run, failure, now) {
   return null;
 }
 
-/** Per-source freshness for `brain health` and `brain sources`, not for answers. */
-export async function freshnessReport(env, { now = Date.now() } = {}) {
+/** Source status for health views and bounded, supplemental answer metadata. */
+export async function freshnessReport(env, { now = Date.now(), sourceNames = null } = {}) {
+  if (sourceNames?.length === 0) return { sources: [] };
+  const sourceCount = sourceNames?.length || 0;
+  const readAll = sql => {
+    const statement = env.DB.prepare(sql);
+    return (sourceCount ? statement.bind(...sourceNames) : statement).all();
+  };
   let rows;
-  const readRows = async (includeGmailOmissions) => (await env.DB.prepare(sourceFreshnessSql({
-    ordered: true,
-    includeUnregisteredCounts: true,
-    includeGmailOmissions,
-    includeGmailSetAside: true,
-  })).all())?.results || [];
+  let storageCountsUnavailable = false;
+  const readRows = async (includeStorageCounts) => {
+    const read = async (includeGmailOmissions, includeCurrentCustomApi) => {
+      const result = await readAll(sourceFreshnessSql({ ordered: true, includeDetails: true,
+        includeStorageCounts, includeGmailOmissions, includeGmailSetAside: true, includeCurrentCustomApi, sourceCount }));
+      if (result?.success === false || !Array.isArray(result?.results)) throw new Error('source freshness read unavailable');
+      return result.results;
+    };
+    const readWithVisibility = (includeGmailOmissions) => includeStorageCounts
+      ? readWithCustomApiVisibility(env, present => read(includeGmailOmissions, present), { probe: false })
+      : read(includeGmailOmissions, false);
+    try {
+      return await readWithVisibility(true);
+    } catch (error) {
+      if (!missingCoverageRunColumns(error)) throw error;
+      return readWithVisibility(false);
+    }
+  };
   try {
     rows = await readRows(true);
-  } catch (error) {
-    if (!missingCoverageRunColumns(error)) return { sources: [], unavailable: true };
+  } catch {
+    // The document inventory is supplemental. Keep the registry and its
+    // actionable refresh receipts readable when storage counts are unavailable.
+    storageCountsUnavailable = true;
     try {
       rows = await readRows(false);
     } catch {
       return { sources: [], unavailable: true };
     }
   }
+  rows = await attachGoogleContentCounts(env, rows);
   let customConfig;
   let setupIssue;
   try {
-    customConfig = customApiConfigFromEnv(env);
+    if (!sourceCount) customConfig = customApiConfigFromEnv(env);
   } catch (error) {
     setupIssue = error.code;
   }
@@ -4638,9 +4793,22 @@ export async function freshnessReport(env, { now = Date.now() } = {}) {
       kind: "custom_api", status: "error", stale_reason: setupIssue, setup_issue: true,
     }];
   }
+  const cloudFailures = await cloudGoogleRefreshFailures(env, sourceNames);
   const latestRuns = new Map();
   try {
     let result;
+    // Current source receipts store Unix milliseconds. Older integrations can
+    // have ISO text in the same columns. SQLite julianday(integer) reads a
+    // day number and would silently lose every current success receipt.
+    const runTime = column => `CASE WHEN typeof(${column}) IN ('integer','real') THEN ${column}
+      ELSE unixepoch(${column},'subsec')*1000 END`;
+    const started = runTime("started_at");
+    const finished = runTime("finished_at");
+    const lastGood = `strftime('%Y-%m-%dT%H:%M:%fZ',
+      MAX(CASE WHEN walk_complete=1 AND metrics_version=1 AND docs_failed=0 AND error IS NULL
+        AND (${finished})>=(${started}) THEN (${finished}) END)
+      OVER (PARTITION BY source)/1000.0,'unixepoch') AS last_good_run_at`;
+    const selectedRuns = freshnessSourceFilter('sr.source', sourceCount, 'WHERE');
     const currentRunSql =
       `SELECT run_id,source,lane,started_at,finished_at,walk_complete,files_seen,
               docs_added,docs_updated,docs_unchanged,docs_refused,docs_failed,metrics_version,
@@ -4648,12 +4816,9 @@ export async function freshnessReport(env, { now = Date.now() } = {}) {
               failure_evidence,last_good_run_at
          FROM (
            SELECT sr.*,
-                  strftime('%Y-%m-%dT%H:%M:%fZ',
-                    MAX(CASE WHEN walk_complete=1 AND metrics_version=1 AND docs_failed=0 AND error IS NULL
-                      AND julianday(finished_at)>=julianday(started_at) THEN julianday(finished_at) END)
-                    OVER (PARTITION BY source)) AS last_good_run_at,
-                  ROW_NUMBER() OVER (PARTITION BY source ORDER BY started_at DESC, run_id DESC) AS source_rank
-             FROM sync_runs sr
+                  ${lastGood},
+                  ROW_NUMBER() OVER (PARTITION BY source ORDER BY (${started}) DESC, run_id DESC) AS source_rank
+             FROM sync_runs sr${selectedRuns}
          )
         WHERE source_rank=1`;
     const coverageRunSql =
@@ -4662,12 +4827,9 @@ export async function freshnessReport(env, { now = Date.now() } = {}) {
               confirmed_from,confirmed_through,target_from,target_through,refusal_reason,error,last_good_run_at
          FROM (
            SELECT sr.*,
-                  strftime('%Y-%m-%dT%H:%M:%fZ',
-                    MAX(CASE WHEN walk_complete=1 AND metrics_version=1 AND docs_failed=0 AND error IS NULL
-                      AND julianday(finished_at)>=julianday(started_at) THEN julianday(finished_at) END)
-                    OVER (PARTITION BY source)) AS last_good_run_at,
-                  ROW_NUMBER() OVER (PARTITION BY source ORDER BY started_at DESC, run_id DESC) AS source_rank
-             FROM sync_runs sr
+                  ${lastGood},
+                  ROW_NUMBER() OVER (PARTITION BY source ORDER BY (${started}) DESC, run_id DESC) AS source_rank
+             FROM sync_runs sr${selectedRuns}
          )
         WHERE source_rank=1`;
     const legacyRunSql =
@@ -4675,25 +4837,25 @@ export async function freshnessReport(env, { now = Date.now() } = {}) {
               docs_added,docs_updated,docs_unchanged,refusal_reason,error
          FROM (
            SELECT sr.*,
-                  ROW_NUMBER() OVER (PARTITION BY source ORDER BY started_at DESC, run_id DESC) AS source_rank
-             FROM sync_runs sr
+                  ROW_NUMBER() OVER (PARTITION BY source ORDER BY (${started}) DESC, run_id DESC) AS source_rank
+             FROM sync_runs sr${selectedRuns}
          )
         WHERE source_rank=1`;
     try {
-      result = await env.DB.prepare(currentRunSql).all();
+      result = await readAll(currentRunSql);
     } catch (error) {
       if (missingFailureEvidenceColumn(error)) {
         try {
           // Schema 38 remains readable while migration 0040 is pending. The
           // missing evidence is unknown; all existing coverage counters and
           // ranges keep their exact same-run meaning.
-          result = await env.DB.prepare(coverageRunSql).all();
+          result = await readAll(coverageRunSql);
         } catch (coverageError) {
           if (!missingCoverageRunColumns(coverageError)) throw coverageError;
-          result = await env.DB.prepare(legacyRunSql).all();
+          result = await readAll(legacyRunSql);
         }
       } else if (missingCoverageRunColumns(error)) {
-        result = await env.DB.prepare(legacyRunSql).all();
+        result = await readAll(legacyRunSql);
       } else {
         throw error;
       }
@@ -4706,8 +4868,15 @@ export async function freshnessReport(env, { now = Date.now() } = {}) {
     // view. Coverage falls back to unknown instead of breaking the whole read.
     if (!missingSyncRunsTable(error)) throw error;
   }
+  let signIns = new Map(), signInsUnavailable = false;
+  if (rows.some(row => signInProvider(row.kind))) {
+    try { signIns = await sourceSignIns(env); }
+    catch { signInsUnavailable = true; }
+  }
   // Kinds we can refresh without the client's machine being on.
   return {
+    ...(storageCountsUnavailable ? { storage_counts_unavailable: true } : {}),
+    ...(signInsUnavailable ? { provider_signin_unavailable: true } : {}),
     sources: rows.map((s) => {
       const unregistered = s.registered === 0 || s.registered === false || String(s.registered) === "0";
       const last = s.last_ingest_at ? Date.parse(s.last_ingest_at) : NaN;
@@ -4739,21 +4908,28 @@ export async function freshnessReport(env, { now = Date.now() } = {}) {
       else if (!unregistered && !Number.isFinite(last)) state = "never_synced";
       else if (!unregistered && (now - last) / 1000 > expected * 1.5) state = "stale";
       const latestRun = latestRuns.get(s.name) || null;
-      // Match the inventory's mixed Drive receipt classification. Accepted
-      // siblings are useful work, while failed files still need recovery.
-      // A set-aside count or an older successful run cannot prove this state.
-      const drivePartialFailedCount = !unregistered && !retirement.retired && s.kind === "drive" &&
-        s.status === "error" && s.stale_reason === "INGEST_FAILED" && latestRun?.lane === "incremental" &&
-        latestRun.error === "INGEST_FAILED" && latestRun.walk_complete === 0 &&
-        latestRun.metrics_version === 1 && latestRun.refusal_reason === null &&
-        Number.isFinite(timestampMs(latestRun.finished_at)) &&
-        Number.isSafeInteger(latestRun.docs_failed) && latestRun.docs_failed > 0 &&
-        [latestRun.docs_added, latestRun.docs_updated, latestRun.docs_unchanged].some(count =>
-          Number.isSafeInteger(count) && count > 0) ? latestRun.docs_failed : null;
-      if (drivePartialFailedCount !== null) {
-        state = "review";
-        reason = `Some Google Drive files were accepted. ${drivePartialFailedCount} ${drivePartialFailedCount === 1 ? "file needs" : "files need"} another attempt. See Drive sync status for each file's reason.`;
+      const lastAttempt = timestampMs(latestRun?.started_at);
+      const lastFailure = latestRun?.error
+        ? parseStoredSourceFailureEvidence(latestRun.failure_evidence, {
+            status: "error", kind: s.kind,
+            metricsVersion: Number(latestRun.metrics_version) === 1 ? 1 : 0,
+            measuredDocsFailed: Number(latestRun.metrics_version) === 1 ? latestRun.docs_failed : null,
+            measuredDocsRefused: latestRun.docs_refused,
+          }) : null;
+      const attention = !unregistered && !retirement.retired && s.kind === "drive" &&
+        s.status === "error" && s.stale_reason === "INGEST_FAILED"
+        ? driveFileAttentionPresentation(lastFailure, latestRun, now, expected || 86400) : null;
+      if (attention) { state = attention.state; reason = attention.reason; }
+      const cloudFailure = cloudFailures.get(s.name);
+      const refreshFailure = cloudFailure === "INGEST_FAILED" && operational.state === "broken" && s.stale_reason
+        ? normalizeSourceReceiptIssueCode(s.stale_reason)
+        : cloudFailure || latestGoogleRefreshFailure(s, latestRun);
+      if (refreshFailure && !unregistered && !retirement.retired && !attention && state !== "review" &&
+          (cloudFailure || state !== "indexing")) {
+        state = "broken";
+        reason = sourceReceiptOwnerMessage(refreshFailure);
       }
+      const repairAction = googleRefreshRecovery(s.kind, state, refreshFailure || s.stale_reason, lastFailure);
       const gmailSetAside = gmailSetAsideFields(parseGmailSetAside(s.gmail_set_aside));
       const withheld = parseProviderWithheldReason(latestRun?.refusal_reason, s.kind, latestRun?.docs_refused);
       if (!unregistered && !retirement.retired && !operational.state && s.status === "ready" &&
@@ -4768,9 +4944,24 @@ export async function freshnessReport(env, { now = Date.now() } = {}) {
       }
       if (state === "broken" && redirects?.redirect_address) reason = customApiRedirectMessage(redirects.redirect_address);
       if (redirects?.endpoint_moves) reason = [reason, ...redirects.endpoint_moves.map(customApiMoveMessage)].filter(Boolean).join(" ");
+      if (Number.isSafeInteger(s.stored_documents)) {
+        const storage = s.stored_documents === 0 ? 'No records are stored for this source.'
+          : `${s.stored_documents} stored ${s.stored_documents === 1 ? 'record' : 'records'}. ${s.text_documents} ${s.text_documents === 1 ? 'has' : 'have'} text available to search.`;
+        reason = [reason, storage].filter(Boolean).join(' ');
+      }
+      const providerCode = parseStoredHelpProvider(helpProviderForSource(s.kind), latestRun?.failure_evidence)?.code;
+      const signIn = signIns.get(s.name);
+      const needsSignIn = signIn?.needsYou && !unregistered && !retirement.retired;
+      if (needsSignIn) { state = 'needs_you'; reason = signInCopy(signIn.detail.provider); }
       const report = {
         name: s.name, kind: s.kind, state,
-        reason_code: s.stale_reason || latestRun?.error || (state === "ok" ? "CHECK_OK" : "NOT_RECORDED"),
+        ...(s.stale_reason===GOOGLE_CONTENT_PENDING?{content_pending_count:s.content_pending_count,continuation:"catching_up"}:{}),
+        reason_code: needsSignIn ? 'AUTH_EXPIRED' : refreshFailure || s.stale_reason || latestRun?.error || (state === "ok" ? "CHECK_OK" : "NOT_RECORDED"),
+        ...(repairAction ? { repair_action: repairAction } : {}),
+        ...(cloudFailure && repairAction ? { refresh_mode: "cloud" } : {}),
+        ...(signIn ? { sign_in: signIn.detail } : {}),
+        ...(needsSignIn ? { reconnect_url: reconnectUrl(signIn.detail.provider) } : {}),
+        ...(providerCode ? { provider_error_code: providerCode } : {}),
         ...redirects,
         // Null is a real, owner-only unassigned state for registered sources.
         // Unregistered is distinguished by `state`; ownerSystemStatus converts
@@ -4779,12 +4970,19 @@ export async function freshnessReport(env, { now = Date.now() } = {}) {
         source_status: String(s.status || "").toLowerCase() === "ready" && customApiRefusedRows > 0
           ? "ready_with_warnings"
           : String(s.status || "") || null,
-        ...(drivePartialFailedCount !== null ? { drive_partial_failed_count: drivePartialFailedCount } : {}),
+        ...(attention ? { drive_partial_failed_count: latestRun.docs_failed } : {}),
         refused_rows: customApiRefusedRows,
-        documents: Number(s.document_count || 0),
+        failed_documents: latestRun?.metrics_version === 1 ? latestRun.docs_failed : null,
+        documents: storageCountsUnavailable ? null : s.stored_documents ?? Number(s.document_count || 0),
+        ...(Number.isSafeInteger(s.text_documents) ? { documents_with_searchable_text: s.text_documents } : {}),
         days_since_ingest: days,
         expected_every_days: expected ? Math.max(1, Math.round(expected / 86400)) : null,
         // A failed or legacy run cannot advance this successful-run observation.
+        last_attempt_at: Number.isFinite(lastAttempt) && lastAttempt <= now
+          ? new Date(lastAttempt).toISOString() : null,
+        last_attempt_code: !latestRun?.error ? null :
+          SOURCE_RECEIPT_ISSUE_CODES.includes(latestRun.error) ? latestRun.error : "other",
+        last_attempt_refused: latestRun?.metrics_version === 1 ? latestRun.docs_refused : null,
         last_good_run_at: Number.isFinite(timestampMs(latestRun?.last_good_run_at)) &&
           timestampMs(latestRun.last_good_run_at) <= now ? latestRun.last_good_run_at : null,
         last_complete_sweep_at: s.last_complete_sweep_at || null,
@@ -4801,23 +4999,15 @@ export async function freshnessReport(env, { now = Date.now() } = {}) {
           ? { issue_code: s.stale_reason } : {}),
         automatable,
       };
-      const lastFailure = latestRun?.error
-          ? parseStoredSourceFailureEvidence(latestRun.failure_evidence, {
-              status: "error",
-              kind: String(s.kind || "").trim().toLowerCase(),
-              metricsVersion: Number(latestRun.metrics_version) === 1 ? 1 : 0,
-              measuredDocsFailed: Number(latestRun.metrics_version) === 1
-                ? latestRun.docs_failed
-                : null,
-            })
-          : null;
       const continuation = ["ok", "stale", "broken", "review", "never_synced"].includes(state)
         ? sourceRefreshContinuation(s, latestRun, lastFailure, now) : null;
       // A failed run updates freshness, but carries no new omission evidence.
       const unreadable = s.gmail_unreadable_count;
-      return {
+      const projected = {
         ...report,
         ...gmailSetAside,
+        ...localCloudWaitingFields(latestRun?.refusal_reason, s.kind),
+        ...unreadInputsFields(latestRun?.refusal_reason),
         ...(Number.isSafeInteger(unreadable) && unreadable > 0 ? { gmail_unreadable_count: unreadable } : {}),
         ...(s.kind === "gmail" && latestRun?.run_id && !latestRun.error &&
           Number(latestRun.walk_complete) === 1 && Number(latestRun.metrics_version) === 1 &&
@@ -4826,8 +5016,13 @@ export async function freshnessReport(env, { now = Date.now() } = {}) {
           ? { gmail_verified_run_id: latestRun.run_id } : {}),
         last_failure: lastFailure,
         ...(continuation ? { continuation } : {}),
+        ...(continuation === "rate_limited"
+          ? { retry_observed_at: new Date(timestampMs(latestRun.finished_at)).toISOString() } : {}),
         coverage: sourceCoverageFromEvidence({
           ...report,
+          // Overdue display must not promote a held source's evidence state.
+          state: attention ? "review" : report.state,
+          live_updates_current: attention?.state === 'review',
           last_ingest_at: s.last_ingest_at || null,
           expected_every_days: expected ? Math.max(1, Math.round(expected / 86400)) : null,
         }, {
@@ -4839,6 +5034,16 @@ export async function freshnessReport(env, { now = Date.now() } = {}) {
           projectionPending: null,
         }),
       };
+      // sync_runs uses millisecond clocks; normalize only this owner projection.
+      const ownerFileCheck = lastFailure?.error_class === "file_attention" && latestRun
+        ? driveFileAttentionPresentation(lastFailure, { ...latestRun,
+            started_at: Number.isFinite(timestampMs(latestRun.started_at)) ? new Date(timestampMs(latestRun.started_at)).toISOString() : null,
+            finished_at: Number.isFinite(timestampMs(latestRun.finished_at)) ? new Date(timestampMs(latestRun.finished_at)).toISOString() : null,
+          }, now, expected || 86400) : null;
+      return { ...projected, owner_status: ownerSourceStatus({ ...projected,
+        ...(ownerFileCheck?.state === "review" ? { checked_at: new Date(timestampMs(latestRun.finished_at)).toISOString() } : {}),
+        ...(withheld ? { docs_withheld: withheld.count, withheld_reasons: withheld.reasons } : {}),
+      }, { now }) };
     }),
   };
 }
@@ -5193,7 +5398,7 @@ export const inventoryLatestRunsSql = `WITH heads AS MATERIALIZED (
 const drivePartialReceiptSql = (alias = "") => `
   ${alias}lane='incremental' AND ${alias}error='INGEST_FAILED'
   AND ${alias}walk_complete=0
-  AND ${alias}metrics_version=1 AND ${alias}docs_failed>0 AND ${alias}refusal_reason IS NULL
+  AND ${alias}metrics_version=1 AND ${alias}docs_failed>0 AND (${alias}refusal_reason IS NULL OR ${alias}refusal_reason GLOB 'unread_inputs_v1:*')
   AND (${alias}docs_added>0 OR ${alias}docs_updated>0 OR ${alias}docs_unchanged>0)`;
 
 // Exported so the scale regression can run this exact statement against a
@@ -5274,12 +5479,14 @@ export const sourceInventorySql = ({
            -- fields below. Refused files are visible coverage gaps, not retryable
            -- run failures. An unmeasured refusal remains fail-closed.
            MAX(CASE WHEN finished_at IS NOT NULL AND error IS NULL
-                         AND (refusal_reason IS NULL OR (metrics_version=1 AND docs_refused>0 AND docs_failed=0))
+                         AND (walk_complete=1 OR NOT EXISTS (
+                           SELECT 1 FROM sources WHERE name=runs.source AND kind='dropbox'))
+                         AND (refusal_reason IS NULL OR refusal_reason GLOB 'unread_inputs_v1:*' OR (metrics_version=1 AND docs_refused>0 AND docs_failed=0))
                          AND COALESCE(docs_failed,0)=0
                          AND (metrics_version<>1 OR docs_added>0 OR docs_updated>0 OR docs_unchanged>0)
                     THEN finished_at END) AS last_successful_run_at,
            MAX(CASE WHEN ${drivePartialReceiptSql()} THEN finished_at END) AS last_drive_partial_at
-      FROM ${pagedReceipts ? "inventory_run_page" : "sync_runs"}
+      FROM ${pagedReceipts ? "inventory_run_page" : "sync_runs"} runs
      GROUP BY source
   ),
   latest_withholding AS (
@@ -5291,7 +5498,7 @@ export const sourceInventorySql = ({
     ) WHERE source_rank=1
   ),
   latest_runs AS (
-    SELECT source,lane,started_at,finished_at,walk_complete,files_seen,
+    SELECT run_id,source,lane,started_at,finished_at,walk_complete,files_seen,
            docs_added,docs_updated,docs_unchanged,docs_refused,docs_failed,metrics_version,
            confirmed_from,confirmed_through,target_from,target_through,proposed_deletes,
            delete_action,refusal_reason,error,
@@ -5354,6 +5561,7 @@ export const sourceInventorySql = ({
          rr.first_run_started_at,
          rr.last_successful_run_at,
          rr.last_drive_partial_at,
+         r.run_id AS run_id,
          r.lane AS run_lane,
          r.started_at AS run_started_at,
          r.finished_at AS run_finished_at,
@@ -5382,6 +5590,8 @@ export const sourceInventorySql = ({
            WHEN r.finished_at IS NULL THEN 'in_progress'
            WHEN s.kind='drive' AND ${drivePartialReceiptSql("r.")} THEN 'partial'
            WHEN r.error IS NOT NULL OR COALESCE(r.docs_failed,0)>0 THEN 'failed'
+           WHEN r.refusal_reason GLOB 'unread_inputs_v1:*' THEN 'partial'
+           WHEN s.kind='upload' AND r.refusal_reason GLOB 'local_cloud_waiting_v1:*' THEN 'partial'
            WHEN r.metrics_version=1 AND COALESCE(r.docs_added,0)=0
              AND COALESCE(r.docs_updated,0)=0 AND COALESCE(r.docs_unchanged,0)=0
              THEN CASE WHEN r.docs_refused>0 OR r.refusal_reason IS NOT NULL THEN 'refused' ELSE 'empty' END
@@ -5392,7 +5602,8 @@ export const sourceInventorySql = ({
            ELSE 'completed'
          END AS run_outcome,
          CASE WHEN r.error IS NULL THEN 0 ELSE 1 END AS run_had_error,
-         CASE WHEN r.refusal_reason IS NULL THEN 0 ELSE 1 END AS run_was_refused,
+         r.error AS run_error_code,
+         CASE WHEN r.refusal_reason IS NULL OR r.refusal_reason GLOB 'unread_inputs_v1:*' OR (s.kind='upload' AND r.refusal_reason GLOB 'local_cloud_waiting_v1:*') THEN 0 ELSE 1 END AS run_was_refused,
          COUNT(*) OVER () AS inventory_total
     FROM source_names n
     LEFT JOIN sources s ON s.name=n.name
@@ -5501,7 +5712,7 @@ export async function sourceInventorySlice(env, {
   // older schema has no custom documents, so its reader stays exact without
   // referencing tables that do not exist yet.
   const result = await readWithCustomApiVisibility(env, readInventory, { probe: false });
-  const rawRows = Array.isArray(result?.results) ? result.results : [];
+  const rawRows = await attachGoogleContentCounts(env, Array.isArray(result?.results) ? result.results : []);
   const zoomStatus = rawRows.some(row => row.name === "zoom" && row.kind === "zoom" && Number(row.registered) === 1)
     ? await zoomSourceStatus(env, { now }) : null;
   // Retirement is an append-only event decision by id, not event timestamp.
@@ -5582,6 +5793,7 @@ export async function sourceInventorySlice(env, {
     const latestRun = row.run_lane === null || row.run_lane === undefined
       ? null
       : {
+          run_id: row.run_id || null,
           lane: String(row.run_lane),
           started_at: inventoryTimestamp(row.run_started_at),
           finished_at: inventoryTimestamp(row.run_finished_at),
@@ -5603,6 +5815,8 @@ export async function sourceInventorySlice(env, {
             ? row.run_delete_action
             : null,
           outcome: row.run_outcome || null,
+          ...localCloudWaitingFields(row.run_refusal_reason, row.kind),
+          ...unreadInputsFields(row.run_refusal_reason),
         };
     const lastWithheld = parseProviderWithheldReason(row.withheld_reason, row.kind, row.withheld_refused);
     const withheld = parseProviderWithheldReason(row.run_refusal_reason, row.kind, latestRun?.docs_refused);
@@ -5616,11 +5830,6 @@ export async function sourceInventorySlice(env, {
     }
     const withheldCheckAt = providerWithheldCheckAt(row.kind, latestRun);
     const quietCheckAt = providerNoChangeCheckAt(row.kind, latestRun);
-    if (registered && !retirement.retired && row.kind === "drive" && row.status === "error" &&
-        latestRun?.outcome === "partial" && latestRun.docs_failed > 0) {
-      state = "review";
-      reason = `Some Google Drive files were accepted. ${latestRun.docs_failed} ${latestRun.docs_failed === 1 ? "file needs" : "files need"} another attempt. See Drive sync status for each file's reason.`;
-    }
     if (registered && !retirement.retired && row.status === "ready" && quietCheckAt) {
       const age = now - Date.parse(quietCheckAt);
       state = !expectedSeconds ? (automatable ? "unscheduled" : "manual")
@@ -5632,17 +5841,30 @@ export async function sourceInventorySlice(env, {
       state = age >= 0 && age <= (expectedSeconds || 86400) * 1000 * 1.5 ? "ok" : "stale";
       reason = `ran ${withheldCheckAt}; ${providerSetAsideOwnerCopy(latestRun)}`;
     }
-    const lastFailure = latestRun?.outcome === "failed"
+    const lastFailure = row.run_had_error
       ? parseStoredSourceFailureEvidence(row.run_failure_evidence, {
           status: "error",
           kind: String(row.kind || "").trim().toLowerCase(),
           metricsVersion: latestRun.metrics_version,
           measuredDocsFailed: latestRun.metrics_version === 1 ? latestRun.docs_failed : null,
+          measuredDocsRefused: latestRun.docs_refused,
         })
       : null;
+    const attention = registered && !retirement.retired && row.kind === "drive" &&
+      row.status === "error" && row.stale_reason === "INGEST_FAILED"
+      ? driveFileAttentionPresentation(lastFailure, {...latestRun, error: row.run_had_error ? row.stale_reason : null}, now, expectedSeconds || 86400) : null;
+    if (attention) { state = attention.state; reason = attention.reason; }
+    const refreshFailure = latestGoogleRefreshFailure(row, { ...latestRun, error: row.run_error_code });
+    if (refreshFailure && registered && !retirement.retired && !attention && !["indexing", "review"].includes(state)) {
+      state = "broken";
+      reason = sourceReceiptOwnerMessage(refreshFailure);
+    }
+    const repairAction = googleRefreshRecovery(row.kind, state, refreshFailure || row.stale_reason, lastFailure);
     const freshness = {
+      ...(row.stale_reason===GOOGLE_CONTENT_PENDING?{content_pending_count:row.content_pending_count,continuation:"catching_up"}:{}),
       state,
       reason,
+      ...(repairAction ? { repair_action: repairAction, reason_code: refreshFailure || normalizeSourceReceiptIssueCode(row.stale_reason) } : {}),
       days_since_ingest: days,
       expected_refresh_seconds: expectedSeconds,
       expected_every_days: expectedSeconds ? Math.max(1, Math.round(expectedSeconds / 86400)) : null,
@@ -5656,7 +5878,10 @@ export async function sourceInventorySlice(env, {
     };
     freshness.coverage = sourceCoverageFromEvidence({
       kind: String(row.kind || "unregistered"),
-      state,
+      content_pending_count:row.content_pending_count,
+      continuation:row.stale_reason===GOOGLE_CONTENT_PENDING?"catching_up":null,
+      state: attention ? "review" : state,
+      live_updates_current: attention?.state === 'review',
       documents: logicalDocuments,
       last_ingest_at: freshness.last_ingest_at,
       last_complete_sweep_at: freshness.last_complete_sweep_at,
@@ -5675,7 +5900,7 @@ export async function sourceInventorySlice(env, {
 
     const kind = String(row.kind || "unregistered");
     const provider = SOURCE_PROVIDER_BY_KIND[kind.toLowerCase()] || null;
-    const scopeReceipt = maskedSourceScope(row.scope);
+    const scopeReceipt = (kind === "dropbox" ? maskedDropboxScope(row.scope) : null) || maskedSourceScope(row.scope);
     const cursorPresent = registered && typeof row.sync_cursor === "string" && row.sync_cursor.length > 0;
     const firstIngest = earliestInventoryTimestamp([
       ["stored_document", row.first_stored_ingest_at],
@@ -5723,6 +5948,7 @@ export async function sourceInventorySlice(env, {
         cursor: {
           status: registered ? (cursorPresent ? "present" : "absent") : "unavailable",
           masked: true,
+          ...(kind === "dropbox" && dropboxCursorCustody(row.sync_cursor) ? { custody: "owner_machine" } : {}),
           updated_at: inventoryTimestamp(row.cursor_updated_at),
         },
         status: !registered || configurationMissing.length
@@ -5820,6 +6046,7 @@ export async function sourceInventorySlice(env, {
       },
       receipt: registered
         ? {
+            ...(row.stale_reason===GOOGLE_CONTENT_PENDING?{content_pending_count:row.content_pending_count}:{}),
             status: typeof row.status === "string" && row.status ? row.status : null,
             registered_at: inventoryTimestamp(row.created_at),
             first_ingest_observed_at: firstIngest.at,
@@ -5832,9 +6059,9 @@ export async function sourceInventorySlice(env, {
             last_successful_run_at: inventoryTimestamp(kind === 'bank_activity' ? row.last_ingest_at
               : kind === "drive" ? Math.max(row.last_successful_run_at, row.last_drive_partial_at) || null
                 : row.last_successful_run_at),
-            last_check_at: row.stale_reason === DRIVE_CHECKPOINT_PENDING
+            last_check_at: sourceCheckpointPending(row.stale_reason)
               ? inventoryTimestamp(row.last_ingest_at)
-              : providerNoChangeCheckAt(kind, latestRun) || withheldCheckAt || inventoryTimestamp(row.last_successful_run_at),
+              : attention?.checked_at || providerNoChangeCheckAt(kind, latestRun) || withheldCheckAt || inventoryTimestamp(row.last_successful_run_at),
             ...(sourceId === "zoom" && kind === "zoom" && zoomStatus ? { zoom: zoomStatus } : {}),
             complete_history_through: inventoryTimestamp(row.last_complete_sweep_at),
             reported_logical_documents: inventoryCount(row.reported_logical_documents),
@@ -8030,13 +8257,17 @@ export async function outboxDepth(env) {
 export async function vectorReadiness(env, {
   outbox = null,
   expectedVectorCount = null,
+  now = Date.now(),
+  signal = null,
 } = {}) {
+  signal?.throwIfAborted();
   let description;
   try {
     description = await env.VECTORIZE.describe();
   } catch (error) {
     throw new Error(`the vector index could not report readiness: ${String(error?.message || error).slice(0, 240)}`);
   }
+  signal?.throwIfAborted();
   const vectorCount = Number(
     description?.vectorCount ?? description?.vectorsCount ?? description?.count,
   );
@@ -8047,6 +8278,7 @@ export async function vectorReadiness(env, {
   const backlog = outbox && Number.isSafeInteger(outbox.pending)
     ? outbox
     : await outboxDepth(env);
+  signal?.throwIfAborted();
   const state = await env.DB.prepare(
     `SELECT schema_version,
             outbox_generation,
@@ -8126,6 +8358,7 @@ export async function vectorReadiness(env, {
       PROJECTION_CATCHUP_MAX_PENDING + 1,
     );
     if (proofLimit > pending) {
+      signal?.throwIfAborted();
       const proof = await env.DB.prepare(PROPORTIONAL_OUTBOX_COUNT_SQL).bind(proofLimit).first();
       const observed = Number(proof?.n);
       if (!Number.isSafeInteger(observed) || observed < pending || observed > proofLimit) {
@@ -8181,8 +8414,15 @@ export async function vectorReadiness(env, {
   if (providerOrphanQueryReady && reason !== "vector_count_mismatch") {
     throw new Error("provider-orphan query readiness requires a vector count mismatch");
   }
-  const queryReady = ready || providerOrphanQueryReady;
-  if (queryReady && !ready) {
+  const catchupQueryReady = projectionQueryCatchupEligible({
+    ready, reason, projection_status: status, expected_vectors: expected, actual_vectors: vectorCount,
+    pending, proportional_pending: proportionalPending, proportional_pending_exact: proportionalPendingExact,
+    pending_is_capped: backlog.pending_is_capped === true, oldest_queued_at: backlog.oldest_queued_at,
+  }, { now });
+  const queryReady = ready || providerOrphanQueryReady || catchupQueryReady;
+  if (catchupQueryReady) {
+    action = "Search is usable while a small amount of meaning-search work finishes. A new or updated record may not be found by meaning yet.";
+  } else if (queryReady && !ready) {
     action = "Search is fully usable. Run `brain health <manifest>` to review the small provider-only vector excess.";
   }
   const receipt = {

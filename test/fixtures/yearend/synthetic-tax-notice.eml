@@ -1,0 +1,40 @@
+From: sender@example.invalid
+To: owner@example.invalid
+Subject: Synthetic tax document notice
+Date: Sat, 31 Jan 2026 12:00:00 +0000
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="synthetic-tax-mime-2025"
+
+--synthetic-tax-mime-2025
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+
+Your 2025 tax form is attached. This body deliberately contains no dollar fig=
+ures. Synthetic test only.
+
+--synthetic-tax-mime-2025
+Content-Type: application/pdf
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename="synthetic-1099-nec-2025.pdf"
+MIME-Version: 1.0
+
+JVBERi0xLjMKJeLjz9MKMSAwIG9iago8PAovUHJvZHVjZXIgKHB5cGRmKQo+PgplbmRvYmoKMiAw
+IG9iago8PAovVHlwZSAvUGFnZXMKL0NvdW50IDEKL0tpZHMgWyA0IDAgUiBdCj4+CmVuZG9iagoz
+IDAgb2JqCjw8Ci9UeXBlIC9DYXRhbG9nCi9QYWdlcyAyIDAgUgo+PgplbmRvYmoKNCAwIG9iago8
+PAovVHlwZSAvUGFnZQovUmVzb3VyY2VzIDw8Ci9Gb250IDw8Ci9GMSA1IDAgUgo+Pgo+PgovTWVk
+aWFCb3ggWyAwLjAgMC4wIDYxMiA3OTIgXQovUGFyZW50IDIgMCBSCi9Db250ZW50cyA2IDAgUgo+
+PgplbmRvYmoKNSAwIG9iago8PAovVHlwZSAvRm9udAovU3VidHlwZSAvVHlwZTEKL0Jhc2VGb250
+IC9IZWx2ZXRpY2EKPj4KZW5kb2JqCjYgMCBvYmoKPDwKL0xlbmd0aCAzNzQKPj4Kc3RyZWFtCkJU
+IC9GMSAxMiBUZiA0MCA3NjAgVGQgKFNZTlRIRVRJQyBURVNUIE9OTFkgLSBGb3JtIDEwOTktTkVD
+IC0gTk9UIEZPUiBGSUxJTkcpIFRqIEVUCkJUIC9GMSAxMiBUZiA0MCA3NDAgVGQgKFRheCB5ZWFy
+IDIwMjUuIFJlY2lwaWVudDogU3ludGhldGljIGJ1c2luZXNzLikgVGogRVQKQlQgL0YxIDEyIFRm
+IDUwIDcwNSBUZCAoMTIwMDAwLjAwKSBUaiBFVApCVCAvRjEgMTIgVGYgNDAgNjc1IFRkIChCb3gg
+MTogTm9uZW1wbG95ZWUgY29tcGVuc2F0aW9uLiBBbGwgYW1vdW50cyBVU0QuKSBUaiBFVApCVCAv
+RjEgMTIgVGYgNDAgNjUwIFRkIChObyBvZmZpY2lhbCBJUlMgdGVtcGxhdGUgb3IgdGF4cGF5ZXIg
+aWRlbnRpZmllciBpcyBpbmNsdWRlZC4pIFRqIEVUCmVuZHN0cmVhbQplbmRvYmoKeHJlZgowIDcK
+MDAwMDAwMDAwMCA2NTUzNSBmIAowMDAwMDAwMDE1IDAwMDAwIG4gCjAwMDAwMDAwNTQgMDAwMDAg
+biAKMDAwMDAwMDExMyAwMDAwMCBuIAowMDAwMDAwMTYyIDAwMDAwIG4gCjAwMDAwMDAyOTQgMDAw
+MDAgbiAKMDAwMDAwMDM2NCAwMDAwMCBuIAp0cmFpbGVyCjw8Ci9TaXplIDcKL1Jvb3QgMyAwIFIK
+L0luZm8gMSAwIFIKPj4Kc3RhcnR4cmVmCjc4OQolJUVPRgo=
+
+--synthetic-tax-mime-2025--

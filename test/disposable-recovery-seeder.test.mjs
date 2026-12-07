@@ -1,3 +1,4 @@
+import { CURRENT_VERSION } from './helpers/package-version.mjs';
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -130,12 +131,12 @@ function fakeBatchReceipt(documents, status = "created") {
 }
 
 function emptyInventory() {
-  return { version: "0.4.39", backend: "d1", vector_drain_mode: "active", rows: [] };
+  return { version: CURRENT_VERSION, backend: "d1", vector_drain_mode: "active", rows: [] };
 }
 
 function completeInventory(fixture = disposableRecoveryFixture()) {
   return {
-    version: "0.4.39",
+    version: CURRENT_VERSION,
     backend: "d1",
     vector_drain_mode: "active",
     vector_backlog: {
@@ -168,7 +169,7 @@ function completeInventory(fixture = disposableRecoveryFixture()) {
 
 function prefixInventory(documents, fixture = disposableRecoveryFixture()) {
   return {
-    version: "0.4.39",
+    version: CURRENT_VERSION,
     backend: "d1",
     vector_drain_mode: "active",
     rows: [{

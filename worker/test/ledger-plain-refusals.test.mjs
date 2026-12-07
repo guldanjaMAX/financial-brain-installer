@@ -197,12 +197,18 @@ test('CLI and MCP preserve the bank explanation without printing decision codes'
   assert.match(handoffText, /No bank rows have been read.*Still needed:/s);
   assert.match(handoffText, /brain_money_overview.*brain_money_guide.*brain_money_query/s);
   assert.equal(reads, 2, 'CLI and document MCP read; the bank handoff never borrows document evidence');
+  assert.match(rpc.result.content.map(c => c.text).join('\n'),
+    /Coverage:.*Missing or counted twice:.*Estimates:.*How to check:/s,
+    'the connector recovery keeps the five-part owner contract');
   for (const text of [printed.join('\n'), rpc.result.content.map(c => c.text).join('\n')]) {
     assertOwnerEvidence(text);
     assert.match(text, /Still needed:/, 'each surface retains the missing evidence');
     // Keep the frozen jargon oracle on the original bank bounds and next action.
     // The added evidence note is checked separately above and in the handoff.
-    const facts = text.split('\n').filter(line => !line.includes('Still needed:')).join('\n');
+    // The mandatory contract heading is the sole vocabulary exception. Keep
+    // the frozen jargon oracle on every factual word and every other line.
+    const facts = text.split('\n').filter(line => !line.includes('Still needed:'))
+      .map(line => line.replace(/^Coverage:/, 'Included records:')).join('\n');
     ownerMessages.push(facts);
     assert.ok(text.includes(detail.split('\n')[0]), 'every factual bank qualification retained');
     assert.equal(text.trim().split('\n').at(-1), 'Next: ask again with a name, date or exact phrase the record would contain.');

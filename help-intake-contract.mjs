@@ -1,0 +1,450 @@
+// Wire contract shared by brain-installer and financialbrain-site.
+// Copy this file byte for byte with any change and update the contract tests in both repos.
+// Keep the code free of Node, site and owner dependencies.
+
+export const HELP_SCHEMA_VERSION = 1;
+export const HELP_ADDRESS = "help@financialbrain.ai";
+export const HELP_MAX_BODY_BYTES = 23_000;
+export const HELP_MAX_SUMMARY_LENGTH = 4000;
+export const HELP_MAX_NOTE_LENGTH = 1000;
+export const HELP_MAX_DIAGNOSTICS_BYTES = 21_000;
+export const HELP_REQUIRED_FIELDS = Object.freeze(["schema_version", "product_version", "platform", "reference_id", "summary", "reply_to"]);
+export const HELP_OPTIONAL_FIELDS = Object.freeze(["note", "diagnostics", "synthetic"]);
+export const HELP_PLATFORMS = Object.freeze(["darwin", "win32", "linux"]);
+export const HELP_PROBE_REPLY = "help-probe@example.invalid";
+export const HELP_PRIVACY_REJECTION = "UNSAFE_CONTENT";
+export const HELP_VERSION = /^\d{1,3}\.\d{1,3}\.\d{1,3}(?:-(?:alpha|beta|rc)\.\d{1,3})?$/u;
+export const HELP_REFERENCE = /^FB-(?:[A-F0-9]{4}-){3}[A-F0-9]{4}$/u;
+
+export const SUPPORT_COMMANDS = Object.freeze([
+  "repair",
+  "ask",
+  "assistant-repair",
+  "auth",
+  "bank",
+  "connect",
+  "content",
+  "diagnose",
+  "deploy",
+  "disconnect",
+  "doctor",
+  "drain",
+  "eval",
+  "financial-picture",
+  "folder",
+  "forget",
+  "health",
+  "ingest",
+  "install",
+  "mcp-config",
+  "migrate",
+  "provision",
+  "provenance-repair",
+  "reindex",
+  "rollback",
+  "schedule",
+  "secrets",
+  "setup",
+  "sources",
+  "status",
+  "support",
+  "test",
+  "update",
+  "upgrade",
+  "verify",
+  "whatsnew",
+]);
+
+export const SUPPORT_ERROR_CODES = Object.freeze([
+  "WINDOWS_BRAIN_FOLDER_ACCESS",
+  "ANSWER_MODEL_NOT_REVIEWED",
+  "ANTHROPIC_ACCOUNT_NEEDS_CREDIT",
+  "ANTHROPIC_CHECK_FAILED",
+  "ANTHROPIC_KEY_NOT_ACCEPTED",
+  "ANTHROPIC_ROLLBACK_INCOMPLETE",
+  "AUTH_DENIED",
+  "AUTH_EXPIRED",
+  "AUTH_REQUIRED",
+  "CLOUDFLARE_KEYRING_UNAVAILABLE",
+  "ADMIN_KEY_MISMATCH",
+  "BRAIN_DOMAIN_MISSING",
+  "BRAIN_DOMAIN_NOT_SAVED",
+  "BRAIN_LOCK_FOLDER_PER_USER",
+  "BRAIN_LOCK_FOLDER_UNUSABLE",
+  "BOOTSTRAP_READY_NO_MANIFEST",
+  "CLAUDE_DOCTOR_FAILED",
+  "CLAUDE_DOCTOR_REQUIRES_INTERACTIVE_TERMINAL",
+  "CLAUDE_HANDOFF_FAILED",
+  "CLAUDE_NATIVE_EXECUTABLE_REQUIRED",
+  "CLAUDE_PATH_RUNTIME_UNAVAILABLE",
+  "CLAUDE_PATH_UPDATE_FAILED",
+  "CLAUDE_WORKSPACE_COLLISION",
+  "CLAUDE_WORKSPACE_UNAVAILABLE",
+  "CLOUDFLARE_ACCOUNT_MISMATCH",
+  "CLOUDFLARE_PERMISSION_MISSING",
+  "CLOUDFLARE_SECRET_READBACK_FAILED",
+  "CLOUDFLARE_TOKEN_NOT_ACTIVE",
+  "CLOUDFLARE_WORKERS_SUBDOMAIN_UNREGISTERED",
+  "CLOUDFLARE_WORKERS_SUBDOMAIN_REGISTER_FAILED",
+  "COMMAND_FAILED",
+  "CONFIG_INVALID",
+  "ELEVATED_INSTALL_SESSION",
+  "EXISTING_BRAIN_RECOVERY_REQUIRED",
+  "EXPECTED_LOCAL_INSTALL_RECORD_MISSING",
+  "EXTRACTION_FAILED",
+  "FORMAT_UNSUPPORTED",
+  "GMAIL_MESSAGES_REFUSED",
+  "HEALTH_CHECK_FAILED",
+  "INDEX_WRITE_FAILED",
+  "INGEST_FAILED",
+  "INPUT_REFUSED",
+  "INSTALL_DRIVE_SPACE_LOW",
+  "INSTALLED_VERSION_DIFFERS",
+  "INSTALL_RECORD_ALREADY_EXISTS",
+  "INSTALL_RECORD_PARTIAL",
+  "INSTALL_RECORD_PARTIAL_RESUME",
+  "INSTALL_RECORD_RESUME_REQUESTED",
+  "INTERNAL_ERROR",
+  "LOCAL_CREDENTIAL_MISSING",
+  "LOCAL_FILE_LOCKED",
+  "MIGRATION_FAILED",
+  "MICROSOFT_ACCOUNT_NOT_SUPPORTED",
+  "MICROSOFT_DRIVE_UNAVAILABLE",
+  "MICROSOFT_FILE_SKIPPED",
+  "MIGRATION_INCOMPATIBLE",
+  "MIGRATION_STILL_APPLYING",
+  "NETWORK_UNREACHABLE",
+  "OAUTH_SIGN_IN_TIMEOUT",
+  "PDF_PROCESS_FAILED",
+  "PDF_PROCESS_TIMEOUT",
+  "PROVENANCE_TARGET_REPAIR_INCOMPLETE",
+  "RATE_LIMITED",
+  "REMOTE_NOT_FOUND",
+  "REMOTE_PERMISSION_DENIED",
+  "REMOTE_UNAVAILABLE",
+  "RUNTIME_UNAVAILABLE",
+  "SAFETY_REVIEW_REQUIRED",
+  "SCHEDULE_INSTALL_FAILED",
+  "SCHEDULE_RUN_FAILED",
+  "SETUP_INTENT_REQUIRED",
+  "TECHNICIAN_ROUTE_BLOCKED",
+  "TECHNICIAN_SKILL_UNAVAILABLE",
+  "UPGRADE_FAILED",
+  "UPDATE_BRAIN_BUSY",
+  "UPDATE_SELFCHECK_BANK_CHANGED",
+  "UPDATE_SELFCHECK_CLAUDE_CHANGED",
+  "UPDATE_SELFCHECK_DAILY_CHANGED",
+  "UPDATE_SELFCHECK_NOT_CHECKED",
+  "UPDATE_SELFCHECK_RECEIPT_FAILED",
+  "UPDATE_SELFCHECK_SECRETS_CHANGED",
+  "UPDATE_SELFCHECK_SOURCES_CHANGED",
+  "UPDATE_WAITING_FOR_INDEXING",
+  "VECTOR_DRAIN_FAILED",
+  "WINDOWS_DPAPI_CLEANUP_DEFERRED",
+  "WINDOWS_DPAPI_LAUNCH_REFUSED",
+  "WINDOWS_DPAPI_UNKNOWN",
+  "WRANGLER_UNAVAILABLE",
+]);
+
+export const ACCEPTANCE_REASON_CODES = Object.freeze([
+  "bounded-keyword-recovery-failed", "projection-catching-up", "projection-incomplete",
+  "vector-query-failed", "keyword-and-vector-query-failed", "keyword-query-failed",
+  "answer-contract-invalid", "answer-citations-missing", "answer-gaps-missing",
+  "answer-http-failed", "corpus-empty", "acceptance-check-failed", "acceptance-check-unavailable",
+]);
+const acceptanceNames = new Set([
+  "health responds",
+  "unauthenticated request is refused",
+  "wrong key is refused",
+  "correct key is accepted",
+  "credential gate refuses a token",
+  "refusal does not echo the secret",
+  "corpus summary",
+  "corpus is not empty",
+  "embedding backlog is small",
+  "storage backend matches manifest",
+  "semantic index is query-ready",
+  "semantic retrieval is active",
+  "think uses semantic retrieval",
+  "probe coverage",
+  "think endpoint",
+  "think response contract",
+  "think returns an answer",
+  "answer carries inline citations",
+  "schema is migrated",
+  "deployed version matches the manifest",
+  "daily spend cap configured",
+  "every source expected to refresh is current",
+  "install state records the running version",
+  "configured answer model returned an answer",
+  "configured answer model matches",
+  "document boundary reading",
+  "document answer probe",
+  "think money hand-off",
+  "answer citation discipline",
+  "gap analysis present",
+  "think degrades cleanly",
+  "credential gate version recorded",
+  "configured answer model ran",
+  "source freshness",
+  "acceptance check",
+  "full acceptance test",
+]);
+
+export function isHelpAcceptanceName(name) {
+  return typeof name === "string" && (acceptanceNames.has(name) || /^saved question #[1-9]\d{0,3}$/u.test(name));
+}
+
+export const CHECKS = new Set(["Node", "Install drive", "Install session", "wrangler", "Network", "wrangler login",
+  "Cloudflare:", "Cloudflare token", "Cloudflare credential", "Cloudflare plan:", "Vectorize",
+  "Answer model", "Claude Code", "Codex", "Windows credential protection", "Google connection",
+  "upgrade state", "Anthropic Worker key", "migration checksums", "Bank feed", "priority slice", "Other check",
+  "Daily update", "Answer check", "Owner checklist"]);
+export const KINDS = new Set(["upload", "drive", "message", "email", "gmail", "imap", "calendar", "folder", "outlook",
+  "imessage", "whatsapp", "iphone-backup", "zoom", "plaid", "simplefin", "bank_feed", "bank_activity",
+  "quickbooks", "custom_api", "dropbox", "box", "hubspot", "microsoft", "notion", "obsidian", "slack", "Other source"]);
+export const STATES = new Set(["ok", "never_synced", "stale", "broken", "review", "indexing", "manual", "unscheduled", "unregistered", "unknown"]);
+const CODES = new Set(SUPPORT_ERROR_CODES);
+const REASONS = new Set([...CODES, "CHECK_OK", "CHECK_WARN", "CHECK_FAIL", "CHECK_UNKNOWN"]);
+export const STATUS = { ok: "pass", warn: "attention", fail: "fail" };
+export const BANK_STATES = new Set(["connected", "not-connected", "sign-in-required", "reconnect-required", "waiting", "attention", "unknown"]);
+export const HELP_PASSED = "The checkup passed. Help is still requested.";
+export const HELP_ATTENTION = "The checkup completed and found items needing attention. Help is still needed.";
+export const INCOMPLETE = "The check did not finish. Help is still needed.";
+const FIXED = new Set(["Checkup items: unavailable", "Source freshness: unknown", "Source freshness: none",
+  "Source freshness: truncated", "Bank connection: off", "Bank connection: observed-ok", ...[...BANK_STATES].map(state => `Bank connection: ${state}`),
+  "Claude answers: off", "Claude answers: on", "Claude answers: configured-unverified", "Claude answers: unknown",
+  "Update state: ready", "Update state: paused", "Update state: unknown"]);
+
+export function safeHelpErrorCode(value) { return CODES.has(value) ? value : "unknown"; }
+
+export function day(value, observedAt = Infinity) {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z)?$/u.test(value)) return "unknown";
+  const stamp = Date.parse(value);
+  return Number.isFinite(stamp) && stamp <= observedAt && new Date(stamp).toISOString().slice(0, 10) === value.slice(0, 10)
+    ? value.slice(0, 10) : "unknown";
+}
+
+export function isHelpDiagnosticLine(line) {
+  if (FIXED.has(line)) return true;
+  if (line.startsWith("Last error code: ")) return ["none", "unknown"].includes(line.slice(17)) || CODES.has(line.slice(17));
+  const check = /^Check (.+): (pass|attention|fail) \(([A-Z_0-9]+)\)$/u.exec(line);
+  if (check) return CHECKS.has(check[1]) && REASONS.has(check[3]);
+  const source = /^Source ([1-9]\d{0,5}) (.+): ([a-z_]+); last good run: (unknown|\d{4}-\d{2}-\d{2})$/u.exec(line);
+  return !!source && KINDS.has(source[2]) && STATES.has(source[3]) && (source[4] === "unknown" || day(source[4]) === source[4]);
+}
+
+export const REFRESH = "The daily refresh needs attention.";
+export const CONNECTION = "The connection needs review. Help is still needed.";
+export const FIGURE = "A figure needs review. No financial records are included in this note.";
+export const UNAVAILABLE = "The checkup result is unavailable. Help is still needed.";
+export const EMPTY = "No recent issue note is available. Help is still needed.";
+export const GENERIC = "An issue needs review.";
+export const PHRASES = new Set([REFRESH, CONNECTION, FIGURE, INCOMPLETE, UNAVAILABLE, EMPTY, GENERIC]);
+export const COMPLETE = "The checkup completed. Help is still requested.";
+export const CHECKUP_PHRASES = new Set([COMPLETE, HELP_PASSED, HELP_ATTENTION, INCOMPLETE]);
+const LEGACY_HELP_LINES = new Set([
+  ...[...CHECKS]
+    .flatMap(name => ["ok", "warn", "fail"].map(state => `Check ${name}: ${state}`)),
+  ...[...KINDS]
+    .flatMap(kind => [...STATES].filter(state => state !== "unregistered").map(state => `Source ${kind}: ${state}`)),
+  "Source freshness: unknown", "Source freshness: none",
+]);
+
+export const GMAIL_SET_ASIDE_REASONS = [
+  "attachment_unreadable", "malformed_mime", "message_oversize", "provider_4xx", "provider_5xx",
+];
+
+function isGmailHelpLine(line) {
+  const match = /^Gmail has ([1-9]\d{0,15}) set aside \(([a-z0-9_, ]+)\)\.$/u.exec(line);
+  if (!match) return false;
+  const count = Number(match[1]);
+  const reasons = match[2].split(", ");
+  if (!Number.isSafeInteger(count) || count < reasons.length) return false;
+  let previousPosition = -1;
+  for (const reason of reasons) {
+    const position = GMAIL_SET_ASIDE_REASONS.indexOf(reason);
+    if (position <= previousPosition) return false;
+    previousPosition = position;
+  }
+  return true;
+}
+
+export function isHelpSummaryLine(line) {
+  return PHRASES.has(line) || CHECKUP_PHRASES.has(line) || LEGACY_HELP_LINES.has(line) ||
+    isHelpDiagnosticLine(line) || isGmailHelpLine(line);
+}
+
+export const GMAIL_FAILURE_OPERATION_CLASSES = Object.freeze([
+  "gmail_profile_read",
+  "gmail_history_list",
+  "gmail_message_list",
+  "gmail_policy_read",
+  "gmail_message_read",
+  "gmail_ingest_batch",
+  "gmail_coverage_check",
+  "gmail_saved_mail_check",
+  "gmail_unknown",
+]);
+
+export const GOOGLE_PROVIDER_REASON_CODES = Object.freeze([
+  "access_not_configured",
+  "auth_error",
+  "bad_request",
+  "backend_error",
+  "daily_limit_exceeded",
+  "failed_precondition",
+  "forbidden",
+  "insufficient_permissions",
+  "invalid_argument",
+  "not_found",
+  "permission_denied",
+  "quota_exceeded",
+  "rate_limit_exceeded",
+  "resource_exhausted",
+  "unauthenticated",
+  "unavailable",
+  "unknown",
+  "user_rate_limit_exceeded",
+]);
+
+export const SOURCE_DETAIL_OPERATIONS = Object.freeze([
+  ...GMAIL_FAILURE_OPERATION_CLASSES, "drive_changes_check", "drive_approved_root",
+  "drive_file_read", "drive_ingest_batch", "imessage_prepare", "imessage_read", "imessage_ingest_batch",
+  "imessage_capture_verify", "unknown",
+]);
+export const SOURCE_DETAIL_CLASSES = Object.freeze([
+  "auth", "quota", "network", "parse", "credential_hold", "oversize", "no_text_layer",
+  "write", "verify", "file_attention", "unknown",
+]);
+const DETAIL_RETRIES = ["owner_action", "retry_pending", "unknown"];
+export function isSourceFailureDetailLine(line) {
+  const count = "(?:unknown|0|[1-9]\\d{0,9})";
+  const reasons = `(?:${SOURCE_DETAIL_CLASSES.filter(c=>c!=="file_attention").join("|")})=[1-9]\\d{0,9}`;
+  return new RegExp(`^(?:Source|Drive|Messages) ${count} failure: operation: (?:${SOURCE_DETAIL_OPERATIONS.join("|")}); class: (?:${SOURCE_DETAIL_CLASSES.join("|")}); retry: (?:${DETAIL_RETRIES.join("|")}); provider: (?:${GOOGLE_PROVIDER_REASON_CODES.join("|")}); HTTP: ${count}; counts: (?:unknown|${reasons}(?:,${reasons})*); feed: (?:caught_up|incomplete|unknown); older copies: ${count}; checkpoint: (?:verified|unverified); saved: ${count}; skipped: ${count}; cursor: (?:present_preserved|absent_preserved|changed|unverified)$`, "u").test(line);
+}
+
+export const codes = new Set([...SUPPORT_ERROR_CODES, ...ACCEPTANCE_REASON_CODES, 'none', 'unknown', 'CHECK_OK', 'CHECK_WARN', 'CHECK_FAIL',
+  ...Array.from({length:200},(_,i)=>`HTTP_${400+i}`),
+  'EACCES', 'ENOENT', 'EPERM', 'INVALID_DATA', 'UNSAFE_FILE', 'NOT_RECORDED', 'COLLECTION_FAILED',
+  'COVERAGE_INCOMPLETE', 'RECEIPT_INVALID', 'TRANSPORT_FAILED', 'CAPTURE_BLOCKED', 'WINDOWS_REQUIRED',
+  'HISTORY_UNVERIFIED', 'SOURCE_STALE', 'SCHEDULE_OFF', 'HELPER_NOT_RUNNING', 'UNSUPPORTED_FILES',
+  'DRIVE_CHECKPOINT_PENDING', 'GMAIL_REFRESH_PENDING', 'IMESSAGE_OPEN_CONVERSATIONS', 'NO_VERIFIED_WORK',
+  'CONFIG_ENDPOINT_REDIRECT', 'CONFIG_TEMPLATE_FIELD_MISSING', 'CONFIG_WORKER_SETTING_INVALID',
+  'CONFIG_SOURCE_NAME_CLASH', 'CONFIG_SOURCE_IDENTITY_UNVERIFIED', 'CONFIG_BACKEND_UNSUPPORTED',
+  'DUPLICATE_ROW_KEY', 'INVALID_RESPONSE', 'INVALID_ROW_KEY', 'PERSISTENCE_VERIFY_FAILED',
+  'REDIRECT_REFUSED', 'RESPONSE_TOO_LARGE', 'RUN_BUSY', 'SECRET_IN_RESPONSE',
+  'CONFIDENCE_UNAVAILABLE','ORACLE_LIMIT_EXCEEDED','ENGINE_INCOMPLETE','ENGINE_TRUNCATED',
+  'FIGURE_UNAVAILABLE','RESULT_KEYS_MISMATCH','FIGURE_MISMATCH','NO_RECORDS','SELFCHECK_QUERY_FAILED',
+  'STEP_STARTED','PROMPT_ASKED','RUN_COMPLETED','DOCUMENT_CITATION_UNVERIFIED',
+  'AMBIGUOUS_RUN_ORDER','CHECKUP_EXPIRED','CHECKUP_CLOCK_INVALID','CHECKUP_VERSION_MISMATCH']);
+export const HELP_CHECKUP_FAILURES = new Map([
+  ['CHECKUP_TIMEOUT', 'the read-only checkup exceeded 60 seconds'],
+  ['CHECKUP_MANIFEST_MISSING', 'no installed manifest was found'],
+  ['CHECKUP_FAILED', 'the read-only checkup could not start or finish'],
+  ['CHECKUP_NO_RESULT', 'the read-only checkup did not save a usable result'],
+]);
+for (const code of HELP_CHECKUP_FAILURES.keys()) codes.add(code);
+export const commands = new Set(SUPPORT_COMMANDS);
+export const kinds = new Set(['upload','drive','message','email','gmail','imap','calendar','folder','outlook','imessage',
+  'whatsapp','iphone-backup','zoom','plaid','simplefin','bank_feed','bank_activity','quickbooks','custom_api',
+  'dropbox','box','hubspot','microsoft','notion','obsidian','slack']);
+export const states = new Set(['ok','never_synced','stale','broken','review','indexing','manual','unscheduled','unregistered','unknown']);
+export const bankStates = new Set(['connected','not-connected','sign-in-required','reconnect-required','waiting','attention','unknown']);
+export const parts = new Set(['identity','checks','sources','capture','answers','update','copies','schema','daily','bank','journal','run','readiness']);
+export const results = new Set(['started','completed','failed','interrupted','control-lost','unknown']);
+export const steps = new Set(['launcher','broker','engine','preflight','discovery','lock','inventory','pause','bookmark',
+  'migrate','deploy','verify','selfcheck','daily','capture','assistant','complete','unknown']);
+export const prompts = new Set(['CONFIRM_UPDATE','CONNECT_GOOGLE','ANSWER_SETUP','CONFIRM_REMOVAL','SIGN_IN','OTHER_PROMPT']);
+export const helperStates = new Set(['running','completed','blocked','stopped','not-installed','permission-denied','unverified','unknown']);
+export const bankYearCoverageLabel = 'Bank months with posted rows per account this year';
+export function validBankYearCounts(elapsed, counts) {
+  return Number.isInteger(elapsed) && elapsed >= 1 && elapsed <= 12 && Array.isArray(counts) &&
+    counts.length <= 1000 && Array.from(counts).every(n => Number.isInteger(n) && n >= 0 && n <= elapsed);
+}
+export function date(n, now = Infinity, future = false) {
+  if (typeof n !== 'string' || !/^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z)?$/u.test(n)) return 'unknown';
+  const ms=Date.parse(n);
+  return Number.isFinite(ms) && (future || ms <= now) && new Date(ms).toISOString().slice(0,10)===n.slice(0,10) ? n : 'unknown';
+}
+export function host(n) {
+  // Address only: never credentials, path, query, fragment, port or an email.
+  return typeof n==='string' && n.length<=253 && n===n.toLowerCase() &&
+    /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/u.test(n) &&
+    !/(?:^|[.-])(?:sk-proj|sk-ant|bearer|access-token|password|secret)(?:[.-]|$)/iu.test(n) ? n : 'unknown';
+}
+export const osVersion = n => typeof n==='string' && /^\d{1,5}(?:\.\d{1,5}){0,3}$/u.test(n) ? n : 'unknown';
+export const version = value => typeof value === 'string' && HELP_VERSION.test(value) ? value : 'unknown';
+
+/** @param {unknown} text @param {(line: string) => boolean} acceptExtraLine */
+export function validHelpEvidence(text, acceptExtraLine = () => false) {
+  if(typeof text!=='string'||!text||new TextEncoder().encode(text).byteLength > HELP_MAX_DIAGNOSTICS_BYTES)return false;
+  const numeric='(?:unknown|0|[1-9]\\d{0,9})',dt='(?:unknown|\\d{4}-\\d{2}-\\d{2}(?:T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{3})?Z)?)';
+  const sourceKind = [...kinds, 'unknown'].join('|');
+  const grammar=[
+    {test: isSourceFailureDetailLine},
+    /^Checkup completion: (?:completed|interrupted|unknown)$/u,
+    new RegExp(`^Brain schema: ${numeric}; accepting documents: (?:yes|no|unknown); ready: ${numeric}; pending: ${numeric}; unregistered: ${numeric}$`,'u'),
+    new RegExp(`^Source inventory: sources observed: ${numeric}; stale: ${numeric}; schedules off: ${numeric}$`,'u'),
+    new RegExp(`^Source ${numeric} (?:${sourceKind}|\\((?:${sourceKind})\\)): (${[...states].join('|')}) \\(([^)]+)\\); last good run: ${dt}; held: ${numeric}; pending: ${numeric}; skipped: ${numeric}; unsupported: ${numeric}; schedule: (?:on|off|unknown); next run: (?:none|${dt})$`,'u'),
+    new RegExp(`^Source ${numeric} cloud waiting: files: ${numeric}; folders: ${numeric}; metadata unavailable: (?:yes|no|unknown); bounded: (?:yes|no|unknown)$`,'u'),
+    new RegExp(`^Drive ${numeric}: pending decisions: ${numeric}; trashed: ${numeric}; removed or access lost: ${numeric}; folder descendant review: ${numeric}; other: ${numeric}; matching held documents: ${numeric}; comparison: (?:checkpoint|worker-inventory|unknown)$`,'u'),
+    new RegExp(`^Drive ${numeric} dry run: at: ${dt}; scanned: ${numeric}; prepared: ${numeric}; skipped: ${numeric}; would remove: ${numeric}; unsupported candidates: ${numeric}; images: ${numeric}; extensionless: ${numeric}; shortcuts: ${numeric}$`,'u'),
+    new RegExp(`^Messages ${numeric} last helper proof: helper: (?:${[...helperStates].join('|')}); last captured: ${dt}; blocked by message: (?:yes|no|unknown)$`,'u'),
+    /^Messages capture: unknown \(NOT_RECORDED\)$/u,
+    /^Answer configuration: Claude: (?:on|off|unknown); key present: (?:yes|no|unknown); last answer error: [A-Z_a-z0-9]+$/u,
+    /^Answer self-check: questions observed: \d+; not checked: \d+$/u,
+    /^Answer self-check expected questions: 10$/u,
+    /^Answer receipt: not-checked \([A-Z_a-z0-9]+\)$/u,
+    /^Update question coverage: (?:shared CLI; other prompts: unknown\.|unknown\.)$/u,
+    /^Document citation check: (?:pass|not-checked|unknown) \((?:CHECK_OK|DOCUMENT_CITATION_UNVERIFIED|NOT_RECORDED)\)$/u,
+    /^Bank connections: none$/u,
+    new RegExp(`^Question ${numeric}: (?:pass|fail|not-checked|unknown) \\(([^)]+)\\); coverage: (?:verified|limited|no_records|incomplete|unknown); difference: (?:none|small|large|unknown)$`,'u'),
+    /^(?:Answer questions|Installed copies|Update questions|Bank connections): unknown \(NOT_RECORDED\)$/u,
+    /^Installed copy \d+: version: (?:unknown|\d{1,3}\.\d{1,3}\.\d{1,3}(?:-(?:alpha|beta|rc)\.\d{1,3})?)$/u,
+    /^Worker version: (?:unknown|\d{1,3}\.\d{1,3}\.\d{1,3}(?:-(?:alpha|beta|rc)\.\d{1,3})?)$/u,
+    new RegExp(`^(?:Installed copies|Bank connections) observed: ${numeric}$`,'u'),
+    new RegExp(`^Last update: at: ${dt}; from: ([^;]+); to: ([^;]+); result: (?:${[...results].join('|')}); step: (?:${[...steps].join('|')}); prompt count: ${numeric}$`,'u'),
+    new RegExp(`^Update question \\d+: (?:${[...prompts].join('|')})$`,'u'),
+    new RegExp(`^Daily schedule: (?:on|off|unknown); next run: (?:none|${dt})$`,'u'),
+    new RegExp(`^Bank connection \\d+: (?:${[...bankStates].join('|')})$`,'u'),
+    new RegExp(`^Collection (?:${[...parts].join('|')}): (?:ok|failed|unavailable) \\(([^)]+)\\)$`,'u'),
+    /^Journal events: included: \d+; omitted older: \d+$/u,
+    new RegExp(`^Journal \\d+: ${dt}; command: (?:${[...commands,'unknown'].join('|')}); code: [A-Z_a-z0-9]+$`,'u'),
+    new RegExp(`^Latest run: (?:doctor|update|installer|unknown); at: ${dt}; lines: \\d+; omitted older: \\d+$`,'u'),
+    /^Run line \d+: [A-Z_a-z0-9]+ \(content redacted\)$/u,
+    /^Omitted (?:checks|source detail rows|capture|questions|copies|prompts|acceptance|bank|journal|run|detail rows): \d+$/u,
+  ];
+  return text.split('\n').every(line=>{
+    if (acceptExtraLine(line)) return true;
+    if(line.startsWith('Checkup unavailable: '))return [...HELP_CHECKUP_FAILURES].some(([code,why])=>line===`Checkup unavailable: ${why} (${code}).`);
+    if(line.startsWith('Brain base URL: ')){
+      const url=line.slice('Brain base URL: '.length);
+      return url==='unknown'||url.startsWith('https://')&&host(url.slice(8))===url.slice(8);
+    }
+    if(line.startsWith('Daily sources: '))return new RegExp(`^Daily sources: (?:unknown|none|source [1-9]\\d{0,9} (?:${[...kinds,'unknown'].join('|')})(?:, source [1-9]\\d{0,9} (?:${[...kinds,'unknown'].join('|')}))*(?:; omitted: [1-9]\\d{0,9})?)$`,'u').test(line);
+    if(line.startsWith(bankYearCoverageLabel)){
+      if(line===`${bankYearCoverageLabel}: unknown (NOT_RECORDED)`)return true;
+      const match=/^Bank months with posted rows per account this year, out of ([1-9]|1[0-2]) elapsed: (no accounts|(?:0|[1-9]\d?)(?:, (?:0|[1-9]\d?))*)$/u.exec(line);
+      return Boolean(match && validBankYearCounts(Number(match[1]), match[2]==='no accounts' ? [] : match[2].split(', ').map(Number)));
+    }
+    if(line.startsWith('Brain address: '))return host(line.slice(15))===line.slice(15);
+    if(line.startsWith('OS version: '))return osVersion(line.slice(12))===line.slice(12);
+    if(line.startsWith('Observed at: '))return date(line.slice(13))===line.slice(13);
+    if(line.startsWith('Check '))return ['This check passed.','This check failed.','This check needs attention.'].some(s=>line.endsWith(' '+s)&&isHelpDiagnosticLine(line.slice(0,-s.length-1)));
+    if(line.startsWith('Update acceptance: ')){
+      const m=/^Update acceptance: (.+) \(([^)]+)\)$/u.exec(line);
+      if(!m)return false;
+      return isHelpAcceptanceName(m[1]) && ACCEPTANCE_REASON_CODES.includes(m[2]);
+    }
+    if(!grammar.some(re=>re.test(line)))return false;
+    // The first parenthesized field of a source row is its kind. Its reason is checked below.
+    const reasonFields = line.replace(/^Source (?:unknown|\d+) \([^)]+\): /u, 'Source: ');
+    for(const match of reasonFields.matchAll(/\(([^)]+)\)/gu))if(match[1]!=='content redacted'&&!codes.has(match[1]))return false;
+    for(const match of line.matchAll(/(?:last answer error|code): ([A-Z_a-z0-9]+)/gu))if(!codes.has(match[1]))return false;
+    if(line.startsWith('Run line ')&&!codes.has(line.split(': ')[1].split(' ')[0]))return false;
+    if(line.startsWith('Last update: ')){const m=/; from: ([^;]+); to: ([^;]+)/u.exec(line);if(m.some((v,i)=>i>0&&version(v)!==v))return false;}
+    for(const match of line.matchAll(/\b\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z)?\b/gu))if(date(match[0])!==match[0])return false;
+    return true;
+  });
+}

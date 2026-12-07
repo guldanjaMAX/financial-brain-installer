@@ -364,7 +364,7 @@ const named = (suite, needle) =>
   const tiersRun = [];
   suite.tierReach = async () => {
     tiersRun.push(1);
-    suite.record(1, "fixture reach", "pass", "reachable");
+    suite.record(1, "health responds", "pass", "reachable");
   };
   const realTierData = suite.tierData.bind(suite);
   suite.tierData = async () => {
@@ -403,7 +403,9 @@ const named = (suite, needle) =>
   const tiersRun = [];
   suite.tierReach = async () => {
     tiersRun.push(1);
-    suite.record(1, "fixture reach", "fail", "unreachable");
+    // Exercise the existing enforcing reach rule. A new fixture-only identity
+    // deliberately observes until it has field evidence.
+    suite.record(1, "health responds", "fail", "unreachable");
   };
   suite.tierData = async () => tiersRun.push(2);
   suite.tierRetrieval = async () => tiersRun.push(3);

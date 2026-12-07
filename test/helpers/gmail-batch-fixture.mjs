@@ -6,6 +6,7 @@ import { cmdIngestRemote, cmdLoad, describeLoadResult, credentialScannerFingerpr
 import { gmailPolicyFingerprint } from "../../connectors/gmail.mjs";
 import * as ingest from "../../ingest/run.mjs";
 import { runDailyRefresh, runDailyRefreshCli } from "../../operations/daily-refresh-run.mjs";
+import { dailyRefreshIdentity } from "../../operations/daily-refresh-plan.mjs";
 import { createHash } from "node:crypto";
 import { chunkText } from "../../worker/src/lib/store.js";
 const json = (value, status = 200) => new Response(JSON.stringify(value), { status });
@@ -166,8 +167,19 @@ export async function fixture(run, source = "gmail") {
   }
 }
 
+export function storeReadableGmail(product, id) {
+  // Mirror the synthetic sender's accepted row in the separate SQLite Worker
+  // that receives the run receipts and measures the readable inventory.
+  const uid = `gmail:${id}`;
+  product.raw(`INSERT OR IGNORE INTO documents(doc_uid,source,source_id,title,ingested_at,content_hash,text_reliable)
+    VALUES (?,'gmail',?,'Synthetic correspondence',?,?,1)`, uid, id, Date.now(), "a".repeat(64));
+  product.raw(`INSERT OR IGNORE INTO chunks(chunk_uid,doc_uid,chunk_ix,text,source)
+    VALUES (?,?,0,'Ordinary synthetic correspondence for the offline refresh.','gmail')`, `${uid}:0`, uid);
+}
+
 export async function dailyFixture(f, clock, { writeFailureLog, readFreshness = async () => ({}), confirmReceipts, log } = {}) {
-  const plan = { ready: true, enabled: true, identity: { id: "fixture-r4" }, max_runtime_minutes: 1,
+  const identity = dailyRefreshIdentity(JSON.parse(readFileSync(f.manifestPath, "utf8")), "uid:1000");
+  const plan = { ready: true, enabled: true, identity, max_runtime_minutes: 1,
     sources: [{ key: "gmail", run_key: "gmail", source_names: ["gmail"], class: "machine-pull", owner: "daily-task", status: "ready" }] };
   const options = { plan, now: () => new Date(clock.now),
     acquireLock: () => ({ assertOwned() {}, release() {} }),
@@ -180,6 +192,8 @@ export async function dailyFixture(f, clock, { writeFailureLog, readFreshness = 
     }, readFreshness, writeReceipt() {}, writeFailureLog,
   };
   if (!log) return runDailyRefresh(options);
-  return runDailyRefreshCli(f.manifestPath, { ...options, log, home: dirname(f.manifestPath),
+  const home = dirname(f.manifestPath);
+  return runDailyRefreshCli(f.manifestPath, { ...options, log, home,
+    ensureBrainDirectoryAccess: ({ home: directory }) => assert.equal(directory, home),
     buildPlan: async () => plan, readUpdateTransaction: () => null, writeFailureLog: () => {} });
 }

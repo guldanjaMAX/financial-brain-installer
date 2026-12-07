@@ -173,7 +173,7 @@ test('real doctor finish path uses one line by default and eleven with details',
 
 test('real update and doctor input builder wire the local support callback and details flag', async () => {
   const recorded = [];
-  const inputs = sourceFunction('function updateAnswerSelfcheckInputs(', '\nfunction updateSelfcheckReaders(', {
+  const inputs = sourceFunction('function updateAnswerSelfcheckInputs(', '\n\n/** Shared completion observation', {
     IS_MAIN: false,
   });
   const h = harness(mismatch());
@@ -182,6 +182,10 @@ test('real update and doctor input builder wire the local support callback and d
     recordAnswerSelfcheckNote: event => { recorded.push(event); return { event_id: 'evt_' + '0'.repeat(32) }; },
   });
   const result = await readAnswerSelfcheck(input);
+  assert.equal(input.retryTransient, false, 'doctor retains its strict one-pass check');
+  assert.equal(inputs('synthetic.manifest.json', { brain: { domain: 'brain.invalid' } }, {
+    answerSelfcheckOptions: { request: h.input.request, resolveKey: h.input.resolveKey },
+  }).retryTransient, true, 'the update opts into one bounded replay');
   assert.equal(h.requests.length, 1);
   assert.equal(result.lines.length, 11);
   assert.equal(recorded.length, 3);

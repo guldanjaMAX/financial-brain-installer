@@ -102,7 +102,7 @@ export function moneyTypeCertificate({tokens=[],rows=[],decisions=[],snapshot,sc
     parties.set(k,group);
   }
   const gaps=[...parties.values()].filter(p=>p.issues.size).map(p=>({code:'party_type_certificate_unproved',
-    why:`${amountText(p.currency,p.minor)} for ${p.label} contributing to the figure has no complete party type certificate: ${[...p.issues].join('; ')}. The provisional figure is retained.`,
+    why:`${amountText(p.currency,p.minor)} for ${p.label} has no complete party type certificate: ${[...p.issues].join('; ')}. The figure remains provisional.`,
     missing:'Resolve every contributing payer/vendor to one group, bind displayed dimensions to GROUP BY, and read the full history without from/through. Reconcile each contrary posting, including beneficial ownership, principal, asset/expense allocation, earned period and any earlier purchase or return, with its source statement.'}));
   // Duplicate identity is independent of party/type proof. Materiality may
   // price this uncertainty, but can never prove two observations are two cash

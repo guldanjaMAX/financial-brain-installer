@@ -50,7 +50,7 @@ function apply(db, statements) {
 
 function queryFor(db) {
   return async (sql) => {
-    if (/^\s*PRAGMA\s+table_info/i.test(sql)) {
+    if (/^\s*(?:PRAGMA\s+table_info|SELECT)\b/i.test(sql)) {
       return { results: db.prepare(sql).all() };
     }
     db.exec(sql);
@@ -70,21 +70,32 @@ test("owner and security migrations resume after every statement boundary", asyn
   const targets = (process.env.PRODUCT_CONTRACT_MIGRATIONS || [
     "0021_owner_workspace.sql",
     "0022_document_access_passkey_observability.sql",
+    "0094_drive_account_identity.sql",
+    "0095_answer_selfcheck_newest.sql",
+    "0096_connector_save_consent.sql",
+    "0097_answer_selfcheck_citation_index.sql",
+    "0098_plaid_refresh_owner.sql",
+    "0099_microsoft_cloud.sql",
+    "0100_cloud_sync_status.sql",
+    "0101_history_load.sql",
   ].join(",")).split(",").map((name) => name.trim()).filter(Boolean);
 
   for (const target of targets) {
     assert.ok(context.statements.has(target), `${target} must be present in the integrated candidate`);
     const statements = context.statements.get(target);
     assert.ok(statements.length > 0, `${target} must not be empty`);
+    const run = (db, options) => context.runRestartSafeMigrationStatements(statements, queryFor(db), {
+      migrationName: target.slice(0, -4), ...options,
+    });
 
     const clean = freshBefore(context, target);
-    await context.runRestartSafeMigrationStatements(statements, queryFor(clean));
+    await run(clean);
     const expected = schemaSignature(clean);
 
     for (let boundary = 0; boundary < statements.length; boundary++) {
       const interrupted = freshBefore(context, target);
       await assert.rejects(
-        context.runRestartSafeMigrationStatements(statements, queryFor(interrupted), {
+        run(interrupted, {
           afterStatement: ({ index }) => {
             if (index === boundary) throw new Error(`synthetic crash after ${index}`);
           },
@@ -92,7 +103,7 @@ test("owner and security migrations resume after every statement boundary", asyn
         /synthetic crash/,
       );
       await assert.doesNotReject(
-        context.runRestartSafeMigrationStatements(statements, queryFor(interrupted)),
+        run(interrupted),
         `${target} must restart after committed statement ${boundary + 1}/${statements.length}`,
       );
       assert.deepEqual(
@@ -103,22 +114,26 @@ test("owner and security migrations resume after every statement boundary", asyn
       interrupted.close();
     }
 
-    // The production runner owns ALTER ADD COLUMN replay. Every other
-    // statement still has to be intrinsically idempotent because D1 commits it
-    // independently and the runner cannot introspect its side effects.
-    for (const statement of statements.filter((sql) => !addedColumn(sql))) {
-      assert.doesNotThrow(() => clean.exec(statement), `${target} non-ALTER statement must replay safely`);
+    // The runner inspects column additions and the 0096 scope replacements.
+    // Other statements still have to be intrinsically idempotent.
+    for (const statement of statements.filter((sql) => !addedColumn(sql) &&
+      !/^ALTER TABLE (connector_consent_intents|connector_grants) DROP COLUMN scope$/.test(sql))) {
+      assert.doesNotThrow(() => clean.exec(statement), `${target} unguarded statement must replay safely`);
     }
     assert.deepEqual(schemaSignature(clean), expected);
     clean.close();
 
     for (const descriptor of statements.map(addedColumn).filter(Boolean)) {
       const incompatible = freshBefore(context, target);
+      const replacement = statements.indexOf(`ALTER TABLE ${descriptor.table} DROP COLUMN ${descriptor.column}`);
+      // For a replacement, inject an incompatible column after the old scope
+      // and its trigger have been removed, as in a partially applied migration.
+      if (replacement > 0) apply(incompatible, statements.slice(replacement - 1, replacement + 1));
       incompatible.exec(
         `ALTER TABLE ${descriptor.table} ADD COLUMN ${descriptor.column} ${descriptor.type === "INTEGER" ? "TEXT" : "INTEGER"}`,
       );
       await assert.rejects(
-        context.runRestartSafeMigrationStatements(statements, queryFor(incompatible)),
+        run(incompatible),
         /incompatible schema/,
         `${target} must hard-stop when ${descriptor.table}.${descriptor.column} already has the wrong contract`,
       );

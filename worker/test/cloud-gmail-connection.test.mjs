@@ -61,7 +61,8 @@ async function fixture(t) {
   assert.equal(started.status, 200);
   const state = new URL((await started.json()).authorization_url).searchParams.get('state');
   let exchanges = 0;
-  await route(`/callback?state=${state}&code=fixture-code`, { headers: { Cookie: started.headers.get('Set-Cookie').split(';')[0] } }, async () => {
+  await route(`/callback?state=${state}&code=fixture-code`, { headers: { Cookie: started.headers.get('Set-Cookie').split(';')[0] } }, async url => {
+    if(new URL(url).pathname==='/drive/v3/about')return Response.json({user:{permissionId:'00000000000000000001'}});
     exchanges++;
     return Response.json({ access_token: access, refresh_token: refresh, scope: scopes, token_type: 'Bearer', expires_in: 3600 });
   });
@@ -170,7 +171,7 @@ test('revoked consent clears the sealed credential and stops subsequent provider
   const transport = async url => { calls++; assert.equal(url, 'https://oauth2.googleapis.com/token'); return Response.json({ error: 'invalid_grant', error_description: f.refresh }, { status: 400 }); };
   const before = stored(f); assert.ok(before, 'green control: connected before revocation');
   const result = await run(f, transport);
-  assert.deepEqual(result, { code: 'TokenExpired', reason: 'needs_sign_in' });
+  assert.deepEqual(result, { code: 'TokenExpired', reason: 'needs_sign_in', providerAuthCode: 'invalid_grant' });
   assert.equal(calls, 1); assert.equal(stored(f), null);
   assert.deepEqual(await run(f, transport), result); assert.equal(calls, 1);
   assert.equal((await (await f.route('/status', { headers: f.owner })).json()).connected, false);

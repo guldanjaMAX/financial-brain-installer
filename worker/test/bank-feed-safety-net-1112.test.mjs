@@ -114,11 +114,15 @@ test('promoted Plaid account has verified connection evidence in both money tool
     assert.equal(overview.accounts[0].connected, true);
     assert.equal(overview.accounts[0].last_sync, START);
     assert.doesNotMatch(overview.confidence_text, missingConnection);
-    assert.doesNotMatch((await call('brain_money_query', query)).confidence_text, missingConnection);
+    const connected = await call('brain_money_query', query);
+    assert.equal(connected.rows[0].figure, 1000);
+    assert.doesNotMatch(connected.confidence.reasons.join(' '), missingConnection);
     try {
       f.raw("UPDATE bank_feed_items SET status='permission_revoked',status_detail='Permission revoked'");
       assert.equal((await call('brain_money_overview', {})).accounts[0].connected, false);
-      assert.match((await call('brain_money_query', query)).confidence_text, /not connected/);
+      const revoked = await call('brain_money_query', query);
+      assert.equal(revoked.rows[0].figure, 1000);
+      assert.match(revoked.confidence.reasons.join(' '), /not connected/);
     } finally {
       f.raw("UPDATE bank_feed_items SET status='connected',status_detail=NULL");
     }
@@ -159,7 +163,6 @@ test('promoted Plaid account has verified connection evidence in both money tool
       "SET status='connected',removed_at=NULL,status_detail=NULL"],
     ['revoked', "SET status='permission_revoked',status_detail='Permission revoked'", "SET status='connected',status_detail=NULL"],
     ['needs sign-in', "SET status='reauth_required',status_detail='Sign-in required'", "SET status='connected',status_detail=NULL"],
-    ['another owner', "SET tenant_id='other'", "SET tenant_id='primary'"],
   ]) {
     await t.test(state, async () => {
       assert.equal((await readOverview()).accounts[0].connected, true);
@@ -177,9 +180,25 @@ test('promoted Plaid account has verified connection evidence in both money tool
     });
   }
 
+  await t.test('another tenant cannot authorize retained amounts', async () => {
+    assert.equal((await readOverview()).accounts[0].connected, true);
+    assert.equal((await readQuery()).rows[0].figure, 1000);
+    f.raw("UPDATE bank_feed_items SET tenant_id='other'");
+    try {
+      assert.equal(f.first('SELECT COUNT(*) AS n FROM fin_transactions').n, 1);
+      assert.deepEqual((await readOverview()).accounts, []);
+      assert.equal((await readQuery()).rows[0].figure, null);
+    } finally {
+      f.raw("UPDATE bank_feed_items SET tenant_id='primary'");
+    }
+  });
+
   await t.test('provider ID from another connection cannot supply evidence', async () => {
     assert.equal((await readOverview()).accounts[0].connected, true);
     assert.doesNotMatch((await readQuery()).confidence_text, missingConnection);
+    f.raw(`INSERT INTO bank_feed_items (tenant_id,item_ref,access_ciphertext,access_iv,key_version,environment,connected_at)
+      SELECT tenant_id,'other-connection',access_ciphertext,access_iv,key_version,environment,connected_at
+      FROM bank_feed_items WHERE item_ref=?`, assignment.item_ref);
     f.raw("UPDATE fin_accounts SET source_feed='bank-feed:other-connection'");
     assert.equal((await readOverview()).accounts[0].connected, false);
     const result = await readQuery();
@@ -846,6 +865,8 @@ test('daily sync reaches the existing provider route before the 24-hour safety d
     assert.ok(requests>=2,'bounded drain ends at a zero-work readback');
     assert.ok(calls.length>before,'daily request reaches provider sync');
     assert.equal(f.first('SELECT last_successful_sync_at FROM bank_feed_health').last_successful_sync_at,at);
+    assert.equal(f.first('SELECT last_cloud_success_at FROM bank_feed_health').last_cloud_success_at,null,
+      'a laptop wake cannot certify an unattended cloud sync');
   } finally {f.close();}
 });
 
@@ -1210,14 +1231,16 @@ test('schema 63 upgrade verifies a current SimpleFIN pull and removes the false 
     assert.match(after.confidence_text,/without confirmed complete coverage/);
     assert.match(after.confidence_text,/Confidence: Low \(60%\)/);
     assert.doesNotMatch(after.confidence.reasons.join(' '),/No complete bank sync recorded/);
-    assert.equal(after.confidence.reasons.length,3);
+    assert.equal(after.confidence.reasons.length,4);
     assert.match(after.confidence.reasons[0],/without confirmed complete coverage/);
     assert.equal(after.confidence.reasons[1],'The complete expected-account inventory is not independently verified.');
     assert.match(after.confidence.reasons[2],/USD \$10\.00 for an unresolved party.*no complete party type certificate/);
-    assert.equal(after.confidence.missing.length,3);
+    assert.equal(after.confidence.reasons[3],'The daily bank balance comparison could not be read; the missing balance check has unknown dollar impact.');
+    assert.equal(after.confidence.missing.length,4);
     assert.equal(after.confidence.missing[0],'Account ending 5678: 2026-10-28 through 2026-10-28 (1 days). Supply complete statements or successfully synced history and confirm these coverage dates.');
     assert.equal(after.confidence.missing[1],'Owner-confirmed expected accounts and verified statement coverage for the requested dates.');
     assert.match(after.confidence.missing[2],/^Resolve every contributing payer\/vendor to one group/);
+    assert.equal(after.confidence.missing[3],'Read the daily bank balance check before treating these figures as verified against the bank.');
     t.diagnostic(`verified upgrade confidence: ${after.confidence.percent}`);
   } finally {f.close();}
 });

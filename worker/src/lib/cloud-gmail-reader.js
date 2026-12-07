@@ -1,5 +1,6 @@
 import { googleCloudAccessToken } from "./google-consent.js";
 import { withFirstPartySourceProvenance } from "./provenance-receipt.js";
+import { gmailLabelDecision } from './gmail-policy.js';
 
 const ORIGIN = "https://gmail.googleapis.com";
 const USER_PATH = "/gmail/v1/users/me";
@@ -49,11 +50,11 @@ async function readJson(response) {
 async function request(path, params, deps = {}) {
   if (!deps.env) return requestWithToken(path, params, deps);
   const transport = deps.transport ?? globalThis.fetch;
-  const token = await googleCloudAccessToken(deps.env, { transport });
+  const token = await googleCloudAccessToken(deps.env, { transport, expectedStateHash: deps.expectedConsent });
   if (token.code) return token;
   const result = await requestWithToken(path, params, { transport, accessToken: token.accessToken });
   if (result.code !== "TokenExpired") return result;
-  const refreshed = await googleCloudAccessToken(deps.env, { transport, rejectedToken: token.accessToken });
+  const refreshed = await googleCloudAccessToken(deps.env, { transport, rejectedToken: token.accessToken, expectedStateHash: deps.expectedConsent });
   if (refreshed.code) return refreshed;
   return requestWithToken(path, params, { transport, accessToken: refreshed.accessToken });
 }
@@ -116,6 +117,48 @@ async function requestWithToken(path, params, { transport, accessToken } = {}) {
 const isHistoryId = (value) => typeof value === "string" && /^\d{1,20}$/.test(value);
 const isMessageId = (value) => typeof value === "string" && /^[A-Za-z0-9_-]{1,256}$/.test(value);
 const invalidHistory = () => ({ code: "Retryable", reason: "invalid_history" });
+
+/** One validated page, for callers that durably cover individual messages. */
+export async function listChangePage({cursor,pageSize=10,pageToken=null},deps) {
+  if(!isHistoryId(cursor))return {code:'CursorExpired'};
+  if(!Number.isInteger(pageSize) || pageSize<1 || pageSize>500 ||
+    pageToken!==null && (typeof pageToken!=='string' || !pageToken.trim() || pageToken.length>4096))return invalidHistory();
+  const result=await request('/history',{startHistoryId:cursor,maxResults:pageSize,fields:HISTORY_FIELDS,
+    ...(pageToken===null?{}:{pageToken})},deps);
+  if(result.notFound)return {code:'CursorExpired'};
+  if(result.code)return result;
+  const data=result.data,ids=new Set();
+  if(!data || !isHistoryId(data.historyId) || BigInt(data.historyId)<BigInt(cursor) ||
+    data.history!==undefined && !Array.isArray(data.history))return invalidHistory();
+  for(const record of data.history??[]) {
+    if(!record || typeof record!=='object' || Array.isArray(record))return invalidHistory();
+    let found=false;
+    for(const field of HISTORY_FIELDS_WITH_IDS) {
+      if(record[field]===undefined)continue;
+      if(!Array.isArray(record[field]))return invalidHistory();
+      for(const entry of record[field]) {
+        const id=field==='messages'?entry?.id:entry?.message?.id;
+        if(!isMessageId(id))return invalidHistory();
+        ids.add(id);found=true;
+      }
+    }
+    if(!found)return invalidHistory();
+  }
+  const token=data.nextPageToken??null;
+  if(token!==null && (typeof token!=='string' || !token.trim() || token.length>4096 || token===pageToken))return invalidHistory();
+  // A provider page can carry many changes in one history record. Do not
+  // pretend maxResults bounds that fanout or put an oversized list in D1.
+  if(ids.size>100)return {code:'Retryable',reason:'history_page_fanout'};
+  return {messageIds:[...ids],nextPageToken:token,nextCursor:data.historyId};
+}
+
+export async function readMailboxProfile(deps) {
+  const result=await request('/profile',{fields:'emailAddress,historyId'},deps);
+  if(result.code)return result;
+  if(typeof result.data?.emailAddress!=='string' || result.data.emailAddress.length>320 ||
+    !/^[^\s@]+@[^\s@]+$/.test(result.data.emailAddress) || !isHistoryId(result.data.historyId))return {code:'Retryable',reason:'invalid_profile'};
+  return {mailbox:result.data.emailAddress,historyId:result.data.historyId};
+}
 
 export async function listChanges({ cursor, pageSize = 100 }, deps) {
   if (!isHistoryId(cursor)) return { code: "CursorExpired" };
@@ -263,6 +306,11 @@ export async function readMessage(id, deps = {}) {
   }
   const labels = message.labelIds ?? [];
   if (labels.includes("TRASH")) return { outcome: "removed", source_type: sourceName, source_id: id, reason: "trashed" };
+  if(deps.policy) {
+    const decision=gmailLabelDecision(message.labelIds,{...deps.policy,internalDate:message.internalDate});
+    if(!decision.allowed)return {outcome:'excluded',source_type:sourceName,source_id:id,
+      reason:decision.cursor_blocking?'policy_evidence_missing':'policy_excluded',cursor_blocking:decision.cursor_blocking};
+  }
   const payload = message.payload ?? {};
   const { body, attachments, unreadable } = extractParts(payload);
   const partial_flags = {

@@ -1,3 +1,4 @@
+import { handlePasskeyRecovery } from './passkey-recovery.js';
 /**
  * owner-auth — the passkey routes and the session privilege class.
  *
@@ -14,7 +15,10 @@
  */
 
 import { listConnections, revokeConnection } from "./connections.js";
+import { parseSourceIngest, sourceIngestSourceAllowed } from './source-ingest.js';
 import { ownerSystemStatus } from "./system-status.js";
+import { ownerBankCloudChecks } from "./bank-feed-health.js";
+import { cloudSyncLine, outlookCloudSync } from "./cloud-sync-status.js";
 import { diagnose, freshnessReport, vectorReadiness } from "./store-d1.js";
 import { jsonResponse, validateAdminKey } from "./core.js";
 import { verifyRegistration, verifyAssertion, b64uDecode } from "./webauthn.js";
@@ -26,9 +30,9 @@ import {
   issueEnrollmentCode, peekEnrollmentCode, consumeEnrollmentCode,
   storePasskey, findPasskey, recordPasskeyUse,
   listPasskeys, renamePasskey, revokePasskey,
-  sessionGeneration, bumpSessionGeneration,
+  sessionGeneration, bumpSessionGeneration, ownerInvitationDatabase,
   recordPasskeySecurityEvent, passkeySecurityStatus,
-  randomToken, createGrant, addGrantCredential, listGrants, revokeGrant,
+  installerCredentialHash, randomToken, createGrant, addGrantCredential, listGrants, revokeGrant,
   accessZoneReadiness, assignZone, assignedZoneNames, listZones, findGrantById,
 } from "./auth-store.js";
 import {
@@ -39,6 +43,8 @@ import {
   listDocumentGrants, listGrantedDocuments, documentGrantPrincipal,
   DocumentAccessError, DocumentAccessUnavailableError,
 } from "./document-access.js";
+import { microsoftCloudPage, MICROSOFT_PAGE_JS, MICROSOFT_PAGE_CSS } from "./microsoft-cloud-page.js";
+import { googleCloudPage, GOOGLE_PAGE_JS, GOOGLE_PAGE_CSS } from "./google-cloud-page.js";
 import { appPageHtml, brandOgSvg } from "./app-page.js";
 import { APP_JS, APP_CSS } from "./app-assets.js";
 import {
@@ -46,11 +52,22 @@ import {
   revokeSupportSession, SupportAccessError,
 } from "./support-access.js";
 import { readUpdateStatus } from "./update-status.js";
+import {
+  INSTALLER_UNAVAILABLE, InstallerCeremonyError, installerBrowserRequest, installerCeremony,
+} from "./installer-passkey.js";
+import { sourceSignIns } from './provider-signin.js';
+import { signInNotices, localSignInPage } from './provider-signin-page.js';
 
 const APP_HEADER = "X-Brain-App";
 
 function appRequest(request) {
   return request.headers.get(APP_HEADER) === "1";
+}
+
+function installerCeremonyFailure(error) {
+  return error instanceof InstallerCeremonyError
+    ? jsonResponse({ error: "forbidden", code: error.code }, 403)
+    : unavailable(INSTALLER_UNAVAILABLE);
 }
 
 async function body(request) {
@@ -245,6 +262,18 @@ export async function handleAdminGrants(env, request, path) {
     if (expiresAt !== null && (!Number.isFinite(expiresAt) || expiresAt <= Date.now())) {
       return jsonResponse({ error: "expires_at must be a future unix ms timestamp, or null" }, 400);
     }
+    let sourceIngest = null;
+    if (capabilities.includes('source_ingest')) {
+      if (!validateAdminKey(request, env)) return jsonResponse({ error: 'owner authorization required' }, 403);
+      sourceIngest = parseSourceIngest(payload?.source_ingest);
+      if (!sourceIngest || !Number.isSafeInteger(expiresAt) || expiresAt <= Date.now() ||
+          payload.zones != null || (payload.exclude_zones != null && payload.exclude_zones.length !== 0)) {
+        return jsonResponse({ error: 'source_ingest requires one exact source, slash-terminated ID prefix, client label, entity slug and future expiry; zones cannot authorize it' }, 400);
+      }
+      if (!await sourceIngestSourceAllowed(env, sourceIngest.source_type)) return jsonResponse({ error: 'source_ingest requires a registered upload or custom_api report source' }, 400);
+    } else if (payload?.source_ingest !== undefined) {
+      return jsonResponse({ error: 'source_ingest binding requires its isolated capability' }, 400);
+    }
     const zoneName = /^[a-z0-9][a-z0-9_-]{0,63}$/;
     if (payload?.zones !== undefined && payload?.zones !== null && !Array.isArray(payload.zones)) {
       return jsonResponse({ error: "zones must be an array of zone names, or omitted to mean every zone" }, 400);
@@ -287,8 +316,9 @@ export async function handleAdminGrants(env, request, path) {
       capabilities,
       expiresAt,
       createdBy: "owner",
-      scopeInclude: zones ? JSON.stringify({ zones }) : '{"all":true}',
+      scopeInclude: sourceIngest ? '{"zones":[]}' : zones ? JSON.stringify({ zones }) : '{"all":true}',
       scopeExclude: JSON.stringify(exclude),
+      sourceIngest,
     });
     await addGrantCredential(env, { tokenHash: await hashToken(token), grantId });
     return jsonResponse({
@@ -296,10 +326,11 @@ export async function handleAdminGrants(env, request, path) {
       display_name: displayName,
       capabilities,
       expires_at: expiresAt,
-      zones: zones || "all",
+      zones: sourceIngest ? [] : zones || "all",
       exclude_zones: exclude,
-      scope: zones ? { zones, exclude } : { all: true, exclude },
+      scope: sourceIngest ? { zones: [] } : zones ? { zones, exclude } : { all: true, exclude },
       token,
+      ...(sourceIngest ? { source_ingest: sourceIngest } : {}),
       note: "This token is shown once and is not recoverable. Share it over a channel you trust.",
     });
   }
@@ -361,6 +392,19 @@ export async function handleOwnerAuth(env, request, url, path, options = {}) {
       },
     });
   }
+  if (env.CLOUD_MICROSOFT_ENABLED === "1" && request.method === "GET" &&
+      (path === "/app/assets/microsoft.js" || path === "/app/assets/microsoft.css")) {
+    return new Response(path.endsWith('.js') ? MICROSOFT_PAGE_JS : MICROSOFT_PAGE_CSS,{headers:{
+      'Content-Type':path.endsWith('.js')?'text/javascript; charset=utf-8':'text/css; charset=utf-8',
+      'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
+  }
+  if (request.method === "GET" &&
+      (path === "/app/assets/google.js" || path === "/app/assets/google.css")) {
+    return new Response(path.endsWith('.js') ? GOOGLE_PAGE_JS : GOOGLE_PAGE_CSS, { headers: {
+      "Content-Type": path.endsWith('.js') ? "text/javascript; charset=utf-8" : "text/css; charset=utf-8",
+      "Cache-Control":"no-store", "X-Content-Type-Options":"nosniff",
+    } });
+  }
   if (path === "/app/assets/app.js" || path === "/app/assets/app.css") {
     if (request.method !== "GET") return jsonResponse({ error: "not found" }, 404);
     const isJs = path.endsWith(".js");
@@ -372,9 +416,29 @@ export async function handleOwnerAuth(env, request, url, path, options = {}) {
       },
     });
   }
-  if (path === "/app" && request.method === "GET") {
+  if ((path === "/app" || path === "/app/connect/microsoft") && request.method === "GET") {
+    const googlePage = url.searchParams.get('view') === 'access' && url.searchParams.get('google') === 'manage';
+    const microsoftPage = path === '/app/connect/microsoft' ||
+      url.searchParams.get('view') === 'access' && url.searchParams.get('provider') === 'microsoft';
+    let principal;
+    if (googlePage || microsoftPage) {
+      principal = await ownerNavigationPrincipal(request, env);
+      if (principal?.kind !== 'owner' || principal.grantId !== null || principal.denied) return new Response(null, {
+        status:303, headers:{ Location:'/app?view=access', 'Cache-Control':'no-store', 'Referrer-Policy':'no-referrer' },
+      });
+    }
+    let notice = '';
+    if (!googlePage && !microsoftPage && env.VECTOR_DRAIN_MODE !== 'paused-for-upgrade') {
+      try {
+        principal = await ownerNavigationPrincipal(request, env);
+        if (principal?.kind === 'owner' && principal.grantId === null && !principal.denied) {
+          notice = signInNotices(await sourceSignIns(env));
+        }
+      } catch { /* A status sub-read cannot prevent the owner app from opening. */ }
+    }
     // Absolute URLs: a link scraper resolves og:image against nothing.
-    return new Response(appPageHtml(env, url.origin), {
+    return new Response(googlePage ? env.CLOUD_GOOGLE_ENABLED === '1' ? googleCloudPage() : localSignInPage('google')
+      : microsoftPage ? env.CLOUD_MICROSOFT_ENABLED === '1' ? microsoftCloudPage() : localSignInPage('microsoft') : appPageHtml(env, url.origin, notice), {
       headers: {
         "Content-Type": "text/html; charset=utf-8",
         // The shell must never be cached. It carries the per-install owner
@@ -395,6 +459,7 @@ export async function handleOwnerAuth(env, request, url, path, options = {}) {
       },
     });
   }
+  if (path === '/auth/recovery' || path.startsWith('/auth/recovery/')) return handlePasskeyRecovery(env, request, url, path);
   if (request.method !== "POST") return jsonResponse({ error: "method not allowed" }, 405);
 
   const rpId = url.hostname;
@@ -405,6 +470,12 @@ export async function handleOwnerAuth(env, request, url, path, options = {}) {
     // Enrollment is authorized by an invite code, or by an existing session
     // (adding one more device from a signed-in one).
     let viaSession;
+    let installer;
+    try {
+      installer = await installerCeremony(env, request, url, payload, "register");
+    } catch (error) {
+      return installerCeremonyFailure(error);
+    }
     try {
       viaSession = await ownerSessionPrincipal(request, env);
     } catch {
@@ -429,6 +500,9 @@ export async function handleOwnerAuth(env, request, url, path, options = {}) {
       }
     }
     const grantId = viaSession?.grantId ?? invitation?.documentGrantId ?? invitation?.grantId ?? null;
+    if (installer && grantId !== null) {
+      return jsonResponse({ error: "forbidden", code: "installer_owner_required" }, 403);
+    }
     const telemetryError = await observePasskey(env, {
       rpId, ceremony: "registration", stage: "options", outcome: "started",
       reasonCode: "challenge_issued", durationMs: Date.now() - requestStartedAt,
@@ -437,7 +511,7 @@ export async function handleOwnerAuth(env, request, url, path, options = {}) {
     if (telemetryError) return telemetryError;
     let challenge;
     try {
-      challenge = await issueChallenge(env, "register");
+      challenge = await issueChallenge(env, installer?.purpose || "register");
     } catch {
       return unavailable("passkey_auth_unavailable");
     }
@@ -449,9 +523,17 @@ export async function handleOwnerAuth(env, request, url, path, options = {}) {
   }
 
   if (path === "/auth/register/verify") {
+    const ceremonyGeneration = await sessionGeneration(env);
     const payload = await body(request);
     if (!payload) return jsonResponse({ error: "invalid body" }, 400);
     let viaSession;
+    let installer;
+    try {
+      installer = await installerCeremony(env, request, url, payload, "register");
+    } catch (error) {
+      return installerCeremonyFailure(error);
+    }
+    const purpose = installer?.purpose || "register";
     try {
       viaSession = await ownerSessionPrincipal(request, env);
     } catch {
@@ -461,7 +543,7 @@ export async function handleOwnerAuth(env, request, url, path, options = {}) {
     const challenge = challengeFromClientData(payload.clientDataJSON);
     let challengeLive = false;
     try {
-      challengeLive = challenge ? await peekChallenge(env, challenge, "register") : false;
+      challengeLive = challenge ? await peekChallenge(env, challenge, purpose) : false;
     } catch {
       return unavailable("passkey_auth_unavailable");
     }
@@ -492,6 +574,9 @@ export async function handleOwnerAuth(env, request, url, path, options = {}) {
       }
     }
     const grantId = viaSession?.grantId ?? invitation?.documentGrantId ?? invitation?.grantId ?? null;
+    if (installer && grantId !== null) {
+      return jsonResponse({ error: "forbidden", code: "installer_owner_required" }, 403);
+    }
     let grantEntitySlug = null;
     if (grantId) {
       let scoped;
@@ -533,7 +618,7 @@ export async function handleOwnerAuth(env, request, url, path, options = {}) {
     // the single-use decision. Concurrent valid ceremonies can reach here,
     // but exactly one can consume each row.
     try {
-      if (!(await consumeChallenge(env, challenge, "register"))) {
+      if (!(await consumeChallenge(env, challenge, purpose))) {
         return jsonResponse({ error: "unknown, expired, or already used challenge" }, 403);
       }
       if (!viaSession) {
@@ -556,10 +641,12 @@ export async function handleOwnerAuth(env, request, url, path, options = {}) {
       return unavailable("passkey_auth_unavailable");
     }
     try {
-      await storePasskey(env, {
+      const stored = await storePasskey(env, {
         ...verified,
+        expectedGeneration: ceremonyGeneration,
         nickname: String(payload.nickname || "").slice(0, 60),
         ...grantStorage(grantId),
+        installerAttempt: installer,
         securityEvent: {
           rpId, ceremony: "registration", stage: "verify", outcome: "succeeded",
           reasonCode: "passkey_added", durationMs: Date.now() - requestStartedAt,
@@ -570,16 +657,21 @@ export async function handleOwnerAuth(env, request, url, path, options = {}) {
           displayLabel: grantId ? "Shared access passkey" : "Passkey device",
         },
       });
+      if (installer && !stored) return unavailable(INSTALLER_UNAVAILABLE);
     } catch {
-      return unavailable("passkey_auth_unavailable");
+      return unavailable(installer ? INSTALLER_UNAVAILABLE : "passkey_auth_unavailable");
     }
-    const cookie = await mintSessionCookie(env, await sessionGeneration(env), {
-      grantId, credentialId: verified.credentialId,
-    });
-    return withCookie(jsonResponse({ enrolled: true, credential_id: verified.credentialId }), cookie);
+    const cookie = await mintSessionCookie(env, ceremonyGeneration, { grantId, credentialId: verified.credentialId });
+    return withCookie(jsonResponse({ enrolled: true, credential_id: verified.credentialId }), cookie, installer);
   }
 
   if (path === "/auth/login/options") {
+    let installer;
+    try {
+      installer = await installerCeremony(env, request, url, await body(request), "login");
+    } catch (error) {
+      return installerCeremonyFailure(error);
+    }
     const telemetryError = await observePasskey(env, {
       rpId, ceremony: "authentication", stage: "options", outcome: "started",
       reasonCode: "challenge_issued", durationMs: Date.now() - requestStartedAt, principalKind: "unknown",
@@ -587,7 +679,7 @@ export async function handleOwnerAuth(env, request, url, path, options = {}) {
     if (telemetryError) return telemetryError;
     let challenge;
     try {
-      challenge = await issueChallenge(env, "login");
+      challenge = await issueChallenge(env, installer?.purpose || "login");
     } catch {
       return unavailable("passkey_auth_unavailable");
     }
@@ -595,12 +687,20 @@ export async function handleOwnerAuth(env, request, url, path, options = {}) {
   }
 
   if (path === "/auth/login/verify") {
+    const ceremonyGeneration = await sessionGeneration(env);
     const payload = await body(request);
     if (!payload) return jsonResponse({ error: "invalid body" }, 400);
+    let installer;
+    try {
+      installer = await installerCeremony(env, request, url, payload, "login");
+    } catch (error) {
+      return installerCeremonyFailure(error);
+    }
+    const purpose = installer?.purpose || "login";
     const challenge = challengeFromClientData(payload.clientDataJSON);
     let challengeLive = false;
     try {
-      challengeLive = challenge ? await peekChallenge(env, challenge, "login") : false;
+      challengeLive = challenge ? await peekChallenge(env, challenge, purpose) : false;
     } catch {
       return unavailable("passkey_auth_unavailable");
     }
@@ -622,6 +722,9 @@ export async function handleOwnerAuth(env, request, url, path, options = {}) {
       return jsonResponse({ error: "unknown passkey" }, 403);
     }
     const grantId = credential.document_grant_id ?? credential.grant_id ?? null;
+    if (installer && grantId !== null) {
+      return jsonResponse({ error: "forbidden", code: "installer_owner_required" }, 403);
+    }
     if (grantId) {
       let scoped;
       try {
@@ -637,6 +740,10 @@ export async function handleOwnerAuth(env, request, url, path, options = {}) {
         if (telemetryError) return telemetryError;
         return scopedForbidden();
       }
+    }
+    const { credential_id: credentialId, alg, public_key_jwk: publicKeyJson } = credential;
+    if (installer && await installerCredentialHash(credentialId, alg, publicKeyJson) !== installer.credentialHash) {
+      return jsonResponse({ error: "forbidden", code: "installer_credential_mismatch" }, 403);
     }
     let verdict;
     try {
@@ -671,26 +778,25 @@ export async function handleOwnerAuth(env, request, url, path, options = {}) {
       return jsonResponse({ error: "this passkey looks cloned (its counter went backwards); sign in from another device and revoke it" }, 403);
     }
     try {
-      if (!(await consumeChallenge(env, challenge, "login"))) {
+      if (!(await consumeChallenge(env, challenge, purpose))) {
         return jsonResponse({ error: "unknown, expired, or already used challenge" }, 403);
       }
       const recorded = await recordPasskeyUse(
-        env, credential.credential_id, Number(credential.sign_count || 0), verdict.signCount, {
+        env, credentialId, Number(credential.sign_count || 0), verdict.signCount, {
         rpId, ceremony: "authentication", stage: "verify", outcome: "succeeded",
         reasonCode: "passkey_used", durationMs: Date.now() - requestStartedAt,
         principalKind: grantId ? "grant" : "owner", grantId,
         },
+        installer && { ...installer, alg, publicKeyJson },
       );
       if (!recorded) {
         return jsonResponse({ error: "the passkey changed or was revoked; start sign-in again" }, 403);
       }
     } catch {
-      return unavailable("passkey_auth_unavailable");
+      return unavailable(installer ? INSTALLER_UNAVAILABLE : "passkey_auth_unavailable");
     }
-    const cookie = await mintSessionCookie(env, await sessionGeneration(env), {
-      grantId, credentialId: credential.credential_id,
-    });
-    return withCookie(jsonResponse({ signed_in: true }), cookie);
+    const cookie = await mintSessionCookie(env, ceremonyGeneration, { grantId, credentialId });
+    return withCookie(jsonResponse({ signed_in: true }), cookie, installer);
   }
 
   if (path === "/api/app/system") {
@@ -722,13 +828,35 @@ export async function handleOwnerAuth(env, request, url, path, options = {}) {
         };
       },
       diagnose, freshness: freshnessReport, vectorReadiness,
+      cloudChecks: async e => {
+        const [banks, outlook] = await Promise.all([
+          ownerBankCloudChecks(e).catch(() => []), outlookCloudSync(e).catch(() => null),
+        ]);
+        return { banks, outlook:outlook ? [{label:"Outlook",check:outlook,line:cloudSyncLine(outlook)}] : [] };
+      },
     }));
+  }
+
+  // The installer can clear an absent or stale cookie before enrollment.
+  // Exact origin and the existing app header are mandatory for this variant.
+  if (path === "/api/app/signout" && request.headers.get("X-Brain-Installer") === "1") {
+    return installerBrowserRequest(request, url)
+      ? signOut()
+      : jsonResponse({ error: "forbidden", code: "installer_binding_invalid" }, 403);
   }
 
   // Everything below requires a live session.
   const supportAccessOwnerPath = path.startsWith("/api/app/support-access/");
-  let principal;
+  const issuesInvitation = ['/api/app/support-access/create', '/api/app/support-access/reissue',
+    '/api/app/document-access/create', '/api/app/document-access/reissue'].includes(path);
+  let principal, invitationEpoch = null;
   try {
+    if (issuesInvitation) {
+      const state = await env.DB.prepare('SELECT schema_version, session_generation FROM install_state WHERE id=1').first();
+      // Recovery cannot be issued or completed below schema 84. Preserve
+      // legacy invitation contracts until that atomic recovery boundary exists.
+      if (Number(state?.schema_version) >= 84) invitationEpoch = Number(state.session_generation);
+    }
     principal = await ownerSessionPrincipal(request, env);
   } catch {
     return unavailable("owner_auth_unavailable");
@@ -753,6 +881,7 @@ export async function handleOwnerAuth(env, request, url, path, options = {}) {
   // neither grant column, while the two supported grant systems deliberately
   // use separate columns so their identifiers cannot be confused.
   const isOwner = ownerRequired(principal);
+  if (isOwner && invitationEpoch !== null) env = { ...env, DB: ownerInvitationDatabase(env.DB, invitationEpoch) };
   const deviceGrantId = (device) => device?.document_grant_id ?? device?.grant_id ?? null;
   const ownsDevice = async (credentialId) => {
     if (isOwner) return true;
@@ -824,7 +953,7 @@ export async function handleOwnerAuth(env, request, url, path, options = {}) {
     });
   }
   if (path === "/api/app/signout") {
-    return withCookie(jsonResponse({ signed_out: true }), clearSessionCookie());
+    return signOut();
   }
   if (path === "/api/app/document-access/documents") {
     if (ownerRequired(principal) || principal.grantType !== "document") {
@@ -993,8 +1122,13 @@ export async function handleOwnerAuth(env, request, url, path, options = {}) {
   return jsonResponse({ error: "not found" }, 404);
 }
 
-function withCookie(response, cookie) {
+function signOut() {
+  return withCookie(jsonResponse({ signed_out: true }), clearSessionCookie());
+}
+
+function withCookie(response, cookie, installerAttempt = null) {
   const headers = new Headers(response.headers);
-  headers.append("Set-Cookie", cookie);
+  // A dedicated installer ceremony only needs a browser session cookie.
+  headers.append("Set-Cookie", installerAttempt ? cookie.replace(/; Max-Age=\d+/, "") : cookie);
   return new Response(response.body, { status: response.status, headers });
 }

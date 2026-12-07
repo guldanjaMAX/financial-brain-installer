@@ -185,8 +185,11 @@ export function createInventoryAccumulator() {
         if (row.receipt) row.receipt.logical_matches_reported = row.receipt.reported_logical_documents === logical;
         // Recompute document-count and retirement dimensions after all pages;
         // preserve the original receipt's range/refusal proof verbatim.
+        const fileAttention = row.freshness.state === "stale" && row.receipt?.status === "error" &&
+          row.last_failure?.version === 2 && row.last_failure.error_class === "file_attention";
         const nextCoverage = sourceCoverageFromEvidence({ ...row.freshness, kind: row.kind,
-          documents: logical }, { latestRun: row.receipt?.latest_run });
+          live_updates_current: !retiredAt && row.freshness.state === 'review' && row.freshness.coverage?.live_updates?.state === 'current',
+          state: fileAttention ? "review" : row.freshness.state, documents: logical }, { latestRun: row.receipt?.latest_run });
         row.freshness.coverage = { ...row.freshness.coverage,
           starter_context: nextCoverage.starter_context, history: nextCoverage.history,
           live_updates: nextCoverage.live_updates, waiting_on_owner_machine: nextCoverage.waiting_on_owner_machine };

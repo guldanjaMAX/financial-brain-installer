@@ -103,8 +103,8 @@ const SHIPPED = shippedMigrations();
 const PENDING = newMigrations();
 // Keep an independent current-schema pin: directory-derived expectations alone
 // would let a missing newest migration make the whole rehearsal agree on less.
-const CURRENT_SCHEMA_VERSION = 75;
-const CURRENT_MIGRATION_NAME = "0075_google_cloud_refresh";
+const CURRENT_SCHEMA_VERSION = 101;
+const CURRENT_MIGRATION_NAME = "0101_history_load";
 
 /* ---------------------------------------------------------------- applier */
 
@@ -123,6 +123,7 @@ function applyMigration(db, migration, { onStatement = null } = {}) {
       return { results: rows };
     },
     {
+      migrationName: migration.name,
       afterStatement: async (info) => {
         if (onStatement) await onStatement(info, statements.length);
       },
@@ -276,7 +277,7 @@ const snapshot = (db) => ({
 console.log("\n--- baseline: a shipped v0.2.0 brain builds and is at schema 22 ---");
 const db = await buildShippedBrain();
 check("v0.2.0 ships exactly 22 migrations", SHIPPED.length === 22, `got ${SHIPPED.length}`);
-check("today's tree has 0023..0075 pending", PENDING.length === CURRENT_SCHEMA_VERSION - 22 &&
+check("today's tree has 0023..0101 pending", PENDING.length === CURRENT_SCHEMA_VERSION - 22 &&
   PENDING.at(-1).version === CURRENT_SCHEMA_VERSION && PENDING.at(-1).name === CURRENT_MIGRATION_NAME,
   `${PENDING.length} pending, last ${PENDING.at(-1)?.version}`);
 check("baseline schema_migrations is contiguous 1..22",
@@ -460,6 +461,13 @@ if (errors.length === 0) {
     }
   }
   for (const migration of PENDING) {
+    if (migration.name === "0095_answer_selfcheck_newest") {
+      const statements = splitStatements(migration.sql);
+      check("0095 retains its marker and 0097 installs the citation index",
+        statements.length === 1 && statements[0] === "SELECT 1" &&
+          objectsPresent.has("idx_documents_answer_selfcheck_newest"));
+      continue;
+    }
     const declaredObjects = new Map();
     const declaredColumns = [];
     for (const statement of splitStatements(migration.sql)) {
@@ -528,7 +536,7 @@ if (errors.length === 0) {
   }, "threw");
   check("cmdMigrate's install_state upsert runs against the upgraded schema", upsertError === null, String(upsertError));
   const state = probe(() => db.prepare("SELECT * FROM install_state WHERE id=1").get(), {});
-  check("migrate records schema_version 75", state?.schema_version === CURRENT_SCHEMA_VERSION, JSON.stringify(state?.schema_version));
+  check("migrate records schema_version 101", state?.schema_version === CURRENT_SCHEMA_VERSION, JSON.stringify(state?.schema_version));
   check("migrate does NOT advance product_version (only a verified upgrade does)",
     state?.product_version === "0.2.0", JSON.stringify(state?.product_version));
   check("migrate does NOT clobber an in-progress vector projection bootstrap",
@@ -537,7 +545,7 @@ if (errors.length === 0) {
 
   console.log("\n--- schema_migrations after the walk ---");
   const versions = db.prepare("SELECT version FROM schema_migrations ORDER BY version").all().map((r) => r.version);
-  check("schema_migrations is contiguous 1..64 after the upgrade",
+  check("schema_migrations is contiguous 1..101 after the upgrade",
     versions.length === CURRENT_SCHEMA_VERSION && versions.every((v, i) => v === i + 1), JSON.stringify(versions));
 }
 
@@ -695,11 +703,11 @@ for (const [release, prefix] of [["fresh install", 0], ["0.4.26", 59], ["0.4.34"
     }
     const versions = fixture.prepare("SELECT version FROM schema_migrations ORDER BY version").all();
     const tail = fixture.prepare("SELECT name FROM schema_migrations WHERE version >= 72 ORDER BY version").all();
-    check(release + " reaches schema 75 in order and retains document rows",
-      appliedVersions.length === 75 - prefix && appliedVersions.every((version, i) => version === prefix + i + 1) &&
-      versions.length === 75 && versions.every(({ version }, i) => version === i + 1) &&
+    check(release + " reaches schema 101 in order and retains document rows",
+      appliedVersions.length === CURRENT_SCHEMA_VERSION - prefix && appliedVersions.every((version, i) => version === prefix + i + 1) &&
+      versions.length === CURRENT_SCHEMA_VERSION && versions.every(({ version }, i) => version === i + 1) &&
       tail.map(({ name }) => name).join(",") ===
-        "0072_gmail_saved_proof_witness,0073_commit_boundary,0074_google_cloud_consent,0075_google_cloud_refresh" &&
+        "0072_gmail_saved_proof_witness,0073_commit_boundary,0074_google_cloud_consent,0075_google_cloud_refresh,0076_connector_consent,0077_connector_renewal,0078_connector_client_identity,0079_mcp_call_receipts,0080_connector_disclosure,0081_security_audit,0082_owner_mail_outbox,0083_connector_limits,0084_passkey_recovery,0085_refresh_runner,0086_source_ingest,0087_fin_transactions_posted_on_index,0088_owner_reports,0089_plaid_transfer_evidence,0090_monthly_report_packs,0091_source_progress,0092_provider_signin,0093_bank_balance_checks,0094_drive_account_identity,0095_answer_selfcheck_newest,0096_connector_save_consent,0097_answer_selfcheck_citation_index,0098_plaid_refresh_owner,0099_microsoft_cloud,0100_cloud_sync_status,0101_history_load" &&
       (!prefix || documentCount > 0) && count(fixture, "SELECT COUNT(*) c FROM documents") === documentCount &&
       fixture.prepare("SELECT state FROM write_barrier WHERE id = 1").get().state === "open");
   } finally {

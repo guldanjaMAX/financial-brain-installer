@@ -21,15 +21,16 @@
  */
 
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { strFromU8 } from "fflate";
 import * as XLSX from "@e965/xlsx";
 import PostalMime from "postal-mime";
 import { extractZipEntries, validateZipArchive } from "./archive.mjs";
-import { register, renderTableResult } from "./extract.mjs";
+import { leadingReportCompany, register, renderTableResult } from "./extract.mjs";
 import { splitMbox } from "./mbox.mjs";
 import { isPptxSemanticEntry, renderPptxEntries } from "./pptx.mjs";
-import { stripMarkup } from "./quality.mjs";
+import { stripMarkup, textQuality } from "./quality.mjs";
 
 /**
  * Below this many characters per page, a PDF is a scan rather than a document.
@@ -132,10 +133,13 @@ export async function pdfPassIsolated(buf, {
   // document turns out to have no text layer, so the 79% of PDFs that read
   // normally pay nothing for a feature they do not use.
   withPageImages = 0,
+  withPageText = false,
 } = {}) {
   const bytes = Buffer.from(buf);
   const scriptPath = childPath instanceof URL ? fileURLToPath(childPath) : childPath;
-  const args = withPageImages ? [scriptPath, `--images=${withPageImages}`] : [scriptPath];
+  const args = [scriptPath];
+  if (withPageImages) args.push(`--images=${withPageImages}`);
+  if (withPageText) args.push('--page-text');
 
   return await new Promise((resolve, reject) => {
     let child;
@@ -240,6 +244,7 @@ export async function pdfPassIsolated(buf, {
           failSystem("invalid result protocol");
         } else finish({
           ...pdfResult(message.text, message.totalPages),
+          ...(withPageText ? { pages: message.pages } : {}),
           pageImages: Array.isArray(message.pageImages) ? message.pageImages : null,
           imageError: typeof message.imageError === "string" ? message.imageError : null,
         });
@@ -252,6 +257,7 @@ export async function pdfPassIsolated(buf, {
       else finish({
         text: null,
         error: `the PDF parser timed out after ${Math.ceil(timeoutMs / 1000)} seconds`,
+        code: "pdf_timeout", retryable: true,
       });
     }, timeoutMs);
     timer.unref?.();
@@ -534,19 +540,50 @@ register(".pptx", (buf) => {
  * the CSV path uses, so "what was the checking balance in March" can actually
  * match a row.
  */
-function sheetsToText(buf, name, { zipped = false } = {}) {
+function printedWorkbookCompany(sheet) {
+  const range = XLSX.utils.decode_range(sheet["!ref"]);
+  const headerRange = { s: range.s, e: { ...range.e, r: Math.min(range.e.r, range.s.r + 63) } };
+  const rows = XLSX.utils.sheet_to_json(sheet, { header: 1, blankrows: true, range: headerRange });
+  const header = leadingReportCompany(rows);
+  if (!header) return null;
+  const cell = sheet[XLSX.utils.encode_cell({ r: range.s.r + header.row, c: range.s.c + header.column })];
+  return cell?.t === "s" && cell.f === undefined && cell.F === undefined ? header.name : null;
+}
+
+function readSpreadsheet(buf, { zipped = false, cellFormula = false, cellStyles = false } = {}) {
   // The spreadsheet reader owns workbook semantics, but its ZIP expansion is
   // not a safety boundary. Stream and account for the complete OOXML package
   // first so a workbook cannot allocate beyond the common archive limits.
   if (zipped) validateZipArchive(buf, { label: "Spreadsheet archive" });
-  const wb = XLSX.read(buf, { type: "buffer", cellDates: true, cellFormula: false, cellHTML: false });
+  return XLSX.read(buf, { type: 'buffer', cellDates: true, cellFormula, cellStyles, cellHTML: false });
+}
+
+export function readReportSheet(buf) {
+  const wb = readSpreadsheet(buf, { zipped: true, cellFormula: true, cellStyles: true });
+  const [sheet] = wb.SheetNames;
+  const ws = wb.Sheets[sheet];
+  if (wb.SheetNames.length !== 1 || !ws?.['!ref'] || wb.Workbook?.Sheets?.[0]?.Hidden || ws['!merges']?.length ||
+      ws['!rows']?.some(row => row?.hidden) || ws['!cols']?.some(column => column?.hidden) ||
+      Object.values(ws).some(cell => cell && (cell.f !== undefined || cell.F !== undefined || cell.t === 'e'))) {
+    throw new Error('the workbook must contain one visible sheet with verified values');
+  }
+  const { s, e } = XLSX.utils.decode_range(ws['!ref']);
+  if (s.r !== 0 || s.c !== 0 || e.r >= 5000 || e.c > 2) throw new Error('unsupported report sheet range');
+  const rows = XLSX.utils.sheet_to_json(ws, { header: 1, raw: false, defval: '', blankrows: true });
+  return { sheet, rows };
+}
+
+function sheetsToText(buf, name, { zipped = false, readReportCompany = false } = {}) {
+  const wb = readSpreadsheet(buf, { zipped, cellFormula: readReportCompany });
   const out = [];
+  const companies = new Set();
   let truncated = 0;
   for (const sheetName of wb.SheetNames) {
     const ws = wb.Sheets[sheetName];
     if (!ws) continue;
     const rows = XLSX.utils.sheet_to_json(ws, { header: 1, raw: false, defval: "", blankrows: false });
     if (!rows.length) continue;
+    if (readReportCompany) companies.add(printedWorkbookCompany(ws));
     const rendered = renderTableResult(rows, {
       label: `Sheet: ${sheetName}${name ? ` (${name})` : ""}`,
     });
@@ -558,15 +595,75 @@ function sheetsToText(buf, name, { zipped = false } = {}) {
     text: out.join("\n\n"),
     note: truncated ? `${truncated} row(s) beyond the per-sheet limit were not indexed` : undefined,
     ...(truncated ? { incomplete: true } : {}),
+    ...(companies.size === 1 && !companies.has(null) ? { reportCompany: companies.values().next().value } : {}),
   };
 }
 
 for (const ext of [".xlsx", ".xlsm"]) {
-  register(ext, (buf, { name } = {}) => sheetsToText(buf, name, { zipped: true }), "spreadsheet", { binary: true });
+  register(ext, (buf, { name, readReportCompany } = {}) =>
+    sheetsToText(buf, name, { zipped: true, readReportCompany }), "spreadsheet", { binary: true });
 }
 register(".xls", (buf, { name } = {}) => sheetsToText(buf, name), "spreadsheet", { binary: true });
 
 /* -------------------------------------------------------------------- email */
+
+// Gmail already bounds the raw MIME message. Bound the extra PDF work as well:
+// the owner-upload byte/text ceilings, shared isolated native parser, no OCR.
+const EMAIL_PDF_MAX_BYTES = 8 * 1024 * 1024;
+const EMAIL_PDF_MAX_TEXT_BYTES = 1_000_000;
+const EMAIL_PDF_MAX_PARTS = 8;
+
+async function emailPdfAttachments(parts) {
+  const rendered = [], observations = [];
+  let inputBytes = 0, textBytes = 0, pdfParts = 0, fullyRead = 0, incomplete = false;
+  for (const [index, part] of parts.entries()) {
+    if (part.mimeType?.toLowerCase() !== "application/pdf" && !/\.pdf$/i.test(part.filename || "")) continue;
+    const observation = { part: index + 1, bytes: part.content?.byteLength || 0 };
+    const label = `PDF attachment ${index + 1}: ${JSON.stringify((part.filename || "unnamed PDF").slice(0, 200))}`;
+    const missing = (state, message) => {
+      observation.state = state;
+      incomplete = true;
+      rendered.push(`[${label}: ${message}]`);
+    };
+    if (++pdfParts > EMAIL_PDF_MAX_PARTS) {
+      missing("extraction_limit", "not read: the message reached the PDF attachment extraction limit. Upload this PDF separately.");
+    } else if (observation.bytes > EMAIL_PDF_MAX_BYTES - inputBytes) {
+      missing("size_limit", "not read: the message reached the PDF attachment size limit. Upload this PDF separately.");
+    } else {
+      inputBytes += observation.bytes;
+      // PostalMime returns an ArrayBuffer for a PDF. Hash a view of its bytes.
+      observation.sha256 = createHash("sha256").update(Buffer.from(part.content)).digest("hex");
+      // Never forward the message's OCR options or recurse into attached mail.
+      // The parser's fatal/system errors must still hold the Gmail retry open.
+      const got = await extractPdf(part.content, {}, {
+        pdfPassImpl: bytes => pdfPassIsolated(bytes, { timeoutMs: 15_000, maxOutputBytes: 2 * EMAIL_PDF_MAX_TEXT_BYTES }),
+      });
+      if (got.observation?.page_count) observation.page_count = got.observation.page_count;
+      if (got.observation?.state === "scan_only_ocr_needed") {
+        missing("no_text_layer", "no readable text layer. Upload a readable original; OCR was not run.");
+      } else if (got.error || !got.text) {
+        // Raw parser errors can carry private content. Persist only closed
+        // states and fixed recovery wording, alongside the readable message.
+        missing("unreadable", "could not be read. Upload a readable original; OCR was not run.");
+      } else if (Buffer.byteLength(got.text, "utf8") > EMAIL_PDF_MAX_TEXT_BYTES - textBytes) {
+        // Keep whole admitted attachment texts: truncating one before the
+        // complete-document credential gate could hide a sensitive suffix.
+        missing("extraction_limit", "not read: the message reached the PDF attachment extraction limit. Upload this PDF separately.");
+      } else if (!textQuality(got.text).ok) {
+        missing("unreadable", "the extracted text was not readable enough. Upload a readable original.");
+      } else {
+        textBytes += Buffer.byteLength(got.text, "utf8");
+        observation.state = "native_readable";
+        const partial = got.incomplete === true || got.observation?.text_reliable === false;
+        incomplete ||= partial;
+        if (!partial) fullyRead++;
+        rendered.push(`[${label}: native text${partial ? "; sparse text, some content may be missing" : ""}]\n${got.text}`);
+      }
+    }
+    observations.push(observation);
+  }
+  return { rendered, observations, incomplete, fullyRead };
+}
 
 /**
  * One RFC 822 message, read once, in one place.
@@ -601,9 +698,20 @@ export async function parseEmailMessage(buf, { checkAttachments = false } = {}) 
   if (!head.length && !body) return { text: null, error: "the message had no readable headers or body" };
   const names = (mail.attachments || []).map((a) => a.filename).filter(Boolean);
   if (names.length) head.push(`Attachments: ${names.join(", ")}`);
+  // Only Gmail opts in through checkAttachments. Other email/archive readers
+  // keep their existing behavior. Parts share their parent message's citation
+  // and privacy gate; ordinal plus byte hash identifies the exact PDF evidence.
+  const pdfs = checkAttachments ? await emailPdfAttachments(mail.attachments || []) : null;
+  const unreadAttachments = (mail.attachments?.length || 0) - (pdfs?.fullyRead || 0);
   const date = mail.date ? new Date(mail.date) : null;
   return {
-    text: [...head, "", body].join("\n"),
+    text: [...head, "", body, ...(pdfs?.rendered.length ? ["", ...pdfs.rendered] : [])].join("\n"),
+    ...(pdfs?.observations.length ? { attachment_extraction: pdfs.observations } : {}),
+    ...(pdfs?.incomplete ? {
+      incomplete: true,
+      note: "Some PDF attachment content is missing; see the attachment markers and provide readable originals.",
+    } : {}),
+    ...(unreadAttachments > 0 ? { unread: { reason: "attachment", attachments: unreadAttachments } } : {}),
     subject: mail.subject || null,
     from: mail.from?.name || mail.from?.address || null,
     messageId: mail.messageId || null,
@@ -614,7 +722,12 @@ export async function parseEmailMessage(buf, { checkAttachments = false } = {}) 
 register(".eml", async (buf, { checkAttachments = false } = {}) => {
   try {
     const parsed = await parseEmailMessage(buf, { checkAttachments });
-    return parsed.error ? { text: null, error: parsed.error, code: parsed.code || "email_unreadable" } : { text: parsed.text };
+    return parsed.error ? { text: null, error: parsed.error, code: parsed.code || "email_unreadable" } : {
+      text: parsed.text,
+      ...(parsed.unread ? { unread: parsed.unread, incomplete: true } : {}),
+      ...(parsed.attachment_extraction ? { attachment_extraction: parsed.attachment_extraction } : {}),
+      ...(parsed.incomplete ? { incomplete: true, note: parsed.note } : {}),
+    };
   } catch (error) {
     // The parser's content limits are deterministic. Other extractor failures
     // remain recoverable and must not settle an unread Gmail identity.
@@ -646,6 +759,7 @@ register(".mbox", async (buf) => {
     return { text: null, error: "this .mbox file has no message separator line in it, so it is not a mail archive" };
   }
   const rendered = [];
+  let unreadAttachments = 0;
   let unreadable = 0;
   for (const message of messages) {
     let parsed;
@@ -655,6 +769,7 @@ register(".mbox", async (buf) => {
       unreadable++;
       continue;
     }
+    unreadAttachments += parsed.unread?.attachments || 0;
     if (parsed.error || !parsed.text?.trim()) unreadable++;
     else rendered.push(parsed.text.trim());
   }
@@ -666,6 +781,7 @@ register(".mbox", async (buf) => {
     note: `${rendered.length} message(s) from one mail archive` +
       (unreadable ? `; ${unreadable} could not be read` : "") +
       "; loaded through a local folder they would each become their own document",
-    ...(unreadable ? { incomplete: true } : {}),
+    ...(unreadable || unreadAttachments ? { incomplete: true } : {}),
+    ...(unreadAttachments ? { unread: { reason: "attachment", attachments: unreadAttachments } } : {}),
   };
 }, "mail archive");

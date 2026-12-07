@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { fixture } from './helpers/clean-money-fixture.mjs';
 import { queryMoney } from '../src/lib/money-query.js';
 import { overviewMoney } from '../src/lib/money-overview.js';
+import { compareFixtureBankBalances } from './helpers/bank-balance-comparison-fixture.mjs';
 
 const period={period_from:'2026-10-01',period_to:'2026-10-31'};
 const now=()=>Date.parse('2026-11-14T18:00:00Z');
@@ -80,6 +81,7 @@ test('the compound monthly overview is below High and still checks every party',
   f.row('purchase','operating','2026-10-02',60000,'outflow',{description:'Purchase'});
   f.run("UPDATE fin_transactions SET payee='Vendor one',category='SOFTWARE',category_basis_state='confirmed'");
   f.run('UPDATE bank_feed_items SET last_synced_at=?','2026-11-14T18:00:00Z');
+  await compareFixtureBankBalances(f.db, f.env, now(), [{ itemRef: 'operating' }]);
   const green=await overviewMoney(f.env,{now});
   assert.ok(green.months.some(m=>JSON.stringify(m).includes('60000')),'the actual monthly amount was read');
   assert.equal(green.confidence.percent,89);

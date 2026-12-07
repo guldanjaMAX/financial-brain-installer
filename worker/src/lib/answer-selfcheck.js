@@ -2,6 +2,8 @@ import { queryMoney } from './money-query.js';
 import { localDateFor } from './money-query-contract.js';
 import { DEFAULT_TENANT } from './fin-d1.js';
 import { answerSelfcheckErrorReason } from './answer-selfcheck-reasons.mjs';
+import { moneyLedgerScopeSql, moneyPlaidEnvironment } from './money-feed-assignment.js';
+import { searchFailureCategory } from './store-d1.js';
 
 export const ANSWER_SELFCHECK_PATH = '/api/admin/brain/answer-selfcheck';
 
@@ -35,14 +37,16 @@ async function boundedRead(action, ms = 10000) {
 // This oracle deliberately has no dependency on txn or the engine's movement
 // classifier. Require a unique same-currency counterpart and explicit transfer
 // or repayment wording before excluding movement. Ambiguous rules can disagree.
-const raw = `WITH posted AS MATERIALIZED (
+const raw = environment => `WITH posted AS MATERIALIZED (
   SELECT t.id,t.account_slug,t.posted_on,t.amount_minor,t.direction,t.currency,t.description,
     a.account_kind,a.entity_slug,a.mask,
     lower(trim(coalesce(nullif(t.payee,''),t.description))) AS payer
   FROM fin_transactions t JOIN fin_accounts a USING (tenant_id,account_slug)
   WHERE t.tenant_id=? AND t.posted_on BETWEEN date(?,'-6 days') AND date(?,'+6 days')
     AND t.pending=0 AND t.removed_at IS NULL AND t.superseded_by_id IS NULL
+    AND ${moneyLedgerScopeSql('fin_transactions', 't', environment)}
     AND a.superseded_by_id IS NULL AND t.amount_minor >= 0
+    AND ${moneyLedgerScopeSql('fin_accounts', 'a', environment)}
   LIMIT 10001
 ), candidates AS (
   SELECT o.id AS debit, i.id AS credit, i.account_kind AS destination,
@@ -100,7 +104,7 @@ SELECT currency,label,figure,2 AS evidence FROM history WHERE latest=1 AND poste
   AND julianday(posted_on)-julianday(prior_day) BETWEEN 25 AND 35
   AND abs(figure-prior_amount)*10<=prior_amount ORDER BY currency,label`;
 
-function balances(kind, through, tenant, engine) {
+function balances(kind, through, tenant, engine, environment) {
   const accountFilter = `a.account_kind IN (${kind}) AND a.superseded_by_id IS NULL
     AND a.status<>'closed' AND a.tenant_id=${tenant}`;
   const snapshotFilter = `b.tenant_id=a.tenant_id AND b.account_slug=a.account_slug
@@ -111,17 +115,19 @@ function balances(kind, through, tenant, engine) {
        ORDER BY b.as_of_date DESC,b.recorded_at DESC,b.id DESC LIMIT 1) AS balance
        FROM fin_accounts a WHERE ${accountFilter}`
     : `SELECT a.currency,b.current_minor AS balance FROM fin_accounts a LEFT JOIN fin_balance_snapshots b
-       ON ${snapshotFilter} WHERE ${accountFilter} AND NOT EXISTS (
+       ON ${snapshotFilter} AND ${moneyLedgerScopeSql('fin_balance_snapshots', 'b', environment)}
+       WHERE ${accountFilter} AND ${moneyLedgerScopeSql('fin_accounts', 'a', environment)} AND NOT EXISTS (
          SELECT 1 FROM fin_balance_snapshots newer WHERE newer.tenant_id=b.tenant_id
            AND newer.account_slug=b.account_slug AND newer.currency=b.currency AND newer.basis_state='confirmed'
            AND newer.as_of_date<='${through}' AND newer.current_minor IS NOT NULL
+           AND ${moneyLedgerScopeSql('fin_balance_snapshots', 'newer', environment)}
            AND (newer.as_of_date,newer.recorded_at,newer.id)>(b.as_of_date,b.recorded_at,b.id)
        )`;
   return `SELECT currency, CASE WHEN count(balance)=count(*) THEN sum(balance) END AS figure,
     count(balance) AS evidence FROM (${accounts}) GROUP BY currency ORDER BY currency`;
 }
 
-function questions(today, tenant) {
+function questions(today, tenant, environment) {
   const [from, to] = month(today, -1);
   const [history, earlierEnd] = month(today, -3);
   const filter = (start, end) => `tenant_id=${tenant} AND posted_on BETWEEN '${start}' AND '${end}'`;
@@ -129,7 +135,7 @@ function questions(today, tenant) {
   const rawQuery = (sql, start = from, end = to) => {
     // The left join emits a sentinel even when the query has no evidence.
     // That distinguishes a genuinely empty period from a capped scan.
-    return [`${raw}, report AS (${sql}), cap AS (SELECT count(*)>10000 AS overflow FROM posted)
+    return [`${raw(environment)}, report AS (${sql}), cap AS (SELECT count(*)>10000 AS overflow FROM posted)
       SELECT report.*,cap.overflow FROM cap LEFT JOIN report ON NOT cap.overflow`,
     [start, end, start, end]];
   };
@@ -138,7 +144,7 @@ function questions(today, tenant) {
     rawQuery(grouped(oracle, 'activity'), start, end),
     { from: start, through: end },
   ];
-  const balance = (kind, date) => [balances(kind, date, tenant, true), [balances(kind, date, '?', false)]];
+  const balance = (kind, date) => [balances(kind, date, tenant, true), [balances(kind, date, '?', false, environment)]];
   // Owner rehearsal order. The affordability question checks its opening cash
   // figure. The recurring-pay question checks the observed deposit pattern.
   return [
@@ -192,9 +198,19 @@ function verdict(result, truth, question) {
 }
 
 async function newestCitation(env, retrieve) {
-  const [newest] = await read(env, `SELECT doc_uid,source,title FROM documents
+  const candidates = index => read(env, `SELECT doc_uid,source,title FROM documents${index}
     WHERE deleted_at IS NULL AND source IN ('gmail','drive')
     ORDER BY coalesce(document_date,ingested_at) DESC, ingested_at DESC, doc_uid LIMIT 1`);
+  let records;
+  try {
+    // SQLite can otherwise choose the source index and sort every live match.
+    records = await candidates(' INDEXED BY idx_documents_answer_selfcheck_newest');
+  } catch (error) {
+    // Schema 95 only requires a marker. Older ACCJOIN builds may have the index.
+    if (!/no such index:\s*idx_documents_answer_selfcheck_newest\b/i.test(String(error?.message))) throw error;
+    records = await candidates('');
+  }
+  const [newest] = records;
   if (!newest?.title) return false;
   return await retrieve(newest) === true;
 }
@@ -206,13 +222,18 @@ export async function answerSelfcheck(env, { now = Date.now, query = queryMoney,
   const today = localDateFor({ timeZone: env.BRAIN_TIMEZONE, now: started }).date;
   const tenant = env.BANK_FEED_TENANT || DEFAULT_TENANT;
   const money = [];
+  let documentRetryable = false;
   const document = selected === undefined || selected === 1
-    ? boundedRead(() => newestCitation(env, retrieve)).catch(() => false) : null;
+    ? boundedRead(() => newestCitation(env, retrieve)).catch(error => {
+      documentRetryable = error?.name === 'TimeoutError' ||
+        ['d1_timeout', 'd1_overloaded'].includes(searchFailureCategory(error).category);
+      return false;
+    }) : null;
   // A diagnostic timeout must not put ordinary owner queries on cooldown.
   const queryOptions = { now: () => started, timeoutMs: 10000,
     cooldown: { get: async () => 0, set: async () => {} } };
   const tenantLiteral = "'" + tenant.replaceAll("'", "''") + "'";
-  for (const [index, [sql, [truthSql, binds = []], window]] of questions(today, tenantLiteral).entries()) {
+  for (const [index, [sql, [truthSql, binds = []], window]] of questions(today, tenantLiteral, moneyPlaidEnvironment(env)).entries()) {
     const question = index + 1;
     if (selected !== undefined && selected !== question) continue;
     let truth;
@@ -234,5 +255,6 @@ export async function answerSelfcheck(env, { now = Date.now, query = queryMoney,
     }
   }
   return { money, document: await document,
-    ...(selected === undefined ? {} : { protocol: 2, checked_at: new Date(started).toISOString() }) };
+    ...(selected === undefined ? {} : { protocol: 2, checked_at: new Date(started).toISOString(),
+      ...(documentRetryable ? { document_retryable: true } : {}) }) };
 }

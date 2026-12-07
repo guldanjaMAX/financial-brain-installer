@@ -1108,11 +1108,13 @@ export async function toEnvelope(getAccessToken, file, { sourceName = SOURCE_TYP
   } : {});
   if (got.error || got.text == null) {
     return {
+      observation: got.observation,
       skip: {
         path: file.name,
         id: file.id,
         reason: got.error || "extraction produced nothing",
         code: got.code || "extraction_refused",
+        failure_class: got.observation?.state === "scan_only_ocr_needed" ? "no_text_layer" : "parse",
         ...(got.retryable === true ? { retryable: true } : {}),
       },
     };
@@ -1133,6 +1135,8 @@ export async function toEnvelope(getAccessToken, file, { sourceName = SOURCE_TYP
   const occurred = dd.value ?? (Number.isFinite(created) ? created : null);
 
   return {
+    observation: got.observation,
+    ...(got.unread ? { unread: got.unread } : {}),
     ...(Array.isArray(got.ocr_page_request_ids)
       ? { ocrPageRequestIds: [...got.ocr_page_request_ids] }
       : {}),

@@ -1,3 +1,5 @@
+import { DEFAULT_QUERY, DEFAULT_EXCLUDED_LABEL_IDS, normalizeGmailSince, gmailQuery, gmailLabelDecision } from '../worker/src/lib/gmail-policy.js';
+export { DEFAULT_QUERY, DEFAULT_EXCLUDED_LABEL_IDS, normalizeGmailSince, gmailQuery, gmailLabelDecision } from '../worker/src/lib/gmail-policy.js';
 /**
  * Gmail as an ingest source.
  *
@@ -28,7 +30,8 @@ import { withFirstPartySourceProvenance } from "../worker/src/lib/provenance-rec
 export const API = "https://gmail.googleapis.com/gmail/v1";
 export const SOURCE_TYPE = "email";
 export const GMAIL_MAX_PAGES = 2_000;
-export const GMAIL_EXTRACTION_POLICY_VERSION = 1;
+// Recheck older mailbox acceptance: attachment names never proved readable contents.
+export const GMAIL_EXTRACTION_POLICY_VERSION = 2;
 const GMAIL_PAGE_TOKEN_MAX_LENGTH = 8_192;
 const MAX_RAW_MESSAGE_BYTES = 48 * 1024 * 1024;
 const MAX_RAW_RESPONSE_BYTES = Math.ceil(MAX_RAW_MESSAGE_BYTES / 3) * 4 + 64 * 1024;
@@ -65,42 +68,6 @@ function gmailOperationError(error, operationClass) {
   }
 }
 
-/**
- * The default query.
- *
- * Gmail's own category classifier is the cheapest reliable signal for bulk mail,
- * and it is better than a List-Unsubscribe check because plenty of legitimate
- * business senders set that header too. Chats and drafts are excluded because
- * neither is correspondence in the sense that matters.
- */
-export const DEFAULT_QUERY =
-  "-in:chats -in:drafts -in:spam -in:trash " +
-  "-category:promotions -category:social -category:forums";
-
-export const DEFAULT_EXCLUDED_LABEL_IDS = new Set([
-  "CHAT", "DRAFT", "SPAM", "TRASH",
-  "CATEGORY_PROMOTIONS", "CATEGORY_SOCIAL", "CATEGORY_FORUMS",
-]);
-
-/** Parse the optional manifest floor without accepting normalized lookalikes. */
-export function normalizeGmailSince(value) {
-  if (value == null) return null;
-  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
-    throw new TypeError("corpora.gmail.since must be a date in YYYY-MM-DD form");
-  }
-  const timestamp = Date.parse(`${value}T00:00:00.000Z`);
-  if (!Number.isFinite(timestamp) || new Date(timestamp).toISOString().slice(0, 10) !== value) {
-    throw new TypeError("corpora.gmail.since must be a real date in YYYY-MM-DD form");
-  }
-  return value;
-}
-
-/** The authoritative full-list query for the declared Gmail corpus. */
-export function gmailQuery({ since = null } = {}) {
-  const floor = normalizeGmailSince(since);
-  return floor ? `${DEFAULT_QUERY} after:${floor.replaceAll("-", "/")}` : DEFAULT_QUERY;
-}
-
 /** Stable identity for every choice that can change Gmail corpus membership. */
 export function gmailPolicyFingerprint({ credentialScannerFingerprint = "", since = null } = {}) {
   return createHash("sha256").update(JSON.stringify({
@@ -112,57 +79,7 @@ export function gmailPolicyFingerprint({ credentialScannerFingerprint = "", sinc
   })).digest("hex");
 }
 
-/**
- * History.list cannot apply Gmail's search query. Recheck the labels returned
- * by messages.get so the incremental lane enforces the exact same policy as a
- * full list. Missing label or configured-floor date evidence is a coverage
- * gap, never permission to ingest. The runner may cross it only after saving
- * its exact identity and reason as a durable recovery obligation.
- */
-export function gmailLabelDecision(labelIds, { since = null, internalDate = null } = {}) {
-  const floor = normalizeGmailSince(since);
-  const excluded = Array.isArray(labelIds)
-    ? labelIds.find((label) => DEFAULT_EXCLUDED_LABEL_IDS.has(String(label).toUpperCase()))
-    : null;
-  if (excluded) {
-    return {
-      allowed: false,
-      policy: true,
-      cursor_blocking: false,
-      reason: `Gmail policy excludes messages carrying ${String(excluded).toLowerCase()}`,
-    };
-  }
-  if (floor) {
-    const rawTimestamp = typeof internalDate === "string" && /^\d+$/.test(internalDate)
-      ? Number(internalDate)
-      : NaN;
-    if (Number.isSafeInteger(rawTimestamp) && rawTimestamp < Date.parse(`${floor}T00:00:00.000Z`)) {
-      return {
-        allowed: false,
-        policy: true,
-        cursor_blocking: false,
-        reason: `Gmail policy excludes messages older than ${floor}`,
-      };
-    }
-    if (!Number.isSafeInteger(rawTimestamp)) {
-      return {
-        allowed: false,
-        policy: false,
-        cursor_blocking: true,
-        reason: "Gmail returned no valid message date, so the configured date floor could not be checked",
-      };
-    }
-  }
-  if (!Array.isArray(labelIds)) {
-    return {
-      allowed: false,
-      policy: false,
-      cursor_blocking: true,
-      reason: "Gmail returned no label classification, so this message was not indexed",
-    };
-  }
-  return { allowed: true, policy: false, cursor_blocking: false, reason: null };
-}
+
 
 export async function api(getAccessToken, path, { quota, ...opts } = {}) {
   if (!quota) return driveApi(getAccessToken, API + path, opts);
@@ -231,13 +148,14 @@ export async function* listMessages(getAccessToken, {
 }
 
 /** One durable mailbox page. No generator-local pagination can be lost. */
-export async function listMessagePage(getAccessToken, { query = DEFAULT_QUERY, pageToken = null, opts = {} } = {}) {
+export async function listMessagePage(getAccessToken, { query = DEFAULT_QUERY, pageToken = null, pageSize = 500, opts = {} } = {}) {
   try {
+    if (!Number.isSafeInteger(pageSize) || pageSize < 1 || pageSize > 500) throw new TypeError("invalid Gmail page size");
     const page = await api(getAccessToken, "/users/me/messages", {
-      search: { q: query, maxResults: 500, pageToken: pageToken || undefined }, ...opts, maxResponseBytes: 256 * 1024,
+      search: { q: query, maxResults: pageSize, pageToken: pageToken || undefined }, ...opts, maxResponseBytes: 256 * 1024,
     });
     if (page.messages != null && !Array.isArray(page.messages)) throw new Error("invalid Gmail message page");
-    if ((page.messages?.length || 0) > 500) throw new Error("Gmail message page exceeded its bound");
+    if ((page.messages?.length || 0) > pageSize) throw new Error("Gmail message page exceeded its bound");
     const next = nextPageToken(page.nextPageToken, "message-list");
     if (next && next === pageToken) throw new Error("Gmail repeated a message-list page token");
     return { ids: [...new Set((page.messages || []).map(m => requireMessageId(m?.id, "message-list")))], nextPageToken: next };
@@ -606,6 +524,7 @@ export async function toEnvelope(
   const ts = msg.internalDate ? Number(msg.internalDate) : null;
 
   return {
+    ...(got.unread ? { unread: got.unread } : {}),
     envelope: withFirstPartySourceProvenance({
       source_type: sourceName,
       // Bare connector identity. The store adds source_type exactly once;
@@ -618,8 +537,13 @@ export async function toEnvelope(
       date_source: ts ? "gmail_internal" : "none",
       date_reliable: !!ts,
       uri: `https://mail.google.com/mail/u/0/#all/${id}`,
-      metadata: { category: sourceName, extracted_as: "gmail", thread_id: msg.threadId, labels: msg.labelIds },
-    }, { textSource: "native", textReliable: true }),
+      metadata: {
+        category: sourceName, extracted_as: "gmail", thread_id: msg.threadId, labels: msg.labelIds,
+        ...(got.attachment_extraction ? { attachment_extraction: got.attachment_extraction } : {}),
+        ...(got.note ? { extraction_note: got.note } : {}),
+        ...((got.incomplete === true || got.unread) ? { extraction_incomplete: true } : {}),
+      },
+    }, { textSource: "native", textReliable: got.incomplete !== true && !got.unread }),
     version: String(msg.historyId || id),
   };
 }

@@ -418,7 +418,7 @@ try {
   const mismatchedRuntime = await buildLocalAssistantRepairPlan(
     manifestPath, ["claude-code-mcp"], { mcpOptions: { ...mcpOptions, verifyRuntime: () => false } },
   );
-  assert.match(mismatchedRuntime.items[0].verification, /exact nine-tool Owner assistant list/);
+  assert.match(mismatchedRuntime.items[0].verification, /exact Owner assistant tool list/);
 
   const configuredCodexHome = join(sandbox, "configured-codex-preview");
   const configuredCodexRoot = join(configuredCodexHome, ".codex");
@@ -539,8 +539,8 @@ try {
   assert.equal(mcpApplied.value.results[0].status, "repaired");
   const readyRuntime = await buildLocalAssistantRepairPlan(manifestPath, ["claude-code-mcp"], { mcpOptions });
   assert.equal(readyRuntime.items[0].status, "ready");
-  assert.match(readyRuntime.items[0].detail, /nine-tool runtime/);
-  assert.match(readyRuntime.items[0].verification, /nine-tool list/);
+  assert.match(readyRuntime.items[0].detail, /packaged runtime are already exact/);
+  assert.match(readyRuntime.items[0].verification, /complete tool list passed/);
   assert.equal(durableReads, 1, "the durable key is checked only inside the approved apply");
   assert.equal(readFileSync(codexConfigPath, "utf8"), codexSentinel, "unselected Codex config is byte-identical");
   const claudeConfig = readFileSync(claudeConfigPath, "utf8");

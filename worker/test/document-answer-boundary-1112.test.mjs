@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { cmdAsk } from '../../brain.mjs';
 import { finalizeDocumentAnswer } from '../src/lib/document-answer.js';
+import { ownerEvidenceNote } from '../src/lib/owner-evidence.js';
 import { readOwnerDocumentPage } from '../src/lib/mcp-endpoint.js';
 import { filterThinkCandidates } from '../src/lib/think-candidate-policy.js';
 const NOW = Date.parse('2026-11-12T19:00:00Z');
@@ -17,6 +18,76 @@ const docs = (content, options = {}) => ({ source_type:'records', source_id:'mem
   content, occurred_at:'2026-11-10', date_source:'fixture:recorded_at', date_reliable:true,
   text_source:'native', text_reliable:true, metadata:{ evidence_lineage:{version:1,kind:'source_record'} }, ...options });
 const approve = {supported:true,complete:true,evidence:[1],reason:'record support'};
+test('connector diagnostics stay private and a material gap adds one owner sentence', () => {
+  const doc = {n:1,title:'Review memo',source:'fixture-mail',snippet:'The review is November 13.',
+    ts:'2026-11-10',date_reliable:true,text_reliable:true,text_source:'native',read_complete:true};
+  const input = {draft:'The review is November 13 [1].',docs:[doc],approvedDocs:[doc],checks:[approve],searchComplete:true};
+  const coverage = {sources:[{name:'fixture-mail',kind:'gmail'}]};
+  const gaps = [
+    {type:'sync_broken',source:'fixture-mail',detail:'Connector error: failed'},
+    {type:'history_unproven',source:'fixture-mail',detail:'Connector issue: refused',missing:'Review the failed item.'},
+  ];
+  const dated = finalizeDocumentAnswer({...input,question:'When was the review scheduled in the memo?',coverage,gaps});
+  const current = finalizeDocumentAnswer({...input,question:'When is the latest review?',coverage,gaps});
+  const clean = finalizeDocumentAnswer({...input,question:'When is the latest review?',coverage});
+  for (const result of [dated, current]) {
+    assert.match(result.answer, /November 13/);
+    const ownerText = result.answer + ownerEvidenceNote(result.confidence, result.answer);
+    assert.doesNotMatch(ownerText, /\b(?:error|failed|broken|problem|issue|warning|refused)\b/i);
+    assert.ok(result.confidence.reasons.includes(gaps[0].detail));
+  }
+  assert.doesNotMatch(dated.answer, /coverage is being confirmed/);
+  assert.equal(current.answer.match(/your email coverage is being confirmed/g)?.length, 1);
+  assert.ok(current.confidence.percent < clean.confidence.percent);
+});
+
+test('a failed Gmail refresh qualifies a current Gmail answer and leaves other questions quiet', async t => {
+  t.mock.method(Date, 'now', () => NOW);
+  const f = await createProductFixture({env:{BRAIN_TIMEZONE:'UTC', AI:{async run(model, input) {
+    if (String(model).includes('bge-')) return {data:[[0.1,0.2,0.3]]};
+    if (JSON.stringify(input.messages).includes('verify a proposed answer')) return {response:approve};
+    return {response:'The router inspection moved to Friday [1].'};
+  }}}});
+  t.after(() => f.close());
+  const admin = {'X-Admin-Key':f.env.ADMIN_KEY};
+  f.raw("INSERT INTO sources(name,kind,status,created_at) VALUES ('gmail','gmail','ready','2026-11-01T00:00:00Z')");
+  const content = 'The Juniper router inspection now takes place Friday. Facilities will open the west gate. Bring the serial-number list to reception.';
+  const ingest = await f.post('/api/admin/brain/ingest/batch',{docs:[docs(content,{
+    source_type:'gmail', source_id:'fixture-message', title:'Juniper router inspection',
+    metadata:{subject:'Juniper router inspection', from:'Facilities <facilities@example.invalid>', thread_id:'fixture-thread'},
+  })]},admin);
+  assert.equal(ingest.status, 200);
+  for (const kind of ['gmail','drive','calendar']) {
+    const receipt = await f.post('/api/admin/brain/source-receipt',{
+      source:kind, kind, status:'error', issue_code:'AUTH_EXPIRED', run_id:`fixture-${kind}`,
+      lane:'incremental', started_at:'2026-11-12T17:00:00Z', completed_at:'2026-11-12T17:01:00Z',
+      walk_complete:false, docs_failed:0, docs_refused:0,
+    },admin);
+    assert.equal(receipt.status, 200, kind);
+  }
+  const ask = async q => {
+    const response = await f.post('/api/rag/think',{q},admin);
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  const query = await ask('What is the latest Juniper router inspection date in Gmail?');
+  assert.match(query.answer, /Friday/);
+  assert.ok(query.citations.some(citation => citation.source === 'gmail'));
+  assert.equal(query.fallback_reason, 'document_search_incomplete');
+  assert.equal(query.answer.match(/coverage is being confirmed/g)?.length, 1);
+  assert.match(query.source_coverage_note, /your email/);
+  assert.doesNotMatch(query.answer, /AUTH_EXPIRED|reconnect|connector error|your (?:Drive|calendar) coverage/i);
+  const scopedMiss = await ask('Find the latest squareneedle meeting in my calendar');
+  assert.equal(scopedMiss.source_coverage_note?.includes('your calendar'), true);
+  assert.equal(scopedMiss.fallback_reason, 'document_search_incomplete');
+  const unrelated = await ask('Find the squareneedle maintenance policy');
+  assert.equal(unrelated.source_coverage_note, undefined);
+  assert.doesNotMatch(unrelated.answer, /coverage for this question is being confirmed/);
+  const saved = await ask('When was the Juniper router inspection scheduled in the message?');
+  assert.match(saved.answer, /Friday/);
+  assert.equal(saved.source_coverage_note, undefined);
+});
+
 const cases = [
   {id:'green',q:'When is the vendor review?',text:'The vendor review is November 13.',draft:'The vendor review is November 13 [1].',expect:/November 13/},
   {id:'checker rejection',q:'When is the vendor review?',text:'The vendor review is November 13.',draft:'The vendor review is November 13 [1].',verdict:{supported:false,complete:false,evidence:[],reason:'owner link missing'},expect:/November 13/},
@@ -137,7 +208,9 @@ test('the boundary defaults to incomplete and every rung has text, reasons and m
   const empty=finalizeDocumentAnswer({question:'When is the review?',searchComplete:true});
   assert.match(empty.answer,/Not found in 0 records/);assert.ok(empty.confidence.percent<=30);
   const screened=finalizeDocumentAnswer({question:'When is the review?',retrievedCount:1,screenedCount:1,searchComplete:true});
-  assert.doesNotMatch(screened.answer,/Not found in 0/);assert.match(screened.answer,/screen/);
+  assert.equal(screened.documents_set_aside, 1);
+  assert.doesNotMatch(screened.answer,/Not found in 0|screen/i);
+  assert.match(screened.answer,/readable answer among the matching records I can use/);
   const handoff=finalizeDocumentAnswer({handoff:{answer:''}});assert.ok(handoff.answer.trim());
 });
 

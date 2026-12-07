@@ -11,10 +11,11 @@ import {createUpgradeBookmarkWriter} from './upgrade-bookmark-writer.mjs';
 import {VERSION,KEY,questions,profileFetch} from './update-acceptance-1202.mjs';
 
 /** Real update/migration/acceptance orchestration, with only host and network seams replaced. */
-export function updateFixture(t,{acceptanceOptions={},resume=false,acceptanceThrows=false}={}) {
+export function updateFixture(t,{acceptanceOptions={},resume=false,acceptanceThrows=false,retrievalRetry={attempts:0},
+  sleepImpl,throughSchema=Infinity,recordedSchema,installedVersion='0.4.36'}={}) {
   const root=realpathSync.native(mkdtempSync(join(tmpdir(),'update-completion-')));
   const manifestPath=join(root,'brain.manifest.json');
-  const manifest={client:{slug:'fixture',timezone:'UTC'},brain:{version:'0.4.36',domain:'brain.example.invalid',worker_name:'fixture-brain'},
+  const manifest={client:{slug:'fixture',timezone:'UTC'},brain:{version:installedVersion,domain:'brain.example.invalid',worker_name:'fixture-brain'},
     infrastructure:{cloudflare:{account_id:'1'.repeat(32),auth_profile:`financial-brain-${'2'.repeat(24)}`,storage:'d1',
       d1_database_id:'11111111-2222-4333-8444-555555555555'}},
     operations:{daily_refresh:{enabled:true,timezone:'UTC'}},corpora:{},testing:{probe_questions:questions}};
@@ -23,12 +24,14 @@ export function updateFixture(t,{acceptanceOptions={},resume=false,acceptanceThr
   const db=new DatabaseSync(':memory:');
   db.exec('CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY,name TEXT,applied_at TEXT,checksum TEXT)');
   for(const name of readdirSync(new URL('../../migrations/d1/',import.meta.url)).filter(n=>/^\d+.*\.sql$/u.test(n)).sort()){
+    const version=Number(name.split('_')[0]);
+    if(version>throughSchema)break;
     const sql=readFileSync(new URL('../../migrations/d1/'+name,import.meta.url),'utf8');
     for(const statement of splitStatements(sql))db.exec(statement);
-    db.prepare('INSERT INTO schema_migrations VALUES(?,?,?,?)').run(Number(name.split('_')[0]),name.slice(0,-4),'2026-11-01T00:00:00Z',createHash('sha256').update(sql).digest('hex').slice(0,16));
+    db.prepare('INSERT INTO schema_migrations VALUES(?,?,?,?)').run(version,name.slice(0,-4),'2026-11-01T00:00:00Z',createHash('sha256').update(sql).digest('hex').slice(0,16));
   }
   const schema=db.prepare('SELECT MAX(version) AS n FROM schema_migrations').get().n;
-  db.prepare("INSERT INTO install_state(id,client_slug,product_version,schema_version,gate_version,installed_at,vector_projection_status) VALUES(1,'fixture','0.4.36',?,4,'2026-11-01T00:00:00Z','verified')").run(schema);
+  db.prepare("INSERT INTO install_state(id,client_slug,product_version,schema_version,gate_version,installed_at,vector_projection_status) VALUES(1,'fixture',?,?,4,'2026-11-01T00:00:00Z','verified')").run(installedVersion,recordedSchema??schema);
   db.exec("INSERT INTO documents(doc_uid,source,source_id,title,ingested_at,content_hash) VALUES('upload:fixture','upload','fixture','fixture',1793491200000,'fixture')");
   t.after(()=>{db.close();rmSync(root,{recursive:true,force:true});});
   const events=[],reports=[],closing=[],guidance=[];
@@ -42,7 +45,7 @@ export function updateFixture(t,{acceptanceOptions={},resume=false,acceptanceThr
   let state={exists:true,owned:true,enabled:true,definition:buildDailyRefreshDefinition(plan,native)};
   const priorSnapshot=structuredClone({...state,identity:plan.identity});
   const transactionOptions={home:root,manifestPath,platform:'win32',machineLockRoot:native.machineLockRoot};
-  let workerVersion=resume?'0.4.37':'0.4.36';
+  let workerVersion=resume&&installedVersion==='0.4.36'?'0.4.37':installedVersion;
   const assistants={'Claude Code':'0.4.36',Codex:'0.4.36'};
   if(resume){
     state.enabled=false;
@@ -53,7 +56,7 @@ export function updateFixture(t,{acceptanceOptions={},resume=false,acceptanceThr
     install:definition=>{events.push('daily:install');state={exists:true,owned:true,enabled:true,definition};}};
   const query=async(_a,_d,sql,params=[])=>{
     const statement=db.prepare(sql);
-    if(/^\s*(SELECT|PRAGMA)/iu.test(sql))return {results:statement.all(...params)};
+    if(statement.columns().length)return {results:statement.all(...params)};
     const result=statement.run(...params);return {results:[],meta:{changes:Number(result.changes)}};
   };
   const transport=profileFetch(acceptanceOptions);
@@ -78,7 +81,7 @@ export function updateFixture(t,{acceptanceOptions={},resume=false,acceptanceThr
       cmdBootstrap:async()=>({epoch:1,total:1,confirmed:1,remaining:0,rounds:1,complete:true,vector_ready:true}),
       reconcileWorkerProviderSecrets:async()=>{},cmdDrain:async()=>{events.push('projection');},
       cmdTest:async(path,settings)=>{events.push('acceptance');if(acceptanceThrows)throw new Error('synthetic private provider detail');
-        await cmdTest(path,{...settings,retrievalRetry:{attempts:0},onOwnerAcceptance:summary=>{reports.push(summary);settings.onOwnerAcceptance(summary);}});},
+        await cmdTest(path,{...settings,retrievalRetry,sleepImpl,onOwnerAcceptance:summary=>{reports.push(summary);settings.onOwnerAcceptance(summary);}});},
     },
     reconcileExistingOwnerAgents:async m=>{
       events.push('assistants:refresh');assert.equal(state.enabled,true,'daily has resumed before assistant completion');

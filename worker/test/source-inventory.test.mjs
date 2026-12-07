@@ -13,13 +13,45 @@ import {
   normalizeIngestEnvelopeProvenance,
   provenanceAssessmentMarker,
 } from "../src/lib/provenance-receipt.js";
-import { sourceInventory, sourceRecoveryCandidates } from "../src/lib/store-d1.js";
+import { freshnessReport, searchKeyword, sourceInventory, sourceRecoveryCandidates } from "../src/lib/store-d1.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const MIGRATIONS = join(HERE, "..", "..", "migrations", "d1");
 const ORIGIN = "https://brain.invalid";
 const OWNER_CREDENTIAL = "fixture-owner-source-inventory";
 const SCOPED_CREDENTIAL = "fixture-scoped-source-inventory";
+
+test('source status counts visible stored records even when the connector receipt is wrong', async t => {
+  const db = migratedDb();
+  t.after(() => db.close());
+  const { env } = d1Env(db);
+  const now = '2026-09-12T12:00:00.000Z';
+  const source = db.prepare(`INSERT INTO sources(name,kind,status,created_at,document_count) VALUES (?,?,?,?,?)`);
+  source.run('gmail', 'gmail', 'error', now, 0);
+  source.run('drive', 'drive', 'error', now, 9);
+  source.run('calendar', 'calendar', 'ready', now, 0);
+  const doc = db.prepare(`INSERT INTO documents(doc_uid,source,source_id,title,ingested_at,content_hash,deleted_at)
+    VALUES (?,'gmail',?,'Synthetic email',0,'fixture',?)`);
+  doc.run('gmail:kept', 'kept', null);
+  doc.run('gmail:metadata', 'metadata', null);
+  doc.run('gmail:removed', 'removed', 1);
+  const chunk = db.prepare(`INSERT INTO chunks(chunk_uid,doc_uid,chunk_ix,source,text) VALUES (?,?,0,'gmail','Synthetic juniper message')`);
+  chunk.run('gmail:kept:0', 'gmail:kept');
+  const found = await searchKeyword(env, 'juniper', { limit: 5 });
+  assert.deepEqual(found.map(row => row.doc_uid), ['gmail:kept']);
+
+  const report = await freshnessReport(env, { now: Date.parse(now) });
+  const bySource = Object.fromEntries(report.sources.map(row => [row.name, row]));
+  assert.equal(bySource.gmail.state, 'broken');
+  assert.equal(bySource.gmail.documents, 2);
+  assert.equal(bySource.gmail.documents_with_searchable_text, 1);
+  assert.match(bySource.gmail.reason, /2 stored records.*1 has text available to search/);
+  assert.equal(bySource.drive.documents, 0);
+  assert.match(bySource.drive.reason, /No records are stored/);
+  assert.equal(bySource.calendar.documents, 0);
+  assert.match(bySource.calendar.reason, /No records are stored/);
+});
+
 const SAFE_GMAIL_FAILURE = Object.freeze({
   version: 1,
   operation_class: "gmail_message_read",

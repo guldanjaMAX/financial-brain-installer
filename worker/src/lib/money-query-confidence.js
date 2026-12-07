@@ -1,7 +1,7 @@
 import { moneyMinorNumber, moneyMinorText } from './money-format.js';
 import { moneyOverlapGroups, moneyOverlapMinor } from './money-query-overlap.js';
 import { pendingInScope, pendingTotals, stalePending } from './money-pending.js';
-import { historyHoles } from './money-history.js';
+import { historyHoles, requiredMoneyCoverage } from './money-history.js';
 
 // A deterministic evidence rubric, never a probability or a completeness proof.
 const key = r => JSON.stringify([r.tenant_id, r.account_slug]);
@@ -82,7 +82,8 @@ export function moneyQueryEvidence({ snapshot, decisions = [], period = null, ac
       remaining-=BigInt(minor);
     }
   }
-  for (const c of (snapshot.coverage ?? []).filter(c => !accountSlugs || accountSlugs.includes(c.account_slug))) {
+  for (const c of requiredMoneyCoverage((snapshot.coverage ?? []).filter(c => !accountSlugs || accountSlugs.includes(c.account_slug)), period,
+    [...rows,...pending,...excluded,...conflicts,...scoped(snapshot.quality,period,accountSlugs)])) {
     const belongs = r => key(r) === key(c);
     const own = rows.filter(belongs), waiting = pending.filter(belongs), omitted = excluded.filter(belongs),
       stale=stalePending(waiting,asOf?.date),active=waiting.filter(r=>!stale.includes(r)),holes=historyHoles(snapshot.historyRows || snapshot.rows,c,period);
@@ -192,7 +193,7 @@ export function moneyQueryConfidence({ snapshot, decisions = [], raw = false, tr
       }
       for (const a of uncovered) {
         const dates = period ? a.unverified_dates.map(d=>`${d.from} through ${d.to}`).join(', ') : span;
-        add(`${name(a)}: ${dates} unverified; $0 quantified; amount unknown; rows seen ${a.stated_from ?? 'none'} through ${a.stated_through ?? 'none'}.`,`${name(a)}: a complete dated statement or verified feed coverage for ${dates}.`);
+        add(`${name(a)}: ${dates} unverified; amount not known yet; rows seen ${a.stated_from ?? 'none'} through ${a.stated_through ?? 'none'}.`,`${name(a)}: a complete dated statement or verified feed coverage for ${dates}.`);
       }
     }
     const uncertain = accounts.filter(a=>a.uncertain.inflow_minor || a.uncertain.outflow_minor);
@@ -207,7 +208,7 @@ export function moneyQueryConfidence({ snapshot, decisions = [], raw = false, tr
       for (const a of pending) add(`${name(a)}: ${a.pending.rows} pending rows for ${span}, ${dollars(a.pending.inflow_minor,a.currency)} inflow and ${dollars(a.pending.outflow_minor,a.currency)} outflow, are excluded.`,`${name(a)}: posted amounts and dates for those pending rows.`);
     }
     for(const a of accounts) {
-      if(a.history_holes?.length){percent=Math.min(percent,89);add(`${name(a)}: possible feed hole ${a.history_holes.map(h=>h.from+' through '+h.to).join(', ')} in a busy account; $0 quantified; amount unknown.`,`${name(a)}: complete statements or a bank history reconciliation for the silent dates.`);}
+      if(a.history_holes?.length){percent=Math.min(percent,89);add(`${name(a)}: possible feed hole ${a.history_holes.map(h=>h.from+' through '+h.to).join(', ')} in a busy account; amount not known yet.`,`${name(a)}: complete statements or a bank history reconciliation for the silent dates.`);}
       if(pendingRequested && a.pending.collection==='not_collected'){percent=Math.min(percent,69);add(`${name(a)}: pending not collected; amount unknown.`,`${name(a)}: the bank's current pending entries or a feed that collects pending transactions.`);}
       if(a.pending.stale.rows){percent=Math.min(percent,89);add(`${name(a)}: ${a.pending.stale.rows} stale pending holds older than 14 days, ${dollars(a.pending.stale.inflow_minor,a.currency)} inflow and ${dollars(a.pending.stale.outflow_minor,a.currency)} outflow; status unknown.`,`${name(a)}: bank confirmation of settlement or release for the stale holds.`);}
     }
@@ -226,7 +227,7 @@ export function moneyQueryConfidence({ snapshot, decisions = [], raw = false, tr
     }
     if (accounts.some(a=>a.unreadable_rows>0 || a.unconfirmed_rows>0)) {
       percent-=15; add('Unreadable or unconfirmed transaction rows remain in the requested coverage.','Readable, confirmed amounts for every flagged account row.');
-      for (const a of accounts) for (const r of a.unreadable) add(`${name(a)}: ${dollars(r.amount_minor ?? 0,r.currency)} ${r.direction ?? 'direction unknown'} excluded with an unreadable date or amount; ${r.amount_minor==null ? 'amount unknown' : 'recorded amount'}.`,`${name(a)}: a readable date, amount and direction for the flagged rows.`);
+      for (const a of accounts) for (const r of a.unreadable) add(`${name(a)}: ${r.amount_minor==null ? '' : dollars(r.amount_minor,r.currency)+' '}${r.direction ?? 'direction unknown'} excluded with an unreadable date or amount; ${r.amount_minor==null ? 'amount not known yet' : 'recorded amount'}.`,`${name(a)}: a readable date, amount and direction for the flagged rows.`);
     }
     if (possibleMovement(scoped(snapshot.rows,period,accountSlugs),snapshot.pairs)) {
       if(!immaterialRisk)percent-=10; add('Equal opposite-direction amounts across accounts may be transfers; ownership or counterpart evidence is incomplete.','Counterpart statements or explicit bank transfer evidence for the possible movements.');
@@ -235,7 +236,7 @@ export function moneyQueryConfidence({ snapshot, decisions = [], raw = false, tr
     const empty = accounts.filter(a=>a.rows_in_period===0 && !a.period_verified);
     if (empty.length) {
       percent=Math.min(percent,60);
-      for (const a of empty) add(`${name(a)}: no rows or verified coverage for ${span}; $0 quantified; amount unknown.`,`${name(a)}: dated rows or verified complete coverage for ${span}.`);
+      for (const a of empty) add(`${name(a)}: no rows or verified coverage for ${span}; amount not known yet.`,`${name(a)}: dated rows or verified complete coverage for ${span}.`);
     }
     if (!allAccounts.length || !accounts.length || empty.length===accounts.length) {
       percent=Math.min(percent,30);

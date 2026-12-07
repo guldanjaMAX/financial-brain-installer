@@ -1,3 +1,4 @@
+import { prepare as prepareWrite } from "./commit-boundary.js";
 import { activeChunkSql, retainedIngestRequested, checkpointRetainedIngest, retainedActivationStatements, RetainedIngestAdmissionError } from "./retained-ingest.js";
 import { withContentFreshness } from './content-freshness.js';
 import { measureQueryStage } from "./query-timing.js";
@@ -260,6 +261,23 @@ async function prepareD1Envelope(env, submittedEnvelope, {
  * read-after-write verification, so a successful HTTP response cannot be
  * mistaken for proof that the intended content reached the intended row.
  */
+// Only the refresh builder uses this inert preparation capability. The normal
+// HTTP/laptop ingest keeps its existing staging and verification path.
+export async function prepareD1RefreshDocument(env, envelope, {digest,observedAt} = {}) {
+  if (!/^[a-f0-9]{64}$/.test(digest || '') || !Number.isSafeInteger(observedAt) || observedAt < 0) throw new TypeError('invalid refresh revision');
+  const {prepare} = await import('./commit-boundary.js');
+  const captured = new WeakMap();
+  function statement(sql,args=[]) {
+    const s={bind:(...next)=>statement(sql,next),first:()=>env.DB.prepare(sql).bind(...args).first()};
+    captured.set(s,{sql,args}); return s;
+  }
+  const convert=s=>{const entry=captured.get(s);if(!entry)throw new TypeError('uncaptured refresh statement');return prepare(entry.sql).bind(...entry.args);};
+  const preparedDB={prepare:sql=>prepare(sql)};
+  // Reads use the metered real database; no write method is available here.
+  return d1Backend.ingest({...env,DB:{prepare:sql=>statement(sql)}},envelope,
+    {atomicRefresh:{digest,observedAt,convert,preparedDB}});
+}
+
 export async function expectedD1ContentHash(env, envelope) {
   return (await prepareD1Envelope(env, envelope)).hash;
 }
@@ -748,14 +766,17 @@ const d1Backend = {
   async search(env, {
     query, limit, filters = {}, weights = {}, rrfK = 60, access = null, scope = null,
     projectionReadiness = null, supplementalFilters = [], timing = null, readPlan = "standard", boundThinkText = false,
+    requireKeywordRead = false,
   }) {
     let embedding = null;
-    if (access?.kind !== "grant" && scopeIsUnrestricted(scope)) {
+    // The explicit bounded-keyword plan is also the unpaid MCP retry path.
+    // Starting an embedding before choosing that plan would charge it again.
+    if (readPlan !== 'bounded_keyword' && access?.kind !== "grant" && scopeIsUnrestricted(scope)) {
       embedding = embedText(env, query, timing).catch(() => null);
     }
     const r = await d1.search(env, {
       query, embedding, limit, filters, weights, rrfK, access, scope, projectionReadiness,
-      supplementalFilters, timing, readPlan, boundThinkText,
+      supplementalFilters, timing, readPlan, boundThinkText, requireKeywordRead,
     });
     return {
       results: measureQueryStage(timing, "authority_lineage", () => r.results.map((x) => {
@@ -777,6 +798,7 @@ const d1Backend = {
           source_kind: x.source_kind || null,
           title: x.title,
           snippet: x.text,
+          ...(x.google_content_obligation ? {google_content_obligation:x.google_content_obligation} : {}),
           ...(x.microsoft_provider_status ? { microsoft_provider_status: x.microsoft_provider_status } : {}),
           ...(x.retrieval_projection_incomplete !== undefined
             ? {retrieval_projection_incomplete:Boolean(x.retrieval_projection_incomplete)} : {}),
@@ -848,7 +870,7 @@ const d1Backend = {
     });
   },
 
-  async ingest(env, envelope, { deferFinalize = false, prepared = null } = {}) {
+  async ingest(env, envelope, { deferFinalize = false, prepared = null, atomicRefresh = null, prepareRefresh = false } = {}) {
     // A prepared state is accepted only for the same in-memory envelope object.
     // That keeps this internal optimization from becoming a way to pair one
     // document's hash or prior row with another document's content.
@@ -894,7 +916,7 @@ const d1Backend = {
       return { doc_uid: docUid, action: "unchanged", chunks: 0, queued: 0 };
     }
 
-    const now = Date.now();
+    const now = atomicRefresh?.observedAt ?? Date.now();
     const persisted = d1PersistedState(prior, input);
     const retained = retainedIngestRequested(input, prior);
     const pieces = chunkText(content, { header: persisted.title ? `[${persisted.title}]` : "", ...geometry });
@@ -912,12 +934,12 @@ const d1Backend = {
     // share `pending:<content-hash>`, both finalizers can claim the same marker
     // even though only one revision's metadata and chunks survived. The random
     // suffix makes ownership of the commit marker revision-specific.
-    const pendingHash = pendingRevisionMarker(hash);
-    const revisionId = documentRevisionId();
+    const pendingHash = atomicRefresh ? `pending:${hash}:${atomicRefresh.digest.slice(0,32)}` : pendingRevisionMarker(hash);
+    const revisionId = atomicRefresh ? `rev-v1:${atomicRefresh.digest}` : documentRevisionId();
     const sourceOriginalBinding = await sourceOriginalBindingForRevision(env, input, {
       documentRevisionId: revisionId,
     });
-    const documentStatement = env.DB.prepare(
+    const documentStatement = (prepareRefresh ? prepareWrite : sql => env.DB.prepare(sql))(
       `INSERT INTO documents (doc_uid, source, source_id, title, uri, document_date,
                               date_source, date_reliable, client, category,
                               top_folder, platform, ingested_at, content_hash, meta,
@@ -1019,6 +1041,54 @@ const d1Backend = {
       // receipt. The D1 writer recomputes the exact stored-text commitment.
       bound_document_revision_id: sourceOriginalBinding ? revisionId : null,
     }));
+
+    if (atomicRefresh) {
+      // Preparation is inert: the refresh owner commits these canonical writes,
+      // its provider authorization and its covered cursor in ONE transaction.
+      if (retained || baseChunks.length > 20 || sourceOriginalBinding) throw new TypeError('refresh document exceeds the atomic native-text boundary');
+      const stage = await d1.prepareDocumentRevisionStatements({ ...env, DB: atomicRefresh.preparedDB }, {
+        documentStatement: atomicRefresh.convert(documentStatement), docUid, chunks: baseChunks,
+        expectedContentHash: pendingHash, reuseProjectedVectors, queuedAt:now,
+      });
+      const revision = {doc_uid:docUid,source:source_type,hash,pending_marker:pendingHash,ingested_at:now,
+        document_revision_id:revisionId,provenance_receipt_digest:persisted.provenance_receipt_digest,source_original_binding:null};
+      const statements = [...stage.statements,
+        atomicRefresh.convert(sourceStatsCommitStatement(env,source_type,[revision])),
+        atomicRefresh.convert(revisionCommitStatement(env,revision)),
+        atomicRefresh.preparedDB.prepare(`/* refresh_document_readback */ INSERT INTO corpus_stats(source)
+          VALUES(CASE WHEN EXISTS(SELECT 1 FROM documents WHERE doc_uid=?1 AND source=?2
+            AND content_hash=?3 AND document_revision_id=?4 AND provenance_receipt_digest=?5
+            AND source_original_binding_hash IS NULL AND deleted_at IS NULL)
+            AND (SELECT COUNT(*) FROM chunks WHERE doc_uid=?1)=?6
+            THEN ?2 ELSE json_extract('{}','refresh-document-readback') END)
+          ON CONFLICT(source) DO NOTHING`).bind(docUid,source_type,hash,revisionId,persisted.provenance_receipt_digest,baseChunks.length)];
+      return {doc_uid:docUid, action:prior?'updated':'created',chunks:baseChunks.length,queued:baseChunks.length,
+        atomic_statements:statements};
+    }
+
+    if (prepareRefresh) {
+      // Reuse the ordinary envelope, metadata, provenance, chunk and finalizer
+      // builders. Nothing is staged before the coordinator's atomic fence.
+      if (retained || sourceOriginalBinding || baseChunks.length > 20) {
+        throw new Error("refresh revision requires a larger reviewed bridge");
+      }
+      const inert = { ...env, DB: { prepare: prepareWrite } };
+      const stage = await d1.stageDocumentRevision(inert, {
+        documentStatement, docUid, chunks: baseChunks,
+        expectedContentHash: pendingHash, reuseProjectedVectors, prepareOnly: true, queuedAt: now,
+      });
+      const revision = {doc_uid:docUid,source:source_type,hash,pending_marker:pendingHash,
+        ingested_at:now,document_revision_id:revisionId,provenance_receipt_digest:persisted.provenance_receipt_digest};
+      // A CHECK-like SQL error rolls the entire cursor transaction back if a
+      // retired row or conflicting revision prevents the canonical finalizer.
+      const proof = prepareWrite(`INSERT INTO corpus_stats(source,last_ingest_at)
+        SELECT CASE WHEN EXISTS(SELECT 1 FROM documents WHERE doc_uid=? AND content_hash=?
+          AND document_revision_id=? AND provenance_receipt_digest=? AND deleted_at IS NULL)
+          THEN ? ELSE json_extract('{}','refresh-fence') END,? ON CONFLICT(source) DO NOTHING`)
+        .bind(docUid,hash,revisionId,persisted.provenance_receipt_digest,source_type,now);
+      return {doc_uid:docUid,action:prior?"updated":"created",chunks:baseChunks.length,refreshWrites:[...stage.statements,
+        sourceStatsCommitStatement(inert,source_type,[revision]),revisionCommitStatement(inert,revision),proof]};
+    }
 
     if (retained) {
       const revision = { doc_uid: docUid, source: source_type, hash, pending_marker: pendingHash,
@@ -1424,4 +1494,9 @@ const supabaseBackend = {
 
 export function storeFor(env) {
   return backendOf(env) === D1 ? d1Backend : supabaseBackend;
+}
+
+/** Internal bounded coordinator builder; ordinary ingest keeps its existing path. */
+export async function prepareRefreshDocument(env, envelope) {
+  return d1Backend.ingest(env, envelope, {prepareRefresh:true});
 }

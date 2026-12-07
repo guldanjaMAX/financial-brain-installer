@@ -619,8 +619,27 @@ test("lease-first target repair crosses native prepare, Worker schema 44/45, rep
   // Both sides must actually apply the candidate schema before recovery runs.
   // A filename alone cannot prove that its column and index were created.
   for (const fixture of [sourceBrain, recoveredBrain]) {
-    assert.equal(fixture.migrationFiles.at(-1), "0075_google_cloud_refresh.sql");
-    assert.equal(fixture.migrationFiles.length, 75);
+    assert.equal(fixture.migrationFiles[82], "0083_connector_limits.sql");
+    assert.equal(fixture.migrationFiles[83], "0084_passkey_recovery.sql");
+    assert.equal(fixture.migrationFiles[84], "0085_refresh_runner.sql");
+    assert.deepEqual(fixture.migrationFiles.slice(86), [
+      "0087_fin_transactions_posted_on_index.sql",
+      "0088_owner_reports.sql",
+      "0089_plaid_transfer_evidence.sql",
+      "0090_monthly_report_packs.sql",
+      "0091_source_progress.sql",
+      "0092_provider_signin.sql",
+      "0093_bank_balance_checks.sql",
+      "0094_drive_account_identity.sql",
+      "0095_answer_selfcheck_newest.sql",
+      "0096_connector_save_consent.sql",
+      "0097_answer_selfcheck_citation_index.sql",
+      "0098_plaid_refresh_owner.sql",
+      "0099_microsoft_cloud.sql",
+      "0100_cloud_sync_status.sql",
+      "0101_history_load.sql",
+    ]);
+    assert.equal(fixture.migrationFiles.length, 101);
     assert.ok(fixture.migrationFiles.every((file, index) => Number(file.split("_")[0]) === index + 1),
       "both recovery fixtures must contain the complete independently pinned migration prefix");
     assert.deepEqual(

@@ -19,3 +19,38 @@ Answers still lead with the figure first and the period in words, name the cover
 An occurrence keeps one history through account moves, pending-to-posted changes and later connection replacements. A withdrawal of an older provider ID follows that history to the current saved occurrence. During review, answers disclose the dollars and dates throughout that lineage, including its former accounts. Once the exact withdrawal is confirmed, totals exclude it and the saved evidence remains available. Owner review settles the saved occurrence independently of sync completion. If a posted observation and removal of its pending observation arrive together, both remain in history and only the posted occurrence counts. The pending removal never withdraws that posted money. A posting that changes accounts still offers its known pending predecessor for review.
 
 This is offline candidate guidance, not release evidence or permission to reconnect a live account.
+
+
+## Cloud refresh ownership
+
+Plaid refresh runs in the owner's Worker through the same sync windows, Item
+leases and ledger promotion used by the computer's daily bank check. It does
+not need the computer to be on. Existing and new Items default to cloud refresh
+after the ownership migration; their saved transaction cursor is preserved.
+The existing Worker scheduled trigger must be installed and active. This code
+does not install a trigger or prove a deployed trigger is firing.
+
+Access > Banks shows where refresh runs. On the Connect a bank page, each saved
+connection offers **Use my computer for bank refresh** or **Refresh banks in my
+cloud**. A handoff waits until a live Item refresh finishes. Cloud and laptop
+claims use the same durable ownership predicate; expired writers cannot commit
+after a switch. A manual owner refresh still uses the selected owner's lease.
+The computer's daily task checks health and wakes bank connections it owns. If
+a cloud-owned connection has no scheduled attempt in the past day, the daily
+task can wake that same Worker through its existing lease and retry limits. The
+status records this as a computer wake. Returning ownership does not install
+or turn on a computer task.
+
+Each Item uses its saved Sandbox or Production environment. The normal
+`BANK_FEED_SECRET` remains usable for the Worker's configured `BANK_FEED_ENV`.
+When Items from both environments coexist, put the other environment's key in
+the Worker secret `BANK_FEED_SANDBOX_SECRET` or `BANK_FEED_PRODUCTION_SECRET`.
+The client ID and bank wrapping key remain in their existing Worker secrets;
+access tokens and sync cursors remain in their existing D1 records. A missing
+environment key stops that connection before provider access and leaves its
+saved cursor unchanged. No key belongs in the browser or a status response.
+
+A bank requesting sign-in keeps its existing sign-in action. Rate limits keep
+the existing visible error and durable retry time; neither cron nor the daily
+task bypasses that floor. Account-owner choices and incomplete history continue
+to hold ledger promotion. Saved money answers and confidence rules are unchanged.

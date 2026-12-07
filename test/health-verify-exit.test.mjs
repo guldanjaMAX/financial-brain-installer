@@ -754,16 +754,17 @@ if (SCENARIO) {
       sources_stale: 2,
       sources_unscheduled: 1,
     });
-    const sourceLines = valid.logged.filter((line) => line.includes("sources:"));
+    const sourceSummary = /source update[s]? (?:is|are) not fully confirmed/;
+    const sourceLines = valid.logged.filter((line) => sourceSummary.test(line));
     check("C1 valid source counts print exactly once without failing health",
       valid.failure === null && sourceLines.length === 1 &&
-        sourceLines[0] === "  ·    sources: 5 registered, 2 stale, 1 with no refresh schedule" &&
+        sourceLines[0] === "  ·    3 source updates are not fully confirmed; saved records are still available. Sources shows progress and any action needed." &&
         valid.logged.some((line) => /vector index is query-ready/.test(line)),
       JSON.stringify({ sourceLines, failure: valid.failure?.message, logged: valid.logged }));
 
     const olderWorker = await runCountReceipt(null);
     check("C2 an older Worker prints no source-count line and still succeeds",
-      olderWorker.failure === null && !olderWorker.logged.some((line) => line.includes("sources:")) &&
+      olderWorker.failure === null && !olderWorker.logged.some((line) => sourceSummary.test(line)) &&
         olderWorker.logged.some((line) => /vector index is query-ready/.test(line)),
       JSON.stringify({ failure: olderWorker.failure?.message, logged: olderWorker.logged }));
 
@@ -777,7 +778,7 @@ if (SCENARIO) {
     const malformedDetails = [];
     for (const receipt of malformedReceipts) {
       const result = await runCountReceipt(receipt);
-      const printed = result.logged.some((line) => line.includes("sources:"));
+      const printed = result.logged.some((line) => sourceSummary.test(line));
       malformedDetails.push({ receipt, printed, failure: result.failure?.message || null });
       if (result.failure !== null || printed ||
           !result.logged.some((line) => /vector index is query-ready/.test(line))) malformedPassed = false;

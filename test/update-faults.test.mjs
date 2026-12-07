@@ -222,7 +222,9 @@ test("R152-02: Windows native ACL boundary requires proof and uses an allowliste
         assert.equal(options.env.PRIVATE_FIXTURE_VALUE, undefined);
         assert.equal(options.shell, false);
         assert.equal(args.includes("-NonInteractive"), true);
-        assert.deepEqual(JSON.parse(options.input), { path: "C:\\fixture\\receipt.json", directory: false, verifyOnly: false });
+        assert.deepEqual(JSON.parse(options.input), {
+          path: "\\\\?\\C:\\fixture\\receipt.json", directory: false, verifyOnly: false,
+        });
         const script = Buffer.from(args.at(-1), "base64").toString("utf16le");
         assert.match(script, /SetAccessRuleProtection\(\$true, \$false\)/);
         assert.match(script, /GetAccessRules/);

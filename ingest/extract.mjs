@@ -92,21 +92,26 @@ for (const ext of [".yaml", ".yml"]) {
  * So each row is rendered as "Header: value" pairs. It is more verbose, and it
  * is the difference between a retrievable row and a line of digits.
  */
-function parseDelimited(text, delim) {
+function parseDelimited(text, delim, { strictQuotedField = false } = {}) {
   const rows = [];
   let row = [];
   let cell = "";
   let quoted = false;
+  let closedQuote = false;
   let malformed = false;
   for (let i = 0; i < text.length; i++) {
     const c = text[i];
     if (quoted) {
       if (c === '"') {
         if (text[i + 1] === '"') { cell += '"'; i++; }
-        else quoted = false;
+        else { quoted = false; closedQuote = true; }
       } else cell += c;
       continue;
     }
+    if (c === delim) { row.push(cell); cell = ""; closedQuote = false; continue; }
+    if (c === "\n") { row.push(cell); rows.push(row); row = []; cell = ""; closedQuote = false; continue; }
+    if (c === "\r") continue;
+    if (strictQuotedField && closedQuote) malformed = true;
     if (c === '"') {
       // A quote inside an already-started unquoted value is not valid CSV.
       // Continue parsing so the useful prefix can still be indexed, but carry
@@ -116,14 +121,20 @@ function parseDelimited(text, delim) {
       quoted = true;
       continue;
     }
-    if (c === delim) { row.push(cell); cell = ""; continue; }
-    if (c === "\n") { row.push(cell); rows.push(row); row = []; cell = ""; continue; }
-    if (c === "\r") continue;
     cell += c;
   }
   if (quoted) malformed = true;
-  if (cell.length || row.length) { row.push(cell); rows.push(row); }
+  if (cell.length || row.length || closedQuote) { row.push(cell); rows.push(row); }
   return { rows, malformed };
+}
+
+export function readCsvRows(bytes) {
+  const encoding = utf16Encoding(bytes) || 'utf-8';
+  const text = new TextDecoder(encoding, { fatal: true }).decode(bytes);
+  if (/\r(?!\n)|\0/u.test(text)) throw new Error('unsupported CSV line ending or encoding');
+  const { rows, malformed } = parseDelimited(text, ',', { strictQuotedField: true });
+  if (malformed || rows.length > MAX_ROWS) throw new Error('incomplete CSV rows');
+  return rows;
 }
 
 // Ceiling on rows rendered. A 200,000-row export is a database, not a document,
@@ -191,8 +202,20 @@ export function renderTable(rows, options = {}) {
   return renderTableResult(rows, options).text;
 }
 
-function extractDelimited(buf, delim, name) {
-  const parsed = parseDelimited(dec(buf), delim);
+/** Printed company is one literal cell in the first populated source row. */
+export function leadingReportCompany(rows) {
+  const row = rows.findIndex((cells) => cells.some((cell) => String(cell ?? "").trim()));
+  if (row === -1) return null;
+  const cells = rows[row];
+  const filled = cells.flatMap((value, column) => String(value ?? "").trim() ? [{ value, column }] : []);
+  if (filled.length !== 1) return null;
+  const [{ value, column }] = filled;
+  if (typeof value !== "string" || /[\p{Cc}\u2028\u2029]/u.test(value)) return null;
+  return { name: value.trim(), row, column };
+}
+
+function extractDelimited(buf, delim, name, readReportCompany = false) {
+  const parsed = parseDelimited(dec(buf), delim, { strictQuotedField: readReportCompany });
   const rendered = renderTableResult(parsed.rows, {
     label: name ? `Table: ${name}` : "",
   });
@@ -203,10 +226,13 @@ function extractDelimited(buf, delim, name) {
   return {
     text: rendered.text,
     ...(note ? { note, incomplete: true } : {}),
+    ...(readReportCompany && !parsed.malformed
+      ? { reportCompany: leadingReportCompany(parsed.rows)?.name } : {}),
   };
 }
 
-register(".csv", (buf, { name } = {}) => extractDelimited(buf, ",", name), "csv");
+register(".csv", (buf, { name, readReportCompany } = {}) =>
+  extractDelimited(buf, ",", name, readReportCompany), "csv");
 register(".tsv", (buf, { name } = {}) => extractDelimited(buf, "\t", name), "tsv");
 
 /* ------------------------------------------------------------------- json */
@@ -477,6 +503,10 @@ export async function extract(buf, name, opts = {}) {
           ? { observation: out.observation }
           : {}),
         ...(out.incomplete === true ? { incomplete: true } : {}),
+        ...(typeof out.reportCompany === "string" ? { reportCompany: out.reportCompany } : {}),
+        ...(Array.isArray(out.attachment_extraction) ? { attachment_extraction: out.attachment_extraction } : {}),
+        ...(out.unread?.reason === "attachment" && Number.isSafeInteger(out.unread.attachments) && out.unread.attachments > 0
+          ? { unread: { reason: "attachment", attachments: out.unread.attachments } } : {}),
       };
     }
     return { text: out, how: entry.label };

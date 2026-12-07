@@ -7,6 +7,8 @@ main = "src/index.js"
 compatibility_date = "2026-01-01"
 
 [vars]
+HEALTH_CAUSES_ENABLED = "1"
+HEALTH_CAUSES_EXTERNAL_SOURCES = "{}"
 BRAIN_NAME = "{{BRAIN_NAME}}"
 BRAIN_OWNER = "{{BRAIN_OWNER}}"
 BRAIN_VERSION = "{{BRAIN_VERSION}}"

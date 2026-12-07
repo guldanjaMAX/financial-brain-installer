@@ -5,6 +5,7 @@
 import { withFirstPartySourceProvenance } from './provenance-receipt.js';
 import { documentDate } from './doc-date.js';
 import { isLikelyBinary, textQuality } from './quality.js';
+import { googleScopesAreReadonly } from './google-consent.js';
 
 const ORIGIN = 'https://www.googleapis.com';
 const BASE = '/drive/v3';
@@ -35,6 +36,11 @@ const cancel = response => { if (response.body) void response.body.cancel().catc
 const rootsOK = ids => Array.isArray(ids) && ids.length > 0 && ids.length <= 100 &&
   ids.every(id => idOK(id) && id !== 'root') && new Set(ids).size === ids.length;
 
+export function driveReadOnlyScope(scope) {
+  return typeof scope === 'string' && (scope.trim() === 'https://www.googleapis.com/auth/drive.readonly' ||
+    googleScopesAreReadonly(scope));
+}
+
 async function context(deps = {}) {
   if (typeof deps.readGoogleCloudToken !== 'function' || typeof deps.transport !== 'function') {
     return { code: 'TokenUnavailable' };
@@ -42,10 +48,8 @@ async function context(deps = {}) {
   try {
     const token = await deps.readGoogleCloudToken();
     if (!token) return { code: 'TokenUnavailable' };
-    const granted = typeof token.scope === 'string' ? token.scope.split(/\s+/).filter(Boolean) : [];
-    const allowed = ['https://www.googleapis.com/auth/drive.readonly', 'https://www.googleapis.com/auth/gmail.readonly'];
-    if (!granted.includes(allowed[0]) || granted.some(scope => !allowed.includes(scope)) ||
-        !tokenOK(token.access_token) || !Number.isSafeInteger(token.expires_at)) return { code: 'TokenUnavailable' };
+    if (!driveReadOnlyScope(token.scope) || !tokenOK(token.access_token) ||
+        !Number.isSafeInteger(token.expires_at)) return { code: 'TokenUnavailable' };
     const now = (deps.now ?? Date.now)();
     if (!Number.isSafeInteger(now)) return { code: 'TokenUnavailable' };
     if (token.expires_at <= now) return { code: 'TokenExpired' };
@@ -139,10 +143,12 @@ async function metadata(id, ctx) {
 /** Proof is local to a feed window or a single read. Never trust a persisted
  * positive/negative folder cache across ticks: a parent can move independently.
  */
-async function prove(file, roots, ctx, cache = new Map()) {
+async function prove(file, roots, ctx, cache = new Map(), excluded = []) {
+  if(excluded.includes(file.id)) return {outcome:'out_of_scope',fileId:file.id};
   const pending = file.parents.map(id => ({ id, path: [] })); let visits = 0;
   while (pending.length) {
     const { id, path } = pending.shift();
+    if(excluded.includes(id))continue;
     if (++visits > 32) return retry('folder_depth_limit');
     if (id === file.id || path.some(node => node.id === id)) return retry('folder_cycle');
     if (!cache.has(id)) cache.set(id, await metadata(id, ctx));
@@ -171,15 +177,15 @@ export async function startCursor(deps) {
   return tokenOK(result.data?.startPageToken) ? { startCursor: result.data.startPageToken, requiresBaseline: true } : invalid();
 }
 
-export async function listChanges({ cursor, approvedFolderIds, pageSize = 100 } = {}, deps) {
-  if (!rootsOK(approvedFolderIds) || !Number.isInteger(pageSize) || pageSize < 1 || pageSize > 100) {
+export async function listChanges({ cursor, approvedFolderIds, excludedFileIds = [], pageSize = 100, maxPages = 20, accountForItems = false, deferScopedFailures = false } = {}, deps) {
+  if (typeof deferScopedFailures!=="boolean" || typeof accountForItems!=="boolean" || !rootsOK(approvedFolderIds) || !Array.isArray(excludedFileIds) || excludedFileIds.length>1000 || !excludedFileIds.every(idOK) || !Number.isInteger(pageSize) || pageSize < 1 || pageSize > 100 || !Number.isInteger(maxPages) || maxPages < 1 || maxPages > 20) {
     return { code: 'Permanent', reason: 'invalid_scope_or_page_size' };
   }
   if (!tokenOK(cursor)) return { code: 'CursorExpired' };
   const roots = [...approvedFolderIds];
   const ctx = await context(deps); if (ctx.code) return ctx;
   const changes = [], cache = new Map(), seen = new Set([cursor]); let pageToken = cursor;
-  for (let page = 0; page < 20; page++) {
+  for (let page = 0; page < maxPages; page++) {
     const result = await request('/changes', { pageToken, pageSize, includeRemoved: 'true',
       supportsAllDrives: 'true', includeItemsFromAllDrives: 'true',
       fields: `nextPageToken,newStartPageToken,changes(fileId,removed,file(${FIELDS}))` }, ctx);
@@ -190,11 +196,22 @@ export async function listChanges({ cursor, approvedFolderIds, pageSize = 100 } 
       if (!idOK(event?.fileId) || event.removed !== undefined && typeof event.removed !== 'boolean') return invalid();
       if (event.removed === true) { changes.push(notRead(event.fileId, 'source_unavailable')); continue; }
       if (!validMetadata(event.file, event.fileId)) return invalid();
-      // A folder move changes descendants without their own feed events. No
-      // cursor can pass it until the runner has reconciled the subtree.
-      if (event.file.mimeType === FOLDER) return retry('folder_reconciliation_required');
-      const proof = await prove(event.file, roots, ctx, cache);
-      if (proof.code) return proof;
+      // The runner checkpoints a descendant review with this feed position.
+      // Event metadata cannot establish current or historical folder scope.
+      if (event.file.mimeType === FOLDER) {
+        changes.push({ fileId: event.fileId, outcome: 'folder' });
+        continue;
+      }
+      const proof = await prove(event.file, roots, ctx, cache, excludedFileIds);
+      if (proof.code) {
+        if (deferScopedFailures && (proof.code === 'PermissionDenied' ||
+          ['folder_unavailable','folder_depth_limit','folder_cycle','invalid_folder'].includes(proof.reason))) {
+          changes.push({ fileId: event.fileId, outcome: 'file_review' });
+          continue;
+        }
+        if(accountForItems && (proof.code==='PermissionDenied'||proof.reason==='folder_unavailable')) {changes.push(notRead(event.fileId,'permission_denied'));continue;}
+        return proof;
+      }
       changes.push(proof.folderProof ? { fileId: event.fileId, outcome: 'changed', folderProof: proof.folderProof } : proof);
     }
     const hasNext = Object.hasOwn(data, 'nextPageToken'), hasEnd = Object.hasOwn(data, 'newStartPageToken');
@@ -203,23 +220,25 @@ export async function listChanges({ cursor, approvedFolderIds, pageSize = 100 } 
     if (!tokenOK(next)) return invalid();
     if (!hasNext) return { changes, nextCursor: next };
     if (seen.has(next)) return invalid();
+    if (maxPages === 1) return { changes, nextCursor: next, complete: false };
     seen.add(next); pageToken = next;
   }
   return retry('changes_page_limit');
 }
 
-export async function readFile(id, { approvedFolderIds, sourceName = 'drive' } = {}, deps) {
-  if (!idOK(id) || !rootsOK(approvedFolderIds) || typeof sourceName !== 'string' || !/^[a-z0-9][a-z0-9_-]*$/.test(sourceName)) {
+export async function readFile(id, { approvedFolderIds, excludedFileIds = [], sourceName = 'drive' } = {}, deps) {
+  if (!idOK(id) || !rootsOK(approvedFolderIds) || !Array.isArray(excludedFileIds) || excludedFileIds.length>1000 || !excludedFileIds.every(idOK) || typeof sourceName !== 'string' || !/^[a-z0-9][a-z0-9_-]*$/.test(sourceName)) {
     return { code: 'Permanent', reason: 'invalid_identity_or_scope' };
   }
   const roots = [...approvedFolderIds];
   const ctx = await context(deps); if (ctx.code) return ctx;
   const result = await metadata(id, ctx);
-  if (result.code) return result.code === 'FileUnavailable' ? notRead(id, 'file_unavailable') : result;
+  if (result.code) return result.code === 'FileUnavailable' ? notRead(id, 'file_unavailable')
+    : result.code==='PermissionDenied'?notRead(id,'permission_denied'):result;
   const file = result.data;
   if (file.trashed) return notRead(id, 'trashed');
-  const proof = await prove(file, roots, ctx);
-  if (!proof.folderProof) return proof;
+  const proof = await prove(file, roots, ctx, new Map(), excludedFileIds);
+  if (!proof.folderProof) return proof.code==='PermissionDenied'||proof.reason==='folder_unavailable'?notRead(id,'permission_denied'):proof;
   const { folderProof } = proof;
   if (file.mimeType === FOLDER) return notRead(id, 'folder_metadata', folderProof);
   if (file.mimeType === SHORTCUT) return notRead(id, 'shortcut_not_followed', folderProof);
@@ -231,7 +250,8 @@ export async function readFile(id, { approvedFolderIds, sourceName = 'drive' } =
   const raw = await request('/files/' + id + (exported ? '/export' : ''),
     exported ? { mimeType: type } : { alt: 'media', supportsAllDrives: 'true' }, ctx, true);
   if (raw.code) return raw.code === 'TooLarge' ? notRead(id, 'download_limit', folderProof)
-    : raw.code === 'FileUnavailable' ? notRead(id, 'file_unavailable', folderProof) : raw;
+    : raw.code === 'FileUnavailable' ? notRead(id, 'file_unavailable', folderProof)
+    : raw.code === 'PermissionDenied' ? notRead(id,'permission_denied',folderProof) : raw;
   let content;
   try {
     if (TEXT.has(type)) {
@@ -253,7 +273,7 @@ export async function readFile(id, { approvedFolderIds, sourceName = 'drive' } =
   // of using the listing cache, and never emit an envelope on a changed proof.
   const latest = await metadata(id, ctx);
   if (latest.code) return latest;
-  const fresh = await prove(latest.data, roots, ctx);
+  const fresh = await prove(latest.data, roots, ctx, new Map(), excludedFileIds);
   if (fresh.code) return fresh;
   if (!sameFile(file, latest.data) || JSON.stringify(folderProof) !== JSON.stringify(fresh.folderProof)) return retry('file_or_scope_changed');
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(content));
@@ -275,4 +295,43 @@ export async function readFile(id, { approvedFolderIds, sourceName = 'drive' } =
       root_folder_ids: [folderProof.rootFolderId], parent_folder_id: file.parents[0] ?? null, folder_proof: folderProof },
   }, { textSource: 'native', textReliable: !pdfCoverageUnverified });
   return { outcome: 'ok', envelope, folderProof, ...(pdfCoverageUnverified ? { preserveExisting: true } : {}) };
+}
+
+/** One direct-child page for the runner's durable baseline walk. No global list. */
+export async function listFolder({folderId,pageToken=null,approvedFolderIds,excludedFileIds=[]}={},deps) {
+  if(!idOK(folderId) || folderId==='root' || pageToken!==null && !tokenOK(pageToken) ||
+    approvedFolderIds!==undefined && !rootsOK(approvedFolderIds)) return invalid();
+  const ctx=await context(deps);if(ctx.code)return ctx;
+  // A successful empty listing alone does not prove a selected root is still
+  // accessible. Validate it before and after enumeration before covering it.
+  const before=await metadata(folderId,ctx);
+  if(before.code)return before;
+  const nested = approvedFolderIds && !approvedFolderIds.includes(folderId);
+  if(before.data.mimeType!==FOLDER || before.data.trashed && !nested)return retry('folder_unavailable');
+  // A readable, trashed descendant cannot contribute new content. Its saved
+  // descendants still get the separate historical review.
+  if(before.data.trashed)return {outcome:'out_of_scope',fileId:folderId};
+  let proof;
+  if(nested) {
+    proof = await prove(before.data, approvedFolderIds, ctx, new Map(), excludedFileIds);
+    if(!proof.folderProof)return proof;
+  }
+  const params={q:`'${folderId}' in parents and trashed = false`,pageSize:1,
+    fields:`nextPageToken,incompleteSearch,files(${FIELDS})`,supportsAllDrives:'true',includeItemsFromAllDrives:'true'};
+  if(pageToken!==null)params.pageToken=pageToken;
+  const result=await request('/files',params,ctx);if(result.code)return result;
+  const data=result.data;
+  if(!data || !Array.isArray(data.files) || data.files.length>1 || data.incompleteSearch===true ||
+    data.files.some(f=>!idOK(f?.id) || f.id===folderId || !validMetadata(f,f.id) || !f.parents?.includes(folderId) || f.trashed) ||
+    Object.hasOwn(data,'nextPageToken') && (!tokenOK(data.nextPageToken) || data.nextPageToken===pageToken))return invalid();
+  const after=await metadata(folderId,ctx);
+  if(after.code)return after;
+  if(!sameFile(before.data,after.data))return retry('folder_changed');
+  if(nested) {
+    const current = await prove(after.data, approvedFolderIds, ctx, new Map(), excludedFileIds);
+    if(!current.folderProof || JSON.stringify(current.folderProof)!==JSON.stringify(proof.folderProof)) {
+      return current.code ? current : retry('folder_changed');
+    }
+  }
+  return {entry:data.files[0]??null,nextPageToken:data.nextPageToken??null};
 }

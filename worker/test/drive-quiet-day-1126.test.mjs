@@ -9,7 +9,7 @@ import { createProductFixture } from "./product-contract-fixture.mjs";
 const PRIOR = "2026-07-04T08:00:00.000Z";
 const FINISHED = "2026-07-05T08:00:00.000Z";
 
-test("first Drive check with 32 failed files reports accepted work and incomplete coverage", async t => {
+test("first Drive check with 32 unclassified failures stays red while retaining accepted work", async t => {
   const fixture = await createProductFixture();
   t.after(() => fixture.close());
   const response = await fixture.post("/api/admin/brain/source-receipt", {
@@ -25,17 +25,17 @@ test("first Drive check with 32 failed files reports accepted work and incomplet
   assert.equal(source.receipt.latest_run.outcome, "partial");
   assert.equal(source.receipt.latest_run.docs_added, 2);
   assert.equal(source.receipt.latest_run.docs_failed, 32);
-  assert.equal(source.freshness.state, "review");
-  assert.match(source.freshness.reason, /32 files need another attempt/);
+  assert.equal(source.freshness.state, "broken");
+  assert.match(source.freshness.reason, /latest update did not finish/);
   assert.equal(source.receipt.last_check_at, null);
   assert.equal(source.receipt.complete_history_through, null);
   const [daily] = dailyFreshnessRows({ sources: [{
     key: "google_drive", source_names: ["sample-source"], class: "machine-pull", owner: "daily-task",
   }] }, { sources: [{ ...source, name: source.source_id }] });
-  assert.equal(daily.current_state, "review");
+  assert.equal(daily.current_state, "broken");
   assert.equal(daily.last_run_outcome, "partial");
   assert.equal(daily.last_successful_run_at, FINISHED);
-  assert.match(daily.reason, /32 files need another attempt/);
+  assert.match(daily.reason, /latest update did not finish/);
 });
 
 async function recordReceipt(t, overrides) {

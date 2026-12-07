@@ -25,10 +25,11 @@ test('N2 linked slug selection discloses the exact dollars kept under its identi
   f.row('live-last','bank-live',10000,{day:'2026-10-31',category:'INCOME'});
   const r=await queryMoney(f.env,{sql:`SELECT SUM(income_minor) n FROM txn WHERE account_slug='bank' AND ${october}`});
   assert.ok(r.confidence.score<=75);
+  assert.equal(r.rows[0].n,10000, 'the selected statement-only posting survives linking');
   const gap=r.confidence.gaps.find(g=>g.code==='linked_record_rows');assert.equal(gap.amounts[0].inflow_minor,10100);
   for(const filter of ["account='1111'",`account_identity='["primary","account","bank-live"]'`]){
     const all=await queryMoney(f.env,{sql:`SELECT SUM(income_minor) n FROM txn WHERE ${filter} AND ${october}`});
-    assert.equal(all.rows[0].n,10100);assert.ok(!all.confidence.gaps.some(g=>g.code==='linked_record_rows'));
+    assert.equal(all.rows[0].n,20100, 'unique statement income remains counted');assert.ok(!all.confidence.gaps.some(g=>g.code==='linked_record_rows'));
   }
 });
 test('N3 canonical answer contract scores only its WHERE dates and names missing dates',async t=>{

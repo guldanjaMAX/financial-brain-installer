@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runInNewContext } from "node:vm";
 import { createHash } from "node:crypto";
-import { cmdConnect, reportAnticipatedCliFailure } from "../brain.mjs";
+import { cmdConnect, cmdIngestRemote, reportAnticipatedCliFailure } from "../brain.mjs";
 import { buildAuthUrl, createTokenProvider, DEFAULT_PORT, loadGoogleCompanyClient,
   pkce, redirectUri, SCOPES } from "../connectors/google-auth.mjs";
 import { startSignInHandoff } from "../operations/desktop-browser.mjs";
@@ -20,7 +20,7 @@ const setupMessage = "Set up a Google Desktop OAuth client and run " +
   "See docs/google-oauth-setup.md for Google Workspace and personal Gmail steps.";
 
 async function connect({ args = [], release = config, env = {}, prior, status = { backend: "keychain" },
-  platform = "darwin", download, scopes = SCOPES.drive, authorize, identify, kit, kitDownload,
+  platform = "darwin", download, driveAccount = "00000000000000000001", scopes = SCOPES.drive, authorize, identify, kit, kitDownload,
   store = prior ? { google: prior } : {} } = {}) {
   const calls = [];
   const output = [];
@@ -56,6 +56,8 @@ async function connect({ args = [], release = config, env = {}, prior, status = 
         };
         return tokens;
       },
+      createGoogleTokenProvider: () => async () => "fixture-old-access",
+      readGoogleDriveAccountId: async () => driveAccount,
       fetchConnectedAccountEmail: identify ?? (async () => null),
       write: (line) => output.push(line),
     });
@@ -72,8 +74,21 @@ async function connect({ args = [], release = config, env = {}, prior, status = 
     [console.log, console.warn, console.error] = logs;
   }
   const printed = [...output, error, JSON.stringify(journal)].join("\n");
-  for (const value of [companyId, fixtureSecret, release?.client_secret, prior?.client_id, prior?.client_secret,
-    download?.client_id, download?.client_secret, env.GOOGLE_CLIENT_ID, env.GOOGLE_CLIENT_SECRET,
+  // The requested fallback link necessarily contains the public OAuth client
+  // identifier. Only that parameter may appear, only on the authorization URL.
+  const withoutPublicId = [...output.map(line => {
+    if (!line.startsWith('Sign in here: ')) return line;
+    const url = new URL(line.slice('Sign in here: '.length));
+    assert.equal(url.origin, 'https://accounts.google.com');
+    assert.equal(url.pathname, '/o/oauth2/v2/auth');
+    url.searchParams.delete('client_id');
+    return url.href;
+  }), error, JSON.stringify(journal)].join('\n');
+  for (const value of [companyId, prior?.client_id, download?.client_id, env.GOOGLE_CLIENT_ID]) {
+    if (value) assert.ok(!withoutPublicId.includes(value), 'public client identity appears only in the sign-in link');
+  }
+  for (const value of [fixtureSecret, release?.client_secret, prior?.client_secret,
+    download?.client_secret, env.GOOGLE_CLIENT_SECRET,
     tokens?.access_token, tokens?.refresh_token]) {
     if (value) assert.ok(!printed.includes(value), "connection output excludes credential material");
   }
@@ -657,3 +672,64 @@ for (const [label, granted] of [
     }
   });
 }
+
+test('Drive identity: local reconnect retains its stable account and increments grant generation',async()=>{
+ const prior={client_id:ownerId,client_secret:ownerSecret,refresh_token:'fixture-old-refresh',scopes:['drive'],drive_account_id:'00000000000000000001',grant_generation:4};
+ const r=await connect({args:['--stored-client'],prior});assert.equal(r.error,undefined);
+ assert.equal(r.savedStore.google.drive_account_id,prior.drive_account_id);assert.equal(r.savedStore.google.grant_generation,5);
+});
+test('Drive identity: a second local Google account cannot replace the saved Drive grant',async()=>{
+ const prior={client_id:ownerId,client_secret:ownerSecret,refresh_token:'fixture-old-refresh',scopes:['drive'],drive_account_id:'00000000000000000001',grant_generation:4};
+ const r=await connect({args:['--stored-client'],prior,driveAccount:'00000000000000000002'});
+ assert.ok(r.calls.some(c=>typeof c==='object'),'real consent decision reached');
+ assert.match(r.error,/different Google account/i);assert.ok(!r.calls.includes('save'));assert.deepEqual(r.stored,prior);
+});
+
+test('Drive identity: the real local loader fences an account switch before its capability or content reads',async t=>{
+ const dir=mkdtempSync(join(tmpdir(),'drive-account-source-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
+ const manifestPath=join(dir,'brain.manifest.json');writeFileSync(manifestPath,'{}');
+ const manifest={brain:{domain:'brain.invalid'},corpora:{google_drive:{enabled:true,root_folder_ids:['approved']}},safety:{ocr:{enabled:false}}};
+ const state={version:1,done:{},skipped:{},sync_token:'fixture-checkpoint',drive_account_id:'00000000000000000001',drive_grant_generation:1};
+ let checked=0,reached=0,saved=0;const getToken=async()=> 'fixture-access';
+ getToken.driveIdentity=async()=>{checked++;return {account_id:'00000000000000000002',grant_generation:2};};
+ const options={getAccessToken:getToken,bindDriveSourceAccount:async()=>{reached++;throw Error('fixture-binding-reached');},withSourceIngestLock:async(_i,run)=>run({assertOwned(){}}),
+ resolveBaseUrl:async()=> 'https://brain.invalid',resolveAdminKey:()=> 'fixture-admin',
+ ingestLib:async()=>({loadState:()=>state,saveState:()=>{saved++;}}),
+ verifyDriveIncrementalWorker:async()=>{reached++;throw Error('fixture-capability-reached');}};
+ await assert.rejects(()=>cmdIngestRemote(manifest,manifestPath,{from:'drive'},options),/different Google account/i);
+ assert.equal(checked,1,'real local account decision reached');assert.equal(reached,0);assert.equal(saved,0);assert.equal(state.sync_token,'fixture-checkpoint');
+ getToken.driveIdentity=async()=>({account_id:'00000000000000000001',grant_generation:2});
+ await assert.rejects(()=>cmdIngestRemote(manifest,manifestPath,{from:'drive'},options),/fixture-binding-reached/);
+ assert.equal(reached,1,'same-account control reached the real next decision');assert.equal(state.sync_token,'fixture-checkpoint');assert.equal(state.drive_grant_generation,1);assert.equal(saved,0,'remote admission precedes local checkpoint changes');
+});
+
+for(const id of ['', ' 00000000000000000001', '00000000000000000001 ', 1, null, 'a'.repeat(257)])test('Drive identity: invalid provider account identity is never normalized or accepted '+JSON.stringify(id)?.slice(0,35),async()=>{
+ const {readDriveAccountId}=await import('../worker/src/lib/drive-account-identity.js');let reads=0;
+ await assert.rejects(()=>readDriveAccountId('fixture-access',async()=>{reads++;return Response.json({user:{permissionId:id,emailAddress:'same@example.invalid'}});}),/could not be verified/);
+ assert.equal(reads,1,'real identity response validation reached');
+});
+test('Drive identity: account verification requests only permissionId and keeps email changes irrelevant',async()=>{
+ const {readDriveAccountId}=await import('../worker/src/lib/drive-account-identity.js');let calls=0;
+ for(const emailAddress of ['first@example.invalid','second@example.invalid'])assert.equal(await readDriveAccountId('fixture-access',async(url,options)=>{
+  calls++;assert.equal(new URL(url).searchParams.get('fields'),'user(permissionId)');assert.equal(options.redirect,'error');assert.ok(options.signal instanceof AbortSignal);
+  assert.equal(options.headers.Authorization,'Bearer fixture-access');return Response.json({user:{permissionId:'00000000000000000001',emailAddress}});
+ }),'00000000000000000001');assert.equal(calls,2);
+});
+for(const kind of ['denied','oversized','malformed','redirected'])test('Drive identity: '+kind+' identity response preserves a private actionable failure',async()=>{
+ const {readDriveAccountId}=await import('../worker/src/lib/drive-account-identity.js');let reads=0;
+ await assert.rejects(()=>readDriveAccountId('fixture-access',async()=>{reads++;
+  if(kind==='denied')return new Response('fixture-private-error',{status:403});
+  if(kind==='oversized')return new Response('x'.repeat(16385));
+  if(kind==='malformed')return new Response('{fixture-private-error');
+  const response=Response.json({user:{permissionId:'00000000000000000001'}});Object.defineProperty(response,'redirected',{value:true});return response;
+ }),error=>error.code==='drive_identity_unverified' && !error.message.includes('fixture-private-error'));
+ assert.equal(reads,1,'provider boundary reached');
+});
+
+test('Drive identity: reconnect retains original-grant proof without promoting a new grant into legacy proof',async()=>{
+ const legacy={client_id:ownerId,client_secret:ownerSecret,refresh_token:'fixture-old-refresh',scopes:['drive']};
+ const upgraded=await connect({args:['--stored-client'],prior:legacy});assert.equal(upgraded.error,undefined);assert.equal(upgraded.savedStore.google.drive_legacy_verified,true);
+ const fresh=await connect({args:['--client-json','fixture.json'],download:{client_id:ownerId,client_secret:ownerSecret}});
+ assert.equal(fresh.error,undefined);assert.equal(fresh.savedStore.google.drive_legacy_verified,false);
+ const repeated=await connect({args:['--stored-client'],store:fresh.savedStore});assert.equal(repeated.error,undefined);assert.equal(repeated.savedStore.google.drive_legacy_verified,false);
+});

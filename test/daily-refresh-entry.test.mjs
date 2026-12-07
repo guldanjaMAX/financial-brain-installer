@@ -9,6 +9,8 @@ import test from "node:test";
 import { buildConfiguredDailyPlan } from "../brain.mjs";
 import { runDailyRefreshCli } from "../operations/daily-refresh-run.mjs";
 import { buildDailyRefreshDefinition } from "../operations/daily-refresh-scheduler.mjs";
+import { dailyHelpProbeStore } from "../operations/daily-refresh-observation.mjs";
+import { dailyHelpIntakeRow } from "../operations/daily-help-intake.mjs";
 import { renderCliCommands } from "../operations/cli-guidance.mjs";
 import { quotePosixArgument, quotePowerShellArgument } from "../operations/command-display.mjs";
 
@@ -21,7 +23,7 @@ async function fixture(platform = process.platform === "win32" ? "win32" : "darw
   const manifest = {
     client: { slug: "fixture-brain", timezone: "UTC" }, brain: { domain: "fixture.invalid" },
     corpora: { upload: { enabled: true, folders: ["first", "second"].map((source) => ({ path: join(root, source), source, feed: true })) } },
-    operations: { daily_refresh: { enabled: true, timezone: "UTC" } },
+    operations: { health_causes: { enabled: false }, daily_refresh: { enabled: true, timezone: "UTC" } },
   };
   writeFileSync(join(root, ".brain-admin-key"), randomBytes(32).toString("hex"), { mode: 0o600 });
   const options = { platform, principal: "fixture-principal", localTimezone: "UTC", existingSchedulerOwners: [] };
@@ -59,9 +61,15 @@ function subprocess(f, mode) {
 test("scheduled entry exits zero for a partial refresh", async () => {
   const f = await fixture(undefined, true);
   const { child, events } = subprocess(f, "current");
-  assert.deepEqual(events, ["schedule-read", "schedule-read", "source-run", "source-run"]);
+  assert.deepEqual(events, ["schedule-read", "schedule-read", "help-probe", "source-run", "source-run"]);
   assert.equal(child.status, 0, child.stderr);
-  assert.match(child.stdout, /daily refresh partial/u);
+  assert.match(child.stdout, /Daily update: Needs you\./u);
+  assert.match(child.stdout, /OK: Saved files is up to date/u);
+  assert.match(child.stdout, /newer records have not been confirmed/u);
+  const logRoot = join(f.home, ".brain", "logs");
+  const rows = readdirSync(logRoot).flatMap(identity => readFileSync(join(logRoot, identity, "daily.log"), "utf8")
+    .trim().split("\n").map(JSON.parse)).filter(row => Object.hasOwn(row, "result"));
+  assert.deepEqual(rows.map(row => row.result), ["running", "partial"], "owner words do not change the saved finish result");
 });
 
 test("scheduled entry prints the concrete recovery command for an obsolete definition", async () => {
@@ -77,8 +85,8 @@ test("scheduled entry prints the concrete recovery command for an obsolete defin
   assert.ok(rows.every((row) => !JSON.stringify(row).includes(f.path)), "observation stays bounded");
   const control = subprocess(f, "current");
   assert.equal(control.child.status, 0, control.child.stderr);
-  assert.deepEqual(control.events, ["schedule-read", "schedule-read", "source-run"]);
-  assert.match(control.child.stdout, /daily refresh complete/);
+  assert.deepEqual(control.events, ["schedule-read", "schedule-read", "help-probe", "source-run"]);
+  assert.match(control.child.stdout, /Daily update: OK\./);
 });
 
 test("scheduled entry keeps arbitrary failures generic even when their message contains a command", async () => {
@@ -91,13 +99,13 @@ test("scheduled entry keeps arbitrary failures generic even when their message c
   assert.ok(!`${child.stdout}${child.stderr}`.includes(renderCliCommands(`brain daily on ${quotePosixArgument(f.path)}`)));
   const control = subprocess(f, "current");
   assert.equal(control.child.status, 0, control.child.stderr);
-  assert.deepEqual(control.events, ["schedule-read", "schedule-read", "source-run"]);
+  assert.deepEqual(control.events, ["schedule-read", "schedule-read", "help-probe", "source-run"]);
 });
 
 for (const platform of ["darwin", "win32"]) {
   test(`obsolete daily definition has a stable code and quotes the concrete path on ${platform}`, async () => {
     const f = await fixture();
-    let inspections = 0;
+    let inspections = 0, progressAcls = 0;
     const definitionOptions = { platform, nodePath: process.execPath };
     const definition = buildDailyRefreshDefinition(f.plan, definitionOptions);
     const settings = {
@@ -105,6 +113,15 @@ for (const platform of ["darwin", "win32"]) {
       expectedDefinitionHash: definition.definition_hash,
       inspectSchedule() { inspections++; return { installed: false }; },
       appendObservation() {}, silent: true,
+      // New progress state reaches the real Windows ACL boundary using the
+      // same explicit native-adapter pattern as the subprocess fixture.
+      username: "fixture-user", environment: { SystemRoot: "C:/Windows" },
+      runAcl(_command, args) {
+        progressAcls++;
+        assert.equal(args[0], join(f.home, ".brain", "logs", f.plan.identity.id));
+        assert.deepEqual(args.slice(1), ["/inheritance:r", "/grant:r", "fixture-user:(OI)(CI)F"]);
+        return { status: 0 };
+      },
     };
     await assert.rejects(runDailyRefreshCli(f.path, settings), (error) => {
       assert.equal(inspections, 1);
@@ -135,6 +152,7 @@ for (const platform of ["darwin", "win32"]) {
     assert.equal(result.status, "complete");
     assert.equal(runs, 1);
     assert.deepEqual(routeEvents, ["release", "proof"]);
+    assert.equal(progressAcls, platform === "win32" ? 1 : 0, "the new progress store reached its platform ACL decision");
   });
 }
 
@@ -149,5 +167,21 @@ test("scheduled Windows entry renders the executable and quotes the actual manif
   assert.doesNotMatch(child.stderr, /\bbrain daily on\b/u);
   const control = subprocess(f, "current");
   assert.equal(control.child.status, 0, control.child.stderr);
-  assert.deepEqual(control.events, ["schedule-read", "schedule-read", "source-run"]);
+  assert.deepEqual(control.events, ["schedule-read", "schedule-read", "help-probe", "source-run"]);
+});
+
+test("the registered runner saves one synthetic help result per local day for checkup", async () => {
+  const f = await fixture();
+  const first = subprocess(f, "current");
+  assert.equal(first.child.status, 0, first.child.stderr);
+  assert.equal(first.events.filter(event => event === "help-probe").length, 1);
+  const store = dailyHelpProbeStore(f.plan.identity, { home: f.home, platform: f.plan.platform });
+  const receipt = store.read();
+  assert.equal(receipt.status, "confirmed");
+  assert.match(dailyHelpIntakeRow(receipt, { now: fixed.getTime() }), /the site accepted the synthetic note/);
+  assert.match(dailyHelpIntakeRow(receipt, { now: fixed.getTime() + 37 * 60 * 60 * 1000 }), /no recent result/);
+  const repeated = subprocess(f, "current");
+  assert.equal(repeated.child.status, 0, repeated.child.stderr);
+  assert.equal(repeated.events.filter(event => event === "help-probe").length, 1);
+  assert.deepEqual(store.read(), receipt);
 });

@@ -161,10 +161,14 @@ export async function readUpdateStatus({ installedVersion, fetchImpl = fetch, no
     const response = await fetchImpl(UPDATE_MANIFEST_URL, {
       method: "GET",
       headers: { Accept: "application/json" },
-      redirect: "error",
+      redirect: "manual",
       ...(signal ? { signal } : {}),
     });
-    if (!response.ok) return unavailable(installedVersion, checkedAt);
+    if (!response.ok || response.redirected || response.type === "opaqueredirect" ||
+        (response.status >= 300 && response.status < 400)) {
+      await response.body?.cancel();
+      return unavailable(installedVersion, checkedAt);
+    }
     const raw = await response.text();
     if (new TextEncoder().encode(raw).byteLength > MAX_MANIFEST_BYTES) {
       return unavailable(installedVersion, checkedAt);

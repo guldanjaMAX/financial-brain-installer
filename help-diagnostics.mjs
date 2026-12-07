@@ -1,44 +1,23 @@
-import { SUPPORT_ERROR_CODES } from "./support-journal.mjs";
+import { CHECKS, KINDS, STATES, STATUS, BANK_STATES, INCOMPLETE, HELP_PASSED, HELP_ATTENTION,
+  day, safeHelpErrorCode } from "./help-intake-contract.mjs";
+export { HELP_PASSED, HELP_ATTENTION, safeHelpErrorCode } from "./help-intake-contract.mjs";
 
-// A closed projection: never copy details, fixes, names, IDs, model names or errors.
-const CHECKS = new Set(["Node", "Install drive", "Install session", "wrangler", "Network", "wrangler login",
-  "Cloudflare:", "Cloudflare token", "Cloudflare credential", "Cloudflare plan:", "Vectorize",
-  "Answer model", "Claude Code", "Codex", "Windows credential protection", "Google connection",
-  "upgrade state", "Anthropic Worker key", "migration checksums", "Bank feed", "priority slice", "Other check",
-  "Daily update", "Answer check", "Owner checklist"]);
-const KINDS = new Set(["upload", "drive", "message", "email", "gmail", "imap", "calendar", "folder", "outlook",
-  "imessage", "whatsapp", "iphone-backup", "zoom", "plaid", "simplefin", "bank_feed", "bank_activity",
-  "quickbooks", "custom_api", "dropbox", "box", "hubspot", "microsoft", "notion", "obsidian", "slack", "Other source"]);
-const STATES = new Set(["ok", "never_synced", "stale", "broken", "review", "indexing", "manual", "unscheduled", "unregistered", "unknown"]);
-const CODES = new Set(SUPPORT_ERROR_CODES);
-const REASONS = new Set([...CODES, "CHECK_OK", "CHECK_WARN", "CHECK_FAIL", "CHECK_UNKNOWN"]);
-const STATUS = { ok: "pass", warn: "attention", fail: "fail" };
-const BANK_STATES = new Set(["connected", "not-connected", "sign-in-required", "reconnect-required", "waiting", "attention", "unknown"]);
-export const HELP_PASSED = "The checkup passed. Help is still requested.";
-export const HELP_ATTENTION = "The checkup completed and found items needing attention. Help is still needed.";
-const INCOMPLETE = "The check did not finish. Help is still needed.";
-const FIXED = new Set(["Checkup items: unavailable", "Source freshness: unknown", "Source freshness: none",
-  "Source freshness: truncated", "Bank connection: off", "Bank connection: observed-ok", ...[...BANK_STATES].map(state => `Bank connection: ${state}`),
-  "Claude answers: off", "Claude answers: on", "Claude answers: configured-unverified", "Claude answers: unknown",
-  "Update state: ready", "Update state: paused", "Update state: unknown"]);
-
-export function safeHelpErrorCode(value) { return CODES.has(value) ? value : "unknown"; }
-
-function day(value, observedAt = Infinity) {
-  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z)?$/u.test(value)) return "unknown";
-  const stamp = Date.parse(value);
-  return Number.isFinite(stamp) && stamp <= observedAt && new Date(stamp).toISOString().slice(0, 10) === value.slice(0, 10)
-    ? value.slice(0, 10) : "unknown";
+import { isHelpDiagnosticLine as isIntakeDiagnosticLine } from "./help-intake-contract.mjs";
+const RECOVERY_LINE = /^Source [1-9]\d{0,5} recovery: (?:reconnect_google|retry_refresh)$/u;
+const extraSource = /^Source [1-9]\d{0,5} (.+): ([a-z_]+); last good run: (unknown|\d{4}-\d{2}-\d{2})$/u;
+export function sourceRecoveryLine(source, index) {
+  const line = `Source ${index} recovery: ${source?.repair_action}`;
+  return source?.state === "broken" && RECOVERY_LINE.test(line) ? line : null;
 }
-
 export function isHelpDiagnosticLine(line) {
-  if (FIXED.has(line)) return true;
-  if (line.startsWith("Last error code: ")) return ["none", "unknown"].includes(line.slice(17)) || CODES.has(line.slice(17));
-  const check = /^Check (.+): (pass|attention|fail) \(([A-Z_0-9]+)\)$/u.exec(line);
-  if (check) return CHECKS.has(check[1]) && REASONS.has(check[3]);
-  const source = /^Source ([1-9]\d{0,5}) (.+): ([a-z_]+); last good run: (unknown|\d{4}-\d{2}-\d{2})$/u.exec(line);
-  return !!source && KINDS.has(source[2]) && STATES.has(source[3]) && (source[4] === "unknown" || day(source[4]) === source[4]);
+  const source = extraSource.exec(line);
+  return isIntakeDiagnosticLine(line) || RECOVERY_LINE.test(line) || Boolean(source &&
+    (source[1] === 'granola' || KINDS.has(source[1])) && (source[2] === 'needs_you' || STATES.has(source[2])) &&
+    (source[3] === 'unknown' || day(source[3]) === source[3]));
 }
+const localKinds = new Set([...KINDS, 'granola']);
+const localStates = new Set([...STATES, 'needs_you']);
+export const HELP_SOURCE_KINDS = Object.freeze([...localKinds].filter(kind => kind !== 'Other source'));
 
 export function buildHelpDiagnostics({ completed, checks, sources, bankEnabled, bankConnection, claudeConfigured, errorCode }, observedAt) {
   const projected = (Array.isArray(checks) ? checks : []).map(check => {
@@ -56,8 +35,8 @@ export function buildHelpDiagnostics({ completed, checks, sources, bankEnabled, 
   }
   const rows = [...byName.values()];
   const freshness = Array.isArray(sources) ? sources.map(source => ({
-    kind: KINDS.has(source?.kind) ? source.kind : "Other source",
-    state: STATES.has(source?.state) ? source.state : "unknown",
+    kind: localKinds.has(source?.kind) ? source.kind : "Other source",
+    state: localStates.has(source?.state) ? source.state : "unknown",
     // last_ingest_at can advance after failure; only verified success evidence counts.
     lastGood: day(source?.last_good_run_at, observedAt),
   })) : null;
@@ -76,8 +55,10 @@ export function buildHelpDiagnostics({ completed, checks, sources, bankEnabled, 
     `Update state: ${update?.state === "ok" ? "ready" : update?.state === "fail" ? "paused" : "unknown"}`,
     `Last error code: ${safeHelpErrorCode(errorCode)}`];
   const lines = rows.length ? rows.map(row => `Check ${row.name}: ${STATUS[row.state]} (${row.reason})`) : ["Checkup items: unavailable"];
-  const sourceLines = freshness?.length ? freshness.map((row, index) =>
-    `Source ${index + 1} ${row.kind}: ${row.state}; last good run: ${row.lastGood}`)
+  const sourceLines = freshness?.length ? freshness.flatMap((row, index) => [
+    `Source ${index + 1} ${row.kind}: ${row.state}; last good run: ${row.lastGood}`,
+    sourceRecoveryLine(sources[index], index + 1),
+  ].filter(Boolean))
     : [freshness ? "Source freshness: none" : "Source freshness: unknown"];
   // The existing transport has a 4,000-character summary contract. Make any
   // overflow explicit and keep all standard check rows and the status footer.

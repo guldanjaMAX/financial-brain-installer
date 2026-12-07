@@ -1,0 +1,187 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { EventEmitter } from 'node:events';
+import { pathToFileURL } from 'node:url';
+import { resolve } from 'node:path';
+
+// Also run unchanged against the unpacked release, not just the checkout.
+const root = process.env.BRAIN_JOIN_PRODUCT_ROOT
+  ? pathToFileURL(resolve(process.env.BRAIN_JOIN_PRODUCT_ROOT) + '/') : new URL('../', import.meta.url);
+const product = await import(new URL('brain.mjs', root));
+const sessionModule = () => import(new URL('operations/installer-session.mjs', root));
+const run = 'a'.repeat(32), catalog = 'b'.repeat(64), lease = 'c'.repeat(32);
+const binding = { revision: 1, digest: 'd'.repeat(64) };
+const frame = value => {
+  const body = Buffer.from(JSON.stringify(value)), header = Buffer.alloc(4);
+  header.writeUInt32LE(body.length); return Buffer.concat([header,body]);
+};
+async function host({stale = false, lost = false} = {}) {
+  const {createInstallerSession} = await sessionModule();
+  const log = [], stream = new EventEmitter();
+  const send = value => queueMicrotask(() => stream.emit('data', frame(value)));
+  stream.destroy = () => { log.push({type:'destroy'}); };
+  stream.end = () => { log.push({type:'end'}); };
+  stream.write = bytes => {
+    const got = JSON.parse(bytes.subarray(4)); log.push(got);
+    if (got.type === 'hello') {
+      if (lost) queueMicrotask(() => stream.emit('close'));
+      else send({v:2,type:'hello-ack',run:stale?'e'.repeat(32):run,build:'join-test',catalog,lease,nextSeq:1});
+    }
+    if (got.type === 'operation-result') send(got);
+    if (got.type === 'prompt' && got.key === 'answer.check') {
+      const {context,...reply}=got;
+      send({...reply,type:'reply',action:'matched',value:true});
+    }
+    if (got.type === 'consumed') send({v:2,type:'lease-ready',run,lease,nextSeq:got.seq+1});
+    if (got.type === 'producer-return') send({v:2,type:'producer-return-ack',run,lease});
+  };
+  const session = createInstallerSession({run,build:'join-test',catalog,pipe:{native:true,
+    connect:() => {log.push({type:'connect'});return stream;},
+    navigate:async value => {log.push(value);return {v:2,type:'opened',run,operation:value.operation};},
+  }});
+  return {session,log,stream};
+}
+
+test('packed runtime supplies all three owner-shell APIs', () => {
+  const observed = ['createNumberedInstallerSession','runNumberedKitSetup','runNumberedKitOperation']
+    .map(name => [name,typeof product[name]]);
+  assert.equal(observed.length,3,'real module export decision reached');
+  assert.deepEqual(observed.map(([,type])=>type),['function','function','function']);
+});
+
+test('the real operation dispatcher carries a public-note journey through its five-part presentation and Finish',async t=>{
+  const {mkdtempSync,writeFileSync,readFileSync,rmSync}=await import('node:fs');
+  const {tmpdir}=await import('node:os');
+  const {join}=await import('node:path');
+  const {installerDigest}=await sessionModule();
+  const directory=mkdtempSync(join(tmpdir(),'installer-journey-'));
+  t.after(()=>rmSync(directory,{recursive:true,force:true}));
+  const manifest=join(directory,'fixture.json'), accountId='a'.repeat(32), hostname='fixture.invalid';
+  writeFileSync(manifest,JSON.stringify({client:{slug:'fixture'},brain:{domain:hostname,worker_name:'fixture-brain'},
+    infrastructure:{cloudflare:{account_id:accountId,d1_database_id:'b'.repeat(32)}}}));
+  const brainIdentity=installerDigest({accountId,hostname,worker:'fixture-brain',database:'b'.repeat(32)});
+  const manifestIdentity=installerDigest({brainIdentity,slug:'fixture'});
+  const input={identity:{accountId,manifestIdentity},revision:1,choicesDigest:'1'.repeat(64),
+    scopeDigest:'2'.repeat(64),costRevision:'3'.repeat(64),selectedFolder:null,showPendingLinks:true};
+  writeFileSync(join(directory,'SMOKE-APPROVED-v2.json'),installerDigest({identity:input.identity,
+    choice:input.choicesDigest,scope:input.scopeDigest,cost:input.costRevision}));
+  const {session,log}=await host();t.after(()=>session.close());
+  let health=0,answers=0,smoke=0;
+  const native={production:{
+    health:async()=>{health++;return {reachable:true,projectionReady:true,firstFilesStored:false};},
+    connection:async()=>({configured:true,ready:true}),google:async()=>({status:'verified'}),
+    answer:async()=>{answers++;return {cited:true};},
+    smoke:async()=>{smoke++;return {document_status:'created',source_status:'ready',vector_remaining:0,
+      contains_customer_data:false,stored_identifiers:false,checked_via:'deployed_authenticated_ingest'};},
+  }};
+  assert.deepEqual(await product.runNumberedKitOperation({operation:'smoke',input,manifest,session},native),{status:'recorded'});
+  const result=await product.runNumberedKitOperation({operation:'journey',input,manifest,session},native);
+  assert.equal(result.status,'verified');
+  assert.equal(smoke,1);assert.equal(answers,1);assert.ok(health>0,'actual health decision reached');
+  const preview=log.find(row=>row.type==='journey-presentation' && row.payload.type==='answer-preview')?.payload;
+  for(const key of ['figurePeriod','coverage','gaps','estimates','sourceCheck']) assert.ok(preview?.[key],key+' is present');
+  assert.doesNotMatch(JSON.stringify(preview),/confidence|\b(?:High|Medium|Low)\b|\d+%/i);
+  assert.ok(log.some(row=>row.type==='journey-presentation' && row.payload.type==='installation-finish'));
+  assert.equal(JSON.parse(readFileSync(join(directory,'SETUP-NOTE-PROOF.json'),'utf8')).manifestIdentity,manifestIdentity);
+  await session.returnToKit();
+});
+test('native session negotiates, completes a provider operation, returns and closes', async () => {
+  const {session,log} = await host();
+  assert.equal(await session.ready(),session);
+  const operation = await session.openProvider({operation:'e'.repeat(32),provider:'google',binding:binding.digest,mode:'browser'});
+  await operation.navigate('https://fixture.invalid/consent');
+  assert.equal((await operation.finish('verified','provider_verified')).result,'verified');
+  assert.deepEqual(await product.runNumberedKitOperation({operation:'inspect-resume',session}),{verified:false,resources:[]});
+  await session.returnToKit(); session.close();
+  for (const type of ['connect','hello','operation-open','navigate','operation-result','consumed','producer-return','end','destroy'])
+    assert.ok(log.some(item=>item.type===type),type+' decision reached');
+  const {verifiedInstallerSession} = await sessionModule();
+  await assert.rejects(verifiedInstallerSession(session),{code:'INSTALLER_PAUSED'});
+});
+test('setup dispatch reaches the reviewed choices binding before any resource path', async () => {
+  const {session,log} = await host();
+  try {
+    await session.ready();
+    const kit={control:{build:'join-test'},choices:{revision:1},folderIdentity:null,choicesDigest:'0'.repeat(64)};
+    await assert.rejects(product.runNumberedKitSetup({manifest:'unused.json',session,kit,flags:{}}),{code:'INSTALLER_RECORD_CHANGED'});
+    assert.ok(log.some(item=>item.type==='hello'),'setup session decision reached');
+  } finally {session.close();}
+});
+test('setup and operation reject missing or forged sessions at the actual dispatch', async () => {
+  let decisions=0;
+  for (const session of [undefined,{ready:()=>{throw new Error('forged callback reached');}}]) {
+    for (const name of ['runNumberedKitSetup','runNumberedKitOperation']) {
+      assert.equal(typeof product[name],'function'); decisions++;
+      await assert.rejects(product[name]({session}),{code:'INSTALLER_SESSION_UNVERIFIED'});
+    }
+  }
+  assert.equal(decisions,4);
+});
+for (const [name,options,code] of [['lost',{lost:true},'INSTALLER_TRANSPORT_LOST'],['stale',{stale:true},'INSTALLER_HANDSHAKE_INVALID']]) {
+  test(name+' host cannot authorize setup or operation', async () => {
+    const {session,log} = await host(options);
+    for (const command of ['runNumberedKitSetup','runNumberedKitOperation'])
+      await assert.rejects(product[command]({session}),{code});
+    assert.equal(log.filter(item=>item.type==='hello').length,1,'host handshake decision reached exactly once');
+    assert.equal(log.filter(item=>item.type==='operation-open').length,0);
+    session.close();
+  });
+}
+
+test('numbered public-note dispatch records acceptance without demanding immediate indexing',async t=>{
+  const {mkdtempSync,writeFileSync,rmSync}=await import('node:fs');
+  const {tmpdir}=await import('node:os');
+  const {join}=await import('node:path');
+  const scratch=mkdtempSync(join(tmpdir(),'installer-smoke-'));
+  t.after(()=>rmSync(scratch,{recursive:true,force:true}));
+  const manifest=join(scratch,'fixture.json');
+  writeFileSync(manifest,JSON.stringify({client:{slug:'fixture'},brain:{domain:'fixture.invalid'},infrastructure:{cloudflare:{}}}));
+  let requests=0,receipts=0,drains=0;
+  const result=await product.runPublicInstallSmoke(manifest,{
+    deferProjection:true,now:()=> new Date('2026-01-01T00:00:00.000Z'),resolveAdminKey:()=> 'synthetic-admin-key',
+    request:async()=>{requests++;return Response.json({results:[{source_type:'install-smoke',source_id:'public-first-install-v1',
+      doc_uid:'install-smoke:public-first-install-v1',status:'created'}]});},
+    postReceipt:async()=>{receipts++;},drain:async()=>{drains++;return {remaining:1};},
+  });
+  assert.equal(requests,1,'actual fixed-note ingest decision reached');
+  assert.equal(receipts,1,'durable source receipt reached');
+  assert.equal(drains,0);
+  assert.equal(result.vector_remaining,null,'accepted bytes do not assert vector readiness');
+});
+
+test('native Cloudflare cancellation aborts the attempt and discards its unaccepted value before retry',async t=>{
+  const {runSetupCloudflareSignIn}=await import(new URL('operations/installer-cloudflare-return.mjs',root));
+  const {session,log,stream}=await host();t.after(()=>session.close());
+  let attempts=0,discarded=0;
+  const value=await runSetupCloudflareSignIn({session,binding,discard:()=>{discarded++;},attempt:async signal=>{
+    attempts++;
+    if(attempts===1) {
+      const op=log.findLast(row=>row.type==='operation-open');
+      stream.emit('data',frame({v:2,type:'operation-result',run,lease,request:op.request,
+        operation:op.operation,binding:op.binding,result:'cancelled',reason:'cancelled'}));
+      await Promise.resolve();
+      assert.equal(signal.aborted,true,'native cancellation reached the attempt signal');
+      return {value:'discarded-fixture-value'};
+    }
+    assert.equal(signal.aborted,false);
+    return {value:'accepted-fixture-value'};
+  }});
+  assert.equal(value,'accepted-fixture-value');assert.equal(attempts,2);assert.equal(discarded,1);
+  assert.equal(log.filter(row=>row.type==='consumed').length,2,'both actual operation decisions consumed');
+});
+
+test('session child context stays explicit and strips unrelated environment authority',async()=>{
+  const {installerChildEnvironment}=await sessionModule();
+  const context={BRAIN_SETUP_CONTROL_PIPE:'fixture-control',BRAIN_SETUP_PROVIDER_PIPE:'fixture-provider',
+    BRAIN_SETUP_CONTROL_RUN:run,BRAIN_SETUP_CONTROL_BUILD:'join-test',BRAIN_SETUP_CONTROL_CATALOG:catalog};
+  assert.deepEqual(installerChildEnvironment({...context,UNRELATED_SECRET:'fixture',NODE_OPTIONS:'fixture'}),context);
+  assert.throws(()=>installerChildEnvironment({...context,BRAIN_SETUP_CONTROL_RUN:' '+run}),{code:'INSTALLER_CHILD_ENV_INVALID'});
+  assert.deepEqual(installerChildEnvironment({UNRELATED_SECRET:'fixture'}),{});
+});
+
+test('all installer regressions are executable commands in the default test graph',async()=>{
+  // The delivered package excludes tests; graph registration belongs to source QA.
+  const {TEST_COMMANDS}=await import('../scripts/run-test-chain.mjs');
+  for(const path of ['test/installer-join.test.mjs','test/installer-namespace.test.mjs','worker/test/installer-passkey-join.test.mjs'])
+    assert.ok(TEST_COMMANDS.some(command=>command.split(' ').includes(path)),path+' is dispatched');
+});

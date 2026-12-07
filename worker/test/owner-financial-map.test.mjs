@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import { createProductFixture, json } from "./product-contract-fixture.mjs";
 import { makeCredential, signAssertion } from "./webauthn-fixtures.mjs";
 import { handleOwnerFinancialMap } from "../src/lib/owner-financial-map.js";
+import { queryMoney } from "../src/lib/money-query.js";
 
 const ORIGIN = "https://brain.invalid";
 const RP_ID = "brain.invalid";
@@ -457,6 +458,136 @@ test("read and preview are closed, complete, private, and non-authoritative", as
   assert.equal(adminActivate.status, 410, "the raw-reference activation route is retired for every principal");
   assert.equal(fixture.first("SELECT count(*) AS n FROM auth_challenges").n, 0);
   assert.equal(financialRows(fixture), before);
+});
+
+test("account read-back saves each answer through one map confirmation and keeps money figures available", async (t) => {
+  const fixture = await createProductFixture();
+  t.after(() => fixture.close());
+  seedInventory(fixture);
+  const stamp = "2026-09-30T18:00:00Z";
+  const business = "private-account-4242";
+  const bankItem = "private-plaid-item";
+  const missingName = "Juniper Reserve";
+  const unknown = { assessment: "unknown", owner_value: null };
+  const ciphertext = Buffer.from("synthetic fixture storage bytes").toString("base64");
+  const iv = Buffer.from("synthetic iv").toString("base64");
+  fixture.raw(`INSERT INTO bank_feed_items
+    (item_ref,institution_label,access_ciphertext,access_iv,environment,connected_at,last_synced_at)
+    VALUES (?,'Fixture Bank',?,?,'production',?,?)`, bankItem, ciphertext, iv, stamp, stamp);
+  fixture.raw(`INSERT INTO bank_feed_health (tenant_id,item_ref,last_successful_sync_at,data_through)
+    VALUES ('primary',?,?,'2026-09-30')`, bankItem, stamp);
+  fixture.raw(`UPDATE fin_accounts SET feed_mode='live', source_feed='bank-feed:'||?,
+    external_ref='private-loaded-provider-id' WHERE account_slug=?`, bankItem, business);
+  fixture.raw(`INSERT INTO plaid_account_entity_assignments
+    (item_ref,provider_account_id,account_ref,entity_slug,discovered_at,last_seen_at,assigned_at,updated_at)
+    VALUES (?,'private-loaded-provider-id',?,'private-entity-8675309',?,?,?,?),
+           (?,'private-unassigned-provider-id',?,NULL,?,?,NULL,?)`,
+    bankItem, `acct_${"1".repeat(32)}`, stamp, stamp, stamp, stamp,
+    bankItem, `acct_${"2".repeat(32)}`, stamp, stamp, stamp);
+  fixture.raw(`INSERT INTO plaid_sync_windows (item_ref,window_ref,state,started_at,updated_at)
+    VALUES (?,'private-window','staging',?,?)`, bankItem, stamp, stamp);
+  fixture.raw(`INSERT INTO plaid_sync_stage_accounts
+    (window_ref,provider_account_id,account_slug,name,mask,account_type,account_kind,balance_role,currency,provenance_json)
+    VALUES ('private-window','private-unassigned-provider-id','private-unassigned-slug','Reserve savings','7731',
+     'depository','savings','asset','USD','{}')`);
+  fixture.raw(`INSERT INTO fin_account_coverage
+    (account_slug,coverage_status,covered_from,covered_to,computed_at,source_feed,provenance,basis_state,recorded_at)
+    VALUES (?,'complete','2026-09-01','2026-09-30',?,'bank-feed:'||?,'feed','confirmed',?)`, business, stamp, bankItem, stamp);
+  fixture.raw(`INSERT INTO fin_transactions
+    (txn_uid,account_slug,posted_on,amount_minor,direction,currency,description,source_feed,provenance,basis_state,recorded_at)
+    VALUES ('acctask-receipt',?,'2026-09-24',120001,'inflow','USD','Customer invoice payment','bank-feed:'||?,'feed','confirmed',?),
+           ('acctask-memo',?,'2026-09-25',25000,'inflow','USD',?,'bank-feed:'||?,'feed','confirmed',?)`,
+    business, bankItem, stamp, business, `Transfer from ${missingName}`, bankItem, stamp);
+  const before = financialRows(fixture);
+  const dates = { from: "2026-09-01", through: "2026-09-30",
+    period_from: "2026-09-01", period_to: "2026-09-30" };
+  const whereDates = "posted_on BETWEEN '2026-09-01' AND '2026-09-30'";
+  const money = (sql, options = {}) => queryMoney(fixture.env, { sql, ...dates, ...options },
+    { now: () => Date.parse("2026-10-01T12:00:00Z") });
+  const scopedTotal = () => money(`SELECT SUM(amount_minor) AS cents FROM txn WHERE ${whereDates}
+    AND account_slug='${business}' AND direction='inflow'`, { account_slugs: [business] });
+  const broadTotal = () => money(`SELECT SUM(amount_minor) AS cents FROM txn WHERE ${whereDates} AND direction='inflow'`);
+  const memoReading = () => money(`SELECT description,amount_minor,income_minor,possible_transfer,estimate_reason,uncertain_kind FROM txn
+    WHERE ${whereDates} AND account_slug='${business}' ORDER BY posted_on`, { account_slugs: [business] });
+  const startingMemo = await memoReading();
+  assert.equal(startingMemo.rows.length, 2);
+  assert.equal(startingMemo.rows[1].amount_minor, 25000);
+  assert.equal(startingMemo.rows[1].possible_transfer, 0);
+  assert.equal(startingMemo.rows[0].income_minor, 120001);
+
+  const read = await readMap(fixture);
+  assert.equal(read.response.status, 200);
+  assert.deepEqual(read.body.account_list, {
+    plaid_inventory: "available",
+    groups: [
+      { owner: "Example 8675309", accounts: [
+        { label: "Operating 4242", bank_name: "Fixture Bank", last_four: "4242", state: "on_file" },
+      ] },
+      { owner: null, accounts: [
+        { label: "Reserve savings", bank_name: "Fixture Bank", last_four: "7731", state: "unassigned" },
+      ] },
+    ],
+  });
+  assert.equal(read.body.current_inventory.accounts.length, 1);
+  assert.doesNotMatch(JSON.stringify(read.body), /private-(?:plaid-item|window|loaded-provider-id|unassigned-provider-id|unassigned-slug)|acct_2222/);
+  assert.ok(!JSON.stringify(read.body).includes(ciphertext));
+  fixture.control.failOn = /p\.account_ref IS NOT NULL AS discovered/;
+  const unavailable = await readMap(fixture);
+  fixture.control.failOn = null;
+  assert.equal(unavailable.response.status, 200);
+  assert.deepEqual(unavailable.body.account_list, {
+    plaid_inventory: "unavailable", groups: read.body.account_list.groups.slice(0, 1),
+  });
+
+  const { credential, headers } = await seedOwnerPasskey(fixture);
+  for (const [index, population_state] of ["owner_asserted_complete", "known_partial", "unknown"].entries()) {
+    const snapshot = completeSubmission(read.body, { assessment: "unknown", population_state });
+    if (population_state !== "owner_asserted_complete") snapshot.accounts.push({
+      map_id: MAP_IDS.declaredAccount, ledger_ref: null, label: missingName, disposition: "included",
+      fields: {
+        entity_assignment: { assessment: "confirmed", owner_value: snapshot.entities[0].map_id },
+        kind: unknown, balance_role: unknown, currency: unknown,
+        status: { assessment: "confirmed", owner_value: "never_connected" },
+      },
+    });
+    const preview = await previewMap(fixture, snapshot);
+    assert.equal(preview.response.status, 200, JSON.stringify(preview.body));
+    assert.equal(preview.body.authoritative, false);
+    assert.equal(fixture.first("SELECT count(*) AS n FROM owner_financial_map_snapshots").n, index);
+    const approval = await activationBody(fixture, credential, headers, `acctask-save-${index}`, index + 1);
+    const activated = await fixture.post(`${APP_PREFIX}activate`, approval, headers);
+    assert.equal(activated.status, 200);
+    const active = (await readMap(fixture)).body;
+    assert.equal(active.population_state, population_state);
+    assert.equal(active.current_head.sequence, index + 1);
+
+    if (population_state === "known_partial") {
+      const named = active.active_map.accounts.find((account) => account.label === missingName);
+      assert.equal(named.ledger_evidence.state, "owner_declared_no_current_record");
+      assert.deepEqual(named.fields.status.owner_value, "never_connected");
+      assert.equal(named.fields.entity_assignment.owner_value, active.active_map.entities[0].map_id);
+      const scoped = await scopedTotal();
+      const broad = await broadTotal();
+      assert.equal(scoped.rows[0].cents, 145001);
+      assert.equal(broad.rows[0].cents, scoped.rows[0].cents);
+      assert.ok(!scoped.confidence.reasons.some((reason) => /discovered feed accounts/.test(reason)));
+      assert.ok(broad.confidence.reasons.some((reason) => /1 discovered feed accounts/.test(reason)));
+      assert.ok(broad.confidence.percent < scoped.confidence.percent);
+      assert.deepEqual((await memoReading()).rows, startingMemo.rows,
+        "a map-only account name cannot change transaction classification");
+    }
+  }
+  assert.equal(financialRows(fixture), before);
+  // Control: the existing classifier can nominate a counterpart only when
+  // the named account is in its ledger inventory. It still has a single leg.
+  fixture.raw(`INSERT INTO fin_accounts
+    (account_slug,entity_slug,label,account_kind,balance_role,currency,status,provenance,basis_state,recorded_at)
+    VALUES ('ledger-reserve','private-entity-8675309',?,'savings','asset','USD','never_connected','owner_stated','confirmed',?)`,
+    missingName, stamp);
+  const ledgerMemo = (await memoReading()).rows[1];
+  assert.equal(ledgerMemo.amount_minor, 25000);
+  assert.equal(ledgerMemo.income_minor, 0);
+  assert.equal(ledgerMemo.estimate_reason, "own_transfer_counter_entry_missing_excluded");
 });
 
 test("full snapshots reject unknown fields, unknown enums, and missing current rows", async (t) => {

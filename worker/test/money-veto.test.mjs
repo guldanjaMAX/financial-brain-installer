@@ -125,10 +125,20 @@ for (const question of [
   "What amount was recorded?", "What was the price?", "What did I pay?",
 ]) {
   test(`money topic: unsupported financial question stays guarded: ${question}`, async (t) => {
+    const amountFallback = ["What spending amount was recorded?", "What amount was recorded?"].includes(question);
+    const checkedReading = (body) => {
+      if (!amountFallback) return body;
+      assert.equal(body.answer_contract?.reading_in_coverage, true);
+      const fallback = /^The dated excerpts below show what the records say\. I could not match one amount to this question\.\n\n(Coverage: [^\n]+)\nWhat it read:\n([\s\S]+)\n(Missing or counted twice: [\s\S]+)$/u.exec(body.answer);
+      assert.ok(fallback, "the unmatched amount has a fixed lead and all evidence stays under Coverage");
+      const [, coverage, reading, limitations] = fallback;
+      return { ...body, answer: `${reading}\n\n${coverage}\n${limitations}` };
+    };
     const control = await run(t, { question });
-    assertDocumentAnswer(control, { expected: ANSWER, exact: true });
+    assertDocumentAnswer(checkedReading(control), { expected: ANSWER, exact: true });
     const body = await run(t, { question, answer: ANSWER.replace("120.00", "121.00") });
-    assertDocumentAnswer(body, { provisional: true, empty: !body.results?.length });
+    assert.doesNotMatch(body.answer, /121\.00/);
+    assertDocumentAnswer(checkedReading(body), { provisional: true, empty: !body.results?.length });
     assert.equal(body.gaps.find(gap => gap.type === "money_veto")?.rule, "span_mismatch");
   });
 }

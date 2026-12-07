@@ -10,7 +10,8 @@ import {
 import { gatedIngest } from "./zoom.js";
 import { withFirstPartySourceProvenance } from "./provenance-receipt.js";
 import { isDirectedOwnedTransfer, pairOwnTransfers } from "./money-analysis.js";
-import { shiftLedgerDay } from "./ledger-question.js";
+import { ledgerDay, ownerLedgerDay, shiftLedgerDay } from "./ledger-question.js";
+import { moneyPlaidEnvironment } from "./money-feed-assignment.js";
 import { readEffectiveAccounts, readEffectiveTransactions } from "./ledger-reader.js";
 
 export const BANK_ACTIVITY_SOURCE = "bank_activity";
@@ -27,6 +28,7 @@ const THREE_DIGIT_CURRENCIES = new Set(["BHD", "JOD", "KWD", "OMR", "TND"]);
 const MONTH = /^\d{4}-(0[1-9]|1[0-2])$/;
 const PUBLIC_ACCOUNT_REF = /^acct_[a-f0-9]{32}$/;
 const LEDGER_MARKER = /^[a-f0-9]{64}$/;
+const POSSIBLE_MOVE_NOTE = ' (possible move between your own accounts, kept in Money in and Money out)';
 
 function currencyDigits(currency) {
   const code = String(currency || "USD").toUpperCase();
@@ -51,6 +53,10 @@ function formatMinor(value, currency) {
   const fraction = digits ? `.${String(amount % scale).padStart(digits, "0")}` : "";
   const grouped = whole.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ",");
   return `${code} ${negative ? "-" : ""}${grouped}${fraction}`;
+}
+
+function activityRow(row, label) {
+  return `| ${row.posted_on} | ${label} | ${formatMinor(row.amount_minor, row.currency)} | ${row.direction === 'inflow' ? 'in' : 'out'} |`;
 }
 
 function monthLabel(month) {
@@ -138,9 +144,7 @@ function renderCurrencySection(currency, rows, transferStates) {
   }).slice(0, 5);
   const latest = ordinary.slice(0, 25);
   const description = row => `${safeText(row.payee || row.description, "Unlabelled activity")}${
-    transferState(row)?.state === "possible"
-      ? " (possible move between your own accounts, kept in Money in and Money out)"
-      : ""}`;
+    transferState(row)?.state === "possible" ? POSSIBLE_MOVE_NOTE : ""}`;
   const lines = [
     `## ${currency}`,
     `Settled transaction count: ${rows.length}. Money in: ${formatMinor(moneyIn, currency)}. ` +
@@ -151,9 +155,7 @@ function renderCurrencySection(currency, rows, transferStates) {
     "Latest settled transactions (up to 25):",
     "| Date | Payee or description | Amount | Direction |",
     "| --- | --- | ---: | --- |",
-    ...latest.map((row) =>
-      `| ${row.posted_on} | ${description(row)} | ` +
-      `${formatMinor(row.amount_minor, currency)} | ${row.direction === "inflow" ? "in" : "out"} |`),
+    ...latest.map(row => activityRow(row, description(row))),
   ];
   if (ordinary.length > latest.length) lines.push(`${ordinary.length - latest.length} more not listed.`);
   if (known.length) lines.push(
@@ -165,6 +167,44 @@ function renderCurrencySection(currency, rows, transferStates) {
       `${safeText(transferState(row)?.reason, "unique directed owned endpoints")} |`),
   );
   return lines.join("\n");
+}
+
+export function requestedBankActivityRow(question) {
+  const request = /^What amount does the bank activity record (?:list|show|state) for (?:this|the) (?:one )?(Sandbox )?row:\s*(\|[^\r\n]{1,280}\|)\s*\?(?:\s*Quote this one row only, not a sum\.)?$/i.exec(question);
+  const cells = request?.[2].match(/^\|\s*(\d{4}-\d{2}-\d{2})\s*\|([^|]+)\|\s*\[amount(?: to (?:verify|check|confirm))?\]\s*\|\s*(in|out)\s*\|$/i);
+  if (!cells) return null;
+  const [, date, payee, direction] = cells;
+  const label = payee.trim();
+  if (!label || !Number.isFinite(Date.parse(date)) || ledgerDay(date) !== date) return null;
+  return { sandbox: Boolean(request[1]), date, label, direction: direction.toLowerCase() };
+}
+
+export async function readRequestedBankActivityPosting(env, selector) {
+  const environment = moneyPlaidEnvironment(env);
+  if (backendOf(env) !== D1 || env.BANK_FEED_PROVIDER !== 'plaid' || selector.sandbox && environment !== 'sandbox') return null;
+  const now = Date.now();
+  // An explicit past date stays readable even on an older install without a zone.
+  const latestDay = ownerLedgerDay(now, env.BRAIN_TIMEZONE ?? null)?.day ?? shiftLedgerDay(ledgerDay(now), -1);
+  if (selector.date > latestDay) return null;
+  const { tenantId } = tenantReference(env);
+  const accounts = await readEffectiveAccounts(env, { tenantId });
+  const rows = await readEffectiveTransactions(env, accounts, { tenantId, from: selector.date, to: selector.date, plaidOnly: true });
+  const direction = selector.direction === 'in' ? 'inflow' : 'outflow';
+  // A displayed move note is part of the saved quote. Posting identity uses
+  // the bank's own label, and either spelling can still make it ambiguous.
+  const labels = [selector.label];
+  if (selector.label.endsWith(POSSIBLE_MOVE_NOTE)) labels.push(selector.label.slice(0, -POSSIBLE_MOVE_NOTE.length));
+  const matches = rows.filter(row => row.direction === direction &&
+    labels.includes(safeText(row.payee || row.description, 'Unlabelled activity')));
+  if (matches.length !== 1) return null;
+  const [row] = matches;
+  const account = accounts.find(account => account.live?.account_slug === row.source_account_slug);
+  if (!account || account.ambiguous || account.linkRequired || account.live.basis_state !== 'confirmed' ||
+      !account.live.external_ref || !account.live.source_feed?.startsWith('bank-feed:') || row.posted_on !== selector.date ||
+      row.basis_state !== 'confirmed' || !Number.isSafeInteger(row.amount_minor) || row.amount_minor < 0 || !/^[A-Z]{3}$/.test(row.currency || '')) return null;
+  const accountRef = await plaidPublicAccountRef(tenantId, account.live.source_feed.slice('bank-feed:'.length), account.live.external_ref);
+  const ref = `${accountRef}:${selector.date.slice(0, 7)}`;
+  return { ref, row: activityRow(row, selector.label) };
 }
 
 /**

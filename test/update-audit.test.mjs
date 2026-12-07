@@ -229,10 +229,11 @@ function currentReleaseNotCoveredBlock(section) {
 }
 
 let ordinaryReleaseCopyDecisions = 0;
+const ordinaryReleaseCopy = "Gmail and Drive keep importing available items while Sources tracks items whose contents still need work.";
 function assertOrdinaryReleaseCopyPrecedesLimitations(section) {
   ordinaryReleaseCopyDecisions += 1;
   const rendered = renderCliCommands(section);
-  const ordinary = rendered.indexOf("Windows help keeps existing Brain folders writable.");
+  const ordinary = rendered.indexOf(ordinaryReleaseCopy);
   const limitations = rendered.indexOf("This release does NOT cover");
   assert.ok(ordinary >= 0 && (limitations === -1 || ordinary < limitations),
     "ordinary release copy must render before the final does-not-cover block");
@@ -256,7 +257,7 @@ function assertExactLimitationIds(block, registry = cases) {
 }
 assert.throws(() => assertOrdinaryReleaseCopyPrecedesLimitations(
   "### This release does NOT cover\n\n- **UPDATE-999:** Deferred fixture.\n\n" +
-    "- **Windows help keeps existing Brain folders writable.** Fixture.",
+    `- **${ordinaryReleaseCopy}** Fixture.`,
 ), /ordinary release copy must render before/,
 "the prior layout must fail because whatsnew renders ordinary changes inside the limitation block");
 assert.doesNotThrow(() => assertOrdinaryReleaseCopyPrecedesLimitations(currentReleaseSection));
@@ -354,9 +355,13 @@ assert.equal(TECHNICIAN_SETUP_REGRESSION_TIMEOUT_MS, 20 * 60 * 1000);
 assert.equal(runRegressions([{ tests: ["test/fixture.mjs"] }], () => ({ status: null, signal: "SIGTERM" }))[0].passed, false);
 assert.equal(runRegressions([{ tests: ["test/fixture.mjs"], testPlatform: "win32" }], () => { throw new Error("must not run on this host"); }, "darwin")[0].skipped, true);
 assert.equal(runRegressions([{ tests: ["test/fixture.mjs"] }], () => ({ status: 0, error: new Error("synthetic timeout") }))[0].passed, false);
-assert.deepEqual(regressionEnvironment({ PATH: "/synthetic-bin", CLOUDFLARE_API_TOKEN: "fixture", UNRELATED_PRIVATE_VALUE: "fixture" }), { PATH: "/synthetic-bin" });
+const safetyFlags = { BRAIN_NO_WRANGLER_LOGIN: "1", BRAIN_TEST_CHAIN: "1" };
+const safetyEnvironment = regressionEnvironment({ BRAIN_NO_WRANGLER_LOGIN: "", BRAIN_TEST_CHAIN: "" });
+assert.equal(safetyEnvironment.BRAIN_NO_WRANGLER_LOGIN, "1", "audit children cannot discover a desktop Wrangler session");
+assert.equal(safetyEnvironment.BRAIN_TEST_CHAIN, "1", "audit children retain test isolation mode");
+assert.deepEqual(regressionEnvironment({ PATH: "/synthetic-bin", CLOUDFLARE_API_TOKEN: "fixture", UNRELATED_PRIVATE_VALUE: "fixture" }), { PATH: "/synthetic-bin", ...safetyFlags });
 const windowsRuntime = { USERNAME: "fixture", USERDOMAIN: "LOCAL", HOMEDRIVE: "C:", HOMEPATH: "\\Users\\fixture", ComSpec: "C:\\Windows\\System32\\cmd.exe" };
-assert.deepEqual(regressionEnvironment({ ...windowsRuntime, NPM_TOKEN: "fixture" }), windowsRuntime);
+assert.deepEqual(regressionEnvironment({ ...windowsRuntime, NPM_TOKEN: "fixture" }), { ...windowsRuntime, ...safetyFlags });
 const npmCacheRuntime = {
   ...windowsRuntime,
   NPM_CONFIG_CACHE: "C:\\npm\\cache",
@@ -364,7 +369,7 @@ const npmCacheRuntime = {
 };
 assert.deepEqual(
   regressionEnvironment({ ...npmCacheRuntime, NPM_TOKEN: "fixture", NODE_AUTH_TOKEN: "fixture" }),
-  npmCacheRuntime,
+  { ...npmCacheRuntime, ...safetyFlags },
   "the reviewed npm cache path survives while registry credentials remain scrubbed",
 );
 const npmFixture = mkdtempSync(join(tmpdir(), "brain-audit-npm-"));
@@ -374,11 +379,11 @@ try {
   writeFileSync(cli, "// fixture only; never executed\n");
   writeFileSync(join(npmFixture, "package.json"), JSON.stringify({ name: "npm", version: "11.0.0" }));
   assert.equal(verifiedNpmCliPath(cli), realpathSync(cli));
-  assert.deepEqual(regressionEnvironment({ npm_execpath: cli, NPM_TOKEN: "fixture" }), { npm_execpath: realpathSync(cli) });
+  assert.deepEqual(regressionEnvironment({ npm_execpath: cli, NPM_TOKEN: "fixture" }), { npm_execpath: realpathSync(cli), ...safetyFlags });
   assert.equal(verifiedNpmCliPath(join(npmFixture, "missing.js")), null);
   assert.equal(verifiedNpmCliPath(join(npmFixture, "bin")), null);
   writeFileSync(join(npmFixture, "package.json"), JSON.stringify({ name: "other", version: "11.0.0" }));
-  assert.deepEqual(regressionEnvironment({ npm_execpath: cli }), {});
+  assert.deepEqual(regressionEnvironment({ npm_execpath: cli }), safetyFlags);
   writeFileSync(join(npmFixture, "package.json"), JSON.stringify({ name: "npm", version: "11.0.0invalid" }));
   assert.equal(verifiedNpmCliPath(cli), null);
 } finally { rmSync(npmFixture, { recursive: true, force: true }); }

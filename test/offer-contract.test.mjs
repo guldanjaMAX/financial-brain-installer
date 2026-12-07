@@ -225,8 +225,8 @@ test('restoring bank explanation appending fails the same real CLI and MCP contr
     'console.log(finalAnswerText(lines.join("\\n"), nextAction));',
     'console.log(finalAnswerText(lines.join("\\n"), nextAction)); console.log(moneyExplanation(body));', 'cmdAsk');
   const mcp = await restoringMutant(new URL('../worker/src/lib/mcp-endpoint.js', import.meta.url),
-    'return text(finalAnswerText(lines.join("\\n"), selectedOffer));',
-    'return text(finalAnswerText(lines.join("\\n"), selectedOffer) + "\\n" + moneyExplanation(thought));', 'handleMcp');
+    'const rendered = lines.join(\'\\n\');',
+    'const rendered = lines.join(\'\\n\') + "\\n" + moneyExplanation(thought);', 'handleMcp');
   const clean = { answer: `The notebook cover is blue.\n${DEFAULT_OFFER}`, results: [{}], gaps: [], citations: [] };
   for (const handlers of [{ cli }, { mcp }]) {
     for (const output of await surfaces(t, clean, handlers)) contract(output, clean, DEFAULT_OFFER);

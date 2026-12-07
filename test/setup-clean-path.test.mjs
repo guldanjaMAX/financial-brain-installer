@@ -1,3 +1,4 @@
+import "./helpers/credential-helper-guard.cjs";
 import assert from "node:assert/strict";
 import { validateBankProviderManifest } from "../operations/bank-provider-command.mjs";
 const manifestSchema = JSON.parse(readFileSync(new URL("../manifest.schema.json", import.meta.url), "utf8"));
@@ -32,6 +33,27 @@ import {
 } from "../operations/installed-manifest.mjs";
 
 const oneAccount = { id: "a".repeat(32), name: "Owner account" };
+
+// Exercise the real automatic-connect branch and its existing-client decision,
+// while keeping all Google storage and connection effects inside the fixture.
+const googleReads = [];
+const googleEffects = [];
+function isolatedGoogleConnection(scenario) {
+  const unexpected = (effect) => () => {
+    googleEffects.push(effect);
+    throw new Error("setup fixture must only inspect its injected Google record");
+  };
+  return {
+    env: {},
+    loadGoogleTokens: () => {
+      googleReads.push(scenario);
+      return { google: { client_id: "fixture.apps.googleusercontent.com" } };
+    },
+    saveGoogleTokens: unexpected("save"),
+    authorizeGoogle: unexpected("authorize"),
+    fetchConnectedAccountEmail: unexpected("identify"),
+  };
+}
 
 assert.deepEqual(
   await chooseSetupAccount(async () => { throw new Error("one account needs no prompt"); }, {
@@ -100,6 +122,7 @@ try {
     return fallback || "";
   };
   await cmdSetup(target, {
+    googleConnectOptions: isolatedGoogleConnection("fresh"),
     flags: { name: "Clean Brain", slug: "clean-brain" },
     setupWorkerScriptExists: async () => false,
     ask: prompt,
@@ -181,6 +204,7 @@ try {
   const resumedEvents = [];
   let resumedPinnedPath = null;
   await cmdSetup(target, {
+    googleConnectOptions: isolatedGoogleConnection("resumed"),
     ask: prompt,
     doctorRunAll: async () => [],
     setupWorkerScriptExists: async (path) => {
@@ -255,6 +279,7 @@ try {
   const runningVersion = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
   const liveEvents = [];
   const liveOptions = {
+    googleConnectOptions: isolatedGoogleConnection("live"),
     ask: prompt,
     doctorRunAll: async () => [],
     setupWorkerScriptExists: async () => true,
@@ -326,6 +351,7 @@ try {
   // so its D1 cursor can resume before setup is allowed to turn green.
   const convergenceEvents = [];
   const convergenceOptions = {
+    googleConnectOptions: isolatedGoogleConnection("bootstrap-resumed"),
     ask: prompt,
     doctorRunAll: async () => [],
     setupWorkerScriptExists: async () => true,
@@ -528,6 +554,7 @@ try {
 
   partialEvents.length = 0;
   await cmdSetup(partialManifest, {
+    googleConnectOptions: isolatedGoogleConnection("partial-migration-resumed"),
     ask: prompt,
     doctorRunAll: async () => [],
     setupWorkerScriptExists: async () => true,
@@ -608,6 +635,7 @@ try {
     const stages = [], lines = [];
     let reads = 0, probes = 0;
     await cmdSetup(path, {
+      googleConnectOptions: isolatedGoogleConnection(`domain-${arm}`),
       flags: {}, ask: prompt, doctorRunAll: async () => [],
       configureStandardAdminKeyStorage: () => ({ changed: false }),
       prepareSetupAdminKey: async () => ({ source: "durable", value: key, plan: { backend: "file" } }),
@@ -644,7 +672,12 @@ try {
       assert.deepEqual(stages, ["deploy", "address", "keys", "health"]);
     }
   }
-  console.log("clean setup path: all focused tests passed");
+  assert.deepEqual(googleReads, [
+    "fresh", "resumed", "live", "bootstrap-resumed", "partial-migration-resumed",
+    "domain-missing", "domain-existing", "domain-custom", "domain-denied",
+  ], "all nine successful setups must reach the automatic Google storage decision exactly once");
+  assert.deepEqual(googleEffects, [], "an existing injected Google client needs no OAuth, account lookup or storage write");
+  console.log("clean setup path: all focused tests passed; 9 injected Google storage decisions");
 } finally {
   rmSync(sandbox, { recursive: true, force: true });
 }

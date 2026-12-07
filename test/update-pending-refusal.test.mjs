@@ -1,4 +1,4 @@
-import { isolateUpdateSchedulers, isolatedUpdateSchedulerOptions } from "./fixtures/isolated-update-schedulers.mjs";
+import { isolatedLifecycleOptions, isolateUpdateSchedulers, isolatedUpdateSchedulerOptions } from "./fixtures/isolated-update-schedulers.mjs";
 import { createUpgradeBookmarkWriter } from "./fixtures/upgrade-bookmark-writer.mjs";
 import { installLifecycleLockTripwire } from "./fixtures/lifecycle-lock-tripwire.mjs";
 import assert from "node:assert/strict";
@@ -34,15 +34,13 @@ import {
 
 const PENDING_MESSAGE = (pending) => renderCliCommands(
   `Your Brain is still indexing ${pending} recent items so they can be found by meaning. ` +
-    "Updating now would interrupt that, so nothing was changed. You can keep using your Brain. " +
-    "Run brain update again later.",
+    "Updating now would interrupt that, so nothing was changed. You can keep using your Brain.",
 );
 
 const UNREADABLE_MESSAGE = renderCliCommands(
   "The authenticated documents backlog read failed after 1 read, so this Brain's queued search updates could not " +
-    "be read. Updating now could pause it mid-queue. Nothing was changed. A large Brain's database can be briefly " +
-    "too busy to answer: wait a few minutes, then run `brain update` again. Never run `brain drain` in a loop to " +
-    "get past this.",
+    "be read. Updating now could pause it mid-queue. Nothing was changed. Your Brain may still be indexing. " +
+    "A readable queue is required to continue.",
 );
 
 const FORCE_WARNING = (pending) => renderCliCommands(
@@ -796,7 +794,7 @@ test("force with pending work proceeds after one risk warning", async () => {
     try {
       result = await dispatchUpdateCli([manifestPath, "--force"], {
         updateOptions: { ...updateHarness(manifestPath, async () => ({ pending: 3 }), events),
-          lifecycleLockOptions: { machineLockRoot: join(dirname(manifestPath), "lifecycle-locks") } },
+          lifecycleLockOptions: isolatedLifecycleOptions(dirname(manifestPath)) },
       });
     } finally {
       console.log = priorLog;
@@ -877,7 +875,7 @@ test("work enqueued after the initial gate refuses at the immediate pre-pause ga
     assert.ok(error, "the second queue decision must refuse");
     assert.equal(error.message, renderCliCommands(
       "This Brain gained 1 queued search update(s) before the paused deployment. " +
-        "The paused deployment was not started. Wait until `brain health` says query-ready, then run the update again.",
+        "The paused deployment was not started.",
     ));
     assert.deepEqual(events, [
       "initial backlog read",
@@ -1136,8 +1134,7 @@ const CPU_RESET_BODY = JSON.stringify({
 const UNREADABLE_AFTER = (reads) => renderCliCommands(
   `The authenticated documents backlog read failed after ${reads} read${reads === 1 ? "" : "s"}, ` +
     "so this Brain's queued search updates could not be read. Updating now could pause it mid-queue. " +
-    "Nothing was changed. A large Brain's database can be briefly too busy to answer: wait a few minutes, " +
-    "then run `brain update` again. Never run `brain drain` in a loop to get past this.",
+    "Nothing was changed. Your Brain may still be indexing. A readable queue is required to continue.",
 );
 
 // Replays one scripted response per request and records every request, sleep
@@ -1350,8 +1347,7 @@ function cappedInventory() {
 
 const CAPPED_PENDING_MESSAGE = renderCliCommands(
   "Your Brain is still indexing over 10,000 recent items so they can be found by meaning. " +
-    "Updating now would interrupt that, so nothing was changed. You can keep using your Brain. " +
-    "Run brain update again later.",
+    "Updating now would interrupt that, so nothing was changed. You can keep using your Brain.",
 );
 
 // A refusal before the paused deployment is still a pre-update refusal: it is
@@ -1362,17 +1358,19 @@ function prePauseRefusal(message) {
 
 // Drives the real cmdUpgrade through the immediate pre-pause gate with the
 // production reader and one scripted aggregate response.
-async function prePauseGate(manifestPath, inventory) {
+async function prePauseGate(manifestPath, inventory, { followup = [], updateWaitOptions } = {}) {
   const events = [];
   const bookmarkWriter = createUpgradeBookmarkWriter();
   const { log, options } = scriptedReader(manifestPath, [
     { status: 200, body: JSON.stringify(inventory) },
+    ...followup.map(body => ({ status: 200, body: JSON.stringify(body) })),
   ]);
   let error = null;
   try {
     await cmdUpdate(manifestPath, {
       discoverInstalledManifest: () => ({ path: manifestPath, source: "remembered" }),
       readUpdateBacklog: async () => ({ pending: 0 }),
+      updateWaitOptions,
       adoptCloudflareAuthProfile: async () => {},
       withCloudflareControl: async (action) => action(),
       cmdVerify: async () => {},
@@ -1408,6 +1406,21 @@ async function prePauseGate(manifestPath, inventory) {
   bookmarkWriter.assertCalled();
   return { error, events, log };
 }
+
+test("a small queue that appears before pause clears before deploy starts", async () => {
+  await withFixture(async ({ manifestPath }) => {
+    let elapsed = 0;
+    const lines = [];
+    const { error, events, log } = await prePauseGate(manifestPath, projectionInventory({ pending: 4 }), {
+      followup: [projectionInventory({ pending: 2 }), projectionInventory({ pending: 0 })],
+      updateWaitOptions: { now: () => elapsed, sleep: async (ms) => { elapsed += ms; }, log: line => lines.push(line) },
+    });
+    assert.equal(log.requests, 3);
+    assert.equal(elapsed, 120_000);
+    assert.equal(lines.length, 1);
+    assert.deepEqual(events, ["paused deployment"], error?.message);
+  });
+});
 
 test("a pre-summary Worker's exact empty backlog proceeds through both gates", async () => {
   await withFixture(async ({ manifestPath }) => {
@@ -1446,7 +1459,7 @@ test("a pre-summary Worker's exact queued backlog refuses at both gates", async 
     const prePause = await prePauseGate(manifestPath, legacy);
     assert.equal(prePause.error?.message, renderCliCommands(
       "This Brain gained 3 queued search update(s) before the paused deployment. " +
-        "The paused deployment was not started. Wait until `brain health` says query-ready, then run the update again.",
+        "The paused deployment was not started.",
     ));
     assert.deepEqual(prePause.events, []);
     assert.equal(readFileSync(manifestPath, "utf8"), original);
@@ -1491,7 +1504,7 @@ test("a capped backlog is never read as zero and refuses at both gates", async (
     const prePause = await prePauseGate(manifestPath, cappedInventory());
     assert.equal(prePause.error?.message, renderCliCommands(
       "This Brain gained over 10,000 queued search update(s) before the paused deployment. " +
-        "The paused deployment was not started. Wait until `brain health` says query-ready, then run the update again.",
+        "The paused deployment was not started.",
     ));
     assert.deepEqual(prePause.events, []);
     assert.equal(readFileSync(manifestPath, "utf8"), original);
@@ -1554,8 +1567,7 @@ test("partial or malformed bounded receipts refuse on one read at both gates", a
       assert.ok(prePause.error?.message?.startsWith(prePauseRefusal(renderCliCommands(
         "The immediate pre-pause documents backlog read failed after 1 read, " +
           "so this Brain's queued search updates could not be read. The paused deployment was not started. " +
-          "A large Brain's database can be briefly too busy to answer: wait a few minutes, then run " +
-          "`brain update` again. Never run `brain drain` in a loop to get past this.",
+          "A readable queue is required to continue.",
       ))), `${name}: ${prePause.error?.message}`);
       assert.deepEqual(prePause.events, [], `${name} must not start the paused deployment`);
     }
@@ -1799,7 +1811,7 @@ test("the exact v0.4.6 envelope with queued work refuses at both gates", async (
     assert.equal(late.prePause.healthReads, 1);
     assert.equal(late.error?.message, renderCliCommands(
       "This Brain gained 7 queued search update(s) before the paused deployment. " +
-        "The paused deployment was not started. Wait until `brain health` says query-ready, then run the update again.",
+        "The paused deployment was not started.",
     ));
     assert.equal(late.events.includes("paused deployment"), false);
     assert.equal(readFileSync(manifestPath, "utf8"), original);
@@ -1899,7 +1911,7 @@ test("the exact v0.4.6 not-ready envelope with queued work still refuses at both
     });
     assert.equal(late.error?.message, renderCliCommands(
       "This Brain gained 2 queued search update(s) before the paused deployment. " +
-        "The paused deployment was not started. Wait until `brain health` says query-ready, then run the update again.",
+        "The paused deployment was not started.",
     ));
     assert.equal(late.prePause.requests, 1);
     assert.equal(late.events.includes("paused deployment"), false);
@@ -1962,9 +1974,8 @@ function assertNoRetiredRuntimeRemedy(message) {
 
 const DRAIN_MODE_UNKNOWN_MESSAGE = (pending, consequence) => renderCliCommands(
   `This Brain has ${pending} queued search update(s), and its public health check could not be read to tell ` +
-    `whether its Worker is paused for an update that did not finish. ${consequence} Run \`brain health\`. If it ` +
-    "says query-ready later, run the update again. If it reports the Worker paused for an upgrade, keep that " +
-    "output for support; do not run `brain rollback` or clear VECTOR_DRAIN_MODE by hand.",
+    `whether its Worker is paused for an update that did not finish. ${consequence} Run \`brain health\`. ` +
+    "Keep that output for support; do not run `brain rollback` or clear VECTOR_DRAIN_MODE by hand.",
 );
 
 test("a paused v0.4.6 Worker with queued work refuses to supervised recovery, never wait, rollback or old deploy", async () => {
@@ -2010,7 +2021,7 @@ test("a paused v0.4.6 Worker with an empty queue proceeds through both gates as 
   });
 });
 
-test("an active v0.4.6 Worker with queued work keeps the wait-until-query-ready advice", async () => {
+test("an active v0.4.6 Worker with queued work remains eligible for the indexing wait", async () => {
   await withManifest((manifest) => { manifest.brain.version = "0.4.6"; }, async ({ manifestPath }) => {
     const queued = JSON.parse(V046_PAUSED_QUEUED_ENVELOPE.replace(
       /"action":"This brain is paused[^"]*the remedy is: /u, '"action":"',
@@ -2304,7 +2315,7 @@ test("force says the truth: the pre-pause gate still refuses queued work and say
     assert.equal(run.output.filter((line) => line.includes(FORCE_WARNING(3))).length, 1, run.output.join("\n"));
     assert.equal(run.error?.message, renderCliCommands(
       "This Brain still has 3 queued search update(s) before the paused deployment. " +
-        "The paused deployment was not started. Wait until `brain health` says query-ready, then run the update again.",
+        "The paused deployment was not started.",
     ));
     assert.equal(run.events.includes("paused deployment"), false);
     assert.equal(readFileSync(manifestPath, "utf8"), original);

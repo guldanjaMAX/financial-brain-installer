@@ -8,7 +8,20 @@ import { registerHooks, syncBuiltinESMExports } from "node:module";
 // credential or scheduler path. Only another Node process is permitted here.
 const lifecycle = new URL("../../operations/brain-lifecycle-lock.mjs", import.meta.url).href;
 const lockRoot = new URL("../../operations/brain-lock-root.mjs", import.meta.url).href;
+const cloudAvailability = new URL("../../ingest/cloud-availability.mjs", import.meta.url).href;
 registerHooks({
+  load(url, context, nextLoad) {
+    if (url !== cloudAvailability) return nextLoad(url, context);
+    // Synthetic source files are resident. Supply metadata without granting
+    // this CLI race probe permission to execute any native host helper.
+    const original = `${cloudAvailability}?folder-fixture-metadata`;
+    return { format: "module", shortCircuit: true,
+      source: `export * from ${JSON.stringify(original)};
+        import { createCloudAvailabilityReader as reader } from ${JSON.stringify(original)};
+        export const createCloudAvailabilityReader = (options = {}) => reader({
+          readMetadata: () => ({ attributes: 0, flags: 0 }), ...options,
+        });` };
+  },
   resolve(specifier, context, nextResolve) {
     if ([lifecycle, lockRoot].includes(context.parentURL) && specifier === "./current-user-file.mjs") {
       return { url: new URL("./lifecycle-lock-acl.mjs", import.meta.url).href, shortCircuit: true };
@@ -27,7 +40,7 @@ if (process.env.FOLDER_INTERLEAVE_DONE !== "1" && process.env.FOLDER_CASE_ROOT) 
   const root = process.env.FOLDER_CASE_ROOT;
   const record = (value) => fs.appendFileSync(join(root, "ingest-boundary.txt"), `${value}\n`);
   const originalMkdir = fs.mkdirSync;
-  const originalReadDir = fs.readdirSync;
+  const originalOpenDir = fs.opendirSync;
   let reached = false;
   fs.mkdirSync = function (path, ...args) {
     if (!reached && /^source-ingest-[a-f0-9]{32}\.lock$/u.test(basename(String(path)))) {
@@ -50,9 +63,9 @@ if (process.env.FOLDER_INTERLEAVE_DONE !== "1" && process.env.FOLDER_CASE_ROOT) 
     }
     return originalMkdir.call(this, path, ...args);
   };
-  fs.readdirSync = function (path, ...args) {
+  fs.opendirSync = function (path, ...args) {
     if (String(path) === join(root, "first")) record("feed-walk");
-    return originalReadDir.call(this, path, ...args);
+    return originalOpenDir.call(this, path, ...args);
   };
 }
 syncBuiltinESMExports();

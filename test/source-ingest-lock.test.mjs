@@ -844,7 +844,7 @@ const fixture = () => {
     (brainSource.match(/const recordSourceReceipt = \(receipt\) => \{/g) || []).length >= 3 &&
     /ingestEnvelopes\(\{[\s\S]*assertOwned: assertLockOwned/.test(brainSource));
   check("a lock-lost failure cannot overwrite a successor's source receipt",
-    /runOpened && !runClosed && error\?\.code !== "source_ingest_lock_lost"\) \{\s+assertLockOwned\?\.\(\);\s+try \{/.test(brainSource));
+    /runOpeningAttempted && !runClosed && error\?\.code !== "source_ingest_lock_lost"\) \{\s+assertLockOwned\?\.\(\);\s+try \{/.test(brainSource));
   check("brain load delegates source leases to each writer instead of nesting an outer lease",
     !/runMutatingSourceIngest|withSourceIngestLock/.test(loadCommand));
 }

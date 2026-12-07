@@ -39,7 +39,10 @@ test('N1 scheduled-day controls leave the observation date unchanged',async()=>{
     assert.ok(out.worker_think.answer.includes(day),'scheduled fact remains in the quotation');
     assert.ok(out.worker_think.results[0].ts.startsWith(day),'event-day retrieval contract stays intact');
     assert.equal(out.worker_think.citations[0].record_observation.ts,'2026-11-13T12:00:00.000Z');
-    assert.match(out.remote_ask.text,/As of 2026-11-13,/);
+    // Remote ask now opens with the finalized reading, which carries both dates and the citation.
+    assert.ok(out.remote_ask.text.startsWith(out.worker_think.answer));
+    assert.match(out.remote_ask.text,/^Likely relevant: As of 2026-11-13, the record "Crew winterization meeting[^\n]*" \[1\]\./);
+    assert.ok(out.remote_ask.text.includes(day), 'the remote reading keeps the scheduled day beside the observation date');
   }
   assert.equal(first.worker_think.confidence.percent,moved.worker_think.confidence.percent);
 });

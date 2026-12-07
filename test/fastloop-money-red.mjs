@@ -69,6 +69,9 @@ test('GREEN typed debt separates whole payment', async t => {
 test('RED provider replay preserves prior reviewed debt classification', async t => {
   const f = seed(t);
   // Establish the same provider identity before review, as a real feed does.
+  f.raw(`INSERT INTO bank_feed_items (item_ref,access_ciphertext,access_iv,environment,connected_at)
+    VALUES ('synthetic',?,?,'production',?)`, Buffer.from('synthetic storage bytes').toString('base64'),
+  Buffer.from('synthetic iv').toString('base64'), now);
   f.raw("UPDATE fin_accounts SET source_feed='bank-feed:synthetic' WHERE account_slug='debt'");
   const options = { selector: 'debt', kind: 'loan', now };
   const review = await maintainAccountKind(f.env, options);

@@ -1,3 +1,4 @@
+import { CURRENT_VERSION } from './helpers/package-version.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtempSync,writeFileSync,rmSync,readFileSync} from 'node:fs';
@@ -6,7 +7,7 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {buildHelpEvidence,validHelpEvidence,collectLocalHelpEvidence,recordHelpRunEvidence,readHelpRunEvidence,recordDriveHelpDryRun,readDriveHelpDryRun} from '../help-evidence.mjs';
 import {recordHelpCheckup,runSupportSend} from '../support-send.mjs';
-import {cmdDoctor,cmdUpdate,askForTesting,openPromptsForTesting,closePromptsForTesting,readOwnerCheckupEvidence} from '../brain.mjs';
+import {cmdDoctor,cmdSetup,cmdUpdate,askForTesting,openPromptsForTesting,closePromptsForTesting,readOwnerCheckupEvidence} from '../brain.mjs';
 import {cases,NOW} from './fixtures/help-complete-cases.mjs';
 import {readAnswerSelfcheck} from '../operations/answer-selfcheck.mjs';
 import {readImessageCaptureProof,writeImessageCaptureProof} from '../operations/imessage-capture-proof.mjs';
@@ -21,21 +22,21 @@ function scratch(t){const p=mkdtempSync(join(tmpdir(),'help-evidence-'));t.after
 test('real preparation retains every canonical source receipt and custom-source cause without arbitrary codes',async t=>{
  const codes=[...new Set([...SOURCE_RECEIPT_ISSUE_CODES,DRIVE_CHECKPOINT_PENDING,'IMESSAGE_OPEN_CONVERSATIONS','NO_VERIFIED_WORK',...Object.keys(CUSTOM_API_CONFIG_REASONS),
   'DUPLICATE_ROW_KEY','INVALID_RESPONSE','INVALID_ROW_KEY','PERSISTENCE_VERIFY_FAILED','REDIRECT_REFUSED','RESPONSE_TOO_LARGE','RUN_BUSY','SECRET_IN_RESPONSE'])];
- assert.equal(codes.length,45,'the public source-code decision pool is nonempty and complete');
+ assert.equal(codes.length,46,'the public source-code decision pool is nonempty and complete');
  const temp=scratch(t);const sources=codes.map(reason_code=>({kind:'custom_api',state:'broken',reason_code}));
  sources.push({kind:'custom_api',state:'broken',reason_code:'private source body owner@private.invalid'});
- assert.ok(recordHelpCheckup({productVersion:'0.4.39',completed:true,sources},{temp,now:()=>NOW}),'receipt decision reached');
+ assert.ok(recordHelpCheckup({productVersion:CURRENT_VERSION,completed:true,sources},{temp,now:()=>NOW}),'receipt decision reached');
  let reads=0;
- const r=await runSupportSend({prepare:true,reply_to:'owner@example.invalid'},{temp,now:()=>NOW,productVersion:'0.4.39',platform:'darwin',write:()=>{},readJournal:()=>{reads++;return '';},fetch:()=>assert.fail('unexpected transport')});
+ const r=await runSupportSend({prepare:true,reply_to:'owner@example.invalid'},{temp,now:()=>NOW,productVersion:CURRENT_VERSION,platform:'darwin',write:()=>{},readJournal:()=>{reads++;return '';},fetch:()=>assert.fail('unexpected transport')});
  assert.equal(r.status,'prepared');assert.equal(reads,1,'journal collection reached');
  for(const [i,code]of codes.entries())assert.ok(r.review.includes(`Source ${i+1} custom_api: broken (${code});`),`missing canonical cause ${code}`);
- assert.ok(r.review.includes('Source 46 custom_api: broken (unknown);'));
+ assert.ok(r.review.includes('Source 47 custom_api: broken (unknown);'));
  assert.doesNotMatch(r.review,/private source body|owner@private\.invalid/);
  assert.equal(validHelpEvidence(r.payload.diagnostics),true);assert.ok(Buffer.byteLength(r.review)<24000);
 });
 test('all collector failures keep a readable reviewed body and safe exact failure codes',async t=>{
  const temp=scratch(t);let reached=0;
- const r=await runSupportSend({prepare:true,reply_to:'owner@example.invalid'},{temp,now:()=>NOW,productVersion:'0.4.39',platform:'win32',write:()=>{},readJournal:()=>{reached++;throw Object.assign(new Error('private body'),{code:'EACCES'});},readCheckup:()=>{reached++;throw Object.assign(new Error('private body'),{code:'INVALID_DATA'});}});
+ const r=await runSupportSend({prepare:true,reply_to:'owner@example.invalid'},{temp,now:()=>NOW,productVersion:CURRENT_VERSION,platform:'win32',write:()=>{},readJournal:()=>{reached++;throw Object.assign(new Error('private body'),{code:'EACCES'});},readCheckup:()=>{reached++;throw Object.assign(new Error('private body'),{code:'INVALID_DATA'});}});
  assert.equal(reached,2);assert.equal(r.status,'prepared');assert.match(r.review,/Collection checks: failed \(INVALID_DATA\)/);assert.match(r.review,/Collection journal: failed \(EACCES\)/);assert.doesNotMatch(r.review,/private body/);
 });
 test('latest forty journal events and thirty log lines retain times and codes without raw text',()=>{
@@ -56,7 +57,7 @@ test('closed projection rejects unknown content in every diagnostic field and va
 test('local Drive checkpoint counts decisions and exact checkpoint intersections without exposing identifiers',t=>{
  const temp=scratch(t),path=join(temp,'brain.manifest.json');writeFileSync(path,'{}');let reads=0;
  const state={drive_pending_removals:{'drive:a':{reason:'trashed'},'drive:b':{reason:'removed_or_access_lost'},'drive:c':{reason:'folder_changed'}},done:{'drive:a':'private hash'},help_full_walk_dry_run:{scanned:121,prepared:23,skipped:52,would_remove:52,unsupported_candidates:52}};
- const c=collectLocalHelpEvidence({manifestPath:path,manifest:{brain:{domain:'owner.invalid'}},checkup:{productVersion:'0.4.39',checks:[],sources:[{name:'drive',kind:'drive',state:'stale',documents:11}]},daily:{enabled:true,runnable:true,sourceNames:['drive']},now:NOW,readJson:p=>{reads++;assert.equal(p,join(temp,'.brain-ingest-drive.json'));return state;}});
+ const c=collectLocalHelpEvidence({manifestPath:path,manifest:{brain:{domain:'owner.invalid'}},checkup:{productVersion:CURRENT_VERSION,checks:[],sources:[{name:'drive',kind:'drive',state:'stale',documents:11}]},daily:{enabled:true,runnable:true,sourceNames:['drive']},now:NOW,readJson:p=>{reads++;assert.equal(p,join(temp,'.brain-ingest-drive.json'));return state;}});
  assert.equal(reads,1);const s=buildHelpEvidence(c,NOW);assert.match(s,/pending decisions: 3/);assert.match(s,/matching held documents: 1; comparison: checkpoint/);assert.doesNotMatch(s,/drive:a|private hash/);
 });
 test('doctor persists real per-question observations and local identity to the prepared note',async t=>{
@@ -64,18 +65,18 @@ test('doctor persists real per-question observations and local identity to the p
  writeFileSync(path,JSON.stringify({brain:{domain:'owner.invalid',worker_name:'fixture'},infrastructure:{cloudflare:{account_id:'0'.repeat(32),d1_database_id:'1'.repeat(32),vectorize_index:'fixture'}},retrieval:{answer_model:'claude-opus-5-5'}}));
  let answers=0;const check=name=>({name,status:'ok'});
  await cmdDoctor(path,{helpCheckupOptions:{temp,now:()=>NOW},doctorRunAll:async()=>[check('Node')],withAvailableCloudflareToken:run=>run(),buildUpgradePauseCheck:()=>check('upgrade state'),buildAnthropicWorkerSecretCheck:()=>check('Anthropic Worker key'),buildChecksumDriftCheck:()=>check('migration checksums'),checkBankFeedRedirect:()=>check('Bank feed'),checkPrioritySlice:()=>check('priority slice'),reportChecklist:()=>{},readOwnerDaily:async()=>({enabled:false}),readOwnerFreshness:async()=>[],answerSelfcheckOptions:{resolveKey:()=> 'synthetic',request:async()=>{answers++;return Response.json({money:Array.from({length:10},(_,i)=>({question:i+1,pass:i!==3,difference:i===3?'unknown':'none',confidence:'High',coverage:i===3?'incomplete':'verified'})),document:true});}}});
- assert.equal(answers,1);const r=await runSupportSend({prepare:true,reply_to:'owner@example.invalid'},{temp,now:()=>NOW,productVersion:'0.4.39',platform:'darwin',write:()=>{},readJournal:()=>''});
+ assert.equal(answers,1);const r=await runSupportSend({prepare:true,reply_to:'owner@example.invalid'},{temp,now:()=>NOW,productVersion:CURRENT_VERSION,platform:'darwin',write:()=>{},readJournal:()=>''});
  assert.equal(r.status,'prepared');assert.match(r.review,/Brain address: owner.invalid/);assert.match(r.review,/Question 4: not-checked \(COVERAGE_INCOMPLETE\)/);assert.match(r.review,/key present: yes/);
 });
 test('very wide inventories stay below the envelope limit and report omission counts',async t=>{
  const c=cases()['case-a'];c.sources=Array.from({length:500},()=>c.sources[0]);c.diagnostics.bank=Array.from({length:500},()=>({state:'connected'}));
  const temp=scratch(t);recordHelpCheckup(c,{temp,now:()=>NOW});
- const r=await runSupportSend({prepare:true,reply_to:'owner@example.invalid'},{temp,now:()=>NOW,productVersion:'0.4.39',platform:'darwin',write:()=>{},readJournal:()=>''});
+ const r=await runSupportSend({prepare:true,reply_to:'owner@example.invalid'},{temp,now:()=>NOW,productVersion:CURRENT_VERSION,platform:'darwin',write:()=>{},readJournal:()=>''});
  assert.equal(r.status,'prepared');assert.match(r.review,/sources observed: 500/);assert.match(r.review,/Omitted source detail rows: [1-9]\d*/);assert.ok(Buffer.byteLength(r.review)<24000);assert.ok(Buffer.byteLength(JSON.stringify(r.payload))<24000);
 });
 test('approval freezes diagnostic bytes and never recollects after approval',async t=>{
  const temp=scratch(t);recordHelpCheckup(cases()['case-b'],{temp,now:()=>NOW});
- const deps={temp,now:()=>NOW,productVersion:'0.4.39',platform:'darwin',write:()=>{},readJournal:()=>''};
+ const deps={temp,now:()=>NOW,productVersion:CURRENT_VERSION,platform:'darwin',write:()=>{},readJournal:()=>''};
  const p=await runSupportSend({prepare:true,reply_to:'owner@example.invalid'},deps);assert.equal(p.status,'prepared');let sent=0;
  deps.readJournal=()=>assert.fail('approval reread journal');deps.readCheckup=()=>assert.fail('approval recollected check');deps.fetch=async(_,init)=>{sent++;assert.equal(init.body,JSON.stringify(p.payload));return Response.json({ok:true,reference_id:p.payload.reference_id});};
  assert.equal((await runSupportSend({approvedPreview:p.path,expectSha:p.sha256},deps)).status,'sent');assert.equal(sent,1);
@@ -95,6 +96,21 @@ test('real update prompt and stopped lock path record metadata without recording
  await assert.rejects(cmdUpdate(manifest,{helpRunOptions:{home,now:()=>NOW},discoverInstalledManifest:()=>({path:manifest}),withBrainLifecycleLockWait:async()=>{reached++;await askForTesting('Continue update for private subject?');throw Object.assign(new Error('synthetic stopped lock'),{code:'COMMAND_FAILED'});}}),/synthetic stopped lock/);
  assert.equal(reached,1,'real update lock boundary reached');const latest=readHelpRunEvidence({home,brainHost:'owner.invalid'});
  assert.match(latest.diagnostics,/result: failed/);assert.match(latest.diagnostics,/prompt count: 1/);assert.match(latest.diagnostics,/Update question 1: CONFIRM_UPDATE/);assert.doesNotMatch(latest.diagnostics,/private subject|private owner reply/);
+ assert.match(latest.diagnostics,/Reason Update: COMMAND_FAILED \| stage discovery \| result failed/);
+});
+test('a setup engine stop saves its stage only for the matching manifest',async t=>{
+ const home=scratch(t),manifestPath=join(home,'brain.manifest.json');let reached=0;
+ const manifest={client:{slug:'fixture'},infrastructure:{cloudflare:{account_id:'1'.repeat(32)}}};
+ writeFileSync(manifestPath,JSON.stringify(manifest));
+ await assert.rejects(cmdSetup(manifestPath,{flags:{},helpRunOptions:{home,now:()=>NOW},doctorRunAll:async()=>{
+   reached++;throw Object.assign(new Error('private setup output'),{code:'COMMAND_FAILED'});
+ }}),/private setup output/);
+ assert.equal(reached,1);
+ const collect=value=>collectLocalHelpEvidence({manifestPath,manifest:value,home,now:NOW,checkup:{productVersion:'0.4.40'}});
+ const diagnostic=buildHelpEvidence(collect(manifest),NOW);
+ assert.match(diagnostic,/Reason Setup: COMMAND_FAILED \| stage preflight \| result failed/);
+ assert.doesNotMatch(diagnostic,/private setup output|1111111111111111/);
+ assert.doesNotMatch(buildHelpEvidence(collect({...manifest,client:{slug:'other'}}),NOW),/Reason Setup:/);
 });
 test('Drive preview metadata persists separately from the resumable source checkpoint',t=>{
  const home=scratch(t),manifest=join(home,'brain.manifest.json');writeFileSync(manifest,'{}');
@@ -105,12 +121,12 @@ test('Drive preview metadata persists separately from the resumable source check
 test('final size fence includes full journal, run tail, wide lists and a multibyte owner note',async t=>{
  const temp=scratch(t),c=cases()['case-a'];c.sources=Array.from({length:500},()=>c.sources[0]);c.diagnostics.run.lines=Array(40).fill('WINDOWS_REQUIRED');recordHelpCheckup(c,{temp,now:()=>NOW});
  const journal=Array.from({length:100},()=>JSON.stringify({timestamp:'2026-11-30T17:59:00Z',command:'update',error_code:'UPDATE_SELFCHECK_NOT_CHECKED'})).join('\n');
- const r=await runSupportSend({prepare:true,reply_to:'owner@example.invalid',note:'💡 '.repeat(333)+'.'},{temp,now:()=>NOW,productVersion:'0.4.39',platform:'darwin',write:()=>{},readJournal:()=>journal});
+ const r=await runSupportSend({prepare:true,reply_to:'owner@example.invalid',note:'💡 '.repeat(333)+'.'},{temp,now:()=>NOW,productVersion:CURRENT_VERSION,platform:'darwin',write:()=>{},readJournal:()=>journal});
  assert.equal(r.status,'prepared');assert.ok(Buffer.byteLength(r.review)<24000);assert.ok(Buffer.byteLength(JSON.stringify(r.payload))<24000);assert.match(r.review,/Omitted source detail rows:/);
 });
 test('explicit interrupted diagnosis cannot reuse a completed cached diagnostic inventory',async t=>{
  const temp=scratch(t);recordHelpCheckup(cases()['case-a'],{temp,now:()=>NOW});
- const r=await runSupportSend({prepare:true,diagnosisFailed:true,reply_to:'owner@example.invalid'},{temp,now:()=>NOW,productVersion:'0.4.39',platform:'darwin',write:()=>{},readJournal:()=>''});
+ const r=await runSupportSend({prepare:true,diagnosisFailed:true,reply_to:'owner@example.invalid'},{temp,now:()=>NOW,productVersion:CURRENT_VERSION,platform:'darwin',write:()=>{},readJournal:()=>''});
  assert.equal(r.status,'prepared');assert.match(r.payload.summary,/The check did not finish/);assert.match(r.payload.diagnostics,/Checkup completion: interrupted/);assert.doesNotMatch(r.payload.diagnostics,/Source 1 gmail: stale/);
 });
 test('a legacy partial receipt preserves eight observed questions while the whole check remains incomplete',async()=>{
@@ -120,6 +136,20 @@ test('a legacy partial receipt preserves eight observed questions while the whol
 test('the real doctor evidence reader retains readiness separately from source status',async()=>{
  const calls=[];const r=await readOwnerCheckupEvidence('synthetic','https://owner.invalid',{resolveKey:()=> 'synthetic',request:async url=>{calls.push(url);return Response.json(url.endsWith('/freshness')?{sources:[{name:'drive',kind:'drive',state:'stale'}],help_diagnostics:{schema:72,bank_connections:[]}}:{vector_readiness:{ready:true,actual_vectors:6735,expected_vectors:6735,expected_vectors_exact:true,pending:0,pending_is_capped:false}});}});
  assert.equal(calls.length,2,'both independent diagnostic reads reached');assert.equal(r.sources.length,1);assert.equal(r.diagnostics.ready,6735);assert.equal(r.diagnostics.pending,0);
+});
+test('the Help note retains only per-account month counts from the freshness receipt', async () => {
+ const evidence = await readOwnerCheckupEvidence('synthetic', 'https://owner.invalid', {
+  resolveKey: () => 'synthetic', request: async url => Response.json(url.endsWith('/freshness') ? {
+   sources: [], help_diagnostics: { bank_year_coverage: { elapsed_months: 11, months_with_rows: [0, 9, 11],
+    account_label: 'Private checking', amount_minor: 123456 } },
+  } : { vector_readiness: { ready: true } }),
+ });
+ const note = buildHelpEvidence(evidence, NOW);
+ assert.match(note, /^Bank months with posted rows per account this year, out of 11 elapsed: 0, 9, 11$/m);
+ assert.doesNotMatch(note, /Private checking|123456/);
+ assert.equal(validHelpEvidence(note), true);
+ assert.equal(validHelpEvidence(note.replace('0, 9, 11', '0, 9, 12')), false);
+ assert.equal(validHelpEvidence(note.replace('0, 9, 11', 'Private checking')), false);
 });
 test('case B checklist survives the real doctor, local checkpoint and persisted run collection path',async t=>{
  const temp=scratch(t),manifestPath=join(temp,'brain.manifest.json'),b=cases()['case-b'];
@@ -134,7 +164,7 @@ test('case B checklist survives the real doctor, local checkpoint and persisted 
  const check=name=>({name,status:'ok'});
  await cmdDoctor(manifestPath,{helpCheckupOptions:{temp,now:()=>NOW},helpEvidenceOptions:{home:temp,installedCopies:b.diagnostics.copies},doctorRunAll:async()=>[check('Node')],withAvailableCloudflareToken:run=>run(),buildUpgradePauseCheck:()=>check('upgrade state'),buildAnthropicWorkerSecretCheck:()=>check('Anthropic Worker key'),buildChecksumDriftCheck:()=>check('migration checksums'),checkBankFeedRedirect:()=>check('Bank feed'),checkPrioritySlice:()=>check('priority slice'),readOwnerDaily:async()=>({present:true,enabled:true,runnable:true,sourceNames:sources.map(s=>s.name)}),readOwnerCheckupEvidence:async()=>{sourceReads++;return {sources,bankConnection:'connected',diagnostics:{schema:72,worker_version:'0.4.36',ready:6735,pending:0,unregistered:1,bank:[{state:'connected'}]}};},answerSelfcheckOptions:{resolveKey:()=> 'synthetic',request:async()=>{answerReads++;return Response.json({money:b.diagnostics.answers.questions.map(q=>({question:q.question,pass:q.status==='pass',difference:q.difference,confidence:'Low',coverage:q.coverage})),document:true});}},reportChecklist:()=>{}});
  assert.equal(sourceReads,1);assert.equal(answerReads,1);
- const r=await runSupportSend({prepare:true,reply_to:'owner@example.invalid'},{temp,now:()=>NOW,productVersion:'0.4.39',platform:'darwin',write:()=>{},readJournal:()=>''});assert.equal(r.status,'prepared');
+ const r=await runSupportSend({prepare:true,reply_to:'owner@example.invalid'},{temp,now:()=>NOW,productVersion:CURRENT_VERSION,platform:'darwin',write:()=>{},readJournal:()=>''});assert.equal(r.status,'prepared');
  const text=readFileSync(new URL('./fixtures/help-complete-checklist.md',import.meta.url),'utf8');const facts=JSON.parse(text.match(/<!-- acceptance-facts\n(.*)\nacceptance-facts -->/s)[1]);
  for(const fact of facts['case-b'])assert.ok(r.review.includes(fact),fact);
  assert.match(r.review,/Source 5 drive: [^\n]+unsupported: 4;/);
@@ -167,7 +197,7 @@ test('valid Worker addresses survive long public identifiers and ordinary words 
 });
 test('the installed CLI version cannot hide a different deployed Worker version',async()=>{
  const calls=[];const r=await readOwnerCheckupEvidence('synthetic','https://owner.invalid',{resolveKey:()=> 'synthetic',request:async url=>{calls.push(url);return Response.json(url.endsWith('/freshness')?{sources:[]}:{version:'0.4.29',vector_readiness:{ready:true,actual_vectors:12,pending:0,pending_is_capped:false}});}});
- assert.equal(calls.length,2);const text=buildHelpEvidence({productVersion:'0.4.39',diagnostics:r.diagnostics},NOW);assert.match(text,/Worker version: 0\.4\.29/);
+ assert.equal(calls.length,2);const text=buildHelpEvidence({productVersion:CURRENT_VERSION,diagnostics:r.diagnostics},NOW);assert.match(text,/Worker version: 0\.4\.29/);
 });
 test('known native daily next-run time reaches both daily and scheduled source rows',()=>{
  const c=collectLocalHelpEvidence({checkup:{sources:[{name:'mail',kind:'gmail',state:'ok'}]},daily:{enabled:true,runnable:true,sourceNames:['mail'],next_run_at:'2026-12-01T10:00:00Z'},now:NOW});
@@ -187,7 +217,7 @@ test('long approved codes retain every check and all forty journal and thirty la
  c.checks=Array.from({length:26},()=>({name:'Node',status:'fail',issue_code:longest}));c.diagnostics.run.lines=Array(30).fill(longest);
  const journal=Array.from({length:40},(_,i)=>JSON.stringify({timestamp:`2026-11-30T17:${String(i).padStart(2,'0')}:00Z`,command:'update',error_code:longest})).join('\n');
  const receipt=recordHelpCheckup(c,{temp,now:()=>NOW});assert.ok(receipt,'the receipt projection was reached');
- const r=await runSupportSend({prepare:true,reply_to:'owner@example.invalid'},{temp,now:()=>NOW,productVersion:'0.4.39',platform:'darwin',write:()=>{},readJournal:()=>journal});
+ const r=await runSupportSend({prepare:true,reply_to:'owner@example.invalid'},{temp,now:()=>NOW,productVersion:CURRENT_VERSION,platform:'darwin',write:()=>{},readJournal:()=>journal});
  assert.equal(r.status,'prepared');const lines=r.payload.diagnostics.split('\n');
  assert.equal(lines.filter(s=>s.startsWith('Check ')).length,26);assert.equal(lines.filter(s=>/^Journal \d/u.test(s)).length,40);assert.equal(lines.filter(s=>s.startsWith('Run line ')).length,30);
  assert.ok(lines.some(s=>s===`Run line 30: ${longest} (content redacted)`));assert.ok(Buffer.byteLength(r.review)<24000);
@@ -203,7 +233,7 @@ test('size summarization preserves the newest journal event and newest run line'
  c.diagnostics.bank=Array.from({length:500},()=>({state:'connected'}));c.diagnostics.run.lines=Array(30).fill(longest);
  c.diagnostics.answers.questions=Array.from({length:10},(_,i)=>({question:i+1,status:'not-checked',reason_code:longest,coverage:'incomplete',difference:'unknown'}));
  const journal=Array.from({length:40},()=>JSON.stringify({timestamp:'2026-11-30T17:59:00Z',command:'update',error_code:longest})).join('\n');
- recordHelpCheckup(c,{temp,now:()=>NOW});const r=await runSupportSend({prepare:true,reply_to:'owner@example.invalid',note:('語'.repeat(23)+' ').repeat(41)},{temp,now:()=>NOW,productVersion:'0.4.39',platform:'darwin',write:()=>{},readJournal:()=>journal});
+ recordHelpCheckup(c,{temp,now:()=>NOW});const r=await runSupportSend({prepare:true,reply_to:'owner@example.invalid',note:('語'.repeat(23)+' ').repeat(41)},{temp,now:()=>NOW,productVersion:CURRENT_VERSION,platform:'darwin',write:()=>{},readJournal:()=>journal});
  assert.equal(r.status,'prepared');assert.match(r.review,/sources observed: 500/);assert.match(r.review,/Omitted detail rows: [1-9]/,'the size decision was reached');
  assert.ok(r.payload.diagnostics.includes(`Run line 30: ${longest} (content redacted)`));assert.match(r.payload.diagnostics,/Journal 40:/);assert.ok(Buffer.byteLength(r.review)<24000);
 });
@@ -234,4 +264,17 @@ test('a verified legacy bridge remains on when the permanent daily job is off',(
 test('a completed capture proof is a last observed result rather than proof of a currently running helper',()=>{
  let reached=0;const c=collectLocalHelpEvidence({manifestPath:join(tmpdir(),'synthetic.manifest.json'),manifest:{corpora:{imessage:{enabled:true}}},checkup:{sources:[{name:'messages',kind:'imessage',state:'stale'}]},now:NOW,readJson:()=>{reached++;return {complete:true,last_captured_at:'2026-11-20T10:00:00Z'};}});
  assert.equal(reached,1);assert.equal(c.diagnostics.messages[0].helper,'completed');assert.match(buildHelpEvidence(c,NOW),/last helper proof: helper: completed/);
+});
+
+
+test('bank tie-out help retains only its closed reason code', () => {
+ const c=cases()['case-a'];
+ c.diagnostics.bank_tie_out_reason='tie_out_gap';
+ const evidence=buildHelpEvidence(c,NOW);
+ assert.match(evidence,/Bank balance check: tie_out_gap/);
+ assert.equal(validHelpEvidence(evidence),true);
+ c.diagnostics.bank_tie_out_reason='private synthetic account detail';
+ const unknown=buildHelpEvidence(c,NOW);
+ assert.doesNotMatch(unknown,/private synthetic account detail|Bank balance check:/);
+ assert.equal(validHelpEvidence(unknown),true);
 });

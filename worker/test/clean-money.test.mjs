@@ -320,12 +320,198 @@ test('R2 standalone liability repayment credits are payments, never earned incom
   }
 });
 
+test('MONEYDUP1 linking retains statement-only payments inside observed or certified feed ranges', async t => {
+  for (const certified of [false, true]) await t.test(String(certified), async t => {
+    const f = fixture(t);
+    f.account('statement', { mode: 'manual' }); f.account('bank-feed');
+    for (const [uid, day, cents, memo] of [
+      ['first', '2026-10-01', 1100, 'Supply purchase'],
+      ['unique', '2026-10-15', 2200, 'Repair purchase'],
+      ['last', '2026-10-31', 3300, 'Service purchase'],
+    ]) {
+      f.row('statement-' + uid, 'statement', cents, { day, direction: 'outflow', memo });
+      if (uid !== 'unique') f.row('feed-' + uid, 'bank-feed', cents, { day, direction: 'outflow', memo });
+    }
+    f.run("UPDATE fin_transactions SET provenance='feed',source_provider='plaid',source_feed='synthetic-feed' WHERE account_slug='bank-feed'");
+    f.run("UPDATE fin_transactions SET source_doc_uid='synthetic-statement' WHERE account_slug='statement'");
+    if (certified) f.coverage('bank-feed', '2026-10-01', '2026-10-31');
+    const unlinked = await f.route('SELECT * FROM txn ORDER BY id');
+    assert.equal(unlinked.length, 5, 'unlinked negative control reaches all five raw payments');
+    assert.equal(unlinked.reduce((sum, r) => sum + r.expense_minor, 0), 11000);
+    f.link('statement', 'bank-feed');
+    const rows = await f.route('SELECT * FROM txn ORDER BY id');
+    assert.ok(rows.some(r => r.identity_basis === 'owner_link'), 'approved identity decision reached');
+    assert.deepEqual(rows.map(r => r.txn_uid), ['feed-first', 'statement-unique', 'feed-last']);
+    assert.equal(rows.reduce((sum, r) => sum + r.expense_minor, 0), 6600);
+    const coverage = await f.query("SELECT * FROM coverage WHERE account_slug='statement'");
+    assert.equal(coverage[0].duplicate_rows_removed, 2, 'only proved mirrors removed');
+    const bounded = await queryMoney(f.env, { sql: 'SELECT SUM(expense_minor) total FROM txn',
+      from: '2026-10-15', through: '2026-10-15' });
+    assert.equal(bounded.rows[0].total, 2200, 'a window with no feed postings keeps the unique payment');
+  });
+});
+
+test('MONEYDUP1 linked mirrors require amount, direction, currency and nonempty posting identity', async t => {
+  for (const [label, statement, feed, removed] of [
+    ['description', { memo: '  Supply   purchase ' }, { memo: 'SUPPLY PURCHASE' }, 1],
+    ['counterparty', { memo: 'Statement debit', payee: 'Supply vendor' }, { memo: 'Feed debit', payee: ' supply VENDOR ' }, 1],
+    ['different-description', { memo: 'Repair purchase' }, { memo: 'Supply purchase' }, 0],
+    ['different-counterparty', { memo: 'Purchase', payee: 'Repair vendor' }, { memo: 'Purchase', payee: 'Supply vendor' }, 0],
+    ['missing-identity', {}, {}, 0],
+    ['blank-identity', { memo: '   ', payee: '\t' }, { memo: ' ', payee: '\n' }, 0],
+    ['different-amount', { memo: 'Supply purchase' }, { memo: 'Supply purchase', cents: 1001 }, 0],
+    ['opposite-direction', { memo: 'Supply purchase' }, { memo: 'Supply purchase', direction: 'inflow' }, 0],
+    ['different-currency', { memo: 'Supply purchase' }, { memo: 'Supply purchase', currency: 'EUR' }, 0],
+  ]) await t.test(label, async t => {
+    const f = fixture(t); f.account('statement', { mode: 'manual' }); f.account('bank-feed');
+    f.row('statement', 'statement', 1000, { direction: 'outflow', ...statement });
+    f.row('feed', 'bank-feed', feed.cents ?? 1000, { direction: 'outflow', ...feed });
+    f.link('statement', 'bank-feed');
+    const rows = await f.route('SELECT * FROM txn');
+    assert.ok(rows.some(r => r.identity_basis === 'owner_link'), 'linked candidate decision reached');
+    assert.equal(rows.length, 2 - removed);
+    assert.equal(rows.some(r => r.txn_uid === 'statement'), !removed);
+    const [coverage] = await f.query("SELECT * FROM coverage WHERE account_slug='statement'");
+    assert.equal(coverage.duplicate_rows_removed, removed);
+    f.coverage('statement', '2026-10-01', '2026-10-31');
+    f.coverage('bank-feed', '2026-10-01', '2026-10-31');
+    const accounts = await readEffectiveAccounts(f.env);
+    assert.equal(accounts.length, 1, 'owner reader reached the approved identity');
+    const ownerRows = await readEffectiveTransactions(f.env, accounts, { from: '2026-10-01', to: '2026-10-31' });
+    assert.deepEqual(ownerRows.map(r => r.id).sort(), rows.map(r => r.id).sort(), 'both readers require the same posting proof');
+  });
+});
+
+test('MONEYDUP1 linked posting identity allows at most three days of posting drift, including feed edges', async t => {
+  for (const day of ['2026-10-06', '2026-10-07', '2026-10-10', '2026-10-13', '2026-10-14'])
+    await t.test(day, async t => {
+      const f = fixture(t); f.account('statement', { mode: 'manual' }); f.account('bank-feed');
+      f.row('statement', 'statement', 1000, { day, direction: 'outflow', memo: 'Supply purchase' });
+      f.row('feed', 'bank-feed', 1000, { day: '2026-10-10', direction: 'outflow', memo: 'Supply purchase' });
+      f.link('statement', 'bank-feed');
+      const rows = await f.route('SELECT * FROM txn');
+      assert.ok(rows.some(r => r.identity_basis === 'owner_link'), 'posting candidate decision reached');
+      assert.equal(rows.length, ['2026-10-06', '2026-10-14'].includes(day) ? 2 : 1);
+      f.coverage('statement', '2026-10-01', '2026-10-31');
+      f.coverage('bank-feed', '2026-10-01', '2026-10-31');
+      const ownerRows = await readEffectiveTransactions(f.env, await readEffectiveAccounts(f.env),
+        { from: '2026-10-01', to: '2026-10-31' });
+      assert.deepEqual(ownerRows.map(r => r.id).sort(), rows.map(r => r.id).sort());
+    });
+});
+
+test('MONEYDUP1 one feed posting cannot erase repeated statement payments', async t => {
+  const f = fixture(t); f.account('statement', { mode: 'manual' }); f.account('bank-feed');
+  for (const uid of ['first', 'second']) f.row(uid, 'statement', 1000, { direction: 'outflow', memo: 'Supply purchase' });
+  f.row('feed', 'bank-feed', 1000, { direction: 'outflow', memo: 'Supply purchase' });
+  f.link('statement', 'bank-feed');
+  const rows = await f.route('SELECT * FROM txn');
+  assert.equal(rows.filter(r => r.identity_basis === 'owner_link').length, 3, 'ambiguous linked matches reached');
+  assert.equal(rows.reduce((sum, r) => sum + r.expense_minor, 0), 3000, 'ambiguous copies stay counted for review');
+});
+
+test('MONEYDUP1 dense repeated payments stay counted without materializing every pair', async t => {
+  const f = fixture(t); f.account('statement', { mode: 'manual' }); f.account('bank-feed');
+  f.db.exec('BEGIN');
+  for (let i = 0; i < 1500; i++) for (const slug of ['statement', 'bank-feed'])
+    f.row(slug + '-' + i, slug, 1000, { direction: 'outflow', memo: 'Supply purchase' });
+  f.db.exec('COMMIT'); f.link('statement', 'bank-feed');
+  const [row] = await f.route('SELECT COUNT(*) n,SUM(expense_minor) total FROM txn');
+  assert.equal(row.n, 3000, 'all ambiguous linked posting decisions reached');
+  assert.equal(row.total, 3000000);
+});
+
+test('MONEYDUP1 a bounded query retains the same ambiguous matches as the full history', async t => {
+  const f = fixture(t); f.account('statement', { mode: 'manual' }); f.account('bank-feed');
+  for (const day of ['2026-10-10', '2026-10-16'])
+    f.row('statement-' + day, 'statement', 1000, { day, direction: 'outflow', memo: 'Supply purchase' });
+  f.row('feed', 'bank-feed', 1000, { day: '2026-10-13', direction: 'outflow', memo: 'Supply purchase' });
+  f.link('statement', 'bank-feed');
+  const sql = "SELECT SUM(expense_minor) total FROM txn WHERE posted_on='2026-10-10'";
+  const full = await f.route(sql);
+  assert.equal(full[0].total, 1000, 'ambiguous full-history candidate reached');
+  const bounded = await queryMoney(f.env, { sql, from: '2026-10-10', through: '2026-10-10' });
+  assert.equal(bounded.rows[0].total, full[0].total);
+  const coverage = await f.query("SELECT possible_duplicate_count FROM coverage WHERE account_slug='statement'");
+  assert.ok(coverage[0].possible_duplicate_count > 0, 'retained ambiguous copies must reach the duplicate disclosure');
+  f.coverage('statement', '2026-10-01', '2026-10-31');
+  f.coverage('bank-feed', '2026-10-01', '2026-10-31');
+  const ownerRows = await readEffectiveTransactions(f.env, await readEffectiveAccounts(f.env),
+    { from: '2026-10-10', to: '2026-10-10' });
+  assert.equal(ownerRows.length, 1, 'owner reader retained matching context beyond the output window');
+  assert.equal(total(ownerRows), full[0].total);
+});
+
+test('MONEYDUP1 inactive feed postings cannot erase statement payments', async t => {
+  for (const state of ['pending', 'removed', 'superseded']) await t.test(state, async t => {
+    const f = fixture(t); f.account('statement', { mode: 'manual' }); f.account('bank-feed');
+    f.row('statement', 'statement', 1000, { direction: 'outflow', memo: 'Supply purchase' });
+    f.row('feed', 'bank-feed', 1000, { direction: 'outflow', memo: 'Supply purchase', pending: state === 'pending' ? 1 : 0 });
+    if (state === 'removed') f.run("UPDATE fin_transactions SET removed_at=?,removal_reason='removed' WHERE txn_uid='feed'", at);
+    if (state === 'superseded') f.run("UPDATE fin_transactions SET superseded_by_id=1 WHERE txn_uid='feed'");
+    f.link('statement', 'bank-feed'); f.coverage('bank-feed', '2026-10-01', '2026-10-31');
+    const rows = await f.route('SELECT * FROM txn');
+    assert.equal(rows.length, 1, 'active statement decision reached');
+    assert.equal(rows[0].txn_uid, 'statement'); assert.equal(rows[0].expense_minor, 1000);
+  });
+});
+
+test('MONEYDUP1 linking cannot erase a unique live payment outside certified coverage', async t => {
+  const f = fixture(t); f.account('statement', { mode: 'manual' }); f.account('bank-feed');
+  f.coverage('bank-feed', '2026-10-10', '2026-10-20');
+  f.row('statement', 'statement', 1000, { direction: 'outflow', memo: 'Supply purchase' });
+  f.row('feed', 'bank-feed', 2000, { direction: 'outflow', memo: 'Repair purchase' });
+  const unlinked = await f.route('SELECT * FROM txn');
+  assert.equal(unlinked.length, 2, 'both unique payments reached the unlinked control');
+  f.link('statement', 'bank-feed');
+  const linked = await f.route('SELECT * FROM txn');
+  assert.equal(linked.length, 2, 'coverage boundaries cannot suppress a unique live posting');
+  assert.equal(linked.reduce((sum, r) => sum + r.expense_minor, 0), 3000);
+});
+
+test('MONEYDUP1 owner ledger reader retains the same unique statement payment as money-query', async t => {
+  const f = fixture(t); f.account('statement', { mode: 'manual' }); f.account('bank-feed');
+  f.coverage('statement', '2026-10-01', '2026-10-31');
+  f.coverage('bank-feed', '2026-10-01', '2026-10-31');
+  for (const [slug, uid, cents, memo] of [
+    ['statement', 'copy', 1100, 'Supply purchase'], ['statement', 'unique', 2200, 'Repair purchase'],
+    ['bank-feed', 'posted', 1100, 'Supply purchase'],
+  ]) f.row(uid, slug, cents, { direction: 'outflow', memo });
+  f.link('statement', 'bank-feed');
+  const accounts = await readEffectiveAccounts(f.env);
+  assert.equal(accounts.length, 1, 'the owner reader reached the approved account link');
+  const rows = await readEffectiveTransactions(f.env, accounts, { from: '2026-10-01', to: '2026-10-31' });
+  const actual = await f.route('SELECT * FROM txn');
+  assert.equal(total(rows), 3300, 'the statement-only payment must reach owner answers');
+  assert.deepEqual(rows.map(r => r.id).sort(), actual.map(r => r.id).sort());
+});
+
+test('MONEYDUP1 completed and pending reader SQL stays inside the exact replay contracts', async t => {
+  const { SQL_CONTRACTS } = await import('../../eval/fast-loop/ledger-sql-contracts.mjs');
+  const { createHash } = await import('node:crypto');
+  for (const linked of [false, true]) for (const pendingOnly of [false, true])
+    await t.test(`${linked}/${pendingOnly}`, async t => {
+      const f = fixture(t); f.account('statement', { mode: 'manual' }); f.account('bank-feed');
+      f.coverage('statement', '2026-10-01', '2026-10-31');
+      f.coverage('bank-feed', '2026-10-01', '2026-10-31');
+      f.row('statement', 'statement', 1000, { memo: 'Synthetic deposit' });
+      f.row('feed', 'bank-feed', 1000, { memo: 'Synthetic deposit' });
+      if (linked) f.link('statement', 'bank-feed');
+      await readEffectiveTransactions(f.env, await readEffectiveAccounts(f.env),
+        { from: '2026-10-01', to: '2026-10-31', pendingOnly });
+      const sql = f.calls.filter(sql => sql.includes('LIMIT ?6')).at(-1);
+      assert.ok(sql, 'the actual bounded transaction query reached the database');
+      assert.equal(SQL_CONTRACTS.get(createHash('sha256').update(sql).digest('hex')),
+        pendingOnly ? 'pending' : 'transactions');
+    });
+});
+
 test('W-2 approved generic kind link cannot double an import and live feed: 825, not 1150', async t => {
   const f = fixture(t);
   f.account('archive', { mode: 'manual' }); f.account('connected', { kind: 'other' });
   f.link('archive', 'connected');
   f.row('earlier', 'archive', 50000, { day: '2026-09-01' });
-  f.row('copy', 'archive', 32500); f.row('posted', 'connected', 32500);
+  f.row('copy', 'archive', 32500, { memo: 'Synthetic deposit' }); f.row('posted', 'connected', 32500, { memo: 'Synthetic deposit' });
   assert.equal(f.db.prepare('SELECT sum(amount_minor) n FROM fin_transactions').get().n, 115000);
   assert.equal(total(await f.route('SELECT * FROM txn')), 82500);
   const coverage = await f.query('SELECT * FROM coverage');
@@ -337,7 +523,7 @@ test('W-2 approved identity links override different masks and stale links never
   const f = fixture(t);
   f.account('archive', { mode: 'manual', mask: '3333' }); f.account('connected');
   f.row('earlier', 'archive', 50000, { day: '2026-09-01' });
-  f.row('copy', 'archive', 32500); f.row('posted', 'connected', 32500);
+  f.row('copy', 'archive', 32500, { memo: 'Synthetic deposit' }); f.row('posted', 'connected', 32500, { memo: 'Synthetic deposit' });
   assert.equal(total(await f.query('SELECT * FROM txn')), 115000, 'unlinked green control counts both');
   f.link('archive', 'connected');
   assert.equal(total(await f.route('SELECT * FROM txn')), 82500);
@@ -351,7 +537,7 @@ test('W-5 reader and real route agree on linked coverage intervals and lifecycle
   f.link('archive', 'connected');
   f.coverage('archive', '2026-09-01', '2026-10-31'); f.coverage('connected', '2026-10-01', '2026-10-31');
   f.row('earlier', 'archive', 50000, { day: '2026-09-01' });
-  f.row('copy', 'archive', 32500); f.row('posted', 'connected', 32500);
+  f.row('copy', 'archive', 32500, { memo: 'Synthetic deposit' }); f.row('posted', 'connected', 32500, { memo: 'Synthetic deposit' });
   f.row('pending', 'connected', 99999, { pending: 1 });
   f.row('removed', 'connected', 99999); f.row('replaced', 'connected', 99999);
   f.run("UPDATE fin_transactions SET removed_at=?,removal_reason='removed' WHERE txn_uid='removed'", at);
@@ -377,16 +563,17 @@ test('W-2 duplicates across unrelated accounts are disclosed and counted; curren
   assert.equal(new Set(rows.map(r => r.account_identity)).size, 4);
 });
 
-test('W-2 live precedence keeps imports after a stopped feed and honors certified interval boundaries', async t => {
+test('W-2 posting identity keeps unique imports even inside certified feed boundaries', async t => {
   const f = fixture(t);
   f.account('archive', { mode: 'manual' }); f.account('connected');
   f.link('archive', 'connected');
   f.row('before', 'archive', 100, { day: '2026-09-01' });
-  f.row('overlap', 'archive', 200); f.row('live', 'connected', 200);
+  f.row('overlap', 'archive', 200, { memo: 'Synthetic deposit' }); f.row('live', 'connected', 200, { memo: 'Synthetic deposit' });
   f.row('after', 'archive', 300, { day: '2026-10-25' });
   assert.equal(total(await f.query('SELECT * FROM txn')), 600);
   f.coverage('connected', '2026-10-01', '2026-10-31');
-  assert.equal(total(await f.query('SELECT * FROM txn')), 300, 'certified coverage selects live even on a no-activity day');
+  assert.equal(total(await f.query('SELECT * FROM txn')), 600, 'certified coverage cannot erase a statement-only posting');
+  assert.equal((await f.query("SELECT * FROM txn WHERE txn_uid='after'")).length, 1);
 });
 
 test('W-1 bilateral bank memos exclude 20000: 14655, not 34655; reader agrees', async t => {
@@ -782,7 +969,8 @@ test('STRUCT three structural mutants are killed and restored in disposable copi
   const {fileURLToPath}=await import('node:url'),{spawnSync}=await import('node:child_process');
   const root=fileURLToPath(new URL('../../',import.meta.url));
   const folder=fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(),'brain-struct-mutants-')));
-  const inputs=['worker/src','worker/test/clean-money.test.mjs','migrations/d1','package.json','scripts/run-test-chain.mjs'];
+  const inputs=['worker/src','worker/test/clean-money.test.mjs','migrations/d1','package.json',
+    'scripts/run-test-chain.mjs','scripts/gate-policy.mjs'];
   const env=Object.fromEntries(['PATH','SystemRoot','TEMP','TMP','TMPDIR'].filter(k=>process.env[k]).map(k=>[k,process.env[k]]));
   try {
     for(const name of inputs){fs.mkdirSync(path.dirname(path.join(folder,name)),{recursive:true});fs.cpSync(path.join(root,name),path.join(folder,name),{recursive:true});}

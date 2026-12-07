@@ -38,6 +38,9 @@ test.after(() => { assert.equal(network, 0); assert.equal(processes, 0); mock.re
 function seed(t) {
   const f = fixture(t); f.owner();
   f.env.STORAGE_BACKEND = 'd1';
+  // The saved Item supplies the environment proof for these feed-bound accounts.
+  f.raw(`INSERT INTO bank_feed_items (item_ref,access_ciphertext,access_iv,environment,connected_at,last_synced_at)
+    VALUES ('synthetic',lower(hex(randomblob(24))),lower(hex(randomblob(12))),'production',?,?)`, NOW, NOW);
   for (const [slug, kind, role, mask] of [['cash','checking','asset','3131'], ['debt','other','neither','4242']]) {
     f.raw(`INSERT INTO fin_accounts (account_slug,entity_slug,account_kind,balance_role,mask,label,feed_mode,
       external_ref,provenance,source_feed,basis_state,recorded_at)

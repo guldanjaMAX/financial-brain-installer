@@ -1,0 +1,5 @@
+{
+  "schema": "test-quarantine-v1",
+  "entries": [],
+  "reason": "No exact standing command failure receipts were supplied with the source snapshot. Do not infer quarantines from historical aggregate counts. Record an observed command, exact output SHA-256, nonzero exit and a specific reason before classifying it. Missing dependencies, missing browsers and owner-answer failures remain blocking host gates."
+}

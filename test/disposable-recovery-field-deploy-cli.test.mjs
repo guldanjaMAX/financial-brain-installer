@@ -1,3 +1,4 @@
+import { CURRENT_VERSION } from './helpers/package-version.mjs';
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
@@ -117,7 +118,7 @@ function bindingFixture() {
     candidate_tree_sha: "2".repeat(40),
     field_receipt_sha256: digest("field-receipt"),
     field_receipt_run_id: "50000000-0000-4000-8000-000000000005",
-    package_filename: "brain-installer-0.4.39.tgz",
+    package_filename: `brain-installer-${CURRENT_VERSION}.tgz`,
     package_bytes: 123_456,
     package_sha256: digest("package"),
     package_file_count: 541,
@@ -530,7 +531,7 @@ function provisioningPreparation() {
       candidate_tree_sha: "2".repeat(40),
       field_receipt_run_id: "50000000-0000-4000-8000-000000000005",
       field_receipt_sha256: digest("field"),
-      package_filename: "brain-installer-0.4.39.tgz",
+      package_filename: `brain-installer-${CURRENT_VERSION}.tgz`,
       package_bytes: 123456,
       package_sha256: digest("package"),
       package_file_count: 541,

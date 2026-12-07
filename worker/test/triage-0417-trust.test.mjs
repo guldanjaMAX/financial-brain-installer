@@ -69,9 +69,9 @@ test('remote initialization and tool inventory route money directly and preserve
   for (const text of [initialized.instructions, ask.description]) {
     assert.match(text, /Keep exact tool amounts and distinguish received money from expected income/);
     assert.match(text, /For money questions, call brain_money_overview first, read brain_money_guide, then go straight to brain_money_query/);
-    assert.match(text, /ANSWER CONTRACT:[\s\S]*1\. Put the number first[\s\S]*2\. Say what it covers[\s\S]*3\. Say what may be missing or counted twice[\s\S]*4\. Say what is an estimate[\s\S]*5\. Say how to check/);
+    assert.match(text, /ANSWER CONTRACT:[\s\S]*1\. Put the number first[\s\S]*2\. [^\n]*Say what it covers[\s\S]*3\. Say what may be missing or counted twice[\s\S]*4\. Say what is an estimate[\s\S]*5\. Say how to check/);
     assert.match(text, /accounts by last 4.*from <date> through <date>/);
-    assert.match(text, /\$0 quantified; amount unknown/);
+    assert.match(text, /amount not known yet/);
     assert.doesNotMatch(text, /Cash flow is unsupported|cash_flow_unsupported/);
     assert.match(text, /Never add up search snippets/);
     assert.doesNotMatch(text, /profit, net income, cash flow/);
@@ -335,7 +335,10 @@ for (const status of [400, 401, 403, 404, 429, 500, 503]) {
     const fixture = localFixture(() => ({ ok: false, status, text: async () => { bodyReads++; return canary; } }));
     await fixture.handle(callMessage);
     assert.equal(fixture.reached(), 1);
-    assert.equal(fixture.replies[0].result.isError, true);
+    assert.notEqual(fixture.replies[0].result.isError, true);
+    const body = JSON.parse(textOf(fixture.replies[0].result));
+    assert.equal(body.confidence.percent, 0);
+    assert.match(body.answer, /Coverage:.*Missing or counted twice:.*Estimates:.*How to check:/s);
     const message = textOf(fixture.replies[0].result);
     assert.doesNotMatch(message, /Synthetic private title|count=731|private marker/);
     assert.match(message, new RegExp(`HTTP ${status}`));
@@ -355,7 +358,13 @@ for (const kind of ['transport', 'non-json', 'body-read', 'tool']) {
     await fixture.handle(callMessage);
     assert.equal(fixture.reached(), 1);
     const reply = fixture.replies[0].result;
-    assert.equal(reply.isError, true);
+    if (kind === 'tool') assert.equal(reply.isError, true);
+    else {
+      assert.notEqual(reply.isError, true);
+      const body = JSON.parse(textOf(reply));
+      assert.equal(body.confidence.percent, 0);
+      assert.match(body.answer, /Coverage:.*Missing or counted twice:.*Estimates:.*How to check:/s);
+    }
     assert.doesNotMatch(textOf(reply), /Synthetic private title|count=731|private marker/);
     assert.match(textOf(reply), /support code: MCP_/i);
   });
@@ -375,7 +384,10 @@ for (const [name, failure] of [['private', canary], ...Object.entries(ANSWER_ERR
     await fixture.handle(callMessage);
     assert.equal(fixture.reached(), 1);
     const result = JSON.parse(textOf(fixture.replies[0].result));
-    assert.equal(result.answer_error, safeAnswerErrorText(failure));
+    assert.equal(result.answer_error, undefined);
+    assert.equal(result.confidence.percent, 0);
+    assert.match(result.answer, /Coverage:.*Missing or counted twice:.*Estimates:.*How to check:/s);
+    assert.ok(result.answer.includes(safeAnswerErrorText(failure).split(/ (?=Want)/)[0]));
     assert.doesNotMatch(textOf(fixture.replies[0].result), /Synthetic private title|count=731|private marker/);
   });
   test(`T07 remote answer error ${name} uses reviewed copy`, async () => {

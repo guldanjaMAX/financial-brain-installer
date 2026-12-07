@@ -197,10 +197,14 @@ test('later page failure, malformed event or page token never advances a cursor'
   const f = fixture(); assert.equal((await list(f)).nextCursor, 'end'); assert.equal(f.calls.length, 1);
 });
 
-test('folder changes require reconciliation before a cursor can be consumed', async () => {
+test('a folder event returns a candidate feed token and an explicit descendant obligation', async () => {
   const f = fixture({ pages: [json({ changes: [{ fileId: 'approved', file: folder() }], newStartPageToken: 'end' })] });
-  assert.deepEqual(await list(f), { code: 'Retryable', reason: 'folder_reconciliation_required' });
-  assert.equal(f.calls.length, 1);
+  // A move may have no child events. The reader hands off the folder identity
+  // so the runner can save its review atomically with the candidate token.
+  assert.deepEqual(await list(f), {
+    changes: [{ fileId: 'approved', outcome: 'folder' }], nextCursor: 'end',
+  });
+  assert.equal(f.calls.length, 1, 'feed metadata alone cannot admit or remove descendants');
   assert.equal((await list(fixture())).nextCursor, 'end');
 });
 

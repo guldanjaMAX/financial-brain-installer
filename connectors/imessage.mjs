@@ -53,6 +53,7 @@ import {
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { createHash } from "node:crypto";
+import { dedupeImessageEnvelopes } from "./imessage-documents.mjs";
 import { dirname, join } from "node:path";
 import {
   MESSAGE_SESSION_DEFAULTS,
@@ -395,7 +396,7 @@ export function loadCaptureState(path, { strict = false } = {}) {
   } catch (error) {
     if (error.code === "ENOENT") return FRESH_CAPTURE_STATE();
   }
-  if (strict) throw new Error("capture checkpoint is unreadable");
+  if (strict) throw Object.assign(new Error("capture checkpoint is unreadable"), { reason: "capture_checkpoint_unreadable" });
   // A corrupt state file must not abort capture. Restarting from ROWID zero
   // costs one long re-scan of already-sent rows (all acknowledged unchanged);
   // refusing to run costs every message from now on.
@@ -537,6 +538,10 @@ export async function captureOnce({
   const reconciling = state.stored_history_checked !== true && state.stored_history_search_through !== undefined;
   const replayStarts = new Set(state.replay_source_ids || []);
   const checks = structuredClone(state.row_checks || {});
+  // ROWIDs page the database; GUIDs identify evidence. Older snapshots and
+  // repeated source rows can cross a page boundary with the same GUID. Do not
+  // append an already represented purchase to a conversation a second time.
+  const knownGuids = new Map(Object.entries(checks).map(([rowid, check]) => [check.id, { rowid: Number(rowid), ...check }]));
   const pending = structuredClone(state.pending_rows || {});
   const historyGaps = structuredClone(previous.history_gaps || {});
   const refused = new Set(previous.refused_documents || []);
@@ -586,9 +591,19 @@ export async function captureOnce({
     refused_documents: 0,
     audit_rows: 0,
     reconciliation_rows: state.capture_reconcile_rows ?? 0,
+    duplicate_rows: 0,
+    duplicate_documents: 0,
   };
 
+  const sentDocuments = new Map();
   const dispatch = async (envelopes) => {
+    const unique = dedupeImessageEnvelopes(envelopes, { seen: sentDocuments });
+    counts.duplicate_documents += unique.duplicates;
+    // A complete-looking copy cannot establish which conflicting old window
+    // was authoritative. Continue delivery while keeping historical coverage
+    // held, including on later quiet runs.
+    for (const id of unique.conflicts) historyGaps[`duplicate:${digest(id)}`] = true;
+    envelopes = unique.envelopes;
     if (!envelopes.length) return;
     if (dryRun) {
       counts.documents_would_send += envelopes.length;
@@ -598,6 +613,7 @@ export async function captureOnce({
       ? { ...envelope, content: `${envelope.content}\n\nChat attribution is ambiguous; this message is represented once.`,
         metadata: { ...envelope.metadata, chat_attribution: "ambiguous" } } : envelope);
     const receipt = await sendEnvelopes(annotated);
+    for (const id of receipt?.conflictingSourceIds || []) historyGaps[`duplicate:${digest(id)}`] = true;
     for (const id of receipt?.refusedSourceIds || []) refused.add(id);
     for (const id of receipt?.acceptedSourceIds || []) refused.delete(id);
     counts.documents_sent += envelopes.length;
@@ -707,6 +723,7 @@ export async function captureOnce({
         await dispatch(retry.finish());
       }
       checks[rowid] = rowCheck(raw);
+      knownGuids.set(checks[rowid].id, { rowid, ...checks[rowid] });
       delete pending[rowid];
     }
     let remaining = maxRows;
@@ -736,7 +753,19 @@ export async function captureOnce({
         }
         if (!row.id) { counts.rows_skipped.no_guid++; pending[raw.rowid] = "no_guid"; continue; }
         if (!row.ts) { counts.rows_skipped.no_timestamp++; pending[raw.rowid] = "no_timestamp"; continue; }
-        checks[raw.rowid] = rowCheck(raw);
+        const check = rowCheck(raw);
+        const represented = knownGuids.get(check.id);
+        if (represented && represented.rowid !== raw.rowid) {
+          counts.duplicate_rows++;
+          // Identical repeats need no second amount. Changed copies cannot
+          // safely amend a session that may already be stored; expose a gap
+          // instead of silently presenting either version as verified history.
+          if (represented.digest !== check.digest) historyGaps[raw.rowid] = true;
+          checks[raw.rowid] = check;
+          continue;
+        }
+        checks[raw.rowid] = check;
+        knownGuids.set(check.id, { rowid: raw.rowid, ...check });
         if (!row.body) {
           // Tapbacks, attachment-only rows and undecodable bodies land here.
           // They are counted, not silently dropped, so "why is this thread

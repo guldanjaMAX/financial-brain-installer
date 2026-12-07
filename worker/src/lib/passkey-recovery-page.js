@@ -1,0 +1,46 @@
+// Small dedicated ceremony surface. Fragment capability stays in memory only.
+export function recoveryPage() {
+  return new Response(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Recover owner access</title><body><main><h1>Recover owner access</h1>
+<p>Create a replacement passkey on this device. Completing recovery signs out every previous device and disconnects assistants. Security notices will be queued for the owner and help@financialbrain.ai.</p>
+<button id="recover" type="button">Create replacement passkey</button><p id="status" role="status"></p><a href="/app">Go to sign in</a></main>
+<script type="module" src="/auth/recovery/client.js"></script></body></html>`, { headers: {
+    'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer',
+    'Content-Security-Policy': "default-src 'none'; script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    'X-Content-Type-Options': 'nosniff',
+  } });
+}
+export const RECOVERY_JS = `
+const ceremony = new URLSearchParams(location.hash.slice(1)).get('ceremony');
+history.replaceState(null, '', location.pathname);
+const button = document.getElementById('recover'), status = document.getElementById('status');
+const decode = s => Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/') + '='.repeat((4-s.length%4)%4)), c => c.charCodeAt(0));
+const encode = b => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\\+/g,'-').replace(/\\//g,'_').replace(/=+$/,'');
+async function post(path, body) {
+  const response = await fetch(path, { method:'POST', cache:'no-store', credentials:'omit',
+    headers:{'Content-Type':'application/json','X-Brain-App':'1'}, body:JSON.stringify(body) });
+  if (!response.ok) throw new Error(response.status === 403 ? 'expired' : 'retry');
+  return response.json();
+}
+if (!ceremony) { button.disabled = true; status.textContent = 'Start recovery again from your Brain installer.'; }
+button.addEventListener('click', async () => {
+  button.disabled = true;
+  try {
+    const options = await post('/auth/recovery/options', {ceremony});
+    const credential = await navigator.credentials.create({publicKey:{challenge:decode(options.challenge),rp:options.rp,
+      user:{id:crypto.getRandomValues(new Uint8Array(32)),name:'owner',displayName:'Owner'},
+      pubKeyCredParams:[{type:'public-key',alg:-7},{type:'public-key',alg:-257}],timeout:120000,
+      authenticatorSelection:{residentKey:'required',userVerification:'required'},attestation:'none'}});
+    if (!credential) throw new Error('cancelled');
+    await post('/auth/recovery/complete', {ceremony,clientDataJSON:encode(credential.response.clientDataJSON),
+      attestationObject:encode(credential.response.attestationObject)});
+    status.textContent = 'Recovery completed. Security notices are queued. Go to sign in with your replacement passkey.';
+  } catch (error) {
+    status.textContent = error.name === 'NotAllowedError' || error.message === 'cancelled'
+      ? 'Passkey creation was cancelled. You can try again while this recovery is valid.'
+      : error.message === 'expired' ? 'This recovery has expired or was already completed. Try signing in with the replacement passkey, or start recovery again.'
+      : 'Recovery could not be confirmed. Try signing in with the replacement passkey first. If it was not saved, you can retry recovery.';
+    button.disabled = false;
+  }
+});
+`;

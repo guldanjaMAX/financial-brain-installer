@@ -463,8 +463,8 @@ try {
     const local = cli.slice(ingestIndex, forgetIndex);
     check("the local ingest lane computes deletions with the shared helper",
       /removedSinceLastRun\(previouslyKnownKeys, protectedLocalSkipKeys\)/.test(local), "helper call not found");
-    check("deletions are refused under --limit, where an unseen file is not a deleted one",
-      /flags\.limit\s*\n?\s*\?\s*\[\]/.test(local), "limit guard not found");
+    check("deletions are refused under --limit or a bounded walk, where an unseen file is not a deleted one",
+      /flags\.limit\s*\|\|\s*walkResult\.bounded\s*\?\s*\[\]\s*:\s*removedSinceLastRun\(/.test(local), "limit and bounded-walk guard not found");
     // 0.4.11 plan-first contract: ingest builds ONE plan and hands it to the
     // persisted removal review, which stops before any removal. Only the
     // separate exact apply may remove, and it runs the aggregate guard first.

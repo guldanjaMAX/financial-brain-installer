@@ -119,7 +119,8 @@ export async function requestInventoryPage(requestPage, payload, {
 
 /** Transport work pages are never exposed as complete source receipts. */
 export async function collectBoundedInventory(first, requestPage, { onProgress = () => {},
-  maxPages = 1000, now = Date.now, maxDurationMs = 10 * 60 * 1000, validateRows = () => {}, sleep, context, translateBodyError } = {}) {
+  maxPages = 1000, now = Date.now, maxDurationMs = 10 * 60 * 1000, validateRows = () => {}, sleep, context, translateBodyError,
+  retryRequest = true } = {}) {
   if (!Number.isSafeInteger(maxPages) || maxPages < 1 || maxPages > 1000 ||
       !Number.isFinite(maxDurationMs) || maxDurationMs <= 0 || maxDurationMs > 600000) throw new TypeError("invalid inventory bound");
   const mode = first?.kind === "source_freshness_scan" ? "freshness" : "bounded";
@@ -165,7 +166,7 @@ export async function collectBoundedInventory(first, requestPage, { onProgress =
     if (number === maxPages) break;
     const response = await requestInventoryPage(requestPage,
       { mode, ...(mode === "bounded" ? { limit: page.scan.limit } : {}), cursor: page.cursor },
-      { sleep, now, deadline: started + maxDurationMs, context, translateBodyError });
+      { sleep, now, deadline: started + maxDurationMs, context, translateBodyError, retryRequest });
     if (!response.ok) failure(response.status === 409 ? "inventory_snapshot_changed" : "source_inventory_unavailable");
     try { page = await response.json(); } catch { failure("inventory_contract_invalid"); }
   }

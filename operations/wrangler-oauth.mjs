@@ -20,6 +20,7 @@
  * scoped token stays supported for anyone who wants the narrower grant.
  */
 
+import { setupProxyEnvironment } from "./setup-proxy-environment.mjs";
 import { spawnSync } from "node:child_process";
 import {
   chmodSync,
@@ -69,7 +70,7 @@ const REFRESH_ENV_ALLOWLIST = Object.freeze(["PATH", "HOME", "USERPROFILE", "APP
 export function legacyWranglerRefreshEnvironment(source = process.env) {
   const env = Object.fromEntries(REFRESH_ENV_ALLOWLIST
     .filter((key) => typeof source?.[key] === "string").map((key) => [key, source[key]]));
-  return { ...env, ...LEGACY_WRANGLER_KEYRING_OPT_OUT };
+  return { ...env, ...setupProxyEnvironment(source), ...LEGACY_WRANGLER_KEYRING_OPT_OUT };
 }
 
 /** Every place wrangler is known to keep its config, newest layout first. */

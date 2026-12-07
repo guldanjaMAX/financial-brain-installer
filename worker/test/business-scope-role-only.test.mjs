@@ -578,9 +578,11 @@ test('role vocabulary in a document task retains its document response', async t
 // Pin the integrated reader, including the closed-world payment and category
 // guards. Existing behavioral and mutation controls still exercise its decisions.
 test('ordinary reader retains the reviewed integrated implementation', () => {
-  // The integrated reader pin includes the 0.4.35 expense exclusion repair.
+  // The integrated reader pin includes the expense exclusion repair, saved
+  // balance timestamps, stable transfer-memo grouping, and identity ambiguity
+  // clarification before a named account or entity can authorize a total.
   const pinned = {
-  "ledger-answer.js": "d1ba687d916335462de002843f28e9e758824a83b5aa6baa4943e5de2566cdad",
+  "ledger-answer.js": "316eb4287a5e665adbd3502eea01f42fe84f38e14e0ab3d5ead11128df451721",
   "ledger-intent.js": "2438262ce3d598dc0c0b0d1556d48ec37e55b442c5c7db401dde54c17ccde502",
   "ledger-intent-scope.js": "daffc71b55dc59c77b53c8c378ee899a0307bcecedcf015c6f3b4a23e81a7d42"
 };

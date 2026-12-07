@@ -44,6 +44,9 @@ test('think bounds materialized evidence and discloses each partially read citat
   assert.ok(smallAnswer.citations.some(c => c.read_coverage?.stored_text_complete));
   assert.match(smallAnswer.answer, /otter exhibit/);
   assert.equal(answerResponseContractDiagnostic(smallAnswer), null);
+  const inventedNote = 'For now, the otter exhibit is closed.';
+  assert.match(answerResponseContractDiagnostic({ ...smallAnswer, source_coverage_note: inventedNote,
+    answer: smallAnswer.answer.replace('\n\nCoverage: ', `\n\n${inventedNote}\n\nCoverage: `) }), /incompatible source coverage note/);
 
   const allReads = meterReads(f.env);
   const response = await f.post('/api/rag/think', { q: 'What does the renewal schedule say?', limit: 8 }, headers);
@@ -329,6 +332,7 @@ test('think screens the old admission window and bounds its count', async t => {
   const body = await response.json();
   assert.ok(f.seen.sql.some(sql => sql.includes('sensitive-screen-window')), 'the failed screen was attempted');
   assert.equal(body.citations.length, 0);
+  assert.ok(body.documents_set_aside > 0, 'incomplete candidate reads count too');
   assert.ok(body.gaps.some(gap => gap.type === 'sensitive_screening_incomplete'));
   assert.ok(!body.gaps.some(gap => gap.type === 'no_results'));
 

@@ -242,6 +242,10 @@ export function assertSourceInventoryV3ReleaseVersion(version) {
 export function regressionEnvironment(env = process.env) {
   const keys = ["PATH", "HOME", "USERPROFILE", "USERNAME", "USERDOMAIN", "HOMEDRIVE", "HOMEPATH", "SystemRoot", "SYSTEMROOT", "WINDIR", "ComSpec", "COMSPEC", "PATHEXT", "TEMP", "TMP", "TMPDIR", "APPDATA", "LOCALAPPDATA", "LANG", "LC_ALL", "CI", "NPM_CONFIG_CACHE", "npm_config_cache"];
   const clean = Object.fromEntries(keys.filter((key) => typeof env[key] === "string").map((key) => [key, env[key]]));
+  // Match the full test chain: regression children must not discover a real
+  // Wrangler session or lose CLI test-mode isolation after env scrubbing.
+  clean.BRAIN_NO_WRANGLER_LOGIN = "1";
+  clean.BRAIN_TEST_CHAIN = "1";
   // Packed install tests invoke npm through Node, so a Windows timeout cannot
   // leave a shell's npm grandchild holding the disposable prefix open.
   const npmCli = verifiedNpmCliPath(env.npm_execpath);
@@ -250,7 +254,7 @@ export function regressionEnvironment(env = process.env) {
 }
 
 export function runRegressions(cases, run = (path, timeout) => spawnSync(process.execPath,
-  ["--no-warnings", path], { cwd: root, env: regressionEnvironment(), stdio: "inherit", timeout }), platform = process.platform) {
+  ["--require", fileURLToPath(new URL("../test/helpers/credential-helper-guard.cjs", import.meta.url)), "--no-warnings", path], { cwd: root, env: regressionEnvironment(), stdio: "inherit", timeout }), platform = process.platform) {
   const results = [];
   for (const path of new Set(cases.flatMap((item) => item.tests))) {
     const runnable = cases.some((item) => item.tests.includes(path) && (!item.testPlatform || item.testPlatform === platform));

@@ -37,7 +37,7 @@ export function createQueryTiming({ route, now = () => performance.now() } = {})
   const origin = read();
   const time = () => Math.min(MAX_MS, Math.max(0, read() - origin));
   const requestId = crypto.randomUUID();
-  const stages = Object.fromEntries(QUERY_STAGES.map(key => [key, { calls: 0, errors: 0, active: 0, ms: 0 }]));
+  const stages = Object.fromEntries(QUERY_STAGES.map(key => [key, { calls: 0, errors: 0, active: 0, ms: 0, errorKinds: new Set() }]));
   const models = new Map();
   let routeId = ROUTES.has(route) ? route : 'mcp';
   let active = 0, covered = 0, coveredStart = 0, frozen = null;
@@ -60,13 +60,16 @@ export function createQueryTiming({ route, now = () => performance.now() } = {})
       aggregate.active++;
       if (active++ === 0) coveredStart = start;
       let ended = false;
-      const end = (failed = false) => {
+      const end = (failed = false, error) => {
         if (ended || frozen) return;
         ended = true;
         const stop = time();
         aggregate.ms += stop - start;
         aggregate.active--;
-        if (failed) aggregate.errors++;
+        if (failed) {
+          aggregate.errors++;
+          aggregate.errorKinds.add(queryErrorKind(error));
+        }
         if (--active === 0) covered += stop - coveredStart;
         pending.delete(end);
       };
@@ -107,6 +110,7 @@ export function createQueryTiming({ route, now = () => performance.now() } = {})
           .filter(([key, value]) => !OPTIONAL_QUERY_STAGES.has(key) || value.calls > 0)
           .map(([key, value]) => [key, {
           calls: value.calls, errors: value.errors, ms: rounded(value.ms),
+          ...(value.errors ? { error_kinds: QUERY_ERROR_KINDS.filter(kind => value.errorKinds.has(kind)) } : {}),
         }])),
         models: [...models.values()].map(value => ({ ...value, ms: rounded(value.ms) })),
       };
@@ -121,11 +125,11 @@ function measured(end, fn) {
   try {
     const value = fn();
     if (value && typeof value.then === 'function') {
-      return value.then(result => { end(); return result; }, error => { end(true); throw error; });
+      return value.then(result => { end(); return result; }, error => { end(true, error); throw error; });
     }
     end();
     return value;
-  } catch (error) { end(true); throw error; }
+  } catch (error) { end(true, error); throw error; }
 }
 export const startQueryStage = (timing, stage) => timing?.start(stage) || noop;
 export const measureQueryStage = (timing, stage, fn) => measured(startQueryStage(timing, stage), fn);
@@ -169,6 +173,13 @@ export function projectQueryTiming(value) {
     const stage = value.stages?.[key];
     if (!stage || !duration(stage.ms) || !count(stage.calls) || !count(stage.errors) || stage.errors > stage.calls) return null;
     stages[key] = { calls: stage.calls, errors: stage.errors, ms: stage.ms };
+    // Older version-1 receipts omit kinds. New metadata has a hard input bound
+    // and is rebuilt from the vocabulary, never copied from a backend reply.
+    if (Object.hasOwn(stage, 'error_kinds')) {
+      if (!Array.isArray(stage.error_kinds) || stage.error_kinds.length > QUERY_ERROR_KINDS.length) return null;
+      stages[key].error_kinds = stage.errors
+        ? QUERY_ERROR_KINDS.filter(kind => stage.error_kinds.includes(kind)) : [];
+    }
   }
   if (!Array.isArray(value.models) || value.models.length > 16) return null;
   const models = [];
@@ -180,4 +191,65 @@ export function projectQueryTiming(value) {
   }
   return { version: 1, request_id: value.request_id, route: value.route, outcome: value.outcome,
     ...Object.fromEntries(fields.map(key => [key, value[key]])), stages, models };
+}
+
+// Closed search diagnostics. Provider-controlled text is inspected only as
+// bounded signatures and is never returned; numeric codes are reviewed constants.
+const SEARCH_FAILURE_MESSAGES = Object.freeze({
+  d1_overloaded: "D1 refused the search because it is overloaded.",
+  d1_timeout: "D1 search timed out.",
+  d1_sql_error: "D1 search failed because of a SQL or schema error.",
+  d1_bind_limit: "D1 search exceeded the parameter limit.",
+  vectorize_error: "The vector index could not complete the search stage.",
+  network: "A network failure interrupted the search stage.",
+  unknown: "The search stage failed for an unclassified reason.",
+});
+
+export function searchFailureCategory(error) {
+  // Error names and messages can contain document text, SQL, transformed
+  // bindings or escaped queries. Inspect bounded strings only; none is ever
+  // copied to a log. Redacting known request strings cannot enforce privacy.
+  const name = typeof error?.name === "string" ? error.name.slice(0, 128) : "";
+  const message = typeof error?.message === "string" ? error.message.slice(0, 1024) : "";
+  const rawCode = error?.code;
+  const codeText = typeof rawCode === "string" ? rawCode.slice(0, 64) : "";
+  // Only reviewed constants may cross the logging boundary. The exact
+  // structured string code is also a reviewed signature mapped to 7429.
+  // Never parse message markers: echoed content can precede a real overload.
+  const overloaded = rawCode === 7429 || rawCode === "7429"
+    || /\b(?:D1 DB is overloaded|D1_ERROR:\s*overloaded)\b/i.test(message);
+  const code = overloaded ? 7429 : rawCode === 1 ? 1 : rawCode === 17 ? 17 : undefined;
+  const signature = `${name} ${codeText} ${message}`;
+  let category = "unknown";
+  if (overloaded) category = "d1_overloaded";
+  else if (/\bD1(?:_TIMEOUT|TimeoutError)\b/i.test(signature)
+    || (/\bD1(?:_ERROR|_EXEC_ERROR)?\b/i.test(signature) && /\b(?:timeout|timed out)\b/i.test(signature))) category = "d1_timeout";
+  else if (/\b(?:too many (?:SQL variables|bound parameters)|SQLITE_RANGE|D1_BIND_LIMIT)\b/i.test(signature)
+    || /variable number must be between \?1 and \?\d{1,6}\b/i.test(message)) category = "d1_bind_limit";
+  else if (/\b(?:syntax error|no such (?:table|column)|has no column named|SQLITE_(?:ERROR|SCHEMA))\b/i.test(signature)
+    || (name === "SqliteError" && (code === 1 || code === 17))) category = "d1_sql_error";
+  else if (/\b(?:NetworkError|TimeoutError|ETIMEDOUT|ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN)\b/i.test(signature)
+    || /\b(?:fetch failed|network (?:error|failure)|failed to fetch)\b/i.test(message)) category = "network";
+  else if (/\b(?:VECTORIZE_ERROR|VectorizeError|Vectorize)\b/i.test(signature)
+    || /\bthe vector index (?:could not report readiness|returned an invalid vector count)\b/i.test(message)) category = "vectorize_error";
+  return { category, message: SEARCH_FAILURE_MESSAGES[category], ...(code === undefined ? {} : { code }) };
+}
+
+
+export const QUERY_ERROR_KINDS = Object.freeze([
+  'd1_overloaded', 'd1_timeout', 'd1_sql_error', 'd1_bind_limit',
+  'vectorize_error', 'aborted', 'deadline', 'network', 'unknown',
+]);
+
+// Timing must never replace the failure or change an answer if a thrown value
+// has hostile getters. Boolean-only/manual failed spans have an unknown cause.
+export function queryErrorKind(error) {
+  try {
+    const name = typeof error?.name === 'string' ? error.name.slice(0, 128) : '';
+    const code = typeof error?.code === 'string' ? error.code.slice(0, 64) : '';
+    if (name === 'AbortError' || code === 'ABORT_ERR') return 'aborted';
+    if (name === 'TimeoutError' || name === 'QueryDeadlineError' || code === 'QUERY_DEADLINE' ||
+        error?.message === 'Vectorize readiness timed out') return 'deadline';
+    return searchFailureCategory(error).category;
+  } catch { return 'unknown'; }
 }

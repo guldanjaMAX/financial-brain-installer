@@ -134,6 +134,8 @@ const SHIPPED = shippedMigrations();
 const HEAD = headMigrations();
 const HEAD_MAX = Math.max(...HEAD.map((m) => m.version));
 const PENDING = HEAD.filter((m) => m.version > SHIPPED_PREFIX);
+const NEWEST_CITATION_MARKER = "0095_answer_selfcheck_newest";
+const NEWEST_CITATION_INDEX = "idx_documents_answer_selfcheck_newest";
 
 check(`the field base is the real published prefix: ${SHIPPED.length} migrations at ${FIELD_TAG}`,
   SHIPPED.length === SHIPPED_PREFIX &&
@@ -161,7 +163,7 @@ check(`and this release adds ${HEAD_MAX - SHIPPED_PREFIX}: schema ${SHIPPED_PREF
 /* -------------------------------------------------------------- fixtures */
 
 /** cmdMigrate's transport, against real SQLite instead of D1's REST endpoint. */
-function d1QueryFor(db, { swallow = null } = {}) {
+function d1QueryFor(db, { swallow = null, onCitationMarkerReceipt } = {}) {
   return async (_account, _database, sql, params = []) => {
     const text = String(sql).trim();
     if (swallow && swallow.has(text)) return { results: [], meta: { changes: 0 } };
@@ -171,6 +173,10 @@ function d1QueryFor(db, { swallow = null } = {}) {
     let result = null;
     if (params.length) result = db.prepare(sql).run(...params);
     else db.exec(sql);
+    if (onCitationMarkerReceipt && params[1] === NEWEST_CITATION_MARKER && /^INSERT INTO schema_migrations\b/i.test(text)) {
+      onCitationMarkerReceipt(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='index' AND name=?")
+        .get(NEWEST_CITATION_INDEX) !== undefined);
+    }
     return { results: [], meta: { changes: Number(result?.changes || 0) } };
   };
 }
@@ -389,9 +395,13 @@ const DECLARED = new Map(PENDING.map((m) => {
   }];
 }));
 
-check("every pending migration declares something this file can look for",
-  [...DECLARED.values()].every((d) => d.objects.length + d.columns.length > 0),
+check("every pending migration except the newest-citation marker declares a schema effect",
+  PENDING.every(({ name, version }) => name === NEWEST_CITATION_MARKER ||
+    DECLARED.get(version).objects.length + DECLARED.get(version).columns.length > 0),
   JSON.stringify([...DECLARED].map(([v, d]) => [v, d.objects.length, d.columns.length])));
+const marker = PENDING.find(({ name }) => name === NEWEST_CITATION_MARKER);
+check("0095 is the reviewed receipt-only migration",
+  marker?.version === 95 && marker.checksum === "1c11caea347f1440");
 
 /* ------------------------------------------------------- the battery */
 
@@ -415,7 +425,11 @@ function evaluate(db, baseline) {
       .filter((o) => !objects.has(`${o.kind}:${o.name}`)).map((o) => `${o.kind} ${o.name}`);
     const missingColumns = declared.columns
       .filter((c) => !columnsOf(db, c.table).includes(c.column)).map((c) => `${c.table}.${c.column}`);
-    add(`${migration.name} really created what it declares`,
+    if (migration.name === NEWEST_CITATION_MARKER) {
+      const receipt = probe(() => db.prepare("SELECT name, checksum FROM schema_migrations WHERE version=95").get(), null);
+      add(`${migration.name} records the reviewed marker receipt`,
+        receipt?.name === migration.name && receipt.checksum === migration.checksum);
+    } else add(`${migration.name} really created what it declares`,
       missingObjects.length === 0 && missingColumns.length === 0,
       JSON.stringify({ missingObjects, missingColumns }));
   }
@@ -619,10 +633,14 @@ function baselineOf(db) {
 
   // What `brain update` does after it has deployed the paused Worker and waited
   // out older invocations.
-  const receipt = await migrate(db);
+  const citationMarkerIndexStates = [];
+  const receipt = await migrate(db, { onCitationMarkerReceipt: exists => citationMarkerIndexStates.push(exists) });
   check(`the walk applies all ${PENDING.length} pending migrations in one pass`,
     receipt.applied === PENDING.length && receipt.schemaVersion === HEAD_MAX,
     JSON.stringify(receipt));
+  check("0095 records the marker without creating the optional index at its receipt boundary",
+    citationMarkerIndexStates.length === 1 && citationMarkerIndexStates[0] === false,
+    JSON.stringify(citationMarkerIndexStates));
 
   const results = evaluate(db, baseline);
   for (const result of results) check(result.name, result.ok, result.detail);
@@ -992,8 +1010,8 @@ function statementsMatching(predicate) {
       ? "a later migration cannot even apply without it"
       : `${broke.length} assertion(s) fail`;
   }
-  check(`every one of the ${PENDING.length} pending migrations is individually load-bearing`,
-    silent.length === 0, JSON.stringify({ silent, howItBreaks }));
+  check("only the newest-citation marker can omit its SQL without changing the resulting state",
+    silent.length === 1 && silent[0] === NEWEST_CITATION_MARKER, JSON.stringify({ silent, howItBreaks }));
 }
 
 // Whole-file neutering can fail for a shallow reason: 0034 declares a table, so

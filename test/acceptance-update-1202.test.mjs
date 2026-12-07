@@ -1,3 +1,4 @@
+import { PREVIOUS_VERSION } from './helpers/package-version.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { runProfile, questions } from './fixtures/update-acceptance-1202.mjs';
@@ -53,7 +54,7 @@ test('verified empty corpus stays a calm warning in update mode and is never a t
   assert.notEqual(row?.downgraded,true,'empty corpus is not softened by the transient retrieval policy');
 });
 
-test('update mode never reports success when zero of the saved questions return a source (0.4.39 review)', async () => {
+test(`update mode never reports success when zero of the saved questions return a source (${PREVIOUS_VERSION} review)`, async () => {
   const fx = await import('./fixtures/update-acceptance-1202.mjs');
   const { Acceptance } = await import('../acceptance.mjs');
   const { fetchImpl } = fx.profileFetch({});
@@ -68,4 +69,41 @@ test('update mode never reports success when zero of the saved questions return 
   const summary = await suite.run({ probes: fx.questions, installState: { schema_version: 75, gate_version: 4, product_version: fx.VERSION } });
   assert.equal(summary.passed, false, 'zero of N sources is a hard failure, never a warning');
   assert.equal(summary.results.find(r => r.name === 'probe coverage')?.downgraded, undefined);
+});
+
+for(const [label,edit,warning] of [
+  ['small measured catchup',r=>r,true],
+  ['excessive pending work',r=>({...r,pending:501}),false],
+  ['large vector deficit',r=>({...r,actual_vectors:1_900_000}),false],
+  ['missing query readiness',r=>({...r,query_ready:false}),false],
+  ['bootstrap',r=>({...r,projection_status:'bootstrap_required'}),false],
+  ['stale queue',r=>({...r,oldest_queued_at:Date.parse('2026-12-03T19:00:00Z')}),false],
+])test(`update readiness warning requires ${label}`,async t=>{
+  const {Acceptance}=await import('../acceptance.mjs');
+  const {profileFetch,VERSION,KEY,questions}=await import('./fixtures/update-acceptance-1202.mjs');
+  const now=Date.parse('2026-12-05T19:00:00Z');t.mock.method(Date,'now',()=>now);
+  const f=profileFetch({healthyRetrieval:true});let inventories=0;
+  const fetchImpl=async(url,init)=>{
+    const response=await f.fetchImpl(url,init);
+    if(new URL(url).pathname!=='/api/admin/brain/documents')return response;
+    inventories++;
+    const payload=await response.json();
+    payload.vector_readiness=edit({ready:false,query_ready:true,expected_vectors:1_905_411,actual_vectors:1_905_411,
+      pending:2,submitted:0,reason:'vector_work_queued',projection_status:'pending',oldest_queued_at:now-1000});
+    return Response.json(payload);
+  };
+  const suite=new Acceptance({base:'https://brain.example.invalid',adminKey:KEY,expectVersion:VERSION,
+    manifest:{brain:{version:VERSION},infrastructure:{cloudflare:{storage:'d1'}},safety:{daily_llm_spend_cap_usd:1}},
+    fetchImpl,retrievalRetry:{attempts:0},transientRetrievalAsWarnings:true});
+  const summary=await suite.run({probes:questions,installState:{schema_version:95,gate_version:4,product_version:VERSION}});
+  assert.ok(inventories>0,'readiness decision reached');
+  assert.equal(summary.results.find(row=>row.name==='semantic index is query-ready')?.status,warning?'warn':'fail');
+  if(warning) {
+    const strict=new Acceptance({base:'https://brain.example.invalid',adminKey:KEY,expectVersion:VERSION,
+      manifest:{brain:{version:VERSION},infrastructure:{cloudflare:{storage:'d1'}},safety:{daily_llm_spend_cap_usd:1}},
+      fetchImpl,retrievalRetry:{attempts:0}});
+    const exact=await strict.run({probes:questions,installState:{schema_version:95,gate_version:4,product_version:VERSION}});
+    assert.equal(exact.results.find(row=>row.name==='semantic index is query-ready')?.status,'fail');
+    assert.equal(exact.passed,false,'exact standalone acceptance still requires full readiness');
+  }
 });

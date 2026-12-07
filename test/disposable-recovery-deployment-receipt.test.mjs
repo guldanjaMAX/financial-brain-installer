@@ -1,3 +1,4 @@
+import { CURRENT_VERSION } from './helpers/package-version.mjs';
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
@@ -53,7 +54,7 @@ function bindingFixture(runId = "10000000-0000-4000-8000-000000000001") {
     field_receipt_sha256: hash(2),
     field_receipt_run_id: "20000000-0000-4000-8000-000000000002",
     keychain_binding_sha256: hash(14),
-    package_filename: "brain-installer-0.4.39.tgz",
+    package_filename: `brain-installer-${CURRENT_VERSION}.tgz`,
     package_bytes: 123_456,
     package_sha256: hash(3),
     package_file_count: 541,
@@ -449,7 +450,7 @@ function legacyFixture() {
     candidate_tree_sha: "2".repeat(40),
     field_receipt_sha256: hash(202),
     field_receipt_run_id: "30000000-0000-4000-8000-000000000003",
-    package_filename: "brain-installer-0.4.39.tgz",
+    package_filename: `brain-installer-${CURRENT_VERSION}.tgz`,
     package_bytes: 123_456,
     package_sha256: hash(203),
     package_file_count: 541,
@@ -504,7 +505,7 @@ function legacyFixture() {
     status: "passed",
     completed_at: "2026-09-12T01:00:00.000Z",
     campaign: {
-      release: "0.4.39",
+      release: CURRENT_VERSION,
       client_slug: "v048-field-proof",
       source_resource: "brain-test-v048-field-source-recovery-gate-a48f1101",
       target_resource: "brain-test-v048-field-target-recovery-gate-a48f1102",

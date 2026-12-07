@@ -10,6 +10,7 @@
  */
 
 import assert from "node:assert/strict";
+import "./helpers/credential-helper-guard.cjs";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import {
@@ -330,9 +331,34 @@ test("the bridge reports a helper that never started as the launch stage, and a 
 }, () => {
   const sandbox = realpathSync.native(mkdtempSync(join(tmpdir(), "brain-dpapi-bridge-launch-")));
   try {
+    // Keep real POSIX launch/exit behavior without dispatching a credential
+    // executable. The bridge still validates the named helper; its injected
+    // spawn dependency runs only an exact byte-and-mode copy of this fixture.
+    const preload = join(sandbox, "synthetic-operation.cjs");
+    writeFileSync(preload, [
+      'const cp = require("node:child_process");',
+      'const { syncBuiltinESMExports } = require("node:module");',
+      'const original = cp.spawn;',
+      'let dispatched = 0;',
+      'cp.spawn = function(command, ...rest) {',
+      '  if (command === process.env.FIXTURE_BRIDGE_HELPER) {',
+      '    dispatched++;',
+      '    process.on("exit", () => process.stderr.write(`FIXTURE_DISPATCHED:${dispatched}\\n`));',
+      '    return original.call(this, process.env.FIXTURE_OPERATION_IMAGE, ...rest);',
+      '  }',
+      '  return original.call(this, command, ...rest);',
+      '};',
+      'syncBuiltinESMExports();',
+    ].join("\n"));
     const run = (helper) => {
       const identity = lstatSync(helper);
+      const operationImage = join(dirname(helper), "synthetic-operation");
+      writeFileSync(operationImage, readFileSync(helper));
+      chmodSync(operationImage, identity.mode & 0o777);
+      assert.deepEqual(readFileSync(operationImage), readFileSync(helper));
+      assert.equal(lstatSync(operationImage).mode & 0o777, identity.mode & 0o777);
       return spawnSync(process.execPath, [
+        "--require", preload,
         bridgeFile,
         "--helper", helper,
         "--sha256", createHash("sha256").update(readFileSync(helper)).digest("hex"),
@@ -345,7 +371,8 @@ test("the bridge reports a helper that never started as the launch stage, and a 
       ], {
         encoding: "utf8",
         input: Buffer.from([1, 2, 3, 4]),
-        env: { SystemRoot: "/fixture/windows", USERNAME: "fixture-user" },
+        env: { SystemRoot: "/fixture/windows", USERNAME: "fixture-user",
+          FIXTURE_BRIDGE_HELPER: helper, FIXTURE_OPERATION_IMAGE: operationImage },
         stdio: ["pipe", "pipe", "pipe"],
         timeout: 10_000,
       });
@@ -356,6 +383,7 @@ test("the bridge reports a helper that never started as the launch stage, and a 
     writeFileSync(refused, "not executable here");
     chmodSync(refused, 0o600);
     const launch = run(refused);
+    assert.match(launch.stderr, /FIXTURE_DISPATCHED:1\n/, "the real bridge reached the injected launch decision");
     assert.notEqual(launch.status, 0);
     assert.match(launch.stderr, /BRAIN_DPAPI_STAGE:launch\n/);
     assert.equal(launch.stdout, "");
@@ -366,6 +394,7 @@ test("the bridge reports a helper that never started as the launch stage, and a 
     writeFileSync(ran, "#!/bin/sh\ncat >/dev/null\nexit 1\n");
     chmodSync(ran, 0o700);
     const definite = run(ran);
+    assert.match(definite.stderr, /FIXTURE_DISPATCHED:1\n/, "the real bridge reached the injected operation decision");
     assert.notEqual(definite.status, 0);
     assert.match(definite.stderr, /BRAIN_DPAPI_STAGE:protect\n/);
   } finally {

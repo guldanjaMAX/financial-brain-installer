@@ -3,7 +3,7 @@
   "derivation": "package-lock direct bundle integrity archives",
   "root_package": {
     "name": "brain-installer",
-    "version": "0.4.39"
+    "version": "0.4.45"
   },
   "bundles": [
     {
@@ -15,6 +15,66 @@
       "path_inventory_sha256": "53185836cad87dcfd5f837aec3f963c8f60bec71d033e9abc6e4edcc9a757ae6",
       "metadata_inventory_sha256": "85d3d2bef04681cbddb98dcbc7eabf3e392db1285d38da9d14ef81b963d31118",
       "content_inventory_sha256": "ae56c55df2baba407b4444d7bbbe8b6e785037ba62841b168881d310ee06cc78"
+    },
+    {
+      "name": "@noble/ciphers",
+      "version": "2.4.0",
+      "integrity": "sha512-AnjFn0Jv92laAkvMrghlFZq4qQCIN/4DxFV/eooqtC2YTjB7kBeLMS2T9KJX4Dn+ZVXLOwK0lSgqDtx9gvxtiw==",
+      "file_count": 33,
+      "total_bytes": 548134,
+      "path_inventory_sha256": "e123d92cefca979c7672ef59dac35de926d720a7de742e1df75b92f46801d385",
+      "metadata_inventory_sha256": "5842b2914a46b0bc4c2ad8f99c21662a41bff13c014be3ecec7f9cdd94354203",
+      "content_inventory_sha256": "2019149512795f7ac8e61ce6ad0cef28b4d09899a434df9cbf935d96519ba1da"
+    },
+    {
+      "name": "@noble/curves",
+      "version": "2.0.1",
+      "integrity": "sha512-vs1Az2OOTBiP4q0pwjW5aF0xp9n4MxVrmkFBxc6EKZc6ddYx5gaZiAsZoq0uRRXWbi3AT/sBqn05eRPtn1JCPw==",
+      "file_count": 108,
+      "total_bytes": 1239653,
+      "path_inventory_sha256": "8a99d78165f60421b9c1446b512810a8c28487061a7ef86da1f56857be2da7c7",
+      "metadata_inventory_sha256": "71dbe8450d16477e49ba389ff9b4bbb2ce2d77b715292f277cf5b6d90e268151",
+      "content_inventory_sha256": "d346e573843a3cf17e8414b60073652e106b74691d4140480cd6f815f67ae6cf"
+    },
+    {
+      "name": "@noble/hashes",
+      "version": "2.0.1",
+      "integrity": "sha512-XlOlEbQcE9fmuXxrVTXCTlG2nlRXa9Rj3rr5Ue/+tX+nmkgbX720YHh0VR3hBF9xDvwnb8D2shVGOwNx+ulArw==",
+      "file_count": 98,
+      "total_bytes": 670013,
+      "path_inventory_sha256": "ec706dfb5e7a04ff894a80e4b475711b8b9c52ca2e5ccf5f1eed67b99dbf7fc9",
+      "metadata_inventory_sha256": "e050b9e4d6d9355e2179258e19f8c6048f09d20c20afef6218c1e5b87f3acf3a",
+      "content_inventory_sha256": "144f2d1ed790c843dd9ec854db853a53bba084493c6086d9dbeebe3f4b706e40"
+    },
+    {
+      "name": "@noble/post-quantum",
+      "version": "0.5.4",
+      "integrity": "sha512-leww0zzIirrvwaYMPI9fj6aRIlA/c6Y0/lifQQ1YOOyHEr0MNH3yYpjXeiVG+tWdPps4XxGclFWX2INPO3Yo5w==",
+      "file_count": 38,
+      "total_bytes": 324197,
+      "path_inventory_sha256": "821757dfddf0b43ac0e4d46e59af14116ea07407493af96ca49b101acf5fb9a0",
+      "metadata_inventory_sha256": "c18b82d5e5cb1c93e5840ab106c2c0acce1765ede4b2138897ba1a7109edfbf3",
+      "content_inventory_sha256": "7a2e28a92df92f55eeb093f8075e990d26885a93de8d55e28564894ce111b42d"
+    },
+    {
+      "name": "@scure/base",
+      "version": "2.4.0",
+      "integrity": "sha512-thZ1TuJwFwBblOhgsjDKvvGirBxNp+wSvY/DR6tJBJOTDhdAAcHJ8Vbr2eFnqaxeca4+t0i9KBf+uHYGWwZORg==",
+      "file_count": 6,
+      "total_bytes": 145274,
+      "path_inventory_sha256": "411b4a19ffbd2d9383b62b556b9f06c834e4aa50204efd5e83033ecfa812b537",
+      "metadata_inventory_sha256": "a8c9d7f4f14c10a215267e4c16e13055415a5d6bf7a0f39de91c12e940e72cf4",
+      "content_inventory_sha256": "950ef5cdbd6e290f68bd6e37ac15963a2d7100407940cb4656be142b17222902"
+    },
+    {
+      "name": "age-encryption",
+      "version": "0.3.1",
+      "integrity": "sha512-bYgd7lxM7tEANmb9bXf7xTFB3Qpq+JGKinVSdFh5MV+t2fJJZSTdKhWkvXTFJQGysZd+K9Dt3F+n+4DKazXlnQ==",
+      "file_count": 21,
+      "total_bytes": 93266,
+      "path_inventory_sha256": "a19a936d9d23c0033a1913aeabf7796804bca6c98581e2ac16c24d48490e2cfa",
+      "metadata_inventory_sha256": "059788fddca61dce1fd59b53df15b5dd9c57261ceb9bae537fcb46d3620f31ab",
+      "content_inventory_sha256": "2bc365748bc47880d922eb12422588a7375884cbf35ea03b6cb7a4960260a960"
     },
     {
       "name": "fflate",
@@ -47,5 +107,5 @@
       "content_inventory_sha256": "175207799152e09d7c96010bd6ae80414de26e549c31843073c4cf1460fbb829"
     }
   ],
-  "inventory_sha256": "8529920733a96acaf2138d564c34089d1b0c60774dedbe3fc6e5d58afdad591e"
+  "inventory_sha256": "861a43163965af5324fafd3521d5c70e866510e50fbe287ecf656e5a5ec95e4e"
 }

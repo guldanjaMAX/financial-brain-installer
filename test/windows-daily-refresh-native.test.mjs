@@ -121,7 +121,7 @@ test("Windows daily runtime uses exact native task info and reports denied inspe
 });
 
 
-for (const pathKind of ["ascii", "accented"]) test(`real Windows registers, verifies and removes the product daily XML without running it (${pathKind})`, {
+for (const [pathKind, owner] of [["ascii", "owner"], ["accented", "ownér"], ["CJK", "測試用戶"]]) test(`real Windows registers, verifies and removes the product daily XML without running it (${pathKind})`, {
   skip: process.platform === "win32" ? false : "requires real win32 schtasks registration; fixture readback is not host proof",
 }, t => {
   const probe = taskXmlProbe(t);
@@ -132,8 +132,7 @@ for (const pathKind of ["ascii", "accented"]) test(`real Windows registers, veri
   assert.equal(current.status, 0, "current-user SID lookup succeeded");
   const sid = String(current.stdout).trim().match(/^"(?:[^"]|"")*","(S-1-\d+(?:-\d+)+)"$/u)?.[1];
   assert.ok(sid, "a current-user SID was observed");
-  const home = realpathSync.native(mkdtempSync(join(tmpdir(), pathKind === "accented"
-    ? "daily-registration-probe-ownér-" : "daily-registration-probe-owner-")));
+  const home = realpathSync.native(mkdtempSync(join(tmpdir(), `daily-registration-probe-${owner}-`)));
   const identity = { id: `v1-${randomBytes(16).toString("hex")}`, principal: `sid:${sid}` };
   const name = `\\Financial Brain Probe\\${identity.id}`;
   const plan = { identity, manifest_path: join(home, "synthetic.manifest.json"), manifest_path_hash: "sha256:path",

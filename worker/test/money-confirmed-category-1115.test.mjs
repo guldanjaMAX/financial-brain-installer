@@ -30,9 +30,10 @@ async function query(f,sql,extra={}) {
   return r;
 }
 function qualified(r,minor,category) {
-  assert.ok(r.confidence.percent<90,r.confidence_text);
-  assert.ok(r.confidence_text.includes(dollars(minor)),'the affected category dollars are named');
-  assert.ok(r.confidence_text.includes(category),'the contrary confirmed category is named');
+  const reasons=r.confidence.reasons.join(' ');
+  assert.ok(r.confidence.percent<90,reasons);
+  assert.ok(reasons.includes(dollars(minor)),'the affected category dollars are named');
+  assert.ok(reasons.includes(category),'the contrary confirmed category is named');
   assert.match(r.confidence.missing.join(' '),/asset|principal|ownership|allocation/i);
 }
 const cases=[

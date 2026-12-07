@@ -140,6 +140,36 @@ test('a 12-account classified book keeps clean posted wording in summary coverag
   assert.ok(Number.isInteger(payload.months[11].totals.find(row => row.currency === 'USD').income_minor));
   assert.match(payload.coverage_text, /clean posted/);
 });
+
+test('one aggregate on a 20-account feed retains cents and material coverage in both MCP replies', async t => {
+  const f = overviewFixture(t);
+  t.mock.method(Date, 'now', () => Date.parse(AS_OF));
+  for (let i = 0; i < 20; i++) {
+    const slug = `checking-${i}`;
+    f.account(slug, 'live');
+    f.connection(slug);
+    f.run('UPDATE fin_accounts SET mask=? WHERE account_slug=?', String(2500 + i), slug);
+    if (i < 19) f.coverage(slug, THROUGH, THROUGH);
+    f.row(`posted-${i}`, slug, THROUGH, 101 + i, 'inflow', { description: 'Payroll deposit' });
+    if (i < 19) f.run("UPDATE fin_transactions SET payee=?, category='INCOME_WAGES', category_basis_state='confirmed' WHERE txn_uid=?",
+      `Outside employer ${i}`, `posted-${i}`);
+  }
+  f.run('UPDATE bank_feed_items SET last_synced_at=?', '2025-12-31T20:00:00Z');
+  f.row('pending', 'checking-0', THROUGH, 1234, 'outflow', { pending: true, description: 'Card authorization' });
+  const args = { sql: `SELECT currency,SUM(amount_minor) AS cents FROM txn WHERE posted_on='${THROUGH}' GROUP BY currency`,
+    from: THROUGH, through: THROUGH };
+  for (const remote of [false, true]) {
+    const { payload, bytes } = await reply(f, 'brain_money_query', args, remote);
+    assert.ok(bytes < 50_000, `one aggregate took ${bytes} bytes`);
+    assert.deepEqual(payload.rows, [{ currency: 'USD', cents: 2210 }]);
+    assert.equal(payload.byte_limited, undefined);
+    assert.equal(payload.confidence_text, undefined);
+    assert.equal(payload.evidence.accounts.length, 20);
+    assert.equal(payload.evidence.accounts.find(a => a.account_slug === 'checking-0').pending.outflow_minor, 1234);
+    assert.equal(payload.evidence.accounts.find(a => a.account_slug === 'checking-1').pending, undefined);
+    assert.deepEqual(payload.evidence.accounts.find(a => a.account_slug === 'checking-19').unverified_dates, [{ from: THROUGH, to: THROUGH }]);
+  }
+});
 test('money query bounds Unicode and escaped JSON bytes with a complete green control',async t=>{
   const f=overviewFixture(t);
   t.mock.method(Date,'now',()=>Date.parse(AS_OF));

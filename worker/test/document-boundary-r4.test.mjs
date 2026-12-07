@@ -305,7 +305,10 @@ test('M1: the real route screens dash, OMB and layout filings', async () => {
     const h = await build({sources:[sources[0]],docs:[doc('records-1','archive','Annual archive',content,1,{textSource})],draft:'Wages: $56000 [1].'});
     try {
       const search = await h.unified('What does the annual archive contain?');
-      assert.ok(search.body.results.length,'real retrieval found the record');
+      assert.equal(search.body.answer_contract.retrieved_count, 1, 'real retrieval found the record');
+      assert.equal(search.body.results.length, 0);
+      assert.equal(search.body.documents_set_aside, 1);
+      assert.doesNotMatch(JSON.stringify(search.body), /56000/);
       const r = await h.think('What does the annual archive contain?');
       assert.equal(r.http,200);contract(r.body);
       assert.equal(r.body.withheld_documents?.count,1);assert.doesNotMatch(r.body.answer,/56000/);

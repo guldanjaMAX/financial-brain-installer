@@ -1,0 +1,161 @@
+import { spawnSync } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
+import { cpSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { basename, dirname, isAbsolute, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { localToolEnvironment } from "../doctor.mjs";
+import { privateRuntimeInventory } from "./private-update-runtime.mjs";
+import { publishDirectoryWithRetrySync, replaceFileWithRetrySync } from "./rename-retry.mjs";
+import { readStableSelection, stableEntries, stableEntryPath } from "./stable-launcher.mjs";
+import { withWindowsTaskMutationLock } from "./windows-task-contract.mjs";
+
+const launcherSource = fileURLToPath(new URL("./stable-launcher.mjs", import.meta.url));
+const productRoot = dirname(dirname(launcherSource));
+
+export function stableLauncherBin({ platform = process.platform, environment = process.env, home } = {}) {
+  if (platform !== "darwin" && platform !== "win32") return null;
+  const ownerHome = home ?? (platform === "win32" ? environment.USERPROFILE : environment.HOME) ?? homedir();
+  return isAbsolute(ownerHome) ? join(ownerHome, ".brain", "bin") : null;
+}
+
+export function findStableLauncher(options) {
+  const bin = stableLauncherBin(options);
+  if (!bin) return null;
+  const launcher = join(bin, "brain.mjs");
+  try {
+    // Keep a previously migrated binding recognizable even if the pointer or
+    // selected runtime later needs repair. Never fall back to a moving path.
+    if (!lstatSync(bin).isDirectory() || !lstatSync(dirname(bin)).isDirectory()) return null;
+    if (lstatSync(join(bin, "current-version.json"), { throwIfNoEntry: false })) return launcher;
+    const prototype = readFileSync(launcherSource);
+    const existing = lstatSync(launcher, { throwIfNoEntry: false });
+    if (existing?.isFile() && existing.size === prototype.length && readFileSync(launcher).equals(prototype)) return launcher;
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+  }
+  return null;
+}
+
+export function stableLauncherTarget(launcher, entry) {
+  const bin = dirname(launcher);
+  const selection = readStableSelection(bin);
+  return selection ? stableEntryPath(bin, selection.current, entry) : null;
+}
+
+function ensureDirectory(path) {
+  mkdirSync(path, { recursive: true, mode: 0o700 });
+  const stat = lstatSync(path);
+  if (!stat.isDirectory() || (process.getuid && (stat.uid !== process.getuid() || (stat.mode & 0o022)))) {
+    throw new Error("the Brain launcher needs an owner-controlled directory");
+  }
+}
+
+function publishFile(path, bytes, revalidate) {
+  const staging = `${path}.${randomBytes(12).toString("hex")}.tmp`;
+  try {
+    writeFileSync(staging, bytes, { flag: "wx", mode: 0o600, flush: true });
+    replaceFileWithRetrySync(staging, path, { revalidate });
+    if (!readFileSync(path).equals(bytes)) throw new Error("the Brain launcher readback did not match");
+  } finally {
+    rmSync(staging, { force: true });
+  }
+}
+
+function publishSelection(bin, before, after) {
+  publishFile(join(bin, "current-version.json"), Buffer.from(`${JSON.stringify(after)}\n`), () => {
+    if (JSON.stringify(readStableSelection(bin)) !== JSON.stringify(before)) {
+      throw new Error("the Brain launcher changed during update");
+    }
+  });
+}
+
+function withSelectionLock(bin, task) {
+  return withWindowsTaskMutationLock(dirname(dirname(bin)), { id: "stable-launcher" }, task, {
+    busyMessage: "the Brain tools selection is already being changed",
+  });
+}
+
+function ensureLauncher(bin) {
+  const launcher = join(bin, "brain.mjs");
+  const source = readFileSync(launcherSource);
+  const existing = lstatSync(launcher, { throwIfNoEntry: false });
+  if (!existing) {
+    publishFile(launcher, source, () => {
+      if (lstatSync(launcher, { throwIfNoEntry: false })) throw new Error("the Brain launcher path is already occupied");
+    });
+  } else if (!existing.isFile() || existing.nlink !== 1 || !readFileSync(launcher).equals(source)) {
+    throw new Error("the Brain launcher path is already occupied by different tools");
+  }
+  return launcher;
+}
+
+function checkedNode(args, { environment = process.env, nodePath = process.execPath } = {}) {
+  return spawnSync(nodePath, args, {
+    env: localToolEnvironment(environment, { BRAIN_NO_WRANGLER_LOGIN: "1" }),
+    encoding: "utf8", windowsHide: true, timeout: 30_000, maxBuffer: 16_384,
+  });
+}
+
+function smokeRuntime(cli, version, options) {
+  const result = checkedNode([cli, "--version"], options);
+  if (result.status !== 0 || result.stdout.trim() !== version) throw new Error("the staged Brain tools did not start at the expected version");
+}
+
+// Both update delivery routes reach this with an installed npm package. Source
+// checkouts are deliberately kept outside the owner launcher's version store.
+export function activateStableRuntime({ runtimeRoot = productRoot, initializeOnly = false, ...options } = {}) {
+  const bin = stableLauncherBin(options);
+  if (!bin || basename(runtimeRoot) !== "brain-installer" || basename(dirname(runtimeRoot)) !== "node_modules") return null;
+  for (const dir of [dirname(bin), bin, join(bin, "releases")]) ensureDirectory(dir);
+  const before = readStableSelection(bin);
+  if (initializeOnly && before) return withSelectionLock(bin, () => ensureLauncher(bin));
+  const source = realpathSync(runtimeRoot);
+  const pkg = JSON.parse(readFileSync(join(source, "package.json"), "utf8"));
+  if (pkg.name !== "brain-installer" || !/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/u.test(pkg.version)) {
+    throw new Error("the staged Brain package identity is invalid");
+  }
+  const inventory = privateRuntimeInventory(source);
+  const revision = `${pkg.version}-${createHash("sha256").update(inventory).digest("hex")}`;
+  const releases = join(bin, "releases");
+  const target = join(releases, revision);
+  if (!lstatSync(target, { throwIfNoEntry: false })) {
+    const staging = mkdtempSync(join(releases, ".stage-"));
+    try {
+      cpSync(source, staging, { recursive: true, verbatimSymlinks: true });
+      if (privateRuntimeInventory(staging) !== inventory) throw new Error("the copied Brain tools did not match the installed package");
+      try { publishDirectoryWithRetrySync(staging, target); }
+      catch (error) { if (!lstatSync(target, { throwIfNoEntry: false })) throw error; }
+    } finally {
+      rmSync(staging, { force: true, recursive: true });
+    }
+  }
+  const cli = stableEntryPath(bin, revision, "cli");
+  if (privateRuntimeInventory(target) !== inventory) throw new Error("the stored Brain tools did not match the installed package");
+  for (const entry of Object.keys(stableEntries).filter(entry => entry !== "cli")) {
+    if (checkedNode(["--check", stableEntryPath(bin, revision, entry)], options).status !== 0) {
+      throw new Error("a staged Brain entry could not be parsed");
+    }
+  }
+  smokeRuntime(cli, pkg.version, options);
+  return withSelectionLock(bin, () => {
+    const selected = readStableSelection(bin);
+    if (selected?.current === revision) return ensureLauncher(bin);
+    const launcher = ensureLauncher(bin);
+    publishSelection(bin, before, { current: revision, previous: before?.current ?? null });
+    return launcher;
+  });
+}
+
+// Local executable rollback only. The existing update recovery flow owns all
+// remote state and scheduler fences. Retained bytes must still match their pin.
+export function rollbackStableRuntime(bin, before = readStableSelection(bin)) {
+  if (!before?.previous) throw new Error("there is no previous Brain launcher version");
+  const cli = stableEntryPath(bin, before.previous, "cli");
+  const [version, digest] = before.previous.split("-");
+  if (createHash("sha256").update(privateRuntimeInventory(dirname(cli))).digest("hex") !== digest) {
+    throw new Error("the previous Brain tools no longer match their recorded identity");
+  }
+  smokeRuntime(cli, version);
+  withSelectionLock(bin, () => publishSelection(bin, before, { current: before.previous, previous: before.current }));
+}

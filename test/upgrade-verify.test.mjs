@@ -3450,13 +3450,21 @@ function packedProcessDetail(result) {
 import { appendFileSync } from "node:fs";
 const documentsRoute = "https://brain.example.invalid/api/admin/brain/documents";
 const adminKey = ${JSON.stringify(fakeWorkerAdminKey)};
+const startingPending = Number(process.env.FAKE_WORKER_PENDING || 0);
+let backlogReads = 0;
+if (startingPending > 0) {
+  // Advance the queue poll without spending a real minute in the packed test.
+  const realSetTimeout = globalThis.setTimeout;
+  globalThis.setTimeout = (callback, delay, ...args) =>
+    realSetTimeout(callback, delay === 60_000 ? 0 : delay, ...args);
+}
 globalThis.fetch = async (input, init = {}) => {
   const url = String(input?.url ?? input);
   const authenticated = new Headers(init.headers || {}).get("x-admin-key") === adminKey;
   appendFileSync(process.env.FAKE_WORKER_LOG, JSON.stringify({ url, authenticated }) + "\\n");
   if (url !== documentsRoute) throw new Error("unexpected fixture route");
   if (!authenticated) return new Response(JSON.stringify({ error: "unauthorized" }), { status: 401 });
-  const pending = Number(process.env.FAKE_WORKER_PENDING || 0);
+  const pending = backlogReads++ === 0 ? startingPending : 0;
   const ready = pending === 0;
   return new Response(JSON.stringify({
     version: "0.1.9",
@@ -3606,10 +3614,8 @@ globalThis.fetch = async (input, init = {}) => {
           JSON.stringify(reinstalledRequests),
         );
 
-        // Same installed launcher, same remembered manifest, but the fake
-        // Worker now reports queued vector work. The refusal must come from
-        // the backlog decision itself, before adoption and so before any
-        // verification, control-plane read, or deployment.
+        // The same installed launcher sees a busy queue, polls it again,
+        // and resumes the update in the same process after it clears.
         const pendingLog = join(sandbox, "fake-worker-pending.jsonl");
         const pendingUpdate = reinstall.status === 0
           ? spawnSync(installedLauncher, ["update"], {
@@ -3623,19 +3629,16 @@ globalThis.fetch = async (input, init = {}) => {
         const pendingOutput = `${pendingUpdate.stdout || ""}\n${pendingUpdate.stderr || ""}`;
         const pendingRequests = fakeWorkerRequests(pendingLog);
         check(
-          "the installed launcher refuses an update while the fake Worker reports queued vector work",
-          pendingUpdate.status !== 0 &&
-            !/The update is incomplete|saved checkpoint/u.test(pendingOutput) &&
-            /still indexing 5 recent items so they can be found by meaning/i.test(pendingOutput) &&
-            /nothing was changed/i.test(pendingOutput),
+          "the installed launcher waits for queued vector work and continues the update after it clears",
+          expectedAuthRefusal(pendingUpdate) &&
+            /finished indexing in about 1 minute\. Continuing the update\./i.test(pendingOutput) &&
+            !/run brain update again later/i.test(pendingOutput),
           pendingOutput,
         );
         check(
-          "the queued-work refusal reached the backlog decision and nothing after it",
-          pendingRequests.length === 1 &&
-            pendingRequests[0].url === "https://brain.example.invalid/api/admin/brain/documents" &&
-            pendingRequests[0].authenticated === true &&
-            !/Cloudflare access is not available|terminal cannot prompt securely|deploy/i.test(pendingOutput),
+          "the installed launcher reads the authenticated backlog again before continuing",
+          pendingRequests.length === 2 && pendingRequests.every(({ url, authenticated }) =>
+            url === "https://brain.example.invalid/api/admin/brain/documents" && authenticated === true),
           JSON.stringify({ pendingRequests, pendingOutput }),
         );
       }

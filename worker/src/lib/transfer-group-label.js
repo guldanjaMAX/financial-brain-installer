@@ -1,0 +1,160 @@
+const transferVerb = '(?:(?:(?:online|mobile|internet)(?: banking)?|automatic|scheduled|recurring|internal|account|bank|funds|ach) )?(?:transfers?|xfer|xfr|trf|tfr)|(?:incoming |outgoing )?wire(?: transfer)?(?: in| out)?|ach (?:credit|debit)|zelle(?: payment| transfer)?';
+const transferLead = new RegExp('^(?:' + transferVerb + ')(?=\\s|$)', 'i');
+const directedTransfer = new RegExp('^(' + transferVerb + ') (to|from|into) (.+)$');
+const genericTransfer = new RegExp('^(?:' + transferVerb + ')(?: in| out| credit| debit)?$');
+const reference = '(?:ref(?:erence)?|conf(?:irmation)?|trace|transaction(?: id)?|trn|id)\\.?(?: (?:number|no\\.?))?(?:\\s*[:#]+\\s*|\\s+)';
+const code = '(?=[a-z0-9/-]*\\d)[a-z0-9]+(?:[-/][a-z0-9]+)*';
+const leadingReference = new RegExp('^(' + transferVerb + ') ' + reference + code + ' (?=(?:to|from|into) )', 'i');
+const trailingReference = new RegExp('(?:\\s+|\\s*[;,]\\s*)' + reference + code + '\\.?$', 'i');
+const trailingDate = /(?:\s+on\s+\d{1,2}-\d{1,2}|\s+(?:on\s+)?(?:\d{4}-\d{2}-\d{2}|\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|(?:0?[1-9]|1[0-2])\/(?:0?[1-9]|[12]\d|3[01])))\.?$/i;
+const words = value => (String(value || '').normalize('NFKC').toLowerCase().match(/[\p{L}\p{N}]+/gu) || []).join(' ');
+const safeLabel = value => value.replace(/\d(?:[\s-]*\d){4,}/g, '[redacted]');
+const accountLocator = value => value.replace(/^(chk|sav)(?= (?:(?:account|acct) )?(?:ending (?:in )?)?x{0,4}\d{2,4}$)/,
+  (_, kind) => kind === 'chk' ? 'checking' : 'savings');
+
+// Trim only bank syntax. An unmarked number can be part of the account
+// locator or the party's name, so it stays in the memo.
+export function normalizeTransferMemo(value) {
+  const memo = String(value || '').normalize('NFKC').trim().replace(/\s+/g, ' ');
+  if (!transferLead.test(memo)) return memo;
+  return memo.replace(leadingReference, '$1 ')
+    .replace(trailingReference, '').replace(trailingDate, '').replace(trailingReference, '')
+    .replace(/[;,]\s*$/, '').trim();
+}
+
+export function directedTransferEndpoints(description) {
+  const match = directedTransfer.exec(words(normalizeTransferMemo(description)));
+  if (!match) return null;
+  const [, verb, direction, locator] = match;
+  const bilateral = direction === 'from' && /^(.+?) (?:to|into) (.+)$/.exec(locator);
+  return bilateral ? { form: 'bilateral', source: accountLocator(bilateral[1]), destination: accountLocator(bilateral[2]) }
+    : { form: 'unary', verb, direction: direction === 'into' ? 'to' : direction, locator: accountLocator(locator) };
+}
+
+export function isUnqualifiedWire(endpoint) {
+  return endpoint?.form === 'unary' && /^(?:(?:incoming|outgoing) )?wire(?: in| out)?$/.test(endpoint.verb);
+}
+
+function plaidDetails(row) {
+  return row.plaid_details_json ? JSON.parse(row.plaid_details_json) || {} : {};
+}
+
+export function bankTransferMemo(row) {
+  const original = plaidDetails(row).original_description;
+  return transferLead.test(normalizeTransferMemo(original)) ? original : row.description;
+}
+
+// A Plaid payment app or financial institution often describes the rail.
+// Only merchant and income-source names supply an attributed outside party.
+function outsideParties(details) {
+  return (details.counterparties || []).filter(party => ['merchant', 'income_source'].includes(party.type));
+}
+
+export function transferCounterparty(row) {
+  const parties = new Set(outsideParties(plaidDetails(row)).map(party => party.name));
+  return parties.size === 1 ? [...parties][0] : null;
+}
+
+export const hasPlaidOutsideParty = row => Boolean(row.plaid_details_json && outsideParties(plaidDetails(row)).length);
+
+export function missingPlaidTransferEvidence(error) {
+  return [error?.message, error?.cause?.message].some(message =>
+    /no such table:\s*(?:main\.)?fin_plaid_transaction_evidence\b/i.test(message || ''));
+}
+
+export async function readWithOptionalPlaidTransferEvidence(read) {
+  try {
+    return await read(true);
+  } catch (error) {
+    if (!missingPlaidTransferEvidence(error)) throw error;
+    // During schema upgrades preserve the existing read with no Plaid evidence.
+    return read(false);
+  }
+}
+
+export function transferGroupMemo(row) {
+  const raw = bankTransferMemo(row);
+  const payee = words(row.payee);
+  if (payee && payee !== words(raw) && !genericTransfer.test(payee)) return null;
+  const counterparty = transferCounterparty(row);
+  if (counterparty) return safeLabel(counterparty);
+  const memo = normalizeTransferMemo(raw);
+  return transferLead.test(memo) && memo !== row.description?.trim() ? safeLabel(memo) : null;
+}
+
+const outsideTransferWords = /\b(?:client|customer|invoice|sale|sales|payroll|wages|refunds?|refunded|reversals?|reversed|returns?|returned|reimbursement|chargebacks?|revenue|income|bonus|cashback|fees?|interest|payouts?)\b/i;
+// Plaid also uses TRANSFER_IN for cash/check deposits and older loan codes.
+// Those subtypes, and the corresponding cash withdrawal subtype, stay with
+// their existing cash and loan readers.
+function plaidTransferCode(row) {
+  if (row.source_provider !== 'plaid' || row.basis_state !== 'confirmed') return null;
+  const details = plaidDetails(row);
+  if (details.payment_channel === 'in store' || outsideParties(details).length ||
+      row.category_basis_state === 'confirmed' && row.category &&
+        !/^(?:(?:internal |bank )?transfers?|savings)(?:\b|_)/i.test(row.category)) return null;
+  const code = details.category_detailed || details.category_primary || row.category || '';
+  const prefix = row.direction === 'inflow' ? 'TRANSFER_IN' : 'TRANSFER_OUT';
+  if (!(code === prefix || code.startsWith(prefix + '_')) || /_(?:DEPOSIT|CASH_ADVANCES_AND_LOANS|WITHDRAWAL|CRYPTO)$/.test(code)) return null;
+  const text = words([row.description, row.payee, details.original_description].filter(Boolean).join(' '));
+  if (outsideTransferWords.test(text) || /\b(?:cash|check|cheque|atm|mobile|remote) deposit\b/.test(text)) return null;
+  return code;
+}
+
+function transferLeg(row, self, other, accounts, resolves) {
+  if (!plaidTransferCode(row)) return null;
+  const details = plaidDetails(row);
+  const memo = bankTransferMemo(row);
+  const text = words(normalizeTransferMemo(memo));
+  const payee = words(row.payee);
+  const banks = (details.counterparties || []).filter(party => party.type === 'financial_institution');
+  const namesBank = value => banks.some(party => words(party.name) === value);
+  const belongsToOther = value => other && resolves(value, other, accounts);
+  if (payee && payee !== words(memo) && !genericTransfer.test(payee) && !namesBank(payee) && !belongsToOther(payee)) return null;
+  const endpoint = directedTransferEndpoints(memo);
+  if (endpoint?.form === 'bilateral') {
+    const [posting, peer] = row.direction === 'outflow' ? [endpoint.source, endpoint.destination] : [endpoint.destination, endpoint.source];
+    return resolves(posting, self, accounts) && belongsToOther(peer) ? 'exact' : null;
+  }
+  if (endpoint) {
+    if (endpoint.direction !== (row.direction === 'outflow' ? 'to' : 'from')) return null;
+    if (belongsToOther(endpoint.locator)) return 'exact';
+    return namesBank(endpoint.locator) ? 'bank' : null;
+  }
+  return genericTransfer.test(text) ? 'generic' : null;
+}
+
+export function possiblePlaidOwnCredit(row, self, accounts, resolves) {
+  if (row.direction !== 'inflow' || !['checking', 'savings'].includes(self?.account_kind)) return false;
+  const code = plaidTransferCode(row);
+  if (!code) return false;
+  // An opaque account-transfer label can still be reported as possible own
+  // money when the bank did not send any named payer.
+  return Boolean(transferLeg(row, self, null, accounts, resolves) ||
+    /_(?:ACCOUNT_TRANSFER|SAVINGS)$/.test(code) && !row.payee &&
+    !directedTransferEndpoints(bankTransferMemo(row)));
+}
+
+export function plaidTransferPairEvidence(pair, accounts, resolves) {
+  const { out: debitRow, in: creditRow } = pair;
+  if (debitRow.source_provider !== 'plaid' || creditRow.source_provider !== 'plaid' ||
+      debitRow.direction !== 'outflow' || creditRow.direction !== 'inflow' ||
+      debitRow.amount_minor <= 0 || debitRow.amount_minor !== creditRow.amount_minor || debitRow.currency !== creditRow.currency ||
+      !(Math.abs(Date.parse(debitRow.posted_on) - Date.parse(creditRow.posted_on)) <= 3 * 86400000)) return null;
+  const out = accounts.get(pair.out.effective_account_slug), into = accounts.get(pair.in.effective_account_slug);
+  if (!out || !into || out === into ||
+      [out, into].some(account => !['checking', 'savings'].includes(account.account_kind) || account.account_kind_balance_conflict)) return null;
+  const debit = transferLeg(pair.out, out, into, accounts, resolves);
+  const credit = transferLeg(pair.in, into, out, accounts, resolves);
+  if (!debit || !credit) return null;
+  if (debit === 'exact' || credit === 'exact') {
+    // A named institution must agree with the actual other account.
+    const agrees = (row, account) => plaidDetails(row).counterparties?.some(party =>
+      party.type === 'financial_institution' && words(party.name) === words(account.institution));
+    if (debit === 'bank' && !agrees(pair.out, into) || credit === 'bank' && !agrees(pair.in, out)) return null;
+    return 'plaid_transfer_endpoint';
+  }
+  // The caller already established a unique exact-cents/date match. Without
+  // a locator, paired account-transfer codes still yield an estimated reading.
+  return debit === 'generic' && credit === 'generic' &&
+    [pair.out, pair.in].every(row => /_ACCOUNT_TRANSFER$/.test(plaidTransferCode(row))) ? 'plaid_transfer_categories' : null;
+}

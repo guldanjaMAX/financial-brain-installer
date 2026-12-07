@@ -579,7 +579,7 @@ for (const mode of ["absent", "expired", "scanner", "policy"]) {
     assert.equal(first.state.history_id, state.history_id, "pre-walk marker cannot pass an unfinished walk");
     const second = await f.once();
     assert.equal(second.error, null);
-    assert.deepEqual(pages, [null, "page-b"], "durable page token resumes after restart");
+    assert.deepEqual(pages, [null, "page-b", null], "restart reads the saved recovery page and the newest page");
     assert.equal(f.profileReads, 1, "pre-walk anchor is retained across invocations");
     assert.equal(f.fullLists || 0, 0, "legacy unbounded listing never reached");
     assert.deepEqual(f.reads, ["recovery-a", "recovery-b"]);
@@ -960,7 +960,7 @@ test("R3 GMAIL-04: interrupted bootstrap survives a policy change", async () => 
   const pages = f.listPages;
   const control = await f.once();
   assert.equal(control.error, null);
-  assert.equal(f.listPages, pages, "unchanged recovery continues its stored stage");
+  assert.equal(f.listPages, pages + 1, "stored recovery reads only the newest mailbox page");
 }));
 
 test("R3 GMAIL-04: expiry replaces completed recovery while retaining owner decisions", async () => fixture(async f => {
@@ -1110,13 +1110,14 @@ test("R3 founder-scale daily recovery is bounded at 1.9 million identities and r
   });
   f.options = { ingestNowMs: () => anchor };
   const first = await daily();
-  assert.equal(pages, 32, "actual daily hard window budget reached");
+  assert.equal(pages, 63, "32 recovery pages plus a newest-page read after each of the last 31");
   assert.equal(f.reads.length, 16000, "only bounded provider work despite founder-scale mailbox");
   assert.equal(first.sources[0].status, "deferred");
   assert.equal(f.state().gmail_recovery.page_token, "16000");
   assert.equal(f.state().history_id, undefined);
   const second = await daily();
-  assert.equal(pages, 64); assert.equal(pageTokens[32], 16000, "restart resumes saved mailbox suffix");
+  assert.equal(pages, 127, "32 more recovery pages and 32 newest-page reads");
+  assert.equal(pageTokens[63], 16000, "restart resumes saved mailbox suffix");
   assert.equal(second.sources[0].status, "deferred");
   assert.equal(f.profileReads, 1, "recovery anchor not restarted");
   assert.equal(new Set(f.reads).size, f.reads.length, "processed prefix is not replayed");

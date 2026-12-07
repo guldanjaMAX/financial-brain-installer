@@ -188,14 +188,14 @@ test("other callback failures show a fixed diagnostic code", async () => {
   assert.doesNotMatch(seen.pages[0].html, /<script>fixture/);
 });
 
-test("browser-open success hides the URL; failed-open control also hides it", async () => {
+test("browser handoff displays the sign-in request for both accepted and failed launch", async () => {
   const opened = await callbackProbe();
   assert.equal(opened.exchanges, 1);
-  assert.doesNotMatch(opened.logs.join("\n"), /https:\/\/accounts\.google/);
+  assert.match(opened.logs[0], /^Sign in here: https:\/\/accounts\.google\.com\/o\/oauth2\/v2\/auth\?/);
   const fallback = await callbackProbe({ opens: false });
   assert.equal(fallback.exchanges, 0);
   assert.match(fallback.error, /Could not open the sign-in page/);
-  assert.doesNotMatch(fallback.logs.join("\n"), /https:\/\/accounts\.google/);
+  assert.match(fallback.logs[0], /^Sign in here: https:\/\/accounts\.google\.com\/o\/oauth2\/v2\/auth\?/);
 });
 
 test("Google CLI confirms storage with owner words and a masked account", async () => {
@@ -208,6 +208,8 @@ test("Google CLI confirms storage with owner words and a masked account", async 
       env: { GOOGLE_CLIENT_ID: "fixture" },
       withSourceIngestLock: async (_input, action) => action({ assertOwned() {} }),
       authorizeGoogle: async ({ scopes }) => { calls.push("authorize"); return { access_token: "fixture", refresh_token: "fixture", scope: scopes.join(" ") }; },
+      readGoogleDriveAccountId: async () => "00000000000000000001",
+      createGoogleTokenProvider: () => async () => "fixture-old-access",
       fetchConnectedAccountEmail: async () => { calls.push("identity"); return "owner@example.invalid"; },
       loadGoogleTokens: () => ({}),
       saveGoogleTokens: () => { calls.push("save"); assert.doesNotMatch(lines.join("\n"), /✓ Google connected/); },
@@ -255,6 +257,8 @@ test("Google Desktop download supplies one credential pair and emits only creden
         assert.ok(credentials.clientId === clientId && credentials.clientSecret === clientSecret, "uses the downloaded pair");
         return { access_token: "synthetic-access", refresh_token: "synthetic-refresh", scope: [SCOPES.drive, SCOPES.gmail].join(" ") };
       },
+      readGoogleDriveAccountId: async () => "00000000000000000001",
+      createGoogleTokenProvider: () => async () => "fixture-old-access",
       fetchConnectedAccountEmail: async () => "owner@example.invalid",
       loadGoogleTokens: () => store,
       saveGoogleTokens: (next) => { store = next; },
@@ -309,6 +313,8 @@ async function probeGoogleConnect(args, tokenScope, { invalidDownload = false, t
         calls.push(["authorize", clientId === "fixture.apps.googleusercontent.com", scopes]);
         return { access_token: "fixture", refresh_token: "fixture", scope: tokenScope };
       },
+      readGoogleDriveAccountId: async () => "00000000000000000001",
+      createGoogleTokenProvider: () => async () => "fixture-old-access",
       fetchConnectedAccountEmail: async () => { calls.push("identity"); return null; },
       saveGoogleTokens: () => calls.push("save"),
     });
@@ -537,9 +543,10 @@ test("failed launch and callback timeout each allow one private clipboard retry"
       });
       assert.deepEqual(copies, [url]);
       assert.deepEqual(failures, [true]);
-      assert.equal(lines.length, 1);
-      assert.match(lines[0], /Paste.*clipboard.*browser/);
-      assert.doesNotMatch(lines[0], /https:|state=fixture/);
+      assert.equal(lines.length, 2);
+      assert.equal(lines[0], `Sign in here: ${url}`);
+      assert.match(lines[1], /Paste.*clipboard.*browser/);
+      assert.doesNotMatch(lines[1], /https:|state=fixture/);
     } finally {
       clearTimeout(keepAlive);
     }

@@ -99,41 +99,6 @@ already reached answer-quality failure; an otherwise passing stage requires a su
 
 ## Checks
 
-### Engine-exit stops
-
-The native TEST host preserves `recover:engine-exited:at:<step>` and adds a closed
-`engineStop` object to both first-answer and owner-journey stop receipts. Its `reason`
-is `engine-exit-code-zero`, `-nonzero`, `-crash`, `-killed`, `-oom`, or `-unavailable`
-(each shorthand has the full `engine-exit-code` prefix). These are Windows exit-code
-classes, not proof of an underlying cause. Generic code 137 remains nonzero. Unobserved
-exit status is unavailable, never zero. `window` is `window-lost-seen` or
-`window-lost-not-seen`; `process` is `process-failed-seen` or `process-failed-not-seen`.
-These signals describe events observed before the receipt snapshot, not Windows Event Log
-queries. All diagnostic values satisfy the letters-and-dashes reason grammar.
-
-Collect the exact sibling `<result-file>.engine-exit.json` with the result, including on
-failed runs. It is written with CreateNew in the protected result directory, outside the
-watched folder, once only. It contains at most 40 terminal lines, each bounded to 256 input
-characters. Only fixed engine stages and known diagnostic error codes survive redaction;
-all other lines become `[engine output redacted]`. Paths, script line numbers, arbitrary
-prose and credentials are never retained. `truncated` records dropped or oversized lines.
-The snapshot includes a partial final line and only terminal bytes already observed when
-recovery starts; it does not wait for a live or blocked drain thread. Empty logs are explicit
-empty arrays. `engineStop.log` is `engine-log-written` or `engine-log-write-failed`; a failed
-diagnostic write cannot replace the original recovery stop. The external fleet collector
-must collect this sibling explicitly. This change does not prove ZIP collection or explain
-past receipts which did not capture this evidence.
-
-`visual/tests/engine-stop-1203.test.cjs` checks the mapping table and host wiring offline.
-`visual/tests/engine-stop-1203-native.ps1 -Root <visual-root> -Output <fresh-scratch>`
-compiles and exercises the actual TEST receipt/writer source with synthetic data, including
-ring and line bounds, concurrent capture, redaction, both receipt modes, closed fields,
-single-write behavior and write failure. It also runs the real ConPTY engine adapter against
-its own synthetic child to prove terminal forwarding and exit capture before the original
-callback. It opens no browser or endpoint. Both are wired
-into the Windows engine test chain. MAIN must run the native probe and compiled owner/TEST
-build comparison; source projection alone does not establish executable byte parity.
-
 `visual/tests/testcont1203.test.cjs` runs without endpoints, credential stores or a browser. It loads
 the real driver and TEST scripts, checks mocked transport/observations, rejection decision counters,
 PKCE/state, exact figures/citations, native source boundaries, packaging and 49 pinned owner input

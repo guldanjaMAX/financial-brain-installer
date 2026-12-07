@@ -525,7 +525,7 @@ Before raising it, check **why** you hit it. A cap hit on a quiet day is a loop,
 **First, find out which source stopped:**
 
 ```
-node brain.mjs sources <manifest>
+node brain.mjs sources <manifest> --diagnostics
 ```
 
 One line per source. The columns are `name`, `kind`, `zone`, `physical`,
@@ -576,7 +576,7 @@ node brain.mjs sources <manifest>
 **a. Is it actually in there?**
 
 ```
-node brain.mjs sources <manifest>
+node brain.mjs sources <manifest> --diagnostics
 ```
 
 The concise columns are `name`, `kind`, `zone`, `physical`, `readable`, and

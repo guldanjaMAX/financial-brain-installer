@@ -111,7 +111,10 @@ export function BankConnectionRow({ bank, outcome, status, inventory, attention,
           </div>
           <p className="mt-1 text-[14px] leading-relaxed text-ink-soft">{line}</p>
           {ownerCount > 0 && line !== ownerLine && <p className="text-[14px] text-ink-soft">{ownerLine}</p>}
+          {bank.health?.tie_out_text && <p className="mt-1 text-[13px] text-ink-soft">{bank.health.tie_out_text}</p>}
           <CompleteSync bank={bank} now={now} zone={status.time_zone} />
+          {bank.status !== "removed" && bank.health?.cloud_sync_line && <p className="mt-1 text-[13px] text-ink-soft">{bank.health.cloud_sync_line}</p>}
+          {bank.status !== "removed" && bank.refresh_status_line && <p className="mt-1 text-[13px] text-ink-soft">{bank.refresh_status_line} <a className="text-accent underline" href="/app/connect/bank">Refresh settings</a></p>}
           {message && <p role="status" className="mt-2 text-[14px] text-act">{message}</p>}
         </div>
         <div className="col-start-2 empty:hidden sm:col-start-3 sm:self-center">
@@ -234,6 +237,8 @@ export function EverydayBankConnectionRow({ bank, outcome, attention, busy, rehe
         </div>
         <p className="mt-1 break-words text-[14px] leading-relaxed text-ink-soft">{everyday ? status.line : line}</p>
         {everyday && checked && Number.isFinite(Date.parse(checked)) && <p className="text-sm text-ink-soft">Last complete check {localDates(checked)}</p>}
+        {bank.status !== "removed" && bank.health?.cloud_sync_line && <p className="mt-1 text-[13px] text-ink-soft">{bank.health.cloud_sync_line}</p>}
+        {!summary && bank.status !== "removed" && bank.refresh_status_line && <p className="mt-1 text-[13px] text-ink-soft">{bank.refresh_status_line} <a className="text-accent underline" href="/app/connect/bank">Refresh settings</a></p>}
         {everyday && bank.history?.partial && <p className="text-sm text-ink-soft">Older records are still being checked.</p>}
         {/* A failure can take chip priority without resolving the owner's other task. */}
         {ownerCount > 0 && outcome !== "NEEDS" && (

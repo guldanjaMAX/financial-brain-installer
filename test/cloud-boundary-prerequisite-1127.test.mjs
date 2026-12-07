@@ -13,6 +13,7 @@ import {
 const directory = new URL('../migrations/d1/', import.meta.url);
 const filename = '0073_commit_boundary.sql';
 const tables = ['write_barrier', 'commit_receipts'];
+const auditTables = ['security_audit_head', 'security_audit_events', 'security_audit_checkpoints', 'security_audit_spool_deliveries'];
 const migration = () => readFileSync(new URL(filename, directory), 'utf8');
 
 test('recovery keeps the previous schema and frozen campaign unchanged', () => {
@@ -32,11 +33,27 @@ test('new schema exports both boundary tables through the actual selector', () =
   for (const table of tables) assert.ok(selected.includes(table), table);
 });
 
-test('recovery excludes Google cloud consent and refresh leases', () => {
-  for (const version of [74, 75]) {
+test('audit history starts at schema 81 and its append claim never enters recovery', () => {
+  const current = recoveryExportTables([{ version: 81 }]);
+  assert.ok(current.includes('documents'), 'nonempty actual export plan reached');
+  for (const table of auditTables) {
+    assert.ok(current.includes(table), table);
+    for (const version of [75, 76, 77, 78, 79, 80]) {
+      assert.ok(!recoveryExportTables([{ version }]).includes(table), `schema ${version}: ${table}`);
+    }
+    assert.ok(!V048_RECOVERY_DURABLE_TABLES.includes(table));
+  }
+  assert.ok(!current.includes('security_audit_append_guard'));
+  assert.doesNotMatch(recoveryBoundarySeedResetSql([{ version: 80 }]), /security_audit/);
+  assert.match(recoveryBoundarySeedResetSql([{ version: 81 }]), /DELETE FROM "security_audit_head"/);
+});
+
+test('recovery excludes live cloud consent, grants and refresh leases', () => {
+  for (const version of [74, 75, 76, 77, 78, 79, 80, 81, 82, 83]) {
     const selected = recoveryExportTables([{ version }]);
     for (const table of tables) assert.ok(selected.includes(table), table);
-    for (const table of ['google_cloud_connections', 'google_cloud_refresh_leases']) {
+    for (const table of ['google_cloud_connections', 'google_cloud_refresh_leases',
+      'connector_consent_intents', 'connector_grants', 'connector_code_grants', 'connector_token_grants', 'oauth_consents', 'oauth_refresh_families', 'oauth_refresh_tokens']) {
       assert.ok(!selected.includes(table), `schema ${version} exports ${table}`);
     }
   }
@@ -65,9 +82,9 @@ test('every SQL boundary resumes without reopening a pause or losing receipts', 
 
 test('schema 72 keeps its original migration followed by exact append-only cloud successors', () => {
   const files = readdirSync(directory).filter(f => /^\d{4}_.+\.sql$/.test(f)).sort();
-  assert.deepEqual(files.slice(-4), ['0072_gmail_saved_proof_witness.sql', filename,
-    '0074_google_cloud_consent.sql', '0075_google_cloud_refresh.sql']);
-  assert.equal(files.length, 75);
+  assert.deepEqual(files.slice(71), ['0072_gmail_saved_proof_witness.sql', filename,
+    '0074_google_cloud_consent.sql', '0075_google_cloud_refresh.sql', '0076_connector_consent.sql', '0077_connector_renewal.sql', '0078_connector_client_identity.sql', '0079_mcp_call_receipts.sql', '0080_connector_disclosure.sql', '0081_security_audit.sql', '0082_owner_mail_outbox.sql', '0083_connector_limits.sql', '0084_passkey_recovery.sql', '0085_refresh_runner.sql', '0086_source_ingest.sql', '0087_fin_transactions_posted_on_index.sql', '0088_owner_reports.sql', '0089_plaid_transfer_evidence.sql', '0090_monthly_report_packs.sql', '0091_source_progress.sql', '0092_provider_signin.sql', '0093_bank_balance_checks.sql', '0094_drive_account_identity.sql', '0095_answer_selfcheck_newest.sql', '0096_connector_save_consent.sql', '0097_answer_selfcheck_citation_index.sql', '0098_plaid_refresh_owner.sql', '0099_microsoft_cloud.sql', '0100_cloud_sync_status.sql', '0101_history_load.sql']);
+  assert.equal(files.length, 101);
 });
 
 test('aggregate remains queryable on the older schema without boundary tables', () => {
@@ -112,15 +129,33 @@ test('actual recovery verifier accepts seeded schema plus restored boundary data
   const files = readdirSync(directory).filter(f => /^\d{4}_.+\.sql$/.test(f)).sort();
   const migrations = files.map(file => ({ version: Number(file.slice(0, 4)),
     name: file.slice(0, -4), sql: readFileSync(new URL(file, directory), 'utf8') }));
+  const evidenceTable = 'fin_plaid_transaction_evidence';
+  const reportsTable = 'owner_report_versions';
+  const desktopTable = 'qbd_monthly_report_revisions';
+  const exportTables = recoveryExportTables(migrations);
+  assert.ok(!exportTables.includes('drive_folder_work'), 'grant-bound folder work is recreated empty');
+  assert.ok(exportTables.indexOf('fin_transactions') < exportTables.indexOf(evidenceTable));
+  assert.ok(exportTables.indexOf('sources') < exportTables.indexOf(desktopTable));
+  const through = version => recoveryExportTables(migrations.filter(migration => migration.version <= version));
+  assert.ok(!through(87).includes(reportsTable));
+  assert.ok(through(88).includes(reportsTable));
+  assert.ok(!through(88).includes(evidenceTable));
+  assert.ok(through(89).includes(evidenceTable));
+  assert.ok(!through(89).includes(desktopTable));
+  assert.ok(through(90).includes(desktopTable));
   const receipts = migrations.map(({ version, name, sql }) =>
     `INSERT INTO schema_migrations VALUES(${version},'${name}','2026-11-27T00:00:00Z','${createHash('sha256').update(sql).digest('hex').slice(0,16)}');`).join('\n');
   const restored = "INSERT INTO write_barrier VALUES(1,'paused',23,'update','2026-11-27T00:00:00Z');\n" +
-    "INSERT INTO commit_receipts VALUES('opaque-key','opaque-identity',4,'opaque-revision');\n";
+    "INSERT INTO commit_receipts VALUES('opaque-key','opaque-identity',4,'opaque-revision');\n" +
+    "INSERT INTO fin_transactions (id,txn_uid,account_slug,posted_on,amount_minor,direction,provenance,source_feed,source_provider,basis_state,recorded_at) " +
+    "VALUES (1,'fixture-transfer','fixture-account','2026-11-27',2500,'inflow','feed','bank-feed:fixture','plaid','confirmed','2026-11-27');\n" +
+    "INSERT INTO fin_plaid_transaction_evidence VALUES (1,'{\"payment_channel\":\"online\"}');\n";
   const path = join(scratch, 'artifact.sql');
   writeFileSync(path, migrations.map(m => m.sql).join('\n') + '\n' +
     recoveryBoundarySeedResetSql(migrations) + restored + receipts, { mode: 0o600 });
+  const coverageTables = [...tables, evidenceTable];
   const snapshot = await verifyRecoverySqlArtifact(null, { temporaryDirectory: scratch,
-    coverageTables: tables, consumeParts: consume => consume(path) });
-  assert.deepEqual(snapshot.tables, tables.map(table => ({ table, rows: 1 })),
-    'real verifier reached both restored rows and the exact schema inventory');
+    coverageTables, consumeParts: consume => consume(path) });
+  assert.deepEqual(snapshot.tables, coverageTables.map(table => ({ table, rows: 1 })),
+    'real verifier reached restored rows and the exact schema inventory');
 });

@@ -105,7 +105,9 @@ test('two SimpleFIN accounts do not qualify', () => {
 });
 
 test('the masked mirror still excludes the same import decisions', () => {
-  const rows = fixture({}, { account: '1234' });
+  const identity = { institution: 'Fixture bank', account_external_ref: 'fixture-account',
+    account_source_feed: 'bank-feed:fixture', account_kind: 'checking' };
+  const rows = fixture(identity, { account: '1234', ...identity });
   assert.deepEqual(run(rows, [1, 2, 3, 4, 5, 6]), rows.map(({ id, amount_minor, feed_kind }) => ({
     id,
     estimated: 1,

@@ -17,6 +17,14 @@ Object.defineProperty(globalThis, 'fetch', {
     calls[mutation ? 'writes' : 'reads']++;
     save();
     if (!target) throw new Error('offline fixture transport missing');
+    if (url.origin === 'https://www.googleapis.com' && url.pathname === '/drive/v3/about') {
+      const headers = new Headers(options.headers);
+      if (options.method !== 'GET' || options.redirect !== 'error' ||
+          url.search !== '?fields=user(permissionId)' || !headers.get('authorization')?.startsWith('Bearer ')) {
+        throw new Error('unexpected Drive account identity request');
+      }
+      return Response.json({ user: { permissionId: 'fixture-drive-owner' } });
+    }
     return target(input, options);
   }; },
 });

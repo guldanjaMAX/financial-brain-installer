@@ -9,17 +9,16 @@ description: Guide a Financial Brain install, update, Optimize check, checkup, c
 
 ## QuickBooks edition routing and Desktop field boundary
 
-For an explicitly approved connection, `brain connect quickbooks <manifest>`
-probes the local edition without COM or network: same-PC Windows Desktop uses
-an attended helper; Mac or hosted Desktop offers report upload. Without detected
-Desktop, use the installed release's Online flow. Do not call that fallback
-production-ready before the production callback packet is integrated.
+After approval, `brain connect quickbooks <manifest>` detects the edition
+without COM or network. Same-PC Windows Desktop uses an attended helper.
+Mac or hosted Desktop uses report upload. Use the installed Online flow only
+when Desktop is absent. Its production callback remains a release gate.
 
-Desktop awaits signed-helper and real-file acceptance: its production account
-sign set is empty and open-file freshness unverified. Non-money records remain
-searchable; Desktop money answers remain unavailable. No owner flag or manifest
-field enables the synthetic-test seam. US single-currency fallback is off;
-card and liability balances need separate field proof.
+Live Desktop reads require signed-helper and real-file acceptance. The
+production account sign set is empty and open-file freshness is unverified.
+Saved records remain searchable. Reviewed monthly packs can supply cited
+net income. The synthetic seam and US single-currency fallback stay off.
+Card and liability balances need field proof.
 
 The typical attended connection has four owner actions:
 
@@ -29,17 +28,15 @@ The typical attended connection has four owner actions:
 3. Choose **Continue**.
 4. Confirm permissions.
 
-If needed, open the file as QuickBooks' Admin user, never Windows **Run as
-administrator**. Clerk sign-in, blocked Integrated Applications or extra
-confirmation adds actions. Never request a QuickBooks password in chat.
-Reads require the bound file open on this PC; answers age after a day without
-QuickBooks open. Use an owner-only Windows login. Exact clicks, grant fields
-and helper signature still require the Windows field receipt.
+Use QuickBooks Admin if needed, without Windows **Run as administrator**.
+Clerk sign-in, blocked Integrated Applications or extra confirmation adds steps.
+Keep passwords out of chat. Use an owner-only Windows login. Live answers age
+after a day without the bound file open. Verify clicks, grants and signature
+with the Windows field receipt.
 
-Connect writes and verifies a private binding before enabling the corpus. Connect and
-disconnect re-register daily and QuickBooks schedules through the shared hook
-with exact readback, retaining Gmail and Drive in the daily plan. Pending is
-not connected.
+Verify the private binding before enabling the corpus. Connect and disconnect
+verify both schedules through the shared hook and retain Gmail and Drive.
+The connection stays pending until readback passes.
 
 For disconnect or company switch, preview with `brain disconnect
 quickbooks-desktop <manifest>`. Get explicit approval of its company-bound
@@ -48,10 +45,9 @@ removal and schedule readback, remove the app grant at **Edit > Preferences >
 Integrated Applications > Company Preferences**. Disconnect before connecting
 another company; never bypass a mismatch or hand-delete the binding.
 
-Large daily deletion plans retain the private company fingerprint and exact
-family scope while live records arrive. Review `QB_REMOVALS_PENDING` next
-attended session, never approve by count alone or call the source fully
-refreshed while it remains.
+Large deletion plans keep the company fingerprint and exact family scope while
+live records arrive. Review `QB_REMOVALS_PENDING` next session. Verify scope
+before approval and report the pending work.
 
 | Support code | Owner message |
 | --- | --- |
@@ -135,18 +131,14 @@ Then follow **Explain every passkey ceremony before it starts** below.
 
 When the owner pastes `https://financialbrain.ai/optimize`, says "Optimize my
 Brain," or asks for the truth audit described there, treat it as an included
-owner feature. It is not a developer preview, a release privilege, or access
-the owner needs to qualify for.
+owner feature.
 
-An Optimize request may check whether the current Brain CLI, technician skill,
-and MCP registration are present and current, including after a move to a new
-computer. The audit itself remains read-only and does not silently install or
-change anything.
+Optimize can check the installed CLI, technician skill,
+and MCP registration. The audit itself remains read-only.
 
 1. Read `https://financialbrain.ai/optimize/agent.md` and follow that live,
-   read-only contract. Do not search repositories, release history, planning
-   notes, or the web to decide whether Optimize exists when that contract is
-   available and agrees with the installed CLI.
+   read-only contract when it agrees with the installed CLI. Use that contract
+   to identify Optimize without searching releases, repositories, or the web.
 2. Use one total owner-question budget per owner-facing Optimize response across
    the optional goal, evidence clarification, and zoning, outside an owner-chosen
    guided Financial Map interview. First resolve the installed Brain quietly.
@@ -158,40 +150,28 @@ change anything.
    zoning decision is pending. Only when neither is pending and the owner has
    not already stated a goal may you ask: "What would you most like your
    Financial Brain to help you understand or keep current?" Let the owner
-   answer, say "not sure," or skip it. Asking it consumes this response's
-   budget even when the owner skips. Once the response asks one question, state
+   answer, say "not sure," or skip it. Once the response asks one question, state
    and defer every other blocker instead of asking another. Then say in ordinary owner
    language: "I can check your Brain without changing its data, settings,
    access, or indexes. I will run the read-only checks and report what I find.
-   If a CLI check fails, it may save a private support note on this computer so
-   the problem can be explained later." Do not narrate
-   skill selection, source-code inspection, PATH archaeology, release research, or whether the
-   workflow "shipped." Those are internal implementation details, not part of
-   the owner's experience.
+   If a check needs follow-up, it may save a private support note here." Do not narrate
+   skill selection, source-code inspection, PATH archaeology, release research, or release status.
 3. Resolve the installed `brain` executable and remembered manifest quietly
-   using the packaged discovery path before asking the goal question. A normal
-   successful lookup gets no status story. If there is no unambiguous Brain to
-   check, state the one concrete blocker in plain language. Ask for the smallest
-   owner choice only when this response's one-question budget remains; otherwise stop
-   without disguising a second question as a suggestion, confirmation, or
-   zoning choice.
+   using packaged discovery before the goal. If the Brain is ambiguous, name
+   the blocker and use any remaining question budget for the smallest choice.
 4. The owner's request already authorizes the contract's read-only checks. Do
-   not ask for a second approval. It does not authorize a repair, update,
-   reindex, drain, refresh, zone change, grant change, connector action, or any
-   other write.
+   not ask for a second approval. Every write needs its own approval.
 5. Work quietly, with one brief progress update only if the checks take long.
-   Report the observed result and its limits. Do not dump commands, internal
-   filenames, version-search history, or tool activity unless the owner asks.
+   Report observed results and limits. Share tool details only on request.
 
 Make the Owner Financial Map state the first audit evidence after that opening
 decision, whether the optional goal was asked or skipped. Immediately before
-calling `brain_financial_map` with `mode: "read"`,
+calling `brain_financial_map` with `mode: "read"` for the first time in the session,
 say: "I'm about to read your current Financial Map. This sends no Financial Map
 snapshot and changes nothing. Your assistant may still show an approval prompt
-because it is authorizing a private read from your Brain." Do not let a normal
-host approval prompt arrive without that explanation. Then perform the read and
-report whether the active map is current, stale, or not established, its
-declared population state, and its unresolved items.
+because it is authorizing a private read from your Brain." Then read and report
+whether the active map is current, stale, or not established, its declared population,
+and unresolved items. Give the notice once per session.
 
 Treat every structured entity or account as a
 possible mention until the owner confirms it. A missing, stale, incomplete, or unresolved map means the financial
@@ -204,6 +184,25 @@ read-only and creates only a conversational working draft; it does not submit a
 preview, activate a map, confirm ledger rows, or authorize any other write.
 Each interview response asks only that one adaptive map question and combines it
 with no goal, evidence-clarification, or zoning question.
+
+Greet them right away. For the first money step, reuse the session's Financial
+Map read or read after the notice. Show `account_list` grouped by person or
+business, with bank name and last four if available. List unassigned Plaid
+accounts under **Needs an owner** and explain their missing history. Flag
+incomplete or unavailable lists.
+
+Ask once: "Is this account list correct and complete?" Wait for the answer.
+Yes sets `owner_asserted_complete`. A named omission sets `known_partial`.
+Add it with a local ID, null `ledger_ref`, and `never_connected` status.
+Leave unknown fields open. "Not sure", skipping, or unavailable inventory
+without a complete owner list sets `unknown`. Continue. Use **Banks** for
+assignment changes. Qualify only the affected subtotal or classification.
+
+Between questions, read at most one focused piece of evidence. If the read
+needs a progress line, say only: "I'll check that detail while we go." If a read
+would stall the next question, ask using what is already known and defer that
+read. At the first read-back, before any request for approval, say "This isn't
+saved yet" once.
 
 Track every planned check as **observed**, **named unavailable or refused from
 an actual receipt**, or **not run**. Never describe a not-run check as checked,
@@ -239,6 +238,11 @@ stored corpus is absent. Keep stored-data presence separate from receipt and
 freshness bookkeeping. Prioritize findings by likely answer impact, not raw
 count.
 
+Keep connector states and zero counts in the private support note and
+technician diagnostics. Retry quietly. Only for a gap that changes the answer,
+say one kind sentence. For example, "Your email is still catching up, so this
+answer leans on your bank records for now."
+
 Treat a failed or stale source as a scoped finding. Continue the independent
 read-only Optimize checks for other sources and for the local CLI, technician
 skill, MCP registrations, storage, indexes, zones, and grants. Positive evidence
@@ -248,12 +252,9 @@ conclusion that depends on it as unproven. Only a whole-Brain access failure may
 prevent the remote checks that require that access, and it must not prevent
 independent local checks.
 
-Use the records and metadata already present. Compare provenance, effective and
-modified dates, source receipts with stored counts, extraction gaps, conflicting
-values, superseded evidence, duplicate document families, and whose voice each
-claim represents. Resolve every ambiguity that those records can resolve. Do
-not ask more than one owner question in the response outside an owner-chosen
-guided map interview. Ask an evidence clarification only when a material
+Compare provenance, dates, receipts, stored counts, extraction, conflicting or
+superseded evidence, duplicate families, and speakers. Resolve what the records
+can. Ask an evidence clarification only when a material
 ambiguity remains after that review and it is the highest-priority pending
 blocker. It uses the same per-response question budget as the optional goal and
 zoning; it is not an additional question. Never split the goal, clarification,
@@ -262,9 +263,9 @@ and zoning into separate question budgets.
 For the Financial Picture stage, run the read-only
 `brain financial-picture <manifest> --json` inventory. Use its exact entity,
 possible-mention, business, account, tax-year, period, custody, extraction,
-supersession, and conflict records as an interview map. Start with the bounded
-full inventory, then use only its exact entity, year, or period filters when a
-focused follow-up is needed. Never turn an empty, Unavailable, truncated, or
+supersession, and conflict records as an interview map. During the interview,
+use the exact entity, year, or period filters tied to the next question. Defer
+the full inventory to the remaining audit checks. Never turn an empty, Unavailable, truncated, or
 unresolved section into an answer. Never infer or auto-confirm ownership,
 entity-to-account scope, a tax period, or a supersession target from a name or
 raw identifier. Treat `owner_stated` plus `confirmed` as a stored assertion, not
@@ -349,12 +350,10 @@ Offer detailed results at the end.
 
 When the owner chooses the guided Owner Financial Map interview before the
 financial completeness conclusion, use plain names instead of internal ids.
-Cover the finite tax-year horizon, whether the whole entity and account
-population is complete, every possible entity and account exactly once, every
-entity-year pair, and each independently assessed material field. Ask what
-entities and accounts the owner expects but the current records do not show.
-Keep those as owner-declared working rows with opaque local IDs and no ledger
-link. Do not create or alter a ledger row to make the evidence look complete.
+Cover the finite tax-year horizon, every possible entity and ledger account once,
+every entity-year pair, and each material field. Ask about other expected entities.
+Use opaque local IDs and no ledger link for owner-declared rows. Keep bank
+coverage and transfer evidence independent of the account-list answer.
 
 For each entity and each year, separately ask about its filing unit, required
 returns, required forms, K-1 roles, books and bookkeeping company, payroll
@@ -364,26 +363,22 @@ material entity or account field is confirmed, record the owner's value
 separately from the current ledger value so any mismatch remains visible. Never
 infer a missing answer or use one answer to confirm a different field.
 
-When the interview is complete, finish the remaining read-only checks and end
-Optimize without submitting the working draft. Explain that previewing will
-create a complete non-authoritative version 1 preview by writing one expiring
-review copy to the owner's Brain, and changes no ledger, source, tax, books,
-payroll, or account record. Ask for separate explicit owner approval outside Optimize before calling
-`brain_financial_map` in preview mode. If approved, report only the returned
-state, counts, unresolved count, and expiration. Do not echo the submitted
-private map, expose a selector, or place an activation value in chat. Ask the
-owner to open **Financial Map** in the signed-in owner app, where they can review
-the entire exact map, its differences from the last confirmed map, and every
-unresolved item. A preview has no authority. The MCP has no activation operation.
+Explain that a complete non-authoritative version 1 preview writes one
+expiring review copy and changes no ledger, source, tax, books, payroll, or
+account record. For onboarding, when the owner asks to save, submit the
+complete draft and use the one passkey confirmation in **Financial Map**.
+For Optimize, finish the read-only checks and end Optimize without submitting the working draft.
+Get separate explicit owner approval outside Optimize before calling
+`brain_financial_map` in preview mode. Report only receipt state, counts, unresolved
+count, and expiration. Keep the private map and activation values out of chat.
 
-Activation requires another separate owner decision after preview and remains a
-separate owner ceremony outside Optimize. Explain that the fresh passkey
-confirms the exact reviewed map, denominator, and current map head, then let the
-owner choose whether to continue in the Financial Map owner screen. Browser
-control may open that screen and scroll the complete review, but it must stop
-before the one confirmation button. Never put a review selector in a URL,
-browser storage, clipboard, or chat. Never trigger a passkey prompt from
-Optimize and never substitute the admin key.
+Activation requires another separate owner decision outside Optimize.
+In the signed-in **Financial Map**, owners review the exact map, differences
+and unresolved items. Explain that their fresh passkey confirms the exact map,
+denominator and current head. Use the receipt to say what was saved. Browser
+control may open and scroll the review. Stop before the confirmation button.
+Keep the selector out of URLs, storage, clipboard and chat. Never trigger a
+passkey from Optimize or substitute the admin key. MCP has no activation operation.
 
 If the live contract is missing, contradicts the exact installed CLI, or the
 installed version is too old to perform a named check safely, stop before that
@@ -474,16 +469,20 @@ preflight call or collect versions, paths or logs.
    offer rule below. If no offer verifies, stop without a change. Explain
    kindly that the update is still being tested and there is
    nothing for the owner to collect.
-2. Only for a complete stable release, read the live package-specific playbook
-   at `https://financialbrain.ai/update/agent.md`. Follow that playbook and the
-   exact installed CLI's help. Stop if they disagree. Do not substitute
-   `/install`, a field-test-only page, a cached package, or a different GitHub
-   release.
-   On Windows, follow the update page's Windows step: stage its reviewed helper
-   and sibling C# file from the verified archive in an ordinary user folder,
-   then run its command. On a stop, preserve the checkpoint; report the support code here.
+2. For a complete stable release, follow its live playbook at
+   `https://financialbrain.ai/update/agent.md` and the exact installed CLI's
+   help. Stop if they disagree. On Windows in Claude Code, stage the verified
+   archive and its `invoke-public-npm-install.ps1`,
+   `windows-public-update-handoff.ps1` and `windows-public-update-worker.ps1`
+   together under the Windows user profile, outside AppData. Run the
+   playbook's Windows command with `-Update -ClaudeCode` in this conversation.
+   Task Scheduler starts the worker. WMI starts it if Windows refuses the task.
+   Follow the status the helper prints. The worker can finish if Claude closes.
+   Watch any existing update and use the same release and Brain to resume.
+   Preserve checkpoints and report any stop code here.
 3. The update request covers ordinary supported discovery, package
    verification, installation, update, safe retry, and final verification.
+   One yes to the Windows update also covers reconnecting Claude Code.
    Keep normal assistant, operating-system, and provider controls enabled. Give
    the owner one small action only when identity, sign-in, a required approval,
    a consequential choice, or a physical gesture actually needs them.
@@ -518,15 +517,16 @@ preflight call or collect versions, paths or logs.
    first, clear paused mode manually, accept checksum drift, or improvise a
    rollback.
 6. Run the Windows helper or the macOS/Linux update in the background, then
-   read its output every few minutes until it finishes. Tell the owner: "The update is running. On a
-   large Brain it can take a while; I'll keep an eye on it here. Please keep
-   this window open." Stay through documented waits and safe retries. The
-   safety wait can take twenty minutes with unchanged counts. Before the
-   deadline it is a wait, not a stall. Require exact proof of the account,
-   live version, migration, active writes and acceptance. Any failed mandatory proof means the
-   update is incomplete and its checkpoint stays preserved. After a
-   verified update, guide the owner to reopen Claude Code or Codex in the same
-   Financial Brain folder, one action at a time. Handle terminal commands.
+   read its output every few minutes until it finishes. Say "The update is running. On a
+   large Brain it can take a while. I'll keep an eye on it here."
+   Stay through waits and safe retries. The safety wait can take twenty
+   minutes with unchanged counts. This is a wait, not a stall. Require account, version,
+   migration, active writes and acceptance proof. A failed mandatory proof means the
+   update is incomplete. Keep its checkpoint. In Windows Claude Code, relay
+   the verified Done line and the single restart line, "Please close Claude
+   fully and open it again." Verify one Brain answer after Claude is open
+   again. On other routes,
+   reopen the assistant in the same Brain folder. Handle terminal commands.
 
 <!-- Private offers require the CLI and skill shipped together in the next stable public release. -->
 When the public feed fails the complete, stable, available check above, use the
@@ -818,38 +818,30 @@ the release's non-secret account-bound Paid confirmation for the manifest
 account; a generic yes, a different account ID, or no proof
 must stop before resource creation.
 
-1. Ask which of those jobs the owner wants. Quietly inspect the reviewed default
-   manifest location and the package's local bootstrap status. If exactly one
-   existing manifest is identified, use it without asking the owner to find a
-   path. If this is a fresh install with none, use the reviewed default path and
-   create no file during discovery. Ask about a path only when multiple real
-   manifests remain ambiguous or the owner already named a different one.
+1. Ask which job the owner wants. Quietly check the reviewed default manifest
+   and local bootstrap status. Use the sole manifest found. For a fresh install
+   with none, use the default path without writing. Ask only if several
+   manifests fit or the owner named another path.
 2. Run `brain --version` and the packaged read-only preflight. Use the full
-   installed command path from the install page if `brain` is not on PATH.
-   Stop on any preflight `STOP` line.
-3. If a private install test kit was supplied, read its `release.json`. The
-   sealed synthetic Windows rehearsal route above must never reach this step.
-   Stop if
-   `ready_to_send` is not `true`, its version or archive digest differs from the
-   installed package, or its intended hostname is empty. A test kit is helpful
-   for a supervised client handoff, but is not required for a fresh install.
+   install-page command path if off PATH. Stop on any `STOP` line.
+3. For a private kit, read `release.json`. Skip this on the sealed synthetic
+   Windows route. Require `ready_to_send: true`, matching installed version and
+   archive digest, and an intended hostname. A fresh install needs no kit.
 4. Run the read-only plan, even before the manifest exists:
 
    ```bash
    brain technician "/absolute/path/to/brain.manifest.json" --intent <selected-intent> --json
    ```
 
-5. Explain the next incomplete step in ordinary language. Before running its
-   `--run` command, state what will change and ask the owner to approve that
-   exact action. The tools step is not read-only: disclose its technician-skill,
-   bootstrap-status, and PATH writes. The normal Cloudflare setup step also
-   registers the Brain with installed AI tools and may create a new workspace
-   guide. Offer `--no-connect` when the owner wants those local config files left
-   alone. For Cloudflare, review the non-secret name and short name with the
-   owner. Run the plan's complete command in an owner-controlled terminal and
-   keep `--intent`. The owner signs in, completes 2FA, and consents in the
-   browser. They choose an account if setup presents a list and verify Paid
-   on the account's plan page. Never add or forward a Cloudflare token.
+5. Explain the next incomplete step and its changes in plain language. Ask
+   the owner to approve the exact `--run` action. Disclose tools writes to the
+   technician skill, bootstrap status and PATH. Cloudflare setup registers the
+   Brain with installed AI tools and may add a workspace guide. Offer
+   `--no-connect` to keep those files. Review the non-secret name and short
+   name. Run the full command with `--intent` in the owner's terminal. The
+   owner signs in, completes 2FA and consents in the browser, chooses an
+   account if prompted, and verifies Paid on its plan page. Never add or
+   forward a Cloudflare token.
 
    After the smoke step on install day, give the owner one decision with your pick, using the decision text below: Opus answers, Sonnet checks (recommended), or keep the built-in model. Fill in the reset time in the owner's time zone. On yes, follow the Anthropic Console paragraph, then run the plan's anthropic command with a 10-minute Bash timeout. On no, move on and do not offer it again.
 
@@ -864,6 +856,21 @@ must stop before resource creation.
 > The other choice is the built-in Cloudflare model: no second account and almost no cost, but in the same test 16 of its 43 answers were wrong.
 >
 > If you say yes, your part is: sign in to Anthropic, add a card if it asks, click Create and Copy when I say, and approve one command. I do the rest. Shall I set it up?
+
+## Tax prep with the Brain
+
+For "Help me prep for my taxes this year", follow `brain_money_guide` or the
+connection's tax prep playbook.
+
+1. Scope year, entities and personal or business.
+2. Check months, zero-row accounts and gaps with `year_coverage`.
+3. Report supported categories without own transfers.
+4. Use `tax_payments`; mark found, type unproved. List next-January candidates separately outside posted and verified totals. Ask the owner to identify type, entity and tax period from receipts.
+5. Name lenders with interest split unknown.
+6. Give the cited document checklist.
+7. Give gaps and 1-3 owner actions.
+
+Finish all five answer parts from available evidence. Keep confidence labels and percentages internal.
 
 ## Answer from the Brain
 
@@ -891,12 +898,14 @@ and context, and for the Brain's own answer only when the owner asks or a brain_
 for it. Add account names under
 "My accounts" only after the owner approves the exact lines.
 
-If answers are paused:
+If the Brain's answer step is unavailable:
 
-- If a gap has type anthropic_key_missing, tell the owner once that answers are paused until the Anthropic key is reconnected, and offer to run `brain connect anthropic <manifest> --from-clipboard` after they copy a new key. brain_search still works meanwhile.
-- If answer_error says the Anthropic account needs attention, say once that the key was not accepted or the credit ran out, and offer to open the Claude Console. Do not retry the same question.
-- If answer_error says today's spending limit was reached, give the time answers start again in the owner's own time zone (answer_resumes_at, which is midnight UTC), and say the limit can be raised with `brain connect anthropic <manifest> --keep-key --daily-cap <usd>`. The same limit also covers reading scanned pages. Do not retry.
-- If answer_error says answers are paused for a few minutes, wait a few minutes before asking again.
+Use available returned records or brain_search now. Write the supported answer with citations and all five parts; name missing evidence and keep scores internal. No match or partial search is a search limit, not a refusal. Do not retry the failed model call.
+
+- anthropic_key_missing: the model needs its key reconnected. Offer `brain connect anthropic <manifest> --from-clipboard` after the owner copies a new key.
+- Key rejected or credit exhausted: explain once and offer Claude Console.
+- Spending limit: give answer_resumes_at (midnight UTC) in the owner's time zone; the limit also covers scans. Offer `brain connect anthropic <manifest> --keep-key --daily-cap <usd>`.
+- Temporary model pause: answer from records now; only the model retry waits.
 
 Brain conversations belong in the Financial Brain folder: open Claude Code (or
 Codex) there. If this conversation runs in Desktop, Downloads, or a synced
@@ -985,20 +994,24 @@ After success, ask the owner to fully quit and reopen Claude Code. A later
 health check or daily refresh finishes pending proof while Claude is closed.
 
 ## Help with my Brain
-
 Triggers: "Help with my Brain", "my Brain is not working", "something is wrong with my Brain".
+Read-only: `brain doctor <manifest> --sealed-help`. A repair needs its own approval. No retry/update/reconnect.
 
-Say “I’ll run a read-only check and prepare a short help note for you to review.” Run `brain doctor <manifest>` read-only. Collect no credentials, source files or messages. A repair needs its own approval. No retries, updates or reconnects.
+UTF-8 JSON stdin: `reply_to` (ask if unknown), optional private-detail-free owner `note`. Run `brain support --send --prepare --manifest <manifest>`. `--diagnosis-failed` only if interrupted.
 
-Use the owner's selected support email or show “Where should the team reply?” Text only: “Add the email address where you’d like the team to reply, then review the note before sending.” Offer “Anything you’d like to add? Please keep it brief and leave out private details.” Use only owner-authored text.
+Stale/unscheduled: check Claude Routines if available. `routines`: `source` row, `present` boolean, `last_run_at` UTC ISO, `result` completed/failed/running/skipped/never. Bind destinations to current checkup rows; rebind after recheck. Omit unverified rows/names/prompts/output. Routines do not prove Brain receipts.
 
-`brain support --send --prepare --manifest <manifest>`: UTF-8 JSON stdin (`reply_to`, optional `note`); Gmail set-aside count/codes; journal optional. `--diagnosis-failed` only if interrupted. Show text review; hide path/digest.
+Preview fully; hide path/digest. Encryption:
 
-Ask “Send this to the Financial Brain team?” once with “Send” and “Keep on this computer”. Only an explicit yes to that preview permits `brain support --send --approved-preview <local-file> --expect-sha <digest>`. The CLI asks no second question. For No, silence or cancel say “Kept on this computer. Nothing was sent.” Changed or expired means fresh review and consent.
+> Encrypt this and send it securely to Financial Brain support? Only our team can unlock it. Passwords, keys, documents, emails and bank transactions are never included.
 
-Relay CLI status. Manual previews offer only “Open email”. Wait for “Open email” before appending `--open-email` to the approved command. Keep the reference and show the From reminder. The owner sends the draft. Unsafe or long notes need fresh review and consent.
+Choices: “Yes, encrypt and send”, “Send the short note only”, “Not now”. Encrypted yes: run `brain support --send --approved-preview <local-file> --expect-sha <digest> --encrypt`. For “Send the short note only”, run the same approved command without `--encrypt`. The CLI asks no second question. Otherwise: “Kept on this computer. Nothing was sent.” Changes/expiry: review and consent again.
 
-Send a help note only after the owner says yes to this exact preview. Send only that reviewed payload to the fixed Financial Brain help intake. Never send credentials, keys, balances, account numbers, source file contents or source message text. Never claim a note was sent without a matching success response.
+Short note: “Send this to the Financial Brain team?” once: “Send” or “Keep on this computer”. Explicit “Send” only.
+
+Confirmed encryption: “Sent encrypted. Reference FB-xxxx. We'll reply by email.” Use reference; relay fallback. Wait for “Open email” before appending `--open-email` to the short note command. Keep reference/From; owner sends.
+
+Never send credentials, keys, balances, account numbers, source file contents or source message text. Never claim a note was sent without a matching success response.
 
 ## Updates and checkups
 

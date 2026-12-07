@@ -25,8 +25,8 @@ for (const scenario of ["failed-newer", "incomplete-newer", "legacy-newer", "all
       assert.ok(f.seen.sql.some(sql => /FROM sync_runs/.test(sql)), "run evidence was read");
       assert.equal(report.sources[0].last_good_run_at, scenario === "all-failed" ? null : '2026-11-28T11:00:00.000Z');
       if (scenario === "partial-drive") {
-        assert.equal(report.sources[0].state, "review");
-        assert.equal(report.sources[0].drive_partial_failed_count, 1);
+        assert.equal(report.sources[0].state, "broken", "unclassified file failures cannot soften a source error");
+        assert.equal(report.sources[0].drive_partial_failed_count, undefined);
       }
       assert.ok(f.seen.sql.every(sql => /^\s*(SELECT|WITH)/i.test(sql)), "diagnostics never write");
     } finally { f.close(); }

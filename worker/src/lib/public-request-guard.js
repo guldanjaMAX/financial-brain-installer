@@ -1,9 +1,11 @@
 import { jsonResponse, privateNoStore } from "./core.js";
+import { auditEnabled, recordAuditEvent } from './security-audit.js';
 
 const BODY_METHODS = new Set(["POST", "PUT", "PATCH"]);
 const encoder = new TextEncoder();
 
 const POLICY = Object.freeze({
+  microsoft_oauth_callback: { bodyBytes: 12 * 1024, windowSeconds: 60, ipLimit: 30, clientLimit: 0 },
   google_oauth_callback: { bodyBytes: 12 * 1024, windowSeconds: 60, ipLimit: 30, clientLimit: 0 },
   auth: { bodyBytes: 64 * 1024, windowSeconds: 60, ipLimit: 30, clientLimit: 20 },
   oauth_register: { bodyBytes: 32 * 1024, windowSeconds: 3600, ipLimit: 8, clientLimit: 0 },
@@ -14,6 +16,7 @@ const POLICY = Object.freeze({
 });
 
 function routeClass(path) {
+  if (path === "/api/oauth/microsoft/callback") return "microsoft_oauth_callback";
   if (path === "/api/oauth/google/callback") return "google_oauth_callback";
   if (path === "/oauth/register") return "oauth_register";
   if (path === "/oauth/token") return "oauth_token";
@@ -122,9 +125,42 @@ function refusal(body, status, headers = {}) {
 
 /** Bound and quota unauthenticated auth/OAuth routes before ceremony code runs. */
 export async function guardPublicRequest(env, request, url, path, now = Date.now()) {
+  const guarded = await guardPublicRequestImpl(env, request, url, path, now);
+  if (guarded.response && auditEnabled(env)) {
+    const outcome = guarded.response.status >= 500 ? 'failure' : 'denied';
+    const action = guarded.response.status === 413 ? 'body_limit'
+      : guarded.response.status === 429 ? 'request_limit' : 'guard_unavailable';
+    try {
+      await recordAuditEvent(env, { kind: 'limit', phase: 'complete', outcome, action });
+      if (path.startsWith('/auth/login/')) {
+        await recordAuditEvent(env, { kind: 'login', phase: 'complete', outcome });
+      }
+    } catch {
+      const headers = new Headers(guarded.response.headers);
+      headers.set('X-Brain-Audit-Status', 'unavailable');
+      guarded.response = new Response(guarded.response.body, { status: guarded.response.status, headers });
+    }
+  }
+  return guarded;
+}
+
+async function guardPublicRequestImpl(env, request, url, path, now) {
   const route = routeClass(path);
   if (!route) return { request };
   const policy = POLICY[route];
+  return guardRequest(env, request, url, route, policy, now);
+}
+
+// An explicit integration seam, not a new active router policy. Connector
+// activation also requires a scoped evidence fallback and durable tool audit.
+// Keep it outside POLICY until the real router can satisfy those dependencies.
+export async function guardConnectorRequest(env, request, url, now = Date.now()) {
+  return guardRequest(env, request, url, 'mcp', {
+    bodyBytes: 64 * 1024, windowSeconds: 60, ipLimit: 120, clientLimit: 0,
+  }, now);
+}
+
+async function guardRequest(env, request, url, route, policy, now) {
   const body = await boundedBody(request, policy.bodyBytes);
   if (body.tooLarge) {
     return { response: refusal({ error: "request body too large", code: "body_limit" }, 413) };

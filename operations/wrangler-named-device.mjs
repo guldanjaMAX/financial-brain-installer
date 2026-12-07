@@ -30,6 +30,21 @@ export function findWranglerPackageOnPath(path) {
   return null;
 }
 
+function readReviewedWranglerCli(metadata) {
+  const filename = join(dirname(metadata), "wrangler-dist", "cli.js");
+  const source = readFileSync(filename, "utf8");
+  const identity = JSON.parse(readFileSync(metadata, "utf8"));
+  if (identity.name !== "wrangler" || identity.version !== REVIEWED_WRANGLER_VERSION ||
+      createHash("sha256").update(source).digest("hex") !== REVIEWED_CLI_SHA256) {
+    throw new Error("Unsupported Wrangler build for named login");
+  }
+  return { filename, source };
+}
+
+export function reviewedWranglerCliPath(metadata) {
+  return readReviewedWranglerCli(metadata).filename;
+}
+
 export async function runNamedDeviceLogin(profile, args, { compile = compileFunction } = {}) {
   if (!/^financial-brain-[a-f0-9]{24}$/.test(profile || "") ||
       args[0] !== "login" || args[1] !== "--device" || args[2] !== "--no-browser" ||
@@ -39,12 +54,8 @@ export async function runNamedDeviceLogin(profile, args, { compile = compileFunc
   }
   const require = createRequire(import.meta.url);
   const metadata = process.env.BRAIN_DEVICE_WRANGLER_PACKAGE ?? require.resolve("wrangler/package.json");
-  const filename = join(dirname(metadata), "wrangler-dist", "cli.js");
-  const source = readFileSync(filename, "utf8");
-  const identity = JSON.parse(readFileSync(metadata, "utf8"));
-  if (identity.name !== "wrangler" || identity.version !== REVIEWED_WRANGLER_VERSION ||
-      createHash("sha256").update(source).digest("hex") !== REVIEWED_CLI_SHA256 ||
-      source.split(LOGIN_PROFILE).length !== 2) {
+  const { filename, source } = readReviewedWranglerCli(metadata);
+  if (source.split(LOGIN_PROFILE).length !== 2) {
     throw new Error("Unsupported Wrangler build for named device login");
   }
   const cli = compile(

@@ -49,16 +49,18 @@ function reviewContract(o, wording) {
   assert.deepEqual(b.citations, wording === 'pinned' ? expectedCitations : reviewedTitleFields(expectedCitations), 'independent complete source binding');
   let expected;
   if (balance) {
+    const balanceUpdate = wording === 'pinned' ? 'feed synced unavailable'
+      : 'balance saved October 31 at 12:00 PM; bank sync time unavailable';
     expected = [
       ...(forecast ? ["I can't forecast next month's bank balance. Here is the current recorded snapshot instead."] : []),
-      'Your latest synced balances are below.',
+      wording === 'pinned' ? 'Your latest synced balances are below.' : 'Your latest recorded balances are below.',
       ...(wording === 'current' ? ['The saved account history is complete.',
         'Pending after the dated snapshots below (not yet included): outflows $9,000.01; inflows $0.00. These amounts are not added to or subtracted from the recorded balances.'] : []),
       'Recorded observations, not live or available cash.',
       'Cash accounts (recorded balances):',
-      ...balances.slice(0, 2).map(([mask, cents, label], i) => `${label} (account ****${mask}): ${formatMinor(String(cents))} as of 2026-10-30; feed synced unavailable [${i + 1}].`),
+      ...balances.slice(0, 2).map(([mask, cents, label], i) => `${label} (account ****${mask}): ${formatMinor(String(cents))} as of 2026-10-30; ${balanceUpdate} [${i + 1}].`),
       'Liabilities (separate from cash):',
-      'Owned loan (account ****4242): $8,800.00 as of 2026-10-30; feed synced unavailable [3].',
+      `Owned loan (account ****4242): $8,800.00 as of 2026-10-30; ${balanceUpdate} [3].`,
     ];
   } else if (id.startsWith('D6/')) {
     const from = id.endsWith('months') ? '2026-07-31' : id.endsWith('days') ? '2026-08-03' : '2026-10-01';
@@ -144,6 +146,8 @@ export function contract(o, { wording = 'current' } = {}) {
     assert.ok(b.answer.includes(wording === 'pinned' ? 'Recorded observations, not live or available cash.' : LIVE_PLAIN.split('\n')[0]));
     displayed = ['502345', '200001', '880000'];
     if (wording === 'current') {
+      assert.deepEqual(l.accounts.map(a => [a.last_synced_at, a.balance_recorded_at]),
+        [[null, '2026-10-31T19:00:00Z'], [null, '2026-10-31T19:00:00Z'], [null, '2026-10-31T19:00:00Z']]);
       assert.deepEqual(l.observation.pending, { count: 1, outflow_minor: 900001, inflow_minor: 0, treatment: 'not_included' });
       displayed = ['900001', '0', ...displayed];
     }

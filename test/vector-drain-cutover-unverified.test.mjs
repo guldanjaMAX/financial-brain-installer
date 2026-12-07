@@ -13,6 +13,7 @@
  * success line, and call sites that carry the real proof value forward.
  */
 
+import "./helpers/credential-helper-guard.cjs";
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -145,7 +146,23 @@ async function captured(action) {
     };
 
     const migrateOptions = [];
+    let googleReads = 0;
+    const googleEffects = [];
+    const unexpectedGoogle = effect => () => {
+      googleEffects.push(effect);
+      throw new Error("cutover setup fixture must only inspect its injected Google record");
+    };
     await captured(() => cmdSetup(target, {
+      googleConnectOptions: {
+        env: {},
+        loadGoogleTokens: () => {
+          googleReads++;
+          return { google: { client_id: "fixture.apps.googleusercontent.com" } };
+        },
+        saveGoogleTokens: unexpectedGoogle("save"),
+        authorizeGoogle: unexpectedGoogle("authorize"),
+        fetchConnectedAccountEmail: unexpectedGoogle("identify"),
+      },
       ask: prompt,
       doctorRunAll: async () => [],
       listCloudflareAccounts: async () => [account],
@@ -174,6 +191,8 @@ async function captured(action) {
       installedManifestOptions,
     }));
 
+    assert.equal(googleReads, 1, "the completed cutover reaches the injected Google storage decision");
+    assert.deepEqual(googleEffects, [], "the injected existing client needs no connection effects");
     assert.equal(migrateOptions.length, 1, JSON.stringify(migrateOptions));
     assert.equal(
       migrateOptions[0].vectorDrainQuiesced,

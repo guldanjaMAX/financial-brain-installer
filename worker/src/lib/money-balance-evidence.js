@@ -2,19 +2,23 @@ import { balanceRecomputeCtes } from './money-balance-recompute.js';
 import { MONEY_TABLE_COLUMNS } from './money-query-columns.js';
 import { effectiveAccountKindSql, effectiveAccountRoleSql, accountKindReviewSql, applyAccountKindReview } from './fin-account-kinds.js';
 import { moneyMinorText } from './money-format.js';
+import { moneyLedgerScopeSql } from './money-feed-assignment.js';
 
 // Keep the public account shape while applying the same identity-bound owner
 // review used by clean money. Raw storage and the private review table stay private.
-export function moneyAccountsCte(filter = '') {
+export function moneyAccountsCte(filter = '', environment = 'production') {
   return `fin_accounts AS MATERIALIZED (SELECT ${MONEY_TABLE_COLUMNS.fin_accounts.map(c =>
     c === 'account_kind' ? `${effectiveAccountKindSql('a')} AS account_kind` :
     c === 'balance_role' ? `${effectiveAccountRoleSql('a')} AS balance_role` : `a.${c}`).join(',')}
-    FROM main.fin_accounts a ${filter})`;
+    FROM (SELECT a.* FROM main.fin_accounts a WHERE ${moneyLedgerScopeSql('fin_accounts', 'a', environment)}) a ${filter})`;
 }
 
-export async function readMoneyBalanceEvidence(read, asOf, frozen) {
+export async function readMoneyBalanceEvidence(read, asOf, frozen, environment = 'production') {
   const binds=[asOf];
-  const ctes=frozen?`${balanceRecomputeCtes(frozen,binds)},fin_accounts AS MATERIALIZED (SELECT * FROM mq_balance_accounts),fin_balance_snapshots AS MATERIALIZED (SELECT * FROM mq_balance_observations)`:moneyAccountsCte();
+  const ctes=frozen
+    ? `${balanceRecomputeCtes(frozen,binds)},fin_accounts AS MATERIALIZED (SELECT * FROM mq_balance_accounts),fin_balance_snapshots AS MATERIALIZED (SELECT * FROM mq_balance_observations)`
+    : `${moneyAccountsCte('', environment)},fin_balance_snapshots AS (SELECT b.* FROM main.fin_balance_snapshots b
+      WHERE ${moneyLedgerScopeSql('fin_balance_snapshots', 'b', environment)})`;
   const rows = await read(`WITH ${ctes}
     SELECT a.*, b.id AS observation_id,b.as_of_date,b.current_minor,b.provider_position_minor,b.basis_state AS observation_basis,
       stored.account_kind AS stored_account_kind,stored.balance_role AS stored_balance_role,
@@ -23,6 +27,7 @@ export async function readMoneyBalanceEvidence(read, asOf, frozen) {
       b.source_locator AS observation_locator,
       (SELECT json_object('status',c.coverage_status,'basis',c.basis_state,'from',c.covered_from,'to',c.covered_to)
         FROM main.fin_account_coverage c WHERE c.tenant_id=a.tenant_id AND c.account_slug=a.account_slug
+          AND ${moneyLedgerScopeSql('fin_account_coverage', 'c', environment)}
           AND c.superseded_by_id IS NULL ORDER BY c.computed_at DESC,c.id DESC LIMIT 1) AS coverage_json,
       EXISTS(SELECT 1 FROM simplefin_account_assignments s WHERE s.tenant_id=b.tenant_id
         AND ('simplefin-'||substr(s.account_ref,5))=b.account_slug AND b.source_feed=('bank-feed:'||s.item_ref)) AS legacy_simplefin,
@@ -30,6 +35,7 @@ export async function readMoneyBalanceEvidence(read, asOf, frozen) {
         'amount_minor',t.amount_minor,'currency',t.currency)) FROM
         (SELECT id,posted_on,direction,amount_minor,currency FROM main.fin_transactions t
          WHERE t.tenant_id=a.tenant_id AND t.account_slug=a.account_slug AND t.pending=0
+           AND ${moneyLedgerScopeSql('fin_transactions', 't', environment)}
            AND t.removed_at IS NULL AND t.superseded_by_id IS NULL
            AND t.posted_on>b.as_of_date AND t.posted_on<=?1 ORDER BY t.posted_on,t.id LIMIT 101) t) AS later_rows_json
     FROM fin_accounts a JOIN main.fin_accounts stored ON stored.id=a.id AND stored.tenant_id=a.tenant_id

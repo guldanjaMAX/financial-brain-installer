@@ -4,6 +4,8 @@
 // the vector provider are scripted. Synthetic data only; network forbidden.
 import { randomBytes } from 'node:crypto';
 import { pathToFileURL, fileURLToPath } from 'node:url';
+import assert from 'node:assert/strict';
+import { assertOwnerEvidence } from '../../../../test/helpers/owner-evidence-contract.mjs';
 
 export const ROOT = fileURLToPath(new URL('../../../../', import.meta.url)).replace(/\/$/, '');
 process.env.PRODUCT_CONTRACT_ROOT = ROOT;
@@ -15,6 +17,22 @@ const { handleMcp } = await imp('worker/src/lib/mcp-endpoint.js');
 export const DOC_NOW = Date.parse('2026-11-12T19:00:00Z');
 export { documentAnswerProse as prose } from '../../helpers/document-answer-contract.mjs';
 import { documentAnswerProse as prose } from '../../helpers/document-answer-contract.mjs';
+
+export function assertRemoteDocumentReading(result) {
+  const output = result.remote_data;
+  if (output?.answer_kind === 'source_excerpts') {
+    assert.equal(output.answer, null);
+    assert.ok(output.results.some(row => row.snippet.length > 0));
+    assert.match(result.remote_text, /^These excerpts are source material/);
+    assert.deepEqual([output.confidence.percent, output.confidence.basis, output.confidence.missing],
+      [result.percent, result.basis, result.missing]);
+    assertOwnerEvidence(result.remote_text);
+  } else {
+    assert.ok(result.remote_has_prose, 'remote ask retains the checked prose');
+    assertOwnerEvidence(result.remote_text, { percent: result.percent, basis: result.basis, missing: result.missing });
+  }
+  assert.equal(result.remote_confidence, null, 'no computed score reaches the owner');
+}
 
 // probe.docs: [{key, source, title, content, occurred_at, date_reliable=true, uri, top_folder}]
 // probe.draft: string with {key} placeholders replaced by the citation number the
@@ -75,15 +93,16 @@ export async function runRoute(probe) {
     const body = await response.json();
     // Remote MCP ask renders the same body for the owner.
     const url = new URL('https://fixture.invalid/mcp');
-    let remoteText = null;
+    let remoteText = null, remoteData = null;
     try {
       const remote = await (await handleMcp({}, new Request(url, { method: 'POST', body: JSON.stringify({ jsonrpc: '2.0', id: 1,
         method: 'tools/call', params: { name: 'ask', arguments: { question: probe.question } } }) }), url, { think: async () => body })).json();
       remoteText = (remote.result?.content || []).map(c => c.text || '').join('\n');
+      remoteData = remote.result?.structuredContent;
     } catch (e) { remoteText = `remote error: ${e.message}`; }
     const remoteConfidence = (remoteText || '').match(/Confidence: \w+ \(\d+%\)/)?.[0] || null;
     return {
-      status: response.status, full_reads: f.seen.sql.filter(sql => sql.includes('LIMIT 501')).length, stages, promptMap, draft: draftSent,
+      status: response.status, full_reads: f.seen.sql.filter(sql => /^WITH authorized AS MATERIALIZED\s*\([\s\S]*\bc\.text END AS text\s+FROM sized a JOIN chunks c\b/u.test(sql)).length, stages, promptMap, draft: draftSent,
       answer:body.answer, contract:body.answer_contract,
       rung: body.answer_contract?.rung, kind: body.answer_contract?.kind,
       percent: body.confidence?.percent, band: body.confidence?.band,
@@ -92,6 +111,7 @@ export async function runRoute(probe) {
       citations: (body.citations || []).map(c => ({ n: c.n, title: c.title, source: c.source, ts: c.ts, tier: c.authority?.tier })),
       remote_confidence: remoteConfidence,
       remote_text: remoteText,
+      remote_data: remoteData,
       remote_has_prose: remoteText ? remoteText.includes(prose(body).slice(0, 60)) : false,
       basis: body.confidence?.basis, missing: body.confidence?.missing,
     };

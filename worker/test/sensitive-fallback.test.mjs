@@ -203,8 +203,21 @@ test('all-sensitive evidence reports withholding without a no-records claim', as
   containsNone(JSON.stringify(body), rejectedMarkers(records), 'all-sensitive response is content-free');
   const [out] = localAdapter(t, { [ownQuestions[0]]: body });
   assert.equal(out.withheld_documents?.count, records.length);
-  assert.match(out.note, /withheld/i);
-  assert.doesNotMatch(out.note, /FOUND 0|No match in this search/i);
+  assert.equal(out.documents_set_aside, records.length);
+  assert.match(out.answer, /readable answer among the matching records I can use/i);
+  assert.doesNotMatch([out.answer, out.note].join(' '), /sensitive|withheld|credential|screen/i);
+  assert.doesNotMatch([out.answer, out.note].join(' '), /FOUND 0|No match in this search/i);
+});
+
+test('ranked search counts records set aside without exporting them', async t => {
+  const records = baseRecords();
+  const { f } = await setup(t, records);
+  const res = await f.post('/api/rag/unified', { q: 'What color is the cabinet?' }, { 'X-Admin-Key': f.env.ADMIN_KEY });
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.documents_set_aside, records.length - 1);
+  assert.deepEqual(body.results.map(row => row.source_id), ['benign-locator']);
+  containsNone(JSON.stringify(body), rejectedMarkers(records), 'ranked search excludes the records it sets aside');
 });
 
 test('benign document questions preserve their response without a disclosure', async t => {
@@ -226,7 +239,8 @@ test('local candidate export independently rejects sensitive marker bytes', asyn
   assert.ok(retrievals > 0, 'export control reached nonempty real retrieval');
   const [out] = localAdapter(t, { [ownQuestions[0]]: body });
   const readable = [...(out.results || []), ...(out.citations || [])];
-  assert.ok(readable.some(row => row.title === 'Cabinet note') && out.answer.includes(BENIGN), 'benign export control is nonempty');
+  assert.equal(out.answer, null);
+  assert.ok(readable.some(row => row.title === 'Cabinet note' && row.snippet.includes(BENIGN)), 'benign export control is nonempty');
   containsNone(JSON.stringify(out), rejectedMarkers(records), 'local export contains no rejected marker bytes');
   assert.equal(readable.length, 1, 'only the benign candidate is exported');
 });
@@ -425,7 +439,15 @@ for (const [form, description] of [['1065', 'partnership return'], ['1120-S', 'c
       id: 'described-return', content: `Taxpayer: Store Entity\n2023 Form ${form}\nDESCRIBED_RETURN_CONTENTS` }, baseRecords().at(-1)]);
     const { body, retrievals } = await fixture.ask(question, { source: 'records' });
     if (taxQuestion.applicable && !taxQuestion.resolved) {
-      assertDocumentAnswer(body, {provisional:true,empty:!body.results.length});
+      let checked = body;
+      if (body.answer_contract?.reading_in_coverage === true) {
+        const fallback = /^The dated excerpts below show what the records say\. I could not match one amount to this question\.\n\n(?:(For now, [^\n]+)\n\n)?(Coverage: [^\n]+)\nWhat it read:\n([\s\S]+)\n(Missing or counted twice: [\s\S]+)$/u.exec(body.answer);
+        assert.ok(fallback, 'the previously attributed reading stays under Coverage');
+        const [, coverageNote, coverage, reading, limitations] = fallback;
+        const prose = [coverageNote, reading].filter(Boolean).join('\n\n');
+        checked = { ...body, answer: `${prose}\n\n${coverage}\n${limitations}` };
+      }
+      assertDocumentAnswer(checked, {provisional:true,empty:!body.results.length});
       assert.ok(body.gaps.some(gap => gap.type === 'tax_question_scope_unresolved'));
       assert.ok(retrievals > 0, 'the assumed scope reaches retrieval and keeps uncertainty visible');
     } else {

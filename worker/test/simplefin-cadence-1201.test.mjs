@@ -60,6 +60,33 @@ test("a missing successful check remains eligible with the existing retry cooldo
   assert.equal(h.f.first("SELECT last_successful_sync_at FROM bank_feed_health").last_successful_sync_at, NOW);
 });
 
+test("provider rate limits stay visible and preserve the cursor until the next daily retry", async t => {
+  const h = await fixture(t);
+  const before = h.f.first("SELECT backfill_next FROM simplefin_connections").backfill_next;
+  let attempts = 0;
+  const fetchImpl = async request => {
+    attempts++;
+    assert.equal(request.method, "GET");
+    assert.equal(request.redirect, "manual");
+    return new Response("private provider error must not be saved", { status: 429 });
+  };
+  const report = await runSimpleFinMaintenance(h.f.env, { fetchImpl, now: NOW, daily: true, scheduled: true });
+  assert.equal(attempts, 1, "the actual provider request reached its rate-limit decision");
+  assert.equal(report.items[0].code, "simplefin_rate_limited");
+  assert.equal(h.f.first("SELECT last_error_code FROM bank_feed_health").last_error_code, "simplefin_rate_limited");
+  const status = h.f.first("SELECT status,status_detail FROM bank_feed_items");
+  assert.equal(status.status, "error");
+  assert.match(status.status_detail, /request limit.*next daily sync/i);
+  assert.doesNotMatch(status.status_detail, /private provider/);
+  assert.equal(h.f.first("SELECT backfill_next FROM simplefin_connections").backfill_next, before);
+  const decisionStart = h.f.seen.sql.length;
+  assert.equal((await runSimpleFinMaintenance(h.f.env, { fetchImpl, now: "2026-12-01T16:00:00Z", daily: true, scheduled: true })).ran, 0);
+  assert.ok(h.f.seen.sql.slice(decisionStart).some(sql => sql.includes("SELECT c.*,i.access_ciphertext")));
+  assert.equal(attempts, 1, "timer does not retry before the saved next daily attempt");
+  assert.equal((await runSimpleFinMaintenance(h.f.env, { fetchImpl, now: "2026-12-02T15:00:00Z", daily: true, scheduled: true })).ran, 1);
+  assert.equal(attempts, 2);
+});
+
 test("real Worker timer preserves the explicit daily wake and its cooldown", async t => {
   const h = await fixture(t);
   assert.equal((await runSimpleFinMaintenance(h.f.env, { fetchImpl: h.fetchImpl, now: NOW, daily: true, scheduled: true })).ran, 1);
@@ -81,3 +108,68 @@ test("real Worker timer preserves the explicit daily wake and its cooldown", asy
   assert.equal((await runFeedSlice(h.f.env, { fetchImpl: h.fetchImpl, now: "2026-12-01T15:31:00.000Z", daily: true })).ran, 0);
   assert.equal(h.calls, 2, "the existing attempt cooldown still bounds explicit wakes");
 });
+
+test("cloud timer and PC safety-net wake use one ledger, replay once, and apply corrections", async t => {
+  const h = await fixture(t);
+  let calls = 0, amount = "-1.25";
+  t.mock.method(globalThis, "fetch", async request => {
+    calls++;
+    assert.equal(request.method, "GET");
+    assert.equal(request.redirect, "manual");
+    const url = new URL(request.url);
+    assert.equal(url.pathname, "/access/accounts");
+    assert.equal(url.username + url.password, "", "the credentialed URL is never sent as a URL");
+    assert.ok(request.headers.get("Authorization")?.startsWith("Basic "));
+    assert.ok(Number(url.searchParams.get("start-date")) < Number(url.searchParams.get("end-date")));
+    return Response.json({ errlist: [], accounts: [{ id: "synthetic-account", name: "Checking 1234",
+      currency: "USD", balance: "10.00", "balance-date": Date.now() / 1000,
+      transactions: [{ id: "daily-transaction", posted: Date.parse(NOW) / 1000 - 3600, amount }] }] });
+  });
+  async function scheduled() {
+    const pending = [];
+    await h.f.worker.scheduled({ cron: "* * * * *" }, h.f.env, { waitUntil(p) { pending.push(p); } });
+    assert.ok(pending.length > 0, "the real scheduled entry dispatched its maintenance pass");
+    await Promise.all(pending);
+  }
+  await scheduled();
+  assert.equal(calls, 1);
+  const original = h.f.first("SELECT txn_uid,raw_amount_minor FROM fin_transactions WHERE removed_at IS NULL");
+  assert.equal(original.raw_amount_minor, -125);
+  assert.equal(h.f.first("SELECT last_successful_sync_at FROM bank_feed_health").last_successful_sync_at, NOW);
+  t.mock.timers.setTime(Date.parse(NOW) + 30 * 60_000);
+  const wake = await h.f.worker.fetch(new Request("https://brain.invalid/api/bank-feed/sync", {
+    method: "POST", headers: { "X-Admin-Key": h.f.env.ADMIN_KEY, "Content-Type": "application/json" },
+    body: JSON.stringify({ daily: true }),
+  }), h.f.env, { waitUntil() {} });
+  assert.equal(wake.status, 200);
+  assert.equal((await wake.json()).ran, 1, "the unchanged PC route reached the shared importer");
+  assert.equal(calls, 2);
+  assert.equal(h.f.first("SELECT COUNT(*) n FROM fin_transactions WHERE removed_at IS NULL").n, 1);
+  assert.deepEqual(h.f.first("SELECT txn_uid,raw_amount_minor FROM fin_transactions WHERE removed_at IS NULL"), original);
+  amount = "-1.75";
+  t.mock.timers.setTime(Date.parse("2026-12-02T16:00:00Z"));
+  await scheduled();
+  assert.equal(calls, 3);
+  assert.equal(h.f.first("SELECT COUNT(*) n FROM fin_transactions WHERE removed_at IS NULL").n, 1);
+  assert.deepEqual({ ...h.f.first("SELECT txn_uid,raw_amount_minor FROM fin_transactions WHERE removed_at IS NULL") },
+    { ...original, raw_amount_minor: -175 });
+});
+
+for (const [status, state] of [[401, "reauth_required"], [307, "error"], [503, "error"]]) {
+  test(`scheduled provider HTTP ${status} stays visible without advancing history`, async t => {
+    const h = await fixture(t);
+    const cursor = h.f.first("SELECT backfill_next FROM simplefin_connections").backfill_next;
+    let calls = 0;
+    t.mock.method(globalThis, "fetch", async () => { calls++; return new Response(null, { status }); });
+    const pending = [];
+    await h.f.worker.scheduled({}, h.f.env, { waitUntil(p) { pending.push(p); } });
+    assert.ok(pending.length > 0);
+    await Promise.all(pending);
+    assert.equal(calls, 1, "the scheduled provider decision was reached");
+    assert.equal(h.f.first("SELECT status FROM bank_feed_items").status, state);
+    assert.equal(h.f.first("SELECT backfill_next FROM simplefin_connections").backfill_next, cursor);
+    assert.equal(h.f.first("SELECT last_error_code FROM bank_feed_health").last_error_code,
+      status === 401 ? "simplefin_login_required" : "BANK_SYNC_FAILED");
+    assert.equal(h.f.first("SELECT COUNT(*) n FROM fin_transactions").n, 0);
+  });
+}

@@ -14,6 +14,8 @@
 
 import { ownerActivityStatement } from "./owner-activity.js";
 import { parseScope, scopeIsUnrestricted } from "./grants.js";
+import { parseSourceIngest } from './source-ingest.js';
+import { securityRun, securityBatch, securityFirst } from './security-audit.js';
 
 const MIGRATION_HINT = "passkey tables are missing; run `brain setup <manifest>` to apply migration 0014";
 
@@ -29,6 +31,10 @@ export async function sha256Hex(value) {
   return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
+export function installerCredentialHash(credentialId, alg, publicKeyJson) {
+  return sha256Hex(JSON.stringify([credentialId, alg, publicKeyJson]));
+}
+
 export function randomToken(bytes = 32) {
   const raw = crypto.getRandomValues(new Uint8Array(bytes));
   let ascii = "";
@@ -41,9 +47,9 @@ export function randomToken(bytes = 32) {
 export async function issueChallenge(env, purpose, ttlMs = 5 * 60 * 1000) {
   const challenge = randomToken(32);
   try {
-    await env.DB.prepare(
+    await securityRun(env, { kind: 'login', action: 'challenge_issue' }, env.DB.prepare(
       "INSERT INTO auth_challenges (challenge_hash, purpose, expires_at) VALUES (?, ?, ?)",
-    ).bind(await sha256Hex(challenge), purpose, Date.now() + ttlMs).run();
+    ).bind(await sha256Hex(challenge), purpose, Date.now() + ttlMs));
   } catch (error) {
     guard(error);
   }
@@ -67,10 +73,10 @@ export async function peekChallenge(env, challenge, purpose) {
 export async function consumeChallenge(env, challenge, purpose) {
   try {
     const hash = await sha256Hex(challenge);
-    const result = await env.DB.prepare(
+    const result = await securityRun(env, { kind: 'login', action: 'challenge_consume' }, env.DB.prepare(
       `DELETE FROM auth_challenges
         WHERE challenge_hash = ? AND purpose = ? AND expires_at > ? AND used_at IS NULL`,
-    ).bind(hash, purpose, Date.now()).run();
+    ).bind(hash, purpose, Date.now()));
     return Number(result?.meta?.changes || 0) === 1;
   } catch (error) {
     guard(error);
@@ -89,13 +95,24 @@ export async function issueEnrollmentCode(env, options = {}) {
   }
   const code = normalized.code || randomToken(24);
   try {
-    await env.DB.prepare(
+    await securityRun(env, { kind: 'sensitive_change', action: 'enrollment_issue', grant: grantId ?? documentGrantId }, env.DB.prepare(
       "INSERT INTO enrollment_codes (code_hash, expires_at, grant_id, document_grant_id) VALUES (?, ?, ?, ?)",
-    ).bind(await sha256Hex(code), Date.now() + ttlMs, grantId, documentGrantId).run();
+    ).bind(await sha256Hex(code), Date.now() + ttlMs, grantId, documentGrantId));
   } catch (error) {
     guard(error);
   }
   return code;
+}
+
+export async function enrollmentCodeStatement(env, {
+  code, expiresAt, grantId = null, documentGrantId = null,
+}) {
+  if (grantId !== null && documentGrantId !== null) {
+    throw new Error("an enrollment code cannot widen across two grant types");
+  }
+  return env.DB.prepare(
+    "INSERT INTO enrollment_codes (code_hash, expires_at, grant_id, document_grant_id) VALUES (?, ?, ?, ?)",
+  ).bind(await sha256Hex(code), expiresAt, grantId, documentGrantId);
 }
 
 /** Valid, unexpired, unused — WITHOUT consuming. A mistyped Face ID attempt
@@ -117,11 +134,11 @@ export async function consumeEnrollmentCode(env, code) {
   try {
     const hash = await sha256Hex(code);
     const now = Date.now();
-    const row = await env.DB.prepare(
+    const row = await securityFirst(env, { kind: 'sensitive_change', action: 'enrollment_consume' }, env.DB.prepare(
       `UPDATE enrollment_codes SET used_at = ?
         WHERE code_hash = ? AND used_at IS NULL AND expires_at > ?
         RETURNING grant_id, document_grant_id`,
-    ).bind(now, hash, now).first();
+    ).bind(now, hash, now));
     if (!row) return false;
     return { grantId: row.grant_id ?? null, documentGrantId: row.document_grant_id ?? null };
   } catch (error) {
@@ -133,7 +150,7 @@ export async function consumeEnrollmentCode(env, code) {
 
 export async function storePasskey(env, {
   credentialId, jwk, alg, signCount, nickname, grantId = null, documentGrantId = null,
-  securityEvent = null, ownerActivity = null,
+  securityEvent = null, ownerActivity = null, expectedGeneration = null, installerAttempt = null,
 }) {
   if (grantId !== null && documentGrantId !== null) {
     throw new Error("a passkey cannot widen across two grant types");
@@ -141,10 +158,36 @@ export async function storePasskey(env, {
   try {
     const createdAt = Date.now();
     const safeNickname = String(nickname || "").slice(0, 60);
-    const insert = env.DB.prepare(
-      "INSERT INTO owner_passkeys (credential_id, public_key_jwk, alg, sign_count, nickname, created_at, grant_id, document_grant_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-    ).bind(credentialId, JSON.stringify(jwk), alg, signCount, safeNickname || null, createdAt, grantId, documentGrantId);
-    const statements = [insert];
+    const values = [credentialId, JSON.stringify(jwk), alg, signCount, safeNickname || null, createdAt, grantId, documentGrantId];
+    // A stale enrollment aborts the whole batch, including its audit and
+    // activity projections. Zero inserted rows must never look like a commit.
+    const columns = "credential_id, public_key_jwk, alg, sign_count, nickname, created_at, grant_id, document_grant_id";
+    const insertSql = expectedGeneration === null
+      ? "INSERT INTO owner_passkeys (" + columns + ") VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+      : "WITH pending (" + columns + ") AS (VALUES (?, ?, ?, ?, ?, ?, ?, ?)) " +
+        "INSERT INTO owner_passkeys (" + columns + ") SELECT credential_id, " +
+        "CASE WHEN EXISTS (SELECT 1 FROM install_state WHERE id=1 AND session_generation=?) " +
+        "THEN public_key_jwk ELSE NULL END, alg, sign_count, nickname, created_at, grant_id, document_grant_id FROM pending";
+    const insert = env.DB.prepare(insertSql).bind(...values, ...(expectedGeneration === null ? [] : [expectedGeneration]));
+    const statements = [];
+    if (installerAttempt) {
+      if (grantId !== null || documentGrantId !== null) throw new Error("installer passkeys must belong to the owner");
+      const { attemptId, account, rpId, inviteHash } = installerAttempt;
+      const credentialHash = await installerCredentialHash(credentialId, alg, JSON.stringify(jwk));
+      statements.push(env.DB.prepare(
+        `UPDATE installer_auth_attempts SET credential_hash = ?, enrolled_at = ?
+          WHERE attempt_id = ? AND account_id = ? AND rp_id = ? AND invite_hash = ?
+            AND expires_at > ? AND enrolled_at IS NULL AND test_signed_in_at IS NULL
+            AND EXISTS (SELECT 1 FROM enrollment_codes WHERE code_hash = ? AND used_at IS NOT NULL
+              AND grant_id IS NULL AND document_grant_id IS NULL)`,
+      ).bind(credentialHash, createdAt, attemptId, account, rpId, inviteHash, createdAt, inviteHash));
+      // Preserve combo5's recovery generation fence inside the same transaction.
+      const generation = expectedGeneration === null ? "" :
+        " AND EXISTS (SELECT 1 FROM install_state WHERE id=1 AND session_generation=?)";
+      statements.push(env.DB.prepare(
+        `INSERT INTO owner_passkeys (${columns}) VALUES (?, CASE WHEN changes() = 1${generation} THEN ? END, ?, ?, ?, ?, ?, ?)`,
+      ).bind(values[0], ...(expectedGeneration === null ? [] : [expectedGeneration]), ...values.slice(1)));
+    } else statements.push(insert);
     if (securityEvent) statements.push(passkeyEventStatement(env, securityEvent));
     if (ownerActivity) {
       const passkeyKey = (await sha256Hex(credentialId)).slice(0, 24);
@@ -158,8 +201,10 @@ export async function storePasskey(env, {
         occurredAt: new Date(createdAt).toISOString(),
       }));
     }
-    if (statements.length > 1) await env.DB.batch(statements);
-    else await insert.run();
+    const event = { kind: 'sensitive_change', action: 'passkey_store', grant: grantId ?? documentGrantId, actor: credentialId };
+    const results = statements.length > 1 ? await securityBatch(env, event, statements) : [await securityRun(env, event, insert)];
+    if (expectedGeneration !== null && Number(results[installerAttempt ? 1 : 0]?.meta?.changes) !== 1) throw new Error("passkey enrollment generation changed");
+    if (installerAttempt) return Number(results[1]?.meta?.changes) === 1;
   } catch (error) {
     guard(error);
   }
@@ -169,7 +214,7 @@ export async function storePasskey(env, {
 
 export async function findGrantByCredentialHash(env, tokenHash) {
   try {
-    return await env.DB.prepare(
+    const row = await env.DB.prepare(
       `SELECT g.grant_id, g.display_name, g.capabilities, g.expires_at, g.revoked_at,
               g.scope_include, g.scope_exclude,
               c.revoked_at AS credential_revoked_at
@@ -177,6 +222,13 @@ export async function findGrantByCredentialHash(env, tokenHash) {
          JOIN grants g ON g.grant_id = c.grant_id
         WHERE c.token_hash = ?`,
     ).bind(tokenHash).first();
+    // Legacy grants retain their schema-15 lookup and behavior on older brains.
+    // A scoped writer requires the additive binding read; failure never widens it.
+    if (row && /source_ingest/.test(String(row.capabilities))) {
+      const binding = await env.DB.prepare('SELECT source_ingest FROM grants WHERE grant_id=?').bind(row.grant_id).first();
+      return { ...row, source_ingest: binding?.source_ingest };
+    }
+    return row;
   } catch (error) {
     guard(error);
   }
@@ -185,16 +237,18 @@ export async function findGrantByCredentialHash(env, tokenHash) {
 export async function createGrant(env, {
   grantId, displayName, relationship, capabilities, expiresAt, createdBy,
   scopeInclude = '{"all":true}', scopeExclude = "[]",
+  sourceIngest = null,
 }) {
   try {
-    await env.DB.prepare(
+    await securityRun(env, { kind: 'grant', action: 'grant_create', grant: grantId }, env.DB.prepare(
       `INSERT INTO grants (grant_id, display_name, relationship, capabilities, expires_at, created_at, created_by,
-                           scope_include, scope_exclude)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                           scope_include, scope_exclude${sourceIngest ? ', source_ingest' : ''})
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?${sourceIngest ? ', ?' : ''})`,
     ).bind(
       grantId, displayName, relationship || null, JSON.stringify(capabilities),
       expiresAt ?? null, Date.now(), createdBy, scopeInclude, scopeExclude,
-    ).run();
+      ...(sourceIngest ? [JSON.stringify(sourceIngest)] : []),
+    ));
   } catch (error) {
     guard(error);
   }
@@ -202,9 +256,9 @@ export async function createGrant(env, {
 
 export async function addGrantCredential(env, { tokenHash, grantId }) {
   try {
-    await env.DB.prepare(
+    await securityRun(env, { kind: 'grant', action: 'grant_credential', grant: grantId }, env.DB.prepare(
       "INSERT INTO grant_credentials (token_hash, grant_id, created_at) VALUES (?, ?, ?)",
-    ).bind(tokenHash, grantId, Date.now()).run();
+    ).bind(tokenHash, grantId, Date.now()));
   } catch (error) {
     guard(error);
   }
@@ -217,10 +271,14 @@ export async function listGrants(env) {
               created_at, revoked_at, last_used_at, scope_include, scope_exclude
          FROM grants ORDER BY created_at DESC`,
     ).all();
-    return (results || []).map((row) => {
+    return await Promise.all((results || []).map(async (row) => {
       const { scope_include: _include, scope_exclude: _exclude, ...grant } = row;
+      if (/source_ingest/.test(String(row.capabilities))) {
+        const binding = await env.DB.prepare('SELECT source_ingest FROM grants WHERE grant_id=?').bind(row.grant_id).first();
+        return { ...grant, scope: { zones: [] }, source_ingest: parseSourceIngest(binding?.source_ingest) };
+      }
       return { ...grant, scope: parseScope(row) };
-    });
+    }));
   } catch (error) {
     guard(error);
   }
@@ -228,9 +286,9 @@ export async function listGrants(env) {
 
 export async function revokeGrant(env, grantId) {
   try {
-    const result = await env.DB.prepare(
+    const result = await securityRun(env, { kind: 'grant', action: 'grant_revoke', grant: grantId }, env.DB.prepare(
       "UPDATE grants SET revoked_at = ? WHERE grant_id = ? AND revoked_at IS NULL",
-    ).bind(Date.now(), grantId).run();
+    ).bind(Date.now(), grantId));
     return Boolean(result?.meta?.changes);
   } catch (error) {
     guard(error);
@@ -262,7 +320,7 @@ export async function findPasskey(env, credentialId) {
 }
 
 export async function recordPasskeyUse(
-  env, credentialId, previousSignCount, signCount, securityEvent = null,
+  env, credentialId, previousSignCount, signCount, securityEvent = null, installerAttempt = null,
 ) {
   try {
     const lastUsedAt = Date.now();
@@ -271,6 +329,30 @@ export async function recordPasskeyUse(
         WHERE credential_id = ? AND sign_count = ?`,
     ).bind(signCount, lastUsedAt, credentialId, previousSignCount);
     const statements = [];
+    if (installerAttempt) {
+      const { attemptId, account, rpId, inviteHash, alg, publicKeyJson } = installerAttempt;
+      const credentialHash = await installerCredentialHash(credentialId, alg, publicKeyJson);
+      // Select against the same owner credential and counter the verifier read.
+      // A lost CAS or completed attempt changes no rows, including for a
+      // synced credential that keeps reporting a zero counter.
+      statements.push(env.DB.prepare(
+        `UPDATE installer_auth_attempts SET test_signed_in_at = ?
+          WHERE attempt_id = ? AND account_id = ? AND rp_id = ? AND invite_hash = ? AND credential_hash = ?
+            AND enrolled_at IS NOT NULL AND test_signed_in_at IS NULL AND expires_at > ?
+            AND EXISTS (
+              SELECT 1 FROM owner_passkeys WHERE credential_id = ? AND sign_count = ?
+                AND alg = ? AND public_key_jwk = ? AND created_at = installer_auth_attempts.enrolled_at
+                AND grant_id IS NULL AND document_grant_id IS NULL
+            )`,
+      ).bind(lastUsedAt, attemptId, account, rpId, inviteHash, credentialHash, lastUsedAt,
+        credentialId, previousSignCount, alg, publicKeyJson));
+      statements.push(env.DB.prepare(
+        `UPDATE owner_passkeys SET sign_count = ?, last_used_at = ? WHERE credential_id = ? AND sign_count = ? AND changes() = 1 AND grant_id IS NULL AND document_grant_id IS NULL`,
+      ).bind(signCount, lastUsedAt, credentialId, previousSignCount));
+      if (securityEvent) statements.push(passkeyEventStatement(env, securityEvent, true));
+      const results = await securityBatch(env, { kind: 'login', action: 'passkey_use', grant: securityEvent?.grantId, actor: credentialId }, statements);
+      return Number(results?.[1]?.meta?.changes || 0) === 1;
+    }
     if (securityEvent) {
       statements.push(env.DB.prepare(
         `INSERT INTO passkey_security_events
@@ -288,7 +370,7 @@ export async function recordPasskeyUse(
     // winner's post-update state and emit a second success event. The event is
     // not observable unless the following CAS update commits with it.
     statements.push(update);
-    const results = await env.DB.batch(statements);
+    const results = await securityBatch(env, { kind: 'login', action: 'passkey_use', grant: securityEvent?.grantId, actor: credentialId }, statements);
     const updateResult = results?.[statements.length - 1];
     return Number(updateResult?.meta?.changes || 0) === 1;
   } catch (error) {
@@ -318,7 +400,7 @@ export async function renamePasskey(env, credentialId, nickname) {
     const passkeyKey = (await sha256Hex(credentialId)).slice(0, 24);
     const nicknameKey = (await sha256Hex(nextNickname)).slice(0, 16);
     const occurredAt = new Date().toISOString();
-    await env.DB.batch([
+    await securityBatch(env, { kind: 'sensitive_change', action: 'passkey_rename', actor: credentialId }, [
       env.DB.prepare(
         "UPDATE owner_passkeys SET nickname = ? WHERE credential_id = ?",
       ).bind(nextNickname, credentialId),
@@ -386,7 +468,7 @@ export async function revokePasskey(env, credentialId) {
           )
         )`,
     ).bind(credentialId);
-    const results = await env.DB.batch([activity, removal]);
+    const results = await securityBatch(env, { kind: 'sensitive_change', action: 'passkey_revoke', actor: credentialId }, [activity, removal]);
     if (Number(results?.[1]?.meta?.changes || 0) !== 1) {
       return {
         removed: false,
@@ -415,10 +497,14 @@ export async function bumpSessionGeneration(env) {
   try {
     const nextGeneration = (await sessionGeneration(env)) + 1;
     const occurredAt = new Date().toISOString();
-    await env.DB.batch([
+    await securityBatch(env, { kind: 'disconnect', action: 'sessions_revoke' }, [
       env.DB.prepare(
         "UPDATE install_state SET session_generation = COALESCE(session_generation, 1) + 1",
       ),
+      // Legacy codes have no consent-time generation. Removing them in the
+      // same transaction prevents a later exchange from acquiring the new one.
+      // In-flight approvals/exchanges also fence their final writes by epoch.
+      env.DB.prepare("DELETE FROM oauth_codes"),
       ownerActivityStatement(env, {
         eventId: `activity:sessions-revoked:${nextGeneration}`,
         eventType: "sessions_revoked",
@@ -448,12 +534,14 @@ function passkeyEventBindings({
   ];
 }
 
-function passkeyEventStatement(env, event) {
+function passkeyEventStatement(env, event, onlyAfterChange = false) {
   return env.DB.prepare(
     `INSERT INTO passkey_security_events
      (event_id, occurred_at, rp_id, ceremony, stage, outcome, reason_code, duration_ms,
       principal_kind, grant_id)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+     ${onlyAfterChange
+       ? "SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE changes() = 1"
+       : "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"}`,
   ).bind(...passkeyEventBindings(event));
 }
 
@@ -786,4 +874,24 @@ export async function sourcesInScope(env, scope) {
   } catch (error) {
     guard(error);
   }
+}
+
+/** Fence an already-authorized owner invitation transaction at its commit. */
+export function ownerInvitationDatabase(DB, generation) {
+  const wrap = base => ({
+    prepare: (...args) => base.prepare(...args),
+    ...(typeof base.exec === 'function' ? { exec: (...args) => base.exec(...args) } : {}),
+    ...(typeof base.withSession === 'function' ? { withSession: (...args) => wrap(base.withSession(...args)) } : {}),
+    async batch(statements) {
+      const operation = crypto.randomUUID();
+      const results = await base.batch([
+        base.prepare(`INSERT INTO owner_auth_epoch_guards (operation_id, generation)
+          VALUES (?, (SELECT session_generation FROM install_state WHERE id=1 AND session_generation=?))`).bind(operation, generation),
+        ...statements,
+        base.prepare('DELETE FROM owner_auth_epoch_guards WHERE operation_id=?').bind(operation),
+      ]);
+      return results.slice(1, -1);
+    },
+  });
+  return wrap(DB);
 }

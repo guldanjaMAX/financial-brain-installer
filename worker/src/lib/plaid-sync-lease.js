@@ -20,6 +20,7 @@ const ACTIVE_ITEM = `EXISTS (
   SELECT 1 FROM bank_feed_items i
    WHERE i.tenant_id=plaid_sync_leases.tenant_id AND i.item_ref=plaid_sync_leases.item_ref
      AND i.removed_at IS NULL AND i.status IN ('connected','error')
+     AND i.refresh_owner=plaid_sync_leases.refresh_actor
      AND NOT EXISTS (SELECT 1 FROM plaid_item_replacements x WHERE x.tenant_id=i.tenant_id AND
        ((x.old_item_ref=i.item_ref AND x.state NOT IN ('cancelled','rolled_back')) OR (x.new_item_ref=i.item_ref AND x.state<>'cancelled')))
      AND NOT EXISTS (SELECT 1 FROM plaid_revocation_outbox r
@@ -46,8 +47,9 @@ export async function ownsPlaidSyncLease(env, lease) {
   return row?.owned === 1;
 }
 
-export async function claimPlaidSyncLease(env, { tenantId, itemRef, hardDeadlineAt = null } = {}) {
+export async function claimPlaidSyncLease(env, { tenantId, itemRef, hardDeadlineAt = null, actor = "cloud" } = {}) {
   requireActiveMode(env);
+  if (!["cloud", "laptop"].includes(actor)) throw new PlaidSyncLeaseError("PLAID_SYNC_LEASE_UNAVAILABLE");
   if (hardDeadlineAt !== null && (!Number.isSafeInteger(hardDeadlineAt) || hardDeadlineAt < 1)) {
     throw new PlaidSyncLeaseError("PLAID_SYNC_LEASE_UNAVAILABLE");
   }
@@ -57,12 +59,12 @@ export async function claimPlaidSyncLease(env, { tenantId, itemRef, hardDeadline
   // second window and consumes no provider credential or call.
   const result = await env.DB.batch([
     env.DB.prepare(
-      `INSERT INTO plaid_sync_leases (tenant_id,item_ref,owner_token,expires_at,hard_deadline_at)
+      `INSERT INTO plaid_sync_leases (tenant_id,item_ref,owner_token,expires_at,hard_deadline_at,refresh_actor)
        SELECT ?,?,?,MIN(unixepoch('now')+?,COALESCE(?,unixepoch('now')+?)),
-         MIN(unixepoch('now')+?,COALESCE(?,unixepoch('now')+?))
+         MIN(unixepoch('now')+?,COALESCE(?,unixepoch('now')+?)),?
        WHERE (? IS NULL OR unixepoch('now')<?) AND EXISTS (
          SELECT 1 FROM bank_feed_items i WHERE i.tenant_id=? AND i.item_ref=?
-          AND i.removed_at IS NULL AND i.status IN ('connected','error')
+          AND i.removed_at IS NULL AND i.status IN ('connected','error') AND i.refresh_owner=?
      AND NOT EXISTS (SELECT 1 FROM plaid_item_replacements x WHERE x.tenant_id=i.tenant_id AND
        ((x.old_item_ref=i.item_ref AND x.state NOT IN ('cancelled','rolled_back')) OR (x.new_item_ref=i.item_ref AND x.state<>'cancelled')))
           AND NOT EXISTS (SELECT 1 FROM plaid_revocation_outbox r
@@ -70,12 +72,12 @@ export async function claimPlaidSyncLease(env, { tenantId, itemRef, hardDeadline
        )
        ON CONFLICT(tenant_id,item_ref) DO UPDATE SET
          owner_token=excluded.owner_token,expires_at=excluded.expires_at,
-         hard_deadline_at=excluded.hard_deadline_at
+         hard_deadline_at=excluded.hard_deadline_at,refresh_actor=excluded.refresh_actor
        WHERE plaid_sync_leases.expires_at<=unixepoch('now')`,
     ).bind(...identity(lease),
       PLAID_SYNC_LEASE_SECONDS, hardDeadlineAt, PLAID_SYNC_LEASE_SECONDS,
-      PLAID_SYNC_HARD_DEADLINE_SECONDS, hardDeadlineAt, PLAID_SYNC_HARD_DEADLINE_SECONDS,
-      hardDeadlineAt, hardDeadlineAt, tenantId, itemRef),
+      PLAID_SYNC_HARD_DEADLINE_SECONDS, hardDeadlineAt, PLAID_SYNC_HARD_DEADLINE_SECONDS, actor,
+      hardDeadlineAt, hardDeadlineAt, tenantId, itemRef, actor),
     env.DB.prepare(
       `SELECT EXISTS (SELECT 1 FROM plaid_sync_leases
         WHERE tenant_id=? AND item_ref=? AND owner_token=? AND expires_at>unixepoch('now')

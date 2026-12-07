@@ -130,13 +130,18 @@ async function exercise({ prefix = ".financial-brain-owner-session-0420/install"
   }
 }
 
-function accepted(run, target = "Claude Code") {
+function accepted(run, target = "Claude Code", { inPlace = false } = {}) {
   if (!run.owned) assert.match(run.output, /another MCP server already holds this name/,
     "the expected migration reached the name-collision decision on the old source");
   assert.equal(run.owned, true, "a prior installer entry is migratable");
   assert.deepEqual(run.result.wired, [target], "the existing entry must be rewritten");
   assert.deepEqual(run.result.failures, []);
   assert.equal(run.exact, true, "exact readback proves the current descriptor replaced the old runtime");
+  if (inPlace) {
+    assert.deepEqual(run.calls.map(call => call.args), [["--version"]]);
+    assert.equal(run.backups, 0);
+    return;
+  }
   assert.ok(run.calls.some((call) => call.args[1] === "add"));
   if (target === "Claude Code") {
     assert.equal(run.backups, 1, "the existing CLI backup path was reached");
@@ -167,7 +172,8 @@ for (const [prefix, version] of [
 
 test("a Windows versioned install is replaced by the current MCP launcher", {
   skip: process.platform !== "win32",
-}, () => exercise({ prefix: "FinancialBrain-v0.4.22", version: "0.4.22", layout: "" }, accepted));
+}, () => exercise({ prefix: "FinancialBrain-v0.4.22", version: "0.4.22", layout: "" },
+  run => accepted(run, "Claude Code", { inPlace: true })));
 
 test("a Windows versioned install requires the package version to match the prefix", {
   skip: process.platform !== "win32",
@@ -176,7 +182,8 @@ test("a Windows versioned install requires the package version to match the pref
 for (const prefix of [".financial-brain", "financialbrain", ".financial-brain-v0.4.22-rc.1+kit.2",
   ".financial-brain-owner-session-0420.parked-review/install",
   ".financial-brain-owner-session-0420-20261101/install"]) {
-  test(`recognized prefix ${prefix} supports the direct node_modules layout`, () => exercise({ prefix, layout: "" }, accepted));
+  test(`recognized prefix ${prefix} supports the direct node_modules layout`, () => exercise({ prefix, layout: "" },
+    run => accepted(run, "Claude Code", { inPlace: process.platform === "win32" && prefix === "financialbrain" })));
 }
 
 for (const version of ["0.4.6", "0.4.6+kit.1", "0.4.25", "0.4.26-rc.1"]) {

@@ -440,7 +440,9 @@ for (const problem of ["failed", "rate-limited", "review", "Gmail continuation",
     assert.equal(schedule.last_error_line, null);
     const lines = [];
     renderDailyObservation(schedule, line => lines.push(line));
-    assert.ok(lines.some(line => /Daily attention: gmail: /u.test(line)));
+    assert.ok(schedule.source_issues.some(issue => issue.source === "gmail"), "the saved source decision remains available for diagnosis");
+    const needsOwner = !["budget", "Gmail continuation"].includes(problem);
+    assert.equal(lines.some(line => /Daily attention: gmail: /u.test(line)), needsOwner);
     const healthLines = [];
     await cmdHealth(manifestPath, {
       reachOnly: true, resolveKey: () => "fixture-admin-label", dailyObservationOptions: options,
@@ -450,7 +452,7 @@ for (const problem of ["failed", "rate-limited", "review", "Gmail continuation",
           accepting_documents: true, vector_writer_protocol: "lease-v1" }
         : { version: "fixture", backend: "d1", vector_drain_mode: "active", rows: [] }),
     });
-    assert.ok(healthLines.some(line => /Daily attention: gmail: /u.test(line)));
+    assert.equal(healthLines.some(line => /Daily attention: gmail: /u.test(line)), needsOwner);
     const rows = dailyFreshnessRows(mixed, { sources: Object.entries(inventory()).map(([name, receipt]) =>
       ({ name, receipt, freshness: { state: "ok" } })) }, schedule);
     assert.equal(rows[0].current_state, "ok");
@@ -763,7 +765,7 @@ test("daily owner copy keeps lock busy separate from a retryable network failure
   assert.equal(networkResult.sources[0].issue_code, "NETWORK_UNREACHABLE");
   assert.match(lockCopy, /another Brain operation is running.*retry after it finishes/iu);
   assert.doesNotMatch(lockCopy, /internet connection dropped/iu);
-  assert.match(networkCopy, /network unavailable.*retry this source/iu);
+  assert.match(networkCopy, /network is unavailable.*retry this source/iu);
   assert.notEqual(lockCopy, networkCopy, "lock and network owner causes must not render uniformly");
 
   const { dailyObservationStatus, readDailyObservation } = await import("../operations/daily-refresh-observation.mjs");
@@ -853,14 +855,14 @@ test("daily owner copy preserves each closed provider withholding cause", async 
       now: () => new Date(observedAt),
     });
     const sourceReceipt = receipts.find((receipt) => receipt.kind === "daily_refresh_source");
-    const ownerLine = lines.find((line) => line.startsWith("microsoft |"));
+    const ownerLine = lines.find((line) => line.startsWith("OK: "));
     assert.equal(sourceDecisions, 1, `${arm.label}: the source decision was reached`);
     assert.equal(inventoryDecisions, 2, `${arm.label}: both inventory decisions were reached`);
     assert.equal(result.status, "partial", `${arm.label}: withholding remains partial`);
     assert.equal(sourceReceipt?.docs_withheld, docsWithheld, `${arm.label}: exact count is durable`);
     assert.deepEqual(sourceReceipt?.withheld_reasons, arm.reasons, `${arm.label}: exact closed map is durable`);
     assert.match(ownerLine, arm.ownerPattern, `${arm.label}: the owner sees the cause and action`);
-    assert.match(ownerLine, new RegExp(`ran ${observedAt}; `), `${arm.label}: the completed check time is visible`);
+    assert.match(ownerLine, new RegExp(`Checked ${observedAt}`), `${arm.label}: the completed check time is visible`);
     ownerLines.push(ownerLine);
   }
 
@@ -897,11 +899,11 @@ test("daily owner copy preserves each closed provider withholding cause", async 
     platform: "darwin",
     now: () => new Date(observedAt),
   });
-  const successOwnerLine = successLines.find((line) => line.startsWith("microsoft |"));
+  const successOwnerLine = successLines.find((line) => line.startsWith("OK: "));
   assert.equal(successDecisions, 1, "success: the source decision was reached");
   assert.equal(successInventoryDecisions, 2, "success: both inventory decisions were reached");
   assert.equal(successResult.status, "complete", "success remains the completed green control");
-  assert.equal(successOwnerLine, `microsoft | complete | ${observedAt} | ran ${observedAt}`);
+  assert.equal(successOwnerLine, `OK: Microsoft 365 is up to date. Checked ${observedAt}.`);
   assert.equal(new Set(ownerLines).size, causeArms.length, "all withholding siblings render distinctly");
   assert.ok(ownerLines.every((line) => line !== successOwnerLine), "no withholding arm renders like success");
 });
@@ -1102,7 +1104,7 @@ test("removal review failures retain safe cause, attention, status, and daily-lo
   const lines = [];
   renderDailyObservation(schedule, (line) => lines.push(line));
   assert.ok(lines.includes(`Daily attention: ${result.schedule_attention[0]}`));
-  assert.ok(lines.includes(`Daily source issue: archive | SAFETY_REVIEW_REQUIRED | ${result.sources[0].detail}`));
+  assert.doesNotMatch(lines.join("\n"), /SAFETY_REVIEW_REQUIRED|--apply-removals/, "operator details stay in the proven diagnostic record, not the owner line");
 });
 
 test("unknown failures redact planted secrets and log each failed source independently", async () => {
@@ -1230,7 +1232,7 @@ test("daily failure details redact canonical credential and bounded path views b
   assert.equal(sourceCalls, arms.length, "all adversarial and control source decisions were reached");
 });
 
-test("complete and partial source receipts stay byte-identical while the daily receipt adds lock wait", async () => {
+test("complete and partial source receipts preserve their fields and add closed progress metadata", async () => {
   const observedAt = "2026-10-21T18:00:00.000Z";
   const before = "2026-10-20T18:00:00.000Z";
   const after = "2026-10-21T18:00:00.000Z";
@@ -1256,6 +1258,8 @@ test("complete and partial source receipts stay byte-identical while the daily r
       missing_freshness_sources: [],
       unadvanced_freshness_sources: [],
       reason: null,
+      progress: { schema_version:1, checkpoint_revision:null, phase:"unknown", last_provider_check_at:Date.parse(observedAt),
+        last_progress_at:null, queued_work:0, no_progress_count:0, next_retry_at:null, reason_code:"current" },
     };
     return [source, {
       schema_version: 1,
@@ -1291,7 +1295,7 @@ test("complete and partial source receipts stay byte-identical while the daily r
     assert.equal(sourceCalls, 1, `${status} control reached source execution`);
     assert.equal(reads, 2, `${status} control reached both freshness decisions`);
     assert.equal(JSON.stringify(receipts), JSON.stringify(expected(status)),
-      `${status} receipt bytes match the pinned baseline shape`);
+      `${status} receipt bytes match the pinned progress receipt shape`);
   }
 });
 
@@ -1392,7 +1396,7 @@ test("the runner accepts only Node-path drift and reports that the daily schedul
   const lines = [];
   let sourceRuns = 0;
   let freshnessReads = 0;
-  const result = await runDailyRefreshCli(manifestPath, {
+  const runnerOptions = {
     home: directory,
     brainModule: {},
     buildPlan: async () => currentPlan,
@@ -1417,13 +1421,33 @@ test("the runner accepts only Node-path drift and reports that the daily schedul
     writeReceipt: () => {},
     log: (line) => lines.push(line),
     silent: false,
-  });
+  };
+  const result = await runDailyRefreshCli(manifestPath, runnerOptions);
   assert.ok(reads > 0, "the runner inspected the registered native definition");
   assert.equal(sourceRuns, 1, "the Node-drift control executes its one ready daily source exactly once");
   assert.equal(result.status, "complete");
   assert.equal(result.sources[0].freshness_advanced, true);
   assert.deepEqual(result.schedule_attention, ["daily schedule needs refresh (Node changed)"]);
-  assert.ok(lines.includes("daily schedule needs refresh (Node changed)"));
+  assert.ok(lines.includes("Needs you: Ask your installer to check the daily refresh schedule."));
+
+  const updateSteps = [];
+  const deferred = await runDailyRefreshCli(manifestPath, {
+    ...runnerOptions,
+    brainModule: { finishDeferredQueueUpdate: async (path, options) => {
+      assert.equal(path, manifestPath);
+      assert.equal(options.checkOnly, true);
+      updateSteps.push("queue checked");
+      return true;
+    } },
+    startMacDeferredUpdate: async (path) => {
+      assert.equal(path, manifestPath);
+      updateSteps.push("update launched outside the daily job");
+    },
+    runSource: async () => assert.fail("daily runner must leave the Brain to the update"),
+  });
+  assert.deepEqual(updateSteps, ["queue checked", "update launched outside the daily job"]);
+  assert.equal(deferred.status, "deferred");
+  assert.ok(lines.some(line => /saved Brain update has started/u.test(line)));
 
   const changedPlan = { ...currentPlan, source_plan_hash: "sha256:changed-sources" };
   let driftRuns = 0;
@@ -1945,7 +1969,7 @@ for (const platform of ["darwin", "win32"]) {
         assert.equal(observed.record.error, "One or more daily sources failed or did not prove freshness.");
         assert.ok(lines.includes(`Last daily error: ${observed.record.error}`));
       }
-      assert.ok(lines.includes(`Last daily result: ${status === "partial" ? "partial (some sources or items need attention)" : expected}`));
+      assert.ok(lines.includes(`Last daily result: ${status === "partial" ? "some updates finished; see each source below" : expected}`));
       const failedProcess = dailyObservationStatus(plan, { enabled: false }, { known: true, exit_code: 5 }, true, options);
       assert.equal(failedProcess.last_result, "failed", "a native process failure still overrides any journal result");
       assert.equal(failedProcess.last_error_line, "Daily process exited with code 5.");
@@ -2158,6 +2182,61 @@ for (const kind of ["drive", "microsoft", "gmail", "calendar"]) {
 }
 
 
+test("Gmail catch-up distinguishes recorded check time from unrecorded coverage", async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "daily-gmail-date-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const manifestPath = join(home, "brain.manifest.json");
+  writeFileSync(manifestPath, "{}\n");
+  const gmailPlan = { ...plan, manifest_path: manifestPath, sources: [
+    { ...plan.sources[0], key: "gmail", run_key: "gmail", source_names: ["gmail"] },
+  ] };
+  const before = "2026-12-04T15:00:00.000Z";
+  const accepted = "2026-12-05T15:00:00.000Z";
+  const checked = "2026-12-05T15:01:00.000Z";
+
+  for (const expected of ["deferred", "failed", "complete"]) {
+    await t.test(expected, async () => {
+      let windows = 0;
+      let now = Date.parse(accepted) - 1000;
+      let inventory = { kind: "gmail", last_successful_run_at: before };
+      const lines = [];
+      const result = await runDailyRefreshCli(manifestPath, {
+        home, platform: "darwin", brainModule: {}, buildPlan: () => gmailPlan,
+        now: () => new Date(now), readUpdateTransaction: () => null,
+        acquireLock: () => ({ assertOwned() {}, release() {} }),
+        writeReceipt() {}, log: line => lines.push(line), readFreshness: () => ({ gmail: inventory }),
+        runSource() {
+          if (++windows === 1) {
+            inventory = { ...inventory, last_successful_run_at: accepted };
+            return { status: "partial", more_history: true, gmail_window_stalled: expected === "deferred" };
+          }
+          now = Date.parse(checked);
+          inventory = { ...inventory, latest_run: {
+            outcome: "empty", metrics_version: 1, walk_complete: true, provider_check_complete: expected === "complete",
+            started_at: checked, finished_at: checked, files_seen: 0,
+            docs_added: 0, docs_updated: 0, docs_unchanged: 0, docs_refused: 0, docs_failed: 0,
+          } };
+          return { status: "complete", loaded: 1 };
+        },
+      });
+      assert.equal(windows, expected === "deferred" ? 1 : 2);
+      const source = result.sources[0];
+      assert.equal(source.status, expected);
+      const line = lines.find(value => /^(?:OK|Catching up|Needs you): Gmail/.test(value));
+      if (expected === "complete") {
+        assert.equal(source.check_verified, true);
+        assert.equal(source.freshness_advanced, true);
+        assert.equal(source.no_change, false);
+        assert.equal(source.last_check_at_after, checked);
+        assert.equal(line, `OK: Gmail is up to date. Checked ${checked}.`);
+      } else {
+        assert.match(line, /Needs you: Gmail/u, "stalled or incomplete work has no verified progress");
+      }
+      assert.doesNotMatch(line, /caught up through \d/u);
+    });
+  }
+});
+
 test("iMessage quiet check proves this daily invocation without advancing accepted work", async () => {
   const { dailyFreshnessRows } = await import("../brain.mjs");
   const prior = "2026-07-06T08:00:00.000Z";
@@ -2270,7 +2349,7 @@ test("daily CLI suites keep the ambient home log canary byte-identical", () => {
       logs: [
         ["daily-run-recovery-", ["running", "deferred"]],
         ["daily-run-recovery-race-", ["running", "deferred"]],
-        ["daily-run-node-drift-", ["running", "complete", "running", "failed"]],
+        ["daily-run-node-drift-", ["running", "complete", "running", "deferred", "running", "failed"]],
         ["daily-run-node-missing-", ["running", "failed"]],
         ["daily-run-node-unusable-", ["running", "failed"]],
       ],
@@ -2301,7 +2380,12 @@ test("daily CLI suites keep the ambient home log canary byte-identical", () => {
           (prefix !== "daily-run-recovery-" || !name.startsWith("daily-run-recovery-race-")));
         assert.equal(directories.length, 1, "the expected fixture was actually created");
         const logs = join(fixtures, directories[0], ".brain", "logs");
-        const identities = readdirSync(logs);
+        const allIdentities = readdirSync(logs);
+        const identities = allIdentities.filter(name => readdirSync(join(logs,name)).includes("daily.log"));
+        for (const name of allIdentities.filter(name => !identities.includes(name))) {
+          assert.equal(name, suite.file === "test/daily-refresh-scheduler.test.mjs" ? "v1-0123456789abcdef" : "v1-run", "the injected plan owns the additional progress directory");
+          assert.deepEqual(readdirSync(join(logs,name)), ["progress.json"], "only the new atomic progress ledger was added");
+        }
         assert.equal(identities.length, 1, "the real journal writer reached its explicit fixture home");
         const records = readFileSync(join(logs, identities[0], "daily.log"), "utf8")
           .trim().split("\n").map(JSON.parse);

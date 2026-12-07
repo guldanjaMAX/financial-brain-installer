@@ -27,6 +27,7 @@
  * `brain update` and the explicit non-interactive consent flag, never setup or
  * a persistent customer environment-variable workaround.
  */
+import "./helpers/credential-helper-guard.cjs";
 import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -220,7 +221,23 @@ try {
    * 2. setup REFUSES a paused brain, driven through the REAL probes
    * --------------------------------------------------------------------- */
 
+  let googleReads = 0;
+  const googleEffects = [];
+  const unexpectedGoogle = effect => () => {
+    googleEffects.push(effect);
+    throw new Error("paused setup fixture must only inspect its injected Google record");
+  };
   const setupOptions = (overrides, touched) => ({
+    googleConnectOptions: {
+      env: {},
+      loadGoogleTokens: () => {
+        googleReads++;
+        return { google: { client_id: "fixture.apps.googleusercontent.com" } };
+      },
+      saveGoogleTokens: unexpectedGoogle("save"),
+      authorizeGoogle: unexpectedGoogle("authorize"),
+      fetchConnectedAccountEmail: unexpectedGoogle("identify"),
+    },
     flags: {},
     ask: async (_question, fallback) => fallback || "",
     doctorRunAll: async () => [],
@@ -343,6 +360,7 @@ try {
         "verify", "provision", "inventory", "subdomain probe",
       ]), JSON.stringify(deniedTouched));
 
+    check("refused setup decisions stop before the injected Google storage read", googleReads === 0);
     const readableTouched = [];
     let readableError = null;
     try {
@@ -377,6 +395,7 @@ try {
         "secrets", "drain", "health", "wire",
       ]), String(readableError?.message || JSON.stringify(readableTouched)));
 
+    check("the readable control reaches the injected Google storage decision once", googleReads === 1);
     writeFileSync(manifestPath, JSON.stringify(installedManifest(), null, 2) + "\n");
   }
 
@@ -402,6 +421,8 @@ try {
     String(activeError?.message || JSON.stringify(activeTouched)));
   check("and the pause probe is not even asked once the brain answers as finished",
     drainModeConsulted === false, String(drainModeConsulted));
+  check("both successful setup controls reach Google storage without connection effects",
+    googleReads === 2 && googleEffects.length === 0);
 
   /* ------------------------------------------------------------------------
    * 5. the AUTH_REQUIRED copy points at update, and at explicit consent

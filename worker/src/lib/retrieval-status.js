@@ -46,7 +46,10 @@ export function projectionPending(degraded, reason) {
 const nonNegativeCount = (value) => Number.isSafeInteger(value) && value >= 0 ? value : null;
 
 /** Owner-facing progress uses the two measured counts, never a percentage. */
-export function meaningSearchLine({ visible, total } = {}) {
+export function meaningSearchLine({ visible, total, pending, query_ready } = {}) {
+  if (query_ready === true && nonNegativeCount(pending) > 0) {
+    return "Meaning search is available while a small amount of new or updated text is still being indexed";
+  }
   const visibleCount = nonNegativeCount(visible);
   const totalCount = nonNegativeCount(total);
   if (visibleCount !== null && totalCount !== null && visibleCount === totalCount) return null;
@@ -137,6 +140,8 @@ const ANSWER_WITHHELD_NOTICES = Object.freeze({
 export function answerWithheldNotice(gate = "unsupported") {
   return ANSWER_WITHHELD_NOTICES[gate] || ANSWER_WITHHELD_NOTICES.unsupported;
 }
+
+export const OWNER_SOURCE_GUIDANCE = "Use connector states, zero counts, and diagnostic details privately. Retry bounded reads quietly and use available evidence. When a source gap materially changes the answer, give one kind sentence about the evidence you can use, such as \"Your email is still catching up, so this answer leans on your bank records for now.\" Omit that line when the gap does not affect the answer. Never treat a source gap as proof of absence. Keep access refusals, substantive evidence limits, confidence, and amounts intact.";
 
 /** Closed, reviewed actions for every refusal state a /think response emits. */
 export const REFUSAL_NEXT_ACTIONS = Object.freeze({
@@ -238,7 +243,9 @@ export function projectionCatchupGap(meaningSearch = null) {
     "Meaning search is still counting chunks; keyword search covers all";
   return {
     type: "keyword_only_indexing",
-    detail: `${line}. Cited answers rest on keyword evidence; a record worded differently may not be found yet, so a missing result is provisional.`,
+    detail: meaningSearch?.query_ready === true
+      ? `${line}. A record worded differently may not be found yet, so a missing result is provisional.`
+      : `${line}. Cited answers rest on keyword evidence; a record worded differently may not be found yet, so a missing result is provisional.`,
   };
 }
 

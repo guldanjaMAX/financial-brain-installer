@@ -933,6 +933,8 @@ test("source statements preserve shipped rows except the specified refresh outco
     for (const row of corrected) {
       const now = afterByName.get(row.name);
       assert.ok(now, `source ${row.name} disappeared`);
+      const expectedRun = db.prepare('SELECT run_id FROM sync_runs WHERE source=? ORDER BY started_at DESC,run_id DESC LIMIT 1').get(row.name);
+      assert.equal(now.run_id, expectedRun?.run_id || null, 'the additive run identity must be the actual latest durable receipt');
       assert.equal(now.withheld_at, null);
       assert.equal(now.withheld_refused, null);
       assert.equal(now.withheld_reason, null);
@@ -949,6 +951,8 @@ test("source statements preserve shipped rows except the specified refresh outco
     const expected = corrected.map(row => Object.fromEntries(Object.entries(row).flatMap(entry =>
       entry[0] === "run_walk_complete" ? [entry, ["run_provider_check_complete", row.run_lane === null ? null : 0]]
         : entry[0] === "last_successful_run_at" ? [entry, ["last_drive_partial_at", null]]
+        : entry[0] === "run_had_error" ? [entry, ["run_error_code", row.name === "gmail" ? "SYNTHETIC_ERROR" : null]]
+        : entry[0] === "run_lane" ? [["run_id", db.prepare('SELECT run_id FROM sync_runs WHERE source=? ORDER BY started_at DESC,run_id DESC LIMIT 1').get(row.name)?.run_id || null], entry]
         : entry[0] === "run_failure_evidence" ? [entry, ...withholdingColumns(row)] : [entry])));
     assert.equal(
       JSON.stringify(after), JSON.stringify(expected),

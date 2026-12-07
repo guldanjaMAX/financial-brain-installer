@@ -74,6 +74,8 @@ function closedForm(row,d,own) {
 const processorPrefix=Object.freeze(/^\s*(?:processor|paypal|sq|tst)\s*\*\s*/i);
 const merchantDescriptor=row=>norm(String(row.description||'').replace(processorPrefix,''))
   .replace(railPrefix,'').replace(/\bcard \d{4}\b/g,'').trim();
+const institutionPartyOf = counterparty => counterparty.replace(/\b(?:online|ach|pmt|pymt|payment|payments|epay|autopay|wire|debit|credit|to|from|\d+)\b/g,' ').replace(/\s+/g,' ').trim();
+export const hasTaxPaymentParty = row => taxParties.includes(institutionPartyOf(norm(row.payee) || merchantDescriptor(row)));
 function outside(row,own) {
   const text=norm(row.description),payee=norm(row.payee);
   if(movementDescriptor.test(text))return false;
@@ -169,7 +171,7 @@ export function certifyMoneyKinds(rows, decisions, accounts=[], pairs=[], entiti
     // bypass the excluded-original veto or original consumption budget below.
     const ownerRefundCode=row.category_basis_state==='confirmed'&&d.money_kind==='refund'&&row.direction==='inflow'&&classes.refund.includes(category);
     const counterparty=payee||merchantDescriptor(row);
-    const institutionParty=counterparty.replace(/\b(?:online|ach|pmt|pymt|payment|payments|epay|autopay|wire|debit|credit|to|from|\d+)\b/g,' ').replace(/\s+/g,' ').trim();
+    const institutionParty=institutionPartyOf(counterparty);
     let reason;
     if(candidates.has(row.id)||row.possible_transfer)reason='unmatched_leg_candidate';
     else if(deposits.includes(row.account_kind)&&!form&&(currencyForm.test(text)&&(!payee||financialParties.includes(institutionParty))||norm(own?.institution)&&[-1,0,1].some(delta=>[...(fx.get(fxKey(row,norm(own.institution),date(row)+delta,row.direction==='outflow'?'inflow':'outflow'))?.values()||[])].some(p=>p.currency!==row.currency&&p.account!==identity(row)))))reason='possible_currency_conversion';

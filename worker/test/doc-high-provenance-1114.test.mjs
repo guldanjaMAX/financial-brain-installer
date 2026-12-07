@@ -1,11 +1,10 @@
-import { assertOwnerEvidence } from '../../test/helpers/owner-evidence-contract.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { probes as round1 } from './fixtures/doc-high-provenance-1114/probes.mjs';
 import { probes as round2 } from './fixtures/doc-high-provenance-1114/probes2.mjs';
 import { probes as round3 } from './fixtures/doc-high-provenance-1114/probes3.mjs';
 import { probes as round4 } from './fixtures/doc-high-provenance-1114/probes4.mjs';
-import { runDirect, runRoute } from './fixtures/doc-high-provenance-1114/harness.mjs';
+import { assertRemoteDocumentReading, runDirect, runRoute } from './fixtures/doc-high-provenance-1114/harness.mjs';
 import { finalizeDocumentAnswer } from '../src/lib/document-answer.js';
 import { documentFigureProvenance } from '../src/lib/document-answer-provenance.js';
 import { answerSentences } from '../src/lib/answer-sentences.js';
@@ -46,9 +45,7 @@ function reached(result) {
   assert.equal(result.kind,'document');
   assert.ok(result.contract.provenance?.checked_records>0,'the provenance decision point was reached');
   assert.match(result.answer,/Coverage:.*Missing or counted twice:.*Estimates:.*How to check:/s);
-  assert.ok(result.remote_has_prose,'remote ask retains the same answer');
-  assertOwnerEvidence(result.remote_text, { percent: result.percent, basis: result.basis, missing: result.missing });
-  assert.equal(result.remote_confidence,null,'no computed score reaches the owner');
+  assertRemoteDocumentReading(result);
 }
 function keepsFigure(result, probe) {
   for (const amount of probe.draft.match(/(?:[$€£]\s*)?\d[\d,]*(?:\.\d+)?%?/g) || [])
@@ -528,11 +525,7 @@ for(const first of ['## Terms\n','# Conditions\n','[record] ## Terms\n','## Term
     assert.equal(body.kind,'document');
     t.diagnostic(JSON.stringify({arm:'worker-heading',first,consistent_percent:control.percent,conflicting_percent:body.percent}));
     exclusiveConflict(body,probe);
-    for(const result of [control,body]) {
-      assert.ok(result.remote_text.includes(result.answer),'MCP retains the entire Worker answer and all five contract parts');
-      assertOwnerEvidence(result.remote_text, { percent: result.percent, basis: result.basis, missing: result.missing });
-      assert.equal(result.remote_confidence,null,'no computed score reaches the owner');
-    }
+    for(const result of [control,body]) assertRemoteDocumentReading(result);
   });
 
 test('N1 R2 model confidence can only lower the exact contradictory reading',()=>{

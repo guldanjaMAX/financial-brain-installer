@@ -17,6 +17,10 @@ import {
 } from "../src/lib/plaid-bank-feed.js";
 import { assignPlaidAccountEntity, reassignPlaidAccountEntity } from "../src/lib/plaid-account-entities.js";
 import { writeBankActivityDocuments } from "../src/lib/bank-activity-doc.js";
+import { withLedgerAnswer } from "../src/lib/ledger-answer.js";
+import { queryMoney } from "../src/lib/money-query.js";
+import { detectRecurring as ledgerRecurring } from "../src/lib/ledger-analysis.js";
+import { detectRecurring as moneyRecurring } from "../src/lib/money-analysis.js";
 
 const encoder = new TextEncoder();
 const ambientFetch = globalThis.fetch;
@@ -1496,7 +1500,10 @@ async function containmentFixture(accountIds, page = {}) {
     const path = new URL(url).pathname;
     state.fetchPaths.push(path);
     if (path === "/accounts/get") return jsonResponse({ accounts: state.accounts });
-    if (path === "/transactions/sync") return jsonResponse(state.page);
+    if (path === "/transactions/sync") {
+      state.syncOptions = JSON.parse(init.body).options;
+      return jsonResponse(state.page);
+    }
     return provider.fetch(url, init);
   };
   const now = "2026-08-30T13:00:00.000Z";
@@ -1520,6 +1527,109 @@ async function containmentFixture(accountIds, page = {}) {
   };
   return { fixture, state, run, assignAll, fetchImpl };
 }
+
+test("Plaid transfer evidence survives promotion and keeps the owner and payer amounts distinct", async t => {
+  const posting = (id, account, date, amount, original_description, options = {}) => {
+    const primary = options.primary || (amount < 0 ? "TRANSFER_IN" : "TRANSFER_OUT");
+    return {
+      transaction_id: id, account_id: account, amount, date, authorized_date: date,
+      iso_currency_code: "USD", unofficial_currency_code: null, pending: false, pending_transaction_id: null,
+      name: options.name || "Online Transfer", merchant_name: null, original_description,
+      payment_channel: options.channel || "online", counterparties: options.counterparties || [],
+      personal_finance_category: { primary, detailed: options.detailed || primary + "_ACCOUNT_TRANSFER", confidence_level: "HIGH" },
+    };
+  };
+  const move = [
+    posting("move-debit", "checking-a", "2026-08-05", 500.11,
+      "Online Transfer Ref #Q18G-A to CHK ...1001 08/05"),
+    posting("move-credit", "checking-b", "2026-08-07", -500.11, "ACH Credit Trace #J4X9923"),
+    posting("generic-debit", "checking-a", "2026-08-12", 200.07, "ACH Debit Trace #U41"),
+    posting("generic-credit", "checking-b", "2026-08-13", -200.07, "Funds Transfer Ref. #W8B"),
+    posting("wire-unlinked", "checking-b", "2026-08-14", -121.23,
+      "Incoming Wire From Northwind Bank Ref #ZX87G 2026-08-14", {
+        detailed: "TRANSFER_IN_WIRE", channel: "other",
+        counterparties: [{ name: "Northwind Bank", type: "financial_institution", entity_id: "fixture-northwind" }],
+      }),
+  ];
+  const app = { name: "Zelle", type: "payment_app", entity_id: "fixture-zelle" };
+  const customers = ["08", "15", "22"].map((day, index) => posting("zelle-" + day, "checking-b", "2026-08-" + day,
+    -30.01, "Zelle Payment From Orchard Studio Conf #ZP1" + index + " 08/" + day + "/2026",
+    { counterparties: [app], name: "Zelle Transfer" }));
+  const controls = [
+    posting("other-party", "checking-b", "2026-08-05", -500.11,
+      "ACH Credit From Juniper Studio Ref #CA32", {
+        counterparties: [{ name: "Juniper Studio", type: "income_source", entity_id: "fixture-juniper" }],
+      }),
+    posting("cash-deposit", "checking-b", "2026-08-16", -15.12, "Cash Deposit",
+      { name: "Cash Deposit", detailed: "TRANSFER_IN_DEPOSIT" }),
+    posting("store-credit", "checking-b", "2026-08-17", -11.05, "Funds Transfer",
+      { channel: "in store" }),
+  ];
+  const repeating = ["2026-06", "2026-07", "2026-08"].map((month, index) => posting("repeat-" + index,
+    "checking-a", month + "-04", 17.51, "Outgoing Wire To Cedar Studio Ref #WT4" + index + " " + month + "-04",
+    { detailed: "TRANSFER_OUT_WIRE" }));
+  const { fixture, state, run, assignAll } = await containmentFixture(["checking-a", "checking-b"],
+    { added: [...move, ...customers, ...controls, ...repeating] });
+  t.after(() => fixture.close());
+  fixture.env.BRAIN_TIMEZONE = "UTC";
+  // Preserve the staged payload across the owner assignment and promotion.
+  assert.equal((await run()).status, "assignment_required");
+  assert.deepEqual(state.syncOptions, { include_original_description: true });
+  assert.equal(fixture.first("SELECT COUNT(*) AS n FROM fin_transactions").n, 0);
+  await assignAll();
+  await run();
+  state.page = { ...state.page, added: [], next_cursor: "verified-transfer-fixture" };
+  assert.equal((await run()).ok, true);
+  const stored = fixture.first("SELECT description,plaid_details_json FROM fin_transactions t JOIN fin_plaid_transaction_evidence p ON p.transaction_id=t.id WHERE external_id='wire-unlinked'");
+  assert.equal(stored.description, "Online Transfer");
+  assert.deepEqual(JSON.parse(stored.plaid_details_json), {
+    original_description: move[4].original_description, payment_channel: "other",
+    counterparties: [{ name: "Northwind Bank", type: "financial_institution", entity_id: "fixture-northwind" }],
+    category_primary: "TRANSFER_IN", category_detailed: "TRANSFER_IN_WIRE",
+  });
+  let emailFallbacks = 0;
+  const ask = async () => (await withLedgerAnswer({ env: fixture.env, question: "Who paid me this month?", now: Date.parse(state.now),
+    grantScope: { all: true }, scopePrincipalKind: "owner" }, async gap => {
+    emailFallbacks++;
+    return Response.json({ gap, results: [{ source: "gmail", title: "August transfer", snippet:
+      "We scheduled a transfer for $900 on Friday. That amount may change. The bank statement will show what posted." }] });
+  })).json();
+  const answer = await ask();
+  assert.ok(answer.ledger, JSON.stringify(answer));
+  const { ledger } = answer;
+  assert.equal(ledger.total_minor, 61631);
+  assert.deepEqual(ledger.not_payments.rows.map(row => [row.amount_minor, row.verified]).sort((a, b) => a[0] - b[0]),
+    [[12123, false], [20007, false], [50011, false]]);
+  assert.deepEqual(ledger.groups.filter(group => /orchard|juniper/.test(group.merchant))
+    .map(group => [group.merchant, group.total_minor, group.citations.length]).sort(),
+  [["juniper studio", 50011, 1], ["orchard studio", 9003, 3]]);
+  const query = () => queryMoney(fixture.env, { sql: "SELECT txn_uid, income_minor, transfer_basis FROM txn WHERE direction='inflow' ORDER BY txn_uid" });
+  const { rows } = await query();
+  assert.deepEqual(rows.map(row => [row.txn_uid, row.income_minor, row.transfer_basis]), [
+    ["plaid:cash-deposit", 1512, null], ["plaid:generic-credit", 0, "plaid_transfer_categories"],
+    ["plaid:move-credit", 0, null], ["plaid:other-party", 50011, null], ["plaid:store-credit", 1105, null],
+    ["plaid:wire-unlinked", 0, null], ["plaid:zelle-08", 3001, null], ["plaid:zelle-15", 3001, null], ["plaid:zelle-22", 3001, null],
+  ]);
+  const grouped = await queryMoney(fixture.env, { sql: "SELECT payer_group, COUNT(*) AS n, SUM(income_minor) AS amount FROM txn WHERE txn_uid LIKE 'plaid:zelle-%' GROUP BY payer_group" });
+  assert.deepEqual(grouped.rows.map(row => [row.payer_group, row.n, row.amount]), [["zelle payment from orchard studio", 3, 9003]]);
+  await assert.rejects(queryMoney(fixture.env, { sql: "SELECT plaid_details_json FROM fin_plaid_transaction_evidence" }));
+  // A one-cent correction removes the competing credit. The remaining
+  // same-currency, two-day match now has enough evidence to be verified.
+  state.now = "2026-08-30T14:00:00.000Z";
+  state.page = { ...state.page, modified: [{ ...controls[0], amount: -500.12 }], next_cursor: "corrected-transfer-fixture" };
+  assert.equal((await run()).ok, true);
+  const corrected = (await ask()).ledger;
+  assert.equal(emailFallbacks, 0);
+  assert.equal(corrected.total_minor, 61632);
+  assert.equal(corrected.not_payments.rows.find(row => row.amount_minor === 50011).verified, true);
+  assert.equal((await query()).rows.find(row => row.txn_uid === "plaid:move-credit").transfer_basis, "plaid_transfer_endpoint");
+  const savedRepeats = fixture.rows("SELECT t.*,p.plaid_details_json FROM fin_transactions t JOIN fin_plaid_transaction_evidence p ON p.transaction_id=t.id WHERE external_id LIKE 'repeat-%'");
+  for (const detectRecurring of [ledgerRecurring, moneyRecurring]) {
+    const [group] = detectRecurring(savedRepeats, "2026-08-30");
+    assert.deepEqual([group.merchant, group.cadence, group.monthly_minor, group.rows.length],
+      ["outgoing wire to cedar studio", "monthly", 1751, 3]);
+  }
+});
 
 function seedIdentityLedgerAccount(fixture, { slug, external, source = "bank-feed:item-sandbox-1", entity = "household" }) {
   fixture.raw(`INSERT INTO fin_accounts
@@ -2378,7 +2488,7 @@ test("Plaid assignment guard also catches a first balance that races the owner p
   } finally { fixture.close(); }
 });
 
-test("two banks and four accounts promote only after owner routing and retain separate balances, cursors, and history", async () => {
+test("two banks keep separate balances and cursors and reconcile transfers across owned accounts", async () => {
   const fixture = await createProductFixture({ env: {
     BANK_FEED_PROVIDER: "plaid", BANK_FEED_ENV: "sandbox",
     BANK_FEED_CLIENT_ID: "fixture-client-id", BANK_FEED_SECRET: "fixture-secret",
@@ -2393,6 +2503,7 @@ test("two banks and four accounts promote only after owner routing and retain se
     { item: "multi-bank-beta", institution: "fixture-institution-beta", phase: 0, accounts: [
       { id: "beta-company", entity: "company-beta", mask: "4201", currency: "JPY", current: "3500", minor: 3500, type: "depository", subtype: "savings" },
       { id: "beta-household-credit", entity: "household", mask: "4202", currency: "USD", current: "-90.50", minor: -9050, type: "credit", subtype: "credit card" },
+      { id: "beta-household-savings", entity: "household", mask: "4203", currency: "USD", current: "500.00", minor: 50000, type: "depository", subtype: "savings" },
     ] },
   ];
   const providerCalls = [];
@@ -2418,8 +2529,20 @@ test("two banks and four accounts promote only after owner routing and retain se
       transaction_id: `${account.id}-${suffix}`, account_id: account.id, amount: account.currency === "JPY" ? "100" : "12.50",
       iso_currency_code: account.currency, date, pending: false, name: "Synthetic multi-bank expense",
     });
+    const outgoing = state === states[0];
+    const primary = outgoing ? "TRANSFER_OUT" : "TRANSFER_IN";
+    const transfer = {
+      transaction_id: outgoing ? "between-banks-debit" : "between-banks-credit",
+      account_id: outgoing ? "alpha-household" : "beta-household-savings",
+      amount: outgoing ? 123.45 : -123.45, iso_currency_code: "USD", pending: false,
+      date: outgoing ? "2026-08-10" : "2026-08-11", name: "Transfer", merchant_name: null,
+      original_description: outgoing ? "Online Banking XFER to SAV ...4203 Ref #A12B5"
+        : "Wire Transfer from CHK ...3101 on 8/11/26 Ref #WT49C",
+      payment_channel: outgoing ? "online" : "other",
+      personal_finance_category: { primary, detailed: primary + "_ACCOUNT_TRANSFER" },
+    };
     return jsonResponse({
-      added: state.phase === 0 ? state.accounts.map(account => transaction(account, "original", "2024-02-03"))
+      added: state.phase === 0 ? [...state.accounts.map(account => transaction(account, "original", "2024-02-03")), transfer]
         : [transaction(state.accounts[1], "incremental", "2026-08-30")],
       modified: [], removed: state.phase === 0 ? [] : [{ transaction_id: `${state.accounts[0].id}-original` }],
       next_cursor: `${state.item}-cursor-${state.phase}`, has_more: false,
@@ -2447,7 +2570,7 @@ test("two banks and four accounts promote only after owner routing and retain se
       await drain();
     }
     assert.equal(fixture.first("SELECT COUNT(*) AS n FROM bank_feed_items").n, 2);
-    assert.equal(fixture.first("SELECT COUNT(*) AS n FROM plaid_account_entity_assignments WHERE entity_slug IS NULL").n, 4);
+    assert.equal(fixture.first("SELECT COUNT(*) AS n FROM plaid_account_entity_assignments WHERE entity_slug IS NULL").n, 5);
     assert.equal(fixture.first("SELECT COUNT(*) AS n FROM fin_accounts").n, 0);
     assert.equal(fixture.first("SELECT COUNT(*) AS n FROM fin_transactions").n, 0);
     assert.equal(fixture.first("SELECT COUNT(*) AS n FROM bank_feed_items WHERE cursor IS NULL").n, 2);
@@ -2462,9 +2585,14 @@ test("two banks and four accounts promote only after owner routing and retain se
       await drain();
       if (index < accounts.length - 1) assert.equal(fixture.first("SELECT COUNT(*) AS n FROM fin_transactions").n, 0);
     }
-    assert.equal(fixture.first("SELECT COUNT(*) AS n FROM fin_accounts").n, 4);
-    assert.equal(fixture.first("SELECT COUNT(DISTINCT account_slug) AS n FROM fin_accounts").n, 4);
-    assert.equal(fixture.first("SELECT COUNT(*) AS n FROM fin_transactions").n, 4);
+    assert.equal(fixture.first("SELECT COUNT(*) AS n FROM fin_accounts").n, 5);
+    assert.equal(fixture.first("SELECT COUNT(DISTINCT account_slug) AS n FROM fin_accounts").n, 5);
+    assert.equal(fixture.first("SELECT COUNT(*) AS n FROM fin_transactions").n, 7);
+    const crossBank = await queryMoney(fixture.env, {
+      sql: "SELECT amount_minor, income_minor, transfer_basis FROM txn WHERE txn_uid='plaid:between-banks-credit'",
+    });
+    assert.deepEqual(crossBank.rows.map(row => [row.amount_minor, row.income_minor, row.transfer_basis]),
+      [[12345, 0, "plaid_transfer_endpoint"]]);
     for (const state of states) {
       assert.equal(fixture.first("SELECT cursor FROM bank_feed_items WHERE item_ref=?", state.item).cursor, `${state.item}-cursor-0`);
       for (const account of state.accounts) {

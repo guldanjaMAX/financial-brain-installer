@@ -1,4 +1,4 @@
-import { bankErrorStatement } from './bank-feed-health.js';
+import { bankAttemptStatement, bankErrorStatement } from './bank-feed-health.js';
 import { bankCoverageGaps } from './bank-coverage-intervals.js';
 import { moneyMinorText } from './money-format.js';
 import { bankFeedConfig, tenantReference, encryptAccessReference, decryptAccessReference, accountKindFor } from './bank-feed.js';
@@ -215,7 +215,8 @@ function normaliseEvent(row,operation) {
     direction:stagedDirection(value),currency,pending:row.pending ? 1:0,
     pending_id:row.pending_transaction_id || null,name:text.name,
     ...(text.merchantName?{merchant:text.merchantName}:{}),...(text.categoryPrimary?{category_primary:text.categoryPrimary}:{}),
-    ...(text.categoryDetailed?{category_detailed:text.categoryDetailed}:{}),...(value.rounded?{amount_minor_rounded:true}:{}),operation};
+    ...(text.categoryDetailed?{category_detailed:text.categoryDetailed}:{}),plaid_details:text.plaidDetails,
+    ...(value.rounded?{amount_minor_rounded:true}:{}),operation};
 }
 function normaliseAccount(a) {
   if(typeof a?.account_id!=='string' || !a.account_id || typeof a.name!=='string' || !a.balances?.iso_currency_code) fail('replacement_inventory_invalid');
@@ -227,7 +228,12 @@ function normaliseAccount(a) {
   return {id:a.account_id,name:a.name,official_name:a.official_name || null,mask:a.mask,balance_current:current.minor,balance_available:available.minor,
     kind:accountKindFor(a.type,a.subtype),currency:a.balances.iso_currency_code,...(qualifier?{balance_locator_qualifier:qualifier}:{})};
 }
-export async function stageReplacement(env,{operationRef,fetchImpl,autoAdmit=false,now}={}) {
+function refreshActorGuard(env,op,actor) {
+  return statement(env,`SELECT CASE WHEN ?1 IS NULL OR EXISTS(SELECT 1 FROM bank_feed_items
+    WHERE tenant_id=?2 AND item_ref=?3 AND refresh_owner=?1) THEN 1
+    ELSE json_extract('replacement refresh owner changed','$') END`,actor,op.tenant_id,op.new_item_ref);
+}
+export async function stageReplacement(env,{operationRef,fetchImpl,autoAdmit=false,now,actor=null,scheduled=false}={}) {
   now=stamp(now); let op=await operation(env,operationRef);
   await requireCurrentReplacement(env,op);
   const retained=await pollPages(env,op);
@@ -243,7 +249,7 @@ export async function stageReplacement(env,{operationRef,fetchImpl,autoAdmit=fal
     const bindings=await rows(env,'SELECT account_slug,new_provider_id FROM plaid_replacement_bindings WHERE tenant_id=? AND operation_ref=?',op.tenant_id,operationRef);
     const mappings=bindings.map(b=>({account_slug:b.account_slug,provider_id:b.new_provider_id,confirm:true}));
     const plan=await reviewReplacement(env,{operationRef,mappings,now});
-    if(plan.can_complete) return activateReplacement(env,{operationRef,mappings,approve:plan.plan_hash,expiresAt:plan.expires_at,now});
+    if(plan.can_complete) return activateReplacement(env,{operationRef,mappings,approve:plan.plan_hash,expiresAt:plan.expires_at,now,actor});
     op=await operation(env,operationRef);
   }
   if(!op.new_item_ref || !(['candidate_staged','active'].includes(op.state) || legacyWindow && op.state==='history_review')) {
@@ -252,13 +258,16 @@ export async function stageReplacement(env,{operationRef,fetchImpl,autoAdmit=fal
   }
   const fetchOwner=crypto.randomUUID();
   const claim=await statement(env,`UPDATE plaid_item_replacements SET fetch_owner=?,fetch_expires_at=?
-    WHERE tenant_id=? AND operation_ref=? AND revision=? AND state=? AND (fetch_owner IS NULL OR fetch_expires_at<=?) AND ${currentOperationSql}`,fetchOwner,
-    new Date(Date.parse(now)+120000).toISOString(),op.tenant_id,operationRef,op.revision,op.state,now).run();
+    WHERE tenant_id=? AND operation_ref=? AND revision=? AND state=? AND (fetch_owner IS NULL OR fetch_expires_at<=?) AND ${currentOperationSql}
+    AND (? IS NULL OR EXISTS(SELECT 1 FROM bank_feed_items i WHERE i.tenant_id=plaid_item_replacements.tenant_id
+      AND i.item_ref=plaid_item_replacements.new_item_ref AND i.refresh_owner=?))`,fetchOwner,
+    new Date(Date.parse(now)+120000).toISOString(),op.tenant_id,operationRef,op.revision,op.state,now,actor,actor).run();
   if(claim.meta?.changes!==1) fail('replacement_stage_busy');
   const guard=()=>statement(env,`SELECT CASE WHEN EXISTS(SELECT 1 FROM plaid_item_replacements WHERE tenant_id=? AND operation_ref=?
     AND fetch_owner=? AND revision=? AND state=? AND ${currentOperationSql}) THEN 1 ELSE json_extract('replacement fetch ownership lost','$') END`,op.tenant_id,operationRef,fetchOwner,op.revision,op.state);
   try {
     const item=await oldItem(env,op.new_item_ref), predecessor=await oldItem(env,op.old_item_ref);
+    if(scheduled) await env.DB.batch([guard(),latch(env,op,1),bankAttemptStatement(env,op.tenant_id,op.new_item_ref,now,true),latch(env,op,0)]);
     const access=await decryptAccessReference(env,{ciphertext:item.access_ciphertext,iv:item.access_iv,keyVersion:item.key_version});
     const authority=await callPlaid(env,'/item/get',{access_token:access},{fetchImpl});
     if(authority?.item?.item_id!==op.new_item_ref || authority.item.institution_id!==predecessor.institution_ref || authority.item.error) fail('replacement_institution_mismatch');
@@ -270,7 +279,7 @@ export async function stageReplacement(env,{operationRef,fetchImpl,autoAdmit=fal
       accounts:accounts.map(a=>({id:a.id,name:a.name,mask:a.mask})),replacementRef:operationRef});
     const identity=list=>JSON.stringify(list.map(({balance_current,balance_available,balance_locator_qualifier,observed_at,...a})=>a));
     if(op.inventory_json && identity(JSON.parse(op.inventory_json))!==identity(accounts)) fail('replacement_inventory_changed');
-    const request={access_token:access,count:100};
+    const request={access_token:access,count:100,options:{include_original_description:true}};
     // Older retained windows lack cursor-chain receipts. Keep every event and
     // restart from the successor's published cursor, proving a fresh window
     // rather than certifying an unproved prefix or stranding its review debt.
@@ -305,7 +314,7 @@ export async function stageReplacement(env,{operationRef,fetchImpl,autoAdmit=fal
   } catch(error) {
     // Keep scheduled failures visible without leaking provider bodies or losing
     // the staged cursor. This exact fetch owner still owns the failure receipt.
-    await env.DB.batch([guard(),latch(env,op,1),bankErrorStatement(env,op.tenant_id,op.new_item_ref,now,error?.code),latch(env,op,0),audit(env,op,'history_fetch_needs_review',now)]);
+    await env.DB.batch([guard(),latch(env,op,1),bankErrorStatement(env,op.tenant_id,op.new_item_ref,now,error?.code,scheduled?'plaid':null),latch(env,op,0),audit(env,op,'history_fetch_needs_review',now)]);
     throw error;
   } finally { await statement(env,'UPDATE plaid_item_replacements SET fetch_owner=NULL,fetch_expires_at=NULL WHERE tenant_id=? AND operation_ref=? AND fetch_owner=?',op.tenant_id,operationRef,fetchOwner).run(); }
   if(autoAdmit && op.published_revision>0) {
@@ -317,7 +326,7 @@ export async function stageReplacement(env,{operationRef,fetchImpl,autoAdmit=fal
       // Initial owner approval authorizes ordinary future bank imports. Only
       // proved aliases and distinct activity after complete coverage qualify;
       // any overlap/correction remains durable for a fresh owner review.
-      if(plan.can_complete) return activateReplacement(env,{operationRef,mappings,approve:plan.plan_hash,expiresAt:plan.expires_at,now});
+      if(plan.can_complete) return activateReplacement(env,{operationRef,mappings,approve:plan.plan_hash,expiresAt:plan.expires_at,now,actor,scheduled});
     }
   }
   return replacementStatus(env,{operationRef});
@@ -475,7 +484,7 @@ async function successorReviews(env,accounts,hash,now) {
   }
   return statements;
 }
-export async function activateReplacement(env,{operationRef,approve,mappings,choices,intervals,expiresAt,now}={}) {
+export async function activateReplacement(env,{operationRef,approve,mappings,choices,intervals,expiresAt,now,actor=null,scheduled=false}={}) {
   now=stamp(now);const op=await operation(env,operationRef);
   await requireCurrentReplacement(env,op);
   if(op.state==='rolled_back') fail('replacement_resume_required');
@@ -506,7 +515,7 @@ export async function activateReplacement(env,{operationRef,approve,mappings,cho
   // The D1 batch, rather than application-side chunks, is the visibility barrier
   // for every SQL reader. Oversized plans remain staged and visibly unresolved.
   if(extra.length+pairs.length*4>65) fail('replacement_atomic_batch_too_large');
-  const statements=[revisionGuard(env,op),snapshotGuard(env,op.old_item_ref,plan._snapshot),latch(env,op,1)];
+  const statements=[refreshActorGuard(env,op,actor),revisionGuard(env,op),snapshotGuard(env,op.old_item_ref,plan._snapshot),latch(env,op,1)];
   for(const p of plan._accounts) {
     const pair=pairs.find(a=>a.before.account_slug===p.account_slug);
     statements.push(statement(env,`INSERT INTO plaid_replacement_bindings (tenant_id,operation_ref,account_slug,old_provider_id,new_provider_id,new_account_ref,old_account_json,confirmed_at)
@@ -537,6 +546,14 @@ export async function activateReplacement(env,{operationRef,approve,mappings,cho
       JOIN plaid_replacement_bindings b ON b.tenant_id=e.tenant_id AND b.operation_ref=e.operation_ref AND b.new_provider_id=e.provider_account_id
       LEFT JOIN fin_transactions o ON o.tenant_id=e.tenant_id AND o.id=d.old_row_id AND d.action='replace'
       WHERE e.tenant_id=?1 AND e.operation_ref=?2 AND EXISTS(SELECT 1 FROM json_each(?3) v WHERE json_extract(v.value,'$.event_revision')=e.revision AND json_extract(v.value,'$.event_index')=e.event_index) AND d.action IN ('admit','replace')`,op.tenant_id,operationRef,JSON.stringify(resolved),source(op.new_item_ref),now),
+    statement(env,`INSERT INTO fin_plaid_transaction_evidence (transaction_id,plaid_details_json)
+      SELECT t.id,json_extract(e.payload_json,'$.plaid_details')
+      FROM plaid_replacement_events e JOIN fin_transactions t
+        ON t.tenant_id=e.tenant_id AND t.txn_uid='replacement:'||e.operation_ref||':'||e.provider_id||':'||e.revision
+      WHERE e.tenant_id=?1 AND e.operation_ref=?2 AND json_type(e.payload_json,'$.plaid_details')='object'
+        AND EXISTS(SELECT 1 FROM json_each(?3) v WHERE json_extract(v.value,'$.event_revision')=e.revision
+          AND json_extract(v.value,'$.event_index')=e.event_index AND json_extract(v.value,'$.action') IN ('admit','replace'))`,
+      op.tenant_id,operationRef,JSON.stringify(resolved)),
     statement(env,`INSERT INTO plaid_replacement_aliases (tenant_id,operation_ref,provider_id,account_slug,canonical_row_id,created_at)
       SELECT e.tenant_id,e.operation_ref,e.provider_id,t.account_slug,t.id,?4 FROM plaid_replacement_events e
       JOIN plaid_replacement_decisions d ON d.tenant_id=e.tenant_id AND d.operation_ref=e.operation_ref AND d.revision=e.revision AND d.event_index=e.event_index
@@ -599,10 +616,14 @@ export async function activateReplacement(env,{operationRef,approve,mappings,cho
     // retry errors and dates the observation without manufacturing covered days.
     const through=plan.intervals.length && coveragePlans.length===plan._accounts.length && coveragePlans.every(c=>c.contiguous) && op.history_state==='HISTORICAL_UPDATE_COMPLETE'
       ? coveragePlans.map(c=>c.to).sort()[0] : null;
-    statements.push(statement(env,`INSERT INTO bank_feed_health (tenant_id,item_ref,last_successful_sync_at,last_attempt_at,data_through)
-      VALUES (?,?,?,?,?) ON CONFLICT(tenant_id,item_ref) DO UPDATE SET last_successful_sync_at=excluded.last_successful_sync_at,
+    const cloudSuccess=scheduled && plan.sync_completion.observed_at===now ? now : null;
+    statements.push(statement(env,`INSERT INTO bank_feed_health (tenant_id,item_ref,last_successful_sync_at,last_attempt_at,data_through,last_cloud_success_at)
+      VALUES (?,?,?,?,?,?) ON CONFLICT(tenant_id,item_ref) DO UPDATE SET last_successful_sync_at=excluded.last_successful_sync_at,
         last_attempt_at=excluded.last_attempt_at,data_through=COALESCE(excluded.data_through,bank_feed_health.data_through),
-        last_error_code=NULL,last_error_meaning=NULL`,op.tenant_id,op.new_item_ref,plan.sync_completion.observed_at,plan.sync_completion.observed_at,through));
+      last_error_code=NULL,last_error_meaning=NULL,
+      last_cloud_success_at=COALESCE(excluded.last_cloud_success_at,last_cloud_success_at),
+      last_cloud_error_code=CASE WHEN excluded.last_cloud_success_at IS NOT NULL THEN NULL ELSE last_cloud_error_code END`,
+    op.tenant_id,op.new_item_ref,plan.sync_completion.observed_at,plan.sync_completion.observed_at,through,cloudSuccess));
   }
   // Legacy coverage stays conservative. New intervals never fill a hole using
   // earliest/latest transaction dates or a provider historical-complete hint.

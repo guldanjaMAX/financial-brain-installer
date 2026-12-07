@@ -1,4 +1,9 @@
+import { unreadInputsPrevious, normalizeUnreadSummary } from "./unread-inputs.js";
 export const DRIVE_CHECKPOINT_PENDING = "DRIVE_CHECKPOINT_PENDING";
+export const DROPBOX_CHECKPOINT_PENDING = "DROPBOX_CHECKPOINT_PENDING";
+export const DROPBOX_COVERAGE_VERSION = 1;
+export const DRIVE_FOLDER_REVIEW_PENDING = "DRIVE_FOLDER_REVIEW_PENDING";
+export const sourceCheckpointPending = reason => [DRIVE_CHECKPOINT_PENDING, DRIVE_FOLDER_REVIEW_PENDING, DROPBOX_CHECKPOINT_PENDING].includes(reason);
 
 /**
  * Privacy-safe failure contract for connector source receipts.
@@ -20,6 +25,7 @@ export const SOURCE_RECEIPT_ISSUE_CODES = Object.freeze([
   "HEALTH_CHECK_FAILED",
   "INDEX_WRITE_FAILED",
   "INGEST_FAILED",
+  "GMAIL_REFRESH_PENDING",
   "INPUT_REFUSED",
   "INTERNAL_ERROR",
   "MIGRATION_FAILED",
@@ -48,15 +54,16 @@ export function providerNoChangeCheckAt(kind, run) {
   // Upload is the durable kind for local_folder, upload, and --path loads.
   // Its terminal walk proves the folder was checked, including an empty folder;
   // it says nothing about the upstream service that produced an export.
-  if (!["drive", "gmail", "imap", "calendar", "microsoft", "imessage", "whatsapp", "upload"].includes(kind)) return null;
-  if (run?.outcome !== "empty" || run.walk_complete !== true || run.metrics_version !== 1) return null;
-  if ((run.status !== undefined && run.status !== "ready") || run.error || run.refusal_reason) return null;
+  if (!["drive", "gmail", "imap", "calendar", "microsoft", "dropbox", "imessage", "whatsapp", "upload"].includes(kind)) return null;
+  const unreadPartial = run?.outcome === "partial" && normalizeUnreadSummary(run.unread_inputs)?.count > 0;
+  if ((!unreadPartial && run?.outcome !== "empty") || run.walk_complete !== true || run.metrics_version !== 1) return null;
+  if ((run.status !== undefined && run.status !== "ready") || run.error || unreadInputsPrevious(run.refusal_reason)) return null;
   // Older Calendar walks could terminate without a valid nextSyncToken.
   // Only the dedicated, persisted boundary proof certifies a quiet check.
   if (kind === "calendar" && run.provider_check_complete !== true) return null;
   // Microsoft shares one receipt across mail, calendar and files. Every delta
   // walk must finish cleanly and its resulting cursor must be saved first.
-  if (kind === "microsoft" && run.provider_check_complete !== true) return null;
+  if (["microsoft", "dropbox"].includes(kind) && run.provider_check_complete !== true) return null;
   // Local walks can read rows held in an open conversation without delivering
   // a document. Their saved watermark still proves they reached the current end.
   if (!Number.isSafeInteger(run.files_seen) || run.files_seen < 0) return null;
@@ -78,15 +85,25 @@ const PROVIDER_WITHHELD_PREFIX = "provider_withheld_v1:";
 const PROVIDER_KINDS = new Set(["drive", "gmail", "calendar", "microsoft", "slack", "notion", "dropbox", "hubspot", "quickbooks"]);
 const DRIVE_SET_ASIDE_REASONS = Object.freeze({
   drive_file_unsupported_type: "unsupported file type",
-  drive_file_no_text: "media or binary files contain no readable text",
+  drive_file_no_text: "files contain no readable text",
   drive_file_too_large: "exceeds the size limit",
   drive_file_low_quality: "extracted text is unreadable",
+});
+const DROPBOX_SET_ASIDE_REASONS = Object.freeze({
+  dropbox_file_not_downloadable: "file body is not downloadable",
+  dropbox_file_file_too_large: "file exceeds the safe download size",
+  dropbox_file_unsupported_file_type: "file type has no installed reader",
+  dropbox_file_unreadable_file: "file has no readable text",
+  dropbox_file_incomplete_extraction: "file was not read completely",
+  dropbox_file_low_quality_text: "extracted text is not reliable",
+  dropbox_file_extracted_text_too_large: "extracted text exceeds the safe size",
 });
 
 export const PROVIDER_WITHHELD_REASON_CODES = Object.freeze([
   "calendar_event_incomplete",
   "credential_detected",
   ...Object.keys(DRIVE_SET_ASIDE_REASONS),
+  ...Object.keys(DROPBOX_SET_ASIDE_REASONS),
   "microsoft_file_file_too_large",
   "microsoft_file_unsupported_file_type",
   "microsoft_file_unreadable_file",
@@ -140,9 +157,10 @@ export function providerSetAsideOwnerCopy(run) {
   if (credentials) causes.push(`${credentials} ${credentials === 1 ? "item" : "items"} held by the credential safety check for review`);
   for (const [code, count] of Object.entries(aggregate.reasons)) {
     if (Object.hasOwn(DRIVE_SET_ASIDE_REASONS, code)) causes.push(`${count} ${DRIVE_SET_ASIDE_REASONS[code]}`);
+    if (Object.hasOwn(DROPBOX_SET_ASIDE_REASONS, code)) causes.push(`${count} Dropbox: ${DROPBOX_SET_ASIDE_REASONS[code]}`);
     if (code.startsWith("microsoft_file_")) causes.push(`${count} Microsoft ${count === 1 ? "file" : "files"} skipped: ${code.slice(15).replaceAll("_", " ")}`);
   }
-  const noun = Object.keys(aggregate.reasons).every(code => Object.hasOwn(DRIVE_SET_ASIDE_REASONS, code)) ? "file" : "item";
+  const noun = Object.keys(aggregate.reasons).every(code => Object.hasOwn(DRIVE_SET_ASIDE_REASONS, code) || Object.hasOwn(DROPBOX_SET_ASIDE_REASONS, code)) ? "file" : "item";
   return `${aggregate.count} ${noun}${aggregate.count === 1 ? "" : "s"} set aside (${causes.join("; ")})`;
 }
 
@@ -152,6 +170,7 @@ export function providerWithheldReason(value) {
 }
 
 function reasonAllowedForProvider(code, kind) {
+  if (Object.hasOwn(DROPBOX_SET_ASIDE_REASONS, code)) return kind === "dropbox";
   if (Object.hasOwn(DRIVE_SET_ASIDE_REASONS, code)) return kind === "drive";
   if (kind === "drive") return false;
   if (code === "calendar_event_incomplete" || code.startsWith("microsoft_file_")) return kind === "microsoft";
@@ -159,6 +178,7 @@ function reasonAllowedForProvider(code, kind) {
 }
 
 export function parseProviderWithheldReason(value, kind, refused) {
+  value = unreadInputsPrevious(value);
   if (!PROVIDER_KINDS.has(kind) || typeof value !== "string" || !value.startsWith(PROVIDER_WITHHELD_PREFIX)) return null;
   try {
     const reasons = JSON.parse(value.slice(PROVIDER_WITHHELD_PREFIX.length));
@@ -313,6 +333,155 @@ export function canonicalGoogleProviderReason(value) {
   return GOOGLE_PROVIDER_REASON_ALIASES.get(key) || "unknown";
 }
 
+// Version 2 adds content-free stage/class evidence. Version 1 Gmail receipts
+// retain their original wire contract. Unknown observations never prove health.
+export const SOURCE_DETAIL_OPERATIONS = Object.freeze([
+  ...GMAIL_FAILURE_OPERATION_CLASSES, "drive_changes_check", "drive_approved_root",
+  "drive_file_read", "drive_ingest_batch", "imessage_prepare", "imessage_read", "imessage_ingest_batch",
+  "imessage_capture_verify", "unknown",
+]);
+export const SOURCE_DETAIL_CLASSES = Object.freeze([
+  "auth", "quota", "network", "parse", "credential_hold", "oversize", "no_text_layer",
+  "write", "verify", "removal_hold", "removal_kept", "identity_review", "family_review", "item_retry", "file_attention", "unknown",
+]);
+const DETAIL_RETRIES = ["owner_action", "retry_pending", "unknown"];
+const DETAIL_KEYS = ["version", "operation_class", "error_class", "retry_state", "reason_counts",
+  "feed_caught_up", "retained_old_count"];
+const reviewClasses = ["removal_hold", "removal_kept", "identity_review", "family_review"];
+const attentionClasses = ["parse", "credential_hold", "oversize", "no_text_layer", "item_retry", ...reviewClasses];
+const boundedCount = n => Number.isSafeInteger(n) && n >= 0 && n <= 1_000_000_000;
+
+export function normalizeSourceFailureDetail(value) {
+  if (!isPlainRecord(value) || Object.keys(value).length !== DETAIL_KEYS.length ||
+      DETAIL_KEYS.some(key => !Object.hasOwn(value, key)) || value.version !== 2 ||
+      !SOURCE_DETAIL_OPERATIONS.includes(value.operation_class) ||
+      !SOURCE_DETAIL_CLASSES.includes(value.error_class) || !DETAIL_RETRIES.includes(value.retry_state) ||
+      ![true, false, null].includes(value.feed_caught_up) || !boundedCount(value.retained_old_count) ||
+      !isPlainRecord(value.reason_counts)) throw new TypeError("invalid source failure detail");
+  const reasons = {};
+  let total = 0;
+  for (const key of Object.keys(value.reason_counts).sort()) {
+    const n = value.reason_counts[key];
+    if (!SOURCE_DETAIL_CLASSES.includes(key) || key === "file_attention" || !boundedCount(n) || n === 0 ||
+        !boundedCount(total + n)) throw new TypeError("invalid source failure reason count");
+    reasons[key] = n; total += n;
+  }
+  if (value.retained_old_count > total || (value.error_class === "file_attention" &&
+      (!total || Object.keys(reasons).some(key => !attentionClasses.includes(key))))) {
+    throw new TypeError("invalid source file attention counts");
+  }
+  return {...value, reason_counts: reasons};
+}
+
+export function sourceFailureClass(code, httpStatus, providerReason) {
+  if (["rate_limit_exceeded", "user_rate_limit_exceeded", "quota_exceeded", "daily_limit_exceeded", "resource_exhausted"].includes(providerReason) ||
+      code === "RATE_LIMITED" || httpStatus === 429) return "quota";
+  if (["AUTH_DENIED", "AUTH_EXPIRED", "AUTH_REQUIRED", "REMOTE_PERMISSION_DENIED"].includes(code) ||
+      [401, 403].includes(httpStatus)) return "auth";
+  if (["NETWORK_UNREACHABLE", "REMOTE_UNAVAILABLE"].includes(code) || httpStatus >= 500) return "network";
+  if (["EXTRACTION_FAILED", "PDF_PROCESS_FAILED"].includes(code)) return "parse";
+  if (code === "INDEX_WRITE_FAILED") return "write";
+  return "unknown";
+}
+
+export function sourceFailureDetailLine(source, index, label = "Source") {
+  let evidence = null;
+  try {
+    evidence = source?.last_failure?.version === 2 ? normalizeSourceFailureDetail(source.last_failure)
+      : normalizeSourceFailureEvidence(source?.last_failure, {status:"error", kind:source?.kind});
+  } catch { /* Never print unvalidated provider evidence. */ }
+  const cls = evidence?.error_class ?? sourceFailureClass(source?.reason_code, evidence?.http_status, evidence?.provider_reason);
+  const retry = evidence?.retry_state ?? (["auth", "parse"].includes(cls) ? "owner_action"
+    : ["quota", "network"].includes(cls) ? "retry_pending" : "unknown");
+  const count = n => boundedCount(n) ? String(n) : "unknown";
+  const failed = source?.failed_documents;
+  const counts = evidence?.reason_counts ?? (boundedCount(failed) && failed > 0 ? {[cls]:failed} : null);
+  return `${["Drive","Messages"].includes(label) ? label : "Source"} ${boundedCount(index) ? index : "unknown"} failure: operation: ${evidence?.operation_class ?? "unknown"}; class: ${cls}; retry: ${retry}; ` +
+    `provider: ${evidence?.provider_reason ?? "unknown"}; HTTP: ${count(evidence?.http_status)}; ` +
+    `counts: ${counts && Object.keys(counts).length ? Object.entries(counts).map(([k,n])=>`${k}=${n}`).join(",") : "unknown"}; ` +
+    `feed: ${evidence?.feed_caught_up === true ? "caught_up" : evidence?.feed_caught_up === false ? "incomplete" : "unknown"}; ` +
+    `older copies: ${count(evidence?.retained_old_count)}; checkpoint: ${evidence?.checkpoint_readback ?? "unverified"}; ` +
+    `saved: ${count(evidence?.checkpoint_done)}; skipped: ${count(evidence?.checkpoint_skipped)}; cursor: ${evidence?.cursor_preservation ?? "unverified"}`;
+}
+
+export function isSourceFailureDetailLine(line) {
+  const count = "(?:unknown|0|[1-9]\\d{0,9})";
+  const reasons = `(?:${SOURCE_DETAIL_CLASSES.filter(c=>c!=="file_attention").join("|")})=[1-9]\\d{0,9}`;
+  return new RegExp(`^(?:Source|Drive|Messages) ${count} failure: operation: (?:${SOURCE_DETAIL_OPERATIONS.join("|")}); class: (?:${SOURCE_DETAIL_CLASSES.join("|")}); retry: (?:${DETAIL_RETRIES.join("|")}); provider: (?:${GOOGLE_PROVIDER_REASON_CODES.join("|")}); HTTP: ${count}; counts: (?:unknown|${reasons}(?:,${reasons})*); feed: (?:caught_up|incomplete|unknown); older copies: ${count}; checkpoint: (?:verified|unverified); saved: ${count}; skipped: ${count}; cursor: (?:present_preserved|absent_preserved|changed|unverified)$`, "u").test(line);
+}
+
+/** Count closed file causes from a saved Drive checkpoint, never identities. */
+export function driveFailureDetail(state = {}, {feedCaughtUp = false, blocked = false, error = null} = {}) {
+  const counts = {};
+  let retained = 0;
+  for (const [uid, failure] of Object.entries(state.drive_failures || {})) {
+    const decision = state.drive_pending_removals?.[uid];
+    // A file-unavailable record and its removal review describe one held copy.
+    if (failure?.code === 'file_unavailable' && failure.id === decision?.id && decision?.reason === 'removed_or_access_lost') continue;
+    const older = Boolean(state.done?.[uid] || state.drive_accepted_parts?.[uid] || state.drive_restore_pending?.[uid]);
+    // Routine exclusions without a stored copy are not unreadable replacements.
+    if (!older && failure?.retryable === false && ["shortcut_not_followed", "unsupported_google_type",
+      "unsupported_extension", "non_text_media", "binary_content", "quality_refused", "download_limit", "export_limit"].includes(failure.code)) continue;
+    let cls = "unknown";
+    if (['file_failed', 'ingest_write_failed'].includes(failure?.code) && failure.retryable === true) cls = 'item_retry';
+    if (failure?.code === 'invalid_change_identity' && failure.id === null) cls = 'identity_review';
+    if (failure?.retryable === false) {
+      if (failure.code === "credential_refused") cls = "credential_hold";
+      else if (["download_limit", "export_limit"].includes(failure.code)) cls = "oversize";
+      else if (failure.code === "extraction_refused") {
+        // Legacy checkpoints predate typed PDF observations. Recognize only the
+        // extractor's fixed scan prefix in memory; never return any of its prose.
+        cls = failure.failure_class === "no_text_layer" ||
+          /^no text layer: this is a scanned PDF \([1-9]\d* pages? of images\)\./u.test(failure.reason || "")
+          ? "no_text_layer" : "parse";
+      }
+    }
+    counts[cls] = (counts[cls] || 0) + 1;
+    if (older) retained++;
+  }
+  for (const [uid, decision] of Object.entries(state.drive_pending_removals || {})) {
+    if (decision?.reason === 'legacy_owner_review') continue;
+    const cls = ['replacement_family_needs_review', 'folder_change_needs_descendant_review'].includes(decision?.reason)
+      ? 'family_review' : ['removed_or_access_lost', 'trashed', 'source_policy', 'left_configured_roots'].includes(decision?.reason)
+        ? decision?.resolution === 'keep' ? 'removal_kept' : 'removal_hold' : 'unknown';
+    counts[cls] = (counts[cls] || 0) + 1;
+    if (state.done?.[uid] || state.drive_accepted_parts?.[uid] || state.drive_restore_pending?.[uid]) retained++;
+  }
+  const attentionOnly = Object.keys(counts).length > 0 && Object.keys(counts).every(key=>attentionClasses.includes(key)) &&
+    !blocked && !error && !state.drive_incremental_error && !Object.keys(state.drive_restore_pending || {}).length;
+  const cls = error ? sourceFailureClass(error.driveCause?.issue_code || sourceReceiptIssueCode(error), error.status,
+    canonicalGoogleProviderReason(error.providerReason || error.reason)) : attentionOnly ? "file_attention" : "unknown";
+  return normalizeSourceFailureDetail({version:2,
+    operation_class:error?.driveCause?.stage === "approved_root" ? "drive_approved_root" : "drive_changes_check",
+    error_class:cls, retry_state:attentionOnly ? "owner_action" : ["quota", "network"].includes(cls) ? "retry_pending" : cls === "auth" ? "owner_action" : "unknown",
+    reason_counts:counts, feed_caught_up:feedCaughtUp === true, retained_old_count:retained});
+}
+
+/** Presentation only: never changes source status, run outcome or coverage. */
+export function driveFileAttentionPresentation(evidence, run, now, cadence = 86400) {
+  if (evidence?.version !== 2 || evidence.error_class !== "file_attention" ||
+      evidence.operation_class !== "drive_changes_check" || evidence.retry_state !== "owner_action" ||
+      evidence.feed_caught_up !== true || run?.error !== "INGEST_FAILED" || run?.lane !== "incremental") return null;
+  // Inventory exposes ISO strings; the direct D1 freshness reader keeps epoch
+  // milliseconds. Both represent the same durable receipt, without coercing
+  // a missing value to the epoch.
+  const finished = typeof run.finished_at === 'number' ? run.finished_at : Date.parse(run.finished_at);
+  const started = typeof run.started_at === 'number' ? run.started_at : Date.parse(run.started_at);
+  if (!Number.isFinite(finished) || !Number.isFinite(started) || finished < started || finished > now) return null;
+  const labels = {no_text_layer:"scanned PDFs",oversize:"oversize files",credential_hold:"credential holds",parse:"files that could not be parsed",
+    removal_hold:"removal reviews, copies retained; new and changed files continue; safe default after 7 days is KEEP",
+    removal_kept:"removal reviews resolved KEEP after 7 days; nothing deleted",
+    identity_review:"changes with unidentified items, held for review",
+    family_review:"document-family checks pending, copies retained",item_retry:"files held for retry"};
+  const total = Object.values(evidence.reason_counts).reduce((a,b)=>a+b,0);
+  const detail = ["no_text_layer", "oversize", "credential_hold", "parse", "item_retry", ...reviewClasses].filter(key=>evidence.reason_counts[key])
+    .map(key=>`${evidence.reason_counts[key]} ${labels[key]}`).join(", ");
+  const stale = now - finished > cadence * 1500;
+  return {state: stale ? "stale" : "review", checked_at: new Date(finished).toISOString(), reason:
+    `${stale ? "Last check" : "New changes checked"} at ${new Date(finished).toISOString()}; feed caught up; ${total} files need attention: ${detail}.` +
+    (evidence.retained_old_count ? ` ${evidence.retained_old_count} stored files still use older copies.` : "")};
+}
+
 /**
  * Validate and reconstruct safe Gmail failure evidence at the Worker boundary.
  *
@@ -324,8 +493,23 @@ export function normalizeSourceFailureEvidence(value, {
   kind,
   metricsVersion = null,
   measuredDocsFailed = null,
+  measuredDocsRefused = null,
 } = {}) {
   if (value === null || value === undefined) return null;
+  if (value?.version === 2) {
+    const detail = normalizeSourceFailureDetail(value);
+    if (status !== "error" || !["drive", "imessage"].includes(kind) ||
+        !detail.operation_class.startsWith(`${kind}_`)) throw new TypeError("failure detail kind/status mismatch");
+    if (kind !== "drive" && (detail.feed_caught_up !== null || detail.retained_old_count !== 0 ||
+        detail.error_class === "file_attention")) throw new TypeError("invalid non-Drive failure detail");
+    if (detail.error_class === "file_attention") {
+      const failed = Object.entries(detail.reason_counts).filter(([key])=>key!=="credential_hold" && !reviewClasses.includes(key)).reduce((sum,[,n])=>sum+n,0);
+      const refused = (detail.reason_counts.credential_hold || 0) + (detail.reason_counts.oversize || 0);
+      if (metricsVersion !== 1 || measuredDocsFailed !== failed || !boundedCount(measuredDocsRefused) ||
+          measuredDocsRefused < refused) throw new TypeError("unmeasured file attention detail");
+    }
+    return detail;
+  }
   if (status !== "error" || kind !== "gmail") {
     throw new TypeError("failure_evidence is permitted only for Gmail error receipts");
   }
@@ -405,7 +589,10 @@ export function normalizeSourceFailureEvidence(value, {
 export function parseStoredSourceFailureEvidence(value, context = {}) {
   if (typeof value !== "string" || !value) return null;
   try {
-    return normalizeSourceFailureEvidence(JSON.parse(value), context);
+    const parsed = JSON.parse(value);
+    // The separately reviewed Help fields have no ordinary status surface.
+    if (parsed && typeof parsed === "object") delete parsed.help_provider;
+    return normalizeSourceFailureEvidence(parsed, context);
   } catch {
     return null;
   }
@@ -415,6 +602,17 @@ export function parseStoredSourceFailureEvidence(value, context = {}) {
 export function normalizeSourceReceiptIssueCode(value) {
   const candidate = typeof value === "string" ? value.trim().toUpperCase() : "";
   return ISSUE_CODES.has(candidate) ? candidate : DEFAULT_SOURCE_RECEIPT_ISSUE_CODE;
+}
+
+export const GOOGLE_REFRESH_KINDS = new Set(["gmail", "drive", "calendar"]);
+const GOOGLE_RECONNECT_CODES = new Set(["AUTH_DENIED", "AUTH_EXPIRED", "AUTH_REQUIRED"]);
+
+export function googleRefreshRecovery(kind, state, code, failure) {
+  if (!GOOGLE_REFRESH_KINDS.has(kind) || state !== "broken") return null;
+  const providerUnauthorized = failure?.http_status === 401 &&
+    ["gmail_history_list", "gmail_message_list", "gmail_profile_read", "gmail_message_read", "gmail_policy_read"].includes(failure.operation_class);
+  if (GOOGLE_RECONNECT_CODES.has(code) || providerUnauthorized) return "reconnect_google";
+  return "retry_refresh";
 }
 
 /**
@@ -483,10 +681,12 @@ const OWNER_MESSAGES = Object.freeze({
   AUTH_EXPIRED: "The connection needs to be refreshed. Your installer can help reconnect it.",
   AUTH_REQUIRED: "This source needs to be connected before it can update.",
   CONFIG_INVALID: "This source needs a setup adjustment before it can update.",
+  SOURCE_PROGRESS_STALLED: "This source stopped making progress. Ask your installer to check its saved checkpoint.",
   EXTRACTION_FAILED: "Some source material could not be prepared. Your installer can help review it and try again.",
   FORMAT_UNSUPPORTED: "Some source material uses a format that is not supported yet.",
   INDEX_WRITE_FAILED: "The latest update reached the brain but could not finish indexing. Your installer can safely retry it.",
   INGEST_FAILED: "The latest update did not finish. Your installer can safely retry it.",
+  GMAIL_REFRESH_PENDING: "Gmail has unfinished messages or pages. The last completed checkpoint is retained; newer or changed mail may be missing.",
   INPUT_REFUSED: "Some source material was held for review before it could be added.",
   NETWORK_UNREACHABLE: "The source could not be reached. It is safe to try again when the connection is available.",
   PDF_PROCESS_FAILED: "A PDF could not be prepared. Your installer can help review it and try again.",

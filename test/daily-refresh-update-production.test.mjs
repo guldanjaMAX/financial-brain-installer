@@ -516,7 +516,8 @@ test("update still captures and continues for a current owned scheduler definiti
   });
 });
 
-test("production update proves active propagation before convergence and schedule restore", async () => {
+test("production update proves active propagation before convergence and schedule restore", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-12-05T16:00:00.000Z") });
   await withFixture(async ({ manifestPath }) => {
     const harness = productionHarness(manifestPath);
     harness.options.activateCurrentLaunchers = ({ platform, version }) => {
@@ -542,7 +543,7 @@ test("production update proves active propagation before convergence and schedul
     };
     harness.options.readOwnerFreshness = async () => {
       assert.equal(harness.state().enabled, true, "owner freshness is read after schedule restoration");
-      return [{ name: "gmail", kind: "gmail", state: "ok" }];
+      return [{ name: "gmail", kind: "gmail", state: "ok", last_good_run_at: "2026-12-05T15:00:00.000Z" }];
     };
     await cmdUpdate(manifestPath, harness.options);
     harness.bookmarkWriter.assertCalled();
@@ -560,7 +561,7 @@ test("production update proves active propagation before convergence and schedul
     assert.equal(harness.finish.length, 1, "the green production control renders one completion message");
     const rows = harness.finish[0].split("\n");
     assert.ok(rows.every(row => row.startsWith("✔ ")));
-    assert.ok(rows.includes("✔ Gmail is up to date"));
+    assert.ok(rows.includes("✔ OK: Gmail is up to date."));
     assert.ok(rows.some(row => /^✔ Daily update on, scheduled for /.test(row)));
     assert.doesNotMatch(harness.finish[0], /warning|confidence|unscheduled/i);
   });
@@ -1138,7 +1139,8 @@ test("Windows bridge stays disabled with owner guidance when permanent daily imp
   });
 });
 
-test("update closing requires a runnable, observed native job before promising another run", async () => {
+test("update closing requires a runnable, observed native job before promising another run", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-12-05T16:00:00.000Z") });
   for (const mode of ["absent", "ready", "old-limit", "missing-runner"]) {
     await withFixture(async ({ manifestPath }) => {
       const harness = productionHarness(manifestPath, {
@@ -1155,7 +1157,9 @@ test("update closing requires a runnable, observed native job before promising a
       }
       harness.options.dailyRefreshOptions.schedulerOptions.runnerPathUsable = () => mode !== "missing-runner";
       harness.options.resolveUpdateAgentBaseUrl = async () => "https://brain.example.invalid";
-      const sources = [{ name: "drive", kind: "drive", state: "indexing", expected_every_days: 1 }];
+      const sources = [{ name: "drive", kind: "drive", state: "indexing", expected_every_days: 1,
+        coverage: { last_progress_at: "2026-12-05T15:00:00.000Z",
+          confirmed_range: { through: "2026-12-03T00:00:00.000Z" } } }];
       harness.options.upgradeOptions.cmdTest = async (_path, { onOwnerAcceptance }) => {
         onOwnerAcceptance({ passed: true, results: [], sources });
       };

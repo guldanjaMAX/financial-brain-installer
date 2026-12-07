@@ -97,13 +97,13 @@ test("Windows ACL boundary: already-private proof exits before the only write", 
       calls++;
       const script = Buffer.from(args.at(-1), "base64").toString("utf16le");
       assert.deepEqual(JSON.parse(options.input), {
-        path: "C:\\fixture\\private-bookmarks", directory: true, verifyOnly: false,
+        path: "\\\\?\\C:\\fixture\\private-bookmarks", directory: true, verifyOnly: false,
       });
       // A portable stub can inspect the real child program but cannot execute
       // .NET ACLs. The native no-write trap below proves this branch on Windows.
       const earlyExit = /if \(Test-PrivateAcl \$acl\) \{\s*\[Console\]::Out.Write\('private'\)\s*exit 0\s*\}/;
       assert.match(script, earlyExit);
-      assert.ok(script.indexOf("Get-Acl") < script.search(earlyExit), "the ACL read precedes the no-write decision");
+      assert.ok(script.indexOf("$item.GetAccessControl(") < script.search(earlyExit), "the ACL read precedes the no-write decision");
       assert.ok(script.search(earlyExit) < script.indexOf(".SetAccessControl("), "private proof exits before mutation");
       assert.equal((script.match(/\.SetAccessControl\(/g) || []).length, 1);
       assert.doesNotMatch(script, /Set-Acl|SetAuditRule|SetGroup/);

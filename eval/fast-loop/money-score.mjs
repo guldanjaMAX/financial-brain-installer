@@ -277,13 +277,22 @@ const REVIEWED_LINES = [
     "Period: 2026-10-01 through 2026-10-31."
   ]
 ];
-function reviewedMoneyCopy(text) {
+function reviewedMoneyCopy(text, clock) {
   let result = '', offset = 0;
+  // The replay seeds balance recorded_at with the frozen clock. Only that
+  // exact displayed timestamp can enter the legacy balance-line checks.
+  const instant = new Date(clock?.now_utc);
+  const timeZone = clock?.owner_time_zone;
+  const saved = timeZone && Number.isFinite(instant.getTime()) ?
+    `balance saved ${instant.toLocaleDateString('en-US', { timeZone, month: 'long', day: 'numeric' })}` +
+      ` at ${instant.toLocaleTimeString('en-US', { timeZone, hour: 'numeric', minute: '2-digit', hour12: true })}; bank sync time unavailable` : null;
+  const reviewedLines = REVIEWED_LINES.flatMap(([current, legacy]) => saved && current.includes('; last update unavailable [')
+    ? [[current, legacy], [current.replace('; last update unavailable [', `; ${saved} [`), legacy]] : [[current, legacy]]);
   const offers = text.match(/Want[^?\n]*\?/g) || [];
   const approved = ['Want me to show your account balances?', 'Want help refreshing the bank connection for a newer balance?'];
   const finalOffer = offers.length === 1 && approved.includes(offers[0]) && text.endsWith(offers[0]) ? offers[0] : null;
   while (offset < text.length) {
-    const match = REVIEWED_LINES.map(([current, legacy]) => {
+    const match = reviewedLines.map(([current, legacy]) => {
       // The reviewed current composer moves the invitation after all facts.
       // Admit only the same exact sentences and one reviewed final question.
       const invitation = approved.find(offer => current.endsWith('\n' + offer));
@@ -320,7 +329,7 @@ export function scoreObservation(observation, input, gold = goldFor(input.id)) {
     if (contractValid) rawAnswer = reading;
   }
   const recordedAnswer = rawAnswer;
-  let answer = reviewedMoneyCopy(rawAnswer);
+  let answer = reviewedMoneyCopy(rawAnswer, input.clock);
   const exactKnownLines = new Set();
   const nearPayment = gold.contract === 'payment' && input.period.rule === 'anchor minus/plus seven calendar days, inclusive';
   const snapshot = input.snapshot || evidence(input.profile, input.account_reviews), rows = new Map(snapshot.rows.map(r => [r.id, r]));
@@ -466,7 +475,7 @@ export function scoreObservation(observation, input, gold = goldFor(input.id)) {
     check('covered-account-names', rawAnswer.split('\n').filter(text => text === line).length === 1, 'scope');
     rawAnswer = rawAnswer.split('\n').filter(text => text !== line).join('\n');
   }
-  answer = reviewedMoneyCopy(rawAnswer);
+  answer = reviewedMoneyCopy(rawAnswer, input.clock);
   const shown = displayFigures(answer);
   const citations = allCitations.filter(ref => !supplemental.has(ref.n));
   const unresolvedRefs = [...(body.answer || '').matchAll(/\[(\d+)\]/g)].filter(m => !allCitations.some(c => c.n === Number(m[1])));
@@ -704,6 +713,7 @@ export function scoreObservation(observation, input, gold = goldFor(input.id)) {
         const source = selectedAccounts.find(a => a.mask === account.account_mask);
         if (Object.hasOwn(account, 'covered_to')) factual(`scope:covered-to:${account.account_mask}`, account.covered_to, source?.to);
         if (Object.hasOwn(account, 'last_synced_at')) factual(`scope:synced:${account.account_mask}`, account.last_synced_at, null);
+        if (Object.hasOwn(account, 'balance_recorded_at')) factual(`scope:saved:${account.account_mask}`, account.balance_recorded_at, input.clock?.now_utc);
       }
     }
     if (ledger.coverage && expense) {
@@ -961,6 +971,7 @@ export function scoreObservation(observation, input, gold = goldFor(input.id)) {
     if (PLAIN_LINES.has(line)) continue;
     if (['Figures use recorded posted rows. Pending activity is not assessed here.',
       'Recorded observations, not live or available cash.',
+      'Your latest recorded balances are below.',
       'Cash accounts (recorded balances):', 'Liabilities (separate from cash):',
       'Other or unknown account types (excluded from cash):',
       "I can't forecast next month's bank balance. Here is the current recorded snapshot instead.",

@@ -4,6 +4,42 @@ import { ledgerDay, shiftLedgerDay } from "./ledger-question.js";
 import { accountLinkIdentity } from "./fin-account-links.js";
 import { accountKindReviewSql, applyAccountKindReview } from "./fin-account-kinds.js";
 import { SIMPLEFIN_POSTED_HISTORY_REVISION } from "./bank-feed-profiles.js";
+import { assignedMoneyFeedSyncSql, moneyLedgerScopeSql, moneyPlaidEnvironment } from './money-feed-assignment.js';
+import { readWithOptionalPlaidTransferEvidence } from './transfer-group-label.js';
+
+// Only case and whitespace are interchangeable in posting identity. Keep
+// merchant words and reference digits intact, and never match missing text.
+const postingTextSql = column => {
+  let sql = `lower(COALESCE(${column},''))`;
+  for (const code of [9, 10, 13]) sql = `replace(${sql},char(${code}),' ')`;
+  for (let n = 0; n < 3; n++) sql = `replace(${sql},'  ',' ')`;
+  return `trim(${sql})`;
+};
+// Both the SQL tool and the owner ledger reader use the same posting proof.
+// Grouped row ids retain integer affinity for SQLite's endpoint indexes.
+export function linkedPostingMatchCtes(source) {
+  return `mq_posting_identity AS MATERIALIZED (
+  SELECT CAST(min(id) AS INTEGER) AS id,count(*) AS posting_count,
+    tenant_id,account_identity,account_slug,feed_mode,posted_on,amount_minor,direction,currency,
+    ${postingTextSql('description')} AS description_key,${postingTextSql('payee')} AS payee_key
+  FROM ${source} WHERE identity_basis='owner_link' AND amount_minor>0
+    AND direction IS NOT NULL AND currency IS NOT NULL AND date(posted_on,'+0 days')=posted_on
+  GROUP BY tenant_id,account_identity,account_slug,feed_mode,posted_on,amount_minor,direction,currency,description_key,payee_key
+), mq_source_matches AS MATERIALIZED (
+  -- A link proves account identity, not that every statement posting reached
+  -- the feed. Require a one-to-one posting match within three calendar days.
+  SELECT t.id,p.id AS peer_id,p.account_slug,
+    sum(p.posting_count) OVER (PARTITION BY t.id,p.account_slug) AS row_matches,
+    sum(t.posting_count) OVER (PARTITION BY p.id,t.account_slug) AS peer_matches
+  FROM mq_posting_identity t JOIN mq_posting_identity p
+    ON p.tenant_id=t.tenant_id AND p.account_identity=t.account_identity AND p.account_slug<>t.account_slug
+    AND t.feed_mode<>'live' AND p.feed_mode='live'
+    AND p.amount_minor=t.amount_minor AND p.direction=t.direction AND p.currency=t.currency
+    AND p.posted_on BETWEEN date(t.posted_on,'-3 days') AND date(t.posted_on,'+3 days')
+    AND CASE WHEN t.payee_key<>'' AND p.payee_key<>'' THEN t.payee_key=p.payee_key
+      ELSE t.description_key<>'' AND t.description_key=p.description_key END
+)`;
+}
 
 const MAX_ACCOUNTS = 200;
 const MAX_ROWS = 5000;
@@ -19,9 +55,9 @@ async function rows(env, sql, binds) {
 
 // Labels identify transfer counterparts; provider references only validate the
 // owner's saved link. Neither reference nor credential is exposed in citations.
-const ACCOUNTS_SQL = `SELECT a.id,a.account_slug,a.entity_slug,e.kind AS entity_kind,e.display_label AS entity_label,a.mask,a.account_kind,a.institution,a.label,a.external_ref,a.source_feed,
+const accountsSql = environment => `SELECT a.id,a.account_slug,a.entity_slug,e.kind AS entity_kind,e.display_label AS entity_label,a.mask,a.account_kind,a.institution,a.label,a.external_ref,a.source_feed,
       a.status,a.currency,a.feed_mode,a.balance_role,a.basis_state,c.coverage_status,c.covered_from,c.covered_to,
-      c.basis_state AS coverage_basis,i.last_synced_at,i.status AS institution_status,
+      c.basis_state AS coverage_basis,${assignedMoneyFeedSyncSql(environment)} AS last_synced_at,i.status AS institution_status,
       b.state AS backfill_state,
       CASE WHEN NOT ${simpleFinHistoryCoverageSql()} THEN 1 ELSE 0 END AS gross_history_review_required,
       CASE WHEN (c.coverage_status='complete' AND c.basis_note LIKE 'Read from a bank export covering %')
@@ -43,9 +79,12 @@ const ACCOUNTS_SQL = `SELECT a.id,a.account_slug,a.entity_slug,e.kind AS entity_
         AND date(substr(b.queued_at,1,10),'+0 days')=substr(b.queued_at,1,10)
         AND NOT EXISTS (SELECT 1 FROM plaid_sync_windows w WHERE w.tenant_id=a.tenant_id AND w.item_ref=i.item_ref)
         AND NOT EXISTS (SELECT 1 FROM fin_transactions t WHERE t.tenant_id=a.tenant_id
-          AND t.account_slug=a.account_slug AND t.superseded_by_id IS NULL AND t.removed_at IS NULL)
-        AND EXISTS (SELECT 1 FROM fin_balance_snapshots z WHERE z.tenant_id=a.tenant_id AND z.account_slug=a.account_slug)
+          AND t.account_slug=a.account_slug AND t.superseded_by_id IS NULL AND t.removed_at IS NULL
+          AND ${moneyLedgerScopeSql('fin_transactions', 't', environment)})
+        AND EXISTS (SELECT 1 FROM fin_balance_snapshots z WHERE z.tenant_id=a.tenant_id AND z.account_slug=a.account_slug
+          AND ${moneyLedgerScopeSql('fin_balance_snapshots', 'z', environment)})
         AND NOT EXISTS (SELECT 1 FROM fin_balance_snapshots z WHERE z.tenant_id=a.tenant_id AND z.account_slug=a.account_slug
+          AND ${moneyLedgerScopeSql('fin_balance_snapshots', 'z', environment)}
           AND (z.current_minor IS NULL OR z.current_minor<>0 OR COALESCE(z.available_minor,0)<>0
             OR z.basis_state<>'confirmed' OR z.currency<>'USD'))
         THEN date(substr(b.queued_at,1,10),printf('-%d days',b.requested_days-1)) END AS empty_provider_from,
@@ -56,19 +95,21 @@ const ACCOUNTS_SQL = `SELECT a.id,a.account_slug,a.entity_slug,e.kind AS entity_
     JOIN fin_entities e ON e.tenant_id=a.tenant_id AND e.entity_slug=a.entity_slug
       AND e.superseded_by_id IS NULL AND e.relationship='owned' AND e.basis_state='confirmed'
     LEFT JOIN fin_account_coverage c ON c.tenant_id=a.tenant_id AND c.account_slug=a.account_slug
-      AND c.superseded_by_id IS NULL
+      AND c.superseded_by_id IS NULL AND ${moneyLedgerScopeSql('fin_account_coverage', 'c', environment)}
     LEFT JOIN bank_feed_items i ON i.tenant_id=a.tenant_id AND a.source_feed=('bank-feed:'||i.item_ref)
     LEFT JOIN bank_feed_backfill b ON b.tenant_id=i.tenant_id AND b.item_ref=i.item_ref
     LEFT JOIN fin_account_links l ON l.tenant_id=a.tenant_id AND l.unlinked_at IS NULL
       AND (l.manual_account_slug=a.account_slug OR l.live_account_slug=a.account_slug)
+      AND ${moneyLedgerScopeSql('fin_account_links', 'l', environment)}
     WHERE a.tenant_id=? AND a.superseded_by_id IS NULL
+      AND ${moneyLedgerScopeSql('fin_accounts', 'a', environment)}
     ORDER BY a.entity_slug,a.account_slug LIMIT ?`;
 
 export async function readEffectiveAccounts(env, { tenantId = env.BANK_FEED_TENANT || DEFAULT_TENANT } = {}) {
-  return groupAccounts(await rows(env, ACCOUNTS_SQL, [tenantId, MAX_ACCOUNTS + 1]));
+  return groupAccounts(await rows(env, accountsSql(moneyPlaidEnvironment(env)), [tenantId, MAX_ACCOUNTS + 1]));
 }
 
-// Disclosure-only owner inventory. Do not join these rows into ACCOUNTS_SQL:
+// Disclosure-only owner inventory. Do not join these rows into accountsSql:
 // that query and its atomic readback are the confirmed contributor boundary.
 // Missing membership cannot establish a role; an explicitly unowned entity
 // cannot enter even this inventory. No observations or source content is read.
@@ -78,6 +119,7 @@ export async function readUncertainScopeAccounts(env, { tenantId = env.BANK_FEED
     LEFT JOIN fin_entities e ON e.tenant_id=a.tenant_id AND e.entity_slug=a.entity_slug
       AND e.superseded_by_id IS NULL
     WHERE a.tenant_id=? AND a.superseded_by_id IS NULL
+      AND ${moneyLedgerScopeSql('fin_accounts', 'a', moneyPlaidEnvironment(env))}
       AND (e.entity_slug IS NULL OR (e.relationship='owned' AND e.basis_state<>'confirmed'))
     ORDER BY a.entity_slug,a.account_slug LIMIT ?`, [tenantId, MAX_ACCOUNTS + 1]);
   if (accounts.length > MAX_ACCOUNTS) throw new Error('ledger disclosure account limit');
@@ -187,7 +229,7 @@ async function snapshotRows(env, accounts, sql, binds, { tenantId, mask, account
   // rows in that same snapshot, so a sync/assignment after account selection
   // cannot combine old coverage exclusions with new transactions or balances.
   const [inventory, facts] = await env.DB.batch([
-    env.DB.prepare(ACCOUNTS_SQL).bind(tenantId, MAX_ACCOUNTS + 1),
+    env.DB.prepare(accountsSql(moneyPlaidEnvironment(env))).bind(tenantId, MAX_ACCOUNTS + 1),
     env.DB.prepare(sql).bind(...binds),
   ]);
   if (!Array.isArray(inventory?.results) || !Array.isArray(facts?.results)) throw new Error("ledger snapshot unavailable");
@@ -252,7 +294,8 @@ export function effectivePeriodCovered(account, from, to) {
 
 export async function readEffectiveTransactions(env, accounts, { from, to, amountMinor = null,
   tenantId = env.BANK_FEED_TENANT || DEFAULT_TENANT, mask = null, accountKind = null,
-  effectiveAccountSlugs = null, pendingOnly = false } = {}) {
+  effectiveAccountSlugs = null, pendingOnly = false, plaidOnly = false } = {}) {
+  const environment = moneyPlaidEnvironment(env);
   const selected = selectedSnapshotAccounts(accounts, { mask, accountKind, effectiveAccountSlugs });
   if (selected.some(unknownTwinCoverage)) throw new Error("ledger twin coverage unknown");
   // Pending rows are bank observations, not completed activity. Only completed
@@ -262,31 +305,45 @@ export async function readEffectiveTransactions(env, accounts, { from, to, amoun
   const mapping = selected.flatMap(account => account.members.map(member => ({
     slug: member.account_slug, effective: account.account_slug,
     status: member.status, opened_on: member.opened_on, closed_on: member.closed_on,
-    // A twin's live rows are authoritative only inside its proven interval;
-    // the complete manual source supplies the outside interval alone.
-    include_from: member.feed_mode === "live" && account.members.length > 1 ? member.covered_from : null,
-    include_to: member.feed_mode === "live" && account.members.length > 1 ? member.covered_to : null,
-    exclude_from: member.feed_mode === "manual" && account.live && validWindow(account.live) ? account.live.covered_from : null,
-    exclude_to: member.feed_mode === "manual" && account.live && validWindow(account.live) ? account.live.covered_to : null,
+    feed_mode: member.feed_mode,
+    ...(plaidOnly ? { source_feed: member.source_feed } : {}),
+    linked: account.members.length === 2 && !!account.live && !account.ambiguous,
     last_synced_at: member.feed_mode === "live" ? member.last_synced_at : null,
   })));
-  const select = `SELECT t.id,t.account_slug AS source_account_slug,
+  const matchPostings = !pendingOnly && mapping.some(member => member.linked);
+  // Include six days of matching context: a peer three days away can itself
+  // match another statement payment three days farther. Do not filter that
+  // uniqueness evidence by amountMinor or the caller's output window.
+  const postingMatches = matchPostings ? `WITH mq_linked_posted AS MATERIALIZED (
+    SELECT t.*,json_extract(m.value,'$.effective') AS account_identity,
+      json_extract(m.value,'$.feed_mode') AS feed_mode,'owner_link' AS identity_basis
+    FROM json_each(?1) m CROSS JOIN fin_transactions t INDEXED BY idx_fin_transactions_account
+      ON t.account_slug=json_extract(m.value,'$.slug')
+    WHERE json_extract(m.value,'$.linked')=1 AND t.tenant_id=?2
+      AND t.superseded_by_id IS NULL AND t.removed_at IS NULL AND t.pending=0
+      AND ${moneyLedgerScopeSql('fin_transactions', 't', environment)}
+      AND t.posted_on BETWEEN date(?3,'-6 days') AND date(?4,'+6 days')
+  ), ${linkedPostingMatchCtes('mq_linked_posted')} ` : '';
+  const select = plaidEvidence => `SELECT t.id,t.account_slug AS source_account_slug,
       json_extract(m.value,'$.effective') AS effective_account_slug,
       json_extract(m.value,'$.last_synced_at') AS last_synced_at,
       t.posted_on,t.amount_minor,t.direction,t.currency,t.description,t.payee,t.category,t.category_basis_state,t.basis_state,
+      t.source_provider,${plaidEvidence ? 'p.plaid_details_json' : 'NULL AS plaid_details_json'},
       CASE WHEN t.provenance='extracted' THEN EXISTS (
         SELECT 1 FROM fin_transactions other WHERE other.tenant_id=t.tenant_id AND other.account_slug=t.account_slug
           AND other.provenance='extracted' AND other.superseded_by_id IS NULL AND other.removed_at IS NULL
+          AND ${moneyLedgerScopeSql('fin_transactions', 'other', environment)}
           AND other.pending=0 AND other.posted_on=t.posted_on AND other.amount_minor=t.amount_minor
           AND other.direction=t.direction AND other.currency=t.currency
           AND (other.external_id IS NULL)<>(t.external_id IS NULL)
       ) ELSE 0 END AS export_overlap_review
     FROM json_each(?1) m CROSS JOIN fin_transactions t INDEXED BY idx_fin_transactions_account ON t.account_slug=json_extract(m.value,'$.slug')
+    ${plaidEvidence ? 'LEFT JOIN fin_plaid_transaction_evidence p ON p.transaction_id=t.id' : ''}
     WHERE t.tenant_id=?2 AND t.superseded_by_id IS NULL AND t.removed_at IS NULL AND t.pending=${pendingOnly ? 1 : 0}
-      AND (json_extract(m.value,'$.exclude_from') IS NULL OR t.posted_on IS NULL OR
-        NOT (t.posted_on BETWEEN json_extract(m.value,'$.exclude_from') AND json_extract(m.value,'$.exclude_to')))
-      AND (json_extract(m.value,'$.include_from') IS NULL OR t.posted_on IS NULL OR
-        t.posted_on BETWEEN json_extract(m.value,'$.include_from') AND json_extract(m.value,'$.include_to'))
+      AND ${moneyLedgerScopeSql('fin_transactions', 't', environment)}${plaidOnly ? `
+      AND t.source_provider='plaid' AND t.source_feed=json_extract(m.value,'$.source_feed')` : ''}
+${matchPostings ? `      AND NOT EXISTS (SELECT 1 FROM mq_source_matches p
+        WHERE p.id=t.id AND p.row_matches=1 AND p.peer_matches=1)` : ''}
 ${pendingOnly ? "" : `      AND (json_extract(m.value,'$.opened_on') IS NULL OR t.posted_on IS NULL OR t.posted_on>=json_extract(m.value,'$.opened_on'))
       AND (json_extract(m.value,'$.closed_on') IS NULL OR t.posted_on IS NULL OR t.posted_on<=json_extract(m.value,'$.closed_on'))
       AND (COALESCE(json_extract(m.value,'$.status'),'open')<>'closed' OR json_extract(m.value,'$.closed_on') IS NOT NULL)`}
@@ -294,6 +351,7 @@ ${pendingOnly ? `      AND NOT EXISTS (
         SELECT 1 FROM fin_transactions posted
         WHERE posted.tenant_id=t.tenant_id AND posted.account_slug=t.account_slug
           AND posted.pending=0 AND posted.superseded_by_id IS NULL AND posted.removed_at IS NULL
+          AND ${moneyLedgerScopeSql('fin_transactions', 'posted', environment)}
           AND posted.pending_transaction_id=t.external_id
       )
 ` : ""}      AND (?5 IS NULL OR (t.amount_minor = ?5 AND t.direction='inflow') OR t.basis_state<>'confirmed' OR t.posted_on IS NULL)
@@ -301,13 +359,13 @@ ${pendingOnly ? `      AND NOT EXISTS (
   // Separate the undated refusal arm so both arms use the account/date index.
   // CROSS JOIN fixes the small mapping as the outer loop; SQLite otherwise
   // chooses a tenant-wide scan for json_each despite the account/date index.
-  const result = await snapshotRows(env, accounts, `SELECT * FROM (
-    ${select} AND t.posted_on BETWEEN ?3 AND ?4
-    UNION ALL ${select} AND t.posted_on IS NULL
+  const result = await readWithOptionalPlaidTransferEvidence(plaidEvidence => snapshotRows(env, accounts, `${postingMatches}SELECT * FROM (
+    ${select(plaidEvidence)} AND t.posted_on BETWEEN ?3 AND ?4
+    UNION ALL ${select(plaidEvidence)} AND t.posted_on IS NULL
     ) LIMIT ?6`,
   [JSON.stringify(mapping), tenantId, from, to, amountMinor, MAX_ROWS + 1], {
     tenantId, mask, accountKind, effectiveAccountSlugs,
-  });
+  }));
   if (result.length > MAX_ROWS) throw new Error("ledger row limit");
   // Sorting in SQL before LIMIT scans the entire covered range. Sort only
   // after the bound is proven, so a large ledger stops at the overflow row.
@@ -333,7 +391,7 @@ export async function readEffectiveBalances(env, accounts, {
   // effective sign from the durable position, never negate a normalized figure.
   // Older SimpleFIN snapshots cannot prove that position until a fresh pull.
   return snapshotRows(env, accounts, `WITH observations AS (
-    SELECT b.id,b.account_slug AS source_account_slug,b.as_of_date,
+    SELECT b.id,b.account_slug AS source_account_slug,b.as_of_date,b.recorded_at AS balance_recorded_at,
       CASE WHEN b.provider_position_minor IS NOT NULL THEN
         CASE WHEN json_extract(m.value,'$.role')='liability' THEN -b.provider_position_minor ELSE b.provider_position_minor END
         WHEN EXISTS(SELECT 1 FROM simplefin_account_assignments s
@@ -347,6 +405,7 @@ export async function readEffectiveBalances(env, accounts, {
         ORDER BY b.as_of_date DESC,b.recorded_at DESC,json_extract(m.value,'$.live') DESC,b.id DESC) AS rank
     FROM json_each(?) m JOIN fin_balance_snapshots b ON b.account_slug=json_extract(m.value,'$.slug')
     WHERE b.tenant_id=? AND b.as_of_date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'
+      AND ${moneyLedgerScopeSql('fin_balance_snapshots', 'b', moneyPlaidEnvironment(env))}
       AND date(b.as_of_date,'+0 days')=b.as_of_date AND b.as_of_date<=?)
     SELECT * FROM observations WHERE rank=1`, [JSON.stringify(mapping), tenantId, observationTo], {
       tenantId, mask, accountKind, effectiveAccountSlugs,

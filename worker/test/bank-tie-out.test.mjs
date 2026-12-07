@@ -1,0 +1,281 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { createProductFixture, seedOwnedEntity } from './product-contract-fixture.mjs';
+import { claimSimpleFinAccess, assignSimpleFinAccountEntity, runSimpleFinMaintenance, simpleFinFeedStatus } from '../src/lib/simplefin-bank-feed.js';
+import { queryMoney } from '../src/lib/money-query.js';
+import { overviewMoney } from '../src/lib/money-overview.js';
+import { recordBankBalanceCheck, readBankBalanceChecks, bankBalanceCheckReason, bankPositionMinor } from '../src/lib/bank-balance-tie-out.js';
+import { bankHealthMap } from '../src/lib/bank-feed-health.js';
+import { encryptAccessReference } from '../src/lib/bank-feed.js';
+import { runPlaidMaintenance } from '../src/lib/plaid-bank-feed.js';
+
+const stamp = day => `2026-12-${day}T12:00:00.000Z`;
+const epoch = day => Date.parse(stamp(day)) / 1000;
+
+test('daily provider truth exposes an omitted posting through the real maintenance and money paths', async t => {
+  t.mock.method(globalThis, 'fetch', async () => { throw Error('endpoint contact forbidden'); });
+  const f = await createProductFixture({ env: { BANK_FEED_PROVIDER:'simplefin', BANK_FEED_ENV:'production',
+    BANK_FEED_WRAPPING_KEY_V2:'v2.'+randomBytes(32).toString('base64url'), BRAIN_TIMEZONE:'UTC' } });
+  t.after(() => f.close());
+  seedOwnedEntity(f, 'owner-business', 'Synthetic business');
+  const access = new URL('https://bridge.invalid/feed');
+  access.username = randomBytes(8).toString('hex'); access.password = randomBytes(8).toString('hex');
+  await claimSimpleFinAccess(f.env, { requestId:'tie-out-claim-000001', now:stamp('01'),
+    setupToken:btoa('https://bridge.invalid/claim'), fetchImpl:async () => new Response(access.href) });
+  f.raw("UPDATE simplefin_connections SET backfill_start='2026-12-01',backfill_next='2026-12-01',backfill_end='2026-11-30'");
+  let calls = 0;
+  const pull = async (day, balance) => runSimpleFinMaintenance(f.env, { now:stamp(day), maxRequestsPerItem:1,
+    fetchImpl:async () => { calls++; return Response.json({ accounts:[{ id:'synthetic-checking',name:'Checking',currency:'USD',
+      balance, 'balance-date':epoch(day), transactions:[] }] }); } });
+  await pull('01','100.00');
+  await assignSimpleFinAccountEntity(f.env, { request_id:'tie-out-assign-00001',
+    account_ref:f.first('SELECT account_ref FROM simplefin_account_assignments').account_ref,
+    entity_slug:'owner-business' }, { now:stamp('01') });
+  await pull('02','100.00');
+  await pull('03','90.00'); // Bank moved; the provider omitted the $10 debit.
+  assert.equal(calls, 3, 'the provider decision point was reached');
+  const before = f.first('SELECT COUNT(*) AS n FROM fin_transactions').n;
+  const answer = await queryMoney(f.env, { sql:'SELECT COUNT(*) AS postings FROM fin_transactions', period_end:'2026-12-03' },
+    { now:() => Date.parse(stamp('03')) });
+  assert.ok(answer.rows.length, 'the real money query completed');
+  assert.match(answer.bank_tie_out?.coverage_text || '', /Off by USD 10\.00 as of 2026-12-03/);
+  assert.ok(answer.confidence.percent < 90, 'a known gap cannot score High internally');
+  const status = await simpleFinFeedStatus(f.env, { now:stamp('03') });
+  assert.match(status.connections[0].status_line, /Off by USD 10\.00/);
+  assert.equal(f.first('SELECT COUNT(*) AS n FROM fin_transactions').n, before, 'tie-out never alters the ledger');
+  assert.equal(await bankBalanceCheckReason(f.env),'tie_out_gap');
+  const overview = await overviewMoney(f.env,{now:() => Date.parse(stamp('03'))});
+  assert.match(overview.coverage_text,/Off by USD 10\.00/);
+  assert.doesNotMatch(overview.coverage_text,/Confidence:|\b(?:High|Medium|Low)\b|\d+%/);
+});
+
+async function setup(t, { missing = false, provider = 'plaid', kind = 'checking' } = {}) {
+  t.mock.method(globalThis,'fetch',async () => { throw Error('endpoint contact forbidden'); });
+  const f = await createProductFixture({env:{BANK_FEED_PROVIDER:provider,BANK_FEED_ENV:'production',BRAIN_TIMEZONE:'UTC'}});
+  t.after(() => f.close());
+  seedOwnedEntity(f,'owner-business','Synthetic business');
+  f.raw(`INSERT INTO bank_feed_items(item_ref,access_ciphertext,access_iv,environment,status,connected_at)
+    VALUES ('synthetic-item','c3ludGhldGljY2lwaGVydGV4dA==','c3ludGhldGljaXY=' ,'production','connected',?)`,stamp('01'));
+  const ref = (provider === 'plaid' ? 'acct_' : 'sfa_') + 'a'.repeat(32);
+  if (provider === 'plaid') f.raw(`INSERT INTO plaid_account_entity_assignments
+    (item_ref,provider_account_id,account_ref,entity_slug,discovered_at,last_seen_at,assigned_at,updated_at)
+    VALUES ('synthetic-item','synthetic-account',?,'owner-business',?,?,?,?)`,ref,stamp('01'),stamp('01'),stamp('01'),stamp('01'));
+  else {
+    f.raw(`INSERT INTO simplefin_connections(item_ref,backfill_start,backfill_next,backfill_end,next_pull_at,updated_at)
+      VALUES ('synthetic-item','2026-12-01','2026-12-01','2026-12-01',?,?)`,stamp('01'),stamp('01'));
+    f.raw(`INSERT INTO simplefin_account_assignments
+      (item_ref,provider_account_id,source_account_id,account_ref,currency,entity_slug,first_seen_at,last_seen_at)
+      VALUES ('synthetic-item','synthetic-storage-key','synthetic-account',?,'USD','owner-business',?,?)`,ref,stamp('01'),stamp('01'));
+  }
+  if (!missing) f.raw(`INSERT INTO fin_accounts
+    (account_slug,entity_slug,external_ref,source_feed,label,mask,account_kind,balance_role,currency,feed_mode,status,provenance,basis_state,recorded_at)
+    VALUES ('checking','owner-business',?,'bank-feed:synthetic-item','Synthetic account','1234',?,?,'USD','live','open','feed','confirmed',?)`,
+    provider === 'plaid' ? 'synthetic-account' : ref,kind,kind === 'card' ? 'liability' : 'asset',stamp('01'));
+  const row = (id,amount,direction='outflow',pending=0,day='02') => f.raw(`INSERT INTO fin_transactions
+    (txn_uid,account_slug,source_feed,posted_on,amount_minor,direction,currency,pending,provenance,basis_state,recorded_at)
+    VALUES (?,'checking','bank-feed:synthetic-item',?,?,?,'USD',?,'feed','confirmed',?)`,id,`2026-12-${day}`,amount,direction,pending,stamp(day));
+  const capture = (day,position=10000,extra={}) => recordBankBalanceCheck(f.env,{itemRef:'synthetic-item',provider,now:stamp(day),
+    balances:[{providerAccountId:'synthetic-account',currency:'USD',positionMinor:position,asOf:stamp(day)}],...extra});
+  const read = (day='02') => readBankBalanceChecks(f.env,{now:Date.parse(stamp(day))});
+  return { f,row,capture,read };
+}
+
+test('matching posted change uses the fixed opening and never certifies gross history', async t => {
+  const s = await setup(t);
+  assert.equal((await s.capture('01')).accounts,1);
+  assert.equal((await s.read('01')).checks[0].state,'opening_required');
+  s.row('posted',500);
+  await s.capture('02',9500);
+  const check = (await s.read()).checks[0];
+  assert.equal(check.state,'match');
+  assert.match(check.text,/Matches the bank as of 2026-12-02/);
+  assert.match(check.text,/matching net balances do not prove complete income or spending history/);
+  assert.equal(await bankBalanceCheckReason(s.f.env),null);
+});
+
+test('a one-cent pending-only gap remains off and explicitly unproved', async t => {
+  const s = await setup(t); await s.capture('01'); s.row('pending',1,'outflow',1);
+  await s.capture('02',9999);
+  const result = await s.read();
+  assert.equal(result.checks[0].state,'pending_gap');
+  assert.match(result.coverage_text,/Off by USD 0\.01.*gap equals the net pending holds.*does not prove a match/);
+  assert.equal(result.reason,'tie_out_gap');
+});
+
+test('real gaps persist across daily pulls and unavailable balances without rebasing', async t => {
+  const s = await setup(t); await s.capture('01'); await s.capture('02',9999);
+  assert.equal((await s.read()).checks[0].state,'gap');
+  const anchor = s.f.first('SELECT anchor_json FROM bank_balance_checks').anchor_json;
+  await s.capture('03',9999);
+  assert.match((await s.read('03')).coverage_text,/Off by USD 0\.01/);
+  assert.equal(s.f.first('SELECT anchor_json FROM bank_balance_checks').anchor_json,anchor);
+  await s.capture('04',null,{balances:[]});
+  assert.equal((await s.read('04')).checks[0].state,'provider_unavailable');
+  assert.match((await s.read('04')).coverage_text,/provider current balance is unavailable/);
+  assert.equal(await bankBalanceCheckReason(s.f.env),'tie_out_gap','an unresolved gap survives provider unavailability');
+  await s.capture('05',9999);
+  assert.match((await s.read('05')).coverage_text,/Off by USD 0\.01/);
+});
+
+test('an account missing from the Brain is visible from provider inventory', async t => {
+  const s = await setup(t,{missing:true});
+  assert.equal((await s.capture('01')).accounts,1);
+  const result = await s.read('01');
+  assert.equal(result.checks.length,1);
+  assert.equal(result.checks[0].state,'account_missing');
+  assert.match(result.coverage_text,/provider account is missing from the Brain ledger/);
+});
+
+test('provider current balance unavailable never substitutes available or zero', async t => {
+  const s = await setup(t); s.row('readable',1234,'inflow',0,'01'); await s.capture('01',null);
+  const answer = await queryMoney(s.f.env,{sql:'SELECT SUM(amount_minor) AS amount FROM fin_transactions',period_end:'2026-12-01'},
+    {now:() => Date.parse(stamp('01'))});
+  assert.equal(answer.rows[0].amount,1234,'provider balance failure preserves the readable amount');
+  assert.ok(answer.confidence.percent<90);
+  assert.equal((await s.read('01')).checks[0].state,'provider_unavailable');
+  assert.equal(s.f.first('SELECT anchor_json FROM bank_balance_checks').anchor_json,null);
+});
+
+test('stale, future and ambiguous intraday timestamps never become matches', async t => {
+  const s = await setup(t); await s.capture('01'); s.row('posted',500);
+  await s.capture('02',9500,{balances:[{providerAccountId:'synthetic-account',currency:'USD',positionMinor:9500,asOf:'2026-12-02T00:00:00.000Z'}]});
+  assert.equal((await s.read()).checks[0].state,'time_unverified');
+  await s.capture('03',9500,{balances:[{providerAccountId:'synthetic-account',currency:'USD',positionMinor:9500,asOf:stamp('04')}]});
+  assert.equal((await s.read('03')).checks[0].state,'time_unverified');
+});
+
+test('a saved match expires and a changed ledger invalidates it before an answer', async t => {
+  const s = await setup(t); await s.capture('01'); await s.capture('02');
+  assert.equal((await s.read('04')).checks[0].state,'stale');
+  s.row('late',100);
+  assert.equal((await s.read()).checks[0].state,'ledger_unverified');
+  const answer = await queryMoney(s.f.env,{sql:'SELECT COUNT(*) AS n FROM fin_transactions',period_end:'2026-12-02'},
+    {now:() => Date.parse(stamp('02'))});
+  assert.equal(answer.rows[0].n,1);
+  assert.ok(answer.confidence.percent < 90);
+  assert.match(answer.bank_tie_out.coverage_text,/changed since the bank check/);
+});
+
+test('SimpleFIN pending is unknown and cannot explain a gap', async t => {
+  const s = await setup(t,{provider:'simplefin'}); await s.capture('01'); s.row('hold',1,'outflow',1); await s.capture('02',9999);
+  assert.equal((await s.read()).checks[0].state,'gap');
+  assert.match((await s.read()).coverage_text,/Pending is not collected.*amount is unknown/);
+});
+
+test('current balance conversion is exact for both signs and currency exponents', () => {
+  assert.equal(bankPositionMinor('12.34','USD'),1234);
+  assert.equal(bankPositionMinor('12.34','USD',true),-1234);
+  assert.equal(bankPositionMinor('-12.34','USD'),-1234);
+  assert.equal(bankPositionMinor('12.345','KWD'),12345);
+  assert.equal(bankPositionMinor('12','JPY'),12);
+  for (const value of [null,undefined,'',NaN,'12.345','9007199254740992']) assert.equal(bankPositionMinor(value,'USD'),null);
+});
+
+test('health and private help expose only the closed gap code', async t => {
+  const s = await setup(t); await s.capture('01'); await s.capture('02',9000);
+  const health = (await bankHealthMap(s.f.env,stamp('02'))).get('synthetic-item');
+  assert.equal(health.tie_out_reason,'tie_out_gap');
+  assert.match(health.tie_out_text,/Off by USD 10\.00/);
+  const publicResponse = await s.f.worker.fetch(new Request('https://brain.invalid/health'),s.f.env,{});
+  const publicBody = await publicResponse.json();
+  assert.equal(publicBody.bank_tie_out_reason,'tie_out_gap');
+  assert.equal(publicBody.bank,'needs_attention');
+  assert.doesNotMatch(JSON.stringify(publicBody),/1234|synthetic-account|synthetic-item|10\.00/);
+  const helpResponse = await s.f.worker.fetch(new Request('https://brain.invalid/api/admin/brain/freshness',
+    {headers:{'X-Admin-Key':s.f.env.ADMIN_KEY}}),s.f.env,{});
+  assert.equal(helpResponse.status,200);
+  assert.equal((await helpResponse.json()).help_diagnostics.bank_tie_out_reason,'tie_out_gap');
+});
+
+test('ambiguous ledger identities never get a match', async t => {
+  const s = await setup(t); await s.capture('01');
+  s.f.raw(`INSERT INTO fin_accounts
+    (account_slug,entity_slug,external_ref,source_feed,currency,account_kind,balance_role,feed_mode,status,provenance,basis_state,recorded_at)
+    VALUES ('second','owner-business','synthetic-account','bank-feed:synthetic-item','USD','checking','asset','live','open','feed','confirmed',?)`,stamp('01'));
+  await s.capture('02');
+  const r = await s.read();
+  assert.ok(r.checks.length > 0,'the identity decision was reached');
+  assert.ok(r.checks.every(c => c.state === 'ledger_unverified'));
+});
+
+test('Plaid maintenance reads the live current balance once daily and never writes it into the ledger', async t => {
+  const s = await setup(t);
+  Object.assign(s.f.env,{BANK_FEED_CLIENT_ID:'synthetic-client',BANK_FEED_SECRET:randomBytes(16).toString('hex'),
+    BANK_FEED_WRAPPING_KEY_V2:'v2.'+randomBytes(32).toString('base64url')});
+  const sealed = await encryptAccessReference(s.f.env,randomBytes(18).toString('hex'));
+  s.f.raw('UPDATE bank_feed_items SET access_ciphertext=?,access_iv=?,key_version=?',sealed.ciphertext,sealed.iv,sealed.keyVersion);
+  const calls = []; let balance = '100.00';
+  const fetchImpl = async (url,init) => {
+    const path = new URL(String(url)).pathname; calls.push(path);
+    if (path === '/accounts/get' || path === '/accounts/balance/get') return Response.json({accounts:[{
+      account_id:'synthetic-account',name:'Synthetic checking',type:'depository',subtype:'checking',mask:'1234',
+      balances:{current:path === '/accounts/balance/get' ? balance : '100.00',available:'1.00',iso_currency_code:'USD'},
+    }]});
+    if (path === '/transactions/sync') return Response.json({added:balance === '90.00' ? [{
+      transaction_id:'synthetic-debit',account_id:'synthetic-account',amount:'10.00',iso_currency_code:'USD',
+      date:'2026-12-03',pending:false,name:'Synthetic debit'}] : [],modified:[],removed:[],has_more:false,
+      next_cursor:'synthetic-cursor',transactions_update_status:'HISTORICAL_UPDATE_COMPLETE'});
+    throw Error('unexpected synthetic endpoint');
+  };
+  const run = async day => {
+    s.f.raw("UPDATE plaid_reconciliation SET state='pending',due_at=?,provider_retry_not_before=NULL",stamp(day));
+    return runPlaidMaintenance(s.f.env,{now:stamp(day),fetchImpl,daily:true});
+  };
+  await run('01');
+  await run('02');
+  balance = '90.00';
+  await run('03');
+  const result = await s.read('03');
+  assert.ok(calls.includes('/accounts/balance/get'),'live provider balance decision was reached');
+  assert.match(result.coverage_text,/Off by USD 10\.00/,'a cached balance cannot certify a wrong balance headline even when the posted net change matches the bank');
+  assert.equal(s.f.first('SELECT current_minor FROM fin_balance_snapshots ORDER BY id DESC LIMIT 1').current_minor,10000,
+    'the separate live truth check never replaces a ledger balance snapshot');
+  const before = calls.filter(p => p === '/accounts/balance/get').length;
+  await run('03');
+  assert.equal(calls.filter(p => p === '/accounts/balance/get').length,before,'no second live balance request that day');
+  s.f.control.failOn = /INSERT INTO bank_balance_checks/;
+  const failedCapture = await run('04');
+  assert.ok(failedCapture.sync.items.length,'daily balance decision reached despite failed receipt write');
+  const failedBefore = calls.filter(p => p === '/accounts/balance/get').length;
+  assert.equal(failedBefore,before+1,'a live balance request was attempted on the new day');
+  await run('04');
+  assert.equal(calls.filter(p => p === '/accounts/balance/get').length,failedBefore,'failed receipt storage must not bypass the daily live-balance budget');
+});
+
+
+test('migration 0090 replays without changing the opening checkpoint or ledger', async t => {
+  const s = await setup(t); await s.capture('01'); s.row('posted',500); await s.capture('02',9500);
+  const before = s.f.first('SELECT anchor_json,bank_position_minor,computed_position_minor,state FROM bank_balance_checks');
+  const rows = s.f.first('SELECT COUNT(*) AS n FROM fin_transactions').n;
+  s.f.sqlite.exec(readFileSync(new URL('../../migrations/d1/0093_bank_balance_checks.sql',import.meta.url),'utf8'));
+  assert.deepEqual(s.f.first('SELECT anchor_json,bank_position_minor,computed_position_minor,state FROM bank_balance_checks'),before);
+  assert.equal(s.f.first('SELECT COUNT(*) AS n FROM fin_transactions').n,rows);
+  assert.equal((await s.read()).checks[0].state,'match');
+});
+
+test('backfilled history before the opening does not move the computed current balance', async t => {
+  const s = await setup(t);
+  s.row('old-known',1000,'outflow',0,'01');
+  await s.capture('02',10000);
+  s.row('old-backfill',2000,'outflow',0,'01');
+  s.row('current-posted',500,'outflow',0,'03');
+  await s.capture('03',9500);
+  assert.equal(s.f.first('SELECT COUNT(*) AS n FROM fin_transactions').n,3,'both history and current posting were recorded');
+  assert.equal((await s.read('03')).checks[0].state,'match','pre-opening backfill is already contained in the opening bank position');
+});
+
+test('the real comparison writes diagnostics and leaves every financial row unchanged', async t => {
+  const s = await setup(t); s.row('posted-before',1234,'inflow',0,'01');
+  const ledger = () => JSON.stringify(['fin_accounts','fin_transactions','fin_balance_snapshots'].map(table =>
+    s.f.sqlite.prepare(`SELECT * FROM ${table} ORDER BY id`).all()));
+  const before = ledger(); s.f.seen.sql.length = 0;
+  assert.equal((await s.capture('01')).accounts,1,'the bank/account comparison was reached');
+  await s.capture('02');
+  assert.equal((await s.read()).checks[0].state,'match');
+  assert.ok(s.f.seen.sql.some(sql => /FROM fin_transactions/.test(sql)),'the real ledger was read');
+  assert.equal(ledger(),before);
+  assert.ok(s.f.seen.sql.every(sql => !/\b(?:INSERT INTO|UPDATE|DELETE FROM)\s+(?:main\.)?fin_/i.test(sql)),
+    'only diagnostic tables can be written');
+});

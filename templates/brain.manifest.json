@@ -20,7 +20,7 @@
     "timezone": "America/Phoenix"
   },
   "brain": {
-    "version": "0.4.39",
+    "version": "0.4.45",
     "domain": "brain.acme.com",
     "worker_name": "acme-brain"
   },
@@ -252,7 +252,8 @@
     "dropbox": {
       "_comment": "Recursive Dropbox body sync with exact cursor tombstones.",
       "enabled": false,
-      "root_path": ""
+      "root_path": "",
+      "path_root": { ".tag": "auto" }
     },
     "hubspot": {
       "_comment": "Read-only contacts, companies, and deals. Hard deletion remains an explicit gap.",
@@ -374,6 +375,7 @@
       "source": "watched_documents"
     },
     "bank_feed": {
+      "not_wanted": false,
       "_comment": [
         "Plaid is the reviewed bank-feed profile. Keep this off for ordinary onboarding.",
         "General customer bank invitations remain held. The Brain owner may turn it on",
@@ -455,7 +457,14 @@
     }
   },
   "operations": {
+    "quickbooks_desktop_reader": {
+      "enabled": false
+    },
+    "health_causes": { "enabled": true, "external_sources": {} },
+    "cloud_microsoft_enabled": false,
+    "cloud_microsoft_observability_reviewed": false,
     "cloud_google_enabled": false,
+    "cloud_google_observability_reviewed": false,
     "google_connect": "ours",
     "daily_refresh": {
       "_comment": "One owned per-Brain, per-user daily task is derived from every configured source. Omit enabled for the conditional default: it turns on only after at least one connected machine-pull source exists. Worker cron, push, resident capture, snapshots, disabled sources, and existing faster schedulers are reported without duplication. Optional sources maps exact corpora keys to {state: selected} or {state: held, reason: safety review pending}; when present, every enabled daily-owned machine-pull source needs a decision. Holds leave corpora enabled and visible. Review daily status, then daily on to reconcile any change. Omit sources to keep automatic all-source planning. The timezone defaults to client.timezone and must match this computer.",

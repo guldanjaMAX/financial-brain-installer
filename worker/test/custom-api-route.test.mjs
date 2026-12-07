@@ -354,7 +354,8 @@ test("freshness reports only the configured Worker source as active and honors t
   const settings = env();
   const prepare = settings.DB.prepare;
   const sourceNames = ["store-dashboard", "old-dashboard"];
-  const finishedAt = new Date(Date.now() - 60_000).toISOString();
+  const currentCheck = new Date(Date.now() - 60_000).toISOString();
+  let finishedAt = currentCheck;
   let identityBlocked = false;
   settings.DB.prepare = sql => {
     const statement = prepare();
@@ -386,7 +387,10 @@ test("freshness reports only the configured Worker source as active and honors t
     };
   };
   assert.deepEqual(await read(), { state: { "store-dashboard": "active", "old-dashboard": undefined },
-    retries: ["Business data connection (store-dashboard) will continue on its next scheduled run."] });
+    retries: ["Catching up: Business data connection is catching up; the caught-up-through date has not been recorded; it will continue on its next scheduled run and finish on its own. The service asked us to wait."] });
+  finishedAt = new Date(Date.now() - 3 * 86400_000).toISOString();
+  assert.deepEqual(await read(), { state: { "store-dashboard": "active", "old-dashboard": undefined }, retries: [] });
+  finishedAt = currentCheck;
   settings.VECTOR_DRAIN_MODE = "paused-for-upgrade";
   assert.deepEqual(await read(), { state: { "store-dashboard": "paused", "old-dashboard": undefined }, retries: [] });
   delete settings.VECTOR_DRAIN_MODE;

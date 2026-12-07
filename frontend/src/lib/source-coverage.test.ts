@@ -28,10 +28,12 @@ describe("source coverage presentation", () => {
   });
 
   it("keeps the four progress dimensions independent", () => {
-    expect(coveragePresentation("ready").text).toBe("Ready");
-    expect(coveragePresentation("running").text).toBe("Loading");
-    expect(coveragePresentation("projecting").text).toBe("Indexing");
-    expect(coveragePresentation("unexpected_state").text).toBe("Not yet proven");
+    expect(coveragePresentation("ready")?.text).toBe("Ready");
+    expect(coveragePresentation("running")?.text).toBe("Loading");
+    expect(coveragePresentation("projecting")?.text).toBe("Indexing");
+    for (const state of ["stale", "unavailable", "degraded", "needs_attention", "unexpected_state"]) {
+      expect(coveragePresentation(state)).toBeNull();
+    }
   });
 
   it("renders assigned, owner-only, unregistered, and unavailable zone truth", () => {

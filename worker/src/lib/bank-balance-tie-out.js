@@ -1,0 +1,225 @@
+import { moneyFromDecimal } from './financial-money.js';
+import { moneyMinorText } from './money-format.js';
+import { moneyItemEnvironmentSql, moneyPlaidEnvironment, moneyLedgerScopeSql } from './money-feed-assignment.js';
+
+const MAX_ACCOUNTS = 1000, MAX_ROWS = 10000;
+const exact = Number.isSafeInteger;
+const instant = value => typeof value === 'string' && /Z$/.test(value) && Number.isFinite(Date.parse(value));
+const tenant = env => String(env.BANK_FEED_TENANT || 'primary');
+const gapState = state => state === 'gap' || state === 'pending_gap';
+const identity = a => JSON.stringify([a.id,a.tenant_id,a.account_slug,a.entity_slug,a.external_ref,
+  a.source_feed,a.currency,a.account_kind,a.balance_role]);
+const inventorySql = environment => `SELECT p.tenant_id,p.item_ref,p.account_ref,p.provider_account_id,p.provider_source_id,p.provider,
+  a.id,a.account_slug,a.entity_slug,a.external_ref,a.source_feed,a.currency,a.account_kind,a.balance_role,a.mask,a.label,a.institution,p.provider_label,i.institution_label AS bank_label,
+  b.checked_at,b.as_of,b.identity_json,b.anchor_json,b.bank_position_minor,b.computed_position_minor,
+  b.gap_minor,b.pending_net_minor,b.pending_count,b.ledger_fingerprint,b.unresolved_gap,b.state FROM (
+    SELECT tenant_id,item_ref,account_ref,provider_account_id,provider_account_id AS provider_source_id,'plaid' AS provider,entity_slug,NULL AS provider_label FROM plaid_account_entity_assignments
+    UNION ALL SELECT tenant_id,item_ref,account_ref,provider_account_id,source_account_id,'simplefin',entity_slug,account_label FROM simplefin_account_assignments
+  ) p JOIN bank_feed_items i ON i.tenant_id=p.tenant_id AND i.item_ref=p.item_ref AND i.removed_at IS NULL
+  LEFT JOIN fin_accounts a ON a.tenant_id=p.tenant_id AND a.source_feed='bank-feed:'||p.item_ref
+    AND (a.external_ref=p.account_ref OR (p.provider='plaid' AND a.external_ref=p.provider_account_id))
+    AND a.entity_slug=p.entity_slug AND a.superseded_by_id IS NULL
+  LEFT JOIN bank_balance_checks b ON b.tenant_id=p.tenant_id AND b.item_ref=p.item_ref AND b.account_ref=p.account_ref
+  WHERE p.tenant_id=? AND ${moneyItemEnvironmentSql('i', environment)}
+    AND (p.provider='simplefin')=EXISTS(SELECT 1 FROM simplefin_connections sc WHERE sc.tenant_id=p.tenant_id AND sc.item_ref=p.item_ref)
+  ORDER BY p.item_ref,p.account_ref LIMIT ${MAX_ACCOUNTS + 1}`;
+
+// No floating point rounding and no available-balance substitution. SimpleFIN
+// reports signed positions; Plaid reports positive owed for liabilities.
+export function bankPositionMinor(value, currency, negate = false) {
+  try {
+    const parsed = moneyFromDecimal(String(value), currency);
+    if (parsed.precision !== 'exact') return null;
+    const amount = Number(parsed.amount_minor) * (negate ? -1 : 1);
+    return exact(amount) ? amount : null;
+  } catch { return null; }
+}
+
+async function ledgerSnapshot(read, a, environment, asOf) {
+  if (!a.id || !a.account_slug) return null;
+  const opening = a.anchor_json ? JSON.parse(a.anchor_json) : null;
+  // Earlier history is already contained in the independent opening position.
+  // Loading it later must not masquerade as money moving after that opening.
+  const fromDay = (opening?.identity === identity(a) ? opening.asOf : asOf)?.slice(0,10) || '0001-01-01';
+  const rows = await read(`SELECT id,posted_on,amount_minor,direction,currency,pending,basis_state,recorded_at
+    FROM fin_transactions t WHERE tenant_id=? AND account_slug=? AND removed_at IS NULL AND superseded_by_id IS NULL
+      AND (t.posted_on>=? OR t.posted_on IS NULL OR t.pending=1)
+      AND ${moneyLedgerScopeSql('fin_transactions','t',environment)}
+    ORDER BY id LIMIT ${MAX_ROWS + 1}`, [a.tenant_id,a.account_slug,fromDay]);
+  if (rows.length > MAX_ROWS || rows.some(r => !exact(r.id) || !exact(r.amount_minor) || r.amount_minor < 0 ||
+      r.currency !== a.currency || !['inflow','outflow'].includes(r.direction) || ![0,1].includes(r.pending) ||
+      r.basis_state !== 'confirmed' || !/^\d{4}-\d{2}-\d{2}$/.test(r.posted_on || ''))) return null;
+  let posted = 0n, pending = 0n, count = 0;
+  for (const r of rows) {
+    const n = BigInt(r.amount_minor) * (r.direction === 'inflow' ? 1n : -1n);
+    if (r.pending) { pending += n; count++; } else posted += n;
+  }
+  if (!exact(Number(posted)) || !exact(Number(pending))) return null;
+  const balances = await read(`SELECT id,as_of_date,current_minor,provider_position_minor,currency,basis_state,recorded_at
+    FROM fin_balance_snapshots b WHERE tenant_id=? AND account_slug=? AND as_of_date<=?
+      AND ${moneyLedgerScopeSql('fin_balance_snapshots','b',environment)}
+    ORDER BY as_of_date DESC,recorded_at DESC,id DESC LIMIT 1`,[a.tenant_id,a.account_slug,asOf?.slice(0,10) || '9999-12-31']);
+  const balance = balances[0] || null;
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify({rows,balance})));
+  return { posted:Number(posted), pending:Number(pending), count, rows, balance,
+    fingerprint:[...new Uint8Array(digest)].map(n => n.toString(16).padStart(2,'0')).join('') };
+}
+const dbReader = env => async (sql, binds = []) => (await env.DB.prepare(sql).bind(...binds).all()).results;
+
+export async function reserveBankBalanceCheck(env,itemRef,now) {
+  if (!instant(now)) return false;
+  const result = await env.DB.prepare(`INSERT INTO bank_balance_check_attempts(tenant_id,item_ref,attempt_day)
+    VALUES (?,?,?) ON CONFLICT(tenant_id,item_ref) DO UPDATE SET attempt_day=excluded.attempt_day
+    WHERE bank_balance_check_attempts.attempt_day<excluded.attempt_day RETURNING attempt_day`)
+    .bind(tenant(env),itemRef,now.slice(0,10)).first();
+  return result?.attempt_day === now.slice(0,10);
+}
+
+// Coverage retains each dated amount and missing check once; repeated per-account
+// prose in internal confidence must not crowd a readable figure out of MCP.
+export function moneyBankBalanceChecks(result) {
+  const groups = new Map();
+  for (const check of result.checks) {
+    const label = check.label, detail = check.text.slice(label.length+2);
+    if (!groups.has(detail)) groups.set(detail,[]);
+    groups.get(detail).push(label);
+  }
+  return {...(result.reason ? {reason:result.reason} : {}), ...(result.unavailable ? {unavailable:true} : {}),
+    coverage_text:groups.size ? [...groups].map(([detail,labels]) => (labels.length>1 && labels.every(l => /^Account ending \d{4}$/.test(l))
+      ? 'Accounts ending '+labels.map(l => l.slice('Account ending '.length)).join(', ') : labels.join('; '))+': '+detail).join('\n') : result.coverage_text};
+}
+
+/** Capture only a terminal current provider response. A prior bank position and
+ * the exact posted ledger at that observation form a fixed opening checkpoint.
+ * Never reset that checkpoint on a gap: the next daily pull must not hide it.
+ * Backfill before the opening is excluded; net agreement cannot
+ * certify gross history or detect equal and opposite omitted postings. */
+export async function recordBankBalanceCheck(env, { itemRef, provider, balances = [], now, complete = true }) {
+  const read = dbReader(env);
+  const accounts = await read(inventorySql(moneyPlaidEnvironment(env)), [tenant(env)]);
+  if (accounts.length > MAX_ACCOUNTS) throw Error('Bank balance account bound exceeded');
+  const selected = accounts.filter(a => a.item_ref === itemRef && a.provider === provider);
+  const counts = new Map();
+  for (const a of selected) counts.set(a.account_ref,(counts.get(a.account_ref) || 0)+1);
+  for (const a of selected) {
+    const values = balances.filter(b => b.providerAccountId === a.provider_source_id);
+    const b = values.length === 1 ? values[0] : null;
+    const snapshot = await ledgerSnapshot(read,a,moneyPlaidEnvironment(env),b?.asOf);
+    let state = counts.get(a.account_ref) > 1 ? 'ledger_unverified' : !a.id ? 'account_missing' : !b || !exact(b.positionMinor) || b.currency !== a.currency
+      ? 'provider_unavailable' : !complete || !snapshot ? 'ledger_unverified' : 'opening_required';
+    const asOf = b?.asOf || null;
+    let anchor = a.anchor_json ? JSON.parse(a.anchor_json) : null;
+    const boundIdentity = a.id ? identity(a) : null;
+    if (anchor?.identity !== boundIdentity) anchor = null;
+    let computed = null, gap = null;
+    if (state === 'opening_required') {
+      // Provider timestamps and the posted listing must describe the same cut.
+      // A stale intraday balance with date-only postings cannot prove that cut.
+      const unplaced = snapshot.rows.some(r => !r.pending && (r.posted_on > asOf?.slice(0,10) ||
+        r.posted_on === asOf?.slice(0,10) && Date.parse(asOf) !== Date.parse(now)));
+      if (!instant(asOf) || !instant(now) || Date.parse(asOf) > Date.parse(now) ||
+          Date.parse(now)-Date.parse(asOf) > 86400000 || unplaced || anchor && Date.parse(asOf) <= Date.parse(anchor.asOf)) state = 'time_unverified';
+      else if (!anchor) anchor = { identity:boundIdentity, position:b.positionMinor, posted:snapshot.posted, asOf };
+      else {
+        computed = Number(BigInt(anchor.position) + BigInt(snapshot.posted) - BigInt(anchor.posted));
+        gap = b.positionMinor - computed;
+        // The public balance tool reads its latest saved observation. Net
+        // agreement cannot certify a stale/wrong cached balance headline.
+        const observed = snapshot.balance;
+        if (gap === 0 && observed?.as_of_date === asOf.slice(0,10)) {
+          const value = observed.provider_position_minor ?? (a.balance_role === 'liability' ? -observed.current_minor : observed.current_minor);
+          if (!exact(observed.current_minor) || !exact(value) || observed.currency !== a.currency || observed.basis_state !== 'confirmed') {
+            state = 'ledger_unverified';
+          } else { computed = value; gap = b.positionMinor - computed; }
+        }
+        if (!exact(computed) || !exact(gap)) { computed = null; gap = null; state = 'ledger_unverified'; }
+        else if (state !== 'ledger_unverified') state = gap === 0 ? 'match' : provider === 'plaid' && snapshot.count && gap === snapshot.pending ? 'pending_gap' : 'gap';
+      }
+    }
+    await env.DB.prepare(`INSERT INTO bank_balance_checks
+      (tenant_id,item_ref,account_ref,provider,checked_at,as_of,currency,account_slug,identity_json,anchor_json,
+       bank_position_minor,computed_position_minor,gap_minor,pending_net_minor,pending_count,ledger_fingerprint,unresolved_gap,state)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+      ON CONFLICT(tenant_id,item_ref,account_ref) DO UPDATE SET checked_at=excluded.checked_at,as_of=excluded.as_of,
+        currency=excluded.currency,account_slug=excluded.account_slug,identity_json=excluded.identity_json,
+        anchor_json=excluded.anchor_json,bank_position_minor=excluded.bank_position_minor,
+        computed_position_minor=excluded.computed_position_minor,gap_minor=excluded.gap_minor,
+        pending_net_minor=excluded.pending_net_minor,pending_count=excluded.pending_count,
+        ledger_fingerprint=excluded.ledger_fingerprint,state=excluded.state,
+        unresolved_gap=CASE WHEN bank_balance_checks.identity_json=excluded.identity_json AND excluded.state<>'match'
+          THEN MAX(bank_balance_checks.unresolved_gap,excluded.unresolved_gap) ELSE excluded.unresolved_gap END
+      WHERE excluded.checked_at>bank_balance_checks.checked_at`)
+      .bind(a.tenant_id,itemRef,a.account_ref,provider,now,asOf,b?.currency || a.currency || null,a.account_slug || null,
+        boundIdentity,anchor ? JSON.stringify(anchor) : null,b?.positionMinor ?? null,computed,gap,
+        snapshot?.pending ?? null,snapshot?.count ?? null,snapshot?.fingerprint ?? null,gapState(state) ? 1 : 0,state).run();
+  }
+  return { accounts:selected.length };
+}
+
+function accountLabel(row) {
+  if (/^\d{4}$/.test(row.mask || '')) return `Account ending ${row.mask}${row.shared_mask ? ` (${row.label || row.account_slug})` : ''}`;
+  return `${row.label || row.provider_label || 'Bank account'} (${row.institution || row.bank_label || 'bank not recorded'}; last four not recorded)`;
+}
+function describe(row) {
+  const date = instant(row.as_of) ? row.as_of.slice(0,10) : 'an unavailable date';
+  const money = n => `${row.currency} ${moneyMinorText(Math.abs(n),row.currency)}`;
+  const label = accountLabel(row);
+  let text = row.state === 'match' ? `Matches the bank as of ${date}.`
+    : gapState(row.state) ? `Off by ${money(row.gap_minor)} as of ${date}.`
+    : ({opening_required:'A saved opening bank observation is available; the next same-time daily comparison is missing.',
+      account_missing:'This provider account is missing from the Brain ledger.',provider_unavailable:'The provider current balance is unavailable.',
+      time_unverified:'The bank balance and posted ledger cannot be placed at the same time.',
+      ledger_unverified:'The posted ledger comparison is unavailable or has changed since the bank check.',
+      stale:'The daily bank comparison is out of date.', unchecked:'The daily bank comparison has not run.'})[row.state];
+  if (row.unresolved_gap && !gapState(row.state)) text += ' An earlier bank balance gap is still unresolved.';
+  if (row.state === 'pending_gap') text += ' The gap equals the net pending holds; that may explain it, but does not prove a match.';
+  text += row.provider === 'simplefin' ? ' Pending is not collected by this feed; its amount is unknown.'
+    : ` Pending holds are excluded from the computed balance${exact(row.pending_net_minor) ? ` (${row.pending_count} holds, net ${row.currency} ${moneyMinorText(row.pending_net_minor,row.currency)})` : '; their amount is unknown'}.`;
+  if (row.anchor_json) text += ` Net change checked since ${JSON.parse(row.anchor_json).asOf}; matching net balances do not prove complete income or spending history.`;
+  return `${label}: ${text}`;
+}
+
+/** Read-only, scoped negative evidence. A failed diagnostic never blocks money. */
+export async function readBankBalanceChecks(env, { read = dbReader(env), now = Date.now(), accountSlugs = null, filters = null, includeConnectionRefs = false } = {}) {
+  try {
+    const rows = await read(inventorySql(moneyPlaidEnvironment(env)), [tenant(env)]);
+    if (rows.length > MAX_ACCOUNTS) throw Error('Bank balance account bound exceeded');
+    const checks = [];
+    const masks = new Map();
+    for (const a of rows) if (a.mask) { if (!masks.has(a.mask)) masks.set(a.mask,new Set()); masks.get(a.mask).add(a.account_ref); }
+    const counts = new Map();
+    for (const a of rows) counts.set(a.account_ref,(counts.get(a.account_ref) || 0)+1);
+    for (const a of rows) {
+      if (accountSlugs && !accountSlugs.includes(a.account_slug)) continue;
+      if (filters?.tenant_id && a.tenant_id !== filters.tenant_id || filters?.account_slug && a.account_slug !== filters.account_slug) continue;
+      // Whole-book coverage includes unmapped provider accounts. An exact
+      // account selection cannot attribute those accounts to the selected set.
+      let state = counts.get(a.account_ref) > 1 ? 'ledger_unverified' : !a.id ? 'account_missing' : a.state || 'unchecked';
+      if (a.state && a.id && counts.get(a.account_ref) === 1) {
+        const snapshot = await ledgerSnapshot(read,a,moneyPlaidEnvironment(env),a.as_of);
+        if (a.identity_json !== identity(a) || !snapshot || snapshot.fingerprint !== a.ledger_fingerprint) state = 'ledger_unverified';
+        else if (['match','opening_required'].includes(state) && (!instant(a.checked_at) || Date.parse(a.checked_at)>now || now-Date.parse(a.checked_at)>86400000 ||
+          !instant(a.as_of) || now-Date.parse(a.as_of)>86400000)) state = gapState(a.state) ? a.state : 'stale';
+      }
+      a.shared_mask = (masks.get(a.mask)?.size || 0)>1;
+      checks.push({ label:accountLabel(a),tenant_id:a.tenant_id,...(includeConnectionRefs ? {item_ref:a.item_ref} : {}),account_slug:a.account_slug || null,state,
+        unresolved_gap:Boolean(a.unresolved_gap),as_of:a.as_of || null,gap_minor:gapState(state) ? a.gap_minor : null, text:describe({...a,state}) });
+    }
+    return { checks, reason:checks.some(c => gapState(c.state) || c.unresolved_gap) ? 'tie_out_gap' : null,
+      coverage_text:checks.map(c => c.text).join('\n') };
+  } catch {
+    return { checks:[], reason:null, unavailable:true,
+      coverage_text:'The daily bank balance comparison could not be read; the missing balance check has unknown dollar impact.' };
+  }
+}
+
+// Public health/help receive only a closed code, never account identity or dollars.
+export async function bankBalanceCheckReason(env) {
+  try {
+    const row = await env.DB.prepare(`SELECT 1 AS gap FROM bank_balance_checks b
+      JOIN bank_feed_items i ON i.tenant_id=b.tenant_id AND i.item_ref=b.item_ref
+      WHERE b.tenant_id=? AND i.removed_at IS NULL AND ${moneyItemEnvironmentSql('i',moneyPlaidEnvironment(env))}
+        AND b.unresolved_gap=1 LIMIT 1`).bind(tenant(env)).first();
+    return row ? 'tie_out_gap' : null;
+  } catch { return null; }
+}

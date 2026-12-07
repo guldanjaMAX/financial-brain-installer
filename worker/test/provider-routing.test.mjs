@@ -253,7 +253,12 @@ try {
      caller-only regression even though the normalizer returns one block. */
   for (const relative of ["../src/index.js", "../src/lib/ocr.js"]) {
     const source = readFileSync(new URL(relative, import.meta.url), "utf8");
-    assert.equal(/content(?:\?\.)?\[0\](?:\?\.|\.)text/u.test(source), false,
+    // A screened MCP page has one JSON block. Raw provider replies can have several.
+    const providerSource = source.replace(
+      /^([ \t]*const \{ content \} = await readOwnerDocumentPage\([^\r\n]+\);\r?\n)[ \t]*const doc = JSON\.parse\(content\[0\]\.text\);\r?$/m,
+      "$1",
+    );
+    assert.equal(/content(?:\?\.)?\[0\](?:\?\.|\.)text/u.test(providerSource), false,
       `${relative} must not read only content block zero`);
   }
 

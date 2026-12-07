@@ -1,8 +1,7 @@
-import { assertOwnerEvidence } from '../../test/helpers/owner-evidence-contract.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { answerSentences } from '../src/lib/answer-sentences.js';
-import { runDirect, runRoute } from './fixtures/doc-high-provenance-1114/harness.mjs';
+import { assertRemoteDocumentReading, runDirect, runRoute } from './fixtures/doc-high-provenance-1114/harness.mjs';
 
 const flat = value => value.replace(/\s+/g, ' ').trim();
 const record = (key, content, { title='lease', older=false }={}) => ({key,source:`records-${key}`,title,content,
@@ -18,9 +17,7 @@ async function boundaries(probe) {
   assert.equal(route.status,200);
   assert.ok(route.full_reads>=3,'the real SQLite whole-record reading was reached');
   assert.deepEqual(route.stages,['draft','verifier'],'both model decision points were reached');
-  assert.ok(route.remote_text.includes(route.answer),'MCP retains the complete answer');
-  assertOwnerEvidence(route.remote_text, { percent: route.percent, basis: route.basis, missing: route.missing });
-  assert.equal(route.remote_confidence,null,'no computed score reaches the owner');
+  assertRemoteDocumentReading(route);
   for (const body of [direct,route]) {
     assert.ok(body.prose.length>0);
     assert.doesNotMatch(body.prose,/\b(?:I cannot|I can't|withheld)\b/);

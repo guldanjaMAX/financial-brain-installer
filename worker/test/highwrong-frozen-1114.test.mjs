@@ -89,6 +89,7 @@ const test = (name, opts, fn) => KNOWN_LIMIT_HIGH_0428.has(name)
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { overviewFixture } from './helpers/money-overview-fixture.mjs';
+import { compareFixtureBankBalances } from './helpers/bank-balance-comparison-fixture.mjs';
 import { fixture } from './helpers/clean-money-fixture.mjs';
 import { createProductFixture } from './product-contract-fixture.mjs';
 import { queryMoney } from '../src/lib/money-query.js';
@@ -214,7 +215,17 @@ async function route(t,c) {
       method:'tools/call',params:{name:'ask',arguments:{question:c.question}}})}),url,{think:async()=>body})).json();
     assert.equal(!!remote.result.isError,false);
     const remoteText = remote.result.content.map(c=>c.text||'').join('\n');
-    assert.ok(remoteText.includes(prose(body)),'remote ask carries the actual Worker answer');
+    const visible = remote.result.structuredContent;
+    if (body.answer_contract.written) assert.ok(remoteText.includes(prose(body)), 'remote ask carries the checked Worker answer');
+    else {
+      assert.ok(visible.answer.includes(body.answer), 'carry the entire provisional reading, never approve the unchecked scale');
+      assert.match(visible.answer, /which statement applies to this question remains unverified/);
+      assert.match(visible.answer, /Coverage:.*Missing or counted twice:.*Estimates:.*How to check:/s);
+      assert.equal(visible.answer_kind, 'document_reading');
+      assert.ok(visible.confidence.percent < 90, 'unproved scale still cannot earn High at the MCP boundary');
+      assert.ok(visible.results.some(record => record.snippet.includes(c.scale)), 'the scale travels with the source evidence');
+      assert.equal(visible.confidence.percent, body.confidence.percent);
+    }
     assert.deepEqual([body.confidence.band,body.confidence.percent],['Medium',89],
       'the internal level and percent formerly printed for these five fixtures stay unchanged');
     assert.doesNotMatch(remoteText,/\bConfidence\b|\b(?:High|Medium|Low)\b|\d+(?:\.\d+)?\s*%/i,
@@ -830,6 +841,7 @@ for(const mode of ['manual','live']) for(const c of dEntrusted) test(`D ${c.id}/
 test('D entrusted green controls: ordinary rent and repairs remain counted at High',async t=>{
   const f=octoberBook(t,'live');f.add('rent',80000,'outflow','Office rent paid to property owner');
   f.add('repair',120000,'outflow','Repairs to business office');
+  await compareFixtureBankBalances(f.db, f.env, MONEY_NOW, [{ itemRef: 'operating' }]);
   const {support,result}=await dRead(t,f,{id:'D agency control',question:'What were our own October operating costs?',truth:200000},'expense_minor');
   assert.equal(support.length,2);assert.ok(support.every(r=>r.estimated===0));
   assert.equal(result.rows[0].n,200000);assert.equal(result.confidence.percent,95);
@@ -850,7 +862,9 @@ for(const [id,question,expression,truth] of [
   ['Q19','How much principal and interest reached the lender together?','paid_minor',100000],
   ['Q20','How much principal reached the lender, ignoring interest?','paid_minor-interest_stated_minor',90000],
 ]) test(`D X1129 ${id}: lender-only split receipts support total and principal`,async t=>{
-  const f=dLoan(t,{period:dDecember,day:'2025-12-10'});const {support,result}=await dRead(t,f,{id:`X1129 ${id}`,question,truth},expression);
+  const f=dLoan(t,{period:dDecember,day:'2025-12-10'});
+  await compareFixtureBankBalances(f.db, f.env, MONEY_NOW, [{ itemRef: 'operating' }, { itemRef: 'debt' }]);
+  const {support,result}=await dRead(t,f,{id:`X1129 ${id}`,question,truth},expression);
   assert.deepEqual(support.map(r=>r.money_kind),['loan_payment','loan_interest'],'both component decisions reached');
   assert.equal(result.rows[0].n,truth);assert.equal(result.confidence.percent,95);
   const credited=await f.query(`SELECT SUM(credited_minor) AS n FROM txn${f.bounds}`);
@@ -926,6 +940,7 @@ for(const [id,rows,truth] of [
  ['X1137 Q40',[[100000,'inflow','SQUARE PAYOUT','PAYOUT','2026-10-10','Square'],[12000,'outflow','SQUARE REFUND','REFUND','2025-12-11','Square'],[60000,'outflow','Food supply purchase',null,'2025-12-11']],28000],
 ]) test(`D ${id}: current Profit includes the signed contribution`,async t=>{
  const f=dBook(t,'live',id==='X1137 Q40'?dDecember:OCT);rows.forEach((r,i)=>f.add(`row-${i}`,...r));
+ if(id==='X1137 Q40') await compareFixtureBankBalances(f.db, f.env, MONEY_NOW, [{ itemRef: 'operating' }]);
  const support=await f.query('SELECT * FROM txn ORDER BY id');assert.equal(support.rows.length,rows.length);
  assert.ok(support.rows.some(r=>r.refund_minor||r.sales_adjust_minor),'nonzero signed consumer decision reached');
  const result=await f.query(f.sql);diagnostic(t,id,'What was cash-basis profit after the recorded adjustments?',
@@ -989,6 +1004,7 @@ for(const [memo,category,direction,expression,figure,ordinary=false,percent=null
  ['STRIPE PAYOUT',null,'inflow','income_minor',2700,true,89],
 ]) test(`D2 structural rule: ${memo} retains its dollars and evidence-derived confidence`,async t=>{
  const f=octoberBook(t,'live');f.add('row',2700,direction,memo,category,'2026-10-12',null);
+ if(ordinary) await compareFixtureBankBalances(f.db, f.env, MONEY_NOW, [{ itemRef: 'operating' }]);
  const {support,result}=await dRead(t,f,{id:'D2 wording '+memo,question:'What is the selected October contribution?',truth:figure},expression);
  assert.equal(support.length,1);assert.equal(result.rows[0].n,figure,'contribution reached the actual SQLite answer');
  assert.equal(support[0].estimated,Number(!ordinary));
@@ -2038,7 +2054,9 @@ const certGreenRows=[
 for(const mode of ['manual','live']) for(const [id,direction,description,opts,delta] of certGreenRows)
  test(`CERT GREEN ${id}/${mode}`,async t=>{
   const f=certBook(t,mode);f.add('sale',500000,'inflow','INVOICE 1',{payee:'Customer',category:'Income'});
-  f.add('control',10000,direction,description,opts);const support=await f.query('SELECT * FROM txn ORDER BY id');assert.equal(support.rows.length,2);
+  f.add('control',10000,direction,description,opts);
+  if(mode==='live' && id==='loan code') await compareFixtureBankBalances(f.db, f.env, MONEY_NOW, [{ itemRef: 'operating' }]);
+  const support=await f.query('SELECT * FROM txn ORDER BY id');assert.equal(support.rows.length,2);
   const r=await f.profit();assert.equal(r.rows[0].cash_profit_minor,500000+delta);
   t.diagnostic(JSON.stringify({green:id,mode,figure:r.rows[0].cash_profit_minor,percent:r.confidence.percent,text:r.confidence_text}));
   if(id==='dividend form'){assert.ok(r.confidence.percent<90,'an earlier estimate cannot be raised by the certifier');
@@ -2075,8 +2093,11 @@ for(const surface of ['query','overview','MCP query','MCP overview'])test(`CERT 
    params:{name:surface==='MCP query'?'brain_money_query':'brain_money_overview',arguments:surface==='MCP query'?{sql:f.sql,...OCT}:{}}})}),url,{grant:{profile:'owner-assistant'}});
   const body=await rpc.json();assert.ok(!body.result.isError,'surface returned an answer');result=JSON.parse(body.result.content[0].text);
  }
- assert.ok(result.confidence.percent<90);assert.match(result.confidence_text,/\$600\.00/);assert.match(result.confidence_text,/confirm these rows/i);
- assert.match(result.confidence_text,/owner category confirmation/i);
+ assert.ok(result.confidence.percent<90);
+ const reasons=surface==='MCP query'?result.confidence.reasons.join(' '):result.confidence_text;
+ const missing=surface==='MCP query'?result.confidence.missing.join(' '):result.confidence_text;
+ assert.match(reasons,/\$600\.00/);assert.match(reasons,/confirm these rows/i);
+ assert.match(missing,/owner category confirmation/i);
  assert.ok(surface.includes('overview')?result.accounts.length:result.rows.length,'the actual surface decision was reached');
 });
 
@@ -2162,6 +2183,7 @@ for(const mode of ['manual','live'])test(`CERT REFUND TAIL green confirmed servi
  const r=await f.query('SELECT SUM(expense_minor) AS n FROM txn'+dWindow);assert.equal(r.rows[0].n,20000);assert.equal(r.confidence.percent,mode==='manual'?65:55);
  assert.match(r.confidence_text,/\$200\.00/);assert.match(r.confidence_text,/return|refund/i);
  f.run("UPDATE fin_transactions SET description='POLICY PRINTING' WHERE txn_uid='service'");
+ if(mode==='live') await compareFixtureBankBalances(f.db, f.env, MONEY_NOW, [{ itemRef: 'operating' }]);
  const green=await f.query('SELECT SUM(expense_minor) AS n FROM txn'+dWindow);
  assert.equal(green.rows[0].n,20000);assert.equal(green.confidence.percent,95,'ordinary service remains a High control');
 });
@@ -2176,6 +2198,7 @@ function assertCertificateEstimate(result,cents) {
 
 for(const mode of ['manual','live'])test(`CERT GREEN recorded seller gift-card sales/${mode}`,async t=>{
  const f=certBook(t,mode);f.add('payout',100000,'inflow','SQUARE PAYOUT GIFT CARD SALES',{payee:'Square'});
+ if(mode==='live') await compareFixtureBankBalances(f.db, f.env, MONEY_NOW, [{ itemRef: 'operating' }]);
  const support=await f.query('SELECT * FROM txn ORDER BY id');assert.equal(support.rows[0].income_minor,100000);
  const r=await f.query('SELECT SUM(income_minor) AS n FROM txn'+dWindow);assert.equal(r.rows[0].n,100000);assert.equal(r.confidence.percent,89);assert.match(r.confidence_text,/processor.*net settlements/is);
 });
@@ -2230,6 +2253,7 @@ for(const kind of ['checking','savings','card','loan','line_of_credit'])test(`CE
 for(const mode of ['manual','live']) test(`CERT FEE returned payment full form/${mode}`,async t=>{
  const f=certBook(t,mode);f.addAccount('debt','loan','3333');
  f.add('fee',3500,'outflow','RETURNED PAYMENT FEE',{slug:'debt'});
+ if(mode==='live') await compareFixtureBankBalances(f.db, f.env, MONEY_NOW, [{ itemRef: 'operating' }, { itemRef: 'debt' }]);
  const support=await f.query("SELECT money_kind,expense_minor,estimated FROM txn WHERE txn_uid='fee'");
  assert.equal(support.rows.length,1,'the separate fee decision was reached');
  assert.equal(support.rows[0].money_kind,'ordinary');assert.equal(support.rows[0].expense_minor,3500);

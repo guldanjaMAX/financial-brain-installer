@@ -150,3 +150,11 @@ machine-prep/installers/windows/handoff-windows.url
 *.claude-route-pending
 .brain-ingest-imessage.json.capture-proof
 .brain-ingest-imessage.json.capture-proof.tmp-*
+
+# Owner-local settings/daily-task recovery contains prior private settings.
+*.daily-rebind.json
+*.daily-rebind.json.tmp-*
+*.daily-rebind.json.lock/
+*.daily-rebind.json.lock.tmp-*/
+*.before-daily-settings-*
+*.before-settings-*

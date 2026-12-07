@@ -65,6 +65,18 @@ test('citation must reference the newest item and output rejects malformed recei
   assert.equal(answerSelfcheckLines({ ...result, money: result.money.slice(1) }).length, 1);
 });
 
+test('the deployed Worker verifies the exact citation when schema 95 has no index', async t => {
+  const f = ledger(t);
+  f.db.exec('DROP INDEX IF EXISTS idx_documents_answer_selfcheck_newest');
+  const result = await answerSelfcheck(f.env, { now, question: 1, retrieve: cited });
+  const citationQueries = f.calls.filter(sql => sql.includes('SELECT doc_uid,source,title FROM documents'));
+  assert.equal(citationQueries.length, 2);
+  assert.match(citationQueries[0], /INDEXED BY idx_documents_answer_selfcheck_newest/u);
+  assert.doesNotMatch(citationQueries[1], /INDEXED BY/u);
+  assert.equal(result.document, true);
+  assert.equal(result.money[0].pass, true);
+});
+
 test('admin route returns the sanitized receipt and exercises keyword retrieval', async t => {
   t.mock.method(Date, 'now', now);
   const f = ledger(t);
@@ -100,4 +112,35 @@ test('admin route returns the sanitized receipt and exercises keyword retrieval'
   assert.equal(missingBalance.reason, 'balance_observation_missing');
   assert.equal(missingBalance.reason_code, 'FIGURE_UNAVAILABLE');
   assert.doesNotMatch(JSON.stringify(receipt), /Synthetic|example\.invalid|synthetic-doc/);
+});
+
+test('admin citation receipt distinguishes D1 keyword overload from a permanent query failure', async t => {
+  t.mock.method(Date, 'now', now);
+  const { env } = ledger(t);
+  const key = crypto.randomUUID();
+  const prepare = env.DB.prepare.bind(env.DB);
+  let fault;
+  env.DB.prepare = sql => {
+    if (fault && sql.includes('chunks_fts MATCH')) throw fault;
+    return prepare(sql);
+  };
+  const read = async () => {
+    const response = await worker.fetch(new Request('https://brain.invalid/api/admin/brain/answer-selfcheck', {
+      method: 'POST', headers: { 'X-Admin-Key': key, 'Content-Type': 'application/json' }, body: '{"question":1}',
+    }), { ...env, ADMIN_KEY: key }, {});
+    assert.equal(response.status, 200);
+    const receipt = await response.json();
+    assert.equal(receipt.money[0].pass, true);
+    return receipt;
+  };
+  fault = Object.assign(new Error('D1 DB is overloaded'), { code: 7429 });
+  const busy = await read();
+  assert.equal(busy.document, false);
+  assert.equal(busy.document_retryable, true);
+  fault = new Error('D1_ERROR: no such table: synthetic');
+  const failed = await read();
+  assert.equal(failed.document, false);
+  assert.equal(Object.hasOwn(failed, 'document_retryable'), false);
+  fault = null;
+  assert.equal((await read()).document, true);
 });

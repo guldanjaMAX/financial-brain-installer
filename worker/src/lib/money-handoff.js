@@ -73,11 +73,8 @@ function paymentStateQuestion(question) {
 
 const MONEY_CAPABLE_HANDOFF = 'Answer this money question with brain_money_overview first, brain_money_guide, then brain_money_query. State the accounts and dates covered, missing evidence, and estimates. ' + MONEY_ANSWER_DETAILS + ' Preserve the current access limits. Use document tools for supporting documents and context.';
 
-export function moneyQuestionHandoff(question, { moneyToolsAvailable = true, requiredAgentProfile = 'owner-assistant' } = {}) {
+function moneyQuestionTask(question) {
   let q = String(question ?? '').normalize('NFKC').replace(/[’]/g, "'").trim();
-  // Bank SQL cannot read books balances, receivables or open bills. Preserve
-  // the provider's document answer path even when the question says "bank".
-  if (/\b(?:quick[\s-]*books|qbo|xero|fresh[\s-]*books)\b/i.test(q)) return null;
   let task = q.replace(REQUEST_PREFIX, '');
   const clauses = task.replace(QUOTED_RECORD_TOPIC, ' ').split(INDEPENDENT_REQUEST);
   const isRecordClause = clause => RECORD_TERMS.test(clause.trim()) || RECORD_TERMS_YES_NO.test(clause.trim());
@@ -85,9 +82,22 @@ export function moneyQuestionHandoff(question, { moneyToolsAvailable = true, req
     // Exempt only the record request and its quoted topic. Route the remaining
     // independent requests through the existing bank boundary in either order.
     q = clauses.filter(clause => !isRecordClause(clause)).join(' ').trim();
-    if (!q) return null;
     task = q.replace(REQUEST_PREFIX, '');
   }
+  return {q,task};
+}
+
+// Identity checks consume exactly the bank clauses that selected the handoff;
+// a quoted record topic cannot nominate a bank account through a second parser.
+export const moneyHandoffIdentityQuestion = question => moneyQuestionTask(question).q;
+
+export function moneyQuestionHandoff(question, { moneyToolsAvailable = true, requiredAgentProfile = 'owner-assistant' } = {}) {
+  const normalizedQuestion = String(question ?? '').normalize('NFKC').replace(/[’]/g, "'").trim();
+  // Bank SQL cannot read books balances, receivables or open bills. Preserve
+  // the provider's document answer path even when the question says "bank".
+  if (/\b(?:quick[\s-]*books|qbo|xero|fresh[\s-]*books)\b/i.test(normalizedQuestion)) return null;
+  const {q,task} = moneyQuestionTask(normalizedQuestion);
+  if (!q) return null;
   // Determine the requested object before treating later receipts as evidence.
   // An agreement with payment terms is still a request for that agreement.
   const requestObject = task.split(/\b(?:with|including|along with|backed by)\b/i, 1)[0];

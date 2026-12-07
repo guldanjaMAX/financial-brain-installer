@@ -10,6 +10,7 @@ const test = knownLimitTests(nodeTest, KNOWN_LIMIT_HIGH_0428, KNOWN_LIMIT_REASON
 import assert from 'node:assert/strict';
 import { queryMoney } from '../src/lib/money-query.js';
 import { overviewFixture } from './helpers/money-overview-fixture.mjs';
+import { compareFixtureBankBalances } from './helpers/bank-balance-comparison-fixture.mjs';
 
 const NOW = Date.parse('2026-11-12T15:00:00Z');
 const OCT = { period_from:'2026-10-01', period_to:'2026-10-31' };
@@ -19,12 +20,14 @@ const EXP = `SELECT SUM(expense_minor) AS n FROM txn WHERE ${D}`;
 function book(t, mode='manual') {
   const f=overviewFixture(t);
   f.env.BRAIN_TIMEZONE='UTC';
+  const comparisons = [];
   const acct=(slug,currency='USD',mask='1111',kind='checking')=>{
     f.account(slug,mode,kind,currency);
     f.run('UPDATE fin_accounts SET mask=? WHERE account_slug=?',mask,slug);
     f.coverage(slug,'2026-01-01','2026-11-12');
     if(mode==='live') {
       f.connection(slug);
+      comparisons.push({ itemRef: slug });
       f.run('UPDATE bank_feed_items SET last_synced_at=?','2026-11-12T09:00:00Z');
     }
   };
@@ -32,7 +35,14 @@ function book(t, mode='manual') {
     f.row(uid,slug,day,cents,direction,{description,currency});
     f.run('UPDATE fin_transactions SET payee=? WHERE txn_uid=?',/TRANSFER/.test(description)?null:direction==='outflow'?'supplier':'customer',uid);
   };
-  const q=(sql,extra=OCT)=>queryMoney(f.env,{sql,...extra},{now:()=>NOW});
+  let compared = 0;
+  const q=async (sql,extra=OCT)=>{
+    if (compared < comparisons.length) {
+      await compareFixtureBankBalances(f.db, f.env, NOW, comparisons.slice(compared));
+      compared = comparisons.length;
+    }
+    return queryMoney(f.env,{sql,...extra},{now:()=>NOW});
+  };
   return {...f,acct,tx,q};
 }
 function belowHigh(r,reason) {
@@ -314,6 +324,7 @@ for (const mode of ['manual','live']) {
     const b=book(t,mode);b.acct('operating');b.acct('personal','USD','3333');
     b.run("INSERT INTO fin_entities(entity_slug,legal_name,kind,provenance,basis_state,recorded_at) VALUES ('business','Synthetic business','business','owner_stated','confirmed','2026-01-01T00:00:00Z')");
     b.run("UPDATE fin_accounts SET entity_slug='business' WHERE account_slug='operating'");
+    b.run("UPDATE plaid_account_entity_assignments SET entity_slug='business' WHERE item_ref='operating'");
     b.tx('sale','operating','2026-10-05',100000,'inflow');
     b.tx('sent','personal','2026-10-09',500000,'outflow','TRANSFER TO CHECKING 1111');
     b.tx('received','operating','2026-10-09',500000,'inflow','TRANSFER FROM CHECKING 3333');

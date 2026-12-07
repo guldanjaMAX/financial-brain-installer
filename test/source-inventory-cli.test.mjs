@@ -518,13 +518,26 @@ test("source inventory CLI exposes only validated Gmail failure evidence in JSON
     };
     const { value, output } = await captureLogs(() => cmdSources(manifest, {
       ...baseOptions,
-      flags: {},
+      flags: { diagnostics: true },
     }));
     assert.deepEqual(value.sources[0].last_failure, SAFE_GMAIL_FAILURE);
     assert.match(output, /last connector failure/);
     assert.match(output, /Gmail message read; HTTP 400; provider failed_precondition/);
     assert.match(output, /checkpoint 55 processed \/ 3 skipped; cursor absent and preserved/);
     assert.doesNotMatch(output, /provider_message|message-id|cursor-value|secret/i);
+
+    const ownerPage = structuredClone(page);
+    ownerPage.sources[0].storage = {
+      physical_documents: 0, logical_documents: 0, chunks: 0, readable_documents: 0, unreadable_documents: 0,
+    };
+    const ownerResult = await captureLogs(() => cmdSources(manifest, {
+      ...baseOptions,
+      flags: {},
+      fetchImpl: async () => new Response(JSON.stringify(ownerPage), { status: 200 }),
+    }));
+    assert.match(ownerResult.output, /gmail \(gmail\)/);
+    assert.doesNotMatch(ownerResult.output, /error|failed|failure|broken|problem|issue|warning|refused|\b0\b/i);
+    assert.deepEqual(ownerResult.value.sources[0].last_failure, SAFE_GMAIL_FAILURE);
 
     const jsonResult = await captureLogs(() => cmdSources(manifest, {
       ...baseOptions,

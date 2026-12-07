@@ -11,6 +11,10 @@ export function isNonOperatingMoneyCategory(category) {
   return !operatingCategory.includes(value) && balanceSheet.test(value);
 }
 
+export function hasTaxPaymentWording(row, text = norm([row.description,row.payee,platformCategory(row)].filter(Boolean).join(' '))) {
+  return row.direction==='outflow' && /\b(?:income tax|estimated tax|1040\w*|usataxpymt|eftps|franchise tax b(?:oa)?[rd]|department of revenue|tax authority)\b/.test(text) || /^tax(?:es)?$/.test(platformCategory(row));
+}
+
 // Wording can nominate risk, never prove safety. Allow intervening words in
 // deposit/bond descriptions: the liability does not depend on bank phrasing.
 export function moneyTypeRisk(row) {
@@ -48,6 +52,6 @@ export function moneyTypeRisk(row) {
   if (/\b(?:deposit|credit|transfer) from\b.{0,70}\b(?:bank|credit union)\b/.test(text))return 'financial_counterparty_type_unproved';
   if (/\b(?:owners?|shareholders?|members?|partners?)\b.{0,35}\b(?:funding|money|draws?|contributions?|distributions?|equity|capital|investments?|pay|reimbursements?)\b|\b(?:personal(?! care(?: |$))(?: expenses?)?|household|wallet|top up|topup|moved? to|moved? from|add money|book entry|pocket allocation|funds moved)\b/.test(text)) return 'category_names_nonoperating_account';
   if (/\b(?:refunds?|refunded|reversals?|reversed|returned|return of|bounced?|dishonou?red|reimbursements?|chargebacks?|disputes?|provisional)\b/.test(norm((row.description||'')+' '+platformCategory(row))) && !/\b(?:fee|fees|protection|insurance|service)\b/.test(norm(row.description))) return 'return_membership_unproved';
-  if (row.direction==='outflow' && /\b(?:income tax|estimated tax|1040\w*|usataxpymt|eftps|franchise tax b(?:oa)?[rd]|department of revenue|tax authority)\b/.test(text) || /^tax(?:es)?$/.test(platformCategory(row))) return 'tax_payment_type_unproved';
+  if (hasTaxPaymentWording(row,text)) return 'tax_payment_type_unproved';
   return null;
 }

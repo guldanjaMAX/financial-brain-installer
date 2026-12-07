@@ -39,10 +39,21 @@ export function book(t) {
       feed_mode,status,opened_on,closed_on,provenance,basis_state,recorded_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'owner_stated','confirmed',?)`,
     slug, entity, label, institution, kind, role, mask, currency, mode, status, opened, closed, at);
   }
+  function item(itemRef, syncedAt = null) {
+    // A standalone provider observation may be retained after disconnection.
+    // Only the connection fixture supplies an active sync receipt.
+    run(`INSERT INTO bank_feed_items(item_ref,access_ciphertext,access_iv,environment,status,status_detail,connected_at,removed_at,last_synced_at)
+      VALUES (?,?,?,'production',?,'Synthetic status',?,?,?)
+      ON CONFLICT(tenant_id,item_ref) DO UPDATE SET last_synced_at=excluded.last_synced_at,
+        status=excluded.status,removed_at=excluded.removed_at WHERE excluded.last_synced_at IS NOT NULL`,
+    itemRef, Buffer.from('synthetic storage bytes').toString('base64'), Buffer.from('synthetic iv').toString('base64'),
+    syncedAt ? 'connected' : 'removed', at, syncedAt ? null : at, syncedAt);
+  }
   // A balance observation. feed = provider snapshot (Plaid shape: no provider position;
   // SimpleFIN shape: pass position). extracted = read from an uploaded document.
   function snapshot(slug, asOf, currentMinor, { available = null, position, provenance = 'feed', basis = 'confirmed',
     currency = 'USD', recordedAt = asOf + 'T12:00:00Z', sourceFeed = 'bank-feed:' + slug, sourceDoc = 'doc-' + slug } = {}) {
+    if (provenance === 'feed' && sourceFeed?.startsWith('bank-feed:')) item(sourceFeed.slice('bank-feed:'.length));
     run(`INSERT INTO fin_balance_snapshots(account_slug,as_of_date,current_minor,available_minor,currency,provenance,
       source_doc_uid,source_feed,basis_state,recorded_at,provider_position_minor${basis === 'unparsed' ? ',unparsed_reason' : ''})
       VALUES (?,?,?,?,?,?,?,?,?,?,?${basis === 'unparsed' ? ",'unread'" : ''})`,
@@ -64,9 +75,7 @@ export function book(t) {
   function connection(slug, entity = 'business', syncedAt = '2026-11-14T17:00:00Z') {
     const ref = 'acct_' + Buffer.from(slug).toString('hex').padEnd(32, '0').slice(0, 32);
     run('UPDATE fin_accounts SET external_ref=?,feed_mode=?,provenance=?,source_feed=? WHERE account_slug=?', 'synthetic', 'live', 'feed', 'bank-feed:' + slug, slug);
-    run(`INSERT INTO bank_feed_items(item_ref,access_ciphertext,access_iv,environment,status,status_detail,connected_at,removed_at,last_synced_at)
-      VALUES (?,?,?,'production','connected','Synthetic status',?,NULL,?)`, slug, Buffer.from('synthetic storage bytes').toString('base64'),
-    Buffer.from('synthetic iv').toString('base64'), at, syncedAt);
+    item(slug, syncedAt);
     run(`INSERT INTO plaid_account_entity_assignments(item_ref,provider_account_id,account_ref,entity_slug,discovered_at,last_seen_at,assigned_at,updated_at)
       VALUES (?,'synthetic',?,?,?,?,?,?)`, slug, ref, entity, at, syncedAt, at, at);
     run(`INSERT INTO bank_feed_health(tenant_id,item_ref,last_successful_sync_at,data_through) VALUES ('primary',?,?,?)`,
@@ -91,6 +100,7 @@ export function book(t) {
   function feedImport(envelope, sourceFeed, entity = 'business') {
     const plan = prepareBankExportImport(envelope, { entitySlug: entity, now: '2026-11-13T20:00:00Z', origin: { provenance: 'feed', sourceFeed } });
     if (!plan.receipt.imported) return { refused: plan.receipt.reason };
+    if (sourceFeed.startsWith('bank-feed:')) item(sourceFeed.slice('bank-feed:'.length));
     for (const [sql, binds] of plan.statements) db.prepare(sql).run(...binds);
     return { receipt: plan.receipt };
   }

@@ -65,12 +65,16 @@ function connectorDb() {
           if (/INSERT INTO oauth_clients/.test(sql)) {
             tables.clients.set(bound[0], { client_id: bound[0], client_name: bound[1], redirect_uris: bound[2] });
           } else if (/INSERT INTO oauth_codes/.test(sql)) {
+            if (bound[6] !== tables.state.session_generation) return { meta: { changes: 0 } };
             tables.codes.set(bound[0], {
               client_id: bound[1], redirect_uri: bound[2], code_challenge: bound[3],
               scope: bound[4], expires_at: bound[5], used_at: null,
             });
-          } else if (/DELETE FROM oauth_codes/.test(sql)) tables.codes.delete(bound[0]);
+          } else if (/DELETE FROM oauth_codes/.test(sql)) {
+            if (bound.length) tables.codes.delete(bound[0]); else tables.codes.clear();
+          }
           else if (/INSERT INTO oauth_tokens/.test(sql)) {
+            if (bound[6] !== tables.state.session_generation) return { meta: { changes: 0 } };
             tables.tokens.set(bound[0], {
               token_hash: bound[0], client_id: bound[1], scope: bound[2],
               session_generation: bound[3], created_at: bound[4], expires_at: bound[5], revoked_at: null,
@@ -79,7 +83,7 @@ function connectorDb() {
             const row = tables.tokens.get(bound[1]);
             if (row) row.last_used_at = bound[0];
           }
-          return {};
+          return { meta: { changes: 1 } };
         },
       };
       return statement;
@@ -90,7 +94,7 @@ function connectorDb() {
 
 function env(db) {
   return {
-    STORAGE: "d1", DB: db, ADMIN_KEY: "admin-key-fixture-value-000",
+    STORAGE: "d1", DB: db, ADMIN_KEY: randomBytes(32).toString("hex"),
     SESSION_SIGNING_KEY: "b".repeat(64), BRAIN_NAME: "fixture", BRAIN_VERSION: "0.1.19",
   };
 }

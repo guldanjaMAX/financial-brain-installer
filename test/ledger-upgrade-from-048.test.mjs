@@ -73,6 +73,9 @@ function txn(day, cents, description, index, live = false) {
     ...(live ? { externalId: `feed-${index}` } : {}) };
 }
 async function seedLegacy(f) {
+  // A real feed retains its saved Item as the environment proof for its rows.
+  f.raw(`INSERT INTO bank_feed_items (item_ref,access_ciphertext,access_iv,environment,connected_at,last_synced_at)
+    VALUES ('synthetic-feed',lower(hex(randomblob(24))),lower(hex(randomblob(12))),'production',?,?)`, NOW, NOW);
   const overlap = live => [txn('2026-09-15', 12001, 'Synthetic payer deposit', 2101, live),
     txn('2026-09-16', -2300, 'Office supplies', 2102, live),
     txn('2026-09-20', -7001, 'Transfer to savings account 9876', 2103, live)];
@@ -166,6 +169,7 @@ test('populated schema 48 survives the candidate migration and approved money ma
     assert.equal(f.rows('SELECT MAX(version) v FROM schema_migrations')[0].v, 48);
     assert.equal(f.rows("SELECT name FROM sqlite_master WHERE name='fin_account_links'").length, 0);
     await seedLegacy(f);
+    assert.equal(f.rows("SELECT environment FROM bank_feed_items WHERE item_ref='synthetic-feed'")[0].environment, 'production');
     assert.equal(f.rows('SELECT COUNT(*) n FROM fin_transactions')[0].n, 2107);
     assert.equal(f.rows("SELECT COUNT(*) n FROM fin_transactions WHERE txn_uid LIKE 'manual-account:line:%'")[0].n, 2103);
     assert.equal(f.rows("SELECT COUNT(*) n FROM fin_transactions WHERE category_basis_state='confirmed'")[0].n, 2);
@@ -192,6 +196,8 @@ test('populated schema 48 survives the candidate migration and approved money ma
     for (const row of expected.fin_balance_snapshots) row.provider_position_minor = null;
     baseline = JSON.stringify(expected);
     assert.equal(snapshot(f), baseline); assert.equal(totals(f), money);
+    assert.equal(f.rows("SELECT environment FROM bank_feed_items WHERE item_ref='synthetic-feed'")[0].environment, 'production',
+      'migration preserves the saved feed environment');
     assert.deepEqual(f.rows('SELECT version,checksum FROM schema_migrations ORDER BY version').map(r => ({ ...r })),
       migrations.map(m => ({ version: m.version, checksum: m.checksum })));
     assert.equal(f.rows('SELECT schema_version FROM install_state')[0].schema_version, migrations.at(-1).version);

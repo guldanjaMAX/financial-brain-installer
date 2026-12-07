@@ -4,14 +4,77 @@ Read by `brain whatsnew`, so a client sees this in their terminal rather than
 having to be told. Newest first. Each entry is written for the person who OWNS
 the brain, not for whoever built it: what changed for them, and what to check.
 
+## 0.4.45 (2026-12-07)
+
+- Gmail adds new messages while it catches up on older mail. Run your usual Gmail load to pick up both.
+
+## 0.4.44 (2026-12-07)
+
+- Gmail resumes saved imports when attachment contents still need review. Retry the Gmail load after updating to pick up saved work.
+
+## 0.4.43 (2026-12-07)
+
+- Drive can load again after the first account binding. A binding failure reports what stopped your Brain from confirming it, and your saved folders and progress are retained.
+
+## 0.4.42 (2026-12-07)
+
+- Dropbox can read a selected team-space folder that your account can access. If the same path names two different folders, choose the intended location.
+- Dropbox refresh explains common access and folder errors. Sources can report when the computer saved its place for the next refresh.
+- The owner app includes the current document-reading logic for checked figures and their supporting citations.
+
+## 0.4.41 (2026-12-06)
+
+- Prepared cloud Brains can refresh connected Plaid and SimpleFIN banks on a schedule and show each connection's last successful refresh.
+- Gmail and Drive keep importing available items while Sources tracks items whose contents still need work.
+- Prepared cloud Brains can refresh Outlook mail and Google Calendar after you approve the connection.
+
+## 0.4.40 (2026-12-02)
+
+- Help with my Brain can include encrypted technical diagnostics when you choose that option. You can still send the short help note on its own.
+
+- If a source repeatedly stops at the same saved checkpoint, refresh pauses repeated retries and gives your installer a specific checkpoint check. Previously saved records remain available for answers.
+- When reviewed health details are enabled, support can see bank causes, source attention counts and the last daily result without opening your records. Routine and manual feeds can be declared so they do not look like missed scheduled imports.
+- After two failed sign-in checks, Sources says when Google or Microsoft needs you to sign in again and gives one recovery link. Your saved records remain available. The computer sign-in flow shows its link immediately.
+- Update and checkup now show whether your Brain is finished and say what is still missing: daily refresh, a first load from each connected source, your bank choice, or the Claude connection. Your saved records and answers remain available while you finish those steps.
+- Banks and money coverage show a dated comparison with the bank’s current balance, or the amount of a gap. Pending holds and missing checks stay explicit. The first observation establishes an opening for the next check; matching net balances do not prove complete income or spending history.
+- When someone adds or moves a subfolder under an approved Drive folder, your Brain checks its files and keeps saving other Drive changes. If access to some files is lost, Sources shows the pending review. The copies already in your Brain stay available.
+- Reconnecting Google keeps each Drive tied to its original Google account. Choosing another account leaves that Drive unattached and explains how to reconnect; choosing the same account keeps its folders and saved progress.
+- Updates can wait for a short search queue or offer to finish at the next daily run. The update checks a money read and a search before it says Done.
+- Update and checkup now find the newest saved Gmail or Drive document for the citation check without scanning the archive.
+- Save report layouts for reuse and rerun them against current evidence. A personal financial statement checklist helps you show dated sources and identify missing records.
+
+- In the QuickBooks Desktop report-folder pilot, each approved company file has its own report folder. Check the load summary for reports whose printed company needs review.
+- Your installer can preview a reviewed QuickBooks Desktop monthly report pack from a dedicated feed folder. A corrected pack keeps the earlier files and records which revision supplies the current figures.
+- Ask the owner Brain for a company’s closed-month net income from QuickBooks Desktop reports. The answer names any gaps and links to the saved report row and its PDF reference when available.
+
+- On Windows, say "Update my Brain" in Claude Code to see update progress and have daily imports and the existing Claude Code connection checked. If the update is interrupted, say it again to resume.
+
+- Document questions lead with a short, cited answer when the records support one. Claude can work from short, clearly labeled excerpts when it needs to finish the answer. Document search shows a preview of each matching record with available text.
+
+- Document answers can keep checked prose tied to exact supporting sentences in longer records. If the Brain's answer model is unavailable, your assistant continues from available records and says what evidence is missing.
+
+- Money answers use Plaid records from the environment configured for your Brain. A Brain configured for Plaid Sandbox labels its Plaid figures as test data.
+
+- Review likely tax payments with posted dates, payee subtotals and excluded copies. Unproved tax types stay explicit until you compare payment receipts.
+
+- Tax-year coverage shows monthly posted counts, empty accounts and named gaps. Help notes include anonymous per-account month counts.
+
+- Help notes name the failed source step and reason. Drive distinguishes a caught-up feed from files that still need attention.
+
+- Help with my Brain and the checkup show recognized bank and source error codes, the last successful refresh, and whether the computer's daily task has run. A saved setup or update stage helps the team pick up where it stopped.
+- If the help site cannot accept your note, the CLI shows the reviewed draft so you can email it. Checkup shows when the daily synthetic help note last reached the site.
+- Messages capture keeps one copy of a message when saved capture windows overlap. Conflicting versions stay visible as a history gap.
+- Statement payments stay counted after you link a bank feed. Only a matching feed payment replaces its statement copy.
+- Different accounts that share the same last four digits keep their payments counted separately.
+- Tax preparation follows your accounts, coverage gaps, income, expenses, tax payments, loans and supporting documents. Answers name missing evidence and give the next actions.
+
 ## 0.4.39 (2026-12-02)
 
-- **An update that stopped partway picks up where it left off when you run it again.** Say "Update my Brain" once more. It turns the daily refresh back on and updates Claude and Codex. If a check still needs attention, it says which one. Check that Daily Status shows the next refresh.
-- **An update no longer leaves your Brain half done when one check needs attention.** Once the new version is installed and healthy, the update still turns the daily refresh back on and updates Claude and Codex, then names the check that needs attention. Your help note includes that check.
-- **A short search delay while your Brain catches up is a note, not a failure.** When answers still work, the update shows it calmly and finishes. Missing documents or answers that do not work still stop the update and say so.
-- **Windows daily refresh keeps working after you update inside the Claude desktop app.** Check Daily Status after the next refresh.
-- **Windows help keeps existing Brain folders writable.** This includes the 0.4.38 fix that restores folder access for update, daily refresh and help. If access cannot be repaired, a plain message gives support code WINDOWS_BRAIN_FOLDER_ACCESS.
-- **Google reconnect opens your default browser on Windows.** If the browser cannot open or sign-in stalls, paste the link from your clipboard into your browser when Financial Brain asks.
+- **Cloud Google connection has an owner control.** On a prepared cloud Brain, open Access > Google to connect your account and check status. Your installer prepares the web app and reviewed sources first. A Google connection alone does not mean every message or file is imported.
+
+- Windows daily refresh keeps working after you update Financial Brain inside the Claude desktop app.
+- Windows help keeps existing Brain folders writable. This includes the 0.4.38 fix that restores folder access for update, daily refresh, and help.
+- Google reconnect opens your default browser on Windows. If the browser cannot open or sign-in stalls, paste the link from your clipboard into your browser when Financial Brain asks.
 
 ## 0.4.38 (2026-12-02)
 

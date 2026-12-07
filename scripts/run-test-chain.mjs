@@ -1,26 +1,62 @@
 import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { checkoutIdentity, classifyCommand, gateEnvironment, gateSummary, loadQuarantine, mayRetry, outputDigest, validateQuarantine } from "./gate-policy.mjs";
 
+export const CREDENTIAL_GUARD_PATH = fileURLToPath(new URL("../test/helpers/credential-helper-guard.cjs", import.meta.url));
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const ALLOWED_NODE_FLAGS = new Set(["--no-warnings", "--test"]);
 const TEST_MODULE = /^(?:eval|scripts|test|worker\/test)\/[A-Za-z0-9._/-]+\.mjs$/u;
 
 export const RUNNER_TEST_COMMAND = "node test/test-chain-runner.test.mjs";
 const INTEGRATION_TEST_COMMANDS = [
+  "node --test worker/test/keyword-natural-1205.test.mjs",
+  "node --test worker/test/keyword-natural-rank-1205.test.mjs",
+  "node --test worker/test/keyword-readiness-1205.test.mjs",
+  "node --test worker/test/keyword-acceptance-1205.test.mjs",
+  "node --test test/health-causes-1205.test.mjs",
+  "node --test test/drive-feed-fairness-1130.test.mjs",
+  "node --test test/gate-cache.test.mjs",
+  "node --test test/never-worse-gate.test.mjs",
+  "node --test test/version-literals.test.mjs",
+  "node --test test/release-promotion.test.mjs",
+  "node --test test/owner-smoke.test.mjs",
+  "node --test test/owner-smoke-core.test.mjs",
+  "node --test test/parallel-chain/run-test-chain-parallel.test.mjs",
+  "node --test test/connector-release-default-compat.test.mjs",
+  "node --test test/passkey-recovery-cli.test.mjs",
+  "node --test worker/test/passkey-recovery.test.mjs",
+  "node --test worker/test/connector-limits.test.mjs",
+  "node --test worker/test/connector-limits-mcp.test.mjs",
+  "node --test worker/test/owner-mail-outbox.test.mjs",
+  "node --test worker/test/bank-row-lifecycle.test.mjs",
+  "node --test worker/test/connector-audit-join.test.mjs",
+  "node --test worker/test/security-audit.test.mjs",
+  "node --test worker/test/connector-supported-figure.test.mjs",
+  "node --test worker/test/connector-joined-lifecycle.test.mjs",
+  "node --test worker/test/connector-consent-pilot.test.mjs",
+  "node --test worker/test/remsave-1206.test.mjs",
+  "node --test worker/test/oauth-renewal.test.mjs",
+  "node --test worker/test/oauth-global-signout.test.mjs",
+  "node --test worker/test/oauth-client-identity.test.mjs",
   "node --test worker/test/batch01-integration.test.mjs",
   "node --test worker/test/money-history-safety.test.mjs",
   "node --test test/cloud-gate-lifecycle.test.mjs",
   "node --test test/cloud-boundary-prerequisite-1127.test.mjs",
   "node --test worker/test/commit-boundary.test.mjs",
+  "node --test worker/test/drive-source-account.test.mjs",
   "node --test worker/test/cloud-gmail-reader.test.mjs",
   "node --test worker/test/cloud-drive-reader.test.mjs",
   "node --test worker/test/cloud-gmail-connection.test.mjs",
   "node --test worker/test/google-consent.test.mjs",
+  "node --test worker/test/simplefin-cloud-runtime.test.mjs",
   "node --test test/imessage-capture-stall.test.mjs",
   "node --test test/imessage-capture-repair.test.mjs",
   "node --test test/acceptance-review-state-1126.test.mjs test/daily-bank-budget-1126.test.mjs test/doctor-errors-field-1126.test.mjs test/source-inventory-help-address-1126.test.mjs",
   "node --test worker/test/drive-quiet-day-1126.test.mjs worker/test/refusal-reason-lead-1126.test.mjs worker/test/reliability-alerts-review-1126.test.mjs worker/test/repair-keeps-sync-1126.test.mjs worker/test/simplefin-import-dup-flag-1126.test.mjs",
+  "node --test test/windows-public-update-cutover.test.mjs",
+  "node --test test/windows-public-update-run.test.mjs",
 ];
 
 // Commands added after the legacy 8,427-byte npm script was frozen. The graph
@@ -28,30 +64,113 @@ const INTEGRATION_TEST_COMMANDS = [
 // 172-command chain and order. Add to this list when you add a test; never
 // weaken the projection itself.
 export const POST_LAUNCHER_TEST_COMMANDS = Object.freeze([
+  "node --test test/dropbox-errors-1207.test.mjs",
+  "node --test test/dropbox-team-1207.test.mjs",
+  "node --test test/dropbox-root-1207.test.mjs",
+  "node --test test/dropbox-receipt-1207.test.mjs",
+  "node --test test/dropbox-installed.test.mjs",
+  "node --test test/dropbox-scale.test.mjs",
+  "node --test test/dropbox-live.test.mjs",
+  "node --test worker/test/drive-shared-folders-1206.test.mjs",
+  "node --test worker/test/shared-1206.test.mjs",
+  "node --test worker/test/lineage-1206.test.mjs",
+  "node --test worker/test/citation-index-1206.test.mjs",
+  "node --test worker/test/newest-citation-order-1205.test.mjs",
+  "node --test test/update-daily-waits-1205.test.mjs",
+  "node --test worker/test/d1-busy-1205.test.mjs",
+  "node --test test/worker-upload-import-attributes.test.mjs",
+  "node --test worker/test/money-coverage-alias-1205.test.mjs",
+  "node --test worker/test/moneyscope-1205.test.mjs worker/test/moneyscope-income-1205.test.mjs worker/test/moneyscope-spending-1205.test.mjs",
+  "node --test worker/test/money-scale-1205.test.mjs",
+  "node --test worker/test/money-native-d1-1205.test.mjs",
+  "node --test test/calmstatus-1205.test.mjs",
+  "node --test test/client-map.test.mjs test/client-map-ingest.test.mjs",
+  "node --test test/qbd-company-queue.test.mjs test/qbd-vendor-closing.test.mjs test/qbd-daily-reader.test.mjs test/qbd-combined.test.mjs",
+  "node --test test/monthly-pack.test.mjs",
+  "node --test worker/test/monthly-report-answer.test.mjs",
+  "node --test test/installer-join.test.mjs test/installer-namespace.test.mjs",
+  "node --test worker/test/installer-passkey-join.test.mjs",
+  "node --test test/manifest-daily-transaction.test.mjs",
+  "node --test test/graded-removal-review.test.mjs",
+  "node --test test/provider-signin.test.mjs",
+  "node --test worker/test/provider-signin.test.mjs",
+  "node --test test/finished-brain.test.mjs",
+  "node --test test/lesson-checks.test.mjs",
+  "node --test test/stable-launcher.test.mjs",
+  "node --test test/owner-commands.test.mjs",
+  "node --test test/drive-feed-fairness-1130.test.mjs",
+  "node --test test/unread-inputs-1205.test.mjs",
+  "node --test test/gmail-opening-receipt.test.mjs",
+  "node --test test/gmail-new-mail-during-recovery.test.mjs",
+  "node --test worker/test/names-1205.test.mjs",
+  "node --test test/real-brain-canary.test.mjs",
+  "node --test test/update-busy-wait.test.mjs",
+  "node test/credential-isolation.test.mjs",
+  "node --test test/cloudsync-availability.test.mjs",
+  "node --test test/cloudsync-receipts.test.mjs",
+  "node --test test/cloudsync-bounded-walk.test.mjs",
+  "node --test test/helpurl-1204.test.mjs",
+  "node --test worker/test/saved-reports.test.mjs test/saved-reports-mcp.test.mjs",
+  "node --test test/pfs-template.test.mjs",
+  "node --test test/pfs-workbook.test.mjs",
+  "node --test worker/test/money-testbank-1203.test.mjs",
+  "node --test test/migration-installer-compat.test.mjs",
+  "node --test worker/test/money-query-tax-payments.test.mjs",
+  "node --test worker/test/money-query-summary.test.mjs",
+  "node --test test/helpdetail-1202.test.mjs",
+  "node --test test/helpdetail-drive-1202.test.mjs",
+  "node --test test/source-ingest-grant.test.mjs worker/test/source-ingest.test.mjs",
+  "node --test worker/test/source-ingest-client.test.mjs",
+  "node --test test/history-load.test.mjs test/history-load-crash.test.mjs test/history-load-scheduler.test.mjs test/history-retry.test.mjs test/history-load-raw.test.mjs worker/test/gmail-refresh.test.mjs",
+  "node --test worker/test/calendar-cloud-join.test.mjs",
+  "node --test test/drive-history-load.test.mjs test/drive-history-crash.test.mjs test/drive-history-raw.test.mjs worker/test/drive-refresh.test.mjs",
+  "node --test test/cloud-microsoft-connect.test.mjs worker/test/microsoft-cloud.test.mjs worker/test/outlook-refresh.test.mjs",
+  "node --test worker/test/plaid-cloud-refresh.test.mjs",
+  "node --test worker/test/plaid-cloud-workerd.test.mjs",
+  "node --test worker/test/microsoft-cloud-workerd.test.mjs",
+  "node --test test/cloud-google-connect.test.mjs worker/test/google-cloud-enroll.test.mjs worker/test/google-cloud-page.test.mjs",
   "node --test worker/test/answer-figure-lead-1203.test.mjs",
   "node --test test/update-resume-1202.test.mjs",
   "node --test test/update-completion-1202.test.mjs",
+  "node --test test/finish-forward-1205.test.mjs test/update-progress.test.mjs",
   "node --test test/acceptance-update-1202.test.mjs",
   "node --test test/owner-checklist-1202.test.mjs",
   "node --test test/windows-msix-runtime.test.mjs",
   "node --test test/windows-brain-acl-0438.test.mjs test/windows-brain-entry-0438.test.mjs",
+  "node --test worker/test/gmail-refresh.test.mjs",
+  "node --test worker/test/drive-refresh.test.mjs",
+  "node --test worker/test/refresh-runner.test.mjs worker/test/refresh-budget.test.mjs worker/test/refresh-entry.test.mjs test/refresh-ownership.test.mjs",
+  "node --test worker/test/mcp-dual-era.test.mjs",
+  "node --test worker/test/connector-data-boundary.test.mjs",
+  "node --test worker/test/connector-query-policy.test.mjs",
+  "node --test test/connector-answer-job06.test.mjs",
+  "node --test worker/test/document-written-1205.test.mjs",
+  "node --test worker/test/answer-latency-budget.test.mjs",
+  "node --test test/connfix-owner-compat-1203.test.mjs",
+  "node --test test/connfix-recovery-inventory-1203.test.mjs",
+  "node --test test/connector-money-job06.test.mjs",
+  "node --test test/connector-document-job06.test.mjs",
   "node --test test/source-latest-holds-1201.test.mjs",
   "node --test worker/test/simplefin-cadence-1201.test.mjs",
   "node --test test/calendar-refusal-ok-1201.test.mjs",
   "node --test test/daily-entry-failure-1201.test.mjs",
   "node --test test/daily-calendar-budget-1201.test.mjs",
+  "node --test test/source-progress-policy.test.mjs",
   "node --test test/imessage-catchup-1201.test.mjs",
+  "node --test test/imessage-duplicate-1202.test.mjs",
   "node --test test/folder-fresh-1201.test.mjs",
   "node --test test/drive-owner-repair-1130.test.mjs test/drive-owner-path-1130.test.mjs test/answer-selfcheck-recovery-1130.test.mjs worker/test/answer-selfcheck-recovery-1130.test.mjs",
   "node --test test/support-send.test.mjs",
   "node --test test/help-diagnostics.test.mjs",
   "node --test test/help-complete.test.mjs",
   "node --test test/help-evidence.test.mjs",
+  "node --test test/help-sealed.test.mjs",
   "node --test worker/test/help-complete-state.test.mjs",
   "node --test worker/test/help-source-dates.test.mjs",
   "node --test worker/test/help-bank-state.test.mjs",
   "node --test test/google-company-client.test.mjs",
   "node --test worker/test/answer-selfcheck.test.mjs",
+  "node --test worker/test/answer-selfcheck-scale-1205.test.mjs",
   "node --test test/answer-selfcheck-lines.test.mjs",
   "node --test worker/test/money-overview-size.test.mjs",
   "node --test test/cloudflare-device-setup.test.mjs",
@@ -108,6 +227,7 @@ export const POST_LAUNCHER_TEST_COMMANDS = Object.freeze([
   "node --test worker/test/money-confirmed-category-1115.test.mjs",
   "node --test worker/test/document-reading-bound-1115.test.mjs",
   "node --test worker/test/document-reading-route-1115.test.mjs",
+  "node --test worker/test/document-passages-1205.test.mjs",
   "node --test worker/test/think-memory-large-docs.test.mjs",
   "node --test worker/test/document-exclusive-consistency-1115-r3.test.mjs",
   "node --test test/acceptance-document-reading-1115.test.mjs",
@@ -267,6 +387,8 @@ export const POST_LAUNCHER_TEST_COMMANDS = Object.freeze([
   "node --test worker/test/ledger-admission.test.mjs",
   "node --test worker/test/ledger-review-fixes.test.mjs",
   "node --test test/offer-contract.test.mjs",
+  "node --test test/mcp-footer-1207.test.mjs",
+  "node --test worker/test/document-checked-figure-1207.test.mjs",
   "node --test test/topic-total-unconfirmed.test.mjs",
   "node --test test/net-refund-current.test.mjs",
   "node --test test/offer-edge-paths.test.mjs",
@@ -610,6 +732,7 @@ export const POST_LAUNCHER_TEST_COMMANDS = Object.freeze([
   "node --no-warnings --test test/bank-feed-replace-keys.test.mjs",
   "node --no-warnings --test worker/test/simplefin-bank-feed.test.mjs",
   "node --no-warnings --test worker/test/simplefin-balance-proof.test.mjs",
+  "node --test worker/test/bank-tie-out.test.mjs",
   "node --no-warnings --test worker/test/simplefin-business.test.mjs",
   "node --no-warnings --test worker/test/simplefin-identity-upgrade.test.mjs",
   "node --test worker/test/simplefin-plaid-parity.test.mjs",
@@ -673,22 +796,96 @@ export const POST_LAUNCHER_TEST_COMMANDS = Object.freeze([
   ...INTEGRATION_TEST_COMMANDS,
 ]);
 export const TEST_COMMANDS = Object.freeze([
+  "node --test test/dropbox-errors-1207.test.mjs",
+  "node --test test/dropbox-team-1207.test.mjs",
+  "node --test test/dropbox-root-1207.test.mjs",
+  "node --test test/dropbox-receipt-1207.test.mjs",
+  "node --test test/dropbox-installed.test.mjs",
+  "node --test test/dropbox-scale.test.mjs",
+  "node --test test/dropbox-live.test.mjs",
+  "node --test worker/test/drive-shared-folders-1206.test.mjs",
+  "node --test worker/test/shared-1206.test.mjs",
+  "node --test worker/test/d1-busy-1205.test.mjs",
+  "node --test test/update-daily-waits-1205.test.mjs",
+  "node --test worker/test/citation-index-1206.test.mjs",
+  "node --test worker/test/newest-citation-order-1205.test.mjs",
+  "node --test test/worker-upload-import-attributes.test.mjs",
+  "node --test worker/test/money-coverage-alias-1205.test.mjs",
+  "node --test worker/test/moneyscope-1205.test.mjs worker/test/moneyscope-income-1205.test.mjs worker/test/moneyscope-spending-1205.test.mjs",
+  "node --test worker/test/money-scale-1205.test.mjs",
+  "node --test worker/test/money-native-d1-1205.test.mjs",
+  "node --test test/calmstatus-1205.test.mjs",
+  "node --test test/installer-join.test.mjs test/installer-namespace.test.mjs",
+  "node --test worker/test/installer-passkey-join.test.mjs",
+  "node --test test/manifest-daily-transaction.test.mjs",
+  "node --test test/graded-removal-review.test.mjs",
+  "node --test test/lesson-checks.test.mjs",
+  "node --test test/stable-launcher.test.mjs",
+  "node --test test/owner-commands.test.mjs",
+  "node --test test/unread-inputs-1205.test.mjs",
+  "node --test test/gmail-opening-receipt.test.mjs",
+  "node --test test/gmail-new-mail-during-recovery.test.mjs",
+  "node --test test/drive-feed-fairness-1130.test.mjs",
+  "node --test worker/test/names-1205.test.mjs",
+  "node --test test/real-brain-canary.test.mjs",
+  "node test/credential-isolation.test.mjs",
+  "node --test test/cloudsync-availability.test.mjs",
+  "node --test test/cloudsync-receipts.test.mjs",
+  "node --test test/cloudsync-bounded-walk.test.mjs",
+  "node --test test/helpurl-1204.test.mjs",
+  "node --test worker/test/saved-reports.test.mjs test/saved-reports-mcp.test.mjs",
+  "node --test test/pfs-template.test.mjs",
+  "node --test test/pfs-workbook.test.mjs",
+  "node --test worker/test/money-testbank-1203.test.mjs",
+  "node --test test/migration-installer-compat.test.mjs",
+  "node --test worker/test/money-query-tax-payments.test.mjs",
+  "node --test worker/test/money-query-summary.test.mjs",
+  "node --test test/helpdetail-1202.test.mjs",
+  "node --test test/helpdetail-drive-1202.test.mjs",
+  "node --test test/source-ingest-grant.test.mjs worker/test/source-ingest.test.mjs",
+  "node --test worker/test/source-ingest-client.test.mjs",
+  "node --test test/history-load.test.mjs test/history-load-crash.test.mjs test/history-load-scheduler.test.mjs test/history-retry.test.mjs test/history-load-raw.test.mjs worker/test/gmail-refresh.test.mjs",
+  "node --test worker/test/calendar-cloud-join.test.mjs",
+  "node --test test/drive-history-load.test.mjs test/drive-history-crash.test.mjs test/drive-history-raw.test.mjs worker/test/drive-refresh.test.mjs",
+  "node --test test/cloud-microsoft-connect.test.mjs worker/test/microsoft-cloud.test.mjs worker/test/outlook-refresh.test.mjs",
+  "node --test worker/test/plaid-cloud-refresh.test.mjs",
+  "node --test worker/test/plaid-cloud-workerd.test.mjs",
+  "node --test worker/test/microsoft-cloud-workerd.test.mjs",
+  "node --test test/cloud-google-connect.test.mjs worker/test/google-cloud-enroll.test.mjs worker/test/google-cloud-page.test.mjs",
   "node --test worker/test/answer-figure-lead-1203.test.mjs",
   "node --test test/windows-msix-runtime.test.mjs",
   "node --test test/update-resume-1202.test.mjs",
   "node --test test/update-completion-1202.test.mjs",
+  "node --test test/finished-brain.test.mjs",
+  "node --test test/finish-forward-1205.test.mjs test/update-progress.test.mjs",
   "node --test test/acceptance-update-1202.test.mjs",
   "node --test test/owner-checklist-1202.test.mjs",
   "node --test test/windows-brain-acl-0438.test.mjs test/windows-brain-entry-0438.test.mjs",
+  "node --test worker/test/gmail-refresh.test.mjs",
+  "node --test worker/test/drive-refresh.test.mjs",
+  "node --test worker/test/refresh-runner.test.mjs worker/test/refresh-budget.test.mjs worker/test/refresh-entry.test.mjs test/refresh-ownership.test.mjs",
+  "node --test worker/test/mcp-dual-era.test.mjs",
+  "node --test worker/test/connector-data-boundary.test.mjs",
+  "node --test worker/test/connector-query-policy.test.mjs",
+  "node --test test/connector-answer-job06.test.mjs",
+  "node --test worker/test/document-written-1205.test.mjs",
+  "node --test worker/test/answer-latency-budget.test.mjs",
+  "node --test test/connfix-owner-compat-1203.test.mjs",
+  "node --test test/connfix-recovery-inventory-1203.test.mjs",
+  "node --test test/connector-money-job06.test.mjs",
+  "node --test test/connector-document-job06.test.mjs",
   "node --test test/source-latest-holds-1201.test.mjs",
   "node --test worker/test/simplefin-cadence-1201.test.mjs",
   "node --test test/calendar-refusal-ok-1201.test.mjs",
   "node --test test/daily-entry-failure-1201.test.mjs",
   "node --test test/daily-calendar-budget-1201.test.mjs",
+  "node --test test/source-progress-policy.test.mjs",
   "node --test test/imessage-catchup-1201.test.mjs",
+  "node --test test/imessage-duplicate-1202.test.mjs",
   "node --test test/folder-fresh-1201.test.mjs",
   "node --test test/drive-owner-repair-1130.test.mjs test/drive-owner-path-1130.test.mjs test/answer-selfcheck-recovery-1130.test.mjs worker/test/answer-selfcheck-recovery-1130.test.mjs",
   "node --test worker/test/answer-selfcheck.test.mjs",
+  "node --test worker/test/answer-selfcheck-scale-1205.test.mjs",
   "node --test test/answer-selfcheck-lines.test.mjs",
   "node --test worker/test/money-overview-size.test.mjs",
   "node --test test/windows-current-launchers.test.mjs",
@@ -770,6 +967,8 @@ export const TEST_COMMANDS = Object.freeze([
   "node --test test/oauth-lock-recovery.test.mjs",
   "node test/test-chain-complete.test.mjs",
   "node test/test-chain-runner.test.mjs",
+  "node --test test/client-map.test.mjs test/client-map-ingest.test.mjs",
+  "node --test test/qbd-company-queue.test.mjs test/qbd-vendor-closing.test.mjs test/qbd-daily-reader.test.mjs test/qbd-combined.test.mjs",
   "node --test worker/test/books-match-graph.test.mjs",
   "node --test worker/test/books-match.test.mjs",
   "node --test test/financial-contract.test.mjs",
@@ -998,6 +1197,7 @@ export const TEST_COMMANDS = Object.freeze([
   "node --test test/help-complete.test.mjs",
   "node --test test/help-evidence.test.mjs",
   "node --test worker/test/help-complete-state.test.mjs",
+  "node --test test/help-sealed.test.mjs",
   "node --test worker/test/help-source-dates.test.mjs",
   "node --test worker/test/help-bank-state.test.mjs",
   "node test/support-recovery.test.mjs",
@@ -1043,6 +1243,8 @@ export const TEST_COMMANDS = Object.freeze([
   "node test/doc-date.test.mjs",
   "node test/quality.test.mjs",
   "node test/ingest-run.test.mjs",
+  "node --test test/monthly-pack.test.mjs",
+  "node --test worker/test/monthly-report-answer.test.mjs",
   "node --test test/local-ingest-isolation.test.mjs",
   "node --test test/remote-ingest-isolation.test.mjs",
   "node --no-warnings test/ingest-prefetch.test.mjs",
@@ -1077,6 +1279,7 @@ export const TEST_COMMANDS = Object.freeze([
   "node --test worker/test/money-confirmed-category-1115.test.mjs",
   "node --test worker/test/document-reading-bound-1115.test.mjs",
   "node --test worker/test/document-reading-route-1115.test.mjs",
+  "node --test worker/test/document-passages-1205.test.mjs",
   "node --test worker/test/think-memory-large-docs.test.mjs",
   "node --test worker/test/document-exclusive-consistency-1115-r3.test.mjs",
   "node --test test/acceptance-document-reading-1115.test.mjs",
@@ -1245,6 +1448,8 @@ export const TEST_COMMANDS = Object.freeze([
   "node --test worker/test/ledger-admission.test.mjs",
   "node --test worker/test/ledger-review-fixes.test.mjs",
   "node --test test/offer-contract.test.mjs",
+  "node --test test/mcp-footer-1207.test.mjs",
+  "node --test worker/test/document-checked-figure-1207.test.mjs",
   "node --test test/topic-total-unconfirmed.test.mjs",
   "node --test test/net-refund-current.test.mjs",
   "node --test test/offer-edge-paths.test.mjs",
@@ -1349,6 +1554,8 @@ export const TEST_COMMANDS = Object.freeze([
   "node --no-warnings test/provider-connectors.test.mjs",
   "node --no-warnings test/provider-oauth.test.mjs",
   "node --no-warnings test/provider-runtime.test.mjs",
+  "node --test test/provider-signin.test.mjs",
+  "node --test worker/test/provider-signin.test.mjs",
   "node --no-warnings test/provider-scheduler.test.mjs",
   "node --no-warnings test/provider-sync-safety.test.mjs",
   "node --no-warnings test/recovery-artifact-crypto.test.mjs",
@@ -1439,6 +1646,7 @@ export const TEST_COMMANDS = Object.freeze([
   "node --no-warnings --test test/bank-feed-replace-keys.test.mjs",
   "node --no-warnings --test worker/test/simplefin-bank-feed.test.mjs",
   "node --no-warnings --test worker/test/simplefin-balance-proof.test.mjs",
+  "node --test worker/test/bank-tie-out.test.mjs",
   "node --no-warnings --test worker/test/simplefin-business.test.mjs",
   "node --no-warnings --test worker/test/simplefin-identity-upgrade.test.mjs",
   "node --test worker/test/simplefin-plaid-parity.test.mjs",
@@ -1479,6 +1687,8 @@ export const TEST_COMMANDS = Object.freeze([
   "node --test test/fix-update-0419-ledger.test.mjs",
   "node --test test/fix-0419-partner-r1.test.mjs",
   ...INTEGRATION_TEST_COMMANDS,
+  "node --test test/update-busy-wait.test.mjs",
+  "node --test worker/test/lineage-1206.test.mjs",
 ]);
 
 export function parseTestCommand(command) {
@@ -1536,14 +1746,14 @@ function invocationFor(parsed, { nodeExecutable, npmExecPath }) {
     throw new TypeError("the Node executable must be an absolute path");
   }
   if (parsed.kind === "node") {
-    return { executable: nodeExecutable, args: [...parsed.args] };
+    return { executable: nodeExecutable, args: ["--require", CREDENTIAL_GUARD_PATH, ...parsed.args] };
   }
   if (typeof npmExecPath !== "string" || !isAbsolute(npmExecPath)) {
     throw new TypeError("npm_execpath is required for the npm test:eval command; start this runner with npm test");
   }
   return {
     executable: nodeExecutable,
-    args: [npmExecPath, ...parsed.args],
+    args: ["--require", CREDENTIAL_GUARD_PATH, npmExecPath, ...parsed.args],
   };
 }
 
@@ -1577,38 +1787,53 @@ export function runTestCommands({
   spawnSyncImpl = spawnSync,
   stdio = "inherit",
   logger = console,
+  quarantine = [],
+  retryOnce = false,
 } = {}) {
   if (!Array.isArray(commands) || commands.length === 0) {
     throw new TypeError("the test command graph must be a nonempty array");
   }
 
-  const failures = [];
-  let attempted = 0;
+  validateQuarantine(quarantine, commands);
+  const results = [];
   for (const [index, command] of commands.entries()) {
     const parsed = parseTestCommand(command);
     const invocation = invocationFor(parsed, { nodeExecutable, npmExecPath });
-    const child = spawnSyncImpl(invocation.executable, invocation.args, {
-      cwd,
-      env,
-      stdio,
-      shell: false,
-      windowsHide: true,
-    });
-    attempted += 1;
-    const failure = failedExecution(command, index, child);
-    if (!failure) continue;
+    const attempts = [];
+    let failure;
+    do {
+      const child = spawnSyncImpl(invocation.executable, invocation.args, {
+        cwd, env, stdio: "pipe", encoding: "utf8", maxBuffer: 64 * 1024 * 1024,
+        shell: false, windowsHide: true,
+      });
+      if (stdio === "inherit") {
+        if (child.stdout) process.stdout.write(child.stdout);
+        if (child.stderr) process.stderr.write(child.stderr);
+      }
+      failure = failedExecution(command, index, child);
+      if (/TEST_CREDENTIAL_HELPER_ATTEMPT/.test(`${child.stdout ?? ''}${child.stderr ?? ''}`)) {
+        failure = { command, index, code: 1, signal: null, reason: "credential" };
+      }
+      const attempt = { code: failure?.code ?? 0, signal: failure?.signal ?? null,
+        spawnError: failure?.reason === "spawn", outputSha256: outputDigest(child.stdout, child.stderr),
+        credentialAttempt: /TEST_CREDENTIAL_HELPER_ATTEMPT/.test(`${child.stdout ?? ''}${child.stderr ?? ''}`) };
+      attempts.push(attempt);
+      if (!retryOnce || attempts.length === 2 || !mayRetry(attempt)) break;
+      logger.error(`test retry 1/1: ${command} (first exit ${attempt.code}, output ${attempt.outputSha256})`);
+    } while (true);
+    const classified = classifyCommand(command, attempts, quarantine);
+    results.push({ command, index, code: failure?.code ?? 0, signal: failure?.signal ?? null,
+      reason: failure?.reason ?? null, ...classified, attempts });
+    if (classified.outcome !== "fail") continue;
 
-    failures.push(failure);
+    // A caught credential-helper tripwire cannot be retried or hidden by a
+    // later passing command. Stop the chain even in continuation mode.
+    if (attempts.some(attempt => attempt.credentialAttempt)) break;
     logger.error(`test ${index + 1}/${commands.length} failed (${failureLabel(failure)}): ${command}`);
     if (!continueOnFailure) break;
   }
 
-  return Object.freeze({
-    ok: failures.length === 0,
-    attempted,
-    total: commands.length,
-    failures: Object.freeze(failures),
-  });
+  return Object.freeze({ ...gateSummary(results, commands.length), results });
 }
 
 export function exitDisposition(result, { continueOnFailure = false } = {}) {
@@ -1636,14 +1861,26 @@ export function isolatedTestEnvironment(env = process.env) {
 function runFromCli() {
   try {
     const options = parseRunnerOptions(process.argv.slice(2));
-    const result = runTestCommands({
+    const receiptDir = resolve(ROOT, ".lane-scratch");
+    mkdirSync(receiptDir, { recursive: true, mode: 0o700 });
+    const home = mkdtempSync(resolve(receiptDir, "chain-home-"));
+    const before = checkoutIdentity(ROOT);
+    const childEnvironment = gateEnvironment(home);
+    const result = { ...runTestCommands({
       ...options,
-      env: isolatedTestEnvironment(),
-    });
-    if (result.ok) {
+      env: childEnvironment,
+      quarantine: loadQuarantine(ROOT, TEST_COMMANDS),
+      retryOnce: true,
+    }), ...checkoutIdentity(ROOT), home, temporaryDirectory: childEnvironment.TMPDIR };
+    result.clean = before.clean && result.clean && before.head === result.head;
+    result.releaseReady = result.releaseReady && result.clean;
+    writeFileSync(resolve(receiptDir, "test-chain-receipt.json"), `${JSON.stringify(result, null, 2)}\n`, { mode: 0o600 });
+    console.log(`test gate: ${result.ok ? "PASS" : "FAIL"}; passed ${result.passed}, quarantined ${result.quarantined.length}, failed ${result.failed}, attempted ${result.attempted}/${result.total}, retried passes ${result.flakes.length}; promotion ${result.releaseReady ? "requires owner proof" : "NOT READY"}`);
+    if (result.ok && !result.quarantined.length) {
       console.log(`test chain complete: ${result.attempted}/${result.total} commands passed`);
       return;
     }
+    if (result.ok) return;
 
     console.error(`test chain failed: ${result.failures.length} of ${result.attempted} attempted commands failed`);
     for (const failure of result.failures) {

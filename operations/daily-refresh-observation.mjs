@@ -1,5 +1,6 @@
 /** Bounded local run evidence. Never retain source output or raw exceptions. */
 import { closeSync, constants, fchmodSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readSync, renameSync, writeSync, chmodSync, unlinkSync } from "node:fs";
+import { validSourceProgress } from "./source-progress-policy.mjs";
 import { homedir } from "node:os";
 import { createHash, randomUUID } from "node:crypto";
 import { join, resolve } from "node:path";
@@ -7,6 +8,7 @@ import { restrictWindowsDirectoryToCurrentUser, restrictWindowsFileToCurrentUser
 import { replaceFileWithRetrySync } from "./rename-retry.mjs";
 import { removalReviewFacts, removalOwnerSentence } from "./load-removal-review.mjs";
 import { WINDOWS_DAILY_TOOLS_MISSING, WINDOWS_DAILY_TOOLS_MISSING_EXIT } from "./windows-runtime-context.mjs";
+import { HELP_VERSION } from "../help-intake-contract.mjs";
 
 export const DAILY_LOG_MAX_BYTES = 64 * 1024;
 const PRIVATE_DIRECTORY = Symbol("private daily log directory");
@@ -29,7 +31,9 @@ export function dailySourceAttention({ source, issue_code, attention, cause }) {
     return "Checking access to approved Google Drive folders timed out. Check folder access and try again.";
   }
   const message = {
+    AUTH_DENIED: "needs you to reconnect your account, then run the refresh again.",
     AUTH_EXPIRED: "needs you to reconnect your account, then run the refresh again.",
+    AUTH_REQUIRED: "needs you to reconnect your account, then run the refresh again.",
     REMOTE_PERMISSION_DENIED: "could not get permission. Check the account access and try again.",
     REMOTE_UNAVAILABLE: "could not reach the service. Try again later.",
     GMAIL_CONTINUATION: "continues on the next scheduled update.",
@@ -42,6 +46,11 @@ export function dailySourceAttention({ source, issue_code, attention, cause }) {
     SAFETY_REVIEW_REQUIRED: "is waiting for an owner review.",
   }[issue_code] || "could not finish updating. Try this source again.";
   return `${source}: ${message}`;
+}
+
+export function dailyOwnerAttention(issues) {
+  return issues.filter(issue => !["DAILY_SOURCE_PARTIAL", "GMAIL_CONTINUATION", "DAILY_SOURCE_DEFERRED"].includes(issue.issue_code))
+    .map(dailySourceAttention);
 }
 
 function reviewFields(record) {
@@ -173,6 +182,22 @@ export function dailyCatchupAttemptStore(identity, options = {}, preparedDirecto
       validTime(record.slot) && validTime(record.attempted_at) && record.slot <= record.attempted_at &&
       ["started", "incomplete", "complete"].includes(record.outcome);
   });
+}
+
+/** Progress metadata shares the private, atomic daily-state boundary. */
+export function dailySourceProgressStore(identity, options = {}, preparedDirectory = () => undefined) {
+  return dailyStateStore(identity, options, preparedDirectory, "progress.json", 64 * 1024, record =>
+    record?.schema_version === 1 && record.identity === identity.id && Object.keys(record).length === 3 &&
+    record.sources && typeof record.sources === "object" && !Array.isArray(record.sources) &&
+    Object.keys(record.sources).length <= 128 && Object.entries(record.sources).every(([key, value]) =>
+      /^sha256:[a-f0-9]{64}$/u.test(key) && validSourceProgress(value)));
+}
+
+export function dailyHelpProbeStore(identity, options = {}, preparedDirectory = () => undefined) {
+  return dailyStateStore(identity, options, preparedDirectory, "help-intake.json", 512, record =>
+    record?.identity === identity.id && Object.keys(record).length === 5 && validTime(record.at) &&
+    /^\d{4}-\d{2}-\d{2}$/u.test(record.day) && typeof record.version === "string" && HELP_VERSION.test(record.version) &&
+    ["pending", "confirmed", "rejected", "unconfirmed"].includes(record.status));
 }
 
 /** Ordering hints only. Neither a turn nor a local timestamp proves freshness. */
@@ -470,7 +495,7 @@ export function dailyObservationStatus(plan, schedule, runtime, runnerUsable, op
     next_run: !schedule.enabled ? "not scheduled" : next || (schedule.plan_matches_registered_definition
       ? `${plan.cron} ${plan.timezone} (planned)` : "unknown (schedule needs repair)"),
     last_error_line: error, registered_runner_usable: runnerUsable,
-    ...(sourceIssues.length ? { schedule_attention: scheduleAttention, source_issues: sourceIssues } : {}),
+    ...(sourceIssues.length ? { schedule_attention: scheduleAttention, owner_attention: dailyOwnerAttention(latestIssues), source_issues: sourceIssues } : {}),
   };
 }
 
@@ -478,15 +503,15 @@ export function renderDailyObservation(schedule, log) {
   const driveReview = schedule.last_result === "waiting_for_owner" && schedule.reason_code === "drive_owner_review";
   log(`Last daily run: ${schedule.last_run_at || "unknown or never"}`);
   const result = driveReview ? "needs your review" : schedule.last_result === "partial"
-    ? "partial (some sources or items need attention)" : schedule.last_result || "unknown";
+    ? "some updates finished; see each source below" : schedule.last_result || "unknown";
   log(`Last daily result: ${result}`);
   if (Object.hasOwn(DAILY_CATCHUP_REASONS, schedule.reason_code)) log(DAILY_CATCHUP_REASONS[schedule.reason_code]);
   log(`Next daily run: ${schedule.next_run || "not scheduled"}`);
   if (!driveReview) log(`Last daily error: ${schedule.last_error_line || "none recorded"}`);
-  for (const attention of schedule.schedule_attention || []) log(`Daily attention: ${attention}`);
+  for (const attention of schedule.owner_attention || schedule.schedule_attention || []) log(`Daily attention: ${attention}`);
   for (const issue of schedule.source_issues || []) {
-    log(`Daily source issue: ${issue.source} | ${issue.issue_code} | ${issue.detail}`);
-    for (const review of issue.removal_reviews || []) log(removalOwnerSentence(review));
+    // The exact issue code and detail remain in the private diagnostic record.
+    if (issue.removal_reviews?.length) log("Needs you: Review the proposed removals with your installer.");
   }
   if (schedule.log_path) log(`Daily log: ${schedule.log_path}`);
 }

@@ -271,7 +271,10 @@ test('C3 duplicate account nicknames cannot widen a transfer endpoint', async t 
   f.raw("UPDATE fin_accounts SET label='Reserve' WHERE account_slug='supply-main'");
   const r = await ask(f,q,raw(intent('transfers')));
   assert.equal(r.extraction,1); assert.ok(r.sql.length > 0,'nonempty inventory examined');
-  assert.equal(r.body.ledger.kind,'scope_refused'); assert.equal(r.body.ledger.total_minor,undefined);
+  assert.equal(r.body.answer_contract.kind,'identity_clarification');
+  assert.equal(r.body.identity_resolution.state,'ambiguous');
+  assert.equal(r.body.identity_resolution.examined_count,2);
+  assert.equal(r.body.ledger,undefined);
   assert.equal(r.sql.some(sql=>sql.includes('CROSS JOIN fin_transactions')),false);
 });
 

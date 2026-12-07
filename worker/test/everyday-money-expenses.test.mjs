@@ -56,7 +56,7 @@ function productFixture(t, { accounts = ACCOUNTS, transactions = TRANSACTIONS } 
     VALUES ('owner-unit','Owner unit','business','owned','owner_stated','confirmed',?)`, NOW);
   raw(`INSERT INTO bank_feed_items
     (item_ref,institution_label,access_ciphertext,access_iv,environment,connected_at,last_synced_at)
-    VALUES ('fixture-feed','Institution unit',?,?,'sandbox',?,?)`, "A".repeat(24), "B".repeat(12), NOW, LAST_SYNCED_AT);
+    VALUES ('fixture-feed','Institution unit',?,?,'production',?,?)`, "A".repeat(24), "B".repeat(12), NOW, LAST_SYNCED_AT);
   for (const account of accounts) {
     raw(`INSERT INTO fin_accounts
       (account_slug,entity_slug,institution,label,account_kind,balance_role,mask,feed_mode,provenance,source_feed,basis_state,recorded_at)

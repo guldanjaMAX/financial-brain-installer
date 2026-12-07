@@ -6,7 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { buildDailyRefreshDefinition, createNativeDailyRefreshAdapter, installDailyRefreshSchedule, observedWindowsContract } from "../operations/daily-refresh-scheduler.mjs";
 import { latestDailySlot } from "../operations/daily-catchup.mjs";
-import { dailyRefreshIdentity } from "../operations/daily-refresh-plan.mjs";
+import { dailyManifestContentHash, dailyRefreshIdentity } from "../operations/daily-refresh-plan.mjs";
 import { runDailyRefreshCli } from "../operations/daily-refresh-run.mjs";
 import { dailyCatchupAttemptStore, dailyObservationStatus, readDailyObservation, renderDailyObservation } from "../operations/daily-refresh-observation.mjs";
 import { refreshDailyBankFeed } from "../operations/bank-feed-daily.mjs";
@@ -84,7 +84,7 @@ function fixture(t) {
   const source = { key: "drive", run_key: "drive", source_names: ["first", "second"],
     class: "machine-pull", owner: "daily-task", status: "ready" };
   const plan = { identity, manifest_path: path, manifest_path_hash: "sha256:" + "a".repeat(64),
-    manifest_content_hash: "sha256:" + "b".repeat(64), source_plan_hash: "sha256:" + "c".repeat(64),
+    manifest_content_hash: dailyManifestContentHash(manifest), source_plan_hash: "sha256:" + "c".repeat(64),
     cron: "0 9 * * *", timezone: "America/Phoenix", max_runtime_minutes: 45,
     enabled: true, ready: true, sources: [source, { key: "bank_feed", enabled: true, class: "server-managed" }] };
   const platform = "win32";
@@ -257,7 +257,7 @@ test("a covered scheduled Drive slot still reports the calendar held for review"
     { source: "calendar", status: "held", reason_code: "source_held", reason },
   ]);
   assert.deepEqual(f.receipts, [result.sources[0], result]);
-  assert.ok(output.includes(`calendar | held | never | ${reason}`));
+  assert.ok(output.includes(`Needs you: calendar: ${reason}`));
 });
 
 test("a verified replacement with a new approved leg still reaches the loader", async t => {

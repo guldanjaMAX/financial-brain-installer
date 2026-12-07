@@ -3,8 +3,79 @@ import test from 'node:test';
 import { fixture } from './helpers/clean-money-fixture.mjs';
 import { answerSelfcheck } from '../src/lib/answer-selfcheck.js';
 import { queryMoney } from '../src/lib/money-query.js';
+import { readAnswerSelfcheck } from '../../operations/answer-selfcheck.mjs';
 
 const now = () => Date.parse('2026-11-30T12:00:00Z');
+
+for (const indexed of [false, true]) test(indexed
+  ? 'update recovers real oracle and citation reads through the migrated index after database failure'
+  : 'update recovers real oracle and citation reads after their first shared database failure', async t => {
+  const f = ledger(t), prepare = f.env.DB.prepare.bind(f.env.DB);
+  if (!indexed) f.db.exec("DROP INDEX IF EXISTS idx_documents_answer_selfcheck_newest");
+  f.run("INSERT INTO install_state(id,client_slug,product_version,installed_at) VALUES (1,'fixture','0.0.0','2026-01-01')");
+  f.run("INSERT INTO documents(doc_uid,source,source_id,title,ingested_at,content_hash) VALUES('drive:synthetic','drive','synthetic','Synthetic document',1,'synthetic')");
+  let oracleReads = 0, citationReads = 0;
+  f.env.DB.prepare = sql => {
+    const citationStatement = sql.startsWith('SELECT doc_uid,source,title FROM documents') &&
+      (indexed ? sql.includes(' INDEXED BY ') : !sql.includes(' INDEXED BY '));
+    if (sql.startsWith('WITH posted AS MATERIALIZED') && ++oracleReads === 1 ||
+        citationStatement && ++citationReads === 1) throw Object.assign(new Error('synthetic database busy'), { code: 7429 });
+    return prepare(sql);
+  };
+  const receipts = [], sleeps = [];
+  const result = await readAnswerSelfcheck({ perQuestion: true, retryTransient: true,
+    baseUrl: () => 'https://brain.invalid', resolveKey: () => 'synthetic', sleep: async ms => { sleeps.push(ms); },
+    request: async (_url, init) => {
+      const body = JSON.parse(init.body);
+      const receipt = await answerSelfcheck(f.env, { question: body.question,
+        now: body.checked_at ? () => Date.parse(body.checked_at) : now, retrieve: async () => true });
+      receipts.push(receipt);
+      return Response.json(receipt);
+    } });
+  assert.equal(receipts[0].money[0].reason, 'oracle_unavailable');
+  assert.equal(receipts[0].document, false);
+  assert.equal(receipts[0].document_retryable, true);
+  assert.equal(receipts[1].money[0].pass, true);
+  assert.equal(receipts[1].document, true);
+  assert.equal(receipts.length, 11);
+  assert.ok(oracleReads > 1 && citationReads === 2, 'both real decision points were re-read');
+  assert.deepEqual(sleeps, [10000]);
+  assert.equal(result.passed, true);
+  assert.doesNotMatch(result.lines.join(' '), /confidence|High|%|synthetic/);
+});
+
+test('a real first-call oracle timeout recovers on the next read without changing money SQL', async t => {
+  const f = ledger(t), prepare = f.env.DB.prepare.bind(f.env.DB);
+  f.run("INSERT INTO install_state(id,client_slug,product_version,installed_at) VALUES (1,'fixture','0.0.0','2026-01-01')");
+  f.run("INSERT INTO documents(doc_uid,source,source_id,title,ingested_at,content_hash) VALUES('drive:synthetic','drive','synthetic','Synthetic document',1,'synthetic')");
+  let oracleReads = 0, pending;
+  f.env.DB.prepare = sql => {
+    const statement = prepare(sql);
+    if (sql.startsWith('WITH posted AS MATERIALIZED') && ++oracleReads === 1) {
+      const delayed = value => ({ ...value, bind: (...values) => delayed(value.bind(...values)),
+        all: () => pending = new Promise(resolve => setTimeout(resolve, 10050)).then(() => value.all()) });
+      return delayed(statement);
+    }
+    return statement;
+  };
+  const receipts = [];
+  const result = await readAnswerSelfcheck({ perQuestion: true, retryTransient: true,
+    baseUrl: () => 'https://brain.invalid', resolveKey: () => 'synthetic', sleep: async () => {},
+    request: async (_url, init) => {
+      const body = JSON.parse(init.body);
+      const receipt = await answerSelfcheck(f.env, { question: body.question,
+        now: body.checked_at ? () => Date.parse(body.checked_at) : now, retrieve: async () => true });
+      receipts.push(receipt);
+      return Response.json(receipt);
+    } });
+  await pending;
+  assert.ok(pending instanceof Promise, 'latency reached the bound oracle statement');
+  assert.ok(oracleReads > 1, 'the database actually reached the timeout and the next read');
+  assert.equal(receipts[0].money[0].reason, 'query_timeout');
+  assert.equal(receipts[1].money[0].pass, true);
+  assert.equal(receipts.length, 11);
+  assert.equal(result.passed, true);
+});
 function ledger(t) {
   const f = fixture(t);
   f.account('checking');

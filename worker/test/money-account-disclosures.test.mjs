@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { overviewFixture } from './helpers/money-overview-fixture.mjs';
+import { compareFixtureBankBalances } from './helpers/bank-balance-comparison-fixture.mjs';
 import { overviewMoney } from '../src/lib/money-overview.js';
 import { queryMoney } from '../src/lib/money-query.js';
 
@@ -17,7 +18,7 @@ const providerConflict = /provider conflict.*dollar impact are unknown/i;
 const datedGap = /No bank data after 2025-12-02 for the account ending 1234/;
 const unknownFreshness = /bank freshness is unknown for the account ending 1234/i;
 
-test('legacy public account evidence preserves the released High confidence', async t => {
+test('legacy public account evidence preserves High transaction coverage with an explicit unverified bank comparison', async t => {
   const f = overviewFixture(t);
   seedAccount(f, 'checking', 'plaid', 'public');
   f.run("UPDATE fin_accounts SET source_feed=NULL WHERE account_slug='checking'");
@@ -29,16 +30,26 @@ test('legacy public account evidence preserves the released High confidence', as
   const receipt = '2026-11-13T14:00:00Z';
   f.run('UPDATE bank_feed_items SET last_synced_at=?', receipt);
   const clock = { now: () => Date.parse('2026-11-13T15:00:00Z') };
-  const query = await queryMoney(f.env, {
+  const args = {
     sql: "SELECT SUM(expense_minor) AS figure FROM txn WHERE posted_on BETWEEN '2026-10-01' AND '2026-10-31'",
     period_from: '2026-10-01', period_to: '2026-10-31', time_zone: 'America/Phoenix',
-  }, clock);
+  };
+  const query = await queryMoney(f.env, args, clock);
   assert.equal(query.rows[0].figure, 200000);
-  assert.equal(query.confidence.level, 'High', query.confidence_text);
-  assert.equal(query.confidence.percent, 95);
+  assert.equal(query.confidence.level, 'Low', query.confidence_text);
+  assert.equal(query.confidence.percent, 69);
+  assert.equal(query.confidence.evidence_percent, 95, 'legacy transaction coverage remains valid');
+  assert.ok(query.confidence.reasons.includes('Bank balance comparisons remain unverified; see coverage.'));
+  assert.match(query.bank_tie_out.coverage_text, /This provider account is missing from the Brain ledger/);
   const overview = await overviewMoney(f.env, clock);
   assert.equal(overview.accounts[0].connected, true);
   assert.equal(overview.accounts[0].last_sync, receipt);
+  f.run("UPDATE fin_accounts SET source_feed='bank-feed:checking' WHERE account_slug='checking'");
+  await compareFixtureBankBalances(f.db, f.env, clock.now(), [{ itemRef: 'checking' }]);
+  const verified = await queryMoney(f.env, args, clock);
+  assert.equal(verified.rows[0].figure, 200000);
+  assert.equal(verified.confidence.level, 'High', verified.confidence_text);
+  assert.equal(verified.confidence.percent, 95);
 });
 
 test('a saved wrong Item blocks a foreign public account reference', async t => {
@@ -263,17 +274,27 @@ test('generated posting filters retain released bank warnings', async t => {
       assert.equal(matching.some(reason => datedGap.test(reason)), posted === day);
       f.run("UPDATE fin_accounts SET currency='USD'");
       for (const state of ['assigned', 'unassigned']) {
-        if (state === 'unassigned') {
+        const assigned = state === 'assigned';
+        if (!assigned) {
           assert.equal(f.run(`DELETE FROM ${assignmentTable[provider]} WHERE item_ref='checking'`).changes, 1);
         }
         const reasons = await read();
+        const coverage = await queryMoney(f.env, {
+          sql: "SELECT last_sync FROM coverage WHERE account_slug='checking'",
+        }, clock);
+        assert.deepEqual(coverage.rows.map(row => row.last_sync), [assigned ? '2025-12-02T22:00:00Z' : null]);
+        const missingSync = 'An exact completed feed sync time is unavailable; assignment observations are not sync receipts.';
         // The account-specific warning carries the same gap as the release's
         // generic warning when this fixture has exactly one connected bank.
-        const released = baseline.rows[index][state].map(number => baseline.warnings[number]
-          .replace('No bank data after 2025-12-02 for a connected bank.', 'No bank data after 2025-12-02 for the account ending 1234.'));
+        const released = baseline.rows[index][state]
+          .map(number => baseline.warnings[number].replace(
+            'No bank data after 2025-12-02 for a connected bank.',
+            'No bank data after 2025-12-02 for the account ending 1234.'))
+          .filter(warning => !assigned || warning !== missingSync);
         assert.deepEqual(released.filter(warning => !reasons.includes(warning)), [], 'dropped released warnings');
+        assert.equal(reasons.includes(missingSync), !assigned);
         assert.equal(reasons.some(reason => datedGap.test(reason)), posted === day, 'dated gap follows the requested period');
-        assert.equal(reasons.some(reason => unknownFreshness.test(reason)), state === 'unassigned');
+        assert.equal(reasons.some(reason => unknownFreshness.test(reason)), !assigned);
       }
     });
   }
@@ -321,6 +342,8 @@ function* disclosureCases() {
 
 function warningRetained(warning, reasons, row, accounts) {
   if (reasons.includes(warning)) return true;
+  const certificate = /^(USD \$[\d,.]+ for .+) contributing to the figure (has no complete party type certificate: .+)\. The provisional figure is retained\.$/u.exec(warning);
+  if (certificate) return reasons.includes(`${certificate[1]} ${certificate[2]}. The figure remains provisional.`);
   // A balance-only SimpleFIN label no longer proves the first covered day.
   // A wider unknown-history warning retains every old missing day and impact.
   const history=/^Account ending (\d{4})(?:: bank history only starts \d{4}-\d{2}-\d{2}; it)? has (\d+) days without confirmed complete coverage: (\d{4}-\d{2}-\d{2}) through (\d{4}-\d{2}-\d{2}); missing dollar impact is unknown\.$/;

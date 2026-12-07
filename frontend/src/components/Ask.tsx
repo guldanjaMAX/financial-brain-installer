@@ -13,6 +13,7 @@ import { scopedAnswerLabel } from "../lib/owner";
 import { scopedRetrievalConfirmed } from "../lib/security";
 import { sourceLabel } from "../lib/words";
 import { legacyDocumentResponse } from "../../../worker/src/lib/document-answer-reading.js";
+import { MONTHLY_REPORT_ANSWER, MONTHLY_REPORT_CITATION_PATH, MONTHLY_REPORT_REFERENCE } from "../../../worker/src/lib/monthly-report-contract.js";
 
 export const SCOPED_SEARCH_UNAVAILABLE =
   "Search is temporarily unavailable. This does not mean the shared documents have no matches. Nothing was changed. Try again, and if it keeps happening, ask the owner who shared this access to contact their Financial Brain installer.";
@@ -96,9 +97,13 @@ export function CitationSources({ citations }: { citations: Citation[] }) {
       <ul className="mt-2 space-y-1.5">
         {citations.map((citation) => {
           const meta = citationMeta(citation);
+          const reportPath = citation.href && citation.ref && MONTHLY_REPORT_REFERENCE.test(citation.ref)
+            && citation.href.endsWith(`${MONTHLY_REPORT_CITATION_PATH}${citation.ref}`)
+            ? `${MONTHLY_REPORT_CITATION_PATH}${citation.ref}` : null;
           return (
             <li key={citation.n} className="text-[13.5px] text-ink-soft leading-snug">
-              <span className="text-accent font-medium">[{citation.n}]</span> {citationTitle(citation)}
+              <span className="text-accent font-medium">[{citation.n}]</span>{" "}
+              {reportPath ? <a href={reportPath} className="underline underline-offset-2">{citationTitle(citation)}</a> : citationTitle(citation)}
               {meta && <span className="block pl-7 text-[12.5px] opacity-75">{meta}</span>}
             </li>
           );
@@ -167,6 +172,10 @@ export function Trust({ answer, coverage, unavailableCode }: {
 }
 
 function AnswerContent({ answer, unavailableCode }: { answer: Answer; unavailableCode?: string }) {
+  if (answer.answer_contract?.kind === MONTHLY_REPORT_ANSWER) {
+    return <><p className="whitespace-pre-wrap leading-relaxed">{answer.answer}</p>
+      {!!answer.citations?.length && <CitationSources citations={answer.citations} />}</>;
+  }
   // Parse only answer prose. Source titles and metadata remain factual text,
   // even when a title contains wording that resembles an invitation.
   const reading = legacyDocumentResponse(answer);

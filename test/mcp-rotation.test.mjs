@@ -454,6 +454,11 @@ try {
             jsonrpc: "2.0", id: 2,
             result: { tools: [
               { name: "brain_money_guide" },
+              { name: "brain_save_report" },
+              { name: "brain_list_reports" },
+              { name: "brain_run_report" },
+              { name: "brain_update_report" },
+              { name: "brain_delete_report" },
               { name: "brain_health" },
               { name: "brain_financial_map" },
               { name: "brain_remember" },

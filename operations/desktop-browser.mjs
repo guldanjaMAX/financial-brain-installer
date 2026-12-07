@@ -99,6 +99,9 @@ export async function copyWindowsSignInLink(uri, { platform = process.platform, 
 export function startSignInHandoff(url, {
   open, timeoutMs, launch = openBrowser, copy = copyWindowsSignInLink, write = console.log, onFailure,
 }) {
+  // This is the authorization request, never a token or callback code. Show it
+  // before OS dispatch: an accepted or hung launcher cannot prove navigation.
+  write(`Sign in here: ${url}`);
   let active = true;
   let attemptedFallback = false;
   let timer;

@@ -54,6 +54,7 @@ function harness({ sources = selection(), driveReady = true, corpora = {}, runti
     home, platform, principal: platform === "win32" ? "sid:S-1-0-0" : "uid:501", localTimezone: "UTC",
     username: "owner", environment: { SystemRoot: String.raw`C:\Windows` },
     runAcl: () => { calls.acls++; return { status: 0 }; },
+    ensureBrainDirectoryAccess: ({ home: directory }) => assert.equal(directory, home),
     existingSchedulerOwners: [], lifecycleLockHeld: true,
     planLoad: async (args) => {
       const entries = await planLoad({ ...args, probes });
@@ -160,15 +161,15 @@ for (const driveReady of [true, false]) {
     assert.equal(receipt.reason, held.hold_reason);
     assert.equal(receipt.freshness_advanced, false);
     assert.equal(h.calls.receipts.length, 4);
-    assert.ok(runLines.includes("daily refresh partial: 2 source(s) attempted; 1 held"));
-    assert.ok(runLines.some((line) => line.includes(" | held | ") && line.includes(held.hold_reason)));
+    assert.ok(runLines.includes("Daily update: Needs you."));
+    assert.ok(runLines.includes(`Needs you: ${receipt.source}: safety review pending`));
     const lines = [];
     const status = await h.command("status", [], { quiet: false, log: (line) => lines.push(line) });
     const row = status.sources.find((source) => source.source === "google_drive");
     assert.equal(row.current_state, "held");
     assert.equal(row.next_run, "not scheduled");
     assert.equal(row.reason, "safety review pending");
-    assert.ok(lines.some((line) => line.includes("google_drive | held") && line.includes(row.reason)));
+    assert.ok(lines.includes("Needs you: google_drive: safety review pending"));
     assert.equal(JSON.parse(readFileSync(h.path)).corpora.google_drive.enabled, true);
     await h.command("on");
     assert.equal(h.calls.native.filter((call) => call === "install").length, 1, "reconciliation is idempotent");

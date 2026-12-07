@@ -13,6 +13,7 @@ import { ownerSessionPrincipal } from "./owner-auth.js";
 import { issueChallenge, randomToken, sha256Hex, findPasskey } from "./auth-store.js";
 import { verifyAssertion, b64uDecode } from "./webauthn.js";
 import { backendOf, D1 } from "./store.js";
+import { moneyPlaidEnvironment, PLAID_LEDGER_REFERENCE_SQL } from "./money-feed-assignment.js";
 
 export const OWNER_FINANCIAL_MAP_PATH_PREFIX = "/api/admin/brain/financial-map/";
 export const OWNER_FINANCIAL_MAP_READ_PATH = `${OWNER_FINANCIAL_MAP_PATH_PREFIX}read`;
@@ -1227,8 +1228,30 @@ async function validateHead(rows, summaryRows, signer) {
   return head;
 }
 
-async function captureCurrentState(env, signer) {
-  const results = await env.DB.batch([
+function discoveredPlaidAccounts(env) {
+  // A discovered Plaid account may be awaiting assignment or its first
+  // import. Match promoted accounts by their exact feed binding.
+  return env.DB.prepare(
+    `SELECT p.account_ref IS NOT NULL AS discovered, i.institution_label AS institution, s.name AS label, s.mask,
+            e.entity_slug
+       FROM bank_feed_items i
+       LEFT JOIN plaid_account_entity_assignments p ON p.tenant_id=i.tenant_id AND p.item_ref=i.item_ref
+       LEFT JOIN plaid_sync_windows w ON w.tenant_id=p.tenant_id AND w.item_ref=p.item_ref
+       LEFT JOIN plaid_sync_stage_accounts s ON s.tenant_id=w.tenant_id AND s.window_ref=w.window_ref
+        AND s.provider_account_id=p.provider_account_id
+       LEFT JOIN fin_entities e ON e.tenant_id=p.tenant_id AND e.entity_slug=p.entity_slug
+        AND e.superseded_by_id IS NULL AND e.status='active' AND e.relationship='owned'
+      WHERE i.tenant_id=? AND i.environment=? AND i.removed_at IS NULL
+        AND NOT EXISTS (SELECT 1 FROM simplefin_connections sf
+          WHERE sf.tenant_id=i.tenant_id AND sf.item_ref=i.item_ref)
+        AND NOT EXISTS (SELECT 1 FROM fin_accounts a
+          WHERE a.tenant_id=p.tenant_id AND a.superseded_by_id IS NULL AND ${PLAID_LEDGER_REFERENCE_SQL})
+      ORDER BY i.connected_at, p.account_ref LIMIT ${MAX_ACCOUNTS + 1}`,
+  ).bind(TENANT_ID, moneyPlaidEnvironment(env));
+}
+
+async function captureCurrentState(env, signer, includeDiscovery = false) {
+  const statements = [
     env.DB.prepare(
       "SELECT tenant_id, generation FROM owner_financial_map_inventory_state WHERE tenant_id = ?",
     ).bind(TENANT_ID),
@@ -1240,7 +1263,7 @@ async function captureCurrentState(env, signer) {
         ORDER BY id LIMIT ${MAX_ENTITIES + 1}`,
     ).bind(TENANT_ID),
     env.DB.prepare(
-      `SELECT id, account_slug, entity_slug, institution, label, account_kind, balance_role,
+      `SELECT id, account_slug, entity_slug, institution, label, mask, account_kind, balance_role,
               currency, status, provenance, basis_state, recorded_at
          FROM fin_accounts
         WHERE tenant_id = ? AND superseded_by_id IS NULL
@@ -1260,8 +1283,10 @@ async function captureCurrentState(env, signer) {
       `SELECT COUNT(*) AS snapshot_count, MAX(sequence_no) AS max_sequence
          FROM owner_financial_map_snapshots WHERE tenant_id = ?`,
     ).bind(TENANT_ID),
-  ]);
-  if (!Array.isArray(results) || results.length !== 5) throw new Error("map state query is incomplete");
+  ];
+  if (includeDiscovery) statements.push(discoveredPlaidAccounts(env));
+  const results = await env.DB.batch(statements);
+  if (!Array.isArray(results) || results.length !== statements.length) throw new Error("map state query is incomplete");
   const markerRows = rowsOf(results[0]);
   const entityRows = rowsOf(results[1]);
   const accountRows = rowsOf(results[2]);
@@ -1281,6 +1306,40 @@ async function captureCurrentState(env, signer) {
     inventory,
     head,
     entityRows,
+    accountRows,
+    discoveredAccounts: includeDiscovery ? rowsOf(results[5]) : null,
+  };
+}
+
+function accountListForInterview({ entityRows, accountRows, discoveredAccounts }) {
+  const owners = new Map(entityRows.map((row) => [row.entity_slug, row]));
+  const groups = new Map();
+  function addAccount(row, state) {
+    const owner = owners.get(row.entity_slug);
+    const key = owner?.entity_slug ?? null;
+    if (!groups.has(key)) groups.set(key, {
+      owner: owner ? safeText(owner.display_label || owner.legal_name, "Unnamed entity") : null,
+      accounts: [],
+    });
+    groups.get(key).accounts.push({
+      label: safeText(row.label || row.institution, "Bank account"),
+      bank_name: optionalSafeText(row.institution),
+      last_four: /^\d{4}$/.test(row.mask ?? "") ? row.mask : null,
+      state,
+    });
+  }
+  for (const row of accountRows) addAccount(row, row.status === "never_connected" ? "never_connected" : "on_file");
+
+  const plaidInventory = discoveredAccounts === null ? "unavailable"
+    : discoveredAccounts.length > MAX_ACCOUNTS || discoveredAccounts.some((row) => !row.discovered) ? "partial" : "available";
+  for (const row of (discoveredAccounts ?? []).slice(0, MAX_ACCOUNTS)) {
+    if (row.discovered) addAccount(row, row.entity_slug ? "history_pending" : "unassigned");
+  }
+  const unassigned = groups.get(null);
+  groups.delete(null);
+  return {
+    plaid_inventory: plaidInventory,
+    groups: [...groups.values(), ...(unassigned ? [unassigned] : [])],
   };
 }
 
@@ -2163,12 +2222,14 @@ export async function handleOwnerFinancialMap(env, request, path, deps = {}) {
       await readOrPreviewPrincipal(request, env);
       const signer = await signingContext(env);
       const body = await requestBody(request);
-      const state = await captureCurrentState(env, signer);
       if (path === OWNER_FINANCIAL_MAP_READ_PATH) {
         if (!exactObject(body, [])) invalid("owner_financial_map_read_fields_invalid", "The read request takes no fields.");
-        return respond(readStateBody(state));
+        // Read the ledger and discovery candidates together so a promotion cannot
+        // move an account past both reads. Keep the ledger list if discovery fails.
+        const state = await captureCurrentState(env, signer, true).catch(() => captureCurrentState(env, signer));
+        return respond({ ...readStateBody(state), account_list: accountListForInterview(state) });
       }
-      return respond(await createPreview(env, body, state, signer, now));
+      return respond(await createPreview(env, body, await captureCurrentState(env, signer), signer, now));
     }
     if (path === OWNER_FINANCIAL_MAP_OPTIONS_PATH || path === OWNER_FINANCIAL_MAP_ACTIVATE_PATH) {
       return respond({

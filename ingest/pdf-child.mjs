@@ -24,6 +24,7 @@ import { renderPdfPageImages } from "./page-image.mjs";
 const imagesArg = process.argv.find((a) => a.startsWith("--images"));
 const wantImages = Boolean(imagesArg);
 const maxImagePages = imagesArg?.includes("=") ? Number(imagesArg.split("=")[1]) || 0 : 0;
+const wantPageText = process.argv.includes('--page-text');
 
 await getResolvedPDFJS();
 await new Promise((resolve) => {
@@ -61,7 +62,10 @@ const bytesForImages = wantImages ? bytes.slice() : null;
 let message;
 let imageError = null;
 try {
-  const { text, totalPages } = await extractText(bytes, { mergePages: true });
+  const extracted = await extractText(bytes, { mergePages: !wantPageText });
+  const { totalPages } = extracted;
+  const pages = wantPageText ? extracted.text : null;
+  const text = wantPageText ? pages.join('\n') : extracted.text;
 
   // Let Node report end-of-turn promise failures before staging success. The
   // parent also waits for a clean process exit, so a still-later failure wins.
@@ -87,6 +91,7 @@ try {
       ok: true,
       text: text || "",
       totalPages: totalPages || 0,
+      ...(pages ? { pages } : {}),
       ...(pageImages ? { pageImages } : {}),
       ...(imageError ? { imageError } : {}),
     };

@@ -131,7 +131,11 @@ test('payment-email example: March document and November account identify an unc
   }) }), new URL('https://brain.invalid/mcp'), { grant: { profile: 'owner-assistant' } });
   const rpc = await remote.json();
   assert.notEqual(rpc.result.isError, true);
-  assert.deepEqual(JSON.parse(rpc.result.content[0].text).confidence, result.confidence, 'remote tool uses the same computed score');
+  const compact = JSON.parse(rpc.result.content[0].text);
+  assert.equal(compact.rows[0].paid_minor, result.rows[0].paid_minor);
+  for (const field of ['level', 'percent', 'reasons', 'missing', 'may_only_lower']) {
+    assert.deepEqual(compact.confidence[field], result.confidence[field], `remote tool preserves ${field}`);
+  }
 });
 
 test('payment absent during an existing account lifetime names the unknown paying account', async t => {

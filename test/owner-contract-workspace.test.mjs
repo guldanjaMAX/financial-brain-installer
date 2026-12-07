@@ -1,3 +1,4 @@
+import "./helpers/credential-helper-guard.cjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import {
@@ -25,6 +26,18 @@ import { MONEY_RULES_LINE } from "../operations/answer-setup-copy.mjs";
 import { sourceModuleHarness } from "./helpers/source-module-harness.mjs";
 const cliModule = await sourceModuleHarness(new URL("../brain.mjs",import.meta.url));
 
+test('document model failures continue to an owner answer in every installed guide', () => {
+  for (const answerSetup of ['built-in', 'opus-sonnet']) {
+    const rendered = workspace.renderOwnerRulesSection({ answerSetup });
+    assert.match(rendered, /If the Brain's answer step is unavailable/);
+    assert.match(rendered, /Use available returned records or brain_search now/);
+    assert.doesNotMatch(rendered, /tell the owner once that answers are paused|wait a few minutes before asking again/);
+  }
+  const skill = readFileSync(new URL('../skills/financial-brain-technician/SKILL.md', import.meta.url), 'utf8');
+  assert.match(skill, /Use available returned records or brain_search now/);
+  assert.doesNotMatch(skill, /tell the owner once that answers are paused|wait a few minutes before asking again/);
+});
+
 const BEGIN = '<!-- BEGIN Financial Brain answer rules (written by Financial Brain setup and update; running either again replaces this section and keeps your "My accounts" lines) -->';
 const END = "<!-- END Financial Brain answer rules -->";
 const CODEX = "<!-- financial-brain-installer:codex-workspace:v1 -->";
@@ -33,7 +46,7 @@ const ACCOUNTS = ["- ****0001 = business checking", "- ****0002 = personal card"
 const ACCOUNT_HEADING = "## My accounts (fill in once, after the owner confirms)";
 const SAVE_HEADING = "## Financial Brain: at the end of a working session";
 const hashes = {
-  "answer-contract-v1.md": "7a5c1c995fe52ea708f195c951cc4e4d70490bf15c84ae06fa50165afb035a2e",
+  "answer-contract-v1.md": "aab71012ca9356d961f29677de3b9c70c0ad49b9e3ce98e31aabb63afdf99554",
   "money-rules-v3.md": "bfea23c178e0e667c485b03b1b78f1ec1b7c79f140830a4ae9633301e4760ee3",
   "money-rules-v3-windows.md": "bfea23c178e0e667c485b03b1b78f1ec1b7c79f140830a4ae9633301e4760ee3",
 };
@@ -120,7 +133,7 @@ test("a: verbatim inputs, platform control, assistant substitution and one sessi
     assert.doesNotMatch(inner, /server's clock, which is UTC|today's UTC date|server's `last month` follows UTC/);
     const expectedContract = template("answer-contract-v1.md").replace(
       /- If answer_error says today's spending limit was reached[^\n]+/,
-      "- If answer_error says today's spending limit was reached, give the time answers start again in the owner's own time zone (answer_resumes_at, which is midnight UTC). The same limit also covers reading scanned pages. Do not suggest an Anthropic key command for a built-in Brain, and do not retry.",
+      "- If answer_error says today's spending limit was reached, give the time the Brain's answer model resumes in the owner's own time zone (answer_resumes_at, which is midnight UTC). The same limit also covers reading scanned pages. Do not suggest an Anthropic key command for a built-in Brain, and do not retry.",
     );
     assert.equal(text, `${BEGIN}\n${expectedContract}\n${inner}${END}\n`);
     assert.equal(text.includes("ls -d ~/.financial-brain-v0.4."), false);
@@ -310,7 +323,7 @@ for (const [assistant, filename, marker, write] of writers) {
         assert.equal(lstatSync(target).ino, stat.ino);
         if (linkTarget !== null) assert.equal(readlinkSync(target), linkTarget, 'refusal preserves the exact link target');
         if (kind === "dangling-symlink") assert.equal(existsSync(source), false);
-        else assert.equal(readFileSync(process.platform === 'win32' && kind === 'symlink' ? join(target, 'body') : target, "utf8"), bytes);
+        else assert.equal(readFileSync(process.platform === 'win32' && kind === 'symlink' ? join(source, 'body') : target, "utf8"), bytes);
       }
       rmSync(target);
     }
@@ -372,7 +385,22 @@ async function setup(t, wired, extra = {}) {
   const keyPath = join(root, "fixture-admin-key");
   writeFileSync(keyPath, "fixture-only-value", { mode: 0o600 });
   extra.beforeSetup?.(manifest);
+  const googleEvents = [];
+  const unexpectedGoogle = effect => () => {
+    googleEvents.push(effect);
+    throw new Error("workspace setup fixture must only inspect its injected Google record");
+  };
   const output = await capture(() => cli.cmdSetup(manifest, {
+    googleConnectOptions: {
+      env: {},
+      loadGoogleTokens: () => {
+        googleEvents.push("read");
+        return { google: { client_id: "fixture.apps.googleusercontent.com" } };
+      },
+      saveGoogleTokens: unexpectedGoogle("save"),
+      authorizeGoogle: unexpectedGoogle("authorize"),
+      fetchConnectedAccountEmail: unexpectedGoogle("identify"),
+    },
     flags: { name: "Fixture Brain", slug: "fixture-brain" },
     platform: "darwin", home: root, sessionFolder: join(root, extra.risky ? "Desktop" : "work"),
     setupWorkerScriptExists: async () => false,
@@ -400,6 +428,8 @@ async function setup(t, wired, extra = {}) {
     ...options, ...extra,
   }));
   assert.deepEqual(events, ["verify", "wire"], "setup must reach assistant wiring");
+  assert.deepEqual(googleEvents, ["read"],
+    "each completed workspace setup reaches the real Google storage decision once, with no connection effects");
   return { output, root: dirname(manifest), manifest };
 }
 
@@ -492,7 +522,7 @@ async function update(t, { wired = ["Codex"], risky = false, createGuide = false
 // Exercise the production composition boundary with controlled locator data.
 // Its dependencies are replaced, but the closing logic is read from the CLI so
 // a whole-report render cannot hide behind a separately implemented formatter.
-function updateClosingBoundary({ platform = "win32", platformName, folder = "ordinary folder", locator = "", raw = false, selfcheckReport, sessionFolderLabel = "another folder" } = {}) {
+async function updateClosingBoundary({ platform = "win32", platformName, folder = "ordinary folder", locator = "", raw = false, selfcheckReport, sessionFolderLabel = "another folder" } = {}) {
   const source = readFileSync(new URL("../brain.mjs", import.meta.url), "utf8");
   const start = source.indexOf("  const attention = [...new Set(updateAttention)];");
   const end = source.indexOf("\n  return upgradeResult;", start);
@@ -512,7 +542,13 @@ function updateClosingBoundary({ platform = "win32", platformName, folder = "ord
     customApiMoveLine: undefined,
     updateAcceptanceWithoutCustomApiAddresses: acceptance => acceptance,
     afterSelfcheck: undefined,
+    IS_MAIN: false,
+    deferredAcceptanceFailure: undefined,
+    deferredQueuePath: undefined,
+    progress: undefined,
     answerSelfcheckResult: undefined,
+    sourceRecheckFailed: false,
+    finishedBrain: undefined,
     ownerAgentRefreshResult: undefined,
     claudeWorkspaceGuideWritten: true, codexWorkspaceGuideWritten: true,
     reconcileOwnerAgents: null,
@@ -534,65 +570,65 @@ function updateClosingBoundary({ platform = "win32", platformName, folder = "ord
     },
     safelyReportUpdateResult: (report, message) => report(message),
   };
-  cliModule(bindings, `(function(){${source.slice(start,end)}\n})()`);
-  failureState.reportCompletion?.();
+  await cliModule(bindings, `(async function(){${source.slice(start,end)}\n})()`).result;
+  await failureState.reportCompletion();
   assert.equal(reports.length, 2, "the checklist and completion were each reported once");
   return { closing: reports[0], completion: reports.slice(1), restart: restart[0], renderCalls, guidance, renderOptions, target };
 }
 
-test("update with an unchecked self-check keeps the qualified closing and restart guidance", () => {
+test("update with an unchecked self-check keeps the qualified closing and restart guidance", async () => {
   const selfcheckReport = {
     status: "not_checked",
     checks: [{ category: "bank", status: "not_checked", code: "UPDATE_SELFCHECK_NOT_CHECKED" }],
   };
-  const run = updateClosingBoundary({ selfcheckReport });
-  assert.match(run.closing, /Bank access needs attention/);
+  const run = await updateClosingBoundary({ selfcheckReport });
+  assert.match(run.closing, /Bank access could not be verified/);
   assert.deepEqual(run.completion, [
     `Your Brain is now on version 0.4.27.\n${updateSelfcheckMessage(selfcheckReport)}`,
   ]);
   assert.match(run.restart, /^One last step:/u);
 });
 
-test("WIN R7 closing preserves a quoted command-shaped folder with an ordinary-folder control", () => {
+test("WIN R7 closing preserves a quoted command-shaped folder with an ordinary-folder control", async () => {
   for (const folder of ["ordinary folder", "brain update archive"]) {
-    const run = updateClosingBoundary({ folder });
+    const run = await updateClosingBoundary({ folder });
     assert.ok(run.restart.includes(`Set-Location -LiteralPath ${quotePowerShellArgument(win32.dirname(run.target))} -ErrorAction Stop; claude`));
     assert.ok(run.closing.includes(renderCliCommands(run.guidance, run.renderOptions)), "bare attention still renders");
     assert.deepEqual(run.renderCalls, [run.guidance], "only the deduplicated bare guidance reaches the renderer");
   }
 });
 
-test("WIN R7 closing keeps command-free locator text byte stable", () => {
+test("WIN R7 closing keeps command-free locator text byte stable", async () => {
   for (const locator of ["Local folder: C:\\ordinary folder\\archive", "Local folder: C:\\brain update archive\\notes"]) {
-    const run = updateClosingBoundary({ locator });
+    const run = await updateClosingBoundary({ locator });
     assert.equal(run.closing.split("\n").at(-1), locator);
     assert.ok(run.closing.includes(renderCliCommands(run.guidance, run.renderOptions)), "the guidance render decision was reached");
     assert.deepEqual(run.renderCalls, [run.guidance]);
   }
 });
 
-test("WIN R7 closing leaves already-rendered executable paths unchanged", () => {
+test("WIN R7 closing leaves already-rendered executable paths unchanged", async () => {
   for (const scriptPath of ["C:\\Runtime\\brain.mjs", "C:\\brain update archive\\brain.mjs"]) {
     const rawGuidance = "Run brain update <manifest>.";
     const once = renderCliCommands(rawGuidance, { platform: "win32", env: { PATH: "" }, nodePath: "C:\\Runtime\\node.exe", scriptPath });
     assert.notEqual(once, rawGuidance, "the first command render was reached");
-    const run = updateClosingBoundary({ locator: once });
+    const run = await updateClosingBoundary({ locator: once });
     assert.equal(run.closing.split("\n").at(-1), once, "composition must not render the executable path a second time");
     assert.deepEqual(run.renderCalls, [run.guidance]);
   }
 });
 
-test("WIN R7 raw reporter and POSIX closing preserve the composed bytes and platform precedence", () => {
+test("WIN R7 raw reporter and POSIX closing preserve the composed bytes and platform precedence", async () => {
   for (const platformOptions of [
     { platform: "darwin" }, { platform: "linux" }, { platform: "win32" },
     { platform: "win32", platformName: "linux" }, { platform: "linux", platformName: "win32" },
     { platform: null, platformName: null },
   ]) {
     const inputs = { ...platformOptions, folder: "brain update archive", locator: "Local folder: C:\\brain update archive\\notes" };
-    const raw = updateClosingBoundary({ ...inputs, raw: true });
+    const raw = await updateClosingBoundary({ ...inputs, raw: true });
     assert.deepEqual(raw.renderCalls, [], "the custom reporter receives raw composed bytes");
     assert.ok(raw.closing.includes(raw.guidance));
-    const rendered = updateClosingBoundary(inputs);
+    const rendered = await updateClosingBoundary(inputs);
     assert.equal(rendered.closing, raw.closing.replace(raw.guidance, renderCliCommands(raw.guidance, raw.renderOptions)));
   }
 });
@@ -602,16 +638,16 @@ test("WIN R7 raw reporter and POSIX closing preserve the composed bytes and plat
 for (const code of [...Array.from({ length: 32 }, (_, index) => index), 127]) {
   const label = sha(`0435-closing-r1-72964:${code}`).slice(0, 8);
   const sessionFolderLabel = code % 2 === 0 ? "your Desktop folder" : "another folder";
-  test(`update restart handles refused folder character ${code}`, () => {
+  test(`update restart handles refused folder character ${code}`, async () => {
     for (const [platform, quote] of [["linux", quotePosixArgument], ["win32", quotePowerShellArgument]]) {
       const folder = `Owner's folder $${label}`;
-      const control = updateClosingBoundary({ platform, folder, sessionFolderLabel });
+      const control = await updateClosingBoundary({ platform, folder, sessionFolderLabel });
       assert.ok(control.restart.includes(quote(win32.dirname(control.target))));
       assert.equal(control.restart.includes("Next time,"), sessionFolderLabel === "your Desktop folder");
 
       const refused = `${folder}${String.fromCharCode(code)} archive`;
       assert.throws(() => quote(win32.join("C:\\Owner", refused)), /not safe to display as a copyable command/u);
-      const run = updateClosingBoundary({ platform, folder: refused, sessionFolderLabel });
+      const run = await updateClosingBoundary({ platform, folder: refused, sessionFolderLabel });
       assert.deepEqual(run.completion, control.completion);
       assert.equal(run.restart, control.restart.split("\nNext time,")[0].replace(
         platform === "win32"
@@ -838,7 +874,7 @@ test("i: skill insertion is exact, bounded and renders answer-setup commands on 
   const skill = readFileSync(skillPath, "utf8");
   assert.equal(count(skill, "## Answer from the Brain\n"), 1);
   const section = skill.slice(skill.indexOf("## Answer from the Brain\n"), skill.indexOf("## Credential boundary\n"));
-  assert.equal(sha(section), "2afaabf3421d192af67d5a41e0f61fafafd170f21c153c653540e23e067fcc48");
+  assert.equal(sha(section), "3ffc96818d24c0591f20eb86ba6534f0123ec02593554cc389ca9316cf8fd1d4");
   assert.ok(Buffer.byteLength(skill) <= 72 * 1024);
   for (const platform of ["darwin", "win32"]) {
     const rendering = { platform, nodePath: "C:\\Runtime\\node.exe", scriptPath: "C:\\Brain\\brain.mjs", env: {}, existsSync: () => false };
@@ -1018,7 +1054,7 @@ for (const platformName of ["darwin", "linux"]) test(`both update refreshers rep
         reached++;
         assert.equal(opts.existingOnly, true);
         assert.equal(opts.platformName, platformName);
-        return write(path, opts);
+        return write(path, { ...opts, ownership: fixtureOwnership });
       },
       reportWarning: (m) => warnings.push(m), reportOk: (m) => good.push(m), reportInfo: () => {},
     };
@@ -1714,7 +1750,9 @@ for (const [assistant, filename, , writer] of writers) test(`R3 review setup rep
   assert.match(blocked.output, /not written/i);
   assert.ok(blocked.output.includes(cli.displayPathForTesting(recoveryPath, process.cwd())));
   assert.doesNotMatch(blocked.output, /Your Brain folder:/);
-  const control = await setup(t, wired, { [option]: writer });
+  const control = await setup(t, wired, {
+    [option]: (manifest, opts) => writer(manifest, { ...opts, ownership: fixtureOwnership }),
+  });
   assert.match(control.output, /Your Brain folder:/);
 });
 

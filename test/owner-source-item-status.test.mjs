@@ -10,6 +10,6 @@ test("mixed Drive run keeps accepted work and identifies remaining failures", ()
 
 test("a later Gmail failure distinguishes saved omissions from its operational failure", () => {
   const rows = ownerSourceRows([{ kind: "gmail", state: "broken", gmail_unreadable_count: 1 }]);
-  assert.ok(rows.length > 1, "real omission projection reached");
-  assert.ok(rows.some(row => /separate refresh failure/.test(row)));
+  assert.equal(rows.length, 1, "one owner sentence contains both the refresh action and the omission");
+  assert.match(rows[0], /Needs you.*Ask your installer.*1 email couldn't be read/);
 });

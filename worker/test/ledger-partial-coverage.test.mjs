@@ -436,7 +436,7 @@ function linkedTwin(db, approved) {
       VALUES ('primary','account-0','account-1',?,?,?)`).run(JSON.stringify(accounts.map(accountLinkIdentity)), '0'.repeat(64), NOW);
   }
 }
-test('C1 live/manual twins: unresolved overlap refuses and approved precedence remains intact', async () => {
+test('C1 live/manual twins: unresolved overlap is disclosed and approved links keep unique purchases', async () => {
   const disputed = await ask(QUESTIONS[0], 'mixed', { setup: db => linkedTwin(db, false) });
   assert.equal(disputed.trace.facts, 33, 'each covered source is read separately');
   assert.ok(disputed.trace.mappings.every(mapping => mapping.length === 1), 'no source mappings are merged');
@@ -449,7 +449,8 @@ test('C1 live/manual twins: unresolved overlap refuses and approved precedence r
   assert.doesNotMatch(disputed.body.answer, /withheld|cannot|can't/i);
   assert.equal(disputed.body.gaps[0].reason, 'ledger_account_link_required');
   const approved = await ask(QUESTIONS[0], 'mixed', { setup: db => linkedTwin(db, true) });
-  assert.deepEqual(rankAmounts(approved), [9000]);
+  assert.deepEqual(rankAmounts(approved), [9000, 4000, 2000]);
+  assert.equal(rankAmounts(approved).reduce((sum, cents) => sum + cents, 0), 15000);
   assert.equal(approved.body.ledger.coverage.candidate_account_count, 40);
   assert.equal(approved.body.ledger.coverage.covered_account_count, 32);
   const unknownTwin = await ask(QUESTIONS[0], 'mixed', { setup: db => {

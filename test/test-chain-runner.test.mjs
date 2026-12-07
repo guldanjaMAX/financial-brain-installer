@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 
 import {
   RUNNER_TEST_COMMAND,
+  CREDENTIAL_GUARD_PATH,
   TEST_COMMANDS,
   exitDisposition,
   isolatedTestEnvironment,
@@ -54,6 +55,9 @@ try {
   ]) {
     assert.ok(TEST_COMMANDS.includes(added), `npm test omits the Plaid regression ${added}`);
   }
+  const checkedFigure = "node --test worker/test/document-checked-figure-1207.test.mjs";
+  assert.equal(TEST_COMMANDS.filter(item => item === checkedFigure).length, 1,
+    "npm test must run the checked-figure suite exactly once");
 
   resetLog();
   const ordered = runTestCommands({
@@ -179,10 +183,11 @@ try {
   });
   assert.equal(nestedNpm.ok, true);
   assert.equal(npmInvocation.executable, process.execPath);
-  assert.deepEqual(npmInvocation.args, [syntheticNpmExecPath, "run", "test:eval"]);
+  assert.equal(npmInvocation.args[0], "--require", "every real test child preloads the credential tripwire");
+  assert.deepEqual(npmInvocation.args, ["--require", CREDENTIAL_GUARD_PATH, syntheticNpmExecPath, "run", "test:eval"]);
   assert.equal(npmInvocation.options.cwd, ROOT);
   assert.equal(npmInvocation.options.env, inheritedEnv);
-  assert.equal(npmInvocation.options.stdio, "inherit");
+  assert.equal(npmInvocation.options.stdio, "pipe", "capture exact output for the quarantine fingerprint and retain inherited output at the runner boundary");
   assert.equal(npmInvocation.options.shell, false);
   assert.throws(
     () => runTestCommands({

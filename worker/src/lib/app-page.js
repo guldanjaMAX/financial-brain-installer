@@ -48,7 +48,7 @@ export const FAVICON = "data:image/svg+xml," + encodeURIComponent(
   '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">' +
   '<circle cx="16" cy="16" r="11" fill="#3b5bdb"/></svg>');
 
-export function appPageHtml(env, origin = "") {
+export function appPageHtml(env, origin = "", signInNotice = '') {
   const brainName = esc(env.BRAIN_NAME || "Your brain");
   const owner = esc(env.BRAIN_OWNER || "");
   // "Dana's brain", but "Chris' brain" — a possessive that reads wrong
@@ -82,7 +82,7 @@ export function appPageHtml(env, origin = "") {
 <meta name="twitter:description" content="${description}">
 <meta name="twitter:image" content="${origin}/brand/og.svg">
 <link rel="stylesheet" href="/app/assets/app.css?v=${APP_BUNDLE_ID}">
-<body><div id="root" data-owner="${owner}" data-brain="${brainName}"></div>
+<body>${signInNotice}${env.CLOUD_MICROSOFT_ENABLED === "1" ? '<nav aria-label="Microsoft connection"><a href="/app/connect/microsoft">Access &gt; Microsoft</a></nav>' : ""}${env.CLOUD_GOOGLE_ENABLED === "1" && !signInNotice ? '<nav aria-label="Connection settings" class="px-4 py-3"><a class="text-accent font-semibold" href="/app?view=access&amp;google=manage">Access &gt; Google</a></nav>' : ""}<div id="root" data-owner="${owner}" data-brain="${brainName}"></div>
 <script type="module" src="/app/assets/app.js?v=${APP_BUNDLE_ID}"></script>
 </html>`;
 }

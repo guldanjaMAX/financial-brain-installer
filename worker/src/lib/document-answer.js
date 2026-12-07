@@ -1,3 +1,4 @@
+import { withGoogleContentNotice } from './google-content-debt.js';
 import { calendarCancellationPresentation } from './calendar-cancellation.js';
 import { documentEvidenceRevision, storedReadCoverage } from './document-read-coverage.js';
 export * from './document-answer-reading.js';
@@ -28,7 +29,8 @@ export function finalizeOwnerLedgerAnswer(body) {
   const snapshots = (scope.accounts || []).filter(a => a.as_of).map(a => `ending ${a.account_mask || 'unverified'}: ${a.as_of}`);
   const dates = scope.from || scope.to ? `Dates: ${scope.from || 'from date unverified'} through ${scope.to || 'through date unverified'}.`
     : snapshots.length ? `Recorded snapshot dates: ${snapshots.join('; ')}.` : 'From/through dates unverified.';
-  const coverage = `Accounts: ${masks.length ? masks.map(m => `ending ${m}`).join(', ') : 'account scope unverified'}. ${dates}`;
+  const dataLabel = body.data_label ? ` The Plaid figures are ${body.data_label}.` : '';
+  const coverage = `Accounts: ${masks.length ? masks.map(m => `ending ${m}`).join(', ') : 'account scope unverified'}. ${dates}${dataLabel}`;
   const refusal = refusalGap?.detail?.trim()
     || 'This bank reading contains no quantified amount for the requested scope; the account or period evidence is incomplete.';
   const moreGaps = refusalGap && body.gaps.length > 1 ? '\nAdditional evidence gaps were found.' : '';
@@ -58,13 +60,13 @@ const SCREEN_REQUEST_BYTES = 24_000_000;
 
 export const SENSITIVE_SCREENING_INCOMPLETE = Object.freeze({
   type: 'sensitive_screening_incomplete',
-  detail: 'The sensitive-record check could not finish for some matching records. This answer uses the remaining screened evidence.',
-  missing: 'A complete sensitive-record check for matching records that exceeded the read budget or could not be read.',
+  detail: 'Some matching records are still being checked. This reading uses the records available now.',
+  missing: 'A completed read of the remaining matching records.',
 });
 
 // Count only the authorized window plus one sentinel. Charge UTF-8 bytes
 // and space for joined separators before returning text across the binding.
-export async function readDocumentEvidence(env, rows, { access = null, scope = { all:true }, filters = {}, screening = null } = {}) {
+export async function readDocumentEvidence(env, rows, { access = null, scope = { all:true }, filters = {}, screening = null, keepRankedExcerpts = false } = {}) {
   const readOne = async (row, budget, screenOnly = false) => {
     if (!env.DB || !row.doc_uid) return null;
     try {
@@ -146,7 +148,7 @@ export async function readDocumentEvidence(env, rows, { access = null, scope = {
   const omit = row => { if (row.doc_uid) omittedIds.add(row.doc_uid); };
   const reasons = new Set();
   const evidence = [];
-  const admit = (row, screenText) => {
+  const admit = (row, screenText, rankedRow) => {
     // An excerpt already present in the screened body keeps its body context.
     // Separate hits outside that window still pass through the label screen.
     const candidate = screenText === undefined ? row : {
@@ -154,7 +156,7 @@ export async function readDocumentEvidence(env, rows, { access = null, scope = {
       retrieval_excerpts:outsideSnippet(row.retrieval_excerpts, screenText),
     };
     const decision = filterThinkCandidates([candidate], screening);
-    if (decision.rows.length) evidence.push(row);
+    if (decision.rows.length) evidence.push(keepRankedExcerpts ? rankedRow : row);
     else {
       withheldCount++;
       omit(row);
@@ -168,18 +170,19 @@ export async function readDocumentEvidence(env, rows, { access = null, scope = {
     // The D1 think projection carries a receipt even when all its fields fit.
     // A failed authorized read cannot clear admission for that candidate.
     if (screening && (projectionIncomplete || (projectionIncomplete !== undefined && !read) ||
+        (keepRankedExcerpts && env.DB && row.doc_uid && !read) ||
         (row.evidence_revision && row.evidence_revision !== read?.revision))) {
       incomplete++;
       omit(row);
       continue;
     }
     if (!read) {
-      const excerpt = {...row,snippet:withMicrosoftStatusText(retrieved[0], row.microsoft_provider_status),
+      const excerpt = {...row,snippet:withGoogleContentNotice(withMicrosoftStatusText(retrieved[0], row.microsoft_provider_status),row.google_content_obligation),
         retrieval_excerpts:retrieved.slice(1),
         read_complete:false,read_coverage:{document_id:row.doc_uid,
         revision:row.evidence_revision || null,kind:'excerpt',stored_text_complete:false,
         source_complete:false,thread_complete:false,reason:'read_unavailable'}};
-      if (screening) admit(excerpt);
+      if (screening) admit(excerpt, undefined, row);
       else evidence.push(excerpt);
       continue;
     }
@@ -191,13 +194,13 @@ export async function readDocumentEvidence(env, rows, { access = null, scope = {
     // and never changes its content hash or character count. A partial reading keeps
     // each hit's pure out-of-page spans separately, never retrieval labels.
     // Revision drift cannot reintroduce excerpts from the superseded read.
-    const snippet = withMicrosoftStatusText(read.storedText || (sameRevision ? retrieved[0] : ''),
-      row.microsoft_provider_status);
+    const snippet = withGoogleContentNotice(withMicrosoftStatusText(read.storedText || (sameRevision ? retrieved[0] : ''),
+      row.microsoft_provider_status),row.google_content_obligation);
     const excerpts = sameRevision && !coverage.stored_text_complete ? outsideSnippet(retrieved, snippet) : [];
     const prepared = {...row,...read.cancellation,snippet,retrieval_excerpts:excerpts,
       evidence_revision:read.revision,read_coverage:coverage,read_complete:coverage.stored_text_complete};
     if (!screening) evidence.push(prepared);
-    else if (read.screenComplete) admit(prepared);
+    else if (read.screenComplete) admit(prepared, undefined, row);
     else {
       // Preserve cross-chunk matches and opening context in the old window.
       // Only one transient window is held, and its revision must match.
@@ -208,7 +211,7 @@ export async function readDocumentEvidence(env, rows, { access = null, scope = {
           page.coverage.expected_stored_chunks !== coverage.expected_stored_chunks) {
         incomplete++;
         omit(row);
-      } else admit(prepared, page.storedText);
+      } else admit(prepared, page.storedText, row);
     }
   }
   if (!screening) return evidence;

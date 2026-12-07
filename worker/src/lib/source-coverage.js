@@ -46,6 +46,9 @@ function starterState(source) {
 
 function liveState(source) {
   source ||= {};
+  // A verified terminal Drive feed can be current while individual copies
+  // remain held. This signal never changes history or figure completeness.
+  if (source.kind === 'drive' && source.state === 'review' && source.live_updates_current === true) return 'current';
   if (source.state === "indexing" || source.continuation === "catching_up" ||
       source.continuation === "checking_saved_mail") return "catching_up";
   if (["broken", "review", "stale"].includes(source.state)) return "stale";
@@ -68,6 +71,7 @@ function latestRunNeedsAttention(latestRun, kind) {
 
 function historyState(source, latestRun) {
   const latestOutcome = String(latestRun?.outcome || "").toLowerCase();
+  if (Number(source.content_pending_count)>0) return "needs_attention";
   if (source.state === "indexing" || latestOutcome === "in_progress" ||
       (latestRun && latestRun.finished_at === null)) return "running";
   // The prior complete-through timestamp remains useful evidence, but a newer

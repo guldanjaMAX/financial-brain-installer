@@ -8,8 +8,10 @@
  * retryable interruption, never a completed empty page.
  */
 
+import { dropboxFailureDetails } from "./dropbox-errors.js";
 import { ingestionOutcome } from "./ingestion-outcome.js";
 import { withFirstPartySourceProvenance } from "./provenance-receipt.js";
+import { providerHelpMessage } from "./help-provider-diagnostics.js";
 
 export const PROVIDER_HTTP_DEFAULTS = Object.freeze({
   deadlineMs: 30_000,
@@ -196,9 +198,24 @@ async function readBoundedText(response, maxBytes) {
   return new TextDecoder().decode(await readBoundedBytes(response, maxBytes));
 }
 
-function responseFailure(provider, response, raw, attempts, nowMs, maxRetryAfterMs) {
+function responseFailure(provider, response, raw, attempts, nowMs, maxRetryAfterMs, headers = {}) {
   let data = null;
   try { data = raw ? JSON.parse(raw) : null; } catch { /* bounded text below */ }
+  if (provider === "dropbox") {
+    let root;
+    try { root = JSON.parse(new Headers(headers).get("Dropbox-API-Path-Root") || "null"); } catch { /* no trusted root */ }
+    const detail = dropboxFailureDetails(data, response, { teamRoot: root?.[".tag"] === "root" });
+    const retry = parseRetryAfter(response.headers?.get?.("retry-after"), { nowMs, maxMs: maxRetryAfterMs });
+    const fullRetry = parseRetryAfter(response.headers?.get?.("retry-after"), {
+      nowMs, maxMs: Math.max(0, 8_640_000_000_000_000 - nowMs),
+    });
+    return Object.assign(new ProviderSyncError(provider, detail.message, {
+      kind: retryableStatus(response.status) ? "retryable" : [401, 403].includes(response.status) ? "unavailable" : "refused",
+      status: response.status, code: detail.tag, attempts,
+      retryAfterSeconds: retry === null ? null : retry / 1000,
+      retryNotBeforeMs: fullRetry === null ? null : nowMs + fullRetry,
+    }), { dropbox_tag: detail.tag, dropbox_request_id: detail.requestId });
+  }
   // Plaid-shaped errors put their sentence in error_message. Reading it first
   // keeps it inside the bound instead of whatever raw JSON field sorts ahead.
   const detail = boundedProviderText(
@@ -209,6 +226,8 @@ function responseFailure(provider, response, raw, attempts, nowMs, maxRetryAfter
     data?.code || data?.error_code || data?.error?.code || data?.error?.status || `http_${response.status}`,
     80,
   );
+  const providerMessage = providerHelpMessage(provider, data?.error_message ?? data?.error_description ?? data?.message ?? data?.error?.message);
+  const diagnostic = providerMessage ? { provider_help_message: providerMessage } : {};
   const retryAfterMs = parseRetryAfter(response.headers?.get?.("retry-after"), {
     nowMs,
     maxMs: maxRetryAfterMs,
@@ -219,7 +238,7 @@ function responseFailure(provider, response, raw, attempts, nowMs, maxRetryAfter
     nowMs, maxMs: Math.max(0, 8_640_000_000_000_000 - nowMs),
   });
   if (retryableStatus(response.status)) {
-    return new ProviderSyncError(provider,
+    return Object.assign(new ProviderSyncError(provider,
       response.status === 429 ? "the provider rate limit was reached" : "the provider is temporarily unavailable", {
         kind: "retryable",
         status: response.status,
@@ -227,16 +246,16 @@ function responseFailure(provider, response, raw, attempts, nowMs, maxRetryAfter
         retryAfterSeconds: retryAfterMs === null ? null : retryAfterMs / 1000,
         retryNotBeforeMs: fullRetryAfterMs === null ? null : nowMs + fullRetryAfterMs,
         attempts,
-      });
+      }), diagnostic);
   }
   if (response.status === 401 || response.status === 403) {
-    return new ProviderSyncError(provider, "the connection is missing, expired, or lacks permission", {
+    return Object.assign(new ProviderSyncError(provider, "the connection is missing, expired, or lacks permission", {
       kind: "unavailable", status: response.status, code, attempts,
-    });
+    }), diagnostic);
   }
-  return new ProviderSyncError(provider, detail || "the provider refused the request", {
+  return Object.assign(new ProviderSyncError(provider, detail || "the provider refused the request", {
     kind: "refused", status: response.status, code, attempts,
-  });
+  }), diagnostic);
 }
 
 /**
@@ -341,7 +360,7 @@ export async function providerRequest(provider, url, {
         }
       }
       if (!lastError || lastError.attempts !== attempt) {
-        lastError = responseFailure(provider, response, raw, attempt, nowImpl(), maxRetryAfterMs);
+        lastError = responseFailure(provider, response, raw, attempt, nowImpl(), maxRetryAfterMs, headers);
       }
       retryAfterMs = lastError.retry_not_before_ms === null ?
         (lastError.retry_after_seconds === null ? null : lastError.retry_after_seconds * 1000)

@@ -68,6 +68,7 @@
 // file comes from the scripted Vectorize path alone. That keeps each
 // question's outcome fully deterministic and traceable to one document.
 
+import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -374,6 +375,7 @@ try {
     return {
       chunk_uid: `${docUid}#0`,
       doc_uid: docUid,
+      content_hash: createHash("sha256").update(doc.content).digest("hex"),
       text: doc.content,
       source: src,
       source_id: doc.source_id,
@@ -417,6 +419,7 @@ try {
    * ================================================================ */
   function mkCorpusEnv(corpusRows) {
     const byChunkUid = new Map(corpusRows.map((r) => [r.chunk_uid, r]));
+    const byDocUid = new Map(corpusRows.map((row) => [row.doc_uid, row]));
     let vectorMatchIds = [];
     let scriptedAnswer = "";
     const env = {
@@ -433,6 +436,20 @@ try {
               if (/c\.chunk_uid IN/.test(sql)) {
                 const matched = call.binds.filter((v) => byChunkUid.has(v));
                 return { results: matched.map((id) => byChunkUid.get(id)) };
+              }
+              // The screening read must use the same stored chunk as ranked hydration.
+              if (sql.includes("a.bounded_chunks AS total_chunks") && sql.includes("WHERE c.doc_uid=?1")) {
+                const row = byDocUid.get(call.binds[0]);
+                if (!row) return { results: [] };
+                const bytesThrough = Buffer.byteLength(row.text, "utf8") + 2;
+                return { results: [{
+                  doc_uid: row.doc_uid,
+                  chunk_ix: 0,
+                  content_hash: row.content_hash,
+                  total_chunks: 1,
+                  bytes_through: bytesThrough,
+                  text: bytesThrough <= call.binds.at(-1) ? row.text : null,
+                }] };
               }
               return { results: [] };
             },
@@ -550,8 +567,8 @@ try {
    *     document simultaneously matched by Vectorize, proving that six
    *     co-resident documents from five sources hydrate back as six
    *     distinct results with no cross-source mixing and no duplicates,
-   *     via /api/rag/unified (no LLM/evidence-gate involved, so this
-   *     isolates the retrieval/hydration layer specifically).
+   *     via /api/rag/unified, through stored-text screening without
+   *     calling the answer model.
    * ================================================================ */
   {
     // /api/rag/unified returns the store's raw result shape (`ref_key`), not

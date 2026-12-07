@@ -339,6 +339,9 @@ function OwnerHelp({ go }: { go: (view: View) => void }) {
   return <section className="mx-auto max-w-5xl">
     <h1 className="page-title">Help</h1>
     <p className="mt-3">Say "Help with my Brain" or "Check my Brain" in your connected assistant. Tell it what you were trying to do and what happened.</p>
+    <p className="mt-2 text-sm text-ink-soft"><span aria-hidden="true">🔒</span>{" "}
+      <strong>When you choose encrypted diagnostics</strong><br />
+      A sealed copy of your Brain's technical logs is included. Only the Financial Brain team can open it. It contains no passwords, keys, documents, emails or transactions.</p>
     <p className="mt-2"><a className="text-accent underline" href="?view=ask" onClick={(event) => {
       if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
       event.preventDefault();

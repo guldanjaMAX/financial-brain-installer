@@ -44,7 +44,7 @@ in ADR 003; they are not claimed as current connector behavior.
 | Brain Feeds landing folders | **Built locally, field proof pending.** `brain folder <manifest> add --path <absolute> --source <name>` adds an existing owner-selected folder, or `brain folder <manifest> create-feeds` creates two empty folders under the owner's local home. Cloud-managed roots, links, retired roots, overlapping feeds, missing add paths, and a seventh feed are refused before the manifest changes. Feed loads are append-only: placeholders and `corpora.upload.exclude` matches are counted and skipped, and a missing file never removes Brain content. `brain folder <manifest> status` reports only source, existence, file count, and newest-file time, never file names. The daily load plan reads each enabled entry from `corpora.upload.folders` as a separate upload pull. `brain folder <manifest> remove --source <name>` stops one feed without deleting stored documents or local files; rebuild an enabled daily job with `brain daily on <manifest>`. |
 | Gmail | Built: `brain connect google --scopes gmail`, then `brain ingest --from gmail`. Incremental via historyId; bulk mail excluded by default. Not yet run against a real mailbox |
 | Any other mailbox, over IMAP (Yahoo, Fastmail, iCloud, a host) | Built: `brain connect imap`, then `brain ingest --from imap`. Read-only, so nothing is marked read. Inbox and Sent by default; Junk, Trash and Drafts skipped; **an Archive folder is NOT read**, and a folder whose role cannot be identified is not read either. Every folder is named in the run with the true reason it was or was not read. Incremental via UIDVALIDITY plus a per-folder UID watermark. Bulk mail is filtered locally on headers, which is weaker than Gmail's. **Never yet run against a real mailbox** |
-| Google Calendar | Built and wired: `brain connect google --scopes calendar`, then `brain ingest --from calendar`. Incremental via Google's own sync token; cancelled events are removed, not left behind. Not yet run against a real calendar |
+| Google Calendar | Local `brain ingest --from calendar` and staged D1 scheduled refresh for one reviewed cloud calendar. Incremental coverage uses Google's sync token. Cancelled events retain their stored text and receive a cancellation marker. Cloud acceptance requires a real scheduled refresh and verified citations. |
 | Meetings (Google Meet) | **Built, with no extra work.** Meet's own Gemini notes land as a transcript document in Drive, which is already read |
 | WhatsApp | **Built two ways.** The safer one is your phone's own "Export chat" .txt. Load the export from its own folder with `brain ingest <manifest> --path <folder> --source <name>`; use one named source per folder. The other is `brain connect whatsapp --accept-risk`, live capture through an unofficial paired-device client. It is Mac-only, off unless you turn it on, violates WhatsApp's Terms of Service, and is not proven against a real account. Meta's official WhatsApp Business Platform connector is not built into this Brain yet. |
 | Text messages (Android, and Google Voice) | **Built, as an export.** Load SMS Backup & Restore's .xml export, or a Google Voice Takeout, from its own folder with `brain ingest <manifest> --path <folder> --source <name>`; use one named source per folder |
@@ -57,7 +57,7 @@ in ADR 003; they are not claimed as current connector behavior.
 | Slack | **Built behind a field gate.** OAuth, channels, direct conversations, threads, scheduling, and explicit partial deletion truth are scripted-provider tested. No real workspace proof yet |
 | Notion | **Built behind a field gate.** OAuth, page search, properties, recursive blocks, trash reporting, and scheduling are scripted-provider tested. No real workspace proof yet |
 | Microsoft 365, Outlook, Calendar, SharePoint, OneDrive | **Built behind a field gate.** OAuth, immutable Outlook mail and event IDs, a rolling 30-day-past and 90-day-future calendar view, independent delta sync, file extraction, tombstones, and scheduling are scripted-provider tested. Existing connections must re-consent once for delegated `Calendars.Read`. No real Entra tenant proof yet |
-| Dropbox | **Built behind a field gate.** OAuth, bounded file extraction, cursor resume, tombstones, baseline reconciliation, and scheduling are scripted-provider tested. No real Dropbox account proof yet |
+| Dropbox | **Built behind a field gate.** Read-only user OAuth, automatic home/team-space folder resolution, bounded extraction, scoped cursor resume, masked cursor receipts, tombstones, baseline reconciliation and scheduling. Team-space account acceptance and the complete seeded gate remain required |
 | Box | No native connector. Use a reviewed export or a locally synced Box folder through the watched-folder path. That fallback is only as current as the local sync and Brain schedule |
 | QuickBooks Online | **Built behind a field gate.** Sandbox OAuth, company binding, rotating refresh, paginated read-only snapshots, scheduling, and disconnect are wired. No Intuit sandbox company has crossed the full acceptance run yet |
 | HubSpot CRM | **Built behind a field gate.** OAuth, contacts, companies, deals, archived records, scheduling, and disconnect are scripted-provider tested. No real portal proof yet |
@@ -146,6 +146,25 @@ requires the separate exact approval.
 **When a file disappears from Drive**, its indexed material stays. Local status records a pending owner decision, and additions continue. No removal is applied by the incremental runner. Any later removal needs a separate preview and explicit owner approval.
 
 **One honest note about how this runs.** Drive is a standard, packaged connector inside the installer, not a private script. You connect your own Google account once and load it with the normal ingest command. The existing faster Drive LaunchAgent remains the owner when it is installed on macOS; otherwise the manifest-wide daily task can own Drive on macOS or Windows. The Google sign-in still requires the account owner. Linux remains manual.
+
+### Staged cloud refresh boundary
+
+The cloud switch remains off by default. A bounded ownership/cursor kernel now has
+offline fake-adapter tests. Gmail has a registered incremental native-text
+adapter and a matching ownership-aware laptop bridge. Drive has a bounded,
+selected-folder cloud adapter and matching laptop cursor bridge, tested only with
+synthetic Google responses through the real Worker and daily paths.
+Gmail's offline tests prove scheduled imports, durable page progress, retries and
+return to local reading, without an account or deployment. Attachments, expired
+history and removals of stored mail still require recovery/review. Unsupported
+Drive folder policies, incomplete extraction and unreviewed legacy cursor
+conversion remain held. Owner-use status does not advance until the joined
+provider, native task, answer and release gates pass. Enrollment remains explicit;
+turning on consent alone enrolls or activates no source. The owner can use
+Access > Google after the installer runs `brain connect google --cloud <manifest>`
+with a reviewed source plan. The page separately verifies consent and source
+enrollment. See [the cloud procedure](../docs/google-cloud-connect.md). A new
+Gmail mailbox still needs its complete baseline before incremental enrollment.
 
 ### Gmail and email
 
@@ -536,9 +555,9 @@ reviewed export or a separate connector contract.
 
 ### Dropbox, Box, Airtable
 
-**Dropbox is built behind a field gate.** OAuth, bounded file extraction,
+**Dropbox is built behind a field gate.** User-linked read-only OAuth, automatic home/team-space folder resolution, masked local-cursor receipts, bounded file extraction,
 cursor resume, tombstones, baseline reconciliation, scheduling, and disconnect
-pass scripted provider tests. No real Dropbox account has completed acceptance.
+have scripted provider coverage. A member-home live receipt was supplied with this candidate; team-space live acceptance and the complete seeded gate remain required.
 
 **Box has no native connector.** Use a reviewed export or a locally synced Box
 folder through the watched-folder path. The source-status page must show that
@@ -601,11 +620,14 @@ If you are ever unsure whether a source is connected, do not consult this page. 
 node brain.mjs sources <manifest>
 ```
 
+The owner list shows source names and any positive readable-record counts.
+For the technician table, add `--diagnostics`.
+
 One line per source with the actual concise columns: `name`, `kind`, `zone`,
-`physical`, `readable`, and `freshness`. This is the authenticated current
-overview available to the command. Its source-level counts and freshness still
-do not prove that an exact file arrived, that history is complete, or that the
-item is query-visible.
+`physical`, `readable`, and `freshness`. The stored and readable counts come
+from records in the Brain. Refresh status describes the connector's activity.
+A failed refresh can leave earlier text available to search. Confirm exact
+files, history coverage, and search results with their own evidence.
 
 For the detailed receipt and coverage evidence, use the machine-readable form:
 
@@ -622,3 +644,16 @@ Require source-inventory `contract_version: 3`, `kind: source_inventory`,
 `storage.logical_documents` for registry-versus-D1 drift, and use the receipt
 and `freshness.coverage` fields for run and history claims. Do not reconstruct
 those claims from the concise terminal columns.
+
+## Microsoft cloud Outlook (offline candidate)
+
+`brain connect microsoft --cloud <manifest> --dry-run` plans an owner-owned
+single-tenant Entra app without credentials or network. Omit `--dry-run` for owner
+device-code setup, Worker secret custody and the admin-consent link. Access >
+Microsoft then uses the owner's passkey session and PKCE to connect and enroll
+source `outlook` (kind `microsoft`). Inbox, Sent Items and Archive use bounded daily
+delta refresh with canonical D1/outbox commits and sealed rotating refresh tokens.
+Attachments are metadata only and remain an explicit incomplete source status.
+Connected does not certify mailbox/history completeness; OneDrive, SharePoint,
+calendar and older-source reconciliation are outside this slice. Revocation and
+claims challenges require Reconnect Microsoft. See [Microsoft cloud connection](../docs/microsoft-cloud-connect.md). Defaults remain off; live acceptance is pending.

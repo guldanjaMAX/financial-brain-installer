@@ -1,3 +1,4 @@
+import { validateUnreadQueue } from "./unread-inputs.mjs";
 /**
  * Walk a folder, extract text, and load it into the client's brain.
  *
@@ -22,7 +23,7 @@
 import {
   closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readSync,
   readdirSync, realpathSync, writeFileSync, existsSync, mkdirSync, renameSync,
-  chmodSync, rmSync, statSync,
+  chmodSync, rmSync, statSync, opendirSync,
 } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep, basename, dirname } from "node:path";
 import { createHash } from "node:crypto";
@@ -55,6 +56,28 @@ import { parseLinkedInArchive } from "./linkedin-export.mjs";
 import { MessageSessionizer } from "./message-session.mjs";
 import { MboxStreamSplitter, mboxMessageKey } from "./mbox.mjs";
 import { validateDriveRepairCheckpoint } from "../operations/drive-repair.mjs";
+import { createCloudAvailabilityReader } from "./cloud-availability.mjs";
+
+const CLOUD_READER = Symbol("cloudAvailabilityReader");
+const defaultCloudReader = createCloudAvailabilityReader();
+const cloudReaderOf = file => file?.[CLOUD_READER] || defaultCloudReader;
+
+function requireLocalCloudBytes(path, reader = defaultCloudReader) {
+  const metadata = reader(path);
+  if (metadata.waiting) {
+    localFileFail(metadata.metadataUnavailable ? "CLOUD_METADATA_WAITING" : "CLOUD_FILE_WAITING",
+      "waiting for the cloud");
+  }
+  return metadata;
+}
+
+function cloudWaitingSkip(error, path, subtree = false) {
+  if (!["CLOUD_FILE_WAITING", "CLOUD_METADATA_WAITING"].includes(error?.code)) return null;
+  return { path, reason: "waiting for the cloud", waiting: true, coverage_gap: true,
+    adjudication: "preserve_cloud_waiting", reason_code: error.code === "CLOUD_FILE_WAITING"
+      ? "cloud_file_waiting" : "cloud_metadata_waiting", scope: subtree ? "subtree" : "file",
+    ...(subtree ? { subtree: true } : {}), original_state: "unavailable" };
+}
 
 // Preserve the original ingest/run.mjs API while letting migration-only code
 // import the dependency-free boundary directly.
@@ -93,6 +116,15 @@ export const MAX_MBOX_MESSAGE_BYTES = MAX_FILE_BYTES;
 
 /** Retrospective assessment is intentionally a tiny, read-only sample. */
 export const MAX_LOCAL_ASSESSMENT_ORIGINALS = 10;
+
+export const FIRST_LOCAL_SCAN_MAX_ENTRIES = 2000;
+
+function isWholeCloudRoot(path) {
+  const parts = String(path).replace(/\\/gu, "/").replace(/\/+$/u, "").split("/");
+  const leaf = parts.at(-1) || "";
+  return /^(?:dropbox(?:[ (\-].*)?|onedrive(?:[ \-].*)?|googledrive(?:[ \-].*)?|google drive|my drive|shared drives|box(?:[ \-].*)?)$/iu.test(leaf);
+}
+
 
 // Kept non-enumerable on walk skips so ordinary ingest reporting never gains a
 // raw path, while the read-only assessor can still re-open an empty file using
@@ -204,35 +236,41 @@ const sameDirectoryVersion = (left, right) =>
   left.dev === right.dev && left.ino === right.ino &&
   left.mtimeNs === right.mtimeNs && left.ctimeNs === right.ctimeNs;
 
-function inspectRegularPath(path) {
+function inspectRegularPath(path, reader = defaultCloudReader) {
+  const cloud = requireLocalCloudBytes(path, reader);
   let st;
   try {
     st = lstatSync(path, { bigint: true });
   } catch (error) {
     localFileFail("LOCAL_FILE_METADATA_UNAVAILABLE", `file metadata could not be read: ${error.code || "unavailable"}`);
   }
-  if (st.isSymbolicLink()) {
+  if (st.isSymbolicLink() && !cloud.cloudPlaceholder) {
     localFileFail("LOCAL_FILE_LINK_REFUSED", "symbolic links and junctions are not ingested");
   }
-  if (!st.isFile()) localFileFail("LOCAL_FILE_NOT_REGULAR", "the path is not a regular file");
+  if (!st.isFile() && !(cloud.cloudPlaceholder && !cloud.directory)) {
+    localFileFail("LOCAL_FILE_NOT_REGULAR", "the path is not a regular file");
+  }
   if (st.nlink !== 1n) {
     localFileFail("LOCAL_FILE_LINK_REFUSED", "files with multiple hard links are not ingested");
   }
   return regularFileSnapshot(st);
 }
 
-function approveLocalRoot(root) {
+function approveLocalRoot(root, reader = defaultCloudReader) {
   const rootPath = resolve(String(root));
+  const cloud = requireLocalCloudBytes(rootPath, reader);
   let st;
   try {
     st = lstatSync(rootPath, { bigint: true });
   } catch (error) {
     localFileFail("LOCAL_ROOT_METADATA_UNAVAILABLE", `folder metadata could not be read: ${error.code || "unavailable"}`);
   }
-  if (st.isSymbolicLink()) {
+  if (st.isSymbolicLink() && !cloud.cloudPlaceholder) {
     localFileFail("LOCAL_ROOT_LINK_REFUSED", "the ingest root is a symbolic link or junction");
   }
-  if (!st.isDirectory()) localFileFail("LOCAL_ROOT_NOT_DIRECTORY", "the ingest root is not a directory");
+  if (!st.isDirectory() && !(cloud.cloudPlaceholder && cloud.directory)) {
+    localFileFail("LOCAL_ROOT_NOT_DIRECTORY", "the ingest root is not a directory");
+  }
   let rootReal;
   try {
     rootReal = nativeRealpath(rootPath);
@@ -242,9 +280,9 @@ function approveLocalRoot(root) {
   return { rootPath, rootReal };
 }
 
-function approveWalkedFile(full, rootApproval) {
+function approveWalkedFile(full, rootApproval, reader = defaultCloudReader) {
   const fullPath = resolve(String(full));
-  const identity = inspectRegularPath(fullPath);
+  const identity = inspectRegularPath(fullPath, reader);
   let fileReal;
   try {
     fileReal = nativeRealpath(fullPath);
@@ -271,7 +309,7 @@ function localReadApproval(file) {
   } catch (error) {
     localFileFail("LOCAL_ROOT_REALPATH_UNAVAILABLE", `folder identity could not be resolved: ${error.code || "unavailable"}`);
   }
-  return { rootPath, rootReal, identity: inspectRegularPath(fullPath) };
+  return { rootPath, rootReal, identity: inspectRegularPath(fullPath, cloudReaderOf(file)) };
 }
 
 function openLocalNoFollow(path) {
@@ -310,13 +348,15 @@ function readBoundedLocalFile(fd, maxBytes) {
 }
 
 /** Read only the regular file identity approved by walk(), within its root. */
-function readApprovedLocalFile(file, { maxBytes }) {
+export function readApprovedLocalFile(file, { maxBytes }) {
+  const cloudReader = cloudReaderOf(file);
+  requireLocalCloudBytes(file.full, cloudReader);
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) {
     localFileFail("LOCAL_FILE_LIMIT_INVALID", "the local file size limit is invalid");
   }
   const fullPath = resolve(String(file?.full || ""));
   const approval = localReadApproval(file);
-  const pathBefore = inspectRegularPath(fullPath);
+  const pathBefore = inspectRegularPath(fullPath, cloudReader);
   if (!sameFileIdentity(pathBefore, approval.identity)) {
     localFileFail("LOCAL_FILE_IDENTITY_CHANGED", "the file changed after the folder was scanned; retry the ingest");
   }
@@ -330,6 +370,7 @@ function readApprovedLocalFile(file, { maxBytes }) {
     localFileFail("LOCAL_FILE_OUTSIDE_ROOT", "the file resolves outside the approved ingest root");
   }
 
+  requireLocalCloudBytes(fullPath, cloudReader);
   const fd = openLocalNoFollow(fullPath);
   try {
     let before;
@@ -365,7 +406,7 @@ function readApprovedLocalFile(file, { maxBytes }) {
       localFileFail("LOCAL_FILE_CHANGED_DURING_READ", "the file changed while it was being read; retry the ingest");
     }
 
-    const pathAfter = inspectRegularPath(fullPath);
+    const pathAfter = inspectRegularPath(fullPath, cloudReader);
     let realAfter;
     try {
       realAfter = nativeRealpath(fullPath);
@@ -390,9 +431,11 @@ function readApprovedLocalFile(file, { maxBytes }) {
  * the final iteration throws and the caller discards everything it prepared.
  */
 function* streamApprovedLocalFile(file) {
+  const cloudReader = cloudReaderOf(file);
+  requireLocalCloudBytes(file.full, cloudReader);
   const fullPath = resolve(String(file?.full || ""));
   const approval = localReadApproval(file);
-  const pathBefore = inspectRegularPath(fullPath);
+  const pathBefore = inspectRegularPath(fullPath, cloudReader);
   if (!sameFileIdentity(pathBefore, approval.identity)) {
     localFileFail("LOCAL_FILE_IDENTITY_CHANGED", "the file changed after the folder was scanned; retry the ingest");
   }
@@ -406,6 +449,7 @@ function* streamApprovedLocalFile(file) {
     localFileFail("LOCAL_FILE_OUTSIDE_ROOT", "the file resolves outside the approved ingest root");
   }
 
+  requireLocalCloudBytes(fullPath, cloudReader);
   const fd = openLocalNoFollow(fullPath);
   try {
     let before;
@@ -457,7 +501,7 @@ function* streamApprovedLocalFile(file) {
       localFileFail("LOCAL_FILE_CHANGED_DURING_READ", "the file changed while it was being read; retry the ingest");
     }
 
-    const pathAfter = inspectRegularPath(fullPath);
+    const pathAfter = inspectRegularPath(fullPath, cloudReader);
     let realAfter;
     try {
       realAfter = nativeRealpath(fullPath);
@@ -548,31 +592,75 @@ export function walk(root, {
   retiredDirectoryIdentity = null,
   feedMode = false,
   exclude = [],
+  cloudMetadata = {},
+  firstRun = false,
+  maxEntries,
 } = {}) {
   const files = [];
   const skipped = [];
   let complete = true;
+  let bounded = false, scannedEntries = 0;
+  if (maxEntries !== undefined && (!Number.isSafeInteger(maxEntries) || maxEntries < 1)) {
+    throw new TypeError("the local scan ceiling must be a positive safe integer");
+  }
+  const entryCeiling = Math.min(maxEntries ?? Infinity,
+    firstRun || isWholeCloudRoot(root) ? FIRST_LOCAL_SCAN_MAX_ENTRIES : Infinity);
   const prefixes = privatePrefixes.map((p) => p.toLowerCase());
   const isFeedExcluded = feedExclusionMatcher(feedMode ? exclude : []);
+  const cloudReader = createCloudAvailabilityReader(cloudMetadata);
 
   let rootApproval;
   try {
-    rootApproval = approveLocalRoot(root);
+    rootApproval = approveLocalRoot(root, cloudReader);
   } catch (error) {
+    const waiting = cloudWaitingSkip(error, ".", true);
     return {
       files,
-      skipped: [{
+      skipped: [waiting || {
         path: root,
         reason: localFileSafetyReason(error),
         reason_code: localFileSafetyCode(error),
         scope: "root",
       }],
-      complete: false,
+      complete: !!waiting,
+      bounded: false,
+      scannedEntries: 0,
     };
   }
 
   const isPrivate = (rel) =>
     rel.split(/[\\/]/).some((seg) => prefixes.some((p) => seg.toLowerCase().startsWith(p)));
+
+  // Read bounded chunks of namespace metadata, never readdirSync's complete
+  // array. Count every directory entry, including exclusions and placeholders,
+  // against one shared budget so a wide or deep provider root cannot evade it.
+  function* directoryEntries(dir) {
+    if (scannedEntries >= entryCeiling) { bounded = true; return; }
+    let handle;
+    try {
+      handle = opendirSync(dir, { bufferSize: 1 });
+      let ended = false;
+      while (!ended) {
+        const entries = [];
+        while (entries.length < 64 && scannedEntries < entryCeiling) {
+          const entry = handle.readSync();
+          if (!entry) { ended = true; break; }
+          scannedEntries++;
+          entries.push(entry);
+        }
+        const metadata = cloudReader.many(entries.map(entry => join(dir, entry.name)));
+        for (let i = 0; i < entries.length; i++) yield { entry: entries[i], cloud: metadata[i] };
+        if (!ended && scannedEntries >= entryCeiling) { bounded = true; return; }
+      }
+    } catch (error) {
+      skipped.push({ path: relative(root, dir) || ".",
+        reason: `directory could not be read: ${error.code || "unavailable"}`,
+        reason_code: "directory_read_failed", scope: "directory" });
+      complete = false;
+    } finally {
+      if (handle) handle.closeSync();
+    }
+  }
 
   const visit = (dir) => {
     if (retiredDirectoryIdentity) {
@@ -588,25 +676,10 @@ export function walk(root, {
         throw new RetiredDirectoryEncounteredError();
       }
     }
-    let entries;
-    try {
-      entries = readdirSync(dir, { withFileTypes: true });
-    } catch (e) {
-      // A directory that cannot be listed is reported, never swallowed: a
-      // permission error that silently truncates the walk looks like success.
-      skipped.push({
-        path: dir,
-        reason: `directory could not be read: ${e.code || e.message}`,
-        reason_code: "directory_read_failed",
-        scope: "directory",
-      });
-      complete = false;
-      return;
-    }
-    for (const e of entries) {
+    for (const { entry: e, cloud } of directoryEntries(dir)) {
       const full = join(dir, e.name);
       const rel = relative(root, full);
-      if (e.isSymbolicLink()) {
+      if (e.isSymbolicLink() && !cloud.cloudPlaceholder) {
         // A link can stand in for one prior file or an entire prior subtree, so
         // its children were never enumerated and must never become deletion
         // evidence. That is a constraint on the REMOVAL path, and until 0.4.5 it
@@ -633,7 +706,13 @@ export function walk(root, {
         });
         continue;
       }
-      if (e.isDirectory()) {
+      const directory = e.isDirectory() || (cloud.cloudPlaceholder && cloud.directory);
+      if (cloud.waiting) {
+        const error = { code: cloud.metadataUnavailable ? "CLOUD_METADATA_WAITING" : "CLOUD_FILE_WAITING" };
+        skipped.push(cloudWaitingSkip(error, rel, directory));
+        continue;
+      }
+      if (directory) {
         if (feedMode && isFeedExcluded(rel, true)) {
           skipped.push({
             path: rel,
@@ -661,7 +740,7 @@ export function walk(root, {
         visit(full);
         continue;
       }
-      if (!e.isFile()) continue;
+      if (!e.isFile() && !cloud.cloudPlaceholder) continue;
       if (e.name.startsWith(".")) continue;
       // macOS AppleDouble stubs. A Drive- or USB-synced corpus is full of them:
       // "._contract.pdf" sits beside "contract.pdf", carries only resource-fork
@@ -693,9 +772,10 @@ export function walk(root, {
       }
       let approval;
       try {
-        approval = approveWalkedFile(full, rootApproval);
+        approval = approveWalkedFile(full, rootApproval, () => cloud);
       } catch (error) {
-        skipped.push({
+        const waiting = cloudWaitingSkip(error, rel);
+        skipped.push(waiting || {
           path: rel,
           reason: localFileSafetyReason(error),
           reason_code: localFileSafetyCode(error),
@@ -704,7 +784,7 @@ export function walk(root, {
         });
         // Any identity or containment failure means the walk did not establish
         // a complete deletion boundary, so no ingest or removal may run.
-        complete = false;
+        if (!waiting) complete = false;
         continue;
       }
       const size = Number(approval.identity.size);
@@ -754,17 +834,22 @@ export function walk(root, {
         });
         continue;
       }
-      files.push({
+      const file = {
         full, rel, name: e.name, size, sizeLimit, _localApproval: approval,
         // Unlike a ZIP, an mbox can be admitted without buffering its complete
         // file. Keep the caller's archive bound as its parsing window instead.
         ...(extensionOf(e.name) === ".mbox" ? { mboxScanBytes: archiveBytes } : {}),
-      });
+      };
+      Object.defineProperty(file, CLOUD_READER, { value: cloudReader });
+      files.push(file);
     }
   };
 
   visit(root);
-  return { files, skipped, complete };
+  if (bounded) skipped.push({ path: ".", subtree: true, bounded: true, coverage_gap: true,
+    adjudication: "preserve_scan_remainder", reason_code: "local_walk_bounded", scope: "subtree",
+    reason: "remaining files will be checked in a smaller selected folder" });
+  return { files, skipped, complete, bounded, scannedEntries };
 }
 
 const sha = (b) => createHash("sha256").update(b).digest("hex");
@@ -1610,6 +1695,7 @@ async function prepareMboxArchive(file, { sourceName, scanBytes }) {
   const hasher = createHash("sha256");
   const relPath = file.rel.split(sep).join("/");
   const envelopes = [];
+  let unreadAttachments = 0;
   let unreadable = 0;
   let oversized = 0;
 
@@ -1625,6 +1711,7 @@ async function prepareMboxArchive(file, { sourceName, scanBytes }) {
       unreadable++;
       return;
     }
+    unreadAttachments += parsed.unread?.attachments || 0;
     const text = parsed.error ? "" : String(parsed.text || "").trim();
     // The same floor every other document clears. A message that is only
     // headers is not worth an embedding and would dilute the ones that are.
@@ -1668,7 +1755,7 @@ async function prepareMboxArchive(file, { sourceName, scanBytes }) {
 
   const hash = hasher.digest("hex");
   const stats = splitter.stats;
-  const incomplete = unreadable > 0 || oversized > 0 || stats.truncated;
+  const incomplete = unreadAttachments > 0 || unreadable > 0 || oversized > 0 || stats.truncated;
 
   if (!envelopes.length) {
     let reason;
@@ -1716,6 +1803,7 @@ async function prepareMboxArchive(file, { sourceName, scanBytes }) {
     // anywhere under an ingested folder aborted the WHOLE run, dry run
     // included, and took every unrelated file in that folder with it.
     envelopes: declareFamily(prepared, sourceFileFamilyUid(file, sourceName)),
+    ...(unreadAttachments ? { unread: { reason: "attachment", attachments: unreadAttachments } } : {}),
     note,
     ...(incomplete ? { incomplete: true } : {}),
   };
@@ -1745,7 +1833,7 @@ export function removedSinceLastRun(knownKeys, present) {
 /**
  * Read one file and turn it into an ingest envelope, or into a reasoned skip.
  */
-export async function prepare(file, { sourceName, ocr = null }) {
+export async function prepare(file, { sourceName, ocr = null, readReportCompany = false }) {
   const ext = extensionOf(file.name);
 
   // Local mbox archives are admitted independently of their total size. The
@@ -1759,7 +1847,7 @@ export async function prepare(file, { sourceName, ocr = null }) {
     try {
       return await prepareMboxArchive(file, { sourceName, scanBytes });
     } catch (error) {
-      return { skip: { path: file.rel, reason: localFileSafetyReason(error) } };
+      return { skip: cloudWaitingSkip(error, file.rel) || { path: file.rel, reason: localFileSafetyReason(error) } };
     }
   }
 
@@ -1770,7 +1858,7 @@ export async function prepare(file, { sourceName, ocr = null }) {
   try {
     buf = readApprovedLocalFile(file, { maxBytes: sizeLimit });
   } catch (e) {
-    return { skip: { path: file.rel, reason: localFileSafetyReason(e) } };
+    return { skip: cloudWaitingSkip(e, file.rel) || { path: file.rel, reason: localFileSafetyReason(e) } };
   }
   let hash = sha(buf);
   let actualBytes = buf.length;
@@ -1812,7 +1900,7 @@ export async function prepare(file, { sourceName, ocr = null }) {
   }
 
   if (!canExtract(file.name)) {
-    return { hash, skip: { path: file.rel, reason: `no extractor for "${extensionOf(file.name) || "(no extension)"}" files` } };
+    return { hash, skip: { path: file.rel, code: "unsupported_format", reason: `no extractor for "${extensionOf(file.name) || "(no extension)"}" files` } };
   }
   // Checked on raw bytes, before any decode: decoding binary as UTF-8 yields
   // replacement characters that then read as ordinary text.
@@ -1846,6 +1934,7 @@ export async function prepare(file, { sourceName, ocr = null }) {
     // Null on a dry run and whenever OCR is off, so the cheapest command stays
     // the cheapest command and nothing bills the owner without being asked.
     ocr,
+    ...(readReportCompany ? { readReportCompany } : {}),
     ...(ocr ? {
       ocrDocument: { source: sourceName, sourceItemId: localSourceLocator },
     } : {}),
@@ -1902,8 +1991,12 @@ export async function prepare(file, { sourceName, ocr = null }) {
   }
 
   return {
+    ...(got.unread ? { unread: got.unread } : {}),
+    ...(got.incomplete ? { incomplete: true } : {}),
+    observation,
     hash,
     observation,
+    ...(got.reportCompany ? { reportCompany: got.reportCompany } : {}),
     ...(Array.isArray(got.ocr_page_request_ids)
       ? { ocrPageRequestIds: [...got.ocr_page_request_ids] }
       : {}),
@@ -2144,8 +2237,10 @@ export function loadState(path, { strict = false } = {}) {
       if (strict) throw new Error("invalid checkpoint shape");
       return empty();
     }
+    if (s.unread_inputs !== undefined) validateUnreadQueue(s.unread_inputs);
     return s;
   } catch (error) {
+    if (error.unreadStateInvalid === true) throw error;
     if (!strict && error.code === "ENOENT") return empty();
     if (strict) throw recoveryError();
     return empty();

@@ -2,10 +2,11 @@ import { simpleFinHistoryCoverageSql } from './simplefin-ledger.js';
 import { bankCoverageGaps } from './bank-coverage-intervals.js';
 import { moneyMinorText } from './money-format.js';
 import { moneyOverlapGroups } from './money-query-overlap.js';
-import { openingRowSql, historyCoverageStartSql, historyHoles } from './money-history.js';
+import { openingRowSql, historyCoverageStartSql, historyHoles, requiredMoneyCoverage } from './money-history.js';
 import { pendingInScope } from './money-pending.js';
-import { ASSIGNED_MONEY_FEED_SQL as assignedFeed, ASSIGNED_MONEY_FEED_SYNC_SQL, DISCOVERED_PROVIDER_CONFLICT_SQL,
-  DISCOVERED_LEDGER_REFERENCE_SQL, MONEY_FEED_ASSIGNMENTS_SQL, SIMPLEFIN_LEDGER_REFERENCE_SQL } from './money-feed-assignment.js';
+import { assignedMoneyFeedSql, assignedMoneyFeedSyncSql, DISCOVERED_PROVIDER_CONFLICT_SQL,
+  DISCOVERED_LEDGER_REFERENCE_SQL, MONEY_FEED_ASSIGNMENTS_SQL, SIMPLEFIN_LEDGER_REFERENCE_SQL,
+  MATERIALIZED_SANDBOX_SCOPE, moneyItemEnvironmentSql, moneyLedgerScopeSql } from './money-feed-assignment.js';
 
 export function verifiedMoneySyncInstant(receipt, instant) {
   const parts = typeof receipt === 'string' &&
@@ -25,68 +26,83 @@ export function verifiedMoneySyncInstant(receipt, instant) {
 // The saved request bounds the provider history, never a rolling date computed
 // at answer time. Completion and readable confirmed coverage are separate facts.
 // Keep this fixed projection shared with the independent overview inventory.
-const requestedHistory = completed => `(SELECT MIN(date(substr(h.queued_at,1,10),printf('-%d days',h.requested_days-1)))
+const requestedHistory = (completed, environment) => `(SELECT MIN(date(substr(h.queued_at,1,10),printf('-%d days',h.requested_days-1)))
   FROM bank_feed_items b JOIN bank_feed_backfill h ON h.tenant_id=b.tenant_id AND h.item_ref=b.item_ref
-  WHERE ${assignedFeed} AND h.requested_days BETWEEN 1 AND 2000
+  WHERE ${assignedMoneyFeedSql(environment)} AND h.requested_days BETWEEN 1 AND 2000
     AND date(substr(h.queued_at,1,10),'+0 days')=substr(h.queued_at,1,10)
     ${completed ? `AND h.state='complete' AND h.unread_lines=0 AND h.finished_at>=h.queued_at
       AND h.finished_at<=b.last_synced_at AND (h.provider_history_state='HISTORICAL_UPDATE_COMPLETE'
         OR EXISTS(SELECT 1 FROM simplefin_account_assignments s WHERE s.tenant_id=a.tenant_id
           AND s.item_ref=b.item_ref AND s.entity_slug IS NOT NULL AND ${SIMPLEFIN_LEDGER_REFERENCE_SQL}))` : ''})`;
-const firstPostedSql = `(SELECT MIN(t.posted_on) FROM fin_transactions t WHERE t.tenant_id=a.tenant_id
+const firstPosted = environment => `(SELECT MIN(t.posted_on) FROM main.fin_transactions t WHERE t.tenant_id=a.tenant_id
     AND t.account_slug=a.account_slug AND t.pending=0 AND t.removed_at IS NULL AND t.superseded_by_id IS NULL
+    AND ${moneyLedgerScopeSql('fin_transactions', 't', environment)}
     AND date(t.posted_on,'+0 days')=t.posted_on)`;
-export const MONEY_ACCOUNT_HISTORY_SQL = `json_object(
-  'first_posted',${firstPostedSql},'first_row_opening',${openingRowSql('a',firstPostedSql)},
-  'requested_from',${requestedHistory(false)},'completed_from',${requestedHistory(true)})`;
+export function moneyAccountHistorySql(environment) {
+  const first = firstPosted(environment);
+  return `json_object(
+  'first_posted',${first},'first_row_opening',${openingRowSql('a',first,environment)},
+  'requested_from',${requestedHistory(false,environment)},'completed_from',${requestedHistory(true,environment)})`;
+}
 
 // Confidence is an evidence score, never permission to withhold an answer.
 // Keep private connection reads fixed and project only safe facts. This runs in
 // the same SQLite statement as its clean evidence snapshot, which must match
 // the completed amount snapshot before it can certify anything. No credential
 // or provider identifier is selected.
-export const MONEY_CONFIDENCE_SNAPSHOT_SQL = `SELECT 'confidence_accounts' AS snapshot_kind,json_object(
+const confidenceSnapshotSql = (environment, instant) => `SELECT 'confidence_accounts' AS snapshot_kind,json_object(
   'tenant_id',a.tenant_id,'account_slug',a.account_slug,'last4',a.mask,'currency',a.currency,'feed_mode',a.feed_mode,
-  'opened_on',a.opened_on,'closed_on',a.closed_on,'history',${MONEY_ACCOUNT_HISTORY_SQL},
-  'connected',EXISTS(SELECT 1 FROM bank_feed_items b WHERE ${assignedFeed}),
-  'last_sync',${ASSIGNED_MONEY_FEED_SYNC_SQL},
-  'covered_from',${historyCoverageStartSql('a',firstPostedSql,`c.coverage_status='complete' AND c.basis_state='confirmed' AND ${simpleFinHistoryCoverageSql()}`)},'covered_to',c.covered_to,
+  'opened_on',a.opened_on,'closed_on',a.closed_on,'history',${moneyAccountHistorySql(environment)},
+  'connected',EXISTS(SELECT 1 FROM bank_feed_items b WHERE ${assignedMoneyFeedSql(environment)}),
+  'last_sync',${assignedMoneyFeedSyncSql(environment, instant)},
+  'covered_from',${historyCoverageStartSql('a',firstPosted(environment),`c.coverage_status='complete' AND c.basis_state='confirmed' AND ${simpleFinHistoryCoverageSql()}`)},'covered_to',c.covered_to,
   'coverage_confirmed',CASE WHEN c.coverage_status='complete' AND c.basis_state='confirmed'
     AND date(c.covered_from,'+0 days')=c.covered_from AND date(c.covered_to,'+0 days')=c.covered_to
     AND c.covered_from<=c.covered_to AND COALESCE(c.basis_note,'') NOT LIKE 'Read from a bank export covering %'
     AND ${simpleFinHistoryCoverageSql()} THEN 1 ELSE 0 END
-) AS value,NULL AS value2 FROM (SELECT * FROM fin_accounts WHERE superseded_by_id IS NULL ORDER BY tenant_id,account_slug LIMIT 1001) a
+) AS value,NULL AS value2 FROM (SELECT * FROM fin_accounts a WHERE superseded_by_id IS NULL
+  AND ${moneyLedgerScopeSql('fin_accounts', 'a', environment)} ORDER BY tenant_id,account_slug LIMIT 1001) a
 LEFT JOIN fin_account_coverage c ON c.tenant_id=a.tenant_id AND c.account_slug=a.account_slug AND c.superseded_by_id IS NULL
+  AND ${moneyLedgerScopeSql('fin_account_coverage', 'c', environment)}
 UNION ALL SELECT 'confidence_unassigned',json_object('tenant_id',p.tenant_id,'account_count',count(*),
   'provider_conflict_count',SUM(${DISCOVERED_PROVIDER_CONFLICT_SQL})),NULL
 FROM (${MONEY_FEED_ASSIGNMENTS_SQL}) p
 WHERE EXISTS(SELECT 1 FROM bank_feed_items b WHERE b.tenant_id=p.tenant_id AND b.item_ref=p.item_ref
-  AND b.environment='production' AND b.removed_at IS NULL)
+  AND ${moneyItemEnvironmentSql('b', environment)} AND b.removed_at IS NULL)
   AND NOT EXISTS(SELECT 1 FROM fin_accounts a WHERE a.tenant_id=p.tenant_id AND a.superseded_by_id IS NULL
     AND ${DISCOVERED_LEDGER_REFERENCE_SQL})
 GROUP BY p.tenant_id
 UNION ALL SELECT 'confidence_pending',json_object('tenant_id',tenant_id,'account_slug',account_slug,
   'posted_on',posted_on,'currency',currency,'direction',direction,'amount_minor',SUM(amount_minor),'row_count',count(*)),NULL
 FROM fin_transactions t WHERE pending=1 AND removed_at IS NULL AND superseded_by_id IS NULL
+  AND ${moneyLedgerScopeSql('fin_transactions', 't', environment)}
   AND NOT EXISTS(SELECT 1 FROM fin_transactions p WHERE p.tenant_id=t.tenant_id AND p.account_slug=t.account_slug
     AND p.pending=0 AND p.removed_at IS NULL AND p.superseded_by_id IS NULL AND p.source_provider IS t.source_provider
-    AND t.external_id IS NOT NULL AND p.pending_transaction_id=t.external_id)
+    AND t.external_id IS NOT NULL AND p.pending_transaction_id=t.external_id
+    AND ${moneyLedgerScopeSql('fin_transactions', 'p', environment)})
 GROUP BY tenant_id,account_slug,posted_on,currency,direction`;
 
 // Resolve the retained canonical observation before choosing affected periods.
 // An ID-only withdrawal has no incoming date/account/amount. Unknown lineage
 // therefore affects every associated account/period until it is reconciled.
 // This projection shares the amount snapshot; it exposes no provider IDs.
-const pendingReplacementEventsSql = `WITH pending_events AS MATERIALIZED (
+const replacementEnvironment = (replacement, environment) => `EXISTS(SELECT 1 FROM main.bank_feed_items b
+  WHERE b.tenant_id=${replacement}.tenant_id AND b.item_ref=${replacement}.old_item_ref
+    AND ${moneyItemEnvironmentSql('b', environment)}) AND (${replacement}.new_item_ref IS NULL OR
+  EXISTS(SELECT 1 FROM main.bank_feed_items b WHERE b.tenant_id=${replacement}.tenant_id
+    AND b.item_ref=${replacement}.new_item_ref AND ${moneyItemEnvironmentSql('b', environment)}))`;
+const pendingReplacementEventsSql = environment => `WITH pending_events AS MATERIALIZED (
   SELECT v.*,x.old_item_ref,x.new_item_ref FROM plaid_replacement_events v JOIN plaid_item_replacements x
     ON x.tenant_id=v.tenant_id AND x.operation_ref=v.operation_ref
   WHERE x.tenant_id=a.tenant_id AND x.state<>'cancelled' AND (v.revision>x.published_revision OR NOT EXISTS(SELECT 1 FROM plaid_replacement_decisions d WHERE d.tenant_id=v.tenant_id AND d.operation_ref=v.operation_ref AND d.revision=v.revision AND d.event_index=v.event_index))
+    AND ${replacementEnvironment('x', environment)}
     AND (a.source_feed='bank-feed:'||x.old_item_ref OR EXISTS(SELECT 1 FROM plaid_replacement_bindings b
       WHERE b.tenant_id=x.tenant_id AND b.operation_ref=x.operation_ref AND b.account_slug=a.account_slug))
 )`;
-const legacyReplacementLineageSql = `, lineage AS (
+const legacyReplacementLineageSql = environment => `, lineage AS (
   SELECT v.operation_ref,v.revision,v.event_index,t.account_slug,t.posted_on,t.currency,t.direction,t.amount_minor
-  FROM pending_events v JOIN main.fin_transactions t ON t.tenant_id=v.tenant_id AND (
+  FROM pending_events v JOIN main.fin_transactions t ON t.tenant_id=v.tenant_id
+    AND ${moneyLedgerScopeSql('fin_transactions', 't', environment)} AND (
     EXISTS(SELECT 1 FROM plaid_replacement_aliases l WHERE l.tenant_id=v.tenant_id AND l.operation_ref=v.operation_ref
       AND l.provider_id IN (v.provider_id,json_extract(v.payload_json,'$.pending_id')) AND l.canonical_row_id=t.id)
     OR (NOT EXISTS(SELECT 1 FROM plaid_replacement_aliases l WHERE l.tenant_id=v.tenant_id AND l.operation_ref=v.operation_ref
@@ -115,7 +131,7 @@ const replacementEffectsSql = `, effects AS (
     OR EXISTS(SELECT 1 FROM plaid_replacement_aliases l WHERE l.tenant_id=v.tenant_id AND l.operation_ref=v.operation_ref AND l.provider_id=v.provider_id))
     AND NOT EXISTS(SELECT 1 FROM lineage l WHERE l.operation_ref=v.operation_ref AND l.revision=v.revision AND l.event_index=v.event_index)
 ) SELECT json_group_array(json_object('phase',phase,'date',date,'currency',currency,'direction',direction,'amount',amount)) FROM effects`;
-const legacyReplacementReviewValuesSql = pendingReplacementEventsSql+legacyReplacementLineageSql+replacementEffectsSql;
+const legacyReplacementReviewValuesSql = environment => pendingReplacementEventsSql(environment)+legacyReplacementLineageSql(environment)+replacementEffectsSql;
 
 // Resolve all retained identities through the immutable correction edges.
 // Conflicting branches expose every candidate, rather than allowing one stale
@@ -123,7 +139,7 @@ const legacyReplacementReviewValuesSql = pendingReplacementEventsSql+legacyRepla
 // Materialize the journal projections once per account snapshot. Re-expanding
 // recursive identity/head views for each held event grows rapidly after moves
 // and repeated connection replacements, despite the small number of rows.
-const occurrenceReviewValuesSql = pendingReplacementEventsSql+`,
+const occurrenceReviewValuesSql = environment => pendingReplacementEventsSql(environment)+`,
 retained_identities AS MATERIALIZED (SELECT * FROM plaid_occurrence_identities WHERE tenant_id=a.tenant_id),
 retained_links AS MATERIALIZED (SELECT origin_row_id,successor_row_id FROM plaid_occurrence_links WHERE tenant_id=a.tenant_id),
 retained_items AS MATERIALIZED (SELECT * FROM plaid_replacement_item_lineage WHERE tenant_id=a.tenant_id),
@@ -158,19 +174,31 @@ roots AS MATERIALIZED (
   FROM roots r JOIN root_heads h ON h.origin_row_id=r.origin_row_id
   JOIN history ON history.head_row_id=h.head_row_id
   JOIN main.fin_transactions t ON t.tenant_id=a.tenant_id AND t.id=history.row_id
+    AND ${moneyLedgerScopeSql('fin_transactions', 't', environment)}
 )`+replacementEffectsSql;
 
-export function moneyConfidenceSnapshotSql(replacementTables=false,occurrenceTables=replacementTables) {
-  return replacementTables ? MONEY_CONFIDENCE_SNAPSHOT_SQL.replace("  'connected',",`  'replacement_intervals',json((SELECT json_group_array(json_object('from',i.covered_from,'to',i.covered_to))
-    FROM bank_account_coverage_intervals i WHERE i.tenant_id=a.tenant_id AND i.account_slug=a.account_slug)),
-  'replacement_review_values',json((${occurrenceTables ? occurrenceReviewValuesSql : legacyReplacementReviewValuesSql})),
+export function moneyConfidenceSnapshotSql(replacementTables=false,occurrenceTables=replacementTables,environment='production',instant) {
+  if (environment === 'sandbox') {
+    const evidence = moneyConfidenceSnapshotSql(replacementTables, occurrenceTables, MATERIALIZED_SANDBOX_SCOPE, instant);
+    // D1 limits expression depth to 100. Resolve provider/environment once
+    // before reading the nested account, reconciliation and pending evidence.
+    return `SELECT * FROM (WITH mq_sandbox_items AS MATERIALIZED (
+      SELECT b.tenant_id,b.item_ref FROM main.bank_feed_items b WHERE ${moneyItemEnvironmentSql('b','sandbox')}
+    ) ${evidence})`;
+  }
+  const snapshot = confidenceSnapshotSql(environment, instant);
+  return replacementTables ? snapshot.replace("  'connected',",`  'replacement_intervals',json((SELECT json_group_array(json_object('from',i.covered_from,'to',i.covered_to))
+    FROM bank_account_coverage_intervals i JOIN plaid_item_replacements x ON x.tenant_id=i.tenant_id AND x.operation_ref=i.operation_ref
+    WHERE i.tenant_id=a.tenant_id AND i.account_slug=a.account_slug AND ${replacementEnvironment('x', environment)})),
+  'replacement_review_values',json((${(occurrenceTables ? occurrenceReviewValuesSql : legacyReplacementReviewValuesSql)(environment)})),
   'replacement_review_from',(SELECT MIN(CASE WHEN x.operation_ref IS NOT NULL THEN COALESCE(date(c.covered_to,'+1 day'),'0001-01-01') END)
     FROM plaid_item_replacements x WHERE x.tenant_id=a.tenant_id AND x.state NOT IN ('cancelled','active')
+      AND ${replacementEnvironment('x', environment)}
       AND (x.state<>'rolled_back' OR EXISTS(SELECT 1 FROM plaid_replacement_events v
         WHERE v.tenant_id=x.tenant_id AND v.operation_ref=x.operation_ref AND (v.revision>x.published_revision OR NOT EXISTS(SELECT 1 FROM plaid_replacement_decisions d WHERE d.tenant_id=v.tenant_id AND d.operation_ref=v.operation_ref AND d.revision=v.revision AND d.event_index=v.event_index))))
       AND (a.source_feed='bank-feed:'||x.old_item_ref OR EXISTS(SELECT 1 FROM plaid_replacement_bindings b
         WHERE b.tenant_id=x.tenant_id AND b.operation_ref=x.operation_ref AND b.account_slug=a.account_slug))),
-  'connected',`) : MONEY_CONFIDENCE_SNAPSHOT_SQL;
+  'connected',`) : snapshot;
 }
 
 const DAY = 86400000;
@@ -635,7 +663,10 @@ export function scoreMoneyConfidence({ accounts, coverage, amounts, pending, una
   const inventory = accounts.filter(a => matches(a, scope));
   if (!inventory.length) return discovery.gaps.reduce((confidence, { reason, missing }) => limitMoneyConfidence(confidence, reason, missing),
     unknownMoneyConfidence('No needed accounts are verified in the recorded inventory.', 'Record and connect the needed accounts, with last four and confirmed coverage for ' + scope.from + ' through ' + scope.to + '. Missing dollar impact is unknown.'));
-  const selected = inventory.filter(a => (!moneyAccountStart(a) || moneyAccountStart(a) <= scope.to) && (!dateValue(a.closed_on) || a.closed_on >= scope.from));
+  const required = new Set(requiredMoneyCoverage((coverage || []).filter(c=>inventory.some(a=>key(a)===key(c))),scope,
+    [...historyRows,...(pending || [])]).map(key));
+  const selected = inventory.filter(a => (!coverage?.some(c=>key(c)===key(a)) || required.has(key(a))) &&
+    (!moneyAccountStart(a) || moneyAccountStart(a) <= scope.to) && (!dateValue(a.closed_on) || a.closed_on >= scope.from));
   let score = 100, ceiling = 100, missingAccounts = 0, missingDays = 0, totalDays = 0;
   const reasons = [], missing = [];
   const lower = (cap, reason, fix) => { ceiling = Math.min(ceiling, cap); reasons.push(reason); missing.push(fix); };
@@ -698,7 +729,7 @@ export function scoreMoneyConfidence({ accounts, coverage, amounts, pending, una
     }
     const c = coverage?.find(c => key(c) === key(a));
     const holes=completeStatement?[]:historyHoles(historyRows,a,scope);
-    for(const h of holes)lower(89,`${label}: possible feed hole ${h.from} through ${h.to} in a busy account; $0 quantified; amount unknown.`,
+    for(const h of holes)lower(89,`${label}: possible feed hole ${h.from} through ${h.to} in a busy account; amount not known yet.`,
       `${label}: complete statements or a bank history reconciliation for ${h.from} through ${h.to}.`);
     if(pendingRequested && c?.feed_kind==='simplefin')lower(69,`${label}: pending not collected; amount unknown.`,`${label}: current bank pending entries or a feed that collects pending transactions.`);
     if (!c) lower(69, `${label} clean coverage could not be matched to the inventory.`, `${label}: read matching clean account coverage and supporting rows.`);

@@ -15,6 +15,10 @@ function digest(value) {
   return `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
 }
 
+export function dailyManifestContentHash(manifest) {
+  return digest(manifest);
+}
+
 export function dailyRefreshPrincipal({
   platform = process.platform,
   uid = typeof process.getuid === "function" ? process.getuid() : null,
@@ -255,12 +259,20 @@ export async function planDailyRefresh({
     source_names: selection === "held" ? [] : source_names,
     ...(selection === undefined ? {} : { selection, hold_reason }),
   })));
+  // A package-only update writes brain.version into the manifest. The stable
+  // task's approved schedule still covers every setting that can change work.
+  const scheduleManifest = { ...m };
+  if (scheduleManifest.brain) {
+    scheduleManifest.brain = { ...scheduleManifest.brain };
+    delete scheduleManifest.brain.version;
+  }
   return Object.freeze({
     schema_version: 1,
     identity: dailyRefreshIdentity(m, principal),
     manifest_path: resolve(String(manifestPath || "")),
     manifest_path_hash: digest(resolve(String(manifestPath || ""))),
-    manifest_content_hash: digest(m),
+    manifest_content_hash: dailyManifestContentHash(m),
+    schedule_manifest_content_hash: dailyManifestContentHash(scheduleManifest),
     source_plan_hash: sourcePlanHash,
     platform,
     enabled,

@@ -1,0 +1,111 @@
+import { normalizeGmailSince } from './gmail-policy.js';
+import { listChangePage, readMailboxProfile, readMessage } from './cloud-gmail-reader.js';
+import { providerAuthCode } from './provider-signin.js';
+
+export const GMAIL_CURSOR_FORMAT='gmail-refresh-v1';
+export const GMAIL_BRIDGE_VERSION='gmail-native-v1';
+export const GMAIL_ORIGINS=Object.freeze(['https://gmail.googleapis.com','https://oauth2.googleapis.com']);
+export const gmailRefreshError=(reason, progressHold = typeof reason === 'string' ? reason : undefined)=>Object.assign(
+  new Error('Gmail refresh is incomplete. Its saved checkpoint is retained.'),
+  {code:'gmail_incomplete',...(['unreadable','authorization'].includes(progressHold)?{progressHold}:{}),
+    ...(providerAuthCode(reason,'gmail') ? {providerAuthCode:providerAuthCode(reason,'gmail')} : {})});
+const history=value=>typeof value==='string' && /^\d{1,20}$/.test(value);
+const runId=value=>typeof value==='string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value);
+const token=value=>value===null || typeof value==='string' && value.trim().length>0 && value.length<=4096;
+const exactKeys=(value,keys)=>value && typeof value==='object' && !Array.isArray(value) &&
+  Object.keys(value).length===keys.length && keys.every(k=>Object.hasOwn(value,k));
+
+export async function gmailDigest(value) {
+  return [...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(value)))].map(x=>x.toString(16).padStart(2,'0')).join('');
+}
+export function gmailRefreshCursor(historyId) {
+  if(!history(historyId))throw gmailRefreshError();
+  return JSON.stringify({v:1,history:historyId,sequence:0,active:false,pageToken:null,seenTokens:[],pending:null,run:null});
+}
+export function parseGmailCursor(raw) {
+  if(typeof raw!=='string' || raw.length>65536)throw gmailRefreshError();
+  const c=JSON.parse(raw);
+  if(!exactKeys(c,['v','history','sequence','active','pageToken','seenTokens','pending','run']) || c.v!==1 || !history(c.history) ||
+    !Number.isSafeInteger(c.sequence) || c.sequence<0 || c.sequence>Number.MAX_SAFE_INTEGER-1000 || typeof c.active!=='boolean' ||
+    !token(c.pageToken) || !Array.isArray(c.seenTokens) || c.seenTokens.length>20 ||
+    c.seenTokens.some(x=>x===null || !token(x)) || new Set(c.seenTokens).size!==c.seenTokens.length ||
+    !c.active && (c.pending!==null || c.pageToken!==null || c.seenTokens.length || c.run!==null) ||
+    c.active && (!exactKeys(c.run,['id','sequence','startedAt']) || !runId(c.run.id) || !Number.isSafeInteger(c.run.sequence) || c.run.sequence<1 ||
+      !Number.isSafeInteger(c.run.startedAt) || c.run.startedAt<0))throw gmailRefreshError();
+  if(c.pending!==null) {
+    const p=c.pending;
+    if(!c.active || !exactKeys(p,['ids','nextPageToken','endHistory','observedAt']) || !Array.isArray(p.ids) || p.ids.length<1 || p.ids.length>100 ||
+      p.ids.some(id=>typeof id!=='string' || !/^[A-Za-z0-9_-]{1,256}$/.test(id)) || new Set(p.ids).size!==p.ids.length ||
+      !token(p.nextPageToken) || !history(p.endHistory) || BigInt(p.endHistory)<BigInt(c.history) ||
+      !Number.isSafeInteger(p.observedAt) || p.observedAt<0)throw gmailRefreshError();
+  }
+  return c;
+}
+export function parseGmailBinding(raw) {
+  const b=JSON.parse(raw);
+  if(!exactKeys(b,['v','source','installation','consent','mailbox','since']) || b.v!==1 ||
+    typeof b.source!=='string' || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(b.source) ||
+    ![b.installation,b.mailbox].every(x=>typeof x==='string' && /^[a-f0-9]{64}$/.test(x)) ||
+    typeof b.consent!=='string' || !/^[A-Za-z0-9_-]{43}$/.test(b.consent) || normalizeGmailSince(b.since)!==b.since)throw gmailRefreshError();
+  return b;
+}
+
+// The same read-only proposal codec runs in the Worker and on the laptop.
+// Message identities live in D1; no fetched message text enters the cursor.
+export function createGmailProposalReader({binding,sourceName,deps,verifyMailbox=true}) {
+  const bound=parseGmailBinding(binding);let verified=false;
+  if(bound.source!==sourceName)throw gmailRefreshError();
+  return async({cursor,budget})=>{
+    const c=parseGmailCursor(cursor);
+    if(!c.active)return {from:cursor,type:'start',observedAt:Date.now(),runId:crypto.randomUUID()};
+    if(verifyMailbox && !verified) {
+      const profile=await readMailboxProfile(deps(budget));
+      if(profile.code)throw gmailRefreshError(profile,profile.code==='TokenExpired'?'authorization':undefined);
+      if(await gmailDigest(profile.mailbox)!==bound.mailbox)throw gmailRefreshError('authorization');
+      verified=true;
+    }
+    if(!c.pending) {
+      budget.page();
+      const page=await listChangePage({cursor:c.history,pageToken:c.pageToken,pageSize:10},deps(budget));
+      if(page.code || page.nextPageToken!==null && c.seenTokens.includes(page.nextPageToken))throw gmailRefreshError(page);
+      return {from:cursor,type:'page',page,observedAt:Date.now()};
+    }
+    const result=await readMessage(c.pending.ids[0],{...deps(budget),sourceName,policy:{since:bound.since}});
+    if(result.code || result.cursor_blocking)throw gmailRefreshError(result,
+      result.cursor_blocking ? 'unreadable' : undefined);
+    return {from:cursor,type:'message',result};
+  };
+}
+
+export function transitionGmailProposal(proposal,cursor) {
+  if(proposal?.from!==cursor)throw gmailRefreshError();
+  const c=parseGmailCursor(cursor);c.sequence++;
+  if(proposal.type==='start' && !c.active) {
+    if(!exactKeys(proposal,['from','type','observedAt','runId']) || !runId(proposal.runId) || !Number.isSafeInteger(proposal.observedAt) || proposal.observedAt<0)throw gmailRefreshError();
+    c.active=true;c.run={id:proposal.runId,sequence:c.sequence,startedAt:proposal.observedAt};
+  } else if(proposal.type==='page' && c.active && !c.pending) {
+    if(!exactKeys(proposal,['from','type','page','observedAt']))throw gmailRefreshError();
+    const p=proposal.page;
+    if(!exactKeys(p,['messageIds','nextPageToken','nextCursor']) || !Array.isArray(p.messageIds) || p.messageIds.length>100 ||
+      !token(p.nextPageToken) || !history(p.nextCursor) || BigInt(p.nextCursor)<BigInt(c.history) ||
+      !Number.isSafeInteger(proposal.observedAt) || proposal.observedAt<0 ||
+      p.nextPageToken!==null && (p.nextPageToken===c.pageToken || c.seenTokens.includes(p.nextPageToken)))throw gmailRefreshError();
+    c.pending={ids:p.messageIds,nextPageToken:p.nextPageToken,endHistory:p.nextCursor,observedAt:proposal.observedAt};
+  } else if(proposal.type==='message' && c.pending) {
+    if(!exactKeys(proposal,['from','type','result']))throw gmailRefreshError();
+    c.pending.ids=c.pending.ids.slice(1);
+  } else throw gmailRefreshError();
+  let complete=false;
+  if(c.pending?.ids.length===0) {
+    const p=c.pending;
+    if(p.nextPageToken===null) {
+      c.history=p.endHistory;c.active=false;c.pageToken=null;c.seenTokens=[];c.run=null;complete=true;
+    } else {
+      c.pageToken=p.nextPageToken;c.seenTokens.push(p.nextPageToken);
+      if(c.seenTokens.length>20)throw gmailRefreshError();
+    }
+    c.pending=null;
+  }
+  const nextCursor=JSON.stringify(c);parseGmailCursor(nextCursor);
+  return {nextCursor,complete,sequence:c.sequence,history:c.history};
+}

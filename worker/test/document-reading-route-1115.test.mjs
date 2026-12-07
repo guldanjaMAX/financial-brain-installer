@@ -23,6 +23,7 @@ const TOTAL = 600;
 const QUESTION = 'What does the vendor renewal schedule say?';
 const markers = value => [...new Set([...String(value).matchAll(/\[(\d+)\]/g)].map(m => Number(m[1])))].sort((a, b) => a - b);
 const prose = documentAnswerProse;
+const answerLead = body => body.answer.split('\n\nCoverage:')[0];
 // One sentence per chunk, padded to exactly one chunk, so chunk i holds line i.
 const chunkLine = text => text.padEnd(CHUNK - 1, '.') + ' ';
 const lineAt = (lines, n, i) => chunkLine(lines[i] ?? `Archive item ${n}-${i} is routine filler text`);
@@ -68,6 +69,43 @@ async function think(f) {
   assert.equal(response.status, 200);
   return response.json();
 }
+
+test('a named invoice amount leads during a model outage while related figures stay cited under Coverage', async t => {
+  const { f, ingest } = await fixture(t, () => { throw new Error('fixture model outage'); });
+  try {
+    await ingest([
+      doc('target', 'Invoice', '# Invoice\nfixture-olive-19\nInvoice amount: USD 814.63. Synthetic record only.'),
+      doc('other', 'Invoice archive', 'Invoice amount: USD 12.55. An unrelated invoice is on file.'),
+    ]);
+    const response = await f.post('/api/rag/think', { q: 'What is the invoice amount in fixture-olive-19?' }, await f.ownerHeaders());
+    assert.equal(response.status, 200);
+    const body = await response.json();
+    const lead = answerLead(body);
+    const target = body.citations.find(c => c.ref === 'target');
+    assert.ok(target);
+    assert.ok(lead.startsWith(`As of 2026-11-10, the requested record says: "Invoice amount: USD 814.63." [${target.n}].`));
+    assert.doesNotMatch(lead, /USD 12\.55/);
+    assert.match(body.answer.slice(lead.length), /What it read:\n[\s\S]*USD 12\.55/);
+    assert.equal(body.answer_contract.rung, 3);
+    assert.equal(body.answer_contract.written, undefined);
+    assert.ok(body.confidence.percent <= 69);
+    for (const missing of body.confidence.missing) assert.ok(body.answer.includes(missing));
+    assert.equal(answerResponseContractDiagnostic(body), null);
+    for (const forged of [
+      body.answer.replace('USD 814.63.', 'USD 814.6.'),
+      body.answer.replace('2026-11-10, the requested record', '2026-11-09, the requested record'),
+      body.answer.replace('What it read:\n', 'What it read:\nAn invented USD 77.77.\n'),
+    ]) assert.notEqual(answerResponseContractDiagnostic({ ...body, answer: forged }), null);
+
+    await ingest([doc('copy', 'Second invoice', 'fixture-olive-19\nInvoice amount: USD 999.00.')]);
+    const ambiguous = await f.post('/api/rag/think', { q: 'What is the invoice amount in fixture-olive-19?' }, await f.ownerHeaders());
+    const ambiguousBody = await ambiguous.json();
+    assert.match(answerLead(ambiguousBody), /could not match one amount/);
+    assert.doesNotMatch(answerLead(ambiguousBody), /USD/);
+    assert.match(ambiguousBody.answer, /What it read:\n[\s\S]*USD 999\.00/);
+    assert.equal(answerResponseContractDiagnostic(ambiguousBody), null);
+  } finally { f.close(); }
+});
 
 for (const arm of ['model failure', 'draft cites [0]']) test(`a 600-chunk record with bracketed digits passes acceptance: ${arm}`, async t => {
   const { f, ingest } = await fixture(t, () => {

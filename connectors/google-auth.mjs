@@ -1,3 +1,4 @@
+import { installerChildEnvironment, verifiedInstallerSession, installerPause } from "../operations/installer-session.mjs";
 /**
  * A release can carry the Financial Brain Desktop app's public client ID.
  * Owners can also use a Desktop app from their own Google Cloud project.
@@ -22,6 +23,7 @@ import { fileURLToPath } from "node:url";
 import { TextDecoder } from "node:util";
 import { restrictWindowsFileToCurrentUser } from "../operations/current-user-file.mjs";
 import { startSignInHandoff } from "../operations/desktop-browser.mjs";
+import { helpProviderReceipt } from "../worker/src/lib/help-provider-diagnostics.js";
 import {
   disposeWindowsDpapiSession, prepareWindowsDpapiSession, recordWindowsDpapiHelperInvocation,
   runWithWindowsDpapiHelper,
@@ -87,6 +89,7 @@ export function googleAuthChildEnvironment(
       if (typeof value === "string" && value) clean[name] = value;
     }
   }
+  Object.assign(clean, installerChildEnvironment(environment));
   return clean;
 }
 
@@ -176,7 +179,169 @@ const PAGE = (title, body, code = "") =>
  *
  * Blocks until the browser redirects back, the user cancels, or it times out.
  */
-export async function authorize({
+export async function authorize(options = {}) {
+  return options.installerSession ? authorizeInstaller(options) : authorizeOrdinary(options);
+}
+
+// Provider text is untrusted and can include private details. Only fixed copy leaves this boundary.
+function googleSignInFailure(reason) {
+  if (reason === 'admin_policy_enforced') return {
+    code: 'google_admin_approval_required',
+    message: 'Your Google Workspace administrator needs to approve this app. Return to Financial Brain Setup and open the help note for your installer. Repeating sign-in will not change this policy.'
+  };
+  if (reason === 'org_internal') return {
+    code: 'google_organization_required',
+    message: 'This Google app is limited to an organization. Return to Financial Brain Setup and ask your installer to check the approved app and account.'
+  };
+  if (reason === 'access_denied') return {
+    code: 'google_access_denied',
+    message: 'Google access was cancelled or denied. Return to Financial Brain Setup to review the account and permissions with your installer.'
+  };
+  return { code: 'google_sign_in_failed', message: 'Google sign-in did not finish. Return to Financial Brain Setup and open the help note for your installer.' };
+}
+
+async function authorizeInstaller({ clientId, clientSecret, scopes, port = DEFAULT_PORT, timeoutMs = 300_000, open = true,
+  installerSession, installerBinding, deferInstallerFinish, createServerImpl = createServer, fetchImpl = fetch,
+} = {}) {
+  if (!clientId) throw new Error("clientId is required");
+  if (!scopes?.length) throw new Error("at least one scope is required");
+
+  const { verifier, challenge } = pkce();
+  const state = b64url(randomBytes(16));
+  const url = buildAuthUrl({ clientId, scopes, challenge, state, port });
+
+  const session = await verifiedInstallerSession(installerSession);
+  if (session && open !== true) throw installerPause("INSTALLER_BROWSER_REQUIRED");
+  const operation = session ? await session.openProvider({operation: randomBytes(16).toString("hex"), provider: "google", binding: installerBinding?.digest, mode: "browser"}) : null;
+  let timer, server, navigation = Promise.resolve();
+  try {
+  const code = await new Promise((resolve, reject) => {
+    server = createServerImpl((req, res) => {
+      const got = new URL(req.url, redirectUri(port));
+      if (got.pathname !== "/") {
+        res.writeHead(404).end();
+        return;
+      }
+      const err = got.searchParams.get("error");
+      const returnedState = got.searchParams.get("state");
+      const finish = (status, page) => {
+        res.writeHead(status, { "content-type": "text/html; charset=utf-8" }).end(page);
+        server.close();
+      };
+      if (err) {
+        const failure = googleSignInFailure(err);
+        finish(400, PAGE('Google is not connected', failure.message, failure.code));
+        reject(Object.assign(new Error(failure.message), { code: failure.code }));
+        return;
+      }
+      // A mismatched state means this redirect did not come from the request we
+      // made. Refusing it is the entire point of sending one.
+      if (returnedState !== state) {
+        finish(400, PAGE("Not connected", "The response did not match the request. Nothing was connected. Go back to Financial Brain Setup if you started there, or return to Claude to try again.", "state_mismatch"));
+        reject(new Error("state mismatch: the redirect did not come from this authorisation request"));
+        return;
+      }
+      const c = got.searchParams.get("code");
+      if (!c) {
+        finish(400, PAGE("Not connected", "Google did not send a sign-in confirmation. Nothing was connected. Go back to Financial Brain Setup if you started there, or return to Claude to try again.", "missing_code"));
+        reject(new Error("no authorisation code in the redirect"));
+        return;
+      }
+      // The callback has a code. The exchange and protected store write still have to succeed.
+      finish(200, PAGE("Google sign-in received", session
+        ? "You can close this tab and return to Financial Brain Setup. Setup is checking the connection."
+        : "Go back to Financial Brain Setup if you started there. Otherwise, return to Claude to check the connection. You can close this tab."));
+      resolve(c);
+    });
+
+    server.on("error", (e) =>
+      reject(
+        new Error(
+          e.code === "EADDRINUSE"
+            ? `port ${port} is already in use, so the sign-in cannot complete. Close whatever is using it, or pass --port with a different value.`
+            : e.message
+        )
+      )
+    );
+
+    // Bound to loopback only. Nothing on the network can reach it.
+    server.listen(port, "127.0.0.1", () => {
+      const browserFailed = () => {
+        server.close();
+        reject(new Error("Could not open a browser. Run Google connect again from a desktop session with a default browser."));
+      };
+      if (operation) {
+        navigation = operation.navigate(url);
+        navigation.catch(browserFailed);
+      } else if (open && !openBrowser(url, { onError: browserFailed })) browserFailed();
+    });
+
+    timer = setTimeout(() => {
+      server.close();
+      reject(Object.assign(new Error("timed out waiting for the browser to complete sign-in"), { code: "callback_timeout" }));
+    }, timeoutMs).unref();
+  });
+
+  await navigation;
+  const result = await exchangeInstallerCode({ clientId, clientSecret, code, verifier, port, fetchImpl });
+  if (operation) {
+    if (!scopes.every(scope => String(result.scope || "").split(" ").includes(scope))) throw installerPause("INSTALLER_GOOGLE_SCOPES_MISSING");
+    if (deferInstallerFinish) deferInstallerFinish(operation);
+    else await operation.finish("verified", "provider_verified");
+  }
+  return result;
+  } catch (error) {
+    if (operation) {
+      try {await operation.finish("failed", "provider_failed");} catch {}
+      throw installerPause("INSTALLER_GOOGLE_UNFINISHED");
+    }
+    throw error;
+  } finally {clearTimeout(timer);server?.close();}
+}
+
+async function exchangeInstallerCode({ clientId, clientSecret, code, verifier, port = DEFAULT_PORT, fetchImpl = fetch,
+  timeoutSignal = ms => AbortSignal.timeout(ms) }) {
+  const body = new URLSearchParams({
+    client_id: clientId,
+    code,
+    code_verifier: verifier,
+    grant_type: "authorization_code",
+    redirect_uri: redirectUri(port),
+  });
+  if (clientSecret) body.set("client_secret", clientSecret);
+
+  const signal = timeoutSignal(30_000);
+  let res, json;
+  try {
+    res = await fetchImpl(TOKEN_URL, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body, signal,
+    });
+    json = await res.json();
+  } catch {
+    const timedOut = signal.aborted;
+    throw Object.assign(new Error(timedOut
+      ? 'Google took too long to finish connecting. Keep Setup open and return to Setup for help before trying sign-in again.'
+      : 'The Google connection was interrupted. Keep Setup open and return to Setup for help before trying sign-in again.'),
+      { code: timedOut ? 'google_exchange_timeout' : 'google_exchange_interrupted' });
+  }
+  if (!res.ok) throw new Error(`token exchange failed (${res.status})`);
+  if (!json.refresh_token) {
+    throw new Error(
+      "Google did not return a refresh token. Without one this connection stops working in an hour. " +
+        "Revoke the app at myaccount.google.com/permissions and connect again."
+    );
+  }
+  return {
+    refresh_token: json.refresh_token,
+    access_token: json.access_token,
+    expires_at: Date.now() + (json.expires_in || 3600) * 1000,
+    scope: json.scope,
+  };
+}
+
+async function authorizeOrdinary({
   clientId, clientSecret, scopes, port = DEFAULT_PORT, timeoutMs = 300_000, open = true,
   openImpl, copyLink, log,
 } = {}) {
@@ -1601,7 +1766,7 @@ export function createTokenProvider({
     }
     const json = await res.json().catch(() => ({}));
     if (!res.ok) {
-      if (json.error === "invalid_grant") {
+      if (json.error === "invalid_grant" && res.status !== 429 && res.status < 500) {
         const e = new Error(
           "the Google connection is no longer valid and cannot be refreshed. Reconnect with `brain connect google`.\n" +
             "  Common causes: the OAuth consent screen is still in Testing (those refresh tokens expire after 7 days,\n" +
@@ -1609,6 +1774,8 @@ export function createTokenProvider({
             "  or a password change with Gmail scopes attached."
         );
         e.needsReauth = true;
+        e.provider_help = helpProviderReceipt("google", { code: json.error, message: json.error_description });
+        e.providerAuthCode = 'invalid_grant';
         throw e;
       }
       throw new Error(`token refresh failed (${res.status})`);

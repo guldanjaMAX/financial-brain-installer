@@ -51,7 +51,10 @@ try {
     await nav.getByRole("button", { name: "Banks", exact: true }).waitFor();
     assert.deepEqual(await nav.getByRole("button").allTextContents(), ["Home", "Banks", "Access", "Sources", "Help", "More"]);
     await page.getByText("Offline Bank", { exact: true }).waitFor();
-    await page.getByText("Paperwork folder needs a look.").waitFor();
+    await page.getByText("Paperwork folder", { exact: true }).waitFor();
+    await page.getByText("4 documents").waitFor();
+    assert.equal(await page.getByText("Paperwork folder needs a look.").count(), 0);
+    assert.equal(await page.getByText("Newer files are not confirmed.").count(), 0);
     await screenshot("home");
     await nav.getByRole("button", { name: "Banks", exact: true }).click();
     const current = page.locator("li").filter({ has: page.getByRole("heading", { name: "Current Bank", exact: true }) });
@@ -97,6 +100,9 @@ try {
     }
     await nav.getByRole("button", { name: "Sources", exact: true }).click();
     await page.getByRole("heading", { name: "Sources", exact: true }).waitFor();
+    await page.getByText("Paperwork folder", { exact: true }).waitFor();
+    await page.getByText("4 documents").waitFor();
+    assert.equal(await page.getByText("Newer files are not confirmed.").count(), 0);
     await nav.getByRole("button", { name: "Help", exact: true }).click();
     await page.getByRole("button", { name: "Ask & Explore", exact: true }).click();
     await page.getByRole("heading", { name: "Ask & Explore", exact: true }).waitFor();

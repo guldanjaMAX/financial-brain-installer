@@ -15,9 +15,9 @@
  *      serial when any of its test files is named there.
  *   3. Run the parallel part in N worker slots, longest-first when a timings file
  *      is given. Each parallel command gets its own TMPDIR/TEMP/TMP and a private
- *      HOME/USERPROFILE seeded with copies of the real home's .gitconfig/.npmrc.
+ *      HOME/USERPROFILE with no copied desktop configuration or credentials.
  *   4. Then run the serial part one command at a time, in chain order, with the
- *      unmodified serial-chain environment (no private temp or home).
+ *      the same credential-free scratch environment as the serial runner.
  *   5. Record exit code, signal, duration and the last 60 output lines of every
  *      failure; print the serial chain's own summary lines plus wall time; write
  *      results.json; optionally diff the pass/fail set against a serial log.
@@ -35,13 +35,15 @@
  * Compare only:  node scripts/run-test-chain-parallel.mjs --compare serial.log --against results.json
  */
 import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
-  closeSync, copyFileSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readSync,
-  readdirSync, rmSync, statSync, writeFileSync,
+  closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readSync,
+  readdirSync, rmSync, statSync, writeFileSync, writeSync,
 } from "node:fs";
 import os from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { checkoutIdentity, classifyCommand, gateEnvironment, gateSummary, loadQuarantine, mayRetry, outputDigestFromHashes } from "./gate-policy.mjs";
 
 const HERE_ROOT = fileURLToPath(new URL("../", import.meta.url));
 export const OUTPUT_TAIL_LINES = 60;
@@ -440,11 +442,16 @@ function readTail(path, count = OUTPUT_TAIL_LINES) {
   }
 }
 
-function killTree(child) {
+export function killTree(child, { platform = process.platform, spawnSyncImpl = spawnSync } = {}) {
   if (!child?.pid) return;
   try {
-    if (process.platform === "win32") {
-      spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" });
+    if (platform === "win32") {
+      const env = Object.fromEntries(["PATH", "SystemRoot", "WINDIR", "ComSpec", "PATHEXT"]
+        .filter(key => typeof process.env[key] === "string").map(key => [key, process.env[key]]));
+      const result = spawnSyncImpl("taskkill", ["/PID", String(child.pid), "/T", "/F"], {
+        env, timeout: 5_000, windowsHide: true, stdio: "ignore",
+      });
+      if (result.error || result.status !== 0) child.kill("SIGKILL");
     } else {
       process.kill(-child.pid, "SIGKILL");
     }
@@ -505,21 +512,6 @@ function defaultLockRoot() {
     return programData ? join(programData, "FinancialBrain", "locks") : null;
   }
   return "/tmp/financial-brain-lifecycle-v1";
-}
-
-const HOME_SEED_FILES = Object.freeze([".gitconfig", ".npmrc"]);
-
-function seedPrivateHome(home, realHome) {
-  mkdirSync(home, { recursive: true });
-  const seeded = [];
-  for (const name of HOME_SEED_FILES) {
-    const source = realHome ? join(realHome, name) : null;
-    if (source && existsSync(source) && statSync(source).isFile()) {
-      copyFileSync(source, join(home, name));
-      seeded.push(name);
-    }
-  }
-  return seeded;
 }
 
 function formatDuration(ms) {
@@ -600,26 +592,27 @@ async function main() {
   const baseEnv = { ...process.env };
   if (npmExecPath) setEnv(baseEnv, "npm_execpath", npmExecPath);
   if (!launchedByNpm) setEnv(baseEnv, "PATH", npmLikePath(root, getEnv(baseEnv, "PATH")));
-  const serialEnv = typeof chain.isolatedTestEnvironment === "function"
-    ? { ...chain.isolatedTestEnvironment(baseEnv) }
-    : { ...baseEnv, BRAIN_NO_WRANGLER_LOGIN: "1", BRAIN_TEST_CHAIN: "1" };
-  const realHome = os.homedir();
 
   // Per-command temp and home folders stay short (<scratch>\fbpXXXX\NNN\t) so
   // Windows path-length behaviour stays close to the serial chain's own TEMP.
-  const scratch = options.scratch || os.tmpdir();
+  const scratch = options.scratch || join(root, ".lane-scratch");
+  mkdirSync(scratch, { recursive: true, mode: 0o700 });
   const runName = `fbp${Math.random().toString(16).slice(2, 6)}`;
   const runDir = join(scratch, runName);
   const outDir = options.out || join(scratch, `${runName}-out`);
   const logDir = join(outDir, "logs");
   mkdirSync(logDir, { recursive: true });
+  const realHome = join(runDir, "serial-home");
+  mkdirSync(realHome, { recursive: true, mode: 0o700 });
+  const serialEnv = gateEnvironment(realHome, baseEnv);
   const timeoutMs = options.commandTimeoutMinutes > 0 ? options.commandTimeoutMinutes * 60_000 : 0;
 
   const audit = {
-    lockRoot: defaultLockRoot(),
+    lockRoot: serialEnv.BRAIN_LIFECYCLE_LOCK_ROOT,
     homeBrain: join(realHome, ".brain"),
   };
   const before = {
+    identity: checkoutIdentity(root),
     residue: gitResidue(root),
     lockRoot: snapshotTree(audit.lockRoot),
     homeBrain: snapshotTree(audit.homeBrain),
@@ -646,24 +639,25 @@ async function main() {
   }
   console.log(`parallel chain: ${plan.parallel.length} parallel on ${options.workers} workers, then ${plan.serial.length} serial; home ${options.home}; logs ${logDir}`);
 
-  const runOne = (row, { phase, slot }) => new Promise((resolveRun) => {
+  const quarantine = loadQuarantine(root, commands);
+  const runAttempt = (row, { phase, slot }, attemptNumber) => new Promise((resolveRun) => {
     if (!phaseTimes[phase][0]) phaseTimes[phase][0] = Date.now();
     const parsed = chain.parseTestCommand(row.command);
-    const args = parsed.kind === "node" ? [...parsed.args] : [npmExecPath, ...parsed.args];
+    const guard = chain.CREDENTIAL_GUARD_PATH || fileURLToPath(new URL("../test/helpers/credential-helper-guard.cjs", import.meta.url));
+    const args = ["--require", guard, ...(parsed.kind === "node" ? [...parsed.args] : [npmExecPath, ...parsed.args])];
     const position = String(row.index + 1).padStart(3, "0");
-    const logPath = join(logDir, `${position}.log`);
+    const logPath = join(logDir, `${position}.attempt-${attemptNumber}.log`);
     let env = serialEnv;
     let commandDir = null;
     let seeded = [];
-    if (phase === "parallel") {
+    {
       commandDir = join(runDir, position);
-      const temp = join(commandDir, "t");
-      mkdirSync(temp, { recursive: true });
+      mkdirSync(commandDir, { recursive: true });
       env = { ...serialEnv };
-      for (const key of ["TMPDIR", "TEMP", "TMP"]) setEnv(env, key, temp);
       if (options.home === "private") {
         const home = join(commandDir, "h");
-        seeded = seedPrivateHome(home, realHome);
+        mkdirSync(home, { recursive: true, mode: 0o700 });
+        env = { ...env, ...gateEnvironment(home, env) };
         // Windows: os.homedir() reads USERPROFILE. HOME is replaced only when the
         // serial environment already has one, so no new variable appears.
         if (process.platform === "win32") {
@@ -675,6 +669,7 @@ async function main() {
       }
     }
     const fd = openSync(logPath, "w");
+    const stdoutHash = createHash("sha256"), stderrHash = createHash("sha256");
     const begin = Date.now();
     let child;
     let timedOut = false;
@@ -683,6 +678,7 @@ async function main() {
     const finish = ({ code = null, signal = null, spawnError = null }) => {
       if (settled) return;
       settled = true;
+      closeSync(fd);
       if (timer) clearTimeout(timer);
       running.delete(child);
       const end = Date.now();
@@ -695,6 +691,7 @@ async function main() {
       if (commandDir && !options.keepTemp) {
         try { rmSync(commandDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 }); } catch { /* reported by residue audit if it matters */ }
       }
+      const output = readFileSync(logPath);
       const result = {
         index: row.index, command: row.command, phase, slot,
         serialReasons: row.reasons, estimateMs: row.estimateMs,
@@ -705,32 +702,49 @@ async function main() {
         log: logPath,
         tail: ok ? [] : readTail(logPath),
         homeWrites,
+        temporaryDirectory: env.TMPDIR,
+        outputSha256: outputDigestFromHashes(stdoutHash.digest("hex"), stderrHash.digest("hex")),
+        credentialAttempt: output.includes(Buffer.from("TEST_CREDENTIAL_HELPER_ATTEMPT")),
       };
-      if (!ok) {
-        anyFailure = true;
-        console.error(`test ${row.index + 1}/${total} failed (${result.label}): ${row.command}`);
-      }
       resolveRun(result);
     };
     try {
       child = spawn(process.execPath, args, {
-        cwd: root, env, stdio: ["ignore", fd, fd], shell: false, windowsHide: true,
+        cwd: root, env, stdio: ["ignore", "pipe", "pipe"], shell: false, windowsHide: true,
         detached: process.platform !== "win32",
       });
     } catch (error) {
-      closeSync(fd);
       finish({ spawnError: error });
       return;
     }
-    closeSync(fd);
+    child.stdout.on("data", data => { stdoutHash.update(data); writeSync(fd, data); });
+    child.stderr.on("data", data => { stderrHash.update(data); writeSync(fd, data); });
     running.add(child);
     if (timeoutMs) timer = setTimeout(() => { timedOut = true; killTree(child); }, timeoutMs);
     child.once("error", (error) => finish({ spawnError: error }));
-    child.once("exit", (code, signal) => finish({ code, signal }));
+    child.once("close", (code, signal) => finish({ code, signal }));
   }).then((result) => {
     phaseTimes[phase][1] = Date.now();
     return result;
   });
+
+  const runOne = async (row, context) => {
+    const attempts = [await runAttempt(row, context, 1)];
+    if (mayRetry(attempts[0]) && !stopping) {
+      console.error(`test retry 1/1: ${row.command} (first log ${attempts[0].log})`);
+      attempts.push(await runAttempt(row, context, 2));
+    }
+    const last = attempts.at(-1);
+    const result = { ...last, ...classifyCommand(row.command, attempts, quarantine), attempts };
+    result.startMs = attempts[0].startMs;
+    result.durationMs = last.endMs - attempts[0].startMs;
+    if (attempts.some(a => a.credentialAttempt)) stopping = true;
+    if (result.outcome === "fail") {
+      anyFailure = true;
+      console.error(`test ${row.index + 1}/${total} failed (${result.label}): ${row.command}`);
+    }
+    return result;
+  };
 
   const executed = await executePlan(plan, {
     workers: options.workers,
@@ -740,6 +754,7 @@ async function main() {
   const wallMs = Date.now() - started;
   const results = [...executed.parallel, ...executed.serial].sort((a, b) => a.index - b.index);
   const failures = results.filter((result) => result.outcome === "fail");
+  const gate = gateSummary(results, plan.selected);
 
   const after = {
     residue: gitResidue(root),
@@ -751,13 +766,15 @@ async function main() {
   const report = {
     schema: RESULTS_SCHEMA,
     ...(selection ? { certifies: false, mode: "section", selection } : {}),
-    root, head: gitHead(root), node: process.version, platform: process.platform, arch: process.arch,
+    root, ...checkoutIdentity(root), node: process.version, platform: process.platform, arch: process.arch,
     cpus: os.availableParallelism?.() ?? os.cpus().length, workers: options.workers,
     startedAt: new Date(started).toISOString(), wallMs,
     parallelMs: span(phaseTimes.parallel), serialMs: span(phaseTimes.serial),
-    env: { launchedByNpm, npmExecPath, scratch, home: options.home, commandTimeoutMinutes: options.commandTimeoutMinutes },
+    env: { launchedByNpm, npmExecPath, scratch, home: options.home, temporaryDirectory: serialEnv.TMPDIR, commandTimeoutMinutes: options.commandTimeoutMinutes },
     total, selected: plan.selected, attempted: results.length,
-    passed: results.length - failures.length, failed: failures.length,
+    passed: gate.passed, failed: gate.failed, quarantined: gate.quarantined.length,
+    flakes: gate.flakes.length, complete: gate.complete, gateOk: gate.ok,
+    releaseReady: !selection && !options.only && gate.releaseReady,
     serialRules: rules, serialRulesUnmatched: plan.unmatchedRules,
     audit: {
       checkoutResidue: residue,
@@ -767,6 +784,8 @@ async function main() {
     },
     results,
   };
+  report.clean = before.identity.clean && report.clean && before.identity.head === report.head;
+  report.releaseReady = report.releaseReady && report.clean;
   const resultsPath = join(outDir, "results.json");
   writeFileSync(resultsPath, `${JSON.stringify(report, null, 2)}\n`);
   if (!options.keepTemp) {
@@ -774,8 +793,11 @@ async function main() {
   }
 
   // Same summary shape as scripts/run-test-chain.mjs.
-  if (!failures.length && results.length === plan.selected) {
+  console.log(`test gate: ${gate.ok ? "PASS" : "FAIL"}; passed ${gate.passed}, quarantined ${gate.quarantined.length}, failed ${gate.failed}, attempted ${gate.attempted}/${gate.total}, retried passes ${gate.flakes.length}; promotion ${report.releaseReady ? "requires owner proof" : "NOT READY"}`);
+  if (gate.ok && !gate.quarantined.length) {
     console.log(`test chain complete: ${results.length}/${plan.selected} commands passed`);
+  } else if (gate.ok) {
+    console.log(`test chain quarantined: ${gate.quarantined.length} known failures; ${gate.passed}/${plan.selected} commands passed`);
   } else {
     console.error(`test chain failed: ${failures.length} of ${results.length} attempted commands failed`);
     for (const failure of failures) console.error(`  ${failure.index + 1}. ${failure.command} (${failure.label})`);
@@ -792,7 +814,7 @@ async function main() {
     const diff = compareAndReport(options.compare, JSON.stringify(report), commands, console.log);
     compareExit = diff.identical ? 0 : 1;
   }
-  process.exitCode = failures.length || compareExit ? 1 : 0;
+  process.exitCode = !gate.ok || compareExit ? 1 : 0;
 }
 
 const entryPath = process.argv[1] ? resolve(process.argv[1]) : "";

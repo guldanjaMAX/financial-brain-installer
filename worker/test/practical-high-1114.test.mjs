@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fixture } from './helpers/clean-money-fixture.mjs';
 import { queryMoney } from '../src/lib/money-query.js';
+import { compareFixtureBankBalances } from './helpers/bank-balance-comparison-fixture.mjs';
 const period={period_from:'2026-10-01',period_to:'2026-10-31'};
 const now=()=>Date.parse('2026-11-01T12:00:00Z');
 function book(t){const f=fixture(t);f.env.BRAIN_TIMEZONE='UTC';f.account('operating',{mode:'manual'});f.coverage('operating',period.period_from,period.period_to);return f;}
@@ -66,6 +67,7 @@ test('the old period_end hint cannot hide a feed stopped inside the SQL period',
  f.account('operating','live');f.connection('operating');f.coverage('operating','2026-10-01','2026-10-31');f.row('receipt','operating','2026-10-10',400000,'inflow',{description:'Customer payment'});
  f.run("UPDATE fin_transactions SET payee='Customer' WHERE txn_uid='receipt'");
  f.run('UPDATE bank_feed_items SET last_synced_at=?','2026-11-01T12:00:00Z');
+ await compareFixtureBankBalances(f.db, f.env, Date.parse('2026-11-02T12:00:00Z'), [{ itemRef: 'operating' }]);
  const body={sql:`SELECT SUM(income_minor) AS cents FROM txn WHERE posted_on BETWEEN '2026-10-01' AND '2026-10-31'`,...period,period_end:'2026-10-10'};
  const q=()=>queryMoney(f.env,body,{now:()=>Date.parse('2026-11-02T12:00:00Z')});
  const green=await q();assert.equal(green.rows[0].cents,400000);assert.ok(green.confidence.percent>=90,green.confidence_text);

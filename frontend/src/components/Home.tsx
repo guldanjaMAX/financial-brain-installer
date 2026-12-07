@@ -5,7 +5,6 @@ import {
   accountCoverage, dateLabel, documentOutcome, entityLabel, moneyLabel,
   financialRecordsEmpty, nextDatedDeadline, partyLabel, roundedFigureNote, waitingDetail, waitingMove,
 } from "../lib/finance";
-import { sourceOutcome } from "../lib/outcome";
 import {
   COVERAGE_DIMENSIONS, accessZonePresentation, coverageCaveat, coverageFacts, coveragePresentation,
 } from "../lib/source-coverage";
@@ -22,10 +21,10 @@ const homeAvailability: Record<BrainPhase, string> = {
   paused: "You can ask questions while your Brain finishes updating.",
   unknown: "We could not check whether your Brain can take new files.",
   empty: "Your Brain is waiting for its first records.",
-  coverage_unknown: "Your Brain has saved records. We could not check every source.",
+  coverage_unknown: "Your Brain can use its saved records.",
   preparing: "Your first records are still being prepared.",
   indexing: "You can ask questions while more records become searchable.",
-  problems: "Some records need your attention.",
+  problems: "Your Brain is available.",
   backfilling: "You can ask questions while older records are still loading.",
   ready: "Your Brain is available.",
 };
@@ -170,7 +169,7 @@ export function Home({ onNavigate, everyday = false }: { onNavigate?: (destinati
           </div>
           <div>
             {!everyday && <Glance snapshot={finance} scopeName={activeLabel} />}
-            <Blindspots snapshot={finance} status={status} scopeName={activeLabel} />
+            <Blindspots snapshot={finance} scopeName={activeLabel} />
           </div>
         </div>
       )}
@@ -179,7 +178,6 @@ export function Home({ onNavigate, everyday = false }: { onNavigate?: (destinati
         <div className="mt-7 space-y-6">
           {systemLoaded && <>
             {(!status?.problems || status.problems.length > 0) && <SystemProblems status={status} />}
-            <SourceAlerts status={status} onReview={() => onNavigate?.("sources")} />
           </>}
           <Banks summary onReview={() => onNavigate?.("banks")} actionAfterStatus={
             <section className="my-6 rounded-2xl border border-accent/20 bg-accent-soft p-5 sm:p-7">
@@ -479,19 +477,15 @@ function EntityStanding({ snapshot, entities, scope }: {
   );
 }
 
-function Blindspots({ snapshot, status, scopeName }: {
+function Blindspots({ snapshot, scopeName }: {
   snapshot: FinSnapshot;
-  status: SystemStatus | null;
   scopeName: string;
 }) {
   const missingAccounts = snapshot.accounts?.filter((account) => account.status === "never_connected"
     || account.coverage_status === "missing"
     || account.coverage_status === null) || [];
   const missingDocuments = snapshot.documents?.filter((document) => document.availability !== "have_it" || !document.readable) || [];
-  const staleSources = status?.sources?.filter((source) =>
-    source.state === "stale" || source.state === "broken" ||
-    source.state === "never_synced" || source.state === "unregistered") || [];
-  const canJudge = "accounts" in snapshot && "documents" in snapshot && Boolean(status?.sources);
+  const canJudge = "accounts" in snapshot && "documents" in snapshot;
   return (
     <Section title="What the brain cannot see" blurb={`Known gaps for ${scopeName}, including records held by other people.`}>
       {!canJudge && <Note>One or more gap registers could not be read, so this list is incomplete.</Note>}
@@ -516,22 +510,19 @@ function Blindspots({ snapshot, status, scopeName }: {
           </span>
         </Row>
       ))}
-      {staleSources.slice(0, 3).map((source, index) => (
-        <Row key={`${source.kind}:${source.label}:${index}`}>
-          <span className="min-w-0">
-            <span className="text-[14px] font-medium">{source.label}</span>
-            <span className="block text-[12.5px] text-ink-soft mt-0.5">{source.reason || "This source is not current."}</span>
-          </span>
-        </Row>
-      ))}
-      {canJudge && missingAccounts.length === 0 && missingDocuments.length === 0 && staleSources.length === 0 && (
-        <Note>No known gap appears in the account, document, or source registers. An unlisted account or record is still outside what this screen can prove.</Note>
+      {canJudge && missingAccounts.length === 0 && missingDocuments.length === 0 && (
+        <Note>No known gap appears in the account or document registers. An unlisted account or record is still outside what this screen can prove.</Note>
       )}
     </Section>
   );
 }
 
+const ownerSystemFindings = (status: SystemStatus | null) =>
+  status?.problems?.filter(({ id }) => id !== "empty_source" && id !== "unregistered_source");
+
 export function SystemProblems({ status }: { status: SystemStatus | null }) {
+  const findings = ownerSystemFindings(status);
+  if (findings?.length === 0 && status?.problems?.length) return null;
   return (
     <div id="brain-status" className="min-w-0 scroll-mt-4">
     <Section title="Brain status" blurb="Things worth knowing and problems that need attention stay visible here.">
@@ -539,7 +530,7 @@ export function SystemProblems({ status }: { status: SystemStatus | null }) {
         <Note>The problem register could not be read. This is not an all-clear.</Note>
       ) : status.problems.length === 0 ? (
         <Note>No technical problem was reported by the checks that ran.</Note>
-      ) : status.problems.map((problem) => {
+      ) : (findings || []).map((problem) => {
         const undated = problem.id === "undated";
         const title = undated
           ? `Some documents have no date (${problem.count} of ${status.documents ?? problem.count})`
@@ -562,19 +553,6 @@ export function SystemProblems({ status }: { status: SystemStatus | null }) {
   );
 }
 
-function SourceAlerts({ status, onReview }: { status: SystemStatus | null; onReview: () => void }) {
-  const sources = status?.sources?.filter((source) =>
-    sourceIssueLabel(source.state) || ["stale", "unavailable"].includes(source.coverage?.live_updates.state || ""));
-  if (!sources?.length) return null;
-  return <div className="space-y-2">{sources.map((source, index) =>
-    <Attention key={index}>
-      <strong>{source.label} needs a look.</strong>{" "}
-      {source.reason || "Newer records could not be confirmed. You can still ask about saved records."}
-      <button className="block text-accent underline" onClick={onReview}>Review source</button>
-    </Attention>
-  )}</div>;
-}
-
 export function SourcesStatus() {
   const [status, setStatus] = useState<SystemStatus | null | undefined>(undefined);
   useEffect(() => {
@@ -592,9 +570,9 @@ export function SourcesStatus() {
   );
 }
 
-function SourceCoverage({ status }: { status: SystemStatus | null }) {
+export function SourceCoverage({ status }: { status: SystemStatus | null }) {
   return (
-    <Section title="What it has read" blurb="Where the brain's knowledge comes from and how current each source is.">
+    <Section title="What it has read" blurb="Where your Brain's records come from.">
       {!status?.sources ? (
         <Note>The source list could not be read, so this screen cannot say what the brain has.</Note>
       ) : status.sources.length === 0 ? (
@@ -605,17 +583,23 @@ function SourceCoverage({ status }: { status: SystemStatus | null }) {
         <Row key={`${source.kind}:${source.label}:${index}`}>
           <div className="min-w-[min(100%,15rem)] flex-1">
             <span className="text-[14.5px] font-medium">{source.label}</span>
-            <span className="block text-[13px] text-ink-soft mt-0.5">
-              {source.documents.toLocaleString()} {source.documents === 1 ? "document" : "documents"}
-              {typeof source.days_since_ingest === "number" && ` · read ${dayPhrase(source.days_since_ingest)}`}
-            </span>
+            {source.documents > 0 && (
+              <span className="block text-[13px] text-ink-soft mt-0.5">
+                {source.documents.toLocaleString()} {source.documents === 1 ? "document" : "documents"}
+                {typeof source.days_since_ingest === "number" && ` · read ${dayPhrase(source.days_since_ingest)}`}
+              </span>
+            )}
             <span className={`block mt-1 text-[12.5px] ${COVERAGE_TONE_CLASS[zone.tone]}`}>
               {zone.text}
             </span>
-            {source.reason && <NextStep>{source.reason}</NextStep>}
+            {source.owner_status && <p className="mt-1 text-[13px] text-ink-soft">{source.owner_status.sentence}</p>}
             {source.coverage && <SourceCoverageDetailView label={source.label} coverage={source.coverage} />}
+            {source.cloud_checks?.map((check, checkIndex) => check.line && (
+              <p key={checkIndex} className="mt-1 text-[13px] text-ink-soft">{check.label} · {check.line}</p>
+            ))}
           </div>
-          <SourceChip state={source.state} />
+          {source.owner_status ? <span className={`text-[13px] ${COVERAGE_TONE_CLASS[source.owner_status.tier === "ok" ? "good" : source.owner_status.tier === "catching_up" ? "work" : source.owner_status.tier === "needs_you" ? "attention" : "quiet"]}`}>{source.owner_status.label}</span>
+            : <SourceChip state={source.state} />}
         </Row>
         );
       })}
@@ -638,22 +622,24 @@ export function SourceCoverageDetailView({
   coverage: SourceCoverageDetail;
 }) {
   const facts = coverageFacts(coverage);
-  const caveat = coverageCaveat(label, coverage);
+  const caveat = (coverage.confirmed_range.from || coverage.confirmed_range.through) ? coverageCaveat(label, coverage) : null;
+  const dimensions = COVERAGE_DIMENSIONS.flatMap(({ key, label }) => {
+    const presentation = coveragePresentation(coverage[key].state);
+    return presentation ? [{ key, label, presentation }] : [];
+  });
+  if (!dimensions.length && !facts.length) return null;
   return (
     <details className="mt-3 border-t border-line pt-3">
       <summary className="min-h-11 cursor-pointer content-center text-[14px] font-medium text-accent">Details</summary>
       <dl className="grid grid-cols-2 gap-x-4 gap-y-2 sm:grid-cols-4">
-        {COVERAGE_DIMENSIONS.map(({ key, label: dimensionLabel }) => {
-          const presentation = coveragePresentation(coverage[key].state);
-          return (
+        {dimensions.map(({ key, label: dimensionLabel, presentation }) => (
             <div key={key} className="min-w-0">
               <dt className="text-[11px] uppercase tracking-[0.08em] text-ink-soft">{dimensionLabel}</dt>
               <dd className={`mt-0.5 text-[12.5px] font-medium ${COVERAGE_TONE_CLASS[presentation.tone]}`}>
                 <span aria-hidden="true">{presentation.glyph}</span> {presentation.text}
               </dd>
             </div>
-          );
-        })}
+        ))}
       </dl>
       {facts.length > 0 && <p className="mt-2 text-[12px] leading-relaxed text-ink-soft">{facts.join(" · ")}</p>}
       {caveat && <p className="mt-2 text-[12px] leading-relaxed text-amber-900">{caveat}</p>}
@@ -678,7 +664,10 @@ export function PhaseNotice({ phase, status }: { phase: BrainPhase; status: Syst
   return (
     <div className="border border-line rounded-2xl px-4 py-3.5 bg-card">
       <p className="text-[14.5px] text-ink-soft leading-relaxed">
-        {phase === "problems" ? <>One source needs a look. <a href="#brain-status" className="inline-flex min-h-11 items-center text-accent underline">See Brain status below.</a></> : phraseFor(phase, status)}
+        {phraseFor(phase, status)}
+        {phase === "problems" && Boolean(ownerSystemFindings(status)?.length) && (
+          <> <a href="#brain-status" className="inline-flex min-h-11 items-center text-accent underline">See Brain status below.</a></>
+        )}
       </p>
       {phase === "empty" && <p className="mt-2 text-[14px] text-ink-soft">Your installer can connect your first source. Once it has been read, ask a question in Explore.</p>}
       {phase === "indexing" && <p className="mt-2 text-[14px] text-ink-soft">You can ask questions now. Meaning search is still catching up.</p>}
@@ -691,23 +680,10 @@ export function PhaseNotice({ phase, status }: { phase: BrainPhase; status: Syst
   );
 }
 
-export function sourceIssueLabel(state: string): string | null {
-  if (state === "stale") return "Source out of date";
-  if (state === "broken") return "Source not working";
-  if (state === "never_synced") return "Source never checked";
-  if (state === "unregistered") return "Source not registered";
-  return null;
-}
-
 export function SourceChip({ state }: { state: string }) {
-  const outcome = sourceOutcome(state);
-  if (!outcome) return null;
-  const issue = sourceIssueLabel(state);
-  return (
-    <span className="flex items-center gap-2 flex-wrap" title={issue || undefined}>
-      <Chip state={outcome} />
-    </span>
-  );
+  if (state === "ok") return <Chip state="CURRENT" />;
+  if (state === "indexing") return <Chip state="WORKING" />;
+  return null;
 }
 
 const dayPhrase = (days: number) =>

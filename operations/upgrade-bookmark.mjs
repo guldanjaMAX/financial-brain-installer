@@ -30,11 +30,15 @@ try {
   $request = [Console]::In.ReadToEnd() | ConvertFrom-Json
   $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
   $sid = $identity.User
-  $item = Get-Item -LiteralPath $request.path -Force
-  if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or
-      [bool]$item.PSIsContainer -ne [bool]$request.directory) { throw 'unsafe-path' }
+  # The PowerShell 5.1 provider cannot open extended-length receipt paths.
+  if ($request.directory) { $item = [IO.DirectoryInfo]::new($request.path) }
+  else { $item = [IO.FileInfo]::new($request.path) }
+  $attributes = $item.Attributes
+  if (($attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or
+      [bool]($attributes -band [IO.FileAttributes]::Directory) -ne [bool]$request.directory) { throw 'unsafe-path' }
   $reason = 'verify-failed'
-  $acl = Get-Acl -LiteralPath $request.path
+  $sections = [System.Security.AccessControl.AccessControlSections]'Owner, Access'
+  $acl = $item.GetAccessControl($sections)
   $owner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier])
   if ($owner.Value -ne $sid.Value) {
     # Elevated Windows creators can default to the Administrators group owner.
@@ -67,7 +71,7 @@ try {
   $acl.AddAccessRule($rule)
   $item.SetAccessControl($acl)
   $reason = 'verify-failed'
-  $acl = Get-Acl -LiteralPath $request.path
+  $acl = $item.GetAccessControl($sections)
   if (-not (Test-PrivateAcl $acl)) { throw 'verify-failed' }
   [Console]::Out.Write('private')
 } catch {
@@ -90,7 +94,7 @@ export function secureWindowsUpgradeBookmarkPath(path, {
         // PowerShell's Console reader can use an OEM code page even when the
         // script uses -EncodedCommand. JSON escapes survive every ASCII code
         // page, including surrogate pairs in non-BMP profile names.
-        input: JSON.stringify({ path, directory, verifyOnly }).replace(/[\u007f-\uffff]/g,
+        input: JSON.stringify({ path: win32.toNamespacedPath(path), directory, verifyOnly }).replace(/[\u007f-\uffff]/g,
           (character) => `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`), encoding: null, env,
         shell: false, stdio: ["pipe", "pipe", "pipe"], timeout: WINDOWS_UPGRADE_BOOKMARK_ACL_TIMEOUT_MS, windowsHide: true,
       });

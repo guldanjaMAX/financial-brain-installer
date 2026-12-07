@@ -7,7 +7,7 @@ import { captureInstalledSchedulerDefinition, launchctlChildEnvironment, renderL
 import { buildImessageSchedulerPlan, IMESSAGE_SCHEDULER_SPEC, installImessageScheduler,
   statusImessageScheduler } from "./imessage-scheduler.mjs";
 import { readDisabledSchedulerLabels } from "./update-scheduler-inventory.mjs";
-import { captureStatePath, readImessageCaptureProof } from "./imessage-capture-proof.mjs";
+import { captureStatePath, readImessageCaptureProof, imessageCaptureFailureReason } from "./imessage-capture-proof.mjs";
 import { loadCaptureState } from "../connectors/imessage.mjs";
 
 const RUNNING = "Messages capture is running. There are no new messages on this Mac to add.";
@@ -135,10 +135,7 @@ export async function repairImessageCapture({ manifestPath, manifest, platform, 
     }
     if (proof?.reason === "full_disk_access_denied") return permissionProblem(proof.reason, proof.executable ?? io.executable());
     const withheld = Number.isSafeInteger(proof?.withheld) && proof.withheld > 0 ? proof.withheld : 0;
-    if (proof?.complete !== true) return unresolved([
-      "full_disk_access_denied", "chat_db_missing", "chat_db_unreadable", "history_rewind",
-      "update_recovery_required", "backlog_pending",
-    ].includes(proof?.reason) ? proof.reason : "capture_unverified", withheld);
+    if (proof?.complete !== true) return unresolved(imessageCaptureFailureReason(proof), withheld);
     if (!Number.isSafeInteger(proof.highWater) || proof.highWater < before) return unresolved("history_rewind");
     const after = await io.readWatermark();
     if (after !== proof.highWater || after < before) return unresolved("delivery_unverified");
@@ -155,7 +152,7 @@ export async function repairImessageCapture({ manifestPath, manifest, platform, 
     }
     return unresolved("delivery_unverified");
   } catch (error) {
-    return unresolved(error?.code === "brain_lifecycle_recovery_required" ? "update_recovery_required" : "capture_unverified");
+    return unresolved(error?.code === "brain_lifecycle_recovery_required" ? "update_recovery_required" : imessageCaptureFailureReason(error));
   }
 }
 

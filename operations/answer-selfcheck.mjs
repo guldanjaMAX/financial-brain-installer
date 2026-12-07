@@ -1,5 +1,6 @@
 import { fetchBrainWithAdminKey } from '../components/brain-http.mjs';
 import { ANSWER_SELFCHECK_REASONS } from '../worker/src/lib/answer-selfcheck-reasons.mjs';
+import { createUpdateReadRetry, isTransientUpdateRead } from './update-read-retry.mjs';
 
 const ANSWER_SELFCHECK_PATH = '/api/admin/brain/answer-selfcheck';
 const differences = ['none', 'small', 'large', 'unknown'];
@@ -24,11 +25,12 @@ export function canonicalAnswerSelfcheckNote(value) {
 }
 
 const unknownNote = question => ({ question, pass: false, difference: 'unknown', confidence: 'unknown', coverage: 'incomplete' });
+const validMoneyRow = (row, question) => row?.question === question && typeof row.pass === 'boolean' &&
+  differences.includes(row.difference) && confidences.includes(row.confidence) && coverages.includes(row.coverage) &&
+  (!row.pass || row.difference === 'none' && row.confidence !== 'unknown' && row.coverage !== 'incomplete');
 function validReceipt(receipt) {
   return Array.isArray(receipt?.money) && receipt.money.length === 10 &&
-    receipt.money.every((row, index) => row?.question === index + 1 && typeof row.pass === 'boolean' &&
-      differences.includes(row.difference) && confidences.includes(row.confidence) && coverages.includes(row.coverage) &&
-      (!row.pass || row.difference === 'none' && row.confidence !== 'unknown' && row.coverage !== 'incomplete')) &&
+    receipt.money.every((row, index) => validMoneyRow(row, index + 1)) &&
     typeof receipt.document === 'boolean';
 }
 
@@ -80,13 +82,14 @@ export function answerSelfcheckLines(receipt, { details = false, noteSaved } = {
 }
 
 export async function readAnswerSelfcheck({ baseUrl, request, resolveKey, details = false, recordNote, perQuestion = false,
-  deadlineAt = Infinity, now = Date.now }) {
+  deadlineAt = Infinity, now = Date.now, retryTransient = false, sleep }) {
   let receipt;
   let collectionError;
   const collectionErrors = new Map();
   const money = [];
-  let document = false, checkedAt;
+  let document = false, citationProof, checkedAt;
   let keyRead = false, key, keyError, target;
+  const retry = retryTransient ? createUpdateReadRetry({ deadlineAt, now, sleep }) : () => 0;
   const credential = () => {
     if (!keyRead) {
       keyRead = true;
@@ -101,29 +104,58 @@ export async function readAnswerSelfcheck({ baseUrl, request, resolveKey, detail
       money.push({ ...unknownNote(question), reason: 'time_budget' });
       continue;
     }
-    try {
+    let remaining = 45_000;
+    for (;;) { try {
       target ??= new URL(ANSWER_SELFCHECK_PATH, await baseUrl());
-      const response = await fetchBrainWithAdminKey(request, target,
+      const response = await fetchBrainWithAdminKey((url, init) => request(url, init, Math.min(45_000, remaining)), target,
         { method: 'POST', headers: { Accept: 'application/json', ...(perQuestion ? { 'Content-Type': 'application/json' } : {}) },
           ...(perQuestion ? { body: JSON.stringify({ question, ...(checkedAt ? { checked_at: checkedAt } : {}) }) } : {}) }, credential);
-      if (!response.ok) throw Object.assign(new Error(), { status: response.status });
+      if (!response.ok) {
+        void response.body?.cancel().catch(() => {});
+        throw Object.assign(new Error(), { status: response.status });
+      }
       let value;
       try { value = await response.json(); }
-      catch { throw Object.assign(new Error(), {selfcheckReason:'receipt_invalid', selfcheckCode:'INVALID_DATA'}); }
+      catch (error) {
+        if (isTransientUpdateRead(error)) throw error;
+        throw Object.assign(new Error(), {selfcheckReason:'receipt_invalid', selfcheckCode:'INVALID_DATA'});
+      }
       // A preceding Worker generation ignores question selection. Preserve even
       // its partial legacy evidence; the strict assessment still cannot pass it.
-      if (!perQuestion || question === 1 && (validReceipt(value) ||
-          value?.protocol === undefined && Array.isArray(value?.money))) { receipt = value; break; }
-      if (value?.protocol !== 2 || value.money?.length !== 1 || value.money[0]?.question !== question ||
+      const legacy = !perQuestion || question === 1 && (validReceipt(value) ||
+          value?.protocol === undefined && Array.isArray(value?.money));
+      if (!legacy && (value?.protocol !== 2 || value.money?.length !== 1 || value.money[0]?.question !== question ||
           typeof value.checked_at !== 'string' || !Number.isFinite(Date.parse(value.checked_at)) ||
           (checkedAt && value.checked_at !== checkedAt) ||
-          (question === 1 && typeof value.document !== 'boolean')) throw Object.assign(new Error(), {selfcheckReason:'receipt_invalid', selfcheckCode:'RECEIPT_INVALID'});
+          (question === 1 && typeof value.document !== 'boolean'))) throw Object.assign(new Error(), {selfcheckReason:'receipt_invalid', selfcheckCode:'RECEIPT_INVALID'});
+      // Validate before retrying. Never replace a numeric/key mismatch or an
+      // incomplete engine snapshot with a later green receipt. The document
+      // check shares the cold database with question one and must be re-proven.
+      const rowsValid = legacy ? validReceipt(value) : validMoneyRow(value.money[0], question);
+      const citationTransient = !legacy && question === 1 && value.document === false && value.document_retryable === true;
+      if (question === 1 && rowsValid && !citationTransient) {
+        // Keep a verified negative even if an unavailable money read must replay.
+        citationProof = (citationProof ?? true) && value.document;
+        document = citationProof;
+      }
+      const transient = rowsValid && value.money.every(row => !mismatch(row) && (row.pass ||
+        row.coverage === 'incomplete' && ['query_timeout', 'query_unavailable', 'oracle_unavailable'].includes(row.reason))) &&
+        (value.money.some(row => !row.pass) || citationTransient && citationProof !== false);
+      if (transient && (remaining = await retry())) {
+        if (!legacy && question === 1) checkedAt ??= value.checked_at;
+        continue;
+      }
+      if (legacy) {
+        receipt = citationProof === false && value.document === true ? { ...value, document: false } : value;
+        break;
+      }
       money.push(value.money[0]);
       if (question === 1) {
-        document = value.document;
         if (typeof value.checked_at === 'string' && Number.isFinite(Date.parse(value.checked_at))) checkedAt = value.checked_at;
       }
+      break;
     } catch (error) {
+      if (isTransientUpdateRead(error) && (remaining = await retry())) continue;
       const code = Number.isInteger(error?.status) && error.status >= 400 && error.status <= 599
         ? `HTTP_${error.status}` : ['INVALID_DATA','RECEIPT_INVALID'].includes(error?.selfcheckCode)
           ? error.selfcheckCode : 'TRANSPORT_FAILED';
@@ -135,7 +167,9 @@ export async function readAnswerSelfcheck({ baseUrl, request, resolveKey, detail
         : ['AbortError','TimeoutError'].includes(error?.name) ? 'query_timeout' : 'transport';
       money.push({ ...unknownNote(question), reason });
       if (!perQuestion) receipt = { reason };
-    }
+      break;
+    } }
+    if (receipt) break;
   }
   if (!receipt && perQuestion) receipt = { money, document };
   const { state, notes } = assessment(receipt);

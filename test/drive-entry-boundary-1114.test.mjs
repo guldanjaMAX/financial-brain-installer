@@ -190,9 +190,13 @@ test('R6 settlement: uncertain terminal-token save preserves the replayable page
 // they receive a reached fault arm and a healthy/global control.
 test('R6 fault sweep census covers every direct entry await and throw',()=>{
   const source=readFileSync(new URL('../operations/drive-incremental.mjs',import.meta.url),'utf8');
-  const section=(from,to)=>source.slice(source.indexOf(from),source.indexOf(to,source.indexOf(from)));
+  const section=(from,to)=>{
+    const start=source.indexOf(from),end=source.indexOf(to,start);
+    assert.ok(start>=0 && end>start,`fault census boundaries must exist: ${from}`);
+    return source.slice(start,end);
+  };
   const regions=[section('function checkpointWriter','export function driveIncrementalStatus'),
-    section('  const failure =','  const pending ='),section('  const process = async','  try {\n    if (!state.sync_token)'),
+    section('  const failure =','  const pending ='),section('  const process = async','  try {\n    settleWaitingRemovals'),
     section('  const checkSingleFamily =','  let result;'),section('export async function readDriveSingleFamily','/** Reject mixed CLI')];
   const actual=regions.flatMap(s=>s.split('\n').filter(line=>!line.trim().startsWith('//')&&/\b(?:await|throw)\b/.test(line)).map(s=>s.trim()));
   const expected=[

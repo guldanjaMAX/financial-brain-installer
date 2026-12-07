@@ -1,10 +1,11 @@
+import { readBankBalanceChecks, moneyBankBalanceChecks } from './bank-balance-tie-out.js';
 import { cleanMoneyCtes } from './clean-money.js';
 import { queryMoney } from './money-query.js';
 import { accountKindReviewSql, applyAccountKindReview } from './fin-account-kinds.js';
 import { MONEY_OVERVIEW_NEXT_STEP, overviewConfidenceText, unavailableMoneyOverview } from './money-query-contract.js';
-import { confidenceText, unknownMoneyConfidence, limitMoneyConfidence, MONEY_ACCOUNT_HISTORY_SQL, moneyAccountStart, verifiedMoneySyncInstant } from './money-confidence.js';
+import { confidenceText, unknownMoneyConfidence, limitMoneyConfidence, moneyAccountHistorySql, moneyAccountStart, verifiedMoneySyncInstant } from './money-confidence.js';
 import { ownerEvidenceNote, ownerOutputText } from './owner-evidence.js';
-import { ASSIGNED_MONEY_FEED_SQL, ASSIGNED_MONEY_FEED_SYNC_SQL } from './money-feed-assignment.js';
+import { assignedMoneyFeedSql, assignedMoneyFeedSyncSql, moneyDataLabel, moneyLedgerScopeSql, moneyPlaidEnvironment } from './money-feed-assignment.js';
 
 const unavailable = () => Object.assign(new Error('Could not read this part of the money overview.'),
   { code: 'MONEY_OVERVIEW_UNAVAILABLE' });
@@ -32,11 +33,12 @@ function calendar(zone, instant) {
 
 // Fixed projection, never caller SQL. Credential columns and provider IDs cannot
 // cross this boundary. A configured live feed alone does not prove connection.
-const CONNECTION_SQL = `SELECT a.tenant_id,a.account_slug,a.label,a.mask,a.account_kind,a.balance_role,
-  a.currency,a.status,a.feed_mode,a.opened_on,a.closed_on,${MONEY_ACCOUNT_HISTORY_SQL} AS history_json,${accountKindReviewSql('a')} AS account_kind_review_json,
-  EXISTS(SELECT 1 FROM bank_feed_items b WHERE ${ASSIGNED_MONEY_FEED_SQL}) AS connected,
-  ${ASSIGNED_MONEY_FEED_SYNC_SQL} AS last_sync
-  FROM fin_accounts a WHERE a.superseded_by_id IS NULL ORDER BY a.tenant_id,a.account_slug LIMIT 1001`;
+const connectionSql = (environment, instant) => `SELECT a.tenant_id,a.account_slug,a.label,a.mask,a.account_kind,a.balance_role,
+  a.currency,a.status,a.feed_mode,a.opened_on,a.closed_on,${moneyAccountHistorySql(environment)} AS history_json,${accountKindReviewSql('a')} AS account_kind_review_json,
+  EXISTS(SELECT 1 FROM bank_feed_items b WHERE ${assignedMoneyFeedSql(environment)}) AS connected,
+  ${assignedMoneyFeedSyncSql(environment, instant)} AS last_sync
+  FROM fin_accounts a WHERE a.superseded_by_id IS NULL AND ${moneyLedgerScopeSql('fin_accounts', 'a', environment)}
+  ORDER BY a.tenant_id,a.account_slug LIMIT 1001`;
 
 function overviewSql(from, today, grossOnly = false) {
   return `SELECT 'account' AS section,json_object(
@@ -114,6 +116,7 @@ function coverageText(result, windowed) {
   }
   for (const limitation of result.limitations) lines.push(limitation.text);
   lines.push('Row dates are observations, not proof of complete history. Connection status does not prove a successful current sync; the evidence limits state any missing or stale successful-sync evidence. Monthly amounts may be incomplete where coverage is unverified. Scope the answer coverage line to its actual accounts and dates. Unknown history has unknown dollar impact. Keep exact gross posted amounts exact; label uncertain classification amounts as estimates and show the uncertain rows.');
+  if (result.bank_tie_out?.coverage_text) lines.push(result.bank_tie_out.coverage_text);
   return lines.join('\n');
 }
 
@@ -156,46 +159,62 @@ function compactCoverage(result, windowed) {
     `Across ${accounts.length} accounts, ${count(a => a.connected === true)} have a verified connection, ${count(a => a.connected !== true)} lack a verified connection, ${count(a => a.gaps?.length)} have gaps or unverified history, and ${count(a => !a.coverage_available)} have coverage unavailable.`,
     ...(windowed ? ['Observed rows cover the monthly window only. Earlier history is required to verify gaps crossing the window start.'] : []),
     ...result.limitations.map(({ text }) => text),
+    result.bank_tie_out?.coverage_text || '',
     COVERAGE_DETAIL,
   ].join('\n');
-  result.accounts = accounts.map(({ tenant_id, account_slug, label, last4, kind, currency, connected }) =>
-    ({ tenant_id, account_slug, label, last4, kind, currency, connected }));
+  result.accounts = accounts.map(({ tenant_id, account_slug, label, last4, kind, currency, connected, last_sync }) =>
+    ({ tenant_id, account_slug, label, last4, kind, currency, connected, last_sync }));
   for (const field of ['reasons', 'missing']) result.confidence[field] = compactConfidenceDetails(result.confidence[field]);
   return coverage;
 }
 
-export async function overviewMoney(env, { now = Date.now, timeoutMs = 10000, ...queryOptions } = {}) {
+export async function overviewMoney(env, { now = Date.now, timeoutMs = 10000, budgetNow = () => performance.now(), ...queryOptions } = {}) {
+  const deadlineAt = budgetNow() + timeoutMs;
   const instant = now();
   const result = calendar(env.BRAIN_TIMEZONE, instant);
+  const environment = moneyPlaidEnvironment(env);
+  Object.assign(result, moneyDataLabel(environment));
   result.window = { from: result.months[0].from, to: result.today, current_month_partial: true };
   const months = result.months;
   result.months = null; result.accounts = null; result.limitations = [];
   // Independent reads share one deadline. A stalled connection read must not
   // discard completed clean totals, and overflow must not discard the calendar
   // or the safe account inventory. Neither snapshot certifies the other.
+  // The evidence clock may be anchored. Use a separate elapsed clock and one
+  // deadline for preflight, classification, fallback and inventory together.
+  // A D1 read cannot be cancelled, but expiry must prevent a later read from
+  // starting and must not discard the other branch's completed evidence.
+  let timer, expired = false;
+  const remainingBudget = () => {
+    const remaining = deadlineAt - budgetNow();
+    if (expired || remaining <= 0) throw unavailable();
+    return remaining;
+  };
+  const deadline = new Promise((_, reject) => {
+    timer = setTimeout(() => { expired = true; reject(unavailable()); }, Math.max(0, deadlineAt - budgetNow()));
+  });
+  const withinBudget = operation => Promise.race([
+    Promise.resolve().then(() => { remainingBudget(); return operation(); }), deadline,
+  ]);
   const fixedRead = async sql => {
-    let timer;
-    try {
-      const read = await Promise.race([
-        Promise.resolve().then(() => env.DB.prepare(sql).all()),
-        new Promise((_, reject) => { timer = setTimeout(() => reject(unavailable()), timeoutMs); }),
-      ]);
-      if (read?.success === false || !Array.isArray(read?.results) || read.results.length > 1000) throw unavailable();
-      return read.results;
-    } finally { clearTimeout(timer); }
+    const read = await withinBudget(() => env.DB.prepare(sql).all());
+    if (read?.success === false || !Array.isArray(read?.results) || read.results.length > 1000) throw unavailable();
+    return read.results;
   };
   const cleanRead = async () => {
     // Decide in SQL before building an expensive snapshot that would be
     // discarded. Small in-window books retain the full classifier and its
     // earlier processor context, even when older recorded history is large.
-    const count = await fixedRead(`SELECT count(*) AS n FROM (SELECT 1 FROM main.fin_transactions WHERE removed_at IS NULL AND superseded_by_id IS NULL AND pending=0 AND posted_on BETWEEN '${result.window.from}' AND '${result.today}' LIMIT 10001)`);
+    const count = await fixedRead(`SELECT count(*) AS n FROM (SELECT 1 FROM main.fin_transactions mq_input
+      WHERE removed_at IS NULL AND superseded_by_id IS NULL AND pending=0 AND posted_on BETWEEN '${result.window.from}' AND '${result.today}'
+      AND ${moneyLedgerScopeSql('fin_transactions', 'mq_input', environment)} LIMIT 10001)`);
     let query;
     if (count[0]?.n > 10000) query = { complete: false };
     else {
-      try { query = await queryMoney(env, { sql: overviewSql(result.window.from, result.today), max_rows: 1000 }, {
-      ...queryOptions, maxSnapshotRows:queryOptions.maxScanRows ?? 10000, timeoutMs, now: () => instant, pendingQuestion:false,
+      try { query = await withinBudget(() => queryMoney(env, { sql: overviewSql(result.window.from, result.today), max_rows: 1000 }, {
+      ...queryOptions, maxSnapshotRows:queryOptions.maxScanRows ?? 10000, timeoutMs: remainingBudget(), now: () => instant, pendingQuestion:false,
       overflowWindow: { from: result.window.from, to: result.today },
-      confidenceScope: { from: result.window.from, to: result.today, filters: {}, currenciesSeparated: true } });
+      confidenceScope: { from: result.window.from, to: result.today, filters: {}, currenciesSeparated: true } }));
     } catch (failure) {
       if (!['MONEY_QUERY_SCAN_LIMIT','MONEY_QUERY_HISTORY_LIMIT','MONEY_QUERY_TOO_HEAVY'].includes(failure?.code)) throw failure;
       query = { complete: false };
@@ -206,7 +225,7 @@ export async function overviewMoney(env, { now = Date.now, timeoutMs = 10000, ..
       // transaction snapshot or per-row type certificates cross this boundary.
       // Gross movements need no transfer or processor pairing. Never label
       // these unclassified dollars as income, expense or deduplicated totals.
-      const rows = await fixedRead(`WITH ${cleanMoneyCtes()} ${overviewSql(result.window.from, result.today, true)}`);
+      const rows = await fixedRead(`WITH ${cleanMoneyCtes(null, false, environment, instant)} ${overviewSql(result.window.from, result.today, true)}`);
       query = { rows, confidence: unknownMoneyConfidence(
           'Monthly gross posted movements were aggregated from every recorded posted row in the monthly window after approved account-link precedence. Transfer, refund, repayment, processor and possible duplicate classifications were not certified; the entire returned gross in/out amounts are unclassified. Missing or unreadable history has unknown dollar impact.',
           'Read the supporting accounts and periods with bounded money queries or statements to verify duplicate feeds and classify income/expense, transfers, refunds, repayments and earlier processor activity. Check confirmed date coverage and current bank sync.'), grossOnly: true };
@@ -243,27 +262,22 @@ export async function overviewMoney(env, { now = Date.now, timeoutMs = 10000, ..
     return { accounts, windowed: Boolean(query.window), confidence: query.confidence, grossOnly: query.grossOnly };
   };
   const inventoryRead = async () => {
-    let timer;
-    try {
-      const read = await Promise.race([
-        Promise.resolve().then(() => env.DB.prepare(CONNECTION_SQL).all()),
-        new Promise((_, reject) => { timer = setTimeout(() => reject(unavailable()), timeoutMs); }),
-      ]);
-      if (read?.success === false || !Array.isArray(read?.results) || read.results.length > 1000) throw unavailable();
-      return read.results.map(raw => {
-        const a = applyAccountKindReview(raw);
-        // Only these reviewed fields may leave the trusted private projection.
-        return { tenant_id: a.tenant_id, account_slug: a.account_slug, label: a.label, last4: a.mask,
-          kind: a.account_kind, provider_kind: a.provider_account_kind, role: a.balance_role,
-          kind_review_state: a.account_kind_review?.state || 'unreviewed',
-          kind_balance_conflict: Boolean(a.account_kind_balance_conflict), currency: a.currency,
-          status: a.status, feed_mode: a.feed_mode, opened_on: a.opened_on, closed_on: a.closed_on, history: JSON.parse(a.history_json),
-          connected: a.connected === 1, last_sync: verifiedMoneySyncInstant(a.last_sync, instant) === null ? null : a.last_sync,
-          coverage_available: false, row_count: null, gaps: null };
-      });
-    } finally { clearTimeout(timer); }
+    const rows = await fixedRead(connectionSql(environment, instant));
+    return rows.map(raw => {
+      const a = applyAccountKindReview(raw);
+      // Only these reviewed fields may leave the trusted private projection.
+      return { tenant_id: a.tenant_id, account_slug: a.account_slug, label: a.label, last4: a.mask,
+        kind: a.account_kind, provider_kind: a.provider_account_kind, role: a.balance_role,
+        kind_review_state: a.account_kind_review?.state || 'unreviewed',
+        kind_balance_conflict: Boolean(a.account_kind_balance_conflict), currency: a.currency,
+        status: a.status, feed_mode: a.feed_mode, opened_on: a.opened_on, closed_on: a.closed_on, history: JSON.parse(a.history_json),
+        connected: a.connected === 1, last_sync: verifiedMoneySyncInstant(a.last_sync, instant) === null ? null : a.last_sync,
+        coverage_available: false, row_count: null, gaps: null };
+    });
   };
-  const [clean, inventory] = await Promise.allSettled([cleanRead(), inventoryRead()]);
+  let clean, inventory;
+  try { [clean, inventory] = await Promise.allSettled([cleanRead(), inventoryRead()]); }
+  finally { clearTimeout(timer); }
   const windowed = clean.status === 'fulfilled' && clean.value.windowed;
   const key = a => JSON.stringify([a.tenant_id, a.account_slug]);
   if (clean.status === 'fulfilled') {
@@ -339,17 +353,31 @@ export async function overviewMoney(env, { now = Date.now, timeoutMs = 10000, ..
     'Read the unavailable ' + limitation.scope.replaceAll('_', ' ') + ' and verify its accounts, dates and dollar impact.');
   if (result.time_zone_basis !== 'configured') result.confidence = limitMoneyConfidence(result.confidence,
     'The owner calendar uses a UTC fallback; the requested local dates are unverified.', 'Configure the owner time zone and verify the requested period.');
+  const bankTieOut = await readBankBalanceChecks(env,{now:instant});
+  result.bank_tie_out = moneyBankBalanceChecks(bankTieOut);
+  const unresolvedTieOut = bankTieOut.checks.filter(check => check.state !== 'match');
+  if (unresolvedTieOut.length)
+    result.confidence = limitMoneyConfidence(result.confidence,'Bank balance comparisons remain unverified; see coverage.','Compare the bank balance and posted transactions for this account.',69);
+  if (result.bank_tie_out.unavailable) result.confidence = limitMoneyConfidence(result.confidence,
+    result.bank_tie_out.coverage_text,'Read the daily bank balance comparison.',69);
   result.next_step = MONEY_OVERVIEW_NEXT_STEP;
+  // queryMoney's evidence_score gap joins the reasons/missing arrays into a
+  // second prose copy. The same projection is already used for money-query
+  // MCP replies. Retain all scores, reasons, repairs and measured risk gaps;
+  // removing this copy keeps an ordinary overview from becoming a huge reply.
+  if (Array.isArray(result.confidence.gaps)) result.confidence = { ...result.confidence,
+    gaps: result.confidence.gaps.filter(gap => gap.code !== 'evidence_score') };
   // Quantified uncertainty was carried after the old badge. Retain those
   // amounts and repair evidence even though the score itself is now internal.
-  const coverage = coverageText(result, windowed);
+  const withDataLabel = coverage => result.data_label ? 'The Plaid figures are ' + result.data_label + '.\n' + coverage : coverage;
+  const coverage = withDataLabel(coverageText(result, windowed));
   result.coverage_text = ownerOutputText([coverage, ownerEvidenceNote(result.confidence, coverage)].filter(Boolean).join('\n'));
   result.confidence_text = confidenceText(result.confidence);
   // Keep detailed coverage for small account inventories. Long histories
   // for a small inventory can use the MCP redirect to narrow the period.
   if (result.accounts?.length > 8 && new TextEncoder().encode(JSON.stringify(result)).byteLength > 24000) {
     result.coverage_detail = 'summary';
-    result.coverage_text = ownerOutputText(compactCoverage(result, windowed));
+    result.coverage_text = ownerOutputText(withDataLabel(compactCoverage(result, windowed)));
     result.confidence_text = overviewConfidenceText(result.confidence);
   }
   return result;
@@ -359,14 +387,14 @@ export function validateOverviewArguments(body) {
   if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).length) throw invalid();
 }
 
-export async function handleMoneyOverview(env, request) {
+export async function handleMoneyOverview(env, request, { waitUntil } = {}) {
   const headers = { 'Content-Type': 'application/json', 'Cache-Control': 'private, no-store' };
   try {
     if (request.method !== 'POST') return new Response(JSON.stringify({ ...unavailableMoneyOverview(), error: 'Use a private JSON POST body.' }), { status: 405, headers });
     let body;
     try { body = await request.json(); } catch { throw invalid(); }
     validateOverviewArguments(body);
-    return new Response(JSON.stringify(await overviewMoney(env)), { headers });
+    return new Response(JSON.stringify(await overviewMoney(env, { waitUntil })), { headers });
   } catch (e) {
     if (e?.code === 'MONEY_OVERVIEW_INVALID') return new Response(JSON.stringify({
       ...unavailableMoneyOverview(), code: 'MONEY_OVERVIEW_INVALID', error: 'The money overview takes an empty JSON object.',

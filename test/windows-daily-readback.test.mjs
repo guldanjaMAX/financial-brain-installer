@@ -88,7 +88,7 @@ function harness(t, { initial = null, transform = windowsReadback, changingMetad
       if (args[0] === "/Query") native = beforeQuery(native);
       if (args[0] === "/Query" && pipeEncoding && native !== null) {
         const xml = native.replace(/^\ufeff/u, "");
-        const text = pipeEncoding === "ascii-lossy" ? xml.replaceAll("é", "?") : xml;
+        const text = pipeEncoding === "ascii-lossy" ? xml.replace(/[^\x00-\x7f]/gu, "?") : xml;
         const bytes = Buffer.from(text, pipeEncoding === "utf8" ? "utf8" : "latin1");
         if (pipeEncoding === "oem") for (let i = 0; i < bytes.length; i++) if (bytes[i] === 0xe9) bytes[i] = 0x82;
         return { status: 0, stdout: bytes };
@@ -830,14 +830,18 @@ for (const prior of [false, true]) for (const edit of [false, true]) {
 }
 
 
-test("FIX-3 lossy ASCII paths cannot verify a different Unicode action", t => {
-  const unicodeOptions = { ...options, nodePath: String.raw`C:\Profiles\ownér\node.exe` };
-  for (const lossy of [false, true]) {
-    const h = harness(t, { initial: fieldReadback(buildDailyRefreshDefinition(plan, unicodeOptions)),
-      pipeEncoding: lossy ? "ascii-lossy" : "latin1" });
-    assert.equal(statusDailyRefreshSchedule(plan, { ...unicodeOptions, adapter: h.adapter }).verified, !lossy);
-    assert.equal(h.calls.filter(args => args.includes("/XML")).length, 1, "both arms reached the projection");
-    assert.equal(h.calls.filter(args => args.includes("-EncodedCommand")).length, lossy ? 0 : 1);
+test("lossy ASCII task paths require an exact Unicode readback", t => {
+  const unicodeOptions = { ...options, runnerPath: String.raw`C:\Profiles\測試用戶\daily-refresh-run.mjs` };
+  const expected = buildDailyRefreshDefinition(plan, unicodeOptions);
+  // Both paths become the same sequence of '?' under an incompatible code page.
+  for (const [actual, denied] of [["測試用戶", false], ["另一用戶", false], ["測試用戶", true]]) {
+    const h = harness(t, { initial: fieldReadback(expected).replaceAll("測試用戶", actual),
+      pipeEncoding: "ascii-lossy", unicodeReadFailure: denied });
+    const read = () => statusDailyRefreshSchedule(plan, { ...unicodeOptions, adapter: h.adapter });
+    if (denied) assert.throws(read, { code: "DAILY_REFRESH_INSPECTION_UNKNOWN" });
+    else assert.equal(read().verified, actual === "測試用戶");
+    assert.equal(h.calls.filter(args => args.includes("/XML")).length, 1);
+    assert.equal(h.calls.filter(args => args.includes("-EncodedCommand")).length, 1);
     assert.equal(h.calls.filter(args => ["/Create", "/Change", "/Delete"].includes(args[0])).length, 0);
   }
 });

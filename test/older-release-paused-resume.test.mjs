@@ -859,8 +859,7 @@ async function staleOlderWorker(recorded, older, mode) {
 
 const ACTIVE_QUEUED_MESSAGE = (release, pending) => release.cli.renderCliCommands(
   `Your Brain is still indexing ${pending} recent items so they can be found by meaning. ` +
-    "Updating now would interrupt that, so nothing was changed. You can keep using your Brain. " +
-    "Run brain update again later.",
+    "Updating now would interrupt that, so nothing was changed. You can keep using your Brain.",
 );
 
 for (const [recorded, older] of [[CHECKED_OUT, PREVIOUS], [NEXT, CHECKED_OUT]]) {

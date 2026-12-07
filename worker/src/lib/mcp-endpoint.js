@@ -1,14 +1,29 @@
+import { attachGoogleContentDebt, withGoogleContentNotice } from './google-content-debt.js';
+import { answerServiceOwnerStatus, connectorDocumentAnswer, documentEvidenceForAssistant, documentExcerptCoverageNote,
+  documentSetAsideCount, DOCUMENT_EXCERPT_INSTRUCTIONS, writtenDocumentAnswer } from './connector-answer.js';
+import { connectorQueryPermitted } from './connector-query-policy.js';
+import { connectorDisclosure, connectorAllowanceAnswer } from './connector-disclosure.js';
+import { connectorScopedEnvironment, immutableConnectorBoundary, CONNECTOR_READ_SCOPE } from './connector-read-boundary.js';
+import { minimizeConnectorValue } from './connector-minimize.js';
 import { calendarCancellationPresentation } from './calendar-cancellation.js';
 import { activeChunkSql } from "./retained-ingest.js";
 import { documentEvidenceRevision, storedReadCoverage } from './document-read-coverage.js';
-import { finalizeDocumentAnswer } from "./document-answer.js";
-import { filterThinkCandidates } from "./think-candidate-policy.js";
-import { moneyQuestionHandoff } from './money-handoff.js';
+import { finalizeDocumentAnswer, isConnectorGap, isPrivateDocumentGap, markerSafe } from "./document-answer.js";
+import { DOCUMENT_SET_ASIDE_NOTICE, filterThinkCandidates } from "./think-candidate-policy.js";
+import { isMonthlyReportQuestion, MONTHLY_REPORT_ANSWER, monthlyReportUnavailable } from './monthly-report-contract.js';
+import { moneyQuestionHandoff, moneyHandoffIdentityQuestion } from './money-handoff.js';
+import { readEffectiveAccounts } from './ledger-reader.js';
+import { moneyQuestionIdentityDecision, identityClarificationAnswer } from './answer-identity.js';
 import { recordObservation } from './query-intent.js';
-import { boundMoneyQueryReply, moneyReplyBytes, MONEY_TOOLS, moneyGuideFor, MONEY_ANSWER_INSTRUCTIONS, moneyInstructionsFor, unavailableMoneyOverview, unavailableMoneyQuery, moneyQueryErrorText } from './money-query-contract.js';
+import { boundMoneyMcpReply, moneyReplyBytes, MONEY_TOOLS, moneyGuideFor, MONEY_ANSWER_INSTRUCTIONS, moneyInstructionsFor, unavailableMoneyOverview, unavailableMoneyQuery, moneyQueryErrorText, MONEY_QUERY_PAGE_ROWS } from './money-query-contract.js';
 import { queryMoney } from './money-query.js';
 import { overviewMoney, validateOverviewArguments } from './money-overview.js';
 import { startQueryStage } from "./query-timing.js";
+import { withToolAudit } from './security-audit.js';
+import { MCP_LEGACY, mcpPilot, mcpVersions } from './mcp-transport.js';
+import { structuredMcpResult, withMcpReadContract } from './mcp-tool-results.js';
+import { claimMcpCall } from './mcp-call-receipts.js';
+import { sanitizeSensitiveLinks } from './secret-scan.js';
 /**
  * mcp-endpoint — the brain as a remote MCP server, so it appears inside the
  * Claude apps and ChatGPT as a connector.
@@ -44,7 +59,7 @@ import {
   SCANNED_CITATION_MARK, answerReasonText, answerText, finalAnswerText, moneyExplanation, separateOffers, citationIsScanned,
   nextActionText, safeAnswerErrorText, scannedEvidenceNotice, unavailableSearch,
 } from "./answer-render.js";
-import { COVERAGE_INCOMPLETE } from "./retrieval-status.js";
+import { COVERAGE_INCOMPLETE, coverageIncompleteNotice, OWNER_SOURCE_GUIDANCE } from "./retrieval-status.js";
 // A refusal about the owner's own entities is only honest with the reason
 // beside it. financial-map-question.js owns the wording so no renderer can
 // drop the "possible mention" flag that makes a candidate a candidate.
@@ -67,7 +82,7 @@ import {
   customApiVisibilitySql, readWithCustomApiVisibility,
 } from "./custom-api-visibility.js";
 
-const PROTOCOLS = new Set(["2025-06-18", "2025-03-26", "2024-11-05"]);
+const PROTOCOLS = new Set([...MCP_LEGACY, '2024-11-05']);
 const MAX_FETCH_CHARS = 60_000;
 const CLAUDE_ANSWER_MODEL = "claude-opus-5-5";
 const CLAUDE_GATE_MODEL = "claude-sonnet-5-5";
@@ -93,7 +108,7 @@ const TOOLS = [
   },
   {
     name: "search",
-    description: "Default tool for non-money document and context questions about the owner's records. Returns ranked references as {results:[{id,title,url}]} and newest_record, the newest reliably dated record among the results this search returned (at most 10), or the newest unverified date when no reliable date is available. This remote search does not support date bounds or sorting. Relevance ranking can omit newer matches, so it cannot establish the newest match outside these results. Refine the query with distinctive terms and report the date and limits of the records read. Before any status, \"latest\", or absence claim, fetch the newest matching record returned here and state its date and these search limits. Review selection.newer_record for status/latest claims; it is a discovery hint and never proof of an operative replacement. Relay read_coverage and retrieval_coverage. For calendar results, date is the scheduled event day. Use record_observation.ts for record as-of dates, freshness and revision chronology. A missing modification timestamp stays unverified; keep the scheduled event date in the answer. Relay any provisional coverage note and do not turn an incomplete empty result into a corpus-wide absence claim.",
+    description: "Default tool for non-money document and context questions about the owner's records. Returns ranked results with id, title, url and a short snippet, plus newest_record, the newest reliably dated record among the results this search returned (at most 10), or the newest unverified date when no reliable date is available. Use fetch when the snippet is empty or more context is needed. This remote search does not support date bounds or sorting. Relevance ranking can omit newer matches, so it cannot establish the newest match outside these results. Refine the query with distinctive terms and report the date and limits of the records read. Before any status, \"latest\", or absence claim, fetch the newest matching record returned here and state its date and these search limits. Review selection.newer_record for status/latest claims; it is a discovery hint and never proof of an operative replacement. Relay read_coverage and retrieval_coverage. For calendar results, date is the scheduled event day. Use record_observation.ts for record as-of dates, freshness and revision chronology. A missing modification timestamp stays unverified; keep the scheduled event date in the answer. Relay any provisional coverage note and do not turn an incomplete empty result into a corpus-wide absence claim.",
     inputSchema: {
       type: "object",
       properties: { query: { type: "string", description: "Search terms." } },
@@ -123,17 +138,17 @@ function usesClaudeAnswerPair(env) {
 }
 
 function readToolsFor(env, profile) {
-  const instructions = moneyInstructionsFor(profileHas(profile,"money:read"));
+  const instructions = DOCUMENT_EXCERPT_INSTRUCTIONS + ' ' + moneyInstructionsFor(profileHas(profile,"money:read"));
   return TOOLS.map((tool) => {
     if (tool.name === "ask" && !profileHas(profile,"money:read")) return {...tool,description:"Document and context lookups: use ask, search, then fetch to read the available records. " + instructions};
     if (!usesClaudeAnswerPair(env)) return tool.name === "ask" ? {...tool,description:tool.description + instructions} : tool;
     if (tool.name === "ask") return {
       ...tool,
-      description: "Default answer route for non-money document and context questions with Claude Opus answers and a Claude Sonnet check. If ask returns answer_error or anthropic_key_missing for a non-money question, use search, then fetch, as the fallback. If an ask reply contains a bank-row money figure or a money refusal, recompute with brain_money_query and answer in five parts. " + instructions,
+      description: "Default answer route for non-money document and context questions with Claude Opus answers and a Claude Sonnet check. If more evidence is needed or ask returns answer_error or anthropic_key_missing, use search, then fetch. If an ask reply contains a bank-row money figure or a money refusal, recompute with brain_money_query and answer in five parts. " + instructions,
     };
     if (tool.name === "search") return {
       ...tool,
-      description: "Fallback route when ask returns answer_error or anthropic_key_missing. For non-money documents and context, search returns ranked references as {results:[{id,title,url}]}; fetch reads each selected record. Refine the query with distinctive terms and report the date and limits of the records read. Before any status, \"latest\", or absence claim, fetch the newest matching record returned here and state its date and the search limits. This remote search does not support date bounds or sorting, and an empty result is not proof that no record exists. Relay any provisional coverage note.",
+      description: "Fallback route when ask returns answer_error or anthropic_key_missing. For non-money documents and context, search returns ranked results with id, title, url and a short snippet. Use fetch when the snippet is empty or more context is needed. Refine the query with distinctive terms and report the date and limits of the records read. Before any status, \"latest\", or absence claim, fetch the newest matching record returned here and state its date and the search limits. This remote search does not support date bounds or sorting, and an empty result is not proof that no record exists. Relay any provisional coverage note.",
     };
     return tool;
   });
@@ -239,20 +254,60 @@ function resultId(result) {
   return `${result.source || "doc"}:${result.ref_key || result.source_id || ""}`;
 }
 
-async function runAsk(deps, args, profile) {
+function citationUrl(uri, origin) {
+  try {
+    const parsed = new URL(uri);
+    if (parsed.protocol === 'https:' && !parsed.username && !parsed.password &&
+        sanitizeSensitiveLinks(uri) === uri) return uri;
+  } catch { /* Records without a safe source URL retain the owner app link. */ }
+  return `${origin}/app`;
+}
+
+async function runAsk(env, deps, args, profile) {
   const question = String(args?.question || "").trim();
   if (!question) return toolError("a question is required");
 
-  const handoff = moneyQuestionHandoff(question, {
+  const reportQuestion = isMonthlyReportQuestion(question);
+  const handoff = !reportQuestion && moneyQuestionHandoff(question, {
     moneyToolsAvailable: profileHas(profile.name, 'money:read'),
     requiredAgentProfile: 'librarian or structured-contributor',
   });
-  if (handoff) return text(handoff.answer);
-  const thought = await deps.think({ q: question, limit: 12 });
-  if (thought.answer === null && thought.answer_error) {
-    const message = separateOffers(safeAnswerErrorText(thought.answer_error));
-    return text(finalAnswerText(`${message.facts} (Support code: MCP_ANSWER_ERROR)`, message.offers.at(-1)));
+  if (handoff) {
+    if (profileHas(profile.name,'money:read') && env.STORAGE === 'd1') {
+      try {
+        // Use the same scoped environment as the money tools. This reads
+        // identity metadata only; no legacy figure or broader scope is used.
+        const identity = moneyQuestionIdentityDecision(await readEffectiveAccounts(env),moneyHandoffIdentityQuestion(question));
+        if (identity?.state === 'ambiguous') return text(identityClarificationAnswer(identity).answer);
+        if (identity?.state === 'resolved') return text(`Subjects used for this reading: ${identity.subject}.\n${handoff.answer}`);
+      } catch { /* The ordinary handoff still requires the exact account reads. */ }
+    }
+    return text(handoff.answer);
   }
+  let body;
+  try { body = await deps.think({ q: question, limit: 12 }); }
+  catch { body = null; }
+  if (reportQuestion) {
+    const result = body?.answer_contract?.kind === MONTHLY_REPORT_ANSWER ? body : monthlyReportUnavailable();
+    const citations = result.citations.map(citation => `[${citation.n}] ${citation.title} ${citation.href}`);
+    return { ...text([result.answer, ...citations].join('\n')), structuredContent: result };
+  }
+  const thought = connectorDocumentAnswer(body, question);
+  const setAside = documentSetAsideCount(thought);
+  const answerStatus = answerServiceOwnerStatus(body);
+  const sourceStatuses = thought.source_statuses;
+  const statusLines = [answerStatus, ...(sourceStatuses || [])].filter(Boolean).map(row => `${row.label}: ${row.sentence}`);
+  const aside = {
+    ...(setAside ? { documents_set_aside: setAside } : {}),
+    ...(answerStatus ? { answer_status: answerStatus } : {}),
+    ...(sourceStatuses?.length ? { source_statuses: sourceStatuses } : {}),
+  };
+  const answerResult = (answer) => ({
+    ...text(answer),
+    ...(Object.keys(aside).length ? { structuredContent: aside } : {}),
+    ...(thought.fallback_reason ? { _meta: { fallback_reason: thought.fallback_reason } } : {}),
+  });
+  const withStatus = lines => statusLines.length ? [...lines, '', ...statusLines] : lines;
   // A question about which of the owner's entities or accounts are open, on a
   // brain whose financial map is not set up, ends in a refusal that is honest
   // and useless. The guidance goes ABOVE the search-scoped refusal, explaining
@@ -262,8 +317,41 @@ async function runAsk(deps, args, profile) {
   const guidance = financialMapGuidanceLines(thought.map_guidance
     ? { ...thought.map_guidance, one_step: mapStep.facts } : null);
   const selectedOffer = nextActionText(thought) || mapStep.offers.at(-1) || separateOffers(answerText(thought)).offers.at(-1);
-  const withGuidance = (rest) => text(finalAnswerText(
-    [...(guidance.length ? [...guidance, ""] : []), ...rest].join("\n"), selectedOffer));
+  const withGuidance = (rest) => answerResult(finalAnswerText(
+    withStatus([...(guidance.length ? [...guidance, ""] : []), ...rest]).join("\n"), selectedOffer));
+  if (thought.answer_contract?.kind === 'document' && typeof thought.answer === 'string') {
+    const results = (thought.results || []).map((row, index) => ({
+      ...documentEvidenceForAssistant(row, question, index), id: resultId(row),
+      ...(row.scanned === true ? { scanned: true } : {}), selection: row.selection || null,
+    }));
+    const evidence_gate = thought.evidence_gate;
+    const gaps = (thought.gaps || []).filter(gap => gap.type !== 'no_results');
+    const citations = thought.citations || [];
+    const sources = citations.length ? ['', 'Sources:', ...citations.map(citation => {
+      const provenance = citationProvenance(citation);
+      const mark = citationIsScanned(citation) ? ` ${SCANNED_CITATION_MARK}` : '';
+      return `[${citation.n}] ${citation.title}${mark}${provenance.length ? ` · ${provenance.join(' · ')}` : ''}`;
+    })] : [];
+    // Never run a finalized reading through offer/excerpt rewriting: quoted
+    // questions and every footer fact are evidence too. Recovery invitations
+    // already in the answer stay final, with source metadata before them.
+    const finalLine = thought.answer.split('\n').at(-1);
+    const finalInvitation = finalLine === selectedOffer || separateOffers(finalLine).offers.length > 0;
+    const coverageNote = thought.answer_contract.written ? null : documentExcerptCoverageNote(thought);
+    const trust = ownerEvidenceNote(documentResponseConfidence(thought), thought.answer);
+    const addenda = [...[coverageNote, trust].filter(Boolean), ...sources];
+    const reading = finalInvitation ? thought.answer.slice(0, -(finalLine.length + 1)) : thought.answer;
+    const lines = finalInvitation
+      ? [reading, ...guidance, ...statusLines, ...addenda, finalLine]
+      : [...guidance, ...statusLines, thought.answer, ...addenda];
+    const rendered = lines.join('\n');
+    return { ...answerResult(rendered), structuredContent: { answer: rendered, answer_kind: 'document_reading',
+      answer_fallback_reason: thought.answer_contract?.fallback_reason,
+      citations, results, evidence_gate, gaps, ...aside,
+      answer_contract: thought.answer_contract,
+      confidence: documentResponseConfidence(thought),
+      retrieval_coverage: thought.retrieval_coverage } };
+  }
   const refusalExplanation = () => {
     const lines = [];
     const reason = answerReasonText(thought);
@@ -307,14 +395,15 @@ async function runAsk(deps, args, profile) {
         const date = Number.isFinite(Date.parse(row.ts || "")) ? String(row.ts).slice(0, 10) : "date unavailable";
         lines.push(`- ${row.title || "Untitled record"} (${date}${row.ts && row.date_reliable !== true ? "; date unverified" : ""})`);
       }
-    } else if (!gaps.some(gap => ["ledger_out_of_coverage", "ledger_not_consulted"].includes(gap.type))) {
+    } else if (!setAside && !gaps.some(gap => ["ledger_out_of_coverage", "ledger_not_consulted"].includes(gap.type))) {
       lines.push("I can try a more specific search, but I didn't find a matching record in this search.");
     }
     const explanation = moneyExplanation(thought);
     if (explanation) lines.push(separateOffers(explanation).facts);
-    for (const gap of gaps) if (gap.type !== "no_results" && gap.detail && !explanation.includes(gap.detail)) lines.push(separateOffers(gap.detail).facts);
+    for (const gap of gaps) if (!isConnectorGap(gap) && gap.type !== "no_results" && gap.detail && !explanation.includes(gap.detail)) lines.push(separateOffers(gap.detail).facts);
+    if (gaps.some(isConnectorGap)) lines.push("For now, I can check the saved records while coverage for this question is being confirmed.");
   } else {
-    lines.push(separateOffers(answerText(thought)).facts);
+    lines.push(separateOffers(writtenDocumentAnswer(thought) ?? answerText(thought)).facts);
   }
   if (refused) lines.push(...refusalExplanation());
   const scanned = scannedEvidenceNotice(thought);
@@ -330,7 +419,7 @@ async function runAsk(deps, args, profile) {
       lines.push(`[${citation.n}] ${citation.title}${mark}${provenance.length ? ` · ${provenance.join(" · ")}` : ""}`);
     }
   }
-  return text(finalAnswerText(lines.join("\n"), selectedOffer));
+  return answerResult(finalAnswerText(withStatus(lines).join("\n"), selectedOffer));
 }
 
 // Search and fetch share result ids; tied dates keep the original Worker order.
@@ -357,25 +446,30 @@ async function runSearch(deps, args, origin) {
   const query = String(args?.query || "").trim();
   if (!query) return toolError("a query is required");
   const found = await deps.search({ q: query, limit: 10 });
-  const results = (found.results || []).map((r) => ({
-    id: resultId(r),
-    title: r.title || "untitled",
-    url: `${origin}/app`,
-    source: r.source || null,
-    source_kind: r.source_kind ?? null,
-    ...(r.write_provenance ? { write_provenance: r.write_provenance } : {}),
-    date: r.ts || null,
-    date_source: r.date_source || null,
-    ...(r.calendar_status ? { calendar_status: r.calendar_status } : {}),
-    ...(r.record_observation ? { record_observation:r.record_observation } : {}),
-    date_reliable: typeof r.date_reliable === "boolean" ? r.date_reliable : null,
-    text_source: r.text_source || "unknown",
-    text_reliable: r.text_reliable === true || r.text_reliable === 1,
-    ...(r.scanned === true ? { scanned: true } : {}),
-    lineage: r.lineage || null,
-    selection: r.selection || null,
-    read_coverage: r.read_coverage || {kind:'excerpt',stored_text_complete:false,source_complete:false},
-  }));
+  const setAside = documentSetAsideCount(found);
+  const answer = found.answer;
+  const results = (found.results || []).map((r, index) => {
+    const { snippet, read_coverage } = documentEvidenceForAssistant(r, query, index);
+    return {
+      id: resultId(r),
+      title: r.title || "untitled",
+      url: citationUrl(r.uri, origin),
+      source: r.source || null,
+      source_kind: r.source_kind ?? null,
+      ...(r.write_provenance ? { write_provenance: r.write_provenance } : {}),
+      date: r.ts || null,
+      date_source: r.date_source || null,
+      ...(r.calendar_status ? { calendar_status: r.calendar_status } : {}),
+      ...(r.record_observation ? { record_observation:r.record_observation } : {}),
+      date_reliable: typeof r.date_reliable === "boolean" ? r.date_reliable : null,
+      text_source: r.text_source || "unknown",
+      text_reliable: r.text_reliable === true || r.text_reliable === 1,
+      ...(r.scanned === true ? { scanned: true } : {}),
+      lineage: r.lineage || null,
+      selection: r.selection || null,
+      snippet, read_coverage,
+    };
+  });
   // Only a finalized owner answer may carry its assessment through search.
   // Older Workers can send confidence in rejecting a draft; raw references
   // must retain the retrieval rubric instead of importing that old score.
@@ -387,36 +481,48 @@ async function runSearch(deps, args, origin) {
   // to the model reading it, so an incomplete search has to say so in band
   // rather than return a bare empty array.
   if (unavailableSearch(found)) {
+    const provisional = found.notice || coverageIncompleteNotice(
+      found.gaps?.some(gap => gap.type === 'coverage_unavailable'), results.length > 0);
     return text(JSON.stringify({
       confidence,
+      documents_set_aside: setAside,
       results: found.status === COVERAGE_INCOMPLETE ? results : [],
       ...(found.status === COVERAGE_INCOMPLETE ? newestSearchRecord(results) : {}),
-      note: answerText(found),
+      note: found.status === COVERAGE_INCOMPLETE
+        ? provisional.replace(/^The search (?:completed and )?found candidate records, but they did not support an answer\./,
+          'The search returned candidate records for review.')
+        : answerText(found),
       gaps: found.gaps || [],
       retrieval_coverage: found.retrieval_coverage,
-      answer: found.answer, answer_contract: found.answer_contract, confidence_text:ownerConfidenceLine(confidence),
+      answer, answer_contract: found.answer_contract, confidence_text:ownerConfidenceLine(confidence),
+      ...(answer && found.answer_contract?.kind === 'document' ? { citations: found.citations || [] } : {}),
     }));
   }
   return text(JSON.stringify({
     confidence,
+    documents_set_aside: setAside,
     results,
     ...newestSearchRecord(results),
     retrieval_coverage: found.retrieval_coverage,
-    answer: found.answer, answer_contract: found.answer_contract, confidence_text:ownerConfidenceLine(confidence),
+    answer, answer_contract: found.answer_contract, confidence_text:ownerConfidenceLine(confidence),
+    ...(answer && found.answer_contract?.kind === 'document' ? { citations: found.citations || [] } : {}),
     gaps: found.gaps || [],
-    ...(results.length ? {} : {
+    ...(results.length ? {} : setAside ? (answer ? {} : { note: DOCUMENT_SET_ASIDE_NOTICE }) : {
       note: 'No hits in this search. This is not proof that no such record exists. Say "I didn\'t find a matching record in this search" and name the next search you would run.',
     }),
   }));
 }
 
-export async function readOwnerDocumentPage(env, args, origin) {
+export async function readOwnerDocumentPage(env, args, origin, { requireRevision = false } = {}) {
   const id = String(args?.id || "");
   const separator = id.indexOf(":");
   if (separator < 1) return toolError("id must look like source:source_id, as returned by search");
   const offset = args?.offset ?? 0;
   if (!Number.isSafeInteger(offset) || offset < 0) {
     return toolError("offset must be a non-negative integer");
+  }
+  if (requireRevision && offset > 0 && !args?.revision) {
+    return toolError('Continue with the revision returned by the first page, or restart at offset 0.');
   }
   const docUid = id;
   const source = id.slice(0, separator);
@@ -445,7 +551,9 @@ export async function readOwnerDocumentPage(env, args, origin) {
     return toolError("The document could not be read. Try the read again; if it still fails, contact your installer. (Support code: MCP_FETCH_UNAVAILABLE)");
   }
   if (!doc) return toolError("no document with that id");
+  if (env[CONNECTOR_READ_SCOPE]) doc=minimizeConnectorValue(doc);
   doc = { ...doc, ...calendarCancellationPresentation(doc) };
+  doc = (await attachGoogleContentDebt(env,[doc]))[0];
   try {
     // Retained tails are recovery material. Exclude them before both reading
     // the text and counting the active revision for its whole-record receipt.
@@ -458,7 +566,7 @@ export async function readOwnerDocumentPage(env, args, origin) {
   } catch (error) {
     return toolError("The document could not be read. Try the read again; if it still fails, contact your installer. (Support code: MCP_FETCH_UNAVAILABLE)");
   }
-  const chunkPage = chunks?.results || [];
+  const chunkPage = env[CONNECTOR_READ_SCOPE] ? minimizeConnectorValue(chunks?.results || []) : chunks?.results || [];
   const rows = chunkPage.slice(0,500);
   const revision = await documentEvidenceRevision(doc.doc_uid || docUid,rows[0]?.content_hash || doc.content_hash);
   const metadataRevision = await documentEvidenceRevision(doc.doc_uid || docUid,doc.content_hash);
@@ -474,7 +582,8 @@ export async function readOwnerDocumentPage(env, args, origin) {
   if (screened.withheld) {
     const result = finalizeDocumentAnswer({question:'Read the requested record',docs:[],retrievedCount:1,screenedCount:1,
       gaps:[{type:'sensitive_record_screen',detail:'Credential or identity material was screened from this reading.'}]});
-    return text(JSON.stringify({title:'Screened record',text:result.answer,confidence:result.confidence,
+    return text(JSON.stringify({id,title:'Screened record',url:`${origin}/app`,revision:null,
+      read_coverage:{revision:null,stored_text_complete:false,source_complete:false},text:result.answer,confidence:result.confidence,
       answer_contract:result.answer_contract,page:{offset:0,returned_chars:0,total_chars:0,next_offset:null,complete:false}}));
   }
 
@@ -489,7 +598,7 @@ export async function readOwnerDocumentPage(env, args, origin) {
       /[\uD800-\uDBFF]/.test(body[offset - 1]) && /[\uDC00-\uDFFF]/.test(body[offset])) {
     return toolError(`offset ${offset} splits a Unicode character; use offset=${offset - 1}`);
   }
-  let pageEnd = Math.min(body.length, offset + MAX_FETCH_CHARS);
+  let pageEnd = Math.min(body.length, offset + (env[CONNECTOR_READ_SCOPE]?.pageChars || MAX_FETCH_CHARS));
   if (pageEnd < body.length &&
       /[\uD800-\uDBFF]/.test(body[pageEnd - 1]) && /[\uDC00-\uDFFF]/.test(body[pageEnd])) {
     pageEnd--;
@@ -498,7 +607,7 @@ export async function readOwnerDocumentPage(env, args, origin) {
   const nextOffset = pageEnd < body.length ? pageEnd : null;
   const renderedText = nextOffset === null
     ? pageText
-    : `${pageText}\n\nCall fetch again with id "${id}" and offset=${nextOffset}.`;
+    : `${pageText}\n\nCall fetch again with id "${id}", offset=${nextOffset}, and revision=${JSON.stringify(revision)}.`;
   const timestamp = Number(doc?.document_date);
   const date = Number.isFinite(timestamp) && timestamp > 0
     ? new Date(timestamp).toISOString()
@@ -516,12 +625,13 @@ export async function readOwnerDocumentPage(env, args, origin) {
     servedFrom:offset,servedThrough:pageEnd,totalChars:body.length});
   return text(JSON.stringify({
     id,
-    confidence: documentConfidence({rows:[{ts:date,date_reliable:doc.date_reliable,text_source:storedProvenance.text_source,text_reliable:storedProvenance.text_reliable}],partial:!readCoverage.stored_text_complete}),
+    revision,
+    confidence: documentConfidence({rows:[{ts:date,date_reliable:doc.date_reliable,text_source:storedProvenance.text_source,text_reliable:storedProvenance.text_reliable}],partial:!readCoverage.stored_text_complete || Boolean(doc.google_content_obligation)}),
     title: doc?.title || "untitled",
     ...(doc.calendar_status ? { calendar_status: doc.calendar_status } : {}),
-    text: renderedText,
-    url: doc?.uri || `${origin}/app`,
-    read_coverage: readCoverage,
+    text: withGoogleContentNotice(renderedText,doc.google_content_obligation),
+    url: citationUrl(doc?.uri, origin),
+    read_coverage: { ...readCoverage, ...(env[CONNECTOR_READ_SCOPE] ? { fields_minimized:true, original_text_complete:false } : {}) },
     page: {
       offset,
       returned_chars: pageText.length,
@@ -533,6 +643,7 @@ export async function readOwnerDocumentPage(env, args, origin) {
       chunks: rows.length,
       source: doc?.source || id.slice(0, separator),
       source_kind: doc?.source_kind || "unregistered",
+      ...(doc.google_content_obligation?{google_content_obligation:doc.google_content_obligation}:{}),
       ...(writeProvenance ? { write_provenance: writeProvenance } : {}),
       ...(memoryHistory ? { memory_history: memoryHistory } : {}),
       date,
@@ -715,7 +826,7 @@ function toolsFor(profile, env) {
   if (profileHas(profile, "curated:write")) tools.push(...CONTRIBUTOR_TOOLS);
   if (profileHas(profile, "diagnostics:read")) tools.push(...TECHNICIAN_TOOLS);
   if (profileHas(profile, "corpus:delete:preview")) tools.push(...BREAK_GLASS_TOOLS);
-  return tools;
+  return tools.map(withMcpReadContract);
 }
 
 /**
@@ -724,6 +835,76 @@ function toolsFor(profile, env) {
  * test can drive it with fakes or the real thing alike.
  */
 export async function handleMcp(env, request, url, deps) {
+  const authorityEnv = env;
+  const scoped = Object.hasOwn(deps.grant || {}, 'dataBoundary');
+  let retrievalEnv=env, disclosure, connectionScope, limitEvidence=value=>value;
+  const envelope = scoped && !deps.transport?.message ? request.clone() : null;
+  if (scoped) {
+    // Only the server-authenticated grant is authority. Tool arguments,
+    // retrieved records and model output cannot supply or widen this scope.
+    try {
+      deps.onBoundaryDecision?.({kind:'scope_snapshot'});
+      const sourceGrant=deps.grant;
+      // Snapshot the whole permission before the first await. The allowance
+      // digest and every later read must use the same immutable authority.
+      const grant=Object.freeze({...sourceGrant,dataBoundary:immutableConnectorBoundary(sourceGrant.dataBoundary),
+        disclosurePolicy:sourceGrant.disclosurePolicy==null?sourceGrant.disclosurePolicy:Object.freeze({...sourceGrant.disclosurePolicy}),
+        bulkConsent:sourceGrant.bulkConsent==null?sourceGrant.bulkConsent:Object.freeze({...sourceGrant.bulkConsent})});
+      deps={...deps,grant};
+      disclosure = await connectorDisclosure(env, deps.grant, {onDecision:deps.onBoundaryDecision});
+      const context = await connectorScopedEnvironment(env, deps.grant, { onDecision: deps.onBoundaryDecision });
+      retrievalEnv = context.retrievalEnv;
+      limitEvidence=context.limitEvidence;
+      connectionScope=context.scope;
+      env = {...context.env, [CONNECTOR_READ_SCOPE]:{...context.scope,pageChars:disclosure.pageChars}};
+      deps = { ...deps, grant: { ...deps.grant, profile: 'librarian' } };
+    } catch {
+      return rpcError(null, -32600, 'This connection permission record needs owner review. (Support code: CONNECTOR_BOUNDARY_INVALID)', 403);
+    }
+  }
+  // The protocol wrapper owns timing. This layer only applies the authenticated
+  // read boundary; timing both layers double-counts each backend transition.
+  const backend = (name) => async (...args) => {
+    return limitEvidence(await deps[name](...args, retrievalEnv));
+  };
+  const response = await handleMcpProtocol(env, request, url, { ...deps, receiptEnv: authorityEnv, think: backend("think"), search: backend("search"), readWithoutModel: deps.readWithoutModel ? backend("readWithoutModel") : undefined });
+  if (!scoped || response.status === 202) return response;
+  const body=minimizeConnectorValue(limitEvidence(await response.json()));
+  const message=body.result ? (deps.transport?.message || await envelope.json().catch(()=>null)) : null;
+  const scopeNote='This connection covers only its approved sources, categories and accounts. Records and amounts outside this connection boundary are unknown here.';
+  if(body.result?.content) body.result.content=body.result.content.map(block=>{
+    if(block.type!=='text' || typeof block.text!=='string')return block;
+    try {
+      const value=JSON.parse(block.text);
+      if(value && typeof value==='object' && !Array.isArray(value))return {...block,text:JSON.stringify({...value,connection_scope:connectionScope,scope_note:scopeNote})};
+    } catch { /* Prose tool replies keep the same coverage limits. */ }
+    return {...block,text:block.text+'\n\nConnection coverage: '+scopeNote};
+  });
+  if (body.result && message?.method==='tools/call') {
+    body.result=structuredMcpResult(message.params?.name,body.result);
+  }
+  // Fixed, argument-free aggregates and the public guide do not disclose a
+  // paged corpus. Arbitrary SQL, search, ask and fetch share one allowance.
+  if (body.result && message?.method==='tools/call' &&
+    !['brain_money_overview','brain_money_guide'].includes(message.params?.name)) {
+    let reserved=false;
+    // The protocol carries the same facts twice. Disclosure counts one
+    // logical result. Wire-byte accounting remains a separate budget.
+    const {structuredContent: duplicateFacts, ...logicalResult}=body.result;
+    try {
+      // Count logical content, without charging JSON transport escaping.
+      const chars=Array.isArray(logicalResult.content) ? logicalResult.content.reduce((sum,block)=>
+        sum+(block.type==='text' && typeof block.text==='string' ? block.text.length : JSON.stringify(block).length),0)
+        : JSON.stringify(logicalResult).length;
+      reserved=await disclosure.reserve(chars);
+    } catch { /* No durable disclosure receipt means no additional excerpt. */ }
+    if (!reserved) body.result=connectorAllowanceAnswer();
+  }
+  return new Response(JSON.stringify(body), {status:response.status,headers:response.headers});
+}
+
+
+async function handleMcpProtocol(env, request, url, deps) {
   let endWrapping = startQueryStage(deps.timing, "mcp_wrapping");
   const backend = (name) => async (...args) => {
     endWrapping();
@@ -736,7 +917,46 @@ export async function handleMcp(env, request, url, deps) {
     }
   };
   try {
-    return await handleMcpImpl(env, request, url, { ...deps, think: backend("think"), search: backend("search") });
+    // Direct module callers are internal adapters. The public HTTP router
+    // supplies the bounded, validated message and selected protocol era.
+    const message = deps.transport?.message || await request.json().catch(() => null);
+    let receipt;
+    let receiptStatus;
+    if (deps.transport && mcpPilot(env) && message?.method === 'tools/call' &&
+        TOOLS.some(tool => tool.name === message.params?.name)) {
+      try { receipt = await claimMcpCall(deps.receiptEnv || env, request, message, deps.grant, deps.transport.version); }
+      catch { receiptStatus = 'unavailable'; }
+      if (receipt?.response) return receipt.response;
+      if (receipt?.pending) receiptStatus = 'pending';
+    }
+    const unpaid = receiptStatus && deps.readWithoutModel;
+    const response = receipt?.result ? rpcResult(message.id, receipt.result)
+      : await handleMcpImpl(env, request, url, { ...deps, message,
+        think: unpaid ? deps.readWithoutModel : backend("think"),
+        search: unpaid ? deps.readWithoutModel : backend("search") });
+    if (response.status === 202) return response;
+    const payload = await response.json();
+    if (payload.result && message?.method === 'tools/call') {
+      payload.result = structuredMcpResult(message.params?.name, payload.result);
+    }
+    if (deps.transport?.modern && payload.result) payload.result = {
+      ...payload.result, resultType: 'complete', _meta: { ...payload.result._meta,
+        'io.modelcontextprotocol/serverInfo': { name: env.BRAIN_NAME || 'brain', version: env.BRAIN_VERSION || '0.0.0' } },
+    };
+    // Persist only completed tool results; the returned text and structured
+    // facts remain the same private snapshot on an exact authenticated retry.
+    if (receipt?.complete && payload.result) {
+      try { await receipt.complete(payload.result); }
+      catch { receiptStatus = 'pending'; }
+    }
+    if (receiptStatus && payload.result) payload.result._meta = {
+      ...payload.result._meta, receipt_status: receiptStatus,
+      receipt_note: 'Retry bookkeeping is incomplete. Evidence reads remain available; no repeat model work was started for an uncertain retry.',
+    };
+    const headers = new Headers(response.headers);
+    headers.set('Content-Type', 'application/json');
+    headers.set('Cache-Control', 'private, no-store');
+    return new Response(JSON.stringify(payload), { status: response.status, headers });
   } finally { endWrapping(); }
 }
 
@@ -744,26 +964,24 @@ async function handleMcpImpl(env, request, url, deps) {
   if (request.method !== "POST") {
     return rpcError(null, -32600, "POST JSON-RPC messages to this endpoint", 405);
   }
-  let message;
-  try {
-    message = await request.json();
-  } catch {
-    return rpcError(null, -32700, "request body was not JSON", 400);
-  }
+  const message = deps.message;
+  if (!message) return rpcError(null, -32700, "request body was not JSON", 400);
   if (Array.isArray(message)) {
     return rpcError(null, -32600, "batched JSON-RPC is not supported; send one message per request", 400);
   }
   const { id, method, params } = message || {};
   const profile = profileDescription(deps.grant?.profile);
 
-  if (method === "initialize") {
+  if (method === "initialize" || (method === 'server/discover' && deps.transport?.modern)) {
+    if (method === 'initialize' && deps.transport?.modern) return rpcError(id, -32601, 'Use server/discover for this protocol version', 404);
     const requested = String(params?.protocolVersion || "");
     return rpcResult(id, {
-      protocolVersion: PROTOCOLS.has(requested) ? requested : "2025-03-26",
+      ...(method === 'server/discover' ? { supportedVersions: mcpVersions(env) }
+        : { protocolVersion: PROTOCOLS.has(requested) ? requested : "2025-03-26" }),
       capabilities: { tools: {} },
       serverInfo: { name: env.BRAIN_NAME || "brain", version: env.BRAIN_VERSION || "0.0.0" },
       instructions:
-        "This is the owner's private brain. " + moneyInstructionsFor(profileHas(profile.name,"money:read")) + " For questions that are not about money: ask returns cited answers with plain evidence limits; " +
+        "This is the owner's private brain. " + DOCUMENT_EXCERPT_INSTRUCTIONS + ' ' + moneyInstructionsFor(profileHas(profile.name,"money:read")) + " " + OWNER_SOURCE_GUIDANCE + " For questions that are not about money: ask returns cited answers with plain evidence limits; " +
         `search and fetch read the underlying documents. This connection is the ${profile.name} profile. ` +
         (usesClaudeAnswerPair(env)
           ? "For non-money questions, use ask first: Claude Opus writes the Brain answer and Claude Sonnet checks it. If ask returns answer_error or anthropic_key_missing, use search, then fetch, and write the fallback answer from the records. "
@@ -777,16 +995,22 @@ async function handleMcpImpl(env, request, url, deps) {
         "No agent profile can execute a deletion; that always requires a separate fresh owner passkey ceremony.",
     });
   }
-  if (method === "notifications/initialized") {
+  if (method === "notifications/initialized" || method === 'notifications/cancelled') {
     return new Response(null, { status: 202 });
   }
   if (method === "ping") return rpcResult(id, {});
   if (method === "tools/list") {
-    return rpcResult(id, { tools: toolsFor(profile.name, env) });
+    if (params?.cursor) return rpcError(id, -32602, 'This bounded tool catalog has no continuation cursor');
+    return rpcResult(id, { tools: toolsFor(profile.name, env)
+      .filter(tool => !deps.grant?.consentGrantId || deps.grant.tools.includes(tool.name)) });
   }
   if (method === "tools/call") {
     const name = String(params?.name || "");
     const args = params?.arguments || {};
+    return withToolAudit(deps.receiptEnv || env, { tool: name, grant: deps.grant?.consentGrantId ?? deps.grant?.tokenHash, actor: deps.grant?.clientId }, async () => {
+    if (deps.grant?.consentGrantId && !deps.grant.tools.includes(name)) {
+      return rpcError(id, -32602, 'Tool is outside the approved read-only connection (Support code: MCP_CONSENT_TOOL_DENIED)');
+    }
     try {
       if(MONEY_TOOLS.some(tool=>tool.name===name) && !profileHas(profile.name,'money:read'))return rpcResult(id,toolError('The active profile cannot read bank transactions. Use an owner-approved librarian or structured-contributor connection. (Support code: MCP_PROFILE_REFUSED)'));
       if (name === "brain_money_guide") return rpcResult(id, text(moneyGuideFor({ timeZone: env.BRAIN_TIMEZONE })));
@@ -794,13 +1018,24 @@ async function handleMcpImpl(env, request, url, deps) {
         try { validateOverviewArguments(args); }
         catch { return rpcResult(id, toolError(JSON.stringify({ ...unavailableMoneyOverview(), code: 'MONEY_OVERVIEW_INVALID', error: 'The money overview takes an empty JSON object. (Support code: MONEY_OVERVIEW_INVALID)' }))); }
         try {
-          return rpcResult(id, text(JSON.stringify(await overviewMoney(env))));
+          return rpcResult(id, text(JSON.stringify(await overviewMoney(env, { waitUntil: deps.waitUntil }))));
         } catch { return rpcResult(id, text(JSON.stringify(unavailableMoneyOverview()))); }
       }
       if (name === "brain_money_query") {
+        // Summary SQL is built on the server. It still reads through the
+        // authenticated scoped environment and its usual disclosure policy.
+        if (env[CONNECTOR_READ_SCOPE] && args.preset !== 'summary' && !connectorQueryPermitted(args.sql, deps.onBoundaryDecision)) {
+          const partial=unavailableMoneyQuery();
+          partial.answer='The requested computed text is unknown under this connection permission. Direct permitted fields and numeric financial totals remain available.';
+          partial.next_step='Read the text field directly, or use a single SELECT with numeric aggregates and literal date/account filters. Computed text and nested queries need separate owner-reviewed query support.';
+          return rpcResult(id,text(JSON.stringify(partial)));
+        }
         try {
-          const result = await queryMoney(env, args);
-          const bounded = boundMoneyQueryReply(result, value => moneyReplyBytes({jsonrpc:'2.0',id,result:text(JSON.stringify(value))}));
+          const result = await queryMoney(env, args, { defaultPageRows: MONEY_QUERY_PAGE_ROWS, waitUntil: deps.waitUntil });
+          const bounded = boundMoneyMcpReply(result, value => moneyReplyBytes({jsonrpc:'2.0',id,
+            result: { ...structuredMcpResult(name, text(JSON.stringify(value))),
+              ...(deps.transport?.modern ? { resultType:'complete', _meta:{'io.modelcontextprotocol/serverInfo':{
+                name:env.BRAIN_NAME || 'brain',version:env.BRAIN_VERSION || '0.0.0'}} } : {}) } }));
           return rpcResult(id, text(JSON.stringify(bounded)));
         }
         catch (error) {
@@ -813,14 +1048,14 @@ async function handleMcpImpl(env, request, url, deps) {
       if (name === "ask") {
         if (profileHas(profile.name, "diagnostics:read")) deps.timing?.expose();
         deps.timing?.setRoute("mcp.ask");
-        return rpcResult(id, await runAsk(deps, args, profile));
+        return rpcResult(id, await runAsk(env, deps, args, profile));
       }
       if (name === "search") {
         if (profileHas(profile.name, "diagnostics:read")) deps.timing?.expose();
         deps.timing?.setRoute("mcp.search");
         return rpcResult(id, await runSearch(deps, args, url.origin));
       }
-      if (name === "fetch") return rpcResult(id, await readOwnerDocumentPage(env, args, url.origin));
+      if (name === "fetch") return rpcResult(id, await readOwnerDocumentPage(env, args, url.origin, {requireRevision:Boolean(deps.transport?.modern)}));
       // The former one-call deletion name is permanently inert. In particular,
       // prompt-injected `confirm:true` cannot be interpreted as owner approval.
       if (name === "forget") {
@@ -853,6 +1088,7 @@ async function handleMcpImpl(env, request, url, deps) {
       return rpcResult(id, toolError("The Brain tool could not complete this request. Try the read again; for a write, check its receipt before retrying. If this continues, contact your installer. (Support code: MCP_TOOL_FAILED)"));
     }
     return rpcError(id, -32602, "unknown tool (Support code: MCP_UNKNOWN_TOOL)");
+    });
   }
-  return rpcError(id, -32601, "unknown method (Support code: MCP_UNKNOWN_METHOD)");
+  return rpcError(id, -32601, "unknown method (Support code: MCP_UNKNOWN_METHOD)", deps.transport?.modern ? 404 : 200);
 }

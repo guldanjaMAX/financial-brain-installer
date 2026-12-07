@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {finalizeDocumentAnswer} from '../src/lib/document-answer.js';
+import {DOCUMENT_AMOUNT_NO_MATCH, finalizeDocumentAnswer} from '../src/lib/document-answer.js';
 import {withLedgerAnswer} from '../src/lib/ledger-answer.js';
 import {build,doc} from './fixtures/document-audit/cross-source-freshness/lib.mjs';
 const asOf='2026-12-03', question='What is the invoice amount in synthetic-invoice-proof?';
@@ -125,13 +125,13 @@ test('LEADWALL: ambiguous rows give a plain gap before both cited alternatives',
   const duplicate={...table,snippet:table.snippet+'\n| 2026-12-02 | Synthetic shop | USD 21.33 | outflow |'};
   const b=finalizeDocumentAnswer({question:moneyQ,docs:[duplicate],searchComplete:true,asOf});
   assert.equal(b.usedDocs.length,1);contract(b);
-  assert.deepEqual(moneyIn(leadOf(b)),[]);assert.match(leadOf(b),/unverified|unresolved/i);
+  assert.deepEqual(moneyIn(leadOf(b)),[]);assert.equal(leadOf(b),DOCUMENT_AMOUNT_NO_MATCH);
   assert.match(readingOf(b),/USD 19\.17.*USD 21\.33/s);
 });
 test('LEADWALL: retrieval relevance alone never selects a target record',()=>{
   const b=finalizeDocumentAnswer({question:'What is the amount?',docs:[bank,invoice],searchComplete:true,asOf});
   assert.equal(b.usedDocs.length,2);contract(b);
-  assert.deepEqual(moneyIn(leadOf(b)),[]);assert.match(leadOf(b),/unverified|unresolved/i);
+  assert.deepEqual(moneyIn(leadOf(b)),[]);assert.equal(leadOf(b),DOCUMENT_AMOUNT_NO_MATCH);
   assert.match(readingOf(b),/USD 42\.19/);assert.match(readingOf(b),/USD 731\.29/);
 });
 test('LEADWALL: source title amounts and other fields never precede the requested invoice clause',()=>{

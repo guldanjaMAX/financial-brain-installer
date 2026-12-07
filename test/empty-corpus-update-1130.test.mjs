@@ -1,3 +1,4 @@
+import { PREVIOUS_VERSION } from './helpers/package-version.mjs';
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createHash } from "node:crypto";
@@ -334,7 +335,7 @@ test("a failed acceptance on an empty update completes local recovery, then a he
   const f = fixture(t); f.reject(true);
   await assert.rejects(f.run(), /acceptance/iu);
   assert.ok(f.events.includes("acceptance"), "failed attempt reached the acceptance decision");
-  assert.equal(f.transaction(), null, "a non-corpus acceptance failure cannot abandon the local completion (0.4.39)");
+  assert.equal(f.transaction(), null, `a non-corpus acceptance failure cannot abandon the local completion (${PREVIOUS_VERSION})`);
   f.reject(false);
   await f.run();
   assert.equal(f.transaction(), null);

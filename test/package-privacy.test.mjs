@@ -1,7 +1,7 @@
 // PRIVACY GATE for a PUBLIC repository. One file, three jobs:
 //
 //   1. PACKAGE INVENTORY. `npm pack --dry-run` must produce exactly the
-//      reviewed file list in `expected` below, plus the four reviewed bundled
+//      reviewed file list in `expected` below, plus the reviewed bundled
 //      dependencies. package.json has to use directory entries for npm's
 //      packer, so this list is the real allowlist: a new file under one of
 //      those directories fails here until a reviewer names it deliberately.
@@ -335,6 +335,12 @@ const packageJson = JSON.parse(readFileSync(resolve(ROOT, "package.json"), "utf8
 const lock = JSON.parse(readFileSync(resolve(ROOT, "package-lock.json"), "utf8"));
 const reviewedBundles = new Map([
   ["@e965/xlsx", "0.20.3"],
+  ["@noble/ciphers", "2.4.0"],
+  ["@noble/curves", "2.0.1"],
+  ["@noble/hashes", "2.0.1"],
+  ["@noble/post-quantum", "0.5.4"],
+  ["@scure/base", "2.4.0"],
+  ["age-encryption", "0.3.1"],
   ["fflate", "0.8.3"],
   ["postal-mime", "4.2.1"],
   ["unpdf", "1.8.1"],
@@ -389,6 +395,11 @@ const forbidden = files.filter((path) =>
   scanPath(path).length
 );
 const expected = [
+  "operations/release-promotion.mjs",
+  "scripts/check-test-version-literals.mjs",
+  "scripts/owner-smoke.mjs",
+  "scripts/prepare-test-gate-cache.mjs",
+  "scripts/gate-policy.mjs",
   "CHANGELOG.md",
   "README.md",
   "acceptance.mjs",
@@ -429,6 +440,7 @@ const expected = [
   "operations/gmail-refusal.mjs",
   "connectors/imap.mjs",
   "connectors/imessage.mjs",
+  "connectors/imessage-documents.mjs",
   "connectors/iphone-backup.mjs",
   "connectors/google-auth.mjs",
   "connectors/google-company-client.json",
@@ -439,17 +451,24 @@ const expected = [
   // the CLI side calls the owner's own Brain with the admin key it already
   // uses for ingest. Listed at 0.4.30 integration.
   "operations/calendar-cancellations.mjs",
+  "operations/calendar-refresh-bridge.mjs",
   // Reviewed local safety state: digests and closed reasons, never event text.
   "operations/calendar-refusal.mjs",
   "worker/src/lib/calendar-cancellation.js",
+  "worker/src/lib/calendar-refresh.js",
+  "worker/src/lib/calendar-refresh-protocol.js",
   "connectors/google-drive.mjs",
   "connectors/keychain-write.exp",
   "connectors/zoom.mjs",
   "connectors/whatsapp.mjs",
   "docs/ARCHITECTURE.md",
   "docs/google-oauth-setup.md",
+  "docs/google-cloud-connect.md",
+  "docs/microsoft-cloud-connect.md",
   "docs/google-free-routes/OWNER-SETUP.md",
   "operations/google-connection.mjs",
+  "operations/cloud-google-connect.mjs",
+  "operations/cloud-microsoft-connect.mjs",
   "docs/drive-incremental-recovery.md",
   "docs/account-kind-reviews.md",
   "docs/COMPETITIVE-BENCHMARK.md",
@@ -500,12 +519,16 @@ const expected = [
   "ingest/ocr-client.mjs",
   "ingest/ocr.mjs",
   "ingest/outcome.mjs",
+  "ingest/unread-inputs.mjs",
   "ingest/message-session.mjs",
   "ingest/page-image.mjs",
   "ingest/pdf-child.mjs",
   "ingest/quality.mjs",
   "ingest/rtf.mjs",
   "ingest/run.mjs",
+  // Metadata-only cloud availability and its fixed Windows native probe.
+  "ingest/cloud-availability.mjs",
+  "ingest/cloud-metadata.ps1",
   "ingest/sms-backup.mjs",
   "ingest/whatsapp-export.mjs",
   "manifest.schema.json",
@@ -572,6 +595,7 @@ const expected = [
   // Listed at 0.4.30 integration.
   "operations/workers-subdomain.mjs",
   "operations/daily-refresh-observation.mjs",
+  "operations/daily-help-intake.mjs",
   // Content-free durable dispatch intent is required by the migration runner.
   "operations/migration-statement-intent.mjs",
   // One structural validator keeps update, migrate, status, and repair honest.
@@ -579,10 +603,11 @@ const expected = [
   "operations/upgrade-bookmark.mjs",
   // Database-bound document-presence witness for safe empty-install acceptance.
   "operations/update-acceptance-policy.mjs",
-  // Windows default-browser hand-off (0.4.39 GBROWSER): validates https/http/mailto URIs, no credentials, no network.
+  // Windows default-browser hand-off (the previous release GBROWSER): validates https/http/mailto URIs, no credentials, no network.
   "operations/desktop-browser.mjs",
   "operations/update-corpus-guard.mjs",
   "operations/daily-refresh-plan.mjs",
+  "operations/daily-source-coverage.mjs",
   "operations/daily-catchup.mjs",
   "operations/daily-refresh-run.mjs",
   "operations/bank-feed-daily.mjs",
@@ -591,6 +616,8 @@ const expected = [
   "operations/clean-brain.mjs",
   "operations/clean-brain-codes.mjs",
   "operations/daily-refresh-scheduler.mjs",
+  "operations/manifest-daily-transaction.mjs",
+  "operations/manifest-settings-lock.mjs",
   "operations/windows-task-contract.mjs",
   "operations/windows-update-bridge.mjs",
   "operations/windows-current-launchers.mjs",
@@ -601,6 +628,8 @@ const expected = [
   "operations/windows-update-signin-cli.mjs",
   "operations/windows-wrangler-keyring.mjs",
   "operations/feed-folders.mjs",
+  "operations/client-map.mjs",
+  "operations/monthly-pack.mjs",
   "operations/wrangler-oauth.mjs",
   "operations/wrangler-runtime-contract.mjs",
   "operations/claude-workspace.mjs",
@@ -625,6 +654,7 @@ const expected = [
   // independently approved structural repair. No instance state ships.
   "operations/ingest-removal-plan.mjs",
   "operations/load-removal-review.mjs",
+  "operations/removal-review-policy.mjs",
   "operations/removal-causes.mjs",
   "operations/ingest-finalization-retry.mjs",
   "operations/provenance-source-assessment.mjs",
@@ -711,6 +741,8 @@ const expected = [
   // They read .claude.json and installer package metadata only; no credential.
   "operations/claude-mcp-discovery.mjs",
   "operations/mcp-prior-runtime.mjs",
+  "operations/stable-launcher.mjs",
+  "operations/stable-runtime.mjs",
   // Shared byte contract for a normalized install-state prefix plus one direct
   // D1 data export. It owns no credential, provider, or command transport.
   "operations/recovery-content-fingerprint.mjs",
@@ -794,6 +826,9 @@ const expected = [
   "scripts/install-from-public-contract.mjs",
   "scripts/invoke-public-npm-install.ps1",
   "scripts/windows-public-install-breakaway.cs",
+  "scripts/windows-public-update-handoff.ps1",
+  "scripts/windows-public-update-worker.ps1",
+  "operations/windows-update-shadow.mjs",
   // Ported from the field line 2026-09-03. Reviewed for private identity and
   // live credentials before allowlisting; both scans clean.
   "CHANGELOG.md",
@@ -804,6 +839,8 @@ const expected = [
   "connectors/granola-export.mjs",
   "connectors/granola-export-reader.mjs",
   "connectors/dropbox.mjs",
+  // Reviewed user-linked root discovery; no account defaults or credentials.
+  "connectors/dropbox-root.mjs",
   "connectors/hubspot.mjs",
   "connectors/microsoft-graph.mjs",
   "connectors/microsoft-mail-transition.mjs",
@@ -832,6 +869,15 @@ const expected = [
   "operations/quickbooks-desktop-helper.cs",
   "operations/quickbooks-desktop-requests.json",
   "operations/quickbooks-desktop-signed.mjs",
+  "operations/qbd-reader/FinancialBrainQuickBooksReader.cs",
+  "operations/qbd-reader/broker.mjs",
+  "operations/qbd-reader/company-queue.mjs",
+  "operations/qbd-reader/daily-capture.mjs",
+  "operations/qbd-reader/qbxml.mjs",
+  "operations/qbd-reader/vendor-closing.mjs",
+  "operations/qbd-reader/xml.mjs",
+  "operations/qbd-reader/read-upload-grant.ps1",
+  "operations/qbd-reader/UPLOAD.md",
   "operations/quickbooks-schedule-binding.mjs",
   "operations/quickbooks-schedule-state.mjs",
   "operations/quickbooks-schedule.mjs",
@@ -975,6 +1021,9 @@ const expected = [
   "worker/src/lib/plaid-protocol.js",
   "worker/src/lib/plaid-sync-lease.js",
   "worker/src/lib/provider-sync.js",
+  // Closed Dropbox error vocabulary and masked local-cursor evidence only.
+  "worker/src/lib/dropbox-errors.js",
+  "worker/src/lib/dropbox-configuration.js",
   "worker/src/lib/public-request-guard.js",
   "worker/src/lib/qbo-bank-reconciliation.js",
   "worker/src/lib/quickbooks-callback-crypto.js",
@@ -982,6 +1031,11 @@ const expected = [
   // Pure observed-money and label boundaries. No I/O, owner data or secrets.
   "worker/src/lib/quickbooks-label.js",
   "worker/src/lib/quickbooks-money.js",
+  "worker/src/lib/monthly-report-pack.js",
+  "worker/src/lib/monthly-report-answer.js",
+  "worker/src/lib/monthly-report-contract.js",
+  "worker/src/lib/monthly-report-reconcile.js",
+  "worker/src/lib/monthly-report-store.js",
   "worker/src/lib/money-veto.js",
   "worker/src/lib/money-recall.js",
   "worker/src/lib/temporal-guard.js",
@@ -989,6 +1043,9 @@ const expected = [
   "worker/src/lib/quickbooks-oauth-callback.js",
   "worker/src/lib/reliability-alerts.js",
   "worker/src/lib/source-receipt.js",
+  // Closed counts only: no provider text, paths, names or document identities.
+  "worker/src/lib/local-cloud-waiting.js",
+  "worker/src/lib/unread-inputs.js",
   "worker/src/lib/source-coverage.js",
   // Owner-only D1 source inventory. Reviewed for raw locator, credential,
   // entity/year inference, and package identity disclosure before allowlisting.
@@ -1002,6 +1059,7 @@ const expected = [
   // for an entity/account status question. No corpus content, no credential,
   // no ledger value: it carries candidate labels and the possible-mention
   // state only, and every string in it is fixed product copy.
+  "worker/src/lib/financial-map-interview.js",
   "worker/src/lib/financial-map-question.js",
   "worker/src/lib/support-access.js",
   "worker/src/lib/tax-qbo-reconciliation.js",
@@ -1010,6 +1068,31 @@ const expected = [
   "worker/src/lib/zoom-deliveries.js",
   "operations/session-signing-key.mjs",
   "operations/source-ingest-lock.mjs",
+  // Isolated source-writer contract and CLI flag parser: generic bindings only,
+  // no account, credential or instance values. Migration grants nothing by default.
+  "operations/source-ingest-grant.mjs",
+  "operations/source-ingest.mjs",
+  "worker/src/lib/source-ingest.js",
+  "migrations/d1/0086_source_ingest.sql",
+  "migrations/d1/0087_fin_transactions_posted_on_index.sql",
+  // Owner report infrastructure contains only generic code/schema/guidance.
+  // Private recipes live in the owner's D1; results are private runtime output.
+  "docs/SAVED-REPORTS.md",
+  "migrations/d1/0088_owner_reports.sql",
+  "migrations/d1/0089_plaid_transfer_evidence.sql",
+  "migrations/d1/0090_monthly_report_packs.sql",
+  "migrations/d1/0091_source_progress.sql",
+  "migrations/d1/0092_provider_signin.sql",
+  "migrations/d1/0093_bank_balance_checks.sql",
+  "migrations/d1/0094_drive_account_identity.sql",
+  "migrations/d1/0095_answer_selfcheck_newest.sql",
+  "migrations/d1/0096_connector_save_consent.sql",
+  "migrations/d1/0097_answer_selfcheck_citation_index.sql",
+  "migrations/d1/0099_microsoft_cloud.sql",
+  "migrations/d1/0100_cloud_sync_status.sql",
+  "migrations/d1/0101_history_load.sql",
+  "worker/src/lib/saved-report-contract.js",
+  "worker/src/lib/saved-reports.js",
   "operations/technician-setup.mjs",
   "operations/rag-proxy-key.mjs",
   "operations/curated-dual-sync.mjs",
@@ -1019,7 +1102,22 @@ const expected = [
   "operations/drive-scheduler.mjs",
   "operations/update-scheduler-inventory.mjs",
   "operations/update-selfcheck.mjs",
+  "operations/update-read-retry.mjs",
+  // Private hashed phase markers reuse the existing verified receipt boundary;
+  // no endpoint, credential lookup, instance identifier or source content.
+  "operations/update-progress.mjs",
+  "operations/update-queue-wait.mjs",
   "operations/owner-checklist.mjs",
+  "operations/finished-brain.mjs",
+  // Generic owner command and observe-mode check tooling. The policy ships
+  // without live targets, receipts, credentials or enforcement rules.
+  "operations/owner-commands.mjs",
+  "operations/canary-cli.mjs",
+  "operations/check-baseline.json",
+  "operations/check-enforcement.json",
+  "operations/check-policy.mjs",
+  "operations/real-brain-canary.mjs",
+  "scripts/check-real-brain-canary.mjs",
   "operations/answer-selfcheck.mjs",
   "operations/folder-retirement.mjs",
   "operations/folder-scheduler.mjs",
@@ -1053,6 +1151,15 @@ const expected = [
   "support-send.mjs",
   "help-diagnostics.mjs",
   "help-evidence.mjs",
+  "help-reasons.mjs",
+  "help-bundle-data.mjs",
+  "help-seal.mjs",
+  "help-team-recipients.mjs",
+  "worker/src/lib/help-bank-codes.js",
+  "worker/src/lib/help-provider-codes.js",
+  "worker/src/lib/help-provider-diagnostics.js",
+  "worker/src/lib/help-sync-log.js",
+  "help-intake-contract.mjs",
   "support-recovery.mjs",
   "templates/brain.manifest.json",
   "templates/owner-contract/answer-contract-v1.md",
@@ -1060,8 +1167,30 @@ const expected = [
   "templates/owner-contract/money-rules-v2.md",
   "templates/owner-contract/money-rules-v3-windows.md",
   "templates/owner-contract/money-rules-v3.md",
+  "templates/reports/personal-financial-statement.md",
+  "templates/reports/pfs-layout.json",
+  "operations/pfs-workbook.mjs",
+  "scripts/render-pfs.mjs",
   "worker/src/index.js",
+  "worker/src/lib/microsoft-consent.js",
+  "worker/src/lib/microsoft-cloud-page.js",
+  "worker/src/lib/microsoft-cloud-enroll.js",
+  "worker/src/lib/cloud-outlook-reader.js",
+  "worker/src/lib/cloud-sync-status.js",
+  "worker/src/lib/outlook-refresh.js",
+  "worker/src/lib/outlook-refresh-protocol.js",
   "worker/src/lib/google-consent.js",
+  "worker/src/lib/drive-account-identity.js",
+  "worker/src/lib/drive-source-account.js",
+  "operations/drive-source-account.mjs",
+  "worker/src/lib/google-calendar-event.js",
+  // Reviewed cloud configuration codec, owner task controller and atomic
+  // enrollment. They contain only product code; instance values stay in bindings.
+  "worker/src/lib/google-cloud-plan.js",
+  "worker/src/lib/google-cloud-page.js",
+  "worker/src/lib/provider-signin.js",
+  "worker/src/lib/provider-signin-page.js",
+  "worker/src/lib/google-cloud-enroll.js",
   "worker/src/lib/commit-families.js",
   "worker/src/lib/commit-boundary.js",
   "worker/src/lib/cloud-gmail-reader.js",
@@ -1069,12 +1198,15 @@ const expected = [
   "worker/src/lib/doc-date.js",
   "worker/src/lib/quality.js",
   "worker/src/lib/answer-render.js",
+  "worker/src/lib/answer-identity.js",
   "worker/src/lib/answer-sentences.js",
   "worker/src/lib/app-assets.js",
   "worker/src/lib/app-page.js",
   "worker/src/lib/auth-store.js",
   "worker/src/lib/bank-feed.js",
+  "worker/src/lib/d1-busy.js",
   "worker/src/lib/bank-feed-health.js",
+  "worker/src/lib/bank-balance-tie-out.js",
   // Existing owner-build helper: tenant-bound, one-way connection references.
   "worker/src/lib/bank-connection-ref.js",
   "worker/src/lib/public-health-flags.js",
@@ -1133,6 +1265,7 @@ const expected = [
   // Reviewed pure platform identity/types and request-local transfer proof.
   "worker/src/lib/money-platform.js",
   "worker/src/lib/clean-money-transfers.js",
+  "worker/src/lib/transfer-group-label.js",
   // Pure request-local contributions, frozen periods and portable medians.
   "worker/src/lib/clean-money-contributions.js",
   // Pure request-local money-type evidence decisions; no instance state.
@@ -1160,12 +1293,17 @@ const expected = [
   "worker/src/lib/clean-money-period.js",
   "worker/src/lib/money-query-median.js",
   "worker/src/lib/money-query-budget.js",
+  "worker/src/lib/money-query-account-scope.js",
+  "worker/src/lib/money-query-exclusions.js",
   "worker/src/lib/money-handoff.js",
   // Public ordered columns and pure SQLite work estimates; no instance state.
   "worker/src/lib/money-query-columns.js",
   "worker/src/lib/money-query-contract.js",
+  "worker/src/lib/money-query-summary.js",
   "worker/src/lib/money-query-plan.js",
   "worker/src/lib/money-query.js",
+  // Pure tax-payment projection and displayed-row subtotals; no I/O or instance defaults.
+  "worker/src/lib/money-tax-payments.js",
   "worker/src/lib/answer-selfcheck.js",
   // Reviewed closed diagnostic codes and fixed copy only; no private data or I/O.
   "worker/src/lib/answer-selfcheck-reasons.mjs",
@@ -1207,6 +1345,32 @@ const expected = [
   "worker/src/lib/fin-upload.js",
   "worker/src/lib/grants.js",
   "worker/src/lib/mcp-endpoint.js",
+  "worker/src/lib/connector-read-boundary.js",
+  "worker/src/lib/connector-query-policy.js",
+  "worker/src/lib/connector-minimize.js",
+  "worker/src/lib/connector-disclosure.js",
+  "worker/src/lib/mcp-call-receipts.js",
+  "worker/src/lib/mcp-tool-results.js",
+  "worker/src/lib/mcp-transport.js",
+  "worker/src/lib/security-audit.js",
+  "worker/src/lib/connector-request-protection.js",
+  "worker/src/lib/connector-limits.js",
+  "worker/src/lib/oauth-client-identity.js",
+  "worker/src/lib/connector-consent.js",
+  "worker/src/lib/passkey-recovery-page.js",
+  "worker/src/lib/passkey-recovery.js",
+  "worker/src/lib/owner-mail-outbox.js",
+  "operations/passkey-recovery.mjs",
+  "migrations/d1/0084_passkey_recovery.sql",
+  "migrations/d1/0083_connector_limits.sql",
+  "migrations/d1/0082_owner_mail_outbox.sql",
+  "migrations/d1/0081_security_audit.sql",
+  "migrations/d1/0080_connector_disclosure.sql",
+  "migrations/d1/0079_mcp_call_receipts.sql",
+  "migrations/d1/0078_connector_client_identity.sql",
+  "migrations/d1/0077_connector_renewal.sql",
+  "migrations/d1/0076_connector_consent.sql",
+  "worker/src/lib/connector-answer.js",
   "worker/src/lib/memory-supersession.js",
   "worker/src/lib/oauth.js",
   "worker/src/lib/owner-note-contract.js",
@@ -1238,6 +1402,38 @@ const expected = [
   "worker/src/lib/custom-api.js",
   // Reviewed pure string validator: dependency-free, with no I/O, secrets,
   // owner data, or network access.
+  // Bounded, default-off refresh kernel, private ownership control and cursor bridge.
+  "operations/gmail-refresh-bridge.mjs",
+  "worker/src/lib/gmail-policy.js",
+  "worker/src/lib/gmail-refresh.js",
+  // Closed Google item-obligation codes and counts; no provider transport or content archive.
+  "worker/src/lib/google-content-debt.js",
+  "operations/drive-history-load-run.mjs",
+  "operations/history-load-run.mjs",
+  "operations/history-load-scheduler.mjs",
+  "worker/src/lib/drive-history.js",
+  "worker/src/lib/drive-history-reader.js",
+  "worker/src/lib/drive-history-protocol.js",
+  "worker/src/lib/google-drive-history-load.js",
+  "worker/src/lib/google-history-load.js",
+  "worker/src/lib/gmail-history.js",
+  "worker/src/lib/gmail-history-protocol.js",
+  "worker/src/lib/gmail-refresh-protocol.js",
+  "worker/src/lib/refresh-laptop.js",
+  "operations/laptop-refresh-bridge.mjs",
+  "operations/source-progress-checkpoint.mjs",
+  "operations/source-progress-policy.mjs",
+  "worker/src/lib/source-progress-policy.js",
+  "worker/src/lib/refresh-store.js",
+  "worker/src/lib/refresh-runner.js",
+  "worker/src/lib/drive-refresh.js",
+  "worker/src/lib/drive-folder-work.js",
+  "operations/drive-refresh-bridge.mjs",
+  "worker/src/lib/refresh-control.js",
+  "operations/refresh-ownership.mjs",
+  "migrations/d1/0085_refresh_runner.sql",
+  "migrations/d1/0098_plaid_refresh_owner.sql",
+  "worker/src/lib/plaid-refresh.js",
   "worker/src/lib/stored-family-identity.js",
   "worker/src/lib/store-d1.js",
   "worker/src/lib/source-family-index.js",
@@ -1246,6 +1442,7 @@ const expected = [
   // pages private family identities inside the Worker and emits aggregates.
   "worker/src/lib/documents-summary.js",
   "worker/src/lib/system-status.js",
+  "worker/src/lib/owner-source-status.js",
   "worker/src/lib/supabase.js",
   "worker/src/lib/vtt.js",
   "worker/src/lib/zoom.js",
@@ -1271,6 +1468,27 @@ const expected = [
   "worker/src/lib/document-successors.js",
   "worker/src/lib/money-query-certificate.js",
   "worker/src/lib/money-type-certificate.js",
+  // Recovered numbered installer engine; generic source only. The installer
+  // namespace carries the unchanged reviewed SQL outside product slot 73.
+  "migrations/installer/0001_attempts.sql",
+  "operations/installer-cloudflare-return.mjs",
+  "operations/installer-doctor.mjs",
+  "operations/installer-google-load.mjs",
+  "operations/installer-google-sources.mjs",
+  "operations/installer-journey.mjs",
+  "operations/installer-migration.mjs",
+  "operations/installer-numbered-journey.mjs",
+  "operations/installer-passkey.mjs",
+  "operations/installer-production-journey.mjs",
+  "operations/installer-session.mjs",
+  "operations/installer-source-state.mjs",
+  "operations/setup-proxy-environment.mjs",
+  "operations/setup-timings.mjs",
+  "worker/src/lib/installer-passkey.js",
+  "worker/src/lib/installer-passkey-page.js",
+  // Closed health projection and bounded daily receipt, no instance evidence.
+  "worker/src/lib/health-causes.js",
+  "operations/health-causes.mjs",
 ];
 const allowed = new Set(expected);
 const missing = SCAN_ONLY ? [] : expected.filter((path) => !files.includes(path));
@@ -1904,7 +2122,7 @@ if (packageProbeDirectory) try {
     packedSkillInstallFailed = extracted.status !== 0 || skillInstallProbe.status !== 0;
   }
 } finally {
-  rmSync(packageProbeDirectory, { recursive: true, force: true });
+  rmSync(packageProbeDirectory, { recursive: true, force: true, maxRetries: 5, retryDelay: 250 });
 }
 
 if (packed.status !== 0 || (!SCAN_ONLY && !files.length) || forbidden.length || missing.length || unexpected.length ||

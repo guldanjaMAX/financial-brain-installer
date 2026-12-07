@@ -1,4 +1,4 @@
-import test from "node:test";
+import test, { beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -8,6 +8,10 @@ import { Acceptance } from "../acceptance.mjs";
 import { buildDailyRefreshDefinition, createNativeDailyRefreshAdapter } from "../operations/daily-refresh-scheduler.mjs";
 import { createNativeWindowsBridgeAdapter, createWindowsUpdateBridgeGuard } from "../operations/windows-update-bridge.mjs";
 import { ownerAcceptanceRows, ownerDailyRow, ownerDoctorRow, ownerSourceRows, ownerUpdateRows, acceptanceDiagnostics } from "../operations/owner-checklist.mjs";
+
+const STATUS_NOW = Date.parse("2026-12-05T15:00:00.000Z");
+const recentRead = { days_since_ingest: 0, coverage: { last_progress_at: "2026-12-05T14:00:00.000Z" } };
+beforeEach(t => t.mock.timers.enable({ apis: ["Date"], now: STATUS_NOW }));
 
 const productVersion = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
 
@@ -283,25 +287,26 @@ test("clean update checklist shows only proven checks, with quality detail retai
   ];
   assert.deepEqual(ownerAcceptanceRows({ results, sources: [{ kind: "gmail", state: "unscheduled" }] }), [
     "✔ Brain is online",
+    "Needs you: Gmail: Ask your installer to check the refresh; newer records have not been confirmed.",
   ]);
   assert.deepEqual(acceptanceDiagnostics({ results }), [results[3]]);
 });
 
 test("owner source evidence stays out of generic acceptance summaries", () => {
   const suite = new Acceptance({ base: "https://brain.example.invalid" });
-  suite.sources = [{ name: "gmail", kind: "gmail", state: "ok" }];
+  suite.sources = [{ name: "gmail", kind: "gmail", state: "ok", ...recentRead }];
   assert.equal(Object.hasOwn(suite.summary(), "sources"), false);
 });
 
 test("scheduled Gmail continuation and rate limits stay pending", () => {
   assert.deepEqual(ownerSourceRows([
-    { name: "gmail", kind: "gmail", state: "indexing", expected_every_days: 1 },
-    { name: "drive", kind: "drive", state: "broken", expected_every_days: 1, continuation: "rate_limited" },
-    { name: "calendar", kind: "calendar", state: "ok" },
+    { name: "gmail", kind: "gmail", state: "indexing", ...recentRead, expected_every_days: 1 },
+    { name: "drive", kind: "drive", state: "broken", ...recentRead, expected_every_days: 1, continuation: "rate_limited" },
+    { name: "calendar", kind: "calendar", state: "ok", ...recentRead },
   ], { daily: { runnable: true, sourceNames: ["gmail", "drive"] } }), [
-    "✔ Calendar is up to date",
-    "Gmail is catching up and will finish on its own.",
-    "Google Drive will continue on its next scheduled run.",
+    "✔ OK: Calendar is up to date.",
+    "Catching up: Gmail is catching up; the caught-up-through date has not been recorded; it will continue on its next scheduled run and finish on its own.",
+    "Catching up: Google Drive is catching up; the caught-up-through date has not been recorded; it will continue on its next scheduled run and finish on its own.",
   ]);
 });
 
@@ -315,7 +320,7 @@ test("real failures keep one line with an action and no private diagnostics", ()
   ]);
   assert.deepEqual(ownerSourceRows([
     { name: "gmail", kind: "gmail", state: "broken", continuation: "rate_limited" },
-  ]), ["Gmail could not finish updating. Ask your installer to check it."]);
+  ]), ["Needs you: Gmail: Ask your installer to check the refresh; newer records have not been confirmed."]);
   assert.equal(ownerDoctorRow({ name: "Bank feed", status: "fail", detail: "private diagnostic" }),
     "Bank feed needs attention. Ask your installer to check it.");
 });
@@ -391,13 +396,13 @@ test("Check my Brain prints passes first and keeps a broken check to one calm li
     buildChecksumDriftCheck: async () => ({ name: "migration checksums", status: "ok" }),
     checkBankFeedRedirect: () => broken,
     checkPrioritySlice: () => ({ name: "priority slice", status: "ok", detail: "handoff is complete" }),
-    readOwnerFreshness: async () => [{ name: "gmail", kind: "gmail", state: "ok" }],
+    readOwnerFreshness: async () => [{ name: "gmail", kind: "gmail", state: "ok", ...recentRead }],
     readOwnerDaily: async () => ({ present: true, enabled: true, runnable: true, schedule: ["09:00", 1, true] }),
     reportChecklist: line => rows.push(line),
   }), { ownerMessage: "Bank feed needs attention. Ask your installer to check it." });
   assert.deepEqual(rows, [
     "✔ Local runtime checked", "✔ Version 0.4.33", "✔ Brain database checked",
-    "✔ Daily update on, scheduled for 9:00 AM", "✔ Gmail is up to date",
+    "✔ Daily update on, scheduled for 9:00 AM", "✔ OK: Gmail is up to date.",
   ]);
   assert.equal(ownerDoctorRow(unused, { googleExpected: true }),
     "Google connection warning: this check could not be fully verified.");
@@ -444,7 +449,7 @@ test("doctor completes for a Windows Brain without a daily task", async t => {
       },
     },
     readOwnerFreshness: async () => [
-      { name: "calendar", kind: "calendar", state: "indexing", expected_every_days: 1 },
+      { name: "calendar", kind: "calendar", state: "indexing", ...recentRead, expected_every_days: 1 },
       { name: "folder", kind: "folder", state: "unscheduled", total_items: 391, root: "C:\\Fixture\\Local", last_run_at: "2026-09-04" },
       { name: "drive", kind: "drive", state: "unscheduled", total_items: 0, root: null, last_run_at: null },
       { name: "upload", kind: "folder", state: "manual", total_items: 0, root: "C:\\Fixture\\Uploads", last_run_at: null },
@@ -457,7 +462,7 @@ test("doctor completes for a Windows Brain without a daily task", async t => {
   assert.ok(rows.some(row => row.startsWith("A money check needs an installer review.")));
   assert.equal(rows.filter(row => row.startsWith("Document citation check")).length, 0);
   assert.equal(rows.filter(row => row.startsWith("Automatic refresh is not running")).length, 1);
-  assert.ok(rows.includes("Calendar has more records to process."));
+  assert.ok(rows.includes("Needs you: Calendar: Ask your installer to check the refresh; your saved records are still available."));
   assert.ok(rows.every(row => typeof row === "string"));
   assert.doesNotMatch(rows.join("\n"), /Bank feed checked|is up to date|Daily update is on|finish on its own/);
 });
@@ -482,7 +487,7 @@ for (const state of ["ok", "indexing", "broken"]) {
             { name: "document boundary reading", status: "warn", detail: "below High confidence",
               diagnostic: { confidence_percent: 81 } },
           ],
-          sources: [{ name: "gmail", kind: "gmail", state, expected_every_days: 1 }],
+          sources: [{ name: "gmail", kind: "gmail", state, ...recentRead, expected_every_days: 1 }],
         });
       },
       dailyRefreshOptions: { platform: "linux" },
@@ -495,9 +500,9 @@ for (const state of ["ok", "indexing", "broken"]) {
       `✔ Version ${productVersion}`,
       "✔ Brain is online",
       {
-        ok: "✔ Gmail is up to date",
-        indexing: "Gmail has more records to process.",
-        broken: "Gmail could not finish updating. Ask your installer to check it.",
+        ok: "✔ OK: Gmail is up to date.",
+        indexing: "Needs you: Gmail: Ask your installer to check the refresh; your saved records are still available.",
+        broken: "Needs you: Gmail: Ask your installer to check the refresh; your saved records are still available.",
       }[state],
     ].join("\n")]);
   });
@@ -523,7 +528,7 @@ test("assistant reconnection reports its failure once through the update checkli
 
 test("owner checkup names the followed custom API endpoint move", () => {
   const rows = ownerSourceRows([{
-    name: "store-dashboard", kind: "custom_api", state: "ok",
+    name: "store-dashboard", kind: "custom_api", state: "ok", ...recentRead,
     endpoint_moves: [{endpoint: "sales", old_path: "/api/sales", new_path: "/v2/sales"}],
   }]);
   assert.match(rows.join("\n"), /sales moved from \/api\/sales to \/v2\/sales\. The Brain followed it/);
@@ -556,12 +561,12 @@ for (const [label, invalidMove] of shuffledChecklistInputs([
 ])) {
   test(`owner source rows skip an invalid move (${label})`, () => {
     const rows = ownerSourceRows([
-      { kind: "custom_api", state: "ok", endpoint_moves: [salesMove, invalidMove, stockMove] },
-      { kind: "calendar", state: "ok" },
+      { kind: "custom_api", state: "ok", ...recentRead, endpoint_moves: [salesMove, invalidMove, stockMove] },
+      { kind: "calendar", state: "ok", ...recentRead },
     ]);
     assert.deepEqual(rows, [
-      "\u2714 Business data connection is up to date",
-      "\u2714 Calendar is up to date",
+      "\u2714 OK: Business data connection is up to date.",
+      "\u2714 OK: Calendar is up to date.",
       "sales moved from /api/sales to /v2/sales. The Brain followed it.",
       "stock moved from /api/stock to /v2/stock. The Brain followed it.",
     ]);
@@ -593,20 +598,20 @@ test("pending Gmail proof and expired authorization have actionable owner rows",
   const { sourceRefreshContinuation } = await import("../worker/src/lib/store-d1.js");
   const run = { run_id: "synthetic-run", finished_at: "2026-01-01T00:00:00Z",
     walk_complete: 0, metrics_version: 1, docs_refused: 0, docs_failed: 0 };
-  const row = { name: "gmail", kind: "gmail", state: "ok", expected_every_days: 1, expected_refresh_seconds: 86400,
-    gmail_ingest_detail: "gmail incremental saved mail check pending; saved_mail_check=1 run_id=synthetic-run" };
+  const row = { name: "gmail", kind: "gmail", state: "ok", ...recentRead, expected_every_days: 1, expected_refresh_seconds: 86400,
+    ...recentRead, gmail_ingest_detail: "gmail incremental saved mail check pending; saved_mail_check=1 run_id=synthetic-run" };
   const now = Date.parse("2026-01-01T01:00:00Z");
   const continuation = sourceRefreshContinuation(row, run, null, now);
   assert.equal(continuation, "checking_saved_mail");
   assert.equal(sourceRefreshContinuation(row, { ...run, run_id: "new-run" }, null, now), null);
   assert.deepEqual(ownerSourceRows([{ ...row, continuation }], { daily: { runnable: false } }), [
-    "Run the Gmail refresh again to continue checking saved messages.",
+    "Needs you: Gmail: Ask your installer to check the refresh; your saved records are still available.",
   ]);
   assert.deepEqual(ownerSourceRows([{ ...row, state: "broken", last_failure: { http_status: 401 } }]), [
-    "Reconnect your Google account, then refresh Gmail again.",
+    "Needs you: Gmail: Reconnect your Google account.",
   ]);
   assert.deepEqual(ownerSourceRows([{ ...row, state: "broken", last_failure: { http_status: 401, operation_class: "gmail_unknown" } }]), [
-    "Gmail could not finish updating. Ask your installer to check it.",
+    "Needs you: Gmail: Ask your installer to check the refresh; your saved records are still available.",
   ]);
 });
 
@@ -635,7 +640,7 @@ for (const matching of [true, false]) {
         } },
         log() {},
       },
-      readOwnerFreshness: async () => loaded.length ? [{ name: "gmail", kind: "gmail", state: "unscheduled",
+      readOwnerFreshness: async () => loaded.length ? [{ name: "gmail", kind: "gmail", state: "unscheduled", ...recentRead,
         gmail_verified_run_id: matching ? "synthetic-run" : "older-run" }] : [],
       dailyRefreshOptions: { platform: "linux" },
       installTechnicianSkills: () => [{ root: ".codex", status: "verified" }],
@@ -644,11 +649,11 @@ for (const matching of [true, false]) {
       reportUpdateFinish: line => output.push(line),
     });
     assert.deepEqual(loaded, [[manifest, "gmail"]]);
-    assert.match(output[0], matching ? /Gmail is up to date/ : /Gmail could not finish updating/);
+    assert.match(output[0], matching ? /Gmail is up to date/ : /Needs you: Gmail/);
   });
 }
 test("required refresh has one calm row when the native job is absent or disabled", () => {
-  const sources = [{ name: "gmail", kind: "gmail", state: "indexing", expected_every_days: 1 }];
+  const sources = [{ name: "gmail", kind: "gmail", state: "indexing", ...recentRead, expected_every_days: 1 }];
   for (const daily of [{ present: false }, { present: true, enabled: false }, { present: true, enabled: true, runnable: false }]) {
     const rows = ownerUpdateRows({ version: productVersion, acceptance: { results: [], sources },
       daily: { ...daily, requiredSources: ["gmail"] } });
@@ -658,7 +663,7 @@ test("required refresh has one calm row when the native job is absent or disable
 });
 
 test("refresh promises require an observed runnable job for that source", () => {
-  const source = { name: "gmail", kind: "gmail", state: "indexing", expected_every_days: 1 };
+  const source = { name: "gmail", kind: "gmail", state: "indexing", ...recentRead, expected_every_days: 1 };
   const daily = { present: true, enabled: true, runnable: true, sourceNames: ["gmail"] };
   assert.match(ownerSourceRows([source], { daily }).join("\n"), /finish on its own/);
   assert.doesNotMatch(ownerSourceRows([{ ...source, name: "another" }], { daily }).join("\n"), /finish on its own/);
@@ -675,7 +680,7 @@ test("unreadable refresh is distinct from absent and applies only with required 
 });
 
 test("Worker refresh requires both a verified trigger and active source configuration", () => {
-  const source = { name: "dashboard", kind: "custom_api", state: "indexing", expected_every_days: 1 };
+  const source = { name: "dashboard", kind: "custom_api", state: "indexing", ...recentRead, expected_every_days: 1 };
   const rows = (workerSchedule, worker_refresh = "active") =>
     ownerSourceRows([{ ...source, worker_refresh }], { workerSchedule }).join("\n");
   assert.match(rows(true), /finish on its own/);
@@ -729,7 +734,7 @@ test("doctor gates native continuation on exact trigger, executable, and runner 
         },
         schedulerAdapter: { read: () => ({ exists: true, owned: true, enabled: true, definition }) },
       },
-      readOwnerFreshness: async () => [{ name: "gmail", kind: "gmail", state: "indexing" }],
+      readOwnerFreshness: async () => [{ name: "gmail", kind: "gmail", state: "indexing", ...recentRead }],
       reportChecklist: row => rows.push(row),
     });
     assert.equal(rows.some(row => /finish on its own/u.test(row)), mode === "ready", mode);
@@ -785,7 +790,7 @@ test("doctor reads the exact Worker trigger independently of the native job", as
         return triggers;
       },
       readOwnerFreshness: async () => [{
-        name: "dashboard", kind: "custom_api", state: "indexing", worker_refresh: "active",
+        name: "dashboard", kind: "custom_api", state: "indexing", ...recentRead, worker_refresh: "active",
       }],
       reportChecklist: row => rows.push(row),
     });

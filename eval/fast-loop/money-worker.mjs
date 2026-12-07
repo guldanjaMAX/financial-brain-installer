@@ -225,6 +225,9 @@ export async function executeReplay(request) {
 export function seed(db, snapshot, now) {
   db.prepare(`INSERT INTO fin_entities (entity_slug,legal_name,display_label,kind,status,relationship,provenance,basis_state,recorded_at)
     VALUES ('owner','Synthetic owner','Synthetic owner','business','active','owned','owner_stated','confirmed',?)`).run(now);
+  if (snapshot.reset_import) db.prepare(`INSERT INTO bank_feed_items
+    (item_ref,access_ciphertext,access_iv,environment,connected_at) VALUES ('synthetic',?,?,'production',?)`)
+    .run(Buffer.from('synthetic storage bytes').toString('base64'), Buffer.from('synthetic iv').toString('base64'), now);
   for (const a of snapshot.accounts) {
     db.prepare(`INSERT INTO fin_accounts (account_slug,entity_slug,account_kind,balance_role,mask,label,feed_mode,provenance,basis_state,recorded_at,source_feed)
       VALUES (?,'owner',?,?,?,?,'manual','owner_stated','confirmed',?,?)`).run(a.slug, a.kind, a.role, a.mask, a.label, now,

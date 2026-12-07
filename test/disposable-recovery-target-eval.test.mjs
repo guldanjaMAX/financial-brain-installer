@@ -1,3 +1,4 @@
+import { CURRENT_VERSION } from './helpers/package-version.mjs';
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -134,7 +135,7 @@ function observation(overrides = {}) {
     target_resource_fingerprint: binding.target_resource_fingerprint,
     worker_version_id: binding.active_worker_version_id,
     mode: "active",
-    health: { status: "pass", version: "0.4.39", accepting_documents: true },
+    health: { status: "pass", version: CURRENT_VERSION, accepting_documents: true },
     projection: {
       documents: 6_001,
       d1_chunks: 7_202,

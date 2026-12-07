@@ -49,7 +49,7 @@ export function fixture(t) {
 export function ledgerFixture(t, { legacy = false } = {}) {
   const f = fixture(t); f.owner();
   f.raw(`INSERT INTO bank_feed_items (item_ref,access_ciphertext,access_iv,environment,connected_at,last_synced_at)
-    VALUES ('fixture-feed',?,?,'sandbox','2026-10-01T00:00:00.000Z',?)`, randomBytes(24).toString('base64'), randomBytes(12).toString('base64'), NOW);
+    VALUES ('fixture-feed',?,?,'production','2026-10-01T00:00:00.000Z',?)`, randomBytes(24).toString('base64'), randomBytes(12).toString('base64'), NOW);
   f.raw(`INSERT INTO bank_feed_backfill (item_ref,requested_days,state,queued_at,finished_at,provider_history_state)
     VALUES ('fixture-feed',730,'complete','2026-10-01T00:00:00.000Z',?,'HISTORICAL_UPDATE_COMPLETE')`, NOW);
   f.raw(`INSERT INTO fin_accounts (account_slug,entity_slug,account_kind,balance_role,mask,feed_mode,provenance,source_feed,basis_state,recorded_at)

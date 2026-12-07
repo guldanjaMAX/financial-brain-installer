@@ -177,14 +177,15 @@ function assertCoherent(timing) {
   assert.ok(JSON.stringify(timing).length < 4096);
 }
 
-test('unified records the same concurrent retrieval, without answer-model work', async () => {
+test('unified records concurrent retrieval and stored screening without answer-model work', async () => {
   const f = fixture();
   const { body } = await f.request('unified');
   assert.equal(body.results.length, 1);
   assert.equal(f.counts.keyword, 1);
   assert.equal(f.counts.vector, 1);
   assert.equal(f.counts.answer, 0);
-  assert.equal(body.timing.total_ms, 2000);
+  assert.deepEqual(f.clock.events.filter(event => event.stage === 'screening'), [{ stage: 'screening', start: 2000 }]);
+  assert.equal(body.timing.total_ms, 2100);
   assert.equal(body.timing.stages.answer_llm.calls, 0);
   assert.equal(body.timing.route, 'unified');
   assertCoherent(body.timing);
@@ -282,7 +283,7 @@ test('MCP librarian still answers but cannot receive aggregate admin diagnostics
   assert.equal(f.counts.auth, 1);
   assert.equal(f.counts.verifier, 1);
   assert.ok(body.result.content[0].text.includes('seven units'));
-  assert.equal(body.result._meta, undefined);
+  assert.deepEqual(body.result._meta, { fallback_reason: 'document_draft_unverified' });
   assert.ok((await fixture().request('mcp')).body.result._meta.timing);
 });
 
@@ -294,7 +295,8 @@ test('remote MCP search and answer errors retain the actual backend spans', asyn
   assert.equal(search.counts.keyword, 1);
   assert.equal(search.counts.answer, 0);
   assert.equal(found.body.result._meta.timing.route, 'mcp.search');
-  assert.equal(found.body.result._meta.timing.total_ms, 2000);
+  assert.deepEqual(search.clock.events.filter(event => event.stage === 'screening'), [{ stage: 'screening', start: 2000 }]);
+  assert.equal(found.body.result._meta.timing.total_ms, 2100);
   assert.equal(found.body.result._meta.timing.stages.mcp_wrapping.calls, 2);
   assert.equal(JSON.parse(found.body.result.content[0].text).results.length, 1);
   const failed = fixture({ verifierFails: true });
@@ -302,7 +304,9 @@ test('remote MCP search and answer errors retain the actual backend spans', asyn
   assert.equal(failed.counts.verifier, 1);
   assert.notEqual(error.body.result.isError, true);
   assertOwnerEvidence(error.body.result.content[0].text);
-  assert.match(error.body.result.content[0].text, /Missing or counted twice:|Still needed:/);
+  assert.match(error.body.result.content[0].text, /^These excerpts are source material\./);
+  assert.match(error.body.result.content[0].text, /Preserve every evidence limit and leave any claim the Brain declined open/);
+  assert.match(error.body.result.content[0].text, /^\[1\] Recorded threshold \(2026-10-06\): "The release threshold is seven units\."$/m);
   assert.equal(error.body.result._meta.timing.outcome, 'ok');
   assert.equal(error.body.result._meta.timing.stages.verifier_llm.errors, 1);
   assert.equal(error.body.result._meta.timing.stages.evidence_gate.errors, 1);

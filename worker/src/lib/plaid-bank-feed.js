@@ -1,4 +1,5 @@
-import { bankAttemptStatement, bankErrorStatement, bankHealthMap, bankOwnerRecoveryRequired, reconcileBankFeedHealth } from './bank-feed-health.js';
+import { recordBankBalanceCheck, bankPositionMinor, reserveBankBalanceCheck } from './bank-balance-tie-out.js';
+import { BANK_SYNC_SECONDS, bankAttemptStatement, bankErrorStatement, bankHealthMap, bankOwnerRecoveryRequired, reconcileBankFeedHealth } from './bank-feed-health.js';
 import { providerJson, ProviderSyncError } from "./provider-sync.js";
 import {
   bankActivityRefreshPending,
@@ -329,6 +330,24 @@ export async function callPlaid(env, path, body, { fetchImpl = fetch, now = null
   return data || {};
 }
 
+// An access token belongs to the environment recorded at Link completion.
+// The ordinary secret is valid only for the configured environment; mixed
+// Items require that environment's explicit Worker secret, never a fallback.
+function plaidItemEnvironment(env, item) {
+  if (!["sandbox", "production"].includes(item.environment)) {
+    throw Object.assign(new Error("The saved bank environment needs review."), {code:"PLAID_ENVIRONMENT_INVALID"});
+  }
+  const configured = env.BANK_FEED_ENV === "production" ? "production" : "sandbox";
+  const secret = env[`BANK_FEED_${item.environment.toUpperCase()}_SECRET`] ||
+    (item.environment === configured ? env.BANK_FEED_SECRET : null);
+  if (!secret) throw Object.assign(new Error("Bank keys for this connection's environment are missing."),
+    {code:"PLAID_ENVIRONMENT_NOT_CONFIGURED"});
+  return {...env, BANK_FEED_ENV:item.environment, BANK_FEED_SECRET:secret,
+    // An explicit compatible aggregator remains supported in its configured
+    // environment; it cannot redirect a different environment's access token.
+    ...(item.environment !== configured ? {BANK_FEED_API_BASE:undefined} : {})};
+}
+
 function providerOutcomeUnknown(error) {
   if (!(error instanceof ProviderSyncError)) return false;
   return Number(error.status || 0) >= 500 ||
@@ -346,7 +365,7 @@ function unknownOutcomeError(code, message, cause) {
 async function itemRow(env, tenantId, itemRef) {
   return env.DB.prepare(
     `SELECT item_ref,institution_ref,institution_label,access_ciphertext,access_iv,key_version,
-            environment,cursor,status,status_detail,last_synced_at,removed_at
+            environment,cursor,status,status_detail,last_synced_at,removed_at,refresh_owner
        FROM bank_feed_items WHERE tenant_id=? AND item_ref=? AND removed_at IS NULL`,
   ).bind(tenantId, itemRef).first();
 }
@@ -739,6 +758,7 @@ function transactionStageRows(accountMappings, page) {
       merchantName: transaction.merchantName,
       categoryPrimary: transaction.categoryPrimary,
       categoryDetailed: transaction.categoryDetailed,
+      plaidDetails: transaction.plaidDetails,
       provenance: money.rounded
         ? { ...transaction.provenance, amount_minor_rounded: true }
         : transaction.provenance,
@@ -780,7 +800,7 @@ function stageTransactionsStatement(env, tenantId, windowRef, rows) {
        (tenant_id,window_ref,page_index,operation,provider_transaction_id,pending_transaction_id,
         provider_account_id,account_slug,amount_decimal,amount_minor,direction,iso_currency_code,
         unofficial_currency_code,posted_on,authorized_on,pending,description,merchant_name,
-        category_primary,category_detailed,provenance_json)
+        category_primary,category_detailed,provenance_json,plaid_details_json)
      SELECT ?,?,json_extract(value,'$.pageIndex'),json_extract(value,'$.operation'),
        json_extract(value,'$.providerTransactionId'),json_extract(value,'$.pendingTransactionId'),
        json_extract(value,'$.providerAccountId'),json_extract(value,'$.accountSlug'),
@@ -791,7 +811,8 @@ function stageTransactionsStatement(env, tenantId, windowRef, rows) {
        json_extract(value,'$.name'),json_extract(value,'$.merchantName'),
        json_extract(value,'$.categoryPrimary'),json_extract(value,'$.categoryDetailed'),
        CASE WHEN json_extract(value,'$.provenance') IS NULL THEN NULL
-            ELSE json(json_extract(value,'$.provenance')) END
+            ELSE json(json_extract(value,'$.provenance')) END,
+       json_extract(value,'$.plaidDetails')
      FROM json_each(?)`,
   ).bind(tenantId, windowRef, JSON.stringify(rows));
 }
@@ -896,6 +917,7 @@ function promotionStatements(env, {
   stamp,
   accountMappings,
   observedAt,
+  cloud = false,
   resumedSnapshot = false,
 }) {
   const sourceFeed = feedScopeKey(itemRef);
@@ -1158,6 +1180,7 @@ function promotionStatements(env, {
               amount_decimal,'plaid',window_ref,page_index
          FROM plaid_sync_stage_transactions
         WHERE tenant_id=? AND window_ref=? AND operation IN ('added','modified')
+        ORDER BY page_index,operation
        ON CONFLICT(tenant_id,txn_uid) WHERE superseded_by_id IS NULL DO UPDATE SET
          account_slug=excluded.account_slug,posted_on=excluded.posted_on,amount_minor=excluded.amount_minor,
          direction=excluded.direction,raw_amount_minor=excluded.raw_amount_minor,currency=excluded.currency,
@@ -1172,6 +1195,17 @@ function promotionStatements(env, {
          source_amount_decimal=excluded.source_amount_decimal,source_window_ref=excluded.source_window_ref,
          source_page_index=excluded.source_page_index,removed_at=NULL,removal_reason=NULL,recorded_at=excluded.recorded_at`,
     ).bind(sourceFeed, stamp, tenantId, windowRef),
+    env.DB.prepare(
+      `INSERT INTO fin_plaid_transaction_evidence (transaction_id,plaid_details_json)
+       SELECT t.id,s.plaid_details_json
+       FROM plaid_sync_stage_transactions s JOIN fin_transactions t
+         ON t.tenant_id=s.tenant_id AND t.txn_uid='plaid:'||s.provider_transaction_id
+         AND t.source_window_ref=s.window_ref AND t.source_page_index=s.page_index AND t.superseded_by_id IS NULL
+       WHERE s.tenant_id=? AND s.window_ref=? AND s.operation IN ('added','modified')
+         AND s.plaid_details_json IS NOT NULL
+       ORDER BY s.operation
+       ON CONFLICT(transaction_id) DO UPDATE SET plaid_details_json=excluded.plaid_details_json`,
+    ).bind(tenantId, windowRef),
     env.DB.prepare(
       `UPDATE fin_transactions SET removed_at=?,removal_reason='replaced by its posted Plaid transaction'
         WHERE tenant_id=? AND source_feed=? AND removed_at IS NULL AND pending=1 AND external_id IN (
@@ -1196,11 +1230,13 @@ function promotionStatements(env, {
             ELSE 'Plaid is still preparing historical transactions. The available activity is partial.' END,
           last_error_at=NULL WHERE tenant_id=?1 AND item_ref=?2`,
     ).bind(tenantId, itemRef, finalCursor, stamp, observedAt, historicalComplete ? 1 : 0),
-    env.DB.prepare(`INSERT INTO bank_feed_health (tenant_id,item_ref,last_successful_sync_at,data_through)
-      SELECT ?1,?2,?3,substr(?3,1,10) WHERE ?4 AND NOT (${pendingItem})
+    env.DB.prepare(`INSERT INTO bank_feed_health (tenant_id,item_ref,last_successful_sync_at,data_through,last_cloud_success_at)
+      SELECT ?1,?2,?3,substr(?3,1,10),CASE WHEN ?5 THEN ?3 END WHERE ?4 AND NOT (${pendingItem})
       ON CONFLICT(tenant_id,item_ref) DO UPDATE SET last_successful_sync_at=excluded.last_successful_sync_at,
-        data_through=excluded.data_through,last_error_code=NULL,last_error_meaning=NULL`)
-      .bind(tenantId,itemRef,stamp,historicalComplete ? 1 : 0),
+        data_through=excluded.data_through,last_error_code=NULL,last_error_meaning=NULL,
+        last_cloud_success_at=COALESCE(excluded.last_cloud_success_at,last_cloud_success_at),
+        last_cloud_error_code=CASE WHEN ?5 THEN NULL ELSE last_cloud_error_code END`)
+      .bind(tenantId,itemRef,stamp,historicalComplete ? 1 : 0,cloud ? 1 : 0),
     // History progress comes from the promoted window itself, read inside this
     // batch before the window row is deleted below, so a mutation restart or a
     // replayed ready window can never count its pages twice. Like the generic
@@ -1313,7 +1349,7 @@ async function promotePlaidWindow(env, details, receipt = {}) {
   return { ...receipt, promoted: true, refresh_pending: promotion.reason === "refresh_pending" };
 }
 
-export async function syncPlaidItem(env, itemRef, { fetchImpl = fetch, now = null, hardDeadlineAt = null } = {}) {
+export async function syncPlaidItem(env, itemRef, { fetchImpl = fetch, now = null, hardDeadlineAt = null, actor = null, scheduled = actor === 'cloud' } = {}) {
   const { tenantId } = tenantReference(env);
   const stamp = nowIso(now);
   // Retry timing spans the whole invocation, including successful account reads
@@ -1330,32 +1366,34 @@ export async function syncPlaidItem(env, itemRef, { fetchImpl = fetch, now = nul
     WHERE tenant_id=? AND ((old_item_ref=? AND state NOT IN ('cancelled','rolled_back')) OR (new_item_ref=? AND state<>'cancelled'))
     ORDER BY CASE WHEN old_item_ref=? THEN 0 ELSE 1 END LIMIT 1`)
     .bind(tenantId,itemRef,itemRef,itemRef).first();
+  if (replacement && (replacement.old_item_ref===itemRef || replacement.state==='rolled_back')) return custodyResult('PLAID_REPLACEMENT_HISTORY_RETAINED','busy');
+  const item = await itemRow(env, tenantId, itemRef);
+  if (!item) return { item_ref: itemRef, ok: false, reason: "that connection is not on this brain" };
+  if (actor !== null && actor !== item.refresh_owner) return custodyResult("PLAID_SYNC_NOT_OWNER", "busy");
   if (replacement) {
-    if (replacement.old_item_ref===itemRef || replacement.state==='rolled_back') return custodyResult('PLAID_REPLACEMENT_HISTORY_RETAINED','busy');
     const {stageReplacement}=await import('./plaid-item-replacement.js');
     try {
-      const result=await stageReplacement(env,{operationRef:replacement.operation_ref,fetchImpl,autoAdmit:true,now:stamp});
+      const result=await stageReplacement(plaidItemEnvironment(env,item),{operationRef:replacement.operation_ref,fetchImpl,autoAdmit:true,now:stamp,actor:actor ?? item.refresh_owner,scheduled});
       const promoted=result.sync_completion.state==='complete';
       return {item_ref:itemRef,ok:promoted,partial:!promoted,promoted,history_kept:true,replacement:result,cursor_advanced:promoted && result.sync_completion.cursor_advanced};
     } catch {return custodyResult('PLAID_REPLACEMENT_REVIEW_PENDING');}
   }
-  const item = await itemRow(env, tenantId, itemRef);
-  if (!item) return { item_ref: itemRef, ok: false, reason: "that connection is not on this brain" };
   if (item.removed_at || !["connected", "error"].includes(item.status)) {
     return custodyResult("PLAID_SYNC_ITEM_INACTIVE", "refused");
   }
   let lease;
-  try { lease = await claimPlaidSyncLease(env, { tenantId, itemRef, hardDeadlineAt }); }
+  try { lease = await claimPlaidSyncLease(env, { tenantId, itemRef, hardDeadlineAt, actor:actor ?? item.refresh_owner }); }
   catch (error) {
     if (error instanceof PlaidSyncLeaseError) return custodyResult(error.code);
     throw error;
   }
   if (!lease) return custodyResult("PLAID_SYNC_BUSY", "busy");
+  const cloudProvider = scheduled ? PROVIDER : null;
   const deferIncomplete = async (receipt) => {
     // An owner may finish assignment after our readiness read while this lease
     // is held. Preserve that newer due-now wakeup instead of delaying it again.
     const dueAt = new Date(Date.parse(stamp) + 5 * 60_000).toISOString();
-    const statements = [bankErrorStatement(env,tenantId,itemRef,stamp,'BANK_SYNC_PARTIAL'),env.DB.prepare(
+    const statements = [bankErrorStatement(env,tenantId,itemRef,stamp,'BANK_SYNC_PARTIAL',cloudProvider),env.DB.prepare(
       `INSERT INTO plaid_reconciliation
          (tenant_id,item_ref,reason,state,due_at,attempts,last_error_code,updated_at)
        VALUES (?,?,'assignment_wait','pending',?,0,?,?)
@@ -1386,12 +1424,13 @@ export async function syncPlaidItem(env, itemRef, { fetchImpl = fetch, now = nul
       `SELECT provider_retry_not_before FROM plaid_reconciliation WHERE tenant_id=? AND item_ref=?`,
     ).bind(tenantId, itemRef).first();
     if (cooldown?.provider_retry_not_before > stamp) return custodyResult("PLAID_SYNC_COOLDOWN");
-    await runPlaidSyncBatch(env, lease, [bankAttemptStatement(env,tenantId,itemRef,stamp)]);
+    await runPlaidSyncBatch(env, lease, [bankAttemptStatement(env,tenantId,itemRef,stamp,Boolean(cloudProvider))]);
     const accessToken = await decryptAccessReference(env, {
       ciphertext: item.access_ciphertext,
       iv: item.access_iv,
       keyVersion: item.key_version,
     });
+    const providerEnv = plaidItemEnvironment(env, item);
     const window = await syncWindowRow(env, tenantId, itemRef, stamp, lease);
     if (window.state === "ready") {
       await restoreReadyWindowAssignmentInventory(env, {
@@ -1409,11 +1448,12 @@ export async function syncPlaidItem(env, itemRef, { fetchImpl = fetch, now = nul
         historyState: window.provider_history_state,
         stamp,
         lease,
+        cloud: Boolean(cloudProvider),
         resumedSnapshot: true,
       });
       if (!promoted.promoted) return await deferIncomplete(promoted);
       const historicalComplete = Boolean(window.resume_cursor) && window.provider_history_state === PLAID_HISTORY_STATE.HISTORICAL && !promoted.refresh_pending;
-      if (!historicalComplete) await runPlaidSyncBatch(env,lease,[bankErrorStatement(env,tenantId,itemRef,stamp,'BANK_SYNC_PARTIAL')]);
+      if (!historicalComplete) await runPlaidSyncBatch(env,lease,[bankErrorStatement(env,tenantId,itemRef,stamp,'BANK_SYNC_PARTIAL',cloudProvider)]);
       return {
         item_ref: itemRef,
         refresh_pending: promoted.refresh_pending,
@@ -1445,7 +1485,7 @@ export async function syncPlaidItem(env, itemRef, { fetchImpl = fetch, now = nul
        ON CONFLICT(tenant_id,item_ref) DO UPDATE SET
          reason='sync_fetch',state='pending',due_at=excluded.due_at,updated_at=excluded.updated_at`,
     ).bind(tenantId, itemRef, stamp, stamp)]);
-    const accountPayload = await callPlaid(env, "/accounts/get", { access_token: accessToken }, { fetchImpl, nowImpl:providerNow });
+    const accountPayload = await callPlaid(providerEnv, "/accounts/get", { access_token: accessToken }, { fetchImpl, nowImpl:providerNow });
     await renewPlaidSyncLease(env, lease);
     const normalizedAccounts = (Array.isArray(accountPayload.accounts) ? accountPayload.accounts : [])
       .map(account => stagedAccount(account, stamp));
@@ -1470,8 +1510,9 @@ export async function syncPlaidItem(env, itemRef, { fetchImpl = fetch, now = nul
       resumeCursorDigests: window.cursor_digests,
       requestPage: async ({ cursor, count }) => {
         await renewPlaidSyncLease(env, lease);
-        const page = await callPlaid(env, "/transactions/sync", {
+        const page = await callPlaid(providerEnv, "/transactions/sync", {
           access_token: accessToken, ...(cursor ? { cursor } : {}), count,
+          options: { include_original_description: true },
         }, { fetchImpl, nowImpl:providerNow });
         await renewPlaidSyncLease(env, lease);
         return page;
@@ -1515,6 +1556,7 @@ export async function syncPlaidItem(env, itemRef, { fetchImpl = fetch, now = nul
           historyState: receipt.historyState,
           stamp,
           lease,
+          cloud: Boolean(cloudProvider),
           resumedSnapshot: Number(window.next_page_index || 0) > 0,
         }, receipt);
       },
@@ -1522,7 +1564,7 @@ export async function syncPlaidItem(env, itemRef, { fetchImpl = fetch, now = nul
     if (result.promoted !== true) return await deferIncomplete(result);
     const { historyState: providerHistoryState, ...syncResult } = result;
     const historicalComplete = Boolean(result.finalCursor) && providerHistoryState === PLAID_HISTORY_STATE.HISTORICAL && !result.refresh_pending;
-    if (!historicalComplete) await runPlaidSyncBatch(env,lease,[bankErrorStatement(env,tenantId,itemRef,stamp,'BANK_SYNC_PARTIAL')]);
+    if (!historicalComplete) await runPlaidSyncBatch(env,lease,[bankErrorStatement(env,tenantId,itemRef,stamp,'BANK_SYNC_PARTIAL',cloudProvider)]);
     return {
       item_ref: itemRef,
       ok: historicalComplete,
@@ -1564,7 +1606,7 @@ export async function syncPlaidItem(env, itemRef, { fetchImpl = fetch, now = nul
       const dueAt=new Date(Math.max(providerNow()+retryMinutes*60_000,
         Number(error.retry_not_before_ms)||0)).toISOString();
       await runPlaidSyncBatch(env, lease, [
-        bankErrorStatement(env,tenantId,itemRef,stamp,code),
+        bankErrorStatement(env,tenantId,itemRef,stamp,code,cloudProvider),
         env.DB.prepare(
           `UPDATE plaid_sync_windows SET state=CASE WHEN state='ready' THEN 'ready' ELSE ? END,
               last_error_code=?,updated_at=?
@@ -1573,7 +1615,7 @@ export async function syncPlaidItem(env, itemRef, { fetchImpl = fetch, now = nul
         env.DB.prepare(
           `UPDATE bank_feed_items SET status=?,status_detail=?,last_error_at=?
             WHERE tenant_id=? AND item_ref=?`,
-        ).bind(itemStatus, detail, stamp,
+          ).bind(itemStatus, providerError.provider_help_message ?? detail, stamp,
           tenantId, itemRef),
         env.DB.prepare(
           `INSERT INTO plaid_reconciliation
@@ -1602,6 +1644,7 @@ export async function runPlaidFeedSlice(env, {
   fetchImpl = fetch,
   now = null,
   daily = false,
+  actor = null,
 } = {}) {
   const { tenantId } = tenantReference(env);
   const stamp = nowIso(now);
@@ -1612,12 +1655,18 @@ export async function runPlaidFeedSlice(env, {
   const clock = await env.DB.prepare("SELECT unixepoch('now')+? AS hard_deadline_at")
     .bind(PLAID_SYNC_HARD_DEADLINE_SECONDS).first();
   if (!Number.isSafeInteger(clock?.hard_deadline_at)) throw new PlaidSyncLeaseError("PLAID_SYNC_LEASE_UNAVAILABLE");
+  const dailyCutoff = new Date(Date.parse(stamp) - BANK_SYNC_SECONDS * 1000).toISOString();
+  const attemptCutoff = daily ? new Date(Date.parse(stamp) - 15 * 60_000).toISOString() : dailyCutoff;
+  // If cron has missed its daily window, the computer may wake the same Worker
+  // pipeline. That request still uses the saved owner's lease and retry floor.
   const rows = (await env.DB.prepare(
-    `SELECT i.item_ref
+    `SELECT i.item_ref,i.refresh_owner
        FROM bank_feed_items i
        LEFT JOIN plaid_reconciliation r ON r.tenant_id=i.tenant_id AND r.item_ref=i.item_ref
        LEFT JOIN bank_feed_health h ON h.tenant_id=i.tenant_id AND h.item_ref=i.item_ref
       WHERE i.tenant_id=?1 AND i.removed_at IS NULL AND i.status IN ('connected','error')
+        AND (?5 IS NULL OR i.refresh_owner=?5 OR (?5='laptop' AND i.refresh_owner='cloud'
+          AND (h.last_cloud_attempt_at IS NULL OR h.last_cloud_attempt_at<=?6)))
         AND (r.provider_retry_not_before IS NULL OR r.provider_retry_not_before<=?2)
         AND (r.item_ref IS NULL OR (r.state IN ('pending','retryable') AND r.due_at<=?2)
           OR (COALESCE(h.last_attempt_at,i.last_synced_at,i.connected_at)<=?4
@@ -1629,10 +1678,11 @@ export async function runPlaidFeedSlice(env, {
           WHERE o.tenant_id=i.tenant_id AND o.item_ref=i.item_ref)
       ORDER BY COALESCE(h.last_attempt_at,i.last_synced_at,''),i.item_ref LIMIT ?3`,
   ).bind(tenantId, stamp, Math.min(Math.max(Number(maxItems) || 3, 1), 10),
-    new Date(Date.parse(stamp) - (daily ? 15*60 : 86400)*1000).toISOString()).all())?.results || [];
+    attemptCutoff, actor, dailyCutoff).all())?.results || [];
   const items = [];
   for (const row of rows) {
-    const result = await syncPlaidItem(env, row.item_ref, { fetchImpl, now: stamp, hardDeadlineAt: clock.hard_deadline_at });
+    const result = await syncPlaidItem(env, row.item_ref, { fetchImpl, now: stamp, hardDeadlineAt: clock.hard_deadline_at,
+      actor: actor === null ? null : row.refresh_owner, scheduled: actor === 'cloud' });
     items.push(result);
     if (result.code === "PLAID_SYNC_DEADLINE") break;
   }
@@ -1944,7 +1994,7 @@ export async function plaidFeedStatus(env, {now=null}={}) {
   // yet. The owner-choice count mirrors plaidAccountAssignmentReadiness, the
   // exact guard that holds promotion, so status and sync can never disagree.
   const rows = (await env.DB.prepare(
-    `SELECT i.item_ref,i.institution_label,i.environment,i.status,i.status_detail,i.connected_at,
+    `SELECT i.item_ref,i.institution_label,i.environment,i.status,i.status_detail,i.connected_at,i.refresh_owner,
             i.last_synced_at,(SELECT x.operation_ref FROM plaid_item_replacements x WHERE x.tenant_id=i.tenant_id AND (x.old_item_ref=i.item_ref OR x.new_item_ref=i.item_ref) AND x.state<>'cancelled' ORDER BY x.updated_at DESC LIMIT 1) AS replacement_ref,
             (SELECT x.state FROM plaid_item_replacements x WHERE x.tenant_id=i.tenant_id AND (x.old_item_ref=i.item_ref OR x.new_item_ref=i.item_ref) AND x.state<>'cancelled' ORDER BY x.updated_at DESC LIMIT 1) AS replacement_state,
             b.state AS history_state,b.provider_history_state,
@@ -2035,6 +2085,10 @@ export async function plaidFeedStatus(env, {now=null}={}) {
       item_ref: row.item_ref,
       institution_label: row.institution_label,
       environment: row.environment,
+      refresh_owner: row.refresh_owner,
+      refresh_status_line: row.refresh_owner === "cloud"
+        ? "Bank refresh runs in your cloud. Your computer can be off."
+        : "Bank refresh runs from your computer’s daily task. Keep that computer on.",
       status: row.status,
       status_detail: statusDetail(row),
       replacement_ref: row.replacement_ref || null,
@@ -2097,5 +2151,31 @@ export async function plaidFeedStatus(env, {now=null}={}) {
 export async function runPlaidMaintenance(env, options = {}) {
   const revocations = await drainPlaidRevocations(env, options);
   const sync = await runPlaidFeedSlice(env, options);
+  // One independent live balance read per due Item/day, after terminal sync.
+  // /accounts/get remains the routine structural endpoint. This separate read
+  // never writes a provider balance back into the money ledger.
+  if (!sync.paused) for (const result of sync.items || []) {
+    const { tenantId } = tenantReference(env), stamp = nowIso(options.now);
+    try {
+      const due = await env.DB.prepare(`SELECT i.access_ciphertext,i.access_iv,i.key_version,i.environment
+        FROM bank_feed_items i WHERE i.tenant_id=? AND i.item_ref=? AND i.removed_at IS NULL`)
+        .bind(tenantId,result.item_ref).first();
+      if (!due || !await reserveBankBalanceCheck(env,result.item_ref,stamp)) continue;
+      let balances = [], observedAt = stamp;
+      if (result.ok && !result.partial && !result.has_more) {
+        const accessToken = await decryptAccessReference(env, { ciphertext:due.access_ciphertext,iv:due.access_iv,keyVersion:due.key_version });
+        const payload = await callPlaid(plaidItemEnvironment(env, due), '/accounts/balance/get', { access_token:accessToken }, options);
+        observedAt = nowIso(options.now);
+        balances = (payload.accounts || []).map(a => ({ providerAccountId:a.account_id,
+          currency:a.balances?.iso_currency_code,
+          positionMinor:bankPositionMinor(a.balances?.current,a.balances?.iso_currency_code,
+            ['credit','loan'].includes(a.type)), asOf:observedAt }));
+      }
+      await recordBankBalanceCheck(env, { itemRef:result.item_ref,provider:PROVIDER,now:observedAt,
+        complete:result.ok && !result.partial && !result.has_more,balances });
+    } catch {
+      try { await recordBankBalanceCheck(env, {itemRef:result.item_ref,provider:PROVIDER,now:stamp,complete:false}); } catch {}
+    }
+  }
   return { revocations, sync };
 }

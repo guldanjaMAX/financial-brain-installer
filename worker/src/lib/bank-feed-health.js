@@ -1,5 +1,10 @@
-import { DISCOVERED_LEDGER_REFERENCE_SQL, MONEY_FEED_ASSIGNMENTS_SQL } from './money-feed-assignment.js';
+import { readBankBalanceChecks } from './bank-balance-tie-out.js';
+import { DISCOVERED_LEDGER_REFERENCE_SQL, MONEY_FEED_ASSIGNMENTS_SQL,
+  moneyItemEnvironmentSql, moneyLedgerScopeSql, moneyPlaidEnvironment } from './money-feed-assignment.js';
 import { verifiedMoneySyncInstant } from './money-confidence.js';
+import { helpBankCode } from './help-bank-codes.js';
+import { providerHelpCode, providerHelpMessage } from './help-provider-diagnostics.js';
+import { cloudSyncLine, cloudSyncStatus } from './cloud-sync-status.js';
 
 // Operational freshness is independent of webhook delivery and document writes.
 // Never copy provider payloads, credentials, or raw error text into this record.
@@ -14,52 +19,83 @@ const REPLACE_UNREADABLE_ACTION = 'Open Banks to review the connection.';
 export function bankSyncError(code) {
   if(code==='BANK_ACCESS_REFERENCE_UNREADABLE') return {code,meaning:'Needs reconnect. Saved bank access cannot be opened; history is kept.',action:REPLACE_UNREADABLE_ACTION};
   if (bankOwnerRecoveryRequired(code)) return {code, meaning:'Your bank needs you to sign in again.', action:'Sign in again to restore the bank connection.'};
-  if (['RATE_LIMIT_EXCEEDED','simplefin_daily_request_limit'].includes(code)) return {code, meaning:'The bank provider request limit was reached.', action:'Wait for the next sync after the provider limit resets.'};
+  if (['RATE_LIMIT_EXCEEDED','simplefin_daily_request_limit','simplefin_rate_limited'].includes(code)) return {code, meaning:'The bank provider request limit was reached.', action:'Wait for the next sync after the provider limit resets.'};
   if (code === 'BANK_SYNC_PARTIAL') return {code, meaning:'The bank returned incomplete activity; current coverage is not yet verified.', action:'Wait for the next sync; review the connection if the issue continues.'};
   return {code:'BANK_SYNC_FAILED', meaning:'The bank could not be read on the last attempt.', action:'Wait for the next sync; review the connection if the issue continues.'};
 }
 
-export function bankAttemptStatement(env, tenantId, itemRef, stamp) {
+export function bankAttemptStatement(env, tenantId, itemRef, stamp, cloud = false) {
+  if (cloud) return env.DB.prepare(`INSERT INTO bank_feed_health (tenant_id,item_ref,last_attempt_at,last_cloud_attempt_at) VALUES (?,?,?3,?3)
+    ON CONFLICT(tenant_id,item_ref) DO UPDATE SET last_attempt_at=excluded.last_attempt_at,
+      last_cloud_attempt_at=MAX(COALESCE(last_cloud_attempt_at,''),excluded.last_cloud_attempt_at)`).bind(tenantId,itemRef,stamp);
   return env.DB.prepare(`INSERT INTO bank_feed_health (tenant_id,item_ref,last_attempt_at) VALUES (?,?,?)
     ON CONFLICT(tenant_id,item_ref) DO UPDATE SET last_attempt_at=excluded.last_attempt_at`)
     .bind(tenantId,itemRef,stamp);
 }
-export function bankSuccessStatement(env, tenantId, itemRef, stamp, through, proof) {
+export function bankSuccessStatement(env, tenantId, itemRef, stamp, through, proof, cloud = false) {
+  if (cloud) return env.DB.prepare(`INSERT INTO bank_feed_health (tenant_id,item_ref,last_successful_sync_at,data_through,last_cloud_success_at)
+    SELECT ?1,?2,?3,?4,?3 WHERE EXISTS (${proof.sql})
+    ON CONFLICT(tenant_id,item_ref) DO UPDATE SET last_successful_sync_at=excluded.last_successful_sync_at,
+      data_through=excluded.data_through,last_error_code=NULL,last_error_meaning=NULL,
+      last_cloud_success_at=excluded.last_cloud_success_at,
+      last_cloud_error_code=CASE WHEN excluded.last_cloud_success_at>=last_cloud_attempt_at THEN NULL ELSE last_cloud_error_code END
+    WHERE last_cloud_success_at IS NULL OR last_cloud_success_at<=excluded.last_cloud_success_at`)
+    .bind(tenantId,itemRef,stamp,through,...proof.binds);
   return env.DB.prepare(`INSERT INTO bank_feed_health
     (tenant_id,item_ref,last_successful_sync_at,data_through) SELECT ?,?,?,? WHERE EXISTS (${proof.sql})
     ON CONFLICT(tenant_id,item_ref) DO UPDATE SET last_successful_sync_at=excluded.last_successful_sync_at,
       data_through=excluded.data_through,last_error_code=NULL,last_error_meaning=NULL`)
     .bind(tenantId,itemRef,stamp,through,...proof.binds);
 }
-export function bankErrorStatement(env, tenantId, itemRef, stamp, code) {
+export function bankErrorStatement(env, tenantId, itemRef, stamp, code, cloudProvider = null) {
   const error=bankSyncError(code);
+  if (cloudProvider) return env.DB.prepare(`INSERT INTO bank_feed_health
+    (tenant_id,item_ref,last_attempt_at,last_error_code,last_error_meaning,last_cloud_attempt_at,last_cloud_error_code) VALUES (?1,?2,?3,?4,?5,?3,?6)
+    ON CONFLICT(tenant_id,item_ref) DO UPDATE SET last_attempt_at=excluded.last_attempt_at,
+      last_error_code=excluded.last_error_code,last_error_meaning=excluded.last_error_meaning,
+      last_cloud_attempt_at=excluded.last_cloud_attempt_at,last_cloud_error_code=excluded.last_cloud_error_code
+    WHERE last_cloud_attempt_at IS NULL OR last_cloud_attempt_at<=excluded.last_cloud_attempt_at`)
+    .bind(tenantId,itemRef,stamp,helpBankCode(error.code),error.meaning,cloudSyncStatus(cloudProvider,code ?? error.code,stamp,null).code);
   return env.DB.prepare(`INSERT INTO bank_feed_health
     (tenant_id,item_ref,last_attempt_at,last_error_code,last_error_meaning) VALUES (?,?,?,?,?)
     ON CONFLICT(tenant_id,item_ref) DO UPDATE SET last_attempt_at=excluded.last_attempt_at,
       last_error_code=excluded.last_error_code,last_error_meaning=excluded.last_error_meaning`)
-    .bind(tenantId,itemRef,stamp,error.code,error.meaning);
+    .bind(tenantId,itemRef,stamp,helpBankCode(code),error.meaning);
 }
 
-function bankHealthSql(includeRetained) {
+function bankHealthSql(includeRetained, environment, cloudStatus = false) {
   return `SELECT i.item_ref,i.status,i.connected_at,i.removed_at,h.item_ref AS health_item_ref,h.last_attempt_at,h.last_successful_sync_at,
+    i.status_detail,i.last_error_at,CASE WHEN c.item_ref IS NOT NULL THEN 'simplefin' ELSE 'plaid' END AS help_provider,
     h.data_through,COALESCE(h.last_webhook_at,(SELECT MAX(w.received_at) FROM plaid_webhook_events w
       WHERE w.tenant_id=i.tenant_id AND w.item_ref=i.item_ref)) AS last_webhook_at,
     CASE WHEN r.last_error_code='BANK_ACCESS_REFERENCE_UNREADABLE' THEN r.last_error_code ELSE h.last_error_code END AS last_error_code,
     h.last_error_meaning,r.state AS reconciliation_state,
+    CASE WHEN r.reason='sync_failure' AND r.updated_at=h.last_attempt_at THEN r.last_error_code END AS sync_error_code,
     COALESCE(c.next_pull_at,NULLIF(MAX(COALESCE(r.due_at,''),COALESCE(r.provider_retry_not_before,'')),'')) AS next_due_at,
     CASE WHEN c.item_ref IS NOT NULL THEN 'pending' ELSE r.state END AS pending_state
+    ${cloudStatus ? ',i.refresh_owner,i.institution_label,c.item_ref IS NOT NULL AS is_simplefin,h.last_cloud_attempt_at,h.last_cloud_success_at,h.last_cloud_error_code' : ''}
     FROM bank_feed_items i LEFT JOIN bank_feed_health h ON h.tenant_id=i.tenant_id AND h.item_ref=i.item_ref
     LEFT JOIN plaid_reconciliation r ON r.tenant_id=i.tenant_id AND r.item_ref=i.item_ref
     LEFT JOIN simplefin_connections c ON c.tenant_id=i.tenant_id AND c.item_ref=i.item_ref
     WHERE i.tenant_id=? AND (i.removed_at IS NULL${includeRetained ? ` OR EXISTS (
       SELECT 1 FROM fin_accounts a WHERE a.tenant_id=i.tenant_id AND a.superseded_by_id IS NULL
-        AND a.source_feed='bank-feed:'||i.item_ref)` : ''}) ORDER BY i.item_ref`;
+        AND a.source_feed='bank-feed:'||i.item_ref)` : ''})
+    ${environment ? 'AND '+moneyItemEnvironmentSql('i', environment) : ''} ORDER BY i.item_ref`;
 }
 
-export async function bankHealthRows(env, {read=null,includeRetained=false}={}) {
+export async function bankHealthRows(env, {read=null,includeRetained=false,cloudStatus=false}={}) {
   const tenantId=String(env.BANK_FEED_TENANT || 'primary');
-  const sql=bankHealthSql(includeRetained);
-  return read ? read(sql,[tenantId]) : (await env.DB.prepare(sql).bind(tenantId).all()).results;
+  const load = async withCloudStatus => {
+    const sql = bankHealthSql(includeRetained, null, withCloudStatus);
+    return read ? read(sql, [tenantId]) : (await env.DB.prepare(sql).bind(tenantId).all()).results;
+  };
+  try {
+    return await load(cloudStatus);
+  } catch (error) {
+    // Existing bank status is still readable while the cloud columns are being installed.
+    if (!cloudStatus || !/no such column:\s*(?:\w+\.)?(?:refresh_owner|last_cloud_(?:attempt_at|success_at|error_code))\b/i.test(String(error?.message))) throw error;
+    return load(false);
+  }
 }
 export function bankConnectionHealth(row, now) {
   const stamp = new Date(now).getTime();
@@ -89,23 +125,63 @@ export function bankConnectionHealth(row, now) {
 }
 
 export async function bankHealthMap(env, now) {
-  return new Map((await bankHealthRows(env)).map(row=>[row.item_ref,bankConnectionHealth(row,now)]));
+  const checks = await readBankBalanceChecks(env,{now:new Date(now).getTime(),includeConnectionRefs:true});
+  return new Map((await bankHealthRows(env, { cloudStatus: true })).map(row=> {
+    const health = bankConnectionHealth(row,now);
+    const selected = checks.checks.filter(c => c.item_ref === row.item_ref);
+    health.tie_out_text = checks.unavailable ? checks.coverage_text : selected.map(c => c.text).join(' ');
+    health.tie_out_reason = selected.some(c => c.unresolved_gap || ['gap','pending_gap'].includes(c.state)) ? 'tie_out_gap' : null;
+    if (health.tie_out_text) health.status_line += ' ' + health.tie_out_text;
+    const check = bankCloudStatus(row);
+    return [row.item_ref, check ? { ...health, cloud_sync: check, cloud_sync_line: cloudSyncLine(check) } : health];
+  }));
+}
+
+function bankCloudStatus(row) {
+  if (!row.last_cloud_attempt_at && !row.last_cloud_success_at) return null;
+  if (!row.is_simplefin && row.refresh_owner !== 'cloud') return null;
+  return cloudSyncStatus(row.is_simplefin ? 'simplefin' : 'plaid', row.last_cloud_error_code,
+    row.last_cloud_attempt_at, row.last_cloud_success_at);
+}
+
+export async function ownerBankCloudChecks(env) {
+  const rows = await bankHealthRows(env,{cloudStatus:true});
+  return rows.flatMap(row=>{
+    const check = bankCloudStatus(row);
+    return check ? [{label:row.institution_label || (check.provider==='simplefin' ? 'SimpleFIN bank' : 'Plaid bank'),
+      check,line:cloudSyncLine(check)}] : [];
+  });
 }
 
 /** Read stored operational evidence only; no credentials or provider request. */
-export async function helpBankConnectionDiagnostics(env, now = Date.now()) {
+export async function helpBankConnectionDiagnostics(env, now = Date.now(), { sealedHelp = false, cloud = false } = {}) {
   try {
-    const rows = await bankHealthRows(env);
+    const rows = await bankHealthRows(env, { cloudStatus: cloud });
     if (!Array.isArray(rows)) return { state: "unknown", connections: null };
+    const observed = value => {
+      const stamp = verifiedMoneySyncInstant(value, now);
+      return stamp === null ? null : new Date(stamp).toISOString();
+    };
     const connections = rows.map(row => {
       const health = bankConnectionHealth(row, now);
       return { state: health.needs_reconnect ? "reconnect-required" : health.needs_sign_in ? "sign-in-required"
         : row.status !== "connected" || ["overdue", "error"].includes(health.state) ? "attention"
         : health.state === "waiting" ? "waiting" : health.state === "healthy" &&
-          Number.isFinite(Date.parse(health.last_successful_sync_at)) && Date.parse(health.last_successful_sync_at) <= now ? "connected" : "unknown" };
+          Number.isFinite(Date.parse(health.last_successful_sync_at)) && Date.parse(health.last_successful_sync_at) <= now ? "connected" : "unknown",
+        // Older builds stored the specific code only in reconciliation.
+        reason_code: helpBankCode(health.last_error_code === "BANK_SYNC_FAILED"
+          ? row.sync_error_code ?? health.last_error_code : health.last_error_code),
+        ...(sealedHelp ? {
+          provider: row.help_provider,
+          provider_error_code: providerHelpCode(row.help_provider, row.sync_error_code ?? health.last_error_code),
+          provider_error_message: health.last_error_code && row.last_error_at === health.last_attempt_at
+            ? providerHelpMessage(row.help_provider, row.status_detail) : undefined,
+        } : {}),
+        last_attempt_at: observed(health.last_attempt_at),
+        last_good_run_at: observed(health.last_successful_sync_at) };
     });
     const state = !connections.length ? "not-connected" : ["reconnect-required", "sign-in-required", "attention", "waiting", "unknown"].find(state => connections.some(row => row.state === state)) ?? "connected";
-    return { state, connections };
+    return { state, connections, ...(cloud ? { cloudConnections: rows.map(bankCloudStatus).filter(Boolean) } : {}) };
   } catch { return { state: "unknown", connections: null }; }
 }
 export async function helpBankConnectionState(env, now = Date.now()) {
@@ -151,9 +227,10 @@ export async function reconcileBankFeedHealth(env, now) {
 // These are trusted, credential-free projections, never caller SQL authority.
 export async function moneyBankFreshness(env, {read,periodEnd,now,scope=null,ownerDay}) {
   const tenantId=String(env.BANK_FEED_TENANT||'primary');
+  const environment = moneyPlaidEnvironment(env);
   // Read both projections together so an empty Item inventory can still
   // disclose unresolved ledger sources from the same database snapshot.
-  const evidence=await read(`WITH item_health AS (${bankHealthSql(true)})
+  const evidence=await read(`WITH item_health AS (${bankHealthSql(true, environment)})
     SELECT h.*,NULL AS ledger_account FROM item_health h
     UNION ALL
     SELECT h.*,json_object('tenant_id',a.tenant_id,'account_slug',a.account_slug,'mask',a.mask,
@@ -161,7 +238,8 @@ export async function moneyBankFreshness(env, {read,periodEnd,now,scope=null,own
     FROM fin_accounts a LEFT JOIN item_health h ON 0
     LEFT JOIN (${MONEY_FEED_ASSIGNMENTS_SQL}) p
       ON p.tenant_id=a.tenant_id AND ${DISCOVERED_LEDGER_REFERENCE_SQL}
-    WHERE a.tenant_id=? AND a.superseded_by_id IS NULL
+      AND ${moneyLedgerScopeSql('plaid_account_entity_assignments', 'p', environment)}
+    WHERE a.tenant_id=? AND a.superseded_by_id IS NULL AND ${moneyLedgerScopeSql('fin_accounts', 'a', environment)}
       AND (a.source_feed GLOB 'bank-feed:*'
         OR (a.source_feed IS NULL AND a.feed_mode='live' AND p.item_ref IS NOT NULL))`,[tenantId,tenantId]);
   const rows=[];

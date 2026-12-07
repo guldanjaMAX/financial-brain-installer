@@ -81,7 +81,7 @@ add("operations/gmail-batch-window.mjs", "export function checkpointGmailBatch",
 for (const [needle, branch] of [
   ['throw new Error("the response has no per-document results array");', "receipt-array"],
   ['if (!sourceId) throw new Error("a sent document has no source_id");', "request-id"],
-  ['if (expected.has(sourceId)) throw new Error(`the request contains duplicate source_id ${sourceId}`);', "request-duplicate"],
+  ['if (expected.has(sourceId)) throw Object.assign(new Error(`the request contains duplicate source_id ${sourceId}`), { reason: "duplicate_source_id" });', "request-duplicate"],
   ['if (!expected.has(sourceId)) throw new Error(`the response acknowledged an unknown source_id ${sourceId || "(empty)"}`);', "receipt-unknown"],
   ['if (received.has(sourceId)) throw new Error(`the response acknowledged source_id ${sourceId} more than once`);', "receipt-duplicate"],
   ['throw new Error(`the response used an unknown status for source_id ${sourceId}`);', "receipt-status"],

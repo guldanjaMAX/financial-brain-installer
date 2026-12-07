@@ -1,0 +1,95 @@
+#!/usr/bin/env node
+import { closeSync, constants, fstatSync, openSync, readSync, readFileSync } from "node:fs";
+import { openHelpBundle, MAX_SEALED_HELP_BYTES } from "../help-seal.mjs";
+import { projectHelpBundle } from "../help-bundle-data.mjs";
+
+function readSmallFile(path, limit) {
+  const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.size < 1 || stat.size > limit) throw new Error("Invalid input file");
+    const bytes = Buffer.alloc(stat.size);
+    if (readSync(fd, bytes, 0, bytes.length, 0) !== bytes.length || fstatSync(fd).size !== stat.size) {
+      throw new Error("Input file changed");
+    }
+    return bytes;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function loadTriage() {
+  const text = readFileSync(new URL("../docs/TRIAGE.md", import.meta.url), "utf8");
+  const providerBySection = [
+    [/^Plaid\b/u, "plaid"], [/^SimpleFIN\b/u, "simplefin"], [/^Google\b/u, "google"],
+    [/^Microsoft\b/u, "microsoft"], [/^Cloudflare\b/u, "cloudflare"],
+    [/^Intuit\b/u, "quickbooks"], [/^Anthropic\b/u, "anthropic"],
+  ];
+  const product = new Map();
+  const providers = new Map();
+  let provider;
+  for (const line of text.split(/\r?\n/u)) {
+    if (line.startsWith("## ")) provider = providerBySection.find(([pattern]) => pattern.test(line.slice(3)))?.[1];
+    const row = /^\| `([A-Za-z0-9_]+)` \| ([^|]+) \| ([^|]+) \|$/u.exec(line);
+    if (!row) continue;
+    const [, code, meaning, action] = row;
+    const key = provider ? provider + "/" + code : code;
+    const map = provider ? providers : product;
+    const fix = action.trim();
+    if (!map.has(key)) map.set(key, new Set());
+    map.get(key).add(provider ? fix : meaning.trim() + " " + fix);
+  }
+  return (code, provider) => {
+    const actions = (provider && providers.get(provider + "/" + code)) ?? product.get(code);
+    return actions ? [...actions].join(" / ") : "Use the latest attempt and last success to guide the next check.";
+  };
+}
+
+function printTriage(bundle, explain) {
+  const time = value => value ?? "unavailable";
+  const finding = (label, row, reason) => {
+    const code = row.provider_error_code ?? reason;
+    console.log(`${label} ${row.row} (${row.kind ?? row.provider}): ${row.state}${code && code !== "other" ? " [" + code + "]" : ""}`);
+    console.log(`  Last attempt ${time(row.last_attempt_at)}. Last success ${time(row.last_good_run_at)}.`);
+    if (row.provider_error_message) console.log("  Provider message: " + row.provider_error_message);
+    if (code && code !== "other" && code !== "CHECK_OK") console.log("  " + explain(code, row.provider));
+  };
+  console.log("Financial Brain support " + (bundle.reference_id ?? "(reference unavailable)"));
+  console.log(`Doctor ${bundle.doctor.completed === true ? "completed" : "incomplete or unavailable"}. Product ${time(bundle.versions.product)}. Worker ${time(bundle.versions.worker)}. Schema ${time(bundle.schema)}.`);
+  for (const row of bundle.banks) finding("Bank", row, row.reason_code);
+  for (const row of bundle.sources) {
+    if (row.state !== "ok" || row.provider_error_code || row.provider_error_message) finding("Source", row, row.issue_code);
+  }
+  for (const row of bundle.schedules) {
+    console.log(row);
+    if (row.startsWith("Reason Claude routine") && row.endsWith("result failed")) {
+      console.log("  Review the routine’s latest run and check for a matching Brain ingest receipt.");
+    }
+  }
+  for (const row of bundle.lifecycle) {
+    console.log(row);
+    const code = /: (\S+)/u.exec(row)?.[1];
+    if (code && code !== "other") console.log("  " + explain(code));
+  }
+  console.log(`Redacted setup and update logs: ${bundle.logs.length}.`);
+  console.log(bundle.sync_log.available
+    ? `D1 sync attempts in the 14-day window: ${bundle.sync_log.rows.length}${bundle.sync_log.truncated ? " (truncated)" : ""}.`
+    : "D1 sync attempts: unavailable.");
+  console.log("Delete the sealed bundle after 30 days.");
+}
+
+try {
+  const [file, key] = process.argv.slice(2);
+  if (!file || !key || process.argv.length !== 4) throw new Error("Usage");
+  const identity = readSmallFile(key, 4096).toString("utf8").split(/\r?\n/u)
+    .filter(line => line && !line.startsWith("#"));
+  if (identity.length !== 1 || !/^AGE-SECRET-KEY-1[023456789ACDEFGHJKLMNPQRSTUVWXYZ]{58}$/u.test(identity[0])) throw new Error("Invalid identity");
+  const raw = await openHelpBundle(readSmallFile(file, MAX_SEALED_HELP_BYTES), identity[0]);
+  if (raw?.format_version !== 1 || typeof raw.observed_at !== "string" || !Number.isFinite(Date.parse(raw.observed_at))) {
+    throw new Error("Unknown bundle format");
+  }
+  printTriage(projectHelpBundle(raw, Date.parse(raw.observed_at)), loadTriage());
+} catch {
+  console.error("Could not open the support bundle. Use node tools/help-open <sealed.age> <private-key-file>.");
+  process.exitCode = 1;
+}

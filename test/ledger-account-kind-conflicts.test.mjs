@@ -16,6 +16,9 @@ test.after(() => assert.equal(network, 0));
 
 function seed(t, { maintain = maintainAccountKind, cash = ledgerCashPosition, answer = withLedgerAnswer } = {}) {
   const f = fixture(t); f.owner();
+  // The saved Item supplies the environment proof for these feed-bound accounts.
+  f.raw(`INSERT INTO bank_feed_items (item_ref,access_ciphertext,access_iv,environment,connected_at,last_synced_at)
+    VALUES ('synthetic',lower(hex(randomblob(24))),lower(hex(randomblob(12))),'production',?,?)`, NOW, NOW);
   for (const [slug, mask, kind, role] of [['cash','3131','checking','asset'], ['debt','4242','other','neither']]) {
     f.raw(`INSERT INTO fin_accounts (account_slug,entity_slug,mask,account_kind,balance_role,label,feed_mode,
       external_ref,source_feed,provenance,basis_state,recorded_at)

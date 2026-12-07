@@ -171,11 +171,11 @@ try {
     assert.ok(check >= 0);
     assert.ok(assertCompleted(cleanLines) > check);
   });
-  await test("source attention lines are unchanged and precede Done", () => {
+  await test("source action lines use the calm tiers and precede Done", () => {
     const lines = commandArms[1].stdout.split(/\r?\n/u);
     const sources = [
-      "Google Drive could not finish updating. Ask your installer to check it.",
-      "Gmail could not finish updating. Ask your installer to check it.",
+      "Needs you: Google Drive: Ask your installer to check the refresh; newer records have not been confirmed.",
+      "Needs you: Gmail: Ask your installer to check the refresh; newer records have not been confirmed.",
     ];
     assert.deepEqual(lines.filter(line => sources.includes(line)), sources);
     assert.ok(assertCompleted(lines) > lines.indexOf(sources[1]));

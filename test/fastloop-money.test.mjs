@@ -212,7 +212,8 @@ for (const [label, id, corrupt] of [
   ['coverage display date', 'M06/typed', o => { o.body.answer = o.body.answer.replace('accounts include October', 'accounts include September'); }],
   ['structured coverage date', 'M06/typed', o => { o.body.ledger.accounts[0].covered_to = '2027-01-01'; }],
   ['coverage display scope', 'M08', o => { o.body.answer = o.body.answer.replace('Accounts: your account ending 3131', 'Accounts: your account ending 9999'); }],
-  ['balance feed date', 'M01/supported', o => { o.body.answer = o.body.answer.replace('last update unavailable', 'last updated October 31'); }],
+  ['balance feed date', 'M01/supported', o => { o.body.answer = o.body.answer.replace(/balance saved [^;]+; bank sync time unavailable/, 'last updated October 31'); }],
+  ['balance saved time', 'M01/supported', o => { o.body.answer = o.body.answer.replace(/(balance saved [^;]+ at )\d+:\d+ [AP]M/, (_, prefix) => `${prefix}3:17 AM`); }],
   ['zero-amount displayed account scope', 'M05/gross', o => { o.body.answer = o.body.answer.replace('your account ending 5353, October', 'your account ending 9999, October'); }],
 ]) test(`RM3 independent membership rejects invented ${label}`, () => {
   countContract(changed(id, corrupt), id);
@@ -223,7 +224,7 @@ test('RM3 restoring syntax-only validation makes count contracts fail again', as
   // Isolate the original count validator using its reviewed historical text;
   // exact new-copy admission independently rejects an altered display line.
   const historical = structuredClone(run);
-  for (const o of historical.observations) if (o.body.answer) o.body.answer = copy(o.body.answer).replace('Bank history: all 3 selected accounts include', 'Coverage: full, all 3 selected accounts cover');
+  for (const o of historical.observations) if (o.body.answer) o.body.answer = copy(o.body.answer, input(o.id).clock).replace('Bank history: all 3 selected accounts include', 'Coverage: full, all 3 selected accounts cover');
   for (const [id, corrupt] of [
     ['M08', o => { o.body.ledger.own_account_payments.count = 999;
       o.body.answer = o.body.answer.replace(/across 1 payment(?= \[|\.)/, 'across 999 payments'); }],
@@ -664,7 +665,7 @@ test('RB2-04 restoring traversal-only scoring admits all four material corruptio
   // scored. The new exact-copy check independently rejects an edited date or
   // account line, so removing only the presence guard must not bypass that.
   const dated = structuredClone(run);
-  for (const o of dated.observations) if (o.body.answer) o.body.answer = restored.reviewedMoneyCopy(o.body.answer);
+  for (const o of dated.observations) if (o.body.answer) o.body.answer = restored.reviewedMoneyCopy(o.body.answer, input(o.id).clock);
   const datedPeer = seal(dated);
   for (const [, id, corrupt] of reviewCorruptions) {
     assert.equal(score(id).verdict, 'correct');

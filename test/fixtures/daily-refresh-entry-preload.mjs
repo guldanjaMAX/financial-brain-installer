@@ -1,6 +1,8 @@
 import { register, syncBuiltinESMExports } from "node:module";
 import { isMainThread } from "node:worker_threads";
 import child from "node:child_process";
+import { appendFileSync, readFileSync } from "node:fs";
+import assert from "node:assert/strict";
 
 // The real entry point runs with synthetic plan and scheduler dependencies.
 // Native scheduling, credentials and network access remain forbidden.
@@ -23,7 +25,16 @@ if (isMainThread) {
     }
     throw new Error("unexpected host command in daily fixture");
   };
-  globalThis.fetch = async () => { throw new Error("unexpected network in daily fixture"); };
+  const fixture = JSON.parse(readFileSync(process.env.DAILY_ENTRY_FIXTURE, "utf8"));
+  globalThis.fetch = async (url, init) => {
+    assert.equal(url, "https://financialbrain.ai/api/help-intake");
+    assert.equal(fixture.mode, "current");
+    const body = JSON.parse(init.body);
+    assert.equal(body.synthetic, true);
+    assert.equal(body.reply_to, "help-probe@example.invalid");
+    appendFileSync(fixture.events, "help-probe\n");
+    return Response.json({ ok: true, reference_id: body.reference_id, synthetic: true });
+  };
   syncBuiltinESMExports();
   register(import.meta.url);
 }

@@ -1,3 +1,4 @@
+import { recordBankBalanceCheck, bankPositionMinor } from './bank-balance-tie-out.js';
 import { BANK_SYNC_SECONDS, bankAttemptStatement, bankSuccessStatement, bankErrorStatement, bankHealthMap, reconcileBankFeedHealth } from './bank-feed-health.js';
 import { accountKindReviewSql, applyAccountKindReview } from "./fin-account-kinds.js";
 import { balanceRoleFor, prepareBankExportImport } from "./fin-import.js";
@@ -1080,11 +1081,12 @@ async function pullWindow(env, connection, item, {
   fetchImpl,
   stamp,
   currentFirst=false,
+  scheduled=false,
 }) {
   const { tenantId } = tenantReference(env);
   const window = await requestWindow(env, tenantId, connection, stamp,currentFirst);
   const reservation = await reserveRequest(env, tenantId, item.item_ref, stamp);
-  await bankAttemptStatement(env,tenantId,item.item_ref,stamp).run();
+  await bankAttemptStatement(env,tenantId,item.item_ref,stamp,scheduled).run();
   const revision = await beginWindowRevision(env, tenantId, item.item_ref, window, stamp, reservation);
   let payload;
   let accessUrl;
@@ -1101,6 +1103,7 @@ async function pullWindow(env, connection, item, {
     const request = providerRequest(endpoint.href, "GET", "application/json", "simplefin_pull_request_invalid");
     const response = await fetchImpl(request);
     if ([401,403].includes(response.status)) throw new SimpleFinError('simplefin_login_required',502);
+    if (response.status === 429) throw new SimpleFinError('simplefin_rate_limited',429);
     if ((response.status >= 300 && response.status < 400) || !response.ok) {
       throw new SimpleFinError("simplefin_pull_refused", 502);
     }
@@ -1146,9 +1149,18 @@ async function pullWindow(env, connection, item, {
       AND ${accountListingsCompleteSql()}`,binds:[tenantId,item.item_ref,window.start,window.end,revision,revision]};
   const verified=await env.DB.prepare(proof.sql).bind(...proof.binds).first();
   if (!partial && verified && window.end>=dayOf(stamp)) {
-    await bankSuccessStatement(env,tenantId,item.item_ref,stamp,window.end,proof).run();
+    await bankSuccessStatement(env,tenantId,item.item_ref,stamp,window.end,proof,scheduled).run();
   } else if (partial || !verified) {
-    await bankErrorStatement(env,tenantId,item.item_ref,stamp,'BANK_SYNC_PARTIAL').run();
+    await bankErrorStatement(env,tenantId,item.item_ref,stamp,'BANK_SYNC_PARTIAL',scheduled ? PROVIDER : null).run();
+  }
+  // Reuse this response: no extra SimpleFIN request or daily-budget bypass.
+  // Historical slices alone cannot certify the current ledger cut.
+  if (window.end >= dayOf(stamp)) {
+    try { await recordBankBalanceCheck(env, { itemRef:item.item_ref, provider:PROVIDER, now:stamp,
+      complete:!partial && Boolean(verified), balances:(payload.accounts || []).map(a => ({
+        providerAccountId:a.id, currency:a.currency, positionMinor:bankPositionMinor(a.balance,a.currency),
+        asOf:Number.isSafeInteger(a['balance-date']) ? new Date(a['balance-date']*1000).toISOString() : null,
+      })) }); } catch { /* Optional diagnostic failure must not stop ingestion. Reads disclose missing proof. */ }
   }
   return { ...window, ...staged, errlist: providerIssues.map(issue => issue.text), partial };
 }
@@ -1195,7 +1207,7 @@ export async function runSimpleFinMaintenance(env, {
         // slice owes history. Ordinary recovery keeps its exact interval and
         // request bound. Every slot still uses the durable daily reservation.
         if (current.backfill_next <= current.backfill_end || next.end < dayOf(stamp)) {
-          const pulled = await pullWindow(env, current, connection, { fetchImpl, stamp, currentFirst: true });
+          const pulled = await pullWindow(env, current, connection, { fetchImpl, stamp, currentFirst: true, scheduled });
           pulls.push(pulled);
           currentPartial = pulled.partial;
           current.last_synced_at = stamp;
@@ -1206,7 +1218,7 @@ export async function runSimpleFinMaintenance(env, {
         }
       }
       for (let request = 0; !currentPartial && request < limit; request++) {
-        const pulled = await pullWindow(env, current, connection, { fetchImpl, stamp });
+        const pulled = await pullWindow(env, current, connection, { fetchImpl, stamp, scheduled });
         pulls.push(pulled);
         if (pulled.partial || !pulled.backfill) break;
         const persisted = await env.DB.prepare(
@@ -1223,12 +1235,14 @@ export async function runSimpleFinMaintenance(env, {
     } catch (error) {
       const code = error instanceof SimpleFinError ? error.code : "simplefin_pull_unavailable";
       await env.DB.batch([
-        bankErrorStatement(env,tenantId,connection.item_ref,stamp,code),
+        bankErrorStatement(env,tenantId,connection.item_ref,stamp,code,scheduled ? PROVIDER : null),
         env.DB.prepare(
           `UPDATE bank_feed_items SET status=CASE WHEN ?='simplefin_login_required' THEN 'reauth_required' ELSE 'error' END,status_detail=?,last_error_at=?
             WHERE tenant_id=? AND item_ref=?`,
         ).bind(code, {
           simplefin_login_required: "Your bank needs you to sign in again.",
+          simplefin_rate_limited: "SimpleFIN's request limit was reached. Your history is kept; the next daily sync will retry.",
+          simplefin_daily_request_limit: "SimpleFIN's daily request limit was reached. Your history is kept; the next daily sync will retry.",
           simplefin_pending_response_unsupported: "SimpleFIN returned pending items in a posted-only response. This pull was refused; completed history will be retried.",
           simplefin_currency_unsupported: "SimpleFIN returned a currency that this Brain does not support. The pull did not advance history.",
         }[code] ?? "SimpleFIN could not be read on the last attempt.", stamp, tenantId, connection.item_ref),
@@ -1236,6 +1250,7 @@ export async function runSimpleFinMaintenance(env, {
           `UPDATE simplefin_connections SET next_pull_at=?,updated_at=? WHERE tenant_id=? AND item_ref=?`,
         ).bind(tomorrow(stamp), stamp, tenantId, connection.item_ref),
       ]);
+      try { await recordBankBalanceCheck(env, { itemRef:connection.item_ref,provider:PROVIDER,now:stamp,complete:false }); } catch {}
       report.push({ item_ref: connection.item_ref, ok: false, code });
     }
   }
@@ -1431,6 +1446,7 @@ export function simpleFinConnectPageHtml(_config, { ownerEntityCount = null } = 
 <style>body{font:16px/1.5 -apple-system,system-ui,sans-serif;max-width:46rem;margin:3rem auto;padding:0 1.25rem;color:#202124}h1{font-size:1.55rem;margin-bottom:.4rem}h2{font-size:1.15rem}p{color:#444}.panel{margin:1.5rem 0;border:1px solid #d7dce1;border-radius:.8rem;padding:1rem}.note{font-size:.92rem;color:#62676d}.err{color:#9b1c1c}.ok{color:#285c35}.account{border-top:1px solid #eee;padding:1rem 0}.account:first-child{border-top:0}button,input,select{font:inherit;padding:.7rem;border-radius:.55rem;box-sizing:border-box}input{width:100%;border:1px solid #999}button{border:0;background:#1f2937;color:#fff;cursor:pointer}button:disabled{opacity:.55}.assign{display:flex;gap:.6rem;flex-wrap:wrap}.assign select{min-width:14rem}.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}@media(max-width:36rem){body{margin:1.5rem auto}.assign>*{width:100%}}</style></head><body>
 <h1>Connect SimpleFIN Bridge</h1>
 <p>SimpleFIN reads account balances and transactions. It cannot move money. Financial Brain never receives your bank password or verification code.</p>
+<p class="note">Daily bank checks run in your Cloudflare account, even when this computer is off.</p>
 <section id="claim-panel" class="panel"><h2>1. Claim this Brain's connection</h2>
 <p class="note">In SimpleFIN Bridge, link the banks you want, then create a one-time Setup Token. Paste it here. It goes straight from this page to your own Brain and is not saved.</p>
 <form id="claim"><label for="token">One-time Setup Token</label><br><input id="token" type="password" autocomplete="off" required maxlength="8192">
@@ -1464,7 +1480,7 @@ function reviewAccounts(accounts){const root=byId("reviews");root.replaceChildre
 const fromLabel=node("label","Bank history from"),from=node("input"),toLabel=node("label"," through"),to=node("input");from.type=to.type="date";fromLabel.append(from);toLabel.append(to);const checkLabel=node("label"," I compared the full bank history for these dates and the saved ledger agrees."),check=node("input");check.type="checkbox";check.style.width="auto";checkLabel.prepend(check);const button=node("button","Preview bank dates"),detail=node("p",null,"note");button.type="button";let plan=null;const reset=()=>{plan=null;button.textContent="Preview bank dates";detail.textContent=""};from.onchange=to.onchange=reset;button.onclick=async()=>{try{const base={action:"coverage",account_ref:account.account_ref,from:from.value,to:to.value};if(!plan){plan=await post("/api/bank-feed/simplefin/review",{...base,dry_run:true});if(plan.blocked){detail.textContent="These dates are not ready. Finish the pull and resolve unread or uncertain transactions first.";plan=null;return}detail.textContent=plan.transaction_count+" saved transactions for "+plan.from+" through "+plan.to+". Compare the complete bank list before confirming.";button.textContent="Confirm compared bank dates"}else{if(!check.checked){detail.textContent="Compare the full bank history and check the confirmation first.";return}await post("/api/bank-feed/simplefin/review",{...base,dry_run:false,approve:plan.plan_hash,confirm_source_comparison:true});byId("review-status").textContent="Bank dates confirmed. You can ask covered-period questions.";await loadAccounts()}}catch{detail.textContent="The bank-date review changed or could not be verified. Preview again.";plan=null}};card.append(node("p",account.coverage&&account.coverage.status==="complete"?"Reviewed bank dates: "+account.coverage.from+" through "+account.coverage.to:"Bank history needs a date review."),fromLabel,toLabel,checkLabel,button,detail);root.append(card)}}
 
 async function loadAccounts(){const status=byId("account-status");try{const values=await Promise.all([get("/api/bank-feed/accounts"),entities()]);const data=values[0],owners=values[1];reviewAccounts(data.accounts||[]);const root=byId("accounts");root.replaceChildren();if(!owners.length)byId("entity-details").open=true;for(const account of data.accounts||[]){const card=node("article",null,"account");card.append(node("h3",account.masked_identifier||"Bank account"));card.append(node("p",account.institution_label||"SimpleFIN Bridge","note"));if(account.assignment&&account.assignment.state==="assigned"){card.append(node("p","Assigned to "+(account.assignment.entity_label||"the selected owner")+"."))}else if(!owners.length){card.append(node("p","Add an owner first, then choose where this account belongs.","note"))}else{const row=node("div",null,"assign"),select=node("select"),button=node("button","Assign account");select.append(node("option","Choose an owner"));select.options[0].value="";for(const owner of owners){const option=node("option",owner.label||owner.legal_name||owner.entity_slug);option.value=owner.entity_slug;select.append(option)}button.type="button";button.onclick=async()=>{if(!select.value){status.textContent="Choose an owner first.";return}button.disabled=true;try{await post("/api/bank-feed/accounts/assign",{request_id:crypto.randomUUID(),account_ref:account.account_ref,entity_slug:select.value});await loadAccounts();await loadConnections()}catch(error){status.textContent="Could not save that choice. Reference code: "+error.code}finally{button.disabled=false}};row.append(select,button);card.append(row)}root.append(card)}const missing=data.summary&&Number(data.summary.assignment_required||0);status.textContent=!data.accounts||!data.accounts.length?"No accounts have arrived yet. The scheduled pull may take a few minutes.":missing?missing+" account(s) still need an owner choice.":"Every discovered account has an owner choice."}catch(error){status.textContent="The account list is unavailable. Reference code: "+error.code;status.className="err"}}
-async function loadConnections(){const root=byId("connections");try{const data=await get("/api/bank-feed/status");root.replaceChildren();if(!data.connections||!data.connections.length){root.append(node("p","No SimpleFIN connection is saved yet."));return}for(const connection of data.connections){const card=node("div",null,"account");card.append(node("h3",connection.institution_label||"SimpleFIN Bridge"));card.append(node("p",connection.last_synced_at?"Last pull: "+connection.last_synced_at:"Waiting for the first scheduled pull."));if((connection.status==="error"||connection.status==="reauth_required")&&connection.status_detail)card.append(node("p",connection.status_detail,"err"));for(const issue of connection.provider_issues||connection.provider_errors||[])card.append(node("p",providerMessage(issue),issue.kind==="advisory"?"note":"err"));if(connection.accounts_needing_owner)card.append(node("p",connection.accounts_needing_owner+" account(s) need an owner choice.","note"));card.append(node("p","Provider requests today: "+connection.request_budget.used+" of "+connection.request_budget.limit+".","note"));root.append(card)}}catch(error){root.replaceChildren(node("p","Connection status is unavailable. Reference code: "+error.code,"err"))}}
+async function loadConnections(){const root=byId("connections");try{const data=await get("/api/bank-feed/status");root.replaceChildren();if(!data.connections||!data.connections.length){root.append(node("p","No SimpleFIN connection is saved yet."));return}for(const connection of data.connections){const card=node("div",null,"account");card.append(node("h3",connection.institution_label||"SimpleFIN Bridge"));card.append(node("p",connection.last_synced_at?"Last pull: "+connection.last_synced_at:"Waiting for the first scheduled pull."));if(connection.health?.cloud_sync_line)card.append(node("p",connection.health.cloud_sync_line,"note"));if((connection.status==="error"||connection.status==="reauth_required")&&connection.status_detail)card.append(node("p",connection.status_detail,"err"));for(const issue of connection.provider_issues||connection.provider_errors||[])card.append(node("p",providerMessage(issue),issue.kind==="advisory"?"note":"err"));if(connection.accounts_needing_owner)card.append(node("p",connection.accounts_needing_owner+" account(s) need an owner choice.","note"));card.append(node("p","Provider requests today: "+connection.request_budget.used+" of "+connection.request_budget.limit+".","note"));root.append(card)}}catch(error){root.replaceChildren(node("p","Connection status is unavailable. Reference code: "+error.code,"err"))}}
 byId("claim").onsubmit=async(event)=>{event.preventDefault();const field=byId("token"),button=byId("claim-button"),status=byId("claim-status");button.disabled=true;status.textContent="Claiming this one-time token…";try{await post("/api/bank-feed/simplefin/claim",{request_id:crypto.randomUUID(),setup_token:field.value});field.value="";status.textContent="Connection saved and encrypted. The scheduled pull will discover accounts.";status.className="ok";await loadConnections()}catch(error){field.value="";status.textContent=error.code==="simplefin_claim_outcome_unknown"?"The one-time claim may have succeeded, but the result could not be confirmed. Do not retry this token. Create a new Setup Token in SimpleFIN Bridge after reviewing saved connections.":"The connection was not claimed. Reference code: "+error.code;status.className="err"}finally{button.disabled=false}};
 byId("entity-create").onsubmit=async(event)=>{event.preventDefault();const name=byId("entity-name").value.trim(),status=byId("entity-status");if(!name)return;const stem=name.normalize("NFKD").toLowerCase().replace(/[^a-z0-9]+/g,"-").replace(/^-+|-+$/g,"").slice(0,45)||"entity";try{await post("/api/owner/entities/create",{request_id:crypto.randomUUID(),entity_slug:stem+"-"+crypto.randomUUID().slice(0,8),legal_name:name,kind:byId("entity-kind").value});byId("entity-name").value="";status.textContent="Saved.";await loadAccounts()}catch(error){status.textContent="Could not save that owner. Reference code: "+error.code}};
 byId("refresh").onclick=()=>{loadAccounts();loadConnections()};loadAccounts();loadConnections();

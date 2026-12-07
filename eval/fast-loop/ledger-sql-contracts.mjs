@@ -1,6 +1,29 @@
 // Exact reviewed templates over a complete tiny relational envelope. A SQL
 // edit needs an explicit adapter review, rather than a successful empty read.
 export const SQL_CONTRACTS = new Map([
+  // Production money reads scope retained feed rows and account evidence by
+  // the stored Plaid Item environment before coverage, pairing and ranking.
+  ['66e93448a8cadde14cfd4061acf6880c7acc1dc7e760118b2851655f8563d0d1', 'inventory'],
+  ['9f1fb4d2159001c69bf3f45ba615758918339e143a22d4c8893b821f506a8e94', 'inventory'],
+  // The shared successful-sync projection preserves tenant, row and bind guards.
+  ['a9a48ee38f5ef1951020da3fa1302417ab39e7f3d34c12e7337eefbb05b81b91', 'inventory'],
+  // Identical inventory and bind guards with the successful-sync GLOB split
+  // into equivalent date/time patterns below D1's native 50-byte limit.
+  ['21fd97e021fc0d02e8196aa94e1097a334b279575ec874f7708c51734a2c463d', 'inventory'],
+  ['8328dc19b5f327b5c84948d67adb44eb719e4334b4c53a15b7dfdb5d4f18a594', 'transactions'],
+  ['fb8ae57d95e8a5a6ee2ab99500a0b3e5afee7fe858b865fdd6b72cdfc14a2bbc', 'transactions'],
+  ['2e487189899bcbe144ae57fdcc362a5d8f19690c8e8bd349e5fb6295a3a014cf', 'pending'],
+  // The same bounded reads attach optional Plaid evidence by ledger row ID.
+  ['745b75882541266963a922e3f5495ad2f2f4900aa9093603a396a18f2dbc6992', 'transactions'],
+  ['499c3cbc3d411a3f5e041650c50b29f6d4e671fc712a1724d4f3a35c88524c20', 'transactions'],
+  ['04b2101235cd5b83b82a79ab68aca34fad9d23774db5b021657122ff740e4415', 'pending'],
+  ['6fdac30ab56f0ca49b16ba4d4511400e3b236666805406c3e275002bdfe06205', 'balances'],
+  ['762c4da36c68a00753aee69326a31a91188baec5d43ca8aaf3503aa90fae71c3', 'balances'],
+  // Posting identity replaces range-only suppression. These exact completed
+  // and pending templates retain tenant, lifecycle, snapshot and bind guards.
+  ['dd1e95fb268fb120ee5e691039640756a869465c5e9697a4331ec4763b4028f2', 'transactions'],
+  ['bf81b50a3a8f8fb256a29e81259fc035048e21adb737572edeca63dd52f69211', 'pending'],
+  ['1290dc8596d53a14dde0c90a98fff3f7e482efa19555c12bca08f79e18c22138', 'transactions'],
   // Gross-history qualification adds a read-only review projection. Keep the
   // exact inventory fingerprint, tenant/bind limits and real SQLite guard.
   ['68f101b15dc053ba1b583d41c143ddc83304fd8c75d47c62e94cd04781c24e26', 'inventory'],
@@ -43,4 +66,7 @@ export const SQL_CONTRACTS = new Map([
   ['e29880643e5fdfd0101290335d6e28395a1858558d043ca18de061e2f8b97fcd', 'balances'],
   // SimpleFIN balance role and fenced observation cutoff retained from S2.
   ['9fd1565b305eed1ed63e8436e7474a597176ef1ae2ad1dbdc655f7830b758924', 'balances'],
+  // Same read and cutoff with the saved balance timestamp projected.
+  ['0f49ff1d1a41a2e455399302e9f59f89256cfbdfdf45afd65ddd561e8e2a7db8', 'balances'],
+  ['494d1fc11fddce75d568db0b3a2086a231df71f3f057cdf1470bb783e3e70baf', 'balances'],
 ]);

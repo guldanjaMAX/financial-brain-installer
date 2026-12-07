@@ -1,5 +1,52 @@
 # brain-installer
 
+## Shared finished-Brain check
+
+Setup's Finish can call `brain finished <manifest> --json`. Update and doctor
+use the same read-only evaluator. Setup's separate UI must use this result to
+decide whether to show a finished Brain. A successful creation or answer alone
+does not establish completion. No database migration is needed (schema 88).
+
+The single JSON object has `contract_version: 1`, boolean `finished`, and
+`missing`, an ordered array of `{code, message, source_index?}`. Exit 0 means
+finished; exit 1 means incomplete, including unavailable evidence. Bad syntax
+uses the ordinary CLI error path. Without `--json`, the command prints
+`Brain finished: yes.` or `Brain finished: no.` and the same owner messages.
+It never returns confidence, raw errors, source names, paths, keys or URLs.
+
+Completion requires an installed, enabled daily task whose registered definition
+matches the current manifest and whose runtime and runner are usable; each
+registered source and each enabled manifest source must have a saved-document
+or successful-load receipt. A started run, registration, or empty success label
+alone is insufficient. A later failed refresh does not erase first-load proof.
+Full, bounded, stable source inventory is used rather than a first page or a
+freshness projection that omits first-load evidence.
+
+A bank must have verified connected access, or `corpora.bank_feed.not_wanted`
+must be exactly `true` while `enabled` is not `true`. Setup may save that flag
+only after the owner's explicit choice. Its default is false. Disabling a source
+does not make that choice, and this flag never disconnects a bank or removes
+records. Claude must have an exact locator registration for this manifest and
+complete the packaged MCP initialize and tool-list handshake. Config presence
+alone is insufficient. The check uses the saved Brain address and never starts
+Cloudflare login or account discovery.
+
+The closed gap codes are `manifest_unavailable`, `daily_unchecked`,
+`daily_missing`, `daily_off`, `daily_mismatch`, `sources_unchecked`,
+`source_not_loaded`, `bank_unchecked`, `bank_choice_needed`, and
+`claude_unreachable`. `source_index` is one-based in the registered inventory
+order followed by configured sources absent from that inventory. Each source
+gets its own entry; messages use only fixed provider labels. Unknown reads
+remain gaps. All four readers run independently so one failure cannot hide
+another. Incomplete installation does not gate owner answers, ingestion or
+safe update recovery. Existing acceptance and recovery failures still apply.
+
+The exported `readFinishedBrain(path, options)` returns the same object without
+printing. `cmdFinishedBrain` renders it. Both accept `finishedBrainReaders`
+(`daily`, `sources`, `bank`, `claude`) for synthetic testing. The pure evaluator
+and collector are in `operations/finished-brain.mjs`; production readers stay
+at the CLI's existing manifest, scheduler, inventory, bank and MCP boundaries.
+
 Natural money dates accept open `before`/`after` ranges, excluding the named
 day and bounding historical readings by the selected accounts' available history.
 Future open `after`/`since` ranges project through the end of the first requested
@@ -36,7 +83,7 @@ store. Pinned Wrangler 4.131.1 cannot request Vectorize permission for that
 profile, so the read-only preflight routes that exact refusal to an explicit,
 account-scoped recovery API-token choice before any mutation.
 
-**Package identity: brain-installer 0.4.39, schema75.** Publication, supported
+**Package identity: brain-installer 0.4.45, schema 101.** Publication, supported
 platforms and field acceptance are established by the reviewed evidence for
 the exact package bytes, not by this README or its version number. Before an
 install or update, match the package to the current approved guide and release
@@ -50,7 +97,7 @@ until reviewed evidence closes it; a deferred capability remains unproven.
 Earlier candidate identities and their planning records remain historical and
 must not be reused as proof for changed bytes.
 
-The 41-row release audit has 37 unresolved incidents, zero 0.4.39 deferrals, and four
+The 41-row release audit has 37 unresolved incidents, zero 0.4.45 deferrals, and four
 rows closed on reviewed evidence.
 
 Engineering changes follow [the code, test, documentation, and tracking
@@ -61,6 +108,92 @@ The [maintainer guide](./MAINTAINER.md) gives the exact safe change, package,
 release, owner-update, rollback, credential, and issue-evidence workflow.
 
 ---
+
+## Unattended report-agent grants (offline candidate)
+
+Register an ordinary `upload` or `custom_api` report source as the owner first.
+Issue a dedicated credential from the owner's computer:
+
+```text
+brain grant <manifest> --name "Local report agent" --can source_ingest --source report_source --id-prefix company-a/ --client-label "Synthetic Company" --entity synthetic-company --until 2030-01-01
+```
+
+Choose the actual source, reserved company prefix, labels and expiry for that
+installation. Identifiers are exact and are not trimmed or normalized. Keep the
+owner key on the owner's computer; install only the returned, once-shown agent
+token on the source computer. Use the existing `brain grants <manifest>` list
+and `brain grants <manifest> --revoke <grant-id>` action to inspect/revoke it.
+
+The agent posts `{ "docs": [...] }` to `/api/agent/brain/ingest/batch`, presenting
+its token in `X-Admin-Key`. Every document must use the grant's `source_type`, a
+nonempty ID below its slash-terminated prefix, and matching `metadata.client_name`
+and `metadata.entity_slug`. Reports must leave `text_reliable` and `date_reliable`
+false; do not send original-byte, lineage or family attestations. Complete body
+size is at most 1,048,576 UTF-8 bytes, with 1–50 documents; existing content and
+D1 query-budget limits still apply. Inspect every receipt, retry failed identities
+unchanged, and advance a cursor only after confirmed acceptance. `unchanged`
+means replay was accepted; it does not certify accounting correctness or a
+completed semantic index. This credential cannot use any read/admin route or the
+older admin ingest routes. Native QuickBooks capture and trusted money evidence
+require separate custody and reconciliation work.
+
+### QuickBooks Desktop daily capture pilot
+
+On Windows, the interactive user's existing `brain daily` task can refresh an
+approved company's `quickbooks-vendor-closing.md` before loading its folder
+feed. Register and select the upload feeds first. Set
+`operations.quickbooks_desktop_reader.enabled` after verifying the newly signed
+x86 artifact and recording its absolute `artifact_path` and `artifact_sha256`.
+Each `companies` entry carries `companyId`, `sourceId`, `companyFile`,
+`companyName`, `legalName`, and `folder`. The last field must exactly match the
+named feed. Keep the working `.qbw` outside the feeds. Leave `as_of` absent to
+use the previous local calendar day, or set an explicit historical closing date
+for a controlled run. Re-register the daily job after changing approved settings.
+
+The reader checks which file the SDK opened and compares both company names
+before querying vendors or the A/P Aging Summary. If the SDK cannot open a
+session, the capture remains stale and the next daily run retries. The daily
+load results identify the affected source. QuickBooks-reported balances and row
+numbers are available for independent A/P review. Vendors absent from the
+report have no amount established by the capture.
+
+For a dedicated `qbd-report-<company-id>` feed, the reader's company ID,
+source, folder and QuickBooks company name must match the approved report
+mapping. The daily folder leg admits the generated A/P report only after
+matching its bytes to the completed capture from that run. Use the reviewed
+monthly pack command for the exported close reports in the same folder.
+Register the dedicated upload source before applying the first monthly pack.
+For a separate approved Windows sender, see
+[`operations/qbd-reader/UPLOAD.md`](../operations/qbd-reader/UPLOAD.md) for
+scoped delivery from a finalized capture.
+
+## Closed health causes (offline candidate)
+
+`operations.health_causes.enabled` is the single publication switch, default
+true. Deploy maps it to `HEALTH_CAUSES_ENABLED=1` unless explicitly false.
+Public cause codes are closed fixed strings; arbitrary diagnostic text is never published.
+Tests for this feature enable it explicitly. With the switch off, the public
+shape and old source counts remain unchanged and no daily receipt is posted.
+`external_sources` maps exact source registry names to `routine` or `manual`;
+malformed mappings exclude nothing. This affects public operational counts
+only, never collection, stored history, retrieval gaps or answer assessments.
+
+The owner-only `POST /api/admin/brain/health-daily` accepts exactly a closed
+result and a numeric three-part local version, up to 256 bytes. It records a
+reserved `health_daily_v1` event under `health:daily:v1` in the existing indexed
+`source_events` table. It creates no source row and advances no freshness clock.
+The daily entry reports complete, partial, deferred, failed or obsolete-definition
+outcomes after releasing its lifecycle lease. Reporting is best effort, with a
+five-second transport timeout; failure leaves the receipt age visible rather
+than changing the refresh outcome. No schema migration is needed.
+
+Public fields contain only closed codes, bounded ages, counts and the numeric
+local version. Unknown evidence stays null/unknown; missing daily evidence is
+never. Bank counts use a bounded 65-row read; an overflowing count is null.
+Model checks older than 36 hours become unknown while enabled. Their kind is
+explicitly `model_access`: they do not prove retrieval, citations, figures or
+an owner-client answer. Daily reporting makes no model call and adds no model
+spending. A functional answer still needs the separate acceptance proof.
 
 ## Requirements
 
@@ -600,6 +733,38 @@ retry loop.
 
 ## Loading material
 
+### Reviewed QuickBooks Desktop report packs
+
+Use one registered upload feed per company. Run `brain ingest <manifest> --from quickbooks-desktop-reports --pack <reviewed-json> --dry-run --json` to check the files and their digests locally. Remove `--dry-run` to save the whole revision and return a receipt with report locations. Schema 87 is required. Keep the JSON outside the feed and keep an independent copy of the source exports.
+
+The JSON names `company` with `id`, `name` and `source`, a closed `month` in `YYYY-MM` form, `basis` (`cash` or `accrual`), `currency`, `scale` (`whole` or `thousands`), `filters` (use `All` for the reviewed unfiltered export), `revision` starting at one, and `files` with exact direct-child `name` and report `kind`. The fiscal year starts in January unless `fiscalStartMonth` specifies another month. `notApplicable` can list `ar_aging`, `ap_aging` or `general_ledger`. Other omitted reports are missing.
+
+The pilot reader expects a reviewed English grid with separate `Company`, `Report`, `From` and `Through` (or `As of`), `Basis`, `Currency`, `Units`, `Filters` and UTC `Exported at` header rows followed by `Label,Amount` (`Label,Debit,Credit` for trial balance). Dates use ISO order. Supported currency codes are USD, CAD, GBP and EUR. The report kinds are `profit_loss_month`, `profit_loss_ytd`, `balance_sheet`, `trial_balance`, `ar_aging`, `ap_aging` and `general_ledger`. The supported worksheet has one visible sheet and literal values. Native PDF references use the same rows with ` | ` between columns. Formula workbooks and unfamiliar layouts require review before loading. File size is capped at 400,000 bytes per original and the complete request at 1 MiB.
+
+The installer extracts the grids with the existing local readers. The owner-key Worker route checks the declared source, hashes the original bytes, validates the supplied grid and saves the revision plus its originals in D1. It relies on the installer for the layout extraction. Replaying identical bytes is safe. A conflicting, older or incomplete replacement leaves the accepted revision available. Ordinary folder indexing remains available for document search.
+
+For the owner’s first answer use `What was net income for <company-id> in <YYYY-MM> on an accrual basis from QuickBooks Desktop reports?` Enter it in the signed-in owner app or `brain ask`. The selected pack must have `All` filters and a unique currency and scale for that month and basis. An explicit cash basis is also supported for net income. Reconciliation uses row labels prefixed with `Income`, `Expense`, `Asset`, `Liability`, `Equity`, `Customer` or `Vendor` and the corresponding printed totals. For the independent review supply `reviewed` with `reference`, UTC `at`, `netIncomeMinor`, and `trialAccounts` with `account` and signed `minor` strings (debit less credit). The owner can follow the revision-bound citation and download that original. The report answer states gaps and historical dates in plain language.
+
+Local folder reads check Windows recall attributes and macOS `SF_DATALESS`
+metadata before opening content. Pinning intent alone does not prove that bytes
+are local. Online-only files wait for a later run; resident files use the normal
+reader. The adjacent source state retains an aggregate `cloud_waiting` record
+and prior accepted hashes. Measured source receipts persist the closed aggregate
+in `sync_runs.refusal_reason` using `local_cloud_waiting_v1`, independently of
+refusal and failure counters. The inventory and Help evidence expose counts,
+including unknown folder coverage, without document locators. Answer coverage
+uses this omission evidence and states the missing local files when relevant.
+Windows provider variants and real macOS File Provider behavior still require
+physical field checks; synthetic metadata tests do not certify those providers.
+
+Every new local source and every recognizable whole-provider root has a
+2,000-entry metadata ceiling, shared across subdirectories and including cloud
+placeholders and excluded entries. A smaller `--limit` also bounds enumeration.
+The walker closes its directory handles at the ceiling and preserves all unseen
+stored families. Its count describes only observed entries; it never claims an
+exact cloud total or a completed sweep. Select a smaller folder to load material
+beyond that bounded pass. Setup's existing whole-provider-root refusal remains.
+
 Ordinary folder, Gmail, IMAP, and provider ingest saves accepted additions
 and updates, then stops if authenticated storage contains any planned removal.
 This includes obsolete split parts and declared message-export family members.
@@ -1013,7 +1178,7 @@ base64 IV, tag, and ciphertext. Review a needed recovery before rotating that
 key. Never print a decrypted backup or restore a legacy literal credential.
 
 After a replacement, fully quit and reopen Claude Code to load the verified
-nine-tool registration. The money tools and document fetch are available
+owner-assistant registration. The money tools and document fetch are available
 independently of the model-route check. If a successful answer lacks enough
 backend timing to prove the route and the money query responds, ordinary
 `--apply` keeps the registration and leaves the answer-route check pending,
@@ -1236,6 +1401,63 @@ withholding, explicitly labeled as historical rather than a cumulative total.
 Daily can verify this completed check without inventing accepted documents or
 complete history. A delta provider resumes after the saved cursor; a snapshot
 provider may re-read the same withheld content but does not fail on it.
+
+The installed background loader first requires the Worker's exact Dropbox coverage
+acknowledgment. A mismatched Worker stops the load before provider credentials,
+reads or cursor writes; saved records remain available to answer questions.
+Dropbox background loading uses a private SQLite metadata journal under
+`._brain-ingest/` beside the canonical source state. The real load command
+forwards the daily deadline and acknowledges bounded batches before saving
+progress. A later daily run resumes the saved page without rereading accepted
+bodies. Unread files retain named, unreliable coverage records. A quiet check
+proves freshness only after its terminal cursor is saved; it cannot clear
+unread-file evidence or certify retained older multipart copies in answers.
+Known unread files use a closed Dropbox cause map whose sum must equal the
+measured missing-file count. This lets a terminal quiet check remain current
+without counting an unread file as accepted text or complete history.
+Exact removal preview and separate approval remain required.
+
+Dropbox defaults to automatic root discovery when `corpora.dropbox.path_root`
+is absent or `{".tag":"auto"}`. It reads `users/get_current_account.root_info`,
+then resolves a nonempty `root_path` against home and the account root. Different
+folder IDs at the same path require an explicit selection; an actual missing
+path is the only error that permits trying the other root. An empty `root_path`
+selects the account root. Equal root/home namespace IDs use home. The private
+configuration fingerprint binds the discovered namespace and folder before a
+saved cursor is selected, so adopting automatic discovery starts reconciliation
+once for a legacy unbound cursor. Existing explicit home selections stay home.
+
+The technician may still select `{".tag":"home"}`,
+`{".tag":"root","root":"123"}`, or
+`{".tag":"namespace_id","namespace_id":"456"}` using an exact, verified,
+member-accessible namespace ID. These are synthetic IDs. The selected header
+reaches metadata, listing, continuation and revision downloads. The optional
+longpoll helper sends only its scoped cursor to the unauthenticated notify host;
+it sends neither bearer credentials nor a path-root header. Daily refresh keeps
+using continuation rather than waiting in longpoll.
+
+OAuth requests only `account_info.read`, `files.metadata.read` and
+`files.content.read`. Dropbox registers `account_info.read` by default for
+user-linked apps. No team, admin, write or sharing scope is needed to read
+member-accessible team content in a Full Dropbox app. A token explicitly granted
+only a subset may require reconnecting; app registration and token consent are
+different. See the [official team-files guide](https://docs.dropboxapi.com/dropbox-api/docs/team-files),
+[OAuth scope guide](https://dropbox.tech/developers/customizing-scopes-in-oauth-flow),
+and [endpoint specification](https://github.com/dropbox/dropbox-api-spec).
+
+Dropbox HTTP failures use closed English causes and API tags. `BRAIN_DEBUG=1`
+also prints the sanitized request ID. Raw error text, paths and tokens are never
+rendered. A continuation `path/not_found` remains a missing-folder error; only
+`reset` is cursor expiry. After successful local cursor persistence, the runner
+posts a closed configuration/cursor digest receipt in the same source receipt.
+The Worker stores masked evidence in existing source fields. Inventory reports
+`cursor.custody: "owner_machine"`; it never stores or exposes a usable local
+cursor, and this receipt alone cannot establish complete history.
+
+The authenticated stored-family inventory and exact removal plan still keep
+metadata proportional to stored families. Extracted text is bounded, but total
+memory is not constant for arbitrarily large accounts. Account acceptance and
+rendered owner checks remain field gates.
 
 `corpora.gmail.since` optionally declares an inclusive `YYYY-MM-DD` corpus
 floor. Full sweeps append Gmail's `after:YYYY/MM/DD` search term. Incremental
@@ -1707,6 +1929,24 @@ this shared hook and return only accepted source receipts to the runner.
 
 ### Permanent daily imports on Windows and macOS
 
+Ordinary local settings writers use `operations/manifest-daily-transaction.mjs`
+when this user already has a daily task. They preserve prior settings in a
+private adjacent recovery record before atomic replacement, rebind only the
+existing approved scope, and verify both settings and native readback before
+clearing that record. A scheduled restart can finish an interrupted rebind;
+only its exact recorded prior invocation can inherit the new definition hash.
+Unrelated obsolete invocations still stop. Paused replacements remain paused
+through registration. Source filters, source additions and schedule changes
+require the existing source and daily approval route. A bank-provider change
+checks this boundary before establishing a provider transition.
+
+Callers must await the shared writer. With no installed task it preserves the
+synchronous atomic-file result, and it never creates a daily task implicitly.
+The settings writer and daily registration share a local lock; registration
+also rechecks the manifest used to build its plan. Update and attended schedule
+cutovers retain their own existing approval and rollback logic. Recovery records
+and backups are private instance files, never support payloads or package files.
+
 Private package replacement has an earlier local pause than ordinary update:
 `operations/private-update-package.mjs` holds the lifecycle lease, saves the
 original permanent daily, historical bridge and separate accounting task states
@@ -1830,6 +2070,25 @@ node brain.mjs daily status ./brain.manifest.json
 node brain.mjs daily off ./brain.manifest.json
 node brain.mjs schedule ./brain.manifest.json --status --all-configured --json
 ```
+
+To inspect only this computer's source plan and native task, without reading
+the Brain's source inventory, use:
+
+```bash
+node brain.mjs schedule ./brain.manifest.json --status --all-configured --local-only --json
+```
+
+Status includes `daily_coverage.scheduled_sources` and
+`daily_coverage.will_not_run` with one source key, reason code and explanation
+for each source outside the runnable daily task. Text status prints the same
+explanations. This is local planning evidence: it does not decrypt Google's
+Windows token, refresh provider sign-in, inspect deployed Google ownership or
+prove a successful future import. A stored token envelope can be present while
+its user-bound contents cannot be opened. `--local-only` is restricted to
+all-configured status, performs no manifest or scheduler writes, and marks
+source freshness unknown with reason `local_only`. Use ordinary status for
+saved source freshness after the local check. Review an existing hold before
+changing its selection; status never clears it.
 
 Windows installs one current-user Task Scheduler definition under the Financial
 Brain task folder. macOS installs one current-user LaunchAgent. Both names bind
@@ -2093,6 +2352,24 @@ defaults that field to false for old runs; their walk flag alone is insufficient
 An empty incremental check may earn it without claiming complete history.
 A later source error takes precedence over quiet-check and Zoom labels in both
 source and daily status, while the prior check time remains visible separately.
+For Gmail, Drive and Calendar, the operator's source diagnostics and help note
+retain the failed attempt and its recovery action. Authorization issues route to
+Google reconnect and other refresh failures route to the configured source retry.
+Read the next provider receipt to verify recovery. A saved search hit or a
+nonzero record count can coexist with a failed refresh. For staged cloud sources,
+the checkup also reads the fenced refresh outcome and sends missing consent to
+Access > Google. Answers mention the source gap once when it affects the question.
+The answer JSON and MCP result metadata carry a closed `fallback_reason` for
+document readings that fall back to limited evidence.
+Local `brain_think` and remote `ask` preserve the complete finalized document
+answer, including its coverage, missing or duplicate evidence, estimates and
+how to check. Attributed readings remain provisional; supplementary excerpts
+never replace their answer or approve a rejected draft. Search carries a
+finalized reading when its records have not been excluded by a local date
+filter. Fetch continues to return source pages, or the existing screened
+reading. Internal confidence and its ceiling are unchanged; owners see the
+evidence limits rather than confidence labels or percentages. Legacy service
+failures keep reviewed recovery facts and support codes, never raw errors.
 A successful run with
 omissions is `partial` and carries `docs_refused`; it does not extend
 `complete_history_through`. A measured failure is `failed`, retains the prior
@@ -2255,6 +2532,24 @@ a private durable retry queue. Newer valid rows continue; corrected queued rows
 are read from the source again and emitted once. Document refusals remain in a
 private source-ID ledger and stay visible on later receipts. Failed sends keep
 the last acknowledged page checkpoint.
+
+Repeated GUIDs are checked across capture pages and saved checkpoints before
+sessionization, so an identical repeated message cannot add the same amount
+twice. Before wire splitting and batching, repeated session source IDs are
+coalesced by message count, then body length, with a stable byte-derived tie
+break. This also repairs overlapping saved session windows. Different content
+or chat attribution retains a durable historical hold while newer capture
+continues; choosing the more complete copy does not certify conflicting history.
+Native Messages uses the dependency-free wire batcher directly, without loading
+the PDF and spreadsheet extraction registry.
+
+Scheduled capture proofs and error receipts retain closed, content-free failure
+reasons: `duplicate_source_id`, `capture_transport_failed`, `capture_http_4xx`
+or `capture_http_5xx` with the actual status, `capture_response_invalid`,
+`capture_receipt_invalid`, `capture_document_failed`, `stored_history_unverified`
+and `capture_checkpoint_unreadable`. Repair preserves these reasons. Raw Worker
+responses, source IDs and message text are excluded from scheduled failure
+proofs. Unrecognized failures remain `capture_unverified`.
 
 A private per-row digest ledger audits at most 128 consumed rows per pass,
 separately from the 5000-row forward budget. It includes content, dates, message
@@ -2755,6 +3050,44 @@ entered. Zero-byte placeholders and `corpora.upload.exclude` folder names or
 globs are counted skips. Existing watched folders keep their mirror semantics,
 including guarded deletion. `planLoad` produces one upload leg per feed, so
 daily scheduling remains manifest-derived.
+
+#### QuickBooks Desktop report folders
+
+The opt-in `corpora.upload.report_root` is a dedicated local parent. Configure
+each approved company as one direct child in `corpora.upload.folders`, with
+`feed: true` and source `qbd-report-<company_id>`. The entry's `report_company`
+records the stable `company_id`, the parent `client_id`, one category
+(`firm`, `client`, or `personal`), and the exact `printed_company` header.
+Several company IDs can share one parent client ID. Use a different company ID
+for each approved company file. The 64 report slots are in addition to the six
+ordinary feeds. Edit the reviewed manifest to enroll a report mapping.
+
+Use the existing `brain ingest <manifest> --path <company-folder> --dry-run`
+preview and the same command without `--dry-run` to load. `brain load
+<manifest> --only upload` also runs one leg per mapped company. Leave the
+parent free of loose files and the company folders flat. Keep QuickBooks
+working copies and backups outside this tree. The loader checks the first
+populated row for a literal printed company in CSV and in every populated
+XLSX sheet. Other report layouts need a verified extractor before enrollment.
+PDF can be kept separately as the review reference. Identical printed headers
+across company files need independent distinguishing evidence before they
+can be enrolled together.
+
+The first ingest verifies the source has no pre-existing document families and
+saves the binding before sending. Replays use that same source and original
+locator. If a report's identity disagrees or cannot be checked, the ingest
+reports a document failure and preserves prior records. Preserve the reviewed
+manifest and its source checkpoints. An absent checkpoint with existing
+records requires inventory review before reuse.
+
+The report-answer consumer must select the approved company's exact source and
+require matching `metadata.qbd_report_company_id` on stored report documents.
+This marker records folder admission. Amount reconciliation, authoritative
+report revisions, and exact row or page citations have their own checks.
+Retain historical mixed-source records under their current source. Inventory
+their memberships and duplicates privately before any separate migration.
+Only the approved and identity-checked report source enters the pilot answer.
+Person permissions are managed independently.
 
 ---
 
@@ -3660,6 +3993,13 @@ is submitted from that page directly to the owner's Worker. The Worker records
 the claim decision before POST, encrypts the returned Access URL immediately,
 and never returns it to the CLI or browser. Scheduled pulls use at most three
 90-day windows per connection per day, with a durable 24-request hard limit.
+The Worker owns bank refresh independently of the Google cloud-refresh flag.
+The PC daily task can wake that same Worker importer; it never imports bank
+data locally and needs no ownership switch. HTTP 429 retains the history
+checkpoint and reports the provider limit on Banks until the next daily retry.
+The native scheduled-path gate is
+`node --test worker/test/simplefin-cloud-runtime.test.mjs`; it requires the
+lockfile's Miniflare/workerd installation and uses only a fake outbound provider.
 Provider `errlist` messages, staged owner-assignment holds, and backfill progress
 remain visible on the owner page. SimpleFIN account type is not guessed: an
 untyped account enters the financial map as `other` with balance role `neither`.
@@ -4306,13 +4646,19 @@ accounts and dates explicit. Rewritten SQL still passes compilation, read-target
 input and work guards. Confidence follows the same evidence rules as other SQL.
 
 `POST /api/admin/brain/money-query` accepts `{ "sql": "SELECT * FROM coverage", "max_rows": 200 }`.
+Direct API SQL and the tax-payments preset default to 25 rows. Both MCP
+transports default to 20 SQL rows and cap each money query reply at 64,000
+bytes. An explicit `max_rows` can request up to 1,000 rows. Use an exact
+scoped aggregate for totals. To continue a SQL detail list, keep a unique
+outer `ORDER BY` and pass the returned `page.next_offset` with the same
+arguments. Follow `page.more` and restart the list if the data changes.
 It requires the admin key or a current owner passkey session with `X-Brain-App: 1`.
 Proxy keys, capability grants and document-scoped sessions cannot use this route.
 The installed local `owner-assistant` MCP profile and the owner's OAuth `/mcp`
 connector expose `brain_money_query`, `brain_money_overview` and `brain_money_guide`; the connector uses
 its existing owner-approved profile gate. Other local profiles, including an
 unprofiled connection, neither advertise nor execute any money tool. The
-installer verifies the owner's exact nine-tool inventory before accepting its
+installer verifies the complete owner-assistant tool inventory before accepting its
 runtime descriptor.
 `POST /api/admin/brain/money-overview` takes `{}` under the same authentication.
 Its response leads with the calendar and twelve monthly totals including the current month
@@ -4467,6 +4813,17 @@ budget stays explicit. Pair tagging groups endpoint flags once before joining
 by transaction id; ambiguity preserves every affected transaction.
 Frozen `amount` is recomputed as frozen integer cents divided by `100.0`, so
 whole-dollar averages and ratios retain REAL arithmetic after JSON round-tripping.
+Literal account and entity filters, including account `IN` lists, scope coverage,
+classification evidence and confidence to the asked accounts, including empty
+accounts. Counterpart postings remain available for classification before that
+evidence scope is applied. Unique opposite postings with trusted transfer types
+and exact owned entity names establish inter-entity movements. An exact linked
+card identity, closed payment channel and unique card acknowledgement establish
+a card repayment; purchases remain spending. Outside counterparties stay counted.
+`evidence.excluded_movements` reports separate transfer, loan and card-payment
+legs with reasons and directional subtotals. Its supporting rows are bounded and
+explicitly marked partial when needed; the two legs are never additive income
+or spending. These clean-view rules do not change the legacy owner ledger reader.
 Execution retains the existing frozen classification snapshot. Caller CTEs live
 inside a nested query and cannot redefine trusted clean-view dependencies.
 
@@ -4608,7 +4965,7 @@ with unknown dollars distinguished from an observed zero.
 Money questions call `brain_money_overview` first, read `brain_money_guide`, then go straight to
 `brain_money_query`; `brain_think`/`ask` and search/fetch are for documents and
 context, one call at a time. Local money tools require `owner-assistant`, and
-update verifies the exact nine-tool set before refreshing managed owner rules.
+update verifies the complete owner-assistant tool set before refreshing managed owner rules.
 Both money tools return a deterministic `confidence` object with `level`,
 `percent`, `reasons` and `missing`, plus internal `confidence_text` for scoring
 and receipts. These fields and all evidence gates remain unchanged. The assistant
@@ -4703,7 +5060,7 @@ explained estimates and a concrete check step. The hand-off does not grant acces
 or execute SQL. Local money tools require `owner-assistant`. Default and limited
 local profiles receive an explicit owner-approved reconnect step and continue
 with permitted document evidence until then; their metadata and hand-off do not
-instruct unavailable money-tool calls. Update verifies the exact nine-tool set
+instruct unavailable money-tool calls. Update verifies the exact owner-assistant tool set
 before refreshing managed owner rules.
 
 Verified updates refresh both managed assistant guides on every supported
@@ -5374,7 +5731,119 @@ sealing. Update and rollback fence cloud writes while that setting is enabled.
 Keep the setting enabled through any supervised rollback of a cloud-enabled
 deployment. The readers return proposals and leave local Gmail and Drive refresh
 in place. Runner enrollment, approved Drive folders, and cursor reconciliation
-belong to the staged rollout.
+belong to the staged rollout. The one-page installer and owner procedure is
+[Cloud Google connection](google-cloud-connect.md).
+
+The default-off refresh kernel adds migration 0085. The existing scheduled handler
+calls it only with `CLOUD_GOOGLE_ENABLED=1`; ordinary installs make no extra refresh
+queries. The production registry now includes the bounded Gmail native-text adapter
+and its matching laptop bridge, and a scoped Drive factory using the existing cloud
+reader. The offline fake adapter proves the scheduled entry, D1 ownership, atomic
+record/debt/checkpoint writes, restart, and laptop return, without a Google import.
+Synthetic Google fixtures prove the scheduled Drive entry, canonical document/chunk
+writes, atomic index debt and cursor progress, restart, and the real laptop daily
+bridge. This is offline proof only.
+
+Enrollment is explicit through the owner-session `POST /api/oauth/google/enroll`
+route. It consumes only `operations.cloud_google_sources`, configured by
+`brain connect google --cloud <manifest>`, and requires an exact installation/account/resource/source/scope/authorization binding,
+a typed durable cursor and an approved bridge version. Integration must prove all
+older writers are quiescent before enrollment. Database triggers then block generic
+unfenced document, chunk and source-receipt mutations for an enrolled source. A
+managed source never falls through to the older daily loader: cloud ownership
+causes a visible defer; laptop ownership requires the matching fenced cursor bridge.
+Unenrolled sources retain their existing daily path.
+
+The private laptop protocol claims the D1 lease, submits bounded JSON proposals
+and releases the lease through the owner-key-only Worker API. It accepts no SQL.
+The reviewed Worker adapter's pure `fromLaptop` builder prepares the same canonical
+unit used by cloud refresh. `operations/laptop-refresh-bridge.mjs` bounds the local
+reader and uses that protocol; it requires no laptop D1 binding or control-plane
+credential. Its fake-source test runs through the actual daily runner, Worker
+router, lease claim and guarded commit. Response loss reopens from the authoritative
+cursor. The server limits each body to 1 MiB, times out body reads after 15 seconds,
+and rejects laptop admission without touching D1 during an upgrade pause. The Drive reader and builder are registered; enrollment and activation remain explicit.
+
+The single ownership-return command is:
+
+```bash
+brain cloud-refresh return <manifest> --source <source>
+```
+
+It invalidates the cloud generation, clears its lease, preserves the cursor and
+replay markers, and verifies a separate private deployed read-back. It also works
+when the Worker cloud switch is off. Its success means ownership was verified;
+actual native task identity, enabled state and a subsequent compatible laptop run
+remain required acceptance checks. It does not edit the manifest, restore a native
+job or claim healthy provider refresh. Repeating it after response loss reconciles
+the saved laptop mode. An unavailable read-back fails visibly. Turning the manifest
+switch off alone does not return ownership.
+
+Runner ceilings are combined across at most two sources: 20 item revisions (ten
+per source), two pages per source, 100 HTTP attempts (50 per source), 16 MiB received,
+8 MiB per item/1 MiB metadata response, 200 chunks (20 per item), 1,000,000 text bytes
+per item, and 200 D1 statement attempts with ten reserved for finalization. Admission
+stops at 105 seconds; provider work times out by 110 seconds, with individual HTTP
+attempts capped at 15 seconds and an overall 120-second budget. Limits may only be
+lowered. One cloud invocation reservation and 150-second source leases use database
+time. The adapter receives bounded transport, remaining counters and abort signals;
+paid model/OCR/embedding expansion is absent. Existing index maintenance is separate.
+Streaming limits cancel at the first excessive chunk; no oversized body is admitted.
+A completed cloud window waits fifteen database-clock minutes before another poll;
+partial continuations use the existing timer, and laptop return ignores that cloud
+poll delay. There is no automatic in-run retry. A durable cursor position permits at most three
+executions, with two- then five-second minimum backoff after failure; held attempts
+survive ownership return. Completed units keep their text, index debt, replay marker
+and checkpoint in the same globally fenced D1 transaction. Replays bind to actual
+prepared payload bytes, and conflicting equal revisions remain held.
+
+Gmail now uses the released cloud MIME reader through a bounded page proposal
+codec and the canonical D1 storage preparation path. An explicit reviewed caller
+creates its binding with `gmailRefreshBinding` (installation, exact source name,
+consent generation, mailbox digest and optional date floor), wraps an already
+verified history ID with `gmailRefreshCursor`, and enrolls it with the matching
+`gmail-refresh-v1` / `gmail-native-v1` codecs. These are internal helpers, not a
+new owner enrollment command; no source is enrolled by consent or migration.
+The existing history ID is not replaced by the mailbox's current profile ID.
+The adapter verifies the mailbox before enumerating, binds every cached-token or
+refresh lookup to the same consent generation, and fences authorization again in
+the item transaction. Local and Worker readers share the same corpus policy.
+
+A saved page contains only identities and bounded progress. Every covered message
+commits canonical sanitized text, metadata, chunks, index debt, exact revision
+proof, run counters and its next checkpoint together. Incomplete work leaves
+`GMAIL_REFRESH_PENDING` visible and retains the prior mailbox history ID. A completed
+window writes measured incremental/quiet-check receipts without claiming a full
+sweep or clearing earlier omission evidence. Missing history and account or transport failures retain the page. Individual
+unreadable bodies, attachments, oversized content and provider removals instead
+write typed obligations to `refresh_history_items` with the covered cursor, so
+healthy later mail continues. Quiet checks preserve the exact pending-item count;
+only a verified reading of that item clears its cloud obligation. Useful partial
+bodies carry incomplete-text provenance, and richer stored revisions are retained.
+The owner sees a calm catching-up count through Sources/health and the owner
+status API, never a broken mailbox for one unread message. Provider checking and
+content completeness remain separate receipt fields. Current-state uncertainty
+follows retained evidence through search, answer reading and MCP fetch; internal
+assessment can only fall. No automatic removal or complete-mailbox claim is
+introduced.
+
+The default daily runner supplies the matching local Gmail bridge after the return
+command. Local Google credentials are opened only after claiming the authoritative
+laptop lease; a profile check binds that connection to the same mailbox. All provider
+requests use the shared bounded transport. Returned laptop commits use the existing
+full owner key, verified local mailbox connection and installation/source/lease/
+removal fences. They continue after cloud disconnect or removal of cloud OAuth
+settings. The Worker accepts JSON proposals and builds its own statements. Keep `operations.cloud_google_enabled` true for this
+ownership-aware laptop path even if the deployed Worker switch is off. An ordinary
+unenrolled/default-off source still uses the released laptop loader.
+
+Other provider integrations must add bounded enumeration/baseline semantics,
+current authorization and scope guards, source freshness receipts and an exact
+laptop cursor bridge. They must never pass an incomplete
+page as a covered cursor or call an unmetered transport. Native job, account/scope,
+revocation, model/index cost and complete owner-answer proof belong to the later
+joined acceptance gates. Portable recovery rebuilds refresh enrollment empty and
+requires reconciliation; it cannot resurrect a live lease or saved authority.
 
 A measured Messages receipt also reports `sessions_open`. Pending local text
 keeps the check timestamp current but retains `IMESSAGE_OPEN_CONVERSATIONS`
@@ -5388,3 +5857,258 @@ A measured incomplete Messages walk also keeps answer coverage provisional.
 Accepted documents prove that page was delivered; an older complete sweep
 cannot establish that an unread tail contains no correction. The next completed
 walk clears this pending-walk gap without resetting the checkpoint.
+
+
+### Remote MCP dual-era pilot (offline candidate)
+
+The `/mcp` URL and six reader tool names stay stable. `MCP_DUAL_ERA_PILOT=1`
+explicitly enables the tested 2026-07-28 per-request protocol and private retry
+receipts. The flag defaults off. Apply the new receipt migration before enabling
+it; it is numbered 0079_mcp_call_receipts.sql in this port.
+This candidate is not deployment or assistant acceptance evidence.
+
+The current era uses `server/discover`, required version/capability metadata in
+`params._meta`, matching `MCP-Protocol-Version` and `Mcp-Method` headers, and a
+matching `Mcp-Name` for tool calls. Every successful current result has
+`resultType: complete` and server identity metadata. Legacy 2025-03-26,
+2025-06-18 and 2025-11-25 clients use initialize/list/call. Headerless older
+requests retain the 2025-03-26 compatibility path. This POST-only server does
+not advertise the 2024-11-05 HTTP+SSE transport. GET/DELETE return 405 for
+an authenticated connector; no session or standalone stream is created.
+
+Bodies are limited to 65,536 UTF-8 bytes, including chunked requests. An absent
+Origin is valid for native/cloud clients. A present Origin must be the exact
+HTTPS endpoint origin or an exact entry in the deployment-controlled JSON array
+`MCP_ALLOWED_ORIGINS`. Invalid, opaque, or path-bearing origins are rejected.
+Legacy initialized/cancelled notifications return empty 202 responses; the
+current era accepts no legacy client notifications or initialization handshake.
+
+All six readers advertise output schemas and read annotations. Search/fetch
+and money results preserve their serialized text and equivalent structured
+facts. Ask and guide keep their established prose, mirrored as `answer` and
+`guide` fields. Tool errors retain `isError` and are outside success schemas.
+Search preserves safe source URLs and exact fetch ids. Fetch exposes `revision`;
+current-era continuation requires it, and a changed revision requires restarting
+at zero. Older offset-only readers retain their existing excerpt behavior.
+Finishing one page never certifies earlier pages or original-source extraction.
+
+In the pilot, `Idempotency-Key` identifies an exact logical tool operation
+across RPC ids. Without it, an exact same-id call is a retry; a new id requests
+fresh work. Keys bind to authenticated token, client, profile, protocol, tool
+and canonical arguments. Completed results are private snapshots retained for
+five minutes after completion, with bounded opportunistic deletion. Every
+replay rechecks authentication. Refresh-token continuity belongs to the grant
+integration, not client-supplied identity metadata.
+
+A pending receipt never restarts model work. Pending/unavailable receipt state
+uses the existing screened bounded-keyword route for ask/search; other readers
+remain available. A completion-storage failure preserves the successful answer.
+The `_meta.receipt_status` field exposes incomplete retry bookkeeping. Pending
+records are retained for owner-reviewed recovery, without automatic deletion.
+These operational receipts are not the tamper-evident security audit ledger.
+Hidden confidence and the five-part money contract remain in effect.
+
+References: [HTTP binding](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http),
+[versioning](https://modelcontextprotocol.io/specification/2026-07-28/basic/versioning),
+[discovery](https://modelcontextprotocol.io/specification/2026-07-28/server/discover),
+[tools](https://modelcontextprotocol.io/specification/2026-07-28/server/tools).
+All specify revision 2026-07-28 and were read 2026-11-29.
+
+### Scoped Drive refresh integration (default off)
+
+`worker/src/lib/drive-refresh.js` binds an enrolled Drive source to its exact
+`source`, OAuth client/callback and byte-exact registered `sources.scope` snapshot.
+Its codec and bridge version are both `drive-refresh-v1`. The trusted enrollment
+caller must first reconcile legacy laptop progress and quiesce older writers; no
+public enrollment route or automatic conversion of a legacy local checkpoint is
+provided. `driveRefreshBinding` and `initialDriveCursor` construct the reviewed
+binding and a new baseline checkpoint. Consent alone never enrolls a source.
+
+The scope snapshot is JSON with explicit `root_folder_ids` and optional
+`exclude_file_ids`. A complete historical family index is required before source admission. Existing
+split or multi-document families hold for reviewed reconciliation, preventing a
+second base record from duplicating their evidence.
+Root-wide imports, external exclusion files and nonempty path,
+name or private-prefix policies require a separately reviewed bridge and remain
+held. Identifiers are compared exactly. The baseline captures the change token
+BEFORE walking only direct children of selected roots. A one-entry page and
+bounded folder queue persist in the cursor; roots are verified before and after
+listing. Excluded folder ancestry is rejected before a content download. The
+change feed then reconciles the captured window. Folder-move events, unreadable
+files, incomplete extraction and oversized revisions retain the checkpoint.
+A partial extraction carrying `preserveExisting` cannot replace durable text.
+
+The ordinary ingest builders prepare the canonical metadata, provenance, chunks,
+vector outbox and final content marker without performing staging writes. These
+commit with source-generation, consent-snapshot, scope and token-expiry guards,
+the replay marker, source/sync receipts and the typed cursor in one transaction.
+Receipt counters persist across bounded runs; partial windows remain pending and
+only a fully covered terminal window advances the normal source-inventory check.
+Cloud token renewal uses the existing sealed-token exchange through the runner's
+bounded transport while it owns the source lease. No model, OCR or inline
+embedding work is added. Existing derived-index maintenance is independent.
+
+After the return command, `operations/drive-refresh-bridge.mjs` reads with the
+same Drive producer on the laptop and submits bounded owner-key JSON proposals.
+The Worker reconstructs provider progress and canonical writes, accepts no SQL,
+and measures the receipt counters itself. The laptop verifies every provider
+progress field, validates the returned codec and adopts the authoritative
+receipt metadata. Revocation and scope are rechecked in the same transaction.
+The local existing token store opens only after the laptop claim; any renewal
+is bounded. Keep the manifest cloud setting enabled for ownership consultation
+after return, even if Worker cloud dispatch is off. Native task identity, account
+continuity, real provider deltas and the joined answer/money gates remain MAIN's
+acceptance work. Ordinary unenrolled/default-off laptop loading is unchanged.
+
+## Managed cloud history loading
+
+`operations/history-load-run.mjs` is a separate internal entry point. Installer
+Finish remains unchanged. Its `start` action needs the manifest, an explicit
+`--mailbox <reviewed-mailbox> --writers-quiescent` attestation, an enabled Gmail
+corpus, cloud ownership integration, and an existing separately authorized cloud
+grant. This first slice admits a fresh source or an empty matching pending registry
+entry. Existing sample or legacy records need reviewed reconciliation before adoption. It never copies a
+Desktop token into cloud custody and never starts OAuth or collects a password.
+
+After start, `register <manifest>` verifies and starts the temporary Windows
+interactive-user task. It repeats every five minutes, runs after owner logon,
+and requests a one-minute delayed wake event. Registration, first start,
+inspection and retirement use exact native readback and the existing mutation
+lock. AC-only task settings pause loading on battery. Hardware wake/session
+behavior still needs native Windows acceptance. Processing while asleep or
+signed out is not promised.
+
+Each invocation claims the managed D1 laptop lease before local token lookup.
+The existing local raw Gmail reader performs MIME/attachment extraction within
+bounded request, byte, page, elapsed-time and conservative API-unit budgets.
+The cursor captures H0 before listing; each page's pending IDs, accepted canonical
+text/chunks/outbox, part proof and progress ledger settle atomically. No local
+checkpoint file or rename is authoritative. `progress <manifest>` reports counts
+from D1, without trusting Gmail's result-size estimate. A timed or quota-stopped
+slice resumes at its saved frontier. Failed provider work retains retry-at across
+process death; the saturated attempt counter no longer creates a permanent hold.
+
+An expired catchup anchor starts a new inventory epoch and retains accepted
+records. Previously accepted IDs absent from reconciliation remain outstanding.
+Prior exclusions with no active canonical document carry into the new epoch;
+the fresh inventory still reads anything newly eligible. An exclusion receipt
+cannot release retained canonical data from reconciliation.
+Unextractable, oversized (more than 20 canonical chunks), partial, removed or
+structurally conflicting messages stay visible as content obligations while
+later healthy IDs continue. A covered inventory with content or index debt keeps polling later healthy changes on subsequent slices; those older duties remain visible. `retry <manifest>` requeues a bounded batch of content
+obligations under the same lease. This slice does not certify those omissions or
+apply removals; large-message splitting and legacy-family adoption remain work.
+
+After baseline and catchup, the scheduled runner attempts atomic promotion.
+The Worker checks the exact saved cursor, binding, installation, mailbox/date
+scope, consent generation, the separately authorized cloud mailbox, completed
+receipts, absence of pending/blocked or
+unreconciled IDs, current canonical part hashes/geometry, an empty outbox and
+verified vector projection. A guarded transaction increments the generation,
+switches to the existing cloud Gmail codec without resetting replay order, and
+stores an idempotent promotion receipt plus the normal source sweep receipt.
+Before handoff, the cloud reader checks history again from the covered checkpoint.
+Changes or a continuation reopen saved PC catchup; a 404 starts a new inventory
+epoch. Provider failures save Retry-After in D1. Only a complete empty history
+response can extend the checkpoint; the profile marker alone never does.
+Lost responses resolve by readback. The
+temporary task retires only after cloud ownership and that receipt agree.
+Unrelated index debt can conservatively delay promotion. Partial history keeps
+the source incomplete; answer scoring and its five-part owner contract remain
+unchanged, with missing evidence named and confidence kept internal.
+
+Drive's phase 2 candidate is described below. Phase 3 needs the actual integrated Setup runtime
+and source mapping before wiring Finish, progress UI and native/live acceptance.
+
+
+### Managed PC Drive history load (schema 101, offline candidate)
+
+The internal history entry accepts `start <manifest> --source drive
+--drive-account <reviewed-permission-id> --writers-quiescent`. The reviewed
+manifest supplies folder roots, optional direct My Drive root files, file-ID,
+path and name exclusions, and private path prefixes. The account identifier is
+hashed in the managed binding. It is never printed. Root aliases resolve to the
+actual account root; cloud promotion independently resolves that identity again.
+An external exclusion-file configuration remains held until its exact policy is
+materialized into the reviewed scope. No configuration is silently widened.
+
+The default reader in `operations/drive-history-load-run.mjs` invokes the existing
+PC Drive extractor for native exports, PDF and Office files after claiming the
+managed source lease. Provider reads share byte, request, page and elapsed-time
+ceilings. A slice saves its changes start token before any folder enumeration.
+The same Windows history task runs both enabled managed sources within one
+two-minute invocation budget and retires only after both cloud receipts agree.
+Native sleep, wake, sign-in, battery and restart behavior still needs Windows
+acceptance. Setup Finish remains phase 3.
+
+Schema 86's generic ledgers retain pending IDs, accepted hashes/chunk geometry,
+folder work, completed folders, visited pages and per-file outcomes. The typed
+`drive-history-v1` cursor holds only the current folder/page, remaining IDs and
+covered changes token. It does not hold text or credentials. This avoids a fixed
+in-memory frontier limit. A rejected list token relists that folder while keeping
+accepted canonical records and unchanged index debt. A denied file or unavailable
+folder is an explicit obligation; other reviewed folders and healthy files can
+continue. `retry <manifest> --source drive` requeues content obligations and
+rewalks folder obligations under the same managed protocol. Covered laptop jobs keep reading later changes while older content or index obligations remain; no debt is cleared merely to continue healthy work.
+
+A folder move or removal starts a new reviewed-scope reconciliation epoch,
+including descendants that have no change event. Path-dependent metadata and
+exclusions are recomputed. Missing retained records remain removal/reconciliation
+obligations; this path does not apply removals automatically. To adopt existing
+records, the internal start action additionally requires `--reconcile-existing`
+and a matching stored scope, with equivalent omitted defaults normalized on both sides. Legacy structural families, including a base with family metadata or unmarked physical split parts, partial or
+oversized extraction, unsupported formats and owner removals cannot certify
+complete history. The source and normal inventory receipts retain these gaps.
+
+Promotion checks the separately authorized cloud account, scope, installation,
+consent generation, exact idle cursor, baseline/catchup receipts, canonical hashes
+and complete active chunks, empty outbox and verified semantic projection.
+A final changes read reopens PC catchup if work arrived meanwhile. One fenced
+transaction switches ownership, increments generation and saves an idempotent
+receipt. The cloud Drive registry continues the same codec and reviewed scope
+with the PC off. Retry-After survives in D1, including cloud runner failures.
+Cloud extraction still has the existing format/coverage limits; a PC baseline
+cannot certify a future unsupported cloud edit. Those edits remain visible
+obligations while healthy work continues. Default-off and unenrolled sources
+retain their existing paths. No owner-answer or confidence calculation changes
+are included; native/live and joined answer acceptance remain release gates.
+
+
+### Cloud Google item obligations
+
+Both Drive cursor codecs preserve per-file extraction, permission and removal
+obligations while healthy later files continue. The history codec retains the
+complete reviewed scope, including path/name/private exclusions and shallow root
+selection. The older restricted codec does not widen its accepted scope. A denied
+selected root still holds that older baseline until its scope can be verified.
+Folder moves and removals trigger a reviewed-scope rewalk; unseen descendants
+remain historical with current-state uncertainty rather than being deleted.
+
+The existing schema-87 item ledger and covered cursor share the source-generation
+and deployment fence. A failed obligation write rolls back progress. A later quiet
+check preserves the count, and a verified file revision can clear only that file's
+cloud debt. Useful partial PDF text cannot establish complete page coverage or
+replace a richer retained revision. Unsupported binaries and unavailable extraction
+runtimes remain named content gaps. Account, scope, authorization, quota and transport
+failures keep their existing admission/retry boundaries.
+
+Sources and the owner status API expose a calm catching-up explanation and item
+count. The existing processing state keeps an individual unread item out of the
+broken-source presentation. Provider checking remains separate from complete
+content coverage, so a terminal poll with debt has an incomplete content receipt.
+Current-state and extraction notices follow authorized retained records through
+search, answer reading and MCP fetch. Missing metadata stays unknown and cannot
+turn a supported reading into an answer failure. Migration 0101 supplies the history and content obligation ledger. The refresh preserves the existing permissions and owner removal flow.
+
+## Microsoft cloud Outlook (offline candidate)
+
+`brain connect microsoft --cloud <manifest> --dry-run` plans an owner-owned
+single-tenant Entra app without credentials or network. Omit `--dry-run` for owner
+device-code setup, Worker secret custody and the admin-consent link. Access >
+Microsoft then uses the owner's passkey session and PKCE to connect and enroll
+source `outlook` (kind `microsoft`). Inbox, Sent Items and Archive use bounded daily
+delta refresh with canonical D1/outbox commits and sealed rotating refresh tokens.
+Attachments are metadata only and remain an explicit incomplete source status.
+Connected does not certify mailbox/history completeness; OneDrive, SharePoint,
+calendar and older-source reconciliation are outside this slice. Revocation and
+claims challenges require Reconnect Microsoft. See [Microsoft cloud connection](microsoft-cloud-connect.md). Defaults remain off; live acceptance is pending.

@@ -348,7 +348,7 @@ async function fixture(t, reverse = false) {
   t.after(() => f.close());
   seedOwnedEntity(f, "owner", "Owner");
   f.raw(`INSERT INTO bank_feed_items (item_ref,access_ciphertext,access_iv,environment,connected_at,last_synced_at)
-    VALUES ('synthetic-feed',?,?,'sandbox','2026-10-01T00:00:00Z',?)`, randomBytes(32).toString("base64"), randomBytes(12).toString("base64"), NOW);
+    VALUES ('synthetic-feed',?,?,'production','2026-10-01T00:00:00Z',?)`, randomBytes(32).toString("base64"), randomBytes(12).toString("base64"), NOW);
   f.raw(`INSERT INTO bank_feed_backfill (item_ref,requested_days,state,queued_at,finished_at,provider_history_state)
     VALUES ('synthetic-feed',730,'complete','2026-10-01T00:00:00Z',?,'HISTORICAL_UPDATE_COMPLETE')`, NOW);
   const emptySlug = reverse ? "zz-empty" : "empty";

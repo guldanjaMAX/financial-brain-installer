@@ -1,0 +1,23 @@
+import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { canonicalSourceIngestStatePath } from './source-ingest-lock.mjs';
+const digest = value => 'sha256:' + createHash('sha256').update(JSON.stringify(value)).digest('hex');
+
+/** Project committed resume positions, never file mtimes, run IDs or raw errors.
+ * The projection is hashed in memory; no provider IDs enter the progress ledger. */
+export function readSourceCheckpoint(plan, source) {
+  const rows = [];
+  for (const name of source.source_names?.length ? source.source_names : [source.key]) {
+    let state;
+    try { state = JSON.parse(readFileSync(canonicalSourceIngestStatePath({manifestPath:plan.manifest_path,sourceName:name}), 'utf8')); }
+    catch { return { checkpoint_revision:null, phase:'unknown', queued_work:null }; }
+    const w = state.gmail_batch_window, page = state.drive_change_page;
+    rows.push({ position: [state.history_id ?? null,state.sync_token ?? null,state.done ?? null,state.gmail_part_progress ?? null,
+      w ? [w.from_history_id,w.to_history_id,w.remaining_ids,w.continuation,w.recovery?.page_token,w.recovery?.pages_completed] : null,
+      page ? [page.token,page.offset,page.nextPageToken] : null,state.drive_change_feed_position ?? null],
+      phase: w?.mode === 'bootstrap' || !state.history_id && !state.sync_token ? 'history' : 'live',
+      queued_work: w?.remaining_ids?.length ?? (page?.changes ? Math.max(0,page.changes.length-page.offset) : null) });
+  }
+  return { checkpoint_revision:digest(rows.map(r=>r.position)), phase:rows.some(r=>r.phase==='history')?'history':'live',
+    queued_work:rows.every(r=>r.queued_work!==null)?rows.reduce((n,r)=>n+r.queued_work,0):null };
+}

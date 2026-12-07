@@ -455,8 +455,11 @@ test("approved reconnect defers proof until a later ordinary CLI run", async (t)
     assert.equal(init.result.serverInfo.name, "fixture");
     const list = await reopened.request("tools/list", {});
     const names = list.result.tools.map(tool => tool.name);
-    assert.equal(names.length, 9);
-    assert.ok(names.includes("brain_money_query") && names.includes("brain_fetch"));
+    assert.deepEqual(names, [
+      "brain_money_query", "brain_money_overview", "brain_money_guide",
+      "brain_save_report", "brain_list_reports", "brain_run_report", "brain_update_report", "brain_delete_report",
+      "brain_think", "brain_search", "brain_fetch", "brain_remember", "brain_health", "brain_financial_map",
+    ]);
     const money = await reopened.request("tools/call", {
       name: "brain_money_query", arguments: { sql: "SELECT amount_cents FROM fin_transactions LIMIT 1" },
     });

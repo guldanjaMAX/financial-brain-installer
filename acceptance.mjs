@@ -1,3 +1,4 @@
+import { checkDecision } from './operations/check-policy.mjs';
 /**
  * acceptance — prove a live brain install actually works.
  *
@@ -37,13 +38,21 @@ import { fetchBrainWithAdminKey } from "./components/brain-http.mjs";
 import { answerSetupOf, resolvedAnswerModels } from "./operations/answer-setup.mjs";
 import { safeAnswerErrorText } from "./worker/src/lib/answer-render.js";
 import { ownerConfidenceLine } from "./worker/src/lib/confidence.js";
-import { documentAnswerHasRefusal, documentDateLabel, documentRecordTitle, documentResultTitle, markerSafe } from "./worker/src/lib/document-answer.js";
+import { DOCUMENT_AMOUNT_NO_MATCH, DOCUMENT_READING_NO_MATCH, documentAnswerHasRefusal, documentConnectorCoverageLine, documentDateLabel, documentRecordTitle, documentResultTitle, isConnectorGap, markerSafe } from "./worker/src/lib/document-answer.js";
+import { DOCUMENT_SET_ASIDE_EMPTY } from "./worker/src/lib/think-candidate-policy.js";
 import { updateRetrievalWarnings } from "./operations/update-acceptance-policy.mjs";
+import { projectionQueryCatchupEligible } from "./worker/src/lib/store-d1.js";
+import { identityClarificationAnswer } from './worker/src/lib/answer-identity.js';
+import { projectQueryTiming } from './worker/src/lib/query-timing.js';
+import { PUBLIC_INSTALL_SMOKE_TITLE } from "./worker/src/lib/install-smoke.js";
 
 const PASS = "pass";
 const FAIL = "fail";
 const WARN = "warn";
 const SKIP = "skip";
+const transientProbeHttp = status => [408, 425, 429, 500, 502, 503, 504].includes(status);
+const transientProbeError = error => ['TimeoutError', 'AbortError'].includes(error?.name) ||
+  error?.retryable === true && ['timeout', 'connection', 'unresolved'].includes(error?.transport);
 
 const CREDENTIAL_GATE_ERROR = "refused: content carries live credential(s)";
 const CREDENTIAL_GATE_DETAIL =
@@ -78,7 +87,7 @@ function normalizedEvidenceNumbers(value, resultCount) {
 // while the response still declares a document boundary reading.
 function documentBoundaryTextDiagnostic(payload) {
   if (payload?.answer_contract?.kind !== "document" ||
-      ![2, 3, 4].includes(payload.answer_contract.rung)) return null;
+      ![2, 3, 4].includes(payload.answer_contract.rung) && payload.answer_contract.reading_in_coverage !== true) return null;
   const texts = [];
   const collect = value => {
     if (typeof value === "string") texts.push(value);
@@ -111,11 +120,11 @@ function documentBoundaryTextDiagnostic(payload) {
 // attributed/bounded grammar and complete footer, with counts and displayed
 // confidence bound to the structured fields. In particular, rung 4 has no
 // evidence from which to assert a figure or accept arbitrary leading prose.
-function documentBoundaryDiagnostic(payload, cited = []) {
+function documentBoundaryDiagnostic(payload, cited = [], movedReading = false) {
   const { answer, answer_contract: contract, confidence: c } = payload;
   const { rung, read_count: read, retrieved_count: retrieved } = contract;
   if (!Number.isSafeInteger(read) || !Number.isSafeInteger(retrieved) ||
-      read !== cited.length || retrieved < read || c.percent > ({ 2: 89, 3: 69, 4: 30 })[rung]) {
+      read !== cited.length || retrieved < read || c.percent > ({ 1: 89, 2: 89, 3: 69, 4: 30 })[rung]) {
     return "the Worker's document boundary counts or confidence contradicted its reading";
   }
   // The Worker's own label over the same date fields its citation candidate
@@ -126,9 +135,33 @@ function documentBoundaryDiagnostic(payload, cited = []) {
     date_reliable: row.date_reliable === true, date_source: row.date_source || null, question_time: row.question_time });
   const docs = cited.map(n => payload.results[n - 1]);
   const coverage = `Read ${read} of ${retrieved} retrieved records from ${[...new Set(docs.map(d => d.source || "?"))].join(", ") || "sources unverified"}, dated ${[...new Set(docs.map(dateLabel))].join(", ") || "dates unverified"}.`;
-  const footer = `\n\nCoverage: ${coverage}\nMissing or counted twice: ${c.missing.join(" ")} Any monetary impact or duplicate amount is unknown unless stated in the quoted records.\nEstimates: ${rung === 1 ? "The cited statements are record evidence; present status and completeness remain unverified." : "Likely record relevance; attributed statements are not confirmation of your identity, present status or bank payment."}\nHow to check: ${read ? "Open the cited originals and reconcile their dates, subjects and figures" : "Complete the source search and read the matching originals"}.`;
+  const estimates = rung === 1 ? 'The cited statements are record evidence; present status and completeness remain unverified.'
+    : 'Likely record relevance; attributed statements are not confirmation of your identity, present status or bank payment.';
+  const deductions = Array.isArray(c.deductions) ? c.deductions : [];
+  const connectorGaps = payload.gaps.filter(gap => isConnectorGap(gap) && deductions.some(deduction =>
+    deduction?.connector === true && typeof gap.detail === "string" && deduction.reason === gap.detail &&
+    c.basis.includes(deduction.reason) && c.missing.includes(deduction.missing) &&
+    (!gap.missing || gap.missing === deduction.missing)));
+  const privateMissing = new Set(deductions.filter(deduction => deduction?.connector === true &&
+    connectorGaps.some(gap => gap.detail === deduction.reason)).map(deduction => deduction.missing));
+  const substantiveMissing = new Set(deductions.filter(deduction => deduction && deduction.connector !== true)
+    .map(deduction => deduction.missing));
+  const ownerMissing = c.missing.filter(detail => !privateMissing.has(detail) || substantiveMissing.has(detail));
+  const footerFor = missing => `\n\nCoverage: ${coverage}\nMissing or counted twice: ${missing.join(" ")} Any monetary impact or duplicate amount is unknown unless stated in the quoted records.\nEstimates: ${estimates}\nHow to check: ${read ? "Open the cited originals and reconcile their dates, subjects and figures" : "Complete the source search and read the matching originals"}.`;
+  const ownerFooter = footerFor(ownerMissing);
+  const footer = answer.endsWith(ownerFooter) ? ownerFooter : footerFor(c.missing);
   if (!answer.endsWith(footer)) return "the Worker returned an incompatible document boundary footer";
   let prose = answer.slice(0, -footer.length);
+  if (payload.source_coverage_note !== undefined) {
+    const sources = Array.isArray(payload.retrieval_coverage?.sources) ? payload.retrieval_coverage.sources : [];
+    const possibleLines = [documentConnectorCoverageLine(), ...sources.filter(source =>
+      connectorGaps.some(gap => gap.source === source?.name)).map(source => documentConnectorCoverageLine(source.kind))];
+    const note = `\n\n${payload.source_coverage_note}`;
+    if (!connectorGaps.length || !possibleLines.includes(payload.source_coverage_note) || !prose.endsWith(note)) {
+      return "the Worker returned an incompatible source coverage note";
+    }
+    prose = prose.slice(0, -note.length);
+  }
   if (rung === 4) {
     if (payload.results.length || payload.citations.length || read !== 0) {
       return "the Worker's bounded no-match reading contradicted its evidence";
@@ -139,10 +172,16 @@ function documentBoundaryDiagnostic(payload, cited = []) {
     if (moneyFigure.test(answer) || moneyFigure.test(payload.confidence_text)) {
       return "the Worker's bounded reading contained a money figure without evidence";
     }
-    const screened = Number(prose.match(/^(\d+) retrieved record\(s\) reached the sensitive-record screen\./)?.[1] || 0);
+    const legacyCount = Number(prose.match(/^(\d+) retrieved record\(s\) reached the sensitive-record screen\./)?.[1] || 0);
+    const screened = payload.documents_set_aside ?? legacyCount;
+    const screenedText = payload.documents_set_aside == null
+      ? `${screened} retrieved record(s) reached the sensitive-record screen. No permitted readable text was available for this question; their contents remain unverified.`
+      : DOCUMENT_SET_ASIDE_EMPTY;
+    const withheld = payload.withheld_documents?.count;
+    const incomplete = payload.documents_set_aside != null && payload.gaps?.some(gap => gap?.type === 'sensitive_screening_incomplete');
     const screenedReading = Number.isSafeInteger(screened) && screened > 0 && screened <= retrieved &&
-      (payload.withheld_documents == null || payload.withheld_documents.count === screened) &&
-      prose === `${screened} retrieved record(s) reached the sensitive-record screen. No permitted readable text was available for this question; their contents remain unverified.`;
+      (payload.withheld_documents == null || withheld === screened ||
+        incomplete && Number.isSafeInteger(withheld) && withheld > 0 && withheld < screened) && prose === screenedText;
     // handleThink's post-condition adds only these fixed public notices. A
     // returned error string or a model-supplied preamble is never a notice.
     const unreadNotices = [
@@ -174,8 +213,7 @@ function documentBoundaryDiagnostic(payload, cited = []) {
   // its numbered result so even labels containing newlines remain data.
   // The quote binding itself is checked below against the source snippet.
   const allowed = [
-    'The requested amount remains unverified because a unique applicable record and amount clause or row have not been established. The dated, cited readings follow.',
-    'The retrieved records provide dated statements below; which statement applies to this question remains unverified.',
+    ...(movedReading ? [DOCUMENT_AMOUNT_NO_MATCH, DOCUMENT_READING_NO_MATCH] : []),
     "Newer retrieved records were not cited in the draft:",
     "Retrieved records that are not provably older, or that name the same subject, were not cited in the draft:",
     ...docs.map((row, i) => `"${markerSafe(documentResultTitle(row.title))}" (${dateLabel(row)}) [${cited[i]}]; its statement is included above.`),
@@ -188,7 +226,7 @@ function documentBoundaryDiagnostic(payload, cited = []) {
     // documentRecordTitle): the whole stored title, "untitled" when empty.
     const attribution = `As of ${dateLabel(row)}, the record "${markerSafe(documentRecordTitle(row))}" says: ${match[1]} [${n}].`;
     allowed.push(attribution, "Likely relevant: " + attribution);
-    allowed.push(`As of ${dateLabel(row)}, the requested record says: ${match[1]} [${n}].`,
+    if (movedReading) allowed.push(`As of ${dateLabel(row)}, the requested record says: ${match[1]} [${n}].`,
       `As of ${dateLabel(row)}, the requested row says: ${match[1]} [${n}].`,
       `The requested row says: ${match[1]} [${n}].`);
     // A record read past its 500-chunk page keeps each out-of-page retrieval
@@ -208,48 +246,49 @@ function documentBoundaryDiagnostic(payload, cited = []) {
   return null;
 }
 
-// Validate the complete moved reading before treating it as source evidence.
-// Normalize only the layout for the existing closed-grammar oracle below;
-// never exempt arbitrary coverage prose or a forged ledger/handoff shortcut.
-function normalizeDocumentCoverage(payload) {
-  if (payload.answer_contract?.kind !== 'document' || typeof payload.answer !== 'string' ||
-      !payload.answer.includes('\nWhat it read:\n')) return {payload};
-  const match = /^([^\n]+)\n\n(Coverage: [^\n]+)\nWhat it read:\n([\s\S]+)\n(Missing or counted twice: [^\n]+\nEstimates: [^\n]+\nHow to check: [^\n]+)$/.exec(payload.answer);
-  if (!match || !Array.isArray(payload.confidence?.missing)) return {error:'the Worker returned an incompatible document boundary footer'};
-  const rung=payload.answer_contract.rung;
-  if (![1,2,3].includes(rung) || !Number.isInteger(payload.confidence.percent) ||
-      payload.confidence.percent > (rung===3?69:89)) return {error:"the Worker's document boundary counts or confidence contradicted its reading"};
-  const [,lead,coverage,reading,tail] = match;
-  const normalized = {...payload,answer:`${lead}\n${reading}\n\n${coverage}\n${tail}`};
-  const cited = payload.citations.map(row => row?.n);
-  if (new Set(cited).size !== cited.length || cited.some(n=>!Number.isSafeInteger(n)||n<1||n>payload.results.length))
-    return {error:"the Worker's document citation did not identify its numbered result"};
-  const markers = new Set([...`${lead}\n${reading}`.matchAll(/\[(\d+)\]/g)].map(m=>Number(m[1])));
-  if (markers.size !== new Set(cited).size || cited.some(n=>!markers.has(n)) || [...markers].some(n=>!cited.includes(n)))
-    return {error:"the Worker's document answer and citations did not agree"};
-  const diagnostic = documentBoundaryDiagnostic(normalized,cited);
-  if (diagnostic) return {error:diagnostic};
-  const flat = value => String(value || '').replace(/\s+/g,' ').trim();
-  const quotes = [...`${lead}\n${reading}`.matchAll(/says: ("(?:\\.|[^"\\])*") \[(\d+)\]/g)];
-  if (!quotes.length || quotes.some(quote => {
-    try {
-      const span = flat(JSON.parse(quote[1])), row = payload.results[Number(quote[2])-1];
-      return !span || !cited.includes(Number(quote[2])) ||
-        ![row?.snippet,...(row?.retrieval_excerpts || [])].some(value => wholeSourceSpan(flat(value),span));
-    } catch { return true; }
-  })) return {error:"the Worker's provisional document answer was not bound to its source text"};
-  return {payload:normalized};
-}
-
-function wholeSourceSpan(source,span) {
-  // Exact substrings may still truncate a monetary token, sign or multiplier.
-  const tokens=[...source.matchAll(/(?:[$€£]\s*|[A-Z]{3}\s*)?[+−-]?\d[\d,]*(?:\.\d+)?(?:\s*(?:thousand\b|million\b|billion\b|[kmb]\b|e[+-]?\d+|USD\b|EUR\b|GBP\b|dollars?\b|euros?\b|pounds?\b))?/gi)];
-  for(let at=source.indexOf(span);at>=0;at=source.indexOf(span,at+1)) {
-    const end=at+span.length;
-    if(tokens.every(token=>token.index+token[0].length<=at||token.index>=end||
-        token.index>=at&&token.index+token[0].length<=end))return true;
+// Check the moved quotations against the same closed grammar and citations as
+// an attributed lead. Only the exact review section is normalized.
+function normalizeCoverageReading(payload) {
+  const contract = payload.answer_contract;
+  if (contract?.kind !== 'document' || contract.reading_in_coverage !== true) return { payload };
+  const match = /^([^\n]+)(\n\n[^\n]+)?\n\n(Coverage: [^\n]+)\nWhat it read:\n([\s\S]+)\n(Missing or counted twice: [^\n]+\nEstimates: [^\n]+\nHow to check: [^\n]+)$/.exec(payload.answer);
+  if (!match || ![1, 2, 3].includes(contract.rung) || contract.written === true ||
+      !Number.isInteger(payload.confidence?.percent) || !Array.isArray(payload.confidence?.missing)) {
+    return { error: 'the Worker returned an incompatible document boundary footer' };
   }
-  return false;
+  const [, lead, note, coverage, reading, tail] = match;
+  const expectedNote = payload.source_coverage_note === undefined ? undefined : `\n\n${payload.source_coverage_note}`;
+  if (note !== expectedNote) return { error: "the Worker returned an incompatible source coverage note" };
+  const cited = payload.citations.map(row => row?.n);
+  if (new Set(cited).size !== cited.length || cited.some(n => !Number.isSafeInteger(n) || n < 1 || n > payload.results.length)) {
+    return { error: "the Worker's document citation did not identify its numbered result" };
+  }
+  const markers = new Set([...`${lead}\n${reading}`.matchAll(/\[(\d+)\]/g)].map(match => Number(match[1])));
+  if (markers.size !== cited.length || cited.some(n => !markers.has(n))) {
+    return { error: "the Worker's document answer and citations did not agree" };
+  }
+  const normalized = { ...payload, answer: `${lead}\n${reading}${note || ""}\n\n${coverage}\n${tail}` };
+  const diagnostic = documentBoundaryDiagnostic(normalized, cited, true);
+  if (diagnostic) return { error: diagnostic };
+  const flat = value => String(value || '').replace(/\s+/g, ' ').trim();
+  const quotes = [...`${lead}\n${reading}`.matchAll(/says: ("(?:\\.|[^"\\])*") \[(\d+)\]/g)];
+  if (new Set(quotes.map(quote => Number(quote[2]))).size !== cited.length || quotes.some(quote => {
+    try {
+      const span = flat(JSON.parse(quote[1]));
+      const row = payload.results[Number(quote[2]) - 1];
+      return !span || ![row?.snippet, ...(row?.retrieval_excerpts || [])].some(value => {
+        const source = flat(value);
+        const tokens = [...source.matchAll(/(?:[$€£]\s*|\b(?:USD|EUR|GBP|CAD|AUD|JPY|CHF|NZD|CNY|INR)\s*)?[+−-]?\d[\d,]*(?:\.\d+)?(?:\s*(?:thousand\b|million\b|billion\b|[kmb]\b|e[+-]?\d+|USD\b|EUR\b|GBP\b|dollars?\b|euros?\b|pounds?\b))?/gi)];
+        for (let start = source.indexOf(span); start >= 0; start = source.indexOf(span, start + 1)) {
+          const end = start + span.length;
+          if (tokens.every(m => m.index + m[0].length <= start || m.index >= end ||
+              m.index >= start && m.index + m[0].length <= end)) return true;
+        }
+        return false;
+      });
+    } catch { return true; }
+  })) return { error: "the Worker's provisional document answer was not bound to its source text" };
+  return { payload: normalized };
 }
 
 /**
@@ -283,6 +322,27 @@ export function answerResponseContractDiagnostic(payload) {
     return "the Worker returned an incomplete or incompatible evidence gate";
   }
   const evidenceGate = responseObject(payload.evidence_gate) ? payload.evidence_gate : null;
+  if (payload.answer_contract?.kind === 'identity_clarification') {
+    const identity = payload.identity_resolution;
+    if (identity?.state !== 'ambiguous' || !['subject','account'].includes(identity.kind) ||
+        Object.keys(identity).some(key => !['state','kind','examined_count','choices'].includes(key)) ||
+        !Number.isSafeInteger(identity.examined_count) || identity.examined_count < 2 ||
+        !Array.isArray(identity.choices) || identity.choices.length < 2 ||
+        identity.choices.length > identity.examined_count || new Set(identity.choices).size !== identity.choices.length ||
+        identity.choices.some(choice => typeof choice !== 'string' || !choice.trim() || choice.length > 400 || /[\r\n?$€£<>\[\]]/.test(choice))) {
+      return 'the Worker returned an incompatible identity clarification';
+    }
+    // Rebuild the complete no-figure answer. A marker or a question beside
+    // arbitrary prose cannot exempt a response from ordinary evidence checks.
+    const expected = identityClarificationAnswer(identity);
+    if (payload.timing !== undefined && JSON.stringify(projectQueryTiming(payload.timing)) !== JSON.stringify(payload.timing)) return 'the Worker returned invalid timing with an unresolved identity';
+    if (Object.keys(payload).some(key => payload[key] !== undefined && key !== 'timing' && !Object.hasOwn(expected,key))) return 'the Worker returned extra content with an unresolved identity';
+    for (const field of Object.keys(expected)) {
+      if (JSON.stringify(payload[field]) !== JSON.stringify(expected[field])) return 'the Worker returned an incompatible identity clarification';
+    }
+    if (payload.ledger != null) return 'the Worker attached figures to an unresolved identity';
+    return null;
+  }
   if (payload.results.some((result) =>
     !responseObject(result) || !nonemptyResponseText(result.chunk_uid) ||
     !(result.title === null || result.title === undefined || typeof result.title === "string") ||
@@ -300,9 +360,9 @@ export function answerResponseContractDiagnostic(payload) {
   const evidenceGateHasError = Boolean(evidenceGate) &&
     Object.prototype.hasOwnProperty.call(evidenceGate, "error");
 
-  const normalizedCoverage = normalizeDocumentCoverage(payload);
-  if (normalizedCoverage.error) return normalizedCoverage.error;
-  payload = normalizedCoverage.payload;
+  const normalized = normalizeCoverageReading(payload);
+  if (normalized.error) return normalized.error;
+  payload = normalized.payload;
   const boundaryTextDiagnostic = documentBoundaryTextDiagnostic(payload);
   if (boundaryTextDiagnostic) return boundaryTextDiagnostic;
 
@@ -387,11 +447,17 @@ export function answerResponseContractDiagnostic(payload) {
       return "the Worker's document answer and citations did not agree";
     }
     if (contract.rung === 1) {
-      if (evidenceGate?.supported !== true || evidenceGate.complete !== true || evidenceGateHasError) {
+      const passageChecked = contract.passage_checked === true && contract.written === true &&
+        evidenceGate?.method === "document_passages" && c.percent < 90 &&
+        Array.isArray(evidenceGate.evidence) && evidenceGate.evidence.length === cited.size &&
+        new Set(evidenceGate.evidence).size === cited.size && evidenceGate.evidence.every(n => cited.has(n));
+      const partialPassages = passageChecked && evidenceGate.complete === false && evidenceGate.partial === true;
+      if (evidenceGate?.supported !== true || evidenceGateHasError ||
+          (evidenceGate.complete !== true && !partialPassages) || (contract.passage_checked === true && !passageChecked)) {
         return "the Worker's approved document draft lacked its evidence check";
       }
     } else {
-      const boundaryDiagnostic = documentBoundaryDiagnostic(payload, [...cited]);
+      const boundaryDiagnostic = documentBoundaryDiagnostic(payload, [...cited], payload.answer_contract.reading_in_coverage === true);
       if (boundaryDiagnostic) return boundaryDiagnostic;
       const quotes = [...prose.matchAll(/says: ("(?:\\.|[^"\\])*") \[(\d+)\]/g)];
       if (c.percent >= 90 || !quotes.length || new Set(quotes.map(m => Number(m[2]))).size !== cited.size ||
@@ -1004,7 +1070,8 @@ export class Acceptance {
     sleepImpl = null, retrievalRetry = null, deferInstallVersionCheck = false, versionReadbackAfterAcceptance = false,
     priorCorpusHadDocuments = false,
     emptyCorpusVerified = true,
-    transientRetrievalAsWarnings = false,
+    transientRetrievalAsWarnings = false, checkerReasonAsWarning = false,
+    proveFirstReads = false,
   }) {
     this.base = String(base).replace(/\/+$/, "");
     this.key = adminKey;
@@ -1016,6 +1083,8 @@ export class Acceptance {
     this.priorCorpusHadDocuments = priorCorpusHadDocuments === true;
     this.emptyCorpusVerified = emptyCorpusVerified === true;
     this.transientRetrievalAsWarnings = transientRetrievalAsWarnings === true;
+    this.checkerReasonAsWarning = checkerReasonAsWarning === true;
+    this.proveFirstReads = proveFirstReads === true;
     // Freshness is a fact about a SOURCE, not about the brain or a release.
     // An update runs this suite after the new code is already live, and a
     // Google grant that lapsed last week made every such update report
@@ -1050,7 +1119,14 @@ export class Acceptance {
    */
   async retryTransientProbe(budget, run) {
     const spend = budget.probe();
-    let outcome = await run();
+    const attempt = async () => {
+      try { return await run(); }
+      catch (error) {
+        if (!transientProbeError(error)) throw error;
+        return { failing: true, error };
+      }
+    };
+    let outcome = await attempt();
     let retries = 0;
     while (
       outcome.failing &&
@@ -1059,9 +1135,10 @@ export class Acceptance {
     ) {
       spend.take(this.retrievalRetry.spacingMs);
       await this.sleep(this.retrievalRetry.spacingMs);
-      outcome = await run();
+      outcome = await attempt();
       retries += 1;
     }
+    if (outcome.error) throw outcome.error;
     return { ...outcome, retries, waitedMs: spend.spentMs, recovered: retries > 0 && !outcome.failing };
   }
 
@@ -1075,19 +1152,24 @@ export class Acceptance {
       status = WARN;
       downgraded = true;
     }
-    this.results.push({ tier, name, status, detail, ...(downgraded ? { downgraded } : {}),
+    const rollout = checkDecision('acceptance', name, status);
+    status = rollout.status;
+    this.results.push({ tier, name, ...rollout, detail, ...(downgraded ? { downgraded } : {}),
       ...(diagnostic ? { diagnostic } : {}) });
     if (status === FAIL && this.tierFailed === null) this.tierFailed = tier;
     return status;
   }
 
-  async request(path, { auth = true, method = "GET", body } = {}) {
+  async request(path, { auth = true, method = "GET", body, signal } = {}) {
     const init = {
       method,
+      // A cold read must finish or enter the existing bounded retry policy.
+      signal: AbortSignal.timeout(60_000),
       headers: {
         ...(body === undefined ? {} : { "Content-Type": "application/json" }),
       },
       body: body === undefined ? undefined : JSON.stringify(body),
+      ...(signal ? { signal } : {}),
     };
     const res = auth
       ? await fetchBrainWithAdminKey(this.fetch, this.base + path, init, () => this.key)
@@ -1108,6 +1190,34 @@ export class Acceptance {
 
   async post(path, body, options = {}) {
     return this.request(path, { ...options, method: "POST", body });
+  }
+
+  async proveUpdateReads() {
+    const budget = retrievalRetryBudget(this.retrievalRetry);
+    const check = async (name, path, body, passed) => {
+      const result = await this.retryTransientProbe(budget, async () => {
+        try {
+          const response = await this.post(path, body, { signal: AbortSignal.timeout(15_000) });
+          const value = response.status === 200 && passed(response.json);
+          return { value, failing: !value && (response.status === 200 || response.status === 429 || response.status >= 500) };
+        } catch {
+          return { value: false, failing: true };
+        }
+      });
+      this.record(3, name, result.value ? PASS : FAIL,
+        result.value ? "completed" : "did not complete within the update's retry window");
+    };
+    // This reads the finance table without returning any account fields. An
+    // empty table is a valid money read on a Brain with no bank connection.
+    await check("money read after update", "/api/admin/brain/money-query",
+      { sql: "SELECT 1 AS update_probe FROM fin_accounts LIMIT 1", max_rows: 1 },
+      json => json && !json.code && !json.error && !json.truncated && Array.isArray(json.rows) &&
+        json.row_count === json.rows.length && json.rows.length <= 1 && json.rows.every(row => row.update_probe === 1));
+    await check("search after update", "/api/rag/unified",
+      { q: PUBLIC_INSTALL_SMOKE_TITLE, limit: 1, rerank: 0 },
+      json => json && Array.isArray(json.results) && !json.error && json.status !== "search_unavailable" &&
+        !degradedToken(json.degraded) && !json.degraded_reason &&
+        !json.gaps?.some(gap => gap?.type === "coverage_unavailable"));
   }
 
   /* ------------------------------------------------------- tier 1: reach */
@@ -1249,13 +1359,18 @@ export class Acceptance {
       const ready = valid && readiness.ready === true && readiness.pending === 0 &&
         readiness.submitted === 0 && readiness.actual_vectors === readiness.expected_vectors &&
         (hasDocuments || readiness.expected_vectors === 0);
+      // Query availability does not certify full projection. Only the update
+      // path may carry this measured, small backlog as an explicit warning;
+      // standalone exact acceptance and health retain their original gate.
+      const catchingUp = this.transientRetrievalAsWarnings && valid && hasDocuments &&
+        readiness.query_ready === true && projectionQueryCatchupEligible(readiness);
       const readinessPendingLabel = readiness?.pending_is_capped === true
         ? "10,000+"
         : String(readiness?.pending);
       this.record(
         t,
         "semantic index is query-ready",
-        ready ? PASS : FAIL,
+        ready ? PASS : catchingUp ? WARN : FAIL,
         valid
           ? `${readiness.actual_vectors}/${readiness.expected_vectors} vector(s), ${readinessPendingLabel} operation(s) pending` +
             (ready ? "" : `; ${readiness.action || "run brain drain, then brain diagnose"}`)
@@ -1308,6 +1423,7 @@ export class Acceptance {
     // One waiting budget for the whole tier, spent strictly sequentially.
     const budget = retrievalRetryBudget(this.retrievalRetry);
     let answered = 0;
+    let boundedProbes = 0;
     let degradedProbes = 0;
     let recoveredProbes = 0;
     const finalReasons = new Set();
@@ -1337,22 +1453,30 @@ export class Acceptance {
         const r = await this.post("/api/rag/unified", { q, limit: 5, rerank: 0 });
         const n = r.json?.results?.length || 0;
         const degraded = degradedToken(r.json?.degraded);
+        const failure = isRetrievalFailureDegradation(degraded, r.json?.degraded_reason);
+        const setAside = r.json?.documents_set_aside;
+        const bounded = r.status === 200 && !failure && n === 0 && Number.isSafeInteger(setAside) && setAside > 0 &&
+          r.json.answer_contract?.rung === 4 && r.json.answer_contract.retrieved_count === setAside &&
+          Array.isArray(r.json.gaps) && r.json.gaps.some(gap => gap?.type === 'sensitive_documents_withheld') &&
+          answerResponseContractDiagnostic({ ...r.json, mode: 'think', citations: [] }) === null;
         return {
-          failing: n === 0 || isRetrievalFailureDegradation(degraded, r.json?.degraded_reason),
+          failing: transientProbeHttp(r.status) || (n === 0 && !bounded) || failure,
           value: {
             n,
             degraded,
-            failure: isRetrievalFailureDegradation(degraded, r.json?.degraded_reason),
+            failure,
+            bounded,
             why: workerDegradationDetail(r.json),
             status: workerStatusToken(r.json),
             observation: { reason: r.json?.degraded_reason, http: r.status, degraded },
           },
         };
       });
-      const { n, degraded, why, status, observation } = attempt.value;
+      const { n, degraded, why, status, observation, bounded } = attempt.value;
       const failure = attempt.value.failure || (this.transientRetrievalAsWarnings && observation.http !== 200);
-      if (failure || n === 0) observations.push(observation);
+      if (failure || (n === 0 && !bounded)) observations.push(observation);
       if (n > 0) answered++;
+      if (bounded) boundedProbes++;
       // Only the LAST attempt counts. A probe that recovered was a stall, not
       // a degraded brain, and must not be reported as one.
       if (failure) {
@@ -1369,7 +1493,7 @@ export class Acceptance {
       let observed = "";
       if (failure && why) observed = `; the Worker reported ${why}`;
       else if (degraded !== null) observed = `; the Worker reported the expected state ${why || degraded}, not a retrieval failure`;
-      else if (n === 0) {
+      else if (n === 0 && !bounded) {
         observed = status
           ? `; the Worker reported status ${status} with no degradation`
           : "; the Worker reported no degradation";
@@ -1377,8 +1501,8 @@ export class Acceptance {
       this.record(
         t,
         `probe: ${q.slice(0, 48)}`,
-        n > 0 && !(this.transientRetrievalAsWarnings && observation.http !== 200) ? PASS : FAIL,
-        `${n} result(s)` +
+        bounded ? WARN : n > 0 && !(this.transientRetrievalAsWarnings && observation.http !== 200) ? PASS : FAIL,
+        (bounded ? "Matching records were outside this reading" : `${n} result(s)`) +
           observed +
           retryNote(attempt.retries, attempt.recovered ? "recovered" : failure ? "degraded" : "empty"),
         { ...diagnostic([observation]), probe_index: probeIndex },
@@ -1387,8 +1511,9 @@ export class Acceptance {
     this.record(
       t,
       "probe coverage",
-      answered === savedQuestions.length ? PASS : answered > 0 ? WARN : FAIL,
+      answered === savedQuestions.length ? PASS : answered + boundedProbes > 0 ? WARN : FAIL,
       `${answered}/${savedQuestions.length} probes returned sources` +
+        (boundedProbes ? `. ${boundedProbes} checked the search with records outside the reading` : "") +
         (recoveredProbes ? `; ${recoveredProbes} recovered after a retry` : ""),
       diagnostic(observations),
     );
@@ -1431,7 +1556,7 @@ export class Acceptance {
         const r = await this.post("/api/rag/think", { q, limit: 5 });
         // Preserve the existing transient-retrieval retry classification and
         // the shared tier budget for every saved answer probe.
-        return { failing: isRetrievalFailureDegradation(r.json?.degraded, r.json?.degraded_reason), value: r };
+        return { failing: transientProbeHttp(r.status) || isRetrievalFailureDegradation(r.json?.degraded, r.json?.degraded_reason), value: r };
       });
       const response = attempt.value;
       const diagnostic = response.ok ? answerUnavailableDiagnostic(response.json) : null;
@@ -1502,21 +1627,31 @@ export class Acceptance {
       // text. A malformed 200 containing plausible prose is not proof that the
       // Worker ran the reviewed answer path, and must never turn acceptance
       // green merely because `answer` is truthy.
-      const diagnostic = answerUnavailableDiagnostic(think.json);
-      const answerPresent = typeof think.json?.answer === "string" && think.json.answer.trim().length > 0;
+      const payload = think.json;
+      let diagnostic = answerUnavailableDiagnostic(payload);
+      const answerPresent = typeof payload?.answer === "string" && payload.answer.trim().length > 0;
+      const documentAnswer = answerPresent && payload.answer_contract?.kind === "document";
+      // The verifier's free-form reason can trip the boundary-text check by
+      // quoting the source. Recheck the entire response with only that prose removed.
+      if (this.checkerReasonAsWarning && documentAnswer && diagnostic.stage === "response_contract" &&
+          typeof payload.evidence_gate?.reason === "string") {
+        const { reason, ...evidenceGate } = payload.evidence_gate;
+        const rechecked = answerUnavailableDiagnostic({ ...payload, evidence_gate: evidenceGate });
+        if (rechecked.stage !== "response_contract") {
+          diagnostic = rechecked;
+          this.record(t, "think response contract", WARN, "checker wording triggered the response contract check");
+        }
+      }
       // Legacy acceptance admits an exact evidence refusal for compatibility.
       // An update must instead prove the current five-part document reading;
       // otherwise that refusal could incorrectly authorize retrieval warnings.
-      this.documentAnswerVerified = answerPresent && diagnostic.stage !== "response_contract" &&
-        think.json?.answer_contract?.kind === "document";
+      this.documentAnswerVerified = documentAnswer && diagnostic.stage !== "response_contract";
       // The finalizer can replace a missing or rejected draft with source
       // extracts or a bounded no-match/screened reading. The complete contract
       // above validates that answer; it does not certify model execution.
       // Keep that limitation visible without stranding an already deployed
       // update for returning the owner's required reading.
-      const boundaryReading = answerPresent && diagnostic.stage !== "response_contract" &&
-        think.json?.answer_contract?.kind === "document" &&
-        [2, 3, 4].includes(think.json.answer_contract.rung);
+      const boundaryReading = this.documentAnswerVerified && [2, 3, 4].includes(payload.answer_contract.rung);
       if (boundaryReading) {
         const percent = think.json.confidence?.percent;
         this.record(t, "document boundary reading", WARN,
@@ -1727,6 +1862,7 @@ export class Acceptance {
       return this.summary();
     }
     await this.tierData();
+    if (this.proveFirstReads) await this.proveUpdateReads();
     await this.tierRetrieval(probes);
     await this.tierSafety();
     await this.tierOperations(installState);

@@ -937,7 +937,20 @@ const unified = async (env, q = "the") => {
       });
     } finally { console.log = realLog; }
     const out = printed.join("\n");
-    assertOwnerEvidence(out, renderedBody.confidence);
+    const confidence = renderedBody.confidence;
+    const connectorReason = "Gmail history is still loading.";
+    const connectorMissing = `Complete relevant coverage for gmail; resolve: ${connectorReason}`;
+    check("CLI: the structured receipt keeps the exact connector reason and missing evidence",
+      confidence.basis.includes(connectorReason) && confidence.missing.includes(connectorMissing));
+    check("CLI: the owner gets the plain coverage limit while connector diagnostics stay private",
+      out.includes("For now, I'm using the saved records I can check while coverage for this question is being confirmed.") &&
+      !out.includes(connectorReason));
+    assertOwnerEvidence(out, {
+      ...confidence,
+      basis: confidence.basis.filter(detail => detail !== connectorReason),
+      reasons: confidence.reasons.filter(detail => detail !== connectorReason),
+      missing: confidence.missing.filter(detail => detail !== connectorMissing),
+    });
     check("CLI: incomplete coverage prints the provisional notice before any categorical refusal",
       /1 record\(s\) were returned; the search is incomplete and matching records may be missing/i.test(out) && /Missing or counted twice:/.test(out) &&
         !/The documents do not answer the question/.test(out), out);

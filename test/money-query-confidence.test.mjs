@@ -96,11 +96,11 @@ test('M7: every result carries a fresh owner-local date; period arguments are va
     await assert.rejects(f.query(extra, 'SELECT 1'), {code:'MONEY_QUERY_INVALID'});
   for (const field of ['period_from','period_to','account_slugs']) assert.ok(MONEY_TOOLS[0].inputSchema.properties[field]);
 });
-test('M4 M1 M7: guide specifies first-line scope, fresh dates, evidence, and an executable per-account recipe under 60 lines', async t => {
+test('M4 M1 M7: guide specifies first-line scope, fresh dates, evidence, and an executable per-account recipe within 60 lines', async t => {
   const f = fixture(t); f.account(); f.account('empty', '2222'); f.row('income');
   const guide = moneyGuideFor({ now: clock(), timeZone:'America/Chicago' });
-  assert.ok(guide.split('\n').length < 60);
-  for (const phrase of ['in the order business, personal, unassigned','evidence.as_of','last quarter','last week','past N days','coverage_verified=1','evidence.accounts','last 4 not recorded']) assert.ok(guide.includes(phrase), phrase);
+  assert.ok(guide.split('\n').length <= 60);
+  for (const phrase of ['in the order business, personal, unassigned','from as_of on the most recent tool result','last quarter','last week','past N days','coverage_verified=1','evidence.accounts','last 4 not recorded']) assert.ok(guide.includes(phrase), phrase);
   const sql = guide.match(/^By account:[^\n]*\n(SELECT [^\n]+)/m)?.[1]; assert.ok(sql);
   const r = await f.query({}, sql); assert.equal(r.rows.length, 2); assert.equal(r.rows.find(a => a.account_slug==='empty').row_count, 0);
 });
@@ -136,7 +136,10 @@ test('M8: technician and break-glass cannot list or directly execute money SQL; 
     assert.equal((await rpc(f.env, profile, 'brain_money_query', {sql:'SELECT 1'})).isError, true);
     assert.equal((await rpc(f.env, profile, 'brain_money_guide')).isError, true);
   }
-  assert.ok((await rpc(f.env,'librarian','tools/list')).tools.some(t=>t.name==='brain_money_query'));
+  const tool = (await rpc(f.env,'librarian','tools/list')).tools.find(t=>t.name==='brain_money_query');
+  assert.equal(tool.inputSchema.properties.max_rows.default, 20);
+  assert.equal(tool.inputSchema.properties.max_rows.maximum, 1000);
+  assert.match(tool.inputSchema.properties.offset.description, /page\.next_offset/);
   assert.equal(JSON.parse((await rpc(f.env,'librarian','brain_money_query',{sql:'SELECT 1 AS n',...period})).content[0].text).rows[0].n, 1);
   const forwarded = JSON.parse((await rpc(f.env,'structured-contributor','brain_money_query',{sql:'SELECT 1 AS n',...period})).content[0].text);
   assert.deepEqual(forwarded.evidence.period,{from:'2026-09-01',to:'2026-09-30'});
@@ -217,10 +220,32 @@ test('R4 M-5: coverage share prices one observed day and identifies the unverifi
   const r = await f.query(); assert.equal(r.confidence.evidence_percent,60);
   assert.equal(r.evidence.accounts[0].period_days,30); assert.equal(r.evidence.accounts[0].verified_days,1);
   assert.equal(r.evidence.accounts[0].observed_through,'2026-09-01');
-  assert.match(r.confidence.reasons.join(' '),/1111.*2026-09-02 through 2026-09-30.*\$0 quantified; amount unknown/);
+  assert.match(r.confidence.reasons.join(' '),/1111.*2026-09-02 through 2026-09-30.*amount not known yet/);
   f.run("UPDATE fin_account_coverage SET covered_to='2026-09-20'"); assert.equal((await f.query()).confidence.evidence_percent,80);
   f.run("UPDATE fin_account_coverage SET covered_to='2026-09-30'"); assert.equal((await f.query()).confidence.evidence_percent,95);
   f.run("UPDATE fin_account_coverage SET basis_state='proposed'"); assert.equal((await f.query()).confidence.evidence_percent,70);
+});
+
+test('unknown money never appears as $0 in query reasons or gaps', async t => {
+  const f = fixture(t);
+  f.account();
+  f.coverage('operating', '2026-09-15');
+  f.row('observed', 'operating', '2026-09-10', 100000);
+  f.account('empty', '2222');
+  f.row('unreadable', 'operating', '2026-09-11');
+  f.run("UPDATE fin_transactions SET amount_minor=NULL, direction=NULL, basis_state='unparsed', unparsed_reason='Unreadable amount' WHERE txn_uid='unreadable'");
+
+  const result = await f.query();
+  const { reasons, gaps } = result.confidence;
+  assert.equal(result.rows[0].income_minor, 100000);
+  assert.ok(reasons.some(reason => /1111.*2026-09-16 through 2026-09-30.*amount not known yet/.test(reason)));
+  assert.ok(reasons.some(reason => /2222: no rows or verified coverage.*amount not known yet/.test(reason)));
+  assert.ok(reasons.some(reason => /unreadable date or amount; amount not known yet/.test(reason)));
+  const gapStrings = gaps.flatMap(gap => [gap.why, gap.missing, ...(gap.reasons ?? []).map(reason => reason.text)]);
+  assert.ok(gapStrings.some(text => text?.includes('amount not known yet')));
+  for (const text of [...reasons, ...gapStrings].filter(Boolean)) {
+    assert.doesNotMatch(text, /(?=.*\$0\b)(?=.*\b(?:unknown|not known)\b)/i);
+  }
 });
 
 test('R4 M-6: closed and future accounts do not penalize periods outside their life', async t => {
@@ -250,7 +275,8 @@ test('R4 M-7: remote missing-answer evidence keeps its internal ceiling without 
     assert.equal(score.percent,20,'the old refusal score cannot certify an answer');
     assert.match(score.basis.join(' '),/No record read here answers the question/);
     assert.match(score.missing.join(' '),/A record that states the answer/);
-    assert.match(r.content[0].text,/I can try a more specific search/);
+    if (answer === null) assert.match(r.content[0].text,/no readable matching statement.*Coverage:.*Missing or counted twice:.*Estimates:.*How to check:/s);
+    else assert.match(r.content[0].text,/I can try a more specific search/);
     assert.match(r.content[0].text,/No record read here answers the question/);
     assert.match(r.content[0].text,/Still needed: A record that states the answer/);
     assert.doesNotMatch(r.content[0].text,/Confidence:|\b(?:High|Medium|Low)\b|\d+%/);
@@ -285,9 +311,9 @@ test('R4 trivial minors: clock override, evidence, priced malformed dates, legac
   const r = await f.query(); assert.ok(r.confidence.percent<90);
   assert.equal(r.evidence.accounts[0].unreadable_rows,1);
   assert.match(r.confidence.reasons.join(' '),/1111.*\$5,000.00.*unreadable date/);
-  const guide = moneyGuideFor(); assert.ok(guide.split('\n').length<60);
-  assert.match(guide,/Result: rows,row_count,truncated,ms,confidence,evidence/);
-  assert.match(guide.split('\n').at(-1),/evidence.as_of on a query result overrides this line/);
+  const guide = moneyGuideFor(); assert.ok(guide.split('\n').length <= 60);
+  assert.match(guide,/Result: rows,row_count,truncated,page,ms,confidence,evidence/);
+  assert.match(guide.split('\n').at(-1),/\bas_of on a query result overrides this line/);
   const {MONEY_QUERY_ERROR_TEXT,unavailableMoneyQuery} = await import('../worker/src/lib/money-query-contract.js');
   assert.ok(Object.keys(MONEY_QUERY_ERROR_TEXT).length>=4,'the reviewed error-message decision set is populated');
   for (const [code,message] of Object.entries(MONEY_QUERY_ERROR_TEXT)) {

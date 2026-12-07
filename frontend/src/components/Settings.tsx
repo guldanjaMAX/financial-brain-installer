@@ -486,7 +486,7 @@ export function Settings({ devices, connections, onChange, onBanks, workspace = 
               <span className="text-[14.5px] flex items-center gap-2 flex-wrap">
                 {connection.name}
                 <Badge tone={connection.can_write ? "accent" : "muted"}>
-                  {connection.can_write ? "Reads and writes" : "Reads only"}
+                  {connection.can_write ? "Can save notes with your approval" : "Reads only"}
                 </Badge>
               </span>
               <span className="block text-[13px] text-ink-soft mt-0.5">

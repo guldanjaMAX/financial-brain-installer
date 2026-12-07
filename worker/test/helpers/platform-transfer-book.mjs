@@ -36,6 +36,12 @@ export function book({ accounts, rows, at = '2026-11-01T12:00:00Z', coverage = [
     if (cov) run(`INSERT INTO fin_account_coverage(account_slug,coverage_status,covered_from,covered_to,provenance,basis_state,computed_at,recorded_at)
       VALUES (?,'complete',?,?,'owner_stated','confirmed',?,?)`, a.slug, cov[0], cov[1], at, at);
   }
+  if (rows.some(row => row.prov === 'feed')) {
+    run(`INSERT INTO bank_feed_items(item_ref,access_ciphertext,access_iv,environment,status,status_detail,connected_at,removed_at)
+      VALUES ('synthetic',?,?,'production','removed','Synthetic retained Item',?,?)
+      ON CONFLICT(tenant_id,item_ref) DO NOTHING`, Buffer.from('synthetic storage bytes').toString('base64'),
+      Buffer.from('synthetic iv').toString('base64'), at, at);
+  }
   for (const r of rows) {
     const prov = r.prov || 'owner_stated';
     run(`INSERT INTO fin_transactions(txn_uid,account_slug,posted_on,amount_minor,direction,currency,description,payee,category,category_basis_state,pending,provenance,source_feed,basis_state,recorded_at)

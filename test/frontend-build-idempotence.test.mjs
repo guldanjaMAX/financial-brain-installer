@@ -37,9 +37,12 @@ function copyFrontend(source, target) {
   mkdirSync(shared, { recursive: true });
   for (const name of ["owner-evidence.js", "confidence.js", "evidence-lineage.js", "document-answer-reading.js", "answer-sentences.js", "quickbooks-label.js",
     // 0.4.28 provenance reading adds this pure-JS dependency closure.
-    "document-answer-provenance.js", "document-answer-context.js", "evidence-authority.js", "query-intent.js", "tax-evidence-scope.js",
+    "document-answer-provenance.js", "document-answer-context.js", "evidence-authority.js", "query-intent.js", "tax-evidence-scope.js", "think-candidate-policy.js",
     // 0.4.30 Microsoft retained status (confidence.js) adds this closure.
-    "microsoft-retained-status.js", "grants.js", "core.js", "query-timing.js"]) {
+    "microsoft-retained-status.js", "grants.js", "core.js", "query-timing.js",
+    // Scoped report grants add this pure validation dependency closure.
+    "source-ingest.js", "ingest-envelope.js", "provenance-receipt.js", "secret-scan.js", "source-original-binding.js",
+    "owner-source-status.js", "source-receipt.js", "monthly-report-contract.js"]) {
     cpSync(join(dirname(source), "worker", "src", "lib", name), join(shared, name));
   }
 }
@@ -114,14 +117,17 @@ test("two consecutive owner-app builds reproduce the reviewed Worker bundle", ()
     const generatedBundle = join(sandbox, "worker", "src", "lib", "app-assets.js");
     copyFrontend(FRONTEND, frontend);
     mkdirSync(dirname(generatedBundle), { recursive: true });
-    // Vite writes .vite-temp beside the installed packages. Link packages
-    // individually so build caches never write into a shared dependency tree.
+    // Vite writes .vite-temp beside the installed packages. Keep that cache
+    // local to the fixture. Copy on Windows so npm shims can resolve packages
+    // even when the checkout is on a filesystem that cannot follow junctions.
     const fixtureModules = join(frontend, "node_modules");
     mkdirSync(fixtureModules);
     for (const entry of readdirSync(installedModules, { withFileTypes: true })) {
       if (!entry.isDirectory() || entry.name.startsWith(".vite")) continue;
-      symlinkSync(join(installedModules, entry.name), join(fixtureModules, entry.name),
-        process.platform === "win32" ? "junction" : "dir");
+      const installed = join(installedModules, entry.name);
+      const fixture = join(fixtureModules, entry.name);
+      if (process.platform === "win32") cpSync(installed, fixture, { recursive: true });
+      else symlinkSync(installed, fixture, "dir");
     }
 
     const environment = buildEnvironment(sandbox);

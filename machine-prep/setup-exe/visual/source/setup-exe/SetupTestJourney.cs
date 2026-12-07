@@ -68,7 +68,6 @@ internal sealed class TestOwnerJourney : ITestOwnerJourney
         var options=environment.CreateCoreWebView2ControllerOptions();options.IsInPrivateModeEnabled=true;
         await view.EnsureCoreWebView2Async(environment,options);
         var core=view.CoreWebView2;
-        core.ProcessFailed+=delegate { setup.EngineDiagnostics.NoteProcessFailed(); };
         VisualHost.LockDown(core,true);
         core.Settings.AreDevToolsEnabled=false;
         core.NavigationStarting+=delegate(object sender,CoreWebView2NavigationStartingEventArgs args) {

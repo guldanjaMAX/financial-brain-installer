@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { createProductFixture, seedOwnedEntity } from './product-contract-fixture.mjs';
 import { handleBankFeed, encryptAccessReference, decryptAccessReference } from '../src/lib/bank-feed.js';
 import { bankSelfcheckRows, captureUpdateSelfcheck, compareUpdateSelfcheck } from '../../operations/update-selfcheck.mjs';
+import { compareFixtureBankBalances } from './helpers/bank-balance-comparison-fixture.mjs';
 
 const ambientFetch=globalThis.fetch;let forbiddenFetches=0;
 test.before(()=>{globalThis.fetch=async()=>{forbiddenFetches++;throw Error('Ambient endpoint contact forbidden.');};});
@@ -59,6 +60,29 @@ test('JSON bank page read proves saved access and detects a wrong key without a 
     }
     assert.equal(providerCalls, 0);
     assert.ok(f.seen.sql.slice(sqlStart).every(sql => !/^\s*(?:INSERT|UPDATE|DELETE)/i.test(sql)));
+  } finally { f.close(); }
+});
+
+test('the bank self-check route maps a D1 custody read overload to HTTP 503 with a busy retry', async () => {
+  const f = await fixture();
+  try {
+    const prepare = f.env.DB.prepare.bind(f.env.DB);
+    let custodyReads = 0;
+    f.env.DB.prepare = sql => {
+      if (sql.startsWith('SELECT tenant_id,item_ref,environment,status,key_version,access_ciphertext,access_iv') &&
+          ++custodyReads === 1) throw Object.assign(new Error('D1 DB is overloaded'), { code: 7429 });
+      return prepare(sql);
+    };
+    const read = () => route(f, '/api/bank-feed/status?update_selfcheck=1', undefined, { operator: true });
+    const busy = await read();
+    assert.equal(custodyReads, 1, 'the real custody decision was reached');
+    assert.equal(busy.status, 503);
+    assert.equal(busy.headers.get('Retry-After'), '10');
+    assert.deepEqual(await busy.json(), { error: 'Your Brain database is busy. Try again shortly.', code: 'D1_BUSY' });
+    const recovered = await read();
+    assert.equal(recovered.status, 200);
+    assert.ok(bankSelfcheckRows(await recovered.json()).some(row => row.state === 'connected' && row.ok));
+    assert.equal(custodyReads, 2);
   } finally { f.close(); }
 });
 
@@ -647,6 +671,17 @@ async function monthlyAnswer(f,month,account='checking') {
   const {queryMoney}=await import('../src/lib/money-query.js');
   return queryMoney(f.env,{sql:`SELECT SUM(amount_minor) AS total_minor FROM txn WHERE account_slug='${account}' AND posted_on BETWEEN '2026-${month}-01' AND '2026-${month}-${month==='11'?'13':month==='09'?'30':'31'}'`},{now:()=>Date.parse(NOW)});
 }
+async function compareReplacementBalances(f) {
+  const comparisons = [{ itemRef: 'new', accountSlug: 'checking', positionMinor: 5_000 }];
+  if (f.inventory.some(account => account.account_id === 'new-savings')) {
+    comparisons.push({ itemRef: 'new', accountSlug: 'savings', positionMinor: 2_000 });
+  }
+  await compareFixtureBankBalances(f.sqlite, f.env, Date.parse(NOW), comparisons);
+}
+async function compareIndependentBalance(f) {
+  await compareFixtureBankBalances(f.sqlite, f.env, Date.parse(NOW),
+    [{ itemRef: 'healthy', accountSlug: 'separate', positionMinor: 12_000 }]);
+}
 test('replacement publication keeps the provider merchant and category the ordinary sync stores',async()=>{
   // 0.4.29 integration: the 0.4.28 party certificate and merchant/category
   // questions read payee and category. A handed-over row must carry them.
@@ -664,6 +699,7 @@ test('replacement publication keeps the provider merchant and category the ordin
 });
 test('R2 clean replacement has a nonempty High October control',async()=>{
   const {f}=await provedReplacement();try {
+    await compareReplacementBalances(f);
     const result=await monthlyAnswer(f,'10');
     assert.equal(result.rows[0].total_minor,70000);
     assert.equal(result.confidence.level,'High',JSON.stringify(result.confidence));
@@ -672,6 +708,7 @@ test('R2 clean replacement has a nonempty High October control',async()=>{
 });
 for(const kind of ['modified','removed'])test(`R2 ${kind} resolves the saved October occurrence before scoring historical confidence`,async()=>{
   const {f,op}=await provedReplacement();try {
+    await compareReplacementBalances(f);
     const control=await monthlyAnswer(f,'10');assert.equal(control.rows[0].total_minor,70000);assert.equal(control.confidence.level,'High');
     f.events=[];
     if(kind==='modified')f.modified=[event('gap','2026-11-02','410.00')];
@@ -785,6 +822,7 @@ async function independentAccount(f) {
 for(const kind of ['removal','alias'])test(`R2 unknown ${kind} lineage stays conservative while an unrelated supported account stays High`,async()=>{
   const {f,op}=await provedReplacement();try {
     await independentAccount(f);
+    await compareIndependentBalance(f);
     const {moneyConfidenceSnapshotSql}=await import('../src/lib/money-confidence.js');
     const direct=f.rows(moneyConfidenceSnapshotSql(true)).filter(r=>r.snapshot_kind==='confidence_accounts').map(r=>JSON.parse(r.value));
     assert.equal(direct.length,2);assert.ok(direct.some(a=>a.account_slug==='separate'));
@@ -815,6 +853,7 @@ test('R2 an alias resolves a changed provider ID withdrawal to the exact saved d
     const intervals=[{account_slug:'checking',from:'2026-10-28',to:'2026-11-13',evidence:'Complete statement interval independently compared.'}];
     const plan=await jsonRoute(f,'review',{operation_ref:op,mappings:mapping,choices,intervals});assert.equal(plan.ready,true);
     await jsonRoute(f,'activate',{operation_ref:op,mappings:mapping,choices,intervals,approve:plan.plan_hash,expires_at:plan.expires_at});
+    await compareReplacementBalances(f);
     assert.equal((await monthlyAnswer(f,'10')).confidence.level,'High');
     f.events=[];f.removed=[{transaction_id:'changed-overlap'}];
     const {syncPlaidItem}=await import('../src/lib/plaid-bank-feed.js');await syncPlaidItem(f.env,'new',{fetchImpl:f.fetchImpl,now:NOW});
@@ -840,6 +879,7 @@ test('R2 an alias resolves a changed provider ID withdrawal to the exact saved d
 
 test('R2 unresolved changed-ID overlap names the saved period as well as the incoming period',async()=>{
   const {f,op}=await provedReplacement();try {
+    await compareReplacementBalances(f);
     assert.equal((await monthlyAnswer(f,'10')).confidence.level,'High');
     f.events=[event('possible-changed-id','2026-11-02','400.00')];
     const {syncPlaidItem}=await import('../src/lib/plaid-bank-feed.js');
@@ -857,6 +897,7 @@ test('R2 unresolved changed-ID overlap names the saved period as well as the inc
 
 test('R2 a correction moving accounts and direction lowers both affected account periods only',async()=>{
   const {f,op,mappings}=await provedReplacement({twoAccounts:true});try {
+    await compareReplacementBalances(f);
     assert.equal((await monthlyAnswer(f,'10')).confidence.level,'High');
     assert.equal((await monthlyAnswer(f,'10','savings')).confidence.level,'High');
     f.events=[];f.modified=[event('gap','2026-11-02','-410.00',{account_id:'new-savings'})];
@@ -946,6 +987,7 @@ test('R2 rolled-back page exposes retained-debt review and a separate resume con
 
 test('R3 B01 moved occurrence follows its current head on the next ID-only withdrawal',async()=>{
   const {f,op,mappings}=await provedReplacement({twoAccounts:true});try {
+    await compareReplacementBalances(f);
     assert.equal((await monthlyAnswer(f,'10','savings')).confidence.level,'High');
     const original=f.first("SELECT id FROM fin_transactions WHERE external_id='gap' AND removed_at IS NULL").id;
     const {syncPlaidItem}=await import('../src/lib/plaid-bank-feed.js');
@@ -969,6 +1011,7 @@ test('R3 B01 moved occurrence follows its current head on the next ID-only withd
     await independentAccount(f);
     f.raw("UPDATE fin_accounts SET mask='9012' WHERE account_slug='separate'");
     f.raw("UPDATE fin_transactions SET amount_minor=9100 WHERE txn_uid='independent-purchase'");
+    await compareIndependentBalance(f);
     assert.equal((await monthlyAnswer(f,'10','separate')).rows[0].total_minor,9100);
     const separate=await monthlyAnswer(f,'10','separate');assert.equal(separate.confidence.level,'High',JSON.stringify(separate.confidence));
     const alias=f.first("SELECT * FROM plaid_replacement_aliases WHERE provider_id='gap'");
@@ -1241,9 +1284,14 @@ test('R3 schema 67 reconstructs a populated schema-66 moved lineage without rewr
     const {recoveryExportTables}=await import('../../operations/cloudflare-recovery-adapter.mjs');
     const wanted=['fin_entities','fin_accounts','fin_transactions','fin_account_coverage','fin_balance_snapshots','fin_obligations','bank_feed_items','bank_feed_health','plaid_account_entity_assignments','plaid_link_operations'];
     const tables=recoveryExportTables([{version:66}]).filter(t=>wanted.includes(t) || t.startsWith('plaid_replacement_') || t==='plaid_item_replacements' || t==='bank_account_coverage_intervals');
-    for(const table of tables)for(const row of f.rows('SELECT * FROM '+table)) {
-      if(table==='plaid_replacement_decisions')assert.equal(row.pending_observation_row_id,null,'historical fixture predates observation retirements');
-      const fields=Object.keys(row).filter(k=>k!=='pending_observation_row_id');target.raw('INSERT INTO '+table+' ('+fields.join(',')+') VALUES ('+fields.map(()=>'?').join(',')+')',...fields.map(k=>row[k]));
+    for (const table of tables) {
+      // A schema-66 snapshot carries the columns that existed when it was written.
+      const fields = target.rows(`PRAGMA table_info(${table})`).map(column => column.name);
+      for (const row of f.rows(`SELECT * FROM ${table}`)) {
+        if(table==='plaid_replacement_decisions')assert.equal(row.pending_observation_row_id,null,'historical fixture predates observation retirements');
+        assert.ok(fields.every(field => Object.hasOwn(row, field)), `current rows retain the schema-66 fields for ${table}`);
+        target.raw(`INSERT INTO ${table} (${fields.join(',')}) VALUES (${fields.map(() => '?').join(',')})`, ...fields.map(field => row[field]));
+      }
     }
     const before=JSON.stringify(tables.map(t=>target.rows('SELECT * FROM '+t)));
     assert.equal(target.first("SELECT COUNT(*) n FROM sqlite_schema WHERE name='plaid_occurrence_heads'").n,0);
@@ -1386,6 +1434,7 @@ test('R4 B06 combined posting/account change offers the known pending head and r
 });
 test('R4 unresolved posting is a visible local review item while sync and later money complete',async()=>{
   const {f,op,mappings,pending}=await r4Pending();try{
+    await compareReplacementBalances(f);
     const {syncPlaidItem}=await import('../src/lib/plaid-bank-feed.js');
     const before=await monthlyAnswer(f,'09');assert.equal(before.confidence.level,'High');assert.equal(before.rows[0].total_minor,20000);
     f.events=[event('posted-unreviewed','2026-10-30','25.00',{pending_transaction_id:'pending-review',account_id:'new-savings'})];
@@ -1529,6 +1578,7 @@ test('R4 a true withdrawal of a same-ID posted occurrence is economic removal',a
     assert.equal(sum(f),159000,'same provider ID denotes posted money, not only its old pending observation');
     assert.ok(f.first('SELECT removed_at FROM fin_transactions WHERE id=?',posted).removed_at);
     assert.equal(f.first("SELECT COUNT(*) n FROM plaid_occurrence_events WHERE operation_ref=? AND event_type='pending_retired'",op).n,0);
+    await compareReplacementBalances(f);
     const answer=await monthlyAnswer(f,'10');assert.equal(answer.rows[0].total_minor,70000);assert.equal(answer.confidence.level,'High');
   }finally{f.close();}
 });
@@ -1861,10 +1911,18 @@ for(const [label,bad] of [['transaction amount',{amount:'12.3.4'}],['non-numeric
   } finally {f.close();}
 });
 
+function seedReplacementItemEvidence(f) {
+  const ciphertext = Buffer.from('synthetic storage bytes').toString('base64');
+  const iv = Buffer.from('synthetic iv').toString('base64');
+  for (const item of ['old','new']) f.raw(`INSERT INTO bank_feed_items
+    (item_ref,access_ciphertext,access_iv,environment,connected_at) VALUES (?,?,?,'production',?)`,item,ciphertext,iv,NOW);
+}
+
 test('confidence snapshot stays fast with a large ledger while a replacement waits for review',async()=>{
   const f=await createProductFixture({});
   try {
     seedOwnedEntity(f,'owned','Biz');
+    seedReplacementItemEvidence(f);
     f.raw(`INSERT INTO fin_accounts (tenant_id,account_slug,entity_slug,institution,label,account_kind,balance_role,mask,currency,feed_mode,external_ref,source_feed,provenance,basis_state,recorded_at)
       VALUES ('primary','a0','owned','Bank','Acct','checking','asset','1234','USD','live','e0','bank-feed:old','feed','confirmed',?)`,NOW);
     f.sqlite.exec('BEGIN');
@@ -1883,6 +1941,8 @@ test('confidence snapshot stays fast with a large ledger while a replacement wai
     const rows=f.rows(sql);
     const ms=performance.now()-started;
     assert.ok(rows.some(r=>r.snapshot_kind==='confidence_accounts'));
+    assert.ok(rows.some(r=>r.snapshot_kind==='confidence_accounts' &&
+      JSON.parse(r.value).replacement_review_values.some(value=>value.phase==='incoming')));
     assert.ok(ms<1000,`snapshot took ${Math.round(ms)} ms with 5000 transactions and a pending event`);
   } finally { f.close(); }
 });
@@ -1891,6 +1951,7 @@ test('confidence snapshot stays fast with a large ledger, published replace deci
   const f=await createProductFixture({});
   try {
     seedOwnedEntity(f,'owned','Biz');
+    seedReplacementItemEvidence(f);
     f.raw(`INSERT INTO fin_accounts (tenant_id,account_slug,entity_slug,institution,label,account_kind,balance_role,mask,currency,feed_mode,external_ref,source_feed,provenance,basis_state,recorded_at)
       VALUES ('primary','a0','owned','Bank','Acct','checking','asset','1234','USD','live','e0','bank-feed:old','feed','confirmed',?)`,NOW);
     f.sqlite.exec('BEGIN');
@@ -1921,6 +1982,8 @@ test('confidence snapshot stays fast with a large ledger, published replace deci
     const rows=f.rows(moneyConfidenceSnapshotSql(true,true));
     const ms=performance.now()-started;
     assert.ok(rows.some(r=>r.snapshot_kind==='confidence_accounts'));
+    assert.ok(rows.some(r=>r.snapshot_kind==='confidence_accounts' &&
+      JSON.parse(r.value).replacement_review_values.some(value=>value.phase==='incoming')));
     assert.ok(ms<1000,`snapshot took ${Math.round(ms)} ms with 5000 transactions and 2000 published replace decisions`);
   } finally { f.close(); }
 });

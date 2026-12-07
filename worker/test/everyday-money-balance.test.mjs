@@ -3,6 +3,9 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync, readdirSync } from "node:fs";
 import { withLedgerAnswer } from "../src/lib/ledger-answer.js";
+import { queryMoney } from "../src/lib/money-query.js";
+import { overviewMoney } from "../src/lib/money-overview.js";
+import { normalisePlaidAccount } from "../src/lib/plaid-protocol.js";
 import {
   ACCOUNTS, ANSWER_KEY, BALANCES, EXTRA_BALANCE_ACCOUNTS, LAST_SYNCED_AT, NOW, OWNER_TIME_ZONE,
 } from "./fixtures/everyday-money-balance-key.mjs";
@@ -55,7 +58,7 @@ function productFixture(t) {
     VALUES ('owner-unit','Owner unit','business','owned','owner_stated','confirmed',?)`, NOW);
   raw(`INSERT INTO bank_feed_items
     (item_ref,institution_label,access_ciphertext,access_iv,environment,connected_at,last_synced_at)
-    VALUES ('fixture-feed','Institution unit',?,?,'sandbox',?,?)`, "A".repeat(24), "B".repeat(12), NOW, LAST_SYNCED_AT);
+    VALUES ('fixture-feed','Institution unit',?,?,'production',?,?)`, "A".repeat(24), "B".repeat(12), NOW, LAST_SYNCED_AT);
   for (const account of ACCOUNTS) {
     raw(`INSERT INTO fin_accounts
       (account_slug,entity_slug,institution,label,account_kind,balance_role,mask,feed_mode,provenance,source_feed,basis_state,recorded_at)
@@ -102,6 +105,46 @@ function productFixture(t) {
 }
 
 const reachedAccounts = result => result.sql.some(sql => /FROM fin_accounts/.test(sql));
+
+test('SQL coverage, overview and think agree on the posted Plaid business balance update', async t => {
+  const f = productFixture(t);
+  const plaid = normalisePlaidAccount({ account_id: 'synthetic-business-1101', name: 'Business checking', mask: '1101',
+    type: 'depository', subtype: 'checking', balances: { current: 5432.10, available: 5210.13, iso_currency_code: 'USD' } });
+  f.sqlite.prepare("UPDATE fin_accounts SET external_ref=? WHERE account_slug='checking-unit'").run(plaid.providerAccountId);
+  f.sqlite.prepare(`INSERT INTO plaid_account_entity_assignments
+    (item_ref,provider_account_id,account_ref,entity_slug,discovered_at,last_seen_at,assigned_at,updated_at)
+    VALUES ('fixture-feed',?,?,'owner-unit',?,?,?,?)`)
+    .run(plaid.providerAccountId, 'acct_' + '1'.repeat(32), LAST_SYNCED_AT, NOW, NOW, NOW);
+  const options = { now: () => Date.parse(NOW) };
+  for (const [status, lastSync] of [['connected', LAST_SYNCED_AT], ['reauth_required', null]]) {
+    f.sqlite.prepare('UPDATE bank_feed_items SET status=?, status_detail=?').run(status, lastSync ? null : 'Synthetic reconnect');
+    const coverage = await queryMoney(f.env, { sql: "SELECT last_sync,last_observed_at FROM coverage WHERE account_slug='checking-unit'" }, options);
+    const overview = await overviewMoney(f.env, options);
+    const { body } = await f.ask('What are my bank balances?');
+    const account = body.ledger.accounts.find(row => row.account_mask === plaid.mask);
+    assert.deepEqual(coverage.rows.map(row => ({ ...row })), [{ last_sync: lastSync, last_observed_at: NOW }]);
+    assert.equal(overview.accounts.find(row => row.account_slug === 'checking-unit').last_sync, lastSync);
+    assert.equal(account.last_synced_at, lastSync);
+    assert.equal(account.current_minor, 543210);
+    assert.equal(account.balance_recorded_at, NOW);
+    assert.match(body.answer, /\$5,432\.10/);
+  }
+});
+
+test('business balance shows when the stored observation was recorded without a bank sync', async t => {
+  const f = productFixture(t);
+  const recorded = '2026-10-29T17:42:00.000Z';
+  f.sqlite.exec("UPDATE fin_accounts SET feed_mode='manual', source_feed=NULL, provenance='owner_stated'");
+  f.sqlite.prepare("UPDATE fin_balance_snapshots SET recorded_at=?, source_feed=NULL, provenance='owner_stated'").run(recorded);
+  const { body } = await f.ask('What are my bank balances?');
+  assert.equal(body.ledger.kind, 'balance');
+  const account = body.ledger.accounts.find(row => row.account_mask === '1101');
+  assert.equal(account.current_minor, 543210);
+  assert.equal(account.as_of, '2026-10-29');
+  assert.equal(account.last_synced_at, null);
+  assert.equal(account.balance_recorded_at, recorded);
+  assert.match(body.answer, /\$5,432\.10 as of October 29; balance saved October 29 at 10:42 AM; bank sync time unavailable/);
+});
 
 test("EA-R5 balance leads plainly and gives each account's latest synced dated value", async t => {
   const f = productFixture(t);

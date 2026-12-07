@@ -30,6 +30,7 @@
  * itself in `unavailable` and its keys are ABSENT.
  */
 
+import { ownerSourceStatus } from "./owner-source-status.js";
 import { settleMeaningSearch, sourceCoverageFromEvidence } from "./source-coverage.js";
 import { CUSTOM_API_CONFIG_REASONS } from "./custom-api-visibility.js";
 
@@ -191,15 +192,16 @@ function completeDiagnoseProjection(report) {
     report.summary.unavailable === 0;
 }
 
-export async function ownerSystemStatus(env, deps) {
+export async function ownerSystemStatus(env, deps, { now = Date.now() } = {}) {
   const unavailable = [];
   const out = {};
 
-  const [health, diag, fresh, vectors] = await Promise.all([
+  const [health, diag, fresh, vectors, cloud] = await Promise.all([
     (async () => deps.health(env))().catch(() => null),
     deps.diagnose(env).catch(() => null),
     deps.freshness(env).catch(() => null),
     deps.vectorReadiness(env).catch(() => null),
+    deps.cloudChecks?.(env),
   ]);
 
   // `accepting_documents` absent is a third answer, not a default to yes. A
@@ -282,14 +284,23 @@ export async function ownerSystemStatus(env, deps) {
       label: labelFor(s),
       kind: s.kind,
       state: s.state,
+      owner_status: s.owner_status || ownerSourceStatus(s, { label: labelFor(s), now }),
+      ...(Number.isSafeInteger(s.content_pending_count)?{content_pending_count:s.content_pending_count}:{}),
       documents: Number(s.documents || 0),
       days_since_ingest: s.days_since_ingest ?? null,
       reason: s.reason ?? null,
+      ...(s.state === "broken" && ["reconnect_google", "retry_refresh"].includes(s.repair_action)
+        ? { repair_action: s.repair_action, fix_owner: "installer",
+            ...(s.refresh_mode === "cloud" ? { refresh_mode: "cloud" } : {}) } : {}),
+      ...(s.sign_in ? { sign_in: s.sign_in } : {}),
+      ...(s.reconnect_url ? { reconnect_url: s.reconnect_url } : {}),
       ...(s.kind === "custom_api" && Object.hasOwn(CUSTOM_API_CONFIG_REASONS, s.issue_code)
         ? { issue_code: s.issue_code } : {}),
       automatable: !!s.automatable,
       coverage: ownerCoverageFor(s, vectors),
       ...(zonesAvailable ? { access_zone: ownerAccessZone(s) } : {}),
+      ...(s.name === "outlook" && s.kind === "microsoft" && cloud?.outlook?.length ? { cloud_checks:cloud.outlook } : {}),
+      ...(s.name === "bank_activity" && s.kind === "bank_activity" && cloud?.banks?.length ? { cloud_checks:cloud.banks } : {}),
     }));
   } else {
     unavailable.push("freshness");

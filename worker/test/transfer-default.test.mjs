@@ -306,10 +306,18 @@ for (const kind of ["balance", "payment", "totals", "largest", "deposits", "merc
     assert.ok(f.seen.sql.slice(before).some(sql => kind === "balance" ? /fin_balance_snapshots/.test(sql) : /JOIN fin_transactions/.test(sql)));
     assert.equal(body.ledger.transfers?.length ?? 0, 0);
     if (kind === "balance") {
-      assert.equal(body.answer, reviewedFinalOffer("Your latest synced balances are below.\nThe saved account history is complete.\nNo pending transactions are recorded after these snapshots.\nHere are your recorded balances, with the date for each account; these do not show live or available cash.\nWant help refreshing the bank connection for a newer balance?\nCash accounts (recorded balances):\nyour account ending 1111: $837.19 as of October 11; last update unavailable [1].", "Want help refreshing the bank connection for a newer balance?"));
+      assert.equal(body.answer, [
+        "Your latest recorded balances are below.",
+        "The saved account history is complete.",
+        "No pending transactions are recorded after these snapshots.",
+        "Here are your recorded balances, with the date for each account; these do not show live or available cash.",
+        "Cash accounts (recorded balances):",
+        "your account ending 1111: $837.19 as of October 11; balance saved October 11 at 10:00 AM; bank sync time unavailable [1].",
+        "Want help refreshing the bank connection for a newer balance?",
+      ].join("\n"));
       assert.deepEqual(body.ledger.observation.pending, { count: 0, outflow_minor: 0, inflow_minor: 0, treatment: 'not_included' });
       assert.deepEqual(body.ledger.accounts, [{ account_mask: "1111", balance_group: "cash", current_minor: 83719,
-        as_of: "2026-10-11", last_synced_at: null }]);
+        as_of: "2026-10-11", last_synced_at: null, balance_recorded_at: "2026-10-11T10:00:00Z" }]);
     } else unchanged(body, "plain", Q[kind]);
   });
 }

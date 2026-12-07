@@ -3,7 +3,7 @@
   "warnings": [
     "The query period and account scope are not proved by a simple literal-bounded clean transaction selection.",
     "The complete expected-account inventory is not independently verified.",
-    "Account 1234: 2025-12-03 through 2025-12-03 unverified; $0 quantified; amount unknown; rows seen 2025-12-03 through 2025-12-03.",
+    "Account 1234: 2025-12-03 through 2025-12-03 unverified; amount not known yet; rows seen 2025-12-03 through 2025-12-03.",
     "Account 1234: $12.07 of inflow for 2025-12-03 through 2025-12-03 (postings 2025-12-03 through 2025-12-03) have unproved income, expense or payment membership.",
     "Account 1234: $130.74 of outflow for 2025-12-03 through 2025-12-03 (postings 2025-12-03 through 2025-12-03) have unproved income, expense or payment membership.",
     "Possible duplicate rows or stale same-account approvals remain in the observed accounts.",
@@ -23,7 +23,7 @@
     "Account 1234: $230.62 of outflow for 2025-12-03 through 2025-12-03 (postings 2025-12-03 through 2025-12-03) have unproved income, expense or payment membership.",
     "€87.65 paid; $186.06 paid rests on an unrecorded counterparty. These estimated dollars keep their current treatment in the figure. Confirm these rows.",
     "$24.14 received rests on an earlier unresolved money-type estimate. These estimated dollars keep their current treatment in the figure. Confirm these rows.",
-    "Account 1234: 2025-12-01 through 2025-12-01 unverified; $0 quantified; amount unknown; rows seen 2025-12-01 through 2025-12-01.",
+    "Account 1234: 2025-12-01 through 2025-12-01 unverified; amount not known yet; rows seen 2025-12-01 through 2025-12-01.",
     "Account 1234: $12.07 of inflow for 2025-12-01 through 2025-12-01 (postings 2025-12-01 through 2025-12-01) have unproved income, expense or payment membership.",
     "Account 1234: $130.74 of outflow for 2025-12-01 through 2025-12-01 (postings 2025-12-01 through 2025-12-01) have unproved income, expense or payment membership.",
     "Account 1234: $55.16 may repeat another posting for 2025-12-01 through 2025-12-01; it may be counted twice, or left out when a mirrored feed copy is likely.",

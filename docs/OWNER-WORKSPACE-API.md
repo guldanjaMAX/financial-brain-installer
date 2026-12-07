@@ -662,3 +662,21 @@ therefore reports `degraded:"vector"` and
 `degraded_reason:"entity-vector-authority-unindexed"` until the canonical
 metadata index is built and reprojected. A scoped semantic miss cannot appear
 as a healthy empty result.
+
+## Staged Google connection
+
+With `CLOUD_GOOGLE_ENABLED=1`, Access > Google links to the native owner task page
+at `/app?view=access&google=manage`. Its navigation uses the owner passkey session;
+its API requests also require `X-Brain-App: 1` and same-origin writes. Scoped,
+admin-key-only and anonymous requests cannot manage the Google connection.
+
+`POST /api/oauth/google/start` starts consent, `GET /api/oauth/google/status`
+reports consent plus sanitized enrollment state (`prepared`, `enrolled`, or
+`needs_preparation`), and `POST /api/oauth/google/disconnect` removes the sealed
+cloud grant. `POST /api/oauth/google/enroll` accepts no browser plan: it consumes
+the installer's `GOOGLE_CLOUD_SOURCES` binding only. It verifies the successful
+consent generation, exact baseline/scope, source kind, installation and existing
+ownership, then atomically enrolls the reviewed sources under the durable write
+epoch. It cannot reset progressed cursors or take back a laptop-owned source.
+A stale or incomplete plan yields a private error; a status read never writes.
+See [the installer and owner steps](google-cloud-connect.md).

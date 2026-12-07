@@ -22,10 +22,10 @@ function migrations(root) {
 }
 function loadTables(db, tables) {
   for (const table of TABLES) {
-    // Omitted provider credentials must never be fabricated to satisfy NOT NULL
-    // constraints. TEMP projections shadow only the three status dependencies.
-    if (table.columns) db.exec(`CREATE TEMP TABLE ${table.name} AS SELECT ${table.columns.join(',')} FROM main.${table.name} WHERE 0`);
-    const columns = new Set(db.prepare(`PRAGMA table_info(${table.name})`).all().map(c => c.name));
+    // Give replay queries the current schema without copying any provider rows
+    // or constraints. Only the export's reviewed fields can be populated.
+    if (table.columns) db.exec(`CREATE TEMP TABLE ${table.name} AS SELECT * FROM main.${table.name} WHERE 0`);
+    const columns = new Set(table.columns ?? db.prepare(`PRAGMA table_info(${table.name})`).all().map(c => c.name));
     for (const row of tables[table.name]) {
       const names = Object.keys(row);
       if (names.some(name => !columns.has(name))) fail('EXPORT_INVALID');

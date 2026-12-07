@@ -33,7 +33,7 @@ const check = (n, c, d = "") => {
 
 const migrationFiles = readdirSync(MIGRATIONS).filter((f) => f.endsWith(".sql")).sort();
 const HOUR = 3_600_000;
-const now = Date.now();
+const now = Date.parse('2026-11-29T12:00:00Z');
 
 function env() {
   const db = new DatabaseSync(":memory:");
@@ -43,7 +43,17 @@ function env() {
     }
   }
   const shim = {
+    OAUTH_CLOCK: { now: () => now },
     DB: {
+      async batch(statements) {
+        db.exec('BEGIN');
+        try {
+          const results = [];
+          for (const statement of statements) results.push(await statement.run());
+          db.exec('COMMIT');
+          return results;
+        } catch (error) { db.exec('ROLLBACK'); throw error; }
+      },
       prepare(sql) {
         const shape = (params = []) => ({
           bind: (...next) => shape(next),

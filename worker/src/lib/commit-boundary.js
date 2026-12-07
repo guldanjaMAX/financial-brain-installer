@@ -103,6 +103,47 @@ async function digest(parts) {
     value => value.toString(16).padStart(2, "0")).join("");
 }
 
+// Refresh replay identity includes the actual prepared SQL and bound values,
+// rather than trusting an adapter's claimed content hash. This inspection is
+// read-only and leaves the existing commit path unchanged.
+export async function preparedPayloadDigest(statements) {
+  if (!Array.isArray(statements) || !statements.length || statements.length > 100) throw new TypeError("Invalid prepared payload");
+  let bytes = 0;
+  const count = size => {
+    bytes += size;
+    if (bytes > 8 * 1024 * 1024) throw new TypeError("Prepared payload exceeds its byte budget");
+  };
+  function capture(value) {
+    if (value === null) return { bound: null, canonical: ["null"] };
+    if (typeof value === "string") { count(new TextEncoder().encode(value).length); return { bound: value, canonical: ["text", value] }; }
+    if (typeof value === "number" && Number.isFinite(value)) return { bound: value, canonical: ["number", value] };
+    if (typeof value === "boolean") return { bound: value, canonical: ["boolean", value] };
+    let data;
+    if (value instanceof ArrayBuffer) data = new Uint8Array(value);
+    else if (ArrayBuffer.isView(value)) data = new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+    else if (Array.isArray(value) && value.every(byte => Number.isInteger(byte) && byte >= 0 && byte <= 255)) {
+      count(value.length); const copy = [...value]; return { bound: copy, canonical: ["blob", copy] };
+    }
+    if (!data) throw new TypeError("Unsupported prepared binding");
+    count(data.byteLength);
+    const copy = data.slice();
+    return { bound: value instanceof ArrayBuffer ? copy.buffer : copy, canonical: ["blob", Array.from(copy)] };
+  }
+  const entries = statements.map(statement => {
+    const entry = preparedWrites.get(statement);
+    if (!entry) throw new TypeError("Expected a statement prepared by the boundary");
+    if (sqlTokens(entry.sql).some(token => /^(?:refresh_sources|refresh_items|refresh_run_lock|refresh_commit_guard)$/.test(
+      token.replace(/^["`\[]|["`\]]$/g, "")))) throw new TypeError("Refresh payload cannot change ownership");
+    count(new TextEncoder().encode(entry.sql).length);
+    const captured = entry.args.map(capture);
+    // Sealed bindings live only in the boundary's WeakMap. Neither a reused
+    // provider buffer nor the adapter can change them after hashing.
+    entry.args = captured.map(value => value.bound);
+    return [entry.sql, captured.map(value => value.canonical)];
+  });
+  return digest(entries);
+}
+
 const nonempty = value => typeof value === "string" && value.length > 0;
 
 export async function commit(env, writer, {

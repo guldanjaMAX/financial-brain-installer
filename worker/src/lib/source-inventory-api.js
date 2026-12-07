@@ -7,6 +7,7 @@
  */
 
 import { jsonResponse, privateNoStore, validateAdminKey } from "./core.js";
+import { isD1Busy, d1BusyResponse } from "./d1-busy.js";
 import { backendOf, D1 } from "./store.js";
 import { ownerSessionPrincipal } from "./owner-auth.js";
 import { sourceInventory, sourceRecoveryCandidates } from "./store-d1.js";
@@ -272,6 +273,7 @@ export async function handleSourceInventoryApi(env, request) {
         limitations: sourceInventoryLimitations(),
       });
     } catch (error) {
+      if (isD1Busy(error)) return d1BusyResponse();
       if (missingInventoryFence(error) && !cursor) {
         // A pre-45 database has no generation to fabricate. Reuse its existing
         // single-page compatibility guard, then return the complete v3 shape.
@@ -280,7 +282,10 @@ export async function handleSourceInventoryApi(env, request) {
             const inventory = await sourceInventory(env, { now: Date.parse(asOf) });
             return respond({ contract_version: 3, kind: "source_freshness", as_of: asOf,
               sources: projectSourceFreshness(inventory.rows.filter(row => row.registered)) });
-          } catch { return respond({ error: "source freshness is unavailable", code: "source_inventory_unavailable" }, 503); }
+          } catch (error) {
+            if (isD1Busy(error)) return d1BusyResponse();
+            return respond({ error: "source freshness is unavailable", code: "source_inventory_unavailable" }, 503);
+          }
         }
         mode = "inventory";
         limit = SOURCE_INVENTORY_MAX_PAGE_SIZE;
@@ -302,6 +307,7 @@ export async function handleSourceInventoryApi(env, request) {
         limit,
       });
     } catch (error) {
+      if (isD1Busy(error)) return d1BusyResponse();
       const changed = error?.code === "source_recovery_changed";
       const detail = inventoryFailureDetail(error);
       logInventoryFailure(changed ? "recovery snapshot" : "recovery", detail);
@@ -372,6 +378,7 @@ export async function handleSourceInventoryApi(env, request) {
   try {
     inventory = await sourceInventory(env, { now: Date.parse(asOf) });
   } catch (error) {
+    if (isD1Busy(error)) return d1BusyResponse();
     const code = ["source_inventory_too_large", "source_inventory_upgrade_required"].includes(error?.code)
       ? error.code : "source_inventory_unavailable";
     const detail = inventoryFailureDetail(error);

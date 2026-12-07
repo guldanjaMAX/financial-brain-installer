@@ -17,7 +17,7 @@ import { randomBytes } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { writeAdminKeyFile } from "../operations/admin-key-file.mjs";
+import { renderClaudeWorkspaceGuide } from "../operations/claude-workspace.mjs";
 import { handleMcp } from "../worker/src/lib/mcp-endpoint.js";
 import { createProductFixture, seedOwnedEntity } from "../worker/test/product-contract-fixture.mjs";
 import { withLedgerAnswer } from "../worker/src/lib/ledger-answer.js";
@@ -118,10 +118,9 @@ function fixtureRuntime(url, profile = "") {
   mkdirSync(home);
   const manifest = join(root, "brain.manifest.json");
   writeFileSync(manifest, JSON.stringify({ operations: { admin_key_secret: null } }));
-  writeAdminKeyFile(join(root, ".brain-admin-key"), randomBytes(24).toString("hex"),
-    process.platform === "win32"
-      ? { environment: process.env, username: process.env.USERNAME || process.env.USER }
-      : { environment: { HOME: home } });
+  // The MCP reader supports legacy adjacent keys. Write a synthetic fixture
+  // directly so these route tests do not invoke the native credential helper.
+  writeFileSync(join(root, ".brain-admin-key"), randomBytes(24).toString("hex"), { mode: 0o600 });
   const launchctl = join(root, "launchctl-fixture");
   writeFileSync(launchctl, "#!/bin/sh\nexit 99\n", { mode: 0o700 });
   const env = { HOME: home, TMPDIR: root, BRAIN_URL: url, BRAIN_NAME: "fixture-brain",
@@ -330,7 +329,7 @@ test("local MCP rebuilds meaning_search from closed counts and omits invalid val
 await test("Optimize guidance remains map-first", async () => {
   const { instructions } = await initializeResponse("owner-assistant");
   const skill = readFileSync(new URL("../skills/financial-brain-technician/SKILL.md", import.meta.url), "utf8");
-  const workspace = readFileSync(new URL("../operations/claude-workspace.mjs", import.meta.url), "utf8");
+  const workspace = renderClaudeWorkspaceGuide(join(tmpdir(), "brain.manifest.json"));
 
   assertMapOpeningSequence(instructions, "MCP runtime guidance");
   assertMapOpeningSequence(skill, "technician skill");
@@ -392,6 +391,32 @@ await test("Optimize guidance remains map-first", async () => {
   console.log("PASS MCP Optimize guidance is map-first and keeps preview and activation separate");
 });
 
+await test("the onboarding interview reads back the accounts and asks once before continuing", async () => {
+  const { instructions, tools } = await initializeResponse("owner-assistant");
+  const skill = readFileSync(new URL("../skills/financial-brain-technician/SKILL.md", import.meta.url), "utf8");
+  const workspace = renderClaudeWorkspaceGuide(join(tmpdir(), "brain.manifest.json"));
+  const mapTool = tools.find(tool => tool.name === "brain_financial_map");
+  for (const guidance of [instructions, skill, workspace, mapTool.description]) {
+    const text = guidance.replace(/\s+/g, " ");
+    let cursor = orderedIndex(text, /greet them right away/i, -1, "greeting");
+    cursor = orderedIndex(text, /first money step[\s\S]*Financial Map read|first money step[\s\S]*map read/i, cursor, "session map read");
+    cursor = orderedIndex(text, /grouped by person or business, with bank name and last four/i, cursor, "grouped list");
+    cursor = orderedIndex(text, /Ask once: "Is this account list correct and complete\?" Wait for the answer/i, cursor, "single question");
+    assert.equal(text.match(/Is this account list correct and complete\?/g)?.length, 1);
+    cursor = orderedIndex(text, /owner_asserted_complete[\s\S]*known_partial[\s\S]*never_connected[\s\S]*sets [`"]?unknown/i, cursor, "all answer states");
+    orderedIndex(text, /Between questions, read at most one focused piece of evidence/i, cursor, "focused follow-up");
+    assert.match(text, /for the first time in (?:this|the) session/i);
+    assert.equal(text.match(/This sends no Financial Map snapshot/g)?.length, 1);
+    assert.match(text, /When the owner asks to save, (?:use|submit)[\s\S]*one passkey confirmation/i);
+    assert.match(text, /only the affected subtotal|only the subtotal or classification affected/i);
+    assert.match(text, /If the read needs a progress line, say only: "I'll check that detail while we go\."/);
+    assert.match(text, /If a read would stall the next question, ask using what is already known and defer that read/);
+    assert.match(text, /At the first read-back, before any request for approval, say "This isn't saved yet" once/);
+    assert.equal(text.match(/This isn't saved yet/g)?.length, 1);
+  }
+  assert.match(skill.replace(/\s+/g, " "), /Defer the full inventory to the remaining audit checks/);
+});
+
 // 1. A healthy no-match requires a second search before the scoped finding.
 //    Pin the complete handoff contract byte for byte.
 await test("healthy empty think is search-scoped", async () => {
@@ -449,7 +474,11 @@ await test("answer_withheld keeps the reviewed notice, reason, and candidate row
     gaps: [],
   });
   assert.equal(out.search_status, "answer_withheld");
-  assert.equal(out.answer, null);
+  assert.match(out.answer, /Coverage:.*Missing or counted twice:.*Estimates:.*How to check:/s);
+  assert.ok(out.answer.includes('Synthetic amount'));
+  assert.equal(out.answer_kind, 'document_reading');
+  assert.equal(out.results[0].snippet, 'Synthetic amount');
+  assert.equal(out.answer_contract.kind, 'document');
   assert.equal(out.confidence.band, "Low", "incomplete answers retain a data-based score");
   assert.ok(out.confidence.percent <= 30);
   assert.ok(out.confidence.missing.length);
@@ -570,8 +599,8 @@ await test("local MCP routes non-money answers through search and preserves expl
   const { instructions, tools } = await initializeResponse("owner-assistant");
   const readOnly = await initializeResponse("librarian");
   assert.deepEqual(tools.map(tool => tool.name), [
-    "brain_money_query", "brain_money_overview", "brain_money_guide", "brain_think", "brain_search", "brain_fetch", "brain_remember", "brain_health", "brain_financial_map",
-  ], "the owner-assistant write profile keeps its exact nine-tool surface");
+    "brain_money_query", "brain_money_overview", "brain_money_guide", "brain_save_report", "brain_list_reports", "brain_run_report", "brain_update_report", "brain_delete_report", "brain_think", "brain_search", "brain_fetch", "brain_remember", "brain_health", "brain_financial_map",
+  ], "the owner-assistant write profile keeps its exact fourteen-tool surface, including five owner report tools");
   assert.deepEqual(readOnly.tools.map(tool => tool.name), ["brain_think", "brain_search", "brain_fetch"],
     "the librarian read-only profile keeps its exact three-tool surface without owner money tools");
 
@@ -605,7 +634,7 @@ await test("local MCP routes non-money answers through search and preserves expl
 await test("broad search-first prompts use the guarded route while one-document questions stay plain", async () => {
   const { instructions, tools } = await initializeResponse("owner-assistant");
   assert.deepEqual(tools.map(tool => tool.name), [
-    "brain_money_query", "brain_money_overview", "brain_money_guide", "brain_think", "brain_search", "brain_fetch", "brain_remember", "brain_health", "brain_financial_map",
+    "brain_money_query", "brain_money_overview", "brain_money_guide", "brain_save_report", "brain_list_reports", "brain_run_report", "brain_update_report", "brain_delete_report", "brain_think", "brain_search", "brain_fetch", "brain_remember", "brain_health", "brain_financial_map",
   ], "the real MCP initialize and tool-list decision points were reached");
   const renderedOwnerContract = readFileSync(
     new URL("../templates/owner-contract/answer-contract-v1.md", import.meta.url),
@@ -801,8 +830,8 @@ await test("remote incomplete coverage retains newest metadata and unavailable s
   assert.equal(partial.newer_unreliably_dated, 1);
   assert.equal(partial.results.length, 2);
   assert.deepEqual(partial.gaps, gaps);
-  // 0.4.28 keeps readable candidates as attributed, likely statements with gaps.
-  assert.match(partial.note, /^Likely relevant:/);
+  assert.equal(partial.results[0].snippet, unreliable.snippet);
+  assert.match(partial.note, /provisional/i);
   const unavailable = await remoteCall({ status: "search_unavailable", results: [], gaps: [] }, "search");
   assert.deepEqual(Object.keys(unavailable).sort(), ["confidence", "confidence_text", "gaps", "note", "results"]);
   assert.equal(unavailable.confidence.band, "Low");
@@ -821,7 +850,7 @@ await test("remote refused ask scopes its line and confidence beside an unchange
   const unavailable = await remoteCall({ status: "search_unavailable", answer: "The documents do not answer the question.", confidence, results: [], citations: [], gaps: [] }, "ask");
   assert.match(unavailable, /coverage is incomplete.*provisional/i);
   assertOwnerEvidence(unavailable);
-  assert.match(unavailable, /Missing or counted twice: A completed search over the requested sources and periods/);
+  assert.match(unavailable, /Missing or counted twice:.*A completed search over the requested sources and periods/s);
   assert.doesNotMatch(unavailable, /Confidence nothing is recorded|I didn't find a matching record|fixture evidence/);
 });
 
@@ -905,27 +934,35 @@ await test("R4 remote refused ask reports candidates with titles and dates", asy
 
 await test("R4 remote refusal preserves ledger and source coverage limits", async () => {
   for (const type of ["ledger_out_of_coverage", "ledger_not_consulted", "coverage_stale"]) {
-    const detail = "Fixture bank feed covered through 2026-10-10.";
+    const connectorGap = type === "coverage_stale";
+    const detail = connectorGap ? "Email failed and Drive was refused." : "Fixture bank feed covered through 2026-10-10.";
     const out = await remoteCall({ answer: "The documents do not answer the question.", results: [reliable], citations: [], gaps: [{ type, detail }] }, "ask");
-    assert.ok(out.includes(detail));
+    if (connectorGap) {
+      assert.doesNotMatch(out, /\b(?:error|failed|broken|problem|issue|warning|refused)\b/i);
+      assert.equal(out.match(/coverage for this question is being confirmed/g)?.length, 1);
+    } else assert.ok(out.includes(detail));
     assert.match(out, /I found 1 record/);
     if (type === "ledger_out_of_coverage") assert.ok(out.split("\n").includes(
       "Want help connecting or refreshing the bank records for those dates?",
     ));
     const empty = await remoteCall({ answer: null, results: [], citations: [], gaps: [{ type, detail }] }, "ask");
-    assert.ok(empty.includes(detail), "empty synthesis still carries the real reason");
+    if (connectorGap) {
+      assert.doesNotMatch(empty, /\b(?:error|failed|broken|problem|issue|warning|refused)\b/i);
+      assert.equal(empty.match(/coverage for this question is being confirmed/g)?.length, 1);
+    } else assert.ok(empty.includes(detail), "empty synthesis still carries the real reason");
   }
   assert.equal(await remoteCall({ answer: "Fixture supported answer.", results: [], citations: [], gaps: [] }, "ask"), "Fixture supported answer.\n\n0 retrieved records; retrieval alone does not verify an answer; Still needed: The complete relevant document set and independent verification of the answer; A matching readable source record; this answer may be incomplete.\nWant to check the original record?");
 });
 
-for (const status of ["coverage_incomplete", "search_unavailable"]) for (const type of ["ledger_out_of_coverage", "ledger_not_consulted"]) await test(`F5 ${status} retains authorized ${type} without candidate records`, async () => {
+for (const status of ["coverage_incomplete", "search_unavailable"]) for (const type of ["ledger_out_of_coverage", "ledger_not_consulted"]) await test(`F5 ${status} retains authorized ${type} beside candidate excerpts`, async () => {
   const detail = "Fixture bank feed covered through 2032-04-30.";
   const notice = "Fixture document search could not be completed.";
   const payload = { answer: null, status, notice, results: [reliable],
     citations: [{ n: 1, title: "Candidate citation must stay hidden" }], gaps: [{ type, detail }] };
   const out = await remoteCall(payload, "ask");
-  // 0.4.28 returns the authorized candidate reading even when document coverage is incomplete.
-  assert.match(out, /Likely relevant:.*Fixture reliable/s, "the returned-record decision was reached");
+  assert.match(out, /As of 2026-09-15, the record "Fixture reliable" says: "Fixture record" \[1\]/,
+    "the returned-record decision was reached");
+  assert.match(out, /Coverage:.*Missing or counted twice:.*Estimates:.*How to check:/s);
   assert.ok(out.includes(detail));
   const nextStep = status === "coverage_incomplete"
     ? 'Next: say "check my Brain" to see which source is still loading, then ask again.'
@@ -933,9 +970,8 @@ for (const status of ["coverage_incomplete", "search_unavailable"]) for (const t
   assert.equal(out.split("\n").at(-1), nextStep, "reviewed refusal action is final");
   assert.equal((out.match(/\bWant[^?]*\?/g) || []).length, 0, "no extra bank invitation beside Next");
   assert.doesNotMatch(out, /Candidate citation|I found 1 record/);
-  // 0.4.28 the completed partial search reads one candidate (30); unavailable search remains 10.
-  assertOwnerEvidence(out);
-  assert.match(out, /Missing or counted twice:.*(?:completed search|matching bank rows)/is);
+  assert.match(out, /while the rest of the question stays open/);
+  assert.doesNotMatch(out, /The answer or source read did not complete/);
   const control = await remoteCall({ ...payload, status: undefined, notice: undefined, results: [], citations: [] }, "ask");
   assert.ok(control.includes(detail));
 });

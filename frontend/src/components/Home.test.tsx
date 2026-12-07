@@ -1,7 +1,8 @@
+import { ownerSourceStatus } from "../../../worker/src/lib/owner-source-status.js";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { FinanceScopeProvider } from "./FinanceScope";
-import { AttentionList, FirstFinancialEntityPrompt, Glance, Home, needsFirstFinancialEntity, pendingCountLabel, PhaseNotice, SourceCoverageDetailView, SourceChip, SystemProblems } from "./Home";
+import { AttentionList, FirstFinancialEntityPrompt, Glance, Home, needsFirstFinancialEntity, pendingCountLabel, PhaseNotice, SourceCoverage, SourceCoverageDetailView, SourceChip, SystemProblems } from "./Home";
 import { CashSection } from "./ThisYear";
 import { UnsortedReview } from "./AddReview";
 import type { FinSnapshot } from "../lib/api";
@@ -161,7 +162,7 @@ describe("home composition", () => {
     expect(status.problems).toContain(integrityWarning);
     const phase = derivePhase(status);
     expect(phase).toBe("problems");
-    expect(phraseFor(phase, status)).toBe("One source needs a look. See Brain status below.");
+    expect(phraseFor(phase, status)).toBe("You can ask questions from the records your Brain has saved.");
     const html = renderToStaticMarkup(<PhaseNotice phase={phase} status={status} />);
     expect(html).toContain('href="#brain-status"');
     expect(renderToStaticMarkup(<SystemProblems status={status} />)).toContain('id="brain-status"');
@@ -227,7 +228,7 @@ describe("home composition", () => {
     expect(needsFirstFinancialEntity("selected", [])).toBe(false);
   });
 
-  it("names unreadable documents and stale sources instead of relying on the generic problem state", () => {
+  it("names unreadable documents and keeps source state out of the owner status", () => {
     const snapshot = {
       ledger_installed: true,
       deadlines: [],
@@ -245,10 +246,7 @@ describe("home composition", () => {
 
     expect(documents).toContain("Unreadable copy");
     expect(documents).toContain("This copy could not be read");
-    expect(source).not.toMatch(/>Source out of date<\/span>/);
-    expect(source).toContain("Problem");
-    expect(source.match(/rounded-full/g)).toHaveLength(1);
-    expect(source).toContain('title="Source out of date"');
+    expect(source).toBe("");
   });
 });
 
@@ -297,6 +295,23 @@ describe("a rounded bank balance never reads as exact", () => {
 
 
 describe("owner coverage text", () => {
+  it("shows source names and saved records without printing connector states or zero counts", () => {
+    const status = {
+      sources: [
+        { label: "Email", kind: "gmail", state: "broken", documents: 7, reason: "Gmail refresh error" },
+        { label: "Drive", kind: "drive", state: "error", documents: 0, reason: "Drive sync failed" },
+        { label: "Calendar", kind: "calendar", state: "never_synced", documents: 0, reason: "Calendar was refused" },
+      ],
+      problems: [{ id: "empty_source", title: "Source error", detail: "0 documents", severity: "warn" }],
+    } as unknown as SystemStatus;
+    const html = renderToStaticMarkup(<><SourceCoverage status={status} /><SystemProblems status={status} /></>);
+    expect(html).toContain("Email");
+    expect(html).toContain("7 documents");
+    expect(html).toContain("Drive");
+    expect(html).toContain("Calendar");
+    expect(html).not.toMatch(/\b(?:error|failed|broken|problem|issue|warning|refused|0 documents)\b/i);
+  });
+
   it("renders both January receipt bounds in the facts and adjacent caveat", () => {
     const coverage = {
       starter_context: { state: "ready" }, live_updates: { state: "current" },
@@ -323,11 +338,37 @@ describe("owner coverage text", () => {
       history: { state: "running" }, meaning_search: { state: "projecting" },
       confirmed_range: { from: null, through: null },
       target_range: { from: null, through: null }, current_window: null,
-      counts: { seen: 73, accepted: 72, refused: 1, failed: 0 },
+      counts: { seen: 73, accepted: 72, refused: 1, failed: 2 },
       last_progress_at: "2027-01-15T23:59:00.000Z",
       projection_pending: 1, waiting_on_owner_machine: false,
     } as const;
     const html = renderToStaticMarkup(<SourceCoverageDetailView label="Email" coverage={coverage} />);
     expect(html).toContain("Last progress Jan 15, 2027");
+    expect(html).not.toMatch(/\b(?:error|failed|broken|problem|issue|warning|refused)\b/i);
   });
+});
+
+
+describe("calm source status", () => {
+  const now = Date.parse("2026-12-05T15:00:00.000Z");
+  const base = { name: "gmail", kind: "gmail", state: "ok", documents: 10000,
+    days_since_ingest: 0, last_good_run_at: "2026-12-05T14:00:00.000Z",
+    gmail_unreadable_count: 22, gmail_set_aside_count: 22, gmail_set_aside_reasons: { malformed_mime: 22 } };
+  for (const { label, source, expected, absent } of [
+    { label: "small omissions", source: base, expected: /OK[\s\S]*22 emails|22 emails[\s\S]*OK/, absent: /Needs you/ },
+    { label: "backlog with a date", source: { ...base, name: "drive", kind: "drive", state: "indexing", continuation: "catching_up",
+      coverage: { confirmed_range: { through: "2026-12-03T23:00:00.000Z" } } }, expected: /Google Drive is caught up through 2026-12-03/, absent: /is up to date/ },
+    { label: "Gmail backlog without a date", source: { ...base, state: "indexing", continuation: "catching_up" },
+      expected: /caught-up-through date has not been recorded/, absent: /caught up through \d/ },
+    { label: "expired access", source: { ...base, state: "broken", issue_code: "AUTH_EXPIRED" }, expected: /Needs you/, absent: /nothing you need to do/ },
+    { label: "months old", source: { ...base, days_since_ingest: 92, last_good_run_at: "2026-09-04T14:00:00.000Z" }, expected: /Needs you/, absent: /Gmail is up to date/ },
+  ]) {
+    it(`renders ${label} from the shared source decision`, () => {
+      const status = { sources: [{ ...source, coverage: undefined, label: "Gmail", owner_status: ownerSourceStatus(source, { now, scheduled: true }) }] } as never;
+      const html = renderToStaticMarkup(<SourceCoverage status={status} />);
+      expect(html).toMatch(expected);
+      expect(html).not.toMatch(absent);
+      expect(html.replace(/<[^>]*>/g, "")).not.toMatch(/confidence|\bHigh\b|\d+%/i);
+    });
+  }
 });

@@ -1,0 +1,122 @@
+# Build and sign the QuickBooks Desktop read-only reader pilot's SDK caller (FinancialBrainQuickBooksReader.exe).
+# QuickBooks shows the publisher of the process that makes the SDK calls, so this x86 exe is what gets signed.
+# Pilot only: MAIN can adopt a reviewed artifact for the owner daily reader by exact hash. Re-signing changes the bytes QuickBooks
+# remembers for an approved app, so build once per reviewed source change.
+name: qbd-reader-signing
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: qbd-reader-signing
+  cancel-in-progress: false
+
+jobs:
+  sign:
+    if: >-
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+      vars.SIGNING_REPOSITORY != '' &&
+      github.repository == vars.SIGNING_REPOSITORY
+    runs-on: windows-latest
+    timeout-minutes: 15
+    environment: artifact-signing
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: compile x86 and run the offline request-gate self-test
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+          if (-not (Test-Path -LiteralPath $csc -PathType Leaf)) { throw 'compiler unavailable' }
+          New-Item -ItemType Directory -Path dist -Force | Out-Null
+          & $csc /nologo /target:exe /platform:x86 /optimize+ /warnaserror+ /out:dist\FinancialBrainQuickBooksReader.exe operations\qbd-reader\FinancialBrainQuickBooksReader.cs
+          if ($LASTEXITCODE -ne 0) { throw 'reader compile failed' }
+          $version = & .\dist\FinancialBrainQuickBooksReader.exe --version
+          if ($LASTEXITCODE -ne 0 -or $version -cnotmatch 'app="Financial Brain QuickBooks Reader \(read-only\)" x86=true$') { throw 'reader identity check failed' }
+          $test = & .\dist\FinancialBrainQuickBooksReader.exe --self-test
+          if ($LASTEXITCODE -ne 0 -or $test -cnotmatch '^SELF_TEST_PASS') { throw 'reader self-test failed' }
+          $bytes = [IO.File]::ReadAllBytes((Resolve-Path dist\FinancialBrainQuickBooksReader.exe))
+          $pe = [BitConverter]::ToInt32($bytes, 0x3c)
+          if ([BitConverter]::ToUInt16($bytes, $pe + 4) -ne 0x14c -or [BitConverter]::ToUInt16($bytes, $pe + 24) -ne 0x10b) { throw 'x86 PE image required' }
+          "$version / $test" >> $env:GITHUB_STEP_SUMMARY
+
+      - name: sign in to Azure with GitHub OIDC
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: sign with Artifact Signing
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          endpoint: ${{ vars.ARTIFACT_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.ARTIFACT_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.ARTIFACT_SIGNING_PROFILE }}
+          files: ${{ github.workspace }}\dist\FinancialBrainQuickBooksReader.exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          exclude-environment-credential: true
+          exclude-workload-identity-credential: true
+          exclude-managed-identity-credential: true
+          exclude-shared-token-cache-credential: true
+          exclude-visual-studio-credential: true
+          exclude-visual-studio-code-credential: true
+          exclude-azure-cli-credential: false
+          exclude-azure-powershell-credential: true
+          exclude-azure-developer-cli-credential: true
+          exclude-interactive-browser-credential: true
+
+      - name: verify publisher and timestamp and record the exact identity
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = (Resolve-Path dist\FinancialBrainQuickBooksReader.exe).Path
+          $signature = Get-AuthenticodeSignature -LiteralPath $exe
+          if ($signature.Status -ne 'Valid') { throw "the reader signature is $($signature.Status), not Valid" }
+          if (-not $signature.TimeStamperCertificate) { throw 'the reader signature carries no timestamp' }
+          $publisher = $signature.SignerCertificate.GetNameInfo([Security.Cryptography.X509Certificates.X509NameType]::SimpleName, $false)
+          if ($publisher -cne 'Financial Brain LLC') { throw 'unexpected publisher' }
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse -Filter signtool.exe |
+            Where-Object { $_.FullName -match '\\x64\\' } | Sort-Object FullName | Select-Object -Last 1
+          if (-not $signtool) { throw 'signtool.exe was not found' }
+          & $signtool.FullName verify /pa /tw $exe
+          if ($LASTEXITCODE -ne 0) { throw "signtool verify failed with exit code $LASTEXITCODE" }
+          & $exe --self-test
+          if ($LASTEXITCODE -ne 0) { throw 'signed reader self-test failed' }
+          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash.ToLowerInvariant()
+          "$hash  FinancialBrainQuickBooksReader.exe" | Set-Content -Encoding ascii dist\FinancialBrainQuickBooksReader.exe.sha256
+          [ordered]@{
+            filename = 'FinancialBrainQuickBooksReader.exe'
+            app_name = 'Financial Brain QuickBooks Reader (read-only)'
+            bytes = (Get-Item -LiteralPath $exe).Length
+            sha256 = $hash
+            signature = [string]$signature.Status
+            publisher = $publisher
+            signer_thumbprint = $signature.SignerCertificate.Thumbprint
+            timestamp_present = [bool]$signature.TimeStamperCertificate
+            source_sha = $env:GITHUB_SHA
+            run_id = $env:GITHUB_RUN_ID
+          } | ConvertTo-Json | Set-Content -Encoding utf8 dist\reader-artifact.json
+          "Signed reader SHA-256: $hash (publisher $publisher)" >> $env:GITHUB_STEP_SUMMARY
+
+      - name: upload the signed reader
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: qbd-reader-signed-x86-${{ github.run_id }}
+          path: |
+            dist/FinancialBrainQuickBooksReader.exe
+            dist/FinancialBrainQuickBooksReader.exe.sha256
+            dist/reader-artifact.json
+          if-no-files-found: error
+          retention-days: 7

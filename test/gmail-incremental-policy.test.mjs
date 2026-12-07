@@ -314,10 +314,11 @@ if (process.platform !== "win32") {
     sinceSchema?.type === "string" && sinceSchema?.format === "date" &&
     sinceSchema?.pattern === "^\\d{4}-\\d{2}-\\d{2}$",
     JSON.stringify(sinceSchema));
-  check("an absent Gmail floor preserves the prior query and policy fingerprint",
+  // Extraction policy 2 deliberately rechecks older mail for unread attachment contents.
+  check("an absent Gmail floor preserves the query and current extraction-policy fingerprint",
     gmailQuery() === DEFAULT_QUERY &&
     gmailPolicyFingerprint({ credentialScannerFingerprint: "fixture-scanner" }) ===
-      "7220687d0100ae90edf4a17419811b14a1c537a0fc55bbe005b161069424385a",
+      "61aa6e108cc7f45586dd6a7ed8e4b41946706cd9a1b36da77a3dcea8d4aaf02a",
     gmailQuery());
   check("a Gmail floor changes both the full-list query and policy fingerprint",
     gmailQuery({ since: "2022-03-01" }) === `${DEFAULT_QUERY} after:2022/03/01` &&

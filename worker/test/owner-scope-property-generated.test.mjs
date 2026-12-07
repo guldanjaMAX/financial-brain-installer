@@ -339,6 +339,25 @@ test('ownership denominator remains independent of residual nickname and conflic
 });
 
 // Seed 0x6b051127: same-owner additions must not replace a residual label.
+test('generic compound income selectors retain confirmed ownership and exact cents', async () => {
+  const f = fixture();
+  const accounts = [
+    { id: 0, owner: 'personal', kind: 'checking', label: 'Private Checking', balance: 10000, incoming: 90000, charge: 100 },
+    { id: 1, owner: 'business', kind: 'checking', label: 'Checking', balance: 20000, incoming: 5029, charge: 200 },
+    { id: 2, owner: 'business', kind: 'savings', label: 'Business Other', balance: 30000, incoming: 5000, charge: 300 },
+  ];
+  try {
+    for (const alias of ['Business Checking', 'my business checking', 'our business checking', 'business accounts']) {
+      const c = { id: 'generic-income', operation: 'in', scope: 'business', alias };
+      const body = await answer(c, accounts, f);
+      assert.equal(observed(c, body), 10029, alias);
+      assert.equal(body.identity_resolution?.state, undefined);
+      assert.ok(body.citations.length > 0, 'selected income retains ledger evidence');
+      assert.deepEqual([...new Set(body.citations.map(ref => ref.account_mask))].sort(), ['1001', '1002']);
+    }
+  } finally { f.close(); }
+});
+
 test('residual nickname intersection generated readers and green controls', async () => {
   const f = fixture();
   let seed = 0x6b051127;

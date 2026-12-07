@@ -10,7 +10,8 @@ import { planDailyRefresh } from "../operations/daily-refresh-plan.mjs";
 import { runDailyRefresh } from "../operations/daily-refresh-run.mjs";
 import { dailyObservationStatus, observeDailyRun, renderDailyObservation } from "../operations/daily-refresh-observation.mjs";
 import * as drive from "../connectors/google-drive.mjs";
-import { verifyDriveIncrementalWorker } from "../operations/drive-incremental.mjs";
+import { renderDriveIncrementalStatus, verifyDriveIncrementalWorker } from "../operations/drive-incremental.mjs";
+import { scanPdf, textPdf } from "./fixtures/scan-pdf.mjs";
 import { batchStream, splitOversized, prefetch, loadState as realLoadState, saveState as realSaveState } from "../ingest/run.mjs";
 import { createProductFixture } from "../worker/test/product-contract-fixture.mjs";
 
@@ -21,7 +22,7 @@ const file = (id, parent = "reviewed", extra = {}) => ({ id, name: `${id}.txt`,
   mimeType: "text/plain", parents: [parent], size: String(content.length), modifiedTime: stamp, ...extra });
 const folder = (id, parent) => ({ id, name: id, mimeType: drive.FOLDER_MIME, parents: parent ? [parent] : [] });
 
-function harness({ state = {}, pages = {}, entries = [], fault = null, compactSaves = false } = {}) {
+function harness({ state = {}, pages = {}, entries = [], fault = null, compactSaves = false, readMedia = () => content } = {}) {
   state = { version: 1, done: {}, skipped: {}, credential_scanner_fingerprint: credentialScannerFingerprint(true), ...state };
   const calls = [], sent = [], receipts = [], saves = [];
   const byId = new Map([folder("reviewed", "account-root"), folder("account-root"),
@@ -35,7 +36,7 @@ function harness({ state = {}, pages = {}, entries = [], fault = null, compactSa
     if (id === "startPageToken") return Response.json({ startPageToken: "seed-page" });
     if (id === "changes") { assert.ok(pages[page], "unexpected change page"); return Response.json(pages[page]); }
     assert.notEqual(id, "files", "incremental ingest must never list the corpus");
-    if (url.searchParams.get("alt") === "media") return new Response(content);
+    if (url.searchParams.get("alt") === "media") return new Response(readMedia(id));
     assert.ok(byId.has(id === "root" ? "account-root" : id), "unexpected metadata lookup");
     return Response.json(byId.get(id === "root" ? "account-root" : id));
   } };
@@ -103,7 +104,10 @@ async function dailyDrive(h, now = () => Date.parse(stamp), laterSources = []) {
       const receipt = h.receipts.at(-1);
       const accepted = h.receipts.findLast(row => row.status === "ready" && row.docs_added > 0);
       return { drive: { kind: "drive", last_successful_run_at: accepted?.completed_at || prior,
+        status: receipt?.status, state: receipt?.failure_evidence?.error_class === 'file_attention' ? 'review' : null,
+        last_failure: receipt?.failure_evidence,
         latest_run: receipt && { ...receipt, metrics_version: 1, finished_at: receipt.completed_at,
+          run_id: `synthetic-${h.receipts.length}`,
           outcome: receipt.status === "error" ? "failed" : receipt.docs_added > 0 ? "complete" : "empty" } } };
     },
     now: () => new Date(now()),
@@ -393,10 +397,14 @@ for (const kind of ["removal", "missing ID", "both", "both with a failure"]) {
           "page-2": { changes: [{ fileId: "later", file: file("later") }], newStartPageToken: "caught-up" } },
     });
     const daily = await dailyDrive(h);
-    assert.equal(daily.status, extraFailure ? "failed" : "waiting_for_owner");
+    assert.equal(daily.status, extraFailure ? "failed" : "partial");
     assert.equal(daily.sources.length, 1);
-    if (!extraFailure) assert.equal(daily.sources[0].reason, "Google Drive needs your review.");
-    assert.equal(h.receipts.at(-1).issue_code, extraFailure ? "INGEST_FAILED" : "SAFETY_REVIEW_REQUIRED");
+    if (!extraFailure) {
+      assert.match(daily.sources[0].reason, /copies retained|unidentified items/);
+      assert.equal(daily.sources[0].freshness_advanced, true);
+      assert.equal(daily.sources[0].check_verified, true);
+    }
+    assert.equal(h.receipts.at(-1).issue_code, "INGEST_FAILED");
     assert.equal(h.receipts.at(-1).docs_failed, Number(extraFailure));
     assert.equal(h.saves.at(-1).sync_token, "caught-up");
     assert.deepEqual(h.sent.map(doc => doc.source_id), extraFailure ? [] : ["later"]);
@@ -649,6 +657,32 @@ test("over-limit files have exact durable reasons and do not hold later addition
   assert.equal(receipt.docs_failed, 0);
   assert.equal(receipt.docs_refused, 1);
   assert.match(receipt.detail, /1 file set aside/);
+});
+
+test("image-only PDFs, oversized files and extensionless files are set aside with reasons", async () => {
+  const scan = scanPdf();
+  const files = ["scan-a", "scan-b"].map(id => file(id, "reviewed", {
+    name: `${id}.pdf`, mimeType: "application/pdf", size: String(scan.length),
+  }));
+  files.push(file("oversize", "reviewed", { size: String(drive.DOWNLOAD_LIMIT + 1) }),
+    file("no-suffix", "reviewed", { name: "no-suffix", mimeType: "application/octet-stream" }), file("control"));
+  const h = harness({ state: { sync_token: "old-page" }, readMedia: id => id.startsWith("scan-") ? scan : content,
+    pages: { "old-page": { changes: files.map(f => ({ fileId: f.id, file: f })), newStartPageToken: "done-page" } } });
+  const result = await h.run();
+  assert.deepEqual(h.sent.map(entry => entry.source_id), ["control"]);
+  assert.equal(result.set_aside, 4);
+  assert.equal(result.complete, true);
+  assert.equal(h.state.sync_token, "done-page");
+  const status = renderDriveIncrementalStatus(h.state);
+  for (const id of ["scan-a", "scan-b"]) {
+    assert.match(status, new RegExp(`${id}\\.pdf .*no text layer.*set aside`, "u"));
+  }
+  assert.match(status, /oversize\.txt .*over the 8MB limit.*set aside/u);
+  assert.match(status, /no-suffix .*no extension.*set aside/u);
+  const receipt = h.receipts.at(-1);
+  assert.equal(receipt.docs_failed, 0);
+  assert.deepEqual(parseProviderWithheldReason(receipt.refusal_reason, "drive", receipt.docs_refused)?.reasons,
+    { drive_file_no_text: 2, drive_file_too_large: 1, drive_file_unsupported_type: 1 });
 });
 
 test("expired change tokens fail visibly and preserve the token without walk or reseed", async () => {
@@ -988,10 +1022,10 @@ test("a file no longer returned by metadata lookup is retained for review withou
   assert.equal(h.state.sync_token, "done-page");
   assert.equal(result.feed_caught_up, true);
   assert.equal(result.complete, false);
-  assert.deepEqual(daily.sources.map(source => [source.status, source.reason]), [
-    ["waiting_for_owner", "Google Drive needs your review."],
-  ]);
-  assert.equal(h.receipts.at(-1).issue_code, "SAFETY_REVIEW_REQUIRED");
+  assert.deepEqual(daily.sources.map(source => source.status), ['partial']);
+  assert.match(daily.sources[0].reason, /copies retained/);
+  assert.equal(daily.sources[0].freshness_advanced, true);
+  assert.equal(h.receipts.at(-1).issue_code, "INGEST_FAILED");
   assert.equal(h.receipts.at(-1).docs_failed, 0);
 });
 
@@ -1066,4 +1100,57 @@ test('mutating full-walk review cannot reopen an unbounded legacy writer', async
   assert.equal(h.saves.length, 0);
   const control = harness();
   assert.equal((await control.run()).seeded, true, 'bounded incremental writer control');
+});
+
+test('unread scanned Drive files retain a stable recovery identity without re-reading on quiet feeds', async()=>{
+  const scan=file('synthetic-unread-scan','reviewed',{name:'synthetic.pdf',mimeType:'application/pdf'});
+  const good=file('synthetic-readable-sibling');
+  const h=harness({state:{sync_token:'before'},pages:{
+    before:{changes:[{fileId:scan.id,file:scan},{fileId:good.id,file:good}],newStartPageToken:'after'},
+    after:{changes:[],newStartPageToken:'after'},
+  },entries:[scan,good],readMedia:id=>id===scan.id?scanPdf():content});
+  await h.run();
+  assert.ok(h.calls.some(c=>c.id===scan.id && c.media),'the real Drive scan reader was reached');
+  assert.ok(h.sent.some(e=>e.source_id===good.id),'the good sibling reached storage');
+  const entry=h.state.unread_inputs.items[`drive:${scan.id}`];
+  assert.equal(entry.reason,'scan');assert.equal(entry.status,'review');assert.equal(entry.coverage.pages,1);
+  assert.equal(h.receipts.at(-1).unread_inputs.count,1);
+  const status=describeLoadResult({created:1,updated:0,unchanged:0,complete:true,unread_inputs:h.receipts.at(-1).unread_inputs});
+  assert.equal(status.refreshSucceeded,true,'unread coverage does not stop a finished source check');
+  assert.match(status.text,/could not be fully read/);
+  const reads=h.calls.filter(c=>c.id===scan.id && c.media).length;
+  await h.run();
+  assert.equal(h.calls.filter(c=>c.id===scan.id && c.media).length,reads,'a quiet feed does not erase or hot-retry the scan');
+  assert.equal(h.receipts.at(-1).unread_inputs.count,1);
+});
+
+test('an older held Drive scan enters recovery on a quiet feed and an explicit retry can settle it',async()=>{
+  const scan=file('synthetic-legacy-scan','reviewed',{name:'synthetic.pdf',mimeType:'application/pdf'});
+  const uid=`drive:${scan.id}`;
+  const h=harness({state:{sync_token:'quiet',drive_failures:{[uid]:{id:scan.id,name:scan.name,
+    reason:'Synthetic closed scan observation',code:'extraction_refused',failure_class:'no_text_layer',retryable:false,
+    version:drive.driveVersion(scan,'reviewed'),observed_at:stamp}}},pages:{quiet:{changes:[],newStartPageToken:'quiet'}},
+    entries:[scan],readMedia:()=>content});
+  await h.run();
+  assert.ok(h.calls.some(c=>c.id==='changes'),'the actual quiet feed was checked');
+  assert.equal(h.state.unread_inputs?.items?.[uid]?.reason,'scan','legacy closed reader state must enter the queue without another download');
+  assert.equal(h.calls.filter(c=>c.media && c.id===scan.id).length,0);
+  // Owner-requested reset uses the existing retry boundary, with readable bytes supplied at that original identity.
+  scan.name='synthetic.txt';scan.mimeType='text/plain';
+  await h.run({reset:true});
+  assert.ok(h.sent.some(e=>e.source_id===scan.id),'the explicit retry reached the real writer');
+  assert.equal(h.state.unread_inputs.items[uid],undefined);
+});
+
+test('an approved OCR policy change reopens an accepted partial original instead of borrowing its stored hash',async()=>{
+  const partial=file('synthetic-partial','reviewed',{name:'synthetic.pdf',mimeType:'application/pdf'});
+  const h=harness({state:{sync_token:'before'},pages:{before:{changes:[{fileId:partial.id,file:partial}],newStartPageToken:'quiet'},
+    quiet:{changes:[],newStartPageToken:'quiet'}},entries:[partial],readMedia:()=>textPdf('The synthetic statement records a closing amount of 125 units.')});
+  await h.run();
+  assert.ok(h.state.done[`drive:${partial.id}`],'the partial native reading was actually accepted');
+  assert.equal(h.state.unread_inputs.items[`drive:${partial.id}`].reason,'partial');
+  const reads=h.calls.filter(c=>c.id===partial.id && c.media).length;
+  h.manifest.safety.ocr.enabled=true;
+  await h.run();
+  assert.equal(h.calls.filter(c=>c.id===partial.id && c.media).length,reads+1,'the approved policy change reaches the original reader despite stored acceptance');
 });

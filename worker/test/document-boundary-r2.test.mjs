@@ -137,7 +137,9 @@ test('M1: filing headers after agency preambles are screened while correspondenc
     const h=await build({sources,docs:[doc('records','archive','Annual archive',content,1)],draft:screened?'Wages: $56000 [1].':'The advisor may request Form 1040 later [1].'});
     try {
       const search=await h.unified('What does the annual archive contain?');
-      assert.ok(search.body.results.length,'real retrieval reached the populated record');
+      assert.equal(search.body.answer_contract.retrieved_count, 1, 'real retrieval reached the populated record');
+      assert.equal(search.body.results.length, screened ? 0 : 1);
+      assert.equal(search.body.documents_set_aside, screened ? 1 : undefined);
       const r=await h.think('What does the annual archive contain?');assert.equal(r.http,200);contract(r.body);
       if(screened) {assert.equal(r.body.withheld_documents.count,1);assert.doesNotMatch(r.body.answer,/56000/);}
       else {assert.equal(r.body.withheld_documents,undefined);assert.match(r.body.answer,/advisor may request/);}

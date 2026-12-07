@@ -180,6 +180,7 @@ export type Citation = {
   source?: string;
   source_kind?: string | null;
   ref?: string | null;
+  href?: string | null;
   ts?: string | null;
   date_source?: string | null;
   date_reliable?: boolean;
@@ -202,6 +203,7 @@ export type EvidenceGate = {
 export type Answer = {
   answer: string | null;
   answer_error?: string;
+  answer_contract?: { kind?: string; read_count?: number; version?: number };
   // Set when the search itself did not complete. Distinct from a genuine
   // no-match, and the difference decides what the page is allowed to say.
   status?: string;
@@ -236,6 +238,8 @@ export type Connection = {
 };
 /** A bank the owner linked. Timestamps here are ISO strings, not epoch ms. */
 export type BankConnection = {
+  refresh_owner?: "cloud" | "laptop";
+  refresh_status_line?: string;
   item_ref: string;
   connection_ref?: string;
   institution_label: string | null;
@@ -259,6 +263,9 @@ export type BankConnection = {
     needs_reconnect?: boolean;
     last_error_code?: string | null;
     last_successful_sync_at?: string | null;
+    tie_out_text?: string;
+    tie_out_reason?: "tie_out_gap" | null;
+    cloud_sync_line?: string | null;
     next_due_at?: string | null;
     pending_state?: string | null;
   };
@@ -321,9 +328,11 @@ export type SourceCoverageDetail = {
   waiting_on_owner_machine: boolean;
 };
 export type SourceRow = {
+  owner_status?: { tier: "ok" | "catching_up" | "needs_you" | null; label: string; sentence: string };
   label: string; kind: string; state: string; documents: number;
   days_since_ingest: number | null; reason: string | null; automatable: boolean;
   coverage?: SourceCoverageDetail;
+  cloud_checks?: Array<{ label: string; line: string | null }>;
   access_zone?: {
     state: "assigned" | "unassigned" | "unregistered" | "unknown";
     label: string | null;

@@ -3,6 +3,161 @@ import test from 'node:test';
 import { readAnswerSelfcheck, answerSelfcheckLines } from '../operations/answer-selfcheck.mjs';
 
 const green = question => ({ question, pass: true, difference: 'none', confidence: 'High', coverage: 'verified' });
+for (const reason of ['query_timeout', 'query_unavailable', 'oracle_unavailable']) {
+  test(`update rechecks a first-call ${reason} and its citation before certifying`, async () => {
+    const calls = [], sleeps = [];
+    const result = await readAnswerSelfcheck({ baseUrl: () => 'https://brain.invalid', resolveKey: () => 'synthetic',
+      perQuestion: true, retryTransient: true, sleep: async ms => { sleeps.push(ms); }, request: async (_url, init) => {
+        const body = JSON.parse(init.body); calls.push(body);
+        return Response.json({ protocol: 2, checked_at: '2026-11-30T12:00:00.000Z',
+          ...(calls.length === 1 ? { document_retryable: true } : {}),
+          money: [calls.length === 1 ? { ...green(1), pass: false, confidence: 'unknown', difference: 'unknown', coverage: 'incomplete', reason }
+            : green(body.question)], document: body.question === 1 ? calls.length > 1 : null });
+      } });
+    assert.equal(calls.length, 11, 'the failed first question was actually repeated');
+    assert.deepEqual(calls.slice(0, 2).map(body => body.question), [1, 1]);
+    assert.equal(calls[1].checked_at, '2026-11-30T12:00:00.000Z', 'the retry keeps the original witness window');
+    assert.deepEqual(sleeps, [10000]);
+    assert.equal(result.passed, true);
+    assert.equal(result.diagnosticDocument, true);
+    assert.equal(result.diagnosticReceiptCode, 'CHECK_OK');
+    assert.doesNotMatch(result.lines.join(' '), /confidence|High|%|timed out/);
+  });
+}
+
+for (const [label, change] of [
+  ['wrong figure', row => ({ ...row, pass: false, difference: 'small' })],
+  ['wrong result keys', row => ({ ...row, pass: false, difference: 'unknown' })],
+  ['contradictory mismatch', row => ({ ...row, difference: 'large' })],
+  ['missing balance', row => ({ ...row, pass: false, difference: 'unknown', coverage: 'incomplete', reason: 'balance_observation_missing' })],
+  ['incomplete snapshot', row => ({ ...row, pass: false, difference: 'unknown', coverage: 'incomplete', reason: 'input_incomplete' })],
+  ['reading limit', row => ({ ...row, pass: false, difference: 'unknown', coverage: 'incomplete', reason: 'query_limit' })],
+]) test(`a ${label} cannot be erased by a later healthy answer`, async () => {
+  const calls = [], sleeps = [], notes = [];
+  const result = await readAnswerSelfcheck({ perQuestion: true, retryTransient: true,
+    baseUrl: () => 'https://brain.invalid', resolveKey: () => 'synthetic', sleep: async ms => { sleeps.push(ms); },
+    recordNote: note => { notes.push(note); return { event_id: 'evt_' + '0'.repeat(32) }; },
+    request: async (_url, init) => {
+      const { question } = JSON.parse(init.body); calls.push(question);
+      return Response.json({ protocol: 2, checked_at: '2026-11-30T12:00:00.000Z',
+        money: [question === 1 ? change(green(1)) : green(question)], document: question === 1 ? true : null });
+    } });
+  assert.deepEqual(calls, [1,2,3,4,5,6,7,8,9,10]);
+  assert.deepEqual(sleeps, []);
+  assert.equal(result.passed, false);
+  assert.ok(notes.length > 0, 'the failed decision reached the local support projection');
+  assert.doesNotMatch(result.lines.join(' '), /confidence|High|\d+%/);
+});
+
+test('persistent transient checks share the replay budget and keep the citation failure', async () => {
+  const calls = [], sleeps = [];
+  const result = await readAnswerSelfcheck({ perQuestion: true, retryTransient: true,
+    baseUrl: () => 'https://brain.invalid', resolveKey: () => 'synthetic', sleep: async ms => { sleeps.push(ms); },
+    request: async (_url, init) => {
+      const { question } = JSON.parse(init.body); calls.push(question);
+      return Response.json({ protocol: 2, checked_at: '2026-11-30T12:00:00.000Z',
+        money: [{ ...green(question), pass: false, difference: 'unknown', coverage: 'incomplete', reason: 'query_timeout' }],
+        document: question === 1 ? false : null });
+    } });
+  assert.deepEqual(calls, [1,1,1,1,1,2,3,4,5,6,7,8,9,10]);
+  assert.deepEqual(sleeps, [10000, 20000, 30000, 40000]);
+  assert.equal(result.passed, false);
+  assert.equal(result.diagnosticDocument, false);
+  assert.match(result.lines.join(' '), /timed out.*citation/);
+});
+
+for (const transient of [true, false]) test(`a citation-only ${transient ? 'read failure is retried' : 'negative proof stays failed'}`, async () => {
+  let citationReads = 0;
+  const result = await readAnswerSelfcheck({ perQuestion: true, retryTransient: true, sleep: async () => {},
+    baseUrl: () => 'https://brain.invalid', resolveKey: () => 'synthetic', request: async (_url, init) => {
+      const { question } = JSON.parse(init.body);
+      const document = question === 1 ? ++citationReads > 1 : null;
+      return Response.json({ protocol: 2, checked_at: '2026-11-30T12:00:00.000Z', money: [green(question)], document,
+        ...(document === false && transient ? { document_retryable: true } : {}) });
+    } });
+  assert.equal(citationReads, transient ? 2 : 1);
+  assert.equal(result.passed, transient);
+  assert.equal(result.diagnosticDocument, transient);
+});
+
+test('a negative citation proof survives a retry for an unavailable money read', async () => {
+  let attempts = 0;
+  const result = await readAnswerSelfcheck({ perQuestion: true, retryTransient: true, sleep: async () => {},
+    baseUrl: () => 'https://brain.invalid', resolveKey: () => 'synthetic', request: async (_url, init) => {
+      const { question } = JSON.parse(init.body);
+      const unavailable = question === 1 && ++attempts === 1;
+      const money = unavailable ? { ...green(question), pass: false, difference: 'unknown', coverage: 'incomplete',
+        reason: 'oracle_unavailable' } : green(question);
+      return Response.json({ protocol: 2, checked_at: '2026-11-30T12:00:00.000Z', money: [money],
+        document: question === 1 ? !unavailable : null });
+    } });
+  assert.equal(attempts, 2);
+  assert.equal(result.diagnostics[0].status, 'pass');
+  assert.equal(result.passed, false);
+  assert.equal(result.diagnosticDocument, false);
+});
+
+for (const [mode, status, attempts, passed] of [['recovers', 502, 2, true], ['exhausts', 502, 5, false], ['strict', 403, 1, false]]) {
+  test(`answer finish HTTP ${status} ${mode}`, async () => {
+    let reads = 0;
+    const result = await readAnswerSelfcheck({ perQuestion: true, retryTransient: true, sleep: async () => {},
+      baseUrl: () => 'https://brain.invalid', resolveKey: () => 'synthetic', request: async (_url, init) => {
+        const { question } = JSON.parse(init.body);
+        if (question === 1 && (++reads === 1 || !passed)) return new Response(null, { status });
+        return Response.json({ protocol: 2, checked_at: '2026-11-30T12:00:00.000Z', money: [green(question)],
+          document: question === 1 ? true : null });
+      } });
+    assert.equal(reads, attempts);
+    assert.equal(result.passed, passed);
+    assert.equal(result.diagnostics[0].status, passed ? 'pass' : 'not-checked');
+    assert.equal(result.diagnostics[0].reason_code, passed ? 'CHECK_OK' : `HTTP_${status}`);
+  });
+}
+
+test('a wrong figure observed on the retry is still a safety failure', async () => {
+  let calls = 0;
+  const result = await readAnswerSelfcheck({ retryTransient: true, baseUrl: () => 'https://brain.invalid',
+    resolveKey: () => 'synthetic', sleep: async () => {}, request: async () => {
+      calls++;
+      const money = Array.from({length:10}, (_,i) => green(i+1));
+      money[0] = calls === 1 ? { ...money[0], pass: false, difference: 'unknown', coverage: 'incomplete', reason: 'oracle_unavailable' }
+        : { ...money[0], pass: false, difference: 'large' };
+      return Response.json({ money, document: true });
+    } });
+  assert.equal(calls, 2);
+  assert.equal(result.passed, false);
+  assert.match(result.lines[0], /installer review/);
+});
+
+test('an update replay preserves the clock and rejects a changed witness window', async () => {
+  let calls = 0;
+  const result = await readAnswerSelfcheck({ perQuestion: true, retryTransient: true, baseUrl: () => 'https://brain.invalid',
+    resolveKey: () => 'synthetic', sleep: async () => {}, request: async (_url, init) => {
+      const { question } = JSON.parse(init.body); calls++;
+      return Response.json({ protocol: 2, checked_at: calls === 1 ? '2026-11-30T12:00:00.000Z' : '2026-11-30T12:00:01.000Z',
+        money: [calls === 1 ? { ...green(1), pass: false, difference: 'unknown', coverage: 'incomplete', reason: 'query_timeout' } : green(question)],
+        document: question === 1 ? true : null });
+    } });
+  assert.equal(calls, 11);
+  assert.equal(result.passed, false);
+  assert.equal(result.diagnosticReceiptCode, 'RECEIPT_INVALID');
+});
+
+for (const status of [401, 403, 400]) test(`HTTP ${status} is reached once and never retried`, async () => {
+  let calls = 0, sleeps = 0;
+  const result = await readAnswerSelfcheck({ retryTransient: true, baseUrl: () => 'https://brain.invalid',
+    resolveKey: () => 'synthetic', sleep: async () => { sleeps++; },
+    request: async () => { calls++; return new Response('', { status }); } });
+  assert.equal(calls, 1); assert.equal(sleeps, 0); assert.equal(result.passed, false);
+});
+
+test('the daily deadline cannot be extended by an opted-in update replay', async () => {
+  let calls = 0, sleeps = 0;
+  const result = await readAnswerSelfcheck({ retryTransient: true, deadlineAt: 5000, now: () => 0,
+    baseUrl: () => 'https://brain.invalid', resolveKey: () => 'synthetic', sleep: async () => { sleeps++; },
+    request: async () => { calls++; throw Object.assign(new Error(), { name: 'TimeoutError' }); } });
+  assert.equal(calls, 1); assert.equal(sleeps, 0); assert.equal(result.passed, false);
+});
 test('paged owner checks survive one interrupted question and retain all other decisions', async () => {
   const calls = [];
   const result = await readAnswerSelfcheck({ baseUrl: () => 'https://brain.invalid', resolveKey: () => 'synthetic',

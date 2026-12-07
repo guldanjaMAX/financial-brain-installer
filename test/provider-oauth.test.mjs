@@ -35,6 +35,19 @@ import {
 } from "../connectors/provider-oauth.mjs";
 import { saveTokens } from "../connectors/google-auth.mjs";
 import { quickBooksCompanyFingerprint } from "../connectors/quickbooks-online.mjs";
+import { crashFixtureStorage } from "./helpers/provider-crash-storage.mjs";
+
+const isolatedProfile = mkdtempSync(join(tmpdir(), "brain-provider-oauth-profile-"));
+const appData = join(isolatedProfile, "AppData", "Roaming");
+const localAppData = join(isolatedProfile, "AppData", "Local");
+mkdirSync(appData, { recursive: true });
+mkdirSync(localAppData, { recursive: true });
+Object.assign(process.env, {
+  HOME: isolatedProfile, USERPROFILE: isolatedProfile, APPDATA: appData, LOCALAPPDATA: localAppData,
+  XDG_CONFIG_HOME: join(isolatedProfile, ".config"), XDG_DATA_HOME: join(isolatedProfile, ".local", "share"),
+  ...(process.platform === "win32" ? { HOMEDRIVE: isolatedProfile.slice(0, 2), HOMEPATH: isolatedProfile.slice(2) } : {}),
+});
+process.once("exit", () => rmSync(isolatedProfile, { recursive: true, force: true }));
 
 let ran = 0;
 const check = (name, condition, detail = "") => {
@@ -929,12 +942,8 @@ try {
 
 {
   const folder = mkdtempSync(join(tmpdir(), "brain-qbo-oauth-hardening-"));
-  // This block deliberately crashes a child process and resumes from the same
-  // credential file. Function-backed crypto doubles cannot cross that process
-  // boundary, so Windows exercises the real current-user DPAPI and ACL path.
-  const qboStorage = process.platform === "win32"
-    ? { backend: "file", platform: "win32", home: folder }
-    : testFileStorage(folder);
+  // The crash child reopens the same protected file through the injected OS runners.
+  const qboStorage = crashFixtureStorage(folder, "parent");
   try {
     const original = bindQuickBooksConnection({
       candidate: {
@@ -1243,9 +1252,11 @@ try {
     saveQuickBooksFixture(reconnectedAfterFence, qboStorage);
 
     const moduleUrl = new URL("../connectors/provider-oauth.mjs", import.meta.url).href;
+    const storageUrl = new URL("./helpers/provider-crash-storage.mjs", import.meta.url).href;
     const crashScript = `
       import { loadProviderCredentials, refreshProviderCredentials } from ${JSON.stringify(moduleUrl)};
-      const storage = ${JSON.stringify(qboStorage)};
+      import { crashFixtureStorage } from ${JSON.stringify(storageUrl)};
+      const storage = crashFixtureStorage(${JSON.stringify(folder)}, "child");
       const connection = loadProviderCredentials("quickbooks", storage);
       await refreshProviderCredentials("quickbooks", connection, {
         storage,
@@ -1280,6 +1291,18 @@ try {
     check("an abrupt subprocess exit leaves a recoverable owner lock and a durable fence that prevents token replay",
       crashExit.code === 91 && crashedOwners.length === 1 && postCrashNetworkCalls === 0 &&
       !readdirSync(join(folder, ".brain")).some((name) => name.endsWith(".lock")));
+    if (process.platform === "win32") {
+      const calls = readFileSync(join(folder, "runner-calls.txt"), "utf8").trim().split("\n");
+      const counts = {};
+      for (const role of ["parent", "child"]) {
+        for (const operation of ["protect", "unprotect", "acl"]) {
+          const event = `${role} ${operation}`;
+          counts[event] = calls.filter(call => call === event).length;
+          assert.ok(counts[event] > 0, `the ${role} used the synthetic ${operation} runner`);
+        }
+      }
+      console.log("Windows crash fixture runner calls", counts);
+    }
 
     saveQuickBooksFixture(reconnectedAfterFence, qboStorage);
 

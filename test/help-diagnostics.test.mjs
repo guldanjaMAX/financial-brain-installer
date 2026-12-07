@@ -1,7 +1,8 @@
+import { CURRENT_VERSION } from './helpers/package-version.mjs';
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
-import { mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cmdDoctor } from "../brain.mjs";
@@ -29,12 +30,23 @@ function fixture(t, config = {}) {
     readOwnerFreshness: async () => { calls.push("sources"); return [{ name: privateText, kind: "gmail", state: "ok", last_good_run_at: "2026-11-29T10:00:00.000Z" }]; },
     reportChecklist: () => {},
   };
-  const deps = { temp, now: () => NOW, productVersion: "0.4.39", platform: "darwin", write: () => {},
+  const deps = { temp, now: () => NOW, productVersion: CURRENT_VERSION, platform: "darwin", write: () => {},
     readJournal: () => '{"command":"doctor","error_code":"AUTH_EXPIRED"}\n',
     fetch: () => assert.fail("preparation contacted transport") };
   const prepare = more => runSupportSend({ prepare: true, reply_to: "owner@example.invalid", ...more }, deps);
   return { options, deps, manifest, calls, check, prepare };
 }
+
+test("the owner checkup reports the saved synthetic outcome without sending a note", async t => {
+  const f = fixture(t);
+  const output = [];
+  f.options.reportChecklist = line => output.push(line);
+  f.options.readOwnerDaily = async () => ({ helpIntake: {
+    version: f.deps.productVersion, at: new Date().toISOString(), status: "confirmed",
+  } });
+  await cmdDoctor(f.manifest, f.options);
+  assert.ok(output.some(line => line.startsWith("Help note delivery check: the site accepted the synthetic note")));
+});
 
 for (const interrupted of [false, true]) test(`Gmail set-aside counts preserve reviewed checkup diagnostics: interrupted=${interrupted}`, async t => {
   const f = fixture(t);
@@ -93,6 +105,86 @@ test("healthy doctor says passed and the actual reviewed note has all diagnostic
     assert.ok(prepared.review.includes(row), row);
   }
   assert.equal(prepared.review.includes(privateText), false);
+});
+
+for (const interrupted of [false, true]) test(`645-second doctor remains usable by help prepare: interrupted=${interrupted}`, async t => {
+  const f = fixture(t);
+  let clock = NOW, refreshes = 0;
+  f.options.helpCheckupOptions.now = f.deps.now = () => clock;
+  const machineChecks = f.options.doctorRunAll;
+  f.options.doctorRunAll = async input => {
+    const checks = await machineChecks(input);
+    clock += 645_000; // The founder's duration, without waiting or contacting a Brain.
+    if (interrupted) throw Object.assign(new Error(privateText), { code: "ETIMEDOUT" });
+    return checks;
+  };
+  f.options.readOwnerFreshness = async () => {
+    f.calls.push("sources");
+    return [{ name: privateText, kind: "gmail", state: "broken", reason_code: "AUTH_EXPIRED",
+      last_good_run_at: "2026-11-29T10:00:00.000Z" }];
+  };
+  f.options.answerSelfcheckOptions = {
+    resolveKey: () => "fixture-key",
+    request: async () => { f.calls.push("answer-check"); throw new DOMException("Synthetic deadline", "TimeoutError"); },
+  };
+  f.deps.runCheckup = async () => {
+    refreshes++;
+    throw Object.assign(new Error("Synthetic deadline"), { code: "CHECKUP_TIMEOUT" });
+  };
+  if (interrupted) await assert.rejects(cmdDoctor(f.manifest, f.options), { code: "ETIMEDOUT" });
+  else await cmdDoctor(f.manifest, f.options);
+  assert.ok(f.calls.includes("checks"), "the real doctor ran and wrote its started/final receipts");
+  if (!interrupted) assert.ok(f.calls.includes("sources") && f.calls.includes("answer-check"));
+  clock += 1_000; // Owner immediately follows doctor with prepare, as the technician directs.
+  const prepared = await f.prepare();
+  assert.equal(prepared.status, "prepared");
+  assert.equal(refreshes, 0, "prepare must reuse the just-written receipt instead of timing out a second doctor");
+  assert.match(prepared.payload.summary, interrupted ? /^The check did not finish\./ : /^The checkup completed and found items needing attention/);
+  assert.match(prepared.payload.diagnostics, /Check Node: pass \(CHECK_OK\)/);
+  assert.match(prepared.payload.diagnostics, new RegExp(`Checkup completion: ${interrupted ? "interrupted" : "completed"}`));
+  if (!interrupted) {
+    assert.match(prepared.payload.diagnostics, /Source 1 gmail: broken \(AUTH_EXPIRED\)/);
+    assert.match(prepared.payload.diagnostics, /Check Answer check: attention \(CHECK_WARN\)/);
+  }
+  assert.doesNotMatch(prepared.review, /CHECKUP_TIMEOUT|CHECKUP_EXPIRED|checkup result is unavailable/);
+  assert.equal(prepared.review.includes(privateText), false);
+});
+
+test("final receipt expires ten minutes after saving and cannot hide a newer interrupted run", async t => {
+  const f = fixture(t);
+  let clock = NOW;
+  f.options.helpCheckupOptions.now = f.deps.now = () => clock;
+  const machineChecks = f.options.doctorRunAll;
+  f.options.doctorRunAll = async input => { const checks = await machineChecks(input); clock += 645_000; return checks; };
+  await cmdDoctor(f.manifest, f.options);
+  assert.deepEqual(f.calls, ["checks", "sources"]);
+  const finished = clock;
+  clock = finished + 599_999;
+  assert.match((await f.prepare()).payload.summary, /^The checkup passed\./, "final receipt reached its last valid millisecond");
+  clock++;
+  assert.match((await f.prepare()).review, /CHECKUP_EXPIRED/, "final receipt still expires at its TTL boundary");
+  clock = finished + 1;
+  f.options.doctorRunAll = async ({ onResult }) => { f.calls.push("new-check"); onResult(f.check("Node", "warn")); throw new Error("Synthetic interruption"); };
+  await assert.rejects(cmdDoctor(f.manifest, f.options), /Synthetic interruption/);
+  assert.ok(f.calls.includes("new-check"));
+  const note = await f.prepare();
+  assert.match(note.payload.summary, /^The check did not finish\./);
+  assert.match(note.payload.diagnostics, /Check Node: attention \(CHECK_WARN\)/);
+  assert.doesNotMatch(note.payload.summary, /The checkup passed/);
+});
+
+for (const finalTime of [NOW - 1, NOW + 1]) test(`final receipt rejects an invalid clock ${finalTime - NOW}`, async t => {
+  const f = fixture(t);
+  await cmdDoctor(f.manifest, f.options);
+  assert.deepEqual(f.calls, ["checks", "sources"]);
+  const root = join(f.deps.temp, `financial-brain-help${process.getuid ? "-" + process.getuid() : ""}`);
+  const finalPath = join(root, readdirSync(root).find(name => name.endsWith(".json.done")));
+  const record = JSON.parse(readFileSync(finalPath, "utf8"));
+  record.checked_at = finalTime;
+  writeFileSync(finalPath, JSON.stringify(record));
+  const note = await f.prepare();
+  assert.match(note.payload.summary, /^The checkup result is unavailable\./);
+  assert.doesNotMatch(note.payload.summary, /The checkup passed/);
 });
 
 test("same-time checkups cannot choose an older green result by random filename order", async t => {
