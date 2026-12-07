@@ -3,6 +3,7 @@ import { plaidRefreshRegistration } from './plaid-refresh.js';
 import { driveRefreshRegistration } from './drive-refresh.js';
 import { acquireRun, releaseRun, acquireSource, releaseSource, sourceState, completeUnit } from './refresh-store.js';
 import { providerAuthCode } from './provider-signin.js';
+import { gmailRefreshFailureCode } from './gmail-refresh-failure.js';
 export { enrollRefreshSource, returnRefreshToLaptop } from './refresh-store.js';
 
 export const REFRESH_LIMITS=Object.freeze({items:20,sourceItems:10,pages:2,requests:100,sourceRequests:50,
@@ -29,11 +30,15 @@ export function createRefreshBudget({limits={},now=()=>performance.now(),transpo
   cap.admitMs=Math.min(cap.admitMs,cap.abortMs);
   cap.requestMs=Math.min(cap.requestMs,cap.abortMs);
   const counts={items:0,pages:0,requests:0,bytes:0,chunks:0,statements:0};
-  let closed=false,finalizing=false;
-  function check() { if(closed || controller.signal.aborted || elapsed()>=cap.admitMs) throw stop('budget'); }
+  let closed=false,finalizing=false,exhausted=false;
+  function check() { if(closed || exhausted && !finalizing || controller.signal.aborted || elapsed()>=cap.admitMs) throw stop('budget'); }
   function statements(n) {
     if(elapsed()>=cap.totalMs) throw stop('budget');
-    if(!Number.isSafeInteger(n) || n<1 || n>cap.batchStatements || counts.statements+n>cap.statements-(finalizing?0:10)) throw stop('budget');
+    // The source finalizer can need eleven statements; the invocation lease
+    // release needs four more. Both must fit after admission stops.
+    if(!Number.isSafeInteger(n) || n<1 || n>cap.batchStatements || counts.statements+n>cap.statements-(finalizing?0:15)) {
+      exhausted=true;throw stop('budget');
+    }
     counts.statements+=n;
   }
   function wrapDB(db) {
@@ -88,7 +93,7 @@ export function createRefreshBudget({limits={},now=()=>performance.now(),transpo
       timer=setTimeout(()=>{abort.abort();reject(stop('timeout'));},milliseconds);
     })]);} finally {clearTimeout(timer);controller.signal.removeEventListener('abort',onAbort);}
   }
-  return {counts,cap,check,source,wrapDB,timed,finish(){finalizing=true;},resume(){finalizing=false;},close(){closed=true;controller.abort();}};
+  return {counts,cap,check,source,wrapDB,timed,get exhausted(){return exhausted;},finish(){finalizing=true;},resume(){finalizing=false;},close(){closed=true;controller.abort();}};
 }
 
 export async function runRefreshSource(env,source,actor,adapter,options={}) {
@@ -97,7 +102,7 @@ export async function runRefreshSource(env,source,actor,adapter,options={}) {
   const ownBudget=!options.budget;
   const budget=options.budget??createRefreshBudget(options);
   const scoped={...env,DB:budget.wrapDB(env.DB)};
-  let owned,sourceBudget,failed=false,decisionHold=null,authCode=null,checked=false,retryAt=0,failureCode=null;
+  let owned,sourceBudget,failed=false,decisionHold=null,authCode=null,checked=false,retryAt=0,failureCode=null,committing=false;
   const result=receipt('partial');
   try {
     budget.check();const row=await sourceState(scoped,source);
@@ -122,7 +127,9 @@ export async function runRefreshSource(env,source,actor,adapter,options={}) {
       budget.check();
       if(!unit || typeof unit.complete!=='boolean' || (!unit.item && unit.complete!==true && !unit.guards?.length && unit.checkpoint!==true)) throw stop('adapter');
       if(unit.item) sourceBudget.admit({...unit.item,statements:[...unit.item.statements,...(unit.guards??[])]});
+      committing=true;
       const outcome=await completeUnit(scoped,owned,{cursor,...unit});
+      committing=false;
       if(outcome==='committed') result.committed++;
       if(outcome==='replayed' || outcome==='superseded') result.replayed++;
       cursor=unit.nextCursor;
@@ -131,12 +138,18 @@ export async function runRefreshSource(env,source,actor,adapter,options={}) {
     return result;
   } catch(error) {
     if(!owned) throw error;
-    decisionHold=['unreadable','deletion_review','authorization'].includes(error.progressHold)?{hold:error.progressHold}:null;
-    failed=error.code!=='budget';
-    authCode=providerAuthCode(error,owned.kind);
+    // Credential/read adapters may sanitize a metered D1 exception. The local
+    // budget remains authoritative; exhaustion is not a provider failure.
+    const bounded=error.code==='budget' || budget.exhausted;
+    decisionHold=!bounded && ['unreadable','deletion_review','authorization'].includes(error.progressHold)?{hold:error.progressHold}:null;
+    failed=!bounded;
+    authCode=bounded?null:providerAuthCode(error,owned.kind);
     failureCode=['needs_reconnect','renew_credential','throttled','not_found','provider_unavailable','content_safety','no_readable_body','cursor'].includes(error.code)?error.code:'refresh_failed';
+    if(owned.kind==='gmail' && actor==='cloud') failureCode=gmailRefreshFailureCode(
+      committing && !['budget','fenced','conflict','cursor'].includes(error.code)
+        ? 'GMAIL_REFRESH_WRITE_PENDING' : error.sourceIssueCode);
     retryAt=error.code==='throttled' && Number.isSafeInteger(error.retryAt)?error.retryAt:0;
-    result.code=['budget','timeout','fenced','conflict','cursor'].includes(error.code)?error.code:'retry';
+    result.code=bounded?'budget':['timeout','fenced','conflict','cursor'].includes(error.code)?error.code:'retry';
     result.failed=failed?1:0;
     return result;
   } finally {

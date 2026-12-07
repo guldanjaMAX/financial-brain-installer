@@ -22,7 +22,7 @@ function scratch(t){const p=mkdtempSync(join(tmpdir(),'help-evidence-'));t.after
 test('real preparation retains every canonical source receipt and custom-source cause without arbitrary codes',async t=>{
  const codes=[...new Set([...SOURCE_RECEIPT_ISSUE_CODES,DRIVE_CHECKPOINT_PENDING,'IMESSAGE_OPEN_CONVERSATIONS','NO_VERIFIED_WORK',...Object.keys(CUSTOM_API_CONFIG_REASONS),
   'DUPLICATE_ROW_KEY','INVALID_RESPONSE','INVALID_ROW_KEY','PERSISTENCE_VERIFY_FAILED','REDIRECT_REFUSED','RESPONSE_TOO_LARGE','RUN_BUSY','SECRET_IN_RESPONSE'])];
- assert.equal(codes.length,46,'the public source-code decision pool is nonempty and complete');
+ assert.equal(codes.length,48,'the public source-code decision pool is nonempty and complete');
  const temp=scratch(t);const sources=codes.map(reason_code=>({kind:'custom_api',state:'broken',reason_code}));
  sources.push({kind:'custom_api',state:'broken',reason_code:'private source body owner@private.invalid'});
  assert.ok(recordHelpCheckup({productVersion:CURRENT_VERSION,completed:true,sources},{temp,now:()=>NOW}),'receipt decision reached');
@@ -30,7 +30,7 @@ test('real preparation retains every canonical source receipt and custom-source 
  const r=await runSupportSend({prepare:true,reply_to:'owner@example.invalid'},{temp,now:()=>NOW,productVersion:CURRENT_VERSION,platform:'darwin',write:()=>{},readJournal:()=>{reads++;return '';},fetch:()=>assert.fail('unexpected transport')});
  assert.equal(r.status,'prepared');assert.equal(reads,1,'journal collection reached');
  for(const [i,code]of codes.entries())assert.ok(r.review.includes(`Source ${i+1} custom_api: broken (${code});`),`missing canonical cause ${code}`);
- assert.ok(r.review.includes('Source 47 custom_api: broken (unknown);'));
+ assert.ok(r.review.includes('Source 49 custom_api: broken (unknown);'));
  assert.doesNotMatch(r.review,/private source body|owner@private\.invalid/);
  assert.equal(validHelpEvidence(r.payload.diagnostics),true);assert.ok(Buffer.byteLength(r.review)<24000);
 });

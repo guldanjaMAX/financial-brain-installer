@@ -5785,7 +5785,8 @@ switch off alone does not return ownership.
 Runner ceilings are combined across at most two sources: 20 item revisions (ten
 per source), two pages per source, 100 HTTP attempts (50 per source), 16 MiB received,
 8 MiB per item/1 MiB metadata response, 200 chunks (20 per item), 1,000,000 text bytes
-per item, and 200 D1 statement attempts with ten reserved for finalization. Admission
+per item, and 200 D1 statement attempts with fifteen reserved for source finalization
+and invocation-lease release. Admission
 stops at 105 seconds; provider work times out by 110 seconds, with individual HTTP
 attempts capped at 15 seconds and an overall 120-second budget. Limits may only be
 lowered. One cloud invocation reservation and 150-second source leases use database
@@ -5829,6 +5830,16 @@ content completeness remain separate receipt fields. Current-state uncertainty
 follows retained evidence through search, answer reading and MCP fetch; internal
 assessment can only fall. No automatic removal or complete-mailbox claim is
 introduced.
+
+Cloud Gmail retains closed failure codes in its refresh row and incremental run
+receipt. Provider unavailability, throttling and expired history keep distinct
+owner explanations. `GMAIL_REFRESH_WRITE_PENDING` identifies an unverified atomic
+message write without advancing that message; a subsequent successful window
+clears the failure. `GMAIL_HISTORY_RECONCILIATION_REQUIRED` retains the old history
+marker and requires reviewed reconciliation rather than inventing a new baseline.
+If a run advances and then repeatedly fails at its next item, exhausting the
+three-execution lease limit also schedules the existing six-hour recovery. The
+saved cursor and accepted mail survive that wait.
 
 The default daily runner supplies the matching local Gmail bridge after the return
 command. Local Google credentials are opened only after claiming the authoritative

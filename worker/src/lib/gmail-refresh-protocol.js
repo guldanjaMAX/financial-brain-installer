@@ -1,13 +1,14 @@
 import { normalizeGmailSince } from './gmail-policy.js';
 import { listChangePage, readMailboxProfile, readMessage } from './cloud-gmail-reader.js';
 import { providerAuthCode } from './provider-signin.js';
+import { gmailProviderFailureCode } from './gmail-refresh-failure.js';
 
 export const GMAIL_CURSOR_FORMAT='gmail-refresh-v1';
 export const GMAIL_BRIDGE_VERSION='gmail-native-v1';
 export const GMAIL_ORIGINS=Object.freeze(['https://gmail.googleapis.com','https://oauth2.googleapis.com']);
 export const gmailRefreshError=(reason, progressHold = typeof reason === 'string' ? reason : undefined)=>Object.assign(
   new Error('Gmail refresh is incomplete. Its saved checkpoint is retained.'),
-  {code:'gmail_incomplete',...(['unreadable','authorization'].includes(progressHold)?{progressHold}:{}),
+  {code:'gmail_incomplete',sourceIssueCode:gmailProviderFailureCode(reason),...(['unreadable','authorization'].includes(progressHold)?{progressHold}:{}),
     ...(providerAuthCode(reason,'gmail') ? {providerAuthCode:providerAuthCode(reason,'gmail')} : {})});
 const history=value=>typeof value==='string' && /^\d{1,20}$/.test(value);
 const runId=value=>typeof value==='string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value);

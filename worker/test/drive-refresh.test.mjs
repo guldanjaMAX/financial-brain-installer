@@ -76,6 +76,29 @@ function editScope(f,raw) {
 const downloads=f=>f.calls.filter(c=>c.query.alt==='media');
 const folderJobs=f=>f.rows('SELECT * FROM drive_folder_work ORDER BY kind,item_id');
 const progress=f=>JSON.parse(f.first("SELECT receipt FROM refresh_progress WHERE source='drive'").receipt);
+
+test('cloud Drive refresh twice and its laptop bridge do not reuse a fixed order-one account identity',async t=>{
+  const f=await fixture(t);
+  const {openWriter,commit,prepare}=await import('../src/lib/commit-boundary.js');
+  const id=crypto.randomUUID(),writer=await openWriter(f.env,{family:'ingest',writeClass:'record'});
+  await commit(f.env,writer,{writeClass:'record',identity:{kind:'drive-account',id:'drive'},
+    revision:{id,order:1},idempotencyKey:id,statements:[prepare("INSERT INTO drive_source_accounts VALUES('drive','00000000000000000001',1) ON CONFLICT(source) DO NOTHING")]});
+  const receipt=f.first('SELECT * FROM commit_receipts ORDER BY rowid DESC LIMIT 1');
+  assert.equal(receipt.revision_order,1,'same fixed account identity/order as the local handler has an existing receipt');
+  await settled(f);assert.equal(f.count(),1);
+  f.advance(900000);await settled(f);
+  assert.ok(f.calls.filter(c=>c.path.endsWith('/changes')).length>=2,'two actual cloud refresh windows reached Drive');
+  f.feeds.delta2={changes:[],newStartPageToken:'delta3'};
+  const client=clientFor(f);await cmdCloudRefresh(['return','synthetic-manifest','--source','drive'],{readManifest:()=>({}),clientFactory:()=>client,write(){}});
+  const bridge=createConfiguredDriveBridge({manifest:{corpora:{google_drive:{root_folder_ids:scope.root_folder_ids,exclude_file_ids:scope.exclude_file_ids}}},
+    client,state:await client.read('drive'),readToken:async()=>token(),transport:f.transport,now:()=>0});
+  assert.ok(bridge,'actual configured laptop bridge built');
+  const result=await bridge.run({state:await client.read('drive'),lease:{assertOwned(){}}});
+  assert.equal(result.status,'complete','real laptop bridge covered its next quiet window');
+  assert.equal(f.count(),1);assert.ok(f.calls.some(c=>c.path==='/drive/v3/about'),'bridge verified the actual synthetic account');
+  assert.deepEqual(f.first('SELECT * FROM commit_receipts WHERE idempotency_key=?',receipt.idempotency_key),receipt,'existing account receipt is untouched');
+  assert.equal(f.state().outcome,'complete');
+});
 const folderEvent=file=>({fileId:file.id,file});
 function feedWindow(f,...changes) {
   const first=JSON.parse(f.state().cursor).feed;

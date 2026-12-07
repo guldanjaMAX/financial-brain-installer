@@ -207,7 +207,13 @@ for(const failure of ['expired-history','quota','missing-labels','wrong-mailbox'
   assert.equal(JSON.parse(f.saved().cursor).history,'100');
   const {freshnessReport}=await import('../src/lib/store-d1.js');
   const source=(await freshnessReport(f.env,{now:f.clock()})).sources.find(x=>x.name==='gmail');
-  assert.equal(source.state,'broken');assert.match(source.reason,/unfinished messages or pages/i);
+  const expected={
+    'expired-history':/history checkpoint is no longer available.*reviewed history reconciliation/i,
+    quota:/source asked the brain to wait/i,
+    'missing-labels':/unfinished messages or pages/i,
+    'wrong-mailbox':/source needs to be connected/i,
+  };
+  assert.equal(source.state,'broken');assert.match(source.reason,expected[failure]);
 });
 
 test('a duplicate history replay preserves the document and chunk identities without extra debt',async t=>{
@@ -503,4 +509,138 @@ test('a bounded Gmail page shows calm item debt before its unread tail is finish
   const {freshnessReport}=await import('../src/lib/store-d1.js');
   const row=(await freshnessReport(f.env,{now:f.clock()})).sources.find(s=>s.name==='gmail');
   assert.equal(row.state,'indexing');assert.equal(row.content_pending_count,1);assert.match(row.reason,/Catching up/);
+});
+
+test('cloud Gmail: mostly unreadable HTTP 200 mail keeps exact debt and accepts the next delta',async t=>{
+  const f=await setup(t,{count:20});
+  f.respond(u=>/\/m\d+$/.test(u.pathname) && !/\/m(1|20)$/.test(u.pathname)
+    ?Response.json({...message(u.pathname.split('/').at(-1)),payload:{}}):null);
+  for(let i=0;i<20;i++) {
+    await f.scheduled();
+    if(JSON.parse(f.saved().cursor).history==='200')break;
+    f.advance(150001);
+  }
+  assert.equal(new Set(f.calls.filter(x=>/\/m\d+$/.test(x))).size,20,'all 20 real MIME decisions reached across bounded continuations');
+  assert.deepEqual(f.docs().map(x=>x.source_id),['m1','m20'],JSON.stringify({cursor:JSON.parse(f.saved().cursor),outcome:f.saved().outcome,attempts:f.saved().attempts,
+    reads:f.calls.filter(x=>/\/m\d+$/.test(x)).map(x=>x.split('/').at(-1))}));
+  assert.equal(JSON.parse(f.saved().cursor).history,'200');
+  const pending=f.rows("SELECT item_id,obligation FROM refresh_history_items WHERE source='gmail' AND state='blocked' ORDER BY item_id");
+  assert.equal(pending.length,18);assert.ok(pending.every(x=>x.obligation==='GMAIL_CLOUD_BODY_PENDING'));
+  const run=f.first("SELECT * FROM sync_runs WHERE source='gmail' ORDER BY started_at DESC LIMIT 1");
+  assert.equal(run.docs_failed,18);assert.equal(run.docs_added,2);
+  assert.equal(run.provider_check_complete,1);assert.equal(run.walk_complete,0);assert.equal(run.error,'GOOGLE_CONTENT_PENDING');
+  const calls=f.calls.filter(x=>/\/m\d+$/.test(x)).length;
+  f.respond(u=>u.pathname.endsWith('/history')?Response.json({historyId:'201',history:[{messagesAdded:[{message:{id:'m21'}}]}]}):null);
+  f.advance(900000);await f.scheduled();
+  assert.deepEqual(f.docs().map(x=>x.source_id),['m1','m20','m21']);
+  assert.equal(f.calls.filter(x=>/\/m\d+$/.test(x)).length,calls+1,'old obligations are retained, not automatically reread');
+  f.respond(u=>u.pathname.endsWith('/history')?Response.json({historyId:'202',history:[]}):null);
+  f.advance(900000);await f.scheduled();
+  assert.deepEqual(f.rows("SELECT item_id,obligation FROM refresh_history_items WHERE source='gmail' AND state='blocked' ORDER BY item_id"),pending);
+  const {freshnessReport}=await import('../src/lib/store-d1.js');
+  const source=(await freshnessReport(f.env,{now:f.clock()})).sources.find(s=>s.name==='gmail');
+  assert.equal(source.content_pending_count,18);assert.equal(source.state,'indexing');
+});
+
+test('cloud Gmail: a failed atomic write has a typed receipt and retries only uncovered mail',async t=>{
+  const f=await setup(t);let failedWrites=0;
+  const batch=f.env.DB.batch.bind(f.env.DB);
+  f.env.DB.batch=async statements=>{
+    if(!failedWrites && statements.some(s=>/INSERT INTO documents/.test(s.sql)) &&
+        f.calls.at(-1)?.endsWith('/m2')) {failedWrites++;throw Error('synthetic write failure');}
+    return batch(statements);
+  };
+  await f.scheduled();
+  assert.equal(failedWrites,1,'real record/debt commit decision reached');
+  assert.deepEqual(f.docs().map(x=>x.source_id),['m1']);
+  assert.equal(JSON.parse(f.saved().cursor).pending.ids[0],'m2');
+  const run=f.first("SELECT * FROM sync_runs WHERE source='gmail'");
+  assert.equal(f.saved().last_failure_code,'GMAIL_REFRESH_WRITE_PENDING');
+  assert.equal(run.error,'GMAIL_REFRESH_WRITE_PENDING');
+  assert.equal(run.files_seen,1);assert.equal(run.docs_added,1);assert.equal(run.docs_failed,0,
+    'uncovered writes are not invented content-obligation counts');
+  assert.equal(run.provider_check_complete,0);assert.equal(run.walk_complete,0);
+  f.advance(5000);await f.scheduled();
+  assert.deepEqual(f.docs().map(x=>x.source_id),['m1','m2','m3']);
+  assert.equal(f.calls.filter(x=>x.endsWith('/m1')).length,1);
+  assert.equal(f.calls.filter(x=>x.endsWith('/m2')).length,2);
+  assert.equal(f.first("SELECT count(*) n FROM sync_runs WHERE source='gmail'").n,1,'logical run resumes without empty superseded rows');
+  assert.equal(f.saved().last_failure_code,null);
+  assert.equal(f.first("SELECT docs_failed FROM sync_runs WHERE source='gmail'").docs_failed,0);
+});
+
+test('cloud Gmail: retry exhaustion after committed progress still schedules automatic recovery',async t=>{
+  const f=await setup(t);f.fail('m2');
+  let renewals=0;
+  t.mock.method(globalThis,'fetch',(url,options)=>{
+    if(new URL(url).origin==='https://oauth2.googleapis.com') {
+      renewals++;return Response.json({access_token:'fixture-local-token',token_type:'Bearer',expires_in:3600});
+    }
+    return f.transport(url,options);
+  });
+  for(let i=0;i<3;i++){await f.scheduled();f.advance(5000);}
+  assert.equal(f.calls.filter(x=>x.endsWith('/m2')).length,3,'all three failed provider decisions reached');
+  assert.deepEqual(f.docs().map(x=>x.source_id),['m1']);
+  assert.equal(f.saved().attempts,3);assert.equal(JSON.parse(f.saved().cursor).pending.ids[0],'m2');
+  const progress=JSON.parse(f.first("SELECT receipt FROM refresh_progress WHERE source='gmail'").receipt);
+  assert.equal(progress.reason_code,'stalled');assert.equal(progress.no_progress_count,3);
+  assert.ok(progress.next_retry_at>f.clock());
+  const calls=f.calls.length;await f.scheduled();assert.equal(f.calls.length,calls,'cooldown decision reached with no provider retry');
+  f.fail(null);f.advance(progress.next_retry_at-f.clock());await f.scheduled();
+  assert.equal(renewals,1,'six-hour recovery also reached real sealed-token renewal with a synthetic exchange');
+  assert.deepEqual(f.docs().map(x=>x.source_id),['m1','m2','m3']);
+  assert.equal(f.calls.filter(x=>x.endsWith('/m1')).length,1);assert.equal(JSON.parse(f.saved().cursor).history,'200');
+});
+
+for(const [kind,code,reason] of [
+  ['provider','REMOTE_UNAVAILABLE',/temporarily unavailable/i],
+  ['quota','RATE_LIMITED',/asked.*wait/i],
+  ['history','GMAIL_HISTORY_RECONCILIATION_REQUIRED',/history.*checkpoint.*no longer|checkpoint.*expired/i],
+])test(`cloud Gmail: ${kind} failure keeps a typed owner status without raw provider text`,async t=>{
+  const f=await setup(t);
+  f.respond(u=>u.pathname.endsWith('/history')?new Response(null,{status:kind==='provider'?503:kind==='quota'?429:404}):null);
+  await f.scheduled();
+  assert.equal(f.calls.filter(x=>x.endsWith('/history')).length,1,'actual provider failure decision reached');
+  assert.equal(f.saved().last_failure_code,code);
+  assert.equal(f.first("SELECT error FROM sync_runs WHERE source='gmail'").error,code);
+  const {freshnessReport}=await import('../src/lib/store-d1.js');
+  const source=(await freshnessReport(f.env,{now:f.clock()})).sources.find(s=>s.name==='gmail');
+  assert.match(source.reason,reason);assert.equal(JSON.parse(f.saved().cursor).history,'100');
+});
+
+test('cloud Gmail: a mostly unreadable page reserves enough D1 budget to release both leases',async t=>{
+  const f=await setup(t,{count:20});
+  f.respond(u=>/\/m\d+$/.test(u.pathname) && !u.pathname.endsWith('/m1')
+    ?Response.json({...message(u.pathname.split('/').at(-1)),payload:{}}):null);
+  const {runCloudRefresh}=await import('../src/lib/refresh-runner.js');
+  const {GMAIL_REFRESH_ADAPTERS}=await adapterModule();
+  const before=f.seen.sql.length;
+  await runCloudRefresh(f.env,{adapters:GMAIL_REFRESH_ADAPTERS,transport:f.transport,now:()=>0,limits:{statements:120}});
+  assert.ok(f.calls.filter(x=>/\/m\d+$/.test(x)).length>1,'real bounded page reached several item decisions');
+  assert.ok(f.seen.sql.length-before<=120,'the complete invocation stays within its D1 ceiling');
+  assert.equal(f.first('SELECT lease_id FROM refresh_run_lock WHERE id=1').lease_id,null);
+  assert.equal(f.saved().lease_id,null);
+  const covered=JSON.parse(f.saved().cursor).pending.ids.length;
+  f.advance(1);
+  await runCloudRefresh(f.env,{adapters:GMAIL_REFRESH_ADAPTERS,transport:f.transport,now:()=>0,limits:{statements:120}});
+  assert.ok(JSON.parse(f.saved().cursor).history==='200' || JSON.parse(f.saved().cursor).pending.ids.length<covered,
+    'next invocation resumes without waiting for an abandoned lease to expire');
+});
+
+test('cloud Gmail: an old failure finalizer cannot replace a successor receipt or lease',async t=>{
+  const f=await setup(t);f.fail('m2');let reached=0;
+  const batch=f.env.DB.batch.bind(f.env.DB);
+  f.env.DB.batch=async statements=>{
+    if(!reached && statements.some(s=>/UPDATE sync_runs SET error=/.test(s.sql))) {
+      reached++;
+      f.raw("UPDATE refresh_sources SET generation=generation+1,lease_id='fixture-successor',last_failure_code=NULL WHERE source='gmail'");
+    }
+    return batch(statements);
+  };
+  await f.scheduled();
+  assert.equal(reached,1,'the actual failure finalizer was intercepted at commit');
+  assert.equal(f.saved().lease_id,'fixture-successor');assert.equal(f.saved().last_failure_code,null);
+  assert.equal(f.first("SELECT error FROM sync_runs WHERE source='gmail'").error,'GMAIL_REFRESH_PENDING');
+  assert.equal(JSON.parse(f.saved().cursor).pending.ids[0],'m2');
+  assert.deepEqual(f.docs().map(x=>x.source_id),['m1']);
 });

@@ -39,6 +39,8 @@ Use the latest attempt and last successful run together. Compare UTC hours acros
 | `INDEX_WRITE_FAILED` | An index write failed after work was submitted. | Support checks the queue and the reviewed retry path for the named source. |
 | `INGEST_FAILED` | The source import or refresh stopped with a generic failure. | Use the failure class and attempt time to pick the connector-specific check. |
 | `GMAIL_REFRESH_PENDING` | Gmail still has queued progress to confirm. | Wait for the next scheduled Gmail refresh, then check the last good run. |
+| `GMAIL_REFRESH_WRITE_PENDING` | The latest cloud Gmail save could not be confirmed. | Keep the saved checkpoint. The next permitted refresh retries uncovered mail; after three executions at one position, wait for its six-hour recovery attempt. |
+| `GMAIL_HISTORY_RECONCILIATION_REQUIRED` | Gmail no longer serves the saved history checkpoint. | Retain stored mail and the old marker. Use reviewed history reconciliation; do not replace it with today's profile marker. |
 | `INPUT_REFUSED` | The importer refused input under its format or policy rules. | “Review the items Financial Brain set aside and approve a supported correction if offered.” |
 | `INTERNAL_ERROR` | The product stopped unexpectedly. | Support compares the stage and installed version to the reviewed fix list. |
 | `MIGRATION_FAILED` | A database migration failed its checks. | Resume the same approved update through its saved recovery point once support confirms the prerequisite. |

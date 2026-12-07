@@ -265,3 +265,24 @@ test('Drive identity: a new local grant cannot invent ownership of an unbound le
  assert.equal(f.rows('SELECT * FROM drive_source_accounts').length,0);assert.equal(f.first("SELECT sync_cursor FROM sources WHERE name='drive-legacy'").sync_cursor,'fixture-retained');
  assert.equal((await f.post('/api/admin/brain/drive-account',{...body,legacy_original:true},headers)).status,200,'verified original-grant control');
 });
+
+test('cloud Drive enrollment and two same-account reconnects ignore an existing local order-one receipt',async t=>{
+ const f=await fixture(t),headers={'X-Admin-Key':f.env.ADMIN_KEY};
+ assert.equal((await f.post('/api/admin/brain/drive-account',{source:'drive',account_id:'00000000000000000001',grant_generation:1},headers)).status,200);
+ const receipts=f.rows('SELECT * FROM commit_receipts');
+ assert.ok(receipts.some(r=>r.revision_order===1),'real local order-one receipt exists before cloud enrollment');
+ for(let i=0;i<2;i++)assert.equal((await f.call('/enroll',{method:'POST'})).status,200);
+ const before=f.first("SELECT cursor,binding FROM refresh_sources WHERE source='drive'");
+ for(let i=0;i<2;i++) {
+   const started=await f.call('/start',{method:'POST'});
+   assert.equal(started.status,200);
+   const state=new URL((await started.json()).authorization_url).searchParams.get('state');
+   await f.call('/callback?state='+state+'&code=fixture-code',{headers:{Cookie:started.headers.get('Set-Cookie').split(';')[0]}});
+   assert.equal((await f.call('/enroll',{method:'POST'})).status,200);
+   const saved=f.first("SELECT cursor,binding FROM refresh_sources WHERE source='drive'");
+   assert.deepEqual(saved,before,'cloud reconnect retains exact Drive binding and progress');
+ }
+ assert.equal(f.provider(),3,'both new grants exercised real consent publication');
+ assert.equal(f.first("SELECT grant_generation FROM drive_source_accounts WHERE source='drive'").grant_generation,3);
+ for(const receipt of receipts)assert.ok(f.rows('SELECT * FROM commit_receipts').some(r=>r.idempotency_key===receipt.idempotency_key && r.revision_key===receipt.revision_key));
+});

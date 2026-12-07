@@ -1,6 +1,7 @@
-import { sourceProgress, refreshCheckpoint, providerRetryAt } from './source-progress-policy.js';
+import { sourceProgress, refreshCheckpoint, providerRetryAt, SOURCE_STALL_LIMIT, SOURCE_RECOVERY_MS } from './source-progress-policy.js';
 import { commit, openWriter, prepare, preparedPayloadDigest } from './commit-boundary.js';
 import { signInAttemptStatement } from './provider-signin.js';
+import { gmailRefreshFailureCode } from './gmail-refresh-failure.js';
 
 export const REFRESH_LEASE_MS = 150_000;
 const clock = "CAST(unixepoch('subsec') * 1000 AS INTEGER)";
@@ -166,7 +167,7 @@ export async function completeUnit(env,row,{cursor,nextCursor,complete,item,guar
   writes.push(prepare(`UPDATE refresh_sources SET cursor=?,attempts=CASE WHEN ? THEN 0 ELSE 1 END,next_attempt_at=0,
     next_cloud_at=CASE WHEN mode='cloud' AND ? THEN ${clock}+CASE WHEN kind='microsoft' THEN 86400000 ELSE 900000 END ELSE next_cloud_at END,
     last_success_at=CASE WHEN ? THEN ${clock} ELSE last_success_at END,
-    ${row.kind==='microsoft' && complete ? 'last_failure_code=NULL,' : ''}outcome=? WHERE source=?`)
+    ${(row.kind==='microsoft' || row.kind==='gmail' && row.mode==='cloud') && complete ? 'last_failure_code=NULL,' : ''}outcome=? WHERE source=?`)
     .bind(nextCursor,Number(complete),Number(complete),Number(complete),complete?'complete':'partial',row.source));
   writes.push(prepare('DELETE FROM refresh_commit_guard WHERE source=? AND generation=? AND lease_id=?').bind(row.source,row.generation,row.lease_id));
   await save(env,writes);
@@ -187,6 +188,14 @@ export async function releaseSource(env,row,{failed=false,trackProgress=false,ho
     progress = sourceProgress(prior, { checkpoint_revision:await fingerprint(checkpoint.position), phase:checkpoint.phase,
       queued_work:checkpoint.queued_work, folder_pending:checkpoint.folder_pending, advanced:await fingerprint(refreshCheckpoint(row.cursor).position) !== await fingerprint(checkpoint.position),
       provider_check_complete:complete, unfinished:!complete, hold, retry_at:providerRetryAt(retryAfter,current.progress_now) }, current.progress_now);
+    // A run can advance and then fail at its next item. That resets the progress
+    // counter but leaves one execution charged to the new cursor. Do not let
+    // the lease's hard limit strand it before the ledger schedules recovery.
+    // History codecs are exempt from that lease limit and keep their own
+    // reconciliation policy; they must not acquire a new hold here.
+    if(current.attempts>=SOURCE_STALL_LIMIT && !['gmail-history-v1','drive-history-v1'].includes(current.cursor_format) &&
+        progress.reason_code==='retry') progress=Object.freeze({
+      ...progress,no_progress_count:SOURCE_STALL_LIMIT,reason_code:'stalled',next_retry_at:current.progress_now+SOURCE_RECOVERY_MS});
   }
   const authAttempt = signInAttemptStatement(prepare, { source:row.source,kind:row.kind,
     attemptId:row.lease_id,startedAt:row.last_attempt_at,attemptedAt:row.last_attempt_at,code:authCode,success:checked },
@@ -206,6 +215,8 @@ export async function releaseSource(env,row,{failed=false,trackProgress=false,ho
       .bind(failureCode,row.source,row.generation,row.lease_id),
     prepare('DELETE FROM refresh_commit_guard WHERE source=? AND generation=? AND lease_id=?').bind(row.source,row.generation,row.lease_id),
   ] : [];
+  const gmailCloud=row.kind==='gmail' && row.mode==='cloud';
+  const gmailIssue=gmailCloud && failed ? gmailRefreshFailureCode(failureCode) : null;
   await save(env,[...(authAttempt && (failed || checked) ? [authAttempt] : []),...(progress ? [prepare(`INSERT INTO refresh_progress(source,receipt) SELECT ?,?
     WHERE EXISTS(SELECT 1 FROM refresh_sources WHERE source=? AND generation=? AND lease_id=?)
     ON CONFLICT(source) DO UPDATE SET receipt=excluded.receipt`)
@@ -221,13 +232,20 @@ export async function releaseSource(env,row,{failed=false,trackProgress=false,ho
       AND EXISTS(SELECT 1 FROM refresh_sources WHERE source=? AND generation=? AND lease_id=? AND expires_at>${clock})`)
       .bind(Number(progress.reason_code==='stalled'),Number(progress.reason_code==='stalled'),Number(progress.reason_code==='current'),
         row.source,Number(progress.reason_code==='stalled'),row.source,row.generation,row.lease_id),
+      // Uncovered work has no accepted per-item receipt. Keep its counters
+      // unchanged, including after a lost response to a committed transaction.
+      ...(gmailIssue ? [prepare(`UPDATE sync_runs SET error=?1,finished_at=${clock},walk_complete=0,provider_check_complete=0
+        WHERE source=?2 AND lane='incremental' AND run_id='gmail-v1:'||json_extract(
+          (SELECT cursor FROM refresh_sources WHERE source=?2 AND generation=?3 AND lease_id=?4 AND expires_at>${clock}),'$.run.id')`)
+        .bind(gmailIssue,row.source,row.generation,row.lease_id)] : []),
       prepare('DELETE FROM refresh_commit_guard WHERE source=? AND generation=? AND lease_id=?')
         .bind(row.source,row.generation,row.lease_id)] : []),
     ...attention,
     prepare(`UPDATE refresh_sources SET lease_id=NULL,lease_actor=NULL,expires_at=0,
+    ${gmailCloud ? 'last_failure_code=CASE WHEN ? IS NOT NULL THEN ? ELSE last_failure_code END,' : ''}
     next_attempt_at=CASE WHEN ? IS NOT NULL THEN MAX(?,?) WHEN ? THEN MAX(?,${clock}+CASE WHEN attempts<2 THEN 2000 ELSE 5000 END) ELSE next_attempt_at END,
     outcome=CASE WHEN ? THEN CASE WHEN attempts>=3 THEN 'held' ELSE 'retry' END ELSE outcome END
-    WHERE source=? AND generation=? AND lease_id=?`).bind(progress?.next_retry_at ?? null,progress?.next_retry_at ?? null,retryAt,Number(failed),retryAt,Number(failed),row.source,row.generation,row.lease_id)]);
+    WHERE source=? AND generation=? AND lease_id=?`).bind(...(gmailCloud?[gmailIssue,gmailIssue]:[]),progress?.next_retry_at ?? null,progress?.next_retry_at ?? null,retryAt,Number(failed),retryAt,Number(failed),row.source,row.generation,row.lease_id)]);
   return progress;
 }
 export async function returnRefreshToLaptop(env,source) {

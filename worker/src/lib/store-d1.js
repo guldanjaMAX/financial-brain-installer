@@ -4061,12 +4061,13 @@ async function cloudGoogleRefreshFailures(env, sourceNames = null) {
   const statement = env.DB.prepare(`WITH consent AS (
     SELECT EXISTS(SELECT 1 FROM google_cloud_connections
       WHERE tenant_id='primary' AND token_sealed IS NOT NULL) AS connected
-  ) SELECT source, CASE WHEN connected THEN 'INGEST_FAILED' ELSE 'AUTH_REQUIRED' END AS code
+  ) SELECT source, CASE WHEN NOT connected THEN 'AUTH_REQUIRED'
+      WHEN kind='gmail' AND last_failure_code IS NOT NULL THEN last_failure_code ELSE 'INGEST_FAILED' END AS code
     FROM refresh_sources CROSS JOIN consent WHERE mode='cloud' AND kind IN ('gmail','drive')
       AND (outcome IN ('retry','held') OR NOT connected)${sourceFilter}`);
   const result = await (sourceFilter ? statement.bind(...sourceNames) : statement).all();
   if (!Array.isArray(result?.results)) throw new Error("cloud Google freshness is unavailable");
-  return new Map(result.results.map(row => [row.source, row.code]));
+  return new Map(result.results.map(row => [row.source, normalizeSourceReceiptIssueCode(row.code)]));
 }
 
 function missingCoverageRunColumns(error) {
