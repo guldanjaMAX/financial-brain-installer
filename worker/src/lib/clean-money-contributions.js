@@ -50,7 +50,7 @@ export function cleanMoneyContributions(rows,decisions,pairs,accounts=[],{deposi
         // deposit, or one unique equal ordinary deposit; never invent a payer.
         const processor=moneyProcessor(r);
         const payerOf=p=>moneyProcessor(p)?'processor:'+moneyProcessor(p):readings.get(p.id)?.transfer_group ??
-          String(p.payee || p.description || '').trim().toLowerCase();
+          String((p.payee != null && /[^ ]/.test(p.payee) ? p.payee : p.description) || '').trim().toLowerCase();
         if(processor)d.reversal_payer_group='processor:'+processor;
         else if(original!==undefined)d.reversal_payer_group=payerOf(byId.get(original));
         else {

@@ -40,7 +40,7 @@ async function boundedRead(action, ms = 10000) {
 const raw = environment => `WITH posted AS MATERIALIZED (
   SELECT t.id,t.account_slug,t.posted_on,t.amount_minor,t.direction,t.currency,t.description,
     a.account_kind,a.entity_slug,a.mask,
-    lower(trim(coalesce(nullif(t.payee,''),t.description))) AS payer
+    lower(trim(coalesce(nullif(trim(t.payee),''),t.description,t.payee))) AS payer
   FROM fin_transactions t JOIN fin_accounts a USING (tenant_id,account_slug)
   WHERE t.tenant_id=? AND t.posted_on BETWEEN date(?,'-6 days') AND date(?,'+6 days')
     AND t.pending=0 AND t.removed_at IS NULL AND t.superseded_by_id IS NULL

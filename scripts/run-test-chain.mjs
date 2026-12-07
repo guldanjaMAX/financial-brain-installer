@@ -64,6 +64,7 @@ const INTEGRATION_TEST_COMMANDS = [
 // 172-command chain and order. Add to this list when you add a test; never
 // weaken the projection itself.
 export const POST_LAUNCHER_TEST_COMMANDS = Object.freeze([
+  "node --test worker/test/money-payer-empty-1207.test.mjs",
   "node --test test/dropbox-errors-1207.test.mjs",
   "node --test test/dropbox-team-1207.test.mjs",
   "node --test test/dropbox-root-1207.test.mjs",
@@ -796,6 +797,7 @@ export const POST_LAUNCHER_TEST_COMMANDS = Object.freeze([
   ...INTEGRATION_TEST_COMMANDS,
 ]);
 export const TEST_COMMANDS = Object.freeze([
+  "node --test worker/test/money-payer-empty-1207.test.mjs",
   "node --test test/dropbox-errors-1207.test.mjs",
   "node --test test/dropbox-team-1207.test.mjs",
   "node --test test/dropbox-root-1207.test.mjs",

@@ -267,7 +267,7 @@ mq_in AS MATERIALIZED (SELECT * FROM mq_pair_readings WHERE direction='inflow'),
     identity_basis,movement_classification,estimated,estimate_reason,uncertain_kind,
     CASE WHEN uncertain_kind IS NOT NULL THEN amount_minor ELSE 0 END AS uncertain_minor,CASE WHEN processor IS NOT NULL AND movement_kind='ordinary' THEN 'payout' ELSE movement_kind END AS money_kind,
     possible_transfer,transfer_basis,processor,${CONTRIBUTION_FIELDS.join(',')},
-    COALESCE(reversal_payer_group,CASE WHEN processor IS NOT NULL THEN 'processor:'||processor ELSE COALESCE(transfer_group,lower(trim(COALESCE(payee,description)))) END) AS payer_group,
+    COALESCE(reversal_payer_group,CASE WHEN processor IS NOT NULL THEN 'processor:'||processor ELSE COALESCE(transfer_group,lower(trim(COALESCE(NULLIF(trim(payee),''),description,payee)))) END) AS payer_group,
     COALESCE(income_adjust_minor,0)+CASE WHEN direction='inflow' AND movement_kind='ordinary' AND account_kind NOT IN ('card','loan','line_of_credit') THEN amount_minor ELSE 0 END AS income_minor,
     CASE WHEN direction='outflow' AND movement_kind='ordinary' THEN amount_minor ELSE 0 END AS expense_minor
   FROM mq_processors
