@@ -1422,6 +1422,8 @@ const expected = [
   "worker/src/lib/gmail-history.js",
   "worker/src/lib/gmail-history-protocol.js",
   "worker/src/lib/gmail-refresh-protocol.js",
+  // Closed cloud Gmail failure-code mapping; pure and dependency-free.
+  "worker/src/lib/gmail-refresh-failure.js",
   "worker/src/lib/refresh-laptop.js",
   "operations/laptop-refresh-bridge.mjs",
   "operations/source-progress-checkpoint.mjs",
