@@ -4537,13 +4537,22 @@ return {
         return privateNoStore(await handleUnified(env, request, readAccess, scope, scopePrincipalKind, timing));
       }
       if (path === "/api/rag/think" && request.method === "POST") {
-        return privateNoStore(await handleThink(env, request, readAccess, scope, scopePrincipalKind, timing,
+        const response = await handleThink(env, request, readAccess, scope, scopePrincipalKind, timing,
           cfoCapability, async () => {
             if (cfoCapability === "full_admin") return validateAdminKey(request, env);
             if (cfoCapability !== "signed_in_owner") return false;
             const current = await ownerSessionPrincipal(request, env);
             return current?.kind === "owner" && current.grantId === null;
-          }));
+          });
+        // Session readers are the owner presentation boundary. Key-authenticated
+        // assistants and internal calls still need the computed rubric.
+        if (!keyAuthorized) {
+          const body = await response.json();
+          delete body.confidence;
+          delete body.confidence_text;
+          return privateNoStore(new Response(JSON.stringify(body), {status:response.status, headers:response.headers}));
+        }
+        return privateNoStore(response);
       }
       if (path === "/api/admin/auth/invite" && request.method === "POST") {
         return handleAdminInvite(env, url);
