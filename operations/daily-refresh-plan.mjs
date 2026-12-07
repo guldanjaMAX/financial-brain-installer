@@ -214,6 +214,13 @@ export async function planDailyRefresh({
       // visible without withholding other imports. The full manifest still
       // participates in the daily definition's owner approval.
       const quickBooks = key === "quickbooks" || key === "quickbooks_desktop";
+      const localGoogleMissing = m.operations?.cloud_google_enabled === true && ["gmail", "google_drive", "calendar"].includes(key) &&
+        configured?.enabled === true && entry?.status === "unavailable" &&
+        entry.reason?.startsWith("enabled, but not connected on this machine:");
+      if (localGoogleMissing) {
+        Object.assign(decision, { status: "skipped", local_connection_required: true,
+          reason: "Reconnect Google on this computer to refresh this source here." });
+      }
       if (quickBooks && configured?.enabled === true && (
         entry?.connection_required === true ||
         entry?.reason?.startsWith("enabled, but not connected on this machine:") ||
@@ -236,7 +243,7 @@ export async function planDailyRefresh({
         ...decision,
         source_names: (entry?.legs || []).length
           ? entry.legs.map((leg) => String(leg.source || key))
-          : [String(configured?.source || key)],
+          : [localGoogleMissing ? (key === "google_drive" ? "drive" : key) : String(configured?.source || key)],
         ...(key === "google_drive" ? { sync_mode: "incremental_add_update_only", automatic_removals: false } : {}),
       });
     });
@@ -250,10 +257,12 @@ export async function planDailyRefresh({
   const timezoneMatches = !localTimezone || timezone === localTimezone;
   const unsupported = sources.filter((source) => source.class === "unsupported");
   const unavailableDaily = sources.filter((source) =>
-    source.class === "machine-pull" && source.owner === "daily-task" && source.status !== "ready"
+    source.class === "machine-pull" && source.owner === "daily-task" && source.status !== "ready" && !source.local_connection_required
   );
-  const sourcePlanHash = digest(sources.filter((source) => source.class !== "connect-required").map(({ key, run_key, enabled, class: sourceClass, owner, status, source_names, selection, hold_reason }) => ({
-    key, run_key, enabled, class: sourceClass, owner, status,
+  const sourcePlanHash = digest(sources.filter((source) => source.class !== "connect-required").map(({ key, run_key, enabled, class: sourceClass, owner, status, source_names, selection, hold_reason, local_connection_required }) => ({
+    // Local grant loss is an execution observation, not a change of approved
+    // sources. Keep the registered task usable for its other selected work.
+    key, run_key, enabled, class: sourceClass, owner, status: local_connection_required && selection !== "held" ? "ready" : status,
     // A held connector's local readiness may change its discovered legs. It
     // has no authorized work, so that observation cannot block selected work.
     source_names: selection === "held" ? [] : source_names,

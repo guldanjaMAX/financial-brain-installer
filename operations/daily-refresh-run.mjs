@@ -484,7 +484,9 @@ export async function runDailyRefresh({
         started_at: startedAt,
         completed_at: timestamp(now),
         freshness_advanced: false,
-        reason_code: source.status === "skipped" ? "source_not_ready" : "source_unavailable",
+        reason_code: source.local_connection_required ? "local_google_connection_required" : source.status === "skipped" ? "source_not_ready" : "source_unavailable",
+        ...(source.local_connection_required ? {issue_code:"AUTH_REQUIRED", reason:source.reason,
+          attention:`${source.source_names?.[0] || source.key}: ${source.reason}`} : {}),
       });
       sourceResults.push(receipt);
       await writeReceipt(receipt);
@@ -886,7 +888,8 @@ export async function runDailyRefresh({
       };
       const fixedReason = ["drive_owner_review", "bank_slot_unverified", "gmail_read_review", "gmail_proof_deferred", "gmail_continuation_budget", "source_progress_stalled", "source_progress_checkpoint_unavailable", "source_progress_provider_cooldown"].includes(entry.reason_code);
       const ownerReason = ["drive_owner_review", "bank_slot_unverified"].includes(entry.reason_code) ? entry.reason : issue.source + ": " + entry.reason;
-      const ownerAttention = ["drive_owner_review", "bank_slot_unverified"].includes(entry.reason_code) ? entry.reason
+      const ownerAttention = entry.reason_code === "local_google_connection_required" ? entry.attention
+        : ["drive_owner_review", "bank_slot_unverified"].includes(entry.reason_code) ? entry.reason
         : entry.reason_code === "source_inventory_unavailable"
           ? `${issue.source}: ${entry.status === "failed"
             ? "The source refresh failed or refused its work. Try this source again. Freshness is unknown. " : ""
