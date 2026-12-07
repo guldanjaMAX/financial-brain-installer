@@ -722,6 +722,8 @@ export function documentReconciliationReference(doc) {
 }
 
 const missingFor = (gap, docs) => {
+  // Search diagnostics contain model instructions, never owner evidence copy.
+  if (gap.type === 'search_unavailable') return 'A completed search over the requested sources and periods; matching records may still be missing.';
   if (gap.missing) return gap.missing;
   const source = gap.source || gap.source_name || '';
   if (/conflict/.test(gap.type || '')) return 'Owner confirmation reconciling the dated records that disagree.';
@@ -739,6 +741,7 @@ const CONNECTOR_GAP_TYPES = new Set([
 export const isConnectorGap = gap => gap?.reason_code !== "unread_inputs" && CONNECTOR_GAP_TYPES.has(gap?.type);
 
 const PRIVATE_DOCUMENT_GAP_TYPES = new Set([
+  'search_unavailable',
   'connector_transport_incomplete', 'connector_read_incomplete', 'connector_answer_service',
   'anthropic_key_missing', 'query_timeout', 'read_budget',
   'sensitive_documents_withheld', 'sensitive_screening_incomplete',
