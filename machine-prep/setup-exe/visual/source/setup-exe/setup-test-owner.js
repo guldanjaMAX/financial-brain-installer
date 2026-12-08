@@ -170,7 +170,7 @@
     need(value.sources.some(r=>r.source==='local_folder'),'daily-folder-source');
     return {status:'PASS',nextRun:value.nextRun,sources:value.sources,folderWatched:true};
   }
-  function create(api) {
+  function create(api,options={}) {
     let sequence=0, token=null, lastStep='start';
     const slug=v=>String(v||'x').toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-+|-+$/g,'').slice(0,24)||'x';
     const now=()=>api.Date.now();
@@ -207,8 +207,8 @@
       const me=await request('/api/app/me',{});
       need(me.signed_in===true&&me.principal?.kind==='owner'&&me.principal.grant_id===null,'owner-principal');
     }
-    async function oauth() {
-      await login();
+    async function oauth(signedIn=false) {
+      if(!signedIn)await login();
       const redirect=api.location.origin+'/app',state=random(),verifier=random();
       const challenge=encode(await api.crypto.subtle.digest('SHA-256',new TextEncoder().encode(verifier)));
       const client=await request('/oauth/register',{client_name:'Setup TEST journey',redirect_uris:[redirect]});
@@ -365,7 +365,76 @@
         transactions:observed.connections[0].history.transactions_seen,allAssigned:true,syncComplete:true,
         nextRun:observed.connections[0].health.next_due_at,plaidLinkUi:'NOT TESTED'};
     }
+    // Opt-in TEST diagnostics. Dependencies describe evidence, never a permission to
+    // manufacture a pass. The legacy sequence below is untouched when this is off.
+    async function runKeepGoing() {
+      const skipped=step=>({status:'SKIPPED',reason:'needs-'+step});
+      const failed=error=>({status:'FAIL',reason:closed.test(error?.message||'')?error.message:
+        ('probe-'+slug(lastStep)+'-'+slug(error?.name)).replace(/[0-9]/g,'').replace(/-+/g,'-').slice(0,63)});
+      const receipt={schema:1,kind:'setup-test-owner-journey',mode:'LIVE_TEST',keepGoing:true,pass:false,
+        firstAnswer:options.firstAnswerMatched===true&&!options.firstFailure?{status:'PASS'}:{status:'FAIL',reason:'first-answer-unmatched'},
+        bankSave:options.bankSaved===true?{status:'PASS'}:{status:'FAIL',reason:'bank-save-failed'},
+        bank:skipped('native'),daily:skipped('native'),folder:skipped('native'),
+        connector:{...skipped('native'),claudeAiAddConnector:'NOT TESTED'},
+        moneyAnswer:skipped('native'),documentAnswer:skipped('native')};
+      let guard=false,signedIn=false,found=null,marker=null;
+      const guarded=new Set(['owner-principal','oauth-state','mcp-unauthenticated',
+        'bank-provider-not-plaid','bank-not-sandbox','bank-not-fresh-sandbox']);
+      const checkpoint=()=>{
+        receipt.pass=['firstAnswer','bankSave','bank','daily','folder','connector','moneyAnswer','documentAnswer'].every(key=>receipt[key].status==='PASS');
+        if(typeof api.checkpoint==='function')api.checkpoint(receipt);
+      };
+      const attempt=async(name,fn)=>{
+        receipt[name]={status:'FAIL',reason:'stage-incomplete',...(name==='connector'?{claudeAiAddConnector:'NOT TESTED'}:{})};
+        checkpoint();
+        try {receipt[name]=await fn();}
+        catch(error){receipt[name]=failed(error);if(guarded.has(error?.message))guard=true;}
+        if(name==='connector')receipt[name].claudeAiAddConnector='NOT TESTED';
+        checkpoint();
+      };
+      try {
+        // Owner authentication and connector quality are distinct. A failed money
+        // tool must not hide an otherwise authorized bank or folder check.
+        await attempt('connector',async()=>{await login();signedIn=true;return oauth(true);});
+        if(signedIn&&!guard&&options.bankSaved===true)await attempt('bank',bank);
+        else receipt.bank=skipped(guard||!signedIn?'connector':'bank-save');
+        // Local schedule readback is independent of first answer, bank and MCP.
+        await attempt('daily',async()=>{
+          const daily=await native('daily-status');
+          if(Array.isArray(daily.sources))for(const source of daily.sources)
+            if(source.source==='bank_feed'&&source.owner==='worker-cron'&&receipt.bank.status==='PASS')source.nextRun=receipt.bank.nextRun;
+          return dailyCheck(daily,now());
+        });
+        if(guard||!token)receipt.folder=skipped('connector');
+        else if(receipt.daily.status!=='PASS')receipt.folder=skipped('daily');
+        else await attempt('folder',async()=>{
+          marker=await native('marker-description');
+          need(typeof marker.marker==='string'&&marker.marker.length>0,'marker-description');
+          need(!(await locate(marker.marker)),'marker-already-searchable');
+          await native('drop-marker');await native('daily-run');
+          found=await poll(()=>locate(marker.marker),'folder-search-timeout',25);
+          need(found.doc.text.includes('USD 731.29'),'folder-content');syntheticInvoiceId=found.id;
+          return {status:'PASS',watched:true,droppedAfterSchedule:true,searchable:true,refreshTrigger:'brain-daily-run'};
+        });
+        if(receipt.folder.status==='PASS')await attempt('documentAnswer',()=>observedAnswer('document',
+          'What is the invoice amount in '+marker.marker+'?',found.id,73129,
+          {text:found.doc.text,clause:'Invoice amount: USD 731.29.',synthetic:true,onlyMinor:73129}));
+        else receipt.documentAnswer=skipped('folder');
+        if(guard||!token)receipt.moneyAnswer=skipped('connector');
+        else if(receipt.bank.status==='PASS')await attempt('moneyAnswer',async()=>{
+          const record=await poll(bankRecord,()=>bankDocumentSeen?'bank-transaction-missing':'bank-document-missing',10);
+          need(record.minor!==null,'bank-figure-ambiguous');
+          const questionRow=record.row.replace(/USD\s*(-?[\d,]+\.\d{2})/,'[amount to verify]');
+          return observedAnswer('money','What amount does the bank activity record list for this one Sandbox row: '+questionRow+
+            '? Quote this one row only, not a sum.',record.id,record.minor,record);
+        });
+        else receipt.moneyAnswer=skipped('bank');
+        checkpoint();
+        return receipt;
+      } finally {token=null;}
+    }
     async function run() {
+      if(options.keepGoing===true)return runKeepGoing();
       const receipt={schema:1,kind:'setup-test-owner-journey',mode:'LIVE_TEST',pass:false,
         bank:{status:'NOT TESTED'},daily:{status:'NOT TESTED'},folder:{status:'NOT TESTED'},
         connector:{status:'NOT TESTED',claudeAiAddConnector:'NOT TESTED'},

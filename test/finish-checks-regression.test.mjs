@@ -1,3 +1,5 @@
+// TEST continuation coverage runs once through this existing registered suite.
+import './setup-keepgoing-1208.test.mjs';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';

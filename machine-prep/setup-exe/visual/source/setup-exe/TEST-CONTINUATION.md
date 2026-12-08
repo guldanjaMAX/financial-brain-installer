@@ -105,3 +105,40 @@ PKCE/state, exact figures/citations, native source boundaries, packaging and 49 
 hashes from the supplied combined source. Tests must use a lane-local scratch HOME and
 `BRAIN_NO_WRANGLER_LOGIN=1`. These tests prove no live steps. MAIN must compile/read back owner and
 TEST executables and run the actual Windows journey and desktop/mobile visual checks before READY.
+
+## Keep-going TEST diagnostics
+
+The fleet runner may add `BRAIN_SETUP_TEST_KEEP_GOING=1` to the existing TEST
+child environment, alongside the consumed `owner-journey-v1` continuation.
+It has no effect without that continuation or in an owner build. Omitting it
+preserves the existing stop sequence.
+
+In this mode a terminal or overdue first-answer check records failure and
+continues through the ordinary bank save screen. A confirmed bank save is
+recorded by the native host, independently of the page's claim. Bank save
+failure skips Sandbox seeding and its dependent money answer; native daily,
+folder and connector checks still run where their prerequisites exist.
+Connector quality failure after authorization does not hide the bank check.
+A failed native schedule skips its daily folder exercise and document answer.
+A failed folder exercise does not hide the independent bank answer.
+
+Each stage is PASS, FAIL with a closed code, or SKIPPED with a `needs-<step>`
+reason. The receipt adds `keepGoing`, `firstAnswer` and `bankSave`. Native
+matched-card acceptance and a native saved-bank outcome remain mandatory for
+PASS. Every required status must be PASS, with no terminal stop reason.
+Account, origin, identity, production-bank, consent-state, unauthenticated-MCP,
+secret and recovery guards still stop unsafe work. Unreached stages remain
+explicitly skipped. No guard, refusal or wrong figure becomes a passing check.
+
+After each completed probe attempt, the native host validates and atomically
+writes `<result-file>.progress.json`. The final deadline/guard receipt retains
+those completed statuses and explicitly records unrun stages. The existing
+200-minute overall and 110-minute probe ceilings remain unchanged. A deadline
+remains STOP. MAIN must retain both the final receipt and the progress file.
+
+Run `node --test test/setup-keepgoing-1208.test.mjs` for offline transport/DOM
+fault injection and C4 owner-source projection. Windows also runs
+`visual/tests/keepgo1208-native-self-test.ps1` with fresh synthetic output.
+The external verifier checks every original acceptance condition and prints
+one table; any failed or skipped row exits nonzero. This is a diagnostic run,
+not authorization to install or update an owner Brain.

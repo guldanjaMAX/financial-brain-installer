@@ -111,13 +111,16 @@ internal sealed class TestOwnerJourney : ITestOwnerJourney
             // A script that failed to load returns null instead of throwing, which would otherwise wait out the whole timeout.
             if(await view.CoreWebView2.ExecuteScriptAsync("typeof SetupTestOwner==='object'&&typeof SetupTestOwner.create==='function'")!="true")
                 throw new InvalidDataException("journey-probe-script");
+            string options=json.Serialize(new {keepGoing=setup.KeepGoing,bankSaved=setup.BankOutcome=="saved",
+                firstAnswerMatched=setup.FirstAnswerMatched,firstFailure=setup.FirstAnswerFailure});
+            await view.CoreWebView2.ExecuteScriptAsync("globalThis.SetupTestOwnerOptions="+options+";");
             await view.CoreWebView2.ExecuteScriptAsync(@"
           (()=>{const waiting=new Map();let seq=0;
           globalThis.SetupTestOwnerReply=(id,value)=>{const done=waiting.get(id);if(done){waiting.delete(id);done(value);}};
-          const api={Date,fetch:(...a)=>fetch(...a),crypto,location,navigator,AbortSignal,btoa:s=>btoa(s),atob:s=>atob(s),
+          const api={checkpoint:receipt=>chrome.webview.postMessage({type:'test-owner-progress',receipt}),Date,fetch:(...a)=>fetch(...a),crypto,location,navigator,AbortSignal,btoa:s=>btoa(s),atob:s=>atob(s),
           sleep:ms=>new Promise(resolve=>setTimeout(resolve,ms)),
           native:(action,evidence)=>new Promise(resolve=>{const id=++seq;waiting.set(id,resolve);chrome.webview.postMessage({type:'test-owner-native',id,action,...(action==='answer-lead-evidence'?{evidence}:{})});})};
-          SetupTestOwner.create(api).run().then(receipt=>chrome.webview.postMessage({type:'test-owner-receipt',receipt}))
+          SetupTestOwner.create(api,SetupTestOwnerOptions).run().then(receipt=>chrome.webview.postMessage({type:'test-owner-receipt',receipt}))
             .catch(()=>chrome.webview.postMessage({type:'test-owner-crash'}));})()");
             reason="journey-probe-timeout";
             var timeout=Task.Delay(TimeSpan.FromMinutes(110));
@@ -136,6 +139,7 @@ internal sealed class TestOwnerJourney : ITestOwnerJourney
     // Same closed shape as a probe receipt that failed at its first stage, so the result file names the stop.
     private Dictionary<string,object> Stopped(string reason)
     {
+        if(setup.KeepGoing)return setup.StoppedJourney(reason);
         var receipt=new Dictionary<string,object> {
             {"schema",1},{"kind","setup-test-owner-journey"},{"mode","LIVE_TEST"},{"pass",false},
             {"bank",new Dictionary<string,object>{{"status","NOT TESTED"}}},
@@ -158,13 +162,14 @@ internal sealed class TestOwnerJourney : ITestOwnerJourney
             if(Object.Equals(message["type"],"test-owner-crash")) {
                 completion.TrySetException(new InvalidDataException("journey-probe-script-crash"));return;
             }
-            if(Object.Equals(message["type"],"test-owner-receipt")) {
+            if(Object.Equals(message["type"],"test-owner-receipt")||Object.Equals(message["type"],"test-owner-progress")) {
                 reason="journey-probe-receipt-shape";
                 var receipt=ControlJson.Object(message["receipt"]);
                 // Closed schema is checked again before anything reaches the result file.
                 receipt["firstAnswerMatched"]=setup.FirstAnswerMatched;receipt["finishReached"]=true;
                 reason="journey-probe-receipt-schema";
-                TestJourneyReceipt.Validate(receipt);
+                setup.BindJourney(receipt);TestJourneyReceipt.Validate(receipt);
+                if(Object.Equals(message["type"],"test-owner-progress")) {setup.RememberJourney(receipt);return;}
                 completion.TrySetResult(receipt);return;
             }
             if(!Object.Equals(message["type"],"test-owner-native"))return;

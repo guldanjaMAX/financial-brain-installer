@@ -1,7 +1,8 @@
 // Loaded by SETUP_TEST only. The existing first-answer driver opts in explicitly.
 (function(global) {
   'use strict';
-  function create(api) {
+  function create(api,options={}) {
+    const keepGoing=options.keepGoing===true;let firstFailure=null;
     let folderReady=false, matched=false, finish=null, bank='waiting', requested=false, probing=false, failure='bank-ui-failed';
     // Closed TEST diagnostics only; never echo provider text or bank values.
     const bankFailures=['invalid','invalid-keys','unavailable','provider-conflict','environment-conflict',
@@ -13,6 +14,7 @@
       if(input.type==='checkbox')input.checked=value;else input.value=value;
       input.dispatchEvent(new api.Event('input',{bubbles:true}));input.dispatchEvent(new api.Event('change',{bubbles:true}));return true;};
     function receive(m) {
+      if(keepGoing&&['bank-keys-ready','bank-keys-result'].includes(m?.type)&&m.operation!==finish?.operation)return;
       if(m?.type==='folder-result'&&m.outcome==='selected') folderReady=true;
       if(m?.type==='bank-keys-ready') {
         if(m.environment!=='sandbox'&&m.environmentLocked) { fail('bank-environment-locked');return; }
@@ -43,7 +45,11 @@
       }
     }
     function tick(click) {
-      if(!finish||!matched)return;
+      if(!finish||(!matched&&!firstFailure))return;
+      if(bank==='failed'&&keepGoing&&failure!=='bank-environment-locked'&&
+        !['bank-result:provider-conflict','bank-result:environment-conflict','bank-result:deploy-uncertain'].includes(failure)) {
+        cleanup();click('bank-keys-later','journey-bank-back');bank='finished';
+      }
       if(bank==='failed') {cleanup();bridge.postMessage({type:'setup-test-journey-stop',reason:failure});bank='stopped';return;}
       if(bank==='waiting')click('finish-open-bank','journey-open-bank');
       if(bank==='entry'&&!requested) {requested=true;bridge.postMessage({type:'setup-test-bank-values',operation:finish.operation});}
@@ -52,9 +58,10 @@
       if(bank==='returning'&&doc.querySelector('button[data-action="finish-start"]')) {
         click('finish-start','journey-finish');bank='finished';return;
       }
-      if(bank==='finished'&&!probing) {probing=true;bridge.postMessage({type:'setup-test-journey-probe',operation:finish.operation});}
+      if(bank==='finished'&&!probing) {probing=true;bridge.postMessage({type:'setup-test-journey-probe',operation:finish.operation,...(keepGoing?{firstFailure}: {})});}
     }
     return {get folderReady(){return folderReady;},get matched(){return matched;},
+      withoutAnswer(reason){if(keepGoing)firstFailure=reason;},
       card(preview,text){
         if(/\bconfidence\s*[:=(]?\s*(?:high|medium|low|\d)|\b(?:high|medium|low)\s+confidence\b|\b\d+(?:\.\d+)?\s*%\s*confidence\b|\(\s*\d+(?:\.\d+)?%\s*\)/i.test(text))return false;
         matched=true;return true;

@@ -38,6 +38,54 @@ internal sealed class TestSetup
     internal ITestOwnerJourney Journey { get; private set; }
     internal bool Continuation { get { return Journey!=null; } }
     internal bool FirstAnswerMatched { get; set; }
+    internal bool KeepGoing { get { return Continuation && Environment.GetEnvironmentVariable("BRAIN_SETUP_TEST_KEEP_GOING")=="1"; } }
+    internal string FirstAnswerFailure, BankOutcome;
+    internal bool FirstAnswerObserved, BankAttempted;
+    private Dictionary<string,object> journeyProgress;
+    internal void BindJourney(Dictionary<string,object> receipt) {
+        if(!KeepGoing)return;
+        receipt["keepGoing"]=true;
+        receipt["firstAnswer"]=FirstAnswerMatched&&FirstAnswerFailure==null?
+            new Dictionary<string,object>{{"status","PASS"}}:
+            !FirstAnswerObserved&&FirstAnswerFailure==null?new Dictionary<string,object>{{"status","SKIPPED"},{"reason","needs-setup"}}:
+            new Dictionary<string,object>{{"status","FAIL"},{"reason",FirstAnswerFailure??"first-answer-unmatched"}};
+        receipt["bankSave"]=BankOutcome=="saved"?new Dictionary<string,object>{{"status","PASS"}}:
+            !BankAttempted?new Dictionary<string,object>{{"status","SKIPPED"},{"reason","needs-setup"}}:
+            new Dictionary<string,object>{{"status","FAIL"},{"reason",BankOutcome==null?"bank-save-unconfirmed":"bank-save-"+BankOutcome}};
+        foreach(string key in new[]{"bank","daily","folder","connector","moneyAnswer","documentAnswer"}) {
+            var stage=(Dictionary<string,object>)receipt[key];
+            if(Object.Equals(stage["status"],"NOT TESTED")) {
+                stage["status"]="SKIPPED";stage["reason"]="needs-setup";
+            }
+        }
+        if(!FirstAnswerMatched||FirstAnswerFailure!=null||BankOutcome!="saved")receipt["pass"]=false;
+        if(!receipt.ContainsKey("finishReached"))receipt["finishReached"]=false;
+    }
+    internal Dictionary<string,object> StoppedJourney(string reason) {
+        lock(gate) {
+            var stopped=journeyProgress==null?TestJourneyReceipt.Stopped(StopCode(reason)):
+                Json.Deserialize<Dictionary<string,object>>(Json.Serialize(journeyProgress));
+            stopped["pass"]=false;stopped["stoppedReason"]=StopCode(reason);
+            foreach(string key in new[]{"bank","daily","folder","connector","moneyAnswer","documentAnswer"}) {
+                var stage=(Dictionary<string,object>)stopped[key];object why;
+                if(stage.TryGetValue("reason",out why)&&Object.Equals(why,"stage-incomplete"))stage["reason"]="journey-interrupted";
+            }
+            BindJourney(stopped);return stopped;
+        }
+    }
+    internal void RememberJourney(Dictionary<string,object> receipt) {
+        lock(gate) {
+            if(!KeepGoing||Completed)return;
+            BindJourney(receipt);TestJourneyReceipt.Validate(receipt);
+            string text=Json.Serialize(receipt);
+            if(ContainsSecret(text))throw new InvalidDataException("TEST_RECEIPT_SECRET");
+            journeyProgress=Json.Deserialize<Dictionary<string,object>>(text);
+            string path=resultPath+".progress.json",temporary=path+"."+Guid.NewGuid().ToString("N");
+            using(var stream=new FileStream(temporary,FileMode.CreateNew,FileAccess.Write,FileShare.None))
+            using(var writer=new StreamWriter(stream,new UTF8Encoding(false)))writer.Write(text);
+            if(File.Exists(path))File.Replace(temporary,path,null);else File.Move(temporary,path);
+        }
+    }
     internal static Func<TestSetup,string,ITestOwnerJourney> JourneyFactory;
     private readonly object gate = new object();
     private TestSetup(string account, string slug, string token, string key, string result, string bundle)
@@ -211,7 +259,8 @@ internal sealed class TestSetup
         lock(gate) {
             if (Completed) return;
             if(Continuation) {
-                CompleteJourney(TestJourneyReceipt.Stopped(StopCode(reason)));return;
+                var stopped=KeepGoing?StoppedJourney(reason):TestJourneyReceipt.Stopped(StopCode(reason));
+                CompleteJourney(stopped);return;
             }
             if (ContainsSecret(text) || ContainsSecret(reason)) { pass=false; text=""; reason="secret-blocked"; }
             var result=new {schema=1,pass=pass,stoppedAt=pass?"answer.check":"failed",cardText=pass?text:null,
@@ -232,6 +281,7 @@ internal sealed class TestSetup
         lock(gate) {
             if(Completed||!Continuation)return;
             receipt["firstAnswerMatched"]=FirstAnswerMatched;
+            BindJourney(receipt);
             // Only the native recovery path can add diagnostics; reject page-supplied ones.
             if(receipt.ContainsKey("engineStop"))throw new InvalidDataException("TEST_ENGINE_STOP_SOURCE");
             if(engineStop!=null)receipt["engineStop"]=engineStop;
@@ -363,11 +413,14 @@ internal static class TestJourneyReceipt
     internal static void Validate(Dictionary<string,object> receipt)
     {
         foreach(string key in receipt.Keys)
-            if(!new HashSet<string>{"schema","kind","mode","pass","bank","daily","folder","connector","moneyAnswer","documentAnswer","stoppedReason","firstAnswerMatched","finishReached","engineStop"}.Contains(key))
+            if(!new HashSet<string>{"schema","kind","mode","pass","bank","daily","folder","connector","moneyAnswer","documentAnswer","stoppedReason","firstAnswerMatched","finishReached","engineStop","keepGoing","firstAnswer","bankSave"}.Contains(key))
                 throw new InvalidDataException("TEST_RECEIPT_SCHEMA");
         if(!Object.Equals(receipt["schema"],1)||!Object.Equals(receipt["kind"],"setup-test-owner-journey")||
             !Object.Equals(receipt["mode"],"LIVE_TEST"))throw new InvalidDataException("TEST_RECEIPT_SCHEMA");
-        bool all=true;
+        bool keep=receipt.ContainsKey("keepGoing")&&Object.Equals(receipt["keepGoing"],true);
+        if(receipt.ContainsKey("keepGoing")&&!keep)throw new InvalidDataException("TEST_RECEIPT_SCHEMA");
+        if(!keep&&(receipt.ContainsKey("firstAnswer")||receipt.ContainsKey("bankSave")))throw new InvalidDataException("TEST_RECEIPT_SCHEMA");
+        bool all=!keep||!receipt.ContainsKey("stoppedReason");
         foreach(string proof in new[]{"firstAnswerMatched","finishReached"})
             if(receipt.ContainsKey(proof)&&!(receipt[proof] is bool))throw new InvalidDataException("TEST_RECEIPT_SCHEMA");
         if(Object.Equals(receipt["pass"],true)&&(!receipt.ContainsKey("firstAnswerMatched")||!Object.Equals(receipt["firstAnswerMatched"],true)||
@@ -381,12 +434,18 @@ internal static class TestJourneyReceipt
                 !(stopped=="recover:engine-exited"||stopped.StartsWith("recover:engine-exited:at:",StringComparison.Ordinal)))
                 throw new InvalidDataException("TEST_ENGINE_STOP_REASON");
         }
-        foreach(string key in new[]{"bank","daily","folder","connector","moneyAnswer","documentAnswer"}) {
+        foreach(string key in keep?new[]{"firstAnswer","bankSave","bank","daily","folder","connector","moneyAnswer","documentAnswer"}:
+            new[]{"bank","daily","folder","connector","moneyAnswer","documentAnswer"}) {
             var item=Obj(receipt[key]);
+            if(!keep&&Object.Equals(item["status"],"SKIPPED"))throw new InvalidDataException("TEST_RECEIPT_STATUS");
+            if(keep&&(!item.ContainsKey("status")||!OneOf(item["status"],"PASS","FAIL","SKIPPED")))throw new InvalidDataException("TEST_RECEIPT_STATUS");
+            if(keep&&!Object.Equals(item["status"],"PASS")&&!item.ContainsKey("reason"))throw new InvalidDataException("TEST_RECEIPT_REASON");
+            if(keep&&Object.Equals(item["status"],"SKIPPED")&&!OneOf(item["reason"],"needs-setup","needs-native","needs-connector","needs-bank-save","needs-bank","needs-daily","needs-folder"))
+                throw new InvalidDataException("TEST_RECEIPT_REASON");
             foreach(var pair in item)ValidateScalar(pair.Key,pair.Value);
             if(!Object.Equals(item["status"],"PASS"))all=false;
             else {
-                string[] required=key=="bank"?new[]{"allAssigned","syncComplete"}:
+                string[] required=key=="firstAnswer"||key=="bankSave"?new string[0]:key=="bank"?new[]{"allAssigned","syncComplete"}:
                     key=="daily"?new[]{"folderWatched"}:key=="folder"?new[]{"watched","droppedAfterSchedule","searchable"}:
                     key=="connector"?new[]{"ownerPasskey","pkce","search"}:new[]{"fiveParts","sources","figureChecked","missingDisclosed"};
                 foreach(string proof in required)if(!item.ContainsKey(proof)||!Object.Equals(item[proof],true))
@@ -425,7 +484,7 @@ internal static class TestJourneyReceipt
         if(new HashSet<string>{"ownerPasskey","pkce","search","allAssigned","syncComplete","folderWatched","watched","droppedAfterSchedule",
             "searchable","fiveParts","figureChecked","missingDisclosed","connected","scheduled"}.Contains(key)&&value is bool)return;
         if((key=="accounts"||key=="transactions")&&value is int&&(int)value>0)return;
-        if(key=="status"&&OneOf(value,"PASS","FAIL","NOT TESTED"))return;
+        if(key=="status"&&OneOf(value,"PASS","FAIL","NOT TESTED","SKIPPED"))return;
         if(key=="environment"&&Object.Equals(value,"sandbox"))return;
         if((key=="claudeAiAddConnector"||key=="plaidLinkUi")&&Object.Equals(value,"NOT TESTED"))return;
         if(key=="moneyTool"&&Object.Equals(value,"brain_money_overview"))return;

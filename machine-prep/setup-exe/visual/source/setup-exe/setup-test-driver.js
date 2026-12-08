@@ -21,8 +21,8 @@
   // bound five-part card can pass this test.
   const FINISH_CHECK_WAIT_MS = 33 * 60 * 1000;
 
-  function start({accountId, slug, continuation}, api = global) {
-    const journey = continuation === true ? api.SetupTestJourney?.create(api) : null;
+  function start({accountId, slug, continuation, keepGoing}, api = global) {
+    const journey = continuation === true ? api.SetupTestJourney?.create(api,{keepGoing:keepGoing===true}) : null;
     if (continuation === true && !journey) throw Error('SETUP_TEST_JOURNEY_MISSING');
     let pending = null, preview = null, done = false, collected = false, lastStep = 'none', waitingSince = 0;
     let finishWaitUntil = 0, finishState = '';
@@ -57,7 +57,10 @@
     }
     function tick() {
       if (done) return;
-      if (finishWaitUntil && !pending && api.Date.now() > finishWaitUntil) return finish(false, 'finish-checks-overdue:' + finishState);
+      if (finishWaitUntil && !pending && api.Date.now() > finishWaitUntil) {
+        if(keepGoing===true&&journey){finishWaitUntil=0;journey.withoutAnswer('finish-checks-overdue');}
+        else return finish(false, 'finish-checks-overdue:' + finishState);
+      }
       if (pending?.key === 'answer.check') {
         // The actual prompt, presentation binding and visible five-part card must all agree.
         if (!preview || preview.run !== pending.run || preview.binding !== pending.binding ||
@@ -110,12 +113,16 @@
       } else if (message?.type === 'operation-open' && ['cloudflare', 'claude'].includes(message.provider ?? message.view))
         finish(false, 'browser-sign-in-requested:' + (message.provider ?? message.view)); // test mode must not need a person
       else if (message?.type === 'installation-finish') {
-        if (journey && journey.matched) { journey.finish(message); return; }
+        if (journey && journey.matched) { if(keepGoing===true)finishWaitUntil=0;journey.finish(message); return; }
         finishState = 'connection-' + code(message.connection) + ':files-' + code(message.files);
         // "Setup saved; checks remain": Setup is still checking and may still show the answer card.
         if (message.checks === 'checking' && !message.answerReceipt) {
           if (!finishWaitUntil) finishWaitUntil = api.Date.now() + FINISH_CHECK_WAIT_MS;
-        } else if (message.checks === 'timeout') finish(false, 'finish-checks-timeout:' + finishState); // Setup gave up
+          if(keepGoing===true&&journey)journey.finish(message);
+        } else if(keepGoing===true&&journey) {
+          finishWaitUntil=0;journey.finish(message);
+          journey.withoutAnswer(message.checks==='timeout'?'finish-checks-timeout':'finish-without-answer');
+        } else if (message.checks === 'timeout') finish(false, 'finish-checks-timeout:' + finishState);
         else finish(false, 'finish-without-answer:' + finishState);
       }
       else if (message?.type === 'host-lost') finish(false, 'host-lost');

@@ -325,7 +325,7 @@ public sealed class VisualHost : Form
                                 await core.ExecuteScriptAsync(File.ReadAllText(Path.Combine(root,"setup-test-journey.js")));
                             await core.ExecuteScriptAsync(File.ReadAllText(Path.Combine(root, "setup-test-driver.js")));
                             await core.ExecuteScriptAsync("SetupTestDriver.start(" + json.Serialize(new {
-                                accountId=TestSetup.Active.AccountId, slug=TestSetup.Active.Slug, continuation=TestSetup.Active.Continuation }) + ");");
+                                accountId=TestSetup.Active.AccountId, slug=TestSetup.Active.Slug, continuation=TestSetup.Active.Continuation, keepGoing=TestSetup.Active.KeepGoing }) + ");");
                             // Measured fleet preparation alone is 33-43 min to the Cloudflare step (results.tsv,
                             // onewin18e-18o); creation, first files (up to 15 min), connection and the card follow.
                             testDeadline = new System.Windows.Forms.Timer { Interval = 100 * 60 * 1000 };
@@ -549,8 +549,15 @@ public sealed class VisualHost : Form
                     TestSetup.Active.Complete(false,"",reason);return;
                 }
                 if(type=="setup-test-journey-probe") {
-                    ControlJson.Fields(message,"type","operation");
+                    if(TestSetup.Active.KeepGoing) {
+                        ControlJson.Fields(message,"type","operation","firstFailure");
+                        object failure=message["firstFailure"];
+                        if(failure!=null&&!ControlJson.Enum(failure,"finish-checks-timeout","finish-without-answer","finish-checks-overdue"))
+                            throw new InvalidDataException("TEST_FIRST_ANSWER_REASON");
+                    } else ControlJson.Fields(message,"type","operation");
                     if(!Object.Equals(message["operation"],finishOperation)||!CanUseFinishedAddress(finishOperation))return;
+                    if(TestSetup.Active.KeepGoing&&message["firstFailure"]!=null)
+                        TestSetup.Active.FirstAnswerFailure=(string)message["firstFailure"];
                     try {
                         var receipt=await TestSetup.Active.Journey.Probe(finishAddress);receipt["finishReached"]=true;
                         TestSetup.Active.CompleteJourney(receipt);
@@ -1570,6 +1577,12 @@ public sealed class VisualHost : Form
                 if (TestSetup.Active.ContainsSecret(encoded)) { TestSetup.Active.Complete(false, "", "secret-in-page-frame"); return; }
                 var testFrame=json.Deserialize<Dictionary<string, object>>(encoded);
                 if (Object.Equals(testFrame["type"], "answer-preview")) testAnswerPreview=testFrame;
+                if(TestSetup.Active.KeepGoing) {
+                    if(ControlJson.Enum(testFrame["type"],"answer-preview","installation-finish"))TestSetup.Active.FirstAnswerObserved=true;
+                    if(ControlJson.Enum(testFrame["type"],"bank-keys-ready","bank-keys-result"))TestSetup.Active.BankAttempted=true;
+                }
+                if(TestSetup.Active.KeepGoing&&Object.Equals(testFrame["type"],"bank-keys-result")&&
+                    Object.Equals(testFrame["operation"],finishOperation))TestSetup.Active.BankOutcome=testFrame["outcome"] as string;
                 object testEvent;
                 if (Object.Equals(testFrame["type"], "event") && testFrame.TryGetValue("event", out testEvent) &&
                     testEvent is Dictionary<string, object> && ((Dictionary<string, object>)testEvent).ContainsKey("step"))
