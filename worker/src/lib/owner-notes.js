@@ -19,6 +19,7 @@ import {
   normalizeIngestEnvelopeProvenance, storedProvenanceAssessment,
 } from "./provenance-receipt.js";
 import { isSourceKindConflict, resolveSourceKind } from "./source-receipt.js";
+import { isD1Busy } from "./d1-busy.js";
 import {
   OWNER_NOTES_KIND, OWNER_NOTES_SOURCE,
   ownerNoteWriteProvenance, publicOwnerNoteProvenance,
@@ -35,6 +36,19 @@ export {
 const RECEIPT_ACTIONS = new Set(["created", "updated", "unchanged"]);
 const OWNER_NOTE_LINEAGE_MAX_ROOTS = 16;
 const LINEAGE_ID_CONTROL = /[\u0000-\u001f\u007f]/;
+
+// Storage may already be committed when a receipt read meets brief D1
+// contention. Retry only that read once, never the write or its source event.
+// Unknown errors and exact-receipt mismatches keep the existing failure path.
+async function readOwnerNoteReceipt(read) {
+  try {
+    return await read();
+  } catch (error) {
+    if (!isD1Busy(error)) throw error;
+    return read();
+  }
+}
+
 export class OwnerNoteLifecycleError extends Error {
   constructor(message, {
     code = "owner_note_lifecycle_failed",
@@ -395,11 +409,11 @@ export async function completeOwnerNoteWrite(env, envelope, receipt, {
       { code: "owner_note_expected_hash_invalid", mayHaveWritten: true },
     );
   }
-  const stored = await env.DB.prepare(
+  const stored = await readOwnerNoteReceipt(() => env.DB.prepare(
     `SELECT doc_uid, source, source_id, title, content_hash, text_source, text_reliable, meta
        FROM documents
       WHERE doc_uid=?1 AND deleted_at IS NULL`
-  ).bind(expectedDocUid).first();
+  ).bind(expectedDocUid).first());
   const storedProvenance = publicOwnerNoteProvenance(stored?.source, stored?.meta);
   const exactDocument = stored?.doc_uid === expectedDocUid &&
     stored?.source === OWNER_NOTES_SOURCE &&
@@ -469,10 +483,10 @@ export async function completeOwnerNoteWrite(env, envelope, receipt, {
     ),
   ]);
 
-  const source = await env.DB.prepare(
+  const source = await readOwnerNoteReceipt(() => env.DB.prepare(
     `SELECT name,kind,status,last_ingest_at,last_complete_sweep_at,document_count,zone
        FROM sources WHERE name=?1`
-  ).bind(OWNER_NOTES_SOURCE).first();
+  ).bind(OWNER_NOTES_SOURCE).first());
   const exactSource = source?.name === OWNER_NOTES_SOURCE &&
     source?.kind === OWNER_NOTES_KIND && source?.status === "ready" &&
     source?.last_ingest_at === at && source?.last_complete_sweep_at === at &&
