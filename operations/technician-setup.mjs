@@ -1,3 +1,5 @@
+import { installerChildEnvironment } from "./installer-session.mjs";
+
 /**
  * A small coordinator for the install-day account ceremonies.
  *
@@ -272,6 +274,7 @@ export function technicianChildEnvironment(base = {}, explicit = {}) {
   for (const [name, value] of Object.entries(explicit)) {
     if (typeof value === "string" && value !== "") result[name] = value;
   }
+  Object.assign(result, installerChildEnvironment({ ...base, ...explicit }));
   return result;
 }
 
