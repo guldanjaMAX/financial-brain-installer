@@ -36699,8 +36699,10 @@ export async function windowsPublicUpdateCheckpoint(manifestPath, {
   return true;
 }
 
-export function reportWindowsPublicUpdateComplete(version, report = printOwnerChecklist) {
-  safelyReportUpdateResult(report, `Done. Your Brain is now on version ${version} and passed its checks.`);
+export function reportWindowsPublicUpdateComplete(version, report = printOwnerChecklist, { figureMismatchOnly = false } = {}) {
+  safelyReportUpdateResult(report, figureMismatchOnly
+    ? `Done. Your Brain is now on version ${version}.`
+    : `Done. Your Brain is now on version ${version} and passed its checks.`);
   safelyReportUpdateResult(report, "Please close Claude fully and open it again.");
 }
 
@@ -38180,13 +38182,15 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
     const reportCompletion = options.reportUpdateCompletion ?? ((result) => printOwnerChecklist(result.message));
     if (options.windowsPublicUpdate) {
       try {
+        const figureMismatchOnly = answerSelfcheckResult?.figureMismatchOnly === true;
         if (selfcheckReport?.status !== "passed" || acceptance?.passed !== true ||
             !ownerAgentRefreshResult?.wired.includes("Claude Code") ||
             ownerAgentRefreshResult.failures.includes("Claude Desktop") ||
-            answerSelfcheckResult?.passed !== true || sourceRecheckFailed || finishedBrain?.finished === false) throw new Error(windowsPublicUpdateStop);
+            (answerSelfcheckResult?.passed !== true && !figureMismatchOnly) ||
+            sourceRecheckFailed || finishedBrain?.finished === false) throw new Error(windowsPublicUpdateStop);
         await windowsPublicUpdateCheckpoint(pin.target, { complete: true });
         await progress?.mark("complete");
-        reportWindowsPublicUpdateComplete(PRODUCT_VERSION);
+        reportWindowsPublicUpdateComplete(PRODUCT_VERSION, printOwnerChecklist, { figureMismatchOnly });
       } catch {
         console.log(windowsPublicUpdateStop);
         process.exitCode = 1;

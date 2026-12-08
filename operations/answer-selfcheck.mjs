@@ -196,7 +196,11 @@ export async function readAnswerSelfcheck({ baseUrl, request, resolveKey, detail
     difference: row.difference, coverage: row.coverage,
   })) : [{ question: null, status: 'not-checked', reason_code: collectionError ?? (receipt ? 'RECEIPT_INVALID' : 'TRANSPORT_FAILED'),
     difference: 'unknown', coverage: 'incomplete' }];
-  return { lines: answerSelfcheckLines(receipt, { details, noteSaved }), passed: state === 'passed', diagnostics,
+  const figureMismatchOnly = state === 'mismatch' && validReceipt(receipt) && receipt.document &&
+    receipt.money.every(row => row.pass || (row.reason_code === 'FIGURE_MISMATCH' &&
+      ['small', 'large'].includes(row.difference) && row.confidence !== 'unknown' &&
+      ['verified', 'limited'].includes(row.coverage)));
+  return { lines: answerSelfcheckLines(receipt, { details, noteSaved }), passed: state === 'passed', figureMismatchOnly, diagnostics,
     diagnosticDocument: typeof receipt?.document === 'boolean' ? receipt.document : undefined,
     diagnosticReceiptCode: collectionError ?? (validReceipt(receipt) ? 'CHECK_OK' : receipt ? 'RECEIPT_INVALID' : 'TRANSPORT_FAILED') };
 }
