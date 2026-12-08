@@ -294,12 +294,15 @@ export async function checkProductionInstallerFinish({ manifest, identity, hostn
     observe({ checks, phase: 'waiting' });
     session.sendPresentation({ type: 'installation-finish', run: session.run, hostname, ...finish, checks, fileCount });
   };
-  const deadline = clock() + 600_000;
-  // The small cancellation slices release optional actions and Close promptly.
-  for (let attempt = 0; attempt < 60 && clock() < deadline && !stopped(); attempt++) {
+  const ordinaryDeadline = clock() + 600_000;
+  const hardDeadline = ordinaryDeadline + 1_200_000;
+  let deadline = ordinaryDeadline;
+  // Only authenticated background work for a known receipt earns more time.
+  // Small cancellation slices release optional actions and Close promptly.
+  for (let attempt = 0; attempt < 180 && clock() < deadline && !stopped(); attempt++) {
     const next = Math.min(clock() + 10_000, deadline);
     while (clock() < next && !stopped()) await sleep(Math.min(250, next - clock()));
-    if (stopped() || clock() >= deadline) break;
+    if (stopped() || clock() >= hardDeadline) break;
     assertSameBrain();
     let brain = null;
     observe({ phase: 'health', healthCalls: diagnostic.healthCalls + 1 });
@@ -307,8 +310,13 @@ export async function checkProductionInstallerFinish({ manifest, identity, hostn
     observe({ phase: 'receipt', healthReachable: observedBoolean(brain?.reachable),
       projectionReady: observedBoolean(brain?.projectionReady), firstFilesStored: observedBoolean(brain?.firstFilesStored) });
     assertSameBrain();
-    if (stopped() || clock() >= deadline) break;
+    if (stopped() || clock() >= hardDeadline) break;
     const files = fileScope && readReceipt(manifest, identity, 'FILES', proof => proof?.scopeDigest === fileScope && filesValid(proof));
+    const note = readReceipt(manifest, identity, 'NOTE', noteValid);
+    observe({ noteValid: Boolean(note) });
+    const knownSource = note || files?.proof.accepted > 0;
+    const projecting = knownSource && brain?.reachable === true && brain.projectionPending === true;
+    if (projecting) deadline = hardDeadline;
     if (files) {
       const { accepted, complete, skipped, refused, remaining } = files.proof;
       remainingFiles = remaining > 0;
@@ -318,19 +326,18 @@ export async function checkProductionInstallerFinish({ manifest, identity, hostn
         finish.files = 'indexed'; fileCount = accepted;
       }
     }
-    const note = readReceipt(manifest, identity, 'NOTE', noteValid);
-    observe({ noteValid: Boolean(note) });
     if (!finish.answerReceipt && finish.connection === 'verified' && brain?.reachable === true && note &&
         (note.proof.vector_remaining === 0 || brain.projectionReady === true)) {
       observe({ answerCalls: diagnostic.answerCalls + 1 });
       finish.answerReceipt = await checkAnswer({ manifest, identity, input, session, note, answer, assertSameBrain, observe,
-        cancelled: () => stopped() || clock() >= deadline });
+        cancelled: () => stopped() || clock() >= hardDeadline });
     }
     if (stopped()) break;
     if (!needsFinishCheck(finish)) {
       publish(finish.answerReceipt ? 'done' : 'waiting');
       return finishResult(finish, identity.manifestIdentity, remainingFiles);
     }
+    if (clock() >= ordinaryDeadline && !projecting) break;
     publish('checking');
   }
   publish('timeout');

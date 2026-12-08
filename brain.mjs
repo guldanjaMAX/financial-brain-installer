@@ -4985,6 +4985,7 @@ export async function cmdHealth(manifestPath, {
       if (installerReceipt) {
         const firstFilesStored = inventory.rows.some(row => row?.source_type === "documents" && row.has_documents === true);
         let projectionReady = null;
+        let projectionPending = false;
         if (actualBackend === "d1" && boundDrainMode === "active") {
           try {
             const projection = await updatePreviewLib();
@@ -4994,9 +4995,16 @@ export async function cmdHealth(manifestPath, {
             projectionReady = receipt.query_ready === true && receipt.queue.pending === 0 &&
               receipt.actual_vectors === receipt.expected_vectors &&
               (!firstFilesStored || receipt.actual_vectors > 0);
+            const { verdict } = projection.classifyUpdatePreviewProjectionReceipt(inventory, {
+              expectedVersion: boundVersion, expectedBackend,
+            });
+            projectionPending = ['vector_work_queued', 'accepted_mutation_processing',
+              'accepted_mutation_needs_confirmation'].includes(receipt.readiness_reason) &&
+              ['recoverable_queued_work', 'projection_visibility_pending',
+                'queued_work_present', 'projection_work_queued_uncounted'].includes(verdict);
           } catch { /* Reachability and query visibility have separate evidence. */ }
         }
-        return { reachable: boundDrainMode === "active", projectionReady, firstFilesStored };
+        return { reachable: boundDrainMode === "active", projectionReady, projectionPending, firstFilesStored };
       }
       (healthOutput ?? ok)(`/health and authenticated inventory agree on ${boundVersion}/${boundDrainMode}`);
       (healthOutput ?? ok)(`documents endpoint ${docs.status}; authenticated inventory confirmed`);
