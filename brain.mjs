@@ -34776,7 +34776,8 @@ export async function runPublicInstallSmoke(manifestPath, options = {}) {
         httpStatus, retryAddress: !validJson && [404, 502, 503, 504].includes(httpStatus),
       });
     return parsed;
-  }, { attempts: 3, sleep: options.retrySleep, shouldRetry: error => error.retryAddress === true });
+  }, { attempts: 3, sleep: options.retrySleep, shouldRetry: error => error.retryAddress === true ||
+    (error.code === 'INSTALL_SMOKE_INGEST_UNCONFIRMED' && isRetryableHttpStatus(error.httpStatus)) });
   observeNoteCheck?.('ingest-acknowledgment', responseStatus);
   let results;
   try { results = validateBatchReceipt(body, [{ envelope }]); } catch {
