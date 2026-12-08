@@ -34090,12 +34090,19 @@ export async function cmdTechnician(manifestPath, flags = {}, options = {}) {
     console.log(renderTechnicianStepDone(plan.steps.find((candidate) => candidate.id === step), plan.steps));
     return receipt;
   } catch (error) {
+    if (step === 'smoke' && error instanceof InstallSmokeFailure) throw error;
     die(String(error?.message || error));
   }
 }
 
 async function cmdTechnicianInteractive(manifestPath) {
-  return cmdTechnician(manifestPath, parseFlags(process.argv.slice(3)));
+  const flags = parseFlags(process.argv.slice(3));
+  try {
+    return await cmdTechnician(manifestPath, flags);
+  } catch (error) {
+    if (String(flags.run || '').trim().toLowerCase() !== 'smoke' || error instanceof InstallSmokeFailure) throw error;
+    installSmokeError('INSTALL_SMOKE_PRECHECK_FAILED', 'The public test note could not complete its local checks.');
+  }
 }
 
 /**
@@ -40850,6 +40857,11 @@ export function reportAnticipatedCliFailure(error, { write = console.log, suppor
   }
   // Anticipated failures use stdout so PowerShell does not wrap the owner
   // guidance in a NativeCommandError. The exit code is machine-readable.
+  if (error instanceof InstallSmokeFailure) {
+    const { code, httpStatus, retryAddress } = error;
+    const status = Number.isInteger(httpStatus) && httpStatus >= 100 && httpStatus <= 599 ? ` HTTP ${httpStatus}` : '';
+    write(`Smoke result: ${code}${status}${retryAddress ? ' retry=address' : ''}`);
+  }
   const supportEventId = recordSupportFailure(error, support);
   if (error.ownerChecklist) {
     write(error.ownerMessage);
