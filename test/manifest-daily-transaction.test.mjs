@@ -29,7 +29,14 @@ async function fixture(t, platform = 'darwin', extra = {}) {
   const calls = { plans: 0, native: [], sources: 0, receipts: [], registrations: [] };
   const principal = platform === 'win32' ? 'sid:S-1-5-21-101-202-303-1001' : 'uid:501';
   const buildPlan = m => planDailyRefresh({ m, manifestPath: path, platform, principal, localTimezone: 'UTC',
-    planLoadFn: async () => { calls.plans++; return [{ key: 'gmail', status: 'ready' }]; } });
+    planLoadFn: async () => {
+      calls.plans++;
+      const entries = [{ key: 'gmail', status: 'ready' }];
+      if (m.corpora.bank_feed?.provider === 'plaid' && m.corpora.bank_feed.enabled) {
+        entries.push({ key: 'bank_feed', status: 'ready', daily_class: 'server-managed', daily_owner: 'worker-cron' });
+      }
+      return entries;
+    } });
   const first = await buildPlan(manifest);
   const plist = join(home, 'Library', 'LaunchAgents', `com.financialbrain.daily.${first.identity.id}.plist`);
   let loaded = null, disabled = false;
@@ -111,6 +118,50 @@ test('a supported label writer keeps the registered native invocation runnable',
   assert.equal(f.calls.sources, 1, 'the real runner executed the nonempty Gmail plan');
   assert.equal(f.calls.receipts.filter(r => r.source === 'gmail').length, 1, 'the source run wrote its receipt');
   assert.equal(f.calls.receipts.at(-1).status, 'complete');
+});
+
+test('win32: Setup bank save and rollback rebind the approved daily task', async t => {
+  const f = await fixture(t, 'win32', { brain: { domain: 'brain.example.invalid' },
+    corpora: { gmail: { enabled: true }, bank_feed: { enabled: false, provider: 'plaid' } } });
+  const originalBytes = readFileSync(f.path);
+  const intended = structuredClone(f.manifest);
+  Object.assign(intended.corpora.bank_feed, { enabled: true, environment: 'sandbox',
+    registered_redirect_uris: ['https://brain.example.invalid/app/connect/bank'] });
+  const wrongRedirect = structuredClone(intended);
+  wrongRedirect.corpora.bank_feed.registered_redirect_uris = ['https://other.example.invalid/app/connect/bank'];
+  const otherSource = { ...intended, corpora: { ...intended.corpora, gmail: { enabled: true, query: 'in:anywhere' } } };
+
+  const registrations = f.calls.registrations.length;
+  const approvalRequired = { code: 'MANIFEST_DAILY_APPROVAL_REQUIRED' };
+  await assert.rejects(() => writeManifestAtomically(f.path, intended, f.options), approvalRequired);
+  for (const refused of [wrongRedirect, otherSource]) {
+    await assert.rejects(() => writeManifestAtomically(f.path, refused, { ...f.options, setupBank: 'save' }), approvalRequired);
+  }
+  assert.deepEqual(readFileSync(f.path), originalBytes);
+  assert.equal(f.calls.registrations.length, registrations);
+  assert.equal(existsSync(manifestDailyTransactionPath(f.path)), false);
+
+  const saved = await writeManifestAtomically(f.path, intended, {
+    ...f.options, expectedOriginalBytes: originalBytes, setupBank: 'save',
+  });
+  assert.equal(saved.daily.verified, true);
+  assert.equal(saved.daily.enabled, true);
+  assert.deepEqual(JSON.parse(readFileSync(f.path, 'utf8')), intended);
+  assert.equal((await f.currentPlan()).sources.find(row => row.key === 'bank_feed').owner, 'worker-cron');
+  assert.equal(f.calls.registrations.length, registrations + 1);
+
+  await assert.rejects(() => writeManifestAtomically(f.path, f.manifest, {
+    ...f.options, expectedOriginalBytes: readFileSync(f.path), setupBank: 'rollback',
+    onBoundary(stage) { if (stage === 'manifest-saved') throw new Error('synthetic process loss'); },
+  }), /synthetic process loss/u);
+  assert.equal(existsSync(manifestDailyTransactionPath(f.path)), true);
+  const recovered = await recoverManifestDailyTransaction(f.path, f.options);
+  assert.equal(recovered.daily.verified, true);
+  assert.equal(recovered.daily.enabled, true);
+  assert.deepEqual(JSON.parse(readFileSync(f.path, 'utf8')), f.manifest);
+  assert.equal(f.calls.registrations.length, registrations + 2);
+  assert.equal(existsSync(manifestDailyTransactionPath(f.path)), false);
+  assert.equal((await f.runRegistered()).status, 'complete');
 });
 
 for (const platform of ['darwin', 'win32']) {

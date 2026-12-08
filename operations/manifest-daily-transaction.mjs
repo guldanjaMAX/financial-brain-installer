@@ -68,7 +68,41 @@ function sameTask(state, definition) {
     state.definition?.definition_hash === definition?.definition_hash &&
     state.definition?.native_definition_hash === definition?.native_definition_hash;
 }
-function unchangedScope(before, after, beforeManifest, afterManifest) {
+function isSetupBankChange(before, after, beforeManifest, afterManifest, mode) {
+  if (mode !== 'save' && mode !== 'rollback') return false;
+  const [base, enabled, plan] = mode === 'save'
+    ? [beforeManifest, afterManifest, after] : [afterManifest, beforeManifest, before];
+  const prior = base.corpora?.bank_feed ?? {};
+  const bank = enabled.corpora?.bank_feed;
+  if (!bank || (prior.provider && prior.provider !== 'plaid') ||
+      ['api_base', 'link_sdk_url', 'link_global'].some(key => Object.hasOwn(prior, key)) ||
+      !['sandbox', 'production'].includes(bank.environment) ||
+      (prior.enabled === true && (prior.environment ?? 'sandbox') !== bank.environment) ||
+      (prior.registered_redirect_uris !== undefined && !Array.isArray(prior.registered_redirect_uris))) return false;
+  const domain = String(base.brain?.domain || '');
+  let address;
+  try { address = new URL(domain.includes('://') ? domain : `https://${domain}`); }
+  catch { return false; }
+  if (address.protocol !== 'https:' || address.username || address.password || address.port ||
+      address.pathname !== '/' || address.search || address.hash) return false;
+  const redirect = new URL('/app/connect/bank', address).href;
+  const expected = { ...base, corpora: { ...base.corpora, bank_feed: {
+    ...prior, enabled: true, provider: 'plaid', environment: bank.environment,
+    registered_redirect_uris: [...new Set([...(prior.registered_redirect_uris || []), redirect])],
+  } } };
+  const source = plan.sources.find(row => row.key === 'bank_feed');
+  const nonBank = value => value.sources.filter(row => row.key !== 'bank_feed');
+  return isDeepStrictEqual(expected, enabled) && isDeepStrictEqual(before.identity, after.identity) &&
+    isDeepStrictEqual(nonBank(before), nonBank(after)) && source?.enabled === true &&
+    ((source.class === 'server-managed' && source.owner === 'worker-cron') ||
+     (source.class === 'held' && source.selection === 'held' && source.owner === 'none'));
+}
+
+function validateSourceScope(before, after, beforeManifest, afterManifest, { setupBank } = {}) {
+  if (setupBank !== undefined) {
+    if (isSetupBankChange(before, after, beforeManifest, afterManifest, setupBank)) return;
+    throw failure('Setup cannot change the approved daily source scope while saving bank settings.', 'MANIFEST_DAILY_APPROVAL_REQUIRED');
+  }
   // The source hash alone omits connector filters, roots and bank selectors.
   // Changing those requires the existing source/schedule approval route.
   if (before.identity.id !== after.identity.id || before.source_plan_hash !== after.source_plan_hash ||
@@ -93,7 +127,7 @@ async function finish(path, intent, deps, options) {
   const intended = intent.intended;
   const before = await buildPlan(previous, path);
   const after = await buildPlan(intended, path);
-  unchangedScope(before, after, previous, intended);
+  validateSourceScope(before, after, previous, intended, { setupBank: intent.setup_bank });
   if (intent.enabled && (!after.enabled || !after.ready)) throw failure('The existing daily imports must remain ready before saving these settings.');
   const desired = buildDailyRefreshDefinition(after, { ...scheduler, includeOwnerLogon: intent.enabled });
   usableNode(desired, scheduler);
@@ -181,7 +215,7 @@ export async function preflightManifestDailyTransaction(path, intended, options 
     const { buildPlan, scheduler } = await dependencies(options);
     const before = await buildPlan(previous, path);
     const after = await buildPlan(intended, path);
-    unchangedScope(before, after, previous, intended);
+    validateSourceScope(before, after, previous, intended);
     const status = statusDailyRefreshSchedule(before, scheduler);
     if (status.enabled && (!after.ready || !after.enabled)) throw failure('The existing daily imports must remain ready before saving these settings.');
     usableNode(buildDailyRefreshDefinition(after, scheduler), scheduler);
@@ -214,7 +248,7 @@ export async function commitManifestDailyTransaction(path, intended, options = {
     if (!state?.exists) return (options.writeManifest ?? atomicManifest)(path, intended, options);
     const before = await buildPlan(previous, path);
     const after = await buildPlan(intended, path);
-    unchangedScope(before, after, previous, intended);
+    validateSourceScope(before, after, previous, intended, options);
     const registeredNode = platform === 'win32' ? state.definition?.native_contract?.command : state.definition?.native_contract?.arguments?.[0];
     const approved = buildDailyRefreshDefinition(before, { ...scheduler, nodePath: registeredNode,
       includeOwnerLogon: Boolean(state.definition?.native_contract?.logon_trigger) });
@@ -225,6 +259,7 @@ export async function commitManifestDailyTransaction(path, intended, options = {
     usableNode(buildDailyRefreshDefinition(after, scheduler), scheduler);
     const intent = { schema_version: 1, id: randomBytes(12).toString('hex'), path_hash: digest(resolve(path)),
       previous_bytes: bytes.toString('utf8'), intended: JSON.parse(JSON.stringify(intended)), previous_definition: state.definition,
+      ...(options.setupBank === undefined ? {} : { setup_bank: options.setupBank }),
       intended_definition: buildDailyRefreshDefinition(after, { ...scheduler, includeOwnerLogon: state.enabled === true }), enabled: state.enabled === true };
     // Write ahead: a process loss after settings rename must never lose intent.
     saveIntent(journal, intent, options);
