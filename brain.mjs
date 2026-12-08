@@ -73,7 +73,7 @@ import { canWaitForUpdateQueue, createUpdateQueueWait } from "./operations/updat
 import {
   acceptanceDiagnostics, acceptanceFailureDiagnostics, ownerAcceptanceRows, ownerCloudSyncRows, ownerDailyRefreshRow, ownerDoctorRow, ownerSelfcheckRows, ownerSourceRows, ownerUpdateRows,
 } from "./operations/owner-checklist.mjs";
-import { basename, delimiter, extname, isAbsolute, join, dirname, relative, resolve, sep, posix } from "node:path";
+import { basename, delimiter, extname, isAbsolute, join, dirname, relative, resolve, sep, posix, win32 as pathWin32 } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createCipheriv, createHash, hkdfSync, randomBytes } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -34527,7 +34527,7 @@ export async function cmdLocalTools(options = {}) {
 
 async function cmdLocalToolsInteractive(manifestPath) {
   const flags = parseFlags(process.argv.slice(3));
-  assertKnownFlags(flags, ["json", "handoff", "deep-dpapi", "cloudflare-account", "require-doctor", "intent"], "brain tools");
+  assertKnownFlags(flags, ["json", "handoff", "deep-dpapi", "cloudflare-account", "require-doctor", "intent", "setup-claude"], "brain tools");
   if (flags.json && flags.handoff) die("--json and --handoff are separate bootstrap modes");
   const target = typeof manifestPath === "string" && !manifestPath.startsWith("--")
     ? manifestPath
@@ -34538,6 +34538,8 @@ async function cmdLocalToolsInteractive(manifestPath) {
     handoff: flags.handoff === true,
     deepDpapi: flags["deep-dpapi"] === true,
     requireDoctor: flags["require-doctor"] === true,
+    setupClaude: flags["setup-claude"],
+    setupClaudeExecutable: flags["setup-claude"] === "verify" ? process.env.BRAIN_SETUP_CLAUDE_EXE : undefined,
     setupIntent: flags.intent,
     cloudflareAccountPath: flags["cloudflare-account"],
     writeStatus: true,
