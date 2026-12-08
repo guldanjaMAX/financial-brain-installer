@@ -69,6 +69,8 @@ export const POST_LAUNCHER_TEST_COMMANDS = Object.freeze([
   "node --test test/drive-first-load-1206.test.mjs",
   "node --test test/drive-first-load-result-1207.test.mjs",
   "node --test test/update-setup-owned-1207.test.mjs",
+  "node --test test/finish-checks-regression.test.mjs",
+  "node --test test/installer-smoke-transport.test.mjs",
   "node --test test/dropbox-errors-1207.test.mjs",
   "node --test test/dropbox-team-1207.test.mjs",
   "node --test test/dropbox-root-1207.test.mjs",
@@ -1699,6 +1701,8 @@ export const TEST_COMMANDS = Object.freeze([
   "node --test test/drive-first-load-1206.test.mjs",
   "node --test test/drive-first-load-result-1207.test.mjs",
   "node --test test/update-setup-owned-1207.test.mjs",
+  "node --test test/finish-checks-regression.test.mjs",
+  "node --test test/installer-smoke-transport.test.mjs",
 ]);
 
 export function parseTestCommand(command) {

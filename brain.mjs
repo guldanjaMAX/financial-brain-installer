@@ -16568,6 +16568,7 @@ export async function postSourceReceipt(base, adminKey, receipt, request = http,
   sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   onRetry = () => {},
   assertOwned = null,
+  retryWhileRunning = false,
 } = {}) {
   const url = `${base}/api/admin/brain/source-receipt`;
   let res, raw;
@@ -16602,6 +16603,14 @@ export async function postSourceReceipt(base, adminKey, receipt, request = http,
       if (isRetryableHttpStatus(response.status)) {
         throw new RetryableHttpResponse(result, "the source freshness receipt");
       }
+      if (retryWhileRunning && response.status === 409) {
+        let conflict;
+        try { conflict = JSON.parse(responseRaw); } catch { /* Fail closed below. */ }
+        if (conflict?.code === 'source_run_in_progress' && conflict.source === receipt.source &&
+            conflict.run_id === receipt.run_id) {
+          throw new RetryableHttpResponse(result, 'the source freshness receipt');
+        }
+      }
       return result;
     }, {
       attempts,
@@ -16618,11 +16627,11 @@ export async function postSourceReceipt(base, adminKey, receipt, request = http,
   let body = null;
   try { body = JSON.parse(raw); } catch { /* checked below */ }
   const identityMatches = body?.source === receipt.source &&
-    (!receipt.run_id || body?.run_id === receipt.run_id);
+    (!receipt.run_id || body?.run_id === receipt.run_id) && (!retryWhileRunning || body?.kind === receipt.kind);
   if (!res.ok || !body || body.status !== receipt.status || !identityMatches) {
-    throw new Error(
+    throw Object.assign(new Error(
       `source freshness receipt was not accepted (${res.status}): ${body?.error || raw.slice(0, 160) || "invalid response"}`
-    );
+    ), { httpStatus: res.status });
   }
   if (receipt.unread_inputs?.count > 0) {
     const expected = normalizeUnreadSummary(receipt.unread_inputs);
@@ -34703,15 +34712,25 @@ async function cmdInvite(manifestPath) {
   return invite;
 }
 
-function installSmokeError(code, message) {
-  const error = new Fatal(message);
-  error.code = code;
-  throw error;
+class InstallSmokeFailure extends Fatal {
+  constructor(code, message, { httpStatus, retryAddress = false } = {}) {
+    super(message);
+    this.code = code;
+    this.httpStatus = httpStatus;
+    this.retryAddress = retryAddress;
+  }
+}
+
+function installSmokeError(code, message, diagnostic) {
+  throw new InstallSmokeFailure(code, message, diagnostic);
 }
 
 /** Load one fixed public document through the real deployed ingestion path. */
 export async function runPublicInstallSmoke(manifestPath, options = {}) {
+  const observeNoteCheck = options.observeNoteCheck;
+  observeNoteCheck?.('smoke-manifest');
   const { m } = loadManifest(manifestPath);
+  observeNoteCheck?.('final-host');
   const hostname = String(m.brain?.domain || "").trim().toLowerCase();
   if (!hostname) {
     installSmokeError(
@@ -34719,6 +34738,7 @@ export async function runPublicInstallSmoke(manifestPath, options = {}) {
       "the first-install smoke requires brain.domain so it can prove the permanent deployed data plane without temporary Cloudflare account access.",
     );
   }
+  observeNoteCheck?.('durable-admin-key');
   const adminKey = (options.resolveAdminKey ?? resolveAdminKey)(manifestPath, { ignoreEnvironment: true });
   if (!adminKey) {
     installSmokeError(
@@ -34729,25 +34749,35 @@ export async function runPublicInstallSmoke(manifestPath, options = {}) {
   const base = `https://${hostname}`;
   const envelope = publicInstallSmokeEnvelope();
   const request = options.request ?? http;
-  const response = await request(`${base}/api/admin/brain/ingest/batch`, {
-    method: "POST",
-    headers: { "X-Admin-Key": adminKey, "Content-Type": "application/json" },
-    body: JSON.stringify({ docs: [envelope] }),
-  }, { timeoutMs: 30_000, what: "the public first-install smoke ingest" });
-  const raw = await response.text();
-  let body;
-  try { body = JSON.parse(raw); } catch {
-    installSmokeError(
-      "INSTALL_SMOKE_INGEST_UNCONFIRMED",
-      "the deployed smoke ingest returned no valid JSON receipt. No source completion was recorded.",
-    );
-  }
-  if (!response.ok) {
-    installSmokeError(
-      "INSTALL_SMOKE_INGEST_UNCONFIRMED",
-      `the deployed smoke ingest returned HTTP ${response.status}. No source completion was recorded.`,
-    );
-  }
+  // Replaying this fixed document preserves its identity. Provider refusals
+  // and a JSON success with the wrong identity still stop on the first read.
+  let responseStatus;
+  const body = await retryTransient(async () => {
+    observeNoteCheck?.('ingest-request');
+    let response;
+    try {
+      response = await request(`${base}/api/admin/brain/ingest/batch`, {
+        method: 'POST', redirect: 'error',
+        headers: { 'X-Admin-Key': adminKey, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ docs: [envelope] }),
+      }, { timeoutMs: 30_000, what: 'the public first-install smoke ingest' });
+    } catch (error) {
+      if (error?.code === 'NETWORK_UNREACHABLE') installSmokeError('NETWORK_UNREACHABLE',
+        'The Brain address could not be reached for the public test note.', { retryAddress: error.transport === 'unresolved' });
+      installSmokeError('INSTALL_SMOKE_INGEST_UNCONFIRMED', 'The public test note ingest did not complete.');
+    }
+    const httpStatus = response.status;
+    responseStatus = httpStatus;
+    observeNoteCheck?.('ingest-response', httpStatus);
+    let parsed, validJson = false;
+    try { parsed = JSON.parse(await response.text()); validJson = true; } catch { /* Use the closed diagnostic below. */ }
+    if (!response.ok || !validJson) installSmokeError('INSTALL_SMOKE_INGEST_UNCONFIRMED',
+      'The public test note did not return a valid ingest receipt.', {
+        httpStatus, retryAddress: !validJson && [404, 502, 503, 504].includes(httpStatus),
+      });
+    return parsed;
+  }, { attempts: 3, sleep: options.retrySleep, shouldRetry: error => error.retryAddress === true });
+  observeNoteCheck?.('ingest-acknowledgment', responseStatus);
   let results;
   try { results = validateBatchReceipt(body, [{ envelope }]); } catch {
     installSmokeError(
@@ -34755,6 +34785,7 @@ export async function runPublicInstallSmoke(manifestPath, options = {}) {
       "the deployed smoke ingest receipt did not acknowledge the exact fixed document. No source completion was recorded.",
     );
   }
+  observeNoteCheck?.('ingest-accepted', responseStatus);
   const accepted = results[0];
   if (!accepted || !["created", "updated", "unchanged"].includes(accepted.status)) {
     installSmokeError(
@@ -34762,6 +34793,7 @@ export async function runPublicInstallSmoke(manifestPath, options = {}) {
       "the deployed Brain did not accept the fixed public smoke document. No source completion was recorded.",
     );
   }
+  observeNoteCheck?.('ingest-identity', responseStatus);
   if (accepted.source_type !== PUBLIC_INSTALL_SMOKE_SOURCE ||
       accepted.doc_uid !== PUBLIC_INSTALL_SMOKE_DOC_UID) {
     installSmokeError(
@@ -34770,29 +34802,36 @@ export async function runPublicInstallSmoke(manifestPath, options = {}) {
     );
   }
 
+  observeNoteCheck?.('source-receipt');
   const now = (options.now ?? (() => new Date()))().toISOString();
   const postReceipt = options.postReceipt ?? ((receipt) => postSourceReceipt(
     base,
     adminKey,
     receipt,
     request,
+    { retryWhileRunning: true, sleep: options.receiptRetrySleep },
   ));
   const counts = {
     docs_added: accepted.status === "created" ? 1 : 0,
     docs_updated: accepted.status === "updated" ? 1 : 0,
     docs_unchanged: accepted.status === "unchanged" ? 1 : 0,
   };
-  await postReceipt({
-    source: PUBLIC_INSTALL_SMOKE_SOURCE,
-    kind: "upload",
-    status: "ready",
-    run_id: "public_install_smoke_v1",
-    lane: "manual",
-    started_at: now,
-    completed_at: now,
-    ...counts,
-    detail: "fixed public first-install smoke document accepted",
-  });
+  try {
+    await postReceipt({
+      source: PUBLIC_INSTALL_SMOKE_SOURCE,
+      kind: "upload",
+      status: "ready",
+      run_id: "public_install_smoke_v1",
+      lane: "manual",
+      started_at: now,
+      completed_at: now,
+      ...counts,
+      detail: "fixed public first-install smoke document accepted",
+    });
+  } catch (error) {
+    installSmokeError('INSTALL_SMOKE_SOURCE_RECEIPT_FAILED',
+      'The public test note was accepted, but its source receipt could not be confirmed.', { httpStatus: error?.httpStatus });
+  }
   const receipt = {
     document_status: accepted.status,
     source_status: "ready",
@@ -34804,7 +34843,12 @@ export async function runPublicInstallSmoke(manifestPath, options = {}) {
   // The one-window journey can finish while the deployed scheduler indexes the note.
   if (options.deferProjection === true) return Object.freeze(receipt);
   const drain = options.drain ?? ((path) => cmdDrain(path));
-  const drainReceipt = await drain(manifestPath);
+  let drainReceipt;
+  try { drainReceipt = await drain(manifestPath); }
+  catch {
+    installSmokeError('INSTALL_SMOKE_DRAIN_FAILED',
+      'The public test note was accepted, but its indexing check could not complete. Retry to resume the saved work.');
+  }
   if (drainReceipt?.remaining !== 0) {
     installSmokeError(
       "INSTALL_SMOKE_VECTOR_INCOMPLETE",

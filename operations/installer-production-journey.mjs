@@ -29,21 +29,28 @@ function finishResult(finish, manifestIdentity, remainingFiles) {
     ...(remainingFiles ? { remainingFiles: true } : {}) } : { status: 'verified', manifestIdentity };
 }
 
-async function checkAnswer({ manifest, identity, input, session, note, answer, assertSameBrain, cancelled = () => false }) {
+async function checkAnswer({ manifest, identity, input, session, note, answer, assertSameBrain,
+  cancelled = () => false, observe = () => {} }) {
   let cited = false;
-  try { cited = (await answer(manifest))?.cited === true; }
-  catch { /* A transient MCP failure is not a checked answer. */ }
+  observe({ phase: 'answer', answerStatus: 'pending' });
+  try {
+    cited = (await answer(manifest))?.cited === true;
+    observe({ phase: 'answer-checked', answerStatus: cited ? 'cited' : 'uncited' });
+  } catch { observe({ phase: 'answer-checked', answerStatus: 'error' }); }
   assertSameBrain();
   if (!cited || cancelled()) return null;
   const answerReceipt = id();
   const context = { answerReceipt, sourceReceipt: note.receiptId };
   const binding = installerDigest({ run: session.run, ...identity, ...context });
+  observe({ phase: 'owner-match' });
   const reply = await session.askSetup('answer.check', context, { revision: input.revision, digest: binding }, {
     type: 'answer-preview', run: session.run, binding, ...context, question: INSTALL_SMOKE_QUESTION,
     figurePeriod: PUBLIC_INSTALL_SMOKE_CONTENT, coverage: 'The public test note.', gaps: 'This check covers only the public test note.',
     estimates: 'No estimates.', sourceCheck: 'Compare the answer with the cited public test note.',
   });
-  return reply.action === 'matched' && reply.value === true ? answerReceipt : null;
+  const matched = reply.action === 'matched' && reply.value === true;
+  observe({ phase: 'answer-checked', answerStatus: matched ? 'matched' : 'unmatched' });
+  return matched ? answerReceipt : null;
 }
 
 function readReceipt(manifest, identity, kind, valid) {
@@ -69,18 +76,66 @@ function saveReceipt(manifest, identity, kind, proof) {
   return receipt;
 }
 
+const noteSmokeChecks = new Set([
+  'smoke-manifest', 'final-host', 'durable-admin-key', 'ingest-request', 'ingest-response',
+  'ingest-acknowledgment', 'ingest-accepted', 'ingest-identity', 'source-receipt',
+]);
+const noteErrorCodes = new Set([
+  'NETWORK_UNREACHABLE', 'INSTALL_SMOKE_FINAL_HOST_REQUIRED', 'INSTALL_SMOKE_DURABLE_ADMIN_KEY_UNAVAILABLE',
+  'INSTALL_SMOKE_INGEST_UNCONFIRMED', 'INSTALL_SMOKE_INGEST_REFUSED', 'INSTALL_SMOKE_SOURCE_RECEIPT_FAILED',
+  'INSTALLER_HOST_INVALID', 'INSTALLER_RECORD_CHANGED', 'EACCES', 'EPERM', 'ENOENT', 'EEXIST', 'ENOSPC', 'EIO', 'EBUSY', 'EROFS',
+]);
+const validHttpStatus = value => Number.isInteger(value) && value >= 100 && value <= 599;
+
+function recordNoteOutcome(manifest, status, check, http, error) {
+  let temporary, created = false;
+  try {
+    const file = join(dirname(manifest), 'SETUP-NOTE-PRODUCER.json');
+    const failed = status === 'pending';
+    const code = error?.code;
+    const errorCode = noteErrorCodes.has(code) ? code : failed && check === 'note-proof' && error === undefined
+      ? 'NOTE_PROOF_INVALID' : null;
+    const errorClass = failed && !errorCode ? (error instanceof TypeError ? 'TypeError' :
+      error instanceof SyntaxError ? 'SyntaxError' : 'Error') : null;
+    const statusCode = error?.httpStatus;
+    const httpStatus = failed ? (validHttpStatus(statusCode) ? statusCode : http) : null;
+    temporary = `${file}.${id()}`;
+    // Exact fields only. Raw exception text and receipts may contain private data.
+    writeFileSync(temporary, JSON.stringify({ schema: 1, status, failedCheck: failed ? check : null,
+      errorCode, errorClass, httpStatus }), { flag: 'wx', mode: 0o600 });
+    created = true;
+    renameSync(temporary, file);
+  } catch { /* A diagnostic write must never determine the producer result. */ }
+  finally { if (created) try { rmSync(temporary, { force: true }); } catch {} }
+}
+
 export async function recordInstallerPublicNote({ manifest, identity, smoke, assertSameBrain }) {
+  const diagnosticsEnabled = process.env.BRAIN_SETUP_FINISH_DIAGNOSTICS === '1';
+  const smokeOptions = { deferProjection: true };
+  let status = 'pending', check = 'note-proof-read', http = null, failure;
+  if (diagnosticsEnabled) smokeOptions.observeNoteCheck = (step, responseStatus) => {
+    if (!noteSmokeChecks.has(step)) return;
+    check = step;
+    http = validHttpStatus(responseStatus) ? responseStatus : null;
+  };
   try {
     if (!readReceipt(manifest, identity, 'NOTE', noteValid)) {
-      const note = await smoke(manifest, { deferProjection: true });
+      check = 'smoke';
+      const note = await smoke(manifest, smokeOptions);
+      http = null;
+      check = 'same-brain';
       assertSameBrain();
+      check = 'note-proof';
       if (!noteValid(note)) return { status: 'pending' };
       const { document_status, source_status, vector_remaining, contains_customer_data, checked_via, stored_identifiers } = note;
+      check = 'note-proof-write';
       saveReceipt(manifest, identity, 'NOTE', { document_status, source_status, vector_remaining,
         contains_customer_data, checked_via, stored_identifiers });
     }
+    status = 'recorded';
     return { status: 'recorded' };
-  } catch { return { status: 'pending' }; }
+  } catch (error) { failure = error; return { status: 'pending' }; }
+  finally { if (diagnosticsEnabled) recordNoteOutcome(manifest, status, check, http, failure); }
 }
 
 async function readFirstFiles({ manifest, identity, input, session, ingest, assertSameBrain }) {
@@ -195,6 +250,28 @@ export async function checkProductionInstallerFinish({ manifest, identity, hostn
     throw new Error('INSTALLER_FINISH_INVALID');
   }
   const { fileScope, ...finish } = saved;
+  // Explicitly opt in for one diagnostic run. Never authorize Finish from these
+  // payload-free, best-effort breadcrumbs or expose the cancellation operation.
+  const diagnosticsEnabled = process.env.BRAIN_SETUP_FINISH_DIAGNOSTICS === '1';
+  const diagnostic = { checks: 'checking', phase: 'waiting',
+    healthCalls: 0, answerCalls: 0, healthReachable: null, projectionReady: null,
+    firstFilesStored: null, noteValid: null, answerStatus: 'not-called' };
+  const observe = fields => {
+    if (!diagnosticsEnabled) return;
+    Object.assign(diagnostic, fields);
+    let temporary, created = false;
+    try {
+      const file = join(dirname(manifest), 'SETUP-FINISH-CHECKS.json');
+      temporary = `${file}.${id()}`;
+      writeFileSync(temporary, JSON.stringify({ schema: 1,
+        operationDigest: installerDigest({ operation: finish.operation }), ...diagnostic }), { flag: 'wx', mode: 0o600 });
+      created = true;
+      renameSync(temporary, file);
+    } catch { /* Diagnostics are advisory; retain every existing Finish gate. */ }
+    finally { if (created) try { rmSync(temporary, { force: true }); } catch {} }
+  };
+  const observedBoolean = value => typeof value === 'boolean' ? value : null;
+  observe({});
   const stopped = cancelled ?? (() => {
     if (!process.env.BRAIN_SETUP_SESSION) return false;
     try {
@@ -208,6 +285,7 @@ export async function checkProductionInstallerFinish({ manifest, identity, hostn
   let remainingFiles = knownFiles?.proof.remaining > 0;
   const publish = checks => {
     assertSameBrain();
+    observe({ checks, phase: 'waiting' });
     session.sendPresentation({ type: 'installation-finish', run: session.run, hostname, ...finish, checks, fileCount });
   };
   const deadline = clock() + 600_000;
@@ -218,7 +296,10 @@ export async function checkProductionInstallerFinish({ manifest, identity, hostn
     if (stopped() || clock() >= deadline) break;
     assertSameBrain();
     let brain = null;
+    observe({ phase: 'health', healthCalls: diagnostic.healthCalls + 1 });
     try { brain = await health(manifest); } catch { /* Keep the last observed facts. */ }
+    observe({ phase: 'receipt', healthReachable: observedBoolean(brain?.reachable),
+      projectionReady: observedBoolean(brain?.projectionReady), firstFilesStored: observedBoolean(brain?.firstFilesStored) });
     assertSameBrain();
     if (stopped() || clock() >= deadline) break;
     const files = fileScope && readReceipt(manifest, identity, 'FILES', proof => proof?.scopeDigest === fileScope && filesValid(proof));
@@ -232,9 +313,11 @@ export async function checkProductionInstallerFinish({ manifest, identity, hostn
       }
     }
     const note = readReceipt(manifest, identity, 'NOTE', noteValid);
+    observe({ noteValid: Boolean(note) });
     if (!finish.answerReceipt && finish.connection === 'verified' && brain?.reachable === true && note &&
         (note.proof.vector_remaining === 0 || brain.projectionReady === true)) {
-      finish.answerReceipt = await checkAnswer({ manifest, identity, input, session, note, answer, assertSameBrain,
+      observe({ answerCalls: diagnostic.answerCalls + 1 });
+      finish.answerReceipt = await checkAnswer({ manifest, identity, input, session, note, answer, assertSameBrain, observe,
         cancelled: () => stopped() || clock() >= deadline });
     }
     if (stopped()) break;
