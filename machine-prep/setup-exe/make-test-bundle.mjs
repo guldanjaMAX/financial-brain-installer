@@ -1,28 +1,13 @@
 #!/usr/bin/env node
-// TEST-only build helper. Makes the separate TEST client ZIP and the TEST engine-plan
-// overlay that build.ps1 -TestBuild compiles into FinancialBrainSetup-TEST-<v>.exe.
-// Offline: no network, no signing, no publishing. The owner ZIP is only read.
-//
-// node make-test-bundle.mjs --setup-source <installer root> --owner-zip <owner client zip>
-//   --test-package <extracted, patched package/ dir> --out <new directory>
-//
-// Output: test-client.zip (staged by the fleet runner next to the one-shot file, never
-// published), engine-hooks.test-overlay.json (input to build.ps1 -TestOverlay) and
-// test-bundle.json (hashes for the runner and the report).
+// TEST only. Consume an already-built immutable archive and its exact receipt.
+// No archive code is imported, no registry is contacted, no production pins are written.
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { deflateRawSync, inflateRawSync, crc32 } from 'node:zlib';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
-import { join, relative, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
-import { gunzipSync, gzipSync, deflateRawSync, inflateRawSync, crc32 } from 'node:zlib';
-
-const fail = code => { console.error('FAIL ' + code); process.exit(2); };
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
-const args = Object.fromEntries(process.argv.slice(2).reduce((pairs, value, index, all) =>
-  index % 2 === 0 ? [...pairs, [value.replace(/^--/, ''), all[index + 1]]] : pairs, []));
-for (const name of ['setup-source', 'owner-zip', 'test-package', 'out']) if (!args[name]) fail('ARGUMENT_' + name);
-const out = resolve(args.out);
-if (existsSync(out)) fail('OUT_EXISTS');
-
+const fail = code => { throw new Error(code); };
 // ---- ZIP (stored/deflate, no extras, no data descriptors) ----
 function readZip(bytes) {
   let end = bytes.length - 22;
@@ -39,7 +24,8 @@ function readZip(bytes) {
     const start = local + 30 + bytes.readUInt16LE(local + 26) + bytes.readUInt16LE(local + 28);
     const compressed = bytes.subarray(start, start + compressedSize);
     const data = method === 0 ? Buffer.from(compressed) : method === 8 ? inflateRawSync(compressed) : fail('ZIP_METHOD');
-    if (data.length !== size) fail('ZIP_SIZE');
+    if (data.length !== size || crc32(data) !== bytes.readUInt32LE(at + 16)) fail('ZIP_SIZE_OR_CRC');
+    if (!/^[A-Za-z0-9][A-Za-z0-9 ._-]*$/.test(name)) fail('ZIP_PATH');
     entries.push({ name, time, date, data });
     at += 46 + nameLength + extra + comment;
   }
@@ -67,121 +53,73 @@ function writeZip(entries) {
   return Buffer.concat([...locals, centralBytes, end]);
 }
 
-// ---- tar: rewrite the owner ustar stream in place, keeping order, modes and times ----
-function rewriteTar(tar, packageRoot) {
-  const blocks = []; const seen = new Set(); let at = 0; let changed = 0;
-  while (at + 512 <= tar.length) {
-    const header = Buffer.from(tar.subarray(at, at + 512));
-    if (header.every(byte => byte === 0)) break;
-    const field = (start, length) => header.subarray(start, start + length).toString('utf8').replace(/\0.*$/s, '');
-    if (field(257, 6) !== 'ustar' || field(156, 1) !== '0') fail('TAR_ENTRY_TYPE');
-    const name = (field(345, 155) ? field(345, 155) + '/' : '') + field(0, 100);
-    const size = parseInt(field(124, 12).trim() || '0', 8);
-    if (!name.startsWith('package/') || seen.has(name)) fail('TAR_PATH'); seen.add(name);
-    let data = tar.subarray(at + 512, at + 512 + size);
-    const replacement = readFileSync(join(packageRoot, name.slice('package/'.length)));
-    if (!replacement.equals(data)) {
-      changed++; data = replacement;
-      header.write(data.length.toString(8).padStart(11, '0') + '\0', 124, 12, 'ascii');
-      header.fill(0x20, 148, 156);
-      let sum = 0; for (const byte of header) sum += byte;
-      header.write(sum.toString(8).padStart(6, '0') + '\0 ', 148, 8, 'ascii');
-    }
-    blocks.push(header, data, Buffer.alloc((512 - (data.length % 512)) % 512));
-    at += 512 + size + ((512 - (size % 512)) % 512);
-  }
-  const files = []; (function walk(directory) {
-    for (const entry of readdirSync(directory)) {
-      const path = join(directory, entry);
-      if (statSync(path).isDirectory()) walk(path); else files.push('package/' + relative(packageRoot, path).split('\\').join('/'));
-    }
-  })(packageRoot);
-  if (files.length !== seen.size || files.some(name => !seen.has(name))) fail('TEST_PACKAGE_FILE_SET'); // same 1013 files
-  blocks.push(Buffer.alloc(1024));
-  return { tar: Buffer.concat(blocks), changed, count: seen.size };
-}
 
-const setupRoot = resolve(args['setup-source']);
-const engine = readFileSync(join(setupRoot, 'setup.ps1'), 'utf8').replace(/\r\n/g, '\n');
-const plan = JSON.parse(readFileSync(join(setupRoot, 'visual/source/setup-exe/engine-hooks.json'), 'utf8'));
-const ownerZipBytes = readFileSync(resolve(args['owner-zip']));
-const ownerEntries = readZip(ownerZipBytes);
-const member = name => ownerEntries.find(entry => entry.name === name)?.data ?? fail('OWNER_ZIP_MEMBER');
-if (sha(member('start.ps1')) !== plan.files['start.ps1'].sha256 || sha(member('steps.ps1')) !== plan.files['steps.ps1'].sha256) {
-  fail('OWNER_ZIP_NOT_THIS_SETUP'); // the TEST build must change only the package, never the kit scripts
+export async function makeTestBundle(argv) {
+ const args={};
+ for(let i=0;i<argv.length;i+=2){const key=argv[i],value=argv[i+1];if(!key?.startsWith('--')||!value||value.startsWith('--')||Object.hasOwn(args,key))fail('ARGUMENT_INVALID');args[key]=value;}
+ for(const name of ['setup-source','owner-zip','test-archive','test-identity','out'])if(!args['--'+name])fail('ARGUMENT_'+name);
+ const setupRoot=resolve(args['--setup-source']),out=resolve(args['--out']);if(existsSync(out))fail('OUT_EXISTS');
+ // This module is shared by both copies of this CLI, never taken from the supplied runtime.
+ const canonical = resolve(fileURLToPath(new URL('.',import.meta.url)),'bundle-identity.mjs');
+ const shared = await import(pathToFileURL(canonical).href);
+ const archive=readFileSync(resolve(args['--test-archive'])),receipt=readFileSync(resolve(args['--test-identity']));
+ const derived=shared.verifyArchiveIdentity(archive,receipt),identity=derived.receipt;
+ const engine=readFileSync(join(setupRoot,'setup.ps1'),'utf8').replaceAll('\r\n','\n');
+ const plan=JSON.parse(readFileSync(join(setupRoot,'visual/source/setup-exe/engine-hooks.json')));
+ const ownerZipBytes=readFileSync(resolve(args['--owner-zip']));
+ const ownerSha=engine.match(/^\$script:BundleSha256 = '([a-f0-9]{64})'$/m)?.[1];
+ const ownerBytes=Number(engine.match(/^\$script:BundleBytes = (\d+)$/m)?.[1]);
+ if(ownerSha!==sha(ownerZipBytes)||ownerBytes!==ownerZipBytes.length)fail('OWNER_ZIP_PIN_MISMATCH');
+ const entries=readZip(ownerZipBytes);
+ const fileLine=engine.match(/^\$script:BundleFiles = @\(([^\r\n]+)\)$/m)?.[1];
+ const fileNames=[...(fileLine||'').matchAll(/'([^']+)'/g)].map(m=>m[1]).sort();
+ if(!fileNames.length||JSON.stringify(fileNames)!==JSON.stringify(entries.map(e=>e.name).sort()))fail('OWNER_ZIP_INVENTORY');
+ if(new Set(entries.map(e=>e.name)).size!==entries.length)fail('ZIP_DUPLICATE');
+ const member=name=>entries.find(e=>e.name===name)?.data??fail('OWNER_ZIP_MEMBER');
+ for(const name of ['start.ps1','steps.ps1'])if(sha(member(name))!==plan.files[name].sha256)fail('OWNER_ZIP_NOT_THIS_SETUP');
+ if(sha(Buffer.from(engine))!==plan.files['setup.ps1'].sha256 && sha(readFileSync(join(setupRoot,'setup.ps1')))!==plan.files['setup.ps1'].sha256)fail('ENGINE_NOT_THIS_SETUP');
+ const archiveEntries=entries.filter(e=>/^brain-installer-[0-9.]+\.tgz$/.test(e.name));
+ const identityEntries=entries.filter(e=>/^brain-installer-[0-9.]+-runtime-identity\.json$/.test(e.name));
+ if(archiveEntries.length!==1||identityEntries.length!==1)fail('OWNER_ARCHIVE_COUNT');
+ const owner=shared.verifyArchiveIdentity(archiveEntries[0].data,identityEntries[0].data);
+ if(owner.receipt.package_version!==identity.package_version)fail('TEST_OWNER_VERSION_MISMATCH');
+ const rendered=shared.renderClientStart(member('start.ps1'),derived);
+ const replaced=entries.filter(e=>e.name!==archiveEntries[0].name&&e.name!==identityEntries[0].name&&e.name!=='SHA256SUMS')
+   .map(e=>({...e,data:e.name==='start.ps1'?rendered.bytes:e.data}));
+ const time=archiveEntries[0].time,date=archiveEntries[0].date;
+ replaced.push({name:derived.packageName,time,date,data:archive},{name:derived.identityName,time,date,data:receipt});
+ const sums=[...replaced].sort((a,b)=>a.name<b.name?-1:a.name>b.name?1:0).map(e=>sha(e.data)+'  '+e.name).join('\n')+'\n';
+ replaced.push({name:'SHA256SUMS',time,date,data:Buffer.from(sums)});
+ let verifiedHooks=0;
+ for(const [name,spec] of Object.entries(plan.files)) {
+   const original=name==='setup.ps1'?readFileSync(join(setupRoot,'setup.ps1')):member(name);
+   if(sha(original)!==spec.sha256)fail('HOOK_SOURCE_HASH');
+   const text=(name==='start.ps1'?rendered.bytes:original).toString().replaceAll('\r\n','\n');
+   for(const h of spec.hooks){if(!Number.isSafeInteger(h.count)||h.count<1||!h.anchor||text.split(h.anchor).length-1!==h.count)fail('HOOK_ANCHOR_'+h.id);verifiedHooks++;}
+ }
+ const testZip=writeZip(replaced);
+ const line=(pattern,code)=>{const lines=engine.split('\n').filter(s=>pattern.test(s));if(lines.length!==1||engine.split(lines[0]).length!==2)fail('ANCHOR_'+code);return lines[0];};
+ const hook=(id,anchor,code)=>({id:'test-'+id,kind:'forward',anchor,code,count:1});
+ const runtimeShaLine=line(/^\$script:RuntimePackageSha256 = '[a-f0-9]{64}'$/,'RUNTIME_SHA');
+ const runtimeBytesLine=line(/^\$script:RuntimePackageBytes = \d+$/,'RUNTIME_BYTES');
+ const runtimeTagLine=line(/^\$script:RuntimeBuildTag = '[^']+'$/,'RUNTIME_TAG');
+ // The product filename must match the separately approved owner archive.
+ // A TEST build may change runtime bytes, never silently switch product versions.
+ if(!engine.includes(`$script:RuntimePackageFilename = '${derived.packageName}'`))fail('TEST_OWNER_VERSION_MISMATCH');
+ const overlay={schema:1,kind:'financial-brain-setup-test-overlay',
+ expectedSha256:{'setup.ps1':plan.files['setup.ps1'].sha256,'start.ps1':plan.files['start.ps1'].sha256},
+ generatedSha256:{'start.ps1':sha(rendered.bytes)},files:{'setup.ps1':[
+ hook('bundle-sha',line(/^\$script:BundleSha256 = '[a-f0-9]{64}'$/,'BUNDLE_SHA'),`$script:BundleSha256 = '${sha(testZip)}'`),
+ hook('bundle-bytes',line(/^\$script:BundleBytes = \d+$/,'BUNDLE_BYTES'),`$script:BundleBytes = ${testZip.length}`),
+ hook('runtime-sha', runtimeShaLine,`$script:RuntimePackageSha256 = '${identity.package_sha256}'`),
+ hook('runtime-bytes', runtimeBytesLine+'\n'+runtimeTagLine,`$script:RuntimePackageBytes = ${archive.length}\n$script:RuntimeBuildTag = '${identity.source_sha}'`),
+ hook('bundle-source',line(/^ {4}Get-VerifiedDownload \$script:BundleUrl \$zip \$script:BundleSha256 \$script:BundleBytes @\('financialbrain\.ai'\)$/,'DOWNLOAD'),
+ "    if (-not $env:BRAIN_SETUP_TEST_BUNDLE) { throw 'TEST_BUNDLE_MISSING' }\n"+
+ "    Copy-Item -LiteralPath $env:BRAIN_SETUP_TEST_BUNDLE -Destination $zip\n"+
+ "    if ((Get-Item -LiteralPath $zip).Length -ne $script:BundleBytes -or (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant() -cne $script:BundleSha256) { throw 'DOWNLOAD_HASH' }")], 'start.ps1':[]}};
+ const summary={schema:1,verifiedHooks,ownerZipSha256:sha(ownerZipBytes),testZipSha256:sha(testZip),testZipBytes:testZip.length,testPackageSha256:identity.package_sha256,testPackageBytes:archive.length,testPackageFiles:identity.package_file_count,testIdentitySha256:sha(receipt),testRuntimeSha256:identity.runtime_payload_sha256,testSourceSha:identity.source_sha,startSha256:sha(rendered.bytes)};
+ mkdirSync(out,{recursive:true});
+ for(const [name,bytes] of [['test-client.zip',testZip],['engine-hooks.test-overlay.json',JSON.stringify(overlay,null,2)+'\n'],['test-bundle.json',JSON.stringify(summary,null,2)+'\n']])writeFileSync(join(out,name),bytes,{flag:'wx'});
+ console.log('PASS test bundle '+JSON.stringify(summary));
 }
-const packageName = 'brain-installer-0.4.36.tgz', identityName = 'brain-installer-0.4.36-runtime-identity.json';
-const ownerTgz = member(packageName), ownerIdentity = JSON.parse(member(identityName).toString('utf8'));
-if (sha(ownerTgz) !== ownerIdentity.package_sha256) fail('OWNER_IDENTITY');
-const testPackage = resolve(args['test-package']);
-const rewritten = rewriteTar(gunzipSync(ownerTgz), testPackage);
-if (rewritten.changed < 1) fail('TEST_PACKAGE_UNCHANGED');
-const testTgz = gzipSync(rewritten.tar, { level: 9 });
-const { deriveUpdateRuntimePayloadSha256 } = await import(pathToFileURL(join(testPackage, 'operations/update-preview.mjs')).href);
-const rows = []; (function walk(directory) {
-  for (const entry of readdirSync(directory)) {
-    const path = join(directory, entry);
-    if (statSync(path).isDirectory()) walk(path);
-    else { const bytes = readFileSync(path); rows.push({ path: relative(testPackage, path).split('\\').join('/'), bytes: bytes.length, sha256: sha(bytes) }); }
-  }
-})(testPackage);
-const identity = { ...ownerIdentity, package_bytes: testTgz.length, package_sha256: sha(testTgz),
-  runtime_payload_sha256: deriveUpdateRuntimePayloadSha256(rows) };
-const identityBytes = Buffer.from(JSON.stringify(identity, null, 2) + '\n', 'utf8');
-const replaced = new Map([[packageName, testTgz], [identityName, identityBytes]]);
-const sums = ownerEntries.filter(entry => entry.name !== 'SHA256SUMS').map(entry => entry.name).sort()
-  .map(name => sha(replaced.get(name) ?? member(name)) + '  ' + name).join('\n') + '\n';
-if (sums.split('\n').filter(Boolean).length !== member('SHA256SUMS').toString('utf8').split('\n').filter(Boolean).length) fail('SUMS_COUNT');
-replaced.set('SHA256SUMS', Buffer.from(sums, 'utf8'));
-const testZip = writeZip(ownerEntries.map(entry => ({ ...entry, data: replaced.get(entry.name) ?? entry.data })));
-
-// ---- engine-plan overlay: forward hooks on exact single lines (count 1, checked here and at run time) ----
-const startText = member('start.ps1').toString('utf8').replace(/\r\n/g, '\n');
-function line(text, pattern, code) {
-  const matches = text.split('\n').filter(value => pattern.test(value));
-  if (matches.length !== 1 || text.split(matches[0]).length !== 2) fail('ANCHOR_' + code);
-  return matches[0];
-}
-const hook = (id, anchor, code) => ({ id: 'test-' + id, kind: 'forward', anchor, code, count: 1 });
-const bundleLine = line(engine, /^\$script:BundleSha256 = '[0-9a-f]{64}'$/, 'BUNDLE_SHA');
-const bytesLine = line(engine, /^\$script:BundleBytes = \d+$/, 'BUNDLE_BYTES');
-const runtimeShaLine = line(engine, /^\$script:RuntimePackageSha256 = '[0-9a-f]{64}'$/, 'RUNTIME_SHA');
-const runtimeBytesLine = line(engine, /^\$script:RuntimePackageBytes = \d+$/, 'RUNTIME_BYTES');
-const downloadLine = line(engine, /^ {4}Get-VerifiedDownload \$script:BundleUrl \$zip \$script:BundleSha256 \$script:BundleBytes @\('financialbrain\.ai'\)$/, 'DOWNLOAD');
-const overlay = {
-  schema: 1, kind: 'financial-brain-setup-test-overlay',
-  expectedSha256: { 'setup.ps1': plan.files['setup.ps1'].sha256, 'start.ps1': plan.files['start.ps1'].sha256 },
-  files: {
-    'setup.ps1': [
-      hook('bundle-sha', bundleLine, `$script:BundleSha256 = '${sha(testZip)}'`),
-      hook('bundle-bytes', bytesLine, `$script:BundleBytes = ${testZip.length}`),
-      hook('runtime-sha', runtimeShaLine, `$script:RuntimePackageSha256 = '${identity.package_sha256}'`),
-      hook('runtime-bytes', runtimeBytesLine, `$script:RuntimePackageBytes = ${testTgz.length}`),
-      // TEST only: the runner stages the ZIP; no download, same size and hash checks.
-      hook('bundle-source', downloadLine,
-        "    if (-not $env:BRAIN_SETUP_TEST_BUNDLE) { throw 'TEST_BUNDLE_MISSING' }\n" +
-        "    Copy-Item -LiteralPath $env:BRAIN_SETUP_TEST_BUNDLE -Destination $zip\n" +
-        "    if ((Get-Item -LiteralPath $zip).Length -ne $script:BundleBytes -or (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant() -cne $script:BundleSha256) { throw 'DOWNLOAD_HASH' }"),
-    ],
-    'start.ps1': [
-      hook('package-pin', line(startText, /^ {4}'brain-installer-0\.4\.36\.tgz' = '[0-9a-f]{64}'$/, 'PACKAGE_PIN'),
-        `    'brain-installer-0.4.36.tgz' = '${identity.package_sha256}'`),
-      hook('identity-pin', line(startText, /^ {4}'brain-installer-0\.4\.36-runtime-identity\.json' = '[0-9a-f]{64}'$/, 'IDENTITY_PIN'),
-        `    'brain-installer-0.4.36-runtime-identity.json' = '${sha(identityBytes)}'`),
-      hook('package-bytes', line(startText, /^ {4}\$archiveBytes=if \(\$legacy\) \{ \d+ \} else \{ \d+ \}$/, 'PACKAGE_BYTES'),
-        line(startText, /^ {4}\$archiveBytes=if/, 'PACKAGE_BYTES2').replace(/else \{ \d+ \}$/, `else { ${testTgz.length} }`)),
-      hook('runtime-pin', line(startText, /^ {4}\$runtimeHash=if \(\$legacy\) \{ '[0-9a-f]{64}' \} else \{ '[0-9a-f]{64}' \}$/, 'RUNTIME_PIN'),
-        line(startText, /^ {4}\$runtimeHash=if/, 'RUNTIME_PIN2').replace(/else \{ '[0-9a-f]{64}' \}$/, `else { '${identity.runtime_payload_sha256}' }`)),
-    ],
-  },
-};
-mkdirSync(out, { recursive: true });
-writeFileSync(join(out, 'test-client.zip'), testZip, { flag: 'wx' });
-writeFileSync(join(out, 'engine-hooks.test-overlay.json'), JSON.stringify(overlay, null, 2) + '\n', { flag: 'wx' });
-const summary = { schema: 1, ownerZipSha256: sha(ownerZipBytes), ownerPackageSha256: ownerIdentity.package_sha256,
-  testZipSha256: sha(testZip), testZipBytes: testZip.length, testPackageSha256: identity.package_sha256,
-  testPackageBytes: testTgz.length, testPackageFiles: rewritten.count, testPackageFilesChanged: rewritten.changed,
-  testIdentitySha256: sha(identityBytes), testRuntimeSha256: identity.runtime_payload_sha256,
-  setupOwnerPinMatchesOwnerZip: bundleLine.includes(sha(ownerZipBytes)) };
-writeFileSync(join(out, 'test-bundle.json'), JSON.stringify(summary, null, 2) + '\n', { flag: 'wx' });
-console.log('PASS test bundle ' + JSON.stringify(summary));
+if(process.argv[1] && resolve(process.argv[1])===fileURLToPath(import.meta.url))makeTestBundle(process.argv.slice(2)).catch(e=>{console.error('FAIL '+(e.code||e.message));process.exitCode=2;});

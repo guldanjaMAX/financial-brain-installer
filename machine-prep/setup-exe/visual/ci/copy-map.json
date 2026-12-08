@@ -1309,6 +1309,30 @@
     {
       "source": "machine-prep/setup-exe/visual/tests/kitpath2-1204-self-test.cjs",
       "destination": "machine-prep/setup-exe/visual/tests/kitpath2-1204-self-test.cjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/make-test-bundle.mjs",
+      "destination": "machine-prep/setup-exe/make-test-bundle.mjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/bundle-identity.mjs",
+      "destination": "machine-prep/setup-exe/bundle-identity.mjs"
+    },
+    {
+      "source": "operations/package-bundle-verifier.mjs",
+      "destination": "operations/package-bundle-verifier.mjs"
+    },
+    {
+      "source": "operations/update-preview.mjs",
+      "destination": "operations/update-preview.mjs"
+    },
+    {
+      "source": "scripts/runtime-identity-receipt.mjs",
+      "destination": "scripts/runtime-identity-receipt.mjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/make-test-runtime.mjs",
+      "destination": "machine-prep/setup-exe/make-test-runtime.mjs"
     }
   ]
 }

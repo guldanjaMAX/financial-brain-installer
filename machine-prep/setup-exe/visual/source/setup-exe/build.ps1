@@ -59,8 +59,7 @@ if ($TextOnly) {
             Copy-Item -LiteralPath (Join-Path $PSScriptRoot $testOnlyFile) -Destination (Join-Path $bundle $testOnlyFile)
         }
         if ($TestBuild) { Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'setup-test-channel.js') -Destination (Join-Path $bundle 'setup-test-channel.js') } # robot channel page script
-        # TEST engine plan = the owner plan plus make-test-bundle.mjs's nine forward hooks
-        # (TEST client ZIP pins and source, Setup runtime pins, TEST package pins).
+        # TEST script pins are rendered into the ZIP. Five engine hooks bind that ZIP and its runtime.
         $plan=Get-Content -LiteralPath (Join-Path $PSScriptRoot 'engine-hooks.json') -Raw -Encoding UTF8 | ConvertFrom-Json
         $overlay=Get-Content -LiteralPath $TestOverlay -Raw -Encoding UTF8 | ConvertFrom-Json
         if ($overlay.schema -ne 1 -or $overlay.kind -cne 'financial-brain-setup-test-overlay') { throw 'BUILD_TEST_OVERLAY_INVALID' }
@@ -74,9 +73,15 @@ if ($TextOnly) {
                 if ([string]$hook.id -cnotmatch '^test-[a-z0-9-]+$' -or [string]$hook.kind -cne 'forward' -or [int]$hook.count -ne 1) { throw 'BUILD_TEST_OVERLAY_HOOK' }
                 if ($file -ceq 'setup.ps1' -and ([regex]::Matches($engineText,[regex]::Escape([string]$hook.anchor))).Count -ne 1) { throw 'BUILD_TEST_OVERLAY_ANCHOR' }
             }
+            if ($file -ceq 'start.ps1') {
+                if ($extra.Count -ne 0 -or [string]$overlay.generatedSha256.'start.ps1' -cnotmatch '^[0-9a-f]{64}$') { throw 'BUILD_TEST_SCRIPT_PIN' }
+                $spec.sha256=[string]$overlay.generatedSha256.'start.ps1'
+            }
             $spec.hooks=@(@($spec.hooks)+$extra); $added+=$extra.Count
         }
-        if ($added -ne 9) { throw 'BUILD_TEST_OVERLAY_COUNT' }
+        if ($added -ne 5) { throw 'BUILD_TEST_OVERLAY_COUNT' }
+        $requiredHooks=@('test-bundle-sha','test-bundle-bytes','test-runtime-sha','test-runtime-bytes','test-bundle-source')
+        if ((@($overlay.files.'setup.ps1' | ForEach-Object { [string]$_.id } | Sort-Object) -join ',') -cne (($requiredHooks | Sort-Object) -join ',')) { throw 'BUILD_TEST_OVERLAY_HOOK_SET' }
         $testPlan=Join-Path $Destination 'engine-hooks.test-build.json'
         [IO.File]::WriteAllText($testPlan,($plan | ConvertTo-Json -Depth 8),(New-Object Text.UTF8Encoding($false)))
         Copy-Item -LiteralPath $testPlan -Destination (Join-Path $bundle 'engine-hooks.json') -Force

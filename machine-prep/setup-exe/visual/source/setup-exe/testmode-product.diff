@@ -1,15 +1,15 @@
 --- a/brain.mjs
 +++ b/brain.mjs
-@@ -2,7 +2,7 @@
+@@ -4,7 +4,7 @@
  import { withSetupTimings, setupTimingStep } from "./operations/setup-timings.mjs";
  export { withSetupTimings } from "./operations/setup-timings.mjs";
  import { setupProxyEnvironment } from "./operations/setup-proxy-environment.mjs";
 -import { verifiedInstallerSession, installerBinding, installerPause, installerErrorCode, installerText, installerChildEnvironment, installerDigest } from "./operations/installer-session.mjs";
 +import { verifiedInstallerSession, installerBinding, installerPause, installerErrorCode, installerText, installerChildEnvironment, installerDigest, installerTestAccount } from "./operations/installer-session.mjs";
  export { createNumberedInstallerSession } from "./operations/installer-session.mjs";
- import { ensureWorkersDevSubdomain, maskedSubdomainMessage } from "./operations/workers-subdomain.mjs";
- import { commitMissingDomain, saveMissingDomain } from "./operations/brain-domain-save.mjs";
-@@ -313,6 +313,7 @@
+ import { openUpdateProgress } from "./operations/update-progress.mjs";
+ import { canAttemptUnread, recordUnreadInput, resolveUnreadInput, unreadInputSummary, unreadRevision, unreadEntry, unreadInputHoldReason } from "./ingest/unread-inputs.mjs";
+@@ -348,6 +348,7 @@
    checkNode,
    checkWindowsCredentialProtection,
    localToolEnvironment,
@@ -17,7 +17,7 @@
    persistWindowsClaudePath,
    run,
    windowsClaudePathState,
-@@ -32255,13 +32256,32 @@
+@@ -33675,13 +33676,32 @@
  }
  
  export async function cmdSetupInteractive(manifestPath, options = {}) {
@@ -51,7 +51,7 @@
    if (installer && flags["cloudflare-callback"] !== true) throw installerPause("INSTALLER_CALLBACK_REQUIRED");
    assertKnownFlags(
      flags,
-@@ -32283,7 +32303,7 @@
+@@ -33703,7 +33723,7 @@
      ...options.oauthOptions,
      ...(installer ? {installerSession: installer, installerBinding: pin, authAttempt, approvalMode: "callback"} : {}),
    };
@@ -60,7 +60,7 @@
    if (flags["cloudflare-token"] && flags["cloudflare-token"] !== true) {
      die("--cloudflare-token is a recovery switch. Do not put a token after it; the next prompt hides what you type.");
    }
-@@ -32328,7 +32348,8 @@
+@@ -33748,7 +33768,8 @@
    if (suppliedAccountId && savedAccountId && suppliedAccountId !== String(savedAccountId).toLowerCase()) {
      die("--cloudflare-account-id does not match the account already bound to this Brain");
    }
@@ -70,7 +70,7 @@
    const interactive = options.interactive ?? Boolean(process.stdin.isTTY && process.stdout.isTTY);
    const automationToken = !interactive && Boolean(environment.CLOUDFLARE_API_TOKEN);
    let authProfile = manifest?.infrastructure?.cloudflare?.auth_profile || null;
-@@ -32469,7 +32490,17 @@
+@@ -33889,7 +33910,17 @@
    const setupAction = createSetupControlAction({
      readCurrentManifest: () => existsSync(target) ? loadManifest(target).m : null,
      resolveSavedAccount: current => resolveAccount(current),
@@ -89,7 +89,7 @@
      confirmWorkersPaid: authorizeSelectedCreation,
      ensureSubdomain: selectedAccount => reserveWorkersDevAddress({
        accountId: selectedAccount.id, request: cf, registrationContext: "setup",
-@@ -33046,7 +33077,7 @@
+@@ -34464,7 +34495,7 @@
        ["doctor"],
        {
          stdio: "inherit",
@@ -100,10 +100,14 @@
        },
 --- a/doctor.mjs
 +++ b/doctor.mjs
-@@ -250,6 +250,17 @@
-   return clean;
- }
- 
+@@ -247,6 +247,17 @@
+   for (const [name, value] of Object.entries(overrides || {})) {
+     if (value === undefined) delete clean[name];
+     else clean[name] = String(value);
++  }
++  return clean;
++}
++
 +// Test-package-only input, carried by SETUP_TEST's owned engine/Claude processes.
 +// Ordinary tools keep localToolEnvironment's credential boundary unchanged.
 +export function claudeToolEnvironment(environment = process.env, overrides = {}) {
@@ -111,14 +115,10 @@
 +  if (environment?.BRAIN_SETUP_TEST_AUTH === 'api-key-v1' &&
 +      /^sk-ant-[A-Za-z0-9_-]{20,2040}$/.test(environment.ANTHROPIC_API_KEY ?? '')) {
 +    clean.ANTHROPIC_API_KEY = environment.ANTHROPIC_API_KEY;
-+  }
-+  return clean;
-+}
-+
- const WINDOWS_CLAUDE_PATH_REPAIR_SCRIPT = [
-   "$claudeBin = [IO.Path]::GetFullPath((Join-Path $env:USERPROFILE '.local\\bin'))",
-   "$userPath = [Environment]::GetEnvironmentVariable('Path', 'User')",
-@@ -739,7 +750,7 @@
+   }
+   return clean;
+ }
+@@ -740,7 +751,7 @@
    const command = windowsState?.installed && !windowsState.onPath
      ? windowsState.executable
      : "claude";
@@ -127,7 +127,7 @@
      ? { PATH: [windowsState.bin, environment.PATH || environment.Path || ""].filter(Boolean).join(";") }
      : {});
    const r = runCommand(command, ["--version"], {
-@@ -748,7 +759,7 @@
+@@ -749,7 +760,7 @@
      env: environmentForProbe,
    });
    if (r.ok) {
@@ -162,11 +162,10 @@
        } catch(error) {fail(installerErrorCode(error,'INSTALLER_HANDSHAKE_INVALID'));throw failed;}
      })();
      return readyPromise;
-@@ -459,4 +464,59 @@
-     !id(base[CONTROL_ENV[1]]) || !/^[\x20-\x7e]{1,80}$/.test(base[CONTROL_ENV[2]]) || !digest(base[CONTROL_ENV[3]]))stop('INSTALLER_CHILD_ENV_INVALID');
+@@ -460,3 +465,58 @@
    if (typeof base[CONTROL_ENV[2]] !== "string") stop('INSTALLER_CHILD_ENV_INVALID');
    return Object.fromEntries([...CONTROL_ENV, ...(provider===undefined?[]:['BRAIN_SETUP_PROVIDER_PIPE'])].map(k=>[k,base[k]]));
-+}
+ }
 +
 +// The marker is accepted only from the negotiated control pipe, never options/env.
 +export function installerTestAccount(session) {
@@ -221,4 +220,4 @@
 +    if (accounts[0].name.includes(token)) deniedTestToken();
 +    return Object.freeze({id:accountId, name:accounts[0].name});
 +  } catch { deniedTestToken(); } // Provider errors may contain credentials; never forward them.
- }
++}

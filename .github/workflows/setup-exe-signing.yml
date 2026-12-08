@@ -380,14 +380,20 @@ jobs:
           Expand-Archive -LiteralPath $ownerZip -DestinationPath $ownerParts
           $testPackage = Join-Path $work 'test-package'
           New-Item -ItemType Directory -Path $testPackage | Out-Null
-          & (Join-Path $env:SystemRoot 'System32/tar.exe') -xzf (Join-Path $ownerParts 'brain-installer-0.4.36.tgz') -C $testPackage
+          $runtimePin = Get-Content -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'machine-prep/setup-exe/runtime-package-pin.json') -Raw | ConvertFrom-Json
+          $runtimeName = [string]$runtimePin.kit_filename
+          $identityName = 'brain-installer-' + [string]$runtimePin.package_version + '-runtime-identity.json'
+          & (Join-Path $env:SystemRoot 'System32/tar.exe') -xzf (Join-Path $ownerParts $runtimeName) -C $testPackage
           if ($LASTEXITCODE -ne 0) { throw 'TEST_PACKAGE_EXTRACT' }
           Push-Location (Join-Path $testPackage 'package')
           try { & git apply --check -p1 "$source/testmode-product.diff"; if ($LASTEXITCODE -ne 0) { throw 'TEST_PRODUCT_DIFF_DOES_NOT_APPLY' }
                 & git apply -p1 "$source/testmode-product.diff"; if ($LASTEXITCODE -ne 0) { throw 'TEST_PRODUCT_DIFF_FAILED' } }
           finally { Pop-Location }
           $testBundle = Join-Path $work 'test-bundle'
-          & node "$source/make-test-bundle.mjs" --setup-source (Join-Path $env:GITHUB_WORKSPACE 'machine-prep/setup-exe') --owner-zip $ownerZip --test-package (Join-Path $testPackage 'package') --out $testBundle
+          $testRuntime = Join-Path $work 'test-runtime'
+          & node (Join-Path $env:GITHUB_WORKSPACE 'machine-prep/setup-exe/make-test-runtime.mjs') --owner-archive (Join-Path $ownerParts $runtimeName) --owner-identity (Join-Path $ownerParts $identityName) --test-package (Join-Path $testPackage 'package') --source-sha $env:GITHUB_SHA --out $testRuntime
+          if ($LASTEXITCODE -ne 0) { throw 'TEST_RUNTIME_FAILED' }
+          & node "$source/make-test-bundle.mjs" --setup-source (Join-Path $env:GITHUB_WORKSPACE 'machine-prep/setup-exe') --owner-zip $ownerZip --test-archive (Join-Path $testRuntime $runtimeName) --test-identity (Join-Path $testRuntime $identityName) --out $testBundle
           if ($LASTEXITCODE -ne 0) { throw 'TEST_BUNDLE_FAILED' }
           # TEST-only native and Node suites (synthetic inputs; no browser, service or credential).
           Invoke-CheckedScript "$root/tests/testmode-native-self-test.ps1" @('-Root', $root, '-Output', (Join-Path $work 'testmode-native'))

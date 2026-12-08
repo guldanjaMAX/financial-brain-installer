@@ -17,11 +17,16 @@ test('Setup pin, build tag and embedded engine identify one combined runtime',()
  assert.ok(engine.includes('Assert-SetupRuntimeArchive $fresh'));
  assert.ok(read('source/setup-exe/setup.ps1').includes('Assert-SetupRuntimeArchive $script:Run'));
 });
-test('TEST overlay requires both runtime archive pins in addition to the original seven hooks',()=>{
- const maker=read('source/setup-exe/make-test-bundle.mjs'),build=read('source/setup-exe/build.ps1');
+test('TEST overlay binds generated script bytes and all five exact engine hooks',()=>{
+ const maker=read('../make-test-bundle.mjs'),build=read('source/setup-exe/build.ps1');
+ assert.match(read('source/setup-exe/make-test-bundle.mjs'), /import.*makeTestBundle.*from/);
+ assert.match(build,/BUILD_TEST_SCRIPT_PIN/);
+ assert.match(build,/BUILD_TEST_OVERLAY_HOOK_SET/);
+ for(const id of ['test-bundle-sha','test-bundle-bytes','test-runtime-sha','test-runtime-bytes','test-bundle-source'])assert.ok(build.includes(id));
+ assert.ok(maker.includes("generatedSha256:{'start.ps1':sha(rendered.bytes)}"));
  assert.match(maker,/hook\('runtime-sha', runtimeShaLine/);
  assert.match(maker,/hook\('runtime-bytes', runtimeBytesLine/);
- assert.match(build,/if \(\$added -ne 9\) \{ throw 'BUILD_TEST_OVERLAY_COUNT' \}/);
+ assert.match(build,/if \(\$added -ne 5\) \{ throw 'BUILD_TEST_OVERLAY_COUNT' \}/);
  const map=JSON.parse(read('ci/copy-map.json')).files;
  for(const file of ['runtime-pin-self-test.cjs','runtime-pin-native-self-test.ps1'])assert.ok(map.some(row=>row.source.endsWith('/'+file)));
  assert.ok(read('tests/engine-visual-self-test.ps1').includes('tests/runtime-pin-native-self-test.ps1'));
