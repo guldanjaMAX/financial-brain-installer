@@ -18875,6 +18875,14 @@ export function describeLoadResult(result) {
       // Exit policy and completion are separate: an existing Gmail backlog
       // returns normally but must not become a successful refresh in load.
       const incomplete = result.complete === false || heldForRetry > 0 || !!result.failed;
+      // A saved first-load checkpoint is useful bounded progress, not a
+      // completed provider check. Only this narrow, gap-free result may use
+      // the Drive continuation exit policy below.
+      const firstLoadStarted = result.complete === false &&
+        (result.seeded === true || result.more_history === true && result.first_load?.checked > 0) &&
+        !refused && !excluded && !heldForRetry && !result.failed && !result.failures &&
+        !result.review_required && !result.pending_removals && !result.recovery_pending &&
+        !result.first_load_error && !result.cause && !result.unread_inputs?.count;
       if (refused) extra.push(`${refused} refused, NOT indexed`);
       if (result.skipped) extra.push(`${result.skipped} skipped`);
       if (result.gmail_review_count) extra.push(`${result.gmail_review_count} Gmail message(s) need review after repeated read failures`);
@@ -18897,6 +18905,7 @@ export function describeLoadResult(result) {
         pending_removals: result.pending_removals || 0,
         retained_removals: result.retained_removals || 0,
         drive_feed_checked: result.drive_feed_checked === true,
+        first_load_started: firstLoadStarted,
         partial: !!(refused || excluded || incomplete),
         refused,
         excluded,
@@ -18976,7 +18985,7 @@ export function renderLoadReport(entries, { dryRun, totals, log: emit = console.
       log(`             ${c.yellow(entry.legFailures?.length
         ? `part of this source is NOT in the brain: ${entry.legFailures.length} of ${entry.legs?.length ?? entry.legFailures.length} did not load`
         : "part of this source is NOT in the brain, see the line above")}`);
-      log(`             ${c.dim("retry just this one:")} brain load <manifest> --only ${entry.key}`);
+      if (!entry.drive_first_load_started) log(`             ${c.dim("retry just this one:")} brain load <manifest> --only ${entry.key}`);
     }
   }
 
@@ -19142,7 +19151,9 @@ export async function cmdLoad(manifestPath, options = {}) {
     entry.pending_removals = legResults.reduce((sum, result) => sum + (result.pending_removals || 0), 0);
     entry.retained_removals = legResults.reduce((sum, result) => sum + (result.retained_removals || 0), 0);
     entry.drive_feed_checked = entry.key === 'google_drive' && legResults.length > 0 && legResults.every(result => result.drive_feed_checked === true);
-    entry.more_history = legResults.some(result => result.more_history === true);
+    entry.drive_first_load_started = entry.key === 'google_drive' && !legFailures.length && legResults.length > 0 &&
+      legResults.every(result => result.first_load_started === true);
+    entry.more_history = entry.drive_first_load_started || legResults.some(result => result.more_history === true);
     if (!legFailures.length && legResults.some(result => result.budget_continuation) &&
         legResults.every(result => !result.partial || result.budget_continuation)) {
       entry.budget_continuation = legResults.length === 1 ? legResults[0].budget_continuation : {};
@@ -19185,6 +19196,10 @@ export async function cmdLoad(manifestPath, options = {}) {
       entry.summary = legResults.length === 1 && entry.legs.length === 1
         ? legResults[0].text
         : `${legResults.length} of ${entry.legs.length} folder(s) loaded`;
+      if (entry.drive_first_load_started) {
+        const files = entry.counts.reduce((sum, row) => sum + row.created + row.updated + row.unchanged, 0);
+        entry.summary += `; Drive first load started, ${files} files so far this run; continues on the next run`;
+      }
       if (flags.limit) entry.summary += `; --limit ${flags.limit} was in force, so this is NOT a complete load`;
       if (legFailures.length) {
         log(`${c.yellow("warn")}  ${entry.label}: ${entry.summary}, and ${legFailures.length} did NOT load  ${c.dim(formatLoadElapsed(entry.elapsed_ms))}`);
@@ -19303,10 +19318,10 @@ export async function cmdLoad(manifestPath, options = {}) {
   // Daily refresh independently verifies each durable success timestamp. Let
   // measured file omissions reach that check without claiming a full sweep.
   const incompleteRefresh = entries.some(entry => entry.status === "partial" && !entry.refreshSucceeded &&
-    !entry.drive_feed_checked &&
+    !entry.drive_feed_checked && !entry.drive_first_load_started &&
     !entry.review_required && !(options.deferGmailRemovals && entry.manifestKey === "gmail" &&
       (entry.pending_removals || entry.gmail_review_count || entry.gmail_progress_deferred)));
-  const unexpectedPartial = entries.some(entry => entry.status === "partial" && !entry.gmail_quota_paused);
+  const unexpectedPartial = entries.some(entry => entry.status === "partial" && !entry.gmail_quota_paused && !entry.drive_first_load_started);
   if (unavailableCount || (!dryRun && partialCount &&
       (options.allowPartialRefresh !== true ? unexpectedPartial :
         (incompleteRefresh && !summary.more_history)))) {
