@@ -72,6 +72,7 @@ export const POST_LAUNCHER_TEST_COMMANDS = Object.freeze([
   "node --test test/finish-checks-regression.test.mjs",
   "node --test test/installer-smoke-transport.test.mjs",
   "node --test test/installer-note-retry.test.mjs",
+  "node --test test/installer-smoke-source-order.test.mjs",
   "node --test test/dropbox-errors-1207.test.mjs",
   "node --test test/dropbox-team-1207.test.mjs",
   "node --test test/dropbox-root-1207.test.mjs",
@@ -1705,6 +1706,7 @@ export const TEST_COMMANDS = Object.freeze([
   "node --test test/finish-checks-regression.test.mjs",
   "node --test test/installer-smoke-transport.test.mjs",
   "node --test test/installer-note-retry.test.mjs",
+  "node --test test/installer-smoke-source-order.test.mjs",
 ]);
 
 export function parseTestCommand(command) {

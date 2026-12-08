@@ -32,7 +32,7 @@ async function fixture(action) {
   const manifest = path.join(directory, 'brain.manifest.json');
   fs.writeFileSync(manifest, JSON.stringify({ brain: { domain: 'fixture.invalid' } }));
   const notePath = path.join(directory, 'SETUP-NOTE-PROOF.json');
-  const calls = { requests: 0, source: 0, drain: 0, answer: 0, prompt: 0, identity: 0, health: 0, ingest: 0 };
+  const calls = { requests: 0, source: 0, sourceStarted: 0, drain: 0, answer: 0, prompt: 0, identity: 0, health: 0, ingest: 0 };
   const sleeps = [], sent = [], timings = [], presentations = [];
   const assertSameBrain = () => { calls.identity++; };
   const smoke = (responses, extra = {}) => file => runPublicInstallSmoke(file, {
@@ -49,7 +49,14 @@ async function fixture(action) {
       if (result instanceof Error) throw result;
       return result;
     },
-    postReceipt: async value => { calls.source++; assert.equal(value.status, 'ready');
+    postReceipt: async value => {
+      if (value.status === 'indexing') {
+        calls.sourceStarted++;
+        assert.equal(value.kind, 'upload');
+        assert.equal(value.source, smokeContract.PUBLIC_INSTALL_SMOKE_SOURCE);
+        return;
+      }
+      calls.source++; assert.equal(value.status, 'ready');
       assert.equal(value.source, smokeContract.PUBLIC_INSTALL_SMOKE_SOURCE); }, ...extra,
   });
   const record = adapter => recordInstallerPublicNote({ manifest, identity, smoke: adapter, assertSameBrain });

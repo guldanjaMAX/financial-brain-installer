@@ -137,14 +137,18 @@ test('numbered public-note dispatch records acceptance without demanding immedia
   const manifest=join(scratch,'fixture.json');
   writeFileSync(manifest,JSON.stringify({client:{slug:'fixture'},brain:{domain:'fixture.invalid'},infrastructure:{cloudflare:{}}}));
   let requests=0,receipts=0,drains=0;
+  const sourceEvents=[];
   const result=await product.runPublicInstallSmoke(manifest,{
     deferProjection:true,now:()=> new Date('2026-01-01T00:00:00.000Z'),resolveAdminKey:()=> 'synthetic-admin-key',
-    request:async()=>{requests++;return Response.json({results:[{source_type:'install-smoke',source_id:'public-first-install-v1',
+    request:async()=>{requests++;sourceEvents.push('ingest');return Response.json({results:[{source_type:'install-smoke',source_id:'public-first-install-v1',
       doc_uid:'install-smoke:public-first-install-v1',status:'created'}]});},
-    postReceipt:async()=>{receipts++;},drain:async()=>{drains++;return {remaining:1};},
+    postReceipt:async receipt=>{receipts++;sourceEvents.push(receipt.status);
+      assert.equal(receipt.source,'install-smoke');assert.equal(receipt.kind,'upload');
+      assert.equal(receipt.run_id,'public_install_smoke_v1');},drain:async()=>{drains++;return {remaining:1};},
   });
   assert.equal(requests,1,'actual fixed-note ingest decision reached');
-  assert.equal(receipts,1,'durable source receipt reached');
+  assert.equal(receipts,2,'source kind claimed before ingest and ready confirmed afterward');
+  assert.deepEqual(sourceEvents,['indexing','ingest','ready'],'both receipt decisions surround the real ingest');
   assert.equal(drains,0);
   assert.equal(result.vector_remaining,null,'accepted bytes do not assert vector readiness');
 });

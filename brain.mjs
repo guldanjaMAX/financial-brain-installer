@@ -34749,6 +34749,24 @@ export async function runPublicInstallSmoke(manifestPath, options = {}) {
   const base = `https://${hostname}`;
   const envelope = publicInstallSmokeEnvelope();
   const request = options.request ?? http;
+  const postReceipt = options.postReceipt ?? ((receipt) => postSourceReceipt(
+    base,
+    adminKey,
+    receipt,
+    request,
+    { retryWhileRunning: true, sleep: options.receiptRetrySleep },
+  ));
+  const startedAt = (options.now ?? (() => new Date()))().toISOString();
+  // Claim the source kind before storing its first document, as ordinary
+  // ingest does. A later receipt cannot adopt an unregistered document source.
+  observeNoteCheck?.('source-receipt');
+  try {
+    await postReceipt({ source: PUBLIC_INSTALL_SMOKE_SOURCE, kind: 'upload', status: 'indexing',
+      run_id: 'public_install_smoke_v1', lane: 'manual', started_at: startedAt });
+  } catch (error) {
+    installSmokeError('INSTALL_SMOKE_SOURCE_RECEIPT_FAILED',
+      'The public test note source receipt could not be confirmed.', { httpStatus: error?.httpStatus });
+  }
   // Replaying this fixed document preserves its identity. Provider refusals
   // and a JSON success with the wrong identity still stop on the first read.
   let responseStatus;
@@ -34805,13 +34823,6 @@ export async function runPublicInstallSmoke(manifestPath, options = {}) {
 
   observeNoteCheck?.('source-receipt');
   const now = (options.now ?? (() => new Date()))().toISOString();
-  const postReceipt = options.postReceipt ?? ((receipt) => postSourceReceipt(
-    base,
-    adminKey,
-    receipt,
-    request,
-    { retryWhileRunning: true, sleep: options.receiptRetrySleep },
-  ));
   const counts = {
     docs_added: accepted.status === "created" ? 1 : 0,
     docs_updated: accepted.status === "updated" ? 1 : 0,
@@ -34824,7 +34835,7 @@ export async function runPublicInstallSmoke(manifestPath, options = {}) {
       status: "ready",
       run_id: "public_install_smoke_v1",
       lane: "manual",
-      started_at: now,
+      started_at: startedAt,
       completed_at: now,
       ...counts,
       detail: "fixed public first-install smoke document accepted",
