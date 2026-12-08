@@ -234,6 +234,7 @@ async function runProductionInstallerJourneyTimed({ manifest, identity, hostname
   session.sendPresentation({ type: 'installation-finish', run: session.run, hostname, ...finish,
     checks: checking ? 'checking' : answerReceipt ? 'done' : 'waiting',
     fileCount: files === 'indexed' ? folder.proof.accepted : null,
+    ...(!note ? { noteUnconfirmed: true } : {}),
     ...(dailyState.state !== 'absent' ? { daily: dailyState } : {}) });
   return { ...finishResult({ ...finish, google: googleState }, manifestIdentity, remainingFiles),
     daily: dailyState,
@@ -292,11 +293,13 @@ export async function checkProductionInstallerFinish({ manifest, identity, hostn
   const knownFiles = fileScope && readReceipt(manifest, identity, 'FILES', proof => proof?.scopeDigest === fileScope && filesValid(proof));
   let fileCount = finish.files === 'indexed' && knownFiles?.proof.accepted > 0 ? knownFiles.proof.accepted : null;
   let remainingFiles = knownFiles?.proof.remaining > 0;
+  let note = readReceipt(manifest, identity, 'NOTE', noteValid);
   const dailyState = await daily(manifest, null, false);
   const publish = checks => {
     assertSameBrain();
     observe({ checks, phase: 'waiting' });
     session.sendPresentation({ type: 'installation-finish', run: session.run, hostname, ...finish, checks, fileCount,
+      ...(!note && !finish.answerReceipt ? { noteUnconfirmed: true } : {}),
       ...(dailyState.state !== 'absent' ? { daily: dailyState } : {}) });
   };
   const ordinaryDeadline = clock() + 600_000;
@@ -317,7 +320,7 @@ export async function checkProductionInstallerFinish({ manifest, identity, hostn
     assertSameBrain();
     if (stopped() || clock() >= hardDeadline) break;
     const files = fileScope && readReceipt(manifest, identity, 'FILES', proof => proof?.scopeDigest === fileScope && filesValid(proof));
-    const note = readReceipt(manifest, identity, 'NOTE', noteValid);
+    note = readReceipt(manifest, identity, 'NOTE', noteValid);
     observe({ noteValid: Boolean(note) });
     const knownSource = note || files?.proof.accepted > 0;
     const projecting = knownSource && brain?.reachable === true && brain.projectionPending === true;

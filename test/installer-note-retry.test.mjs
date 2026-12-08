@@ -126,7 +126,7 @@ test('transient ingest followed by first-index failure still reaches cited answe
   assert.equal(f.presentations.at(-1).checks, 'done');
 }));
 
-for (const status of [400, 401, 403, 404, 409, 422]) {
+for (const status of [400, 403, 404, 409, 422]) {
   test(`JSON HTTP ${status} remains one attempt and cannot create NOTE`, async () => fixture(async f => {
     const result = await f.record(f.smoke([reply(status, { error: 'permanent' })]));
     assert.equal(f.calls.requests, 1); assert.equal(f.calls.source, 0);
@@ -134,12 +134,14 @@ for (const status of [400, 401, 403, 404, 409, 422]) {
   }));
 }
 
-test('persistent JSON 503 stops after three attempts without a proof', async () => fixture(async f => {
-  const result = await f.record(f.smoke([reply(503, { error: 'temporary' })]));
-  assert.ok(f.calls.requests > 0);
-  assert.equal(f.calls.requests, 3); assert.deepEqual(f.sleeps, [2000, 4000]);
-  assert.equal(result.status, 'pending'); assert.equal(f.readNote(), null); assert.equal(f.calls.source, 0);
-}));
+for (const status of [401, 503]) {
+  test(`persistent JSON ${status} stops after three attempts without a proof`, async () => fixture(async f => {
+    const result = await f.record(f.smoke([reply(status, { error: 'unconfirmed' })]));
+    assert.ok(f.calls.requests > 0);
+    assert.equal(f.calls.requests, 3); assert.deepEqual(f.sleeps, [2000, 4000]);
+    assert.equal(result.status, 'pending'); assert.equal(f.readNote(), null); assert.equal(f.calls.source, 0);
+  }));
+}
 
 for (const [name, body] of [
   ['refused document', acknowledged('refused')],

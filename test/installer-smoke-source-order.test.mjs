@@ -35,6 +35,8 @@ function section(source, start, end) {
 }
 const forbidden = () => assert.fail('Unexpected host, credential, timer or real transport');
 const { runPublicInstallSmoke, postSourceReceipt } = await load('brain.mjs');
+const { default: workerRoutes } = await load('worker/src/index.js');
+const adminKey = 'synthetic-fixture-key';
 const worker = fs.readFileSync(path.join(root, 'worker/src/index.js'), 'utf8');
 class FixedDate extends Date {
   constructor(...args) { super(...(args.length ? args : ['2026-12-01T12:00:00.000Z'])); }
@@ -81,7 +83,7 @@ after(() => {
 const readyReceipt = { source, kind: 'upload', status: 'ready', run_id: 'public_install_smoke_v1',
   lane: 'manual', started_at: '2026-12-01T12:00:00.000Z', completed_at: '2026-12-01T12:00:00.000Z', docs_added: 1 };
 
-async function fixture(action, { conflictingKind = false, json503 = false } = {}) {
+async function fixture(action, { conflictingKind = false, json503 = false, ingest401s = 0, source401 = false } = {}) {
   const directory = fs.mkdtempSync(path.join(scratch, 'source-order-'));
   const manifest = path.join(directory, 'brain.manifest.json');
   fs.writeFileSync(manifest, JSON.stringify({ brain: { domain: 'fixture.invalid' } }));
@@ -95,10 +97,11 @@ async function fixture(action, { conflictingKind = false, json503 = false } = {}
     .run(contract.PUBLIC_INSTALL_SMOKE_DOC_UID, source, contract.PUBLIC_INSTALL_SMOKE_ID, 1796126400000, 'synthetic-hash');
   const request = async (url, init) => {
     assert.equal(init.method, 'POST');
-    assert.equal(init.headers['X-Admin-Key'], 'synthetic-fixture-key');
+    assert.equal(init.headers['X-Admin-Key'], adminKey);
     if (url === 'https://fixture.invalid/api/admin/brain/source-receipt') {
       calls.receipt++;
       const body = JSON.parse(init.body); events.push(body.status);
+      if (source401) return workerRoutes.fetch(new Request(url, init), env);
       const response = await handleSourceReceipt(env, new Request(url, init));
       if (response.status === 409) calls.conflict++;
       return response;
@@ -108,13 +111,14 @@ async function fixture(action, { conflictingKind = false, json503 = false } = {}
     const body = JSON.parse(init.body);
     assert.equal(body.docs.length, 1);
     assert.equal(contract.isCanonicalPublicInstallSmokeEnvelope(body.docs[0]), true);
+    if (calls.ingest <= ingest401s) return workerRoutes.fetch(new Request(url, init), env);
     if (json503 && calls.ingest === 1) return new Response('{"error":"temporary"}', { status: 503 });
     storeDocument();
     return new Response(JSON.stringify({ results: [{ source_id: contract.PUBLIC_INSTALL_SMOKE_ID,
       source_type: source, doc_uid: contract.PUBLIC_INSTALL_SMOKE_DOC_UID, status: 'created' }] }));
   };
   const smoke = (file, options) => runPublicInstallSmoke(file, { ...options, request,
-    resolveAdminKey: () => 'synthetic-fixture-key', now: () => new FixedDate(),
+    resolveAdminKey: () => adminKey, now: () => new FixedDate(),
     retrySleep: async ms => { waits.push(ms); }, receiptRetrySleep: async ms => { waits.push(ms); } });
   const assertSameBrain = () => { calls.identity++; };
   const record = () => recordInstallerPublicNote({ manifest, identity, smoke, assertSameBrain });
@@ -157,7 +161,7 @@ async function fixture(action, { conflictingKind = false, json503 = false } = {}
   try { return await action({ db, env, manifest, calls, events, waits, presentations, record, read, sourceReady,
     storeDocument, request, journeyAndFinish }); }
   finally {
-    evidence.push({ scenario: { conflictingKind, json503 }, calls, events, elapsed,
+    evidence.push({ scenario: { conflictingKind, json503, ingest401s, source401 }, calls, events, elapsed,
       producer: read('NOTE-PRODUCER'), finish: read('FINISH-CHECKS'),
       noteBound: read('NOTE-PROOF')?.manifestIdentity === identity.manifestIdentity &&
         read('NOTE-PROOF')?.brainIdentity === identity.brainIdentity,
@@ -207,6 +211,53 @@ test('JSON 503 recovery still reaches real source SQL, bound NOTE and matched an
   assert.equal(recorded.status, 'recorded'); assert.equal(finished.result.status, 'verified');
   assert.ok(f.read('NOTE-PROOF')); assert.ok(f.calls.answer >= 1); assert.equal(f.calls.match, 1);
 }, { json503: true }));
+
+test('one ingest 401 after source acceptance recovers to a bound NOTE and matched first answer', async () => fixture(async f => {
+  const recorded = await f.record();
+  const finished = await f.journeyAndFinish();
+  if (recorded.status === 'pending') {
+    assert.equal(f.read('NOTE-PRODUCER').failedCheck, 'ingest-response');
+    assert.equal(f.read('NOTE-PRODUCER').errorCode, 'INSTALL_SMOKE_INGEST_UNCONFIRMED');
+    assert.equal(f.read('NOTE-PRODUCER').httpStatus, 401);
+    assert.equal(f.read('NOTE-PROOF'), null);
+    assert.equal(f.calls.answer, 0);
+    assert.equal(f.presentations.at(-1).checks, 'timeout');
+  }
+  assert.equal(recorded.status, 'recorded');
+  assert.deepEqual(f.events, ['indexing', 'ingest', 'ingest', 'ready']);
+  assert.deepEqual(f.waits, [2000]);
+  assert.equal(f.read('NOTE-PROOF').brainIdentity, identity.brainIdentity);
+  assert.equal(f.read('FINISH-CHECKS').noteValid, true);
+  assert.equal(f.read('FINISH-CHECKS').answerStatus, 'matched');
+  assert.equal(finished.result.status, 'verified');
+  assert.equal(f.presentations.at(-1).checks, 'done');
+  assert.equal(f.calls.answer, 1);
+  assert.equal(f.calls.match, 1);
+}, { ingest401s: 1 }));
+
+test('persistent ingest 401 remains pending with a visible unconfirmed note and no stored document', async () => fixture(async f => {
+  assert.equal((await f.record()).status, 'pending');
+  const finished = await f.journeyAndFinish();
+  assert.deepEqual(f.events, ['indexing', 'ingest', 'ingest', 'ingest']);
+  assert.deepEqual(f.waits, [2000, 4000]);
+  assert.equal(f.read('NOTE-PRODUCER').httpStatus, 401);
+  assert.equal(f.read('NOTE-PROOF'), null);
+  assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM documents').get().n, 0);
+  assert.equal(f.calls.answer, 0);
+  assert.equal(finished.result.status, 'pending');
+  assert.equal(f.presentations[0].noteUnconfirmed, true);
+  assert.equal(f.presentations.at(-1).noteUnconfirmed, true);
+  assert.equal(f.presentations.at(-1).checks, 'timeout');
+}, { ingest401s: 3 }));
+
+test('401 on source registration stops before any batch ingest or retry', async () => fixture(async f => {
+  assert.equal((await f.record()).status, 'pending');
+  assert.deepEqual(f.events, ['indexing']);
+  assert.deepEqual(f.waits, []);
+  assert.equal(f.read('NOTE-PRODUCER').failedCheck, 'source-receipt');
+  assert.equal(f.read('NOTE-PRODUCER').httpStatus, 401);
+  assert.equal(f.read('NOTE-PROOF'), null);
+}, { source401: true }));
 
 test('premise probe: an orphan document stays 409 after readiness; projection cannot register it', async () => fixture(async f => {
   f.storeDocument();

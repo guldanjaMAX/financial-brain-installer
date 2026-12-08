@@ -13,6 +13,7 @@ static class SetupCatalogue {
     internal static bool Hostname(object value) {
         return value is string && Regex.IsMatch((string)value, @"\A[a-z0-9][a-z0-9.-]*[a-z0-9]\z");
     }
+    internal static bool Revision(object value) { return ControlJson.Integer(value, 1, 9007199254740991L); }
 }
 public sealed class FinishRefreshNativeProbe {
     sealed class Producer { internal string Role = "cli"; }
@@ -28,6 +29,7 @@ public sealed class FinishRefreshNativeProbe {
     readonly List<Dictionary<string,object>> projected = new List<Dictionary<string,object>>();
     readonly Lease owner = new Lease();
     Pending pending;
+    object operation = null;
     string approvedHostname = "brain.example.invalid", checkedAnswer;
     bool answerPresented, checkedSource;
     string installationOperation, installationHostname, installationAnswer;
@@ -58,11 +60,19 @@ public sealed class FinishRefreshNativeProbe {
         var probe = new FinishRefreshNativeProbe();
         var frame = probe.Finish();
         probe.Receive(frame);
-        Check(probe.projected.Count == 2 && Object.Equals(probe.projected[0]["type"], "operations"), "initial_capability");
+        Check(probe.projected.Count == 2 && Object.Equals(probe.projected[0]["type"], "operations") &&
+            !probe.answerPresented, "initial_capability");
         frame = probe.Finish(); frame["files"] = "indexed"; frame["fileCount"] = 2;
+        frame["noteUnconfirmed"] = true;
         probe.Receive(frame);
         Check(probe.projected.Count == 3 && Object.Equals(probe.projected[2]["fileCount"], 2), "update_without_operations_replay");
+        Check(Object.Equals(probe.projected[2]["noteUnconfirmed"], true), "missing_note_reaches_owner");
+        var invalidNote = new Dictionary<string,object>(frame); invalidNote["noteUnconfirmed"] = "true"; probe.Reject(invalidNote);
         frame["checks"] = "done"; frame["answerReceipt"] = new string('3',32);
+        probe.checkedAnswer = new string('3',32);
+        probe.Reject(frame); // An unconfirmed note and a checked answer cannot coexist.
+        frame.Remove("noteUnconfirmed");
+        probe.checkedAnswer = null;
         probe.Reject(frame); // Genuine projection reached, but no owner approval.
         probe.checkedAnswer = new string('3',32);
         probe.Receive(frame);
@@ -78,7 +88,7 @@ public sealed class FinishRefreshNativeProbe {
         var legacy = new FinishRefreshNativeProbe();
         frame = legacy.Finish(); frame.Remove("checks"); frame.Remove("fileCount"); legacy.Receive(frame);
         Check(legacy.projected.Count == 2, "legacy_receipt_remains_valid");
-        return 13;
+        return 16;
     }
 }
 public sealed class FinishStopNativeProbe {

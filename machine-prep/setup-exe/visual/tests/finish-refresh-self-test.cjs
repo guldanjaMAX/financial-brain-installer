@@ -32,6 +32,7 @@ const boot = { type: 'boot', run, build: 'fixture-build', catalog: 'c'.repeat(64
 const pendingFinish = { type: 'installation-finish', run, operation, hostname: 'brain.example.invalid',
   files: 'loading', connection: 'verified', answerReceipt: null, google: 'pending' };
 const loadProduct = () => import(pathToFileURL(path.join(productRoot, 'operations/installer-production-journey.mjs')));
+const daily = async () => ({ state: 'absent' });
 
 async function fixture(options = {}) {
   const product = await loadProduct();
@@ -95,7 +96,7 @@ async function fixture(options = {}) {
     smoke: async () => ({ document_status: 'created', source_status: 'ready', vector_remaining: null,
       contains_customer_data: false, stored_identifiers: false, checked_via: 'deployed_authenticated_ingest' }) });
   const result = await product.runProductionInstallerJourney({ manifest, identity, hostname: pendingFinish.hostname, input, session,
-    health, answer, assertSameBrain,
+    health, answer, assertSameBrain, daily,
     connection: async () => { calls.connection++; return { configured: !options.deferred, ready: !options.deferred }; },
     google: async () => { calls.google++; return { status: 'pending' }; },
     ingest: async () => { calls.ingest++; return { created: 2, updated: 0, unchanged: 0, skipped: 0, docs_refused: 0,
@@ -106,7 +107,7 @@ async function fixture(options = {}) {
   const before = { ...calls };
   return { product, directory, manifest, result, calls, frames, before, input, get state() { return state; }, get now() { return now; },
     args: { manifest, identity, hostname: pendingFinish.hostname, input: { ...input, finishCheck: result.finishCheck }, session,
-      health, answer, assertSameBrain, clock: () => now,
+       health, answer, assertSameBrain, daily, clock: () => now,
       sleep: async ms => { now += ms; options.onSleep?.(now); } },
     cleanup() { fs.rmSync(directory, { recursive: true }); } };
 }
@@ -133,7 +134,7 @@ test('the real journey supplies a follow-up checker after publishing its pending
       session: { run, sendPresentation: frame => presentations.push(frame) },
       health: async () => ({ reachable: true, projectionReady: false, firstFilesStored: false }),
       connection: async () => ({ configured: true, ready: true }), google: async () => ({ status: 'pending' }),
-      assertSameBrain() {}, answer: async () => { throw Error('ANSWER_NOT_READY'); } });
+      assertSameBrain() {}, daily, answer: async () => { throw Error('ANSWER_NOT_READY'); } });
     assert.equal(presentations.length, 1, 'reached the real pending finish producer');
     assert.equal(presentations[0].answerReceipt, null);
     assert.equal(result.finishCheck.operation, presentations[0].operation, 'checker binds to the visible finish');
@@ -175,7 +176,8 @@ for (const options of [{ offline: true }, { cited: false }, { note: false }]) {
       assert.equal(f.frames.at(-1).answerReceipt, null);
       assert.equal(f.frames.at(-1).checks, 'timeout');
       const html = forms.render(f.state, flow.solo);
-      assert.match(html, /could not confirm the first answer/);
+      assert.match(html, options.note === false ? /could not confirm that the public test note was saved/ :
+        /could not confirm the first answer/);
       assert.match(html, /you can close Setup/);
       assert.doesNotMatch(html, /still loading|First answer checked|Your first answer is checked/);
       if (options.offline) assert.doesNotMatch(html, /First files loaded/);
@@ -240,12 +242,12 @@ test('an owner asking for help with a late answer cannot generate a checked fini
   } finally { f.cleanup(); }
 });
 
-test('a late MCP result after the deadline cannot open an owner review or earn a tick', async () => {
+test('a late MCP result after the hard deadline cannot open an owner review or earn a tick', async () => {
   let f;
   f = await fixture({ onAnswer() {} });
   try {
     await f.product.checkProductionInstallerFinish({ ...f.args, cancelled: () => false,
-      answer: async () => { f.calls.answer++; await f.args.sleep(600_000); return { cited: true }; } });
+      answer: async () => { f.calls.answer++; await f.args.sleep(1_800_000); return { cited: true }; } });
     assert.equal(f.calls.answer, 1, 'the real MCP request boundary was reached');
     assert.equal(f.calls.review, 0, 'expired proof does not open a new review');
     assert.equal(f.frames.at(-1).checks, 'timeout');

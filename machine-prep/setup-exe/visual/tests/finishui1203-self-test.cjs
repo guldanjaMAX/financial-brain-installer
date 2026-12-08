@@ -44,6 +44,18 @@ test('all available checks done: approved sections, green checks and Claude prim
   assert.match(page, /class="quiet" data-action="provider"[^>]*>See your Brain in the browser</);
 });
 
+test('an unconfirmed public note is visible while checking and after timeout', () => {
+  for (const checks of ['checking', 'timeout']) {
+    const page = html(ready({ checks, answerReceipt: null, noteUnconfirmed: true }));
+    const answer = row(page, 'answer');
+    assert.match(answer, /finish-item pending/);
+    assert.match(answer, /Setup could not confirm that the public test note was saved/);
+    assert.match(answer, /data-action="help-panel"/);
+    assert.doesNotMatch(answer, /Verified:|First answer checked/);
+    if (checks === 'timeout') assert.doesNotMatch(page, /Reopen Setup to check again/);
+  }
+});
+
 test('bank pending: opening a bank page never fabricates a green check', () => {
   const state = ready();
   const click = forms.actionMessage(state, 'finish-open-bank');

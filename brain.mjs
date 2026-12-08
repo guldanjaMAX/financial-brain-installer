@@ -34895,8 +34895,8 @@ export async function runPublicInstallSmoke(manifestPath, options = {}) {
     installSmokeError('INSTALL_SMOKE_SOURCE_RECEIPT_FAILED',
       'The public test note source receipt could not be confirmed.', { httpStatus: error?.httpStatus });
   }
-  // Replaying this fixed document preserves its identity. Provider refusals
-  // and a JSON success with the wrong identity still stop on the first read.
+  // Source registration has already accepted this key. A batch 401 can
+  // disagree with that request, so replay only this fixed, idempotent write.
   let responseStatus;
   const body = await retryTransient(async () => {
     observeNoteCheck?.('ingest-request');
@@ -34923,7 +34923,8 @@ export async function runPublicInstallSmoke(manifestPath, options = {}) {
       });
     return parsed;
   }, { attempts: 3, sleep: options.retrySleep, shouldRetry: error => error.retryAddress === true ||
-    (error.code === 'INSTALL_SMOKE_INGEST_UNCONFIRMED' && isRetryableHttpStatus(error.httpStatus)) });
+    (error.code === 'INSTALL_SMOKE_INGEST_UNCONFIRMED' &&
+      (error.httpStatus === 401 || isRetryableHttpStatus(error.httpStatus))) });
   observeNoteCheck?.('ingest-acknowledgment', responseStatus);
   let results;
   try { results = validateBatchReceipt(body, [{ envelope }]); } catch {

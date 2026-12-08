@@ -23,11 +23,11 @@ function Between([string]$Text,[string]$From,[string]$To) {
 $native=[IO.File]::ReadAllText((Join-Path $PSScriptRoot 'fixtures/finish-refresh-native.cs'))
 $native=$native.Replace('/* CONTROL_JSON */',(Between $broker 'internal static class ControlJson' 'internal static class ControlFrame'))
 $native=$native.Replace('/* PROJECT_JOURNEY */',(Between $broker '    private void ProjectJourney(' '    private TaskCompletionSource<VerifiedOperationResult> RegisterProductBrowser('))
-$native=$native.Replace('/* STOP_CHECKS */',(Between $hostSource '    private bool RequestFinishCheckStop(' '    private async Task StartEngine('))
+$native=$native.Replace('/* STOP_CHECKS */',(Between $hostSource '    private bool RequestFinishCheckStop(' '    private void ShowBankKeys('))
 Add-Type -TypeDefinition $native
 $brokerChecks=[FinishRefreshNativeProbe]::RunBroker()
 $stopChecks=[FinishStopNativeProbe]::Run($Output)
-if ($brokerChecks -ne 13 -or $stopChecks -ne 5) { throw 'FINISH_REFRESH_NATIVE_COUNT' }
+if ($brokerChecks -ne 16 -or $stopChecks -ne 5) { throw 'FINISH_REFRESH_NATIVE_COUNT' }
 
 # Execute the actual kit follow-up adapter with an inert product boundary.
 $source=[IO.File]::ReadAllText((Join-Path $Kit 'steps.ps1'))
@@ -49,4 +49,4 @@ if ($script:ProductCalls -ne 1 -or $script:Reached.Count -ne 1 -or $script:Reach
 $pins=Get-Content -LiteralPath (Join-Path $Root 'source/setup-exe/engine-hooks.json') -Raw | ConvertFrom-Json
 if ((Get-FileHash -LiteralPath (Join-Path $Kit 'steps.ps1') -Algorithm SHA256).Hash.ToLowerInvariant() -cne
     $pins.files.'steps.ps1'.sha256) { throw 'FINISH_REFRESH_KIT_PIN' }
-Write-Host ('SUMMARY 21/21 offline decisions; broker 13, stop 5, kit/pin 3; no external process')
+Write-Host ('SUMMARY 24/24 offline decisions; broker 16, stop 5, kit/pin 3; no external process')

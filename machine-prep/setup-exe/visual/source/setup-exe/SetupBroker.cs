@@ -1164,6 +1164,11 @@ internal sealed class SetupBroker : IDisposable
                     break;
                 case "installation-finish": {
                     var finishFields = new Dictionary<string, object>(payload, StringComparer.Ordinal);
+                    if (payload.ContainsKey("noteUnconfirmed")) {
+                        ControlJson.Require(Object.Equals(payload["noteUnconfirmed"], true) &&
+                            payload.ContainsKey("answerReceipt") && payload["answerReceipt"] == null, "CONTROL_JOURNEY");
+                        finishFields.Remove("noteUnconfirmed");
+                    }
                     if (payload.ContainsKey("daily")) {
                         var daily = ControlJson.Object(payload["daily"]);
                         ControlJson.Fields(daily, "state", "nextRun");

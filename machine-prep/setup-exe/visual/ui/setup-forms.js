@@ -660,13 +660,15 @@
         if (!fields(message, { type: oneOf('installation-finish'), run: id, hostname, operation: id,
           files: oneOf('skipped', 'empty', 'indexed', 'loading', 'partial', 'unconfirmed'),
           connection: oneOf('verified', 'loading'), answerReceipt: nullable(id),
+          ...(Object.hasOwn(message, 'noteUnconfirmed') ? { noteUnconfirmed: oneOf(true) } : {}),
           ...(Object.hasOwn(message, 'daily') ? { daily: dailyProof } : {}),
           ...(Object.hasOwn(message, 'checks') || Object.hasOwn(message, 'fileCount') ? {
             checks: oneOf('checking', 'done', 'waiting', 'timeout'), fileCount: nullable(tick) } : {}),
           ...(Object.hasOwn(message, 'google') ? { google: oneOf('verified', 'pending') } : {}),
           ...(Object.hasOwn(message, 'claudeAction') ? { claudeAction: oneOf('sign-in', 'connect') } : {}) }) ||
           (Object.hasOwn(message, 'claudeAction') && (message.connection !== 'loading' || !message.google))) return pause(state);
-        if ((message.fileCount !== undefined && message.fileCount !== null &&
+        if ((message.noteUnconfirmed && message.answerReceipt !== null) ||
+            (message.fileCount !== undefined && message.fileCount !== null &&
               (message.files !== 'indexed' || message.fileCount < 1)) ||
             (message.checks === 'done' && (!message.answerReceipt || ['loading', 'unconfirmed'].includes(message.files)))) return pause(state);
         if (state.pending || (state.proof?.type === 'installation-finish' &&
@@ -1507,8 +1509,10 @@
         remoteConfirmed ? 'Setup cannot check this connection yet.' : '',
         button(remoteConfirmed ? 'Review connection' : 'Connect now · 2 min', 'finish-remote', 'quiet', 'button', busy)),
       finishItem('answer', answer, answer ? 'First answer checked, with sources' : 'First answer still needs checking',
-        answer ? '' : !claude ? 'The first answer check is waiting for Claude.' : proof.checks === 'timeout' ?
-          'Setup could not confirm the first answer. Automatic checks have stopped. Reopen Setup to check again.' : 'The first answer check is still loading.')
+        answer ? '' : proof.noteUnconfirmed ? 'Setup could not confirm that the public test note was saved.' :
+          !claude ? 'The first answer check is waiting for Claude.' : proof.checks === 'timeout' ?
+          'Setup could not confirm the first answer. Automatic checks have stopped. Reopen Setup to check again.' : 'The first answer check is still loading.',
+        proof.noteUnconfirmed ? help : '')
     ].join('');
     const examples = '<h3>Try one</h3><div class="finish-questions">' + finishQuestions.map((question, index) =>
       `<div class="finish-question"><span>${escape(question)}</span>` +
@@ -1530,7 +1534,8 @@
       '<ul class="finish-checklist">' + rows + '</ul>' +
       button('Connect QuickBooks', 'finish-quickbooks', 'quiet', 'button', busy) +
       (proof.checks === 'checking' ? text('Setup checks again about every 10 seconds. It can keep checking a slow first load for up to 30 minutes. You can close Setup without cancelling background loading; reopen it to check again.', 'detail') : '') +
-      (proof.checks === 'timeout' ? text('Automatic checks have stopped. Your setup is saved; you can close Setup. Reopen Setup to check again.', 'detail') : '') +
+      (proof.checks === 'timeout' ? text(proof.noteUnconfirmed ? 'Automatic checks have stopped. Your setup is saved and you can close Setup.' :
+        'Automatic checks have stopped. Your setup is saved; you can close Setup. Reopen Setup to check again.', 'detail') : '') +
       (model ? text(`Answers: ${modelLabels[model]}` + (model === 'built-in' ? ' (you can switch to Claude in Settings)' : ''), 'form-support') : '') +
       (google ? text('Your selected Google email, calendar and files are loading in the background.', 'detail') : '') + '</section>' +
       '<div class="finish-guidance"><section class="finish-panel" aria-labelledby="finish-how-title">' +
