@@ -26711,6 +26711,7 @@ export function mcpRegistrationIsInstallerOwned(entry, desired) {
   const priorRuntime = actual?.args?.length === 1 && !currentRuntime && priorRuntimeIdentity && (
     recognizedPriorInstallerRuntime(actual.args[0], {
       runningVersion: PRODUCT_VERSION,
+      manifestPath: desired.env.BRAIN_MANIFEST,
       // Structural ownership authorizes only replacement with this exact
       // owner locator. Historical hash-checked entries keep their old shape.
       allowStructural: desired.env.BRAIN_AGENT_PROFILE === LOCAL_OWNER_AGENT_PROFILE &&
@@ -27897,10 +27898,10 @@ function windowsPublicClaudeIsExact(state, desired) {
 }
 
 function stableClaudeDesktopConfig(desired, platform, environment) {
-  if (!desired.installerServerPath) return null;
+  const home = desired.launcherHome ?? environment.HOME ?? environment.USERPROFILE;
   const directory = platform === "win32"
     ? (environment.APPDATA && join(environment.APPDATA, "Claude"))
-    : join(desired.launcherHome, "Library", "Application Support", "Claude");
+    : platform === 'darwin' && home ? join(home, "Library", "Application Support", "Claude") : null;
   return directory ? captureAgentConfigFile(join(directory, "claude_desktop_config.json"), { allowAbsent: true }) : null;
 }
 
@@ -27912,10 +27913,15 @@ function reconcileStableClaudeDesktop(manifest, manifestPath, options) {
   if (!file?.exists) return false;
   const entry = JSON.parse(file.bytes).mcpServers?.[desired.name];
   if (!entry) return false;
+  const actual = normalizedRegistration(entry, desired.name);
+  // Explicit owner authority choices remain untouched, as in the Code path.
+  if (actual?.enabled === false || (Object.hasOwn(actual?.env || {}, 'BRAIN_AGENT_PROFILE') &&
+      actual.env.BRAIN_AGENT_PROFILE !== LOCAL_OWNER_AGENT_PROFILE)) return false;
   if (mcpRegistrationIsExact(entry, desired)) return true;
   const owned = platform === "win32"
     ? windowsPublicClaudeEntryOwned(entry, desired, environment) : mcpRegistrationIsInstallerOwned(entry, desired);
-  if (!owned) return false;
+  // A present stale/colliding link is a failed check, not an absent Desktop.
+  if (!owned) throw new Error('Claude Desktop connection ownership could not be verified');
   if (!(options.verifyMcpRuntime ?? verifyMcpRuntime)(desired, { environment, ...(options.runtimeOptions || {}) })) {
     throw new Error("Claude Desktop could not verify the Brain launcher");
   }
@@ -36482,6 +36488,8 @@ export async function windowsPublicUpdateCheckpoint(manifestPath, {
   }
   revalidateUpdateManifest(pin, "Windows update completion");
   const desktop = stableClaudeDesktopConfig(desired, "win32", agentOptions?.environment ?? process.env);
+  const desktopEntry = desktop?.exists ? JSON.parse(desktop.bytes).mcpServers?.[desired.name] : null;
+  if (desktopEntry && !mcpRegistrationIsExact(desktopEntry, desired)) throw new Error(windowsPublicUpdateStop);
   const configs = [state.file, state.project, desktop].filter(file => file?.exists).map(file => JSON.parse(file.bytes));
   verifyWindowsPublicUpdateShadows(desired, configs, {
     localAppData: agentOptions?.environment?.LOCALAPPDATA, quarantine: complete,
@@ -36756,7 +36764,11 @@ export async function readFinishedBrain(manifestPath, options = {}) {
       // Never execute arbitrary config. Probe only our exact locator descriptor,
       // after every same-name scope is proved to point at this Brain.
       const exact = !disabled && approved && bindings.length > 0 && bindings.every(entry => mcpRegistrationIsExact(entry, desired));
-      return { reachable: exact && (options.verifyMcpRuntime ?? verifyMcpRuntime)(desired, settings) === true };
+      const runtimeVerified = exact && (options.verifyMcpRuntime ?? verifyMcpRuntime)(desired, settings) === true;
+      const desktop = stableClaudeDesktopConfig(desired, settings.platform ?? process.platform,
+        settings.environment ?? process.env);
+      const desktopEntry = desktop?.exists ? JSON.parse(desktop.bytes).mcpServers?.[desired.name] : null;
+      return { reachable: runtimeVerified && (!desktopEntry || mcpRegistrationIsExact(desktopEntry, desired)) };
     },
     ...options.finishedBrainReaders,
   } });
@@ -38005,7 +38017,10 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
       let needsAttention = answerSelfcheckResult?.passed === false || sourceRecheckFailed || finishedBrain?.finished === false;
       if (!needsAttention) await progress?.mark("complete");
       let completion = needsAttention
-        ? `Your Brain is now on version ${PRODUCT_VERSION}.`
+        ? (finishedBrain?.finished === true &&
+            !answerSelfcheckResult?.diagnostics?.some(row => row.status === 'fail')
+          ? `Done. Your Brain is now on version ${PRODUCT_VERSION}. Some checks still need attention.`
+          : `Your Brain is now on version ${PRODUCT_VERSION}.`)
         : `Done. Your Brain is now on version ${PRODUCT_VERSION} and passed its checks.`;
       if (acceptance?.results.some(row => row.name === "think response contract" && row.status === "warn")) {
         needsAttention = true;

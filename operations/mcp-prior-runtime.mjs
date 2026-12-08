@@ -61,6 +61,13 @@ function priorInstallerPackageRoot(runtimePath) {
       basename(runtimePath) !== "brain-mcp.mjs" || basename(dirname(runtimePath)) !== "components") return null;
   const packageRoot = dirname(dirname(resolve(runtimePath)));
   const nodeModules = dirname(packageRoot);
+  // Setup extracts the package directly, without npm's node_modules wrapper.
+  // This shape alone grants nothing: the caller must also prove this manifest,
+  // the exact Setup marker and the package metadata before it may be replaced.
+  if (basename(packageRoot) === 'package' && basename(nodeModules) === '0436' &&
+      basename(dirname(nodeModules)) === 'FinancialBrainClient') {
+    return { packageRoot, setupRoot: nodeModules, windowsVersion: null, updatePrefix: false };
+  }
   if (basename(packageRoot) !== "brain-installer" || basename(nodeModules) !== "node_modules") return null;
   const container = dirname(nodeModules);
   const prefix = basename(container).toLowerCase() === "lib" ? dirname(container) : container;
@@ -111,11 +118,27 @@ function sameOpenedFile(before, opened) {
 }
 
 /** Read metadata only. Acceptance permits replacing this path, never running it. */
-export function recognizedPriorInstallerRuntime(runtimePath, { runningVersion, allowStructural = false } = {}) {
+export function recognizedPriorInstallerRuntime(runtimePath, {
+  runningVersion, allowStructural = false, manifestPath,
+} = {}) {
   const location = priorInstallerPackageRoot(runtimePath);
   if (!location) return false;
-  const { packageRoot, windowsVersion, updatePrefix } = location;
+  const { packageRoot, windowsVersion, updatePrefix, setupRoot } = location;
   try {
+    if (setupRoot) {
+      if (!allowStructural || typeof manifestPath !== 'string' ||
+          resolve(manifestPath) !== join(setupRoot, 'brain.manifest.json')) return false;
+      const marker = join(setupRoot, 'SETUP-OWNED.txt');
+      if (!pathHasNoSymlinks(marker)) return false;
+      const before = lstatSync(marker);
+      if (!before.isFile() || before.nlink !== 1 || before.size !== 28 ||
+          (typeof process.getuid === 'function' && before.uid !== process.getuid())) return false;
+      const fd = openSync(marker, constants.O_RDONLY | (constants.O_NOFOLLOW || 0));
+      try {
+        if (!sameOpenedFile(before, fstatSync(fd)) ||
+            !readFileSync(fd).equals(Buffer.from('Financial Brain Setup 0.4.36'))) return false;
+      } finally { closeSync(fd); }
+    }
     const packageRootStat = lstatSync(packageRoot);
     const runtimeStat = lstatSync(runtimePath);
     const canonicalRuntime = resolve(realpathSync(runtimePath));
@@ -147,6 +170,7 @@ export function recognizedPriorInstallerRuntime(runtimePath, { runningVersion, a
       if (bytes.length !== opened.size) return false;
       const pkg = JSON.parse(bytes.toString("utf8"));
       if (pkg?.name !== "brain-installer" || typeof pkg.version !== "string") return false;
+      if (setupRoot && pkg.version !== '0.4.36') return false;
       if (windowsVersion && pkg.version !== windowsVersion) return false;
       if (Object.hasOwn(PRIOR_INSTALLER_MCP_RUNTIME_SHA256, pkg.version)) {
         return createHash("sha256").update(runtimeBytes).digest("hex") ===

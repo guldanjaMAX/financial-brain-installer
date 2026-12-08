@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {mkdtempSync,readFileSync,readdirSync,realpathSync,rmSync,writeFileSync} from 'node:fs';
+import {mkdirSync,mkdtempSync,readFileSync,readdirSync,realpathSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createHash} from 'node:crypto';
@@ -12,15 +12,17 @@ import {VERSION,KEY,questions,profileFetch} from './update-acceptance-1202.mjs';
 
 /** Real update/migration/acceptance orchestration, with only host and network seams replaced. */
 export function updateFixture(t,{acceptanceOptions={},resume=false,acceptanceThrows=false,retrievalRetry={attempts:0},
-  sleepImpl,throughSchema=Infinity,recordedSchema,installedVersion='0.4.36'}={}) {
+  sleepImpl,throughSchema=Infinity,recordedSchema,installedVersion='0.4.36',manifestSubdirectory='.'}={}) {
   const root=realpathSync.native(mkdtempSync(join(tmpdir(),'update-completion-')));
-  const manifestPath=join(root,'brain.manifest.json');
+  const manifestDirectory=join(root,manifestSubdirectory);
+  mkdirSync(manifestDirectory,{recursive:true});
+  const manifestPath=join(manifestDirectory,'brain.manifest.json');
   const manifest={client:{slug:'fixture',timezone:'UTC'},brain:{version:installedVersion,domain:'brain.example.invalid',worker_name:'fixture-brain'},
     infrastructure:{cloudflare:{account_id:'1'.repeat(32),auth_profile:`financial-brain-${'2'.repeat(24)}`,storage:'d1',
       d1_database_id:'11111111-2222-4333-8444-555555555555'}},
     operations:{daily_refresh:{enabled:true,timezone:'UTC'}},corpora:{},testing:{probe_questions:questions}};
   writeFileSync(manifestPath,JSON.stringify(manifest));
-  writeFileSync(join(root,'.brain-admin-key'),KEY,{mode:0o600});
+  writeFileSync(join(manifestDirectory,'.brain-admin-key'),KEY,{mode:0o600});
   const db=new DatabaseSync(':memory:');
   db.exec('CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY,name TEXT,applied_at TEXT,checksum TEXT)');
   for(const name of readdirSync(new URL('../../migrations/d1/',import.meta.url)).filter(n=>/^\d+.*\.sql$/u.test(n)).sort()){
