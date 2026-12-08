@@ -910,13 +910,47 @@ async function handleUnified(
   const limit = Math.min(parseInt(url.searchParams.get("limit")) || 10, 50);
   // Reranking is an explicit variant. Merely configuring a provider key must
   // not make /unified diverge from the deterministic order consumed by /think.
-  let doRerank = explicitlyEnabled(url.searchParams.get("rerank")) && !!env.ANTHROPIC_API_KEY;
+  const rerankRequested = explicitlyEnabled(url.searchParams.get("rerank")) && !!env.ANTHROPIC_API_KEY;
+  const retrieve = retrievalUrl => unifiedRetrieve(env, retrievalUrl, { limit, access, scope: grantScope, scopePrincipalKind, timing });
+  let retrieval = await retrieve(url);
+
+  const filters = filtersFrom(url);
+  const coverage = await measureQueryStage(timing, "coverage", () => coverageForRead(env, {
+    access,
+    scope: grantScope,
+    requestedSource: filters.source || null,
+  }));
+  const screen = async ({ matches, degraded, retrievalCoverage }) => {
+    const doRerank = rerankRequested && degraded !== "fts" && !retrievalCoverage;
+    const windowed = applyQuestionRetrievalWindow(Array.isArray(matches) ? matches : [], timeWindow);
+    const rows = windowed.rows.slice(0, doRerank ? Math.max(30, limit) : limit);
+    // A hit can come from the middle of a filing. Use the bounded stored
+    // screening before any ranked excerpt goes to a model or a caller.
+    const permitted = await readDocumentEvidence(env, rows, { access, scope: grantScope, filters,
+      screening: { question:q, owner:env.BRAIN_OWNER, now:Date.now(), timeZone:env.BRAIN_TIMEZONE },
+      keepRankedExcerpts: true });
+    return { doRerank, windowed, rows, permitted };
+  };
+  let page = await screen(retrieval);
+  if (retrieval.degradedReason === "vector-query-failed" && page.permitted.rows.length === 0) {
+    // The ordinary query can yield candidates that cannot be read safely.
+    // Try the existing keyword-only plan once and admit evidence through the same screen.
+    const searchParams = new URLSearchParams(url.searchParams);
+    searchParams.set("read_plan", "bounded_keyword");
+    const recovered = await retrieve({ searchParams });
+    if (recovered.retrievalCoverage?.state === "completed") {
+      const recoveredPage = await screen(recovered);
+      if (recoveredPage.permitted.rows.length) {
+        retrieval = recovered;
+        page = recoveredPage;
+      }
+    }
+  }
 
   const {
-    matches: retrieved, retrievalCoverage, meaningSearch, retrievalProjectionIncomplete, degraded, degradedReason, retrievalScope, access: accessSummary, ignoredFilters,
-  } = await unifiedRetrieve(env, url, { limit, access, scope: grantScope, scopePrincipalKind, timing });
-  if (retrievalCoverage) doRerank = false;
-  const windowed = applyQuestionRetrievalWindow(Array.isArray(retrieved) ? retrieved : [], timeWindow);
+    retrievalCoverage, meaningSearch, retrievalProjectionIncomplete, degraded, degradedReason, retrievalScope, access: accessSummary, ignoredFilters,
+  } = retrieval;
+  const { doRerank, windowed, rows, permitted } = page;
   const accessStatus = {
     retrieval_scope: retrievalScope,
     retrieval_coverage: retrievalCoverage,
@@ -925,11 +959,6 @@ async function handleUnified(
     access: accessSummary,
   };
   const ignored = ignoredFilters.length ? { ignored_filters: ignoredFilters } : {};
-  const coverage = await measureQueryStage(timing, "coverage", () => coverageForRead(env, {
-    access,
-    scope: grantScope,
-    requestedSource: filtersFrom(url).source || null,
-  }));
   const sourceCoverageGaps = coverage.unavailable
     ? [{
         type: "coverage_unavailable",
@@ -968,43 +997,29 @@ async function handleUnified(
     const scanned = scannedEvidenceGap(rows, { results: true });
     return scanned ? { ...truth, gaps: [...(truth.gaps || []), scanned] } : truth;
   };
-  const searchTruthWithTimeWindow = async (rows, rerankAllowed = false) => {
-    // A hit can come from the middle of a filing. Use the bounded stored
-    // screening before any ranked excerpt goes to a model or a caller.
-    const permitted = await readDocumentEvidence(env, rows, { access, scope: grantScope, filters: filtersFrom(url),
-      screening: { question:q, owner:env.BRAIN_OWNER, now:Date.now(), timeZone:env.BRAIN_TIMEZONE },
-      keepRankedExcerpts: true });
-    const ranked = rerankAllowed && permitted.rows.length > 1 ? await rerank(env, q, permitted.rows, limit, timing) : permitted.rows;
-    const results = ranked.slice(0, limit);
-    const setAside = (permitted.withheld?.count || 0) + permitted.incomplete;
-    let truth = searchTruth(results);
-    if (permitted.incomplete && !truth.status) truth = { ...truth, status: COVERAGE_INCOMPLETE,
-      notice: coverageIncompleteNotice(false, results.length > 0) };
-    if (setAside) truth = { ...truth, documents_set_aside: setAside, gaps: [...(truth.gaps || []),
-      ...(permitted.withheld ? [SENSITIVE_DOCUMENTS_WITHHELD] : []),
-      ...(permitted.incomplete ? [SENSITIVE_SCREENING_INCOMPLETE] : [])] };
-    if (timeWindow) truth = {...truth,gaps:[...(truth.gaps || []),questionRetrievalWindowGap(timeWindow,rows.length,windowed.dropped)]};
-    if (retrievalProjectionIncomplete) truth = { ...truth, status: COVERAGE_INCOMPLETE,
-      gaps: [...(truth.gaps || []), { type: 'document_read_incomplete',
-        detail: 'The question or retrieval could not be read in full; matching records and current corrections remain unverified.' }] };
-    const prepared = finalizeDocumentAnswer({question:q,docs:results.map(citationCandidateForResult),
-      gaps:truth.gaps || [],coverage,degraded,retrievedCount:rows.length,screenedCount:setAside,
-      searchComplete:!degraded && !truth.status});
-    return {...truth,answer:prepared.answer,confidence:prepared.confidence,confidence_text:prepared.confidence_text,
-      answer_contract:prepared.answer_contract, results,
-      evidence_authority: strongestEvidenceAuthority(results) || undefined};
-  };
-
-  if (degraded === "fts") {
-    const rows = windowed.rows.slice(0, limit);
-    return jsonResponse({ mode: "unified", entity_scope: entityScope, ...(timeWindow ? { time_window: timeWindow.public } : {}), degraded, ...accessStatus, ...await searchTruthWithTimeWindow(rows), ...ignored });
-  }
-
-  const rows = windowed.rows.slice(0, doRerank ? Math.max(30, limit) : limit);
+  const ranked = doRerank && permitted.rows.length > 1 ? await rerank(env, q, permitted.rows, limit, timing) : permitted.rows;
+  const results = ranked.slice(0, limit);
+  const setAside = (permitted.withheld?.count || 0) + permitted.incomplete;
+  let truth = searchTruth(results);
+  if (permitted.incomplete && !truth.status) truth = { ...truth, status: COVERAGE_INCOMPLETE,
+    notice: coverageIncompleteNotice(false, results.length > 0) };
+  if (setAside) truth = { ...truth, documents_set_aside: setAside, gaps: [...(truth.gaps || []),
+    ...(permitted.withheld ? [SENSITIVE_DOCUMENTS_WITHHELD] : []),
+    ...(permitted.incomplete ? [SENSITIVE_SCREENING_INCOMPLETE] : [])] };
+  if (timeWindow) truth = {...truth,gaps:[...(truth.gaps || []),questionRetrievalWindowGap(timeWindow,rows.length,windowed.dropped)]};
+  if (retrievalProjectionIncomplete) truth = { ...truth, status: COVERAGE_INCOMPLETE,
+    gaps: [...(truth.gaps || []), { type: 'document_read_incomplete',
+      detail: 'The question or retrieval could not be read in full; matching records and current corrections remain unverified.' }] };
+  const prepared = finalizeDocumentAnswer({question:q,docs:results.map(citationCandidateForResult),
+    gaps:truth.gaps || [],coverage,degraded,retrievedCount:rows.length,screenedCount:setAside,
+    searchComplete:!degraded && !truth.status});
 
   return jsonResponse({
-    mode: "unified", entity_scope: entityScope, ...(timeWindow ? { time_window: timeWindow.public } : {}), reranked: doRerank,
-    degraded: degraded || undefined, ...await searchTruthWithTimeWindow(rows, doRerank),
+    mode: "unified", entity_scope: entityScope, ...(timeWindow ? { time_window: timeWindow.public } : {}),
+    ...(degraded === "fts" ? {} : { reranked: doRerank }),
+    degraded: degraded || undefined, ...truth, answer:prepared.answer, confidence:prepared.confidence,
+    confidence_text:prepared.confidence_text, answer_contract:prepared.answer_contract, results,
+    evidence_authority: strongestEvidenceAuthority(results) || undefined,
     ...accessStatus, ...ignored,
   });
 }

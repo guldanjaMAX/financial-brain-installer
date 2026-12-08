@@ -5,6 +5,7 @@ import { keywordFixture } from './fixtures/keyword-search.mjs';
 import { createProductFixture } from './product-contract-fixture.mjs';
 import { readDocumentEvidence, finalizeDocumentAnswer } from '../src/lib/document-answer.js';
 import { readOwnerDocumentPage } from '../src/lib/mcp-endpoint.js';
+import { answerText } from '../src/lib/answer-render.js';
 const NOW = Date.parse('2026-11-14T12:00:00Z');
 const originalClock=Date.now;
 test.before(()=>{Date.now=()=>NOW;});
@@ -98,6 +99,87 @@ async function records(docs) {
   f.raw("INSERT INTO sources(name,kind,status,created_at,last_ingest_at,last_complete_sweep_at,expected_refresh_seconds) VALUES ('records','upload','ready',?,?,?,86400)",...Array(3).fill(new Date(NOW).toISOString()));
   const response=await f.post('/api/admin/brain/ingest/batch',{docs:docs.map(d=>({source_type:'records',title:'Review memo',text_source:'native',text_reliable:true,date_source:'fixture:recorded_at',date_reliable:true,...d}))},{'X-Admin-Key':f.env.ADMIN_KEY});
   assert.equal(response.status,200);return f;
+}
+
+async function vectorFailureFixture(t, { failRecovery = false } = {}) {
+  const f = await records([
+    { source_id: 'memo', title: 'Dispatch memo', content: 'Cobalt dispatch is ready for pickup.' },
+    { source_id: 'filing', title: 'Form 1040', content: 'Internal Revenue Service. Form 1040. Cobalt wages: $56000.' },
+    { source_id: 'deleted', title: 'Discarded dispatch', content: 'Cobalt dispatch was cancelled.' },
+    { source_id: 'other', title: 'Other depot', content: 'Cobalt dispatch is delayed.', top_folder: 'Other depot' },
+  ].map(({ top_folder = 'Depot', ...doc }) => ({ occurred_at: '2026-11-13', metadata: { top_folder }, ...doc })));
+  t.after(() => f.close());
+  assert.equal(f.first('SELECT count(*) AS n FROM documents').n, 4);
+  f.raw("INSERT INTO sources(name,kind,status,created_at) VALUES ('mailbox','gmail','ready',?)", new Date(NOW).toISOString());
+  f.raw("UPDATE documents SET deleted_at=? WHERE doc_uid='records:deleted'", NOW);
+  f.control.vectorQueryFails = true;
+  if (failRecovery) f.control.failOn = /keyword_recovery_candidates/;
+  let ordinaryScreenReads = 0;
+  const prepare = f.env.DB.prepare.bind(f.env.DB);
+  f.env.DB.prepare = sql => {
+    const statement = prepare(sql);
+    const bind = statement.bind.bind(statement);
+    statement.bind = (...params) => {
+      const bound = bind(...params);
+      const all = bound.all.bind(bound);
+      bound.all = async () => {
+        // The first screening pass has candidates but cannot read them, as in
+        // the probe. The bounded plan uses the same screening policy and SQL.
+        if (/a\.bounded_chunks AS total_chunks/.test(sql) &&
+            !f.seen.sql.some(sql => /keyword_recovery_candidates/.test(sql))) {
+          ordinaryScreenReads++;
+          throw new Error('fixture document screening read unavailable');
+        }
+        return all();
+      };
+      return bound;
+    };
+    return statement;
+  };
+  const ask = async q => {
+    const response = await f.post('/api/rag/unified', { q, limit: 5, rerank: 0, top_folder: 'Depot' },
+      { 'X-Admin-Key': f.env.ADMIN_KEY });
+    assert.equal(response.status, 200);
+    assert.equal(f.seen.vectorQueries.length, 2, 'only the ordinary Vectorize attempts ran');
+    return response.json();
+  };
+  return { ask, f, ordinaryScreenReads: () => ordinaryScreenReads };
+}
+
+test('vector outage recovers screened keyword evidence in the first unified response', async t => {
+  const { ask, f, ordinaryScreenReads } = await vectorFailureFixture(t);
+  const body = await ask('cobalt dispatch');
+  assert.ok(ordinaryScreenReads() > 0, 'ordinary FTS found candidates and screening could not read them');
+  assert.deepEqual(body.results.map(row => row.doc_uid), ['records:memo']);
+  assert.equal(body.degraded, 'bounded-keyword');
+  assert.equal(body.degraded_reason, 'bounded-keyword-recovery');
+  assert.equal(body.retrieval_coverage.state, 'completed');
+  assert.equal(body.status, 'coverage_incomplete');
+  assert.match(body.notice, /partial search reading/i);
+  assert.ok(body.gaps.some(gap => gap.type === 'bounded_keyword_recovery'));
+  assert.ok(body.gaps.some(gap => gap.type === 'history_unproven'));
+  assert.equal(body.documents_set_aside, 1);
+  assert.ok(body.gaps.some(gap => gap.type === 'sensitive_documents_withheld'));
+  assert.doesNotMatch(JSON.stringify(body), /56000|records:filing|records:deleted|records:other/);
+  assert.match(answerText(body), /ready for pickup/);
+  assert.doesNotMatch(answerText(body), /\bconfidence\b|\b(?:High|Medium|Low)\s*\(\d+%/i);
+  assert.equal(f.seen.sql.filter(sql => /keyword_recovery_candidates/.test(sql)).length, 1);
+});
+
+for (const failRecovery of [false, true]) {
+  test(failRecovery ? 'failed bounded keyword recovery retains the vector failure'
+    : 'a vector outage with no keyword match keeps an honest empty result', async t => {
+    const { ask, f } = await vectorFailureFixture(t, { failRecovery });
+    const body = await ask(failRecovery ? 'cobalt dispatch' : 'unmatchedquasar');
+    assert.deepEqual(body.results, []);
+    assert.equal(body.degraded, 'vector');
+    assert.equal(body.degraded_reason, 'vector-query-failed');
+    assert.equal(body.status, 'search_unavailable');
+    assert.ok(body.gaps.some(gap => gap.type === 'search_unavailable'));
+    assert.ok(body.gaps.every(gap => gap.type !== 'no_results'));
+    assert.equal(body.retrieval_coverage, undefined);
+    assert.equal(f.seen.sql.filter(sql => /keyword_recovery_candidates/.test(sql)).length, 1);
+  });
 }
 
 test('A: an exact authorized thread discovers a newer candidate outside the keyword window',async()=>{
