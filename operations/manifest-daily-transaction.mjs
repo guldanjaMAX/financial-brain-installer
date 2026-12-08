@@ -2,13 +2,14 @@
 import { withManifestSettingsLock } from "./manifest-settings-lock.mjs";
 import { accessSync, closeSync, constants, existsSync, fsyncSync, lstatSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createHash, randomBytes } from 'node:crypto';
-import { dirname, resolve } from 'node:path';
+import { dirname, isAbsolute, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { homedir } from 'node:os';
 import { dailyRefreshIdentity, dailyRefreshPrincipal } from './daily-refresh-plan.mjs';
 import { buildDailyRefreshDefinition, createNativeDailyRefreshAdapter, installDailyRefreshSchedule, reconcileDailyRefreshSchedule, statusDailyRefreshSchedule } from './daily-refresh-scheduler.mjs';
-import { writeManifestAtomically as atomicManifest } from './folder-retirement.mjs';
+import { retiredLocalFolderOf, writeManifestAtomically as atomicManifest } from './folder-retirement.mjs';
 import { restrictWindowsFileToCurrentUser } from './current-user-file.mjs';
+import { GOOGLE_CORPORA, setupGoogleManifest } from './installer-google-sources.mjs';
 
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const failure = (message, code = 'MANIFEST_DAILY_RECOVERY_REQUIRED') => Object.assign(new Error(message), { code });
@@ -68,6 +69,22 @@ function sameTask(state, definition) {
     state.definition?.definition_hash === definition?.definition_hash &&
     state.definition?.native_definition_hash === definition?.native_definition_hash;
 }
+/** Build only the numbered source-review edit. Refuse owner-held or differently bound folders. */
+export function setupFolderManifest(manifest, folder) {
+  const local = manifest.corpora?.local_folder;
+  if (typeof folder !== 'string' || !isAbsolute(folder) || retiredLocalFolderOf(manifest) ||
+      (local?.path && (local.path !== folder || local.enabled === false)) ||
+      ((local?.path || local?.enabled === true) && local.source && local.source !== 'documents') ||
+      manifest.operations?.daily_refresh?.sources?.local_folder?.state === 'held') {
+    throw failure('Setup cannot replace this folder choice.', 'MANIFEST_DAILY_APPROVAL_REQUIRED');
+  }
+  const next = structuredClone(manifest);
+  next.corpora ??= {};
+  next.corpora.local_folder = { ...local, enabled: true, path: folder, source: 'documents' };
+  if (next.operations?.daily_refresh?.sources) next.operations.daily_refresh.sources.local_folder = { state: 'selected' };
+  return next;
+}
+
 function isSetupBankChange(before, after, beforeManifest, afterManifest, mode) {
   if (mode !== 'save' && mode !== 'rollback') return false;
   const [base, enabled, plan] = mode === 'save'
@@ -98,10 +115,21 @@ function isSetupBankChange(before, after, beforeManifest, afterManifest, mode) {
      (source.class === 'held' && source.selection === 'held' && source.owner === 'none'));
 }
 
-function validateSourceScope(before, after, beforeManifest, afterManifest, { setupBank } = {}) {
+function validateSourceScope(before, after, beforeManifest, afterManifest, { setupFolder, setupGoogleScopes, setupBank } = {}) {
   if (setupBank !== undefined) {
     if (isSetupBankChange(before, after, beforeManifest, afterManifest, setupBank)) return;
     throw failure('Setup cannot change the approved daily source scope while saving bank settings.', 'MANIFEST_DAILY_APPROVAL_REQUIRED');
+  }
+  if (setupFolder !== undefined && before.identity.id === after.identity.id &&
+      isDeepStrictEqual(setupFolderManifest(beforeManifest, setupFolder), afterManifest) &&
+      isDeepStrictEqual(before.sources.filter(source => source.key !== 'local_folder'),
+        after.sources.filter(source => source.key !== 'local_folder')) &&
+      after.sources.some(source => source.key === 'local_folder' && source.owner === 'daily-task' && source.status === 'ready')) return;
+  if (setupGoogleScopes !== undefined && before.identity.id === after.identity.id &&
+      isDeepStrictEqual(setupGoogleManifest(beforeManifest, setupGoogleScopes), afterManifest)) {
+    const affected = new Set(setupGoogleScopes.map(scope => GOOGLE_CORPORA[scope]));
+    if (isDeepStrictEqual(before.sources.filter(source => !affected.has(source.key)),
+      after.sources.filter(source => !affected.has(source.key)))) return;
   }
   // The source hash alone omits connector filters, roots and bank selectors.
   // Changing those requires the existing source/schedule approval route.
@@ -127,7 +155,9 @@ async function finish(path, intent, deps, options) {
   const intended = intent.intended;
   const before = await buildPlan(previous, path);
   const after = await buildPlan(intended, path);
-  validateSourceScope(before, after, previous, intended, { setupBank: intent.setup_bank });
+  validateSourceScope(before, after, previous, intended, {
+    setupFolder: intent.setup_folder, setupGoogleScopes: intent.setup_google_scopes, setupBank: intent.setup_bank,
+  });
   if (intent.enabled && (!after.enabled || !after.ready)) throw failure('The existing daily imports must remain ready before saving these settings.');
   const desired = buildDailyRefreshDefinition(after, { ...scheduler, includeOwnerLogon: intent.enabled });
   usableNode(desired, scheduler);
@@ -215,7 +245,7 @@ export async function preflightManifestDailyTransaction(path, intended, options 
     const { buildPlan, scheduler } = await dependencies(options);
     const before = await buildPlan(previous, path);
     const after = await buildPlan(intended, path);
-    validateSourceScope(before, after, previous, intended);
+    validateSourceScope(before, after, previous, intended, options);
     const status = statusDailyRefreshSchedule(before, scheduler);
     if (status.enabled && (!after.ready || !after.enabled)) throw failure('The existing daily imports must remain ready before saving these settings.');
     usableNode(buildDailyRefreshDefinition(after, scheduler), scheduler);
@@ -259,6 +289,8 @@ export async function commitManifestDailyTransaction(path, intended, options = {
     usableNode(buildDailyRefreshDefinition(after, scheduler), scheduler);
     const intent = { schema_version: 1, id: randomBytes(12).toString('hex'), path_hash: digest(resolve(path)),
       previous_bytes: bytes.toString('utf8'), intended: JSON.parse(JSON.stringify(intended)), previous_definition: state.definition,
+      ...(options.setupFolder === undefined ? {} : { setup_folder: options.setupFolder }),
+      ...(options.setupGoogleScopes === undefined ? {} : { setup_google_scopes: options.setupGoogleScopes }),
       ...(options.setupBank === undefined ? {} : { setup_bank: options.setupBank }),
       intended_definition: buildDailyRefreshDefinition(after, { ...scheduler, includeOwnerLogon: state.enabled === true }), enabled: state.enabled === true };
     // Write ahead: a process loss after settings rename must never lose intent.

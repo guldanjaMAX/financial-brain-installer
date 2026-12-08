@@ -449,3 +449,40 @@ test('a native startup waits for the active settings writer before importing', a
   assert.ok(waits > 0, 'the live-writer contention decision was reached');
   assert.equal(f.calls.sources, 1);
 });
+
+for (const kind of ['folder', 'google']) for (const mode of ['save', 'recover', 'paused']) {
+  test(`win32: C4 Setup ${kind} scope transaction ${mode} preserves exact native ownership`, async t => {
+    const f = await fixture(t, 'win32', { corpora: { gmail: { enabled: true }, local_folder: { enabled: false }, calendar: { enabled: false } } });
+    if (mode === 'paused') f.adapter.setEnabled(f.first.identity, false);
+    const folder = join(f.home, 'documents');
+    const intended = structuredClone(f.manifest);
+    if (kind === 'folder') intended.corpora.local_folder = { enabled: true, path: folder, source: 'documents' };
+    else intended.corpora.calendar.enabled = true;
+    let plans = 0;
+    const buildPlan = m => planDailyRefresh({ m, manifestPath: f.path, platform: 'win32', principal: 'sid:S-1-5-21-101-202-303-1001', localTimezone: 'UTC',
+      planLoadFn: async () => { plans++; return ['gmail', 'local_folder', 'calendar'].map(key => ({ key, status: m.corpora[key]?.enabled ? 'ready' : 'disabled' })); } });
+    const options = { ...f.options, ...(kind === 'folder' ? { setupFolder: folder } : { setupGoogleScopes: ['calendar'] }),
+      dailyRefreshOptions: { ...f.options.dailyRefreshOptions, buildPlan } };
+    const unrelated = structuredClone(intended); unrelated.corpora.gmail.query = 'in:anywhere';
+    const bytes = readFileSync(f.path), registrations = f.calls.registrations.length;
+    await assert.rejects(() => writeManifestAtomically(f.path, unrelated, options), { code: 'MANIFEST_DAILY_APPROVAL_REQUIRED' });
+    assert.ok(plans > 0, 'actual source scope guard reached'); assert.deepEqual(readFileSync(f.path), bytes);
+    assert.equal(f.calls.registrations.length, registrations);
+    if (mode === 'recover') {
+      let reached = 0;
+      await assert.rejects(() => writeManifestAtomically(f.path, intended, { ...options, onBoundary(stage) {
+        if (stage === 'manifest-saved') { reached++; throw Error('synthetic interruption'); }
+      } }), /synthetic interruption/);
+      assert.equal(reached, 1);
+      const result = await recoverManifestDailyTransaction(f.path, { ...f.options, dailyRefreshOptions: options.dailyRefreshOptions });
+      assert.equal(result.daily.verified, true);
+    } else {
+      const result = await writeManifestAtomically(f.path, intended, options);
+      assert.equal(result.daily.verified, true); assert.equal(result.daily.enabled, mode !== 'paused');
+    }
+    const status = statusDailyRefreshSchedule(await buildPlan(JSON.parse(readFileSync(f.path))), { ...f.schedulerOptions, includeOwnerLogon: mode !== 'paused' });
+    assert.equal(status.verified, true); assert.equal(status.enabled, mode !== 'paused');
+    assert.equal(existsSync(manifestDailyTransactionPath(f.path)), false);
+    assert.deepEqual(JSON.parse(readFileSync(f.path)), intended);
+  });
+}

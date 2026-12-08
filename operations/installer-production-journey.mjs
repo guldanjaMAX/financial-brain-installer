@@ -186,7 +186,7 @@ export async function runProductionInstallerJourney(options) {
 }
 
 async function runProductionInstallerJourneyTimed({ manifest, identity, hostname, input, session, health, connection, google,
-  ingest, drain, answer, assertSameBrain }) {
+  ingest, drain, answer, daily, assertSameBrain }) {
   const { manifestIdentity } = identity;
   const unavailable = { status: 'pending', manifestIdentity, reason: 'brain-unreachable' };
   let brain = await setupTimingStep('readiness', 1, () => health(manifest));
@@ -220,6 +220,7 @@ async function runProductionInstallerJourneyTimed({ manifest, identity, hostname
   const connectionState = connected?.configured === true && connected.ready === true ? 'verified' : 'loading';
   const claudeAction = connected?.reason === 'claude-sign-in-pending' ? 'sign-in' : 'connect';
   const googleState = (await google(manifest))?.status === 'verified' ? 'verified' : 'pending';
+  const dailyState = await daily(manifest, folder.approved ? input.selectedFolder : null, input.repairDaily === true);
   const answerReceipt = connectionState === 'verified' && note &&
     (note.proof.vector_remaining === 0 || brain.projectionReady === true)
     ? await checkAnswer({ manifest, identity, input, session, note, answer, assertSameBrain }) : null;
@@ -232,8 +233,10 @@ async function runProductionInstallerJourneyTimed({ manifest, identity, hostname
   const checking = needsFinishCheck(finish);
   session.sendPresentation({ type: 'installation-finish', run: session.run, hostname, ...finish,
     checks: checking ? 'checking' : answerReceipt ? 'done' : 'waiting',
-    fileCount: files === 'indexed' ? folder.proof.accepted : null });
+    fileCount: files === 'indexed' ? folder.proof.accepted : null,
+    ...(dailyState.state !== 'absent' ? { daily: dailyState } : {}) });
   return { ...finishResult({ ...finish, google: googleState }, manifestIdentity, remainingFiles),
+    daily: dailyState,
     ...(checking ? { finishCheck: { ...finish, fileScope: folder.proof?.scopeDigest ?? null } } : {}) };
 }
 
@@ -241,7 +244,7 @@ async function runProductionInstallerJourneyTimed({ manifest, identity, hostname
 // separate lease. Only existing receipts, health and the cited-answer proof are
 // checked here. Never repeat source approval, ingest, drain or a deferred sign-in.
 export async function checkProductionInstallerFinish({ manifest, identity, hostname, input, session, health, answer,
-  assertSameBrain, clock = () => performance.now(), sleep = ms => new Promise(resolve => setTimeout(resolve, ms)),
+  daily, assertSameBrain, clock = () => performance.now(), sleep = ms => new Promise(resolve => setTimeout(resolve, ms)),
   cancelled }) {
   const saved = input.finishCheck;
   if (!saved || !/^[a-f0-9]{32}$/.test(saved.operation) ||
@@ -289,10 +292,12 @@ export async function checkProductionInstallerFinish({ manifest, identity, hostn
   const knownFiles = fileScope && readReceipt(manifest, identity, 'FILES', proof => proof?.scopeDigest === fileScope && filesValid(proof));
   let fileCount = finish.files === 'indexed' && knownFiles?.proof.accepted > 0 ? knownFiles.proof.accepted : null;
   let remainingFiles = knownFiles?.proof.remaining > 0;
+  const dailyState = await daily(manifest, null, false);
   const publish = checks => {
     assertSameBrain();
     observe({ checks, phase: 'waiting' });
-    session.sendPresentation({ type: 'installation-finish', run: session.run, hostname, ...finish, checks, fileCount });
+    session.sendPresentation({ type: 'installation-finish', run: session.run, hostname, ...finish, checks, fileCount,
+      ...(dailyState.state !== 'absent' ? { daily: dailyState } : {}) });
   };
   const ordinaryDeadline = clock() + 600_000;
   const hardDeadline = ordinaryDeadline + 1_200_000;

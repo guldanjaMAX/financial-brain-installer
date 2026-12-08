@@ -106,3 +106,6 @@ machine-prep/installers/windows/start-brain-setup.ps1 text eol=lf
 # PDF cross-reference and original MIME bytes must survive every checkout unchanged.
 test/fixtures/yearend/*.pdf binary
 test/fixtures/yearend/*.eml binary
+
+# Preserve the reviewed packed bank transaction bytes across checkouts.
+operations/manifest-daily-transaction.mjs -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol

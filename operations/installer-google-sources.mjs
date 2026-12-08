@@ -45,7 +45,31 @@ export async function startSetupGoogleLoad(manifest, scopes, options = {}) {
 }
 
 function configurationKey(m, scopes) {
-  return createHash('sha256').update(JSON.stringify({scopes,corpora:m.corpora,daily:m.operations?.daily_refresh})).digest('hex');
+  const google = scopes.map(scope => {
+    const key = GOOGLE_CORPORA[scope];
+    return [scope, m.corpora?.[key], m.operations?.daily_refresh?.sources?.[key]];
+  });
+  return createHash('sha256').update(JSON.stringify(google)).digest('hex');
+}
+
+/** Apply only the source settings authorized by a verified numbered Google grant. */
+export function setupGoogleManifest(manifest, scopes) {
+  const m = structuredClone(manifest);
+  m.corpora ??= {};
+  for (const scope of setupGoogleScopes(scopes.join(','))) {
+    const key = GOOGLE_CORPORA[scope];
+    if (m.operations?.daily_refresh?.sources?.[key]?.state === 'held') throw new Error('INSTALLER_GOOGLE_UNFINISHED');
+    m.corpora[key] = { ...m.corpora[key], enabled: true };
+    if (scope === 'drive') {
+      m.corpora[key].root_folder_ids ??= [];
+      // The default is My Drive. Keep explicit shared, shallow and excluded roots.
+      if (!m.corpora[key].root_folder_ids.length && m.corpora[key].include_my_drive_root_files !== true) {
+        m.corpora[key].root_folder_ids = ['root'];
+      }
+    }
+    if (m.operations?.daily_refresh?.sources) m.operations.daily_refresh.sources[key] = { state: 'selected' };
+  }
+  return m;
 }
 
 export async function activateSetupGoogleSources(manifest, scopes, identity, options) {
@@ -61,45 +85,33 @@ export async function activateSetupGoogleSources(manifest, scopes, identity, opt
   let sources;
   await options.withLock(async ({assertOwned = () => {}} = {}) => {
     const original = readFileSync(manifest,'utf8');
-    const m = JSON.parse(original);
+    const before = JSON.parse(original);
     options.assertSameBrain();
     const prior = existsSync(path) ? JSON.parse(readFileSync(path,'utf8')) : null;
     const same = prior?.manifestIdentity === identity;
     sources = scopes.filter(scope => {
       const key = GOOGLE_CORPORA[scope];
       // A later owner disable and an explicit daily hold always win over a retry.
-      return m.operations?.daily_refresh?.sources?.[key]?.state !== 'held' &&
-        !(same && prior.activated?.includes(scope) && m.corpora?.[key]?.enabled !== true);
+      return before.operations?.daily_refresh?.sources?.[key]?.state !== 'held' &&
+        !(same && prior.activated?.includes(scope) && before.corpora?.[key]?.enabled !== true);
     });
-    m.corpora ??= {};
-    for (const scope of sources) {
-      const key = GOOGLE_CORPORA[scope];
-      m.corpora[key] = {...m.corpora[key],enabled:true};
-      if (scope === 'drive') {
-        m.corpora[key].root_folder_ids ??= [];
-        // Default Setup selects My Drive, including subfolders. Never enumerate
-        // every shared drive the OAuth grant can see. Preserve reviewed roots,
-        // shallow-root selection and exclusions.
-        if (!m.corpora[key].root_folder_ids.length && m.corpora[key].include_my_drive_root_files !== true) {
-          m.corpora[key].root_folder_ids = ["root"];
-        }
-      }
-      if (m.operations?.daily_refresh?.sources) m.operations.daily_refresh.sources[key] = {state:'selected'};
-    }
     if (!sources.length) return;
+    const m = setupGoogleManifest(before, sources);
     if (readFileSync(manifest,'utf8') !== original) throw new Error('INSTALLER_RECORD_CHANGED');
     assertOwned();
-    if (JSON.stringify(m) !== JSON.stringify(JSON.parse(original))) options.writeManifest(manifest,m,{
-      expectedOriginalBytes:Buffer.from(original),backupLabel:`setup-google-${randomBytes(8).toString('hex')}`,
-    });
+    const written = JSON.stringify(m) !== JSON.stringify(before) ? await options.writeManifest(manifest, m, {
+      expectedOriginalBytes: Buffer.from(original), backupLabel: `setup-google-${randomBytes(8).toString('hex')}`,
+      setupGoogleScopes: sources,
+    }) : null;
     // Persist the activation before any fallible host work. A subsequent owner
     // disable must survive a retry even if task registration failed.
     save(path,{manifestIdentity:identity,activated:[...new Set([...(same ? prior.activated : []),...sources])],
       started:same ? prior.started ?? [] : []});
-    const result = await options.installDaily(manifest);
+    const paused = m.operations?.daily_refresh?.enabled === false || written?.daily?.enabled === false;
+    const result = paused ? null : await options.installDaily(manifest);
     assertOwned();
     options.assertSameBrain();
-    if (result?.schedule?.installed !== true || result.schedule.enabled !== true || result.schedule.verified !== true) {
+    if (!paused && (result?.schedule?.installed !== true || result.schedule.enabled !== true || result.schedule.verified !== true)) {
       throw new Error('INSTALLER_GOOGLE_UNFINISHED');
     }
     save(path,{...JSON.parse(readFileSync(path,'utf8')),

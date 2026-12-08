@@ -182,10 +182,11 @@ import {
   validateUpdateSchedulerSnapshot,
   reserveUpdateSchedulerWriters, releaseUpdateSchedulerReservations,
 } from "./operations/update-scheduler-inventory.mjs";
-import { dailyRefreshIdentity, dailyRefreshPrincipal, planDailyRefresh } from "./operations/daily-refresh-plan.mjs";
+import { dailyManifestContentHash, dailyRefreshIdentity, dailyRefreshPrincipal, planDailyRefresh } from "./operations/daily-refresh-plan.mjs";
 import { dailySourceCoverage, dailyTaskReadiness } from "./operations/daily-source-coverage.mjs";
 import {
   clearDailyRefreshUpdateTransaction,
+  createNativeDailyRefreshAdapter,
   DAILY_WINDOWS_SIGN_IN_COPY,
   installDailyRefreshSchedule,
   pauseDailyRefreshSchedule,
@@ -410,7 +411,7 @@ import {
   writeManifestAtomically as writeManifestFileAtomically,
 } from "./operations/folder-retirement.mjs";
 export { retiredLocalFolderOf } from "./operations/folder-retirement.mjs";
-import { commitManifestDailyTransaction, manifestHasDailyTask, reconcileDailyDefinitionAfterManifestEdit as reconcileManifestDailyDefinition } from "./operations/manifest-daily-transaction.mjs";
+import { commitManifestDailyTransaction, manifestHasDailyTask, recoverManifestDailyTransaction, setupFolderManifest, reconcileDailyDefinitionAfterManifestEdit as reconcileManifestDailyDefinition } from "./operations/manifest-daily-transaction.mjs";
 import { withManifestSettingsLock } from "./operations/manifest-settings-lock.mjs";
 export function writeManifestAtomically(path, manifest, options = {}) {
   return withManifestSettingsLock(path, () => {
@@ -32070,7 +32071,7 @@ export async function cmdScheduleAllConfigured(manifestPath, action, options = {
       const quickBooksOnly = options.allowQuickBooksOnly === true &&
         ["quickbooks", "quickbooks_desktop"].some((key) => m.corpora?.[key]);
       if (!runnable.length && !quickBooksOnly) die("this manifest has no connected machine-pull source for the daily task; nothing was scheduled");
-      if (IS_MAIN) activateStableRuntime({ initializeOnly: true });
+      if (IS_MAIN || options.initializeSetupRuntime === true) activateStableRuntime({ initializeOnly: true });
       schedule = installDailyRefreshSchedule(plan, schedulerOptions);
       scheduleMutated = schedule.changed !== false;
       await syncDailySourceExpectations(m, manifestPath, plan, 86_400, options);
@@ -33219,6 +33220,69 @@ function numberedConnectionEnvironment(environment = process.env) {
   return { ...environment, PATH: [state.bin, environment.PATH || environment.Path || ""].filter(Boolean).join(";") };
 }
 
+async function reconcileNumberedSetupDaily(manifest, current, folder, repair, dailyOptions = {}) {
+  const attention = { state: 'attention', nextRun: null };
+  const platform = dailyOptions.platform ?? process.platform;
+  if (!['win32', 'darwin'].includes(platform)) return attention;
+  const schedulerOptions = { platform, ...dailyOptions.schedulerOptions };
+  const adapter = dailyOptions.schedulerAdapter ?? schedulerOptions.adapter ?? createNativeDailyRefreshAdapter(schedulerOptions);
+  const options = { ...dailyOptions, schedulerAdapter: adapter, quiet: true, lifecycleLockHeld: true,
+    initializeSetupRuntime: !dailyOptions.schedulerAdapter && !schedulerOptions.adapter,
+    resolveAdminKey: dailyOptions.resolveAdminKey ?? (path => resolveAdminKey(path, { ignoreEnvironment: true })) };
+  const status = () => cmdScheduleAllConfigured(manifest, 'status', { ...options, localOnly: true });
+  const assertSameBrain = () => numberedManifest(manifest, current);
+  const lock = options.withBrainLifecycleLock ?? withBrainLifecycleLock;
+  try {
+    return await lock({ ...options.lifecycleLockOptions, manifestPath: manifest, operation: 'setup-daily-refresh' }, async lease => {
+      assertSameBrain();
+      await recoverManifestDailyTransaction(manifest, options);
+      const original = readFileSync(manifest);
+      const before = JSON.parse(original);
+      if (folder && !repair) {
+        const intended = setupFolderManifest(before, folder);
+        if (!isDeepStrictEqual(before, intended)) {
+          lease?.assertOwned?.();
+          assertSameBrain();
+          await writeManifestAtomically(manifest, intended, { expectedOriginalBytes: original,
+            backupTag: `setup-folder-${randomBytes(8).toString('hex')}`, setupFolder: folder, dailyRefreshOptions: options });
+        }
+      }
+      let { plan, schedule } = await status();
+      const runnable = plan.sources.some(source => source.owner === 'daily-task' && source.status === 'ready');
+      if (runnable && plan.ready && ((repair && (!schedule.installed || !schedule.enabled || !schedule.verified)) ||
+          (folder && plan.enabled && !schedule.installed))) {
+        lease?.assertOwned?.();
+        assertSameBrain();
+        const attempt = randomBytes(8).toString('hex');
+        await cmdScheduleAllConfigured(manifest, 'install', { ...options,
+          dailyIntentWriteOptions: { backupTag: `setup-daily-${attempt}` },
+          dailyIntentRollbackOptions: { backupTag: `setup-daily-rollback-${attempt}` } });
+        ({ plan, schedule } = await status());
+      }
+      lease?.assertOwned?.();
+      assertSameBrain();
+      const after = loadManifest(manifest).m;
+      if (dailyManifestContentHash(after) !== plan.manifest_content_hash) return attention;
+      if (!schedule.installed) return !runnable ? { state: 'absent', nextRun: null }
+        : !plan.enabled ? { state: 'paused', nextRun: null } : attention;
+      if (!schedule.enabled) return { state: 'paused', nextRun: null };
+      if (!runnable || dailyTaskReadiness(plan, schedule) || !schedule.verified || !schedule.definition_matches_plan ||
+          schedule.registered_node_usable !== true || schedule.registered_runner_usable !== true) return attention;
+      // The Windows status also offers an estimated clock slot. Finish needs
+      // the actual native next run for this exact installed definition.
+      const runtime = platform === 'win32' ? adapter.runtime?.(plan.identity) : null;
+      const next = platform === 'win32' ? runtime?.known === true && runtime.next_run_at : schedule.next_run_at;
+      const time = Date.parse(next);
+      if (!Number.isFinite(time) || time <= Date.now()) return attention;
+      const observed = adapter.read(plan.identity);
+      if (!observed?.exists || observed.owned !== true || observed.enabled !== true ||
+          observed.definition?.native_definition_hash !== schedule.state?.definition?.native_definition_hash ||
+          observed.definition?.definition_hash !== schedule.state?.definition?.definition_hash) return attention;
+      return { state: 'on', nextRun: new Date(time).toISOString() };
+    });
+  } catch { return attention; }
+}
+
 function productionNumberedProofs(current, options = {}) {
   const origin = `https://${current.hostname}`;
   const request = (url, init, timing) => {
@@ -33236,6 +33300,7 @@ function productionNumberedProofs(current, options = {}) {
   const descriptorFor = manifest => mcpRegistrationDescriptor(current.m, manifest, { baseUrl: `https://${current.hostname}` });
   return {
     health,
+    daily: (manifest, folder, repair) => reconcileNumberedSetupDaily(manifest, current, folder, repair, options.dailyOptions),
     google: options.google ?? (manifest => numberedGoogleReceipt(manifest, current.manifestIdentity)),
     smoke: options.smoke ?? runPublicInstallSmoke,
     ingest: options.ingest ?? ((manifest, folder, limit) => cmdIngest(manifest, {
@@ -33285,10 +33350,14 @@ async function activateNumberedGoogle(manifest, scopes, identity, options = {}) 
   const {activateSetupGoogleSources} = await import('./operations/installer-google-sources.mjs');
   return activateSetupGoogleSources(manifest, scopes, identity.manifestIdentity, {
     assertSameBrain: () => numberedManifest(manifest, identity),
-    writeManifest: writeManifestAtomically,
+    writeManifest: (path, value, writeOptions) =>
+      writeManifestAtomically(path, value, { ...writeOptions, dailyRefreshOptions: options.dailyOptions }),
     withLock: task => (options.withBrainLifecycleLock ?? withBrainLifecycleLock)(
       {manifestPath:manifest,operation:'setup-google-sources'}, task),
-    installDaily: options.installDaily ?? (path => cmdScheduleAllConfigured(path,'install', {...options.dailyOptions,quiet:true,lifecycleLockHeld:true})),
+    installDaily: options.installDaily ?? (path => cmdScheduleAllConfigured(path, 'install', {
+      initializeSetupRuntime: !options.dailyOptions?.schedulerAdapter && !options.dailyOptions?.schedulerOptions?.adapter,
+      ...options.dailyOptions, quiet: true, lifecycleLockHeld: true,
+    })),
     startLoad: options.startLoad,
   });
 }
