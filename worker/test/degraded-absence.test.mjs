@@ -842,7 +842,19 @@ const unified = async (env, q = "the") => {
       });
     } finally { console.log = realLog; }
     const out = printed.join("\n");
-    assertOwnerEvidence(out, renderedBody.confidence);
+    const confidence = renderedBody.confidence;
+    const diagnostic = "x";
+    const missingSearch = "A completed search over the requested sources and periods; matching records may still be missing.";
+    const evidenceFields = ["basis", "reasons", "missing"];
+    const ownerEvidence = { ...confidence };
+    for (const field of evidenceFields) {
+      ownerEvidence[field] = (confidence[field] || []).map(detail => detail === diagnostic ? missingSearch : detail);
+    }
+    check("CLI: the synthetic search diagnostic is retained internally",
+      evidenceFields.some(field => confidence[field]?.includes(diagnostic)));
+    check("CLI: the exact missing-search sentence replaces the private diagnostic",
+      out.includes(`Missing or counted twice: ${missingSearch}`) && !/\bx\b/.test(out), out);
+    assertOwnerEvidence(out, ownerEvidence);
     check("CLI: an unavailable search does not print the refusal sentence",
       !/The documents do not answer the question/.test(out), out);
     check("CLI: it prints the notice instead", /search is incomplete/i.test(out) && /Missing or counted twice:/.test(out) && !/Confidence:/.test(out), out);

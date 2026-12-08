@@ -222,7 +222,10 @@ test("the full connector journey, register through revocation", async () => {
   // "this corpus holds nothing".
   const searchedBody = JSON.parse(searched.result.content[0].text);
   assert.deepEqual(searchedBody.results, []);
-  assert.match(searchedBody.note || "", /could not be completed/i);
+  const incompleteSearch = "The available reading contains no readable matching statement. 0 record(s) were returned; the search is incomplete and matching records may be missing.";
+  const internalSearchInstructions = /This is a system state|Do NOT say|Say that the search/i;
+  assert.equal(searchedBody.note.split("\n", 1)[0], incompleteSearch);
+  assert.doesNotMatch(searchedBody.note, internalSearchInstructions);
 
   db.tables.documents.set("drive:doc-1", {
     title: "Fixture doc", uri: null, source: "client-drive", source_id: "doc-1", source_kind: "drive",
@@ -362,8 +365,10 @@ test("the full connector journey, register through revocation", async () => {
   const asked = await (await worker.fetch(jsonPost("/mcp", {
     jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "ask", arguments: { question: "hello?" } },
   }, bearer), testEnv)).json();
-  assert.ok(asked.result.isError || /do not answer|nothing|could not be completed/i.test(asked.result.content[0].text),
-    JSON.stringify(asked.result).slice(0, 200));
+  assert.notEqual(asked.result.isError, true);
+  const askedText = asked.result.content[0].text;
+  assert.equal(askedText.split("\n", 1)[0], incompleteSearch);
+  assert.doesNotMatch(askedText, internalSearchInstructions);
 
   // The owner's sign-out-everywhere kills connector tokens too.
   db.tables.state.session_generation = 2;
