@@ -138,6 +138,38 @@ export function validAnthropicKeyShape(value) {
   return true;
 }
 
+// Setup's pasted entry is deliberately stricter than the legacy clipboard path.
+// Do not normalize either side: the exact validated bytes must reach putSecret.
+export function validAnthropicMemoryKey(value) {
+  return validAnthropicKeyShape(value) && value.length >= 20;
+}
+
+// Memory-entry failures cross a host/process boundary. Never carry provider
+// exceptions, causes or arbitrary codes into a receipt or a help note.
+export function safeAnthropicMemoryFailure(error) {
+  const memoryInputInvalid = error?.memoryInputInvalid === true;
+  const code = memoryInputInvalid ? 'ANTHROPIC_KEY_NOT_ACCEPTED' : error?.supportCode || error?.code;
+  const allowed = new Set([
+    'ANTHROPIC_KEY_NOT_ACCEPTED', 'ANTHROPIC_ACCOUNT_NEEDS_CREDIT',
+    'ANTHROPIC_CHECK_FAILED', 'ANTHROPIC_KEY_REPLACEMENT_UNSUPPORTED',
+    'ANTHROPIC_ROLLBACK_INCOMPLETE', 'CLOUDFLARE_SECRET_READBACK_FAILED',
+    'DAILY_RECONCILE_FAILED', 'UPDATE_FIRST', 'HALF_RUN',
+  ]);
+  const safeCode = allowed.has(code) ? code : 'ANTHROPIC_CHECK_FAILED';
+  const message = memoryInputInvalid ? 'Paste the complete API key starting with sk-ant- and choose one key entry method. Nothing was stored.'
+    : safeCode === 'ANTHROPIC_KEY_NOT_ACCEPTED' ? KEY_REJECTED
+    : safeCode === 'ANTHROPIC_ACCOUNT_NEEDS_CREDIT' ? BILLING
+      : safeCode === 'ANTHROPIC_KEY_REPLACEMENT_UNSUPPORTED' ? ANTHROPIC_KEY_REPLACEMENT_UNSUPPORTED
+        : safeCode === 'CLOUDFLARE_SECRET_READBACK_FAILED' ? SECRET_READBACK_FAILED
+          : 'Setup could not finish checking the key. Try again or use Get help.';
+  return Object.assign(new Error(message), {
+    code: safeCode, supportCode: safeCode,
+    ...(memoryInputInvalid ? {memoryInputInvalid:true} : {}),
+    rolledBack: error?.rolledBack === true,
+    rollbackTarget: ['previous', 'built-in'].includes(error?.rollbackTarget) ? error.rollbackTarget : null,
+  });
+}
+
 export function clipboardAnthropicKey(value) {
   if (typeof value !== "string") return value;
   if (value.endsWith("\r\n")) return value.slice(0, -2);
@@ -1359,7 +1391,9 @@ async function waitForAnthropicSecretReadback(deps, checkBound) {
   throw error;
 }
 
-function chooseMode(parsed, { platform, stdinIsTTY }) {
+function chooseMode(parsed, { platform, stdinIsTTY, memoryEntry }) {
+  // Reuse prompt transaction/recovery semantics; no key source or value is journalled.
+  if (memoryEntry === true) return 'prompt';
   if (parsed.modeFlag === "from-clipboard") return "clipboard";
   if (parsed.modeFlag === "key-set-in-dashboard") return "dashboard";
   if (parsed.modeFlag === "keep-key") return "keep";
@@ -1400,7 +1434,10 @@ export async function runAnthropicAnswerSetup({ manifestPath, flags = {} }, deps
   const parsed = parseAnthropicConnectFlags(flags);
   if (parsed.recovery) throw new Error("answer-setup recovery must use recoverAnthropicAnswerSetup");
   const platform = deps.platform ?? process.platform;
-  const mode = chooseMode(parsed, { platform, stdinIsTTY: deps.stdinIsTTY ?? process.stdin.isTTY });
+  if (deps.memoryEntry === true && (parsed.modeFlag || parsed.recovery)) {
+    throw new Error('Choose one key entry method. Nothing was stored.');
+  }
+  const mode = chooseMode(parsed, { platform, stdinIsTTY: deps.stdinIsTTY ?? process.stdin.isTTY, memoryEntry: deps.memoryEntry });
   const path = answerSetupJournalPath(manifestPath);
   const now = deps.now ?? (() => new Date());
   const started = asTime(now());
@@ -1446,6 +1483,7 @@ export async function runAnthropicAnswerSetup({ manifestPath, flags = {} }, deps
   let completed = false;
   let rollbackComplete = false;
   let recoveryRuntime = null;
+  let key = null;
 
   return lock({ manifestPath, operation: "answer-setup" }, async () => {
     try {
@@ -1475,7 +1513,6 @@ export async function runAnthropicAnswerSetup({ manifestPath, flags = {} }, deps
         throw error;
       }
       checkBound();
-      let key = null;
       let keyPreflightOk = false;
       if (!["dashboard", "keep"].includes(mode)) {
         key = mode === "clipboard"
@@ -1617,6 +1654,8 @@ export async function runAnthropicAnswerSetup({ manifestPath, flags = {} }, deps
             error.answerSetupClass = "error";
             error.supportCode = "ANTHROPIC_CHECK_FAILED";
             throw error;
+          } finally {
+            key = null;
           }
           keyWritten = true;
           names = await waitForAnthropicSecretReadback(deps, checkBound);
@@ -1781,6 +1820,7 @@ export async function runAnthropicAnswerSetup({ manifestPath, flags = {} }, deps
       if (rollbackComplete) throw error;
       throw error;
     } finally {
+      key = null;
       await clearClipboardNow();
     }
   });

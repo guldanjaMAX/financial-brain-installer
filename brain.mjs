@@ -217,6 +217,8 @@ import {
   recoverAnthropicAnswerSetup,
   resolvedAnswerModels,
   runAnthropicAnswerSetup,
+  safeAnthropicMemoryFailure,
+  validAnthropicMemoryKey,
 } from "./operations/answer-setup.mjs";
 import {
   CONSOLE_REVOKE_LINE,
@@ -22976,6 +22978,34 @@ async function assertLiveAnswerSetupWorker(manifestPath, manifest, options = {})
 
 /** Configure the reviewed owner-account answer pair without exposing the key. */
 export async function cmdConnectAnthropic(manifestPath, flags = {}, options = {}) {
+  if (!Object.hasOwn(options, 'anthropicKeyText')) return connectAnthropicCommand(manifestPath, flags, options);
+  let memoryKey = options.anthropicKeyText;
+  // Setup transfers a one-use holder. Strings cannot be erased, so release
+  // both references before other product work can retain the input.
+  try { delete options.anthropicKeyText; } catch { /* A frozen caller owns its copy. */ }
+  const safeOptions = Object.fromEntries(Object.entries(options).filter(([name]) => name !== 'anthropicKeyText'));
+  try {
+    if (!validAnthropicMemoryKey(memoryKey) || safeOptions.interruptedRecovery === true ||
+        ['from-clipboard', 'key-set-in-dashboard', 'keep-key', 'recover', 'confirm-recovery'].some(name => flags[name] !== undefined)) {
+      const error = safeAnthropicMemoryFailure({ memoryInputInvalid: true });
+      if (flags.json === true) throw new JsonFatal({
+        schema_version: 1, operation: 'answer_setup.connect', status: 'error',
+        error_code: 'anthropic_key_not_accepted', rolled_back: false, rollback_target: null,
+      });
+      throw error;
+    }
+    return await connectAnthropicCommand(manifestPath, flags, safeOptions, async () => {
+      const value = memoryKey;
+      memoryKey = null;
+      return value;
+    });
+  } catch (error) {
+    if (error instanceof JsonFatal) throw error;
+    throw safeAnthropicMemoryFailure(error);
+  } finally { memoryKey = null; }
+}
+
+async function connectAnthropicCommand(manifestPath, flags, options, readMemoryKey) {
   assertNotInRepair("cmdConnectAnthropic");
   const recoveryRequested = options.interruptedRecovery === true ||
     flags.recover !== undefined || flags["confirm-recovery"] !== undefined;
@@ -23049,6 +23079,7 @@ export async function cmdConnectAnthropic(manifestPath, flags = {}, options = {}
   try {
     const result = await runAnthropicAnswerSetup({ manifestPath, flags }, {
       platform,
+      memoryEntry: Boolean(readMemoryKey),
       stdinIsTTY: options.stdinIsTTY ?? process.stdin.isTTY,
       loadManifest: (path) => (options.loadManifest ?? loadManifest)(path).m,
       ...(options.saveManifestAtomically
@@ -23060,7 +23091,7 @@ export async function cmdConnectAnthropic(manifestPath, flags = {}, options = {}
       verifyDeploy: options.verifyDeploy ?? verifyVersion,
       readClipboard: options.readClipboard ?? (() => readCustomApiClipboard({ platform })),
       clearClipboard: options.clearClipboard ?? (() => clearCustomApiClipboard({ platform })),
-      readSecret: options.readSecret ?? (() => readHiddenSecret("  Anthropic API key (hidden): ", {
+      readSecret: readMemoryKey ?? options.readSecret ?? (() => readHiddenSecret("  Anthropic API key (hidden): ", {
         noun: "Anthropic API key",
         insecure: INSECURE_PROMPT.replace("<manifest>", manifestPath),
       })),
@@ -23112,8 +23143,17 @@ export async function cmdConnectAnthropic(manifestPath, flags = {}, options = {}
       ? refreshPartBClaudeGuide(manifestPath, options, options.claudeWorkspaceOptions || {})
       : partBClaudeGuideRefreshReceipt(null);
     const guideAccepted = ["written", "verified"].includes(guideRefresh.outcome);
+    const safeResult = readMemoryKey && result?.worker_check ? {
+      ...result, worker_check: Object.fromEntries(['answer', 'check'].map(name => {
+        const check = result.worker_check[name];
+        return [name, {
+          model: [RECOMMENDED_ANSWER_SETUP.answer_model, RECOMMENDED_ANSWER_SETUP.gate_model].includes(check?.model) ? check.model : null,
+          status: ['ok', 'daily_limit', 'busy', 'spend_check_paused', 'check_problem'].includes(check?.status) ? check.status : 'unverified',
+        }];
+      })),
+    } : result;
     const completed = {
-      ...result,
+      ...safeResult,
       guide_refresh: guideRefresh,
       route_readiness: {
         ready: false,
@@ -23144,6 +23184,7 @@ export async function cmdConnectAnthropic(manifestPath, flags = {}, options = {}
       error = new Error(UPDATE_FIRST(manifestPath), { cause: error });
       error.code = "UPDATE_FIRST";
     }
+    if (readMemoryKey) error = safeAnthropicMemoryFailure(error);
     if (flags.json === true) {
       if (error?.code === "ANTHROPIC_KEY_REPLACEMENT_UNSUPPORTED") {
         throw new JsonFatal({
@@ -23164,6 +23205,7 @@ export async function cmdConnectAnthropic(manifestPath, flags = {}, options = {}
         rollback_target: error?.rollbackTarget || null,
       });
     }
+    if (readMemoryKey) throw error;
     for (const line of output) say(line);
     if (error instanceof Fatal) throw error;
     if (error?.supportCode) dieWithSupportCode(error.message, error.supportCode);
