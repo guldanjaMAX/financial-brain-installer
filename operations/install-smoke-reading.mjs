@@ -50,7 +50,7 @@ export function renderLegacyInstallSmokeAnswer(body, citations) {
       ![1, 2, 3].includes(contract.rung) || contract.read_count !== 1 ||
       contract.retrieved_count !== 1 || citations.length !== 1 || typeof body.answer !== 'string') return null;
   const [citation] = citations;
-  if (citation?.source !== PUBLIC_INSTALL_SMOKE_SOURCE || citation.source_kind !== PUBLIC_INSTALL_SMOKE_SOURCE ||
+  if (citation?.source !== PUBLIC_INSTALL_SMOKE_SOURCE || !['upload', PUBLIC_INSTALL_SMOKE_SOURCE].includes(citation.source_kind) ||
       citation.ref !== PUBLIC_INSTALL_SMOKE_ID || citation.title !== PUBLIC_INSTALL_SMOKE_TITLE) return null;
   const facts = smokeFooterFacts(citations, 1, contract.rung, body.gaps);
   if (!facts) return null;

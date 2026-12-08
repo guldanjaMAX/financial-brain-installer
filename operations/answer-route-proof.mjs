@@ -105,7 +105,8 @@ function provesInstallSmokeAnswer(body, timing, { installer = false } = {}) {
       body.confidence.band !== ownerConfidence(body.confidence).band ||
       body.confidence.percent > installSmokeConfidenceCeiling(contract, [...byNumber.values()]))) return false;
   const reserved = [...byNumber.values()].filter(citation => citation.source === PUBLIC_INSTALL_SMOKE_SOURCE &&
-    (citation.source_kind === PUBLIC_INSTALL_SMOKE_SOURCE || installer && citation.source_kind === "upload") && citation.ref === PUBLIC_INSTALL_SMOKE_ID);
+    (citation.source_kind === PUBLIC_INSTALL_SMOKE_SOURCE || (legacy || installer) && citation.source_kind === "upload") &&
+    citation.ref === PUBLIC_INSTALL_SMOKE_ID);
   if (reserved.length !== 1) return false;
   const [smoke] = reserved;
   const marker = `[${smoke.n}]`;
