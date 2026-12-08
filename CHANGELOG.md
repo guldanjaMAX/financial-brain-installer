@@ -4,6 +4,11 @@ Read by `brain whatsnew`, so a client sees this in their terminal rather than
 having to be told. Newest first. Each entry is written for the person who OWNS
 the brain, not for whoever built it: what changed for them, and what to check.
 
+## 0.4.46 (2026-12-08)
+
+- Owner notes can confirm a saved note after a brief database read lock. Setup keeps exact checks on the saved note before reporting success.
+- This candidate has its own package identity so it can be distinguished from the earlier installer package. Installation remains subject to the current approved guide and exact package review.
+
 ## 0.4.45 (2026-12-07)
 
 - Gmail adds new messages while it catches up on older mail. Run your usual Gmail load to pick up both.

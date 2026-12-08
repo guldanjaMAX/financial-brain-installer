@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { CURRENT_VERSION } from './helpers/package-version.mjs';
 import { test, after } from 'node:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -56,7 +57,7 @@ function database() {
     db.exec(fs.readFileSync(path.join(root, 'migrations/d1', file), 'utf8'));
   }
   db.prepare(`INSERT INTO install_state(id,client_slug,product_version,schema_version,installed_at)
-    VALUES(1,'fixture','0.4.45',101,'2026-12-01T12:00:00.000Z')`).run();
+    VALUES(1,'fixture',?,101,'2026-12-01T12:00:00.000Z')`).run(CURRENT_VERSION);
   const prepare = sql => ({ bind: (...values) => {
     const statement = db.prepare(sql.replace(/\?(\d+)/g, (_match, n) => `:p${n}`));
     const parameters = Object.fromEntries(values.map((value, index) => [`p${index + 1}`, value]));

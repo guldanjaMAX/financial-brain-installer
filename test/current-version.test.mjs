@@ -301,7 +301,8 @@ const currentNotesOnly = await whatsnewStatusOutput(async () => ({
   status: "up_to_date", latest_version: version,
 }), { full: true });
 assert.match(currentNotesOnly, new RegExp(`## ${escapedVersion} \\(\\d{4}-\\d{2}-\\d{2}\\)`, "u"));
-assert.match(currentNotesOnly, /Gmail adds new messages while it catches up on older mail/iu);
+assert.match(currentNotesOnly, /Owner notes can confirm a saved note after a brief database read lock/iu);
+assert.doesNotMatch(currentNotesOnly, /Gmail adds new messages while it catches up on older mail/iu);
 assert.doesNotMatch(currentNotesOnly, /Gmail resumes saved imports when attachment contents still need review/iu);
 assert.doesNotMatch(currentNotesOnly, /Dropbox can read a selected team-space folder/iu);
 assert.doesNotMatch(currentNotesOnly, /Gmail and Drive keep importing available items/iu);
@@ -312,6 +313,7 @@ assert.doesNotMatch(currentNotesOnly, /## 0\.4\.6/u,
 const allNotes = await whatsnewStatusOutput(async () => ({
   status: "up_to_date", latest_version: version,
 }), { full: true, all: true });
+assert.match(allNotes, /Gmail adds new messages while it catches up on older mail/iu);
 assert.match(allNotes, /Dropbox can read a selected team-space folder/iu);
 assert.match(allNotes, /Drive can load again after the first account binding/iu);
 assert.match(allNotes, /Gmail and Drive keep importing available items/iu);
