@@ -198,6 +198,7 @@ internal sealed class TestSetup
     {
         string token,key,account;
         if (!ForwardedCredentials(out token,out key,out account)) return;
+        values["BRAIN_SETUP_FINISH_DIAGNOSTICS"]="1";
         values["CLOUDFLARE_API_TOKEN"]=token;
         values["CLOUDFLARE_ACCOUNT_ID"]=account;
         values["ANTHROPIC_API_KEY"]=key;
