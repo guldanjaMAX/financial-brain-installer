@@ -151,28 +151,34 @@ async function readFirstFiles({ manifest, identity, input, session, ingest, asse
     costRevision: input.costRevision });
   const valid = value => value?.scopeDigest === scopeDigest && filesValid(value);
   const prior = readReceipt(manifest, identity, 'FILES', valid);
-  if (prior) return { state: 'loading', proof: prior.proof };
-  const context = { sourceId: 'folder', scopeDigest: input.scopeDigest, previewRevision: input.revision,
-    count: null, from: null, through: null, costRevision: input.costRevision };
-  const reply = await session.askSetup('source.review', context, { revision: input.revision,
-    digest: installerDigest({ run: session.run, ...identity, ...context, folderBinding: scopeDigest }) });
-  if (reply.action === 'decline') return { state: 'skipped' };
-  if (reply.action !== 'approve' || reply.value !== true) throw new Error('INSTALLER_FOLDER_CHANGED');
-  assertSameBrain();
+  if (prior) return { state: 'loading', proof: prior.proof, approved: true };
+  if (input.repairDaily === true) return { state: 'skipped' };
+  if (!readReceipt(manifest, identity, 'FOLDER', value => value?.scopeDigest === scopeDigest)) {
+    const context = { sourceId: 'folder', scopeDigest: input.scopeDigest, previewRevision: input.revision,
+      count: null, from: null, through: null, costRevision: input.costRevision };
+    const reply = await session.askSetup('source.review', context, { revision: input.revision,
+      digest: installerDigest({ run: session.run, ...identity, ...context, folderBinding: scopeDigest }) });
+    if (reply.action === 'decline') return { state: 'skipped' };
+    if (reply.action !== 'approve' || reply.value !== true) throw new Error('INSTALLER_FOLDER_CHANGED');
+    assertSameBrain();
+    // Source approval survives an interrupted first load. Its receipt grants
+    // no authority to replace a later folder choice or a stale native task.
+    saveReceipt(manifest, identity, 'FOLDER', { scopeDigest });
+  }
   let result;
   try { result = await setupTimingStep('first-files-load', null,
     () => ingest(manifest, input.selectedFolder, loadLimit),
     value => value.created + value.updated + value.unchanged); }
-  catch { return { state: 'unconfirmed' }; }
+  catch { return { state: 'unconfirmed', approved: true }; }
   assertSameBrain();
   const fields = ['created', 'updated', 'unchanged', 'skipped', 'docs_refused', 'installerFilesRemaining'];
-  if (!fields.every(field => count(result?.[field]))) return { state: 'unconfirmed' };
+  if (!fields.every(field => count(result?.[field]))) return { state: 'unconfirmed', approved: true };
   const proof = { scopeDigest, accepted: result.created + result.updated + result.unchanged,
     skipped: result.skipped, refused: result.docs_refused, remaining: result.installerFilesRemaining,
     complete: result.installerFilesRemaining === 0 };
-  if (!valid(proof)) return { state: 'unconfirmed' };
+  if (!valid(proof)) return { state: 'unconfirmed', approved: true };
   saveReceipt(manifest, identity, 'FILES', proof);
-  return { state: 'loading', proof, loaded: true };
+  return { state: 'loading', proof, loaded: true, approved: true };
 }
 
 export async function runProductionInstallerJourney(options) {
