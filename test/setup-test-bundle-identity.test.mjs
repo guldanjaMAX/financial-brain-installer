@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import './runtime-bundle-version-c6.test.mjs';
 import test from 'node:test';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
