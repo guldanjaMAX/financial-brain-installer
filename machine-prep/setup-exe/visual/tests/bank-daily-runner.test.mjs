@@ -57,6 +57,47 @@ test('bank save rebinds exact daily definition and status matches this manifest'
     assert.notEqual(f.before.source_plan_hash,(await f.plan(JSON.parse(readFileSync(f.manifest)))).source_plan_hash);
   }finally{f.clean();}
 });
+test('bank runner awaits the registered manifest save and rollback before using their readback',async()=>{
+  for(const deployRefused of [false,true]){
+    const f=await fixture({platform:'win32'}),events=[],writes=[];
+    try{
+      f.product.writeManifestAtomically=(path,manifest,options)=>{
+        const phase=options.backupLabel==='setup-bank'?'save':'rollback';
+        events.push(`${phase} started`);
+        const write=new Promise(resolve=>setImmediate(resolve)).then(async()=>{
+          const result=await productRuntime.writeManifestAtomically(path,manifest,{...options,now,
+            dailyRefreshOptions:{...f.options.planOptions,home:join(path,'..'),schedulerOptions:f.options.schedulerOptions}});
+          events.push(`${phase} verified`);
+          return result;
+        });
+        writes.push(write);
+        // Observe the rejection even if a regressed runner drops this Promise.
+        write.catch(()=>{});
+        return write;
+      };
+      f.product.cmdDeploy=async()=>{
+        events.push('deploy');
+        if(deployRefused)throw Error('fixture deploy refusal');
+      };
+      const connect=f.product.cmdConnectBank;
+      f.product.cmdConnectBank=async()=>{events.push('custody');return connect();};
+
+      const receipt=await f.save();
+      assert.deepEqual(events,['save started','save verified','deploy',
+        ...(deployRefused?['rollback started','rollback verified']:['custody'])]);
+      assert.equal(receipt.outcome,deployRefused?'deploy-failed':'saved');
+      assert.deepEqual(receipt.daily,{state:'on',nextRun:'2026-12-04T09:00:00.000Z'});
+      assert.equal(f.calls.filter(call=>call==='install').length,deployRefused?2:1);
+      assert.equal((await f.status()).verified,true);
+      const surviving=JSON.parse(readFileSync(f.manifest,'utf8'));
+      if(deployRefused)assert.deepEqual(surviving,f.original);
+      else assert.equal(surviving.corpora.bank_feed.enabled,true);
+    }finally{
+      await Promise.allSettled(writes);
+      f.clean();
+    }
+  }
+});
 const enabledFeed={enabled:true,provider:'plaid',environment:'sandbox',registered_redirect_uris:['https://brain.example.invalid/app/connect/bank']};
 for(const kind of ['redirect','rotation'])test(`already enabled bank ${kind} preserves source scope`,async()=>{
  const f=await fixture({feed:{...enabledFeed,registered_redirect_uris:kind==='redirect'?[]:enabledFeed.registered_redirect_uris}});

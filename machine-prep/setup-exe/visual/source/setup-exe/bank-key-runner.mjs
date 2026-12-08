@@ -30,13 +30,15 @@ export async function saveBankKeys(product, manifest, expectedHost, input, progr
   try {
     const daily=await createBankDaily(product,manifest,options);
     return await daily.withLock(async()=>{
-      const bank=await saveBankKeysLocked(product,manifest,expectedHost,input,progress,daily);
-      return {...bank,daily:await daily.finish()};
+      let manifestRebound = false;
+      const bank=await saveBankKeysLocked(product,manifest,expectedHost,input,progress,daily,
+        write => { manifestRebound = write?.daily?.verified === true; });
+      return {...bank,daily:await daily.finish({manifestRebound})};
     });
   } catch {return {...result('unavailable'),daily:dailyAttention()};}
   finally {if(input)input.clientId=input.secret=null;}
 }
-async function saveBankKeysLocked(product, manifest, expectedHost, input, progress, daily) {
+async function saveBankKeysLocked(product, manifest, expectedHost, input, progress, daily, recordWrite) {
   let originalBytes, stagedBytes, changed = false, phase = 'prepare';
   try {
     if (!validPair(input)) return result('invalid');
@@ -64,8 +66,11 @@ async function saveBankKeysLocked(product, manifest, expectedHost, input, progre
     return await product.withManifestCloudflareControl(manifest, async () => {
       if (changed) {
         phase = 'manifest'; progress('configuring');daily.assertOwned();
-        product.writeManifestAtomically(manifest,next,{backupLabel:'setup-bank',expectedOriginalBytes:originalBytes});
+        recordWrite(await product.writeManifestAtomically(manifest,next,{
+          backupLabel:'setup-bank',expectedOriginalBytes:originalBytes,setupBank:'save',
+        }));
         stagedBytes = readFileSync(manifest);
+        if (JSON.stringify(JSON.parse(stagedBytes.toString('utf8'))) !== JSON.stringify(next)) return result('unavailable');
       }
       // Always redeploy, even on retry: a previous upload may have stopped at
       // any point. Deploy alone creates/verifies the independent wrapping key.
@@ -74,7 +79,10 @@ async function saveBankKeysLocked(product, manifest, expectedHost, input, progre
       catch {
         if (changed) {
           try {
-            daily.assertOwned();product.writeManifestAtomically(manifest,original,{backupLabel:'setup-bank-rollback',expectedOriginalBytes:stagedBytes});
+            daily.assertOwned();
+            recordWrite(await product.writeManifestAtomically(manifest,original,{
+              backupLabel:'setup-bank-rollback',expectedOriginalBytes:stagedBytes,setupBank:'rollback',
+            }));
           } catch { return result('deploy-uncertain'); }
         }
         return result('deploy-failed');

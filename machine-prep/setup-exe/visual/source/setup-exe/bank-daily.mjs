@@ -91,7 +91,7 @@ export async function createBankDaily(product, manifest, options) {
       try {const previous=await plan(value);before={plan:previous,status:structuredClone(status(previous))};}
       catch {before=null;}
     },
-    async finish() {
+    async finish({manifestRebound=false}={}) {
       try {
         lease.assertOwned();
         const bytes=readFileSync(manifest),surviving=JSON.parse(bytes.toString('utf8'));
@@ -99,6 +99,9 @@ export async function createBankDaily(product, manifest, options) {
         // a changed=false retry can authorize repairing a stale baseline.
         if (!original || (!equal(surviving,original) && !equal(surviving,expected))) return dailyAttention();
         const after=await plan(surviving);assertBytes(bytes);
+        // The manifest transaction already rebound and verified the task.
+        // Read its current state without replaying the previous definition.
+        if (manifestRebound) {const result=receipt(after);assertBytes(bytes);return result;}
         if (!before) return dailyAttention();
         const baseline=before.status;
         if (baseline.installed === false || baseline.enabled === false) {
