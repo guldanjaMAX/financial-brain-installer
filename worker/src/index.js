@@ -1195,8 +1195,13 @@ function financialMapStateFor(env, question, {
 // Marking them lets the post-condition skip re-reading large document bodies;
 // every unmarked response is read and checked.
 const finalizedThinkResponses = new WeakSet();
-function finalizedThink(response) {
+// Keep the structured reading beside its response. Correction annotations must
+// not clone or reparse a potentially large, already-finalized document body.
+const thinkResponseBodies = new WeakMap();
+function finalizedThink(body, status = 200) {
+  const response = jsonResponse(body, status);
   finalizedThinkResponses.add(response);
+  thinkResponseBodies.set(response, body);
   return response;
 }
 
@@ -1224,19 +1229,23 @@ function unreadThinkNotice(code, clientError) {
 
 async function finalizeThinkResponse(response, question) {
   if (response && finalizedThinkResponses.has(response)) return response;
-  let body = null;
+  let body = response && thinkResponseBodies.get(response);
   let raw = null;
-  if (response) {
+  if (!body && response) {
     try { raw = await response.text(); body = JSON.parse(raw); } catch { body = null; }
   }
-  if (thinkResponseComplete(body)) return new Response(raw, { status: response.status, headers: response.headers });
+  if (thinkResponseComplete(body)) {
+    const complete = raw === null ? response : new Response(raw, { status: response.status, headers: response.headers });
+    thinkResponseBodies.set(complete, body);
+    return complete;
+  }
   const status = response?.status ?? 500;
   const clientError = status >= 400 && status < 500;
   // A reader answer that lacks the contract keeps its figures: it receives
   // the compatibility contract and the missing-assessment score, never an
   // unread notice in place of what it read.
   if (body && body.mode === "think" && typeof body.answer === "string" && body.answer.trim() && !body.answer_contract) {
-    return jsonResponse(finalizeOwnerLedgerAnswer(body), clientError ? status : 200);
+    return finalizedThink(finalizeOwnerLedgerAnswer(body), clientError ? status : 200);
   }
   const code = typeof body?.code === "string" ? body.code : null;
   const notice = unreadThinkNotice(code, clientError);
@@ -1247,7 +1256,7 @@ async function finalizeThinkResponse(response, question) {
       error: clientError ? "The request was refused before any record was read." : "The authenticated reading did not complete." }],
   });
   const kept = body && typeof body === "object" && !Array.isArray(body) ? body : {};
-  return jsonResponse({
+  return finalizedThink({
     // An operational failure is an incomplete reading, not an error reply;
     // its stable code stays for diagnostics. Validation keeps its error.
     ...kept, ...(code ? { code } : {}), ...(clientError ? {} : { error: undefined }), mode: "think", ...finalized, usedDocs: undefined,
@@ -1285,7 +1294,7 @@ async function handleThink(env, request, ...rest) {
   // An owner statement is private corpus evidence; a scoped guest reading
   // cannot acquire another document merely because it mentions this one.
   if (rest[0] || (rest[2] && rest[2] !== 'owner') || (rest[1] && !scopeIsUnrestricted(rest[1]))) return finalized;
-  const body = await finalized.clone().json();
+  const body = thinkResponseBodies.get(finalized);
   const targetIds = body.answer_contract?.kind === 'ledger' ? null : correctionTargets(body);
   if (targetIds && !targetIds.length) return finalized;
   const annotated = await withOwnerCorrections(env,body,targetIds ? {targetIds} : {});
@@ -1329,8 +1338,8 @@ async function handleThinkRoute(
   if (isMonthlyReportQuestion(q)) {
     const authorized = !access && scopePrincipalKind === 'owner' && scopeIsUnrestricted(grantScope) &&
       Boolean(cfoCapability) && backendOf(env) === D1 && await cfoReauthorize();
-    return finalizedThink(jsonResponse(await answerMonthlyReport(env, q, { authorized, filters: filtersFrom(url),
-      origin: new URL(request.url).origin, now: Date.now(), cite: citationForDocument })));
+    return finalizedThink(await answerMonthlyReport(env, q, { authorized, filters: filtersFrom(url),
+      origin: new URL(request.url).origin, now: Date.now(), cite: citationForDocument }));
   }
   let safeDocumentResults = [];
   let safeSetAsideCount = 0;
@@ -1369,9 +1378,11 @@ async function handleThinkRoute(
   if (response !== documentResponse && response.ok) {
     const body = await response.json();
     if (body.mode === 'think' && !body.answer_contract) {
-      return finalizedThink(jsonResponse(finalizeOwnerLedgerAnswer(body)));
+      return finalizedThink(finalizeOwnerLedgerAnswer(body));
     }
-    return new Response(JSON.stringify(body), {status:response.status,headers:response.headers});
+    const parsed = new Response(JSON.stringify(body), {status:response.status,headers:response.headers});
+    thinkResponseBodies.set(parsed, body);
+    return parsed;
   }
   return response;
   } catch {
@@ -1383,9 +1394,9 @@ async function handleThinkRoute(
     const finalized = finalizeDocumentAnswer({question:q,docs,gaps,searchComplete:false,
       retrievedCount:safeDocumentResults.length + safeSetAsideCount,screenedCount:safeSetAsideCount,
       checks:[{supported:false,complete:false,error:'The authenticated reading did not complete.'}]});
-    return finalizedThink(jsonResponse({mode:'think',...finalized,usedDocs:undefined,gaps,
+    return finalizedThink({mode:'think',...finalized,usedDocs:undefined,gaps,
       results:safeDocumentResults,citations:finalized.usedDocs.map(citationForDocument),
-      evidence_gate:{supported:false,complete:false,evidence:[],reason:'The authenticated reading did not complete.'}}));
+      evidence_gate:{supported:false,complete:false,evidence:[],reason:'The authenticated reading did not complete.'}});
   }
 }
 
@@ -1420,7 +1431,7 @@ async function handleDocumentThink(env, url, q, entityScope, access, grantScope,
   const setAside = (candidatePolicy.withheld?.count || 0) + candidatePolicy.incomplete;
   const windowed = applyQuestionRetrievalWindow(candidatePolicy.rows, timeWindow);
   const identity = documentIdentityDecision(windowed.rows, q);
-  if (identity?.state === 'ambiguous') return finalizedThink(jsonResponse(identityClarificationAnswer(identity)));
+  if (identity?.state === 'ambiguous') return finalizedThink(identityClarificationAnswer(identity));
   const results = identity?.rows || windowed.rows;
   onSafeReading(results, setAside);
   const meaningSearchStatus = meaningSearch
@@ -1484,7 +1495,7 @@ async function handleDocumentThink(env, url, q, entityScope, access, grantScope,
       docs:[], retrievedCount:documentCandidates.length, screenedCount:setAside,
       searchComplete:!disclosure.unavailable && !disclosure.incomplete && !screeningIncomplete,
       checks:taxQuestion.applicable && !taxQuestion.resolved ? [{supported:false,complete:false,reason:'tax scope is assumed; entity, year or form is missing'}] : [] });
-    return finalizedThink(jsonResponse({mode:'think', entity_scope:entityScope, ...finalized, usedDocs:undefined,
+    return finalizedThink({mode:'think', entity_scope:entityScope, ...finalized, usedDocs:undefined,
       status:undefined, gaps, results:[], citations:[], withheld_documents:candidatePolicy.withheld,
       degraded:degraded || undefined, degraded_reason:degradedReason || undefined,
       retrieval_scope:retrievalScope, access:accessSummary, evidence_authority:evidenceAuthority || undefined,
@@ -1492,7 +1503,7 @@ async function handleDocumentThink(env, url, q, entityScope, access, grantScope,
       source_statuses:await sourceStatuses,
       ...(timeWindow ? {time_window:timeWindow.public} : {}),
       evidence_gate:{supported:false,complete:false,evidence:[],reason:'bounded source reading'},
-      map_guidance:financialMapGuidance(await mapState) || undefined }));
+      map_guidance:financialMapGuidance(await mapState) || undefined });
   }
 
   const gaps = measureQueryStage(timing, "gaps", () => computeGaps(results));
@@ -2335,7 +2346,7 @@ async function handleDocumentThink(env, url, q, entityScope, access, grantScope,
   if (documentAnswerNotes.length && finalized.answer_contract.written === true) {
     finalized.answer = finalized.answer.replace('\n\nCoverage:', `\n\n${documentAnswerNotes.join('\n\n')}\n\nCoverage:`);
   }
-  return finalizedThink(jsonResponse({ mode:'think', entity_scope:entityScope, ...finalized, usedDocs:undefined,
+  return finalizedThink({ mode:'think', entity_scope:entityScope, ...finalized, usedDocs:undefined,
     ...(identity ? {identity_resolution:{...identity,rows:undefined}} : {}),
     status:undefined, withheld_documents:candidatePolicy.withheld,
     ...(timeWindow ? {time_window:timeWindow.public} : {}),
@@ -2348,7 +2359,7 @@ async function handleDocumentThink(env, url, q, entityScope, access, grantScope,
     evidence_authority:strongestEvidenceAuthority(finalized.usedDocs) || undefined,
     citations:finalized.usedDocs.map(citationForDocument),
     map_guidance:financialMapGuidance(await mapState, {answerSupported:evidenceGate?.supported===true}) || undefined,
-    results:results.slice(0, Math.max(limit,docs.length)) }));
+    results:results.slice(0, Math.max(limit,docs.length)) });
 
 }
 
