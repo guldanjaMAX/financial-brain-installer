@@ -773,8 +773,8 @@ for (const field of ["storedFamilies", "activeFamilies", "policyCandidates", "va
 }
 assert.doesNotMatch(remote, /reconcilePreparedFamilies\(/,
   "remote obsolete-family cleanup must not bypass the separate decision");
-assert.match(remote, /removalReview\.remember\(which === "gmail"\s+\? outcome\.completed\.filter\(gmailNeedsFamilyReconciliation\) : outcome\.completed\)/,
-  "accepted families must retain their review checkpoint");
+assert.match(remote, /removalReview\.remember\(which === "gmail"\s+\? outcome\.completed\.filter\(plan => !plan\.keptSourceIds && gmailNeedsFamilyReconciliation\(plan\)\) : outcome\.completed\)/,
+  "accepted non-kept families must retain their review checkpoint; kept copies use verified part readback");
 const boundarySource = readFileSync(new URL("../operations/ingest-removal-plan.mjs", import.meta.url), "utf8");
 const approvalIndex = boundarySource.indexOf("assertDriveRemovalPlanSafe(plan.sourcePlan");
 const applyIndex = boundarySource.indexOf('action: "apply"');
