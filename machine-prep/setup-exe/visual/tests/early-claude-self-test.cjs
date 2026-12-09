@@ -62,7 +62,7 @@ test('join, recheck and serial fallback precede sign-in; text and embedded engin
   const tail = engine.slice(engine.indexOf('if ($FunctionsOnly) { return }'));
   assert.ok(/if \(\$PrepareClaudeOnly\) \{\s+exit 1\s+\}/.test(tail.slice(0, tail.indexOf('Write-StopNote'))),
     'background failure cannot open help UI or read console input');
-  assert.equal(fs.readFileSync(path.resolve(root, '../setup.ps1'), 'utf8'), engine);
+  require('./engine-identity-contract.cjs').assertEngineIdentity(fs.readFileSync(path.resolve(root, '../setup.ps1')), engine, root);
 });
 
 test('early worker uses existing engine and waits for every child before publishing completion', () => {

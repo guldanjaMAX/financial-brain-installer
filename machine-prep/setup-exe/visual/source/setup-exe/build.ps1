@@ -1,6 +1,6 @@
 ﻿# Windows PowerShell 5.1 build host. Does not fetch dependencies, sign or publish.
 [CmdletBinding()]
-param([string]$Destination='', [string]$WebViewSdk='', [string]$DependencyPins='', [switch]$TextOnly, [switch]$Preview, [switch]$TestBuild, [string]$TestOverlay='')
+param([string]$Destination='', [string]$WebViewSdk='', [string]$DependencyPins='', [switch]$TextOnly, [switch]$Preview, [switch]$TestBuild, [string]$TestOverlay='', [string]$OwnerKitZip='')
 Set-StrictMode -Version 2.0
 $ErrorActionPreference='Stop'
 if ($TestBuild -and ($TextOnly -or $Preview)) { throw 'BUILD_TEST_REQUIRES_VISUAL' }
@@ -10,7 +10,8 @@ if ($Preview -and $TextOnly) { throw 'BUILD_PREVIEW_REQUIRES_VISUAL' }
 if (-not $Destination) { $Destination=Join-Path $PSScriptRoot 'dist' }
 # The direct OWNER and TEST builds share the candidate pin gate with CI.
 $candidatePolicy=Join-Path $PSScriptRoot '../../ci/candidate-pins.cjs'
-& node $candidatePolicy --check-engine
+$gateArgs=@('--check-engine');if($OwnerKitZip){$gateArgs+=@('--kit-zip',$OwnerKitZip)}
+& node $candidatePolicy @gateArgs
 if ($LASTEXITCODE -ne 0) { throw 'BUILD_CANDIDATE_PINS_INVALID' }
 . (Join-Path $PSScriptRoot 'engine-source.ps1')
 $liveEngine=Assert-VisualEngineSource $PSScriptRoot

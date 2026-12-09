@@ -11,10 +11,10 @@ const read = rel => fs.readFileSync(path.join(root, rel), 'utf8');
 const engine = read('source/setup-exe/engine/setup.ps1');
 const invoke = engine.slice(engine.indexOf('function Invoke-Setup {'), engine.indexOf('function Get-HelpNoteFolders'));
 
-test('live and embedded engines are the same pinned bytes', () => {
+test('live and embedded engines have separate verified identity pins', () => {
   const live = fs.readFileSync(path.join(root, '..', 'setup.ps1'));
   const embedded = fs.readFileSync(path.join(root, 'source/setup-exe/engine/setup.ps1'));
-  assert.deepEqual(live, embedded);
+  require('./engine-identity-contract.cjs').assertEngineIdentity(live, embedded, root);
   const pins = JSON.parse(read('source/setup-exe/engine-hooks.json')).files;
   assert.equal(crypto.createHash('sha256').update(embedded).digest('hex'), pins['setup.ps1'].sha256);
 });

@@ -1,6 +1,6 @@
 'use strict';
-// 18m intentionally changes help/resume/launch behavior. Freeze every product pin,
-// archive identity and verification function from the reviewed 18l source instead.
+// Freeze all five package identity/check sections from the independently read C9 kit.
+// The original reviewed-source digest remains provenance; all mutation checks remain.
 const assert=require('node:assert/strict'),crypto=require('node:crypto');
 const contract=require('./fixtures/kit-package-contract.json');
 function packageSections(bytes) {

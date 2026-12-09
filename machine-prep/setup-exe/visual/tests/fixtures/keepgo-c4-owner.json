@@ -4,12 +4,12 @@
     "source/setup-exe/SetupTest.cs": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "source/setup-exe/SetupTestJourney.cs": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "source/setup-exe/VisualHost.cs": "e9cf66ae75dcb4db458726a15376cfe9f5a663d4ade7cc0d111623f870ccf913",
-    "source/setup-exe/build.ps1": "38bc7030b4539a97e4073719a4ea64890be65eae10af1ee29bb10f60254bf05e",
+    "source/setup-exe/build.ps1": "01ef223a4ff8c22c7e1f29100b03c077ca0e5134ec6142e05722be5ea926a5dc",
     "source/setup-exe/VisualLauncher.cs": "d89c4f90ec449c2cb1144860959770500b030bd4de4dd90a15bf26829237cb95",
     "source/setup-exe/verify-test-separation.ps1": "b5305117968ca5422ee572030a0f8d1ccdb2f4ffb93fcd97c3bf28982bc587fa",
     "ui/app.js": "478fe956652fae0ad4eac8c869421d03004d9db8a4c01ad7b21008ad5a27714d",
     "ui/setup-forms.js": "44a328a69e81de812e149b92dd209875394c72ccf99e5e60672d4e31526617bc",
     "contracts/setup-catalog-v2.json": "147c473e441067263a84bd91736fc90fb4cd0b732790e86e6924fe9cb62186e3"
   },
-  "base_contract": "C5 plus integrated public-note presentation, approved Finish live status and the C9 candidate build pin gate; other owner inputs unchanged"
+  "base_contract": "C5 plus integrated public-note presentation, approved Finish live status and the C9 candidate build pin gate; other owner inputs unchanged; OWNER kit path is required by the shared readback gate"
 }

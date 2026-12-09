@@ -51,7 +51,7 @@ test('real CLI reaches the frozen source ZIP pin after C9 validation and rejects
 });
 test('OWNER start derives runtime pins, file counts, source, payload and the executable version check from C9',
  {skip:!archivePath||!identityPath?'set OWNER_KIT_ARCHIVE and OWNER_KIT_IDENTITY':false},async()=>{
- const {renderOwnerStart,reverseOwnerStart}=await load();const original=fixture('start.ps1'),value=await derived();
+ const {renderOwnerStart,reverseOwnerStart}=await load();const original=readFileSync(join(source,'owner-kit-source/start.ps1')),value=await derived();
  const rendered=renderOwnerStart(original,value),text=rendered.bytes.toString();
  for(const token of [value.packageName,value.identityName,value.receipt.source_sha,value.receipt.runtime_payload_sha256,
   '$members.Count -ne 1520','$details.Count -ne 1520',".Trim() -cne '0.4.46'",'pinned to version 0.4.46.'])assert.ok(text.includes(token),token);
@@ -63,7 +63,7 @@ test('OWNER start derives runtime pins, file counts, source, payload and the exe
 });
 test('OWNER version rendering rejects missing and duplicate decision anchors after a valid control',
  {skip:!archivePath||!identityPath?'set OWNER_KIT_ARCHIVE and OWNER_KIT_IDENTITY':false},async()=>{
- const {renderOwnerStart}=await load(),value=await derived(),bytes=fixture('start.ps1');
+ const {renderOwnerStart}=await load(),value=await derived(),bytes=readFileSync(join(source,'owner-kit-source/start.ps1'));
  assert.ok(renderOwnerStart(bytes,value).bytes.length>0);
  const line=bytes.toString().split('\r\n').find(s=>s.includes(".Trim() -cne '0.4.36'"));assert.ok(line);
  for(const changed of [bytes.toString().replace(line,''),bytes.toString()+'\r\n'+line]){

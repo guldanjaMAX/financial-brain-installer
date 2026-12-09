@@ -7,8 +7,8 @@ if (-not $Output) { throw 'RUNTIME_PIN_OUTPUT_REQUIRED' }
 if (Test-Path -LiteralPath $Output) { throw 'RUNTIME_PIN_OUTPUT_EXISTS' }
 $null=New-Item -ItemType Directory -Path $Output
 $env:HOME=$Output; $env:USERPROFILE=$Output; $env:BRAIN_NO_WRANGLER_LOGIN='1'
-. (Join-Path (Split-Path $Root -Parent) 'setup.ps1') -FunctionsOnly
-$script:RuntimePackageFilename='brain-installer-0.4.36.tgz'
+. (Join-Path $Root 'source/setup-exe/engine/setup.ps1') -FunctionsOnly
+$script:RuntimePackageFilename='brain-installer-0.4.46.tgz'
 $file=Join-Path $Output $script:RuntimePackageFilename
 [IO.File]::WriteAllBytes($file,[byte[]](1,2,3,4))
 $script:RuntimePackageBytes=4

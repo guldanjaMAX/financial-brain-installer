@@ -63,10 +63,11 @@ test('kit failures reach a typed check, safe engine-code tail and plain guidance
 });
 test('live engine bytes and overlay pin agree; Windows gate carries the actual regression',()=>{
   const live=fs.readFileSync(path.join(root,'setup.ps1'));
-  assert.deepEqual(fs.readFileSync(path.join(visual,'engine/setup.ps1')),live);
+  const candidate=fs.readFileSync(path.join(visual,'engine/setup.ps1'));
+  require('./engine-identity-contract.cjs').assertEngineIdentity(live,candidate,path.join(root,'visual'));
   const plan=JSON.parse(read('engine-hooks.json'));
-  assert.equal(plan.files['setup.ps1'].sha256,crypto.createHash('sha256').update(live).digest('hex'));
-  for(const [folder,engine] of [[root,live],[visual,live]]) {
+  assert.equal(plan.files['setup.ps1'].sha256,crypto.createHash('sha256').update(candidate).digest('hex'));
+  for(const [folder,engine] of [[root,live],[visual,candidate]]) {
     const smoke=fs.readFileSync(path.join(folder,'setup-exe-smoke.ps1'),'utf8');
     const pin=smoke.match(/\$reviewHash -ceq '([a-f0-9]{64})'/);
     assert.ok(pin,'actual smoke source identity decision reached');

@@ -7,7 +7,7 @@ const states=JSON.parse(fs.readFileSync(path.join(root,'tests/state-fixtures.jso
 let passed=0,failed=0,decisions=0;
 function test(name,fn){try{fn();passed++;console.log('PASS '+name);}catch(e){failed++;console.log('FAIL '+name+': '+e.message.split('\n')[0]);}}
 const read=p=>fs.readFileSync(path.join(root,p),'utf8');
-const engineSource=name=>name==='setup.ps1'?path.resolve(root,'../setup.ps1'):path.join(root,'tests/fixtures/engine/'+name);
+const engineSource=name=>name==='setup.ps1'?path.join(root,'source/setup-exe/engine/setup.ps1'):path.join(root,'tests/fixtures/engine/'+name);
 const event=(id,seq=1,completed=flow.screens[id]?.previewCompleted)=>{const s=flow.screens[id];return {protocol:1,seq,id:'fixture-'+seq,step:id,phase:s.phase,minutes:s.minutes,state:s.state,message:s.message,completed,actions:s.actions};};
 test('real one-folder choice is routed to the trusted choices form',()=>{
  assert.equal(flow.solo.choices.actor,'ordinary');

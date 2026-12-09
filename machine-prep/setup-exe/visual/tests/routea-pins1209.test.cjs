@@ -49,15 +49,15 @@ test('missing and extra pin fields cannot bypass exact reviewed identity',()=>{
  const missing={...reviewed};delete missing.source_sha;
  for(const pins of [missing,{...reviewed,extra:true}])assert.throws(()=>validateCandidate(flow(),pins),{code:'CANDIDATE_PIN_FIELDS'});
 });
-test('the builder plan executes the shared CLI and reports the unassembled engine honestly',()=>{
+test('the builder plan executes the shared CLI and reports the repinned engine and requires local artifact readback',()=>{
  const cli=spawnSync(process.execPath,[path.join(root,'ci/candidate-pins.cjs'),'--plan'],{encoding:'utf8'});
  assert.equal(cli.status,0);const plan=JSON.parse(cli.stdout);
  assert.equal(plan.mode,'read_only_plan');assert.equal(plan.pinsAccepted,true);
  assert.equal(plan.pins.setup_version,'0.4.46.1');assert.equal(plan.artifactBytesVerified,false);
- assert.equal(plan.buildReady,false);assert.equal(plan.engineRuntimeMatches,false);
- assert.ok(plan.blockers.includes('CANDIDATE_ENGINE_RUNTIME_MISMATCH'));
+ assert.equal(plan.buildReady,false);assert.equal(plan.engineRuntimeMatches,true);
+ assert.deepEqual(plan.blockers,['CANDIDATE_BUNDLE_AND_IDENTITY_READBACK_REQUIRED']);
  const build=spawnSync(process.execPath,[path.join(root,'ci/candidate-pins.cjs'),'--check-engine'],{encoding:'utf8'});
- assert.equal(build.status,1);assert.equal(JSON.parse(build.stderr).code,'CANDIDATE_ENGINE_RUNTIME_MISMATCH');
+ assert.equal(build.status,1);assert.equal(JSON.parse(build.stderr).code,'CANDIDATE_BUNDLE_AND_IDENTITY_READBACK_REQUIRED');
 });
 test('the real CLI refuses the old flow after reaching pin validation',()=>{
  const dir=fs.mkdtempSync(path.join(process.env.TMPDIR||require('node:os').tmpdir(),'routea-pins-'));

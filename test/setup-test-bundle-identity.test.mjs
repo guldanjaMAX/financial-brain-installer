@@ -51,7 +51,7 @@ function fixture(base,index) {
  const tgz=archive(files), {rows}=inspectNpmArchiveBytes(tgz);
  const receipt=createRuntimeIdentityReceipt({sourceSha:source,packageFilename:packageName,packageVersion:version,packageBytes:tgz.length,packageFileCount:rows.length,packageSha256:sha(tgz),identityScheme:'brain.runtime-payload.sha256.v1',runtimePayloadSha256:deriveUpdateRuntimePayloadSha256(rows.map(({path,bytes,sha256})=>({path,bytes,sha256})))});
  const identity=runtimeIdentityReceiptBytes(receipt);
- const setup=join(base,'setup');mkdirSync(join(setup,'visual/source/setup-exe'),{recursive:true});
+ const setup=join(base,'setup');mkdirSync(join(setup,'visual/source/setup-exe/engine'),{recursive:true});
  let start=readFileSync(join(root,'machine-prep/setup-exe/visual/tests/fixtures/engine/start.ps1'));
  const steps=readFileSync(join(root,'machine-prep/setup-exe/visual/tests/fixtures/engine/steps.ps1'));
  const client={'start.ps1':start,'steps.ps1':steps,[packageName]:tgz,[identityName]:identity};
@@ -63,12 +63,12 @@ function fixture(base,index) {
  client['start.ps1']=start;
  client.SHA256SUMS=Buffer.from(Object.entries(client).map(([n,b])=>sha(b)+'  '+n).sort().join('\n')+'\n');
  const ownerZip=zip(client);
- const engine=Buffer.from(readFileSync(join(root,'machine-prep/setup-exe/setup.ps1'),'utf8')
+ const engine=Buffer.from(readFileSync(join(root,'machine-prep/setup-exe/visual/source/setup-exe/engine/setup.ps1'),'utf8')
    .replace(/(\$script:RuntimePackageFilename = ')[^']+'/,`$1${packageName}'`)
    .replace(/(\$script:BundleSha256 = ')[^']+'/,`$1${sha(ownerZip)}'`)
    .replace(/(\$script:BundleBytes = )\d+/,`$1${ownerZip.length}`)
    .replace(/\$script:BundleFiles = @\([^\r\n]+\)/,"$script:BundleFiles = @("+Object.keys(client).sort().map(n=>"'"+n+"'").join(',')+")"));
- writeFileSync(join(setup,'setup.ps1'),engine);
+ writeFileSync(join(setup,'visual/source/setup-exe/engine/setup.ps1'),engine);
  writeFileSync(join(setup,'visual/source/setup-exe/engine-hooks.json'),JSON.stringify({schema:1,files:Object.fromEntries(Object.entries(JSON.parse(readFileSync(join(root,'machine-prep/setup-exe/visual/source/setup-exe/engine-hooks.json'))).files).map(([name,spec])=>[name,{...spec,sha256:sha({'setup.ps1':engine,'start.ps1':start,'steps.ps1':steps}[name])}]))}));
  writeFileSync(join(base,'owner.zip'),ownerZip);writeFileSync(join(base,packageName),tgz);writeFileSync(join(base,identityName),identity);
  return {setup,receipt,tgz,identity,packageName,identityName,start};
@@ -101,16 +101,16 @@ for(const index of [1,2])test(`archive-derived TEST identity fixture ${index}`,a
  const sums=members.SHA256SUMS.toString().trim().split('\n');
  assert.deepEqual(sums.map(s=>s.split('  ')[1]),sums.map(s=>s.split('  ')[1]).sort());
  const plan=JSON.parse(readFileSync(join(f.setup,'visual/source/setup-exe/engine-hooks.json')));let hookCount=0;
- for(const [name,spec] of Object.entries(plan.files))for(const h of spec.hooks){const text=(name==='setup.ps1'?readFileSync(join(f.setup,'setup.ps1')):members[name]).toString().replaceAll('\r\n','\n');assert.equal(text.split(h.anchor).length-1,h.count,h.id);hookCount++;}
+ for(const [name,spec] of Object.entries(plan.files))for(const h of spec.hooks){const text=(name==='setup.ps1'?readFileSync(join(f.setup,'visual/source/setup-exe/engine/setup.ps1')):members[name]).toString().replaceAll('\r\n','\n');assert.equal(text.split(h.anchor).length-1,h.count,h.id);hookCount++;}
  assert.ok(hookCount>50,'real complete nonempty hook plan exercised');
  for(const property of ['sourceTag','runtimeHash','archiveBytes'])assert.equal(start.match(new RegExp('\\$'+property+'=if \\(\\$legacy\\) \\{ ([^}]+) \\}'))?.[1],f.start.toString().match(new RegExp('\\$'+property+'=if \\(\\$legacy\\) \\{ ([^}]+) \\}'))?.[1]);
  for(const row of sums){const [hash,name]=row.split('  ');assert.equal(sha(members[name]),hash);}
  const overlay=JSON.parse(readFileSync(join(base,'first/engine-hooks.test-overlay.json')));
  assert.equal(overlay.generatedSha256['start.ps1'],sha(members['start.ps1']));
- let effectiveEngine=readFileSync(join(f.setup,'setup.ps1'),'utf8').replaceAll('\r\n','\n');
+ let effectiveEngine=readFileSync(join(f.setup,'visual/source/setup-exe/engine/setup.ps1'),'utf8').replaceAll('\r\n','\n');
  for(const h of overlay.files['setup.ps1'])effectiveEngine=effectiveEngine.replace(h.anchor,h.code);
  assert.equal(effectiveEngine.match(/^\$script:RuntimeBuildTag = '([^']+)'$/m)?.[1],f.receipt.source_sha,'TEST engine build tag comes from the actual archive receipt');
- for(const hook of overlay.files['setup.ps1'])assert.equal(readFileSync(join(f.setup,'setup.ps1'),'utf8').replaceAll('\r\n','\n').split(hook.anchor).length-1,hook.count);
+ for(const hook of overlay.files['setup.ps1'])assert.equal(readFileSync(join(f.setup,'visual/source/setup-exe/engine/setup.ps1'),'utf8').replaceAll('\r\n','\n').split(hook.anchor).length-1,hook.count);
  assert.equal(overlay.files['setup.ps1'].filter(h=>h.id==='test-bundle-source').length,1,'local-copy TEST hook mandatory');
  assert.match(overlay.files['setup.ps1'].find(h=>h.id==='test-bundle-source').code,/TEST_BUNDLE_MISSING/);
  const bad=Buffer.from(f.identity);bad[bad.indexOf(f.receipt.source_sha)] = 120;

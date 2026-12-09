@@ -1349,6 +1349,30 @@
     {
       "source": "machine-prep/setup-exe/visual/tests/fixtures/routea-legacy-pins1209.json",
       "destination": "machine-prep/setup-exe/visual/tests/fixtures/routea-legacy-pins1209.json"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/owner-kit-pins.json",
+      "destination": "machine-prep/setup-exe/visual/owner-kit-pins.json"
+    },
+    {
+      "source": "machine-prep/setup-exe/make-owner-kit.mjs",
+      "destination": "machine-prep/setup-exe/make-owner-kit.mjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/owner-kit-source/setup.ps1",
+      "destination": "machine-prep/setup-exe/owner-kit-source/setup.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/owner-kit-source/start.ps1",
+      "destination": "machine-prep/setup-exe/owner-kit-source/start.ps1"
+    },
+    {
+      "source": "machine-prep/setup-exe/owner-kit-source/engine-hooks.json",
+      "destination": "machine-prep/setup-exe/owner-kit-source/engine-hooks.json"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/engine-identity-contract.cjs",
+      "destination": "machine-prep/setup-exe/visual/tests/engine-identity-contract.cjs"
     }
   ]
 }

@@ -28,8 +28,8 @@ $script:Payload = @(
     'steps.ps1',
     'What each file does.txt',
     'START-HERE.txt',
-    'brain-installer-0.4.36.tgz',
-    'brain-installer-0.4.36-runtime-identity.json',
+    'brain-installer-0.4.46.tgz',
+    'brain-installer-0.4.46-runtime-identity.json',
     'company-google.mjs',
     'pre-session-check.mjs',
     'google-desktop-client.json'
@@ -37,8 +37,8 @@ $script:Payload = @(
 $script:Pins = @{
     'google-desktop-client.json' = 'b3556cddb69d737a3d29416e233eb9f0d92ceb42ae20723caf61cfd5631a6ea9'
     'START-HERE.txt' = '6db6068cf46176c3febd3ac270231ccc29ba67b7b43fea2efe59fbaec5fad486'
-    'brain-installer-0.4.36.tgz' = '47415a02f696bc33f6abf934f539471abdfbe600ccf0ff3b1c74a464b475ca69'
-    'brain-installer-0.4.36-runtime-identity.json' = 'b6686bd71ae8b96e674c4e723639da3f883a537fa85fd94d148d636b12980913'
+    'brain-installer-0.4.46.tgz' = '4ae94e50e2a7fdd485844cbeea464c0e97a47471bb96e5a9b5757c4511011b3b'
+    'brain-installer-0.4.46-runtime-identity.json' = '1b7af6ea170cc983a082e9e5ce0767c9da31a25216e55bc7c58b07a873b4a014'
     'company-google.mjs' = 'e445bf75d83e0b57914cc137b02f6f2b09c4823077b90fbca37ab6c9fdb92e28'
     'pre-session-check.mjs' = '26cbd5f531243ae22c5f2b68b66a65b3b8c1f56ace532b993efd2ebeeee96a74'
 }
@@ -378,22 +378,22 @@ function Test-ClientFiles([string]$Folder, [switch]$AllowRunFiles) {
         }
         $seen += $name
     }
-    $identity = Get-Content -LiteralPath (Join-Path $Folder 'brain-installer-0.4.36-runtime-identity.json') -Raw | ConvertFrom-Json
-    $archiveBytes=if ($legacy) { 8577048 } else { 8603023 }
-    $sourceTag=if ($legacy) { 'onewin-e-v0.4.36' } else { '1a2ae71fee974f8bba397efcf089e37eaf30dde9' }
-    $runtimeHash=if ($legacy) { '1f5e4cb4200684727b0d9e334996f2e7ae52e35d7378b8e6596cf28b725a220f' } else { '017fc594fb66d70633231e4f71ef76fe968dc024dbf2992e4e575e32af4639da' }
+    $identity = Get-Content -LiteralPath (Join-Path $Folder 'brain-installer-0.4.46-runtime-identity.json') -Raw | ConvertFrom-Json
+    $archiveBytes=if ($legacy) { 8577048 } else { 9948402 }
+    $sourceTag=if ($legacy) { 'onewin-e-v0.4.36' } else { '5421b6f077d43f66df433eee0bb308aa12d26377' }
+    $runtimeHash=if ($legacy) { '1f5e4cb4200684727b0d9e334996f2e7ae52e35d7378b8e6596cf28b725a220f' } else { '39e4a434b3f1efb12739a1e7c55ea12d3122e594a83b0b1eebdf42befc052041' }
     if ($identity.schema_version -ne 1 -or $identity.artifact_kind -cne 'financial_brain_package_runtime_identity' -or
-        $identity.package_version -cne '0.4.36' -or $identity.package_filename -cne 'brain-installer-0.4.36.tgz' -or
-        $identity.package_bytes -ne $archiveBytes -or $identity.package_file_count -ne 1014 -or
-        $identity.package_sha256 -cne $pins['brain-installer-0.4.36.tgz'] -or
+        $identity.package_version -cne '0.4.46' -or $identity.package_filename -cne 'brain-installer-0.4.46.tgz' -or
+        $identity.package_bytes -ne $archiveBytes -or $identity.package_file_count -ne 1520 -or
+        $identity.package_sha256 -cne $pins['brain-installer-0.4.46.tgz'] -or
         $identity.source_sha -cne $sourceTag -or
         $identity.identity_scheme -cne 'brain.runtime-payload.sha256.v1' -or
         $identity.runtime_payload_sha256 -cne $runtimeHash) { throw 'IDENTITY_MISMATCH' }
-    if ((Get-Item -LiteralPath (Join-Path $Folder 'brain-installer-0.4.36.tgz')).Length -ne $archiveBytes) { throw 'PACKAGE_BYTES' }
+    if ((Get-Item -LiteralPath (Join-Path $Folder 'brain-installer-0.4.46.tgz')).Length -ne $archiveBytes) { throw 'PACKAGE_BYTES' }
 }
 function Test-PackageArchive([string]$Tar, [string]$Archive) {
     $members = @(& $Tar -tf $Archive 2>$null)
-    if ($LASTEXITCODE -ne 0 -or $members.Count -ne 1014) { throw 'ARCHIVE_COUNT' }
+    if ($LASTEXITCODE -ne 0 -or $members.Count -ne 1520) { throw 'ARCHIVE_COUNT' }
     $seen = New-Object 'System.Collections.Generic.HashSet[string]' -ArgumentList ([StringComparer]::OrdinalIgnoreCase)
     foreach ($member in $members) {
         if ($member -cnotmatch '^package/.+' -or $member -match '\\|:|[\x00-\x1f]|[. ](/|$)' -or
@@ -402,7 +402,7 @@ function Test-PackageArchive([string]$Tar, [string]$Archive) {
             -not $seen.Add($member)) { throw 'ARCHIVE_PATH' }
     }
     $details = @(& $Tar -tvf $Archive 2>$null)
-    if ($LASTEXITCODE -ne 0 -or $details.Count -ne 1014) { throw 'ARCHIVE_DETAILS' }
+    if ($LASTEXITCODE -ne 0 -or $details.Count -ne 1520) { throw 'ARCHIVE_DETAILS' }
     if (@($details | Where-Object { $_ -notmatch '^-' }).Count -ne 0) { throw 'ARCHIVE_FILE_TYPE' }
 }
 
@@ -464,7 +464,7 @@ function Get-RunResume([string]$Folder,[string]$Source) {
                 'An existing authorization variable is present but unverified; ask your installer to review it privately.'
                 'An earlier sign-in does not prove access. You still need to sign in to the approved account in your browser.'
                 'You still need to sign in through the browser and check that it is the approved account.'
-                'The current-release lookup was unavailable; this kit stays pinned to version 0.4.36.'
+                'The current-release lookup was unavailable; this kit stays pinned to version 0.4.46.'
             )
             foreach ($line in @($lines | Select-Object -Skip 1)) {
                 if ($knownAdvice -cnotcontains $line) { throw 'RUN_FOLDER_EXISTS' }
@@ -773,7 +773,7 @@ function Write-PreflightAdvisories([object[]]$Preflight) {
             'CLOUDFLARE_API_TOKEN is present' { $advice = 'An existing authorization variable is present but unverified; ask your installer to review it privately.'; break }
             'default.enc|no legacy wrangler session' { $advice = 'An earlier sign-in does not prove access. You still need to sign in to the approved account in your browser.'; break }
             'Cloudflare authorization is not proven' { $advice = 'You still need to sign in through the browser and check that it is the approved account.'; break }
-            'could not read the current release' { $advice = 'The current-release lookup was unavailable; this kit stays pinned to version 0.4.36.'; break }
+            'could not read the current release' { $advice = 'The current-release lookup was unavailable; this kit stays pinned to version 0.4.46.'; break }
         }
         if (-not $advice) { throw 'PREFLIGHT_ADVISORY_REVIEW' }
         $script:AdvisoryNotes+=@($advice)
@@ -989,7 +989,7 @@ try {
         Test-ClientFiles $source -AllowRunFiles
         if (-not (Test-Path -LiteralPath (Join-Path $source 'START-READY.txt') -PathType Leaf)) { throw 'PREPARATION_INCOMPLETE' }
         if ($env:BRAIN_SETUP_SESSION) {
-            Test-ExpandedPackage $tar (Join-Path $source 'brain-installer-0.4.36.tgz') $source
+            Test-ExpandedPackage $tar (Join-Path $source 'brain-installer-0.4.46.tgz') $source
             Invoke-CheckedNumberedSteps $source 2 $Model
             if ($global:LASTEXITCODE -ne 0) { throw 'NUMBERED_FLOW_STOPPED' }
             exit 0
@@ -1016,7 +1016,7 @@ try {
         Resume-Preparation $script:Run $source { param($State) $script:ResumeState=$State }
         $resume=$script:ResumeState
         if ($resume.Prepared) {
-            Test-ExpandedPackage $tar (Join-Path $script:Run 'brain-installer-0.4.36.tgz') $script:Run
+            Test-ExpandedPackage $tar (Join-Path $script:Run 'brain-installer-0.4.46.tgz') $script:Run
             Invoke-CheckedNumberedSteps $source ([Math]::Min($resume.First,4)) $Model
             if ($global:LASTEXITCODE -ne 0) { throw 'NUMBERED_FLOW_STOPPED' }
             exit 0
@@ -1034,7 +1034,7 @@ try {
     }
     Set-Location -LiteralPath $script:Run
     Set-Step 'archive' 'Step 3 of 6: unpacking the verified kit (about 20 seconds).' 'Keep this folder. Ask your installer to have the downloaded files checked before retrying.'
-    $archive = Join-Path $script:Run 'brain-installer-0.4.36.tgz'
+    $archive = Join-Path $script:Run 'brain-installer-0.4.46.tgz'
     Test-PackageArchive $tar $archive
     if (Test-Path -LiteralPath (Join-Path $script:Run 'package')) {
         if (-not $resume) { throw 'PACKAGE_EXISTS' }
@@ -1049,7 +1049,7 @@ try {
     Get-ChildItem -LiteralPath (Join-Path $script:Run 'package') -Recurse -File | ForEach-Object { Unblock-File -LiteralPath $_.FullName }
     $brain = Join-Path $script:Run 'package\brain.mjs'
     $version = @(& $node $brain --version 2>$null)
-    if ($LASTEXITCODE -ne 0 -or ($version -join "`n").Trim() -cne '0.4.36') { throw 'VERSION_MISMATCH' }
+    if ($LASTEXITCODE -ne 0 -or ($version -join "`n").Trim() -cne '0.4.46') { throw 'VERSION_MISMATCH' }
     if (-not $resume -or $resume.PrepareAt -notin @('preflight','tools','shortcut')) {
     Set-Step 'early-screen' 'Step 4 of 6: checking setup readiness (about 10 seconds).' 'Ask your installer to check the computer-readiness result before setup.'
     $screen = @(& $node (Join-Path $script:Run 'pre-session-check.mjs') 2>&1)

@@ -43,7 +43,7 @@ try {
         # Retain executable integrity checks; no preparation or saved-stage validator runs.
         Test-ClientFiles $script:Run -AllowRunFiles
         Assert-SetupRuntimeArchive $script:Run
-        Test-ExpandedPackage (Join-Path $env:SystemRoot 'System32\tar.exe') (Join-Path $script:Run 'brain-installer-0.4.36.tgz') $script:Run
+        Test-ExpandedPackage (Join-Path $env:SystemRoot 'System32\tar.exe') (Join-Path $script:Run 'brain-installer-0.4.46.tgz') $script:Run
         Set-Location -LiteralPath $script:Run
         $script:Manifest=Join-Path $script:Run 'brain.manifest.json'
         $script:Brain=Join-Path $script:Run 'package\brain.mjs'

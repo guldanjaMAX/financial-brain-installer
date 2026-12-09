@@ -10,7 +10,7 @@ test('Setup pin, build tag and embedded engine identify one combined runtime',()
  assert.equal(pin.kit_filename,'brain-installer-0.4.36.tgz');
  assert.ok(engine.includes("$script:RuntimePackageSha256 = '"+pin.sha256+"'"));
  assert.ok(engine.includes('$script:RuntimePackageBytes = '+pin.bytes));
- assert.equal(read('source/setup-exe/engine/setup.ps1'),engine);
+ require('./engine-identity-contract.cjs').assertEngineIdentity(engine,read('source/setup-exe/engine/setup.ps1'),visual);
  const guard=engine.slice(engine.indexOf('function Assert-SetupRuntimeArchive'),engine.indexOf('function Get-ClientBundle'));
  assert.ok(guard.startsWith('function Assert-SetupRuntimeArchive'),'actual runtime verification decision reached');
  for(const code of ['RUNTIME_PACKAGE_MISSING','RUNTIME_PACKAGE_SIZE','RUNTIME_PACKAGE_HASH'])assert.ok(guard.includes(code));
@@ -32,7 +32,8 @@ test('TEST overlay binds generated script bytes and all five exact engine hooks'
  assert.ok(read('tests/engine-visual-self-test.ps1').includes('tests/runtime-pin-native-self-test.ps1'));
 });
 test('exact supplied runtime candidate matches the enforced package pin',{skip:!process.env.RUNTIME_ARCHIVE&&'set RUNTIME_ARCHIVE'},()=>{
+ const candidate=JSON.parse(read('candidate-pins.json'));
  const bytes=fs.readFileSync(process.env.RUNTIME_ARCHIVE);
- assert.equal(bytes.length,pin.bytes);
- assert.equal(crypto.createHash('sha256').update(bytes).digest('hex'),pin.sha256);
+ assert.equal(bytes.length,candidate.package_bytes);
+ assert.equal(crypto.createHash('sha256').update(bytes).digest('hex'),candidate.package_sha256);
 });

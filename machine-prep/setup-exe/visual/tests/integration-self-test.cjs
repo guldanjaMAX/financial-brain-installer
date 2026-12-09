@@ -8,8 +8,8 @@ let passed=0,failed=0;
 function test(name,fn){try{fn();passed++;console.log('PASS '+name);}catch(error){failed++;console.log('FAIL '+name+': '+error.message.split('\n')[0].replaceAll(root,'<visual-root>'));}}
 test('live Setup, embedded resource source and observer pin agree',()=>{
  const live=fs.readFileSync(path.resolve(root,'../setup.ps1')),embedded=fs.readFileSync(path.join(source,'engine/setup.ps1'));
- assert.deepEqual(embedded,live);
- assert.equal(JSON.parse(read('engine-hooks.json')).files['setup.ps1'].sha256,hash(live));
+ require('./engine-identity-contract.cjs').assertEngineIdentity(live,embedded,root);
+ assert.equal(JSON.parse(read('engine-hooks.json')).files['setup.ps1'].sha256,hash(embedded));
  assert.match(live.toString(),/BundleIsFixture = \$false/);
  assert.match(live.toString(),/financial-brain-0\.4\.36-e2596377645ff17d\.zip/);
  assert.match(live.toString(),/BundleBytes = 8641295/);
@@ -37,7 +37,7 @@ test('product smoke checks the live engine identity rather than the visual entry
  const smoke=read('setup-exe-smoke.ps1');
  assert.match(smoke,/\$SmokeSource = Join-Path \$PSScriptRoot 'engine\\setup\.ps1'/);
  const reviewed=smoke.match(/\$reviewHash -ceq '([0-9a-f]{64})'/);assert.ok(reviewed);
- const live=fs.readFileSync(path.resolve(root,'../setup.ps1'),'utf8').replace(/\r\n/g,'\n');
+ const live=read('engine/setup.ps1').replace(/\r\n/g,'\n');
  assert.equal(reviewed[1],hash(live));
  assert.match(smoke,/\[IO.File\]::ReadAllBytes\(\$SmokeSource\)/);
  assert.match(smoke,/SMOKE_EMBEDDED_BYTES/);
@@ -45,7 +45,7 @@ test('product smoke checks the live engine identity rather than the visual entry
 test('no sibling workspace can supply the source provenance',()=>{
  const real=fs.readFileSync(path.join(root,'tests/real-path-self-test.cjs'),'utf8');
  assert.doesNotMatch(real,/\.\.\/engine/);
- assert.match(real,/path\.resolve\(root,'\.\.\/setup\.ps1'\)/);
+ assert.match(real,/path\.join\(root,'source\/setup-exe\/engine\/setup\.ps1'\)/);
  assert.match(real,/tests\/fixtures\/engine\//);
 });
 test('native CI reaches the drift probe before its engine orchestration suite',()=>{

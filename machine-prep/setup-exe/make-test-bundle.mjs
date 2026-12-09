@@ -64,7 +64,10 @@ export async function makeTestBundle(argv) {
  const shared = await import(pathToFileURL(canonical).href);
  const archive=readFileSync(resolve(args['--test-archive'])),receipt=readFileSync(resolve(args['--test-identity']));
  const derived=shared.verifyArchiveIdentity(archive,receipt),identity=derived.receipt;
- const engine=readFileSync(join(setupRoot,'setup.ps1'),'utf8').replaceAll('\r\n','\n');
+ // The visual C9 engine has independent kit pins; the working text installer
+ // deliberately retains its legacy kit. Never use that legacy engine here.
+ const enginePath=join(setupRoot,'visual/source/setup-exe/engine/setup.ps1');
+ const engine=readFileSync(enginePath,'utf8').replaceAll('\r\n','\n');
  const plan=JSON.parse(readFileSync(join(setupRoot,'visual/source/setup-exe/engine-hooks.json')));
  const ownerZipBytes=readFileSync(resolve(args['--owner-zip']));
  const ownerSha=engine.match(/^\$script:BundleSha256 = '([a-f0-9]{64})'$/m)?.[1];
@@ -77,7 +80,7 @@ export async function makeTestBundle(argv) {
  if(new Set(entries.map(e=>e.name)).size!==entries.length)fail('ZIP_DUPLICATE');
  const member=name=>entries.find(e=>e.name===name)?.data??fail('OWNER_ZIP_MEMBER');
  for(const name of ['start.ps1','steps.ps1'])if(sha(member(name))!==plan.files[name].sha256)fail('OWNER_ZIP_NOT_THIS_SETUP');
- if(sha(Buffer.from(engine))!==plan.files['setup.ps1'].sha256 && sha(readFileSync(join(setupRoot,'setup.ps1')))!==plan.files['setup.ps1'].sha256)fail('ENGINE_NOT_THIS_SETUP');
+ if(sha(Buffer.from(engine))!==plan.files['setup.ps1'].sha256 && sha(readFileSync(enginePath))!==plan.files['setup.ps1'].sha256)fail('ENGINE_NOT_THIS_SETUP');
  const archiveEntries=entries.filter(e=>/^brain-installer-[0-9.]+\.tgz$/.test(e.name));
  const identityEntries=entries.filter(e=>/^brain-installer-[0-9.]+-runtime-identity\.json$/.test(e.name));
  if(archiveEntries.length!==1||identityEntries.length!==1)fail('OWNER_ARCHIVE_COUNT');
@@ -92,7 +95,7 @@ export async function makeTestBundle(argv) {
  replaced.push({name:'SHA256SUMS',time,date,data:Buffer.from(sums)});
  let verifiedHooks=0;
  for(const [name,spec] of Object.entries(plan.files)) {
-   const original=name==='setup.ps1'?readFileSync(join(setupRoot,'setup.ps1')):member(name);
+   const original=name==='setup.ps1'?readFileSync(enginePath):member(name);
    if(sha(original)!==spec.sha256)fail('HOOK_SOURCE_HASH');
    const text=(name==='start.ps1'?rendered.bytes:original).toString().replaceAll('\r\n','\n');
    for(const h of spec.hooks){if(!Number.isSafeInteger(h.count)||h.count<1||!h.anchor||text.split(h.anchor).length-1!==h.count)fail('HOOK_ANCHOR_'+h.id);verifiedHooks++;}

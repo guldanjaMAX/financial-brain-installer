@@ -85,7 +85,7 @@ try {
     $reviewText = [IO.File]::ReadAllText($SmokeSource).Replace("`r`n", "`n")
     $reviewSha = [Security.Cryptography.SHA256]::Create()
     try { $reviewHash = ([BitConverter]::ToString($reviewSha.ComputeHash([Text.Encoding]::UTF8.GetBytes($reviewText)))).Replace('-', '').ToLowerInvariant() } finally { $reviewSha.Dispose() }
-    Assert-Smoke ($reviewHash -ceq 'd4f312a795af4d9c308dd3e7f2dfbe0cbef8edb9f81f72bd383d59b8ab6540c0') 'SMOKE_REVIEWED_SOURCE_HASH'
+    Assert-Smoke ($reviewHash -ceq '76850e9b3270fb4aed3b60d5a9ee6849a0becd9c7e45e584e831551548126c60') 'SMOKE_REVIEWED_SOURCE_HASH'
     . $SmokeSource -FunctionsOnly
     Assert-SetupPins
     $SmokeExpectedFiles = @($script:BundleFiles)
@@ -274,7 +274,7 @@ Invoke-SmokeStage 'unpack' @('file-checksums') {
     # Stage bodies are dot-sourced into Invoke-SmokeStage: never use $name here (it is the stage's $Name).
     foreach ($kitFile in $SmokeExpectedFiles) { Copy-Item -LiteralPath (Join-Path $SmokeKit $kitFile) -Destination (Join-Path $SmokeRun $kitFile) }
     Test-ClientFiles $SmokeRun
-    $archive = Join-Path $SmokeRun 'brain-installer-0.4.36.tgz'
+    $archive = Join-Path $SmokeRun 'brain-installer-0.4.46.tgz'
     Test-PackageArchive $tar $archive
     & $tar -xf $archive -C $SmokeRun 2>$null; Assert-SmokeNative 'SMOKE_EXTRACT_EXIT'
     foreach ($required in @('package\brain.mjs', 'package\skills\financial-brain-technician\SKILL.md', 'package\node_modules', 'package\tools\preflight.ps1')) {
@@ -284,8 +284,8 @@ Invoke-SmokeStage 'unpack' @('file-checksums') {
     # This is the only packaged CLI call; no manifest, credential or setup command.
     $version = @(& $SmokeNode (Join-Path $SmokeRun 'package\brain.mjs') --version 2>$null)
     Assert-SmokeNative 'SMOKE_PACKAGE_VERSION_EXIT'
-    Assert-Smoke ($version.Count -eq 1 -and $version[0] -ceq '0.4.36') 'SMOKE_PACKAGE_VERSION'
-    Write-SmokeLog 'EVIDENCE shipped archive check=996 files; extracted required paths; package version=0.4.36'
+    Assert-Smoke ($version.Count -eq 1 -and $version[0] -ceq '0.4.46') 'SMOKE_PACKAGE_VERSION'
+    Write-SmokeLog 'EVIDENCE shipped archive check=1520 files; extracted required paths; package version=0.4.46'
 }
 
 Invoke-SmokeStage 'early-screen' @('unpack') {

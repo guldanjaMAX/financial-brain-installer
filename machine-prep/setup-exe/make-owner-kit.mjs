@@ -189,7 +189,7 @@ export async function makeOwnerKit(argv){
  let prepared;
  try{
   prepared=prepareOwnerKit({ownerZip:readInput(resolve(options['--owner-zip'])),derived,
-   engine:readInput(join(here,'visual/source/setup-exe/engine/setup.ps1')),plan:JSON.parse(readFileSync(join(here,'visual/source/setup-exe/engine-hooks.json')))});
+   engine:readInput(join(here,'owner-kit-source/setup.ps1')),plan:JSON.parse(readFileSync(join(here,'owner-kit-source/engine-hooks.json')))});
  }catch(error){throw Object.assign(error,{archiveVerified:true,packageFileCount:derived.rows.length});}
  mkdirSync(output,{recursive:true,mode:0o700});
  for(const [name,bytes] of [[prepared.filename,prepared.zip],['KIT-RECEIPT.json',JSON.stringify(prepared.receipt,null,2)+'\n'],

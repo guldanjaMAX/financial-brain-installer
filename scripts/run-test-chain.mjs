@@ -65,6 +65,7 @@ const INTEGRATION_TEST_COMMANDS = [
 // weaken the projection itself.
 export const POST_LAUNCHER_TEST_COMMANDS = Object.freeze([
   "node --test test/owner-kit-builder.test.mjs",
+  "node --test test/owner-kit-integration.test.mjs",
   "node --test test/runtime-bundle-version-c6.test.mjs",
   "node --test test/setup-diagnostics-c6.test.mjs",
   "node --test test/setup-keepgoing-1208.test.mjs",
@@ -826,6 +827,7 @@ export const POST_LAUNCHER_TEST_COMMANDS = Object.freeze([
 ]);
 export const TEST_COMMANDS = Object.freeze([
   "node --test test/owner-kit-builder.test.mjs",
+  "node --test test/owner-kit-integration.test.mjs",
   "node --test test/runtime-bundle-version-c6.test.mjs",
   "node --test test/setup-diagnostics-c6.test.mjs",
   "node --test test/setup-keepgoing-1208.test.mjs",

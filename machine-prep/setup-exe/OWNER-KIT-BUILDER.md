@@ -50,18 +50,37 @@ staged outputs: its receipt explicitly requires independent ZIP readback and
 native verification. Its computed download pathname reserves no asset and
 does not prove publication.
 
-Production success is **not yet exercised**: the source ZIP is absent from the
-OWNERKIT-1209 handoff. The live kit's pinned app file, instruction sheet and
-preparation scripts are absent from all 11,212 historical blobs. The runtime
-archive does not contain these files. Synthetic codec and real C9 rendering
-tests do not substitute for a successful production build.
+Production assembly is now exercised with the frozen source ZIP and the exact
+C9 archive/identity. The deterministic result has 14 members, 10,128,291 bytes,
+and SHA-256 `33335419ea14bb580e53e1512f80f1fcfc77c22ee51db13c537aba064dedf87e`.
+A second Python ZIP/tar implementation verifies all checksums, the canonical
+runtime identity and payload digest, and all ten preserved members (eight
+wrappers, the desktop app configuration and `steps.ps1`). Two builds produce
+identical bytes. This establishes local kit assembly, not publication or native
+Windows acceptance.
 
-After the exact ZIP arrives, independently reopen the generated ZIP with a
-second implementation. Then review/apply the engine and hook outputs, update
-the visual smoke archive/version/count and source/start hash pins, and update
-the reconnect archive path. The visual engine-source equality guard must be
-adapted to the separately pinned C9 engine; never edit the working text
-installer to make it equal. The candidate policy must require actual artifact
-verification. It currently blocks assembly, correctly. No readiness flag or
-literal seven-site edit can replace these steps. Run all affected native and
-offline gates before a candidate build.
+`owner-kit-source/` freezes the original engine, hook plan and start fixture so
+that rebuilding still consumes the reviewed source after visual repinning.
+The working text installer remains byte-identical. The visual engine and hook
+plan, smoke archive/version/count/source hash, reconnect archive path and start
+fixture now bind the generated kit. The five package-section checks are rebound
+to those verified bytes, with all reached mutation controls retained.
+
+Both build entrypoints require `-OwnerKitZip <local-generated-zip>` for actual
+assembly. Their shared policy reopens the ZIP, checks its exact hash/size/member
+inventory, all member checksums, runtime identity, source and payload, engine
+assignments, source hashes and all 57 sequential hooks. A plan without the kit
+still reports `buildReady:false`. `--check-engine --kit-zip <zip>` reports only
+local assembly readiness. It authorizes no signing, publication or owner run.
+
+The native source guard separately pins the candidate engine and frozen text
+engine, returning the candidate for compilation and independent EXE resource
+readback. The TEST derivative CLI also reads the visual candidate rather than
+the legacy text engine. Its same-version mutation and identity checks remain.
+
+Windows PowerShell 5.1 parsing, native C#/engine execution, SDK verification,
+unsigned EXE compilation, independent EXE resource readback and rendered UI
+checks remain host gates. Full release verification also needs the reviewed
+seeded npm cache; the supplied runtime's bundled libraries alone cannot prove
+registry archive integrity. No published URL or readiness flag substitutes for
+those receipts.
