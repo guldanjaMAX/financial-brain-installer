@@ -86,6 +86,25 @@ internal static class EngineStopProbe
             Check(rejectedReason);
         }
     }
+    static void MetadataWait(string directory) {
+        string path=Path.Combine(directory,"metadata-wait.json");var setup=Setup(path,true);
+        setup.NoteStep("create");
+        const string code="Setup stop-code SETUP_METADATA_INDEX_WAIT";
+        Feed(setup.EngineDiagnostics,code+"\n"+code+" private\nSetup stop-code synthetic-secret-sentinel\n");
+        setup.CompleteRecovery("metadata-index-wait");
+        var receipt=Read(path);TestJourneyReceipt.Validate(receipt);
+        Check(Object.Equals(receipt["stoppedReason"],"recover:metadata-index-wait:at:create"));
+        var lines=Lines(Read(path+".engine-exit.json"));
+        Check(lines.Length==3&&Object.Equals(lines[0],code)&&Object.Equals(lines[1],"[engine output redacted]")&&
+            Object.Equals(lines[2],"[engine output redacted]"));
+        var stop=SetupStop.Parse("Engine stop create metadata-index-wait -");
+        Check(stop!=null&&stop.Check=="metadata-index-wait");
+        Check(SetupStop.RecoveryReason("engine-exited",stop)=="metadata-index-wait");
+        Check(SetupStop.RecoveryReason("control-lost",stop)=="metadata-index-wait");
+        Check(SetupStop.RecoveryReason("active-close",stop)=="active-close");
+        var page=RecoveryPage.For("metadata-index-wait",stop);
+        Check(page.Key=="metadata-index-wait"&&page.Primary=="Try again"&&page.Body.Contains("saved progress"));
+    }
     static void Bounds(string directory) {
         string path=Path.Combine(directory,"bounds.json");var setup=Setup(path,false);
         for(int n=0;n<65;n++)Feed(setup.EngineDiagnostics,"Engine stage create\n");
@@ -138,7 +157,7 @@ internal static class EngineStopProbe
     }
     public static int Main(string[] args) {
         if(args.Length==1&&args[0]=="synthetic-child") {Console.WriteLine("Engine stage passkey");Console.WriteLine("synthetic private output");return 2;}
-        try {Mapping();Recovery(args[0],false);Recovery(args[0],true);Bounds(args[0]);WriteFailure(args[0]);
+        try {Mapping();Recovery(args[0],false);Recovery(args[0],true);MetadataWait(args[0]);Bounds(args[0]);WriteFailure(args[0]);
             RealEngine(args[0]);
             Console.WriteLine("PASS "+checks+" native engine-stop checks; network=0; browser=0; credentials=0");return 0;
         } catch {Console.Error.WriteLine("ENGINE_STOP_NATIVE_FAILED");return 1;}

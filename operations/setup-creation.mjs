@@ -7,8 +7,9 @@ const delays = [500, 1500];
 export const SETUP_CREATION_STOP = 'Cloudflare could not finish creating your Brain. Your saved progress is kept; choose Try again.';
 const resources = ['d1', 'vectorize', 'vectorize-metadata', 'worker'];
 export const setupCreationActive = () => Boolean(context.getStore());
-const stopCodes = Object.freeze(['SETUP_CREATION_STOPPED', 'SETUP_CREATION_UNVERIFIED', 'SETUP_CREATION_AMBIGUOUS']);
+const stopCodes = Object.freeze(['SETUP_CREATION_STOPPED', 'SETUP_CREATION_UNVERIFIED', 'SETUP_CREATION_AMBIGUOUS', 'SETUP_METADATA_INDEX_WAIT']);
 export const setupCreationStopped = error => stopCodes.includes(error?.code);
+export const setupMetadataWaitOptions = () => context.getStore()?.metadataWait ?? {};
 
 export function setupCloudflareLine({resource, operation, attempt, status, code, outcome}) {
   if (!resources.includes(resource) || !['create', 'readback'].includes(operation) ||
@@ -41,7 +42,7 @@ function descriptor(path, options) {
 export function withSetupCreation(action, options = {}) {
   if (context.getStore()) return action();
   return context.run({sleep: options.sleep ?? (ms => new Promise(resolve => setTimeout(resolve, ms))),
-    emit: options.emit ?? (line => writeSync(2, line + '\n'))}, action);
+    emit: options.emit ?? (line => writeSync(2, line + '\n')), metadataWait: options.metadataWait}, action);
 }
 
 // Called at the real HTTP boundary, including successful responses. Only the first

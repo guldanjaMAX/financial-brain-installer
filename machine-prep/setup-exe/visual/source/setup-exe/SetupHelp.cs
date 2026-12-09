@@ -30,7 +30,7 @@ internal static class SetupFacts
             "preflight-failed", "control-lost", "active-close", "engine-exited", "engine-start-failed", "resume-unknown",
             "provider-cancelled", "provider-expired", "provider-failed", "help-requested", "certificate-requested",
             "claude-checkup-failed", "claude-sign-in-failed", "setup-interrupted", "progress-invalid", "progress-io",
-            "bundle-invalid", "control-timeout", "first-files-timeout", "owner-paused", "tools-timeout",
+            "bundle-invalid", "control-timeout", "first-files-timeout", "owner-paused", "tools-timeout", "metadata-index-wait",
             "reopen", "previous-brain", "installed-brain", "installed-manifest-missing", "installed-manifest-unsafe",
             "browser-dispatch-failed", "network", "offline", "proxy-settings", "proxy-auto", "proxy-auth");
     }
@@ -119,6 +119,7 @@ internal sealed class SetupStop
         { "provider-failed", "failed retry-provider-check" },
         { "owner-approval", "cancelled review-setup-choice" },
         { "creation-readback", "unverified review-created-resources" },
+        { "metadata-index-wait", "timed-out retry-search-filters" },
         { "saved-checkpoint", "unverified review-saved-progress" },
         { "checkpoint-write", "failed check-checkpoint-folder-access" },
         { "google-local-copy", "failed review-google-client-file" },
@@ -342,6 +343,15 @@ internal sealed class SetupStop
         return stop != null && stop.Line == original ? stop : null;
     }
 
+    // A product wait is an expected saved-progress stop, even when pipe EOF
+    // reaches the host as a generic engine/control interruption first.
+    internal static string RecoveryReason(string reason, SetupStop stop)
+    {
+        if ((reason == "engine-exited" || reason == "control-lost") && stop != null && stop.Check == "metadata-index-wait")
+            return "metadata-index-wait";
+        return reason;
+    }
+
     internal static SetupStop ForRecovery(string reason, string stage = null, int? exit = null)
     {
         switch (reason) {
@@ -360,6 +370,7 @@ internal sealed class SetupStop
             // A recovery exit belongs to the engine, not the Claude auth check.
             case "claude-sign-in-failed": return Create(stage ?? "claude", "claude-auth");
             case "engine-start-failed": return Create(stage ?? "prepare", "engine-launch");
+            case "metadata-index-wait": return Create("create", "metadata-index-wait", exit);
             case "engine-exited": return Create(stage ?? "launcher", "engine-exit", exit);
             case "control-lost": return Create(stage ?? "launcher", "broker-lease", exit);
             case "control-timeout": return Create(stage ?? "launcher", "broker-startup", exit);

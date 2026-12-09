@@ -187,6 +187,11 @@ for(const situation of ['after-database','after-index','unrecorded-index'])test(
  const f=fixture('provision');const cfg=f.m.infrastructure.cloudflare;cfg.storage='d1';if(indexSaved)cfg.vectorize_index='sample-brain';const calls=[],snapshots=[];
  const c={...path,JSON,Object,Array,Number,String,Boolean,console,
   ...(await import(require('node:url').pathToFileURL(path.join(product,'operations/setup-creation.mjs')).href)),
+  ensureVectorizeMetadataIndexes:async options=>{
+   calls.push(['metadata-decision']);
+   const metadata=await import(require('node:url').pathToFileURL(path.join(product,'operations/vectorize-metadata-wait.mjs')).href);
+   return metadata.ensureVectorizeMetadataIndexes(options);
+  },
   process:{cwd:()=>f.folder},loadManifest:()=>({path:f.manifest,m:f.m}),resolveAccount:async()=>({id:cfg.account_id,name:'Sample account'}),info:()=>{},ok:()=>{},warn:()=>{},
   r2BucketRequested:()=>false,chooseDbName:()=> 'sample-brain',
   die:message=>{throw Error(message);},Fatal:Error,saveManifest:()=>snapshots.push(JSON.parse(JSON.stringify(f.m))),
@@ -196,7 +201,7 @@ for(const situation of ['after-database','after-index','unrecorded-index'])test(
    if(url.endsWith('/vectorize/v2/indexes'))return options.method==='POST'?{}:indexExists?[{name:'sample-brain',config:{dimensions:768,metric:'cosine'}}]:[];
    if(url.endsWith('/metadata_index/list')){assert.equal(snapshots.at(-1).infrastructure.cloudflare.vectorize_index,'sample-brain','ownership saved before metadata wait');return {metadataIndexes:[{propertyName:'source_type',indexType:'string'}]};}
    throw Error('unexpected external operation');},
-  ensureMetadataIndex:async o=>{calls.push(['metadata-decision']);if(!await o.exists())await o.create();},
+  ensureMetadataIndex:async o=>{calls.push(['metadata-decision']);if(!o.exists||!await o.exists())await o.create();},
  };
  vm.createContext(c);vm.runInContext(fn('assertAdoptable')+fn('cmdProvision')+';this.run=cmdProvision;',c);
  const provision=()=>c.run(f.manifest,{nextSteps:false,wranglerCommand:()=>{throw Error('host tool forbidden');}});

@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 import { inventoryOwnerSourceStatus, ownerSourceStatus, sourceStatusSummary } from "./worker/src/lib/owner-source-status.js";
 import { ensureInstallerMigration } from "./operations/installer-migration.mjs";
-import { withSetupCreation, setupCloudflareRequest, observeSetupCloudflareResponse, setupCreationReadback, setupCreationActive, setupCreationStopped } from "./operations/setup-creation.mjs";
+import { withSetupCreation, setupCloudflareRequest, observeSetupCloudflareResponse, setupCreationReadback, setupCreationActive, setupCreationStopped, setupMetadataWaitOptions } from "./operations/setup-creation.mjs";
+import { ensureVectorizeMetadataIndexes } from "./operations/vectorize-metadata-wait.mjs";
 import { withSetupTimings, setupTimingStep } from "./operations/setup-timings.mjs";
 export { withSetupTimings } from "./operations/setup-timings.mjs";
 import { setupProxyEnvironment } from "./operations/setup-proxy-environment.mjs";
@@ -2908,8 +2909,10 @@ export async function cmdProvision(manifestPath, { nextSteps = true, wranglerCom
 
       // Metadata indexes must be ACTIVE before any vector is written; they do
       // not apply retroactively. Provision all public filter dimensions now.
-      for (const { propertyName, indexType } of VECTOR_METADATA_INDEXES) {
-        await ensureMetadataIndex({
+      await ensureVectorizeMetadataIndexes({
+        indexes: VECTOR_METADATA_INDEXES,
+        ...setupMetadataWaitOptions(),
+        request: ({propertyName, indexType}) => ensureMetadataIndex({
           propertyName,
           indexType,
           create: viaApi
@@ -2932,13 +2935,12 @@ export async function cmdProvision(manifestPath, { nextSteps = true, wranglerCom
                   throw new Error(String(r.out || ""));
                 }
               },
-          exists: viaApi
+        }),
+        list: viaApi
             ? async () => {
                 try {
                   const found = await cf(`/accounts/${acct.id}/vectorize/v2/indexes/${idxName}/metadata_index/list`);
-                  return (found?.metadataIndexes || []).some(
-                    (x) => x.propertyName === propertyName && String(x.indexType).toLowerCase() === indexType
-                  );
+                  return found?.metadataIndexes || [];
                 } catch (error) {
                   throw recoverableVectorizeProvisionRefusal(error, acct.id);
                 }
@@ -2949,12 +2951,9 @@ export async function cmdProvision(manifestPath, { nextSteps = true, wranglerCom
                   { accountId: acct.id, authProfile: cfg.auth_profile || null }
                 );
                 const rows = parseWranglerMetadataIndexList(r);
-                return rows.some((x) =>
-                  x.propertyName === propertyName && String(x.indexType || x.type).toLowerCase() === indexType
-                );
+                return rows;
               },
-        });
-      }
+      });
 
       cfg.vectorize_index = idxName;
     } catch (e) {

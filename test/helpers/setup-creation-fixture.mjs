@@ -2,9 +2,11 @@
 import {readFileSync, writeFileSync} from 'node:fs';
 import {cmdSetup, cloudflareApiRequest} from '../../brain.mjs';
 
-export async function creationFixture(manifest, provider, {fault, emit = () => {}, sleep = async () => {}, pause} = {}) {
+export async function creationFixture(manifest, provider, {fault, emit = () => {}, sleep = async () => {}, pause,
+  metadataVisibleAfterMs, requireSharedMetadataPoll = false} = {}) {
   const state = JSON.parse(readFileSync(provider, 'utf8'));
-  const calls = [], frames = [], waits = [];
+  const calls = [], frames = [], waits = [], progress = [];
+  let metadataElapsed = 0;
   let injected = false, lag = 0;
   const account = 'a'.repeat(32), base = `/client/v4/accounts/${account}`;
   const persist = () => writeFileSync(provider, JSON.stringify(state));
@@ -53,11 +55,15 @@ export async function creationFixture(manifest, provider, {fault, emit = () => {
       return response({name: 'synthetic-brain'});
     }
     if (path.endsWith('/metadata_index/list') && method === 'GET') {
+      calls.at(-1).requested = state.metadata.length;
+      calls.at(-1).elapsed = metadataElapsed;
+      if (requireSharedMetadataPoll && state.metadata.length > 0 && state.metadata.length < 6)
+        throw Object.assign(new Error('METADATA_POLLED_BEFORE_ALL_REQUESTS'), {code: 'SETUP_CREATION_STOPPED'});
       if (!injected && fault === 'metadata-read-404') {injected = true; return response(null, 404, 1000);}
       if (!injected && (fault === 'metadata-read-403' || fault === 'metadata-verify-403' && state.metadata.length > 0)) {
         injected = true; calls.at(-1).denied = true; return response(null, 403, 10000);
       }
-      return response({metadataIndexes: state.metadata});
+      return response({metadataIndexes: metadataVisibleAfterMs === undefined || metadataElapsed >= metadataVisibleAfterMs ? state.metadata : []});
     }
     if (path.endsWith('/metadata_index/create') && method === 'POST') {
       if (!injected && fault === 'metadata-create-403') {
@@ -81,7 +87,11 @@ export async function creationFixture(manifest, provider, {fault, emit = () => {
       flags: {'no-connect': true}, preflightChecks: [], ask: async () => '',
       configureStandardAdminKeyStorage: () => ({changed: false}),
       prepareSetupAdminKey: async () => ({source: 'durable', value: 'synthetic-admin-key'}),
-      setupCreationOptions: {emit: line => {frames.push(line); emit(line);}, sleep: async ms => {waits.push(ms); await sleep(ms);}},
+      setupCreationOptions: {emit: line => {frames.push(line); emit(line);}, sleep: async ms => {waits.push(ms); await sleep(ms);},
+        ...(metadataVisibleAfterMs === undefined ? {} : {metadataWait: {
+          now: () => metadataElapsed, sleep: async ms => {metadataElapsed += ms; waits.push(ms); await sleep(ms);},
+          log: line => progress.push({line, elapsed: metadataElapsed}),
+        }})},
       cmdVerify: async () => {}, cmdMigrate: async () => {},
       // Exercise the real Cloudflare request boundary without compiling/uploading a Worker.
       cmdDeploy: async () => cloudflareApiRequest(`/accounts/${account}/workers/scripts/synthetic-brain`, {method: 'PUT', body: {}}),
@@ -90,8 +100,8 @@ export async function creationFixture(manifest, provider, {fault, emit = () => {
       ensureSetupDrainSchedule: async () => {},
       rememberInstalledManifest: () => {}, backlogCount: async () => 0, connectAgents: false,
     });
-    return {calls, frames, waits, state};
-  } catch (error) { Object.assign(error, {fixture: {calls, frames, waits, state}}); throw error; }
+    return {calls, frames, waits, state, progress};
+  } catch (error) { Object.assign(error, {fixture: {calls, frames, waits, state, progress}}); throw error; }
   finally {
     globalThis.fetch = priorFetch; console.log = priorLog; console.error = priorError;
     if (priorToken === undefined) delete process.env.CLOUDFLARE_API_TOKEN;

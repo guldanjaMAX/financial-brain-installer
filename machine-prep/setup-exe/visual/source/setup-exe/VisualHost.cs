@@ -1442,6 +1442,7 @@ public sealed class VisualHost : Form
     private void Recover(string reason, bool refresh = false)
     {
         if (IsDisposed) return;
+        reason = SetupStop.RecoveryReason(reason, engineOutput == null ? null : engineOutput.Stop);
 #if SETUP_TEST
         if (TestSetup.Active != null) TestSetup.Active.CompleteRecovery(reason);
 #endif
@@ -1496,6 +1497,7 @@ public sealed class VisualHost : Form
         int? exit = engine != null && engine.HasExitCode ? (int?)engine.ExitCode : null;
         string stage = engineOutput == null ? null : engineOutput.Stage;
         var stop = engineOutput == null ? null : engineOutput.Stop;
+        recoveryReason = SetupStop.RecoveryReason(recoveryReason, stop);
         if (stop == null && recoveryReason != "active-close") {
             if (broker != null && broker.InvalidReceipt)
                 stop = SetupStop.ForRecovery("progress-invalid", stage, exit);

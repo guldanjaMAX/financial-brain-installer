@@ -325,9 +325,17 @@ function Write-SetupTimingLine([string]$Line) {
         try { Write-Host $Line } catch { }
     } elseif ($Line.Length -le 112 -and $Line -cmatch '\ASetup cloudflare (d1|vectorize|vectorize-metadata|worker) (create|readback) [1-3] (-|[1-5][0-9]{2}) (-|0|[1-9][0-9]{0,7}) (ok|http|timeout|network|invalid|not-visible)\z') {
         try { Write-Host $Line } catch { }
+    } elseif ($Line -cmatch '\ACloudflare is still preparing search filters, [0-6] of 6 ready, this can take a few minutes\z') {
+        try { Write-Host $Line } catch { }
     } elseif ($Line.Length -le 64 -and $Line -cmatch '\ASetup stop-code ([A-Z][A-Z0-9_]{2,47})\z') {
         # The runner's sanitised code for a thrown product error (fixed shape, never message text).
         $script:SetupChildStopCode=$Matches[1]
+        try {
+            Write-Host $Line
+            if ($script:SetupChildStopCode -ceq 'SETUP_METADATA_INDEX_WAIT') {
+                Write-Host 'Engine stop create metadata-index-wait -'
+            }
+        } catch { }
     }
 }
 # One bounded, content-free line for the host's support tail: last product step,

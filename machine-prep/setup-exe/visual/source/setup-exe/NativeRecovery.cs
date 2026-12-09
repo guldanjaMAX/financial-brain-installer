@@ -256,6 +256,11 @@ internal sealed class RecoveryPage
             page.Headline = "Setup is paused";
             page.Body = "You paused Setup. Continue when you are ready.";
             page.Primary = "Continue setup"; page.Link = "Get help";
+        } else if (reason == "metadata-index-wait" || check == "metadata-index-wait") {
+            page.Key = "metadata-index-wait"; page.Phase = 2; page.Eyebrow = "TAKING A LITTLE LONGER";
+            page.Headline = "Cloudflare is still preparing search filters";
+            page.Body = "Your saved progress is kept. Choose Try again to check the filters and continue setup.";
+            page.Primary = "Try again"; page.Link = "Get help";
         } else if (reason == "tools-timeout" || check == "tools-timeout") {
             page.Key = "tools"; page.Phase = 0; page.Eyebrow = "TAKING A LITTLE LONGER";
             page.Headline = "This step is taking longer than usual";

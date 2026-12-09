@@ -6,6 +6,7 @@ the brain, not for whoever built it: what changed for them, and what to check.
 
 ## 0.4.46 (2026-12-08)
 
+- Setup requests all six search filters together and waits up to ten minutes for Cloudflare to prepare them. If they need longer, choose Try again to continue from saved progress.
 - Owner notes can confirm a saved note after a brief database read lock. Setup keeps exact checks on the saved note before reporting success.
 - This candidate has its own package identity so it can be distinguished from the earlier installer package. Installation remains subject to the current approved guide and exact package review.
 

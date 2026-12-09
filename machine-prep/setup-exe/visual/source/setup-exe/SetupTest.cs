@@ -251,7 +251,7 @@ internal sealed class TestSetup
     {
         lock(gate) {
             if(Completed)return;
-            if(reason=="engine-exited") engineStop=EngineDiagnostics.Write(resultPath);
+            if(reason=="engine-exited"||reason=="metadata-index-wait") engineStop=EngineDiagnostics.Write(resultPath);
             Complete(false, "", "recover:" + Code(reason));
         }
     }
@@ -313,6 +313,8 @@ internal sealed class TestEngineDiagnostics
     private static readonly Regex Stage = new Regex(@"\AEngine stage (launcher|welcome|prepare|choices|cloudflare|create|first-files|passkey|model|google|connection|sources|first-answer|finish|recovery|claude|doctor|tools)\z");
     private static readonly Regex Error = new Regex(@"\AEngine error (?:setup\.ps1|engine/setup\.ps1|start\.ps1|steps\.ps1|setup-control\.ps1|visual-bridge\.ps1|engine-observer\.ps1|unknown):[0-9]{1,5} (WINDOWS_REQUIRED|NUMBER_ONE_STOPPED|NUMBERED_FLOW_STOPPED|VISUAL_ENGINE_STOPPED|VISUAL_ENGINE_SOURCE_CHANGED|VISUAL_ENGINE_ANCHOR_CHANGED|VISUAL_ENGINE_PARSE_FAILED|DOWNLOAD_HASH|DOWNLOAD_SIZE|RUNTIME_PACKAGE_MISSING|RUNTIME_PACKAGE_SIZE|RUNTIME_PACKAGE_HASH|RUN_FOLDER_EXISTS|CHECKSUM_MISMATCH|SOURCE_PIN_MISMATCH|IDENTITY_MISMATCH|PACKAGE_INCOMPLETE|CHECKSUM_COUNT|CHECKSUM_FORMAT|CHECKSUM_PATH|PACKAGE_BYTES|ARCHIVE_COUNT|ARCHIVE_DETAILS|ARCHIVE_FILE_TYPE|EXTRACTION_FAILED|VERSION_MISMATCH|EARLY_SCREEN|PREFLIGHT_STOP|TOOLS_FAILED|PLAN_FAILED|SETUP_RESUME_HELP|CimAccessDenied|ParseError|PowerShellError)\z");
 
+    private static readonly Regex ProductStopCode = new Regex(@"\ASetup stop-code ([A-Z][A-Z0-9_]{2,47})\z");
+
     internal TestEngineDiagnostics(Func<string,bool> containsSecret) { this.containsSecret=containsSecret; }
     // These are code classes, not a causal diagnosis. Never infer OOM from 137,
     // or intentional termination from an arbitrary nonzero Windows exit code.
@@ -347,7 +349,7 @@ internal sealed class TestEngineDiagnostics
     private string Redact(string text)
     {
         if(!overflow && (containsSecret==null || !containsSecret(text))) {
-            if(Stage.IsMatch(text))return text;
+            if(Stage.IsMatch(text) || ProductStopCode.IsMatch(text))return text;
             var error=Error.Match(text);
             if(error.Success)return "Engine error "+error.Groups[1].Value;
         }
@@ -432,7 +434,8 @@ internal static class TestJourneyReceipt
             TestEngineDiagnostics.Validate(Obj(receipt["engineStop"]));
             string stopped=receipt.ContainsKey("stoppedReason")?receipt["stoppedReason"] as string:null;
             if(!Object.Equals(receipt["pass"],false)||stopped==null||
-                !(stopped=="recover:engine-exited"||stopped.StartsWith("recover:engine-exited:at:",StringComparison.Ordinal)))
+                !(stopped=="recover:engine-exited"||stopped.StartsWith("recover:engine-exited:at:",StringComparison.Ordinal)||
+                  stopped=="recover:metadata-index-wait"||stopped.StartsWith("recover:metadata-index-wait:at:",StringComparison.Ordinal)))
                 throw new InvalidDataException("TEST_ENGINE_STOP_REASON");
         }
         foreach(string key in keep?new[]{"firstAnswer","bankSave","bank","daily","folder","connector","moneyAnswer","documentAnswer"}:

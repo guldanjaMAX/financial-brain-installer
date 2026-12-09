@@ -85,6 +85,13 @@ function Write-Host([string]$Object) { $script:Relayed.Add($Object) }
 try {
     Write-SetupTimingLine 'Setup cloudflare vectorize create 1 403 10000 http'
     Write-SetupTimingLine 'Setup cloudflare vectorize create 1 403 10000 http SYNTHETIC_PRIVATE'
-    if ($script:Relayed.Count -ne 1) { throw 'ENGEXIT1209_RELAY_FILTER_FAILED' }
+    Write-SetupTimingLine 'Setup stop-code SETUP_METADATA_INDEX_WAIT'
+    Write-SetupTimingLine 'Setup stop-code SETUP_METADATA_INDEX_WAIT SYNTHETIC_PRIVATE'
+    Write-SetupTimingLine 'Cloudflare is still preparing search filters, 4 of 6 ready, this can take a few minutes'
+    if ($script:Relayed.Count -ne 4 -or $script:Relayed[1] -cne 'Setup stop-code SETUP_METADATA_INDEX_WAIT' -or
+        $script:Relayed[2] -cne 'Engine stop create metadata-index-wait -' -or
+        $script:Relayed[3] -cne 'Cloudflare is still preparing search filters, 4 of 6 ready, this can take a few minutes') {
+        throw 'ENGEXIT1209_RELAY_FILTER_FAILED'
+    }
 } finally { Remove-Item Function:\Write-Host }
-Write-Host 'SUMMARY 1/1 real PowerShell relay check passed'
+Write-Host 'SUMMARY 4/4 real PowerShell relay checks passed'

@@ -64,6 +64,7 @@ const INTEGRATION_TEST_COMMANDS = [
 // 172-command chain and order. Add to this list when you add a test; never
 // weaken the projection itself.
 export const POST_LAUNCHER_TEST_COMMANDS = Object.freeze([
+  "node --test test/setup-metadata-wait-1209.test.mjs",
   "node --test test/setup-engine-exit-1209.test.mjs test/setup-engine-exit-native-1209.test.mjs",
   "node --test test/owner-kit-builder.test.mjs",
   "node --test test/owner-kit-integration.test.mjs",
@@ -829,6 +830,7 @@ export const POST_LAUNCHER_TEST_COMMANDS = Object.freeze([
   ...INTEGRATION_TEST_COMMANDS,
 ]);
 export const TEST_COMMANDS = Object.freeze([
+  "node --test test/setup-metadata-wait-1209.test.mjs",
   "node --test test/setup-engine-exit-1209.test.mjs test/setup-engine-exit-native-1209.test.mjs",
   "node --test test/owner-kit-builder.test.mjs",
   "node --test test/owner-kit-integration.test.mjs",
