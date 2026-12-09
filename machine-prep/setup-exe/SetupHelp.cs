@@ -51,6 +51,20 @@ internal static class SetupFacts
 }
 
 // These are checks, not terminal text. Each check has exactly one result and next action.
+internal static class SetupClientLayout
+{
+#if PREPARED_CLIENT_LAYOUT
+    // The prepared shell retains the 0445 run directory for its resume records.
+    internal const string RunDirectory = "0445";
+    internal const string RuntimeVersion = "0.4.46";
+    internal const string OwnedMarker = "Financial Brain Setup 0.4.45";
+#else
+    internal const string RunDirectory = "0436";
+    internal const string RuntimeVersion = "0.4.36";
+    internal const string OwnedMarker = "Financial Brain Setup 0.4.36";
+#endif
+}
+
 internal sealed class SetupStop
 {
     private static readonly Dictionary<string, string> Checks = new Dictionary<string, string>(StringComparer.Ordinal) {
@@ -111,6 +125,8 @@ internal sealed class SetupStop
         { "connection-proof", "unverified check-assistant-connection" },
         { "google-proof", "unverified check-google-connection" },
         { "journey-proof", "unverified check-setup-completion" },
+        { "update-incomplete", "interrupted retry-approved-update" },
+        { "update-shell-release", "failed request-compatible-setup" },
         { "first-files-timeout", "timed-out check-first-files-progress" },
         { "product-operation", "failed review-product-operation" },
         { "receipt-shape", "failed verify-operation-receipt" },

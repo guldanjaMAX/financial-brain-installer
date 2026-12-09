@@ -114,7 +114,8 @@ export function finishForwardFixture(t,{acceptanceOptions={},schema=70,setupMade
       writeFileSync(assistantFile,JSON.stringify(assistants));
       return {wired:Object.keys(assistants),failures:[]};
     },resolveUpdateAgentBaseUrl:async()=> 'https://brain.example.invalid',
-    writeClaudeWorkspaceGuideAfterUpdate:null,writeCodexWorkspaceGuideAfterUpdate:null,installTechnicianSkills:()=>[],
+    writeClaudeWorkspaceGuideAfterUpdate:null,writeCodexWorkspaceGuideAfterUpdate:null,
+    installTechnicianSkills:()=>[{status:'verified'}],
     reportAgentRefreshOk(){},reportAgentRefreshInfo(){},reportAgentRefreshWarning(){},reportSkillRefreshOk(){},reportSkillRefreshWarning(){},
     reportUpdateFinish:line=>closing.push(line),reportUpdateGuidance:line=>guidance.push(line),
     helpRunOptions:{home:root,now:()=>Date.parse('2026-12-02T12:00:00Z')},

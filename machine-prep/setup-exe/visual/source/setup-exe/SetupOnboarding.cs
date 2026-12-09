@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -165,7 +165,7 @@ internal sealed class SetupOnboarding
         string path = Path.Combine(directory, "onboarding-choices-v1.json");
         string checkpointDigest = null;
         try {
-            var checkpoint = ReadRetryRecord(local, "FinancialBrainClient", "0436", "CREATE-STARTED.json");
+            var checkpoint = ReadRetryRecord(local, "FinancialBrainClient", SetupClientLayout.RunDirectory, "CREATE-STARTED.json");
             if (checkpoint != null) checkpointDigest = ControlJson.Binding(checkpoint);
         } catch (InvalidDataException) { } catch (IOException) { } catch (UnauthorizedAccessException) { }
           catch (System.Security.SecurityException) { } catch (System.Text.DecoderFallbackException) { }
@@ -224,7 +224,7 @@ internal sealed class SetupOnboarding
                 !ControlJson.Enum(ControlJson.Object(choices["folderSelection"])["mode"], "selected")) path = null;
         }
         try {
-            var state = ReadRetryRecord(local, "FinancialBrainClient", "0436", "CREATE-STARTED.json");
+            var state = ReadRetryRecord(local, "FinancialBrainClient", SetupClientLayout.RunDirectory, "CREATE-STARTED.json");
             // An unchanged checkpoint predates this confirmation. A new/updated kit checkpoint
             // supersedes it, including a revised short name or a later model deferral.
             if (state != null) {
@@ -237,7 +237,7 @@ internal sealed class SetupOnboarding
                 var selected = ControlJson.Enum(ControlJson.Object(saved["folderSelection"])["mode"], "selected");
                 ControlJson.Require(arguments != null && arguments.Count == (selected ? 7 : 5) &&
                     arguments.Cast<object>().All(value => value is string) && Object.Equals(arguments[0], "setup") &&
-                    Object.Equals(arguments[1], Path.Combine(local, "FinancialBrainClient", "0436", "brain.manifest.json")) &&
+                    Object.Equals(arguments[1], Path.Combine(local, "FinancialBrainClient", SetupClientLayout.RunDirectory, "brain.manifest.json")) &&
                     Object.Equals(arguments[2], "--cloudflare-callback") && Object.Equals(arguments[3], "--cloudflare-account") &&
                     Object.Equals(arguments[4], "create") && (!selected || Object.Equals(arguments[5], "--path")) &&
                     (selected ? ControlJson.Digest(state["folderIdentity"]) : state["folderIdentity"] == null) &&
@@ -261,7 +261,7 @@ internal sealed class SetupOnboarding
                     Object.Equals(path, savedPath) && Object.Equals(identity, state["folderIdentity"]));
                 // A deferred receipt is bound to this checkpoint, not another installation.
                 try {
-                    var answer = ReadRetryRecord(local, "FinancialBrainClient", "0436", "CLAUDE-ANSWERS-SETUP.json");
+                    var answer = ReadRetryRecord(local, "FinancialBrainClient", SetupClientLayout.RunDirectory, "CLAUDE-ANSWERS-SETUP.json");
                     if (answer != null && modelMatches) {
                         ControlJson.Fields(answer, "binding", "status", "connectionRefreshRequired");
                         ControlJson.Require(Object.Equals(answer["binding"], ControlJson.Binding(ControlJson.Obj(

@@ -797,6 +797,7 @@ const expected = [
   // runtime identity. Its schema contains only source/package digests, counts,
   // and the fixed identity scheme; it owns no credential or provider access.
   "scripts/runtime-identity-receipt.mjs",
+  "scripts/run-approved-release-update.mjs",
   "scripts/verify-package-bundles.mjs",
   "scripts/verify-release-assets.mjs",
   "scripts/set-google-company-client.mjs",
@@ -1130,6 +1131,8 @@ const expected = [
   "operations/whatsapp-daemon.mjs",
   "operations/whatsapp-drain-scheduler.mjs",
   "operations/installed-manifest.mjs",
+  "operations/installed-active-runtime.mjs",
+  "operations/approved-release-update.mjs",
   // Counts-only disposable bootstrap observer. It has no provider, credential,
   // filesystem, retry, or mutation implementation and receives one fixed
   // aggregate SELECT through injected read-only callbacks.

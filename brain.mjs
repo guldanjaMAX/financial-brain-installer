@@ -4,7 +4,7 @@ import { ensureInstallerMigration } from "./operations/installer-migration.mjs";
 import { withSetupTimings, setupTimingStep } from "./operations/setup-timings.mjs";
 export { withSetupTimings } from "./operations/setup-timings.mjs";
 import { setupProxyEnvironment } from "./operations/setup-proxy-environment.mjs";
-import { verifiedInstallerSession, installerBinding, installerPause, installerErrorCode, installerText, installerChildEnvironment, installerDigest } from "./operations/installer-session.mjs";
+import { verifiedInstallerSession, installerBinding, installerPause, installerErrorCode, installerText, installerChildEnvironment, installerDigest, installerManifestIdentities } from "./operations/installer-session.mjs";
 export { createNumberedInstallerSession } from "./operations/installer-session.mjs";
 import { openUpdateProgress } from "./operations/update-progress.mjs";
 import { canAttemptUnread, recordUnreadInput, resolveUnreadInput, unreadInputSummary, unreadRevision, unreadEntry, unreadInputHoldReason } from "./ingest/unread-inputs.mjs";
@@ -5007,7 +5007,7 @@ export async function cmdHealth(manifestPath, {
                 'queued_work_present', 'projection_work_queued_uncounted'].includes(verdict);
           } catch { /* Reachability and query visibility have separate evidence. */ }
         }
-        return { reachable: boundDrainMode === "active", projectionReady, projectionPending, firstFilesStored };
+        return { reachable: boundDrainMode === "active", version: boundVersion, projectionReady, projectionPending, firstFilesStored };
       }
       (healthOutput ?? ok)(`/health and authenticated inventory agree on ${boundVersion}/${boundDrainMode}`);
       (healthOutput ?? ok)(`documents endpoint ${docs.status}; authenticated inventory confirmed`);
@@ -33202,8 +33202,9 @@ function numberedManifest(manifestPath, expected) {
   const accountId = cloudflare?.account_id;
   if (!/^[a-f0-9]{32}$/.test(accountId || "") || !/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])$/.test(hostname || "") ||
       !hostname.includes(".") || !m.brain.worker_name || !cloudflare.d1_database_id) throw installerPause("INSTALLER_HOST_INVALID");
-  const brainIdentity = installerDigest({accountId, hostname, worker: m.brain.worker_name, database: cloudflare.d1_database_id});
-  const manifestIdentity = installerDigest({brainIdentity, slug: m.client.slug});
+  const { brainIdentity, manifestIdentity } = installerManifestIdentities({
+    accountId, hostname, worker: m.brain.worker_name, database: cloudflare.d1_database_id, slug: m.client.slug,
+  });
   if (expected && (accountId !== expected.accountId || manifestIdentity !== expected.manifestIdentity)) {
     throw installerPause("INSTALLER_RECORD_CHANGED");
   }
@@ -33374,7 +33375,7 @@ async function numberedGoogleReceipt(manifest, manifestIdentity, options = {}) {
       !Array.isArray(current.scopes) || scopes.some(scope => !current.scopes.includes(scope)) ||
       receipt.connectedAt !== current.connected_at || receipt.clientDigest !== installerDigest(current.client_id)) return {status:"pending"};
   const {accountId} = numberedManifest(manifest);
-  await activateNumberedGoogle(manifest,scopes,{accountId,manifestIdentity},options);
+  if (!options.deferSourceLoads) await activateNumberedGoogle(manifest,scopes,{accountId,manifestIdentity},options);
   return {status:"verified",scopes:scopes.join(",")};
 }
 
@@ -33421,7 +33422,7 @@ async function runNumberedGoogleStage(manifest, input, session, binding, options
     } finally {
       if (existsSync(temporary)) unlinkSync(temporary);
     }
-    await activateNumberedGoogle(manifest,scopes,input.identity,options);
+    if (!input.deferSourceLoads) await activateNumberedGoogle(manifest,scopes,input.identity,options);
     await operation.finish("verified", "provider_verified");
     return {status:"verified", scopes:input.scopes};
   } catch {
@@ -33574,6 +33575,13 @@ export async function runNumberedKitOperation({operation, input, manifest, sessi
   const {m, hostname, accountId, manifestIdentity, brainIdentity} = current;
   const identity = { manifestIdentity, brainIdentity };
   const assertSameBrain = () => numberedManifest(manifest, { accountId, manifestIdentity });
+  let setupUpdate;
+  if (input.setupUpdate && ["journey", "finish-checks"].includes(operation)) {
+    const { verifySetupUpdateProof } = await import("./operations/installed-active-runtime.mjs");
+    const assertRuntime = () => verifySetupUpdateProof({ manifestPath: manifest, environment: process.env,
+      platform: process.platform }, input.setupUpdate, fileURLToPath(import.meta.url));
+    setupUpdate = { ...assertRuntime(), assertRuntime };
+  }
   const binding = {revision:input.revision, digest:installerDigest({operation, manifestIdentity, run:session.run})};
   const context = {manifest:m, hostname, account:accountId, http:native.passkeyHttp ?? numberedPasskeyTransport(manifest, hostname)};
   const passkeyFile = join(dirname(manifest), "SETUP-PASSKEY-ATTEMPT.json");
@@ -33583,7 +33591,8 @@ export async function runNumberedKitOperation({operation, input, manifest, sessi
     case "model-status":
       return pending;
     case "stage-status": {
-      if (input.stage === "google") return numberedGoogleReceipt(manifest, manifestIdentity, native.google);
+      if (input.stage === "google") return numberedGoogleReceipt(manifest, manifestIdentity,
+        { ...native.google, deferSourceLoads: input.deferSourceLoads === true });
       if (input.stage === "connection" && !native.journey) {
         const proof = await productionNumberedProofs(current, native.production).connection(manifest);
         assertSameBrain();
@@ -33656,13 +33665,13 @@ export async function runNumberedKitOperation({operation, input, manifest, sessi
     }
     case "finish-checks": {
       const { checkProductionInstallerFinish } = await import('./operations/installer-production-journey.mjs');
-      return checkProductionInstallerFinish({ manifest, identity, hostname, input, session, assertSameBrain,
+      return checkProductionInstallerFinish({ manifest, identity, hostname, input, session, assertSameBrain, setupUpdate,
         ...productionNumberedProofs(current, native.production) });
     }
     case "journey": {
       if (!native.journey) {
         const { runProductionInstallerJourney } = await import('./operations/installer-production-journey.mjs');
-        return runProductionInstallerJourney({ manifest, identity, hostname, input, session, assertSameBrain,
+        return runProductionInstallerJourney({ manifest, identity, hostname, input, session, assertSameBrain, setupUpdate,
           ...productionNumberedProofs(current, native.production) });
       }
       const adapter = await native.journey({manifest, input, ...current});
@@ -35878,6 +35887,13 @@ export function dispatchUpdateCli(argv = process.argv.slice(3), options = {}) {
   }
   const windowsPublicUpdate = process.platform === "win32" && argv.includes("--windows-public-update");
   if (windowsPublicUpdate) argv = argv.filter(value => value !== "--windows-public-update");
+  if (!windowsPublicUpdate && process.platform === "win32" && argv.length === 2 && argv[1] === "--setup-before-first-load") {
+    return import("./operations/installed-active-runtime.mjs").then(({ assertSetupUpdateApplication }) => {
+      assertSetupUpdateApplication({ manifestPath: argv[0], environment: process.env, platform: process.platform },
+        fileURLToPath(import.meta.url));
+      return dispatchUpdateCli(argv.slice(0, 1), { ...options, setupBeforeLoads: true });
+    });
+  }
   const allowedFlags = new Set([
     "--adopt-cloudflare-profile", "--force", "--preview", "--json", "--expect-runtime-sha256", "--finish-at-next-daily-run",
   ]);
@@ -35895,6 +35911,7 @@ export function dispatchUpdateCli(argv = process.argv.slice(3), options = {}) {
   return cmdUpdate(updateCommandTarget(argv[0], flags), {
     ...(options.updateOptions || {}),
     windowsPublicUpdate,
+    setupBeforeLoads: options.setupBeforeLoads === true,
     reportUpdateGuidance: options.updateOptions?.reportUpdateGuidance ?? options.write,
     adoptConsent: cloudflareAdoptionConsent(flags),
     forceQueuedUpdate: flags.force !== undefined && flags.force !== false,
@@ -36961,6 +36978,22 @@ export async function readFinishedBrain(manifestPath, options = {}) {
   } });
 }
 
+// First-source and bank receipts belong to the target's journey. Before the
+// first load, verify the exact assistant and any already configured daily task.
+export async function readSetupUpdateReadiness(manifestPath, options = {}) {
+  const result = await readFinishedBrain(manifestPath, {
+    ...options,
+    finishedBrainReaders: {
+      ...options.finishedBrainReaders,
+      sources: () => ({ complete: true, sources: [] }),
+      bank: () => [],
+    },
+  });
+  const requiredDaily = loadManifest(manifestPath).m.operations?.daily_refresh?.enabled === true;
+  return result.missing.every(({ code }) => code === "source_not_loaded" || code === "bank_choice_needed" ||
+    (!requiredDaily && code === "daily_missing"));
+}
+
 /** Stable, read-only Setup entry point. Incomplete is a result, not an error.
  * The CLI maps it to exit 1; imported callers receive the complete gap list.
  */
@@ -37133,6 +37166,21 @@ function finishUpdateSelfcheck(checkpoint, before, after, save, options, command
   }
   verifySelfcheckCheckpoint(() => checkpoint.clear());
   return report;
+}
+
+function forwardUpdateProgress(manifestPath, options = {}) {
+  return openUpdateProgress({
+    manifestPath, version: PRODUCT_VERSION, pinManifest: pinUpdateManifest,
+    // Use shipped payload roots: npm excludes a checkout package-lock.json.
+    runtimeSha256: provenanceTargetRuntimePackageFingerprint({ files: [
+      "brain.mjs", "package.json", "operations", "migrations", "worker/src", "worker/build-src",
+    ] }),
+    ...options,
+  });
+}
+
+export function readApprovedReleaseUpdateCompletion(manifestPath, options) {
+  return forwardUpdateProgress(manifestPath, options).readCompletion();
 }
 
 async function cmdUpdateWithPrompts(manifestPath, options = {}) {
@@ -37358,15 +37406,11 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
       throw refusal;
     }
   }
-  const progress = (IS_MAIN || options.updateProgressOptions) ? openUpdateProgress({
-    manifestPath: pin.target, version: PRODUCT_VERSION, pinManifest: pinUpdateManifest,
-    // Use shipped payload roots: npm excludes a checkout package-lock.json.
-    runtimeSha256: provenanceTargetRuntimePackageFingerprint({ files: [
-      "brain.mjs", "package.json", "operations", "migrations", "worker/src", "worker/build-src",
-    ] }),
+  const progress = (IS_MAIN || options.updateProgressOptions) ? forwardUpdateProgress(pin.target, {
     home: options.installedManifestOptions?.home,
     ...options.updateProgressOptions,
   }) : null;
+  progress?.clearCompletion();
   const binding = manifestCloudflareControlBinding(pin.target);
   const reconcileOwnerAgents = Object.hasOwn(options, "reconcileExistingOwnerAgents")
     ? options.reconcileExistingOwnerAgents
@@ -38112,7 +38156,8 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
   const closingAttention = options.reportUpdateFinish == null
     ? attention.map(message => renderCliCommands(message, { platform: options.platformName ?? options.platform ?? process.platform }))
     : attention;
-  const finishedBrain = IS_MAIN || options.finishedBrainReaders
+  const setupUpdateReady = options.setupBeforeLoads === true ? await readSetupUpdateReadiness(pin.target, options) : true;
+  const finishedBrain = options.setupBeforeLoads !== true && (IS_MAIN || options.finishedBrainReaders)
     ? await readFinishedBrain(pin.target, { ...options, afterUpdate: true }) : null;
   const sessionFolderLabel = ownerSessionFolderLabel(pin.target, options);
   const brainFolderWarning = ownerBrainFolderWarning(pin.target, options);
@@ -38177,9 +38222,13 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
     throw failure;
   }
   // The lifecycle lock and private outcome receipt can still fail after this
-  // point. Publish the completion marker only after the outer command's cleanup.
+  // point. Publish the outcome only after the outer command's cleanup.
   failureState.reportCompletion = async () => {
     const reportCompletion = options.reportUpdateCompletion ?? ((result) => printOwnerChecklist(result.message));
+    const thinkWarning = acceptance?.results.some(row => row.name === "think response contract" && row.status === "warn");
+    const needsAttention = thinkWarning || attention.length > 0 || answerSelfcheckResult?.passed === false ||
+      sourceRecheckFailed || !setupUpdateReady || finishedBrain?.finished === false ||
+      (reconcileOwnerAgents && ownerAgentRefreshResult?.status !== "ready");
     if (options.windowsPublicUpdate) {
       try {
         const figureMismatchOnly = answerSelfcheckResult?.figureMismatchOnly === true;
@@ -38198,24 +38247,23 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
       return;
     }
     if (selfcheckReport?.status === "not_checked") {
+      progress?.recordCompletion("unverified");
       safelyReportUpdateResult(reportCompletion, { status: "unverified",
         message: `Your Brain is now on version ${PRODUCT_VERSION}.\n${updateSelfcheckMessage(selfcheckReport)}` });
     } else if ((!selfcheckReport || selfcheckReport.status === "passed") &&
-        (!acceptance || acceptance.passed === true) &&
-        (!reconcileOwnerAgents || ownerAgentRefreshResult?.status === "ready")) {
-      let needsAttention = answerSelfcheckResult?.passed === false || sourceRecheckFailed || finishedBrain?.finished === false;
+        (!acceptance || acceptance.passed === true)) {
       if (!needsAttention) await progress?.mark("complete");
-      let completion = needsAttention
+      const completion = thinkWarning
+        ? `Your Brain is now on version ${PRODUCT_VERSION}. The update finished. One check needs attention.`
+        : needsAttention
         ? (finishedBrain?.finished === true &&
             !answerSelfcheckResult?.diagnostics?.some(row => row.status === 'fail')
           ? `Done. Your Brain is now on version ${PRODUCT_VERSION}. Some checks still need attention.`
           : `Your Brain is now on version ${PRODUCT_VERSION}.`)
         : `Done. Your Brain is now on version ${PRODUCT_VERSION} and passed its checks.`;
-      if (acceptance?.results.some(row => row.name === "think response contract" && row.status === "warn")) {
-        needsAttention = true;
-        completion = `Your Brain is now on version ${PRODUCT_VERSION}. The update finished. One check needs attention.`;
-      }
-      safelyReportUpdateResult(reportCompletion, { status: needsAttention ? "attention" : "verified", message: completion });
+      const status = needsAttention ? "attention" : "verified";
+      progress?.recordCompletion(status);
+      safelyReportUpdateResult(reportCompletion, { status, message: completion });
     }
     safelyReportUpdateResult(options.reportUpdateGuidance ?? printOwnerChecklist, restart);
   };
@@ -40380,8 +40428,22 @@ async function dispatchOwnerCommand(command, argv) {
     discover: discoverInstalledManifest,
     checkRuntime: () => !process.env.CLAUDE_CODE_REMOTE &&
       (process.platform !== "win32" || verifyWindowsRuntime([process.execPath, scriptPath]) === "verified"),
-    runUpdate: (path) => {
+    runUpdate: async (path) => {
       assertNotInRepair("owner-update");
+      if (process.platform === "win32") {
+        const { isSetupApprovedReleasePath, runOwnerApprovedReleaseUpdate } = await import("./scripts/run-approved-release-update.mjs");
+        if (isSetupApprovedReleasePath(path)) {
+          let result;
+          try { result = await runOwnerApprovedReleaseUpdate({ manifestPath: path }); }
+          catch (error) {
+            if (error?.code !== "APPROVED_RELEASE_ATTENTION") throw error;
+            return { status: "attention", message: 'The Brain update needs attention. Say "Update my Brain" again to retry the checks.' };
+          }
+          return result.status === "current"
+            ? { status: "current", message: "Your Brain is already on version " + result.versions.cli + " and passed its checks." }
+            : { status: "verified", message: "Your Brain is now on version " + result.versions.cli + " and passed its checks." };
+        }
+      }
       return runQuietOwnerUpdate(scriptPath, path, localToolEnvironment(process.env, {
         BRAIN_NO_WRANGLER_LOGIN: process.env.BRAIN_NO_WRANGLER_LOGIN,
         BRAIN_TEST_CHAIN: process.env.BRAIN_TEST_CHAIN,

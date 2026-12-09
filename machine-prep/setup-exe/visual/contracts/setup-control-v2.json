@@ -70,6 +70,13 @@
     "start": { "run": "id", "operation": "id", "provider": "provider" },
     "opened": { "run": "id", "operation": "id" }
   },
+  "routeAUpdate": {
+    "progressPhases": ["checking", "package-verified", "tools-staged", "installing", "readback", "verified"],
+    "progress": { "run": "id", "lease": "id", "phase": "updatePhase" },
+    "verifiedProgressField": { "version": "releaseVersion" },
+    "proof": { "type": "setup-update-proof", "run": "id", "hostname": "hostname", "version": "releaseVersion", "status": "verified", "connection": "verified", "daily": ["on", "absent"] },
+    "authority": "The kit reports progress. The active CLI lease proves its target after runtime and journey readback. Each Finish producer must send its own proof."
+  },
   "pageMessages": {
     "ui-ready": { "uiVersion": "build", "catalog": "digest" },
     "collect": { "revision": "revision", "choices": "choices" },

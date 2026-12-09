@@ -388,6 +388,27 @@ function validateMessage(message, session, pending) {
     fixedError('FRAME_LENGTH') : valid();
 }
 
+function validateSetupUpdate(message, session) {
+  const { progressPhases, progress } = protocol.routeAUpdate;
+  const version = item => typeof item === 'string' && /^[0-9]{1,9}(?:\.[0-9]{1,9}){2}$/u.test(item);
+  if (session?.routeA !== true || message?.run !== session.run || message.lease !== session.lease) return false;
+  if (message.type === 'setup-update-progress') {
+    return session.role === 'kit' && wireShape(message, message.type, { ...progress,
+      phase: phase => progressPhases.includes(phase) &&
+        progressPhases.indexOf(phase) > progressPhases.indexOf(session.phase) &&
+        (session.phase !== undefined || phase === 'checking'),
+      ...(message.phase === 'verified' ? { version } : {}) });
+  }
+  return session.role === 'cli' && version(session.resolvedVersion) && message.type === 'journey-presentation' &&
+    wireShape(message, message.type, { run: 'id', lease: 'id', payload: value => exact(value, {
+      type: item => item === 'setup-update-proof', run: item => item === session.run,
+      hostname: item => hostname(item) && (!session.hostname || item === session.hostname),
+      version: item => item === session.resolvedVersion,
+      status: item => item === 'verified', connection: item => item === 'verified',
+      daily: item => ['on', 'absent'].includes(item),
+    }) });
+}
+
 function snapshot(value) {
   if (!value || typeof value !== 'object') return value;
   const entries = Object.entries(value).map(([key, child]) => [key, snapshot(child)]);
@@ -467,4 +488,4 @@ function reducePending(state, message) {
   }
 }
 
-module.exports = { decodeFrame, validateMessage, validateReply, canonicalBinding, reducePending };
+module.exports = { decodeFrame, validateMessage, validateReply, canonicalBinding, reducePending, validateSetupUpdate };

@@ -1,6 +1,6 @@
 ﻿# Windows PowerShell 5.1 build host. Does not fetch dependencies, sign or publish.
 [CmdletBinding()]
-param([string]$Destination='', [string]$WebViewSdk='', [string]$DependencyPins='', [switch]$TextOnly, [switch]$Preview, [switch]$TestBuild, [string]$TestOverlay='', [string]$OwnerKitZip='')
+param([string]$Destination='', [string]$WebViewSdk='', [string]$DependencyPins='', [switch]$TextOnly, [switch]$Preview, [switch]$TestBuild, [string]$TestOverlay='', [string]$OwnerKitZip='', [string]$UpdateBasePin='')
 Set-StrictMode -Version 2.0
 $ErrorActionPreference='Stop'
 if ($TestBuild -and ($TextOnly -or $Preview)) { throw 'BUILD_TEST_REQUIRES_VISUAL' }
@@ -36,6 +36,7 @@ $compilerArgs=@('/nologo',$target,'/main:Program','/platform:x64','/optimize+',(
     ('/resource:'+$stagedEngine+',setup.ps1'),
     '/reference:System.Web.Extensions.dll','/reference:System.IO.Compression.dll','/reference:System.IO.Compression.FileSystem.dll')
 if ($TestBuild) { $compilerArgs+='/define:SETUP_TEST' }
+if ($UpdateBasePin) { $compilerArgs+='/define:PREPARED_CLIENT_LAYOUT' }
 if ($TextOnly) {
     $compilerArgs+='/define:TEXT_ONLY'
 } else {
@@ -57,7 +58,8 @@ if ($TextOnly) {
     if(Test-Path -LiteralPath $bundle){throw 'BUILD_BUNDLE_EXISTS'}
     $null=New-Item -ItemType Directory -Path $bundle
     Copy-Item -LiteralPath (Split-Path $flowPath -Parent) -Destination (Join-Path $bundle 'ui') -Recurse
-    foreach($name in @('setup.ps1','visual-bridge.ps1','update.ps1','engine-observer.ps1','engine-hooks.json','visual-numbered.ps1','setup-control.ps1','anthropic-key-runner.mjs','bank-key-runner.mjs','bank-daily.mjs')) {Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination (Join-Path $bundle $name)}
+    foreach($name in @('setup.ps1','visual-bridge.ps1','update.ps1','engine-observer.ps1','engine-hooks.json','visual-numbered.ps1','setup-control.ps1','install-update-bridge.ps1','anthropic-key-runner.mjs','bank-key-runner.mjs','bank-daily.mjs')) {Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination (Join-Path $bundle $name)}
+    if ($UpdateBasePin) { Copy-Item -LiteralPath $UpdateBasePin -Destination (Join-Path $bundle 'install-update-base.json') }
     if ($TestBuild) {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'setup-test-driver.js') -Destination (Join-Path $bundle 'setup-test-driver.js')
         foreach($testOnlyFile in @('setup-test-journey.js','setup-test-owner.js','setup-test-observe.mjs')) {
@@ -107,6 +109,7 @@ if ($TextOnly) {
     if ($TestBuild) { $hostSources+=Join-Path $PSScriptRoot 'SetupTest.cs' }
     if ($TestBuild) { $hostSources+=Join-Path $PSScriptRoot 'SetupTestJourney.cs' }
     if ($TestBuild) { $hostDefines=@('/define:SETUP_TEST') }
+    if ($UpdateBasePin) { $hostDefines+='/define:PREPARED_CLIENT_LAYOUT' }
     $global:LASTEXITCODE=0
     & $csc @hostDefines /nologo /target:library /platform:x64 /optimize+ ('/out:'+$hostDll) /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll ('/reference:'+(Join-Path $WebViewSdk 'Microsoft.Web.WebView2.Core.dll')) ('/reference:'+(Join-Path $WebViewSdk 'Microsoft.Web.WebView2.WinForms.dll')) @hostSources
     if ($global:LASTEXITCODE -ne 0) { throw 'BUILD_VISUAL_HOST_FAILED' }
@@ -149,7 +152,7 @@ $global:LASTEXITCODE=0
 if ($global:LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $exe)) { throw 'BUILD_LAUNCHER_FAILED' }
 $info=[Diagnostics.FileVersionInfo]::GetVersionInfo($exe)
 if ($info.FileVersion -cne $version -or $info.CompanyName -cne 'Financial Brain LLC' -or $info.ProductName -cne 'Financial Brain Setup') { throw 'BUILD_IDENTITY_INVALID' }
-& (Join-Path $PSScriptRoot 'verify-ui-bundle.ps1') -Exe $exe -SourceRoot (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) -TextOnly:$TextOnly -TestBuild:$TestBuild -TestPlan $(if($TestBuild){Join-Path $Destination 'engine-hooks.test-build.json'}else{''})
+& (Join-Path $PSScriptRoot 'verify-ui-bundle.ps1') -Exe $exe -SourceRoot (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) -TextOnly:$TextOnly -TestBuild:$TestBuild -TestPlan $(if($TestBuild){Join-Path $Destination 'engine-hooks.test-build.json'}else{''}) -UpdateBasePin $UpdateBasePin
 if (-not $?) { throw 'BUILD_BUNDLE_VERIFICATION_FAILED' }
 if (-not $TextOnly) {
     & (Join-Path $PSScriptRoot 'verify-test-separation.ps1') -Exe $exe -TestBuild:$TestBuild

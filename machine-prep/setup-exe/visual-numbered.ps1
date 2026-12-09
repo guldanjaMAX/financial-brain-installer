@@ -6,6 +6,7 @@ $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot 'engine-observer.ps1')
 try {
     Assert-SetupControlLive
+    . (Join-Path $PSScriptRoot 'install-update-bridge.ps1')
     $global:LASTEXITCODE=$null
     & (Get-VisualEngineScript $Engine) -SetupConsent:$SetupConsent
     if ($null -eq $global:LASTEXITCODE) { throw 'NUMBER_ONE_STOPPED' }

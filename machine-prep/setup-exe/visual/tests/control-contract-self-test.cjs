@@ -78,6 +78,18 @@ check('canonical types are exact and own properties cannot disappear', ref => {
   succeeds(ref.canonicalBinding({ list: [0, false, null], name: 'Owner' }));
 });
 
+check('Route A accepts only checked progress and proof from the current producer', ref => {
+  for (const vector of require('../contracts/vectors.json').routeA) {
+    const lease = vector.staleLease ? id('9') : wire.lease;
+    const message = vector.phase ? { ...wire, lease, type: 'setup-update-progress', phase: vector.phase,
+      ...(vector.version ? { version: vector.version } : {}) } : { ...wire, lease, type: 'journey-presentation',
+      payload: { type: 'setup-update-proof', run: wire.run, hostname: 'fixture.invalid',
+        version: vector.proofVersion, status: 'verified', connection: 'verified', daily: 'on' } };
+    assert.equal(ref.validateSetupUpdate(message, { ...session, routeA: true, role: vector.role,
+      phase: vector.previous, resolvedVersion: vector.resolvedVersion }), vector.valid, vector.case);
+  }
+});
+
 check('length cap, truncation, invalid byte sequences and split multibyte input', ref => {
   const good = frame(JSON.stringify({ label: 'Owner 😀' }));
   const split = good.indexOf(Buffer.from('😀')) + 1;

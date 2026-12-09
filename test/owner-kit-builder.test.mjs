@@ -32,12 +32,15 @@ test('real CLI verifies the C9 archive then identifies the missing enclosing kit
   assert.equal(result.packageFileCount,1520);assert.equal(existsSync(out),false);
  }finally{rmSync(dir,{recursive:true,force:true});}
 });
-test('all original hook sources and 57 sequential anchors are validated with reversible overlays',async()=>{
+test('all original hook sources and the reviewed Route A anchors are validated with reversible overlays',async()=>{
  const {verifyHooks}=await load();const files={'setup.ps1':readFileSync(join(source,'visual/source/setup-exe/engine/setup.ps1')),'start.ps1':fixture('start.ps1'),'steps.ps1':fixture('steps.ps1')};
- assert.equal(verifyHooks(files,plan()),57);
+ const hooks=plan();
+ assert.deepEqual(hooks.files['steps.ps1'].hooks.filter(hook=>hook.id.startsWith('route-a-')).map(hook=>hook.id),
+  ['route-a-source-and-proof','route-a-initial','route-a-reopen']);
+ assert.equal(verifyHooks(files,hooks),60);
  for(const name of Object.keys(files)){
   assert.throws(()=>verifyHooks({...files,[name]:Buffer.concat([files[name],Buffer.from('drift')])},plan()),{message:'OWNER_KIT_HOOK_SOURCE_HASH'});
-  assert.equal(verifyHooks(files,plan()),57,'green after each reached source check');
+  assert.equal(verifyHooks(files,plan()),60,'green after each reached source check');
  }
 });
 test('real CLI reaches the frozen source ZIP pin after C9 validation and rejects a nonempty synthetic ZIP without output',
@@ -60,7 +63,7 @@ test('OWNER start derives runtime pins, file counts, source, payload and the exe
  assert.deepEqual(reverseOwnerStart(rendered),original,'every unrelated byte, including CRLF, survives');
  const files={'setup.ps1':readFileSync(join(source,'visual/source/setup-exe/engine/setup.ps1')),'start.ps1':rendered.bytes,'steps.ps1':fixture('steps.ps1')};
  const next=plan();next.files['start.ps1'].sha256=(await import('../machine-prep/setup-exe/bundle-identity.mjs')).sha256(rendered.bytes);
- assert.equal((await load()).verifyHooks(files,next),57);
+ assert.equal((await load()).verifyHooks(files,next),60);
 });
 test('OWNER version rendering rejects missing and duplicate decision anchors after a valid control',
  {skip:!archivePath||!identityPath?'set OWNER_KIT_ARCHIVE and OWNER_KIT_IDENTITY':false},async()=>{

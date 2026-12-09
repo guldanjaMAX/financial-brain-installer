@@ -10,6 +10,7 @@ export const UPDATE_PHASES = Object.freeze([
   'assistants_complete', 'local_complete', 'complete',
 ]);
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const outcomes = ['verified', 'attention', 'unverified'];
 
 /** Metadata only. A checkpoint is a hint to re-prove state, never permission
  * to resume writers or skip an answer check. Existing custody receipts remain
@@ -22,6 +23,21 @@ export function openUpdateProgress({ manifestPath, version, runtimeSha256, pinMa
   const binding = hash([pin.target, version, runtimeSha256]);
   const root = join(home, '.brain', 'update-progress', binding);
   const storage = (directory, phase) => upgradeSelfcheckCheckpoint(hash(phase), { ...fileOptions, directory });
+  const completion = () => {
+    const current = pinManifest(pin.target);
+    const identity = { schema_version: 1, binding, manifest_sha256: current.fingerprint };
+    const receipt = storage(join(root, current.fingerprint, 'completion'), 'completion');
+    const read = () => {
+      const saved = receipt.read();
+      if (saved === null) return null;
+      if (!outcomes.includes(saved.outcome) ||
+          JSON.stringify(saved) !== JSON.stringify({ ...identity, outcome: saved.outcome })) {
+        throw new Error('Update completion did not read back exactly');
+      }
+      return saved;
+    };
+    return { receipt, identity, read };
+  };
   const coordinates = phase => {
     if (!UPDATE_PHASES.includes(phase)) throw new Error('Invalid update phase');
     const current = pinManifest(pin.target);
@@ -37,6 +53,18 @@ export function openUpdateProgress({ manifestPath, version, runtimeSha256, pinMa
   };
   return Object.freeze({
     has: read,
+    readCompletion: () => completion().read()?.outcome ?? 'unverified',
+    clearCompletion() {
+      const { receipt, read } = completion();
+      const saved = read();
+      if (saved) receipt.clear(saved);
+    },
+    recordCompletion(outcome) {
+      if (!outcomes.includes(outcome)) throw new Error('Invalid update completion');
+      const { receipt, identity, read } = completion();
+      receipt.replace({ ...identity, outcome });
+      if (read()?.outcome !== outcome) throw new Error('Update completion was not published');
+    },
     async mark(phase) {
       const { record, directory } = coordinates(phase);
       if (!read(phase)) {

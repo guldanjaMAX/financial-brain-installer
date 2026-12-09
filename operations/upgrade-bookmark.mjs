@@ -4,6 +4,7 @@ import fs from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve, win32 } from "node:path";
 import { windowsFileChildEnvironment } from "./current-user-file.mjs";
+import { replaceFileWithRetrySync } from "./rename-retry.mjs";
 
 // Windows PowerShell startup alone takes 15-25 seconds on some owner PCs and
 // CI runners. Keep a finite bound with room for startup and ACL readback.
@@ -203,7 +204,8 @@ function accessUpgradeFile(record, {
     }
   };
   directory = resolve(directory);
-  if (action === "write") ensureDirectory(directory);
+  const writing = action === "write" || action === "replace";
+  if (writing) ensureDirectory(directory);
   else {
     // A read never creates the receipt directory or modifies its ACL.
     for (let path = directory;; path = dirname(path)) {
@@ -223,10 +225,11 @@ function accessUpgradeFile(record, {
   if (platform !== "win32" && ((directoryStat.mode & 0o077) !== 0 || directoryStat.uid !== process.getuid())) {
     throw new Error("recovery directory must be private and owned by this user");
   }
-  const verifyOnly = action !== "write";
+  const verifyOnly = !writing;
   if (platform === "win32") windowsAcl(directory, { directory: true, verifyOnly });
   if (platform === "darwin") macAcl(directory, { verifyOnly });
-  const path = join(directory, filename);
+  const destination = join(directory, filename);
+  const path = action === "replace" ? join(directory, `.${randomUUID()}.pending`) : destination;
   const assertReceipt = (stat) => {
     if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 ||
         (platform !== "win32" && ((stat.mode & 0o077) !== 0 || stat.uid !== process.getuid()))) {
@@ -299,6 +302,17 @@ function accessUpgradeFile(record, {
       macAcl(directory, { verifyOnly: true });
     }
   } finally { io.closeSync(readFd); }
+  if (action === "replace") {
+    replaceFileWithRetrySync(path, destination, { platform, rename: io.renameSync, revalidate() {
+      if (!sameFile(writtenStat, io.lstatSync(path)) || !sameFile(directoryStat, assertDirectory(directory))) {
+        throw new Error("update checkpoint identity changed");
+      }
+      try { assertReceipt(io.lstatSync(destination)); }
+      catch (error) { if (error.code !== "ENOENT") throw error; }
+    } });
+    syncDirectory(directory);
+    return destination;
+  }
   return path;
 }
 
@@ -318,6 +332,7 @@ export function upgradeSelfcheckCheckpoint(binding, { home = homedir(), ...optio
   return {
     read: () => accessUpgradeFile(null, settings, { filename, action: "read" }),
     claim: record => accessUpgradeFile(record, settings, { filename, stamp: false }),
+    replace: record => accessUpgradeFile(record, settings, { filename, action: "replace", stamp: false }),
     clear: record => accessUpgradeFile(record, settings, { filename, action: "clear" }),
   };
 }

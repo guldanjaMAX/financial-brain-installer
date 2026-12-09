@@ -1101,7 +1101,10 @@ public sealed class VisualHost : Form
                 else failure = "browser-open-failed";
             } catch (System.ComponentModel.Win32Exception) { failure = "browser-open-failed"; }
         }
-        if ((reconnect == "claude" && failure != null) || (reconnect == "google" && failure != null) || (reconnect == "passkey" && failure != null) || (reconnect == "daily" && failure != null)) {
+        var engineStop = engineOutput == null ? null : engineOutput.Stop;
+        bool stoppedUpdate = engineStop != null && SetupFacts.Is(engineStop.Check, "update-incomplete", "update-shell-release");
+        if (failure != null && !stoppedUpdate &&
+            SetupFacts.Is(reconnect, "claude", "google", "passkey", "daily")) {
             // The helper has drained. Keep the original finished Brain capability,
             // including a retry sequence that cannot replay a consumed approval.
             finishedRetrySequence = broker == null ? nextSequence : broker.NextPromptSequence;
@@ -1164,7 +1167,10 @@ public sealed class VisualHost : Form
                     if (view == "claude") Send(request.Frame);
                 }
             });
-            broker = new SetupBroker(onboarding.Run, build, catalogHash, () => EnvironmentTick(), providers, nextSequence);
+            string reconnectMode;
+            bool passkeyOnly = environment.TryGetValue("BRAIN_SETUP_RECONNECT", out reconnectMode) && reconnectMode == "passkey";
+            broker = new SetupBroker(onboarding.Run, build, catalogHash, () => EnvironmentTick(), providers, nextSequence,
+                File.Exists(Path.Combine(root, "install-update-base.json")), passkeyOnly);
             if (finishedAction) broker.BindFinishedBrain(finishAddress);
             var currentBroker = broker;
             broker.OperationAllowed = providers.CanOpen;
@@ -1507,9 +1513,10 @@ public sealed class VisualHost : Form
         }
         stop = stop ?? SetupStop.ForRecovery(specificStopReason ?? recoveryReason, stage, exit);
         stopJournal.Stop(stop);
+        Action retry = stop.Check == "update-shell-release" ? null : (Action)RetrySetup;
         NativeRecovery.AttachPanel(this, recoveryReason, help, build, ownership.Active, false, specificStopReason,
             helpReplyAddress, checkpoint, launchLog == null ? null : launchLog.Tail(),
-            (Action)RetrySetup,
+            retry,
             retryApproved ? web : null, exit, tail, stop, stopJournal.Failed);
         if (recoveryWait != null && !retrying) RefreshRecoveryRetry();
     }

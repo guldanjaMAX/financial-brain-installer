@@ -130,10 +130,10 @@ internal static class NativeSetupProgress
         try {
             string client = Path.Combine(local, "FinancialBrainClient");
             if (!Present(client, true)) return "fresh";
-            string run = Path.Combine(client, "0436");
+            string run = Path.Combine(client, SetupClientLayout.RunDirectory);
             if (!Present(run, true)) return "fresh";
             bool prepared = Marker(run, "START-READY.txt", "Preparation completed; this is not setup or release acceptance.");
-            bool owned = Marker(run, "SETUP-OWNED.txt", "Financial Brain Setup 0.4.36");
+            bool owned = Marker(run, "SETUP-OWNED.txt", SetupClientLayout.OwnedMarker);
             if (!prepared && !owned) return "incompatible";
             bool created = Marker(run, "CREATE-DONE.txt", Completed);
             if (!created && Present(Path.Combine(run, "CREATE-STARTED.json"), false)) return "incomplete-remote-write";
@@ -155,7 +155,7 @@ internal static class NativeSetupProgress
         try {
             string checkpoint = Read(local);
             if (checkpoint != "safe-continuation" && checkpoint != "finished") return new string[0];
-            string run = Path.Combine(local, "FinancialBrainClient", "0436");
+            string run = Path.Combine(local, "FinancialBrainClient", SetupClientLayout.RunDirectory);
             var completed = new System.Collections.Generic.List<string>();
             if (!Marker(run, "START-READY.txt", "Preparation completed; this is not setup or release acceptance."))
                 return new string[0];
@@ -230,6 +230,12 @@ internal sealed class RecoveryPage
             page.Body = "Windows did not allow this required tool to start. Nothing is broken. " + stop.ToolFacts +
                 " Ask IT to review the rule and allow this tool. Choose Try again after IT allows it.";
             page.ItRequest = stop.ItRequest; page.Link = "Get help";
+        } else if (check == "update-incomplete" || check == "update-shell-release") {
+            page.Key = check; page.Phase = 2; page.Link = "Get help";
+            bool shell = check == "update-shell-release";
+            page.Headline = shell ? "This Brain update needs a newer Setup" : "Setup paused during the Brain update";
+            page.Body = shell ? "Ask your installer for the compatible Setup release." :
+                "Try again to continue the approved update for this Brain.";
         } else if (check == "kit-folder") {
             page.Key = "kit-folder"; page.Phase = 0; page.Eyebrow = "SETUP FILES";
             page.Headline = "Setup could not prepare its local files";

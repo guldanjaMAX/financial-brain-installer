@@ -22,8 +22,11 @@ if (-not $env:BRAIN_SETUP_SESSION) { & $engine; exit $LASTEXITCODE }
 . (Join-Path $PSScriptRoot 'engine-observer.ps1')
 try {
     Assert-SetupControlLive
+    . (Join-Path $PSScriptRoot 'install-update-bridge.ps1')
     $global:LASTEXITCODE=$null
-    $finished=Join-Path $env:LOCALAPPDATA 'FinancialBrainClient\0436\SETUP-FINISHED.json'
+    $runDirectory=if ($null -ne $script:SetupBasePin) { $script:SetupBasePin.runDirectory } else { '0436' }
+    $runPath=Join-Path $env:LOCALAPPDATA ('FinancialBrainClient\'+$runDirectory)
+    $finished=Join-Path $runPath 'SETUP-FINISHED.json'
     if ($env:BRAIN_SETUP_RECONNECT -cin @('claude','google','passkey','daily') -or (Test-Path -LiteralPath $finished)) {
         Write-VisualDiagnosticStage $(if ($env:BRAIN_SETUP_RECONNECT -ceq 'google') { 'google' } elseif ($env:BRAIN_SETUP_RECONNECT -ceq 'claude') { 'connection' } else { 'finish' })
         . $engine -FunctionsOnly
@@ -39,15 +42,16 @@ try {
         }
         Assert-PlainPath $kit
         . (Get-VisualEngineScript (Join-Path $kit 'steps.ps1')) -StepsFunctionsOnly
-        $script:Run=Assert-LocalPath (Join-Path $env:LOCALAPPDATA 'FinancialBrainClient\0436')
+        $script:Run=Assert-LocalPath $runPath
         # Retain executable integrity checks; no preparation or saved-stage validator runs.
         Test-ClientFiles $script:Run -AllowRunFiles
         Assert-SetupRuntimeArchive $script:Run
-        Test-ExpandedPackage (Join-Path $env:SystemRoot 'System32\tar.exe') (Join-Path $script:Run 'brain-installer-0.4.46.tgz') $script:Run
+        Test-ExpandedPackage (Join-Path $env:SystemRoot 'System32\tar.exe') (Join-Path $script:Run $script:RuntimePackageFilename) $script:Run
         Set-Location -LiteralPath $script:Run
         $script:Manifest=Join-Path $script:Run 'brain.manifest.json'
         $script:Brain=Join-Path $script:Run 'package\brain.mjs'
         $script:Node=(Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+        Invoke-SetupUpdateBridge
         Invoke-FinishedSetupFlow -ConnectClaude:($env:BRAIN_SETUP_RECONNECT -ceq 'claude') -ConnectGoogle:($env:BRAIN_SETUP_RECONNECT -ceq 'google') -OpenBrain:($env:BRAIN_SETUP_RECONNECT -ceq 'passkey') -RepairDaily:($env:BRAIN_SETUP_RECONNECT -ceq 'daily')
         $global:LASTEXITCODE=0
     } else {

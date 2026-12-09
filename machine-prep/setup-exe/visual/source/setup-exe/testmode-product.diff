@@ -4,8 +4,8 @@
  import { withSetupTimings, setupTimingStep } from "./operations/setup-timings.mjs";
  export { withSetupTimings } from "./operations/setup-timings.mjs";
  import { setupProxyEnvironment } from "./operations/setup-proxy-environment.mjs";
--import { verifiedInstallerSession, installerBinding, installerPause, installerErrorCode, installerText, installerChildEnvironment, installerDigest } from "./operations/installer-session.mjs";
-+import { verifiedInstallerSession, installerBinding, installerPause, installerErrorCode, installerText, installerChildEnvironment, installerDigest, installerTestAccount } from "./operations/installer-session.mjs";
+-import { verifiedInstallerSession, installerBinding, installerPause, installerErrorCode, installerText, installerChildEnvironment, installerDigest, installerManifestIdentities } from "./operations/installer-session.mjs";
++import { verifiedInstallerSession, installerBinding, installerPause, installerErrorCode, installerText, installerChildEnvironment, installerDigest, installerManifestIdentities, installerTestAccount } from "./operations/installer-session.mjs";
  export { createNumberedInstallerSession } from "./operations/installer-session.mjs";
  import { openUpdateProgress } from "./operations/update-progress.mjs";
  import { canAttemptUnread, recordUnreadInput, resolveUnreadInput, unreadInputSummary, unreadRevision, unreadEntry, unreadInputHoldReason } from "./ingest/unread-inputs.mjs";

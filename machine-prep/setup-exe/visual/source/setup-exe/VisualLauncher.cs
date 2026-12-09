@@ -269,7 +269,7 @@ internal static class FinishedSetupRerun
     internal static bool HasFinished(string local)
     {
         CheckPath(local);
-        string run = Path.Combine(local, "FinancialBrainClient", "0436");
+        string run = Path.Combine(local, "FinancialBrainClient", SetupClientLayout.RunDirectory);
         CheckPath(run);
         string context = Path.Combine(run, "SETUP-FINISHED.json");
         CheckPath(context);
@@ -351,7 +351,7 @@ internal static class FinishedSetupRerun
     internal static void Archive(string local, Action<string, string> moveDirectory, Action<string, string> moveFile)
     {
         CheckPath(local);
-        string run = Path.Combine(local, "FinancialBrainClient", "0436");
+        string run = Path.Combine(local, "FinancialBrainClient", SetupClientLayout.RunDirectory);
         string draft = Path.Combine(local, "FinancialBrainSetup", "onboarding-choices-v1.json");
         CheckPath(run); CheckPath(draft);
         if (!Directory.Exists(run) || Directory.Exists(draft)) throw new InvalidDataException("FINISHED_PATH");

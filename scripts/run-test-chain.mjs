@@ -6,7 +6,7 @@ import { checkoutIdentity, classifyCommand, gateEnvironment, gateSummary, loadQu
 
 export const CREDENTIAL_GUARD_PATH = fileURLToPath(new URL("../test/helpers/credential-helper-guard.cjs", import.meta.url));
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
-const ALLOWED_NODE_FLAGS = new Set(["--no-warnings", "--test"]);
+const ALLOWED_NODE_FLAGS = new Set(["--experimental-vm-modules", "--no-warnings", "--test"]);
 const TEST_MODULE = /^(?:eval|scripts|test|worker\/test)\/[A-Za-z0-9._/-]+\.mjs$/u;
 
 export const RUNNER_TEST_COMMAND = "node test/test-chain-runner.test.mjs";
@@ -80,6 +80,8 @@ export const POST_LAUNCHER_TEST_COMMANDS = Object.freeze([
   "node --test test/drive-first-load-1206.test.mjs",
   "node --test test/drive-first-load-result-1207.test.mjs",
   "node --test test/update-setup-owned-1207.test.mjs",
+  "node --test test/approved-release-update.test.mjs test/install-update-finish.test.mjs",
+  "node --experimental-vm-modules --test test/review-probes.test.mjs test/completion-attention-probe.test.mjs",
   "node --test test/finish-checks-regression.test.mjs",
   "node --test test/setup-daily-c4.test.mjs",
   "node --test test/setup-smoke-errors-c4.test.mjs",
@@ -1737,6 +1739,8 @@ export const TEST_COMMANDS = Object.freeze([
   "node --test test/drive-first-load-1206.test.mjs",
   "node --test test/drive-first-load-result-1207.test.mjs",
   "node --test test/update-setup-owned-1207.test.mjs",
+  "node --test test/approved-release-update.test.mjs test/install-update-finish.test.mjs",
+  "node --experimental-vm-modules --test test/review-probes.test.mjs test/completion-attention-probe.test.mjs",
   "node --test test/finish-checks-regression.test.mjs",
   "node --test test/setup-daily-c4.test.mjs",
   "node --test test/setup-smoke-errors-c4.test.mjs",

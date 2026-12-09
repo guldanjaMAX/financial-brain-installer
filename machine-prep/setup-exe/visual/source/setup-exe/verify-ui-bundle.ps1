@@ -1,5 +1,5 @@
 # Independent readback of signed or unsigned launcher resources, without starting the EXE.
-[CmdletBinding()]param([Parameter(Mandatory=$true)][string]$Exe,[Parameter(Mandatory=$true)][string]$SourceRoot,[switch]$TextOnly,[switch]$TestBuild,[string]$TestPlan='')
+[CmdletBinding()]param([Parameter(Mandatory=$true)][string]$Exe,[Parameter(Mandatory=$true)][string]$SourceRoot,[switch]$TextOnly,[switch]$TestBuild,[string]$TestPlan='',[string]$UpdateBasePin='')
 Set-StrictMode -Version 2.0
 $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot 'engine-source.ps1')
@@ -26,6 +26,8 @@ if ($TestBuild) { $expected+='setup-test-driver.js' }
 if ($TestBuild) { $expected+='setup-test-channel.js' }
 if ($TestBuild) { $expected+=@('setup-test-journey.js','setup-test-owner.js','setup-test-observe.mjs') }
 $actual=@($manifest.PSObject.Properties | ForEach-Object {$_.Name})
+$expected+='install-update-bridge.ps1'
+if ($UpdateBasePin) { $expected+='install-update-base.json' }
 if($actual.Count -ne $expected.Count -or @(Compare-Object $expected $actual -CaseSensitive).Count -ne 0){throw 'READBACK_ALLOWLIST'}
 $zip=$assembly.GetManifestResourceStream('bundle.zip')
 if(-not $zip){throw 'READBACK_ZIP_MISSING'}
@@ -41,6 +43,7 @@ try {
   if($hash -cne $manifest.PSObject.Properties[$name].Value){throw 'READBACK_MANIFEST_HASH'}
   $source=if(($name.StartsWith('ui/') -or $name.StartsWith('contracts/'))){Join-Path $SourceRoot $name}else{Join-Path $PSScriptRoot $name}
   if($TestBuild -and $name -ceq 'engine-hooks.json'){$source=$TestPlan}
+  if($name -ceq 'install-update-base.json'){$source=$UpdateBasePin}
   if($name -notmatch '\.dll$' -and (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash.ToLowerInvariant() -cne $hash){throw 'READBACK_SOURCE_HASH'}
  }
 } finally {$archive.Dispose();$zip.Dispose()}

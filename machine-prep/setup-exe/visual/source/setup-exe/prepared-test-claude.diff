@@ -1,0 +1,45 @@
+diff --git a/bundle/visual-bridge.ps1 b/bundle/visual-bridge.ps1
+--- a/bundle/visual-bridge.ps1
++++ b/bundle/visual-bridge.ps1
+@@ -257,6 +257,11 @@
+ function Invoke-VisualClaudeReadiness([string]$Claude) {
+     if ($env:BRAIN_SETUP_CLAUDE_DEFERRED -ceq '1') { return }
+     Write-VisualDiagnosticStage 'claude'
++    # The TEST host forwards this marker with the validated one-shot credentials.
++    if ($env:BRAIN_SETUP_TEST_AUTH -ceq 'api-key-v1') {
++        if ($Claude -and (Get-VisualClaudeAuthStatus $Claude) -eq 0) { return }
++        throw 'CLAUDE_AUTH_STATUS_FAILED'
++    }
+     # Cached and newly signed-in accounts both require the same owner review.
+     while ($true) {
+         $result=Open-SetupProvider $env:BRAIN_SETUP_CLAUDE_OPERATION 'claude' $env:BRAIN_SETUP_CLAUDE_BINDING
+diff --git a/bundle/setup-test-owner.js b/bundle/setup-test-owner.js
+index bbd4f22..5e9a08e 100644
+--- a/bundle/setup-test-owner.js
++++ b/bundle/setup-test-owner.js
+@@ -176,6 +176,6 @@
+     const now=()=>api.Date.now();
+-    const request=async(path,body,headers={})=>{
++    const request=async(path,body,headers={},timeoutMs=120000)=>{
+       lastStep=String(path).split('?')[0];
+       const response=await api.fetch(path,{method:body===undefined?'GET':'POST',credentials:'same-origin',
+-        cache:'no-store',redirect:'error',signal:api.AbortSignal.timeout(120000),
++        cache:'no-store',redirect:'error',signal:api.AbortSignal.timeout(timeoutMs),
+         headers:{'Content-Type':'application/json','X-Brain-App':'1',...headers},...(body===undefined?{}:{body:JSON.stringify(body)})});
+@@ -326,6 +326,12 @@
+     async function bank() {
+-      const before=await request('/api/bank-feed/status');
+-      need(before.provider==='plaid','bank-provider-not-plaid');
+-      need(before.environment==='sandbox','bank-not-sandbox');
+-      need(before.connections?.length===0,'bank-not-fresh-sandbox');
++      // The bank save can finish before the serving Worker sees the configuration.
++      await poll(async()=>{
++        const status=await request('/api/bank-feed/status',undefined,{},5000);
++        const providerVisible=status.provider!=null;
++        if(providerVisible)need(status.provider==='plaid','bank-provider-not-plaid');
++        if(providerVisible||status.environment!=null)need(status.environment==='sandbox','bank-not-sandbox');
++        if(providerVisible||status.connections!=null)
++          need(Array.isArray(status.connections)&&status.connections.length===0,'bank-not-fresh-sandbox');
++        return providerVisible&&status.configured===true?status:null;
++      },'bank-config-not-visible',1);
+       const link=await request('/api/bank-feed/link-token',{request_id:random()});

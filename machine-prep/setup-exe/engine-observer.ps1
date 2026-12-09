@@ -50,6 +50,8 @@ function Write-VisualEngineFailure([Management.Automation.ErrorRecord]$Failure) 
             'MODEL_SETUP_PENDING' { 'model-proof' }
             { $_ -cin @('CLAUDE_CONNECTION_UNVERIFIED','CONNECTION_INCOMPLETE') } { 'connection-proof' }
             'GOOGLE_CONNECT_FAILED' { 'google-proof' }
+            'APPROVED_RELEASE_CONTRACT' { 'update-shell-release' }
+            { $_ -cin @('APPROVED_RELEASE_INCOMPLETE','APPROVED_RELEASE_OWNER','APPROVED_RELEASE_RUNTIME','APPROVED_RELEASE_READBACK') } { 'update-incomplete' }
             { $_ -cin @('SETUP_JOURNEY_PENDING','VISUAL_DONE_INCOMPLETE') } { 'journey-proof' }
             'FIRST_FILES_NOT_READY' { 'first-files-timeout' }
             { $_ -cin @('PLAN_FAILED','PRODUCT_STEP_FAILED','PRODUCT_SMOKE_FAILED','SETUP_PRODUCT_OPERATION_STOPPED') } { 'product-operation' }

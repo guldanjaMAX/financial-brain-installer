@@ -189,7 +189,7 @@
   const hostTypes = new Set(['boot', 'event', 'hello-ack', 'prompt', 'consumed', 'lease-ready', 'status', 'heartbeat', 'claude-preparation',
     'provider-feedback', 'operation-open', 'operation-result', 'operations', 'disclosures', 'folder-services', 'folder-result', 'view', 'sources', 'answer-preview', 'finish-ready',
     'finish-live-status', 'installation-finish', 'creation-restored', 'brain-open-result', 'bank-open-result', 'bank-keys-ready', 'bank-keys-progress', 'bank-keys-result', 'daily-repair-result', 'bank-browser-opening', 'connector-copy-result', 'claude-connectors-open-result', 'finish-reconnect-started', 'finish-reconnect-unavailable', 'finish-reconnect-complete', 'creation-timing',
-    'help-browser', 'help-browser-copy-result', 'setup-browser-result', 'setup-browser-copy-result', 'local-clients', 'browser-launch', 'claude-attempt', 'help-result', 'help-copy-result', 'host-lost', 'prework-offer', 'cloudflare-upgrade-unavailable', 'retry-draft', 'saved-choices-warning', 'saved-progress']);
+    'help-browser', 'help-browser-copy-result', 'setup-browser-result', 'setup-browser-copy-result', 'local-clients', 'browser-launch', 'claude-attempt', 'help-result', 'help-copy-result', 'host-lost', 'prework-offer', 'cloudflare-upgrade-unavailable', 'retry-draft', 'saved-choices-warning', 'saved-progress', 'setup-update-progress']);
 
   function flowValid(flow, catalogue) {
     return flow?.schema === 1 && flow.screens && flow.solo?.paused && Array.isArray(flow.engineEmits) &&

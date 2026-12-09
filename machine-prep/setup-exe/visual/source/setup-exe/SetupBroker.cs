@@ -544,6 +544,8 @@ internal sealed class SetupBroker : IDisposable
     private readonly Dictionary<int, Producer> producers = new Dictionary<int, Producer>();
     private readonly Func<long> now;
     private readonly ProviderSurface provider;
+    private readonly bool requireUpdateProof, passkeyOnly;
+    private string resolvedUpdateVersion;
     private Producer next;
     private Lease active;
     private Pending pending;
@@ -585,6 +587,9 @@ internal sealed class SetupBroker : IDisposable
         internal readonly string Id = Guid.NewGuid().ToString("N");
         internal Producer Producer;
         internal NamedPipeServerStream Pipe;
+        internal string UpdateHostname;
+        internal string UpdateDaily;
+        internal int UpdatePhase = -1;
     }
     private sealed class Pending
     {
@@ -593,10 +598,15 @@ internal sealed class SetupBroker : IDisposable
         internal bool Issued;
     }
 
-    internal SetupBroker(string run, string build, string catalog, Func<long> clock, ProviderSurface provider = null, int firstSequence = 1)
+    internal SetupBroker(string run, string build, string catalog, Func<long> clock, ProviderSurface provider = null,
+        int firstSequence = 1) : this(run, build, catalog, clock, provider, firstSequence, false, false) { }
+
+    internal SetupBroker(string run, string build, string catalog, Func<long> clock, ProviderSurface provider,
+        int firstSequence, bool requireUpdateProof, bool passkeyOnly)
     {
         ControlJson.Require(ControlJson.Id(run) && ControlJson.Build(build) && ControlJson.Digest(catalog), "CONTROL_IDENTITY");
         Run = run; Build = build; Catalog = catalog; now = clock; this.provider = provider; sequence = firstSequence;
+        this.requireUpdateProof = requireUpdateProof; this.passkeyOnly = passkeyOnly;
     }
 
     internal void Start()
@@ -876,6 +886,7 @@ internal sealed class SetupBroker : IDisposable
                     if (PromptConsumed != null) PromptConsumed();
                     break;
                 case "heartbeat": case "status": AcceptStatus(frame, owner); break;
+                case "setup-update-progress": AcceptUpdateProgress(frame, owner); break;
                 case "journey-presentation": ProjectJourney(frame, owner); break;
                 case "operation-open":
                     reading = await RunOperation(pipe, owner, frame).ConfigureAwait(false);
@@ -988,10 +999,39 @@ internal sealed class SetupBroker : IDisposable
             lastWorkTick = Convert.ToInt64(frame["workTick"], CultureInfo.InvariantCulture);
             lastStatus = frame;
             if (active != null && active.Producer.Role == "kit" && pending == null && operation == null &&
-                ControlJson.Enum(frame["operation"], "setup") && ControlJson.Enum(frame["state"], "verified")) completed = true;
+                ControlJson.Enum(frame["operation"], "setup") && ControlJson.Enum(frame["state"], "verified")) {
+                ControlJson.Require(!requireUpdateProof || installationOperation != null || passkeyOnly && resolvedUpdateVersion != null,
+                    "CONTROL_UPDATE_PROOF");
+                completed = true;
+            }
         }
         // Keep the two Claude milestones even when both arrive during one UI poll interval.
         if (ControlJson.Enum(frame["operation"], "claude", "doctor")) Project(frame);
+    }
+
+    private void AcceptUpdateProgress(Dictionary<string, object> frame, Lease owner)
+    {
+        var phases = new[] { "checking", "package-verified", "tools-staged", "installing", "readback", "verified" };
+        string phase = frame["phase"] as string;
+        int index = Array.IndexOf(phases, phase);
+        bool verified = phase == "verified";
+        if (verified) ControlJson.Fields(frame, "v", "type", "run", "lease", "phase", "version");
+        else ControlJson.Fields(frame, "v", "type", "run", "lease", "phase");
+        lock (gate) {
+            RequireLease(frame, owner);
+            ControlJson.Require(requireUpdateProof && owner.Producer.Role == "kit" && pending == null &&
+                operation == null && index >= 0 && index > owner.UpdatePhase && (owner.UpdatePhase >= 0 || index == 0),
+                "CONTROL_UPDATE_PROGRESS");
+            owner.UpdatePhase = index;
+            if (phase == "checking") resolvedUpdateVersion = null;
+            if (verified) {
+                string version = frame["version"] as string;
+                ControlJson.Require(version != null && Regex.IsMatch(version, @"\A[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}\z"),
+                    "CONTROL_UPDATE_PROOF");
+                resolvedUpdateVersion = version;
+            }
+        }
+        Project(ControlJson.Obj("type", "setup-update-progress", "run", Run, "phase", phase));
     }
 
     private async Task CancelGoogleChild(Lease owner, ProviderOperation request, VerifiedOperationResult result)
@@ -1119,6 +1159,17 @@ internal sealed class SetupBroker : IDisposable
             ControlJson.Require(owner.Producer.Role == "cli" && ControlJson.Integer(frame["v"], 2, 2) &&
                 Object.Equals(payload["run"], Run), "CONTROL_JOURNEY");
             switch ((string)payload["type"]) {
+                case "setup-update-proof":
+                    ControlJson.Fields(payload, "type", "run", "hostname", "version", "status", "connection", "daily");
+                    ControlJson.Require(requireUpdateProof && resolvedUpdateVersion != null && owner.UpdateHostname == null &&
+                        pending == null && operation == null && SetupCatalogue.Hostname(payload["hostname"]) &&
+                        (approvedHostname == null || Object.Equals(payload["hostname"], approvedHostname)) &&
+                        Object.Equals(payload["version"], resolvedUpdateVersion) &&
+                        ControlJson.Enum(payload["status"], "verified") && ControlJson.Enum(payload["connection"], "verified") &&
+                        ControlJson.Enum(payload["daily"], "on", "absent"), "CONTROL_UPDATE_PROOF");
+                    owner.UpdateHostname = (string)payload["hostname"];
+                    owner.UpdateDaily = (string)payload["daily"];
+                    return;
                 case "creation-restored":
                     ControlJson.Fields(payload, "type", "run", "accountId", "hostname", "planDigest", "revision");
                     ControlJson.Require(pending == null && operation == null && ControlJson.Id(payload["accountId"]) &&
@@ -1153,6 +1204,7 @@ internal sealed class SetupBroker : IDisposable
                     answerPresented = true;
                     break;
                 case "finish-ready":
+                    ControlJson.Require(!requireUpdateProof, "CONTROL_UPDATE_PROOF");
                     ControlJson.Fields(payload, "type", "run", "hostname", "answerReceipt", "reopenReceipt", "operation");
                     ControlJson.Require(pending == null && checkedSource && checkedAnswer != null &&
                         Object.Equals(payload["answerReceipt"], checkedAnswer) && SetupCatalogue.Hostname(payload["hostname"]) &&
@@ -1163,6 +1215,12 @@ internal sealed class SetupBroker : IDisposable
                     }));
                     break;
                 case "installation-finish": {
+                    object proofDaily;
+                    string dailyState = payload.TryGetValue("daily", out proofDaily)
+                        ? ControlJson.Object(proofDaily)["state"] as string : "absent";
+                    ControlJson.Require(!requireUpdateProof || (Object.Equals(owner.UpdateHostname, payload["hostname"]) &&
+                        ControlJson.Enum(payload["connection"], "verified") && owner.UpdateDaily == dailyState),
+                        "CONTROL_UPDATE_PROOF");
                     var finishFields = new Dictionary<string, object>(payload, StringComparer.Ordinal);
                     if (payload.ContainsKey("noteUnconfirmed")) {
                         ControlJson.Require(Object.Equals(payload["noteUnconfirmed"], true) &&

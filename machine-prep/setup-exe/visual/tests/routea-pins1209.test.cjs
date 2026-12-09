@@ -105,7 +105,9 @@ test('the visual native manifest identifies the four-part Setup candidate',()=>{
  assert.match(manifest,/<assemblyIdentity version="0\.4\.46\.1"/);
 });
 test('the new visual bootstrap receipt and native fixture bind the C9 package',()=>{
- assert.ok(read('source/setup-exe/SetupClaudeProcess.cs').includes('Equals(Field(Object(value, "release"), "version"), "0.4.46")'));
+ assert.ok(read('source/setup-exe/SetupClaudeProcess.cs').includes('Equals(Field(Object(value, "release"), "version"), SetupClientLayout.RuntimeVersion)'));
+ const layout=read('source/setup-exe/SetupHelp.cs').match(/internal static class SetupClientLayout\s*\{([\s\S]*?)\}/)[1];
+ assert.deepEqual([...layout.matchAll(/RuntimeVersion = "([^"]+)"/g)].map(match=>match[1]),['0.4.46','0.4.46']);
  assert.ok(read('tests/claude-live-self-test.ps1').includes("release: { version: '0.4.46' }"));
 });
 test('all visual artifact consumers use the new candidate without renaming the legacy text artifact',()=>{

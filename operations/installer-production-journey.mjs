@@ -185,13 +185,28 @@ export async function runProductionInstallerJourney(options) {
   return withSetupTimings(dirname(options.manifest), () => runProductionInstallerJourneyTimed(options));
 }
 
+function presentSetupUpdate({ setupUpdate, brain, dailyState, connectionState, session, hostname, manifest, identity }) {
+  if (!setupUpdate) return;
+  if (brain?.reachable !== true || brain.version !== setupUpdate.version ||
+      connectionState !== 'verified' || !['on', 'absent'].includes(dailyState.state)) {
+    throw new Error('APPROVED_RELEASE_READBACK');
+  }
+  setupUpdate.assertRuntime();
+  saveReceipt(manifest, identity, 'UPDATE', { run: session.run, baseVersion: setupUpdate.baseVersion,
+    targetVersion: setupUpdate.version, daily: dailyState.state, connection: 'verified' });
+  session.sendPresentation({ type: 'setup-update-proof', run: session.run, hostname,
+    version: setupUpdate.version, status: 'verified', connection: 'verified', daily: dailyState.state });
+}
+
 async function runProductionInstallerJourneyTimed({ manifest, identity, hostname, input, session, health, connection, google,
-  ingest, drain, answer, daily, assertSameBrain }) {
+  ingest, drain, answer, daily, assertSameBrain, setupUpdate }) {
   const { manifestIdentity } = identity;
   const unavailable = { status: 'pending', manifestIdentity, reason: 'brain-unreachable' };
   let brain = await setupTimingStep('readiness', 1, () => health(manifest));
   if (brain?.reachable !== true) return unavailable;
   assertSameBrain();
+  if (setupUpdate && brain.version !== setupUpdate.version) throw new Error('APPROVED_RELEASE_READBACK');
+  setupUpdate?.assertRuntime();
   const folder = await readFirstFiles({ manifest, identity, input, session, ingest, assertSameBrain });
   const note = readReceipt(manifest, identity, 'NOTE', noteValid);
   const loadedFiles = folder.proof?.accepted > 0;
@@ -231,6 +246,11 @@ async function runProductionInstallerJourneyTimed({ manifest, identity, hostname
     ...(input.showPendingLinks === true ? { google: googleState,
       ...(connectionState === 'loading' ? { claudeAction } : {}) } : {}) };
   const checking = needsFinishCheck(finish);
+  if (setupUpdate) {
+    const latest = await health(manifest);
+    assertSameBrain();
+    presentSetupUpdate({ setupUpdate, brain: latest, dailyState, connectionState, session, hostname, manifest, identity });
+  }
   session.sendPresentation({ type: 'installation-finish', run: session.run, hostname, ...finish,
     checks: checking ? 'checking' : answerReceipt ? 'done' : 'waiting',
     fileCount: files === 'indexed' ? folder.proof.accepted : null,
@@ -245,7 +265,7 @@ async function runProductionInstallerJourneyTimed({ manifest, identity, hostname
 // separate lease. Only existing receipts, health and the cited-answer proof are
 // checked here. Never repeat source approval, ingest, drain or a deferred sign-in.
 export async function checkProductionInstallerFinish({ manifest, identity, hostname, input, session, health, answer,
-  daily, assertSameBrain, clock = () => performance.now(), sleep = ms => new Promise(resolve => setTimeout(resolve, ms)),
+  daily, assertSameBrain, setupUpdate, connection, clock = () => performance.now(), sleep = ms => new Promise(resolve => setTimeout(resolve, ms)),
   cancelled }) {
   const saved = input.finishCheck;
   if (!saved || !/^[a-f0-9]{32}$/.test(saved.operation) ||
@@ -295,8 +315,16 @@ export async function checkProductionInstallerFinish({ manifest, identity, hostn
   let remainingFiles = knownFiles?.proof.remaining > 0;
   let note = readReceipt(manifest, identity, 'NOTE', noteValid);
   const dailyState = await daily(manifest, null, false);
+  if (setupUpdate) {
+    const connected = await connection(manifest);
+    const brain = await health(manifest);
+    assertSameBrain();
+    presentSetupUpdate({ setupUpdate, brain, dailyState, connectionState: connected?.ready === true &&
+      connected.configured === true ? 'verified' : 'loading', session, hostname, manifest, identity });
+  }
   const publish = checks => {
     assertSameBrain();
+    setupUpdate?.assertRuntime();
     observe({ checks, phase: 'waiting' });
     session.sendPresentation({ type: 'installation-finish', run: session.run, hostname, ...finish, checks, fileCount,
       ...(!note && !finish.answerReceipt ? { noteUnconfirmed: true } : {}),

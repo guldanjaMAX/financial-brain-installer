@@ -145,7 +145,7 @@ function transport(options={}) {
           'synthetic-journey-marker invoice USD 731.29':'| 2026-12-01 | Synthetic transaction | USD 42.19 | out |'});
         return respond({jsonrpc:'2.0',id:body.id,result});
       }
-      if(url.pathname==='/api/bank-feed/status')return respond({provider:'plaid',environment:options.production?'production':'sandbox',
+      if(url.pathname==='/api/bank-feed/status')return respond({provider:'plaid',configured:true,environment:options.production?'production':'sandbox',
         connections:assigned?[{environment:'sandbox',status:'connected',health:{state:'healthy',next_due_at:next,
           last_successful_sync_at:'2026-12-03T12:00:00Z'},
           history:{state:'complete',transactions_seen:3,partial:options.bankPartial===true},accounts_needing_owner:0}]:[]});

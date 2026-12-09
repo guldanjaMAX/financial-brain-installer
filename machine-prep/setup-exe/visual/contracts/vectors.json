@@ -1,6 +1,16 @@
 {
   "schema": 2,
   "protocol": "setup-control/2",
+  "routeA": [
+    { "case": "kit-begins", "role": "kit", "phase": "checking", "valid": true },
+    { "case": "retry-can-skip-durable-checkpoints", "role": "kit", "previous": "checking", "phase": "verified", "version": "0.4.47", "valid": true },
+    { "case": "verified-needs-version", "role": "kit", "previous": "checking", "phase": "verified", "valid": false },
+    { "case": "cannot-replay-progress", "role": "kit", "previous": "tools-staged", "phase": "tools-staged", "valid": false },
+    { "case": "cli-cannot-report-kit-progress", "role": "cli", "phase": "checking", "valid": false },
+    { "case": "cli-proves-current-target", "role": "cli", "resolvedVersion": "0.4.47", "proofVersion": "0.4.47", "valid": true },
+    { "case": "stale-target", "role": "cli", "resolvedVersion": "0.4.47", "proofVersion": "0.4.46", "valid": false },
+    { "case": "stale-lease", "role": "cli", "resolvedVersion": "0.4.47", "proofVersion": "0.4.47", "staleLease": true, "valid": false }
+  ],
   "bindings": [
     {
       "id": "empty-object",

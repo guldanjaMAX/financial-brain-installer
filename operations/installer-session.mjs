@@ -106,6 +106,11 @@ export function installerDigest(value) {
   };
   return createHash('sha256').update(canonical(value)).digest('hex');
 }
+
+export function installerManifestIdentities({ accountId, hostname, worker, database, slug }) {
+  const brainIdentity = installerDigest({ accountId, hostname, worker, database });
+  return { brainIdentity, manifestIdentity: installerDigest({ brainIdentity, slug }) };
+}
 const label = v => { try { installerText(v); return true; } catch { return false; } };
 const schema = (fields, checks) => v => exact(v, fields) && checks(v);
 const contexts = Object.freeze({
@@ -385,7 +390,8 @@ export function createInstallerSession({pipe,run,build,catalog} = {}) {
     send({v:2,type:'status',run,lease,...status});
   }
   function sendPresentation(payload) {
-    if (!pipe.native || !lease || !['answer-preview','sources','finish-ready','installation-finish','creation-restored'].includes(payload?.type)) stop('INSTALLER_STATUS_INVALID');
+    if (!pipe.native || !lease || !['answer-preview','sources','finish-ready','installation-finish','creation-restored',
+      'setup-update-proof'].includes(payload?.type)) stop('INSTALLER_STATUS_INVALID');
     send({v:2,type:'journey-presentation',run,lease,payload});
   }
   async function returnToKit() {

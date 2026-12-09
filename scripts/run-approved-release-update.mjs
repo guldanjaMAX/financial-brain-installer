@@ -1,0 +1,141 @@
+#!/usr/bin/env node
+import { execFile } from 'node:child_process';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { localToolEnvironment } from '../doctor.mjs';
+import { runApprovedReleaseUpdate } from '../operations/approved-release-update.mjs';
+import { approvedReleaseError, isSetupOwnedManifest, resolveInstalledActiveRuntime } from '../operations/installed-active-runtime.mjs';
+import { resolveWindowsPowerShellPath } from '../operations/npm-cli-runtime.mjs';
+import { verifyWindowsRuntime } from '../operations/windows-runtime-context.mjs';
+import { publicBytes } from './check-install-page-version.mjs';
+
+const exec = promisify(execFile);
+const here = fileURLToPath(import.meta.url);
+const helper = join(dirname(here), 'invoke-public-npm-install.ps1');
+// From the exact legacy Setup runtime-package-pin.json. A new Setup passes its
+// own embedded pin. A folder name or the installed package cannot supply it.
+const legacyBase = Object.freeze({ runDirectory: '0436', version: '0.4.36',
+  runtimeSha256: '017fc594fb66d70633231e4f71ef76fe968dc024dbf2992e4e575e32af4639da' });
+const assetHosts = new Set(['github.com', 'release-assets.githubusercontent.com', 'objects.githubusercontent.com']);
+
+function context(options) {
+  return { platform: process.platform, arch: process.arch, environment: process.env, ...options };
+}
+
+async function assetFetch(input, init) {
+  let url = new URL(input);
+  for (let redirects = 0; redirects <= 4; redirects++) {
+    const response = await fetch(url, { ...init, redirect: 'manual', credentials: 'omit' });
+    if (response.status < 300 || response.status >= 400) return response;
+    const location = response.headers.get('location');
+    await response.body?.cancel();
+    if (!location || init.redirect !== 'follow') break;
+    url = new URL(location, url);
+    if (url.protocol !== 'https:' || !assetHosts.has(url.hostname) || url.port || url.username || url.password) break;
+  }
+  throw approvedReleaseError('APPROVED_RELEASE_REDIRECT');
+}
+
+function windowsDependencies({ environment }, report) {
+  const node = process.execPath;
+  const env = localToolEnvironment(environment, {
+    PATH: [dirname(node), environment.PATH ?? environment.Path].filter(Boolean).join(';'),
+    NPM_CONFIG_OFFLINE: environment.NPM_CONFIG_OFFLINE ?? environment.npm_config_offline,
+    BRAIN_NO_WRANGLER_LOGIN: environment.BRAIN_NO_WRANGLER_LOGIN,
+  });
+  const child = { env, windowsHide: true, maxBuffer: 256 * 1024 };
+  const read = (url, limit) => publicBytes(url, limit, { fetchImpl: assetFetch });
+  const dispatch = (verifyDispatch, executable, args, options = child) => {
+    verifyDispatch();
+    return exec(executable, args, options);
+  };
+  return {
+    read,
+    async readHealth(owner) {
+      return JSON.parse(await read('https://' + owner.domain + '/health', 64 * 1024));
+    },
+    stage: ({ owner, target, archivePath, verifyDispatch }) =>
+      dispatch(verifyDispatch, resolveWindowsPowerShellPath({ environment }), [
+        '-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned', '-File', helper,
+        '-OutsidePackage', '-Version', target.release, '-Archive', archivePath,
+        '-ExpectedSha256', target.installer.sha256, '-ManifestPath', owner.manifestPath, '-StageOnly',
+      ]),
+    // StageOnly holds the helper's npm install lock when it publishes tools.
+    // Dispatch the same ordinary update here so no PowerShell subprocess can
+    // resolve the target again or launch it after our proof has expired.
+    apply: ({ owner, runtime, verifyDispatch, setupBeforeLoads }) =>
+      dispatch(verifyDispatch, node, [runtime.cli, 'update', owner.manifestPath,
+        ...(setupBeforeLoads ? ['--setup-before-first-load'] : [])]),
+    async readback({ owner, runtime, requireCompletion, verifyDispatch, setupBeforeLoads }) {
+      const script = join(runtime.packageRoot, 'scripts', 'run-approved-release-update.mjs');
+      const version = await dispatch(verifyDispatch, node, [runtime.cli, '--version'], { ...child, timeout: 30_000 });
+      const { stdout } = await dispatch(verifyDispatch, node, [script, '--target-readback', owner.manifestPath,
+        (requireCompletion ? 'completed' : 'initial') + (setupBeforeLoads ? '-setup' : '')],
+        { ...child, timeout: 120_000 });
+      return { ...JSON.parse(stdout), cliVersion: version.stdout.trim() };
+    },
+    afterCheckpoint: phase => report?.({ schemaVersion: 1, phase }),
+  };
+}
+
+function run(options, dependencies) {
+  const input = context(options);
+  if (!dependencies && input.platform === 'win32' &&
+      verifyWindowsRuntime([process.execPath, here], input.environment) !== 'verified') {
+    throw approvedReleaseError('APPROVED_RELEASE_WINDOWS_CONTEXT');
+  }
+  return runApprovedReleaseUpdate(input, dependencies ?? windowsDependencies(input, options.report));
+}
+
+export function runSetupApprovedReleaseUpdate(options, dependencies) {
+  return run(options, dependencies);
+}
+
+export function runOwnerApprovedReleaseUpdate(options, dependencies) {
+  const { manifestPath, environment } = context(options);
+  const local = environment.LOCALAPPDATA;
+  const legacyManifest = local && join(local, 'FinancialBrainClient', '0436', 'brain.manifest.json');
+  const base = legacyManifest && resolve(manifestPath).toLowerCase() === legacyManifest.toLowerCase() ? legacyBase : undefined;
+  return run({ base, ...options }, dependencies);
+}
+
+export function isSetupApprovedReleasePath(manifestPath, environment = process.env) {
+  return isSetupOwnedManifest(context({ manifestPath, environment }));
+}
+
+async function main([mode, manifestPath, directory, version, runtimeSha256, ...extra]) {
+  if (!manifestPath || !isAbsolute(manifestPath) || extra.length) throw approvedReleaseError('APPROVED_RELEASE_ARGUMENTS');
+  if (mode === '--target-readback' && ['completed', 'initial', 'completed-setup', 'initial-setup'].includes(directory) &&
+      version === undefined) {
+    const { readApprovedReleaseUpdateCompletion, readFinishedBrain, readSetupUpdateReadiness } = await import('../brain.mjs');
+    const before = readApprovedReleaseUpdateCompletion(manifestPath);
+    const mayFinish = before === 'verified' || (directory.startsWith('initial') && before === 'unverified');
+    const beforeLoads = directory.endsWith('-setup');
+    const ready = mayFinish && (beforeLoads ? await readSetupUpdateReadiness(manifestPath)
+      : (await readFinishedBrain(manifestPath)).finished === true);
+    const completion = readApprovedReleaseUpdateCompletion(manifestPath);
+    return { completion, [beforeLoads ? 'prepared' : 'finished']: ready && before === completion };
+  }
+  if (mode === '--owner' && directory === undefined) return runOwnerApprovedReleaseUpdate({ manifestPath });
+  if (['--finish', '--finish-before-first-load', '--resolve'].includes(mode) && directory && version && runtimeSha256) {
+    const options = context({ manifestPath, base: { runDirectory: directory, version, runtimeSha256 },
+      setupBeforeLoads: mode === '--finish-before-first-load',
+      report: event => console.error(JSON.stringify(event)) });
+    if (mode === '--resolve') return resolveInstalledActiveRuntime(options);
+    await runSetupApprovedReleaseUpdate({ ...options, writeFinish: result => console.log(JSON.stringify(result)) });
+    return;
+  }
+  throw approvedReleaseError('APPROVED_RELEASE_ARGUMENTS');
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === here) {
+  try {
+    const result = await main(process.argv.slice(2));
+    if (result !== undefined) console.log(JSON.stringify(result));
+  } catch (error) {
+    const code = /^APPROVED_RELEASE_[A-Z_]+$/u.test(error?.code) ? error.code : 'APPROVED_RELEASE_INCOMPLETE';
+    console.log(JSON.stringify({ schemaVersion: 1, status: 'incomplete', code }));
+    process.exitCode = 1;
+  }
+}

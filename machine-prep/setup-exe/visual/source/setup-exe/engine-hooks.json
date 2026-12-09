@@ -412,6 +412,27 @@
           "count": 1,
           "anchor": "    $script:FailureNext='Open Financial Brain - files in Documents\\Financial Brain. Keep this window open for technical review.'",
           "code": "    $script:FailureNext='Open Financial Brain - files from the Start menu. Keep this window open for technical review.'"
+        },
+        {
+          "id": "route-a-source-and-proof",
+          "kind": "before",
+          "anchor": "    $settings=@{control=(Get-SetupClientOptions);operation=$Operation;input=$InputData}",
+          "code": "    if ((Get-Command Invoke-SetupUpdateBridge -ErrorAction SilentlyContinue) -and $null -ne $script:SetupBasePin) {\n        if ($Operation -ceq 'google' -or ($Operation -ceq 'stage-status' -and $InputData.stage -ceq 'google')) {\n            $InputData.deferSourceLoads=$null -eq $script:SetupUpdateProof\n        }\n        if ($Operation -cin @('journey','finish-checks','reopen')) {\n            if ($null -eq $script:SetupUpdateProof) { throw 'APPROVED_RELEASE_INCOMPLETE' }\n            $InputData.setupUpdate=$script:SetupUpdateProof\n        }\n    }",
+          "count": 1
+        },
+        {
+          "id": "route-a-initial",
+          "kind": "before",
+          "anchor": "        $known=Invoke-InstallerKitOperation 'stage-status' @{stage='journey';identity=$script:SetupSavedState.identity}",
+          "code": "        if (Get-Command Invoke-SetupUpdateBridge -ErrorAction SilentlyContinue) { Invoke-SetupUpdateBridge }",
+          "count": 1
+        },
+        {
+          "id": "route-a-reopen",
+          "kind": "before",
+          "anchor": "    $script:Reached.Add('finished-answer')",
+          "code": "    if (Get-Command Invoke-SetupUpdateBridge -ErrorAction SilentlyContinue) { Invoke-SetupUpdateBridge }",
+          "count": 1
         }
       ]
     }

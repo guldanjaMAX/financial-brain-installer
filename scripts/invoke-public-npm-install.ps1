@@ -13,6 +13,8 @@ param(
   [Parameter(ParameterSetName = 'Release')]
   [switch]$Update,
   [Parameter(ParameterSetName = 'Release')]
+  [switch]$StageOnly,
+  [Parameter(ParameterSetName = 'Release')]
   [string]$ManifestPath,
   [switch]$OutsidePackage,
   [switch]$ClaudeCode
@@ -198,6 +200,7 @@ if ($Archive) { $Archive = Get-FullFileArgument $Archive }
 if ($ManifestPath) { $ManifestPath = Get-FullFileArgument $ManifestPath }
 
 $release = $PSCmdlet.ParameterSetName -eq 'Release'
+if ($StageOnly -and $Update) { Refuse-PublicNpmContract 'argument_contract' }
 if ($ClaudeCode -and (!$release -or !$Update)) { Refuse-PublicNpmContract 'argument_contract' }
 if ($release -and $Update -and !$OutsidePackage -and
     ($ClaudeCode -or $packageContext.Name -like 'Claude_*_pzs8sxrjxfjjc')) {
@@ -221,6 +224,7 @@ if ($packageContext.Packaged) {
     else {
       $childArgs += " -Version $Version -Archive `"$Archive`" -ExpectedSha256 $ExpectedSha256"
       if ($Update) { $childArgs += " -Update" }
+      if ($StageOnly) { $childArgs += " -StageOnly" }
       if ($ManifestPath) { $childArgs += " -ManifestPath `"$ManifestPath`"" }
     }
     # Keep ordinary Windows profile/terminal, npm and proxy settings across the
@@ -420,6 +424,8 @@ try {
     [IO.File]::WriteAllText((Join-Path $candidate $stamp), $actual)
     [IO.Directory]::Move($candidate, $prefix)
   }
+  # The shared release runner checks the installed payload before launching it.
+  if ($StageOnly) { exit 0 }
   $brain = Join-Path $prefix 'node_modules\brain-installer\brain.mjs'
   $installedVersion = & $node.Path $brain --version
   if ($LASTEXITCODE -ne 0 -or $installedVersion -cne $Version) { Refuse-PublicNpmContract "installed_version" }

@@ -310,17 +310,30 @@ public static class SetupClaudeProcess
         return InstallerTools(node, brain, manifest, workingDirectory, timeoutMilliseconds, claude, deferred, true);
     }
 
+    public static InstallerToolsResult RunInstallerToolsWithDiagnostic(string node, string brain, string manifest,
+        string workingDirectory, int timeoutMilliseconds, string claude, bool deferred, string receiptDirectory)
+    {
+#if SETUP_TEST
+        var receipt = new DoctorReceipt(timeoutMilliseconds, deferred);
+        InstallerToolsResult result = null;
+        try { return result = InstallerTools(node, brain, manifest, workingDirectory, timeoutMilliseconds, claude, deferred, true, receipt); }
+        finally { receipt.Write(receiptDirectory, result); }
+#else
+        return RunInstallerToolsWithDiagnostic(node, brain, manifest, workingDirectory, timeoutMilliseconds, claude, deferred);
+#endif
+    }
+
     private static InstallerToolsResult InstallerTools(string node, string brain, string manifest, string workingDirectory,
-        int timeoutMilliseconds, string claude, bool deferred, bool diagnostic)
+        int timeoutMilliseconds, string claude, bool deferred, bool diagnostic, DoctorReceipt receipt = null)
     {
         if (!deferred && (String.IsNullOrEmpty(claude) || !Path.IsPathRooted(claude) ||
             !String.Equals(Path.GetFileName(claude), "claude.exe", StringComparison.OrdinalIgnoreCase)))
             return new InstallerToolsResult("claude-pending", SetupStop.Create("claude", "claude-runtime"));
-        return RunToolsProcess(node, brain, manifest, workingDirectory, timeoutMilliseconds, claude, deferred, diagnostic);
+        return RunToolsProcess(node, brain, manifest, workingDirectory, timeoutMilliseconds, claude, deferred, diagnostic, receipt);
     }
 
     private static InstallerToolsResult RunToolsProcess(string node, string brain, string manifest, string workingDirectory,
-        int timeoutMilliseconds, string claude, bool deferred, bool diagnostic)
+        int timeoutMilliseconds, string claude, bool deferred, bool diagnostic, DoctorReceipt receipt = null)
     {
         if (String.IsNullOrEmpty(node) || (Path.IsPathRooted(node) && !File.Exists(node)))
             return new InstallerToolsResult("failed", SetupStop.Create("tools", "node-missing"));
@@ -344,22 +357,99 @@ public static class SetupClaudeProcess
                     launch.ProcessCreated = status.BindProcess;
                 }
                 session = EngineSession.StartAttached(node, args, launch);
+                if (receipt != null) receipt.ProcessStarted = true;
                 Task drained = session.DisposeAfterDrain();
                 if (!drained.Wait(timeoutMilliseconds)) {
+                    if (receipt != null) receipt.TimedOut = true;
                     session.StopAttachedProcess();
                     drained.Wait(TimeSpan.FromSeconds(5));
                     bool doctor = status != null && status.DoctorStarted;
                     return new InstallerToolsResult("timeout", SetupStop.Create(doctor ? "doctor" : "tools",
                         doctor ? "claude-doctor-timeout" : "tools-timeout"));
                 }
+                if (receipt != null) receipt.ExitCode = session.ExitCode;
                 string result = session.ExitCode == 0 ? "verified" :
                     claude != null && session.ExitCode == 42 ? "claude-pending" : "failed";
                 if (status == null) return new InstallerToolsResult(result);
                 terminal.Tail();
-                return status.Complete(session.ExitCode, result, deferred);
+                return status.Complete(session.ExitCode, result, deferred, receipt);
             }
         } catch (Exception) {
             return new InstallerToolsResult("failed", SetupStop.Create("tools", session == null ? "tools-launch" : "check-unavailable"));
+        }
+    }
+
+    // Local diagnostics only. ConPTY combines stdout/stderr before Setup can see
+    // them; retain that provenance rather than inventing separate stream tails.
+    // This observer never supplies a decision or publishes output to the UI.
+    private sealed class DoctorReceipt
+    {
+        internal bool ProcessStarted, TimedOut;
+        internal int? ExitCode;
+        private readonly int deadline;
+        private readonly bool deferred;
+        private readonly DateTime started = DateTime.UtcNow;
+        private readonly Stopwatch elapsed = Stopwatch.StartNew();
+        private readonly List<object> failures = new List<object>();
+
+        internal DoctorReceipt(int timeout, bool deferred)
+        {
+            deadline = timeout;
+            this.deferred = deferred;
+        }
+
+        internal void ObserveChecks(Dictionary<string, object> checks)
+        {
+            foreach (string id in new[] { "node", "install_drive", "install_session", "claude", "wrangler", "dpapi", "technician_skill", "claude_doctor" }) {
+                object state;
+                if (checks != null && checks.TryGetValue(id, out state) &&
+                    (Equals(state, "fail") || Equals(state, "failed")))
+                    failures.Add(new { id, message = "failed" });
+            }
+        }
+
+        internal void Write(string directory, InstallerToolsResult result)
+        {
+            try {
+                // Reuse the engine attempt when available. A scope without one gets
+                // a diagnostic-only attempt, without the storage helpers' UI stops.
+                if (String.IsNullOrEmpty(directory)) {
+                    string local = Environment.GetEnvironmentVariable("LOCALAPPDATA");
+                    if (String.IsNullOrEmpty(local) || !Path.IsPathRooted(local)) return;
+                    directory = Path.Combine(local, "FinancialBrainSetup", "attempt-" + Guid.NewGuid().ToString("N"));
+                }
+                if (!Path.IsPathRooted(directory)) return;
+                // Never follow a linked ancestor or replace evidence through a link.
+                for (var parent = new DirectoryInfo(directory); parent != null; parent = parent.Parent)
+                    if (parent.Exists && (parent.Attributes & FileAttributes.ReparsePoint) != 0) return;
+                Directory.CreateDirectory(directory);
+                string path = Path.Combine(directory, "doctor-receipt.json");
+                // Record only known labels. Paths and terminal output may contain private data.
+                var args = new List<string> { "[runtime]", "tools", "[manifest]", "--intent", "first_brain" };
+                if (!deferred) args.Add("--require-doctor");
+                args.AddRange(new[] { "--setup-claude", deferred ? "later" : "verify" });
+                var value = new Dictionary<string, object> {
+                    { "schemaVersion", 1 }, { "command", new { exe = "node", args = args } },
+                    { "startedAt", started.ToString("o", CultureInfo.InvariantCulture) },
+                    { "endedAt", DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture) },
+                    { "durationMs", elapsed.ElapsedMilliseconds }, { "deadlineMs", deadline },
+                    { "processStarted", ProcessStarted }, { "exitCode", ExitCode }, { "timedOut", TimedOut },
+                    { "result", result == null ? "unavailable" : result.Result }, { "failedChecks", failures },
+                    { "versions", new { node = (string)null, wrangler = (string)null } },
+                    { "streamMode", "conpty-merged" }, { "stdout", null }, { "stderr", null },
+                    { "combinedOutputTail", "" }
+                };
+                byte[] bytes = Encoding.UTF8.GetBytes(new JavaScriptSerializer().Serialize(value));
+                string temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                try {
+                    using (var file = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                        file.Write(bytes, 0, bytes.Length);
+                    if (File.Exists(path)) {
+                        if ((File.GetAttributes(path) & (FileAttributes.ReparsePoint | FileAttributes.Directory)) != 0) return;
+                        File.Replace(temporary, path, null);
+                    } else File.Move(temporary, path);
+                } finally { if (File.Exists(temporary)) File.Delete(temporary); }
+            } catch { } // An unwritable receipt must retain the original stop/retry behavior.
         }
     }
 
@@ -455,7 +545,7 @@ public static class SetupClaudeProcess
             return value is string && String.Equals((string)value, expected, StringComparison.OrdinalIgnoreCase);
         }
 
-        internal InstallerToolsResult Complete(int exit, string result, bool deferred)
+        internal InstallerToolsResult Complete(int exit, string result, bool deferred, DoctorReceipt diagnostic)
         {
             if (exit != 0 && rejectedOption) return Stop("failed", "tools", "tools-options", exit);
             if (exit != 0 && (couldNotWrite || (checksStarted && Directory.Exists(path))))
@@ -470,7 +560,7 @@ public static class SetupClaudeProcess
             var cli = Object(value, "cli");
             var args = Field(cli, "args") as System.Collections.IList;
             bool bound = Equals(Field(value, "schema_version"), 2) && Equals(Field(value, "command"), "bootstrap") &&
-                Equals(Field(Object(value, "release"), "version"), "0.4.46") &&
+                Equals(Field(Object(value, "release"), "version"), SetupClientLayout.RuntimeVersion) &&
                 Equals(Field(Object(value, "setup_intent"), "value"), "first_brain") &&
                 SamePath(Field(Object(value, "manifest"), "path"), manifest) &&
                 SamePath(Field(value, "status_file"), path) && SamePath(Field(cli, "command"), node) &&
@@ -479,6 +569,7 @@ public static class SetupClaudeProcess
                 return Stop("failed", doctorStarted ? "doctor" : "tools", exit == 0 ? "tools-receipt" : "check-unavailable", exit);
 
             var checks = Object(value, "checks");
+            if (diagnostic != null) diagnostic.ObserveChecks(checks);
             string doctor = Field(checks, "claude_doctor") as string;
             if (exit == 0 && Equals(Field(checks, "node"), "ok") && Equals(Field(checks, "install_drive"), "ok") &&
                 Equals(Field(checks, "install_session"), "ok") && Equals(Field(checks, "wrangler"), "ok") &&

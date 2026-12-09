@@ -1,7 +1,8 @@
 /** Serialize settings replacement with native daily registration, including process loss. */
-import { mkdirSync, writeFileSync, readdirSync, lstatSync, unlinkSync, rmdirSync, renameSync, existsSync } from 'node:fs';
+import { mkdirSync, writeFileSync, readdirSync, lstatSync, unlinkSync, rmdirSync, existsSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { resolve } from 'node:path';
+import { publishDirectoryWithRetrySync, removeFileWithRetrySync } from './rename-retry.mjs';
 
 const stopped = (message, code = 'MANIFEST_DAILY_RECOVERY_REQUIRED') => Object.assign(new Error(message), { code });
 export function withManifestSettingsLock(path, action) {
@@ -14,7 +15,7 @@ export function withManifestSettingsLock(path, action) {
       writeFileSync(`${staged}/${owner}`, '', { flag: 'wx', mode: 0o600 });
       // Publish the nonempty lock atomically. Process loss cannot leave the
       // authoritative directory waiting for an owner file that will never come.
-      renameSync(staged, directory);
+      publishDirectoryWithRetrySync(staged, directory);
     } catch (error) {
       try { unlinkSync(`${staged}/${owner}`); rmdirSync(staged); } catch { /* preserve original failure */ }
       throw error;
@@ -32,7 +33,7 @@ export function withManifestSettingsLock(path, action) {
     if (!dead) throw stopped('Another settings change is running. Try again after it finishes.', 'MANIFEST_DAILY_BUSY');
     // Reclaim only that unique dead owner. A competing reclaimer cannot unlink
     // a replacement's differently named owner or remove its nonempty directory.
-    try { if (owners.length) unlinkSync(`${directory}/${owners[0]}`); rmdirSync(directory); } catch { /* another recovery won */ }
+    try { if (owners.length) removeFileWithRetrySync(`${directory}/${owners[0]}`); rmdirSync(directory); } catch { /* another recovery won */ }
     try { claim(); } catch { throw stopped('Another settings recovery is running.', 'MANIFEST_DAILY_BUSY'); }
   }
   const release = () => {

@@ -120,7 +120,22 @@
     const score=body.confidence?.score ?? body.confidence?.percent;
     need(typeof score==='number'&&Number.isFinite(score)&&score>=0&&score<=100,'answer-internal-assessment');
     const missing=body.confidence?.missing;
-    if(score<100)need(Array.isArray(missing)&&missing.length>0&&missing.every(s=>typeof s==='string'&&s.length>0&&text.includes(s)),'answer-missing-evidence');
+    if(score<100) {
+      need(Array.isArray(missing)&&missing.length>0&&missing.every(s=>typeof s==='string'&&s.length>0),'answer-missing-evidence');
+      let ownerMissing=missing;
+      if(body.answer_contract.kind==='document') {
+        // The document footer omits connector diagnostics retained in the assessment.
+        const basis=body.confidence?.basis;
+        const deductions=body.confidence?.deductions;
+        const privateMissing=new Set((Array.isArray(deductions)&&Array.isArray(basis)?deductions:[])
+          .filter(d=>d?.connector===true&&typeof d.reason==='string'&&basis.includes(d.reason))
+          .map(d=>d.missing));
+        ownerMissing=missing.filter(s=>!privateMissing.has(s));
+        const note=body.source_coverage_note;
+        need(note==null||typeof note==='string'&&note.length>0&&text.includes(note),'answer-missing-evidence');
+      }
+      need(ownerMissing.length>0&&ownerMissing.every(s=>text.includes(s)),'answer-missing-evidence');
+    }
     const figures=figuresIn(text);
     const records=[{id:sourceId,text:record.text},...(Array.isArray(record.context)?record.context:[])];
     if(record.row!==undefined)need(typeof record.text==='string'&&typeof record.row==='string'&&
@@ -174,10 +189,10 @@
     let sequence=0, token=null, lastStep='start';
     const slug=v=>String(v||'x').toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-+|-+$/g,'').slice(0,24)||'x';
     const now=()=>api.Date.now();
-    const request=async(path,body,headers={})=>{
+    const request=async(path,body,headers={},timeoutMs=120000)=>{
       lastStep=String(path).split('?')[0];
       const response=await api.fetch(path,{method:body===undefined?'GET':'POST',credentials:'same-origin',
-        cache:'no-store',redirect:'error',signal:api.AbortSignal.timeout(120000),
+        cache:'no-store',redirect:'error',signal:api.AbortSignal.timeout(timeoutMs),
         headers:{'Content-Type':'application/json','X-Brain-App':'1',...headers},...(body===undefined?{}:{body:JSON.stringify(body)})});
       if(!response.ok){const w={400:'badrequest',401:'unauthorized',403:'forbidden',404:'notfound',409:'conflict',413:'toolarge',429:'ratelimited',503:'unavailable'}[response.status]||(response.status>=500?'servererror':'httperror');fail(('owner-'+slug(lastStep).replace(/[0-9]/g,'')+'-'+w).replace(/-+/g,'-').slice(0,63));}return response.json();
     };
@@ -324,10 +339,16 @@
       return null;
     }
     async function bank() {
-      const before=await request('/api/bank-feed/status');
-      need(before.provider==='plaid','bank-provider-not-plaid');
-      need(before.environment==='sandbox','bank-not-sandbox');
-      need(before.connections?.length===0,'bank-not-fresh-sandbox');
+      // The bank save can finish before the serving Worker sees the configuration.
+      await poll(async()=>{
+        const status=await request('/api/bank-feed/status',undefined,{},5000);
+        const providerVisible=status.provider!=null;
+        if(providerVisible)need(status.provider==='plaid','bank-provider-not-plaid');
+        if(providerVisible||status.environment!=null)need(status.environment==='sandbox','bank-not-sandbox');
+        if(providerVisible||status.connections!=null)
+          need(Array.isArray(status.connections)&&status.connections.length===0,'bank-not-fresh-sandbox');
+        return providerVisible&&status.configured===true?status:null;
+      },'bank-config-not-visible',1);
       const link=await request('/api/bank-feed/link-token',{request_id:random()});
       need(typeof link.session_ref==='string','bank-link-session');
       const sandbox=await native('sandbox-public-token');

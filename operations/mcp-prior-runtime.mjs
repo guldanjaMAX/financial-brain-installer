@@ -64,9 +64,12 @@ function priorInstallerPackageRoot(runtimePath) {
   // Setup extracts the package directly, without npm's node_modules wrapper.
   // This shape alone grants nothing: the caller must also prove this manifest,
   // the exact Setup marker and the package metadata before it may be replaced.
-  if (basename(packageRoot) === 'package' && basename(nodeModules) === '0436' &&
+  const setupDirectory = basename(nodeModules);
+  if (basename(packageRoot) === 'package' && ['0436', '0445'].includes(setupDirectory) &&
       basename(dirname(nodeModules)) === 'FinancialBrainClient') {
-    return { packageRoot, setupRoot: nodeModules, windowsVersion: null, updatePrefix: false };
+    return { packageRoot, setupRoot: nodeModules, windowsVersion: null, updatePrefix: false,
+      setupVersion: setupDirectory === '0445' ? '0.4.46' : '0.4.36',
+      markerVersion: setupDirectory === '0445' ? '0.4.45' : '0.4.36' };
   }
   if (basename(packageRoot) !== "brain-installer" || basename(nodeModules) !== "node_modules") return null;
   const container = dirname(nodeModules);
@@ -123,7 +126,7 @@ export function recognizedPriorInstallerRuntime(runtimePath, {
 } = {}) {
   const location = priorInstallerPackageRoot(runtimePath);
   if (!location) return false;
-  const { packageRoot, windowsVersion, updatePrefix, setupRoot } = location;
+  const { packageRoot, windowsVersion, updatePrefix, setupRoot, setupVersion, markerVersion } = location;
   try {
     if (setupRoot) {
       if (!allowStructural || typeof manifestPath !== 'string' ||
@@ -136,7 +139,7 @@ export function recognizedPriorInstallerRuntime(runtimePath, {
       const fd = openSync(marker, constants.O_RDONLY | (constants.O_NOFOLLOW || 0));
       try {
         if (!sameOpenedFile(before, fstatSync(fd)) ||
-            !readFileSync(fd).equals(Buffer.from('Financial Brain Setup 0.4.36'))) return false;
+            !readFileSync(fd).equals(Buffer.from('Financial Brain Setup ' + markerVersion))) return false;
       } finally { closeSync(fd); }
     }
     const packageRootStat = lstatSync(packageRoot);
@@ -170,7 +173,7 @@ export function recognizedPriorInstallerRuntime(runtimePath, {
       if (bytes.length !== opened.size) return false;
       const pkg = JSON.parse(bytes.toString("utf8"));
       if (pkg?.name !== "brain-installer" || typeof pkg.version !== "string") return false;
-      if (setupRoot && pkg.version !== '0.4.36') return false;
+      if (setupRoot && pkg.version !== setupVersion) return false;
       if (windowsVersion && pkg.version !== windowsVersion) return false;
       if (Object.hasOwn(PRIOR_INSTALLER_MCP_RUNTIME_SHA256, pkg.version)) {
         return createHash("sha256").update(runtimeBytes).digest("hex") ===

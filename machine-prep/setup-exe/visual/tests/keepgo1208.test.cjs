@@ -113,22 +113,14 @@ test('bank save failure reaches the probe without pretending the save succeeded'
   assert.equal(f.frames.some(m=>m.type==='setup-test-journey-stop'),false);
 });
 
-function ownerProjection(text){
- const lines=[],stack=[];let active=true;
- for(const line of text.split('\n')){
-  if(line.trim()==='#if SETUP_TEST'){stack.push(active);active=false;}
-  else if(/^\s*#if /.test(line)){stack.push(active);}
-  else if(line.trim()==='#endif'){active=stack.pop();}
-  else if(active)lines.push(line);
- }
- assert.equal(stack.length,0);return lines.join('\n');
-}
-test('owner projections and UI/build inputs match the reviewed baseline including Finish live status',()=>{
- const pinned=require('./fixtures/keepgo-c4-owner.json'),crypto=require('node:crypto');let count=0;
+test('owner projections and UI/build inputs preserve the integrated C5 owner baseline',()=>{
+ const pinned=require('./fixtures/keepgo-c4-owner.json');let count=0;
+ const { ownerSourceHash }=require('../../generate-native-source-pins.cjs');
+ const layout=fs.readFileSync(path.join(root,'SetupHelp.cs'),'utf8');
+ const ownerRun=layout.match(/#if PREPARED_CLIENT_LAYOUT[\s\S]*?#else\s+internal const string RunDirectory = ("\d+");/)?.[1];
+ assert.equal(ownerRun,'"0436"','ordinary source builds use the C5 run directory');
  for(const [rel,hash] of Object.entries(pinned.files)){
-  const bytes=fs.readFileSync(path.join(__dirname,'..',rel));
-  const value=rel.endsWith('.cs')?ownerProjection(bytes.toString()):bytes;
-  assert.equal(crypto.createHash('sha256').update(value).digest('hex'),hash,rel);count++;
+  assert.equal(ownerSourceHash(path.join(__dirname,'..'),rel,ownerRun),hash,rel);count++;
  }
  assert.equal(count,9,'positive control: nine real integrated owner inputs read');
  const build=fs.readFileSync(path.join(root,'build.ps1'),'utf8');

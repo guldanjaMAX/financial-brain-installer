@@ -17,7 +17,10 @@ static class SetupCatalogue {
 }
 public sealed class FinishRefreshNativeProbe {
     sealed class Producer { internal string Role = "cli"; }
-    sealed class Lease { internal Producer Producer = new Producer(); }
+    sealed class Lease {
+        internal Producer Producer = new Producer();
+        internal string UpdateHostname, UpdateDaily;
+    }
     sealed class Request {
         internal string Key = "answer.check";
         internal Dictionary<string,object> Frame = new Dictionary<string,object>();
@@ -32,6 +35,8 @@ public sealed class FinishRefreshNativeProbe {
     object operation = null;
     string approvedHostname = "brain.example.invalid", checkedAnswer;
     bool answerPresented, checkedSource;
+    bool requireUpdateProof;
+    string resolvedUpdateVersion;
     string installationOperation, installationHostname, installationAnswer;
     int leaseChecks;
     void RequireLease(Dictionary<string,object> frame, Lease actual) {
@@ -89,6 +94,25 @@ public sealed class FinishRefreshNativeProbe {
         frame = legacy.Finish(); frame.Remove("checks"); frame.Remove("fileCount"); legacy.Receive(frame);
         Check(legacy.projected.Count == 2, "legacy_receipt_remains_valid");
         return 16;
+    }
+    public static int RunRouteA() {
+        var probe = new FinishRefreshNativeProbe { requireUpdateProof = true };
+        var proof = ControlJson.Obj("type", "setup-update-proof", "run", probe.Run,
+            "hostname", probe.approvedHostname, "version", "0.4.47", "status", "verified",
+            "connection", "verified", "daily", "absent");
+        probe.Reject(probe.Finish());
+        probe.Reject(proof);
+        probe.resolvedUpdateVersion = "0.4.48";
+        probe.Reject(proof);
+        proof["version"] = probe.resolvedUpdateVersion;
+        probe.Receive(proof);
+        Check(probe.projected.Count == 0, "update_proof_does_not_publish_finish");
+        probe.Receive(probe.Finish());
+        Check(probe.projected.Count == 2, "current_runtime_and_journey_publish_finish");
+        probe.owner.UpdateHostname = null;
+        probe.owner.UpdateDaily = null;
+        probe.Reject(probe.Finish());
+        return 6;
     }
 }
 public sealed class FinishStopNativeProbe {

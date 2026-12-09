@@ -85,6 +85,13 @@
     claude: 'doctor', cloudflare: 'cloudflare', creation: 'create', smoke: 'check', passkey: 'passkey',
     model: 'model', google: 'google', connection: 'connect-claude', sources: 'sources', answer: 'answer', recovery: 'resume-review' });
   const workMarks = oneOf('tools', 'kit', 'doctor', 'cloudflare', 'create', 'smoke', 'google', 'claude', 'sources', 'answer');
+  const setupUpdateLabels = Object.freeze({
+    checking: 'Checking for an approved Brain update',
+    'package-verified': 'Update package verified',
+    'tools-staged': 'Updated tools ready to install',
+    installing: 'Installing the Brain update',
+    readback: 'Checking the updated Brain'
+  });
   const workGroups = Object.freeze({
     preparation: [['tools', 'Add the setup tools'], ['kit', 'Get your setup files'], ['doctor', 'Check everything works together']],
     creation: [['cloudflare', 'Connect your Cloudflare account'], ['create', 'Build your Brain'], ['smoke', 'Check your Brain answers']],
@@ -813,6 +820,12 @@
     // Retired helper traffic cannot erase the checked Finish while it stops.
     if (state.finishedConnection?.returning) return state;
     if (state.fault) return state;
+    if (message.type === 'setup-update-progress') {
+      if (!fields(message, { type: oneOf('setup-update-progress'), run: id,
+        phase: oneOf(...Object.keys(setupUpdateLabels), 'verified') }) || message.run !== state.boot.run) return state;
+      return { ...state, setupUpdate: message.phase === 'verified' ? null :
+        { phase: message.phase, startedAt: state.setupUpdate?.startedAt ?? state.now } };
+    }
     // Optional display facts never approve an action, advance a milestone, or pause setup.
     if (message.type === 'creation-timing') return acceptTiming(state, message);
     if (message.type === 'claude-preparation') {
@@ -1088,10 +1101,13 @@
     }).join('');
     const hint = state.folderServices.includes('google-drive') ?
       '<p class="detail">Connect Google Drive for ongoing updates later in Setup</p>' : '';
-    if (prompt) return `<div class="folder-cards">${local}${cards}</div>${hint}`;
+    const manual = ['box', 'dropbox'].some(service => !state.folderServices.includes(service))
+      ? '<p class="detail">If Box or Dropbox is missing, use the folder picker to select a synced subfolder.</p>' : '';
+    const offline = '<p class="detail">For a synced folder, make this folder available offline.</p>';
+    if (prompt) return `<div class="folder-cards">${local}${cards}</div>${hint}${manual}${offline}`;
     const options = cards ? `<details class="sync-folder-options"><summary>Use a synced folder</summary>
       <div class="folder-cards">${cards}</div>${hint}</details>` : '';
-    return `<div class="folder-picker-row"><div class="folder-cards">${local}</div>${options}</div>`;
+    return `<div class="folder-picker-row"><div class="folder-cards">${local}</div>${options}</div>${manual}${offline}`;
   }
 
   const details = (heading, content) => content ? `<details class="disclosure"><summary>${escape(heading)}</summary>${content}</details>` : '';
@@ -2027,6 +2043,15 @@
 
   function render(state, catalogue) {
     const key = viewKey(state);
+    if (state.setupUpdate && !state.fault && !state.pending && !state.operation &&
+        !['paused', 'native-recovery', 'network'].includes(key)) {
+      const { phase, startedAt } = state.setupUpdate;
+      const elapsed = Math.max(0, (state.now ?? startedAt) - startedAt);
+      return screenFrame('<h1 id="screen-title" tabindex="-1">Updating your Brain</h1>' +
+        waitCard({ now: setupUpdateLabels[phase], away: true,
+          time: phase === 'installing' ? 'Your Brain can wait up to 20 minutes for a safe moment to update.' : '',
+          extra: '<p role="status">' + escape(duration(elapsed)) + ' elapsed</p>' }), '');
+    }
     if (browserStep(state)) return browserWaitPage(state);
     let screen = Object.hasOwn(catalogue, key) ? catalogue[key] : catalogue.paused;
     const activeWork = workScreen(state, catalogue);

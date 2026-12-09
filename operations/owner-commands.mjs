@@ -43,6 +43,7 @@ async function ownerUpdate(manifestPath, { discover, checkRuntime, runUpdate, wr
     if (code === "UPDATE_OWNER_CHECK_FAILED") return finish(INCOMPLETE, UPDATE_HELP);
     return finish(INCOMPLETE, UPDATE_RETRY);
   }
+  if (completion?.status === "current") return finish(COMPLETE, completion.message);
   if (completion?.status === "verified") {
     write(completion.message);
     return finish(COMPLETE, UPDATE_FINISH);

@@ -230,6 +230,12 @@ internal sealed class RecoveryPage
             page.Body = "Windows did not allow this required tool to start. Nothing is broken. " + stop.ToolFacts +
                 " Ask IT to review the rule and allow this tool. Choose Try again after IT allows it.";
             page.ItRequest = stop.ItRequest; page.Link = "Get help";
+        } else if (check == "update-incomplete" || check == "update-shell-release") {
+            page.Key = check; page.Phase = 2; page.Link = "Get help";
+            bool shell = check == "update-shell-release";
+            page.Headline = shell ? "This Brain update needs a newer Setup" : "Setup paused during the Brain update";
+            page.Body = shell ? "Ask your installer for the compatible Setup release." :
+                "Try again to continue the approved update for this Brain.";
         } else if (check == "kit-folder") {
             page.Key = "kit-folder"; page.Phase = 0; page.Eyebrow = "SETUP FILES";
             page.Headline = "Setup could not prepare its local files";

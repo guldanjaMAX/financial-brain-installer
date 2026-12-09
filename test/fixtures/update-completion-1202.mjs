@@ -91,7 +91,8 @@ export function updateFixture(t,{acceptanceOptions={},resume=false,acceptanceThr
       for(const name of Object.keys(assistants)){assistants[name]=VERSION;events.push(`assistant:${name}:verified`);}
       return {wired:Object.keys(assistants),failures:[]};
     },resolveUpdateAgentBaseUrl:async()=> 'https://brain.example.invalid',
-    writeClaudeWorkspaceGuideAfterUpdate:null,writeCodexWorkspaceGuideAfterUpdate:null,installTechnicianSkills:()=>[],
+    writeClaudeWorkspaceGuideAfterUpdate:null,writeCodexWorkspaceGuideAfterUpdate:null,
+    installTechnicianSkills:()=>[{status:'verified'}],
     reportAgentRefreshOk(){},reportAgentRefreshInfo(){},reportAgentRefreshWarning(){},reportSkillRefreshOk(){},reportSkillRefreshWarning(){},
     reportUpdateFinish:line=>closing.push(line),reportUpdateGuidance:line=>guidance.push(line),
     helpRunOptions:{home:root,now:()=>Date.parse('2026-12-02T12:00:00Z')},

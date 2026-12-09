@@ -3,7 +3,9 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Globalization;
+using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
@@ -15,7 +17,7 @@ public static class SetupBankKeys
     internal static readonly string[] Outcomes = { "saved", "invalid", "invalid-keys", "unavailable", "provider-conflict",
         "environment-conflict", "deploy-failed", "deploy-uncertain", "save-failed", "interrupted" };
     internal static string InstallDirectory {
-        get { return Path.Combine(Environment.GetEnvironmentVariable("LOCALAPPDATA"), "FinancialBrainClient", "0436"); }
+        get { return Path.Combine(Environment.GetEnvironmentVariable("LOCALAPPDATA"), "FinancialBrainClient", SetupClientLayout.RunDirectory); }
     }
     internal static Dictionary<string, object> ReadConfiguration(string hostname)
     {
@@ -99,10 +101,13 @@ public static class SetupBankKeys
         var json = new JavaScriptSerializer();
         Process child = null;
         try {
-            string manifest = Path.Combine(InstallDirectory, "brain.manifest.json"), brain = Path.Combine(InstallDirectory, "package", "brain.mjs");
+            string manifest = Path.Combine(InstallDirectory, "brain.manifest.json");
             string runner = Path.Combine(root, "bank-key-runner.mjs");
-            PlainFile(manifest); PlainFile(brain); PlainFile(runner); PlainFile(Path.Combine(root,"bank-daily.mjs"));
-            var start = new ProcessStartInfo(FindNode(), Quote(runner) + " " + Quote(brain) + " " + Quote(manifest) + " " + Quote(hostname) + (repairDaily ? " --repair-daily" : ""));
+            PlainFile(manifest); PlainFile(runner); PlainFile(Path.Combine(root,"bank-daily.mjs"));
+            string node = FindNode();
+            string brain = ResolveBrain(root, node, manifest, cancellation);
+            if (cancellation.IsCancellationRequested) return new Receipt("interrupted");
+            var start = new ProcessStartInfo(node, Quote(runner) + " " + Quote(brain) + " " + Quote(manifest) + " " + Quote(hostname) + (repairDaily ? " --repair-daily" : ""));
             start.WorkingDirectory = InstallDirectory;
             start.UseShellExecute = false; start.CreateNoWindow = true;
             start.RedirectStandardInput = start.RedirectStandardOutput = start.RedirectStandardError = true;
@@ -129,6 +134,58 @@ public static class SetupBankKeys
         finally {
             clientId = secret = null;
             if (child != null) { try { if (!child.HasExited) child.Kill(); } catch { } child.Dispose(); }
+        }
+    }
+    internal static string ResolveBrain(string root, string node, string manifest, CancellationToken cancellation)
+    {
+        string baseCli = Path.Combine(InstallDirectory, "package", "brain.mjs");
+        string pinPath = Path.Combine(root, "install-update-base.json");
+        if (!File.Exists(pinPath)) { PlainFile(baseCli); return baseCli; }
+        PlainFile(pinPath); PlainFile(node); PlainFile(manifest);
+        var json = new JavaScriptSerializer { MaxJsonLength = 8192 };
+        var pin = ControlJson.Object(json.DeserializeObject(File.ReadAllText(pinPath)));
+        ControlJson.Fields(pin, "runDirectory", "version", "runtimeSha256", "adapterSha256");
+        string directory = pin["runDirectory"] as string, version = pin["version"] as string;
+        ControlJson.Require(directory == SetupClientLayout.RunDirectory && version == SetupClientLayout.RuntimeVersion &&
+            ControlJson.Digest(pin["runtimeSha256"]) && ControlJson.Digest(pin["adapterSha256"]), "BANK_RUNTIME");
+        string adapter = Path.Combine(InstallDirectory, "package", "scripts", "run-approved-release-update.mjs");
+        PlainFile(adapter);
+        using (var hash = SHA256.Create())
+        using (var source = File.OpenRead(adapter)) {
+            string digest = BitConverter.ToString(hash.ComputeHash(source)).Replace("-", "").ToLowerInvariant();
+            ControlJson.Require(Object.Equals(digest, pin["adapterSha256"]), "BANK_RUNTIME");
+        }
+        var start = new ProcessStartInfo(node, Quote(adapter) + " --resolve " + Quote(manifest) + " " +
+            Quote(directory) + " " + Quote(version) + " " + Quote((string)pin["runtimeSha256"]));
+        start.WorkingDirectory = InstallDirectory;
+        start.UseShellExecute = false;
+        start.CreateNoWindow = true;
+        start.RedirectStandardOutput = start.RedirectStandardError = true;
+        start.StandardOutputEncoding = new UTF8Encoding(false, true);
+        start.EnvironmentVariables.Clear();
+        foreach (var pair in EngineSession.NarrowEnvironment()) start.EnvironmentVariables[pair.Key] = pair.Value;
+        using (Process child = Process.Start(start)) {
+            try {
+                var output = child.StandardOutput.ReadToEndAsync();
+                var errors = Discard(child.StandardError);
+                var clock = Stopwatch.StartNew();
+                while (!child.WaitForExit(250)) {
+                    if (cancellation.IsCancellationRequested || clock.Elapsed > TimeSpan.FromMinutes(2))
+                        throw new InvalidDataException("BANK_RUNTIME");
+                }
+                string receipt = output.GetAwaiter().GetResult().TrimEnd('\r', '\n');
+                errors.GetAwaiter().GetResult();
+                ControlJson.Require(child.ExitCode == 0 && receipt.IndexOfAny(new[] { '\r', '\n' }) < 0, "BANK_RUNTIME");
+                var runtime = ControlJson.Object(json.DeserializeObject(receipt));
+                ControlJson.Fields(runtime, "version", "runtimeSha256", "packageRoot", "cli", "mcp", "daily");
+                string cli = runtime["cli"] as string, package = runtime["packageRoot"] as string;
+                ControlJson.Require(package != null && Path.IsPathRooted(package) &&
+                    Object.Equals(cli, Path.Combine(package, "brain.mjs")) && ControlJson.Digest(runtime["runtimeSha256"]) &&
+                    runtime["version"] is string && Regex.IsMatch((string)runtime["version"], @"\A[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}\z"),
+                    "BANK_RUNTIME");
+                PlainFile(cli);
+                return cli;
+            } finally { if (!child.HasExited) child.Kill(); }
         }
     }
     private static async Task<Receipt> ReadReceipts(StreamReader reader, Action<string> progress, Func<DateTimeOffset> now)

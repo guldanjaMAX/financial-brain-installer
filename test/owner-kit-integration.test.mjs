@@ -22,14 +22,14 @@ test('all seven candidate assembly decisions bind the rebuilt C9 kit',()=>{
  assert.ok(smoke.includes("$archive = Join-Path $SmokeRun 'brain-installer-0.4.46.tgz'"));
  assert.ok(smoke.includes("$version[0] -ceq '0.4.46'"));
  assert.ok(smoke.includes('archive check=1520 files; extracted required paths; package version=0.4.46'));
- assert.ok(setup.includes("(Join-Path $script:Run 'brain-installer-0.4.46.tgz')"));
+ assert.ok(setup.includes('(Join-Path $script:Run $script:RuntimePackageFilename)'));
 });
 test('real candidate CLI verifies kit bytes and rejects tampering after a reached green readback', {skip:!kit},()=>{
  const cli=fileURLToPath(new URL('ci/candidate-pins.cjs',visual));
  const run=file=>spawnSync(process.execPath,[cli,'--check-engine','--kit-zip',file],{encoding:'utf8'});
  const good=run(kit);assert.equal(good.status,0,good.stderr);
  const plan=JSON.parse(good.stdout);assert.equal(plan.artifactBytesVerified,true);assert.equal(plan.buildReady,true);
- assert.equal(plan.verifiedHooks,57);assert.equal(plan.packageFileCount,1520);
+ assert.equal(plan.verifiedHooks,60);assert.equal(plan.packageFileCount,1520);
  const dir=mkdtempSync(join(tmpdir(),'owner-kit-integrity-'));
  try{
   const bytes=readFileSync(kit);bytes[100]^=1;const file=join(dir,'damaged.zip');writeFileSync(file,bytes);
@@ -52,7 +52,7 @@ test('the existing TEST derivative CLI consumes the C9 OWNER source and pins', {
    '--owner-zip',kit,'--test-archive',process.env.OWNER_KIT_ARCHIVE,'--test-identity',process.env.OWNER_KIT_IDENTITY,'--out',join(dir,'derivative')],{encoding:'utf8'});
   assert.equal(child.status,0,child.stderr);
   const receipt=JSON.parse(readFileSync(join(dir,'derivative/test-bundle.json')));
-  assert.equal(receipt.verifiedHooks,57);assert.equal(receipt.testPackageFiles,1520);
+  assert.equal(receipt.verifiedHooks,60);assert.equal(receipt.testPackageFiles,1520);
   assert.equal(receipt.ownerZipSha256,'33335419ea14bb580e53e1512f80f1fcfc77c22ee51db13c537aba064dedf87e');
  }finally{rmSync(dir,{recursive:true,force:true});}
 });
