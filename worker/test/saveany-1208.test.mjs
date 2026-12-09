@@ -82,6 +82,9 @@ for(const surface of ['local','remote']){
   const q=await f.invoke('brain_money_query',{sql:"SELECT txn_uid,amount_minor AS bank_figure FROM fin_transactions WHERE account_slug='reserve'"});
   assert.equal(q.rows[0].bank_figure,12000);assert.ok(q.owner_corrections.some(c=>c.doc_uid===r.doc_uid));
   assert.ok(q.confidence.percent<90);
+  const summary=await f.invoke('brain_money_query',{preset:'summary',measure:'received',period_from:'2026-12-01',period_to:'2026-12-08',account_slugs:['reserve']});
+  assert.ok(summary.owner_corrections.some(c=>c.doc_uid===r.doc_uid),'summary keeps the dated correction after its reply is shaped');
+  assert.ok(summary.confidence.percent<90);
   const c=q.owner_corrections.find(c=>c.doc_uid===r.doc_uid);
   const answer=`The ledger records $${q.rows[0].bank_figure/100} [${q.rows[0].txn_uid}]; you corrected this to ${c.corrected_value} on ${c.as_of} [${c.doc_uid}].\nCoverage: One recorded bank figure and one dated owner statement.\nMissing or counted twice: The difference has not been reconciled.\nEstimates: None; these are separate recorded statements.\nHow to check: Compare both cited originals.`;
   assert.match(answer,/ledger records \$120/);assert.match(answer,/corrected this to \$125/);

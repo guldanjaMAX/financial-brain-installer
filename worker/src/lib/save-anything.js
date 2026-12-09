@@ -16,9 +16,10 @@ const object=value=>value&&typeof value==='object'&&!Array.isArray(value);
 const bounded=(v,n)=>typeof v==='string'&&v.trim().length>0&&v.length<=n&&!/[\u0000-\u001f\u007f]/.test(v);
 const date=v=>typeof v==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(v)&&Number.isFinite(Date.parse(v+'T00:00:00Z'))&&new Date(v+'T00:00:00Z').toISOString().slice(0,10)===v;
 
-async function ownerSaveInstalled(env) {
+async function ownerSaveInstalled(env,read) {
  if(env.STORAGE!=='d1'||!env.DB)return false;
- return Boolean(await env.DB.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name='owner_saved_images'").first());
+ const sql="SELECT name FROM sqlite_schema WHERE type='table' AND name='owner_saved_images'";
+ return Boolean(read ? (await read(sql))[0] : await env.DB.prepare(sql).first());
 }
 
 export async function saveOwnerInput(env,args,{channel,write,ingestEnvelope,now=()=>new Date()}={}){
@@ -82,15 +83,16 @@ export function correctionTargets(body) {
 }
 
 /** Bounded, additive evidence. Never replace a figure computed from ledger rows. */
-export async function ownerCorrections(env,{targetIds=null}={}){
+export async function ownerCorrections(env,{targetIds=null,read}={}){
  if(env.STORAGE!=='d1'||!env.DB)return {records:[],notInstalled:true};
  try{
-  if(!await ownerSaveInstalled(env))return {records:[],notInstalled:true};
+  if(!await ownerSaveInstalled(env,read))return {records:[],notInstalled:true};
   const targetClause=targetIds?.length ? ` AND json_extract(d.meta,'$.owner_correction.target_id') IN (${targetIds.map(()=>'?').join(',')})` : '';
   if(targetIds && !targetIds.length)return {records:[],truncated:false};
   const sql=`SELECT d.doc_uid,d.meta,d.ingested_at FROM documents d WHERE d.source='owner-notes' AND d.deleted_at IS NULL AND d.content_hash NOT LIKE 'pending:%' AND EXISTS(SELECT 1 FROM chunks c WHERE c.doc_uid=d.doc_uid ${activeChunkSql('c','d')}) AND json_valid(d.meta) AND json_extract(d.meta,'$.owner_correction.version')=1 ${currentMemorySql('d')}${targetClause} ORDER BY d.ingested_at DESC,d.doc_uid LIMIT 9`;
-  const query=env.DB.prepare(sql);
-  const response=await (targetIds?.length?query.bind(...targetIds):query).all();
+  const response=read ? {results:await read(sql,targetIds||[])} : await (()=>{
+   const query=env.DB.prepare(sql);return (targetIds?.length?query.bind(...targetIds):query).all();
+  })();
   if(response?.success===false||!Array.isArray(response?.results))throw new Error('Incomplete owner correction read');
   const rows=response.results;
   const records=rows.slice(0,8).map(r=>{
