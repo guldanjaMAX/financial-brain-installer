@@ -13,6 +13,10 @@ const safeName = (value) => {
   return last.replace(/[\0\r\n]/g, " ").slice(0, 240);
 };
 
+export function canExtractProviderFile(name) {
+  return canExtract(safeName(name));
+}
+
 export async function extractProviderFile(bytes, name, { provider } = {}) {
   const fileName = safeName(name);
   if (!canExtract(fileName)) {
@@ -76,9 +80,10 @@ export async function downloadProviderFile({
   method = "GET",
   headers = {},
   body = undefined,
+  maxAttempts,
 } = {}) {
   const { data, response } = await providerBytes(provider, url, {
-    accessToken, fetchImpl, method, headers, body,
+    accessToken, fetchImpl, method, headers, body, maxAttempts,
     maxResponseBytes: PROVIDER_FILE_MAX_BYTES,
   });
   return {

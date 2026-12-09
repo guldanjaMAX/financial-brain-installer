@@ -3143,6 +3143,16 @@ Read this before scoping an engagement.
   Files over 8 MiB are checked before download; the streaming byte cap remains.
   Unsupported or unreadable files produce counted closed skip reasons while
   readable deliveries and terminal cursors continue. Coverage stays partial.
+  Local Outlook applies the same file extraction and skip boundary to file
+  attachments on admitted mail delta messages. New Graph projections use the
+  attachment flag, which excludes inline-only attachments. Legacy projections
+  without the flag use the bounded metadata read. A run inspects at most 12
+  attachment rows and makes at most 12 attachment metadata or continuation
+  message reads. Unfinished message IDs and attachment-page progress are saved
+  alongside the existing mail cursor and rechecked within the selected folder
+  before resuming. Attachment documents are add/update-only and keyed by the
+  immutable message ID and attachment ID within the existing account binding.
+  This path uses the existing mail grant and does not backfill unchanged mail.
   Optional OneDrive HTTP 404 preserves Outlook progress without certifying a
   complete provider check. Known calendar deferrals retain their exact retry
   identities despite an independent, counted file gap.

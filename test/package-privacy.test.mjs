@@ -844,6 +844,7 @@ const expected = [
   "connectors/dropbox-root.mjs",
   "connectors/hubspot.mjs",
   "connectors/microsoft-graph.mjs",
+  "connectors/microsoft-mail-attachments.mjs",
   "connectors/microsoft-mail-transition.mjs",
   // Microsoft civil-time rendering and the settled add-only rules, plus the
   // retained-status overlay; constants and pure functions, no credential or

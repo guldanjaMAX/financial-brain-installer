@@ -977,6 +977,13 @@ schedule is unknown. Calendar times use your configured mailbox zone,
 with the supported event zone as a fallback. Mail received times use your local zone
 with the zone named. Files over 8 MiB, unsupported files and unreadable files
 become counted skips while readable items continue. Skips remain coverage gaps.
+The local Outlook sync also reads supported file attachments from messages
+returned by the selected mail folders. Attachment citations show the file name
+and the parent message subject. The sync keeps mail moving when an attachment
+is too large or unreadable, and continues bounded attachment work on later local
+refreshes. Saved mail cursors are retained, so previously indexed mail is read
+again only when the provider returns it as a change.
+
 Missing OneDrive does not discard Outlook progress. Personal Microsoft accounts
 are not supported yet; use a work or school Microsoft 365 account. These settled D1-D4
 behaviors have offline fixture evidence.

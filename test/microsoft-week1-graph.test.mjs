@@ -4,6 +4,9 @@ import assert from "node:assert/strict";
 import { syncMicrosoftGraph } from "../connectors/microsoft-graph.mjs";
 import { runProviderConnector, normalizeProviderResult } from "../connectors/provider-runtime.mjs";
 import { parseProviderWithheldReason } from "../worker/src/lib/source-receipt.js";
+import { handleMcp } from "../worker/src/lib/mcp-endpoint.js";
+import { createProductFixture } from "../worker/test/product-contract-fixture.mjs";
+import { assertOwnerEvidence } from "./helpers/owner-evidence-contract.mjs";
 
 // Real provider hosts are required by the download allowlist. All fetches are scripted.
 globalThis.fetch = async () => { throw new Error("UNSCRIPTED_NETWORK_BLOCKED"); };
@@ -16,6 +19,8 @@ const event = (id = "event") => ({ id, subject: "Synthetic meeting", originalSta
   end: { dateTime: "2026-11-18T03:00:00.0000000", timeZone: "UTC" } });
 const mail = (id = "message") => ({ id, subject: "Synthetic mail", bodyPreview: "Synthetic invoice amount 1200 dollars.",
   receivedDateTime: "2026-11-18T04:00:00Z" });
+const file = (id, name, size = 90) => ({ "@odata.type": "#microsoft.graph.fileAttachment", id, name, size,
+  contentType: "text/plain", isInline: false });
 const opts = { accessToken: "synthetic-access", now: () => NOW, ownerTimeZone: "America/Los_Angeles",
   includePersonalDrive: false, includeCalendar: false, mailFolderIds: [], driveIds: [], siteIds: [] };
 async function deliver(result, { stored = new Set(), now = NOW } = {}) {
@@ -33,6 +38,195 @@ async function deliver(result, { stored = new Set(), now = NOW } = {}) {
   assert.equal(calls.reviews, 0); assert.equal(calls.removes, 0);
   return { run, calls, receipts, state };
 }
+
+test("Outlook ingests the attachment body of a message already in the mail delta", async t => {
+  const subject = "Synthetic supplier shipment";
+  const fileName = "synthetic-packing-list.txt";
+  const content = "The synthetic packing list records cobalt latches for the December shipment.";
+  const reads = { mail: 0, metadata: 0, bytes: 0 };
+  const result = await syncMicrosoftGraph({ ...opts, mailFolderIds: ["inbox"], fetchImpl: async url => {
+    const path = new URL(url).pathname;
+    if (path === "/v1.0/me/mailFolders/inbox/messages/delta") {
+      reads.mail++;
+      return terminal([{ ...mail("synthetic-message"), subject, hasAttachments: true }]);
+    }
+    if (path === "/v1.0/me/messages/synthetic-message/attachments") {
+      reads.metadata++;
+      assert.equal(new URL(url).searchParams.get("$select")?.includes("contentBytes"), false);
+      return json({ value: [file("synthetic-attachment", fileName, Buffer.byteLength(content))] });
+    }
+    if (path === "/v1.0/me/messages/synthetic-message/attachments/synthetic-attachment/$value") {
+      reads.bytes++;
+      return new Response(content);
+    }
+    assert.fail("unexpected synthetic Graph request");
+  } });
+  assert.equal(reads.mail, 1);
+  assert.ok(result.documents.some(doc => doc.title === subject), "the existing local mail decision was reached");
+  assert.deepEqual([reads.metadata, reads.bytes], [1, 1], "the in-scope message needs one attachment listing and body read");
+  const attachment = result.documents.find(doc => doc.metadata?.attachment_id === "synthetic-attachment");
+  assert.ok(attachment?.content.includes(content), "attachment body enters the common document pipeline");
+  assert.ok(attachment.title.includes(subject) && attachment.title.includes(fileName));
+  const delivered = await deliver(result);
+  assert.equal(delivered.state.cursor.mail.inbox, `${G}/terminal`);
+
+  const verifier = { supported: true, complete: true, evidence: [1], reason: "Directly supported by the packing list." };
+  const draft = "The December shipment includes cobalt latches [1].";
+  for (const claude of [false, true]) {
+    const calls = [];
+    const fixture = await createProductFixture({ env: {
+      ...(claude ? { ANSWER_MODEL: "claude-opus-5-5", GATE_MODEL: "claude-sonnet-5-5", ANTHROPIC_API_KEY: "synthetic-model-fixture" } : {}),
+      AI: { async run(model, input) {
+        if (model.includes("bge-")) return { data: [[0.1, 0.2, 0.3]] };
+        assert.equal(claude, false, "the Claude configuration uses its own mocked transport");
+        const checking = input.messages[0].content.includes("verify a proposed answer");
+        calls.push(checking ? "verify" : "draft");
+        return { response: checking ? verifier : draft };
+      } },
+    } });
+    t.after(fixture.close);
+    const fetchMock = t.mock.method(globalThis, "fetch", async (url, init) => {
+      assert.equal(claude, true);
+      assert.equal(url, "https://api.anthropic.com/v1/messages");
+      const request = JSON.parse(init.body);
+      const checking = request.system.includes("verify a proposed answer");
+      assert.equal(request.model, checking ? "claude-sonnet-5-5" : "claude-opus-5-5");
+      calls.push(checking ? "verify" : "draft");
+      return json({ content: [{ type: "text", text: checking ? JSON.stringify(verifier) : draft }] });
+    });
+    try {
+      const headers = { "X-Admin-Key": fixture.env.ADMIN_KEY };
+      const ingest = await fixture.post("/api/admin/brain/ingest/batch", { docs: result.documents }, headers);
+      assert.equal(ingest.status, 200);
+      assert.ok((await ingest.json()).results.some(row => row.source_id === attachment.source_id && row.status === "created"));
+      fixture.env.VECTORIZE.query = async () => ({
+        matches: fixture.rows("SELECT chunk_uid AS id FROM chunks WHERE doc_uid = ?", `microsoft:${attachment.source_id}`),
+      });
+      const question = "What kind of latches are in the December shipment?";
+      const response = await fixture.post("/api/rag/think", { q: question }, headers);
+      assert.equal(response.status, 200);
+      const answer = await response.json();
+      assert.ok(calls.includes("draft") && calls.includes("verify"), "the configured answer and verification ran");
+      assert.match(answer.answer, /cobalt latches/);
+      assert.ok(answer.citations?.some(cite => cite.title.includes(fileName) && cite.title.includes(subject)));
+      const url = new URL("https://fixture.invalid/mcp");
+      const mcp = await handleMcp({}, new Request(url, { method: "POST", body: JSON.stringify({
+        jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "ask", arguments: { question } },
+      }) }), url, { think: async () => answer, grant: { profile: "read-only" } });
+      const reply = (await mcp.json()).result;
+      assert.equal(reply.isError, undefined);
+      const text = reply.content.map(part => part.text).join("\n");
+      assert.match(text, /cobalt latches/);
+      assert.ok(text.includes(fileName) && text.includes(subject));
+      assertOwnerEvidence(text);
+    } finally {
+      fetchMock.mock.restore();
+    }
+  }
+});
+
+test("Outlook attachment skips stay visible while scoped updates preserve mail and attachment identities", async () => {
+  const rows = [
+    { ...mail("old"), receivedDateTime: "2026-11-16T04:00:00Z", hasAttachments: true },
+    { id: "removed", "@removed": { reason: "deleted" } },
+    mail("one"), // An installed mail delta link can omit the new projection field.
+    { ...mail("two"), hasAttachments: true },
+    { ...mail("plain"), hasAttachments: false },
+  ];
+  let revision = 0;
+  const requests = [];
+  const run = cursor => syncMicrosoftGraph({ ...opts, cursor, mailFolderIds: ["inbox"], mailStartAt: "2026-11-17T00:00:00.000Z",
+    fetchImpl: async (url, init) => {
+      const path = new URL(url).pathname;
+      requests.push(path);
+      if (path === "/v1.0/terminal") return terminal(rows);
+      assert.equal(init.redirect, "manual");
+      const match = path.match(/^\/v1\.0\/me\/messages\/(one|two)\/attachments(?:\/([^/]+)\/\$value)?$/u);
+      assert.ok(match, "requests are tied to live messages inside the configured cutover");
+      const [, id, attachment] = match;
+      if (!attachment) return json({ value: [
+        file("shared", revision ? "updated.txt" : "packing.txt"),
+        ...(id === "one" ? [] : [
+          file("unsupported", "picture.png"), file("large", "large.pdf", 8 * 1024 * 1024 + 1),
+          file("oversize-body", "larger-than-declared.txt"),
+          { ...file("reference", "linked.txt"), "@odata.type": "#microsoft.graph.referenceAttachment" },
+        ]),
+      ] });
+      if (attachment === "oversize-body") return new Response(new Uint8Array(8 * 1024 * 1024 + 1));
+      assert.equal(attachment, "shared", "unsupported and oversized metadata rule out body reads");
+      return new Response(`The synthetic packing list records useful controls for revision ${revision}.`);
+    },
+  });
+  const before = await run({ mail: { inbox: `${G}/terminal` } });
+  assert.equal(before.documents.filter(doc => doc.metadata?.attachment_id).length, 2);
+  assert.equal(requests.filter(path => path.endsWith("/$value")).length, 3);
+  assert.deepEqual(before.skip_reasons, { unsupported_file_type: 2, file_too_large: 2 });
+  assert.deepEqual(before.documents.find(doc => doc.source_id === "outlook:message:two").metadata.attachment_coverage,
+    { skipped: 4, pending: false });
+  assert.match(before.documents.find(doc => doc.source_id === "outlook:message:two").content, /4 Outlook attachment/);
+  assert.deepEqual(before.deletions, []);
+  const saved = await deliver(before);
+  assert.equal(saved.state.cursor.mail.inbox, `${G}/terminal`);
+  assert.equal(saved.receipts.at(-1).outcome_kind, "partial");
+  assert.equal(parseProviderWithheldReason(saved.receipts.at(-1).refusal_reason, "microsoft", 4).count, 4);
+  revision++;
+  const after = await run(saved.state.cursor);
+  const ids = result => result.documents.filter(doc => doc.metadata?.attachment_id).map(doc => doc.source_id);
+  assert.equal(new Set(ids(before)).size, 2, "a repeated attachment ID under a different message creates its own document");
+  assert.deepEqual(ids(after), ids(before), "attachment rename and body update preserve identity");
+  assert.ok(after.documents.filter(doc => doc.metadata?.attachment_id).every(doc => doc.content.includes("revision 1")));
+});
+
+test("Outlook saves mail progress across bounded attachment pages and resumes only in the selected folder", async () => {
+  const message = { ...mail("paged"), hasAttachments: true };
+  const pageOne = Array.from({ length: 12 }, (_, index) => file(`part-${index}`, `part-${index}.txt`));
+  const continued = `${G}/me/messages/paged/attachments?$skiptoken=next`;
+  const reads = [];
+  const fetchImpl = async url => {
+    const { pathname, searchParams } = new URL(url);
+    reads.push(pathname);
+    if (pathname.endsWith("/messages/delta")) return terminal([message]);
+    if (pathname.endsWith("/terminal")) return terminal([]);
+    if (pathname.endsWith("/mailFolders/inbox/messages/paged")) return json(message);
+    if (pathname.endsWith("/paged/attachments")) {
+      return searchParams.has("$skiptoken")
+        ? json({ value: [file("last", "last.txt")] })
+        : json({ value: pageOne, "@odata.nextLink": continued });
+    }
+    assert.match(pathname, /^\/v1\.0\/me\/messages\/paged\/attachments\/(?:part-\d+|last)\/\$value$/u);
+    return new Response("The synthetic equipment list contains a complete set of fasteners.");
+  };
+  const sync = cursor => syncMicrosoftGraph({ ...opts, cursor, mailFolderIds: ["inbox"], fetchImpl });
+  const before = await sync(null);
+  assert.equal(reads.filter(path => path.endsWith("/$value")).length, 12);
+  assert.match(before.documents.find(doc => doc.source_id === "outlook:message:paged").content, /Outlook attachment reading is incomplete/);
+  const saved = await deliver(before);
+  assert.equal(saved.state.cursor.mail.inbox, `${G}/terminal`);
+  assert.equal(saved.receipts.at(-1).outcome_kind, "partial");
+  reads.length = 0;
+  const after = await sync(saved.state.cursor);
+  assert.deepEqual(reads, ["/v1.0/terminal", "/v1.0/me/mailFolders/inbox/messages/paged",
+    "/v1.0/me/messages/paged/attachments", "/v1.0/me/messages/paged/attachments/last/$value"]);
+  assert.equal(after.proposed_cursor.mail_attachments, undefined);
+  assert.equal(after.coverage_incomplete, false);
+  assert.ok(after.documents.some(doc => doc.metadata?.attachment_id === "last"));
+  assert.doesNotMatch(after.documents.find(doc => doc.source_id === "outlook:message:paged").content, /incomplete/);
+
+  let checkedFolder = false;
+  const moved = await syncMicrosoftGraph({ ...opts, cursor: saved.state.cursor, mailFolderIds: ["inbox"],
+    fetchImpl: async url => {
+      const { pathname } = new URL(url);
+      if (pathname.endsWith("/terminal")) return terminal([{ ...mail("later"), hasAttachments: false }]);
+      assert.equal(pathname, "/v1.0/me/mailFolders/inbox/messages/paged", "a moved message cannot reach attachment reads");
+      checkedFolder = true;
+      return Response.json({}, { status: 404 });
+    },
+  });
+  assert.equal(checkedFolder, true);
+  assert.ok(moved.documents.some(doc => doc.source_id === "outlook:message:later"));
+  assert.deepEqual(moved.deletions, []);
+  assert.equal(moved.proposed_cursor.mail_attachments, undefined);
+});
 
 test("F1/F2: over-limit metadata is counted before download; readable control is delivered", async () => {
   let pages = 0; const downloads = [];

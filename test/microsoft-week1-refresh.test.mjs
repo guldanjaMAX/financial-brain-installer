@@ -267,7 +267,7 @@ test("A7 CLI: fresh mailbox connection, first ingest, renewal and resumed ingest
     oauth: { ...oauth, providerAccessToken: (provider, options) => oauth.providerAccessToken(provider, { ...options, now: NOW }) },
     sync: options => syncMicrosoftGraph({ ...options, now: () => NOW }),
     fetchImpl: async url => { urls.push(String(url)); return Response.json({ value: String(url).includes("calendar") ? [] : [{
-      id: "collision", subject: "Synthetic current mail", bodyPreview: "Synthetic newly signed-in mailbox evidence.",
+      id: "collision", subject: "Synthetic current mail", bodyPreview: "Synthetic newly signed-in mailbox evidence.", hasAttachments: false,
       receivedDateTime: "2026-11-17T12:00:00Z" }], "@odata.deltaLink": String(url).includes("calendar")
         ? "https://graph.microsoft.com/v1.0/new-calendar-delta" : "https://graph.microsoft.com/v1.0/new-mail-delta" }); },
     requestIngestBatch: async ({ docs }) => { for (const doc of docs) documents.set(`microsoft:${doc.source_id}`, doc.content);
