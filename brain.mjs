@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { inventoryOwnerSourceStatus, ownerSourceStatus, sourceStatusSummary } from "./worker/src/lib/owner-source-status.js";
 import { ensureInstallerMigration } from "./operations/installer-migration.mjs";
+import { withSetupCreation, setupCloudflareRequest, observeSetupCloudflareResponse, setupCreationReadback, setupCreationActive, setupCreationStopped } from "./operations/setup-creation.mjs";
 import { withSetupTimings, setupTimingStep } from "./operations/setup-timings.mjs";
 export { withSetupTimings } from "./operations/setup-timings.mjs";
 import { setupProxyEnvironment } from "./operations/setup-proxy-environment.mjs";
@@ -1980,6 +1981,11 @@ function token() {
 }
 
 async function cf(path, options = {}) {
+  return setupCloudflareRequest(path, options, () => cfWithRenewal(path, options),
+    () => cfWithRenewal(path.replace(/\/metadata_index\/create$/, "/metadata_index/list"), {method: "GET"}));
+}
+
+async function cfWithRenewal(path, options = {}) {
   try {
     return await cfOnce(path, options);
   } catch (error) {
@@ -2033,16 +2039,20 @@ async function cfOnce(path, {
     },
     body: raw ? body : body ? JSON.stringify(body) : undefined,
   }, { timeoutMs, what });
-  const text = await res.text();
+  let text;
+  try { text = await res.text(); }
+  catch (error) { observeSetupCloudflareResponse(res.status, null); throw error; }
   let json;
   try {
     json = JSON.parse(text);
   } catch {
+    observeSetupCloudflareResponse(res.status, null);
     const error = new Error(`${method} ${path} returned non-JSON (${res.status}): ${text.slice(0, 200)}`);
     error.status = res.status;
     throw error;
   }
-  if (!json.success) {
+  observeSetupCloudflareResponse(res.status, json);
+  if (!json.success || (setupCreationActive() && res.status >= 400)) {
     const errs = (json.errors || []).map((e) => `${e.code}: ${e.message}`).join("; ");
     const error = new Error(`${method} ${path} failed (${res.status}): ${errs || text.slice(0, 200)}`);
     error.status = res.status;
@@ -2508,7 +2518,7 @@ export async function ensureMetadataIndex({
         return true;
       }
     } catch (error) {
-      if (error?.recoverySafeAfterProvisionRefusal === true) throw error;
+      if (error?.recoverySafeAfterProvisionRefusal === true || setupCreationStopped(error)) throw error;
       warnLog(
         `could not check whether the search filter on "${propertyName}" already exists; ` +
           "trying to create it safely"
@@ -2522,7 +2532,7 @@ export async function ensureMetadataIndex({
       requested = true;
       break;
     } catch (e) {
-      if (e?.recoverySafeAfterProvisionRefusal === true) throw e;
+      if (e?.recoverySafeAfterProvisionRefusal === true || setupCreationStopped(e)) throw e;
       const msg = e?.message || String(e);
       if (/already|exists|conflict/i.test(msg)) {
         requested = true;
@@ -2558,6 +2568,7 @@ export async function ensureMetadataIndex({
       }
       lastError = `not visible after ${attempt} check(s)`;
     } catch (e) {
+      if (setupCreationStopped(e)) throw e;
       lastError = e?.message || String(e);
     }
     // A silent two-minute pause reads as a hang, and a hang on a screen share
@@ -2689,6 +2700,7 @@ export async function cmdProvision(manifestPath, { nextSteps = true, wranglerCom
   m.infrastructure.cloudflare = m.infrastructure.cloudflare || {};
   const cfg = m.infrastructure.cloudflare;
   cfg.account_id = acct.id;
+  const resumingIndex = Boolean(cfg.d1_database_id && cfg.vectorize_index && cfg.vectorize_index !== "filled_in_by_provisioner");
 
   // D1. Adopt an existing database of the same name rather than failing or
   // creating a second one, so provision is safe to re-run.
@@ -2697,7 +2709,9 @@ export async function cmdProvision(manifestPath, { nextSteps = true, wranglerCom
   // our migrations into their data and bind a second worker to it.
   const slug = m.client?.slug;
   const dbName = chooseDbName(cfg, slug);
-  const existing = await cf(`/accounts/${acct.id}/d1/database`);
+  const existing = await setupCreationReadback("d1",
+    () => cf(`/accounts/${acct.id}/d1/database`),
+    rows => !cfg.d1_database_id || (rows || []).some(d => d.uuid === cfg.d1_database_id && d.name === dbName));
   let db = (existing || []).find((d) => d.name === dbName);
   if (db) {
     await assertAdoptable(acct.id, db, dbName, slug, d1Query, cfg.d1_database_id);
@@ -2718,6 +2732,10 @@ export async function cmdProvision(manifestPath, { nextSteps = true, wranglerCom
   // the retry would find a database it could not prove was its own. The fact is
   // durable here so the retry can prove it.
   await saveManifest(path, m);
+  // Read a saved identity back before proceeding. A lagging inventory must never
+  // turn a rerun into another create, even when the first process was killed.
+  if (setupCreationActive()) await setupCreationReadback("d1", () => cf(`/accounts/${acct.id}/d1/database`),
+    rows => (rows || []).some(d => d.uuid === cfg.d1_database_id && d.name === dbName));
 
   // R2, optional. A failure here is not fatal: the brain runs without it.
   // Same predicate verify uses, so the two can never disagree again.
@@ -2761,8 +2779,10 @@ export async function cmdProvision(manifestPath, { nextSteps = true, wranglerCom
     let list = null;
     let viaApi = true;
     try {
-      list = await cf(`/accounts/${acct.id}/vectorize/v2/indexes`);
+      list = await setupCreationReadback("vectorize", () => cf(`/accounts/${acct.id}/vectorize/v2/indexes`),
+        rows => !resumingIndex || (rows || []).some(index => index.name === idxName));
     } catch (e) {
+      if (setupCreationActive()) throw e;
       // A bounded recovery token may lack Vectorize Edit. Fall through to the
       // named browser session rather than stopping an install that can complete.
       viaApi = false;
@@ -2881,6 +2901,11 @@ export async function cmdProvision(manifestPath, { nextSteps = true, wranglerCom
         await saveManifest(path, m);
       }
 
+      if (viaApi && setupCreationActive()) await setupCreationReadback("vectorize",
+        () => cf(`/accounts/${acct.id}/vectorize/v2/indexes`),
+        rows => (rows || []).some(index => index.name === idxName &&
+          index.config?.dimensions === 768 && index.config?.metric === "cosine"));
+
       // Metadata indexes must be ACTIVE before any vector is written; they do
       // not apply retroactively. Provision all public filter dimensions now.
       for (const { propertyName, indexType } of VECTOR_METADATA_INDEXES) {
@@ -2933,6 +2958,7 @@ export async function cmdProvision(manifestPath, { nextSteps = true, wranglerCom
 
       cfg.vectorize_index = idxName;
     } catch (e) {
+      if (setupCreationStopped(e)) throw e;
       if (e?.recoverySafeAfterProvisionRefusal === true) throw e;
       if (e instanceof Fatal) throw e;
       die(
@@ -25960,7 +25986,9 @@ export async function cmdSetup(manifestPath, options = {}) {
 async function runSetup(manifestPath, options, observe = () => {}) {
   const flags = options.flags ?? parseFlags(process.argv.slice(3));
   return withSetupTimings(dirname(setupManifestTarget(manifestPath, flags)),
-    () => cmdSetupWithTimings(manifestPath, { ...options, flags }, observe));
+    () => options.installerSession || options.setupCreationOptions
+      ? withSetupCreation(() => cmdSetupWithTimings(manifestPath, { ...options, flags }, observe), options.setupCreationOptions)
+      : cmdSetupWithTimings(manifestPath, { ...options, flags }, observe));
 }
 
 async function cmdSetupWithTimings(manifestPath, options, observe) {

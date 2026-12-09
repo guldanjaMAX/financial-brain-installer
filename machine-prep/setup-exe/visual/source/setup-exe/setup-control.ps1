@@ -323,6 +323,8 @@ function Write-SetupTimingLine([string]$Line) {
     if ($Line.Length -le 128 -and $Line -cmatch '\ASetup timing ([a-f0-9]{16}) ([1-9][0-9]{0,5}) (0|[1-9][0-9]{0,5}) (verify|storage|d1|r2|vectorize|vectorize-metadata|migrations|migration|deployment|worker-build|worker-upload|index-schedule|secrets|secret-write|readiness|worker-inventory|writer-pause|first-files-load|first-index) ([0-9]{1,13}) (-|[0-9]{1,13}) (-|[0-9]{1,10}) (-|[0-9]{1,10}) (running|done|failed)\z') {
         $script:SetupChildStep=$Matches[4]
         try { Write-Host $Line } catch { }
+    } elseif ($Line.Length -le 112 -and $Line -cmatch '\ASetup cloudflare (d1|vectorize|vectorize-metadata|worker) (create|readback) [1-3] (-|[1-5][0-9]{2}) (-|0|[1-9][0-9]{0,7}) (ok|http|timeout|network|invalid|not-visible)\z') {
+        try { Write-Host $Line } catch { }
     } elseif ($Line.Length -le 64 -and $Line -cmatch '\ASetup stop-code ([A-Z][A-Z0-9_]{2,47})\z') {
         # The runner's sanitised code for a thrown product error (fixed shape, never message text).
         $script:SetupChildStopCode=$Matches[1]

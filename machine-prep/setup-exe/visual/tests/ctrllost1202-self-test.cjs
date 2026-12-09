@@ -48,7 +48,7 @@ const make = () => {
   if (kind === 'wrapped-message') return new Fatal('INSTALLER_TRANSPORT_LOST');
   if (kind === 'cause') return new Fatal('fetch failed for https://api.cloudflare.com/client/v4/accounts/abc', { cause: Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' }) });
   if (kind === 'status') return Object.assign(new Error('Cloudflare said no, token=abc123'), { status: 503 });
-  if (kind === 'keylike') return Object.assign(new Error('bad'), { code: 'AKIA1234567890ABCDEF' });
+  if (kind === 'keylike') return Object.assign(new Error('bad'), { code: 'AKIA' + '1234567890ABCDEF' });
   if (kind === 'string') return 'raw string thrown with password hunter2';
   return new Error('plain');
 };
@@ -162,7 +162,7 @@ test('host support tail keeps the product-stop line and nothing looser', () => {
   assert.ok(host.test('Engine product-stop vectorize-metadata PRODUCT_FATAL 1'));
   assert.equal(host.test('Engine product-stop migrations the metadata index never became active 1'), false);
   assert.equal(host.test('Engine product-stop C:\\Users\\owner MIGRATION 1'), false);
-  assert.match(tail, /Diagnostic\.IsMatch\(text\) \|\| ProductStop\.IsMatch\(text\)\) sanitized = text;/);
+  assert.match(tail, /Diagnostic\.IsMatch\(text\) \|\| ProductStop\.IsMatch\(text\) \|\| SetupCloudflareFacts\.Valid\(text\)\) sanitized = text;/);
   assert.match(tail, /internal static bool Valid\(string text\)[\s\S]*ProductStop\.IsMatch\(text\)/);
   // The kit's step vocabulary and the host's must be the same list.
   const control = read('source/setup-exe/setup-control.ps1');

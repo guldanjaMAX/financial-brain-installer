@@ -24,7 +24,7 @@ test('verified engine exit notifies its broker before a blocked terminal drain',
     WaitForSingleObject: () => {log.push('wait-reached'); return 0;},
     GetExitCodeProcess: () => true, UInt32: {MaxValue: 0xffffffff},
     CloseNative: () => {log.push('drain-reached'); throw Error('held-drain');}};
-  const js = body.replace(/\bint code;/, 'let code = 125;')
+  const js = body.replace(/\bint code(?: = 125)?;/, 'let code = 125;')
     .replace(/\buint wait =/, 'let wait =').replace(/out code/g, 'code');
   assert.throws(() => new Function('s', 'with(s) {' + js + '}')(state), /held-drain/);
   assert.equal(state.exited, true, 'exit decision reached before the blocked drain');
@@ -32,6 +32,11 @@ test('verified engine exit notifies its broker before a blocked terminal drain',
   log.length = 0; state.WaitForSingleObject = () => {log.push('wait-reached');return 0xffffffff;};
   assert.throws(() => new Function('s', 'with(s) {' + js + '}')(state), /held-drain/);
   assert.deepEqual(log, ['wait-reached','drain-reached'], 'unverified exit cannot release a lease');
+  log.length = 0; state.WaitForSingleObject = () => {log.push('wait-reached');return 0;};
+  state.GetExitCodeProcess = () => false;
+  assert.throws(() => new Function('s', 'with(s) {' + js + '}')(state), /held-drain/);
+  assert.deepEqual(log, ['wait-reached','drain-reached'], 'an unreadable OS code cannot become a reported exit');
+  state.GetExitCodeProcess = () => true;
   log.length = 0; state.WaitForSingleObject = () => {log.push('wait-reached');return 0;};
   state.processExited = () => {log.push('callback-failed');throw Error('callback-failed');};
   assert.throws(() => new Function('s', 'with(s) {' + js + '}')(state), /held-drain/);
@@ -58,16 +63,18 @@ test('only the fixed Wrangler warmup opts into kill on job close', () => {
   assert.ok(helper.indexOf('return !timedOut') > helper.indexOf('engine.DisposeAfterDrain()'), 'verified return follows full owned-tree exit and terminal drain');
   const host = read('VisualHost.cs');
   assert.doesNotMatch(host, /KillOwnedProcessesOnClose = true/);
-  assert.match(host, /ProcessExited = code => \{ if \(code != 0 && !currentBroker.Completed\) currentBroker.Pause\("engine-exited"\); \}/);
+  assert.match(host, /ProcessExited = code => \{ stopJournal\.EngineExit\(code\); if \(code != 0 && !currentBroker.Completed\) currentBroker.Pause\("engine-exited"\); \}/);
   const callback = host.match(/ProcessExited = code => \{([^}]+)\}/)[1];
   const paused = [];
-  const notify = new Function('code','currentBroker',callback);
+  const observed = [];
+  const notify = (code, broker) => new Function('code','currentBroker','stopJournal',callback)(code, broker, {EngineExit: exit => observed.push(exit)});
   notify(125,{Completed:true,Pause:reason=>paused.push(reason)});
   assert.deepEqual(paused,[],'completed setup reached the exit callback without being paused');
   notify(0,{Completed:false,Pause:reason=>paused.push(reason)});
   assert.deepEqual(paused,[],'clean exit leaves the buffered final success frame for the broker');
   notify(125,{Completed:false,Pause:reason=>paused.push(reason)});
   assert.deepEqual(paused,['engine-exited'],'incomplete engine releases its grant');
+  assert.deepEqual(observed,[125,0,125],'all three actual callbacks record their exact code');
   assert.doesNotMatch(source + helper, /taskkill|GetProcessesByName|Process\.GetProcesses/);
 });
 test('the actual close path kills only an opted-in warmup before terminal drain', () => {

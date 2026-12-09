@@ -56,6 +56,8 @@ if ($LASTEXITCODE -ne 0) { throw 'PROXY_NATIVE_SUITE_FAILED' }
 if ($LASTEXITCODE -ne 0) { throw 'ORPHAN_NPX_SUITE_FAILED' }
 & (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $Root 'tests/engine-exit-self-test.ps1') -Root $Root -Output (Join-Path $Root ('home-engine-exit-'+[Guid]::NewGuid().ToString('N')))
 if ($LASTEXITCODE -ne 0) { throw 'ENGINE_EXIT_SUITE_FAILED' }
+& (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $Root 'tests/engexit1209-native.ps1') -Root $Root -Output (Join-Path $Root ('home-engexit1209-'+[Guid]::NewGuid().ToString('N')))
+if ($LASTEXITCODE -ne 0) { throw 'ENGEXIT1209_NATIVE_SUITE_FAILED' }
 # Required blocked-tool regression runs in its own process; its probes never launch tools.
 & (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $Root 'tests/blocked-tool-native-self-test.ps1') -Root $Root -Output (Join-Path $Root ('home-blocked-tool-'+[Guid]::NewGuid().ToString('N')))
 if ($LASTEXITCODE -ne 0) { throw 'BLOCKED_TOOL_SUITE_FAILED' }

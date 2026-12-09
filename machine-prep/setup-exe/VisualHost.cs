@@ -1180,6 +1180,7 @@ public sealed class VisualHost : Form
             output = new EngineOutputTail(line => {
                 // Optional timing display cannot interrupt the engine or authorize a setup action.
                 try {
+                    if (engineOutput == output && SetupCloudflareFacts.Valid(line)) stopJournal.Cloudflare(line);
                     var receipt = SetupCreationTiming.Parse(line);
                     if (receipt != null) Dispatch(() => {
                         if (engineOutput == output && !recovering)
@@ -1195,7 +1196,7 @@ public sealed class VisualHost : Form
                 Pause = () => currentBroker.Pause("control-lost"),
                 // Clean exit may race the broker reading the final verified status;
                 // its pipe EOF releases the lease after buffered frames are read.
-                ProcessExited = code => { if (code != 0 && !currentBroker.Completed) currentBroker.Pause("engine-exited"); },
+                ProcessExited = code => { stopJournal.EngineExit(code); if (code != 0 && !currentBroker.Completed) currentBroker.Pause("engine-exited"); },
                 CaptureTerminal = output.Append,
                 TerminalLost = () => {
                     Log(LogEvent.TerminalLost);
@@ -1227,7 +1228,7 @@ public sealed class VisualHost : Form
             fallbackExit = engine.ExitCode;
             if (!currentBroker.HandoffStarted) {
                 if (attemptStop == null && fallbackExit != 0)
-                    attemptStop = SetupStop.ForRecovery("engine-exited", engineOutput.Stage, fallbackExit);
+                    attemptStop = SetupStop.ForRecovery("engine-exited", engineOutput.Stage, engine.HasExitCode ? (int?)fallbackExit : null);
                 return "control-lost";
             }
             if (fallbackExit != 0 || !currentBroker.Completed) {
@@ -1405,7 +1406,7 @@ public sealed class VisualHost : Form
         string checkpoint = NativeSetupProgress.Read(Environment.GetEnvironmentVariable("LOCALAPPDATA"));
         bool drained = engine != null && engine.HasDrained;
         string[] tail = drained ? engineOutput.Tail() : null;
-        int? exit = drained ? (int?)engine.ExitCode : null;
+        int? exit = engine != null && engine.HasExitCode ? (int?)engine.ExitCode : null;
         string stage = engineOutput == null ? null : engineOutput.Stage;
         var stop = engineOutput == null ? null : engineOutput.Stop;
         if (stop == null && recoveryReason != "active-close") {
@@ -1425,7 +1426,7 @@ public sealed class VisualHost : Form
             catch (System.ComponentModel.Win32Exception) { }
         }
         stop = stop ?? SetupStop.ForRecovery(specificStopReason ?? recoveryReason, stage, exit);
-        stopJournal.Stop(stop);
+        stop = stopJournal.Stop(stop);
         Action retry = stop.Check == "update-shell-release" ? null : (Action)RetrySetup;
         NativeRecovery.AttachPanel(this, recoveryReason, help, build, ownership.Active, false, specificStopReason,
             helpReplyAddress, checkpoint, launchLog == null ? null : launchLog.Tail(),

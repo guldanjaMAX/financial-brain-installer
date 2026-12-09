@@ -99,6 +99,7 @@ internal sealed class EngineSession
     private volatile bool exited, exitVerified;
 
     internal bool HasExited { get { return exited; } }
+    internal bool HasExitCode { get { return exited && exitVerified; } }
     // The terminal may still be draining after the engine and its helpers exit.
     // A job assigned before ResumeThread also includes helpers without a broker lease.
     internal bool HasOwnedProcessesExited {
@@ -349,10 +350,10 @@ internal sealed class EngineSession
     private void WaitAndClose()
     {
         try {
-            int code;
+            int code = 125;
             uint wait = WaitForSingleObject(processHandle, UInt32.MaxValue);
-            exitVerified = wait == 0;
-            exitCode = exitVerified && GetExitCodeProcess(processHandle, out code) ? code : 125;
+            exitVerified = wait == 0 && GetExitCodeProcess(processHandle, out code);
+            exitCode = exitVerified ? code : 125;
         } finally {
             exited = true;
             // An inherited pipe/ConPTY handle may outlive the engine. Revoke its

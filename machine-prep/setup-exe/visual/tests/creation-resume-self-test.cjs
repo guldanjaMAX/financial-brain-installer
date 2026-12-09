@@ -186,6 +186,7 @@ for(const situation of ['after-database','after-index','unrecorded-index'])test(
  const indexSaved=situation==='after-index',indexExists=situation!=='after-database';
  const f=fixture('provision');const cfg=f.m.infrastructure.cloudflare;cfg.storage='d1';if(indexSaved)cfg.vectorize_index='sample-brain';const calls=[],snapshots=[];
  const c={...path,JSON,Object,Array,Number,String,Boolean,console,
+  ...(await import(require('node:url').pathToFileURL(path.join(product,'operations/setup-creation.mjs')).href)),
   process:{cwd:()=>f.folder},loadManifest:()=>({path:f.manifest,m:f.m}),resolveAccount:async()=>({id:cfg.account_id,name:'Sample account'}),info:()=>{},ok:()=>{},warn:()=>{},
   r2BucketRequested:()=>false,chooseDbName:()=> 'sample-brain',
   die:message=>{throw Error(message);},Fatal:Error,saveManifest:()=>snapshots.push(JSON.parse(JSON.stringify(f.m))),
