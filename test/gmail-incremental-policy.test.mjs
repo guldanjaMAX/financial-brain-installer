@@ -710,6 +710,22 @@ if (process.platform !== "win32") {
 }
 
 {
+  const first = runCase("keep-reliability");
+  try {
+    check("Gmail exits 0 after keeping stronger stored text and creating new mail",
+      first.code === 0 && first.evidence.final_receipt?.status === "ready" &&
+      first.evidence.final_receipt?.docs_added === 1 && first.evidence.final_receipt?.docs_unchanged === 1 &&
+      first.evidence.final_receipt?.docs_failed === 0 && !first.state.gmail_retry,
+      first.output);
+    const next = runCase("keep-reliability", { directory: first.directory });
+    check("the next Gmail command exits 0 without re-queueing the kept identity",
+      next.code === 0 && next.evidence.batch_attempts["reliability-retained"] === 1 &&
+      next.evidence.final_receipt?.status === "ready" && !next.state.gmail_retry,
+      next.output);
+  } finally { rmSync(first.directory, { recursive: true, force: true }); }
+}
+
+{
   const first = runCase("pending-retained");
   try {
     check("an active unreadable Gmail message retains its pending deletion and a durable fair retry",

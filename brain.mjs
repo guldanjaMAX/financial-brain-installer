@@ -103,7 +103,7 @@ import {
   PUBLIC_INSTALL_SMOKE_SOURCE,
   publicInstallSmokeEnvelope,
 } from "./worker/src/lib/install-smoke.js";
-import { restampFirstPartySourceProvenance } from "./worker/src/lib/provenance-receipt.js";
+import { restampFirstPartySourceProvenance, TEXT_RELIABILITY_DOWNGRADE } from "./worker/src/lib/provenance-receipt.js";
 import {
   canonicalGoogleProviderReason,
   GMAIL_FAILURE_OPERATION_CLASSES,
@@ -20233,6 +20233,7 @@ const cmdIngestRemoteRun = async (
   let gmailProgressChecked = true;
   let gmailProviderMore = false;
   let gmailPreviouslyHeldFailures = 0;
+  let gmailKeptMessages = 0;
   const finalizationRetryBudget = createIngestFinalizationRetryBudget();
   // Held back until every batch receipt is settled. A failed Gmail part may
   // cross this boundary only after its exact logical retry is durable.
@@ -20294,8 +20295,8 @@ const cmdIngestRemoteRun = async (
           saveState(statePath, state);
         }
       },
-      onResult: (item, result, httpStatus) => {
-        if (which === "gmail" && result.status === "failed" &&
+      onResult: (item, result, httpStatus, kept) => {
+        if (which === "gmail" && result.status === "failed" && !kept &&
             !Number.isInteger(gmailMeasuredFailure?.providerStatus ?? gmailMeasuredFailure?.status)) {
           gmailMeasuredFailure = { operationClass: "gmail_ingest_batch", status: httpStatus };
         }
@@ -20307,8 +20308,13 @@ const cmdIngestRemoteRun = async (
           }
         }
         if (!item.familyPlan) return;
-        const key = item.familyPlan.stateKey;
-        if (["created", "updated", "unchanged"].includes(result.status)) {
+        const plan = item.familyPlan;
+        const key = plan.stateKey;
+        if (kept) {
+          plan.keptSourceIds ||= new Set();
+          plan.keptSourceIds.add(item.envelope.source_id);
+        }
+        if (kept || ["created", "updated", "unchanged"].includes(result.status)) {
           acceptedFamilyParts.set(key, (acceptedFamilyParts.get(key) || 0) + 1);
         } else {
           const statuses = rejectedFamilyParts.get(key) || [];
@@ -20330,6 +20336,7 @@ const cmdIngestRemoteRun = async (
       // Re-read after writes too, before done/cursor settlement can clear debt.
       const proof = await (options.readCurrentIngestParts ?? readCurrentIngestParts)({
         base, adminKey, source: sourceName, envelopes: plan.envelopes, request: http,
+        keptSourceIds: plan.keptSourceIds,
         // Finish the in-flight write's bounded readback before the next
         // admission deadline, as with its durable checkpoint. No source read
         // or next part dispatch is admitted here.
@@ -20341,7 +20348,7 @@ const cmdIngestRemoteRun = async (
     }
     const settlement = remoteFamilySettlement(outcome, rejectedFamilyParts);
     removalReview.remember(which === "gmail"
-      ? outcome.completed.filter(gmailNeedsFamilyReconciliation) : outcome.completed);
+      ? outcome.completed.filter(plan => !plan.keptSourceIds && gmailNeedsFamilyReconciliation(plan)) : outcome.completed);
     for (const plan of outcome.completed) {
       await acknowledgeStoredOcrPages({
         base,
@@ -20350,10 +20357,16 @@ const cmdIngestRemoteRun = async (
         assertOwned: assertLockOwned,
       });
     }
-    intentionalRemovalUids.push(...settlement.intentionalRemovalUids);
+    // A retained part rules out removing its family even if a sibling was refused.
+    intentionalRemovalUids.push(...settlement.intentionalRemovalUids.filter(uid => !familyPlans.get(uid)?.keptSourceIds));
     for (const plan of outcome.completed) {
+      if (plan.keptSourceIds) {
+        // A prior replacement plan must not remove parts of this retained copy.
+        clearGmailLocalOutcome(state, "ingest_pending_families", plan.base_doc_uid);
+        gmailKeptMessages++;
+      }
       recordAcceptedDocumentState(state, plan);
-      if (readableForDelivery.has(plan.stateKey)) resolveUnreadInput(state, plan.stateKey);
+      if (!plan.keptSourceIds && readableForDelivery.has(plan.stateKey)) resolveUnreadInput(state, plan.stateKey);
       if (which === "gmail") clearGmailRetry(state, plan.stateKey, sourceName);
       if (scannerPolicyChanged) {
         recordCredentialScannerProgress(state, scannerFingerprint, plan.stateKey, plan.hash);
@@ -20388,8 +20401,10 @@ const cmdIngestRemoteRun = async (
           window.refusal_counts ||= {};
           const refusedPartStatuses = rejectedFamilyParts.get(plan.stateKey);
           window.refusal_counts[id] = refusedPartStatuses?.length || statuses.length;
-          state.gmail_owner_removals ||= {};
-          state.gmail_owner_removals[plan.stateKey] = "blank_or_quality";
+          if (!plan.keptSourceIds) {
+            state.gmail_owner_removals ||= {};
+            state.gmail_owner_removals[plan.stateKey] = "blank_or_quality";
+          }
           checkpointGmailBatch(state, [plan.stateKey], sourceName, options.gmailBatchNow);
         }
       }
@@ -22371,6 +22386,7 @@ const cmdIngestRemoteRun = async (
   const summary = `${tally.created} created, ${tally.updated} updated, ${unchanged + tally.unchanged} unchanged`;
   if (tally.failed || retryableOcrSkips || gmailRetryBacklog) info(summary);
   else ok(summary);
+  if (gmailKeptMessages) info(`Kept the more reliable stored text for ${gmailKeptMessages} Gmail message(s).`);
   if (gmailReviewCount) info(renderCliCommands(GMAIL_REVIEW_ACTION));
   if (gmailSetAside?.count) info(`Gmail ${finalStatus === "ready" && !gmailMoreHistory ? "ok, " : ""}${gmailSetAsideOwnerCopy(gmailSetAsideFields(gmailSetAside))}`);
   if (gmailRetryBacklog) info(`${gmailRetryBacklog} held for retry; ${gmailNewRetryFailures} newly held. This ingest remains incomplete.`);
@@ -22623,11 +22639,16 @@ async function sendBatches({
       ), { driveRunWide:true, cause:error });
     }
     for (const r of results) {
-      tally[r.status]++;
+      // The shipped Worker uses the generic write-failure code for this
+      // exact provenance refusal. Other write failures still need a retry.
+      const kept = retryFinalization && r.status === "failed" && r.code === "ingest_write_failed" &&
+        r.error === TEXT_RELIABILITY_DOWNGRADE;
+      tally[kept ? "unchanged" : r.status]++;
       const item = group.find((g) => String(g.envelope.source_id) === String(r.source_id));
       if (!item) continue;
       const id = String(r.source_id);
-      if (onResult) onResult(item, r, failureStatuses?.has(id) ? failureStatuses.get(id) : res.status);
+      if (onResult) onResult(item, r, failureStatuses?.has(id) ? failureStatuses.get(id) : res.status, kept);
+      if (kept) continue;
       // Remote connectors can keep their progress key namespaced even though
       // the ingest envelope carries the bare source id. That prevents both a
       // double-prefixed document uid and an every-run resend loop.

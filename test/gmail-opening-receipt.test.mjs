@@ -8,6 +8,7 @@ import { gmailPolicyFingerprint } from "../connectors/gmail.mjs";
 import { loadState, saveState } from "../ingest/run.mjs";
 import { recordUnreadInput } from "../ingest/unread-inputs.mjs";
 import { createProductFixture } from "../worker/test/product-contract-fixture.mjs";
+import { withFirstPartySourceProvenance } from "../worker/src/lib/provenance-receipt.js";
 
 const origin = "https://brain.invalid";
 const receiptRoute = "/api/admin/brain/source-receipt";
@@ -62,7 +63,8 @@ async function gmailRun(t, { unreadId, openingFault } = {}) {
     const payload = req.method === "POST" ? await req.clone().json() : null;
     const res = await f.worker.fetch(req, f.env, {});
     if (url.pathname === "/api/admin/brain/ingest/batch") {
-      batches.push({ ids: payload.docs.map(doc => doc.source_id), failed: (await res.clone().json()).failed });
+      const body = await res.clone().json();
+      batches.push({ ids: payload.docs.map(doc => doc.source_id), failed: body.failed, results: body.results });
     }
     if (url.pathname !== receiptRoute) return res;
     assert.equal(res.status, 200);
@@ -76,7 +78,7 @@ async function gmailRun(t, { unreadId, openingFault } = {}) {
     }
     return res;
   });
-  const provider = { ids: ["mail-a", "mail-b", "mail-c"] };
+  const provider = { ids: ["mail-a", "mail-b", "mail-c"], unreliableId: null };
   const options = {
     resolveBaseUrl: async () => origin,
     resolveAdminKey: () => f.env.ADMIN_KEY,
@@ -99,20 +101,69 @@ async function gmailRun(t, { unreadId, openingFault } = {}) {
         return {
           version: "revision",
           ...(id === unreadId ? { unread: { reason: "attachment", attachments: 1 } } : {}),
-          envelope: {
+          envelope: withFirstPartySourceProvenance({
             source_type: "gmail", source_id: id, content: "Synthetic correspondence for the opening receipt test.",
             occurred_at: "2026-12-01T00:00:00.000Z", date_source: "gmail_internal_date",
-            date_reliable: true, text_source: "native", text_reliable: true,
-          },
+            date_reliable: true, text_source: "native", text_reliable: id !== provider.unreliableId,
+          }),
         };
       },
     },
   };
   return {
     ...f, receipts, provider, providerReads, batches, state: () => loadState(statePath),
+    save: state => saveState(statePath, state),
     run: () => cmdIngestRemote(manifest, manifestPath, { from: "gmail" }, options),
   };
 }
+
+test("Gmail keeps the stronger stored text, clears its old retry, and still creates new mail", async (t) => {
+  const f = await gmailRun(t);
+  const id = "mail-a";
+  const uid = `gmail:${id}`;
+  const original = "Previously recorded reliable synthetic correspondence with different text.";
+  const headers = { "X-Admin-Key": f.env.ADMIN_KEY };
+  assert.equal((await f.post("/api/admin/brain/source-register", { source: "gmail", kind: "gmail" }, headers)).status, 200);
+  const seeded = await f.post("/api/admin/brain/ingest/batch", {
+    docs: [withFirstPartySourceProvenance({
+      source_type: "gmail", source_id: id, content: original, text_source: "native", text_reliable: true,
+    })],
+  }, headers);
+  assert.equal((await seeded.json()).created, 1);
+  const copy = () => f.first(`SELECT d.*, c.text FROM documents d JOIN chunks c ON c.doc_uid=d.doc_uid
+    WHERE d.doc_uid=? AND c.chunk_ix=0`, uid);
+  assert.equal(copy().text, original);
+  const before = copy();
+  f.save({ ...f.state(), skipped: { [uid]: "failed: a reingest cannot downgrade recorded text reliability" },
+    gmail_retry: { [uid]: true }, gmail_entry_failures: { [uid]: { version: 1, class: "store_unconfirmed" } } });
+  f.provider.ids = ["mail-b"];
+  f.provider.unreliableId = id;
+
+  const first = await f.run();
+  assert.deepEqual(f.batches.map(batch => batch.ids), [[id], ["mail-b"]]);
+  assert.equal(f.batches[0].failed, 1, "the installed Worker still protects the better copy");
+  assert.equal(f.batches[0].results[0].error, "a reingest cannot downgrade recorded text reliability");
+  assert.equal(first.created, 1);
+  assert.equal(first.unchanged, 1);
+  assert.equal(first.held_for_retry, 0);
+  assert.equal(first.complete, true);
+  assert.equal(f.receipts.at(-1).payload.status, "ready");
+  assert.equal(f.receipts.at(-1).payload.docs_failed, 0);
+  assert.equal(f.receipts.at(-1).payload.docs_unchanged, 1);
+  assert.equal(f.state().gmail_entry_failures, undefined);
+  assert.equal(f.state().gmail_retry, undefined);
+  assert.deepEqual(f.state().skipped, {});
+  assert.equal(f.state().gmail_accepted_parts[uid].parts[0].content_hash, before.content_hash);
+  assert.deepEqual(copy(), before);
+  assert.ok(f.first("SELECT 1 FROM documents WHERE doc_uid='gmail:mail-b'"));
+
+  f.provider.ids = [];
+  const second = await f.run();
+  assert.equal(second.complete, true);
+  assert.equal(f.batches.length, 2, "the next quiet window sends no retry");
+  assert.equal(f.providerReads.filter(read => read === id).length, 1);
+  assert.deepEqual(copy(), before);
+});
 
 test("Gmail resumes store_unconfirmed work with positive unread coverage", async (t) => {
   const f = await gmailRun(t, { unreadId: "mail-a" });
