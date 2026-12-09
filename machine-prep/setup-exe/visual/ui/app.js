@@ -188,7 +188,7 @@
 
   const hostTypes = new Set(['boot', 'event', 'hello-ack', 'prompt', 'consumed', 'lease-ready', 'status', 'heartbeat', 'claude-preparation',
     'provider-feedback', 'operation-open', 'operation-result', 'operations', 'disclosures', 'folder-services', 'folder-result', 'view', 'sources', 'answer-preview', 'finish-ready',
-    'installation-finish', 'creation-restored', 'brain-open-result', 'bank-open-result', 'bank-keys-ready', 'bank-keys-progress', 'bank-keys-result', 'daily-repair-result', 'bank-browser-opening', 'connector-copy-result', 'claude-connectors-open-result', 'finish-reconnect-started', 'finish-reconnect-unavailable', 'finish-reconnect-complete', 'creation-timing',
+    'finish-live-status', 'installation-finish', 'creation-restored', 'brain-open-result', 'bank-open-result', 'bank-keys-ready', 'bank-keys-progress', 'bank-keys-result', 'daily-repair-result', 'bank-browser-opening', 'connector-copy-result', 'claude-connectors-open-result', 'finish-reconnect-started', 'finish-reconnect-unavailable', 'finish-reconnect-complete', 'creation-timing',
     'help-browser', 'help-browser-copy-result', 'setup-browser-result', 'setup-browser-copy-result', 'local-clients', 'browser-launch', 'claude-attempt', 'help-result', 'help-copy-result', 'host-lost', 'prework-offer', 'cloudflare-upgrade-unavailable', 'retry-draft', 'saved-choices-warning', 'saved-progress']);
 
   function flowValid(flow, catalogue) {
@@ -212,6 +212,7 @@
     let display = '';
     let displayedTask = '';
     let preview = false;
+    let finishPoll = null;
     const screen = doc.getElementById('screen');
     const helpPanel = doc.getElementById('help-panel');
     const lookup = id => doc.getElementById(id);
@@ -318,7 +319,7 @@
       const replace = !bankUnchanged && (changed || taskChanged || previous.browserStep !== state.browserStep || previous.codexInstalled !== state.codexInstalled || previous.browserLaunch !== state.browserLaunch || forms.browserFallback(previous) !== forms.browserFallback(state) || previous.modelState !== state.modelState ||
         ((previous.engineWork !== state.engineWork || previous.workDone !== state.workDone || previous.creationTiming !== state.creationTiming) && !!forms.workScreen(state, { ...flow.solo, workScreens: flow.workScreens })) ||
         previous.prework !== state.prework || previous.preworkBusy !== state.preworkBusy || previous.pending?.request !== state.pending?.request || previous.collection?.revision !== state.collection?.revision ||
-        previous.proof !== state.proof || previous.operation?.request !== state.operation?.request ||
+        previous.finishLive !== state.finishLive || previous.proof !== state.proof || previous.operation?.request !== state.operation?.request ||
         previous.operations !== state.operations || previous.folderServices !== state.folderServices || previous.claudeAttempt !== state.claudeAttempt ||
         (!state.pending && previous.sourceStates !== state.sourceStates &&
           ['source-status', 'background', 'await-answer', 'finish'].includes(key)) ||
@@ -389,6 +390,21 @@
       timing();
     }
 
+    function checkFinish(onFocus = false) {
+      if (preview || state.view !== 'finish' || state.fault || state.pending || state.proof?.kind !== 'finish') return;
+      const now = clock(), operation = state.proof.operation;
+      if (finishPoll?.operation !== operation) finishPoll={operation,started:now,next:now,request:null};
+      if (now - finishPoll.started >= 600000) {
+        if (!state.finishLive?.expired) dispatch({type:'finish-live-expired',operation});
+        return;
+      }
+      // A lost host reply must not strand the remaining status checks. Native
+      // reads stop within 20s, before the next 30s request can be issued.
+      if (now < finishPoll.next && (finishPoll.request || !onFocus)) return;
+      finishPoll.request = newId(); finishPoll.next = now + 30000;
+      webview.postMessage({type:'finish-live-check',operation,request:finishPoll.request});
+    }
+
     function dispatch(message, userAction = false, transient = null) {
       if (!message) return;
       const previous = state;
@@ -411,9 +427,18 @@
         finally { if (transient) { wire.value = null; transient.value = null; wire.clientId = wire.secret = null; transient.clientId = transient.secret = null; } }
       }
       paint(previous, userAction);
+      checkFinish();
     }
 
     webview.addEventListener('message', ({ data }) => {
+      if (data?.type === 'finish-live-focus') {
+        if (data.operation === state.proof?.operation) checkFinish(true);
+        return;
+      }
+      if (data?.type === 'finish-live-status') {
+        if (!finishPoll || data.operation !== finishPoll.operation || data.request !== finishPoll.request) return;
+        finishPoll.request = null;
+      }
       if (data?.type === 'boot' && data.preview === true && !flow && data.flow?.schema === 1) {
         preview = true;
         flow = data.flow;

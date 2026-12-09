@@ -63,6 +63,7 @@ public sealed class VisualHost : Form
     private Uri finishAddress;
     private string bankScreenOperation;
     private bool bankSaving;
+    private bool finishStatusReading;
     private bool finishClaudePending, finishGooglePending, reconnectOpening;
     private bool finishedClaudeActive, finishedClaudeRetry;
     private int finishedRetrySequence;
@@ -112,6 +113,7 @@ public sealed class VisualHost : Form
         if (fixtureOnly) { FormBorderStyle = FormBorderStyle.None; StartPosition = FormStartPosition.Manual; Location = Point.Empty; }
         Activated += delegate {
             if (fixtureOnly || recovering || WindowState == FormWindowState.Minimized) return;
+            if (finishOperation != null) Send(new {type="finish-live-focus",operation=finishOperation});
             var found = anthropicClipboard.Focus();
             if (found.HasValue && visiblePrompt != null && visiblePrompt.Key == "model.choice")
                 Send(new {type="anthropic-clipboard", request=visiblePrompt.Frame["request"], found=found.Value});
@@ -726,6 +728,11 @@ public sealed class VisualHost : Form
                         OpenFinishedBrain((string)message["operation"]);
                     }
                     break;
+                case "finish-live-check":
+                    ControlJson.Fields(message,"type","operation","request");
+                    ControlJson.Require(ControlJson.Id(message["operation"]) && ControlJson.Id(message["request"]),"CONTROL_PROVIDER");
+                    await CheckFinishStatus((string)message["operation"],(string)message["request"]);
+                    break;
                 case "finish-open-bank":
                     ControlJson.Fields(message, "type", "operation");
                     ControlJson.Require(ControlJson.Id(message["operation"]), "CONTROL_PROVIDER");
@@ -860,6 +867,20 @@ public sealed class VisualHost : Form
         if (finishAddress != null && !reconnectOpening && CanReconnect(operation, "passkey") && visiblePrompt == null && visibleOperation == null)
             OpenFinishedAddress();
         else Send(new {type="brain-open-result", operation, outcome="failed"});
+    }
+
+    private async Task CheckFinishStatus(string operation, string request)
+    {
+        if (finishStatusReading || operation != finishOperation || finishAddress == null || IsDisposed || recovering) return;
+        finishStatusReading = true;
+        var address = finishAddress;
+        try {
+            var status = !fixtureOnly && CanUseFinishedAddress(operation) ?
+                await Task.Run(() => SetupBankKeys.ReadFinishStatus(root,address.IdnHost,closed.Token)) :
+                new Dictionary<string,object>{{"passkey",null},{"files",null},{"watch",null},{"bank",null}};
+            if (!IsDisposed && !recovering && operation == finishOperation && address == finishAddress)
+                Send(new {type="finish-live-status",operation,request,passkey=status["passkey"],files=status["files"],watch=status["watch"],bank=status["bank"]});
+        } finally { finishStatusReading = false; }
     }
 
     // Founder 12-02 item 16: the Brain's existing bank page (Access > Banks), opened

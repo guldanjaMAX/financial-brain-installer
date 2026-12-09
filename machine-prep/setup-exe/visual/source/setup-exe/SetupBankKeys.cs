@@ -42,6 +42,49 @@ public static class SetupBankKeys
         return new Dictionary<string, object> { {"environment", environment},
             {"environmentLocked", feed.ContainsKey("enabled") && Object.Equals(feed["enabled"], true)}, {"registered", registered} };
     }
+    // Same protected installed-runtime runner as bank setup, in a read-only mode.
+    internal static Dictionary<string,object> ReadFinishStatus(string root, string hostname, CancellationToken cancellation)
+    {
+        var pending = new Dictionary<string,object>{{"passkey",null},{"files",null},{"watch",null},{"bank",null}};
+        Process child = null;
+        try {
+            string manifest = Path.Combine(InstallDirectory,"brain.manifest.json"), brain = Path.Combine(InstallDirectory,"package","brain.mjs");
+            string runner = Path.Combine(root,"bank-key-runner.mjs");
+            PlainFile(manifest); PlainFile(brain); PlainFile(runner); PlainFile(Path.Combine(root,"bank-daily.mjs"));
+            var start = new ProcessStartInfo(FindNode(),Quote(runner)+" "+Quote(brain)+" "+Quote(manifest)+" "+Quote(hostname)+" --finish-status");
+            start.WorkingDirectory = InstallDirectory;
+            start.UseShellExecute = false; start.CreateNoWindow = true;
+            start.RedirectStandardInput = start.RedirectStandardOutput = start.RedirectStandardError = true;
+            start.StandardOutputEncoding = new UTF8Encoding(false,true);
+            start.EnvironmentVariables.Clear();
+            foreach (var pair in EngineSession.NarrowEnvironment()) start.EnvironmentVariables[pair.Key] = pair.Value;
+            start.EnvironmentVariables["BRAIN_NO_WRANGLER_LOGIN"] = "1";
+            child = Process.Start(start); child.StandardInput.Close();
+            var output = ReadFinishReceipt(child.StandardOutput);
+            var errors = Discard(child.StandardError);
+            var elapsed = Stopwatch.StartNew();
+            while (!child.WaitForExit(100))
+                if (cancellation.IsCancellationRequested || elapsed.Elapsed > TimeSpan.FromSeconds(20)) return pending;
+            var observed = output.GetAwaiter().GetResult(); errors.GetAwaiter().GetResult();
+            return child.ExitCode == 0 ? observed : pending;
+        } catch { return pending; }
+        finally {
+            if (child != null) { try { if (!child.HasExited) child.Kill(); } catch { } child.Dispose(); }
+        }
+    }
+    private static async Task<Dictionary<string,object>> ReadFinishReceipt(StreamReader reader)
+    {
+        var buffer = new char[512]; var text = new StringBuilder(); int count;
+        while ((count = await reader.ReadAsync(buffer,0,buffer.Length).ConfigureAwait(false)) > 0) {
+            if (text.Length + count > 512) throw new InvalidDataException();
+            text.Append(buffer,0,count);
+        }
+        var value = ControlJson.Object(new JavaScriptSerializer().DeserializeObject(text.ToString()));
+        if (value.Count != 4) throw new InvalidDataException();
+        foreach (string key in new[]{"passkey","files","watch","bank"})
+            if (!value.ContainsKey(key) || (value[key] != null && !(value[key] is bool))) throw new InvalidDataException();
+        return value;
+    }
     internal sealed class Receipt {
         internal string Outcome;
         internal Dictionary<string,object> Daily;

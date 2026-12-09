@@ -123,7 +123,7 @@ function ownerProjection(text){
  }
  assert.equal(stack.length,0);return lines.join('\n');
 }
-test('all changed C# owner projections and owner UI/build inputs remain byte-identical to the integrated C5 owner baseline',()=>{
+test('owner projections and UI/build inputs match the reviewed baseline including Finish live status',()=>{
  const pinned=require('./fixtures/keepgo-c4-owner.json'),crypto=require('node:crypto');let count=0;
  for(const [rel,hash] of Object.entries(pinned.files)){
   const bytes=fs.readFileSync(path.join(__dirname,'..',rel));

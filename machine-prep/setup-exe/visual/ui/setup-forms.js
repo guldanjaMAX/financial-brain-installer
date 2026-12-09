@@ -1217,6 +1217,19 @@
   }
 
   function reduce(state = initial(), message) {
+    // Optional live facts never grant an action or alter answer approval.
+    if (message?.type === 'finish-live-status') {
+      if (!fields(message,{type:oneOf('finish-live-status'),operation:id,request:id,
+          passkey:nullable(bool),files:nullable(bool),watch:nullable(bool),bank:nullable(bool)}) ||
+          state.view !== 'finish' || state.fault || state.pending || state.proof?.operation !== message.operation) return state;
+      const live = {...state.finishLive};
+      for (const key of ['passkey','files','watch','bank']) if (message[key] !== null) live[key] = message[key];
+      const back = message.bank === true && state.bank?.stage === 'saved';
+      return {...state,outbox:null,finishLive:live,...(back ? {bank:null,bankRequested:null,browserStep:null,error:null} : {})};
+    }
+    if (message?.type === 'finish-live-expired') return fields(message,{type:oneOf('finish-live-expired'),operation:id}) &&
+      state.proof?.operation === message.operation && state.finishLive && !state.finishLive.expired ?
+      {...state,outbox:null,finishLive:{...state.finishLive,expired:true}} : state;
     // Direct-link waits do not change approval/credential state or fabricate a result.
     if (message?.type === 'help-browser') {
       if (!fields(message,{type:oneOf('help-browser'),run:id,linkId:id,kind:oneOf('billing','pricing','spend','dashboard','model'),status:oneOf('opening','dispatched','failed')}) ||
@@ -1263,6 +1276,8 @@
     }
     let next=reduceCore(state,message);
     if (!next || next === state) return next;
+    if (next.view === 'finish' && next.proof?.kind === 'finish' && next.finishLive?.operation !== next.proof.operation)
+      next={...next,finishLive:{operation:next.proof.operation,expired:false,passkey:false,files:false,watch:false,bank:false}};
     const type=next.outbox?.type;
     let kind=type === 'cloudflare-upgrade' ? 'plan' : type === 'finish-open-claude-connectors' ? 'remote' :
       type === 'provider-open' && state.view === 'finish' ? 'brain' :
@@ -1475,31 +1490,30 @@
     const claude = proof.connection === 'verified';
     const answer = !!proof.answerReceipt && state.verifiedAnswer === proof.answerReceipt;
     const remoteConfirmed = state.remoteDone && state.remoteDoneOperation === proof.operation;
-    const fileChecked = proof.files === 'indexed' || checked.some(item => item.sourceId === 'folder');
+    const live = state.finishLive || {};
+    const pendingLine = live.expired ? 'Not confirmed yet. Review with Get help' : 'Still checking';
+    const fileChecked = live.files === true || proof.files === 'indexed' || checked.some(item => item.sourceId === 'folder');
     const fileCount = proof.files === 'indexed' && tick(proof.fileCount) ? proof.fileCount :
       checked.find(item => item.sourceId === 'folder')?.queryVisible;
     const model = state.modelState === 'deferred' ? 'built-in' :
       state.modelState === 'verified' ? 'paid-requested' : state.approvedChoices?.answerModel;
-    const fileLine = fileChecked ? (tick(fileCount) ? `First files loaded: ${fileCount}` : 'First files loaded') :
-      ({ skipped: 'Folder loading skipped', empty: 'No files accepted from the chosen folder',
-        partial: 'Some first files could not be loaded', unconfirmed: 'First files not confirmed by Setup' }[proof.files] ??
-        (proof.checks === 'timeout' ? 'First files not confirmed by Setup' : 'First files are still loading.'));
+    const fileLine = fileChecked ? (tick(fileCount) ? `First files loaded: ${fileCount}` : 'First files loaded') : `First files: ${pendingLine}`;
     const rows = [
       finishItem('brain', true, 'Brain created and reachable'),
-      finishItem('passkey', false, 'Passkey sign-in not confirmed by Setup',
-        state.passkeyDeferred ? 'Passkey still needed for browser sign-in.' : '', help),
+      finishItem('passkey', live.passkey === true, live.passkey ? 'Passkey sign-in verified' : `Passkey sign-in: ${pendingLine}`,
+        state.passkeyDeferred && !live.passkey ? 'Passkey still needed for browser sign-in.' : '', live.expired && !live.passkey ? help : ''),
       finishItem('google', google, google ? 'Gmail, Calendar and Drive connected' : 'Google connection not confirmed by Setup',
         google ? counts : '', pendingConnections(state).includes('google') ?
           button('Connect Google', 'finish-connect-google', 'quiet', 'button', busy) : ''),
-      finishItem('files', fileChecked, fileLine, '', !fileChecked && proof.checks === 'timeout' ? help : ''),
+      finishItem('files', fileChecked, fileLine, '', !fileChecked && live.expired ? help : ''),
       ...state.sourceStates.filter(item => item.selected).map(item => finishItem('source-' + item.sourceId,
         item.phase === 'checked', sources[item.sourceId], [
           { checked: 'Ready to ask about', loading: 'Loading on its own', partial: 'Partially loaded',
             'awaiting-approval': 'Awaiting approval', 'needs-help': 'Needs attention', 'not-selected': 'Not selected' }[item.phase],
           tick(item.queryVisible) ? `${item.queryVisible.toLocaleString('en-US')} available to ask about` : ''
         ].filter(Boolean).join(' · '))),
-      finishItem('watch', false, 'Folder watch not confirmed by Setup', '', help),
-      finishItem('bank', false, 'Bank connection not checked by Setup', '',
+      finishItem('watch', live.watch === true, live.watch ? 'Folder watch verified' : `Folder watch: ${pendingLine}`, '', live.expired && !live.watch ? help : ''),
+      finishItem('bank', live.bank === true, live.bank ? 'Bank connected' : `Bank connection: ${pendingLine}`, '',
         button('Connect or review your bank', 'finish-open-bank', 'quiet', 'button', busy)),
       finishItem('refresh', proof.daily?.state === 'on', proof.daily?.state === 'on' ? 'Daily refresh verified' : 'Daily refresh not confirmed by Setup', '', dailySummary(state)),
       finishItem('claude', claude, claude ? 'Claude on this PC connected' : 'Claude on this PC still needs connecting',

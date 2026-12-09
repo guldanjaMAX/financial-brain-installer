@@ -3,13 +3,13 @@
   "files": {
     "source/setup-exe/SetupTest.cs": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "source/setup-exe/SetupTestJourney.cs": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-    "source/setup-exe/VisualHost.cs": "a96b678a30fa9627850a3965c1d10fe01389aa974c298439074968515e188903",
+    "source/setup-exe/VisualHost.cs": "e9cf66ae75dcb4db458726a15376cfe9f5a663d4ade7cc0d111623f870ccf913",
     "source/setup-exe/build.ps1": "cb734882da4b9f57415725fac7c5bef29bbe56f8f46a79a50e3e16484b7c9c4d",
     "source/setup-exe/VisualLauncher.cs": "d89c4f90ec449c2cb1144860959770500b030bd4de4dd90a15bf26829237cb95",
     "source/setup-exe/verify-test-separation.ps1": "b5305117968ca5422ee572030a0f8d1ccdb2f4ffb93fcd97c3bf28982bc587fa",
-    "ui/app.js": "d9e874bf9735238c8db7c26f65afed206877abc1df6e4b14a51400f666cce4a0",
-    "ui/setup-forms.js": "d38e82c2c86b4781349621a386b38c238f2a867d21ea8e3bf418ebe02c07bc33",
+    "ui/app.js": "478fe956652fae0ad4eac8c869421d03004d9db8a4c01ad7b21008ad5a27714d",
+    "ui/setup-forms.js": "44a328a69e81de812e149b92dd209875394c72ccf99e5e60672d4e31526617bc",
     "contracts/setup-catalog-v2.json": "147c473e441067263a84bd91736fc90fb4cd0b732790e86e6924fe9cb62186e3"
   },
-  "base_contract": "C5 plus integrated public-note presentation; exact pre-keep-going owner inputs"
+  "base_contract": "C5 plus integrated public-note presentation and approved Finish live status; other owner inputs unchanged"
 }

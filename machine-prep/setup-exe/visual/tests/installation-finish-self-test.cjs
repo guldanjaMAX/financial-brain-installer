@@ -21,7 +21,7 @@ test('the Finish screen names each outstanding check and lets the owner open the
   assert.equal(forms.viewKey(state), 'finish');
   const page = forms.render(state, solo);
   assert.match(page, /Your Brain is reachable/);
-  assert.match(page, /First files are still loading\./);
+  assert.match(page, /First files: Still checking/);
   assert.match(page, /The first answer check is waiting for Claude\./);
   assert.match(page, /Pending: /);
   assert.match(page, /data-action="finish-connect-claude"[^>]*>Connect Claude</);

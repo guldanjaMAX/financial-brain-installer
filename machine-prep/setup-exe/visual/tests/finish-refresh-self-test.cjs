@@ -312,7 +312,7 @@ test('the actual page receiver repaints late receipts without restarting the pag
     crypto: { getRandomValues: bytes => bytes.fill(1) }, clock: () => 1000, interval() {} });
   receive({ data: { ...boot, flow } });
   receive({ data: { ...pendingFinish, checks: 'checking', fileCount: null } });
-  assert.match(get('screen').innerHTML, /First files are still loading/, 'reached the original pending page');
+  assert.match(get('screen').innerHTML, /First files: Still checking/, 'reached the original pending page');
   const before = sent.length;
   receive({ data: { ...pendingFinish, files: 'indexed', checks: 'timeout', fileCount: 2 } });
   assert.match(get('screen').innerHTML, /First files loaded: 2/);

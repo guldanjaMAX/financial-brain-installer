@@ -159,7 +159,7 @@ test('pending installation cannot use the ready headline before the first answer
   assert.match(html,/Your Brain is set up/);
   assert.doesNotMatch(html,/Your Brain is ready|Congratulations|done-confetti/);
   assert.match(html,/See your Brain in the browser/);
-  assert.match(html,/First files are still loading/);
+  assert.match(html,/First files: Still checking/);
   assert.match(html,/first answer check is waiting/);
 });
 test('counted native tools fixture replaces the real cache downloader before invoking tools', () => {
