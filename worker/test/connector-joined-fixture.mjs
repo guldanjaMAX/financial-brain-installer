@@ -8,7 +8,7 @@ export const RESOURCE = ORIGIN + '/mcp';
 export const CALLBACK = 'https://assistant.invalid/callback';
 export const CURRENT = '2026-07-28';
 export const NOW = Date.parse('2026-11-29T12:00:00Z');
-export const TOOLS = ['ask', 'search', 'fetch', 'brain_money_overview', 'brain_money_guide', 'brain_money_query'];
+export const TOOLS = ['ask', 'search', 'fetch', 'brain_money_overview', 'brain_money_guide', 'brain_money_query', 'send_help_note', 'conversations'];
 const hash = value => createHash('sha256').update(value).digest('hex');
 
 export async function connectorFixture(t) {

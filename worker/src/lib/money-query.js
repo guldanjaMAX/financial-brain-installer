@@ -1,3 +1,4 @@
+import {withOwnerCorrections} from './save-anything.js';
 import { readBankBalanceChecks, moneyBankBalanceChecks } from './bank-balance-tie-out.js';
 import { queryMeasureRisks, queryContextRisks, moneyRiskMateriality, questionMoneyEvidence, requestedMoneyRanking, inferredPostedMeasure } from './money-query-risk.js';
 import { certifyMoneyQuery } from './money-query-certificate.js';
@@ -368,6 +369,9 @@ export async function helpBankYearCoverage(env) {
 }
 
 export async function queryMoney(env, body, options) {
+  return withOwnerCorrections(env, await queryMoneyWithoutCorrections(env, body, options));
+}
+async function queryMoneyWithoutCorrections(env, body, options) {
   if (body?.preset !== 'summary') return readMoneyQuery(env, body, options);
   const started = (options?.now ?? Date.now)();
   const asOf = localDateFor({ timeZone: body.time_zone || env.BRAIN_TIMEZONE, now: started });

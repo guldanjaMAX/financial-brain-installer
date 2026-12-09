@@ -680,3 +680,42 @@ ownership, then atomically enrolls the reviewed sources under the durable write
 epoch. It cannot reset progressed cursors or take back a laptop-owned source.
 A stale or incomplete plan yields a private error; a status read never writes.
 See [the installer and owner steps](google-cloud-connect.md).
+
+## Saved chat summaries
+
+Proactive chat-summary offers and recall guidance default to OFF per Brain.
+On the owner's computer, use
+`brain chat-summaries status <manifest>`, `brain chat-summaries on <manifest>`
+or `brain chat-summaries off <manifest>`. The on and off commands also refresh
+the managed Claude Code and Codex workspace guides on that computer.
+
+The CLI uses the saved Brain address and durable administrator credential.
+The private routes accept the full Brain admin key. A guest session,
+read-only proxy key or cloud connector token cannot use these routes.
+
+- `GET /api/admin/brain/conversation-summary-policy` returns the effective
+  Boolean `conversation_summaries_enabled`, `revision` and `updated_at`.
+  Revision zero is the default OFF policy.
+- `POST /api/admin/brain/conversation-summary-policy` takes only
+  `conversation_summaries_enabled`. A change increments the revision.
+  Repeating the same setting leaves the revision intact.
+- `POST /api/admin/brain/save-conversation` and
+  `POST /api/admin/brain/conversations` bridge the local MCP tools.
+  The remote tools are `save_conversation` and `conversations`. Remote saves
+  require the owner-approved structured-contributor profile and any applicable
+  immutable tool allowlist. Authorize the connector again if its existing
+  allowlist lacks the summary tools. The setting can stay OFF.
+
+The app shows the exact summary and asks for approval for each save.
+The save includes a title, an as-of date and short lists of topics, decisions,
+owner-stated facts or figures, and follow-ups. It rejects extra fields,
+oversize summaries, recognized credentials and full identifiers. D1 stores one
+row per exact summary with confidence `unverified` and returns that row's
+receipt on an exact retry. The save transaction rechecks live connector
+permission.
+
+Recall supports `recent`, `search` with a topic, and `read` by summary ID.
+Use `next_before_id` as `before_id` to continue a partial list or search.
+Authorized connections can list and call the tools in either setting.
+Saved summaries stay outside the
+document corpus, search indexes, evidence ranking and money tools.

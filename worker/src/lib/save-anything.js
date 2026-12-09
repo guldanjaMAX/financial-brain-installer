@@ -1,0 +1,133 @@
+/** Structured owner statements and photos share the existing curated-save authority. */
+import {withFirstPartySourceProvenance} from './provenance-receipt.js';
+import {ownerNoteWriteProvenance,OWNER_NOTES_SOURCE} from './owner-note-contract.js';
+import {decodeUploadBase64} from './upload-extract.js';
+import {uploadOwnerFile,validateOwnedEntityScope} from './owner-actions.js';
+import {currentMemorySql} from './memory-supersession.js';
+import {activeChunkSql} from './retained-ingest.js';
+import {limitMoneyConfidence} from './money-confidence.js';
+
+export const OWNER_SAVE_ROUTE='/api/admin/brain/owner-save';
+import {SAVE_IMAGE_MAX_BYTES,ownerSaveSchema} from './save-anything-schema.js';
+const fail=code=>({saved:false,code,note:'This save is not confirmed. Keep the original statement or attachment and retry the same save.'});
+const digest=async bytes=>[...new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))].map(x=>x.toString(16).padStart(2,'0')).join('');
+const encode=value=>new TextEncoder().encode(value);
+const object=value=>value&&typeof value==='object'&&!Array.isArray(value);
+const bounded=(v,n)=>typeof v==='string'&&v.trim().length>0&&v.length<=n&&!/[\u0000-\u001f\u007f]/.test(v);
+const date=v=>typeof v==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(v)&&Number.isFinite(Date.parse(v+'T00:00:00Z'))&&new Date(v+'T00:00:00Z').toISOString().slice(0,10)===v;
+
+async function ownerSaveInstalled(env) {
+ if(env.STORAGE!=='d1'||!env.DB)return false;
+ return Boolean(await env.DB.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name='owner_saved_images'").first());
+}
+
+export async function saveOwnerInput(env,args,{channel,write,ingestEnvelope,now=()=>new Date()}={}){
+ if(!object(args))return fail('OWNER_SAVE_INVALID');
+ if(env.VECTOR_DRAIN_MODE==='paused-for-upgrade')return fail('OWNER_SAVE_PAUSED');
+ const provenance=ownerNoteWriteProvenance(channel);
+ if(!provenance)return fail('OWNER_SAVE_CHANNEL_INVALID');
+ if(!await ownerSaveInstalled(env))return fail('OWNER_SAVE_NOT_INSTALLED');
+ const keys=ownerSaveSchema().find(s=>s.properties.kind.const===args.kind)?.properties;
+ if(!keys||Object.keys(args).some(k=>!Object.hasOwn(keys,k)))return fail('OWNER_SAVE_INVALID');
+ if(args.kind==='correction'){
+  if(!bounded(args.figure,200)||!bounded(args.corrected_value,100)||!bounded(args.statement,4000)||!date(args.as_of))return fail('OWNER_CORRECTION_INVALID');
+  for(const [k,n] of [['previous_value',100],['target_id',512],['account_slug',64],['entity_slug',64],['supersedes',240]])if(args[k]!==undefined&&!bounded(args[k],n))return fail('OWNER_CORRECTION_INVALID');
+  for(const k of ['target_id','account_slug','entity_slug','supersedes'])if(args[k]!==undefined&&args[k]!==args[k].trim())return fail('OWNER_CORRECTION_ID_INVALID');
+  // Do not invent a previous amount, an entity, or independent bank verification.
+  const correction={version:1,...Object.fromEntries(Object.keys(keys).filter(k=>args[k]!==undefined).map(k=>[k,args[k]])),recorded_via:channel,actor:provenance.written_by,statement_author:'owner_reported'};
+  const identity=await digest(encode(JSON.stringify(correction)));
+  const content=[`# Owner correction: ${args.figure}`,`As of: ${args.as_of}`,`Previous figure: ${args.previous_value||'not established in this statement'}`,`Owner corrected figure: ${args.corrected_value}`,`Owner statement: ${args.statement}`,args.target_id?`Related record: ${args.target_id}`:'Related record: not yet identified','This is an owner statement, not independent bank or ledger confirmation. Retain and cite the ledger figure alongside it.'].join('\n');
+  const envelope=withFirstPartySourceProvenance({source_type:OWNER_NOTES_SOURCE,source_id:'lesson/owner-correction-'+identity,title:'Owner correction: '+args.figure,content,occurred_at:args.as_of+'T00:00:00Z',date_source:'owner_statement',date_reliable:true,metadata:{category:'lesson',...provenance,confidence:'unverified',...(args.supersedes?{supersedes:args.supersedes}:{}),owner_correction:correction,evidence_lineage:{version:1,kind:'agent_derived',root_ids:[]}}},{textSource:'native',textReliable:true});
+  const receipt=await write(envelope);
+  const doc_uid=OWNER_NOTES_SOURCE+':'+envelope.source_id;
+  if(receipt?.confirmed!==true||receipt.doc_uid!==doc_uid)return fail('OWNER_CORRECTION_UNCONFIRMED');
+  return {saved:true,kind:'correction',doc_uid,as_of:args.as_of,previous_value:args.previous_value||null,corrected_value:args.corrected_value,note:'Saved your dated correction. The original record remains available; later readings must cite both figures until reconciled.'};
+ }
+ if(!['image/png','image/jpeg'].includes(args.media_type)||args.title!==undefined&&!bounded(args.title,200))return fail('OWNER_PHOTO_INVALID');
+ if(typeof args.content_base64!=='string'||args.content_base64!==args.content_base64.trim())return fail('OWNER_PHOTO_BYTES_INVALID');
+ let bytes;try{bytes=decodeUploadBase64(args.content_base64,{maxBytes:SAVE_IMAGE_MAX_BYTES});}catch{return fail('OWNER_PHOTO_BYTES_INVALID');}
+ const signature=args.media_type==='image/png'?[137,80,78,71,13,10,26,10]:[255,216,255];
+ if(!signature.every((v,i)=>bytes[i]===v))return fail('OWNER_PHOTO_MEDIA_MISMATCH');
+ let entity=args.entity_slug;
+ if(entity!==undefined&&!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(entity))return fail('OWNER_PHOTO_ENTITY_INVALID');
+ // An unassigned upload does not infer ownership or create a financial-map entity.
+ if(entity!==undefined){
+  const scope=await validateOwnedEntityScope(env,entity);
+  if(!scope.ok)return fail('OWNER_PHOTO_ENTITY_UNCONFIRMED');
+ }
+ entity??='unassigned';
+ const sha=await digest(bytes),id='image-'+sha,doc_uid=`upload:owner:${entity}:${id}`;
+ await env.DB.prepare(`INSERT OR IGNORE INTO owner_saved_images(doc_uid,media_type,sha256,content_base64,recorded_at) VALUES (?,?,?,?,?)`).bind(doc_uid,args.media_type,sha,args.content_base64,now().toISOString()).run();
+ const original=await env.DB.prepare('SELECT sha256,content_base64,media_type FROM owner_saved_images WHERE doc_uid=?').bind(doc_uid).first();
+ if(original?.sha256!==sha||original.content_base64!==args.content_base64||original.media_type!==args.media_type)return fail('OWNER_PHOTO_ORIGINAL_UNCONFIRMED');
+ const requestHash=await digest(encode(JSON.stringify([sha,entity,args.title||'Owner photo',channel])));
+ const response=await uploadOwnerFile(env,{request_id:'save-'+requestHash,entity_slug:entity,document_id:id,media_type:args.media_type,content_base64:args.content_base64,envelope:{title:args.title||'Owner photo',metadata:{saved_via:channel,owner_saved_original:true}}},ingestEnvelope,undefined,undefined,{allowUnassigned:true});
+ const receipt=await response.json();
+ if(!response.ok||receipt.uploaded!==true)return {...fail(receipt.code||'OWNER_PHOTO_UNCONFIRMED'),retry_after_seconds:receipt.retry_after_seconds};
+ if(receipt.document?.doc_uid!==doc_uid)return fail('OWNER_PHOTO_RECEIPT_MISMATCH');
+ const live=await env.DB.prepare(`SELECT d.meta,(SELECT COUNT(*) FROM chunks c WHERE c.doc_uid=d.doc_uid) AS chunks FROM documents d WHERE d.doc_uid=? AND d.deleted_at IS NULL AND d.content_hash NOT LIKE 'pending:%'`).bind(doc_uid).first();
+ if(!live||Number(live.chunks)<1||JSON.parse(live.meta||'{}').original_binary_sha256!==sha)return fail('OWNER_PHOTO_READBACK_UNCONFIRMED');
+ return {saved:true,kind:'photo',doc_uid,original_sha256:sha,media_type:args.media_type,extraction:receipt.extraction,note:'Saved the original photo and its OCR text. Cite this record; OCR text may contain transcription errors.'};
+}
+
+/** Exact source identities from the authorized reading, never guessed from a title. */
+export function correctionTargets(body) {
+ const rows=[...(Array.isArray(body?.results)?body.results:[]),...(Array.isArray(body?.citations)?body.citations:[])];
+ return [...new Set(rows.map(row=>{
+  if(typeof row?.doc_uid==='string')return row.doc_uid;
+  if(typeof row?.id==='string'&&row.id.includes(':'))return row.id;
+  const ref=row?.source_id||row?.ref_key||row?.ref;
+  return row?.source&&typeof ref==='string'?`${row.source}:${ref}`:null;
+ }).filter(Boolean))];
+}
+
+/** Bounded, additive evidence. Never replace a figure computed from ledger rows. */
+export async function ownerCorrections(env,{targetIds=null}={}){
+ if(env.STORAGE!=='d1'||!env.DB)return {records:[],notInstalled:true};
+ try{
+  if(!await ownerSaveInstalled(env))return {records:[],notInstalled:true};
+  const targetClause=targetIds?.length ? ` AND json_extract(d.meta,'$.owner_correction.target_id') IN (${targetIds.map(()=>'?').join(',')})` : '';
+  if(targetIds && !targetIds.length)return {records:[],truncated:false};
+  const sql=`SELECT d.doc_uid,d.meta,d.ingested_at FROM documents d WHERE d.source='owner-notes' AND d.deleted_at IS NULL AND d.content_hash NOT LIKE 'pending:%' AND EXISTS(SELECT 1 FROM chunks c WHERE c.doc_uid=d.doc_uid ${activeChunkSql('c','d')}) AND json_valid(d.meta) AND json_extract(d.meta,'$.owner_correction.version')=1 ${currentMemorySql('d')}${targetClause} ORDER BY d.ingested_at DESC,d.doc_uid LIMIT 9`;
+  const query=env.DB.prepare(sql);
+  const response=await (targetIds?.length?query.bind(...targetIds):query).all();
+  if(response?.success===false||!Array.isArray(response?.results))throw new Error('Incomplete owner correction read');
+  const rows=response.results;
+  const records=rows.slice(0,8).map(r=>{
+   const c=JSON.parse(r.meta).owner_correction;
+   return {doc_uid:r.doc_uid,recorded_at:new Date(r.ingested_at).toISOString(),...Object.fromEntries(['figure','corrected_value','previous_value','as_of','target_id','account_slug','entity_slug','recorded_via','actor','statement_author'].filter(k=>c[k]!==undefined).map(k=>[k,c[k]]))};
+  });
+  return {records,truncated:rows.length>8};
+ }catch{return {records:[],unavailable:true};}
+}
+export async function withOwnerCorrections(env,result,options={}){
+ const found=await ownerCorrections(env,options);
+ if(!found.records.length&&!found.unavailable&&!found.truncated)return result;
+ const reason=found.unavailable?'Owner corrections could not be checked; their effect on this figure is unknown.':found.truncated?'Only the newest 8 owner corrections were read; older corrections remain unchecked.':'Dated owner corrections are reported separately from bank and ledger figures; reconciliation is not established.';
+ const next={...result,owner_corrections:found.records,owner_correction_notice:reason};
+ if(next.confidence){
+  const prior=next.confidence;
+  const limited=limitMoneyConfidence({...prior,percent:Number.isFinite(prior.percent)?prior.percent:0,reasons:Array.isArray(prior.reasons)?prior.reasons:Array.isArray(prior.basis)?prior.basis:[],missing:Array.isArray(prior.missing)?prior.missing:[]},reason,'Reconcile the owner statement with the original bank or document evidence.',69);
+  next.confidence={...prior,...limited,...('score' in prior?{score:limited.percent}:{}),...('band' in prior?{band:limited.level}:{}),...('label' in prior?{label:limited.level}:{}),...('display' in prior?{display:reason}:{}),...('line' in prior?{line:reason}:{}),...(Array.isArray(prior.basis)?{basis:[...prior.basis,reason]}:{})};
+  if('confidence_text' in next)next.confidence_text=reason;
+ }
+ // Certificates must not retain an earlier assessment after a correction.
+ for(const key of ['certificate','support','answer_confidence','answer_confidence_text'])if(next[key]!=null)delete next[key];
+ if(typeof next.answer==='string'){
+  let citations=Array.isArray(next.citations)?[...next.citations]:[];
+  let number=Math.max(0,...citations.map(c=>Number(c.n)||0));
+  const comparisons=found.records.map(c=>{
+   const n=++number;
+   citations.push({n,title:'Owner correction: '+c.figure,source:'owner-notes',source_kind:'owner-notes',ref:c.doc_uid.slice('owner-notes:'.length),doc_uid:c.doc_uid,ts:c.as_of+'T00:00:00Z',date_reliable:true,text_source:'native',text_reliable:true,owner_statement:true});
+   return `You corrected ${c.figure} to ${c.corrected_value} on ${c.as_of}; the prior figure in your statement was ${c.previous_value||'not established'}. The original record above remains unchanged. [${n}]`;
+  }).join('\n');
+  if(comparisons){
+   const coverageAt=next.answer.search(/\n(?:\n)?Coverage:/);
+   next.answer=coverageAt<0?next.answer+'\n\n'+comparisons:next.answer.slice(0,coverageAt)+' '+comparisons.replaceAll('\n',' ')+next.answer.slice(coverageAt);
+   next.citations=citations;
+  }
+  if(next.answer.includes('Missing or counted twice: '))next.answer=next.answer.replace(/(Missing or counted twice:[^\n]*)/,line=>line+' '+reason);
+  else next.answer+='\n'+reason;
+ }
+ return next;
+}

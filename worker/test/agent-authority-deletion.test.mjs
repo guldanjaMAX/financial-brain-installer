@@ -322,10 +322,16 @@ test("remember batches are bounded and every record validates before the first w
   const schema = rememberInputSchema();
   assert.equal(schema.properties.records.maxItems, REMEMBER_BATCH_LIMITS.records);
   assert.equal(schema.properties.records.items.additionalProperties, false);
-  assert.deepEqual(schema.anyOf, [
+  assert.deepEqual(schema.anyOf.slice(2), [
     { required: ["title", "body", "confidence"] },
     { required: ["records"] },
   ]);
+
+  assert.equal(schema.anyOf.length, 4);
+  assert.deepEqual(schema.anyOf.slice(0,2).map(s=>s.properties.kind.const), ['correction','photo']);
+  assert.ok(schema.anyOf.slice(0,2).every(s=>s.additionalProperties===false));
+  assert.deepEqual(schema.anyOf[0].required, ['kind','figure','corrected_value','as_of','statement']);
+  assert.deepEqual(schema.anyOf[1].required, ['kind','media_type','content_base64']);
 
   const validBatch = await validateRememberRequest({
     records: [valid("first detail"), valid("second detail")],
@@ -368,17 +374,21 @@ test("remember batches are bounded and every record validates before the first w
 });
 
 test("an unprofiled MCP fails closed while the installed owner assistant can remember and diagnose", async () => {
-  assert.deepEqual(await localMcpTools(), ["brain_think", "brain_search", "brain_fetch"]);
+  assert.deepEqual(await localMcpTools(), ["brain_send_help_note", "brain_think", "brain_search", "brain_fetch", "brain_conversations"]);
   assert.deepEqual(await localMcpTools("structured-contributor"), [
-    "brain_think", "brain_search", "brain_fetch", "brain_remember",
+    "brain_send_help_note",
+    "brain_think", "brain_search", "brain_fetch", "brain_remember", "brain_conversations", "brain_save_conversation",
   ]);
   assert.deepEqual(await localMcpTools("technician"), [
-    "brain_think", "brain_search", "brain_fetch", "brain_health", "brain_financial_map",
+    "brain_send_help_note",
+    "brain_think", "brain_search", "brain_fetch", "brain_health", "brain_financial_map", "brain_conversations",
   ]);
   assert.deepEqual(await localMcpTools(LOCAL_OWNER_AGENT_PROFILE), [
+    "brain_send_help_note",
     "brain_money_query", "brain_money_overview", "brain_money_guide",
     "brain_save_report", "brain_list_reports", "brain_run_report", "brain_update_report", "brain_delete_report",
     "brain_think", "brain_search", "brain_fetch", "brain_remember", "brain_health", "brain_financial_map",
+    "brain_conversations", "brain_save_conversation",
   ]);
   const remember = (await localMcpToolDefinitions(LOCAL_OWNER_AGENT_PROFILE))
     .find((tool) => tool.name === "brain_remember");
@@ -499,6 +509,11 @@ test("the local MCP can read or preview a financial map but has no activation mo
 test("the local owner assistant sends a contract-checked write with provenance and an exact receipt", async (t) => {
   const received = [];
   const server = fixtureTransport((request, response) => {
+    if (request.method === "GET" && request.url === "/api/admin/brain/conversation-summary-policy") {
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ conversation_summaries_enabled: false, revision: 0 }));
+      return;
+    }
     let raw = "";
     request.on("data", (chunk) => { raw += chunk; });
     request.on("end", () => {

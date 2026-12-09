@@ -646,6 +646,10 @@ if(${bookRows}>0){
 
 save();
 globalThis.fetch=async (url,options)=>{
+ if(String(url)==='https://brain.invalid/api/admin/brain/conversation-summary-policy'){
+  if(options.method!=='GET'||new Headers(options.headers).get('X-Admin-Key')!==key) throw new Error('policy request mismatch');
+  return Response.json({conversation_summaries_enabled:false,revision:0,updated_at:null});
+ }
  const log=new URL('./calls.json',import.meta.url);
  writeFileSync(log,String(Number(readFileSync(log,'utf8'))+1));
  if(!['https://brain.invalid/api/admin/brain/money-query','https://brain.invalid/api/admin/brain/money-overview'].includes(String(url))) throw new Error('network forbidden');
@@ -1006,7 +1010,7 @@ for (const profile of [undefined, 'librarian', 'structured-contributor', 'techni
   });
 }
 
-test('the owner descriptor verifies the exact money-tool inventory and refuses a missing money tool', t => {
+test('the owner descriptor rejects missing money tools, chat summary tools, or the help note action', t => {
   const { replies } = local(t, 'owner-assistant');
   const descriptor = { type: 'stdio', command: process.execPath, args: [resolve('components/brain-mcp.mjs')],
     env: { BRAIN_AGENT_PROFILE: 'owner-assistant', BRAIN_NAME: 'brain' } };
@@ -1019,14 +1023,16 @@ test('the owner descriptor verifies the exact money-tool inventory and refuses a
       return { status: 0, stdout: messages.map(reply => JSON.stringify(reply)).join('\n') + '\n' };
     } });
   assert.equal(verify(replies), true, 'the actual owner MCP replies satisfy the exact descriptor');
-  for (const missing of ['brain_money_query', 'brain_money_overview', 'brain_money_guide']) {
+  const required = ['brain_money_query', 'brain_money_overview', 'brain_money_guide',
+    'brain_conversations', 'brain_save_conversation', 'brain_send_help_note'];
+  for (const missing of required) {
     const incomplete = structuredClone(replies);
     const listed = incomplete.find(reply => reply.id === 2).result;
     assert.ok(listed.tools.some(tool => tool.name === missing), 'the removed tool was in the owner control');
     listed.tools = listed.tools.filter(tool => tool.name !== missing);
-    assert.equal(verify(incomplete), false, 'a missing money tool cannot be certified');
+    assert.equal(verify(incomplete), false, 'an incomplete owner catalog cannot be certified');
   }
-  assert.equal(exchanges, 4, 'every descriptor verification reaches the injected handshake');
+  assert.equal(exchanges, required.length + 1, 'every descriptor verification reaches the injected handshake');
 });
 
 test('the owner OAuth connector answers cash-flow questions from available records instead of instructing a refusal', async () => {

@@ -122,7 +122,7 @@ test('current requests need no initialize; discovery and all legacy handshakes r
       assert.equal((await f.send(notify, { version })).status, 202);
     }
     const listed = await f.send(f.envelope('tools/list', {}, version), { version });
-    assert.deepEqual(listed.body.result.tools.map(tool => tool.name).sort(), [...TOOLS].sort());
+    assert.deepEqual(listed.body.result.tools.map(tool => tool.name).sort(), [...TOOLS, 'conversations', 'send_help_note'].sort());
     const reply = await f.call('fetch', { id: 'fixture:record' }, { version, id: version });
     assert.equal(reply.status, 200);
     assert.match(reply.body.result.content[0].text, /approved amount is 42/);
@@ -198,11 +198,11 @@ test('intentional GET and notification behavior matches the selected era', async
 test('six output schemas cover complete and partial facts without changing text', async t => {
   const f = setup(t);
   const list = (await f.send(f.envelope('tools/list'))).body.result.tools;
-  for (const tool of list) {
+  for (const tool of list.filter(tool => TOOLS.includes(tool.name))) {
     assert.ok(tool.outputSchema, tool.name);
-    assert.equal(tool.annotations.readOnlyHint, true);
+    assert.equal(tool.annotations.readOnlyHint, tool.name !== 'send_help_note');
     assert.equal(tool.annotations.destructiveHint, false);
-    assert.equal(tool.annotations.idempotentHint, true);
+    assert.equal(tool.annotations.idempotentHint, tool.name !== 'send_help_note');
   }
   const check = (name, result) => {
     assert.notEqual(result.isError, true, name);

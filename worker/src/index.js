@@ -1,3 +1,4 @@
+import {OWNER_SAVE_ROUTE,saveOwnerInput,withOwnerCorrections,correctionTargets} from './lib/save-anything.js';
 import { normalizeDropboxConfiguration, dropboxConfigurationStorage } from "./lib/dropbox-configuration.js";
 import { isD1Busy, d1BusyResponse } from "./lib/d1-busy.js";
 import { sourceStatusSummary } from "./lib/owner-source-status.js";
@@ -176,6 +177,8 @@ import { answerSelfcheck, ANSWER_SELFCHECK_PATH } from "./lib/answer-selfcheck.j
 import { handleMoneyOverview } from "./lib/money-overview.js";
 import { readOwnerDocumentPage } from "./lib/mcp-endpoint.js";
 import { handleMcp } from "./lib/mcp-endpoint.js";
+import { handleConversationAdmin } from "./lib/conversation-memory.js";
+import { CONVERSATION_POLICY_PATH, CONVERSATION_READ_PATH, CONVERSATION_SAVE_PATH } from "./lib/conversation-memory-contract.js";
 import { auditRequestEnv, withSecurityRequestAudit } from './lib/security-audit.js';
 import { prepareMcpRequest } from './lib/mcp-transport.js';
 import {
@@ -213,6 +216,7 @@ import { supplementalRetrievalFilters } from "./lib/retrieval-routing.js";
 import { dispatchCfoWorkflow } from "./lib/cfo-workflow.js";
 import { REPORT_ROUTE } from './lib/saved-report-contract.js';
 import { handleSavedReports } from './lib/saved-reports.js';
+import { HELP_NOTE_ROUTE, handleHelpNote } from './lib/help-note.js';
 import { entityFactAnswer } from "./lib/entity-fact-answer.js";
 import { documentIdentityDecision, identityClarificationAnswer } from './lib/answer-identity.js';
 
@@ -1276,7 +1280,16 @@ async function handleThink(env, request, ...rest) {
   if (isMonthlyReportQuestion(question) && (!response?.ok || !finalizedThinkResponses.has(response))) {
     return jsonResponse(monthlyReportUnavailable());
   }
-  return finalizeThinkResponse(response, question);
+  const finalized = await finalizeThinkResponse(response, question);
+  if (!finalized.ok) return finalized;
+  // An owner statement is private corpus evidence; a scoped guest reading
+  // cannot acquire another document merely because it mentions this one.
+  if (rest[0] || (rest[2] && rest[2] !== 'owner') || (rest[1] && !scopeIsUnrestricted(rest[1]))) return finalized;
+  const body = await finalized.clone().json();
+  const targetIds = body.answer_contract?.kind === 'ledger' ? null : correctionTargets(body);
+  if (targetIds && !targetIds.length) return finalized;
+  const annotated = await withOwnerCorrections(env,body,targetIds ? {targetIds} : {});
+  return annotated === body ? finalized : privateNoStore(jsonResponse(annotated));
 }
 
 async function answerRequestedBankActivityRow(env, selector, origin) {
@@ -3877,6 +3890,7 @@ const PAUSED_CORPUS_MUTATION_PATHS = new Set([
   "/api/admin/brain/ingest",
   "/api/admin/brain/ingest/batch",
   OWNER_NOTES_ROUTE,
+  OWNER_SAVE_ROUTE,
   "/api/admin/brain/source-receipt",
   "/api/admin/brain/source-expectation",
   "/api/admin/brain/source-retire",
@@ -4311,6 +4325,7 @@ return {
       const authorityEnv = env;
       return handleMcp(env, request, url, {
         grant, timing, transport, waitUntil: ctx?.waitUntil?.bind(ctx),
+        conversationWritesPaused: upgradePauseHolds(env),
         // Receipt trouble cannot erase a supported answer or start a second
         // model charge. Reuse the screened, scoped keyword evidence route.
         readWithoutModel: async (body, readEnv = env) => {
@@ -4336,6 +4351,11 @@ return {
             { ownerNoteChannel: "remote_mcp", principalKind: "oauth_connector" },
           )).json();
         },
+        save: async (args) => saveOwnerInput(env, args, {
+          channel: 'remote_mcp',
+          write: async envelope => (await handleIngest(env, internalJson(OWNER_NOTES_ROUTE, envelope), {all:true}, {ownerNoteChannel:'remote_mcp',principalKind:'oauth_connector'})).json(),
+          ingestEnvelope: envelope => handleIngest(env, internalJson('/api/admin/brain/ingest', envelope), {all:true}, {principalKind:'oauth_connector'}),
+        }),
         diagnose: async () => diagnose(env),
         previewDeletion: async ({ entitySlug, documentIds }) => {
           if (upgradePauseHolds(env)) return pausedDeletionRefusal();
@@ -4348,6 +4368,10 @@ return {
           });
         },
       });
+    }
+
+    if ([CONVERSATION_POLICY_PATH, CONVERSATION_READ_PATH, CONVERSATION_SAVE_PATH].includes(path)) {
+      return handleConversationAdmin(env, request, path, { writesPaused: upgradePauseHolds(env) });
     }
 
     if (path === ANSWER_SELFCHECK_PATH) {
@@ -4391,6 +4415,11 @@ return {
       // unattended source-agent credentials never reach this dispatcher.
       if (!validateAdminKey(request, env)) return privateNoStore(jsonResponse({ error: 'unauthorized' }, 401));
       return handleSavedReports(env, request);
+    }
+
+    if (path === HELP_NOTE_ROUTE) {
+      if (!validateAdminKey(request, env)) return privateNoStore(jsonResponse({ error: 'unauthorized' }, 401));
+      return handleHelpNote(env, request);
     }
 
     if (path === "/api/admin/brain/money-query" || path === "/api/admin/brain/money-overview") {
@@ -4605,6 +4634,19 @@ return {
           allowSourceOriginalReceipt: ownerKeyAuthorized,
           principalKind: scopePrincipalKind,
         });
+      }
+      if (path === OWNER_SAVE_ROUTE && request.method === 'POST') {
+        if (!ownerKeyAuthorized || !scopeIsUnrestricted(scope) || backendOf(env) !== D1) return privateNoStore(jsonResponse({saved:false,code:'OWNER_SAVE_AUTH_REQUIRED'},403));
+        const {body,status} = await readSourceIngestBody(request);
+        if (status) return privateNoStore(jsonResponse({saved:false,code:'OWNER_SAVE_INVALID'},status));
+        try {
+          const result=await saveOwnerInput(env,body,{
+            channel:'local_mcp',
+            write:async envelope => (await handleIngest(env,new Request(url.origin+OWNER_NOTES_ROUTE,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(envelope)}),scope,{ownerNoteChannel:'local_mcp',principalKind:scopePrincipalKind})).json(),
+            ingestEnvelope:envelope => handleIngest(env,new Request(url.origin+'/api/admin/brain/ingest',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(envelope)}),scope,{principalKind:scopePrincipalKind}),
+          });
+          return privateNoStore(jsonResponse(result));
+        } catch { return privateNoStore(jsonResponse({saved:false,code:'OWNER_SAVE_UNCONFIRMED',note:'This save is not confirmed. Retry the exact same statement or attachment.'},503)); }
       }
       if (path === OWNER_NOTES_ROUTE && request.method === "POST") {
         return await handleIngest(env, request, scope, {

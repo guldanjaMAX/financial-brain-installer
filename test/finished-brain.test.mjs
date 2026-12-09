@@ -235,9 +235,9 @@ for (const mode of ['working', 'broken', 'wrong_brain', 'disabled', 'scope_confl
         assert.deepEqual(methods, ['initialize', 'notifications/initialized', 'tools/list']);
         return { status: mode === 'broken' ? 1 : 0, stdout: [
           { jsonrpc: '2.0', id: 1, result: { serverInfo: { name: 'fixture', version: 'fixture' } } },
-          { jsonrpc: '2.0', id: 2, result: { tools: ['brain_think', 'brain_search', 'brain_fetch',
+          { jsonrpc: '2.0', id: 2, result: { tools: ['brain_send_help_note', 'brain_think', 'brain_search', 'brain_fetch',
             'brain_money_query', 'brain_money_overview', 'brain_money_guide', ...REPORT_TOOLS.map(tool => tool.name),
-            'brain_remember', 'brain_health', 'brain_financial_map'].map(name => ({ name })) } },
+            'brain_remember', 'brain_health', 'brain_financial_map', 'brain_conversations', 'brain_save_conversation'].map(name => ({ name })) } },
         ].map(row => JSON.stringify(row)).join('\n') };
       },
     } });

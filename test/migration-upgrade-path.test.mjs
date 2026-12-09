@@ -146,14 +146,27 @@ const tables = new Set(
   db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map((r) => r.name)
 );
 const declared = [];
+const renamed = [];
 for (const migration of rest) {
   for (const m of migration.sql.matchAll(/CREATE TABLE (?:IF NOT EXISTS )?["'`]?(\w+)["'`]?/gi)) {
     declared.push([migration.name, m[1]]);
   }
+  // A staging table becomes its final table at RENAME TO. Keep checking the
+  // declared table under that final identity instead of demanding stale DDL.
+  for (const m of migration.sql.matchAll(/ALTER TABLE\s+["'`]?(\w+)["'`]?\s+RENAME TO\s+["'`]?(\w+)["'`]?/gi)) {
+    renamed.push([m[1], m[2]]);
+    for (const declaration of declared) if (declaration[1] === m[1]) declaration[1] = m[2];
+  }
 }
-const missingTables = declared.filter(([, table]) => !tables.has(table));
+const missingDeclaredTables = declarations => declarations.filter(([, table]) => !tables.has(table));
+const missingTables = missingDeclaredTables(declared);
 check(`every table the upgrade declares exists afterwards (${declared.length} checked)`,
   missingTables.length === 0, JSON.stringify(missingTables));
+check("completed table renames retain their target and remove the staging identity",
+  renamed.length > 0 && renamed.every(([from, to]) => tables.has(to) && !tables.has(from)));
+const missingControl = missingDeclaredTables([...declared, ["synthetic", "absent_table_control"]]);
+check("the complete table check rejects a missing-table control after reaching real declarations",
+  declared.length > 0 && missingControl.some(([, table]) => table === "absent_table_control"));
 
 const addedColumns = [];
 for (const migration of rest) {

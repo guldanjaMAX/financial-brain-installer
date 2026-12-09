@@ -1,3 +1,5 @@
+import { safeText, validReply } from "./worker/src/lib/help-note-screen.js";
+import { helpWireVersion } from "./worker/src/lib/version.js";
 import { createHash, randomBytes } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -48,7 +50,7 @@ export function recordHelpCheckup(checkup, { temp = tmpdir(), now = Date.now, ra
   const root = scratchRoot(temp);
   const path = receiptPath ?? join(root, `doctor-${now()}-${random(16).toString("hex")}.json`);
   const match = CHECKUP_FILE.exec(basename(path));
-  if (!match || resolve(path) !== join(root, basename(path)) || !VERSION.test(checkup.productVersion)) {
+  if (!match || resolve(path) !== join(root, basename(path)) || !VERSION.test(helpWireVersion(checkup.productVersion))) {
     throw new Error("Invalid checkup receipt");
   }
   // The filename orders starts; the final observation can finish after that
@@ -103,7 +105,6 @@ function readHelpCheckup({ temp, now, productVersion, sealedBinding }) {
 }
 
 const CONNECTION_CHECKS = new Set(["network", "cloudflare-sign-in", "google-connection", "bank-feed-redirect"]);
-const CREDENTIAL_INDICATOR = /(?:password|passcode|\bPIN\b|secret|sign[ -]?in code|recovery code|authorization|bearer|credential|(?:api|admin|access|private)[ _-]?key|token)/iu;
 
 export function summarizeHelpJournal(content, diagnosisFailed) {
   if (diagnosisFailed) return INCOMPLETE;
@@ -119,22 +120,6 @@ export function summarizeHelpJournal(content, diagnosisFailed) {
   }))].join("\n");
 }
 
-function safeText(text) {
-  const normalized = text.normalize("NFKC");
-  return !/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(normalized.replace(/\n/g, "")) &&
-    !CREDENTIAL_INDICATOR.test(normalized) &&
-    !/[\p{L}\p{N}_+/=-]{24,}|\p{N}(?:[ ._\-()]*\p{N}){6}|\p{Sc}|\b\d+[.,]\d{2}\b/u.test(normalized) &&
-    !/\b(?:balance|amount|account|routing|iban|swift|usd|cad|eur|gbp)\s*(?:[:#=-]|\d)|\d\s*(?:dollars|usd|cad|eur|gbp)\b/iu.test(normalized) &&
-    !/[@\\/]|(?:[a-z0-9-]+\.)+[a-z]{2,}\b|\b(?:https?|mailto|file|www)\s*:/iu.test(normalized);
-}
-
-function validReply(value) {
-  if (typeof value !== "string" || value.length > 254 || !/^[\x21-\x7e]+$/u.test(value)) return false;
-  const local = value.split("@")[0];
-  return local.length <= 64 && !CREDENTIAL_INDICATOR.test(local) &&
-    /^[A-Za-z0-9!#$%&'*+\/=?^_{|}~-]+(?:\.[A-Za-z0-9!#$%&'*+\/=?^_{|}~-]+)*@(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}$/u.test(value) &&
-    !/\d(?:[._+-]*\d){6}/u.test(value);
-}
 
 function direct(payload) {
   return VERSION.test(payload.product_version) && COMPUTERS.has(payload.platform);
@@ -335,7 +320,7 @@ export async function probeHelpIntake(productVersion, {
   };
   const digits = random(8).toString("hex").toUpperCase().match(/.{4}/gu);
   const payload = {
-    schema_version: HELP_SCHEMA_VERSION, product_version: productVersion, platform,
+    schema_version: HELP_SCHEMA_VERSION, product_version: helpWireVersion(productVersion), platform,
     reference_id: "FB-" + digits.join("-"), reply_to: "owner@example.invalid",
     summary: buildHelpDiagnostics(observation, observedAt),
     diagnostics: buildHelpEvidence(observation, observedAt, undefined, { includeReasons: false }),
@@ -624,7 +609,7 @@ export async function runSupportSend(options, overrides = {}) {
     const digits = deps.random(8).toString("hex").toUpperCase().match(/.{4}/gu);
     payload = {
       schema_version: HELP_SCHEMA_VERSION,
-      product_version: deps.productVersion,
+      product_version: helpWireVersion(deps.productVersion),
       platform: deps.platform,
       reference_id: "FB-" + digits.join("-"),
       summary,

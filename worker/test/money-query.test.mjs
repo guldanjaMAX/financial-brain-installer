@@ -1004,11 +1004,13 @@ test('guard rejects each write, schema, statement and table bypass before execut
   const { queryMoney, MONEY_TABLES } = await import(modulePath);
   const f = fixture(t);
   assert.equal((await queryMoney(f.env, { sql: 'SELECT count(*) AS n FROM fin_transactions' })).rows[0].n, 0);
-  assert.equal(f.calls.length,10,'catalogue, two compilation proofs, raw budget, owner execution with fixed SimpleFIN evidence, optional clean budget/pairing/snapshot, health and bank tie-out');
+  assert.equal(f.calls.length,12,'catalogue, two compilation proofs, raw budget, owner execution with fixed SimpleFIN evidence, optional clean budget/pairing/snapshot, health, bank tie-out, save-schema presence and bounded owner corrections');
   assert.match(f.calls[4],/FROM main\.fin_transactions t[\s\S]*t\.source_provider='simplefin'[\s\S]*mq_budget AS MATERIALIZED/);
   assert.match(f.calls[5],/^SELECT count\(\*\) AS n/);assert.match(f.calls[7],/snapshot_kind/);
-  assert.match(f.calls.at(-2), /FROM bank_feed_items i LEFT JOIN bank_feed_health/, 'health access stays in the fixed private projection');
-  assert.match(f.calls.at(-1), /LEFT JOIN bank_balance_checks b[\s\S]*LIMIT 1001/, 'tie-out access stays in its bounded fixed private projection');
+  assert.match(f.calls.at(-4), /FROM bank_feed_items i LEFT JOIN bank_feed_health/, 'health access stays in the fixed private projection');
+  assert.match(f.calls.at(-3), /LEFT JOIN bank_balance_checks b[\s\S]*LIMIT 1001/, 'tie-out access stays in its bounded fixed private projection');
+  assert.match(f.calls.at(-2), /SELECT name FROM sqlite_schema[\s\S]*owner_saved_images/, 'save capability is checked before correction evidence');
+  assert.match(f.calls.at(-1), /FROM documents d[\s\S]*owner_correction[\s\S]*LIMIT 9/, 'owner correction evidence has its own bounded read');
   const denied = [
     'UPDATE fin_transactions SET pending=1', 'SELECT 1; SELECT 2', 'PRAGMA table_info(fin_accounts)',
     "ATTACH DATABASE 'owner' AS other", 'WITH x AS (DELETE FROM fin_transactions RETURNING *) SELECT * FROM x',
@@ -1265,8 +1267,10 @@ test('transaction inputs have an inner budget and oversized scans fail before th
   const sql = 'SELECT sum(amount_minor) AS total FROM fin_transactions';
   assert.equal((await queryMoney(f.env, { sql }, options)).rows[0].total, 30, 'at-budget aggregate control');
   assert.match(f.calls.find(sql=>sql.startsWith('SELECT * FROM (\n')), /CASE WHEN n>2[\s\S]*LIMIT 3/, 'same-statement check detects input overflow');
-  assert.match(f.calls.at(-2), /FROM bank_feed_items i LEFT JOIN bank_feed_health/, 'the trusted health projection follows owner execution');
-  assert.match(f.calls.at(-1), /LEFT JOIN bank_balance_checks b[\s\S]*LIMIT 1001/, 'the trusted tie-out projection also follows owner execution');
+  assert.match(f.calls.at(-4), /FROM bank_feed_items i LEFT JOIN bank_feed_health/, 'the trusted health projection follows owner execution');
+  assert.match(f.calls.at(-3), /LEFT JOIN bank_balance_checks b[\s\S]*LIMIT 1001/, 'the trusted tie-out projection also follows owner execution');
+  assert.match(f.calls.at(-2), /SELECT name FROM sqlite_schema[\s\S]*owner_saved_images/, 'save capability is checked before correction evidence');
+  assert.match(f.calls.at(-1), /FROM documents d[\s\S]*owner_correction[\s\S]*LIMIT 9/, 'owner correction evidence has its own bounded read');
   f.row('three', 'selected', '2026-09-03', 40);
   for (const statement of [sql, 'SELECT * FROM fin_transactions LIMIT 1']) {
     const before = f.calls.length;

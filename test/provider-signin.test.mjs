@@ -9,6 +9,7 @@ import { runProviderConnector } from '../connectors/provider-runtime.mjs';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { crashFixtureStorage } from './helpers/provider-crash-storage.mjs';
 
 globalThis.fetch = () => assert.fail('unexpected network');
 
@@ -60,8 +61,8 @@ test('a provider outage cannot masquerade as invalid consent through a real toke
 });
 
 test('Microsoft structured consent codes survive token exchange, durable custody and the real receipt runtime',async t=>{
-  const home=mkdtempSync(join(tmpdir(),'signin-fixture-'));t.after(()=>rmSync(home,{recursive:true,force:true}));
-  const storage={backend:'file',platform:'linux',home};
+  const home=mkdtempSync(join(tmpdir(),'brain-qbo-oauth-hardening-signin-'));t.after(()=>rmSync(home,{recursive:true,force:true}));
+  const storage=crashFixtureStorage(home,'microsoft-signin');
   const now=Date.parse('2026-12-05T12:00:00.000Z');
   saveProviderCredentials('microsoft',{access_token:'synthetic',refresh_token:'synthetic',client_id:'synthetic',
     expires_at:now-1000,scopes:['Calendars.Read'],provider_metadata:{}},storage);

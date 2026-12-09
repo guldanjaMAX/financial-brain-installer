@@ -436,6 +436,8 @@ import {
 import { QBD_CAPTURE_FILENAME, REPORT_SOURCE_PREFIX, reportCompanyBinding } from "./operations/client-map.mjs";
 import { PART_B_RECEIPT_MISSING_REASONS } from "./components/brain-mcp-timing.mjs";
 import { writeClaudeWorkspaceGuide, writeCodexWorkspaceGuide, classifySessionFolder } from "./operations/claude-workspace.mjs";
+import { conversationTools } from "./worker/src/lib/conversation-memory-contract.js";
+import { runChatSummariesCommand } from "./operations/chat-summaries-command.mjs";
 import {
   CLAUDE_CODE_FULL_EXIT_CARD,
   normalizePartBRouteReadinessReason,
@@ -9703,7 +9705,7 @@ function localMcpRepairItem(scope, desired, options = {}) {
     return {
       scope,
       status: "blocked",
-      detail: `The packaged Owner assistant runtime did not initialize with exactly brain_money_query, brain_money_overview, brain_money_guide, brain_save_report, brain_list_reports, brain_run_report, brain_update_report, brain_delete_report, brain_think, brain_search, brain_fetch, brain_remember, brain_health, and brain_financial_map. No ${label} setting will change.`,
+      detail: `The packaged Owner assistant runtime did not initialize with the expected tools, including brain_conversations, brain_save_conversation, and brain_send_help_note. No ${label} setting will change.`,
       destinations: [{ path: before.path, setting, action: "blocked runtime mismatch" }],
       write_set: [],
       rollback: "No write is attempted unless the packaged runtime passes first.",
@@ -9750,7 +9752,7 @@ function localMcpRepairItem(scope, desired, options = {}) {
     destinations,
     write_set: destinations,
     rollback: "The reconciler snapshots a safe prior locator or absence, changes only this named entry, and restores it if exact readback fails.",
-    verification: "Require the exact locator, owner-assistant profile, protocol initialization, and exactly brain_money_query, brain_money_overview, brain_money_guide, brain_save_report, brain_list_reports, brain_run_report, brain_update_report, brain_delete_report, brain_think, brain_search, brain_fetch, brain_remember, brain_health, and brain_financial_map.",
+    verification: "Require the exact locator, owner-assistant profile, protocol initialization, and exact tool catalog, including brain_conversations, brain_save_conversation, and brain_send_help_note.",
     protocol_discovery_verified: true,
     state_fingerprint: stateFingerprint,
   };
@@ -26858,13 +26860,16 @@ export function verifyMcpRuntime(desired, options = {}) {
     const replies = String(result.stdout || "").split(/\r?\n/).filter(Boolean).map((line) => JSON.parse(line));
     const initialized = replies.find((value) => value?.id === 1);
     const listed = replies.find((value) => value?.id === 2);
-    const expectedTools = ["brain_think", "brain_search", "brain_fetch"];
+    const expectedTools = ["brain_think", "brain_search", "brain_fetch", "brain_send_help_note"];
     const profile = normalizeAgentProfile(desired.env.BRAIN_AGENT_PROFILE);
     if (profile === LOCAL_OWNER_AGENT_PROFILE) expectedTools.push("brain_money_query", "brain_money_overview", "brain_money_guide");
     if (profile === LOCAL_OWNER_AGENT_PROFILE) expectedTools.push(...REPORT_TOOLS.map(tool => tool.name));
     if (profileHas(profile, "curated:write")) expectedTools.push("brain_remember");
     if (profileHas(profile, "diagnostics:read")) expectedTools.push("brain_health");
     if (profileHas(profile, "diagnostics:read")) expectedTools.push("brain_financial_map");
+    if (profileHas(profile, "corpus:read")) {
+      expectedTools.push(...conversationTools({ local: true, save: profileHas(profile, "curated:write") }).map(tool => tool.name));
+    }
     const actualTools = Array.isArray(listed?.result?.tools)
       ? listed.result.tools.map((tool) => tool?.name)
       : [];
@@ -40445,6 +40450,13 @@ const commands = {
   health: cmdHealth,
   test: cmdTest,
   "mcp-config": cmdMcpConfig,
+  "chat-summaries": () => runChatSummariesCommand(process.argv.slice(3), {
+    loadManifest, resolveBaseUrl, resolveAdminKey, request: http,
+    writeGuide: (path, assistant, options) => writeAssistantWorkspaceGuide(path, assistant, {}, {
+      ...options, platformName: process.platform,
+    }, { allowExistingWindowsRefresh: true }),
+    write: say,
+  }),
   "assistant-repair": cmdAssistantRepairInteractive,
   repair: dispatchRepair,
   "machine-continuity": cmdMachineContinuity,
@@ -40533,6 +40545,7 @@ const WRANGLER_SESSION_EXEMPT_COMMANDS = new Set([
   "canary",
   "recover-passkey",
   "cloud-refresh",
+  "chat-summaries",
   "support",
   "setup",
   "update-private-offer",
@@ -40570,7 +40583,7 @@ const WRANGLER_SESSION_EXEMPT_WITH_SAVED_DOMAIN = new Set(["health", "mcp-config
 const REPAIR_GUARDED_COMMANDS = new Set([
   "forget", "rollback", "secrets", "connect", "disconnect", "grant", "grants",
   "zone", "invite", "devices", "token", "bank", "bank-provider", "ledger",
-  "quickbooks", "quickbooks-run", "custom-api", "clean", "recover-passkey", "cloud-refresh",
+  "quickbooks", "quickbooks-run", "custom-api", "clean", "recover-passkey", "cloud-refresh", "chat-summaries",
 ]);
 
 function repairCliFlag(token, name) {
@@ -40815,6 +40828,7 @@ if (IS_MAIN && (!cmd || helpRequested || !commands[cmd])) {
     brain folder     <manifest> create-feeds  create two empty Brain Feeds landing folders
     brain folder     <manifest> off        turn off the watched folder without removing anything
     brain folder     <manifest> status     show watched-folder state and counts-only feed status
+    brain chat-summaries on|off|status <manifest>  manage approved chat summaries
     brain support    [--preview|--export <file>]  inspect private local issue notes
     brain support    --explain <issue-code>       plain-language recovery for a typed issue
     brain support    --send [--manifest <file>]   review a short help note and choose whether to send it

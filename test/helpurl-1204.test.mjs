@@ -1,4 +1,5 @@
 import { CURRENT_VERSION } from './helpers/package-version.mjs';
+import { helpWireVersion } from '../worker/src/lib/version.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -231,7 +232,7 @@ test('support prepare reads a real doctor child receipt for a domainless manifes
     assert.equal(run.status, 0, run.stderr);
     const note = JSON.parse(run.stdout);
     assert.equal(note.status, 'prepared');
-    assert.equal(note.payload.product_version, CURRENT_VERSION);
+    assert.equal(note.payload.product_version, helpWireVersion(CURRENT_VERSION));
     assert.match(note.review, /Check Node: pass \(CHECK_OK\)/);
     assert.match(note.review, /Checkup completion: completed/);
     assert.doesNotMatch(note.review, /CHECKUP_NO_RESULT|checkup result is unavailable|synthetic-folder/);

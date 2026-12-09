@@ -234,10 +234,12 @@ async function thinkReturns(body, tool = "brain_think", args = {}) {
 async function initializeResponse(profile) {
   const runtime = fixtureRuntime("https://fixture.invalid", profile);
   try {
-    const [initialized, listed] = await localMessages(runtime, [
+    const replies = await localMessages(runtime, [
       { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "fixture", version: "1" } } },
       { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} },
     ]);
+    const initialized = replies.find(reply => reply.id === 1);
+    const listed = replies.find(reply => reply.id === 2);
     assert.ok(initialized.result?.instructions);
     assert.ok(listed.result?.tools.length > 0, "tool listing decision point was reached");
     return { instructions: initialized.result.instructions, tools: listed.result.tools };
@@ -599,10 +601,12 @@ await test("local MCP routes non-money answers through search and preserves expl
   const { instructions, tools } = await initializeResponse("owner-assistant");
   const readOnly = await initializeResponse("librarian");
   assert.deepEqual(tools.map(tool => tool.name), [
+    "brain_send_help_note",
     "brain_money_query", "brain_money_overview", "brain_money_guide", "brain_save_report", "brain_list_reports", "brain_run_report", "brain_update_report", "brain_delete_report", "brain_think", "brain_search", "brain_fetch", "brain_remember", "brain_health", "brain_financial_map",
-  ], "the owner-assistant write profile keeps its exact fourteen-tool surface, including five owner report tools");
-  assert.deepEqual(readOnly.tools.map(tool => tool.name), ["brain_think", "brain_search", "brain_fetch"],
-    "the librarian read-only profile keeps its exact three-tool surface without owner money tools");
+    "brain_conversations", "brain_save_conversation",
+  ], "the owner-assistant catalog includes the help note action, five report tools, and both summary tools");
+  assert.deepEqual(readOnly.tools.map(tool => tool.name), ["brain_send_help_note", "brain_think", "brain_search", "brain_fetch", "brain_conversations"],
+    "the librarian catalog includes the approved help note action and summary recall");
 
   const think = tools.find(tool => tool.name === "brain_think").description;
   const search = tools.find(tool => tool.name === "brain_search").description;
@@ -634,7 +638,9 @@ await test("local MCP routes non-money answers through search and preserves expl
 await test("broad search-first prompts use the guarded route while one-document questions stay plain", async () => {
   const { instructions, tools } = await initializeResponse("owner-assistant");
   assert.deepEqual(tools.map(tool => tool.name), [
+    "brain_send_help_note",
     "brain_money_query", "brain_money_overview", "brain_money_guide", "brain_save_report", "brain_list_reports", "brain_run_report", "brain_update_report", "brain_delete_report", "brain_think", "brain_search", "brain_fetch", "brain_remember", "brain_health", "brain_financial_map",
+    "brain_conversations", "brain_save_conversation",
   ], "the real MCP initialize and tool-list decision points were reached");
   const renderedOwnerContract = readFileSync(
     new URL("../templates/owner-contract/answer-contract-v1.md", import.meta.url),
@@ -872,7 +878,7 @@ await test("remote descriptions and initialize route money and newest-record rea
   const deps = { think() { backendCalls++; throw new Error("unexpected think"); }, search() { backendCalls++; throw new Error("unexpected search"); } };
   const rpc = async method => (await (await handleMcp({}, new Request(url, { method: "POST", body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params: {} }) }), url, deps)).json()).result;
   const { tools } = await rpc("tools/list");
-  assert.equal(tools.length, 6, "read-only tool listing with all three money tools was reached");
+  assert.equal(tools.length, 7, "tool listing with three money readers and the approved team-note action was reached");
   for (const name of ["brain_money_query", "brain_money_overview", "brain_money_guide"]) assert.ok(tools.some(tool => tool.name === name));
   const ask = tools.find(tool => tool.name === "ask").description;
   const search = tools.find(tool => tool.name === "search").description;

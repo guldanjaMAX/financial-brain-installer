@@ -10,6 +10,8 @@ import { securityBatch } from './security-audit.js';
 
 export const CONNECTOR_READER_TOOLS = Object.freeze([
   'ask', 'search', 'fetch', 'brain_money_overview', 'brain_money_guide', 'brain_money_query',
+  // New consent only. Existing immutable grants do not gain this action.
+  'send_help_note',
 ]);
 const BOUNDARIES = Object.freeze({ sources: 'all', categories: 'all', accounts: 'all', mode: 'read-only' });
 export const CONNECTOR_SAVE_PROFILE = 'structured-contributor';
@@ -20,6 +22,10 @@ const CONSENT_PROFILES = {
     boundaries: { ...BOUNDARIES, mode: 'save-approved-notes' },
   },
 };
+function approvedTools(scope, conversations) {
+  const { tools } = CONSENT_PROFILES[scope];
+  return conversations ? [...tools, 'conversations', ...(scope === CONNECTOR_SAVE_PROFILE ? ['save_conversation'] : [])] : tools;
+}
 const CONSENT_TTL = 2 * 60 * 1000;
 const GRANT_TTL = 30 * 24 * 60 * 60 * 1000;
 const CODE_TTL = 5 * 60 * 1000;
@@ -52,7 +58,7 @@ export async function createConnectorConsent(env, url, client) {
     origin: client.identity_origin, registration: client.registration, callback: request.redirect_uri };
   const snapshot = {
     identity, client_authorization_epoch: clientEpoch.authorization_epoch,
-    intent_id: id, owner_id: 'primary', request, tools: [...CONNECTOR_READER_TOOLS], boundaries: BOUNDARIES,
+    intent_id: id, owner_id: 'primary', request, tools: approvedTools('librarian', true), boundaries: BOUNDARIES,
     authorization_epoch: await sessionGeneration(env), created_at: now,
     expires_at: now + CONSENT_TTL, grant_expires_at: now + GRANT_TTL,
   };
@@ -74,7 +80,7 @@ function assertionChallenge(assertion) {
 
 async function replacePendingChoice(env, intent, scope, challengeHash) {
   const id = randomToken(24);
-  const tools = JSON.stringify(CONSENT_PROFILES[scope].tools);
+  const tools = JSON.stringify(approvedTools(scope, JSON.parse(intent.tools_json).includes('conversations')));
   const boundaries = JSON.stringify(CONSENT_PROFILES[scope].boundaries);
   const hash = await sha256Hex(JSON.stringify([intent.intent_hash, id, scope, tools, boundaries]));
   // Replace the pending choice atomically. Challenges issued for the old
@@ -217,5 +223,6 @@ export async function connectorGrantLive(env, grant, resource) {
     permissions && grant.resource === resource && Number(grant.expires_at) > connectorNow(env) &&
     Number(grant.authorization_epoch) === await sessionGeneration(env) &&
     Number(grant.client_authorization_epoch) === Number((await env.DB.prepare('SELECT authorization_epoch FROM oauth_clients WHERE client_id = ?').bind(grant.client_id).first())?.authorization_epoch) &&
-    grant.tools_json === JSON.stringify(permissions.tools) && grant.boundaries_json === JSON.stringify(permissions.boundaries));
+    [permissions.tools, approvedTools(grant.scope, true)].some(tools => grant.tools_json === JSON.stringify(tools)) &&
+    grant.boundaries_json === JSON.stringify(permissions.boundaries));
 }

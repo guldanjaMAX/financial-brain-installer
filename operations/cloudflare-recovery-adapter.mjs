@@ -713,6 +713,10 @@ export const RECOVERY_DURABLE_TABLES = Object.freeze([
   "drive_source_accounts",
   // Managed folder work is bound to a live refresh source and grant generation.
   "drive_folder_work",
+  // The policy must be restored before its private summaries.
+  "conversation_summary_policy", "conversation_summaries",
+  // Schema 104: owner-saved originals must survive alongside OCR text.
+  "owner_saved_images",
 ]);
 
 /**
@@ -1044,7 +1048,9 @@ const SCHEMA_93_TABLES = Object.freeze(["bank_balance_checks","bank_balance_chec
 const SCHEMA_88_TABLES = Object.freeze(["owner_report_versions"]);
 const SCHEMA_92_TABLES = Object.freeze(["provider_signin_attempts"]);
 const SCHEMA_94_TABLES = Object.freeze(["drive_source_accounts"]);
+const SCHEMA_104_TABLES = Object.freeze(["owner_saved_images"]);
 const SCHEMA_101_TABLES = Object.freeze(["refresh_history_loads", "refresh_history_items", "refresh_history_pages"]);
+const SCHEMA_102_TABLES = Object.freeze(["conversation_summary_policy", "conversation_summaries"]);
 const MICROSOFT_CLOUD_TABLES = Object.freeze(["microsoft_cloud_connections", "microsoft_cloud_refresh_leases"]);
 const SCHEMA_97_TABLES = Object.freeze(["drive_folder_work"]);
 const SCHEMA_84_TABLES = Object.freeze(["owner_recovery_ceremonies", "owner_recovery_commits", "owner_auth_epoch_guards"]);
@@ -1058,7 +1064,9 @@ const SCHEMA_66_TABLES = Object.freeze(["plaid_item_replacements", "plaid_replac
 
 const AGGREGATE_FIELDS = Object.freeze([
   ...RECOVERY_DURABLE_TABLES
-    .filter((table) => table !== "document_source_inventory")
+    // The recovery artifact verifies these private rows separately from the
+    // established corpus fingerprint, which also handles earlier schemas.
+    .filter((table) => table !== "document_source_inventory" && !SCHEMA_102_TABLES.includes(table) && !SCHEMA_104_TABLES.includes(table))
     .map((table) => [
     table,
     // Literal zeros keep older migration prefixes queryable without
@@ -1084,7 +1092,7 @@ const AGGREGATE_FIELDS = Object.freeze([
      ...SCHEMA_60_TABLES, ...SCHEMA_62_TABLES, ...SCHEMA_63_TABLES, ...SCHEMA_65_TABLES,
      ...SCHEMA_66_TABLES, ...SCHEMA_70_TABLES, ...SCHEMA_72_TABLES,
      ...SCHEMA_73_TABLES, ...SCHEMA_74_TABLES, ...SCHEMA_75_TABLES, ...SCHEMA_76_TABLES, ...SCHEMA_77_TABLES, ...SCHEMA_79_TABLES, ...SCHEMA_80_TABLES, ...SCHEMA_81_TABLES, ...SCHEMA_82_TABLES, ...SCHEMA_83_TABLES, ...SCHEMA_84_TABLES, ...SCHEMA_85_TABLES, ...SCHEMA_88_TABLES, ...SCHEMA_89_TABLES, ...SCHEMA_90_TABLES, ...SCHEMA_91_TABLES, ...SCHEMA_92_TABLES, ...SCHEMA_93_TABLES, ...SCHEMA_94_TABLES,
-     ...SCHEMA_97_TABLES, ...MICROSOFT_CLOUD_TABLES, ...SCHEMA_101_TABLES].includes(table)
+     ...SCHEMA_97_TABLES, ...MICROSOFT_CLOUD_TABLES, ...SCHEMA_101_TABLES, ...SCHEMA_102_TABLES, ...SCHEMA_104_TABLES].includes(table)
       ? "SELECT 0"
       : `SELECT COUNT(*) FROM ${quoteIdentifier(table)}`,
   ]),
@@ -4637,7 +4645,9 @@ function expectedRecoveryTables(migrations) {
     (latest >= 94 || !SCHEMA_94_TABLES.includes(table)) &&
     (latest >= 97 || !SCHEMA_97_TABLES.includes(table)) &&
     (latest >= 99 || !MICROSOFT_CLOUD_TABLES.includes(table)) &&
-    (latest >= 101 || !SCHEMA_101_TABLES.includes(table)));
+    (latest >= 101 || !SCHEMA_101_TABLES.includes(table)) &&
+    (latest >= 102 || !SCHEMA_102_TABLES.includes(table)) &&
+    (latest >= 104 || !SCHEMA_104_TABLES.includes(table)));
 }
 
 // The v0.4.8 disposal proof is a frozen campaign contract. Later product

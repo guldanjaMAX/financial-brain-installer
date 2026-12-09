@@ -1,5 +1,28 @@
 # Architecture
 
+## Explicit owner correction and photo saves (schema 104, offline candidate)
+
+The existing curated-save permission and MCP tool accept structured correction
+and photo variants. The owner's explicit save request authorizes that exact
+save; host tool approval stays enabled. Remote connections still require the
+existing save-notes opt-in. Corrections use the owner-notes lifecycle with an
+exact statement, owner-reported authorship, date, prior/new figures and known
+record/account references. They never update ledger rows. Reversals use the
+existing exact memory-supersession lifecycle. Money and linked document reads
+include bounded correction citations beside the original figures and lower
+internal confidence when reconciliation or the correction read is incomplete.
+Older schemas keep their prior reading behavior and cannot accept these saves.
+
+PNG/JPEG saves accept at most 512 KiB decoded, retain and verify original bytes
+in `owner_saved_images`, then call the existing owner-actions upload/OCR intake.
+Receipts require a current readable corpus record and matching original hash;
+a stale upload receipt alone cannot certify a save. Original bytes join current
+recovery exports and follow document deletion. Missing business scope is stored
+as unassigned without inventing an owned entity. The larger MCP body allowance
+applies only to photo saves; ordinary requests retain their existing bound.
+Host access to attachment bytes and enabled private OCR remain prerequisites.
+Synthetic tool-path tests do not establish live host attachment support.
+
 ## Provider sign-in state (schema 92, next-update candidate)
 
 Migration 0092 follows the 0091 source progress migration. `provider-signin.js` admits only

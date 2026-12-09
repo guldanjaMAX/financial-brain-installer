@@ -1,3 +1,4 @@
+import {withOwnerCorrections} from './save-anything.js';
 import { readBankBalanceChecks, moneyBankBalanceChecks } from './bank-balance-tie-out.js';
 import { cleanMoneyCtes } from './clean-money.js';
 import { queryMoney } from './money-query.js';
@@ -380,7 +381,7 @@ export async function overviewMoney(env, { now = Date.now, timeoutMs = 10000, bu
     result.coverage_text = ownerOutputText(withDataLabel(compactCoverage(result, windowed)));
     result.confidence_text = overviewConfidenceText(result.confidence);
   }
-  return result;
+  return withOwnerCorrections(env,result);
 }
 
 export function validateOverviewArguments(body) {

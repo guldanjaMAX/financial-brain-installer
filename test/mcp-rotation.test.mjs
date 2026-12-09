@@ -453,6 +453,7 @@ try {
           JSON.stringify({
             jsonrpc: "2.0", id: 2,
             result: { tools: [
+              { name: "brain_send_help_note" },
               { name: "brain_money_guide" },
               { name: "brain_save_report" },
               { name: "brain_list_reports" },
@@ -461,6 +462,8 @@ try {
               { name: "brain_delete_report" },
               { name: "brain_health" },
               { name: "brain_financial_map" },
+              { name: "brain_conversations" },
+              { name: "brain_save_conversation" },
               { name: "brain_remember" },
               { name: "brain_search" },
               { name: "brain_fetch" },

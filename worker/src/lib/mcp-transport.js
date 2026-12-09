@@ -3,6 +3,7 @@
 export const MCP_CURRENT = '2026-07-28';
 export const MCP_LEGACY = Object.freeze(['2025-03-26', '2025-06-18', '2025-11-25']);
 export const MCP_BODY_BYTES = 65_536;
+const MCP_PHOTO_BODY_BYTES = 786_432;
 export const mcpPilot = env => env.MCP_DUAL_ERA_PILOT === '1' ||
   env.BRAIN_CONNECTOR_CONSENT_PILOT === '1' || env.CONNECTOR_RENEWAL_PILOT === '1';
 export const mcpVersions = env => mcpPilot(env) ? [MCP_CURRENT, ...MCP_LEGACY] : [...MCP_LEGACY, '2024-11-05'];
@@ -30,7 +31,7 @@ function originAllowed(request, url, env) {
 
 async function readBoundedMessage(request) {
   const declared = request.headers.get('Content-Length');
-  if (declared && (!/^\d+$/.test(declared) || Number(declared) > MCP_BODY_BYTES)) return { tooLarge: true };
+  if (declared && (!/^\d+$/.test(declared) || Number(declared) > MCP_PHOTO_BODY_BYTES)) return { tooLarge: true };
   const reader = request.body?.getReader();
   if (!reader) return { invalid: true };
   const decoder = new TextDecoder('utf-8', { fatal: true });
@@ -40,14 +41,17 @@ async function readBoundedMessage(request) {
       const { done, value } = await reader.read();
       if (done) break;
       size += value.byteLength;
-      if (size > MCP_BODY_BYTES) {
+      if (size > MCP_PHOTO_BODY_BYTES) {
         await reader.cancel();
         return { tooLarge: true };
       }
       body += decoder.decode(value, { stream: true });
     }
     body += decoder.decode();
-    return { message: JSON.parse(body) };
+    const message = JSON.parse(body);
+    const photoSave = message?.method === 'tools/call' && message.params?.name === 'remember' && message.params?.arguments?.kind === 'photo';
+    if (size > MCP_BODY_BYTES && !photoSave) return { tooLarge: true };
+    return { message };
   } catch { return { invalid: true }; }
   finally { reader.releaseLock(); }
 }

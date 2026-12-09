@@ -13,7 +13,7 @@ whichever supported clients are present without placing a key in their config.
 
 ## Install it
 
-This package identifies itself as brain-installer 0.4.46. Its version alone does
+This package identifies itself as brain-installer 0.4.47-pre. Its version alone does
 not establish whether it is approved for installation. Before installing or
 updating, use the current guided page at https://financialbrain.ai/install and
 match the exact approved package version, byte count and SHA-256. If the page
@@ -1409,9 +1409,21 @@ brain support --clear --yes                    # clear the journal after safety 
 brain support --send                           # review a short help note and choose whether to send
 ```
 
-You can also say **Help with my Brain** to the installed assistant. It prepares
-a short summary for review, with the email address you choose for a reply. If
-sending cannot be confirmed, you can open an email draft with the same reference.
+Say **Help with my Brain** in Codex, Claude Code, Claude chat or ChatGPT. When
+your connection lists `brain_send_help_note` (local) or `send_help_note` (cloud),
+the assistant shows your exact short note and reply email and asks once before
+each send to help@financialbrain.ai. Leave out account numbers, balances, tax IDs,
+passwords, codes and private records. This tool sends no diagnostics and runs no
+checkup. It confirms delivery only with the intake reference. Three attempts per
+Brain per hour share one durable limit across apps, including librarian connections.
+Existing remote connections with saved tool permissions need fresh consent to add
+the send action. The current v1 intake has no custom email subject field.
+
+If the tool is absent, use the CLI exact-preview route above, then your own
+connected email if available, then one email link: **Click it, then press Send.**
+Every route uses the exact approved note. On failed or uncertain delivery, keep
+the note and offer the email link; never retry or send another copy automatically.
+These tools are an offline candidate for a release after 0.4.44/0.4.45.
 
 ---
 

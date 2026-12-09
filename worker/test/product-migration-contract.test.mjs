@@ -78,6 +78,7 @@ test("owner and security migrations resume after every statement boundary", asyn
     "0099_microsoft_cloud.sql",
     "0100_cloud_sync_status.sql",
     "0101_history_load.sql",
+    "0104_owner_saved_images.sql",
   ].join(",")).split(",").map((name) => name.trim()).filter(Boolean);
 
   for (const target of targets) {

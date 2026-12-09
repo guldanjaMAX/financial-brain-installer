@@ -8,11 +8,13 @@ import { supportJournalPaths, supportScratchDirectory, writeSupportScratch, read
 import { buildHelpDiagnostics, isHelpDiagnosticLine, sourceRecoveryLine } from './help-diagnostics.mjs';
 import { safeAcceptanceFailures } from './operations/owner-checklist.mjs';
 import { signInHelpLine, isSignInHelpLine } from './worker/src/lib/provider-signin.js';
+import { helpWireVersion } from './worker/src/lib/version.js';
 import { buildHelpReasonLines, HELP_REASONS_HEADER, validHelpReasonLine } from './help-reasons.mjs';
 
 import { codes, HELP_CHECKUP_FAILURES, commands, kinds as intakeKinds, states as intakeStates, bankStates, parts, results, steps,
-  prompts, helperStates, date, host, osVersion, version, bankYearCoverageLabel, validBankYearCounts,
+  prompts, helperStates, date, host, osVersion, version as intakeVersion, bankYearCoverageLabel, validBankYearCounts,
   HELP_MAX_DIAGNOSTICS_BYTES, validHelpEvidence as validIntakeEvidence } from './help-intake-contract.mjs';
+const version = value => intakeVersion(helpWireVersion(value));
 const kinds = new Set([...intakeKinds, 'granola']);
 const states = new Set([...intakeStates, 'needs_you']);
 

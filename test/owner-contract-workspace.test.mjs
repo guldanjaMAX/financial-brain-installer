@@ -24,6 +24,7 @@ import { reviewedSkillContent } from "../operations/claude-skill.mjs";
 import { renderCliCommands } from "../operations/cli-guidance.mjs";
 import { MONEY_RULES_LINE } from "../operations/answer-setup-copy.mjs";
 import { sourceModuleHarness } from "./helpers/source-module-harness.mjs";
+import { runChatSummariesCommand } from "../operations/chat-summaries-command.mjs";
 const cliModule = await sourceModuleHarness(new URL("../brain.mjs",import.meta.url));
 
 test('document model failures continue to an owner answer in every installed guide', () => {
@@ -46,9 +47,9 @@ const ACCOUNTS = ["- ****0001 = business checking", "- ****0002 = personal card"
 const ACCOUNT_HEADING = "## My accounts (fill in once, after the owner confirms)";
 const SAVE_HEADING = "## Financial Brain: at the end of a working session";
 const hashes = {
-  "answer-contract-v1.md": "aab71012ca9356d961f29677de3b9c70c0ad49b9e3ce98e31aabb63afdf99554",
-  "money-rules-v3.md": "bfea23c178e0e667c485b03b1b78f1ec1b7c79f140830a4ae9633301e4760ee3",
-  "money-rules-v3-windows.md": "bfea23c178e0e667c485b03b1b78f1ec1b7c79f140830a4ae9633301e4760ee3",
+  "answer-contract-v1.md": "07089a11cddcdf0d4b30bd8ee0960c92ea4b1baf42a61067a8f3777a4d04fb69",
+  "money-rules-v3.md": "9a6275e3986b868f5ecc3dd907bde01d9df60e3c7d3120eec2bb01791bfa3a18",
+  "money-rules-v3-windows.md": "9a6275e3986b868f5ecc3dd907bde01d9df60e3c7d3120eec2bb01791bfa3a18",
 };
 // Repeated writer/race tests exercise real filesystem checks. Native reparse
 // detection has separate refusal/control and one bounded Windows smoke test;
@@ -79,6 +80,62 @@ function fixture(t) {
   t.after(() => rmSync(root, { recursive: true, force: true }));
   return { root, manifest: join(root, "brain.manifest.json") };
 }
+
+test("chat-summaries writes the top of both managed guides and restores their OFF bytes", async t => {
+  const { root, manifest } = fixture(t);
+  writeFileSync(manifest, JSON.stringify({ brain: { domain: "brain.invalid" } }));
+  const f = await createProductFixture();
+  t.after(() => f.close());
+  const log = [];
+  const deps = {
+    loadManifest: path => ({ path, m: JSON.parse(readFileSync(path, "utf8")) }),
+    resolveBaseUrl: () => "https://brain.invalid",
+    resolveAdminKey: (_path, { ignoreEnvironment }) => {
+      assert.equal(ignoreEnvironment, true);
+      return f.env.ADMIN_KEY;
+    },
+    request: (url, init) => f.worker.fetch(new Request(url, init), f.env, {}),
+    writeGuide: (path, assistant, opts) => (assistant === "claude"
+      ? workspace.writeClaudeWorkspaceGuide : workspace.writeCodexWorkspaceGuide)(path, { ...options, ...opts }),
+    write: line => log.push(line),
+  };
+  const files = ["CLAUDE.md", "AGENTS.md"].map(name => join(root, name));
+  const read = () => files.map(path => readFileSync(path, "utf8"));
+  deps.writeGuide(manifest, "claude", {});
+  deps.writeGuide(manifest, "codex", {});
+  const initial = read();
+  for (const doc of initial) {
+    assert.doesNotMatch(doc, /offer once near the end|prior chat context|Want me to save the key points/);
+    assert.match(doc, /confidence "unverified" and verification "The owner approved this exact text on <YYYY-MM-DD>\."/);
+  }
+  assert.equal((await runChatSummariesCommand(["status", manifest], deps)).revision, 0);
+  assert.equal(log.at(-1), "Chat summaries: OFF (policy revision 0).");
+  assert.deepEqual(read(), initial);
+  const baselineRoot = process.env.CHATMEM_BASELINE;
+  if (baselineRoot) {
+    const baseline = await import(new URL("operations/claude-workspace.mjs", baselineRoot));
+    for (const assistant of ["claude", "codex"]) {
+      const current = workspace.renderOwnerRulesSection({ assistant });
+      const previous = baseline.renderOwnerRulesSection({ assistant });
+      // The existing durable-note rule is the only OFF guide text change.
+      assert.equal(current.split(SAVE_HEADING)[0], previous.split(SAVE_HEADING)[0]);
+      assert.equal(current.slice(current.indexOf(END)), previous.slice(previous.indexOf(END)));
+    }
+  }
+  await runChatSummariesCommand(["on", manifest], deps);
+  const enabled = read();
+  for (const doc of enabled) {
+    const top = doc.slice(doc.indexOf(BEGIN), doc.indexOf(BEGIN) + 1024);
+    assert.match(top, /brain_conversations.*offer once near the end.*brain_save_conversation/s);
+    assert.ok(doc.includes(SAVE_HEADING));
+  }
+  deps.writeGuide(manifest, "codex", {});
+  deps.writeGuide(manifest, "claude", {});
+  assert.deepEqual(read(), enabled, "ordinary writer refresh preserves the active owner guidance");
+  assert.equal((await runChatSummariesCommand(["on", manifest], deps)).revision, 1);
+  assert.equal((await runChatSummariesCommand(["off", manifest], deps)).revision, 2);
+  assert.deepEqual(read(), initial);
+});
 // Exercise the real commit syscall in both the earlier link protocol and the
 // descriptor writer. This keeps red probes meaningful without a test-only seam.
 function interposeGuideInstall(target, { before = () => {}, after = () => {} }) {
@@ -135,7 +192,7 @@ test("a: verbatim inputs, platform control, assistant substitution and one sessi
       /- If answer_error says today's spending limit was reached[^\n]+/,
       "- If answer_error says today's spending limit was reached, give the time the Brain's answer model resumes in the owner's own time zone (answer_resumes_at, which is midnight UTC). The same limit also covers reading scanned pages. Do not suggest an Anthropic key command for a built-in Brain, and do not retry.",
     );
-    assert.equal(text, `${BEGIN}\n${expectedContract}\n${inner}${END}\n`);
+    assert.equal(text, `${BEGIN}\n${expectedContract}\n${inner}\n${template('help-note-v1.md')}${END}\n`);
     assert.equal(text.includes("ls -d ~/.financial-brain-v0.4."), false);
     assert.equal(text.includes("{{BRAIN_ASK_COMMAND}}"), false, "money uses MCP directly on every platform");
     const codex = workspace.renderOwnerRulesSection({ platformName, assistant: "codex" });
@@ -2348,7 +2405,8 @@ test("WIN R5 every CLI writer reference is confined to the common guard", () => 
     .replace(/^import \{ writeClaudeWorkspaceGuide, writeCodexWorkspaceGuide, classifySessionFolder \}.*$/m, "")
     .replace(/\bwrite(?:Claude|Codex)WorkspaceGuide(?=\s*:)/g, "writerOption");
   assert.doesNotMatch(outside, /\bwrite(?:Claude|Codex)WorkspaceGuide\b/, "no direct or aliased writer remains outside the guard");
-  assert.equal((outside.match(/\bwriteAssistantWorkspaceGuide\(/g) || []).length, 5, "setup twice, tools, the shared update refresher, and connect anthropic");
+  assert.equal((outside.match(/\bwriteAssistantWorkspaceGuide\(/g) || []).length, 6,
+    "setup twice, tools, shared update, connect anthropic and chat summaries");
 });
 
 for (const platform of ["win32", "darwin", "linux"]) {

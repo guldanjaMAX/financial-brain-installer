@@ -11,6 +11,8 @@ const TEST_MODULE = /^(?:eval|scripts|test|worker\/test)\/[A-Za-z0-9._/-]+\.mjs$
 
 export const RUNNER_TEST_COMMAND = "node test/test-chain-runner.test.mjs";
 const INTEGRATION_TEST_COMMANDS = [
+  "node --test worker/test/c10-app-paths-1208.test.mjs",
+  "node --test worker/test/saveany-1208.test.mjs",
   "node --test worker/test/keyword-natural-1205.test.mjs",
   "node --test worker/test/keyword-natural-rank-1205.test.mjs",
   "node --test worker/test/keyword-readiness-1205.test.mjs",
@@ -90,6 +92,7 @@ export const POST_LAUNCHER_TEST_COMMANDS = Object.freeze([
   "node --test test/installer-smoke-transport.test.mjs",
   "node --test test/installer-note-retry.test.mjs",
   "node --test test/installer-smoke-source-order.test.mjs",
+  "node --test test/help-tool-1207.test.mjs",
   "node --test test/dropbox-errors-1207.test.mjs",
   "node --test test/dropbox-team-1207.test.mjs",
   "node --test test/dropbox-root-1207.test.mjs",
@@ -835,6 +838,7 @@ export const TEST_COMMANDS = Object.freeze([
   "node --test test/drive-history-daily-return.test.mjs",
   "node --test worker/test/owner-money-wording-1207.test.mjs",
   "node --test worker/test/money-payer-empty-1207.test.mjs",
+  "node --test test/help-tool-1207.test.mjs",
   "node --test test/dropbox-errors-1207.test.mjs",
   "node --test test/dropbox-team-1207.test.mjs",
   "node --test test/dropbox-root-1207.test.mjs",

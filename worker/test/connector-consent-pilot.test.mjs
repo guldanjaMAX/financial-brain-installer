@@ -9,7 +9,7 @@ import { cleanupPublicAuthState } from '../src/lib/public-request-guard.js';
 const ORIGIN = 'https://brain.invalid';
 const CALLBACK = 'https://assistant.invalid/callback';
 const NOW = Date.parse('2026-11-29T12:00:00Z');
-const TOOLS = ['ask', 'search', 'fetch', 'brain_money_overview', 'brain_money_guide', 'brain_money_query'];
+const TOOLS = ['ask', 'search', 'fetch', 'brain_money_overview', 'brain_money_guide', 'brain_money_query', 'send_help_note', 'conversations'];
 const hash = value => createHash('sha256').update(value).digest('hex');
 const originalNow = Date.now;
 const originalFetch = globalThis.fetch;
@@ -215,7 +215,7 @@ test('pilot denies elevated scopes before creating consent and preserves a reade
   assert.equal(active(f), 1);
 });
 
-test('pilot lists exactly six tools and direct write/admin attempts do no corpus or financial writes', async t => {
+test('pilot lists seven reader tools and direct write/admin attempts do no corpus or financial writes', async t => {
   const f = await fixtureFor(t);
   const { token } = await connect(f);
   const listed = await (await mcp(f, token, 'tools/list')).json();
