@@ -1,0 +1,117 @@
+// Offline OWNER-kit preparation. Real frozen wrapper sources, synthetic ZIPs,
+// and (when supplied) the exact C9 runtime; no packaged code is executed.
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync,existsSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs';
+import {resolve,join} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {tmpdir} from 'node:os';
+import {spawnSync} from 'node:child_process';
+const root=fileURLToPath(new URL('../',import.meta.url));
+const source=join(root,'machine-prep/setup-exe');
+const load=()=>import('../machine-prep/setup-exe/make-owner-kit.mjs');
+const fixture=name=>readFileSync(join(source,'visual/tests/fixtures/engine',name));
+const plan=()=>JSON.parse(readFileSync(join(source,'visual/source/setup-exe/engine-hooks.json')));
+const archivePath=process.env.OWNER_KIT_ARCHIVE,identityPath=process.env.OWNER_KIT_IDENTITY;
+const derived=async()=>{
+ const {verifyArchiveIdentity}=await import('../machine-prep/setup-exe/bundle-identity.mjs');
+ return verifyArchiveIdentity(readFileSync(archivePath),readFileSync(identityPath));
+};
+test('new OWNER builder exists as an offline command',()=>{
+ assert.ok(existsSync(join(source,'make-owner-kit.mjs')));
+});
+test('real CLI verifies the C9 archive then identifies the missing enclosing kit without writing',
+ {skip:!archivePath||!identityPath?'set OWNER_KIT_ARCHIVE and OWNER_KIT_IDENTITY':false},()=>{
+ const dir=mkdtempSync(join(tmpdir(),'owner-kit-probe-')),out=join(dir,'kit');
+ try {
+  const child=spawnSync(process.execPath,[join(source,'make-owner-kit.mjs'),'--archive',archivePath,'--identity',identityPath,'--out',out],{encoding:'utf8'});
+  assert.equal(child.status,2);const result=JSON.parse(child.stderr);
+  assert.equal(result.code,'OWNER_KIT_SOURCE_ZIP_REQUIRED');
+  assert.equal(result.archiveVerified,true,'real archive/identity decision reached');
+  assert.equal(result.packageFileCount,1520);assert.equal(existsSync(out),false);
+ }finally{rmSync(dir,{recursive:true,force:true});}
+});
+test('all original hook sources and 57 sequential anchors are validated with reversible overlays',async()=>{
+ const {verifyHooks}=await load();const files={'setup.ps1':readFileSync(join(source,'visual/source/setup-exe/engine/setup.ps1')),'start.ps1':fixture('start.ps1'),'steps.ps1':fixture('steps.ps1')};
+ assert.equal(verifyHooks(files,plan()),57);
+ for(const name of Object.keys(files)){
+  assert.throws(()=>verifyHooks({...files,[name]:Buffer.concat([files[name],Buffer.from('drift')])},plan()),{message:'OWNER_KIT_HOOK_SOURCE_HASH'});
+  assert.equal(verifyHooks(files,plan()),57,'green after each reached source check');
+ }
+});
+test('real CLI reaches the frozen source ZIP pin after C9 validation and rejects a nonempty synthetic ZIP without output',
+ {skip:!archivePath||!identityPath?'set OWNER_KIT_ARCHIVE and OWNER_KIT_IDENTITY':false},async()=>{
+ const {writeOwnerZip}=await load(),dir=mkdtempSync(join(tmpdir(),'owner-kit-source-')),out=join(dir,'kit');
+ try{
+  const file=join(dir,'source.zip');writeFileSync(file,writeOwnerZip([{name:'start.ps1',data:fixture('start.ps1')}]));
+  const child=spawnSync(process.execPath,[join(source,'make-owner-kit.mjs'),'--archive',archivePath,'--identity',identityPath,'--owner-zip',file,'--out',out],{encoding:'utf8'});
+  assert.equal(child.status,2);const result=JSON.parse(child.stderr);assert.equal(result.code,'OWNER_KIT_SOURCE_ZIP_PIN');
+  assert.equal(result.archiveVerified,true,'archive and source-pin decisions were reached');assert.equal(result.packageFileCount,1520);assert.equal(existsSync(out),false);
+ }finally{rmSync(dir,{recursive:true,force:true});}
+});
+test('OWNER start derives runtime pins, file counts, source, payload and the executable version check from C9',
+ {skip:!archivePath||!identityPath?'set OWNER_KIT_ARCHIVE and OWNER_KIT_IDENTITY':false},async()=>{
+ const {renderOwnerStart,reverseOwnerStart}=await load();const original=fixture('start.ps1'),value=await derived();
+ const rendered=renderOwnerStart(original,value),text=rendered.bytes.toString();
+ for(const token of [value.packageName,value.identityName,value.receipt.source_sha,value.receipt.runtime_payload_sha256,
+  '$members.Count -ne 1520','$details.Count -ne 1520',".Trim() -cne '0.4.46'",'pinned to version 0.4.46.'])assert.ok(text.includes(token),token);
+ assert.ok(!text.includes(".Trim() -cne '0.4.36'"));
+ assert.deepEqual(reverseOwnerStart(rendered),original,'every unrelated byte, including CRLF, survives');
+ const files={'setup.ps1':readFileSync(join(source,'visual/source/setup-exe/engine/setup.ps1')),'start.ps1':rendered.bytes,'steps.ps1':fixture('steps.ps1')};
+ const next=plan();next.files['start.ps1'].sha256=(await import('../machine-prep/setup-exe/bundle-identity.mjs')).sha256(rendered.bytes);
+ assert.equal((await load()).verifyHooks(files,next),57);
+});
+test('OWNER version rendering rejects missing and duplicate decision anchors after a valid control',
+ {skip:!archivePath||!identityPath?'set OWNER_KIT_ARCHIVE and OWNER_KIT_IDENTITY':false},async()=>{
+ const {renderOwnerStart}=await load(),value=await derived(),bytes=fixture('start.ps1');
+ assert.ok(renderOwnerStart(bytes,value).bytes.length>0);
+ const line=bytes.toString().split('\r\n').find(s=>s.includes(".Trim() -cne '0.4.36'"));assert.ok(line);
+ for(const changed of [bytes.toString().replace(line,''),bytes.toString()+'\r\n'+line]){
+  assert.throws(()=>renderOwnerStart(Buffer.from(changed),value),{message:'OWNER_KIT_VERSION_ANCHOR'});
+  assert.ok(renderOwnerStart(bytes,value).bytes.length>0);
+ }
+});
+test('strict ZIP codec round-trips data and rejects CRC, path, duplicates and appended data after green control',async()=>{
+ const {readOwnerZip,writeOwnerZip}=await load();const entries=[{name:'start.ps1',data:Buffer.from('synthetic\r\n')},{name:'steps.ps1',data:Buffer.from('fixture')}];
+ const zip=writeOwnerZip(entries);assert.deepEqual(readOwnerZip(zip),entries);
+ const damaged=Buffer.from(zip);damaged[14]^=1;
+ for(const bytes of [damaged,Buffer.concat([zip,Buffer.from('trailing')])]){
+  assert.throws(()=>readOwnerZip(bytes));assert.deepEqual(readOwnerZip(zip),entries);
+ }
+ for(const names of [['../outside'],['START.ps1','start.ps1'],['CON.txt'],['folder/file'],['a.']]){
+  assert.throws(()=>writeOwnerZip(names.map(name=>({name,data:Buffer.from('x')}))));
+  assert.deepEqual(readOwnerZip(zip),entries);
+ }
+});
+test('checksum inventory verifies every member and rejects missing, duplicate and tampered rows after green controls',async()=>{
+ const {verifyChecksums,checksums}=await load();const entries=[{name:'start.ps1',data:fixture('start.ps1')},{name:'steps.ps1',data:fixture('steps.ps1')}];
+ const sums=checksums(entries),complete=[...entries,{name:'SHA256SUMS',data:sums}];
+ assert.equal(verifyChecksums(complete),2);
+ for(const data of [Buffer.from(''),Buffer.concat([sums,sums]),Buffer.from(sums.toString().replace(/^[a-f0-9]/,'z'))]){
+  assert.throws(()=>verifyChecksums([...entries,{name:'SHA256SUMS',data}]));assert.equal(verifyChecksums(complete),2);
+ }
+ assert.throws(()=>verifyChecksums([{...entries[0],data:Buffer.from('drift')},entries[1],complete[2]]));
+ assert.equal(verifyChecksums(complete),2);
+});
+test('other wrapper executables and instructions cannot silently retain an old runtime dependency',async()=>{
+ const {verifyWrapperCompatibility}=await load();const entries=['one.cmd','two.cmd','three.cmd','four.cmd','one.mjs','two.mjs','one.txt','two.txt'].map(name=>({name,data:Buffer.from('synthetic wrapper')}));
+ assert.equal(verifyWrapperCompatibility(entries,'0.4.36','brain-installer-0.4.36.tgz','brain-installer-0.4.36-runtime-identity.json'),8);
+ for(const token of ['0.4.36','brain-installer-0.4.36.tgz','brain-installer-0.4.36-runtime-identity.json']){
+  const changed=entries.map((e,i)=>i===0?{...e,data:Buffer.from(token)}:e);
+  assert.throws(()=>verifyWrapperCompatibility(changed,'0.4.36','brain-installer-0.4.36.tgz','brain-installer-0.4.36-runtime-identity.json'),{message:'OWNER_KIT_WRAPPER_REVIEW_REQUIRED'});
+  assert.equal(verifyWrapperCompatibility(entries,'0.4.36','brain-installer-0.4.36.tgz','brain-installer-0.4.36-runtime-identity.json'),8);
+ }
+});
+test('Python independently reads the deterministic ZIP and supplies a deflated ZIP that the real reader accepts',async()=>{
+ const {readOwnerZip,writeOwnerZip}=await load(),dir=mkdtempSync(join(tmpdir(),'owner-kit-codec-'));
+ try{
+  const file=join(dir,'codec.zip'),deflated=join(dir,'deflated.zip'),entries=[{name:'start.ps1',data:fixture('start.ps1')},{name:'steps.ps1',data:fixture('steps.ps1')}];
+  const bytes=writeOwnerZip(entries);writeFileSync(file,bytes);assert.deepEqual(writeOwnerZip(entries),bytes,'deterministic metadata');
+  const python=spawnSync(process.platform==='win32'?'python':'python3',['-c',
+   'import sys,zipfile,hashlib,json\nz=zipfile.ZipFile(sys.argv[1]);assert z.testzip() is None\nwith zipfile.ZipFile(sys.argv[2],"w",compression=zipfile.ZIP_DEFLATED) as out:\n for name in z.namelist():out.writestr(name,z.read(name))\nprint(json.dumps({name:hashlib.sha256(z.read(name)).hexdigest() for name in z.namelist()}))',file,deflated],{encoding:'utf8'});
+  assert.equal(python.status,0,python.stderr);
+  const {sha256}=await import('../machine-prep/setup-exe/bundle-identity.mjs');
+  assert.deepEqual(JSON.parse(python.stdout),Object.fromEntries(entries.map(e=>[e.name,sha256(e.data)])));
+  assert.deepEqual(readOwnerZip(readFileSync(deflated)),entries);
+ }finally{rmSync(dir,{recursive:true,force:true});}
+});
