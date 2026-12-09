@@ -111,31 +111,13 @@
         /^"[^\r\n]*" \([^\r\n]+\) \[\d+\]; its statement is included above\.$/.test(line)),'answer-parts');
     const lead=lines.slice(0,indexes[0]).join('\n'),first=lines.find(line=>line.trim());
     need(!visibleConfidence.test(text)&&!/(?:^|\n)\s*(?:confidence|certainty)\s*[:=]|\(\s*\d+(?:\.\d+)?%\s*\)/i.test(text),'answer-confidence-visible');
+    need(!Object.hasOwn(body,'confidence')&&!Object.hasOwn(body,'confidence_text'),'answer-confidence-visible');
     need(!/\b(?:cannot|can't|unable to) answer\b|^The documents do not answer/i.test(text),'answer-refusal');
     const evidence=Array.isArray(body.citations)?body.citations:[];
     need(evidence.some(r=>sameSource(r,sourceId)),'answer-source');
     const cited=(n,id)=>Number.isInteger(n)&&n>0&&evidence.some(r=>r.n===n&&sameSource(r,id))&&
       evidence.every(r=>r.n!==n||sameSource(r,id));
     need(evidence.some(r=>cited(r.n,sourceId)&&lead.includes('['+r.n+']')),'answer-citation');
-    const score=body.confidence?.score ?? body.confidence?.percent;
-    need(typeof score==='number'&&Number.isFinite(score)&&score>=0&&score<=100,'answer-internal-assessment');
-    const missing=body.confidence?.missing;
-    if(score<100) {
-      need(Array.isArray(missing)&&missing.length>0&&missing.every(s=>typeof s==='string'&&s.length>0),'answer-missing-evidence');
-      let ownerMissing=missing;
-      if(body.answer_contract.kind==='document') {
-        // The document footer omits connector diagnostics retained in the assessment.
-        const basis=body.confidence?.basis;
-        const deductions=body.confidence?.deductions;
-        const privateMissing=new Set((Array.isArray(deductions)&&Array.isArray(basis)?deductions:[])
-          .filter(d=>d?.connector===true&&typeof d.reason==='string'&&basis.includes(d.reason))
-          .map(d=>d.missing));
-        ownerMissing=missing.filter(s=>!privateMissing.has(s));
-        const note=body.source_coverage_note;
-        need(note==null||typeof note==='string'&&note.length>0&&text.includes(note),'answer-missing-evidence');
-      }
-      need(ownerMissing.length>0&&ownerMissing.every(s=>text.includes(s)),'answer-missing-evidence');
-    }
     const figures=figuresIn(text);
     const records=[{id:sourceId,text:record.text},...(Array.isArray(record.context)?record.context:[])];
     if(record.row!==undefined)need(typeof record.text==='string'&&typeof record.row==='string'&&
@@ -173,8 +155,10 @@
     for(const m of figures)need(m.minor!==null&&(m.minor===expectedMinor&&affirmative.some(a=>m.index>=a.from&&m.end<=a.to)||
       grounded.some(q=>m.index>=q.from&&m.end<=q.to)),
       'answer-figure-'+(m.section==='sourceCheck'?'source-check':m.section));
-    // Return only booleans, never the internal confidence or answer/source contents.
-    return {status:'PASS',fiveParts:true,sources:true,figureChecked:true,missingDisclosed:score===100||missing.length>0};
+    return {status:'PASS',fiveParts:true,sources:true,figureChecked:true};
+  }
+  function answerIdentity(body) {
+    return JSON.stringify([body.answer,body.answer_contract,body.citations,body.source_coverage_note]);
   }
   function dailyCheck(value,now) {
     need(value?.installed===true&&value.enabled===true&&value.verified===true&&
@@ -288,7 +272,12 @@
       try {
         body=await request('/api/rag/think',{q:question});
         records=await answerRecords(body,id,record);
-        proof=answerCheck(body,id,expected,records);
+        const content=answerCheck(body,id,expected,records);
+        const digest=encode(await api.crypto.subtle.digest('SHA-256',new TextEncoder().encode(answerIdentity(body))));
+        const assessment=await native('answer-assessment',{question,digest});
+        need(assessment?.assessed===true,'answer-internal-assessment');
+        need(assessment.missingDisclosed===true,'answer-missing-evidence');
+        proof={...content,missingDisclosed:true};
       } catch(error) {issue=error;}
       // Diagnostic I/O must never mask a reached answer-quality failure.
       // Still require an acknowledged write for an otherwise passing stage.
@@ -499,5 +488,5 @@
     }
     return {run,oauth};
   }
-  if(typeof module==='object')module.exports={create,answerCheck,answerFigureReceipt,answerLeadEvidence,dailyCheck,parts};else global.SetupTestOwner={create};
+  if(typeof module==='object')module.exports={create,answerCheck,answerIdentity,answerFigureReceipt,answerLeadEvidence,dailyCheck,parts};else global.SetupTestOwner={create};
 })(globalThis);

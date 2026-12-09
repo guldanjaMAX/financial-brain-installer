@@ -110,7 +110,7 @@ function Invoke-SetupUpdateBridge {
         $proof.readback.lifecycleComplete -isnot [bool] -or
         ($proof.status -ceq 'updated' -and -not $proof.readback.lifecycleComplete) -or
         -not (Test-SetupShape $proof.versions @('package','cli','manifest','worker')) -or
-        @('package','cli','manifest','worker' | Where-Object { $proof.versions[$_] -cne $proof.runtime.version }).Count) {
+        @('package','cli','manifest','worker' | Where-Object { (Get-SetupField $proof.versions $_) -cne $proof.runtime.version }).Count) {
         throw 'APPROVED_RELEASE_READBACK'
     }
     $active=Invoke-SetupUpdateAdapter '--resolve'

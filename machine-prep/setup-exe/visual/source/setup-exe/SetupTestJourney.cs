@@ -23,6 +23,7 @@ internal sealed class TestOwnerJourney : ITestOwnerJourney
     private Form window;
     private Timer enrollment;
     private bool enrolling, probing;
+    private readonly HashSet<string> assessedStages=new HashSet<string>();
     private TaskCompletionSource<Dictionary<string,object>> completion;
     public string Folder { get { return folder; } }
     private FolderSelection selectedFolder;
@@ -119,7 +120,7 @@ internal sealed class TestOwnerJourney : ITestOwnerJourney
           globalThis.SetupTestOwnerReply=(id,value)=>{const done=waiting.get(id);if(done){waiting.delete(id);done(value);}};
           const api={checkpoint:receipt=>chrome.webview.postMessage({type:'test-owner-progress',receipt}),Date,fetch:(...a)=>fetch(...a),crypto,location,navigator,AbortSignal,btoa:s=>btoa(s),atob:s=>atob(s),
           sleep:ms=>new Promise(resolve=>setTimeout(resolve,ms)),
-          native:(action,evidence)=>new Promise(resolve=>{const id=++seq;waiting.set(id,resolve);chrome.webview.postMessage({type:'test-owner-native',id,action,...(action==='answer-lead-evidence'?{evidence}:{})});})};
+          native:(action,evidence)=>new Promise(resolve=>{const id=++seq;waiting.set(id,resolve);chrome.webview.postMessage({type:'test-owner-native',id,action,...(action==='answer-lead-evidence'||action==='answer-assessment'?{evidence}:{})});})};
           SetupTestOwner.create(api,SetupTestOwnerOptions).run().then(receipt=>chrome.webview.postMessage({type:'test-owner-receipt',receipt}))
             .catch(()=>chrome.webview.postMessage({type:'test-owner-crash'}));})()");
             reason="journey-probe-timeout";
@@ -173,7 +174,8 @@ internal sealed class TestOwnerJourney : ITestOwnerJourney
                 completion.TrySetResult(receipt);return;
             }
             if(!Object.Equals(message["type"],"test-owner-native"))return;
-            if(Object.Equals(message["action"],"answer-lead-evidence"))ControlJson.Fields(message,"type","id","action","evidence");
+            if(Object.Equals(message["action"],"answer-lead-evidence")||Object.Equals(message["action"],"answer-assessment"))
+                ControlJson.Fields(message,"type","id","action","evidence");
             else ControlJson.Fields(message,"type","id","action");
             int id=Convert.ToInt32(message["id"]);if(id<1||id>12)return;
             string action=message["action"] as string;
@@ -181,6 +183,10 @@ internal sealed class TestOwnerJourney : ITestOwnerJourney
             try {
                 if(action=="marker-description") result=new {marker,title="Setup journey invoice"};
                 else if(action=="answer-lead-evidence") result=WriteAnswerEvidence(ControlJson.Object(message["evidence"]));
+                else if(action=="answer-assessment") {
+                    string input=AssessmentInput(ControlJson.Object(message["evidence"]));
+                    result=await Task.Run(()=>Observe(action,input));
+                }
                 else if(action=="drop-marker") {
                     // The chosen folder's native identity is revalidated at the actual write.
                     if(selectedFolder==null)throw new InvalidDataException("TEST_JOURNEY_FOLDER");
@@ -201,6 +207,22 @@ internal sealed class TestOwnerJourney : ITestOwnerJourney
         } catch {
             if(completion!=null)completion.TrySetException(new InvalidDataException(reason));
         }
+    }
+    private string AssessmentInput(Dictionary<string,object> value)
+    {
+        ControlJson.Fields(value,"question","digest");
+        string question=value["question"] as string,digest=value["digest"] as string;
+        if(digest==null||!System.Text.RegularExpressions.Regex.IsMatch(digest,@"\A[A-Za-z0-9_-]{43}\z")||
+            question==null||question.Length>2048||ContainsSecret(question)||setup.ContainsSecret(question))
+            throw new InvalidDataException("TEST_ASSESSMENT_INPUT");
+        string stage;
+        if(question=="What is the invoice amount in "+marker+"?")stage="document";
+        else if(System.Text.RegularExpressions.Regex.IsMatch(question,
+            @"\AWhat amount does the bank activity record list for this one Sandbox row: \|[ \t]*\d{4}-\d{2}-\d{2}[ \t]*\|[^\r\n\x00]*\[amount to verify\][^\r\n\x00]*\? Quote this one row only, not a sum\.\z")&&
+            Object.Equals(SetupBankKeys.ReadConfiguration(new Uri(origin).IdnHost)["environment"],"sandbox"))stage="money";
+        else throw new InvalidDataException("TEST_ASSESSMENT_INPUT");
+        if(!assessedStages.Add(stage))throw new InvalidDataException("TEST_ASSESSMENT_REPEAT");
+        return json.Serialize(value);
     }
     // This separate file is TEST-only and never enters TestJourneyReceipt.
     // No page-supplied path, arbitrary prose, titles, identifiers or raw errors.
@@ -248,7 +270,8 @@ internal sealed class TestOwnerJourney : ITestOwnerJourney
     private static string NativeReason(string action,Exception error)
     {
         string step=action=="sandbox-public-token"?"sandbox-token":action=="daily-status"?"daily-status":action=="daily-run"?"daily-run":
-            action=="drop-marker"?"drop-marker":action=="marker-description"?"marker":action=="answer-lead-evidence"?"answer-evidence":"action";
+            action=="drop-marker"?"drop-marker":action=="marker-description"?"marker":action=="answer-lead-evidence"?"answer-evidence":
+            action=="answer-assessment"?"answer-assessment":"action";
         string why="failed";
         var web=error as WebException;
         if(web!=null) {
@@ -290,7 +313,7 @@ internal sealed class TestOwnerJourney : ITestOwnerJourney
             }
         } finally {Array.Clear(bytes,0,bytes.Length);}
     }
-    private object Observe(string action)
+    private object Observe(string action,string input=null)
     {
         // Same reviewed runtime and manifest as bank-key-runner. No secret in argv/environment.
         string install=SetupBankKeys.InstallDirectory,manifest=Path.Combine(install,"brain.manifest.json");
@@ -309,14 +332,19 @@ internal sealed class TestOwnerJourney : ITestOwnerJourney
             arguments+=(arguments.Length==0?"":" ")+"\""+arg+"\"";
         }
         var info=new ProcessStartInfo(node,arguments) {UseShellExecute=false,CreateNoWindow=true,WorkingDirectory=install,
-            RedirectStandardOutput=true,RedirectStandardError=true};
+            RedirectStandardInput=input!=null,RedirectStandardOutput=true,RedirectStandardError=true};
         info.EnvironmentVariables.Clear();
         foreach(var pair in EngineSession.NarrowEnvironment())info.EnvironmentVariables[pair.Key]=pair.Value;
         info.EnvironmentVariables["BRAIN_NO_WRANGLER_LOGIN"]="1";
         info.EnvironmentVariables["BRAIN_SETUP_TEST_CONTINUE"]="owner-journey-v1";
         using(var child=Process.Start(info)) {
             var output=child.StandardOutput.ReadToEndAsync();var errors=child.StandardError.ReadToEndAsync();
-            if(!child.WaitForExit(30*60*1000)){try{child.Kill();}catch{}throw new InvalidDataException("TEST_JOURNEY_OBSERVE");}
+            if(input!=null) {
+                byte[] bytes=Encoding.UTF8.GetBytes(input);
+                try { child.StandardInput.BaseStream.Write(bytes,0,bytes.Length); }
+                finally { Array.Clear(bytes,0,bytes.Length);child.StandardInput.Close(); }
+            }
+            if(!child.WaitForExit(input==null?30*60*1000:150000)){try{child.Kill();}catch{}throw new InvalidDataException("TEST_JOURNEY_OBSERVE");}
             string text=output.GetAwaiter().GetResult();errors.GetAwaiter().GetResult();
             if(child.ExitCode!=0||text.Length>16384||ContainsSecret(text)||setup.ContainsSecret(text))throw new InvalidDataException("TEST_JOURNEY_OBSERVE");
             return json.DeserializeObject(text);

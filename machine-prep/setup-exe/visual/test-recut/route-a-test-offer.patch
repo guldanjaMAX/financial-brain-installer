@@ -1,0 +1,61 @@
+diff --git a/bundle/install-update-bridge.ps1 b/bundle/install-update-bridge.ps1
+--- a/bundle/install-update-bridge.ps1
++++ b/bundle/install-update-bridge.ps1
+@@ -35,8 +35,17 @@
+     }
+     $startup=[Diagnostics.ProcessStartInfo]::new()
+     $startup.FileName=$script:Node
+-    $startup.Arguments=@(@($adapter,$Mode,$script:Manifest,$pin.runDirectory,$pin.version,$pin.runtimeSha256) |
+-        ForEach-Object { ConvertTo-FirstFilesNativeArgument $_ }) -join ' '
++    $arguments=@($adapter,$Mode,$script:Manifest,$pin.runDirectory,$pin.version,$pin.runtimeSha256)
++    if ($Mode -ceq '--finish-before-first-load') {
++        if ($env:BRAIN_SETUP_TEST_AUTH -cne 'api-key-v1' -or [string]::IsNullOrEmpty($env:BRAIN_SETUP_TEST_BUNDLE)) {
++            throw 'APPROVED_RELEASE_OWNER'
++        }
++        $testOffer=Join-Path $script:SetupBridgeResources 'test-route-a-offer.cjs'
++        $null=Assert-PlainPath $testOffer
++        if (-not (Test-Path -LiteralPath $testOffer -PathType Leaf)) { throw 'APPROVED_RELEASE_RUNTIME' }
++        $arguments=@('--require',$testOffer)+$arguments
++    }
++    $startup.Arguments=@($arguments | ForEach-Object { ConvertTo-FirstFilesNativeArgument $_ }) -join ' '
+     $startup.WorkingDirectory=$run
+     $startup.UseShellExecute=$false
+     $startup.CreateNoWindow=$true
+@@ -105,7 +114,7 @@
+         $proof.readback.lifecycleComplete -isnot [bool] -or
+         ($proof.status -ceq 'updated' -and -not $proof.readback.lifecycleComplete) -or
+         -not (Test-SetupShape $proof.versions @('package','cli','manifest','worker')) -or
+-        @('package','cli','manifest','worker' | Where-Object { $proof.versions[$_] -cne $proof.runtime.version }).Count) {
++        @('package','cli','manifest','worker' | Where-Object { (Get-SetupField $proof.versions $_) -cne $proof.runtime.version }).Count) {
+         throw 'APPROVED_RELEASE_READBACK'
+     }
+     $active=Invoke-SetupUpdateAdapter '--resolve'
+diff --git a/Recut-C4.ps1 b/Recut-C4.ps1
+--- a/Recut-C4.ps1
++++ b/Recut-C4.ps1
+@@ -72,7 +72,7 @@
+  $rel=$file.FullName.Substring($bundle.Length+1).Replace('\','/')
+  $manifest[$rel]=(Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+ }
+-if($manifest.Count -ne 68){throw 'BUNDLE_MEMBER_COUNT'}
++if($manifest.Count -ne 71){throw 'BUNDLE_MEMBER_COUNT'}
+ $manifestPath=Join-Path $Output 'bundle.manifest.json'
+ [IO.File]::WriteAllText($manifestPath,($manifest | ConvertTo-Json),(New-Object Text.UTF8Encoding($false)))
+ Add-Type -AssemblyName System.IO.Compression
+@@ -106,7 +106,7 @@
+ $memory=New-Object IO.MemoryStream(,(ResourceBytes 'bundle.zip'))
+ $zip=New-Object IO.Compression.ZipArchive($memory,[IO.Compression.ZipArchiveMode]::Read)
+ try {
+- if($zip.Entries.Count -ne 68){throw 'BUNDLE_MEMBER_COUNT'}
++ if($zip.Entries.Count -ne 71){throw 'BUNDLE_MEMBER_COUNT'}
+  foreach($entry in $zip.Entries){
+   if(-not $manifest.Contains($entry.FullName)){throw 'BUNDLE_UNEXPECTED_MEMBER'}
+   $stream=$entry.Open();$content=New-Object IO.MemoryStream
+@@ -121,5 +121,5 @@
+ if($zipHash -cne $receipt.test_zip_sha256 -or $tgzHash -cne $receipt.test_package_sha256){throw 'CLIENT_COPY_MISMATCH'}
+ $exeHash=(Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+ ($exeHash+'  '+$exeName) | Set-Content -LiteralPath ($exe+'.sha256') -Encoding ASCII
+-[ordered]@{source_sha=$receipt.source_sha;owner_package_sha256=$receipt.owner_package_sha256;test_package_sha256=$tgzHash;test_zip_sha256=$zipHash;test_zip_bytes=$receipt.test_zip_bytes;test_runtime_sha256=$receipt.test_runtime_sha256;identity_sha256=$receipt.identity_sha256;test_brain_sha256=$receipt.test_brain_sha256;exe_sha256=$exeHash;bundle_sha256=(Get-FileHash $zipPath -Algorithm SHA256).Hash.ToLowerInvariant();native_host_sha256=(Get-FileHash $hostDll -Algorithm SHA256).Hash.ToLowerInvariant();native_host_recompiled=$true;bundle_members=68;runtime_transaction_sha256='0608a49f4d3336d81c493b4245e88ab96d750eb25be4bfbd4363a66ed4680a2a';diagnostics_preflight=$preflight;journey='pending'} | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $Output 'C4-TEST-KIT.json') -Encoding UTF8
+-Write-Host 'PASS C7 TEST native host and launcher compiled and independently read back; 68 members; journey pending'
++[ordered]@{source_sha=$receipt.source_sha;owner_package_sha256=$receipt.owner_package_sha256;test_package_sha256=$tgzHash;test_zip_sha256=$zipHash;test_zip_bytes=$receipt.test_zip_bytes;test_runtime_sha256=$receipt.test_runtime_sha256;identity_sha256=$receipt.identity_sha256;test_brain_sha256=$receipt.test_brain_sha256;exe_sha256=$exeHash;bundle_sha256=(Get-FileHash $zipPath -Algorithm SHA256).Hash.ToLowerInvariant();native_host_sha256=(Get-FileHash $hostDll -Algorithm SHA256).Hash.ToLowerInvariant();native_host_recompiled=$true;bundle_members=71;test_route_a_offer='0.4.47';runtime_transaction_sha256='0608a49f4d3336d81c493b4245e88ab96d750eb25be4bfbd4363a66ed4680a2a';diagnostics_preflight=$preflight;journey='pending'} | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $Output 'C4-TEST-KIT.json') -Encoding UTF8
++Write-Host 'PASS SHELLREL TEST native host and launcher compiled and independently read back; 71 members; journey pending'

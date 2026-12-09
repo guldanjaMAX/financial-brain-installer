@@ -1,17 +1,25 @@
 'use strict';
 // Entirely synthetic transport, adapted from the existing continuation fixture.
+const {createHash,webcrypto}=require('node:crypto');
+const owner=require('../../source/setup-exe/setup-test-owner.js');
 const next='2026-12-04T09:00:00.000Z',now=Date.parse('2026-12-03T13:00:00.000Z');
 function daily(){return {installed:true,enabled:true,verified:true,nextRun:next,folderWatched:true,sources:[{source:'local_folder',owner:'daily-task',connected:true,scheduled:true,nextRun:next}]};}
 function cited(amount){return {answer:'Recorded amount USD '+amount+' [1].\nCoverage: Synthetic records.\nMissing or counted twice: Original verification.\nEstimates: None.\nHow to check: Open source [1].',answer_contract:{version:1,kind:'document'},confidence:{percent:70,missing:['Original verification.']},citations:[{source:'documents',ref:'fixture',n:1}]};}
 function transport(options={}) {
-  const calls=[],native=[],credentials=[],authHeaders=[];let dropped=false,assigned=0,clock=now;
+  const calls=[],native=[],credentials=[],authHeaders=[],answers=new Map();let dropped=false,assigned=0,clock=now;
   const respond=(value,status=200)=>({ok:status>=200&&status<300,status,json:async()=>value});
   const text=value=>({content:[{type:'text',text:JSON.stringify(value)}]});
   const api={Date:{now:()=>clock},AbortSignal,TextEncoder,URL,URLSearchParams,btoa,atob,
-    crypto:require('node:crypto').webcrypto,location:{origin:'https://test.example.invalid'},sleep:async ms=>{clock+=ms;},
+    crypto:webcrypto,location:{origin:'https://test.example.invalid'},sleep:async ms=>{clock+=ms;},
     navigator:{credentials:{async get(input){credentials.push(input);return {id:'virtual-test-credential',
       response:{authenticatorData:new Uint8Array([1]),clientDataJSON:new Uint8Array([2]),signature:new Uint8Array([3])}};}}},
     async native(action,evidence){native.push(action);if(action==='answer-lead-evidence'){options.evidence?.push(evidence);return {written:options.write!==false};}if(action==='sandbox-public-token')return {public_token:'public-sandbox-synthetic'};
+      if(action==='answer-assessment'){
+        const answer=answers.get(evidence.question);
+        if(!answer||createHash('sha256').update(owner.answerIdentity(answer)).digest('base64url')!==evidence.digest)return {assessed:false};
+        const {privateAssessment}=await import('../../source/setup-exe/setup-test-observe.mjs');
+        return privateAssessment(answer);
+      }
       if(action==='daily-status')return daily();if(action==='marker-description')return {marker:'synthetic-journey-marker',title:'Setup journey invoice'};
       if(action==='drop-marker'){dropped=true;return {dropped:true};}if(action==='daily-run')return {ran:true};throw Error('unknown-native');},
     async fetch(raw,init) {
@@ -50,7 +58,11 @@ function transport(options={}) {
       if(url.pathname==='/api/bank-feed/accounts/assign'){assigned++;return respond({changed:true});}
       if(url.pathname==='/api/rag/think') {
         const money=body.q.includes('this one Sandbox row'),b=cited(money?'42.19':'731.29');
-        if(money)b.citations=[{source:'bank_activity',ref:'synthetic-account:2026-12',n:1}];if(options.wrong)b.answer='As of 2026-12-03, the record \"Other record\" says: \"USD 91.13\" [9].\n'+b.answer;return respond(b);
+        if(money)b.citations=[{source:'bank_activity',ref:'synthetic-account:2026-12',n:1}];
+        if(options.wrong)b.answer='As of 2026-12-03, the record \"Other record\" says: \"USD 91.13\" [9].\n'+b.answer;
+        answers.set(body.q,b);
+        const {confidence,...publicAnswer}=b;
+        return respond(publicAnswer);
       }
       throw Error('unknown-path');
     }};

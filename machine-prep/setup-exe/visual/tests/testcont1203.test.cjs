@@ -39,11 +39,11 @@ test('continuation rejects a confidence percentage on the reached bound first ca
   const f=fixture(true);f.preview.figurePeriod+=' Confidence: 70%';f.card();f.driver.tick();
   assert.equal(f.frames[0]?.pass,false);assert.equal(f.clicks.includes('matched'),false);
 });
-test('ordinary coverage percentages on the bound card and cited answer are accepted',()=>{
+test('ordinary coverage percentages on the bound card and cited answer are accepted',async()=>{
   const f=fixture(true);f.preview.coverage+=' 70% of selected sources.';f.card();f.driver.tick();
   assert.deepEqual(f.clicks,['matched']);
   const b=cited();b.answer=b.answer.replace('Coverage:','Coverage: 70% of matching sources.');
-  assert.equal(owner().answerCheck(b,'documents:fixture',73129).status,'PASS');
+  assert.equal((await checkedAnswer(b)).status,'PASS');
 });
 test('continuation picks through the ordinary folder action before collecting selected choices',()=>{
   const f=fixture(true);f.collect();f.driver.tick();
@@ -77,8 +77,17 @@ function cited(amount='731.29') {
     answer_contract:{version:1,kind:'document'},confidence:{percent:70,missing:['Original verification.']},
     citations:[{source:'documents',ref:'fixture',n:1}]};
 }
-test('answer validation reaches each named part, cited source, exact minor-unit figure and internal gaps',()=>{
-  const result=owner().answerCheck(cited(),'documents:fixture',73129);
+async function checkedAnswer(internal) {
+  const {confidence,...publicAnswer}=internal;
+  const result=owner().answerCheck(publicAnswer,'documents:fixture',73129);
+  const {privateAssessment}=await import('../source/setup-exe/setup-test-observe.mjs');
+  const assessment=privateAssessment(internal);
+  if(!assessment.assessed)throw Error('answer-internal-assessment');
+  if(!assessment.missingDisclosed)throw Error('answer-missing-evidence');
+  return {...result,missingDisclosed:true};
+}
+test('answer validation reaches each named part, cited source, exact minor-unit figure and internal gaps',async()=>{
+  const result=await checkedAnswer(cited());
   assert.equal(result.status,'PASS');assert.equal(result.figureChecked,true);
   assert.doesNotMatch(JSON.stringify(result),/confidence|percent|70|731/);
 });
@@ -93,8 +102,8 @@ for(const [label,change,reason] of [
   ['standalone percentage',b=>b.answer+=' (70%)','answer-confidence-visible'],
   ['refusal',b=>b.answer="I cannot answer. "+b.answer,'answer-refusal'],
   ['unassessed',b=>delete b.confidence,'answer-internal-assessment'],
-])test('answer probe rejects '+label+' after a valid five-part answer reaches the decision',()=>{
-  const b=cited();change(b);assert.throws(()=>owner().answerCheck(b,'documents:fixture',73129),new RegExp(reason));
+])test('answer probe rejects '+label+' after a valid five-part answer reaches the decision',async()=>{
+  const b=cited();change(b);await assert.rejects(checkedAnswer(b),new RegExp(reason));
 });
 function daily() {return {installed:true,enabled:true,verified:true,nextRun:next,folderWatched:true,
   sources:[{source:'local_folder',owner:'daily-task',connected:true,scheduled:true,nextRun:next}]};}
