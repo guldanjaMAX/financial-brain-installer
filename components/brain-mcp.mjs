@@ -93,6 +93,7 @@ const SERVER_VERSION = "0.1.0";
 const DEFAULT_PROTOCOL = "2025-06-18";
 const TIMEOUT_MS = 120_000;
 const SEARCH_RETRY_MS = 2_000;
+const SEARCH_RECOVERY_BACKOFF_MS = 10_000;
 const UA =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0 Safari/537.36";
 
@@ -697,8 +698,13 @@ async function searchWorker(args, queryTiming = null) {
   const firstResponse = await call("/api/rag/unified", { method: "POST", body: request.body }, queryTiming);
   let response = firstResponse;
   if (retrievalUnavailable({ ...response, results: response.results ?? [] })) {
-    if (queryTiming) await queryTiming.wait(() => wait(SEARCH_RETRY_MS));
-    else await wait(SEARCH_RETRY_MS);
+    // The Worker runs both plans for D1 overload or timeouts. Give the
+    // database time to drain before submitting one more bounded read.
+    const coverage = firstResponse.retrieval_coverage;
+    const workerRecoveryFailed = coverage?.plan === "bounded_keyword" && coverage.state === "failed";
+    const delay = workerRecoveryFailed ? SEARCH_RECOVERY_BACKOFF_MS : SEARCH_RETRY_MS;
+    if (queryTiming) await queryTiming.wait(() => wait(delay));
+    else await wait(delay);
     try {
       response = await call("/api/rag/unified", { method: "POST", body: { ...request.body, read_plan:'bounded_keyword' } }, queryTiming);
     } catch {

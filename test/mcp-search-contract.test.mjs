@@ -1046,6 +1046,30 @@ test("brain_search sends only 0.4.9 retrieval keys and omits null or blank filte
   }
 });
 
+test("brain_search backs off at least ten seconds after both Worker plans fail", async () => {
+  const coverage = {
+    plan: "bounded_keyword", attempted: ["standard", "bounded_keyword"], state: "failed",
+    truncation: "unknown", relevant_coverage: "unknown",
+  };
+  const endpoint = await fixtureServer(({ call }) => call === 1 ? {
+    status: "search_unavailable", degraded: "bounded-keyword", degraded_reason: "bounded-keyword-recovery-failed",
+    retrieval_coverage: coverage, results: [], gaps: [],
+  } : { status: 503, body: { error: "synthetic overload after backoff" } });
+  try {
+    const out = toolResult(await runMcp({
+      url: endpoint.url, messages: [toolCall(1, "brain_search", { q: "overloaded search", source: "drive" })],
+    }));
+    assert.equal(endpoint.requests.length, 2);
+    assert.ok(endpoint.requests[1].at - endpoint.requests[0].at >= 10_000, "both Worker attempts require overload backoff");
+    assert.deepEqual(endpoint.requests[1].body, { ...endpoint.requests[0].body, read_plan: "bounded_keyword" });
+    assert.equal(out.search_status, "search_unavailable");
+    assert.deepEqual(out.retrieval_coverage, coverage);
+    assert.match(out.note, /search could not be completed/);
+  } finally {
+    await endpoint.close();
+  }
+});
+
 test("brain_search retries search_unavailable once after two seconds, and never retries a healthy search", async () => {
   const started = performance.now();
   const retrying = await fixtureServer(({ call }) => call === 1
