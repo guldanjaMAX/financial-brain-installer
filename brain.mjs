@@ -36669,6 +36669,7 @@ function windowsPublicClaudeEntry(pin, options = {}) {
 // reads the manifest, the selected Claude entry and the native daily task.
 export async function windowsPublicUpdateCheckpoint(manifestPath, {
   complete = false, receiptRoot = dirname(dirname(HERE)), agentOptions, dailyOptions = {}, version = PRODUCT_VERSION,
+  dailyResumeAt,
 } = {}) {
   const pin = pinUpdateManifest(discoverInstalledManifest(manifestPath)?.path);
   const state = windowsPublicClaudeEntry(pin, agentOptions);
@@ -36688,10 +36689,11 @@ export async function windowsPublicUpdateCheckpoint(manifestPath, {
     throw new Error(windowsPublicUpdateStop);
   }
   const plan = await buildConfiguredDailyPlan(pin.manifest, pin.target, dailyOptions);
-  const daily = statusDailyRefreshSchedule(plan, {
+  const schedulerOptions = {
     ...(dailyOptions.schedulerOptions || {}),
     ...(dailyOptions.schedulerAdapter ? { adapter: dailyOptions.schedulerAdapter } : {}),
-  });
+  };
+  const daily = statusDailyRefreshSchedule(plan, schedulerOptions);
   const expectedEnabled = plan.enabled && plan.ready && readyDailySources(plan).length > 0;
   if (!daily.verified || daily.enabled !== expectedEnabled ||
       (daily.installed && (!daily.registered_runner_usable || !daily.registered_node_usable))) {
@@ -36718,6 +36720,19 @@ export async function windowsPublicUpdateCheckpoint(manifestPath, {
       renameSync(pending, receipt);
     } finally {
       if (existsSync(pending)) unlinkSync(pending);
+    }
+    // Task Scheduler can keep its last-run time across an XML replacement.
+    // A run before the update resumed imports says nothing about the new job.
+    // Only the first durable completion can request an immediate run.
+    const ranBeforeResume = Number.isFinite(dailyResumeAt) && Date.parse(daily.native_last_run_at) < dailyResumeAt;
+    if (expectedEnabled && (daily.native_fired === false || ranBeforeResume)) {
+      try {
+        const adapter = schedulerOptions.adapter ?? createNativeDailyRefreshAdapter(schedulerOptions);
+        adapter.start(plan.identity, { expected: daily.state });
+      } catch {
+        safelyReportUpdateResult(printOwnerChecklist,
+          'Windows did not confirm a daily refresh start. Say "Check my Brain" to see its status.');
+      }
     }
   } else {
     throw new Error(windowsPublicUpdateStop);
@@ -37413,6 +37428,7 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
   let customApiMoveLine;
   let movedSourceName;
   let verifiedDailyJob;
+  let dailyResumeAt;
   let workerSchedule;
   const updateAttention = [];
   let sourceRecheckFailed = false;
@@ -37706,6 +37722,8 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
         }
         const runnable = readyDailySources(updatedPlan);
         if (manageDailyDefinition && updatedPlan.enabled && updatedPlan.ready && runnable.length) {
+          // Windows reports native run times at second precision.
+          dailyResumeAt = Math.floor(Date.now() / 1000) * 1000;
           const reconciled = installDailyRefreshSchedule(updatedPlan, dailySchedulerOptions);
           if (reconciled.verified !== true) throw new Error("the verified update could not restore daily imports exactly");
           dailyAuthorizedDefinition = reconciled.definition;
@@ -38214,7 +38232,7 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
             ownerAgentRefreshResult.failures.includes("Claude Desktop") ||
             (answerSelfcheckResult?.passed !== true && !figureMismatchOnly) ||
             sourceRecheckFailed || finishedBrain?.finished === false) throw new Error(windowsPublicUpdateStop);
-        await windowsPublicUpdateCheckpoint(pin.target, { complete: true });
+        await windowsPublicUpdateCheckpoint(pin.target, { complete: true, dailyResumeAt });
         await progress?.mark("complete");
         reportWindowsPublicUpdateComplete(PRODUCT_VERSION, printOwnerChecklist, { figureMismatchOnly });
       } catch {
