@@ -336,7 +336,7 @@ test("every public policy refuses limit+1 before a handler-owned write", async (
                 headers: { "CF-Connecting-IP": TEST_IP },
               });
             },
-            allowedStatus: 303,
+            allowedStatus: 302,
             assertAllowed(current) {
               assert.equal(current.first(
                 "SELECT count(*) n FROM quickbooks_oauth_intents WHERE status='canceled'",
@@ -403,6 +403,11 @@ test("every public policy refuses limit+1 before a handler-owned write", async (
               runtime.request(index), fixture.env, requestContext,
             );
             assert.equal(response.status, runtime.allowedStatus, `${scenario.routeClass} request ${index + 1}`);
+            if (scenario.callbackRefusal) {
+              assertPrivateNoStore(response);
+              assert.equal(response.headers.get("location"), "/api/oauth/quickbooks/result",
+                "the reached provider-decline callback must redirect without state or error query data");
+            }
             await response.arrayBuffer();
           }
 
@@ -412,7 +417,7 @@ test("every public policy refuses limit+1 before a handler-owned write", async (
             runtime.request(scenario.limit), fixture.env, requestContext,
           );
           if (scenario.callbackRefusal) {
-            assert.equal(refused.status, 303);
+            assert.equal(refused.status, 302);
             assertPrivateNoStore(refused);
             assert.equal(refused.headers.get("location"), "/api/oauth/quickbooks/result");
             const text = await refused.text();
