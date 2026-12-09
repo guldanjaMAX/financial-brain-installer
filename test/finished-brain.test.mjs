@@ -308,6 +308,7 @@ for (const mode of ['502-once', 'unavailable-once', '502-persistent', '403', 'in
       resolveKey: () => 'synthetic', updateRetry: createUpdateReadRetry({ sleep: async () => {} }),
       request: async url => {
         assert.equal(new URL(url).pathname, '/api/admin/brain/freshness');
+        assert.equal(new URL(url).searchParams.get('status_only'), '1');
         if (mode === '502-persistent' || mode === '502-once' && requests === 0) {
           requests++;
           return new Response(null, { status: 502 });

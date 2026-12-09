@@ -144,7 +144,10 @@ export function ownerSourceStatus(source, { label = LABELS[source.kind] || "This
     ? `${label} was last checked on ${new Date(checked).toISOString().slice(0, 10)}; updates are planned every ${cadenceDays} days, and newer records have not been checked yet.`
     : Number.isSafeInteger(days) && days >= 2
       ? `${label} was last checked ${days} days ago, within its planned update interval; newer records have not been checked yet.` : null;
-  return make("ok", (olderScheduledCheck || `${label} is up to date.`) + (aside.text ? ` ${aside.text}; nothing you need to do.` : ""));
+  const omissionFollowup = source.documents_with_searchable_text === null
+    ? ". This check did not measure how many records have readable text."
+    : "; nothing you need to do.";
+  return make("ok", (olderScheduledCheck || `${label} is up to date.`) + (aside.text ? ` ${aside.text}${omissionFollowup}` : ""));
 }
 
 export function sourceStatusSummary(counts) {

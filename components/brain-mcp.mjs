@@ -1247,7 +1247,7 @@ case "brain_remember": {
         return Buffer.byteLength(JSON.stringify(result), "utf8") <= MCP_RESULT_MAX_BYTES ? result : documents;
       };
       try {
-        const freshness = await call("/api/admin/brain/freshness");
+        const freshness = await call("/api/admin/brain/freshness?status_only=1");
         if (freshness?.unavailable || !Array.isArray(freshness?.sources)) throw new Error("freshness unavailable");
         const statuses = freshness.sources.map(source => source.owner_status || ownerSourceStatus(source));
         return withStatus({ source_statuses: statuses,

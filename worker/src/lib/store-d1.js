@@ -4734,7 +4734,7 @@ export function sourceRefreshContinuation(source, run, failure, now) {
 }
 
 /** Source status for health views and bounded, supplemental answer metadata. */
-export async function freshnessReport(env, { now = Date.now(), sourceNames = null } = {}) {
+export async function freshnessReport(env, { now = Date.now(), sourceNames = null, includeStorageCounts = true } = {}) {
   if (sourceNames?.length === 0) return { sources: [] };
   const sourceCount = sourceNames?.length || 0;
   const readAll = sql => {
@@ -4742,15 +4742,15 @@ export async function freshnessReport(env, { now = Date.now(), sourceNames = nul
     return (sourceCount ? statement.bind(...sourceNames) : statement).all();
   };
   let rows;
-  let storageCountsUnavailable = false;
-  const readRows = async (includeStorageCounts) => {
+  let storageCountsUnavailable = !includeStorageCounts;
+  const readRows = async (withStorageCounts) => {
     const read = async (includeGmailOmissions, includeCurrentCustomApi) => {
       const result = await readAll(sourceFreshnessSql({ ordered: true, includeDetails: true,
-        includeStorageCounts, includeGmailOmissions, includeGmailSetAside: true, includeCurrentCustomApi, sourceCount }));
+        includeStorageCounts: withStorageCounts, includeGmailOmissions, includeGmailSetAside: true, includeCurrentCustomApi, sourceCount }));
       if (result?.success === false || !Array.isArray(result?.results)) throw new Error('source freshness read unavailable');
       return result.results;
     };
-    const readWithVisibility = (includeGmailOmissions) => includeStorageCounts
+    const readWithVisibility = (includeGmailOmissions) => withStorageCounts
       ? readWithCustomApiVisibility(env, present => read(includeGmailOmissions, present), { probe: false })
       : read(includeGmailOmissions, false);
     try {
@@ -4761,8 +4761,9 @@ export async function freshnessReport(env, { now = Date.now(), sourceNames = nul
     }
   };
   try {
-    rows = await readRows(true);
+    rows = await readRows(includeStorageCounts);
   } catch {
+    if (!includeStorageCounts) return { sources: [], unavailable: true };
     // The document inventory is supplemental. Keep the registry and its
     // actionable refresh receipts readable when storage counts are unavailable.
     storageCountsUnavailable = true;
@@ -4950,7 +4951,7 @@ export async function freshnessReport(env, { now = Date.now(), sourceNames = nul
       }
       if (state === "broken" && redirects?.redirect_address) reason = customApiRedirectMessage(redirects.redirect_address);
       if (redirects?.endpoint_moves) reason = [reason, ...redirects.endpoint_moves.map(customApiMoveMessage)].filter(Boolean).join(" ");
-      if (Number.isSafeInteger(s.stored_documents)) {
+      if (!storageCountsUnavailable && Number.isSafeInteger(s.stored_documents)) {
         const storage = s.stored_documents === 0 ? 'No records are stored for this source.'
           : `${s.stored_documents} stored ${s.stored_documents === 1 ? 'record' : 'records'}. ${s.text_documents} ${s.text_documents === 1 ? 'has' : 'have'} text available to search.`;
         reason = [reason, storage].filter(Boolean).join(' ');
@@ -4980,7 +4981,8 @@ export async function freshnessReport(env, { now = Date.now(), sourceNames = nul
         refused_rows: customApiRefusedRows,
         failed_documents: latestRun?.metrics_version === 1 ? latestRun.docs_failed : null,
         documents: storageCountsUnavailable ? null : s.stored_documents ?? Number(s.document_count || 0),
-        ...(Number.isSafeInteger(s.text_documents) ? { documents_with_searchable_text: s.text_documents } : {}),
+        ...(storageCountsUnavailable ? { documents_with_searchable_text: null }
+          : Number.isSafeInteger(s.text_documents) ? { documents_with_searchable_text: s.text_documents } : {}),
         days_since_ingest: days,
         expected_every_days: expected ? Math.max(1, Math.round(expected / 86400)) : null,
         // A failed or legacy run cannot advance this successful-run observation.

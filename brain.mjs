@@ -25059,7 +25059,7 @@ export async function readOwnerCheckupEvidence(manifestPath, base, options = {})
     return body;
   }, retry);
   const [freshness, documents] = await Promise.allSettled([
-    read("/api/admin/brain/freshness" + (options.sealedHelp ? "?sealed_help=1" : ""), "the source check", options.updateRetry),
+    read("/api/admin/brain/freshness?status_only=1" + (options.sealedHelp ? "&sealed_help=1" : ""), "the source check", options.updateRetry),
     options.updateRetry ? null : read("/api/admin/brain/documents", "the search readiness check"),
   ]);
   const result = freshness.value;

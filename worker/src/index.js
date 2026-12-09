@@ -1058,7 +1058,7 @@ async function answerSourceStatuses(env, coverage, requestedSource, results) {
   if (!sourceNames.length) return undefined;
   // Coverage already enforces the read scope. Treat status as supplemental
   // presentation evidence and keep it outside answer grounding and scoring.
-  const report = await freshnessReport(env, { sourceNames }).catch(() => null);
+  const report = await freshnessReport(env, { sourceNames, includeStorageCounts: false }).catch(() => null);
   const statuses = report?.sources.map(row => row.owner_status);
   return statuses?.length ? statuses : undefined;
 }
@@ -4898,11 +4898,12 @@ return {
       }
       if (path === "/api/admin/brain/freshness" && request.method === "GET") {
         if (backendOf(env) !== D1) return jsonResponse({ error: "freshness applies to the d1 backend only" }, 400);
-        const sealedHelp = new URL(request.url).searchParams.get("sealed_help") === "1";
+        const params = new URL(request.url).searchParams;
+        const sealedHelp = params.get("sealed_help") === "1";
         if (sealedHelp && (!ownerKeyAuthorized || !scopeIsUnrestricted(scope))) {
           return privateNoStore(jsonResponse({ error: "owner authorization required" }, 403));
         }
-        const report = await freshnessReport(env);
+        const report = await freshnessReport(env, { includeStorageCounts: params.get("status_only") !== "1" });
         // Cadence is written by both manual and scheduled pulls. Only the
         // deployed source configuration proves this Worker can run that pull.
         if (Array.isArray(report.sources) && env.CUSTOM_API_CONFIG &&
