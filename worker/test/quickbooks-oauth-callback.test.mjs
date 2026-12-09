@@ -184,7 +184,9 @@ function assertPrivate(response) {
 }
 
 function assertCleanCallbackRedirect(response) {
-  assert.equal(response.status, 303);
+  assert.equal(response.status, 302);
+  assert.equal(response.body, null, "sensitive callback has no response body");
+  assert.equal(response.headers.get("content-type"), null);
   assertPrivate(response);
   const location = response.headers.get("location");
   assert.equal(location, QUICKBOOKS_OAUTH_PATHS.result);
@@ -855,5 +857,34 @@ test("storage and cryptographic failures expose only stable codes", async () => 
     );
   } finally {
     db.close();
+  }
+});
+
+
+test("sensitive redirect reaches state lookup for unknown state and a database outage", async () => {
+  for (const outage of [false, true]) {
+    let lookups = 0;
+    const env = {
+      QUICKBOOKS_OAUTH_CALLBACK_MODE: "field-reviewed",
+      QUICKBOOKS_OAUTH_OBSERVABILITY_REVIEWED: "1",
+      DB: { prepare(sql) {
+        assert.match(sql, /state_hash/);
+        return { bind() { return { async first() {
+          lookups++;
+          if (outage) throw new Error("synthetic private database detail");
+          return null;
+        } }; } };
+      } },
+    };
+    const url = new URL(`https://brain.invalid${QUICKBOOKS_OAUTH_PATHS.callback}`);
+    url.searchParams.set("state", "s".repeat(43));
+    url.searchParams.set("code", "synthetic-private-code");
+    url.searchParams.set("realmId", "synthetic-private-company");
+    const response = await handleQuickBooksOAuthRoute(env, new Request(url), url,
+      QUICKBOOKS_OAUTH_PATHS.callback, { now: START_NOW });
+    assert.equal(lookups, 1, "unknown/outage branch must reach the state lookup");
+    assertCleanCallbackRedirect(response);
+    assert.equal(await response.text(), "");
+    assert.equal(response.headers.get("referrer-policy"), "no-referrer");
   }
 });

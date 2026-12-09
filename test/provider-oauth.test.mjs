@@ -210,7 +210,10 @@ function loopbackGet({ port, host, path }) {
 
 {
   const folder = mkdtempSync(join(tmpdir(), "brain-qbo-loopback-"));
-  const callbackStorage = testFileStorage(folder);
+  // New authorizations use an encrypted backend. Historical file fixtures
+  // below continue to exercise legacy migration, rotation and revocation.
+  const callbackStorage = process.platform === "win32" ? testFileStorage(folder)
+    : { backend: "keychain", platform: "darwin", home: folder, runSecurity: fakeKeychain().runSecurity };
   try {
     const port = await unusedLoopbackPort();
     let openedUrl = null;
@@ -272,7 +275,8 @@ function loopbackGet({ port, host, path }) {
 
 {
   const folder = mkdtempSync(join(tmpdir(), "brain-qbo-authorize-race-"));
-  const raceStorage = testFileStorage(folder);
+  const raceStorage = process.platform === "win32" ? testFileStorage(folder)
+    : { backend: "keychain", platform: "darwin", home: folder, runSecurity: fakeKeychain().runSecurity };
   try {
     const port = await unusedLoopbackPort();
     let callbackDone = null;
@@ -1531,6 +1535,61 @@ try {
   check("each provider has an isolated credential service, file, and backend selector",
     options.keychainService.includes("microsoft") && options.path.endsWith("microsoft-tokens.json") &&
     options.storeEnv === "BRAIN_MICROSOFT_TOKEN_STORE");
+}
+
+
+// New QBO grants must not choose plaintext. Legacy read/refresh/revoke coverage
+// above intentionally remains intact so an upgrade cannot strand old custody.
+for (const choice of [
+  { platform: "darwin", backend: "file" },
+  { platform: "darwin", env: { BRAIN_QUICKBOOKS_TOKEN_STORE: "file" } },
+  { platform: "linux", backend: "auto" },
+  { platform: "linux", backend: "file" },
+  { platform: "linux", env: { BRAIN_QUICKBOOKS_TOKEN_STORE: "file" } },
+]) {
+  const folder = mkdtempSync(join(tmpdir(), "brain-qbo-plaintext-authorization-"));
+  const storage = { home: folder, ...choice, runSecurity: fakeKeychain().runSecurity };
+  const path = providerCredentialOptions("quickbooks", storage).path;
+  saveTokens({ connection: { provider: "quickbooks", refresh_token: "synthetic-legacy-value" } },
+    providerCredentialOptions("quickbooks", { ...storage, backend: "file" }));
+  const before = readFileSync(path);
+  let ownershipChecks = 0, browsers = 0, requests = 0, listeners = 0;
+  try {
+    await assert.rejects(authorizeProvider("quickbooks", {
+      clientId: "synthetic-client", clientSecret: "synthetic-secret", storage,
+      now: Date.parse("2026-12-08T00:00:00Z"),
+      assertCredentialOwned() { ownershipChecks++; },
+      prepareConnection(candidate) { return candidate; },
+      createServerImpl() { listeners++; throw Object.assign(new Error("fixture callback reached"), { code: "fixture_callback_reached" }); },
+      openImpl() { browsers++; return true; },
+      fetchImpl() { requests++; throw new Error("fixture network must not run"); },
+      log() {},
+    }), error => error instanceof ProviderOAuthError && error.code === "encrypted_storage_required");
+    check("plaintext QBO authorization reaches its preflight before any listener, browser or request",
+      ownershipChecks === 1 && listeners === 0 && browsers === 0 && requests === 0 && readFileSync(path).equals(before));
+  } finally { rmSync(folder, { recursive: true, force: true }); }
+}
+
+for (const choice of [
+  { platform: "darwin", backend: "auto" },
+  { platform: "darwin", backend: "keychain" },
+  { platform: "win32", backend: "file" },
+  { platform: "win32", backend: "auto" },
+]) {
+  const folder = mkdtempSync(join(tmpdir(), "brain-qbo-encrypted-authorization-"));
+  let listeners = 0;
+  const keychain = fakeKeychain();
+  try {
+    await assert.rejects(authorizeProvider("quickbooks", {
+      clientId: "synthetic-client", clientSecret: "synthetic-secret",
+      storage: { home: folder, ...choice, runSecurity: keychain.runSecurity },
+      now: Date.parse("2026-12-08T00:00:00Z"),
+      prepareConnection(candidate) { return candidate; },
+      createServerImpl() { listeners++; throw Object.assign(new Error("fixture callback reached"), { code: "fixture_callback_reached" }); },
+      log() {},
+    }), error => error.code === "fixture_callback_reached");
+    check("supported encrypted QBO storage reaches the existing callback path", listeners === 1);
+  } finally { rmSync(folder, { recursive: true, force: true }); }
 }
 
 console.log(`\nprovider oauth: all ${ran} checks passed`);

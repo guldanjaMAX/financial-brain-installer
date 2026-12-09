@@ -2073,6 +2073,17 @@ export async function authorizeProvider(provider, {
       code: "source_binding_required",
     });
   }
+  if (config.provider === "quickbooks") {
+    const selected = selectedProviderStorageBackend(providerCredentialOptions(config.provider, storage));
+    if (selected.backend === "file" && selected.platform !== "win32") {
+      // Reject a new grant before opening custody, a listener or the browser.
+      // Do not block legacy read/refresh/revoke paths: owners must still be
+      // able to recover and revoke a previously stored plaintext credential.
+      throw new ProviderOAuthError("quickbooks", "authorization",
+        "new QuickBooks connections require macOS Keychain or Windows DPAPI storage; preserve any existing credential for recovery or disconnect",
+        { code: "encrypted_storage_required" });
+    }
+  }
   const startingQuickBooksConnection = config.provider === "quickbooks"
     ? await loadQuickBooksCredentials(storage, {
         refreshLockWaitMs,
