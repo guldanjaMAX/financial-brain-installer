@@ -28,7 +28,18 @@ const contract = body => {
   assert.equal(body.confidence.band,body.confidence.percent>=90?'High':body.confidence.percent>=70?'Medium':'Low');
   assert.ok(body.confidence.basis?.length && body.confidence.missing?.length,'reasons and missing evidence');
   assert.ok(body.answer_contract?.kind,'the answer contract');
-  assert.match(body.confidence_text,/Confidence: (?:High|Medium|Low) \(\d+%\).*Why:.*Missing:/s);
+  // Scores remain structured diagnostics. Owners receive the concrete gap,
+  // including a failed correction check, without a confidence badge.
+  const missing = body.answer.match(/Missing or counted twice: ([^\n]+)/)?.[1];
+  assert.ok(missing?.trim(), 'missing evidence is disclosed in plain language');
+  for (const text of [body.answer, body.owner_correction_notice || '']) {
+    assert.doesNotMatch(text,/\bConfidence:\s*(?:High|Medium|Low)|\b(?:High|Medium|Low)\s*\(\s*\d+(?:\.\d+)?%\s*\)/i);
+  }
+  if (body.owner_correction_notice) {
+    assert.ok(missing.includes(body.owner_correction_notice), 'the missing correction check reaches the owner');
+    assert.equal(body.confidence_text, body.owner_correction_notice, 'the evidence note stays plain');
+    assert.doesNotMatch(body.confidence_text,/\d+(?:\.\d+)?%|\bConfidence:/i);
+  }
   assert.match(body.answer,/Coverage:.*Missing or counted twice:.*Estimates:.*How to check:/s);
 };
 
@@ -188,7 +199,7 @@ test('B2: scope and parameter validation responses keep their status and code an
 test('B2: a failure injected at every database read, the vector index and the models still answers', async () => {
   await scoped(async h => {
     const prepare = h.fixture.env.DB.prepare.bind(h.fixture.env.DB);
-    let count = 0, failAt = -1, failed = 0;
+    let count = 0, failAt = -1, failed = 0, correctionFaults = 0;
     const reachedSql = [];
     h.fixture.env.DB.prepare = sql => {
       const statement = prepare(sql);
@@ -196,7 +207,11 @@ test('B2: a failure injected at every database read, the vector index and the mo
         const step = async (method, args) => {
           const index = count++;
           reachedSql[index] = sql;
-          if (index === failAt) {failed++;throw new Error('synthetic injected read failure');}
+          if (index === failAt) {
+            failed++;
+            if (/owner_saved_images|owner_correction\.version/.test(sql)) correctionFaults++;
+            throw new Error('synthetic injected read failure');
+          }
           return s[method](...args);
         };
         return {...s,bind:(...args)=>wrap(s.bind(...args)),all:(...a)=>step('all',a),first:(...a)=>step('first',a),run:(...a)=>step('run',a),raw:(...a)=>step('raw',a)};
@@ -228,19 +243,24 @@ test('B2: a failure injected at every database read, the vector index and the mo
       walked++;
     }
     assert.ok(walked>=total-1,`every read the healthy route makes was failed in turn (${walked} of ${total})`);
+    assert.ok(correctionFaults>0,'the correction-availability failure decision was reached');
     failAt = -1;
     const query = h.fixture.env.VECTORIZE.query;
-    h.fixture.env.VECTORIZE.query = async () => {throw new Error('synthetic injected vector failure');};
+    let vectorFaults = 0, embeddingFaults = 0, modelFaults = 0;
+    h.fixture.env.VECTORIZE.query = async () => {vectorFaults++;throw new Error('synthetic injected vector failure');};
     await ask('vector index');
+    assert.ok(vectorFaults>0,'the vector failure decision was reached');
     h.fixture.env.VECTORIZE.query = query;
     const run = h.fixture.env.AI.run;
     h.fixture.env.AI.run = async (model, input) => {
-      if (String(model).includes('bge-')) throw new Error('synthetic injected embedding failure');
+      if (String(model).includes('bge-')) {embeddingFaults++;throw new Error('synthetic injected embedding failure');}
       return run(model, input);
     };
     await ask('embedding model');
-    h.fixture.env.AI.run = async () => {throw new Error('synthetic injected model failure');};
+    assert.ok(embeddingFaults>0,'the embedding failure decision was reached');
+    h.fixture.env.AI.run = async () => {modelFaults++;throw new Error('synthetic injected model failure');};
     const model = await ask('answer model');
+    assert.ok(modelFaults>0,'the answer-model failure decision was reached');
     assert.match(model.body.answer,/November 13/,'the screened record survives a model outage');
     h.fixture.env.AI.run = run;
   });
