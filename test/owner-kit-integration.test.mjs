@@ -4,9 +4,16 @@ import {readFileSync,writeFileSync,mkdtempSync,rmSync} from 'node:fs';
 import {spawnSync} from 'node:child_process';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
+import {fileURLToPath,pathToFileURL} from 'node:url';
 const visual=new URL('../machine-prep/setup-exe/visual/',import.meta.url);
 const read=name=>readFileSync(new URL(name,visual),'utf8');
 const kit=process.env.OWNER_KIT_ZIP;
+test('CLI file URL conversions preserve drive letters and escaped path bytes',()=>{
+ const windows='C:\\synthetic space\\percent % #\\cli.mjs';
+ assert.equal(fileURLToPath(pathToFileURL(windows,{windows:true}),{windows:true}),windows);
+ const native=join(tmpdir(),'synthetic space % #','cli.mjs');
+ assert.equal(fileURLToPath(pathToFileURL(native)),native);
+});
 test('all seven candidate assembly decisions bind the rebuilt C9 kit',()=>{
  const engine=read('source/setup-exe/engine/setup.ps1'),smoke=read('source/setup-exe/setup-exe-smoke.ps1'),setup=read('source/setup-exe/setup.ps1');
  assert.ok(engine.includes("financial-brain-0.4.46-33335419ea14bb58.zip"));
@@ -18,7 +25,7 @@ test('all seven candidate assembly decisions bind the rebuilt C9 kit',()=>{
  assert.ok(setup.includes("(Join-Path $script:Run 'brain-installer-0.4.46.tgz')"));
 });
 test('real candidate CLI verifies kit bytes and rejects tampering after a reached green readback', {skip:!kit},()=>{
- const cli=new URL('ci/candidate-pins.cjs',visual).pathname;
+ const cli=fileURLToPath(new URL('ci/candidate-pins.cjs',visual));
  const run=file=>spawnSync(process.execPath,[cli,'--check-engine','--kit-zip',file],{encoding:'utf8'});
  const good=run(kit);assert.equal(good.status,0,good.stderr);
  const plan=JSON.parse(good.stdout);assert.equal(plan.artifactBytesVerified,true);assert.equal(plan.buildReady,true);
@@ -40,8 +47,8 @@ test('native source guard binds the candidate separately from the working text e
 test('the existing TEST derivative CLI consumes the C9 OWNER source and pins', {skip:!kit},()=>{
  const dir=mkdtempSync(join(tmpdir(),'owner-kit-test-derivative-'));
  try{
-  const cli=new URL('../make-test-bundle.mjs',visual).pathname;
-  const child=spawnSync(process.execPath,[cli,'--setup-source',new URL('../',visual).pathname,
+  const cli=fileURLToPath(new URL('../make-test-bundle.mjs',visual));
+  const child=spawnSync(process.execPath,[cli,'--setup-source',fileURLToPath(new URL('../',visual)),
    '--owner-zip',kit,'--test-archive',process.env.OWNER_KIT_ARCHIVE,'--test-identity',process.env.OWNER_KIT_IDENTITY,'--out',join(dir,'derivative')],{encoding:'utf8'});
   assert.equal(child.status,0,child.stderr);
   const receipt=JSON.parse(readFileSync(join(dir,'derivative/test-bundle.json')));

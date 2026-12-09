@@ -3,7 +3,7 @@ import './runtime-bundle-version-c6.test.mjs';
 import test from 'node:test';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, openSync, closeSync, ftruncateSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -11,6 +11,7 @@ import { gzipSync, crc32, inflateRawSync } from 'node:zlib';
 import { inspectNpmArchiveBytes } from '../operations/package-bundle-verifier.mjs';
 import { deriveUpdateRuntimePayloadSha256 } from '../operations/update-preview.mjs';
 import { createRuntimeIdentityReceipt, runtimeIdentityReceiptBytes } from '../scripts/runtime-identity-receipt.mjs';
+import {readFixtureBytes,MAX_FIXTURE_BYTES} from './helpers/bounded-fixture-read.mjs';
 const root = fileURLToPath(new URL('../', import.meta.url));
 const sha = b => createHash('sha256').update(b).digest('hex');
 function archive(files) {
@@ -140,13 +141,24 @@ for(const index of [1,2])test(`TEST archive producer fixture ${index}`,t=>{
 });
 
 export { fixture };
+test('Git fixture reader rejects oversized files after reaching a byte-exact control',t=>{
+ const base=mkdtempSync(join(tmpdir(),'setup-read-limit-'));t.after(()=>rmSync(base,{recursive:true,force:true}));
+ const file=join(base,'fixture'),bytes=Buffer.from('synthetic\r\nfixture\0');writeFileSync(file,bytes);
+ assert.deepEqual(readFixtureBytes(file),bytes,'regular-file decision reached');
+ const fd=openSync(file,'r+');try{ftruncateSync(fd,MAX_FIXTURE_BYTES+1);}finally{closeSync(fd);}
+ assert.throws(()=>readFixtureBytes(file),/FIXTURE_READ_LIMIT/);
+ writeFileSync(file,bytes);assert.deepEqual(readFixtureBytes(file),bytes);
+});
 test('checked-in TEST-only product diff applies and reverses without dropping owner bytes',t=>{
  const base=mkdtempSync(join(tmpdir(),'setup-test-diff-'));t.after(()=>rmSync(base,{recursive:true,force:true}));
  const names=['brain.mjs','doctor.mjs','operations/installer-session.mjs'];
- for(const name of names){mkdirSync(resolve(base,name,'..'),{recursive:true});writeFileSync(join(base,name),readFileSync(join(root,name)));}
+ const originals=new Map(names.map(name=>[name,readFixtureBytes(join(root,name))]));
+ for(const name of names){mkdirSync(resolve(base,name,'..'),{recursive:true});writeFileSync(join(base,name),originals.get(name));}
  const patch=join(root,'machine-prep/setup-exe/visual/source/setup-exe/testmode-product.diff');
  for(const args of [['apply','--check',patch],['apply',patch],['apply','--reverse',patch]]) {
-  const result=spawnSync('git',args,{cwd:base,encoding:'utf8'});assert.equal(result.status,0,result.stderr);
+  const result=spawnSync('git',['-c','core.autocrlf=false',...args],{cwd:base,encoding:'utf8',maxBuffer:64*1024,timeout:30000});assert.equal(result.status,0,result.stderr||result.error?.message);
  }
- for(const name of names)assert.deepEqual(readFileSync(join(base,name)),readFileSync(join(root,name)),name+' exact owner bytes restored');
+ // A failed multi-megabyte Buffer assertion can itself exhaust the reporter.
+ // Compare all bytes, but keep any failure diagnostic fixed in size.
+ for(const name of names)assert.ok(readFixtureBytes(join(base,name)).equals(originals.get(name)),name+' exact owner bytes restored');
 });

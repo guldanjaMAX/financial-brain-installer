@@ -7,6 +7,7 @@ import {resolve,join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {tmpdir} from 'node:os';
 import {spawnSync} from 'node:child_process';
+import {codecReadback} from './helpers/owner-kit-codec.mjs';
 const root=fileURLToPath(new URL('../',import.meta.url));
 const source=join(root,'machine-prep/setup-exe');
 const load=()=>import('../machine-prep/setup-exe/make-owner-kit.mjs');
@@ -102,16 +103,35 @@ test('other wrapper executables and instructions cannot silently retain an old r
   assert.equal(verifyWrapperCompatibility(entries,'0.4.36','brain-installer-0.4.36.tgz','brain-installer-0.4.36-runtime-identity.json'),8);
  }
 });
-test('Python independently reads the deterministic ZIP and supplies a deflated ZIP that the real reader accepts',async()=>{
+test('Python or the Node fallback independently reads the deterministic ZIP and supplies a deflated ZIP that the real reader accepts',async t=>{
  const {readOwnerZip,writeOwnerZip}=await load(),dir=mkdtempSync(join(tmpdir(),'owner-kit-codec-'));
  try{
   const file=join(dir,'codec.zip'),deflated=join(dir,'deflated.zip'),entries=[{name:'start.ps1',data:fixture('start.ps1')},{name:'steps.ps1',data:fixture('steps.ps1')}];
   const bytes=writeOwnerZip(entries);writeFileSync(file,bytes);assert.deepEqual(writeOwnerZip(entries),bytes,'deterministic metadata');
-  const python=spawnSync(process.platform==='win32'?'python':'python3',['-c',
-   'import sys,zipfile,hashlib,json\nz=zipfile.ZipFile(sys.argv[1]);assert z.testzip() is None\nwith zipfile.ZipFile(sys.argv[2],"w",compression=zipfile.ZIP_DEFLATED) as out:\n for name in z.namelist():out.writestr(name,z.read(name))\nprint(json.dumps({name:hashlib.sha256(z.read(name)).hexdigest() for name in z.namelist()}))',file,deflated],{encoding:'utf8'});
-  assert.equal(python.status,0,python.stderr);
+  const verifier=codecReadback(file,deflated);t.diagnostic('codec verifier: '+verifier.implementation);
   const {sha256}=await import('../machine-prep/setup-exe/bundle-identity.mjs');
-  assert.deepEqual(JSON.parse(python.stdout),Object.fromEntries(entries.map(e=>[e.name,sha256(e.data)])));
+  assert.deepEqual(verifier.hashes,Object.fromEntries(entries.map(e=>[e.name,sha256(e.data)])));
   assert.deepEqual(readOwnerZip(readFileSync(deflated)),entries);
  }finally{rmSync(dir,{recursive:true,force:true});}
+});
+for(const missing of ['ENOENT','store-alias'])test(`Node codec fallback reaches CRC and deflate checks when Python is ${missing}`,async()=>{
+ const {readOwnerZip,writeOwnerZip}=await load(),dir=mkdtempSync(join(tmpdir(),'owner-kit-node-codec-'));
+ try{
+  const file=join(dir,'codec.zip'),deflated=join(dir,'deflated.zip'),entries=[{name:'synthetic.txt',data:Buffer.from('synthetic\r\nfixture')}];
+  const bytes=writeOwnerZip(entries);writeFileSync(file,bytes);let calls=0;
+  const runPython=(_command,args)=>{calls++;assert.deepEqual(args,['--version']);return missing==='ENOENT'?{error:{code:'ENOENT'},status:null}:{status:9009};};
+  const good=codecReadback(file,deflated,{runPython});assert.equal(calls,1,'interpreter discovery reached');assert.equal(good.implementation,'Node');
+  const {sha256}=await import('../machine-prep/setup-exe/bundle-identity.mjs');
+  assert.deepEqual(good.hashes,{'synthetic.txt':sha256(entries[0].data)});
+  assert.deepEqual(readOwnerZip(readFileSync(deflated)),entries,'independent deflate bytes reach the real method-8 reader');
+  const corrupt=Buffer.from(bytes);corrupt[30+Buffer.byteLength(entries[0].name)]^=1;writeFileSync(file,corrupt);
+  assert.throws(()=>codecReadback(file,deflated,{runPython}));assert.equal(calls,2,'missing-interpreter decision reached before corrupt ZIP rejection');
+  writeFileSync(file,bytes);assert.deepEqual(codecReadback(file,deflated,{runPython}).hashes,good.hashes);
+ }finally{rmSync(dir,{recursive:true,force:true});}
+});
+test('an available Python verifier failure or launch error cannot silently switch to Node',()=>{
+ let calls=0;
+ const runPython=(_command,args)=>{calls++;return args[0]==='--version'?{status:0}:{status:1,stderr:'synthetic verifier failure'};};
+ assert.throws(()=>codecReadback('unused','unused',{runPython}),/synthetic verifier failure/);assert.equal(calls,2,'available Python verification reached');
+ assert.throws(()=>codecReadback('unused','unused',{runPython:()=>({status:null,error:{code:'EACCES',message:'synthetic launch denied'}})}),/synthetic launch denied/);
 });
