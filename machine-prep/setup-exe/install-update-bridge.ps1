@@ -1,6 +1,7 @@
 # The launcher verifies this file and the base pin in its embedded resources.
 $script:SetupBridgeResources=$PSScriptRoot
 $script:SetupUpdateProof=$null
+$script:SetupUpdateCheckpoint=$null
 $script:SetupBasePin=$null
 $routePin=Join-Path $script:SetupBridgeResources 'install-update-base.json'
 if (Test-Path -LiteralPath $routePin) {
@@ -45,6 +46,8 @@ function Invoke-SetupUpdateAdapter([string]$Mode) {
     $startup.StandardOutputEncoding=[Text.UTF8Encoding]::new($false,$true)
     $startup.EnvironmentVariables.Remove('NODE_OPTIONS')
     $startup.EnvironmentVariables.Remove('NODE_PATH')
+    $startup.EnvironmentVariables['BRAIN_SETUP_UPDATE_STEP']='update-before-finish'
+    $startup.EnvironmentVariables['BRAIN_SETUP_UPDATE_CHECKPOINT']=[string]$script:SetupUpdateCheckpoint
     $showProgress=$Mode -ceq '--finish-before-first-load'
     if ($showProgress) { Write-SetupUpdateProgress 'checking' }
     $child=[Diagnostics.Process]::Start($startup)
@@ -59,6 +62,7 @@ function Invoke-SetupUpdateAdapter([string]$Mode) {
                 $line=$errors.GetAwaiter().GetResult()
                 if ($null -eq $line) { $errors=$null; break }
                 if ($showProgress -and $line -cmatch '\A\{"schemaVersion":1,"phase":"(downloaded|staged|applying|verified)"\}\z') {
+                    $script:SetupUpdateCheckpoint=$Matches[1]
                     $phase=@{downloaded='package-verified';staged='tools-staged';applying='installing';verified='readback'}[$Matches[1]]
                     Write-SetupUpdateProgress $phase
                 }
@@ -96,6 +100,7 @@ function Set-SetupActiveRuntime($Runtime) {
 
 function Invoke-SetupUpdateBridge {
     if ($null -eq $script:SetupBasePin -or $null -ne $script:SetupUpdateProof) { return }
+    $script:SetupUpdateCheckpoint=$null
     Write-VisualDiagnosticStage 'finish'
     $proof=Invoke-SetupUpdateAdapter '--finish-before-first-load'
     if (-not (Test-SetupShape $proof @('schemaVersion','status','runtime','versions','readback')) -or

@@ -5,7 +5,10 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { localToolEnvironment } from '../doctor.mjs';
 import { runApprovedReleaseUpdate } from '../operations/approved-release-update.mjs';
-import { approvedReleaseError, isSetupOwnedManifest, resolveInstalledActiveRuntime } from '../operations/installed-active-runtime.mjs';
+import {
+  applyEvidencePrefix, approvedReleaseError, isSetupOwnedManifest, resolveInstalledActiveRuntime,
+  writeApprovedReleaseIncomplete,
+} from '../operations/installed-active-runtime.mjs';
 import { resolveWindowsPowerShellPath } from '../operations/npm-cli-runtime.mjs';
 import { verifyWindowsRuntime } from '../operations/windows-runtime-context.mjs';
 import { publicBytes } from './check-install-page-version.mjs';
@@ -37,7 +40,7 @@ async function assetFetch(input, init) {
   throw approvedReleaseError('APPROVED_RELEASE_REDIRECT');
 }
 
-function windowsDependencies({ environment }, report) {
+function windowsDependencies({ environment, observeApplyGuard }, report) {
   const node = process.execPath;
   const env = localToolEnvironment(environment, {
     PATH: [dirname(node), environment.PATH ?? environment.Path].filter(Boolean).join(';'),
@@ -64,9 +67,31 @@ function windowsDependencies({ environment }, report) {
     // StageOnly holds the helper's npm install lock when it publishes tools.
     // Dispatch the same ordinary update here so no PowerShell subprocess can
     // resolve the target again or launch it after our proof has expired.
-    apply: ({ owner, runtime, verifyDispatch, setupBeforeLoads }) =>
-      dispatch(verifyDispatch, node, [runtime.cli, 'update', owner.manifestPath,
-        ...(setupBeforeLoads ? ['--setup-before-first-load'] : [])]),
+    async apply({ owner, runtime, verifyDispatch, setupBeforeLoads }) {
+      const args = [runtime.cli, 'update', owner.manifestPath];
+      const recordGuard = setupBeforeLoads && observeApplyGuard;
+      if (setupBeforeLoads) args.push('--setup-before-first-load');
+      try {
+        return await dispatch(verifyDispatch, node, args, recordGuard
+          ? { ...child, env: { ...env, BRAIN_SETUP_UPDATE_APPLY_RECEIPT: '1' } }
+          : child);
+      } catch (error) {
+        if (recordGuard && typeof error?.stderr === 'string') {
+          const line = error.stderr.split(/\r?\n/u).find(value => value.startsWith(applyEvidencePrefix));
+          if (line && line.length <= 256) {
+            try {
+              const observation = JSON.parse(line.slice(applyEvidencePrefix.length));
+              if (observation && Object.hasOwn(observation, 'pendingPhase') &&
+                  Object.hasOwn(observation, 'ownerVersion') && Object.hasOwn(observation, 'activeRuntimeVersion')) {
+                observeApplyGuard(observation);
+              }
+            }
+            catch { /* Keep the original apply failure. */ }
+          }
+        }
+        throw error;
+      }
+    },
     async readback({ owner, runtime, requireCompletion, verifyDispatch, setupBeforeLoads }) {
       const script = join(runtime.packageRoot, 'scripts', 'run-approved-release-update.mjs');
       const version = await dispatch(verifyDispatch, node, [runtime.cli, '--version'], { ...child, timeout: 30_000 });
@@ -104,7 +129,7 @@ export function isSetupApprovedReleasePath(manifestPath, environment = process.e
   return isSetupOwnedManifest(context({ manifestPath, environment }));
 }
 
-async function main([mode, manifestPath, directory, version, runtimeSha256, ...extra]) {
+async function main([mode, manifestPath, directory, version, runtimeSha256, ...extra], evidence) {
   if (!manifestPath || !isAbsolute(manifestPath) || extra.length) throw approvedReleaseError('APPROVED_RELEASE_ARGUMENTS');
   if (mode === '--target-readback' && ['completed', 'initial', 'completed-setup', 'initial-setup'].includes(directory) &&
       version === undefined) {
@@ -119,9 +144,14 @@ async function main([mode, manifestPath, directory, version, runtimeSha256, ...e
   }
   if (mode === '--owner' && directory === undefined) return runOwnerApprovedReleaseUpdate({ manifestPath });
   if (['--finish', '--finish-before-first-load', '--resolve'].includes(mode) && directory && version && runtimeSha256) {
-    const options = context({ manifestPath, base: { runDirectory: directory, version, runtimeSha256 },
+    const options = context({ ...evidence.options, base: { runDirectory: directory, version, runtimeSha256 },
       setupBeforeLoads: mode === '--finish-before-first-load',
-      report: event => console.error(JSON.stringify(event)) });
+      observeApplyGuard: observation => { evidence.applyGuard = observation; },
+      report(event) {
+        evidence.options.lastCheckpoint = event.phase;
+        console.error(JSON.stringify(event));
+      },
+    });
     if (mode === '--resolve') return resolveInstalledActiveRuntime(options);
     await runSetupApprovedReleaseUpdate({ ...options, writeFinish: result => console.log(JSON.stringify(result)) });
     return;
@@ -130,11 +160,25 @@ async function main([mode, manifestPath, directory, version, runtimeSha256, ...e
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === here) {
+  const args = process.argv.slice(2);
+  const [mode, manifestPath, runDirectory, version, runtimeSha256] = args;
+  const setupStep = process.env.BRAIN_SETUP_UPDATE_STEP === 'update-before-finish' || mode === '--finish-before-first-load'
+    ? 'update-before-finish' : null;
+  const evidence = { options: context({ manifestPath, setupStep, lastCheckpoint: process.env.BRAIN_SETUP_UPDATE_CHECKPOINT,
+    base: runDirectory && version && runtimeSha256 ? { runDirectory, version, runtimeSha256 } : undefined }) };
   try {
-    const result = await main(process.argv.slice(2));
+    const result = await main(args, evidence);
     if (result !== undefined) console.log(JSON.stringify(result));
   } catch (error) {
-    const code = /^APPROVED_RELEASE_[A-Z_]+$/u.test(error?.code) ? error.code : 'APPROVED_RELEASE_INCOMPLETE';
+    const fallback = !/^APPROVED_RELEASE_[A-Z_]+$/u.test(error?.code);
+    const code = fallback ? 'APPROVED_RELEASE_INCOMPLETE' : error.code;
+    // The Setup bridge promotes every adapter failure except CONTRACT to diagnostic 24.
+    if (!error?.releaseIncompleteSite && (code === 'APPROVED_RELEASE_INCOMPLETE' ||
+        (setupStep && code !== 'APPROVED_RELEASE_CONTRACT'))) {
+      const adapterMode = fallback ? 'fallback' : mode === '--resolve' ? mode : 'apply';
+      const site = fallback ? 'cli-fallback' : evidence.applyGuard ? 'apply-check' : null;
+      writeApprovedReleaseIncomplete(evidence.options, adapterMode, site, evidence.applyGuard);
+    }
     console.log(JSON.stringify({ schemaVersion: 1, status: 'incomplete', code }));
     process.exitCode = 1;
   }

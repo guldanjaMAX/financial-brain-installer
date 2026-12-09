@@ -33579,7 +33579,7 @@ export async function runNumberedKitOperation({operation, input, manifest, sessi
   if (input.setupUpdate && ["journey", "finish-checks"].includes(operation)) {
     const { verifySetupUpdateProof } = await import("./operations/installed-active-runtime.mjs");
     const assertRuntime = () => verifySetupUpdateProof({ manifestPath: manifest, environment: process.env,
-      platform: process.platform }, input.setupUpdate, fileURLToPath(import.meta.url));
+      platform: process.platform, setupStep: operation }, input.setupUpdate, fileURLToPath(import.meta.url));
     setupUpdate = { ...assertRuntime(), assertRuntime };
   }
   const binding = {revision:input.revision, digest:installerDigest({operation, manifestIdentity, run:session.run})};

@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { lstatSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, lstatSync, mkdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { installedManifestStateDirectory, readInstalledManifest } from './installed-manifest.mjs';
 import { installerManifestIdentities } from './installer-session.mjs';
@@ -242,31 +242,97 @@ export function readActiveRuntimeState(options, owner = readApprovedUpdateOwner(
   }
 }
 
-function resolveRuntimeState(options) {
+const checkpoints = ['downloaded', 'staged', 'applying', 'verified'];
+const checkpointValue = value => checkpoints.includes(value) ? value : null;
+const versionValue = value => typeof value === 'string' && releaseVersion.test(value) ? value : null;
+export const applyEvidencePrefix = 'Setup update apply check: ';
+
+function observedUpdateState(owner, state, runtime) {
+  return { pendingPhase: checkpointValue(state.pending?.phase),
+    ownerVersion: versionValue(owner.version), activeRuntimeVersion: versionValue(runtime.version) };
+}
+
+// Keep the journal and sidecar local to Setup. The failure receipt must still
+// reach its caller even when diagnostics cannot be written.
+export function writeApprovedReleaseIncomplete(options, adapterMode, site, observation) {
+  try {
+    if (!['--resolve', 'apply', 'proof', 'fallback'].includes(adapterMode) ||
+        !['guarded-resolver', 'apply-check', 'cli-fallback', null].includes(site)) return;
+    const local = options.environment?.LOCALAPPDATA;
+    if (!local || !isAbsolute(local) || !checkPath(local)?.isDirectory()) return;
+    if (!observation) {
+      try {
+        const owner = readApprovedUpdateOwner(options);
+        observation = { ownerVersion: owner.version };
+        const { state, runtime } = readActiveRuntimeState(options, owner);
+        observation = observedUpdateState(owner, state, runtime);
+      } catch { /* Record the fields that could be independently validated. */ }
+    }
+    const pendingPhase = checkpointValue(observation?.pendingPhase);
+    const setupStep = ['update-before-finish', 'finish-checks', 'journey'].includes(options.setupStep) ? options.setupStep : null;
+    const line = JSON.stringify({ schemaVersion: 1, code: 'APPROVED_RELEASE_INCOMPLETE', diagnostic: 24,
+      adapterMode, setupStep, lastCheckpoint: checkpointValue(options.lastCheckpoint) ?? pendingPhase, pendingPhase,
+      ownerVersion: versionValue(observation?.ownerVersion), activeRuntimeVersion: versionValue(observation?.activeRuntimeVersion),
+      site }) + '\n';
+    const directory = join(local, 'FinancialBrainSetup');
+    mkdirSync(directory, { recursive: true, mode: 0o700 });
+    if (!checkPath(directory)?.isDirectory()) return;
+    const sidecar = join(directory, 'approved-release-incomplete.json');
+    const journal = join(directory, 'approved-release-incomplete.jsonl');
+    for (const file of [sidecar, journal]) {
+      const info = checkPath(file, true);
+      if (info && (!info.isFile() || info.nlink !== 1)) return;
+    }
+    const temporary = sidecar + '.' + randomBytes(12).toString('hex') + '.tmp';
+    try {
+      writeFileSync(temporary, line, { flag: 'wx', mode: 0o600, flush: true });
+      renameSync(temporary, sidecar);
+      appendFileSync(journal, line, { mode: 0o600, flush: true });
+    } finally {
+      rmSync(temporary, { force: true });
+    }
+  } catch { /* Preserve the existing failure, even if the disk is unavailable. */ }
+}
+
+function incompleteGuard(options, adapterMode, site, owner, state, runtime) {
+  const observation = observedUpdateState(owner, state, runtime);
+  if (adapterMode === 'apply' && options.environment?.BRAIN_SETUP_UPDATE_APPLY_RECEIPT === '1') {
+    // The parent adapter writes the only journal line for the failed dispatch.
+    try { process.stderr.write(applyEvidencePrefix + JSON.stringify(observation) + '\n'); }
+    catch { /* The apply guard must still return its original failure. */ }
+  } else {
+    writeApprovedReleaseIncomplete(options, adapterMode, site, observation);
+  }
+  return Object.defineProperty(approvedReleaseError('APPROVED_RELEASE_INCOMPLETE'), 'releaseIncompleteSite', { value: site });
+}
+
+function resolveRuntimeState(options, adapterMode) {
   const owner = readApprovedUpdateOwner(options);
   const { state, runtime } = readActiveRuntimeState(options, owner);
   // Native children must wait while the current Worker is being migrated.
-  if (state.pending || owner.version !== runtime.version) throw approvedReleaseError('APPROVED_RELEASE_INCOMPLETE');
+  if (state.pending || owner.version !== runtime.version) {
+    throw incompleteGuard(options, adapterMode, 'guarded-resolver', owner, state, runtime);
+  }
   return { state, runtime };
 }
 
 export function resolveInstalledActiveRuntime(options) {
-  return resolveRuntimeState(options).runtime;
+  return resolveRuntimeState(options, '--resolve').runtime;
 }
 
 export function assertSetupUpdateApplication(options, targetCli) {
   const owner = readApprovedUpdateOwner(options);
-  const { state } = readActiveRuntimeState(options, owner);
+  const { state, runtime } = readActiveRuntimeState(options, owner);
   const target = state.pending?.target;
   if (state.pending?.phase !== 'applying' || target?.eligibility?.windows_setup_update_contract !== 1 ||
       !releaseVersion.test(target.release) ||
       key(targetCli) !== key(join(versionedPrefix(owner, target.release), 'node_modules', 'brain-installer', stableEntries.cli))) {
-    throw approvedReleaseError('APPROVED_RELEASE_INCOMPLETE');
+    throw incompleteGuard({ ...options, setupStep: 'update-before-finish' }, 'apply', 'apply-check', owner, state, runtime);
   }
 }
 
 export function verifySetupUpdateProof(options, proof, targetCli) {
-  const { state, runtime: { version, runtimeSha256, cli } } = resolveRuntimeState(options);
+  const { state, runtime: { version, runtimeSha256, cli } } = resolveRuntimeState(options, 'proof');
   const matches = proof?.schemaVersion === 1 && ['current', 'updated'].includes(proof.status) &&
     proof.readback?.prepared === true && typeof proof.readback.lifecycleComplete === 'boolean' &&
     (proof.status === 'current' || proof.readback.lifecycleComplete) &&
