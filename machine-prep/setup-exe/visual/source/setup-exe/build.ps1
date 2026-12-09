@@ -8,6 +8,10 @@ if ($TestBuild -and -not $TestOverlay) { throw 'BUILD_TEST_OVERLAY_REQUIRED' }
 if ($TestOverlay -and -not $TestBuild) { throw 'BUILD_TEST_OVERLAY_REQUIRES_TEST_BUILD' }
 if ($Preview -and $TextOnly) { throw 'BUILD_PREVIEW_REQUIRES_VISUAL' }
 if (-not $Destination) { $Destination=Join-Path $PSScriptRoot 'dist' }
+# The direct OWNER and TEST builds share the candidate pin gate with CI.
+$candidatePolicy=Join-Path $PSScriptRoot '../../ci/candidate-pins.cjs'
+& node $candidatePolicy --check-engine
+if ($LASTEXITCODE -ne 0) { throw 'BUILD_CANDIDATE_PINS_INVALID' }
 . (Join-Path $PSScriptRoot 'engine-source.ps1')
 $liveEngine=Assert-VisualEngineSource $PSScriptRoot
 . (Join-Path $PSScriptRoot 'setup.ps1') -FunctionsOnly

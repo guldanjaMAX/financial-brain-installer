@@ -1333,6 +1333,22 @@
     {
       "source": "machine-prep/setup-exe/make-test-runtime.mjs",
       "destination": "machine-prep/setup-exe/make-test-runtime.mjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/candidate-pins.json",
+      "destination": "machine-prep/setup-exe/visual/candidate-pins.json"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/ci/candidate-pins.cjs",
+      "destination": "machine-prep/setup-exe/visual/ci/candidate-pins.cjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/routea-pins1209.test.cjs",
+      "destination": "machine-prep/setup-exe/visual/tests/routea-pins1209.test.cjs"
+    },
+    {
+      "source": "machine-prep/setup-exe/visual/tests/fixtures/routea-legacy-pins1209.json",
+      "destination": "machine-prep/setup-exe/visual/tests/fixtures/routea-legacy-pins1209.json"
     }
   ]
 }

@@ -80,7 +80,8 @@ def permissions_and_pins():
     old = next(s for s in sign['jobs']['windows-sign']['steps'] if s.get('name') == 'sign with Artifact Signing')
     new = next(s for s in sign['jobs']['windows-sign-visual']['steps'] if s.get('name') == 'sign with Artifact Signing')
     expected = copy.deepcopy(old)
-    expected['with']['files'] = expected['with']['files'].replace('FinancialBrainSetup-', 'FinancialBrainSetup-Visual-')
+    flow = json.loads((VISUAL / 'ui/flow.json').read_text())
+    expected['with']['files'] = expected['with']['files'].replace('FinancialBrainSetup-0.4.36.exe', 'FinancialBrainSetup-Visual-' + flow['version'] + '.exe')
     require(expected == new, 'SIGN_OPTIONS_PARITY')
 
 

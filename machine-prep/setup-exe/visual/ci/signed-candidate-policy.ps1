@@ -6,7 +6,7 @@ function Assert-VisualIdentityInputs([string]$Hash,[string]$Bytes,[string]$Sourc
 }
 function Assert-VisualCandidateIdentity($Identity,[string]$Hash,[string]$Bytes,[string]$SourceSha,[string]$RunId,[string]$Attempt) {
     Assert-VisualIdentityInputs $Hash $Bytes $SourceSha $RunId $Attempt
-    if($Identity.filename -cne 'FinancialBrainSetup-Visual-0.4.36.exe' -or $Identity.version -cne '0.4.36'){throw 'VISUAL_SMOKE_IDENTITY_FILENAME'}
+    if($Identity.filename -cne 'FinancialBrainSetup-Visual-0.4.46.1.exe' -or $Identity.version -cne '0.4.46.1'){throw 'VISUAL_SMOKE_IDENTITY_FILENAME'}
     if($Identity.sha256 -cne $Hash){throw 'VISUAL_SMOKE_IDENTITY_HASH'}
     if([string]$Identity.bytes -cne $Bytes){throw 'VISUAL_SMOKE_IDENTITY_BYTES'}
     if($Identity.source_sha -cne $SourceSha){throw 'VISUAL_SMOKE_IDENTITY_SOURCE'}

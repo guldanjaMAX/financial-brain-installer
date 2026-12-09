@@ -5,7 +5,7 @@ $ErrorActionPreference='Stop'
 . (Join-Path $Root 'ci/signed-candidate-policy.ps1')
 Assert-VisualIdentityInputs $env:EXE_SHA256 $env:EXE_BYTES $env:GITHUB_SHA $env:SIGNING_RUN_ID $env:SIGNING_RUN_ATTEMPT
 if(-not $env:SIGNED_ARTIFACT_DIR){throw 'VISUAL_SMOKE_ARTIFACT_DIR'}
-$names=@('FinancialBrainSetup-Visual-0.4.36.exe','FinancialBrainSetup-Visual-0.4.36.exe.sha256','setup-artifact.json')
+$names=@('FinancialBrainSetup-Visual-0.4.46.1.exe','FinancialBrainSetup-Visual-0.4.46.1.exe.sha256','setup-artifact.json')
 $files=@(Get-ChildItem -LiteralPath $env:SIGNED_ARTIFACT_DIR -Force)
 if($files.Count -ne 3){throw 'VISUAL_SMOKE_ARTIFACT_FILES'}
 foreach($file in $files){

@@ -55,7 +55,7 @@ The own renderer suite passes 43/43. The offline integrity/release suite passes 
 This gate is WRITTEN, NOT RUN. Use the exact candidate EXE after compilation/readback and signing. Run on an approved Windows desktop with WebView2 Runtime already available. Nothing in this lane installs the runtime. Use a fresh absolute output directory. The automated fresh-Windows workflow includes the same test with a ten-minute step limit.
 
 ```powershell
-powershell.exe -NoProfile -File tests/render-mode-self-test.ps1 -Root $PWD -Exe C:\review\FinancialBrainSetup-0.4.36.2.exe -Output C:\review\fresh-windows-screens
+powershell.exe -NoProfile -File tests/render-mode-self-test.ps1 -Root $PWD -Exe C:\review\FinancialBrainSetup-0.4.46.1.exe -Output C:\review\fresh-windows-screens
 if ($LASTEXITCODE -ne 0) { throw 'WEBVIEW_CAPTURE_RED' }
 ```
 

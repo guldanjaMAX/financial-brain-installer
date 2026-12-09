@@ -1,0 +1,12 @@
+{
+  "files": {
+    "../setup.ps1": "d4f312a795af4d9c308dd3e7f2dfbe0cbef8edb9f81f72bd383d59b8ab6540c0",
+    "../engine/setup.ps1": "d4f312a795af4d9c308dd3e7f2dfbe0cbef8edb9f81f72bd383d59b8ab6540c0",
+    "../FinancialBrainSetup.cs": "f22186316cba592bd0604a63c46784ea98ec287ce5887eca2e2dd5fc1e1d323b",
+    "../app.manifest": "3641323bc476dd4d8a13bb90eac7b818d691a95b9f9dc04505f5673482e8c959",
+    "../build.ps1": "891e1d989f8bc7eb1088bb4e8d03f810cf0370e0909f7bc0d4c3d092acf1ad3b",
+    "../runtime-package-pin.json": "832a2d15be393a84dc3b4bd4fb69f0de550fedb98423e7eee30c434de005ea85",
+    "../setup-exe-smoke.ps1": "f3039660904347c596f4e92b46b1600ad4e7aa6a9b79927fc019139641bfc62b"
+  },
+  "text_signing_prefix_sha256": "9d7fa9c811da44fefd4a5623d4d09acd1bfc1e822a2ea86fcc5122df2ba8b195"
+}

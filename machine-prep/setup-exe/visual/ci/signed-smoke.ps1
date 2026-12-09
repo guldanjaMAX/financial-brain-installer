@@ -29,7 +29,7 @@ try {
     if($prepared){
         $runtime=Run-Stage 'runtime-available' (Join-Path $Root 'ci/ensure-webview-runtime.ps1') @('-Root',$Root,'-Sdk',$sdk,'-Output',$Output) 240000
     }else{Block-VisualSmokeStage 'runtime-available' 'sdk-prepare'}
-    $exe=Join-Path $Output 'FinancialBrainSetup-Visual-0.4.36.exe'
+    $exe=Join-Path $Output 'FinancialBrainSetup-Visual-0.4.46.1.exe'
     $screens=Join-Path $Output 'screens'
     if($runtime){
         $rendered=Run-Stage 'signed-render' (Join-Path $Root 'tests/render-mode-self-test.ps1') @('-Exe',$exe,'-Output',$screens,'-Root',$Root) 660000

@@ -10,7 +10,7 @@ $env:HOME=Join-Path $Root ('home-engine-gate-'+[Guid]::NewGuid().ToString('N'))
 $null=New-Item -ItemType Directory -Path $env:HOME
 $env:USERPROFILE=$env:HOME; $env:LOCALAPPDATA=$env:HOME; $env:APPDATA=$env:HOME
 $env:TEMP=$env:HOME; $env:TMP=$env:HOME; $env:BRAIN_NO_WRANGLER_LOGIN='1'
-& node --test (Join-Path $Root 'tests/kitpath1204-self-test.cjs') (Join-Path $Root 'tests/kitpath2-1204-self-test.cjs')
+& node --test (Join-Path $Root 'tests/routea-pins1209.test.cjs') (Join-Path $Root 'tests/kitpath1204-self-test.cjs') (Join-Path $Root 'tests/kitpath2-1204-self-test.cjs')
 if ($LASTEXITCODE -ne 0) { throw 'KITPATH1204_NODE_SUITE_FAILED' }
 & (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $Root 'tests/kitpath1204-native-self-test.ps1') -Root $Root -Output (Join-Path $Root ('home-kitpath1204-'+[Guid]::NewGuid().ToString('N')))
 if ($LASTEXITCODE -ne 0) { throw 'KITPATH1204_NATIVE_SUITE_FAILED' }

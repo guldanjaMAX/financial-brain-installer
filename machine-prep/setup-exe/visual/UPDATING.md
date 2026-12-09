@@ -25,9 +25,11 @@ The complete path is still Setup prerequisites, verified ZIP, number 1, number 2
 
 ## Change the product package
 
-The supplied engine proves exactly the reviewed 0.4.36 package: archive SHA-256, byte size, 996 file-only members, runtime identity, source identity and runtime payload identity. This lane did not receive those package bytes or the companion identity/helpers. The release adapter deliberately rejects another package instead of silently repinning an unreviewed runtime.
+The new Route A candidate is Setup 0.4.46.1 with the frozen C9 0.4.46 base. `candidate-pins.json` records the reviewed archive filename, SHA-256 and byte count, canonical identity filename/hash/size, and source commit. Keep those bytes unchanged. The four-part Setup version follows the version rule above; it does not recut the runtime archive.
 
-For a product package upgrade, MAIN supplies a reviewed engine/identity/pin set for that package and reruns the existing package and native safety tests. The one-command adapter must then be updated for that reviewed set. UI-only Setup releases use a new four-part Setup version while the product package stays 0.4.36. This distinction avoids changing a proven package merely to change wording. Automatic arbitrary-package upgrades are not implemented in this review build.
+Run the shared offline pin policy with `node ci/candidate-pins.cjs --plan`, or `ci/build-signed-candidate.ps1 -Root <visual-root> -Plan` on PowerShell. The plan accepts only this reviewed pin set and reports byte verification and build readiness separately. A pin-plan pass is not archive/identity/ZIP readback or a compiled installer.
+
+The inherited embedded engine and numbered-kit fixtures still bind the legacy 0.4.36 package. The C9 archive, canonical identity bytes and rebuilt client ZIP receipt are not in this source handoff. Assembly deliberately stops before SDK preparation or compilation. MAIN must supply the reviewed C9 engine/ZIP binding and independent resource readback, preserving the live text Setup path and its runtime-package-pin.json. Do not relabel the legacy engine, edit its identity fixtures, or rebuild C9 to clear this stop. The existing engine-source byte-drift guard also requires a reviewed separation from the live text engine before that candidate can be assembled.
 
 ## First-use release setup on MAIN
 
@@ -65,9 +67,9 @@ The engine never starts before the startup update decision. After the visual hos
 
 Native verification of trust, timestamp semantics, read-lock compatibility and replacement process startup remains required. No self-update request was made here.
 
-## Windows screenshot test mode, Setup 0.4.36.2
+## Windows screenshot test mode, Setup 0.4.46.1
 
-`FinancialBrainSetup-0.4.36.2.exe --render-screens C:\scratch\fresh-screens` uses the same local UI in the real WebView2 WinForms host. Supply an absolute path that does not exist. Test mode skips the updater, all setup operations, all action replies and text fallback. It exits 0 only after 132 captures and a complete receipt. Argument errors, missing runtime/SDK, render timeouts and capture failures exit 2. A partial output directory is preserved for review and must never be reused. Missing WebView2 during a normal launch still falls back to the original text flow.
+`FinancialBrainSetup-0.4.46.1.exe --render-screens C:\scratch\fresh-screens` uses the same local UI in the real WebView2 WinForms host. Supply an absolute path that does not exist. Test mode skips the updater, all setup operations, all action replies and text fallback. It exits 0 only after 132 captures and a complete receipt. Argument errors, missing runtime/SDK, render timeouts and capture failures exit 2. A partial output directory is preserved for review and must never be reused. Missing WebView2 during a normal launch still falls back to the original text flow.
 
 The host loads each independent synthetic state at 1280x800, 1920x1080 and 390x844. It waits for matching screen/id/sequence acknowledgement after fonts and two paint frames before `CapturePreviewAsync(Png, stream)`. Capture does not start from NavigationStarting. It verifies actual viewport size, horizontal overflow, minimum visible text size and action height. PNG captures show the current viewport; MAIN also uses the existing full-page browser harness to inspect content below it. No private console output enters a fixture or screenshot.
 

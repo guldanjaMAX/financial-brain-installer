@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "setup_version": "0.4.46.1",
+  "candidate_filename": "FinancialBrainSetup-Visual-0.4.46.1.exe",
+  "package_version": "0.4.46",
+  "package_filename": "brain-installer-0.4.46.tgz",
+  "package_sha256": "4ae94e50e2a7fdd485844cbeea464c0e97a47471bb96e5a9b5757c4511011b3b",
+  "package_bytes": 9948402,
+  "identity_filename": "brain-installer-0.4.46-runtime-identity.json",
+  "identity_sha256": "1b7af6ea170cc983a082e9e5ce0767c9da31a25216e55bc7c58b07a873b4a014",
+  "identity_bytes": 530,
+  "source_sha": "5421b6f077d43f66df433eee0bb308aa12d26377"
+}

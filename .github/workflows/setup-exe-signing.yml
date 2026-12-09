@@ -172,7 +172,7 @@ jobs:
           endpoint: ${{ vars.ARTIFACT_SIGNING_ENDPOINT }}
           signing-account-name: ${{ vars.ARTIFACT_SIGNING_ACCOUNT }}
           certificate-profile-name: ${{ vars.ARTIFACT_SIGNING_PROFILE }}
-          files: ${{ github.workspace }}\dist\FinancialBrainSetup-Visual-0.4.36.exe
+          files: ${{ github.workspace }}\dist\FinancialBrainSetup-Visual-0.4.46.1.exe
           file-digest: SHA256
           timestamp-rfc3161: http://timestamp.acs.microsoft.com
           timestamp-digest: SHA256
@@ -190,7 +190,7 @@ jobs:
         id: signed-identity
         run: |
           $ErrorActionPreference = 'Stop'
-          $exe = Resolve-Path dist/FinancialBrainSetup-Visual-0.4.36.exe
+          $exe = Resolve-Path dist/FinancialBrainSetup-Visual-0.4.46.1.exe
           $signature = Get-AuthenticodeSignature -LiteralPath $exe
           if (-not $signature.SignerCertificate -or $signature.SignerCertificate.GetNameInfo([Security.Cryptography.X509Certificates.X509NameType]::SimpleName,$false) -cne 'Financial Brain LLC') { throw 'VISUAL_SIGN_PUBLISHER' }
           if ($signature.Status -ne 'Valid') { throw "the EXE signature is $($signature.Status), not Valid" }
@@ -201,10 +201,10 @@ jobs:
           & $signtool.FullName verify /pa /v $exe
           if ($LASTEXITCODE -ne 0) { throw "signtool verify failed with exit code $LASTEXITCODE" }
           $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash.ToLowerInvariant()
-          "$hash  FinancialBrainSetup-Visual-0.4.36.exe" | Set-Content -Encoding ascii dist/FinancialBrainSetup-Visual-0.4.36.exe.sha256
+          "$hash  FinancialBrainSetup-Visual-0.4.46.1.exe" | Set-Content -Encoding ascii dist/FinancialBrainSetup-Visual-0.4.46.1.exe.sha256
           [ordered]@{
-            version = '0.4.36'
-            filename = 'FinancialBrainSetup-Visual-0.4.36.exe'
+            version = '0.4.46.1'
+            filename = 'FinancialBrainSetup-Visual-0.4.46.1.exe'
             bytes = (Get-Item -LiteralPath $exe).Length
             sha256 = $hash
             signature = [string]$signature.Status
@@ -222,8 +222,8 @@ jobs:
         with:
           name: FinancialBrainSetup-Windows-visual-signed-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
-            dist/FinancialBrainSetup-Visual-0.4.36.exe
-            dist/FinancialBrainSetup-Visual-0.4.36.exe.sha256
+            dist/FinancialBrainSetup-Visual-0.4.46.1.exe
+            dist/FinancialBrainSetup-Visual-0.4.46.1.exe.sha256
             dist/setup-artifact.json
           if-no-files-found: error
           retention-days: 14
@@ -350,7 +350,8 @@ jobs:
           Invoke-CheckedScript "$root/tests/signed-candidate-policy-self-test.ps1" @('-Root', $root)
           $flow = Get-Content -LiteralPath "$root/ui/flow.json" -Raw -Encoding UTF8 | ConvertFrom-Json
           $version = [string]$flow.version
-          if ($flow.packageVersion -cne '0.4.36' -or $version -cnotmatch '^0\.4\.36\.[0-9]+$') { throw 'SIGN_VERSION_INVALID' }
+          & node (Join-Path $root 'ci/candidate-pins.cjs') --check-engine
+          if ($LASTEXITCODE -ne 0) { throw 'SIGN_CANDIDATE_PINS_INVALID' }
           $work = Join-Path $env:RUNNER_TEMP 'visual-test-sign-builds'
           $dist = Join-Path $env:GITHUB_WORKSPACE 'dist'
           if ((Test-Path -LiteralPath $work) -or (Test-Path -LiteralPath $dist)) { throw 'SIGN_OUTPUT_MUST_BE_FRESH' }
@@ -380,8 +381,8 @@ jobs:
           Expand-Archive -LiteralPath $ownerZip -DestinationPath $ownerParts
           $testPackage = Join-Path $work 'test-package'
           New-Item -ItemType Directory -Path $testPackage | Out-Null
-          $runtimePin = Get-Content -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'machine-prep/setup-exe/runtime-package-pin.json') -Raw | ConvertFrom-Json
-          $runtimeName = [string]$runtimePin.kit_filename
+          $runtimePin = Get-Content -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'machine-prep/setup-exe/visual/candidate-pins.json') -Raw | ConvertFrom-Json
+          $runtimeName = [string]$runtimePin.package_filename
           $identityName = 'brain-installer-' + [string]$runtimePin.package_version + '-runtime-identity.json'
           & (Join-Path $env:SystemRoot 'System32/tar.exe') -xzf (Join-Path $ownerParts $runtimeName) -C $testPackage
           if ($LASTEXITCODE -ne 0) { throw 'TEST_PACKAGE_EXTRACT' }

@@ -10,7 +10,7 @@ function Probe([scriptblock]$Body,[string]$Expected) {
     if($code -cne $Expected){throw ('POLICY_UNEXPECTED_DECISION_'+$script:Decisions+': '+$code)}
 }
 $hash=('a'*64);$sha=('b'*40)
-$identity=[pscustomobject]@{version='0.4.36';filename='FinancialBrainSetup-Visual-0.4.36.exe';bytes=42;sha256=$hash;signature='Valid';publisher='fixture publisher';timestamp_present=$true;source_sha=$sha;run_id='123';run_attempt='1'}
+$identity=[pscustomobject]@{version='0.4.46.1';filename='FinancialBrainSetup-Visual-0.4.46.1.exe';bytes=42;sha256=$hash;signature='Valid';publisher='fixture publisher';timestamp_present=$true;source_sha=$sha;run_id='123';run_attempt='1'}
 Probe { Assert-VisualCandidateIdentity $identity $hash '42' $sha '123' '1' } 'OK'
 foreach($case in @(
     @('sha256',('c'*64),'VISUAL_SMOKE_IDENTITY_HASH'),

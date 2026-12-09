@@ -178,7 +178,7 @@ function publish(doctor, issue, wrangler = 'ok') {
   const target = join(__dirname, '.financial-brain-bootstrap-status.json');
   const temporary = target + '.' + process.pid + '.tmp';
   writeFileSync(temporary, JSON.stringify({
-    schema_version: 2, command: 'bootstrap', release: { version: '0.4.36' },
+    schema_version: 2, command: 'bootstrap', release: { version: '0.4.46' },
     setup_intent: { value: 'first_brain' }, manifest: { path: base[1] },
     cli: { command: process.execPath, args: [process.argv[1]] }, status_file: target,
     issue_code: issue, checks: { node: 'ok', install_drive: 'ok', install_session: 'ok', claude: 'ok',
