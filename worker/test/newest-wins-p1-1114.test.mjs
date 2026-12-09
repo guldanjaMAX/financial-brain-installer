@@ -50,7 +50,7 @@ test('C1: eight parallel heavy failures recover once without widening, hints or 
       assert.equal(r.retrieval_coverage.relevant_coverage,'unknown');
     }
     const sql = calls.find(c => /keyword_recovery_candidates/.test(c.sql)).sql;
-    assert.doesNotMatch(sql,/bm25/i);assert.match(sql,/LIMIT 401/);assert.match(sql,/LIMIT 400/);
+    assert.doesNotMatch(sql,/bm25/i);assert.match(sql,/MATCH \?1 LIMIT 400/);
   } finally { f.db.close(); }
 });
 

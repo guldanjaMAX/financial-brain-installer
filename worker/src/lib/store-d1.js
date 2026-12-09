@@ -463,9 +463,9 @@ function validatedFilterDates(filters = {}) {
   return { from, to };
 }
 
-export function filterSql(filters = {}, alias = "c", nextParam = 3) {
+function narrowingFilterSql(filters, alias, nextParam) {
   const dates = validatedFilterDates(filters);
-  const parts = alias === "c" ? [activeChunkSql(alias).slice(5)] : [];
+  const parts = [];
   const params = [];
   const add = (frag, val) => { parts.push(frag.replace("?N", "?" + nextParam++)); params.push(val); };
   if (filters.source) add(`${alias}.source = ?N`, filters.source);
@@ -485,6 +485,12 @@ export function filterSql(filters = {}, alias = "c", nextParam = 3) {
   if (dates.from !== null) add(`${alias}.document_date >= ?N`, dates.from);
   if (dates.to !== null) add(`${alias}.document_date <= ?N`, dates.to);
   return { clause: parts.length ? " AND " + parts.join(" AND ") : "", params, nextParam };
+}
+
+export function filterSql(filters = {}, alias = "c", nextParam = 3) {
+  const narrowed = narrowingFilterSql(filters, alias, nextParam);
+  if (alias === "c") narrowed.clause = activeChunkSql(alias) + narrowed.clause;
+  return narrowed;
 }
 
 /** Exact D1 authority for a scoped principal. */
@@ -618,7 +624,7 @@ const FTS_STOPWORDS = new Set([
 
 const KEYWORD_INITIAL_CANDIDATES = 400;
 const KEYWORD_MAX_CANDIDATES = 25_600;
-const KEYWORD_WIDEN_FACTOR = 8;
+const KEYWORD_RECOVERY_CANDIDATES = 400;
 
 function keywordCandidateLimit(value) {
   // Only a code-built, bounded integer may become SQL text. A literal keeps
@@ -724,52 +730,53 @@ export async function searchKeyword(env, query, { limit, filters = {}, access = 
   const terms = keywordSearchTerms(query);
   if (!terms) return [];
 
-  const f = filterSql(filters, "c", 3);
+  const f = narrowingFilterSql(filters, "c", 3);
   const sc = scopeSql(scope, "d", f.nextParam);
   const a = documentAccessSql(access, "c", "d", sc.nextParam);
+  const narrowing = f.clause + sc.clause + a.clause;
   const projection = (score) => `
     SELECT ${retrievalCandidateProjection(boundThinkText, false, {uri:'d.uri', occurred_at:retrievalOccurredAt})},
            ${score} AS score`;
-  const joins = (rowid) => `
-    JOIN chunks c ON c.id = ${rowid}
-    JOIN documents d ON d.doc_uid = c.doc_uid
+  // Drive the joins from FTS or its materialized page. In recovery, a corpus
+  // index must not become the outer loop for a broad source or date filter.
+  const chunkJoin = (rowid) => `
+    CROSS JOIN chunks c ON c.id = ${rowid}`;
+  const corpusJoins = (rowid) => `${chunkJoin(rowid)}
+    CROSS JOIN documents d ON d.doc_uid = c.doc_uid`;
+  const joins = (rowid) => `${corpusJoins(rowid)}
     LEFT JOIN sources src ON src.name = d.source`;
-  const predicates = (memoryClause, withCurrentPointer) =>
-    `${f.clause}${sc.clause}${a.clause}${customApiVisibilitySql("d", withCurrentPointer)}${memoryClause}`;
+  const rankNarrowingJoins = sc.clause || a.clause ? corpusJoins("chunks_fts.rowid")
+    : f.clause ? chunkJoin("chunks_fts.rowid") : "";
+  const visibility = (memoryClause, withCurrentPointer) =>
+    `${activeChunkSql("c", "d")}${customApiVisibilitySql("d", withCurrentPointer)}${memoryClause}`;
 
-  // Recovery deliberately omits global BM25 ranking. Both bounded stages and
-  // every authority predicate run in the same visibility snapshot. The extra
-  // candidate is internal only: scoped callers must not learn hidden counts.
+  // Recovery samples FTS before joining or checking visibility. Its caller
+  // reports unknown coverage because the page may omit eligible hits.
   const recoverySql = (memoryClause, withCurrentPointer) => `
     WITH keyword_recovery_candidates AS MATERIALIZED (
-      SELECT rowid FROM chunks_fts WHERE chunks_fts MATCH ?1 LIMIT 401
-    ), keyword_recovery_page AS MATERIALIZED (
-      SELECT rowid FROM keyword_recovery_candidates LIMIT 400
+      SELECT rowid FROM chunks_fts WHERE chunks_fts MATCH ?1 LIMIT ${KEYWORD_RECOVERY_CANDIDATES}
     )
     ${projection("0")}
-    FROM keyword_recovery_page top${joins("top.rowid")}
-    WHERE d.deleted_at IS NULL${predicates(memoryClause, withCurrentPointer)}
+    FROM keyword_recovery_candidates top${joins("top.rowid")}
+    WHERE d.deleted_at IS NULL${narrowing}${visibility(memoryClause, withCurrentPointer)}
     ORDER BY top.rowid LIMIT ?2`;
 
-  const sql = (memoryClause, withCurrentPointer, candidates = null) => candidates !== null ? `
+  const sql = (candidateLimit, rankJoins, rankPredicates, pagePredicates) => `
     WITH keyword_candidates AS MATERIALIZED (
-      SELECT rowid, bm25(chunks_fts) AS score
-      FROM chunks_fts WHERE chunks_fts MATCH ?1
-      ORDER BY score, rowid LIMIT ${keywordCandidateLimit(candidates)}
+      SELECT chunks_fts.rowid AS rowid, bm25(chunks_fts) AS score
+      FROM chunks_fts${rankJoins}
+      WHERE chunks_fts MATCH ?1${rankPredicates}
+      ORDER BY score, rowid LIMIT ${candidateLimit}
     ), keyword_matches AS (
       ${projection("top.score")}, top.rowid AS _keyword_rowid
       FROM keyword_candidates top${joins("top.rowid")}
-      WHERE 1 = 1${predicates(memoryClause, withCurrentPointer)}
+      WHERE 1 = 1${pagePredicates}
       ORDER BY top.score, top.rowid LIMIT ?2
     )
     SELECT keyword_matches.*,
            (SELECT count(*) FROM keyword_candidates) AS _keyword_candidate_count
     FROM (SELECT 1) LEFT JOIN keyword_matches ON 1 = 1
-    ORDER BY score, _keyword_rowid` : `
-    ${projection("bm25(chunks_fts)")}
-    FROM chunks_fts${joins("chunks_fts.rowid")}
-    WHERE chunks_fts MATCH ?1${predicates(memoryClause, withCurrentPointer)}
-    ORDER BY bm25(chunks_fts), chunks_fts.rowid LIMIT ?2`;
+    ORDER BY score, _keyword_rowid`;
 
   const run = async (memoryClause) => {
     const execute = async (withCurrentPointer) => {
@@ -777,34 +784,32 @@ export async function searchKeyword(env, query, { limit, filters = {}, access = 
       if (readPlan === "bounded_keyword") {
         return env.DB.prepare(recoverySql(memoryClause, withCurrentPointer)).bind(...params).all();
       }
-      // Materialization keeps all joins and authority predicates behind the
-      // FTS-only bound, in the same statement snapshot. A full eligible page
-      // is exact: no later candidate can precede it by (score, rowid).
-      // Keep SQLite's zero/unbounded LIMIT behavior for direct store callers.
-      // Only positive integer limits admit a finite candidate-page proof.
-      let candidates = Number.isSafeInteger(limit) && limit > 0
-        ? Math.max(KEYWORD_INITIAL_CANDIDATES, 10 * limit)
-        : KEYWORD_MAX_CANDIDATES + 1;
-      while (candidates <= KEYWORD_MAX_CANDIDATES) {
-        const response = await env.DB.prepare(sql(memoryClause, withCurrentPointer, candidates))
-          .bind(...params).all();
+      const visible = visibility(memoryClause, withCurrentPointer);
+      const rankedPage = async (candidateLimit, rankJoins, rankPredicates, pagePredicates) => {
+        const response = await env.DB.prepare(sql(candidateLimit, rankJoins, rankPredicates, pagePredicates)).bind(...params).all();
         const page = response.results || [];
-        const candidateCount = page[0]?._keyword_candidate_count;
         // The outer join preserves the count even if every candidate was
         // excluded. Never mistake that sentinel for an eligible chunk.
         const results = page.filter(row => row.chunk_uid !== null || row.retrieval_projection_incomplete).map((row) => {
           const { _keyword_candidate_count, _keyword_rowid, ...result } = row;
           return result;
         });
-        if (results.length >= limit || candidateCount !== candidates) return { ...response, results };
-        if (candidates === KEYWORD_MAX_CANDIDATES) break;
-        candidates = Math.min(candidates * KEYWORD_WIDEN_FACTOR, KEYWORD_MAX_CANDIDATES);
+        return { results, candidateCount: page[0]?._keyword_candidate_count };
+      };
+      if (Number.isSafeInteger(limit) && limit > 0 && limit <= KEYWORD_MAX_CANDIDATES) {
+        // An eligible full page is exact in (score, rowid) order. Defer
+        // revision and current-document checks to this bounded page, so a
+        // broad source need not inspect every matched document's metadata.
+        const candidates = narrowing ? limit : Math.min(KEYWORD_MAX_CANDIDATES, Math.max(KEYWORD_INITIAL_CANDIDATES, 10 * limit));
+        const page = await rankedPage(narrowing ? "?2" : keywordCandidateLimit(candidates), rankNarrowingJoins, narrowing, visible);
+        if (page.results.length >= limit || page.candidateCount !== candidates) return page;
       }
-      // A sparse source/grant may hide every early match. The cap bounds fast
-      // attempts, never recall: use the complete query rather than truncate.
-      return env.DB.prepare(sql(memoryClause, withCurrentPointer)).bind(...params).all();
+      // Rank only eligible rows and materialize at most the requested page.
+      // This also preserves SQLite's zero/negative LIMIT semantics for direct
+      // store callers. Public search supplies a fixed positive candidate depth.
+      return rankedPage("?2", corpusJoins("chunks_fts.rowid"), narrowing + visible, "");
     };
-    return readWithCustomApiVisibility(env, execute);
+    return readWithCustomApiVisibility(env, execute, { probe: readPlan !== "bounded_keyword" });
   };
   let response;
   try {
