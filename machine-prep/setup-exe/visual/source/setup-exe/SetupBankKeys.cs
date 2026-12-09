@@ -49,11 +49,16 @@ public static class SetupBankKeys
     {
         var pending = new Dictionary<string,object>{{"passkey",null},{"files",null},{"watch",null},{"bank",null}};
         Process child = null;
+        var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        deadline.CancelAfter(TimeSpan.FromSeconds(20));
         try {
-            string manifest = Path.Combine(InstallDirectory,"brain.manifest.json"), brain = Path.Combine(InstallDirectory,"package","brain.mjs");
+            string manifest = Path.Combine(InstallDirectory,"brain.manifest.json");
             string runner = Path.Combine(root,"bank-key-runner.mjs");
-            PlainFile(manifest); PlainFile(brain); PlainFile(runner); PlainFile(Path.Combine(root,"bank-daily.mjs"));
-            var start = new ProcessStartInfo(FindNode(),Quote(runner)+" "+Quote(brain)+" "+Quote(manifest)+" "+Quote(hostname)+" --finish-status");
+            PlainFile(manifest); PlainFile(runner); PlainFile(Path.Combine(root,"bank-daily.mjs"));
+            string node = FindNode();
+            string brain = ResolveBrain(root, node, manifest, deadline.Token);
+            if (deadline.IsCancellationRequested) return pending;
+            var start = new ProcessStartInfo(node,Quote(runner)+" "+Quote(brain)+" "+Quote(manifest)+" "+Quote(hostname)+" --finish-status");
             start.WorkingDirectory = InstallDirectory;
             start.UseShellExecute = false; start.CreateNoWindow = true;
             start.RedirectStandardInput = start.RedirectStandardOutput = start.RedirectStandardError = true;
@@ -64,13 +69,13 @@ public static class SetupBankKeys
             child = Process.Start(start); child.StandardInput.Close();
             var output = ReadFinishReceipt(child.StandardOutput);
             var errors = Discard(child.StandardError);
-            var elapsed = Stopwatch.StartNew();
             while (!child.WaitForExit(100))
-                if (cancellation.IsCancellationRequested || elapsed.Elapsed > TimeSpan.FromSeconds(20)) return pending;
+                if (deadline.IsCancellationRequested) return pending;
             var observed = output.GetAwaiter().GetResult(); errors.GetAwaiter().GetResult();
             return child.ExitCode == 0 ? observed : pending;
         } catch { return pending; }
         finally {
+            deadline.Dispose();
             if (child != null) { try { if (!child.HasExited) child.Kill(); } catch { } child.Dispose(); }
         }
     }
