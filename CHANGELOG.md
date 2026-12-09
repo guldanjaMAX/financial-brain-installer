@@ -4,7 +4,7 @@ Read by `brain whatsnew`, so a client sees this in their terminal rather than
 having to be told. Newest first. Each entry is written for the person who OWNS
 the brain, not for whoever built it: what changed for them, and what to check.
 
-## 0.4.47-pre (2026-12-08)
+## 0.4.47 (2026-12-09)
 
 - Save a dated correction beside the original bank or document figure. Later readings show both until reconciled. Explicit photo saves can retain a bounded PNG or JPEG and its OCR text when the assistant can supply the original bytes.
 - Ask to save or recall a chat summary even when proactive chat offers are off. Review the exact text before saving. The Brain stores summaries as unverified.
