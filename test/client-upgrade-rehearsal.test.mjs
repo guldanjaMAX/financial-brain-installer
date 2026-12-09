@@ -177,6 +177,14 @@ function d1QueryFor(db, { swallow = null, onCitationMarkerReceipt } = {}) {
       onCitationMarkerReceipt(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='index' AND name=?")
         .get(NEWEST_CITATION_INDEX) !== undefined);
     }
+    // Seed the real schema-102 table before the real rebuild runs. An empty
+    // database cannot prove that 0103 copies existing private summary rows.
+    if (params[0] === 102 && /^INSERT INTO schema_migrations\b/i.test(text)) {
+      db.exec("INSERT INTO conversation_summary_policy VALUES ('primary',1,1,'2026-09-01')");
+      db.prepare(`INSERT INTO conversation_summaries
+        (owner_id,id,saved_at,policy_revision,channel,title,as_of,summary_json)
+        VALUES (?,?,?,?,?,?,?,?)`).run(...SUMMARY_ROW);
+    }
     return { results: [], meta: { changes: Number(result?.changes || 0) } };
   };
 }
@@ -320,6 +328,10 @@ const userTables = (db) => probe(() => db.prepare(
 const columnsOf = (db, table) => probe(
   () => db.prepare(`PRAGMA table_info(${table})`).all().map((row) => row.name), []);
 
+const SUMMARY_ROW = ['primary', 'rehearsal-summary', '2026-09-01T00:00:00Z', 1,
+  'local_mcp', 'Synthetic summary', '2026-09-01', '{"note":"synthetic context"}'];
+const SUMMARY_INDEX_SQL = 'CREATE INDEX IF NOT EXISTS conversation_summaries_recent\n  ON conversation_summaries(owner_id, saved_at DESC, id DESC)';
+
 /** Every row of every table, projected onto the columns that existed at 22. */
 function snapshotRows(db, tables = null) {
   const out = {};
@@ -363,6 +375,13 @@ function declarationsOf(sql) {
       objects.delete(`${dropped[1].toLowerCase()}:${dropped[2]}`);
       continue;
     }
+    const renamed = statement.match(/^\s*ALTER\s+TABLE\s+([A-Za-z0-9_]+)\s+RENAME\s+TO\s+([A-Za-z0-9_]+)/i);
+    if (renamed) {
+      objects.delete(`table:${renamed[1]}`);
+      objects.set(`table:${renamed[2]}`, { kind: 'table', name: renamed[2] });
+      for (const column of columns) if (column.table === renamed[1]) column.table = renamed[2];
+      continue;
+    }
     const altered = statement.match(
       /^\s*ALTER\s+TABLE\s+([A-Za-z0-9_]+)\s+ADD\s+COLUMN\s+([A-Za-z0-9_]+)/i,
     );
@@ -385,6 +404,11 @@ for (const migration of PENDING) {
       /^\s*DROP\s+(?:TABLE|INDEX|TRIGGER|VIEW)\s+(?:IF\s+EXISTS\s+)?([A-Za-z0-9_]+)/i,
     );
     if (dropped) finalDeclaredObjects.delete(dropped[1]);
+    const renamed = statement.match(/^\s*ALTER\s+TABLE\s+([A-Za-z0-9_]+)\s+RENAME\s+TO\s+([A-Za-z0-9_]+)/i);
+    if (renamed) {
+      finalDeclaredObjects.delete(renamed[1]);
+      finalDeclaredObjects.add(renamed[2]);
+    }
   }
 }
 const DECLARED = new Map(PENDING.map((m) => {
@@ -433,6 +457,38 @@ function evaluate(db, baseline) {
       missingObjects.length === 0 && missingColumns.length === 0,
       JSON.stringify({ missingObjects, missingColumns }));
   }
+
+  const summary = probe(() => db.prepare(`SELECT owner_id,id,saved_at,policy_revision,
+    channel,title,as_of,summary_json,confidence FROM conversation_summaries WHERE id=?`)
+    .get(SUMMARY_ROW[1]));
+  add('0103 retains the seeded schema-102 summary and classifies it as unverified',
+    summary != null && JSON.stringify(Object.values(summary)) === JSON.stringify([...SUMMARY_ROW, 'unverified']));
+  add('0103 removes its staging table after rename', !objects.has('table:conversation_summaries_0103'));
+  const confidenceColumn = probe(() => db.prepare('PRAGMA table_info(conversation_summaries)').all()
+    .find(column => column.name === 'confidence'));
+  add('0103 declares the non-null unverified confidence default',
+    confidenceColumn?.type === 'TEXT' && confidenceColumn.notnull === 1 && confidenceColumn.dflt_value === "'unverified'");
+  const summaryConstraints = probe(() => {
+    db.exec('SAVEPOINT summary_constraints');
+    try {
+      // No policy row exists: summaries are on request, independently of the
+      // optional guidance setting, and zero is now a valid policy revision.
+      db.exec('DELETE FROM conversation_summary_policy');
+      db.prepare(`INSERT INTO conversation_summaries
+        (owner_id,id,saved_at,policy_revision,channel,title,as_of,summary_json)
+        VALUES ('primary','constraint-probe','2026-09-01',0,'remote_mcp','Synthetic','2026-09-01','{}')`).run();
+      const defaultValue = db.prepare("SELECT confidence FROM conversation_summaries WHERE id='constraint-probe'").get().confidence;
+      let checked = false;
+      try { db.exec("UPDATE conversation_summaries SET confidence='verified' WHERE id='constraint-probe'"); }
+      catch (error) { checked = /CHECK constraint failed/.test(error.message); }
+      return defaultValue === 'unverified' && checked;
+    } finally { db.exec('ROLLBACK TO summary_constraints; RELEASE summary_constraints'); }
+  }, false);
+  add('0103 accepts on-request revision zero and rejects a verified classification', summaryConstraints);
+  const summaryIndex = probe(() => db.prepare('PRAGMA index_xinfo(conversation_summaries_recent)').all()
+    .filter(column => column.key === 1).map(column => [column.name, column.desc]), []);
+  add('0102/0103 recreate the exact summary recency index after the rebuild',
+    JSON.stringify(summaryIndex) === JSON.stringify([['owner_id',0],['saved_at',1],['id',1]]));
 
   // --- ledger and version --------------------------------------------------
   const versions = probe(
@@ -937,9 +993,10 @@ function statementsOf(versions) {
   }
   const unsafeCollisions = [...STATEMENT_OWNERS.entries()]
     .filter(([, owners]) => owners.size > 1)
-    .map(([text]) => text)
-    .filter((text) => !/^DROP\s+(?:TABLE|INDEX|TRIGGER|VIEW)\s+IF\s+EXISTS\b/i.test(text));
-  check("shared migration statements are only idempotent drop guards and single-migration neutering stays exact",
+    .filter(([text, owners]) => !/^DROP\s+(?:TABLE|INDEX|TRIGGER|VIEW)\s+IF\s+EXISTS\b/i.test(text) &&
+      !(text === SUMMARY_INDEX_SQL && owners.size === 2 && owners.has(102) && owners.has(103)))
+    .map(([text]) => text);
+  check("shared migration statements are only drop guards or the exact reviewed 0102/0103 index; single-migration neutering stays exact",
     unsafeCollisions.length === 0, JSON.stringify({ collisions, unsafeCollisions }));
 }
 
