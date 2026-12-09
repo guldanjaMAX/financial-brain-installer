@@ -11667,10 +11667,12 @@ function validateSourceInventoryPage(body) {
       const latestRun = row.receipt?.latest_run ?? null;
       try {
         normalizeSourceFailureEvidence(row.last_failure, {
-          status: latestRun?.outcome === "failed" ? "error" : "ready",
+          // A run can save useful changes and still carry error evidence.
+          status: "error",
           kind: row.kind,
           metricsVersion: latestRun?.metrics_version ?? null,
           measuredDocsFailed: latestRun?.metrics_version === 1 ? latestRun.docs_failed : null,
+          measuredDocsRefused: latestRun?.docs_refused ?? null,
         });
       } catch {
         throw new SourceInventoryClientError(
