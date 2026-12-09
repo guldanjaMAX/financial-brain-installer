@@ -79,7 +79,9 @@ async function run({ accounts = [], connections = [], entities = [], failAccount
       calls.push({ path, method: init.method, body });
       let data;
       if (path === "/api/bank-feed/accounts") {
-        if (state.failAccounts) return { ok: false, status: 503, json: async () => ({ code: "BANK_SYNC_FAILED" }) };
+        if (state.failAccounts) return { ok: false, status: 503, json: async () => ({
+          code: typeof state.failAccounts === "string" ? state.failAccounts : "BANK_SYNC_FAILED",
+        }) };
         data = { accounts: state.accounts, summary: { assignment_required: state.accounts.filter((a) => a.assignment.state !== "assigned").length } };
       } else if (path === "/api/bank-feed/status") {
         if (state.failStatus) return { ok: false, status: 503, json: async () => ({ code: "BANK_SYNC_FAILED" }) };
@@ -179,12 +181,23 @@ test("assigned accounts collapse STEP 2; first sync is Working on it until exact
   assert.ok(p.calls.every((c) => c.method === "GET" || c.path === "/api/fin/snapshot"), "progress only reads data");
 });
 
-test("an arriving bank waits in calm words with no owner step until accounts arrive, then advances on refresh", async () => {
-  const p = await run({ connections: [bank()] });
+test("a pending inventory response keeps a calm notice and advances on the scheduled refresh", async () => {
+  const p = await run({ connections: [bank()], failAccounts: "plaid_account_inventory_unavailable" });
   assert.equal(p.nodes.get("connections").children.length, 1, "the arriving bank reached the list");
-  assert.ok(p.nodes.get("arrival-status")?.textContent.includes("Working on it · Plaid is sending your accounts."));
+  assert.equal(visible(p.nodes.get("arrival-status")), true);
+  assert.equal(p.nodes.get("arrival-status").className, "note");
+  assert.match(p.nodes.get("arrival-status").textContent, /Your accounts are on their way\. This page checks automatically\./);
+  for (const id of ["status", "account-status", "connections"]) {
+    assert.doesNotMatch(p.nodes.get(id).textContent, /plaid_account_inventory_unavailable|Reference code/i);
+    assert.notEqual(p.nodes.get(id).className, "err");
+    assert.equal(p.nodes.get(id).children.some(child => child.className === "err"), false);
+  }
   assert.equal(visible(p.nodes.get("account-step")), false);
-  p.state.accounts = [account()]; p.state.connections = [bank({ accounts_needing_owner: 1 })]; await p.reload();
+  p.state.failAccounts = false;
+  p.state.accounts = [account()]; p.state.connections = [bank({ accounts_needing_owner: 1 })];
+  assert.equal(p.timers.length, 1);
+  p.timers.shift().fn(); await flush();
+  assert.equal(visible(p.nodes.get("arrival-status")), false);
   assert.equal(visible(p.nodes.get("accounts")), true);
   assert.equal(p.nodes.get("accounts").querySelectorAll("article").length, 1);
 });

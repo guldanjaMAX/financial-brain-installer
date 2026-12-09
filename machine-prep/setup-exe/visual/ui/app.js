@@ -43,7 +43,7 @@
     if (mode === 'preview' && Object.hasOwn(flow.screens, key)) return flow.screens[key].phase;
     if (key === 'resume-review' && prepared) return 1;
     return (
-      /^(?:source[.-]|background$|await-answer$|answer\.|finish)/.test(key) ? 2 :
+      /^(?:source[.-]|background$|await-answer$|answer\.|bank-setup$|finish)/.test(key) ? 2 :
       /^(?:opening$|setup\.|choices|slug\.|folder\.|prepare$|windows|reboot-required$)/.test(key) ? 0 :
       /^(?:resume-review|resumed|network|paused|native-recovery|help\.send)$/.test(key) ? (progress?.phase ?? 0) : prepared ? 1 : 0);
   }
@@ -74,7 +74,7 @@
       checked[1] = false;
     const final = mode === 'preview' ? !!flow.screens[key]?.requiresAllCompleted &&
       !!flow.screens[key]?.recordProgress && stepsFor(flow).every(step => completed.has(step.id)) :
-      !state?.fault && state?.proof?.kind === 'finish' &&
+      key !== 'bank-setup' && !state?.fault && state?.proof?.kind === 'finish' &&
       !!state.verifiedAnswer && state.verifiedAnswer === state.proof.answerReceipt;
     // An accepted Ready receipt supersedes missing or deferred earlier display
     // ticks, including on a cold resume. It never bypasses answer approval.
@@ -314,7 +314,7 @@
       const changed = key !== display;
       const taskChanged = key === 'prepare' && progress?.step !== displayedTask;
       // Keep transient paste boxes in place while late Finish receipts arrive.
-      const bankUnchanged = key === 'finish' && previous.bank && previous.bank === state.bank &&
+      const bankUnchanged = !changed && ['bank-setup', 'finish'].includes(key) && previous.bank && previous.bank === state.bank &&
         previous.proof?.hostname === state.proof?.hostname && previous.browserStep === state.browserStep;
       const replace = !bankUnchanged && (changed || taskChanged || previous.browserStep !== state.browserStep || previous.codexInstalled !== state.codexInstalled || previous.browserLaunch !== state.browserLaunch || forms.browserFallback(previous) !== forms.browserFallback(state) || previous.modelState !== state.modelState ||
         ((previous.engineWork !== state.engineWork || previous.workDone !== state.workDone || previous.creationTiming !== state.creationTiming) && !!forms.workScreen(state, { ...flow.solo, workScreens: flow.workScreens })) ||
@@ -527,7 +527,8 @@
       if (preview && button.dataset?.preview === 'finish') return;
       if (/^finish-copy-(?:question-[0-2]|onboarding)$/.test(name)) {
         if (preview || forms.viewKey(state) !== 'finish' || state.pending || state.fault || state.remote || state.quickbooks || state.help?.open) return;
-        const value = name === 'finish-copy-onboarding' ? forms.onboardingUrl : forms.finishQuestions[Number(name.slice(-1))];
+        const value = name === 'finish-copy-onboarding' ? forms.onboardingUrl : forms.finishQuestions(state)[Number(name.slice(-1))];
+        if (!value) return;
         const status = lookup('finish-copy-status');
         const fallback = name === 'finish-copy-onboarding' ? 'Select the address above and copy it yourself.' : 'Select the question above and copy it yourself.';
         const announce = text => { if (status) status.textContent = text; };

@@ -159,12 +159,17 @@ test('source counts use checked available counts only and preserve zero', () => 
   assert.doesNotMatch(row(page, 'google'), /999|12 emails, 0 events and/);
 });
 
-test('three examples are copyable and expectations keep daily refresh conditional', () => {
-  const page = html(ready());
+test('examples follow available sources and expectations keep daily refresh conditional', () => {
+  const state = ready();
+  assert.match(html(state), /What can I ask my Brain about\?/);
+  assert.doesNotMatch(html(state), /spend on software|owe us money|emails you have loaded/);
+  const page = html({ ...state, sourceStates: [
+    { sourceId: 'gmail', selected: true, phase: 'partial', queryVisible: 12 },
+    { sourceId: 'drive', selected: true, phase: 'checked', queryVisible: 2 }
+  ] });
   assert.equal((page.match(/data-action="finish-copy-question-/g) || []).length, 3);
-  assert.match(page, /What did I spend on software last month\?/);
-  assert.match(page, /Which clients owe us money\?/);
-  assert.match(page, /Summarize this week&#39;s emails about &lt;client&gt;/);
+  assert.match(page, /files you have loaded[\s\S]*emails you have loaded/);
+  assert.doesNotMatch(page, /spend on software|owe us money/);
   assert.match(page, /1–2 weeks/);
   assert.match(page, /When daily refresh is on/);
   assert.match(page, /Help with my Brain/);
@@ -204,11 +209,11 @@ function page(clipboard) {
   return { get, sent, focused, click: action => click({ target: { closest() { return { type: 'button',
     disabled: false, dataset: { action } }; } } }) };
 }
-test('real page copies a fixed example and announces success only after clipboard success', async () => {
+test('real page copies the displayed example and announces success only after clipboard success', async () => {
   const copied = []; let resolve;
   const p = page({ writeText(value) { copied.push(value); return new Promise(done => { resolve = done; }); } });
   p.click('finish-copy-question-0');
-  assert.deepEqual(copied, ['What did I spend on software last month?']);
+  assert.deepEqual(copied, ['What are the main topics in the files you have loaded?']);
   assert.doesNotMatch(p.get('finish-copy-status').textContent, /Copied/);
   resolve(); await Promise.resolve(); await Promise.resolve();
   assert.match(p.get('finish-copy-status').textContent, /Copied/);
@@ -217,7 +222,7 @@ test('real page copies a fixed example and announces success only after clipboar
 test('clipboard failure and absent clipboard offer manual copy without a false success', async () => {
   for (const clipboard of [undefined, { writeText() { return Promise.reject(Error('denied')); } }]) {
     const p = page(clipboard);
-    p.click('finish-copy-question-1');
+    p.click('finish-copy-question-0');
     await Promise.resolve(); await Promise.resolve();
     assert.match(p.get('finish-copy-status').textContent, /Select the question/);
     assert.doesNotMatch(p.get('finish-copy-status').textContent, /Copied/);
@@ -234,27 +239,29 @@ test('page receiver redraws and focuses the start guide after the primary action
 module.exports = { ready, finish, boot };
 
 // FINISH-LIVE: real page/reducer with a fake monotonic clock and inert host.
-function livePage() {
+function livePage(clipboard, restoredCreation = false) {
   const nodes = new Map(), sent = []; let receive, timer, click, now = 1000;
   const get = id => {
     if (!nodes.has(id)) nodes.set(id, { innerHTML: '', textContent: '', hidden: false,
       focus() {}, addEventListener() {}, querySelector() { return null; }, querySelectorAll() { return []; } });
     return nodes.get(id);
   };
-  app.bindPage({ document: { getElementById: get, addEventListener(type, fn) { if (type === 'click') click = fn; } }, forms,
+  app.bindPage({ document: { getElementById: get, addEventListener(type, fn) { if (type === 'click') click = fn; } }, forms, clipboard,
     webview: { addEventListener(_, fn) { receive = fn; }, postMessage(m) { sent.push(m); } },
     crypto: { getRandomValues: bytes => bytes.fill(sent.length + 1) }, clock: () => now, interval(fn) { timer = fn; } });
   const emit = data => receive({data});
   emit({...boot, flow});
   timer();
+  if (restoredCreation) emit({type:'creation-restored',run,accountId:'5'.repeat(32),
+    hostname:finish.hostname,planDigest:'6'.repeat(64),revision:1});
   emit({...finish, files:'unconfirmed', checks:'timeout', fileCount:null, answerReceipt:null});
-  assert.match(get('screen').innerHTML, /Set up and tested/, 'accepted real Finish reached');
+  assert.match(get('screen').innerHTML, restoredCreation ? /Set up bank connection/ : /Set up and tested/);
   const polls = () => sent.filter(m => m.type === 'finish-live-check');
   const reply = (values = {}, request = polls().at(-1)) => {
     assert.ok(request, 'real live-status request reached');
-    emit({type:'finish-live-status',operation,request:request.request,passkey:null,files:null,watch:null,bank:null,...values});
+    emit({type:'finish-live-status',operation,request:request.request,passkey:null,files:null,watch:null,bank:null,bankTransactions:null,...values});
   };
-  return {emit,reply,polls,html:()=>get('screen').innerHTML,
+  return {emit,reply,polls,sent,html:()=>get('screen').innerHTML,
     tick(ms) { now += ms; timer(); },
     click(action) { click({target:{closest(){return {type:'button',disabled:false,dataset:{action}};}}}); }};
 }
@@ -278,6 +285,19 @@ test('native window focus rechecks without overlapping an in-flight request', ()
   p.reply({bank:true}); assert.match(row(p.html(),'bank'),/finish-item complete/);
 });
 
+test('the spending example arrives with transaction proof and copies the new first question', () => {
+  const copied = [];
+  const p = livePage({ writeText(value) { copied.push(value); } });
+  p.reply({bank:true,bankTransactions:false});
+  assert.match(row(p.html(),'bank'), /Bank connected/);
+  assert.doesNotMatch(p.html(), /spend on software/);
+  p.tick(30000);
+  p.reply({bank:true,bankTransactions:true});
+  assert.match(p.html(), /Try one[\s\S]*?What did I spend on software last month\?[\s\S]*?finish-copy-question-0/);
+  p.click('finish-copy-question-0');
+  assert.deepEqual(copied, ['What did I spend on software last month?']);
+});
+
 test('connected bank returns from the real opening-bank screen to Finish ticked', () => {
   const p=livePage(); p.reply(); p.click('finish-open-bank');
   // The real reducer permits a saved receipt while the bank settings load.
@@ -289,6 +309,38 @@ test('connected bank returns from the real opening-bank screen to Finish ticked'
   assert.match(p.html(),/Set up and tested/);
   assert.match(row(p.html(),'bank'),/finish-item complete/);
   assert.doesNotMatch(p.html(),/Opening your bank connection page/);
+});
+
+test('the created Brain offers bank setup before showing Finish, with a local skip', () => {
+  const p = livePage(undefined, true);
+  assert.match(p.html(), /Connect your bank[\s\S]*Do this later/);
+  assert.doesNotMatch(p.html(), /Set up and tested|finish-start/);
+  const sent = p.sent.length;
+  p.click('bank-keys-later');
+  assert.equal(p.sent.length, sent, 'skipping the offer launches no native bank action');
+  assert.match(p.html(), /Set up and tested/);
+  assert.match(row(p.html(), 'bank'), /Connect or review your bank/);
+  p.emit({...finish,files:'unconfirmed',checks:'timeout',fileCount:null,answerReceipt:null});
+  assert.match(p.html(), /Set up and tested/, 'a later receipt does not repeat the offer');
+});
+
+test('accepting the new bank step reaches the existing protected entry, then Finish', () => {
+  const p = livePage(undefined, true);
+  p.click('finish-open-bank');
+  assert.deepEqual(p.sent.at(-1), {type:'finish-open-bank',operation});
+  p.emit({type:'bank-keys-ready',operation,environment:'sandbox',environmentLocked:false,registered:false});
+  assert.match(p.html(), /Save my bank keys[\s\S]*Do this later/);
+  p.click('bank-keys-later');
+  assert.deepEqual(p.sent.at(-1), {type:'bank-keys-later',operation});
+  assert.match(p.html(), /Set up and tested/);
+});
+
+test('a verified existing bank clears the offer and takes a resumed creation to Finish', () => {
+  const p = livePage(undefined, true);
+  p.reply({bank:true});
+  assert.match(p.html(), /Set up and tested/);
+  assert.match(row(p.html(), 'bank'), /Bank connected/);
+  assert.doesNotMatch(p.html(), /Set up bank connection/);
 });
 
 test('ten-minute deadline changes only pending rows to calm fallback and stops polling', () => {
@@ -326,21 +378,21 @@ test('live-status runner binds the saved Brain and returns only independently ob
     assert.equal(init.redirect,'error'); assert.equal(init.method,'GET');
     const body=url.endsWith('/devices')?{devices:[{credential_id:'synthetic-device'}]}:
       url.endsWith('/documents')?{rows:[{source_type:'drive',has_documents:true}]}:
-      {connections:[{status:'connected'}]};
+      {connections:[{status:'connected',history:{transactions_seen:0,staged_transactions:5}}]};
     return {ok:true,json:async()=>body};
   }};
   try {
     assert.equal(typeof readFinishStatus,'function');
-    assert.deepEqual(await readFinishStatus(product,manifest,'brain.example.invalid',options),{passkey:true,files:true,watch:true,bank:true});
+    assert.deepEqual(await readFinishStatus(product,manifest,'brain.example.invalid',options),{passkey:true,files:true,watch:true,bank:true,bankTransactions:false});
     assert.deepEqual(calls.sort(),['/api/admin/auth/devices','/api/admin/brain/documents','/api/bank-feed/status','key','watch'].sort());
     calls.length=0;
-    assert.deepEqual(await readFinishStatus(product,manifest,'other.example.invalid',options),{passkey:null,files:null,watch:null,bank:null});
+    assert.deepEqual(await readFinishStatus(product,manifest,'other.example.invalid',options),{passkey:null,files:null,watch:null,bank:null,bankTransactions:null});
     assert.deepEqual(calls,[],'host mismatch was checked before credentials or requests');
     let attempted=0;
     const offline=await readFinishStatus(product,manifest,'brain.example.invalid',{...options,readWatch:async()=>null,
       request:async()=>{attempted++;throw Error('SYNTHETIC_NETWORK_CODE');}});
     assert.equal(attempted,3,'all independent network decisions reached');
-    assert.deepEqual(offline,{passkey:null,files:null,watch:null,bank:null});
+    assert.deepEqual(offline,{passkey:null,files:null,watch:null,bank:null,bankTransactions:null});
     assert.doesNotMatch(JSON.stringify(offline),/SYNTHETIC_NETWORK_CODE|synthetic-key/);
   } finally {fs.rmSync(directory,{recursive:true,force:true});}
 });
@@ -382,7 +434,7 @@ test('the actual runner entry point supports Finish reads with closed stdin and 
     fs.writeFileSync(path.join(directory,'brain.mjs'),`
       export const resolveAdminKey=()=> 'synthetic-private-key';
       export const buildConfiguredDailyPlan=async()=>({enabled:true,ready:true,sources:[{key:'local_folder',enabled:true,class:'machine-pull',owner:'daily-task',status:'ready'}]});
-      globalThis.fetch=async url=>({ok:true,json:async()=>url.endsWith('/devices')?{devices:[{credential_id:'synthetic-device'}]}:url.endsWith('/documents')?{rows:[{source_type:'documents',has_documents:true}]}:{connections:[{status:'connected'}]}});
+      globalThis.fetch=async url=>({ok:true,json:async()=>url.endsWith('/devices')?{devices:[{credential_id:'synthetic-device'}]}:url.endsWith('/documents')?{rows:[{source_type:'documents',has_documents:true}]}:{connections:[{status:'connected',history:{transactions_seen:3}}]}});
       console.log('SYNTHETIC_PRIVATE_NOISE');
     `);
     fs.writeFileSync(path.join(directory,'operations/daily-refresh-scheduler.mjs'),`export const statusDailyRefreshSchedule=()=>({installed:true,enabled:true,verified:true,definition_matches_plan:true,plan_matches_registered_definition:true,registered_node_usable:true,registered_runner_usable:true});`);
@@ -390,7 +442,7 @@ test('the actual runner entry point supports Finish reads with closed stdin and 
       path.join(directory,'manifest.json'),'brain.example.invalid','--finish-status'],{
         input:'',encoding:'utf8',timeout:5000,env:{HOME:directory,USERPROFILE:directory,BRAIN_NO_WRANGLER_LOGIN:'1'}});
     assert.ifError(child.error);assert.equal(child.status,0);
-    assert.deepEqual(JSON.parse(child.stdout),{passkey:true,files:true,watch:true,bank:true},'real --finish-status branch reached');
+    assert.deepEqual(JSON.parse(child.stdout),{passkey:true,files:true,watch:true,bank:true,bankTransactions:true},'real --finish-status branch reached');
     assert.equal(child.stderr,'');assert.doesNotMatch(child.stdout,/SYNTHETIC_PRIVATE_NOISE|synthetic-private-key|synthetic-device/);
   } finally {fs.rmSync(directory,{recursive:true,force:true});}
 });
@@ -409,7 +461,7 @@ test('registered guest keys, unrelated documents and saved bank keys cannot tick
           {setup_available:true,connections:[{status:'reauth_required'}]}};
       }});
     assert.equal(attempts,3,'all three real reader decisions reached');
-    assert.deepEqual(result,{passkey:false,files:false,watch:false,bank:false});
+    assert.deepEqual(result,{passkey:false,files:false,watch:false,bank:false,bankTransactions:false});
   } finally {fs.rmSync(directory,{recursive:true,force:true});}
 });
 

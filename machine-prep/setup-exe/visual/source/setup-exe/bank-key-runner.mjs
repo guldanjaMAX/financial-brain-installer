@@ -127,7 +127,7 @@ export async function readFinishWatch(product, manifest, value, options = {}) {
     schedule.registered_node_usable === true && schedule.registered_runner_usable === true;
 }
 export async function readFinishStatus(product, manifest, expectedHost, options = {}) {
-  const status = {passkey:null,files:null,watch:null,bank:null};
+  const status = {passkey:null,files:null,watch:null,bank:null,bankTransactions:null};
   try {
     const stat = lstatSync(manifest);
     if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1) return status;
@@ -162,8 +162,14 @@ export async function readFinishStatus(product, manifest, expectedHost, options 
           device.grant_id == null && device.document_grant_id == null) : null),
         read('files','/api/admin/brain/documents', body => Array.isArray(body?.rows) ? body.rows.some(row =>
           sources.includes(row?.source_type) && row.has_documents === true) : null),
-        read('bank','/api/bank-feed/status', body => Array.isArray(body?.connections) ?
-          body.connections.some(item => item?.status === 'connected') : null),
+        read('bank','/api/bank-feed/status', body => {
+          if (!Array.isArray(body?.connections)) return null;
+          // This counter is for promoted history. Staged transactions may still
+          // be waiting for the owner to assign their accounts.
+          status.bankTransactions = body.connections.some(item =>
+            Number.isSafeInteger(item?.history?.transactions_seen) && item.history.transactions_seen > 0);
+          return body.connections.some(item => item?.status === 'connected');
+        }),
       ]);
     };
     await Promise.all([watch(),remote()]);
@@ -192,7 +198,7 @@ async function main() {
     const receipt = await saveBankKeys(product,process.argv[3],process.argv[4],input,
       stage => output(JSON.stringify({stage}) + '\n'),{runtimeURL});
     output(JSON.stringify(receipt) + '\n');
-  } catch { if(process.argv[5] === '--finish-status') {output(JSON.stringify({passkey:null,files:null,watch:null,bank:null})+'\n');return;} output(JSON.stringify({...result(phase === 'input' ? 'invalid' : 'unavailable'),daily:dailyAttention()}) + '\n'); }
+  } catch { if(process.argv[5] === '--finish-status') {output(JSON.stringify({passkey:null,files:null,watch:null,bank:null,bankTransactions:null})+'\n');return;} output(JSON.stringify({...result(phase === 'input' ? 'invalid' : 'unavailable'),daily:dailyAttention()}) + '\n'); }
   finally { if (input) input.clientId = input.secret = null; }
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await main();

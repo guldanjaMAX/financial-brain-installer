@@ -47,7 +47,7 @@ public static class SetupBankKeys
     // Same protected installed-runtime runner as bank setup, in a read-only mode.
     internal static Dictionary<string,object> ReadFinishStatus(string root, string hostname, CancellationToken cancellation)
     {
-        var pending = new Dictionary<string,object>{{"passkey",null},{"files",null},{"watch",null},{"bank",null}};
+        var pending = new Dictionary<string,object>{{"passkey",null},{"files",null},{"watch",null},{"bank",null},{"bankTransactions",null}};
         Process child = null;
         var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         deadline.CancelAfter(TimeSpan.FromSeconds(20));
@@ -87,8 +87,8 @@ public static class SetupBankKeys
             text.Append(buffer,0,count);
         }
         var value = ControlJson.Object(new JavaScriptSerializer().DeserializeObject(text.ToString()));
-        if (value.Count != 4) throw new InvalidDataException();
-        foreach (string key in new[]{"passkey","files","watch","bank"})
+        if (value.Count != 5) throw new InvalidDataException();
+        foreach (string key in new[]{"passkey","files","watch","bank","bankTransactions"})
             if (!value.ContainsKey(key) || (value[key] != null && !(value[key] is bool))) throw new InvalidDataException();
         return value;
     }

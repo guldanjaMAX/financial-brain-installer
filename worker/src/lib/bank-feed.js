@@ -338,10 +338,10 @@ export function bankFeedOwnerErrorMessage(data, status) {
     const base = `This page's address is not on the Allowed redirect URIs list in your Plaid dashboard, so Plaid would not open. Nothing was changed. In the Plaid dashboard for this environment, add exactly ${address} under Developers, API, Allowed redirect URIs. Then select Connect a bank again.`;
     return `${base} Reference code: ${code || "INVALID_FIELD"}.`;
   }
+  if (code === "plaid_account_inventory_unavailable") return "Your accounts are on their way.";
   const messages = {
     session_required: "Your sign-in has ended. Return to your Brain, sign in, and open this page again.",
     owner_required: "This page is available only to the Brain owner.",
-    plaid_account_inventory_unavailable: "The bank is connected, but its account list is still arriving. Wait a moment and check again.",
     bank_account_status_unavailable: "We could not safely read the account list. Your connection is unchanged. Please check again.",
     bank_account_assignment_unavailable: "We could not safely save that choice. Nothing was moved. Please try the same choice again.",
     bank_account_reassignment_requires_review: "This account already has financial history under another business. A technician should review it before anything moves.",
@@ -2234,14 +2234,26 @@ function renderAccounts(accounts, entities) {
     root.append(group);
   }
 }
+async function getAccountInventory() {
+  try {
+    const inventory = await get("/api/bank-feed/accounts");
+    if (!Array.isArray(inventory?.accounts)) throw new Error("The account list is unavailable. Nothing is being shown as empty.");
+    return inventory;
+  } catch (error) {
+    if (error.code === "plaid_account_inventory_unavailable") return null;
+    throw error;
+  }
+}
 async function loadAccounts(options) {
   const quiet = options && options.quiet;
   if (!quiet) accountSay("Checking connected accounts…");
   try {
-    const values = await Promise.all([get("/api/bank-feed/accounts"), ownedEntities()]);
-    const data = values[0];
-    const entities = values[1];
-    if (!Array.isArray(data.accounts)) throw new Error("The account list is unavailable. Nothing is being shown as empty.");
+    const data = options?.inventory ?? await getAccountInventory();
+    if (data === null) {
+      accountSay("Your accounts are on their way.");
+      return 0;
+    }
+    const entities = await ownedEntities();
     if (entities.length === 0) el("entity-details").open = true;
     renderAccounts(data.accounts, entities);
     if (data.accounts.length === 0) {
@@ -2262,14 +2274,6 @@ async function loadAccounts(options) {
     accountSay(error.message, true);
     return -1;
   }
-}
-async function waitForAccounts() {
-  for (let attempt = 0; attempt < 8; attempt++) {
-    await new Promise((resolve) => setTimeout(resolve, 1250));
-    const count = await loadAccounts({ quiet: true });
-    if (count > 0) return;
-  }
-  accountSay("The connection is saved, but the account list is still loading. You can leave this page open or check again in a few minutes.");
 }
 // Page-only copy of the Access bank outcome mapping. This never changes the
 // stored health, exceptions, or the confidence used by money answers.
@@ -2298,12 +2302,13 @@ function bankRowOutcome(bank, now) {
 }
 let stepConnections = [];
 let stepAccounts = null;
+let accountsArriving = false;
 let stepOwnersDone = false;
 let addingBank = false;
 let addingBankCount = 0;
 let connectionLoadBusy = false;
 let progressTimer = null;
-const progressStartedAt = Date.now();
+let progressStartedAt = Date.now();
 const repairParams = new URLSearchParams(location.search);
 let repairRequested = repairParams.get("mode") === "reauthorise";
 let repairSyncAt;
@@ -2330,10 +2335,14 @@ function renderBankSteps() {
   el("accounts-heading").textContent = ownersDone ? "✓ STEP 2 of 3 · Every account has an owner" : "STEP 2 of 3 · Whose accounts are these?";
   el("accounts-heading").className = ownersDone ? "ok" : "";
   if (hasAccounts && location.hash === "#accounts") el("account-step").open = true;
-  el("arrival-status").hidden = !connected || Boolean(hasAccounts);
+  el("arrival-status").hidden = !accountsArriving && (!connected || Boolean(hasAccounts));
   const problem = outcomes.find((outcome) => outcome.kind === "problem");
-  el("arrival-status").textContent = problem ? problem.line : "○ Working on it · Plaid is sending your accounts. Usually under a minute. We check for up to 30 minutes; then use Check again.";
-  el("arrival-status").className = problem ? "err" : "note";
+  const arrivalProblem = !accountsArriving && problem;
+  el("arrival-status").textContent = arrivalProblem ? arrivalProblem.line :
+    "Your accounts are on their way. " + (Date.now() - progressStartedAt < 30 * 60 * 1000
+      ? "This page checks automatically."
+      : "Use Check again to see if they’ve arrived.");
+  el("arrival-status").className = arrivalProblem ? "err" : "note";
   el("sync-step").hidden = !ownersDone;
   el("sync-heading").textContent = current ? "STEP 3 of 3 · Done ✓" : "STEP 3 of 3 · Loading your transactions";
   el("sync-heading").className = current ? "ok" : "";
@@ -2398,14 +2407,17 @@ async function loadConnections() {
       }
       root.append(row);
     }
-    const progress = await get("/api/bank-feed/accounts");
-    if (!Array.isArray(progress.accounts)) throw new Error("The account list is unavailable. Nothing is being shown as empty.");
-    stepAccounts = progress.accounts;
+    const inventory = await getAccountInventory();
+    accountsArriving = inventory === null;
+    stepAccounts = inventory?.accounts ?? null;
     // Only reload the existing owner UI when the account inventory changes.
     // Status polling must not reset an owner's unsaved per-account choices.
-    if (el("accounts").querySelectorAll("article").length !== stepAccounts.length) await loadAccounts({ quiet: true });
+    if (stepAccounts && el("accounts").querySelectorAll("article").length !== stepAccounts.length) {
+      await loadAccounts({ quiet: true, inventory });
+    }
     renderBankSteps();
   } catch (error) {
+    accountsArriving = false;
     stepAccounts = null;
     renderBankSteps();
     el("saved-connections").hidden = false;
@@ -2484,8 +2496,8 @@ async function start(existing) {
         say(requestedMode === "reauthorise"
           ? "Your bank sign-in is repaired. We’re checking for updates. Your saved history stays in place."
           : "Connected. We’re finding your accounts now. Choose who owns each one before its transactions are added.");
+        progressStartedAt = Date.now();
         loadConnections();
-        waitForAccounts();
       } catch (e) {
         // A failed completion must not pin this tab (or a restored copy) to the
         // same Link token. The server still fences any unknown exchange outcome.

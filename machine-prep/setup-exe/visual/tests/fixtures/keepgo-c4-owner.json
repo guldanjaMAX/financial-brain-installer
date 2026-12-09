@@ -3,12 +3,12 @@
   "files": {
     "source/setup-exe/SetupTest.cs": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "source/setup-exe/SetupTestJourney.cs": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-    "source/setup-exe/VisualHost.cs": "1be8e7c299c91416bc707cd512fb2931c4ed92010799a964ba352e37eaee5b16",
+    "source/setup-exe/VisualHost.cs": "9f8198e35f04b3262cf6bdd50660862bfde60c4d4dacd942ca16a50c5dbccfcf",
     "source/setup-exe/build.ps1": "b00019c0644e85a110fa1caab80a144065c1ca2a80dfbbe72dac09d562fd905c",
     "source/setup-exe/VisualLauncher.cs": "d89c4f90ec449c2cb1144860959770500b030bd4de4dd90a15bf26829237cb95",
     "source/setup-exe/verify-test-separation.ps1": "b5305117968ca5422ee572030a0f8d1ccdb2f4ffb93fcd97c3bf28982bc587fa",
-    "ui/app.js": "ec7d9b53cf82ff4677eaa7f2195ab56b470752f34fe10fa81134a93089aea27b",
-    "ui/setup-forms.js": "fb9fbcacb2656fe18ed57c7b120fcb9728ca72f4065278fcb64da589f3149df4",
+    "ui/app.js": "8df2a91f65769f872b942950cd15e5271d4fc3483db926ba8b8c21042987c28b",
+    "ui/setup-forms.js": "35b4e26a110d76e3302bd258add101df09923e0c6c31ffcf824d6fa1a5481b09",
     "contracts/setup-catalog-v2.json": "147c473e441067263a84bd91736fc90fb4cd0b732790e86e6924fe9cb62186e3"
   },
   "base_contract": "C9 candidate pins with reviewed Route A and Finish live status"
