@@ -21,6 +21,7 @@ import * as cli from "../brain.mjs";
 import { ownerSelfcheckRows, ownerUpdateRows } from "../operations/owner-checklist.mjs";
 import { updateSelfcheckMessage } from "../operations/update-selfcheck.mjs";
 import { reviewedSkillContent } from "../operations/claude-skill.mjs";
+import { FINANCIAL_MAP_READ_NOTICE } from "../worker/src/lib/financial-map-interview.js";
 import { renderCliCommands } from "../operations/cli-guidance.mjs";
 import { MONEY_RULES_LINE } from "../operations/answer-setup-copy.mjs";
 import { sourceModuleHarness } from "./helpers/source-module-harness.mjs";
@@ -192,7 +193,9 @@ test("a: verbatim inputs, platform control, assistant substitution and one sessi
       /- If answer_error says today's spending limit was reached[^\n]+/,
       "- If answer_error says today's spending limit was reached, give the time the Brain's answer model resumes in the owner's own time zone (answer_resumes_at, which is midnight UTC). The same limit also covers reading scanned pages. Do not suggest an Anthropic key command for a built-in Brain, and do not retry.",
     );
-    assert.equal(text, `${BEGIN}\n${expectedContract}\n${inner}\n${template('help-note-v1.md')}${END}\n`);
+    // Compare the locked answer templates byte for byte around the separately tested Map entry.
+    const withoutMapEntry = text.replace(/\n## Set up my Financial Map\n[\s\S]*?(?=\n# Money questions:)/, "");
+    assert.equal(withoutMapEntry, `${BEGIN}\n${expectedContract}\n${inner}\n${template('help-note-v1.md')}${END}\n`);
     assert.equal(text.includes("ls -d ~/.financial-brain-v0.4."), false);
     assert.equal(text.includes("{{BRAIN_ASK_COMMAND}}"), false, "money uses MCP directly on every platform");
     const codex = workspace.renderOwnerRulesSection({ platformName, assistant: "codex" });
@@ -944,6 +947,92 @@ test("i: skill insertion is exact, bounded and renders answer-setup commands on 
   }
 });
 
+
+test("standalone Financial Map setup reaches both guides and the packaged skill after refresh", async (t) => {
+  const heading = "## Set up my Financial Map";
+  const longPhrase = "Please help me set up my Financial Map, one question at a time";
+  const installed = [];
+  const hostRoot = resolve("/");
+  const nodePath = hostRoot.padEnd(workspace.MAX_OWNER_GUIDE_EXECUTABLE_PATH_CHARACTERS, "n");
+  const unrelated = "\n## Owner notes outside the managed rules\nKeep this text.\n";
+  for (const [answerSetup, retrieval, answerTool] of [
+    ["built-in", {}, "brain_search"],
+    ["opus-sonnet", { answer_model: "claude-opus-5-5", gate_model: "claude-sonnet-5-5" }, "brain_think"],
+  ]) {
+    const { root, manifest } = fixture(t);
+    writeFileSync(manifest, JSON.stringify({ retrieval }));
+    for (const [assistant, filename, marker] of writers) {
+      const target = join(root, filename);
+      writeFileSync(target, [marker, BEGIN, ACCOUNT_HEADING, ...ACCOUNTS, SAVE_HEADING, END, unrelated].join("\n"));
+      const refresh = assistant === "claude" ? cli.refreshClaudeWorkspaceGuideAfterUpdate : cli.refreshCodexWorkspaceGuideAfterUpdate;
+      const calls = [];
+      const refreshOptions = {
+        ...options, ...countedGuideWriters(calls), nodePath,
+        reportOk: () => {}, reportInfo: () => {}, reportWarning: () => {},
+      };
+      const result = refresh(manifest, refreshOptions);
+      assert.equal(result.status, "written", `${filename} writer accepted the ${answerSetup} refresh`);
+      assert.equal(result.path, target);
+      const content = readFileSync(target, "utf8");
+      assert.ok(content.includes(`For every non-money question, use ${answerTool} first`));
+      assert.ok(content.includes(ACCOUNTS.join("\n")), `${filename} preserved the account notes`);
+      assert.ok(content.endsWith(unrelated), `${filename} preserved text after the managed section`);
+      assert.equal(refresh(manifest, refreshOptions).status, "verified");
+      assert.deepEqual(calls, [assistant, assistant]);
+      assert.equal(readFileSync(target, "utf8"), content);
+      installed.push([`${filename} (${answerSetup})`, content.split(BEGIN)[1].split(END)[0]]);
+    }
+  }
+  assert.equal(installed.length, 4, "both assistant guides reached accepted writes and exact file readback for both answer configurations");
+  t.diagnostic("Both guides reached written and verified with exact readback for both answer configurations.");
+
+  const skillPath = new URL("../skills/financial-brain-technician/SKILL.md", import.meta.url);
+  const skill = reviewedSkillContent(skillPath);
+  const { root: home } = fixture(t);
+  const skillRefresh = cli.refreshTechnicianSkillsAfterUpdate({
+    claudeSkillOptions: { home, agentRoots: [".claude", ".codex"] },
+    reportOk: () => {}, reportWarning: () => {},
+  });
+  assert.equal(skillRefresh.status, "ready");
+  assert.deepEqual(skillRefresh.results.map(({ root, status }) => [root, status]), [
+    [".claude", "installed"], [".codex", "installed"],
+  ]);
+  for (const { path } of skillRefresh.results) assert.equal(readFileSync(path, "utf8"), skill);
+
+  for (const [label, content] of [...installed, ["reviewed technician skill", skill]]) {
+    await t.test(label, () => {
+      const route = content.split(`\n${heading}\n`)[1]?.split("\n## ")[0] ?? "";
+      assert.deepEqual({
+        shortPhrase: content.includes("Set up my Financial Map"),
+        standaloneRoute: route.includes("standalone") && route.includes("brain_financial_map"),
+        ...(content === skill && { skillTrigger: /^description: .*Set up my Financial Map/m.test(skill) }),
+      }, {
+        shortPhrase: true,
+        standaloneRoute: true,
+        ...(content === skill && { skillTrigger: true }),
+      }, `${label} exposes the explicit owner phrase and standalone Map setup entry`);
+      assert.ok(route.includes(longPhrase));
+      assert.match(route, /Skip Optimize,\s+installer setup, reconnect/);
+      const interview = content === skill ? skill : route;
+      assert.ok(interview.replace(/\s+/g, " ").includes(FINANCIAL_MAP_READ_NOTICE));
+      assert.ok(/one short adaptive question/.test(interview));
+      if (content === skill) {
+        assert.match(route, /Use only the Map read notice, interview, approved preview and fresh\s+passkey steps below/);
+        assert.ok(/separate explicit owner approval outside Optimize/.test(skill));
+        assert.ok(/signed-in[\s\S]*fresh passkey/.test(skill));
+      } else {
+        assert.match(route, /explicit\s+approval of the exact draft before calling `brain_financial_map` in `mode: "preview"`/);
+        assert.match(route, /Keep normal approvals on/);
+        assert.match(route, /signed-in[\s\S]*fresh passkey/);
+        assert.match(route, /read-only, or a read or preview fails, preserve the evidence and working answers/);
+      }
+      assert.ok(/five (?:answer )?parts/.test(content), "the five-part answer contract is present");
+      assert.ok(/Never raise a (?:returned|tool) score/.test(content), "the score ceiling is present");
+      assert.ok(/keep confidence labels and percentages internal|Never show owners confidence labels or percentages/i.test(content),
+        "the guidance keeps confidence labels and scores private");
+    });
+  }
+});
 
 test("renderer validates kit markers, placeholder and the single Codex substitution with valid controls", () => {
   const originalRead = fs.readFileSync;

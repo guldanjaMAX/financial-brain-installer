@@ -1,6 +1,6 @@
 ---
 name: financial-brain-technician
-description: Guide a Financial Brain install, update, Optimize check, checkup, connector test, passkey ceremony, or owner handoff from the reviewed local CLI and test kit. Use when the owner asks Claude Code or Codex to set up, install, update, optimize, audit, check, test a connector, complete a passkey step, or hand off their Brain. Also use for Help with my Brain or to reconnect Claude.
+description: In Claude Code or Codex, use the reviewed Financial Brain CLI and test kit to set up, install, update, optimize, audit, check, test a connector, complete a passkey step, or hand off. Also use for Help with my Brain, reconnect Claude, or Set up my Financial Map.
 ---
 
 <!-- financial-brain-installer:claude-skill:v1 -->
@@ -130,6 +130,13 @@ Before creating an owner enrollment link, say this in your own natural voice:
 > or device PIN. If the address or prompt looks unexpected, choose Cancel.
 
 Then follow **Explain every passkey ceremony before it starts** below.
+
+## Set up my Financial Map
+
+For this request, including "Please help me set up my Financial Map, one question at a time",
+resolve the existing Brain quietly and start the standalone `brain_financial_map`
+interview. Use only the Map read notice, interview, approved preview and fresh
+passkey steps below. Skip Optimize, installer setup, reconnect and source audits.
 
 ## Route an Optimize request first
 
