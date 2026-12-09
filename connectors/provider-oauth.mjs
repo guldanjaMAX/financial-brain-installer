@@ -143,6 +143,9 @@ const QUICKBOOKS_ENVIRONMENTS = new Set(["sandbox", "production"]);
 const QUICKBOOKS_SOURCE_REGISTRY_KEY = "quickbooks_source_bindings";
 const MICROSOFT_ACCOUNT_FINGERPRINT = /^[a-f0-9]{64}$/;
 const MICROSOFT_PROFILE_URL = "https://graph.microsoft.com/v1.0/me?$select=id";
+const MICROSOFT_RECONNECT_CODES = new Set([
+  "reconsent_required", "reconnect_required", "not_connected", "missing_refresh_token", "refresh_expired",
+]);
 
 export class ProviderOAuthError extends Error {
   constructor(provider, phase, message, { status = null, code = null, uncertain = false } = {}) {
@@ -153,6 +156,8 @@ export class ProviderOAuthError extends Error {
     this.status = status;
     this.code = code;
     this.uncertain = uncertain;
+    if (provider === "microsoft" &&
+        (MICROSOFT_RECONNECT_CODES.has(code) || providerAuthCode(this, provider))) this.supportCode = "AUTH_EXPIRED";
   }
 }
 
@@ -467,10 +472,21 @@ async function prepareMicrosoftPriorConnection(connection, { fetchImpl, now, sto
     // access grant expired, refresh and persist it before the browser ceremony,
     // then resolve /me. This keeps a replacement refresh token durable even if
     // the owner closes the later consent window.
-    const refreshed = await refreshProviderCredentials("microsoft", connection, {
-      fetchImpl, now, storage,
-      ...(assertOwned ? { credentialLock: { assertOwned } } : {}),
-    });
+    let refreshed;
+    try {
+      refreshed = await refreshProviderCredentials("microsoft", connection, {
+        fetchImpl, now, storage,
+        ...(assertOwned ? { credentialLock: { assertOwned } } : {}),
+      });
+    } catch (failure) {
+      // A dead legacy grant must not prevent the fresh owner ceremony. Keep
+      // its durable fence/cursors; fresh /me proof will create a separate binding.
+      // Transport and persistence failures still stop before sign-in.
+      if (!providerAuthCode(failure, "microsoft") &&
+          !["missing_refresh_token", "refresh_expired"].includes(failure?.code)) throw failure;
+      assertOwned?.();
+      return loadProviderCredentials("microsoft", storage);
+    }
     assertOwned?.();
     identified = await resolveMicrosoftConnectionIdentity(refreshed, fetchImpl);
   }
@@ -1075,9 +1091,20 @@ export function providerCredentialStatus(provider, options = {}) {
   let connected = false;
   try {
     const connection = loadProviderCredentials(config.provider, { ...options, migrateLegacy: false });
-    if (connection?.oauth_refresh_fence) return {
-      connected: false, readable: true, storage: envelope, code: "refresh_outcome_unknown",
-      reason: "this connection requires reconnect; sign in again before using it",
+    if (connection?.oauth_refresh_fence) {
+      const retryPending = canRecoverMicrosoftTimeout(config.provider, connection);
+      return {
+        connected: false, readable: true, storage: envelope,
+        code: retryPending ? "refresh_retry_pending" : "refresh_outcome_unknown",
+        ...(config.provider === "microsoft" ? { reconnect_required: !retryPending } : {}),
+        reason: retryPending ? "Microsoft renewal timed out; the next refresh can retry once without sign-in."
+          : "this connection requires reconnect; sign in again before using it",
+      };
+    }
+    if (config.provider === "microsoft" && connection &&
+        Array.isArray(connection.scopes) && !connection.scopes.some(scope => /(^|\/)calendars\.read$/i.test(scope))) return {
+      connected: Boolean(connection), readable: true, storage: envelope, code: "reconsent_required", reconnect_required: true,
+      reason: "Needs you: sign in to Microsoft again and approve read-only calendar access.",
     };
     connected = Boolean(connection);
   } catch { connected = false; }
@@ -1243,6 +1270,7 @@ async function exchangeToken(provider, fields, credentials, {
       code: clean(payload.error || data?.code || `http_${response.status}`).slice(0, 80),
     });
     failure.providerAuthCode = providerResponseAuthCode(config.provider, data, response.status);
+    if (config.provider === "microsoft" && failure.providerAuthCode) failure.supportCode = "AUTH_EXPIRED";
     throw failure;
   }
   if (config.provider === "microsoft") {

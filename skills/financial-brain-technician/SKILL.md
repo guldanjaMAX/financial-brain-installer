@@ -1015,6 +1015,26 @@ Never send credentials, keys, balances, account numbers, source file contents or
 
 Optional `routines`: source, present, UTC last_run_at, result completed/failed/running/skipped/never. Rebind after checkup. No private text or Brain-receipt proof.
 
+## Reconnect Microsoft during a calendar or Outlook repair
+
+For "Fix my calendar" or an Outlook repair, a saved Microsoft credential alone
+does not prove usable access. Read the connector status and the actual failed
+refresh reason. A missing `Calendars.Read` grant, `reconnect_required` status,
+or a typed Microsoft sign-in failure needs the owner's sign-in. Do not stop at
+an unverified newest-event date or send the owner to email support first.
+
+Offer one question: "Microsoft needs your sign-in again. Reconnect it now?"
+On yes, explain the read-only permissions and run the existing
+`brain connect microsoft <manifest>` ceremony using the discovered full CLI
+and manifest paths. Reuse the protected OAuth client; never request credentials
+in chat. Do not disconnect, reset, erase history, or edit the saved cursor.
+After sign-in, preview the Microsoft refresh, then continue the already approved
+repair and verify its source receipt and event coverage. A timeout, provider
+outage, ambiguous persistence failure or an incomplete event walk alone does
+not establish that consent is broken; state the actual missing proof instead.
+Unattended daily refresh must never start a browser. Relay its sign-in attention
+and offer this attended ceremony on the next helper run.
+
 ## Updates and checkups
 
 - Show checkmarks first, one per verified pass. Use a line per source

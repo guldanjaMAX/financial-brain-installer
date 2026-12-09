@@ -38792,7 +38792,9 @@ export async function cmdIngestProvider(m, manifestPath, flags, options = {}) {
         throw Object.assign(new Fatal(error.message + debug), { code: error.code });
       }
       if (provider === "microsoft" && ["NETWORK_UNREACHABLE", "AUTH_EXPIRED", "MICROSOFT_ACCOUNT_NOT_SUPPORTED"].includes(error?.supportCode)) {
-        dieWithSupportCode(error.message, error.supportCode);
+        dieWithSupportCode(error.supportCode === "AUTH_EXPIRED"
+          ? "Needs you: sign in to Microsoft again. Ask the helper to reconnect Microsoft, then retry this refresh."
+          : error.message, error.supportCode);
       }
       if (["reconnect_required", "refresh_outcome_unknown", "refresh_persistence_unverified"].includes(error?.code)) {
         dieWithSupportCode(error.message, "AUTH_EXPIRED");
