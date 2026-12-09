@@ -188,6 +188,7 @@ import {
   UNMEASURED_GMAIL_FAILURE, DROPBOX_COVERAGE_VERSION,
 } from "./lib/source-receipt.js";
 import { parseLocalCloudWaiting } from "./lib/local-cloud-waiting.js";
+import { localDriveScopeStatements, readLocalDriveScope } from "./lib/drive-source-scope.js";
 import {
   beginOwnerNoteWrite, completeOwnerNoteWrite, failOwnerNoteWrite, OwnerNoteLifecycleError,
 } from "./lib/owner-notes.js";
@@ -3126,6 +3127,13 @@ async function handleSourceReceipt(env, request) {
     return jsonResponse({ error: error.message }, 400);
   }
 
+  let driveScopeStatements=[];
+  if (Object.hasOwn(body, 'drive_scope')) {
+    try {
+      if (requestedKind !== 'drive' || source !== body.source) throw new Error();
+      driveScopeStatements=await localDriveScopeStatements(env,source,body.drive_scope);
+    } catch { return jsonResponse({error:'Drive policy scope could not be verified.',code:'drive_scope_unverified'},409); }
+  }
   let kind;
   try {
     ({ kind } = await resolveSourceKind(env, { source, requestedKind, defaultKind }));
@@ -3158,6 +3166,7 @@ async function handleSourceReceipt(env, request) {
     const startedMs = receiptTimeMs(body?.started_at);
     const startedAt = new Date(startedMs).toISOString();
     await env.DB.batch([
+      ...driveScopeStatements,
       ...legacyOmission,
       env.DB.prepare(
         `INSERT INTO sources (name,kind,status,created_at,stale_reason)
@@ -3188,7 +3197,9 @@ async function handleSourceReceipt(env, request) {
         "INSERT INTO source_events (source_name,event,at,detail) VALUES (?1,'ingest',?2,?3)"
       ).bind(source, startedAt, `status=indexing run_id=${runId} lane=${lane} ${detail}`.slice(0, 500)),
     ]);
+    const driveScopeReadback=driveScopeStatements.length ? await readLocalDriveScope(env,source,body.drive_scope) : null;
     return jsonResponse({ source, kind, status, run_id: runId, lane, started_at: startedAt,
+      ...(driveScopeReadback ? {drive_scope:driveScopeReadback} : {}),
       ...(unreadInputs ? { unread_inputs: unreadInputs } : {}),
       ...(kind === "dropbox" ? { dropbox_coverage_version: DROPBOX_COVERAGE_VERSION, dropbox_checkpoint_pending: true } : {}) });
   }
@@ -3267,7 +3278,7 @@ async function handleSourceReceipt(env, request) {
       .every(field => Object.hasOwn(body, field) && Number.isSafeInteger(body[field]) && body[field] >= 0) &&
     body.docs_failed === 0 && typeof body.started_at === "string" && typeof body.completed_at === "string" &&
     Number.isFinite(Date.parse(body.started_at)) && Date.parse(body.completed_at) >= Date.parse(body.started_at);
-  const statements = [...legacyOmission];
+  const statements = [...driveScopeStatements,...legacyOmission];
 
   if (status === "ready") {
     statements.push(env.DB.prepare(
@@ -3363,9 +3374,11 @@ async function handleSourceReceipt(env, request) {
     if (signInAttempt) statements.push(signInAttempt);
   }
   await env.DB.batch(statements);
+  const driveScopeReadback=driveScopeStatements.length ? await readLocalDriveScope(env,source,body.drive_scope) : null;
 
   return jsonResponse({
     source, kind, status, documents, logical_documents: documents,
+    ...(driveScopeReadback ? {drive_scope:driveScopeReadback} : {}),
     stored_documents: storedDocuments, counts_measured: false, completed_at: completedAt,
     ...(kind === "dropbox" ? { dropbox_coverage_version: DROPBOX_COVERAGE_VERSION } : {}),
     ...(runId ? { run_id: runId } : {}),

@@ -327,6 +327,7 @@ async function windowsNativeArchitectureLib() {
   return await import("./operations/windows-native-architecture.mjs");
 }
 import { bindLocalDriveSource } from "./operations/drive-source-account.mjs";
+import { localDriveScopeReceipt } from "./operations/drive-scope-receipt.mjs";
 import { readDriveAccountId, driveAccountIdOK, driveIdentityError, DRIVE_ACCOUNT_MISMATCH } from "./worker/src/lib/drive-account-identity.js";
 import { authorize, readDesktopOAuthClient, fetchConnectedAccountEmail, inspectGoogleTokenStorage, loadTokens, loadTokensReadOnly, saveTokens, createTokenProvider, tokenStorageDescription, tokenStorageStatus, SCOPES, DEFAULT_PORT } from "./connectors/google-auth.mjs";
 import { openBrowser } from "./operations/desktop-browser.mjs";
@@ -16648,6 +16649,10 @@ export async function postSourceReceipt(base, adminKey, receipt, request = http,
       `source freshness receipt was not accepted (${res.status}): ${body?.error || raw.slice(0, 160) || "invalid response"}`
     ), { httpStatus: res.status });
   }
+  if (receipt.drive_scope && JSON.stringify(body.drive_scope) !== JSON.stringify(receipt.drive_scope)) {
+    throw Object.assign(new Error("Drive policy scope was not confirmed. Saved progress is retained; finish the software update before retrying."),
+      {code:"DRIVE_SCOPE_UNVERIFIED"});
+  }
   if (receipt.unread_inputs?.count > 0) {
     const expected = normalizeUnreadSummary(receipt.unread_inputs);
     if (!expected || JSON.stringify(normalizeUnreadSummary(body.unread_inputs)) !== JSON.stringify(expected)) {
@@ -19612,7 +19617,10 @@ const cmdIngestRemoteRun = async (
   const recordSourceReceipt = (receipt) => {
     assertLockOwned?.();
     const unread = unreadInputSummary(state);
-    return postReceipt(base, adminKey, { ...receipt, ...(state.unread_inputs ? { unread_inputs: unread } : {}),
+    const driveScope = which === "drive" && sourcePolicy
+      ? localDriveScopeReceipt({policy:sourcePolicy,policyFingerprint,state}) : null;
+    return postReceipt(base, adminKey, { ...receipt, ...(driveScope ? { drive_scope: driveScope } : {}),
+      ...(state.unread_inputs ? { unread_inputs: unread } : {}),
       ...(unread.count ? { complete_sweep: false } : {}) }, undefined, { assertOwned: assertLockOwned });
   };
 

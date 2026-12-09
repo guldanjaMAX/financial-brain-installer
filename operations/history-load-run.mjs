@@ -1,6 +1,9 @@
 import { normalizeGmailSince } from '../worker/src/lib/gmail-policy.js';
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
+import { canonicalSourceIngestStatePath } from './source-ingest-lock.mjs';
+import { localDriveScopeReceipt } from './drive-scope-receipt.mjs';
+import { sameDriveScope } from '../worker/src/lib/drive-source-scope.js';
 import { configuredRefreshClient } from './refresh-ownership.mjs';
 import { parseGmailBinding, gmailDigest, GMAIL_ORIGINS } from '../worker/src/lib/gmail-refresh-protocol.js';
 import { HISTORY_CURSOR_FORMAT, HISTORY_BRIDGE_VERSION, parseHistoryCursor } from '../worker/src/lib/gmail-history-protocol.js';
@@ -114,7 +117,7 @@ export function createLocalHistoryReader({tokenProvider,loadStore,storageOptions
   return read;
 }
 export async function historyLoadMain(args,{readManifest=p=>JSON.parse(readFileSync(p,'utf8')),clientFactory=configuredRefreshClient,
-  readerFactory=createLocalHistoryReader,driveReaderFactory,write=console.log,schedulerOptions={}}={}) {
+  readerFactory=createLocalHistoryReader,driveReaderFactory,readDriveState=p=>JSON.parse(readFileSync(p,'utf8')),write=console.log,schedulerOptions={}}={}) {
   const [action,path,...rest]=args;
   if(!path || !['run','start','progress','promote','retry','register'].includes(action))throw incomplete();
   let selected=null;
@@ -135,7 +138,21 @@ export async function historyLoadMain(args,{readManifest=p=>JSON.parse(readFileS
     const source=selected??'gmail';
     if(source==='drive') {
       if(rest.length!==3 && rest.length!==4 || rest[0]!=='--drive-account'||rest[2]!=='--writers-quiescent'||rest.length===4&&rest[3]!=='--reconcile-existing')throw incomplete();
-      result=await client.startHistory(source,{accountId:rest[1],scope:driveScope(),writersQuiescent:true,reconcileExisting:rest.length===4});
+      const scope=driveScope();let localDrivePolicy;
+      if(rest.length===4) {
+        let state;
+        try {state=readDriveState(canonicalSourceIngestStatePath({manifestPath:path,sourceName:source}));}
+        catch(error) {if(error.code!=='ENOENT')throw incomplete();}
+        if(state) {
+          const {driveConnectorConfig,drivePolicyFingerprint,ocrPolicy}=await import('../brain.mjs');
+          const policy=driveConnectorConfig(manifest,path),policyFingerprint=drivePolicyFingerprint(policy,
+            manifest.safety?.credential_scanner?.enabled!==false,ocrPolicy(manifest).enabled);
+          localDrivePolicy=localDriveScopeReceipt({policy,policyFingerprint,state,accountId:rest[1]});
+          if(!localDrivePolicy || !sameDriveScope(localDrivePolicy.scope,scope))throw incomplete();
+        }
+      }
+      result=await client.startHistory(source,{accountId:rest[1],scope,writersQuiescent:true,reconcileExisting:rest.length===4,
+        ...(localDrivePolicy?{localDrivePolicy}:{})});
     } else {
       if(rest.length!==3 || rest[0]!=='--mailbox' || rest[2]!=='--writers-quiescent' || !manifest.corpora?.gmail?.enabled)throw incomplete();
       result=await client.startHistory(source,{mailbox:rest[1],since:manifest.corpora.gmail.since??null,writersQuiescent:true});

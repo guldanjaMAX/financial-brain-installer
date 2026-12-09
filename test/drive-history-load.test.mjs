@@ -261,3 +261,130 @@ test('the promoted typed Drive cloud reader keeps permission and extraction debt
  assert.equal(row.freshness.state,'indexing');assert.match(row.freshness.reason,/Catching up.*3 files/i);
  assert.ok(f.rows("SELECT obligation FROM refresh_history_items WHERE source='drive' AND state='blocked'").every(r=>/DRIVE_(CLOUD|HISTORY)_/.test(r.obligation)));
 });
+
+
+// Synthetic retained corpus: row shape and size match the legacy NULL-scope case.
+import { mkdtempSync as adoptionTemp, writeFileSync as adoptionWrite, readFileSync as adoptionRead, rmSync as adoptionRemove } from 'node:fs';
+import { join as adoptionJoin } from 'node:path';
+import { tmpdir as adoptionTmpdir } from 'node:os';
+import { driveConnectorConfig, drivePolicyFingerprint, postSourceReceipt } from '../brain.mjs';
+const adoptionManifest={brain:{domain:'history.invalid'},operations:{cloud_google_enabled:true},
+ corpora:{google_drive:{enabled:true,...scope}},safety:{ocr:{enabled:false},credential_scanner:{enabled:true}}};
+const adoptionPolicy=()=>drivePolicyFingerprint(driveConnectorConfig(adoptionManifest,'fixture.json'),true,false);
+const adoptionProof=(extra={})=>({scope,account_id:'account_fixture',grant_generation:1,policy_fingerprint:adoptionPolicy(),...extra});
+function legacyNullScope(f,count=1) {
+ f.raw(`INSERT INTO sources(name,kind,status,created_at,scope,sync_cursor,stale_reason,document_count,last_ingest_at,last_complete_sweep_at)
+ VALUES('drive','drive','error','2026-08-23',NULL,NULL,'INGEST_FAILED',?,'2026-08-23','2026-08-23')`,count);
+ f.raw("INSERT INTO drive_source_accounts VALUES('drive','account_fixture',1)");
+ f.raw(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<?)
+ INSERT INTO documents(doc_uid,source,source_id,title,ingested_at,content_hash,meta)
+ SELECT 'drive:retained_'||x,'drive','retained_'||x,'Synthetic retained record',?,'prior','{}' FROM n`,count,f.clock());
+ f.raw("INSERT INTO chunks(chunk_uid,doc_uid,chunk_ix,text,source,title) VALUES('retained_chunk','drive:retained_1',0,'Synthetic retained evidence.','drive','Synthetic retained record')");
+ f.raw("INSERT OR IGNORE INTO vector_outbox(chunk_uid,op,queued_at) VALUES('retained_chunk','upsert',?)",f.clock());
+}
+function retainedSnapshot(f) {
+ return {documents:f.rows('SELECT * FROM documents ORDER BY doc_uid'),chunks:f.rows('SELECT * FROM chunks ORDER BY id'),
+ outbox:f.rows('SELECT * FROM vector_outbox'),source:f.first("SELECT document_count,last_ingest_at,last_complete_sweep_at,sync_cursor FROM sources WHERE name='drive'")};
+}
+function adoptionFiles(t,state={}) {
+ const root=adoptionTemp(adoptionJoin(adoptionTmpdir(),'drive-scope-adoption-')),path=adoptionJoin(root,'manifest.json');
+ t.after(()=>adoptionRemove(root,{recursive:true,force:true}));adoptionWrite(path,JSON.stringify(adoptionManifest));
+ const statePath=adoptionJoin(root,'.brain-ingest-drive.json');
+ adoptionWrite(statePath,JSON.stringify({version:1,done:{},sync_token:'retained-local-position',drive_policy_fingerprint:adoptionPolicy(),
+ drive_account_id:'account_fixture',drive_grant_generation:1,...state}));
+ return {path,statePath};
+}
+const adoptionArgs=path=>['start',path,'--source','drive','--drive-account','account_fixture','--writers-quiescent','--reconcile-existing'];
+test('a normal local Drive receipt records its verified policy scope without changing retained documents',async t=>{
+ const f=await fixture(t);legacyNullScope(f);const before=retainedSnapshot(f);let reached=0;
+ const request=(url,init)=>{reached++;return f.worker.fetch(new Request(url,init),f.env,{});};
+ const receipt={source:'drive',kind:'drive',status:'error',run_id:'scope_receipt_fixture',lane:'incremental',
+ started_at:'2026-12-03T12:00:00Z',completed_at:'2026-12-03T12:00:01Z',docs_refused:1,docs_failed:0,
+ issue_code:'INPUT_REFUSED',drive_scope:adoptionProof()};
+ await postSourceReceipt('https://history.invalid',f.env.ADMIN_KEY,receipt,request,{attempts:1});
+ assert.equal(reached,1,'the real source receipt decision was reached');
+ assert.equal(f.first("SELECT scope FROM sources WHERE name='drive'").scope,JSON.stringify(scope));
+ assert.deepEqual(retainedSnapshot(f),before);assert.equal(f.first("SELECT status FROM sources WHERE name='drive'").status,'error');
+ await postSourceReceipt('https://history.invalid',f.env.ADMIN_KEY,receipt,request,{attempts:1});
+ assert.equal(f.first("SELECT count(*) n FROM sync_runs WHERE run_id='scope_receipt_fixture'").n,1);
+});
+test('reconcile-existing adopts a bound NULL scope once from the local fingerprint with zero content writes',async t=>{
+ const f=await fixture(t);legacyNullScope(f,48697);const files=adoptionFiles(t),localBefore=adoptionRead(files.statePath,'utf8'),before=retainedSnapshot(f);
+ let result,error;try{result=await historyLoadMain(adoptionArgs(files.path),{clientFactory:async()=>f.client,write:()=>{}});}catch(e){error=e;}
+ assert.ok(f.requests.includes('history-start'),'the real history admission decision was reached');assert.ifError(error);
+ assert.equal(result.blocked,48697);assert.equal(result.loaded,0);assert.equal(f.calls.length,0,'no provider reads or extraction');
+ assert.equal(f.first("SELECT scope FROM sources WHERE name='drive'").scope,JSON.stringify(scope));assert.deepEqual(retainedSnapshot(f),before);
+ const row=f.row(),job=f.first('SELECT * FROM refresh_history_loads'),commits=f.rows('SELECT * FROM commit_receipts');
+ await historyLoadMain(adoptionArgs(files.path),{clientFactory:async()=>f.client,write:()=>{}});
+ assert.deepEqual(f.row(),row);assert.deepEqual(f.first('SELECT * FROM refresh_history_loads'),job);assert.deepEqual(f.rows('SELECT * FROM commit_receipts'),commits);
+ assert.deepEqual(retainedSnapshot(f),before);assert.equal(adoptionRead(files.statePath,'utf8'),localBefore);
+ assert.equal(f.first("SELECT stale_reason FROM sources WHERE name='drive'").stale_reason,'DRIVE_CHECKPOINT_PENDING');
+});
+for(const change of [{drive_account_id:'other_account'},{drive_policy_fingerprint:'0'.repeat(64)},{drive_grant_generation:0}])test(`invalid local Drive evidence cannot adopt NULL scope (${Object.keys(change)[0]})`,async t=>{
+ const f=await fixture(t);legacyNullScope(f);const files=adoptionFiles(t,change),before=retainedSnapshot(f);let reads=0;
+ await assert.rejects(()=>historyLoadMain(adoptionArgs(files.path),{clientFactory:async()=>f.client,write:()=>{},
+ readDriveState:path=>{reads++;return JSON.parse(adoptionRead(path,'utf8'));}}));
+ assert.equal(reads,1,'the local checkpoint identity/fingerprint decision was reached');assert.equal(f.requests.length,0);
+ assert.equal(f.first("SELECT scope FROM sources WHERE name='drive'").scope,null);assert.deepEqual(retainedSnapshot(f),before);assert.equal(f.row(),null);
+});
+for(const scenario of ['missing_binding','wrong_binding','stale_generation','no_proof','changed_scope'])test(`NULL adoption refuses ${scenario} at the actual Worker decision`,async t=>{
+ const f=await fixture(t);legacyNullScope(f);let proof=adoptionProof();
+ if(scenario==='missing_binding')f.raw('DELETE FROM drive_source_accounts');
+ if(scenario==='wrong_binding') {f.raw("DELETE FROM drive_source_accounts");f.raw("INSERT INTO drive_source_accounts VALUES('drive','other_account',1)");}
+ if(scenario==='stale_generation')proof={...proof,grant_generation:2};
+ if(scenario==='no_proof')proof=undefined;
+ if(scenario==='changed_scope')proof={...proof,scope:{...scope,root_folder_ids:['other_root']}};
+ const before=retainedSnapshot(f);
+ await assert.rejects(()=>f.client.startHistory('drive',{accountId:'account_fixture',scope,writersQuiescent:true,reconcileExisting:true,localDrivePolicy:proof}));
+ assert.ok(f.requests.includes('history-start'));assert.equal(f.first("SELECT scope FROM sources WHERE name='drive'").scope,null);assert.equal(f.row(),null);assert.deepEqual(retainedSnapshot(f),before);
+});
+
+test('a policy receipt requires exact scope readback even from a successful older Worker',async()=>{
+ let reached=0;
+ await assert.rejects(()=>postSourceReceipt('https://history.invalid','synthetic',
+  {source:'drive',kind:'drive',status:'ready',drive_scope:adoptionProof()},async()=>{reached++;return Response.json({source:'drive',kind:'drive',status:'ready'});},{attempts:1}));
+ assert.equal(reached,1,'the response validation decision was reached');
+});
+
+for(const scenario of ['wrong_account','wrong_generation','scope_race','account_race','managed','paused'])test(`ordinary Drive policy receipt preserves corpus on ${scenario}`,async t=>{
+ const f=await fixture(t);legacyNullScope(f);let proof=adoptionProof(),reached=0;
+ if(scenario==='wrong_account')proof={...proof,account_id:'other_account'};
+ if(scenario==='wrong_generation')proof={...proof,grant_generation:2};
+ if(scenario==='managed')f.raw("INSERT INTO refresh_sources(source,kind,binding,cursor_format,bridge_version,cursor,mode) VALUES('drive','drive','fixture','fixture','fixture','fixture','laptop')");
+ if(scenario==='paused')f.env.VECTOR_DRAIN_MODE='paused-for-upgrade';
+ if(scenario.endsWith('_race')) {
+  const batch=f.env.DB.batch.bind(f.env.DB);let raced=false;
+  t.mock.method(f.env.DB,'batch',statements=>{
+   if(!raced) {raced=true;if(scenario==='scope_race')f.raw("UPDATE sources SET scope=? WHERE name='drive'",JSON.stringify({...scope,root_folder_ids:['other_root']}));
+   else {f.raw('DELETE FROM drive_source_accounts');f.raw("INSERT INTO drive_source_accounts VALUES('drive','other_account',1)");}}
+   return batch(statements);
+  });
+ }
+ const before=retainedSnapshot(f),runs=f.rows('SELECT * FROM sync_runs');
+ await assert.rejects(()=>postSourceReceipt('https://history.invalid',f.env.ADMIN_KEY,
+  {source:'drive',kind:'drive',status:'ready',run_id:'scope_rejected_fixture',drive_scope:proof},
+  (url,init)=>{reached++;return f.worker.fetch(new Request(url,init),f.env,{});},{attempts:1}));
+ assert.equal(reached,1,'real receipt admission reached');assert.deepEqual(retainedSnapshot(f),before);assert.deepEqual(f.rows('SELECT * FROM sync_runs'),runs);
+ assert.equal(f.first("SELECT status FROM sources WHERE name='drive'").status,'error');
+ if(scenario!=='scope_race')assert.equal(f.first("SELECT scope FROM sources WHERE name='drive'").scope,null);
+});
+for(const scenario of ['scope_race','account_race','paused'])test(`NULL history adoption preserves its decision fence on ${scenario}`,async t=>{
+ const f=await fixture(t);legacyNullScope(f);const before=retainedSnapshot(f);
+ if(scenario==='paused')f.env.VECTOR_DRAIN_MODE='paused-for-upgrade';
+ else {const batch=f.env.DB.batch.bind(f.env.DB);let raced=false;t.mock.method(f.env.DB,'batch',statements=>{
+  if(!raced){raced=true;if(scenario==='scope_race')f.raw("UPDATE sources SET scope=? WHERE name='drive'",JSON.stringify({...scope,root_folder_ids:['other_root']}));
+  else {f.raw('DELETE FROM drive_source_accounts');f.raw("INSERT INTO drive_source_accounts VALUES('drive','other_account',1)");}}
+  return batch(statements);
+ });}
+ await assert.rejects(()=>f.client.startHistory('drive',{accountId:'account_fixture',scope,writersQuiescent:true,reconcileExisting:true,localDrivePolicy:adoptionProof()}));
+ assert.ok(f.requests.includes('history-start'));assert.deepEqual(retainedSnapshot(f),before);assert.equal(f.row(),null);assert.equal(f.first('SELECT * FROM refresh_history_loads'),null);
+});
+
+test('local policy fingerprint and history scope agree for unsorted reviewed folder selections',async t=>{
+ const selected={...scope,root_folder_ids:['z_root','approved','a_root']},m={...adoptionManifest,corpora:{google_drive:{enabled:true,...selected}}};
+ const f=await fixture(t,selected);legacyNullScope(f);const {path,statePath}=adoptionFiles(t);
+ adoptionWrite(path,JSON.stringify(m));const state=JSON.parse(adoptionRead(statePath,'utf8'));
+ state.drive_policy_fingerprint=drivePolicyFingerprint(driveConnectorConfig(m,path),true,false);adoptionWrite(statePath,JSON.stringify(state));
+ let error;try{await historyLoadMain(adoptionArgs(path),{clientFactory:async()=>f.client,write:()=>{}});}catch(e){error=e;}
+ assert.ifError(error);assert.ok(f.requests.includes('history-start'));assert.deepEqual(JSON.parse(f.first("SELECT scope FROM sources WHERE name='drive'").scope),selected);
+});
