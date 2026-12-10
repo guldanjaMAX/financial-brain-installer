@@ -82,6 +82,42 @@ test('metadata readback 404 retries before deciding to write', async () => {
   assert.deepEqual(observed.state.created, ['d1', 'vectorize', 'worker']);
 });
 
+for (const fault of ['metadata-create-404', 'metadata-create-not-found', 'metadata-create-already']) {
+  test(`${fault} lists before replay and verifies all six filters before deploy`, async () => {
+    const f = fixture();
+    const {calls, state, waits} = await creationFixture(f.manifest, f.provider, {fault});
+    const creates = calls.filter(call => call.path.endsWith('/metadata_index/create'));
+    assert.equal(creates.filter(call => call.property === creates[0].property).length, fault.endsWith('already') ? 1 : 2);
+    assert.ok(calls.slice(calls.indexOf(creates[0]) + 1, calls.indexOf(creates[1]))
+      .some(call => call.path.endsWith('/metadata_index/list')));
+    const deploy = calls.findIndex(call => call.method === 'PUT');
+    assert.ok(calls.slice(calls.indexOf(creates.at(-1)) + 1, deploy)
+      .some(call => call.path.endsWith('/metadata_index/list') && call.requested === 6));
+    assert.equal(new Set(state.metadata.map(row => row.propertyName)).size, 6);
+    assert.equal(state.metadata.length, 6);
+    assert.ok(waits.reduce((sum, ms) => sum + ms, 0) <= 90000);
+  });
+}
+
+for (const fault of ['metadata-create-expired', 'metadata-create-quota', 'metadata-read-410', 'metadata-create-always-404']) {
+  test(`${fault} stops without deploying or extending the visibility window`, async () => {
+    const f = fixture();
+    await assert.rejects(creationFixture(f.manifest, f.provider, {fault}), error => {
+      const {calls, waits, state} = error.fixture;
+      const creates = calls.filter(call => call.path.endsWith('/metadata_index/create'));
+      if (fault === 'metadata-create-always-404') {
+        assert.ok(creates.length > 1);
+        assert.ok(waits.reduce((sum, ms) => sum + ms, 0) <= 90000);
+      } else {
+        assert.equal(creates.length, fault === 'metadata-read-410' ? 0 : 1);
+        assert.deepEqual(waits, []);
+      }
+      assert.deepEqual(state.created, ['d1', 'vectorize']);
+      return true;
+    });
+  });
+}
+
 for (const fault of ['lag', 'vector-lag']) test(`${fault} after a saved create never dispatches a duplicate POST`, async () => {
   const f = fixture(); await creationFixture(f.manifest, f.provider);
   const result = await creationFixture(f.manifest, f.provider, {fault});

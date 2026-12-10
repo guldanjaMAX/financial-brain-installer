@@ -7,11 +7,12 @@ export async function creationFixture(manifest, provider, {fault, emit = () => {
   const state = JSON.parse(readFileSync(provider, 'utf8'));
   const calls = [], frames = [], waits = [], progress = [];
   let metadataElapsed = 0;
+  let creationElapsed = 0, metadataCreates = 0;
   let injected = false, lag = 0;
   const account = 'a'.repeat(32), base = `/client/v4/accounts/${account}`;
   const persist = () => writeFileSync(provider, JSON.stringify(state));
-  const response = (result, status = 200, code = null) => new Response(JSON.stringify({
-    success: code === null, result, errors: code === null ? [] : [{code, message: 'synthetic private response'}],
+  const response = (result, status = 200, code = null, message = 'synthetic private response') => new Response(JSON.stringify({
+    success: code === null, result, errors: code === null ? [] : [{code, message}],
   }), {status});
   const priorFetch = globalThis.fetch, priorToken = process.env.CLOUDFLARE_API_TOKEN;
   const priorLog = console.log, priorError = console.error;
@@ -60,16 +61,35 @@ export async function creationFixture(manifest, provider, {fault, emit = () => {
       if (requireSharedMetadataPoll && state.metadata.length > 0 && state.metadata.length < 6)
         throw Object.assign(new Error('METADATA_POLLED_BEFORE_ALL_REQUESTS'), {code: 'SETUP_CREATION_STOPPED'});
       if (!injected && fault === 'metadata-read-404') {injected = true; return response(null, 404, 1000);}
+      if (fault === 'metadata-read-410') return response(null, 410, 1000, 'index not found');
+      if (fault === 'metadata-create-404' && injected && metadataCreates === 1 && creationElapsed < 1000)
+        return response(null, 404, 1000);
       if (!injected && (fault === 'metadata-read-403' || fault === 'metadata-verify-403' && state.metadata.length > 0)) {
         injected = true; calls.at(-1).denied = true; return response(null, 403, 10000);
       }
       return response({metadataIndexes: metadataVisibleAfterMs === undefined || metadataElapsed >= metadataVisibleAfterMs ? state.metadata : []});
     }
     if (path.endsWith('/metadata_index/create') && method === 'POST') {
+      const property = JSON.parse(init.body);
+      metadataCreates++;
+      calls.at(-1).property = property.propertyName;
+      if (fault === 'metadata-create-expired' && metadataCreates === 1) creationElapsed = 60000;
+      if (['metadata-create-expired', 'metadata-create-404', 'metadata-create-always-404'].includes(fault) &&
+          (!injected || fault === 'metadata-create-always-404')) {
+        injected = true; return response(null, 404, 1000);
+      }
+      if (fault === 'metadata-create-not-found' && !injected) {
+        injected = true; return response(null, 400, 1000, 'Vectorize index not found');
+      }
+      if (fault === 'metadata-create-quota') return response(null, 400, 1000, 'Quota exceeded: metadata index already exists');
+      if (fault === 'metadata-create-already' && !injected) {
+        injected = true; state.metadata.push(property); persist();
+        return response(null, 409, 1000, 'Metadata index already exists');
+      }
       if (!injected && fault === 'metadata-create-403') {
         injected = true; calls.at(-1).denied = true; return response(null, 403, 10000);
       }
-      state.metadata.push(JSON.parse(init.body)); persist();
+      state.metadata.push(property); persist();
       if (!injected && fault === 'metadata-timeout-committed') {
         injected = true; throw Object.assign(new Error('private timeout'), {name: 'TimeoutError'});
       }
@@ -87,7 +107,8 @@ export async function creationFixture(manifest, provider, {fault, emit = () => {
       flags: {'no-connect': true}, preflightChecks: [], ask: async () => '',
       configureStandardAdminKeyStorage: () => ({changed: false}),
       prepareSetupAdminKey: async () => ({source: 'durable', value: 'synthetic-admin-key'}),
-      setupCreationOptions: {emit: line => {frames.push(line); emit(line);}, sleep: async ms => {waits.push(ms); await sleep(ms);},
+      setupCreationOptions: {emit: line => {frames.push(line); emit(line);}, now: () => creationElapsed,
+        sleep: async ms => {creationElapsed += ms; waits.push(ms); await sleep(ms);},
         ...(metadataVisibleAfterMs === undefined ? {} : {metadataWait: {
           now: () => metadataElapsed, sleep: async ms => {metadataElapsed += ms; waits.push(ms); await sleep(ms);},
           log: line => progress.push({line, elapsed: metadataElapsed}),

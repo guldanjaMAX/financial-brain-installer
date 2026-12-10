@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { inventoryOwnerSourceStatus, ownerSourceStatus, sourceStatusSummary } from "./worker/src/lib/owner-source-status.js";
 import { ensureInstallerMigration } from "./operations/installer-migration.mjs";
-import { withSetupCreation, setupCloudflareRequest, observeSetupCloudflareResponse, setupCreationReadback, setupCreationActive, setupCreationStopped, setupMetadataWaitOptions } from "./operations/setup-creation.mjs";
+import { withSetupCreation, setupCloudflareRequest, observeSetupCloudflareResponse, setupCreationReadback, setupCreationActive, setupCreationStopped, setupMetadataWaitOptions, setupCreationTimestamp } from "./operations/setup-creation.mjs";
 import { ensureVectorizeMetadataIndexes } from "./operations/vectorize-metadata-wait.mjs";
 import { withSetupTimings, setupTimingStep } from "./operations/setup-timings.mjs";
 export { withSetupTimings } from "./operations/setup-timings.mjs";
@@ -1982,8 +1982,12 @@ function token() {
 }
 
 async function cf(path, options = {}) {
-  return setupCloudflareRequest(path, options, () => cfWithRenewal(path, options),
-    () => cfWithRenewal(path.replace(/\/metadata_index\/create$/, "/metadata_index/list"), {method: "GET"}));
+  const readbackPath = path.replace(/\/metadata_index\/create$/, "/metadata_index/list");
+  return setupCloudflareRequest(path, options,
+    timeoutMs => timeoutMs !== undefined || options.metadataVisibilitySince !== undefined
+      ? cfOnce(path, {...options, timeoutMs}) : cfWithRenewal(path, options),
+    timeoutMs => timeoutMs === undefined ? cfWithRenewal(readbackPath, {method: "GET"})
+      : cfOnce(readbackPath, {method: "GET", timeoutMs}));
 }
 
 async function cfWithRenewal(path, options = {}) {
@@ -2063,6 +2067,9 @@ async function cfOnce(path, {
     error.cloudflareErrorCodes = Object.freeze(
       (Array.isArray(json.errors) ? json.errors : []).map((entry) => entry?.code),
     );
+    if (path.endsWith("/metadata_index/create") || path.endsWith("/metadata_index/list")) {
+      error.cloudflareErrorMessages = Array.isArray(json.errors) ? json.errors.map(entry => String(entry?.message ?? "")) : [];
+    }
     throw error;
   }
   if (envelope === true) return { result: json.result, result_info: json.result_info };
@@ -2814,6 +2821,7 @@ export async function cmdProvision(manifestPath, { nextSteps = true, wranglerCom
     }
 
     try {
+      let indexCreatedAt;
       const found = (list || []).find((i) => i.name === idxName);
       if (found) {
         const d = found.config?.dimensions;
@@ -2868,6 +2876,7 @@ export async function cmdProvision(manifestPath, { nextSteps = true, wranglerCom
               config: { dimensions: 768, metric: "cosine" },
             },
           });
+          indexCreatedAt = setupCreationTimestamp();
         } catch (error) {
           throw recoverableVectorizeProvisionRefusal(error, acct.id);
         }
@@ -2921,6 +2930,7 @@ export async function cmdProvision(manifestPath, { nextSteps = true, wranglerCom
                   return await cf(`/accounts/${acct.id}/vectorize/v2/indexes/${idxName}/metadata_index/create`, {
                     method: "POST",
                     body: { propertyName, indexType },
+                    metadataVisibilitySince: indexCreatedAt,
                   });
                 } catch (error) {
                   throw recoverableVectorizeProvisionRefusal(error, acct.id);

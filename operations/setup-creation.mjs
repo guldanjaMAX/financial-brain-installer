@@ -4,12 +4,14 @@ import {writeSync} from 'node:fs';
 
 const context = new AsyncLocalStorage();
 const delays = [500, 1500];
+const metadataVisibilityMs = 60_000;
 export const SETUP_CREATION_STOP = 'Cloudflare could not finish creating your Brain. Your saved progress is kept; choose Try again.';
 const resources = ['d1', 'vectorize', 'vectorize-metadata', 'worker'];
 export const setupCreationActive = () => Boolean(context.getStore());
 const stopCodes = Object.freeze(['SETUP_CREATION_STOPPED', 'SETUP_CREATION_UNVERIFIED', 'SETUP_CREATION_AMBIGUOUS', 'SETUP_METADATA_INDEX_WAIT']);
 export const setupCreationStopped = error => stopCodes.includes(error?.code);
 export const setupMetadataWaitOptions = () => context.getStore()?.metadataWait ?? {};
+export const setupCreationTimestamp = () => context.getStore()?.now();
 
 export function setupCloudflareLine({resource, operation, attempt, status, code, outcome}) {
   if (!resources.includes(resource) || !['create', 'readback'].includes(operation) ||
@@ -42,6 +44,7 @@ function descriptor(path, options) {
 export function withSetupCreation(action, options = {}) {
   if (context.getStore()) return action();
   return context.run({sleep: options.sleep ?? (ms => new Promise(resolve => setTimeout(resolve, ms))),
+    now: options.now ?? (() => performance.now()),
     emit: options.emit ?? (line => writeSync(2, line + '\n')), metadataWait: options.metadataWait}, action);
 }
 
@@ -57,6 +60,63 @@ export function observeSetupCloudflareResponse(status, json) {
   emit({...call, status, code, outcome: json?.success === true && status < 400 ? 'ok' : json ? 'http' : 'invalid'});
 }
 
+function metadataDenial(error) {
+  return [401, 402, 403, 429].includes(error?.status) ||
+    error?.cloudflareErrorCodes?.some(code => [9109, 10000].includes(Number(code))) ||
+    error?.cloudflareErrorMessages?.some(message =>
+      /authenticat|authoriz|permission|access denied|quota|limit|capacity|billing|payment/i.test(message));
+}
+
+function metadataVisibilityError(error) {
+  if (metadataDenial(error)) return false;
+  return error?.status === 404 || ([400, 409, 422].includes(error?.status) &&
+    error?.cloudflareErrorMessages?.some(message => /\b(?:not found|already exists)\b/i.test(message)));
+}
+
+async function retryMetadataVisibility(active, request, options, action, readback, firstError) {
+  const deadline = options.metadataVisibilitySince + metadataVisibilityMs;
+  const remaining = () => Math.floor(deadline - active.now());
+  const run = async (operation, fn) => {
+    const call = {...request, operation, attempt: 1, recorded: false};
+    try { return await context.run({...active, call}, () => fn(remaining())); }
+    catch (error) {
+      if (!call.recorded) emit({...call, status: null, code: null,
+        outcome: error?.transport === 'timeout' ? 'timeout' : 'network'});
+      throw error;
+    }
+  };
+  let lastError = firstError;
+  for (let delay = 500; remaining() > 0; delay = Math.min(delay * 2, 10_000)) {
+    await active.sleep(Math.min(delay, remaining()));
+    if (remaining() <= 0) break;
+    let rows;
+    try { rows = (await run('readback', readback))?.metadataIndexes; }
+    catch (error) {
+      lastError = error;
+      if (error?.status === 404 && !metadataDenial(error)) continue;
+      throw failure(error);
+    }
+    if (!Array.isArray(rows)) throw failure(lastError);
+    const existing = rows.find(row => row?.propertyName === options.body.propertyName);
+    if (existing) {
+      if (String(existing.indexType || existing.type).toLowerCase() === options.body.indexType) return;
+      throw failure(lastError);
+    }
+    if (remaining() <= 0) break;
+    try {
+      // The shared activation poll still verifies all six filters before first use.
+      return await run('create', action);
+    } catch (error) {
+      if (!metadataVisibilityError(error)) {
+        const ambiguous = !error.status || error.status >= 500;
+        throw failure(error, ambiguous ? 'SETUP_CREATION_AMBIGUOUS' : undefined);
+      }
+      lastError = error;
+    }
+  }
+  throw failure(lastError);
+}
+
 export async function setupCloudflareRequest(path, options, action, readback) {
   const active = context.getStore(), request = active && descriptor(path, options);
   if (!request) return action();
@@ -66,6 +126,14 @@ export async function setupCloudflareRequest(path, options, action, readback) {
     catch (error) {
       const timeout = error?.transport === 'timeout' || ['TimeoutError', 'AbortError'].includes(error?.name);
       if (!call.recorded) emit({...call, status: null, code: null, outcome: timeout ? 'timeout' : 'network'});
+      if (request.resource === 'vectorize-metadata' && request.method === 'POST') {
+        if (metadataDenial(error)) throw failure(error);
+        if (readback && Number.isFinite(options.metadataVisibilitySince) &&
+            active.now() - options.metadataVisibilitySince < metadataVisibilityMs &&
+            metadataVisibilityError(error)) {
+          return retryMetadataVisibility(active, request, options, action, readback, error);
+        }
+      }
       const transient = error?.status === 429 || error?.status >= 500 && error?.status <= 599 ||
         request.method === 'GET' && error?.status === 404 || timeout || error?.retryable === true;
       // POST replies can be lost after creation. Never replay an ambiguous create:
