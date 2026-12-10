@@ -57,7 +57,7 @@ import { helpNoteTool, sendHelpNote, helpNoteResult } from './help-note.js';
  */
 
 import { documentConfidence, unansweredDocumentConfidence, ownerConfidenceLine, documentResponseConfidence } from "./confidence.js";
-import { ownerEvidenceNote } from './owner-evidence.js';
+import { ownerEvidenceNote, ownerOutputText } from './owner-evidence.js';
 // The same rule the owner's app obeys: a search that did not complete must
 // never be reported as an absence. retrieval-status.js names an MCP server as
 // a consumer that has to defend itself, and this is the remote one.
@@ -357,7 +357,8 @@ async function runAsk(env, deps, args, profile) {
     const lines = finalInvitation
       ? [reading, ...guidance, ...statusLines, ...addenda, finalLine]
       : [...guidance, ...statusLines, thought.answer, ...addenda];
-    const rendered = lines.join('\n');
+    // Hide standalone server scores without rewriting finalized source evidence.
+    const rendered = ownerOutputText(lines.join('\n'));
     return { ...answerResult(rendered), structuredContent: { answer: rendered, answer_kind: 'document_reading',
       answer_fallback_reason: thought.answer_contract?.fallback_reason,
       citations, results, evidence_gate, gaps, ...aside,
