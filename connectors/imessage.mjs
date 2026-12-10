@@ -500,9 +500,7 @@ async function reconcileStoredHistory(previous, { readStoredSourceIds, chatDbPat
   const opened = await openDb(chatDbPath);
   try {
     const high = opened.db.prepare("SELECT COALESCE(MAX(ROWID), 0) AS high_water FROM message").get().high_water;
-    // Keep the existing replaced-database/retention check; that is not a
-    // delivery mismatch and cannot authorize a speculative rewind.
-    if (high < previous.last_rowid && !previous.row_checks) return previous;
+    const legacyRewind = high < previous.last_rowid && !Object.keys(previous.row_checks || {}).length;
     const stored = await readStoredSourceIds();
     if (!(stored instanceof Set) || [...stored].some(id => typeof id !== "string" || !id)) {
       throw new Error("stored Messages history is unverified");
@@ -517,6 +515,14 @@ async function reconcileStoredHistory(previous, { readStoredSourceIds, chatDbPat
       // the Brain's lease for a whole large history just to find its anchor.
       return { ...previous, stored_history_search_through: rows.at(-1).rowid - 1,
         capture_reconcile_rows: rows.length, capture_reconcile_high: high };
+    }
+    // ROWIDs can change after restoring/rebuilding the local database. A
+    // legacy scan cursor can recover only when an indexed family GUID still
+    // anchors this database. Empty/unavailable/unrelated inventory is not
+    // authority to replay a different history. Keep the old checkpoint and
+    // its historical hold even after anchored current capture resumes.
+    if (legacyRewind && (!newest || !macAbsoluteToIso(newest.date_raw))) {
+      throw Object.assign(new Error("capture history is unverified"), { reason: "history_rewind" });
     }
     if (newest?.rowid >= previous.last_rowid) return { ...previous, stored_history_checked: true,
       capture_reconcile_rows: rows.length };
@@ -639,6 +645,7 @@ export async function captureOnce({
     reconciliation_rows: state.capture_reconcile_rows ?? 0,
     duplicate_rows: 0,
     duplicate_documents: 0,
+    ...(state.last_rowid < previous.last_rowid ? { rebased_from: previous.last_rowid } : {}),
   };
 
   const sentDocuments = new Map();
@@ -730,7 +737,7 @@ export async function captureOnce({
   try {
     if (verifyLocalRange) {
       counts.high_water = opened.db.prepare("SELECT COALESCE(MAX(ROWID), 0) AS high_water FROM message").get().high_water;
-      if (!Number.isSafeInteger(counts.high_water) || (counts.high_water < counts.started_watermark && !state.row_checks)) {
+      if (!Number.isSafeInteger(counts.high_water) || (counts.high_water < counts.started_watermark && !Object.keys(state.row_checks || {}).length)) {
         throw Object.assign(new Error("capture history is unverified"), { reason: "history_rewind" });
       }
       // Retention can remove the newest row. Never rewind the scan checkpoint.

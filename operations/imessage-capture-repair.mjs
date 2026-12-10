@@ -136,9 +136,13 @@ export async function repairImessageCapture({ manifestPath, manifest, platform, 
     if (proof?.reason === "full_disk_access_denied") return permissionProblem(proof.reason, proof.executable ?? io.executable());
     const withheld = Number.isSafeInteger(proof?.withheld) && proof.withheld > 0 ? proof.withheld : 0;
     if (proof?.complete !== true) return unresolved(imessageCaptureFailureReason(proof), withheld);
-    if (!Number.isSafeInteger(proof.highWater) || proof.highWater < before) return unresolved("history_rewind");
+    const rebased = proof.rebasedFrom === before && proof.history === "legacy_unverified" &&
+      Number.isSafeInteger(proof.highWater) && proof.highWater >= 0 && proof.highWater < before;
+    if (!Number.isSafeInteger(proof.highWater) || (proof.highWater < before && !rebased)) return unresolved("history_rewind");
     const after = await io.readWatermark();
-    if (after !== proof.highWater || after < before) return unresolved("delivery_unverified");
+    if (after !== proof.highWater || (after < before && !rebased)) return unresolved("delivery_unverified");
+    if (rebased) return { status: "partial", reason: "capture_partial", withheld,
+      message: "Messages capture is running again from the verified stored-history anchor. Earlier history has not been verified and still needs review." };
     if (withheld) return { status: "partial", reason: "capture_partial", withheld,
       message: "Messages capture is running. Some earlier rows or documents still need review; newer messages continue to be captured." };
     const historyNote = proof.history && proof.history !== "verified"

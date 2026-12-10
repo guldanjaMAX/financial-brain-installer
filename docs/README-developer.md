@@ -2678,8 +2678,13 @@ unverified historical range. They can capture newer rows without inventing
 proof for their consumed prefix. A local reset/replay does not clear that hold
 or delete remote documents: current local bytes cannot establish which older
 sessions remain remotely. Support must reconcile the earlier corpus before
-historical coverage can be promoted. The local replay is not automatic and is
-not an owner remedy for the capture stall.
+historical coverage can be promoted. An older cursor beyond the local maximum
+can resume automatically only when a current indexed-family GUID anchors the
+local database and its day boundary. Empty, unrelated or unavailable inventory
+does not authorize that rebase. The original checkpoint and historical hold
+remain saved; failed delivery leaves the original cursor retryable. A bound
+scheduled proof carries the previous cursor so repair can verify the new local
+watermark without confusing renumbered ROWIDs with proved complete history.
 
 Tapbacks and attachment-only rows are counted separately from refusals. Open
 conversations are queued until quiet. Capture progress, batch acknowledgement

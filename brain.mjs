@@ -14718,6 +14718,7 @@ async function cmdIngestUnlocked(manifestPath, options = {}) {
         complete: result.caught_up,
         ...(!result.caught_up ? { reason: "backlog_pending" } : {}),
         highWater: result.high_water,
+        ...(Number.isSafeInteger(result.rebased_from) ? { rebasedFrom: result.rebased_from } : {}),
         accepted: result.documents_accepted,
         withheld: result.withheld ?? result.rows_skipped.no_guid + result.rows_skipped.no_timestamp + result.refused,
         history: result.history,
