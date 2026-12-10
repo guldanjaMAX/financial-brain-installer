@@ -81,6 +81,19 @@ test('ordinary attributedBody and WAL already work, including the private fallba
   assert.ok(f.docs.some(d => d.content.includes(body)));
 });
 
+test('failed live and snapshot validation closes every allocated SQLite handle', async t => {
+  const f = fixture(t), { openChatDbReadOnly } = await import('../connectors/imessage.mjs');
+  let opened = 0, queried = 0, closed = 0;
+  function UnreadableDatabase() {
+    opened++;
+    return { prepare() { queried++; throw new Error('synthetic query failure'); }, close() { closed++; } };
+  }
+  await assert.rejects(() => openChatDbReadOnly(f.chatDbPath, { DatabaseSync: UnreadableDatabase, snapshotParent: f.root }),
+    { reason: 'chat_db_unreadable' });
+  assert.equal(opened, 2); assert.equal(queried, 2, 'both SQLite validation decisions were reached');
+  assert.equal(closed, opened);
+});
+
 test('truncated or invalid UTF-8 must never become an invented partial amount', () => {
   const broken = Buffer.concat([Buffer.from([4, 11]), Buffer.from('streamtypedNSString'), Buffer.from([1, 43, 40]), Buffer.from('Amount $1')]);
   assert.equal(parseAttributedBody(broken), null);

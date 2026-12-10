@@ -304,8 +304,15 @@ export async function openChatDbReadOnly(path, {
 
   const openAt = (dbPath) => {
     const db = new Database(dbPath, { readOnly: true });
-    db.prepare("SELECT count(*) AS n FROM message").get();
-    return db;
+    try {
+      db.prepare("SELECT count(*) AS n FROM message").get();
+      return db;
+    } catch (error) {
+      // A constructor can succeed before WAL/schema/lock validation fails.
+      // Release that reader before fallback and before removing a snapshot.
+      try { db.close(); } catch { /* Preserve the original read failure. */ }
+      throw error;
+    }
   };
 
   try {
