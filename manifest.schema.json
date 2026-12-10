@@ -107,7 +107,7 @@
             },
             "vectorize_index": {
               "type": "string",
-              "description": "Created by provision at 768 dimensions, cosine. Those are the output shape of @cf/baai/bge-base-en-v1.5 and are not free choices. Free can create this index, but Paid is the supported production baseline because Free has prototype-scale vector, daily-write, and Worker CPU limits."
+              "description": "The exact index name, preserved on retries, updates and explicit adoption. If absent or the template placeholder, a new index uses a creation-specific name derived from the saved D1 ID to avoid deleted-name reuse. Created by provision at 768 dimensions, cosine. Those are the output shape of @cf/baai/bge-base-en-v1.5 and are not free choices. Free can create this index, but Paid is the supported production baseline because Free has prototype-scale vector, daily-write, and Worker CPU limits."
             },
             "drain_cron": {
               "type": "string",

@@ -1507,6 +1507,7 @@ const expected = [
   "operations/installer-source-state.mjs",
   "operations/setup-proxy-environment.mjs",
   "operations/setup-timings.mjs",
+  "operations/vectorize-index-name.mjs",
   "worker/src/lib/installer-passkey.js",
   "worker/src/lib/installer-passkey-page.js",
   // Closed health projection and bounded daily receipt, no instance evidence.

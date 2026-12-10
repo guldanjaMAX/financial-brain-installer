@@ -76,6 +76,7 @@ import {
 import { basename, delimiter, extname, isAbsolute, join, dirname, relative, resolve, sep, posix, win32 as pathWin32 } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createCipheriv, createHash, hkdfSync, randomBytes } from "node:crypto";
+import { freshVectorizeIndexName, installerVectorizeIndexMatches } from "./operations/vectorize-index-name.mjs";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { windowsUpdatePlatform, windowsUpdateStopMessage } from "./operations/windows-update-signin.mjs";
 import { discoverClaudeMcpCommand } from "./operations/claude-mcp-discovery.mjs";
@@ -2758,7 +2759,7 @@ export async function cmdProvision(manifestPath, { nextSteps = true, wranglerCom
       cfg.vectorize_index && cfg.vectorize_index !== PLACEHOLDER_INDEX_NAME
         ? cfg.vectorize_index
         : null;
-    const idxName = configuredIndex || `${m.client?.slug || "client"}-brain`;
+    let idxName = configuredIndex || `${m.client?.slug || "client"}-brain`;
     // 768 and cosine are NOT free choices. They are the output shape of
     // @cf/baai/bge-base-en-v1.5, the model the worker embeds with. An index
     // built at other dimensions rejects every vector, and one built with a
@@ -2797,6 +2798,13 @@ export async function cmdProvision(manifestPath, { nextSteps = true, wranglerCom
         : [];
     }
 
+    // Keep the legacy collision/adoption guard below: an existing unclaimed
+    // default must not be bypassed by creating an empty replacement index.
+    // Only a genuinely absent default gets a creation-specific name. Configured
+    // indexes (including old Brains and explicit adoption) are never renamed.
+    if (!configuredIndex && !(list || []).some(index => index.name === idxName)) {
+      idxName = freshVectorizeIndexName(m.client?.slug, cfg.d1_database_id);
+    }
     try {
       const found = (list || []).find((i) => i.name === idxName);
       if (found) {
@@ -33663,7 +33671,8 @@ export async function runNumberedKitSetup({manifest, session, kit, flags}) {
       if (cfg?.account_id !== state.identity.accountId || saved.client?.slug !== state.choices.slug ||
           typeof saved.client?.display_name !== "string" || saved.client.display_name.trim() !== state.choices.displayName.trim() ||
           saved.brain?.worker_name !== resource ||
-          cfg.d1_database_name !== resource || (cfg.vectorize_index && cfg.vectorize_index !== resource) ||
+          cfg.d1_database_name !== resource || (cfg.vectorize_index &&
+            !installerVectorizeIndexMatches(cfg.vectorize_index, state.choices.slug, cfg.d1_database_id)) ||
           saved.safety?.ocr?.enabled !== state.choices.ocr) throw installerPause("INSTALLER_RECORD_CHANGED");
     }
   } else if (original !== null) throw installerPause("INSTALLER_RECORD_CHANGED");
@@ -33753,7 +33762,8 @@ export async function inspectNumberedCreationStatus(manifest, input, native = {}
         (args.length === 7 && (args[5] !== "--path" || typeof args[6] !== "string" || !args[6])) ||
         current.m.client.slug !== choices.slug || typeof choices.displayName !== "string" ||
         typeof current.m.client.display_name !== "string" || current.m.client.display_name.trim() !== choices.displayName.trim() ||
-        current.m.brain.worker_name !== resource || cfg.d1_database_name !== resource || cfg.vectorize_index !== resource ||
+        current.m.brain.worker_name !== resource || cfg.d1_database_name !== resource ||
+        !installerVectorizeIndexMatches(cfg.vectorize_index, choices.slug, cfg.d1_database_id) ||
         current.m.safety?.ocr?.enabled !== choices.ocr) return pending;
     const {health} = productionNumberedProofs(current, {...native.production, expectedBrainName:choices.slug});
     const proof = await health(manifest);

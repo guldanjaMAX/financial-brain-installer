@@ -77,6 +77,13 @@ named payout-schedule boundary, with no invented deposit evidence.
 
 Provisions a retrieval brain into a **client's own Cloudflare account**. Text and
 keyword search live in D1, vectors live in Vectorize, and the Worker fuses them.
+For an unset Vectorize name, provision keeps the owner-facing Brain name and
+derives a unique index name from the saved D1 database ID. Deleting and creating
+a new installation under the same Brain name therefore avoids reusing a deleted
+Vectorize name. Retries, updates and explicit index adoption retain the exact
+configured name. An unclaimed legacy default still stops before adoption or an
+empty replacement. The manifest records the created index before metadata
+activation; Worker bindings and cleanup inventory must use that saved exact name.
 Nothing runs on our infrastructure. Normal setup starts with an owner-approved
 named Cloudflare browser profile in the owner's operating-system credential
 store. Pinned Wrangler 4.131.1 cannot request Vectorize permission for that
