@@ -2604,6 +2604,22 @@ refuses links, hard links, foreign-owned files, and paths outside the per-user
 
 ### Messages capture repair on macOS
 
+Default Messages scheduling uses the real, write-once executable
+`~/.brain/imessage-runtime/Financial Brain Messages`. Installation copies the
+current Node executable, verifies SQLite startup and records its byte identity
+in an owner-only directory. Shared update scheduler installation uses the same
+preparation hook. Package updates change JS entry points and keep this file,
+its inode and its bytes. A symlink or damaged identity stops registration before
+launchd changes; an existing helper is never silently replaced. Native embeddings
+that explicitly supply `nodePath` retain responsibility for that override.
+
+Full Disk Access must be checked in the scheduled process. Moving only a
+versioned JavaScript package does not itself prove a permission loss: TCC also
+depends on the responsible process and code identity. The stable file avoids
+Node version-path churn, but a macOS permission reset or a removed external
+Node library can still require attention. Runtime upgrades need a separately
+reviewed replacement and permission check, never an automatic overwrite.
+
 The standalone update and daily refresh check opted-in Messages capture after
 releasing their lifecycle lease. An explicit disconnect removes the plist and
 leaves the job paused. A disabled label with its plist still present is an

@@ -1136,6 +1136,7 @@ const expected = [
   "operations/imessage-capture-proof.mjs",
   "operations/imessage-capture-repair.mjs",
   "operations/imessage-scheduler.mjs",
+  "operations/imessage-runtime.mjs",
   "operations/whatsapp-daemon.mjs",
   "operations/whatsapp-drain-scheduler.mjs",
   "operations/installed-manifest.mjs",

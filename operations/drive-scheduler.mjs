@@ -766,7 +766,7 @@ function buildSchedulerReference(manifestPath, options = {}) {
   const uid = options.uid ?? (typeof process.getuid === "function" ? process.getuid() : null);
   if (!Number.isInteger(uid) || uid < 0) throw new Error("could not determine the macOS user id for launchd");
 
-  const nodePath = resolve(options.nodePath || process.execPath);
+  const nodePath = resolve(options.nodePath || spec.nodePathOf?.(identity) || process.execPath);
   const schedulerPath = resolve(options.schedulerPath || spec.defaultSchedulerPath());
   const brainPath = resolve(options.brainPath || DEFAULT_BRAIN_PATH);
   const timeZone = manifest?.client?.timezone || null;
@@ -1216,6 +1216,7 @@ function failedReplacement(action, result, plan, priorPlist, wasLoaded, launchct
 
 export function installScheduler(manifestPath, options = {}) {
   const plan = buildSchedulerPlan(manifestPath, options);
+  plan.spec.prepareRuntime?.(plan, options);
   const launchctl = options.launchctl || defaultLaunchctl;
   mkdirSync(dirname(plan.plistPath), { recursive: true, mode: 0o700 });
   assertSchedulerLockDirectory(plan);
