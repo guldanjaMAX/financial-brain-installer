@@ -184,9 +184,7 @@ public sealed class VisualHost : Form
                 host.ShowOpening();
                 claimWindow();
                 host.Shown += async delegate {
-#if !EMBEDDED_OWNER_KIT
                     host.BeginClaudePreparation();
-#endif
                     var interrupted = host.stopJournal.Previous();
                     if (interrupted == null) await host.Open();
                     else {
@@ -276,13 +274,7 @@ public sealed class VisualHost : Form
             web = new WebView2 { Dock = DockStyle.Fill };
             Controls.Add(web);
             if (startupPanel != null) startupPanel.BringToFront();
-#if EMBEDDED_OWNER_KIT
-            // This WebView serves the bundled setup UI. Provider windows have a separate environment.
-            var options = new CoreWebView2EnvironmentOptions("--disable-background-networking --disable-component-update --disable-sync --no-first-run --proxy-server=127.0.0.1:1");
-            var environment = await CoreWebView2Environment.CreateAsync(null, Path.Combine(root, "webview-profile-" + generation), options);
-#else
             var environment = await CoreWebView2Environment.CreateAsync(null, Path.Combine(root, "webview-profile-" + generation));
-#endif
             if (!CurrentView(generation)) return;
             await web.EnsureCoreWebView2Async(environment);
             if (!CurrentView(generation)) return;
@@ -693,12 +685,7 @@ public sealed class VisualHost : Form
                     }
                     else {
                         bool approved = onboarding.Submit(reply, Send);
-                        if (onboarding.Welcomed) {
-#if EMBEDDED_OWNER_KIT
-                            BeginClaudePreparation();
-#endif
-                            BeginRuntimePreparation();
-                        }
+                        if (onboarding.Welcomed) BeginRuntimePreparation();
                         if (approved) {
                             engineCycle = StartEngine();
                             await engineCycle;

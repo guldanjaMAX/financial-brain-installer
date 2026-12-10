@@ -44,4 +44,21 @@ if (-not $WebViewSdk) {
     $WebViewSdk=Join-Path $Output 'sdk'
     & (Join-Path $native 'prepare-webview-sdk.ps1') -LockFile $sdkPins -Destination $WebViewSdk
 }
-& (Join-Path $native 'build.ps1') -Destination (Join-Path $Output 'visual-build') -WebViewSdk $WebViewSdk -DependencyPins $sdkPins -OwnerKitZip $kit -PreparedClientLayout -EmbedOwnerKit -EmbeddedEngine $engine
+# The legacy visual compiler, host and launcher remain the original release
+# inputs. Compile this owner's reviewed patch in a separate source directory.
+$stagedSetup=Join-Path $sources 'setup-exe'
+$stagedVisual=Join-Path $stagedSetup 'visual'
+$stagedSource=Join-Path $stagedVisual 'source'
+$null=New-Item -ItemType Directory -Path $stagedSource -Force
+Copy-Item -LiteralPath (Join-Path $visual '../setup.ps1') -Destination $stagedSetup
+foreach ($name in 'ui','contracts','embedded-owner','owner-kit-pins.json') {
+    Copy-Item -LiteralPath (Join-Path $visual $name) -Destination $stagedVisual -Recurse
+}
+Copy-Item -LiteralPath $native -Destination $stagedSource -Recurse
+$stagedNative=Join-Path $stagedSource 'setup-exe'
+Push-Location $stagedNative
+try {
+    & git -c core.autocrlf=false apply --include=VisualHost.cs --include=VisualLauncher.cs --include=build.ps1 (Join-Path $reviewed 'native.patch')
+    if ($LASTEXITCODE -ne 0) { throw 'OWNER_NATIVE_PATCH_FAILED' }
+} finally { Pop-Location }
+& (Join-Path $stagedNative 'build.ps1') -Destination (Join-Path $Output 'visual-build') -WebViewSdk $WebViewSdk -DependencyPins $sdkPins -OwnerKitZip $kit -PreparedClientLayout -EmbedOwnerKit -EmbeddedEngine $engine -EmbeddedCandidatePolicy (Join-Path $PSScriptRoot 'candidate-pins.cjs')
