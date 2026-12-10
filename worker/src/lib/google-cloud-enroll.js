@@ -55,7 +55,7 @@ async function preparation(env) {
     if (!plan[kind]) continue;
     const saved = await env.DB.prepare('SELECT kind,status,sync_cursor,scope FROM sources WHERE name=?').bind(kind).first();
     const current = await sourceState(env, kind);
-    let binding, cursor, cursorFormat, bridgeVersion;
+    let binding, cursor, cursorFormat, bridgeVersion, returning = false;
     if (kind === 'gmail') {
       const g = plan.gmail;
       // The reviewed baseline is required. Older laptop receipts keep their
@@ -72,8 +72,20 @@ async function preparation(env) {
       guards.push(guard(`EXISTS(SELECT 1 FROM sources WHERE name='gmail' AND kind='gmail' AND scope IS ?
         AND (? OR (status='ready' AND sync_cursor IS ?)))`, saved.scope, Number(Boolean(current)), saved.sync_cursor));
     } else if (kind === 'drive' && current?.cursor_format === DRIVE_HISTORY_FORMAT) {
-      const { scope } = await driveHistoryAuthority(env, current);
+      const { scope, current:authority } = await driveHistoryAuthority(env, current);
       if (JSON.stringify(scope) !== JSON.stringify(reviewedDriveScope(plan.drive.scope))) unavailable();
+      guards.push(guard("EXISTS(SELECT 1 FROM drive_source_accounts WHERE source='drive' AND account_id=? AND grant_generation=?)",
+        authority.drive_account_id,authority.grant_generation));
+      if (current.mode === 'laptop') {
+        const job = await env.DB.prepare("SELECT binding,promoted_generation FROM refresh_history_loads WHERE source='drive'").first();
+        // A return is reversible through the reviewed owner plan. Initial
+        // history still needs its separate completeness and promotion proof.
+        if (!job || job.binding !== current.binding || !Number.isSafeInteger(job.promoted_generation) ||
+            job.promoted_generation < 1 || current.expires_at > current.progress_now) unavailable();
+        returning = true;
+        guards.push(guard("EXISTS(SELECT 1 FROM refresh_history_loads WHERE source='drive' AND binding=? AND promoted_generation=?)",
+          current.binding,job.promoted_generation));
+      }
       binding = current.binding;
       cursorFormat = current.cursor_format;
       bridgeVersion = current.bridge_version;
@@ -118,16 +130,16 @@ async function preparation(env) {
       rebind = prior.consent !== next.consent && ['v','source','installation','mailbox','since'].every(k => prior[k] === next[k]);
       if (!rebind) unavailable();
     }
-    if (current && (current.kind !== kind || current.binding !== binding && !rebind || current.mode !== 'cloud' ||
+    if (current && (current.kind !== kind || current.binding !== binding && !rebind || current.mode !== 'cloud' && !returning ||
         current.cursor_format !== cursorFormat || current.bridge_version !== bridgeVersion)) unavailable();
     // Retry only reconciles an existing matching source; never resets its cursor.
     guards.push(current
-      ? guard(`EXISTS(SELECT 1 FROM refresh_sources WHERE source=? AND kind=? AND binding=? AND mode='cloud'
-          AND cursor_format=? AND bridge_version=?)`,kind,kind,current.binding,cursorFormat,bridgeVersion)
+      ? guard(`EXISTS(SELECT 1 FROM refresh_sources WHERE source=? AND kind=? AND binding=? AND mode=?
+          AND cursor_format=? AND bridge_version=?)`,kind,kind,current.binding,current.mode,cursorFormat,bridgeVersion)
       : guard('NOT EXISTS(SELECT 1 FROM refresh_sources WHERE source=?)',kind));
     if (!current) inputs.push({source:kind,kind,binding,cursor,cursorFormat,bridgeVersion,mode:'cloud'});
-    if (rebind || current?.outcome === 'held') reconnects.push({ ...current, nextBinding:binding });
-    sources.push({kind, enrolled:Boolean(current) && !rebind});
+    if (rebind || returning || current?.outcome === 'held') reconnects.push({ ...current, nextBinding:binding });
+    sources.push({kind, enrolled:Boolean(current) && !rebind && !returning});
   }
   return {inputs,guards,sources,reconnects,plan,consent};
 }

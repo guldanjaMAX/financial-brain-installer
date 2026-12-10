@@ -46,10 +46,11 @@ export async function enrollRefreshSources(env, inputs, guards, reconnects = [],
   if (!Array.isArray(inputs) || inputs.length + reconnects.length < 1 || inputs.length + reconnects.length > 3 || !Array.isArray(guards)) throw closed('configuration');
   const statements = [...guards];
   for (const r of reconnects) {
-    if (!exactText(r.source) || !exactText(r.binding) || !exactText(r.nextBinding)) throw closed('configuration');
-    statements.push(guard(`EXISTS(SELECT 1 FROM refresh_sources WHERE source=? AND binding=? AND generation=? AND cursor=? AND mode='cloud')`,
-      [r.source,r.binding,r.generation,r.cursor]),
-      prepare(`UPDATE refresh_sources SET binding=?,generation=generation+1,lease_id=NULL,lease_actor=NULL,expires_at=0,
+    if (!exactText(r.source) || !exactText(r.binding) || !exactText(r.nextBinding) || !['cloud','laptop'].includes(r.mode)) throw closed('configuration');
+    statements.push(guard(`EXISTS(SELECT 1 FROM refresh_sources WHERE source=? AND binding=? AND generation=? AND cursor=? AND mode=?
+      AND (mode='cloud' OR expires_at<=${clock}))`,
+      [r.source,r.binding,r.generation,r.cursor,r.mode]),
+      prepare(`UPDATE refresh_sources SET binding=?,mode='cloud',generation=generation+1,lease_id=NULL,lease_actor=NULL,expires_at=0,
         attempts=0,next_attempt_at=0,next_cloud_at=0,outcome='ready' WHERE source=?`)
         .bind(r.nextBinding,r.source));
   }

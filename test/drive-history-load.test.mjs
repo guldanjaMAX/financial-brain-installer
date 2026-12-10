@@ -1,6 +1,122 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {fixture,start,slice,scope,catchup,indexed,promote} from './fixtures/drive-history.mjs';
+
+async function reconnectFixture(t,{promoted=true}={}) {
+ const f=await fixture(t),base='https://history.invalid',prefix='/api/oauth/google';
+ f.env.GOOGLE_CLOUD_SOURCES=JSON.stringify({drive:{scope:f.scope,writers_quiescent:true}});
+ const owner={...await f.ownerHeaders(),Origin:base};let exchanges=0,invalid=false;
+ t.mock.method(globalThis,'fetch',async(url,options)=>{
+  if(new URL(url).origin!=='https://oauth2.googleapis.com')return f.transport(url,options);
+  exchanges++;
+  if(invalid)return Response.json({error:'invalid_grant'},{status:400});
+  return Response.json({access_token:'fixture-reconnected',refresh_token:'fixture-refresh',token_type:'Bearer',
+   scope:'https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/drive.readonly',expires_in:3600});
+ });
+ const consent=(path,method='GET',headers=owner)=>f.worker.fetch(new Request(base+prefix+path,{method,headers}),f.env,{});
+ const reconnect=async()=>{
+  const response=await consent('/start','POST');assert.equal(response.status,200);
+  const state=new URL((await response.json()).authorization_url).searchParams.get('state');
+  assert.equal((await consent('/callback?state='+state+'&code=fixture-code','GET',
+   {Cookie:response.headers.get('Set-Cookie').split(';')[0]})).status,303);
+  return (await consent('/status')).json();
+ };
+ assert.equal((await reconnect()).connected,true,'real initial consent exchange completed');
+ await start(f);await slice(f);indexed(f);if(promoted)await promote(f);
+ const content=()=>['documents','chunks','vector_outbox'].map(table=>f.rows('SELECT * FROM '+table));
+ const retained=content();
+ for(const table of ['documents','chunks','vector_outbox'])for(const action of ['INSERT','UPDATE','DELETE'])
+  f.sqlite.exec(`CREATE TRIGGER reconnect_no_${table}_${action} BEFORE ${action} ON ${table} BEGIN SELECT RAISE(ABORT,'reconnect-must-not-rewrite'); END`);
+ return {...f,consent,reconnect,exchanges:()=>exchanges,invalid:value=>{invalid=value;},
+  assertRetained:()=>assert.deepEqual(content(),retained,'reconnect and ownership changes perform zero corpus rewrites')};
+}
+async function loseGrant(f,loss) {
+ if(loss==='Disconnect') {
+  assert.equal((await f.consent('/disconnect','POST')).status,200);
+  assert.equal(f.first('SELECT * FROM google_cloud_connections'),null,'Disconnect decision deleted the grant');
+ } else {
+  f.advance(3600001);f.invalid(true);
+  const {googleCloudAccessToken}=await import('../worker/src/lib/google-consent.js');
+  const result=await googleCloudAccessToken(f.env,{expectedStateHash:JSON.parse(f.row().binding).consent});
+  assert.equal(result.code,'TokenExpired');
+  assert.equal(f.exchanges(),2,'real refresh exchange reached invalid_grant');
+  assert.equal(f.first('SELECT token_sealed FROM google_cloud_connections').token_sealed,null,'invalid_grant cleared ciphertext');
+  f.invalid(false);
+ }
+}
+for(const loss of ['invalid_grant','Disconnect'])test(`managed Drive same-account reconnect after ${loss} preserves authority with zero reingest`,async t=>{
+ const f=await reconnectFixture(t),before=f.row(),job=f.first('SELECT * FROM refresh_history_loads');
+ await loseGrant(f,loss);const exchanges=f.exchanges();
+ assert.equal((await f.reconnect()).connected,true);assert.equal(f.exchanges(),exchanges+1,'real replacement consent exchange reached');
+ assert.equal((await f.consent('/enroll','POST')).status,200,'same-account history enrolment succeeds after grant loss');
+ assert.equal(f.row().binding,before.binding);assert.equal(f.row().cursor,before.cursor);
+ assert.deepEqual(f.first('SELECT * FROM refresh_history_loads'),job);
+ await f.client.returnToLaptop('drive');const checks=f.calls.filter(x=>x.path.endsWith('/changes')).length;
+ await catchup(f);await slice(f);
+ assert.ok(f.calls.filter(x=>x.path.endsWith('/changes')).length>checks,'returned laptop performed a real provider check');
+ assert.equal((await f.client.historyProgress('drive')).catchupComplete,true);f.assertRetained();
+});
+test('managed Drive return to laptop then owner re-enrolment preserves the advanced checkpoint',async t=>{
+ const f=await reconnectFixture(t);await f.client.returnToLaptop('drive');
+ await catchup(f);f.delta([],'returned_3');await slice(f);
+ const before=f.row(),job=f.first('SELECT * FROM refresh_history_loads');
+ assert.equal(before.mode,'laptop');assert.equal(JSON.parse(before.cursor).feed,'returned_3','returned laptop checkpoint decision reached');
+ await assert.rejects(()=>promote(f),'old promotion request cannot restore returned ownership');
+ assert.ok(f.requests.includes('history-promote'),'promotion decision reached');
+ assert.equal((await f.consent('/enroll','POST')).status,200,'explicit owner re-enrolment restores cloud ownership');
+ assert.equal(f.row().mode,'cloud');assert.equal(f.row().cursor,before.cursor);assert.equal(f.row().binding,before.binding);
+ assert.equal(f.row().generation,before.generation+1);assert.deepEqual(f.first('SELECT * FROM refresh_history_loads'),job);
+ assert.equal((await f.consent('/enroll','POST')).status,200);assert.equal(f.row().generation,before.generation+1,'replay does not reacquire ownership');
+ f.assertRetained();
+});
+for(const loss of ['invalid_grant','Disconnect'])test(`managed Drive wrong-account reconnect after ${loss} remains refused before any content read`,async t=>{
+ const f=await reconnectFixture(t);await loseGrant(f,loss);const before=f.row();f.cloudAccount('other_account');
+ const checks=f.calls.filter(x=>x.path.endsWith('/about')).length,exchanges=f.exchanges();
+ const status=await f.reconnect();
+ assert.equal(f.exchanges(),exchanges+1,'candidate grant exchange reached');
+ assert.equal(f.calls.filter(x=>x.path.endsWith('/about')).length,checks+1,'candidate Drive identity decision reached');
+ assert.equal(status.connected,false);assert.equal(status.issue,'drive_account_mismatch');
+ assert.equal((await f.consent('/enroll','POST')).status,409);
+ assert.deepEqual(f.row(),before);f.assertRetained();
+});
+test('managed Drive initial history cannot bypass promotion through owner re-enrolment',async t=>{
+ const f=await reconnectFixture(t,{promoted:false}),before=f.row(),job=f.first('SELECT * FROM refresh_history_loads');
+ assert.equal(job.baseline_done,1);assert.equal(job.catchup_done,1);assert.equal(job.promoted_generation,null);
+ assert.equal((await f.consent('/status')).status,200,'owner preparation route reached');
+ assert.equal((await f.consent('/enroll','POST')).status,503);
+ assert.deepEqual(f.row(),before);await promote(f);
+ assert.equal((await f.consent('/enroll','POST')).status,200,'normal promotion is the positive decision control');f.assertRetained();
+});
+test('managed Drive re-enrolment refuses a live laptop lease and accepts the finished checkpoint',async t=>{
+ const f=await reconnectFixture(t);await f.client.returnToLaptop('drive');
+ const owned=await f.client.claimLaptop('drive',await f.client.read('drive')),before=f.row();
+ assert.ok(f.requests.includes('claim'));assert.ok(before.expires_at>f.clock(),'live ownership decision reached');
+ assert.equal((await f.consent('/enroll','POST')).status,503);assert.deepEqual(f.row(),before);
+ await f.client.finishLaptop('drive',owned,{failed:false});
+ assert.equal((await f.consent('/enroll','POST')).status,200);f.assertRetained();
+});
+test('managed Drive re-enrolment failure rolls back ownership and can retry without reingesting',async t=>{
+ const f=await reconnectFixture(t);await f.client.returnToLaptop('drive');const before=f.row();
+ const batch=f.env.DB.batch.bind(f.env.DB);let decisions=0;
+ f.env.DB.batch=async statements=>{decisions++;return batch(statements);};
+ f.control.failOn=/UPDATE refresh_sources SET binding=/;
+ assert.equal((await f.consent('/enroll','POST')).status,503);assert.equal(decisions,1,'ownership transaction decision reached');
+ assert.deepEqual(f.row(),before);f.control.failOn=null;
+ assert.equal((await f.consent('/enroll','POST')).status,200);f.assertRetained();
+});
+test('managed Drive reconnect fences a changed history authority before publishing the replacement grant',async t=>{
+ const f=await reconnectFixture(t);await loseGrant(f,'Disconnect');
+ const batch=f.env.DB.batch.bind(f.env.DB);let decisions=0;
+ f.env.DB.batch=async statements=>{
+  if(statements.some(s=>s.sql.includes('UPDATE google_cloud_connections SET token_sealed = ?'))) {
+   decisions++;f.raw("UPDATE refresh_history_loads SET binding='changed-authority' WHERE source='drive'");
+  }
+  return batch(statements);
+ };
+ const status=await f.reconnect();assert.equal(decisions,1,'replacement publication decision reached');
+ assert.equal(status.connected,false);assert.equal(f.first('SELECT token_sealed FROM google_cloud_connections').token_sealed,null);
+ assert.equal((await f.consent('/enroll','POST')).status,503);f.assertRetained();
+});
 test('managed Drive captures an anchor before a durable walk, accepts canonical parts and catches up',async t=>{
  const f=await fixture(t);let result,error;try{result=await start(f);}catch(e){error=e;}
  assert.equal(f.requests.filter(x=>x==='history-start').length,1,'real owner enrollment decision reached');
