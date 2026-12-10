@@ -1434,6 +1434,12 @@ const expected = [
   "worker/src/lib/drive-history.js",
   "worker/src/lib/drive-history-reader.js",
   "worker/src/lib/drive-history-protocol.js",
+  // Reviewed pure local policy attestation: returns private IDs, path/name rules,
+  // generation and fingerprint; no credential access, content reads, I/O or logs.
+  "operations/drive-scope-receipt.mjs",
+  // Reviewed owner D1 scope persistence/readback: binds private IDs and path/name
+  // rules, returns the proof to the authenticated caller; no tokens, content or logs.
+  "worker/src/lib/drive-source-scope.js",
   "worker/src/lib/google-drive-history-load.js",
   "worker/src/lib/google-history-load.js",
   "worker/src/lib/gmail-history.js",
