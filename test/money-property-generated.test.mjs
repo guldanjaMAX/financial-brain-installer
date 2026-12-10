@@ -498,7 +498,7 @@ test('day-one mutants: balance display capped at five; multiple exact deposits r
   const mutants=[
     ['balance display capped at five','const cited = ordered;','const cited = ordered.slice(0, 5);',generate(14)],
     ['multiple exact deposits return found=null','found: ambiguous && !existenceLookup ? null : matched.length > 0,','found: ambiguous ? null : matched.length > 0,',generate(64)],
-    ['missing coverage answered no','else if (!periodCovered && !observedSpendingPeriod(intent, scope)) return { reason: "period_outside_coverage" };','else if (!periodCovered && !observedSpendingPeriod(intent, scope)) return { answer: "No matching deposit.", citations: [], ledger: { kind: "payment", found: false, complete: true } };',missing],
+    ['missing coverage answered no','else if (!intent.observedCoverage && !periodCovered && !observedSpendingPeriod(intent, scope)) return { reason: "period_outside_coverage" };','else if (!intent.observedCoverage && !periodCovered && !observedSpendingPeriod(intent, scope)) return { answer: "No matching deposit.", citations: [], ledger: { kind: "payment", found: false, complete: true } };',missing],
   ];
   try {
     for(const [name,before,after,input] of mutants) {

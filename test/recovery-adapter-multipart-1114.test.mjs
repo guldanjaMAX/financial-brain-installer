@@ -59,8 +59,13 @@ export async function runMultipartAdapterCases({ sandbox, baseConfig, providerHa
       }
       if (arm === "wrong-final" && provider.importCalls > 0 && call.args.some((value) => /AS table_name,COUNT/.test(value))) {
         const payload = JSON.parse(result.stdout.toString());
-        payload[0].results.find(({ table_name }) => table_name === "documents").row_count++;
-        changedReadbacks++;
+        // Coverage reads are bounded groups. Mutate only the one group that
+        // contains documents; the reached mismatch must remain the refusal.
+        const documentCount = payload[0].results.find(({ table_name }) => table_name === "documents");
+        if (documentCount) {
+          documentCount.row_count++;
+          changedReadbacks++;
+        }
         result.stdout = JSON.stringify(payload);
       }
       return result;

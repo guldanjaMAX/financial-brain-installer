@@ -805,6 +805,18 @@ function quoteIdentifier(value) {
   return `"${value}"`;
 }
 
+// D1 permits at most five terms in a compound SELECT. Keep the complete
+// recovery inventory, including tables added by later schema migrations.
+export function recoveryCoverageCountQueries(tables) {
+  const queries = [];
+  for (let offset = 0; offset < tables.length; offset += 5) {
+    queries.push(tables.slice(offset, offset + 5).map((table) =>
+      `SELECT '${table}' AS table_name,COUNT(*) AS row_count FROM ${quoteIdentifier(table)}`,
+    ).join(" UNION ALL "));
+  }
+  return queries;
+}
+
 const SCHEMA_15_TABLES = Object.freeze(["grants", "grant_credentials"]);
 const SCHEMA_16_TABLES = Object.freeze(["zones"]);
 
@@ -7262,9 +7274,10 @@ export function createCloudflareRecoveryFieldGateAdapters(configInput, dependenc
   }
 
   async function coverageCounts(binding, tables) {
-    const rows = await d1Rows(binding, tables.map((table) =>
-      `SELECT '${table}' AS table_name,COUNT(*) AS row_count FROM ${quoteIdentifier(table)}`,
-    ).join(" UNION ALL "));
+    const rows = [];
+    for (const sql of recoveryCoverageCountQueries(tables)) {
+      rows.push(...await d1Rows(binding, sql));
+    }
     if (rows.length !== tables.length || rows.some((row, index) =>
       row.table_name !== tables[index] || !Number.isSafeInteger(Number(row.row_count)) || Number(row.row_count) < 0)) {
       refuse("RECOVERY_MULTIPART_COVERAGE_INVALID");

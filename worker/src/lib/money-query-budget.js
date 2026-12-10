@@ -88,10 +88,11 @@ WHERE (t.posted_on IS NULL OR date(t.posted_on,'+0 days') IS NOT t.posted_on)
     probe: `SELECT count(*) AS n FROM (${input})`,
     // Repeat the budget inside the same statement. A concurrent ingest after
     // preflight must cause an error, never a plausible partial money total.
-    ctes: partial ? `fin_transactions AS MATERIALIZED (${base} ORDER BY id LIMIT ${maxScanRows})` : `mq_scan AS MATERIALIZED (${input}),
-fin_transactions AS MATERIALIZED (
-  SELECT * FROM mq_scan WHERE (SELECT CASE WHEN count(*)>${maxScanRows}
-    THEN json_extract('!', '$') ELSE 1 END FROM mq_scan)
+    // Count the whole bounded input before filtering. A second reference would
+    // expand the indexed window and malformed-date branch again at prepare time.
+    ctes: partial ? `fin_transactions AS MATERIALIZED (${base} ORDER BY id LIMIT ${maxScanRows})` : `fin_transactions AS MATERIALIZED (
+  SELECT * FROM (SELECT mq_scan.*,count(*) OVER () AS mq_scan_count FROM (${input}) mq_scan)
+  WHERE CASE WHEN mq_scan_count>${maxScanRows} THEN json_extract('!', '$') ELSE 1 END
 )`,
   };
 }

@@ -508,6 +508,7 @@ function updateClosingBoundary({ platform = "win32", platformName, folder = "ord
     verifiedDailyJob: undefined,
     workerSchedule: undefined,
     acceptance: undefined,
+    deferredAcceptanceFailure: undefined,
     movedSourceName: undefined,
     customApiMoveLine: undefined,
     updateAcceptanceWithoutCustomApiAddresses: acceptance => acceptance,
@@ -546,7 +547,7 @@ test("update with an unchecked self-check keeps the qualified closing and restar
     checks: [{ category: "bank", status: "not_checked", code: "UPDATE_SELFCHECK_NOT_CHECKED" }],
   };
   const run = updateClosingBoundary({ selfcheckReport });
-  assert.match(run.closing, /Bank access needs attention/);
+  assert.match(run.closing, /Bank access could not be verified\. Ask your installer to check it\./);
   assert.deepEqual(run.completion, [
     `Your Brain is now on version 0.4.27.\n${updateSelfcheckMessage(selfcheckReport)}`,
   ]);

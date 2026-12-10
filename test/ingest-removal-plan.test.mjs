@@ -342,6 +342,7 @@ test("runtime binding works in a packed installation without a lockfile and cove
       "operations/cli-guidance.mjs", "operations/source-family-inventory-retry.mjs", "operations/command-display.mjs",
       "connectors/google-connect-client.mjs", "connectors/google-auth.mjs",
       "operations/current-user-file.mjs", "operations/windows-dpapi-session.mjs", "operations/windows-dpapi-signed.mjs",
+      "operations/desktop-browser.mjs",
       "worker/src/lib/stored-family-identity.js"]) {
       const bytes = readFileSync(new URL(`../${path}`, import.meta.url));
       writeFileSync(join(root, path), bytes);
