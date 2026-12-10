@@ -1,0 +1,35 @@
+# Windows PowerShell 5.1. Downloads pinned build inputs only when a local copy
+# is absent. This build has no signing or publishing steps.
+[CmdletBinding()]
+param([Parameter(Mandatory=$true)][string]$Output,[string]$ReferenceKit,[string]$WebViewSdk)
+Set-StrictMode -Version 2.0
+$ErrorActionPreference='Stop'
+if ($PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1) { throw 'POWERSHELL_51_REQUIRED' }
+$Output=[IO.Path]::GetFullPath($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Output))
+if (Test-Path -LiteralPath $Output) { throw 'OWNER_BUILD_OUTPUT_MUST_BE_FRESH' }
+$visual=Split-Path $PSScriptRoot -Parent
+$root=(Resolve-Path -LiteralPath (Join-Path $visual '../../..')).Path
+$native=Join-Path $visual 'source/setup-exe'
+$pins=Get-Content -LiteralPath (Join-Path $visual 'candidate-pins.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+$sdkPins=Join-Path $visual 'webview2-sdk.lock.example.json'
+$null=New-Item -ItemType Directory -Path $Output
+if (-not $ReferenceKit) {
+    # Recover the original generic wrappers from a historical, byte-pinned
+    # source artifact. This URL is used only during the hosted build.
+    $ReferenceKit=Join-Path $Output 'reference-kit.zip'
+    . (Join-Path $native 'engine/setup.ps1') -FunctionsOnly
+    Get-VerifiedDownload 'https://financialbrain.ai/download/financial-brain-0.4.36-e2596377645ff17d.zip' $ReferenceKit 'e2596377645ff17d14d7159b2954371ea1a297f93396504c2b306131fb86a2a5' 8641295 @('financialbrain.ai')
+}
+Push-Location $root
+try {
+    & npm.cmd pack --ignore-scripts --offline --json --pack-destination $Output | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'OWNER_NPM_PACK_FAILED' }
+} finally { Pop-Location }
+$kit=Join-Path $Output 'owner-client.zip'
+& node (Join-Path $PSScriptRoot 'prepare-embedded-owner.mjs') $ReferenceKit (Join-Path $Output $pins.package_filename) $kit
+if ($LASTEXITCODE -ne 0) { throw 'OWNER_CLIENT_BUILD_FAILED' }
+if (-not $WebViewSdk) {
+    $WebViewSdk=Join-Path $Output 'sdk'
+    & (Join-Path $native 'prepare-webview-sdk.ps1') -LockFile $sdkPins -Destination $WebViewSdk
+}
+& (Join-Path $native 'build.ps1') -Destination (Join-Path $Output 'visual-build') -WebViewSdk $WebViewSdk -DependencyPins $sdkPins -OwnerKitZip $kit -PreparedClientLayout -EmbedOwnerKit

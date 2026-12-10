@@ -184,7 +184,9 @@ public sealed class VisualHost : Form
                 host.ShowOpening();
                 claimWindow();
                 host.Shown += async delegate {
+#if !EMBEDDED_OWNER_KIT
                     host.BeginClaudePreparation();
+#endif
                     var interrupted = host.stopJournal.Previous();
                     if (interrupted == null) await host.Open();
                     else {
@@ -685,7 +687,12 @@ public sealed class VisualHost : Form
                     }
                     else {
                         bool approved = onboarding.Submit(reply, Send);
-                        if (onboarding.Welcomed) BeginRuntimePreparation();
+                        if (onboarding.Welcomed) {
+#if EMBEDDED_OWNER_KIT
+                            BeginClaudePreparation();
+#endif
+                            BeginRuntimePreparation();
+                        }
                         if (approved) {
                             engineCycle = StartEngine();
                             await engineCycle;

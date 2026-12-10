@@ -158,10 +158,27 @@ internal static class Program
             startupFailure = "bundle-invalid";
             string root = ExtractBundle();
             if (root == null) throw new InvalidDataException("BUNDLE_MISSING");
+            string powershell = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe");
+#if EMBEDDED_OWNER_KIT
+            if (!test) {
+                var check = new ProcessStartInfo(powershell) {
+                    UseShellExecute = false, CreateNoWindow = true,
+                    Arguments = "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"" +
+                        Path.Combine(root, "engine", "setup.ps1") + "\" -VerifyEmbeddedClientOnly"
+                };
+                using (var process = Process.Start(check)) {
+                    if (process == null || !process.WaitForExit(60000)) {
+                        if (process != null) process.Kill();
+                        throw new InvalidDataException("OWNER_BUNDLE_CHECK_TIMEOUT");
+                    }
+                    if (process.ExitCode != 0) throw new InvalidDataException("OWNER_BUNDLE_CHECK_FAILED");
+                }
+            }
+#endif
             // Preserve the normal finished flow when its current kit is available.
             if (!test && FinishedSetupRerun.Offer(Environment.GetEnvironmentVariable("LOCALAPPDATA"), root)) return 0;
             startupFailure = "sdk-load-failed";
-            string powershell = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe");
+#if !EMBEDDED_OWNER_KIT
             if (!test && args.Length == 0) {
                 string result = Path.Combine(root, "update-started.txt");
                 var update = new ProcessStartInfo(powershell) {
@@ -173,6 +190,7 @@ internal static class Program
                 using (var process = Process.Start(update)) if (process != null) process.WaitForExit();
                 if (File.Exists(result)) return 0;
             }
+#endif
             AppDomain.CurrentDomain.AssemblyResolve += delegate(object sender, ResolveEventArgs e) {
                 string name = new AssemblyName(e.Name).Name;
                 if (name != "Microsoft.Web.WebView2.Core" && name != "Microsoft.Web.WebView2.WinForms") return null;

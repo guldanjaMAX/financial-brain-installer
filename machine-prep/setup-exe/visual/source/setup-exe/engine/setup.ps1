@@ -1,6 +1,6 @@
 # Windows PowerShell 5.1. Only prerequisite preparation and verified kit handoff.
 [CmdletBinding()]
-param([switch]$FunctionsOnly,[switch]$PrepareClaudeOnly)
+param([switch]$FunctionsOnly,[switch]$PrepareClaudeOnly,[switch]$VerifyEmbeddedClientOnly)
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 $script:NodeVersion = '24.22.3'
@@ -9,14 +9,14 @@ $script:NodeSha256 = '4a1ab5bdec5434bae58efae6c3e5077a011f6f1e76d2b47b7b10af043f
 # Offline source proves this version's ZIP only. MAIN must verify the MSI row at:
 # https://nodejs.org/dist/v24.22.3/SHASUMS256.txt and confirm current v24 LTS.
 $script:ClaudeUrl = 'https://claude.ai/install.ps1'
-$script:BundleUrl = 'https://financialbrain.ai/download/financial-brain-0.4.46-33335419ea14bb58.zip'
-$script:BundleSha256 = '33335419ea14bb580e53e1512f80f1fcfc77c22ee51db13c537aba064dedf87e'
-$script:BundleBytes = 10128291
+$script:BundleUrl = ''
+$script:BundleSha256 = 'b918a918cf2a736d584ce4fadcc5c058c6ede8de88188097d9045d4f677ccdd2'
+$script:BundleBytes = 10141626
 $script:BundleIsFixture = $false
 $script:RuntimePackageFilename = 'brain-installer-0.4.46.tgz'
-$script:RuntimePackageSha256 = '4ae94e50e2a7fdd485844cbeea464c0e97a47471bb96e5a9b5757c4511011b3b'
-$script:RuntimePackageBytes = 9948402
-$script:RuntimeBuildTag = '5421b6f077d43f66df433eee0bb308aa12d26377'
+$script:RuntimePackageSha256 = '6bd35f4352049cccded722b7564e386645f60da1ff16de68beab5173fcf155c6'
+$script:RuntimePackageBytes = 9964805
+$script:RuntimeBuildTag = '3e8ff3574df4e9d8b5aa97f9e2fcd09e53d67ccc'
 $script:BundleFiles = @('1-Start-here.cmd','2-Create-my-Brain.cmd','3-Connect-Google.cmd','4-Connect-Claude.cmd','SHA256SUMS','START-HERE.txt','What each file does.txt','brain-installer-0.4.46-runtime-identity.json','brain-installer-0.4.46.tgz','company-google.mjs','google-desktop-client.json','pre-session-check.mjs','start.ps1','steps.ps1')
 $script:Stage = 'computer-check'
 $script:Next = 'Keep this window open and ask your installer to review this step before trying again.'
@@ -274,7 +274,8 @@ function Assert-Pin([string]$Url,[string]$Hash,[string[]]$Hosts) {
 function Assert-SetupPins {
     if ($script:BundleIsFixture) { throw 'BUNDLE_FIXTURE_NOT_RELEASE' }
     Assert-Pin $script:NodeUrl $script:NodeSha256 @('nodejs.org')
-    Assert-Pin $script:BundleUrl $script:BundleSha256 @('financialbrain.ai')
+    if ($script:BundleUrl) { Assert-Pin $script:BundleUrl $script:BundleSha256 @('financialbrain.ai') }
+    elseif ($script:BundleSha256 -cnotmatch '^[0-9a-f]{64}$' -or $script:BundleBytes -le 0) { throw 'PIN_REQUIRED' }
     if ($script:NodeVersion -cnotmatch '^24\.\d+\.\d+$' -or $script:NodeUrl -cne ('https://nodejs.org/dist/v'+$script:NodeVersion+'/node-v'+$script:NodeVersion+'-x64.msi')) { throw 'NODE_PIN_VERSION' }
 }
 function Assert-PlainPath([string]$Path) {
@@ -577,10 +578,19 @@ function Assert-SetupRuntimeArchive([string]$Folder) {
     if ((Get-Item -LiteralPath $package).Length -ne $script:RuntimePackageBytes) { throw 'RUNTIME_PACKAGE_SIZE' }
     if ((Get-FileHash -LiteralPath $package -Algorithm SHA256).Hash.ToLowerInvariant() -cne $script:RuntimePackageSha256) { throw 'RUNTIME_PACKAGE_HASH' }
 }
-function Get-ClientBundle {
-    $work=Get-WorkFolder
-    $zip=Join-Path $work 'client.zip'
-    Get-VerifiedDownload $script:BundleUrl $zip $script:BundleSha256 $script:BundleBytes @('financialbrain.ai')
+function Get-ClientBundle([switch]$VerifyOnly) {
+    if ($VerifyOnly -and $script:BundleUrl) { throw 'EMBEDDED_CLIENT_REQUIRED' }
+    $work=if ($VerifyOnly) { Split-Path $PSScriptRoot -Parent } else { Get-WorkFolder }
+    if ($script:BundleUrl) {
+        $zip=Join-Path $work 'client.zip'
+        Get-VerifiedDownload $script:BundleUrl $zip $script:BundleSha256 $script:BundleBytes @('financialbrain.ai')
+    } else {
+        $zip=Join-Path (Split-Path $PSScriptRoot -Parent) 'owner-client.zip'
+        Assert-PlainPath $zip
+        if (-not (Test-Path -LiteralPath $zip -PathType Leaf)) { throw 'OWNER_BUNDLE_MISSING' }
+        if ((Get-Item -LiteralPath $zip).Length -ne $script:BundleBytes) { throw 'DOWNLOAD_SIZE' }
+        if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant() -cne $script:BundleSha256) { throw 'DOWNLOAD_HASH' }
+    }
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $archive=[IO.Compression.ZipFile]::OpenRead($zip)
     try {
@@ -593,6 +603,7 @@ function Get-ClientBundle {
     $fresh=Join-Path $work 'verified-kit'
     [IO.Compression.ZipFile]::ExtractToDirectory($zip,$fresh)
     Assert-SetupRuntimeArchive $fresh
+    if ($VerifyOnly) { return }
     $root=Join-Path $env:LOCALAPPDATA 'FinancialBrain'
     Assert-PlainPath $root
     $null=New-Item -ItemType Directory -Path $root -Force
@@ -738,6 +749,10 @@ function Write-StopNote {
     else { Write-Host 'Installer note: Financial Brain help note.txt could not be saved.' }
 }
 if ($FunctionsOnly) { return }
+if ($VerifyEmbeddedClientOnly) {
+    # The native owner launcher checks the embedded kit before it displays welcome.
+    try { Assert-SetupPins; Get-ClientBundle -VerifyOnly; exit 0 } catch { exit 1 }
+}
 try {
     if ($PrepareClaudeOnly) {
         # Tool preparation only: no welcome approval, account, sign-in or kit work.

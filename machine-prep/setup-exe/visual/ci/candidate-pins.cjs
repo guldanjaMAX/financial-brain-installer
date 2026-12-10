@@ -41,7 +41,7 @@ async function verifyKit(file,engine,pins=reviewed){
   const actual=engine.replace(/\r\n/g,'\n').split('\n').filter(line=>new RegExp('^\\s*\\$script:'+name+'\\s*=').test(line));
   if(actual.length!==1||actual[0]!=="$script:"+name+' = '+value)fail('CANDIDATE_KIT_ENGINE');
  };
- for(const [name,value] of Object.entries({BundleUrl:"'https://financialbrain.ai/download/"+kitPins.zip_filename+"'",BundleSha256:"'"+kitPins.zip_sha256+"'",BundleBytes:kitPins.zip_bytes,RuntimeBuildTag:"'"+pins.source_sha+"'",BundleFiles:'@('+entries.map(e=>"'"+e.name+"'").join(',')+')'}))assignment(name,value);
+ for(const [name,value] of Object.entries({BundleUrl:"''",BundleSha256:"'"+kitPins.zip_sha256+"'",BundleBytes:kitPins.zip_bytes,RuntimeBuildTag:"'"+pins.source_sha+"'",BundleFiles:'@('+entries.map(e=>"'"+e.name+"'").join(',')+')'}))assignment(name,value);
  if(sha256(Buffer.from(engine))!==kitPins.setup_sha256||sha256(member('start.ps1'))!==kitPins.start_sha256||sha256(member('steps.ps1'))!==kitPins.steps_sha256)fail('CANDIDATE_KIT_SOURCE');
  const hooksBytes=fs.readFileSync(path.join(visual,'source/setup-exe/engine-hooks.json'));
  if(sha256(hooksBytes)!==kitPins.hooks_sha256)fail('CANDIDATE_KIT_HOOKS');
