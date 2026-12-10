@@ -895,6 +895,14 @@ internal static class SetupCloudflareFacts
         @"\ASetup cloudflare (d1|vectorize|vectorize-metadata|worker) (create|readback) [1-3] (-|[1-5][0-9]{2}) (-|0|[1-9][0-9]{0,7}) (ok|http|timeout|network|invalid|not-visible)\z",
         RegexOptions.CultureInvariant);
     internal static bool Valid(string text) { return text != null && text.Length <= 112 && Frame.IsMatch(text); }
+    internal static string SidecarLine(string text)
+    {
+        if (text == null || text.Length > 112) return null;
+        var match = Frame.Match(text);
+        if (!match.Success) return null;
+        return "Setup cloudflare " + match.Groups[1].Value + " " + match.Groups[2].Value +
+            " " + match.Groups[3].Value + " " + match.Groups[4].Value;
+    }
 }
 
 internal sealed class EngineOutputTail

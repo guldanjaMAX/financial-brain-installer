@@ -349,7 +349,9 @@ internal sealed class TestEngineDiagnostics
     private string Redact(string text)
     {
         if(!overflow && (containsSecret==null || !containsSecret(text))) {
-            if(Stage.IsMatch(text) || ProductStopCode.IsMatch(text))return text;
+            if(Stage.IsMatch(text) || EngineOutputTail.ProductStop.IsMatch(text) || ProductStopCode.IsMatch(text))return text;
+            string fact=SetupCloudflareFacts.SidecarLine(text);
+            if(fact!=null)return fact;
             var error=Error.Match(text);
             if(error.Success)return "Engine error "+error.Groups[1].Value;
         }

@@ -122,6 +122,24 @@ internal static class EngineStopProbe
         concurrent.CompleteRecovery("engine-exited");
         Check(Lines(Read(Path.Combine(directory,"concurrent.json.engine-exit.json"))).Length==40);
     }
+    static void SafeCreationFacts(string directory) {
+        string path=Path.Combine(directory,"creation-facts.json");var setup=Setup(path,false);
+        string[] facts={"Setup cloudflare vectorize create 1 403 10000 http",
+            "Setup cloudflare d1 readback 3 200 - not-visible",
+            "Engine product-stop vectorize SETUP_CREATION_UNVERIFIED 1"};
+        Check(SetupCloudflareFacts.Valid(facts[0])&&EngineOutputTail.ProductStop.IsMatch(facts[2]));
+        foreach(string fact in facts)Feed(setup.EngineDiagnostics,fact+"\n");
+        foreach(string bad in new[]{facts[0]+" private",facts[0].Replace("403","999"),
+            facts[2]+" C:\\private",facts[2].Replace("vectorize","private"),
+            "C:\\private\\record.txt", "Engine product-stop vectorize synthetic-secret-sentinel 1"})
+            Feed(setup.EngineDiagnostics,bad+"\n");
+        setup.CompleteRecovery("engine-exited");Check(setup.Completed);
+        var lines=Lines(Read(path+".engine-exit.json"));Check(lines.Length==9);
+        Check(Object.Equals(lines[0],"Setup cloudflare vectorize create 403 10000"));
+        Check(Object.Equals(lines[1],"Setup cloudflare d1 readback 200 -"));
+        Check(Object.Equals(lines[2],facts[2]));
+        for(int i=3;i<9;i++)Check(Object.Equals(lines[i],"[engine output redacted]"));
+    }
     static void WriteFailure(string directory) {
         string path=Path.Combine(directory,"existing.json");File.WriteAllText(path+".engine-exit.json","synthetic sentinel");
         var setup=Setup(path,true);setup.EngineDiagnostics.NoteExit(1);setup.CompleteRecovery("engine-exited");
@@ -157,7 +175,7 @@ internal static class EngineStopProbe
     }
     public static int Main(string[] args) {
         if(args.Length==1&&args[0]=="synthetic-child") {Console.WriteLine("Engine stage passkey");Console.WriteLine("synthetic private output");return 2;}
-        try {Mapping();Recovery(args[0],false);Recovery(args[0],true);MetadataWait(args[0]);Bounds(args[0]);WriteFailure(args[0]);
+        try {Mapping();Recovery(args[0],false);Recovery(args[0],true);MetadataWait(args[0]);Bounds(args[0]);SafeCreationFacts(args[0]);WriteFailure(args[0]);
             RealEngine(args[0]);
             Console.WriteLine("PASS "+checks+" native engine-stop checks; network=0; browser=0; credentials=0");return 0;
         } catch {Console.Error.WriteLine("ENGINE_STOP_NATIVE_FAILED");return 1;}
