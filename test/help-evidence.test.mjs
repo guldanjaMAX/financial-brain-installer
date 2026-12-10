@@ -133,13 +133,21 @@ test('a legacy partial receipt preserves eight observed questions while the whol
  let reached=0;const r=await readAnswerSelfcheck({baseUrl:()=> 'https://owner.invalid',resolveKey:()=> 'synthetic',request:async()=>{reached++;return Response.json({money:Array.from({length:8},(_,i)=>({question:i+1,pass:[2,4].includes(i),difference:[2,4].includes(i)?'none':'unknown',confidence:'Low',coverage:[2,4].includes(i)?'limited':'incomplete'})),document:true});}});
  assert.equal(reached,1);assert.equal(r.passed,false);assert.equal(r.diagnostics.length,8);assert.equal(r.diagnostics.filter(q=>q.status==='not-checked').length,6);assert.equal(r.diagnosticReceiptCode,'RECEIPT_INVALID');
 });
+// Status reads intentionally omit corpus storage counts. Preserve every evidence
+// assertion below while matching the real route and proving its explicit mode.
+function isStatusFreshnessRead(url) {
+ const target=new URL(url);
+ if(target.pathname!=='/api/admin/brain/freshness')return false;
+ assert.deepEqual([...target.searchParams], [['status_only','1']], 'the status-only decision was reached');
+ return true;
+}
 test('the real doctor evidence reader retains readiness separately from source status',async()=>{
- const calls=[];const r=await readOwnerCheckupEvidence('synthetic','https://owner.invalid',{resolveKey:()=> 'synthetic',request:async url=>{calls.push(url);return Response.json(url.endsWith('/freshness')?{sources:[{name:'drive',kind:'drive',state:'stale'}],help_diagnostics:{schema:72,bank_connections:[]}}:{vector_readiness:{ready:true,actual_vectors:6735,expected_vectors:6735,expected_vectors_exact:true,pending:0,pending_is_capped:false}});}});
+ const calls=[];const r=await readOwnerCheckupEvidence('synthetic','https://owner.invalid',{resolveKey:()=> 'synthetic',request:async url=>{calls.push(url);return Response.json(isStatusFreshnessRead(url)?{sources:[{name:'drive',kind:'drive',state:'stale'}],help_diagnostics:{schema:72,bank_connections:[]}}:{vector_readiness:{ready:true,actual_vectors:6735,expected_vectors:6735,expected_vectors_exact:true,pending:0,pending_is_capped:false}});}});
  assert.equal(calls.length,2,'both independent diagnostic reads reached');assert.equal(r.sources.length,1);assert.equal(r.diagnostics.ready,6735);assert.equal(r.diagnostics.pending,0);
 });
 test('the Help note retains only per-account month counts from the freshness receipt', async () => {
  const evidence = await readOwnerCheckupEvidence('synthetic', 'https://owner.invalid', {
-  resolveKey: () => 'synthetic', request: async url => Response.json(url.endsWith('/freshness') ? {
+  resolveKey: () => 'synthetic', request: async url => Response.json(isStatusFreshnessRead(url) ? {
    sources: [], help_diagnostics: { bank_year_coverage: { elapsed_months: 11, months_with_rows: [0, 9, 11],
     account_label: 'Private checking', amount_minor: 123456 } },
   } : { vector_readiness: { ready: true } }),
@@ -172,7 +180,7 @@ test('case B checklist survives the real doctor, local checkpoint and persisted 
 });
 test('source and readiness collection failures preserve each independent successful part',async()=>{
  for(const failed of ['freshness','documents']){
-  const seen=[];const promise=readOwnerCheckupEvidence('synthetic','https://owner.invalid',{resolveKey:()=> 'synthetic',request:async url=>{seen.push(url);if(url.endsWith('/'+failed))return new Response(null,{status:503});return Response.json(url.endsWith('/freshness')?{sources:[{name:'drive',kind:'drive',state:'stale'}]}:{vector_readiness:{ready:true,actual_vectors:12,pending:0,pending_is_capped:false}});}});
+  const seen=[];const promise=readOwnerCheckupEvidence('synthetic','https://owner.invalid',{resolveKey:()=> 'synthetic',request:async url=>{seen.push(url);if(failed==='freshness'?isStatusFreshnessRead(url):new URL(url).pathname.endsWith('/documents'))return new Response(null,{status:503});return Response.json(isStatusFreshnessRead(url)?{sources:[{name:'drive',kind:'drive',state:'stale'}]}:{vector_readiness:{ready:true,actual_vectors:12,pending:0,pending_is_capped:false}});}});
   if(failed==='freshness')await assert.rejects(promise,e=>{assert.equal(e.helpDiagnostics.ready,12);assert.equal(e.code,'HTTP_503');return true;});
   else {const r=await promise;assert.equal(r.sources.length,1);assert.equal(r.diagnostics.collection[0].code,'HTTP_503');}
   assert.equal(seen.length,2,'both independent reads reached');
@@ -196,7 +204,7 @@ test('valid Worker addresses survive long public identifiers and ordinary words 
  const r=buildHelpEvidence({diagnostics:{brain_host:'sk-proj-'+ 'a'.repeat(32)+'.workers.dev'}},NOW);assert.match(r,/Brain address: unknown/);
 });
 test('the installed CLI version cannot hide a different deployed Worker version',async()=>{
- const calls=[];const r=await readOwnerCheckupEvidence('synthetic','https://owner.invalid',{resolveKey:()=> 'synthetic',request:async url=>{calls.push(url);return Response.json(url.endsWith('/freshness')?{sources:[]}:{version:'0.4.29',vector_readiness:{ready:true,actual_vectors:12,pending:0,pending_is_capped:false}});}});
+ const calls=[];const r=await readOwnerCheckupEvidence('synthetic','https://owner.invalid',{resolveKey:()=> 'synthetic',request:async url=>{calls.push(url);return Response.json(isStatusFreshnessRead(url)?{sources:[]}:{version:'0.4.29',vector_readiness:{ready:true,actual_vectors:12,pending:0,pending_is_capped:false}});}});
  assert.equal(calls.length,2);const text=buildHelpEvidence({productVersion:CURRENT_VERSION,diagnostics:r.diagnostics},NOW);assert.match(text,/Worker version: 0\.4\.29/);
 });
 test('known native daily next-run time reaches both daily and scheduled source rows',()=>{

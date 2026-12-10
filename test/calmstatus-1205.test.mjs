@@ -309,14 +309,15 @@ test("an empty readable source and a saved snapshot do not get an up-to-date cla
 test("an unavailable MCP freshness read still returns the available inventory", async t => {
   t.mock.timers.enable({ apis: ["Date"], now: NOW });
   const harness = await sourceModuleHarness(new URL("../components/brain-mcp.mjs", import.meta.url));
-  let reads = 0;
+  let reads = 0, freshnessReads = 0;
   const { result: runTool } = harness({ PROFILE: "owner-assistant", call: async path => {
     reads++;
-    if (path.endsWith("/freshness")) throw new Error("synthetic unavailable read");
+    if (path === "/api/admin/brain/freshness?status_only=1") { freshnessReads++; throw new Error("synthetic unavailable read"); }
     return { rows: [{ documents: 1 }] };
   } }, "runTool");
   const result = await runTool("brain_health", {});
   assert.equal(reads, 2, "the unavailable freshness decision was reached");
+  assert.equal(freshnessReads, 1, "the failing source read was actually injected");
   assert.equal(result.rows[0].documents, 1);
   assert.match(result.source_status_summary, /could not be checked/);
 });
@@ -325,13 +326,15 @@ test("added MCP source detail cannot turn an in-budget inventory into a size ref
   t.mock.timers.enable({ apis: ["Date"], now: NOW });
   const harness = await sourceModuleHarness(new URL("../components/brain-mcp.mjs", import.meta.url));
   const documents = { rows: [], padding: "x".repeat(63500) };
-  let reads = 0;
+  let reads = 0, freshnessReads = 0;
   const { result: runTool } = harness({ PROFILE: "owner-assistant", call: async path => {
     reads++;
-    return path.endsWith("/freshness") ? { sources: Array.from({ length: 50 }, () => current) } : documents;
+    if (path === "/api/admin/brain/freshness?status_only=1") { freshnessReads++; return { sources: Array.from({ length: 50 }, () => current) }; }
+    return documents;
   } }, "runTool");
   const result = await runTool("brain_health", {});
   assert.equal(reads, 2, "both real MCP reads reached their injected boundaries");
+  assert.equal(freshnessReads, 1, "the fifty-source size pressure was actually injected");
   assert.equal(result.padding, documents.padding, "the document receipt is retained");
   assert.ok(Buffer.byteLength(JSON.stringify(result)) <= 64000, "health metadata respects the existing MCP budget");
 });
