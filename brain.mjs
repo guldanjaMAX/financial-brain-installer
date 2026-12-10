@@ -414,6 +414,8 @@ import {
 export { retiredLocalFolderOf } from "./operations/folder-retirement.mjs";
 import { commitManifestDailyTransaction, manifestHasDailyTask, recoverManifestDailyTransaction, setupFolderManifest, reconcileDailyDefinitionAfterManifestEdit as reconcileManifestDailyDefinition } from "./operations/manifest-daily-transaction.mjs";
 import { withManifestSettingsLock } from "./operations/manifest-settings-lock.mjs";
+import { assertCurrentChosenRoot, chosenFolderEntries } from "./operations/chosen-folders.mjs";
+import { CHOSEN_ROOT_HOLD, summarizeChosenWalk } from "./ingest/chosen-root.mjs";
 export function writeManifestAtomically(path, manifest, options = {}) {
   return withManifestSettingsLock(path, () => {
     const transactionOptions = { ...options, dailyRefreshOptions: options.dailyRefreshOptions ?? {}, writeManifest: writeManifestFileAtomically };
@@ -11578,6 +11580,8 @@ function sourceInventoryRetryCommand(flags, renderCommands = renderCliCommands) 
 }
 
 function manifestFillsSource(m, source) {
+  if (m?.corpora?.chosen_folders?.enabled === true &&
+      chosenFolderEntries(m).some(root => root.source === source)) return true;
   const upload = m?.corpora?.upload;
   if (upload?.enabled === true && uploadFoldersOf(upload).some((folder) =>
     String(folder.source || "upload") === source)) return true;
@@ -14993,8 +14997,20 @@ function localIngestContext(m, manifestPath, flags, options = {}) {
   if (retiredDecision.variant) {
     refuseRetiredLocalFolder(retiredDecision.retired, retiredDecision.variant);
   }
+  // A malformed optional chosen corpus must not stop unrelated upload legs.
+  // Its own registry entry validates the complete selection before planning.
+  const chosenRoots = Array.isArray(m?.corpora?.chosen_folders?.roots)
+    ? m.corpora.chosen_folders.roots.filter(entry => entry && typeof entry.source === 'string' && typeof entry.path === 'string') : [];
+  const chosenRoot = options.chosenRoot ?? chosenRoots.find(entry => entry.source === flags.source ||
+    entry.path === resolve(String(root)));
+  if (!chosenRoot && typeof flags.source === 'string' && /^\s*chosen-/u.test(flags.source)) {
+    throw Object.assign(new Error(CHOSEN_ROOT_HOLD), { code: "CHOSEN_ROOT_IDENTITY_CHANGED" });
+  }
+  if (chosenRoot && (chosenRoot.path !== resolve(String(root)) || flags.source && flags.source !== chosenRoot.source)) {
+    throw Object.assign(new Error(CHOSEN_ROOT_HOLD), { code: "CHOSEN_ROOT_IDENTITY_CHANGED" });
+  }
   const rootExists = existsSync(root);
-  if (!rootExists && m?.corpora?.upload?.report_root === undefined) die(`no such folder: ${root}`);
+  if (!rootExists && !chosenRoot && m?.corpora?.upload?.report_root === undefined) die(`no such folder: ${root}`);
 
   const sourceExplicit = typeof flags.source === "string" && flags.source.trim() !== "";
   // A manifest that names a source for this folder is the answer, not "upload".
@@ -15015,11 +15031,12 @@ function localIngestContext(m, manifestPath, flags, options = {}) {
     ...(options.feedPathApi ? { pathApi: options.feedPathApi } : {}),
     ...(options.feedFs ? { fs: options.feedFs } : {}),
   });
-  const declaredSource = declaredFolder?.source || null;
+  const declaredSource = chosenRoot?.source || declaredFolder?.source || null;
   const sourceName = assertSourceName(
     flags.source === true ? null : flags.source || declaredSource || "upload"
   );
-  const feedPolicy = localUploadFeedPolicy(m, root, sourceName, options);
+  const feedPolicy = chosenRoot ? { outcome: "append-only", feedMode: false, appendOnlySource: true }
+    : localUploadFeedPolicy(m, root, sourceName, options);
   options.onFeedIngestDecision?.(Object.freeze({
     outcome: feedPolicy.outcome,
     source: sourceName,
@@ -15028,7 +15045,7 @@ function localIngestContext(m, manifestPath, flags, options = {}) {
   if (feedPolicy.outcome === "refused") {
     die(`${feedPolicy.reason}. Nothing was read, sent, or removed.`);
   }
-  if (!rootExists && !feedPolicy.reportFolder) die(`no such folder: ${root}`);
+  if (!rootExists && !feedPolicy.reportFolder && !chosenRoot) die(`no such folder: ${root}`);
   if (sourceExplicit && declaredSource && flags.source.trim() !== declaredSource) {
     die(
       `this manifest files "${root}" under source "${declaredSource}", but --source says ` +
@@ -15056,6 +15073,7 @@ function localIngestContext(m, manifestPath, flags, options = {}) {
     reportFolder: feedPolicy.reportFolder,
     reportRoot: feedPolicy.reportRoot,
     dry: !!flags["dry-run"],
+    chosenRoot,
     retired: retiredDecision.retired,
     statePath: canonicalSourceIngestStatePath({ manifestPath, sourceName }),
   };
@@ -15071,12 +15089,46 @@ export async function cmdIngestLocal(m, manifestPath, flags, options = {}) {
     dryRun: context.dry,
     lockDryRun: true,
     options,
-  }, (assertLockOwned) => {
+  }, async (assertLockOwned) => {
     // Direct helper callers may have planned before taking a source lease.
     // Revalidate feed ownership under that lease before importing the walker;
     // a removed feed must never fall back to ordinary mirror behavior.
     let currentManifest = m;
     let currentContext = context;
+    if (context.chosenRoot) {
+      try {
+        assertLockOwned();
+        currentManifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+        assertCurrentChosenRoot(currentManifest, context.chosenRoot);
+        currentContext = { ...context, chosenReadGuard: () => {
+          assertLockOwned();
+          assertCurrentChosenRoot(JSON.parse(readFileSync(manifestPath, "utf8")), context.chosenRoot);
+        } };
+        return await cmdIngestLocalRun(currentManifest, manifestPath, flags, currentContext, options, assertLockOwned);
+      } catch (error) {
+        if (!["CHOSEN_ROOT_IDENTITY_CHANGED", "CHOSEN_PREVIEW_CHANGED", "CHOSEN_SCAN_INCOMPLETE"].includes(error?.code)) throw error;
+        // No stale local state is stamped fresh on a held root. Reuse the
+        // ordinary upload error receipt so retained content has missing-source
+        // evidence even though its older successful import remains answerable.
+        if (!context.dry) {
+          assertLockOwned();
+          const base = await (options.resolveBaseUrl ?? resolveBaseUrl)(currentManifest, null);
+          const key = (options.resolveAdminKey ?? resolveAdminKey)(manifestPath);
+          if (!key) throw error;
+          const at = new Date((options.ingestNowMs ?? Date.now)()).toISOString();
+          await (options.postSourceReceipt ?? postSourceReceipt)(base, key, {
+            source: context.sourceName, kind: "upload", status: "error", lane: "manual",
+            started_at: at, completed_at: at, run_id: `sync_${randomBytes(16).toString("hex")}`,
+            walk_complete: false, complete_sweep: false, files_seen: 0,
+            docs_added: 0, docs_updated: 0, docs_unchanged: 0, docs_refused: 0, docs_failed: 0,
+            issue_code: 'INPUT_REFUSED',
+            error: CHOSEN_ROOT_HOLD, detail: "chosen folder identity or reviewed file inventory is on hold",
+          }, undefined, { assertOwned: assertLockOwned });
+        }
+        return { complete: false, held: true, held_roots: 1, docs_failed: 0, created: 0, updated: 0, unchanged: 0,
+          reason_code: error.code.toLowerCase(), message: CHOSEN_ROOT_HOLD };
+      }
+    }
     if (context.feedMode) {
       assertLockOwned();
       currentManifest = JSON.parse(readFileSync(manifestPath, "utf8"));
@@ -15113,6 +15165,8 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
     dry,
     retired,
     statePath,
+    chosenRoot,
+    chosenReadGuard,
   } = context;
   const {
     walk,
@@ -15166,6 +15220,9 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
       // A custom-named provider mount may evade name heuristics. Every new
       // source gets the same first-pass ceiling before any content is opened.
       firstRun: !existsSync(statePath),
+      ...(chosenRoot ? { chosenRootBinding: chosenRoot.binding, chosenReadGuard,
+        deadlineAt: options.ingestDeadlineAt ?? Date.now() + 300_000,
+        ...(options.cloudMetadata ? { cloudMetadata: options.cloudMetadata } : {}) } : {}),
       ...(Number.isSafeInteger(Number(flags.limit)) && Number(flags.limit) > 0
         ? { maxEntries: Number(flags.limit) } : {}),
       ...(feedMode ? { feedMode: true, exclude: feedExclusions } : {}),
@@ -15177,6 +15234,14 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
     throw error;
   }
   const { skipped: walkSkips, complete: walkComplete } = walkResult;
+  const chosenCount = chosenRoot ? summarizeChosenWalk(walkResult, chosenRoot.binding) : null;
+  if (chosenRoot && !walkComplete) {
+    throw Object.assign(new Error(CHOSEN_ROOT_HOLD), { code: "CHOSEN_SCAN_INCOMPLETE" });
+  }
+  if (chosenRoot && options.chosenFolderPreviews?.[sourceName] &&
+      chosenCount.fingerprint !== options.chosenFolderPreviews[sourceName]) {
+    throw Object.assign(new Error("The reviewed file inventory changed before the first read."), { code: "CHOSEN_PREVIEW_CHANGED" });
+  }
   const files = capture ? walkResult.files.filter(file => file.rel === QBD_CAPTURE_FILENAME) : walkResult.files;
   const placeholderCount = walkSkips.filter((skip) => skip?.reason_code === "local_feed_placeholder").length;
   const exclusionCount = walkSkips.filter((skip) => skip?.adjudication === "feed_exclusion").length;
@@ -15256,6 +15321,10 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
   const unreadNow = options.ingestNowMs || Date.now;
   const unreadPolicy = JSON.stringify([m.safety?.ocr || null, m.safety?.credential_scanner || null]);
   const readableForDelivery = new Set();
+  const acceptedOriginals = new Set();
+  const previewOriginals = new Set();
+  const completelyReadOriginals = new Set();
+  const rejectedOriginals = new Set();
   let unreadRecoveryAttempts = 0;
   for (const skip of walkSkips) {
     if (skip.scope === "file" && !skip.waiting && skip.coverage_gap !== false)
@@ -15486,6 +15555,7 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
       r.envelope.metadata = { ...r.envelope.metadata, qbd_report_company_id: company_id };
     }
     if (!r.skip && !r.unread) readableForDelivery.add(inputKey);
+    if (!r.skip && !r.unread && !r.incomplete && !r.envelope?.metadata?.extraction_incomplete) completelyReadOriginals.add(inputKey);
     if (r.note) notes.push({ path: f.rel, note: r.note });
     if (r.messageExport) messageExportsSeen.add(r.messageExport);
 
@@ -15507,6 +15577,7 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
         });
         if (readableForDelivery.has(key)) resolveUnreadInput(state, key);
         unchanged++;
+        if (completelyReadOriginals.has(inputKey)) acceptedOriginals.add(inputKey);
         return { unchanged: true };
       }
       const sanitized = r.envelopes.map((e) => sanitizeIngestEnvelope(e));
@@ -15525,6 +15596,7 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
           return { skip };
         }
       }
+      previewOriginals.add(inputKey);
       return {
         hash: r.hash,
         envelopes: sanitized,
@@ -15562,6 +15634,7 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
       });
       if (readableForDelivery.has(key)) resolveUnreadInput(state, key);
       unchanged++;
+      if (completelyReadOriginals.has(inputKey)) acceptedOriginals.add(inputKey);
       return { unchanged: true };
     }
     if (r.skip) {
@@ -15587,6 +15660,7 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
       return { skip };
     }
     const envelopes = splitOversized(envelope);
+    previewOriginals.add(inputKey);
     return {
       hash: r.hash,
       envelopes,
@@ -15648,6 +15722,8 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
     assertNoIngestFailures(tally, { noun: "file", preview: Boolean(reportFolder) });
     return {
       dry_run: true,
+      ...(chosenRoot ? { original_files: { candidates: limited.length, would_send: previewOriginals.size,
+        unchanged: acceptedOriginals.size, count: chosenCount } } : {}),
       would_send: scanned,
       unchanged,
       skipped: skips.filter(skip => !skip.waiting && !skip.bounded).length,
@@ -15745,10 +15821,12 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
       });
     }
     for (const plan of outcome.completed) {
+      if (completelyReadOriginals.has(plan.stateKey)) acceptedOriginals.add(plan.stateKey);
       recordAcceptedDocumentState(state, { ...plan, protectedSkipKeys: protectedLocalSkipKeys });
       if (readableForDelivery.has(plan.stateKey)) resolveUnreadInput(state, plan.stateKey);
     }
     for (const plan of outcome.incomplete) {
+      rejectedOriginals.add(plan.stateKey);
       delete state.done[plan.stateKey];
       const statuses = [...new Set(rejectedFamilyParts.get(plan.stateKey) || ["failed"])];
       state.skipped[plan.stateKey] = `logical document was not indexed because part status was ${statuses.join(", ")}`;
@@ -15846,13 +15924,19 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
   const localRetryableOcrSkips = skips.filter(
     (skip) => skip?.retryable === true && skip?.code === "ocr_page_timeout",
   ).length;
-  const finalStatus = tally.failed || localRetryableOcrSkips ? "error" : "ready";
+  const chosenFamilyFailed = Boolean(chosenRoot && rejectedOriginals.size > 0);
+  // A few accepted parts are not an accepted original. Marking this source
+  // ready could leave a figure in those parts at High while its correction
+  // was refused. The existing upload error coverage keeps it answerable with
+  // a plain missing-source line and a lower internal score.
+  const finalStatus = tally.failed || localRetryableOcrSkips || chosenFamilyFailed ? "error" : "ready";
   const unreadSummary = unreadInputSummary(state);
   if (unreadSummary.count) {
     warn(unreadInputsOwnerCopy(unreadSummary));
     info(unreadInputsRemedy(unreadSummary));
   }
   const localWalkComplete = !flags.limit && walkComplete && !cloudWaitingReason;
+  chosenReadGuard?.();
   await recordSourceReceipt({
     source: sourceName,
     kind: "upload",
@@ -15873,12 +15957,13 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
     detail: `local folder ingest ${finalStatus === "ready" ? "completed" : "completed with document failures"}; ` +
       `coverage_gaps=${localCoverageGaps}; adjudicated_skips=${adjudicatedSkips}`,
     ...(tally.failed ? { error: `${tally.failed} document(s) failed` } : {}),
+    ...(chosenFamilyFailed ? { issue_code: 'INDEX_WRITE_FAILED', error: 'A chosen original was not completely stored.' } : {}),
   });
   sourceRunClosed = true;
 
   const summary = `${tally.created} created, ${tally.updated} updated, ${unchanged + tally.unchanged} unchanged` +
     (tally.failed ? `, ${tally.failed} failed` : "");
-  if (tally.failed || localRetryableOcrSkips) info(summary);
+  if (finalStatus === 'error') info(summary);
   else ok(summary);
   if (tally.refused) warn(`${tally.refused} file(s) refused for carrying live credentials. They were NOT indexed.`);
   reportOcrRetryStats(ocrCallback);
@@ -15908,6 +15993,8 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
   // assertNoIngestFailures, so these numbers describe a completed load.
   return {
     created: tally.created,
+    ...(chosenRoot ? { original_files: { candidates: limited.length, accepted: acceptedOriginals.size,
+      not_accepted: limited.length - acceptedOriginals.size, count: chosenCount } } : {}),
     updated: tally.updated,
     unchanged: unchanged + tally.unchanged,
     refused: tally.refused,
@@ -15918,7 +16005,7 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
     waiting_for_cloud: cloudWaiting.files,
     cloud_waiting: cloudWaiting,
     unread_inputs: unreadSummary,
-    complete: !cloudWaitingReason && !flags.limit && unreadSummary.count === 0,
+    complete: !cloudWaitingReason && !flags.limit && unreadSummary.count === 0 && !chosenFamilyFailed,
     ...(options.installerFirstFiles === true ? { installerFilesRemaining: files.length - limited.length } : {}),
     bounded: walkResult.bounded === true,
     ...(feedMode ? { placeholders: placeholderCount, excluded: exclusionCount } : {}),
@@ -18522,6 +18609,22 @@ export function loadSourceRegistry(commands = {}) {
         run: () => ingestWhatsapp(m, manifestPath, { ...flags, from: "whatsapp" }),
       }],
     },
+    chosen_folders: {
+      order: 39,
+      label: "Your chosen folders",
+      scope: "readable documents in the physical folders you selected",
+      dailyClass: "machine-pull",
+      dailyOwner: "daily-task",
+      legs: ({ m, manifestPath, flags, options = {} }) => {
+        const roots = chosenFolderEntries(m);
+        if (!roots.length) return { unavailable: { reason: "no chosen folders are saved" } };
+        return roots.map(root => ({
+          source: root.source,
+          run: () => ingestLocal(m, manifestPath, { ...flags, path: root.path, source: root.source },
+            { ...options, chosenRoot: root }),
+        }));
+      },
+    },
     upload: {
       order: 40,
       label: "Folders on this machine",
@@ -18917,9 +19020,12 @@ export function describeLoadResult(result) {
       if (result.gmail_review_count) extra.push(`${result.gmail_review_count} Gmail message(s) need review after repeated read failures`);
       if (heldForRetry) extra.push(`${heldForRetry} held for retry`);
       if (result.unread_inputs?.count) extra.push(unreadInputsOwnerCopy(result.unread_inputs));
+      if (result.held && result.message === CHOSEN_ROOT_HOLD) extra.push(CHOSEN_ROOT_HOLD);
       return {
         known: true,
         counts,
+        ...(result.original_files ? { original_files: result.original_files } : {}),
+        ...(result.held ? { held: true } : {}),
         more_history: result.more_history === true,
         ...(result.cause ? { cause: result.cause } : {}),
         gmail_review_count: result.gmail_review_count || 0,
@@ -19200,6 +19306,10 @@ export async function cmdLoad(manifestPath, options = {}) {
     if (cause) entry.cause = cause;
     entry.review_required = legResults.some(result => result.review_required === true);
     entry.counts = legResults.map((r) => r.counts).filter(Boolean);
+    if (entry.key === 'chosen_folders') {
+      entry.original_files = legResults.map(result => result.original_files).filter(Boolean);
+      entry.chosen_holds = legResults.filter(result => result.held).length;
+    }
     entry.countsKnown = legResults.length > 0 && legResults.every((r) => r.known);
     entry.documents = legResults.reduce((n, r) => n + (Number.isFinite(r.documents) ? r.documents : 0), 0);
     entry.wouldSend = legResults.reduce((n, r) => n + (Number.isFinite(r.wouldSend) ? r.wouldSend : 0), 0);
@@ -19225,6 +19335,10 @@ export async function cmdLoad(manifestPath, options = {}) {
       entry.summary = legResults.length === 1 && entry.legs.length === 1
         ? legResults[0].text
         : `${legResults.length} of ${entry.legs.length} folder(s) loaded`;
+      if (entry.key === 'chosen_folders' && legResults.some(result => result.held)) {
+        const held = legResults.filter(result => result.held).length;
+        entry.summary = `${legResults.length - held} chosen folder(s) checked; ${held} on hold. ${CHOSEN_ROOT_HOLD}`;
+      }
       if (entry.drive_first_load_started) {
         const files = entry.counts.reduce((sum, row) => sum + row.created + row.updated + row.unchanged, 0);
         entry.summary += `; Drive first load started, ${files} files so far this run; continues on the next run`;
@@ -19347,6 +19461,10 @@ export async function cmdLoad(manifestPath, options = {}) {
   // Daily refresh independently verifies each durable success timestamp. Let
   // measured file omissions reach that check without claiming a full sweep.
   const incompleteRefresh = entries.some(entry => entry.status === "partial" && !entry.refreshSucceeded &&
+    // Chosen roots have independent upload receipts. The native daily runner
+    // must inspect every leg, including measured waiting/identity holds,
+    // rather than losing accepted siblings in an aggregate loader exception.
+    entry.key !== 'chosen_folders' &&
     !entry.drive_feed_checked && !entry.drive_first_load_started &&
     !entry.review_required && !(options.deferGmailRemovals && entry.manifestKey === "gmail" &&
       (entry.pending_removals || entry.gmail_review_count || entry.gmail_progress_deferred)));
@@ -32014,7 +32132,7 @@ function renderDailyFreshnessRows(rows, log = console.log) {
 // scheduler owns it. The daily registry test checks every eligible source
 // against the Worker's actual allowlist and registration handler.
 const DAILY_PLAN_KEY_WORKER_KIND = Object.freeze({
-  google_drive: "drive", local_folder: "upload", quickbooks_desktop: "quickbooks",
+  google_drive: "drive", local_folder: "upload", chosen_folders: "upload", quickbooks_desktop: "quickbooks",
 });
 
 async function syncDailySourceExpectations(m, manifestPath, plan, expectedRefreshSeconds, options = {}) {
@@ -32261,6 +32379,54 @@ export async function cmdDaily(argv = process.argv.slice(3), options = {}) {
     action === "on" ? "install" : action === "off" ? "remove" : "status",
     { ...options, json: flags.json === true },
   );
+}
+
+export async function cmdChosenFolders(argv, options = {}) {
+  const { runChosenFoldersCommand } = await import('./operations/chosen-folders.mjs');
+  return runChosenFoldersCommand(argv, {
+    ...options,
+    withLifecycle: options.withLifecycle ?? withBrainLifecycleLock,
+    daily: options.daily ?? (async (action, path, extra) => {
+      const originals = [];
+      const dailyOptions = { ...options.dailyOptions, ...extra,
+        schedulerOptions: { ...options.dailyOptions?.schedulerOptions, ...extra.schedulerOptions, settingsLockHeld: true },
+        flags: {}, log: () => {},
+        // The helper holds the real lifecycle lease through this whole
+        // transaction. The ordinary runner borrows it without releasing it.
+        ...(action === 'run' ? { acquireLock: () => ({ assertOwned: extra.assertOwned, release() {} }),
+          onChosenOriginals: rows => originals.push(...rows) } : {}),
+      };
+      const result = await cmdDaily([action, path], dailyOptions);
+      // Install/remove receipts differ from status observations. Require the
+      // latter's native definition and executable checks before proceeding.
+      if (['on', 'off'].includes(action)) return cmdDaily(['status', path], { ...dailyOptions, localOnly: true });
+      return action === 'run' ? { ...result, original_files: originals } : result;
+    }),
+    restoreSchedule: options.restoreSchedule ?? (snapshot => restoreDailyRefreshSchedule(snapshot, {
+      platform: process.platform, ...(options.dailyOptions?.schedulerOptions ?? {}),
+      ...(options.dailyOptions?.schedulerAdapter ? { adapter: options.dailyOptions.schedulerAdapter } : {}),
+    })),
+  });
+}
+
+async function emitChosenFoldersCli(argv) {
+  // This machine-only entry owns its process's stdout. Existing ingest logs
+  // include private locators; discard them, then emit exactly one JSON value.
+  const write = process.stdout.write;
+  let result;
+  process.stdout.write = function(_chunk, encoding, callback) {
+    (typeof encoding === 'function' ? encoding : callback)?.(); return true;
+  };
+  try { result = await cmdChosenFolders(argv); }
+  catch (error) {
+    const code = /^CHOSEN_[A-Z_]+$/u.test(error?.code ?? '') ? error.code : 'CHOSEN_OPERATION_INCOMPLETE';
+    result = { contract: 'chosen-folders-v1', status: 'held', code,
+      message: code === 'CHOSEN_APPLY_ROLLED_BACK' ? error.message
+        : 'Your saved files are kept. The folder selection needs another check before it can finish.' };
+    process.exitCode = 1;
+  } finally { process.stdout.write = write; }
+  console.log(JSON.stringify(result));
+  return result;
 }
 
 export async function cmdSchedule(manifestPath, options = {}) {
@@ -40562,6 +40728,7 @@ const commands = {
   rollback: dispatchRollback,
   schedule: cmdSchedule,
   daily: (_path) => cmdDaily(process.argv.slice(3)),
+  "chosen-folders": () => emitChosenFoldersCli(process.argv.slice(3)),
   quickbooks: () => cmdQuickBooks(process.argv.slice(3)),
   "quickbooks-run": (path) => {
     assertNotInRepair("quickbooks-run");
@@ -40622,6 +40789,7 @@ const WRANGLER_SESSION_EXEMPT_COMMANDS = new Set([
   "folder",
   "schedule",
   "daily",
+  "chosen-folders",
   "quickbooks",
   "quickbooks-run",
 ]);
@@ -40879,6 +41047,12 @@ if (IS_MAIN && (!cmd || helpRequested || !commands[cmd])) {
     brain folder     <manifest> create-feeds  create two empty Brain Feeds landing folders
     brain folder     <manifest> off        turn off the watched folder without removing anything
     brain folder     <manifest> status     show watched-folder state and counts-only feed status
+    brain chosen-folders preview <manifest> --input <json|-> --json
+                                           count and bind a Mac folder selection for installation or settings
+    brain chosen-folders apply <manifest> --input <json|-> --json
+                                           save the approved selection and verify normal daily refresh
+    brain chosen-folders status|recover <manifest> --json
+                                           inspect the saved selection or recover an interrupted change
     brain chat-summaries on|off|status <manifest>  manage approved chat summaries
     brain support    [--preview|--export <file>]  inspect private local issue notes
     brain support    --explain <issue-code>       plain-language recovery for a typed issue

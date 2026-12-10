@@ -545,10 +545,13 @@ export async function runDailyRefresh({
         const checkpointAfter = runResult?.progress_checkpoint ?? await readCheckpoint(source);
         const beforeCheckpoint = runResult?.progress_before ?? checkpointBefore;
         const selected = runResult?.entries?.find(entry => entry.key === source.run_key || entry.manifestKey === source.key);
+        // A bound local root hold is known missing coverage, not a stalled
+        // provider cursor. Keep its healthy sibling legs runnable on replays.
         const hold = receipt.status === "waiting_for_owner" || runResult?.review_required ? "deletion_review"
           : runResult?.gmail_quota_paused || receipt.issue_code === "RATE_LIMITED" ? "provider_cooldown"
           : ["AUTH_EXPIRED", "REMOTE_PERMISSION_DENIED"].includes(receipt.issue_code) ? "authorization"
-          : (selected?.gmail_unreadable_count || receipt.gmail_unreadable_count || runResult?.gmail_review_count) > 0 ? "unreadable" : null;
+          : (selected?.gmail_unreadable_count || receipt.gmail_unreadable_count || runResult?.gmail_review_count) > 0 ||
+            (selected?.key === 'chosen_folders' && selected.chosen_holds > 0) ? "unreadable" : null;
         const progress = sourceProgress(priorProgress, { ...checkpointAfter,
           advanced:receipt.budget_continuation != null || (beforeCheckpoint?.checkpoint_revision != null &&
             checkpointAfter?.checkpoint_revision != null && beforeCheckpoint.checkpoint_revision !== checkpointAfter.checkpoint_revision),
@@ -692,7 +695,7 @@ export async function runDailyRefresh({
           // cannot certify this invocation. Every leg needs its own new proof.
           // A folder check proves this folder invocation, never a provider
           // refresh whose inventory unexpectedly reports an upload receipt.
-          const matchingFolder = row?.kind !== "upload" || ["upload", "local_folder"].includes(source.run_key);
+          const matchingFolder = row?.kind !== "upload" || ["upload", "local_folder", "chosen_folders"].includes(source.run_key);
           // Earlier windows can advance accepted work before a quiet window proves the current cursor.
           const terminalContinuation = (isDrive && windows > 1) ||
             (gmailContinuation && row?.kind === "gmail" && row.latest_run?.provider_check_complete === true);
@@ -1134,11 +1137,16 @@ async function executeDailyRefreshCli(path, m, options, beginObservation, prepar
           timezone: plan.timezone, privateSpool: getPreparedDirectory(), deadlineAt: lease.deadlineAt,
           assertOwned: lease.assertOwned, now: options.now }, options.quickBooksReader);
       }
-      return brain.cmdLoad(path, {
+      const loaded = await brain.cmdLoad(path, {
         flags: { only: source.run_key }, lifecycleLockHeld: true, allowPartialRefresh: true, deferGmailRemovals: true,
         ingestDeadlineAt: lease.deadlineAt, gmailReadAttempts: lease.gmailReadAttempts, gmailQuota, assertOwned: lease.assertOwned,
+        ...(source.run_key === 'chosen_folders' && options.chosenFolderPreviews
+          ? { chosenFolderPreviews: options.chosenFolderPreviews } : {}),
         ...(quickBooksCaptureResults ? { quickBooksCaptureResults, quickBooksCaptureManifest: JSON.stringify(m) } : {}),
       });
+      if (source.run_key === 'chosen_folders') options.onChosenOriginals?.(loaded.entries
+        ?.filter(entry => entry.key === 'chosen_folders').flatMap(entry => entry.original_files ?? []) ?? []);
+      return loaded;
     });
     let savedRefreshClient=options.refreshClient;
     const managedClient=()=>savedRefreshClient??=configuredRefreshClient(path,m,options.refreshAccess);

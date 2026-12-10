@@ -57,6 +57,7 @@ import { MessageSessionizer } from "./message-session.mjs";
 import { MboxStreamSplitter, mboxMessageKey } from "./mbox.mjs";
 import { validateDriveRepairCheckpoint } from "../operations/drive-repair.mjs";
 import { createCloudAvailabilityReader } from "./cloud-availability.mjs";
+import { assertChosenRootBinding } from "./chosen-root.mjs";
 
 const CLOUD_READER = Symbol("cloudAvailabilityReader");
 const defaultCloudReader = createCloudAvailabilityReader();
@@ -256,8 +257,15 @@ function inspectRegularPath(path, reader = defaultCloudReader) {
   return regularFileSnapshot(st);
 }
 
-function approveLocalRoot(root, reader = defaultCloudReader) {
+function approveLocalRoot(root, reader = defaultCloudReader, chosenRootBinding = null, chosenReadGuard = null) {
   const rootPath = resolve(String(root));
+  if (chosenRootBinding) {
+    assertChosenRootBinding(chosenRootBinding);
+    if (rootPath !== chosenRootBinding.realpath) {
+      localFileFail("CHOSEN_ROOT_IDENTITY_CHANGED", "the chosen folder no longer matches its saved identity");
+    }
+    chosenReadGuard?.();
+  }
   const cloud = requireLocalCloudBytes(rootPath, reader);
   let st;
   try {
@@ -277,10 +285,18 @@ function approveLocalRoot(root, reader = defaultCloudReader) {
   } catch (error) {
     localFileFail("LOCAL_ROOT_REALPATH_UNAVAILABLE", `folder identity could not be resolved: ${error.code || "unavailable"}`);
   }
-  return { rootPath, rootReal };
+  if (chosenRootBinding) assertChosenRootBinding(chosenRootBinding);
+  return { rootPath, rootReal, ...(chosenRootBinding ? { chosenRootBinding, chosenReadGuard } : {}) };
+}
+
+function assertChosenRead(approval) {
+  if (!approval?.chosenRootBinding) return;
+  assertChosenRootBinding(approval.chosenRootBinding);
+  approval.chosenReadGuard?.();
 }
 
 function approveWalkedFile(full, rootApproval, reader = defaultCloudReader) {
+  assertChosenRead(rootApproval);
   const fullPath = resolve(String(full));
   const identity = inspectRegularPath(fullPath, reader);
   let fileReal;
@@ -292,7 +308,8 @@ function approveWalkedFile(full, rootApproval, reader = defaultCloudReader) {
   if (!pathIsWithin(rootApproval.rootReal, fileReal)) {
     localFileFail("LOCAL_FILE_OUTSIDE_ROOT", "the file resolves outside the approved ingest root");
   }
-  return { rootPath: rootApproval.rootPath, rootReal: rootApproval.rootReal, identity };
+  assertChosenRead(rootApproval);
+  return { ...rootApproval, identity };
 }
 
 function localReadApproval(file) {
@@ -349,6 +366,7 @@ function readBoundedLocalFile(fd, maxBytes) {
 
 /** Read only the regular file identity approved by walk(), within its root. */
 export function readApprovedLocalFile(file, { maxBytes }) {
+  assertChosenRead(file?._localApproval);
   const cloudReader = cloudReaderOf(file);
   requireLocalCloudBytes(file.full, cloudReader);
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) {
@@ -392,7 +410,14 @@ export function readApprovedLocalFile(file, { maxBytes }) {
       localFileFail("LOCAL_FILE_TOO_LARGE", `the file changed and is now over the ${(maxBytes / 1048576).toFixed(0)}MB limit`);
     }
 
+    if (approval.chosenRootBinding && !sameFileVersion(before, approval.identity)) {
+      localFileFail("LOCAL_FILE_IDENTITY_CHANGED", "the chosen file changed after its count was prepared");
+    }
+    // fstat proves the descriptor before any byte read. Rechecking the saved
+    // chain here closes a parent swap between the path check and open().
+    assertChosenRead(approval);
     const bytes = readBoundedLocalFile(fd, maxBytes);
+    assertChosenRead(approval);
     let after;
     try {
       after = regularFileSnapshot(fstatSync(fd, { bigint: true }));
@@ -431,6 +456,7 @@ export function readApprovedLocalFile(file, { maxBytes }) {
  * the final iteration throws and the caller discards everything it prepared.
  */
 function* streamApprovedLocalFile(file) {
+  assertChosenRead(file?._localApproval);
   const cloudReader = cloudReaderOf(file);
   requireLocalCloudBytes(file.full, cloudReader);
   const fullPath = resolve(String(file?.full || ""));
@@ -471,8 +497,12 @@ function* streamApprovedLocalFile(file) {
       localFileFail("LOCAL_FILE_TOO_LARGE", "the mail archive is too large for this runtime to address safely");
     }
 
+    if (approval.chosenRootBinding && !sameFileVersion(before, approval.identity)) {
+      localFileFail("LOCAL_FILE_IDENTITY_CHANGED", "the chosen file changed after its count was prepared");
+    }
     let total = 0;
     while (true) {
+      assertChosenRead(approval);
       const chunk = Buffer.allocUnsafe(64 * 1024);
       let count;
       try {
@@ -595,6 +625,10 @@ export function walk(root, {
   cloudMetadata = {},
   firstRun = false,
   maxEntries,
+  chosenRootBinding = null,
+  chosenReadGuard = null,
+  deadlineAt = null,
+  now = Date.now,
 } = {}) {
   const files = [];
   const skipped = [];
@@ -604,22 +638,22 @@ export function walk(root, {
     throw new TypeError("the local scan ceiling must be a positive safe integer");
   }
   const entryCeiling = Math.min(maxEntries ?? Infinity,
-    firstRun || isWholeCloudRoot(root) ? FIRST_LOCAL_SCAN_MAX_ENTRIES : Infinity);
+    !chosenRootBinding && (firstRun || isWholeCloudRoot(root)) ? FIRST_LOCAL_SCAN_MAX_ENTRIES : Infinity);
   const prefixes = privatePrefixes.map((p) => p.toLowerCase());
   const isFeedExcluded = feedExclusionMatcher(feedMode ? exclude : []);
   const cloudReader = createCloudAvailabilityReader(cloudMetadata);
 
   let rootApproval;
   try {
-    rootApproval = approveLocalRoot(root, cloudReader);
+    rootApproval = approveLocalRoot(root, cloudReader, chosenRootBinding, chosenReadGuard);
   } catch (error) {
     const waiting = cloudWaitingSkip(error, ".", true);
     return {
       files,
       skipped: [waiting || {
         path: root,
-        reason: localFileSafetyReason(error),
-        reason_code: localFileSafetyCode(error),
+        reason: error?.code === 'CHOSEN_ROOT_IDENTITY_CHANGED' ? error.message : localFileSafetyReason(error),
+        reason_code: error?.code === 'CHOSEN_ROOT_IDENTITY_CHANGED' ? 'chosen_root_identity_changed' : localFileSafetyCode(error),
         scope: "root",
       }],
       complete: !!waiting,
@@ -635,24 +669,28 @@ export function walk(root, {
   // array. Count every directory entry, including exclusions and placeholders,
   // against one shared budget so a wide or deep provider root cannot evade it.
   function* directoryEntries(dir) {
-    if (scannedEntries >= entryCeiling) { bounded = true; return; }
+    if (scannedEntries >= entryCeiling || (deadlineAt !== null && now() >= deadlineAt)) { bounded = true; return; }
     let handle;
     try {
+      assertChosenRead(rootApproval);
       handle = opendirSync(dir, { bufferSize: 1 });
+      assertChosenRead(rootApproval);
       let ended = false;
       while (!ended) {
         const entries = [];
-        while (entries.length < 64 && scannedEntries < entryCeiling) {
+        while (entries.length < 64 && scannedEntries < entryCeiling && (deadlineAt === null || now() < deadlineAt)) {
           const entry = handle.readSync();
           if (!entry) { ended = true; break; }
           scannedEntries++;
           entries.push(entry);
         }
+        assertChosenRead(rootApproval);
         const metadata = cloudReader.many(entries.map(entry => join(dir, entry.name)));
         for (let i = 0; i < entries.length; i++) yield { entry: entries[i], cloud: metadata[i] };
-        if (!ended && scannedEntries >= entryCeiling) { bounded = true; return; }
+        if (!ended && (scannedEntries >= entryCeiling || (deadlineAt !== null && now() >= deadlineAt))) { bounded = true; return; }
       }
     } catch (error) {
+      if (error?.code === 'CHOSEN_ROOT_IDENTITY_CHANGED') throw error;
       skipped.push({ path: relative(root, dir) || ".",
         reason: `directory could not be read: ${error.code || "unavailable"}`,
         reason_code: "directory_read_failed", scope: "directory" });
@@ -707,6 +745,25 @@ export function walk(root, {
         continue;
       }
       const directory = e.isDirectory() || (cloud.cloudPlaceholder && cloud.directory);
+      if (chosenRootBinding) {
+        // A known policy exclusion will never become an eligible original
+        // after download. Apply it before availability so waiting counts do
+        // not promise hidden, bookkeeping or private-prefix files later.
+        if (e.name.startsWith('.') || (directory ? SKIP_DIRS.has(e.name) : JUNK_FILES.has(e.name.toLowerCase()))) continue;
+        if (isPrivate(rel)) {
+          skipped.push({ path: rel, reason: 'matched a private path prefix from the manifest',
+            coverage_gap: false, adjudication: 'source_policy', reason_code: 'source_policy_excluded',
+            scope: directory ? 'subtree' : 'file', ...(directory ? { subtree: true } : {}) });
+          continue;
+        }
+      }
+      // Unknown extensions need no data-fork open, including online-only
+      // originals. The chosen-file count uses the same admission decision.
+      if (chosenRootBinding && !directory && !canExtract(e.name) && !['.mbox', '.zip'].includes(extensionOf(e.name))) {
+        skipped.push({ path: rel, reason: 'this file type is not supported',
+          reason_code: 'unsupported_format', scope: 'file', original_state: 'unsupported' });
+        continue;
+      }
       if (cloud.waiting) {
         const error = { code: cloud.metadataUnavailable ? "CLOUD_METADATA_WAITING" : "CLOUD_FILE_WAITING" };
         skipped.push(cloudWaitingSkip(error, rel, directory));
@@ -845,10 +902,18 @@ export function walk(root, {
     }
   };
 
-  visit(root);
+  try {
+    visit(root);
+    assertChosenRead(rootApproval);
+  } catch (error) {
+    if (error?.code !== 'CHOSEN_ROOT_IDENTITY_CHANGED') throw error;
+    return { files: [], skipped: [{ path: '.', reason: error.message,
+      reason_code: 'chosen_root_identity_changed', scope: 'root', subtree: true, coverage_gap: true }],
+      complete: false, bounded: false, scannedEntries };
+  }
   if (bounded) skipped.push({ path: ".", subtree: true, bounded: true, coverage_gap: true,
     adjudication: "preserve_scan_remainder", reason_code: "local_walk_bounded", scope: "subtree",
-    reason: "remaining files will be checked in a smaller selected folder" });
+    reason: chosenRootBinding ? "remaining chosen files will be checked on a later run" : "remaining files will be checked in a smaller selected folder" });
   return { files, skipped, complete, bounded, scannedEntries };
 }
 

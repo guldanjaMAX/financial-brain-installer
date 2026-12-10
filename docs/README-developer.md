@@ -733,6 +733,85 @@ retry loop.
 
 ## Loading material
 
+### Chosen synced folders on macOS (offline candidate)
+
+`brain chosen-folders preview <manifest> --input <json|-> --json` prepares a
+selection for the installer or a later settings change. Input contract
+`chosen-folders-v1` accepts `mode: "pick"` with absolute `paths`, or
+`mode: "all"` for this user's Desktop and Documents only. `operation` is
+`replace`, `add`, or `remove`; removal uses exact `sources` from status and
+does not need the removed directory to remain accessible. There is no provider
+allowlist: explicitly picked OneDrive, Google Drive, Box and Dropbox sync
+folders use the same physical reader. All never selects a provider account root.
+All holds recognized broad special-folder aliases before enumeration. Actual
+special-folder provenance, including SharePoint, still needs field proof; path
+names cannot identify every provider's source. At most 128 distinct roots may
+remain after nested selections collapse, including saved roots on an add.
+
+Preview resolves logical aliases once and returns versioned physical root and
+ancestor dev/inode bindings. Every ancestor is checked without following links
+before enumeration, after file approval, and around each approved content read.
+The descriptor must match the approved file before any bytes are read. A root
+that changes during enumeration contributes no candidates. A changed or
+unavailable root is held independently; other chosen roots can continue.
+
+The returned `count.unit` is `original_files`. `files_now` counts supported,
+nonempty, resident regular originals within the size and existing private-prefix
+policy, once each. It does not count document envelopes or promise extraction
+or storage acceptance. Unsupported and other skipped originals have separate
+counts. `waiting_files` counts cloud-only originals; `waiting_folders` means
+their unknown descendants are not included. Metadata counting never opens a
+file's data fork or requests a download. Complete chosen-root counts have no
+2,000-entry first-pass ceiling. A shared `count_budget_ms` (default 30 seconds,
+maximum 5 minutes) returns an explicit `at least N` lower bound on timeout;
+the helper must finish counting before enabling that timed-out plan. Ordinary
+upload/provider-root ceilings remain in place.
+Unavailable availability metadata is separate from confirmed cloud-only work:
+`metadata_waiting_files` and `metadata_waiting_folders` make the count a lower
+bound and keep `ready` false. Resolve that missing access/metadata before Go;
+never label it as files that merely need to download.
+
+After Go, pass the complete unchanged preview as `plan` and its `approval` as
+`approve` to `brain chosen-folders apply <manifest> --input <json|-> --json`.
+Apply repeats the count and requires the same manifest, physical bindings and
+file-version inventory. The first run checks that inventory again; each file
+must retain its counted identity and version before a content read. Daily runs
+thereafter freshly enumerate the saved physical roots. The ordinary load
+registry names this corpus `corpora.chosen_folders`, with one independently
+leased upload leg per physical root. Worker storage and receipt kind remain
+`upload`; there is no migration or new storage service.
+
+The save holds the lifecycle and settings locks, turns the ordinary daily task
+off, saves atomically with a private backup, waits at least one second, enables
+and reads back the default native definition, runs it once, then reads status.
+It preserves cadence, timezone, other sources, holds and private prefixes.
+An idempotent save does not rewrite the manifest or duplicate sources. A failed
+setup restores prior settings and scheduling; a private recovery journal permits
+`brain chosen-folders recover <manifest> --json` after process loss. Recovery
+preserves unrelated edits for review. Stored documents and local originals are
+kept on rollback or folder removal. Removing the last eligible source leaves
+the daily task off. A competing broad local reader must be reviewed before a
+new narrower selection can promise that removed folders stop refreshing.
+
+The returned run keeps native evidence separate from selection persistence.
+Original acceptance counts advance only after every envelope in that original
+family is accepted or the complete original is verified unchanged. A rejected
+family produces an upload error receipt, so its partial text cannot keep an
+internally High answer score. Resident-subset delivery and cloud-only folders
+remain incomplete even when the selection is saved and scheduled. Existing
+coverage explains missing files in plain language; owner confidence labels and
+percentages remain hidden.
+
+`brain chosen-folders status <manifest> --json` reads saved roots and local
+scheduler observations. All machine responses contain one JSON value on stdout;
+legacy ingest logs are suppressed for this entry. The preview and apply JSON
+contains private paths and must stay in owner-private helper memory/files.
+An older runtime has no loader for `chosen_folders`; the helper must require the
+reviewed runtime identity and this exact contract, with no ordinary-upload
+fallback. Native Mac permissions, real File Provider behavior, and two genuine
+scheduled runs remain field gates. No Windows picker or root discovery is
+enabled by this candidate.
+
 ### Reviewed QuickBooks Desktop report packs
 
 Use one registered upload feed per company. Run `brain ingest <manifest> --from quickbooks-desktop-reports --pack <reviewed-json> --dry-run --json` to check the files and their digests locally. Remove `--dry-run` to save the whole revision and return a receipt with report locations. Schema 87 is required. Keep the JSON outside the feed and keep an independent copy of the source exports.
@@ -757,7 +836,7 @@ uses this omission evidence and states the missing local files when relevant.
 Windows provider variants and real macOS File Provider behavior still require
 physical field checks; synthetic metadata tests do not certify those providers.
 
-Every new local source and every recognizable whole-provider root has a
+Every ordinary new local source and recognizable whole-provider upload root has a
 2,000-entry metadata ceiling, shared across subdirectories and including cloud
 placeholders and excluded entries. A smaller `--limit` also bounds enumeration.
 The walker closes its directory handles at the ceiling and preserves all unseen

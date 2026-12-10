@@ -158,3 +158,6 @@ machine-prep/installers/windows/handoff-windows.url
 *.daily-rebind.json.lock.tmp-*/
 *.before-daily-settings-*
 *.before-settings-*
+*.chosen-folders-transaction.json
+*.chosen-folders-transaction.json.tmp-*
+*.before-chosen-folders-*

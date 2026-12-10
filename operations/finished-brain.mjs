@@ -9,7 +9,7 @@ const labels = Object.freeze({
   upload: 'Your folder', folder: 'Your folder', imap: 'Email', outlook: 'Outlook',
   zoom: 'Zoom', quickbooks: 'QuickBooks', quickbooks_desktop: 'QuickBooks Desktop',
   imessage: 'Messages', whatsapp: 'WhatsApp', bank_activity: 'Your bank', bank_feed: 'Your bank',
-  local_folder: 'Your folder', microsoft: 'Outlook', 'iphone-backup': 'Messages',
+  local_folder: 'Your folder', chosen_folders: 'Your chosen folders', microsoft: 'Outlook', 'iphone-backup': 'Messages',
 });
 const label = kind => Object.hasOwn(labels, kind) ? labels[kind] : 'A connected source';
 const timestamp = value => typeof value === 'string' &&
@@ -24,7 +24,10 @@ function readableConfiguration(manifest) {
     (config.enabled === undefined || typeof config.enabled === 'boolean') &&
     (key !== 'bank_feed' || config.not_wanted === undefined || typeof config.not_wanted === 'boolean') &&
     (key !== 'upload' || config.folders === undefined || Array.isArray(config.folders) &&
-      config.folders.every(folder => typeof folder === 'string' || record(folder))));
+      config.folders.every(folder => typeof folder === 'string' || record(folder))) &&
+    (key !== 'chosen_folders' || config.version === 1 && Array.isArray(config.roots) &&
+      config.roots.every(root => record(root) && typeof root.path === 'string' && root.path.length > 0 &&
+        /^chosen-[a-f0-9]{24}$/u.test(root.source) && record(root.binding))));
 }
 
 function expectedSources(manifest, planned = []) {
@@ -36,10 +39,12 @@ function expectedSources(manifest, planned = []) {
     const plannedNames = planned.find(source => source.key === key)?.source_names;
     const names = Array.isArray(plannedNames) && plannedNames.length ? plannedNames
       : key === 'local_folder' ? [config.source ?? 'documents']
+      : key === 'chosen_folders' && Array.isArray(config.roots) && config.roots.length
+      ? config.roots.map(root => root.source)
       : key === 'upload' && Array.isArray(config.folders) && config.folders.length
       ? config.folders.map(folder => typeof folder === 'object' ? folder.source || 'upload' : 'upload')
       : [fixed[key] ?? config.source ?? key];
-    const kind = { google_drive: 'drive', local_folder: 'upload', iphone_backup: 'iphone-backup' }[key] ?? key;
+    const kind = { google_drive: 'drive', local_folder: 'upload', chosen_folders: 'upload', iphone_backup: 'iphone-backup' }[key] ?? key;
     return [...new Set(names)].map(name => ({ name, kind }));
   });
 }

@@ -529,6 +529,8 @@ const expected = [
   // Metadata-only cloud availability and its fixed Windows native probe.
   "ingest/cloud-availability.mjs",
   "ingest/cloud-metadata.ps1",
+  // Physical selected-root consent, metadata inventory and read verification.
+  "ingest/chosen-root.mjs",
   "ingest/sms-backup.mjs",
   "ingest/whatsapp-export.mjs",
   "manifest.schema.json",
@@ -1128,6 +1130,8 @@ const expected = [
   "scripts/check-real-brain-canary.mjs",
   "operations/answer-selfcheck.mjs",
   "operations/folder-retirement.mjs",
+  // Shared installer/settings transaction for chosen physical folders.
+  "operations/chosen-folders.mjs",
   "operations/folder-scheduler.mjs",
   "operations/imessage-capture-proof.mjs",
   "operations/imessage-capture-repair.mjs",

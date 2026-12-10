@@ -1272,6 +1272,22 @@ source from `planLoad`; older connector-specific LaunchAgents remain registered
 higher-frequency owners rather than duplicate daily pulls. Linux still has no
 native product scheduler.
 
+The opt-in macOS `chosen_folders` corpus binds each selected physical root and
+all its ancestors by versioned path/dev/inode identity. It contributes one
+ordinary upload leg per root to `planLoad` and the existing daily runner. Its
+metadata-only preview counts eligible original files independently of envelope
+splitting, skips cloud-only bytes without hydration, and explicitly reports a
+lower bound on timeout. The approved first-run inventory is rechecked under the
+source lease and before content reads; later daily runs freshly enumerate the
+same bound physical roots. A failed root keeps prior content and records upload
+error evidence while siblings continue. Complete-original acceptance requires
+all family parts; a rejected chosen family cannot receive a ready receipt.
+Selection changes use lifecycle/settings locks, the default off/edit/wait/on
+transition, atomic backups and a local recovery journal. They add no Worker
+schema or storage backend. Removing a selection stops that reader and retains
+previously stored content. Physical File Provider and background permission
+proofs remain separate field gates.
+
 Windows daily contract version 5 includes an owner-SID sign-in trigger with a
 one-minute delay. It shares the version-4 calendar-only task's native limit of
 the runner budget plus 15 minutes, giving an in-flight source time to finish

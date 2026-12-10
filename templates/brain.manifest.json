@@ -339,6 +339,11 @@
         }
       ]
     },
+    "chosen_folders": {
+      "version": 1,
+      "enabled": false,
+      "roots": []
+    },
     "upload": {
       "_comment": [
         "Manual upload roots and append-only Brain feeds. Add a feed with",

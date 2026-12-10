@@ -6,6 +6,7 @@ the brain, not for whoever built it: what changed for them, and what to check.
 
 ## 0.4.47 (2026-12-09)
 
+- Mac chosen-folder candidate: keep a physical folder selection for installation or later settings and refresh it through the normal daily task. Online-only files wait and are counted separately. Removing a folder keeps files already brought in. Native Mac field checks remain pending.
 - Save a dated correction beside the original bank or document figure. Later readings show both until reconciled. Explicit photo saves can retain a bounded PNG or JPEG and its OCR text when the assistant can supply the original bytes.
 - Ask to save or recall a chat summary even when proactive chat offers are off. Review the exact text before saving. The Brain stores summaries as unverified.
 - Ask for help with your Brain or send the team an onboarding note. Review the exact note and reply email before sending, then check for an intake reference.

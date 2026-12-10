@@ -11,6 +11,8 @@ const TEST_MODULE = /^(?:eval|scripts|test|worker\/test)\/[A-Za-z0-9._/-]+\.mjs$
 
 export const RUNNER_TEST_COMMAND = "node test/test-chain-runner.test.mjs";
 const INTEGRATION_TEST_COMMANDS = [
+  "node --test test/chosen-folders.test.mjs test/chosen-folders-integration.test.mjs test/chosen-folder-coverage.test.mjs test/chosen-folders-cli.test.mjs",
+  "node --test test/chosen-folders-reader.test.mjs test/chosen-folders-ingest.test.mjs",
   "node --test worker/test/c10-app-paths-1208.test.mjs",
   "node --test worker/test/saveany-1208.test.mjs",
   "node --test worker/test/keyword-natural-1205.test.mjs",

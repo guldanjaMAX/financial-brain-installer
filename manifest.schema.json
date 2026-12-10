@@ -566,6 +566,46 @@
             }
           }
         },
+        "chosen_folders": {
+          "type": "object",
+          "description": "Opt-in macOS physical folder selections. Saved by chosen-folders preview/apply for installation or later settings. The normal daily runner uses the existing upload pipeline and receipts. Unsupported runtimes must not substitute ordinary unbound upload paths.",
+          "required": ["version", "enabled", "roots"],
+          "properties": {
+            "version": { "const": 1 },
+            "enabled": { "type": "boolean", "default": false },
+            "roots": {
+              "type": "array", "maxItems": 128,
+              "items": {
+                "type": "object", "required": ["path", "source", "binding"], "additionalProperties": false,
+                "properties": {
+                  "path": { "type": "string", "minLength": 1, "description": "The resolved physical root, identical to binding.realpath." },
+                  "source": { "type": "string", "pattern": "^chosen-[a-f0-9]{24}$" },
+                  "binding": {
+                    "type": "object", "required": ["version", "platform", "realpath", "ancestors"], "additionalProperties": false,
+                    "properties": {
+                      "version": { "const": 1 },
+                      "platform": { "const": "darwin" },
+                      "realpath": { "type": "string", "minLength": 1 },
+                      "ancestors": {
+                        "type": "array", "minItems": 1,
+                        "description": "Every physical ancestor from the filesystem root through the chosen root, in that order. Identities are decimal strings to retain full dev/inode precision.",
+                        "items": {
+                          "type": "object", "required": ["path", "dev", "ino"], "additionalProperties": false,
+                          "properties": {
+                            "path": { "type": "string", "minLength": 1 },
+                            "dev": { "type": "string", "pattern": "^[0-9]+$" },
+                            "ino": { "type": "string", "pattern": "^[1-9][0-9]*$" }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
         "upload": {
           "type": "object",
           "description": "Folders explicitly loaded from this machine. A folder retirement turns this block off when it exists but does not remove or rewrite any other setting.",

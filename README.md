@@ -1436,6 +1436,14 @@ These tools are an offline candidate for a release after 0.4.44/0.4.45.
 
 ## For developers
 
+A macOS chosen-folder candidate is available through the machine JSON
+`brain chosen-folders` entry for the installer and later settings. It binds
+physical folder identities, counts original files separately from documents,
+and uses the normal daily task. Synced files still in the cloud wait for a later
+run. Removing a selection keeps files already brought into the Brain. See the
+[chosen-folder contract](docs/README-developer.md#chosen-synced-folders-on-macos-offline-candidate)
+and complete its Mac field checks before enabling it for an owner.
+
 Architecture, testing, the storage design and the retrieval measurement gates are in
 [docs/README-developer.md](docs/README-developer.md).
 
