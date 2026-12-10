@@ -2632,3 +2632,67 @@ test("daily fair slot: a short remaining slot still gives Gmail and its peers re
   assert.ok(h.calls.every(call => call.finished <= h.base + 60_000));
   assert.ok(result.sources.every(row => row.check_verified !== true), "unfinished work remains incomplete");
 });
+
+const scheduledStart = Date.parse("2026-12-10T16:18:00Z");
+const scheduledGmail = { key: "gmail", run_key: "gmail", class: "machine-pull", owner: "daily-task",
+  enabled: true, status: "ready", source_names: ["gmail"] };
+const scheduledDrive = { key: "google_drive", class: "held", owner: "none", enabled: true,
+  status: "held", source_names: ["drive"], hold_reason: "Review the approved folders." };
+
+for (const fixture of [
+  { name: "disabled and independently managed sources", sources: [plan.sources[1], plan.sources[2],
+    { key: "disabled", class: "disabled", owner: "none", enabled: false, status: "skipped" }], rows: [] },
+  { name: "an owner hold", sources: [scheduledDrive], rows: ["held"] },
+  { name: "a missing local Google connection", sources: [scheduledDrive, { ...scheduledGmail, status: "skipped",
+    local_connection_required: true, reason: "Reconnect Google on this computer." }], rows: ["held", "skipped"] },
+  { name: "the approved source was skipped at the loader's readiness check", sources: [scheduledGmail],
+    load: { loaded: 0, skipped: 2, failed: 0, unavailable: 0,
+      entries: [{ key: "gmail", status: "skipped" }, { key: "unselected", status: "skipped" }] }, rows: ["skipped"] },
+  { name: "the soft deadline before dispatch", sources: [scheduledGmail], expired: true, rows: ["deferred"] },
+  { name: "an unverified bank wake that used the slot", sources: [scheduledGmail,
+    { key: "bank_feed", class: "server-managed", owner: "worker-cron", enabled: true, status: "skipped" }],
+    bankWake: true, rows: ["partial", "deferred"] },
+  { name: "cloud refresh ownership", sources: [scheduledGmail],
+    load: { refresh_owner_deferred: true, owner_code: "cloud_owner" }, rows: ["deferred"] },
+  { name: "unavailable inventory after a successful loader return", sources: [scheduledGmail],
+    outage: true, load: { status: "complete" }, rows: ["unavailable"] },
+  { name: "explicit loader refusal during an inventory outage", sources: [scheduledGmail],
+    outage: true, load: { status: "refused" }, rows: ["failed"], status: "failed" },
+  { name: "an explicit refusal that also starts a checkpoint cooldown", sources: [scheduledGmail],
+    stalled: true, load: { status: "refused" }, rows: ["failed"], status: "failed" },
+]) {
+  test(`first scheduled run reports ${fixture.name} accurately`, async () => {
+    let clock = scheduledStart, reads = 0;
+    const calls = [], receipts = [];
+    const progressKey = `sha256:${createHash("sha256").update(JSON.stringify(["gmail", "gmail", ["gmail"]])).digest("hex")}`;
+    const priorProgress = { schema_version: 1, checkpoint_revision: null, phase: "unknown",
+      last_provider_check_at: null, last_progress_at: null, queued_work: null, no_progress_count: 2,
+      next_retry_at: null, reason_code: "checkpoint_unavailable" };
+    const result = await runDailyRefresh({
+      plan: { ...plan, cron: "0 9 * * *", timezone: "UTC", max_runtime_minutes: 1, sources: fixture.sources },
+      scheduledInvocation: true,
+      ...(fixture.bankWake ? { scheduledCatchup: { definitionHash: "sha256:fixture",
+        attemptStore: { read: () => null, write() {} } } } : {}),
+      ...(fixture.stalled ? { progressStore: { read: () => ({ identity: plan.identity.id,
+        sources: { [progressKey]: priorProgress } }), write() {} } } : {}),
+      acquireLock: () => ({ assertOwned() {}, release() {} }),
+      now: () => new Date(clock),
+      readFreshness: async () => {
+        reads++;
+        if (fixture.expired) clock += 60_000;
+        if (fixture.outage) throw new Error("Synthetic source inventory outage");
+        return {};
+      },
+      runBankFeed: async () => { assert.equal(fixture.bankWake, true); clock += 60_000; return { complete: true }; },
+      runSource: async source => { calls.push(source.key); return fixture.load; },
+      writeReceipt: receipt => receipts.push(receipt),
+    });
+    assert.deepEqual(calls, fixture.load ? ["gmail"] : []);
+    if (fixture.load?.entries) assert.equal(reads, 1, "the skipped loader did not request a success readback");
+    assert.deepEqual(result.sources.map(source => source.status), fixture.rows);
+    assert.ok(result.sources.every(source => source.freshness_advanced === false));
+    if (fixture.stalled) assert.ok(result.sources[0].progress.next_retry_at > clock);
+    assert.deepEqual(receipts, [...result.sources, result]);
+    assert.equal(result.status, fixture.status ?? "deferred");
+  });
+}

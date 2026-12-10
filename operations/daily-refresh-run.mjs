@@ -405,6 +405,7 @@ export async function runDailyRefresh({
       });
       if (reportHeldSources) {
         // Durable coverage suppresses provider work but still leaves owner review to report.
+        previouslyCovered = true;
         runnable = [];
         checkBanks = false;
       } else {
@@ -560,7 +561,8 @@ export async function runDailyRefresh({
         progressLedger.sources[progressKey] = progress;
         lock.assertOwned(); await progressStore.write(progressLedger, { assertOwned:lock.assertOwned }); lock.assertOwned();
         const stalled = progress.next_retry_at !== null && ["stalled","checkpoint_unavailable"].includes(progress.reason_code);
-        const updated = Object.freeze({ ...receipt, progress, ...(stalled ? {
+        const deferStall = stalled && (!scheduledInvocation || receipt.status !== "failed");
+        const updated = Object.freeze({ ...receipt, progress, ...(deferStall ? {
           status:"deferred", reason_code:"source_progress_" + progress.reason_code, reason:SOURCE_PROGRESS_ACTION } : {}) });
         const index = sourceResults.indexOf(receipt);
         if (index >= 0) sourceResults[index] = updated;
@@ -663,6 +665,19 @@ export async function runDailyRefresh({
           await recordSourceReceipt(receipt);
           continue;
         }
+        const selectedEntries = Array.isArray(runResult?.entries) ? runResult.entries.filter(entry =>
+          entry.key === source.run_key || entry.manifestKey === source.key) : null;
+        if (scheduledInvocation && selectedEntries?.length === 1 && selectedEntries[0].status === "skipped" &&
+            !runResult.failed && !runResult.unavailable && !["failed", "refused"].includes(runResult.status)) {
+          // The loader probes readiness again after the approved plan was read.
+          const receipt = Object.freeze({ schema_version: 1, kind: "daily_refresh_source", identity: plan.identity.id,
+            source: source.source_names?.[0] || source.key, status: "skipped", started_at: sourceStartedAt,
+            completed_at: timestamp(now), freshness_advanced: false, reason_code: "source_not_ready",
+            reason: "this source was skipped at the loader's readiness check" });
+          sourceResults.push(receipt);
+          await writeReceipt(receipt);
+          continue;
+        }
         // Gmail removal reviews retain copies. They do not veto a completed
         // source check; the measured Worker receipt below remains mandatory.
         lock.assertOwned();
@@ -678,8 +693,6 @@ export async function runDailyRefresh({
         const before = beforeValues.at(-1) || null;
         const latestRuns = Object.keys(afterBySource).map((name) => afterInventory?.[name]?.latest_run);
         const checkedAt = timestamp(now);
-        const selectedEntries = Array.isArray(runResult?.entries) ? runResult.entries.filter(entry =>
-          entry.key === source.run_key || entry.manifestKey === source.key) : null;
         // cmdLoad reports unselected manifest entries as skipped. Only the
         // selected leg's outcome can establish that this invocation ran.
         const selectedRan = selectedEntries ? selectedEntries.length === 1 &&
@@ -916,17 +929,26 @@ export async function runDailyRefresh({
       sourceResults.some(entry => entry.status !== "complete");
     const resumesAfterBudget = sourceResults.some(entry => entry.more_history === true &&
       ["drive_continuation_budget", "drive_owner_review", "source_continuation_budget"].includes(entry.reason_code));
+    // An unattended slot can end before any source proves freshness. Keep its
+    // receipts and retry eligibility without turning that gap into a failed task.
+    const failed = scheduledInvocation ? sourceResults.some(entry => entry.status === "failed")
+      : sourceResults.length === 0 || sourceResults.some(entry => !["complete", "partial", "held", "waiting_for_owner"].includes(entry.status) &&
+        !(entry.status === "deferred" && (entry.more_history === true ||
+          (resumesAfterBudget && entry.reason_code === "daily_runtime_budget"))));
+    const noSourceCheck = scheduledInvocation && !previouslyCovered && sourceResults.every(entry =>
+      entry.more_history !== true && (["held", "skipped", "unavailable", "deferred"].includes(entry.status) ||
+        (entry.source === "bank_activity" && entry.reason_code === "bank_slot_unverified")));
     const status = mixedCoverage ? "partial"
-      : sourceResults.length === 0 || sourceResults.some((entry) => !["complete", "partial", "held", "waiting_for_owner"].includes(entry.status) &&
-      !(entry.status === "deferred" && (entry.more_history === true ||
-        (resumesAfterBudget && entry.reason_code === "daily_runtime_budget")))) ? "failed"
+      : failed ? "failed"
       : sourceResults.some(entry => entry.status === "waiting_for_owner") ? "waiting_for_owner"
-      : sourceResults.some((entry) => ["partial", "held", "deferred"].includes(entry.status)) ? "partial" : "complete";
+      : noSourceCheck ? "deferred"
+      : sourceResults.some(entry => entry.status !== "complete") ? "partial" : "complete";
     const result = Object.freeze({
       schema_version: 1,
       kind: "daily_refresh",
       identity: plan.identity.id,
       status,
+      ...(status === "deferred" ? { reason_code: "daily_no_source_check" } : {}),
       ...(status === "waiting_for_owner" ? {
         reason_code: sourceResults.some(entry => entry.status === "waiting_for_owner" && entry.reason_code === "removal_review")
           ? "removal_review" : "drive_owner_review",
@@ -1219,14 +1241,15 @@ async function executeDailyRefreshCli(path, m, options, beginObservation, prepar
       })),
     });
     // runDailyRefresh has released its lifecycle lease before the one proof attempt.
-    const routeRetryAllowed = result.status !== "deferred" || result.reason_code === "daily_slot_already_checked";
+    const finishedSourcePass = result.status !== "deferred" || result.reason_code === "daily_no_source_check";
+    const routeRetryAllowed = finishedSourcePass || result.reason_code === "daily_slot_already_checked";
     if (routeRetryAllowed && brain.resumeClaudeRouteAfterCommand) {
       try { await brain.resumeClaudeRouteAfterCommand("daily", ["run", path]); }
       catch {
         if (!options.silent) (options.log || console.log)("The pending Claude answer check could not run.");
       }
     }
-    if (result.status !== "deferred" && (process.platform === "darwin" || options.imessageRepair)) {
+    if (finishedSourcePass && (process.platform === "darwin" || options.imessageRepair)) {
       const { repairImessageCapture } = await import("./imessage-capture-repair.mjs");
       const capture = await repairImessageCapture({
         manifestPath: path,
@@ -1268,6 +1291,13 @@ async function executeDailyRefreshCli(path, m, options, beginObservation, prepar
         if (source.reason && ["source_held", "removal_review", "drive_owner_review", "bank_slot_unverified"].includes(source.reason_code)) {
           return { tier: "needs_you", label: "Needs you", sentence: `${source.source}: ${source.reason}` };
         }
+        if (expectedDefinitionHash && source.reason_code === "daily_runtime_budget" && dailyScheduled) {
+          return { tier: "catching_up", label: "Catching up",
+            sentence: `${source.source}: The daily time limit was reached before this source started. It will try again on the next scheduled update.` };
+        }
+        if (expectedDefinitionHash && source.reason === CLOUD_OWNED_REFRESH_REASON) {
+          return { tier: null, label: "Held", sentence: `${source.source}: Cloud refresh runs this source.` };
+        }
         const kind = displayInventory[source.source]?.kind || (entry?.run_key === "google_drive" ? "drive" : entry?.key) || source.source;
         const saved = displayInventory[source.source] || {};
         const displayNow = (options.now ? options.now() : new Date()).getTime();
@@ -1299,7 +1329,11 @@ async function executeDailyRefreshCli(path, m, options, beginObservation, prepar
       });
       const tier = scheduleAttention.length || displayRows.some(row => row.tier === "needs_you") ? "Needs you"
         : displayRows.some(row => row.tier === "catching_up") ? "Catching up" : displayRows.length ? "OK" : "Needs you";
-      log(`Daily update: ${result.reason_code === "brain_lifecycle_busy" ? "Catching up" : tier}.`);
+      const headline = result.reason_code === "brain_lifecycle_busy" ? "Catching up"
+        : result.reason_code === "daily_no_source_check" && !displayRows.length ? "No sources scheduled"
+        : result.reason_code === "daily_no_source_check" && displayRows.every(row => row.label === "Held") ? "No laptop updates"
+        : tier;
+      log(`Daily update: ${headline}.`);
       if (result.reason_code === "brain_lifecycle_busy") log("Another Brain operation is running; retry after it finishes. No new source check was confirmed.");
       else if (result.reason_code === "update_recovery_required") log("A prior update needs recovery. Finish or retry the update before daily imports.");
       else if (DAILY_CATCHUP_REASONS[result.reason_code]) log(DAILY_CATCHUP_REASONS[result.reason_code]);
@@ -1309,7 +1343,8 @@ async function executeDailyRefreshCli(path, m, options, beginObservation, prepar
         const source = result.sources[index];
         if (source.reason_code === "source_inventory_unavailable") {
           const action = sourceInventoryAction(source.freshness_diagnostic);
-          log(`Needs you: ${source.source}. ${action} | source_inventory_unavailable: source freshness could not be read. Help: ${SOURCE_INVENTORY_HELP_URL}`);
+          const failure = source.status === "failed" ? "The source refresh failed or refused its work. Try this source again. " : "";
+          log(`Needs you: ${source.source}. ${failure}${action} | source_inventory_unavailable: source freshness could not be read. Help: ${SOURCE_INVENTORY_HELP_URL}`);
         } else {
           const line = `${row.label}: ${row.sentence}` + (source.check_verified ? ` Checked ${source.last_check_at_after}.` : "");
           log(renderCliCommands(line, { platform: options.platform ?? process.platform }));

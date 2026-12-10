@@ -2332,12 +2332,15 @@ A missing Node binary or runner is reported as a failure. A deferred run is
 reported as deferred. When a daily run verifies one source and another source
 fails, hits a provider limit, is deferred, or needs approval, the run reports
 `partial`. Successful sources retain their verified freshness. A saved Gmail
-continuation also reports `partial` and resumes on the next daily run. All
-sources completing reports `complete`, and all sources failing reports `failed`.
+continuation also reports `partial` and resumes on the next daily run. When
+an unattended run has no confirmed check and only holds, readiness gaps, or
+deferrals, it reports `deferred` and retains each source outcome. A failed
+source attempt without verified coverage still reports `failed`. A fully
+checked run reports `complete`.
 Daily status, its freshness rows, and local `brain health` name sources that
-need attention. The scheduled runner exits 0 for `partial` on Windows Task
-Scheduler and macOS launchd, and exits 1 for `failed`. Native exit or signal
-failures still override the journal result.
+need attention. The scheduled runner exits 0 for `partial` and `deferred` on
+Windows Task Scheduler and macOS launchd, and exits 1 for `failed`. Native
+exit or signal failures still override the journal result.
 These are process diagnostics; source freshness remains
 a separate proof. The next clock slot is planned, not a promise that a logged
 out or powered-off machine will run.
