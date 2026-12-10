@@ -40562,6 +40562,13 @@ export async function cmdContent(argv, options = {}) {
 }
 
 export async function cmdLedger(argv, options = {}) {
+  if (argv[0] === "guide") {
+    const { moneyGuideFor } = await import("./worker/src/lib/money-query-contract.js");
+    const guide = moneyGuideFor({ section: argv[1] ?? "basics", timeZone: process.env.BRAIN_TIMEZONE });
+    if (argv.length > 2 || guide === null) die("Use brain ledger guide [basics|evidence|examples|reference].");
+    (options.write ?? console.log)(guide);
+    return;
+  }
   assertNotInRepair("cmdLedger");
   const { parseLedgerRekeyArgs, runLedgerRekey, parseLedgerLinkArgs, runLedgerLink } = await import("./operations/ledger-rekey.mjs");
   const { parseLedgerAccountKindArgs, runLedgerAccountKind } = await import("./operations/ledger-account-kind.mjs");
@@ -40901,6 +40908,7 @@ if (IS_MAIN && (!cmd || helpRequested || !commands[cmd])) {
     brain ask        <manifest>            ask a private question in this terminal
     brain content refresh-dates <manifest> --preview [--limit N] [--cursor C]
     brain content refresh-dates <manifest> --apply --approve <hash> [--cursor C] [--queue-budget N]
+    brain ledger guide [basics|evidence|examples|reference]  read the money guide without a connection
     brain ledger rekey <manifest> --account <account> --preview
     brain ledger link-accounts <manifest> --manual <account> --live <account> --preview
     brain ledger link-accounts <manifest> --manual <account> --live <account> --unlink --preview

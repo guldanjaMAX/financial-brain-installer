@@ -1056,7 +1056,13 @@ async function handleMcpImpl(env, request, url, deps) {
       }
       if (name === 'send_help_note') return rpcResult(id, helpNoteResult(await sendHelpNote(env, args)));
       if(MONEY_TOOLS.some(tool=>tool.name===name) && !profileHas(profile.name,'money:read'))return rpcResult(id,toolError('The active profile cannot read bank transactions. Use an owner-approved librarian or structured-contributor connection. (Support code: MCP_PROFILE_REFUSED)'));
-      if (name === "brain_money_guide") return rpcResult(id, text(moneyGuideFor({ timeZone: env.BRAIN_TIMEZONE })));
+      if (name === "brain_money_guide") {
+        const { section = "basics" } = args;
+        const guide = moneyGuideFor({ section, timeZone: env.BRAIN_TIMEZONE });
+        return rpcResult(id, guide === null
+          ? toolError("Choose a listed money guide section. (Support code: MCP_INVALID_ARGUMENTS)")
+          : text(guide));
+      }
       if (name === "brain_money_overview") {
         try { validateOverviewArguments(args); }
         catch { return rpcResult(id, toolError(JSON.stringify({ ...unavailableMoneyOverview(), code: 'MONEY_OVERVIEW_INVALID', error: 'The money overview takes an empty JSON object. (Support code: MONEY_OVERVIEW_INVALID)' }))); }

@@ -774,9 +774,13 @@ async function runTool(name, args = {}, queryTiming = null) {
       if (result?.saved === false || confirmedConversationSave(result)) return result;
       throw new McpToolError("MCP_TOOL_FAILED", "The Brain could not confirm the save. Check saved summaries before retrying.");
     }
-    case "brain_money_guide":
-      return moneyGuideFor({ timeZone: localAsOf().time_zone }) +
+    case "brain_money_guide": {
+      const { section = "basics" } = args;
+      const guide = moneyGuideFor({ section, timeZone: localAsOf().time_zone });
+      if (guide === null) throw new McpToolError("MCP_INVALID_ARGUMENTS", "Choose a listed money guide section.");
+      return guide +
         "\nWhen transport_code is MCP_ACCESS_REJECTED or MCP_CREDENTIAL_UNAVAILABLE, tell the owner how to reconnect using the error guidance, skip retries, and complete the answer from available evidence.";
+    }
     case "brain_money_overview":
       try { return withMoneyConfidence(await call("/api/admin/brain/money-overview", { method: "POST", body: {} })); }
       catch (error) {
@@ -1354,7 +1358,6 @@ const ok = (id, result) => send({ jsonrpc: "2.0", id, result });
 const fail = (id, code, message) => send({ jsonrpc: "2.0", id, error: { code, message } });
 
 // Provisional content-byte budget until the desktop host is measured.
-// The existing money guide is about 60 KB and remains a single tool call.
 const MCP_RESULT_MAX_BYTES = 64000;
 
 function replyTextPrefix(text, length) {
