@@ -3,7 +3,7 @@ import test from 'node:test';
 import { createHash } from 'node:crypto';
 import { overviewFixture } from './helpers/money-overview-fixture.mjs';
 import { handleMoneyOverview, overviewMoney } from '../src/lib/money-overview.js';
-import { boundMoneyQueryReply, moneyReplyBytes } from '../src/lib/money-query-contract.js';
+import { boundMoneyMcpReply, boundMoneyQueryReply, moneyReplyBytes } from '../src/lib/money-query-contract.js';
 import { handleMoneyQuery } from '../src/lib/money-query.js';
 import { handleMcp } from '../src/lib/mcp-endpoint.js';
 import { sourceModuleHarness } from '../../test/helpers/source-module-harness.mjs';
@@ -12,7 +12,7 @@ const sha=text=>createHash('sha256').update(text).digest('hex');
 const clone=value=>JSON.parse(JSON.stringify(value));
 let networkCalls=0;
 const harness=await sourceModuleHarness(new URL('../../components/brain-mcp.mjs',import.meta.url));
-function seed(t, rowCount = 40_000) {
+function seed(t, rowCount = 40_000, accountCount = 12, missingHistory = 0, bank = 'Synthetic Credit Union') {
   const f = overviewFixture(t);
   t.mock.method(Date, 'now', () => Date.parse(AS_OF));
   t.mock.method(globalThis, 'fetch', async () => {
@@ -25,11 +25,12 @@ function seed(t, rowCount = 40_000) {
   f.env.VECTORIZE = { async query() { return { matches: [] }; }, async describe() { return { vectorCount: 0 }; } };
   f.run("INSERT INTO install_state (id,client_slug,product_version,schema_version,gate_version,installed_at,ring) VALUES (1,'fixture','0.0.0-test',48,0,?,'test')", AS_OF);
   f.db.exec('BEGIN');
-  for (let a = 0; a < 12; a++) {
+  for (let a = 0; a < accountCount; a++) {
     const slug = `account-${a + 1}`;
     f.account(slug, 'manual');
     f.run('UPDATE fin_accounts SET mask=? WHERE account_slug=?', String(1000 + a), slug);
-    f.coverage(slug, FROM, THROUGH);
+    if (a < accountCount - missingHistory) f.coverage(slug, FROM, THROUGH);
+    if (missingHistory) f.run('UPDATE fin_accounts SET institution=? WHERE account_slug=?', bank, slug);
   }
   const total = { in_minor: 0, out_minor: 0, count: 0 };
   const monthly = {}; const byAccount = {};
@@ -37,9 +38,9 @@ function seed(t, rowCount = 40_000) {
   for (let i = 0; i < rowCount; i++) {
     const day = new Date(Date.parse(FROM) + Math.floor(i * days / rowCount) * 86400000).toISOString().slice(0, 10);
     const cents = 100 + i;
-    const direction = Math.floor(i / 12) % 3 === 0 ? 'inflow' : 'outflow';
-    f.row(`transaction-${i + 1}`, `account-${i % 12 + 1}`, day, cents, direction, { description: 'Synthetic posted movement' });
-    const key = JSON.stringify([day.slice(0,7),`account-${i%12+1}`]);
+    const direction = Math.floor(i / accountCount) % 3 === 0 ? 'inflow' : 'outflow';
+    f.row(`transaction-${i + 1}`, `account-${i % accountCount + 1}`, day, cents, direction, { description: 'Synthetic posted movement' });
+    const key = JSON.stringify([day.slice(0,7),`account-${i%accountCount+1}`]);
     byAccount[key] ??= {in_minor:0,out_minor:0,count:0};
     const field = direction === 'inflow' ? 'in_minor' : 'out_minor';
     byAccount[key][field] += cents; byAccount[key].count++;
@@ -68,7 +69,7 @@ function seed(t, rowCount = 40_000) {
     (SELECT count(*) FROM chunks) AS chunks,
     (SELECT min(posted_on) FROM fin_transactions) AS first_day,
     (SELECT max(posted_on) FROM fin_transactions) AS last_day`).get();
-  assert.deepEqual(clone(counts), { accounts: 12, transactions: rowCount, documents: 2000, chunks: 2000, first_day: FROM, last_day: THROUGH });
+  assert.deepEqual(clone(counts), { accounts: accountCount, transactions: rowCount, documents: 2000, chunks: 2000, first_day: FROM, last_day: THROUGH });
   return { f, total, monthly, byAccount, counts };
 }
 
@@ -141,23 +142,28 @@ test('a 12-account classified book keeps clean posted wording in summary coverag
   assert.match(payload.coverage_text, /clean posted/);
 });
 
-test('one aggregate on a 20-account feed retains cents and material coverage in both MCP replies', async t => {
+function seedAccountAggregate(t, accounts) {
   const f = overviewFixture(t);
   t.mock.method(Date, 'now', () => Date.parse(AS_OF));
-  for (let i = 0; i < 20; i++) {
+  for (let i = 0; i < accounts; i++) {
     const slug = `checking-${i}`;
     f.account(slug, 'live');
     f.connection(slug);
     f.run('UPDATE fin_accounts SET mask=? WHERE account_slug=?', String(2500 + i), slug);
-    if (i < 19) f.coverage(slug, THROUGH, THROUGH);
+    if (i < accounts - 1) f.coverage(slug, THROUGH, THROUGH);
     f.row(`posted-${i}`, slug, THROUGH, 101 + i, 'inflow', { description: 'Payroll deposit' });
-    if (i < 19) f.run("UPDATE fin_transactions SET payee=?, category='INCOME_WAGES', category_basis_state='confirmed' WHERE txn_uid=?",
+    if (i < accounts - 1) f.run("UPDATE fin_transactions SET payee=?, category='INCOME_WAGES', category_basis_state='confirmed' WHERE txn_uid=?",
       `Outside employer ${i}`, `posted-${i}`);
   }
   f.run('UPDATE bank_feed_items SET last_synced_at=?', '2025-12-31T20:00:00Z');
   f.row('pending', 'checking-0', THROUGH, 1234, 'outflow', { pending: true, description: 'Card authorization' });
   const args = { sql: `SELECT currency,SUM(amount_minor) AS cents FROM txn WHERE posted_on='${THROUGH}' GROUP BY currency`,
     from: THROUGH, through: THROUGH };
+  return { f, args };
+}
+
+test('one aggregate on a 20-account feed retains cents and material coverage in both MCP replies', async t => {
+  const { f, args } = seedAccountAggregate(t, 20);
   for (const remote of [false, true]) {
     const { payload, bytes } = await reply(f, 'brain_money_query', args, remote);
     assert.ok(bytes < 50_000, `one aggregate took ${bytes} bytes`);
@@ -168,6 +174,117 @@ test('one aggregate on a 20-account feed retains cents and material coverage in 
     assert.equal(payload.evidence.accounts.find(a => a.account_slug === 'checking-0').pending.outflow_minor, 1234);
     assert.equal(payload.evidence.accounts.find(a => a.account_slug === 'checking-1').pending, undefined);
     assert.deepEqual(payload.evidence.accounts.find(a => a.account_slug === 'checking-19').unverified_dates, [{ from: THROUGH, to: THROUGH }]);
+    t.diagnostic(JSON.stringify({ remote, aggregate_wire_bytes: bytes }));
+  }
+});
+
+test('a 41-account feed keeps the named gap and the observed cents in the aggregate and overview', async t => {
+  const { f, args } = seedAccountAggregate(t, 41);
+  f.run('UPDATE fin_accounts SET institution=? WHERE account_slug=?', 'Synthetic Credit Union', 'checking-40');
+  for (const remote of [false, true]) {
+    const response = await handleMoneyQuery(f.env, new Request('https://fixture.invalid/api/admin/brain/money-query',
+      { method:'POST', body:JSON.stringify({ ...args, ...(!remote && { time_zone:'America/Phoenix' }) }) }));
+    assert.equal(response.status, 200, 'uncompacted query decision reached');
+    const direct = await response.json();
+    const projection = boundMoneyMcpReply(direct, () => 0);
+    const aggregate = await reply(f, 'brain_money_query', args, remote);
+    assert.ok(aggregate.bytes <= 50_000, `wide aggregate wire bytes ${aggregate.bytes}`);
+    assert.deepEqual(aggregate.payload.rows, [{ currency:'USD', cents:4961 }]);
+    assert.equal(aggregate.payload.byte_limited, undefined);
+    assert.deepEqual(aggregate.payload.certificate, direct.certificate);
+    assert.equal(aggregate.payload.confidence.percent, direct.confidence.percent);
+    assert.deepEqual(aggregate.payload.evidence.accounts.map(account =>
+      ({ ...aggregate.payload.evidence.account_defaults, ...account })), projection.evidence.accounts,
+    'defaults restore all original account evidence, including every cent and date');
+    for (const reason of projection.confidence.reasons) {
+      const party = /^(.*?) (has no complete party type certificate: .*)$/.exec(reason);
+      assert.ok(aggregate.payload.confidence.reasons.some(value => party
+        ? value.includes(party[1]) && value.includes(party[2]) : value === reason),
+      'each original amount, party and evidence limit remains in the reasons');
+    }
+    for (const gap of aggregate.payload.confidence.gaps || []) {
+      if (gap.reason_index !== undefined) assert.ok(aggregate.payload.confidence.reasons[gap.reason_index]);
+      if (gap.missing_index !== undefined) assert.ok(aggregate.payload.confidence.missing[gap.missing_index]);
+    }
+    assert.equal(aggregate.payload.bank_history_gaps.length, 1);
+    const [gap] = aggregate.payload.bank_history_gaps;
+    assert.match(gap.account, /Synthetic Credit Union.*2540/);
+    assert.deepEqual(gap.dates, [THROUGH]);
+    const overview = await reply(f, 'brain_money_overview', {}, remote);
+    assert.ok(overview.bytes < 50_000, `wide overview wire bytes ${overview.bytes}`);
+    assert.equal(overview.payload.accounts.length, 41);
+    assert.equal(overview.payload.months.length, 12);
+    assert.equal(overview.payload.months.at(-1).totals.find(row => row.currency === 'USD').money_in_minor, 4961);
+    const account = overview.payload.accounts.find(a => a.account_slug === 'checking-40');
+    assert.equal(account.bank, 'Synthetic Credit Union');
+    assert.deepEqual(account.unverified_dates, [['2025-01-01', THROUGH]]);
+    t.diagnostic(JSON.stringify({ remote, aggregate_wire_bytes: aggregate.bytes, overview_wire_bytes: overview.bytes }));
+  }
+});
+
+test('41 stale accounts with longer bank names retain every named date and cent under 50 KB', async t => {
+  const { f, args } = seedAccountAggregate(t, 41);
+  const bank = 'Synthetic Regional Federal Credit Union';
+  f.run('UPDATE fin_accounts SET institution=?', bank);
+  f.run('UPDATE bank_feed_items SET last_synced_at=?', '2025-11-15T20:00:00Z');
+  for (const remote of [false, true]) {
+    const aggregate = await reply(f, 'brain_money_query', args, remote);
+    assert.deepEqual(aggregate.payload.rows, [{ currency:'USD', cents:4961 }]);
+    assert.equal(aggregate.payload.bank_history_gaps.length, 41, 'all stale-feed decisions reached');
+    for (const gap of aggregate.payload.bank_history_gaps) {
+      assert.ok(gap.account.includes(bank));
+      assert.equal(gap.freshness.to, THROUGH);
+      assert.equal(gap.freshness.data_through, '2025-11-15');
+    }
+    assert.ok(aggregate.bytes <= 50_000, `long bank aggregate wire bytes ${aggregate.bytes}`);
+    const overview = await reply(f, 'brain_money_overview', {}, remote);
+    assert.equal(overview.payload.accounts.length, 41);
+    assert.equal(overview.payload.months.at(-1).totals[0].money_in_minor, 4961);
+    for (const account of overview.payload.accounts) {
+      assert.equal(account.bank, bank);
+      assert.ok(account.unverified_dates.length);
+      assert.equal(({ ...overview.payload.account_defaults, ...account }).last_sync, '2025-11-15T20:00:00Z');
+    }
+    assert.ok(overview.bytes <= 50_000, `long bank overview wire bytes ${overview.bytes}`);
+    t.diagnostic(JSON.stringify({ remote, long_bank_aggregate_bytes:aggregate.bytes, long_bank_overview_bytes:overview.bytes }));
+  }
+});
+
+for (const [missingHistory, bank] of [[8, 'Synthetic Credit Union'], [41, 'Synthetic Credit Union'],
+  [41, 'Synthetic Regional Federal Credit Union']])
+test(`dense 41-account overview names all ${missingHistory} gaps below 50 KB without changing monthly cents${bank.length > 25 ? ' (long bank name)' : ''}`, async t => {
+  const { f, monthly, byAccount } = seed(t, 40_000, 41, missingHistory, bank);
+  for (const remote of [false, true]) {
+    const { payload, bytes } = await reply(f, 'brain_money_overview', {}, remote);
+    assert.equal(payload.accounts.length, 41, 'complete inventory decision reached');
+    assert.ok(f.calls.length > 0, 'real SQL decision reached');
+    assert.equal(payload.months.length, 12);
+    assert.ok(bytes <= 50_000, `dense overview wire bytes ${bytes}`);
+    const accounts = payload.accounts.map(account => ({ ...payload.account_defaults, ...account }));
+    const missing = accounts.filter(account => account.unverified_dates?.length);
+    assert.equal(missing.length, missingHistory);
+    for (const account of missing) {
+      assert.equal(account.bank, bank);
+      assert.match(account.label, /^account-\d+$/);
+      assert.deepEqual(account.unverified_dates, [['2025-01-01', THROUGH]]);
+    }
+    for (const month of payload.months) {
+      const actual = month.totals.find(row => row.currency === 'USD'), expected = monthly[month.month];
+      assert.deepEqual([actual.money_in_minor, actual.money_out_minor, actual.row_count],
+        [expected.in_minor, expected.out_minor, expected.count]);
+      assert.equal(month.accounts.length, 41);
+      for (const cells of month.accounts) {
+        const row = Object.fromEntries(payload.monthly_account_columns.map((field, index) => [field, cells[index]]));
+        const account = accounts[row.account_index];
+        assert.equal(account.tenant_id, 'primary');
+        assert.equal(account.currency, 'USD');
+        const expected = byAccount[JSON.stringify([month.month, account.account_slug])];
+        assert.deepEqual([row.money_in_minor, row.money_out_minor, row.row_count],
+          [expected.in_minor, expected.out_minor, expected.count]);
+      }
+    }
+    assert.equal(networkCalls, 0);
+    t.diagnostic(JSON.stringify({ remote, missingHistory, overview_wire_bytes:bytes, account_months:492 }));
   }
 });
 test('money query bounds Unicode and escaped JSON bytes with a complete green control',async t=>{
@@ -208,6 +325,8 @@ test('a complete smaller book survives byte compaction of its confidence evidenc
 
 test('the byte budget also bounds oversized incomplete-input evidence without losing its figure or row count',()=>{
   const base={complete:false,rows:[{figure:321}],row_count:1,truncated:false,truncated_reason:null,
+    bank_history_gaps:Array.from({length:41},(_,i)=>({account:`Synthetic Bank checking ${i}`,
+      dates:[`2025-01-01 through ${THROUGH}`]})),
     confidence:{level:'Low',percent:0,reasons:['A partial input was read.'],missing:['Read omitted rows.'],
       gaps:[{code:'input_incomplete',missing_rows:20000,from:'2025-01-01',to:THROUGH,
         amounts:Array.from({length:20000},(_,i)=>({currency:`C${i}`,inflow_minor:321,outflow_minor:0}))}]}};
@@ -215,6 +334,8 @@ test('the byte budget also bounds oversized incomplete-input evidence without lo
   let measurements=0;
   const result=boundMoneyQueryReply(base,value=>{measurements++;return moneyReplyBytes(value);});
   assert.ok(measurements>1,'overflow decision reached');
+  assert.equal(result.byte_limited,true,'the metadata overflow fallback was reached');
+  assert.deepEqual(result.bank_history_gaps,base.bank_history_gaps,'all named banks and dates survive the final fallback');
   assert.ok(moneyReplyBytes(result)<=1_000_000,'full response has a byte bound even before rows are removed');
   assert.equal(result.rows[0].figure,321);
   assert.equal(result.confidence.gaps.find(g=>g.code==='input_incomplete').missing_rows,20000);

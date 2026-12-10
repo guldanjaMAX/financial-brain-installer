@@ -42,6 +42,7 @@ test('missing bank evidence keeps search instructions private on both owner text
   assert.match(gap.detail, internal, 'the diagnostic still contains its internal instructions');
   assert.ok(body.confidence.percent < 90);
   assert.match(rendered, /search is incomplete|search did not complete|completed search/i);
+  assert.match(body.answer, /Missing or counted twice:.*Bank statements or synced transactions for 2026-11-01 through 2026-11-30/);
   assert.match(rendered, /impact.*unknown|unknown.*impact/i);
   assert.doesNotMatch(rendered, internal, 'neither answer nor evidence note may echo internal search instructions');
 });

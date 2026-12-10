@@ -65,7 +65,7 @@ export function bankErrorStatement(env, tenantId, itemRef, stamp, code, cloudPro
 
 function bankHealthSql(includeRetained, environment, cloudStatus = false) {
   return `SELECT i.item_ref,i.status,i.connected_at,i.removed_at,h.item_ref AS health_item_ref,h.last_attempt_at,h.last_successful_sync_at,
-    i.status_detail,i.last_error_at,CASE WHEN c.item_ref IS NOT NULL THEN 'simplefin' ELSE 'plaid' END AS help_provider,
+    i.status_detail,i.last_error_at,i.institution_label,CASE WHEN c.item_ref IS NOT NULL THEN 'simplefin' ELSE 'plaid' END AS help_provider,
     h.data_through,COALESCE(h.last_webhook_at,(SELECT MAX(w.received_at) FROM plaid_webhook_events w
       WHERE w.tenant_id=i.tenant_id AND w.item_ref=i.item_ref)) AS last_webhook_at,
     CASE WHEN r.last_error_code='BANK_ACCESS_REFERENCE_UNREADABLE' THEN r.last_error_code ELSE h.last_error_code END AS last_error_code,
@@ -73,7 +73,7 @@ function bankHealthSql(includeRetained, environment, cloudStatus = false) {
     CASE WHEN r.reason='sync_failure' AND r.updated_at=h.last_attempt_at THEN r.last_error_code END AS sync_error_code,
     COALESCE(c.next_pull_at,NULLIF(MAX(COALESCE(r.due_at,''),COALESCE(r.provider_retry_not_before,'')),'')) AS next_due_at,
     CASE WHEN c.item_ref IS NOT NULL THEN 'pending' ELSE r.state END AS pending_state
-    ${cloudStatus ? ',i.refresh_owner,i.institution_label,c.item_ref IS NOT NULL AS is_simplefin,h.last_cloud_attempt_at,h.last_cloud_success_at,h.last_cloud_error_code' : ''}
+    ${cloudStatus ? ',i.refresh_owner,c.item_ref IS NOT NULL AS is_simplefin,h.last_cloud_attempt_at,h.last_cloud_success_at,h.last_cloud_error_code' : ''}
     FROM bank_feed_items i LEFT JOIN bank_feed_health h ON h.tenant_id=i.tenant_id AND h.item_ref=i.item_ref
     LEFT JOIN plaid_reconciliation r ON r.tenant_id=i.tenant_id AND r.item_ref=i.item_ref
     LEFT JOIN simplefin_connections c ON c.tenant_id=i.tenant_id AND c.item_ref=i.item_ref
@@ -234,7 +234,7 @@ export async function moneyBankFreshness(env, {read,periodEnd,now,scope=null,own
     SELECT h.*,NULL AS ledger_account FROM item_health h
     UNION ALL
     SELECT h.*,json_object('tenant_id',a.tenant_id,'account_slug',a.account_slug,'mask',a.mask,
-      'source_feed',a.source_feed,'item_ref',p.item_ref) AS ledger_account
+      'label',a.label,'institution',a.institution,'source_feed',a.source_feed,'item_ref',p.item_ref) AS ledger_account
     FROM fin_accounts a LEFT JOIN item_health h ON 0
     LEFT JOIN (${MONEY_FEED_ASSIGNMENTS_SQL}) p
       ON p.tenant_id=a.tenant_id AND ${DISCOVERED_LEDGER_REFERENCE_SQL}
@@ -259,6 +259,7 @@ export async function moneyBankFreshness(env, {read,periodEnd,now,scope=null,own
     if (account.item_ref == null) gaps.push({
       reason:`Bank freshness is unknown for ${label(account)} because its bank feed assignment could not be verified.`,
       missing:'Verify the account assignment and confirm bank activity through the asked period.',
+      histories: [{ account }],
     });
   }
   if (!periodEnd && rows.length) return [...gaps,{reason:'The asked period and owner calendar could not be verified.',
@@ -272,9 +273,14 @@ export async function moneyBankFreshness(env, {read,periodEnd,now,scope=null,own
     if (narrowed && !affected.length) continue;
     const sync=verifiedMoneySyncInstant(row.last_successful_sync_at,instant);
     const observedDay=sync === null ? null : ownerDay?.(row.last_successful_sync_at);
+    const historyAccounts = affected.length ? affected : row.institution_label ? [{ institution:row.institution_label, item_ref:row.item_ref }] : [];
+    const connectionUnavailable = row.status !== 'connected' || Boolean(row.removed_at);
     if (!observedDay) {
+      // Keep one existing scoring reason per connection, with identities for
+      // the reply disclosure carried separately from the scoring evidence.
       gaps.push({reason:'The bank observation date in the owner calendar could not be verified.',
-        missing:'A successful bank sync and a configured owner time zone.'});
+        missing:'A successful bank sync and a configured owner time zone.',
+        histories: historyAccounts.map(account => ({ account, connection_unavailable: connectionUnavailable })) });
       continue;
     }
     // Provider window dates cannot prove the unobserved remainder of an owner day.
@@ -282,10 +288,13 @@ export async function moneyBankFreshness(env, {read,periodEnd,now,scope=null,own
     const unobservedTime=periodEnd>=observedDay && sync<instant;
     if (through && through>=periodEnd && !unobservedTime) continue;
     const health=bankConnectionHealth(row,now);
-    const labels=affected.length ? affected.map(label) : ['a connected bank'];
-    for (const account of labels) gaps.push({reason:through
-      ? `No bank data after ${through} for ${account}.${row.removed_at ? ' This bank connection is disconnected.' : ''}` : `No complete bank sync recorded for ${account}.`,
-      missing:`Bank activity after the last successful observation at ${row.last_successful_sync_at} through ${periodEnd}${unobservedTime ? ` (asked as of ${new Date(now).toISOString()})` : ''}. ${row.removed_at ? 'Reconnect this bank to check later activity; saved history remains available.' : health.action}`});
+    for (const account of historyAccounts.length ? historyAccounts : [null]) {
+      const name = affected.length ? label(account) : 'a connected bank';
+      gaps.push({reason:through
+        ? `No bank data after ${through} for ${name}.${row.removed_at ? ' This bank connection is disconnected.' : ''}` : `No complete bank sync recorded for ${name}.`,
+      missing:`Bank activity after the last successful observation at ${row.last_successful_sync_at} through ${periodEnd}${unobservedTime ? ` (asked as of ${new Date(now).toISOString()})` : ''}. ${row.removed_at ? 'Reconnect this bank to check later activity; saved history remains available.' : health.action}`,
+      ...(account && { histories:[{ account, data_through:through, last_sync:observedDay, connection_unavailable:connectionUnavailable }] }) });
+    }
   }
   return gaps;
 }

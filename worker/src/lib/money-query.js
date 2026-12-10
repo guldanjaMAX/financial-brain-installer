@@ -23,7 +23,7 @@ import { moneyConfidenceSnapshotSql, moneyConfidenceScope, confidenceAmountsSql,
   verifiedMoneySyncInstant, moneyDiscoveryGaps } from './money-confidence.js';
 import { simpleFinMinorUnitSnapshotSql, SIMPLEFIN_MINOR_UNIT_UNAVAILABLE, describeSimpleFinMinorUnitGaps, simpleFinMinorUnitEvidenceSql } from './simplefin-minor-unit-evidence.js';
 import { moneySqlConfidence, moneySqlUsesClock } from './money-confidence.js';
-import { moneyQueryConfidence, moneyQueryEvidence, readsRepaymentMeasure, repaymentUncertainty } from './money-query-confidence.js';
+import { moneyQueryBankHistory, moneyQueryConfidence, moneyQueryEvidence, readsRepaymentMeasure, repaymentUncertainty } from './money-query-confidence.js';
 import { loanProceedsConfidence } from './money-loan-proceeds-confidence.js';
 import { portableMoneyMedian } from './money-query-median.js';
 import { transactionInput, needsTenantProof, tenantProofSql, pairingWorkProbe, moneyQuerySelection, moneyQueryWindow, isoDay, shiftDay, POSTING_DATE_FLOOR, POSTING_DATE_CEILING } from './money-query-budget.js';
@@ -1155,6 +1155,11 @@ SELECT mq_result.* FROM mq_budget CROSS JOIN (SELECT * FROM (\n${sql}\n) LIMIT -
     }
     const result = { ...dataLabel, bank_tie_out:moneyBankBalanceChecks(bankTieOut), complete:!partial, evidence, rows: kept, row_count: kept.length, truncated, truncated_reason, note, as_of, ms: now() - started,
       confidence: confidenceScope ? confidence : { ...confidence, band: confidence.level }, confidence_text: confidenceText(confidence), window:window?(usesTo || !requestedWindow ? {from:window.from,to:window.through,margin_days:6} : {from:window.from,through:window.through}):null };
+    if (!confidenceScope && !summary) {
+      const bankHistory = moneyQueryBankHistory({ evidence, snapshot:assessmentSnapshot, from:freshnessScope?.from || assessmentPeriod?.from,
+        to:periodEnd, freshness:freshnessGaps.flatMap(gap => gap.histories || []) });
+      if (bankHistory.length) result.bank_history_gaps = bankHistory;
+    }
     if (!confidenceScope) result.page = moneyQueryPage(pageOffset, orderedPage && body.supports === undefined, kept.length, truncated);
     if(!pageOffset && !confidenceScope && usesClean && queryCertificate.certified && !partial && !truncated && sqlScope && (!summary || kept.length<=cap)) {
       try {

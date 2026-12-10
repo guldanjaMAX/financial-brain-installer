@@ -10,7 +10,7 @@ import { ledgerDescriptorTotal } from "./ledger-intent-contract.js";
 import { finalLedgerOffer, ledgerClarificationAnswer } from "./ledger-clarification.js";
 import { refundBasisForOperand } from "./ledger-refund-basis.js";
 import { monthlyLedgerAnswer } from "./ledger-monthly.js";
-import { labelPartialPeriodAnswer, periodAccountScope } from "./ledger-period-scope.js";
+import { labelPartialPeriodAnswer, ledgerBankHistoryMissing, periodAccountScope } from "./ledger-period-scope.js";
 import { accountLinkRequiredInWindow, effectivePeriodCovered, readEffectiveAccounts, readUncertainScopeAccounts, readEffectiveBalances, readEffectiveTransactions } from "./ledger-reader.js";
 import { accountKindReviewRequired, categoryFor, classifyOwnedMovement, detectRecurring, isDirectedOwnedTransfer, isLoanAdvance, isTransferCandidate, isUncategorizedBucket, matchesCategory, matchesMerchant, matchesSender, merchantFor, merchantGroupFor, merchantMatchBasis, normalizeLedgerText, normalizeMerchantText, ownedLiabilityPaymentKind, ordinaryMoneyMembership, pairOwnTransfers, selectVendorFamily, sumMinor } from "./ledger-analysis.js";
 
@@ -148,14 +148,15 @@ function gapFor(reason, accounts = [], intent = {}) {
     "bank_export_overlap_review_required", "ledger_partial_coverage"]);
   const detail = plainBankGap(reason, reason === 'period_outside_coverage'
     ? periodAccountScope(accounts, intent).omitted : accounts, intent);
+  const missing = ledgerBankHistoryMissing(reason, accounts, intent);
   if (review.has(reason)) return { type: reason === "ledger_partial_coverage" ? "ledger_partial_coverage" : "ledger_not_consulted", reason, code: reason,
-    ...(intent.from ? { from: intent.from, to: intent.to } : {}), detail };
+    ...(intent.from ? { from: intent.from, to: intent.to } : {}), detail, ...(missing && { missing }) };
   if (reason === 'ledger_account_link_required') return { type: 'ledger_not_consulted', reason, code: reason,
     ...(intent.from ? { from: intent.from, to: intent.to } : {}), detail };
   return {
     type: reason === "period_outside_coverage" ? "ledger_out_of_coverage" : "ledger_not_consulted",
     reason, accounts: accountCoverage(accounts),
-    ...(intent.from ? { from: intent.from, to: intent.to } : {}), detail,
+    ...(intent.from ? { from: intent.from, to: intent.to } : {}), detail, ...(missing && { missing }),
   };
 }
 

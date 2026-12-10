@@ -3,7 +3,7 @@ import { readBankBalanceChecks, moneyBankBalanceChecks } from './bank-balance-ti
 import { cleanMoneyCtes } from './clean-money.js';
 import { queryMoney } from './money-query.js';
 import { accountKindReviewSql, applyAccountKindReview } from './fin-account-kinds.js';
-import { MONEY_OVERVIEW_NEXT_STEP, overviewConfidenceText, unavailableMoneyOverview } from './money-query-contract.js';
+import { compactMoneyAccountMetadata, MONEY_OVERVIEW_NEXT_STEP, overviewConfidenceText, unavailableMoneyOverview } from './money-query-contract.js';
 import { confidenceText, unknownMoneyConfidence, limitMoneyConfidence, moneyAccountHistorySql, moneyAccountStart, verifiedMoneySyncInstant } from './money-confidence.js';
 import { ownerEvidenceNote, ownerOutputText } from './owner-evidence.js';
 import { assignedMoneyFeedSql, assignedMoneyFeedSyncSql, moneyDataLabel, moneyLedgerScopeSql, moneyPlaidEnvironment } from './money-feed-assignment.js';
@@ -34,7 +34,7 @@ function calendar(zone, instant) {
 
 // Fixed projection, never caller SQL. Credential columns and provider IDs cannot
 // cross this boundary. A configured live feed alone does not prove connection.
-const connectionSql = (environment, instant) => `SELECT a.tenant_id,a.account_slug,a.label,a.mask,a.account_kind,a.balance_role,
+const connectionSql = (environment, instant) => `SELECT a.tenant_id,a.account_slug,a.label,a.institution,a.mask,a.account_kind,a.balance_role,
   a.currency,a.status,a.feed_mode,a.opened_on,a.closed_on,${moneyAccountHistorySql(environment)} AS history_json,${accountKindReviewSql('a')} AS account_kind_review_json,
   EXISTS(SELECT 1 FROM bank_feed_items b WHERE ${assignedMoneyFeedSql(environment)}) AS connected,
   ${assignedMoneyFeedSyncSql(environment, instant)} AS last_sync
@@ -161,11 +161,30 @@ function compactCoverage(result, windowed) {
     ...(windowed ? ['Observed rows cover the monthly window only. Earlier history is required to verify gaps crossing the window start.'] : []),
     ...result.limitations.map(({ text }) => text),
     result.bank_tie_out?.coverage_text || '',
-    COVERAGE_DETAIL,
+    accounts.length > 20
+      ? 'Use brain_money_query on the coverage view for asked accounts, dates and counts; verify uncovered history against statements or synced records.'
+      : COVERAGE_DETAIL,
   ].join('\n');
-  result.accounts = accounts.map(({ tenant_id, account_slug, label, last4, kind, currency, connected, last_sync }) =>
-    ({ tenant_id, account_slug, label, last4, kind, currency, connected, last_sync }));
+  result.accounts = accounts.map(({ tenant_id, account_slug, label, bank, last4, kind, currency, connected, last_sync, gaps }) =>
+    ({ tenant_id, account_slug, label, bank, last4, kind, currency, connected, last_sync,
+      ...(gaps?.length && { unverified_dates: gaps.map(({ from, to }) => [from, to]) }) }));
   for (const field of ['reasons', 'missing']) result.confidence[field] = compactConfidenceDetails(result.confidence[field]);
+  if (result.monthly_account_columns && accounts.length > 20) {
+    const identity = a => JSON.stringify([a.tenant_id, a.account_slug, a.currency]);
+    const indexes = new Map(result.accounts.map((account, index) => [identity(account), index]));
+    const rows = result.months.flatMap(month => month.accounts || []);
+    // Only replace an identity when the inventory contains its exact tenant,
+    // account and currency. Every monthly money/count cell stays unchanged.
+    if (indexes.size === accounts.length && rows.every(row => indexes.has(JSON.stringify(row.slice(0, 3))))) {
+      for (const month of result.months) month.accounts = month.accounts.map(row =>
+        [indexes.get(JSON.stringify(row.slice(0, 3))), ...row.slice(3)]);
+      result.monthly_account_columns = ['account_index', ...result.monthly_account_columns.slice(3)];
+    }
+  }
+  if (accounts.length > 20) {
+    Object.assign(result, compactMoneyAccountMetadata(result.accounts, ['tenant_id', 'currency', 'kind', 'connected', 'last_sync']));
+    result.next_step = 'Do not repeat brain_money_overview. Read brain_money_guide; use permitted evidence or one bounded raw fin_transactions query. Always answer with actual accounts and evidenced dates; disclose unknown calendar, coverage and dollar impact. A raw slice is not a whole-book total.';
+  }
   return coverage;
 }
 
@@ -267,7 +286,7 @@ export async function overviewMoney(env, { now = Date.now, timeoutMs = 10000, bu
     return rows.map(raw => {
       const a = applyAccountKindReview(raw);
       // Only these reviewed fields may leave the trusted private projection.
-      return { tenant_id: a.tenant_id, account_slug: a.account_slug, label: a.label, last4: a.mask,
+      return { tenant_id: a.tenant_id, account_slug: a.account_slug, label: a.label, bank: a.institution || undefined, last4: a.mask,
         kind: a.account_kind, provider_kind: a.provider_account_kind, role: a.balance_role,
         kind_review_state: a.account_kind_review?.state || 'unreviewed',
         kind_balance_conflict: Boolean(a.account_kind_balance_conflict), currency: a.currency,

@@ -1491,6 +1491,7 @@ async function handleDocumentThink(env, url, q, entityScope, access, grantScope,
     if (candidatePolicy.withheld) gaps = [SENSITIVE_DOCUMENTS_WITHHELD, ...gaps.filter(gap => gap.type !== "no_results")];
     if (screeningIncomplete) gaps = [SENSITIVE_SCREENING_INCOMPLETE, ...gaps.filter(gap => gap.type !== 'no_results')];
     if (timeWindow) gaps.push(questionRetrievalWindowGap(timeWindow, 0, windowed.dropped));
+    if (ledgerGap?.missing) gaps.unshift(ledgerGap);
     const coverageIncomplete = disclosure.incomplete || (!disclosure.unavailable &&
       (sourceCoverageGaps.length > 0 || Boolean(documentTaxGap)));
     const finalized = finalizeDocumentAnswer({ question:q, gaps, degraded, coverage, requestedSource:requestedFilters.source,
