@@ -9,9 +9,9 @@ import { sha256, verifyArchiveIdentity } from '../../bundle-identity.mjs';
 import { checksums, readOwnerZip, renderOwnerStart, verifyChecksums, writeOwnerZip } from '../../make-owner-kit.mjs';
 import { createRuntimeIdentityReceipt, runtimeIdentityReceiptBytes } from '../../../../scripts/runtime-identity-receipt.mjs';
 
-const visual = dirname(dirname(fileURLToPath(import.meta.url)));
-const pins = JSON.parse(readFileSync(join(visual, 'candidate-pins.json')));
-const kit = JSON.parse(readFileSync(join(visual, 'owner-kit-pins.json')));
+const reviewed = join(dirname(dirname(fileURLToPath(import.meta.url))), 'embedded-owner');
+const pins = JSON.parse(readFileSync(join(reviewed, 'candidate-pins.json')));
+const kit = JSON.parse(readFileSync(join(reviewed, 'owner-kit-pins.json')));
 const [referencePath, packedPath, output] = process.argv.slice(2);
 
 function normalizeWindowsPack(packed) {

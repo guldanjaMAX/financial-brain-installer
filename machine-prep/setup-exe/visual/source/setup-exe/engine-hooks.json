@@ -2,7 +2,7 @@
   "schema": 1,
   "files": {
     "setup.ps1": {
-      "sha256": "b66c1b9c41394aaae89516f0c945fbc40fb6f95abede403767519ae04e5d0aaa",
+      "sha256": "76850e9b3270fb4aed3b60d5a9ee6849a0becd9c7e45e584e831551548126c60",
       "hooks": [
         {
           "id": "claude-status",
@@ -105,7 +105,7 @@
       ]
     },
     "start.ps1": {
-      "sha256": "d55b593f9af935e3fb2eac101b23e15c135fe2630854f58c9cc390fa33cfea46",
+      "sha256": "79518c1b0430250d6dca9df11fd829f6ee7e50a965c01c6cbb3cb7f49b31bfa1",
       "hooks": [
         {
           "id": "resume-passkey-after-creation",
@@ -159,8 +159,8 @@
         {
           "id": "storage-owned-marker",
           "kind": "forward",
-          "anchor": "        [IO.File]::WriteAllText((Join-Path $script:Run 'SETUP-OWNED.txt'),'Financial Brain Setup 0.4.46',[Text.UTF8Encoding]::new($false))",
-          "code": "    try {\n        [IO.File]::WriteAllText((Join-Path $script:Run 'SETUP-OWNED.txt'),'Financial Brain Setup 0.4.46',[Text.UTF8Encoding]::new($false))\n    } catch { Stop-VisualWriteFailure $script:Run $_; throw }",
+          "anchor": "        [IO.File]::WriteAllText((Join-Path $script:Run 'SETUP-OWNED.txt'),'Financial Brain Setup 0.4.36',[Text.UTF8Encoding]::new($false))",
+          "code": "    try {\n        [IO.File]::WriteAllText((Join-Path $script:Run 'SETUP-OWNED.txt'),'Financial Brain Setup 0.4.36',[Text.UTF8Encoding]::new($false))\n    } catch { Stop-VisualWriteFailure $script:Run $_; throw }",
           "count": 1
         },
         {
@@ -208,7 +208,7 @@
       ]
     },
     "steps.ps1": {
-      "sha256": "ab9b3a39976bfc0764c11b1fa5a5687cfa9a22012be5cd83bda3de6c101e9e00",
+      "sha256": "ffd3c05ba55400c53bcc17d2126d865f69cfd56483d5693daa6903c2e4c6ffc1",
       "hooks": [
         {
           "id": "claude-answer-setup",

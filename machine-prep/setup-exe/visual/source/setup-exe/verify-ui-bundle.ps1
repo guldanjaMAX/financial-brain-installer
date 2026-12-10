@@ -1,9 +1,19 @@
 # Independent readback of signed or unsigned launcher resources, without starting the EXE.
-[CmdletBinding()]param([Parameter(Mandatory=$true)][string]$Exe,[Parameter(Mandatory=$true)][string]$SourceRoot,[switch]$TextOnly,[switch]$TestBuild,[string]$TestPlan='',[string]$UpdateBasePin='',[string]$EmbeddedOwnerKit='')
+[CmdletBinding()]param([Parameter(Mandatory=$true)][string]$Exe,[Parameter(Mandatory=$true)][string]$SourceRoot,[switch]$TextOnly,[switch]$TestBuild,[string]$TestPlan='',[string]$UpdateBasePin='',[string]$EmbeddedOwnerKit='',[string]$EmbeddedEngine='')
 Set-StrictMode -Version 2.0
 $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot 'engine-source.ps1')
 $liveEngine=Assert-VisualEngineSource $PSScriptRoot
+if ($EmbeddedOwnerKit) {
+    if (-not $EmbeddedEngine -or $TestBuild -or $TextOnly -or $UpdateBasePin) { throw 'READBACK_EMBEDDED_OWNER_INPUTS' }
+    $reviewed=Join-Path $SourceRoot 'embedded-owner'
+    $pins=Get-Content -LiteralPath (Join-Path $reviewed 'owner-kit-pins.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ((Get-FileHash -LiteralPath $EmbeddedEngine -Algorithm SHA256).Hash.ToLowerInvariant() -cne $pins.setup_sha256 -or
+        (Get-FileHash -LiteralPath $EmbeddedOwnerKit -Algorithm SHA256).Hash.ToLowerInvariant() -cne $pins.zip_sha256) {
+        throw 'READBACK_EMBEDDED_OWNER_PIN'
+    }
+    $liveEngine=$EmbeddedEngine
+}
 Add-Type -AssemblyName System.IO.Compression
 $assembly=[Reflection.Assembly]::LoadFile([IO.Path]::GetFullPath($Exe))
 function Hash-Stream($Stream) {
@@ -46,6 +56,8 @@ try {
   if($TestBuild -and $name -ceq 'engine-hooks.json'){$source=$TestPlan}
   if($name -ceq 'install-update-base.json'){$source=$UpdateBasePin}
   if($name -ceq 'owner-client.zip'){$source=$EmbeddedOwnerKit}
+  if($EmbeddedOwnerKit -and $name -ceq 'engine-hooks.json'){$source=Join-Path $reviewed 'engine-hooks.json'}
+  if($EmbeddedOwnerKit -and $name -ceq 'engine/setup.ps1'){$source=$liveEngine}
   if($name -notmatch '\.dll$' -and (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash.ToLowerInvariant() -cne $hash){throw 'READBACK_SOURCE_HASH'}
  }
 } finally {$archive.Dispose();$zip.Dispose()}

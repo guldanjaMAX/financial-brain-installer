@@ -25,8 +25,9 @@ function planCandidate(flow,pins,engine){
   engineRuntimeMatches:runtimeMatches,buildReady:false,
   blockers:[...(runtimeMatches?[]:['CANDIDATE_ENGINE_RUNTIME_MISMATCH']),'CANDIDATE_BUNDLE_AND_IDENTITY_READBACK_REQUIRED']};
 }
-async function verifyKit(file,engine,pins=reviewed){
- const kitPins=JSON.parse(fs.readFileSync(path.join(visual,'owner-kit-pins.json'),'utf8'));
+async function verifyKit(file,engine,pins=reviewed,embedded=false){
+ const kitRoot=embedded?path.join(visual,'embedded-owner'):visual;
+ const kitPins=JSON.parse(fs.readFileSync(path.join(kitRoot,'owner-kit-pins.json'),'utf8'));
  const {sha256,verifyArchiveIdentity}=await import('../../bundle-identity.mjs');
  const {readOwnerZip,verifyChecksums,verifyHooks}=await import('../../make-owner-kit.mjs');
  const bytes=fs.readFileSync(file);
@@ -41,9 +42,10 @@ async function verifyKit(file,engine,pins=reviewed){
   const actual=engine.replace(/\r\n/g,'\n').split('\n').filter(line=>new RegExp('^\\s*\\$script:'+name+'\\s*=').test(line));
   if(actual.length!==1||actual[0]!=="$script:"+name+' = '+value)fail('CANDIDATE_KIT_ENGINE');
  };
- for(const [name,value] of Object.entries({BundleUrl:"''",BundleSha256:"'"+kitPins.zip_sha256+"'",BundleBytes:kitPins.zip_bytes,RuntimeBuildTag:"'"+pins.source_sha+"'",BundleFiles:'@('+entries.map(e=>"'"+e.name+"'").join(',')+')'}))assignment(name,value);
+ const bundleUrl=embedded?"''":"'https://financialbrain.ai/download/"+kitPins.zip_filename+"'";
+ for(const [name,value] of Object.entries({BundleUrl:bundleUrl,BundleSha256:"'"+kitPins.zip_sha256+"'",BundleBytes:kitPins.zip_bytes,RuntimeBuildTag:"'"+pins.source_sha+"'",BundleFiles:'@('+entries.map(e=>"'"+e.name+"'").join(',')+')'}))assignment(name,value);
  if(sha256(Buffer.from(engine))!==kitPins.setup_sha256||sha256(member('start.ps1'))!==kitPins.start_sha256||sha256(member('steps.ps1'))!==kitPins.steps_sha256)fail('CANDIDATE_KIT_SOURCE');
- const hooksBytes=fs.readFileSync(path.join(visual,'source/setup-exe/engine-hooks.json'));
+ const hooksBytes=fs.readFileSync(embedded?path.join(kitRoot,'engine-hooks.json'):path.join(visual,'source/setup-exe/engine-hooks.json'));
  if(sha256(hooksBytes)!==kitPins.hooks_sha256)fail('CANDIDATE_KIT_HOOKS');
  const verifiedHooks=verifyHooks({'setup.ps1':Buffer.from(engine),'start.ps1':member('start.ps1'),'steps.ps1':member('steps.ps1')},JSON.parse(hooksBytes));
  return {artifactBytesVerified:true,verifiedHooks,packageFileCount:derived.rows.length,zipSha256:sha256(bytes)};
@@ -53,17 +55,26 @@ async function main(args){
  for(let i=0;i<args.length;i++){
   const arg=args[i];
   if(arg==='--plan'||arg==='--check-engine'){if(options.mode)fail('CANDIDATE_ARGUMENTS');options.mode=arg;}
+  else if(arg==='--embedded-owner'){if(options.embedded)fail('CANDIDATE_ARGUMENTS');options.embedded=true;}
   else if(['--flow','--pins','--engine','--kit-zip'].includes(arg)&&args[i+1]&&!args[i+1].startsWith('--')){
    if(options[arg])fail('CANDIDATE_ARGUMENTS');options[arg]=args[++i];
   }else fail('CANDIDATE_ARGUMENTS');
  }
  if(!options.mode)fail('CANDIDATE_ARGUMENTS');
  const flow=JSON.parse(fs.readFileSync(options['--flow']||path.join(visual,'ui/flow.json'),'utf8'));
- const pins=options['--pins']?JSON.parse(fs.readFileSync(options['--pins'],'utf8')):reviewed;
  const engine=fs.readFileSync(options['--engine']||path.join(visual,'source/setup-exe/engine/setup.ps1'),'utf8');
- const plan=planCandidate(flow,pins,engine);
+ let plan;
+ if(options.embedded){
+  if(options['--pins']||!options['--engine']||!options['--kit-zip'])fail('CANDIDATE_ARGUMENTS');
+  const pins=JSON.parse(fs.readFileSync(path.join(visual,'embedded-owner/candidate-pins.json'),'utf8'));
+  if(flow.version!==pins.setup_version||flow.packageVersion!==pins.package_version)fail('SIGN_VERSION_INVALID');
+  plan={pins,engineRuntimeMatches:engineRuntimeMatches(engine,pins)};
+ }else{
+  const pins=options['--pins']?JSON.parse(fs.readFileSync(options['--pins'],'utf8')):reviewed;
+  plan=planCandidate(flow,pins,engine);
+ }
  if(options['--kit-zip']){
-  Object.assign(plan,await verifyKit(options['--kit-zip'],engine,plan.pins));
+  Object.assign(plan,await verifyKit(options['--kit-zip'],engine,plan.pins,options.embedded));
   plan.blockers=plan.engineRuntimeMatches?[]:['CANDIDATE_ENGINE_RUNTIME_MISMATCH'];
   plan.buildReady=plan.blockers.length===0;
  }

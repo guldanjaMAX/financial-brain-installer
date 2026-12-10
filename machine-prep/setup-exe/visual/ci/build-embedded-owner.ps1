@@ -10,7 +10,8 @@ if (Test-Path -LiteralPath $Output) { throw 'OWNER_BUILD_OUTPUT_MUST_BE_FRESH' }
 $visual=Split-Path $PSScriptRoot -Parent
 $root=(Resolve-Path -LiteralPath (Join-Path $visual '../../..')).Path
 $native=Join-Path $visual 'source/setup-exe'
-$pins=Get-Content -LiteralPath (Join-Path $visual 'candidate-pins.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+$reviewed=Join-Path $visual 'embedded-owner'
+$pins=Get-Content -LiteralPath (Join-Path $reviewed 'candidate-pins.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 $sdkPins=Join-Path $visual 'webview2-sdk.lock.example.json'
 $null=New-Item -ItemType Directory -Path $Output
 if (-not $ReferenceKit) {
@@ -28,8 +29,19 @@ try {
 $kit=Join-Path $Output 'owner-client.zip'
 & node (Join-Path $PSScriptRoot 'prepare-embedded-owner.mjs') $ReferenceKit (Join-Path $Output $pins.package_filename) $kit
 if ($LASTEXITCODE -ne 0) { throw 'OWNER_CLIENT_BUILD_FAILED' }
+$sources=Join-Path $Output 'sources'
+$engine=Join-Path $sources 'engine/setup.ps1'
+$null=New-Item -ItemType Directory -Path (Split-Path $engine -Parent)
+Copy-Item -LiteralPath (Join-Path $native 'engine/setup.ps1') -Destination $engine
+Push-Location $sources
+try {
+    & git -c core.autocrlf=false apply --include=engine/setup.ps1 (Join-Path $reviewed 'engine.patch')
+    if ($LASTEXITCODE -ne 0) { throw 'OWNER_ENGINE_PATCH_FAILED' }
+} finally { Pop-Location }
+& node (Join-Path $PSScriptRoot 'candidate-pins.cjs') --check-engine --embedded-owner --engine $engine --kit-zip $kit
+if ($LASTEXITCODE -ne 0) { throw 'OWNER_KIT_VALIDATION_FAILED' }
 if (-not $WebViewSdk) {
     $WebViewSdk=Join-Path $Output 'sdk'
     & (Join-Path $native 'prepare-webview-sdk.ps1') -LockFile $sdkPins -Destination $WebViewSdk
 }
-& (Join-Path $native 'build.ps1') -Destination (Join-Path $Output 'visual-build') -WebViewSdk $WebViewSdk -DependencyPins $sdkPins -OwnerKitZip $kit -PreparedClientLayout -EmbedOwnerKit
+& (Join-Path $native 'build.ps1') -Destination (Join-Path $Output 'visual-build') -WebViewSdk $WebViewSdk -DependencyPins $sdkPins -OwnerKitZip $kit -PreparedClientLayout -EmbedOwnerKit -EmbeddedEngine $engine

@@ -1,23 +1,26 @@
 ﻿# Windows PowerShell 5.1 build host. Does not fetch dependencies, sign or publish.
 [CmdletBinding()]
-param([string]$Destination='', [string]$WebViewSdk='', [string]$DependencyPins='', [switch]$TextOnly, [switch]$Preview, [switch]$TestBuild, [string]$TestOverlay='', [string]$OwnerKitZip='', [string]$UpdateBasePin='', [switch]$PreparedClientLayout, [switch]$EmbedOwnerKit)
+param([string]$Destination='', [string]$WebViewSdk='', [string]$DependencyPins='', [switch]$TextOnly, [switch]$Preview, [switch]$TestBuild, [string]$TestOverlay='', [string]$OwnerKitZip='', [string]$UpdateBasePin='', [switch]$PreparedClientLayout, [switch]$EmbedOwnerKit, [string]$EmbeddedEngine='')
 Set-StrictMode -Version 2.0
 $ErrorActionPreference='Stop'
 if ($TestBuild -and ($TextOnly -or $Preview)) { throw 'BUILD_TEST_REQUIRES_VISUAL' }
 if ($TestBuild -and -not $TestOverlay) { throw 'BUILD_TEST_OVERLAY_REQUIRED' }
 if ($TestOverlay -and -not $TestBuild) { throw 'BUILD_TEST_OVERLAY_REQUIRES_TEST_BUILD' }
 if ($Preview -and $TextOnly) { throw 'BUILD_PREVIEW_REQUIRES_VISUAL' }
-if ($EmbedOwnerKit -and ($TestBuild -or $TextOnly -or $UpdateBasePin -or -not $OwnerKitZip -or -not $PreparedClientLayout)) { throw 'BUILD_EMBEDDED_OWNER_LAYOUT_REQUIRED' }
+if ($EmbedOwnerKit -and ($TestBuild -or $TextOnly -or $UpdateBasePin -or -not $OwnerKitZip -or -not $PreparedClientLayout -or -not $EmbeddedEngine)) { throw 'BUILD_EMBEDDED_OWNER_LAYOUT_REQUIRED' }
+if ($EmbeddedEngine -and -not $EmbedOwnerKit) { throw 'BUILD_EMBEDDED_ENGINE_REQUIRES_OWNER_KIT' }
 if (-not $Destination) { $Destination=Join-Path $PSScriptRoot 'dist' }
 $Destination=$ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Destination)
 # The direct OWNER and TEST builds share the candidate pin gate with CI.
 $candidatePolicy=Join-Path $PSScriptRoot '../../ci/candidate-pins.cjs'
 $gateArgs=@('--check-engine');if($OwnerKitZip){$gateArgs+=@('--kit-zip',$OwnerKitZip)}
+if ($EmbedOwnerKit) { $gateArgs+=@('--embedded-owner','--engine',$EmbeddedEngine) }
 & node $candidatePolicy @gateArgs
 if ($LASTEXITCODE -ne 0) { throw 'BUILD_CANDIDATE_PINS_INVALID' }
 . (Join-Path $PSScriptRoot 'engine-source.ps1')
 $liveEngine=Assert-VisualEngineSource $PSScriptRoot
-. (Join-Path $PSScriptRoot 'setup.ps1') -FunctionsOnly
+if ($EmbedOwnerKit) { $liveEngine=$EmbeddedEngine }
+. $liveEngine -FunctionsOnly
 Assert-SetupPins
 $csc=Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 if (-not (Test-Path -LiteralPath $csc -PathType Leaf)) { throw 'BUILD_CSC_MISSING' }
@@ -63,7 +66,10 @@ if ($TextOnly) {
     Copy-Item -LiteralPath (Split-Path $flowPath -Parent) -Destination (Join-Path $bundle 'ui') -Recurse
     foreach($name in @('setup.ps1','visual-bridge.ps1','update.ps1','engine-observer.ps1','engine-hooks.json','visual-numbered.ps1','setup-control.ps1','install-update-bridge.ps1','anthropic-key-runner.mjs','bank-key-runner.mjs','bank-daily.mjs')) {Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination (Join-Path $bundle $name)}
     if ($UpdateBasePin) { Copy-Item -LiteralPath $UpdateBasePin -Destination (Join-Path $bundle 'install-update-base.json') }
-    if ($EmbedOwnerKit) { Copy-Item -LiteralPath $OwnerKitZip -Destination (Join-Path $bundle 'owner-client.zip') }
+    if ($EmbedOwnerKit) {
+        Copy-Item -LiteralPath $OwnerKitZip -Destination (Join-Path $bundle 'owner-client.zip')
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../../embedded-owner/engine-hooks.json') -Destination (Join-Path $bundle 'engine-hooks.json') -Force
+    }
     if ($TestBuild) {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'setup-test-driver.js') -Destination (Join-Path $bundle 'setup-test-driver.js')
         foreach($testOnlyFile in @('setup-test-journey.js','setup-test-owner.js','setup-test-observe.mjs')) {
@@ -157,7 +163,7 @@ $global:LASTEXITCODE=0
 if ($global:LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $exe)) { throw 'BUILD_LAUNCHER_FAILED' }
 $info=[Diagnostics.FileVersionInfo]::GetVersionInfo($exe)
 if ($info.FileVersion -cne $version -or $info.CompanyName -cne 'Financial Brain LLC' -or $info.ProductName -cne 'Financial Brain Setup') { throw 'BUILD_IDENTITY_INVALID' }
-& (Join-Path $PSScriptRoot 'verify-ui-bundle.ps1') -Exe $exe -SourceRoot (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) -TextOnly:$TextOnly -TestBuild:$TestBuild -TestPlan $(if($TestBuild){Join-Path $Destination 'engine-hooks.test-build.json'}else{''}) -UpdateBasePin $UpdateBasePin -EmbeddedOwnerKit $(if($EmbedOwnerKit){$OwnerKitZip}else{''})
+& (Join-Path $PSScriptRoot 'verify-ui-bundle.ps1') -Exe $exe -SourceRoot (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) -TextOnly:$TextOnly -TestBuild:$TestBuild -TestPlan $(if($TestBuild){Join-Path $Destination 'engine-hooks.test-build.json'}else{''}) -UpdateBasePin $UpdateBasePin -EmbeddedOwnerKit $(if($EmbedOwnerKit){$OwnerKitZip}else{''}) -EmbeddedEngine $EmbeddedEngine
 if (-not $?) { throw 'BUILD_BUNDLE_VERIFICATION_FAILED' }
 if (-not $TextOnly) {
     & (Join-Path $PSScriptRoot 'verify-test-separation.ps1') -Exe $exe -TestBuild:$TestBuild
