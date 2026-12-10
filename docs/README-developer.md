@@ -2648,6 +2648,15 @@ continues; choosing the more complete copy does not certify conflicting history.
 Native Messages uses the dependency-free wire batcher directly, without loading
 the PDF and spreadsheet extraction registry.
 
+Attributed-body decoding requires a recognized archive signature or UTF-16 BOM,
+then uses the first string, complete length framing and
+strict UTF-8, plus BOM-marked UTF-16 and the archive's byte order. Unsupported
+non-empty bodies remain in the durable row retry queue with a visible coverage
+gap. A short archive cannot certify a truncated amount. Corrected source bytes
+are retried while newer messages continue. Direct SQLite reads and private
+fallback copies both include committed WAL rows; no immutable database mode is
+used.
+
 Scheduled capture proofs and error receipts retain closed, content-free failure
 reasons: `duplicate_source_id`, `capture_transport_failed`, `capture_http_4xx`
 or `capture_http_5xx` with the actual status, `capture_response_invalid`,

@@ -115,6 +115,51 @@ export function platformOf(service) {
 export function parseAttributedBody(blob) {
   if (!blob || !blob.length) return null;
   const buf = Buffer.isBuffer(blob) ? blob : Buffer.from(blob);
+  const decode = (bytes, encoding) => {
+    try {
+      const text = new TextDecoder(encoding, { fatal: true }).decode(bytes).trim();
+      return text && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(text) ? text : null;
+    } catch { return null; }
+  };
+  // Some database writers preserve a BOM-prefixed UTF-16 string directly.
+  if (buf[0] === 0xff && buf[1] === 0xfe) return decode(buf.subarray(2), "utf-16le");
+  if (buf[0] === 0xfe && buf[1] === 0xff) return decode(buf.subarray(2), "utf-16be");
+
+  // The first string is the body. A later NSString may only be an attribute
+  // of an NSMutableString body; selecting it would invent different evidence.
+  const markers = ["NSString", "NSMutableString"].map(marker => ({ marker, i: buf.indexOf(marker) }))
+    .filter(entry => entry.i >= 0).sort((a, b) => a.i - b.i);
+  const first = markers[0];
+  const header = buf.subarray(2, 13).toString("ascii");
+  const typed = buf[0] === 4 && buf[1] === 11 && ["streamtyped", "typedstream"].includes(header);
+  // An arbitrary binary archive can contain NSString and printable amounts
+  // as metadata. Class-marker coincidence cannot establish a message body.
+  if (!typed) return null;
+  const bigEndian = typed && header === "typedstream";
+  // A class-reference archive can omit the literal class name. Its first
+  // framed string still uses the same 01 '+' marker as native readers.
+  const framed = typed ? buf.indexOf(Buffer.from([1, 0x2b]), 13) : -1;
+  const literalPlus = first ? buf.indexOf(0x2b, first.i + first.marker.length) : -1;
+  const plus = [framed >= 0 ? framed + 1 : -1, literalPlus].filter(i => i >= 0).sort((a, b) => a - b)[0] ?? -1;
+  if (plus < 0 || plus + 1 >= buf.length) return null;
+  let length = buf[plus + 1], start = plus + 2;
+  const width = length === 0x81 ? 2 : length === 0x82 ? 4 : length === 0x83 ? 6 : 0;
+  if (width) {
+    if (width > buf.length - start) return null;
+    length = bigEndian ? buf.readUIntBE(start, width) : buf.readUIntLE(start, width);
+    start += width;
+  } else if (length >= 0x80 && length <= 0x91) return null;
+  // subarray silently clamps. Check framing before decoding so a truncated
+  // amount can never become a shorter, apparently reliable money figure.
+  if (length > buf.length - start) return null;
+  return decode(buf.subarray(start, start + length), "utf-8");
+}
+
+// Historical comparison only. Never send this decoder's output: it intentionally
+// reproduces the old truncation and string-choice bugs to invalidate old claims.
+function legacyAttributedBodyForAudit(blob) {
+  if (!blob || !blob.length) return null;
+  const buf = Buffer.isBuffer(blob) ? blob : Buffer.from(blob);
   let i = buf.indexOf("NSString");
   let markerLength = "NSString".length;
   if (i < 0) {
@@ -356,6 +401,7 @@ export function fetchMessagesSince(db, sinceRowid, limit = IMESSAGE_PAGE_SIZE) {
 const digest = value => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const chatGuids = row => JSON.parse(row.chat_guids || "[]");
 const rowCheck = row => ({
+  body_decoder: 2,
   id: digest(String(row.guid || "").trim()),
   // Titles and participant counts can change without changing attribution.
   // Body edits, deletion, date, direction, handle and chat associations affect
@@ -705,6 +751,15 @@ export async function captureOnce({
         if (raw?.rowid === rowid && rowCheck(raw).id !== checks[rowid].id &&
             !Object.values(checks).some(check => check.id === rowCheck(raw).id)) pending[rowid] = "reused_rowid";
       }
+      if (raw?.rowid === rowid && rowCheck(raw).digest === checks[rowid].digest && checks[rowid].body_decoder !== 2) {
+        if ((!raw.text || !String(raw.text).trim()) && raw.attributed_body?.length &&
+            legacyAttributedBodyForAudit(raw.attributed_body) !== parseAttributedBody(raw.attributed_body)) {
+          // The old session may already contain a partial or wrong body.
+          // Do not add a second copy or certify it from unchanged source bytes.
+          historyGaps[`body_decoder:${rowid}`] = true;
+        }
+        checks[rowid] = { ...checks[rowid], body_decoder: 2 };
+      }
       auditCursor = rowid;
     }
     auditPending = oldRows.some(rowid => rowid > auditCursor);
@@ -717,6 +772,7 @@ export async function captureOnce({
       if (!raw || raw.rowid !== rowid) continue;
       const row = rowToSessionRow(raw);
       if (!row.id || !row.ts) continue;
+      if (!row.body && raw.attributed_body?.length) continue;
       if (messageRowDisposition(row) === "represented") {
         const retry = new MessageSessionizer({ ownerLabel, groupingTimezone });
         retry.push(row);
@@ -762,6 +818,13 @@ export async function captureOnce({
           // instead of silently presenting either version as verified history.
           if (represented.digest !== check.digest) historyGaps[raw.rowid] = true;
           checks[raw.rowid] = check;
+          continue;
+        }
+        if (!row.body && raw.attributed_body?.length) {
+          // An unsupported archive is missing evidence, not proof of a
+          // tapback. Retry its real source bytes without blocking newer rows.
+          counts.rows_skipped.no_text++;
+          pending[raw.rowid] = "undecodable_body";
           continue;
         }
         checks[raw.rowid] = check;
