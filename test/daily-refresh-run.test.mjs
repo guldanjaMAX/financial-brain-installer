@@ -47,8 +47,8 @@ const plan = Object.freeze({
 
 // Adapted from the reached P6 probe: actual planner/runner, synthetic receipts,
 // deterministic budget, and explicit lifecycle/state adapters. No CLI or IO.
-async function turnHarness({ platform = "darwin", heavy = "gmail", catchup = false, slow = true, backlog = true } = {}) {
-  const keys = [heavy, "calendar", "microsoft", "upload"];
+async function turnHarness({ platform = "darwin", heavy = "gmail", catchup = false, slow = true, backlog = true,
+  keys = [heavy, "calendar", "microsoft", "upload"], base = Date.parse("2026-11-01T10:00:00.000Z") } = {}) {
   const names = key => key === "google_drive" ? ["drive"] : key === "microsoft"
     ? ["outlook_mail", "outlook_calendar", "onedrive"] : [key];
   const manifest = {
@@ -63,7 +63,6 @@ async function turnHarness({ platform = "darwin", heavy = "gmail", catchup = fal
     planLoadFn: async () => { plans++; return keys.map(key => ({ key, status: "ready",
       legs: names(key).map(source => ({ source })) })); } });
   assert.equal(currentPlan.ready, true);
-  const base = Date.parse("2026-11-01T10:00:00.000Z");
   let clock = base, tick = 0, state = null, attempt = null, owned = false;
   const calls = [], receipts = [], inventory = {}, counts = { plans, locks: 0, releases: 0, reads: 0, writes: 0, banks: 0 };
   const assertOwned = () => assert.equal(owned, true, "all turn state and provider work stays under the lease");
@@ -90,6 +89,7 @@ async function turnHarness({ platform = "darwin", heavy = "gmail", catchup = fal
       attemptStore: { read: () => attempt, write: value => { assertOwned(); attempt = value; } } } } : {}),
   };
   return { plan: currentPlan, keys, calls, receipts, counts, store, options,
+    advance(milliseconds) { clock += milliseconds; },
     get state() { return state; }, set state(value) { state = value; },
     async run(overrides = {}) {
       clock = base + tick++ * (catchup ? 2 * 60 * 60_000 : 24 * 60 * 60_000);
@@ -2503,3 +2503,132 @@ for (const afterFails of [false, true]) {
     assert.deepEqual(result.sources[0].freshness_diagnostic, afterFails ? undefined : fixtureOutageDiagnostic);
   });
 }
+
+// Same planner, fake clock and lease/turn store as the turnHarness above.
+// The September receipt is 96 days old at the first December daily slot.
+async function staleDailyHarness({ platform = "win32", keys = ["gmail", "google_drive", "calendar", "upload"],
+  windowSize = 180, catchup = false, coveredPeers = false, runtimeMinutes = 45 } = {}) {
+  const base = Date.parse("2026-12-09T09:00:00-07:00");
+  const h = await turnHarness({ platform, keys, base, catchup });
+  const due = { gmail: 960, google_drive: 192, calendar: 96, upload: 24 };
+  const itemMs = { gmail: 3000, google_drive: 2000, calendar: 2000, upload: 5000 };
+  const remaining = Object.fromEntries(keys.map(key => [key, due[key]]));
+  const calls = [], inventory = {};
+  for (const source of h.plan.sources) for (const name of source.source_names) {
+    const covered = coveredPeers && source.key !== "gmail";
+    if (covered) remaining[source.key] = 0;
+    const at = covered ? new Date(base).toISOString() : "2026-09-04T09:00:00-07:00";
+    inventory[name] = { kind: name, status: "ready", state: "ok", last_successful_run_at: at,
+      latest_run: { outcome: "completed", started_at: at, finished_at: at, walk_complete: true,
+        docs_added: 1, docs_refused: 0, docs_failed: 0 } };
+  }
+  h.options.plan = { ...h.plan, max_runtime_minutes: runtimeMinutes };
+  h.options.readFreshness = () => structuredClone(inventory);
+  h.options.runSource = async (source, { deadlineAt, assertOwned }) => {
+    assertOwned();
+    const started = h.options.now().getTime();
+    const loaded = Math.min(remaining[source.key], source.key === "gmail" ? windowSize : Infinity,
+      Math.max(0, Math.floor((deadlineAt - started) / itemMs[source.key])));
+    remaining[source.key] -= loaded;
+    h.advance(loaded * itemMs[source.key]);
+    const at = h.options.now().toISOString();
+    const more = remaining[source.key] > 0;
+    calls.push({ key: source.key, started, deadlineAt, loaded, more, finished: Date.parse(at) });
+    if (!more) for (const name of source.source_names) inventory[name] = {
+      ...inventory[name], last_successful_run_at: loaded ? at : inventory[name].last_successful_run_at,
+      last_check_at: at,
+      latest_run: { outcome: loaded ? "completed" : "empty", started_at: new Date(started).toISOString(), finished_at: at,
+        metrics_version: 1, provider_check_complete: true, walk_complete: true, files_seen: loaded,
+        docs_added: loaded, docs_updated: 0, docs_unchanged: 0, docs_refused: 0, docs_failed: 0 },
+    };
+    return { status: more ? "partial" : "complete", more_history: more,
+      entries: [{ key: source.run_key, status: more ? "partial" : "loaded" }] };
+  };
+  return { ...h, base, calls, remaining, inventory };
+}
+
+for (const platform of ["darwin", "win32"]) {
+  test(`daily fair slot ${platform}: 96-day backlog checks peers in run 1 and Gmail by run 2`, async t => {
+    const h = await staleDailyHarness({ platform });
+    const home = mkdtempSync(join(tmpdir(), "daily-fair-slot-"));
+    t.after(() => rmSync(home, { recursive: true, force: true }));
+    const settings = { home, platform, username: "fixture", environment: { SystemRoot: "C:/Windows" },
+      runAcl: () => ({ status: 0 }) };
+    h.options.turnStore = dailyRefreshTurnStore(h.plan.identity, settings);
+    const first = await h.run();
+    const firstCalls = [...h.calls], firstRemaining = { ...h.remaining };
+    const firstGmailFreshness = h.inventory.gmail.last_successful_run_at;
+    assert.equal(h.options.turnStore.read().order.length, 4, "the first run actually saved its turn order");
+    h.options.turnStore = dailyRefreshTurnStore(h.plan.identity, settings);
+    const second = await h.run();
+    const current = result => result.sources.filter(row => row.status === "complete" && row.check_verified === true).length;
+    t.diagnostic(JSON.stringify({ run1_current: current(first), run2_current: current(second), firstRemaining }));
+    assert.ok(firstCalls.filter(call => call.key === "gmail").length > 1, "real continuation decisions were reached");
+    assert.deepEqual(first.sources.map(row => row.source), ["gmail", "drive", "calendar", "upload"], "manifest order stays intact");
+    assert.equal(current(first), 3, "all waiting peers must be verified current after one daily run");
+    assert.deepEqual(firstRemaining, { gmail: 360, google_drive: 0, calendar: 0, upload: 0 });
+    assert.equal(first.sources[0].reason_code, "gmail_continuation_budget");
+    assert.equal(first.sources[0].more_history, true);
+    assert.equal(first.sources[0].freshness_advanced, false, "partial Gmail history cannot acquire a fresh receipt");
+    assert.equal(firstGmailFreshness, "2026-09-04T09:00:00-07:00");
+    assert.equal(h.inventory.gmail.last_successful_run_at, second.sources.find(row => row.source === "gmail").last_successful_run_at_after);
+    assert.ok(firstCalls.every(call => call.finished <= h.base + 45 * 60_000));
+    assert.equal(current(second), 4);
+    assert.ok(Object.values(h.remaining).every(count => count === 0));
+    assert.deepEqual([...new Set(h.calls.slice(firstCalls.length).map(call => call.key))],
+      ["gmail", "google_drive", "calendar", "upload"], "the existing saved rotation is unchanged");
+    for (const row of first.sources) assert.ok(
+      row.reason_code !== "daily_runtime_budget" || second.sources.find(next => next.source === row.source)?.reason_code !== "daily_runtime_budget",
+      "no source misses two successive slots");
+    assert.equal(h.counts.locks, 2); assert.equal(h.counts.releases, 2);
+  });
+}
+
+test("daily fair slot: Gmail alone retains every minute of the shared budget", async () => {
+  const h = await staleDailyHarness({ keys: ["gmail"] });
+  const first = await h.run();
+  assert.equal(h.calls.length, 5, "five real Gmail windows use the whole slot");
+  assert.ok(h.calls.every(call => call.deadlineAt === h.base + 45 * 60_000));
+  assert.equal(h.calls.at(-1).finished - h.base, 45 * 60_000);
+  assert.equal(h.remaining.gmail, 60);
+  assert.equal(first.sources[0].more_history, true);
+  const second = await h.run();
+  assert.equal(h.remaining.gmail, 0);
+  assert.equal(second.sources[0].check_verified, true);
+  assert.equal(h.counts.reads, 0, "a sole source keeps its existing no-ordering-IO path");
+});
+
+test("daily fair slot: connector calls and continuation share Gmail's earlier deadline", async () => {
+  const h = await staleDailyHarness({ windowSize: 1000 });
+  const result = await h.run();
+  const gmail = h.calls.filter(call => call.key === "gmail");
+  assert.equal(gmail.length, 1, "continuation stops exactly at the connector deadline while shared time remains");
+  assert.equal(gmail[0].deadlineAt, h.base + 30 * 60_000);
+  assert.equal(gmail[0].finished, gmail[0].deadlineAt);
+  assert.ok(h.calls.filter(call => call.key !== "gmail").every(call => call.deadlineAt === h.base + 45 * 60_000));
+  assert.equal(result.sources.filter(row => row.check_verified).length, 3);
+});
+
+test("daily fair slot: completed and covered peers reserve no Gmail time", async () => {
+  for (const coveredPeers of [false, true]) {
+    const h = await staleDailyHarness({ keys: ["google_drive", "calendar", "upload", "gmail"], catchup: coveredPeers, coveredPeers });
+    await h.run();
+    const gmail = h.calls.filter(call => call.key === "gmail");
+    assert.ok(gmail.length > 0, "the Gmail dispatch was reached");
+    assert.ok(gmail.every(call => call.deadlineAt === h.base + 45 * 60_000));
+    assert.equal(new Set(h.calls.map(call => call.key)).size, coveredPeers ? 1 : 4);
+    assert.equal(h.calls.at(-1).finished, h.base + 45 * 60_000);
+  }
+});
+
+test("daily fair slot: a short remaining slot still gives Gmail and its peers real work", async () => {
+  const h = await staleDailyHarness({ runtimeMinutes: 1, windowSize: 1000 });
+  const result = await h.run();
+  assert.equal(h.calls[0].key, "gmail");
+  assert.equal(h.calls[0].deadlineAt, h.base + 30_000, "reserve is capped at half the remaining shared slot");
+  assert.equal(h.calls[0].loaded, 10);
+  assert.equal(h.calls[1].key, "google_drive");
+  assert.equal(h.calls[1].loaded, 15, "the reserved time reaches the next source");
+  assert.ok(h.calls.every(call => call.finished <= h.base + 60_000));
+  assert.ok(result.sources.every(row => row.check_verified !== true), "unfinished work remains incomplete");
+});

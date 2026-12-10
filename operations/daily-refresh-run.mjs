@@ -49,6 +49,7 @@ import {
 const DAILY_LOCK_RETRY_INTERVAL_MS = 2_000;
 const DAILY_LOCK_WAIT_LIMIT_MS = 55_000;
 const BANK_READBACK_CLOCK_SKEW_MS = 5_000;
+const DAILY_PEER_RESERVE_MS = 5 * 60_000;
 
 const turnDigest = value => `sha256:${createHash("sha256").update(JSON.stringify(value)).digest("hex")}`;
 const turnKey = source => turnDigest([source.key, source.run_key, source.source_names || []]);
@@ -567,6 +568,12 @@ export async function runDailyRefresh({
       try {
         const isGmail = source.key === "gmail";
         const isDrive = !isGmail && source.run_key === "google_drive";
+        // Keep five minutes per waiting peer out of Gmail catch-up. The peers
+        // share that reserve; cap it at half the remaining slot so short slots
+        // or many peers still leave Gmail time to save forward progress.
+        const waitingPeers = runnable.length - runnable.indexOf(source) - 1;
+        const sourceDeadlineAt = isGmail ? deadlineAt - Math.min(waitingPeers * DAILY_PEER_RESERVE_MS,
+          Math.floor((deadlineAt - Date.parse(sourceStartedAt)) / 2)) : deadlineAt;
         let windows = 0;
         let gmailUnreadable = 0;
         let gmailSetAside = {};
@@ -575,7 +582,7 @@ export async function runDailyRefresh({
         const gmailReadAttempts = isGmail ? new Set() : undefined;
         let windowCheckpoint = checkpointBefore;
         do {
-          runResult = await runSource(source, { assertOwned: lock.assertOwned, deadlineAt, gmailReadAttempts });
+          runResult = await runSource(source, { assertOwned: lock.assertOwned, deadlineAt: sourceDeadlineAt, gmailReadAttempts });
           if (runResult?.refresh_owner_deferred === true) break;
           windows++;
           const selected = runResult?.entries?.find(entry => entry.key === source.run_key || entry.manifestKey === source.key);
@@ -595,7 +602,7 @@ export async function runDailyRefresh({
           if (budgetContinuation) break;
           if (runResult?.more_history === true && unchangedCheckpoint) break;
         } while ((isDrive || (isGmail && !gmailCause && runResult?.gmail_quota_paused !== true && runResult?.gmail_window_stalled !== true && windows < 32)) && runResult?.more_history === true &&
-          Date.parse(timestamp(now)) < deadlineAt);
+          Date.parse(timestamp(now)) < sourceDeadlineAt);
         if (runResult?.refresh_owner_deferred === true) {
           const receipt = Object.freeze({ schema_version: 1, kind: "daily_refresh_source", identity: plan.identity.id,
             source: source.source_names?.[0] || source.key, status: "deferred", started_at: sourceStartedAt,
