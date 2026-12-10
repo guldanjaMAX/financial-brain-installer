@@ -323,6 +323,7 @@ internal sealed class EngineSession
                 values[item.Key] = item.Value;
             }
         }
+        values["BRAIN_SETUP_RUN_DIRECTORY"] = SetupClientLayout.RunDirectory;
         var block = new StringBuilder();
         foreach (var item in values) block.Append(item.Key).Append('=').Append(item.Value).Append('\0');
         return block.Append('\0').ToString();
