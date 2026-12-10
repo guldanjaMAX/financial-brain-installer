@@ -166,7 +166,7 @@ async function driveItemDownloadUrl(driveId, item, auth) {
   const supplied = safeDownloadUrl(item?.["@microsoft.graph.downloadUrl"]);
   if (supplied) return supplied;
   const url = new URL(`${GRAPH}/drives/${encodeURIComponent(driveId)}/items/${encodeURIComponent(item.id)}`);
-  url.searchParams.set("$select", "id,name,@microsoft.graph.downloadUrl");
+  // Graph omits the downloadUrl annotation when it is named in $select.
   const { data } = await providerJson("microsoft", url, auth);
   const resolved = safeDownloadUrl(data?.["@microsoft.graph.downloadUrl"]);
   if (!resolved) {

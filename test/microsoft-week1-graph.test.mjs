@@ -23,6 +23,41 @@ const file = (id, name, size = 90) => ({ "@odata.type": "#microsoft.graph.fileAt
   contentType: "text/plain", isInline: false });
 const opts = { accessToken: "synthetic-access", now: () => NOW, ownerTimeZone: "America/Los_Angeles",
   includePersonalDrive: false, includeCalendar: false, mailFolderIds: [], driveIds: [], siteIds: [] };
+
+test("OneDrive item lookup omits $select and reads the returned download URL", async () => {
+  const calls = { delta: 0, item: 0, download: 0 };
+  const downloadUrl = "https://synthetic.sharepoint.com/download";
+  const content = "The synthetic delivery record contains twelve reviewed packages for December.";
+  let itemUrl;
+  const result = await syncMicrosoftGraph({ ...opts, driveIds: ["synthetic-drive"], fetchImpl: async value => {
+    const url = new URL(value);
+    if (url.pathname === "/v1.0/drives/synthetic-drive/root/delta") {
+      calls.delta++;
+      return terminal([{ id: "synthetic-item", name: "delivery.txt", size: Buffer.byteLength(content),
+        file: { mimeType: "text/plain" } }]);
+    }
+    if (url.pathname === "/v1.0/drives/synthetic-drive/items/synthetic-item") {
+      calls.item++;
+      itemUrl = url;
+      // Graph omits the annotation if it appears in an explicit projection.
+      return json(url.searchParams.has("$select") ? { id: "synthetic-item" }
+        : { id: "synthetic-item", "@microsoft.graph.downloadUrl": downloadUrl });
+    }
+    assert.equal(url.toString(), downloadUrl, "the returned annotation chooses the body request");
+    calls.download++;
+    return new Response(content, { headers: { "content-type": "text/plain" } });
+  } }).catch(error => {
+    assert.equal(calls.item, 1, "the real fallback item lookup was reached before any failure");
+    assert.equal(itemUrl.searchParams.has("$select"), false, "item lookup must request the unprojected annotation");
+    throw error;
+  });
+  assert.deepEqual(calls, { delta: 1, item: 1, download: 1 }, "real delta, lookup and body decisions were reached");
+  assert.equal(itemUrl.searchParams.has("$select"), false);
+  assert.equal(result.documents.length, 1);
+  assert.equal(result.documents[0].content, content);
+  assert.equal(result.documents[0].source_id, "drive:item:synthetic-drive:synthetic-item");
+});
+
 async function deliver(result, { stored = new Set(), now = NOW } = {}) {
   const calls = { sync: 0, saved: 0, reviews: 0, removes: 0, batches: 0 };
   const receipts = []; let state;
