@@ -24,7 +24,7 @@ test('dry run plans exact tenant/redirect/delegated scopes without reaching cred
  const {configureCloudMicrosoft}=await load();let effects=0;
  const result=await configureCloudMicrosoft(manifest(),{dryRun:true,signIn:()=>effects++,transport:()=>effects++,write:()=>{}});
  assert.equal(result.dryRun,true);assert.equal(result.redirect,'https://fixture.workers.dev/api/oauth/microsoft/callback');
- assert.deepEqual(result.scopes,['User.Read','offline_access','Mail.Read']);assert.equal(effects,0);
+ assert.deepEqual(result.scopes,['User.Read','offline_access','Mail.Read','Calendars.Read']);assert.equal(effects,0);
 });
 test('owner setup creates a single-tenant app, 24-month secret, verified stdin custody and admin consent link',async()=>{
  const {configureCloudMicrosoft}=await load();const f=fixture();

@@ -3767,9 +3767,12 @@ recovery of the frozen schema-48 campaign remains unchanged.
 single-tenant Entra app without credentials or network. Omit `--dry-run` for owner
 device-code setup, Worker secret custody and the admin-consent link. Access >
 Microsoft then uses the owner's passkey session and PKCE to connect and enroll
-source `outlook` (kind `microsoft`). Inbox, Sent Items and Archive use bounded daily
-delta refresh with canonical D1/outbox commits and sealed rotating refresh tokens.
-Attachments are metadata only and remain an explicit incomplete source status.
-Connected does not certify mailbox/history completeness; OneDrive, SharePoint,
-calendar and older-source reconciliation are outside this slice. Revocation and
+sources `outlook` and `outlook-calendar` (kind `microsoft`). Mail and calendar have
+independent bounded daily delta cursors and canonical D1/outbox commits. Calendar
+uses delegated Calendars.Read for the default calendar, 30 days back and 90 days
+ahead. Cancellations retain prior text with explicit provider status. Older mail-only
+grants show a plain calendar reconnect line; mail remains available. Attachments
+are metadata only. Connected does not certify complete mailbox or calendar history;
+OneDrive, SharePoint, shared calendars and older-source reconciliation remain outside
+this slice. Revocation and
 claims challenges require Reconnect Microsoft. See [Microsoft cloud connection](microsoft-cloud-connect.md). Defaults remain off; live acceptance is pending.

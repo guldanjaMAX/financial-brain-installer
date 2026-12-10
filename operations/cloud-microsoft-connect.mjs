@@ -7,9 +7,9 @@ import {join} from 'node:path';
 const GRAPH='https://graph.microsoft.com/v1.0';
 const GUID=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const KEYS=['MICROSOFT_CLIENT_ID','MICROSOFT_CLIENT_SECRET','MICROSOFT_TOKEN_SEAL_KEY'];
-export const MICROSOFT_SCOPES=Object.freeze(['User.Read','offline_access','Mail.Read']);
+export const MICROSOFT_SCOPES=Object.freeze(['User.Read','offline_access','Mail.Read','Calendars.Read']);
 // Delegated resource scope IDs, never application roles or write permissions.
-const SCOPES={ 'User.Read':'e1fe6dd8-ba31-4d61-89e7-88639da4683d', 'Mail.Read':'570282fd-fa5c-430d-a7fd-fc8dc98a9dca',
+const SCOPES={ 'Calendars.Read':'465a38f9-76ea-45b9-9f34-9e8b0d4b0b42', 'User.Read':'e1fe6dd8-ba31-4d61-89e7-88639da4683d', 'Mail.Read':'570282fd-fa5c-430d-a7fd-fc8dc98a9dca',
  'offline_access':'7427e0e9-2fba-42fe-b0c0-848c9e6a8182' };
 const fail=message=>{throw new Error(message);};
 export function cloudMicrosoftConfiguration(m){
@@ -20,7 +20,7 @@ export function cloudMicrosoftConfiguration(m){
  const url=new URL(domain.includes('://')?domain:'https://'+domain);
  if(url.protocol!=='https:'||url.username||url.password||url.port||url.pathname!=='/'||url.search||url.hash||!url.hostname.endsWith('.workers.dev'))fail('Microsoft cloud setup requires the exact deployed workers.dev HTTPS hostname.');
  const tenant=m.operations.cloud_microsoft_tenant_id,app=m.operations.cloud_microsoft_app_id??null;
- if(!GUID.test(tenant??'') || app!==null&&!GUID.test(app))fail('Set the exact owner Entra tenant GUID and, when resuming, the saved application object GUID.');
+ if(!GUID.test(tenant??'') || tenant.toLowerCase()==='9188040d-6c67-4c5b-b112-36a304b66dad' || app!==null&&!GUID.test(app))fail('Set the exact owner Entra tenant GUID and, when resuming, the saved application object GUID.');
  return {origin:url.origin,redirect:url.origin+'/api/oauth/microsoft/callback',tenant,app};
 }
 export function cloudMicrosoftBindings(m){
@@ -71,7 +71,7 @@ export async function configureCloudMicrosoft(m,{
   if(verified.id!==config.app||verified.appId!==app.appId||verified.signInAudience!=='AzureADMyOrg'||
    verified.web?.redirectUris?.length!==1||verified.web.redirectUris[0]!==config.redirect||
    verified.requiredResourceAccess?.length!==1||verified.requiredResourceAccess[0].resourceAppId!=='00000003-0000-0000-c000-000000000000'||
-   verified.requiredResourceAccess[0].resourceAccess?.length!==3||!MICROSOFT_SCOPES.every(s=>verified.requiredResourceAccess[0].resourceAccess.some(p=>p.id===SCOPES[s]&&p.type==='Scope')))fail('registration readback');
+   verified.requiredResourceAccess[0].resourceAccess?.length!==MICROSOFT_SCOPES.length||!MICROSOFT_SCOPES.every(s=>verified.requiredResourceAccess[0].resourceAccess.some(p=>p.id===SCOPES[s]&&p.type==='Scope')))fail('registration readback');
   if(!present.length){
    const expires=new Date(now());expires.setUTCMonth(expires.getUTCMonth()+24);
    const password=await graph('/applications/'+app.id+'/addPassword',{passwordCredential:{displayName:'Brain Worker',endDateTime:expires.toISOString()}});

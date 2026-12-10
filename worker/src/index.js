@@ -16,6 +16,7 @@ import { driveRefreshRegistration } from './lib/drive-refresh.js';
 import { calendarRefreshRegistration } from './lib/calendar-refresh.js';
 import { LAPTOP_REFRESH_ROUTE, handleLaptopRefresh } from './lib/refresh-laptop.js';
 import { createOutlookRefreshAdapter } from './lib/outlook-refresh.js';
+import { createOutlookCalendarRefreshAdapter } from './lib/outlook-calendar-refresh.js';
 import { MICROSOFT_CONSENT_PREFIX, handleMicrosoftConsent } from './lib/microsoft-consent.js';
 import { runCloudRefresh } from './lib/refresh-runner.js';
 import { REFRESH_CONTROL_ROUTE, handleRefreshControl } from './lib/refresh-control.js';
@@ -3968,7 +3969,7 @@ function pausedDeletionRefusal() {
 }
 
 export function createWorker({ refreshAdapters = GMAIL_REFRESH_ADAPTERS, driveRefresh = {}, plaidRefresh = {}, calendarRefresh = {} } = {}) {
-  const sourceRefreshAdapters = {plaid:plaidRefreshRegistration(plaidRefresh),microsoft:createOutlookRefreshAdapter,drive:driveRefreshRegistration(driveRefresh),calendar:calendarRefreshRegistration(calendarRefresh),...refreshAdapters};
+  const sourceRefreshAdapters = {plaid:plaidRefreshRegistration(plaidRefresh),microsoft:options=>options.row.source==='outlook-calendar'?createOutlookCalendarRefreshAdapter(options):createOutlookRefreshAdapter(options),drive:driveRefreshRegistration(driveRefresh),calendar:calendarRefreshRegistration(calendarRefresh),...refreshAdapters};
 return {
   async fetch(request, env, ctx, timingOptions = {}) {
     env = auditRequestEnv(env, ctx);

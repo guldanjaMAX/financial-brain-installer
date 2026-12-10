@@ -1193,6 +1193,13 @@ const expected = [
   "worker/src/lib/microsoft-cloud-page.js",
   "worker/src/lib/microsoft-cloud-enroll.js",
   "worker/src/lib/cloud-outlook-reader.js",
+  // Read-only calendar delta, metadata checkpoints and the local/Worker shared
+  // event/date conversion. No instance configuration or provider content.
+  "worker/src/lib/cloud-outlook-calendar-reader.js",
+  "worker/src/lib/outlook-calendar-refresh.js",
+  "worker/src/lib/outlook-calendar-protocol.js",
+  "worker/src/lib/microsoft-calendar-event.js",
+  "worker/src/lib/microsoft-time.js",
   "worker/src/lib/cloud-sync-status.js",
   "worker/src/lib/outlook-refresh.js",
   "worker/src/lib/outlook-refresh-protocol.js",

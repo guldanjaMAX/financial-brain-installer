@@ -1,14 +1,15 @@
 # Cloud Microsoft: owner app and Outlook connection
 
 This is an offline-tested candidate for a deployed D1 Brain with migrations through
-0098 and Workers Paid. Live Microsoft/Cloudflare acceptance remains required.
+0099 and Workers Paid. Live Microsoft/Cloudflare acceptance remains required.
 The owner uses their own single-tenant Entra app and Cloudflare Worker. Personal
-Outlook.com accounts, OneDrive, SharePoint and calendars are outside this slice.
+Outlook.com accounts, OneDrive, SharePoint and shared calendars are outside this slice.
 
-The source is named `outlook`, with provider kind `microsoft` and immutable
-`outlook:message:` IDs. It is separate from any older laptop `microsoft` source;
+The mail source is `outlook`; the default-calendar source is `outlook-calendar`.
+Both use provider kind `microsoft` and immutable IDs (`outlook:message:` and
+`outlook:event:` respectively). It is separate from any older laptop `microsoft` source;
 reconciling older imports requires an explicit reviewed handover. Do not run a
-second writer against this source. No existing cursor is adopted or reset by setup.
+second writer against either source. No existing cursor is adopted or reset by setup.
 
 1. Prepare the reviewed candidate on the intended Brain. Verify its exact
    workers.dev hostname, D1 migrations, Workers Paid plan and existing cron. Disable
@@ -27,7 +28,7 @@ second writer against this source. No existing cursor is adopted or reset by set
    tenant administrator runs setup. A tenant policy that blocks device-code
    authorization or client secrets requires administrator action before proceeding.
 4. Setup creates a single-tenant web app with the exact Worker callback and only
-   delegated User.Read, offline_access and Mail.Read. It saves the application
+   delegated User.Read, offline_access, Mail.Read and Calendars.Read. It saves the application
    object GUID in the manifest before creating a 24-month password. The client
    ID, client secret and random sealing key go to Worker secrets through Wrangler
    stdin. No secret is printed or stored in the manifest. Keep the saved object
@@ -52,6 +53,37 @@ mailbox/history certification and other folders are not implemented. Missing or
 inaccessible folders remain incomplete. A 410 rebaselines only the affected folder;
 retained documents are not deleted. Duplicate reads upsert the same canonical D1
 record and derived vector outbox through the existing lease/epoch boundary.
+
+Calendar consent is an addition to the existing cloud permission. An existing
+mail-only grant keeps mail working and shows one line: "Reconnect Microsoft to
+add calendar access. Existing records remain available." Reconnect with the same
+work/school mailbox, granting Calendars.Read. For an existing app whose declared
+permissions still list only mail, the tenant administrator must explicitly add the
+delegated Calendars.Read permission to that exact app and approve it first. Setup
+verifies the exact declared permission set; it does not silently rewrite an existing
+app or rotate credentials. A token refresh cannot invent the missing scope.
+
+The default-calendar reader uses `/me/calendarView/delta` and immutable occurrence
+IDs. Its initial window is UTC midnight 30 days before through 90 days after the
+current day. It follows opaque next links without rebuilding their query and stores
+only event IDs, status observations and continuation metadata in the checkpoint.
+A saved partial window finishes before the range rolls. Each later day's window
+starts a fresh baseline. Full events use the same civil-time/date/provenance
+conversion as the local Outlook connector; all-day events are reread in their
+original recognized zone. An ambiguous or unknown civil date holds the checkpoint.
+
+Cancellation and removal observations retain stored event text, chunks and vectors.
+A first-seen cancellation keeps dated details when readable; an ID-only observation
+is retained without inventing an event date, with missing details stated plainly.
+An explicit cancellation says the meeting is not upcoming. An ID-only removal says
+its current location or schedule is unknown, without claiming cancellation. A later
+live event clears the retained status. A 410 restarts this calendar cursor without
+resetting mail. After a rebaseline or range change, an unseen old event remains
+historical with unverified current status until reread; absence never proves deletion.
+A partial or failed calendar pass also leaves retained active schedules unverified
+until the next complete pass. The existing data-derived confidence ceiling applies
+internally to that retained schedule evidence. Owner answers keep the five-part contract and show missing
+evidence in words, without confidence labels or percentages.
 
 Each invocation uses the shared runner's limits: 2 delta pages per source, 10
 canonical items per source, 50 provider requests per source, 100 total provider
@@ -82,3 +114,11 @@ on that same Entra application, put it into the Worker's MICROSOFT_CLIENT_SECRET
 secret without printing it, prove consent/refresh, then retire the old credential.
 Automatic rotation and certificate-only tenants are not implemented in this slice.
 The sealing key must be preserved for existing encrypted grants.
+
+Calendar readiness is an offline candidate claim only. Before owner use, MAIN must
+verify the Graph calendarView delta request/continuation contract and delegated
+Calendars.Read permission descriptor against the official Microsoft Graph samples,
+then prove consent, a fresh event, an edit, a cancellation, token refresh and a cited
+answer through deployed cron with the laptop off. Check Access and Sources at
+desktop and mobile widths on the host. No live or rendered-page proof is included
+in the offline lane. The existing cloud Microsoft switch remains off by default.

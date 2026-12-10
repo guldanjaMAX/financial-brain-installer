@@ -1190,7 +1190,7 @@
         "cloud_microsoft_enabled": {
           "type": "boolean",
           "default": false,
-          "description": "Owner single-tenant Microsoft cloud mail consent and bounded daily selected-folder refresh. Defaults off; requires owner enrollment."
+          "description": "Owner single-tenant Microsoft cloud read-only mail and default-calendar consent, with independent bounded daily delta cursors. Defaults off; requires owner enrollment and Calendars.Read for calendar refresh."
         },
         "cloud_microsoft_observability_reviewed": {
           "type": "boolean",

@@ -3,17 +3,14 @@
 import {
   createPaginationGuard, ProviderSyncError, providerEnvelope, providerJson, providerSyncResult,
 } from "./provider-sync.mjs";
-import {
-  buildEnvelope as buildGoogleCalendarEnvelope,
-  normalizeConfig as normalizeGoogleCalendarConfig,
-} from "./google-calendar.mjs";
+import { outlookCalendarInstruction as buildOutlookCalendarInstruction } from "../worker/src/lib/microsoft-calendar-event.js";
 import { stripMarkup } from "../ingest/quality.mjs";
 import { mailReceivedAt, normalizeMailStartAt } from "./microsoft-mail-transition.mjs";
 import { readMailAttachments } from "./microsoft-mail-attachments.mjs";
 import { restampFirstPartySourceProvenance } from "../worker/src/lib/provenance-receipt.js";
 
 import { MICROSOFT_ADD_ONLY, MICROSOFT_SKIP_UNREADABLE_FILES, microsoftFileSkipBeforeDownload } from "./microsoft-week1-rules.mjs";
-import { microsoftLocalTimeZone, microsoftMailTime, microsoftEventTime } from "./microsoft-time.mjs";
+import { microsoftLocalTimeZone, microsoftMailTime } from "./microsoft-time.mjs";
 
 const GRAPH = "https://graph.microsoft.com/v1.0";
 const MAIL_PREFER = 'IdType="ImmutableId", outlook.body-content-type="text"';
@@ -317,104 +314,7 @@ async function fetchPendingCalendarChange(eventId, { accessToken, fetchImpl, own
   }
 }
 
-function graphCalendarPerson(value) {
-  const address = value?.emailAddress;
-  if (!address?.address && !address?.name) return null;
-  return {
-    email: address.address || null,
-    displayName: address.name || null,
-  };
-}
-
-function graphCalendarTime(value, allDay) {
-  if (!value?.dateTime) return null;
-  return allDay
-    ? { date: String(value.dateTime).slice(0, 10), timeZone: value.timeZone || null }
-    : { dateTime: String(value.dateTime), timeZone: value.timeZone || null };
-}
-
-function googleShapedGraphEvent(event, ownerTimeZone) {
-  // D2: the configured mailbox zone wins over the organizer's event origin.
-  const zone = microsoftLocalTimeZone(ownerTimeZone, event?.originalStartTimeZone);
-  const time = slot => event?.isAllDay === true ? graphCalendarTime(slot, true) : microsoftEventTime(slot, zone);
-  const organizer = graphCalendarPerson(event?.organizer);
-  const attendees = (event?.attendees || []).map((attendee) => {
-    const person = graphCalendarPerson(attendee);
-    if (!person) return null;
-    return {
-      ...person,
-      resource: attendee?.type === "resource",
-      responseStatus: attendee?.status?.response || "needsAction",
-    };
-  }).filter(Boolean);
-  const joinUrl = event?.onlineMeeting?.joinUrl || null;
-  const provider = event?.onlineMeetingProvider;
-  const solution = provider === "teamsForBusiness" ? "Microsoft Teams" : provider || null;
-  return {
-    id: event?.id || null,
-    status: MICROSOFT_ADD_ONLY ? "confirmed" : event?.isCancelled ? "cancelled" : "confirmed",
-    summary: event?.subject || "",
-    description: event?.body?.content || event?.bodyPreview || "",
-    start: time(event?.start),
-    end: time(event?.end),
-    organizer,
-    attendees,
-    location: event?.location?.displayName || null,
-    conferenceData: joinUrl || solution ? {
-      entryPoints: joinUrl ? [{ entryPointType: "video", uri: joinUrl }] : [],
-      conferenceSolution: solution ? { name: solution } : null,
-    } : null,
-    htmlLink: event?.webLink || null,
-    updated: event?.lastModifiedDateTime || null,
-    iCalUID: event?.iCalUId || null,
-    recurringEventId: event?.seriesMasterId || null,
-    originalStartTime: event?.originalStart ? graphCalendarTime({
-      dateTime: event.originalStart,
-      timeZone: event?.start?.timeZone || null,
-    }, event?.isAllDay === true) : null,
-    eventType: "default",
-  };
-}
-
-function outlookCalendarInstruction(event, ownerTimeZone) {
-  const eventId = event?.id ? String(event.id) : null;
-  if (!eventId) return { kind: "skip" };
-  const sourceId = `outlook:event:${eventId}`;
-  const shaped = googleShapedGraphEvent(event, ownerTimeZone);
-  const config = normalizeGoogleCalendarConfig({
-    calendars: [{ id: "outlook", key: "outlook", label: "Outlook Calendar" }],
-  });
-  const instruction = buildGoogleCalendarEnvelope(shaped, {
-    calendar: config.calendars[0],
-    config,
-  });
-  if (instruction.kind === "delete") {
-    return { kind: "delete", event_id: eventId, source_id: sourceId, removal_cause: instruction.removal_cause };
-  }
-  if (instruction.kind !== "upsert") return { ...instruction, event_id: eventId, source_id: sourceId };
-  const envelope = instruction.envelope;
-  return {
-    kind: "upsert",
-    event_id: eventId,
-    source_id: sourceId,
-    envelope: restampFirstPartySourceProvenance({
-      ...envelope,
-      source_type: "microsoft",
-      source_id: sourceId,
-      source_subtype: "outlook_calendar",
-      title: envelope.title.replace(/ \u2014 /g, " - "),
-      ...(event?.isCancelled && MICROSOFT_ADD_ONLY ? { content: `Status: Cancelled in Outlook. This meeting is not upcoming.\n${envelope.content}` } : {}),
-      metadata: {
-        ...envelope.metadata,
-        workload: "outlook_calendar",
-        status: event?.isCancelled ? "cancelled" : "confirmed",
-        microsoft_event_id: eventId,
-        microsoft_original_start_time_zone: event?.originalStartTimeZone || null,
-        microsoft_original_end_time_zone: event?.originalEndTimeZone || null,
-      },
-    }, { sourceType: "microsoft", textSource: "native", textReliable: true }),
-  };
-}
+const outlookCalendarInstruction = (event, ownerTimeZone) => buildOutlookCalendarInstruction(event, ownerTimeZone, { addOnly: MICROSOFT_ADD_ONLY });
 
 // Status evidence has its own identity: a sparse provider signal must never
 // overwrite retained source text. A later live update supersedes this record.

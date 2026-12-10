@@ -13,7 +13,7 @@ export const MICROSOFT_PAGE_JS=String.raw`(function(){
   if(v.cloud_sync_line)status.textContent+=' '+v.cloud_sync_line;
   connect.textContent=v.connected?'Reconnect Microsoft':'Connect Microsoft';enable.hidden=!v.connected;
   enable.textContent=v.enrollment?.enrolled?'Resume Outlook refresh':'Enable Outlook refresh';disconnect.hidden=!v.connected;
-  if(v.connected&&v.enrollment?.enrolled){const source=v.enrollment.sources[0];status.textContent+=' '+(source?.status==='ready'?'The last selected-folder pass finished.':'Outlook import is pending or needs attention. Check Sources for what is missing.');}
+  if(v.connected){for(const source of v.enrollment?.sources||[]){if(!source.enrolled)continue;status.textContent+=' '+(source.kind==='outlook-calendar'?(source.status==='ready'?'The last calendar window pass finished.':'Calendar import is pending or needs attention. Check Sources for what is missing.'):(source.status==='ready'?'The last selected-folder pass finished.':'Outlook mail import is pending or needs attention. Check Sources for what is missing.'));}}
   return v;
  }
  async function run(fn){if(busy)return;busy=true;connect.disabled=enable.disabled=check.disabled=disconnect.disabled=true;
@@ -29,7 +29,7 @@ export const MICROSOFT_PAGE_JS=String.raw`(function(){
 export function microsoftCloudPage(){return `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Access | Microsoft</title><link rel="stylesheet" href="/app/assets/microsoft.css"><body><main class="task">
 <a class="back" href="/app?view=access">Back to Access</a><h1 class="h1">Microsoft</h1>
-<p>Connect your work or school Microsoft 365 account. Outlook access is read only. This reads Inbox, Sent Items and Archive; other folders, OneDrive, SharePoint and calendars are not enabled.</p>
+<p>Connect your work or school Microsoft 365 account. Outlook access is read only. This reads Inbox, Sent Items and Archive plus your default Outlook calendar, from 30 days back to 90 days ahead. Other folders, OneDrive, SharePoint and shared calendars are not enabled.</p>
 <p>Only attachment names, types and sizes are read. The contents of attachments are missing. Existing records stay in your Brain when you disconnect. A connected account does not confirm complete mailbox history.</p>
 <p id="status" role="status" aria-live="polite">Checking Microsoft connection...</p><div class="actions">
 <button id="connect" class="btn btn-primary">Connect Microsoft</button><button id="enable" class="btn btn-primary" hidden>Enable Outlook refresh</button>
