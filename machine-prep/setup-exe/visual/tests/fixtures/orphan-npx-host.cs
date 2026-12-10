@@ -56,7 +56,8 @@ internal static class OrphanNpxTest
             "function Write-VisualWorkEvent { param($Id) [IO.File]::WriteAllText((Join-Path $env:LOCALAPPDATA 'bridge-reached'),$Id) }\r\n" +
             "function Get-Command { param($Name,$CommandType,$ErrorAction) [pscustomobject]@{Source=" + literal(npx) + "} }\r\n" +
             (mode == "timeout" ? "[SetupClaudeProcess]::WarmWranglerCache("+literal(npx)+",10000)\r\n" : "Initialize-VisualWranglerCache\r\n") +
-            (mode == "success" ? "Write-SetupStatus 'setup' 'verified' 'none' ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())\r\n" : ""));
+            // This broker uses a fixed clock of zero, including at final status validation.
+            (mode == "success" ? "Write-SetupStatus 'setup' 'verified' 'none' 0\r\n" : ""));
         EngineSession engine = null;
         int exits = 0;
         var owned = new List<Process>();

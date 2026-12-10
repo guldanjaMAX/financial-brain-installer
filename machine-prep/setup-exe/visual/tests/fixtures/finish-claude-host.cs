@@ -11,9 +11,10 @@ sealed class SetupAwake : IDisposable {
     public static SetupAwake ForCurrentThread() { return new SetupAwake(); }
     public void Dispose() { }
 }
-static class EngineSession { public static string SystemPowerShell; }
+static class EngineSession { public static string SystemPowerShell = null; }
 sealed class FakeOnboarding {
     public bool Approved=true;
+    public string Run="fixture-run";
     public int NextSequence=1;
     public Dictionary<string,string> EngineEnvironment() { return new Dictionary<string,string>(); }
 }
@@ -29,28 +30,33 @@ sealed class FakeBroker {
     public void Pause(string reason) { PauseReason=reason; }
 }
 sealed class FakeEngine {
-    public bool HasExited, Paused;
+    public bool HasExited = false, Paused;
     public void RequestPause() { Paused=true; }
 }
+sealed class FakeEngineOutput { public string Stage = null; }
 sealed class FakeProviders { public void Cancel() { } }
 sealed class FakePreparation {
     public Task<bool> Started=Task.FromResult(false);
-    public string ResultPath, JoinName;
+    public string ResultPath = null, JoinName = null;
 }
 public sealed class FinishClaudeHostProbe {
-    string root, finishOperation="finished-operation", specificStopReason;
+    string root, finishOperation="finished-operation";
+    internal string specificStopReason;
     Uri finishAddress=new Uri("https://brain.example.invalid/");
     bool finishClaudePending=true, finishGooglePending=true;
-    bool finishedClaudeActive, finishedClaudeRetry, recovering, IsDisposed, retryApproved;
-    bool claudeCheckFailed, claudeStatusFailed;
+    bool finishedClaudeActive, finishedClaudeRetry, recovering = false, IsDisposed = false;
+    bool finishChecksActive;
+    internal bool retryApproved, claudeCheckFailed, claudeStatusFailed;
     int finishedRetrySequence, fallbackExit, childCalls, generalRecoveries, opens;
     readonly HostOwnership ownership=new HostOwnership();
     readonly FakeOnboarding onboarding=new FakeOnboarding();
     readonly FakeJournal stopJournal=new FakeJournal();
     readonly System.Threading.CancellationTokenSource closed=new System.Threading.CancellationTokenSource();
-    FakePreparation claudePreparation;
+    FakePreparation claudePreparation = null;
+    FakePreparation runtimePreparation = null;
     FakeBroker broker=new FakeBroker();
     FakeEngine engine;
+    FakeEngineOutput engineOutput = null;
     FakeProviders providers=new FakeProviders();
     readonly List<string> sent=new List<string>();
     string mode;
@@ -58,12 +64,16 @@ public sealed class FinishClaudeHostProbe {
     void Log(string value) { }
     void Send(object message) { sent.Add((string)message.GetType().GetProperty("type").GetValue(message,null)); }
     void StopUnleasedHelper() { }
-    void OpenFinishedAddress() {
+    Task<bool> OpenFinishedAddressAsync()
+    {
         if (expectedProvider!="passkey") throw new Exception("CLAUDE_MUST_NOT_OPEN_BRAIN");
         opens++;
         if (mode=="browser-failed") throw new System.ComponentModel.Win32Exception("fixture browser failure");
+        return Task.FromResult(true);
     }
     void ClearEngine() { broker=null;engine=null; }
+    Task<bool> CanResumeEngineExit() { throw new Exception("FINISHED_ENGINE_CANNOT_RESUME_SETUP"); }
+    void SendSavedProgress() { throw new Exception("UNEXPECTED_SAVED_PROGRESS"); }
     Task<string> RunEngineAttempt(string script, Dictionary<string,string> environment, int next) {
         childCalls++;
         if (environment["BRAIN_SETUP_RECONNECT"]!=expectedProvider || next < 9) throw new Exception("HOST_BINDING");

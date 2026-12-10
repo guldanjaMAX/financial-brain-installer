@@ -257,7 +257,7 @@ function Request-VisualClaudeRecovery([string]$Operation,[string]$Reason) {
 function Invoke-VisualClaudeReadiness([string]$Claude) {
     if ($env:BRAIN_SETUP_CLAUDE_DEFERRED -ceq '1') { return }
     Write-VisualDiagnosticStage 'claude'
-    if ($Claude -and (Invoke-ClaudeAuthStatus $Claude) -eq 0) { return }
+    # Cached and newly signed-in accounts both require the same owner review.
     while ($true) {
         $result=Open-SetupProvider $env:BRAIN_SETUP_CLAUDE_OPERATION 'claude' $env:BRAIN_SETUP_CLAUDE_BINDING
         if ($result.result -ceq 'verified') { return }
@@ -306,8 +306,18 @@ function Initialize-VisualWranglerCache {
         $null=[SetupClaudeProcess]::WarmWranglerCache($npx.Source,540000)
     } catch { } finally { if ($mutex) { $mutex.ReleaseMutex(); $mutex.Dispose() } }
 }
+function Assert-VisualNpmCache {
+    $npm=Get-Command npm.cmd -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $npm) { return }
+    $ErrorActionPreference='Continue'
+    $cache=@(& $npm.Source config get cache 2>$null)
+    if ($LASTEXITCODE -ne 0 -or $cache.Count -ne 1) { return }
+    $diagnostic=[SetupStorage]::NpmCacheDiagnostic([string]$cache[0],$env:BRAIN_SETUP_EXE)
+    if ($diagnostic) { Write-Host $diagnostic; throw 'VISUAL_STORAGE_STOP' }
+}
 function Invoke-InstallerDoctor([string]$Node,[string]$Brain,[string]$Manifest,[int]$TimeoutMilliseconds=600000) {
     Import-VisualClaudeProcess
+    Assert-VisualNpmCache
     Initialize-VisualWranglerCache
     $deferredTimeoutRetries=0
     while ($true) {
@@ -330,6 +340,7 @@ function Invoke-InstallerDoctor([string]$Node,[string]$Brain,[string]$Manifest,[
             continue
         }
         if ($deferred -or $result -cnotin @('timeout','claude-pending')) {
+            if ($attempt.DiagnosticLine -match '\AEngine stop tools wrangler ') { Assert-VisualNpmCache }
             Write-Host $attempt.DiagnosticLine
             throw 'TOOLS_FAILED'
         }

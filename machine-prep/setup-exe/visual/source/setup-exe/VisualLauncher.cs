@@ -129,20 +129,15 @@ internal static class Program
                 if (!test && new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator))
                     return NativeRecovery.ShowInitial("normal-user-required");
             }
-            if (!test) {
-                startupFailure = "proxy-settings";
-                try { BrainWindowsProxy.Initialize(); }
-                catch (Exception proxyError) {
-                    string code = BrainWindowsProxy.Code(proxyError);
-                    return NativeRecovery.ShowInitial(code == "PROXY_AUTOMATIC" ? "proxy-auto" :
-                        code == "PROXY_AUTH_REQUIRED" ? "proxy-auth" : "proxy-settings");
-                }
-            }
             if (fallbackTest)
                 return WriteRecoveryReceipt(output);
             if (!test) {
                 // The verified updater starts --skip-update before it writes the handoff receipt.
                 instance = SetupLaunchLock.TryAcquire(waitMilliseconds: args.Length == 1 ? 5000 : 0);
+                if (args.Length == 0 || instance == null) {
+                    SetupInstanceControl.StopEarlier();
+                    if (instance == null) instance = SetupLaunchLock.TryAcquire(waitMilliseconds: 5000);
+                }
                 if (instance == null) {
                     using (var log = new SetupLaunchLog(preview)) log.Add(SetupLaunchLog.Event.DuplicateWindow);
                     MessageBox.Show("Setup is already open. Return to the other Setup window to continue.",
@@ -154,6 +149,14 @@ internal static class Program
                 var storage = SetupStorage.Check("launcher", Path.GetTempPath(),
                     Environment.GetEnvironmentVariable("LOCALAPPDATA"), Application.ExecutablePath);
                 if (storage != null) throw new SetupStorageException(storage);
+            }
+            if (!test) {
+                try { BrainWindowsProxy.Initialize(); }
+                catch (Exception proxyError) {
+                    string code = BrainWindowsProxy.Code(proxyError);
+                    return NativeRecovery.ShowInitial(code == "PROXY_AUTOMATIC" ? "proxy-auto" :
+                        code == "PROXY_AUTH_REQUIRED" ? "proxy-auth" : "proxy-settings");
+                }
             }
             startupFailure = "bundle-invalid";
             string root = ExtractBundle();
@@ -189,9 +192,18 @@ internal static class Program
             if (ownsWindow) return 1;
             using (var log = new SetupLaunchLog(preview)) {
                 log.Add(SetupLaunchLog.Event.LauncherOpened);
-                log.Add(SetupLaunchLog.Event.SdkLoadFailed);
+                log.AddSdkFailure(failure);
                 var storage = failure as SetupStorageException;
-                return NativeRecovery.ShowInitial(startupFailure, log.Tail(), storage == null ? null : storage.Stop);
+                var stop = storage == null ? null : storage.Stop;
+                if (stop == null) {
+                    try {
+                        stop = SetupStorage.CheckSpace("launcher", Path.GetTempPath(),
+                            Environment.GetEnvironmentVariable("LOCALAPPDATA"), Application.ExecutablePath);
+                    } catch (Exception error) {
+                        if (!SetupStorage.IsPathProbeFailure(error)) throw;
+                    }
+                }
+                return NativeRecovery.ShowInitial(startupFailure, log.Tail(), stop);
             }
         } finally { if (instance != null) instance.Dispose(); }
 #endif
@@ -366,6 +378,63 @@ internal static class FinishedSetupRerun
             if (movedDraft) moveFile(draft + suffix, draft);
             throw;
         }
+    }
+}
+
+internal static class SetupInstanceControl
+{
+    [System.Runtime.InteropServices.DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    private static extern bool CloseHandle(IntPtr handle);
+
+    internal static bool ShouldStop(int pid, int currentPid, string sid, string currentSid,
+        DateTime started, DateTime currentStarted, string product, string company)
+    {
+        return pid != currentPid && sid != null && sid == currentSid && started < currentStarted &&
+            product == "Financial Brain Setup" && company == "Financial Brain LLC";
+    }
+    internal static void StopEarlier(IEnumerable<Process> candidates = null)
+    {
+        using (var current = Process.GetCurrentProcess())
+        using (var identity = WindowsIdentity.GetCurrent()) {
+            DateTime currentStarted = current.StartTime.ToUniversalTime();
+            foreach (var process in candidates ?? Process.GetProcesses()) using (process) {
+                IntPtr token = IntPtr.Zero;
+                try {
+                    if (process.Id == current.Id || process.StartTime.ToUniversalTime() >= currentStarted) continue;
+                    // Inspect the token on the same process handle that Kill uses. Never use a name-only kill.
+                    if (!OpenProcessToken(process.Handle, 8, out token)) continue;
+                    string sid;
+                    using (var owner = new WindowsIdentity(token)) sid = owner.User.Value;
+                    if (sid != identity.User.Value) continue;
+                    var version = process.MainModule.FileVersionInfo;
+                    if (!ShouldStop(process.Id, current.Id, sid, identity.User.Value,
+                        process.StartTime.ToUniversalTime(), currentStarted, version.ProductName, version.CompanyName)) continue;
+                    process.Kill();
+                    if (process.WaitForExit(5000)) Log("Earlier Financial Brain Setup closed.");
+                } catch (System.ComponentModel.Win32Exception) { }
+                  catch (InvalidOperationException) { }
+                  catch (NotSupportedException) { }
+                finally { if (token != IntPtr.Zero) CloseHandle(token); }
+            }
+        }
+    }
+    private static void Log(string line)
+    {
+        Console.WriteLine(line);
+        try {
+            string local = Environment.GetEnvironmentVariable("LOCALAPPDATA");
+            if (String.IsNullOrEmpty(local)) return;
+            string directory = Path.Combine(local, "FinancialBrainSetup");
+            for (string parent = directory; !String.IsNullOrEmpty(parent); parent = Path.GetDirectoryName(parent))
+                if (Directory.Exists(parent) && (File.GetAttributes(parent) & FileAttributes.ReparsePoint) != 0) return;
+            Directory.CreateDirectory(directory);
+            string file = Path.Combine(directory, "startup.log");
+            if (File.Exists(file) && (File.GetAttributes(file) & FileAttributes.ReparsePoint) != 0) return;
+            File.AppendAllText(file, line + Environment.NewLine);
+        } catch (IOException) { }
+          catch (UnauthorizedAccessException) { }
     }
 }
 

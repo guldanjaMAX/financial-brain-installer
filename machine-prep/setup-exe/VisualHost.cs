@@ -112,6 +112,8 @@ public sealed class VisualHost : Form
         if (fixtureOnly) { FormBorderStyle = FormBorderStyle.None; StartPosition = FormStartPosition.Manual; Location = Point.Empty; }
         Activated += delegate {
             if (fixtureOnly || recovering || WindowState == FormWindowState.Minimized) return;
+            if (finishOperation != null && !finishedClaudeActive && !reconnectOpening && !bankSaving &&
+                visiblePrompt == null && visibleOperation == null) Send(new {type="finish-focus",operation=finishOperation});
             var found = anthropicClipboard.Focus();
             if (found.HasValue && visiblePrompt != null && visiblePrompt.Key == "model.choice")
                 Send(new {type="anthropic-clipboard", request=visiblePrompt.Frame["request"], found=found.Value});
@@ -671,6 +673,11 @@ public sealed class VisualHost : Form
                         OpenFinishedBrain((string)message["operation"]);
                     }
                     break;
+                case "finish-review-bank":
+                    ControlJson.Fields(message, "type", "operation");
+                    ControlJson.Require(ControlJson.Id(message["operation"]), "CONTROL_PROVIDER");
+                    OpenFinishedBank((string)message["operation"]);
+                    break;
                 case "finish-open-bank":
                     ControlJson.Fields(message, "type", "operation");
                     ControlJson.Require(ControlJson.Id(message["operation"]), "CONTROL_PROVIDER");
@@ -682,6 +689,9 @@ public sealed class VisualHost : Form
                     break;
                 case "bank-keys-save":
                     await SaveBankKeys(message);
+                    break;
+                case "finish-copy-text":
+                    CopyFinishedText(message);
                     break;
                 case "finish-copy-connector":
                     ControlJson.Fields(message, "type", "operation");
@@ -696,7 +706,7 @@ public sealed class VisualHost : Form
                 case "finish-reconnect":
                     ControlJson.Fields(message, "type", "operation", "provider");
                     ControlJson.Require(ControlJson.Id(message["operation"]) &&
-                        ControlJson.Enum(message["provider"], "claude", "google", "daily"), "CONTROL_PROVIDER");
+                        ControlJson.Enum(message["provider"], "claude", "google", "daily", "refresh"), "CONTROL_PROVIDER");
                     await ReopenConnection((string)message["operation"], (string)message["provider"]);
                     break;
                 case "cloudflare-upgrade":
@@ -712,7 +722,7 @@ public sealed class VisualHost : Form
                 case "claude-action":
                     ControlJson.Fields(message, "type", "operation", "actionId", "action");
                     ControlJson.Require(ControlJson.Id(message["operation"]) && ControlJson.Id(message["actionId"]) &&
-                        ControlJson.Enum(message["action"], "closed", "retry"), "CONTROL_PROVIDER");
+                        ControlJson.Enum(message["action"], "closed", "retry", "continue", "switch"), "CONTROL_PROVIDER");
                     if (claudeSignIn != null && Object.Equals(claudeOperation, message["operation"]))
                         claudeSignIn.Act((string)message["actionId"], (string)message["action"]);
                     break;
@@ -786,7 +796,7 @@ public sealed class VisualHost : Form
     private bool CanReconnect(string operation, string provider)
     {
         return !IsDisposed && !recovering && !finishedClaudeActive && !bankSaving && operation == finishOperation &&
-            (provider == "passkey" || provider == "daily" || (provider == "claude" ? finishClaudePending : finishGooglePending));
+            (provider == "passkey" || provider == "daily" || provider == "refresh" || (provider == "claude" ? finishClaudePending : finishGooglePending));
     }
 
     private void OpenFinishedAddress()
@@ -831,6 +841,26 @@ public sealed class VisualHost : Form
             CanReconnect(operation, "passkey") && visiblePrompt == null && visibleOperation == null;
     }
 
+    // Fixed public copy only. Message runs on the WebView's WinForms UI thread.
+    private void CopyFinishedText(Dictionary<string,object> message)
+    {
+        ControlJson.Fields(message,"type","operation","kind");
+        string operation=message["operation"] as string, kind=message["kind"] as string;
+        ControlJson.Require(ControlJson.Id(operation) && ControlJson.Enum(kind,"question-0","question-1","question-2","onboarding"),"CONTROL_COPY");
+        string value=null;
+        if (CanUseFinishedAddress(operation)) {
+            if (kind == "question-0") value="What did I spend on software last month?";
+            if (kind == "question-1") value="Which clients owe us money?";
+            if (kind == "question-2") value="Summarize this week's emails about <client>";
+            if (kind == "onboarding") value="https://financialbrain.ai/onboarding";
+        }
+        bool copied=false;
+        if (value != null) try { Clipboard.SetText(value); copied=true; }
+        catch (System.Runtime.InteropServices.ExternalException) { }
+        catch (InvalidOperationException) { }
+        Send(new {type="finish-text-copy-result",operation,kind,outcome=copied ? "done" : "failed"});
+    }
+
     private void CopyFinishedConnector(string operation)
     {
         if (operation != finishOperation) return;
@@ -859,16 +889,22 @@ public sealed class VisualHost : Form
 
     private async Task ReopenConnection(string operation, string provider)
     {
-        if (reconnectOpening || !CanReconnect(operation, provider)) return;
+        if (reconnectOpening || IsDisposed || recovering || operation != finishOperation) return;
+        // A checker waiting on an owner prompt cannot drain for a Finish action.
+        if (!CanReconnect(operation, provider) || finishAddress == null || visiblePrompt != null || visibleOperation != null ||
+            (finishChecksActive && !RequestFinishCheckStop())) {
+            Send(new { type = "finish-reconnect-unavailable", operation, provider });
+            return;
+        }
         reconnectOpening = true;
         try {
-            RequestFinishCheckStop();
             if (engineCycle != null) await engineCycle;
-            if (!CanReconnect(operation, provider)) return;
+            if (IsDisposed || recovering || operation != finishOperation) return;
+            if (!CanReconnect(operation, provider) || finishAddress == null || visiblePrompt != null || visibleOperation != null) {
+                Send(new { type = "finish-reconnect-unavailable", operation, provider });
+                return;
+            }
             if (provider == "daily") {
-                if (finishAddress == null || visiblePrompt != null || visibleOperation != null) {
-                    Send(new {type="finish-reconnect-unavailable",operation,provider});return;
-                }
                 // Direct installed-scheduler repair also works after a verified
                 // journey. It never reruns bank custody or dispatches reopen.
                 var dailyReceipt = await Task.Run(() => SetupBankKeys.RepairDaily(root, finishAddress.IdnHost, closed.Token));
@@ -876,7 +912,7 @@ public sealed class VisualHost : Form
                     Send(new {type="daily-repair-result",operation,daily=dailyReceipt.Daily});
                 return;
             }
-            if (((provider != "claude" && provider != "google" && provider != "passkey" && provider != "daily") || !finishedClaudeRetry) && (broker == null || !broker.Completed || fallbackExit != 0)) {
+            if (((provider != "claude" && provider != "google" && provider != "passkey" && provider != "daily" && provider != "refresh") || !finishedClaudeRetry) && (broker == null || !broker.Completed || fallbackExit != 0)) {
                 Send(new { type = "finish-reconnect-unavailable", operation, provider });
                 return;
             }
@@ -899,7 +935,11 @@ public sealed class VisualHost : Form
 
     private void ShowBankKeys(string operation)
     {
-        if (!CanUseFinishedAddress(operation) || bankSaving) return;
+        if (operation != finishOperation || bankSaving) return;
+        if (!CanUseFinishedAddress(operation)) {
+            Send(new { type = "bank-keys-result", operation, outcome = "unavailable" });
+            return;
+        }
         try {
             var config = SetupBankKeys.ReadConfiguration(finishAddress.IdnHost);
             bankScreenOperation = operation;
@@ -976,14 +1016,14 @@ public sealed class VisualHost : Form
             File.Exists(Path.Combine(root, "contracts", "setup-control-v2.json")) && File.Exists(EngineSession.SystemPowerShell) &&
             File.Exists(Path.Combine(root, "VisualHost.dll"));
         if (!preflight) {
-            if (reconnect == "claude" || reconnect == "google" || reconnect == "passkey" || reconnect == "daily") Send(new { type = "finish-reconnect-unavailable", operation = reconnectOperation, provider = reconnect });
+            if (reconnect == "claude" || reconnect == "google" || reconnect == "passkey" || reconnect == "daily" || reconnect == "refresh") Send(new { type = "finish-reconnect-unavailable", operation = reconnectOperation, provider = reconnect });
             else Recover("preflight-failed");
             return;
         }
         bool started = reconnect == null ? ownership.TryStart(onboarding.Approved, preflight) : ownership.TryRestart();
         if (!started) return;
         // All finished actions preserve the original Finish capability on failure.
-        finishedClaudeActive = reconnect == "claude" || reconnect == "google" || reconnect == "passkey" || reconnect == "daily";
+        finishedClaudeActive = reconnect == "claude" || reconnect == "google" || reconnect == "passkey" || reconnect == "daily" || reconnect == "refresh";
         if (!finishedClaudeActive) stopJournal.Stage("prepare");
         string failure = "engine-start-failed";
         int nextSequence = finishedClaudeRetry ? finishedRetrySequence : onboarding.NextSequence;
@@ -994,7 +1034,7 @@ public sealed class VisualHost : Form
                 ClearEngine();
                 environment.Add("BRAIN_SETUP_RECONNECT_HOST", finishAddress.IdnHost);
                 finishedClaudeRetry = false;
-                if (reconnect != "claude" && reconnect != "google" && reconnect != "passkey" && reconnect != "daily") {
+                if (reconnect != "claude" && reconnect != "google" && reconnect != "passkey" && reconnect != "daily" && reconnect != "refresh") {
                     finishOperation = null;
                     finishAddress = null;
                     finishClaudePending = finishGooglePending = false;
@@ -1006,10 +1046,26 @@ public sealed class VisualHost : Form
                     Send(new { type = "finish-reconnect-started", operation = reconnectOperation, provider = reconnect, openApproved = true });
                 else Send(new { type = "finish-reconnect-started", operation = reconnectOperation, provider = reconnect });
             }
-            for (int attempt = 1; attempt <= 2; attempt++) {
+            for (int attempt = 1; ; attempt++) {
                 failure = await RunEngineAttempt(script, new Dictionary<string, string>(environment), nextSequence);
-                if (IsDisposed || recovering || failure != "control-lost" || attempt == 2 ||
-                    reconnect == "claude" || reconnect == "google" || reconnect == "passkey" || reconnect == "daily" || (broker != null && broker.HandoffStarted)) break;
+                bool interruptedPasskey = engineOutput != null && engineOutput.Stage == "passkey";
+                if (reconnect == null && failure == "engine-exited" && (attempt == 1 || interruptedPasskey) && await CanResumeEngineExit()) {
+                    nextSequence = broker.NextPromptSequence;
+                    if (interruptedPasskey) environment["BRAIN_SETUP_RESUME_PASSKEY"] = "1";
+                    else environment.Remove("BRAIN_SETUP_RESUME_PASSKEY");
+                    ClearEngine();
+                    finishOperation = null;
+                    finishAddress = null;
+                    finishChecksActive = finishClaudePending = finishGooglePending = false;
+                    claudeCheckFailed = claudeStatusFailed = false;
+                    specificStopReason = null;
+                    Log(LogEvent.HandoffRetry);
+                    Send(new { type = "engine-resuming", run = onboarding.Run });
+                    SendSavedProgress();
+                    continue;
+                }
+                if (IsDisposed || recovering || failure != "control-lost" || attempt >= 2 ||
+                    reconnect == "claude" || reconnect == "google" || reconnect == "passkey" || reconnect == "daily" || reconnect == "refresh" || (broker != null && broker.HandoffStarted)) break;
                 Log(LogEvent.HandoffRetry);
                 ClearEngine();
             }
@@ -1025,7 +1081,7 @@ public sealed class VisualHost : Form
                 else failure = "browser-open-failed";
             } catch (System.ComponentModel.Win32Exception) { failure = "browser-open-failed"; }
         }
-        if ((reconnect == "claude" && failure != null) || (reconnect == "google" && failure != null) || (reconnect == "passkey" && failure != null) || (reconnect == "daily" && failure != null)) {
+        if ((reconnect == "claude" && failure != null) || (reconnect == "google" && failure != null) || (reconnect == "passkey" && failure != null) || (reconnect == "daily" && failure != null) || (reconnect == "refresh" && failure != null)) {
             // The helper has drained. Keep the original finished Brain capability,
             // including a retry sequence that cannot replay a consumed approval.
             finishedRetrySequence = broker == null ? nextSequence : broker.NextPromptSequence;
@@ -1045,6 +1101,25 @@ public sealed class VisualHost : Form
         } else if (failure == null) stopJournal.Clear();
     }
 
+    private async Task<bool> CanResumeEngineExit()
+    {
+        if (recovering || IsDisposed || closed.IsCancellationRequested || engine == null || !engine.HasDrained ||
+            broker == null || broker.Completed || broker.InvalidReceipt || attemptStop != null || providerStop != null ||
+            engineOutput.Stop != null || engineOutput.Pending != null ||
+            !SetupFacts.Is(engineOutput.Stage, "create", "passkey", "model", "google", "claude", "connection",
+                "first-files", "sources", "first-answer", "finish")) return false;
+        // A proof-polling CLI can survive the attached PowerShell process.
+        // Retire only that interrupted passkey job before granting a new lease.
+        if (engineOutput.Stage == "passkey" && engine.HasExited && engine.HasLiveOwnedProcesses)
+            engine.StopOwnedProcesses();
+        // Wait briefly for the old job to leave. Windows must prove all of its
+        // helpers exited before a new broker can accept another engine.
+        for (int wait = 0; wait < 20 && !RecoveryProcessesExited(); wait++)
+            await Task.Delay(100);
+        return !recovering && !IsDisposed && !closed.IsCancellationRequested && RecoveryProcessesExited() &&
+            SetupFacts.Is(NativeSetupProgress.Read(Environment.GetEnvironmentVariable("LOCALAPPDATA")), "safe-continuation", "finished");
+    }
+
     private async Task<string> RunEngineAttempt(string script, Dictionary<string, string> environment, int nextSequence)
     {
         bool finishedAction = finishedClaudeActive;
@@ -1057,6 +1132,12 @@ public sealed class VisualHost : Form
             var providerWindow = new WebViewProviderWindow(this, root, Dispatch);
             providers = new ProviderSurface(providerWindow, () => DateTimeOffset.UtcNow);
             var surface = providers;
+            surface.CloudflareCallbackReady = () => {
+                var stop = CloudflareCallback.Check();
+                if (stop == null) return true;
+                Dispatch(() => { if (!recovering && providers == surface) RecoverCloudflareCallback(stop); });
+                return false;
+            };
             providerWindow.BrowserState = (operation, status) => {
                 var active = diagnosticOperation;
                 if (recovering || providers != surface || active == null || active.Operation != operation) return;
@@ -1068,6 +1149,7 @@ public sealed class VisualHost : Form
                 if (recovering || providers != surface) return;
                 string view = surface.CurrentView(request);
                 if (view == null) return;
+                if (view == "cloudflare" && StopForCloudflareCallback()) return;
                 visibleOperation = request;
                 diagnosticOperation = request;
                 providerStop = null;
@@ -1099,7 +1181,14 @@ public sealed class VisualHost : Form
                 if (reason == "startup-timeout")
                     attemptStop = SetupStop.ForRecovery("control-timeout", engineOutput == null ? null : engineOutput.Stage);
                 if (!currentBroker.HandoffStarted) StopUnleasedHelper();
-                else Recover(reason == "startup-timeout" ? "control-lost" : reason);
+                else if (reason == "engine-exited") {
+                    // Prefer the drained attempt's final stage and typed stop.
+                    // Help is still available if the terminal or a helper stalls.
+                    Task.Delay(5000).ContinueWith(_ => Dispatch(() => {
+                        if (broker == currentBroker && !recovering && (engine == null || !engine.HasDrained))
+                            Recover(reason);
+                    }), TaskScheduler.Default);
+                } else Recover(reason == "startup-timeout" ? "control-lost" : reason);
             });
             broker.Prompt += prompt => Dispatch(() => {
                 if (broker != currentBroker || recovering) return;
@@ -1116,6 +1205,13 @@ public sealed class VisualHost : Form
                     object operation, result;
                     if (diagnosticOperation != null && frame.TryGetValue("operation", out operation) &&
                         Object.Equals(operation, diagnosticOperation.Operation) && frame.TryGetValue("result", out result)) {
+                        if (diagnosticOperation.Provider == "cloudflare" && ControlJson.Enum(frame["reason"], "callback-port-in-use")) {
+                            // The verified Wrangler result covers a listener that appeared after the host checks.
+                            var portStop = CloudflareCallback.Check();
+                            RecoverCloudflareCallback(portStop != null && portStop.Check == "cloudflare-port-in-use" ?
+                                portStop : SetupStop.Create("create", "cloudflare-port-in-use"));
+                            return;
+                        }
                         string check = ControlJson.Enum(result, "cancelled") ? "provider-cancelled" :
                             ControlJson.Enum(result, "expired") ? "provider-expired" :
                             ControlJson.Enum(result, "failed") ? "provider-failed" : null;
@@ -1141,6 +1237,14 @@ public sealed class VisualHost : Form
                 Send(frame);
             });
             claudeSignIn = new ClaudeBrowserSignIn();
+#if SETUP_TEST
+            // Unattended fixtures may review their supplied cached auth, never start a real
+            // browser sign-in. They still pass through the production account-review controller.
+            if (TestSetup.Active != null) claudeSignIn = new ClaudeBrowserSignIn(token => Task.Run(() => {
+                token.ThrowIfCancellationRequested();
+                return SetupClaudeProcess.Status(SetupClaudeProcess.FindClaude()) == 0 ? "verified" : "failed";
+            }, token));
+#endif
             var signIn = claudeSignIn;
             claudeOperation = Guid.NewGuid().ToString("N");
             string claudeBinding = ControlJson.Binding(ControlJson.Obj("run", onboarding.Run, "operation", claudeOperation));
@@ -1180,7 +1284,8 @@ public sealed class VisualHost : Form
                             Send(new { type = "creation-timing", run = onboarding.Run, receipt });
                     });
                 } catch { }
-            }, stage => Dispatch(() => { if (engineOutput == output && !finishedAction) stopJournal.Stage(stage); }));
+            }, stage => Dispatch(() => { if (engineOutput == output && !finishedAction) stopJournal.Stage(stage); }),
+                Environment.GetEnvironmentVariable("LOCALAPPDATA"));
             engineOutput = output;
             engineStarting = true;
             try {
@@ -1191,6 +1296,7 @@ public sealed class VisualHost : Form
                 // its pipe EOF releases the lease after buffered frames are read.
                 ProcessExited = code => { if (code != 0 && !currentBroker.Completed) currentBroker.Pause("engine-exited"); },
                 CaptureTerminal = output.Append,
+                TerminalDrained = output.Complete,
                 TerminalLost = () => {
                     Log(LogEvent.TerminalLost);
                     currentBroker.Pause("control-lost");
@@ -1248,7 +1354,7 @@ public sealed class VisualHost : Form
     private void StopUnleasedHelper()
     {
         // Pause closes the grant gate. A helper that could have received a lease must drain normally.
-        if (engine != null && broker.PauseReason != null && !broker.HandoffStarted) engine.StopAttachedProcess();
+        if (engine != null && broker.PauseReason != null && !broker.HandoffStarted) engine.StopOwnedProcesses();
     }
 
     private void ClearEngine()
@@ -1281,9 +1387,25 @@ public sealed class VisualHost : Form
     private void OpenVisibleOperation()
     {
         var request = visibleOperation;
-        if (request == null || !providers.Authorize(request.Operation)) return;
+        if (request == null) return;
+        if (providers.CurrentView(request) == "cloudflare" && StopForCloudflareCallback()) return;
+        if (!providers.Authorize(request.Operation)) return;
         visibleOperation = null;
         if (request.Provider != "claude") Send(request.Frame);
+    }
+
+    private bool StopForCloudflareCallback()
+    {
+        var stop = CloudflareCallback.Check();
+        if (stop == null) return false;
+        RecoverCloudflareCallback(stop);
+        return true;
+    }
+
+    private void RecoverCloudflareCallback(SetupStop stop)
+    {
+        attemptStop = stop;
+        Recover("control-lost");
     }
 
     private bool AllowPrompt(PromptRequest prompt)
@@ -1326,6 +1448,15 @@ public sealed class VisualHost : Form
         return engineStarting || (engine != null && engine.HasLiveOwnedProcesses) || !SetupClaudeProcess.AuthProcessesExited;
     }
 
+    private void StopOrphanedPreparation()
+    {
+        // The attached engine is already gone. Stop only its job, and only
+        // before a provider or creation can have been authorized.
+        if (engine == null || !engine.HasExited || engineOutput == null || broker == null ||
+            broker.PreparationEnded || !SetupFacts.Is(engineOutput.Stage, "prepare", "tools")) return;
+        if (!engine.HasOwnedProcessesExited) engine.StopOwnedProcesses();
+    }
+
     private void StartRecoveryRetryWatch()
     {
         if (recoveryRetry != null) recoveryRetry.Dispose();
@@ -1339,6 +1470,7 @@ public sealed class VisualHost : Form
     private void RefreshRecoveryRetry()
     {
         if (IsDisposed || !recovering || retrying) return;
+        StopOrphanedPreparation();
         bool gone = RecoveryProcessesExited();
         if (gone) recoveryReleased.TrySetResult(true);
         NativeRecovery.UpdateRetry(this, gone, recoveryWait.ElapsedMilliseconds, RecoveryOwnedProcessFound());
@@ -1402,6 +1534,9 @@ public sealed class VisualHost : Form
         int? exit = drained ? (int?)engine.ExitCode : null;
         string stage = engineOutput == null ? null : engineOutput.Stage;
         var stop = engineOutput == null ? null : engineOutput.Stop;
+        // Cancelling a blocked browser lease can produce a later generic create stop.
+        if (attemptStop != null && SetupFacts.Is(attemptStop.Check, "cloudflare-port-in-use", "cloudflare-port-unavailable"))
+            stop = attemptStop;
         if (stop == null && recoveryReason != "active-close") {
             if (broker != null && broker.InvalidReceipt)
                 stop = SetupStop.ForRecovery("progress-invalid", stage, exit);
@@ -1410,13 +1545,13 @@ public sealed class VisualHost : Form
             if (stop == null && checkpoint == "incomplete-remote-write" && stage == "create")
                 stop = SetupStop.Create("create", "creation-readback", exit);
         }
-        if (stop == null || SetupFacts.Is(stop.Check, "engine-exit", "engine-launch", "check-unavailable", "broker-lease")) {
+        if (stop == null || SetupFacts.Is(stop.Check, "engine-exit", "engine-launch", "check-unavailable", "broker-lease", "setup-interrupted")) {
             try {
-                stop = SetupStorage.Check(stage ?? "launcher", Path.GetTempPath(), Environment.GetEnvironmentVariable("LOCALAPPDATA"),
-                    Application.ExecutablePath, write: _ => { }) ?? stop;
-            } catch (IOException) { }
-            catch (UnauthorizedAccessException) { }
-            catch (System.ComponentModel.Win32Exception) { }
+                stop = SetupStorage.CheckSpace(stage ?? "launcher", Path.GetTempPath(), Environment.GetEnvironmentVariable("LOCALAPPDATA"),
+                    Application.ExecutablePath) ?? stop;
+            } catch (Exception error) {
+                if (!SetupStorage.IsPathProbeFailure(error)) throw;
+            }
         }
         stop = stop ?? SetupStop.ForRecovery(specificStopReason ?? recoveryReason, stage, exit);
         stopJournal.Stop(stop);
@@ -1436,11 +1571,22 @@ public sealed class VisualHost : Form
     private async void RetrySetup()
     {
         if (IsDisposed || !recovering || retrying) return;
-        if (!RecoveryProcessesExited()) { NativeRecovery.RetryWaiting(this); RefreshRecoveryRetry(); return; }
+        if (!RecoveryProcessesExited()) {
+            if (recoveryWait.ElapsedMilliseconds >= 15000 || !RecoveryOwnedProcessFound())
+                NativeRecovery.RetryNeedsRestart(this);
+            else NativeRecovery.RetryWaiting(this);
+            RefreshRecoveryRetry();
+            return;
+        }
         retrying = true;
         NativeRecovery.RetryStarting(this);
         recoveryReleased.TrySetResult(true);
-        if (engineCycle != null) await engineCycle;
+        if (engineCycle != null && await Task.WhenAny(engineCycle, Task.Delay(15000)) != engineCycle) {
+            if (IsDisposed) return;
+            retrying = false;
+            NativeRecovery.RetryNeedsRestart(this);
+            return;
+        }
         if (IsDisposed) return;
         if (recoveryRetry != null) { recoveryRetry.Dispose(); recoveryRetry = null; }
         recoveryWait = null;
@@ -1714,7 +1860,7 @@ internal sealed class NativeFolderPanel : FlowLayoutPanel
         if (serviceRoots != null && tree.Nodes.Count == 1) tree.Nodes[0].Expand();
         if (serviceRoots == null) {
             string path = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
-            if (FolderSelection.IsDirectoryPath(path)) {
+            if (FolderSelection.IsDirectoryPath(path) && CloudSourcePolicy.CanSuggestDocuments(path)) {
                 var documents = Node("Documents", path);
                 tree.Nodes.Insert(0, documents);
                 tree.SelectedNode = documents;
@@ -1772,6 +1918,8 @@ internal sealed class NativeFolderPanel : FlowLayoutPanel
     {
         var selected = tree.SelectedNode;
         if (selected == null || !(selected.Tag is string)) { status.Text = "Choose a folder first."; return; }
+        string cloudService = CloudSourcePolicy.RootService((string)selected.Tag);
+        if (cloudService != null) { status.Text = CloudSourcePolicy.RootMessage(cloudService); return; }
         if (serviceRoots != null && selected.Parent == null) { status.Text = "Choose a folder inside this location."; return; }
         Enabled = false;
         try {
@@ -1780,7 +1928,14 @@ internal sealed class NativeFolderPanel : FlowLayoutPanel
                 if (serviceRoots != null) path = SyncFolders.SelectChild(path, serviceRoots);
                 return FolderSelection.Select(path, revision);
             });
-            if (!IsDisposed) Finish(folder);
+            bool mostlyOnline = false;
+            try { mostlyOnline = await Task.Run(() => CloudSourcePolicy.MostlyOnlineOnly(folder.Path)); }
+            catch (IOException) { } catch (UnauthorizedAccessException) { }
+            if (!IsDisposed) {
+                if (mostlyOnline) MessageBox.Show(this, "Most files checked in this folder are online-only; make them available offline so your Brain can read them.",
+                    "Financial Brain Setup", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                Finish(folder);
+            }
         } catch {
             if (!IsDisposed) {
                 Enabled = true;

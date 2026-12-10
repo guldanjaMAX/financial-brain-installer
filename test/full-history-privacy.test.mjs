@@ -30,6 +30,7 @@ import {
 
 const sandbox = mkdtempSync(join(tmpdir(), "brain-history-privacy-"));
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const emptyPrivacyExceptions = join(sandbox, "empty-privacy-exceptions.json");
 
 function gitAt(cwd, args) {
   const result = spawnSync("git", args, {
@@ -92,6 +93,7 @@ test.before(() => {
   git(["add", "-A"]);
   git(["commit", "-m", "Remove synthetic historical incident from the tip"]);
   git(["tag", "v1-test"]);
+  writeFileSync(emptyPrivacyExceptions, JSON.stringify({ schema_version: 1, entries: [] }));
 });
 
 test.after(() => rmSync(sandbox, { recursive: true, force: true }));
@@ -468,7 +470,7 @@ test("baseline comparison is exact and stores no matched values", () => {
   assert.equal(compareBaseline(report, changed).matches, false);
 });
 
-test("strict release review never allowlists privacy or revoked credentials", () => {
+test("credential dispositions never allowlist privacy or revoked credentials", () => {
   const identityIndex = buildIdentityIndex([
     compileIdentityRule("synthetic identity", "word", false, "ZzqHistoryCanary"),
   ]);
@@ -525,6 +527,208 @@ test("strict release review never allowlists privacy or revoked credentials", ()
   "local field tolerance must not allow privacy or unapproved findings");
 });
 
+function privacyExceptionFixture() {
+  const scanned = scanRepository({
+    repo: sandbox,
+    refPrefixes: ["refs/heads", "refs/tags"],
+    identityIndex: buildIdentityIndex([
+      compileIdentityRule("synthetic identity", "word", false, "ZzqHistoryCanary"),
+    ]),
+  });
+  const report = {
+    finding_objects: scanned.finding_objects.map((finding) => ({
+      ...finding,
+      classifications: finding.classifications.filter((entry) => entry.kind === "privacy"),
+    })).filter((finding) => finding.classifications.length),
+  };
+  assert(report.finding_objects.length > 0, "the real scanner must reach the privacy decision");
+  const dispositions = { schema_version: 1, approved_candidates: [] };
+  const blocked = evaluateStrictRelease(report, dispositions);
+  assert.equal(blocked.passes, false);
+  assert.equal(blocked.blocking_object_count, report.finding_objects.length);
+  const privacyExceptions = {
+    schema_version: 1,
+    entries: report.finding_objects.flatMap((finding) => finding.classifications.map((entry) => ({
+      object_id: finding.object_id,
+      kind: "privacy",
+      category: entry.category,
+      approved_by: "founder",
+      approved_on: "2026-12-06",
+      reason: "Synthetic history exception for a bounded scanner regression.",
+      reference: "synthetic-approval.md",
+    }))),
+  };
+  return { report, dispositions, privacyExceptions };
+}
+
+test("privacy exceptions pass only exact observed object, kind and category matches", () => {
+  const { report, dispositions, privacyExceptions } = privacyExceptionFixture();
+  const result = evaluateStrictRelease(report, dispositions, { privacyExceptions });
+  assert.equal(result.passes, true);
+  assert.equal(result.blocking_object_count, 0);
+  assert.equal(result.approved_privacy_exception_count, privacyExceptions.entries.length);
+  assert.equal(result.matched_privacy_exception_count, privacyExceptions.entries.length);
+  assert.equal(result.stale_privacy_exception_count, 0);
+});
+
+test("an exception leaves another privacy object blocking", () => {
+  const { report, dispositions, privacyExceptions } = privacyExceptionFixture();
+  report.finding_objects.push({
+    ...structuredClone(report.finding_objects[0]),
+    object_id: "f".repeat(40),
+  });
+  const result = evaluateStrictRelease(report, dispositions, { privacyExceptions });
+  assert.equal(result.matched_privacy_exception_count, privacyExceptions.entries.length);
+  assert.equal(result.passes, false);
+  assert.equal(result.blocking_object_count, 1);
+});
+
+test("an exception leaves another category on the same privacy object blocking", () => {
+  const { report, dispositions, privacyExceptions } = privacyExceptionFixture();
+  report.finding_objects[0].classifications.push({ kind: "privacy", category: "other synthetic category" });
+  const result = evaluateStrictRelease(report, dispositions, { privacyExceptions });
+  assert.equal(result.matched_privacy_exception_count, privacyExceptions.entries.length);
+  assert.equal(result.passes, false);
+  assert.equal(result.blocking_object_count, 1);
+});
+
+test("privacy exception categories and object identifiers are compared without normalization", () => {
+  for (const change of [
+    (finding) => { finding.classifications[0].category += " "; },
+    (finding) => { finding.classifications[0].category = finding.classifications[0].category.toUpperCase(); },
+    (finding) => { finding.object_id = finding.object_id.toUpperCase(); },
+  ]) {
+    const { report, dispositions, privacyExceptions } = privacyExceptionFixture();
+    change(report.finding_objects[0]);
+    const result = evaluateStrictRelease(report, dispositions, { privacyExceptions });
+    assert.equal(result.passes, false);
+    assert.equal(result.blocking_object_count, 1);
+    assert.equal(result.stale_privacy_exception_count, 1);
+  }
+});
+
+test("a privacy exception never passes a revoked credential on the approved object", () => {
+  const { report, dispositions, privacyExceptions } = privacyExceptionFixture();
+  report.finding_objects[0].classifications.push({
+    kind: "known_revoked_credential",
+    category: privacyExceptions.entries[0].category,
+  });
+  const result = evaluateStrictRelease(report, dispositions, { privacyExceptions });
+  assert.equal(result.matched_privacy_exception_count, privacyExceptions.entries.length);
+  assert.equal(result.passes, false);
+  assert.equal(result.blocking_object_count, 1);
+});
+
+test("a privacy exception never passes an unreviewed credential candidate", () => {
+  const { report, dispositions, privacyExceptions } = privacyExceptionFixture();
+  report.finding_objects[0].classifications.push({
+    kind: "credential_candidate",
+    category: privacyExceptions.entries[0].category,
+  });
+  const result = evaluateStrictRelease(report, dispositions, { privacyExceptions });
+  assert.equal(result.matched_privacy_exception_count, privacyExceptions.entries.length);
+  assert.equal(result.passes, false);
+  assert.equal(result.blocking_object_count, 1);
+});
+
+test("stale privacy exceptions fail even when local field prep tolerates stale credentials", () => {
+  const { report, dispositions, privacyExceptions } = privacyExceptionFixture();
+  privacyExceptions.entries.push({ ...privacyExceptions.entries[0], object_id: "0".repeat(40) });
+  for (const allowStaleDispositions of [false, true]) {
+    const result = evaluateStrictRelease(report, dispositions, { privacyExceptions, allowStaleDispositions });
+    assert.equal(result.matched_privacy_exception_count, privacyExceptions.entries.length - 1);
+    assert.equal(result.blocking_object_count, 0);
+    assert.equal(result.stale_privacy_exception_count, 1);
+    assert.equal(result.passes, false);
+  }
+});
+
+test("malformed and duplicate privacy exceptions throw before evaluating findings", () => {
+  const { report, dispositions, privacyExceptions } = privacyExceptionFixture();
+  const entry = privacyExceptions.entries[0];
+  const malformed = [null, {}, { ...privacyExceptions, schema_version: 2 },
+    { schema_version: 1, entries: {} }];
+  for (const object_id of ["a".repeat(8), "a".repeat(39), "a".repeat(41), "a".repeat(64), "A".repeat(40), 123]) {
+    malformed.push({ schema_version: 1, entries: [{ ...entry, object_id }] });
+  }
+  for (const field of ["kind", "category", "approved_by", "approved_on", "reason", "reference"]) {
+    for (const value of [undefined, "", " ", 123]) {
+      malformed.push({ schema_version: 1, entries: [{ ...entry, [field]: value }] });
+    }
+  }
+  for (const kind of ["credential_candidate", "known_revoked_credential"]) {
+    malformed.push({ schema_version: 1, entries: [{ ...entry, kind }] });
+  }
+  for (const invalid of malformed) {
+    assert.throws(() => evaluateStrictRelease(report, dispositions, { privacyExceptions: invalid }),
+      /privacy exception file.*(?:unsupported schema|malformed entry)/);
+  }
+  assert.throws(() => evaluateStrictRelease(report, dispositions, {
+    privacyExceptions: { schema_version: 1, entries: [entry, { ...entry }] },
+  }), /privacy exception file contains a duplicate entry/);
+});
+
+test("the strict CLI loads the default privacy exception file and supports explicit overrides", () => {
+  const scanner = join(root, "scripts/scan-git-history-privacy.mjs");
+  const dispositions = join(sandbox, "empty-credential-review.json");
+  const exceptions = join(sandbox, "privacy-exception-review.json");
+  writeFileSync(dispositions, JSON.stringify({ schema_version: 1, approved_candidates: [] }));
+  writeFileSync(exceptions, JSON.stringify({ schema_version: 1, entries: [] }));
+  const args = [scanner, "--repo", sandbox, "--ref", "HEAD~2", "--require-clean",
+    "--credential-dispositions", dispositions];
+  const defaults = spawnSync(process.execPath, args, { encoding: "utf8" });
+  assert.match(defaults.stdout, /sanitized findings: 0 objects/,
+    "the real CLI must scan the selected clean history before reviewing exceptions");
+  assert.equal(defaults.status, 1, defaults.stderr || defaults.stdout);
+  assert.match(defaults.stderr, /0 blocking object\(s\).*1 stale privacy exception/);
+
+  const empty = spawnSync(process.execPath, [...args, "--privacy-exceptions", exceptions], { encoding: "utf8" });
+  assert.equal(empty.status, 0, empty.stderr || empty.stdout);
+  assert.match(empty.stdout, /privacy exceptions: 0 approved, 0 matched, 0 stale/);
+
+  const staleEntry = privacyExceptionFixture().privacyExceptions.entries[0];
+  writeFileSync(exceptions, JSON.stringify({ schema_version: 1, entries: [staleEntry] }));
+  const stale = spawnSync(process.execPath, [...args, "--privacy-exceptions", exceptions], { encoding: "utf8" });
+  assert.match(stale.stdout, /sanitized findings: 0 objects/);
+  assert.equal(stale.status, 1, stale.stderr || stale.stdout);
+  assert.match(stale.stdout, /privacy exceptions: 1 approved, 0 matched, 1 stale/);
+  assert.match(stale.stderr, /0 blocking object\(s\).*1 stale privacy exception/);
+
+  writeFileSync(exceptions, JSON.stringify({ schema_version: 1, entries: [{ ...staleEntry, kind: "credential_candidate" }] }));
+  const malformed = spawnSync(process.execPath, [...args, "--privacy-exceptions", exceptions], { encoding: "utf8" });
+  assert.match(malformed.stdout, /sanitized findings: 0 objects/);
+  assert.equal(malformed.status, 1, malformed.stderr || malformed.stdout);
+  assert.match(malformed.stderr, /privacy exception file contains a malformed entry/);
+
+  const missingFlagValue = spawnSync(process.execPath, [...args, "--privacy-exceptions"], { encoding: "utf8" });
+  assert.equal(missingFlagValue.status, 1, missingFlagValue.stderr || missingFlagValue.stdout);
+  assert.match(missingFlagValue.stderr, /privacy exception path cannot be empty/);
+});
+
+test("the committed privacy exception contains only the approved object and sanitized review metadata", () => {
+  const exceptions = JSON.parse(readFileSync(join(root, "privacy/privacy-history-exceptions.json"), "utf8"));
+  assert.equal(exceptions.schema_version, 1);
+  assert.equal(exceptions.entries.length, 1);
+  const entry = exceptions.entries[0];
+  assert.deepEqual(Object.keys(entry).sort(), [
+    "approved_by", "approved_on", "category", "kind", "object_id", "reason", "reference",
+  ]);
+  assert.equal(entry.object_id, "6fa7710cd94cfb992a2f63360a58d238878022aa");
+  assert.equal(entry.kind, "privacy");
+  assert.equal(entry.category, "collaborator first name");
+  assert.equal(entry.approved_on, "2026-12-06");
+  assert.match(entry.reason, /HISTORY-EXCEPTION-0439\.md/);
+  assert.match(entry.reference, /HISTORY-EXCEPTION-0439\.md/);
+  assert.equal(scanIdentityText(JSON.stringify(exceptions)).length, 0,
+    "approval metadata must not republish a protected identity");
+  const result = evaluateStrictRelease({ finding_objects: [{
+    object_id: entry.object_id,
+    classifications: [{ kind: entry.kind, category: entry.category }],
+  }] }, { schema_version: 1, approved_candidates: [] }, { privacyExceptions: exceptions });
+  assert.equal(result.passes, true);
+  assert.equal(result.matched_privacy_exception_count, 1);
+});
+
 test("stale dispositions are tolerated only by the exact local field-preparation invocation", () => {
   const scanner = join(root, "scripts/scan-git-history-privacy.mjs");
   const dispositions = join(sandbox, "stale-dispositions.json");
@@ -542,6 +746,7 @@ test("stale dispositions are tolerated only by the exact local field-preparation
     "--ref", "HEAD~2",
     "--require-clean",
     "--credential-dispositions", dispositions,
+    "--privacy-exceptions", emptyPrivacyExceptions,
   ];
 
   const ordinaryStrict = spawnSync(process.execPath, baseArgs, { encoding: "utf8" });
@@ -572,6 +777,7 @@ test("stale dispositions are tolerated only by the exact local field-preparation
     "--ref", "HEAD",
     "--require-clean",
     "--credential-dispositions", dispositions,
+    "--privacy-exceptions", emptyPrivacyExceptions,
     "--allow-stale-dispositions-for-local-field-prep",
   ], {
     encoding: "utf8",
@@ -586,6 +792,7 @@ test("stale dispositions are tolerated only by the exact local field-preparation
     "--ref", "HEAD",
     "--require-clean",
     "--credential-dispositions", dispositions,
+    "--privacy-exceptions", emptyPrivacyExceptions,
     "--allow-stale-dispositions-for-local-field-prep",
   ], {
     encoding: "utf8",
@@ -605,6 +812,7 @@ test("stale dispositions are tolerated only by the exact local field-preparation
       "--ref", "HEAD",
       "--require-clean",
       "--credential-dispositions", dispositions,
+      "--privacy-exceptions", emptyPrivacyExceptions,
       "--allow-stale-dispositions-for-local-field-prep",
     ], {
       encoding: "utf8",
@@ -694,9 +902,9 @@ test("predecessor incident metadata stays sanitized but is not an active gate", 
   // findings and fails if there are any, so no repository holding a single test
   // fixture with a token-shaped string can ever pass it. That made the gate
   // permanently red rather than usefully red. --require-clean still refuses
-  // EVERY privacy finding and EVERY known-revoked credential; the only thing it
-  // allows through is a credential candidate a human has reviewed and recorded
-  // above. Requiring the strict mode by name is what stops a future edit
+  // every unapproved privacy finding and every known-revoked credential. A
+  // privacy approval is a separate exact object/kind/category exception, never
+  // a credential disposition. Requiring the strict mode by name stops an edit
   // quietly swapping in --baseline, which would accept whatever is already there.
   const scripts = JSON.parse(readFileSync(join(root, "package.json"), "utf8")).scripts;
   for (const name of ["privacy:history", "privacy:history:remote", "privacy:history:strict"]) {

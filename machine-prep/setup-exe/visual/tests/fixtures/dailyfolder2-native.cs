@@ -10,6 +10,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 /* CONTROL_JSON */
 static class SetupCatalogue {
+    internal static bool Revision(object value) { return ControlJson.Integer(value, 1, Int32.MaxValue); }
     internal static bool Hostname(object value) {
         return value is string && Regex.IsMatch((string)value, @"\A[a-z0-9][a-z0-9.-]*[a-z0-9]\z");
     }
@@ -27,9 +28,11 @@ public sealed class DailyFolderNativeProbe {
     readonly string Run = new string('1', 32);
     readonly List<Dictionary<string,object>> projected = new List<Dictionary<string,object>>();
     readonly Lease owner = new Lease();
-    Pending pending;
-    string approvedHostname = "brain.example.invalid", checkedAnswer;
-    bool answerPresented, checkedSource;
+    Pending pending = null;
+    object operation = null; // No active provider in these finish-only broker probes.
+    string approvedHostname = "brain.example.invalid", checkedAnswer = null;
+    internal bool answerPresented;
+    bool checkedSource;
     string installationOperation, installationHostname, installationAnswer;
     int leaseChecks;
     void RequireLease(Dictionary<string,object> frame, Lease actual) {

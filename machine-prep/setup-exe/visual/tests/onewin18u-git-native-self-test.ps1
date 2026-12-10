@@ -19,15 +19,16 @@ public static class FakeGit {
         string mode = System.Environment.GetEnvironmentVariable("FAKE_GIT_MODE");
         if (mode == "stall" || mode == "child-stall") { System.Threading.Thread.Sleep(600000); return 0; }
         if (mode == "child-hold") { System.Threading.Thread.Sleep(14000); return 0; }
-        if (mode == "holdpipe" || mode == "stalltree") {
+        if (mode == "holdpipe" || mode == "stalltree" || mode == "child-tree") {
             // A child that inherits this process's output handles and keeps them open.
             var child = new System.Diagnostics.ProcessStartInfo(System.Diagnostics.Process.GetCurrentProcess().MainModule.FileName, "--version");
             child.UseShellExecute = false;
-            child.EnvironmentVariables["FAKE_GIT_MODE"] = mode == "holdpipe" ? "child-hold" : "child-stall";
+            child.EnvironmentVariables["FAKE_GIT_MODE"] =
+                mode == "holdpipe" ? "child-hold" : mode == "stalltree" ? "child-tree" : "child-stall";
             System.Diagnostics.Process.Start(child);
             System.Console.WriteLine("git version 2.99.0.fake");
             System.Console.Out.Flush();
-            if (mode == "stalltree") System.Threading.Thread.Sleep(600000);
+            if (mode != "holdpipe") System.Threading.Thread.Sleep(600000);
             return 0;
         }
         if (mode == "fail") return 1;
@@ -59,12 +60,20 @@ try {
     $env:FAKE_GIT_MODE='fail'; $script:GitLocation=$null; Use-ExistingGit
     Check ($null -eq $script:GitLocation) 'nonzero git exit is optional and never stops Setup'
 
-    # 4. A stalled git with a stalled child: absolute deadline, and taskkill /T stops both.
-    $env:FAKE_GIT_MODE='stalltree'
-    $clock=[Diagnostics.Stopwatch]::StartNew(); $caught=$null
-    try { Invoke-GitVersion $fake 1500 } catch { $caught=$_.Exception.Message }
-    $clock.Stop(); Start-Sleep -Milliseconds 1000
-    Check ($caught -ceq 'GIT_UNREADABLE' -and $clock.ElapsedMilliseconds -lt 6000 -and (Get-FakeGitCount) -eq 0) ('stalled git tree ends at the deadline ('+$clock.ElapsedMilliseconds+' ms) and every process is stopped')
+    # 4. Stop the stalled probe, its child and grandchild. A separate instance must survive.
+    $env:FAKE_GIT_MODE='stall'
+    $sibling=Start-Process -FilePath $fake -WindowStyle Hidden -PassThru
+    try {
+        $env:FAKE_GIT_MODE='stalltree'
+        $clock=[Diagnostics.Stopwatch]::StartNew(); $caught=$null
+        try { Invoke-GitVersion $fake 1500 } catch { $caught=$_.Exception.Message }
+        $clock.Stop(); Start-Sleep -Milliseconds 1000
+        Check ($caught -ceq 'GIT_UNREADABLE' -and $clock.ElapsedMilliseconds -lt 6000 -and
+            -not $sibling.HasExited -and (Get-FakeGitCount) -eq 1) ('stalled git tree ends at the deadline ('+$clock.ElapsedMilliseconds+' ms) and the unrelated instance survives')
+    } finally {
+        if (-not $sibling.HasExited) { $sibling.Kill() }
+        $sibling.Dispose()
+    }
 
     # 5. git exits at once but its child holds the inherited output for 14 s: no pipe wait.
     $env:FAKE_GIT_MODE='holdpipe'; $script:GitLocation=$null

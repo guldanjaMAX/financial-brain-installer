@@ -2,7 +2,7 @@
   "schema": 1,
   "files": {
     "setup.ps1": {
-      "sha256": "d4f312a795af4d9c308dd3e7f2dfbe0cbef8edb9f81f72bd383d59b8ab6540c0",
+      "sha256": "aa5e6ecd92d9cb334411dad7fdb1eb7b635bfcb8ff679e103019f95e454b7812",
       "hooks": [
         {
           "id": "claude-status",
@@ -150,17 +150,24 @@
           "count": 1
         },
         {
-          "id": "storage-run-create",
+          "id": "atomic-run-publication",
           "kind": "forward",
-          "anchor": "        New-Item -ItemType Directory -Path $script:Run | Out-Null",
-          "code": "    try {\n        New-Item -ItemType Directory -Path $script:Run | Out-Null\n    } catch { Stop-VisualWriteFailure $script:Run $_; throw }",
+          "anchor": "        New-Item -ItemType Directory -Path $script:Run | Out-Null\n        [IO.File]::WriteAllText((Join-Path $script:Run 'SETUP-OWNED.txt'),'Financial Brain Setup 0.4.36',[Text.UTF8Encoding]::new($false))\n        $null=New-Item -ItemType Directory -Path (Join-Path $script:Run 'kit')\n        foreach ($name in (@($script:Payload) + @('SHA256SUMS'))) {\n            $destination=Join-Path $script:Run $name\n            if ($name -ceq 'google-desktop-client.json') { $destination=Join-Path $script:Run 'kit\\google-desktop-client.json' }\n            Copy-Item -LiteralPath (Join-Path $source $name) -Destination $destination\n        }\n        Test-ClientFiles $script:Run -AllowRunFiles",
+          "code": "        Publish-VisualRun $script:Run $source $script:Payload",
           "count": 1
         },
         {
-          "id": "storage-owned-marker",
+          "id": "runtime-atomic-extract",
           "kind": "forward",
-          "anchor": "        [IO.File]::WriteAllText((Join-Path $script:Run 'SETUP-OWNED.txt'),'Financial Brain Setup 0.4.36',[Text.UTF8Encoding]::new($false))",
-          "code": "    try {\n        [IO.File]::WriteAllText((Join-Path $script:Run 'SETUP-OWNED.txt'),'Financial Brain Setup 0.4.36',[Text.UTF8Encoding]::new($false))\n    } catch { Stop-VisualWriteFailure $script:Run $_; throw }",
+          "anchor": "    if (Test-Path -LiteralPath (Join-Path $script:Run 'package')) {\n        if (-not $resume) { throw 'PACKAGE_EXISTS' }\n        Test-ExpandedPackage $tar $archive $script:Run\n    } else {\n        & $tar -xf $archive -C $script:Run\n        if ($LASTEXITCODE -ne 0) { $script:NativeExit = $LASTEXITCODE; throw 'EXTRACTION_FAILED' }\n    }",
+          "code": "    Install-VisualRuntimePackage $tar $archive $script:Run $resume",
+          "count": 1
+        },
+        {
+          "id": "runtime-canonical-verify-root",
+          "kind": "forward",
+          "anchor": "    $null=New-Item -ItemType Directory -Path $check\n    & $Tar -xf $Archive -C $check",
+          "code": "    # FileInfo.FullName expands short TEMP names before the relative path is sliced.\n    $check=(New-Item -ItemType Directory -Path $check).FullName\n    & $Tar -xf $Archive -C $check",
           "count": 1
         },
         {
@@ -203,6 +210,13 @@
           "kind": "forward",
           "anchor": "    Test-ClientFiles $destination",
           "code": "    Test-ClientFiles $destination -AllowCloudDirectories",
+          "count": 1
+        },
+        {
+          "id": "setupstart-shortcut-reuse",
+          "kind": "forward",
+          "anchor": "function Write-FolderShortcut {\n    Save-OwnerSetupFiles\n    $path = Join-Path (Get-StartMenuFolder) 'Financial Brain - files.lnk'\n    $shell = New-Object -ComObject WScript.Shell\n    $existing=$null\n    if (Test-Path -LiteralPath $path) {\n        $old=$shell.CreateShortcut($path)\n        $existing=@($old.TargetPath,$old.Arguments,$old.WorkingDirectory)\n    }\n    $shortcut = $shell.CreateShortcut($path)\n    $shortcut.TargetPath = Join-Path $env:SystemRoot 'explorer.exe'\n    $shortcut.Arguments = '\"' + (Get-OwnerFilesFolder) + '\"'\n    $shortcut.WorkingDirectory = $script:Run\n    $shortcut.Description = 'Open your numbered Financial Brain setup files.'\n    if ($existing) {\n        if ($existing[0] -cne $shortcut.TargetPath -or $existing[1] -cne $shortcut.Arguments -or\n            $existing[2] -cne $shortcut.WorkingDirectory) { throw 'FOLDER_SHORTCUT_EXISTS' }\n        return\n    }\n    $shortcut.Save()\n}",
+          "code": "function Write-FolderShortcut {\n    Save-OwnerSetupFiles\n    $path = Join-Path (Get-StartMenuFolder) 'Financial Brain - files.lnk'\n    $shell = New-Object -ComObject WScript.Shell\n    $existing=$null\n    if (Test-Path -LiteralPath $path) {\n        $null=Assert-LocalPath $path\n        $old=$shell.CreateShortcut($path)\n        $existing=@($old.TargetPath,$old.Arguments,$old.WorkingDirectory)\n    }\n    $shortcut = $shell.CreateShortcut($path)\n    $ownerFolder=Get-OwnerFilesFolder\n    $shortcut.TargetPath = Join-Path $env:SystemRoot 'explorer.exe'\n    $shortcut.Arguments = '\"' + $ownerFolder + '\"'\n    $shortcut.WorkingDirectory = $script:Run\n    $shortcut.Description = 'Open your numbered Financial Brain setup files.'\n    if ($existing) {\n        # The destination defines reuse. A previous runtime working directory is harmless.\n        $sameFolder=$false\n        try {\n            $target=[IO.Path]::GetFullPath($existing[0]).TrimEnd('\\','/')\n            $argument=if ([string]::IsNullOrEmpty($existing[1])) { '' } else { [IO.Path]::GetFullPath($existing[1].Trim('\"')).TrimEnd('\\','/') }\n            $owner=[IO.Path]::GetFullPath($ownerFolder).TrimEnd('\\','/')\n            $sameFolder=($target -ieq $shortcut.TargetPath -and $argument -ieq $owner) -or\n                ($target -ieq $owner -and [string]::IsNullOrEmpty($existing[1]))\n        } catch { $sameFolder=$false }\n        if ($sameFolder) {\n            Write-Host 'Reusing the Financial Brain files shortcut.'\n            return\n        }\n        $backup=Join-Path (Get-StartMenuFolder) 'Financial Brain - files (old).lnk'\n        $slot=2\n        while (Test-Path -LiteralPath $backup) {\n            $backup=Join-Path (Get-StartMenuFolder) ('Financial Brain - files (old '+$slot+').lnk')\n            $slot++\n        }\n        Move-Item -LiteralPath $path -Destination $backup\n        Write-Host 'Saved the previous Financial Brain files shortcut as an old shortcut.'\n    }\n    $shortcut.Save()\n}",
           "count": 1
         }
       ]
@@ -337,6 +351,27 @@
           "kind": "after"
         },
         {
+          "id": "passkey-restart",
+          "kind": "forward",
+          "anchor": "    } elseif ((Get-PasskeyState $script:Run) -cne 'later') {",
+          "code": "    } elseif ((Get-PasskeyState $script:Run) -cnotin @('done','later')) {\n        if ($env:BRAIN_SETUP_RESUME_PASSKEY -ceq '1') { Reset-VisualPasskeyAttempt $script:Run $state }",
+          "count": 1
+        },
+        {
+          "id": "passkey-proof-commit",
+          "kind": "forward",
+          "anchor": "    Save-Stage 'PASSKEY-DONE.txt'\n}\nfunction Get-SetupClock",
+          "code": "    Save-VisualPasskeyDone $script:Run\n}\nfunction Get-SetupClock",
+          "count": 1
+        },
+        {
+          "id": "model-progress",
+          "kind": "before",
+          "anchor": "    Invoke-VisualAnswerSetup $identity $script:SetupSavedState.choices.answerModel",
+          "code": "    Write-VisualDiagnosticStage 'model'",
+          "count": 1
+        },
+        {
           "id": "claude-deferred",
           "kind": "before",
           "anchor": "            $status=Invoke-InstallerKitOperation 'stage-status' @{stage='connection';identity=$script:SetupSavedState.identity;refreshRequired=$script:SetupModelNeedsConnectionRefresh}",
@@ -412,6 +447,13 @@
           "count": 1,
           "anchor": "    $script:FailureNext='Open Financial Brain - files in Documents\\Financial Brain. Keep this window open for technical review.'",
           "code": "    $script:FailureNext='Open Financial Brain - files from the Start menu. Keep this window open for technical review.'"
+        },
+        {
+          "id": "setupstart-source-root",
+          "kind": "after",
+          "anchor": "        $full = if ($env:BRAIN_SETUP_SESSION) { Assert-LocalPath $Folder -AllowCloudDirectories } else { Assert-LocalPath $Folder }",
+          "code": "        if ($env:BRAIN_SETUP_SESSION) {\n            if (-not ('CloudSourcePolicy' -as [type])) {\n                $null=[Reflection.Assembly]::LoadFrom((Join-Path $env:BRAIN_SETUP_SESSION 'VisualHost.dll'))\n            }\n            [CloudSourcePolicy]::RequireSubfolder($full)\n        }",
+          "count": 1
         }
       ]
     }

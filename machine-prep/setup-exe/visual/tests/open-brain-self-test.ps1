@@ -5,6 +5,7 @@ param([Parameter(Mandatory=$true)][string]$Output,
     [string]$Root=(Split-Path $PSScriptRoot -Parent))
 Set-StrictMode -Version 2.0
 $ErrorActionPreference='Stop'
+. (Join-Path $PSScriptRoot 'fixtures/native-source-block.ps1')
 if ($PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1) { throw 'POWERSHELL_51_REQUIRED' }
 $Root=[IO.Path]::GetFullPath($Root);$Output=[IO.Path]::GetFullPath($Output)
 if (Test-Path -LiteralPath $Output) { throw 'OPEN_OUTPUT_MUST_BE_FRESH' }
@@ -100,17 +101,13 @@ Check ($script:Plans -eq 1 -and $script:Calls.Count -eq 0 -and $code -ceq 'FINAL
 # Compile the actual native StartEngine and Recover methods with an inert browser
 # callback. This proves failed/paused helpers never navigate; no browser starts.
 $hostSource=[IO.File]::ReadAllText((Join-Path $Root 'source/setup-exe/VisualHost.cs'))
-$start=$hostSource.IndexOf('    private async Task StartEngine(')
-$end=$hostSource.IndexOf('    private async Task<string> RunEngineAttempt(',$start)
 $recover=$hostSource.IndexOf('    private void Recover(')
 $recoverEnd=$hostSource.IndexOf('        if (fixtureOnly)',$recover)
 $native=[IO.File]::ReadAllText((Join-Path $Root 'source/setup-exe/NativeRecovery.cs'))
-$owner=$native.IndexOf('internal sealed class HostOwnership')
-$ownerEnd=$native.IndexOf('internal sealed class NativeHelpAction',$owner)
-if ($start -lt 0 -or $end -le $start -or $recoverEnd -le $recover -or $ownerEnd -le $owner) { throw 'OPEN_HOST_SOURCE_MISSING' }
+if ($recover -lt 0 -or $recoverEnd -le $recover) { throw 'FINISHED_RECOVER_SOURCE_MISSING' }
 $harness=[IO.File]::ReadAllText((Join-Path $PSScriptRoot 'fixtures/finish-claude-host.cs'))
-$harness=$harness.Replace('/* OWNERSHIP */',$native.Substring($owner,$ownerEnd-$owner))
-$harness=$harness.Replace('/* START_ENGINE */',$hostSource.Substring($start,$end-$start))
+$harness=$harness.Replace('/* OWNERSHIP */',(Get-NativeSourceBlock $native 'internal sealed class HostOwnership'))
+$harness=$harness.Replace('/* START_ENGINE */',(Get-NativeSourceBlock $hostSource '    private async Task StartEngine('))
 $harness=$harness.Replace('/* OPTIONAL_RECOVER */',$hostSource.Substring($recover,$recoverEnd-$recover)+"        generalRecoveries++;`n    }`n")
 Add-Type -TypeDefinition $harness
 $hostRoot=Join-Path $Output 'host';$null=New-Item -ItemType Directory -Path (Join-Path $hostRoot 'contracts') -Force

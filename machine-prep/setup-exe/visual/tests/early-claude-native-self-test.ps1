@@ -91,7 +91,7 @@ $script:exitCode=0;$script:dispatches=0
 function Start-Process {
     param($FilePath,$ArgumentList,[switch]$NoNewWindow,[switch]$Wait,[switch]$PassThru)
     $script:dispatches++
-    if (-not $NoNewWindow -or -not $Wait -or -not $PassThru -or $ArgumentList -notmatch 'https://claude.ai/install.ps1') { throw 'FIXTURE_BOOTSTRAP_DISPATCH' }
+    if (-not $NoNewWindow -or -not $Wait -or -not $PassThru -or $ArgumentList -notmatch 'Invoke-ClaudeBootstrap') { throw 'FIXTURE_BOOTSTRAP_DISPATCH' }
     [pscustomobject]@{ExitCode=$script:exitCode}
 }
 & $script:realInstall
@@ -166,13 +166,18 @@ param([switch]$PrepareClaudeOnly,[switch]$FixtureChild)
 $ErrorActionPreference='Stop'
 $dir=Split-Path $PSScriptRoot -Parent
 $mode=[IO.File]::ReadAllText((Join-Path $dir 'mode'))
+function Publish-FixturePid([string]$Name) {
+    $path=Join-Path $dir $Name
+    [IO.File]::WriteAllText($path+'.tmp',[string]$PID)
+    [IO.File]::Move($path+'.tmp',$path)
+}
 if ($FixtureChild) {
-    [IO.File]::WriteAllText((Join-Path $dir 'child-entered'),[string]$PID)
+    Publish-FixturePid 'child-entered'
     while (-not (Test-Path (Join-Path $dir 'release'))) { Start-Sleep -Milliseconds 20 }
     exit 0
 }
 if (-not $PrepareClaudeOnly) { throw 'FIXTURE_EARLY_SWITCH' }
-[IO.File]::WriteAllText((Join-Path $dir 'entered'),[string]$PID)
+Publish-FixturePid 'entered'
 if ($mode -ceq 'fail') { [IO.File]::WriteAllText($env:BRAIN_SETUP_CLAUDE_PREPARE,'serial');exit 7 }
 if ($mode -cin @('descendant','descendant-fail')) {
     $null=Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -WindowStyle Hidden -PassThru -ArgumentList ('-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "'+$PSCommandPath+'" -FixtureChild')

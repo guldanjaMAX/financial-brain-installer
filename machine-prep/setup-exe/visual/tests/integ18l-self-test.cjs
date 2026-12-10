@@ -4,7 +4,7 @@ const fs=require('node:fs'), path=require('node:path'), crypto=require('node:cry
 const root=process.env.INSTALLER_REVIEW_ROOT || path.resolve(__dirname,'..');
 const read=name=>fs.readFileSync(path.join(root,name),'utf8');
 const {assertKitPackageIdentity,contract}=require('./kit-package-contract.cjs');
-test('final kit bytes are the accepted CRLF sources without a package repin',()=>{
+test('final kit bytes match the reviewed CRLF sources and package contract',()=>{
   const kit=process.env.RESUME_SOURCES_KIT;
   assert.ok(kit,'explicit reviewed kit required');
   assert.equal(contract.originalStartSha256, '248b1cce7a3c511e92207834da99306d28bcbad3b6c95820a7256b56dbf64569',
@@ -26,7 +26,9 @@ test('final kit bytes are the accepted CRLF sources without a package repin',()=
   assert.equal(reached,2);assert.ok(anchors>20,'actual staged observer decisions reached');
   const start=fs.readFileSync(path.join(kit,'start.ps1'),'utf8');
   assertKitPackageIdentity(start);
-  assert.ok((start.match(/1011/g)||[]).length>=2,'actual package file-count checks reached');
+  assert.match(start, /\$identity\.package_file_count -ne 1014\b/, 'runtime identity enforces the reviewed package file count');
+  assert.match(start, /\$members\.Count -ne 1014\b/, 'archive member check enforces the reviewed package file count');
+  assert.match(start, /\$details\.Count -ne 1014\b/, 'archive detail check enforces the reviewed package file count');
 });
 test('both merged fixes and integration regression survive bundle staging and the mandatory gate',()=>{
   const rows=JSON.parse(read('ci/copy-map.json')).files;

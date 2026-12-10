@@ -281,7 +281,7 @@
       boot: null, pending: null, sent: false, outbox: null, fault: null, error: null,
       lease: null, nextSeq: null, view: 'opening', stageTick: null, now: null, heartbeat: null, work: null,
       engineWork: null, workDone: [], creationTiming: null,
-      claudePreparation: null,
+      claudePreparation: null, navigationHistory: [], navigationIndex: null,
       collection: null, retryDraft: null, folderServices: [], folderRequest: null, selectedFolder: null, approvedChoices: null, approvedReview: null,
       account: null, paid: null, resumeCreationApproval: null, cloudflareIssue: null, openRequested: null, operation: null, proof: null, reconnect: null,
       finishedConnection: null, restoredCreation: null, bank: null,
@@ -580,7 +580,7 @@
         return { ...state, operations: snapshot(message.allowedOperations) };
       case 'claude-attempt':
         if (!fields(message, { type: oneOf('claude-attempt'), run: id, operation: id, actionId: id,
-          step: oneOf('browser', 'closed', 'timeout', 'failed') })) return pause(state);
+          step: oneOf('browser', 'closed', 'timeout', 'failed', 'signed-in', 'signing-out', 'logout-failed') })) return pause(state);
         if (state.operation?.view !== 'claude' || state.operation.operation !== message.operation) return state;
         if (state.claudeAttempt?.actionId === message.actionId) return state;
         return { ...state, claudeAttempt: snapshot(message), claudeActionSent: false, stageTick: state.now };
@@ -801,7 +801,7 @@
     // A failed optional connection restores the previously checked installation.
     // Correlate before the fault guard so a lost child channel cannot erase Finish.
     if (['finish-reconnect-unavailable', 'finish-reconnect-complete'].includes(message.type) && state.finishedConnection &&
-        fields(message, { type: oneOf('finish-reconnect-unavailable', 'finish-reconnect-complete'), operation: id, provider: oneOf('claude', 'google', 'passkey', 'daily') }) &&
+        fields(message, { type: oneOf('finish-reconnect-unavailable', 'finish-reconnect-complete'), operation: id, provider: oneOf('claude', 'google', 'passkey', 'daily', 'refresh') }) &&
         message.operation === state.finishedConnection.proof.operation && message.provider === state.finishedConnection.provider &&
         (message.type !== 'finish-reconnect-complete' || (message.provider === 'passkey' && !state.finishedConnection.returning))) {
       return restoreFinish(state, { complete: message.type === 'finish-reconnect-complete' });
@@ -846,6 +846,12 @@
                message.selectedFolder.selectionId !== message.choices.folderSelection.selectionId))) return pause(state);
         return {...state, retryDraft: snapshot(message.choices), selectedFolder: message.selectedFolder ? snapshot(message.selectedFolder) : null};
       }
+      case 'engine-resuming':
+        if (!fields(message, { type: oneOf('engine-resuming'), run: oneOf(state.boot.run) })) return pause(state);
+        return { ...pause(state), fault: null, view: 'resume-review', stageTick: state.now,
+          work: null, engineWork: null, heartbeat: null, browserStep: null, providerFeedback: null,
+          claudeAttempt: null, claudeActionSent: false, navigationHistory: [], navigationIndex: null,
+          verifiedAnswer: null, restoredCreation: null, sourceStates: [] };
       case 'saved-choices-warning':
         if (!fields(message, { type: oneOf('saved-choices-warning'), run: id }) ||
             message.run !== state.boot.run || state.view !== 'opening' || state.lease) return pause(state);
@@ -871,9 +877,9 @@
           message.binding !== state.operation.binding) return state;
         return { ...state, providerFeedback: null, outbox: message };
       case 'claude-action':
-        if (!fields(message, { type: oneOf('claude-action'), operation: id, actionId: id, action: oneOf('closed', 'retry') }) ||
+        if (!fields(message, { type: oneOf('claude-action'), operation: id, actionId: id, action: oneOf('closed', 'retry', 'continue', 'switch') }) ||
             state.operation?.view !== 'claude' || state.operation.operation !== message.operation || state.claudeActionSent ||
-            state.claudeAttempt?.actionId !== message.actionId || claudeAction(state) !== message.action) return state;
+            state.claudeAttempt?.actionId !== message.actionId || !claudeActions(state).includes(message.action)) return state;
         return { ...state, claudeActionSent: true, outbox: message };
       case 'finish-start':
       case 'finish-onboarding':
@@ -881,6 +887,10 @@
         if (!fields(message, { type: oneOf('finish-start', 'finish-onboarding') }) ||
             !finishIdle(state)) return state;
         return { ...state, [message.type === 'finish-start' ? 'finishUse' : 'finishOnboarding']: true };
+      case 'finish-review-bank':
+        if (!fields(message, {type:oneOf('finish-review-bank'),operation:id}) || !finishIdle(state) ||
+            state.proof.operation !== message.operation || state.bank || state.reconnect || state.bankRequested || state.openRequested) return state;
+        return {...state,bankRequested:message.operation,error:null,outbox:message};
       case 'finish-open-bank':
         if (!fields(message, { type: oneOf('finish-open-bank'), operation: id }) || state.view !== 'finish' || state.pending ||
             state.proof?.operation !== message.operation || state.openRequested || state.reconnect || state.bank || state.remote || state.quickbooks) return state;
@@ -903,6 +913,9 @@
           'environment-conflict','deploy-failed','deploy-uncertain','save-failed','interrupted'),
           ...(Object.hasOwn(message,'daily') ? {daily:dailyProof} : {})}) ||
             !['saving','loading'].includes(state.bank?.stage) || state.bankRequested !== message.operation) return state;
+        if (state.bank.stage === 'loading') {
+          return message.outcome === 'unavailable' ? {...state,bank:{stage:'stopped',error:'unavailable'}} : state;
+        }
         return {...state,dailyOverride:{operation:message.operation,daily:message.daily || {state:'attention',nextRun:null}},proof:Object.hasOwn(message,'daily') ? {...state.proof,daily:message.daily} : state.proof,bank:{...state.bank,stage:message.outcome === 'saved' ? 'saved' : state.bank.environment && ['invalid','invalid-keys','deploy-failed','save-failed'].includes(message.outcome) ? 'entry' : 'stopped',environmentLocked:state.bank.environmentLocked || ['invalid-keys','save-failed'].includes(message.outcome),error:message.outcome === 'saved' ? null : message.outcome}};
       }
       case 'daily-repair-result':
@@ -914,8 +927,9 @@
         return {...state,bank:null,bankRequested:null,error:null,outbox:message};
       case 'bank-open-result':
         if (!fields(message, { type: oneOf('bank-open-result'), operation: id, outcome: oneOf('done', 'failed') }) ||
-            state.bankRequested !== message.operation || state.bank?.stage !== 'saved') return state;
-        return { ...state, bank:{...state.bank,opened:message.outcome === 'done'}, error: message.outcome === 'failed' ? 'bankOpen' : null };
+            state.proof?.operation !== message.operation || state.bankRequested !== message.operation ||
+            (state.bank && state.bank.stage !== 'saved')) return state;
+        return { ...state, bankRequested: state.bank ? state.bankRequested : null, bank:state.bank ? {...state.bank,opened:message.outcome === 'done'} : null, error: message.outcome === 'failed' ? 'bankOpen' : null };
       case 'finish-copy-connector':
         if (!fields(message, { type: oneOf('finish-copy-connector'), operation: id }) || state.view !== 'finish' || state.pending ||
             state.proof?.operation !== message.operation || state.openRequested || state.reconnect || state.bankRequested ||
@@ -967,18 +981,18 @@
       case 'finish-reconnect-started':
       case 'finish-reconnect-unavailable':
         if (!fields(message, { type: oneOf('finish-reconnect', 'finish-reconnect-started', 'finish-reconnect-unavailable'),
-          operation: id, provider: oneOf('claude', 'google', 'passkey', 'daily'),
+          operation: id, provider: oneOf('claude', 'google', 'passkey', 'daily', 'refresh'),
           ...(message.type === 'finish-reconnect-started' && message.provider === 'passkey' && Object.hasOwn(message, 'openApproved') ?
             { openApproved: yes } : {}) }) || state.proof?.operation !== message.operation ||
           !(message.provider === 'passkey' ? state.view === 'finish' && state.openRequested === message.operation :
-            message.provider === 'daily' ? state.view === 'finish' : pendingConnections(state).includes(message.provider))) return state;
+            ['daily', 'refresh'].includes(message.provider) ? state.view === 'finish' : pendingConnections(state).includes(message.provider))) return state;
         if (message.type === 'finish-reconnect') return state.reconnect ? state :
           { ...state, reconnect: message.provider, error: null, outbox: message };
         if (state.reconnect !== message.provider) return state;
         if (message.type === 'finish-reconnect-unavailable') return { ...state, reconnect: null, openRequested: null,
           error: message.provider === 'passkey' ? 'passkeyOpen' : 'reconnect-' + message.provider };
-        return { ...state, view: message.provider === 'claude' ? 'connect-claude' : message.provider === 'google' ? 'google-open' : message.provider === 'daily' ? 'finish-wait' : 'resume-review',
-          finishedConnection: ['claude', 'google', 'passkey', 'daily'].includes(message.provider) ? {
+        return { ...state, view: message.provider === 'claude' ? 'connect-claude' : message.provider === 'google' ? 'google-open' : ['daily', 'refresh'].includes(message.provider) ? 'finish-wait' : 'resume-review',
+          finishedConnection: ['claude', 'google', 'passkey', 'daily', 'refresh'].includes(message.provider) ? {
             provider: message.provider, ...(message.openApproved === true ? { openApproved: true } : {}),
             proof: state.proof, operations: state.operations, sourceStates: state.sourceStates,
             verifiedAnswer: state.verifiedAnswer, workDone: state.workDone
@@ -1053,7 +1067,12 @@
     'google-open': 'google', 'model-open': 'model' });
 
   function claudeAction(state) {
-    return { browser: 'closed', closed: 'retry', timeout: 'retry', failed: 'retry' }[state.claudeAttempt?.step];
+    return { browser: 'closed', closed: 'retry', timeout: 'retry', failed: 'retry', 'logout-failed': 'retry' }[state.claudeAttempt?.step];
+  }
+
+  function claudeActions(state) {
+    return state.claudeAttempt?.step === 'signed-in' ? ['continue', 'switch'] :
+      [claudeAction(state)].filter(Boolean);
   }
 
   function submission(pending, action, value) {
@@ -1191,7 +1210,7 @@
     const opening = native && (!state.browserLaunch || state.browserLaunch.status === 'opening');
     const controls = native ? button('Open browser again', 'reopen', 'secondary', 'button', opening) +
       button('Copy link', 'copy-link', 'quiet', 'button', !available) + button('Cancel this step', 'cancel', 'quiet') :
-      (available ? button('Copy link', 'browser-copy', 'secondary', 'button') : '') +
+      (available ? button(step.copied === true && state.now !== null && state.now < step.copiedAt + 2000 ? 'Copied' : 'Copy link', 'browser-copy', 'secondary', 'button') : '') +
       button(step.kind === 'model' ? 'I have my key' : 'Back to Setup', 'browser-return', 'quiet', 'button');
     return '<section class="provider-wait" aria-label="Browser opening status">' +
       (fallback ? '<h2>Still opening...</h2><p>If nothing appears, <strong>Open it yourself</strong>.</p>' +
@@ -1214,7 +1233,54 @@
       '<p id="submission-status" class="detail" role="status">'+escape(submissionStatus(state))+'</p>', '') + '</div>';
   }
 
+  const navigationSafe = state => !!state.boot && !state.fault && !state.sent && !state.operation &&
+    !state.browserStep && !state.openRequested && !state.folderRequest && !state.help?.open &&
+    !state.reconnect && !state.finishedConnection && state.view !== 'finish' &&
+    state.pending?.key !== 'model.choice' &&
+    (!!state.pending || state.view === 'choices' && !!state.collection && !state.collection.submitted);
+
   function reduce(state = initial(), message) {
+    if (message?.type === 'navigation-back') {
+      if (!navigationSafe(state) || !state.navigationHistory?.length) return {...state, outbox:null};
+      const index = state.navigationIndex ?? state.navigationHistory.length;
+      return {...state, outbox:null, navigationIndex:Math.max(0, index - 1)};
+    }
+    if (message?.type === 'navigation-forward') return {...state, outbox:null, navigationIndex:null};
+    // Saved screens are read-only. Even a stale click cannot reply to an old prompt.
+    if (state.navigationIndex != null && ['submit','collect','pick-folder','provider-open','provider-control',
+        'claude-action','prework-action','cloudflare-upgrade'].includes(message?.type)) return {...state,outbox:null};
+    let next = reduceLive(state, message);
+    if (!next || next === state) return next;
+    if (navigationSafe(state) && ['reply','collect'].includes(next.outbox?.type)) {
+      const {navigationHistory, navigationIndex, ...saved} = state;
+      // Keep only page state, never input text/DOM or key-entry screens. Use the accepted
+      // collection draft so Back shows what was submitted, not the blank initial form.
+      if (next.outbox.type === 'collect') saved.collection = {...saved.collection, draft:next.outbox.choices};
+      else saved.navigationReply = {action:next.outbox.action,value:next.outbox.value};
+      saved.outbox = null;
+      next = {...next, navigationHistory:[...(navigationHistory ?? []),saved].slice(-32), navigationIndex:null};
+    }
+    // Progress and heartbeats may continue while a previous screen is visible. Any
+    // authoritative decision transition closes it before new controls can appear.
+    if (state.navigationIndex != null && (next.fault || next.pending?.request !== state.pending?.request ||
+        next.view !== state.view || next.operation !== state.operation || next.browserStep !== state.browserStep))
+      next = {...next,navigationIndex:null};
+    return next;
+  }
+
+  function render(state, catalogue) {
+    if (state.navigationIndex != null && navigationSafe(state)) {
+      const saved = state.navigationHistory?.[state.navigationIndex];
+      if (saved) return '<div class="previous-step"><p class="detail">Previous step — already completed. Your current step is saved.</p>' +
+        '<fieldset disabled inert aria-label="Completed step">' + renderCurrent(saved,catalogue) + '</fieldset>' +
+        '<div class="actions">' + (state.navigationIndex > 0 ? button('Back','navigation-back','quiet') : '') +
+        button('Return to current step','navigation-forward','primary') + '</div></div>';
+    }
+    return renderCurrent(state,catalogue) + (navigationSafe(state) && state.navigationHistory?.length ?
+      '<div class="actions">'+button('Back','navigation-back','quiet')+'</div>' : '');
+  }
+
+  function reduceLive(state = initial(), message) {
     // Direct-link waits do not change approval/credential state or fabricate a result.
     if (message?.type === 'help-browser') {
       if (!fields(message,{type:oneOf('help-browser'),run:id,linkId:id,kind:oneOf('billing','pricing','spend','dashboard','model'),status:oneOf('opening','dispatched','failed')}) ||
@@ -1248,7 +1314,7 @@
       if (!fields(message,{type:oneOf('setup-browser-result','setup-browser-copy-result'),kind:oneOf('model','bank','brain','remote','plan'),
           request:nullable(id),operation:nullable(id),outcome:oneOf('done','failed')}) || !step?.copyKind || step.copyKind !== message.kind ||
           message.request !== (state.pending?.request ?? null) || message.operation !== (state.proof?.operation ?? null)) return state;
-      return {...state,outbox:null,browserStep:{...step,...(message.type === 'setup-browser-result' ? {failed:message.outcome === 'failed'} : {copied:message.outcome === 'done'})}};
+      return {...state,outbox:null,browserStep:{...step,...(message.type === 'setup-browser-result' ? {failed:message.outcome === 'failed'} : {copied:message.outcome === 'done',copiedAt:state.now})}};
     }
     if (message?.type === 'bank-browser-opening') {
       return fields(message,{type:oneOf('bank-browser-opening'),operation:id}) &&
@@ -1262,7 +1328,7 @@
     let next=reduceCore(state,message);
     if (!next || next === state) return next;
     const type=next.outbox?.type;
-    let kind=type === 'cloudflare-upgrade' ? 'plan' : type === 'finish-open-claude-connectors' ? 'remote' :
+    let kind=type === 'finish-review-bank' ? 'bank' : type === 'cloudflare-upgrade' ? 'plan' : type === 'finish-open-claude-connectors' ? 'remote' :
       type === 'provider-open' && state.view === 'finish' ? 'brain' :
       type === 'reply' && next.outbox.action === 'open' ? ({'google.choice':'google','passkey.start':'passkey'})[state.pending?.key] : null;
     if (kind) next={...next,browserStep:{kind,startedAt:state.now,copyKind:['bank','brain','remote','plan'].includes(kind)?kind:null}};
@@ -1464,7 +1530,7 @@
   }
   function finishContent(state) {
     const proof = state.proof, busy = !!(state.openRequested || state.reconnect || state.bankRequested);
-    const help = button('Review with Get help', 'help-panel', 'quiet', 'button', !state.boot);
+    const help = state.boot?.readiness?.helpNoteVersion ? button('Review with Get help', 'help-panel', 'quiet') : '';
     const checked = state.sourceStates.filter(item => item.selected && item.phase === 'checked');
     const countLabels = { gmail: 'emails', calendar: 'events', drive: 'Drive files' };
     const counts = checked.filter(item => Object.hasOwn(countLabels, item.sourceId) && tick(item.queryVisible))
@@ -1498,7 +1564,8 @@
         ].filter(Boolean).join(' · '))),
       finishItem('watch', false, 'Folder watch not confirmed by Setup', '', help),
       finishItem('bank', false, 'Bank connection not checked by Setup', '',
-        button('Connect or review your bank', 'finish-open-bank', 'quiet', 'button', busy)),
+        button('Set up Plaid keys', 'finish-open-bank', 'quiet', 'button', busy) +
+        button('Connect or review your bank', 'finish-review-bank', 'quiet', 'button', busy)),
       finishItem('refresh', proof.daily?.state === 'on', proof.daily?.state === 'on' ? 'Daily refresh verified' : 'Daily refresh not confirmed by Setup', '', dailySummary(state)),
       finishItem('claude', claude, claude ? 'Claude on this PC connected' : 'Claude on this PC still needs connecting',
         claude ? 'Claude connection checked.' : '', pendingConnections(state).includes('claude') ?
@@ -1508,7 +1575,7 @@
         button(remoteConfirmed ? 'Review connection' : 'Connect now · 2 min', 'finish-remote', 'quiet', 'button', busy)),
       finishItem('answer', answer, answer ? 'First answer checked, with sources' : 'First answer still needs checking',
         answer ? '' : !claude ? 'The first answer check is waiting for Claude.' : proof.checks === 'timeout' ?
-          'Setup could not confirm the first answer. Automatic checks have stopped. Reopen Setup to check again.' : 'The first answer check is still loading.')
+          'Setup could not confirm the first answer. Choose Check again to recheck.' : 'The first answer check is still loading.')
     ].join('');
     const examples = '<h3>Try one</h3><div class="finish-questions">' + finishQuestions.map((question, index) =>
       `<div class="finish-question"><span>${escape(question)}</span>` +
@@ -1528,9 +1595,10 @@
       start + onboarding + '<div class="finish-grid">' +
       '<section class="finish-panel" aria-labelledby="finish-ready-title"><h2 id="finish-ready-title">Set up and tested</h2>' +
       '<ul class="finish-checklist">' + rows + '</ul>' +
+      button('Check again', 'finish-check-again', 'secondary', 'button', busy) +
       button('Connect QuickBooks', 'finish-quickbooks', 'quiet', 'button', busy) +
       (proof.checks === 'checking' ? text('Setup checks again about every 10 seconds. It can keep checking a slow first load for up to 30 minutes. You can close Setup without cancelling background loading; reopen it to check again.', 'detail') : '') +
-      (proof.checks === 'timeout' ? text('Automatic checks have stopped. Your setup is saved; you can close Setup. Reopen Setup to check again.', 'detail') : '') +
+      (proof.checks === 'timeout' ? text('Automatic checks have stopped. Your setup is saved; you can close Setup. Choose Check again to recheck.', 'detail') : '') +
       (model ? text(`Answers: ${modelLabels[model]}` + (model === 'built-in' ? ' (you can switch to Claude in Settings)' : ''), 'form-support') : '') +
       (google ? text('Your selected Google email, calendar and files are loading in the background.', 'detail') : '') + '</section>' +
       '<div class="finish-guidance"><section class="finish-panel" aria-labelledby="finish-how-title">' +
@@ -1559,14 +1627,6 @@
     const loading = state.sourceStates.filter(item => item.selected && Object.hasOwn(labels, item.phase))
       .map(item => `${sources[item.sourceId]}: ${labels[item.phase]}`);
     return list([...ready, ...(state.verifiedAnswer ? ['✓ First answer checked against your files and email'] : []), ...loading]);
-  }
-
-  // Founder 12-02 item 16: the Brain's existing bank page, opened directly like Open my Brain.
-  const bankLine = 'Add your Plaid keys and connect your bank here, or do this later in Setup.';
-  function bankAction(state) {
-    if (state.view !== 'finish' || !state.proof?.operation) return '';
-    return '<div class="bank-row">' + button('Connect your bank', 'finish-open-bank', 'secondary', 'button',
-      !!state.openRequested || !!state.reconnect || !!state.bankRequested) + `<p class="detail">${escape(bankLine)}</p></div>`;
   }
 
   function bankInputError(clientId, secret, registered) {
@@ -1760,28 +1820,29 @@
         ended ? 'Setup could not confirm the first answer. Open your Brain to check it.' : 'The first answer check is still loading.',
       ...(proof.connection === 'verified' ? ['The Claude connection was checked.'] : []),
     ]) + (proof.checks === 'checking' ? text('Setup checks again about every 10 seconds. It can keep checking a slow first load for up to 30 minutes. You can close Setup without cancelling background loading; reopen it to check again.', 'detail') :
-      ended ? text('Automatic checks have stopped. Your setup is saved; you can close Setup. Reopen Setup to check again.', 'detail') : '');
+      ended ? text('Automatic checks have stopped. Your setup is saved; you can close Setup. Choose Check again to recheck.', 'detail') : '');
   }
 
   function promptBody(state, screen) {
     const { key, context } = state.pending;
+    const reviewed = state.navigationReply?.value;
     switch (key) {
       // The welcome page lays out its own details (welcomeBefore); the form holds only the actions.
       case 'setup.welcome': return screen.expect ? text(screen.expect) : '';
       case 'windows.ready': return '';
       case 'choices.review': return review(state, context);
-      case 'setup.name': return input('displayName', 'Brain name', context.initial, 'required maxlength="256"');
-      case 'setup.slug': case 'slug.collision': return input('slug', 'Short name', context.initial, 'required maxlength="41" aria-describedby="slug-hint"') +
+      case 'setup.name': return input('displayName', 'Brain name', typeof reviewed === 'string' ? reviewed : context.initial, 'required maxlength="256"');
+      case 'setup.slug': case 'slug.collision': return input('slug', 'Short name', typeof reviewed === 'string' ? reviewed : context.initial, 'required maxlength="41" aria-describedby="slug-hint"') +
         `<p id="slug-hint" class="detail">${shortNameHint}</p>`;
       case 'setup.ocr': return text(scanHint) + details('Scanning costs', text(getDisclosure(state, context.costRevision))) + group('Read scanned PDFs',
-        option('ocr', 'true', 'Yes') + option('ocr', 'false', 'No'));
+        option('ocr', 'true', 'Yes', reviewed === true) + option('ocr', 'false', 'No', reviewed === false));
       case 'folder.select': return `<p id="folder-label">${escape(promptFolder(state)?.label ?? 'No folder selected')}</p>${folderCards(state, true)}`;
       case 'folder.include': return text(state.selectedFolder?.selectionId === context.selectionId ? state.selectedFolder.label : 'Review the folder from the current selection.');
       case 'cloudflare.account': {
         const single = onlyCloudflareAccount(context);
         return group(single ? 'Cloudflare account' : 'Cloudflare accounts', '<div class="account-grid">' +
           context.choices.map(choice => option('account', choice.id, single ? choice.label :
-            `${choice.label} (account ending ${choice.accountId.slice(-8)})`, single)).join('') + '</div>') +
+            `${choice.label} (account ending ${choice.accountId.slice(-8)})`, single || reviewed === choice.id)).join('') + '</div>') +
           (context.totalPages > 1 ? text(`Page ${context.page} of ${context.totalPages}`, 'detail') : '');
       }
       case 'cloudflare.paid': return facts([['Selected account', context.label], ['Plan and costs', getDisclosure(state, context.costRevision)]]);
@@ -1826,6 +1887,7 @@
   }
 
   const errorCopy = Object.freeze({ invalid: 'Check the fields and choose an available option.',
+    'reconnect-refresh': 'Setup could not check progress just now. Finish any open Setup step, then choose Check again.',
     'reconnect-daily': 'Setup could not turn on daily refresh. Try Fix daily refresh again or use Get help.',
     'reconnect-google': 'Google did not finish connecting. Try Connect Google again or use Get help.',
     'reconnect-claude': 'Claude did not finish connecting. Try Connect Claude again or use Get help.',
@@ -1863,6 +1925,10 @@
   }
 
   function actionMessage(state, action, values, request) {
+    if (action === 'navigation-back') return navigationSafe(state) && state.navigationHistory?.length ? {type:action} : null;
+    if (action === 'navigation-forward') return state.navigationIndex != null ? {type:action} : null;
+    if (state.navigationIndex != null) return null;
+
     if (action === 'model-open') return {type:'external-browser',kind:'model'};
     if (action === 'browser-return') return {type:'browser-return'};
     if (action === 'browser-copy' && browserStep(state)?.copyKind === 'help') return {type:'help-browser-copy',linkId:state.browserStep.linkId};
@@ -1895,8 +1961,12 @@
     if (action === 'provider') return { type: 'provider-open', operation: values.get('operation') };
     if (['bank-keys-save','bank-keys-later'].includes(action)) return state.bank && state.proof?.operation ?
       {type:action,operation:state.proof.operation,...(action === 'bank-keys-save' ? {environment:values.get('bankEnvironment'),registered:values.get('bankRegistered') === true} : {})} : null;
+    if (action === 'finish-check-again') return finishIdle(state) && !state.bank && !state.reconnect && !state.openRequested && !state.bankRequested ?
+      {type:'finish-reconnect', operation:state.proof.operation, provider:'refresh'} : null;
     if (action === 'finish-fix-daily') return state.view === 'finish' && !state.pending && state.proof?.operation && !state.reconnect ?
       {type:'finish-reconnect', operation:state.proof.operation, provider:'daily'} : null;
+    if (action === 'finish-review-bank') return finishIdle(state) ?
+      {type:'finish-review-bank',operation:state.proof.operation} : null;
     if (action === 'finish-open-bank') return state.view === 'finish' && state.proof?.operation ?
       { type: 'finish-open-bank', operation: state.proof.operation } : null;
     if (action === 'finish-remote' || action === 'finish-remote-copy') return state.view === 'finish' && state.proof?.operation ?
@@ -1914,7 +1984,8 @@
     }
     if (action === 'upgrade' && state.pending?.key === 'cloudflare.paid')
       return { type: 'cloudflare-upgrade', request: state.pending.request };
-    if ((action === 'claude-closed' || action === 'claude-retry') && state.claudeAttempt && state.operation)
+    if (['claude-closed', 'claude-retry', 'claude-continue', 'claude-switch'].includes(action) &&
+        state.claudeAttempt && state.operation && !state.claudeActionSent && claudeActions(state).includes(action.slice(7)))
       return { type: 'claude-action', operation: state.operation.operation, actionId: state.claudeAttempt.actionId, action: action.slice(7) };
     if (action === 'pick-folder' && state.collection) return { type: 'pick-folder', request, revision: state.collection.revision };
     if (action.startsWith('pick-folder-')) {
@@ -1976,6 +2047,10 @@
   function viewKey(state) {
     if (state.fault) return 'paused';
     if (state.pending) return state.pending.key;
+    if (state.operation?.view === 'claude') {
+      const review = {'signed-in':'claude-signed-in','signing-out':'claude-wait','logout-failed':'claude-failed'}[state.claudeAttempt?.step];
+      if (review) return review;
+    }
     if (state.operation?.view === 'claude' && !state.claudeAttempt && !state.openRequested) return 'claude-open';
     if (state.operation?.view === 'claude' && state.claudeAttempt?.step && state.claudeAttempt.step !== 'browser')
       return `claude-${state.claudeAttempt.step}`;
@@ -2006,11 +2081,20 @@
     return screen.now;
   }
 
-  function render(state, catalogue) {
+  function renderCurrent(state, catalogue) {
     const key = viewKey(state);
     if (browserStep(state)) return browserWaitPage(state);
     let screen = Object.hasOwn(catalogue, key) ? catalogue[key] : catalogue.paused;
     const activeWork = workScreen(state, catalogue);
+    if (state.operation?.view === 'claude') {
+      const copy = {
+        'signed-in': {actor:'client', title:'Signed in to Claude', now:'Check that you used the Claude account you want. Continue with it or sign out and choose another account. Your browser may remember the old login; choose the other account on Claude’s sign-in page.', next:''},
+        'signing-out': {actor:'setup', title:'Signing out of Claude', now:'Please wait. Setup is signing out of this Claude account.', next:''},
+        'logout-failed': {actor:'client', title:'Claude sign-out was not confirmed', now:'Setup could not confirm sign-out. Try signing out again before choosing another account.', next:''}
+      }[state.claudeAttempt?.step];
+      if (copy) screen = {...screen,...copy};
+    }
+
     if (activeWork) screen = activeWork;
     if (activeWork && key === 'claude-checking')
       screen = { ...screen, title: 'Checking Claude and your setup tools' };
@@ -2068,7 +2152,7 @@
       body += '<p class="verified" role="status"><span aria-hidden="true">&#10003;</span> Claude is signed in</p>';
     const recovery = state.operation?.view === 'claude' ? claudeAction(state) : null;
     if (recovery) {
-      body += `<div class="actions">${button(recovery === 'closed' ? 'I closed the browser' : 'Try again', `claude-${recovery}`,
+      body += `<div class="actions">${button(recovery === 'closed' ? 'I closed the browser' : state.claudeAttempt?.step === 'logout-failed' ? 'Try signing out again' : 'Try again', `claude-${recovery}`,
         recovery === 'closed' ? 'quiet' : 'primary', 'button', state.claudeActionSent)}</div>`;
       if (recovery === 'closed')
         body += text('Use the taskbar to switch between Setup and your browser. Keep this window open.', 'detail');
@@ -2081,7 +2165,10 @@
         button(screen.action, 'provider', 'primary', 'submit', !!state.openRequested || !!state.reconnect) + '</form>';
       body += operation;
     }
-    if (state.operation?.view === 'claude')
+    if (state.operation?.view === 'claude' && state.claudeAttempt?.step === 'signed-in')
+      body += '<div class="actions">' + button('Continue', 'claude-continue', 'primary', 'button', state.claudeActionSent) +
+        button('Use a different account', 'claude-switch', 'quiet', 'button', state.claudeActionSent) + '</div>';
+    if (state.operation?.view === 'claude' && state.claudeAttempt?.step !== 'signing-out')
       body += `<div class="actions">${button('Continue without it', 'claude-defer', 'quiet')}</div>`;
     if (key === 'model-open') body += modelBillingDetails();
     const waiting = screen.actor === 'setup' || state.operation || key.endsWith('-wait') || key === 'windows';
@@ -2292,7 +2379,7 @@
     /^sk-ant-[\x21-\x7e]+$/.test(value) && !/^sk-ant-(?:admin|oat)/.test(value);
   const api = { validAnthropicMemoryKey, initial, reduce, render, renderHelp, timing, actionMessage, submission, submissionStatus, viewKey, actor,
     errorCopy, errorSelectors, helpStates, helpButton, helpProblem, instructionFor, suggestSlug, providerStatus, browserStep, browserFallback, screenFrame, handoffGuide, workScreen,
-    bankInputError, welcomeFrame, welcomeMore, windowsNextLine, guideCard, guideGroup, waitCard, trustLine, bankLine, checkMark, shortStep,
+    bankInputError, welcomeFrame, welcomeMore, windowsNextLine, guideCard, guideGroup, waitCard, trustLine, checkMark, shortStep,
     finishContent, finishQuestions, onboardingUrl, finishMark, celebrateTitle, celebrateLine, remoteTitle, remoteOfferLine, remoteLine, remotePlanLine, quickbooksTitle, quickbooksOfferLine };
   if (typeof module === 'object' && module.exports) module.exports = api;
   if (global.document) global.SetupForms = api;

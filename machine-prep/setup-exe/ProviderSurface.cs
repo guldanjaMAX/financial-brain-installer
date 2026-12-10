@@ -133,6 +133,7 @@ internal sealed class ProviderSurface
         }
     }
     internal event Action<ProviderOperation> Opening;
+    internal Func<bool> CloudflareCallbackReady;
     internal string CurrentView(ProviderOperation request)
     {
         lock (gate) return current != null && current.Request == request ? current.Capability.View : null;
@@ -218,6 +219,8 @@ internal sealed class ProviderSurface
                 uri.GetLeftPart(UriPartial.Authority) == expected, "PROVIDER_ORIGIN");
             await lease.Authorized.Task.ConfigureAwait(false);
             lease.Lifetime.Token.ThrowIfCancellationRequested();
+            if (wrangler && CloudflareCallbackReady != null && !CloudflareCallbackReady())
+                throw new InvalidOperationException("CLOUDFLARE_CALLBACK_UNAVAILABLE");
             await window.OpenAsync(uri, lease.Capability, lease.Lifetime.Token).ConfigureAwait(false);
             // A native cancel after the wait panel appears returns through the
             // control pipe. Let the authorized starter receive its open ack.
@@ -327,6 +330,7 @@ internal sealed class FolderSelection
     }
     private string ReadIdentity()
     {
+        CloudSourcePolicy.RequireSubfolder(Path);
         var directory = new DirectoryInfo(Path);
         string profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         string documents = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
@@ -395,3 +399,146 @@ internal sealed class FolderSelection
     }
 }
 
+
+// Shared by source selection, saved-choice revalidation and the engine guard.
+// Inspect local provider metadata and file attributes only; never hydrate file contents.
+public static class CloudSourcePolicy
+{
+    private static string Full(string path) {
+        string full = System.IO.Path.GetFullPath(path);
+        return full.Length == System.IO.Path.GetPathRoot(full).Length ? full : full.TrimEnd('\\', '/');
+    }
+    private static string NamedService(string path)
+    {
+        string name = System.IO.Path.GetFileName(Full(path));
+        if (name.Equals("Dropbox", StringComparison.OrdinalIgnoreCase) || name.StartsWith("Dropbox (", StringComparison.OrdinalIgnoreCase)) return "Dropbox";
+        if (name.Equals("OneDrive", StringComparison.OrdinalIgnoreCase) || name.StartsWith("OneDrive - ", StringComparison.OrdinalIgnoreCase)) return "OneDrive";
+        if (name.Equals("Google Drive", StringComparison.OrdinalIgnoreCase) || name.Equals("My Drive", StringComparison.OrdinalIgnoreCase)) return "Google Drive";
+        if (name.Equals("iCloud Drive", StringComparison.OrdinalIgnoreCase) || name.Equals("iCloudDrive", StringComparison.OrdinalIgnoreCase)) return "iCloud Drive";
+        if (name.Equals("Box", StringComparison.OrdinalIgnoreCase)) return "Box";
+        return null;
+    }
+    private static string Setting(string key, string name)
+    {
+        try { return Microsoft.Win32.Registry.GetValue(key, name, null) as string; }
+        catch (IOException) { return null; }
+        catch (UnauthorizedAccessException) { return null; }
+        catch (System.Security.SecurityException) { return null; }
+    }
+    private static IEnumerable<KeyValuePair<string, string>> ConfiguredRoots()
+    {
+        var roots = new List<KeyValuePair<string, string>>();
+        foreach (string variable in new[] { "OneDrive", "OneDriveConsumer", "OneDriveCommercial" })
+            roots.Add(new KeyValuePair<string, string>("OneDrive", Environment.GetEnvironmentVariable(variable)));
+        foreach (string account in new[] { "Personal" }.Concat(Enumerable.Range(1, 9).Select(i => "Business" + i)))
+            roots.Add(new KeyValuePair<string, string>("OneDrive", Setting(@"HKEY_CURRENT_USER\Software\Microsoft\OneDrive\Accounts\" + account, "UserFolder")));
+        foreach (string key in new[] { @"HKEY_LOCAL_MACHINE\Software\Policies\Google\DriveFS", @"HKEY_CURRENT_USER\Software\Google\DriveFS", @"HKEY_LOCAL_MACHINE\Software\Google\DriveFS" }) {
+            string mount = Setting(key, "DefaultMountPoint");
+            if (String.IsNullOrWhiteSpace(mount)) continue;
+            mount = Environment.ExpandEnvironmentVariables(mount);
+            if (mount.Length == 1) mount += @":\";
+            if (mount.Length == 2 && mount[1] == ':') mount += @"\";
+            roots.Add(new KeyValuePair<string, string>("Google Drive", mount));
+            roots.Add(new KeyValuePair<string, string>("Google Drive", System.IO.Path.Combine(mount, "My Drive")));
+        }
+        foreach (string variable in new[] { "APPDATA", "LOCALAPPDATA" }) {
+            string home = Environment.GetEnvironmentVariable(variable);
+            if (String.IsNullOrEmpty(home)) continue;
+            string file = System.IO.Path.Combine(home, @"Dropbox\info.json");
+            try {
+                if (!File.Exists(file) || (File.GetAttributes(file) & FileAttributes.ReparsePoint) != 0) continue;
+                using (var reader = new StreamReader(file)) {
+                    var buffer = new char[16385]; int count = reader.ReadBlock(buffer, 0, buffer.Length);
+                    if (count == buffer.Length) continue;
+                    var info = new System.Web.Script.Serialization.JavaScriptSerializer { MaxJsonLength = buffer.Length, RecursionLimit = 8 }
+                        .DeserializeObject(new string(buffer, 0, count)) as Dictionary<string, object>;
+                    if (info == null) continue;
+                    foreach (string account in new[] { "personal", "business" }) {
+                        object entry, value;
+                        if (!info.TryGetValue(account, out entry)) continue;
+                        var fields = entry as Dictionary<string, object>;
+                        if (fields != null && fields.TryGetValue("path", out value))
+                            roots.Add(new KeyValuePair<string, string>("Dropbox", value as string));
+                    }
+                }
+            } catch (IOException) { }
+              catch (UnauthorizedAccessException) { }
+              catch (ArgumentException) { }
+              catch (InvalidOperationException) { }
+        }
+        // Windows publishes relocated sync roots even when the provider is signed out.
+        string sid;
+        using (var identity = System.Security.Principal.WindowsIdentity.GetCurrent()) sid = identity.User.Value;
+        try {
+            using (var manager = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\SyncRootManager")) {
+                if (manager != null) foreach (string provider in manager.GetSubKeyNames()) {
+                    string service = provider.StartsWith("Dropbox", StringComparison.OrdinalIgnoreCase) ? "Dropbox" :
+                        provider.StartsWith("OneDrive", StringComparison.OrdinalIgnoreCase) ? "OneDrive" :
+                        provider.StartsWith("Google", StringComparison.OrdinalIgnoreCase) ? "Google Drive" :
+                        provider.StartsWith("iCloud", StringComparison.OrdinalIgnoreCase) ? "iCloud Drive" :
+                        provider.StartsWith("Box", StringComparison.OrdinalIgnoreCase) ? "Box" : null;
+                    if (service != null) roots.Add(new KeyValuePair<string, string>(service,
+                        Setting(@"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\SyncRootManager\" + provider + @"\UserSyncRoots", sid)));
+                }
+            }
+        } catch (IOException) { }
+          catch (UnauthorizedAccessException) { }
+          catch (System.Security.SecurityException) { }
+        return roots;
+    }
+    public static string RootService(string path) { return RootService(path, ConfiguredRoots()); }
+    internal static string RootService(string path, IEnumerable<KeyValuePair<string, string>> roots)
+    {
+        string full = Full(path);
+        foreach (var root in roots) {
+            if (String.IsNullOrWhiteSpace(root.Value)) continue;
+            try { if (full.Equals(Full(root.Value), StringComparison.OrdinalIgnoreCase)) return root.Key; }
+            catch (ArgumentException) { }
+            catch (NotSupportedException) { }
+        }
+        return NamedService(full);
+    }
+    public static string RootMessage(string service) { return "Please choose one folder inside " + service + ", not the whole " + service + "."; }
+    public static void RequireSubfolder(string path)
+    {
+        string service = RootService(path);
+        if (service != null) throw new InvalidDataException(RootMessage(service));
+    }
+    public static bool CanSuggestDocuments(string path)
+    {
+        // Redirected Documents is a valid home for the Brain's own files, never an implicit source.
+        var roots = ConfiguredRoots().ToArray();
+        for (var folder = new DirectoryInfo(path); folder != null; folder = folder.Parent)
+            if (RootService(folder.FullName, roots) != null) return false;
+        return true;
+    }
+    internal static bool MostlyOnlineOnly(IEnumerable<uint> attributes)
+    {
+        int files = 0, online = 0;
+        foreach (uint value in attributes.Take(512)) {
+            files++;
+            if ((value & (0x00400000u | 0x00001000u | 0x00040000u)) != 0) online++;
+        }
+        return files != 0 && online > files / 2;
+    }
+    public static bool MostlyOnlineOnly(string path) { return MostlyOnlineOnly(SampleAttributes(path)); }
+    private static IEnumerable<uint> SampleAttributes(string path)
+    {
+        var pending = new Queue<string>(); pending.Enqueue(path);
+        int files = 0, directories = 0;
+        while (pending.Count != 0 && files < 512 && directories++ < 128) {
+            string folder = pending.Dequeue();
+            // A streaming metadata walk, bounded even when a folder contains thousands of subfolders.
+            using (var entries = new DirectoryInfo(folder).EnumerateFileSystemInfos().GetEnumerator()) {
+                int seen = 0;
+                while (seen++ < 1024 && files < 512 && entries.MoveNext()) {
+                    var entry = entries.Current; uint value = (uint)entry.Attributes;
+                    if ((value & 0x10) != 0) {
+                        if (pending.Count < 128 && ((value & 0x400) == 0 || FolderSelection.IsDirectoryPath(entry.FullName)))
+                            pending.Enqueue(entry.FullName);
+                    } else { files++; yield return value; }
+                }
+            }
+        }
+    }
+}

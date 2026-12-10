@@ -20,11 +20,11 @@ internal static class RetryLivenessTest
         if (!value) throw new Exception(name);
         checks++; Console.WriteLine("PASS " + name);
     }
-    private static void Wait(Func<bool> condition, string name)
+    private static void Wait(Func<bool> condition, string name, int timeout = 20000)
     {
         var elapsed = Stopwatch.StartNew();
         while (!condition()) {
-            if (elapsed.ElapsedMilliseconds > 20000) throw new Exception("TIMEOUT_" + name);
+            if (elapsed.ElapsedMilliseconds > timeout) throw new Exception("TIMEOUT_" + name);
             Application.DoEvents(); Thread.Sleep(15);
         }
     }
@@ -84,6 +84,80 @@ internal static class RetryLivenessTest
             host.ShowInTaskbar = false; host.Show();
             host.Close(); Application.DoEvents();
             Check(host.IsDisposed, "paused-with-no-owned-work-closes-in-one-click");
+        }
+    }
+    private static SetupOnboarding ConfirmChoices(string folder)
+    {
+        var onboarding = new SetupOnboarding("fixture-build", new string('b', 64));
+        Dictionary<string, object> prompt = null;
+        Action<object> send = value => {
+            var frame = ControlJson.Object(value);
+            if (Object.Equals(frame["type"], "prompt")) prompt = frame;
+        };
+        Action approve = () => onboarding.Submit(new PromptReply(ControlJson.Obj("v", 2, "type", "reply",
+            "run", prompt["run"], "lease", prompt["lease"], "seq", prompt["seq"], "request", prompt["request"],
+            "key", prompt["key"], "revision", prompt["revision"], "binding", prompt["binding"],
+            "action", "approve", "value", true)), send);
+        onboarding.Open(send);
+        approve();
+        var selection = FolderSelection.Select(folder, 1);
+        onboarding.Collect(ControlJson.Obj("schema", 2, "revision", 1, "displayName", "Retry Books", "slug", "retry-books",
+            "ocr", true, "answerModel", "paid-requested", "folderSelection", ControlJson.Obj("mode", "selected",
+                "selectionId", selection.Id)), selection, send);
+        approve();
+        Check(onboarding.Approved, "confirmed-owner-choices-before-preparation");
+        return onboarding;
+    }
+    private static void OrphanedPreparation(string output, string stage)
+    {
+        string folder = Directory.CreateDirectory(Path.Combine(output, "orphan-" + stage)).FullName;
+        string contracts = Directory.CreateDirectory(Path.Combine(folder, "contracts")).FullName;
+        string ui = Directory.CreateDirectory(Path.Combine(folder, "ui")).FullName;
+        // Let Open load the choices, then fail catalogue validation before starting WebView.
+        File.WriteAllText(Path.Combine(contracts, "setup-catalog-v2.json"), "{\"protocol\":\"setup-control/2\",\"schema\":0}");
+        File.WriteAllText(Path.Combine(contracts, "setup-control-v2.json"), "{}");
+        File.WriteAllText(Path.Combine(ui, "flow.json"), "{}");
+        var onboarding = ConfirmChoices(folder);
+        var engine = EngineSession.StartAttached(Executable, new[] {"parent", folder}, new EngineLaunch {
+            WorkingDirectory = folder, Environment = new Dictionary<string, string>()
+        });
+        using (var broker = new SetupBroker(new string('a', 32), "fixture-build", new string('b', 64), () => 1, null))
+        using (var host = (VisualHost)typeof(VisualHost).GetConstructors(Private).Single().Invoke(new object[] {folder, null, null})) {
+            try {
+                Wait(() => File.Exists(Path.Combine(folder, "creation-ready")), stage + "-helper-started");
+                engine.StopAttachedProcess();
+                Wait(() => engine.HasExited, stage + "-engine-killed");
+                Check(engine.HasLiveOwnedProcesses, stage + "-real-orphan-retains-job");
+                Set(host, "help", new SetupHelp(null));
+                Set(host, "engine", engine); Set(host, "broker", broker);
+                Set(host, "onboarding", onboarding);
+                var tail = new EngineOutputTail();
+                var marker = ("Engine stage " + stage + "\n").ToCharArray();
+                tail.Append(marker, marker.Length); Set(host, "engineOutput", tail);
+                broker.Pause("control-lost");
+                host.ShowInTaskbar = false; host.Show();
+                var elapsed = Stopwatch.StartNew();
+                Invoke(host, "Recover", "control-lost", false);
+                var panel = host.Controls.OfType<RecoveryPagePanel>().Single();
+                Wait(() => panel.Primary.Enabled, stage + "-broker-lease-still-stopping", 15000);
+                panel.Primary.PerformClick();
+                Wait(() => Get<int>(host, "openingAttempts") > 0, stage + "-Try-again-opened", 15000);
+                Check(engine.HasOwnedProcessesExited &&
+                    elapsed.ElapsedMilliseconds < 60000, stage + "-Try-again-reached-new-opening-screen-under-60s");
+                Console.WriteLine("RETRY " + stage + " " + elapsed.ElapsedMilliseconds + " ms from recovery to Opening");
+                var draft = Get<Dictionary<string, object>>(host, "retryDraft");
+                var restored = Get<FolderSelection>(host, "selected");
+                Check(draft != null, stage + "-reopened-form-draft");
+                Check(Object.Equals(draft["displayName"], "Retry Books") &&
+                    Object.Equals(draft["slug"], "retry-books") && Object.Equals(draft["ocr"], true) &&
+                    Object.Equals(draft["answerModel"], "paid-requested"), stage + "-retry-restores-name-address-ocr-model");
+                Check(restored != null && String.Equals(restored.Path, folder, StringComparison.OrdinalIgnoreCase) &&
+                    Object.Equals(ControlJson.Object(draft["folderSelection"])["selectionId"], restored.Id), stage + "-retry-restores-folder");
+                Check(!Get<SetupOnboarding>(host, "onboarding").Approved, stage + "-new-host-requires-fresh-review");
+            } finally {
+                engine.StopOwnedProcesses();
+                engine.DisposeAfterDrain().Wait(5000);
+            }
         }
     }
     private static void AuthHandles()
@@ -165,6 +239,9 @@ internal static class RetryLivenessTest
         using (var independent = Child("child", outsider)) {
             try {
                 Application.EnableVisualStyles();
+                if (args[1] != "tools") OrphanedPreparation(output, "prepare");
+                if (args[1] != "prepare") OrphanedPreparation(output, "tools");
+                if (args[1] != "all") return 0;
                 AuthHandles();
                 using (var noOwner = new Form()) {
                     NativeRecovery.AttachPanel(noOwner, "setup-interrupted", new SetupHelp(null), "offline", false, false,
@@ -191,6 +268,9 @@ internal static class RetryLivenessTest
                 host = (VisualHost)typeof(VisualHost).GetConstructors(Private).Single().Invoke(new object[] { output, null, null });
                 Set(host, "help", new SetupHelp(null));
                 Set(host, "engine", engine); Set(host, "engineCycle", cycle.Task);
+                var leased = new SetupBroker(new string('a', 32), "fixture-build", new string('b', 64), () => 1, null);
+                typeof(SetupBroker).GetField("handoffStarted", Private).SetValue(leased, true);
+                Set(host, "broker", leased);
                 var tail = new EngineOutputTail();
                 var marker = "Engine stage claude\nEngine stop claude claude-auth -\n".ToCharArray();
                 tail.Append(marker, marker.Length); Set(host, "engineOutput", tail);
@@ -247,7 +327,7 @@ internal static class RetryLivenessTest
                 File.WriteAllText(Path.Combine(output, "retry-receipt.txt"), receipt);
                 Console.WriteLine(receipt); return 0;
             } catch (Exception error) {
-                Console.WriteLine("FAIL " + error.GetBaseException().Message); return 1;
+                Console.WriteLine("FAIL " + error.GetBaseException()); return 1;
             } finally {
                 File.WriteAllText(Path.Combine(tree, "engine-stop"), "release");
                 File.WriteAllText(Path.Combine(tree, "child-stop"), "release");

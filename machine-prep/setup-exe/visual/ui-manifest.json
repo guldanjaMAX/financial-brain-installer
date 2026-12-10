@@ -2,9 +2,9 @@
   "schema": 1,
   "files": {
     "app.css": "6fb1c9e17022594e3b4c6e369d6c9ea924c0691949daf913dcd1fef6a8e31344",
-    "app.js": "d9e874bf9735238c8db7c26f65afed206877abc1df6e4b14a51400f666cce4a0",
-    "flow.json": "a02a703817f1c2b666e6d29fb83b432118eb631b6e5cc9eaeaa17c13d010266b",
-    "index.html": "26c75f9f14477505ce453ae700a9d3f6a0d25d591528f9e8a9b2dfe3bc7b3c83",
+    "app.js": "991e62a1219c21435f1336699b913f3289d90252fb1a74cd03a881ee81c030ff",
+    "flow.json": "9728e88bbc76876f9fbeb5838932eebb4d52636ade816e5107e01a1c52ca6b53",
+    "index.html": "de06a306e0dfc7e6706e03f9a605d9d10d9e39cc14bc2767d1b948018081ead7",
     "media/anthropic-api-keys-poster.png": "8594ac3679808e8969287edb19c6d02ccdc700b7aae7fa9ecd0955f79a142340",
     "media/anthropic-api-keys.png": "8594ac3679808e8969287edb19c6d02ccdc700b7aae7fa9ecd0955f79a142340",
     "media/anthropic-billing-poster.png": "5c634b2882e1679e78b53b171f63e45e0cd305cf694bb9eca77f4e9558b56e2f",
@@ -42,6 +42,6 @@
     "media/windows-poster.png": "f8eba4f98284eb18c7ff4a293ffd7b97639488781f65d38727d59dcda191594d",
     "media/windows.webp": "f69c6586f4523ea080a686149a46eb126c11f7f0220df2d2f285002695e0a859",
     "popup-loops.js": "532b5e6831cb5fe30db1ac72ce0efea3d0ee088fcfbb11ed33c10ef28dda0428",
-    "setup-forms.js": "6fa317f146e7d30f7e0eb5f0387745e13de400d4a9a3f760d2fa843738104dc5"
+    "setup-forms.js": "2c9299c3b193d9943e2b44b8f22f27b0b3ffbfb5681d4b2e62086355a1db47b6"
   }
 }

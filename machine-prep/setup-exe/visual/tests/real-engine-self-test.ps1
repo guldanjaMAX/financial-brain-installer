@@ -249,7 +249,7 @@ foreach ($target in @(@{provider='google';number=3},@{provider='claude';number=4
     $event=@(Get-VisualEventLog)[-1]
     $expected=@('plan-existing_this_computer')
     if ($target.provider -ceq 'claude') { $expected+='claude-sign-in' }
-    $expected+=('stage-'+$target.number)
+    $expected+=@(('stage-'+$target.number),'plan-existing_this_computer') # Recheck the host for the saved Finish context.
     Check (($script:Calls -join ',') -ceq ($expected -join ',') -and
         ($event.completed -join ',') -ceq 'tools,kit,create') ('reconnect-revalidates-creation-and-opens-only-'+$target.provider)
 }

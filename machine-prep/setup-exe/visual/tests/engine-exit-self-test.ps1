@@ -79,7 +79,7 @@ $plan=Get-Content (Join-Path $source 'engine-hooks.json') -Raw -Encoding UTF8 | 
 $cases=@(
     @{name='start.ps1';path=(Join-Path $Kit 'start.ps1');lines=@(995,1004,1022,1141,1147)},
     @{name='steps.ps1';path=(Join-Path $Kit 'steps.ps1');lines=@(1573,1577)},
-    @{name='setup.ps1';path=(Join-Path $source 'engine/setup.ps1');lines=@(746,750,753,757)}
+    @{name='setup.ps1';path=(Join-Path $source 'engine/setup.ps1');lines=@(920,924,927,931)}
 )
 $sites=0
 foreach ($case in $cases) {
@@ -188,6 +188,7 @@ internal sealed class RecoveryProbe {
         internal bool Active, HasDrained, HasExited = true;
         internal int RecoverCalls, Pauses;
         internal string LastReason;
+        internal string PauseReason { get { return LastReason; } }
         internal void Recover() { RecoverCalls++; }
         internal void Pause(string reason) { Pauses++; LastReason = reason; }
         internal void Stop() { }
@@ -195,6 +196,7 @@ internal sealed class RecoveryProbe {
         internal void RequestPause() { throw new Exception("UNEXPECTED_ENGINE_PAUSE"); }
     }
     private bool IsDisposed, fixtureOnly, recovering, retryApproved, claudeCheckFailed, claudeStatusFailed;
+    private bool finishedClaudeActive = false;
     private int fallbackExit, openingGeneration, shown;
     private string RenderError, recoveryReason, specificStopReason;
     private readonly Dependency ownership = new Dependency(), startup = new Dependency(), poll = new Dependency(),

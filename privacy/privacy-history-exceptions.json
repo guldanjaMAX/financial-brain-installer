@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "entries": [
+    {
+      "object_id": "6fa7710cd94cfb992a2f63360a58d238878022aa",
+      "kind": "privacy",
+      "category": "collaborator first name",
+      "approved_by": "founder",
+      "approved_on": "2026-12-06",
+      "reason": "Founder extended the 2026-12-02 written exception in 'HISTORY-EXCEPTION-0439.md' to the installer repository on 2026-12-06. This old public comment contains only the first name of the publicly named cofounder. Approval covers this object and category only; every other finding still blocks.",
+      "reference": "in/HISTORY-EXCEPTION-0439.md; INSTEXC-1206 founder approval, 2026-12-06 about 06:50 America/Phoenix"
+    }
+  ]
+}

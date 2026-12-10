@@ -108,9 +108,10 @@ test('the optional Git probe has an absolute deadline: no pipes to drain, then t
   assert.match(fn, /finally \{ \$process\.Dispose\(\) \}/);
   const stop = engine.slice(engine.indexOf('function Stop-GitProbeTree('), engine.indexOf('function Invoke-GitVersion('));
   assert.match(stop, /System32\\taskkill\.exe'\),\('\/T \/F \/PID '\+\$Process\.Id\)/);
-  assert.match(stop, /\$killer\.WaitForExit\(2000\)/, 'tree stop is bounded');
-  assert.match(stop, /\$Process\.Kill\(\)/);
-  assert.match(stop, /\} catch \{ \}\s*try/);
+  assert.match(stop, /if \(\$killer\.WaitForExit\(\$waitMs\)\)/, 'tree stop is bounded');
+  assert.match(stop, /\$stopped=\$killer\.ExitCode -eq 0/);
+  assert.match(stop, /Get-CimInstance -ClassName Win32_Process .* -OperationTimeoutSec 1/);
+  assert.match(stop, /Stop-Process -InputObject \$target -Force/);
   const test = engine.slice(engine.indexOf('function Test-Git {'), engine.indexOf('function Use-ExistingGit'));
   assert.match(test, /Invoke-GitVersion \$candidate\.Path\n/, 'production call uses the 10 s default');
   const native = read('tests/onewin18u-git-native-self-test.ps1');

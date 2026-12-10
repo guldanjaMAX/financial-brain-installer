@@ -25,7 +25,7 @@
     const journey = continuation === true ? api.SetupTestJourney?.create(api) : null;
     if (continuation === true && !journey) throw Error('SETUP_TEST_JOURNEY_MISSING');
     let pending = null, preview = null, done = false, collected = false, lastStep = 'none', waitingSince = 0;
-    let finishWaitUntil = 0, finishState = '';
+    let finishWaitUntil = 0, finishState = '', claudeReview = null;
     const sent = new Set(), actions = [];
     const doc = api.document, bridge = api.chrome.webview;
     function finish(pass, reason, cardText = '') {
@@ -57,6 +57,9 @@
     }
     function tick() {
       if (done) return;
+      if (claudeReview) {
+        click(claudeReview.action, claudeReview.identity); return;
+      }
       if (finishWaitUntil && !pending && api.Date.now() > finishWaitUntil) return finish(false, 'finish-checks-overdue:' + finishState);
       if (pending?.key === 'answer.check') {
         // The actual prompt, presentation binding and visible five-part card must all agree.
@@ -107,7 +110,15 @@
       else if (message?.type === 'event' && message.event) {
         lastStep = message.event.step;
         if (['stop', 'first-check-stop'].includes(message.event.step)) finish(false, 'engine-stop');
-      } else if (message?.type === 'operation-open' && ['cloudflare', 'claude'].includes(message.provider ?? message.view))
+      } else if (message?.type === 'operation-open' && message.provider === 'claude') {
+        claudeReview = {operation:message.operation, action:'provider', identity:message.request};
+      } else if (message?.type === 'claude-attempt' && claudeReview?.operation === message.operation) {
+        if (message.step === 'signed-in') claudeReview = {...claudeReview, action:'claude-continue', identity:message.actionId};
+        else if (message.step !== 'browser') finish(false,'claude-not-signed-in');
+      } else if (message?.type === 'operation-result' && claudeReview?.operation === message.operation) {
+        claudeReview = null;
+        if (message.result !== 'verified') finish(false,'claude-not-signed-in');
+      } else if (message?.type === 'operation-open' && message.provider === 'cloudflare')
         finish(false, 'browser-sign-in-requested:' + (message.provider ?? message.view)); // test mode must not need a person
       else if (message?.type === 'installation-finish') {
         if (journey && journey.matched) { journey.finish(message); return; }

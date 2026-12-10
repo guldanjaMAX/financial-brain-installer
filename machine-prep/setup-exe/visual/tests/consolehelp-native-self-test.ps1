@@ -138,13 +138,26 @@ $helpSource=@'
 using System;
 using System.IO;
 using System.Reflection;
+// The shell known-folder API ignores a process-only LOCALAPPDATA override.
+// Resolve only this known folder to the fixture so the real launcher cannot write owner notes.
+static class Environment {
+    public static class SpecialFolder {
+        public const System.Environment.SpecialFolder LocalApplicationData = System.Environment.SpecialFolder.LocalApplicationData;
+        public const System.Environment.SpecialFolder Windows = System.Environment.SpecialFolder.Windows;
+    }
+    public static string GetFolderPath(System.Environment.SpecialFolder folder) {
+        return folder == SpecialFolder.LocalApplicationData
+            ? System.Environment.GetEnvironmentVariable("LOCALAPPDATA")
+            : System.Environment.GetFolderPath(folder);
+    }
+}
 class HelpProbe {
     static int Main() {
         var save = typeof(LegacyProgram).GetMethod("SaveHelpNote", BindingFlags.Static | BindingFlags.NonPublic);
         if (save == null) return 1;
         string path = null;
         for (int i=1;i<=12;i++) path=(string)save.Invoke(null,new object[] { new[] { "csharp-"+i } });
-        string root=Path.Combine(Environment.GetEnvironmentVariable("LOCALAPPDATA"),"FinancialBrain","help");
+        string root=Path.Combine(System.Environment.GetEnvironmentVariable("LOCALAPPDATA"),"FinancialBrain","help");
         if (path != Path.Combine(root,"Financial Brain help note.txt")) return 2;
         if (Directory.GetFiles(root,"Financial Brain help note*.txt").Length != 6) return 3;
         if (File.ReadAllText(path).Trim() != "csharp-12") return 4;
@@ -159,6 +172,7 @@ $helpCs=Join-Path $Output 'help.cs'; $helpExe=Join-Path $Output 'help.exe'
 $launcher=Join-Path $Root 'source\setup-exe\FinancialBrainSetup.cs'
 & $csc /nologo /define:TEXT_ONLY /main:HelpProbe /platform:x64 ('/out:'+$helpExe) $helpCs $launcher
 if ($LASTEXITCODE -ne 0) { throw 'CONSOLEHELP_LAUNCHER_COMPILE' }
+$env:LOCALAPPDATA=Join-Path $Output 'launcher'
 & $helpExe
 Check ($LASTEXITCODE -eq 0) 'real-launcher-shares-bounded-history'
 Write-Host ('PASS '+$script:checks+'/'+$script:checks+' native console/help decisions including compiled launcher')

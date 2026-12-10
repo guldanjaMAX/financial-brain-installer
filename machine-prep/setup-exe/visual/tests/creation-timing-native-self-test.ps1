@@ -34,7 +34,7 @@ foreach ($step in $steps) {
 $valid='Setup timing 4444444444444444 2 1 first-files-load 1800000000000 1800000120000 120000 3 done'
 Check ([CreationTimingProbe]::Fields($valid)) 'all-content-free-fields-read-back'
 $invalid=@(
-    $valid+' SYNTHETIC_PRIVATE',
+    ($valid+' SYNTHETIC_PRIVATE'),
     $valid.Replace('first-files-load','SYNTHETIC_PRIVATE'),
     $valid.Replace(' 2 1 ',' 2 2 '),
     $valid.Replace(' 2 1 ',' 100001 0 '),
@@ -53,7 +53,7 @@ if ($script:Checks -ne 51) { throw 'CREATION_TIMING_NATIVE_COUNT' }
 . (Join-Path $Root 'source/setup-exe/setup-control.ps1')
 $script:Relayed=New-Object 'System.Collections.Generic.List[string]'
 function Write-Host([string]$Object) { $script:Relayed.Add($Object) }
-$payload=@($valid,'SYNTHETIC_PRIVATE',$valid+' SYNTHETIC_PRIVATE',($valid.Replace('done','running')))
+$payload=@($valid,'SYNTHETIC_PRIVATE',($valid+' SYNTHETIC_PRIVATE'),($valid.Replace('done','running')))
 $reader=[IO.StringReader]::new(($payload -join "`n")+"`n")
 try {
     $pending=$reader.ReadLineAsync()

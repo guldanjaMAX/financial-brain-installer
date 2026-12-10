@@ -4,6 +4,7 @@ param([Parameter(Mandatory=$true)][string]$Source,
       [Parameter(Mandatory=$true)][string]$Output)
 Set-StrictMode -Version 2.0
 $ErrorActionPreference='Stop'
+. (Join-Path $PSScriptRoot 'fixtures/native-source-block.ps1')
 if ($PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1) { throw 'POWERSHELL_51_REQUIRED' }
 $Source=[IO.Path]::GetFullPath($Source); $Output=[IO.Path]::GetFullPath($Output)
 if (Test-Path -LiteralPath $Output) { throw 'OUTPUT_MUST_BE_FRESH' }
@@ -62,8 +63,8 @@ Invoke-Expression ($reader.Replace("[Environment]::GetFolderPath('MyDocuments')"
 $legacyBlock=Get-VisualEngineScript (Join-Path $kit 'steps.ps1')
 if ($kit -cne $legacyKit -or $legacyBlock -isnot [scriptblock]) { throw 'LEGACY_FINISHED_KIT_LOOKUP_FAILED' }
 Write-Host 'PASS actual legacy Documents loader and verified overlay; no script/product child executed'
-$progress=Between $recovery 'internal static class NativeSetupProgress' '// Presentation only: no engine dispatch'
-$rerun=Between $launcher 'internal static class FinishedSetupRerun' 'internal sealed class SetupLaunchLock'
+$progress=Get-NativeSourceBlock $recovery 'internal static class NativeSetupProgress'
+$rerun=Get-NativeSourceBlock $launcher 'internal static class FinishedSetupRerun'
 # Compiles the actual candidate methods. UI methods compile but never run.
 $code=@'
 using System;
