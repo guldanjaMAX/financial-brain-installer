@@ -1,0 +1,98 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync,mkdtempSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {runSupportSend,recordHelpCheckup} from '../support-send.mjs';
+import {collectLocalHelpEvidence,buildHelpEvidence} from '../help-evidence.mjs';
+import {collectHelpBundle} from '../help-bundle-data.mjs';
+import {helpNoteTool,sendHelpNote} from '../worker/src/lib/help-note.js';
+import {createProductFixture} from '../worker/test/product-contract-fixture.mjs';
+import {freshnessReport} from '../worker/src/lib/store-d1.js';
+import {runCustomApiWorker} from '../worker/src/lib/custom-api.js';
+const now=Date.parse('2026-12-11T16:00:00.000Z');
+const stamp='2026-12-11T15:00:00.000Z';
+const source={name:'fixture',kind:'custom_api',state:'broken',reason_code:'CONFIG_ENDPOINT_REDIRECT',
+  issue_code:'CONFIG_ENDPOINT_REDIRECT',last_good_run_at:stamp,last_attempt_at:stamp};
+const checkup={productVersion:'0.4.48',completed:true,sources:[source],checks:[{name:'network',status:'ok'}],
+  diagnostics:{observed_at:stamp,bank_tie_out_reason:'tie_out_gap',daily_last_result:'failed',daily_last_run_age_h:1}};
+test('gap 1: the diagnostic phrase collects and previews on Windows and Mac before sending',async t=>{
+  const skill=readFileSync(new URL('../skills/financial-brain-technician/SKILL.md',import.meta.url),'utf8');
+  const help=skill.split('## Help with my Brain')[1].split('## Reconnect Microsoft')[0];
+  assert.match(help,/diagnostic help.*bounded CLI/);
+  assert.doesNotMatch(help,/Use `brain_send_help_note` or cloud `send_help_note` first/);
+  assert.match(help,/short note/);
+  assert.match(helpNoteTool('fixture').description,/explicit yes/);
+  for(const platform of ['win32','darwin']){
+    const temp=mkdtempSync(join(tmpdir(),'helpdiag-'));
+    t.after(()=>rmSync(temp,{recursive:true,force:true}));
+    let collected=0,posts=0;
+    const result=await runSupportSend({prepare:true,reply_to:'owner@example.invalid'},{
+      temp,now:()=>now,platform,productVersion:'0.4.48',readJournal:()=>'',write:()=>{},helpRecipients:[],
+      runCheckup:async()=>{collected++;recordHelpCheckup(checkup,{temp,now:()=>now});},
+      fetch:async()=>{posts++;throw new Error('unexpected transport');}
+    });
+    assert.equal(collected,1,'bounded diagnostic collector was reached');
+    assert.equal(result.status,'prepared');assert.equal(result.payload.platform,platform);
+    assert.match(result.review,/Source 1 custom_api: broken \(CONFIG_ENDPOINT_REDIRECT\)/);
+    assert.equal(posts,0,'preview never sends');
+  }
+});
+test('daily last_result and heartbeat age are dropped after the local evidence decision',()=>{
+  const observe=last_result=>collectLocalHelpEvidence({checkup,manifest:{brain:{domain:'brain.invalid'}},now,
+    daily:{enabled:true,last_result,last_run_at:stamp,reasonEvidence:{present:true,enabled:true,fired:true,last_run_at:stamp,exit_code:0}},
+    installedCopies:[{version:'0.4.48'}]});
+  const failed=observe('failed'),complete=observe('complete');
+  assert.ok(failed.diagnostics.daily_proof.fired);
+  assert.equal(buildHelpEvidence(failed,now),buildHelpEvidence(complete,now));
+  assert.ok(!JSON.stringify(collectHelpBundle(failed,now)).includes('daily_last_result'));
+  assert.ok(!buildHelpEvidence(failed,now).includes('daily_last_run_age_h'));
+});
+test('store exact config code survives the source row but is other in the reason table',()=>{
+  const evidence=buildHelpEvidence(checkup,now);
+  assert.match(evidence,/Source 1 custom_api: broken \(CONFIG_ENDPOINT_REDIRECT\)/);
+  assert.match(evidence,/Reason source 1: other \|/);
+  assert.equal(collectHelpBundle(checkup,now).sources[0].issue_code,'CONFIG_ENDPOINT_REDIRECT');
+});
+test('new Outlook calendar reason codes are lost by both diagnostic projections',()=>{
+  for(const reason_code of ['OUTLOOK_CALENDAR_REFRESH_PENDING','OUTLOOK_CALENDAR_EVENT_DETAILS_MISSING']){
+    const input={...checkup,sources:[{...source,kind:'microsoft',reason_code,issue_code:reason_code}]};
+    const text=buildHelpEvidence(input,now);const bundle=collectHelpBundle(input,now);
+    assert.match(text,/Source 1 microsoft: broken \(unknown\)/);
+    assert.match(text,/Reason source 1: other \|/);
+    assert.equal(bundle.sources.length,1);assert.equal(bundle.sources[0].issue_code,undefined);
+  }
+});
+test('encrypted attachment converts a sign-in source state to unknown',()=>{
+  const input={...checkup,sources:[{...source,kind:'gmail',state:'needs_you',reason_code:'AUTH_EXPIRED'}]};
+  assert.match(buildHelpEvidence(input,now),/Source 1 gmail: needs_you/);
+  const bundle=collectHelpBundle(input,now);assert.equal(bundle.sources.length,1);assert.equal(bundle.sources[0].state,'unknown');
+});
+test('aggregate bank tie-out survives the text but is absent from the attachment',()=>{
+  assert.match(buildHelpEvidence(checkup,now),/Bank balance check: tie_out_gap/);
+  assert.ok(!JSON.stringify(collectHelpBundle(checkup,now)).includes('tie_out_gap'));
+});
+test('a real successful custom API save has no generic last-good-run field',async t=>{
+  const f=await createProductFixture();t.after(()=>f.close());
+  const config={enabled:true,source:'fixture-store',base_url:'https://store.invalid/api',token_secret:'CUSTOM_API_TOKEN_FIXTURE',
+    endpoints:[{name:'records',path:'/records',row_key:['id'],document:{group_by:[],title_template:'Synthetic records',body_template:'{{rows_table}}',fields:['id','value']}}]};
+  Object.assign(f.env,{CUSTOM_API_CONFIG:JSON.stringify(config),CUSTOM_API_TOKEN_FIXTURE:'synthetic-bearer-value'});
+  let reads=0,result;
+  for(let i=0;i<20;i++){
+    result=await runCustomApiWorker(f.env,{now:()=>new Date(now),fetchImpl:async()=>{reads++;return Response.json([{id:'row',value:3}]);},sleep:async()=>{}});
+    if(result.status==='completed'&&result.saved!==false)break;
+  }
+  assert.ok(reads>0,'real provider pull was dispatched to an injected transport');
+  assert.equal(result.status,'completed');assert.notEqual(result.saved,false);
+  assert.equal(f.first("SELECT last_ingest_at FROM sources WHERE name='fixture-store'").last_ingest_at,new Date(now).toISOString());
+  const report=await freshnessReport(f.env,{now});const row=report.sources.find(s=>s.name==='fixture-store');
+  assert.ok(row,'real freshness SQL projection reached');assert.equal(row.state,'ok');assert.equal(row.last_good_run_at,null);
+  assert.equal(f.first("SELECT COUNT(*) AS n FROM sync_runs WHERE source='fixture-store'").n,0);
+});
+test('observed cloud mail success is also omitted from the help payload',()=>{
+  const input={...checkup,diagnostics:{...checkup.diagnostics,cloud_connections:[{provider:'microsoft',
+    code:null,last_attempt_at:stamp,last_success_at:stamp}]}};
+  assert.equal(input.diagnostics.cloud_connections.length,1);
+  assert.equal(buildHelpEvidence(input,now),buildHelpEvidence(checkup,now));
+  assert.deepEqual(collectHelpBundle(input,now),collectHelpBundle(checkup,now));
+});

@@ -165,9 +165,11 @@ test('reading a document with injected send instructions never dispatches a note
   assert.equal(f.seen.sql.some(sql => /INSERT INTO public_request_quotas/.test(sql)), false);
 });
 
-test('owner rules and technician prefer the tool, CLI, own mail, then email link', () => {
+test('diagnostic help prefers the bounded collector and retains approved short-note fallbacks', () => {
   for (const assistant of ['claude', 'codex']) {
     const guide = renderOwnerRulesSection({ assistant });
+    assert.match(guide, /bounded CLI/);
+    assert.match(guide, /one preview/);
     assert.match(guide, /brain_send_help_note/);
     assert.match(guide, /exact note/);
     assert.match(guide, /own connected email/);
