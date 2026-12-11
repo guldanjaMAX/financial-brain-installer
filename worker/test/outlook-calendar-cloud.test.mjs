@@ -714,3 +714,35 @@ test('non-allowlisted or non-string scopes never replace a valid sealed refresh 
   assert.equal(f.calls.length, calls + 1, 'callback rejected grant before any profile read');
   assert.equal(f.first('SELECT token_sealed FROM microsoft_cloud_connections').token_sealed, null);
 });
+
+test('a completed calendar window proves its declared history and owner remedies contain no CLI limit flag',async t=>{
+ const f=await fixture(t);await f.enroll();
+ const {coverageGapReport}=await import('../src/lib/store-d1.js');
+ const calendarGaps=async()=> (await coverageGapReport(f.env,{now:epoch})).gaps.filter(g=>g.source===source);
+ assert.ok((await calendarGaps()).some(g=>g.type==='history_unproven'),'registered source reached history decision before reading');
+ assert.equal((await f.run({items:1})).committed,1);assert.notEqual(f.cursor().pending,null);
+ assert.equal(f.first('SELECT last_complete_sweep_at FROM sources WHERE name=?',source).last_complete_sweep_at,null);
+ assert.ok((await calendarGaps()).some(g=>g.type==='history_unproven'),'a partial page cannot certify history');
+ assert.equal((await f.run()).failed,0);assert.equal(f.cursor().complete,true);assert.equal(f.cursor().pending,null);
+ const saved=f.first('SELECT * FROM sources WHERE name=?',source);assert.equal(saved.status,'ready');
+ assert.ok(saved.last_complete_sweep_at,'terminal calendar checkpoint saves complete-window history');
+ assert.deepEqual(JSON.parse(saved.scope).window_start,f.cursor().window.start);
+ assert.equal((await calendarGaps()).some(g=>g.type==='history_unproven'),false);
+ const mail=(await coverageGapReport(f.env,{now:epoch})).gaps.filter(g=>g.source==='outlook');
+ assert.ok(mail.some(g=>g.type==='history_unproven'),'calendar completion never certifies mail history');
+ assert.ok(mail.every(g=>!g.remedy?.includes('--limit')),'owner remedy is plain language');
+ f.raw('UPDATE refresh_sources SET next_attempt_at=0,next_cloud_at=0 WHERE source=?',source);
+ t.mock.method(Date,'now',()=>epoch+7*86400000);f.db.function('unixepoch',{varargs:true},()=>(epoch+7*86400000)/1000);
+ f.graph=async()=>Response.json({value:[{id:'fixture-next'}],'@odata.nextLink':delta('continuing')});
+ await f.run({pages:1,items:1});
+ assert.equal(f.cursor().complete,false);assert.equal(f.first('SELECT last_complete_sweep_at FROM sources WHERE name=?',source).last_complete_sweep_at,null,'an unfinished new window cannot borrow the prior proof');
+ assert.ok((await calendarGaps()).some(g=>g.type==='history_unproven'));
+});
+
+test('all source-history remedies use owner language without an item-limit command flag',async t=>{
+ const f=await fixture(t);const kinds=['drive','gmail','calendar','imap','imessage','whatsapp','microsoft','dropbox','slack','notion','hubspot','quickbooks','zoom','plaid','custom_api','upload','iphone-backup'];
+ for(const kind of kinds)f.raw("INSERT INTO sources(name,kind,status,created_at) VALUES(?,?,'ready','2026-12-10')",'fixture-remedy-'+kind,kind);
+ const {coverageGapReport}=await import('../src/lib/store-d1.js');const report=await coverageGapReport(f.env,{now:epoch});
+ for(const kind of kinds){const gap=report.gaps.find(g=>g.source==='fixture-remedy-'+kind&&g.type==='history_unproven');
+  assert.ok(gap,'real history decision reached for '+kind);assert.ok(gap.remedy);assert.doesNotMatch(gap.remedy,/--limit/);}
+});

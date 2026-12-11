@@ -4015,23 +4015,23 @@ const REFRESHABLE_SOURCE_KINDS = new Set([
 function sourceOwnerRemedy(source, concern = "refresh") {
   const kind = String(source?.kind || "").toLowerCase();
   const full = {
-    drive: "Reconnect Google if access has expired, then run a full Drive sync with no --limit.",
-    gmail: "Reconnect Google if access has expired, then run a full Gmail sync with no --limit.",
-    calendar: "Reconnect Google if access has expired, then run Calendar with --reset and no --limit for the configured historical scope.",
-    imap: "Check the mailbox connection, then run a full IMAP sync with --reset and no --limit.",
-    imessage: "On the owner Mac, confirm Full Disk Access, then run iMessage with --reset and no --limit. That records a complete sweep of the selected local Messages database end to end, and nothing beyond it. A conversation still in progress is held rather than cut, so the sweep's date range ends at the newest message already delivered and the run names how many conversations are still open; ordinary capture delivers those once quiet. Load a reviewed iPhone backup or export when older, deleted, or attachment-only history matters.",
+    drive: "Reconnect Google if access has expired, then run a complete Drive sync.",
+    gmail: "Reconnect Google if access has expired, then run a complete Gmail sync.",
+    calendar: "Reconnect Google if access has expired, then restart the complete Calendar read for the configured historical scope.",
+    imap: "Check the mailbox connection, then run a complete mailbox read from the beginning.",
+    imessage: "On the owner Mac, confirm Full Disk Access, then restart the complete Messages read. That records a complete sweep of the selected local Messages database end to end, and nothing beyond it. A conversation still in progress is held rather than cut, so the sweep's date range ends at the newest message already delivered and the run names how many conversations are still open; ordinary capture delivers those once quiet. Load a reviewed iPhone backup or export when older, deleted, or attachment-only history matters.",
     whatsapp: "Keep the phone linked for new messages and load an owner-provided export for any history from before the link date.",
-    microsoft: "Reconnect Microsoft 365 if access has expired, then run a full Microsoft sync with no --limit.",
-    dropbox: "Reconnect Dropbox if access has expired, then run a full Dropbox sync with no --limit.",
+    microsoft: "Reconnect Microsoft 365 if access has expired, then let Outlook finish reading its selected folders and configured calendar window; check Sources for progress.",
+    dropbox: "Reconnect Dropbox if access has expired, then run a complete Dropbox sync.",
     slack: "Reconnect Slack if access has expired, then traverse every accessible channel without bounded thread limits. Removed or inaccessible conversations remain an explicit connector limitation.",
     notion: "Reconnect Notion if access has expired, share the intended pages with the integration, then traverse those pages without block limits. Pages removed from integration access remain an explicit limitation.",
     hubspot: "Reconnect HubSpot if access has expired, then capture every intended object type. Permanently deleted objects remain an explicit connector limitation.",
     quickbooks: "Reconnect the intended QuickBooks company if access has expired, then capture every intended entity type. Deleted records remain an explicit connector limitation. For QuickBooks Desktop, open QuickBooks on the connected PC so the next scheduled read can run.",
-    zoom: "Reconnect Zoom if access has expired, then run a full Zoom sync with no --limit.",
+    zoom: "Reconnect Zoom if access has expired, then run a complete Zoom sync.",
     plaid: "Reconnect the intended financial institutions, resolve any account that needs attention, then run the bank sync again.",
     custom_api: "Check the custom API key and endpoint contract, then run the custom API pull again.",
-    upload: `Re-run the whole folder for source "${source?.name}" with no --limit, then resolve every unreadable or unsupported file it reports.`,
-    "iphone-backup": "Create a current, readable iPhone backup and load that whole snapshot again with no --limit. Load important attachment-only content separately when a message row has no searchable text.",
+    upload: `Re-run the whole folder for source "${source?.name}" from beginning to end, then resolve every unreadable or unsupported file it reports.`,
+    "iphone-backup": "Create a current, readable iPhone backup and load that whole snapshot again from beginning to end. Load important attachment-only content separately when a message row has no searchable text.",
   }[kind];
   if (full) return full;
   return concern === "refresh"

@@ -37,11 +37,12 @@ function parseCursor(raw) {
 const observation = c => c.window.start + ':' + c.rebaselines;
 function receipt(c, complete = false) {
   return prepare(`UPDATE sources SET status=?,stale_reason=?,scope=?,
-    last_ingest_at=CASE WHEN ? THEN strftime('%Y-%m-%dT%H:%M:%fZ','now') ELSE last_ingest_at END
+    last_ingest_at=CASE WHEN ? THEN strftime('%Y-%m-%dT%H:%M:%fZ','now') ELSE last_ingest_at END,
+    last_complete_sweep_at=CASE WHEN ? THEN strftime('%Y-%m-%dT%H:%M:%fZ','now') ELSE NULL END
     WHERE name='outlook-calendar' AND kind='microsoft'`)
     .bind(complete && !c.detailsMissing ? 'ready' : 'pending', c.detailsMissing ? 'OUTLOOK_CALENDAR_EVENT_DETAILS_MISSING' : complete ? null : 'OUTLOOK_CALENDAR_REFRESH_PENDING',
       JSON.stringify({ window_start: c.window.start, window_end: c.window.end, observation: observation(c),
-        previous_observation: c.previousObservation ?? null }), Number(complete));
+        previous_observation: c.previousObservation ?? null }), Number(complete), Number(complete && !c.detailsMissing));
 }
 function statusEnvelope(id, state, c, detailsMissing = false) {
   return withFirstPartySourceProvenance({ source_type: SOURCE, source_id: 'status:outlook:event:' + id,

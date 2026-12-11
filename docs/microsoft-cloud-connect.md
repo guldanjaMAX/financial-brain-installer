@@ -85,7 +85,9 @@ its current location or schedule is unknown, without claiming cancellation. A la
 live event clears the retained status. A 410 restarts this calendar cursor without
 resetting mail. After a rebaseline or range change, an unseen old event remains
 historical with unverified current status until reread; absence never proves deletion.
-A partial or failed calendar pass also leaves retained active schedules unverified
+A completed calendar window proves history only within that configured window;
+it does not certify mailbox history or dates outside the window. A partial new
+window clears that completion proof. A partial or failed calendar pass also leaves retained active schedules unverified
 until the next complete pass. The existing data-derived confidence ceiling applies
 internally to that retained schedule evidence. Owner answers keep the five-part contract and show missing
 evidence in words, without confidence labels or percentages.
