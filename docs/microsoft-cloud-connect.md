@@ -45,7 +45,9 @@ second writer against either source. No existing cursor is adopted or reset by s
    grants the read-only permission. If the owner is that administrator, this is the
    same person. Otherwise forward that link to the firm's administrator. An admin
    consent return alone does not connect a mailbox or authorize an ingest.
-6. In the Brain, the owner signs in with their passkey, opens Access > Microsoft,
+6. At the Brain's normal web address, the owner signs in with their passkey and
+   opens Access. Use its in-app Connect Microsoft button to open the task page;
+   do not email a task-page deep link (the owner session is same-site only). The owner
    clicks Connect Microsoft, selects the intended work/school mailbox, completes
    MFA and grants consent if prompted. The callback uses PKCE, one-time state and
    a browser cookie. Returning to the task page enables the exact verified mailbox

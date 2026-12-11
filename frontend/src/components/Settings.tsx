@@ -283,8 +283,9 @@ export function AddPasskeyContext({ busy, hostname, onContinue, onCancel }: {
 }
 
 // Keep access management available even when the separate bank inventory is unreadable.
-export function Settings({ devices, connections, onChange, onBanks, workspace = false }: {
+export function Settings({ devices, connections, onChange, onBanks, workspace = false, microsoftCloudEnabled = false }: {
   workspace?: boolean;
+  microsoftCloudEnabled?: boolean;
   devices: Device[];
   connections: Connection[];
   onChange: () => void;
@@ -368,6 +369,10 @@ export function Settings({ devices, connections, onChange, onBanks, workspace = 
           </p>
         </section>
       )}
+      {microsoftCloudEnabled && <Section title="Microsoft" headerInCard children={null}
+        blurb="Read your Outlook email and calendar. Your Brain never sends, changes or deletes anything."
+        action={<a className={BANK_BUTTON} href="/app/connect/microsoft">Connect Microsoft</a>}
+      />}
       <div className="grid gap-4 md:grid-cols-2 [&>section]:mt-0">
       <Section
         title="Your passkeys"

@@ -276,6 +276,7 @@ export function OwnerWorkspace({ owner, me, view, setView, refresh, notice }: {
             </section>}
             {view === "access" && (
               <Settings workspace
+                microsoftCloudEnabled={typeof document !== "undefined" && document.getElementById("root")?.dataset.microsoftCloud === "1"}
                 devices={me.devices || []}
                 connections={me.connections || []}
                 onChange={refresh}

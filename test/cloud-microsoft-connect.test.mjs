@@ -39,7 +39,8 @@ test('owner setup creates a single-tenant app, 24-month secret, verified secret 
  const password=JSON.parse(f.calls.find(c=>c.url.endsWith('/addPassword')).opts.body);
  assert.equal(password.passwordCredential.endDateTime,'2028-12-04T12:00:00.000Z');
  const consent=new URL(result.adminConsentUrl);assert.equal(consent.pathname,'/'+tenant+'/v2.0/adminconsent');
- assert.equal(consent.searchParams.get('client_id'),client);assert.ok(f.lines.every(s=>!s.includes('fixture-client-secret')));
+ assert.equal(consent.searchParams.get('client_id'),client);
+ assert.equal(f.lines.at(-1),'Next: open https://fixture.workers.dev/app?view=access and choose Connect Microsoft.');assert.ok(f.lines.every(s=>!s.includes('fixture-client-secret')));
 });
 for(const variation of ['logging','partial','existing','domain','review'])test(`${variation} stops before owner sign-in or app creation`,async()=>{
  const {configureCloudMicrosoft}=await load();const f=fixture(),m=manifest();let reads=0;

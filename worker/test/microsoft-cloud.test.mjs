@@ -151,3 +151,11 @@ for(const extra of ['openid profile email','openid profile email Mail.Send','ope
   assert.equal(f.calls.length,1,'rejected scope is checked before profile or enrollment');
  }
 });
+
+test('the real app shell carries the Microsoft feature flag for the in-app Access button',async t=>{
+ const f=await fixture(t);const response=await f.worker.fetch(new Request(BASE+'/app?view=access'),f.env,{});
+ assert.equal(response.status,200);assert.match(await response.text(),/id="root"[^>]*data-microsoft-cloud="1"/);
+ delete f.env.CLOUD_MICROSOFT_ENABLED;
+ const disabled=await f.worker.fetch(new Request(BASE+'/app?view=access'),f.env,{});
+ assert.match(await disabled.text(),/id="root"[^>]*data-microsoft-cloud="0"/);
+});

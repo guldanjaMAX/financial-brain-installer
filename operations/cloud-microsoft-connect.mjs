@@ -119,7 +119,7 @@ export async function configureCloudMicrosoft(m,{
   // No OAuth state is created by this operator link. Its callback cannot claim
   // an owner flow; the owner separately starts the session-bound PKCE ceremony.
   admin.search=new URLSearchParams({client_id:app.appId,scope:'https://graph.microsoft.com/.default',redirect_uri:config.redirect}).toString();
-  write('Admin approval: '+admin.href);write('Next: open '+config.origin+'/app/connect/microsoft and choose Connect Microsoft.');
+  write('Admin approval: '+admin.href);write('Next: open '+config.origin+'/app?view=access and choose Connect Microsoft.');
   return {configured:true,adminConsentUrl:admin.href};
  }catch{
   fail('Microsoft cloud setup is unverified. Complete Azure CLI browser sign-in on the same computer; check authorization, app registration policy, saved application identity, callback logging and Worker secret custody. Partial secret writes need explicit custody repair; no existing values were rotated.');

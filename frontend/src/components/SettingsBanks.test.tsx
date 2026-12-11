@@ -201,3 +201,15 @@ describe("Banks and Access layout", () => {
     expect(html).toContain("Each access link is limited to the documents you choose, and that list cannot be changed.");
   });
 });
+
+describe("Microsoft in Access", () => {
+  it("offers the same-origin task page inside Access only when cloud Microsoft is enabled", () => {
+    const renderAccess = (enabled: boolean) => renderToStaticMarkup(<FinanceScopeProvider><Settings
+      devices={[]} connections={[]} onChange={() => undefined} microsoftCloudEnabled={enabled} /></FinanceScopeProvider>);
+    const enabled = renderAccess(true);
+    expect(enabled).toContain('href="/app/connect/microsoft"');
+    expect(enabled).toContain("Connect Microsoft");
+    expect(enabled).toContain("Outlook email and calendar");
+    expect(renderAccess(false)).not.toContain('href="/app/connect/microsoft"');
+  });
+});
