@@ -1,3 +1,4 @@
+import { projectHelpDaily } from './help-intake-contract.mjs';
 import { buildHelpDiagnostics, HELP_SOURCE_KINDS, isHelpDiagnosticLine } from "./help-diagnostics.mjs";
 import { buildHelpEvidence, helpEvidenceCode, validHelpEvidence } from "./help-evidence.mjs";
 import { helpBankCode } from "./worker/src/lib/help-bank-codes.js";
@@ -87,6 +88,7 @@ export function projectHelpBundle(input, now = Date.now()) {
     sources_available: truth(input?.sources_available),
     sources_truncated: input?.sources_truncated === true || (input?.sources?.length ?? 0) > sourceRows.length,
     sources,
+    daily: projectHelpDaily(input?.daily, now),
     banks_available: truth(input?.banks_available),
     banks,
     schedules: strings(input?.schedules, 64, scheduleRows),
@@ -126,6 +128,7 @@ export function collectHelpBundle(checkup, now) {
         next_run: source.next_run, schedule_present: source.schedule_present, schedule_fired: source.schedule_fired,
       };
     }),
+    daily: {last_result:d.daily_last_result,last_run_at:d.daily_last_run_at,observed_at:d.observed_at},
     banks_available: Array.isArray(d.bank), banks: d.bank, schedules: evidence, lifecycle: evidence,
     logs: d.sealed_logs, sync_log: d.sync_log,
   }, now);

@@ -377,6 +377,18 @@ export function host(n) {
 export const osVersion = n => typeof n==='string' && /^\d{1,5}(?:\.\d{1,5}){0,3}$/u.test(n) ? n : 'unknown';
 export const version = value => typeof value === 'string' && HELP_VERSION.test(value) ? value : 'unknown';
 
+export const HELP_DAILY_RESULTS = new Set(['running','complete','partial','failed','deferred','waiting_for_owner','never','unknown']);
+export function projectHelpDaily(input = {}, now = Date.now()) {
+  input ??= {};
+  const last_result = HELP_DAILY_RESULTS.has(input.last_result) ? input.last_result : 'unknown';
+  const last_run_at = date(input.last_run_at, now);
+  const observed_at = date(input.observed_at, now);
+  return { available: last_result !== 'unknown', last_result,
+    last_run_at: last_run_at === 'unknown' ? undefined : last_run_at,
+    last_run_age_h: last_run_at === 'unknown' ? undefined : Math.floor((now - Date.parse(last_run_at)) / 3_600_000),
+    observed_at: observed_at === 'unknown' ? undefined : observed_at };
+}
+
 /** @param {unknown} text @param {(line: string) => boolean} acceptExtraLine */
 export function validHelpEvidence(text, acceptExtraLine = () => false) {
   if(typeof text!=='string'||!text||new TextEncoder().encode(text).byteLength > HELP_MAX_DIAGNOSTICS_BYTES)return false;
@@ -408,6 +420,7 @@ export function validHelpEvidence(text, acceptExtraLine = () => false) {
     new RegExp(`^Last update: at: ${dt}; from: ([^;]+); to: ([^;]+); result: (?:${[...results].join('|')}); step: (?:${[...steps].join('|')}); prompt count: ${numeric}$`,'u'),
     new RegExp(`^Update question \\d+: (?:${[...prompts].join('|')})$`,'u'),
     new RegExp(`^Daily schedule: (?:on|off|unknown); next run: (?:none|${dt})$`,'u'),
+    new RegExp(`^Daily last result: (?:${[...HELP_DAILY_RESULTS].join('|')}); last run: ${dt}; age hours: ${numeric}; observed at: ${dt}; available: (?:yes|no)$`,'u'),
     new RegExp(`^Bank connection \\d+: (?:${[...bankStates].join('|')})$`,'u'),
     new RegExp(`^Collection (?:${[...parts].join('|')}): (?:ok|failed|unavailable) \\(([^)]+)\\)$`,'u'),
     /^Journal events: included: \d+; omitted older: \d+$/u,

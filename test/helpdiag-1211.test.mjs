@@ -5,6 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {runSupportSend,recordHelpCheckup} from '../support-send.mjs';
 import {collectLocalHelpEvidence,buildHelpEvidence} from '../help-evidence.mjs';
+import {validHelpEvidence as validIntakeEvidence,projectHelpDaily} from '../help-intake-contract.mjs';
 import {collectHelpBundle} from '../help-bundle-data.mjs';
 import {helpNoteTool,sendHelpNote} from '../worker/src/lib/help-note.js';
 import {createProductFixture} from '../worker/test/product-contract-fixture.mjs';
@@ -54,15 +55,22 @@ test('gap 2: saved reply preference needs only the one send decision',async t=>{
   const declined=await runSupportSend({},deps);
   assert.equal(declined.status,'local');assert.equal(questions,1);assert.equal(posts,1,'decline reached send question and sent nothing');
 });
-test('daily last_result and heartbeat age are dropped after the local evidence decision',()=>{
+test('gap 3: daily result and measured age survive both projections',()=>{
   const observe=last_result=>collectLocalHelpEvidence({checkup,manifest:{brain:{domain:'brain.invalid'}},now,
     daily:{enabled:true,last_result,last_run_at:stamp,reasonEvidence:{present:true,enabled:true,fired:true,last_run_at:stamp,exit_code:0}},
     installedCopies:[{version:'0.4.48'}]});
   const failed=observe('failed'),complete=observe('complete');
   assert.ok(failed.diagnostics.daily_proof.fired);
-  assert.equal(buildHelpEvidence(failed,now),buildHelpEvidence(complete,now));
-  assert.ok(!JSON.stringify(collectHelpBundle(failed,now)).includes('daily_last_result'));
-  assert.ok(!buildHelpEvidence(failed,now).includes('daily_last_run_age_h'));
+  assert.notEqual(buildHelpEvidence(failed,now),buildHelpEvidence(complete,now));
+  assert.match(buildHelpEvidence(failed,now),/Daily last result: failed; last run: 2026-12-11T15:00:00.000Z; age hours: 1/);
+  assert.equal(collectHelpBundle(failed,now).daily.last_result,'failed');
+  assert.equal(collectHelpBundle(failed,now).daily.last_run_age_h,1);
+  assert.equal(collectHelpBundle(failed,now).daily.available,true);
+  assert.ok(validIntakeEvidence(buildHelpEvidence(failed,now).split('\n').find(line=>line.startsWith('Daily last result:'))));
+  const unavailable=projectHelpDaily({last_result:'private text',last_run_at:'2027-01-01T00:00:00Z',last_run_age_h:0},now);
+  assert.equal(unavailable.available,false);assert.equal(unavailable.last_run_age_h,undefined);
+  assert.equal(unavailable.last_run_at,undefined);
+  assert.equal(projectHelpDaily(null,now).available,false,'unavailable optional daily data is still reportable');
 });
 test('store exact config code survives the source row but is other in the reason table',()=>{
   const evidence=buildHelpEvidence(checkup,now);

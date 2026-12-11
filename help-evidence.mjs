@@ -13,7 +13,7 @@ import { buildHelpReasonLines, HELP_REASONS_HEADER, validHelpReasonLine } from '
 
 import { codes, HELP_CHECKUP_FAILURES, commands, kinds as intakeKinds, states as intakeStates, bankStates, parts, results, steps,
   prompts, helperStates, date, host, osVersion, version as intakeVersion, bankYearCoverageLabel, validBankYearCounts,
-  HELP_MAX_DIAGNOSTICS_BYTES, validHelpEvidence as validIntakeEvidence } from './help-intake-contract.mjs';
+  projectHelpDaily, HELP_MAX_DIAGNOSTICS_BYTES, validHelpEvidence as validIntakeEvidence } from './help-intake-contract.mjs';
 const version = value => intakeVersion(helpWireVersion(value));
 const kinds = new Set([...intakeKinds, 'granola']);
 const states = new Set([...intakeStates, 'needs_you']);
@@ -100,6 +100,8 @@ export function buildHelpEvidence(checkup = {}, now = Date.now(), journal, { inc
   append('prompts',promptRows.map((p,i)=>`Update question ${i+1}: ${prompts.has(p)?p:'OTHER_PROMPT'}`),DETAIL_BUDGET);
   if(!Array.isArray(u.prompts))lines.push('Update questions: unknown (NOT_RECORDED)');
   lines.push(`Daily schedule: ${schedule(d.daily)}; next run: ${schedule(d.daily)==='off'?'none':date(d.daily_next_run,now,true)}`);
+  const dailyResult=projectHelpDaily({last_result:d.daily_last_result,last_run_at:d.daily_last_run_at,observed_at:d.observed_at},now);
+  lines.push(`Daily last result: ${dailyResult.last_result}; last run: ${date(dailyResult.last_run_at,now)}; age hours: ${number(dailyResult.last_run_age_h)}; observed at: ${date(dailyResult.observed_at,now)}; available: ${bool(dailyResult.available)}`);
   const dailySources=Array.isArray(d.daily_sources)&&d.daily_sources.every(s=>s&&number(s.source)!=='unknown'&&s.source>0)?d.daily_sources:null;
   lines.push(`Daily sources: ${dailySources===null?'unknown':dailySources.length?dailySources.slice(0,100).map(s=>`source ${number(s.source)} ${pick(kinds,s.kind)}`).join(', '):'none'}${dailySources?.length>100?`; omitted: ${dailySources.length-100}`:''}`);
   const banks=Array.isArray(d.bank)?d.bank:[];
@@ -232,6 +234,7 @@ export function readHelpLocalJson(path,{publicMetadata=false}={}) {
 export function collectLocalHelpEvidence({manifestPath,manifest={},checkup={},daily,workerSchedule,now=Date.now(),readJson=readHelpLocalJson,installedCopies=[],home=checkup.helpHome,sealed=false}={}) {
   const d={...checkup.diagnostics,observed_at:new Date(now).toISOString(),brain_host:manifest.brain?.domain ?? checkup.diagnostics?.brain_host,
     os_version:release(),copies:installedCopies.length?installedCopies:[{version:checkup.productVersion}],daily:daily?.enabled,
+    daily_last_result:daily?.last_result,daily_last_run_at:daily?.last_run_at,
     daily_next_run:daily?.next_run_at,daily_proof:daily?.reasonEvidence,collection:[...(checkup.diagnostics?.collection??[])]};
   const mark=(part,status,code)=>d.collection.push({part,status,code});
   if(number(d.schema)!=='unknown')mark('schema','ok','CHECK_OK');
