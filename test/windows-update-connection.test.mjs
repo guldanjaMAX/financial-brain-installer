@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import test from "node:test";
+import { syncBuiltinESMExports } from "node:module";
 import * as brain from "../brain.mjs";
 import { CURRENT_VERSION, PREVIOUS_VERSION } from "./helpers/package-version.mjs";
 import { cliTestEnvironment } from "./helpers/cli-test-environment.mjs";
@@ -68,4 +70,27 @@ for (const shape of ["foreign-command", "foreign-manifest"]) test(`Windows ${sha
   await assert.rejects(f.checkpoint(), /Ask your installer to review the other app's Claude connection before updating your Brain\./u);
   assert.deepEqual(readFileSync(f.config), bytes);
   assert.equal(existsSync(join(f.home, ".brain", "update-local-rollback")), false);
+});
+
+test("a failed second Claude config write restores both exact originals", async t => {
+  const f = fixture(t);
+  const entry = { type: "stdio", command: join(f.home, "removed-node", "node"), args: f.desired.args, env: f.desired.env };
+  const project = join(f.home, ".mcp.json");
+  const codeBytes = Buffer.from(`{ "mcpServers": ${JSON.stringify({ fixture: entry })}, "precise": 9007199254740993 }\n`);
+  const projectBytes = Buffer.from(`{\n "mcpServers": ${JSON.stringify({ fixture: entry })} }\n`);
+  writeFileSync(f.config, codeBytes);
+  writeFileSync(project, projectBytes);
+  const rename = fs.renameSync;
+  let refused = 0;
+  const mock = t.mock.method(fs, "renameSync", (from, to) => {
+    if (to === project && !refused) { refused++; throw new Error("synthetic second-config write failure"); }
+    return rename(from, to);
+  });
+  syncBuiltinESMExports();
+  t.after(() => { mock.mock.restore(); syncBuiltinESMExports(); });
+  const result = await f.reconcile();
+  assert.equal(refused, 1, "the real second config mutation was reached");
+  assert.ok(result.failures.includes("Claude Code"));
+  assert.deepEqual(readFileSync(f.config), codeBytes);
+  assert.deepEqual(readFileSync(project), projectBytes);
 });

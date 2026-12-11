@@ -140,7 +140,9 @@ test("Windows update reconnects an owned Claude entry atomically and rechecks th
   assert.equal(await checkpoint(), true);
   assert.deepEqual([statSync(config).mtimeMs, statSync(receipt).mtimeMs], times);
   setConfig(entry);
-  await assert.rejects(checkpoint(), /WINDOWS_PUBLIC_UPDATE_CHECK/u);
+  assert.equal(await checkpoint(), false, "owned stale Code selects repair before a repeat can be accepted");
+  await assert.rejects(checkpoint(true), /WINDOWS_PUBLIC_UPDATE_CHECK/u, "completion still requires the exact current binding");
+  assert.match(readFileSync(config, "utf8"), /"number":9007199254740993/u);
   assert.equal(statSync(receipt).mtimeMs, times[1]);
 });
 

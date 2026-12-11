@@ -139,8 +139,14 @@ test('Windows completed-update checkpoint rechecks Desktop before accepting a re
   const stale = { ...entry, args: [f.oldServer] };
   writeFileSync(f.desktop, JSON.stringify({ mcpServers: { fixture: stale } }));
   const before = f.snap();
-  await assert.rejects(windowsPublicUpdateCheckpoint(f.manifestPath, options), /WINDOWS_PUBLIC_UPDATE_CHECK/u);
+  assert.equal(await windowsPublicUpdateCheckpoint(f.manifestPath, options), false, 'owned stale Desktop selects the update repair path');
+  await assert.rejects(windowsPublicUpdateCheckpoint(f.manifestPath, { ...options, complete: true }), /WINDOWS_PUBLIC_UPDATE_CHECK/u,
+    'the final completion contract still refuses a stale link');
   assert.deepEqual(f.snap(), before, 'read-only repeat never repairs or overwrites the stale link');
+  writeFileSync(f.desktop, JSON.stringify({ mcpServers: { fixture: { ...stale, env: { ...stale.env, BRAIN_URL: 'https://other.example.invalid' } } } }));
+  const foreign = f.snap();
+  await assert.rejects(windowsPublicUpdateCheckpoint(f.manifestPath, options), /other app's Claude connection/u);
+  assert.deepEqual(f.snap(), foreign, 'foreign Desktop still stops before any repair');
 });
 
 test('an absent Desktop entry is not created during update', async t => {
