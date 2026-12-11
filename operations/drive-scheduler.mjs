@@ -44,6 +44,7 @@ import {
   readdirSync,
   realpathSync,
   renameSync,
+  statSync,
   unlinkSync,
   writeSync,
   writeFileSync,
@@ -408,7 +409,8 @@ export function schedulerIdentity(manifestPath, options = {}) {
   const spec = specOf(options);
   const { path, manifest } = readManifest(manifestPath, options.readFile);
   const slug = clientSlugOf(manifest);
-  const home = resolve(options.home || homedir());
+  const requestedHome = resolve(options.home || homedir());
+  const home = existsSync(requestedHome) ? realpathSync.native(requestedHome) : requestedHome;
   const label = `com.brain-installer.${slug}.${spec.kind}`;
   const launchAgentsDir = join(home, "Library", "LaunchAgents");
   const runtimeDir = join(home, ".brain");
@@ -1055,6 +1057,29 @@ function boundedInstalledArguments(plist) {
   return plist.ProgramArguments;
 }
 
+// Compare both existing identities symmetrically. macOS can preserve a caller's
+// case spelling in realpath, so text equality alone does not prove a new home.
+function sameExistingPath(left, right) {
+  if (left === right) return true;
+  if (!isAbsolute(left) || !isAbsolute(right) || resolve(left) !== left || resolve(right) !== right) return false;
+  try {
+    const a = statSync(left), b = statSync(right);
+    return a.dev === b.dev && a.ino === b.ino;
+  } catch { return false; }
+}
+
+function ownedSpecRuntime(reference, actual) {
+  const expected = reference.spec.nodePathOf?.(reference);
+  if (!expected) return false;
+  if (actual === expected) return true;
+  // Only the home spelling may differ. Keep the exact spec-owned suffix and
+  // reject traversal, copies, another physical home and interpreter overrides.
+  const suffix = expected.slice(reference.home.length);
+  if (!expected.startsWith(reference.home + "/") || !actual.endsWith(suffix) || resolve(actual) !== actual) return false;
+  const actualHome = actual.slice(0, -suffix.length);
+  return sameExistingPath(actualHome, reference.home) && sameExistingPath(actual, expected);
+}
+
 function validateInstalledArgumentContract(reference, plist) {
   const args = boundedInstalledArguments(plist);
   const schedulerArguments = reference.spec.schedulerArgumentsOf
@@ -1064,7 +1089,7 @@ function validateInstalledArgumentContract(reference, plist) {
   // Older definitions use node; a spec may also pin an exact, differently named runtime.
   if (plist.Label !== reference.label || plist.WorkingDirectory !== dirname(reference.path) ||
       args.length !== 8 + schedulerArguments.length ||
-      !isAbsolute(args[0]) || (basename(args[0]) !== "node" && args[0] !== reference.spec.nodePathOf?.(reference)) ||
+      !isAbsolute(args[0]) || (basename(args[0]) !== "node" && !ownedSpecRuntime(reference, args[0])) ||
       !isAbsolute(args[1]) || basename(args[1]) !== basename(reference.spec.defaultSchedulerPath()) ||
       schedulerArguments.some((argument, index) => args[2 + index] !== argument) ||
       args[runIndex] !== "run" || args[runIndex + 1] !== reference.path ||
@@ -1232,7 +1257,7 @@ export function captureInstalledSchedulerDefinition(manifestPath, options = {}) 
   const plist = parseInstalledPlist(bytes, options);
   const installedArguments = options.repairOwned ? repairableInstalledArguments(reference, plist) : validateInstalledArgumentContract(reference, plist);
   if (loaded && !savedDefinitions) {
-    if (loadedDefinitionPath(result.stdout) !== reference.plistPath ||
+    if (!sameExistingPath(loadedDefinitionPath(result.stdout), reference.plistPath) ||
         JSON.stringify(parseLoadedArguments(result.stdout)) !== JSON.stringify(installedArguments)) {
       throw new Error(`the loaded ${reference.spec.schedulerNoun} does not match its installed definition`);
     }

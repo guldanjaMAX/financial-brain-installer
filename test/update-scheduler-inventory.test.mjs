@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { basename, dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { cmdUpdate } from "../brain.mjs";
+import { memoryRecoveryScheduler } from "./fixtures/isolated-update-schedulers.mjs";
 import { buildWhatsappDrainSchedulerPlan } from "../operations/whatsapp-drain-scheduler.mjs";
 import { buildDriveSchedulerPlan, captureInstalledSchedulerDefinition, renderLaunchAgentPlist, restoreScheduler } from "../operations/drive-scheduler.mjs";
 import { buildImessageSchedulerPlan, installImessageScheduler, IMESSAGE_SCHEDULER_SPEC, pauseImessageScheduler,
@@ -116,6 +117,7 @@ function fixture({ aliasHome = false } = {}) {
     reportSkillRefreshOk: () => {}, reportSkillRefreshWarning: () => {},
     reportUpdateFinish: text => finish.push(text), reportUpdateSchedulers: rows => reports.push(rows),
     dailyRefreshOptions: { platform: "darwin", existingSchedulerOwners: [], planDailyRefresh: async () => plan,
+      recoverySchedulerOptions: memoryRecoveryScheduler(),
       schedulerAdapter: { read: () => ({ exists: false, owned: false, enabled: false }) },
       schedulerOptions: { ...native, machineLockRoot: join(home, "machine-locks") },
       legacySchedulerOptions: native, syncSourceExpectations: false },
@@ -968,5 +970,23 @@ macTest("a second Messages label for this manifest stops before any writer is pa
     assert.equal(f.upgrades(), 0);
     assert.ok(f.loaded.has(plan.service) && f.loaded.has(duplicate.service));
     assert.ok(f.calls.every(call => ["print", "list", "print-disabled"].includes(call[0])));
+  } finally { f.close(); }
+});
+
+for (const spelling of ["alias", "case", "trailing-slash"]) test(`Messages runtime update accepts the same home via ${spelling}`, { skip: process.platform === "win32" || (spelling === "case" && process.platform !== "darwin") }, async () => {
+  const f = imessageFixture();
+  try {
+    installImessageScheduler(f.manifestPath, { ...f.native, registrationOnly: true });
+    let home = f.home;
+    if (spelling === "alias") { home = join(f.home, "alias-home"); symlinkSync(".", home, "dir"); }
+    if (spelling === "case") {
+      home = join(dirname(f.home), basename(f.home).toUpperCase());
+      assert.equal(statSync(home).ino, statSync(f.home).ino, "case spelling identifies the same directory");
+    }
+    if (spelling === "trailing-slash") home += "/";
+    f.options.dailyRefreshOptions.legacySchedulerOptions.home = home;
+    await cmdUpdate(f.manifestPath, f.options);
+    assert.equal(f.upgrades(), 1, "alias capture reached the real update decision");
+    assert.ok(f.calls.some(call => call[0] === "print"));
   } finally { f.close(); }
 });
