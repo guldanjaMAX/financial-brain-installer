@@ -4,6 +4,10 @@ Read by `brain whatsnew`, so a client sees this in their terminal rather than
 having to be told. Newest first. Each entry is written for the person who OWNS
 the brain, not for whoever built it: what changed for them, and what to check.
 
+## 0.4.48 (2026-12-11)
+
+- Update with one step, including owners installed through Setup. If Messages needs Full Disk Access, update guidance keeps the action visible when completion is withheld.
+
 ## 0.4.47 (2026-12-09)
 
 - Mac chosen-folder candidate: keep a physical folder selection for installation or later settings and refresh it through the normal daily task. Online-only files wait and are counted separately. Removing a folder keeps files already brought in. Native Mac field checks remain pending.
