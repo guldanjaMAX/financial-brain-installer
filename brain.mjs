@@ -31023,6 +31023,10 @@ function helpNoteContext(manifestPath, { useRemembered = true } = {}) {
   const target = () => manifestPath || (useRemembered ? discoverInstalledManifest()?.path : undefined);
   return {
     productVersion: PRODUCT_VERSION,
+    readReplyPreference: () => {
+      const path = target();
+      return path ? loadManifest(path).m.operations?.help_reply_to : undefined;
+    },
     runCheckup: (options) => runReadOnlyHelpCheckup(target(), options),
     readSealedBinding: () => helpCheckupBinding(target()),
     readLocalEvidence: ({ sealed } = {}) => {

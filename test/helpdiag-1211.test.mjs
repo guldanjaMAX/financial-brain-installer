@@ -38,6 +38,22 @@ test('gap 1: the diagnostic phrase collects and previews on Windows and Mac befo
     assert.equal(posts,0,'preview never sends');
   }
 });
+test('gap 2: saved reply preference needs only the one send decision',async t=>{
+  const temp=mkdtempSync(join(tmpdir(),'helpdiag-reply-'));t.after(()=>rmSync(temp,{recursive:true,force:true}));
+  let preferences=0,questions=0,posts=0;
+  recordHelpCheckup(checkup,{temp,now:()=>now});
+  const deps={temp,now:()=>now,platform:'win32',productVersion:'0.4.48',readJournal:()=>'',write:()=>{},helpRecipients:[],
+    readReplyPreference:()=>{preferences++;return 'owner@example.invalid';},
+    ask:async()=>{questions++;return 'no';},
+    fetch:async(_url,init)=>{posts++;const body=JSON.parse(init.body);return Response.json({ok:true,reference_id:body.reference_id});}};
+  const prepared=await runSupportSend({prepare:true},deps);
+  assert.equal(preferences,1,'saved reply decision reached');assert.equal(prepared.status,'prepared');
+  assert.equal(prepared.payload.reply_to,'owner@example.invalid');assert.equal(questions,0);assert.equal(posts,0);
+  const sent=await runSupportSend({approvedPreview:prepared.path,expectSha:prepared.sha256},deps);
+  assert.equal(sent.status,'sent');assert.equal(posts,1);assert.equal(questions,0,'approved preview asks no second question');
+  const declined=await runSupportSend({},deps);
+  assert.equal(declined.status,'local');assert.equal(questions,1);assert.equal(posts,1,'decline reached send question and sent nothing');
+});
 test('daily last_result and heartbeat age are dropped after the local evidence decision',()=>{
   const observe=last_result=>collectLocalHelpEvidence({checkup,manifest:{brain:{domain:'brain.invalid'}},now,
     daily:{enabled:true,last_result,last_run_at:stamp,reasonEvidence:{present:true,enabled:true,fired:true,last_run_at:stamp,exit_code:0}},

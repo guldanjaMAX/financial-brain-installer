@@ -536,7 +536,12 @@ export async function runSupportSend(options, overrides = {}) {
       return local(CHANGED, "changed");
     }
   } else {
-    const reply = options.reply_to ?? (options.prepare ? undefined : await deps.ask("Where should the team reply?"));
+    let savedReply;
+    if (options.reply_to === undefined) {
+      try { savedReply = deps.readReplyPreference?.(); } catch { /* Missing preference needs an address, never a guessed recipient. */ }
+    }
+    const reply = options.reply_to ?? (validReply(savedReply) && savedReply !== HELP_PROBE_REPLY ? savedReply : undefined)
+      ?? (options.prepare ? undefined : await deps.ask("Where should the team reply?"));
     if (!validReply(reply)) {
       deps.write(NEED_ADDRESS);
       return local(KEPT, !options.prepare && reply === undefined ? "local" : "address-needed");

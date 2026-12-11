@@ -1143,6 +1143,12 @@
       "type": "object",
       "description": "Machine-local unattended operations. daily_refresh is the cross-platform manifest-wide Windows/macOS contract; connector-specific cron fields retain their existing higher-frequency macOS LaunchAgents. Health reports and webhooks remain descriptive until their commands are implemented.",
       "properties": {
+        "help_reply_to": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254,
+          "description": "Owner-saved reply address for help previews. Reused locally; sending still requires approval of the exact preview. Never inferred from provider accounts."
+        },
         "quickbooks_desktop_reader": {
           "type": "object",
           "additionalProperties": false,

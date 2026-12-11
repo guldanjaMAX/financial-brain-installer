@@ -3065,6 +3065,10 @@ brain support --send
 ```
 
 Send reviews a short fixed-phrase summary and the owner's chosen reply address.
+An owner can explicitly save `operations.help_reply_to` in the private manifest.
+Help preparation reuses it unless stdin supplies a reply address override. It is
+never inferred from an account or contact, and the complete preview still needs
+one send decision.
 The assistant's prepare mode accepts a JSON review input on stdin and creates
 a private snapshot valid for ten minutes. Later preparation prunes expired
 snapshots. The command gives the assistant a review and digest to
