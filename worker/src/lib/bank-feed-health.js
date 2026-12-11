@@ -19,7 +19,7 @@ const REPLACE_UNREADABLE_ACTION = 'Open Banks to review the connection.';
 export function bankSyncError(code) {
   if(code==='BANK_ACCESS_REFERENCE_UNREADABLE') return {code,meaning:'Needs reconnect. Saved bank access cannot be opened; history is kept.',action:REPLACE_UNREADABLE_ACTION};
   if (bankOwnerRecoveryRequired(code)) return {code, meaning:'Your bank needs you to sign in again.', action:'Sign in again to restore the bank connection.'};
-  if (['RATE_LIMIT_EXCEEDED','simplefin_daily_request_limit','simplefin_rate_limited'].includes(code)) return {code, meaning:'The bank provider request limit was reached.', action:'Wait for the next sync after the provider limit resets.'};
+  if (['RATE_LIMIT_EXCEEDED','simplefin_daily_request_limit','simplefin_rate_limited'].includes(code)) return {code, meaning:'Bank sync is rate-limited, retrying later.', action:'Wait for the next sync after the provider limit resets.'};
   if (code === 'BANK_SYNC_PARTIAL') return {code, meaning:'The bank returned incomplete activity; current coverage is not yet verified.', action:'Wait for the next sync; review the connection if the issue continues.'};
   return {code:'BANK_SYNC_FAILED', meaning:'The bank could not be read on the last attempt.', action:'Wait for the next sync; review the connection if the issue continues.'};
 }

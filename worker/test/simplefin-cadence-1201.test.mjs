@@ -2,6 +2,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createProductFixture, seedOwnedEntity } from "./product-contract-fixture.mjs";
 import { claimSimpleFinAccess, assignSimpleFinAccountEntity, runSimpleFinMaintenance } from "../src/lib/simplefin-bank-feed.js";
+import { runDailyRefresh } from '../../operations/daily-refresh-run.mjs';
+import { reportDailyHealth } from '../../operations/health-causes.mjs';
+import { ownerCloudSyncRows } from '../../operations/owner-checklist.mjs';
+import { bankHealthMap } from '../src/lib/bank-feed-health.js';
 import { runFeedSlice } from "../src/lib/bank-feed.js";
 
 const NOW = "2026-12-01T15:00:00.000Z";
@@ -79,6 +83,35 @@ test("provider rate limits stay visible and preserve the cursor until the next d
   assert.match(status.status_detail, /request limit.*next daily sync/i);
   assert.doesNotMatch(status.status_detail, /private provider/);
   assert.equal(h.f.first("SELECT backfill_next FROM simplefin_connections").backfill_next, before);
+  const health = (await bankHealthMap(h.f.env, NOW)).get(report.items[0].item_ref);
+  assert.match(health.last_error_meaning, /rate-limited, retrying later/i);
+  assert.match(ownerCloudSyncRows([health.cloud_sync]).join('\n'), /rate-limited, retrying later/i);
+  assert.doesNotMatch(ownerCloudSyncRows([health.cloud_sync]).join('\n'), /failed|simplefin_rate_limited/i);
+  const publicHealth = await (await h.f.worker.fetch(new Request('https://brain.invalid/health'), h.f.env, {})).json();
+  assert.equal(publicHealth.bank_reason, 'rate_limited');
+  let wakes = 0; const receipts = [];
+  const daily = await runDailyRefresh({
+    plan:{ready:true,enabled:true,identity:{id:'v1-rate-limit'},manifest_path:'/synthetic/manifest.json',
+      sources:[{key:'bank_feed',enabled:true,class:'server-managed',owner:'worker-cron',status:'skipped'}]},
+    scheduledInvocation:true, now:() => new Date(NOW),
+    acquireLock:() => ({assertOwned(){},release(){}}),
+    readFreshness:async () => ({}),
+    runBankFeed:async () => {wakes++;return {complete:false,message:health.status_line};},
+    runSource:async () => assert.fail('server-managed bank work must use its bank leg'),
+    writeReceipt:receipt => receipts.push(receipt),
+  });
+  assert.equal(wakes,1, 'the daily bank decision was reached');
+  assert.equal(daily.status,'partial');
+  assert.equal(daily.sources[0].freshness_advanced,false);
+  assert.deepEqual(receipts,[...daily.sources,daily]);
+  let posts = 0;
+  await reportDailyHealth('/synthetic/manifest.json',{},daily,{reportHealth:async payload => {
+    posts++;
+    assert.equal((await h.f.post('/api/admin/brain/health-daily',payload,{'X-Admin-Key':h.f.env.ADMIN_KEY})).status,200);
+  }});
+  assert.equal(posts,1, 'the actual heartbeat reached its writer');
+  const after = await (await h.f.worker.fetch(new Request('https://brain.invalid/health'), h.f.env, {})).json();
+  assert.equal(after.daily_last_result,'partial');
   const decisionStart = h.f.seen.sql.length;
   assert.equal((await runSimpleFinMaintenance(h.f.env, { fetchImpl, now: "2026-12-01T16:00:00Z", daily: true, scheduled: true })).ran, 0);
   assert.ok(h.f.seen.sql.slice(decisionStart).some(sql => sql.includes("SELECT c.*,i.access_ciphertext")));

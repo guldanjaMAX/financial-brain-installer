@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { createProductFixture } from '../worker/test/product-contract-fixture.mjs';
 import { workerBindings } from '../brain.mjs';
 import { BANK_ACCESS_WRAPPING_KEY_SECRET } from '../worker/src/lib/bank-feed.js';
-import { runDailyRefreshCli } from '../operations/daily-refresh-run.mjs';
+import { runDailyRefresh, runDailyRefreshCli } from '../operations/daily-refresh-run.mjs';
 import { reportDailyHealth } from '../operations/health-causes.mjs';
 import { coverageGapReport } from '../worker/src/lib/store-d1.js';
 
@@ -238,4 +238,33 @@ test('completed daily entry posts after the lifecycle lease is released',async()
   assert.equal(result.status,'complete');
   assert.deepEqual(calls,['source','release','post'],'real daily completion precedes reporting');
   assert.deepEqual(posted,[{result:'complete',local_version:CURRENT_VERSION}]);
+});
+
+
+test('first scheduled check publishes a deferral while an actual source failure remains failed', async t => {
+  const f = await fixture(t);
+  for (const failure of [false,true]) {
+    let runs = 0, reads = 0, posts = 0;
+    const receipts = [];
+    const result = await runDailyRefresh({
+      plan:{ready:true,enabled:true,identity:{id:'v1-first-check'},manifest_path:'/synthetic/manifest.json',
+        sources:[{key:'gmail',class:'machine-pull',owner:'daily-task',status:'ready',run_key:'gmail',source_names:['gmail']}]},
+      scheduledInvocation:true, now:() => new Date(STAMP),
+      acquireLock:() => ({assertOwned(){},release(){}}),
+      readFreshness:async () => {reads++;throw new Error('synthetic inventory unavailable');},
+      runSource:async () => {runs++;if(failure) throw new Error('synthetic source failure');return {status:'complete'};},
+      writeReceipt:receipt => receipts.push(receipt),
+    });
+    assert.equal(runs,1, 'the first daily source decision was reached');
+    assert.ok(reads >= 1);
+    assert.equal(result.status,failure ? 'failed' : 'deferred');
+    assert.equal(result.sources[0].freshness_advanced,false);
+    assert.deepEqual(receipts,[...result.sources,result]);
+    await reportDailyHealth('/synthetic/manifest.json',{},result,{reportHealth:async payload => {
+      posts++;
+      assert.equal((await f.post('/api/admin/brain/health-daily',payload,{'X-Admin-Key':f.env.ADMIN_KEY})).status,200);
+    }});
+    assert.equal(posts,1, 'the heartbeat writer was reached');
+    assert.equal((await health(f)).daily_last_result,failure ? 'failed' : 'deferred');
+  }
 });
