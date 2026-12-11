@@ -108,10 +108,10 @@ test('gap 5: Outlook calendar reasons and missing consent remain explicit',async
   assert.equal(collectHelpBundle(unavailable,now).sources.length,1,'calendar unavailability preserves other source rows');
   assert.match(buildHelpEvidence(unavailable,now),/Microsoft calendar: unavailable; consent: unavailable/);
 });
-test('encrypted attachment converts a sign-in source state to unknown',()=>{
+test('gap 6: attachment preserves the existing sign-in source state',()=>{
   const input={...checkup,sources:[{...source,kind:'gmail',state:'needs_you',reason_code:'AUTH_EXPIRED'}]};
   assert.match(buildHelpEvidence(input,now),/Source 1 gmail: needs_you/);
-  const bundle=collectHelpBundle(input,now);assert.equal(bundle.sources.length,1);assert.equal(bundle.sources[0].state,'unknown');
+  const bundle=collectHelpBundle(input,now);assert.equal(bundle.sources.length,1);assert.equal(bundle.sources[0].state,'needs_you');
 });
 test('aggregate bank tie-out survives the text but is absent from the attachment',()=>{
   assert.match(buildHelpEvidence(checkup,now),/Bank balance check: tie_out_gap/);

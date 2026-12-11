@@ -7,7 +7,7 @@ import { HELP_SYNC_LOG_LIMIT, HELP_SYNC_WINDOW_MS } from "./worker/src/lib/help-
 import { validHelpReasonLine } from "./help-reasons.mjs";
 
 const kinds = new Set(HELP_SOURCE_KINDS);
-const states = new Set(["ok", "never_synced", "stale", "broken", "review", "indexing", "manual", "unscheduled", "unregistered", "unknown"]);
+const states = new Set(["needs_you", "ok", "never_synced", "stale", "broken", "review", "indexing", "manual", "unscheduled", "unregistered", "unknown"]);
 const bankStates = new Set(["connected", "not-connected", "sign-in-required", "reconnect-required", "waiting", "attention", "unknown"]);
 const lanes = new Set(["incremental", "sweep", "manual"]);
 const reference = /^FB-(?:[A-F0-9]{4}-){3}[A-F0-9]{4}$/u;
