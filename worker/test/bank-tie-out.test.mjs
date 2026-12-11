@@ -185,6 +185,7 @@ test('health and private help expose only the closed gap code', async t => {
   const publicBody = await publicResponse.json();
   assert.equal(publicBody.bank_tie_out_reason,'tie_out_gap');
   assert.equal(publicBody.bank,'needs_attention');
+  assert.equal(publicBody.bank_reason,'tie_out_gap', 'the balance override must replace the connection reason');
   assert.doesNotMatch(JSON.stringify(publicBody),/1234|synthetic-account|synthetic-item|10\.00/);
   const helpResponse = await s.f.worker.fetch(new Request('https://brain.invalid/api/admin/brain/freshness',
     {headers:{'X-Admin-Key':s.f.env.ADMIN_KEY}}),s.f.env,{});

@@ -4065,7 +4065,7 @@ return {
         } : {}),
         ...(providerSignIns === null ? {} : { provider_sign_ins: providerSignIns }),
         ...(activeD1 && await bankBalanceCheckReason(env) === 'tie_out_gap'
-          ? {bank:'needs_attention',bank_tie_out_reason:'tie_out_gap'} : {}),
+          ? {bank:'needs_attention',bank_reason:'tie_out_gap',bank_tie_out_reason:'tie_out_gap'} : {}),
         ts: new Date().toISOString(),
       });
     }
