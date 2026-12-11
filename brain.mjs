@@ -18958,6 +18958,18 @@ export async function planLoad({ m, manifestPath, flags = {}, registry, probes, 
  * matters most: a command that reported nothing gets "counts unknown", never a
  * zero, because a zero is a claim and unknown is the truth.
  */
+function localCloudWaitingCopy(result) {
+  const files = Number.isSafeInteger(result?.waiting_for_cloud) && result.waiting_for_cloud >= 0
+    ? result.waiting_for_cloud : Number.isSafeInteger(result?.cloud_waiting?.files) && result.cloud_waiting.files >= 0
+      ? result.cloud_waiting.files : 0;
+  const folders = Number.isSafeInteger(result?.cloud_waiting?.folders) && result.cloud_waiting.folders >= 0
+    ? result.cloud_waiting.folders : 0;
+  if (!files && !folders && result?.cloud_waiting?.metadata_unavailable !== true) return "";
+  return `${files} file(s) and ${folders} folder(s) waiting for cloud download` +
+    (result?.cloud_waiting?.metadata_unavailable === true ? "; more cloud availability could not be checked" : "") +
+    ". Make them available offline, then load again.";
+}
+
 export function describeLoadResult(result) {
   const declaredOutcome = result && typeof result === "object" && result.outcome != null
     ? assertIngestionOutcome(result.outcome)
@@ -18982,6 +18994,7 @@ export function describeLoadResult(result) {
       // sizing a job in front of a client under-read what those sources hold.
       // Same rule as the final branch: unknown is the truth, a zero is a claim.
       const wouldSendKnown = Number.isFinite(Number(result.would_send));
+      const waitingCopy = localCloudWaitingCopy(result);
       return {
         known: true,
         dryRun: true,
@@ -18989,9 +19002,10 @@ export function describeLoadResult(result) {
         wouldSend: wouldSendKnown ? Number(result.would_send) : null,
         volumeUnknown: !wouldSendKnown,
         outcome: null,
-        text: wouldSendKnown
+        text: (wouldSendKnown
           ? `${Number(result.would_send)} document(s) WOULD be sent, ${result.unchanged ?? 0} unchanged`
-          : "would be read, but this source does not report a count in advance (unknown, not zero)",
+          : "would be read, but this source does not report a count in advance (unknown, not zero)") +
+          (waitingCopy ? `; ${waitingCopy}` : ""),
       };
     }
     if (result.tally && Number.isSafeInteger(result.tally.withheld)) {
@@ -19059,9 +19073,10 @@ export function describeLoadResult(result) {
       const refused = result.docs_refused ?? result.refused ?? 0;
       const excluded = result.docs_excluded ?? result.excluded ?? 0;
       const heldForRetry = result.held_for_retry ?? 0;
+      const waitingCopy = localCloudWaitingCopy(result);
       // Exit policy and completion are separate: an existing Gmail backlog
       // returns normally but must not become a successful refresh in load.
-      const incomplete = result.complete === false || heldForRetry > 0 || !!result.failed;
+      const incomplete = result.complete === false || heldForRetry > 0 || !!result.failed || Boolean(waitingCopy);
       // A saved first-load checkpoint is useful bounded progress, not a
       // completed provider check. Only this narrow, gap-free result may use
       // the Drive continuation exit policy below.
@@ -19072,6 +19087,7 @@ export function describeLoadResult(result) {
         !result.first_load_error && !result.cause && !result.unread_inputs?.count;
       if (refused) extra.push(`${refused} refused, NOT indexed`);
       if (result.skipped) extra.push(`${result.skipped} skipped`);
+      if (waitingCopy) extra.push(waitingCopy);
       if (result.gmail_review_count) extra.push(`${result.gmail_review_count} Gmail message(s) need review after repeated read failures`);
       if (heldForRetry) extra.push(`${heldForRetry} held for retry`);
       if (result.unread_inputs?.count) extra.push(unreadInputsOwnerCopy(result.unread_inputs));

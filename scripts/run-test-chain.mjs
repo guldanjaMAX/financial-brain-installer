@@ -12,6 +12,7 @@ const TEST_MODULE = /^(?:eval|scripts|test|worker\/test)\/[A-Za-z0-9._/-]+\.mjs$
 export const RUNNER_TEST_COMMAND = "node test/test-chain-runner.test.mjs";
 const INTEGRATION_TEST_COMMANDS = [
   "node --test test/helpdiag-1211.test.mjs",
+  "node --test test/load-cloud-waiting-copy-1211.test.mjs",
   "node --test test/update-unready-source-preflight-1211.test.mjs",
   "node --test test/private-package-owner-guidance-1211.test.mjs",
   "node --test test/update-messages-guidance-f1.test.mjs",
