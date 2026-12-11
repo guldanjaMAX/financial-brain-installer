@@ -9,7 +9,11 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { cmdUpdate } from "../brain.mjs";
 import { buildWhatsappDrainSchedulerPlan } from "../operations/whatsapp-drain-scheduler.mjs";
-import { renderLaunchAgentPlist } from "../operations/drive-scheduler.mjs";
+import { buildDriveSchedulerPlan, captureInstalledSchedulerDefinition, renderLaunchAgentPlist } from "../operations/drive-scheduler.mjs";
+import { buildImessageSchedulerPlan, installImessageScheduler, IMESSAGE_SCHEDULER_SPEC, pauseImessageScheduler,
+  restoreImessageScheduler } from "../operations/imessage-scheduler.mjs";
+import { imessageRuntimePath } from "../operations/imessage-runtime.mjs";
+import { repairImessageCapture } from "../operations/imessage-capture-repair.mjs";
 import { buildCuratedSchedulerPlan, renderCuratedLaunchAgentPlist } from "../operations/curated-sync-scheduler.mjs";
 import * as quickbooks from "../operations/quickbooks-schedule.mjs";
 import { buildWhatsappDaemonPlan, renderDaemonPlist } from "../operations/whatsapp-daemon.mjs";
@@ -124,6 +128,146 @@ function fixture({ aliasHome = false } = {}) {
   return { home, requestedHome, manifestPath, m, native, options, calls, finish, reports, loaded, disabled, installFile, starts, dailyPlan: plan,
     upgrades: () => upgrades, close: () => rmSync(directory, { recursive: true, force: true }) };
 }
+
+function imessageFixture(version = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")).version) {
+  const f = fixture();
+  f.m.brain.version = version;
+  f.m.corpora = { imessage: { enabled: true } };
+  writeFileSync(f.manifestPath, JSON.stringify(f.m), { mode: 0o600 });
+  // Exercise the owner default, without the node override used by older tests.
+  delete f.native.nodePath;
+  return f;
+}
+
+for (const shape of ["node", "runtime"]) macTest(`iMessage installed capture accepts the ${shape} executable shape`, () => {
+  const f = imessageFixture(shape === "node" ? "0.4.46" : undefined);
+  try {
+    const plan = buildImessageSchedulerPlan(f.manifestPath, { ...f.native,
+      ...(shape === "node" ? { nodePath: process.execPath } : {}) });
+    f.installFile(plan, renderLaunchAgentPlist(plan));
+    let parses = 0;
+    const snapshot = captureInstalledSchedulerDefinition(f.manifestPath, { ...f.native, spec: IMESSAGE_SCHEDULER_SPEC,
+      parseInstalledPlist: bytes => { parses++; return parsePlist(bytes); } });
+    assert.equal(parses, 1, "capture parsed the saved definition");
+    assert.ok(f.calls.some(call => call[0] === "print" && call[1] === plan.service));
+    assert.equal(snapshot.wasLoaded, true);
+    assert.equal(snapshot.serialized, readFileSync(plan.plistPath, "utf8"));
+    assert.equal(parsePlist(snapshot.serialized).ProgramArguments[0],
+      shape === "node" ? process.execPath : imessageRuntimePath(f.home));
+  } finally { f.close(); }
+});
+
+macTest("iMessage capture rejects other, relative, look-alike and wrong-home executables even with an override", () => {
+  const f = imessageFixture();
+  try {
+    const plan = buildImessageSchedulerPlan(f.manifestPath, f.native);
+    const expected = imessageRuntimePath(f.home);
+    for (const executable of ["/opt/bin/python", "node", ".brain/imessage-runtime/Financial Brain Messages",
+      `${expected}-copy`, imessageRuntimePath(join(f.home, "other-home")),
+      expected.replace("/imessage-runtime/", "/imessage-runtime/../imessage-runtime/")]) {
+      const changed = { ...plan, programArguments: [executable, ...plan.programArguments.slice(1)] };
+      f.installFile(changed, renderLaunchAgentPlist(changed));
+      let parses = 0;
+      assert.throws(() => captureInstalledSchedulerDefinition(f.manifestPath, {
+        ...f.native, nodePath: executable, spec: IMESSAGE_SCHEDULER_SPEC,
+        parseInstalledPlist: bytes => { parses++; return parsePlist(bytes); },
+      }), /stable owner argument contract/);
+      assert.equal(parses, 1, "each rejection reached the installed definition contract");
+    }
+  } finally { f.close(); }
+});
+
+macTest("Drive capture still requires node even when an explicit override names the Messages runtime", () => {
+  const f = imessageFixture();
+  try {
+    f.m.corpora.google_drive = { enabled: true };
+    f.m.operations.ingest_cron = "0 9 * * *";
+    writeFileSync(f.manifestPath, JSON.stringify(f.m), { mode: 0o600 });
+    const plan = buildDriveSchedulerPlan(f.manifestPath, { ...f.native, nodePath: imessageRuntimePath(f.home) });
+    f.installFile(plan, renderLaunchAgentPlist(plan));
+    let parses = 0;
+    assert.throws(() => captureInstalledSchedulerDefinition(f.manifestPath, {
+      ...f.native, nodePath: plan.nodePath,
+      parseInstalledPlist: bytes => { parses++; return parsePlist(bytes); },
+    }), /stable owner argument contract/);
+    assert.equal(parses, 1, "the non-iMessage rejection reached the contract");
+  } finally { f.close(); }
+});
+
+macTest("a node-shaped first update writes the default Messages runtime", async () => {
+  const f = imessageFixture("0.4.46");
+  try {
+    const old = buildImessageSchedulerPlan(f.manifestPath, { ...f.native, nodePath: process.execPath });
+    f.installFile(old, renderLaunchAgentPlist(old));
+    await cmdUpdate(f.manifestPath, f.options);
+    assert.equal(f.upgrades(), 1, "the first update reached the injected remote upgrade");
+    assert.equal(f.reports.flat().find(row => row.kind === "imessage-capture")?.state, "moved");
+    assert.equal(parsePlist(readFileSync(old.plistPath)).ProgramArguments[0], imessageRuntimePath(f.home));
+  } finally { f.close(); }
+});
+
+macTest("a runtime-shaped repeat update reaches upgrade and keeps its current scheduler", async () => {
+  const f = imessageFixture();
+  try {
+    const installed = installImessageScheduler(f.manifestPath, { ...f.native, registrationOnly: true });
+    await cmdUpdate(f.manifestPath, f.options);
+    assert.equal(f.upgrades(), 1, "the repeat update reached the injected remote upgrade");
+    assert.equal(f.reports.at(-1).find(row => row.kind === "imessage-capture")?.state, "already current");
+    assert.equal(parsePlist(readFileSync(installed.plistPath)).ProgramArguments[0], imessageRuntimePath(f.home));
+  } finally { f.close(); }
+});
+
+macTest("inventory captures the default Messages runtime written by the current installer", async () => {
+  const f = imessageFixture();
+  try {
+    const installed = installImessageScheduler(f.manifestPath, { ...f.native, registrationOnly: true });
+    assert.equal(installed.loaded, true, "the real installer wrote and loaded the fixture definition");
+    const entries = await captureAdditionalUpdateSchedulers(f.m, f.manifestPath, f.options.dailyRefreshOptions);
+    try {
+      assert.equal(entries.filter(entry => entry.snapshot.jobKind === "imessage-capture").length, 1);
+    } finally { releaseUpdateSchedulerReservations(entries); }
+  } finally { f.close(); }
+});
+
+macTest("capture repair inspects the default Messages runtime before reaching scheduled capture", async () => {
+  const f = imessageFixture();
+  try {
+    const installed = installImessageScheduler(f.manifestPath, { ...f.native, registrationOnly: true });
+    let runs = 0;
+    const before = f.calls.length;
+    const repaired = await repairImessageCapture({ manifestPath: f.manifestPath, manifest: f.m,
+      platform: "darwin", native: f.native, lifecycle: f.options.lifecycleLockOptions }, {
+      readWatermark: () => 0,
+      run: () => { runs++; return { complete: true, highWater: 0, accepted: 0 }; },
+    });
+    assert.ok(f.calls.slice(before).some(call => call[0] === "print" && call[1] === installed.service),
+      "repair used native installed-definition inspection");
+    assert.equal(repaired.status, "quiet");
+    assert.equal(runs, 1, "repair reached the injected capture boundary after real inspection");
+  } finally { f.close(); }
+});
+
+for (const shape of ["node", "runtime"]) macTest(`iMessage rollback restores and reads back the exact ${shape} definition`, () => {
+  const f = imessageFixture(shape === "node" ? "0.4.46" : undefined);
+  try {
+    const plan = buildImessageSchedulerPlan(f.manifestPath, { ...f.native,
+      ...(shape === "node" ? { nodePath: process.execPath } : {}) });
+    const bytes = renderLaunchAgentPlist(plan);
+    f.installFile(plan, bytes);
+    const captured = captureInstalledSchedulerDefinition(f.manifestPath, { ...f.native, spec: IMESSAGE_SCHEDULER_SPEC });
+    const paused = pauseImessageScheduler(f.manifestPath, { ...f.native, authorizedSnapshot: captured });
+    assert.equal(f.loaded.has(plan.service), false);
+    const before = f.calls.length;
+    const restored = restoreImessageScheduler(f.manifestPath, paused, f.native);
+    assert.equal(restored.verified, true);
+    assert.equal(f.loaded.has(plan.service), true);
+    assert.equal(readFileSync(plan.plistPath, "utf8"), bytes);
+    const calls = f.calls.slice(before);
+    const bootstrap = calls.findIndex(call => call[0] === "bootstrap");
+    assert.ok(bootstrap >= 0 && calls.slice(bootstrap + 1).filter(call => call[0] === "print").length >= 2,
+      "rollback reached both status and restoredCapture readbacks after bootstrap");
+  } finally { f.close(); }
+});
 
 macTest("temporary home aliases and physical homes exercise the same update proof", async () => {
   for (const aliasHome of [false, true]) for (const state of ["stale", "current", "disabled"]) {

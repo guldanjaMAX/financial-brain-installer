@@ -1059,9 +1059,10 @@ function validateInstalledArgumentContract(reference, plist) {
     ? reference.spec.schedulerArgumentsOf(reference)
     : [];
   const runIndex = 2 + schedulerArguments.length;
+  // Older definitions use node; a spec may also pin an exact, differently named runtime.
   if (plist.Label !== reference.label || plist.WorkingDirectory !== dirname(reference.path) ||
       args.length !== 8 + schedulerArguments.length ||
-      !isAbsolute(args[0]) || basename(args[0]) !== "node" ||
+      !isAbsolute(args[0]) || (basename(args[0]) !== "node" && args[0] !== reference.spec.nodePathOf?.(reference)) ||
       !isAbsolute(args[1]) || basename(args[1]) !== basename(reference.spec.defaultSchedulerPath()) ||
       schedulerArguments.some((argument, index) => args[2 + index] !== argument) ||
       args[runIndex] !== "run" || args[runIndex + 1] !== reference.path ||
