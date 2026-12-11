@@ -242,7 +242,8 @@ globalThis.fetch = async (input, options = {}) => {
         ? "TEST_REMOTE_ERROR_RECEIPT_RECORDED"
         : "TEST_LOCAL_ERROR_RECEIPT_RECORDED");
     }
-    return json({ source: receipt.source, status: receipt.status, run_id: receipt.run_id });
+    return json({ source: receipt.source, status: receipt.status, run_id: receipt.run_id,
+      ...(receipt.drive_scope ? {drive_scope:receipt.drive_scope} : {}) });
   }
 
   if (url.hostname === "fixture.invalid" && url.pathname === "/api/admin/brain/documents") {

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {readFileSync,mkdtempSync,rmSync} from 'node:fs';
+import {readFileSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs';
+import {spawnSync} from 'node:child_process';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {runSupportSend,recordHelpCheckup} from '../support-send.mjs';
@@ -154,4 +155,20 @@ test('gap 8: independently observed cloud success survives both projections',()=
   assert.doesNotThrow(()=>buildHelpEvidence(malformed,now));
   assert.equal(collectHelpBundle(malformed,now).sources.length,1);
   assert.doesNotMatch(JSON.stringify(collectHelpBundle(malformed,now)),/private-payload/);
+});
+
+test('fixture repair: Drive scope is echoed through the real ingest exit fetch fixture',t=>{
+  const temp=mkdtempSync(join(tmpdir(),'helpdiag-scope-'));t.after(()=>rmSync(temp,{recursive:true,force:true}));
+  const key=join(temp,'fixture-key');writeFileSync(key,'synthetic-key',{mode:0o600});
+  const fixture=new URL('./fixtures/ingest-exit-fetch.mjs',import.meta.url).href;
+  const scope={format_version:1,mode:'selected_roots',roots:['fixture-root'],policy_hash:'a'.repeat(64)};
+  const receipt={source:'drive',kind:'drive',status:'ready',run_id:'fixture-run',drive_scope:scope};
+  const script=`await import(${JSON.stringify(fixture)});const response=await fetch('https://fixture.invalid/api/admin/brain/source-receipt',{method:'POST',body:${JSON.stringify(JSON.stringify(receipt))}});process.stdout.write(JSON.stringify(await response.json()));`;
+  const child=spawnSync(process.execPath,['--input-type=module','-e',script],{encoding:'utf8',
+    env:{PATH:process.env.PATH,HOME:temp,USERPROFILE:temp,BRAIN_NO_WRANGLER_LOGIN:'1',
+      BRAIN_INGEST_EXIT_TEST:'drive-healthy',BRAIN_INGEST_EXIT_USER_ROOT:temp,BRAIN_TEST_ADMIN_KEY_FILE:key}});
+  assert.equal(child.status,0,child.stderr);
+  const response=JSON.parse(child.stdout);
+  assert.equal(response.source,receipt.source);assert.equal(response.run_id,receipt.run_id,'receipt decision reached');
+  assert.deepEqual(response.drive_scope,scope);
 });
