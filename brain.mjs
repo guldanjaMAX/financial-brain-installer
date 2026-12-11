@@ -84,6 +84,7 @@ import { checkFinishedBrain, finishedBrainLines } from "./operations/finished-br
 import { isInstallerUpdateRuntimePath, recognizedMovedPriorInstallerRuntime, recognizedPriorInstallerRuntime } from "./operations/mcp-prior-runtime.mjs";
 import { activateStableRuntime, findStableLauncher, stableLauncherTarget } from "./operations/stable-runtime.mjs";
 import { verifyWindowsPublicUpdateShadows, windowsClaudeCacheRoot } from "./operations/windows-update-shadow.mjs";
+import { saveUpdateConnectionRollback, restoreUpdateConnectionRollback } from "./operations/update-connection-rollback.mjs";
 import { hasPrivateUpdateFlags, parsePrivateUpdateArgv, runPrivateUpdate } from "./operations/private-update-command.mjs";
 import { PRIVATE_UPDATE_OUTCOME_ENV, writePrivateUpdateOutcome } from "./operations/private-update-recovery.mjs";
 import { PRIVATE_UPDATE_BINDING_ENV, PrivateOfferError,
@@ -28070,6 +28071,21 @@ function windowsPublicClaudeState(desired, options = {}) {
 
 function windowsPublicClaudeEntryOwned(entry, desired, environment = process.env) {
   if (mcpRegistrationIsInstallerOwned(entry, desired)) return true;
+  // Authorize replacement without executing the old command. A removed Node
+  // or a CLI-shaped entry is repairable only with the same owner locator and
+  // our exact server/package path; arbitrary executables remain foreign.
+  const actual = normalizedRegistration(entry, desired.name);
+  if (actual?.enabled !== false && isAbsolute(actual?.command ?? "") &&
+      ["node", "node.exe"].includes(basename(actual.command).toLowerCase()) &&
+      actual.env.BRAIN_MANIFEST === desired.env.BRAIN_MANIFEST) {
+    const args = actual.args;
+    const direct = desired.installerServerPath ?? desired.args[0];
+    const cliForm = args.length === 3 && args[1] === "mcp-server" && args[2] === desired.env.BRAIN_MANIFEST &&
+      sameInstallerPath(args[0], join(dirname(dirname(direct)), "brain.mjs"));
+    const replacement = { command: desired.command, ...(cliForm ? { args: [direct] } : {}) };
+    const repaired = entry.transport ? { ...entry, transport: { ...entry.transport, ...replacement } } : { ...entry, ...replacement };
+    if (mcpRegistrationIsInstallerOwned(repaired, desired)) return true;
+  }
   const local = environment.LOCALAPPDATA;
   const old = entry?.args?.[0];
   if (!local || typeof old !== "string" || !isAbsolute(old) || entry.args.length !== 1) return false;
@@ -28094,29 +28110,43 @@ function windowsPublicClaudeEntryOwned(entry, desired, environment = process.env
 
 function reconcileWindowsPublicClaudeEntry(desired, options) {
   const { file, workspace, entries, project, projectEntries, bindings } = windowsPublicClaudeState(desired, options);
-  if (!bindings.length || !bindings.every(entry => windowsPublicClaudeEntryOwned(entry, desired, options.environment))) {
+  if (!bindings.every(entry => windowsPublicClaudeEntryOwned(entry, desired, options.environment))) {
     return { status: "failed", reason: "name-collision", configPath: file.path };
   }
-  const replace = (current, format, bytes) => {
+  const files = [];
+  const prepare = (current, format, bytes) => {
     const snapshot = { ...current, format, name: desired.name, workspace };
     snapshot.outsideTarget = configOutsideTarget(snapshot, current.bytes);
     const directorySnapshot = captureAgentConfigDirectory(dirname(current.path));
-    return atomicReplaceAgentConfig({ snapshot, directorySnapshot }, bytes);
+    files.push({ snapshot, directorySnapshot, bytes });
   };
   let changed = false;
   if (entries.local !== null || !mcpRegistrationIsExact(JSON.parse(entries.user), desired)) {
-    replace(file, "claude-owner-entry", claudeConfigWithExactRegistration(
+    prepare(file, "claude-owner-entry", claudeConfigWithExactRegistration(
       { exists: true, bytes: Buffer.from(entries.withoutLocal) }, desired,
     ));
     changed = true;
   }
   if (projectEntries.user !== null && !mcpRegistrationIsExact(JSON.parse(projectEntries.user), desired)) {
-    replace(project, "claude-json", claudeConfigWithExactRegistration(project, desired));
+    prepare(project, "claude-json", claudeConfigWithExactRegistration(project, desired));
     changed = true;
   }
-  const exact = windowsPublicClaudeState(desired, options);
-  if (!windowsPublicClaudeIsExact(exact, desired)) throw new Error("The Claude connection did not pass exact readback.");
+  const home = options.environment.USERPROFILE ?? options.environment.HOME;
+  const rollback = files.length ? saveUpdateConnectionRollback({ home, durableKey: options.durableKey, files }) : null;
+  try {
+    for (const prepared of files) atomicReplaceAgentConfig(prepared, prepared.bytes);
+    const exact = windowsPublicClaudeState(desired, options);
+    if (!windowsPublicClaudeIsExact(exact, desired)) throw new Error("The Claude connection did not pass exact readback.");
+  } catch (error) {
+    if (rollback) restoreWindowsPublicUpdateConnection(rollback, options);
+    throw error;
+  }
   return { status: changed ? "updated" : "verified", configPath: file.path };
+}
+
+export function restoreWindowsPublicUpdateConnection(receipt, { environment = process.env, durableKey } = {}) {
+  return restoreUpdateConnectionRollback(receipt, { home: environment.USERPROFILE ?? environment.HOME, durableKey,
+    read: path => captureAgentConfigFile(path, { allowAbsent: true }), restore: restoreAgentConfigFile });
 }
 
 function windowsPublicClaudeIsExact(state, desired) {
@@ -28641,7 +28671,7 @@ export async function wireAgents(m, manifestPath, options = {}) {
           captureAgentConfigFile(join(dirname(resolve(manifestPath)), ".mcp.json"), { allowAbsent: true }).bytes,
           name, dirname(resolve(manifestPath)),
         ).user !== null;
-        reconcileClaude = (Boolean(current.entry) || localCollision || projectBinding) && !preserveForOwnerMigration &&
+        reconcileClaude = (Boolean(current.entry) || localCollision || projectBinding || updateClaudeConfigInPlace) && !preserveForOwnerMigration &&
           (!rotationOnly || registrationNeedsCredentialMigration(current.entry, name));
         anyTarget ||= reconcileClaude;
         if (!reconcileClaude) {
@@ -36851,7 +36881,8 @@ function projectUpdateDailyJob(snapshot, platform) {
 const readyDailySources = plan => plan.sources.filter(source =>
   source.class === "machine-pull" && source.owner === "daily-task" && source.status === "ready");
 
-const windowsPublicUpdateStop = "I couldn't verify the update connection. Your saved update is available to review. (WINDOWS_PUBLIC_UPDATE_CHECK)";
+const windowsPublicUpdateStop = "Ask your installer to finish the saved update, then try updating your Brain again. (WINDOWS_PUBLIC_UPDATE_CHECK)";
+const windowsPublicUpdateForeign = "Ask your installer to review the other app's Claude connection before updating your Brain. (WINDOWS_PUBLIC_UPDATE_CHECK)";
 
 function windowsPublicClaudeEntry(pin, options = {}) {
   const desired = mcpRegistrationDescriptor(pin.manifest, pin.target, {
@@ -36872,68 +36903,83 @@ export async function windowsPublicUpdateCheckpoint(manifestPath, {
   const { desired } = state;
   const hash = value => createHash("sha256").update(JSON.stringify(value)).digest("hex");
   const receipt = join(receiptRoot, `.brain-update-${hash([pin.target.toLowerCase(), state.file.path.toLowerCase()])}`);
-  if (!complete && !existsSync(receipt)) {
-    if (!state.bindings.length || !state.bindings.every(entry => windowsPublicClaudeEntryOwned(entry, desired, agentOptions?.environment))) {
-      throw new Error(windowsPublicUpdateStop);
-    }
-    return false;
+  if (!state.bindings.every(entry => windowsPublicClaudeEntryOwned(entry, desired, agentOptions?.environment))) {
+    throw Object.assign(new Error(windowsPublicUpdateForeign), { ownerMessage: windowsPublicUpdateForeign });
   }
-  if (pin.manifest.brain?.version !== version || !windowsPublicClaudeIsExact(state, desired)) {
-    throw new Error(windowsPublicUpdateStop);
-  }
-  if (desired.installerServerPath && !basename(dirname(stableLauncherTarget(desired.args[0], "cli") ?? "")).startsWith(`${version}-`)) {
-    throw new Error(windowsPublicUpdateStop);
+  const desktop = stableClaudeDesktopConfig(desired, "win32", agentOptions?.environment ?? process.env);
+  const desktopEntry = desktop?.exists ? JSON.parse(desktop.bytes).mcpServers?.[desired.name] : null;
+  if (desktopEntry && !windowsPublicClaudeEntryOwned(desktopEntry, desired, agentOptions?.environment)) {
+    throw Object.assign(new Error(windowsPublicUpdateForeign), { ownerMessage: windowsPublicUpdateForeign });
   }
   const plan = await buildConfiguredDailyPlan(pin.manifest, pin.target, dailyOptions);
   const schedulerOptions = {
     ...(dailyOptions.schedulerOptions || {}),
     ...(dailyOptions.schedulerAdapter ? { adapter: dailyOptions.schedulerAdapter } : {}),
   };
-  const daily = statusDailyRefreshSchedule(plan, schedulerOptions);
-  const expectedEnabled = plan.enabled && plan.ready && readyDailySources(plan).length > 0;
-  if (!daily.verified || daily.enabled !== expectedEnabled ||
-      (daily.installed && (!daily.registered_runner_usable || !daily.registered_node_usable))) {
-    throw new Error(windowsPublicUpdateStop);
+  let daily;
+  try { daily = statusDailyRefreshSchedule(plan, schedulerOptions); }
+  catch { throw new Error("Ask your installer to review the daily refresh setting before updating your Brain."); }
+  if (daily.installed && daily.state?.owned !== true) {
+    throw new Error("Ask your installer to review the other app's daily refresh before updating your Brain.");
   }
-  revalidateUpdateManifest(pin, "Windows update completion");
-  const desktop = stableClaudeDesktopConfig(desired, "win32", agentOptions?.environment ?? process.env);
-  const desktopEntry = desktop?.exists ? JSON.parse(desktop.bytes).mcpServers?.[desired.name] : null;
-  if (desktopEntry && !mcpRegistrationIsExact(desktopEntry, desired)) throw new Error(windowsPublicUpdateStop);
-  const configs = [state.file, state.project, desktop].filter(file => file?.exists).map(file => JSON.parse(file.bytes));
-  verifyWindowsPublicUpdateShadows(desired, configs, {
-    localAppData: agentOptions?.environment?.LOCALAPPDATA, quarantine: complete,
-  });
-  const proof = hash([pin.fingerprint, desired, state.projectEntries.user !== null,
-    daily.enabled, daily.state?.definition?.native_definition_hash ?? null]);
-  if (existsSync(receipt)) {
-    if (captureAgentConfigFile(receipt).bytes.toString("ascii") !== proof) throw new Error(windowsPublicUpdateStop);
-  } else if (complete) {
-    // Publishing the immutable receipt by rename makes a half-written receipt
-    // indistinguishable from an interrupted attempt with no receipt yet.
-    const pending = `${receipt}.${randomBytes(12).toString("hex")}.tmp`;
-    try {
-      writeFileSync(pending, proof, { flag: "wx", flush: true });
-      renameSync(pending, receipt);
-    } finally {
-      if (existsSync(pending)) unlinkSync(pending);
+  if (!complete && !existsSync(receipt)) {
+    return false;
+  }
+  try {
+    if (pin.manifest.brain?.version !== version || !windowsPublicClaudeIsExact(state, desired)) {
+      throw new Error(windowsPublicUpdateStop);
     }
-    // Task Scheduler can keep its last-run time across an XML replacement.
-    // A run before the update resumed imports says nothing about the new job.
-    // Only the first durable completion can request an immediate run.
-    const ranBeforeResume = Number.isFinite(dailyResumeAt) && Date.parse(daily.native_last_run_at) < dailyResumeAt;
-    if (expectedEnabled && (daily.native_fired === false || ranBeforeResume)) {
+    if (desired.installerServerPath && !basename(dirname(stableLauncherTarget(desired.args[0], "cli") ?? "")).startsWith(`${version}-`)) {
+      throw new Error(windowsPublicUpdateStop);
+    }
+    const expectedEnabled = plan.enabled && plan.ready && readyDailySources(plan).length > 0;
+    if (!daily.verified || daily.enabled !== expectedEnabled ||
+        (daily.installed && (!daily.registered_runner_usable || !daily.registered_node_usable))) {
+      throw new Error(windowsPublicUpdateStop);
+    }
+    revalidateUpdateManifest(pin, "Windows update completion");
+    if (desktopEntry && !mcpRegistrationIsExact(desktopEntry, desired)) throw new Error(windowsPublicUpdateStop);
+    const configs = [state.file, state.project, desktop].filter(file => file?.exists).map(file => JSON.parse(file.bytes));
+    verifyWindowsPublicUpdateShadows(desired, configs, {
+      localAppData: agentOptions?.environment?.LOCALAPPDATA, quarantine: complete,
+    });
+    const proof = hash([pin.fingerprint, desired, state.projectEntries.user !== null,
+      daily.enabled, daily.state?.definition?.native_definition_hash ?? null]);
+    const priorReceipt = existsSync(receipt) ? captureAgentConfigFile(receipt) : null;
+    if (priorReceipt?.bytes.toString("ascii") !== proof && complete) {
+      // Publishing the complete receipt by rename makes a half-written receipt
+      // indistinguishable from an interrupted attempt with no receipt yet.
+      const pending = `${receipt}.${randomBytes(12).toString("hex")}.tmp`;
       try {
-        const adapter = schedulerOptions.adapter ?? createNativeDailyRefreshAdapter(schedulerOptions);
-        adapter.start(plan.identity, { expected: daily.state });
-      } catch {
-        safelyReportUpdateResult(printOwnerChecklist,
-          'Windows did not confirm a daily refresh start. Say "Check my Brain" to see its status.');
+        writeFileSync(pending, proof, { flag: "wx", flush: true });
+        if (priorReceipt && !sameCapturedConfigState(priorReceipt, captureAgentConfigFile(receipt))) throw new Error(windowsPublicUpdateStop);
+        renameSync(pending, receipt);
+      } finally {
+        if (existsSync(pending)) unlinkSync(pending);
       }
+      // Task Scheduler can keep its last-run time across an XML replacement.
+      // A run before the update resumed imports says nothing about the new job.
+      // Only the first durable completion can request an immediate run.
+      const ranBeforeResume = Number.isFinite(dailyResumeAt) && Date.parse(daily.native_last_run_at) < dailyResumeAt;
+      if (expectedEnabled && (daily.native_fired === false || ranBeforeResume)) {
+        try {
+          const adapter = schedulerOptions.adapter ?? createNativeDailyRefreshAdapter(schedulerOptions);
+          adapter.start(plan.identity, { expected: daily.state });
+        } catch {
+          safelyReportUpdateResult(printOwnerChecklist,
+            'Windows did not confirm a daily refresh start. Say "Check my Brain" to see its status.');
+        }
+      }
+    } else if (priorReceipt?.bytes.toString("ascii") !== proof) {
+      throw new Error(windowsPublicUpdateStop);
     }
-  } else {
-    throw new Error(windowsPublicUpdateStop);
+    return true;
+  } catch (error) {
+    // A stale completion commitment is evidence to reconcile, never a reason
+    // to strand an otherwise owned installation before repair can run.
+    if (!complete) return false;
+    throw error;
   }
-  return true;
 }
 
 export function reportWindowsPublicUpdateComplete(version, report = printOwnerChecklist, { figureMismatchOnly = false } = {}) {
@@ -41270,8 +41316,8 @@ if (IS_MAIN) {
       return windowsPublicUpdateCheckpoint(target[0]).then(current => {
         if (current) console.log("Your Brain tools, daily imports and Claude connection are already up to date.");
         else process.exitCode = 3;
-      }, () => {
-        console.log(windowsPublicUpdateStop);
+      }, error => {
+        console.log(error.ownerMessage ?? windowsPublicUpdateStop);
         process.exitCode = 1;
       });
     }
