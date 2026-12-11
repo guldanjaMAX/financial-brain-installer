@@ -1,6 +1,6 @@
 /** Local update inventory. File locators are private recovery material, never telemetry. */
 import { spawnSync } from "node:child_process";
-import { constants, existsSync, fstatSync, lstatSync, openSync, closeSync, readFileSync, readdirSync, realpathSync } from "node:fs";
+import { constants, existsSync, fstatSync, lstatSync, openSync, closeSync, readFileSync, readdirSync, realpathSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join, resolve, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -133,7 +133,7 @@ function captureProofFailure(error, spec) {
   // Native errors and filesystem errors can contain private paths or output.
   // Project only the failed proof; retain the exact capture checks underneath.
   const message = typeof error?.message === "string" ? error.message : "";
-  const proof = new Map([
+  const proof = error.ownershipProof ?? new Map([
     [`the installed ${spec.schedulerNoun} launch state could not be inspected`, "launch state"],
     [`the installed ${spec.schedulerNoun} is running or its run state is unknown`, "idle state"],
     ["the installed scheduler definition does not match the stable owner argument contract", "manifest binding"],
@@ -235,7 +235,7 @@ function sameQuickBooksContract(state, expected, plan, manifestPath) {
 
 export function validateUpdateSchedulerSnapshot(m, manifestPath, entry, options = {}) {
   const snapshot = entry.snapshot;
-  if (!snapshot?.exists || typeof snapshot.serialized !== "string" || typeof snapshot.wasLoaded !== "boolean") throw new Error("scheduler recovery snapshot is malformed");
+  if ((!snapshot?.exists && !snapshot?.repairRequired) || (snapshot.exists && typeof snapshot.serialized !== "string") || typeof snapshot.wasLoaded !== "boolean") throw new Error("scheduler recovery snapshot is malformed");
   if (snapshot.jobKind === "quickbooks-task") {
     const q = qbContext(m, manifestPath, options);
     if (snapshot.service !== q.plan.identity.id || !sameFile(snapshot.path, manifestPath) || !ownedQuickBooksState(snapshot.state, q.plan, manifestPath)) throw new Error("task recovery ownership changed");
@@ -298,7 +298,7 @@ export async function captureAdditionalUpdateSchedulers(m, manifestPath, options
     try { disabled = readDisabledSchedulerLabels(native); } catch { failed("daily", manifestPath, "native enablement inventory could not be read"); }
     for (const entry of captured) {
       if (options.preserveSnapshotIntent) continue;
-      if (!entry.snapshot?.exists) continue;
+      if (!entry.snapshot?.exists && !entry.snapshot?.repairRequired) continue;
       const label = entry.snapshot.service?.split("/").at(-1);
       if (entry.snapshot.wasLoaded && disabled.has(label)) refuse(entry.snapshot.jobKind ?? label,
         "job is disabled but still loaded; inspect it before retrying", entry.snapshot.planPath, entry.snapshot.path);
@@ -307,7 +307,7 @@ export async function captureAdditionalUpdateSchedulers(m, manifestPath, options
   }
   const dailyLabel = `com.financialbrain.daily.${dailyRefreshIdentity(m, `uid:${native.uid ?? process.getuid?.()}`).id}`;
   if (loadedLabels.has(dailyLabel) && !files.includes(`${dailyLabel}.plist`)) refuse("daily", "loaded daily job has no readable saved definition; inspect it before retrying");
-  const alreadyCaptured = new Set(captured.filter(entry => entry.snapshot?.exists).map(entry => entry.snapshot.path));
+  const alreadyCaptured = new Set(captured.filter(entry => entry.snapshot?.exists || entry.snapshot?.repairRequired).map(entry => entry.snapshot.path));
   for (const [sourceKey, spec] of genericJobs(native)) {
     const identity = core.schedulerIdentity(manifestPath, { ...native, spec });
     if (alreadyCaptured.has(identity.plistPath)) continue;
@@ -316,7 +316,7 @@ export async function captureAdditionalUpdateSchedulers(m, manifestPath, options
       continue;
     }
     try {
-      const snapshot = core.captureInstalledSchedulerDefinition(manifestPath, { ...native, spec });
+      const snapshot = core.captureInstalledSchedulerDefinition(manifestPath, { ...native, spec, repairOwned: true });
       if (snapshot.wasLoaded && disabled.has(identity.label)) { refuse(spec.kind, "job is disabled but still loaded; inspect it before retrying"); continue; }
       entries.push({ kind: "inventory", sourceKey, snapshot: { ...snapshot, jobKind: spec.kind, wasDisabled: disabled.has(identity.label) } });
     } catch (error) {
@@ -467,6 +467,18 @@ export async function reconcileAdditionalUpdateScheduler(m, manifestPath, entry,
     const plan = spec ? core.buildSchedulerPlan(manifestPath, { ...native, spec }) : curated.buildCuratedSchedulerPlan(snapshot.planPath, native);
     const render = spec ? core.renderLaunchAgentPlist : curated.renderCuratedLaunchAgentPlist;
     const desired = render(plan, { registrationOnly: true });
+    if (spec && snapshot.savedDefinitions) {
+      const current = core.captureInstalledSchedulerDefinition(manifestPath, { ...native, spec, repairOwned: true });
+      for (const file of current.savedDefinitions) {
+        if (!snapshot.savedDefinitions.some(saved => saved.path === file.path && saved.serialized === file.serialized) &&
+            !(file.path === plan.plistPath && file.serialized === desired)) throw new Error("definition changed while update held it paused");
+      }
+      if (current.wasLoaded && current.serialized !== desired) throw new Error("old definition unexpectedly resumed");
+      for (const file of current.savedDefinitions) if (file.path !== plan.plistPath) unlinkSync(file.path);
+      if (!current.wasLoaded) core.installScheduler(manifestPath, { ...native, spec, enabled: desiredLoaded(snapshot), registrationOnly: true });
+      verifyUpdateSchedulerDefinition(plan, desired, native, desiredLoaded(snapshot));
+      return schedulerUpdateRow(kind, [desired, render(plan)].includes(snapshot.serialized) && snapshot.savedDefinitions.length === 1 ? "already current" : "moved");
+    }
     const current = inspectNative(snapshot, native, { allowRunning: true });
     if (current.serialized !== snapshot.serialized && current.serialized !== desired) throw new Error("definition changed while update held it paused");
     if (current.wasLoaded && current.serialized !== desired) throw new Error("old definition unexpectedly resumed");
@@ -486,13 +498,13 @@ export async function verifyUpdateSchedulerInventory(m, manifestPath, entries, o
   reserveUpdateSchedulerWriters(entries, { ...options, manifestPath });
   const added = await captureAdditionalUpdateSchedulers(m, manifestPath, { ...options, preserveSnapshotIntent: true }, entries);
   try {
-    const known = new Set(entries.filter(entry => entry.snapshot?.exists).map(entry => entry.snapshot.service));
+    const known = new Set(entries.filter(entry => entry.snapshot?.exists || entry.snapshot?.repairRequired).map(entry => entry.snapshot.service));
     const rows = added.filter(entry => !known.has(entry.snapshot.service)).map(entry => schedulerUpdateRow(
       entry.snapshot.jobKind, "COULD NOT MOVE", "job appeared after the pre-update snapshot; retry the update",
       fixFor(entry.snapshot.jobKind, manifestPath, entry.snapshot.planPath, entry.snapshot.path),
     ));
     for (const entry of entries) {
-      if (!entry.snapshot?.exists) continue;
+      if (!entry.snapshot?.exists && !entry.snapshot?.repairRequired) continue;
       const native = nativeOptions(options);
       const kind = entry.snapshot.jobKind ?? entry.module?.[entry.kind === "drive" ? "DRIVE_SCHEDULER_SPEC" : entry.kind === "folder"
         ? "FOLDER_SCHEDULER_SPEC" : entry.kind === "imessage" ? "IMESSAGE_SCHEDULER_SPEC" : ""]?.kind ??

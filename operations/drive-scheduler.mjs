@@ -41,6 +41,7 @@ import {
   openSync,
   readSync,
   readFileSync,
+  readdirSync,
   renameSync,
   unlinkSync,
   writeSync,
@@ -1074,6 +1075,51 @@ function validateInstalledArgumentContract(reference, plist) {
   return args;
 }
 
+export const UPDATE_SCHEDULER_FOREIGN = "Ask your installer to review the other app's refresh setting before updating your Brain.";
+
+// Replacement authority is narrower than execution authority. An older owned
+// runner may have no hash flag, but must still bind this exact manifest, job
+// family and home. Never run its argv while repairing it.
+function repairableInstalledArguments(reference, plist) {
+  const args = boundedInstalledArguments(plist);
+  const extra = reference.spec.schedulerArgumentsOf?.(reference) ?? [];
+  const run = 2 + extra.length;
+  const ours = (path, expected) => typeof path === "string" && isAbsolute(path) &&
+    (path === expected || (path.startsWith(`${resolve(reference.home)}/`) && !path.split("/").includes("..")));
+  if (plist.Label !== reference.label || plist.WorkingDirectory !== dirname(reference.path) ||
+      !isAbsolute(args[0] ?? "") || (basename(args[0]) !== "node" && args[0] !== reference.spec.nodePathOf?.(reference)) ||
+      !ours(args[1], reference.schedulerPath) || basename(args[1]) !== basename(reference.spec.defaultSchedulerPath()) ||
+      extra.some((arg, index) => args[index + 2] !== arg) || args[run] !== "run" || args[run + 1] !== reference.path ||
+      args[run + 2] !== "--brain" || !ours(args[run + 3], reference.brainPath) || basename(args[run + 3]) !== "brain.mjs") {
+    throw new Error(UPDATE_SCHEDULER_FOREIGN);
+  }
+  return args;
+}
+
+function updateSavedDefinitions(reference, options) {
+  const directory = dirname(reference.plistPath);
+  const definitions = [];
+  if (!existsSync(directory)) return definitions;
+  for (const name of readdirSync(directory).filter(name => name.endsWith(".plist")).sort()) {
+    const path = join(directory, name);
+    let bytes, plist;
+    try {
+      bytes = readInstalledDefinitionBytes(path, options);
+      plist = parseInstalledPlist(bytes, options);
+    } catch (error) {
+      if (path === reference.plistPath) throw Object.assign(new Error(UPDATE_SCHEDULER_FOREIGN, { cause: error }), { ownershipProof: "saved definition" });
+      continue;
+    }
+    if (path !== reference.plistPath && plist.Label !== reference.label) continue;
+    const serialized = bytes.toString("utf8");
+    if (!Buffer.from(serialized).equals(bytes)) throw new Error(UPDATE_SCHEDULER_FOREIGN);
+    try { repairableInstalledArguments(reference, plist); }
+    catch (error) { throw Object.assign(new Error(UPDATE_SCHEDULER_FOREIGN, { cause: error }), { ownershipProof: "manifest binding" }); }
+    definitions.push({ path, serialized });
+  }
+  return definitions;
+}
+
 function parseLoadedArguments(output) {
   const text = String(output || "");
   if (Buffer.byteLength(text, "utf8") > MAX_INSTALLED_PLIST_JSON_BYTES) {
@@ -1140,14 +1186,25 @@ export function captureInstalledSchedulerDefinition(manifestPath, options = {}) 
     throw new Error(`the installed ${reference.spec.schedulerNoun} is running or its run state is unknown`);
   }
 
+  const savedDefinitions = options.repairOwned ? updateSavedDefinitions(reference, options) : null;
+  const loadedPath = loaded ? loadedDefinitionPath(result.stdout) : null;
+  if (savedDefinitions && loaded) {
+    const definition = savedDefinitions.find(file => file.path === loadedPath);
+    if (!definition || JSON.stringify(parseLoadedArguments(result.stdout)) !==
+        JSON.stringify(parseInstalledPlist(Buffer.from(definition.serialized), options).ProgramArguments)) {
+      throw Object.assign(new Error(UPDATE_SCHEDULER_FOREIGN), { ownershipProof: "loaded definition" });
+    }
+  }
+  const repairSnapshot = savedDefinitions ? { savedDefinitions, loadedPath, repairRequired: true } : {};
   const present = lstatIfPresent(reference.plistPath);
   if (!present) {
-    if (loaded) throw new Error(`the loaded ${reference.spec.schedulerNoun} has no readable installed definition`);
+    if (loaded && !savedDefinitions) throw new Error(`the loaded ${reference.spec.schedulerNoun} has no readable installed definition`);
     return Object.freeze({
       exists: false,
-      wasLoaded: false,
+      wasLoaded: loaded,
       path: reference.plistPath,
       service: reference.service,
+      ...repairSnapshot,
     });
   }
 
@@ -1157,8 +1214,8 @@ export function captureInstalledSchedulerDefinition(manifestPath, options = {}) 
     throw new Error(`the installed ${reference.spec.schedulerNoun} definition is not valid UTF-8`);
   }
   const plist = parseInstalledPlist(bytes, options);
-  const installedArguments = validateInstalledArgumentContract(reference, plist);
-  if (loaded) {
+  const installedArguments = options.repairOwned ? repairableInstalledArguments(reference, plist) : validateInstalledArgumentContract(reference, plist);
+  if (loaded && !savedDefinitions) {
     if (loadedDefinitionPath(result.stdout) !== reference.plistPath ||
         JSON.stringify(parseLoadedArguments(result.stdout)) !== JSON.stringify(installedArguments)) {
       throw new Error(`the loaded ${reference.spec.schedulerNoun} does not match its installed definition`);
@@ -1170,6 +1227,7 @@ export function captureInstalledSchedulerDefinition(manifestPath, options = {}) 
     path: reference.plistPath,
     service: reference.service,
     serialized,
+    ...repairSnapshot,
     ...(options.includeRuntime ? { runtime } : {}),
   });
 }
@@ -1372,6 +1430,7 @@ export const statusDriveScheduler = statusScheduler;
  * child indicates an older/uncoordinated owner and must stop the update.
  */
 export function pauseScheduler(manifestPath, options = {}) {
+  if (options.authorizedSnapshot?.savedDefinitions) return pauseUpdateScheduler(manifestPath, options);
   const status = statusScheduler(manifestPath, options);
   if (!status.installed) {
     return Object.freeze({ exists: false, wasLoaded: false, path: status.plistPath, service: status.service });
@@ -1424,6 +1483,7 @@ export function pauseScheduler(manifestPath, options = {}) {
 }
 
 export function restoreScheduler(manifestPath, snapshot, options = {}) {
+  if (snapshot?.savedDefinitions) return restoreUpdateScheduler(manifestPath, snapshot, options);
   if (!snapshot?.exists) return Object.freeze({ restored: false, verified: true });
   const status = statusScheduler(manifestPath, options);
   const captured = captureInstalledSchedulerDefinition(manifestPath, options);
@@ -1447,6 +1507,52 @@ export function restoreScheduler(manifestPath, snapshot, options = {}) {
     throw new Error(`the ${status.spec.schedulerNoun} restore did not pass exact readback`);
   }
   return Object.freeze({ restored: true, verified: true, loaded: readback.loaded });
+}
+
+function sameSavedDefinitions(left, right) {
+  return JSON.stringify(left) === JSON.stringify(right);
+}
+
+function pauseUpdateScheduler(manifestPath, options) {
+  const snapshot = options.authorizedSnapshot;
+  const current = captureInstalledSchedulerDefinition(manifestPath, { ...options, repairOwned: true });
+  if (!sameSavedDefinitions(current.savedDefinitions, snapshot.savedDefinitions) || current.wasLoaded !== snapshot.wasLoaded) {
+    throw new Error("The refresh setting changed while the update was starting; please try updating again.");
+  }
+  const launchctl = options.launchctl || defaultLaunchctl;
+  if (launchctl(["disable", snapshot.service])?.status !== 0 ||
+      (current.wasLoaded && launchctl(["bootout", snapshot.service])?.status !== 0)) throw new Error("The refresh could not be paused; please try updating again.");
+  const paused = captureInstalledSchedulerDefinition(manifestPath, { ...options, repairOwned: true });
+  if (paused.wasLoaded || !sameSavedDefinitions(paused.savedDefinitions, snapshot.savedDefinitions)) throw new Error("The refresh pause could not be verified.");
+  return snapshot;
+}
+
+// The durable update transaction carries all original bytes, including duplicate
+// plists. Restore accepts only those bytes or the current manifest renderer,
+// so a later foreign edit can never be overwritten using an old receipt.
+function restoreUpdateScheduler(manifestPath, snapshot, options) {
+  const plan = buildSchedulerReference(manifestPath, options);
+  if (snapshot.path !== plan.plistPath || snapshot.service !== plan.service) throw new Error(UPDATE_SCHEDULER_FOREIGN);
+  for (const saved of snapshot.savedDefinitions) {
+    if (dirname(saved.path) !== dirname(plan.plistPath) || !saved.path.endsWith(".plist")) throw new Error(UPDATE_SCHEDULER_FOREIGN);
+    repairableInstalledArguments(plan, parseInstalledPlist(Buffer.from(saved.serialized), options));
+  }
+  const current = captureInstalledSchedulerDefinition(manifestPath, { ...options, repairOwned: true });
+  const desired = (() => { try { return renderLaunchAgentPlist(validateSchedulerReference(plan), { registrationOnly: true }); } catch { return null; } })();
+  for (const file of current.savedDefinitions) {
+    if (!snapshot.savedDefinitions.some(saved => saved.path === file.path && saved.serialized === file.serialized) &&
+        !(file.path === plan.plistPath && file.serialized === desired)) throw new Error(UPDATE_SCHEDULER_FOREIGN);
+  }
+  const launchctl = options.launchctl || defaultLaunchctl;
+  if (launchctl(["disable", plan.service])?.status !== 0 ||
+      (current.wasLoaded && launchctl(["bootout", plan.service])?.status !== 0)) throw new Error("The saved refresh could not be restored.");
+  for (const file of current.savedDefinitions) if (!snapshot.savedDefinitions.some(saved => saved.path === file.path)) unlinkSync(file.path);
+  for (const saved of snapshot.savedDefinitions) atomicWrite(saved.path, saved.serialized);
+  if (launchctl([snapshot.wasDisabled ? "disable" : "enable", plan.service])?.status !== 0 ||
+      (snapshot.wasLoaded && launchctl(["bootstrap", plan.domain, snapshot.loadedPath ?? snapshot.path])?.status !== 0)) throw new Error("The saved refresh could not be restored.");
+  const restored = captureInstalledSchedulerDefinition(manifestPath, { ...options, repairOwned: true });
+  if (restored.wasLoaded !== snapshot.wasLoaded || !sameSavedDefinitions(restored.savedDefinitions, snapshot.savedDefinitions)) throw new Error("The saved refresh did not pass exact readback.");
+  return Object.freeze({ restored: true, verified: true, loaded: restored.wasLoaded });
 }
 
 export const pauseDriveScheduler = pauseScheduler;

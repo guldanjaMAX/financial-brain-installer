@@ -865,7 +865,7 @@ export function clearDailyRefreshUpdateTransaction(identityOrPlan, options = {})
   }
   // Keep bridge recovery evidence after completion without leaving a fence
   // that would prevent the owner from approving the permanent daily task.
-  if (value.bridge_snapshots?.length) {
+  if (value.bridge_snapshots?.length || value.legacy_snapshots?.some(entry => entry.snapshot?.savedDefinitions)) {
     const history = join(dirname(path), "history");
     mkdirSync(history, { recursive: true, mode: 0o700 });
     if (!lstatSync(history).isDirectory() || lstatSync(history).isSymbolicLink() ||

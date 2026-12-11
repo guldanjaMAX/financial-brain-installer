@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { basename, dirname, join } from "node:path";
 import { tmpdir } from "node:os";
@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { cmdUpdate } from "../brain.mjs";
 import { buildWhatsappDrainSchedulerPlan } from "../operations/whatsapp-drain-scheduler.mjs";
-import { buildDriveSchedulerPlan, captureInstalledSchedulerDefinition, renderLaunchAgentPlist } from "../operations/drive-scheduler.mjs";
+import { buildDriveSchedulerPlan, captureInstalledSchedulerDefinition, renderLaunchAgentPlist, restoreScheduler } from "../operations/drive-scheduler.mjs";
 import { buildImessageSchedulerPlan, installImessageScheduler, IMESSAGE_SCHEDULER_SPEC, pauseImessageScheduler,
   restoreImessageScheduler } from "../operations/imessage-scheduler.mjs";
 import { imessageRuntimePath } from "../operations/imessage-runtime.mjs";
@@ -791,4 +791,63 @@ macTest("partial pause restores the original job or retains a receipt for a clea
       } else assert.equal(receipt, null, "exact restoration permits clearing the receipt");
     } finally { f.close(); }
   }
+});
+
+for (const defect of ["missing", "unloaded", "dead-node", "older-runner", "duplicate-label"]) {
+  macTest(`update repairs owned Messages ${defect} and rollback restores exact saved files`, async () => {
+    const f = imessageFixture("0.4.46");
+    try {
+      const plan = buildImessageSchedulerPlan(f.manifestPath, { ...f.native, nodePath: process.execPath });
+      let args = [...plan.programArguments];
+      if (defect === "dead-node") args[0] = join(f.home, "removed-node", "node");
+      if (defect === "older-runner") args = args.slice(0, -2);
+      const old = { ...plan, programArguments: args };
+      const original = renderLaunchAgentPlist(old) + "\n<!-- exact rollback bytes -->\n";
+      f.installFile(old, original);
+      if (defect === "missing") rmSync(plan.plistPath);
+      if (["missing", "unloaded"].includes(defect)) f.loaded.delete(plan.service);
+      const duplicate = join(dirname(plan.plistPath), "previous-messages.plist");
+      if (defect === "duplicate-label") writeFileSync(duplicate, original, { mode: 0o600 });
+      const snapshot = captureInstalledSchedulerDefinition(f.manifestPath, {
+        ...f.native, spec: IMESSAGE_SCHEDULER_SPEC, repairOwned: true,
+      });
+      const mutateBefore = f.calls.filter(call => ["disable", "bootout", "bootstrap"].includes(call[0])).length;
+      assert.equal(mutateBefore, 0, "capture saves bytes before any native mutation");
+      await cmdUpdate(f.manifestPath, f.options);
+      assert.equal(f.upgrades(), 1, "repair reached the remote update boundary");
+      assert.equal(f.finish.length, 1, "update reached its completion report");
+      assert.equal(parsePlist(readFileSync(plan.plistPath)).ProgramArguments[0], imessageRuntimePath(f.home));
+      assert.equal(f.loaded.has(plan.service), true, "enabled source is loaded even when its old job was missing or unloaded");
+      assert.equal(existsSync(duplicate), false, "one canonical definition remains");
+      const history = join(f.home, ".brain", "daily-update-transactions", "history");
+      const saved = JSON.parse(readFileSync(join(history, readdirSync(history)[0]))).legacy_snapshots[0].snapshot;
+      assert.deepEqual(saved.savedDefinitions, snapshot.savedDefinitions, "completion retains exact rollback bytes on disk");
+      const restored = restoreScheduler(f.manifestPath, saved, { ...f.native, spec: IMESSAGE_SCHEDULER_SPEC, repairOwned: true });
+      assert.equal(restored.verified, true, "product rollback read back restored files and native state");
+      assert.equal(f.loaded.has(plan.service), !["missing", "unloaded"].includes(defect));
+      if (defect === "missing") assert.equal(existsSync(plan.plistPath), false);
+      else assert.equal(readFileSync(plan.plistPath, "utf8"), original);
+      if (defect === "duplicate-label") assert.equal(readFileSync(duplicate, "utf8"), original);
+    } finally { f.close(); }
+  });
+}
+
+for (const defect of ["foreign-label", "foreign-manifest"]) macTest(`update preserves ${defect} without starting changes`, async () => {
+  const f = imessageFixture("0.4.46");
+  try {
+    const plan = buildImessageSchedulerPlan(f.manifestPath, { ...f.native, nodePath: process.execPath });
+    const changed = { ...plan, ...(defect === "foreign-label" ? { label: "unrelated.job" } : {
+      programArguments: plan.programArguments.map(arg => arg === f.manifestPath ? join(f.home, "other.json") : arg),
+    }) };
+    const bytes = renderLaunchAgentPlist(changed);
+    f.installFile(changed, bytes);
+    await assert.rejects(cmdUpdate(f.manifestPath, f.options), error => {
+      assert.match(error.message, /Ask your installer to review the other app's refresh setting before updating your Brain\./u);
+      return true;
+    });
+    assert.ok(f.calls.some(call => call[0] === "print" && call[1] === plan.service), "ownership decision was reached");
+    assert.equal(f.upgrades(), 0);
+    assert.equal(f.calls.some(call => ["disable", "enable", "bootout", "bootstrap"].includes(call[0])), false);
+    assert.equal(readFileSync(plan.plistPath, "utf8"), bytes);
+  } finally { f.close(); }
 });

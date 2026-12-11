@@ -31802,9 +31802,10 @@ async function captureExistingOwnedSchedulers(m, manifestPath, options = {}) {
       snapshot = module.captureInstalledSchedulerDefinition(manifestPath, {
         ...schedulerOptions,
         ...(spec ? { spec } : {}),
+        repairOwned: true,
       });
     } else if (spec) {
-      snapshot = schedulerCore.captureInstalledSchedulerDefinition(manifestPath, { ...schedulerOptions, spec });
+      snapshot = schedulerCore.captureInstalledSchedulerDefinition(manifestPath, { ...schedulerOptions, spec, repairOwned: true });
     } else {
       // Retain the old injected-test seam for minimal scheduler doubles. Real
       // product modules always supply their spec and use the installed parser.
@@ -31860,7 +31861,7 @@ async function pauseCapturedOwnedSchedulers(manifestPath, snapshots, options = {
   const paused = [];
   try {
     for (const entry of snapshots) {
-      if (!entry.snapshot?.exists) continue;
+      if (!entry.snapshot?.exists && !entry.snapshot?.repairRequired) continue;
       // A native timeout can follow a successful disable. Recovery must include
       // the attempted entry even when its pause never acknowledges success.
       paused.push(entry);
@@ -31890,7 +31891,7 @@ async function restoreExistingOwnedSchedulers(manifestPath, snapshots, options =
   const schedulerOptions = { platform: options.platform ?? process.platform, ...(options.legacySchedulerOptions || {}) };
   const failures = [];
   for (const entry of [...snapshots].reverse()) {
-    if (!entry.snapshot?.exists) continue;
+    if (!entry.snapshot?.exists && !entry.snapshot?.repairRequired) continue;
     try {
       if (entry.kind === "inventory") await restoreAdditionalUpdateScheduler(loadManifest(manifestPath).m, manifestPath, entry, options);
       else if (entry.kind === "drive") entry.module.restoreDriveScheduler(manifestPath, entry.snapshot, schedulerOptions);
@@ -31945,7 +31946,7 @@ async function reconcileExistingOwnedSchedulers(m, manifestPath, snapshots, opti
   const schedulerOptions = { platform: options.platform ?? process.platform, ...(options.legacySchedulerOptions || {}) };
   const rows = [];
   for (const entry of snapshots) {
-    if (!entry.snapshot?.exists) continue;
+    if (!entry.snapshot?.exists && !entry.snapshot?.repairRequired) continue;
     if (entry.kind === "inventory") {
       rows.push(await reconcileAdditionalUpdateScheduler(m, manifestPath, entry, options));
       continue;
@@ -37779,7 +37780,7 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
         reconciliation: dailyReconciliation,
         remoteMutationMayHaveStarted,
       }, dailyTransactionOptions);
-      manageAnyLocalSchedule = Boolean(existingDailyTransaction) || manageDailyDefinition || legacySnapshots.some((entry) => entry.snapshot?.exists) || bridgeSnapshots.length > 0;
+      manageAnyLocalSchedule = Boolean(existingDailyTransaction) || manageDailyDefinition || legacySnapshots.some((entry) => entry.snapshot?.exists || entry.snapshot?.repairRequired) || bridgeSnapshots.length > 0;
       if (selfcheck) verifySelfcheckCheckpoint(() => selfcheckCheckpoint.claim(beforeSelfcheck));
       if (manageAnyLocalSchedule) {
         persistDailyTransaction("preparing");
