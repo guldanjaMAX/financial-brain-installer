@@ -77,6 +77,48 @@ const downloads=f=>f.calls.filter(c=>c.query.alt==='media');
 const folderJobs=f=>f.rows('SELECT * FROM drive_folder_work ORDER BY kind,item_id');
 const progress=f=>JSON.parse(f.first("SELECT receipt FROM refresh_progress WHERE source='drive'").receipt);
 
+for(const loss of ['grant','settings'])test(`returned Drive continues with its verified local grant after cloud ${loss} is removed`,async t=>{
+ const f=await fixture(t,{realToken:true});await settled(f);
+ const client=clientFor(f),before=f.state().cursor;
+ await client.returnToLaptop('drive');assert.equal(f.state().cursor,before);
+ if(loss==='grant')f.raw('DELETE FROM google_cloud_connections');
+ else for(const key of ['CLOUD_GOOGLE_ENABLED','GOOGLE_CLIENT_ID','GOOGLE_CLIENT_SECRET','GOOGLE_OAUTH_REDIRECT_URI','GOOGLE_TOKEN_SEAL_KEY','GOOGLE_OAUTH_OBSERVABILITY_REVIEWED'])delete f.env[key];
+ f.feeds.delta1={changes:[{fileId:'item2',file:f.files.get('item2')}],newStartPageToken:'delta2'};
+ const state=await client.read('drive');let tokens=0;
+ const bridge=createConfiguredDriveBridge({manifest:{corpora:{google_drive:{root_folder_ids:scope.root_folder_ids,exclude_file_ids:scope.exclude_file_ids}}},
+  client,state,readToken:async()=>{tokens++;assert.ok(f.state().lease_id,'local grant opens only after the laptop claim');return token();},transport:f.transport,now:f.clock});
+ const reads=f.calls.length;
+ const result=await bridge.run({state,lease:{assertOwned(){}}});
+ assert.equal(result.status,'complete');assert.ok(tokens>0,'local grant decision reached');
+ assert.ok(f.calls.slice(reads).some(c=>c.path==='/drive/v3/about'),'actual local account verification reached');
+ assert.deepEqual(docs(f),['item1','item2']);assert.equal(f.first('SELECT count(DISTINCT doc_uid) n FROM documents').n,2);
+ f.feeds.delta2={changes:[],newStartPageToken:'delta3'};
+ assert.equal((await bridge.run({state:await client.read('drive'),lease:{assertOwned(){}}})).status,'complete');
+ assert.equal(f.count(),2);assert.equal(f.first('SELECT count(*) n FROM refresh_items').n,2);
+ const calls=f.calls.length;await scheduled(f);assert.equal(f.calls.length,calls,'returned source cannot be selected by cron');
+});
+
+for(const change of ['account_generation','installation'])test(`returned Drive still fences a changed ${change} without cloud consent`,async t=>{
+ const f=await fixture(t,{realToken:true});await settled(f);
+ const client=clientFor(f);await client.returnToLaptop('drive');f.raw('DELETE FROM google_cloud_connections');
+ f.feeds.delta1={changes:[{fileId:'item2',file:f.files.get('item2')}],newStartPageToken:'delta2'};
+ const state=await client.read('drive'),batch=f.env.DB.batch.bind(f.env.DB);let reached=0;
+ f.env.DB.batch=async statements=>{
+  if(statements.some(s=>s.sql.includes('drive_laptop_authorization_guard'))) {
+   reached++;
+   if(change==='account_generation')f.raw("UPDATE drive_source_accounts SET grant_generation=grant_generation+1 WHERE source='drive'");
+   else f.raw("UPDATE install_state SET installed_at='2026-12-02' WHERE id=1");
+  }
+  return batch(statements);
+ };
+ const bridge=createConfiguredDriveBridge({manifest:{corpora:{google_drive:{root_folder_ids:scope.root_folder_ids,exclude_file_ids:scope.exclude_file_ids}}},
+  client,state,readToken:async()=>token(),transport:f.transport,now:f.clock});
+ await assert.rejects(()=>bridge.run({state,lease:{assertOwned(){}}}));
+ assert.equal(reached,1,'the laptop commit authorization decision was reached');
+ assert.ok(downloads(f).some(c=>c.path.endsWith('/item2')),'new local content was read before the commit race');
+ assert.equal(f.state().cursor,state.cursor);assert.deepEqual(docs(f),['item1']);
+});
+
 test('cloud Drive refresh twice and its laptop bridge do not reuse a fixed order-one account identity',async t=>{
   const f=await fixture(t);
   const {openWriter,commit,prepare}=await import('../src/lib/commit-boundary.js');

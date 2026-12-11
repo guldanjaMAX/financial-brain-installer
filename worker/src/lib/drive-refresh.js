@@ -8,6 +8,7 @@ import {cloudDriveHistoryReader} from './google-drive-history-load.js';
  * writes commit with that exact cursor. No ambient credential or model calls.
  */
 import { driveAccountIdOK } from './drive-account-identity.js';
+import { installationAuthority } from './gmail-refresh.js';
 import * as drive from './cloud-drive-reader.js';
 import { readGoogleCloudToken, googleCloudAccessToken, googleScopesAreReadonly } from './google-consent.js';
 import { providerAuthCode } from './provider-signin.js';
@@ -233,7 +234,16 @@ export async function driveRefreshFactory(row,env,{readToken,now=Date.now}={}) {
   if(familyIndex?.complete!==1)fail();
   const identity=await env.DB.prepare('SELECT account_id,grant_generation FROM drive_source_accounts WHERE source=?').bind(row.source).first();
   if(!driveAccountIdOK(identity?.account_id) || !Number.isSafeInteger(identity.grant_generation) || identity.grant_generation<1)fail();
-  const scope=parseDriveScope(saved.scope),binding=await driveRefreshBinding(env,row.source,saved.scope,identity);
+  const scope=parseDriveScope(saved.scope),installation=await installationAuthority(env);
+  let binding;
+  if(row.mode==='laptop') {
+    // Return retains the account-bound cursor, not a dependency on cloud OAuth
+    // settings. The local reader verifies its actual Google user after claim.
+    const bound=JSON.parse(row.binding);
+    if(bound?.v!==2 || bound.account_id!==identity.account_id || !/^[a-f0-9]{64}$/.test(bound.configuration) ||
+      Object.keys(bound).sort().join(',')!=='account_id,configuration,v')fail();
+    binding=row.binding;
+  } else binding=await driveRefreshBinding(env,row.source,saved.scope,identity);
   if(row.binding!==binding || row.cursor_format!==DRIVE_CURSOR_FORMAT || row.bridge_version!==DRIVE_CURSOR_FORMAT)fail();
   const folderQueue=driveFolderWork(env,{source:row.source,binding},identity.grant_generation);
   async function storedFamily(id) {
@@ -247,10 +257,11 @@ export async function driveRefreshFactory(row,env,{readToken,now=Date.now}={}) {
   }
   const keepFamily = family => Boolean(family?.member || family?.part || family?.meta != null || family?.removed);
   async function authorized(budget) {
+    if(row.mode!=='cloud')fail();
     const before=await env.DB.prepare("SELECT token_sealed,state_hash,drive_account_id,grant_generation FROM google_cloud_connections WHERE tenant_id='primary'").first();
     if(!before?.token_sealed || before.drive_account_id!==identity.account_id || before.grant_generation!==identity.grant_generation)fail();
     let accessToken;
-    if(!readToken && row.mode==='cloud') {
+    if(!readToken) {
       const acquired=await googleCloudAccessToken(env,{expectedStateHash:before.state_hash,transport:(url,options)=>budget.request(url,options,{metadata:true})});
       if(acquired.code || !acquired.accessToken) {
         const code=providerAuthCode(acquired,'drive');
@@ -260,11 +271,8 @@ export async function driveRefreshFactory(row,env,{readToken,now=Date.now}={}) {
       accessToken=acquired.accessToken;
     }
 
-    // A returned source is explicitly owned by the laptop even when new cloud
-    // dispatch is disabled. This reads its retained consent; it cannot exchange
-    // or refresh a token, or schedule cloud work.
-    const token=await (readToken??(()=>readGoogleCloudToken(row.mode==='laptop'?{...env,CLOUD_GOOGLE_ENABLED:'1'}:env)))();
-    if(token?.drive_account_id!==identity.account_id || token?.grant_generation!==identity.grant_generation || !tokenOK(token?.access_token) || !Number.isSafeInteger(token.expires_at) || row.mode==='cloud' && token.expires_at<=now() || accessToken && accessToken!==token.access_token ||
+    const token=await (readToken??(()=>readGoogleCloudToken(env)))();
+    if(token?.drive_account_id!==identity.account_id || token?.grant_generation!==identity.grant_generation || !tokenOK(token?.access_token) || !Number.isSafeInteger(token.expires_at) || token.expires_at<=now() || accessToken && accessToken!==token.access_token ||
       !googleScopesAreReadonly(token.scope))fail();
     const after=await env.DB.prepare("SELECT token_sealed FROM google_cloud_connections WHERE tenant_id='primary'").first();
     if(!after?.token_sealed || !accessToken && before.token_sealed!==after.token_sealed)fail();
@@ -375,13 +383,21 @@ export async function driveRefreshFactory(row,env,{readToken,now=Date.now}={}) {
     const at=now(),iso=new Date(at).toISOString();
     // Sealed guards may not name refresh ownership tables, so this fence uses
     // the existing source row as its no-op sink (same pattern as Gmail).
-    const guards=[prepare(`/* drive_authorization_guard */ INSERT INTO sources(name,kind,status,created_at)
+    const authorization=row.mode==='laptop'
+      ? prepare(`/* drive_laptop_authorization_guard */ INSERT INTO sources(name,kind,status,created_at)
+        SELECT CASE WHEN EXISTS(SELECT 1 FROM sources WHERE name=?1 AND kind='drive' AND scope=?2)
+          AND EXISTS(SELECT 1 FROM install_state WHERE id=1 AND client_slug=?3 AND installed_at=?4)
+          AND EXISTS(SELECT 1 FROM drive_source_accounts WHERE source=?1 AND account_id=?5 AND grant_generation=?6)
+          THEN ?1 ELSE json_extract('{}','refresh-fence') END,'drive','pending','1970-01-01'
+        ON CONFLICT(name) DO NOTHING`).bind(row.source,saved.scope,installation.client_slug,installation.installed_at,identity.account_id,identity.grant_generation)
+      : prepare(`/* drive_authorization_guard */ INSERT INTO sources(name,kind,status,created_at)
       SELECT CASE WHEN EXISTS(SELECT 1 FROM sources WHERE name=?1 AND kind='drive' AND scope=?2)
-        AND EXISTS(SELECT 1 FROM google_cloud_connections WHERE tenant_id='primary' AND token_sealed=?3 AND drive_account_id=?6 AND grant_generation=?7)
-        AND EXISTS(SELECT 1 FROM drive_source_accounts WHERE source=?1 AND account_id=?6 AND grant_generation=?7)
-        AND (?4='laptop' OR CAST(unixepoch('subsec')*1000 AS INTEGER)<?5) THEN ?1 ELSE json_extract('{}','refresh-fence') END,
+        AND EXISTS(SELECT 1 FROM google_cloud_connections WHERE tenant_id='primary' AND token_sealed=?3 AND drive_account_id=?5 AND grant_generation=?6)
+        AND EXISTS(SELECT 1 FROM drive_source_accounts WHERE source=?1 AND account_id=?5 AND grant_generation=?6)
+        AND CAST(unixepoch('subsec')*1000 AS INTEGER)<?4 THEN ?1 ELSE json_extract('{}','refresh-fence') END,
         'drive','pending',strftime('%Y-%m-%dT%H:%M:%fZ',unixepoch('subsec'),'unixepoch')
-      ON CONFLICT(name) DO NOTHING`).bind(row.source,saved.scope,auth.sealed,row.mode,auth.token.expires_at,identity.account_id,identity.grant_generation)];
+      ON CONFLICT(name) DO NOTHING`).bind(row.source,saved.scope,auth.sealed,auth.token.expires_at,identity.account_id,identity.grant_generation);
+    const guards=[authorization];
     const previous=cursorOf(state.cursor);
     const window=previous.window && !previous.window.complete ? {...previous.window} : {
       id:crypto.randomUUID(),startedAt:at,baseline:previous.phase!=='delta',complete:false,
@@ -472,6 +488,6 @@ export async function driveRefreshFactory(row,env,{readToken,now=Date.now}={}) {
       const result=await producer.nextProposal(args);
       return build(result.proposal,{cursor:args.cursor},auth);
     },
-    async fromLaptop(proposal,state) {return build(proposal,state,await authorized());},
+    async fromLaptop(proposal,state) {return build(proposal,state,row.mode==='laptop'?null:await authorized());},
   };
 }

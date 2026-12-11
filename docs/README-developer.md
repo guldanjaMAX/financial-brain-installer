@@ -6112,7 +6112,11 @@ and measures the receipt counters itself. The laptop verifies every provider
 progress field, validates the returned codec and adopts the authoritative
 receipt metadata. Revocation and scope are rechecked in the same transaction.
 The local existing token store opens only after the laptop claim; any renewal
-is bounded. Keep the manifest cloud setting enabled for ownership consultation
+is bounded. After return, the laptop's independently verified account and local
+grant authorize its reads. The Worker fences the retained account generation,
+installation and scope without opening cloud ciphertext or requiring cloud OAuth
+settings. Cloud writes still require the sealed grant and accepted generation.
+Keep the manifest cloud setting enabled for ownership consultation
 after return, even if Worker cloud dispatch is off. Native task identity, account
 continuity, real provider deltas and the joined answer/money gates remain MAIN's
 acceptance work. Ordinary unenrolled/default-off laptop loading is unchanged.
