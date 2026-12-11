@@ -1,9 +1,10 @@
+import { CUSTOM_API_CONFIG_REASONS } from "./worker/src/lib/custom-api-visibility.js";
 import { HELP_BANK_CODES, helpBankCode } from "./worker/src/lib/help-bank-codes.js";
 import { SOURCE_RECEIPT_ISSUE_CODES } from "./worker/src/lib/source-receipt.js";
 import { HELP_SOURCE_KINDS } from "./help-diagnostics.mjs";
 import { helpProviderForSource, providerHelpCode, providerHelpCodes } from "./worker/src/lib/help-provider-diagnostics.js";
 
-const sourceCodes = new Set([...SOURCE_RECEIPT_ISSUE_CODES, "DRIVE_CHECKPOINT_PENDING",
+const sourceCodes = new Set([...SOURCE_RECEIPT_ISSUE_CODES, ...Object.keys(CUSTOM_API_CONFIG_REASONS), "DRIVE_CHECKPOINT_PENDING",
   "DAILY_SOURCE_DEFERRED", "DAILY_SOURCE_PARTIAL", "DAILY_SOURCE_UNAVAILABLE", "GMAIL_CONTINUATION",
   "BANK_SYNC_NEEDS_ATTENTION", "SOURCE_STALE", "SCHEDULE_OFF", "NOT_RECORDED", "CHECK_OK"]);
 const lifecycleCodes = new Set(["COMMAND_FAILED", "CONFIG_INVALID", "AUTH_EXPIRED",

@@ -72,10 +72,10 @@ test('gap 3: daily result and measured age survive both projections',()=>{
   assert.equal(unavailable.last_run_at,undefined);
   assert.equal(projectHelpDaily(null,now).available,false,'unavailable optional daily data is still reportable');
 });
-test('store exact config code survives the source row but is other in the reason table',()=>{
+test('gap 4: store redirect reason survives the reason table',()=>{
   const evidence=buildHelpEvidence(checkup,now);
   assert.match(evidence,/Source 1 custom_api: broken \(CONFIG_ENDPOINT_REDIRECT\)/);
-  assert.match(evidence,/Reason source 1: other \|/);
+  assert.match(evidence,/Reason source 1: CONFIG_ENDPOINT_REDIRECT \|/);
   assert.equal(collectHelpBundle(checkup,now).sources[0].issue_code,'CONFIG_ENDPOINT_REDIRECT');
 });
 test('new Outlook calendar reason codes are lost by both diagnostic projections',()=>{
