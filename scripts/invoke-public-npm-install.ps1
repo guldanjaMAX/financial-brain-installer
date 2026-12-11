@@ -347,6 +347,7 @@ if ([IO.File]::Exists($lockPath)) {
 }
 $installLock = $null
 $archiveHandle = $null
+$prefixRepairScript = $null
 try {
   try {
     $installLock = [IO.File]::Open($lockPath, 'OpenOrCreate', 'ReadWrite', 'None')
@@ -373,11 +374,161 @@ try {
   }
 
   $stamp = '.brain-package-sha256'
-  if ([IO.Directory]::Exists($prefix)) {
-    $saved = Join-Path $prefix $stamp
-    if (!(Test-Path -LiteralPath $saved -PathType Leaf) -or [IO.File]::ReadAllText($saved) -cne $actual) {
-      Refuse-PublicNpmContract 'existing_tools_unverified'
+  # Embedded operations/windows-update-prefix.mjs, checked byte-for-byte in tests.
+  # Keep the repair engine in this verified helper so the public page does not
+  # need a new companion download before an interrupted install can recover.
+  $prefixRepairSource = @'
+/** Preserve an interrupted, installer-owned public update prefix before reuse.
+ * Inspection never executes old tools. All locators stay in private receipts. */
+import { createHash, randomUUID } from "node:crypto";
+import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const VERSION = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/u;
+const FOREIGN = "Ask your installer to review the other app's tools folder before updating your Brain.";
+const samePath = (a, b) => process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
+const refuse = () => { throw new Error(FOREIGN); };
+
+function regular(path, directory = false) {
+  const stat = lstatSync(path);
+  if (stat.isSymbolicLink() || !(directory ? stat.isDirectory() : stat.isFile()) ||
+      (!directory && stat.nlink !== 1) || !samePath(realpathSync.native(path), resolve(path)) ||
+      (process.getuid && stat.uid !== process.getuid())) refuse();
+  return stat;
+}
+
+function packageIdentity(prefix) {
+  regular(prefix, true);
+  const root = join(prefix, "node_modules", "brain-installer");
+  regular(root, true);
+  const path = join(root, "package.json");
+  if (regular(path).size > 64 * 1024) refuse();
+  const pkg = JSON.parse(readFileSync(path, "utf8"));
+  if (pkg.name !== "brain-installer" || !VERSION.test(pkg.version)) refuse();
+  return pkg;
+}
+
+function treeHash(root, { allowCompletionReceipt = false } = {}) {
+  const hash = createHash("sha256");
+  let files = 0, total = 0;
+  function walk(path, relative) {
+    regular(path, true);
+    hash.update(JSON.stringify([relative, "directory"]));
+    for (const name of readdirSync(path).sort()) {
+      const child = join(path, name), key = `${relative}/${name}`;
+      const stat = lstatSync(child);
+      if (stat.isDirectory()) walk(child, key);
+      else {
+        regular(child);
+        // Completion legitimately adds this fixed, content-free commitment
+        // beside the tools. Preserve it with the replacement on rollback;
+        // it cannot authorize a change to any executable/package byte.
+        if (allowCompletionReceipt && relative === "" && /^\.brain-update-[a-f0-9]{64}$/u.test(name) &&
+            stat.size === 64 && /^[a-f0-9]{64}$/u.test(readFileSync(child, "ascii"))) continue;
+        if (++files > 100_000 || (total += stat.size) > 2 * 1024 ** 3) refuse();
+        hash.update(JSON.stringify([key, stat.mode & 0o777, stat.size]));
+        hash.update(readFileSync(child));
+      }
     }
+  }
+  walk(root, "");
+  return hash.digest("hex");
+}
+
+function validateLocation(input) {
+  if (!VERSION.test(input.version) || !/^[a-f0-9]{64}$/iu.test(input.expectedSha256)) refuse();
+  const local = resolve(input.localAppData), prefix = resolve(input.prefix);
+  regular(local, true);
+  if (!samePath(dirname(prefix), local) || basename(prefix).toLowerCase() !== `financialbrain-v${input.version}`) refuse();
+  return prefix;
+}
+
+export function planWindowsUpdatePrefix(input) {
+  try {
+    const prefix = validateLocation(input);
+    const plan = { schema: 1, prefix, localAppData: resolve(input.localAppData), version: input.version,
+      expectedSha256: input.expectedSha256.toLowerCase(), action: "stage", priorHash: null };
+    if (!existsSync(prefix)) return Object.freeze(plan);
+    packageIdentity(prefix);
+    plan.priorHash = treeHash(prefix);
+    const stamp = join(prefix, ".brain-package-sha256");
+    if (existsSync(stamp) && regular(stamp).size === 64 && readFileSync(stamp, "ascii").toLowerCase() === plan.expectedSha256) {
+      try { verifyCandidate(prefix, plan); plan.action = "reuse"; } catch { /* Rebuild owned incomplete tools. */ }
+    }
+    return Object.freeze(plan);
+  } catch { throw new Error(FOREIGN); }
+}
+
+function verifyCandidate(prefix, plan) {
+  if (packageIdentity(prefix).version !== plan.version) refuse();
+  const stamp = join(prefix, ".brain-package-sha256");
+  if (regular(stamp).size !== 64 || readFileSync(stamp, "ascii").toLowerCase() !== plan.expectedSha256) refuse();
+  for (const file of ["brain.mjs", "components/brain-mcp.mjs", "operations/daily-refresh-run.mjs"]) {
+    regular(join(prefix, "node_modules", "brain-installer", file));
+  }
+}
+
+export function activateWindowsUpdatePrefix(plan, candidate) {
+  validateLocation(plan);
+  if (plan.action !== "stage" || (!samePath(dirname(resolve(candidate)), dirname(plan.prefix)) &&
+      !samePath(dirname(resolve(candidate)), dirname(dirname(dirname(plan.prefix)))))) refuse();
+  if (!basename(candidate).startsWith(`.financial-brain-stage-${plan.version}-`)) refuse();
+  verifyCandidate(candidate, plan);
+  const actual = existsSync(plan.prefix) ? treeHash(plan.prefix) : null;
+  if (actual !== plan.priorHash) throw new Error("The tools folder changed while the update was preparing; please try updating again.");
+  const backup = `${plan.prefix}.repair-${randomUUID()}`;
+  const receipt = `${backup}.json`;
+  const value = { ...plan, backup, replacement: `${backup}.replacement`, candidate: resolve(candidate),
+    newHash: treeHash(candidate, { allowCompletionReceipt: true }) };
+  writeFileSync(receipt, JSON.stringify(value) + "\n", { flag: "wx", mode: 0o600, flush: true });
+  if (actual !== null) renameSync(plan.prefix, backup);
+  try { renameSync(candidate, plan.prefix); }
+  catch (error) {
+    if (actual !== null && !existsSync(plan.prefix)) renameSync(backup, plan.prefix);
+    throw error;
+  }
+  if (treeHash(plan.prefix, { allowCompletionReceipt: true }) !== value.newHash || (actual !== null && treeHash(backup) !== actual)) {
+    throw new Error("The installed tools could not be verified; the saved tools are retained for your installer.");
+  }
+  return Object.freeze({ verified: true, backup: actual === null ? null : backup, receipt });
+}
+
+export function restoreWindowsUpdatePrefix(receipt) {
+  if (regular(receipt).size > 64 * 1024) refuse();
+  const value = JSON.parse(readFileSync(receipt, "utf8"));
+  validateLocation(value);
+  if (value.priorHash === null || dirname(value.backup) !== dirname(value.prefix) ||
+      !value.backup.startsWith(`${value.prefix}.repair-`) || receipt !== `${value.backup}.json` ||
+      value.replacement !== `${value.backup}.replacement` || existsSync(value.replacement) ||
+      treeHash(value.backup) !== value.priorHash || treeHash(value.prefix, { allowCompletionReceipt: true }) !== value.newHash) refuse();
+  renameSync(value.prefix, value.replacement);
+  try { renameSync(value.backup, value.prefix); }
+  catch (error) { renameSync(value.replacement, value.prefix); throw error; }
+  if (treeHash(value.prefix) !== value.priorHash) refuse();
+  return Object.freeze({ verified: true });
+}
+
+export function runWindowsUpdatePrefixCli(argv) {
+  try {
+    const [action, path, ...args] = argv;
+    if (action === "plan" && args.length === 3) {
+      console.log(JSON.stringify(planWindowsUpdatePrefix({ prefix: path, version: args[0], expectedSha256: args[1], localAppData: args[2] })));
+    } else if (action === "activate" && args.length === 1) {
+      console.log(JSON.stringify(activateWindowsUpdatePrefix(JSON.parse(readFileSync(path, "utf8")), args[0])));
+    } else if (action === "restore" && args.length === 0) console.log(JSON.stringify(restoreWindowsUpdatePrefix(path)));
+    else refuse();
+  } catch (error) { console.error(error.message); process.exitCode = 1; }
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) runWindowsUpdatePrefixCli(process.argv.slice(2));
+'@
+  $prefixRepairScript = Join-Path $local ('.brain-prefix-repair-' + [Guid]::NewGuid().ToString('N') + '.mjs')
+  [IO.File]::WriteAllText($prefixRepairScript, $prefixRepairSource, [Text.UTF8Encoding]::new($false))
+  $prefixPlanJson = & $node.Path $prefixRepairScript 'plan' $prefix $Version $actual $local
+  if ($LASTEXITCODE -ne 0) { Refuse-PublicNpmContract 'existing_tools_unverified' }
+  $prefixPlan = $prefixPlanJson | ConvertFrom-Json
+  if ($prefixPlan.action -eq 'reuse') {
     $candidate = $prefix
   } else {
     [Console]::WriteLine("I'm installing the verified Brain tools. This can take a few minutes.")
@@ -418,11 +569,23 @@ try {
   }
   if ($candidate -ine $prefix) {
     [IO.File]::WriteAllText((Join-Path $candidate $stamp), $actual)
-    [IO.Directory]::Move($candidate, $prefix)
+    $prefixPlanPath = Join-Path $candidate '.brain-prefix-plan.json'
+    [IO.File]::WriteAllText($prefixPlanPath, $prefixPlanJson, [Text.UTF8Encoding]::new($false))
+    $promoted = & $node.Path $prefixRepairScript 'activate' $prefixPlanPath $candidate
+    if ($LASTEXITCODE -ne 0) { Refuse-PublicNpmContract 'tools_repair_unverified' }
   }
   $brain = Join-Path $prefix 'node_modules\brain-installer\brain.mjs'
   $installedVersion = & $node.Path $brain --version
-  if ($LASTEXITCODE -ne 0 -or $installedVersion -cne $Version) { Refuse-PublicNpmContract "installed_version" }
+  if ($LASTEXITCODE -ne 0 -or $installedVersion -cne $Version) {
+    if ($promoted) {
+      $promotion = $promoted | ConvertFrom-Json
+      if ($promotion.backup) {
+        & $node.Path $prefixRepairScript 'restore' $promotion.receipt | Out-Null
+        if ($LASTEXITCODE -ne 0) { Refuse-PublicNpmContract 'tools_restore_unverified' }
+      }
+    }
+    Refuse-PublicNpmContract "installed_version"
+  }
   if ($Update) {
     $updateArgs = @('update')
     if ($ManifestPath) { $updateArgs += $ManifestPath }
@@ -430,7 +593,16 @@ try {
       $updateArgs += '--windows-public-update'
       & $node.Path $brain @updateArgs --windows-public-check
       if ($LASTEXITCODE -eq 0) { exit 0 }
-      if ($LASTEXITCODE -ne 3) { Refuse-PublicNpmContract 'update_check_unavailable' }
+      if ($LASTEXITCODE -ne 3) {
+        if ($promoted) {
+          $promotion = $promoted | ConvertFrom-Json
+          if ($promotion.backup) {
+            & $node.Path $prefixRepairScript 'restore' $promotion.receipt | Out-Null
+            if ($LASTEXITCODE -ne 0) { Refuse-PublicNpmContract 'tools_restore_unverified' }
+          }
+        }
+        Refuse-PublicNpmContract 'update_check_unavailable'
+      }
     }
     [Console]::WriteLine("I'm updating your Brain and checking daily imports and Claude. The update can include a twenty-minute wait.")
     & $node.Path $brain @updateArgs
@@ -443,6 +615,7 @@ try {
   }
   [Console]::WriteLine("Financial Brain $Version is installed and Windows can read its tools.")
 } finally {
+  if ($prefixRepairScript -and [IO.File]::Exists($prefixRepairScript)) { [IO.File]::Delete($prefixRepairScript) }
   if ($archiveHandle) { $archiveHandle.Dispose() }
   if ($installLock) { $installLock.Dispose() }
 }
