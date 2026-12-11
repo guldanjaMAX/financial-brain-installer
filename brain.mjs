@@ -38409,7 +38409,13 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
   // The lifecycle lock and private outcome receipt can still fail after this
   // point. Publish the completion marker only after the outer command's cleanup.
   failureState.reportCompletion = async () => {
-    const reportCompletion = options.reportUpdateCompletion ?? ((result) => printOwnerChecklist(result.message));
+    // Capture runs after the lifecycle lease is released. Carry its pending
+    // owner action in the completion receipt too: quiet updates discard stdout.
+    const capture = failureState.imessageCapture;
+    const publishCompletion = options.reportUpdateCompletion ?? ((result) => printOwnerChecklist(result.message));
+    const reportCompletion = result => publishCompletion({ ...result,
+      message: capture?.reason === "full_disk_access_denied" ? `${result.message}\n${capture.message}` : result.message,
+    });
     if (options.windowsPublicUpdate) {
       try {
         const figureMismatchOnly = answerSelfcheckResult?.figureMismatchOnly === true;
@@ -38566,7 +38572,11 @@ async function cmdUpdateCore(manifestPath, options = {}) {
           ownerAction: options.requestImessagePermission,
         }, options.imessageRepair);
         if (capture) {
+          failureState.imessageCapture = capture;
           safelyReportUpdateResult(options.reportImessageCapture ?? ((proof) => {
+            // A denied proof belongs with Done, before restart guidance. Other
+            // capture results retain their existing diagnostic reporting.
+            if (proof.reason === "full_disk_access_denied") return;
             if (proof.message) console.log(proof.message + (proof.withheld ? ` (${proof.withheld} unresolved item(s))` : ""));
           }), capture);
         }

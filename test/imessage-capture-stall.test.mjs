@@ -251,10 +251,10 @@ test("native repair requires the launched scheduler PID, a completed run and the
   const { writeImessageCaptureProof } = await import("../operations/imessage-capture-proof.mjs");
   const { mkdirSync } = await import("node:fs");
   const { dirname } = await import("node:path");
-  for (const arm of ["healthy", "wrong_pid", "flat_runs", "loaded_policy"]) {
+  for (const arm of ["healthy", "wrong_pid", "flat_runs", "loaded_policy", "delayed_denied", "no_proof"]) await t.test(arm, async t => {
     const f = fixture(t);
     imessage.saveCaptureState(f.statePath, { version: 1, last_rowid: 1, sessionizer: [] });
-    const calls = []; let runs = 7;
+    const calls = []; let runs = 7, elapsed = 0, lastExit = 0;
     const native = { platform: "darwin", home: dirname(f.manifestPath), nodePath: process.execPath,
       brainPath: fileURLToPath(new URL("../brain.mjs", import.meta.url)), localTimeZone: "America/Phoenix",
       lockProbeSpawn: () => ({ status: 0 }),
@@ -266,11 +266,11 @@ test("native repair requires the launched scheduler PID, a completed run and the
     native.launchctl = args => {
       calls.push(args[0]);
       if (args[0] === "print-disabled") return { status: 0, stdout: "disabled services = {\n}" };
-      if (args[0] === "print") return { status: 0, stdout: `path = ${plan.plistPath}\nstate = not running\nruns = ${runs}\nlast exit code = 0\nproperties = ${arm === "loaded_policy" ? "runatload" : "none"}\narguments = {\n${plan.programArguments.join("\n")}\n}\n` };
+      if (args[0] === "print") return { status: 0, stdout: `path = ${plan.plistPath}\nstate = not running\nruns = ${runs}\nlast exit code = ${lastExit}\nproperties = ${arm === "loaded_policy" ? "runatload" : "none"}\narguments = {\n${plan.programArguments.join("\n")}\n}\n` };
       if (args[0] === "kickstart") {
         assert.deepEqual(args, ["kickstart", "-p", plan.service]);
         if (arm !== "flat_runs") runs++;
-        writeImessageCaptureProof(f.manifestPath, { complete: true, highWater: 1, accepted: 0, schedulerPid: arm === "wrong_pid" ? 322 : 321 });
+        if (!["delayed_denied", "no_proof"].includes(arm)) writeImessageCaptureProof(f.manifestPath, { complete: true, highWater: 1, accepted: 0, schedulerPid: arm === "wrong_pid" ? 322 : 321 });
         return { status: 0, stdout: "321\n" };
       }
       return { status: 1, stderr: "fixture rejects unexpected mutation" };
@@ -278,15 +278,30 @@ test("native repair requires the launched scheduler PID, a completed run and the
     const result = await repairImessageCapture({ platform: "darwin", manifestPath: f.manifestPath,
       manifest: { corpora: { imessage: { enabled: true } } }, native,
       lifecycle: { machineLockRoot: join(dirname(f.manifestPath), "locks"), platform: "darwin" } }, {
-      reserve: () => ({ assertOwned() {}, release() {} }), sleep: async () => {}, now: () => NOW,
+      reserve: () => ({ assertOwned() {}, release() {} }),
+      sleep: async ms => {
+        elapsed += ms;
+        if (arm === "delayed_denied" && elapsed === 19_500) {
+          lastExit = 1;
+          writeImessageCaptureProof(f.manifestPath, { reason: "full_disk_access_denied", schedulerPid: 321 });
+        }
+      }, now: () => NOW + elapsed,
     });
     assert.ok(calls.includes("print"));
     if (arm === "healthy") { assert.equal(result.status, "quiet"); assert.ok(calls.includes("kickstart")); }
-    else {
+    else if (arm === "delayed_denied") {
+      assert.ok(calls.includes("kickstart"), "the native capture launch decision was reached");
+      assert.equal(result.reason, "full_disk_access_denied", "a proof arriving after five seconds must still be read");
+      assert.equal(elapsed, 19_500);
+    } else if (arm === "no_proof") {
+      assert.ok(calls.includes("kickstart"), "the timeout follows a real launch decision");
+      assert.equal(result.status, "unverified");
+      assert.equal(elapsed, 20_000, "a missing proof waits twenty seconds, then stops");
+    } else {
       assert.equal(result.status, "unverified");
       assert.ok(calls.includes(arm === "loaded_policy" ? "bootout" : "kickstart"));
     }
-  }
+  });
 });
 
 test("a delegated update registers the next tick after acceptance without relying on the old parent hook", async t => {
@@ -357,7 +372,7 @@ test("Full Disk Access denial names the scheduled helper and the existing owner 
   assert.equal(runs, 1);
   assert.equal(result.reason, "full_disk_access_denied");
   assert.match(result.message, /Full Disk Access/);
-  assert.match(result.message, /\/fixture\/node/);
+  assert.equal(result.message, 'One switch to turn on: in System Settings > Privacy & Security > Full Disk Access, turn on "Financial Brain Messages". Messages capture then resumes by itself within a minute.');
   f.add(1); assert.equal((await f.repair()).status, "delivered");
 });
 

@@ -219,3 +219,35 @@ test("owner-help uses the real review and requires exact consent before its tran
     assert.match(words.at(-1), /^SHOW THE OWNER: (?:Kept on this computer|Your help note was sent)/u);
   }
 });
+
+test('quiet owner update preserves the Mac Messages action from the real completion receipt', async t => {
+  const f = updateFixture(t, { acceptanceOptions: { healthyRetrieval: true } });
+  const manifest = f.manifest(); manifest.corpora.imessage = { enabled: true };
+  writeFileSync(f.manifestPath, JSON.stringify(manifest));
+  const words = [];
+  let scheduled = 0;
+  t.mock.method(console, 'log', () => {});
+  const result = await runOwnerCommand('owner-update', [], {
+    discover: f.options.discoverInstalledManifest, checkRuntime: () => true,
+    runUpdate: async path => {
+      let completion;
+      await cmdUpdate(path, { ...f.options, platform: 'darwin',
+        registerImessageCapture: async () => ({ status: 'unchanged' }),
+        reportUpdateCompletion: receipt => { completion = receipt; },
+        imessageRepair: {
+          reserve: () => ({ assertOwned() {}, release() {} }), fence: () => null, optedIn: () => true,
+          inspect: () => ({ enabled: true, installed: true, loaded: true, exact: true }),
+          readWatermark: () => 1, executable: () => '/fixture/Financial Brain Messages',
+          run: () => { scheduled++; return { reason: 'full_disk_access_denied' }; },
+        },
+      });
+      return completion;
+    },
+    write: line => words.push(line),
+  });
+  assert.equal(scheduled, 1, 'the real update reached capture verification');
+  assert.equal(result, 0);
+  assert.match(words.at(-2), /^Done\..*\nOne switch to turn on:.*"Financial Brain Messages"/u);
+  assert.equal(words.join('\n').split('One switch to turn on:').length - 1, 1);
+  assert.equal(words.at(-1), 'SHOW THE OWNER: Quit and reopen Claude Code or Codex to connect to your updated Brain.');
+});

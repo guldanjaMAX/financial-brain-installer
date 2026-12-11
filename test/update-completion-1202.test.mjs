@@ -416,3 +416,46 @@ for(const stage of ['migration','deployment','health'])test(`${stage} failure re
   assert.equal(f.state().enabled,false);
   assert.ok(f.transaction(),'unsafe remote state retains its durable fence');
 });
+
+const FDA_UPDATE_LINE = 'One switch to turn on: in System Settings > Privacy & Security > Full Disk Access, turn on "Financial Brain Messages". Messages capture then resumes by itself within a minute.';
+
+for (const platform of ['darwin', 'win32']) {
+  for (const reason of ['full_disk_access_denied', 'capture_unverified', null]) {
+    test(`update completion carries one Messages permission action only for a denied Mac proof: ${platform}/${reason}`, async t => {
+      const f = updateFixture(t, { acceptanceOptions: { healthyRetrieval: true } });
+      const manifest = f.manifest(); manifest.corpora.imessage = { enabled: true };
+      writeFileSync(f.manifestPath, JSON.stringify(manifest));
+      const output = [], completions = [];
+      let released = false, scheduled = 0;
+      t.mock.method(console, 'log', (...args) => output.push(args.join(' ')));
+      Object.assign(f.options, {
+        platform,
+        withBrainLifecycleLockWait: async (_request, task) => {
+          try { return await task({ assertOwned() {} }); } finally { released = true; }
+        },
+        registerImessageCapture: async () => ({ status: 'unchanged' }),
+        reportUpdateCompletion: result => { completions.push(result); output.push(result.message); },
+        reportUpdateGuidance: message => output.push(message),
+        imessageRepair: {
+          reserve: () => { assert.equal(released, true, 'capture must not run under the update lease');
+            return { assertOwned() {}, release() {} }; },
+          fence: () => null, optedIn: () => true,
+          inspect: () => ({ enabled: true, installed: true, loaded: true, exact: true }),
+          readWatermark: () => 1, executable: () => '/fixture/Financial Brain Messages',
+          run: () => { scheduled++; return reason ? { reason } : { complete: true, highWater: 1, accepted: 0 }; },
+        },
+      });
+      await f.run();
+      assert.ok(f.events.includes('health:exact') && f.events.includes('acceptance'), 'real update decisions reached');
+      assert.equal(scheduled, platform === 'darwin' ? 1 : 0, 'Windows never checks Messages');
+      assert.equal(completions.length, 1);
+      assert.equal(completions[0].status, 'verified', 'informational capture guidance creates no update admission gate');
+      assert.match(completions[0].message, /^Done\./u);
+      if (platform === 'darwin' && reason === 'full_disk_access_denied') {
+        assert.equal(completions[0].message.split('\n').at(-1), FDA_UPDATE_LINE, 'the quiet owner receipt carries the action');
+        assert.equal(output.join('\n').split(FDA_UPDATE_LINE).length - 1, 1, 'one line, no trailing duplicate');
+        assert.ok(output.findIndex(line => line.includes(FDA_UPDATE_LINE)) < output.findIndex(line => line.startsWith('One last step:')));
+      } else assert.doesNotMatch(output.join('\n'), /One switch to turn on|Full Disk Access/u);
+    });
+  }
+}
