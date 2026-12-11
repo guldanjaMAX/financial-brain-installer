@@ -12,6 +12,7 @@ import { join } from "node:path";
 import { registerHooks, syncBuiltinESMExports } from "node:module";
 import { createHash } from "node:crypto";
 import { chunkText } from "../../worker/src/lib/store.js";
+import { normalizeLocalDriveScope } from "../../worker/src/lib/drive-source-scope.js";
 
 const scenario = String(process.env.BRAIN_INGEST_EXIT_TEST || "");
 if (!scenario) throw new Error("BRAIN_INGEST_EXIT_TEST is required");
@@ -242,8 +243,12 @@ globalThis.fetch = async (input, options = {}) => {
         ? "TEST_REMOTE_ERROR_RECEIPT_RECORDED"
         : "TEST_LOCAL_ERROR_RECEIPT_RECORDED");
     }
+    // The actual Worker reads the accepted account/policy scope back. A legacy
+    // response without that proof masks both healthy and failed-write controls.
     return json({ source: receipt.source, status: receipt.status, run_id: receipt.run_id,
-      ...(receipt.drive_scope ? {drive_scope:receipt.drive_scope} : {}) });
+      ...(receipt.kind ? { kind: receipt.kind } : {}),
+      ...(receipt.drive_scope ? { drive_scope: normalizeLocalDriveScope(receipt.drive_scope) } : {}),
+    });
   }
 
   if (url.hostname === "fixture.invalid" && url.pathname === "/api/admin/brain/documents") {
