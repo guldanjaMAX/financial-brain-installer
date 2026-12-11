@@ -34,12 +34,22 @@ const MESSAGES = Object.freeze({
   PRIVATE_OFFER_RECOVERY: "The private update needs recovery. Daily imports remain paused. Preserve the prior CLI and update checkpoint, then retry the normal update before replacing the package again.",
   PRIVATE_OFFER_SIGN: "The private offer could not be signed or saved with the supplied inputs.",
 });
+const OWNER_PACKAGE_ACTIONS = Object.freeze({
+  PRIVATE_OFFER_PACKAGE: 'The downloaded update could not be verified; ask me to download the approved update again.',
+  PRIVATE_OFFER_INSTALL: 'The verified update could not be installed; say "Help with my Brain" so I can check this computer\'s storage and retry.',
+});
 
 export class PrivateOfferError extends Error {
   constructor(code) {
     super(`${MESSAGES[code]} Support code: ${code}`);
     this.name = "PrivateOfferError";
     this.code = code;
+    // Keep the technical code for the assistant without making the owner use
+    // npm, Terminal, or a private diagnostic receipt to retry a local install.
+    if (Object.hasOwn(OWNER_PACKAGE_ACTIONS, code)) {
+      this.ownerChecklist = true;
+      this.ownerMessage = OWNER_PACKAGE_ACTIONS[code];
+    }
   }
 }
 export function refusePrivateOffer(code) { throw new PrivateOfferError(code); }

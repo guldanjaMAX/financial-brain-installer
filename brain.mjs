@@ -36182,6 +36182,10 @@ export function dispatchUpdateCli(argv = process.argv.slice(3), options = {}) {
       if (!(error instanceof PrivateOfferError)) throw error;
       const refusal = new Fatal(error.message);
       refusal.code = error.code;
+      if (error.ownerChecklist && error.ownerMessage) {
+        refusal.ownerChecklist = true;
+        refusal.ownerMessage = error.ownerMessage;
+      }
       // Keep a specific local cause (a Windows file lock) that the package
       // proved; every other private refusal stays an update failure.
       refusal.supportCode = SUPPORT_ERROR_CODES.includes(error.supportCode) ? error.supportCode : "UPGRADE_FAILED";

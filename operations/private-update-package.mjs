@@ -107,7 +107,10 @@ export async function installPrivateUpdatePackage({ bytes, offer, manifestPath, 
       const prefix = join(staging, "candidate");
       const result = spawn(process.execPath, [cli, "install", "--prefix", prefix, "--offline", "--ignore-scripts",
         "--omit=dev", "--no-audit", "--no-fund", "--cache", join(staging, "cache"), join(staging, "candidate.tgz")], {
-        env, cwd: staging, shell: false, stdio: "inherit",
+        // npm's raw cache/permission diagnostics prescribe terminal commands.
+        // Keep them bounded and private; the typed refusal gives the owner
+        // one assistant action while preserving the old executable custody.
+        env, cwd: staging, shell: false, stdio: "pipe", encoding: "utf8", maxBuffer: 256 * 1024,
       });
       if (result.error || result.status !== 0) refusePrivateOffer("PRIVATE_OFFER_INSTALL");
       const candidate = realpathSync(join(prefix, "node_modules", "brain-installer"));
