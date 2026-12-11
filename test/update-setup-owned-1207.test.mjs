@@ -11,10 +11,15 @@ import { VERSION, KEY } from './fixtures/update-acceptance-1202.mjs';
 
 // Reproduce Setup's captured layout and locator fields, not an npm prefix that
 // the updater already understands. All host, credential and HTTP seams are fake.
-function fixture(t, { setup = true, platform = 'darwin', change = () => {} } = {}) {
+const SETUP_CASES = [
+  { run: '0436', markerVersion: '0.4.36', packageVersion: '0.4.36' },
+  { run: '0445', markerVersion: '0.4.45', packageVersion: '0.4.46' },
+];
+
+function fixture(t, { setup = true, setupCase = SETUP_CASES[0], platform = 'darwin', change = () => {} } = {}) {
   const f = updateFixture(t, { acceptanceOptions: { healthyRetrieval: true },
     throughSchema: setup ? 73 : 70,
-    manifestSubdirectory: setup ? 'AppData/Local/FinancialBrainClient/0436' : 'owner' });
+    manifestSubdirectory: setup ? `AppData/Local/FinancialBrainClient/${setupCase.run}` : 'owner' });
   const home = f.root;
   const local = join(home, 'AppData', 'Local');
   const environment = { HOME: home, USERPROFILE: home, LOCALAPPDATA: local,
@@ -24,9 +29,9 @@ function fixture(t, { setup = true, platform = 'darwin', change = () => {} } = {
   const oldServer = join(oldRoot, 'components', 'brain-mcp.mjs');
   mkdirSync(dirname(oldServer), { recursive: true });
   writeFileSync(oldServer, 'throw new Error("old runtime must never execute");\n');
-  writeFileSync(join(oldRoot, 'package.json'), JSON.stringify({ name: 'brain-installer', version: setup ? '0.4.36' : '0.4.34' }));
+  writeFileSync(join(oldRoot, 'package.json'), JSON.stringify({ name: 'brain-installer', version: setup ? setupCase.packageVersion : '0.4.34' }));
   const marker = join(dirname(f.manifestPath), 'SETUP-OWNED.txt');
-  if (setup) writeFileSync(marker, 'Financial Brain Setup 0.4.36');
+  if (setup) writeFileSync(marker, `Financial Brain Setup ${setupCase.markerVersion}`);
   const current = platform === 'win32'
     ? join(local, 'FinancialBrain-v' + VERSION, 'node_modules', 'brain-installer')
     : join(home, '.financial-brain-v' + VERSION, 'lib', 'node_modules', 'brain-installer');
@@ -74,7 +79,7 @@ function fixture(t, { setup = true, platform = 'darwin', change = () => {} } = {
 }
 
 test('Setup-owned and older owner entries finish through the updater on the first run and repeat', async t => {
-  for (const settings of [{ setup: true, platform: 'darwin' }, { setup: true, platform: 'win32' },
+  for (const settings of [...SETUP_CASES.flatMap(setupCase => ['darwin', 'win32'].map(platform => ({ setupCase, platform }))),
     { setup: false, platform: 'darwin' }]) await t.test(JSON.stringify(settings), async t => {
     const f = fixture(t, settings);
     const originalPackage = readFileSync(f.oldServer);
@@ -99,8 +104,8 @@ test('Setup-owned and older owner entries finish through the updater on the firs
   });
 });
 
-test('Windows in-app pre-update checkpoint accepts proven Setup ownership and rejects another Brain', async t => {
-  const f = fixture(t, { platform: 'win32' });
+for (const setupCase of SETUP_CASES) test(`Windows in-app pre-update checkpoint accepts proven Setup ${setupCase.run} ownership and rejects another Brain`, async t => {
+  const f = fixture(t, { setupCase, platform: 'win32' });
   const options = { receiptRoot: f.root, agentOptions: f.options.updateAgentOptions };
   const before = f.snap();
   assert.equal(await windowsPublicUpdateCheckpoint(f.manifestPath, options), false,
@@ -172,14 +177,14 @@ test('Setup Desktop is reconciled through the real updater refresh, independentl
 });
 
 for (const mode of ['other_url', 'other_name', 'other_manifest', 'missing_marker', 'bad_marker',
-  'extra_env', 'custom_command', 'custom_profile', 'disabled', 'hardlinked_marker', 'linked_package_directory', 'future_package']) {
-  test(`unproven Setup ownership preserves both configs: ${mode}`, async t => {
-    const f = fixture(t, { change({ entry, marker, oldRoot, f }) {
+  'extra_env', 'custom_command', 'custom_profile', 'disabled', 'hardlinked_marker', 'linked_package_directory', 'future_package', 'same_package', 'older_package', 'unknown_run', 'other_run_marker']) {
+  for (const setupCase of SETUP_CASES) test(`unproven Setup ${setupCase.run} ownership preserves both configs: ${mode}`, async t => {
+    const f = fixture(t, { setupCase: mode === 'unknown_run' ? { ...setupCase, run: '9999' } : setupCase, change({ entry, marker, oldRoot, f }) {
       if (mode === 'other_url') entry.env.BRAIN_URL = 'https://other.example.invalid';
       if (mode === 'other_name') entry.env.BRAIN_NAME = 'other-fixture';
       if (mode === 'other_manifest') entry.env.BRAIN_MANIFEST = join(f.root, 'other.manifest.json');
       if (mode === 'missing_marker') renameSync(marker, marker + '.retained');
-      if (mode === 'bad_marker') writeFileSync(marker, 'Financial Brain Setup 0.4.36\n');
+      if (mode === 'bad_marker') writeFileSync(marker, `Financial Brain Setup ${setupCase.markerVersion}\n`);
       if (mode === 'extra_env') entry.env.OTHER_SETTING = 'synthetic';
       if (mode === 'custom_command') entry.command = 'other-executable';
       if (mode === 'custom_profile') entry.env.BRAIN_AGENT_PROFILE = 'reader';
@@ -191,6 +196,9 @@ for (const mode of ['other_url', 'other_name', 'other_manifest', 'missing_marker
         renameSync(components, actual);
         symlinkSync(actual, components, process.platform === 'win32' ? 'junction' : 'dir');
       }
+      if (mode === 'other_run_marker') writeFileSync(marker, `Financial Brain Setup ${setupCase.run === '0436' ? '0.4.45' : '0.4.36'}`);
+      if (mode === 'same_package') writeFileSync(join(oldRoot, 'package.json'), JSON.stringify({ name: 'brain-installer', version: VERSION }));
+      if (mode === 'older_package') writeFileSync(join(oldRoot, 'package.json'), JSON.stringify({ name: 'brain-installer', version: '0.4.35' }));
       if (mode === 'future_package') writeFileSync(join(oldRoot, 'package.json'), JSON.stringify({ name: 'brain-installer', version: '99.0.0' }));
     } });
     const before = f.snap();

@@ -55,6 +55,9 @@ function structuralPriorVersion(version, runningVersion) {
     compareSemver(prior, current) < 0;
 }
 
+// Only reviewed Setup runs may identify a locator-bound owner install.
+const SETUP_RUNS = Object.freeze({ '0436': '0.4.36', '0445': '0.4.45' });
+
 function priorInstallerPackageRoot(runtimePath) {
   if (typeof runtimePath !== "string" || !isAbsolute(runtimePath) ||
       runtimePath !== resolve(runtimePath) ||
@@ -64,9 +67,10 @@ function priorInstallerPackageRoot(runtimePath) {
   // Setup extracts the package directly, without npm's node_modules wrapper.
   // This shape alone grants nothing: the caller must also prove this manifest,
   // the exact Setup marker and the package metadata before it may be replaced.
-  if (basename(packageRoot) === 'package' && basename(nodeModules) === '0436' &&
+  const setupVersion = Object.hasOwn(SETUP_RUNS, basename(nodeModules)) ? SETUP_RUNS[basename(nodeModules)] : null;
+  if (basename(packageRoot) === 'package' && setupVersion &&
       basename(dirname(nodeModules)) === 'FinancialBrainClient') {
-    return { packageRoot, setupRoot: nodeModules, windowsVersion: null, updatePrefix: false };
+    return { packageRoot, setupRoot: nodeModules, setupVersion, windowsVersion: null, updatePrefix: false };
   }
   if (basename(packageRoot) !== "brain-installer" || basename(nodeModules) !== "node_modules") return null;
   const container = dirname(nodeModules);
@@ -123,20 +127,21 @@ export function recognizedPriorInstallerRuntime(runtimePath, {
 } = {}) {
   const location = priorInstallerPackageRoot(runtimePath);
   if (!location) return false;
-  const { packageRoot, windowsVersion, updatePrefix, setupRoot } = location;
+  const { packageRoot, windowsVersion, updatePrefix, setupRoot, setupVersion } = location;
   try {
     if (setupRoot) {
       if (!allowStructural || typeof manifestPath !== 'string' ||
           resolve(manifestPath) !== join(setupRoot, 'brain.manifest.json')) return false;
       const marker = join(setupRoot, 'SETUP-OWNED.txt');
+      const expectedMarker = Buffer.from(`Financial Brain Setup ${setupVersion}`);
       if (!pathHasNoSymlinks(marker)) return false;
       const before = lstatSync(marker);
-      if (!before.isFile() || before.nlink !== 1 || before.size !== 28 ||
+      if (!before.isFile() || before.nlink !== 1 || before.size !== expectedMarker.length ||
           (typeof process.getuid === 'function' && before.uid !== process.getuid())) return false;
       const fd = openSync(marker, constants.O_RDONLY | (constants.O_NOFOLLOW || 0));
       try {
         if (!sameOpenedFile(before, fstatSync(fd)) ||
-            !readFileSync(fd).equals(Buffer.from('Financial Brain Setup 0.4.36'))) return false;
+            !readFileSync(fd).equals(expectedMarker)) return false;
       } finally { closeSync(fd); }
     }
     const packageRootStat = lstatSync(packageRoot);
@@ -170,7 +175,12 @@ export function recognizedPriorInstallerRuntime(runtimePath, {
       if (bytes.length !== opened.size) return false;
       const pkg = JSON.parse(bytes.toString("utf8"));
       if (pkg?.name !== "brain-installer" || typeof pkg.version !== "string") return false;
-      if (setupRoot && pkg.version !== '0.4.36') return false;
+      // Setup can carry a later package than its marker, but never an older one.
+      // The structural check below still requires an older-than-updater version.
+      if (setupRoot) {
+        const carried = semverParts(pkg.version);
+        if (!carried || compareSemver(carried, semverParts(setupVersion)) < 0) return false;
+      }
       if (windowsVersion && pkg.version !== windowsVersion) return false;
       if (Object.hasOwn(PRIOR_INSTALLER_MCP_RUNTIME_SHA256, pkg.version)) {
         return createHash("sha256").update(runtimeBytes).digest("hex") ===
