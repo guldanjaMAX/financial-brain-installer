@@ -81,7 +81,14 @@ for (const mode of ['waiting', 'kept', 'poison'])
 test(`probe: ${mode} removal work is partial through load, daily and durable source inventory`, async t => {
   const product = await createProductFixture();
   t.after(() => product.close());
-  t.mock.method(Date, 'now', () => NOW + 1000);
+  // The inventory API snapshots new Date(), not only Date.now(). Keep both
+  // sides of the daily/source comparison on this receipt's fixed clock.
+  const NativeDate = Date;
+  globalThis.Date = class extends NativeDate {
+    constructor(...args) { super(...(args.length ? args : [NOW + 1000])); }
+    static now() { return NOW + 1000; }
+  };
+  t.after(() => { globalThis.Date = NativeDate; });
   const post = async (path, body) => {
     const response = await product.post(path, body, { 'X-Admin-Key': product.env.ADMIN_KEY });
     assert.equal(response.status, 200, path);
