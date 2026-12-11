@@ -387,6 +387,8 @@ import { fileURLToPath } from "node:url";
 
 const VERSION = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/u;
 const FOREIGN = "Ask your installer to review the other app's tools folder before updating your Brain.";
+const FUTURE = "This computer has newer Brain tools; ask your installer to use the current update page.";
+const REVIEW = "Ask your installer to review the saved tools before trying this update again.";
 const samePath = (a, b) => process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
 const refuse = () => { throw new Error(FOREIGN); };
 
@@ -450,14 +452,17 @@ export function planWindowsUpdatePrefix(input) {
     const plan = { schema: 1, prefix, localAppData: resolve(input.localAppData), version: input.version,
       expectedSha256: input.expectedSha256.toLowerCase(), action: "stage", priorHash: null };
     if (!existsSync(prefix)) return Object.freeze(plan);
-    packageIdentity(prefix);
+    const pkg = packageIdentity(prefix);
+    const installed = pkg.version.split(".").map(BigInt), target = input.version.split(".").map(BigInt);
+    const different = installed.findIndex((part, index) => part !== target[index]);
+    if (different >= 0 && installed[different] > target[different]) throw new Error(FUTURE);
     plan.priorHash = treeHash(prefix);
     const stamp = join(prefix, ".brain-package-sha256");
     if (existsSync(stamp) && regular(stamp).size === 64 && readFileSync(stamp, "ascii").toLowerCase() === plan.expectedSha256) {
       try { verifyCandidate(prefix, plan); plan.action = "reuse"; } catch { /* Rebuild owned incomplete tools. */ }
     }
     return Object.freeze(plan);
-  } catch { throw new Error(FOREIGN); }
+  } catch (error) { throw new Error(error.message === FUTURE ? FUTURE : FOREIGN); }
 }
 
 function verifyCandidate(prefix, plan) {
@@ -518,7 +523,13 @@ export function runWindowsUpdatePrefixCli(argv) {
       console.log(JSON.stringify(activateWindowsUpdatePrefix(JSON.parse(readFileSync(path, "utf8")), args[0])));
     } else if (action === "restore" && args.length === 0) console.log(JSON.stringify(restoreWindowsUpdatePrefix(path)));
     else refuse();
-  } catch (error) { console.error(error.message); process.exitCode = 1; }
+  } catch (error) {
+    const publicMessages = new Set([FOREIGN, FUTURE,
+      "The tools folder changed while the update was preparing; please try updating again.",
+      "The installed tools could not be verified; the saved tools are retained for your installer."]);
+    console.error(publicMessages.has(error.message) ? error.message : REVIEW);
+    process.exitCode = 1;
+  }
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) runWindowsUpdatePrefixCli(process.argv.slice(2));

@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
+import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { CURRENT_VERSION, PREVIOUS_VERSION } from "./helpers/package-version.mjs";
 import { cliTestEnvironment } from "./helpers/cli-test-environment.mjs";
@@ -73,6 +74,33 @@ test("Windows staged foreign package stops before rename or install", async t =>
   assert.equal(decisions, 1);
   assert.deepEqual(f.inventory(f.prefix), before);
   assert.equal(existsSync(f.candidate), false);
+});
+
+test("a newer tools package is preserved rather than replaced by an older updater", async t => {
+  const f = fixture(t);
+  f.install(f.prefix, "99.0.0");
+  const before = f.inventory(f.prefix);
+  const { planWindowsUpdatePrefix } = await repair();
+  assert.throws(() => planWindowsUpdatePrefix(f.input), /newer Brain tools/u);
+  assert.deepEqual(f.inventory(f.prefix), before);
+});
+
+test("the prefix CLI gives a plain sentence without echoing malformed package bytes", async t => {
+  const f = fixture(t);
+  const { planWindowsUpdatePrefix } = await repair();
+  const plan = planWindowsUpdatePrefix(f.input);
+  assert.equal(plan.action, "stage", "the ownership decision reached the fresh stage path");
+  f.install(f.candidate);
+  writeFileSync(join(f.candidate, ".brain-package-sha256"), digest);
+  writeFileSync(join(f.candidate, "node_modules", "brain-installer", "package.json"), "PRIVATE_FIXTURE_MARKER malformed metadata");
+  const request = join(f.home, "plan.json");
+  writeFileSync(request, JSON.stringify(plan));
+  const run = spawnSync(process.execPath, [fileURLToPath(new URL("../operations/windows-update-prefix.mjs", import.meta.url)), "activate", request, f.candidate],
+    { encoding: "utf8", env: cliTestEnvironment(f.home) });
+  assert.equal(run.status, 1);
+  assert.doesNotMatch(run.stdout + run.stderr, /PRIVATE_/u);
+  assert.match(run.stderr, /Ask your installer to review the saved tools before trying this update again\./u);
+  assert.equal(existsSync(f.prefix), false);
 });
 
 test("the public Windows helper uses the same repair decision and promotion before executing the CLI", () => {
