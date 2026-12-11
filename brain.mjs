@@ -38848,6 +38848,12 @@ async function cmdUpdateCore(manifestPath, options = {}) {
     // for the assistant. Only the CLI's owner-facing rendering changes.
     // Missing sign-in approval and queued indexing are preflight decisions,
     // with their own exact recovery guidance. Neither is an incomplete update.
+    if ((options.platformName ?? options.platform ?? process.platform) === "darwin" &&
+        options.interactive === false && failureState.remote === "not_started" &&
+        ["AUTH_REQUIRED", "AUTH_EXPIRED"].includes(error.code || error.supportCode)) {
+      error.ownerChecklist = true;
+      error.ownerMessage = 'Cloudflare sign-in needs reconnecting; say "Help with my Brain", then retry the update.';
+    }
     const preflightGuidance = ["AUTH_REQUIRED", "UPDATE_WAITING_FOR_INDEXING"].includes(error.code || error.supportCode) ||
       (typeof error.supportCode === "string" && error.supportCode.startsWith("UPDATE_SELFCHECK_"));
     if (windowsUpdatePlatform(options) === "darwin" && failureState.remote === "not_started" &&

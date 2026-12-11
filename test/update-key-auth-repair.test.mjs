@@ -269,3 +269,12 @@ for (const interactive of [false, true]) {
     assert.equal(run.manifest.infrastructure.cloudflare.auth_profile_consent, interactive ? undefined : "non-interactive");
   });
 }
+
+test("expired noninteractive Mac update gives an owner reconnect action before changes", async t => {
+  const result = await authUpdate(t, { named: true, state: "expired", interactive: false });
+  assert.ok(result.calls.includes("capture"), "expired-session decision reached");
+  assert.equal(result.calls.includes("verify"), false);
+  assert.deepEqual(result.after, result.before);
+  assert.equal(result.error?.ownerChecklist, true);
+  assert.equal(result.error?.ownerMessage, 'Cloudflare sign-in needs reconnecting; say "Help with my Brain", then retry the update.');
+});
