@@ -4737,6 +4737,32 @@ export function sourceRefreshContinuation(source, run, failure, now) {
   return null;
 }
 
+// Help's successful observation may live outside generic sync_runs. Join exact
+// source and kind; a newer failed ingest timestamp is never a success receipt.
+async function successfulSourceObservations(env, rows, now) {
+  const observations = new Map();
+  const keep = (name, kind, value) => {
+    const time = timestampMs(value);
+    if (!rows.some(row => row.name === name && row.kind === kind) || !Number.isFinite(time) || time > now) return;
+    const prior = observations.get(name);
+    if (!prior || time > Date.parse(prior)) observations.set(name, new Date(time).toISOString());
+  };
+  if (rows.some(row => row.kind === 'custom_api')) {
+    try {
+      const result = await env.DB.prepare(`SELECT a.source,a.last_success_at FROM custom_api_schedule_state a
+        JOIN custom_api_jobs j ON j.source=a.source AND j.verified_at=a.last_success_at AND j.status='verified'
+        JOIN custom_api_current_jobs c ON c.source=j.source AND c.job_id=j.job_id
+        WHERE json_extract(j.stats_json,'$.refused_rows')=0`).all();
+      for (const row of result.results ?? []) keep(row.source, 'custom_api', row.last_success_at);
+    } catch { /* Older or unavailable receipt stores leave success unproven. */ }
+  }
+  try {
+    const result = await env.DB.prepare('SELECT source,kind,last_success_at FROM refresh_sources WHERE last_success_at IS NOT NULL').all();
+    for (const row of result.results ?? []) keep(row.source, row.kind, row.last_success_at);
+  } catch { /* No generic run is invented when cloud observations are unavailable. */ }
+  return observations;
+}
+
 /** Source status for health views and bounded, supplemental answer metadata. */
 export async function freshnessReport(env, { now = Date.now(), sourceNames = null, includeStorageCounts = true } = {}) {
   if (sourceNames?.length === 0) return { sources: [] };
@@ -4805,6 +4831,7 @@ export async function freshnessReport(env, { now = Date.now(), sourceNames = nul
     }];
   }
   const cloudFailures = await cloudGoogleRefreshFailures(env, sourceNames);
+  const sourceSuccesses = await successfulSourceObservations(env, rows, now);
   const latestRuns = new Map();
   try {
     let result;
@@ -4962,6 +4989,9 @@ export async function freshnessReport(env, { now = Date.now(), sourceNames = nul
       }
       if (s.name === 'outlook' && s.kind === 'microsoft' && s.stale_reason === 'OUTLOOK_ATTACHMENT_CONTENTS_NOT_READ') reason = [reason, OUTLOOK_ATTACHMENT_NOTE].filter(Boolean).join(' ');
       const providerCode = parseStoredHelpProvider(helpProviderForSource(s.kind), latestRun?.failure_evidence)?.code;
+      const successfulTimes = [latestRun?.last_good_run_at, sourceSuccesses.get(s.name)]
+        .map(timestampMs).filter(time => Number.isFinite(time) && time <= now);
+      const successfulAt = successfulTimes.length ? new Date(Math.max(...successfulTimes)).toISOString() : null;
       const signIn = signIns.get(s.name);
       const needsSignIn = signIn?.needsYou && !unregistered && !retirement.retired;
       if (needsSignIn) { state = 'needs_you'; reason = signInCopy(signIn.detail.provider); }
@@ -4996,8 +5026,7 @@ export async function freshnessReport(env, { now = Date.now(), sourceNames = nul
         last_attempt_code: !latestRun?.error ? null :
           SOURCE_RECEIPT_ISSUE_CODES.includes(latestRun.error) ? latestRun.error : "other",
         last_attempt_refused: latestRun?.metrics_version === 1 ? latestRun.docs_refused : null,
-        last_good_run_at: Number.isFinite(timestampMs(latestRun?.last_good_run_at)) &&
-          timestampMs(latestRun.last_good_run_at) <= now ? latestRun.last_good_run_at : null,
+        last_good_run_at: successfulAt,
         last_complete_sweep_at: s.last_complete_sweep_at || null,
         indexing_started_at: Number.isFinite(timestampMs(effectiveIndexingStartedAt))
           ? new Date(timestampMs(effectiveIndexingStartedAt)).toISOString()

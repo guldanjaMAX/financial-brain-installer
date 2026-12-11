@@ -1,28 +1,7 @@
 import {hasMicrosoftCalendarScope} from './microsoft-consent.js';
-import {HELP_CALENDAR_CODES} from './help-intake-contract.js';
+import {HELP_CALENDAR_CODES,HELP_CLOUD_FAILURE_CODES} from './help-intake-contract.js';
 export const OUTLOOK_ATTACHMENT_NOTE = 'Attachment contents are not read; email text and attachment details remain available.';
-const failureCodes = {
-  plaid: {
-    reconnect: ['ITEM_LOGIN_REQUIRED', 'PENDING_EXPIRATION', 'USER_PERMISSION_REVOKED', 'ITEM_NOT_FOUND',
-      'ACCESS_NOT_GRANTED', 'INVALID_ACCESS_TOKEN', 'BANK_ACCESS_REFERENCE_UNREADABLE'],
-    throttled: ['RATE_LIMIT_EXCEEDED'],
-    incomplete: ['BANK_SYNC_PARTIAL', 'INVALID_SYNC_PAGE'],
-    setup: ['PLAID_ENVIRONMENT_NOT_CONFIGURED', 'PLAID_ENVIRONMENT_INVALID'],
-  },
-  simplefin: {
-    reconnect: ['simplefin_login_required', 'BANK_ACCESS_REFERENCE_UNREADABLE'],
-    throttled: ['simplefin_rate_limited', 'simplefin_daily_request_limit'],
-    incomplete: ['BANK_SYNC_PARTIAL', 'simplefin_pending_response_unsupported', 'simplefin_currency_unsupported'],
-    unavailable: ['simplefin_pull_refused', 'simplefin_pull_unavailable'],
-  },
-  microsoft: {
-    reconnect: ['needs_reconnect'],
-    setup: ['renew_credential'],
-    throttled: ['throttled'],
-    incomplete: ['not_found', 'content_safety', 'no_readable_body', 'cursor'],
-    unavailable: ['provider_unavailable', 'refresh_failed'],
-  },
-};
+const failureCodes = HELP_CLOUD_FAILURE_CODES;
 
 function isoTime(value) {
   const time = typeof value === 'number' ? value : typeof value === 'string' ? Date.parse(value) : NaN;

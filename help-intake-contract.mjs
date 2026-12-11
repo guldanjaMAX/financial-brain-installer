@@ -378,6 +378,29 @@ export function host(n) {
 export const osVersion = n => typeof n==='string' && /^\d{1,5}(?:\.\d{1,5}){0,3}$/u.test(n) ? n : 'unknown';
 export const version = value => typeof value === 'string' && HELP_VERSION.test(value) ? value : 'unknown';
 
+export const HELP_CLOUD_FAILURE_CODES = {
+  plaid: {
+    reconnect: ['ITEM_LOGIN_REQUIRED', 'PENDING_EXPIRATION', 'USER_PERMISSION_REVOKED', 'ITEM_NOT_FOUND',
+      'ACCESS_NOT_GRANTED', 'INVALID_ACCESS_TOKEN', 'BANK_ACCESS_REFERENCE_UNREADABLE'],
+    throttled: ['RATE_LIMIT_EXCEEDED'],
+    incomplete: ['BANK_SYNC_PARTIAL', 'INVALID_SYNC_PAGE'],
+    setup: ['PLAID_ENVIRONMENT_NOT_CONFIGURED', 'PLAID_ENVIRONMENT_INVALID'],
+  },
+  simplefin: {
+    reconnect: ['simplefin_login_required', 'BANK_ACCESS_REFERENCE_UNREADABLE'],
+    throttled: ['simplefin_rate_limited', 'simplefin_daily_request_limit'],
+    incomplete: ['BANK_SYNC_PARTIAL', 'simplefin_pending_response_unsupported', 'simplefin_currency_unsupported'],
+    unavailable: ['simplefin_pull_refused', 'simplefin_pull_unavailable'],
+  },
+  microsoft: {
+    reconnect: ['needs_reconnect'],
+    setup: ['renew_credential'],
+    throttled: ['throttled'],
+    incomplete: ['not_found', 'content_safety', 'no_readable_body', 'cursor'],
+    unavailable: ['provider_unavailable', 'refresh_failed'],
+  },
+};
+
 export const HELP_DAILY_RESULTS = new Set(['running','complete','partial','failed','deferred','waiting_for_owner','never','unknown']);
 export function projectHelpDaily(input = {}, now = Date.now()) {
   input ??= {};
@@ -404,6 +427,18 @@ export function projectHelpCalendar(input = {}, now = Date.now()) {
 export const helpBankTieOut = (status, reason) => reason === 'tie_out_gap' || status === 'gap' ? 'gap'
   : status === 'verified' ? 'verified' : 'unavailable';
 
+export function projectHelpCloudConnections(input, now = Date.now()) {
+  return (Array.isArray(input) ? input.slice(0,1000) : []).flatMap((row,index) => {
+    if (typeof row?.provider !== 'string' || !Object.hasOwn(HELP_CLOUD_FAILURE_CODES,row.provider)) return [];
+    const catalog = HELP_CLOUD_FAILURE_CODES[row.provider];
+    const code = row.code == null || row.code === 'none' ? 'none'
+      : Object.values(catalog).flat().includes(row.code) ? row.code : 'unknown';
+    const attempt = date(row.last_attempt_at,now), success = date(row.last_success_at,now);
+    return [{row:index+1,provider:row.provider,code,
+      last_attempt_at:attempt==='unknown'?undefined:attempt,last_success_at:success==='unknown'?undefined:success}];
+  });
+}
+
 /** @param {unknown} text @param {(line: string) => boolean} acceptExtraLine */
 export function validHelpEvidence(text, acceptExtraLine = () => false) {
   if(typeof text!=='string'||!text||new TextEncoder().encode(text).byteLength > HELP_MAX_DIAGNOSTICS_BYTES)return false;
@@ -427,6 +462,8 @@ export function validHelpEvidence(text, acceptExtraLine = () => false) {
     /^Update question coverage: (?:shared CLI; other prompts: unknown\.|unknown\.)$/u,
     /^Document citation check: (?:pass|not-checked|unknown) \((?:CHECK_OK|DOCUMENT_CITATION_UNVERIFIED|NOT_RECORDED)\)$/u,
     /^Bank connections: none$/u,
+    new RegExp(`^Cloud connections observed: ${numeric}$`,'u'),
+    new RegExp(`^Cloud connection ${numeric} (?:microsoft|plaid|simplefin): reason: (?:none|unknown|${Object.values(HELP_CLOUD_FAILURE_CODES).flatMap(c=>Object.values(c).flat()).join('|')}); last attempt: ${dt}; last success: ${dt}$`,'u'),
     /^Bank tie-out: (?:gap|verified|unavailable)$/u,
     new RegExp(`^Question ${numeric}: (?:pass|fail|not-checked|unknown) \\(([^)]+)\\); coverage: (?:verified|limited|no_records|incomplete|unknown); difference: (?:none|small|large|unknown)$`,'u'),
     /^(?:Answer questions|Installed copies|Update questions|Bank connections): unknown \(NOT_RECORDED\)$/u,
@@ -444,7 +481,7 @@ export function validHelpEvidence(text, acceptExtraLine = () => false) {
     new RegExp(`^Journal \\d+: ${dt}; command: (?:${[...commands,'unknown'].join('|')}); code: [A-Z_a-z0-9]+$`,'u'),
     new RegExp(`^Latest run: (?:doctor|update|installer|unknown); at: ${dt}; lines: \\d+; omitted older: \\d+$`,'u'),
     /^Run line \d+: [A-Z_a-z0-9]+ \(content redacted\)$/u,
-    /^Omitted (?:checks|source detail rows|capture|questions|copies|prompts|acceptance|bank|journal|run|detail rows): \d+$/u,
+    /^Omitted (?:checks|source detail rows|capture|questions|copies|prompts|acceptance|bank|cloud|journal|run|detail rows): \d+$/u,
   ];
   return text.split('\n').every(line=>{
     if (acceptExtraLine(line)) return true;

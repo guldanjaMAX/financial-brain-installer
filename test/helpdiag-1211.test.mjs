@@ -123,7 +123,7 @@ test('gap 7: both projections disclose gap, verified, or unavailable bank tie-ou
   }
   assert.equal(collectHelpBundle({...checkup,diagnostics:{}},now).bank_tie_out,'unavailable');
 });
-test('a real successful custom API save has no generic last-good-run field',async t=>{
+test('gap 8: a verified store save supplies its own successful receipt',async t=>{
   const f=await createProductFixture();t.after(()=>f.close());
   const config={enabled:true,source:'fixture-store',base_url:'https://store.invalid/api',token_secret:'CUSTOM_API_TOKEN_FIXTURE',
     endpoints:[{name:'records',path:'/records',row_key:['id'],document:{group_by:[],title_template:'Synthetic records',body_template:'{{rows_table}}',fields:['id','value']}}]};
@@ -137,13 +137,21 @@ test('a real successful custom API save has no generic last-good-run field',asyn
   assert.equal(result.status,'completed');assert.notEqual(result.saved,false);
   assert.equal(f.first("SELECT last_ingest_at FROM sources WHERE name='fixture-store'").last_ingest_at,new Date(now).toISOString());
   const report=await freshnessReport(f.env,{now});const row=report.sources.find(s=>s.name==='fixture-store');
-  assert.ok(row,'real freshness SQL projection reached');assert.equal(row.state,'ok');assert.equal(row.last_good_run_at,null);
+  assert.ok(row,'real freshness SQL projection reached');assert.equal(row.state,'ok');assert.equal(row.last_good_run_at,new Date(now).toISOString());
+  f.raw("UPDATE sources SET last_ingest_at='2026-12-11T17:00:00Z',status='error',stale_reason='CONFIG_ENDPOINT_REDIRECT' WHERE name='fixture-store'");
+  const later=(await freshnessReport(f.env,{now:now+7200000})).sources.find(s=>s.name==='fixture-store');
+  assert.equal(later.last_good_run_at,new Date(now).toISOString(),'a later failed ingest timestamp cannot replace verified success');
   assert.equal(f.first("SELECT COUNT(*) AS n FROM sync_runs WHERE source='fixture-store'").n,0);
 });
-test('observed cloud mail success is also omitted from the help payload',()=>{
+test('gap 8: independently observed cloud success survives both projections',()=>{
   const input={...checkup,diagnostics:{...checkup.diagnostics,cloud_connections:[{provider:'microsoft',
     code:null,last_attempt_at:stamp,last_success_at:stamp}]}};
   assert.equal(input.diagnostics.cloud_connections.length,1);
-  assert.equal(buildHelpEvidence(input,now),buildHelpEvidence(checkup,now));
-  assert.deepEqual(collectHelpBundle(input,now),collectHelpBundle(checkup,now));
+  assert.notEqual(buildHelpEvidence(input,now),buildHelpEvidence(checkup,now));
+  assert.match(buildHelpEvidence(input,now),/Cloud connection 1 microsoft:.*last success: 2026-12-11T15:00:00.000Z/);
+  assert.equal(collectHelpBundle(input,now).cloud_connections[0].last_success_at,stamp);
+  const malformed={...checkup,diagnostics:{cloud_connections:[{provider:{toString:'private-payload'}}]}};
+  assert.doesNotThrow(()=>buildHelpEvidence(malformed,now));
+  assert.equal(collectHelpBundle(malformed,now).sources.length,1);
+  assert.doesNotMatch(JSON.stringify(collectHelpBundle(malformed,now)),/private-payload/);
 });

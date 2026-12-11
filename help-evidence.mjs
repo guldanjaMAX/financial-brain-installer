@@ -13,7 +13,7 @@ import { buildHelpReasonLines, HELP_REASONS_HEADER, validHelpReasonLine } from '
 
 import { codes, HELP_CHECKUP_FAILURES, commands, kinds as intakeKinds, states as intakeStates, bankStates, parts, results, steps,
   prompts, helperStates, date, host, osVersion, version as intakeVersion, bankYearCoverageLabel, validBankYearCounts,
-  helpBankTieOut, projectHelpCalendar, projectHelpDaily, HELP_MAX_DIAGNOSTICS_BYTES, validHelpEvidence as validIntakeEvidence } from './help-intake-contract.mjs';
+  projectHelpCloudConnections, helpBankTieOut, projectHelpCalendar, projectHelpDaily, HELP_MAX_DIAGNOSTICS_BYTES, validHelpEvidence as validIntakeEvidence } from './help-intake-contract.mjs';
 const version = value => intakeVersion(helpWireVersion(value));
 const kinds = new Set([...intakeKinds, 'granola']);
 const states = new Set([...intakeStates, 'needs_you']);
@@ -75,6 +75,9 @@ export function buildHelpEvidence(checkup = {}, now = Date.now(), journal, { inc
     }
   }
   append('sources',[...sourceRows,...failureRows],DETAIL_BUDGET);
+  const cloud=projectHelpCloudConnections(d.cloud_connections,now);
+  lines.push(`Cloud connections observed: ${Array.isArray(d.cloud_connections)?number(d.cloud_connections.length):'unknown'}`);
+  append('cloud',cloud.map(row=>`Cloud connection ${row.row} ${row.provider}: reason: ${row.code}; last attempt: ${date(row.last_attempt_at,now)}; last success: ${date(row.last_success_at,now)}`),DETAIL_BUDGET);
   const calendar=projectHelpCalendar(d.microsoft_calendar,now);
   lines.push(`Microsoft calendar: ${calendar.state}; consent: ${calendar.consent}; enrolled: ${bool(calendar.enrolled)}; reason: ${calendar.reason_code}; last success: ${date(calendar.last_success_at,now)}`);
   const messages=Array.isArray(d.messages)?d.messages:[];

@@ -1,4 +1,4 @@
-import { helpBankTieOut, projectHelpDaily, projectHelpCalendar } from './help-intake-contract.mjs';
+import { projectHelpCloudConnections, helpBankTieOut, projectHelpDaily, projectHelpCalendar } from './help-intake-contract.mjs';
 import { buildHelpDiagnostics, HELP_SOURCE_KINDS, isHelpDiagnosticLine } from "./help-diagnostics.mjs";
 import { buildHelpEvidence, helpEvidenceCode, validHelpEvidence } from "./help-evidence.mjs";
 import { helpBankCode } from "./worker/src/lib/help-bank-codes.js";
@@ -90,6 +90,7 @@ export function projectHelpBundle(input, now = Date.now()) {
     sources,
     daily: projectHelpDaily(input?.daily, now),
     microsoft_calendar: projectHelpCalendar(input?.microsoft_calendar, now),
+    cloud_connections: projectHelpCloudConnections(input?.cloud_connections, now),
     bank_tie_out: helpBankTieOut(input?.bank_tie_out),
     banks_available: truth(input?.banks_available),
     banks,
@@ -131,6 +132,7 @@ export function collectHelpBundle(checkup, now) {
       };
     }),
     microsoft_calendar: d.microsoft_calendar,
+    cloud_connections: d.cloud_connections,
     daily: {last_result:d.daily_last_result,last_run_at:d.daily_last_run_at,observed_at:d.observed_at},
     bank_tie_out: helpBankTieOut(d.bank_tie_out_status,d.bank_tie_out_reason),
     banks_available: Array.isArray(d.bank), banks: d.bank, schedules: evidence, lifecycle: evidence,
