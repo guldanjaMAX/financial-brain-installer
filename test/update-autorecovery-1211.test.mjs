@@ -14,6 +14,7 @@ import { isolatedLifecycleOptions, isolatedUpdateSchedulerOptions, memoryRecover
 import { preparePrivateRuntimeSwap } from "../operations/private-update-swap.mjs";
 import { privateOfferTarget } from "../operations/private-update-offer.mjs";
 import { createHash } from "node:crypto";
+import { spawnSync } from "node:child_process";
 
 const PRODUCT_VERSION = JSON.parse(readFileSync(new URL("../package.json", import.meta.url))).version;
 
@@ -167,4 +168,24 @@ test("a dead child with proved pre-dispatch intent restores the exact prior exec
   assert.equal(decisions, 1);
   assert.equal(f.state().enabled, true);
   assert.equal(readFileSync(join(runtimeRoot, "brain.mjs"), "utf8"), "// old executable\n");
+}));
+
+test("the saved entry retains its updater locator if adoption dies before adding metadata to an old pending record", () => fixture(async f => {
+  f.persist();
+  const locator = join(f.home, "fixture-updater.mjs"), called = join(f.home, "updater-call.json");
+  writeFileSync(locator, `import { clearDailyRefreshUpdateTransaction } from ${JSON.stringify(new URL("../operations/daily-refresh-scheduler.mjs", import.meta.url).href)};
+    import {writeFileSync} from 'node:fs';
+    export async function cmdUpdate(path, options) {
+      options.assertOwned();
+      writeFileSync(${JSON.stringify(called)}, JSON.stringify({owner_checks:options.pendingUpdateRecovery,interactive:options.interactive,lease:options.lifecycleLockHeld}));
+      clearDailyRefreshUpdateTransaction(${JSON.stringify(f.identity)}, {home:${JSON.stringify(f.home)},manifestPath:path,platform:'darwin',machineLockRoot:${JSON.stringify(f.machineLockRoot)}});
+    }`);
+  const actor = preparePendingUpdateRecovery(f.plan(), { ...f.native, ...memoryRecoveryScheduler(), brainPath: locator });
+  const child = spawnSync(process.execPath, [actor.entry, "run", f.manifestPath], {
+    env: { PATH: process.env.PATH, HOME: f.home, TMPDIR: f.home, BRAIN_NO_WRANGLER_LOGIN: "1" }, encoding: "utf8", timeout: 15_000,
+  });
+  assert.equal(child.status, 0, `the saved entry must resolve the existing updater: ${child.stderr}`);
+  assert.ok(existsSync(called), "the updater handoff decision was reached in the fresh process");
+  assert.deepEqual(JSON.parse(readFileSync(called)), { owner_checks: true, interactive: false, lease: true });
+  assert.equal(readBrainRecoveryFence({ ...f.lifecycle, manifestPath: f.manifestPath }), null);
 }));

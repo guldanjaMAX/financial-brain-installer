@@ -36,7 +36,11 @@ export function preparePendingUpdateRecovery(plan, options = {}) {
   }
   const code = mkdtempSync(join(directory, "code-"));
   saveRecoveryCode(code, [fileURLToPath(import.meta.url)]);
-  const context = { identity: plan.identity, home: resolve(home), platform,
+  const brainPath = options.brainPath || fileURLToPath(new URL("../brain.mjs", import.meta.url));
+  // An older pending receipt can exist before this attempt adds its metadata.
+  // Keep the verified updater locator in the registered entry as well, so a
+  // kill in that adoption window does not resolve inside the small code copy.
+  const context = { identity: plan.identity, home: resolve(home), platform, brainPath,
     ...(options.machineLockRoot ? { machineLockRoot: options.machineLockRoot } : {}) };
   const entry = join(code, "run.mjs");
   writeFileSync(entry, 'import { runPendingUpdateRecovery } from "./operations/pending-update-recovery.mjs";\n' +
@@ -46,7 +50,7 @@ export function preparePendingUpdateRecovery(plan, options = {}) {
   const recoveryPlan = { ...plan, identity: updateRecoveryIdentity(plan.identity), ready: true, enabled: true,
     cron: plan.cron || plan.snapshot?.definition?.cron || "0 9 * * *", timezone: plan.timezone || "UTC",
     max_runtime_minutes: 45, sources: [] };
-  const native = { ...options, runnerPath: entry, brainPath: options.brainPath || fileURLToPath(new URL("../brain.mjs", import.meta.url)) };
+  const native = { ...options, runnerPath: entry, brainPath };
   const installed = installDailyRefreshSchedule(recoveryPlan, native);
   if (!installed.verified || !installed.enabled) throw new Error("the update recovery job did not read back enabled");
   return { kind: options.kind ?? "update", brain_path: native.brainPath, entry,
@@ -99,7 +103,7 @@ export async function runPendingUpdateRecovery(manifestPath, options = {}) {
         home, platform, principal: options.identity.principal, ...options.scheduleOptions,
       }, lockOptions);
     } else {
-      const brainPath = recovery?.brain_path ?? fileURLToPath(new URL("../brain.mjs", import.meta.url));
+      const brainPath = recovery?.brain_path ?? options.brainPath ?? fileURLToPath(new URL("../brain.mjs", import.meta.url));
       const brain = options.brainModule ?? await import(pathToFileURL(privateCode(brainPath)));
       const updateOptions = options.updateOptions ?? {};
       await brain.cmdUpdate(manifestPath, { ...updateOptions, interactive: false,
