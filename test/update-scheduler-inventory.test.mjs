@@ -909,3 +909,24 @@ macTest("update does not invent a missing legacy provider job beside its daily o
     assert.equal(f.calls.some(call => call[0] === "bootstrap"), false, "daily-owned providers must not acquire a competing legacy runner");
   } finally { f.close(); }
 });
+
+macTest("update retires an owned Messages plist when the manifest has capture off, retaining exact rollback", async () => {
+  const f = imessageFixture("0.4.46");
+  try {
+    const plan = buildImessageSchedulerPlan(f.manifestPath, { ...f.native, nodePath: process.execPath });
+    const bytes = renderLaunchAgentPlist(plan) + "\n<!-- preserve disabled-source bytes -->\n";
+    f.installFile(plan, bytes);
+    f.m.corpora.imessage.enabled = false;
+    writeFileSync(f.manifestPath, JSON.stringify(f.m), { mode: 0o600 });
+    await cmdUpdate(f.manifestPath, f.options);
+    assert.equal(f.upgrades(), 1, "disabled-source repair reached remote dispatch");
+    assert.equal(f.finish.length, 1);
+    assert.equal(existsSync(plan.plistPath), false);
+    assert.equal(f.loaded.has(plan.service), false);
+    assert.equal(f.disabled.has(plan.service), true);
+    const history = join(f.home, ".brain", "daily-update-transactions", "history");
+    const saved = JSON.parse(readFileSync(join(history, readdirSync(history)[0]))).legacy_snapshots[0].snapshot;
+    assert.equal(restoreScheduler(f.manifestPath, saved, { ...f.native, spec: IMESSAGE_SCHEDULER_SPEC }).verified, true);
+    assert.equal(readFileSync(plan.plistPath, "utf8"), bytes);
+  } finally { f.close(); }
+});

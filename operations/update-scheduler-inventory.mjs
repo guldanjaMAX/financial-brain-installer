@@ -435,6 +435,14 @@ export async function restoreAdditionalUpdateScheduler(m, manifestPath, entry, o
       readDisabledSchedulerLabels(native).has(snapshot.service.split("/").at(-1)) !== (snapshot.wasDisabled === true)) throw new Error("curated restore readback failed");
 }
 
+function verifyRetiredScheduler(manifestPath, spec, native) {
+  const current = core.captureInstalledSchedulerDefinition(manifestPath, { ...native, spec, repairOwned: true });
+  const identity = core.schedulerIdentity(manifestPath, { ...native, spec });
+  if (current.wasLoaded || current.savedDefinitions.length || !readDisabledSchedulerLabels(native).has(identity.label)) {
+    throw new Error("the disabled source still has an active scheduler");
+  }
+}
+
 export async function reconcileAdditionalUpdateScheduler(m, manifestPath, entry, options = {}) {
   const snapshot = entry.snapshot;
   const kind = snapshot.jobKind;
@@ -464,7 +472,18 @@ export async function reconcileAdditionalUpdateScheduler(m, manifestPath, entry,
       if (checked.serialized !== desired || checked.wasLoaded !== desiredLoaded(snapshot) || !existsSync(plan.binaryPath)) throw new Error("capture exact runtime readback failed");
       return schedulerUpdateRow(kind, snapshot.serialized === desired ? "already current" : "moved");
     }
-    const spec = genericJobs(native).find(([, item]) => item.kind === kind)?.[1];
+    const [sourceKey, spec] = genericJobs(native).find(([, item]) => item.kind === kind) ?? [];
+    if (spec && m.corpora?.[sourceKey]?.enabled !== true) {
+      // An owned orphan must not resurrect a source the owner turned off.
+      // The transaction retains its exact files before this retirement.
+      const current = core.captureInstalledSchedulerDefinition(manifestPath, { ...native, spec, repairOwned: true });
+      const saved = snapshot.savedDefinitions ?? [{ path: snapshot.path, serialized: snapshot.serialized }];
+      if (current.wasLoaded || current.savedDefinitions.some(file => !saved.some(original =>
+        original.path === file.path && original.serialized === file.serialized && original.encoding === file.encoding))) throw new Error("disabled source changed after capture");
+      for (const file of current.savedDefinitions) unlinkSync(file.path);
+      verifyRetiredScheduler(manifestPath, spec, native);
+      return schedulerUpdateRow(kind, "moved", "source remains off as chosen");
+    }
     const plan = spec ? core.buildSchedulerPlan(manifestPath, { ...native, spec }) : curated.buildCuratedSchedulerPlan(snapshot.planPath, native);
     const render = spec ? core.renderLaunchAgentPlist : curated.renderCuratedLaunchAgentPlist;
     const desired = render(plan, { registrationOnly: true });
@@ -522,7 +541,11 @@ export async function verifyUpdateSchedulerInventory(m, manifestPath, entries, o
           if (checked.serialized !== daemon.renderDaemonPlist(plan) || checked.wasLoaded !== desiredLoaded(entry.snapshot) ||
               readDisabledSchedulerLabels(native).has(plan.label) === desiredLoaded(entry.snapshot) || !existsSync(plan.binaryPath)) throw new Error("capture drift");
         } else {
-          const spec = genericJobs(native).find(([, item]) => item.kind === kind)?.[1];
+          const [sourceKey, spec] = genericJobs(native).find(([, item]) => item.kind === kind) ?? [];
+          if (spec && m.corpora?.[sourceKey]?.enabled !== true) {
+            verifyRetiredScheduler(manifestPath, spec, native);
+            continue;
+          }
           const plan = spec ? core.buildSchedulerPlan(manifestPath, { ...native, spec }) : curated.buildCuratedSchedulerPlan(entry.snapshot.planPath, native);
           verifyUpdateSchedulerDefinition(plan, spec ? core.renderLaunchAgentPlist(plan, { registrationOnly: true }) : curated.renderCuratedLaunchAgentPlist(plan, { registrationOnly: true }), native, desiredLoaded(entry.snapshot));
         }
