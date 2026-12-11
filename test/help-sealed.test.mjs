@@ -192,7 +192,11 @@ test("6. unknown fields are dropped; codes are exact and D1 sync history is limi
     assert.equal(actual.sync_log.rows[0].provider_error_code, "invalid_grant");
     assert.equal(actual.sync_log.rows[0].provider_error_message, "Token has been expired or revoked.");
     assert.equal(actual.logs.length, 2);
+    assert.equal(actual.daily.last_result, "unknown");
+    assert.equal(actual.daily.available, false);
     const bytes = JSON.stringify(actual);
-    for (const text of ["DROP", "unknown", "synthetic-local-name", "private detail"]) assert.equal(bytes.includes(text), false);
+    // Reject the injected field at every depth without rejecting the valid
+    // closed-enum value used when no daily result has been observed.
+    for (const text of ["DROP", '"unknown":', "synthetic-local-name", "private detail"]) assert.equal(bytes.includes(text), false);
   } finally { database.close(); }
 });
