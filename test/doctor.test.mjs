@@ -869,7 +869,8 @@ const EMPTY_WRANGLER_ENV_ARG = process.platform === "win32" ? "--env-file=NUL" :
 {
   const ambient = {
     PATH: process.env.PATH || "/usr/bin",
-    HOME: "/Users/fixture",
+    // The environment probe dispatches real children; keep the runner-owned scratch HOME.
+    HOME: process.env.HOME,
     CLOUDFLARE_ACCOUNT_ID: "ambient-account",
     ADMIN_KEY: "admin-secret",
     BRAIN_KEY: "legacy-secret",
@@ -899,13 +900,14 @@ const EMPTY_WRANGLER_ENV_ARG = process.platform === "win32" ? "--env-file=NUL" :
   const probe = run(process.execPath, ["-e", [
     "console.log(JSON.stringify({",
     "  path: !!process.env.PATH,",
+    "  home: process.env.HOME,",
     "  admin: !!process.env.ADMIN_KEY,",
     "  cf: !!process.env.CLOUDFLARE_API_TOKEN",
     "}))",
   ].join("\n")], { inheritEnv: false, env: clean });
   const seen = JSON.parse(probe.out.trim());
   check("the scrubbed environment is the environment the child actually sees",
-    seen.path === true && seen.admin === false && seen.cf === false, probe.out);
+    seen.path === true && seen.home === ambient.HOME && seen.admin === false && seen.cf === false, probe.out);
 
   const stdinProbe = run(process.execPath, ["-e", [
     "let input = '';",
