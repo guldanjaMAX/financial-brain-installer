@@ -68,6 +68,10 @@ const INTEGRATION_TEST_COMMANDS = [
   "node --test worker/test/drive-quiet-day-1126.test.mjs worker/test/refusal-reason-lead-1126.test.mjs worker/test/reliability-alerts-review-1126.test.mjs worker/test/repair-keeps-sync-1126.test.mjs worker/test/simplefin-import-dup-flag-1126.test.mjs",
   "node --test test/windows-public-update-cutover.test.mjs",
   "node --test test/windows-public-update-run.test.mjs",
+  "node --test test/update-preflight-copy.test.mjs",
+  "node --test test/windows-update-connection.test.mjs",
+  "node --test test/windows-update-prefix.test.mjs",
+  "node --test test/windows-update-version-repair.test.mjs",
 ];
 
 // Commands added after the legacy 8,427-byte npm script was frozen. The graph
