@@ -739,6 +739,8 @@ const expected = [
   "operations/private-update-recovery.mjs",
   "operations/private-update-runtime.mjs",
   "operations/private-update-swap.mjs",
+  // Saved, credential-free executable closure for the existing update transaction.
+  "operations/pending-update-recovery.mjs",
   // Claude Code connection discovery and the structural trust gate for
   // connections an earlier installer wrote (0.4.6 up to the running version).
   // They read .claude.json and installer package metadata only; no credential.
