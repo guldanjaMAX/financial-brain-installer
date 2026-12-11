@@ -15,6 +15,14 @@ import { fixture as moneyFixture } from './helpers/clean-money-fixture.mjs';
 import { activeChunkSql } from '../src/lib/retained-ingest.js';
 import { currentMemorySql } from '../src/lib/memory-supersession.js';
 
+// Owner sessions receive the evidence contract; assessment fields remain private.
+function assertHiddenOwnerAssessment(body) {
+  assert.equal(Object.hasOwn(body, 'confidence'), false);
+  assert.equal(Object.hasOwn(body, 'confidence_text'), false);
+  assertOwnerEvidence(body.answer);
+  assert.match(body.answer, /Coverage:.*Missing or counted twice:.*Estimates:.*How to check:/s);
+}
+
 function setup(t) {
   t.mock.method(Date, 'now', () => Date.parse(NOW));
   t.mock.method(globalThis, 'fetch', () => assert.fail('network forbidden'));
@@ -55,8 +63,11 @@ async function read(f, question, headers) {
   assert.equal(body.money_handoff, undefined);
   assert.ok(body.answer.trim());
   assert.doesNotMatch(body.answer, /\bI (?:cannot|can't|am unable)|\bwithheld\b/i);
+  if (headers?.Cookie) assertHiddenOwnerAssessment(body);
+  else {
   assert.equal(body.confidence.percent, 0, 'unassessed compatibility reader never claims High');
   assert.match(body.confidence_text, /Confidence: Low \(0%\).*Why:.*Missing:/s);
+  }
   assert.equal(body.answer_contract.kind, 'ledger');
   assert.match(body.answer, /Coverage:.*Missing or counted twice:.*Estimates:.*How to check:/s);
   return body;
@@ -256,9 +267,12 @@ for (const surface of ['admin', 'session']) {
       assert.match(body.answer, /1234.*October 6.*October 12/s);
       assert.match(body.answer, /(?:missing|uncovered).*1234.*October 1.*October 5/is);
       assert.match(body.answer, /statements.*1234.*October 1.*October 5/is);
+      if (surface === 'session') assertHiddenOwnerAssessment(body);
+      else {
       assert.ok(body.confidence.percent < 90);
       assert.ok(body.confidence.basis.some(reason => /October 1.*October 5/s.test(reason)));
       assert.ok(body.confidence.missing.some(reason => /1234.*October 1.*October 5/s.test(reason)));
+      }
       assert.ok(body.citations.some(ref => ref.amount_minor === 125000));
     });
   }
@@ -278,7 +292,8 @@ for (const surface of ['admin', 'session']) {
     assert.equal(body.ledger.complete, false);
     assert.equal(body.evidence_gate.complete, false);
     assert.match(body.answer, /full-period total or zero is not established/);
-    assert.ok(body.confidence.percent < 90);
+    if (surface === 'session') assertHiddenOwnerAssessment(body);
+    else assert.ok(body.confidence.percent < 90);
   });
 }
 
@@ -378,8 +393,11 @@ for (const surface of ['routing', 'admin', 'session']) {
     assert.equal(actual.body.answer.split('\n')[0], 'No charges found for vendor llc from 2026-01-01 to 2026-10-12 on your account ending 1234.');
     if (surface !== 'routing') {
       assert.equal(actual.body.answer_contract.kind, 'ledger');
+      if (surface === 'session') assertHiddenOwnerAssessment(actual.body);
+      else {
       assert.equal(actual.body.confidence.percent, 0, 'historical identity cannot raise money confidence');
       assert.match(actual.body.confidence_text, /Confidence: Low \(0%\).*Why:.*Missing:/s);
+      }
       assert.match(actual.body.answer, /Coverage:.*Missing or counted twice:.*Estimates:.*How to check:/s);
     }
 
@@ -501,7 +519,8 @@ for (const surface of ['routing', 'admin', 'session']) {
         else {
           assert.ok(actual.documents > 0, 'readable document retrieval decision reached');
           assert.equal(actual.body.answer_contract.kind, 'document');
-          assert.match(actual.body.confidence_text, /Confidence: (?:High|Medium|Low) \(\d+%\)/);
+          if (surface === 'session') assertHiddenOwnerAssessment(actual.body);
+          else assert.match(actual.body.confidence_text, /Confidence: (?:High|Medium|Low) \(\d+%\)/);
         }
         assert.equal(actual.body.ledger, undefined);
         assert.match(actual.body.answer, /45 days/);
@@ -541,10 +560,13 @@ for (const surface of ['routing', 'admin', 'session']) {
       }
       if (surface !== 'routing') {
         assert.equal(body.answer_contract.kind, 'ledger');
+        if (surface === 'session') assertHiddenOwnerAssessment(body);
+        else {
         assert.equal(body.confidence.percent, 0, 'compatibility confidence ceiling unchanged');
         assert.match(body.confidence_text, /Confidence: Low \(0%\).*Why:.*Missing:/s);
+        }
         assert.match(body.answer, /Coverage:.*Missing or counted twice:.*Estimates:.*How to check:/s);
-        if (partial) {
+        if (partial && surface === 'admin') {
           assert.ok(body.confidence.basis.some(reason => /January 1.*October 5/s.test(reason)));
           assert.ok(body.confidence.missing.some(reason => /1234.*January 1.*October 5/s.test(reason)));
         }
