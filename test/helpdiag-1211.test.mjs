@@ -113,9 +113,15 @@ test('gap 6: attachment preserves the existing sign-in source state',()=>{
   assert.match(buildHelpEvidence(input,now),/Source 1 gmail: needs_you/);
   const bundle=collectHelpBundle(input,now);assert.equal(bundle.sources.length,1);assert.equal(bundle.sources[0].state,'needs_you');
 });
-test('aggregate bank tie-out survives the text but is absent from the attachment',()=>{
+test('gap 7: both projections disclose gap, verified, or unavailable bank tie-out',()=>{
   assert.match(buildHelpEvidence(checkup,now),/Bank balance check: tie_out_gap/);
-  assert.ok(!JSON.stringify(collectHelpBundle(checkup,now)).includes('tie_out_gap'));
+  assert.equal(collectHelpBundle(checkup,now).bank_tie_out,'gap');
+  for(const state of ['verified','unavailable']){
+    const input={...checkup,diagnostics:{bank_tie_out_status:state}};
+    assert.match(buildHelpEvidence(input,now),new RegExp(`Bank tie-out: ${state}`));
+    assert.equal(collectHelpBundle(input,now).bank_tie_out,state);
+  }
+  assert.equal(collectHelpBundle({...checkup,diagnostics:{}},now).bank_tie_out,'unavailable');
 });
 test('a real successful custom API save has no generic last-good-run field',async t=>{
   const f=await createProductFixture();t.after(()=>f.close());

@@ -6,7 +6,7 @@ import { createProductFixture, seedOwnedEntity } from './product-contract-fixtur
 import { claimSimpleFinAccess, assignSimpleFinAccountEntity, runSimpleFinMaintenance, simpleFinFeedStatus } from '../src/lib/simplefin-bank-feed.js';
 import { queryMoney } from '../src/lib/money-query.js';
 import { overviewMoney } from '../src/lib/money-overview.js';
-import { recordBankBalanceCheck, readBankBalanceChecks, bankBalanceCheckReason, bankPositionMinor } from '../src/lib/bank-balance-tie-out.js';
+import { recordBankBalanceCheck, readBankBalanceChecks, bankBalanceCheckReason, helpBankTieOutStatus, bankPositionMinor } from '../src/lib/bank-balance-tie-out.js';
 import { bankHealthMap } from '../src/lib/bank-feed-health.js';
 import { encryptAccessReference } from '../src/lib/bank-feed.js';
 import { runPlaidMaintenance } from '../src/lib/plaid-bank-feed.js';
@@ -93,6 +93,8 @@ test('matching posted change uses the fixed opening and never certifies gross hi
   assert.match(check.text,/Matches the bank as of 2026-12-02/);
   assert.match(check.text,/matching net balances do not prove complete income or spending history/);
   assert.equal(await bankBalanceCheckReason(s.f.env),null);
+  assert.equal(await helpBankTieOutStatus(s.f.env,{now:Date.parse(stamp('02'))}),'verified');
+  assert.equal(await helpBankTieOutStatus(s.f.env,{now:Date.parse(stamp('04'))}),'unavailable','a stale match cannot certify a current tie-out');
 });
 
 test('a one-cent pending-only gap remains off and explicitly unproved', async t => {
@@ -115,6 +117,7 @@ test('real gaps persist across daily pulls and unavailable balances without reba
   assert.equal((await s.read('04')).checks[0].state,'provider_unavailable');
   assert.match((await s.read('04')).coverage_text,/provider current balance is unavailable/);
   assert.equal(await bankBalanceCheckReason(s.f.env),'tie_out_gap','an unresolved gap survives provider unavailability');
+  assert.equal(await helpBankTieOutStatus(s.f.env,{now:Date.parse(stamp('04'))}),'gap');
   await s.capture('05',9999);
   assert.match((await s.read('05')).coverage_text,/Off by USD 0\.01/);
 });

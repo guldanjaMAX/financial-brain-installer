@@ -20,7 +20,7 @@ for (const [status, stamp, expected] of [
   [null, null, "not-connected"], ["connected", null, "waiting"],
   ["connected", "recent", "connected"], ["connected", "old", "attention"],
   ["reauth_required", "recent", "sign-in-required"], ["error", "recent", "attention"],
-]) test("real freshness route carries only a bounded bank label: " + expected, async () => {
+]) test("real freshness route carries only bounded help observations: " + expected, async () => {
   const f = await createProductFixture();
   const oldFetch = globalThis.fetch;
   globalThis.fetch = () => assert.fail("bank diagnostic contacted a provider");
@@ -36,7 +36,9 @@ for (const [status, stamp, expected] of [
     const body = await response.json();
     assert.equal(body.help_diagnostics?.bank_connection, expected);
     assert.ok(f.seen.sql.some(sql => /FROM bank_feed_items/.test(sql)), "real bank observation was reached");
-    assert.deepEqual(Object.keys(body.help_diagnostics), ["bank_connection", "bank_connections", "schema", "accepting_documents", "bank_year_coverage"]);
+    assert.deepEqual(Object.keys(body.help_diagnostics), ["microsoft_calendar", "bank_connection", "bank_connections", "schema", "accepting_documents", "bank_year_coverage", "bank_tie_out_status"]);
+    assert.deepEqual(body.help_diagnostics.microsoft_calendar, {state:"unavailable",consent:"unavailable",reason_code:"NOT_RECORDED"});
+    assert.equal(body.help_diagnostics.bank_tie_out_status, "unavailable", "missing comparisons never certify a match");
     assert.deepEqual(body.help_diagnostics.bank_year_coverage, { elapsed_months: 11, months_with_rows: [] });
     assert.doesNotMatch(JSON.stringify(body.help_diagnostics), /private synthetic|synthetic cipher|synthetic iv|fixture/);
     assert.ok(f.seen.sql.every(sql => /^\s*(SELECT|WITH)/i.test(sql)), "help observation never writes");

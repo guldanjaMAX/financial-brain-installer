@@ -25205,6 +25205,7 @@ export async function readOwnerCheckupEvidence(manifestPath, base, options = {})
     bank_year_coverage: result?.help_diagnostics?.bank_year_coverage,
     ...(options.sealedHelp ? { sync_log: result?.help_diagnostics?.sync_log } : {}),
     bank_tie_out_reason: result?.help_diagnostics?.bank_tie_out_reason,
+    bank_tie_out_status: result?.help_diagnostics?.bank_tie_out_status,
     worker_version: documents.value?.version,
     accepting_documents: result?.help_diagnostics?.accepting_documents,
     ready: r?.ready === true || r?.query_ready === true ? r.actual_vectors : null,

@@ -8,7 +8,7 @@ import { handleInstallerAttempt, INSTALLER_ATTEMPT_PATH, INSTALLER_PASSKEY_PAGE 
 import { installerPasskeyPage } from "./lib/installer-passkey-page.js";
 import { healthCausesEnabled, externalHealthSources, dailyHealthCauses, HEALTH_DAILY_PATH, handleHealthDaily } from './lib/health-causes.js';
 import { normalizeUnreadSummary, unreadInputsReason } from "./lib/unread-inputs.js";
-import { bankBalanceCheckReason } from './lib/bank-balance-tie-out.js';
+import { bankBalanceCheckReason, helpBankTieOutStatus } from './lib/bank-balance-tie-out.js';
 import { handleDriveSourceAccount } from './lib/drive-source-account.js';
 import { plaidRefreshRegistration } from './lib/plaid-refresh.js';
 import { GMAIL_REFRESH_ADAPTERS } from './lib/gmail-refresh.js';
@@ -4950,19 +4950,20 @@ return {
         // Scoped source readers above must not learn about other connections.
         const { helpBankConnectionDiagnostics } = await import("./lib/bank-feed-health.js");
         const { outlookCloudSync, helpMicrosoftCalendarStatus } = await import("./lib/cloud-sync-status.js");
-        const [bank, bankYearCoverage, outlook, microsoftCalendar] = await Promise.all([
+        const [bank, bankYearCoverage, outlook, microsoftCalendar, bankTieOut] = await Promise.all([
           helpBankConnectionDiagnostics(env, Date.now(), { sealedHelp, cloud: true }),
           helpBankYearCoverage(env),
           outlookCloudSync(env).catch(() => null),
           helpMicrosoftCalendarStatus(env).catch(() => undefined),
+          helpBankTieOutStatus(env).catch(() => 'unavailable'),
         ]);
         const cloudConnections = bank.cloudConnections ?? [];
         if (outlook) cloudConnections.push(outlook);
         report.help_diagnostics = { microsoft_calendar: microsoftCalendar, bank_connection: bank.state, bank_connections: bank.connections,
           ...(cloudConnections.length ? {cloud_connections:cloudConnections} : {}),
           schema: await installedSchemaVersion(env), accepting_documents: !upgradePauseHolds(env),
-          bank_year_coverage: bankYearCoverage,
-          ...(scopeIsUnrestricted(scope) && await bankBalanceCheckReason(env) === 'tie_out_gap' ? {bank_tie_out_reason:'tie_out_gap'} : {}) };
+          bank_year_coverage: bankYearCoverage, bank_tie_out_status: bankTieOut,
+          ...(scopeIsUnrestricted(scope) && bankTieOut === 'gap' ? {bank_tie_out_reason:'tie_out_gap'} : {}) };
         if (!sealedHelp) return jsonResponse(report);
         const { readHelpSyncLog } = await import("./lib/help-sync-log.js");
         try {

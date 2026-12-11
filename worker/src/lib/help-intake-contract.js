@@ -401,6 +401,9 @@ export function projectHelpCalendar(input = {}, now = Date.now()) {
     last_success_at:stamp === 'unknown' ? undefined : stamp};
 }
 
+export const helpBankTieOut = (status, reason) => reason === 'tie_out_gap' || status === 'gap' ? 'gap'
+  : status === 'verified' ? 'verified' : 'unavailable';
+
 /** @param {unknown} text @param {(line: string) => boolean} acceptExtraLine */
 export function validHelpEvidence(text, acceptExtraLine = () => false) {
   if(typeof text!=='string'||!text||new TextEncoder().encode(text).byteLength > HELP_MAX_DIAGNOSTICS_BYTES)return false;
@@ -424,6 +427,7 @@ export function validHelpEvidence(text, acceptExtraLine = () => false) {
     /^Update question coverage: (?:shared CLI; other prompts: unknown\.|unknown\.)$/u,
     /^Document citation check: (?:pass|not-checked|unknown) \((?:CHECK_OK|DOCUMENT_CITATION_UNVERIFIED|NOT_RECORDED)\)$/u,
     /^Bank connections: none$/u,
+    /^Bank tie-out: (?:gap|verified|unavailable)$/u,
     new RegExp(`^Question ${numeric}: (?:pass|fail|not-checked|unknown) \\(([^)]+)\\); coverage: (?:verified|limited|no_records|incomplete|unknown); difference: (?:none|small|large|unknown)$`,'u'),
     /^(?:Answer questions|Installed copies|Update questions|Bank connections): unknown \(NOT_RECORDED\)$/u,
     /^Installed copy \d+: version: (?:unknown|\d{1,3}\.\d{1,3}\.\d{1,3}(?:-(?:alpha|beta|rc)\.\d{1,3})?)$/u,

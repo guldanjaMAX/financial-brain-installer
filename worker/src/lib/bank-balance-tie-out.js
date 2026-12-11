@@ -223,3 +223,12 @@ export async function bankBalanceCheckReason(env) {
     return row ? 'tie_out_gap' : null;
   } catch { return null; }
 }
+
+/** A match certifies only the observed net comparison, never complete history. */
+export async function helpBankTieOutStatus(env, {now = Date.now()} = {}) {
+  if (await bankBalanceCheckReason(env) === 'tie_out_gap') return 'gap';
+  const observed = await readBankBalanceChecks(env, {now});
+  if (observed.reason === 'tie_out_gap') return 'gap';
+  return !observed.unavailable && observed.checks.length > 0 &&
+    observed.checks.every(row => row.state === 'match' && !row.unresolved_gap) ? 'verified' : 'unavailable';
+}

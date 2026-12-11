@@ -13,7 +13,7 @@ import { buildHelpReasonLines, HELP_REASONS_HEADER, validHelpReasonLine } from '
 
 import { codes, HELP_CHECKUP_FAILURES, commands, kinds as intakeKinds, states as intakeStates, bankStates, parts, results, steps,
   prompts, helperStates, date, host, osVersion, version as intakeVersion, bankYearCoverageLabel, validBankYearCounts,
-  projectHelpCalendar, projectHelpDaily, HELP_MAX_DIAGNOSTICS_BYTES, validHelpEvidence as validIntakeEvidence } from './help-intake-contract.mjs';
+  helpBankTieOut, projectHelpCalendar, projectHelpDaily, HELP_MAX_DIAGNOSTICS_BYTES, validHelpEvidence as validIntakeEvidence } from './help-intake-contract.mjs';
 const version = value => intakeVersion(helpWireVersion(value));
 const kinds = new Set([...intakeKinds, 'granola']);
 const states = new Set([...intakeStates, 'needs_you']);
@@ -110,6 +110,7 @@ export function buildHelpEvidence(checkup = {}, now = Date.now(), journal, { inc
   lines.push(`Bank connections observed: ${Array.isArray(d.bank)?banks.length:'unknown'}`);
   append('bank',banks.map((b,i)=>`Bank connection ${i+1}: ${pick(bankStates,b?.state)}`),DETAIL_BUDGET);
   if(!banks.length)lines.push(Array.isArray(d.bank)?'Bank connections: none':'Bank connections: unknown (NOT_RECORDED)');
+  lines.push(`Bank tie-out: ${helpBankTieOut(d.bank_tie_out_status,d.bank_tie_out_reason)}`);
   if (d.bank_tie_out_reason === 'tie_out_gap') lines.push('Bank balance check: tie_out_gap');
   const { elapsed_months: elapsed, months_with_rows: counts } = d.bank_year_coverage ?? {};
   lines.push(validBankYearCounts(elapsed, counts)
