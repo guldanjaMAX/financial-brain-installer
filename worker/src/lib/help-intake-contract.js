@@ -324,7 +324,8 @@ export function isSourceFailureDetailLine(line) {
   return new RegExp(`^(?:Source|Drive|Messages) ${count} failure: operation: (?:${SOURCE_DETAIL_OPERATIONS.join("|")}); class: (?:${SOURCE_DETAIL_CLASSES.join("|")}); retry: (?:${DETAIL_RETRIES.join("|")}); provider: (?:${GOOGLE_PROVIDER_REASON_CODES.join("|")}); HTTP: ${count}; counts: (?:unknown|${reasons}(?:,${reasons})*); feed: (?:caught_up|incomplete|unknown); older copies: ${count}; checkpoint: (?:verified|unverified); saved: ${count}; skipped: ${count}; cursor: (?:present_preserved|absent_preserved|changed|unverified)$`, "u").test(line);
 }
 
-export const codes = new Set([...SUPPORT_ERROR_CODES, ...ACCEPTANCE_REASON_CODES, 'none', 'unknown', 'CHECK_OK', 'CHECK_WARN', 'CHECK_FAIL',
+export const HELP_CALENDAR_CODES = Object.freeze(['OUTLOOK_CALENDAR_REFRESH_PENDING','OUTLOOK_CALENDAR_EVENT_DETAILS_MISSING','MICROSOFT_CALENDAR_SCOPE_MISSING']);
+export const codes = new Set([...HELP_CALENDAR_CODES, ...SUPPORT_ERROR_CODES, ...ACCEPTANCE_REASON_CODES, 'none', 'unknown', 'CHECK_OK', 'CHECK_WARN', 'CHECK_FAIL',
   ...Array.from({length:200},(_,i)=>`HTTP_${400+i}`),
   'EACCES', 'ENOENT', 'EPERM', 'INVALID_DATA', 'UNSAFE_FILE', 'NOT_RECORDED', 'COLLECTION_FAILED',
   'COVERAGE_INCOMPLETE', 'RECEIPT_INVALID', 'TRANSPORT_FAILED', 'CAPTURE_BLOCKED', 'WINDOWS_REQUIRED',
@@ -389,6 +390,17 @@ export function projectHelpDaily(input = {}, now = Date.now()) {
     observed_at: observed_at === 'unknown' ? undefined : observed_at };
 }
 
+export function projectHelpCalendar(input = {}, now = Date.now()) {
+  input ??= {};
+  const consent = ['granted','missing'].includes(input.consent) ? input.consent : 'unavailable';
+  const state = ['ok','pending','needs_you','unavailable'].includes(input.state) &&
+    (input.state !== 'ok' || consent === 'granted' && input.enrolled === true) ? input.state : 'unavailable';
+  const stamp = date(input.last_success_at, now);
+  return {state,consent,enrolled:typeof input.enrolled === 'boolean' ? input.enrolled : undefined,
+    reason_code:[...HELP_CALENDAR_CODES,'CHECK_OK','NOT_RECORDED','AUTH_EXPIRED'].includes(input.reason_code) ? input.reason_code : 'NOT_RECORDED',
+    last_success_at:stamp === 'unknown' ? undefined : stamp};
+}
+
 /** @param {unknown} text @param {(line: string) => boolean} acceptExtraLine */
 export function validHelpEvidence(text, acceptExtraLine = () => false) {
   if(typeof text!=='string'||!text||new TextEncoder().encode(text).byteLength > HELP_MAX_DIAGNOSTICS_BYTES)return false;
@@ -419,6 +431,7 @@ export function validHelpEvidence(text, acceptExtraLine = () => false) {
     new RegExp(`^(?:Installed copies|Bank connections) observed: ${numeric}$`,'u'),
     new RegExp(`^Last update: at: ${dt}; from: ([^;]+); to: ([^;]+); result: (?:${[...results].join('|')}); step: (?:${[...steps].join('|')}); prompt count: ${numeric}$`,'u'),
     new RegExp(`^Update question \\d+: (?:${[...prompts].join('|')})$`,'u'),
+    new RegExp(`^Microsoft calendar: (?:ok|pending|needs_you|unavailable); consent: (?:granted|missing|unavailable); enrolled: (?:yes|no|unknown); reason: (?:${[...HELP_CALENDAR_CODES,'CHECK_OK','NOT_RECORDED','AUTH_EXPIRED'].join('|')}); last success: ${dt}$`,'u'),
     new RegExp(`^Daily schedule: (?:on|off|unknown); next run: (?:none|${dt})$`,'u'),
     new RegExp(`^Daily last result: (?:${[...HELP_DAILY_RESULTS].join('|')}); last run: ${dt}; age hours: ${numeric}; observed at: ${dt}; available: (?:yes|no)$`,'u'),
     new RegExp(`^Bank connection \\d+: (?:${[...bankStates].join('|')})$`,'u'),

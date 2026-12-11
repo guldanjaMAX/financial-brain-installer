@@ -25199,6 +25199,7 @@ export async function readOwnerCheckupEvidence(manifestPath, base, options = {})
   const result = freshness.value;
   const r = documents.value?.vector_readiness;
   const diagnostics = { brain_host: brainHost,
+    microsoft_calendar: result?.help_diagnostics?.microsoft_calendar,
     bank: result?.help_diagnostics?.bank_connections, schema: result?.help_diagnostics?.schema,
     ...(result?.help_diagnostics?.cloud_connections ? {cloud_connections:result.help_diagnostics.cloud_connections} : {}),
     bank_year_coverage: result?.help_diagnostics?.bank_year_coverage,

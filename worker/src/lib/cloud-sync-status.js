@@ -1,3 +1,5 @@
+import {hasMicrosoftCalendarScope} from './microsoft-consent.js';
+import {HELP_CALENDAR_CODES} from './help-intake-contract.js';
 export const OUTLOOK_ATTACHMENT_NOTE = 'Attachment contents are not read; email text and attachment details remain available.';
 const failureCodes = {
   plaid: {
@@ -59,4 +61,23 @@ export async function outlookCloudSync(env) {
   const code = row.last_error ?? row.last_failure_code ??
     (row.stale_reason === 'OUTLOOK_ATTACHMENT_CONTENTS_NOT_READ' ? row.stale_reason : null);
   return cloudSyncStatus('microsoft', code, row.last_attempt_at, row.last_success_at);
+}
+
+/** Read consent and calendar receipts independently of mail success. No tokens leave D1. */
+export async function helpMicrosoftCalendarStatus(env, now = Date.now()) {
+  const unavailable = {state:'unavailable',consent:'unavailable',reason_code:'NOT_RECORDED'};
+  if (env.CLOUD_MICROSOFT_ENABLED !== '1') return unavailable;
+  const connection = await env.DB.prepare(`SELECT scopes,last_error,
+    token_sealed IS NOT NULL AS credential_present FROM microsoft_cloud_connections WHERE tenant_id='primary'`).first();
+  if (!connection) return unavailable;
+  if (!hasMicrosoftCalendarScope(connection.scopes)) return {state:'needs_you',consent:'missing',enrolled:false,reason_code:'MICROSOFT_CALENDAR_SCOPE_MISSING'};
+  const row = await env.DB.prepare(`SELECT s.status,s.stale_reason,s.last_complete_sweep_at,
+    r.source AS enrolled FROM sources s LEFT JOIN refresh_sources r ON r.source=s.name AND r.kind=s.kind AND r.mode='cloud'
+    WHERE s.name='outlook-calendar' AND s.kind='microsoft'`).first();
+  if (!connection.credential_present || connection.last_error) return {state:'needs_you',consent:'unavailable',enrolled:Boolean(row?.enrolled),reason_code:'AUTH_EXPIRED'};
+  const success = isoTime(row?.last_complete_sweep_at);
+  const complete = row?.status === 'ready' && row?.enrolled && !row.stale_reason && success && Date.parse(success) <= now;
+  return {state:complete?'ok':'pending',consent:'granted',enrolled:Boolean(row?.enrolled),
+    reason_code:HELP_CALENDAR_CODES.includes(row?.stale_reason)?row.stale_reason:complete?'CHECK_OK':'OUTLOOK_CALENDAR_REFRESH_PENDING',
+    last_success_at:success && Date.parse(success)<=now?success:null};
 }

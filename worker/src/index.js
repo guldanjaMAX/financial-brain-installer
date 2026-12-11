@@ -4949,15 +4949,16 @@ return {
         // Only the unrestricted admin route receives this global bank label.
         // Scoped source readers above must not learn about other connections.
         const { helpBankConnectionDiagnostics } = await import("./lib/bank-feed-health.js");
-        const { outlookCloudSync } = await import("./lib/cloud-sync-status.js");
-        const [bank, bankYearCoverage, outlook] = await Promise.all([
+        const { outlookCloudSync, helpMicrosoftCalendarStatus } = await import("./lib/cloud-sync-status.js");
+        const [bank, bankYearCoverage, outlook, microsoftCalendar] = await Promise.all([
           helpBankConnectionDiagnostics(env, Date.now(), { sealedHelp, cloud: true }),
           helpBankYearCoverage(env),
           outlookCloudSync(env).catch(() => null),
+          helpMicrosoftCalendarStatus(env).catch(() => undefined),
         ]);
         const cloudConnections = bank.cloudConnections ?? [];
         if (outlook) cloudConnections.push(outlook);
-        report.help_diagnostics = { bank_connection: bank.state, bank_connections: bank.connections,
+        report.help_diagnostics = { microsoft_calendar: microsoftCalendar, bank_connection: bank.state, bank_connections: bank.connections,
           ...(cloudConnections.length ? {cloud_connections:cloudConnections} : {}),
           schema: await installedSchemaVersion(env), accepting_documents: !upgradePauseHolds(env),
           bank_year_coverage: bankYearCoverage,

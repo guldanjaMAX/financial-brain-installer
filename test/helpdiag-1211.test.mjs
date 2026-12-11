@@ -78,14 +78,35 @@ test('gap 4: store redirect reason survives the reason table',()=>{
   assert.match(evidence,/Reason source 1: CONFIG_ENDPOINT_REDIRECT \|/);
   assert.equal(collectHelpBundle(checkup,now).sources[0].issue_code,'CONFIG_ENDPOINT_REDIRECT');
 });
-test('new Outlook calendar reason codes are lost by both diagnostic projections',()=>{
-  for(const reason_code of ['OUTLOOK_CALENDAR_REFRESH_PENDING','OUTLOOK_CALENDAR_EVENT_DETAILS_MISSING']){
+test('gap 5: Outlook calendar reasons and missing consent remain explicit',async t=>{
+  for(const reason_code of ['OUTLOOK_CALENDAR_REFRESH_PENDING','OUTLOOK_CALENDAR_EVENT_DETAILS_MISSING','MICROSOFT_CALENDAR_SCOPE_MISSING']){
     const input={...checkup,sources:[{...source,kind:'microsoft',reason_code,issue_code:reason_code}]};
     const text=buildHelpEvidence(input,now);const bundle=collectHelpBundle(input,now);
-    assert.match(text,/Source 1 microsoft: broken \(unknown\)/);
-    assert.match(text,/Reason source 1: other \|/);
-    assert.equal(bundle.sources.length,1);assert.equal(bundle.sources[0].issue_code,undefined);
+    assert.ok(text.includes(`Source 1 microsoft: broken (${reason_code})`));
+    assert.ok(text.includes(`Reason source 1: ${reason_code} |`));
+    assert.equal(bundle.sources.length,1);assert.equal(bundle.sources[0].issue_code,reason_code);
   }
+  const {helpMicrosoftCalendarStatus}=await import('../worker/src/lib/cloud-sync-status.js');
+  const f=await createProductFixture();t.after(()=>f.close());f.env.CLOUD_MICROSOFT_ENABLED='1';
+  f.raw("INSERT INTO microsoft_cloud_connections(tenant_id,state_hash,browser_hash,expires_at,redirect_uri,client_id,token_sealed,scopes,account_id) VALUES('primary','fixture-state','fixture-browser',0,'https://fixture.invalid/callback','fixture-client','synthetic-sealed','Mail.Read','fixture-account')");
+  const status=await helpMicrosoftCalendarStatus(f.env,now);
+  assert.ok(f.seen.sql.some(sql=>sql.includes('microsoft_cloud_connections')),'actual consent decision reached');
+  assert.equal(status.consent,'missing');assert.equal(status.reason_code,'MICROSOFT_CALENDAR_SCOPE_MISSING');
+  assert.notEqual(status.state,'ok');
+  const input={...checkup,diagnostics:{...checkup.diagnostics,microsoft_calendar:status}};
+  assert.match(buildHelpEvidence(input,now),/Microsoft calendar: needs_you; consent: missing; enrolled: no/);
+  assert.equal(collectHelpBundle(input,now).microsoft_calendar.consent,'missing');
+  const calendarLine=buildHelpEvidence(input,now).split('\n').find(line=>line.startsWith('Microsoft calendar:'));
+  assert.ok(validIntakeEvidence(calendarLine));
+  f.raw("UPDATE microsoft_cloud_connections SET scopes='User.Read Mail.Read Calendars.Read'");
+  f.raw("INSERT INTO sources(name,kind,status,created_at,last_ingest_at) VALUES('outlook','microsoft','ready',?,?)",stamp,stamp);
+  const mailOnly=await helpMicrosoftCalendarStatus(f.env,now);
+  assert.equal(mailOnly.consent,'granted');assert.equal(mailOnly.enrolled,false);assert.equal(mailOnly.state,'pending');
+  assert.equal(mailOnly.last_success_at,null,'mail success is not calendar completion');
+  assert.doesNotMatch(JSON.stringify(collectHelpBundle(input,now)),/fixture-account|synthetic-sealed|Mail.Read/);
+  const unavailable={...checkup,diagnostics:{microsoft_calendar:null}};
+  assert.equal(collectHelpBundle(unavailable,now).sources.length,1,'calendar unavailability preserves other source rows');
+  assert.match(buildHelpEvidence(unavailable,now),/Microsoft calendar: unavailable; consent: unavailable/);
 });
 test('encrypted attachment converts a sign-in source state to unknown',()=>{
   const input={...checkup,sources:[{...source,kind:'gmail',state:'needs_you',reason_code:'AUTH_EXPIRED'}]};

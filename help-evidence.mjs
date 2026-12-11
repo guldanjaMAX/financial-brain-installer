@@ -13,7 +13,7 @@ import { buildHelpReasonLines, HELP_REASONS_HEADER, validHelpReasonLine } from '
 
 import { codes, HELP_CHECKUP_FAILURES, commands, kinds as intakeKinds, states as intakeStates, bankStates, parts, results, steps,
   prompts, helperStates, date, host, osVersion, version as intakeVersion, bankYearCoverageLabel, validBankYearCounts,
-  projectHelpDaily, HELP_MAX_DIAGNOSTICS_BYTES, validHelpEvidence as validIntakeEvidence } from './help-intake-contract.mjs';
+  projectHelpCalendar, projectHelpDaily, HELP_MAX_DIAGNOSTICS_BYTES, validHelpEvidence as validIntakeEvidence } from './help-intake-contract.mjs';
 const version = value => intakeVersion(helpWireVersion(value));
 const kinds = new Set([...intakeKinds, 'granola']);
 const states = new Set([...intakeStates, 'needs_you']);
@@ -75,6 +75,8 @@ export function buildHelpEvidence(checkup = {}, now = Date.now(), journal, { inc
     }
   }
   append('sources',[...sourceRows,...failureRows],DETAIL_BUDGET);
+  const calendar=projectHelpCalendar(d.microsoft_calendar,now);
+  lines.push(`Microsoft calendar: ${calendar.state}; consent: ${calendar.consent}; enrolled: ${bool(calendar.enrolled)}; reason: ${calendar.reason_code}; last success: ${date(calendar.last_success_at,now)}`);
   const messages=Array.isArray(d.messages)?d.messages:[];
   append('capture',messages.map(m=>`Messages ${number(m?.source)} last helper proof: helper: ${pick(helperStates,m?.helper)}; last captured: ${date(m?.last_captured,now)}; blocked by message: ${bool(m?.blocked_by_message)}`),DETAIL_BUDGET);
   append('capture',messages.filter(m=>m?.failure_detail).map(m=>sourceFailureDetailLine({kind:'imessage',last_failure:m.failure_detail},m.source,'Messages')),DETAIL_BUDGET);
