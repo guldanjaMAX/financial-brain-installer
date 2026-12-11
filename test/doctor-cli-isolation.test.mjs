@@ -100,7 +100,7 @@ test("unexpected doctor failures identify the check in the CLI and local support
   }, ["doctor-cli-preload"], { hostPlatform: "win32", captureJournal: true });
   assert.equal(result.status, 1);
   const output = result.stdout + result.stderr;
-  assert.match(output, /This is a bug in the installer[^\n]*\r?\n  Doctor check: network/);
+  assert.match(output, /Ask your installer to review this check, then try again\.[^\n]*\r?\n  Doctor check: network/);
   const events = result.journal.trim().split("\n").map(line => JSON.parse(line));
   assert.equal(events.length, 1);
   assert.equal(events[0].error_code, "INTERNAL_ERROR");
