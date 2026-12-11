@@ -38413,9 +38413,13 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
     // owner action in the completion receipt too: quiet updates discard stdout.
     const capture = failureState.imessageCapture;
     const publishCompletion = options.reportUpdateCompletion ?? ((result) => printOwnerChecklist(result.message));
-    const reportCompletion = result => publishCompletion({ ...result,
-      message: capture?.reason === "full_disk_access_denied" ? `${result.message}\n${capture.message}` : result.message,
-    });
+    let captureCarried = false;
+    const reportCompletion = result => {
+      captureCarried = capture?.reason === "full_disk_access_denied";
+      return publishCompletion({ ...result,
+        message: captureCarried ? `${result.message}\n${capture.message}` : result.message,
+      });
+    };
     if (options.windowsPublicUpdate) {
       try {
         const figureMismatchOnly = answerSelfcheckResult?.figureMismatchOnly === true;
@@ -38452,6 +38456,9 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
         completion = `Your Brain is now on version ${PRODUCT_VERSION}. The update finished. One check needs attention.`;
       }
       safelyReportUpdateResult(reportCompletion, { status: needsAttention ? "attention" : "verified", message: completion });
+    }
+    if (!captureCarried && capture?.reason === "full_disk_access_denied") {
+      safelyReportUpdateResult(options.reportUpdateGuidance ?? printOwnerChecklist, capture.message);
     }
     safelyReportUpdateResult(options.reportUpdateGuidance ?? printOwnerChecklist, restart);
   };
@@ -38574,9 +38581,10 @@ async function cmdUpdateCore(manifestPath, options = {}) {
         if (capture) {
           failureState.imessageCapture = capture;
           safelyReportUpdateResult(options.reportImessageCapture ?? ((proof) => {
-            // A denied proof belongs with Done, before restart guidance. Other
-            // capture results retain their existing diagnostic reporting.
-            if (proof.reason === "full_disk_access_denied") return;
+            // Defer denied guidance only when completion will run. Its fallback
+            // prints the action before restart even if no receipt is published.
+            if (proof.reason === "full_disk_access_denied" && failureState.reportCompletion &&
+                !process.exitCode && process.env[PRIVATE_UPDATE_OUTCOME_ENV] === undefined) return;
             if (proof.message) console.log(proof.message + (proof.withheld ? ` (${proof.withheld} unresolved item(s))` : ""));
           }), capture);
         }
