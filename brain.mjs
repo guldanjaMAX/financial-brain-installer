@@ -38832,6 +38832,19 @@ async function cmdUpdateCore(manifestPath, options = {}) {
     // with their own exact recovery guidance. Neither is an incomplete update.
     const preflightGuidance = ["AUTH_REQUIRED", "UPDATE_WAITING_FOR_INDEXING"].includes(error.code || error.supportCode) ||
       (typeof error.supportCode === "string" && error.supportCode.startsWith("UPDATE_SELFCHECK_"));
+    if (windowsUpdatePlatform(options) === "darwin" && failureState.remote === "not_started" &&
+        !preflightGuidance && !error.ownerChecklist) {
+      const busy = (error.supportCode || error.code) === "UPDATE_BRAIN_BUSY";
+      const unreadableConnection = /^update stopped because D1 install state could not be read\./u.test(error.message) ||
+        /^The document inventory and its ingest history could not be read\. Nothing was changed by this update;/u.test(error.message);
+      if (busy || unreadableConnection) {
+        if (!(error instanceof Fatal)) error = Object.assign(new Fatal(error.message, { cause: error }), error);
+        error.ownerChecklist = true;
+        error.ownerMessage = busy
+          ? "Another import is still running; wait for it to finish, then ask me to update your Brain again."
+          : 'The connection needed for this update could not be checked; say "Help with my Brain" so I can check it and retry the update.';
+      }
+    }
     if (windowsUpdatePlatform(options) === "win32" && !preflightGuidance && !error.ownerChecklist) {
       const supportCode = error.supportCode || error.code;
       const lockGuidance = supportCode === "BRAIN_LOCK_FOLDER_UNUSABLE" ||
