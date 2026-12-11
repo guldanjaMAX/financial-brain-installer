@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { basename, dirname, join } from "node:path";
 import { tmpdir } from "node:os";
@@ -928,5 +928,23 @@ macTest("update retires an owned Messages plist when the manifest has capture of
     const saved = JSON.parse(readFileSync(join(history, readdirSync(history)[0]))).legacy_snapshots[0].snapshot;
     assert.equal(restoreScheduler(f.manifestPath, saved, { ...f.native, spec: IMESSAGE_SCHEDULER_SPEC }).verified, true);
     assert.equal(readFileSync(plan.plistPath, "utf8"), bytes);
+  } finally { f.close(); }
+});
+
+macTest("loaded Messages job without a plist gives an owner action before update mutation", async () => {
+  const f = imessageFixture("0.4.46");
+  try {
+    const plan = buildImessageSchedulerPlan(f.manifestPath, { ...f.native, nodePath: process.execPath });
+    f.installFile(plan, renderLaunchAgentPlist(plan));
+    unlinkSync(plan.plistPath);
+    await assert.rejects(cmdUpdate(f.manifestPath, f.options), error => {
+      assert.equal(error.ownerChecklist, true);
+      assert.equal(error.ownerMessage, 'Messages capture needs a check; say "Help with my Brain", then retry the update.');
+      return true;
+    });
+    assert.ok(f.calls.some(call => call[0] === "print" && call[1] === plan.service), "missing-plist decision reached");
+    assert.equal(f.upgrades(), 0);
+    assert.ok(f.loaded.has(plan.service));
+    assert.ok(f.calls.every(call => ["print", "list", "print-disabled"].includes(call[0])));
   } finally { f.close(); }
 });

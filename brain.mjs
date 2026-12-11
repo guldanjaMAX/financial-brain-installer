@@ -31950,7 +31950,16 @@ async function captureExistingOwnedSchedulers(m, manifestPath, options = {}) {
   }
   if (m?.corpora?.imessage?.enabled === true) {
     const module = options.imessageScheduler ?? await import("./operations/imessage-scheduler.mjs");
-    capture("imessage", "imessage", module, module.statusImessageScheduler(manifestPath, schedulerOptions));
+    try {
+      capture("imessage", "imessage", module, module.statusImessageScheduler(manifestPath, schedulerOptions));
+    } catch (error) {
+      if (error.message === "the loaded iMessage capture scheduler has no readable installed definition" ||
+          error.ownershipProof === "loaded definition") {
+        error.ownerChecklist = true;
+        error.ownerMessage = 'Messages capture needs a check; say "Help with my Brain", then retry the update.';
+      }
+      throw error;
+    }
   }
   const providers = PROVIDER_CONNECTOR_IDS.filter((provider) => m?.corpora?.[provider]?.enabled === true);
   if (providers.length) {
