@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { cmdDoctor, readOwnerCheckupEvidence } from '../../brain.mjs';
 import { readFileSync } from 'node:fs';
 import { createProductFixture, seedOwnedEntity } from './product-contract-fixture.mjs';
 import { claimSimpleFinAccess, assignSimpleFinAccountEntity, runSimpleFinMaintenance, simpleFinFeedStatus } from '../src/lib/simplefin-bank-feed.js';
@@ -283,3 +286,63 @@ test('the real comparison writes diagnostics and leaves every financial row unch
   assert.ok(s.f.seen.sql.every(sql => !/\b(?:INSERT INTO|UPDATE|DELETE FROM)\s+(?:main\.)?fin_/i.test(sql)),
     'only diagnostic tables can be written');
 });
+
+
+test('owner checkup prints the exact private balance gap with its opening date and retry', async t => {
+  const s = await setup(t);
+  t.mock.method(Date, 'now', () => Date.parse(stamp('02')));
+  await s.capture('01'); await s.capture('02',9000);
+  const requests = [];
+  const evidence = await readOwnerCheckupEvidence('/synthetic/manifest.json', 'https://brain.invalid', {
+    resolveKey: () => s.f.env.ADMIN_KEY,
+    request: async url => {
+      requests.push(new URL(url).pathname);
+      return s.f.worker.fetch(new Request(url, { headers: { 'X-Admin-Key':s.f.env.ADMIN_KEY } }), s.f.env, {});
+    },
+  });
+  assert.ok(requests.includes('/api/admin/brain/freshness'), 'the real private checkup read was reached');
+  assert.ok(s.f.seen.sql.some(sql => /ledger_fingerprint.*unresolved_gap/s.test(sql)), 'the saved comparison was read');
+  const expected = 'Bank balance and transactions differ by $10.00 since 2026-12-01; the next daily run re-checks it.';
+  assert.deepEqual(evidence.bankBalanceLines, [expected]);
+  assert.doesNotMatch(JSON.stringify(evidence.diagnostics), /10\.00|synthetic-account|1234/);
+  const root = mkdtempSync(join(process.env.HOME, 'balance-checkup-'));
+  t.after(() => rmSync(root, { recursive:true, force:true }));
+  const manifest = join(root, 'manifest.json');
+  writeFileSync(manifest, JSON.stringify({ brain:{domain:'brain.invalid',worker_name:'synthetic'},
+    infrastructure:{cloudflare:{account_id:'a'.repeat(32),storage:'d1',d1_database_id:'11111111-2222-4333-8444-555555555555',vectorize_index:'synthetic'}} }));
+  const lines = [];
+  await cmdDoctor(manifest, {
+    doctorRunAll:async () => [], withAvailableCloudflareToken:async run => run(),
+    buildUpgradePauseCheck:async () => ({name:'upgrade state',status:'ok'}),
+    buildAnthropicWorkerSecretCheck:async () => ({name:'Anthropic Worker key',status:'ok'}),
+    buildChecksumDriftCheck:async () => ({name:'migration checksums',status:'ok'}),
+    readOwnerDaily:async () => ({present:false,requiredSources:[]}),
+    readOwnerCheckupEvidence:async () => evidence,
+    reportChecklist:line => lines.push(line),
+  });
+  assert.equal(lines.filter(line => line === expected).length, 1, 'doctor renders the line exactly once');
+  assert.doesNotMatch(lines.join('\n'), /tie_out_gap|confidence|\d+%/i);
+  // A later verified agreement clears the owner line; it must not keep an old gap.
+  await s.capture('03',10000);
+  const cleared = await s.f.worker.fetch(new Request('https://brain.invalid/api/admin/brain/freshness?status_only=1',
+    {headers:{'X-Admin-Key':s.f.env.ADMIN_KEY}}), s.f.env, {});
+  assert.deepEqual((await cleared.json()).bank_balance_check_lines, []);
+});
+
+
+for (const [currency, position, amount] of [['USD',9999,'$0.01'], ['USD',10001,'$0.01'], ['JPY',9999,'JPY 1'], ['KWD',8766,'KWD 1.234']]) {
+  test(`checkup gap units remain exact for ${currency} at ${position}`, async t => {
+    const s = await setup(t);
+    s.f.raw('UPDATE fin_accounts SET currency=?', currency);
+    const capture = (day, value) => s.capture(day, value, {balances:[{providerAccountId:'synthetic-account',currency,positionMinor:value,asOf:stamp(day)}]});
+    await capture('01',10000); await capture('02',position);
+    const result = await s.read();
+    assert.equal(result.checks[0].state, 'gap', 'the real saved comparison reached its gap decision');
+    assert.deepEqual(result.checkup_lines, [`Bank balance and transactions differ by ${amount} since 2026-12-01; the next daily run re-checks it.`]);
+    assert.match((await s.read('04')).checkup_lines[0], /last checked 2026-12-02/);
+    s.row('changed-ledger',100);
+    const changed = await s.read();
+    assert.equal(changed.checks[0].state,'ledger_unverified');
+    assert.deepEqual(changed.checkup_lines, ['Bank balance and transactions differed on the last check; the current difference is unknown; the next daily run re-checks it.']);
+  });
+}

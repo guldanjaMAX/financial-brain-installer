@@ -25217,7 +25217,8 @@ export async function readOwnerCheckupEvidence(manifestPath, base, options = {})
     typeof source?.name !== "string" || typeof source.kind !== "string" || typeof source.state !== "string")) {
     throw Object.assign(new Error("Source status is unavailable."), { code: freshness.reason?.code ?? "INVALID_DATA", helpDiagnostics: diagnostics });
   }
-  return { sources: result.sources, bankConnection: result.help_diagnostics?.bank_connection, diagnostics };
+  return { sources: result.sources, bankConnection: result.help_diagnostics?.bank_connection,
+    bankBalanceLines: Array.isArray(result.bank_balance_check_lines) ? result.bank_balance_check_lines : [], diagnostics };
 }
 
 function printOwnerChecklist(text) {
@@ -25409,13 +25410,14 @@ async function finishDoctor(checks, { ownerChecklist, doctorManifest, manifestPa
       ["darwin", "win32"].includes(dailyPlatform)
       ? () => readOwnerDailySchedule(doctorManifest, manifestPath, options.dailyRefreshOptions, { includeHelpIntake: true })
       : null);
-    let cloudConnections;
+    let cloudConnections, bankBalanceLines;
     const readSources = options.readOwnerFreshness ?? (IS_MAIN || options.readOwnerCheckupEvidence ? async () => {
       // Address resolution may need the credential scoped to deployed checks.
       const base = checks.find(check => check.name === "upgrade state")?.brainBase;
       const evidence = await (options.readOwnerCheckupEvidence ?? readOwnerCheckupEvidence)(manifestPath, base,
         { sealedHelp: options.sealedHelp });
       cloudConnections = evidence.diagnostics?.cloud_connections;
+      bankBalanceLines = evidence.bankBalanceLines;
       if (options.helpCheckup) {
         options.helpCheckup.bankConnection = evidence.bankConnection;
         options.helpCheckup.diagnostics = { ...options.helpCheckup.diagnostics, ...evidence.diagnostics };
@@ -25458,6 +25460,7 @@ async function finishDoctor(checks, { ownerChecklist, doctorManifest, manifestPa
       const now = (options.helpCheckupOptions?.now ?? Date.now)();
       checklist.push(...ownerSourceRows(sources.value, { daily: dailyEvidence, workerSchedule, now }));
       checklist.push(...ownerCloudSyncRows(cloudConnections));
+      checklist.push(...(bankBalanceLines || []));
     }
     const write = options.reportChecklist ?? printOwnerChecklist;
     for (const row of new Set(checklist.filter(row => row.startsWith("✔ ")))) write(row);

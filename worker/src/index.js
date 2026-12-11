@@ -8,7 +8,7 @@ import { handleInstallerAttempt, INSTALLER_ATTEMPT_PATH, INSTALLER_PASSKEY_PAGE 
 import { installerPasskeyPage } from "./lib/installer-passkey-page.js";
 import { healthCausesEnabled, externalHealthSources, dailyHealthCauses, HEALTH_DAILY_PATH, handleHealthDaily } from './lib/health-causes.js';
 import { normalizeUnreadSummary, unreadInputsReason } from "./lib/unread-inputs.js";
-import { bankBalanceCheckReason, helpBankTieOutStatus } from './lib/bank-balance-tie-out.js';
+import { bankBalanceCheckReason, helpBankTieOutStatus, readBankBalanceChecks } from './lib/bank-balance-tie-out.js';
 import { handleDriveSourceAccount } from './lib/drive-source-account.js';
 import { plaidRefreshRegistration } from './lib/plaid-refresh.js';
 import { GMAIL_REFRESH_ADAPTERS } from './lib/gmail-refresh.js';
@@ -4959,6 +4959,8 @@ return {
         ]);
         const cloudConnections = bank.cloudConnections ?? [];
         if (outlook) cloudConnections.push(outlook);
+        // Dollar amounts are owner data, never public health or support diagnostics.
+        report.bank_balance_check_lines = (await readBankBalanceChecks(env)).checkup_lines || [];
         report.help_diagnostics = { microsoft_calendar: microsoftCalendar, bank_connection: bank.state, bank_connections: bank.connections,
           ...(cloudConnections.length ? {cloud_connections:cloudConnections} : {}),
           schema: await installedSchemaVersion(env), accepting_documents: !upgradePauseHolds(env),

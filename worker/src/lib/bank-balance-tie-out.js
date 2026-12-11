@@ -184,7 +184,7 @@ export async function readBankBalanceChecks(env, { read = dbReader(env), now = D
   try {
     const rows = await read(inventorySql(moneyPlaidEnvironment(env)), [tenant(env)]);
     if (rows.length > MAX_ACCOUNTS) throw Error('Bank balance account bound exceeded');
-    const checks = [];
+    const checks = [], checkupLines = [];
     const masks = new Map();
     for (const a of rows) if (a.mask) { if (!masks.has(a.mask)) masks.set(a.mask,new Set()); masks.get(a.mask).add(a.account_ref); }
     const counts = new Map();
@@ -201,11 +201,20 @@ export async function readBankBalanceChecks(env, { read = dbReader(env), now = D
         else if (['match','opening_required'].includes(state) && (!instant(a.checked_at) || Date.parse(a.checked_at)>now || now-Date.parse(a.checked_at)>86400000 ||
           !instant(a.as_of) || now-Date.parse(a.as_of)>86400000)) state = gapState(a.state) ? a.state : 'stale';
       }
+      if (gapState(state) || a.unresolved_gap) {
+        const since = a.anchor_json ? JSON.parse(a.anchor_json).asOf : null;
+        const datedGap = gapState(state) && exact(a.gap_minor) && instant(since) && /^[A-Z]{3}$/.test(a.currency || '');
+        const amount = datedGap ? (a.currency === 'USD' ? '$' : a.currency + ' ') + moneyMinorText(Math.abs(a.gap_minor),a.currency) : null;
+        const oldCheck = !instant(a.checked_at) || now-Date.parse(a.checked_at)>86400000;
+        checkupLines.push(datedGap
+          ? `Bank balance and transactions differ by ${amount} since ${since.slice(0,10)}${oldCheck ? ` (last checked ${a.checked_at?.slice(0,10) || 'date unknown'})` : ''}; the next daily run re-checks it.`
+          : 'Bank balance and transactions differed on the last check; the current difference is unknown; the next daily run re-checks it.');
+      }
       a.shared_mask = (masks.get(a.mask)?.size || 0)>1;
       checks.push({ label:accountLabel(a),tenant_id:a.tenant_id,...(includeConnectionRefs ? {item_ref:a.item_ref} : {}),account_slug:a.account_slug || null,state,
         unresolved_gap:Boolean(a.unresolved_gap),as_of:a.as_of || null,gap_minor:gapState(state) ? a.gap_minor : null, text:describe({...a,state}) });
     }
-    return { checks, reason:checks.some(c => gapState(c.state) || c.unresolved_gap) ? 'tie_out_gap' : null,
+    return { checks, checkup_lines:checkupLines, reason:checks.some(c => gapState(c.state) || c.unresolved_gap) ? 'tie_out_gap' : null,
       coverage_text:checks.map(c => c.text).join('\n') };
   } catch {
     return { checks:[], reason:null, unavailable:true,

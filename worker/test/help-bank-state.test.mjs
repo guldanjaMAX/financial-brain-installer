@@ -71,6 +71,7 @@ test("scoped freshness cannot observe the whole Brain's bank state", async () =>
     const body = await response.json();
     assert.ok(Array.isArray(body.sources));
     assert.equal(Object.hasOwn(body, "help_diagnostics"), false);
+    assert.equal(Object.hasOwn(body, "bank_balance_check_lines"), false);
     assert.equal(f.seen.sql.some(sql => /FROM bank_feed_items/.test(sql)), false);
     const sealed = await f.worker.fetch(new Request("https://brain.invalid/api/admin/brain/freshness?sealed_help=1",
       { headers: { "X-Admin-Key": token } }), f.env, {});
