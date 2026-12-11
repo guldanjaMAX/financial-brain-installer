@@ -28970,6 +28970,7 @@ function crash(err) {
     process.exit(1);
   }
   write(`\n${c.red("unexpected error")}  ${msg}`);
+  if (currentSupportCommand === "connect") write("  This is a bug in the installer, not something you did wrong.");
   write("  Ask your installer to review this check, then try again.");
   const doctorCheck = currentSupportCommand === "doctor" ? failedDoctorCheck(err) : undefined;
   if (doctorCheck) write(`  Doctor check: ${doctorCheck}`);
