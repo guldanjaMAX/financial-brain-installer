@@ -887,7 +887,8 @@ async function runTool(name, args = {}, queryTiming = null) {
         answer_resumes_at: answerResumeAt(d.answer_resumes_at),
         next_action: nextActionText(d) || undefined,
         answer_error_code: d.answer_error ? "MCP_ANSWER_ERROR" : undefined,
-        answer_status: answerServiceOwnerStatus(response),
+        answer_status: d.answer_contract?.kind === 'document' && typeof d.answer === 'string' && d.answer.trim()
+          ? undefined : answerServiceOwnerStatus(response),
         source_statuses: d.source_statuses,
         meaning_search: publicMeaningSearch(d.meaning_search),
         degraded,

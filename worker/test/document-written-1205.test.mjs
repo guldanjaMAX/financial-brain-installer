@@ -169,7 +169,9 @@ for (const [name, changes] of [
   assert.equal(local.answer, body.answer);
   const remoteText = remote.content[0].text;
   if (changes.fail) {
-    assert.match(remoteText, /^Needs you: .*answers are unavailable right now\./);
+    assert.match(remoteText, /^(?:Likely relevant: )?As of /);
+    assert.match(remoteText, /answer model or evidence check unavailable/i);
+    assert.doesNotMatch(remoteText, /answers are unavailable|none was shown/i);
     assert.ok(remoteText.includes(body.answer));
   } else {
     assert.ok(remoteText.startsWith(body.answer));

@@ -169,8 +169,9 @@ test("both MCP answer paths carry the tiers and retain excerpts during an answer
       assert.equal(reconnect.label, "Needs you");
       assert.match(reconnect.sentence, /Reconnect your Google account/);
       assert.ok(output.results[0].snippet.includes(excerpt));
-      assert.equal(output.answer_status?.label, outage ? "Needs you" : undefined);
-      if (outage) assert.match(output.answer_status.sentence, /Search still works.*reconnected/);
+      assert.equal(output.answer_status, undefined, "a finalized available reading is not an unavailable-answer status");
+      assert.match(output.answer, /Coverage:.*Missing or counted twice:.*Estimates:.*How to check:/s);
+      if (outage) assert.match(output.answer, /Answer-service status:.*reconnected/);
     }
     assert.match(hosted.content[0].text, /OK: Gmail.*Catching up: Gmail.*Catching up: Google Drive.*Needs you: Gmail/s);
   }

@@ -71,13 +71,16 @@ test('JOB06 actual model outage and partial retrieval keep the independently kno
     const url = new URL('https://fixture.invalid/mcp');
     const remote = await (await handleMcp({}, new Request(url, { method: 'POST', body: JSON.stringify({ id: 1, method: 'tools/call',
       params: { name: 'ask', arguments: { question } } }) }), url, { think: async () => body })).json();
-    assert.equal(remote.result.structuredContent.answer, null);
-    assert.match(remote.result.content[0].text, /^These excerpts are source material.*USD 2,000/s);
+    five(remote.result.structuredContent.answer);
+    five(remote.result.content[0].text);
+    assert.doesNotMatch(remote.result.content[0].text, /answers are unavailable|none was shown|Confidence:|\b(?:High|Medium|Low) confidence/i);
+    assert.equal(remote.result.structuredContent.confidence.percent, body.confidence.percent, 'internal assessment stays at the engine ceiling');
     let localReads = 0;
     const { result } = localMcp({ PROFILE: 'owner-assistant', call: async () => { localReads++; return body; } },
       `runTool('brain_think', ${JSON.stringify({ q: question })})`);
     const local = await result; assert.equal(localReads, 1);
-    assert.equal(local.answer, null);
+    five(local.answer);
+    assert.equal(local.answer_status, undefined, 'a finalized available reading has no unavailable-answer status');
     assert.match(local.results[0].snippet, /USD 2,000/);
     assert.equal(local.confidence.percent, body.confidence.percent);
     assert.doesNotMatch(remote.result.content[0].text + local.answer, /synthetic private|Confidence:/);

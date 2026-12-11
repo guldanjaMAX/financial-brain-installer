@@ -307,7 +307,9 @@ async function runAsk(env, deps, args, profile) {
     if (targetIds.length) thought = await withOwnerCorrections(env, thought, { targetIds });
   }
   const setAside = documentSetAsideCount(thought);
-  const answerStatus = answerServiceOwnerStatus(body);
+  // The finalized reading remains available when its model did not respond.
+  const answerStatus = thought.answer_contract?.kind === 'document' && typeof thought.answer === 'string' && thought.answer.trim()
+    ? undefined : answerServiceOwnerStatus(body);
   const sourceStatuses = thought.source_statuses;
   const statusLines = [answerStatus, ...(sourceStatuses || [])].filter(Boolean).map(row => `${row.label}: ${row.sentence}`);
   const aside = {
