@@ -180,7 +180,7 @@ function fixture(t, { savedQuestions = [], beforePause = null, afterMigrate = nu
       if (rejectAcceptance) throw new Error("fixture acceptance failed");
     },
   };
-  const options = { discoverInstalledManifest: () => ({ path: manifestPath, source: "remembered" }),
+  const options = { home: root, discoverInstalledManifest: () => ({ path: manifestPath, source: "remembered" }),
     readUpdateBacklog: async () => ({ pending: 0 }), adoptCloudflareAuthProfile: async () => {},
     withCloudflareControl: async action => action(), cmdVerify: async () => {}, upgradeOptions,
     lifecycleLockOptions: isolatedLifecycleOptions(root, { platform: "win32", machineLockRoot: native.machineLockRoot }),
@@ -199,7 +199,7 @@ function fixture(t, { savedQuestions = [], beforePause = null, afterMigrate = nu
       return { accepted: 1 };
     },
   });
-  return { root, db, events, reports, schedule: () => ({ ...state, reads: scheduleReads }), run: () => cmdUpdate(manifestPath, options), transaction, ingest,
+  return { root, db, events, reports, options, schedule: () => ({ ...state, reads: scheduleReads }), run: () => cmdUpdate(manifestPath, options), transaction, ingest,
     lose: () => { loseOnDeploy = true; }, reject: value => { rejectAcceptance = value; },
     populate: () => db.exec("INSERT INTO documents(doc_uid,source,source_id,title,ingested_at,content_hash) VALUES('upload:one','upload','one','fixture',1793491200000,'fixture-hash')") };
 }
@@ -320,9 +320,12 @@ test("populated update losing all documents fails and retry preserves that evide
   await f.run();
   assert.equal(f.transaction(), null, "populated green control completes");
   f.lose();
+  const previousReads = f.events.filter(value => value === "corpus:read").length;
+  const accepted = f.reports.length;
   await assert.rejects(f.run(), /acceptance|documents|corpus/iu);
-  assert.ok(f.events.filter(value => value === "acceptance").length >= 2, "loss reached the acceptance decision");
-  assert.equal(f.reports.at(-1).results.find(row => row.name === "corpus is not empty").status, "fail");
+  assert.ok(f.events.filter(value => value === "corpus:read").length > previousReads, "loss reached the durable corpus decision");
+  assert.equal(f.reports.length, accepted, "data loss stops before advisory answer acceptance");
+  assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM documents").get().n, 0);
   assert.ok(f.transaction(), "failed update retains the recovery transaction");
   await assert.rejects(f.ingest(), error => error.code === "brain_lifecycle_recovery_required");
   const corpusReads = f.events.filter(value => value === "corpus:read").length;
@@ -333,7 +336,12 @@ test("populated update losing all documents fails and retry preserves that evide
 
 test("a failed acceptance on an empty update completes local recovery, then a healthy retry admits ingest", async t => {
   const f = fixture(t); f.reject(true);
-  await assert.rejects(f.run(), /acceptance/iu);
+  const completed = [];
+  f.options.reportUpdateCompletion = value => completed.push(value);
+  await f.run();
+  assert.equal(completed[0].updateComplete, true);
+  assert.match(completed[0].message, /^Done\./u);
+  assert.doesNotMatch(completed[0].message, /passed its checks/u);
   assert.ok(f.events.includes("acceptance"), "failed attempt reached the acceptance decision");
   assert.equal(f.transaction(), null, `a non-corpus acceptance failure cannot abandon the local completion (${PREVIOUS_VERSION})`);
   f.reject(false);
@@ -367,26 +375,45 @@ test("a first document accepted at cutover cannot disappear as a healthy empty i
     if (lost) {
       await assert.rejects(f.run(), /acceptance|documents|corpus/iu);
       assert.ok(f.transaction(), "unexpected loss retains the recovery transaction");
-      assert.equal(f.reports.at(-1).results.find(row => row.name === "corpus is not empty").status, "fail");
+      assert.equal(f.reports.length, 0, "the durable loss guard stops before advisory answer acceptance");
     } else {
       await f.run();
       assert.equal(f.transaction(), null);
       assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM documents").get().n, 1);
     }
-    assert.ok(f.events.includes("first-document:accepted") && f.events.includes("acceptance"), "the accepted write and the real acceptance decision were both reached");
+    assert.ok(f.events.includes("first-document:accepted"), "the concurrent accepted write was reached");
+    assert.equal(f.events.includes("acceptance"), !lost, "only preserved data can reach advisory answer acceptance");
+    assert.ok(f.events.filter(value => value === "corpus:read").length >= 3, "both inventory boundaries and the durable loss decision were reached");
     assert.ok(f.events.indexOf("first-document:accepted") > f.events.indexOf("corpus:read"), "the fixture actually starts with an empty preflight inventory");
   });
 });
 
 test("empty update with unverified writers retains recovery instead of certifying emptiness", async t => {
   const f = fixture(t, { unverifiedWriter: true });
+  f.options.updateProgressOptions = {home: f.root, platform: process.platform, windowsAcl() {}, macAcl() {}};
+  let migrations = 0;
+  const migrate = f.options.upgradeOptions.cmdMigrate;
+  f.options.upgradeOptions.cmdMigrate = (...args) => {migrations++; return migrate(...args);};
   await assert.rejects(f.run(), /acceptance|documents|corpus/iu);
-  assert.ok(f.events.includes("writer-proof:unavailable") && f.events.includes("acceptance"), "the unverified writer state and real acceptance decision were reached");
+  assert.ok(f.events.includes("writer-proof:unavailable") && f.events.includes("corpus:read"), "the writer and corpus safety decisions were reached");
+  assert.equal(migrations, 0, "unverified emptiness cannot publish a migrated/active recovery checkpoint");
+  assert.equal(f.events.includes("acceptance"), false, "unverified writers stop before advisory answer acceptance");
   assert.ok(f.transaction(), "unknown writer state cannot clear recovery for an empty inventory");
-  assert.equal(f.reports.at(-1).results.find(row => row.name === "corpus is not empty").status, "fail");
+  assert.equal(f.reports.length, 0, "unverified emptiness cannot reach advisory answer acceptance");
+  const reads = f.events.filter(event => event === "writer-proof:unavailable").length;
+  await assert.rejects(f.run(), /acceptance|documents|corpus/iu);
+  assert.ok(f.events.filter(event => event === "writer-proof:unavailable").length > reads, "retry reaches the writer decision again");
+  assert.ok(f.transaction(), "retry cannot certify the unproven empty boundary");
+  assert.equal(migrations, 0);
+  assert.equal(f.events.includes("acceptance"), false);
   const control = fixture(t);
+  control.options.updateProgressOptions = {home: control.root, platform: process.platform, windowsAcl() {}, macAcl() {}};
   await control.run();
   assert.equal(control.transaction(), null, "verified empty control still completes");
+  const deployments = control.events.filter(event => event === "deploy").length;
+  await control.run();
+  assert.equal(control.events.filter(event => event === "deploy").length, deployments, "a proven empty checkpoint still resumes without redeployment");
+  assert.equal(control.transaction(), null);
 });
 
 test("HTML acceptance retains an unverified empty inventory as failure", async () => {
@@ -421,7 +448,8 @@ test("malformed writer receipts do not certify an empty corpus", async t => {
     const f = fixture(t, { writerReceipt, writerResults });
     await assert.rejects(f.run(), /acceptance|documents|corpus/iu);
     assert.ok(f.events.filter(event => event === "writer-proof:malformed").length >= 2, "both apparent quiet readings reached the malformed-proof decision");
-    assert.ok(f.events.includes("acceptance"), "real acceptance examined the unverified empty state");
+    assert.ok(f.events.includes("corpus:read"), "the durable empty-corpus guard was reached");
+    assert.equal(f.events.includes("acceptance"), false, "malformed writer proof stops before advisory answer acceptance");
     assert.ok(f.transaction());
   });
 });

@@ -366,22 +366,48 @@ refuses. Legacy, unreadable, or rebuild projection state cannot use the narrow
 completion path. The update accepts one exact authenticated aggregate as the pre-migration gate,
 waits the same old-invocation window, migrates, deploys active mode,
 reconciles allowed provider secrets, waits for the new version, and records
-the outcome. Update-only acceptance can treat the fixed transient retrieval
-reasons as warnings only after independent reach, populated-data and HTTP 200
-document-answer proof, including citation discipline and gap analysis. Updates require the current document answer contract and a returned reading; legacy refusal envelopes fail the answer-contract check. Invalid
-contracts, empty corpora, unknown reasons and both failed search paths stay
-hard failures. The raw semantic readiness failure is never downgraded.
+the outcome. Standalone acceptance and the founder release canary retain their
+hard gates, including answer-contract, money correctness and query-readiness
+failures. Owner update completion is a separate result.
 
-Once migration, active deployment and exact-version health have passed,
-`cmdUpgrade` can return a deferred acceptance failure to `cmdUpdate`. It still
-commits and reads back the runtime version, records `acceptance_failed` rather
-than verified acceptance, and resumes any cloud write gate. The outer update
-then reconciles and reads back daily scheduling, clears only the verified daily
-recovery transaction, and refreshes existing assistant connections and guides
-before returning the hard failure. Runtime proof authorizes safe daily writes;
-it does not assert query readiness when acceptance disproved it. Failures before
-that runtime boundary retain the existing recovery fence. Host reconciliation
-failures retain their own recovery errors and must never be called successful.
+Before an update can resume daily writers, its durable corpus witness must
+still agree with the database. Known document loss or an empty inventory without
+verified writer quiescence retains the recovery fence. A resumed, exact-runtime
+checkpoint still re-proves schema, checksums, active health and corpus history.
+The empty-writer proof precedes migration and active-runtime checkpoints, so a
+failed first attempt cannot give a retry permission to bypass that proof.
+After that structural boundary, update commits and reads back the version,
+switches the tool launchers, restores the approved daily schedule and reconnects
+the existing assistants. Assistant repair runs with control credentials
+suppressed. Only then does it collect answer and connection observations.
+The original approved control scope remains available for secret-name reads
+and the private acceptance history; no new sign-in is started by a finish check.
+
+Each finish observation returns passed, not_finished or mismatch. Independent
+readers and each money question have separate 120-second budgets, with bounded
+429/5xx retries. An expired acceptance reader cannot dispatch later requests or
+publish a late result. Numeric disagreements and definitive negative citation
+proofs remain mismatches; incomplete legacy receipts remain unverified. Both
+non-passing states retain private evidence. Version, schema, daily and assistant
+proofs determine Done and exit zero; pending checks never claim they passed.
+Unexpected optional finish errors use that same completion boundary and queue a
+recheck. A failed lifecycle lease proof revokes the boundary and still withholds
+Done; a diagnostic or optional registration failure cannot revoke it.
+The fixed mismatch help notice uses only the saved reply preference and the
+existing Worker sender. One durable attempt marker prevents automatic resend
+after a lost acknowledgement, and a matching receipt preserves confirmed status
+on reruns. Missing reply preferences and failed delivery remain explicit gaps.
+
+A private manifest-bound marker queues observations for the next daily pass.
+After releasing its source lease, daily takes a new lifecycle lease, re-proves
+the active runtime and repeats the pending observations. Previously passed
+connection categories have private receipts so they do not require another
+control-plane sign-in. The recheck never migrates, deploys, switches launchers,
+changes a schedule or rewires an assistant. Changes in manifest identity or an
+unavailable read keep the marker pending. Successful update completion resolves
+only captured older UPGRADE_FAILED event IDs in that Brain's bound checkup view.
+The unscoped historical journal, other Brain views, immutable original files,
+unrelated issue classes and newer events are retained.
 
 The forward updater persists private phase markers through the verified receipt
 writer in `operations/update-progress.mjs`. Each marker contains only hashes,

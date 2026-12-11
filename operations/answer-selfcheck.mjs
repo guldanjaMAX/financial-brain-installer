@@ -1,6 +1,7 @@
 import { fetchBrainWithAdminKey } from '../components/brain-http.mjs';
 import { ANSWER_SELFCHECK_REASONS } from '../worker/src/lib/answer-selfcheck-reasons.mjs';
-import { createUpdateReadRetry, isTransientUpdateRead } from './update-read-retry.mjs';
+import { createUpdateReadRetry, isTransientUpdateRead, UPDATE_READ_BUDGET_MS } from './update-read-retry.mjs';
+import { boundedUpdateFinishRead } from './update-finish-checks.mjs';
 
 const ANSWER_SELFCHECK_PATH = '/api/admin/brain/answer-selfcheck';
 const differences = ['none', 'small', 'large', 'unknown'];
@@ -46,8 +47,8 @@ function assessment(receipt) {
       coverage: coverages.includes(row.coverage) ? row.coverage : 'incomplete' }));
   if (!valid) notes.push(unknownNote('receipt'));
   else if (!receipt.document) notes.push(unknownNote('document'));
-  return { valid, notes, state: mismatches.length ? 'mismatch'
-    : valid && receipt.document && receipt.money.every(row => row.pass) ? 'passed' : 'incomplete' };
+  return { valid, notes, state: mismatches.length || valid && !receipt.document && receipt.document_not_finished === false ? 'mismatch'
+    : valid && receipt.document && receipt.money.every(row => row.pass) ? 'passed' : 'not_finished' };
 }
 
 export function answerSelfcheckLines(receipt, { details = false, noteSaved } = {}) {
@@ -66,15 +67,16 @@ export function answerSelfcheckLines(receipt, { details = false, noteSaved } = {
     ['balance_observation_missing','authentication','query_limit','oracle_limit'].find(reason=>reasons.has(reason)));
   if (details && valid) return [
     ...receipt.money.map(row => {
-      const { question, pass, difference, confidence, coverage } = row;
+      const { question, pass, difference, coverage } = row;
       const reason = Object.hasOwn(ANSWER_SELFCHECK_REASONS, row.reason) ? row.reason : 'receipt_invalid';
-      return `Money answer ${question}: ${pass ? 'pass' : 'fail'} [difference=${difference}; coverage=${coverage}; confidence=${confidence}]` +
+      return `Money answer ${question}: ${pass ? 'pass' : 'fail'} [difference=${difference}; coverage=${coverage}]` +
         (!pass && !mismatch(row) ? ` ${ANSWER_SELFCHECK_REASONS[reason]}${nextFor(reason)}` : '');
     }),
     `Document citation check: ${receipt.document ? 'pass' : 'fail'}` + (!receipt.document ? ` ${ANSWER_SELFCHECK_REASONS.citation_unavailable}${nextFor('citation_unavailable')}` : ''),
   ];
   if (state === 'passed') return ['Answer checks completed.'];
-  const summary = state === 'mismatch' ? 'A money check needs an installer review.'
+  const summary = state === 'mismatch' ? (receipt.money?.some(mismatch)
+    ? 'A money check needs an installer review.' : 'A document check needs an installer review.')
     : 'Some answer checks are not complete yet.';
   const note = noteSaved === true ? ' A local support note has been saved.'
     : noteSaved === false ? ' The local support note could not be saved.' : '';
@@ -82,14 +84,13 @@ export function answerSelfcheckLines(receipt, { details = false, noteSaved } = {
 }
 
 export async function readAnswerSelfcheck({ baseUrl, request, resolveKey, details = false, recordNote, perQuestion = false,
-  deadlineAt = Infinity, now = Date.now, retryTransient = false, sleep }) {
+  deadlineAt = Infinity, now = Date.now, retryTransient = false, sleep, checkBudgetMs = UPDATE_READ_BUDGET_MS }) {
   let receipt;
   let collectionError;
   const collectionErrors = new Map();
   const money = [];
   let document = false, citationProof, checkedAt;
   let keyRead = false, key, keyError, target;
-  const retry = retryTransient ? createUpdateReadRetry({ deadlineAt, now, sleep }) : () => 0;
   const credential = () => {
     if (!keyRead) {
       keyRead = true;
@@ -100,26 +101,31 @@ export async function readAnswerSelfcheck({ baseUrl, request, resolveKey, detail
     return key;
   };
   for (let question = 1; question <= (perQuestion ? 10 : 1); question++) {
+    const questionDeadline = Math.min(deadlineAt, now() + checkBudgetMs);
+    const retry = retryTransient ? createUpdateReadRetry({deadlineAt: questionDeadline, now, sleep}) : () => 0;
     if (now() >= deadlineAt) {
       money.push({ ...unknownNote(question), reason: 'time_budget' });
       continue;
     }
-    let remaining = 45_000;
+    let remaining = Math.min(45_000, questionDeadline - now());
     for (;;) { try {
       target ??= new URL(ANSWER_SELFCHECK_PATH, await baseUrl());
-      const response = await fetchBrainWithAdminKey((url, init) => request(url, init, Math.min(45_000, remaining)), target,
-        { method: 'POST', headers: { Accept: 'application/json', ...(perQuestion ? { 'Content-Type': 'application/json' } : {}) },
-          ...(perQuestion ? { body: JSON.stringify({ question, ...(checkedAt ? { checked_at: checkedAt } : {}) }) } : {}) }, credential);
-      if (!response.ok) {
-        void response.body?.cancel().catch(() => {});
-        throw Object.assign(new Error(), { status: response.status });
-      }
-      let value;
-      try { value = await response.json(); }
-      catch (error) {
-        if (isTransientUpdateRead(error)) throw error;
-        throw Object.assign(new Error(), {selfcheckReason:'receipt_invalid', selfcheckCode:'INVALID_DATA'});
-      }
+      // Keep headers and body inside one bound. Aborting after headers alone
+      // would cancel a real fetch response before its JSON could be consumed.
+      const value = await boundedUpdateFinishRead(async signal => {
+        const response = await fetchBrainWithAdminKey((url, init) => request(url, {...init, signal}, Math.min(45_000, remaining)), target,
+          { method: 'POST', headers: { Accept: 'application/json', ...(perQuestion ? { 'Content-Type': 'application/json' } : {}) },
+            ...(perQuestion ? { body: JSON.stringify({ question, ...(checkedAt ? { checked_at: checkedAt } : {}) }) } : {}) }, credential);
+        if (!response.ok) {
+          void response.body?.cancel().catch(() => {});
+          throw Object.assign(new Error(), { status: response.status });
+        }
+        try {return await response.json();}
+        catch (error) {
+          if (isTransientUpdateRead(error)) throw error;
+          throw Object.assign(new Error(), {selfcheckReason:'receipt_invalid', selfcheckCode:'INVALID_DATA'});
+        }
+      }, Math.min(45_000, remaining, questionDeadline - now()));
       // A preceding Worker generation ignores question selection. Preserve even
       // its partial legacy evidence; the strict assessment still cannot pass it.
       const legacy = !perQuestion || question === 1 && (validReceipt(value) ||
@@ -171,14 +177,14 @@ export async function readAnswerSelfcheck({ baseUrl, request, resolveKey, detail
     } }
     if (receipt) break;
   }
-  if (!receipt && perQuestion) receipt = { money, document };
+  if (!receipt && perQuestion) receipt = { money, document, document_not_finished: citationProof === undefined };
   const { state, notes } = assessment(receipt);
   let noteSaved;
   if (notes.length && typeof recordNote === 'function') {
     noteSaved = true;
     for (const note of notes) {
       try {
-        const event = await recordNote(note);
+        const event = await boundedUpdateFinishRead(() => recordNote(note), 5_000);
         if (!/^evt_[0-9a-f]{32}$/.test(event?.event_id ?? '')) noteSaved = false;
       } catch { noteSaved = false; }
     }
@@ -200,7 +206,7 @@ export async function readAnswerSelfcheck({ baseUrl, request, resolveKey, detail
     receipt.money.every(row => row.pass || (row.reason_code === 'FIGURE_MISMATCH' &&
       ['small', 'large'].includes(row.difference) && row.confidence !== 'unknown' &&
       ['verified', 'limited'].includes(row.coverage)));
-  return { lines: answerSelfcheckLines(receipt, { details, noteSaved }), passed: state === 'passed', figureMismatchOnly, diagnostics,
+  return { lines: answerSelfcheckLines(receipt, { details, noteSaved }), state, passed: state === 'passed', figureMismatchOnly, diagnostics,
     diagnosticDocument: typeof receipt?.document === 'boolean' ? receipt.document : undefined,
     diagnosticReceiptCode: collectionError ?? (validReceipt(receipt) ? 'CHECK_OK' : receipt ? 'RECEIPT_INVALID' : 'TRANSPORT_FAILED') };
 }

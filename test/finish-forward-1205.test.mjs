@@ -11,7 +11,8 @@ for (const shape of [{schema:70},{schema:72},{schema:73,setupMade:true},{schema:
     f.options.dailyRefreshOptions.schedulerAdapter.setEnabled=(id,enabled)=>{if(enabled){reached++;throw new Error('synthetic local schedule interruption');}return enable(id,enabled);};
     await assert.rejects(f.run,/daily imports remain paused or unverified/u);
     assert.equal(reached,1,'local recovery interruption was reached after remote completion');
-    assert.ok(f.events.includes('deploy:active')&&f.events.includes('acceptance'));
+    assert.ok(f.events.includes('deploy:active')&&f.events.includes('health:exact'));
+    assert.equal(f.events.includes('acceptance'),false,'answer checks wait until the daily schedule has resumed');
     assert.equal(f.transaction()?.remote_mutation_may_have_started,true);
     const deployments=f.events.filter(row=>row.startsWith('deploy:')).length;
     f.options.dailyRefreshOptions.schedulerAdapter.setEnabled=enable;
@@ -80,7 +81,10 @@ test('a completed checkpoint still requires fresh active-runtime proof and fresh
   assert.equal(f.events.filter(e=>e.startsWith('deploy:')).length,deployments+2,'failed readback cannot authorize skipping remote recovery');
   let acceptance=0;
   f.options.upgradeOptions.cmdTest=async()=>{acceptance++;throw new Error('synthetic unavailable answer check');};
-  await assert.rejects(f.run,/check needs attention/u);
+  const completed=[];f.options.reportUpdateCompletion=result=>completed.push(result);
+  await f.run();
+  assert.match(completed[0].message,/^Done\./u);
+  assert.equal(completed[0].finishChecks,'not_finished');
   assert.equal(acceptance,1,'an old completed checkpoint cannot suppress a fresh failing answer check');
   assert.equal(f.state().enabled,true);
   assert.equal(f.transaction(),null);

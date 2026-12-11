@@ -120,7 +120,8 @@ test('details retain all eleven checks and classified metadata', async () => {
   const h = harness(mismatch(), { details: true }), result = await h.run();
   assert.equal(h.requests.length, 1);
   assert.equal(result.lines.length, 11);
-  assert.match(result.lines[3], /Money answer 4.*fail.*difference=small.*coverage=verified.*confidence=High/);
+  assert.match(result.lines[3], /Money answer 4.*fail.*difference=small.*coverage=verified/);
+  assert.doesNotMatch(result.lines.join('\n'), /confidence|High|\d+%/u);
   assert.match(result.lines[7], /Money answer 8.*fail.*difference=unknown/);
   assert.match(result.lines[10], /Document citation check.*fail/);
 });
@@ -192,7 +193,7 @@ test('real update and doctor input builder wire the local support callback and d
   assert.equal(recorded[0].command, 'doctor');
   assert.equal(recorded[0].errorCode, 'SAFETY_REVIEW_REQUIRED');
   assert.equal(recorded[0].answerSelfcheck.question, 4);
-  assert.ok(source.includes('...(answerSelfcheckResult?.lines ?? [])'), 'update closing consumes classified production lines');
+  assert.ok(source.includes('...(answerSelfcheckResult?.passed ? answerSelfcheckResult.lines : [])'), 'update closing consumes classified production lines');
 });
 
 test('doctor dispatcher accepts and forwards details through the production branch', async () => {

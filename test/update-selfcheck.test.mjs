@@ -13,6 +13,105 @@ test("update dry-run previews the five reads without dispatching an update", asy
 });
 
 const readContract = () => import("../operations/update-selfcheck.mjs");
+
+test('FINISHOK each finish observation has its own deadline, including a reader that never settles', async () => {
+  const { observeUpdateFinishCheck } = await import('../operations/update-finish-checks.mjs');
+  let reached = 0, clock = 100, expire;
+  const options = {budgetMs: 20, now: () => clock, setTimer: callback => {expire = callback; return 1;}, clearTimer() {}};
+  const waiting = observeUpdateFinishCheck(() => { reached++; return new Promise(() => {}); }, options);
+  clock += 20; expire();
+  const first = await waiting;
+  const second = await observeUpdateFinishCheck(() => { reached++; return true; }, options);
+  assert.equal(reached, 2);
+  assert.equal(first.state, 'not_finished');
+  assert.equal(second.state, 'passed');
+});
+
+for (const status of [429, 502, 409]) test(`FINISHOK transient ${status} is retried without replaying a mismatch`, async () => {
+  const { observeUpdateFinishCheck } = await import('../operations/update-finish-checks.mjs');
+  let calls = 0;
+  const result = await observeUpdateFinishCheck(() => {
+    calls++;
+    if (calls === 1) throw Object.assign(new Error('private fixture'), {status, ...(status === 409 ? {busy: true} : {})});
+    return {state: 'mismatch'};
+  }, {sleep: async () => {}, classify: value => value.state});
+  assert.equal(calls, 2);
+  assert.equal(result.state, 'mismatch');
+});
+
+test('FINISHOK missing reply preference reaches validation without looking up a credential or contacting support', async () => {
+  const {sendUpdateMismatchHelp} = await import('../operations/update-finish-checks.mjs');
+  let keys = 0, requests = 0;
+  const result = await sendUpdateMismatchHelp({manifest: {operations: {}}, baseUrl: 'https://brain.example.invalid',
+    resolveKey: () => {keys++; return 'fixture';}, request: async () => {requests++; throw new Error('fixture');}});
+  assert.equal(result.status, 'not_sent', 'the fixed notice validation decision was reached');
+  assert.equal(keys, 0);
+  assert.equal(requests, 0);
+});
+
+test('FINISHOK successful update resolves only captured stale upgrade failures, preserving immutable evidence', async () => {
+  const {mkdtempSync, readFileSync, readdirSync} = await import('node:fs');
+  const {tmpdir} = await import('node:os');
+  const {join} = await import('node:path');
+  const {recordSupportEvent, previewSupportJournal, resolveCompletedUpdateFailures} = await import('../support-journal.mjs');
+  const root = mkdtempSync(join(tmpdir(), 'finish-support-'));
+  const settings = {root, now: new Date('2026-12-02T12:00:00Z'), resolutionScope: 'a'.repeat(64)};
+  const old = recordSupportEvent({command: 'update', source: 'installer', errorCode: 'UPGRADE_FAILED'}, settings);
+  const unrelated = recordSupportEvent({command: 'doctor', source: 'installer', errorCode: 'UPGRADE_FAILED'}, settings);
+  const captured = [old.event_id];
+  const fresh = recordSupportEvent({command: 'update', source: 'installer', errorCode: 'UPGRADE_FAILED'}, settings);
+  const eventPath = join(root, '.brain/support/events', `${old.event_id}.json`);
+  const bytes = readFileSync(eventPath);
+  assert.equal(resolveCompletedUpdateFailures(captured, settings), 1);
+  const active = previewSupportJournal(settings).trim().split('\n').map(JSON.parse);
+  assert.deepEqual(new Set(active.map(row => row.event_id)), new Set([unrelated.event_id, fresh.event_id]));
+  assert.match(previewSupportJournal({...settings, resolutionScope: 'b'.repeat(64)}), new RegExp(old.event_id),
+    'a different Brain keeps its view of the original event');
+  assert.match(previewSupportJournal({root, now: settings.now}), new RegExp(old.event_id),
+    'the unscoped historical journal keeps the original event');
+  assert.deepEqual(readFileSync(eventPath), bytes, 'resolution never deletes or changes failure evidence');
+  assert.equal(readdirSync(join(root, '.brain/support/events')).length, 3);
+});
+
+test('FINISHOK a completed update can supersede an old manifest hint without a daily reader adopting it', async t => {
+  const {mkdtempSync, rmSync} = await import('node:fs');
+  const {tmpdir} = await import('node:os');
+  const {join} = await import('node:path');
+  const {openUpdateFinishRecheck} = await import('../operations/update-finish-checks.mjs');
+  const home = mkdtempSync(join(tmpdir(), 'finish-identity-'));
+  t.after(() => rmSync(home, {recursive: true, force: true}));
+  const path = join(home, 'brain.manifest.json');
+  const original = {brain: {version: '0.4.48'}, operations: {daily_refresh: {enabled: true}}};
+  const previous = openUpdateFinishRecheck(path, original, '0.4.48', {home});
+  previous.save();
+  assert.equal(previous.pending(), true);
+  const current = openUpdateFinishRecheck(path, {...original, operations: {daily_refresh: {enabled: false}}}, '0.4.48', {home});
+  assert.throws(() => current.pending(), /identity changed/u, 'the changed identity decision is reached before any recheck');
+  current.reconcile(); current.save();
+  assert.equal(current.pending(), true);
+  current.clear();
+  assert.equal(current.pending(), false);
+});
+
+test('FINISHOK a later mismatch invalidates an earlier cached pass while the original comparison stays pending', async t => {
+  const {mkdtempSync, rmSync} = await import('node:fs');
+  const {tmpdir} = await import('node:os');
+  const {join} = await import('node:path');
+  const {captureUpdateSelfcheck, openUpdateSelfcheck} = await readContract();
+  const home = mkdtempSync(join(tmpdir(), 'finish-later-mismatch-'));
+  t.after(() => rmSync(home, {recursive: true, force: true}));
+  const before = await capture(captureUpdateSelfcheck, fixture);
+  const checkpoint = openUpdateSelfcheck('fixture-account', 'fixture-db', {home});
+  checkpoint.claim(before);
+  const first = await capture(captureUpdateSelfcheck, fixture, 'bank');
+  checkpoint.rememberPassed(checkpoint.compare(before, first));
+  assert.equal(checkpoint.remainingCategories().includes('secrets'), false, 'the first secret check really passed');
+  const next = await capture(captureUpdateSelfcheck, {...fixture, secrets: []}, 'bank');
+  const report = checkpoint.compare(before, next);
+  assert.equal(report.checks.find(row => row.category === 'secrets').status, 'changed', 'the later mismatch decision was reached');
+  checkpoint.rememberPassed(report);
+  assert.equal(checkpoint.remainingCategories().includes('secrets'), true, 'a prior pass cannot hide the later mismatch from daily');
+});
 const fixture = {
   bank: [{ ref: "link-a", ok: true }, { ref: "link-b", ok: false }],
   secrets: ["ADMIN_KEY", "BANK_FEED_WRAPPING_KEY_V2"],
@@ -230,7 +329,7 @@ test("update completion verifies authenticated bank JSON and preserves private e
   const { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");
-  const { cmdUpdate, reportAnticipatedCliFailure } = await import("../brain.mjs");
+  const { cmdUpdate } = await import("../brain.mjs");
   const { previewSupportJournal, recordSupportEvent } = await import("../support-journal.mjs");
   const { saveUpgradeBookmark } = await import("../operations/upgrade-bookmark.mjs");
   for (const category of ["healthy", "bank", "secrets", "sources", "source-kind", "daily", "claude",
@@ -251,7 +350,7 @@ test("update completion verifies authenticated bank JSON and preserves private e
         const issue = [];
         const lines = [];
         const completion = [];
-        if (category === "healthy") t.mock.method(console, "log", line => completion.push(line));
+        const help = [];
         const receipts = [];
         const calls = [];
         const sleeps = [];
@@ -275,7 +374,7 @@ test("update completion verifies authenticated bank JSON and preserves private e
         };
         const value = (key, changed) => async () => after && category === key ? changed : fixture[key];
         const update = () => cmdUpdate(manifestPath, {
-          lifecycleLockHeld: true, interactive: false, answerSetupNeedsRecovery: () => false,
+          home: root, lifecycleLockHeld: true, interactive: false, answerSetupNeedsRecovery: () => false,
           discoverInstalledManifest: () => ({ path: manifestPath, source: "remembered" }),
           adoptCloudflareAuthProfile: async () => {},
           withCloudflareControl: async action => action(),
@@ -284,6 +383,8 @@ test("update completion verifies authenticated bank JSON and preserves private e
           reconcileExistingOwnerAgents: null,
           installTechnicianSkills: () => { throw new Error("fixture skill unavailable"); },
           reportUpdateFinish: line => lines.push(line),
+          reportUpdateCompletion: value => completion.push(value),
+          sendUpdateMismatchNote: async value => {help.push(value); return {status: "sent"};},
           reportSkillRefreshWarning: () => {},
           recordSelfcheckIssue: recordIssue,
           selfcheckCheckpointOptions: writers,
@@ -351,50 +452,45 @@ test("update completion verifies authenticated bank JSON and preserves private e
             after = true;
           },
         });
-        const unavailable = ["unavailable", "bank-403", "bank-timeout"].includes(category);
-        if (["healthy", "bank-502-once", "legacy-healthy"].includes(category) || unavailable) {
-          await update();
-          assert.equal(lines.length, 1);
-          if (category === "healthy") {
-            assert.deepEqual(answerRequests, [[true, "/api/admin/brain/answer-selfcheck", "POST"]]);
-            assert.equal(lines[0].split("\n").filter(line => line.startsWith("Money answer ")).length, 0);
-            assert.match(lines[0], /Some answer checks are not complete yet\./);
-            assert.doesNotMatch(lines[0], /Document citation check/);
-            assert.match(completion.join("\n"), /^Your Brain is now on version [\d.]+\.$/m);
-          }
-          if (category === "legacy-healthy") {
-            assert.match(lines[0], /Bank access could not be verified/);
-            assert.doesNotMatch(lines[0], /UPDATE_SELFCHECK|older Worker/);
-          } else if (!unavailable) assert.match(lines[0], /^✔ Version /u);
-          else {
-            assert.match(lines[0], /Bank access could not be verified/);
-            assert.doesNotMatch(lines[0], /UPDATE_SELFCHECK|HTTP 502/);
-            assert.equal(issue[0].error_code, "UPDATE_SELFCHECK_NOT_CHECKED");
-          }
-        } else {
+        const unavailable = ["unavailable", "bank-403", "bank-timeout", "legacy-healthy"].includes(category);
+        await update();
+        assert.equal(lines.length, 1);
+        assert.equal(completion.length, 1);
+        assert.match(completion[0].message, /^Done\./u);
+        assert.equal(completion[0].updateComplete, true);
+        assert.match(lines[0], /^✔ Version /u);
+        assert.doesNotMatch(lines[0], /UPDATE_SELFCHECK|older Worker|HTTP 502|confidence/u);
+        if (category === "healthy") {
+          assert.deepEqual(answerRequests, [[true, "/api/admin/brain/answer-selfcheck", "POST"]]);
+          assert.equal(lines[0].split("\n").filter(line => line.startsWith("Money answer ")).length, 0);
+          assert.equal(completion[0].finishChecks, "not_finished", "a legacy negative citation field cannot establish a definitive mismatch");
+          assert.doesNotMatch(completion[0].message, /passed its checks|confidence/u);
+        } else if (unavailable) {
+          assert.equal(completion[0].finishChecks, "not_finished");
+          assert.equal(completion[0].recheckScheduled, true);
+          assert.equal(issue[0].error_code, "UPDATE_SELFCHECK_NOT_CHECKED");
+          assert.equal(help.length, 0);
+        } else if (category !== "bank-502-once") {
           const code = "UPDATE_SELFCHECK_" + (category === "source-kind" ? "SOURCES" :
             legacy ? "BANK" : category.toUpperCase()) + "_CHANGED";
-          const failureLines = [];
-          await assert.rejects(update().catch(error => {
-            assert.equal(reportAnticipatedCliFailure(error, {
-              write: line => failureLines.push(line), support: { command: "update", record: recordIssue },
-            }), true);
-            throw error;
-          }), { supportCode: code });
           assert.equal(issue[0]?.error_code, code);
-          assert.ok(failureLines.every(line => /needs attention\. Ask your installer to check it\.$/.test(line)));
-          assert.doesNotMatch(failureLines.join("\n"), /synthetic-private-account|749\.51|simulated-credential/);
-          assert.doesNotMatch(lines.join("\n"), /Done\./);
+          assert.equal(completion[0].finishChecks, "mismatch");
+          assert.equal(help.length, 1, "one automatic help attempt follows the real mismatch");
+          assert.equal(receipts.length, 2);
+          assert.equal(JSON.parse(readFileSync(receipts.at(-1))).selfcheck.status, "changed");
           if (category === "bank") {
-            await assert.rejects(update(), { supportCode: "UPDATE_SELFCHECK_BANK_CHANGED" });
+            await update();
             bankFault = "unavailable";
-            await assert.rejects(update(), { supportCode: "UPDATE_SELFCHECK_NOT_CHECKED" });
+            await update();
+            assert.equal(completion.at(-1).finishChecks, "not_finished");
             bankFault = "replacement";
-            await assert.rejects(update(), { supportCode: "UPDATE_SELFCHECK_BANK_CHANGED" });
-            assert.equal(lines.length, 0, "no retry reported completion while the original was missing");
+            await update();
+            assert.equal(completion.at(-1).finishChecks, "mismatch", "the original baseline still catches a replacement");
+            assert.equal(help.length, 1, "reruns never duplicate an uncertain or delivered help note");
             bankFault = null;
             await update();
-            assert.match(lines[0], /^✔ Version /u);
+            assert.equal(completion.at(-1).finishChecks, "passed");
+            assert.equal(lines.length, 5, "every completed runtime ends normally, including the pending rerun");
             assert.equal(calls.length, 10, "resumed runs retain the original baseline even when bank replays are exhausted");
           }
         }

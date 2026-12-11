@@ -69,6 +69,8 @@ import {
   openUpdateSelfcheck, sourceSelfcheckRows, updateSelfcheckMessage, UPDATE_SELFCHECK_RECEIPT_FAILED,
 } from "./operations/update-selfcheck.mjs";
 import { createUpdateReadRetry, isTransientUpdateRead, retryUpdateRead, UPDATE_READ_BUDGET_MS } from "./operations/update-read-retry.mjs";
+import { observeUpdateFinishCheck, openUpdateFinishRecheck, finishCheckState, sendUpdateMismatchHelp,
+  acceptanceFinishState, freshnessFinishState, persistUpdateFinishResult } from './operations/update-finish-checks.mjs';
 import { canWaitForUpdateQueue, createUpdateQueueWait } from "./operations/update-queue-wait.mjs";
 import {
   acceptanceDiagnostics, acceptanceFailureDiagnostics, ownerAcceptanceRows, ownerCloudSyncRows, ownerDailyRefreshRow, ownerDoctorRow, ownerSelfcheckRows, ownerSourceRows, ownerUpdateRows,
@@ -387,6 +389,7 @@ import {
   previewSupportJournal,
   productRelativeFingerprint,
   recordSupportEvent,
+  resolveCompletedUpdateFailures,
 } from "./support-journal.mjs";
 import { helpCheckupBinding, readHelpReviewInput, recordHelpCheckup, runSupportSend, runReadOnlyHelpCheckup } from "./support-send.mjs";
 import { helpEncryptionAvailable } from "./help-seal.mjs";
@@ -8188,6 +8191,13 @@ export async function cmdUpgrade(manifestPath, options = {}) {
             priorCorpusHadDocuments = await rememberUpdateCorpus({ ...corpusContext, pauseInstalled: true }, options.corpusGuardOptions);
             assertStageFiles(stage);
           }
+          // Owner updates defer answer checks until after local completion.
+          // Prove the empty-writer boundary before publishing any migration or
+          // active-runtime checkpoint, so a retry cannot bypass this fence.
+          if (typeof options.deferFinishAcceptance === 'function' &&
+              !priorCorpusHadDocuments && !emptyCorpusVerified) {
+            throw new Error('The empty document inventory has no verified writer boundary. Keep the corpus recovery checkpoint.');
+          }
           stage = "migration";
           return migrate(executionPin.target, {
             vectorDrainQuiesced: cutover?.proven === true,
@@ -8334,7 +8344,41 @@ export async function cmdUpgrade(manifestPath, options = {}) {
       // Once migration, active deployment, projection and exact-version health
       // have passed, an acceptance failure is a product failure, not authority
       // to abandon the owner's local completion. Only update owns that handoff.
-      await runStage("full acceptance test", async () => {
+      if (typeof options.deferFinishAcceptance === 'function') {
+        // Preserve the data-loss fence independently of answer quality. A
+        // completed runtime is safe to resume only with its durable corpus
+        // witness still intact. Release/canary cmdUpgrade keeps its hard gate.
+        if (usesD1VectorOutbox) await runStage('post-migration document inventory verification', () =>
+          rememberUpdateCorpus({...corpusContext, schemaVersion: Math.max(...sealedMigrations.map(row => row.version)), pauseInstalled: true}, options.corpusGuardOptions));
+        if (resumeRuntime) emptyCorpusVerified = true;
+        if (usesD1VectorOutbox && !priorCorpusHadDocuments && !emptyCorpusVerified) {
+          throw new Error('The empty document inventory has no verified writer boundary. Keep the corpus recovery checkpoint.');
+        }
+        options.deferFinishAcceptance({
+          async read({signal} = {}) {
+            let summary;
+            try {
+              await verifyAcceptance(originalPin.target, {
+                ...modelOptions, signal, expectVersion: toVersion, staleSourcesAsWarnings: true,
+                transientRetrievalAsWarnings: true, checkerReasonAsWarning: true,
+                versionReadbackAfterAcceptance: true, priorCorpusHadDocuments, emptyCorpusVerified,
+                proveFirstReads: options.proveFirstReads === true,
+                onOwnerAcceptance: value => {if (!signal?.aborted) summary = value;},
+              });
+            } catch (error) {if (!summary || summary.passed === true) throw error;}
+            if (!summary) throw new Error('Acceptance observation unavailable');
+            return summary;
+          },
+          async record(summary) {
+            const failures = acceptanceFailureDiagnostics(summary);
+            persistBookmark({...bookmarkRecord, acceptance_diagnostics: acceptanceDiagnostics(summary),
+              acceptance_failures: failures}, options.bookmarkOptions);
+            observeHelpAcceptance(summary);
+            options.onOwnerAcceptance?.(summary);
+            if (summary.passed !== true) await logRun('acceptance_failed', 'stage:full acceptance test');
+          },
+        });
+      } else await runStage("full acceptance test", async () => {
         try {
           await verifyAcceptance(executionPin.target, {
             ...modelOptions, expectVersion: toVersion, staleSourcesAsWarnings: true,
@@ -8927,6 +8971,7 @@ export async function cmdTest(manifestPath, options = {}) {
     priorCorpusHadDocuments: options.priorCorpusHadDocuments === true,
     emptyCorpusVerified: options.emptyCorpusVerified !== false,
     proveFirstReads: options.proveFirstReads === true,
+    signal: options.signal,
   });
   if (!options.onOwnerAcceptance) info(`acceptance suite against ${base}`);
   const out = await suite.run({
@@ -31059,6 +31104,14 @@ function helpNoteContext(manifestPath, { useRemembered = true } = {}) {
   const target = () => manifestPath || (useRemembered ? discoverInstalledManifest()?.path : undefined);
   return {
     productVersion: PRODUCT_VERSION,
+    readJournal: () => {
+      let resolutionScope;
+      try {
+        const path = target();
+        if (path) resolutionScope = helpSetupBinding(path, loadManifest(path).m);
+      } catch { /* An unreadable manifest still permits an unscoped history preview. */ }
+      return previewSupportJournal(resolutionScope ? {resolutionScope} : {});
+    },
     readReplyPreference: () => {
       const path = target();
       return path ? loadManifest(path).m.operations?.help_reply_to : undefined;
@@ -37190,7 +37243,9 @@ export async function readFinishedBrain(manifestPath, options = {}) {
     }
     return `https://${domain}`;
   };
-  return checkFinishedBrain({ manifest, readers: {
+  return checkFinishedBrain({ manifest,
+    ...(options.afterUpdate ? {finishOptions: {...options.updateReadRetryOptions, ...options.updateFinishCheckOptions,
+      retryHandled: ['bank', 'sources'].filter(key => !options.finishedBrainReaders?.[key])}} : {}), readers: {
     async daily() {
       const settings = options.dailyRefreshOptions || {};
       const platform = settings.platform ?? process.platform;
@@ -37389,7 +37444,8 @@ function finishUpdateSelfcheck(checkpoint, before, after, save, options, command
   const message = updateSelfcheckMessage(report);
   const stop = report.checks.find(check => check.status === "changed");
   const unprovedRecovery = !stop && checkpoint.unprovedRecovery(after);
-  const additionalCodes = new Set(report.checks.filter(row => row.code && row !== stop &&
+  const advisory = command === 'update' && options.finishChecksAdvisory === true;
+  const additionalCodes = new Set(report.checks.filter(row => row.code && (advisory || row !== stop) &&
     !(unprovedRecovery && row.code === "UPDATE_SELFCHECK_NOT_CHECKED")).map(row => row.code));
   for (const errorCode of additionalCodes) {
     try {
@@ -37402,9 +37458,17 @@ function finishUpdateSelfcheck(checkpoint, before, after, save, options, command
     if (typeof save !== "function") throw new Error("Missing receipt writer");
     save(report);
   } catch {
+    if (advisory) return {...report, receipt_pending: true};
     dieWithSupportCode(`${message ? message + "\n" : ""}The update could not verify its private self-check receipt.\n` +
       `[${UPDATE_SELFCHECK_RECEIPT_FAILED}] https://financialbrain.ai/help/${UPDATE_SELFCHECK_RECEIPT_FAILED}`,
     UPDATE_SELFCHECK_RECEIPT_FAILED);
+  }
+  if (advisory) {
+    try {checkpoint.rememberPassed(report);} catch {return {...report, receipt_pending: true};}
+    if (report.status === 'passed' && !unprovedRecovery) {
+      try {checkpoint.clear();} catch {return {...report, receipt_pending: true};}
+    }
+    return report;
   }
   if (stop) {
     const error = new Fatal(message);
@@ -37614,6 +37678,8 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
   await proveKey();
   if (modelSwitch) say(legacyModelSwitchMessage(modelSwitch));
   const pin = pinUpdateManifest(installed.path);
+  failureState.supportOptions = {...failureState.supportOptions,
+    resolutionScope: helpSetupBinding(pin.target, pin.manifest) ?? undefined};
   if (answerSetupOf(resultingAnswerManifest) !== "built-in") {
     const before = structuredClone(installedManifest), after = structuredClone(pin.manifest);
     const previous = before.infrastructure.cloudflare, adopted = after.infrastructure?.cloudflare;
@@ -37673,6 +37739,8 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
   let ownerAgentPreparationFailed = false;
   let ownerAgentRefreshResult = null;
   let acceptance;
+  let deferredFinishAcceptance;
+  let postSelfcheckReaders;
   let deferredAcceptanceFailure;
   let customApiMoveLine;
   let movedSourceName;
@@ -37680,7 +37748,6 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
   let dailyResumeAt;
   let workerSchedule;
   const updateAttention = [];
-  let sourceRecheckFailed = false;
   const schedulerResults = [];
   // Injected upgrade implementations own their external dependencies in
   // offline tests. The installed command always runs these observations.
@@ -37688,6 +37755,25 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
   let beforeSelfcheck, afterSelfcheck, saveSelfcheck, selfcheckCheckpoint;
   let afterBridgeObservation = [];
   let verifiedDailyKeys = [];
+  let selfcheckReport;
+  let answerSelfcheckResult;
+  const finishOptions = {...options.updateReadRetryOptions, ...options.updateFinishCheckOptions};
+  const finishObservations = [];
+  const markFinishedPhase = async phase => {
+    try {await progress?.mark(phase);} catch {finishObservations.push({state: 'not_finished'});}
+  };
+  const persistFinish = state => persistUpdateFinishResult({state,
+    connectionsPending: Boolean(selfcheck && (selfcheckReport?.status !== 'passed' || selfcheckReport?.receipt_pending)),
+    openRecheck: () => openUpdateFinishRecheck(pin.target, loadManifest(pin.target).m, PRODUCT_VERSION, {
+      home: options.home ?? options.installedManifestOptions?.home, ...options.updateFinishRecheckOptions,
+    }),
+    sendMismatch: () => (options.sendUpdateMismatchNote ?? (async () => {
+      const manifest = loadManifest(pin.target).m;
+      const inputs = updateAnswerSelfcheckInputs(pin.target, manifest, options);
+      return sendUpdateMismatchHelp({manifest, baseUrl: await inputs.baseUrl(),
+        request: (url, init) => inputs.request(url, init, 15_000), resolveKey: inputs.resolveKey});
+    }))({state: 'mismatch'}),
+  });
   const upgradeResult = await runControl(async () => {
     revalidateUpdateManifest(pin, "update verification");
     const verifiedAccount = await (options.cmdVerify ?? cmdVerify)(pin.target);
@@ -37699,6 +37785,7 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
       beforeReaders = updateSelfcheckReaders(pin.target, pin.manifest,
         options, { legacyBank: needsLegacyBankSelfcheck(pin.manifest), verifiedAccount });
       selfcheckCheckpoint = updateCheckpoint(pin, verifiedAccount, options);
+      verifySelfcheckCheckpoint(() => selfcheckCheckpoint.beginAttempt());
       if (selfcheckCheckpoint.before) failureState.remote = "unknown";
       beforeSelfcheck = selfcheckCheckpoint.before ?? await captureUpdateSelfcheck(beforeReaders, ["bank", "secrets", "sources", "claude"]);
       revalidateUpdateManifest(pin, "update self-check baseline");
@@ -37891,6 +37978,7 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
           scheduledQueueUpdate: options.scheduledQueueUpdate,
           proveFirstReads: ownerUpdate || options.upgradeOptions?.proveFirstReads === true,
           completeLocalAfterAcceptanceFailure: true,
+          deferFinishAcceptance: check => {deferredFinishAcceptance = check;},
           applyKnownCustomApiMoves: true,
           ...(modelSwitch ? { legacyModelSwitch: true } : {}),
           ...(backlog ? { initialUpdateBacklog: backlog } : {}),
@@ -37946,6 +38034,18 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
       catch (error) {
         if (dailyTransactionActive) persistDailyTransaction("recovery_required");
         throw error;
+      }
+    }
+    if (options.activateCurrentLaunchers || (ownerUpdate && process.platform === "win32")) {
+      try {
+        const activateCurrentLaunchers = options.activateCurrentLaunchers ??
+          (await import("./operations/windows-current-launchers.mjs")).activateWindowsCurrentLaunchers;
+        activateCurrentLaunchers({
+          platform: process.platform, localAppData: process.env.LOCALAPPDATA,
+          scriptPath: fileURLToPath(import.meta.url), version: PRODUCT_VERSION,
+        });
+      } catch {
+        die("The Brain update passed its remote checks, but Windows could not switch the command launchers. Retry the update from the versioned installer.");
       }
     }
     if (dailyPlan) {
@@ -38180,17 +38280,6 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
       }
     }
     const sourceRetry = createUpdateReadRetry(options.updateReadRetryOptions);
-    if (acceptance?.sources && (manageDailyDefinition || bridgeSnapshots.length)) {
-      try {
-        acceptance = { ...acceptance, sources: await (options.readOwnerFreshness ?? readOwnerFreshness)(pin.target, updatedBaseUrl, sourceRetry) };
-      } catch {
-        // Pre-restore source receipts cannot prove the final schedule is healthy.
-        sourceRecheckFailed = true;
-        acceptance = { ...acceptance, sources: acceptance.sources.filter(source =>
-          !["ok", "manual", "unscheduled"].includes(source.state)) };
-        updateAttention.push("Source updates could not be rechecked. Ask your installer to check the Brain connection.");
-      }
-    }
     const refreshManifest = updatedManifest ?? loadManifest(pin.target).m;
     if (refreshManifest.corpora?.gmail?.enabled === true &&
         refreshManifest.operations?.daily_refresh?.enabled !== true) {
@@ -38231,11 +38320,117 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
       const readers = updateSelfcheckReaders(pin.target,
         updatedManifest ?? loadManifest(pin.target).m, {
           ...options, resolveUpdateAgentBaseUrl: async () => updatedBaseUrl,
-        }, { verifiedAccount, bridgeObservation: afterBridgeObservation, retryBank: true });
-      afterSelfcheck = await captureUpdateSelfcheck(readers, ["bank", "secrets", "sources", "daily"]);
+        }, { verifiedAccount, bridgeObservation: afterBridgeObservation });
+      postSelfcheckReaders = readers;
     }
     if (ownerUpdate || options.readOwnerWorkerSchedule) {
       workerSchedule = await observeOwnerWorkerSchedule(refreshManifest, verifiedAccount?.id ?? binding.accountId, options);
+    }
+
+    if (reconcileOwnerAgents) {
+      if (ownerAgentPreparationFailed || !updatedManifest || !updatedBaseUrl) {
+        safelyReportUpdateResult(options.reportAgentRefreshWarning ?? (() => {}), UPDATE_AGENT_REFRESH_WARNING);
+        updateAttention.push("Your AI connection could not be verified. Ask your installer to reconnect it.");
+      } else {
+        ownerAgentRefreshResult = await cloudflareTokenSession.run(CLOUDFLARE_CREDENTIAL_SUPPRESSED, () =>
+          refreshOwnerAssistantConnectionsAfterUpdate(updatedManifest, pin.target, {
+            reconcileExistingOwnerAgents: reconcileOwnerAgents,
+            agentOptions: {
+              ...options.updateAgentOptions, quiet: true,
+              ...(options.windowsPublicUpdate || (IS_MAIN && findStableLauncher()) ? { updateClaudeConfigInPlace: true } : {}),
+            },
+            baseUrl: updatedBaseUrl,
+            reportOk: options.reportAgentRefreshOk,
+            reportInfo: options.reportAgentRefreshInfo ?? (() => {}),
+            reportWarning: options.reportAgentRefreshWarning ?? (() => {}),
+          }));
+        if (ownerAgentRefreshResult.claudeOwnerEntryCollision) {
+          updateAttention.push("Claude Code could not connect because that name is already in use. Ask your installer to review the existing link and get your approval before replacing it.");
+        }
+        const assistants = ownerAgentRefreshResult.failures.filter(name =>
+          name === "Codex" || (name === "Claude Code" && !ownerAgentRefreshResult.claudeOwnerEntryCollision));
+        if (assistants.length) updateAttention.push(...assistants.map(name =>
+          `${name} could not connect to your Brain. Ask your installer to reconnect it.`));
+        else if (ownerAgentRefreshResult.status !== "ready" && (!ownerAgentRefreshResult.claudeOwnerEntryCollision ||
+          ownerAgentRefreshResult.failures.some(name => name !== "Claude Code"))) {
+          updateAttention.push("Your AI connection could not be verified. Ask your installer to reconnect it.");
+        }
+      }
+    }
+
+    if (!reconcileOwnerAgents || ownerAgentRefreshResult?.status === "ready") {
+      // A late optional task or diagnostic writer must not overturn independently
+      // verified runtime, schema, daily and assistant readbacks. Lease failures
+      // still revoke this authority in cmdUpdateCore before its error handler.
+      failureState.localComplete = true;
+      failureState.finishAfterError = async () => {
+        const state = finishCheckState([...finishObservations, {state: 'not_finished'}]);
+        const {note, recheckScheduled} = await persistFinish(state);
+        return async () => {
+          if (options.windowsPublicUpdate) {
+            try {await windowsPublicUpdateCheckpoint(pin.target, {complete: true, dailyResumeAt});}
+            catch {console.log(windowsPublicUpdateStop); process.exitCode = 1; return;}
+          }
+          try {resolveCompletedUpdateFailures(failureState.staleSupportFailures ?? [], failureState.supportOptions);} catch { /* Metadata only. */ }
+          safelyReportUpdateResult(options.reportUpdateCompletion ?? (result => printOwnerChecklist(result.message)), {
+            status: 'attention', updateComplete: true, finishChecks: state, recheckScheduled,
+            message: `Done. Your Brain is now on version ${PRODUCT_VERSION}.\n${note}`,
+          });
+          safelyReportUpdateResult(options.reportUpdateGuidance ?? printOwnerChecklist, 'Please close Claude fully and open it again.');
+        };
+      };
+      await markFinishedPhase("assistants_complete");
+    }
+
+    observeHelpUpdateStep("selfcheck");
+    if (deferredFinishAcceptance) {
+      const result = await observeUpdateFinishCheck(context =>
+        cloudflareTokenSession.run(CLOUDFLARE_CREDENTIAL_SUPPRESSED, () => deferredFinishAcceptance.read(context)), {
+        ...finishOptions, classify: acceptanceFinishState,
+      });
+      finishObservations.push(result);
+      acceptance = Array.isArray(result.value?.results) ? result.value : {passed: false, results: [{tier: 3, name: 'full acceptance test', status: 'fail',
+        diagnostic: {reason_code: 'acceptance-check-unavailable'}}]};
+      try {await deferredFinishAcceptance.record(acceptance, result.state);} catch {
+        finishObservations.push({state: 'not_finished'});
+      }
+      await markFinishedPhase('acceptance_checked');
+    }
+    if (acceptance?.sources) {
+      const result = await observeUpdateFinishCheck(() =>
+        (options.readOwnerFreshness ?? readOwnerFreshness)(pin.target, updatedBaseUrl,
+          createUpdateReadRetry(options.updateReadRetryOptions)), {...finishOptions, classify: freshnessFinishState});
+      finishObservations.push(result);
+      if (result.state === 'passed') acceptance = {...acceptance, sources: result.value};
+      else {
+        acceptance = {...acceptance, sources: acceptance.sources.filter(source =>
+          !['ok', 'manual', 'unscheduled'].includes(source.state))};
+      }
+    }
+    if (selfcheck) {
+      const readers = updateSelfcheckReaders(pin.target,
+        loadManifest(pin.target).m, {
+          ...options,
+          resolveUpdateAgentBaseUrl: async manifest => updatedBaseUrl ?? (manifest.brain?.domain
+            ? `https://${manifest.brain.domain}` : null),
+        });
+      afterSelfcheck = await captureUpdateSelfcheck({...postSelfcheckReaders, claude: readers.claude}, undefined, finishOptions);
+      try {
+        selfcheckReport = finishUpdateSelfcheck(selfcheckCheckpoint, beforeSelfcheck, afterSelfcheck, saveSelfcheck,
+          {...options, finishChecksAdvisory: true});
+      } catch {selfcheckReport = {status: 'not_checked', checks: [], receipt_pending: true};}
+      finishObservations.push({state: selfcheckReport.status === 'changed' ? 'mismatch'
+        : selfcheckReport.status === 'passed' && !selfcheckReport.receipt_pending ? 'passed' : 'not_finished'});
+      if (ownerUpdate || options.answerSelfcheckOptions) {
+        try {
+          answerSelfcheckResult = await readAnswerSelfcheck(updateAnswerSelfcheckInputs(pin.target, loadManifest(pin.target).m, {
+            ...options,
+            resolveUpdateAgentBaseUrl: manifest => updatedBaseUrl ?? (manifest.brain?.domain
+              ? `https://${manifest.brain.domain}` : null),
+          }));
+        } catch {answerSelfcheckResult = {state: 'not_finished', passed: false};}
+        finishObservations.push({state: answerSelfcheckResult.state ?? (answerSelfcheckResult.passed ? 'passed' : 'not_finished')});
+      }
     }
     return upgradeResult;
   }, {
@@ -38251,60 +38446,6 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
     interactive,
     askFn: options.askFn ?? ask,
   });
-
-  if (reconcileOwnerAgents) {
-    if (ownerAgentPreparationFailed || !updatedManifest || !updatedBaseUrl) {
-      safelyReportUpdateResult(options.reportAgentRefreshWarning ?? (() => {}), UPDATE_AGENT_REFRESH_WARNING);
-      updateAttention.push("Your AI connection could not be verified. Ask your installer to reconnect it.");
-    } else {
-      ownerAgentRefreshResult = await refreshOwnerAssistantConnectionsAfterUpdate(updatedManifest, pin.target, {
-        reconcileExistingOwnerAgents: reconcileOwnerAgents,
-        agentOptions: {
-          ...options.updateAgentOptions, quiet: true,
-          ...(options.windowsPublicUpdate || (IS_MAIN && findStableLauncher()) ? { updateClaudeConfigInPlace: true } : {}),
-        },
-        baseUrl: updatedBaseUrl,
-        reportOk: options.reportAgentRefreshOk,
-        reportInfo: options.reportAgentRefreshInfo ?? (() => {}),
-        reportWarning: options.reportAgentRefreshWarning ?? (() => {}),
-      });
-      if (ownerAgentRefreshResult.claudeOwnerEntryCollision) {
-        updateAttention.push("Claude Code could not connect because that name is already in use. Ask your installer to review the existing link and get your approval before replacing it.");
-      }
-      const assistants = ownerAgentRefreshResult.failures.filter(name =>
-        name === "Codex" || (name === "Claude Code" && !ownerAgentRefreshResult.claudeOwnerEntryCollision));
-      if (assistants.length) updateAttention.push(...assistants.map(name =>
-        `${name} could not connect to your Brain. Ask your installer to reconnect it.`));
-      else if (ownerAgentRefreshResult.status !== "ready" && (!ownerAgentRefreshResult.claudeOwnerEntryCollision ||
-        ownerAgentRefreshResult.failures.some(name => name !== "Claude Code"))) {
-        updateAttention.push("Your AI connection could not be verified. Ask your installer to reconnect it.");
-      }
-    }
-  }
-
-  if (!reconcileOwnerAgents || ownerAgentRefreshResult?.status === "ready") {
-    await progress?.mark("assistants_complete");
-  }
-
-  observeHelpUpdateStep("selfcheck");
-  let selfcheckReport;
-  let answerSelfcheckResult;
-  if (selfcheck) {
-    Object.assign(afterSelfcheck, await captureUpdateSelfcheck(updateSelfcheckReaders(pin.target,
-      loadManifest(pin.target).m, {
-        ...options,
-        resolveUpdateAgentBaseUrl: async manifest => updatedBaseUrl ?? (manifest.brain?.domain
-          ? `https://${manifest.brain.domain}` : null),
-      }), ["claude"]));
-    selfcheckReport = finishUpdateSelfcheck(selfcheckCheckpoint, beforeSelfcheck, afterSelfcheck, saveSelfcheck, options);
-    if (ownerUpdate || options.answerSelfcheckOptions) {
-      answerSelfcheckResult = await readAnswerSelfcheck(updateAnswerSelfcheckInputs(pin.target, loadManifest(pin.target).m, {
-        ...options,
-        resolveUpdateAgentBaseUrl: manifest => updatedBaseUrl ?? (manifest.brain?.domain
-          ? `https://${manifest.brain.domain}` : null),
-      }));
-    }
-  }
 
   const workspaceGuideRun = {
     action: "update",
@@ -38371,18 +38512,6 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
   if (skillRefreshResult?.status !== "ready") {
     updateAttention.push("The technician guide could not be refreshed. Ask your installer to use https://financialbrain.ai/update/agent.md.");
   }
-  if (options.activateCurrentLaunchers || (ownerUpdate && process.platform === "win32")) {
-    try {
-      const activateCurrentLaunchers = options.activateCurrentLaunchers ??
-        (await import("./operations/windows-current-launchers.mjs")).activateWindowsCurrentLaunchers;
-      activateCurrentLaunchers({
-        platform: process.platform, localAppData: process.env.LOCALAPPDATA,
-        scriptPath: fileURLToPath(import.meta.url), version: PRODUCT_VERSION,
-      });
-    } catch {
-      die("The Brain update passed its remote checks, but Windows could not switch the command launchers. Retry the update from the versioned installer.");
-    }
-  }
   // Keep asynchronous capture registration outside the synchronous closing
   // composition below so its pinned report and restart bytes stay unchanged.
   // Register after verified active runtime and local completion, including a
@@ -38400,18 +38529,27 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
     });
     if (registration?.message) safelyReportUpdateResult(options.reportImessageCapture ?? (proof => console.log(proof.message)), registration);
   }
-  await progress?.mark("local_complete");
+  await markFinishedPhase("local_complete");
   const attention = [...new Set(updateAttention)];
   const closingAttention = options.reportUpdateFinish == null
     ? attention.map(message => renderCliCommands(message, { platform: options.platformName ?? options.platform ?? process.platform }))
     : attention;
-  const finishedBrain = IS_MAIN || options.finishedBrainReaders
-    ? await readFinishedBrain(pin.target, { ...options, afterUpdate: true }) : null;
+  let finishedBrain;
+  if (IS_MAIN || options.finishedBrainReaders) {
+    const result = await observeUpdateFinishCheck(() => readFinishedBrain(pin.target, {...options, afterUpdate: true}), {
+      ...finishOptions, classify: value => value.finish_state ?? (value.finished ? 'passed' : 'not_finished'),
+    });
+    finishedBrain = result.value;
+    finishObservations.push(result);
+  }
+  if (deferredAcceptanceFailure) finishObservations.push({state: 'mismatch'});
+  const finishState = finishCheckState(finishObservations);
+  const {note: finishNote, recheckScheduled} = await persistFinish(finishState);
   const sessionFolderLabel = ownerSessionFolderLabel(pin.target, options);
   const brainFolderWarning = ownerBrainFolderWarning(pin.target, options);
   const closing = ownerUpdateRows({
     version: PRODUCT_VERSION,
-    acceptance: deferredAcceptanceFailure ? undefined : updateAcceptanceWithoutCustomApiAddresses(acceptance, movedSourceName),
+    acceptance: finishState === 'passed' ? updateAcceptanceWithoutCustomApiAddresses(acceptance, movedSourceName) : undefined,
     daily: verifiedDailyJob,
     workerSchedule,
     bank: afterSelfcheck?.bank?.value,
@@ -38419,7 +38557,6 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
     wired: ownerAgentRefreshResult?.wired,
     attentionItems: [
       ...closingAttention,
-      ...ownerSelfcheckRows(selfcheckReport),
       ...(mailTransition ? [microsoftMailTransitionSummary(mailTransition)] : []),
       ...(brainFolderWarning ? [brainFolderWarning] : []),
     ],
@@ -38430,8 +38567,8 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
       : " The Worker pull schedule could not be verified.";
   }
   safelyReportUpdateResult(options.reportUpdateFinish ?? printOwnerChecklist,
-    [closing, ...(answerSelfcheckResult?.lines ?? []), ...(customApiMoveLine ? [customApiMoveLine] : []),
-      ...(finishedBrain ? finishedBrainLines(finishedBrain) : [])].join("\n"));
+    [closing, ...(answerSelfcheckResult?.passed ? answerSelfcheckResult.lines : []), ...(customApiMoveLine ? [customApiMoveLine] : []),
+      ...(finishedBrain?.finished ? finishedBrainLines(finishedBrain) : [])].join("\n"));
   safelyReportUpdateResult(options.reportUpdateSchedulers ?? (() => {}), schedulerResults);
   let restartCommand;
   if (sessionFolderLabel) {
@@ -38456,19 +38593,6 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
       `Next time, open Claude Code (or Codex) in your Financial Brain folder, ${displayPath(dirname(pin.target))}. This conversation runs in ${sessionFolderLabel}, which can be tidied away or synced.`,
     ] : []),
   ].join("\n");
-  if (deferredAcceptanceFailure) {
-    // This is deliberately after daily readback/fence release, assistant tool
-    // reconciliation and guide refresh. A hard acceptance failure still exits
-    // nonzero, but can no longer bypass those local completion steps.
-    if (!options.windowsPublicUpdate) safelyReportUpdateResult(options.reportUpdateGuidance ?? printOwnerChecklist, restart);
-    const row = deferredAcceptanceFailure.find(row => row.reason_code.startsWith("answer-")) ?? deferredAcceptanceFailure[0];
-    const message = `Your Brain is on version ${PRODUCT_VERSION}; the "${row.name}" check needs attention (${row.reason_code}). Say "Help with my Brain".`;
-    const failure = new Fatal(message);
-    failure.ownerMessage = message;
-    failure.ownerChecklist = true;
-    failure.supportCode = "UPGRADE_FAILED";
-    throw failure;
-  }
   // The lifecycle lock and private outcome receipt can still fail after this
   // point. Publish the completion marker only after the outer command's cleanup.
   failureState.reportCompletion = async () => {
@@ -38485,40 +38609,27 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
     };
     if (options.windowsPublicUpdate) {
       try {
-        const figureMismatchOnly = answerSelfcheckResult?.figureMismatchOnly === true;
-        if (selfcheckReport?.status !== "passed" || acceptance?.passed !== true ||
-            !ownerAgentRefreshResult?.wired.includes("Claude Code") ||
-            ownerAgentRefreshResult.failures.includes("Claude Desktop") ||
-            (answerSelfcheckResult?.passed !== true && !figureMismatchOnly) ||
-            sourceRecheckFailed || finishedBrain?.finished === false) throw new Error(windowsPublicUpdateStop);
+        if (!ownerAgentRefreshResult?.wired.includes("Claude Code") ||
+            ownerAgentRefreshResult.failures.includes("Claude Desktop")) throw new Error(windowsPublicUpdateStop);
         await windowsPublicUpdateCheckpoint(pin.target, { complete: true, dailyResumeAt });
-        await progress?.mark("complete");
-        reportWindowsPublicUpdateComplete(PRODUCT_VERSION, printOwnerChecklist, { figureMismatchOnly });
+        try {await progress?.mark("complete");} catch { /* Completion metadata cannot reverse the verified update. */ }
+        if (finishNote) safelyReportUpdateResult(options.reportUpdateGuidance ?? printOwnerChecklist, finishNote);
+        reportWindowsPublicUpdateComplete(PRODUCT_VERSION, printOwnerChecklist, {figureMismatchOnly: finishState !== 'passed'});
+        try {resolveCompletedUpdateFailures(failureState.staleSupportFailures ?? [], failureState.supportOptions);} catch { /* Best effort metadata. */ }
       } catch {
         console.log(windowsPublicUpdateStop);
         process.exitCode = 1;
       }
       return;
     }
-    if (selfcheckReport?.status === "not_checked") {
-      safelyReportUpdateResult(reportCompletion, { status: "unverified",
-        message: `Your Brain is now on version ${PRODUCT_VERSION}.\n${updateSelfcheckMessage(selfcheckReport)}` });
-    } else if ((!selfcheckReport || selfcheckReport.status === "passed") &&
-        (!acceptance || acceptance.passed === true) &&
-        (!reconcileOwnerAgents || ownerAgentRefreshResult?.status === "ready")) {
-      let needsAttention = answerSelfcheckResult?.passed === false || sourceRecheckFailed || finishedBrain?.finished === false;
-      if (!needsAttention) await progress?.mark("complete");
-      let completion = needsAttention
-        ? (finishedBrain?.finished === true &&
-            !answerSelfcheckResult?.diagnostics?.some(row => row.status === 'fail')
-          ? `Done. Your Brain is now on version ${PRODUCT_VERSION}. Some checks still need attention.`
-          : `Your Brain is now on version ${PRODUCT_VERSION}.`)
-        : `Done. Your Brain is now on version ${PRODUCT_VERSION} and passed its checks.`;
-      if (acceptance?.results.some(row => row.name === "think response contract" && row.status === "warn")) {
-        needsAttention = true;
-        completion = `Your Brain is now on version ${PRODUCT_VERSION}. The update finished. One check needs attention.`;
-      }
-      safelyReportUpdateResult(reportCompletion, { status: needsAttention ? "attention" : "verified", message: completion });
+    if (!reconcileOwnerAgents || ownerAgentRefreshResult?.status === "ready") {
+      try {await progress?.mark("complete");} catch { /* Completion metadata cannot reverse the verified update. */ }
+      try {resolveCompletedUpdateFailures(failureState.staleSupportFailures ?? [], failureState.supportOptions);} catch { /* Best effort metadata. */ }
+      const completion = finishState === 'passed'
+        ? `Done. Your Brain is now on version ${PRODUCT_VERSION} and passed its checks.`
+        : `Done. Your Brain is now on version ${PRODUCT_VERSION}.\n${finishNote}`;
+      safelyReportUpdateResult(reportCompletion, {status: finishState === 'passed' ? 'verified' : 'attention',
+        updateComplete: true, finishChecks: finishState, recheckScheduled, message: completion});
     }
     if (!captureCarried && capture?.reason === "full_disk_access_denied") {
       safelyReportUpdateResult(options.reportUpdateGuidance ?? printOwnerChecklist, capture.message);
@@ -38575,7 +38686,12 @@ async function cmdUpdateCore(manifestPath, options = {}) {
   // Only the remote dispatch decision this invocation reached crosses to a
   // private-update parent: not_started, unknown (dispatch may have begun) or
   // verified. The parent restores old files only on not_started.
-  const failureState = { remote: "not_started" };
+  const supportOptions = {root: options.home ?? options.helpRunOptions?.home, ...options.supportJournalOptions};
+  let staleSupportFailures = [];
+  try {staleSupportFailures = previewSupportJournal(supportOptions).trim().split('\n').filter(Boolean).map(JSON.parse)
+    .filter(row => ['update', 'upgrade'].includes(row.command) && row.error_code === 'UPGRADE_FAILED').map(row => row.event_id);
+  } catch { /* A missing journal does not affect the update. */ }
+  const failureState = { remote: "not_started", supportOptions, staleSupportFailures };
   options = { ...options, updateFailureState: failureState };
   try {
     if (options.lifecycleLockHeld === true) return await cmdUpdateWithPrompts(manifestPath, options);
@@ -38655,6 +38771,7 @@ async function cmdUpdateCore(manifestPath, options = {}) {
       return result;
     } catch (error) {
       if (error instanceof BrainLifecycleLockError || /^brain_lifecycle_/u.test(String(error?.code || ""))) {
+        failureState.localComplete = false;
         dieWithSupportCode(
           error.message,
           error?.code === "brain_lifecycle_busy" ? "UPDATE_BRAIN_BUSY" :
@@ -38664,6 +38781,10 @@ async function cmdUpdateCore(manifestPath, options = {}) {
       throw error;
     }
   } catch (error) {
+    if (failureState.localComplete && failureState.finishAfterError) {
+      failureState.reportCompletion = await failureState.finishAfterError();
+      return {updated: true, finish_checks: 'not_finished'};
+    }
     failureState.reportCompletion = null;
     if (error?.updateScheduled === true) {
       (options.updateWaitOptions?.log ?? console.log)(error.message);
@@ -38694,6 +38815,83 @@ async function cmdUpdateCore(manifestPath, options = {}) {
       await failureState.reportCompletion?.();
     }
   }
+}
+
+/** Repeat only saved finish observations after a daily source pass. No update,
+ * deployment, scheduler repair, assistant write or interactive login is owned
+ * by this path. A changed manifest, busy lease or unavailable read stays pending.
+ */
+export async function recheckPendingUpdateFinishChecks(manifestPath, options = {}) {
+  let pin, pending;
+  try {
+    pin = pinUpdateManifest(manifestPath);
+    if (pin.manifest.brain?.version !== PRODUCT_VERSION) return {state: 'not_finished'};
+    pending = openUpdateFinishRecheck(pin.target, pin.manifest, PRODUCT_VERSION, {
+      home: options.home, ...options.updateFinishRecheckOptions,
+    });
+    if (!pending.pending()) return {state: 'passed', pending: false};
+  } catch {return {state: 'not_finished', pending: true};}
+  const finishOptions = {...options.updateReadRetryOptions, ...options.updateFinishCheckOptions};
+  try {
+    const lock = options.withBrainLifecycleLockWait ?? withBrainLifecycleLockWait;
+    return await lock({manifestPath: pin.target, operation: 'daily', waitMs: 0,
+      ...options.lifecycleLockOptions}, async lease => {
+      revalidateUpdateManifest(pin, 'saved finish recheck');
+      const observed = [];
+      const runtime = await observeUpdateFinishCheck(() => (options.verifyUpdateFinishRuntime ?? cmdHealth)(pin.target, {
+        expectVersion: PRODUCT_VERSION, expectDrainMode: 'active', durableAdminKeyOnly: true, healthOutput() {},
+      }), finishOptions);
+      if (runtime.state !== 'passed') return {state: 'not_finished', pending: true};
+      const baseUrl = `https://${pin.manifest.brain.domain}`;
+      // Suppression forbids control-plane discovery or login during daily work.
+      // Completed categories already have private, update-bound receipts. Only
+      // unfinished categories need a new observation, including bank custody.
+      await cloudflareTokenSession.run(CLOUDFLARE_CREDENTIAL_SUPPRESSED, async () => {
+        try {
+          const checkpoint = updateCheckpoint(pin, null, options);
+          if (checkpoint.before) {
+            const readers = updateSelfcheckReaders(pin.target, pin.manifest, options, {
+              verifiedAccount: {id: pin.manifest.infrastructure?.cloudflare?.account_id},
+            });
+            const categories = checkpoint.remainingCategories();
+            const after = await captureUpdateSelfcheck(readers, categories, finishOptions);
+            const report = checkpoint.compare(checkpoint.before, after, {reuseCompleted: true});
+            observed.push({state: report.status === 'changed' ? 'mismatch' : report.status === 'passed' ? 'passed' : 'not_finished'});
+            checkpoint.rememberPassed(report);
+            if (report.status === 'passed') {pending.connectionsComplete(); checkpoint.clear();}
+          } else if (pending.requiresConnections()) observed.push({state: 'not_finished'});
+        } catch {observed.push({state: 'not_finished'});}
+        const acceptance = await observeUpdateFinishCheck(async ({signal}) => {
+          let summary;
+          try {
+            await (options.runFinishAcceptance ?? cmdTest)(pin.target, {signal, expectVersion: PRODUCT_VERSION,
+              staleSourcesAsWarnings: true, transientRetrievalAsWarnings: true, checkerReasonAsWarning: true,
+              onOwnerAcceptance: value => {if (!signal.aborted) summary = value;}});
+          } catch (error) {if (!summary || summary.passed === true) throw error;}
+          return summary;
+        }, {...finishOptions, classify: acceptanceFinishState});
+        observed.push(acceptance);
+        const answers = await readAnswerSelfcheck(updateAnswerSelfcheckInputs(pin.target, pin.manifest,
+          {...options, resolveUpdateAgentBaseUrl: async () => baseUrl}));
+        observed.push(answers);
+        const finished = await observeUpdateFinishCheck(() =>
+          (options.readFinishedBrainForRecheck ?? readFinishedBrain)(pin.target, {...options, afterUpdate: true}),
+        {...finishOptions, classify: value => value.finish_state ?? (value.finished ? 'passed' : 'not_finished')});
+        observed.push(finished);
+      });
+      lease.assertOwned();
+      revalidateUpdateManifest(pin, 'saved finish recheck receipt');
+      const state = finishCheckState(observed);
+      if (state === 'mismatch' && pending.claimHelp()) {
+        const inputs = updateAnswerSelfcheckInputs(pin.target, pin.manifest, options);
+        const sent = await (options.sendUpdateMismatchNote ?? (() => sendUpdateMismatchHelp({manifest: pin.manifest, baseUrl,
+          request: (url, init) => inputs.request(url, init, 15_000), resolveKey: inputs.resolveKey})))({state});
+        pending.recordHelp(sent);
+      }
+      if (state === 'passed') pending.clear();
+      return {state, pending: state !== 'passed'};
+    });
+  } catch {return {state: 'not_finished', pending: true};}
 }
 
 export async function cmdRollbackInteractive(manifestPath, bookmarkArg, options = {}) {

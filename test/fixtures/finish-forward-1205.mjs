@@ -117,6 +117,7 @@ export function finishForwardFixture(t,{acceptanceOptions={},schema=70,setupMade
     writeClaudeWorkspaceGuideAfterUpdate:null,writeCodexWorkspaceGuideAfterUpdate:null,installTechnicianSkills:()=>[],
     reportAgentRefreshOk(){},reportAgentRefreshInfo(){},reportAgentRefreshWarning(){},reportSkillRefreshOk(){},reportSkillRefreshWarning(){},
     reportUpdateFinish:line=>closing.push(line),reportUpdateGuidance:line=>guidance.push(line),
+    updateFinishCheckOptions:{sleep:async()=>{}},
     helpRunOptions:{home:root,now:()=>Date.parse('2026-12-02T12:00:00Z')},
   };
   return {root,manifestPath,options,events,reports,closing,guidance,assistants,writer,transport,

@@ -1071,12 +1071,16 @@ export class Acceptance {
     priorCorpusHadDocuments = false,
     emptyCorpusVerified = true,
     transientRetrievalAsWarnings = false, checkerReasonAsWarning = false,
-    proveFirstReads = false,
+    proveFirstReads = false, signal,
   }) {
     this.base = String(base).replace(/\/+$/, "");
     this.key = adminKey;
     this.m = manifest || {};
-    this.fetch = fetchImpl;
+    this.fetch = signal ? (url, init = {}) => {
+      signal.throwIfAborted();
+      return fetchImpl(url, {...init, signal: init.signal ? AbortSignal.any([signal, init.signal]) : signal});
+    } : fetchImpl;
+    this.signal = signal;
     this.expectVersion = expectVersion;
     this.deferInstallVersionCheck = deferInstallVersionCheck;
     this.versionReadbackAfterAcceptance = versionReadbackAfterAcceptance;
@@ -1855,6 +1859,7 @@ export class Acceptance {
 
   async run({ probes, installState } = {}) {
     await this.tierReach();
+    this.signal?.throwIfAborted();
     // Everything downstream reads the brain, so a broken tier 1 makes the rest
     // noise rather than signal.
     if (this.tierFailed === 1) {
@@ -1862,9 +1867,12 @@ export class Acceptance {
       return this.summary();
     }
     await this.tierData();
+    this.signal?.throwIfAborted();
     if (this.proveFirstReads) await this.proveUpdateReads();
     await this.tierRetrieval(probes);
+    this.signal?.throwIfAborted();
     await this.tierSafety();
+    this.signal?.throwIfAborted();
     await this.tierOperations(installState);
     return this.summary();
   }

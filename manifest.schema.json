@@ -1147,7 +1147,7 @@
           "type": "string",
           "format": "email",
           "maxLength": 254,
-          "description": "Owner-saved reply address for help previews. Reused locally; sending still requires approval of the exact preview. Never inferred from provider accounts."
+          "description": "Owner-saved reply address for help previews and the fixed automatic update-mismatch notice. Ordinary help sends still require approval of the exact preview. Never inferred from provider accounts."
         },
         "quickbooks_desktop_reader": {
           "type": "object",

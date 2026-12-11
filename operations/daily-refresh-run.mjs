@@ -1243,6 +1243,11 @@ async function executeDailyRefreshCli(path, m, options, beginObservation, prepar
     // runDailyRefresh has released its lifecycle lease before the one proof attempt.
     const finishedSourcePass = result.status !== "deferred" || result.reason_code === "daily_no_source_check";
     const routeRetryAllowed = finishedSourcePass || result.reason_code === "daily_slot_already_checked";
+    if (routeRetryAllowed && brain.recheckPendingUpdateFinishChecks) {
+      try {await brain.recheckPendingUpdateFinishChecks(path, {home: options.home,
+        ...options.updateFinishRecheckOptions});}
+      catch { /* An unfinished observation never changes the daily source outcome. */ }
+    }
     if (routeRetryAllowed && brain.resumeClaudeRouteAfterCommand) {
       try { await brain.resumeClaudeRouteAfterCommand("daily", ["run", path]); }
       catch {

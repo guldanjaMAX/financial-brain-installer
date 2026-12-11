@@ -770,6 +770,38 @@ export function recordSupportEvent(input, options = {}) {
   return event;
 }
 
+/** Retire only the failure IDs captured before this completed update. Keep
+ * their immutable bytes for audit and never hide a concurrent/new failure.
+ * Historical events have no Brain binding. Resolution therefore applies only
+ * to this completed Brain's view; other Brain views and the unscoped journal
+ * retain those events. Never clear a whole journal or infer identity from time.
+ */
+export function resolveCompletedUpdateFailures(ids, options = {}) {
+  if (!ids.length || !/^[a-f0-9]{64}$/u.test(options.resolutionScope ?? '')) return 0;
+  const expectedUid = ownershipUid(options);
+  const paths = prepareSupportDirectory(options, expectedUid);
+  const resolutions = join(paths.supportRoot, 'resolved-updates');
+  secureDirectory(resolutions, 'resolved update directory', expectedUid);
+  const directory = join(resolutions, options.resolutionScope);
+  secureDirectory(directory, 'scoped update resolution directory', expectedUid);
+  let count = 0;
+  for (const id of new Set(ids)) {
+    if (!/^evt_[0-9a-f]{32}$/u.test(id)) throw new TypeError('Invalid support event identity');
+    const previous = readImmutableEvent(join(paths.eventsDir, `${id}.json`), id, expectedUid);
+    if (!previous || previous.event.error_code !== 'UPGRADE_FAILED' ||
+        !['update', 'upgrade'].includes(previous.event.command)) continue;
+    const path = join(directory, `${id}.json`);
+    if (lstatIfPresent(path)) {
+      const saved = readImmutableEvent(path, id, expectedUid);
+      if (!saved || canonicalLine(saved.event) !== canonicalLine(previous.event)) throw supportError('Invalid update resolution');
+      continue;
+    }
+    exclusivePrivateWrite(path, canonicalLine(previous.event), 'resolved update event', expectedUid);
+    count++;
+  }
+  return count;
+}
+
 function canonicalSupportJournal(options, expectedUid) {
   const paths = supportJournalPaths(options);
   const userRoot = lstatIfPresent(paths.userRoot);
@@ -784,7 +816,20 @@ function canonicalSupportJournal(options, expectedUid) {
   if (lstatIfPresent(paths.eventsDir)) {
     secureDirectory(paths.eventsDir, "support journal events directory", expectedUid);
   }
-  return canonicalJournal(pruneEvents(loadEvents(paths, expectedUid), nowDate(options)));
+  let resolved;
+  if (options.resolutionScope !== undefined) {
+    if (!/^[a-f0-9]{64}$/u.test(options.resolutionScope)) throw new TypeError('Invalid update resolution scope');
+    const resolutions = join(paths.supportRoot, 'resolved-updates');
+    if (lstatIfPresent(resolutions)) secureDirectory(resolutions, 'resolved update directory', expectedUid);
+    resolved = join(resolutions, options.resolutionScope);
+    if (lstatIfPresent(resolved)) secureDirectory(resolved, 'scoped update resolution directory', expectedUid);
+  }
+  const events = loadEvents(paths, expectedUid).filter(event => {
+    if (!resolved || event.error_code !== 'UPGRADE_FAILED' || !['update', 'upgrade'].includes(event.command)) return true;
+    const resolution = readImmutableEvent(join(resolved, `${event.event_id}.json`), event.event_id, expectedUid);
+    return !resolution || canonicalLine(resolution.event) !== canonicalLine(event);
+  });
+  return canonicalJournal(pruneEvents(events, nowDate(options)));
 }
 
 /** Return the exact canonical JSONL bytes that exportSupportJournal will write. */

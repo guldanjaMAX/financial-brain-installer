@@ -3,6 +3,7 @@
  * becomes a named gap rather than hiding the other checks or exposing errors.
  */
 import { dailyTaskReadiness } from './daily-source-coverage.mjs';
+import {observeUpdateFinishCheck} from './update-finish-checks.mjs';
 
 const labels = Object.freeze({
   gmail: 'Gmail', drive: 'Google Drive', google_drive: 'Google Drive', calendar: 'Calendar',
@@ -105,8 +106,22 @@ export function evaluateFinishedBrain(manifest, evidence = {}) {
 /** Run every independent read, even when another fails. This check never
  * repairs a connection, starts a load, changes a task or gates owner answers.
  */
-export async function checkFinishedBrain({ manifest, readers = {} }) {
+export async function checkFinishedBrain({ manifest, readers = {}, finishOptions }) {
   const keys = ['daily', 'sources', 'bank', 'claude'];
+  if (finishOptions) {
+    const observed = await Promise.all(keys.map(key => observeUpdateFinishCheck(() => readers[key](), {
+      ...finishOptions, ...(finishOptions.retryHandled?.includes(key) ? {retryTransient: false} : {}),
+    })));
+    const evidence = Object.fromEntries(keys.map((key, index) => [key, observed[index].value]));
+    const result = evaluateFinishedBrain(manifest, evidence);
+    const confirmed = key => observed[keys.indexOf(key)].state === 'passed';
+    const contradiction = result.missing.some(row =>
+      row.code === 'claude_unreachable' && confirmed('claude') && evidence.claude?.reachable === false ||
+      confirmed('daily') && evidence.daily?.plan?.enabled === true &&
+        ['daily_missing', 'daily_off', 'daily_mismatch'].includes(row.code));
+    return {...result, finish_state: result.finished ? 'passed'
+      : contradiction ? 'mismatch' : 'not_finished'};
+  }
   const settled = await Promise.allSettled(keys.map(key => Promise.resolve().then(() => readers[key]())));
   return evaluateFinishedBrain(manifest, Object.fromEntries(keys.map((key, index) =>
     [key, settled[index].status === 'fulfilled' ? settled[index].value : null])));

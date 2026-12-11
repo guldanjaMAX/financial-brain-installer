@@ -3,6 +3,26 @@ import test from 'node:test';
 import { readAnswerSelfcheck, answerSelfcheckLines } from '../operations/answer-selfcheck.mjs';
 
 const green = question => ({ question, pass: true, difference: 'none', confidence: 'High', coverage: 'verified' });
+test('FINISHOK response body stays readable after finish headers arrive', async () => {
+  let headers = 0, bodies = 0;
+  const result = await readAnswerSelfcheck({perQuestion: true,
+    baseUrl: () => 'https://brain.example.invalid', resolveKey: () => 'synthetic',
+    request: async (_url, init) => {
+      headers++;
+      assert.equal(init.signal.aborted, false);
+      const {question} = JSON.parse(init.body);
+      return {ok: true, async json() {
+        bodies++;
+        if (init.signal.aborted) throw new DOMException('The response was aborted', 'AbortError');
+        return {protocol: 2, checked_at: '2026-11-30T12:00:00.000Z',
+          money: [green(question)], document: question === 1 ? true : null};
+      }};
+    }});
+  assert.equal(headers, 10, 'every question reached the headers');
+  assert.equal(bodies, 10, 'every response body was read');
+  assert.equal(result.state, 'passed');
+});
+
 for (const reason of ['query_timeout', 'query_unavailable', 'oracle_unavailable']) {
   test(`update rechecks a first-call ${reason} and its citation before certifying`, async () => {
     const calls = [], sleeps = [];
@@ -49,7 +69,7 @@ for (const [label, change] of [
   assert.doesNotMatch(result.lines.join(' '), /confidence|High|\d+%/);
 });
 
-test('persistent transient checks share the replay budget and keep the citation failure', async () => {
+test('persistent transient checks each get a replay budget and keep the negative citation proof', async () => {
   const calls = [], sleeps = [];
   const result = await readAnswerSelfcheck({ perQuestion: true, retryTransient: true,
     baseUrl: () => 'https://brain.invalid', resolveKey: () => 'synthetic', sleep: async ms => { sleeps.push(ms); },
@@ -59,11 +79,12 @@ test('persistent transient checks share the replay budget and keep the citation 
         money: [{ ...green(question), pass: false, difference: 'unknown', coverage: 'incomplete', reason: 'query_timeout' }],
         document: question === 1 ? false : null });
     } });
-  assert.deepEqual(calls, [1,1,1,1,1,2,3,4,5,6,7,8,9,10]);
-  assert.deepEqual(sleeps, [10000, 20000, 30000, 40000]);
+  assert.deepEqual(calls, Array.from({length:10},(_,i)=>Array(5).fill(i+1)).flat());
+  assert.deepEqual(sleeps, Array.from({length:10},()=>[10000,20000,30000,40000]).flat());
   assert.equal(result.passed, false);
   assert.equal(result.diagnosticDocument, false);
-  assert.match(result.lines.join(' '), /timed out.*citation/);
+  assert.equal(result.state, 'mismatch', 'a definitive negative citation proof is retained even while money reads time out');
+  assert.match(result.lines.join(' '), /document check needs an installer review/);
 });
 
 for (const transient of [true, false]) test(`a citation-only ${transient ? 'read failure is retried' : 'negative proof stays failed'}`, async () => {

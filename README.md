@@ -659,10 +659,19 @@ after that label verbatim. Normal command results use these exit codes.
 
 | Code | Meaning |
 | --- | --- |
-| 0 | The update verified, or the help note was prepared, kept, sent with confirmation, or handed to the email app. Read the final words for the exact result. |
+| 0 | The update finished, including when an answer check remains pending or needs review; or the help note was prepared, kept, sent with confirmation, or handed to the email app. Read the final words for the exact result. |
 | 1 | The update or help flow stopped before a verified finish. Follow the printed next step. |
 | 2 | The command needs an owner action, a valid Brain location or corrected arguments. |
-| 3 | The update completed and reported a check that still needs attention. |
+| 3 | A check needs attention and a finished update was not confirmed. |
+
+The updater migrates the database, switches the tools, restores your approved
+daily refresh and reconnects Claude before checking answers. Once those steps
+are verified, it says Done. A check that times out or meets a busy service is
+saved for another attempt after the next daily refresh. A mismatch stays
+recorded for review and never counts as a passed check. With your saved help
+reply address, the updater sends one fixed notice to the team automatically;
+it includes no answers, figures, documents or technical logs. If delivery
+cannot be confirmed, the update still finishes and says so plainly.
 
 The website's short guide is enabled separately for an exact reviewed
 release. The existing release and tools installation steps still provide

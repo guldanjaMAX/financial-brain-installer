@@ -23,6 +23,19 @@ const healthy = () => ({
 });
 const readers = evidence => Object.fromEntries(Object.entries(evidence).map(([key, value]) => [key, () => value]));
 
+for (const gap of ['bank choice', 'first load']) test(`FINISHOK an unfinished ${gap} is not a contradictory finish proof`, async () => {
+  const evidence = healthy();
+  const wanted = structuredClone(manifest);
+  if (gap === 'bank choice') wanted.corpora.bank_feed.not_wanted = false;
+  else evidence.sources.sources[0].receipt = {};
+  let calls = 0;
+  const result = await checkFinishedBrain({manifest: wanted, finishOptions: {}, readers:
+    Object.fromEntries(Object.entries(evidence).map(([key, value]) => [key, () => {calls++; return value;}]))});
+  assert.equal(calls, 4, 'all real completion observations reached the gap decision');
+  assert.equal(result.finished, false);
+  assert.equal(result.finish_state, 'not_finished', 'missing choice or first-load proof cannot trigger an automatic mismatch notice');
+});
+
 test('checkup names unfinished installation even when all older checks pass', async t => {
   const root = mkdtempSync(join(tmpdir(), 'finished-brain-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -360,7 +373,21 @@ test('unreadable manifest returns the closed JSON contract', async t => {
   }
 });
 
-test('update reports the same gap list after resuming daily and refreshing assistants', async t => {
+for (const contradicted of ['daily', 'claude']) test(`FINISHOK proven ${contradicted} mismatch survives an unrelated unavailable read`, async () => {
+  const evidence = healthy(), reached = [];
+  if (contradicted === 'daily') evidence.daily.schedule.installed = false;
+  else evidence.claude.reachable = false;
+  const result = await checkFinishedBrain({manifest, finishOptions: {sleep: async () => {}},
+    readers: Object.fromEntries(Object.entries(evidence).map(([key, value]) => [key, async () => {
+      reached.push(key);
+      if (key === 'bank') throw new Error('synthetic unavailable read');
+      return value;
+    }]))});
+  assert.equal(reached.length, 4, 'each independent evidence decision was reached');
+  assert.equal(result.finish_state, 'mismatch');
+});
+
+test('update retains the same diagnostic gaps and ends Done after resuming daily and refreshing assistants', async t => {
   const fixture = updateFixture(t, { resume: true, acceptanceOptions: { healthyRetrieval: true } });
   const evidence = healthy(); evidence.daily.schedule.installed = false;
   const reached = [];
@@ -374,8 +401,10 @@ test('update reports the same gap list after resuming daily and refreshing assis
   t.mock.method(console, 'log', (...parts) => logs.push(parts.join(' ')));
   await fixture.run();
   assert.equal(reached.length, 4, 'the update completion decision reached every reader');
-  assert.match(fixture.closing.join('\n'), /Brain finished: no\./u);
-  assert.match(fixture.closing.join('\n'), /Daily refresh is not set up/u);
+  const diagnostic = await readFinishedBrain(fixture.manifestPath, {...fixture.options, afterUpdate: true});
+  assert.ok(diagnostic.missing.some(row => row.code === 'daily_missing'));
+  assert.match(logs.join('\n'), /^Done\./mu);
+  assert.match(logs.join('\n'), /One check needs a review/u);
   assert.doesNotMatch(logs.join('\n'), /passed its checks/u);
   assert.equal(fixture.transaction(), null, 'an incomplete install does not re-pause a safe updated runtime');
 });

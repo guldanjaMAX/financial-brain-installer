@@ -2,6 +2,7 @@ import { checkDecision } from './check-policy.mjs';
 import { BANK_ACCESS_WRAPPING_KEY_SECRET } from "./bank-access-wrapping-key.mjs";
 import { createHash, randomBytes } from "node:crypto";
 import { upgradeSelfcheckCheckpoint } from "./upgrade-bookmark.mjs";
+import { observeUpdateFinishCheck } from './update-finish-checks.mjs';
 
 const CHECKS = Object.freeze({
   bank: ["bank connections", "BANK_CHANGED"],
@@ -182,9 +183,13 @@ function validateSourceIdentity(identity) {
   return identity;
 }
 
-export async function captureUpdateSelfcheck(readers, categories = Object.keys(CHECKS)) {
+export async function captureUpdateSelfcheck(readers, categories = Object.keys(CHECKS), finishOptions) {
   const checks = await Promise.all(categories.map(async category => {
     try {
+      if (finishOptions) {
+        const result = await observeUpdateFinishCheck(async context => validate(category, await readers[category](context)), finishOptions);
+        return [category, result.state === 'passed' ? {value: result.value} : {unavailable: true}];
+      }
       return [category, { value: validate(category, await readers[category]()) }];
     } catch (error) {
       // The request URL, provider text and body can contain private data.
@@ -299,23 +304,64 @@ export function openUpdateSelfcheck(account, database, options) {
     }));
   }
   const resumed = record !== null;
+  const passedStore = category => upgradeSelfcheckCheckpoint(digest([binding, record.salt, category]), options);
+  const completed = () => Object.fromEntries(!record ? [] : Object.keys(CHECKS).flatMap(category => {
+    const saved = passedStore(category).read();
+    if (saved === null) return [];
+    if (saved.category !== category || saved.status !== 'passed' || !saved.before || !saved.after) {
+      throw new Error('Invalid completed finish observation');
+    }
+    return [[category, saved]];
+  }));
   return {
     before,
+    beginAttempt() {
+      if (!record) return;
+      // Keep the original baseline, but a new update must re-prove every
+      // category. A prior completed category cannot conceal a later mismatch.
+      for (const category of Object.keys(CHECKS)) {
+        const receipt = passedStore(category), saved = receipt.read();
+        if (saved !== null) receipt.clear(saved);
+      }
+    },
     claim(before) {
       if (record) return;
       const salt = randomBytes(32).toString("hex");
       record = { version: 1, binding, salt, before: committedSnapshot(before, salt) };
       store.claim(record);
     },
-    compare(before, after) {
-      return compareUpdateSelfcheck(before, resumed ? committedSnapshot(after, record.salt) : after, { resumed });
+    compare(before, after, {reuseCompleted = false} = {}) {
+      const saved = reuseCompleted ? completed() : {};
+      const current = Object.fromEntries(Object.keys(CHECKS).map(category => [category, after[category] ?? {unavailable: true}]));
+      const report = compareUpdateSelfcheck(before, resumed ? committedSnapshot(current, record.salt) : current, { resumed });
+      report.checks = report.checks.map(check => saved[check.category] ?? check);
+      report.status = report.checks.some(check => check.status === 'changed') ? 'changed'
+        : report.checks.some(check => check.status === 'not_checked') ? 'not_checked' : 'passed';
+      return report;
     },
-    unprovedRecovery(after) {
-      return resumed && Object.keys(CHECKS).some(category => !before[category].unavailable &&
+    remainingCategories() {const saved = completed(); return Object.keys(CHECKS).filter(category => !saved[category]);},
+    rememberPassed(report) {
+      for (const check of report.checks) {
+        const receipt = passedStore(check.category);
+        const previous = receipt.read();
+        if (check.status === 'passed') {
+          if (previous === null) receipt.claim(check);
+        } else if (previous !== null) receipt.clear(previous);
+      }
+    },
+    unprovedRecovery(after, {reuseCompleted = false} = {}) {
+      const saved = reuseCompleted ? completed() : {};
+      return resumed && Object.keys(CHECKS).some(category => !saved[category] && !before[category].unavailable &&
         (after[category].unavailable || (category === "bank" &&
           after.bank.value.some(row => row.ok === null || row.state_unchecked))));
     },
-    clear() { store.clear(record); },
+    clear() {
+      for (const category of Object.keys(CHECKS)) {
+        const receipt = passedStore(category), saved = receipt.read();
+        if (saved !== null) receipt.clear(saved);
+      }
+      store.clear(record);
+    },
   };
 }
 

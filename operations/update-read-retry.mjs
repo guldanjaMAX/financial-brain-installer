@@ -3,7 +3,8 @@ export const UPDATE_READ_BUDGET_MS = 120_000;
 
 export function isTransientUpdateRead(error) {
   const status = error?.status;
-  if (Number.isInteger(status)) return status === 429 || (status >= 500 && status <= 599);
+  if (Number.isInteger(status)) return status === 429 || (status >= 500 && status <= 599) ||
+    status === 409 && error?.busy === true;
   return ["TimeoutError", "AbortError"].includes(error?.name) ||
     error?.retryable === true && (error.transport === "timeout" ||
       error.transport === "connection" && /^(?:ETIMEDOUT|UND_ERR_.*TIMEOUT)$/u.test(error.cause?.code ?? error.cause?.cause?.code ?? ""));

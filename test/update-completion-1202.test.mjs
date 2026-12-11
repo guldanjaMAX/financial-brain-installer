@@ -6,9 +6,10 @@ import { cmdMigrate, readOwnerCheckupEvidence } from '../brain.mjs';
 import { archiveDocumentsSql, fullScale } from './fixtures/answer-selfcheck-scale-1205.mjs';
 import {updateFixture} from './fixtures/update-completion-1202.mjs';
 import {VERSION, KEY, questions} from './fixtures/update-acceptance-1202.mjs';
-import {readHelpRunEvidence,buildHelpEvidence,validHelpEvidence} from '../help-evidence.mjs';
+import {readHelpRunEvidence,buildHelpEvidence,validHelpEvidence,helpSetupBinding} from '../help-evidence.mjs';
 import {cmdMcpConfig, mcpRegistrationDescriptor, mcpRegistrationIsExact, wireAgents} from '../brain.mjs';
 import worker from '../worker/src/index.js';
+import {runOwnerCommand} from '../operations/owner-commands.mjs';
 
 for (const {label, prefixes, windows = false, foreign} of [
   {label: 'stamped Mac prefixes', prefixes: ['.financial-brain-fixture-1127-2201/lib', '.financial-brain-fixture-1205-1853/lib']},
@@ -108,7 +109,7 @@ for (const {label, prefixes, windows = false, foreign} of [
 });
 
 for (const kind of ['timeout', 'http']) {
-  for (const persistent of [false, true]) test(`post-deploy ${kind} ${persistent ? 'stays failed' : 'recovers before Done'}`, async t => {
+  for (const persistent of [false, true]) test(`post-deploy ${kind} ${persistent ? 'remains pending after Done' : 'recovers before Done'}`, async t => {
     const sleeps = [];
     const f = updateFixture(t, { acceptanceOptions: { healthyRetrieval: true },
       retrievalRetry: { attempts: 1, spacingMs: 5000 }, sleepImpl: async ms => { sleeps.push(ms); } });
@@ -134,10 +135,10 @@ for (const kind of ['timeout', 'http']) {
     assert.ok(calls.length >= 2, 'the first real acceptance probe and its retry were both reached');
     assert.equal(calls[0], calls[1], 'retry the same saved question');
     assert.equal(sleeps[0], 5000, 'give the deployed Worker time to recover');
-    assert.equal(Boolean(error), persistent);
+    assert.equal(error, undefined, 'answer verification cannot fail a completed update');
     if (persistent) {
       assert.equal(f.history().at(-1).status, 'acceptance_failed');
-      assert.doesNotMatch(output.join('\n'), /Done\./);
+      assert.match(output.join('\n'), /Done\./);
     } else {
       assert.equal(f.reports.at(-1).passed, true);
       assert.equal(f.history().at(-1).status, 'verified');
@@ -146,7 +147,7 @@ for (const kind of ['timeout', 'http']) {
   });
 }
 
-for (const persistent of [false, true]) test(`real update ${persistent ? 'withholds Done for a broken' : 'says Done after a recovered'} money self-check`, async t => {
+for (const persistent of [false, true]) test(`real update ${persistent ? 'says Done with a pending' : 'says Done after a recovered'} money self-check`, async t => {
   const f = updateFixture(t, { acceptanceOptions: { healthyRetrieval: true } });
   f.options.selfcheckReaders = { bank: async () => [], sources: async () => [],
     secrets: async () => ['ADMIN_KEY'], claude: async () => ({ present: false }) };
@@ -165,14 +166,15 @@ for (const persistent of [false, true]) test(`real update ${persistent ? 'withho
     } };
   t.mock.method(console, 'log', (...args) => output.push(args.join(' ')));
   await f.run();
-  assert.deepEqual(calls, [...Array(persistent ? 5 : 2).fill(1), 2,3,4,5,6,7,8,9,10]);
-  assert.deepEqual(sleeps, persistent ? [10000, 20000, 30000, 40000] : [10000]);
-  assert.equal(/Done\./.test(output.join('\n')), !persistent);
-  assert.match(f.closing.join('\n'), persistent ? /timed out.*citation/ : /Answer checks completed/);
+  assert.deepEqual(calls, persistent ? Array.from({length: 10}, (_, i) => Array(5).fill(i + 1)).flat()
+    : [1,1,2,3,4,5,6,7,8,9,10]);
+  assert.deepEqual(sleeps, persistent ? Array.from({length: 10}, () => [10000, 20000, 30000, 40000]).flat() : [10000]);
+  assert.match(output.join('\n'), /^Done\./m);
+  assert.match(persistent ? output.join('\n') : f.closing.join('\n'), persistent ? /Some checks did not finish/ : /Answer checks completed/);
   assert.doesNotMatch(f.closing.join('\n'), /confidence|High|\d+%/);
 });
 
-test('update finishes local work and withholds Done when the source recheck stays unavailable', async t => {
+test('update finishes local work and says Done with one note when the source recheck stays unavailable', async t => {
   const f = updateFixture(t, { acceptanceOptions: { healthyRetrieval: true } });
   f.options.updateReadRetryOptions = { sleep: async () => {} };
   const completion = [];
@@ -189,9 +191,10 @@ test('update finishes local work and withholds Done when the source recheck stay
   assert.equal(reads, 5);
   assert.equal(f.state().enabled, true);
   assert.ok(f.events.includes('assistants:refresh'));
-  assert.match(f.closing.join('\n'), /Source updates could not be rechecked/);
+  assert.match(completion.at(-1).message, /Some checks did not finish/);
+  assert.equal(completion.at(-1).recheckScheduled, true);
   assert.equal(completion.at(-1)?.status, 'attention');
-  assert.doesNotMatch(completion.at(-1).message, /Done\./);
+  assert.match(completion.at(-1).message, /^Done\./);
 });
 
 for (const throughSchema of [88, 94, 95, 96, 97]) test(`ledger ${throughSchema} update reaches schema 104 once and says Done after the Worker answer checks`, async t => {
@@ -365,7 +368,7 @@ test('a checker reason alone finishes a stopped update with one check needing at
   assert.equal(f.history().at(-1).status, 'verified');
   assert.ok(f.writer.receipts.some(receipt => receipt.acceptance_diagnostics?.some(row =>
     row.name === 'think response contract' && row.status === 'warn')));
-  assert.match(output.join('\n'), /The update finished\. One check needs attention\./u);
+  assert.match(output.join('\n'), /Done\..*\nSome checks did not finish/u);
   assert.doesNotMatch(output.join('\n'), /passed its checks|\$2,000/u);
   const evidence = readHelpRunEvidence({ home: f.root, brainHost: 'brain.example.invalid' });
   assert.ok(evidence && validHelpEvidence(evidence.diagnostics));
@@ -385,27 +388,28 @@ for(const [label,settings,expectedRow] of [
   ['legacy refusal',{acceptanceOptions:{answerEdit:()=>({mode:'think',answer:'The documents do not answer the question.',results:[],citations:[],gaps:[],model:'fixture-model',evidence_gate:{supported:false,complete:false,evidence:[]},degraded:'bounded-keyword',degraded_reason:'bounded-keyword-recovery-failed'})}},'think response contract'],
   ['exact raw readiness profile',{acceptanceOptions:{ready:false}},'semantic index is query-ready'],
   ['acceptance transport exception',{acceptanceThrows:true},'full acceptance test'],
-])test(`hard ${label} failure completes daily and both assistants before returning failure`,async t=>{
+])test(`hard ${label} failure completes daily and both assistants and ends Done with retained evidence`,async t=>{
   const f=updateFixture(t,settings);
-  let failure;try{await f.run();}catch(e){failure=e;}
+  const completed = [];
+  f.options.reportUpdateCompletion = result => completed.push(result);
+  await f.run();
   assert.ok(f.events.includes('acceptance'),'the failing acceptance decision was reached');
   assert.ok(f.events.includes('migration')&&f.events.includes('deploy:active')&&f.events.includes('health:exact'));
   assert.equal(f.state().enabled,true,'no owner is left paused after verified runtime');
   assert.equal(f.transaction(),null,'the real durable daily fence was cleared after readback');
   assert.deepEqual(f.assistants,{'Claude Code':VERSION,Codex:VERSION});
   assert.equal(f.recordedVersion(),VERSION);assert.equal(f.manifest().brain.version,VERSION);
-  assert.ok(failure,'a hard answer/readiness failure still returns a failure');
-  assert.match(failure.ownerMessage,new RegExp(expectedRow));
-  assert.match(failure.ownerMessage,/Help with my Brain/u);
-  assert.match(failure.ownerMessage,/the ".+" check needs attention/u,'the fixed failing row is identified as a check');
-  assert.equal(failure.ownerMessage.split('\n').length,1,'one calm owner line');
-  assert.doesNotMatch(failure.ownerMessage,/private|confidence|\d+%|paused/iu);
+  assert.equal(completed.length, 1);
+  assert.match(completed[0].message, /^Done\./u);
+  assert.equal(completed[0].updateComplete, true);
+  assert.equal(completed[0].status, 'attention');
+  assert.doesNotMatch(completed[0].message, /passed its checks|private|confidence|\d+%|paused/iu);
   assert.ok(f.writer.receipts.some(r=>r.acceptance_failures?.some(row=>row.name===expectedRow)),'bookmark records the exact safe failing row');
   const evidence=readHelpRunEvidence({home:f.root,brainHost:'brain.example.invalid'});
   assert.ok(evidence&&validHelpEvidence(evidence.diagnostics));
   const note=buildHelpEvidence({diagnostics:{run_evidence:evidence}},Date.parse('2026-12-02T12:00:00Z'));
   assert.match(note,new RegExp('Update acceptance: '+expectedRow));
-  assert.match(note,/result: failed/u);assert.doesNotMatch(note,/synthetic private|Synthetic saved|confidence|\d+%/iu);
+  assert.match(note,/result: completed/u);assert.doesNotMatch(note,/synthetic private|Synthetic saved|confidence|\d+%/iu);
   assert.equal(f.history().at(-1).status,'acceptance_failed','history cannot claim verified acceptance');
 });
 for(const stage of ['migration','deployment','health'])test(`${stage} failure retains the recovery fence instead of treating runtime as safe`,async t=>{
@@ -418,6 +422,322 @@ for(const stage of ['migration','deployment','health'])test(`${stage} failure re
 });
 
 const FDA_UPDATE_LINE = 'One switch to turn on: in System Settings > Privacy & Security > Full Disk Access, turn on "Financial Brain Messages". Messages capture then resumes by itself within a minute.';
+
+test('FINISHOK a failed final lifecycle proof still withholds Done', async t => {
+  const {withBrainLifecycleLockWait, BrainLifecycleLockError} = await import('../operations/brain-lifecycle-lock.mjs');
+  const f = updateFixture(t, {acceptanceOptions: {healthyRetrieval: true}});
+  let reached = 0;
+  const completed = [];
+  f.options.reportUpdateCompletion = value => completed.push(value);
+  f.options.withBrainLifecycleLockWait = async (coordinates, task) => {
+    await withBrainLifecycleLockWait(coordinates, task);
+    reached++;
+    throw new BrainLifecycleLockError('brain_lifecycle_lost', 'fixture final lifecycle proof failed');
+  };
+  await assert.rejects(f.run(), {supportCode: 'UPGRADE_FAILED'});
+  assert.equal(reached, 1, 'the final lifecycle decision was reached after the actual update');
+  assert.ok(f.events.includes('assistants:refresh'));
+  assert.equal(completed.length, 0, 'optional-finish recovery never overrides lost lifecycle authority');
+});
+
+test('FINISHOK an unexpected optional capture finish error still reports the completed update', async t => {
+  const f = updateFixture(t, {acceptanceOptions: {healthyRetrieval: true}});
+  const manifest = f.manifest(); manifest.corpora.imessage = {enabled: true};
+  writeFileSync(f.manifestPath, JSON.stringify(manifest));
+  let reached = 0;
+  const completion = [];
+  Object.assign(f.options, {platformName: 'darwin', reportUpdateCompletion: value => completion.push(value),
+    registerImessageCapture: async () => {reached++; throw new Error('private fixture finish failure');}});
+  let error;
+  try {await f.run();} catch (caught) {error = caught;}
+  assert.equal(reached, 1, 'the optional finish decision was reached');
+  assert.equal(f.state().enabled, true);
+  assert.deepEqual(f.assistants, {'Claude Code': VERSION, Codex: VERSION});
+  assert.equal(f.manifest().brain.version, VERSION);
+  assert.equal(error, undefined);
+  assert.match(completion[0].message, /^Done\./u);
+  assert.equal(completion[0].recheckScheduled, true);
+  assert.doesNotMatch(completion[0].message, /passed its checks|private fixture/u);
+});
+
+test('FINISHOK a missing original connection receipt cannot turn a pending comparison into success', async t => {
+  const {openUpdateSelfcheck} = await import('../operations/update-selfcheck.mjs');
+  const {recheckPendingUpdateFinishChecks} = await import('../brain.mjs');
+  const f = updateFixture(t, {acceptanceOptions: {healthyRetrieval: true}});
+  let reads = 0;
+  f.options.selfcheckReaders = {bank: async () => {
+    if (f.events.includes('deploy:active')) {reads++; throw Object.assign(new Error('fixture'), {status: 502});}
+    return [];
+  }, sources: async () => [], secrets: async () => ['ADMIN_KEY'],
+  daily: async () => ({present: true, enabled: true, schedule: ['09:00', 1, true]}), claude: async () => ({present: true, points_here: true})};
+  const checkpoint = {directory: join(f.root, 'selfcheck'), macAcl() {}, windowsAcl() {}};
+  f.options.selfcheckCheckpointOptions = checkpoint;
+  await f.run();
+  assert.ok(reads > 1, 'the unfinished original bank proof and its retries were reached');
+  const saved = openUpdateSelfcheck(f.manifest().infrastructure.cloudflare.account_id,
+    f.manifest().infrastructure.cloudflare.d1_database_id, checkpoint);
+  assert.ok(saved.before, 'the pending update really retained its original baseline');
+  saved.clear(); // Inject loss of the original private proof, through its real store.
+  const result = await recheckPendingUpdateFinishChecks(f.manifestPath, {...f.options,
+    verifyUpdateFinishRuntime: async () => {}, runFinishAcceptance: f.options.upgradeOptions.cmdTest,
+    readFinishedBrainForRecheck: async () => ({finished: true}),
+    answerSelfcheckOptions: {resolveKey: () => KEY, request: async () => Response.json({document: true,
+      money: Array.from({length: 10}, (_, i) => ({question: i + 1, pass: true, difference: 'none', confidence: 'High', coverage: 'verified'}))})},
+  });
+  assert.equal(result.state, 'not_finished');
+  assert.equal(result.pending, true);
+  assert.equal(f.state().enabled, true);
+});
+
+for (const phase of ['assistants_complete', 'acceptance_checked', 'local_complete', 'complete']) {
+  test(`FINISHOK a thrown ${phase} receipt cannot fail the finished runtime`, async t => {
+    const f = updateFixture(t, {acceptanceOptions: {healthyRetrieval: true}});
+    let reached = 0;
+    const completed = [];
+    f.options.reportUpdateCompletion = value => completed.push(value);
+    f.options.updateProgressOptions = {home: f.root, macAcl() {}, windowsAcl() {}, afterCheckpoint: async at => {
+      if (at === phase) {reached++; throw new Error('private fixture receipt failure');}
+    }};
+    let error;
+    try {await f.run();} catch (caught) {error = caught;}
+    assert.equal(reached, 1, 'the durable receipt decision was reached');
+    assert.equal(f.state().enabled, true);
+    assert.equal(f.transaction(), null);
+    assert.deepEqual(f.assistants, {'Claude Code': VERSION, Codex: VERSION});
+    assert.equal(error, undefined);
+    assert.match(completed[0].message, /^Done\./u);
+  });
+}
+
+test('FINISHOK Done clears the captured stale upgrade issue through the actual update entry', async t => {
+  const {recordSupportEvent, previewSupportJournal} = await import('../support-journal.mjs');
+  const f = updateFixture(t, {acceptanceOptions: {healthyRetrieval: true}});
+  const settings = {root: f.root, now: new Date('2026-12-02T12:00:00Z'),
+    resolutionScope: helpSetupBinding(f.manifestPath, f.manifest())};
+  f.options.supportJournalOptions = settings;
+  const issue = recordSupportEvent({command: 'update', source: 'installer', errorCode: 'UPGRADE_FAILED'}, settings);
+  const path = join(f.root, '.brain/support/events', issue.event_id + '.json');
+  const before = readFileSync(path);
+  assert.match(previewSupportJournal(settings), /UPGRADE_FAILED/u);
+  await f.run();
+  assert.doesNotMatch(previewSupportJournal(settings), /UPGRADE_FAILED/u);
+  assert.deepEqual(readFileSync(path), before);
+  assert.ok(f.events.includes('assistants:refresh') && f.state().enabled);
+});
+
+test('FINISHOK a real mismatch sends only the fixed help note once through the normal Worker sender', async t => {
+  const {sendHelpNote} = await import('../worker/src/lib/help-note.js');
+  const {UPDATE_MISMATCH_HELP_NOTE} = await import('../operations/update-finish-checks.mjs');
+  const f = updateFixture(t, {acceptanceOptions: {healthyRetrieval: true}});
+  const manifest = f.manifest();
+  manifest.operations.help_reply_to = 'owner@example.invalid';
+  writeFileSync(f.manifestPath, JSON.stringify(manifest));
+  const received = [], completion = [];
+  let answerReads = 0, quotaClaims = 0;
+  f.options.selfcheckReaders = {bank: async () => [], sources: async () => [], secrets: async () => ['ADMIN_KEY'],
+    daily: async () => ({present: true, enabled: true, schedule: ['09:00', 1, true]}), claude: async () => ({present: true, points_here: true})};
+  f.options.selfcheckCheckpointOptions = {directory: join(f.root, 'selfcheck'), macAcl() {}, windowsAcl() {}};
+  f.options.reportUpdateCompletion = value => completion.push(value);
+  f.options.answerSelfcheckOptions = {resolveKey: () => KEY, request: async (url, init) => {
+    if (new URL(url).pathname.endsWith('/help-note')) {
+      const env = {DB: {prepare: () => ({bind: () => ({first: async () => {quotaClaims++; return {request_count: 1};}})})}};
+      return Response.json(await sendHelpNote(env, JSON.parse(init.body), {fetch: async (_target, request) => {
+        const payload = JSON.parse(request.body); received.push(payload);
+        return Response.json({ok: true, reference_id: payload.reference_id});
+      }}));
+    }
+    answerReads++;
+    return Response.json({document: true, money: Array.from({length: 10}, (_, i) => ({question: i + 1, pass: i !== 0,
+      difference: i === 0 ? 'large' : 'none', confidence: 'High', coverage: 'verified', detail: 'private fixture 749.51'}))});
+  }};
+  await f.run();
+  await f.run();
+  assert.equal(answerReads, 2);
+  assert.equal(quotaClaims, 1, 'the real help sender quota decision was reached once');
+  assert.equal(received.length, 1);
+  assert.equal(received[0].note, UPDATE_MISMATCH_HELP_NOTE);
+  assert.equal(received[0].reply_to, 'owner@example.invalid');
+  assert.doesNotMatch(JSON.stringify(received), /private fixture|749\.51|High|confidence/u);
+  assert.match(completion[0].message, /^Done\..*\nOne check needs a review\. A help note was sent\./u);
+  assert.doesNotMatch(completion[1].message, /could not be confirmed sent/u, 'a confirmed help receipt survives a repeat update');
+});
+
+test('FINISHOK switches tool launchers before daily restoration and all finish observations', async t => {
+  const f = updateFixture(t, {acceptanceOptions: {healthyRetrieval: true}});
+  f.options.activateCurrentLaunchers = () => {
+    assert.equal(f.manifest().brain.version, VERSION);
+    f.events.push('tools:current');
+  };
+  await f.run();
+  const switched = f.events.indexOf('tools:current');
+  assert.ok(switched > f.events.indexOf('migration'), 'the actual tool switch was reached after migration');
+  assert.ok(switched < f.events.indexOf('daily:true'), 'a daily task cannot resume against the old tool launcher');
+  assert.ok(switched < f.events.indexOf('assistants:refresh'));
+  assert.ok(switched < f.events.indexOf('acceptance'));
+});
+
+test('FINISHOK an expired acceptance observation cannot dispatch another request', async () => {
+  const {Acceptance} = await import('../acceptance.mjs');
+  const {profileFetch} = await import('./fixtures/update-acceptance-1202.mjs');
+  const transport = profileFetch({healthyRetrieval: true});
+  const controller = new AbortController();
+  let reads = 0;
+  const suite = new Acceptance({base: 'https://brain.example.invalid', adminKey: KEY, manifest: {}, signal: controller.signal,
+    fetchImpl: async (...args) => {reads++; controller.abort(); return transport.fetchImpl(...args);}});
+  await assert.rejects(suite.run(), {name: 'AbortError'});
+  assert.equal(reads, 1, 'expiry was reached after the first real request and prevents every later dispatch');
+});
+
+test('FINISHOK the next daily refresh retries the saved checks without updating or reconnecting again', async t => {
+  const {recheckPendingUpdateFinishChecks} = await import('../brain.mjs');
+  const {openUpdateFinishRecheck} = await import('../operations/update-finish-checks.mjs');
+  const {runDailyRefreshCli} = await import('../operations/daily-refresh-run.mjs');
+  const f = updateFixture(t, {acceptanceOptions: {healthyRetrieval: true}});
+  let unavailable = true, bankReads = 0, dailySources = 0, rechecks = 0, sourceLease = false, freshnessReads = 0;
+  const values = {bank: [], secrets: ['ADMIN_KEY'], sources: [], daily: {present: true, enabled: true, schedule: ['09:00', 1, true]},
+    claude: {present: true, points_here: true}};
+  Object.assign(f.options, {
+    selfcheckReaders: Object.fromEntries(Object.entries(values).map(([key, value]) => [key, async () => {
+      if (key === 'bank' && f.events.includes('deploy:active')) {
+        bankReads++;
+        if (unavailable) throw Object.assign(new Error('fixture'), {status: 502});
+      }
+      return value;
+    }])),
+    selfcheckCheckpointOptions: {directory: join(f.root, 'selfcheck'), macAcl() {}, windowsAcl() {}},
+    updateFinishCheckOptions: {sleep: async () => {}},
+    reportUpdateCompletion() {},
+  });
+  await f.run();
+  assert.ok(bankReads > 1, 'the original post-update reader exhausted its retries');
+  const pending = () => openUpdateFinishRecheck(f.manifestPath, f.manifest(), VERSION, {home: f.root}).pending();
+  assert.equal(pending(), true);
+  const before = [...f.events];
+  unavailable = false;
+  const retryOptions = {...f.options,
+    verifyUpdateFinishRuntime: async () => {assert.equal(f.workerVersion(), VERSION);},
+    runFinishAcceptance: f.options.upgradeOptions.cmdTest,
+    answerSelfcheckOptions: {resolveKey: () => KEY, request: async () => Response.json({document: true,
+      money: Array.from({length: 10}, (_, i) => ({question: i + 1, pass: true, difference: 'none', confidence: 'High', coverage: 'verified'}))})},
+    readFinishedBrainForRecheck: async () => ({finished: true, missing: []}),
+  };
+  const plan = await f.options.dailyRefreshOptions.planDailyRefresh();
+  const result = await runDailyRefreshCli(f.manifestPath, {
+    home: f.root, platform: 'darwin', principal: 'uid:501', silent: true,
+    brainModule: {recheckPendingUpdateFinishChecks: async path => {
+      assert.equal(sourceLease, false, 'the source lease was released before the finish recheck');
+      rechecks++; return recheckPendingUpdateFinishChecks(path, retryOptions);
+    }},
+    buildPlan: async () => plan, readFreshness: async () => ({folder: {last_successful_run_at:
+      ++freshnessReads === 1 ? '2026-12-02T12:00:00Z' : '2026-12-03T12:00:00Z'}}), readUpdateTransaction: () => null,
+    now: () => new Date('2026-12-03T12:00:00Z'),
+    acquireLock: () => {sourceLease = true; return {assertOwned() {}, release() {sourceLease = false;}};},
+    runSource: async () => {dailySources++; return {status: 'complete'};},
+    writeReceipt() {}, writeFailureLog() {}, reportHealth() {},
+  });
+  assert.equal(result.status, 'complete');
+  assert.equal(dailySources, 1);
+  assert.equal(rechecks, 1);
+  assert.equal(pending(), false);
+  for (const event of ['migration', 'deploy:active', 'daily:install', 'assistants:refresh']) {
+    assert.equal(f.events.filter(row => row === event).length, before.filter(row => row === event).length, event);
+  }
+  assert.equal(f.state().enabled, true);
+});
+
+// Finish observations are advisory after the runtime, schema, native schedule
+// and assistant bindings have independently read back. Each injected reader
+// must actually run; the healthy native state is not replaced by a test result.
+for (const category of ['bank', 'secrets', 'sources', 'daily', 'claude', 'acceptance', 'money', 'document', 'freshness', 'finished']) {
+  for (const fault of ['timeout', '502', 'mismatch', 'throw']) {
+    test(`FINISHOK ${category}/${fault} ends Done with the new runtime and daily on`, async t => {
+      const f = updateFixture(t, {acceptanceOptions: {healthyRetrieval: true}});
+      const completed = [], notes = [], calls = [], output = [];
+      t.mock.method(console, 'log', (...args) => output.push(args.join(' ')));
+      const healthy = {
+        bank: [{ref: 'fixture-link', ok: true, state: 'connected'}],
+        secrets: ['ADMIN_KEY'], sources: [{ref: 'fixture-source', ok: true}],
+        daily: {present: true, enabled: true, schedule: ['09:00', 1, true]},
+        claude: {present: true, points_here: true},
+      };
+      const changed = {bank: [], secrets: [], sources: [], daily: {present: false},
+        claude: {present: true, points_here: false}};
+      const inject = () => {
+        calls.push({afterLocal: f.events.includes('assistants:refresh')});
+        if (fault === 'timeout') throw Object.assign(new Error('private fixture failure'), {name: 'TimeoutError'});
+        if (fault === '502') throw Object.assign(new Error('private fixture failure'), {status: 502});
+        if (fault === 'throw') throw new Error('private fixture failure');
+      };
+      Object.assign(f.options, {
+        selfcheckReaders: Object.fromEntries(Object.keys(healthy).map(key => [key, async () => {
+          if (key === category && f.events.includes('deploy:active')) { inject(); return changed[key]; }
+          return healthy[key];
+        }])),
+        selfcheckCheckpointOptions: {directory: join(f.root, 'selfcheck'), macAcl() {}, windowsAcl() {}},
+        updateReadRetryOptions: {sleep: async () => {}},
+        updateFinishCheckOptions: {sleep: async () => {}},
+        reportUpdateCompletion: value => completed.push(value),
+        sendUpdateMismatchNote: async note => {notes.push(note); return {status: 'sent', reference_id: 'FB-1234-1234-1234-1234'};},
+      });
+      if (category === 'acceptance') f.options.upgradeOptions.cmdTest = async (_path, options) => {
+        f.events.push('acceptance'); inject();
+        options.onOwnerAcceptance({passed: false, results: [{tier: 3, name: 'think response contract', status: 'fail',
+          diagnostic: {reason_code: 'answer-unsupported-figure'}}]});
+        throw new Error('private fixture failure');
+      };
+      if (['money', 'document'].includes(category)) f.options.answerSelfcheckOptions = {
+        resolveKey: () => KEY,
+        request: async (_url, init) => {
+          const {question} = JSON.parse(init.body);
+          const target = category === 'document' ? question === 1 : question === 2;
+          if (target) inject();
+          return Response.json({protocol: 2, checked_at: '2026-12-02T12:00:00.000Z',
+            document: question === 1 ? !(target && fault === 'mismatch') : null,
+            money: [{question, pass: !(category === 'money' && target && fault === 'mismatch'),
+              difference: category === 'money' && target && fault === 'mismatch' ? 'large' : 'none',
+              confidence: 'High', coverage: 'verified', reason_code: 'FIGURE_MISMATCH'}]});
+        },
+      };
+      if (category === 'freshness') f.options.readOwnerFreshness = async () => {
+        inject(); return [{name: 'fixture-source', kind: 'drive', state: 'broken'}];
+      };
+      if (category === 'finished') f.options.finishedBrainReaders = {
+        daily: async () => {
+          inject();
+          return {plan: await f.options.dailyRefreshOptions.planDailyRefresh(), schedule: {
+            installed: false, enabled: true, plan_matches_registered_definition: true,
+            registered_runner_usable: true, registered_node_usable: true,
+          }};
+        },
+        sources: async () => ({complete: true, sources: []}), claude: async () => ({reachable: true}),
+        bank: async () => [{state: 'connected', ok: true}],
+      };
+      let error;
+      const exitCode = await runOwnerCommand('owner-update', [f.manifestPath], {
+        discover: () => ({path: f.manifestPath}), checkRuntime: () => true, write() {},
+        runUpdate: async () => {
+          try {await f.run();} catch (caught) {error = caught; throw caught;}
+          return completed.at(-1);
+        },
+      });
+      assert.ok(calls.length > 0, 'the injected finish decision was reached');
+      assert.equal(f.state().enabled, true);
+      assert.equal(f.transaction(), null);
+      assert.equal(f.recordedVersion(), VERSION);
+      assert.equal(f.manifest().brain.version, VERSION);
+      assert.equal(f.workerVersion(), VERSION);
+      assert.deepEqual(f.assistants, {'Claude Code': VERSION, Codex: VERSION});
+      assert.equal(error, undefined, 'an advisory finish observation cannot fail the completed update');
+      assert.equal(exitCode, 0, 'the real owner command exits zero for the completed update');
+      assert.ok(calls.every(call => call.afterLocal), 'every finish probe follows daily restoration and assistant rebind');
+      assert.equal(completed.length, 1);
+      assert.match(completed[0].message, /^Done\./u);
+      assert.doesNotMatch(completed[0].message + f.closing.join('\n'), /passed its checks|confidence|High|\d+%|private fixture/iu);
+      assert.equal(notes.length, fault === 'mismatch' ? 1 : 0, 'only real mismatch dispatches the fixed help note');
+      assert.equal(process.exitCode ?? 0, 0);
+    });
+  }
+}
 
 for (const platform of ['darwin', 'win32']) {
   for (const reason of ['full_disk_access_denied', 'capture_unverified', null]) {
