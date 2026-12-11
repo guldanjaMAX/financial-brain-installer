@@ -23054,10 +23054,8 @@ export async function cmdConnectCloudMicrosoft(manifestPath, options = {}) {
       return cf(`${await path()}/settings`,{method:"PATCH",raw:true,body:data});
     }),
     putSecret:options.putSecret ?? (async (name,value) => {
-      const result=await (options.wranglerCommand ?? wrangler)(["secret","put",name,"--name",script],{
-        accountId:(await account()).id,authProfile:m.infrastructure?.cloudflare?.auth_profile ?? null,input:value,
-      });
-      if (!result.ok) throw new Error("Microsoft secret write is unverified.");
+      try { await cf(`${await path()}/secrets`,{method:"PUT",body:{name,text:value,type:"secret_text"}}); }
+      catch { throw new Error("Microsoft secret write is unverified."); }
     }),
   });
   if(options.dryRun) (options.write ?? console.log)(JSON.stringify(result));

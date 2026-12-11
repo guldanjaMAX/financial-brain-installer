@@ -30,8 +30,8 @@ second writer against either source. No existing cursor is adopted or reset by s
 4. Setup creates a single-tenant web app with the exact Worker callback and only
    delegated User.Read, offline_access, Mail.Read and Calendars.Read. It saves the application
    object GUID in the manifest before creating a 24-month password. The client
-   ID, client secret and random sealing key go to Worker secrets through Wrangler
-   stdin. No secret is printed or stored in the manifest. Keep the saved object
+   ID, client secret and random sealing key go to Worker secrets through the
+   authenticated Cloudflare API. No secret is printed or stored in the manifest. Keep the saved object
    GUID: reruns verify that exact application and preserve established credentials.
    Partial secret writes stop for explicit custody repair; do not delete an app or
    rotate a seal key as an automatic retry. Setup checks secret names and app
