@@ -6228,6 +6228,11 @@ A final changes read reopens PC catchup if work arrived meanwhile. One fenced
 transaction switches ownership, increments generation and saves an idempotent
 receipt. The cloud Drive registry continues the same codec and reviewed scope
 with the PC off. Retry-After survives in D1, including cloud runner failures.
+After an explicit return, a previously promoted history source uses its verified
+local Google account without depending on the cloud grant or OAuth settings.
+The retained promotion, installation, account generation and exact scope remain
+transaction guards. Initial history loading and promotion still require cloud
+authorization; a return never creates a new baseline or clears content debt.
 Cloud extraction still has the existing format/coverage limits; a PC baseline
 cannot certify a future unsupported cloud edit. Those edits remain visible
 obligations while healthy work continues. Default-off and unenrolled sources

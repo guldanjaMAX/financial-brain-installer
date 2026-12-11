@@ -84,6 +84,41 @@ test('daily never opens the computer grant while retained history is cloud owned
  assert.equal(f.tokenReads(),0);assert.equal(f.calls.length,reads);assert.equal(f.claims.length,0);
 });
 
+for(const loss of ['grant','settings'])test(`returned Drive history daily survives cloud ${loss} removal without replaying saved files`,async t=>{
+ const f=await switched(t),before=f.calls.length;
+ if(loss==='grant')f.raw('DELETE FROM google_cloud_connections');
+ else for(const key of ['CLOUD_GOOGLE_ENABLED','GOOGLE_CLIENT_ID','GOOGLE_CLIENT_SECRET','GOOGLE_OAUTH_REDIRECT_URI','GOOGLE_TOKEN_SEAL_KEY','GOOGLE_OAUTH_OBSERVABILITY_REVIEWED'])delete f.env[key];
+ f.files.set('f3',{...f.files.get('f1'),id:'f3'});let sent=false;
+ f.override(u=>u.pathname.endsWith('/changes')?Response.json({changes:sent?[]:(sent=true,[{fileId:'f3',file:f.files.get('f3')}]),newStartPageToken:'covered_4'}):null);
+ const result=await f.daily();
+ assert.ok(f.requests.includes('claim'),'daily reached the authoritative laptop claim route');
+ assert.equal(result.sources[0].status,'complete');
+ assert.ok(f.tokenReads()>0);assert.ok(f.calls.slice(before).some(c=>c.path.endsWith('/about')),'local account verification reached');
+ assert.equal(f.claims[0],f.old,'saved cloud checkpoint used without a new baseline');
+ assert.equal(f.first('SELECT count(*) n FROM documents').n,3);
+ assert.equal(f.first('SELECT count(DISTINCT doc_uid) n FROM documents').n,3);
+ assert.equal((await f.daily()).sources[0].status,'complete');assert.equal(f.first('SELECT count(*) n FROM documents').n,3);
+ const calls=f.calls.length;await f.tick();assert.equal(f.calls.length,calls);
+});
+
+for(const change of ['account_generation','installation'])test(`returned Drive history retains its commit fence for ${change} without cloud consent`,async t=>{
+ const f=await switched(t);f.raw('DELETE FROM google_cloud_connections');
+ const batch=f.env.DB.batch.bind(f.env.DB);let reached=0;
+ f.env.DB.batch=async statements=>{
+  if(statements.some(s=>s.sql.includes('promoted_generation=?'))) {
+   reached++;
+   if(change==='account_generation')f.raw("UPDATE drive_source_accounts SET grant_generation=grant_generation+1 WHERE source='drive'");
+   else f.raw("UPDATE install_state SET installed_at='2026-12-04' WHERE id=1");
+  }
+  return batch(statements);
+ };
+ const result=await f.daily();
+ assert.equal(reached,1,'the returned-history commit authorization decision was reached');
+ assert.ok(f.tokenReads()>0,'the local account was verified before proposing work');
+ assert.notEqual(result.sources[0].status,'complete');assert.equal(f.row().cursor,f.old);
+ assert.equal(f.first('SELECT count(*) n FROM documents').n,2);
+});
+
 test('lost daily lease after the D1 claim retains the checkpoint and releases the remote lease',async t=>{
  const f=await switched(t);const reads=f.calls.length;let stopped=0;
  const result=await f.daily({acquireLock:()=>({assertOwned(){if(f.row().lease_id){stopped++;throw new Error('synthetic daily lease lost');}},release(){}})});

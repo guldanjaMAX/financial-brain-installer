@@ -4,7 +4,7 @@ import {prepareD1RefreshDocument,expectedD1ContentHash,chunkText,chunkGeometry} 
 import {activeChunkSql} from './retained-ingest.js';
 import {sanitizeEnvelope,scanEnvelope} from './secret-scan.js';
 import {restampFirstPartySourceProvenance} from './provenance-receipt.js';
-import {gmailAuthority} from './gmail-refresh.js';
+import {gmailAuthority,installationAuthority} from './gmail-refresh.js';
 import {gmailDigest} from './gmail-refresh-protocol.js';
 import {DRIVE_HISTORY_FORMAT,DRIVE_HISTORY_BRIDGE,DRIVE_FOLDER,driveId,driveToken,driveHistoryError,reviewedDriveScope,driveRootsToWalk,parseDriveHistoryCursor,validateDriveProof} from './drive-history-protocol.js';
 const enc=JSON.stringify;
@@ -24,9 +24,28 @@ export async function driveHistoryAuthority(env,row) {
  enc(scope),current.client_slug,current.installed_at,current.drive_account_id,current.grant_generation,b.consent,current.scopes,
  env.GOOGLE_CLIENT_ID,env.GOOGLE_OAUTH_REDIRECT_URI,current.drive_account_id,current.grant_generation)};
 }
+async function laptopAuthority(env,row) {
+ // Only a previously promoted source has independent rollback authority.
+ // Initial history loading and cloud promotion still require cloud consent.
+ const job=row.mode==='laptop' && await env.DB.prepare("SELECT binding,promoted_generation FROM refresh_history_loads WHERE source='drive'").first();
+ if(!job || job.binding!==row.binding || !Number.isSafeInteger(job.promoted_generation) || job.promoted_generation<1)return driveHistoryAuthority(env,row);
+ const b=JSON.parse(row.binding),scope=reviewedDriveScope(b.scope),current=await installationAuthority(env);
+ const identity=await env.DB.prepare("SELECT account_id,grant_generation FROM drive_source_accounts WHERE source='drive'").first();
+ if(b.v!==1 || b.source!=='drive' || row.source!=='drive' || row.kind!=='drive' || b.installation!==current.installation ||
+   !driveId(identity?.account_id) || b.account!==await gmailDigest(identity.account_id) ||
+   !Number.isSafeInteger(identity.grant_generation) || identity.grant_generation<1 || JSON.stringify(scope)!==JSON.stringify(b.scope))throw driveHistoryError();
+ const familyIndex=await env.DB.prepare('SELECT complete FROM document_family_index_state WHERE id=1').first();
+ const saved=await env.DB.prepare("SELECT scope FROM sources WHERE name='drive' AND kind='drive'").first();
+ if(familyIndex?.complete!==1 || saved?.scope!==enc(scope))throw driveHistoryError();
+ return {scope,guard:guard(`EXISTS(SELECT 1 FROM sources WHERE name='drive' AND kind='drive' AND scope=?)
+   AND EXISTS(SELECT 1 FROM install_state WHERE id=1 AND client_slug=? AND installed_at=?)
+   AND EXISTS(SELECT 1 FROM drive_source_accounts WHERE source='drive' AND account_id=? AND grant_generation=?)
+   AND EXISTS(SELECT 1 FROM refresh_history_loads WHERE source='drive' AND binding=? AND promoted_generation=?)`,
+   enc(scope),current.client_slug,current.installed_at,identity.account_id,identity.grant_generation,row.binding,job.promoted_generation)};
+}
 export function createDriveHistoryAdapter({env,row,reader}) {
  async function build(p,state) {
- const {scope,guard:authorization}=await driveHistoryAuthority(env,row);
+ const {scope,guard:authorization}=await laptopAuthority(env,row);
  if(!p || p.from!==state.cursor || Object.keys(p).some(k=>!['from','type','result','id'].includes(k)))throw driveHistoryError();
  const c=parseDriveHistoryCursor(state.cursor),old=structuredClone(c);c.sequence++;
  const guards=[authorization],tail=[];let coverage;
