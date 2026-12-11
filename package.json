@@ -6,7 +6,7 @@
   "type": "module",
   "exports": {},
   "engines": {
-    "node": ">=22"
+    "node": ">=22.16.0"
   },
   "bin": {
     "brain": "./brain.mjs",

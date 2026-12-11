@@ -340,7 +340,7 @@ test("the personal Claude technician skill installs exactly, verifies on rerun, 
   assert.match(content, /ask for only one\s+small action or answer at a time/i);
   assert.match(content, /offer to handle the official-page\s+navigation and non-secret form fields/i);
   assert.match(content, /Hand control back before sign-in, 2FA, credential reveal or entry, OAuth\s+consent, billing approval, a passkey window/i);
-  assert.match(content, /Node\.js 22 or newer/i);
+  assert.match(content, /Node\.js 22\.16\.0 or newer/i);
   assert.match(content, /at least 2 GiB free.*LOCALAPPDATA/is);
   assert.match(content, /without `sudo`, root, or Run as\s+administrator/i);
   assert.match(content, /Workers & Pages > Plans/i);
@@ -413,7 +413,7 @@ test("setup can create an owner-only Claude workspace guide with locators but no
   assert.match(content, /one small action or answer at a time/i);
   assert.match(content, /browser control is available.*official-page navigation and non-secret fields/i);
   assert.match(content, /financial-provider handoff.*owner's click/i);
-  assert.match(content, /Node 22\+.*2 GiB.*LOCALAPPDATA.*without sudo, root, or Run as administrator/i);
+  assert.match(content, /Node 22\.16\.0\+.*2 GiB.*LOCALAPPDATA.*without sudo, root, or Run as administrator/i);
   assert.match(content, /verifies the exact account.*Workers & Pages > Plans page.*confirm it says Paid.*narrow session cannot read billing status/i);
   assert.match(content, /prepared manifest, recovery lane, or approved automation/i);
   assert.match(content, /Optimize may report a missing CLI, skill, or MCP registration/i);

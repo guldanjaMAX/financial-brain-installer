@@ -38745,6 +38745,14 @@ async function cmdUpdateCore(manifestPath, options = {}) {
   const failureState = { remote: "not_started", supportOptions, staleSupportFailures };
   options = { ...options, updateFailureState: failureState };
   try {
+    if ((options.nodeCheck ?? checkNode)().status !== "ok") {
+      const message = 'This computer needs Node.js 22.16.0 or newer before updating; say "Help with my Brain" to update Node, then retry.';
+      const error = new Fatal(message);
+      error.code = "NODE_VERSION_UNSUPPORTED";
+      error.ownerChecklist = true;
+      error.ownerMessage = message;
+      throw error;
+    }
     if (options.lifecycleLockHeld === true) return await cmdUpdateWithPrompts(manifestPath, options);
     let lockManifestPath = manifestPath;
     let preDiscoveredInstalled = null;

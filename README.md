@@ -32,7 +32,7 @@ release asset and installs into a folder owned by your user account, so it needs
 no Git, `sudo`, or administrator access.
 
 Before running the install command, use a normal terminal as your current user,
-not `sudo`, root, or Run as administrator. The computer needs Node.js 22 or
+not `sudo`, root, or Run as administrator. The computer needs Node.js 22.16.0 or
 newer and at least 2 GiB free on the drive that holds the per-user install. On
 Windows that is the `LOCALAPPDATA` drive.
 
@@ -120,7 +120,7 @@ On Windows, use the sealed ZIP and matching `release.json` from
 instead of sending a repository link, bare SHA, guide, or script. The sealed
 instructions have Claude Code obtain the exact reviewed checkout and use its
 checked-in launcher. The launcher verifies the recorded SHA, clean repository
-root, non-administrator PowerShell, Node.js 22+, and the carried non-secret
+root, non-administrator PowerShell, Node.js 22.16.0+, and the carried non-secret
 `identity_scheme` plus `expected_runtime_sha256`, then starts Node directly.
 That synthetic route preserves the sealed update identity but does not observe
 an installed runtime or run update preview.
@@ -224,7 +224,7 @@ plan page. The owner confirms **Workers and Pages, Plans: Paid** before setup
 creates any resource. The same stop applies when setup resumes a prepared
 manifest or uses an approved recovery or automation path.
 
-1. **Node.js 22 or newer.** This runs the Brain CLI and pinned Wrangler.
+1. **Node.js 22.16.0 or newer.** This runs the Brain CLI and pinned Wrangler.
 2. **At least 2 GiB free on the actual install drive.** On Windows the supported
    per-user target is on the `LOCALAPPDATA` drive.
 3. **A normal current-user terminal.** Do not use `sudo`, root, or Run as

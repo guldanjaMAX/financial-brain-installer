@@ -15,6 +15,9 @@ const manifestTemplate = json("templates/brain.manifest.json");
 const changelog = read("CHANGELOG.md");
 const readme = read("README.md");
 const version = packageJson.version;
+// Node 22.0 lacks node:sqlite; the reviewed SQLite/FTS rehearsal starts at 22.16.
+assert.equal(packageJson.engines.node, ">=22.16.0", "the declared minimum must run the packaged SQLite rehearsal");
+assert.equal(packageLock.packages[""].engines.node, packageJson.engines.node);
 const escapedVersion = version.replaceAll(".", "\\.");
 const currentEvidencePlan = read(`docs/release-evidence/v${version}-candidate-release-evidence-plan.md`);
 const updateAudit = read("docs/UPDATE-AUDIT.md");

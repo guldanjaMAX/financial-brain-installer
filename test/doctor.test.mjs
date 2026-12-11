@@ -162,6 +162,9 @@ const EMPTY_WRANGLER_ENV_ARG = process.platform === "win32" ? "--env-file=NUL" :
 
 /* ---- the severity split is the whole point: fatal blocks, optional does not ---- */
 {
+  for (const [version, accepted] of [["22.0.0", false], ["22.15.0", false], ["22.16.0", true], ["24.0.0", true]]) {
+    check(`minimum Node capability ${version}`, (checkNode(version).status === OK) === accepted);
+  }
   const node = checkNode();
   check("Node on this machine passes", node.status === OK, JSON.stringify(node));
   let checkedDrive = null;

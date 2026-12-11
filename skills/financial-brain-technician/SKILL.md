@@ -332,7 +332,7 @@ Missing files never imply `first_brain`. Retain the selected intent in every `br
 For fresh installs, prove prerequisites before any Cloudflare resource is created:
 
 - Explain/obtain approval for local writes, then run `brain tools
-  "/absolute/path/to/brain.manifest.json" --intent <selected-intent>` and packaged read-only preflight. Prove Node.js 22 or newer, at least 2 GiB free on the actual per-user install drive (Windows: `LOCALAPPDATA`, never a guessed home or system drive), and a normal terminal without `sudo`, root, or Run as administrator.
+  "/absolute/path/to/brain.manifest.json" --intent <selected-intent>` and packaged read-only preflight. Prove Node.js 22.16.0 or newer, at least 2 GiB free on the actual per-user install drive (Windows: `LOCALAPPDATA`, never a guessed home or system drive), and a normal terminal without `sudo`, root, or Run as administrator.
 - Open Wrangler approval in the owner-controlled terminal. After approval, setup names the only visible account or asks the owner to choose by number. Have the owner confirm **Paid** on that account's **Workers & Pages > Plans** page before setup creates resources.
 - Approved browser control handles non-secret navigation. Stop for sign-in, 2FA, account choice, plan/payment/billing changes and consent. Ask one action.
 

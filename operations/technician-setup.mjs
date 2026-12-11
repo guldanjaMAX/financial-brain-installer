@@ -47,7 +47,7 @@ export const TECHNICIAN_INTERACTION_POLICY = Object.freeze({
 export const TECHNICIAN_PREREQUISITES = Object.freeze([
   Object.freeze({
     id: "node",
-    requirement: "Node.js 22 or newer",
+    requirement: "Node.js 22.16.0 or newer",
     proof: "brain tools checks the running Node version before setup",
   }),
   Object.freeze({
@@ -79,11 +79,11 @@ export const TECHNICIAN_STEPS = Object.freeze([
     title: "Check this computer and install the owner tools",
     dashboard_url: "https://financialbrain.ai/install",
     human_boundary: "Before approval, explain that this step installs or updates the reviewed technician skill for Claude Code, and for Codex only when Codex is already present, records local bootstrap status, and may add the Brain CLI folder to PATH. The owner uses a normal, non-Administrator terminal and signs in to Claude in their browser. The technician runs Anthropic's interactive doctor with Claude Code's normal approval prompts enabled.",
-    automated_proof: "Before setup, the installer verifies Node 22+, at least 2 GiB free on the actual per-user install drive, a non-elevated current-user session, Claude CLI version and sign-in, the personal /financial-brain-technician skill in each installed AI client, bootstrap status, PATH, Anthropic's doctor, and pinned Wrangler 4 with a credential-scrubbed environment.",
+    automated_proof: "Before setup, the installer verifies Node 22.16.0+, at least 2 GiB free on the actual per-user install drive, a non-elevated current-user session, Claude CLI version and sign-in, the personal /financial-brain-technician skill in each installed AI client, bootstrap status, PATH, Anthropic's doctor, and pinned Wrangler 4 with a credential-scrubbed environment.",
     owner_guidance: ownerGuidance({
       before_action: "First, the installer will read this computer's Node version, free space, and user-session type. If those pass, Claude Code may open its official sign-in page and installation check.",
       why: "This prevents a partial install owned by Administrator or stranded on a full drive, and makes sure the owner's everyday assistant and reviewed guide are ready before any account or private data is touched.",
-      minimum_access: "Read-only machine checks, Node.js 22 or newer, 2 GiB free on the actual install drive, and Claude sign-in only. This requests no Cloudflare, provider, source, or Brain access.",
+      minimum_access: "Read-only machine checks, Node.js 22.16.0 or newer, 2 GiB free on the actual install drive, and Claude sign-in only. This requests no Cloudflare, provider, source, or Brain access.",
       browser_help: "The assistant can open the official page and continue the local checks after sign-in succeeds.",
       owner_only: "The owner signs in, completes 2FA, and answers any Claude account prompt.",
       privacy: "No Cloudflare token, Brain key, source credential, or private document belongs in this step.",
@@ -642,7 +642,7 @@ export function technicianPlan(manifestPath, deps = {}) {
     rules: [
       "Run one step at a time and rerun the same step after an interruption.",
       "In Claude Code, offer browser help once. When accepted and available, handle ordinary navigation and non-secret forms instead of assigning dashboard homework to the owner.",
-      "Before setup, require Node 22+, 2 GiB free on the actual install drive, and a normal non-elevated user terminal.",
+      "Before setup, require Node 22.16.0+, 2 GiB free on the actual install drive, and a normal non-elevated user terminal.",
       "After fresh Wrangler approval, use the verified account's Workers & Pages > Plans page to confirm Paid before creating resources. Bind the confirmation to the exact account on fresh, resumed, recovery, and automation setup paths.",
       "Before any provider page or system prompt, explain what will appear, why it is needed, and the one action the owner should take next.",
       "Offer browser help for official-page navigation and non-secret fields, then hand control back before sign-in, 2FA, a credential, consent, billing, or a passkey prompt.",

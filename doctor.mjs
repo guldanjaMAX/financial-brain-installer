@@ -454,13 +454,13 @@ const check = (name, status, detail, fix) => ({ name, status, detail, fix });
 
 /* ------------------------------------------------------------------ checks */
 
-export function checkNode() {
-  const major = Number(process.versions.node.split(".")[0]);
-  if (major >= 22) return check("Node", OK, `v${process.versions.node}`);
+export function checkNode(version = process.versions.node) {
+  const [major, minor] = String(version).split(".").map(Number);
+  if (major > 22 || (major === 22 && minor >= 16)) return check("Node", OK, `v${version}`);
   return check(
     "Node",
     FAIL,
-    `v${process.versions.node}, but 22 or newer is required`,
+    `v${version}, but 22.16.0 or newer is required`,
     IS_WIN
       ? "Install Node 22 LTS: winget install OpenJS.NodeJS.LTS\n  Then close this window and open a NEW terminal, or npm will not be on PATH yet."
       : "Install Node 22 LTS from nodejs.org, or: brew install node"

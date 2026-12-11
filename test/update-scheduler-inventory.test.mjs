@@ -990,3 +990,45 @@ for (const spelling of ["alias", "case", "trailing-slash"]) test(`Messages runti
     assert.ok(f.calls.some(call => call[0] === "print"));
   } finally { f.close(); }
 });
+
+macTest("unsupported Node stops update before discovery and an accepted runtime reaches upgrade", async () => {
+  const f = imessageFixture("0.4.46");
+  try {
+    let checks = 0, discoveries = 0;
+    const discover = f.options.discoverInstalledManifest;
+    f.options.discoverInstalledManifest = (...args) => { discoveries++; return discover(...args); };
+    await assert.rejects(cmdUpdate(f.manifestPath, { ...f.options,
+      nodeCheck: () => { checks++; return { status: "fail" }; },
+    }), error => {
+      assert.equal(error.code, "NODE_VERSION_UNSUPPORTED");
+      assert.equal(error.ownerChecklist, true);
+      assert.match(error.ownerMessage, /Help with my Brain/);
+      return true;
+    });
+    assert.equal(checks, 1, "unsupported runtime decision reached");
+    assert.equal(discoveries, 0);
+    assert.equal(f.upgrades(), 0);
+    assert.deepEqual(f.calls, []);
+    const outcome = join(f.home, "private-outcome.json");
+    const priorBinding = process.env.BRAIN_PRIVATE_UPDATE_BINDING;
+    const priorOutcome = process.env.BRAIN_PRIVATE_UPDATE_OUTCOME;
+    try {
+      process.env.BRAIN_PRIVATE_UPDATE_BINDING = JSON.stringify({ target: "a".repeat(64), fingerprint: "b".repeat(64) });
+      process.env.BRAIN_PRIVATE_UPDATE_OUTCOME = outcome;
+      await assert.rejects(cmdUpdate(f.manifestPath, { ...f.options, nodeCheck: () => ({ status: "fail" }) }),
+        error => error.code === "NODE_VERSION_UNSUPPORTED");
+      assert.equal(JSON.parse(readFileSync(outcome, "utf8")).remote, "not_started",
+        "the private parent can prove runtime/schedule restoration is authorized");
+      assert.equal(discoveries, 0);
+      assert.equal(f.upgrades(), 0);
+    } finally {
+      if (priorBinding === undefined) delete process.env.BRAIN_PRIVATE_UPDATE_BINDING;
+      else process.env.BRAIN_PRIVATE_UPDATE_BINDING = priorBinding;
+      if (priorOutcome === undefined) delete process.env.BRAIN_PRIVATE_UPDATE_OUTCOME;
+      else process.env.BRAIN_PRIVATE_UPDATE_OUTCOME = priorOutcome;
+    }
+    await cmdUpdate(f.manifestPath, { ...f.options, nodeCheck: () => { checks++; return { status: "ok" }; } });
+    assert.equal(checks, 2);
+    assert.equal(f.upgrades(), 1, "accepted-runtime control reaches upgrade");
+  } finally { f.close(); }
+});
