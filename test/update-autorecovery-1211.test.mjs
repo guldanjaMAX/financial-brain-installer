@@ -15,6 +15,7 @@ import { preparePrivateRuntimeSwap } from "../operations/private-update-swap.mjs
 import { privateOfferTarget } from "../operations/private-update-offer.mjs";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
+import { preparePrivateUpdateSchedule } from "../operations/private-update-recovery.mjs";
 
 const PRODUCT_VERSION = JSON.parse(readFileSync(new URL("../package.json", import.meta.url))).version;
 
@@ -188,4 +189,52 @@ test("the saved entry retains its updater locator if adoption dies before adding
   assert.ok(existsSync(called), "the updater handoff decision was reached in the fresh process");
   assert.deepEqual(JSON.parse(readFileSync(called)), { owner_checks: true, interactive: false, lease: true });
   assert.equal(readBrainRecoveryFence({ ...f.lifecycle, manifestPath: f.manifestPath }), null);
+}));
+
+test("an interrupted update with no local import jobs still has a scheduled recovery actor", () => fixture(async f => {
+  const manifest = JSON.parse(readFileSync(f.manifestPath));
+  manifest.operations = {};
+  writeFileSync(f.manifestPath, JSON.stringify(manifest));
+  Object.assign(f.state(), { exists: false, enabled: false, loaded: false, definition: null });
+  const actor = memoryRecoveryScheduler();
+  f.updateOptions.dailyRefreshOptions.recoverySchedulerOptions = actor;
+  f.updateOptions.dailyRefreshOptions.planDailyRefresh = async () => ({ ...f.plan(), enabled: false, sources: [] });
+  let dispatches = 0;
+  f.updateOptions.cmdUpgrade = async (_path, options) => {
+    dispatches++; options.beforeRemoteMutation(); throw new Error("fixture dispatched update interrupted");
+  };
+  await assert.rejects(brain.cmdUpdate(f.manifestPath, f.updateOptions), /fixture dispatched update interrupted/);
+  assert.equal(dispatches, 1, "the real update reached remote dispatch without any local importer");
+  const pending = readDailyRefreshUpdateTransaction(f.identity, { ...f.lifecycle, manifestPath: f.manifestPath });
+  assert.ok(pending, "cloud-only updates need the same durable pending record");
+  assert.equal(pending.snapshot.exists, false);
+  assert.equal(actor.adapter.read(updateRecoveryIdentity(f.identity))?.enabled, true);
+  f.updateOptions.cmdUpgrade = async () => {
+    dispatches++; const m = JSON.parse(readFileSync(f.manifestPath)); m.brain.version = PRODUCT_VERSION;
+    writeFileSync(f.manifestPath, JSON.stringify(m));
+    return { updated: true, daily_final_state: { active: true, query_ready: true, pending: 0 } };
+  };
+  assert.equal((await runPendingUpdateRecovery(f.manifestPath, { ...f.lifecycle, identity: f.identity,
+    brainModule: brain, updateOptions: f.updateOptions })).recovered, true);
+  assert.equal(dispatches, 2);
+  assert.equal(f.state().exists, false, "recovery does not invent an ordinary import task");
+  assert.equal(readBrainRecoveryFence({ ...f.lifecycle, manifestPath: f.manifestPath }), null);
+}));
+
+test("a private-package pause without local tasks registers recovery before leaving a fence", () => fixture(async f => {
+  Object.assign(f.state(), { exists: false, enabled: false, loaded: false, definition: null });
+  const actor = memoryRecoveryScheduler();
+  const lease = acquireBrainLifecycleLock({ ...f.lifecycle, manifestPath: f.manifestPath, operation: "update" });
+  try {
+    const transaction = await preparePrivateUpdateSchedule(JSON.parse(readFileSync(f.manifestPath)), f.manifestPath,
+      { HOME: f.home }, { home: f.home, platform: "darwin", principal: f.identity.principal, adapter: f.adapter,
+        brainPath: f.native.brainPath, recoverySchedulerOptions: actor }, f.lifecycle);
+    lease.assertOwned();
+    assert.ok(readDailyRefreshUpdateTransaction(f.identity, { ...f.lifecycle, manifestPath: f.manifestPath }),
+      "the actual package preparation created its pending fence");
+    assert.equal(actor.adapter.read(updateRecoveryIdentity(f.identity))?.enabled, true);
+    await transaction.restore();
+    assert.equal(f.state().exists, false);
+    assert.equal(readBrainRecoveryFence({ ...f.lifecycle, manifestPath: f.manifestPath }), null);
+  } finally { lease.release(); }
 }));

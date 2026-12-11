@@ -140,11 +140,11 @@ export async function preparePrivateUpdateSchedule(manifest, manifestPath, envir
     },
   };
   if (resume) return transaction;
-  if (snapshot.exists || legacy.some(entry => entry.snapshot?.exists) || bridges.length) {
-    recovery = preparePendingUpdateRecovery({ ...plan, cron: snapshot.definition?.cron, timezone: snapshot.definition?.timezone }, {
-      ...transactionOptions, ...options.recoverySchedulerOptions, kind: "private-package", brainPath: options.brainPath,
-    });
-  }
+  // Preparation creates a fence even when there are no import jobs. The
+  // independent job must still exist to clear custody after an installer kill.
+  recovery = preparePendingUpdateRecovery({ ...plan, cron: snapshot.definition?.cron, timezone: snapshot.definition?.timezone }, {
+    ...transactionOptions, ...options.recoverySchedulerOptions, kind: "private-package", brainPath: options.brainPath,
+  });
   persist("preparing");
   try {
     await pause();

@@ -37959,14 +37959,15 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
       }, dailyTransactionOptions);
       manageAnyLocalSchedule = Boolean(existingDailyTransaction) || manageDailyDefinition || legacySnapshots.some((entry) => entry.snapshot?.exists || entry.snapshot?.repairRequired) || bridgeSnapshots.length > 0;
       if (selfcheck) verifySelfcheckCheckpoint(() => selfcheckCheckpoint.claim(beforeSelfcheck));
-      if (manageAnyLocalSchedule) {
-        dailyRecovery ??= preparePendingUpdateRecovery(dailyPlan, {
-          ...dailyTransactionOptions,
-          ...options.dailyRefreshOptions?.recoverySchedulerOptions,
-        });
-        persistDailyTransaction("preparing");
-        dailyTransactionActive = true;
-      }
+      // Even a Brain with no machine imports can pause its Worker. Its update
+      // needs the same pending record and independent recovery job; otherwise
+      // there is no ordinary daily task left to discover an interrupted run.
+      dailyRecovery ??= preparePendingUpdateRecovery(dailyPlan, {
+        ...dailyTransactionOptions,
+        ...options.dailyRefreshOptions?.recoverySchedulerOptions,
+      });
+      persistDailyTransaction("preparing");
+      dailyTransactionActive = true;
       if (bridgeSnapshots.length) bridgeGuard.pause(bridgeSnapshots, () => persistDailyTransaction("paused"));
       if (dailyStatus.installed) {
         pauseDailyRefreshSchedule(dailyPlan, {

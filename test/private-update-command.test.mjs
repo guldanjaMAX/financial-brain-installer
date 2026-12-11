@@ -194,7 +194,7 @@ test("package handoff installs verified bytes and calls the ordinary update entr
     platform: "darwin",
     runtimeRoot, temporaryRoot: root, npmCli: join(root, "npm-cli.js"),
     lifecycleLockOptions: isolatedLifecycleOptions(root, { machineLockRoot: join(root, "machine-locks") }),
-    scheduleOptions: { platform: "darwin", home: root, launchctl: () => { throw new Error("host scheduler reached"); }, adapter: { read: () => ({ exists: false }) } },
+    scheduleOptions: { platform: "darwin", home: root, recoverySchedulerOptions: memoryRecoveryScheduler(), launchctl: () => { throw new Error("host scheduler reached"); }, adapter: { read: () => ({ exists: false }) } },
     environment: { HOME: root, USERPROFILE: root, TMPDIR: root, PATH: "fixture-path", PRIVATE_AMBIENT_VALUE: "must-not-cross" },
     spawn: (command, args, options) => {
       calls.push({ command, args, options });
@@ -325,7 +325,7 @@ async function reviewedInstallArm(swap = false, linkedTest, adapterOptions = {})
           platform: "darwin",
           runtimeRoot, temporaryRoot: root, npmCli: join(root, "npm-cli.js"),
           lifecycleLockOptions,
-          scheduleOptions: { platform: "darwin", home: root, launchctl: () => { throw new Error("host scheduler reached"); }, adapter: { read: () => ({ exists: false }) } },
+          scheduleOptions: { platform: "darwin", home: root, recoverySchedulerOptions: memoryRecoveryScheduler(), launchctl: () => { throw new Error("host scheduler reached"); }, adapter: { read: () => ({ exists: false }) } },
           environment: installEnvironment,
           spawn: (_command, args, options) => {
             adapterOptions.onSpawn?.({ command: _command, args, options,
