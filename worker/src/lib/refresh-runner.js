@@ -148,7 +148,8 @@ export async function runRefreshSource(env,source,actor,adapter,options={}) {
     if(owned.kind==='gmail' && actor==='cloud') failureCode=gmailRefreshFailureCode(
       committing && !['budget','fenced','conflict','cursor'].includes(error.code)
         ? 'GMAIL_REFRESH_WRITE_PENDING' : error.sourceIssueCode);
-    retryAt=error.code==='throttled' && Number.isSafeInteger(error.retryAt)?error.retryAt:0;
+    // A 503 keeps its failure identity without losing the provider's cooldown.
+    retryAt=['throttled','provider_unavailable'].includes(error.code) && Number.isSafeInteger(error.retryAt)?error.retryAt:0;
     result.code=bounded?'budget':['timeout','fenced','conflict','cursor'].includes(error.code)?error.code:'retry';
     result.failed=failed?1:0;
     return result;

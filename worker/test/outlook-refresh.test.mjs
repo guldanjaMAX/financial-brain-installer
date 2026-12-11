@@ -76,6 +76,39 @@ test('provider Retry-After is durable and no further Graph reads occur before it
  assert.equal(f.first("SELECT status FROM sources WHERE name='outlook'").status,'error');
  const before=f.calls();assert.equal((await f.run()).code,'busy');assert.equal(f.calls(),before);
 });
+for(const status of [429,503])test(`HTTP ${status} preserves the correct cloud failure wording and retry receipt`,async t=>{
+ const f=await fixture(t);f.graph=async()=>new Response('{}',{status,headers:{'Retry-After':'3600'}});
+ const result=await f.run();assert.equal(result.failed,1);assert.equal(f.calls(),1,'the real provider failure decision was reached');
+ const saved=f.first("SELECT * FROM refresh_sources WHERE source='outlook'");
+ assert.equal(saved.next_attempt_at,epoch+3600000,'both retryable responses preserve Retry-After');
+ assert.equal(saved.last_failure_code,status===429?'throttled':'provider_unavailable');
+ const {outlookCloudSync,cloudSyncLine}=await import('../src/lib/cloud-sync-status.js');
+ const line=cloudSyncLine(await outlookCloudSync(f.env));
+ if(status===429)assert.match(line,/rate-limited, retrying later/);
+ else {assert.match(line,/needs attention \(provider_unavailable\)/);assert.doesNotMatch(line,/rate-limited/);}
+});
+for(const provider of ['mail','calendar'])for(const status of [429,500,502,503,504])test(`${provider} HTTP ${status} distinguishes rate limits from server failures`,async t=>{
+ t.mock.method(Date,'now',()=>epoch);
+ const {createOutlookReader}=await import('../src/lib/cloud-outlook-reader.js');
+ const {createOutlookCalendarReader}=await import('../src/lib/cloud-outlook-calendar-reader.js');
+ const {cloudSyncStatus,cloudSyncLine}=await import('../src/lib/cloud-sync-status.js');
+ let calls=0;const options={env:{},accessToken:async()=>({accessToken:'fixture-access'}),now:()=>epoch,
+  transport:async()=>{calls++;return new Response('{}',{status,headers:{'Retry-After':'3600'}});}};
+ const reader=provider==='mail'?createOutlookReader(options):createOutlookCalendarReader(options);
+ let error;try {await (provider==='mail'?reader.folder('inbox',{}):reader.event('fixture-event',{}));}catch(e){error=e;}
+ assert.equal(calls,1,'the actual reader reached its HTTP response decision');assert.ok(error);
+ const code=status===429?'throttled':'provider_unavailable';assert.equal(error.code,code);
+ if(status===429||status===503)assert.equal(error.retryAt,epoch+3600000);
+ const line=cloudSyncLine(cloudSyncStatus('microsoft',error.code,epoch,null));
+ if(status===429)assert.match(line,/rate-limited, retrying later/);
+ else {assert.match(line,/needs attention \(provider_unavailable\)/);assert.doesNotMatch(line,/rate-limited/);}
+});
+test('a stale throttled category cannot hide a failure identifier or invent a rate limit',async()=>{
+ const {cloudSyncStatus,cloudSyncLine}=await import('../src/lib/cloud-sync-status.js');
+ const failure=cloudSyncStatus('microsoft','provider_unavailable',epoch,null);
+ assert.match(cloudSyncLine({...failure,category:'throttled'}),/needs attention \(provider_unavailable\)/);
+ assert.equal(cloudSyncLine({...failure,category:'throttled',code:null}),null);
+});
 test('the consent fence rejects a document read completed after disconnection',async t=>{
  const f=await fixture(t),graph=f.graph;
  f.graph=async(url,opts)=>{const response=await graph(url,opts);if(url.includes('/me/messages/'))f.raw("UPDATE microsoft_cloud_connections SET token_sealed=NULL WHERE tenant_id='primary'");return response;};

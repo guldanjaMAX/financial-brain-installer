@@ -42,7 +42,7 @@ export function createOutlookCalendarReader({ env, expectedConsent, accessToken 
     if (response.status === 429 || response.status === 503) {
       const after = response.headers.get('Retry-After'); await response.body?.cancel();
       const at = /^\d{1,8}$/.test(after ?? '') ? now() + Number(after) * 1000 : Date.parse(after ?? '');
-      throw Object.assign(new Error('Outlook calendar refresh is paused.'), { code: 'throttled',
+      throw Object.assign(new Error('Outlook calendar refresh is paused.'), { code: response.status === 429 ? 'throttled' : 'provider_unavailable',
         retryAt: Number.isFinite(at) ? Math.max(now() + 1000, at) : now() + 60_000 });
     }
     if (!response.ok) { await response.body?.cancel(); fail(response.status === 404 ? 'not_found' : 'provider_unavailable'); }

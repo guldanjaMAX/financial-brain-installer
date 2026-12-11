@@ -33,7 +33,7 @@ export function createOutlookReader({env,expectedConsent,transport,accessToken=m
   if(response.status===429 || response.status===503){
    const after=response.headers.get('Retry-After');await response.body?.cancel();
    const at=/^\d{1,8}$/.test(after??'')?Date.now()+Number(after)*1000:Date.parse(after??'');
-   throw Object.assign(new Error('Outlook refresh paused.'),{code:'throttled',retryAt:Number.isFinite(at)?Math.max(Date.now()+1000,at):Date.now()+60000});
+   throw Object.assign(new Error('Outlook refresh paused.'),{code:response.status===429?'throttled':'provider_unavailable',retryAt:Number.isFinite(at)?Math.max(Date.now()+1000,at):Date.now()+60000});
   }
   if(!response.ok){await response.body?.cancel();fail(response.status===404?'not_found':'provider_unavailable');}
   // Production transport is the runner's bounded stream reader; this extra cap

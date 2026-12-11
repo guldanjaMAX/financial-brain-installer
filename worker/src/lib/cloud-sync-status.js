@@ -27,7 +27,7 @@ export function cloudSyncLine(check) {
   if (!check) return null;
   const success = check.last_success_at;
   return [success ? `Synced in the cloud: ${success.slice(0, 10)} ${success.slice(11, 16)} UTC` : null,
-    check.category === 'throttled' ? 'Cloud sync is rate-limited, retrying later.'
+    failureCodes[check.provider]?.throttled?.includes(check.code) ? 'Cloud sync is rate-limited, retrying later.'
       : check.code ? `Cloud sync needs attention (${check.code}).` : null, check.note].filter(Boolean).join(' ') || null;
 }
 
