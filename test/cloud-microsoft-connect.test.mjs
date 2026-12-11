@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {mkdtemp,readFile,writeFile,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 const load=()=>import('../operations/cloud-microsoft-connect.mjs');
 const tenant='11111111-1111-4111-8111-111111111111',client='22222222-2222-4222-8222-222222222222';
 const manifest=()=>({brain:{domain:'fixture.workers.dev',worker_name:'fixture-brain'},client:{slug:'fixture'},
@@ -96,4 +99,25 @@ test('bootstrap failure asks for browser sign-in at this computer, without devic
   assert.doesNotMatch(error.message,/device.code|fixture-policy-block/i);return true;
  });
  assert.equal(signIns,1,'authorization decision reached');assert.equal(f.calls.length,0);
+});
+
+test('real default registration save persists the app object before issuing its password',async()=>{
+ const {cmdConnectCloudMicrosoft}=await import('../brain.mjs');const f=fixture();
+ const directory=await mkdtemp(join(tmpdir(),'microsoft-registration-'));const path=join(directory,'manifest.json');
+ const original=manifest();await writeFile(path,JSON.stringify(original),{mode:0o600});
+ const transport=f.deps.transport;let passwordCalls=0;
+ try{
+  const result=await cmdConnectCloudMicrosoft(path,{...f.deps,saveRegistration:undefined,
+   dailyRefreshOptions:{platform:'linux',home:directory},
+   transport:async(url,opts)=>{
+    if(url.endsWith('/addPassword')){
+     passwordCalls++;
+     assert.equal(JSON.parse(await readFile(path,'utf8')).operations.cloud_microsoft_app_id,'33333333-3333-4333-8333-333333333333');
+    }
+    return transport(url,opts);
+   }});
+  assert.equal(result.configured,true);assert.equal(passwordCalls,1);
+  const saved=JSON.parse(await readFile(path,'utf8'));const expected=structuredClone(original);
+  expected.operations.cloud_microsoft_app_id='33333333-3333-4333-8333-333333333333';assert.deepEqual(saved,expected);
+ }finally{await rm(directory,{recursive:true,force:true});}
 });

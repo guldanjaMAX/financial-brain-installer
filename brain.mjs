@@ -23043,7 +23043,7 @@ export async function cmdConnectCloudMicrosoft(manifestPath, options = {}) {
       const current = loadManifest(manifestPath).m;
       if (JSON.stringify(current) !== JSON.stringify(m)) throw new Error("Microsoft configuration changed during setup.");
       const next = structuredClone(m);next.operations.cloud_microsoft_app_id=id;
-      await saveAnswerManifestAtomically(manifestPath,next);
+      await saveManifest(manifestPath,next,{dailyRefreshOptions:options.dailyRefreshOptions});
       if (JSON.stringify(loadManifest(manifestPath).m) !== JSON.stringify(next)) throw new Error("Microsoft registration save is unverified.");
       m.operations.cloud_microsoft_app_id=id;
     }),
