@@ -1,3 +1,4 @@
+import { OUTLOOK_ATTACHMENT_NOTE } from './cloud-sync-status.js';
 import { readMicrosoftCloudToken, hasMicrosoftCalendarScope } from './microsoft-consent.js';
 import { initialOutlookCursor, OUTLOOK_CURSOR_FORMAT } from './outlook-refresh-protocol.js';
 import { OUTLOOK_CALENDAR_SOURCE, OUTLOOK_CALENDAR_CURSOR_FORMAT, initialOutlookCalendarCursor } from './outlook-calendar-protocol.js';
@@ -39,7 +40,8 @@ export async function microsoftCloudEnrollmentStatus(env){
  for(const spec of specs){
   const source=await env.DB.prepare('SELECT status,stale_reason,last_ingest_at FROM sources WHERE name=?').bind(spec.source).first();
   sources.push({kind:spec.source,enrolled:Boolean(spec.current),status:source?.status??'pending',
-   missing:source?.stale_reason??null,last_ingest_at:source?.last_ingest_at??null});
+   missing:source?.stale_reason==='OUTLOOK_ATTACHMENT_CONTENTS_NOT_READ'?null:source?.stale_reason??null,
+   ...(source?.stale_reason==='OUTLOOK_ATTACHMENT_CONTENTS_NOT_READ'?{note:OUTLOOK_ATTACHMENT_NOTE}:{}),last_ingest_at:source?.last_ingest_at??null});
  }
  if(!calendar)sources.push({kind:OUTLOOK_CALENDAR_SOURCE,enrolled:false,status:'needs_reconnect',missing:'MICROSOFT_CALENDAR_SCOPE_MISSING',last_ingest_at:null});
  const enrolled=specs.every(s=>s.current);

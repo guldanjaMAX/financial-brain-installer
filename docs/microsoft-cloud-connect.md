@@ -100,8 +100,9 @@ cron ticks. No browser or laptop is needed for those refreshes.
 
 All attachment metadata, including inline attachments, is requested with `$select`
 that excludes contentBytes. Attachment contents are missing. That omission is
-stored in document metadata/text and remains an incomplete Sources status, even
-after a selected-folder pass. Financial completeness cannot be inferred from it.
+stored in document metadata/text and shown as a coverage note. A completed
+selected-folder pass is ready; this expected attachment limit is not a sync error.
+Complete mailbox history and financial completeness cannot be inferred from it.
 Provider removals retain evidence and add a provider-status record. Owner removals
 are respected. The connector never sends mail or deletes provider content.
 

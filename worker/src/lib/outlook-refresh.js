@@ -38,10 +38,10 @@ function authorizationGuard(bound,consent){
 }
 function receipt(complete=false,attachmentsOmitted=false){
  return prepare(`UPDATE sources SET
- status=CASE WHEN ? OR stale_reason='OUTLOOK_ATTACHMENT_CONTENTS_NOT_READ' THEN 'error' ELSE ? END,
+ status=?,
  stale_reason=CASE WHEN ? OR stale_reason='OUTLOOK_ATTACHMENT_CONTENTS_NOT_READ' THEN 'OUTLOOK_ATTACHMENT_CONTENTS_NOT_READ' ELSE ? END,
  last_ingest_at=CASE WHEN ? THEN strftime('%Y-%m-%dT%H:%M:%fZ','now') ELSE last_ingest_at END
- WHERE name='outlook' AND kind='microsoft'`).bind(Number(attachmentsOmitted),complete?'ready':'pending',
+ WHERE name='outlook' AND kind='microsoft'`).bind(complete?'ready':'pending',
  Number(attachmentsOmitted),complete?null:'OUTLOOK_REFRESH_PENDING',Number(complete));
 }
 async function statusEnvelope(id,state){

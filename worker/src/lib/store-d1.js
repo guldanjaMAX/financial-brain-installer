@@ -1,3 +1,4 @@
+import { OUTLOOK_ATTACHMENT_NOTE } from './cloud-sync-status.js';
 import { maskedDropboxScope, dropboxCursorCustody } from "./dropbox-configuration.js";
 import { ownerSourceStatus } from "./owner-source-status.js";
 import { sourceHealthProjection } from './health-causes.js';
@@ -4182,6 +4183,9 @@ function operationalFreshness(s, now) {
   const started = timestampMs(s.indexing_started_at);
   const indexingMs = Number.isFinite(started) ? Math.max(0, now - started) : null;
 
+  if (s.name === 'outlook' && s.kind === 'microsoft' && s.stale_reason === 'OUTLOOK_ATTACHMENT_CONTENTS_NOT_READ' && ['ready','pending'].includes(status)) {
+    return { state: status === 'ready' ? null : 'indexing', reason: OUTLOOK_ATTACHMENT_NOTE, indexingMs };
+  }
   if (s.stale_reason === GOOGLE_CONTENT_PENDING) {
     return { state: "indexing", reason: googleContentSummary(s), indexingMs };
   }
@@ -4956,6 +4960,7 @@ export async function freshnessReport(env, { now = Date.now(), sourceNames = nul
           : `${s.stored_documents} stored ${s.stored_documents === 1 ? 'record' : 'records'}. ${s.text_documents} ${s.text_documents === 1 ? 'has' : 'have'} text available to search.`;
         reason = [reason, storage].filter(Boolean).join(' ');
       }
+      if (s.name === 'outlook' && s.kind === 'microsoft' && s.stale_reason === 'OUTLOOK_ATTACHMENT_CONTENTS_NOT_READ') reason = [reason, OUTLOOK_ATTACHMENT_NOTE].filter(Boolean).join(' ');
       const providerCode = parseStoredHelpProvider(helpProviderForSource(s.kind), latestRun?.failure_evidence)?.code;
       const signIn = signIns.get(s.name);
       const needsSignIn = signIn?.needsYou && !unregistered && !retirement.retired;
