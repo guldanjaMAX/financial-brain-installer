@@ -42,6 +42,7 @@ import {
   readSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   renameSync,
   unlinkSync,
   writeSync,
@@ -1076,6 +1077,13 @@ function validateInstalledArgumentContract(reference, plist) {
 }
 
 export const UPDATE_SCHEDULER_FOREIGN = "Ask your installer to review the other app's refresh setting before updating your Brain.";
+const foreignUpdateScheduler = options => Object.assign(new Error(UPDATE_SCHEDULER_FOREIGN, options), { ownerMessage: UPDATE_SCHEDULER_FOREIGN });
+const savedDefinitionBytes = file => {
+  if (typeof file.serialized !== "string" || (file.encoding !== undefined && file.encoding !== "base64")) throw foreignUpdateScheduler();
+  const bytes = Buffer.from(file.serialized, file.encoding ?? "utf8");
+  if (bytes.length < 1 || bytes.length > MAX_INSTALLED_PLIST_BYTES || bytes.toString(file.encoding ?? "utf8") !== file.serialized) throw foreignUpdateScheduler();
+  return bytes;
+};
 
 // Replacement authority is narrower than execution authority. An older owned
 // runner may have no hash flag, but must still bind this exact manifest, job
@@ -1091,7 +1099,7 @@ function repairableInstalledArguments(reference, plist) {
       !ours(args[1], reference.schedulerPath) || basename(args[1]) !== basename(reference.spec.defaultSchedulerPath()) ||
       extra.some((arg, index) => args[index + 2] !== arg) || args[run] !== "run" || args[run + 1] !== reference.path ||
       args[run + 2] !== "--brain" || !ours(args[run + 3], reference.brainPath) || basename(args[run + 3]) !== "brain.mjs") {
-    throw new Error(UPDATE_SCHEDULER_FOREIGN);
+    throw foreignUpdateScheduler();
   }
   return args;
 }
@@ -1099,23 +1107,31 @@ function repairableInstalledArguments(reference, plist) {
 function updateSavedDefinitions(reference, options) {
   const directory = dirname(reference.plistPath);
   const definitions = [];
+  for (const path of [dirname(directory), directory]) {
+    const stat = lstatIfPresent(path);
+    if (stat && (!stat.isDirectory() || stat.isSymbolicLink() || stat.uid !== (options.currentUid ?? currentUserId()))) throw foreignUpdateScheduler();
+  }
   if (!existsSync(directory)) return definitions;
-  for (const name of readdirSync(directory).filter(name => name.endsWith(".plist")).sort()) {
+  if (realpathSync(directory) !== join(realpathSync(reference.home), "Library", "LaunchAgents")) throw foreignUpdateScheduler();
+  const files = readdirSync(directory).filter(name => name.endsWith(".plist")).sort();
+  if (files.length > 4096) throw foreignUpdateScheduler();
+  for (const name of files) {
     const path = join(directory, name);
     let bytes, plist;
     try {
       bytes = readInstalledDefinitionBytes(path, options);
       plist = parseInstalledPlist(bytes, options);
     } catch (error) {
-      if (path === reference.plistPath) throw Object.assign(new Error(UPDATE_SCHEDULER_FOREIGN, { cause: error }), { ownershipProof: "saved definition" });
+      if (path === reference.plistPath) throw Object.assign(foreignUpdateScheduler({ cause: error }), { ownershipProof: "saved definition" });
       continue;
     }
     if (path !== reference.plistPath && plist.Label !== reference.label) continue;
-    const serialized = bytes.toString("utf8");
-    if (!Buffer.from(serialized).equals(bytes)) throw new Error(UPDATE_SCHEDULER_FOREIGN);
+    const text = bytes.toString("utf8");
+    const encoding = Buffer.from(text).equals(bytes) ? undefined : "base64";
+    const serialized = encoding ? bytes.toString(encoding) : text;
     try { repairableInstalledArguments(reference, plist); }
-    catch (error) { throw Object.assign(new Error(UPDATE_SCHEDULER_FOREIGN, { cause: error }), { ownershipProof: "manifest binding" }); }
-    definitions.push({ path, serialized });
+    catch (error) { throw Object.assign(foreignUpdateScheduler({ cause: error }), { ownershipProof: "manifest binding" }); }
+    definitions.push({ path, serialized, ...(encoding ? { encoding } : {}) });
   }
   return definitions;
 }
@@ -1191,8 +1207,8 @@ export function captureInstalledSchedulerDefinition(manifestPath, options = {}) 
   if (savedDefinitions && loaded) {
     const definition = savedDefinitions.find(file => file.path === loadedPath);
     if (!definition || JSON.stringify(parseLoadedArguments(result.stdout)) !==
-        JSON.stringify(parseInstalledPlist(Buffer.from(definition.serialized), options).ProgramArguments)) {
-      throw Object.assign(new Error(UPDATE_SCHEDULER_FOREIGN), { ownershipProof: "loaded definition" });
+        JSON.stringify(parseInstalledPlist(savedDefinitionBytes(definition), options).ProgramArguments)) {
+      throw Object.assign(foreignUpdateScheduler(), { ownershipProof: "loaded definition" });
     }
   }
   const repairSnapshot = savedDefinitions ? { savedDefinitions, loadedPath, repairRequired: true } : {};
@@ -1209,8 +1225,8 @@ export function captureInstalledSchedulerDefinition(manifestPath, options = {}) 
   }
 
   const bytes = readInstalledDefinitionBytes(reference.plistPath, options);
-  const serialized = bytes.toString("utf8");
-  if (!Buffer.from(serialized, "utf8").equals(bytes)) {
+  const serialized = savedDefinitions?.find(file => file.path === reference.plistPath)?.serialized ?? bytes.toString("utf8");
+  if (!options.repairOwned && !Buffer.from(serialized, "utf8").equals(bytes)) {
     throw new Error(`the installed ${reference.spec.schedulerNoun} definition is not valid UTF-8`);
   }
   const plist = parseInstalledPlist(bytes, options);
@@ -1280,7 +1296,7 @@ export function installScheduler(manifestPath, options = {}) {
   mkdirSync(dirname(plan.plistPath), { recursive: true, mode: 0o700 });
   assertSchedulerLockDirectory(plan);
 
-  const priorPlist = existsSync(plan.plistPath) ? readFileSync(plan.plistPath, "utf-8") : null;
+  const priorPlist = existsSync(plan.plistPath) ? readFileSync(plan.plistPath) : null;
   // Stage and chmod the complete definition before touching a working service.
   // A disk-full or permissions failure therefore cannot unload the old job.
   const stagePlist = options.stagePlist || stageAtomicWrite;
@@ -1532,22 +1548,24 @@ function pauseUpdateScheduler(manifestPath, options) {
 // so a later foreign edit can never be overwritten using an old receipt.
 function restoreUpdateScheduler(manifestPath, snapshot, options) {
   const plan = buildSchedulerReference(manifestPath, options);
-  if (snapshot.path !== plan.plistPath || snapshot.service !== plan.service) throw new Error(UPDATE_SCHEDULER_FOREIGN);
+  if (snapshot.path !== plan.plistPath || snapshot.service !== plan.service) throw foreignUpdateScheduler();
+  if (!Array.isArray(snapshot.savedDefinitions) || snapshot.savedDefinitions.length > 4096 || new Set(snapshot.savedDefinitions.map(file => file.path)).size !== snapshot.savedDefinitions.length ||
+      (snapshot.wasLoaded && !snapshot.savedDefinitions.some(file => file.path === snapshot.loadedPath))) throw foreignUpdateScheduler();
   for (const saved of snapshot.savedDefinitions) {
-    if (dirname(saved.path) !== dirname(plan.plistPath) || !saved.path.endsWith(".plist")) throw new Error(UPDATE_SCHEDULER_FOREIGN);
-    repairableInstalledArguments(plan, parseInstalledPlist(Buffer.from(saved.serialized), options));
+    if (dirname(saved.path) !== dirname(plan.plistPath) || !saved.path.endsWith(".plist")) throw foreignUpdateScheduler();
+    repairableInstalledArguments(plan, parseInstalledPlist(savedDefinitionBytes(saved), options));
   }
   const current = captureInstalledSchedulerDefinition(manifestPath, { ...options, repairOwned: true });
   const desired = (() => { try { return renderLaunchAgentPlist(validateSchedulerReference(plan), { registrationOnly: true }); } catch { return null; } })();
   for (const file of current.savedDefinitions) {
     if (!snapshot.savedDefinitions.some(saved => saved.path === file.path && saved.serialized === file.serialized) &&
-        !(file.path === plan.plistPath && file.serialized === desired)) throw new Error(UPDATE_SCHEDULER_FOREIGN);
+        !(file.path === plan.plistPath && file.serialized === desired)) throw foreignUpdateScheduler();
   }
   const launchctl = options.launchctl || defaultLaunchctl;
   if (launchctl(["disable", plan.service])?.status !== 0 ||
       (current.wasLoaded && launchctl(["bootout", plan.service])?.status !== 0)) throw new Error("The saved refresh could not be restored.");
   for (const file of current.savedDefinitions) if (!snapshot.savedDefinitions.some(saved => saved.path === file.path)) unlinkSync(file.path);
-  for (const saved of snapshot.savedDefinitions) atomicWrite(saved.path, saved.serialized);
+  for (const saved of snapshot.savedDefinitions) atomicWrite(saved.path, savedDefinitionBytes(saved));
   if (launchctl([snapshot.wasDisabled ? "disable" : "enable", plan.service])?.status !== 0 ||
       (snapshot.wasLoaded && launchctl(["bootstrap", plan.domain, snapshot.loadedPath ?? snapshot.path])?.status !== 0)) throw new Error("The saved refresh could not be restored.");
   const restored = captureInstalledSchedulerDefinition(manifestPath, { ...options, repairOwned: true });

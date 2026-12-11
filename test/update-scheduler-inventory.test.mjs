@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { basename, dirname, join } from "node:path";
 import { tmpdir } from "node:os";
@@ -843,11 +843,69 @@ for (const defect of ["foreign-label", "foreign-manifest"]) macTest(`update pres
     f.installFile(changed, bytes);
     await assert.rejects(cmdUpdate(f.manifestPath, f.options), error => {
       assert.match(error.message, /Ask your installer to review the other app's refresh setting before updating your Brain\./u);
+      assert.equal(error.ownerMessage, error.message, "the public CLI can render this stop as one actionable sentence");
       return true;
     });
     assert.ok(f.calls.some(call => call[0] === "print" && call[1] === plan.service), "ownership decision was reached");
     assert.equal(f.upgrades(), 0);
     assert.equal(f.calls.some(call => ["disable", "enable", "bootout", "bootstrap"].includes(call[0])), false);
     assert.equal(readFileSync(plan.plistPath, "utf8"), bytes);
+  } finally { f.close(); }
+});
+
+macTest("update refuses a redirected LaunchAgents folder before changing any job", async () => {
+  const f = imessageFixture("0.4.46");
+  try {
+    const plan = buildImessageSchedulerPlan(f.manifestPath, { ...f.native, nodePath: process.execPath });
+    const bytes = renderLaunchAgentPlist(plan);
+    f.installFile(plan, bytes);
+    const directory = dirname(plan.plistPath);
+    renameSync(directory, join(f.home, "other-jobs"));
+    symlinkSync("../other-jobs", directory);
+    await assert.rejects(cmdUpdate(f.manifestPath, f.options), /Ask your installer to review the other app's refresh setting/u);
+    assert.equal(f.upgrades(), 0);
+    assert.equal(f.calls.some(call => ["disable", "enable", "bootstrap", "bootout"].includes(call[0])), false);
+    assert.ok(f.calls.some(call => call[0] === "print" && call[1] === plan.service));
+    assert.equal(readFileSync(plan.plistPath, "utf8"), bytes);
+  } finally { f.close(); }
+});
+
+test("update saves and restores an owned binary plist byte for byte", { skip: process.platform !== "darwin" }, async () => {
+  const f = imessageFixture("0.4.46");
+  try {
+    const plan = buildImessageSchedulerPlan(f.manifestPath, { ...f.native, nodePath: process.execPath });
+    const binary = childProcess.spawnSync("/usr/bin/plutil", ["-convert", "binary1", "-o", "-", "--", "-"], {
+      input: renderLaunchAgentPlist(plan), env: { LC_ALL: "C" },
+    });
+    assert.equal(binary.status, 0, "native plist serializer reached the binary case");
+    assert.equal(binary.stdout.subarray(0, 8).toString(), "bplist00");
+    f.installFile(plan, binary.stdout);
+    f.loaded.delete(plan.service);
+    let binaryParses = 0;
+    f.native.parseInstalledPlist = bytes => {
+      if (!bytes.subarray(0, 8).equals(Buffer.from("bplist00"))) return parsePlist(bytes);
+      binaryParses++;
+      const result = childProcess.spawnSync("/usr/bin/plutil", ["-convert", "json", "-o", "-", "--", "-"], { input: bytes, env: { LC_ALL: "C" } });
+      assert.equal(result.status, 0);
+      return JSON.parse(result.stdout.toString());
+    };
+    const snapshot = captureInstalledSchedulerDefinition(f.manifestPath, { ...f.native, spec: IMESSAGE_SCHEDULER_SPEC, repairOwned: true });
+    await cmdUpdate(f.manifestPath, f.options);
+    assert.equal(f.upgrades(), 1);
+    assert.ok(binaryParses > 0, "the real binary bytes reached installed-definition parsing");
+    assert.equal(restoreScheduler(f.manifestPath, snapshot, { ...f.native, spec: IMESSAGE_SCHEDULER_SPEC }).verified, true);
+    assert.deepEqual(readFileSync(plan.plistPath), binary.stdout);
+  } finally { f.close(); }
+});
+
+macTest("update does not invent a missing legacy provider job beside its daily owner", async () => {
+  const f = fixture();
+  try {
+    f.m.corpora = { slack: { enabled: true } };
+    writeFileSync(f.manifestPath, JSON.stringify(f.m), { mode: 0o600 });
+    await cmdUpdate(f.manifestPath, f.options);
+    assert.equal(f.upgrades(), 1, "the provider case reached the update boundary");
+    assert.ok(f.calls.some(call => call[0] === "print" && call[1].endsWith(".slack-ingest")), "the missing legacy job was inspected");
+    assert.equal(f.calls.some(call => call[0] === "bootstrap"), false, "daily-owned providers must not acquire a competing legacy runner");
   } finally { f.close(); }
 });

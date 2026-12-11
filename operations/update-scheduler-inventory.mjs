@@ -119,6 +119,7 @@ export function requireUpdateSchedulers(rows) {
   if (rows.some(row => row.state === "COULD NOT MOVE")) {
     const error = new Error(`Update incomplete.\n${renderUpdateSchedulerRows(rows)}`);
     error.code = "UPDATE_SCHEDULERS_INCOMPLETE";
+    error.ownerMessage = "Ask your installer to review the refresh setting before updating your Brain.";
     error.scheduler_results = rows;
     throw error;
   }

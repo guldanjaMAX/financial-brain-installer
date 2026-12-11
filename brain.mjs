@@ -31860,6 +31860,12 @@ async function captureExistingOwnedSchedulers(m, manifestPath, options = {}) {
           typeof snapshot.path !== "string" || typeof snapshot.service !== "string"))) {
       throw new Error(`the owned ${sourceKey} scheduler did not return a safe pre-update snapshot`);
     }
+    // Messages requires its separate minute-by-minute capture job. Other
+    // enabled sources can already belong to the permanent daily task; absence
+    // of a legacy plist is not consent to create a second ingestion owner.
+    if (!snapshot.exists && !snapshot.savedDefinitions?.length && spec?.kind !== "imessage-capture") {
+      snapshot = { ...snapshot, repairRequired: false };
+    }
     snapshots.push({ kind, sourceKey, ...(provider ? { provider } : {}), module,
       snapshot });
   };
