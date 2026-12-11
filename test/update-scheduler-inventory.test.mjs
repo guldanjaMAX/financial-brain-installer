@@ -948,3 +948,25 @@ macTest("loaded Messages job without a plist gives an owner action before update
     assert.ok(f.calls.every(call => ["print", "list", "print-disabled"].includes(call[0])));
   } finally { f.close(); }
 });
+
+macTest("a second Messages label for this manifest stops before any writer is paused", async () => {
+  const f = imessageFixture("0.4.46");
+  try {
+    const plan = buildImessageSchedulerPlan(f.manifestPath, { ...f.native, nodePath: process.execPath });
+    f.installFile(plan, renderLaunchAgentPlist(plan));
+    const duplicate = { ...plan, label: `${plan.label}-old`, service: `${plan.service}-old`, plistPath: plan.plistPath.replace(".plist", "-old.plist") };
+    f.installFile(duplicate, renderLaunchAgentPlist(duplicate));
+    let parses = 0;
+    f.options.dailyRefreshOptions.legacySchedulerOptions.parseInstalledPlist = bytes => { parses++; return parsePlist(bytes); };
+    await assert.rejects(cmdUpdate(f.manifestPath, f.options), error => {
+      assert.equal(error.code, "UPDATE_SCHEDULERS_INCOMPLETE");
+      assert.equal(error.ownerChecklist, true);
+      assert.match(error.ownerMessage, /Help with my Brain/);
+      return true;
+    });
+    assert.ok(parses >= 2, "both saved Messages definitions reached inspection");
+    assert.equal(f.upgrades(), 0);
+    assert.ok(f.loaded.has(plan.service) && f.loaded.has(duplicate.service));
+    assert.ok(f.calls.every(call => ["print", "list", "print-disabled"].includes(call[0])));
+  } finally { f.close(); }
+});

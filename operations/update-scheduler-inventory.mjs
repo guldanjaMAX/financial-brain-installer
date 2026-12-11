@@ -324,6 +324,21 @@ export async function captureAdditionalUpdateSchedulers(m, manifestPath, options
       refuse(spec.kind, captureProofFailure(error, spec));
     }
   }
+  // A historical label can still invoke this manifest. Never leave that writer
+  // active while the current label is paused for migration.
+  const messagesIdentity = core.schedulerIdentity(manifestPath, { ...native, spec: IMESSAGE_SCHEDULER_SPEC });
+  for (const file of files) {
+    if (file === basename(messagesIdentity.plistPath) || !file.startsWith("com.brain-installer.")) continue;
+    let candidate;
+    try { candidate = readPlist(join(directory, file), native).plist; } catch { continue; }
+    const args = candidate.ProgramArguments;
+    if (basename(args[1] ?? "") !== "imessage-scheduler.mjs" || args[2] !== "run" || args[3] !== resolve(manifestPath)) continue;
+    const error = new Error("A second Messages scheduler is bound to this manifest; update did not start.");
+    error.code = "UPDATE_SCHEDULERS_INCOMPLETE";
+    error.ownerChecklist = true;
+    error.ownerMessage = 'Messages capture needs a check; say "Help with my Brain", then retry the update.';
+    throw error;
+  }
   for (const file of files) {
     if (!/^com\.brain-installer\.[a-z0-9-]+\.curated-sync\.plist$/u.test(file)) continue;
     const path = join(directory, file);
