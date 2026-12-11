@@ -1,5 +1,6 @@
 import { CLOUD_OWNED_REFRESH_REASON, inventoryOwnerSourceStatus, ownerSourceStatus } from "../worker/src/lib/owner-source-status.js";
 import { recoverManifestDailyTransaction } from "./manifest-daily-transaction.mjs";
+import { runPendingUpdateRecovery } from "./pending-update-recovery.mjs";
 import { sourceProgress, sourceRetryPermitted, SOURCE_PROGRESS_ACTION } from './source-progress-policy.mjs';
 import { readSourceCheckpoint } from './source-progress-checkpoint.mjs';
 import { reportDailyHealth } from './health-causes.mjs';
@@ -1077,7 +1078,27 @@ async function executeDailyRefreshCli(path, m, options, beginObservation, prepar
       options = { ...options, expectedDefinitionHash: recovered.definition_hash };
     }
   }
+  // The registered definition can be disabled or obsolete precisely because
+  // the update was interrupted. Settle its durable intent before applying
+  // ordinary daily admission, without admitting any source under that fence.
   let plan = await buildPlan(m, path, planOptions);
+  const pendingRecovery = await runPendingUpdateRecovery(path, {
+    identity: plan.identity, home: options.home, platform: options.platform,
+    machineLockRoot: options.machineLockRoot, brainModule: options.brainModule,
+    readTransaction: options.readUpdateTransaction,
+    ...options.updateRecoveryOptions,
+  });
+  if (pendingRecovery.recovered) {
+    m = JSON.parse(readFileSync(path, "utf8"));
+    plan = await buildPlan(m, path, planOptions);
+    if (options.expectedDefinitionHash === pendingRecovery.previous_definition_hash) {
+      const definition = buildDailyRefreshDefinition(plan, {
+        platform: options.platform ?? process.platform, ...options.definitionOptions,
+        includeOwnerLogon: options.definitionOptions?.includeOwnerLogon !== false,
+      });
+      options = { ...options, expectedDefinitionHash: definition.definition_hash };
+    }
+  }
   const execute = async (begin, getPreparedDirectory) => {
     const receiptWriter = options.writeReceipt ?? dailyReceiptWriter(plan, options);
     const readUpdateTransaction = options.readUpdateTransaction ?? readDailyRefreshUpdateTransaction;

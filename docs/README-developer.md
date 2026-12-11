@@ -2298,6 +2298,16 @@ checks the fence only after acquiring the lifecycle lease. A retry reuses the
 saved authorization even when the updated manifest fingerprint changed, and
 cannot restore or clear recovery until fresh active, query-ready, queue-zero
 proof and exact scheduler reconciliation succeed.
+Before any importer is disabled, update also registers an independent owned
+recovery job at the daily cadence (and owner logon on Windows). Its executable
+closure is saved outside the directories a package swap can move. The existing
+daily-update transaction remains the sole pending-work record. The recovery job
+and the ordinary daily entry reclaim only a dead updater's canonical lease,
+finish the verified update, then re-plan source work after fence clearance.
+An interrupted package extraction with explicit pre-dispatch proof instead
+restores the exact old runtime and captured schedules. An unavailable service
+keeps the recovery authorization and schedules another automatic attempt;
+neither recovery path enables imports over an unproved remote generation.
 `daily on` and `daily off` save owner intent in `operations.daily_refresh`
 while holding the same lifecycle lease.
 

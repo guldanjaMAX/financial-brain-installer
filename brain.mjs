@@ -166,6 +166,7 @@ import {
   withBrainLifecycleLockWait,
 } from "./operations/brain-lifecycle-lock.mjs";
 import { dailyHelpProbeStore, dailySourceAttention, dailyOwnerAttention, readDailyObservation, renderDailyObservation } from "./operations/daily-refresh-observation.mjs";
+import { preparePendingUpdateRecovery } from "./operations/pending-update-recovery.mjs";
 import { dailyHelpIntakeRow } from "./operations/daily-help-intake.mjs";
 import { checkUpdateAnswerKey, readUpdateAnswerKeySecretNames } from "./operations/update-key-preflight.mjs";
 import { createMigrationStatementIntentStore } from "./operations/migration-statement-intent.mjs";
@@ -37510,7 +37511,7 @@ function finishUpdateSelfcheck(checkpoint, before, after, save, options, command
 }
 
 async function cmdUpdateWithPrompts(manifestPath, options = {}) {
-  const ownerUpdate = IS_MAIN || options.scheduledQueueUpdate === true;
+  const ownerUpdate = IS_MAIN || options.scheduledQueueUpdate === true || options.pendingUpdateRecovery === true;
   observeHelpUpdateStep("discovery");
   // Remote dispatch evidence for a private-update parent (see cmdUpdate).
   const failureState = options.updateFailureState ?? { remote: "not_started" };
@@ -37644,7 +37645,7 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
     return { queueReady: backlog?.pending === 0 && !backlog.pending_is_capped && canWaitForUpdateQueue(backlog) };
   }
   const automationToken = !interactive && Boolean(process.env.CLOUDFLARE_API_TOKEN);
-  const windowsSignInWindow = windowsUpdatePlatform(options) === "win32" && !options.scheduledQueueUpdate;
+  const windowsSignInWindow = windowsUpdatePlatform(options) === "win32" && !options.scheduledQueueUpdate && !options.pendingUpdateRecovery;
   const updateOAuthOptions = { ...(options.oauthOptions || {}),
     ...(windowsSignInWindow ? { platformName: "win32", windowsSignInWindow: true } : {}) };
   const resultingAnswerManifest = updateAnswerManifest(installedManifest, { legacyModelSwitch: true });
@@ -37734,7 +37735,7 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
       throw refusal;
     }
   }
-  const progress = (IS_MAIN || options.updateProgressOptions) ? openUpdateProgress({
+  const progress = (IS_MAIN || options.pendingUpdateRecovery || options.updateProgressOptions) ? openUpdateProgress({
     manifestPath: pin.target, version: PRODUCT_VERSION, pinManifest: pinUpdateManifest,
     // Use shipped payload roots: npm excludes a checkout package-lock.json.
     runtimeSha256: provenanceTargetRuntimePackageFingerprint({ files: [
@@ -37825,6 +37826,7 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
     let existingDailyTransaction = null;
     let dailyAuthorizedDefinition = null;
     let dailyReconciliation = { daily_definition: "pending", source_expectations: "pending" };
+    let dailyRecovery;
     let persistDailyTransaction = null;
     let manageDailyDefinition = false;
     let manageAnyLocalSchedule = false;
@@ -37883,6 +37885,7 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
       manageDailyDefinition = Object.hasOwn(beforeUpdateManifest?.operations || {}, "daily_refresh") ||
         dailyStatus.installed === true;
       existingDailyTransaction = readDailyRefreshUpdateTransaction(dailyPlan.identity, dailyTransactionOptions);
+      dailyRecovery = existingDailyTransaction?.recovery;
       // A disconnected configured source can make the desired daily plan
       // unrunnable. Discover that before pausing jobs or changing the Worker,
       // rather than failing reconciliation after a successful migration.
@@ -37952,10 +37955,15 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
         authorizedDefinition: dailyAuthorizedDefinition,
         reconciliation: dailyReconciliation,
         remoteMutationMayHaveStarted,
+        recovery: dailyRecovery,
       }, dailyTransactionOptions);
       manageAnyLocalSchedule = Boolean(existingDailyTransaction) || manageDailyDefinition || legacySnapshots.some((entry) => entry.snapshot?.exists || entry.snapshot?.repairRequired) || bridgeSnapshots.length > 0;
       if (selfcheck) verifySelfcheckCheckpoint(() => selfcheckCheckpoint.claim(beforeSelfcheck));
       if (manageAnyLocalSchedule) {
+        dailyRecovery ??= preparePendingUpdateRecovery(dailyPlan, {
+          ...dailyTransactionOptions,
+          ...options.dailyRefreshOptions?.recoverySchedulerOptions,
+        });
         persistDailyTransaction("preparing");
         dailyTransactionActive = true;
       }
@@ -38062,8 +38070,8 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
       throw error;
     }
     failureState.remote = "verified";
-    if (IS_MAIN) {
-      try { activateStableRuntime(); }
+    if (IS_MAIN || options.pendingUpdateRecovery) {
+      try { activateStableRuntime({ home: options.home }); }
       catch (error) {
         if (dailyTransactionActive) persistDailyTransaction("recovery_required");
         throw error;
@@ -38568,7 +38576,7 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
     ? attention.map(message => renderCliCommands(message, { platform: options.platformName ?? options.platform ?? process.platform }))
     : attention;
   let finishedBrain;
-  if (IS_MAIN || options.finishedBrainReaders) {
+  if (ownerUpdate || options.finishedBrainReaders) {
     const result = await observeUpdateFinishCheck(() => readFinishedBrain(pin.target, {...options, afterUpdate: true}), {
       ...finishOptions, classify: value => value.finish_state ?? (value.finished ? 'passed' : 'not_finished'),
     });

@@ -6,6 +6,7 @@ the brain, not for whoever built it: what changed for them, and what to check.
 
 ## 0.4.48 (2026-12-11)
 
+- An interrupted update resumes automatically at the next scheduled run. If package installation stopped before changing your Brain, its previous tools and daily task are restored automatically.
 - Update with one step, including owners installed through Setup. If Messages needs Full Disk Access, update guidance keeps the action visible when completion is withheld.
 
 ## 0.4.47 (2026-12-09)

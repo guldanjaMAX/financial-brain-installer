@@ -88,11 +88,13 @@ export async function installPrivateUpdatePackage({ bytes, offer, manifestPath, 
       return error;
     };
     try {
-      schedule = await preparePrivateUpdateSchedule(manifest, manifestPath, environment, scheduleOptions, lifecycleLockOptions);
+      schedule = await preparePrivateUpdateSchedule(manifest, manifestPath, environment,
+        { ...scheduleOptions, brainPath: join(runtimeRoot, "brain.mjs") }, lifecycleLockOptions);
       schedulePrepared = true;
       // A sibling on the same volume permits rename-only replacement/rollback.
       // Keep the prior runtime and exact archive as private recovery material.
       staging = mkdtempSync(join(dirname(runtimeRoot), ".brain-private-update-"));
+      schedule?.setSwapJournal(join(staging, "swap.json"));
       if (platform === "win32") restrictDirectory(staging, { environment });
       mkdirSync(join(staging, "cache"), { mode: 0o700 });
       writeFileSync(join(staging, "candidate.tgz"), bytes, { flag: "wx", mode: 0o600 });

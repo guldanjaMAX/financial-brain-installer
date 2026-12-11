@@ -8,7 +8,7 @@ import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { privateRuntimeInventory } from "./private-update-runtime.mjs";
 import { readStableRegularFile } from "./package-bundle-verifier.mjs";
-import { withBrainLifecycleLock } from "./brain-lifecycle-lock.mjs";
+import { readBrainRecoveryFence, withBrainLifecycleLock } from "./brain-lifecycle-lock.mjs";
 import { replaceFileWithRetrySync } from "./rename-retry.mjs";
 
 const sleepSync = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
@@ -55,7 +55,7 @@ function durable(path, value, platform) {
 
 // Copy the reviewed static module closure, not the old installed package. The
 // latter need not contain the new recovery implementation. No npm is involved.
-function saveRecoveryCode(destination) {
+export function saveRecoveryCode(destination, entries = [fileURLToPath(import.meta.url)]) {
   const sourceRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
   const seen = new Set();
   function copy(source) {
@@ -68,10 +68,22 @@ function saveRecoveryCode(destination) {
     copyFileSync(source, target);
     const code = readFileSync(source, "utf8");
     for (const match of code.matchAll(/^(?:import|export)\s+(?:[^;]*?\s+from\s+)?["'](\.[^"']+)["']/gmu)) {
-      if (match[1].endsWith(".mjs")) copy(resolve(dirname(source), match[1]));
+      if (/\.(?:mjs|js)$/u.test(match[1])) copy(resolve(dirname(source), match[1]));
+    }
+    for (const match of code.matchAll(/new URL\(["'](\.[^"']+\.json)["'],\s*import\.meta\.url\)/gu)) {
+      const asset = resolve(dirname(source), match[1]);
+      // A generated entry may mention its future instance journal in a string.
+      // Only product assets exist in this reviewed source closure.
+      if (!existsSync(asset)) continue;
+      const assetPath = relative(sourceRoot, asset);
+      if (assetPath.startsWith("..")) throw new Error("recovery asset escapes product source");
+      const output = join(destination, assetPath);
+      mkdirSync(dirname(output), { recursive: true, mode: 0o700 });
+      copyFileSync(asset, output);
     }
   }
-  copy(fileURLToPath(import.meta.url));
+  for (const entry of entries) copy(entry);
+  writeFileSync(join(destination, "package.json"), '{"type":"module"}\n', { mode: 0o600 });
 }
 
 export function preparePrivateRuntimeSwap({ staging, runtimeRoot, candidate, manifestPath, binding,
@@ -125,7 +137,7 @@ export function preparePrivateRuntimeSwap({ staging, runtimeRoot, candidate, man
 }
 
 export async function recoverPrivateRuntime(journalUrl, { lifecycleLockOptions = {}, rename = renameSync,
-  platform = process.platform, renameOptions = {},
+  platform = process.platform, renameOptions = {}, lifecycleLease, preDispatchTransaction,
 } = {}) {
   const journalPath = journalUrl instanceof URL ? fileURLToPath(journalUrl) : journalUrl;
   const staging = realpathSync(dirname(journalPath));
@@ -138,12 +150,15 @@ export async function recoverPrivateRuntime(journalUrl, { lifecycleLockOptions =
       !["prepared", "forward_remove", "forward_install", "installed", "rollback_remove", "rollback_restore", "restored", "child_started"].includes(value.phase)) {
     throw new Error("invalid swap receipt");
   }
-  return withBrainLifecycleLock({ ...value.lock, ...lifecycleLockOptions, manifestPath: value.manifestPath, operation: "update" }, () => {
+  const recover = () => {
+    lifecycleLease?.assertOwned();
+    const preDispatchRollback = lifecycleLease && preDispatchTransaction?.remote_mutation_may_have_started === false &&
+      readBrainRecoveryFence({ ...value.lock, ...lifecycleLockOptions, manifestPath: value.manifestPath })?.transaction_id === preDispatchTransaction.transaction_id;
     const fingerprint = createHash("sha256").update(readFileSync(value.manifestPath)).digest("hex");
     if (fingerprint !== value.binding.fingerprint) throw new Error("manifest changed; preserve recovery evidence");
     const current = value.runtimeRoot, backup = join(staging, "prior-runtime"), failed = join(staging, "failed-runtime");
     const valid = (path, expected) => existsSync(path) && privateRuntimeInventory(path) === expected;
-    if (value.phase === "child_started") {
+    if (value.phase === "child_started" && !preDispatchRollback) {
       // Executable repair alone cannot settle a dispatched child's remote or
       // scheduler outcome. Keep its verified candidate for the normal update.
       // Only the live parent can authorize rollback from the bound child proof
@@ -168,5 +183,7 @@ export async function recoverPrivateRuntime(journalUrl, { lifecycleLockOptions =
     }
     if (!valid(current, value.prior)) throw new Error("prior runtime readback failed");
     value.phase = "restored"; durable(journalPath, value, platform);
-  });
+  };
+  if (lifecycleLease) return recover();
+  return withBrainLifecycleLock({ ...value.lock, ...lifecycleLockOptions, manifestPath: value.manifestPath, operation: "update" }, recover);
 }

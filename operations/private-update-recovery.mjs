@@ -9,6 +9,7 @@ import { createNativeDailyRefreshAdapter, pauseDailyRefreshSchedule, restoreDail
   readDailyRefreshUpdateTransaction, writeDailyRefreshUpdateTransaction,
   clearDailyRefreshUpdateTransaction } from "./daily-refresh-scheduler.mjs";
 import { readBrainRecoveryFence } from "./brain-lifecycle-lock.mjs";
+import { preparePendingUpdateRecovery } from "./pending-update-recovery.mjs";
 
 export const PRIVATE_UPDATE_OUTCOME_ENV = "BRAIN_PRIVATE_UPDATE_OUTCOME";
 
@@ -72,6 +73,7 @@ export async function preparePrivateUpdateSchedule(manifest, manifestPath, envir
     ? await captureAdditionalUpdateSchedulers(manifest, manifestPath, additionalOptions) : []);
   let bridges = bridge ? bridge.capture(bridge.inventory(), existing?.bridge_snapshots) : [];
   let transactionId = existing?.transaction_id;
+  let recovery = existing?.recovery;
   const current = () => {
     const receipt = readDailyRefreshUpdateTransaction(plan, transactionOptions);
     if (receipt && receipt.transaction_id !== transactionId) throw new Error("the private update recovery transaction changed");
@@ -79,7 +81,8 @@ export async function preparePrivateUpdateSchedule(manifest, manifestPath, envir
   };
   const persist = (phase, remote = false) => {
     transactionId = writeDailyRefreshUpdateTransaction({ plan, snapshot, phase,
-      legacySnapshots: legacy, bridgeSnapshots: bridges, remoteMutationMayHaveStarted: remote }, transactionOptions).transaction_id;
+      legacySnapshots: legacy, bridgeSnapshots: bridges, remoteMutationMayHaveStarted: remote,
+      recovery }, transactionOptions).transaction_id;
   };
   const pause = async () => {
     current();
@@ -89,6 +92,10 @@ export async function preparePrivateUpdateSchedule(manifest, manifestPath, envir
   };
   const transaction = {
     pause,
+    setSwapJournal(path) {
+      recovery = { ...recovery, swap_journal: path };
+      persist("paused");
+    },
     authorizeRuntimeRollback() {
       if (current()?.remote_mutation_may_have_started !== false) {
         throw new Error("executable rollback lacks durable pre-dispatch authorization");
@@ -133,6 +140,11 @@ export async function preparePrivateUpdateSchedule(manifest, manifestPath, envir
     },
   };
   if (resume) return transaction;
+  if (snapshot.exists || legacy.some(entry => entry.snapshot?.exists) || bridges.length) {
+    recovery = preparePendingUpdateRecovery({ ...plan, cron: snapshot.definition?.cron, timezone: snapshot.definition?.timezone }, {
+      ...transactionOptions, ...options.recoverySchedulerOptions, kind: "private-package", brainPath: options.brainPath,
+    });
+  }
   persist("preparing");
   try {
     await pause();

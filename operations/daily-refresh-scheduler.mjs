@@ -758,6 +758,7 @@ export function writeDailyRefreshUpdateTransaction(input = {}, options = {}) {
     }),
     authorized_definition: authorizedDefinition,
     reconciliation,
+    recovery: input.recovery ?? prior?.recovery ?? null,
     legacy_snapshots: durableLegacySnapshots(legacySnapshots),
     bridge_snapshots: input.bridgeSnapshots ?? prior?.bridge_snapshots ?? [],
   });

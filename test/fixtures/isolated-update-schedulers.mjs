@@ -28,11 +28,22 @@ export function isolatedUpdateSchedulerOptions(home, options = {}) {
   mkdirSync(join(schedulerHome, "Library", "LaunchAgents"), { recursive: true, mode: 0o700 });
   return {
     ...options,
+    recoverySchedulerOptions: options.recoverySchedulerOptions ?? memoryRecoveryScheduler(),
     schedulerAdapter: options.schedulerAdapter ?? { read: () => ({ exists: false }) },
     schedulerOptions: { home: schedulerHome, machineLockRoot: join(schedulerHome, "machine-locks"), uid: 501, ...options.schedulerOptions },
     legacySchedulerOptions: { home: schedulerHome, uid: 501, launchctl: absentLaunchctl, ...options.legacySchedulerOptions },
     bridgeOptions: { adapter: { inventory: () => ({ entries: [], ignored: 0 }) }, ...options.bridgeOptions },
   };
+}
+
+export function memoryRecoveryScheduler() {
+  const states = new Map();
+  return { nodePath: process.execPath, nodePathExists: () => true, nodePathStat: () => ({ isFile: () => true }),
+    nodePathAccess() {}, nodeRealpath: path => path, adapter: {
+    read: identity => states.get(identity.id) ?? null,
+    install: definition => states.set(definition.identity.id, { exists: true, owned: true, enabled: true, loaded: true, definition }),
+    setEnabled: (identity, enabled) => { states.get(identity.id).enabled = enabled; },
+  } };
 }
 
 // Keep the real update path and each test's specific adapters, but give every

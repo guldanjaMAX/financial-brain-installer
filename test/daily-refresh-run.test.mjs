@@ -33,7 +33,7 @@ const mkdtempSync = (...args) => realpathSync.native(makeTempDirectory(...args))
 const plan = Object.freeze({
   ready: true,
   enabled: true,
-  identity: { id: "v1-run" },
+  identity: { id: "v1-0123456789abcdef" },
   manifest_path: "/fixtures/brain.manifest.json",
   manifest_content_hash: "sha256:content",
   source_plan_hash: "sha256:sources",
@@ -1240,7 +1240,7 @@ test("complete and partial source receipts preserve their fields and add closed 
     const source = {
       schema_version: 1,
       kind: "daily_refresh_source",
-      identity: "v1-run",
+      identity: "v1-0123456789abcdef",
       source: "drive",
       status,
       started_at: observedAt,
@@ -1264,7 +1264,7 @@ test("complete and partial source receipts preserve their fields and add closed 
     return [source, {
       schema_version: 1,
       kind: "daily_refresh",
-      identity: "v1-run",
+      identity: "v1-0123456789abcdef",
       status,
       started_at: observedAt,
       completed_at: observedAt,
@@ -1320,7 +1320,7 @@ test("a restarted scheduled runner honors an update recovery-required receipt", 
     writeReceipt: (receipt) => receipts.push(receipt),
     silent: true,
   });
-  assert.equal(transactionReads, 1, "the durable recovery boundary was read after restart");
+  assert.equal(transactionReads, 2, "the incomplete receipt was detected before admission and rechecked under the daily lease");
   assert.equal(runs, 0);
   assert.equal(result.status, "deferred");
   assert.equal(result.reason_code, "update_recovery_required");
@@ -1353,7 +1353,7 @@ test("a recovery fence created while the runner acquires its lease still defers 
     writeReceipt: (receipt) => receipts.push(receipt),
     silent: true,
   });
-  assert.equal(transactionReads, 1, "the recovery boundary was inspected after lease acquisition");
+  assert.equal(transactionReads, 2, "recovery was inspected before admission and again after lease acquisition");
   assert.equal(runs, 0);
   assert.equal(releases, 1);
   assert.equal(result.status, "deferred");
@@ -2289,12 +2289,12 @@ test("daily CLI suites keep the ambient home log canary byte-identical", () => {
   const canaryHome = join(sandbox, "home-sealed");
   const fixtures = join(sandbox, "fixtures");
   const canaryDirectory = join(canaryHome, ".brain", "logs");
-  const canaryLog = join(canaryDirectory, "v1-run", "daily.log");
+  const canaryLog = join(canaryDirectory, "v1-0123456789abcdef", "daily.log");
   const row = {
     started_at: "2026-11-01T00:00:00.000Z", completed_at: "2026-11-01T00:01:00.000Z",
     result: "complete", error: null,
   };
-  mkdirSync(join(canaryDirectory, "v1-run"), { recursive: true, mode: 0o700 });
+  mkdirSync(join(canaryDirectory, "v1-0123456789abcdef"), { recursive: true, mode: 0o700 });
   mkdirSync(fixtures, { mode: 0o700 });
   writeFileSync(canaryLog, `${JSON.stringify({ schema_version: 1, ...row })}\n`, { mode: 0o600 });
 
@@ -2383,7 +2383,7 @@ test("daily CLI suites keep the ambient home log canary byte-identical", () => {
         const allIdentities = readdirSync(logs);
         const identities = allIdentities.filter(name => readdirSync(join(logs,name)).includes("daily.log"));
         for (const name of allIdentities.filter(name => !identities.includes(name))) {
-          assert.equal(name, suite.file === "test/daily-refresh-scheduler.test.mjs" ? "v1-0123456789abcdef" : "v1-run", "the injected plan owns the additional progress directory");
+          assert.equal(name, suite.file === "test/daily-refresh-scheduler.test.mjs" ? "v1-0123456789abcdef" : "v1-0123456789abcdef", "the injected plan owns the additional progress directory");
           assert.deepEqual(readdirSync(join(logs,name)), ["progress.json"], "only the new atomic progress ledger was added");
         }
         assert.equal(identities.length, 1, "the real journal writer reached its explicit fixture home");

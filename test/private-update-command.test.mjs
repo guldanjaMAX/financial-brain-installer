@@ -16,6 +16,7 @@ import { clearDailyRefreshUpdateTransaction, writeDailyRefreshUpdateTransaction 
 import { createTestSymlink } from "./helpers/symlink-capability.mjs";
 import { injectRenameFaults, isDailyUpdateReceipt, isPrivateSwapJournal, refusedThenReplaced } from "./helpers/rename-faults.mjs";
 import { lostByOwnTermination, ownTerminationSource, windowsExitShape } from "./helpers/process-loss.mjs";
+import { memoryRecoveryScheduler } from "./fixtures/isolated-update-schedulers.mjs";
 import { acquireBrainLifecycleLock, adoptParentBrainLifecycleLock, brainLifecycleCoordinates, BRAIN_LIFECYCLE_PARENT_ENV,
   readBrainRecoveryFence, writeBrainRecoveryFence } from "../operations/brain-lifecycle-lock.mjs";
 
@@ -788,6 +789,7 @@ async function auditedPackageArm(arm = "success", enabled = true, audit = {}) {
   const calls = [];
   const state = { exists: true, owned: true, enabled, definition: null };
   const scheduleOptions = { platform: "win32", principal: "sid:S-1-5-21-100-200-300-1001", home: root,
+    recoverySchedulerOptions: memoryRecoveryScheduler(),
     launchctl: () => { throw new Error("host scheduler reached"); },
     quickBooksSchedulerOptions: { adapter: { read: () => ({ exists: false }) } },
     adapter: {
