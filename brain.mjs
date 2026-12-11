@@ -37867,6 +37867,19 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
       manageDailyDefinition = Object.hasOwn(beforeUpdateManifest?.operations || {}, "daily_refresh") ||
         dailyStatus.installed === true;
       existingDailyTransaction = readDailyRefreshUpdateTransaction(dailyPlan.identity, dailyTransactionOptions);
+      // A disconnected configured source can make the desired daily plan
+      // unrunnable. Discover that before pausing jobs or changing the Worker,
+      // rather than failing reconciliation after a successful migration.
+      // Existing recovery must retain its custody and finish through the
+      // recovery path; it cannot be described as a new pre-change stop.
+      if (!existingDailyTransaction && manageDailyDefinition && !dailyPlan.ready) {
+        const message = 'A source needs attention before this update can keep daily imports running; say "Help with my Brain" so I can fix that source and retry the update.';
+        const failure = new Fatal(message);
+        failure.ownerChecklist = true;
+        failure.ownerMessage = message;
+        failure.supportCode = "UPGRADE_FAILED";
+        throw failure;
+      }
       // A resumed receipt that may have dispatched keeps the remote state
       // unknown, so a private parent never restores pre-migration files.
       if (existingDailyTransaction) {
