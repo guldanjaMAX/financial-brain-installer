@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {CURRENT_VERSION} from './helpers/package-version.mjs';
 import {readFileSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs';
 import {spawnSync} from 'node:child_process';
 import {tmpdir} from 'node:os';
@@ -16,7 +17,7 @@ const now=Date.parse('2026-12-11T16:00:00.000Z');
 const stamp='2026-12-11T15:00:00.000Z';
 const source={name:'fixture',kind:'custom_api',state:'broken',reason_code:'CONFIG_ENDPOINT_REDIRECT',
   issue_code:'CONFIG_ENDPOINT_REDIRECT',last_good_run_at:stamp,last_attempt_at:stamp};
-const checkup={productVersion:'0.4.48',completed:true,sources:[source],checks:[{name:'network',status:'ok'}],
+const checkup={productVersion:CURRENT_VERSION,completed:true,sources:[source],checks:[{name:'network',status:'ok'}],
   diagnostics:{observed_at:stamp,bank_tie_out_reason:'tie_out_gap',daily_last_result:'failed',daily_last_run_age_h:1}};
 test('gap 1: the diagnostic phrase collects and previews on Windows and Mac before sending',async t=>{
   const skill=readFileSync(new URL('../skills/financial-brain-technician/SKILL.md',import.meta.url),'utf8');
@@ -30,7 +31,7 @@ test('gap 1: the diagnostic phrase collects and previews on Windows and Mac befo
     t.after(()=>rmSync(temp,{recursive:true,force:true}));
     let collected=0,posts=0;
     const result=await runSupportSend({prepare:true,reply_to:'owner@example.invalid'},{
-      temp,now:()=>now,platform,productVersion:'0.4.48',readJournal:()=>'',write:()=>{},helpRecipients:[],
+      temp,now:()=>now,platform,productVersion:CURRENT_VERSION,readJournal:()=>'',write:()=>{},helpRecipients:[],
       runCheckup:async()=>{collected++;recordHelpCheckup(checkup,{temp,now:()=>now});},
       fetch:async()=>{posts++;throw new Error('unexpected transport');}
     });
@@ -44,7 +45,7 @@ test('gap 2: saved reply preference needs only the one send decision',async t=>{
   const temp=mkdtempSync(join(tmpdir(),'helpdiag-reply-'));t.after(()=>rmSync(temp,{recursive:true,force:true}));
   let preferences=0,questions=0,posts=0;
   recordHelpCheckup(checkup,{temp,now:()=>now});
-  const deps={temp,now:()=>now,platform:'win32',productVersion:'0.4.48',readJournal:()=>'',write:()=>{},helpRecipients:[],
+  const deps={temp,now:()=>now,platform:'win32',productVersion:CURRENT_VERSION,readJournal:()=>'',write:()=>{},helpRecipients:[],
     readReplyPreference:()=>{preferences++;return 'owner@example.invalid';},
     ask:async()=>{questions++;return 'no';},
     fetch:async(_url,init)=>{posts++;const body=JSON.parse(init.body);return Response.json({ok:true,reference_id:body.reference_id});}};
@@ -59,7 +60,7 @@ test('gap 2: saved reply preference needs only the one send decision',async t=>{
 test('gap 3: daily result and measured age survive both projections',()=>{
   const observe=last_result=>collectLocalHelpEvidence({checkup,manifest:{brain:{domain:'brain.invalid'}},now,
     daily:{enabled:true,last_result,last_run_at:stamp,reasonEvidence:{present:true,enabled:true,fired:true,last_run_at:stamp,exit_code:0}},
-    installedCopies:[{version:'0.4.48'}]});
+    installedCopies:[{version:CURRENT_VERSION}]});
   const failed=observe('failed'),complete=observe('complete');
   assert.ok(failed.diagnostics.daily_proof.fired);
   assert.notEqual(buildHelpEvidence(failed,now),buildHelpEvidence(complete,now));
