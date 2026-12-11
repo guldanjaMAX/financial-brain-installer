@@ -3765,7 +3765,7 @@ recovery of the frozen schema-48 campaign remains unchanged.
 
 `brain connect microsoft --cloud <manifest> --dry-run` plans an owner-owned
 single-tenant Entra app without credentials or network. Omit `--dry-run` for owner
-device-code setup, Worker secret custody and the admin-consent link. Access >
+browser sign-in on the same computer, Worker secret custody and the admin-consent link. Access >
 Microsoft then uses the owner's passkey session and PKCE to connect and enroll
 sources `outlook` and `outlook-calendar` (kind `microsoft`). Mail and calendar have
 independent bounded daily delta cursors and canonical D1/outbox commits. Calendar

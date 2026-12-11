@@ -55,13 +55,13 @@ test('real CLI dispatch keeps dry-run outside Cloudflare credential control',asy
  withManifestControl:()=>assert.fail('dry run must not enter credential control')});
  assert.equal(result,'planned');assert.equal(reached,1);
 });
-test('Azure device profile is isolated and the Graph token stays out of stdout/argv',async()=>{
+test('Azure browser profile is isolated and the Graph token stays out of stdout/argv',async()=>{
  const {azureDeviceSignIn}=await load();const seen=[];
- const token=await azureDeviceSignIn(tenant,{env:{PATH:'/synthetic/bin',HOME:'/private/forbidden',SECRET:'fixture-private'},run:async(args,opts)=>{
-  seen.push({args,opts});assert.notEqual(opts.env.HOME,'/private/forbidden');assert.equal(opts.env.SECRET,undefined);
+ const token=await azureDeviceSignIn(tenant,{env:{PATH:'/synthetic/bin',HOME:'/private/forbidden',SECRET:'fixture-private',BROWSER:'fixture-browser'},run:async(args,opts)=>{
+  seen.push({args,opts});assert.notEqual(opts.env.HOME,'/private/forbidden');assert.equal(opts.env.SECRET,undefined);assert.equal(opts.env.BROWSER,undefined);
   assert.equal(opts.env.AZURE_CONFIG_DIR,opts.env.HOME);assert.ok(!args.includes('fixture-bootstrap'));
   return args[0]==='account'?'fixture-bootstrap\n':'';
- }});assert.equal(token,'fixture-bootstrap');assert.equal(seen.length,2);assert.ok(seen[0].args.includes('--use-device-code'));
+ }});assert.equal(token,'fixture-bootstrap');assert.equal(seen.length,2);assert.deepEqual(seen[0].args,['login','--tenant',tenant,'--allow-no-subscriptions','--output','none']);assert.equal(seen[0].opts.interactive,true);
 });
 test('cloud flags reject secret inputs, duplicate manifest and local options before any credential control',async()=>{
  const {cmdConnect}=await import('../brain.mjs');let effects=0;
@@ -86,4 +86,14 @@ test('ordinary Microsoft setup uses saved Cloudflare custody and preserves revie
  assert.ok(bindings.some(b=>b.name==='MICROSOFT_TENANT_ID'&&b.text===tenant));
  const off=workerBindings({...manifest(),operations:{}},{storage:'d1',d1_database_id:'fixture-db'});
  assert.ok(!off.some(b=>b.name.startsWith('MICROSOFT_')||b.name==='CLOUD_MICROSOFT_ENABLED'));
+});
+
+test('bootstrap failure asks for browser sign-in at this computer, without device-code guidance',async()=>{
+ const {configureCloudMicrosoft}=await load();const f=fixture();let signIns=0;
+ f.deps.signIn=async()=>{signIns++;throw new Error('fixture-policy-block');};
+ await assert.rejects(()=>configureCloudMicrosoft(manifest(),f.deps),error=>{
+  assert.match(error.message,/browser sign-in/i);assert.match(error.message,/same computer/i);
+  assert.doesNotMatch(error.message,/device.code|fixture-policy-block/i);return true;
+ });
+ assert.equal(signIns,1,'authorization decision reached');assert.equal(f.calls.length,0);
 });

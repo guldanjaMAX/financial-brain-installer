@@ -21,12 +21,12 @@ second writer against either source. No existing cursor is adopted or reset by s
    Install Azure CLI separately if absent. Run
    `brain connect microsoft --cloud <manifest> --dry-run` to review the exact
    redirect and delegated scopes without credentials, network or writes.
-3. Run `brain connect microsoft --cloud <manifest>`. The owner signs in at the
-   Microsoft device-code URL shown by Azure CLI, completes MFA, and selects the
+3. Run `brain connect microsoft --cloud <manifest>`. The owner completes Azure CLI browser sign-in on the same computer, completes
+   MFA, and selects the
    intended tenant. This bootstrap identity must be permitted to register apps
    through Microsoft Graph. If user app registration is disabled, an authorized
-   tenant administrator runs setup. A tenant policy that blocks device-code
-   authorization or client secrets requires administrator action before proceeding.
+   tenant administrator runs setup. A tenant policy that blocks browser authorization or client secrets requires
+   administrator action before proceeding.
 4. Setup creates a single-tenant web app with the exact Worker callback and only
    delegated User.Read, offline_access, Mail.Read and Calendars.Read. It saves the application
    object GUID in the manifest before creating a 24-month password. The client

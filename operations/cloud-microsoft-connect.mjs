@@ -40,7 +40,7 @@ export async function configureCloudMicrosoft(m,{
 }={}){
  const config=cloudMicrosoftConfiguration(m);
  if(dryRun)return {dryRun:true,tenant:config.tenant,redirect:config.redirect,scopes:MICROSOFT_SCOPES,
-  bootstrap:'Azure CLI device-code sign-in; Graph application ownership permission is required',secretMonths:24};
+  bootstrap:'Azure CLI browser sign-in on the same computer; Graph application ownership permission is required',secretMonths:24};
  let token;
  try{
   quiet(await readSettings());const inventory=await listSecrets();
@@ -97,7 +97,7 @@ export async function configureCloudMicrosoft(m,{
   write('Admin approval: '+admin.href);write('Next: open '+config.origin+'/app/connect/microsoft and choose Connect Microsoft.');
   return {configured:true,adminConsentUrl:admin.href};
  }catch{
-  fail('Microsoft cloud setup is unverified. Check Azure CLI device-code authorization, app registration policy, saved application identity, callback logging and Worker secret custody. Partial secret writes need explicit custody repair; no existing values were rotated.');
+  fail('Microsoft cloud setup is unverified. Complete Azure CLI browser sign-in on the same computer; check authorization, app registration policy, saved application identity, callback logging and Worker secret custody. Partial secret writes need explicit custody repair; no existing values were rotated.');
  }finally{token=undefined;}
 }
 /** Use a new owner-only Azure profile, never the workstation's cached sessions. */
@@ -106,7 +106,7 @@ export async function azureDeviceSignIn(tenant,{run=runAzure,env=process.env}={}
  const childEnv=Object.fromEntries(['PATH','SystemRoot','WINDIR','TEMP','TMP','TMPDIR','LANG'].filter(k=>typeof env[k]==='string').map(k=>[k,env[k]]));
  Object.assign(childEnv,{HOME:directory,USERPROFILE:directory,AZURE_CONFIG_DIR:directory,AZURE_CORE_COLLECT_TELEMETRY:'no',AZURE_CORE_NO_COLOR:'true'});
  try{
-  await run(['login','--use-device-code','--tenant',tenant,'--allow-no-subscriptions','--output','none'],{env:childEnv,interactive:true});
+  await run(['login','--tenant',tenant,'--allow-no-subscriptions','--output','none'],{env:childEnv,interactive:true});
   const token=await run(['account','get-access-token','--tenant',tenant,'--resource-type','ms-graph','--query','accessToken','--output','tsv','--only-show-errors'],{env:childEnv});
   const value=token.trim();if(!value||value.length>16384||/\s/.test(value))fail('sign-in');return value;
  }finally{await rm(directory,{recursive:true,force:true});}
@@ -116,7 +116,7 @@ function runAzure(args,{env,interactive=false}){
   const child=spawn('az',args,{env,shell:false,stdio:interactive?['inherit','inherit','inherit']:['ignore','pipe','pipe']});
   let output='',size=0;
   child.stdout?.on('data',data=>{size+=data.length;if(size>32768){child.kill();return;}output+=data.toString();});
-  child.stderr?.on('data',()=>{});child.on('error',()=>reject(new Error('Microsoft device sign-in failed.')));
-  child.on('exit',code=>code===0&&size<=32768?resolve(output):reject(new Error('Microsoft device sign-in failed.')));
+  child.stderr?.on('data',()=>{});child.on('error',()=>reject(new Error('Microsoft browser sign-in failed.')));
+  child.on('exit',code=>code===0&&size<=32768?resolve(output):reject(new Error('Microsoft browser sign-in failed.')));
  });
 }
