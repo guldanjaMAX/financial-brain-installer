@@ -699,7 +699,7 @@ test('callback and refresh seal only sorted canonical allowlisted Microsoft scop
 test('non-allowlisted or non-string scopes never replace a valid sealed refresh token', async t => {
   const f = await fixture(t);
   const { microsoftCloudAccessToken } = await import('../src/lib/microsoft-consent.js');
-  for (const scope of ['User.Read Mail.Read Calendars.ReadWrite', 'User.Read Mail.Read openid', ['User.Read', 'Mail.Read'], null, 42]) {
+  for (const scope of ['User.Read Mail.Read Calendars.ReadWrite', 'User.Read Mail.Read https://graph.microsoft.com/openid', ['User.Read', 'Mail.Read'], null, 42]) {
     const before = f.first('SELECT token_sealed,scopes FROM microsoft_cloud_connections');
     let refreshes = 0;
     const result = await microsoftCloudAccessToken(f.env, { rejectedToken: 'fixture-access', transport: async () => {

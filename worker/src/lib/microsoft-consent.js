@@ -76,7 +76,12 @@ async function open(config, purpose, serialized) {
 function normalizedReadonlyScopes(scope) {
   if (typeof scope !== 'string') return null;
   const allowed = new Map(MICROSOFT_READONLY_SCOPES.map(name => [name.toLowerCase(), name]));
-  const granted = scope.split(/\s+/).filter(Boolean).map(s => s.replace(/^https:\/\/graph\.microsoft\.com\//i, '').toLowerCase());
+  // Microsoft may append these OIDC identity scopes to a delegated token.
+  // Ignore only the exact identity names, before resource-prefix normalization;
+  // every other returned resource permission must still be read-only.
+  const identity = new Set(['openid', 'profile', 'email']);
+  const granted = scope.split(/\s+/).filter(Boolean).filter(s => !identity.has(s))
+    .map(s => s.replace(/^https:\/\/graph\.microsoft\.com\//i, '').toLowerCase());
   if (!['user.read','mail.read'].every(s => granted.includes(s)) || granted.some(s => !allowed.has(s))) return null;
   return [...new Set(granted.map(s => allowed.get(s)))].sort().join(' ');
 }

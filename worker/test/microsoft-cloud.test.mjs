@@ -4,7 +4,7 @@ import {createProductFixture} from './product-contract-fixture.mjs';
 const BASE='https://fixture.workers.dev',PREFIX='/api/oauth/microsoft',epoch=Date.parse('2026-12-04T12:00:00Z');
 const tenant='11111111-1111-4111-8111-111111111111',client='22222222-2222-4222-8222-222222222222';
 const scopes='User.Read Mail.Read';
-async function fixture(t){
+async function fixture(t,{replyScopes=scopes}={}){
  t.mock.method(Date,'now',()=>epoch);
  const f=await createProductFixture({env:{CLOUD_MICROSOFT_ENABLED:'1',MICROSOFT_OAUTH_OBSERVABILITY_REVIEWED:'1',
  MICROSOFT_TENANT_ID:tenant,MICROSOFT_CLIENT_ID:client,MICROSOFT_CLIENT_SECRET:'fixture-secret',
@@ -12,7 +12,7 @@ async function fixture(t){
  t.after(()=>f.close());f.sqlite.function('unixepoch',{varargs:true},()=>epoch/1000);
  const owner={...await f.ownerHeaders(),Origin:BASE};let calls=[];
  const transport=async(url,opts)=>{calls.push({url,opts});assert.equal(opts.redirect,'manual');
- if(url.includes('/token'))return Response.json({access_token:'fixture-access',refresh_token:'fixture-refresh',token_type:'Bearer',scope:scopes,expires_in:3600});
+ if(url.includes('/token'))return Response.json({access_token:'fixture-access',refresh_token:'fixture-refresh',token_type:'Bearer',scope:replyScopes,expires_in:3600});
  if(url.includes('/me?'))return Response.json({id:'fixture-account'});
  throw Error('unexpected provider call');};
  t.mock.method(globalThis,'fetch',transport);
@@ -131,4 +131,23 @@ test('the deployed scheduled entry refreshes an enrolled Microsoft-only Brain',a
  assert.equal(graph,2,'shared page budget bound the real Microsoft-only cron');
  const cursor=JSON.parse(f.first("SELECT cursor FROM refresh_sources WHERE source='outlook'").cursor);
  assert.equal(cursor.folder,2);assert.ok(cursor.links[0]&&cursor.links[1]);assert.equal(cursor.links[2],null);
+});
+
+for(const extra of ['openid profile email','openid profile email Mail.Send','openid profile email Mail.ReadWrite','openid profile email Files.Read','openid profile email openid.extra'])test(`token reply identity-scope boundary: ${extra}`,async t=>{
+ const f=await fixture(t,{replyScopes:'User.Read Mail.Read Calendars.Read '+extra});await f.connect();
+ const exchanges=f.calls.filter(c=>c.url.includes('/token'));assert.equal(exchanges.length,1,'real callback token exchange reached');
+ const status=await (await f.call('/status')).json();const row=f.first('SELECT * FROM microsoft_cloud_connections');
+ if(extra==='openid profile email'){
+  assert.equal(status.connected,true);assert.ok(row.token_sealed);
+  assert.equal(row.scopes,'Calendars.Read Mail.Read User.Read');
+  const {microsoftCloudAccessToken,readMicrosoftCloudToken}=await import('../src/lib/microsoft-consent.js');let refreshed=0;
+  const result=await microsoftCloudAccessToken(f.env,{rejectedToken:'fixture-access',transport:async()=>{
+   refreshed++;return Response.json({access_token:'fixture-refreshed',refresh_token:'fixture-refreshed-token',token_type:'Bearer',scope:'User.Read Mail.Read Calendars.Read openid profile email',expires_in:3600});
+  }});
+  assert.equal(refreshed,1);assert.equal(result.accessToken,'fixture-refreshed');
+  assert.equal((await readMicrosoftCloudToken(f.env)).scope,'Calendars.Read Mail.Read User.Read');
+ }else{
+  assert.equal(status.connected,false);assert.equal(row.token_sealed,null,'unexpected resource scope never saved');
+  assert.equal(f.calls.length,1,'rejected scope is checked before profile or enrollment');
+ }
 });
