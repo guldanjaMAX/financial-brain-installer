@@ -22895,16 +22895,11 @@ export async function cmdConnect(target, options = {}) {
   const flags = which === "google" ? parseGoogleConnectFlags(argv.slice(4)) : parseFlags(argv.slice(3));
   const manifestPath = argv[4];
   if (which === "microsoft" && argv.slice(4).some(x=>x === "--cloud" || x.startsWith("--cloud="))) {
-    const args = argv.slice(4);
-    const index = args.indexOf("--cloud"), path = args[index + 1];
-    if (!path || path.startsWith("--") || args.filter(x => x === "--cloud").length !== 1 ||
-        args.filter(x => x === "--dry-run").length > 1 ||
-        args.some((x,i) => i !== index && i !== index+1 && x !== "--dry-run")) {
-      throw new Error("Cloud Microsoft accepts only --cloud <manifest> and optional --dry-run.");
-    }
+    const {parseCloudMicrosoftArguments} = await import("./operations/cloud-microsoft-connect.mjs");
+    const {manifestPath:path,...setup} = parseCloudMicrosoftArguments(argv.slice(4));
     const action = () => (options.connectCloudMicrosoft ?? cmdConnectCloudMicrosoft)(path,
-      {...options.cloudMicrosoftOptions, dryRun:args.includes("--dry-run")});
-    return args.includes("--dry-run") ? action() :
+      {...options.cloudMicrosoftOptions,...setup});
+    return setup.dryRun ? action() :
       (options.withManifestControl ?? withManifestCloudflareControl)(path, action, options.controlOptions || {});
   }
   if (which === "google" && flags.cloud !== undefined) {
@@ -23031,8 +23026,14 @@ export async function cmdConnect(target, options = {}) {
 
 export async function cmdConnectCloudMicrosoft(manifestPath, options = {}) {
   assertNotInRepair("cmdConnectCloudMicrosoft");
-  const {configureCloudMicrosoft} = await import("./operations/cloud-microsoft-connect.mjs");
-  const m = (options.loadManifest ?? loadManifest)(manifestPath).m;
+  const {configureCloudMicrosoft,prepareCloudMicrosoftManifest} = await import("./operations/cloud-microsoft-connect.mjs");
+  let m = (options.loadManifest ?? loadManifest)(manifestPath).m;
+  const configured = prepareCloudMicrosoftManifest(m,options);
+  if (configured !== m && !options.dryRun) {
+    await saveManifest(manifestPath,configured,{dailyRefreshOptions:options.dailyRefreshOptions});
+    if (JSON.stringify(loadManifest(manifestPath).m) !== JSON.stringify(configured)) throw new Error("Microsoft configuration save is unverified.");
+  }
+  m = configured;
   const script = m.brain?.worker_name || `${m.client?.slug || "client"}-brain`;
   let acct;
   const account = async () => (acct ??= await (options.resolveAccount ?? resolveAccount)(m));

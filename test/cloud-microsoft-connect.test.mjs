@@ -68,7 +68,7 @@ test('Azure browser profile is isolated and the Graph token stays out of stdout/
 });
 test('cloud flags reject secret inputs, duplicate manifest and local options before any credential control',async()=>{
  const {cmdConnect}=await import('../brain.mjs');let effects=0;
- for(const args of [['--cloud','x','--client-secret','fixture-secret'],['--cloud','x','--cloud','y'],['--cloud','x','--stored-client'],['--cloud=x']]){
+ for(const args of [['--cloud','x','--client-secret','fixture-secret'],['--cloud','x','--cloud','y'],['--cloud','x','--stored-client'],['--cloud=x'],['--cloud','x','--tenant',tenant],['--cloud','x','--observability-reviewed'],['--cloud','x','--tenant','invalid-guid','--observability-reviewed'],['--cloud','x','--tenant',tenant,'--tenant',tenant,'--observability-reviewed']]){
   await assert.rejects(()=>cmdConnect('microsoft',{argv:['node','brain.mjs','connect','microsoft',...args],withManifestControl:()=>effects++,connectCloudMicrosoft:()=>effects++}));
  }
  assert.equal(effects,0);assert.equal((await load()).cloudMicrosoftConfiguration(manifest()).tenant,tenant,'valid configuration control');
@@ -133,5 +133,14 @@ test('real default registration save persists the app object before issuing its 
   assert.equal(result.configured,true);assert.equal(passwordCalls,1);
   const saved=JSON.parse(await readFile(path,'utf8'));const expected=structuredClone(original);
   expected.operations.cloud_microsoft_app_id='33333333-3333-4333-8333-333333333333';assert.deepEqual(saved,expected);
+ }finally{await rm(directory,{recursive:true,force:true});}
+});
+
+test('configuration preview plans reviewed flags without changing a real manifest',async()=>{
+ const {cmdConnectCloudMicrosoft}=await import('../brain.mjs');const directory=await mkdtemp(join(tmpdir(),'microsoft-preview-'));
+ const path=join(directory,'manifest.json');const m=manifest();delete m.operations;const bytes=JSON.stringify(m);await writeFile(path,bytes,{mode:0o600});
+ try{
+  let effects=0;const result=await cmdConnectCloudMicrosoft(path,{tenant,observabilityReviewed:true,dryRun:true,write(){},signIn:()=>effects++});
+  assert.equal(result.dryRun,true);assert.equal(result.tenant,tenant);assert.equal(await readFile(path,'utf8'),bytes);assert.equal(effects,0);
  }finally{await rm(directory,{recursive:true,force:true});}
 });

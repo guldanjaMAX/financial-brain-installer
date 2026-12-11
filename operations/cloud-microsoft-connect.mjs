@@ -12,6 +12,31 @@ export const MICROSOFT_SCOPES=Object.freeze(['User.Read','offline_access','Mail.
 const SCOPES={ 'Calendars.Read':'465a38f9-76ea-45b9-9f34-9e8b0d4b0b42', 'User.Read':'e1fe6dd8-ba31-4d61-89e7-88639da4683d', 'Mail.Read':'570282fd-fa5c-430d-a7fd-fc8dc98a9dca',
  'offline_access':'7427e0e9-2fba-42fe-b0c0-848c9e6a8182' };
 const fail=message=>{throw new Error(message);};
+/** Explicit setup approval replaces hand edits that invalidate a saved daily task. */
+export function parseCloudMicrosoftArguments(args){
+ const result={dryRun:false};const seen=new Set();
+ for(let i=0;i<args.length;i++){
+  const flag=args[i];
+  if(!['--cloud','--dry-run','--tenant','--observability-reviewed'].includes(flag)||seen.has(flag))fail('Cloud Microsoft accepts --cloud <manifest>, --tenant <tenant GUID>, --observability-reviewed and --dry-run.');
+  seen.add(flag);
+  if(flag==='--dry-run')result.dryRun=true;
+  else if(flag==='--observability-reviewed')result.observabilityReviewed=true;
+  else{
+   const value=args[++i];if(!value||value.startsWith('--'))fail('Cloud Microsoft requires an exact manifest path and tenant GUID.');
+   result[flag==='--cloud'?'manifestPath':'tenant']=value;
+  }
+ }
+ if(!result.manifestPath || (result.tenant!==undefined)!==(result.observabilityReviewed===true))fail('To save Microsoft configuration, supply both --tenant <tenant GUID> and --observability-reviewed.');
+ if(result.tenant!==undefined&&(!GUID.test(result.tenant)||result.tenant.toLowerCase()==='9188040d-6c67-4c5b-b112-36a304b66dad'))fail('Set the exact owner Entra tenant GUID before authorizing cloud setup.');
+ return result;
+}
+export function prepareCloudMicrosoftManifest(m,{tenant,observabilityReviewed}={}){
+ if(tenant===undefined&&observabilityReviewed===undefined)return m;
+ if(!GUID.test(tenant??'')||observabilityReviewed!==true)fail('An exact tenant GUID and explicit callback logging review are required.');
+ const next=structuredClone(m);next.operations={...next.operations,cloud_microsoft_enabled:true,
+  cloud_microsoft_observability_reviewed:true,cloud_microsoft_tenant_id:tenant};
+ cloudMicrosoftConfiguration(next);return next;
+}
 export function cloudMicrosoftConfiguration(m){
  if(m.operations?.cloud_microsoft_enabled!==true || m.operations.cloud_microsoft_observability_reviewed!==true ||
   (m.infrastructure?.cloudflare?.storage??'d1')!=='d1')fail('Review Microsoft callback logging and enable the cloud Microsoft D1 configuration first.');

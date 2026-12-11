@@ -15,18 +15,23 @@ second writer against either source. No existing cursor is adopted or reset by s
    workers.dev hostname, D1 migrations, Workers Paid plan and existing cron. Disable
    invocation logs, traces, Logpush and tail consumers that could record OAuth
    callback query strings. Never put authorization codes or tokens into a receipt.
-2. In the private manifest set `operations.cloud_microsoft_enabled` and
-   `operations.cloud_microsoft_observability_reviewed` to `true`, and set
-   `operations.cloud_microsoft_tenant_id` to the exact owner Entra tenant GUID.
-   Install Azure CLI separately if absent. Run
-   `brain connect microsoft --cloud <manifest> --dry-run` to review the exact
+2. Install Azure CLI separately if absent. After verifying callback logging is
+   disabled, review the setup with
+   `brain connect microsoft --cloud <manifest> --tenant <tenant GUID> --observability-reviewed --dry-run`.
+   The tenant must be the exact owner Entra tenant GUID. The preview shows the
    redirect and delegated scopes without credentials, network or writes.
-3. Run `brain connect microsoft --cloud <manifest>`. The owner completes Azure CLI browser sign-in on the same computer, completes
-   MFA, and selects the
-   intended tenant. This bootstrap identity must be permitted to register apps
-   through Microsoft Graph. If user app registration is disabled, an authorized
-   tenant administrator runs setup. A tenant policy that blocks browser authorization or client secrets requires
-   administrator action before proceeding.
+   `--observability-reviewed` records the operator's explicit logging review;
+   it does not disable logging itself. Do not hand-edit the cloud Microsoft flags.
+3. Run the same command without `--dry-run`. Setup saves the reviewed cloud flags
+   through the daily-task transaction, preserving the existing task and its
+   approved sources. The owner completes Azure CLI browser sign-in on the same
+   computer, completes MFA, and selects the intended tenant. This bootstrap
+   identity must be permitted to register apps through Microsoft Graph. If user
+   app registration is disabled, an authorized tenant administrator runs setup.
+   A tenant policy that blocks browser authorization or client secrets requires
+   administrator action before proceeding. If the flags were already hand-edited
+   and the task is stale, review its existing source scope and run
+   `brain schedule <manifest> --install --all-configured` before retrying setup.
 4. Setup creates a single-tenant web app with the exact Worker callback and only
    delegated User.Read, offline_access, Mail.Read and Calendars.Read. It saves the application
    object GUID in the manifest before creating a 24-month password. The client
