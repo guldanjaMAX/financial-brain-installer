@@ -3,7 +3,6 @@ import { createUpgradeBookmarkWriter } from "./fixtures/upgrade-bookmark-writer.
 import { installLifecycleLockTripwire } from "./fixtures/lifecycle-lock-tripwire.mjs";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import {
   mkdtempSync,
   realpathSync,
@@ -26,6 +25,7 @@ import {
 } from "../brain.mjs";
 const cmdUpdate = isolateUpdateSchedulers(cmdUpdateWithNativeSchedulers);
 import { renderCliCommands } from "../operations/cli-guidance.mjs";
+import { dailyManifestContentHash } from "../operations/daily-refresh-plan.mjs";
 import {
   buildDailyRefreshDefinition,
   readDailyRefreshUpdateTransaction,
@@ -699,7 +699,7 @@ test("production recovery resumes after a post-install expectation failure", asy
       identity: { id: "v1-0123456789abcdef", principal: "sid:S-1-5-21-fixture" },
       manifest_path: manifestPath,
       manifest_path_hash: "sha256:path",
-      manifest_content_hash: `sha256:${createHash("sha256").update(readFileSync(manifestPath)).digest("hex")}`,
+      manifest_content_hash: dailyManifestContentHash(JSON.parse(readFileSync(manifestPath, "utf8"))),
       source_plan_hash: "sha256:sources",
       platform: "win32",
       enabled: true,
