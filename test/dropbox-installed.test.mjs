@@ -40,6 +40,9 @@ test('daily Dropbox reports a saved budget stop, a provider failure, and verifie
   const inventory = async () => Object.fromEntries((await sourceInventory(f.env, { now: clock })).rows
     .map(row => [row.source_id, { ...row.receipt, kind: row.kind }]));
   const provider = {
+    // A repeated provider 401 checks the durable renewal fence too. Keep that
+    // fallback on this fixture's file store, never the Mac credential store.
+    storage: { backend: "file", platform: "linux", home },
     ingestNowMs: () => clock,
     withSourceIngestLock: async (_scope, task) => task({ assertOwned() {} }),
     oauth: { providerAccessToken: async () => ({ accessToken: 'synthetic', connection: {} }),
