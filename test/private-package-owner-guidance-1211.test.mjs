@@ -9,11 +9,12 @@ import { gzipSync } from 'node:zlib';
 import { dispatchUpdateCli, reportAnticipatedCliFailure } from '../brain.mjs';
 import { createPrivateOffer, canonicalPrivateJson } from '../operations/private-update-offer.mjs';
 import { installPrivateUpdatePackage } from '../operations/private-update-package.mjs';
+import { CURRENT_VERSION } from './helpers/package-version.mjs';
 
 const digest = value => createHash('sha256').update(value).digest('hex');
 function archive() {
   const blocks = [];
-  for (const [path, text] of Object.entries({ 'package.json': JSON.stringify({ name: 'brain-installer', version: '0.4.48' }), 'brain.mjs': '// synthetic candidate\n' })) {
+  for (const [path, text] of Object.entries({ 'package.json': JSON.stringify({ name: 'brain-installer', version: CURRENT_VERSION }), 'brain.mjs': '// synthetic candidate\n' })) {
     const bytes = Buffer.from(text), header = Buffer.alloc(512);
     header.write('package/' + path);
     const octal = (offset, length, value) => header.write(value.toString(8).padStart(length - 1, '0') + '\0', offset, length, 'ascii');
@@ -33,7 +34,7 @@ for (const fault of ['checksum', 'npm-cache']) test(`private package ${fault} gi
     storage: 'd1', account_id: '1'.repeat(32), d1_database_id: '11111111-2222-4333-8444-555555555555',
   } } };
   const bytes = archive(), now = Date.parse('2026-12-11T12:00:00Z'), pair = generateKeyPairSync('ed25519');
-  const unsigned = createPrivateOffer({ manifest, toVersion: '0.4.48', packageBytes: bytes,
+  const unsigned = createPrivateOffer({ manifest, toVersion: CURRENT_VERSION, packageBytes: bytes,
     packageUrl: 'https://packages.example.invalid/candidate.tgz', reason: 'Synthetic update.' }, { now, nonce: '2'.repeat(64) });
   const offer = { ...unsigned, signature: sign(null, Buffer.from(canonicalPrivateJson(unsigned)), pair.privateKey).toString('base64url') };
   writeFileSync(manifestPath, JSON.stringify(manifest)); writeFileSync(packagePath, fault === 'checksum' ? Buffer.alloc(bytes.length, 42) : bytes); writeFileSync(offerPath, JSON.stringify(offer));
