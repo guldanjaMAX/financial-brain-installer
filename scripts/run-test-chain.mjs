@@ -11,6 +11,7 @@ const TEST_MODULE = /^(?:eval|scripts|test|worker\/test)\/[A-Za-z0-9._/-]+\.mjs$
 
 export const RUNNER_TEST_COMMAND = "node test/test-chain-runner.test.mjs";
 const INTEGRATION_TEST_COMMANDS = [
+  "node --test test/update-messages-guidance-f1.test.mjs",
   "node --test worker/test/outlook-calendar-cloud.test.mjs",
   "node --test worker/test/microsoft-cloud-page.test.mjs",
   "node --test test/imessage-body-recovery.test.mjs",
