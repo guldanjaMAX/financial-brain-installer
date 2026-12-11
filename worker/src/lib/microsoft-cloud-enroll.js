@@ -39,7 +39,11 @@ export async function microsoftCloudEnrollmentStatus(env){
  const sources=[];
  for(const spec of specs){
   const source=await env.DB.prepare('SELECT status,stale_reason,last_ingest_at FROM sources WHERE name=?').bind(spec.source).first();
+  const expectedNote=source?.stale_reason==='OUTLOOK_ATTACHMENT_CONTENTS_NOT_READ';
+  const pending=['OUTLOOK_REFRESH_PENDING','OUTLOOK_CALENDAR_REFRESH_PENDING'].includes(source?.stale_reason);
+  const error=spec.current?.last_failure_code ?? (source?.status==='error'&&!expectedNote&&!pending ? source.stale_reason||'refresh_failed' : null);
   sources.push({kind:spec.source,enrolled:Boolean(spec.current),status:source?.status??'pending',
+   error_code:error,paused:Number(spec.current?.attempts)>=3||spec.current?.outcome==='held',
    missing:source?.stale_reason==='OUTLOOK_ATTACHMENT_CONTENTS_NOT_READ'?null:source?.stale_reason??null,
    ...(source?.stale_reason==='OUTLOOK_ATTACHMENT_CONTENTS_NOT_READ'?{note:OUTLOOK_ATTACHMENT_NOTE}:{}),last_ingest_at:source?.last_ingest_at??null});
  }

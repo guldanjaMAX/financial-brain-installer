@@ -564,7 +564,7 @@ test('reconnect adds calendar to enrolled mail without another enroll call or a 
   assert.equal(status.enrollment.sources.find(s => s.kind === source).enrolled, true);
 });
 
-test('Microsoft page renders every enrolled source even when another source is unenrolled', async () => {
+test('Microsoft page never claims completion while calendar is pending or unenrolled', async () => {
   const { runInNewContext } = await import('node:vm');
   const { MICROSOFT_PAGE_JS } = await import('../src/lib/microsoft-cloud-page.js');
   for (const calendarEnrolled of [false, true]) {
@@ -579,8 +579,10 @@ test('Microsoft page renders every enrolled source even when another source is u
         ] } }) }; } });
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(calls, 1, 'page status render decision reached without a browser');
-    assert.match(elements.status.textContent, /last selected-folder pass finished/);
-    assert.equal(elements.status.textContent.includes('Calendar import is pending'), calendarEnrolled);
+    assert.equal(elements.status.textContent, 'Connected. Your email and calendar are loading; this can take a few minutes. You can close this page.');
+    assert.doesNotMatch(elements.status.textContent, /up to date|needs attention/);
+    assert.equal(elements.enable.textContent, 'Enable Outlook refresh');
+    assert.match(elements.connect.className, /btn-secondary/);
   }
 });
 

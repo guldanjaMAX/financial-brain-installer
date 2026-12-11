@@ -159,3 +159,18 @@ test('the real app shell carries the Microsoft feature flag for the in-app Acces
  const disabled=await f.worker.fetch(new Request(BASE+'/app?view=access'),f.env,{});
  assert.match(await disabled.text(),/id="root"[^>]*data-microsoft-cloud="0"/);
 });
+
+test('enrollment distinguishes a first import from actual held provider failure',async t=>{
+ const f=await fixture(t);await f.connect();await f.call('/enroll',{method:'POST'});
+ const initial=(await (await f.call('/status')).json()).enrollment.sources.find(s=>s.kind==='outlook');
+ assert.equal(initial.status,'pending');assert.equal(initial.error_code,null);assert.equal(initial.paused,false);
+ f.raw("UPDATE refresh_sources SET attempts=2 WHERE source='outlook'");
+ const {runRefreshSource}=await import('../src/lib/refresh-runner.js');
+ const {createOutlookRefreshAdapter}=await import('../src/lib/outlook-refresh.js');let graphReads=0;
+ const run=await runRefreshSource(f.env,'outlook','cloud',options=>createOutlookRefreshAdapter({...options,
+  accessToken:async()=>({accessToken:'fixture-access'}),transport:async()=>{graphReads++;return new Response('{}',{status:429});}}),{now:()=>0});
+ assert.equal(run.failed,1);assert.equal(graphReads,1,'real failed refresh reached the lease-protected source receipt');
+ const failed=(await (await f.call('/status')).json()).enrollment.sources.find(s=>s.kind==='outlook');
+ assert.equal(failed.error_code,'throttled');assert.equal(failed.paused,true);assert.equal(failed.status,'error');
+ assert.equal(f.calls.length,2,'real status reads use the saved consent and source rows');
+});
