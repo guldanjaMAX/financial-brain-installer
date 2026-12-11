@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { compareFixtureBankBalances } from '../worker/test/helpers/bank-balance-comparison-fixture.mjs';
 import { overviewFixture } from '../worker/test/helpers/money-overview-fixture.mjs';
 import { queryMoney } from '../worker/src/lib/money-query.js';
 import { handleMcp } from '../worker/src/lib/mcp-endpoint.js';
@@ -10,7 +11,7 @@ const now = Date.parse('2026-11-29T18:00:00Z');
 const from = '2026-11-01', through = '2026-11-29';
 const sql = `SELECT SUM(income_minor) AS total FROM txn WHERE posted_on BETWEEN '${from}' AND '${through}'`;
 const localMcp = await sourceModuleHarness(new URL('../components/brain-mcp.mjs', import.meta.url));
-function fixture(t) {
+async function fixture(t) {
   t.mock.method(Date, 'now', () => now);
   t.mock.method(globalThis, 'fetch', () => assert.fail('network forbidden'));
   const f = overviewFixture(t);
@@ -18,6 +19,8 @@ function fixture(t) {
   f.run('UPDATE bank_feed_items SET last_synced_at=?', '2026-11-29T18:00:00Z');
   f.row('income', 'deposit', '2026-11-10', 240000, 'inflow', { description: 'Payroll income' });
   f.run("UPDATE fin_transactions SET payee='Outside employer',category='INCOME',category_basis_state='confirmed' WHERE txn_uid='income'");
+  // High needs the real retained bank comparison, not coverage alone.
+  await compareFixtureBankBalances(f.db, f.env, now, [{ itemRef: 'deposit' }]);
   return f;
 }
 async function remote(env, args) {
@@ -40,7 +43,7 @@ async function local(body, args) {
 }
 for (const name of ['complete', 'missing-account', 'stale', 'pending', 'duplicate', 'transfer-card-payment', 'no-data', 'mixed-currency']) {
   test(`JOB06 independent money truth and certificates survive both adapters: ${name}`, async t => {
-    const f = fixture(t);
+    const f = await fixture(t);
     const control = await queryMoney(f.env, { sql }, { now: () => now });
     assert.equal(control.rows[0].total, 240000, 'independent earned-income truth');
     t.diagnostic(JSON.stringify({ control: control.confidence.percent, reasons: control.confidence.reasons }));
@@ -128,7 +131,7 @@ test('JOB06 a host increase fails validation while a lower assessment retains th
 });
 
 test('JOB06 real money deadline and input budget decisions remain qualified and never manufacture zero', async t => {
-  const f = fixture(t);
+  const f = await fixture(t);
   const control = await queryMoney(f.env, { sql }, { now: () => now });
   assert.equal(control.rows[0].total, 240000); assert.ok(control.confidence.percent >= 90);
   let reads = 0;
