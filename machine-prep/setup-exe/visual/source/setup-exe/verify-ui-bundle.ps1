@@ -1,7 +1,8 @@
 # Independent readback of signed or unsigned launcher resources, without starting the EXE.
-[CmdletBinding()]param([Parameter(Mandatory=$true)][string]$Exe,[Parameter(Mandatory=$true)][string]$SourceRoot,[switch]$TextOnly,[switch]$TestBuild,[string]$TestPlan='',[string]$UpdateBasePin='',[string]$TestRouteOffer='',[string]$TestSetupWrapper='')
+[CmdletBinding()]param([Parameter(Mandatory=$true)][string]$Exe,[Parameter(Mandatory=$true)][string]$SourceRoot,[switch]$TextOnly,[switch]$TestBuild,[string]$TestPlan='',[string]$UpdateBasePin='',[string]$TestRouteOffer='',[string]$TestSetupWrapper='',[string]$EmbeddedOwnerKit='')
 Set-StrictMode -Version 2.0
 $ErrorActionPreference='Stop'
+if ($EmbeddedOwnerKit -and ($TextOnly -or $TestBuild)) { throw 'READBACK_EMBEDDED_OWNER_CONTEXT' }
 if ($TestSetupWrapper -and (-not $TestBuild -or $UpdateBasePin -or $TestRouteOffer)) { throw 'READBACK_TEST_WRAPPER_CONTEXT' }
 . (Join-Path $PSScriptRoot 'engine-source.ps1')
 $liveEngine=Assert-VisualEngineSource $PSScriptRoot
@@ -28,6 +29,7 @@ if ($TestBuild) { $expected+='setup-test-channel.js' }
 if ($TestBuild) { $expected+=@('setup-test-journey.js','setup-test-owner.js','setup-test-observe.mjs') }
 $actual=@($manifest.PSObject.Properties | ForEach-Object {$_.Name})
 $expected+='install-update-bridge.ps1'
+if ($EmbeddedOwnerKit) { $expected+='owner-client.zip' }
 if ($UpdateBasePin) { $expected+='install-update-base.json' }
 $offerMembers=@('test-route-a-offer.cjs','test-route-a-offer.json','brain-installer-0.4.49.tgz','brain-installer-0.4.49-runtime-identity.json')
 if ($TestRouteOffer) {
@@ -51,6 +53,7 @@ try {
   if($TestBuild -and $name -ceq 'engine-hooks.json'){$source=$TestPlan}
   if($TestSetupWrapper -and $name -ceq 'setup.ps1'){$source=$TestSetupWrapper}
   if($name -ceq 'install-update-base.json'){$source=$UpdateBasePin}
+  if($name -ceq 'owner-client.zip'){$source=$EmbeddedOwnerKit}
   if($TestRouteOffer -and $offerMembers -ccontains $name){$source=Join-Path $TestRouteOffer $name}
   if(($TestRouteOffer -or $TestSetupWrapper) -and $name -ceq 'ui/flow.json'){
    $sourceFlow=[IO.File]::ReadAllText($source) | ConvertFrom-Json

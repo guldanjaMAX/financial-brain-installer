@@ -1246,6 +1246,9 @@ public sealed class VisualHost : Form
             broker.Start();
             Log(LogEvent.ControlListening);
             environment.Add("BRAIN_SETUP_SESSION", root);
+#if EMBEDDED_OWNER_KIT
+            environment.Add("BRAIN_SETUP_REQUIRE_EMBEDDED_OWNER", "1");
+#endif
             environment.Add("BRAIN_SETUP_OPTIONAL_LINKS", "1");
             environment.Add("BRAIN_SETUP_PARENT_PID", Process.GetCurrentProcess().Id.ToString(CultureInfo.InvariantCulture));
             environment.Add("BRAIN_SETUP_CONTROL_PIPE", broker.PipeName);

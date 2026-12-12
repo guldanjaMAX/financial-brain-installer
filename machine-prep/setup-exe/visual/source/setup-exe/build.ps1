@@ -1,8 +1,9 @@
 # Windows PowerShell 5.1 build host. Does not fetch dependencies, sign or publish.
 [CmdletBinding()]
-param([string]$Destination='', [string]$WebViewSdk='', [string]$DependencyPins='', [switch]$TextOnly, [switch]$Preview, [switch]$TestBuild, [string]$TestOverlay='', [string]$OwnerKitZip='', [string]$UpdateBasePin='', [string]$TestRouteOffer='', [switch]$PreparedNoPinTest)
+param([string]$Destination='', [string]$WebViewSdk='', [string]$DependencyPins='', [switch]$TextOnly, [switch]$Preview, [switch]$TestBuild, [string]$TestOverlay='', [string]$OwnerKitZip='', [string]$UpdateBasePin='', [string]$TestRouteOffer='', [switch]$PreparedNoPinTest, [switch]$EmbedOwnerKit)
 Set-StrictMode -Version 2.0
 $ErrorActionPreference='Stop'
+if ($EmbedOwnerKit -and ($TextOnly -or $TestBuild -or $Preview -or -not $OwnerKitZip)) { throw 'BUILD_EMBEDDED_OWNER_LAYOUT_REQUIRED' }
 if ($TestBuild -and ($TextOnly -or $Preview)) { throw 'BUILD_TEST_REQUIRES_VISUAL' }
 if ($TestBuild -and -not $TestOverlay) { throw 'BUILD_TEST_OVERLAY_REQUIRED' }
 if ($TestOverlay -and -not $TestBuild) { throw 'BUILD_TEST_OVERLAY_REQUIRES_TEST_BUILD' }
@@ -42,6 +43,7 @@ $compilerArgs=@('/nologo',$target,'/main:Program','/platform:x64','/optimize+',(
     ('/resource:'+$stagedEngine+',setup.ps1'),
     '/reference:System.Web.Extensions.dll','/reference:System.IO.Compression.dll','/reference:System.IO.Compression.FileSystem.dll')
 if ($TestBuild) { $compilerArgs+='/define:SETUP_TEST' }
+if ($EmbedOwnerKit) { $compilerArgs+='/define:EMBEDDED_OWNER_KIT' }
 if ($UpdateBasePin -or $PreparedNoPinTest) { $compilerArgs+='/define:PREPARED_CLIENT_LAYOUT' }
 if ($preparedTestLayout) { $compilerArgs+='/define:PREPARED_TEST_CLIENT_LAYOUT' }
 $testSetupWrapper=''
@@ -95,6 +97,7 @@ if ($script:SetupRouteTestOffer) { . (Get-VisualEngineScript $engine) -Functions
         Copy-Item -LiteralPath $testSetupWrapper -Destination (Join-Path $bundle 'setup.ps1') -Force
     }
     if ($UpdateBasePin) { Copy-Item -LiteralPath $UpdateBasePin -Destination (Join-Path $bundle 'install-update-base.json') }
+    if ($EmbedOwnerKit) { Copy-Item -LiteralPath $OwnerKitZip -Destination (Join-Path $bundle 'owner-client.zip') }
     if ($TestRouteOffer) {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'route-a-test-bridge.ps1') -Destination (Join-Path $bundle 'route-a-test-bridge.ps1')
         foreach ($name in 'test-route-a-offer.cjs','test-route-a-offer.json','brain-installer-0.4.49.tgz','brain-installer-0.4.49-runtime-identity.json') {
@@ -160,6 +163,7 @@ if ($script:SetupRouteTestOffer) { . (Get-VisualEngineScript $engine) -Functions
     $hostSources=@('VisualHost.cs','SetupOnboarding.cs','SetupPrework.cs','SetupBroker.cs','ConPtyEngine.cs','ProviderSurface.cs','SyncFolders.cs','NativeRecovery.cs','SetupHelp.cs','SetupClaudeProcess.cs','SetupAnthropicKey.cs','SetupBankKeys.cs') |
         ForEach-Object { Join-Path $PSScriptRoot $_ }
     $hostDefines=@()
+    if ($EmbedOwnerKit) { $hostDefines+='/define:EMBEDDED_OWNER_KIT' }
     if ($TestBuild) { $hostSources+=Join-Path $PSScriptRoot 'SetupTest.cs' }
     if ($TestBuild) { $hostSources+=Join-Path $PSScriptRoot 'SetupTestJourney.cs' }
     if ($TestBuild) { $hostDefines=@('/define:SETUP_TEST') }
@@ -207,7 +211,7 @@ $global:LASTEXITCODE=0
 if ($global:LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $exe)) { throw 'BUILD_LAUNCHER_FAILED' }
 $info=[Diagnostics.FileVersionInfo]::GetVersionInfo($exe)
 if ($info.FileVersion -cne $version -or $info.CompanyName -cne 'Financial Brain LLC' -or $info.ProductName -cne 'Financial Brain Setup') { throw 'BUILD_IDENTITY_INVALID' }
-& (Join-Path $PSScriptRoot 'verify-ui-bundle.ps1') -Exe $exe -SourceRoot (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) -TextOnly:$TextOnly -TestBuild:$TestBuild -TestPlan $(if($TestBuild){Join-Path $Destination 'engine-hooks.test-build.json'}else{''}) -UpdateBasePin $UpdateBasePin -TestRouteOffer $TestRouteOffer -TestSetupWrapper $testSetupWrapper
+& (Join-Path $PSScriptRoot 'verify-ui-bundle.ps1') -Exe $exe -SourceRoot (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) -TextOnly:$TextOnly -TestBuild:$TestBuild -TestPlan $(if($TestBuild){Join-Path $Destination 'engine-hooks.test-build.json'}else{''}) -UpdateBasePin $UpdateBasePin -TestRouteOffer $TestRouteOffer -TestSetupWrapper $testSetupWrapper -EmbeddedOwnerKit $(if($EmbedOwnerKit){$OwnerKitZip}else{''})
 if (-not $?) { throw 'BUILD_BUNDLE_VERIFICATION_FAILED' }
 if (-not $TextOnly) {
     & (Join-Path $PSScriptRoot 'verify-test-separation.ps1') -Exe $exe -TestBuild:$TestBuild -TestClientZip $(if($TestBuild){Join-Path (Split-Path -Parent $TestOverlay) 'test-client.zip'}else{''})

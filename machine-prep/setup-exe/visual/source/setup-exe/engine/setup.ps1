@@ -9,14 +9,14 @@ $script:NodeSha256 = '4a1ab5bdec5434bae58efae6c3e5077a011f6f1e76d2b47b7b10af043f
 # Offline source proves this version's ZIP only. MAIN must verify the MSI row at:
 # https://nodejs.org/dist/v24.22.3/SHASUMS256.txt and confirm current v24 LTS.
 $script:ClaudeUrl = 'https://claude.ai/install.ps1'
-$script:BundleUrl = 'https://financialbrain.ai/download/financial-brain-0.4.48-71ebcf249e4ff205.zip'
-$script:BundleSha256 = '71ebcf249e4ff205940760bedf1747fc8b180169146a3be762fbd1f6d6a2d86f'
-$script:BundleBytes = 10221138
+$script:BundleUrl = 'https://financialbrain.ai/download/financial-brain-0.4.48-fcb564ebeff18762.zip'
+$script:BundleSha256 = 'fcb564ebeff18762881ec33504a2c1183615e246ba4a0ba19a8a03ca1ae438b3'
+$script:BundleBytes = 10225529
 $script:BundleIsFixture = $false
 $script:RuntimePackageFilename = 'brain-installer-0.4.48.tgz'
-$script:RuntimePackageSha256 = '345e88104543d9baa1694507e7b8bc3defbca61f8f9ca014db88345951a97d23'
-$script:RuntimePackageBytes = 10041247
-$script:RuntimeBuildTag = '4981c66f2ab3a58a10dbdcda721e98afc35ae21c'
+$script:RuntimePackageSha256 = '26f0c686d141b60461516191f0fdec19d8948af2259920221e92351980f04c44'
+$script:RuntimePackageBytes = 10045638
+$script:RuntimeBuildTag = '63afc022f2d652f03a56ffee208e7853655e4a5e'
 $script:BundleFiles = @('1-Start-here.cmd','2-Create-my-Brain.cmd','3-Connect-Google.cmd','4-Connect-Claude.cmd','SHA256SUMS','START-HERE.txt','What each file does.txt','brain-installer-0.4.48-runtime-identity.json','brain-installer-0.4.48.tgz','company-google.mjs','google-desktop-client.json','pre-session-check.mjs','start.ps1','steps.ps1')
 $script:Stage = 'computer-check'
 $script:Next = 'Keep this window open and ask your installer to review this step before trying again.'
@@ -580,7 +580,16 @@ function Assert-SetupRuntimeArchive([string]$Folder) {
 function Get-ClientBundle {
     $work=Get-WorkFolder
     $zip=Join-Path $work 'client.zip'
-    Get-VerifiedDownload $script:BundleUrl $zip $script:BundleSha256 $script:BundleBytes @('financialbrain.ai')
+    $embedded=Join-Path (Split-Path $PSScriptRoot -Parent) 'owner-client.zip'
+    if ($env:BRAIN_SETUP_REQUIRE_EMBEDDED_OWNER -ceq '1') {
+        Assert-PlainPath $embedded
+        if (-not (Test-Path -LiteralPath $embedded -PathType Leaf)) { throw 'OWNER_BUNDLE_MISSING' }
+        if ((Get-Item -LiteralPath $embedded).Length -ne $script:BundleBytes) { throw 'DOWNLOAD_SIZE' }
+        if ((Get-FileHash -LiteralPath $embedded -Algorithm SHA256).Hash.ToLowerInvariant() -cne $script:BundleSha256) { throw 'DOWNLOAD_HASH' }
+        $zip=$embedded
+    } else {
+        Get-VerifiedDownload $script:BundleUrl $zip $script:BundleSha256 $script:BundleBytes @('financialbrain.ai')
+    }
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $archive=[IO.Compression.ZipFile]::OpenRead($zip)
     try {

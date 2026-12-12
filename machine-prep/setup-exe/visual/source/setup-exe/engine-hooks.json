@@ -2,7 +2,7 @@
   "schema": 1,
   "files": {
     "setup.ps1": {
-      "sha256": "ad7feca7441d168b9cbf0befc6fed810090d33c9210a754e59399439ef8f891a",
+      "sha256": "be474ff9ca38ad06c4fbd9757bc20a545d40707d247b346fc8cdf986597aa3e5",
       "hooks": [
         {
           "id": "claude-status",
@@ -105,7 +105,7 @@
       ]
     },
     "start.ps1": {
-      "sha256": "14a57f101427b01c9e799c4494ae647e1b1c999e99b2b41eca755d60282ed4d5",
+      "sha256": "1ae583c1268ab2f1d5129c8e74acd1d4247e5653b949c603794284e6353b2f74",
       "hooks": [
         {
           "id": "resume-passkey-after-creation",

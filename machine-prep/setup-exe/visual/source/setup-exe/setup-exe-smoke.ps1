@@ -3,10 +3,11 @@
 param(
     [Parameter(Mandatory=$true)][ValidatePattern('^[0-9a-f]{64}$')][string]$ExpectedExeSha256,
     [Parameter(Mandatory=$true)][ValidateRange(1,2147483647)][long]$ExpectedExeBytes,
-    [Parameter(Mandatory=$true)][string]$ExePath, [string]$ClientZipPath = ''
+    [Parameter(Mandatory=$true)][string]$ExePath, [string]$ClientZipPath = '', [switch]$EmbeddedOwnerBuild
 )
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
+if ($EmbeddedOwnerBuild -and -not $ClientZipPath) { throw 'SMOKE_EMBEDDED_OWNER_KIT_REQUIRED' }
 $SmokeRoot = Join-Path $env:RUNNER_TEMP 'setup-exe-smoke'
 $null = New-Item -ItemType Directory -Path $SmokeRoot -Force
 $SmokeLog = Join-Path $SmokeRoot 'smoke.log'
@@ -109,7 +110,7 @@ Invoke-SmokeStage 'signed-exe' @('source') {
     Assert-Smoke ($null -ne $signature.SignerCertificate -and $signature.SignerCertificate.Subject.Contains('Financial Brain LLC')) 'SMOKE_SIGNER'
     Assert-Smoke ([bool]$signature.TimeStamperCertificate) 'SMOKE_TIMESTAMP'
     Assert-Smoke ($signature.SignerCertificate.GetNameInfo([Security.Cryptography.X509Certificates.X509NameType]::SimpleName,$false) -ceq 'Financial Brain LLC') 'SMOKE_EXACT_SIGNER'
-    & (Join-Path $PSScriptRoot 'verify-ui-bundle.ps1') -Exe $SmokeExe -SourceRoot (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent)
+    & (Join-Path $PSScriptRoot 'verify-ui-bundle.ps1') -Exe $SmokeExe -SourceRoot (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) -EmbeddedOwnerKit $(if ($EmbeddedOwnerBuild) { $ClientZipPath } else { '' })
     # Reading the resource never calls the EXE entry point.
     $assembly = [Reflection.Assembly]::LoadFile([IO.Path]::GetFullPath($SmokeExe))
     $stream = $assembly.GetManifestResourceStream('setup.ps1')
@@ -230,7 +231,7 @@ $watch = [Diagnostics.Stopwatch]::StartNew()
 if ($SmokeResults['kit']) {
     try {
         $start = Join-Path $SmokeKit 'start.ps1'
-        Assert-Smoke ((Get-FileHash -LiteralPath $start -Algorithm SHA256).Hash.ToLowerInvariant() -ceq '14a57f101427b01c9e799c4494ae647e1b1c999e99b2b41eca755d60282ed4d5') 'SMOKE_START_REVIEWED_HASH'
+        Assert-Smoke ((Get-FileHash -LiteralPath $start -Algorithm SHA256).Hash.ToLowerInvariant() -ceq '1ae583c1268ab2f1d5129c8e74acd1d4247e5653b949c603794284e6353b2f74') 'SMOKE_START_REVIEWED_HASH'
         . $start -FunctionsOnly
         Write-SmokeResult 'start-functions' $true $watch 'OK'
     } catch { Write-SmokeResult 'start-functions' $false $watch 'SMOKE_START_FUNCTIONS' }

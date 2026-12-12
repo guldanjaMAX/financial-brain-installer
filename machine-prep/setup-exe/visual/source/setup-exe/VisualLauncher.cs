@@ -162,6 +162,7 @@ internal static class Program
             if (!test && FinishedSetupRerun.Offer(Environment.GetEnvironmentVariable("LOCALAPPDATA"), root)) return 0;
             startupFailure = "sdk-load-failed";
             string powershell = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe");
+#if !EMBEDDED_OWNER_KIT
             if (!test && args.Length == 0) {
                 string result = Path.Combine(root, "update-started.txt");
                 var update = new ProcessStartInfo(powershell) {
@@ -173,6 +174,7 @@ internal static class Program
                 using (var process = Process.Start(update)) if (process != null) process.WaitForExit();
                 if (File.Exists(result)) return 0;
             }
+#endif
             AppDomain.CurrentDomain.AssemblyResolve += delegate(object sender, ResolveEventArgs e) {
                 string name = new AssemblyName(e.Name).Name;
                 if (name != "Microsoft.Web.WebView2.Core" && name != "Microsoft.Web.WebView2.WinForms") return null;

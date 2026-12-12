@@ -38,7 +38,9 @@ jobs:
           $ErrorActionPreference='Stop'
           $root=Join-Path $env:GITHUB_WORKSPACE $env:VISUAL_ROOT
           $output=Join-Path $env:GITHUB_WORKSPACE 'visual-ci-artifacts'
-          & "$root/ci/run-windows-ci.ps1" -Root $root -Output $output
+          $ownerKit=Join-Path $env:RUNNER_TEMP 'visual-owner-kit.zip'
+          & "$root/ci/get-owner-kit.ps1" -Root $root -Destination $ownerKit
+          & "$root/ci/run-windows-ci.ps1" -Root $root -Output $output -OwnerKitZip $ownerKit
           if ($LASTEXITCODE -ne 0) { throw 'VISUAL_CI_FAIL: inspect summary and per-stage logs' }
       - name: publish PASS or FAIL summary even after a failed build
         if: always()
