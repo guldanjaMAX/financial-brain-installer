@@ -162,7 +162,7 @@ test('fixture repair: Drive scope is echoed through the real ingest exit fetch f
   const temp=mkdtempSync(join(tmpdir(),'helpdiag-scope-'));t.after(()=>rmSync(temp,{recursive:true,force:true}));
   const key=join(temp,'fixture-key');writeFileSync(key,'synthetic-key',{mode:0o600});
   const fixture=new URL('./fixtures/ingest-exit-fetch.mjs',import.meta.url).href;
-  const scope={format_version:1,mode:'selected_roots',roots:['fixture-root'],policy_hash:'a'.repeat(64)};
+  const scope={account_id:'fixture-account',grant_generation:1,policy_fingerprint:'a'.repeat(64),scope:{root_folder_ids:['fixture-root'],exclude_file_ids:[],include_my_drive_root_files:false,exclude_paths:[],exclude_name_parts:[],private_path_prefixes:[]}};
   const receipt={source:'drive',kind:'drive',status:'ready',run_id:'fixture-run',drive_scope:scope};
   const script=`await import(${JSON.stringify(fixture)});const response=await fetch('https://fixture.invalid/api/admin/brain/source-receipt',{method:'POST',body:${JSON.stringify(JSON.stringify(receipt))}});process.stdout.write(JSON.stringify(await response.json()));`;
   const child=spawnSync(process.execPath,['--input-type=module','-e',script],{encoding:'utf8',
