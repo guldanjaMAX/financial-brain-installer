@@ -23,8 +23,8 @@ export function unreadInputDecision(result) {
   if (!reason) {
     if (code === 'ocr_page_timeout' || code === 'pdf_timeout') reason = 'timeout';
     else if (observation?.state === 'password_protected') reason = 'password_protected';
-    else if (observation?.state === 'scan_only_ocr_needed' || skip?.failure_class === 'no_text_layer') reason = 'scan';
-    else if (['download_limit','export_limit','local_file_too_large','email_oversize'].includes(code)) reason = 'too_large';
+    else if (observation?.state === 'scan_only_ocr_needed' || skip?.failure_class === 'no_text_layer' || code === 'photo_ocr_off') reason = 'scan';
+    else if (['download_limit','export_limit','local_file_too_large','email_oversize','photo_too_large','photo_page_limit'].includes(code)) reason = 'too_large';
     else if (['unsupported_extension','unsupported_google_type','shortcut_not_followed','non_text_media','unsupported_format'].includes(code)) reason = 'unsupported';
     else if (skip?.waiting || code === 'file_unavailable') reason = 'unavailable';
     else if ((!completeOcr && observation?.state === 'ocr_partial') || result?.incomplete || result?.envelope?.metadata?.extraction_incomplete) reason = 'partial';

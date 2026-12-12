@@ -1306,3 +1306,22 @@ test('an approved OCR policy change reopens an accepted partial original instead
   await h.run();
   assert.equal(h.calls.filter(c=>c.id===partial.id && c.media).length,reads+1,'the approved policy change reaches the original reader despite stored acceptance');
 });
+
+test("a completed C10R folder retries an unchanged PNG previously set aside as media",async () => {
+  const photo=file("unchanged-photo","reviewed",{name:"scan.png",mimeType:"image/png",size:"100"});
+  const version=drive.driveVersion(photo,"reviewed");
+  const h=harness({entries:[photo],state:{sync_token:"prior",drive_first_load:[{id:"reviewed",shallow:false}],
+    drive_failures:{"drive:unchanged-photo":{id:photo.id,name:photo.name,version,reason:"image/png carries no text",
+      code:"non_text_media",retryable:false,observed_at:stamp}}},
+    readMedia:()=>Buffer.from("89504e470d0a1a0a","hex"),
+    pages:{prior:{changes:[],newStartPageToken:"after"}}});
+  h.manifest.safety.ocr.enabled=true;
+  let calls=0;
+  h.options.makeOcrCallback=()=>Object.assign(()=>{}, {maxPages:40,photo:async()=>{
+    calls++;return {text:content,provenance:{text_source:"ocr",text_reliable:false,pages_read:1,pages_total:1}};
+  }});
+  const result=await h.run();
+  assert.equal(calls,1);
+  assert.equal(result.created,1);
+  assert.equal(h.state.drive_failures["drive:unchanged-photo"],undefined);
+});

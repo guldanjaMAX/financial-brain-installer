@@ -3,8 +3,7 @@
 import {
   createPaginationGuard, ProviderSyncError, providerEnvelope, providerJson, providerSyncResult, providerBytes,
 } from "./provider-sync.mjs";
-import { downloadProviderFile, extractProviderFile, PROVIDER_FILE_MAX_BYTES } from "./provider-file.mjs";
-import { canExtract } from "../ingest/extract.mjs";
+import { canExtractProviderFile, downloadProviderFile, extractProviderFile, PROVIDER_FILE_MAX_BYTES } from "./provider-file.mjs";
 import { chmodSync, lstatSync, mkdirSync } from "node:fs";
 import { userInfo } from "node:os";
 import { dirname } from "node:path";
@@ -218,7 +217,7 @@ async function syncDropboxBatches({ accessToken, fetchImpl, cursor, rootPath, pa
           // that bound and the delivery reserve still fit today's allowance.
           let code = entry.is_downloadable === false ? "not_downloadable"
             : Number(entry.size) > PROVIDER_FILE_MAX_BYTES ? "file_too_large"
-            : !canExtract(name) ? "unsupported_file_type" : null;
+            : !canExtractProviderFile(name) ? "unsupported_file_type" : null;
           const extractionReserve = !code && /\.pdf$/i.test(name) ? 120_000 + Math.max(2_000, deadlineReserveMs) : deadlineReserveMs;
           checkBudget(extractionReserve);
           let extracted;
@@ -413,7 +412,7 @@ export async function syncDropbox({
     const name = entry.name || path;
     let code = entry.is_downloadable === false ? "not_downloadable"
       : Number(entry.size) > PROVIDER_FILE_MAX_BYTES ? "file_too_large"
-      : !canExtract(name) ? "unsupported_file_type" : null;
+      : !canExtractProviderFile(name) ? "unsupported_file_type" : null;
     let extracted;
     if (!code) {
       // A revision path binds the downloaded bytes to the listed metadata,

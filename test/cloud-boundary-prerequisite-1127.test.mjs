@@ -83,8 +83,8 @@ test('every SQL boundary resumes without reopening a pause or losing receipts', 
 test('schema 72 keeps its original migration followed by exact append-only cloud successors', () => {
   const files = readdirSync(directory).filter(f => /^\d{4}_.+\.sql$/.test(f)).sort();
   assert.deepEqual(files.slice(71), ['0072_gmail_saved_proof_witness.sql', filename,
-    '0074_google_cloud_consent.sql', '0075_google_cloud_refresh.sql', '0076_connector_consent.sql', '0077_connector_renewal.sql', '0078_connector_client_identity.sql', '0079_mcp_call_receipts.sql', '0080_connector_disclosure.sql', '0081_security_audit.sql', '0082_owner_mail_outbox.sql', '0083_connector_limits.sql', '0084_passkey_recovery.sql', '0085_refresh_runner.sql', '0086_source_ingest.sql', '0087_fin_transactions_posted_on_index.sql', '0088_owner_reports.sql', '0089_plaid_transfer_evidence.sql', '0090_monthly_report_packs.sql', '0091_source_progress.sql', '0092_provider_signin.sql', '0093_bank_balance_checks.sql', '0094_drive_account_identity.sql', '0095_answer_selfcheck_newest.sql', '0096_connector_save_consent.sql', '0097_answer_selfcheck_citation_index.sql', '0098_plaid_refresh_owner.sql', '0099_microsoft_cloud.sql', '0100_cloud_sync_status.sql', '0101_history_load.sql', '0102_conversation_summaries.sql', '0103_conversation_summaries_on_request.sql', '0104_owner_saved_images.sql', '0105_feed_replaces_import.sql']);
-  assert.equal(files.length, 105);
+    '0074_google_cloud_consent.sql', '0075_google_cloud_refresh.sql', '0076_connector_consent.sql', '0077_connector_renewal.sql', '0078_connector_client_identity.sql', '0079_mcp_call_receipts.sql', '0080_connector_disclosure.sql', '0081_security_audit.sql', '0082_owner_mail_outbox.sql', '0083_connector_limits.sql', '0084_passkey_recovery.sql', '0085_refresh_runner.sql', '0086_source_ingest.sql', '0087_fin_transactions_posted_on_index.sql', '0088_owner_reports.sql', '0089_plaid_transfer_evidence.sql', '0090_monthly_report_packs.sql', '0091_source_progress.sql', '0092_provider_signin.sql', '0093_bank_balance_checks.sql', '0094_drive_account_identity.sql', '0095_answer_selfcheck_newest.sql', '0096_connector_save_consent.sql', '0097_answer_selfcheck_citation_index.sql', '0098_plaid_refresh_owner.sql', '0099_microsoft_cloud.sql', '0100_cloud_sync_status.sql', '0101_history_load.sql', '0102_conversation_summaries.sql', '0103_conversation_summaries_on_request.sql', '0104_owner_saved_images.sql', '0105_feed_replaces_import.sql', '0106_folder_photo_originals.sql']);
+  assert.equal(files.length, 106);
 });
 
 test('aggregate remains queryable on the older schema without boundary tables', () => {
@@ -144,12 +144,18 @@ test('actual recovery verifier accepts seeded schema plus restored boundary data
   assert.ok(!through(89).includes(desktopTable));
   assert.ok(through(90).includes(desktopTable));
   assert.ok(!through(101).includes('conversation_summaries'));
-  assert.deepEqual(exportTables.slice(-3), ['conversation_summary_policy', 'conversation_summaries', 'owner_saved_images']);
+  assert.deepEqual(exportTables.slice(-4), ['conversation_summary_policy', 'conversation_summaries', 'owner_saved_images','folder_photo_originals']);
   assert.ok(!through(103).includes('owner_saved_images'), 'schema-103 export decision reached');
   assert.ok(through(104).includes('owner_saved_images'));
+  assert.ok(!through(104).includes('folder_photo_originals'));
+  assert.ok(!through(105).includes('folder_photo_originals'));
+  assert.ok(through(106).includes('folder_photo_originals'));
+  const png='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=';
+  const digest=createHash('sha256').update(Buffer.from(png,'base64')).digest('hex');
   const receipts = migrations.map(({ version, name, sql }) =>
     `INSERT INTO schema_migrations VALUES(${version},'${name}','2026-11-27T00:00:00Z','${createHash('sha256').update(sql).digest('hex').slice(0,16)}');`).join('\n');
-  const restored = "INSERT INTO write_barrier VALUES(1,'paused',23,'update','2026-11-27T00:00:00Z');\n" +
+  const restored = "INSERT INTO folder_photo_originals VALUES ('drive:fixture','" + digest + "','image/png',0,'" + png + "');\n" +
+    "INSERT INTO write_barrier VALUES(1,'paused',23,'update','2026-11-27T00:00:00Z');\n" +
     "INSERT INTO commit_receipts VALUES('opaque-key','opaque-identity',4,'opaque-revision');\n" +
     "INSERT INTO fin_transactions (id,txn_uid,account_slug,posted_on,amount_minor,direction,provenance,source_feed,source_provider,basis_state,recorded_at) " +
     "VALUES (1,'fixture-transfer','fixture-account','2026-11-27',2500,'inflow','feed','bank-feed:fixture','plaid','confirmed','2026-11-27');\n" +
@@ -160,7 +166,7 @@ test('actual recovery verifier accepts seeded schema plus restored boundary data
   const path = join(scratch, 'artifact.sql');
   writeFileSync(path, migrations.map(m => m.sql).join('\n') + '\n' +
     recoveryBoundarySeedResetSql(migrations) + restored + receipts, { mode: 0o600 });
-  const coverageTables = [...tables, evidenceTable, 'conversation_summary_policy', 'conversation_summaries'];
+  const coverageTables = [...tables, evidenceTable, 'conversation_summary_policy', 'conversation_summaries','folder_photo_originals'];
   const snapshot = await verifyRecoverySqlArtifact(null, { temporaryDirectory: scratch,
     coverageTables, consumeParts: consume => consume(path) });
   assert.deepEqual(snapshot.tables, coverageTables.map(table => ({ table, rows: 1 })),

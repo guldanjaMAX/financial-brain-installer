@@ -335,6 +335,7 @@ const packageJson = JSON.parse(readFileSync(resolve(ROOT, "package.json"), "utf8
 const lock = JSON.parse(readFileSync(resolve(ROOT, "package-lock.json"), "utf8"));
 const reviewedBundles = new Map([
   ["@e965/xlsx", "0.20.3"],
+  ["@imagemagick/magick-wasm","0.0.47"],
   ["@noble/ciphers", "2.4.0"],
   ["@noble/curves", "2.0.1"],
   ["@noble/hashes", "2.0.1"],
@@ -1107,6 +1108,11 @@ const expected = [
   "migrations/d1/0103_conversation_summaries_on_request.sql",
   "migrations/d1/0104_owner_saved_images.sql",
   "migrations/d1/0105_feed_replaces_import.sql",
+  "migrations/d1/0106_folder_photo_originals.sql",
+  "ingest/folder-photo.mjs",
+  "ingest/photo-pages.mjs",
+  "worker/src/lib/folder-photo-original.js",
+  "worker/src/lib/folder-photo-format.js",
   "worker/src/lib/saved-report-contract.js",
   "worker/src/lib/saved-reports.js",
   "operations/technician-setup.mjs",

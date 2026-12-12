@@ -17,6 +17,16 @@
       "content_inventory_sha256": "ae56c55df2baba407b4444d7bbbe8b6e785037ba62841b168881d310ee06cc78"
     },
     {
+      "name": "@imagemagick/magick-wasm",
+      "version": "0.0.47",
+      "integrity": "sha512-RaFsyqRNx2o6RfLEVdYLoj9HbEG3vO0boZjQoVPBvk4O8rQPjXzeh54ttLDW8RfTj9WGYshtCccs0D+khPsYGQ==",
+      "file_count": 9,
+      "total_bytes": 32798043,
+      "path_inventory_sha256": "12088ca297a3d5237741d5079cf0ec922f0ce6b4b313346b09f950f94f9bb046",
+      "metadata_inventory_sha256": "f4ca8e21685d7fb923cf5c7a67fc30106932bdcca7260bb9482b5a20d876d769",
+      "content_inventory_sha256": "80e1e3ee667ff624df8ed06a20ae8701379f56ed5f386d52f1b3120e7cdd12a6"
+    },
+    {
       "name": "@noble/ciphers",
       "version": "2.4.0",
       "integrity": "sha512-AnjFn0Jv92laAkvMrghlFZq4qQCIN/4DxFV/eooqtC2YTjB7kBeLMS2T9KJX4Dn+ZVXLOwK0lSgqDtx9gvxtiw==",
@@ -107,5 +117,5 @@
       "content_inventory_sha256": "175207799152e09d7c96010bd6ae80414de26e549c31843073c4cf1460fbb829"
     }
   ],
-  "inventory_sha256": "861a43163965af5324fafd3521d5c70e866510e50fbe287ecf656e5a5ec95e4e"
+  "inventory_sha256": "f35e6a545439c49cf630218c0859b42cbc0d47b7fa97d4011e685030fc4d174a"
 }

@@ -1,7 +1,8 @@
 /** Shared bounded body download and extraction for document providers. */
 
 import "../ingest/formats.mjs";
-import { canExtract, extract } from "../ingest/extract.mjs";
+import { canExtract, extract, extensionOf } from "../ingest/extract.mjs";
+import { photoExtension, photoMime } from "../worker/src/lib/folder-photo-format.js";
 import { textQuality } from "../ingest/quality.mjs";
 import { providerBytes } from "./provider-sync.mjs";
 
@@ -13,20 +14,21 @@ const safeName = (value) => {
   return last.replace(/[\0\r\n]/g, " ").slice(0, 240);
 };
 
-export function canExtractProviderFile(name) {
-  return canExtract(safeName(name));
+export function canExtractProviderFile(name, { photos = false } = {}) {
+  const file = safeName(name);
+  return canExtract(file) && (photos || !photoMime(extensionOf(file)));
 }
 
-export async function extractProviderFile(bytes, name, { provider } = {}) {
-  const fileName = safeName(name);
-  if (!canExtract(fileName)) {
+export async function extractProviderFile(bytes, name, { provider, mime, ocr, ocrDocument } = {}) {
+  const fileName = safeName(name) + photoExtension(mime);
+  if (!canExtractProviderFile(fileName, { photos: provider === "microsoft" && Boolean(ocrDocument) })) {
     return { ok: false, permanent: true, code: "unsupported_file_type", reason: `${fileName} has no installed extractor` };
   }
-  const got = await extract(Buffer.from(bytes), fileName);
+  const got = await extract(Buffer.from(bytes), fileName, { ocr, ocrDocument });
   if (!got?.text?.trim()) {
     return {
       ok: false, permanent: true,
-      code: got?.unsupported ? "unsupported_file_type" : "unreadable_file",
+      code: got.code?.startsWith("photo_") ? got.code : got?.unsupported ? "unsupported_file_type" : "unreadable_file",
       reason: String(got?.error || `${fileName} contains no readable text`).slice(0, 240),
     };
   }
@@ -59,10 +61,12 @@ export async function extractProviderFile(bytes, name, { provider } = {}) {
   return {
     ok: true,
     content,
+    ...(got.photo_original ? { photo_original: got.photo_original, ocrPageRequestIds:got.ocr_page_request_ids } : {}),
     provenance: {
       extraction_method: got.how || "native",
       text_source: got.provenance?.text_source || "native",
       text_reliable: got.provenance?.text_reliable !== false,
+      ...(got.photo_original ? { ocr: got.provenance } : {}),
       original_bytes: bytes.byteLength,
       extracted_text_bytes: extractedBytes,
       ...(got.note ? { extraction_note: String(got.note).slice(0, 500) } : {}),
@@ -77,6 +81,7 @@ export async function downloadProviderFile({
   accessToken,
   fetchImpl = fetch,
   name,
+  mime, ocr, ocrDocument,
   method = "GET",
   headers = {},
   body = undefined,
@@ -87,7 +92,7 @@ export async function downloadProviderFile({
     maxResponseBytes: PROVIDER_FILE_MAX_BYTES,
   });
   return {
-    ...await extractProviderFile(data, name, { provider }),
+    ...await extractProviderFile(data, name, { provider, mime, ocr, ocrDocument }),
     response_media_type: response.headers?.get?.("content-type") || null,
   };
 }

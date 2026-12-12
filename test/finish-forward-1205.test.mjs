@@ -63,7 +63,7 @@ for(const shape of shapes)for(const phase of phases)test(`SIGKILL schema ${shape
     const next=launch(root,shape,'none',true);
     t.after(()=>next.child.kill('SIGKILL'));
     const [result]=await once(next.child,'message');
-    assert.deepEqual(result,{done:true,amount:12345,schema:105,acceptance:true,witness_unchanged:true});
+    assert.deepEqual(result,{done:true,amount:12345,schema:106,acceptance:true,witness_unchanged:true});
     assert.equal((await next.exited)[0],0);
   }
   const eventsAfter=readFileSync(join(root,'events.jsonl'),'utf8').trim().split('\n').map(JSON.parse);

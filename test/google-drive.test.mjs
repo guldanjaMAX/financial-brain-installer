@@ -581,8 +581,8 @@ const workbookBytes = (sheets) => {
   check("a Google Form is skipped with a reason", /cannot be exported/.test(triage({ mimeType: "application/vnd.google-apps.form", name: "f" }).skip));
   check("an unsupported Google type has a stable skip code",
     triage({ mimeType: "application/vnd.google-apps.form", name: "f" }).skipCode === "unsupported_google_type");
-  check("an image is skipped before spending a request", /carries no text/.test(triage({ mimeType: "image/png", name: "a.png" }).skip));
-  check("a no-text media skip is typed", triage({ mimeType: "image/png", name: "a.png" }).skipCode === "non_text_media");
+  check("a PNG is downloaded for the scan reader", triage({ mimeType: "image/png", name: "a.png" }).download === true);
+  check("a no-text media skip is typed", triage({ mimeType: "video/mp4", name: "a.mp4" }).skipCode === "non_text_media");
   check("an unsupported extension is skipped", /no extractor/.test(triage({ mimeType: "application/octet-stream", name: "a.bin" }).skip));
   check("an unsupported extension skip is typed",
     triage({ mimeType: "application/octet-stream", name: "a.bin" }).skipCode === "unsupported_extension");

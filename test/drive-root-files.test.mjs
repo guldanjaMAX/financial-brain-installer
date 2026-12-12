@@ -28,7 +28,7 @@ function fixture({ omitLoose = false, incomplete = false, repeat = false } = {})
     textFile("name-excluded", "my-drive-id", "scratch draft.txt"),
     textFile("path-excluded", "my-drive-id", "omit.txt"),
     textFile("large", "my-drive-id", "large.txt", { size: drive.DOWNLOAD_LIMIT + 1 }),
-    textFile("image", "my-drive-id", "image.png", { mimeType: "image/png" }),
+    textFile("image", "my-drive-id", "image.gif", { mimeType: "image/gif" }),
     textFile("shortcut", "my-drive-id", "shortcut", { mimeType: drive.SHORTCUT_MIME }),
     textFile("rooted", "reviewed"), textFile("design-file", "design"),
     textFile("design-note", "design-notes"), textFile("outside", "unselected"),

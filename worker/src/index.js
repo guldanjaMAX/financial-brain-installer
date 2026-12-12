@@ -1,3 +1,5 @@
+import { FOLDER_PHOTO_MAX_BYTES } from "./lib/folder-photo-format.js";
+import { validateFolderPhoto, retainFolderPhoto } from "./lib/folder-photo-original.js";
 import {OWNER_SAVE_ROUTE,saveOwnerInput,withOwnerCorrections,correctionTargets} from './lib/save-anything.js';
 import { normalizeDropboxConfiguration, dropboxConfigurationStorage } from "./lib/dropbox-configuration.js";
 import { isD1Busy, d1BusyResponse } from "./lib/d1-busy.js";
@@ -2690,7 +2692,7 @@ async function handleIngestBatch(env, request, scope = { all: true }, {
   }
   if (!allowSourceOriginalReceipt && docs.some((doc) =>
     doc && typeof doc === "object" && !Array.isArray(doc) &&
-    Object.hasOwn(doc, "source_original_receipt"))) {
+    (Object.hasOwn(doc, "source_original_receipt") || Object.hasOwn(doc, "photo_original")))) {
     return jsonResponse({
       error: "source-original byte receipts require full administrator authorization",
       code: "source_original_receipt_admin_required",
@@ -2723,7 +2725,10 @@ async function handleIngestBatch(env, request, scope = { all: true }, {
   // accented European text, so a batch could measure under the cap and still be
   // refused by the platform.
   const enc = new TextEncoder();
-  const bytes = docs.reduce((n, d) => n + (typeof d?.content === "string" ? enc.encode(d.content).length : 0), 0);
+  const bytes = docs.reduce((n,d) => n + (typeof d?.content === "string" ? enc.encode(d.content).length : 0),0);
+  const photoBytes = docs.reduce((n,d) => n + (d?.photo_original?.content_base64?.length || 0),0);
+  const photoLimit = docs.length === 1 ? 4*Math.ceil(FOLDER_PHOTO_MAX_BYTES/3) : BATCH_MAX_BYTES - bytes;
+  if (photoBytes > photoLimit && photoBytes > 0) return jsonResponse({error:"Original photos exceed the batch limit."},413);
   if (bytes > BATCH_MAX_BYTES) {
     return jsonResponse(
       {
@@ -2750,10 +2755,19 @@ async function handleIngestBatch(env, request, scope = { all: true }, {
   // the first hash could otherwise make the failed newer revision look
   // complete. Large message and email migrations use distinct source ids, so
   // this safety fallback does not dilute the high-volume path it protects.
+  const photos = new Map();
   const identityCounts = new Map();
   const sourceKinds = new Map();
   for (let inputIndex = 0; inputIndex < docs.length; inputIndex++) {
     const rawEnvelope = docs[inputIndex];
+    if (rawEnvelope && Object.hasOwn(rawEnvelope, "photo_original")) {
+      const original = rawEnvelope.photo_original;
+      delete rawEnvelope.photo_original;
+      if (!await validateFolderPhoto(original, rawEnvelope).catch(() => false)) {
+        return jsonResponse({ error: "The original photo did not match its OCR receipt." }, 400);
+      }
+      photos.set(inputIndex, original);
+    }
     if (hasSensitiveTransportIdentity(rawEnvelope)) {
       tally.refused++;
       // Deliberately omit both echoed identity values. The client treats this
@@ -2924,6 +2938,18 @@ async function handleIngestBatch(env, request, scope = { all: true }, {
     }
   }
 
+  for (const [index, original] of photos) {
+    const row = results[index];
+    if (!["created", "updated", "unchanged"].includes(row.status)) continue;
+    if (await retainFolderPhoto(env.DB, row.doc_uid, original).catch(() => false)) {
+      row.original_sha256 = original.sha256;
+    } else {
+      tally[row.status]--;
+      tally.failed++;
+      results[index] = { source_type: row.source_type, source_id: row.source_id, status: "failed",
+        retryable: true, code: "ingest_write_failed", error: "The original photo could not be confirmed." };
+    }
+  }
   return jsonResponse({ ...tally, total: docs.length, results });
 }
 

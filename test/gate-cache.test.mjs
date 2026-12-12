@@ -54,7 +54,7 @@ for (const mode of ['complete', 'missing', 'extra', 'altered']) test(`current re
     const seeded = materializeVerifiedBundleCache({ root: repository,
       sourceCacheContentRoot: resolveNpmCacheContentRoot(),
       destinationCacheContentRoot: join(source, '_cacache/content-v2/sha512') });
-    assert.equal(seeded.bundle_count, 10, 'all ten archives exist before the fault');
+    assert.equal(seeded.bundle_count, 11, 'all eleven archives exist before the fault');
     const digest = Buffer.from(manifest.bundles[0].integrity.slice(7), 'base64').toString('hex');
     const archive = join(seeded.cache_content_root, digest.slice(0, 2), digest.slice(2, 4), digest.slice(4));
     if (mode === 'missing') rmSync(archive);
@@ -69,14 +69,14 @@ for (const mode of ['complete', 'missing', 'extra', 'altered']) test(`current re
     } });
     if (mode === 'complete') {
       const report = run();
-      assert.equal(report.reviewedBundles, 10);
+      assert.equal(report.reviewedBundles, 11);
       assert.match(report.inventorySha256, /^[a-f0-9]{64}$/);
-      assert.equal(writes, 10, 'every reviewed archive was copied through the real verifier');
+      assert.equal(writes, 11, 'every reviewed archive was copied through the real verifier');
     } else {
       const code = mode === 'missing' ? 'PACKAGE_BUNDLE_CACHE_ARCHIVE_INVALID'
         : mode === 'altered' ? 'PACKAGE_BUNDLE_CACHE_INTEGRITY_MISMATCH' : 'PACKAGE_BUNDLE_CACHE_DESTINATION_INVALID';
       assert.throws(run, error => error.code === code);
-      if (mode === 'extra') assert.equal(writes, 10, 'extra object reached the complete destination inventory decision');
+      if (mode === 'extra') assert.equal(writes, 11, 'extra object reached the complete destination inventory decision');
     }
     assert.equal(dispatched, 1, 'the real archive verification decision was reached');
   } finally { rmSync(fixture, { recursive: true, force: true }); }

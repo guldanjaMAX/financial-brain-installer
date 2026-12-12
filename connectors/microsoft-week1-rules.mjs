@@ -1,3 +1,4 @@
+
 /** Settled Microsoft D1-D4 policies. */
 
 // D1: provider observations never authorize destruction of retained history.
@@ -44,10 +45,11 @@ export function microsoftRefreshFailedBeforeSend(error, responseReceived = false
 
 export const MICROSOFT_FILE_MAX_BYTES = 8 * 1024 * 1024;
 export const MICROSOFT_FILE_SKIP_CODES = Object.freeze([
+  "photo_page_limit", "photo_too_large", "photo_unreadable", "photo_ocr_off",
   "file_too_large", "unsupported_file_type", "unreadable_file", "incomplete_extraction", "low_quality_text", "extracted_text_too_large",
 ]);
 export function microsoftFileSkipBeforeDownload(item) {
   if (Number(item?.size) > MICROSOFT_FILE_MAX_BYTES) return "file_too_large";
-  if (/\.(?:jpe?g|png|gif|heic|webp|bmp|tiff?|zip|7z|rar|mp4|mov|avi|mkv|mp3|wav|doc|ppt|pst|msg|one|loop|whiteboard|url)$/i.test(String(item?.name || ""))) return "unsupported_file_type";
+  if (/\.(?:gif|webp|bmp|zip|7z|rar|mp4|mov|avi|mkv|mp3|wav|doc|ppt|pst|msg|one|loop|whiteboard|url)$/i.test(String(item?.name || ""))) return "unsupported_file_type";
   return null;
 }

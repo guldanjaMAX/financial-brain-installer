@@ -67,7 +67,7 @@ function parseBody(options) {
 function files() {
   const all = [
     {
-      id: "active-migrated", name: "migrated.png", mimeType: "image/png", size: "200",
+      id: "active-migrated", name: "migrated.gif", mimeType: "image/gif", size: "200",
       createdTime: "2025-01-01T00:00:00Z", modifiedTime: "2026-08-20T00:00:00Z", md5Checksum: "migrated-current", parents: ["fixture-root"],
     },
     {

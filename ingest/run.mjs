@@ -1,3 +1,4 @@
+import { photoMime } from "../worker/src/lib/folder-photo-format.js";
 import { validateUnreadQueue } from "./unread-inputs.mjs";
 /**
  * Walk a folder, extract text, and load it into the client's brain.
@@ -1898,7 +1899,7 @@ export function removedSinceLastRun(knownKeys, present) {
 /**
  * Read one file and turn it into an ingest envelope, or into a reasoned skip.
  */
-export async function prepare(file, { sourceName, ocr = null, readReportCompany = false }) {
+export async function prepare(file, { sourceName, ocr = null, readReportCompany = false, acceptedPhotoHash }) {
   const ext = extensionOf(file.name);
 
   // Local mbox archives are admitted independently of their total size. The
@@ -1927,6 +1928,7 @@ export async function prepare(file, { sourceName, ocr = null, readReportCompany 
   }
   let hash = sha(buf);
   let actualBytes = buf.length;
+  if (acceptedPhotoHash === hash && photoMime(ext)) return { hash, unchangedPhoto: true };
 
   // Content-sniffed, not extension-alone: most files with these extensions
   // are not a message export, and the ordinary extractor below is exactly
@@ -2068,6 +2070,7 @@ export async function prepare(file, { sourceName, ocr = null, readReportCompany 
     envelope: {
       source_type: sourceName,
       source_id: localSourceLocator,
+      ...(got.photo_original ? { photo_original: got.photo_original } : {}),
       // The full-admin-authorized local ingester attests to the exact
       // descriptor bytes used by extraction. The Worker derives the transient
       // locator from source_id/part_of and never needs a second path copy here.

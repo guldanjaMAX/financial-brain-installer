@@ -27,6 +27,7 @@ import { strFromU8 } from "fflate";
 import * as XLSX from "@e965/xlsx";
 import PostalMime from "postal-mime";
 import { extractZipEntries, validateZipArchive } from "./archive.mjs";
+import { photoMime, folderPhotoExtensions } from "../worker/src/lib/folder-photo-format.js";
 import { leadingReportCompany, register, renderTableResult } from "./extract.mjs";
 import { splitMbox } from "./mbox.mjs";
 import { isPptxSemanticEntry, renderPptxEntries } from "./pptx.mjs";
@@ -739,6 +740,12 @@ register(".eml", async (buf, { checkAttachments = false } = {}) => {
     return { text: null, error: "the message exceeded an email parser limit", code: "email_unreadable" };
   }
 }, "email");
+
+for (const ext of folderPhotoExtensions) {
+  register(ext, (bytes, { ocr, ocrDocument }) => ocr?.photo
+    ? ocr.photo(bytes, photoMime(ext), ocrDocument)
+    : { error: "Photo needs the scan reader", code: "photo_ocr_off" }, "photo", { binary: true });
+}
 
 /* ---------------------------------------------------------- mail archives */
 

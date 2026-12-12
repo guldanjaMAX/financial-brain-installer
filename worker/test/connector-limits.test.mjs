@@ -26,7 +26,7 @@ test('limit suites and shipped files join the explicit test and package inventor
 
 test('schema 83 provisions the actual quota SQL and recovery starts with fresh reservations', async t => {
   const files = readdirSync(new URL('../../migrations/d1/', import.meta.url)).filter(name => /^\d{4}_.+\.sql$/.test(name)).sort();
-  assert.equal(files.length, 105);
+  assert.equal(files.length, 106);
   assert.equal(files[82], '0083_connector_limits.sql');
   assert.equal(files[83], '0084_passkey_recovery.sql');
   assert.equal(files[84], '0085_refresh_runner.sql');
@@ -50,6 +50,7 @@ test('schema 83 provisions the actual quota SQL and recovery starts with fresh r
     '0103_conversation_summaries_on_request.sql',
     '0104_owner_saved_images.sql',
     '0105_feed_replaces_import.sql',
+    '0106_folder_photo_originals.sql',
   ]);
   const migration = readFileSync(new URL('../../migrations/d1/0083_connector_limits.sql', import.meta.url), 'utf8');
   const { createConnectorLimits, CONNECTOR_LIMIT_SCHEMA } = await import('../src/lib/connector-limits.js');

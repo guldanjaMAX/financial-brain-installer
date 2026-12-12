@@ -376,7 +376,8 @@ function anthropicInputCharacterCount(system, messages) {
  * than a debugging session.
  */
 export function visionMessages(system, messages, image, env = {}) {
-  const dataUrl = `data:image/png;base64,${image}`;
+  const mediaType = image.startsWith("/9j/") ? "image/jpeg" : "image/png";
+  const dataUrl = `data:${mediaType};base64,${image}`;
   const text = (messages || []).map((m) => m?.content).filter((c) => typeof c === "string").join("\n\n");
 
   if (env.OCR_IMAGE_FORMAT === "image_field") {

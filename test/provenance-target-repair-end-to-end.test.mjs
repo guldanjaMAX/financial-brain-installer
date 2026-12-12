@@ -642,8 +642,9 @@ test("lease-first target repair crosses native prepare, Worker schema 44/45, rep
       "0103_conversation_summaries_on_request.sql",
       "0104_owner_saved_images.sql",
       "0105_feed_replaces_import.sql",
+      "0106_folder_photo_originals.sql",
     ]);
-    assert.equal(fixture.migrationFiles.length, 105);
+    assert.equal(fixture.migrationFiles.length, 106);
     assert.ok(fixture.migrationFiles.every((file, index) => Number(file.split("_")[0]) === index + 1),
       "both recovery fixtures must contain the complete independently pinned migration prefix");
     assert.deepEqual(

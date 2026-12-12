@@ -90,7 +90,7 @@ store. Pinned Wrangler 4.131.1 cannot request Vectorize permission for that
 profile, so the read-only preflight routes that exact refusal to an explicit,
 account-scoped recovery API-token choice before any mutation.
 
-**Package identity: brain-installer 0.4.52, schema 104.** Publication, supported
+**Package identity: brain-installer 0.4.52, schema 106.** Publication, supported
 platforms and field acceptance are established by the reviewed evidence for
 the exact package bytes, not by this README or its version number. Before an
 install or update, match the package to the current approved guide and release
@@ -948,6 +948,7 @@ Scan reading defaults on. Setup and update use the same effective policy for
 the CLI and its Worker binding. A saved false keeps scan reading off. When enabled, the existing PDF child
 extracts page images without a native dependency and sends each page through
 `POST /api/admin/brain/ocr` to Workers AI in the owner's Cloudflare account.
+Folder photos use the owner-upload image extractor. The 8 MiB source limit also applies to photos. The bundled ImageMagick WASM decoder turns HEIC, TIFF and larger phone images into bounded JPEG inputs. The batch writer stores the unmodified original in D1 under its connector document identity and confirms its SHA-256.
 The daily spend cap applies to every page. A scan is stored only when the
 transcription clears the normal quality floor; unreadable pages are named
 inline, and a majority-unreadable or descriptive response refuses the whole

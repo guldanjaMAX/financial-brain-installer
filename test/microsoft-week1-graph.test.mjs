@@ -182,7 +182,7 @@ test("Outlook attachment skips stay visible while scoped updates preserve mail a
       if (!attachment) return json({ value: [
         file("shared", revision ? "updated.txt" : "packing.txt"),
         ...(id === "one" ? [] : [
-          file("unsupported", "picture.png"), file("large", "large.pdf", 8 * 1024 * 1024 + 1),
+          file("unsupported", "picture.gif"), file("large", "large.pdf", 8 * 1024 * 1024 + 1),
           file("oversize-body", "larger-than-declared.txt"),
           { ...file("reference", "linked.txt"), "@odata.type": "#microsoft.graph.referenceAttachment" },
         ]),

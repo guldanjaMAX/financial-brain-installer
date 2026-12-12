@@ -1,6 +1,8 @@
 import { canAttemptUnread, recordUnreadInput, resolveUnreadInput, unreadInputSummary, unreadEntry, unreadInputDecision, unreadInputHoldReason } from "../ingest/unread-inputs.mjs";
 /** Bounded add/update-only Drive ingestion. Checkpoints contain metadata, never bytes. */
 import { createHash } from 'node:crypto';
+import { photoExtension, photoMime } from "../worker/src/lib/folder-photo-format.js";
+import { extname } from "node:path";
 import { triage, validDriveChangeId } from '../connectors/google-drive.mjs';
 import { driveFailureDetail, driveFileAttentionPresentation, pairedDriveRemovalFailure, providerSetAsideOwnerCopy, providerWithheldReason } from '../worker/src/lib/source-receipt.js';
 import { readCurrentIngestParts, revalidateIngestProgress } from './ingest-part-proof.mjs';
@@ -97,6 +99,10 @@ function checkpointWriter(persist) {
 // Only closed reader decisions qualify. Generic extraction, access, and write
 // gaps still need recovery, even when automatically retrying is unsafe.
 const SET_ASIDE_CODES = Object.freeze({
+  photo_page_limit: "drive_file_too_large",
+  photo_too_large: "drive_file_too_large",
+  photo_unreadable: "drive_file_no_text",
+  photo_ocr_off: "drive_file_no_text",
   shortcut_not_followed: "drive_file_unsupported_type",
   unsupported_google_type: "drive_file_unsupported_type",
   unsupported_extension: "drive_file_unsupported_type",
@@ -769,13 +775,21 @@ export async function driveIncrementalCommand({
   save = checkpointWriter(save);
   const started = now();
   const startedAt = new Date(started).toISOString();
-  const unreadVersionFor = version => JSON.stringify([version, policyFingerprint, Boolean(ocr), ocr?.maxPages]);
+  const unreadVersionFor = (version, legacy=false) => {
+    const fields = [version,policyFingerprint,Boolean(ocr),ocr?.maxPages];
+    if (ocr?.photo && !legacy) {
+      let previous;
+      try { previous=JSON.parse(version); } catch { /* Older opaque revisions keep their identity. */ }
+      if (Array.isArray(previous) && (photoExtension(previous[3]) || photoMime(extname(String(previous[2])).toLowerCase()))) fields.push("folder-photo-v1");
+    }
+    return JSON.stringify(fields);
+  };
   const forcedUnread = new Set();
   const legacyReaderCodes = new Set([...Object.keys(SET_ASIDE_CODES), "extraction_refused", "ocr_page_timeout", "pdf_timeout", "file_unavailable"]);
   for (const [uid, failure] of Object.entries(state.drive_failures || {})) {
     if (!unreadEntry(state,uid) && legacyReaderCodes.has(failure.code)) {
       const observed = Date.parse(failure.observed_at || "");
-      recordUnreadInput(state,uid,unreadVersionFor(failure.version || null),{skip:failure},Number.isFinite(observed)?observed:now());
+      recordUnreadInput(state,uid,unreadVersionFor(failure.version || null, ["non_text_media","unsupported_extension"].includes(failure.code)),{skip:failure},Number.isFinite(observed)?observed:now());
     }
   }
   if (state.unread_inputs) save();

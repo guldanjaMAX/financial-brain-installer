@@ -24,6 +24,7 @@
  *    only way deletions are ever learned.
  */
 
+import { photoExtension } from "../worker/src/lib/folder-photo-format.js";
 import { extract, canExtract, extensionOf } from "../ingest/extract.mjs";
 import "../ingest/formats.mjs";
 import { textQuality, isLikelyBinary } from "../ingest/quality.mjs";
@@ -928,10 +929,11 @@ export function triage(file) {
     }
     return { export: e };
   }
-  if (SKIP_MIME.test(file.mimeType || "")) {
+  const photo = photoExtension(file.mimeType);
+  if (!photo && SKIP_MIME.test(file.mimeType || "")) {
     return { skip: `${file.mimeType} carries no text`, skipCode: "non_text_media" };
   }
-  if (!canExtract(file.name)) {
+  if (!photo && !canExtract(file.name)) {
     return {
       skip: `no extractor for "${extensionOf(file.name) || "(no extension)"}" files`,
       skipCode: "unsupported_extension",
@@ -1091,7 +1093,7 @@ export async function toEnvelope(getAccessToken, file, { sourceName = SOURCE_TYP
     };
   }
 
-  const name = plan.export ? file.name + plan.export.ext : file.name;
+  const name = file.name + (plan.export?.ext || photoExtension(file.mimeType));
   if (!isBinaryFormat(name) && isLikelyBinary(buf)) {
     return {
       skip: { path: file.name, id: file.id, reason: "the file is binary, not text", code: "binary_content" },
@@ -1148,6 +1150,7 @@ export async function toEnvelope(getAccessToken, file, { sourceName = SOURCE_TYP
       source_type: sourceName,
       source_id: String(file.id),
       title: file.name,
+      ...(got.photo_original ? { photo_original: got.photo_original } : {}),
       content: got.text,
       occurred_at: occurred ? new Date(occurred).toISOString() : null,
       date_source: dd.value ? dd.source : Number.isFinite(created) ? "drive_created" : "none",

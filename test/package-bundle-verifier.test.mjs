@@ -45,6 +45,7 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const CACHE_CONTENT_ROOT = resolveNpmCacheContentRoot(process.env);
 const BUNDLE_COUNTS = Object.freeze({
   "@e965/xlsx": 26,
+  "@imagemagick/magick-wasm": 9,
   "@noble/ciphers": 33,
   "@noble/curves": 108,
   "@noble/hashes": 98,
@@ -215,10 +216,10 @@ test("a Windows-local pack fixture differs only by the known nested executable m
   );
   assert.equal(assertPackedBundleRows(
     verificationOptions({ metadata, rows: archiveRows }),
-  ).bundle_count, 10);
+  ).bundle_count, 11);
 });
 
-test("the exact packed archive contains all ten reviewed lock-derived bundles", {
+test("the exact packed archive contains all eleven reviewed lock-derived bundles", {
   skip: WINDOWS_LOCAL_ARCHIVE_SKIP,
 }, () => {
   const proof = assertPackedBundleArchive(verificationOptions({ metadata, archivePath }));
@@ -262,10 +263,10 @@ test("the exact packed archive contains all ten reviewed lock-derived bundles", 
     bundle_bytes: proof.bundle_bytes,
     inventory_sha256: proof.inventory_sha256,
   }, {
-    bundle_count: 10,
-    bundle_file_count: 645,
-    bundle_bytes: 15_349_581,
-    inventory_sha256: "861a43163965af5324fafd3521d5c70e866510e50fbe287ecf656e5a5ec95e4e",
+    bundle_count: 11,
+    bundle_file_count: 654,
+    bundle_bytes: 48_147_624,
+    inventory_sha256: "f35e6a545439c49cf630218c0859b42cbc0d47b7fa97d4011e685030fc4d174a",
   });
   for (const [name, count] of Object.entries(BUNDLE_COUNTS)) {
     assert.equal(
@@ -466,7 +467,7 @@ test("empty or wrong npm bundled metadata is refused", () => {
   reordered.bundled.reverse();
   assert.equal(
     assertPackedBundleMetadata(verificationOptions({ metadata: reordered })).bundle_count,
-    10,
+    11,
   );
 });
 
@@ -765,7 +766,7 @@ test("a self-consistent edited manifest cannot replace lock-derived bundle truth
   }
 });
 
-test("the private cache receives only ten verified archives and rejects changed bytes", () => {
+test("the private cache receives only eleven verified archives and rejects changed bytes", () => {
   const fixture = privateTemporary("brain-bundle-private-cache-");
   const destination = join(fixture, "npm-cache", "_cacache", "content-v2", "sha512");
   const requestedDestination = process.platform === "darwin" &&
@@ -780,11 +781,11 @@ test("the private cache receives only ten verified archives and rejects changed 
     });
     assert.deepEqual(proof, {
       cache_content_root: destination,
-      bundle_count: 10,
-      inventory_sha256: "861a43163965af5324fafd3521d5c70e866510e50fbe287ecf656e5a5ec95e4e",
+      bundle_count: 11,
+      inventory_sha256: "f35e6a545439c49cf630218c0859b42cbc0d47b7fa97d4011e685030fc4d174a",
     });
     const privateFiles = filesBelow(destination);
-    assert.equal(privateFiles.length, 10);
+    assert.equal(privateFiles.length, 11);
     assert.deepEqual(
       buildReviewedBundleManifest({ root: ROOT, cacheContentRoot: destination }),
       buildReviewedBundleManifest({ root: ROOT, cacheContentRoot: CACHE_CONTENT_ROOT }),

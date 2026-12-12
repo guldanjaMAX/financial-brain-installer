@@ -492,6 +492,7 @@ export async function syncMicrosoftGraph({
   cursor = null,
   now = Date.now,
   ownerTimeZone = null,
+  ocr = null, sourceName = "microsoft", onPhoto = null,
 } = {}) {
   if (!accessToken) throw new TypeError("Microsoft Graph accessToken is required");
   const mailStart = normalizeMailStartAt(mailStartAt);
@@ -643,8 +644,11 @@ export async function syncMicrosoftGraph({
       "Its prior cursor and indexed documents were retained instead of treating lost access as deletion.",
     );
   }
+  // Earlier deltas settled photos as unsupported. Re-enumerate each drive
+  // once with the reader enabled, preserving Outlook and invisible drives.
+  const photoBaselines = new Set(Array.isArray(prior.photo_reader_drives) ? prior.photo_reader_drives : []);
   for (const driveId of selectedDriveIds) {
-    const saved = prior?.drives?.[driveId] || null;
+    const saved = ocr?.photo && !photoBaselines.has(driveId) ? null : prior?.drives?.[driveId] || null;
     if (saved) authoritativeSnapshot = false;
     const url = new URL(`${GRAPH}/drives/${encodeURIComponent(driveId)}/root/delta`);
     url.searchParams.set("$select", "id,name,file,folder,deleted,lastModifiedDateTime,webUrl,size,parentReference,@microsoft.graph.downloadUrl");
@@ -664,6 +668,7 @@ export async function syncMicrosoftGraph({
       try {
         extracted = await downloadProviderFile({
           provider: "microsoft", url: downloadUrl, accessToken: null, fetchImpl, name: item.name,
+          mime: item.file?.mimeType, ocr, ocrDocument: { source: sourceName, sourceItemId: sourceId },
         });
       } catch (error) {
         // Metadata can be stale or absent. Keep the streaming byte guard too;
@@ -675,7 +680,7 @@ export async function syncMicrosoftGraph({
         gapCounts.set(extracted.code, (gapCounts.get(extracted.code) || 0) + 1);
         continue;
       }
-      documents.push(providerEnvelope("microsoft", sourceId, {
+      const envelope = providerEnvelope("microsoft", sourceId, {
         title: item.name || "Microsoft drive item",
         content: extracted.content,
         occurredAt: item.lastModifiedDateTime || null,
@@ -688,14 +693,25 @@ export async function syncMicrosoftGraph({
         },
         textSource: extracted.provenance.text_source,
         textReliable: extracted.provenance.text_reliable,
-      }));
+      });
+      if (extracted.photo_original) {
+        envelope.photo_original = extracted.photo_original;
+        if (onPhoto) {
+          await onPhoto(envelope,extracted.ocrPageRequestIds);
+          continue;
+        }
+      }
+      documents.push(envelope);
     }
     if (!MICROSOFT_ADD_ONLY) deletions.push(...page.deletions.filter((item) => item?.id).map((item) => ({
       source_type: "microsoft", source_id: `drive:item:${driveId}:${item.id}`,
       removal_cause: tombstoneCause(item),
     })));
     proposed.drives[driveId] = page.deltaLink;
+    if (ocr?.photo) photoBaselines.add(driveId);
+    else photoBaselines.delete(driveId);
   }
+  if (photoBaselines.size) proposed.photo_reader_drives = [...photoBaselines].sort();
 
   for (const [code, count] of gapCounts) {
     warnings.push(`MICROSOFT_FILE_SKIPPED: ${count} Microsoft drive file(s) were inventoried but not indexed because of ${code}. https://financialbrain.ai/help/MICROSOFT_FILE_SKIPPED`);

@@ -10,6 +10,7 @@ import { ocrSpendHoldError } from "./ocr-spend.mjs";
  * documents with identical rendered bytes remain two independent requests.
  */
 
+import { folderPhotoReader } from "./folder-photo.mjs";
 import {
   ocrPageReplayKey,
   ocrPageRequestId,
@@ -337,6 +338,7 @@ export function createOcrCallback({
       retry_document: true,
     };
   };
+  call.photo = folderPhotoReader({ base, adminKey, model, httpImpl, assertOwned, maxPages });
   call.model = model;
   call.maxPages = maxPages;
   call.stats = stats;

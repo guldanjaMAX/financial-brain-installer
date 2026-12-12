@@ -10481,7 +10481,7 @@ export function driveConnectorConfig(m, manifestPath, read = (path) => readFileS
 // Bump when Drive extraction support changes in a way that should reconsider an
 // unchanged file. Deliberately independent of the credential-scanner gate: it
 // forces one full Drive comparison without re-sending the whole corpus.
-export const DRIVE_EXTRACTOR_POLICY_VERSION = 2;
+export const DRIVE_EXTRACTOR_POLICY_VERSION = 3;
 
 /** Stable identity for the policy that decides which Drive files may be indexed. */
 export function credentialScannerFingerprint(enabled = true, gateVersion = CREDENTIAL_GATE_VERSION) {
@@ -15612,6 +15612,7 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
     const isReportFile = [".csv", ".xlsx"].includes(extname(f.name).toLowerCase());
     const r = reportFolder && !capture && !isReportFile ? {} : await prepare(f, {
       sourceName, ocr: ocrCallback,
+      acceptedPhotoHash: !scannerPolicyChanged && !flags.reset ? state.done[inputKey] : undefined,
       ...(reportFolder && !capture ? { readReportCompany: true } : {}),
     });
     if (recordUnreadInput(state, inputKey, revision, r, unreadNow())) {
@@ -29333,6 +29334,16 @@ export async function requestIngestBatch({
         if (!res.ok && !isRetryableHttpStatus(res.status)) translated.retryable = false;
         throw translated;
       }
+      if (res.ok && docs.some(doc => doc.photo_original)) {
+        const rows = JSON.parse(raw).results;
+        docs.forEach((doc, index) => {
+          const row = rows?.[index];
+          if (doc.photo_original && ["created", "updated", "unchanged"].includes(row?.status) &&
+              (row.original_sha256 !== doc.photo_original.sha256 || row.source_id !== doc.source_id || row.source_type !== doc.source_type)) {
+            throw new Error("The Worker could not confirm the original photo. The file will be retried.");
+          }
+        });
+      }
       const result = { res, raw };
       if (isRetryableHttpStatus(res.status)) throw new RetryableHttpResponse(result, "the ingest batch");
       return result;
@@ -39680,14 +39691,15 @@ async function cmdIngestProviderRun(
       ...(assertLockOwned ? { assertSourceOwned: assertLockOwned } : {}),
     });
   };
+  let providerOcr = null;
   const adapter = async ({ cursor, access, ...batchOptions }) => syncImpl({
     accessToken: access.accessToken,
     connection: access.connection,
     cursor,
     ...providerAdapterOptions(provider, configuration, access.connection),
     ...(dropboxSelection ? { pathRoot: dropboxSelection.pathRoot } : {}),
-    ...(provider === "dropbox" ? batchOptions : {}),
-    ...(provider === "microsoft" ? { ownerTimeZone: m.client?.timezone || null } : {}),
+    ...(["dropbox","microsoft"].includes(provider) ? batchOptions : {}),
+    ...(provider === "microsoft" ? { ownerTimeZone: m.client?.timezone || null, ocr: providerOcr, sourceName } : {}),
     fetchImpl: (await import("./connectors/provider-oauth.mjs")).providerDataFetch(provider, {
       accessToken: access.accessToken,
       fetchImpl: options.fetchImpl || fetch,
@@ -39716,7 +39728,23 @@ async function cmdIngestProviderRun(
     die("no durable admin key was found. Re-run `brain setup <manifest>` to generate and persist one.");
   }
   const base = await (options.resolveBaseUrl ?? resolveBaseUrl)(m, m.brain?.domain ? null : await (options.resolveAccount ?? resolveAccount)(m));
+  if (provider === "microsoft" && ocrPolicy(m).enabled) {
+    providerOcr = makeOcrCallback({ base, adminKey, ...ocrPolicy(m), assertOwned: assertLockOwned });
+  }
   const runtime = options.runtime ?? await import("./connectors/provider-runtime.mjs");
+  // Connector cursors live in the provider store. Surface a scan hold beside
+  // this manifest's normal source health without touching the provider cursor.
+  const savePhotoHold = async held => {
+    const path = canonicalSourceIngestStatePath({manifestPath,sourceName});
+    if (!held && !existsSync(path)) return;
+    const lib = await ingestLib();
+    const state = lib.loadState(path,{strict:true});
+    if (held === Boolean(state.ocr_spend_hold)) return;
+    if (held) state.ocr_spend_hold = true;
+    else delete state.ocr_spend_hold;
+    assertLockOwned?.();
+    lib.saveState(path,state);
+  };
   let result;
   try {
     result = await runtime.runProviderConnector({
@@ -39743,6 +39771,7 @@ async function cmdIngestProviderRun(
       loadState,
       saveState,
       sendBatch: options.requestIngestBatch ?? requestIngestBatch,
+      acknowledgePhoto: requestIds => acknowledgeStoredOcrPages({base,adminKey,requestIds,assertOwned:assertLockOwned}),
       removeDocuments: options.applyDriveRemovals ?? applyDriveRemovals,
       listStoredFamilies: options.listStoredSourceFamilies ?? listStoredSourceFamilies,
       postReceipt: options.postSourceReceipt ?? postSourceReceipt,
@@ -39767,9 +39796,11 @@ async function cmdIngestProviderRun(
       },
     });
   } catch (error) {
+    if (provider === "microsoft" && error.llm_cap_exceeded) await savePhotoHold(true);
     if (["provider_snapshot_removal_review_required", "provider_removal_review_required"].includes(error?.code)) die(error.message);
     throw error;
   }
+  if (provider === "microsoft" && result.cursor_advanced) await savePhotoHold(false);
   const tally = result.tally;
   ok(`${provider} sync: ${tally.created} created, ${tally.updated} updated, ${tally.unchanged} unchanged, ${result.removed} removed`);
   if (result.mail_transition) info(`${result.mail_transition.excluded_messages} mail message(s) precede the cutover; ${result.mail_transition.retained_tombstones} mail removal notice(s) retained without deletion.`);

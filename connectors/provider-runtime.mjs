@@ -287,6 +287,7 @@ export async function runProviderConnector({
   expectedFiles = null,
   dropboxScope = null,
   prepareSync = null,
+  acknowledgePhoto = null,
 } = {}) {
   const sourceName = clean(source).toLowerCase();
   if (!SAFE_SOURCE.test(sourceName)) throw new TypeError("provider runner needs a safe source name");
@@ -299,6 +300,15 @@ export async function runProviderConnector({
   const startedAt = now().toISOString();
   let opened = false;
   let terminalEvidence = null;
+  let streamedTally = null;
+  let streamedPhotos = 0;
+  const countStreamed = tally => {
+    if (!streamedTally) streamedTally = tally;
+    else {
+      for (const key of ["created", "updated", "unchanged", "refused", "failed", "withheld", "sent"]) streamedTally[key] += tally[key];
+      for (const [key, value] of Object.entries(tally.refusal_reasons)) streamedTally.refusal_reasons[key] = (streamedTally.refusal_reasons[key] || 0) + value;
+    }
+  };
   let closeCheckpoint = null;
   assertOwned?.();
   const openingReceipt = await postReceipt(base, adminKey, {
@@ -334,11 +344,18 @@ export async function runProviderConnector({
       ? null
       : stored?.cursor ?? null;
     access ||= await resolveAccess();
-    let streamedTally = null;
     let normalized = normalizeProviderResult(sourceName, await sync({
       accessToken: access.accessToken,
       connection: access.connection,
       cursor,
+      ...(provider === "microsoft" ? {onPhoto:async (photo, requestIds) => {
+        const document = restampFirstPartySourceProvenance(photo,{sourceType:sourceName,textSource:"ocr",textReliable:false});
+        const tally = await deliverProviderDocuments([document],{sendBatch,base,adminKey,assertOwned,deadlineAt,nowMs});
+        countStreamed(tally);
+        streamedPhotos++;
+        if (tally.failed || tally.refused !== tally.withheld) throw new ProviderDeliveryError("The photo needs another delivery attempt.",{code:"provider_delivery_incomplete",tally});
+        if (!tally.refused) await acknowledgePhoto?.(requestIds);
+      }} : {}),
       ...(provider === "dropbox" && checkpointPath ? {
         checkpointPath, deadlineAt, nowMs, deadlineReserveMs, expectedFiles, assertOwned,
         resumeCheckpoint: reset || (configurationFingerprint && stored?.configuration_fingerprint !== configurationFingerprint)
@@ -364,11 +381,7 @@ export async function runProviderConnector({
           assertOwned?.();
           if (tally.failed || tally.refused !== tally.withheld) throw new ProviderDeliveryError(
             "Dropbox batch delivery is incomplete; its checkpoint was kept.", { code: "provider_delivery_incomplete", tally });
-          if (!streamedTally) streamedTally = tally;
-          else {
-            for (const key of ["created", "updated", "unchanged", "refused", "failed", "withheld", "sent"]) streamedTally[key] += tally[key];
-            for (const [key, value] of Object.entries(tally.refusal_reasons)) streamedTally.refusal_reasons[key] = (streamedTally.refusal_reasons[key] || 0) + value;
-          }
+          countStreamed(tally);
         },
       } : {}),
     }));
@@ -542,9 +555,10 @@ export async function runProviderConnector({
     const finalTally = await deliverProviderDocuments(normalized.documents, {
       sendBatch, base, adminKey, assertOwned,
     });
+    if (streamedTally && finalTally.sent) countStreamed(finalTally);
     const deliveryTally = streamedTally || finalTally;
     terminalEvidence = {
-      files_seen: normalized.dropbox_streamed ? deliveryTally.sent : normalized.documents.length + normalized.deletions.length,
+      files_seen: normalized.dropbox_streamed ? deliveryTally.sent : streamedPhotos + normalized.documents.length + normalized.deletions.length,
       docs_added: deliveryTally.created, docs_updated: deliveryTally.updated, docs_unchanged: deliveryTally.unchanged,
       docs_refused: deliveryTally.refused, docs_failed: deliveryTally.failed,
       refusal_reason: providerWithheldReason(deliveryTally.refusal_reasons),
@@ -623,7 +637,7 @@ export async function runProviderConnector({
     // scoring retain missing evidence even when the folder check is current.
     const receiptRefused = tally.refused + coverageGapCount;
     const receiptRefusalReason = providerWithheldReason({ ...tally.refusal_reasons, ...coverageGapReasons });
-    const filesSeen = (normalized.dropbox_streamed ? deliveryTally.sent : normalized.documents.length + normalized.deletions.length) + (tally.deferred || 0) + (tally.skipped || 0);
+    const filesSeen = (normalized.dropbox_streamed ? deliveryTally.sent : streamedPhotos + normalized.documents.length + normalized.deletions.length) + (tally.deferred || 0) + (tally.skipped || 0);
     const detail = resultDetail(normalized, tally, removal, cursorAdvanced);
     const checkpointPending = provider === "dropbox" && !sourceWalkComplete && normalized.budget_continuation != null &&
       openingReceipt?.dropbox_checkpoint_pending === true;
@@ -696,6 +710,7 @@ export async function runProviderConnector({
           issue_code: sourceReceiptIssueCode(error),
           ...(providerAuthCode(error, kind) ? { provider_auth_code: providerAuthCode(error, kind) } : {}),
           ...(terminalEvidence || {}),
+          ...(error.llm_cap_exceeded ? {detail:error.message,walk_complete:false,docs_added:streamedTally?.created || 0,docs_updated:streamedTally?.updated || 0} : {}),
         });
         assertOwned?.();
       } catch (receiptError) {
