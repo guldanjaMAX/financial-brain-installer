@@ -1074,7 +1074,7 @@ test("removal review failures retain safe cause, attention, status, and daily-lo
   assert.equal(review.source_cleanup_percentage, 0);
   assert.equal(review.fingerprint, fingerprint);
   assert.ok(result.sources[0].reason.includes(review.apply_command));
-  assert.ok(result.sources[0].detail.length > 0 && result.sources[0].detail.length <= 200);
+  assert.equal(result.sources[0].detail, review.apply_command);
   assert.doesNotMatch(result.sources[0].detail, /[\r\n]/u);
   assert.deepEqual(result.schedule_attention, [
     "archive: waiting for owner approval of a removal review.",

@@ -196,9 +196,9 @@ function safeDiagnosticText(value, maxLength = 200) {
   return detail === null || !detail ? failClosed() : detail;
 }
 
-function safeRemovalReview(error, source) {
+function safeRemovalReview(error, source, options) {
   const reviews = (error.removal_reviews || [error.removal_review])
-    .map(review => removalReviewFacts(review, source)).filter(Boolean);
+    .map(review => removalReviewFacts(review, source, options)).filter(Boolean);
   const failure = error.auto_apply_error ? ` Automatic removal stopped: ${safeDiagnosticText(error.auto_apply_error.message)}.` : "";
   return {
     reason: (reviews.length ? reviews.map(removalOwnerSentence).join(" ") : removalOwnerSentence(null)) + failure,
@@ -858,13 +858,13 @@ export async function runDailyRefresh({
         const httpStatus = cause?.http_status;
         const issueCode = cause?.issue_code || dailyIssueCode(error);
         const repairAction = googleRefreshRecovery(source.key === "google_drive" ? "drive" : source.key, "broken", issueCode);
-        const detail = cause ? dailySourceAttention({ source: safeSource, issue_code: issueCode, cause }) +
-          (httpStatus ? " (HTTP " + httpStatus + ")" : "") :
-          safeDiagnosticText(error.auto_apply_error?.message || error?.message || error);
         const removalReview = issueCode === "SAFETY_REVIEW_REQUIRED"
-          ? safeRemovalReview(error, safeSource) : null;
+          ? safeRemovalReview(error, safeSource, { manifestPath: plan.manifest_path, platform }) : null;
         const attention = dailySourceAttention({ source: safeSource, issue_code: issueCode,
           attention: removalReview?.attention, cause });
+        const detail = removalReview?.reviews[0]?.apply_command ??
+          (cause ? attention + (httpStatus ? ` (HTTP ${httpStatus})` : "") :
+            safeDiagnosticText(error.auto_apply_error?.message || error?.message || error));
         attentionEntries.push(attention);
         const receipt = Object.freeze({
           schema_version: 1,
@@ -1253,7 +1253,8 @@ async function executeDailyRefreshCli(path, m, options, beginObservation, prepar
       home: options.home,
       platform: options.platform,
       scheduleAttention,
-      writeFailureLog: options.writeFailureLog ?? ((record) => appendDailySourceFailure(plan.identity, record, options)),
+      writeFailureLog: options.writeFailureLog ?? ((record) => appendDailySourceFailure(plan.identity, record,
+        { ...options, manifestPath: plan.manifest_path })),
       recoveryRequired: () => Boolean(readUpdateTransaction(plan.identity, {
         home: options.home,
         manifestPath: path,

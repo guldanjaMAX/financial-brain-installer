@@ -54,12 +54,23 @@ export function dailyOwnerAttention(issues) {
     .map(dailySourceAttention);
 }
 
-function reviewFields(record) {
+function reviewFields(record, options) {
   if (record.removal_reviews === undefined) return {};
   if (!Array.isArray(record.removal_reviews) || record.removal_reviews.length > 32) throw new Error("invalid daily removal reviews");
-  const reviews = record.removal_reviews.map(review => removalReviewFacts(review, record.source));
+  const reviews = record.removal_reviews.map(review => removalReviewFacts(review, record.source, options));
   if (reviews.some(review => !review)) throw new Error("invalid daily removal review");
   return { status: "waiting_for_owner", reason_code: "removal_review", removal_reviews: reviews };
+}
+
+function failureFields(record, options) {
+  const fields = reviewFields(record, options);
+  // Only a command rebuilt from validated review facts can exceed the diagnostic cap.
+  if (record.issue_code === "SAFETY_REVIEW_REQUIRED" && fields.removal_reviews?.length) {
+    return { ...fields, detail: fields.removal_reviews[0].apply_command };
+  }
+  if (typeof record.detail !== "string" || !record.detail || record.detail.length > 200 ||
+      /[\u0000-\u001f\u007f]/u.test(record.detail)) throw new Error("invalid daily source failure detail");
+  return { ...fields, detail: record.detail };
 }
 
 export function dailyLogPaths(identity, { home = homedir() } = {}) {
@@ -271,8 +282,6 @@ export function appendDailySourceFailure(identity, record, options = {}) {
   if (!validTime(record.observed_at) || typeof record.source !== "string" ||
       !record.source || record.source.length > 128 || /[\u0000-\u001f\u007f]/u.test(record.source) ||
       !/^[A-Z][A-Z0-9_]{0,63}$/u.test(String(record.issue_code || "")) ||
-      typeof record.detail !== "string" || !record.detail || record.detail.length > 200 ||
-      /[\u0000-\u001f\u007f]/u.test(record.detail) ||
       (record.attention !== null && record.attention !== undefined &&
         (typeof record.attention !== "string" || !record.attention || record.attention.length > 400 ||
           /[\u0000-\u001f\u007f]/u.test(record.attention)))) {
@@ -285,9 +294,8 @@ export function appendDailySourceFailure(identity, record, options = {}) {
     source: record.source,
     issue_code: record.issue_code,
     ...(Number.isInteger(record.http_status) && record.http_status >= 400 && record.http_status <= 599 ? { http_status: record.http_status } : {}),
-    detail: record.detail,
     ...(record.attention ? { attention: record.attention } : {}),
-    ...reviewFields(record),
+    ...failureFields(record, settings),
   })}\n`);
   return appendDailyRecord(identity, bytes, settings);
 }
@@ -361,8 +369,6 @@ export function readDailyObservation(identity, options = {}) {
               typeof record.source !== "string" || !record.source || record.source.length > 128 ||
               /[\u0000-\u001f\u007f]/u.test(record.source) ||
               !/^[A-Z][A-Z0-9_]{0,63}$/u.test(String(record.issue_code || "")) ||
-              typeof record.detail !== "string" || !record.detail || record.detail.length > 200 ||
-              /[\u0000-\u001f\u007f]/u.test(record.detail) ||
               (record.attention !== undefined &&
                 (typeof record.attention !== "string" || !record.attention || record.attention.length > 400 ||
                   /[\u0000-\u001f\u007f]/u.test(record.attention)))) {
@@ -372,9 +378,8 @@ export function readDailyObservation(identity, options = {}) {
             source: record.source,
             issue_code: record.issue_code,
             ...(Number.isInteger(record.http_status) && record.http_status >= 400 && record.http_status <= 599 ? { http_status: record.http_status } : {}),
-            detail: record.detail,
             ...(record.attention ? { attention: record.attention } : {}),
-            ...reviewFields(record),
+            ...failureFields(record, options),
           });
           continue;
         }
@@ -443,9 +448,10 @@ export async function observeDailyRun(identity, run, options = {}) {
 }
 
 export function dailyObservationStatus(plan, schedule, runtime, runnerUsable, options = {}) {
-  let observed = readDailyObservation(plan.identity, options);
+  const settings = { ...options, manifestPath: plan.manifest_path };
+  let observed = readDailyObservation(plan.identity, settings);
   if (plan.manifest_path) {
-    const entry = readDailyObservation(dailyEntryIdentity(plan.manifest_path), options);
+    const entry = readDailyObservation(dailyEntryIdentity(plan.manifest_path), settings);
     if (entry.record && (!observed.record || Date.parse(entry.record.completed_at || entry.record.started_at) >
         Date.parse(observed.record.completed_at || observed.record.started_at))) observed = entry;
   }
@@ -484,10 +490,7 @@ export function dailyObservationStatus(plan, schedule, runtime, runnerUsable, op
     next = date.toISOString();
   }
   const latestIssues = newerNativeRun ? [] : observed.source_failures || [];
-  const sourceIssues = latestIssues.map(({ source, issue_code, detail, ...record }) => ({
-    source, issue_code, detail,
-    ...reviewFields({ ...record, source }),
-  }));
+  const sourceIssues = latestIssues.map(({ attention, http_status, ...issue }) => issue);
   const scheduleAttention = [...new Set(latestIssues.map(dailySourceAttention))];
   return { log_path: observed.log_path, last_run_at: newerNativeRun ? nativeTime : row?.started_at || nativeTime,
     ...(result === "waiting_for_owner" ? { status: result, reason_code: row?.error === OWNER_REVIEW ? "drive_owner_review" : "removal_review" } : {}),

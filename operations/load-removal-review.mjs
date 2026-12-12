@@ -1,15 +1,17 @@
 /** Aggregate review facts shared by load, daily receipts and local status. */
 import { DriveRemovalReviewRequired } from "./drive-removal-plan.mjs";
 import { renderCliCommands } from "./cli-guidance.mjs";
+import { quotePosixArgument, quotePowerShellArgument } from "./command-display.mjs";
 import { checkedRemovalCauseCounts } from "./removal-causes.mjs";
+import { hasSensitiveLink, scan } from "../worker/src/lib/secret-scan.js";
 
 const count = (value) => Number.isSafeInteger(value) && value >= 0 ? value : null;
 const fingerprint = (value) => typeof value === "string" && /^[a-f0-9]{64}$/u.test(value) ? value : null;
 const sourceName = (value) => typeof value === "string" && /^[a-z0-9_-]{1,64}$/u.test(value) ? value : null;
 
 // Project closed aggregate fields. Never carry saved selectors, document IDs,
-// provider output, local paths or raw apply errors into receipts or status.
-export function removalReviewFacts(review, source) {
+// provider output, source file paths or raw apply errors into receipts or status.
+export function removalReviewFacts(review, source, { manifestPath, platform = process.platform } = {}) {
   if (!review || !fingerprint(review.fingerprint)) return null;
   const facts = {
     source: sourceName(review.source) || sourceName(source),
@@ -27,9 +29,15 @@ export function removalReviewFacts(review, source) {
     approval_fingerprint: fingerprint(review.approval_fingerprint),
   };
   if (!facts.source || [facts.stored_documents_to_remove, facts.source_removals, facts.replacement_family_reviews].includes(null)) return null;
-  facts.apply_command = renderCliCommands(`brain ingest <manifest>${facts.kind && facts.kind !== "upload" ? ` --from ${facts.kind}` : ""}` +
-    ` --source ${facts.source} --apply-removals ${facts.fingerprint}` +
-    (facts.approval_fingerprint ? ` --approve-removals ${facts.approval_fingerprint}` : ""));
+  const quote = platform === "win32" ? quotePowerShellArgument : quotePosixArgument;
+  if (manifestPath && /[\p{Cc}\p{Cf}\u2028\u2029]/u.test(manifestPath)) return null;
+  const manifest = manifestPath ? quote(manifestPath) : "<manifest>";
+  const command = renderCliCommands("brain ingest", { platform }) +
+    ` ${manifest}${facts.kind && facts.kind !== "upload" ? ` --from ${facts.kind}` : ""}` +
+    ` --source ${facts.source}`;
+  if (hasSensitiveLink(command) || scan(command).shouldFlag) return null;
+  facts.apply_command = `${command} --apply-removals ${facts.fingerprint}` +
+    (facts.approval_fingerprint ? ` --approve-removals ${facts.approval_fingerprint}` : "");
   return Object.freeze(facts);
 }
 

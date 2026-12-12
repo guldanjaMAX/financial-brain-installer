@@ -6,7 +6,7 @@ import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
-import { cmdApplyIngestRemovals, cmdIngestCalendar, cmdLoad,
+import { cmdApplyIngestRemovals, cmdDaily, cmdIngestCalendar, cmdLoad,
   credentialScannerFingerprint, drivePolicyFingerprint, cmdIngestRemote } from "../brain.mjs";
 import { driveVersion } from "../connectors/google-drive.mjs";
 import * as drive from "../connectors/google-drive.mjs";
@@ -18,16 +18,19 @@ import { runDailyRefreshCli } from "../operations/daily-refresh-run.mjs";
 import { dailyObservationStatus } from "../operations/daily-refresh-observation.mjs";
 import { dailyRefreshIdentity } from "../operations/daily-refresh-plan.mjs";
 import { renderCliCommands } from "../operations/cli-guidance.mjs";
+import { quotePosixArgument, quotePowerShellArgument } from "../operations/command-display.mjs";
 import { ingestPlanStore } from "./helpers/ingest-plan-store.mjs";
 import { cliTestEnvironment } from "./helpers/cli-test-environment.mjs";
 
+const quoteManifest = process.platform === "win32" ? quotePowerShellArgument : quotePosixArgument;
+
 // Use the real load registry, saved review, apply executor and D1 readback.
 // Only provider reads and credential custody are synthetic and injected.
-function fixture({ kind = "calendar", stored = 1269, deleted = 1, policy = 0, skip = 0,
+function fixture({ kind = "calendar", source = kind === "google_drive" ? "drive" : kind,
+  manifestName = "brain.manifest.json", stored = 1269, deleted = 1, policy = 0, skip = 0,
   replacement = false, failure = null, dryRun = false, requireSourceApproval = false, cause = "explicit_deletion" } = {}) {
   const home = realpathSync.native(mkdtempSync(join(tmpdir(), "small-removals-")));
-  const manifestPath = join(home, "brain.manifest.json");
-  const source = kind === "google_drive" ? "drive" : kind;
+  const manifestPath = join(home, manifestName);
   const manifest = { client: { slug: "fixture" }, brain: { domain: "fixture.invalid" },
     corpora: { [kind]: { enabled: true, ...(kind === "upload" ? { folders: [{ path: home, source }] } : {}) } } };
   writeFileSync(manifestPath, JSON.stringify(manifest));
@@ -62,7 +65,7 @@ function fixture({ kind = "calendar", stored = 1269, deleted = 1, policy = 0, sk
   const run = async () => {
     runs++;
     const review = createIngestRemovalReview({ state, source,
-      kind: source, manifest, manifestPath, base: "https://fixture.invalid",
+      kind: kind === "upload" ? kind : source, manifest, manifestPath, base: "https://fixture.invalid",
       request, runtime: () => "fixture-runtime", saveState: () => { if (state.ingest_removal_plan) savedPlans++; } });
     const ids = (start, count) => Array.from({ length: count }, (_, i) => `${source}:item${start + i}`);
     if (replacement) {
@@ -217,6 +220,44 @@ test("Folder CLI held review keeps the exact approval line with buffered output"
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
 
+test("daily log, saved receipt and status carry the runnable two-fingerprint removal command", async t => {
+  const f = fixture({ kind: "upload", source: "documents", manifestName: "owner's daily plan.json",
+    stored: 3, deleted: 2, cause: null });
+  try {
+    const manifest = JSON.parse(readFileSync(f.manifestPath));
+    const plan = { ready: true, enabled: true, identity: dailyRefreshIdentity(manifest, "uid:fixture"),
+      manifest_path: f.manifestPath, max_runtime_minutes: 45,
+      sources: [{ key: "upload", source_names: ["documents"], run_key: "upload",
+        class: "machine-pull", owner: "daily-task", status: "ready" }] };
+    await runDailyRefreshCli(f.manifestPath, {
+      brainModule: {}, buildPlan: async () => plan, runSource: f.load,
+      acquireLock: () => ({ assertOwned() {}, release() {} }), readUpdateTransaction: () => null,
+      readFreshness: async () => ({}), silent: true, home: f.home,
+    });
+    const saved = f.state.ingest_removal_plan;
+    assert.equal(saved.sourcePlan.tooLarge, true);
+    const command = renderCliCommands("brain ingest") + ` ${quoteManifest(f.manifestPath)} --source documents` +
+      ` --apply-removals ${saved.fingerprint} --approve-removals ${saved.sourcePlan.fingerprint}`;
+    const printed = t.mock.method(console, "log", () => {});
+    await cmdDaily(["status", f.manifestPath, "--json"], { localOnly: true, planDailyRefresh: async () => plan,
+      schedulerAdapter: { read: () => ({ exists: false }) }, schedulerOptions: { home: f.home } });
+    const status = JSON.parse(printed.mock.calls.at(-1).arguments[0]).schedule;
+    printed.mock.restore();
+    const log = readFileSync(status.log_path, "utf8").trim().split("\n").map(line => JSON.parse(line));
+    const receipt = JSON.parse(readFileSync(join(f.home, ".brain", "daily-receipts", plan.identity.id + ".json")));
+    for (const row of [log.find(record => record.kind === "source_failure"), receipt.sources[0], status.source_issues[0]]) {
+      assert.equal(row.detail, command);
+      assert.equal(row.removal_reviews[0].apply_command, command);
+    }
+    assert.equal(f.store.calls.apply, 0);
+    const [, exact, approval] = command.match(/ --apply-removals ([a-f0-9]{64}) --approve-removals ([a-f0-9]{64})$/u);
+    const applied = await cmdApplyIngestRemovals(manifest, f.manifestPath,
+      { source: "documents", "apply-removals": exact, "approve-removals": approval }, f.options);
+    assert.equal(applied.removed, 2);
+    assert.equal(applied.readback, "passed");
+  } finally { f.close(); }
+});
+
 for (const [label, config] of [
   ["small deletion", {}],
   ["count gate", { stored: 2000, deleted: 101 }],
@@ -256,12 +297,13 @@ for (const [label, config] of [
       assert.equal(result.reason_code, "removal_review");
       const approval = saved.sourcePlan.tooLarge || saved.requireSourceApproval
         ? saved.sourcePlan.fingerprint : null;
-      const command = renderCliCommands(`brain ingest <manifest> --from drive --source drive --apply-removals ${saved.fingerprint}` +
-        (approval ? ` --approve-removals ${approval}` : ""));
+      const flags = `--from drive --source drive --apply-removals ${saved.fingerprint}` +
+        (approval ? ` --approve-removals ${approval}` : "");
+      const command = renderCliCommands("brain ingest") + ` ${quoteManifest(f.manifestPath)} ${flags}`;
       const review = result.sources[0].removal_reviews[0];
       assert.equal(review.approval_fingerprint, approval);
       assert.equal(review.apply_command, command);
-      assert.ok(f.lines.some(line => line.includes(`Review this plan, then run: ${command}`)));
+      assert.ok(f.lines.some(line => line.includes(`Review this plan, then run: ${renderCliCommands("brain ingest")} <manifest> ${flags}`)));
       assert.ok(output.some(line => line.includes(command)));
       const status = dailyObservationStatus(plan, { enabled: false }, { known: true, running: false, exit_code: 0 },
         true, { home: f.home, now });
@@ -444,7 +486,8 @@ for (const failure of [null, "apply", "readback", "held"]) {
         assert.equal(f.applyCalls(), 0);
         const review = row.removal_reviews[0];
         assert.equal(review.reasons.source_deleted, failure === "held" ? 26 : 1);
-        const command = renderCliCommands(`brain ingest <manifest> --from calendar --source calendar --apply-removals ${review.fingerprint}`);
+        const command = renderCliCommands("brain ingest") +
+          ` ${quoteManifest(f.manifestPath)} --from calendar --source calendar --apply-removals ${review.fingerprint}`;
         assert.equal(review.apply_command, command);
         assert.ok(row.reason.includes("Calendar is waiting for your OK to remove"));
         assert.ok(row.reason.includes(command));
