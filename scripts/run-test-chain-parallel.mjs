@@ -63,6 +63,7 @@ export const SERIAL_RULES = Object.freeze([
   { file: "worker/test/source-inventory-scale.test.mjs", kind: "timing", reason: "asserts per-document millisecond budgets on full-size SQLite scans" },
   { file: "worker/test/money-query.test.mjs", kind: "timing", reason: "asserts duplicate query < 10 s and caller/snapshot < 5 s; its MCP pair spawns children with 5-8 s timeouts" },
   { file: "test/setup-secrets-write-timeout.test.mjs", kind: "timing", reason: "asserts the secret-write timeout path ends in < 5 s" },
+  { file: "test/finish-forward-1205.test.mjs", kind: "timing", reason: "asserts each real-process update recovery witness completes within its existing 30 s case limit" },
   { file: "worker/test/expected-income-mutants.test.mjs", kind: "timing", reason: "requires the unmutated financial control to finish within 60 s before 28 assertion-bearing mutants" },
   { file: "test/vector-delete-outbox.test.mjs", kind: "timing", reason: "asserts backlog and readiness reads < 1 s on a 1.15M-row fixture" },
   { file: "test/d1-family-inventory-index.test.mjs", kind: "timing+checkout-write", reason: "250k-row benchmark that writes .lane-d1inv/benchmark.json inside the checkout" },
