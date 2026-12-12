@@ -32,8 +32,14 @@ test('real CLI verifies the 0.4.48 archive then identifies the missing enclosing
   assert.equal(result.packageFileCount,1547);assert.equal(existsSync(out),false);
  }finally{rmSync(dir,{recursive:true,force:true});}
 });
-test('all original hook sources and the reviewed Route A anchors are validated with reversible overlays',async()=>{
- const {verifyHooks}=await load();const files={'setup.ps1':readFileSync(join(source,'visual/source/setup-exe/engine/setup.ps1')),'start.ps1':fixture('start.ps1'),'steps.ps1':fixture('steps.ps1')};
+test('all embedded hook sources and the reviewed Route A anchors are validated with reversible overlays',async()=>{
+ const {verifyHooks,renderOwnerStart}=await load();
+ const identityBytes=readFileSync(new URL('./fixtures/embedded-owner-runtime-identity.json',import.meta.url));
+ const receipt=JSON.parse(identityBytes);
+ const start=renderOwnerStart(fixture('start.ps1'),{
+  packageName:receipt.package_filename,identityName:'brain-installer-0.4.48-runtime-identity.json',identityBytes,receipt,
+ }).bytes;
+ const files={'setup.ps1':readFileSync(join(source,'visual/source/setup-exe/engine/setup.ps1')),'start.ps1':start,'steps.ps1':fixture('steps.ps1')};
  const hooks=plan();
  assert.deepEqual(hooks.files['steps.ps1'].hooks.filter(hook=>hook.id.startsWith('route-a-')).map(hook=>hook.id),
   ['route-a-source-and-proof','route-a-initial','route-a-reopen']);

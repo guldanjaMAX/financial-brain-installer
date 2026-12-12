@@ -3,8 +3,8 @@
   "files": {
     "source/setup-exe/SetupTest.cs": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "source/setup-exe/SetupTestJourney.cs": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-    "source/setup-exe/VisualHost.cs": "1be8e7c299c91416bc707cd512fb2931c4ed92010799a964ba352e37eaee5b16",
-    "source/setup-exe/build.ps1": "a48a29e20171eaf5e7eb873424606583ccd32b2f2fbf8e3fc2a4f4b4e10b2f9f",
+    "source/setup-exe/VisualHost.cs": "f2f6bd1ce4965747bb4dd6101671a3c8eb73f55f03584f0e61572e0c159070c0",
+    "source/setup-exe/build.ps1": "4643da82c08a35f78ceaaaf4c7ffc81f225690d2052ab747630f943de2f6a137",
     "source/setup-exe/VisualLauncher.cs": "d89c4f90ec449c2cb1144860959770500b030bd4de4dd90a15bf26829237cb95",
     "source/setup-exe/verify-test-separation.ps1": "bd949b2c773c0678eefb51c0d76121c6ff2115b1e50e7b14c693e616229ed1bd",
     "ui/app.js": "30e858425d84c089cad8121bcb7d3dc4729c3bc73576445d1c461e1cc9f6025e",
