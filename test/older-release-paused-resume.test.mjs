@@ -1,3 +1,4 @@
+import { memoryRecoveryScheduler } from "./fixtures/isolated-update-schedulers.mjs";
 import { isolatedLifecycleOptions } from "./fixtures/isolated-update-schedulers.mjs";
 /**
  * A Worker paused on an OLDER release that the manifest still records is a
@@ -400,6 +401,7 @@ async function update(brain, release, { force = false, duringAcceptance = null }
     // This remote-version fixture owns no daily schedule. Keep all native
     // inspection inside its synthetic home, including legacy source probes.
     dailyRefreshOptions: {
+      recoverySchedulerOptions: memoryRecoveryScheduler(),
       platform: "darwin", home: brain.sandbox, uid: 501, localTimezone: "UTC",
       existingSchedulerOwners: [], planLoad: async () => [],
       schedulerAdapter: { read: () => null },

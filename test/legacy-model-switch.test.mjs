@@ -141,8 +141,10 @@ test("acceptance interruption after active deployment commits matching model IDs
   const f = fixture(t), before = readFileSync(f.manifestPath), run = await update(f, { interrupt: true });
   assert.equal(run.uploads.length, 2, "the interrupted arm reached active deploy");
   assert.ok(run.calls.includes("POST /api/rag/think"), "acceptance reached the failure injection");
-  assert.match(run.error?.ownerMessage || "", /full acceptance test.*acceptance-check-unavailable.*Help with my Brain/);
-  assert.equal(renderCliCommands(run.error.message).includes(renderCliCommands(RETRY_LINE)), false,
+  assert.equal(run.error, null, "advisory answer failure preserves completed model migration");
+  assert.match(run.lines.join("\n"), /Some checks did not finish/u);
+  assert.doesNotMatch(run.lines.join("\n"), /passed its checks/u);
+  assert.equal(renderCliCommands(run.error?.message ?? "").includes(renderCliCommands(RETRY_LINE)), false,
     "the completed local switch must not claim its model commit is still pending");
   const original = JSON.parse(before);
   assert.deepEqual(JSON.parse(readFileSync(f.manifestPath)), {
@@ -220,11 +222,13 @@ test("model retry notice is absent before deployment and on an interrupted revie
   const run = await update(reviewed, { interrupt: true });
   assert.equal(run.uploads.length, 2, "the reviewed-model control reached active deployment");
   assert.ok(run.calls.includes("POST /api/rag/think"));
-  assert.match(run.error?.ownerMessage || "", /full acceptance test.*acceptance-check-unavailable.*Help with my Brain/);
+  assert.equal(run.error, null, "advisory answer failure preserves completed model migration");
+  assert.match(run.lines.join("\n"), /Some checks did not finish/u);
+  assert.doesNotMatch(run.lines.join("\n"), /passed its checks/u);
   const saved = JSON.parse(readFileSync(reviewed.manifestPath));
   assert.equal(saved.brain.version, reviewed.targetVersion);
   assert.deepEqual(saved.retrieval, reviewed.manifest.retrieval, "the already reviewed model selection remains exact");
-  assert.equal(renderCliCommands(run.error.message).includes(renderCliCommands(RETRY_LINE)), false);
+  assert.equal(renderCliCommands(run.error?.message ?? "").includes(renderCliCommands(RETRY_LINE)), false);
 });
 
 for (const failedLookup of [1, 2]) {
@@ -280,7 +284,8 @@ test("unverified local model readback keeps the model retry notice", async (t) =
   } } });
   assert.equal(commits, 1, "the commit adapter returned without persisting the desired fields");
   assert.equal(run.uploads.length, 2);
-  assert.ok(run.calls.includes("POST /api/rag/think"));
+  assert.ok(run.calls.includes("health"), "remote verification was reached");
+  assert.equal(run.calls.includes("POST /api/rag/think"), false, "local completion failure precedes advisory acceptance");
   assert.match(run.error?.message || "", /the local manifest changed beyond its verified update fields/);
   assert.ok(renderCliCommands(run.error.message).includes(renderCliCommands(RETRY_LINE)));
   assert.deepEqual(readFileSync(f.manifestPath), before);
@@ -295,7 +300,8 @@ test("failed local model commit explains the remote switch and a retry finishes"
   } } });
   assert.equal(commitCalls, 1, "the local commit failure decision was reached");
   assert.equal(run.uploads.length, 2);
-  assert.ok(run.calls.includes("POST /api/rag/think"));
+  assert.ok(run.calls.includes("health"), "remote verification was reached");
+  assert.equal(run.calls.includes("POST /api/rag/think"), false, "local completion failure precedes advisory acceptance");
   assert.match(run.error?.message || "", /fixture local commit stop/);
   assert.equal(renderCliCommands(run.error.message).split(renderCliCommands(RETRY_LINE)).length, 2, "the retry sentence appears once");
   assert.deepEqual(readFileSync(f.manifestPath), before);
@@ -316,9 +322,10 @@ test("a failure after the verified local model commit needs no model retry notic
   } } });
   assert.equal(historyCalls, 1, "the post-commit history failure decision was reached");
   assert.equal(run.uploads.length, 2);
-  assert.ok(run.calls.includes("POST /api/rag/think"));
+  assert.ok(run.calls.includes("health"), "remote verification was reached");
+  assert.equal(run.calls.includes("POST /api/rag/think"), false, "local completion failure precedes advisory acceptance");
   assert.match(run.error?.message || "", /the verified update could not be recorded in upgrade history/);
-  assert.equal(renderCliCommands(run.error.message).includes(renderCliCommands(RETRY_LINE)), false);
+  assert.equal(renderCliCommands(run.error?.message ?? "").includes(renderCliCommands(RETRY_LINE)), false);
   const saved = JSON.parse(readFileSync(f.manifestPath, "utf8"));
   assert.deepEqual(saved.retrieval, { ...f.manifest.retrieval, ...PAIR });
   assert.equal(saved.brain.version, f.targetVersion);

@@ -19,7 +19,7 @@ test('a migrated active 0.4.37 worker, open daily recovery and 0.4.36 assistants
   assert.equal(f.manifest().brain.version,VERSION);assert.equal(f.recordedVersion(),VERSION);
   assert.deepEqual(f.assistants,{'Claude Code':VERSION,Codex:VERSION});
   const resumed=f.events.findIndex(e=>e==='daily:install'||e==='daily:true');
-  assert.ok(resumed>f.events.indexOf('acceptance'),'daily resumes only after the acceptance decision');
+  assert.ok(resumed>=0 && resumed<f.events.indexOf('acceptance'),'verified daily restoration precedes advisory acceptance');
   assert.ok(resumed<f.events.indexOf('assistants:refresh'),'assistant completion follows verified daily restoration');
   assert.match(f.closing.at(-1),/Daily update on/u);
   assert.doesNotMatch(f.closing.join('\n'),/needs attention|confidence|\d+%/iu);

@@ -61,7 +61,9 @@ for (const mode of ['assistant_not_ready', 'selfcheck_unverified', 'exit_code_se
         assert.equal(refreshed, 1, 'assistant completion decision reached');
         if (mode === 'selfcheck_unverified') {
           assert.equal(secretReads, 2, 'before and after self-check evidence read');
-          assert.equal(completions[0]?.status, 'unverified', 'unavailable self-check publishes unverified completion');
+          assert.equal(completions[0]?.status, 'attention', 'completed update retains the unavailable advisory check');
+          assert.equal(completions[0]?.updateComplete, true);
+          assert.match(completions[0]?.message, /Some checks did not finish/u);
         }
         assert.equal(scheduled, platform === 'darwin' ? 1 : 0, 'only Mac checks capture');
         assert.equal(completions.length, mode === 'selfcheck_unverified' ? 1 : 0, 'expected completion branch reached');

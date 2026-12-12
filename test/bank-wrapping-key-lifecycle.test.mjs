@@ -1,3 +1,4 @@
+import { isolatedUpdateSchedulerOptions } from "./fixtures/isolated-update-schedulers.mjs";
 import { createUpgradeBookmarkWriter } from "./fixtures/upgrade-bookmark-writer.mjs";
 import assert from "node:assert/strict";
 import {
@@ -435,6 +436,7 @@ test("brain update reaches the real deploy and creates the wrapping key before v
   let d1Version = null;
   let upgradeDeployments = 0;
   const run = await isolatedRuntime(harness.fetchImpl, () => cmdUpdate(path, {
+    dailyRefreshOptions: isolatedUpdateSchedulerOptions(join(sandbox, "update-home")),
     lifecycleLockOptions: { machineLockRoot: join(sandbox, "lifecycle-locks") },
     discoverInstalledManifest: () => ({ path, source: "explicit" }),
     readUpdateBacklog: async () => ({ pending: 0 }),

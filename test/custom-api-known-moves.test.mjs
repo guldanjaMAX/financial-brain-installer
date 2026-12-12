@@ -1,3 +1,4 @@
+import { memoryRecoveryScheduler } from "./fixtures/isolated-update-schedulers.mjs";
 import assert from "node:assert/strict";
 import { createCipheriv, createHash } from "node:crypto";
 import fs from "node:fs";
@@ -166,8 +167,11 @@ for (const outcome of ["completed", "EBUSY", "EPERM", "error", "refused rows", "
       },
       resolveAccount: async () => ({ id: "fixture-account" }),
       d1Query: async (_account, _database, sql) => {
+        // Supply the complete typed writer reading used by the real cutover proof.
+        if (/SELECT vector_drain_lease_owner/u.test(sql)) return { results: [{ owner: null, expires_at: null, in_flight: 0 }] };
+        if (/SELECT has_documents/u.test(sql)) return { results: [{ has_documents: 0, had_documents: 0 }] };
         if (/sqlite_master/i.test(sql)) return { results: [{ name: "install_state" }] };
-        if (/SELECT \* FROM install_state/i.test(sql)) return { results: [{ client_slug: "fixture", product_version: version }] };
+        if (/SELECT \* FROM install_state/i.test(sql)) return { results: [{ client_slug: "fixture", product_version: version, schema_version: 11 }] };
         if (/SELECT product_version/i.test(sql)) return { results: [{ product_version: version }] };
         return { results: [] };
       },
@@ -207,7 +211,7 @@ for (const outcome of ["completed", "EBUSY", "EPERM", "error", "refused rows", "
       adoptCloudflareAuthProfile: async () => null,
       withCloudflareControl: async (work) => work(),
       cmdVerify: async () => ({ id: "fixture-account" }),
-      dailyRefreshOptions: { platform: "linux" },
+      dailyRefreshOptions: { platform: "linux", recoverySchedulerOptions: memoryRecoveryScheduler() },
       upgradeOptions,
     };
     if (outcome === "first deploy error") {

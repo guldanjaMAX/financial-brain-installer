@@ -1,3 +1,4 @@
+import { memoryRecoveryScheduler } from "./isolated-update-schedulers.mjs";
 import "../update-faults-boundaries.mjs";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
@@ -25,6 +26,8 @@ export function modelSwitchFixture(root) {
   writeFileSync(join(root, ".brain-admin-key"), ["fixture", "local", "admin", "value", "only"].join("-"), { mode: 0o600 });
   const db = new DatabaseSync(f.databasePath);
   db.exec("UPDATE install_state SET product_version = '0.4.17'");
+  // Match the populated Worker inventory used by the real acceptance controls.
+  db.exec("INSERT INTO documents (id) VALUES (1)");
   return { ...f, manifest, db };
 }
 
@@ -121,7 +124,7 @@ export function updateAdapters(f, { interrupt = false } = {}) {
       adoptCloudflareAuthProfile: async () => { calls.push("adopt"); },
       withCloudflareControl: async (action) => action(),
       cmdVerify: async () => { calls.push("verify"); },
-      dailyRefreshOptions: { platform: "linux" },
+      dailyRefreshOptions: { platform: "linux", recoverySchedulerOptions: memoryRecoveryScheduler() },
       upgradeOptions: {
         resolveAccount: async () => ({ id: "fixture-account" }), d1Query: query,
         cf: async () => ({ bookmark: "fixture-before-update" }),

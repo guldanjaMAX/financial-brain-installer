@@ -1,3 +1,4 @@
+import { memoryRecoveryScheduler } from "./fixtures/isolated-update-schedulers.mjs";
 import { createUpgradeBookmarkWriter } from "./fixtures/upgrade-bookmark-writer.mjs";
 import assert from "node:assert/strict";
 import { createHash as boundaryHash } from "node:crypto";
@@ -76,6 +77,7 @@ function productionHarness(manifestPath, {
 } = {}) {
   const events = [];
   const finish = [];
+  const completions = [];
   const home = dirname(manifestPath);
   const machineLockRoot = join(home, "machine-locks");
   const plan = dailyPlan(manifestPath);
@@ -129,6 +131,9 @@ function productionHarness(manifestPath, {
     saveUpgradeBookmark: bookmarkWriter.saveUpgradeBookmark,
     resolveAccount: async () => ({ id: "1".repeat(32) }),
     d1Query: async (_account, _database, sql, params = []) => {
+      // Supply the complete typed writer reading used by the real cutover proof.
+      if (/SELECT vector_drain_lease_owner/u.test(sql)) return { results: [{ owner: null, expires_at: null, in_flight: 0 }] };
+      if (/SELECT has_documents/u.test(sql)) return { results: [{ has_documents: 0, had_documents: 0 }] };
       if (sql === "ALTER TABLE fixture_records ADD COLUMN migrated INTEGER") {
         events.push("migration:statement-dispatched");
         if (failStage() === "migration") throw new Error("fixture migration failure");
@@ -138,7 +143,7 @@ function productionHarness(manifestPath, {
       if (/SELECT \* FROM install_state/iu.test(sql)) {
         events.push("install-state-preflight");
         if (failStage() === "preflight") throw new Error("fixture preflight refusal");
-        return { results: [{ client_slug: "fixture", product_version: d1Version, schema_version: 0 }] };
+        return { results: [{ client_slug: "fixture", product_version: d1Version, schema_version: 11 }] };
       }
       if (/UPDATE install_state/iu.test(sql)) {
         d1Version = params[1];
@@ -179,7 +184,10 @@ function productionHarness(manifestPath, {
       events.push("convergence");
       if (failStage() === "convergence") throw new Error("fixture convergence failure");
     },
-    cmdTest: async () => { events.push("acceptance"); },
+    cmdTest: async (_path, options) => {
+      events.push("acceptance");
+      options.onOwnerAcceptance({ passed: true, results: [{ name: "health responds", status: "pass" }] });
+    },
   };
   const options = {
     discoverInstalledManifest: () => ({ path: manifestPath, source: "remembered" }),
@@ -202,6 +210,7 @@ function productionHarness(manifestPath, {
     reportSkillRefreshOk: () => {},
     reportSkillRefreshWarning: () => {},
     reportUpdateFinish: (message) => finish.push(message),
+    reportUpdateCompletion: result => { completions.push(result); console.log(result.message); },
     // Keep composed self-checks inside the fixture; native receipt ACL proof
     // belongs to its own host suite, just like the injected bookmark writer.
     selfcheckCheckpointOptions: {
@@ -209,6 +218,7 @@ function productionHarness(manifestPath, {
     },
     lifecycleLockOptions: { platform: "win32", machineLockRoot },
     dailyRefreshOptions: {
+      recoverySchedulerOptions: memoryRecoveryScheduler(),
       platform: "win32",
       bridgeOptions: bridgeNativeHarness().options,
       existingSchedulerOwners: [],
@@ -239,6 +249,7 @@ function productionHarness(manifestPath, {
     bookmarkWriter,
     events,
     finish,
+    completions,
     machineLockRoot,
     options,
     plan,
@@ -461,6 +472,7 @@ function macLegacySchedulerHarness(manifestPath, { definitionMatches }) {
   };
   harness.options.lifecycleLockOptions = { platform: "darwin", machineLockRoot: harness.machineLockRoot };
   harness.options.dailyRefreshOptions = {
+    recoverySchedulerOptions: memoryRecoveryScheduler(),
     platform: "darwin",
     principal: harness.plan.identity.principal,
     localTimezone: "UTC",
@@ -528,8 +540,8 @@ test("production update proves active propagation before convergence and schedul
     };
     harness.options.upgradeOptions.cmdTest = async (_path, options) => {
       harness.events.push("acceptance");
-      assert.equal(harness.state().enabled, false, "acceptance sees the temporary pause");
-      assert.equal(options.deferInstallVersionCheck, process.platform === "win32");
+      assert.equal(harness.state().enabled, true, "advisory acceptance follows verified daily restoration");
+      assert.equal(options.emptyCorpusVerified, true, "the real typed writer proof admits the empty fixture");
       assert.equal(options.versionReadbackAfterAcceptance, true);
       options.onOwnerAcceptance({
         passed: true,
@@ -556,7 +568,9 @@ test("production update proves active propagation before convergence and schedul
     assert.ok(index("provider-reconcile") < index("convergence"));
     assert.ok(index("convergence") < index("health:active-final"));
     assert.ok(index("health:active-final") < index("schedule:true"));
-    assert.ok(index("schedule:true") < index("activate-launchers"));
+    assert.ok(index("health:active-final") < index("activate-launchers"), "verified remote runtime precedes launcher activation");
+    assert.ok(index("activate-launchers") < index("schedule:true"), "current launchers are ready before daily restoration");
+    assert.ok(index("schedule:true") < index("acceptance"), "advisory checks follow local completion");
     assert.equal(harness.state().enabled, true);
     assert.equal(harness.finish.length, 1, "the green production control renders one completion message");
     const rows = harness.finish[0].split("\n");
@@ -892,7 +906,7 @@ test("post-update daily recovery persists before rendering one bounded product c
   });
 });
 
-test("post-update product errors rethrow unchanged without an active daily transaction", async () => {
+test("post-update product errors retain the independent recovery journal without an owned daily job", async () => {
   await withFixture(async ({ manifestPath }) => {
     const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
     delete manifest.operations;
@@ -903,12 +917,19 @@ test("post-update product errors rethrow unchanged without an active daily trans
       activeDailyTransaction: false,
     });
 
-    await assert.rejects(() => cmdUpdate(manifestPath, harness.options), (error) => error === fixture.error);
+    await assert.rejects(() => cmdUpdate(manifestPath, harness.options), error => {
+      assert.notEqual(error, fixture.error, "independent recovery produces a bounded report");
+      assert.equal(error.cause, undefined, "private provider payload is not carried into the report");
+      assert.ok(!error.message.includes(fixture.privatePath));
+      assert.ok(!error.message.includes(fixture.tokenLike));
+      assert.match(error.message, /Underlying product error: provider_authorization_required/u);
+      return true;
+    });
     assert.equal(harness.postUpdateReconciliationCalls(), 1,
       "the green neighbor reached the same post-update reconciliation decision");
     assert.equal(readDailyRefreshUpdateTransaction(harness.plan.identity, {
       home: dirname(manifestPath), manifestPath, machineLockRoot: harness.machineLockRoot,
-    }), null, "the no-transaction path did not invent a recovery receipt");
+    }).phase, "recovery_required", "the independent update recovery journal survives the failed reconciliation");
   });
 });
 
@@ -1321,7 +1342,8 @@ test("Windows older manifest without a permanent task restores the bridge before
     assert.equal(receipt.bridge_snapshots[0].state, "paused");
     assert.equal(receipt.remote_mutation_may_have_started, true);
     assert.equal(finalHealth, true, "final health precedes bridge restore");
-    assert.equal(acceptance, true, "owner acceptance precedes bridge restore");
+    assert.equal(acceptance, false, "advisory acceptance waits until the bridge is restored");
+    assert.ok(harness.events.includes("acceptance"), "acceptance runs after successful restore");
     assert.equal(readDailyRefreshUpdateTransaction(harness.plan.identity, {
       home: dirname(manifestPath), manifestPath, machineLockRoot: harness.machineLockRoot,
     }), null, "completion removes the fence that would block a later daily on");
@@ -1435,7 +1457,8 @@ test("Windows bridge-only restore waits for a verified remote update, with a hea
     let failure;
     try { await cmdUpdate(manifestPath, harness.options); } catch (error) { failure = error; }
     assert.equal(decisions, 1, "the exact final-state decision was reached");
-    assert.ok(harness.events.includes("acceptance"));
+    assert.ok(harness.events.includes("health:active-final"), "the remote final-state decision was reached");
+    assert.equal(harness.events.includes("acceptance"), verified, "acceptance runs only after verified restoration");
     assert.equal(native.rows.get(BRIDGE_NAME).enabled, verified);
     assert.deepEqual(native.mutations().map(({ args }) => args.at(-1)), verified ? ["/DISABLE", "/ENABLE"] : ["/DISABLE"]);
     if (verified) {
@@ -1476,7 +1499,7 @@ test("Windows managed-off daily choice keeps the bridge disabled", async t => {
   });
 });
 
-test("update self-check stops when a bridge-only schedule becomes disabled after exact restore", async () => {
+test("update self-check reports a bridge-only schedule disabled after exact restore", async () => {
   await withFixture(async ({ manifestPath }) => {
     const manifest = manifestFixture();
     delete manifest.operations;
@@ -1511,16 +1534,13 @@ test("update self-check stops when a bridge-only schedule becomes disabled after
         return result;
       };
       const code = "UPDATE_SELFCHECK_DAILY_CHANGED";
-      const lines = [];
-      await assert.rejects(cmdUpdate(manifestPath, harness.options), error => {
-        assert.equal(error.supportCode, code);
-        assert.equal(brainCli.reportAnticipatedCliFailure(error, {
-          write: line => lines.push(line),
-          support: { command: "update", record: input => recordSupportEvent(input, { root: dirname(manifestPath) }) },
-        }), true);
-        return true;
-      });
-      assert.deepEqual(lines, ["Daily update needs attention. Ask your installer to check it."]);
+      harness.options.recordSelfcheckIssue = input => recordSupportEvent(input, { root: dirname(manifestPath) });
+      await cmdUpdate(manifestPath, harness.options);
+      assert.match(harness.finish[0], /Daily update needs attention\. Ask your installer to check it\./u);
+      assert.equal(harness.completions.at(-1).status, "attention");
+      assert.equal(harness.completions.at(-1).updateComplete, true);
+      assert.match(harness.completions.at(-1).message, /One check needs a review/u);
+      assert.doesNotMatch(harness.completions.at(-1).message, /passed its checks/u);
       assert.ok(previewSupportJournal({ root: dirname(manifestPath) }).includes(code));
       assert.ok(db.prepare("PRAGMA table_info(fixture_records)").all().some(row => row.name === "migrated"));
       assert.deepEqual(rows(), before);
@@ -1528,7 +1548,7 @@ test("update self-check stops when a bridge-only schedule becomes disabled after
     assert.equal(enabledReadbacks, 2, "restore readback succeeds before the self-check sees the disabled row");
     assert.equal(native.rows.get(BRIDGE_NAME).enabled, false);
     assert.ok(harness.events.includes("health:active-final"));
-    assert.deepEqual(harness.finish, []);
+    assert.equal(harness.finish.length, 1, "the completed runtime reports the observed schedule failure");
   });
 });
 
@@ -1550,10 +1570,13 @@ test("update self-check retains the original inventory across an interrupted dep
     assert.equal(bankReads, 1, "the interrupted update saved its baseline before deployment");
     stopStage = null;
     links = [{ ref: "fixture-other-link", ok: true }];
-    await assert.rejects(cmdUpdate(manifestPath, harness.options), { supportCode: "UPDATE_SELFCHECK_BANK_CHANGED" });
+    await cmdUpdate(manifestPath, harness.options);
+    assert.match(harness.finish[0], /Bank access needs attention/u);
+    assert.match(harness.completions.at(-1).message, /One check needs a review/u);
+    assert.equal(harness.completions.at(-1).updateComplete, true);
     assert.ok(harness.events.includes("health:active-final"));
     assert.equal(bankReads, 2, "the retry only observes after state");
-    assert.deepEqual(harness.finish, []);
+    assert.equal(harness.finish.length, 1, "the changed inventory remains visible on completed runtime");
     links = [{ ref: "fixture-original-link", ok: true }];
     await cmdUpdate(manifestPath, harness.options);
     assert.equal(bankReads, 3, "recovery only observes after state");
@@ -1585,9 +1608,12 @@ test("update self-check permits only equivalent Windows bridge retirement", asyn
       directory: join(dirname(manifestPath), "selfcheck"), windowsAcl() {}, macAcl() {},
     };
     if (changed) {
-      await assert.rejects(cmdUpdate(manifestPath, harness.options), { supportCode: "UPDATE_SELFCHECK_DAILY_CHANGED" });
+      await cmdUpdate(manifestPath, harness.options);
       assert.equal(native.rows.get(BRIDGE_NAME)?.enabled, false);
-      assert.equal(harness.finish.length, 0);
+      assert.match(harness.finish[0], /Daily update needs attention/u);
+      assert.match(harness.completions.at(-1).message, /One check needs a review/u);
+      assert.equal(harness.completions.at(-1).updateComplete, true);
+      assert.doesNotMatch(harness.completions.at(-1).message, /passed its checks/u);
     } else {
       await cmdUpdate(manifestPath, harness.options);
       assert.equal(native.rows.has(BRIDGE_NAME), false);
@@ -2360,8 +2386,9 @@ test("S2 daily restore failure is incomplete and preserves a recovery location",
     const h = productionHarness(manifestPath, { failRestore: true });
     let failure;
     try { await cmdUpdate(manifestPath, h.options); } catch (error) { failure = error; }
-    assert.ok(h.events.includes("acceptance"));
-    assert.ok(h.events.includes("schedule:true"), "restore decision was reached after acceptance");
+    assert.ok(h.events.includes("health:active-final"), "the verified remote runtime reached restoration");
+    assert.equal(h.events.includes("acceptance"), false, "failed restore stops before advisory acceptance");
+    assert.ok(h.events.includes("schedule:true"), "the native restore decision was reached");
     assert.equal(h.state().enabled, false);
     const transaction = readDailyRefreshUpdateTransaction(h.plan.identity, {
       home: dirname(manifestPath), manifestPath, machineLockRoot: h.machineLockRoot,
@@ -2373,7 +2400,7 @@ test("S2 daily restore failure is incomplete and preserves a recovery location",
   });
 });
 
-test("S2 failed mandatory acceptance cannot claim normal operation or no loss", async () => {
+test("S2 failed advisory acceptance cannot claim normal operation or no loss", async () => {
   await withFixture(async ({ manifestPath }) => {
     const h = productionHarness(manifestPath);
     let acceptance = 0;
@@ -2384,14 +2411,16 @@ test("S2 failed mandatory acceptance cannot claim normal operation or no loss", 
     assert.ok(h.events.includes("health:active-final"));
     assert.ok(h.events.includes("deploy:active"));
     assert.equal(h.state().enabled, true, "verified active runtime resumes daily despite hard acceptance failure");
-    assert.match(failure.message, /full acceptance test/);
-    assert.match(failure.ownerMessage, /Help with my Brain/u);
+    assert.equal(failure, undefined, "answer-check failure is advisory after verified local completion");
+    assert.equal(h.completions.at(-1).status, "attention");
+    assert.equal(h.completions.at(-1).updateComplete, true);
+    assert.match(h.completions.at(-1).message, /Some checks did not finish/u);
     assert.equal(readDailyRefreshUpdateTransaction(h.plan.identity, { home: dirname(manifestPath) }), null,
       "daily recovery fence clears only after exact readback");
     assert.ok(h.bookmarkWriter.receipts.some(row => row.acceptance_failures?.some(check =>
       check.name === "full acceptance test" && check.reason_code === "acceptance-check-unavailable")),
     "the safe failing row remains in the recovery bookmark");
-    assert.doesNotMatch(failure.message, /working normally|nothing was lost/i);
+    assert.doesNotMatch(h.completions.at(-1).message, /working normally|nothing was lost|passed its checks/i);
     assert.equal(h.finish.length, 1, "local completion is reported without claiming acceptance passed");
     assert.doesNotMatch(h.finish[0], /passed its checks/iu);
   });
@@ -2812,7 +2841,8 @@ async function interruptedBridgeRestore(t, mode, inspect) {
     assert.equal(attempts, 1, "the native enable decision was reached exactly once");
     assert.deepEqual(native.mutations().map(({ args }) => args.at(-1)), ["/DISABLE", "/ENABLE"]);
     assert.ok(native.mutations().every(({ args }) => args.includes(BRIDGE_NAME)), "both mutations keep the original task identity");
-    assert.ok(harness.events.includes("acceptance"), "the production acceptance path was reached");
+    assert.ok(harness.events.includes("health:active-final"), "the remote safety checks reached the enable decision");
+    assert.equal(harness.events.includes("acceptance"), !error, "advisory acceptance follows successful native restoration only");
     const receipt = bridgeTransaction(harness, manifestPath);
     await inspect({ harness, native, output: output(), error, receipt, manifestPath, readsAfterInterrupt });
   });

@@ -162,9 +162,14 @@ try {
   const version = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
   const done = `Done. Your Brain is now on version ${version} and passed its checks.`;
   const cleanLines = commandArms[0].stdout.split(/\r?\n/u);
-  const assertCompleted = lines => {
-    assert.equal(lines.filter(line => line === done).length, 1);
-    return lines.indexOf(done);
+  const assertCompleted = (lines, advisory = false) => {
+    const expected = advisory ? `Done. Your Brain is now on version ${version}.` : done;
+    assert.equal(lines.filter(line => line === expected).length, 1);
+    if (advisory) {
+      assert.ok(lines.includes("Some checks did not finish. They will run again after the next daily refresh."));
+      assert.doesNotMatch(lines.join("\n"), /passed its checks/u);
+    }
+    return lines.indexOf(expected);
   };
   await test("clean update prints Done once after its checks", () => {
     const check = cleanLines.findIndex(line => line.includes("Brain is online"));
@@ -178,7 +183,7 @@ try {
       "Needs you: Gmail: Ask your installer to check the refresh; newer records have not been confirmed.",
     ];
     assert.deepEqual(lines.filter(line => sources.includes(line)), sources);
-    assert.ok(assertCompleted(lines) > lines.indexOf(sources[1]));
+    assert.ok(assertCompleted(lines, true) > lines.indexOf(sources[1]));
   });
   // The clean control rules out an implementation that never reports completion.
   await test("daily recovery failure exits 1 without Done or restart instructions", () => {

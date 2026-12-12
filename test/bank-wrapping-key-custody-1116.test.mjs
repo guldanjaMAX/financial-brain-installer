@@ -1,3 +1,4 @@
+import { isolatedUpdateSchedulerOptions } from "./fixtures/isolated-update-schedulers.mjs";
 // 11-16: the founder Brain's 0.4.28 rc2 update read the Worker's secret names
 // once, right after its active upload. Cloudflare left out
 // BANK_FEED_WRAPPING_KEY_V2, which the same run had listed after its paused
@@ -628,6 +629,7 @@ function updateOptions(path, { waits, sandboxName, harness }) {
   let d1Version = null;
   let deployments = 0;
   const options = {
+    dailyRefreshOptions: isolatedUpdateSchedulerOptions(join(sandbox, sandboxName)),
     lifecycleLockOptions: { machineLockRoot: join(sandbox, sandboxName) },
     discoverInstalledManifest: () => ({ path, source: "explicit" }),
     readUpdateBacklog: async () => ({ pending: 0 }),

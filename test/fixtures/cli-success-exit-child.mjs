@@ -1,3 +1,4 @@
+import { memoryRecoveryScheduler } from "./isolated-update-schedulers.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -63,7 +64,11 @@ if (mode === "control") {
   if (mode === "update" || mode === "update-warning" || requiredCheckFailure || dailyMode) {
     let upgrades = 0;
     let restoreAttempts = 0;
+    const observedSources = mode === "update-warning" ? [
+      { kind: "drive", state: "stale" }, { kind: "gmail", state: "stale" },
+    ] : [];
     const updateOptions = {
+      dailyRefreshOptions: { recoverySchedulerOptions: memoryRecoveryScheduler() },
       platform: process.env.CLI_EXIT_FIXTURE_PLATFORM || process.platform,
       sessionFolder: root,
       discoverInstalledManifest: () => ({ path: manifestPath, source: "remembered" }),
@@ -77,10 +82,7 @@ if (mode === "control") {
           onOwnerAcceptance({
             passed: true,
             results: [{ name: "health responds", status: "pass" }],
-            sources: mode === "update-warning" ? [
-              { kind: "drive", state: "stale" },
-              { kind: "gmail", state: "stale" },
-            ] : [],
+            sources: observedSources,
           });
         }
         return {
@@ -89,6 +91,10 @@ if (mode === "control") {
         };
       },
       resolveUpdateAgentBaseUrl: async () => "https://fixture.invalid",
+      readOwnerFreshness: async () => {
+        assert.ok(upgrades > 0, "the fresh closing read follows the fixture upgrade");
+        return observedSources;
+      },
       reconcileExistingOwnerAgents: null,
       writeClaudeWorkspaceGuideAfterUpdate: null,
       installTechnicianSkills: () => {
@@ -140,6 +146,7 @@ if (mode === "control") {
         definition: buildDailyRefreshDefinition(dailyPlan, nativeOptions),
       };
       updateOptions.dailyRefreshOptions = {
+        recoverySchedulerOptions: memoryRecoveryScheduler(),
         platform: "win32",
         existingSchedulerOwners: [],
         planDailyRefresh: async () => dailyPlan,
