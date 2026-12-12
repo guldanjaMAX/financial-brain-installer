@@ -7,6 +7,63 @@ import { readAnswerSelfcheck } from '../../operations/answer-selfcheck.mjs';
 
 const now = () => Date.parse('2026-11-30T12:00:00Z');
 
+for (const [citation, expectedState, wrongFigure = false] of [
+  ['no eligible document', 'not_finished'],
+  ['read failed', 'not_finished'],
+  ['completed search missed the citation', 'mismatch'],
+  ['no eligible document', 'mismatch', true],
+]) test(`update citation evidence: ${citation}${wrongFigure ? ' with a wrong figure' : ''}`, async t => {
+  const hasCandidate = citation !== 'no eligible document';
+  const emptyLedger = !hasCandidate && !wrongFigure;
+  const f = emptyLedger ? fixture(t) : ledger(t);
+  const questions = [], notes = [];
+  if (hasCandidate) {
+    f.run("INSERT INTO install_state(id,client_slug,product_version,installed_at) VALUES (1,'fixture','0.0.0','2026-01-01')");
+    f.run("INSERT INTO documents(doc_uid,source,source_id,title,ingested_at,content_hash) VALUES('fixture','drive','fixture','Synthetic document',1,'fixture')");
+  }
+  let searches = 0, sleeps = 0;
+  const result = await readAnswerSelfcheck({ perQuestion: true, retryTransient: true,
+    baseUrl: () => 'https://brain.invalid', resolveKey: () => 'synthetic', now,
+    sleep: async () => { sleeps++; },
+    recordNote: note => { notes.push(note); return { event_id: 'evt_' + '0'.repeat(32) }; },
+    request: async (_url, init) => {
+      const { question } = JSON.parse(init.body);
+      questions.push(question);
+      const receipt = await answerSelfcheck(f.env, { question, now, retrieve: async () => {
+        searches++;
+        if (citation === 'read failed') throw new Error('unavailable');
+        return false;
+      }, query: async (...args) => {
+        const result = await queryMoney(...args);
+        if (question === 1 && wrongFigure) {
+          result.rows[0].figure++;
+          result.confidence.level = 'High';
+        }
+        return result;
+      } });
+      return Response.json(receipt);
+    } });
+  assert.deepEqual(questions, [1,2,3,4,5,6,7,8,9,10]);
+  assert.ok(f.calls.some(sql => sql.startsWith('SELECT doc_uid,source,title FROM documents')));
+  assert.equal(searches, hasCandidate ? 1 : 0);
+  assert.equal(sleeps, 0);
+  assert.ok(notes.some(note => note.question === 'document'));
+  if (emptyLedger) {
+    for (const question of [3, 4, 8, 10]) {
+      assert.ok(notes.some(note => note.question === question && note.coverage === 'no_records'));
+    }
+  }
+  if (wrongFigure) assert.ok(notes.some(note => note.question === 1 && note.confidence === 'High' && note.difference === 'small'));
+  assert.equal(result.state, expectedState);
+  assert.equal(result.passed, false);
+  if (expectedState === 'not_finished') {
+    assert.match(result.lines[0], /Some answer checks are not complete yet/);
+    assert.doesNotMatch(result.lines[0], /installer review/);
+  } else {
+    assert.match(result.lines[0], wrongFigure ? /money check needs an installer review/ : /document check needs an installer review/);
+  }
+});
+
 for (const indexed of [false, true]) test(indexed
   ? 'update recovers real oracle and citation reads through the migrated index after database failure'
   : 'update recovers real oracle and citation reads after their first shared database failure', async t => {

@@ -139,10 +139,10 @@ export async function readAnswerSelfcheck({ baseUrl, request, resolveKey, detail
       // check shares the cold database with question one and must be re-proven.
       const rowsValid = legacy ? validReceipt(value) : validMoneyRow(value.money[0], question);
       const citationTransient = !legacy && question === 1 && value.document === false && value.document_retryable === true;
-      if (question === 1 && rowsValid && !citationTransient) {
-        // Keep a verified negative even if an unavailable money read must replay.
-        citationProof = (citationProof ?? true) && value.document;
-        document = citationProof;
+      if (question === 1 && rowsValid && citationProof !== false) {
+        // Only a completed lookup can establish a negative. Keep it across retries.
+        citationProof = citationTransient || (!legacy && value.document_not_finished === true) ? undefined : value.document;
+        document = citationProof === true;
       }
       const transient = rowsValid && value.money.every(row => !mismatch(row) && (row.pass ||
         row.coverage === 'incomplete' && ['query_timeout', 'query_unavailable', 'oracle_unavailable'].includes(row.reason))) &&

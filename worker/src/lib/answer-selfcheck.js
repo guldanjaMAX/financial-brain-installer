@@ -211,7 +211,7 @@ async function newestCitation(env, retrieve) {
     records = await candidates('');
   }
   const [newest] = records;
-  if (!newest?.title) return false;
+  if (!newest?.title) return null;
   return await retrieve(newest) === true;
 }
 
@@ -223,11 +223,12 @@ export async function answerSelfcheck(env, { now = Date.now, query = queryMoney,
   const tenant = env.BANK_FEED_TENANT || DEFAULT_TENANT;
   const money = [];
   let documentRetryable = false;
-  const document = selected === undefined || selected === 1
+  const checkDocument = selected === undefined || selected === 1;
+  const document = checkDocument
     ? boundedRead(() => newestCitation(env, retrieve)).catch(error => {
       documentRetryable = error?.name === 'TimeoutError' ||
         ['d1_timeout', 'd1_overloaded'].includes(searchFailureCategory(error).category);
-      return false;
+      return null;
     }) : null;
   // A diagnostic timeout must not put ordinary owner queries on cooldown.
   const queryOptions = { now: () => started, timeoutMs: 10000,
@@ -254,7 +255,9 @@ export async function answerSelfcheck(env, { now = Date.now, query = queryMoney,
       money.push({ question, ...verdict(null, [], question), reason: answerSelfcheckErrorReason(error), reason_code: 'SELFCHECK_QUERY_FAILED' });
     }
   }
-  return { money, document: await document,
+  const citation = await document;
+  return { money, document: checkDocument ? citation === true : null,
     ...(selected === undefined ? {} : { protocol: 2, checked_at: new Date(started).toISOString(),
+      ...(checkDocument && citation === null ? { document_not_finished: true } : {}),
       ...(documentRetryable ? { document_retryable: true } : {}) }) };
 }
