@@ -32,6 +32,10 @@ export function moneyAccount(account = {}, { label = false } = {}) {
   return name ? `${name} (${ending})` : ending;
 }
 export const moneyAccounts = accounts => [...new Set(accounts.map(account => moneyAccount(account)))].join(', ');
+export function moneyBankAccount({ institution, label, mask }) {
+  const name = [...new Set([institution, label].filter(Boolean))].join(', ');
+  return moneyAccount({ label: name, mask }, { label: true });
+}
 // Money SQL shares presentation's owner-day calculation without importing the
 // compatibility question grammar (historical readers do not export this clock).
 export function ownerMoneyDay(value, timeZone) {

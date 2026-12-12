@@ -155,12 +155,13 @@ function navigationHref(value) {
   return /^(?:https?:\/\/|\/(?!\/)|#|\?)/i.test(value) ? value : null;
 }
 
-export function ownerMessagePage({ title, line, code, help, action } = {}) {
+export function ownerMessagePage({ title, line, code, help, action, diagnosticCode } = {}) {
   const helpHref = navigationHref(help);
   const actionHref = action && !Array.isArray(action) && navigationHref(action.href);
   const codeLine = code ? `<p class="code">Code ${escapeHtml(code)} · ${helpHref
     ? `<a href="${escapeHtml(helpHref)}">What this means</a>` : "What this means"}</p>` : "";
   const actionLine = actionHref ? `<div class="actions"><a class="btn btn-primary" href="${escapeHtml(actionHref)}">${escapeHtml(action.label)}</a></div>` : "";
+  const diagnostic = diagnosticCode ? ` data-diagnostic-code="${escapeHtml(diagnosticCode)}"` : "";
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -169,6 +170,6 @@ export function ownerMessagePage({ title, line, code, help, action } = {}) {
 <title>${escapeHtml(title)}</title>
 <style>${OWNER_PAGE_CSS}</style>
 </head>
-<body><main class="task"><h1 class="h1">${escapeHtml(title)}</h1><p class="lede">${escapeHtml(line)}</p>${codeLine}${actionLine}</main></body>
+<body><main class="task"${diagnostic}><h1 class="h1">${escapeHtml(title)}</h1><p class="lede">${escapeHtml(line)}</p>${codeLine}${actionLine}</main></body>
 </html>`;
 }

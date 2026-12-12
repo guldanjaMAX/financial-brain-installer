@@ -200,7 +200,7 @@ export function setPartReadbackSleepForTest(fn) { sleepMs = fn; }
  * invalidate the affected part without replaying an intact sibling.
  */
 export async function readCurrentIngestParts({ base, adminKey, source, envelopes, proof, request = fetch,
-  assertOwned, deadlineAt = Infinity, now = Date.now, matchCalendarRevision = false, gmailPreviousCut }) {
+  assertOwned, deadlineAt = Infinity, now = Date.now, matchCalendarRevision = false, gmailPreviousCut, keptSourceIds }) {
   const candidates = envelopes || proof?.parts || [];
   if (!candidates.length) return null;
   const ids = candidates.map(part => part.source_id);
@@ -243,6 +243,12 @@ export async function readCurrentIngestParts({ base, adminKey, source, envelopes
     if (offset === 0) previousCutPreserved = body.previous_cut_preserved === true;
     database = body.database; geometry = g;
     for (const part of body.parts) {
+      // A confirmed Gmail downgrade refusal keeps the current readable part.
+      // Persist its actual hash and chunk count for subsequent exact readback.
+      if (envelopes && keptSourceIds?.has(part.source_id)) {
+        confirmed.push(part);
+        continue;
+      }
       const candidate = candidates.find(p=>p.source_id===part.source_id);
       const expectedHash = envelopes ? createHash('sha256').update(`chunk-v1:${g.size}:${g.overlap}\0${candidate.content}`).digest('hex') : candidate.content_hash;
       const count = envelopes ? chunkText(candidate.content,g).length : candidate.chunk_count;

@@ -19,9 +19,9 @@ export function finalizeOwnerLedgerAnswer(body) {
     'The money-tool assessment of connected accounts, synced dates, missing periods and uncertain movements.');
   const basis = [...unassessed.reasons, ...(body.ledger?.qualification ? [body.ledger.qualification] : []), ...(body.gaps || []).map(g => g.detail).filter(Boolean).map(reason => String(reason).replace(/\s+/g, ' '))];
   const ledger = body.ledger || {};
-  const missing = [...unassessed.missing, ...(body.gaps || []).map(gap => gap.missing).filter(Boolean), ...(ledger.coverage?.required_statements || []), ...(ledger.excluded_accounts || []).map(account =>
+  const missing = [...(body.gaps || []).map(gap => gap.missing).filter(Boolean), ...(ledger.coverage?.required_statements || []), ...(ledger.excluded_accounts || []).map(account =>
     `Account ${account.account_mask ? `ending ${account.account_mask}` : 'with unverified ending digits'}: ${account.reason === 'balance_unavailable' ? 'no recorded balance observation' : account.reason || 'coverage unverified'}; its missing dollar impact is unknown.`)];
-  const confidence = {...unassessed,band:unassessed.level,basis,missing};
+  const confidence = {...unassessed,band:unassessed.level,basis,missing:[...unassessed.missing, ...missing]};
   const hasAnswer = typeof body.answer === 'string' && body.answer.trim();
   const refusalGap = hasAnswer ? null : body.gaps?.[0];
   const scope = refusalGap || ledger;
@@ -47,8 +47,10 @@ export function finalizeOwnerLedgerAnswer(body) {
     if (row.uncertainty_only) return `$${moneyMinorText(row.amount_minor, 'USD')} observed movement candidate; membership in the requested measure is unconfirmed.`;
     return `$${moneyMinorText(row.amount_minor, 'USD')}${row.included_in_total ? ' included' : ' not counted as spending'}, possibly ${kind}${endings ? ` to the connected account ${endings}` : ''}${row.destination_unconfirmed && row.included_in_total ? '; up to this amount may be counted twice' : ''}.`;
   }).join(' ') : Number.isSafeInteger(ledger.classification_uncertain_minor) ? `$${moneyMinorText(ledger.classification_uncertain_minor, 'USD')} may be a card payment (unconfirmed); confirm account types and payment membership with original statements.` : null;
+  const missingText = body.evidence_gate?.complete === true && !body.gaps?.length && !missing.length && !paymentImpact ? ' none'
+    : ' ' + [...(missing.length ? missing : unassessed.missing), paymentImpact || 'Missing or duplicate dollar impact is unknown.'].join(' ');
   return {...body,answer_error:undefined,status:undefined,
-    answer:answer + `\n\nCoverage: ${coverage}\nMissing or counted twice: ${confidence.missing.join(' ')} ${paymentImpact || 'Missing or duplicate dollar impact is unknown.'}\nEstimates: Unproved movements are likely classifications based on the recorded ledger, not confirmed source comparisons; completeness remains unverified. Lifecycle exclusion impact is unassessed unless separately checked.\nHow to check: A supporting-row comparison is unavailable in this reading. I can check the supporting transactions for the named accounts and period against original statements.`,
+    answer:answer + `\n\nCoverage: ${coverage}\nMissing or counted twice:${missingText}\nEstimates: Unproved movements are likely classifications based on the recorded ledger, not confirmed source comparisons; completeness remains unverified. Lifecycle exclusion impact is unassessed unless separately checked.\nHow to check: A supporting-row comparison is unavailable in this reading. I can check the supporting transactions for the named accounts and period against original statements.`,
     confidence,confidence_text:ownerConfidenceLine(confidence),answer_contract:{version:1,kind:'ledger'}};
 }
 

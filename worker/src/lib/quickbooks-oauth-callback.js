@@ -104,7 +104,8 @@ function callbackResultRedirect() {
   // address bar. Every outcome uses the same clean page, which asks the local
   // app to report the authoritative received/canceled/unavailable status.
   return new Response(null, {
-    status: 303,
+    // Intuit requires 302 Found for endpoints receiving sensitive query values.
+    status: 302,
     headers: {
       ...callbackResponseHeaders(),
       Location: QUICKBOOKS_OAUTH_PATHS.result,

@@ -10,7 +10,7 @@ function Probe([scriptblock]$Body,[string]$Expected) {
     if($code -cne $Expected){throw ('POLICY_UNEXPECTED_DECISION_'+$script:Decisions+': '+$code)}
 }
 $hash=('a'*64);$sha=('b'*40)
-$identity=[pscustomobject]@{version='0.4.46.1';filename='FinancialBrainSetup-Visual-0.4.46.1.exe';bytes=42;sha256=$hash;signature='Valid';publisher='fixture publisher';timestamp_present=$true;source_sha=$sha;run_id='123';run_attempt='1'}
+$identity=[pscustomobject]@{version='0.4.48.12';filename='FinancialBrainSetup-Visual-0.4.48.12.exe';bytes=42;sha256=$hash;signature='Valid';publisher='fixture publisher';timestamp_present=$true;source_sha=$sha;run_id='123';run_attempt='1'}
 Probe { Assert-VisualCandidateIdentity $identity $hash '42' $sha '123' '1' } 'OK'
 foreach($case in @(
     @('sha256',('c'*64),'VISUAL_SMOKE_IDENTITY_HASH'),
@@ -19,6 +19,7 @@ foreach($case in @(
     @('run_id','124','VISUAL_SMOKE_IDENTITY_RUN'),
     @('run_attempt','2','VISUAL_SMOKE_IDENTITY_RUN'),
     @('filename','other.exe','VISUAL_SMOKE_IDENTITY_FILENAME'),
+    @('version','0.4.48.11','VISUAL_SMOKE_IDENTITY_FILENAME'),
     @('signature','UnknownError','VISUAL_SMOKE_IDENTITY_SIGNATURE'),
     @('timestamp_present',$false,'VISUAL_SMOKE_IDENTITY_SIGNATURE')
 )) {
@@ -99,5 +100,5 @@ try {
     [IO.File]::WriteAllBytes($file,[byte[]]@(1,2,3))
     Probe { Confirm-VisualSignedFile $file $identity $actual '3' $sha '123' '1' $reader } 'OK'
 } finally { Remove-Item -LiteralPath $temp -Recurse -Force }
-if($script:Decisions -ne 51){throw ('POLICY_COUNT_'+$script:Decisions)}
-Write-Host 'SUMMARY 51/51 reached decisions with green controls and mocked API call logs'
+if($script:Decisions -ne 53){throw ('POLICY_COUNT_'+$script:Decisions)}
+Write-Host 'SUMMARY 53/53 reached decisions with green controls and mocked API call logs'

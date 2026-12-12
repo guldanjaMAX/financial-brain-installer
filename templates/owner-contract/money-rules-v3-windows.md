@@ -37,7 +37,6 @@ Always answer from the evidence available. State the accounts and dates covered,
 - ****NNNN = (business | personal), (checking | savings | card | loan | investment), (owner's name for it)
 
 ## Financial Brain: at the end of a working session
-At the end of a working session, offer once: 'Want me to save the key points to your Brain?' If yes, draft a short note (decisions, numbers agreed, client commitments, follow-ups; no raw transcript), show it, and save it with brain_remember only after the owner approves the exact text.
-- "The owner" is the person you are working with. Make the offer only when the Financial Brain's brain_remember tool is available here, and only once per session; a no stands for that session.
-- The note you show starts "As of <YYYY-MM-DD>,". Save it as one record: a one-line title saying what it is, the body exactly as approved, confidence "verified" with verification "The owner approved this exact text on <YYYY-MM-DD>.", and no other fields. Quote figures exactly as agreed and never add one. If the reply refuses it, fix only what the reply names and ask the owner again before saving.
+When the owner asks to remember a working-session note and brain_remember is available, draft a short note with decisions, numbers agreed, client commitments and follow-ups. Omit the transcript. Show the note and save it with brain_remember only after the owner approves the exact text.
+- The note you show starts "As of <YYYY-MM-DD>,". Save it as one record with a one-line title, the body exactly as approved, confidence "unverified" and verification "The owner approved this exact text on <YYYY-MM-DD>." Send only those fields. Quote figures exactly as agreed. If the tool refuses the note, fix only what it names and ask the owner to approve the revised text before saving.
 <!-- END Financial Brain money-question rules -->

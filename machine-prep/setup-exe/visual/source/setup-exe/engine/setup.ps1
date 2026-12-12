@@ -9,15 +9,15 @@ $script:NodeSha256 = '4a1ab5bdec5434bae58efae6c3e5077a011f6f1e76d2b47b7b10af043f
 # Offline source proves this version's ZIP only. MAIN must verify the MSI row at:
 # https://nodejs.org/dist/v24.22.3/SHASUMS256.txt and confirm current v24 LTS.
 $script:ClaudeUrl = 'https://claude.ai/install.ps1'
-$script:BundleUrl = 'https://financialbrain.ai/download/financial-brain-0.4.46-33335419ea14bb58.zip'
-$script:BundleSha256 = '33335419ea14bb580e53e1512f80f1fcfc77c22ee51db13c537aba064dedf87e'
-$script:BundleBytes = 10128291
+$script:BundleUrl = 'https://financialbrain.ai/download/financial-brain-0.4.48-71ebcf249e4ff205.zip'
+$script:BundleSha256 = '71ebcf249e4ff205940760bedf1747fc8b180169146a3be762fbd1f6d6a2d86f'
+$script:BundleBytes = 10221138
 $script:BundleIsFixture = $false
-$script:RuntimePackageFilename = 'brain-installer-0.4.46.tgz'
-$script:RuntimePackageSha256 = '4ae94e50e2a7fdd485844cbeea464c0e97a47471bb96e5a9b5757c4511011b3b'
-$script:RuntimePackageBytes = 9948402
-$script:RuntimeBuildTag = '5421b6f077d43f66df433eee0bb308aa12d26377'
-$script:BundleFiles = @('1-Start-here.cmd','2-Create-my-Brain.cmd','3-Connect-Google.cmd','4-Connect-Claude.cmd','SHA256SUMS','START-HERE.txt','What each file does.txt','brain-installer-0.4.46-runtime-identity.json','brain-installer-0.4.46.tgz','company-google.mjs','google-desktop-client.json','pre-session-check.mjs','start.ps1','steps.ps1')
+$script:RuntimePackageFilename = 'brain-installer-0.4.48.tgz'
+$script:RuntimePackageSha256 = '345e88104543d9baa1694507e7b8bc3defbca61f8f9ca014db88345951a97d23'
+$script:RuntimePackageBytes = 10041247
+$script:RuntimeBuildTag = '4981c66f2ab3a58a10dbdcda721e98afc35ae21c'
+$script:BundleFiles = @('1-Start-here.cmd','2-Create-my-Brain.cmd','3-Connect-Google.cmd','4-Connect-Claude.cmd','SHA256SUMS','START-HERE.txt','What each file does.txt','brain-installer-0.4.48-runtime-identity.json','brain-installer-0.4.48.tgz','company-google.mjs','google-desktop-client.json','pre-session-check.mjs','start.ps1','steps.ps1')
 $script:Stage = 'computer-check'
 $script:Next = 'Keep this window open and ask your installer to review this step before trying again.'
 $script:NativeExit = $null

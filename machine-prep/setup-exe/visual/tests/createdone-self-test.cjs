@@ -14,6 +14,8 @@ const baseline = process.env.CREATEDONE_BASELINE === '1';
 const root = process.env.INSTALLER_REVIEW_ROOT || (baseline ? path.join(lane, 'in/onewin18i-src/visual') : path.resolve(__dirname, '..'));
 const product = process.env.CREATION_PRODUCT_ROOT || path.join(lane, baseline ? 'in/pkg/package' : 'out/product');
 const source = fs.readFileSync(path.join(product, 'brain.mjs'), 'utf8');
+const {freshVectorizeIndexName, installerVectorizeIndexMatches} = source.includes('installerVectorizeIndexMatches')
+  ? require(path.join(product, 'operations/vectorize-index-name.mjs')) : {};
 const sessionSource = fs.readFileSync(path.join(product, 'operations/installer-session.mjs'), 'utf8');
 const digest = vm.runInNewContext(sessionSource.slice(sessionSource.indexOf('export function installerDigest'),
   sessionSource.indexOf('const label =')).replace('export ', '') + ';installerDigest',
@@ -43,7 +45,7 @@ function fixture() {
 function operation(f, health = async () => ({reachable:true})) {
   const calls = [], presentations = [];
   const context = {...fs, ...path, Buffer, JSON, Object, Array, Number, String,
-    installerDigest:digest, installerPause:code => Object.assign(Error(code), {code}),
+    installerDigest:digest, installerVectorizeIndexMatches, installerPause:code => Object.assign(Error(code), {code}),
     verifiedInstallerSession:async () => {calls.push('session');},
     loadManifest:file => {calls.push('manifest'); return {m:JSON.parse(fs.readFileSync(file, 'utf8'))};},
     productionNumberedProofs:(current, options) => ({health:async file => {calls.push('health'); return health(file, current, options);}}),
@@ -210,7 +212,7 @@ for (const completed of [false, true]) test('unproved creation shows Finish befo
   }
   const session = {askSetup:async key => {calls.push(key); return {action:'approve', value:true};}};
   const context = {...fs, ...path, JSON, Buffer, Object, Array, Number, String,
-    installerDigest:digest, installerText:v => v, installerPause:code => Object.assign(Error(code), {code}),
+    installerDigest:digest, installerVectorizeIndexMatches, installerText:v => v, installerPause:code => Object.assign(Error(code), {code}),
     verifiedInstallerSession:async () => {calls.push('session');},
     loadManifest:file => ({m:JSON.parse(fs.readFileSync(file, 'utf8'))}),
     runCliCommandWithCredentialBoundary:async () => {calls.push('credential-boundary'); throw Error('fixture-preflight-unavailable');},

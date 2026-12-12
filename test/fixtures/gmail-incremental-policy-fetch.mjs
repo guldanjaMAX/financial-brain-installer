@@ -18,6 +18,7 @@ const MODES = [
   "unclassified",
   "credential-refusal",
   "worker-refusal",
+  "keep-reliability",
   "recoverable-worker-failure",
   "sweep-query-evidence",
   "policy-change-sweep",
@@ -109,6 +110,7 @@ function currentStoredFamilies() {
         ...Array.from({ length: 9 }, (_, index) => `gmail:readback-decoy-${index + 1}`),
       ],
       "readback-stale": ["gmail:gone"],
+      "keep-reliability": ["gmail:reliability-retained"],
       unclassified: ["gmail:pending-removal", "gmail:unclassified"],
       "since-safe-sweep": ["gmail:since-oldest"],
       "since-removal-review": ["gmail:since-older", "gmail:since-retained"],
@@ -151,6 +153,9 @@ globalThis.fetch = async (input, options = {}) => {
     return json({ historyId: "history-current" });
   }
   if (url.hostname === "gmail.googleapis.com" && url.pathname === "/gmail/v1/users/me/history") {
+    if (mode === "keep-reliability" && url.searchParams.get("startHistoryId") === "history-current") {
+      return json({ historyId: "history-current", history: [] });
+    }
     if (mode === "recoverable-worker-failure" &&
         url.searchParams.get("startHistoryId") === "history-current") {
       return json({ historyId: "history-current", history: [] });
@@ -182,6 +187,7 @@ globalThis.fetch = async (input, options = {}) => {
       unclassified: [...lateEligibleIds, "unclassified"],
       "credential-refusal": ["credential-refused", "credential-clean"],
       "worker-refusal": ["worker-refused"],
+      "keep-reliability": ["reliability-retained", "inbox"],
       "recoverable-worker-failure": ["retry-failed", "retry-clean"],
       "scanner-v5": ["migration-safe", "migration-sensitive"],
       "pending-restored": ["pending-restored"],
@@ -311,7 +317,7 @@ globalThis.fetch = async (input, options = {}) => {
         raw: rawMail("Invented promotion", "This invented promotion must never enter the customer Brain."),
       });
     }
-    if (id === "inbox") {
+    if (id === "inbox" || id === "reliability-retained") {
       return json({
         id, historyId: "history-current", internalDate: "1788030000000", labelIds: ["INBOX"],
         raw: rawMail("Reviewed agreement", "The reviewed agreement confirms the owner, timing, scope, price, and next milestone."),
@@ -453,6 +459,9 @@ globalThis.fetch = async (input, options = {}) => {
         new Set(request.source_ids).size !== request.source_ids.length) throw new Error("invalid part-proof read");
     const evidence = readEvidence();
     evidence.part_proof_reads++;
+    if (mode === "keep-reliability") evidence.part_proofs["reliability-retained"] = {
+      source_id: "reliability-retained", content_hash: "a".repeat(64), chunk_count: 1,
+    };
     saveEvidence(evidence);
     return json({ source: request.source,
       database: { instance: "1".repeat(32), nonce: "2".repeat(32), generation: 1 },
@@ -467,7 +476,10 @@ globalThis.fetch = async (input, options = {}) => {
     for (const doc of request.docs) {
       evidence.batch_attempts[doc.source_id] = Number(evidence.batch_attempts[doc.source_id] || 0) + 1;
     }
-    const results = request.docs.map((doc) => mode === "worker-refusal"
+    const results = request.docs.map((doc) => mode === "keep-reliability" && doc.source_id === "reliability-retained"
+        ? { source_id: doc.source_id, status: "failed", code: "ingest_write_failed", retryable: true,
+          error: "a reingest cannot downgrade recorded text reliability" }
+        : mode === "worker-refusal"
         ? { source_id: doc.source_id, status: "refused", labels: ["synthetic_test_label"] }
         : mode === "refusal-with-failure" && doc.source_id === "refusal-failure-worker"
           ? { source_id: doc.source_id, status: "failed" }

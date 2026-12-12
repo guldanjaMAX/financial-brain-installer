@@ -486,3 +486,33 @@ for (const kind of ['folder', 'google']) for (const mode of ['save', 'recover', 
     assert.deepEqual(JSON.parse(readFileSync(f.path)), intended);
   });
 }
+
+for(const platform of ['darwin','win32'])test(`${platform}: Microsoft connect saves flags and registration with the existing daily task`,async t=>{
+ const {cmdConnect}=await import('../brain.mjs');
+ const tenant='11111111-1111-4111-8111-111111111111';
+ const f=await fixture(t,platform,{brain:{domain:'fixture.workers.dev',worker_name:'fixture-brain'},
+  infrastructure:{cloudflare:{account_id:'fixture-account',storage:'d1'}}});
+ const app={id:'33333333-3333-4333-8333-333333333333',appId:'22222222-2222-4222-8222-222222222222',
+  signInAudience:'AzureADMyOrg',web:{redirectUris:['https://fixture.workers.dev/api/oauth/microsoft/callback']}};
+ let settings={bindings:[]},signIns=0,passwords=0;const names=new Set();
+ const assertCurrent=async()=>{const status=statusDailyRefreshSchedule(await f.currentPlan(),f.schedulerOptions);
+  assert.equal(status.installed,true);assert.equal(status.enabled,true);assert.equal(status.verified,true);};
+ await assertCurrent();const prior=f.adapter.read(f.first.identity).definition.definition_hash;
+ const result=await cmdConnect('microsoft',{argv:['node','brain.mjs','connect','microsoft','--cloud',f.path,'--tenant',tenant,'--observability-reviewed'],
+  withManifestControl:async(_path,action)=>action(),cloudMicrosoftOptions:{dailyRefreshOptions:f.options.dailyRefreshOptions,
+   now:()=>Date.parse('2026-12-04T12:00:00Z'),write(){},
+   signIn:async()=>{signIns++;await assertCurrent();const m=JSON.parse(readFileSync(f.path));
+    assert.equal(m.operations.cloud_microsoft_enabled,true);assert.equal(m.operations.cloud_microsoft_observability_reviewed,true);
+    assert.equal(m.operations.cloud_microsoft_tenant_id,tenant);return 'fixture-bootstrap';},
+   listSecrets:async()=>[...names],putSecret:async name=>names.add(name),readSettings:async()=>settings,writeSettings:async value=>{settings=value;},
+   transport:async(url,options)=>{
+    if(url.endsWith('/addPassword')){passwords++;await assertCurrent();assert.equal(JSON.parse(readFileSync(f.path)).operations.cloud_microsoft_app_id,app.id);
+     return Response.json({secretText:'fixture-secret',keyId:'fixture-key',endDateTime:'2028-12-04T12:00:00Z'});}
+    if(options.method==='POST'){app.requiredResourceAccess=JSON.parse(options.body).requiredResourceAccess;return Response.json(app);}
+    return Response.json({...app,passwordCredentials:[{keyId:'fixture-key',endDateTime:'2028-12-04T12:00:00Z'}]});
+   }}});
+ assert.equal(result.configured,true);assert.equal(signIns,1);assert.equal(passwords,1,'registration save and password boundary reached');
+ await assertCurrent();assert.notEqual(f.adapter.read(f.first.identity).definition.definition_hash,prior);
+ assert.deepEqual(JSON.parse(readFileSync(f.path)).corpora,f.manifest.corpora,'approved daily source scope preserved');
+ assert.equal(existsSync(manifestDailyTransactionPath(f.path)),false);
+});

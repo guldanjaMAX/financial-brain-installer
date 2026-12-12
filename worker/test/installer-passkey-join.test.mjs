@@ -22,7 +22,10 @@ const unb64 = value => Buffer.from(value, 'base64url');
 const hash = bytes => createHash('sha256').update(bytes).digest();
 async function fixture(t) {
   t.mock.method(Date, 'now', () => fixedNow);
-  const full = await createProductFixture({productRoot:fileURLToPath(root)});
+  const full = await createProductFixture({productRoot:fileURLToPath(root), env: {
+    BANK_FEED_PROVIDER: 'plaid', BANK_FEED_ENV: 'sandbox', BANK_FEED_CLIENT_ID: 'fixture-client',
+    BANK_FEED_SECRET: 'fixture-provider-value', BANK_FEED_WRAPPING_KEY_V2: `v2.${'A'.repeat(43)}`,
+  }});
   t.after(()=>full.close());
   const sql=full.sqlite, env=full.env, calls=full.seen.sql;
   sql.exec(readFileSync(new URL('migrations/installer/0001_attempts.sql',root),'utf8'));
@@ -47,7 +50,7 @@ async function fixture(t) {
     const fragment = new URLSearchParams(navigation.hash.slice(1));
     return { attempt, navigation, code: fragment.get('enroll') };
   }
-  return { env, sql, calls, httpCalls, auth, begin, http, manifest };
+  return { env, sql, calls, httpCalls, auth, begin, http, manifest, worker: full.worker };
 }
 function cbor(value) {
   const head = (major, n) => n < 24 ? Buffer.from([major * 32 + n]) : n < 256 ? Buffer.from([major * 32 + 24, n]) : Buffer.from([major * 32 + 25, n >> 8, n & 255]);
@@ -88,13 +91,20 @@ for (const audit of [false,true]) test('real page creates and tests the passkey 
     disabled: true, hidden: false, textContent: '', addEventListener(_, fn) { this.click = fn; }
   }]));
   const device = authenticator(), calls = []; let removed = 0;
+  let browserCookie;
   vm.runInNewContext(script, { Uint8Array, URLSearchParams, atob, btoa,
     document: { getElementById: key => nodes.get(key) }, window: { isSecureContext: true, PublicKeyCredential: function() {} },
     location: { hash: started.navigation.hash, pathname: '/installer/passkey', hostname: host },
     history: { replaceState() { removed++; } }, addEventListener() {}, navigator: { credentials: device },
     async fetch(route, init) {
       calls.push(route); assert.equal(init.credentials, 'same-origin'); assert.equal(init.redirect, 'error');
-      return f.auth(route, JSON.parse(init.body));
+      const response = await f.auth(route, JSON.parse(init.body), { cookie: browserCookie });
+      const setCookie = response.headers.get('Set-Cookie');
+      if (setCookie) browserCookie = /; Max-Age=0\b/.test(setCookie) ? undefined : setCookie.split(';')[0];
+      if (route === '/auth/login/verify' && response.ok) {
+        assert.match(setCookie, /; Path=\/; HttpOnly; Secure; SameSite=Strict$/);
+      }
+      return response;
     }
   });
   const button = nodes.get('continue'); assert.equal(removed, 1); assert.equal(button.disabled, false);
@@ -108,7 +118,14 @@ for (const audit of [false,true]) test('real page creates and tests the passkey 
   assert.equal(button.hidden, true, nodes.get('status').textContent);
   assert.deepEqual(device.counts(), { creates: 1, gets: 1 });
   assert.equal((await readInstallerPasskeyStatus(started.attempt)).testSignIn, 'verified');
-  assert.deepEqual(calls, ['/api/app/signout', '/auth/register/options', '/auth/register/verify', '/api/app/signout', '/auth/login/options', '/auth/login/verify', '/api/app/signout']);
+  const bankUrl = 'https://' + host + '/app/connect/bank';
+  const bank = await f.worker.fetch(new Request(bankUrl, { headers: browserCookie ? { Cookie: browserCookie } : {} }), f.env, {});
+  assert.equal(bank.status, 200, 'Setup’s tested session opens the bank page in the same browser');
+  assert.match(await bank.text(), /Connect your bank/);
+  assert.deepEqual(device.counts(), { creates: 1, gets: 1 }, 'the bank page did not ask for another passkey');
+  assert.deepEqual(calls, ['/api/app/signout', '/auth/register/options', '/auth/register/verify', '/api/app/signout', '/auth/login/options', '/auth/login/verify']);
+  const newBrowser = await f.worker.fetch(new Request(bankUrl), f.env, {});
+  assert.equal(newBrowser.status, 401, 'a verified Setup receipt alone cannot open the bank page');
   // Existing-passkey path uses the unchanged ordinary sign-in handler and cookie.
   const ordinary = await (await f.auth('/auth/login/options', {})).json();
   const assertion = await device.get({ publicKey: { rpId: ordinary.rp_id, challenge: unb64(ordinary.challenge), userVerification: 'required' } });

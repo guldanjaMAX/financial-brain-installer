@@ -1000,7 +1000,10 @@ function aggregateFromSql(sql) {
 
 const aggregateTemplate = aggregateFromSql(
   "SELECT " + [
-    ...RECOVERY_DURABLE_TABLES.filter((name) => name !== "document_source_inventory"),
+    // Private chat rows have their own export coverage and do not change the
+    // corpus aggregate used to verify older and current recovery snapshots.
+    ...RECOVERY_DURABLE_TABLES.filter((name) =>
+      !["document_source_inventory", "conversation_summary_policy", "conversation_summaries", "owner_saved_images"].includes(name)),
     "chunks_fts",
     "documents_ingested_max",
     "documents_text_bytes",
@@ -2135,7 +2138,9 @@ function providerHarness({
     (version >= 48 || !name.startsWith("custom_api_")) &&
     (version >= 49 || !simpleFinTables.has(name)) &&
     (version >= 50 || !bankActivityTables.has(name)) &&
-    (version >= 52 || name !== "ingest_removal_generation"));
+    (version >= 52 || name !== "ingest_removal_generation") &&
+    (version >= 102 || !["conversation_summary_policy", "conversation_summaries"].includes(name)) &&
+    (version >= 104 || name !== "owner_saved_images"));
 
   const runWrangler = async ({ command, args, env, cwd }) => {
     wranglerCalls.push({ command, args: [...args], env: { ...env }, cwd });

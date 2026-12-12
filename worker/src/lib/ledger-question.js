@@ -69,6 +69,11 @@ export function ownerLedgerDay(value, timeZone) {
   }
 }
 
+// Older installs without an owner zone can still verify explicit past days.
+export function latestBankActivityDay(value, timeZone) {
+  return ownerLedgerDay(value, timeZone)?.day ?? shiftLedgerDay(ledgerDay(value), -1);
+}
+
 function temporalIntent(intent, ownerTime, derivedWindow) {
   const result = { ...intent, timeZone: ownerTime?.timeZone || null };
   delete result.derivedWindow;

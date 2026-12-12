@@ -3,19 +3,18 @@
 import {
   createPaginationGuard, ProviderSyncError, providerEnvelope, providerJson, providerSyncResult,
 } from "./provider-sync.mjs";
-import {
-  buildEnvelope as buildGoogleCalendarEnvelope,
-  normalizeConfig as normalizeGoogleCalendarConfig,
-} from "./google-calendar.mjs";
+import { outlookCalendarInstruction as buildOutlookCalendarInstruction } from "../worker/src/lib/microsoft-calendar-event.js";
 import { stripMarkup } from "../ingest/quality.mjs";
 import { mailReceivedAt, normalizeMailStartAt } from "./microsoft-mail-transition.mjs";
+import { readMailAttachments } from "./microsoft-mail-attachments.mjs";
 import { restampFirstPartySourceProvenance } from "../worker/src/lib/provenance-receipt.js";
 
 import { MICROSOFT_ADD_ONLY, MICROSOFT_SKIP_UNREADABLE_FILES, microsoftFileSkipBeforeDownload } from "./microsoft-week1-rules.mjs";
-import { microsoftLocalTimeZone, microsoftMailTime, microsoftEventTime } from "./microsoft-time.mjs";
+import { microsoftLocalTimeZone, microsoftMailTime } from "./microsoft-time.mjs";
 
 const GRAPH = "https://graph.microsoft.com/v1.0";
 const MAIL_PREFER = 'IdType="ImmutableId", outlook.body-content-type="text"';
+const MAIL_FIELDS = "id,subject,body,bodyPreview,receivedDateTime,webLink,parentFolderId,from,toRecipients,hasAttachments,lastModifiedDateTime";
 const CALENDAR_PREFER = 'IdType="ImmutableId", outlook.body-content-type="text", outlook.timezone="UTC"';
 const IMMUTABLE_CALENDAR_ID_TYPE = "immutable";
 const PENDING_EVENT_IDS_VERSION = 1;
@@ -28,8 +27,7 @@ export const OUTLOOK_CALENDAR_FUTURE_DAYS = 90;
 export const OUTLOOK_CALENDAR_PENDING_EVENT_MAX_COUNT = 100;
 export const OUTLOOK_CALENDAR_PENDING_EVENT_MAX_BYTES = 16 * 1024;
 
-// Keep calendar and mail-only runs independent of the optional document
-// extractor bundle. A drive item loads that bundle immediately before use.
+// Load the document extractor only when there is a file to read.
 const downloadProviderFile = async (options) =>
   (await import("./provider-file.mjs")).downloadProviderFile(options);
 
@@ -165,7 +163,7 @@ async function driveItemDownloadUrl(driveId, item, auth) {
   const supplied = safeDownloadUrl(item?.["@microsoft.graph.downloadUrl"]);
   if (supplied) return supplied;
   const url = new URL(`${GRAPH}/drives/${encodeURIComponent(driveId)}/items/${encodeURIComponent(item.id)}`);
-  url.searchParams.set("$select", "id,name,@microsoft.graph.downloadUrl");
+  // Graph omits the downloadUrl annotation when it is named in $select.
   const { data } = await providerJson("microsoft", url, auth);
   const resolved = safeDownloadUrl(data?.["@microsoft.graph.downloadUrl"]);
   if (!resolved) {
@@ -316,104 +314,7 @@ async function fetchPendingCalendarChange(eventId, { accessToken, fetchImpl, own
   }
 }
 
-function graphCalendarPerson(value) {
-  const address = value?.emailAddress;
-  if (!address?.address && !address?.name) return null;
-  return {
-    email: address.address || null,
-    displayName: address.name || null,
-  };
-}
-
-function graphCalendarTime(value, allDay) {
-  if (!value?.dateTime) return null;
-  return allDay
-    ? { date: String(value.dateTime).slice(0, 10), timeZone: value.timeZone || null }
-    : { dateTime: String(value.dateTime), timeZone: value.timeZone || null };
-}
-
-function googleShapedGraphEvent(event, ownerTimeZone) {
-  // D2: the configured mailbox zone wins over the organizer's event origin.
-  const zone = microsoftLocalTimeZone(ownerTimeZone, event?.originalStartTimeZone);
-  const time = slot => event?.isAllDay === true ? graphCalendarTime(slot, true) : microsoftEventTime(slot, zone);
-  const organizer = graphCalendarPerson(event?.organizer);
-  const attendees = (event?.attendees || []).map((attendee) => {
-    const person = graphCalendarPerson(attendee);
-    if (!person) return null;
-    return {
-      ...person,
-      resource: attendee?.type === "resource",
-      responseStatus: attendee?.status?.response || "needsAction",
-    };
-  }).filter(Boolean);
-  const joinUrl = event?.onlineMeeting?.joinUrl || null;
-  const provider = event?.onlineMeetingProvider;
-  const solution = provider === "teamsForBusiness" ? "Microsoft Teams" : provider || null;
-  return {
-    id: event?.id || null,
-    status: MICROSOFT_ADD_ONLY ? "confirmed" : event?.isCancelled ? "cancelled" : "confirmed",
-    summary: event?.subject || "",
-    description: event?.body?.content || event?.bodyPreview || "",
-    start: time(event?.start),
-    end: time(event?.end),
-    organizer,
-    attendees,
-    location: event?.location?.displayName || null,
-    conferenceData: joinUrl || solution ? {
-      entryPoints: joinUrl ? [{ entryPointType: "video", uri: joinUrl }] : [],
-      conferenceSolution: solution ? { name: solution } : null,
-    } : null,
-    htmlLink: event?.webLink || null,
-    updated: event?.lastModifiedDateTime || null,
-    iCalUID: event?.iCalUId || null,
-    recurringEventId: event?.seriesMasterId || null,
-    originalStartTime: event?.originalStart ? graphCalendarTime({
-      dateTime: event.originalStart,
-      timeZone: event?.start?.timeZone || null,
-    }, event?.isAllDay === true) : null,
-    eventType: "default",
-  };
-}
-
-function outlookCalendarInstruction(event, ownerTimeZone) {
-  const eventId = event?.id ? String(event.id) : null;
-  if (!eventId) return { kind: "skip" };
-  const sourceId = `outlook:event:${eventId}`;
-  const shaped = googleShapedGraphEvent(event, ownerTimeZone);
-  const config = normalizeGoogleCalendarConfig({
-    calendars: [{ id: "outlook", key: "outlook", label: "Outlook Calendar" }],
-  });
-  const instruction = buildGoogleCalendarEnvelope(shaped, {
-    calendar: config.calendars[0],
-    config,
-  });
-  if (instruction.kind === "delete") {
-    return { kind: "delete", event_id: eventId, source_id: sourceId, removal_cause: instruction.removal_cause };
-  }
-  if (instruction.kind !== "upsert") return { ...instruction, event_id: eventId, source_id: sourceId };
-  const envelope = instruction.envelope;
-  return {
-    kind: "upsert",
-    event_id: eventId,
-    source_id: sourceId,
-    envelope: restampFirstPartySourceProvenance({
-      ...envelope,
-      source_type: "microsoft",
-      source_id: sourceId,
-      source_subtype: "outlook_calendar",
-      title: envelope.title.replace(/ \u2014 /g, " - "),
-      ...(event?.isCancelled && MICROSOFT_ADD_ONLY ? { content: `Status: Cancelled in Outlook. This meeting is not upcoming.\n${envelope.content}` } : {}),
-      metadata: {
-        ...envelope.metadata,
-        workload: "outlook_calendar",
-        status: event?.isCancelled ? "cancelled" : "confirmed",
-        microsoft_event_id: eventId,
-        microsoft_original_start_time_zone: event?.originalStartTimeZone || null,
-        microsoft_original_end_time_zone: event?.originalEndTimeZone || null,
-      },
-    }, { sourceType: "microsoft", textSource: "native", textReliable: true }),
-  };
-}
+const outlookCalendarInstruction = (event, ownerTimeZone) => buildOutlookCalendarInstruction(event, ownerTimeZone, { addOnly: MICROSOFT_ADD_ONLY });
 
 // Status evidence has its own identity: a sparse provider signal must never
 // overwrite retained source text. A later live update supersedes this record.
@@ -607,6 +508,9 @@ export async function syncMicrosoftGraph({
   const prior = cursor && typeof cursor === "object" ? cursor : {};
   const statusUpdates = new Map();
   const mailFolderLiveIds = [];
+  const mailMessages = new Map();
+  const mailTombstones = new Set();
+  const selectedMailFolders = new Set((mailFolderIds || []).map(String));
   let calendarCheckComplete = false;
   let deferredCount = 0;
   let deferredReasonCode = null;
@@ -643,7 +547,7 @@ export async function syncMicrosoftGraph({
     const saved = prior?.mail?.[folderId] || null;
     if (saved) authoritativeSnapshot = false;
     const url = new URL(`${GRAPH}/me/mailFolders/${encodeURIComponent(folderId)}/messages/delta`);
-    url.searchParams.set("$select", "id,subject,body,bodyPreview,receivedDateTime,webLink,parentFolderId,from,toRecipients");
+    url.searchParams.set("$select", MAIL_FIELDS);
     const page = await deltaCollection({
       initialUrl: saved || url.toString(), accessToken, fetchImpl,
       headers: { Prefer: MAIL_PREFER },
@@ -660,16 +564,11 @@ export async function syncMicrosoftGraph({
       if (!message?.id) continue;
       const sourceId = `outlook:message:${message.id}`;
       snapshotSourceIds.push(sourceId);
-      documents.push(providerEnvelope("microsoft", sourceId, {
-        title: message.subject || "Outlook message",
-        content: mailContent(message, folderId, ownerTimeZone),
-        occurredAt: microsoftMailTime(message.receivedDateTime, ownerTimeZone)?.date || message.receivedDateTime || null,
-        uri: message.webLink || `outlook://message/${encodeURIComponent(message.id)}`,
-        metadata: { workload: "outlook", message_id: message.id, folder_id: folderId,
-          original_received_at: message.receivedDateTime || null,
-          time_zone: microsoftMailTime(message.receivedDateTime, ownerTimeZone)?.zone || null },
-      }));
+      // Existing links retain their original Graph select list. When the
+      // flag is absent on that projection, list attachments without a reset.
+      mailMessages.set(String(message.id), { message, folderId, legacyDelta: Boolean(saved) });
     }
+    for (const message of page.deletions) if (message?.id) mailTombstones.add(String(message.id));
     mailFolderLiveIds.push(new Set([...new Map(page.changes.filter(change => change.item?.id)
       .map(change => [String(change.item.id), change])).values()].filter(change => change.kind === "upsert")
       .map(change => `outlook:message:${change.item.id}`)));
@@ -695,6 +594,30 @@ export async function syncMicrosoftGraph({
   // A live message in another configured folder supersedes a folder-scoped
   // tombstone. Such a move is never a provider identity conflict.
   const liveMail = new Set(mailFolderLiveIds.flatMap(ids => [...ids]));
+  const mailDate = message => microsoftMailTime(message.receivedDateTime, ownerTimeZone)?.date || message.receivedDateTime || null;
+  const attachments = await readMailAttachments({
+    messages: mailMessages, prior: prior.mail_attachments, folderIds: selectedMailFolders,
+    removed: new Set([...mailTombstones].filter(id => !liveMail.has(`outlook:message:${id}`))),
+    mailStart, mailFields: MAIL_FIELDS, prefer: MAIL_PREFER, auth, dateFor: mailDate,
+  });
+  if (attachments.pending.length) proposed.mail_attachments = attachments.pending;
+  for (const [id, { message, folderId }] of mailMessages) {
+    const coverage = attachments.coverage.get(id);
+    const notices = [];
+    if (coverage?.skipped) notices.push(`${coverage.skipped} Outlook attachment(s) could not be indexed.`);
+    if (coverage?.pending) notices.push("Outlook attachment reading is incomplete.");
+    documents.push(providerEnvelope("microsoft", `outlook:message:${id}`, {
+      title: message.subject || "Outlook message",
+      content: [...notices, mailContent(message, folderId, ownerTimeZone)].join("\n\n"),
+      occurredAt: mailDate(message),
+      uri: message.webLink || `outlook://message/${encodeURIComponent(id)}`,
+      metadata: { workload: "outlook", message_id: message.id, folder_id: folderId,
+        original_received_at: message.receivedDateTime || null,
+        time_zone: microsoftMailTime(message.receivedDateTime, ownerTimeZone)?.zone || null,
+        ...(notices.length ? { attachment_coverage: coverage } : {}) },
+    }));
+  }
+  documents.push(...attachments.documents);
   const deliveredMailIds = new Set(documents.filter(doc => doc.metadata?.workload === "outlook").map(doc => doc.source_id));
   for (const sourceId of liveMail) if (deliveredMailIds.has(sourceId)) {
     statusUpdates.set(sourceId, retainedStatusDocument(sourceId, "active", now));
@@ -777,6 +700,14 @@ export async function syncMicrosoftGraph({
   for (const [code, count] of gapCounts) {
     warnings.push(`MICROSOFT_FILE_SKIPPED: ${count} Microsoft drive file(s) were inventoried but not indexed because of ${code}. https://financialbrain.ai/help/MICROSOFT_FILE_SKIPPED`);
   }
+  for (const [code, count] of attachments.gaps) {
+    warnings.push(`MICROSOFT_FILE_SKIPPED: ${count} Outlook attachment(s) could not be indexed because of ${code}. https://financialbrain.ai/help/MICROSOFT_FILE_SKIPPED`);
+    gapCounts.set(code, (gapCounts.get(code) || 0) + count);
+  }
+  const attachmentsPending = attachments.pending.length > 0;
+  if (attachmentsPending) {
+    warnings.push(`MICROSOFT_FILE_SKIPPED: Outlook attachment reading is incomplete for ${attachments.pending.length} message(s) and will continue on a later local refresh.`);
+  }
   const skippedCount = [...gapCounts.values()].reduce((sum, count) => sum + count, 0);
   const operationalComplete = (MICROSOFT_SKIP_UNREADABLE_FILES || skippedCount === 0) && !warnings.some(warning => !warning.startsWith("MICROSOFT_FILE_SKIPPED:") &&
     !warning.startsWith("MICROSOFT_DRIVE_UNAVAILABLE:"));
@@ -793,11 +724,11 @@ export async function syncMicrosoftGraph({
   }, cursorSafe, {
     // A recovered 410 may save its new baseline, but the failed window is not
     // evidence of a quiet check. The runner also requires durable cursor save.
-    provider_check_complete: cursorSafe && providerCheckComplete && operationalComplete,
+    provider_check_complete: cursorSafe && providerCheckComplete && operationalComplete && !attachmentsPending,
     // The runner checks for preexisting status families before delivering
     // these replacements, including on reset. No source text is read back.
     status_updates: [...statusUpdates.values()],
-    coverage_incomplete: personalDriveUnavailable || skippedCount > 0,
+    coverage_incomplete: personalDriveUnavailable || skippedCount > 0 || attachmentsPending,
     skipped_count: skippedCount,
     skip_reasons: Object.fromEntries(gapCounts),
     calendar_check_complete: calendarCheckComplete,
@@ -829,7 +760,7 @@ function scopeMicrosoftBindingResult(result, connection) {
       kind: "unavailable", code: "account_identity_corrupt",
     });
   }
-  const sourceId = value => String(value).replace(/^(outlook:(?:event|message):|drive:item:)/, `$1binding:${id}:`);
+  const sourceId = value => String(value).replace(/^(outlook:(?:event|message|attachment):|drive:item:)/, `$1binding:${id}:`);
   const document = doc => {
     const retained = doc.metadata?.retained_source_id;
     return restampFirstPartySourceProvenance({

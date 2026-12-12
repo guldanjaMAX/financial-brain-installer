@@ -766,7 +766,7 @@ function buildSchedulerReference(manifestPath, options = {}) {
   const uid = options.uid ?? (typeof process.getuid === "function" ? process.getuid() : null);
   if (!Number.isInteger(uid) || uid < 0) throw new Error("could not determine the macOS user id for launchd");
 
-  const nodePath = resolve(options.nodePath || process.execPath);
+  const nodePath = resolve(options.nodePath || spec.nodePathOf?.(identity) || process.execPath);
   const schedulerPath = resolve(options.schedulerPath || spec.defaultSchedulerPath());
   const brainPath = resolve(options.brainPath || DEFAULT_BRAIN_PATH);
   const timeZone = manifest?.client?.timezone || null;
@@ -1059,9 +1059,10 @@ function validateInstalledArgumentContract(reference, plist) {
     ? reference.spec.schedulerArgumentsOf(reference)
     : [];
   const runIndex = 2 + schedulerArguments.length;
+  // Older definitions use node; a spec may also pin an exact, differently named runtime.
   if (plist.Label !== reference.label || plist.WorkingDirectory !== dirname(reference.path) ||
       args.length !== 8 + schedulerArguments.length ||
-      !isAbsolute(args[0]) || basename(args[0]) !== "node" ||
+      !isAbsolute(args[0]) || (basename(args[0]) !== "node" && args[0] !== reference.spec.nodePathOf?.(reference)) ||
       !isAbsolute(args[1]) || basename(args[1]) !== basename(reference.spec.defaultSchedulerPath()) ||
       schedulerArguments.some((argument, index) => args[2 + index] !== argument) ||
       args[runIndex] !== "run" || args[runIndex + 1] !== reference.path ||
@@ -1216,6 +1217,7 @@ function failedReplacement(action, result, plan, priorPlist, wasLoaded, launchct
 
 export function installScheduler(manifestPath, options = {}) {
   const plan = buildSchedulerPlan(manifestPath, options);
+  plan.spec.prepareRuntime?.(plan, options);
   const launchctl = options.launchctl || defaultLaunchctl;
   mkdirSync(dirname(plan.plistPath), { recursive: true, mode: 0o700 });
   assertSchedulerLockDirectory(plan);

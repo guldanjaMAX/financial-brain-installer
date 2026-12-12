@@ -58,9 +58,10 @@ const bank = (overrides = {}) => ({ item_ref: "fixture-bank", institution_label:
   health: { state: "never_synced", last_successful_sync_at: null }, ...overrides });
 const currentBank = () => bank({ health: { state: "healthy", last_successful_sync_at: "2026-11-01T11:30:00.000Z" } });
 async function run({ accounts = [], connections = [], entities = [], failAccounts = false, failStatus = false,
-  hash = "", search = "", onExchange = () => ({}) } = {}) {
+  hash = "", search = "", onExchange = () => ({}), exchangeFailure } = {}) {
   const { html } = page(); const { root, nodes } = parseBody(html);
   const state = { accounts, connections, failAccounts, failStatus }; const calls = []; const timers = [];
+  let now = Date.parse(NOW);
   const location = new URL("https://brain.invalid/app/connect/bank" + search + hash);
   const storage = new Map(); const links = [];
   let requestNumber = 0;
@@ -70,25 +71,27 @@ async function run({ accounts = [], connections = [], entities = [], failAccount
     history: { replaceState(_state, _title, url) { location.href = new URL(url, location).href; } },
     crypto: { randomUUID: () => "fixture-request-" + (++requestNumber).toString().padStart(4, "0") },
     Plaid: { create(link) { return { open() { links.push(link); } }; } },
-    URL, URLSearchParams, Date: class extends Date { static now() { return Date.parse(NOW); } },
+    URL, URLSearchParams, Date: class extends Date { static now() { return now; } },
     sessionStorage: { getItem: (key) => storage.get(key) ?? null,
       setItem: (key, value) => storage.set(key, value), removeItem: (key) => storage.delete(key) },
-    setTimeout: (fn, delay) => { timers.push({ fn, delay }); },
+    setTimeout(fn, delay) { const timer = { fn, delay }; timers.push(timer); return timer; },
+    clearTimeout(timer) { const index = timers.indexOf(timer); if (index >= 0) timers.splice(index, 1); },
     fetch: async (path, init) => {
       const body = init.body ? JSON.parse(init.body) : null;
       calls.push({ path, method: init.method, body });
       let data;
       if (path === "/api/bank-feed/accounts") {
-        if (state.failAccounts) return { ok: false, status: 503, json: async () => ({
-          code: typeof state.failAccounts === "string" ? state.failAccounts : "BANK_SYNC_FAILED",
-        }) };
+        if (state.failAccounts) return { ok: false, status: 503, json: async () => ({ code: state.failAccounts === true ? "BANK_SYNC_FAILED" : state.failAccounts }) };
         data = { accounts: state.accounts, summary: { assignment_required: state.accounts.filter((a) => a.assignment.state !== "assigned").length } };
       } else if (path === "/api/bank-feed/status") {
         if (state.failStatus) return { ok: false, status: 503, json: async () => ({ code: "BANK_SYNC_FAILED" }) };
         data = { connections: state.connections };
       } else if (path === "/api/fin/snapshot") data = { entities };
       else if (path === "/api/bank-feed/link-token") data = { link_token: "fixture-link", session_ref: "fixture-session-" + links.length };
-      else if (path === "/api/bank-feed/exchange") data = onExchange(state, body);
+      else if (path === "/api/bank-feed/exchange") {
+        if (exchangeFailure) return { ok: false, status: 503, json: async () => exchangeFailure };
+        data = onExchange(state, body);
+      }
       else if (path === "/api/bank-feed/accounts/assign") {
         const target = state.accounts.find((value) => value.account_ref === body.account_ref);
         assert.ok(target, "the owner choice names a rendered account");
@@ -105,7 +108,16 @@ async function run({ accounts = [], connections = [], entities = [], failAccount
   const scripts = [...html.matchAll(/<script(?: [^>]*)?>([\s\S]*?)<\/script>/g)].map((m) => m[1]).filter(Boolean);
   assert.equal(scripts.length, 1, "the real page script was found");
   vm.runInContext(scripts[0], context); await flush();
-  return { nodes, root, state, calls, context, timers, links, async reload() { await vm.runInContext("loadConnections()", context); await flush(); } };
+  return { nodes, root, state, calls, context, timers, links,
+    async reload() { await vm.runInContext("loadConnections()", context); await flush(); },
+    async advance(delay) {
+      const timer = timers.shift();
+      assert.equal(timer?.delay, delay);
+      now += delay;
+      timer.fn();
+      await flush();
+    },
+  };
 }
 
 const ownedEntity = { entity_slug: "fixture-owner", label: "Owner", status: "active", relationship: "owned" };
@@ -181,25 +193,99 @@ test("assigned accounts collapse STEP 2; first sync is Working on it until exact
   assert.ok(p.calls.every((c) => c.method === "GET" || c.path === "/api/fin/snapshot"), "progress only reads data");
 });
 
-test("a pending inventory response keeps a calm notice and advances on the scheduled refresh", async () => {
-  const p = await run({ connections: [bank()], failAccounts: "plaid_account_inventory_unavailable" });
+test("an arriving bank waits in calm words with no owner step, then advances on its own", async () => {
+  const p = await run({ connections: [bank()] });
   assert.equal(p.nodes.get("connections").children.length, 1, "the arriving bank reached the list");
-  assert.equal(visible(p.nodes.get("arrival-status")), true);
-  assert.equal(p.nodes.get("arrival-status").className, "note");
-  assert.match(p.nodes.get("arrival-status").textContent, /Your accounts are on their way\. This page checks automatically\./);
-  for (const id of ["status", "account-status", "connections"]) {
-    assert.doesNotMatch(p.nodes.get(id).textContent, /plaid_account_inventory_unavailable|Reference code/i);
-    assert.notEqual(p.nodes.get(id).className, "err");
-    assert.equal(p.nodes.get(id).children.some(child => child.className === "err"), false);
-  }
+  assert.equal(p.nodes.get("arrival-status").textContent, "Your accounts are on their way. This page refreshes by itself.");
   assert.equal(visible(p.nodes.get("account-step")), false);
-  p.state.failAccounts = false;
   p.state.accounts = [account()]; p.state.connections = [bank({ accounts_needing_owner: 1 })];
-  assert.equal(p.timers.length, 1);
-  p.timers.shift().fn(); await flush();
-  assert.equal(visible(p.nodes.get("arrival-status")), false);
+  await p.advance(15_000);
   assert.equal(visible(p.nodes.get("accounts")), true);
   assert.equal(p.nodes.get("accounts").querySelectorAll("article").length, 1);
+  assert.equal(visible(p.nodes.get("arrival-status")), false);
+});
+
+test("Plaid inventory pending leaves saved connections visible and stops automatic checks after five minutes", async () => {
+  const code = "plaid_account_inventory_unavailable";
+  const p = await run({ connections: [bank({ status: "error", status_detail: "Last attempt (" + code + ").",
+    health: { state: "error", last_error_code: code } })], failAccounts: code });
+  const arrival = p.nodes.get("arrival-status");
+  assert.ok(visible(arrival));
+  assert.equal(arrival.className, "note");
+  assert.equal(arrival.textContent, "Your accounts are on their way. This page refreshes by itself.");
+  assert.match(p.nodes.get("connections").textContent, /Example Bank/);
+  assert.ok(!p.root.textContent.includes(code));
+  assert.equal(p.root.querySelectorAll("p.err").length, 0);
+  for (let i = 0; i < 20; i++) await p.advance(15_000);
+  assert.equal(p.timers.length, 0);
+  assert.equal(arrival.textContent, "Your accounts are taking longer than usual.");
+  const checks = p.root.querySelectorAll("button").filter((node) => visible(node) && node.textContent === "Check again");
+  assert.equal(checks.length, 1);
+  await checks[0].onclick();
+  await flush();
+  assert.equal(arrival.textContent, "Your accounts are on their way. This page refreshes by itself.");
+  assert.deepEqual(p.timers.map(({ delay }) => delay), [15_000]);
+  p.state.failAccounts = false;
+  p.state.accounts = [account()];
+  await p.advance(15_000);
+  assert.ok(visible(p.nodes.get("account-step")));
+});
+
+test("aged or blocked connections keep their problem status without starting account-arrival polling", async () => {
+  const code = "plaid_account_inventory_unavailable";
+  const recent = bank({ status_detail: code, status_line: code, health: { state: "error", last_error_code: code } });
+  for (const connection of [
+    { ...recent, connected_at: "2026-10-29T11:00:00.000Z" },
+    { ...recent, health: { ...recent.health, last_successful_sync_at: NOW } },
+    { ...recent, health: { ...recent.health, last_error_code: "BANK_SYNC_FAILED" } },
+    { ...recent, health: { ...recent.health, overdue: true } },
+    { ...recent, health: { ...recent.health, pending_state: "retryable", next_due_at: "2026-10-31T12:00:00.000Z" } },
+    { ...recent, reconciliation: { state: "unavailable" } },
+    { ...recent, provider_issues: [{ kind: "blocking" }] },
+    { ...recent, revocation: { outcome_unknown: true } },
+    { ...recent, health: { ...recent.health, needs_sign_in: true } },
+    { ...recent, access_reference_state: "unreadable" },
+  ]) {
+    const p = await run({ connections: [connection] });
+    const row = p.nodes.get("connections");
+    const arrival = p.nodes.get("arrival-status");
+    assert.match(row.textContent, /Problem/);
+    assert.doesNotMatch(row.textContent + arrival.textContent, /on their way|plaid_account_inventory_unavailable/);
+    assert.deepEqual(p.timers.map(({ delay }) => delay), [5_000]);
+    p.state.failAccounts = code;
+    await p.reload();
+    assert.doesNotMatch(row.textContent + arrival.textContent, /on their way|plaid_account_inventory_unavailable/);
+    assert.deepEqual(p.timers.map(({ delay }) => delay), [5_000]);
+  }
+});
+
+test("finishing Link switches from the initial progress timer to bounded account rechecks", async () => {
+  const p = await run({ onExchange(state) {
+    state.connections = [bank()];
+    return { item_ref: "fixture-bank", exchanged: true };
+  } });
+  assert.deepEqual(p.timers.map(({ delay }) => delay), [5_000]);
+  await completeLink(p, "connect");
+  assert.deepEqual(p.timers.map(({ delay }) => delay), [15_000]);
+  p.state.accounts = [account()];
+  await p.advance(15_000);
+  assert.ok(visible(p.nodes.get("account-step")));
+});
+
+test("an unknown exchange outcome keeps the technician warning and its reference code", async () => {
+  const code = "plaid_account_inventory_unavailable";
+  const p = await run({ exchangeFailure: { code, outcome_unknown: true, retry_safe: false } });
+  await completeLink(p, "connect");
+  const message = p.nodes.get("status").textContent;
+  assert.match(message, /ask a technician.*before starting another one or retrying/);
+  assert.match(message, new RegExp("Reference code: " + code));
+  assert.doesNotMatch(message, /on their way/);
+
+  await assert.rejects(vm.runInContext('post("/api/bank-feed/exchange", {})', p.context),
+    (error) => error.code === code && error.inventoryPending === false);
+  p.state.failAccounts = code;
+  await assert.rejects(vm.runInContext('get("/api/bank-feed/accounts")', p.context),
+    (error) => error.code === code && error.inventoryPending === true && error.message === "Your accounts are on their way.");
 });
 
 test("L2 mapping keeps new partial sync calm and real errors or overdue banks as Problem", async () => {

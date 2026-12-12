@@ -6,6 +6,7 @@ import worker from "../src/index.js";
 import { BANK_ACCESS_WRAPPING_KEY_SECRET } from "../src/lib/bank-feed.js";
 import { coverageGapReport } from "../src/lib/store-d1.js";
 import { WORKER_VERSION } from "../src/lib/version.js";
+import { publicHealthFlags } from "../src/lib/public-health-flags.js";
 
 /* A paused brain refuses ingest on eight write paths. Reporting ok:true through
    that is what turned one client's failed update into eight days of silence: they
@@ -311,6 +312,22 @@ function flagFixture(t) {
       .run(ts, ts.slice(0,10), label, JSON.stringify([env.ANSWER_MODEL, env.GATE_MODEL || env.ANSWER_MODEL]), status);
   return { db, env, reads, failures, addBank, addAnswer };
 }
+
+test("SimpleFIN limit codes map to the public rate-limited reason", async t => {
+  const now = Date.parse("2026-12-07T12:00:00.000Z");
+  t.mock.method(Date, "now", () => now);
+  for (const code of ["simplefin_daily_request_limit", "simplefin_rate_limited"]) {
+    const { db, env, reads, addBank } = flagFixture(t);
+    addBank();
+    db.prepare("UPDATE bank_feed_health SET last_error_code=?").run(code);
+    const flags = await publicHealthFlags(env, true, now);
+    assert.equal(reads.bank, 1, "the persisted bank error mapping was reached");
+    assert.deepEqual(
+      [flags.bank, flags.bank_reason, flags.bank_links_needing_attention],
+      ["needs_attention", "rate_limited", 1], code,
+    );
+  }
+});
 
 test("public flags distinguish no live bank and no recorded answer check", async t => {
   const { db, env, addBank, addAnswer } = flagFixture(t);

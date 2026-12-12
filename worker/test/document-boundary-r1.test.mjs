@@ -31,9 +31,31 @@ test('the full document reading is returned without cloning its response body', 
     const saved = await f.post('/api/admin/brain/ingest/batch',{docs:[{source_type:'records',source_id:'review',title:'Review memo',content:'Background. '.repeat(1000)+'The review code is 125000.',text_source:'native',text_reliable:true}]},{'X-Admin-Key':f.env.ADMIN_KEY});
     assert.equal(saved.status,200);
     const response = await f.post('/api/rag/think',{q:'What is the review code in the memo?'},{'X-Admin-Key':f.env.ADMIN_KEY});
-    assert.match((await response.json()).answer,/125000/);
+    const initial = await response.json();
+    assert.match(initial.answer,/125000/);
     assert.ok(drafts>0 && f.seen.sql.some(sql=>/FROM chunks/.test(sql)),'the full document reading decision ran');
     assert.equal(clones,0,'a document response is not duplicated to add ledger metadata');
+
+    const correctionSaved = await f.post('/api/admin/brain/owner-save', {kind:'correction',
+      figure:'review code',previous_value:'125000',corrected_value:'125001',as_of:'2026-11-12',
+      statement:'The review code is 125001 as of 2026-11-12. Save this correction.',target_id:'records:review'},
+      {'X-Admin-Key':f.env.ADMIN_KEY});
+    assert.equal(correctionSaved.status,200);
+    const receipt = await correctionSaved.json();
+    assert.equal(receipt.saved,true,'the real correction save decision was reached');
+    const before = f.seen.sql.length;
+    const corrected = await f.post('/api/rag/think',{q:'What is the review code in the memo?'},{'X-Admin-Key':f.env.ADMIN_KEY});
+    assert.equal(corrected.status,200);
+    const body = await corrected.json();
+    assert.ok(f.seen.sql.slice(before).some(sql=>/owner_correction\.version/.test(sql)),'the bounded correction lookup was reached');
+    assert.match(body.answer,/125000/,'the original reading is retained');
+    assert.match(body.answer,/125001/,'the dated owner correction is included');
+    assert.ok(body.citations.some(c=>c.doc_uid===receipt.doc_uid),'the correction retains its exact citation');
+    assert.ok(body.confidence.percent<=initial.confidence.percent,'annotation cannot raise the internal score');
+    assert.match(body.answer,/Coverage:.*Missing or counted twice:.*Estimates:.*How to check:/s);
+    assert.doesNotMatch(body.answer,/Confidence:\s*(?:High|Medium|Low)|\b(?:High|Medium|Low)\s*\(\d+%\)/);
+    assert.match(corrected.headers.get('Cache-Control'),/private.*no-store/);
+    assert.equal(clones,0,'adding a real correction also reuses the structured reading');
   } finally {f.close();}
 });
 

@@ -30,7 +30,7 @@ internal static class SetupFacts
             "preflight-failed", "control-lost", "active-close", "engine-exited", "engine-start-failed", "resume-unknown",
             "provider-cancelled", "provider-expired", "provider-failed", "help-requested", "certificate-requested",
             "claude-checkup-failed", "claude-sign-in-failed", "setup-interrupted", "progress-invalid", "progress-io",
-            "bundle-invalid", "control-timeout", "first-files-timeout", "owner-paused", "tools-timeout", "metadata-index-wait",
+            "bundle-invalid", "control-timeout", "first-files-timeout", "owner-paused", "tools-timeout",
             "reopen", "previous-brain", "installed-brain", "installed-manifest-missing", "installed-manifest-unsafe",
             "browser-dispatch-failed", "network", "offline", "proxy-settings", "proxy-auto", "proxy-auth");
     }
@@ -58,11 +58,15 @@ internal static class SetupClientLayout
 #if PREPARED_CLIENT_LAYOUT
     // The prepared shell retains the 0445 run directory for its resume records.
     internal const string RunDirectory = "0445";
-    internal const string RuntimeVersion = "0.4.46";
+    internal const string RuntimeVersion = "0.4.48";
+#if PREPARED_TEST_CLIENT_LAYOUT
+    internal const string OwnedMarker = "Financial Brain Setup 0.4.48";
+#else
     internal const string OwnedMarker = "Financial Brain Setup 0.4.45";
+#endif
 #else
     internal const string RunDirectory = "0436";
-    internal const string RuntimeVersion = "0.4.46";
+    internal const string RuntimeVersion = "0.4.48";
     internal const string OwnedMarker = "Financial Brain Setup 0.4.36";
 #endif
 }
@@ -119,7 +123,6 @@ internal sealed class SetupStop
         { "provider-failed", "failed retry-provider-check" },
         { "owner-approval", "cancelled review-setup-choice" },
         { "creation-readback", "unverified review-created-resources" },
-        { "metadata-index-wait", "timed-out retry-search-filters" },
         { "saved-checkpoint", "unverified review-saved-progress" },
         { "checkpoint-write", "failed check-checkpoint-folder-access" },
         { "google-local-copy", "failed review-google-client-file" },
@@ -151,22 +154,6 @@ internal sealed class SetupStop
     internal readonly int? ExitCode;
     internal const int MaxLine = 3200;
     private string tool, toolPath;
-    private int? engineExitCode;
-    private string cloudflareCreate, cloudflareReadback;
-    internal int? EngineExitCode { get { return engineExitCode; } }
-    internal SetupStop WithDiagnostics(int? exit, string response)
-    {
-        var copy = (SetupStop)MemberwiseClone();
-        if (exit.HasValue) copy.engineExitCode = exit;
-        if (SetupCloudflareFacts.Valid(response)) {
-            if (response.Contains(" create ")) copy.cloudflareCreate = response;
-            else copy.cloudflareReadback = response;
-        }
-        return copy;
-    }
-    private string DiagnosticSuffix { get { return !engineExitCode.HasValue && cloudflareCreate == null && cloudflareReadback == null ? "" :
-        " facts " + (engineExitCode.HasValue ? engineExitCode.Value.ToString(CultureInfo.InvariantCulture) : "-") + "|" +
-        (cloudflareCreate ?? "-") + "|" + (cloudflareReadback ?? "-"); } }
     internal bool IsToolBlocked { get { return Check == "tool-blocked" && toolPath != null; } }
     internal string ToolName { get { return tool == "node" ? "Node.js" : tool == "git" ? "Git" : "Claude Code"; } }
     internal string ExpectedPublisher { get { return tool == "node" ? "OpenJS Foundation" : tool == "git" ? "Johannes Schindelin" : "Anthropic, PBC"; } }
@@ -263,7 +250,7 @@ internal sealed class SetupStop
         get { return "Engine stop " + Step + " " + Check + " " +
             (ExitCode.HasValue ? ExitCode.Value.ToString(CultureInfo.InvariantCulture) : "-") +
             (!IsToolBlocked ? "" : " " + tool + " " + Convert.ToBase64String(Encoding.UTF8.GetBytes(toolPath))) +
-            (!IsStorageStop ? "" : " storage " + Convert.ToBase64String(Encoding.UTF8.GetBytes(StorageData))) + DiagnosticSuffix; }
+            (!IsStorageStop ? "" : " storage " + Convert.ToBase64String(Encoding.UTF8.GetBytes(StorageData))); }
     }
     // ConPTY is 132 columns wide. Keep each transport frame below 112 columns;
     // the complete canonical line is used only in memory and the local journal.
@@ -282,9 +269,6 @@ internal sealed class SetupStop
         get { return "Step " + Step + ". Result " + Result + ". Check " + Check + ". Next action " + NextAction + "." +
             (Check == "kit-folder" ? " Setup could not prepare its local setup files. Ask your installer to check the local app-data folder and verified setup package, then try again. Your Documents files were kept." : "") +
             (ExitCode.HasValue ? " Exit code " + ExitCode.Value.ToString(CultureInfo.InvariantCulture) + "." : "") +
-            (!engineExitCode.HasValue ? "" : Environment.NewLine + "Engine exit code " + engineExitCode.Value.ToString(CultureInfo.InvariantCulture) + ".") +
-            (cloudflareCreate == null ? "" : Environment.NewLine + cloudflareCreate) +
-            (cloudflareReadback == null ? "" : Environment.NewLine + cloudflareReadback) +
             (!IsToolBlocked ? "" : Environment.NewLine + ToolFacts + Environment.NewLine + ItRequest) +
             (!IsStorageStop ? "" : Environment.NewLine + StorageHeadline + Environment.NewLine + StorageAdvice +
                 (storageEvidence == "-" ? "" : Environment.NewLine + "Windows error " + storageEvidence + ".") +
@@ -293,7 +277,7 @@ internal sealed class SetupStop
     internal object Record {
         get {
             var record = new Dictionary<string, object> { { "step", Step }, { "result", Result }, { "check", Check },
-                { "nextAction", NextAction }, { "exitCode", ExitCode }, { "line", Line } };
+                { "nextAction", NextAction }, { "exitCode", ExitCode } };
             if (IsToolBlocked) record.Add("blockedTool", new { name = ToolName, expectedPublisher = ExpectedPublisher,
                 publisherVerified = false, path = toolPath, itRequest = ItRequest });
             if (IsStorageStop) record.Add("storage", new { folder = storageFolder, setupExe, requiredGb, evidence = storageEvidence, itRequest = StorageItRequest });
@@ -304,10 +288,6 @@ internal sealed class SetupStop
     internal static SetupStop Parse(string line)
     {
         if (line == null || line.Length > MaxLine) return null;
-        string original = line;
-        string[] diagnostics = line.Split(new[] { " facts " }, StringSplitOptions.None);
-        if (diagnostics.Length > 2) return null;
-        line = diagnostics[0];
         var match = Frame.Match(line);
         if (!match.Success) return null;
         string number = match.Groups[3].Value;
@@ -330,26 +310,7 @@ internal sealed class SetupStop
             } catch (FormatException) { return null; }
             catch (DecoderFallbackException) { return null; }
         } else if (stop != null && SetupFacts.Is(stop.Check, "tool-blocked", "folder-blocked", "disk-space", "disk-full", "npm-cache-blocked")) return null;
-        if (stop != null && diagnostics.Length == 2) {
-            string[] facts = diagnostics[1].Split('|');
-            int exitCode;
-            if (facts.Length != 3 || (facts[0] != "-" && !Int32.TryParse(facts[0], NumberStyles.AllowLeadingSign,
-                CultureInfo.InvariantCulture, out exitCode)) ||
-                (facts[1] != "-" && (!SetupCloudflareFacts.Valid(facts[1]) || !facts[1].Contains(" create "))) ||
-                (facts[2] != "-" && (!SetupCloudflareFacts.Valid(facts[2]) || !facts[2].Contains(" readback ")))) return null;
-            stop = stop.WithDiagnostics(facts[0] == "-" ? (int?)null : Int32.Parse(facts[0], CultureInfo.InvariantCulture),
-                facts[1] == "-" ? null : facts[1]).WithDiagnostics(null, facts[2] == "-" ? null : facts[2]);
-        }
-        return stop != null && stop.Line == original ? stop : null;
-    }
-
-    // A product wait is an expected saved-progress stop, even when pipe EOF
-    // reaches the host as a generic engine/control interruption first.
-    internal static string RecoveryReason(string reason, SetupStop stop)
-    {
-        if ((reason == "engine-exited" || reason == "control-lost") && stop != null && stop.Check == "metadata-index-wait")
-            return "metadata-index-wait";
-        return reason;
+        return stop != null && stop.Line == line ? stop : null;
     }
 
     internal static SetupStop ForRecovery(string reason, string stage = null, int? exit = null)
@@ -370,7 +331,6 @@ internal sealed class SetupStop
             // A recovery exit belongs to the engine, not the Claude auth check.
             case "claude-sign-in-failed": return Create(stage ?? "claude", "claude-auth");
             case "engine-start-failed": return Create(stage ?? "prepare", "engine-launch");
-            case "metadata-index-wait": return Create("create", "metadata-index-wait", exit);
             case "engine-exited": return Create(stage ?? "launcher", "engine-exit", exit);
             case "control-lost": return Create(stage ?? "launcher", "broker-lease", exit);
             case "control-timeout": return Create(stage ?? "launcher", "broker-startup", exit);
@@ -615,8 +575,7 @@ internal sealed class SetupStopJournal
     private readonly object queue = new object();
     private Task pendingWrite = Task.FromResult(true);
     private readonly string local, fallback, artifact;
-    private string current, lastCloudflareCreate, lastCloudflareReadback;
-    private int? engineExit;
+    private string current;
     private volatile bool failed;
     private bool sealedStop;
     internal bool Failed { get { return failed; } }
@@ -676,29 +635,9 @@ internal sealed class SetupStopJournal
         if (stop != null) QueueWrite(() => Write(stop, false));
     }
 
-    internal SetupStop Stop(SetupStop stop)
+    internal void Stop(SetupStop stop)
     {
         if (stop != null) QueueWrite(() => Write(stop, true)).GetAwaiter().GetResult();
-        lock (gate) return stop == null ? null :
-            stop.WithDiagnostics(engineExit, lastCloudflareCreate).WithDiagnostics(null, lastCloudflareReadback);
-    }
-
-    internal void EngineExit(int code)
-    {
-        QueueWrite(() => {
-            engineExit = code;
-            Write(SetupStop.Parse(current) ?? SetupStop.Create("launcher", "engine-exit"), sealedStop);
-        }).GetAwaiter().GetResult();
-    }
-
-    internal void Cloudflare(string line)
-    {
-        if (!SetupCloudflareFacts.Valid(line)) return;
-        QueueWrite(() => {
-            if (line.Contains(" create ")) lastCloudflareCreate = line;
-            else lastCloudflareReadback = line;
-            Write(SetupStop.Parse(current) ?? SetupStop.Create("create", "setup-interrupted"), sealedStop);
-        }).GetAwaiter().GetResult();
     }
 
     private Task QueueWrite(Action write)
@@ -711,7 +650,6 @@ internal sealed class SetupStopJournal
     {
         if (stop == null) return;
         lock (gate) {
-            stop = stop.WithDiagnostics(engineExit, lastCloudflareCreate).WithDiagnostics(null, lastCloudflareReadback);
             if ((sealedStop && !final) || current == stop.Line) return;
             sealedStop = final;
             foreach (string root in Roots) {
@@ -761,7 +699,6 @@ internal sealed class SetupStopJournal
                 catch (UnauthorizedAccessException) { failed = true; }
             }
             current = null;
-            engineExit = null; lastCloudflareCreate = lastCloudflareReadback = null;
             sealedStop = false;
         }
     }
@@ -889,22 +826,6 @@ internal static class SetupCreationTiming
     private static long? NullableNumber(string value) { return value == "-" ? (long?)null : Number(value); }
 }
 
-internal static class SetupCloudflareFacts
-{
-    private static readonly Regex Frame = new Regex(
-        @"\ASetup cloudflare (d1|vectorize|vectorize-metadata|worker) (create|readback) [1-3] (-|[1-5][0-9]{2}) (-|0|[1-9][0-9]{0,7}) (ok|http|timeout|network|invalid|not-visible)\z",
-        RegexOptions.CultureInvariant);
-    internal static bool Valid(string text) { return text != null && text.Length <= 112 && Frame.IsMatch(text); }
-    internal static string SidecarLine(string text)
-    {
-        if (text == null || text.Length > 112) return null;
-        var match = Frame.Match(text);
-        if (!match.Success) return null;
-        return "Setup cloudflare " + match.Groups[1].Value + " " + match.Groups[2].Value +
-            " " + match.Groups[3].Value + " " + match.Groups[4].Value;
-    }
-}
-
 internal sealed class EngineOutputTail
 {
     private const string Redacted = "[engine output redacted]";
@@ -1008,7 +929,7 @@ internal sealed class EngineOutputTail
             } else if (SetupStop.Parse(text) != null) {
                 if (stop == null) stop = SetupStop.Parse(text);
                 sanitized = text;
-            } else if (Diagnostic.IsMatch(text) || ProductStop.IsMatch(text) || SetupCloudflareFacts.Valid(text)) sanitized = text;
+            } else if (Diagnostic.IsMatch(text) || ProductStop.IsMatch(text)) sanitized = text;
             else if (ParserId.IsMatch(text)) sanitized = "PowerShell parser error";
         } else { blockedFrame.Clear(); blockedPart = 0; }
         Array.Clear(line, 0, length);
@@ -1028,7 +949,7 @@ internal sealed class EngineOutputTail
     internal static bool Valid(string text)
     {
         return text != null && text.Length <= SetupStop.MaxLine &&
-            (text == Redacted || text == "PowerShell parser error" || Diagnostic.IsMatch(text) || ProductStop.IsMatch(text) || SetupCloudflareFacts.Valid(text) ||
+            (text == Redacted || text == "PowerShell parser error" || Diagnostic.IsMatch(text) || ProductStop.IsMatch(text) ||
                 SetupStop.Parse(text) != null);
     }
 }
@@ -1050,7 +971,7 @@ internal sealed class HelpEnvelope
         RequestId = requestId; ReplyTo = replyTo; Build = build; ReasonCode = reason;
         CheckpointClass = checkpoint; NoteVersion = noteVersion; OsBuild = SetupFacts.OsBuild;
         this.launcherLog = (launcherLog ?? Enumerable.Empty<string>()).Where(SetupLaunchLog.Valid).Take(30).ToArray();
-        this.engineExitCode = engineExitCode ?? (stop == null ? null : stop.EngineExitCode);
+        this.engineExitCode = engineExitCode;
         var tail = (engineOutput ?? Enumerable.Empty<string>()).Where(EngineOutputTail.Valid).Reverse().Take(20).ToArray();
         this.stop = stop ?? tail.Select(SetupStop.Parse).LastOrDefault(value => value != null);
         Stage = this.stop == null ? stage : this.stop.Step;
@@ -1059,31 +980,6 @@ internal sealed class HelpEnvelope
             .TakeWhile(line => (chars += line.Length + 4) <= 1400).Reverse().ToArray();
         this.noteStorageFailed = noteStorageFailed;
     }
-    internal static HelpEnvelope Decode(byte[] bytes)
-    {
-        if (bytes == null || bytes.Length > 4096) throw new InvalidDataException("HELP_ENVELOPE");
-        var fields = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(Utf8.GetString(bytes));
-        object value;
-        var logs = fields.TryGetValue("launcherLog", out value) ? ((System.Collections.IEnumerable)value).Cast<string>() : null;
-        int? exit = null;
-        IEnumerable<string> output = null;
-        if (fields.TryGetValue("engineExit", out value)) {
-            var engine = value as Dictionary<string, object>;
-            if (engine == null || !(engine["code"] is int)) throw new InvalidDataException("HELP_ENVELOPE");
-            exit = (int)engine["code"];
-            output = ((System.Collections.IEnumerable)engine["output"]).Cast<string>();
-        }
-        SetupStop stop = null;
-        if (fields.TryGetValue("stop", out value)) {
-            var record = value as Dictionary<string, object>;
-            if (record == null || !record.ContainsKey("line") || (stop = SetupStop.Parse(record["line"] as string)) == null)
-                throw new InvalidDataException("HELP_ENVELOPE");
-        }
-        return new HelpEnvelope((string)fields["requestId"], (string)fields["replyTo"], (string)fields["build"],
-            (string)fields["stage"], (string)fields["reasonCode"], (string)fields["checkpointClass"], (int)fields["noteVersion"],
-            logs, exit, output, stop, fields.ContainsKey("storageCheck") && Equals(fields["storageCheck"], "help-note-write"));
-    }
-
     private static readonly Encoding Utf8 = new UTF8Encoding(false, true);
     private static readonly Regex Email = new Regex(
         @"\A[A-Za-z0-9](?:[A-Za-z0-9_+.-]{0,62}[A-Za-z0-9])?@(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}\z",
@@ -1281,8 +1177,11 @@ internal sealed class PinnedHelpTransport : ISetupHelpTransport
     public async Task<byte[]> SendAsync(string id, byte[] envelope, CancellationToken cancellation)
     {
         var json = new JavaScriptSerializer();
-        var note = HelpEnvelope.Decode(envelope);
-        if (note.RequestId != id) throw new InvalidDataException("HELP_ENVELOPE");
+        var fields = json.Deserialize<Dictionary<string, object>>(Encoding.UTF8.GetString(envelope));
+        object log;
+        var lines = fields.TryGetValue("launcherLog", out log) ? ((System.Collections.IEnumerable)log).Cast<string>() : null;
+        var note = new HelpEnvelope(id, (string)fields["replyTo"], (string)fields["build"], (string)fields["stage"],
+            (string)fields["reasonCode"], (string)fields["checkpointClass"], (int)fields["noteVersion"], lines);
         var version = Regex.Match(note.Build, @"\A(\d{1,3}\.\d{1,3}\.\d{1,3})(?:\.\d{1,3})?\z");
         if (!version.Success) throw new InvalidDataException("HELP_BUILD");
         byte[] payload = Encoding.UTF8.GetBytes(json.Serialize(new {

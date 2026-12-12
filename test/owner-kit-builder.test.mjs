@@ -1,5 +1,5 @@
 // Offline OWNER-kit preparation. Real frozen wrapper sources, synthetic ZIPs,
-// and (when supplied) the exact C9 runtime; no packaged code is executed.
+// and (when supplied) the exact 0.4.48 runtime; no packaged code is executed.
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync,existsSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs';
@@ -21,7 +21,7 @@ const derived=async()=>{
 test('new OWNER builder exists as an offline command',()=>{
  assert.ok(existsSync(join(source,'make-owner-kit.mjs')));
 });
-test('real CLI verifies the C9 archive then identifies the missing enclosing kit without writing',
+test('real CLI verifies the 0.4.48 archive then identifies the missing enclosing kit without writing',
  {skip:!archivePath||!identityPath?'set OWNER_KIT_ARCHIVE and OWNER_KIT_IDENTITY':false},()=>{
  const dir=mkdtempSync(join(tmpdir(),'owner-kit-probe-')),out=join(dir,'kit');
  try {
@@ -29,7 +29,7 @@ test('real CLI verifies the C9 archive then identifies the missing enclosing kit
   assert.equal(child.status,2);const result=JSON.parse(child.stderr);
   assert.equal(result.code,'OWNER_KIT_SOURCE_ZIP_REQUIRED');
   assert.equal(result.archiveVerified,true,'real archive/identity decision reached');
-  assert.equal(result.packageFileCount,1520);assert.equal(existsSync(out),false);
+  assert.equal(result.packageFileCount,1547);assert.equal(existsSync(out),false);
  }finally{rmSync(dir,{recursive:true,force:true});}
 });
 test('all original hook sources and the reviewed Route A anchors are validated with reversible overlays',async()=>{
@@ -43,22 +43,22 @@ test('all original hook sources and the reviewed Route A anchors are validated w
   assert.equal(verifyHooks(files,plan()),60,'green after each reached source check');
  }
 });
-test('real CLI reaches the frozen source ZIP pin after C9 validation and rejects a nonempty synthetic ZIP without output',
+test('real CLI reaches the frozen source ZIP pin after 0.4.48 validation and rejects a nonempty synthetic ZIP without output',
  {skip:!archivePath||!identityPath?'set OWNER_KIT_ARCHIVE and OWNER_KIT_IDENTITY':false},async()=>{
  const {writeOwnerZip}=await load(),dir=mkdtempSync(join(tmpdir(),'owner-kit-source-')),out=join(dir,'kit');
  try{
   const file=join(dir,'source.zip');writeFileSync(file,writeOwnerZip([{name:'start.ps1',data:fixture('start.ps1')}]));
   const child=spawnSync(process.execPath,[join(source,'make-owner-kit.mjs'),'--archive',archivePath,'--identity',identityPath,'--owner-zip',file,'--out',out],{encoding:'utf8'});
   assert.equal(child.status,2);const result=JSON.parse(child.stderr);assert.equal(result.code,'OWNER_KIT_SOURCE_ZIP_PIN');
-  assert.equal(result.archiveVerified,true,'archive and source-pin decisions were reached');assert.equal(result.packageFileCount,1520);assert.equal(existsSync(out),false);
+  assert.equal(result.archiveVerified,true,'archive and source-pin decisions were reached');assert.equal(result.packageFileCount,1547);assert.equal(existsSync(out),false);
  }finally{rmSync(dir,{recursive:true,force:true});}
 });
-test('OWNER start derives runtime pins, file counts, source, payload and the executable version check from C9',
+test('OWNER start derives runtime pins, file counts, source, payload and the executable version check from 0.4.48',
  {skip:!archivePath||!identityPath?'set OWNER_KIT_ARCHIVE and OWNER_KIT_IDENTITY':false},async()=>{
  const {renderOwnerStart,reverseOwnerStart}=await load();const original=readFileSync(join(source,'owner-kit-source/start.ps1')),value=await derived();
  const rendered=renderOwnerStart(original,value),text=rendered.bytes.toString();
  for(const token of [value.packageName,value.identityName,value.receipt.source_sha,value.receipt.runtime_payload_sha256,
-  '$members.Count -ne 1520','$details.Count -ne 1520',".Trim() -cne '0.4.46'",'pinned to version 0.4.46.'])assert.ok(text.includes(token),token);
+  '$members.Count -ne 1547','$details.Count -ne 1547',".Trim() -cne '0.4.48'",'pinned to version 0.4.48.'])assert.ok(text.includes(token),token);
  assert.ok(!text.includes(".Trim() -cne '0.4.36'"));
  assert.deepEqual(reverseOwnerStart(rendered),original,'every unrelated byte, including CRLF, survives');
  const files={'setup.ps1':readFileSync(join(source,'visual/source/setup-exe/engine/setup.ps1')),'start.ps1':rendered.bytes,'steps.ps1':fixture('steps.ps1')};

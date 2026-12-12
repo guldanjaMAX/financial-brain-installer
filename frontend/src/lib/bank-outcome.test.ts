@@ -93,4 +93,23 @@ describe("bank row outcome", () => {
     expect(bankRowOutcome({ ...connected(1), replacement_state: "history_review" }, NOW)).toBe("PROBLEM");
     expect(bankRowOutcome({ ...connected(1), accounts_needing_owner: 2, health: { state: "login_required", needs_sign_in: true } }, NOW)).toBe("PROBLEM");
   });
+
+  it("only calms an inventory diagnostic during a recent first sync without a harder problem", () => {
+    const code = "plaid_account_inventory_unavailable";
+    const bank = { ...connected(1), status: "error", status_detail: code, health: { state: "error", last_error_code: code } };
+    expect(bankRowOutcome(bank, NOW)).toBe("WORKING");
+    for (const blocked of [
+      { ...bank, connected_at: connected(49).connected_at },
+      { ...bank, health: { ...bank.health, last_successful_sync_at: connected(0).connected_at } },
+      { ...bank, health: { ...bank.health, last_error_code: "BANK_SYNC_FAILED" } },
+      { ...bank, health: { ...bank.health, overdue: true } },
+      { ...bank, health: { ...bank.health, pending_state: "pending", next_due_at: connected(13).connected_at } },
+      { ...bank, health: { ...bank.health, state: "unknown" } },
+      { ...bank, reconciliation: { state: "refused" } },
+      { ...bank, provider_issues: [{ kind: "blocking" }] },
+      { ...bank, revocation: { state: "pending" } },
+      { ...bank, health: { ...bank.health, needs_sign_in: true } },
+      { ...bank, access_reference_state: "unreadable" },
+    ]) expect(bankRowOutcome(blocked, NOW)).toBe("PROBLEM");
+  });
 });

@@ -12,6 +12,8 @@ const base=process.env.CREATION_BASELINE==='1';
 const root=base?path.join(lane,'in/onewin18f-src/visual'):(process.env.INSTALLER_REVIEW_ROOT || path.resolve(__dirname,'..'));
 const product=base?path.join(lane,'in/pkg/package'):(process.env.CREATION_PRODUCT_ROOT || path.join(lane,'out/product'));
 const source=fs.readFileSync(path.join(product,'brain.mjs'),'utf8');
+const {freshVectorizeIndexName, installerVectorizeIndexMatches} = source.includes('installerVectorizeIndexMatches')
+  ? require(path.join(product, 'operations/vectorize-index-name.mjs')) : {};
 const forms=require(path.join(root,'ui/setup-forms.js'));
 const flow=JSON.parse(fs.readFileSync(path.join(root,'ui/flow.json'),'utf8'));
 const sessionSource=fs.readFileSync(path.join(product,'operations/installer-session.mjs'),'utf8');
@@ -28,7 +30,7 @@ function fixture(label){const folder=fs.mkdtempSync(path.join(process.env.CREATI
 function runner(f,{approve=true,afterApproval=()=>{},onPrompt=()=>{},accountId=f.state.identity.accountId}={}){const calls=[];
  const session={run:'1'.repeat(32),async askSetup(key,context,binding){calls.push(['prompt',key,context,binding]);onPrompt();return {action:approve?'approve':'decline',value:approve};}};
  const context={...fs,...path,Buffer,JSON,Object,Array,Error,Number,String,console,
- installerDigest:digest,installerPause:code=>Object.assign(Error(code),{code}),
+ installerDigest:digest,installerVectorizeIndexMatches,installerPause:code=>Object.assign(Error(code),{code}),
  loadManifest:file=>({m:JSON.parse(fs.readFileSync(file,'utf8'))}),
  verifiedInstallerSession:async s=>{assert.equal(s,session);calls.push(['verified-session']);return s;},
  runCliCommandWithCredentialBoundary:async (name,action)=>{calls.push(['credential-boundary',name]);return action();},
@@ -184,24 +186,19 @@ test('a same-name database without its saved ID is never renamed or adopted on r
 
 for(const situation of ['after-database','after-index','unrecorded-index'])test('real provision recovery: '+situation,async()=>{
  const indexSaved=situation==='after-index',indexExists=situation!=='after-database';
+ const expectedIndex=indexSaved || !freshVectorizeIndexName ? 'sample-brain' : freshVectorizeIndexName('sample','saved-database');
  const f=fixture('provision');const cfg=f.m.infrastructure.cloudflare;cfg.storage='d1';if(indexSaved)cfg.vectorize_index='sample-brain';const calls=[],snapshots=[];
  const c={...path,JSON,Object,Array,Number,String,Boolean,console,
-  ...(await import(require('node:url').pathToFileURL(path.join(product,'operations/setup-creation.mjs')).href)),
-  ensureVectorizeMetadataIndexes:async options=>{
-   calls.push(['metadata-decision']);
-   const metadata=await import(require('node:url').pathToFileURL(path.join(product,'operations/vectorize-metadata-wait.mjs')).href);
-   return metadata.ensureVectorizeMetadataIndexes(options);
-  },
-  process:{cwd:()=>f.folder},loadManifest:()=>({path:f.manifest,m:f.m}),resolveAccount:async()=>({id:cfg.account_id,name:'Sample account'}),info:()=>{},ok:()=>{},warn:()=>{},
+  freshVectorizeIndexName,process:{cwd:()=>f.folder},loadManifest:()=>({path:f.manifest,m:f.m}),resolveAccount:async()=>({id:cfg.account_id,name:'Sample account'}),info:()=>{},ok:()=>{},warn:()=>{},
   r2BucketRequested:()=>false,chooseDbName:()=> 'sample-brain',
   die:message=>{throw Error(message);},Fatal:Error,saveManifest:()=>snapshots.push(JSON.parse(JSON.stringify(f.m))),
   VECTOR_METADATA_INDEXES:[{propertyName:'source_type',indexType:'string'}],
   d1Query:async(account,id,sql)=>{calls.push(['query',id]);return {results:sql.includes('sqlite_master')?[{name:'install_state'}]:[{client_slug:'sample'}]};},
   cf:async(url,options={})=>{calls.push([options.method||'GET',url]);if(url.endsWith('/d1/database'))return [{name:'sample-brain',uuid:'saved-database'}];
    if(url.endsWith('/vectorize/v2/indexes'))return options.method==='POST'?{}:indexExists?[{name:'sample-brain',config:{dimensions:768,metric:'cosine'}}]:[];
-   if(url.endsWith('/metadata_index/list')){assert.equal(snapshots.at(-1).infrastructure.cloudflare.vectorize_index,'sample-brain','ownership saved before metadata wait');return {metadataIndexes:[{propertyName:'source_type',indexType:'string'}]};}
+   if(url.endsWith('/metadata_index/list')){assert.equal(snapshots.at(-1).infrastructure.cloudflare.vectorize_index,expectedIndex,'ownership saved before metadata wait');return {metadataIndexes:[{propertyName:'source_type',indexType:'string'}]};}
    throw Error('unexpected external operation');},
-  ensureMetadataIndex:async o=>{calls.push(['metadata-decision']);if(!o.exists||!await o.exists())await o.create();},
+  ensureMetadataIndex:async o=>{calls.push(['metadata-decision']);if(!await o.exists())await o.create();},
  };
  vm.createContext(c);vm.runInContext(fn('assertAdoptable')+fn('cmdProvision')+';this.run=cmdProvision;',c);
  const provision=()=>c.run(f.manifest,{nextSteps:false,wranglerCommand:()=>{throw Error('host tool forbidden');}});
@@ -214,7 +211,7 @@ for(const situation of ['after-database','after-index','unrecorded-index'])test(
  }
  await provision();
  assert.ok(calls.some(c=>c[0]==='query'),'adoption ownership decision reached');assert.ok(calls.some(c=>c[0]==='metadata-decision'),'metadata decision reached');
- assert.equal(calls.filter(c=>c[0]==='POST').length,indexSaved?0:1);assert.equal(cfg.d1_database_id,'saved-database');assert.equal(cfg.vectorize_index,'sample-brain');
+ assert.equal(calls.filter(c=>c[0]==='POST').length,indexSaved?0:1);assert.equal(cfg.d1_database_id,'saved-database');assert.equal(cfg.vectorize_index,expectedIndex);
  assert.equal(calls.filter(c=>c[0]==='DELETE').length,0);assert.ok(snapshots.length>=2);
 });
 

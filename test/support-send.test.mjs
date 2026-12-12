@@ -1,4 +1,5 @@
 import { CURRENT_VERSION } from './helpers/package-version.mjs';
+import { helpWireVersion } from '../worker/src/lib/version.js';
 import assert from "node:assert/strict";
 import vm from "node:vm";
 import test from "node:test";
@@ -358,7 +359,7 @@ for (const [label, response] of [
     assert.equal(uri.searchParams.get("subject"), "Help with my Brain: " + reference);
     assert.match(opened, /%26/);
     assert.equal(uri.searchParams.get("body"), [
-      "Reference: " + reference, "Reply email: " + reply, `Brain version: ${CURRENT_VERSION}`,
+      "Reference: " + reference, "Reply email: " + reply, `Brain version: ${helpWireVersion(CURRENT_VERSION)}`,
       "Computer: win32", "Summary: " + noCheckup("The daily refresh needs attention.", "SCHEDULE_RUN_FAILED"), "Diagnostics:", JSON.parse(calls[0][1].body).diagnostics, "Your note (optional): " + note,
     ].join("\r\n"));
     assert.equal(lines.at(-1), "Your email app was asked to open a draft. Send it from your email app when you're ready.");
@@ -446,6 +447,17 @@ test("unsupported platforms and versions allow only a reviewed manual action", a
     assert.match(lines[1], /^This version cannot send a help note directly\./);
     assert.equal(calls.length, 0);
   }
+});
+
+test("a development package sends a v1 prerelease label with the exact approved note", async () => {
+  const note = "  Please help with the next setup step.  ";
+  const { deps, calls, lines } = fixture({ productVersion: "0.4.46-pre" });
+  assert.equal((await runSupportSend({ reply_to: reply, note }, deps)).status, "sent");
+  assert.equal(calls.length, 1);
+  const payload = JSON.parse(calls[0][1].body);
+  assert.equal(payload.product_version, "0.4.46-alpha.0");
+  assert.equal(payload.note, note);
+  assert.equal(lines[0], renderHelpReview(payload));
 });
 
 
@@ -837,7 +849,7 @@ test("successful real doctor replaces an old incomplete journal summary with eve
     "Check Node: pass (CHECK_OK)", "Check Network: pass (CHECK_OK)", "Check upgrade state: pass (CHECK_OK)", "Check Anthropic Worker key: pass (CHECK_OK)",
     "Check migration checksums: pass (CHECK_OK)", "Check Bank feed: pass (CHECK_OK)", "Check priority slice: pass (CHECK_OK)", "Source 1 gmail: ok; last good run: unknown",
     "Bank connection: off", "Claude answers: off", "Update state: ready", "Last error code: unknown"]);
-  assert.equal(prepared.payload.product_version, CURRENT_VERSION);
+  assert.equal(prepared.payload.product_version, helpWireVersion(CURRENT_VERSION));
   assert.equal(f.calls.includes("transport"), false);
   assert.equal(prepared.payload.summary.includes(incomplete), false);
   for (const value of poison) assert.equal(JSON.stringify(prepared).includes(value), false);

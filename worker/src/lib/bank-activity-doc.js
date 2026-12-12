@@ -10,7 +10,7 @@ import {
 import { gatedIngest } from "./zoom.js";
 import { withFirstPartySourceProvenance } from "./provenance-receipt.js";
 import { isDirectedOwnedTransfer, pairOwnTransfers } from "./money-analysis.js";
-import { ledgerDay, ownerLedgerDay, shiftLedgerDay } from "./ledger-question.js";
+import { latestBankActivityDay, ledgerDay, shiftLedgerDay } from "./ledger-question.js";
 import { moneyPlaidEnvironment } from "./money-feed-assignment.js";
 import { readEffectiveAccounts, readEffectiveTransactions } from "./ledger-reader.js";
 
@@ -170,25 +170,40 @@ function renderCurrencySection(currency, rows, transferStates) {
 }
 
 export function requestedBankActivityRow(question) {
-  const request = /^What amount does the bank activity record (?:list|show|state) for (?:this|the) (?:one )?(Sandbox )?row:\s*(\|[^\r\n]{1,280}\|)\s*\?(?:\s*Quote this one row only, not a sum\.)?$/i.exec(question);
-  const cells = request?.[2].match(/^\|\s*(\d{4}-\d{2}-\d{2})\s*\|([^|]+)\|\s*\[amount(?: to (?:verify|check|confirm))?\]\s*\|\s*(in|out)\s*\|$/i);
+  const request = /^What amount does the bank activity record (?:list|show|state) for (?:this|the) (?:one )?(Sandbox )?row(?: for account (acct_[a-f0-9]{32}))?:\s*(\|[^\r\n]{1,280}\|)\s*\?(?:\s*Quote this one row only, not a sum\.)?$/i.exec(question);
+  const accountRef = request?.[2]?.toLowerCase();
+  if (accountRef && !PUBLIC_ACCOUNT_REF.test(accountRef)) return null;
+  const cells = request?.[3].match(/^\|\s*(\d{4}-\d{2}-\d{2})\s*\|([^|]+)\|\s*\[amount(?: to (?:verify|check|confirm))?\]\s*\|\s*(in|out)\s*\|$/i);
   if (!cells) return null;
   const [, date, payee, direction] = cells;
   const label = payee.trim();
   if (!label || !Number.isFinite(Date.parse(date)) || ledgerDay(date) !== date) return null;
-  return { sandbox: Boolean(request[1]), date, label, direction: direction.toLowerCase() };
+  return { sandbox: Boolean(request[1]), date, label, direction: direction.toLowerCase(),
+    ...(accountRef ? { accountRef } : {}) };
 }
 
 export async function readRequestedBankActivityPosting(env, selector) {
   const environment = moneyPlaidEnvironment(env);
-  if (backendOf(env) !== D1 || env.BANK_FEED_PROVIDER !== 'plaid' || selector.sandbox && environment !== 'sandbox') return null;
-  const now = Date.now();
-  // An explicit past date stays readable even on an older install without a zone.
-  const latestDay = ownerLedgerDay(now, env.BRAIN_TIMEZONE ?? null)?.day ?? shiftLedgerDay(ledgerDay(now), -1);
-  if (selector.date > latestDay) return null;
+  if (backendOf(env) !== D1 || env.BANK_FEED_PROVIDER !== 'plaid' || selector.sandbox && environment !== 'sandbox') {
+    return { reason: 'unavailable' };
+  }
+  const latestDay = latestBankActivityDay(Date.now(), env.BRAIN_TIMEZONE);
+  if (selector.date > latestDay) return { reason: 'future-date' };
   const { tenantId } = tenantReference(env);
+  const accountRefFor = live => live?.external_ref && live.source_feed?.startsWith('bank-feed:')
+    ? plaidPublicAccountRef(tenantId, live.source_feed.slice('bank-feed:'.length), live.external_ref) : null;
   const accounts = await readEffectiveAccounts(env, { tenantId });
-  const rows = await readEffectiveTransactions(env, accounts, { tenantId, from: selector.date, to: selector.date, plaidOnly: true });
+  let effectiveAccountSlugs = null;
+  if (selector.accountRef) {
+    // The masked row can repeat across accounts. Bind it to the account of the saved record.
+    const refs = await Promise.all(accounts.map(account => accountRefFor(account.live)));
+    const matchingAccounts = accounts.filter((_, index) => refs[index] === selector.accountRef);
+    if (matchingAccounts.length !== 1) return { reason: 'account-unavailable' };
+    effectiveAccountSlugs = [matchingAccounts[0].account_slug];
+  }
+  const rows = await readEffectiveTransactions(env, accounts, {
+    tenantId, from: selector.date, to: selector.date, plaidOnly: true, effectiveAccountSlugs,
+  });
   const direction = selector.direction === 'in' ? 'inflow' : 'outflow';
   // A displayed move note is part of the saved quote. Posting identity uses
   // the bank's own label, and either spelling can still make it ambiguous.
@@ -196,15 +211,18 @@ export async function readRequestedBankActivityPosting(env, selector) {
   if (selector.label.endsWith(POSSIBLE_MOVE_NOTE)) labels.push(selector.label.slice(0, -POSSIBLE_MOVE_NOTE.length));
   const matches = rows.filter(row => row.direction === direction &&
     labels.includes(safeText(row.payee || row.description, 'Unlabelled activity')));
-  if (matches.length !== 1) return null;
+  const matchingPostingCount = matches.length;
+  if (matchingPostingCount !== 1) return { matchingPostingCount, reason: matchingPostingCount ? 'ambiguous' : 'no-match' };
   const [row] = matches;
   const account = accounts.find(account => account.live?.account_slug === row.source_account_slug);
   if (!account || account.ambiguous || account.linkRequired || account.live.basis_state !== 'confirmed' ||
       !account.live.external_ref || !account.live.source_feed?.startsWith('bank-feed:') || row.posted_on !== selector.date ||
-      row.basis_state !== 'confirmed' || !Number.isSafeInteger(row.amount_minor) || row.amount_minor < 0 || !/^[A-Z]{3}$/.test(row.currency || '')) return null;
-  const accountRef = await plaidPublicAccountRef(tenantId, account.live.source_feed.slice('bank-feed:'.length), account.live.external_ref);
+      row.basis_state !== 'confirmed' || !Number.isSafeInteger(row.amount_minor) || row.amount_minor < 0 || !/^[A-Z]{3}$/.test(row.currency || '')) {
+    return { matchingPostingCount, reason: 'posting-ineligible' };
+  }
+  const accountRef = await accountRefFor(account.live);
   const ref = `${accountRef}:${selector.date.slice(0, 7)}`;
-  return { ref, row: activityRow(row, selector.label) };
+  return { matchingPostingCount, posting: { ref, row: activityRow(row, selector.label) } };
 }
 
 /**

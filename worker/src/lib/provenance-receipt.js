@@ -326,6 +326,8 @@ const TEXT_SOURCE_FIDELITY = Object.freeze({
   native: 3,
 });
 
+export const TEXT_RELIABILITY_DOWNGRADE = "a reingest cannot downgrade recorded text reliability";
+
 /** Refuse a reingest that changes family identity or weakens known provenance. */
 export function provenanceReceiptTransitionError(priorMetadata, incomingMetadata, {
   priorTextSource = "unknown",
@@ -374,7 +376,7 @@ export function provenanceReceiptTransitionError(priorMetadata, incomingMetadata
     return "a reingest cannot downgrade recorded text-source fidelity";
   }
   if (priorIsProof && priorReliable && !incomingReliable) {
-    return "a reingest cannot downgrade recorded text reliability";
+    return TEXT_RELIABILITY_DOWNGRADE;
   }
   return null;
 }

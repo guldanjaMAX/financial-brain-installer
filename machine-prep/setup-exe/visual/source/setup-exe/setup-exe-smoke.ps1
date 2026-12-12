@@ -3,7 +3,7 @@
 param(
     [Parameter(Mandatory=$true)][ValidatePattern('^[0-9a-f]{64}$')][string]$ExpectedExeSha256,
     [Parameter(Mandatory=$true)][ValidateRange(1,2147483647)][long]$ExpectedExeBytes,
-    [string]$ExePath = '', [string]$ClientZipPath = ''
+    [Parameter(Mandatory=$true)][string]$ExePath, [string]$ClientZipPath = ''
 )
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
@@ -19,7 +19,7 @@ $SmokeNode = Join-Path $env:ProgramFiles 'nodejs\node.exe'
 $SmokeGit = Join-Path $env:LOCALAPPDATA 'Programs\Git\cmd\git.exe'
 $SmokeClaude = Join-Path $env:USERPROFILE '.local\bin\claude.exe'
 $SmokeSource = Join-Path $PSScriptRoot 'engine\setup.ps1'
-$SmokeExe = Join-Path $SmokeRoot 'FinancialBrainSetup-0.4.36.exe'
+$SmokeExe = Join-Path $SmokeRoot 'FinancialBrainSetup-Visual-0.4.48.12.exe'
 $SmokeBasePath = @($env:SystemRoot, (Join-Path $env:SystemRoot 'System32'), (Join-Path $env:SystemRoot 'System32\Wbem'), (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0')) -join ';'
 function Write-SmokeLog([string]$Line) {
     Write-Host $Line
@@ -70,7 +70,7 @@ function Assert-SmokeNative([string]$Code) {
 Write-SmokeLog ('RUN source_commit=' + $env:GITHUB_SHA)
 Write-SmokeLog 'LIMITATION disposable hosted x64 runner, elevated account; standard-user UAC and desktop interaction require a real PC.'
 Write-SmokeLog 'LIMITATION runner machine Git is removed in fresh-tools; other runner software remains and process PATH is rebuilt per stage.'
-Write-SmokeLog 'LIMITATION live versioned EXE and kit are pinned; the official Claude bootstrap is vendor-current.'
+Write-SmokeLog 'LIMITATION signed EXE and kit are pinned; the official Claude bootstrap is vendor-current.'
 
 # Source must be checked and loaded at script scope, not in a stage function.
 $watch = [Diagnostics.Stopwatch]::StartNew()
@@ -85,7 +85,7 @@ try {
     $reviewText = [IO.File]::ReadAllText($SmokeSource).Replace("`r`n", "`n")
     $reviewSha = [Security.Cryptography.SHA256]::Create()
     try { $reviewHash = ([BitConverter]::ToString($reviewSha.ComputeHash([Text.Encoding]::UTF8.GetBytes($reviewText)))).Replace('-', '').ToLowerInvariant() } finally { $reviewSha.Dispose() }
-    Assert-Smoke ($reviewHash -ceq '76850e9b3270fb4aed3b60d5a9ee6849a0becd9c7e45e584e831551548126c60') 'SMOKE_REVIEWED_SOURCE_HASH'
+    Assert-Smoke ($reviewHash -ceq 'ad7feca7441d168b9cbf0befc6fed810090d33c9210a754e59399439ef8f891a') 'SMOKE_REVIEWED_SOURCE_HASH'
     . $SmokeSource -FunctionsOnly
     Assert-SetupPins
     $SmokeExpectedFiles = @($script:BundleFiles)
@@ -93,16 +93,17 @@ try {
     Write-SmokeResult 'source' $true $watch 'OK'
 } catch { Write-SmokeResult 'source' $false $watch 'SMOKE_SOURCE_INVALID' }
 
-# Only transport changes in artifact mode; real size/hash and exact ZIP checks still run.
+# Local kit transport preserves the engine's size, hash and exact ZIP checks.
 $script:LiveSaveHttps = (Get-Command Save-Https).ScriptBlock
 function Save-Https([string]$Url,[string]$Destination,[string[]]$AllowedHosts) {
-    $local = if ($ExePath -and $Url -ceq 'https://financialbrain.ai/install/FinancialBrainSetup-0.4.36.exe') { $ExePath }
-        elseif ($ClientZipPath -and $Url -ceq $script:BundleUrl) { $ClientZipPath } else { '' }
-    if ($local) { [IO.File]::Copy($local,$Destination,$false); return }
+    if ($ClientZipPath -and $Url -ceq $script:BundleUrl) { [IO.File]::Copy($ClientZipPath,$Destination,$false); return }
     & $script:LiveSaveHttps $Url $Destination $AllowedHosts
 }
 Invoke-SmokeStage 'signed-exe' @('source') {
-    Get-VerifiedDownload 'https://financialbrain.ai/install/FinancialBrainSetup-0.4.36.exe' $SmokeExe $ExpectedExeSha256 $ExpectedExeBytes @('financialbrain.ai')
+    [IO.File]::Copy($ExePath,$SmokeExe,$false)
+    Assert-Smoke ((Get-Item -LiteralPath $SmokeExe).Length -eq $ExpectedExeBytes) 'SMOKE_EXE_BYTES'
+    Assert-Smoke ((Get-FileHash -LiteralPath $SmokeExe -Algorithm SHA256).Hash.ToLowerInvariant() -ceq $ExpectedExeSha256) 'SMOKE_EXE_HASH'
+    Assert-Smoke ([Diagnostics.FileVersionInfo]::GetVersionInfo($SmokeExe).FileVersion -ceq '0.4.48.12') 'SMOKE_EXE_VERSION'
     $signature = Get-AuthenticodeSignature -LiteralPath $SmokeExe
     Assert-Smoke ($signature.Status -eq 'Valid') 'SMOKE_SIGNATURE'
     Assert-Smoke ($null -ne $signature.SignerCertificate -and $signature.SignerCertificate.Subject.Contains('Financial Brain LLC')) 'SMOKE_SIGNER'
@@ -157,7 +158,8 @@ Invoke-SmokeStage 'fresh-tools' @('signed-exe') {
     }
     Assert-Smoke (-not (Test-Path -LiteralPath $SmokeGit)) 'SMOKE_USER_GIT_PREEXISTS'
     Assert-Smoke (-not (Test-Git)) 'SMOKE_GIT_NOT_FRESH'
-    Assert-Smoke (-not (Test-Path -LiteralPath (Join-Path $env:LOCALAPPDATA 'FinancialBrainSetup\0.4.36\kit'))) 'SMOKE_KIT_PREEXISTS'
+    $kitPath=Join-Path $env:LOCALAPPDATA ('FinancialBrain\kit-'+$script:BundleSha256)
+    Assert-Smoke (-not (Test-Path -LiteralPath $kitPath)) 'SMOKE_KIT_PREEXISTS'
     Write-SmokeLog ('EVIDENCE hidden Node/Git; absent native Claude/user Git/kit; removed Node MSI registrations=' + $registrations.Count)
 }
 
@@ -228,7 +230,7 @@ $watch = [Diagnostics.Stopwatch]::StartNew()
 if ($SmokeResults['kit']) {
     try {
         $start = Join-Path $SmokeKit 'start.ps1'
-        Assert-Smoke ((Get-FileHash -LiteralPath $start -Algorithm SHA256).Hash.ToLowerInvariant() -ceq '79518c1b0430250d6dca9df11fd829f6ee7e50a965c01c6cbb3cb7f49b31bfa1') 'SMOKE_START_REVIEWED_HASH'
+        Assert-Smoke ((Get-FileHash -LiteralPath $start -Algorithm SHA256).Hash.ToLowerInvariant() -ceq '14a57f101427b01c9e799c4494ae647e1b1c999e99b2b41eca755d60282ed4d5') 'SMOKE_START_REVIEWED_HASH'
         . $start -FunctionsOnly
         Write-SmokeResult 'start-functions' $true $watch 'OK'
     } catch { Write-SmokeResult 'start-functions' $false $watch 'SMOKE_START_FUNCTIONS' }
@@ -274,7 +276,7 @@ Invoke-SmokeStage 'unpack' @('file-checksums') {
     # Stage bodies are dot-sourced into Invoke-SmokeStage: never use $name here (it is the stage's $Name).
     foreach ($kitFile in $SmokeExpectedFiles) { Copy-Item -LiteralPath (Join-Path $SmokeKit $kitFile) -Destination (Join-Path $SmokeRun $kitFile) }
     Test-ClientFiles $SmokeRun
-    $archive = Join-Path $SmokeRun 'brain-installer-0.4.46.tgz'
+    $archive = Join-Path $SmokeRun 'brain-installer-0.4.48.tgz'
     Test-PackageArchive $tar $archive
     & $tar -xf $archive -C $SmokeRun 2>$null; Assert-SmokeNative 'SMOKE_EXTRACT_EXIT'
     foreach ($required in @('package\brain.mjs', 'package\skills\financial-brain-technician\SKILL.md', 'package\node_modules', 'package\tools\preflight.ps1')) {
@@ -284,8 +286,8 @@ Invoke-SmokeStage 'unpack' @('file-checksums') {
     # This is the only packaged CLI call; no manifest, credential or setup command.
     $version = @(& $SmokeNode (Join-Path $SmokeRun 'package\brain.mjs') --version 2>$null)
     Assert-SmokeNative 'SMOKE_PACKAGE_VERSION_EXIT'
-    Assert-Smoke ($version.Count -eq 1 -and $version[0] -ceq '0.4.46') 'SMOKE_PACKAGE_VERSION'
-    Write-SmokeLog 'EVIDENCE shipped archive check=1520 files; extracted required paths; package version=0.4.46'
+    Assert-Smoke ($version.Count -eq 1 -and $version[0] -ceq '0.4.48') 'SMOKE_PACKAGE_VERSION'
+    Write-SmokeLog 'EVIDENCE shipped archive check=1547 files; extracted required paths; package version=0.4.48'
 }
 
 Invoke-SmokeStage 'early-screen' @('unpack') {

@@ -144,6 +144,64 @@ test("Windows update reconnects an owned Claude entry atomically and rechecks th
   assert.equal(statSync(receipt).mtimeMs, times[1]);
 });
 
+test("Windows public update requests the first approved daily run once", { skip: !windows }, async t => {
+  for (const mode of ["never", "before resume", "since resume", "unknown", "start refused"]) await t.test(mode, async t => {
+    const home = realpathSync(mkdtempSync(join(tmpdir(), "update-first-daily-")));
+    t.after(() => rmSync(home, { recursive: true, force: true }));
+    const messages = [];
+    t.mock.method(console, "log", message => messages.push(message));
+    const environment = cliTestEnvironment(home);
+    const version = JSON.parse(readFileSync(new URL("../package.json", import.meta.url))).version;
+    const manifestPath = join(home, "brain.manifest.json");
+    const manifest = { client: { slug: "fixture" }, brain: { domain: "fixture.invalid", version } };
+    writeFileSync(manifestPath, JSON.stringify(manifest));
+    const serverPath = join(environment.LOCALAPPDATA, `FinancialBrain-v${version}`,
+      "node_modules", "brain-installer", "components", "brain-mcp.mjs");
+    mkdirSync(join(serverPath, ".."), { recursive: true });
+    writeFileSync(serverPath, "");
+    const desired = mcpRegistrationDescriptor(manifest, manifestPath,
+      { baseUrl: "https://fixture.invalid", serverPath, environment });
+    const config = join(home, ".claude.json");
+    writeFileSync(config, JSON.stringify({ mcpServers: { fixture: {
+      type: "stdio", command: desired.command, args: desired.args, env: desired.env,
+    } } }));
+    const plan = { identity: { id: "v1-fixture", principal: "sid:S-1-5-21-101-202-303-1001" },
+      manifest_path: manifestPath, manifest_path_hash: "sha256:path", manifest_content_hash: "sha256:content",
+      source_plan_hash: "sha256:source", cron: "0 9 * * *", timezone: "UTC", max_runtime_minutes: 45,
+      enabled: true, ready: true, sources: [{ class: "machine-pull", owner: "daily-task", status: "ready" }] };
+    const schedulerOptions = { home };
+    const definition = buildDailyRefreshDefinition(plan, { ...schedulerOptions, includeOwnerLogon: true });
+    const state = { exists: true, owned: true, enabled: true, definition };
+    let requests = 0;
+    const dailyResumeAt = Date.parse("2026-12-09T17:35:00.000Z");
+    const runTimes = { "before resume": "2026-12-09T17:33:57.000Z", "since resume": "2026-12-09T17:35:00.000Z" };
+    const last_run_at = runTimes[mode];
+    const schedulerAdapter = {
+      read: () => state,
+      runtime: () => ({ known: mode !== "unknown", fired: Boolean(last_run_at), last_run_at }),
+      start(identity, { expected }) {
+        requests++;
+        assert.equal(identity, plan.identity);
+        assert.equal(expected, state);
+        if (mode === "start refused") throw new Error("private native error");
+      },
+    };
+    const options = { receiptRoot: home, dailyResumeAt, agentOptions: { environment, claudeConfigPath: config, serverPath },
+      dailyOptions: { planDailyRefresh: () => plan, schedulerOptions, schedulerAdapter, existingSchedulerOwners: [] } };
+    const checkpoint = (complete = false) => windowsPublicUpdateCheckpoint(manifestPath, { ...options, complete });
+    assert.equal(await checkpoint(), false);
+    assert.equal(requests, 0, "pre-check cannot start the schedule");
+    assert.equal(await checkpoint(true), true);
+    assert.equal(requests, ["never", "before resume", "start refused"].includes(mode) ? 1 : 0);
+    const first = requests;
+    assert.equal(await checkpoint(), true);
+    assert.equal(await checkpoint(true), true);
+    assert.equal(requests, first, "completion receipt replays cannot start the schedule again");
+    assert.equal(messages.some(line => line.includes("did not confirm a daily refresh start")), mode === "start refused");
+    assert.doesNotMatch(messages.join("\n"), /private native error/u);
+  });
+});
+
 test("the actual Windows writer refuses package-private paths before touching update state", { skip: !windows }, (t) => {
   const home = mkdtempSync(join(tmpdir(), "MSIX CLI-"));
   t.after(() => rmSync(home, { recursive: true, force: true }));

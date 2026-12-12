@@ -95,11 +95,21 @@ test('an old failing reader cannot alter a newly resumed source generation',asyn
  assert.equal(f.first("SELECT outcome FROM refresh_sources WHERE source='outlook'").outcome,'resumed');
  assert.equal(f.first("SELECT status FROM sources WHERE name='outlook'").status,'pending');
 });
-test('all final folder checkpoints keep known attachment omissions visible',async t=>{
+test('completed folder passes keep attachment limits as notes without a source error',async t=>{
  const f=await fixture(t);const graph=f.graph;
  f.graph=async(url,opts)=>url.includes('/attachments')?Response.json({value:[{id:'inline',name:'Synthetic inline',contentType:'image/png',size:1,isInline:true}]}):graph(url,opts);
  const first=await f.run();assert.equal(first.committed,1);await f.run();
- const source=f.first("SELECT * FROM sources WHERE name='outlook'");assert.equal(source.status,'error');assert.equal(source.stale_reason,'OUTLOOK_ATTACHMENT_CONTENTS_NOT_READ');
+ const source=f.first("SELECT * FROM sources WHERE name='outlook'");assert.equal(source.status,'ready');assert.equal(source.stale_reason,'OUTLOOK_ATTACHMENT_CONTENTS_NOT_READ');
+ assert.ok(f.calls()>0);assert.ok(f.cursor().links.every(Boolean),'all selected folder passes finished');
+ const {outlookCloudSync,cloudSyncLine}=await import('../src/lib/cloud-sync-status.js');
+ const sync=await outlookCloudSync(f.env);assert.equal(sync.code,null);assert.match(sync.note,/attachment contents/i);
+ assert.doesNotMatch(cloudSyncLine(sync),/needs attention|error/i);
+ const {freshnessReport,coverageGapReport}=await import('../src/lib/store-d1.js');
+ const report=await freshnessReport(f.env,{now:epoch});const entry=report.sources.find(s=>s.name==='outlook');
+ assert.ok(entry);assert.notEqual(entry.state,'broken');assert.equal(entry.source_status,'ready');assert.match(entry.reason,/attachment contents/i);
+ const gaps=await coverageGapReport(f.env,{now:epoch});assert.ok(!gaps.gaps.some(g=>g.source==='outlook'&&g.type==='sync_broken'));
+ f.raw("UPDATE refresh_sources SET last_failure_code='throttled' WHERE source='outlook'");
+ assert.equal((await outlookCloudSync(f.env)).code,'throttled','a real failure is not hidden by the attachment note');
  const meta=JSON.parse(f.first("SELECT meta FROM documents WHERE source='outlook'").meta);assert.equal(meta.attachments_omitted,true);assert.equal(meta.attachment_contents_read,false);
 });
 
@@ -130,4 +140,14 @@ test('a long provider Retry-After is never shortened to the daily cadence',async
  const f=await fixture(t);f.graph=async()=>new Response('{}',{status:429,headers:{'Retry-After':'172800'}});
  assert.equal((await f.run()).failed,1);assert.equal(f.calls(),1);
  assert.equal(f.first("SELECT next_attempt_at FROM refresh_sources WHERE source='outlook'").next_attempt_at,epoch+172800000);
+});
+
+test('planned attachment notes cannot become owner needs-you labels, while real failures still do',async()=>{
+ const {ownerSourceStatus}=await import('../src/lib/owner-source-status.js');
+ const ready={kind:'microsoft',state:'ok',source_status:'ready',days_since_ingest:0,expected_every_days:1,
+  reason_code:'OUTLOOK_ATTACHMENT_CONTENTS_NOT_READ',documents:1,documents_with_searchable_text:1};
+ const healthy=ownerSourceStatus(ready,{now:epoch,scheduled:true});
+ assert.equal(healthy.tier,'ok');assert.match(healthy.sentence,/attachment contents/i);
+ const failed=ownerSourceStatus({...ready,state:'broken',reason_code:'throttled'},{now:epoch,scheduled:true});
+ assert.equal(failed.tier,'needs_you','actual failure decision reached');
 });

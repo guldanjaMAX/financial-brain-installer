@@ -68,6 +68,11 @@ async function fixture(t, label, { withServer = true, worker = { timing: backend
 
   const requests = [];
   const server = withServer ? createServer(async (request, response) => {
+    if (request.url === "/api/admin/brain/conversation-summary-policy") {
+      response.writeHead(200, { "Content-Type": "application/json" });
+      response.end(JSON.stringify({ conversation_summaries_enabled: false, revision: 0 }));
+      return;
+    }
     let raw = "";
     for await (const chunk of request) raw += chunk;
     const body = raw ? JSON.parse(raw) : null;
@@ -456,9 +461,11 @@ test("approved reconnect defers proof until a later ordinary CLI run", async (t)
     const list = await reopened.request("tools/list", {});
     const names = list.result.tools.map(tool => tool.name);
     assert.deepEqual(names, [
+      "brain_send_help_note",
       "brain_money_query", "brain_money_overview", "brain_money_guide",
       "brain_save_report", "brain_list_reports", "brain_run_report", "brain_update_report", "brain_delete_report",
       "brain_think", "brain_search", "brain_fetch", "brain_remember", "brain_health", "brain_financial_map",
+      "brain_conversations", "brain_save_conversation",
     ]);
     const money = await reopened.request("tools/call", {
       name: "brain_money_query", arguments: { sql: "SELECT amount_cents FROM fin_transactions LIMIT 1" },

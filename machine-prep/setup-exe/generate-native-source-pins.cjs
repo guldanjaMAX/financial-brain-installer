@@ -35,7 +35,8 @@ function refresh() {
   const target = join(visual, 'tests/fixtures/keepgo-c4-owner.json');
   const pins = JSON.parse(readFileSync(target));
   const reviewedRouteAInputs = new Set([
-    'source/setup-exe/VisualHost.cs', 'source/setup-exe/build.ps1', 'ui/app.js', 'ui/setup-forms.js',
+    'source/setup-exe/VisualHost.cs', 'source/setup-exe/build.ps1', 'source/setup-exe/verify-test-separation.ps1',
+    'ui/app.js', 'ui/setup-forms.js',
   ]);
   for (const [rel, previous] of Object.entries(pins.files)) {
     const actual = ownerSourceHash(visual, rel, '"0436"');

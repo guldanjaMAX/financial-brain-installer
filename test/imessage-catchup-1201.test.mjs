@@ -86,6 +86,56 @@ test("normal acknowledged checkpoint remains incremental", async t => {
   assert.equal(f.stored.size, 4);
 });
 
+test("a legacy cursor beyond local ROWIDs recovers only from a stored GUID anchor", async t => {
+  const f = fixture(t);
+  await f.run({ maxRows: 1 });
+  saveCaptureState(f.statePath, { version: 1, last_rowid: 900, sessionizer: [] });
+  const first = await f.run();
+  assert.equal(f.reads(), 1, "the actual stored-family comparison was reached");
+  assert.ok(first.rows_seen > 0 && first.rows_seen <= 2);
+  assert.equal(first.rebased_from, 900);
+  assert.equal(first.history, "legacy_unverified");
+  assert.equal(first.delivered_through, null, "recovery cannot promote the old history");
+  await f.run();
+  assert.deepEqual([...f.stored.keys()].sort(), ["synthetic-1", "synthetic-2", "synthetic-3"]);
+  const state = loadCaptureState(f.statePath);
+  assert.equal(state.last_rowid, 3);
+  assert.equal(state.legacy_checkpoint.last_rowid, 900);
+  assert.equal(state.legacy_history_unverified, true);
+  const count = f.calls.length;
+  await f.run(); assert.equal(f.calls.length, count);
+});
+
+test("unanchored or unavailable inventory never authorizes a legacy ROWID rebase", async t => {
+  for (const arm of ['empty', 'unrelated', 'unavailable']) {
+    const f = fixture(t);
+    saveCaptureState(f.statePath, { version: 1, last_rowid: 900, sessionizer: [] });
+    const before = readFileSync(f.statePath, 'utf8');
+    let reads = 0;
+    await assert.rejects(() => f.run({ readStoredSourceIds: async () => {
+      reads++;
+      if (arm === 'unavailable') throw new Error('synthetic inventory unavailable');
+      return new Set(arm === 'empty' ? [] : ['unrelated-guid']);
+    } }));
+    assert.equal(reads, 1, 'the stored-family decision was reached');
+    assert.equal(f.calls.length, 0);
+    assert.equal(readFileSync(f.statePath, 'utf8'), before);
+  }
+});
+
+test("anchored rebase with a failed send leaves the original cursor retryable", async t => {
+  const f = fixture(t); await f.run({ maxRows: 1 });
+  saveCaptureState(f.statePath, { version: 1, last_rowid: 900, sessionizer: [] });
+  const before = readFileSync(f.statePath, 'utf8'), count = f.calls.length;
+  f.failSend(true);
+  await assert.rejects(() => f.run(), /synthetic send failure/);
+  assert.equal(f.reads(), 1);
+  assert.ok(f.calls.length > count, 'the real delivery decision was reached');
+  assert.equal(readFileSync(f.statePath, 'utf8'), before);
+  f.failSend(false); await f.run(); await f.run();
+  assert.equal(f.stored.size, 3);
+});
+
 test("failed reconciliation delivery keeps the original checkpoint retryable", async t => {
   const f = fixture(t);
   await f.run({ maxRows: 1 });

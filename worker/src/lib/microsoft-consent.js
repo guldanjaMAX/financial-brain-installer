@@ -7,7 +7,7 @@ import { guardPublicRequest } from './public-request-guard.js';
 export const MICROSOFT_CONSENT_PREFIX = '/api/oauth/microsoft';
 export const MICROSOFT_CONSENT_CALLBACK = `${MICROSOFT_CONSENT_PREFIX}/callback`;
 export const MICROSOFT_READONLY_SCOPES = Object.freeze([
-  'User.Read', 'offline_access', 'Mail.Read',
+  'User.Read', 'offline_access', 'Mail.Read', 'Calendars.Read',
 ]);
 const RESULT = `${MICROSOFT_CONSENT_PREFIX}/result`;
 const COOKIE = '__Host-brain-microsoft-consent';
@@ -43,7 +43,8 @@ function callbackResult() {
 function settings(env, url) {
   if (env.CLOUD_MICROSOFT_ENABLED !== '1' || env.MICROSOFT_OAUTH_OBSERVABILITY_REVIEWED !== '1' || !env.DB?.prepare ||
       !env.MICROSOFT_CLIENT_ID || !env.MICROSOFT_CLIENT_SECRET ||
-      !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(env.MICROSOFT_TENANT_ID || '')) throw new Error('unavailable');
+      !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(env.MICROSOFT_TENANT_ID || '') ||
+      env.MICROSOFT_TENANT_ID.toLowerCase() === '9188040d-6c67-4c5b-b112-36a304b66dad') throw new Error('unavailable');
   const redirect = new URL(env.MICROSOFT_OAUTH_REDIRECT_URI);
   if (redirect.protocol !== 'https:' || redirect.origin !== url.origin ||
       redirect.pathname !== MICROSOFT_CONSENT_CALLBACK || redirect.search || redirect.hash ||
@@ -72,11 +73,21 @@ async function open(config, purpose, serialized) {
   }, await keyFor(config), unb64(envelope.ciphertext));
   return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(plaintext));
 }
-function scopesAreReadonly(scope) {
-  if (typeof scope !== 'string') return false;
-  const granted = scope.split(/\s+/).filter(Boolean).map(s => s.replace(/^https:\/\/graph\.microsoft\.com\//i, '').toLowerCase());
-  return ['user.read','mail.read'].every(s => granted.includes(s)) &&
-    granted.every(s => ['user.read','mail.read','offline_access'].includes(s));
+function normalizedReadonlyScopes(scope) {
+  if (typeof scope !== 'string') return null;
+  const allowed = new Map(MICROSOFT_READONLY_SCOPES.map(name => [name.toLowerCase(), name]));
+  // Microsoft may append these OIDC identity scopes to a delegated token.
+  // Ignore only the exact identity names, before resource-prefix normalization;
+  // every other returned resource permission must still be read-only.
+  const identity = new Set(['openid', 'profile', 'email']);
+  const granted = scope.split(/\s+/).filter(Boolean).filter(s => !identity.has(s))
+    .map(s => s.replace(/^https:\/\/graph\.microsoft\.com\//i, '').toLowerCase());
+  if (!['user.read','mail.read'].every(s => granted.includes(s)) || granted.some(s => !allowed.has(s))) return null;
+  return [...new Set(granted.map(s => allowed.get(s)))].sort().join(' ');
+}
+const scopesAreReadonly = scope => normalizedReadonlyScopes(scope) !== null;
+export function hasMicrosoftCalendarScope(scope) {
+  return typeof scope === 'string' && scope.split(/\s+/).some(s => s.replace(/^https:\/\/graph\.microsoft\.com\//i, '').toLowerCase() === 'calendars.read');
 }
 function tokenText(value) {
   return typeof value === 'string' && value.length > 0 && value.length <= 8192 &&
@@ -185,12 +196,13 @@ async function acceptCallback(env, request, url, db, config, epoch, fetchImpl) {
   });
   if (!response.ok) { await response.body?.cancel(); return; }
   const granted = await boundedJson(response);
-  if (!scopesAreReadonly(granted.scope) || !tokenText(granted.refresh_token) ||
+  const grantedScope = normalizedReadonlyScopes(granted.scope);
+  if (grantedScope === null || !tokenText(granted.refresh_token) ||
       !tokenText(granted.access_token) || granted.token_type !== 'Bearer' ||
       !Number.isSafeInteger(granted.expires_in) || granted.expires_in <= 0 || granted.expires_in > 86_400) return;
   if (paused(env)) return;
   const token = { refresh_token: granted.refresh_token, access_token: granted.access_token,
-    expires_at: Date.now() + granted.expires_in * 1000, scope: MICROSOFT_READONLY_SCOPES.join(' '), consent_state: stateHash };
+    expires_at: Date.now() + granted.expires_in * 1000, scope: grantedScope, consent_state: stateHash };
   const profile = await fetchImpl('https://graph.microsoft.com/v1.0/me?$select=id', {
     headers: { Authorization: 'Bearer ' + token.access_token }, redirect:'manual', signal:AbortSignal.timeout(15_000),
   });
@@ -205,6 +217,13 @@ async function acceptCallback(env, request, url, db, config, epoch, fetchImpl) {
   if (result.meta?.changes !== 1) return;
   const saved = await db.prepare('SELECT token_sealed FROM microsoft_cloud_connections WHERE tenant_id = ?').bind(TENANT).first();
   if (saved?.token_sealed !== sealed) throw new Error('unavailable');
+  // Reconnecting an already enabled mailbox adds the newly granted source in
+  // the same owner action. Enrollment preserves the exact saved mail cursor.
+  if (hasMicrosoftCalendarScope(token.scope) && await db.prepare(
+    "SELECT source FROM refresh_sources WHERE source='outlook' AND kind='microsoft' AND mode='cloud'").first()) {
+    const { enrollMicrosoftCloudSources } = await import('./microsoft-cloud-enroll.js');
+    await enrollMicrosoftCloudSources(env);
+  }
 }
 
 export async function handleMicrosoftConsent(env, request, url, path, { fetchImpl = globalThis.fetch } = {}) {
@@ -259,9 +278,11 @@ export async function handleMicrosoftConsent(env, request, url, path, { fetchImp
     const state = connected ? 'connected' : row?.last_error || 'needs_reconnect';
     const { outlookCloudSync, cloudSyncLine } = await import('./cloud-sync-status.js');
     const cloudSync = await outlookCloudSync(env);
-    return reply({ connected, state, cloud_sync:cloudSync, cloud_sync_line:cloudSyncLine(cloudSync), message: state === 'renew_credential'
+    const mailSyncLine = cloudSyncLine(cloudSync);
+    return reply({ connected, state, cloud_sync:cloudSync, cloud_sync_line:mailSyncLine ? 'Outlook mail: ' + mailSyncLine : null, message: state === 'renew_credential'
       ? 'The Microsoft app credential needs renewal. Ask your installer to renew the client secret.'
-      : connected ? 'Microsoft is connected. Only Inbox, Sent Items and Archive are enabled. Attachment contents and other folders are not read. Check Sources for progress; complete mailbox history has not been confirmed.'
+      : connected && !hasMicrosoftCalendarScope(token.scope) ? 'Reconnect Microsoft to add calendar access. Existing records remain available.'
+      : connected ? 'Microsoft is connected for Outlook mail and calendar. Check Sources for progress. Calendar coverage is 30 days back and 90 days ahead; complete mailbox history and attachment contents are missing.'
       : 'Reconnect Microsoft to resume Outlook refresh. Existing records remain available.',
       enrollment: connected ? await microsoftCloudEnrollmentStatus(env) : {enrolled:false,state:'needs_reconnect',sources:[]} });
   } catch {
@@ -271,7 +292,7 @@ export async function handleMicrosoftConsent(env, request, url, path, { fetchImp
 }
 
 /** Internal only: obtain a short-lived token, with a fenced refresh when needed. */
-export async function microsoftCloudAccessToken(env, { transport = globalThis.fetch, rejectedToken, expectedStateHash } = {}) {
+export async function microsoftCloudAccessToken(env, { transport = globalThis.fetch, rejectedToken, expectedStateHash, requiredScope } = {}) {
   const retry = reason => ({ code: 'Retryable', reason });
   const signIn = () => ({ code: 'TokenExpired', reason: 'needs_reconnect' });
   let writer, lease, db;
@@ -294,6 +315,7 @@ export async function microsoftCloudAccessToken(env, { transport = globalThis.fe
     if (expectedStateHash !== undefined && row.state_hash !== expectedStateHash) return retry('connection_changed');
     const token = validateCloudToken(await open(config, 'token', row.token_sealed));
     if (token.consent_state !== row.state_hash) return signIn();
+    if (requiredScope === 'Calendars.Read' && !hasMicrosoftCalendarScope(token.scope)) return signIn();
     // A competing completed refresh already replaced the rejected access token.
     if (token.expires_at > Date.now() + 30_000 && token.access_token !== rejectedToken) return { accessToken: token.access_token };
     writer = await openWriter(env, { family: 'auth', writeClass: 'record' });
@@ -344,22 +366,24 @@ export async function microsoftCloudAccessToken(env, { transport = globalThis.fe
         prepare('DELETE FROM microsoft_cloud_refresh_leases WHERE tenant_id = ? AND lease_id = ?').bind(TENANT, lease)]);
       return {code:'TokenExpired',reason:repair};
     }
+    const grantedScope = normalizedReadonlyScopes(granted?.scope === undefined ? token.scope : granted.scope);
     if (!response.ok || !tokenText(granted?.access_token) || granted.token_type !== 'Bearer' ||
         !Number.isSafeInteger(granted.expires_in) || granted.expires_in <= 0 || granted.expires_in > 86_400 ||
-        granted.scope !== undefined && !scopesAreReadonly(granted.scope) ||
+        grantedScope === null ||
         granted.refresh_token !== undefined && !tokenText(granted.refresh_token)) {
       await release();
       return retry('invalid_refresh_response');
     }
     const next = { access_token: granted.access_token, refresh_token: granted.refresh_token ?? token.refresh_token,
-      expires_at: Date.now() + granted.expires_in * 1000, scope: token.scope,
+      expires_at: Date.now() + granted.expires_in * 1000, scope: grantedScope,
       account_id: token.account_id, ...(token.consent_state ? { consent_state: token.consent_state } : {}) };
     const sealed = await seal(config, 'token', next);
-    const saved = await save([prepare(`UPDATE microsoft_cloud_connections SET token_sealed = ? WHERE ${owns}`).bind(sealed, ...match()),
+    const saved = await save([prepare(`UPDATE microsoft_cloud_connections SET token_sealed = ?, scopes = ? WHERE ${owns}`).bind(sealed, next.scope, ...match()),
       prepare('DELETE FROM microsoft_cloud_refresh_leases WHERE tenant_id = ? AND lease_id = ?').bind(TENANT, lease)]);
     if (saved.results[0]?.meta?.changes !== 1) return retry('connection_changed');
     const check = await db.prepare('SELECT token_sealed FROM microsoft_cloud_connections WHERE tenant_id = ?').bind(TENANT).first();
     if (check?.token_sealed !== sealed) return retry('connection_changed');
+    if (requiredScope === 'Calendars.Read' && !hasMicrosoftCalendarScope(next.scope)) return signIn();
     return { accessToken: next.access_token };
   } catch {
     // No raw provider errors or credential values cross this boundary.

@@ -139,9 +139,8 @@ test('Windows update preserves damaged and unrelated guides after reaching owner
 test('runtime self-check accepts exactly the owner money tools and preserves other profile sets', () => {
   for (const configuredProfile of ['owner-assistant', ' OWNER-ASSISTANT ', 'librarian', 'technician', 'structured-contributor']) {
     const profile = configuredProfile.trim().toLowerCase();
-    // The docs boundary added the full-record reader to every local profile.
-    const base = ['brain_think', 'brain_search', 'brain_fetch'];
-    if (['owner-assistant', 'structured-contributor'].includes(profile)) base.push('brain_remember');
+    const base = ['brain_think', 'brain_search', 'brain_fetch', 'brain_conversations', 'brain_send_help_note'];
+    if (['owner-assistant', 'structured-contributor'].includes(profile)) base.push('brain_remember', 'brain_save_conversation');
     if (['owner-assistant', 'technician'].includes(profile)) base.push('brain_health', 'brain_financial_map');
     const reports = ['brain_save_report', 'brain_list_reports', 'brain_run_report', 'brain_update_report', 'brain_delete_report'];
     const moneyTools = ['brain_money_query', 'brain_money_overview', 'brain_money_guide'];
@@ -194,7 +193,7 @@ syncBuiltinESMExports(); globalThis.fetch=()=>{throw new Error('network forbidde
         BRAIN_CONFIG: config, BRAIN_URL: 'https://brain.invalid', BRAIN_AGENT_PROFILE: profile, BRAIN_TEST_LAUNCHCTL: launchctl },
     });
     assert.equal(child.status, 0, 'offline stdio completed');
-    const replies = child.stdout.trim().split('\n').map(line => JSON.parse(line));
+    const replies = child.stdout.trim().split('\n').map(line => JSON.parse(line)).sort((a, b) => a.id - b.id);
     assert.equal(replies.length, messages.length, 'initialize, list and call decisions reached');
     if (profile === 'owner-assistant') answerRules(replies[0].result.instructions, true);
     assert.doesNotMatch(JSON.stringify(replies.slice(0, 2)), retired);
@@ -226,11 +225,10 @@ test('remote connector instructions and descriptions route money directly in bot
   }
 });
 
-test('published technician skill and offline chain agree with the owner rules and nine tools', async () => {
+test('published technician skill and offline chain agree with the owner rules and exact catalog verification', async () => {
   const skill = source('skills/financial-brain-technician/SKILL.md');
   const expected = skill.slice(skill.indexOf('must initialize as `owner-assistant`')).split('A custom or disabled entry')[0];
-  assert.deepEqual([...expected.matchAll(/`(brain_[a-z_]+)`/g)].map(match => match[1]).sort(),
-    ['brain_money_query', 'brain_money_overview', 'brain_money_guide', 'brain_think', 'brain_search', 'brain_fetch', 'brain_remember', 'brain_health', 'brain_financial_map'].sort());
+  assert.match(expected, /must initialize as `owner-assistant` and pass the CLI's exact tool catalog check/);
   assert.match(skill, /For money call brain_money_overview first, read brain_money_guide, then go straight to brain_money_query/);
   const { MONEY_RULES_LINE } = await load('operations/answer-setup-copy.mjs');
   assert.ok(source('templates/owner-contract/money-rules-v3.md').includes(MONEY_RULES_LINE));

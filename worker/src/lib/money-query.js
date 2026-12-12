@@ -1,3 +1,4 @@
+import {withOwnerCorrections} from './save-anything.js';
 import { readBankBalanceChecks, moneyBankBalanceChecks } from './bank-balance-tie-out.js';
 import { queryMeasureRisks, queryContextRisks, moneyRiskMateriality, questionMoneyEvidence, requestedMoneyRanking, inferredPostedMeasure } from './money-query-risk.js';
 import { certifyMoneyQuery } from './money-query-certificate.js';
@@ -22,7 +23,7 @@ import { moneyConfidenceSnapshotSql, moneyConfidenceScope, confidenceAmountsSql,
   verifiedMoneySyncInstant, moneyDiscoveryGaps } from './money-confidence.js';
 import { simpleFinMinorUnitSnapshotSql, SIMPLEFIN_MINOR_UNIT_UNAVAILABLE, describeSimpleFinMinorUnitGaps, simpleFinMinorUnitEvidenceSql } from './simplefin-minor-unit-evidence.js';
 import { moneySqlConfidence, moneySqlUsesClock } from './money-confidence.js';
-import { moneyQueryConfidence, moneyQueryEvidence, readsRepaymentMeasure, repaymentUncertainty } from './money-query-confidence.js';
+import { moneyQueryBankHistory, moneyQueryConfidence, moneyQueryEvidence, readsRepaymentMeasure, repaymentUncertainty } from './money-query-confidence.js';
 import { loanProceedsConfidence } from './money-loan-proceeds-confidence.js';
 import { portableMoneyMedian } from './money-query-median.js';
 import { transactionInput, needsTenantProof, tenantProofSql, pairingWorkProbe, moneyQuerySelection, moneyQueryWindow, isoDay, shiftDay, POSTING_DATE_FLOOR, POSTING_DATE_CEILING } from './money-query-budget.js';
@@ -368,6 +369,9 @@ export async function helpBankYearCoverage(env) {
 }
 
 export async function queryMoney(env, body, options) {
+  return queryMoneyWithoutCorrections(env, body, options);
+}
+async function queryMoneyWithoutCorrections(env, body, options) {
   if (body?.preset !== 'summary') return readMoneyQuery(env, body, options);
   const started = (options?.now ?? Date.now)();
   const asOf = localDateFor({ timeZone: body.time_zone || env.BRAIN_TIMEZONE, now: started });
@@ -429,14 +433,15 @@ async function readMoneyQuery(env, body, { timeoutMs = 10000, supportTimeoutMs =
   const controller = new AbortController();
   let timer, rejectDeadline, activeRead;
   const deadline = new Promise((_, reject) => { rejectDeadline = reject; });
-  timer = setTimeout(() => {
+  const expire = () => {
     if (activeRead && cooldown) {
       const marker = Promise.resolve(cooldown.set(now()+40000, activeRead)).catch(()=>{});
       // Let D1's completion clear the marker after the timeout receipt leaves.
       waitUntil?.(marker);
     }
     const reason = error('MONEY_QUERY_TIMEOUT'); controller.abort(reason); rejectDeadline(reason);
-  }, timeoutMs);
+  };
+  timer = setTimeout(expire, timeoutMs);
   let transientRetried = false;
   const read = async (sql, binds = []) => {
     for (;;) {
@@ -489,7 +494,8 @@ async function readMoneyQuery(env, body, { timeoutMs = 10000, supportTimeoutMs =
     return rows[0].n;
   };
   try {
-    if (body?.preset === 'year_coverage') return await readYearCoverage(body, read, as_of, started, environment);
+    if (body?.preset === 'year_coverage') return await withOwnerCorrections(env,
+      await readYearCoverage(body, read, as_of, started, environment), {read});
     const checked = await validateMoneySql(body?.sql, read);
     let depth = 0;
     const orderedPage = checked.tokens.some((token, index) => {
@@ -911,6 +917,27 @@ SELECT mq_result.* FROM mq_budget CROSS JOIN (SELECT * FROM (\n${sql}\n) LIMIT -
       evidence=moneyQueryEvidence({asOf,period:assessmentPeriod});
       guideAssessment=unknownMoneyConfidence('The amount was read, but its period/account evidence assessment could not be completed.','Complete bounded account, date, balance and classification evidence.');
     }
+    // Preserve these completed, scoped bank reads before the optional repeated
+    // confidence snapshot can exhaust the shared deadline. Never start another
+    // database read after that deadline or retry its still-running operation.
+    // A literal raw selection can scope freshness without certifying its amounts.
+    const freshnessScope = confidenceScope || (period && usesClean ? {...period,filters:sqlScope?.filters} :
+      sqlScope || (checked.references.has('fin_transactions') ? moneyConfidenceScope(checked, 'fin_transactions') : null));
+    // Resolve account aliases without applying the posting evidence filters.
+    const freshnessAccountSlugs = snapshot && (freshnessScope?.filters?.account_identity || freshnessScope?.filters?.account)
+      ? snapshot.coverage.filter(c=>(!accountSlugs || accountSlugs.includes(c.account_slug)) &&
+        ['account_identity','account'].every(k=>!freshnessScope.filters[k] || c[k]===freshnessScope.filters[k])).map(c=>c.account_slug)
+      : askedSlugs;
+    const periodEnd = [period?.to,window?.through,freshnessScope?.to,selection?.rewrites ? sqlPeriod?.to : null].filter(isoDay).sort().at(-1) ||
+      (isoDay(body?.period_end)?body.period_end:null) || ownerLedgerDay(started,env.BRAIN_TIMEZONE)?.day || null;
+    let freshnessGaps, freshnessFailed = false;
+    try { freshnessGaps = await moneyBankFreshness(env, { read, periodEnd, now:started, scope:{...freshnessScope,accountSlugs:freshnessAccountSlugs}, ownerDay:value=>ownerLedgerDay(value,env.BRAIN_TIMEZONE)?.day }); }
+    catch {
+      freshnessFailed = true;
+      freshnessGaps = [{reason:'Bank connection freshness could not be verified.',missing:'A successful connection health read and bank activity through the asked period.'}];
+    }
+    const bankTieOut = await readBankBalanceChecks(env, { read,now:started,
+      accountSlugs:freshnessAccountSlugs,filters:freshnessScope?.filters });
     let confidence, paymentsChecked = false, qualityAccounts = [];
     try {
       // The override is a trusted internal overview window, never a tool-body
@@ -1056,25 +1083,7 @@ SELECT mq_result.* FROM mq_budget CROSS JOIN (SELECT * FROM (\n${sql}\n) LIMIT -
       Date.parse(asOf.date)-Date.parse(assessmentPeriod.to)>=0 && Date.parse(asOf.date)-Date.parse(assessmentPeriod.to)<=86400000)
       confidence=limitMoneyConfidence(confidence,'The owner time zone is unconfigured at this recent period boundary; the UTC calendar may select a different relative period or hide the remaining part of the owner day.',
         'The owner IANA time zone and confirmation of the asked dates and completed observation through the end of that owner day.',89);
-    // A literal raw selection can scope freshness without certifying its amounts.
-    const freshnessScope = confidenceScope || (period && usesClean ? {...period,filters:sqlScope?.filters} :
-      sqlScope || (checked.references.has('fin_transactions') ? moneyConfidenceScope(checked, 'fin_transactions') : null));
-    // Resolve account aliases without applying the posting evidence filters.
-    const freshnessAccountSlugs = snapshot && (freshnessScope?.filters?.account_identity || freshnessScope?.filters?.account)
-      ? snapshot.coverage.filter(c=>(!accountSlugs || accountSlugs.includes(c.account_slug)) &&
-        ['account_identity','account'].every(k=>!freshnessScope.filters[k] || c[k]===freshnessScope.filters[k])).map(c=>c.account_slug)
-      : askedSlugs;
-    const periodEnd = [period?.to,window?.through,freshnessScope?.to,selection?.rewrites ? sqlPeriod?.to : null].filter(isoDay).sort().at(-1) ||
-      (isoDay(body?.period_end)?body.period_end:null) || ownerLedgerDay(started,env.BRAIN_TIMEZONE)?.day || null;
-    let freshnessGaps, freshnessFailed = false;
-    try { freshnessGaps = await moneyBankFreshness(env, { read, periodEnd, now:started, scope:{...freshnessScope,accountSlugs:freshnessAccountSlugs}, ownerDay:value=>ownerLedgerDay(value,env.BRAIN_TIMEZONE)?.day }); }
-    catch {
-      freshnessFailed = true;
-      freshnessGaps = [{reason:'Bank connection freshness could not be verified.',missing:'A successful connection health read and bank activity through the asked period.'}];
-    }
     for (const gap of freshnessGaps) confidence = limitMoneyConfidence(confidence, gap.reason, gap.missing, freshnessFailed ? 0 : 69);
-    const bankTieOut = await readBankBalanceChecks(env, { read,now:started,
-      accountSlugs:freshnessAccountSlugs,filters:freshnessScope?.filters });
     const unresolvedTieOut = bankTieOut.checks.filter(check => check.state !== 'match');
     if (unresolvedTieOut.length)
       confidence = limitMoneyConfidence(confidence,'Bank balance comparisons remain unverified; see coverage.',
@@ -1146,6 +1155,11 @@ SELECT mq_result.* FROM mq_budget CROSS JOIN (SELECT * FROM (\n${sql}\n) LIMIT -
     }
     const result = { ...dataLabel, bank_tie_out:moneyBankBalanceChecks(bankTieOut), complete:!partial, evidence, rows: kept, row_count: kept.length, truncated, truncated_reason, note, as_of, ms: now() - started,
       confidence: confidenceScope ? confidence : { ...confidence, band: confidence.level }, confidence_text: confidenceText(confidence), window:window?(usesTo || !requestedWindow ? {from:window.from,to:window.through,margin_days:6} : {from:window.from,through:window.through}):null };
+    if (!confidenceScope && !summary) {
+      const bankHistory = moneyQueryBankHistory({ evidence, snapshot:assessmentSnapshot, from:freshnessScope?.from || assessmentPeriod?.from,
+        to:periodEnd, freshness:freshnessGaps.flatMap(gap => gap.histories || []) });
+      if (bankHistory.length) result.bank_history_gaps = bankHistory;
+    }
     if (!confidenceScope) result.page = moneyQueryPage(pageOffset, orderedPage && body.supports === undefined, kept.length, truncated);
     if(!pageOffset && !confidenceScope && usesClean && queryCertificate.certified && !partial && !truncated && sqlScope && (!summary || kept.length<=cap)) {
       try {
@@ -1187,8 +1201,14 @@ SELECT mq_result.* FROM mq_budget CROSS JOIN (SELECT * FROM (\n${sql}\n) LIMIT -
           } : undefined,onHeadlineProof})}));
     }
     result.ms=now()-started;
-    if (summary) return moneySummaryReply(summary, result, summaryExample);
-    return boundMoneyQueryReply(result);
+    // Correction evidence shares the bounded reader. An expired query must
+    // disclose its missing correction check without starting another D1 read.
+    // Headline support clears the amount timer for its separate proof budget.
+    // Keep the following correction lookup bounded as well.
+    if (body.supports !== undefined && !confidenceScope && !controller.signal.aborted)
+      timer = setTimeout(expire, Math.min(timeoutMs, 2000));
+    const reply = summary ? moneySummaryReply(summary, result, summaryExample) : boundMoneyQueryReply(result);
+    return await withOwnerCorrections(env, reply, {read});
   } catch (e) {
     if (e?.[internalError] && (e.reason === 'function_not_allowed' && e.detail === 'median' ||
       e.reason === 'sql_error' && e.detail === 'no such function: median')) {

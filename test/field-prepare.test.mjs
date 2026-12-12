@@ -1219,3 +1219,27 @@ test("package scripts expose only the offline execution entrypoint", () => {
   assert.match(help.stdout, /Offline preparation execution:[\s\S]*npm run field:prepare/);
   assert.match(help.stdout, /--plan\s+direct Node only/);
 });
+
+for (const mode of ['complete', 'missing', 'extra', 'altered', 'wrong-root']) {
+  test(`field execution binds the reviewed manifest cache: ${mode}`, async () => {
+    const fixture = mkdtempSync(join(tmpdir(), 'field-reviewed-cache-'));
+    const output = join(fixture, 'output');
+    const manifest = JSON.parse(readFileSync(join(ROOT, 'privacy/reviewed-package-bundles.json')));
+    let materialized = 0, runtimeReached = 0;
+    try {
+      const promise = runFieldPrepare(parseFieldPrepareArgs(['--only', 'package-privacy', '--output', output]), {
+        materializeBundleCache({ destinationCacheContentRoot }) {
+          materialized++;
+          mkdirSync(destinationCacheContentRoot, { recursive: true, mode: 0o700 });
+          return { bundle_count: manifest.bundles.length + (mode === 'missing' ? -1 : mode === 'extra' ? 1 : 0),
+            inventory_sha256: mode === 'altered' ? '0'.repeat(64) : manifest.inventory_sha256,
+            cache_content_root: mode === 'wrong-root' ? fixture : destinationCacheContentRoot };
+        },
+        prepareWranglerRuntime() { runtimeReached++; throw new Error('reviewed_cache_accepted'); },
+      });
+      await assert.rejects(promise, new RegExp(mode === 'complete' ? 'reviewed_cache_accepted' : 'prepared_bundle_cache_identity_invalid'));
+      assert.equal(materialized, 1, 'cache identity decision was reached');
+      assert.equal(runtimeReached, mode === 'complete' ? 1 : 0, 'only the exact reviewed manifest proceeds');
+    } finally { rmSync(fixture, { recursive: true, force: true }); }
+  });
+}

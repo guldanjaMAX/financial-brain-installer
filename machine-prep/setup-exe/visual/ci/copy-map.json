@@ -67,6 +67,10 @@
       "destination": "machine-prep/setup-exe/visual/ci/result-policy.ps1"
     },
     {
+      "source": "machine-prep/setup-exe/visual/ci/get-owner-kit.ps1",
+      "destination": "machine-prep/setup-exe/visual/ci/get-owner-kit.ps1"
+    },
+    {
       "source": "machine-prep/setup-exe/visual/ci/run-windows-ci.ps1",
       "destination": "machine-prep/setup-exe/visual/ci/run-windows-ci.ps1"
     },

@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ApiError, api, apiGet, type BankAccount, type BankConnection, type BankStatus } from "../lib/api";
-import { bankRowOutcome } from "../lib/bank-outcome";
-import { BANK_BUTTON, BankAccountDetails, BankConnectionRow, CompleteSync, type BankInventory } from "./BankConnectionRow";
+import { ApiError, api, apiGet, type BankConnection, type BankStatus } from "../lib/api";
+import { bankInventoryArrivalMessage, NO_INVENTORY, readBankInventory, type BankInventory } from "../lib/bank-inventory";
+import { bankMayBeAwaitingAccounts, bankRowOutcome } from "../lib/bank-outcome";
+import { BANK_BUTTON, BankAccountDetails, BankConnectionRow, CompleteSync } from "./BankConnectionRow";
 
 type BankStatusReadState = "loading" | "ready" | "unavailable";
-const NO_INVENTORY: BankInventory = { state: "unavailable", accounts: [] };
 
 class UnknownBankStatus extends Error {}
 
@@ -37,9 +37,13 @@ export function BankConnectionsSection({ readState, banks, inventory = NO_INVENT
   const setupAvailable = banks?.setup_available ?? banks?.configured;
   const attention = new Set((banks?.needs_attention || []).map((bank) => bank.item_ref));
   const rows = (banks?.connections || []).map((bank) => ({ bank, outcome: bankRowOutcome(bank, now, !setupAvailable || attention.has(bank.item_ref)) }));
-  const forConnection = (bank: BankConnection) => ({ ...inventory, accounts: inventory.accounts.filter((account) => account.connection_ref === (bank.connection_ref ?? bank.item_ref)) });
+  const forConnection = (bank: BankConnection): BankInventory => ({
+    state: inventory.state === "arriving" && !bankMayBeAwaitingAccounts(bank, now) ? "ready" : inventory.state,
+    accounts: inventory.accounts.filter((account) => account.connection_ref === (bank.connection_ref ?? bank.item_ref)),
+  });
   const canConnect = readState === "ready" && setupAvailable && !banks?.writes_paused && !rehearsal;
   const countsAsReady = readState === "ready" && banks;
+  const inventoryNotice = bankInventoryArrivalMessage(inventory) || (inventory.state === "unavailable" ? "Account details are unavailable." : null);
 
   return (
     <div className="mx-auto max-w-5xl">
@@ -90,7 +94,10 @@ export function BankConnectionsSection({ readState, banks, inventory = NO_INVENT
       {countsAsReady && rows.length > 0 && <section className="overflow-hidden rounded-2xl border border-line bg-card" aria-labelledby="bank-connections-heading">
         <h2 id="bank-connections-heading" className="border-b border-line px-4 py-3.5 text-lg font-semibold sm:px-5">Your connections</h2>
         {rehearsal && <p className="border-b border-line p-4 text-sm text-ink-soft">Bank changes are unavailable in this local rehearsal.</p>}
-        {inventory.state === "unavailable" && <p role="status" className="border-b border-line px-4 py-2.5 text-sm text-ink-soft sm:px-5">Account details are unavailable.</p>}
+        {inventoryNotice && <div className="border-b border-line px-4 py-2.5 text-sm text-ink-soft sm:px-5">
+          <p role="status">{inventoryNotice}</p>
+          {inventory.state === "still-arriving" && onCheck && <button className={`${BANK_BUTTON} mt-2`} type="button" onClick={onCheck}>Check again</button>}
+        </div>}
         <ul>{rows.sort((a, b) => Number(a.outcome === "CURRENT" && !attention.has(a.bank.item_ref)) - Number(b.outcome === "CURRENT" && !attention.has(b.bank.item_ref))).map(({ bank, outcome }) => (
           <BankConnectionRow key={bank.item_ref} bank={bank} outcome={outcome} inventory={forConnection(bank)} status={banks}
             attention={attention.has(bank.item_ref)} busy={busy} rehearsal={rehearsal} now={now}
@@ -155,21 +162,13 @@ export function Banks({ summary = false, rehearsal = false, onOpen }: { summary?
       setInventory(NO_INVENTORY);
       return;
     }
-    const loadingInventory: BankInventory = { state: "loading", accounts: [] };
-    setInventory(loadingInventory);
-    try {
-      const data = await apiGet<{ accounts?: BankAccount[]; unavailable?: boolean }>("/api/bank-feed/accounts", signal);
-      if (signal.aborted) return;
-      if (data?.unavailable || !Array.isArray(data?.accounts) || data.accounts.some((row) =>
-        typeof row?.account_ref !== "string" || typeof row.masked_identifier !== "string" || typeof row.connection_ref !== "string")) {
-        setInventory(NO_INVENTORY);
-      } else {
-        lastKnownInventory.current = { state: "ready", accounts: data.accounts };
-        setInventory(lastKnownInventory.current);
-      }
-    } catch (error) {
-      if (!signal.aborted && !(error instanceof ApiError && error.status === 401)) setInventory(NO_INVENTORY);
-    }
+    setInventory({ state: "loading", accounts: [] });
+    const now = Date.now();
+    const hasConnectedPlaidBank = next.provider === "plaid" && next.connections.some((bank) => bankMayBeAwaitingAccounts(bank, now));
+    await readBankInventory(hasConnectedPlaidBank, signal, (updated) => {
+      if (updated.state === "ready") lastKnownInventory.current = updated;
+      setInventory(updated);
+    });
   }, [summary]);
 
   useEffect(() => {

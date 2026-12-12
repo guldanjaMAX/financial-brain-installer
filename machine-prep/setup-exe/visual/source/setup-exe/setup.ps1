@@ -24,14 +24,13 @@ try {
     Assert-SetupControlLive
     . (Join-Path $PSScriptRoot 'install-update-bridge.ps1')
     $global:LASTEXITCODE=$null
-    $runDirectory=if ($null -ne $script:SetupBasePin) { $script:SetupBasePin.runDirectory }
-        elseif ($env:BRAIN_SETUP_RUN_DIRECTORY -cin @('0436','0445')) { $env:BRAIN_SETUP_RUN_DIRECTORY }
-        else { '0436' }
+    $runDirectory=if ($null -ne $script:SetupBasePin) { $script:SetupBasePin.runDirectory } else { '0436' }
     $runPath=Join-Path $env:LOCALAPPDATA ('FinancialBrainClient\'+$runDirectory)
     $finished=Join-Path $runPath 'SETUP-FINISHED.json'
     if ($env:BRAIN_SETUP_RECONNECT -cin @('claude','google','passkey','daily') -or (Test-Path -LiteralPath $finished)) {
         Write-VisualDiagnosticStage $(if ($env:BRAIN_SETUP_RECONNECT -ceq 'google') { 'google' } elseif ($env:BRAIN_SETUP_RECONNECT -ceq 'claude') { 'connection' } else { 'finish' })
-        . $engine -FunctionsOnly
+        if ($script:SetupRouteTestOffer) { . (Get-VisualEngineScript $engine) -FunctionsOnly }
+        else { . $engine -FunctionsOnly }
         Assert-Platform; Assert-SetupPins; Refresh-Path
         Initialize-SetupProxy
         # Match Get-ClientBundle's non-synced local destination.

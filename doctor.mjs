@@ -251,6 +251,17 @@ export function localToolEnvironment(environment = process.env, overrides = {}) 
   return clean;
 }
 
+// Test-package-only input, carried by SETUP_TEST's owned engine/Claude processes.
+// Ordinary tools keep localToolEnvironment's credential boundary unchanged.
+export function claudeToolEnvironment(environment = process.env, overrides = {}) {
+  const clean = localToolEnvironment(environment, overrides);
+  if (environment?.BRAIN_SETUP_TEST_AUTH === 'api-key-v1' &&
+      /^sk-ant-[A-Za-z0-9_-]{20,2040}$/.test(environment.ANTHROPIC_API_KEY ?? '')) {
+    clean.ANTHROPIC_API_KEY = environment.ANTHROPIC_API_KEY;
+  }
+  return clean;
+}
+
 const WINDOWS_CLAUDE_PATH_REPAIR_SCRIPT = [
   "$claudeBin = [IO.Path]::GetFullPath((Join-Path $env:USERPROFILE '.local\\bin'))",
   "$userPath = [Environment]::GetEnvironmentVariable('Path', 'User')",
@@ -740,7 +751,7 @@ export function checkClaudeCode({
   const command = windowsState?.installed && !windowsState.onPath
     ? windowsState.executable
     : "claude";
-  const environmentForProbe = localToolEnvironment(environment, windowsState?.installed && !windowsState.onPath
+  const environmentForProbe = claudeToolEnvironment(environment, windowsState?.installed && !windowsState.onPath
     ? { PATH: [windowsState.bin, environment.PATH || environment.Path || ""].filter(Boolean).join(";") }
     : {});
   const r = runCommand(command, ["--version"], {
@@ -749,7 +760,7 @@ export function checkClaudeCode({
     env: environmentForProbe,
   });
   if (r.ok) {
-    const version = (r.out.trim().split("\n")[0] || "present").slice(0, 40);
+    const version = environmentForProbe.ANTHROPIC_API_KEY ? "present" : (r.out.trim().split("\n")[0] || "present").slice(0, 40);
     if (windowsState?.installed && !windowsState.onPath) {
       return check(
         "Claude Code",

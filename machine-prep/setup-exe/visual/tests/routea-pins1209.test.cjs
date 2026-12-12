@@ -7,26 +7,26 @@ const read=name=>fs.readFileSync(path.join(root,name),'utf8');
 const {spawnSync}=require('node:child_process');
 const policy=()=>require('../ci/candidate-pins.cjs');
 const flow=()=>JSON.parse(read('ui/flow.json'));
-test('the new visual flow identifies Setup 0.4.46.1 and C9 package 0.4.46',()=>{
+test('the visual flow identifies Setup 0.4.48.12 and runtime package 0.4.48',()=>{
  const flow=JSON.parse(read('ui/flow.json'));
- assert.equal(flow.version,'0.4.46.1');assert.equal(flow.packageVersion,'0.4.46');
+ assert.equal(flow.version,'0.4.48.12');assert.equal(flow.packageVersion,'0.4.48');
 });
-test('the actual shared builder policy accepts every reviewed C9 pin',()=>{
+test('the actual shared builder policy accepts every reviewed 0.4.48 pin',()=>{
  const {reviewed,validateCandidate}=policy();
  const accepted=validateCandidate(flow(),reviewed);
- assert.equal(accepted.package_sha256,'4ae94e50e2a7fdd485844cbeea464c0e97a47471bb96e5a9b5757c4511011b3b');
- assert.equal(accepted.package_bytes,9948402);
- assert.equal(accepted.identity_sha256,'1b7af6ea170cc983a082e9e5ce0767c9da31a25216e55bc7c58b07a873b4a014');
- assert.equal(accepted.identity_bytes,530);
- assert.equal(accepted.source_sha,'5421b6f077d43f66df433eee0bb308aa12d26377');
+ assert.equal(accepted.package_sha256,'345e88104543d9baa1694507e7b8bc3defbca61f8f9ca014db88345951a97d23');
+ assert.equal(accepted.package_bytes,10041247);
+ assert.equal(accepted.identity_sha256,'0b1405227e24725e60c62cf8a56e9e8e8d420b70326e31cc67e5e77245ebb7e8');
+ assert.equal(accepted.identity_bytes,531);
+ assert.equal(accepted.source_sha,'4981c66f2ab3a58a10dbdcda721e98afc35ae21c');
 });
 for(const [field,value] of [['version','0.4.36.2'],['packageVersion','0.4.36']]){
- test('the real policy rejects the old flow '+field+' after an accepted C9 control',()=>{
+ test('the real policy rejects the old flow '+field+' after an accepted 0.4.48 control',()=>{
   const {validateCandidate}=policy();let decisions=0;
   const decide=value=>{decisions++;return validateCandidate(value);};
-  assert.equal(decide(flow()).package_version,'0.4.46');
+  assert.equal(decide(flow()).package_version,'0.4.48');
   assert.throws(()=>decide({...flow(),[field]:value}),{code:'SIGN_VERSION_INVALID'});
-  assert.equal(decisions,2);assert.equal(decide(flow()).setup_version,'0.4.46.1');
+  assert.equal(decisions,2);assert.equal(decide(flow()).setup_version,'0.4.48.12');
  });
 }
 for(const [field,value] of [
@@ -34,7 +34,7 @@ for(const [field,value] of [
  ['package_version','0.4.36'],['package_filename','brain-installer-0.4.36.tgz'],
  ['package_sha256','47415a02f696bc33f6abf934f539471abdfbe600ccf0ff3b1c74a464b475ca69'],
  ['package_bytes',8603023],['identity_filename','brain-installer-0.4.36-runtime-identity.json'],
- ['identity_sha256','0'.repeat(64)],['identity_bytes',531],['source_sha','0'.repeat(40)],
+ ['identity_sha256','0'.repeat(64)],['identity_bytes',532],['source_sha','0'.repeat(40)],
 ]){
  test('the real builder policy rejects a changed '+field+' with green controls',()=>{
   const {reviewed,validateCandidate}=policy();let decisions=0;
@@ -53,7 +53,7 @@ test('the builder plan executes the shared CLI and reports the repinned engine a
  const cli=spawnSync(process.execPath,[path.join(root,'ci/candidate-pins.cjs'),'--plan'],{encoding:'utf8'});
  assert.equal(cli.status,0);const plan=JSON.parse(cli.stdout);
  assert.equal(plan.mode,'read_only_plan');assert.equal(plan.pinsAccepted,true);
- assert.equal(plan.pins.setup_version,'0.4.46.1');assert.equal(plan.artifactBytesVerified,false);
+ assert.equal(plan.pins.setup_version,'0.4.48.12');assert.equal(plan.artifactBytesVerified,false);
  assert.equal(plan.buildReady,false);assert.equal(plan.engineRuntimeMatches,true);
  assert.deepEqual(plan.blockers,['CANDIDATE_BUNDLE_AND_IDENTITY_READBACK_REQUIRED']);
  const build=spawnSync(process.execPath,[path.join(root,'ci/candidate-pins.cjs'),'--check-engine'],{encoding:'utf8'});
@@ -102,18 +102,33 @@ test('the candidate builder no longer accepts only the legacy package',()=>{
 });
 test('the visual native manifest identifies the four-part Setup candidate',()=>{
  const manifest=read('source/setup-exe/app.manifest');
- assert.match(manifest,/<assemblyIdentity version="0\.4\.46\.1"/);
+ assert.match(manifest,/<assemblyIdentity version="0\.4\.48\.12"/);
 });
-test('the new visual bootstrap receipt and native fixture bind the C9 package',()=>{
+test('the new visual bootstrap receipt and native fixture bind the 0.4.48 package',()=>{
  assert.ok(read('source/setup-exe/SetupClaudeProcess.cs').includes('Equals(Field(Object(value, "release"), "version"), SetupClientLayout.RuntimeVersion)'));
  const layout=read('source/setup-exe/SetupHelp.cs').match(/internal static class SetupClientLayout\s*\{([\s\S]*?)\}/)[1];
- assert.deepEqual([...layout.matchAll(/RuntimeVersion = "([^"]+)"/g)].map(match=>match[1]),['0.4.46','0.4.46']);
- assert.ok(read('tests/claude-live-self-test.ps1').includes("release: { version: '0.4.46' }"));
+ assert.deepEqual([...layout.matchAll(/RuntimeVersion = "([^"]+)"/g)].map(match=>match[1]),['0.4.48','0.4.48']);
+ assert.ok(read('tests/claude-live-self-test.ps1').includes("release: { version: '0.4.48' }"));
 });
 test('all visual artifact consumers use the new candidate without renaming the legacy text artifact',()=>{
- for(const file of ['ci/build-signed-candidate.ps1','ci/prepare-signed-smoke.ps1','ci/signed-smoke.ps1','ci/signed-candidate-policy.ps1']){
-  const source=read(file);assert.ok(source.includes('FinancialBrainSetup-Visual-0.4.46.1.exe'),file);
+ for(const file of ['ci/build-signed-candidate.ps1','ci/prepare-signed-smoke.ps1','ci/signed-smoke.ps1','ci/signed-candidate-policy.ps1','source/setup-exe/setup-exe-smoke.ps1']){
+  const source=read(file);assert.ok(source.includes('FinancialBrainSetup-Visual-0.4.48.12.exe'),file);
  }
  const workflow=fs.readFileSync(path.resolve(root,'../../../.github/workflows/setup-exe-signing.yml'),'utf8');
  assert.ok(workflow.split('  windows-sign-visual:')[0].includes('FinancialBrainSetup-0.4.36.exe'));
+ const visualJob=workflow.split('  windows-sign-visual:')[1].split('  fresh-windows-visual:')[0];
+ assert.equal(visualJob.match(/FinancialBrainSetup-Visual-0\.4\.48\.12\.exe/g)?.length,7);
+ const verifyKit=visualJob.indexOf('get-owner-kit.ps1');
+ const build=visualJob.indexOf('-OwnerKitZip $ownerKit');
+ assert.ok(verifyKit>=0 && build>verifyKit,'the signing runner supplies the verified owner kit before Azure login');
+});
+test('the ordinary Windows CI builds both compatibility variants with the verified owner kit',()=>{
+ const workflow=fs.readFileSync(path.resolve(root,'../../../.github/workflows/visual-installer-ci.yml'),'utf8');
+ const verifyKit=workflow.indexOf('get-owner-kit.ps1');
+ const coordinator=workflow.indexOf('run-windows-ci.ps1');
+ assert.ok(verifyKit>=0 && coordinator>verifyKit && workflow.includes('-OwnerKitZip $ownerKit'));
+ const script=read('ci/run-windows-ci.ps1');
+ const buildLines=script.split('\n').filter(line=>line.includes("'source/setup-exe/build.ps1'"));
+ assert.equal(buildLines.length,2);
+ assert.ok(buildLines.every(line=>line.includes("'-OwnerKitZip',$OwnerKitZip")));
 });

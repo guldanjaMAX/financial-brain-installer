@@ -24,8 +24,11 @@ async function session(t, profile = 'owner-assistant') {
   writeFileSync(join(root, '.brain-admin-key'), f.env.ADMIN_KEY, { mode: 0o600 });
   let calls = 0;
   const transport = fixtureTransport(async (req, res) => {
-    calls++; let body = ''; for await (const chunk of req) body += chunk;
-    const response = await f.post(req.url, JSON.parse(body), req.headers);
+    let body = ''; for await (const chunk of req) body += chunk;
+    if (req.method === 'POST') calls++;
+    const response = req.method === 'GET'
+      ? await f.worker.fetch(new Request('https://brain.invalid' + req.url, { headers: req.headers }), f.env, {})
+      : await f.post(req.url, JSON.parse(body), req.headers);
     res.writeHead(response.status, { 'Content-Type': 'application/json' }); res.end(await response.text());
   });
   t.after(() => transport.close());

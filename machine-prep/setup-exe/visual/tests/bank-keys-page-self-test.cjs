@@ -3,7 +3,7 @@ const {test}=require('node:test'),assert=require('node:assert/strict');
 const fs=require('node:fs'),path=require('node:path');
 const forms=require('../ui/setup-forms.js'),app=require('../ui/app.js'),flow=require('../ui/flow.json');
 const operation='2'.repeat(32),run='1'.repeat(32),fake='TESTONLY-secret',client='TESTONLY-client';
-function page(){
+function page(clipboard){
  const nodes=new Map(),sent=[],states=[],snapshots=[],listeners={};let receive;
  const get=id=>{if(!nodes.has(id))nodes.set(id,{value:'',innerHTML:'',textContent:'',hidden:false,checked:false,focus(){},addEventListener(){},querySelector(){return null;},querySelectorAll(){return [];}});return nodes.get(id);};
  let screenHtml='';
@@ -14,7 +14,7 @@ function page(){
  app.bindPage({document:doc,forms:adapter,webview:{addEventListener(_,fn){receive=fn;},postMessage(m){
   if(m.type==='bank-keys-save'){assert.equal(get('bankSecret').value,'');assert.equal(get('bankClientId').value,'');}
   sent.push(JSON.parse(JSON.stringify(m)));snapshots.push([...nodes.values()].map(n=>n.innerHTML+n.textContent).join(''));
- }},crypto:{getRandomValues:b=>b.fill(1)},clock:()=>1000,interval(){},FormData:Map});
+ }},crypto:{getRandomValues:b=>b.fill(1)},clock:()=>1000,interval(){},FormData:Map,clipboard});
  const send=data=>receive({data});
  send({type:'boot',flow,run,build:'offline-bank',catalog:'4'.repeat(64),catalogue:{promptKeys:['setup.welcome'],disclosures:[],doctorStates:[],reasons:[]},
  allowedOperations:[{operation,view:'finish',provider:'brain',mode:'browser'}],readiness:{publisherVerified:false,insuranceVerified:false,technicalReview:null,helpNoteVersion:1,certificateNoteVersion:null,welcomeCosts:['Reviewed costs']}});
@@ -29,6 +29,54 @@ function page(){
  }
  return {get,sent,states,snapshots,save,click,send};
 }
+test('return-address helper shows a copy button, labelled picture and calm Google heads-up',()=>{
+ const p=page(),html=p.get('screen').innerHTML;
+ assert.match(html,/data-action="bank-copy-address"[^>]*>Copy address<\/button>/);
+ assert.match(html,/role="img" aria-label="Plaid Dashboard: Developers, API, Allowed redirect URIs"/);
+ assert.match(html,/Allowed redirect URIs/);assert.match(html,/Paste the address here, then save/);
+ assert.match(html,/Plaid may ask you to complete a Google check/);
+ assert.match(html,/id="bank-copy-status"[^>]*role="status"[^>]*aria-live="polite"/);
+ assert.doesNotMatch(html,/style=|<img|<iframe|—/);
+});
+test('copy uses the visible Brain address only and preserves the pending paste and registration choice',async()=>{
+ const copied=[];let resolve;
+ const p=page({writeText(value){copied.push(value);return new Promise(done=>{resolve=done;});}});
+ p.get('bankClientId').value=client;p.get('bankSecret').value=fake;p.get('bankRegistered').checked=false;
+ const before=p.sent.length,states=p.states.length;
+ p.click('bank-copy-address');
+ assert.deepEqual(copied,['https://brain.example.invalid/app/connect/bank'],'real copy decision reached');
+ assert.doesNotMatch(p.get('bank-copy-status').textContent,/Copied/);
+ resolve();await Promise.resolve();await Promise.resolve();
+ assert.match(p.get('bank-copy-status').textContent,/Copied.*Plaid/);
+ assert.equal(p.get('bankClientId').value,client);assert.equal(p.get('bankSecret').value,fake);
+ assert.equal(p.get('bankRegistered').checked,false,'copy does not confirm registration');
+ assert.equal(p.sent.length,before);assert.equal(p.states.length,states,'copy does not repaint or store key fields');
+ assert.ok(![...p.states,...p.snapshots].join('').includes(fake));
+});
+test('copy failure offers a selectable-address fallback without claiming success or clearing keys',async()=>{
+ for(const kind of ['absent','throw','reject']){
+ let calls=0;const clipboard=kind==='absent'?undefined:{writeText(){calls++;if(kind==='throw')throw Error('denied');return Promise.reject(Error('denied'));}};
+ const p=page(clipboard);assert.match(p.get('screen').innerHTML,/class="bank-return"/,'selectable visible address reached');
+ p.get('bankSecret').value=fake;const before=p.sent.length;
+ p.click('bank-copy-address');await Promise.resolve();await Promise.resolve();
+ assert.equal(calls,kind==='absent'?0:1,'clipboard decision reached');
+ assert.match(p.get('bank-copy-status').textContent,/Select the address above and copy it yourself/);
+ assert.doesNotMatch(p.get('bank-copy-status').textContent,/Copied/);
+ assert.equal(p.get('bankSecret').value,fake);assert.equal(p.sent.length,before);
+ }
+});
+test('copy is admitted only on the bank entry screen and cannot bypass help or an active save',()=>{
+ const copied=[],p=page({writeText(value){copied.push(value);return Promise.resolve();}});
+ p.click('bank-copy-address');assert.equal(copied.length,1,'copy decision reached on entry');
+ p.save();assert.equal(p.sent.at(-1).type,'bank-keys-save','active save decision reached');
+ p.click('bank-copy-address');assert.equal(copied.length,1);
+ const q=page({writeText(value){copied.push(value);return Promise.resolve();}});
+ q.click('help-panel');assert.ok(q.states.some(s=>JSON.parse(s).help?.open),'help decision reached');
+ q.click('bank-copy-address');assert.equal(copied.length,1);
+ const r=page({writeText(value){copied.push(value);return Promise.resolve();}});
+ r.click('bank-keys-later');assert.equal(JSON.parse(r.states.at(-1)).bank,null,'bank entry closed');
+ r.click('bank-copy-address');assert.equal(copied.length,1);
+});
 test('page transports a valid pair once, clears fields, and keeps all state, help and display sinks clean',()=>{
  const p=page();p.save();p.save();
  const saves=p.sent.filter(m=>m.type==='bank-keys-save');assert.equal(saves.length,1);assert.equal(saves[0].clientId,client);assert.equal(saves[0].secret,fake);

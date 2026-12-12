@@ -1,11 +1,12 @@
-import { useEffect, useState, type ReactNode } from "react";
-import { ApiError, api, apiGet, type Device, type Connection, type BankStatus, type BankAccountStatus } from "../lib/api";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { ApiError, api, apiGet, type Device, type Connection, type BankStatus } from "../lib/api";
+import { bankInventoryArrivalMessage, NO_INVENTORY, readBankInventory, type BankInventory } from "../lib/bank-inventory";
 import { enroll } from "../lib/passkey";
 import { Section, Row, Note, Empty, Attention, Badge, Confirm, EditableName, ago } from "./ui";
 import { OwnerPreferences } from "./OwnerPreferences";
 import { DocumentAccess } from "./DocumentAccess";
 import { PasskeyDiagnostics } from "./PasskeyDiagnostics";
-import { bankRowOutcome } from "../lib/bank-outcome";
+import { bankMayBeAwaitingAccounts, bankRowOutcome } from "../lib/bank-outcome";
 import { dateLabel } from "../lib/finance";
 import { BANK_BUTTON, EverydayBankConnectionRow as BankConnectionRow, bankPresentation } from "./BankConnectionRow";
 export { DISCONNECT_BANK_QUESTION } from "./BankConnectionRow";
@@ -151,31 +152,37 @@ export function Banks({ summary = false, actionAfterStatus, onReview }: { summar
   const [readState, setReadState] = useState<BankStatusReadState>("loading");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
-  const [accounts, setAccounts] = useState<BankAccountStatus[] | null>(null);
+  const [inventory, setInventory] = useState<BankInventory>(NO_INVENTORY);
   const [disconnected, setDisconnected] = useState<NonNullable<BankStatus["connections"]>>([]);
+  const request = useRef<AbortController | null>(null);
   const rehearsal = isLocalRehearsalPage();
 
   async function load() {
+    request.current?.abort();
+    const controller = new AbortController();
+    request.current = controller;
+    const { signal } = controller;
     setReadState("loading");
     try {
-      const result = await apiGet<BankStatus>("/api/bank-feed/status");
+      const result = await apiGet<BankStatus>("/api/bank-feed/status", signal);
+      if (signal.aborted) return;
       if (!Array.isArray(result.connections) && result.configured !== false) throw new Error();
       setBanks(result);
       setReadState("ready");
       if (!summary && result.connections?.length) {
-        try {
-          const inventory = await apiGet<{ accounts?: BankAccountStatus[]; unavailable?: boolean }>("/api/bank-feed/accounts");
-          setAccounts(!inventory.unavailable && Array.isArray(inventory.accounts) ? inventory.accounts : null);
-        } catch {
-          setAccounts(null);
-        }
+        const now = Date.now();
+        const hasConnectedPlaidBank = result.provider === "plaid" && result.connections.some((bank) => bankMayBeAwaitingAccounts(bank, now));
+        await readBankInventory(hasConnectedPlaidBank, signal, setInventory);
       }
     } catch {
-      setReadState("unavailable");
+      if (!signal.aborted) setReadState("unavailable");
     }
   }
 
-  useEffect(() => { void load(); }, []);
+  useEffect(() => {
+    void load();
+    return () => request.current?.abort();
+  }, []);
 
   async function disconnect(itemRef: string) {
     setBusy(true);
@@ -199,6 +206,7 @@ export function Banks({ summary = false, actionAfterStatus, onReview }: { summar
     ...(banks.connections || []),
     ...disconnected.filter((bank) => !banks.connections?.some((entry) => entry.item_ref === bank.item_ref)),
   ] };
+  const inventoryNotice = bankInventoryArrivalMessage(inventory);
   return (
     <div>
       {!summary && <h1 className="page-title mb-5">Banks</h1>}
@@ -215,11 +223,15 @@ export function Banks({ summary = false, actionAfterStatus, onReview }: { summar
       {summary && readState === "ready" && actionAfterStatus}
       <BankConnectionsSection everyday summary={summary} afterStatus={readState === "ready" ? undefined : actionAfterStatus}
         readState={readState} banks={visibleBanks} busy={busy} rehearsal={rehearsal} onDisconnect={disconnect} />
-      {!summary && (readState === "ready" || accounts !== null) && Boolean(visibleBanks?.connections?.length) && (
+      {!summary && (readState === "ready" || inventory.state === "ready") && Boolean(visibleBanks?.connections?.length) && (
         <Section title="Saved bank accounts" blurb="Dates show the records available for each account.">
-          {accounts === null ? <Note>Account details could not be confirmed yet.</Note> :
-            accounts.length === 0 ? <Note>No account details have arrived yet.</Note> :
-              accounts.map((account) => {
+          {inventoryNotice ? <>
+            <p role="status" className="text-sm text-ink-soft">{inventoryNotice}</p>
+            {inventory.state === "still-arriving" && <button className={`${BANK_BUTTON} mt-2`} type="button" onClick={() => void load()}>Check again</button>}
+          </> :
+            inventory.state === "unavailable" ? <Note>Account details could not be confirmed yet.</Note> :
+            inventory.accounts.length === 0 ? <Note>No account details have arrived yet.</Note> :
+              inventory.accounts.map((account) => {
                 const from = dateLabel(account.coverage?.covered_from || account.coverage?.from);
                 const through = dateLabel(account.coverage?.covered_to || account.coverage?.to);
                 return (
@@ -283,8 +295,9 @@ export function AddPasskeyContext({ busy, hostname, onContinue, onCancel }: {
 }
 
 // Keep access management available even when the separate bank inventory is unreadable.
-export function Settings({ devices, connections, onChange, onBanks, workspace = false }: {
+export function Settings({ devices, connections, onChange, onBanks, workspace = false, microsoftCloudEnabled = false }: {
   workspace?: boolean;
+  microsoftCloudEnabled?: boolean;
   devices: Device[];
   connections: Connection[];
   onChange: () => void;
@@ -368,6 +381,10 @@ export function Settings({ devices, connections, onChange, onBanks, workspace = 
           </p>
         </section>
       )}
+      {microsoftCloudEnabled && <Section title="Microsoft" headerInCard children={null}
+        blurb="Read your Outlook email and calendar. Your Brain never sends, changes or deletes anything."
+        action={<a className={BANK_BUTTON} href="/app/connect/microsoft">Connect Microsoft</a>}
+      />}
       <div className="grid gap-4 md:grid-cols-2 [&>section]:mt-0">
       <Section
         title="Your passkeys"

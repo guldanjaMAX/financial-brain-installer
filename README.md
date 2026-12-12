@@ -13,7 +13,7 @@ whichever supported clients are present without placing a key in their config.
 
 ## Install it
 
-This package identifies itself as brain-installer 0.4.46. Its version alone does
+This package identifies itself as brain-installer 0.4.48. Its version alone does
 not establish whether it is approved for installation. Before installing or
 updating, use the current guided page at https://financialbrain.ai/install and
 match the exact approved package version, byte count and SHA-256. If the page
@@ -977,6 +977,13 @@ schedule is unknown. Calendar times use your configured mailbox zone,
 with the supported event zone as a fallback. Mail received times use your local zone
 with the zone named. Files over 8 MiB, unsupported files and unreadable files
 become counted skips while readable items continue. Skips remain coverage gaps.
+The local Outlook sync also reads supported file attachments from messages
+returned by the selected mail folders. Attachment citations show the file name
+and the parent message subject. The sync keeps mail moving when an attachment
+is too large or unreadable, and continues bounded attachment work on later local
+refreshes. Saved mail cursors are retained, so previously indexed mail is read
+again only when the provider returns it as a change.
+
 Missing OneDrive does not discard Outlook progress. Personal Microsoft accounts
 are not supported yet; use a work or school Microsoft 365 account. These settled D1-D4
 behaviors have offline fixture evidence.
@@ -1409,13 +1416,33 @@ brain support --clear --yes                    # clear the journal after safety 
 brain support --send                           # review a short help note and choose whether to send
 ```
 
-You can also say **Help with my Brain** to the installed assistant. It prepares
-a short summary for review, with the email address you choose for a reply. If
-sending cannot be confirmed, you can open an email draft with the same reference.
+Say **Help with my Brain** in Codex, Claude Code, Claude chat or ChatGPT. When
+your connection lists `brain_send_help_note` (local) or `send_help_note` (cloud),
+the assistant shows your exact short note and reply email and asks once before
+each send to help@financialbrain.ai. Leave out account numbers, balances, tax IDs,
+passwords, codes and private records. This tool sends no diagnostics and runs no
+checkup. It confirms delivery only with the intake reference. Three attempts per
+Brain per hour share one durable limit across apps, including librarian connections.
+Existing remote connections with saved tool permissions need fresh consent to add
+the send action. The current v1 intake has no custom email subject field.
+
+If the tool is absent, use the CLI exact-preview route above, then your own
+connected email if available, then one email link: **Click it, then press Send.**
+Every route uses the exact approved note. On failed or uncertain delivery, keep
+the note and offer the email link; never retry or send another copy automatically.
+These tools are an offline candidate for a release after 0.4.44/0.4.45.
 
 ---
 
 ## For developers
+
+A macOS chosen-folder candidate is available through the machine JSON
+`brain chosen-folders` entry for the installer and later settings. It binds
+physical folder identities, counts original files separately from documents,
+and uses the normal daily task. Synced files still in the cloud wait for a later
+run. Removing a selection keeps files already brought into the Brain. See the
+[chosen-folder contract](docs/README-developer.md#chosen-synced-folders-on-macos-offline-candidate)
+and complete its Mac field checks before enabling it for an owner.
 
 Architecture, testing, the storage design and the retrieval measurement gates are in
 [docs/README-developer.md](docs/README-developer.md).
@@ -1435,9 +1462,12 @@ npm run audit:regressions
 single-tenant Entra app without credentials or network. Omit `--dry-run` for owner
 device-code setup, Worker secret custody and the admin-consent link. Access >
 Microsoft then uses the owner's passkey session and PKCE to connect and enroll
-source `outlook` (kind `microsoft`). Inbox, Sent Items and Archive use bounded daily
-delta refresh with canonical D1/outbox commits and sealed rotating refresh tokens.
-Attachments are metadata only and remain an explicit incomplete source status.
-Connected does not certify mailbox/history completeness; OneDrive, SharePoint,
-calendar and older-source reconciliation are outside this slice. Revocation and
+sources `outlook` and `outlook-calendar` (kind `microsoft`). Mail and calendar have
+independent bounded daily delta cursors and canonical D1/outbox commits. Calendar
+uses delegated Calendars.Read for the default calendar, 30 days back and 90 days
+ahead. Cancellations retain prior text with explicit provider status. Older mail-only
+grants show a plain calendar reconnect line; mail remains available. Attachments
+are metadata only. Connected does not certify complete mailbox or calendar history;
+OneDrive, SharePoint, shared calendars and older-source reconciliation remain outside
+this slice. Revocation and
 claims challenges require Reconnect Microsoft. See [Microsoft cloud connection](docs/microsoft-cloud-connect.md). Defaults remain off; live acceptance is pending.

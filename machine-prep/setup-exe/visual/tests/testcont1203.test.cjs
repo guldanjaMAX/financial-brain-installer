@@ -39,11 +39,11 @@ test('continuation rejects a confidence percentage on the reached bound first ca
   const f=fixture(true);f.preview.figurePeriod+=' Confidence: 70%';f.card();f.driver.tick();
   assert.equal(f.frames[0]?.pass,false);assert.equal(f.clicks.includes('matched'),false);
 });
-test('ordinary coverage percentages on the bound card and cited answer are accepted',async()=>{
+test('ordinary coverage percentages on the bound card and cited answer are accepted',()=>{
   const f=fixture(true);f.preview.coverage+=' 70% of selected sources.';f.card();f.driver.tick();
   assert.deepEqual(f.clicks,['matched']);
   const b=cited();b.answer=b.answer.replace('Coverage:','Coverage: 70% of matching sources.');
-  assert.equal((await checkedAnswer(b)).status,'PASS');
+  assert.equal(owner().answerCheck(b,'documents:fixture',73129).status,'PASS');
 });
 test('continuation picks through the ordinary folder action before collecting selected choices',()=>{
   const f=fixture(true);f.collect();f.driver.tick();
@@ -74,21 +74,12 @@ const owner=()=>load('setup-test-owner.js');
 const next='2026-12-04T09:00:00.000Z',now=Date.parse('2026-12-03T13:00:00.000Z');
 function cited(amount='731.29') {
   return {answer:'Recorded amount USD '+amount+' [1].\nCoverage: This synthetic record.\nMissing or counted twice: Original verification.\nEstimates: None.\nHow to check: Open source [1].',
-    answer_contract:{version:1,kind:'document'},confidence:{percent:70,missing:['Original verification.']},
+    answer_contract:{version:1,kind:'document'},source_coverage_note:'Original verification.',
     citations:[{source:'documents',ref:'fixture',n:1}]};
 }
-async function checkedAnswer(internal) {
-  const {confidence,...publicAnswer}=internal;
-  const result=owner().answerCheck(publicAnswer,'documents:fixture',73129);
-  const {privateAssessment}=await import('../source/setup-exe/setup-test-observe.mjs');
-  const assessment=privateAssessment(internal);
-  if(!assessment.assessed)throw Error('answer-internal-assessment');
-  if(!assessment.missingDisclosed)throw Error('answer-missing-evidence');
-  return {...result,missingDisclosed:true};
-}
-test('answer validation reaches each named part, cited source, exact minor-unit figure and internal gaps',async()=>{
-  const result=await checkedAnswer(cited());
-  assert.equal(result.status,'PASS');assert.equal(result.figureChecked,true);
+test('answer validation reaches each named part, cited source, exact minor-unit figure and public gaps',()=>{
+  const result=owner().answerCheck(cited(),'documents:fixture',73129);
+  assert.equal(result.status,'PASS');assert.equal(result.figureChecked,true);assert.equal(result.missingDisclosed,true);
   assert.doesNotMatch(JSON.stringify(result),/confidence|percent|70|731/);
 });
 for(const [label,change,reason] of [
@@ -96,14 +87,17 @@ for(const [label,change,reason] of [
   ['wrong source',b=>b.citations[0].ref='other','answer-source'],
   ['uncited source',b=>b.answer=b.answer.replaceAll('[1]','[2]'),'answer-citation'],
   ['missing part',b=>b.answer=b.answer.replace('Estimates:','Notes:'),'answer-parts'],
-  ['hidden gap',b=>b.confidence.missing=['Missing statement.'],'answer-missing-evidence'],
+  ['empty gap',b=>b.answer=b.answer.replace('Original verification.',''),'answer-parts'],
+  ['hidden coverage note',b=>b.source_coverage_note='Missing statement.','answer-missing-evidence'],
   ['visible label',b=>b.answer+=' High confidence','answer-confidence-visible'],
   ['visible percentage',b=>b.answer+=' Confidence: 70%','answer-confidence-visible'],
   ['standalone percentage',b=>b.answer+=' (70%)','answer-confidence-visible'],
   ['refusal',b=>b.answer="I cannot answer. "+b.answer,'answer-refusal'],
-  ['unassessed',b=>delete b.confidence,'answer-internal-assessment'],
-])test('answer probe rejects '+label+' after a valid five-part answer reaches the decision',async()=>{
-  const b=cited();change(b);await assert.rejects(checkedAnswer(b),new RegExp(reason));
+  ['internal assessment',b=>b.confidence={percent:70,missing:['Original verification.']},'answer-confidence-field'],
+])test('answer probe rejects '+label+' after a valid five-part answer reaches the decision',()=>{
+  const b=cited(),check=owner().answerCheck;
+  assert.equal(check(b,'documents:fixture',73129).status,'PASS');
+  change(b);assert.throws(()=>check(b,'documents:fixture',73129),new RegExp(reason));
 });
 function daily() {return {installed:true,enabled:true,verified:true,nextRun:next,folderWatched:true,
   sources:[{source:'local_folder',owner:'daily-task',connected:true,scheduled:true,nextRun:next}]};}

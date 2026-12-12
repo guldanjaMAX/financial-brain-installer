@@ -12,6 +12,8 @@ import { classifyLedgerQuestion } from '../src/lib/ledger-question.js';
 import { mintSessionCookie } from '../src/lib/sessions.js';
 import { storePasskey, sessionGeneration } from '../src/lib/auth-store.js';
 import { fixture as moneyFixture } from './helpers/clean-money-fixture.mjs';
+import { activeChunkSql } from '../src/lib/retained-ingest.js';
+import { currentMemorySql } from '../src/lib/memory-supersession.js';
 
 function setup(t) {
   t.mock.method(Date, 'now', () => Date.parse(NOW));
@@ -313,6 +315,11 @@ async function seedReadableDocument(f) {
   assert.equal(response.status, 200, 'synthetic readable record stored');
 }
 
+// This exact metadata-only page proves that current owner corrections were
+// checked. Its EXISTS guard reads no chunk text and is not document retrieval.
+// Any other projection, source, predicate or bound remains a document read.
+const correctionMetadataSql = `SELECT d.doc_uid,d.meta,d.ingested_at FROM documents d WHERE d.source='owner-notes' AND d.deleted_at IS NULL AND d.content_hash NOT LIKE 'pending:%' AND EXISTS(SELECT 1 FROM chunks c WHERE c.doc_uid=d.doc_uid ${activeChunkSql('c','d')}) AND json_valid(d.meta) AND json_extract(d.meta,'$.owner_correction.version')=1 ${currentMemorySql('d')} ORDER BY d.ingested_at DESC,d.doc_uid LIMIT 9`;
+
 async function tracedRead(f, surface, question, headers) {
   const before = f.calls.length;
   let callbacks = 0;
@@ -328,7 +335,8 @@ async function tracedRead(f, surface, question, headers) {
   assert.equal(response.status, 200);
   assert.ok(body.answer?.trim(), 'answer boundary reached');
   return { body, callbacks, accounts: calls.filter(sql => /FROM fin_accounts a/.test(sql)).length,
-    documents: calls.filter(sql => /chunks/.test(sql)).length };
+    corrections: calls.filter(sql => sql === correctionMetadataSql).length,
+    documents: calls.filter(sql => /chunks/.test(sql) && sql !== correctionMetadataSql).length };
 }
 
 for (const surface of ['routing', 'admin', 'session']) {
@@ -340,6 +348,7 @@ for (const surface of ['routing', 'admin', 'session']) {
     assert.equal(populated.body.ledger?.total_minor, 125000);
     assert.equal(populated.callbacks, 0);
     assert.equal(populated.documents, 0);
+    assert.equal(populated.corrections, surface === 'routing' ? 0 : 1, 'the bounded correction metadata decision is counted separately');
 
     // Change only the posting date. The authorized payee remains recorded and
     // January 1 through the anchored owner day is still completely covered.
@@ -349,6 +358,9 @@ for (const surface of ['routing', 'admin', 'session']) {
     assert.equal(explicit.body.ledger?.kind, 'merchant');
     assert.equal(explicit.body.ledger.coverage.complete, true);
     assert.equal(explicit.body.ledger.found, false);
+    assert.equal(explicit.callbacks, 0);
+    assert.equal(explicit.documents, 0);
+    assert.equal(explicit.corrections, surface === 'routing' ? 0 : 1);
     assert.equal(explicit.body.answer.split('\n')[0], 'No charges found for Vendor LLC from 2026-01-01 to 2026-10-12 on your account ending 1234.');
 
     const actual = await tracedRead(f, surface, 'Vendor LLC this year', headers);
@@ -358,6 +370,7 @@ for (const surface of ['routing', 'admin', 'session']) {
     assert.ok(actual.accounts > 0, 'ordinary account reader reached');
     assert.equal(actual.callbacks, 0, 'no document callback for a recorded payee');
     assert.equal(actual.documents, 0, 'no document retrieval for a recorded payee');
+    assert.equal(actual.corrections, surface === 'routing' ? 0 : 1, 'absence still checks the bounded correction page');
     assert.deepEqual([actual.body.ledger.from, actual.body.ledger.to], ['2026-01-01', '2026-10-12']);
     assert.equal(actual.body.ledger.coverage.complete, true);
     assert.equal(actual.body.ledger.found, false);

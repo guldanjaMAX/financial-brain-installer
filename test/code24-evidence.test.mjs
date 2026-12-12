@@ -62,7 +62,9 @@ test('the adapter receives the apply guard across the child boundary and writes 
       CODE24_TEST_APPLY: '1',
     }, 'APPROVED_RELEASE_APPLY', '{"schemaVersion":1,"phase":"applying"}\n');
     receipt(f, { adapterMode: 'apply', setupStep: 'update-before-finish', lastCheckpoint: 'applying',
-      pendingPhase: 'applying', ownerVersion: N, activeRuntimeVersion: N, site: 'apply-check' });
+      pendingPhase: 'applying', ownerVersion: N, activeRuntimeVersion: N, site: 'apply-check',
+      causeCode: 'APPLY_GUARD', childExit: 1,
+      stderrTail: [`Setup update apply check: {"pendingPhase":"applying","ownerVersion":"${N}","activeRuntimeVersion":"${N}"}`] });
   };
   await runSetupApprovedReleaseUpdate(f.options, f.deps);
 });

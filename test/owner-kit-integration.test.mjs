@@ -14,14 +14,14 @@ test('CLI file URL conversions preserve drive letters and escaped path bytes',()
  const native=join(tmpdir(),'synthetic space % #','cli.mjs');
  assert.equal(fileURLToPath(pathToFileURL(native)),native);
 });
-test('all seven candidate assembly decisions bind the rebuilt C9 kit',()=>{
+test('all seven candidate assembly decisions bind the rebuilt 0.4.48 kit',()=>{
  const engine=read('source/setup-exe/engine/setup.ps1'),smoke=read('source/setup-exe/setup-exe-smoke.ps1'),setup=read('source/setup-exe/setup.ps1');
- assert.ok(engine.includes("financial-brain-0.4.46-33335419ea14bb58.zip"));
- assert.ok(engine.includes("$script:RuntimePackageFilename = 'brain-installer-0.4.46.tgz'"));
- assert.ok(engine.includes("$script:RuntimeBuildTag = '5421b6f077d43f66df433eee0bb308aa12d26377'"));
- assert.ok(smoke.includes("$archive = Join-Path $SmokeRun 'brain-installer-0.4.46.tgz'"));
- assert.ok(smoke.includes("$version[0] -ceq '0.4.46'"));
- assert.ok(smoke.includes('archive check=1520 files; extracted required paths; package version=0.4.46'));
+ assert.ok(engine.includes("financial-brain-0.4.48-71ebcf249e4ff205.zip"));
+ assert.ok(engine.includes("$script:RuntimePackageFilename = 'brain-installer-0.4.48.tgz'"));
+ assert.ok(engine.includes("$script:RuntimeBuildTag = '4981c66f2ab3a58a10dbdcda721e98afc35ae21c'"));
+ assert.ok(smoke.includes("$archive = Join-Path $SmokeRun 'brain-installer-0.4.48.tgz'"));
+ assert.ok(smoke.includes("$version[0] -ceq '0.4.48'"));
+ assert.ok(smoke.includes('archive check=1547 files; extracted required paths; package version=0.4.48'));
  assert.ok(setup.includes('(Join-Path $script:Run $script:RuntimePackageFilename)'));
 });
 test('real candidate CLI verifies kit bytes and rejects tampering after a reached green readback', {skip:!kit},()=>{
@@ -29,7 +29,7 @@ test('real candidate CLI verifies kit bytes and rejects tampering after a reache
  const run=file=>spawnSync(process.execPath,[cli,'--check-engine','--kit-zip',file],{encoding:'utf8'});
  const good=run(kit);assert.equal(good.status,0,good.stderr);
  const plan=JSON.parse(good.stdout);assert.equal(plan.artifactBytesVerified,true);assert.equal(plan.buildReady,true);
- assert.equal(plan.verifiedHooks,60);assert.equal(plan.packageFileCount,1520);
+ assert.equal(plan.verifiedHooks,60);assert.equal(plan.packageFileCount,1547);
  const dir=mkdtempSync(join(tmpdir(),'owner-kit-integrity-'));
  try{
   const bytes=readFileSync(kit);bytes[100]^=1;const file=join(dir,'damaged.zip');writeFileSync(file,bytes);
@@ -44,7 +44,7 @@ test('native source guard binds the candidate separately from the working text e
  assert.ok(source.includes('setup_sha256'));
  assert.ok(source.includes('return $embedded'));
 });
-test('the existing TEST derivative CLI consumes the C9 OWNER source and pins', {skip:!kit},()=>{
+test('the existing TEST derivative CLI consumes the 0.4.48 OWNER source and pins', {skip:!kit},()=>{
  const dir=mkdtempSync(join(tmpdir(),'owner-kit-test-derivative-'));
  try{
   const cli=fileURLToPath(new URL('../make-test-bundle.mjs',visual));
@@ -52,7 +52,7 @@ test('the existing TEST derivative CLI consumes the C9 OWNER source and pins', {
    '--owner-zip',kit,'--test-archive',process.env.OWNER_KIT_ARCHIVE,'--test-identity',process.env.OWNER_KIT_IDENTITY,'--out',join(dir,'derivative')],{encoding:'utf8'});
   assert.equal(child.status,0,child.stderr);
   const receipt=JSON.parse(readFileSync(join(dir,'derivative/test-bundle.json')));
-  assert.equal(receipt.verifiedHooks,60);assert.equal(receipt.testPackageFiles,1520);
-  assert.equal(receipt.ownerZipSha256,'33335419ea14bb580e53e1512f80f1fcfc77c22ee51db13c537aba064dedf87e');
+  assert.equal(receipt.verifiedHooks,60);assert.equal(receipt.testPackageFiles,1547);
+  assert.equal(receipt.ownerZipSha256,'71ebcf249e4ff205940760bedf1747fc8b180169146a3be762fbd1f6d6a2d86f');
  }finally{rmSync(dir,{recursive:true,force:true});}
 });

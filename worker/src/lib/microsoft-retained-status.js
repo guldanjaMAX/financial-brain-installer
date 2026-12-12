@@ -36,21 +36,33 @@ export async function attachMicrosoftRetainedStatus(env, rows, { access = null, 
       const batch = ids.slice(offset, offset + 80);
       try {
         const response = await env.DB.prepare(`/* microsoft-retained-status */
-          SELECT original.doc_uid, original.content_hash,
+          SELECT original.doc_uid, original.content_hash, original.source, source_config.status AS calendar_source_status,
+            CASE WHEN json_valid(status.meta) THEN json_extract(status.meta, '$.microsoft_calendar_observation') END AS status_observation,
+            CASE WHEN json_valid(original.meta) THEN json_extract(original.meta, '$.microsoft_calendar_observation') END AS event_observation,
+            CASE WHEN json_valid(source_config.scope) THEN json_extract(source_config.scope, '$.observation') END AS current_observation,
+            CASE WHEN json_valid(source_config.scope) THEN json_extract(source_config.scope, '$.previous_observation') END AS previous_observation,
             CASE WHEN status.doc_uid IS NOT NULL THEN
               CASE WHEN json_valid(status.meta) AND json_extract(status.meta, '$.retained_source_id')=original.source_id
                 AND json_extract(status.meta, '$.workload')='retained_status'
                 THEN json_extract(status.meta, '$.microsoft_status') END
               ELSE CASE WHEN json_valid(original.meta) AND json_extract(original.meta, '$.status')='cancelled'
                 THEN 'cancelled' ELSE 'active' END END AS provider_status
-          FROM documents original LEFT JOIN documents status
+          FROM documents original LEFT JOIN sources source_config ON source_config.name=original.source AND source_config.kind='microsoft'
+          LEFT JOIN documents status
             ON status.doc_uid=original.source || ':status:' || original.source_id
             AND status.source=original.source AND status.deleted_at IS NULL
           WHERE original.doc_uid IN (${batch.map((_, index) => `?${index + 1}`).join(",")})
             AND original.deleted_at IS NULL`).bind(...batch).all();
         for (const row of response.results || []) {
           if (byId.get(row.doc_uid)?.content_hash === row.content_hash && STATES.has(row.provider_status)) {
-            statusById.set(row.doc_uid, row.provider_status);
+            // A weekly roll retains the completed prior pass until the new one
+            // finishes. Failures and 410 rebaselines still invalidate active times.
+            const seen = row.status_observation ?? row.event_observation;
+            const rolling = row.calendar_source_status === 'pending' && row.previous_observation;
+            const staleCalendar = row.source === 'outlook-calendar' && row.provider_status === 'active' &&
+              (row.calendar_source_status !== 'ready' && !rolling || !row.current_observation ||
+                seen !== row.current_observation && (!rolling || seen !== row.previous_observation));
+            statusById.set(row.doc_uid, staleCalendar ? 'unavailable' : row.provider_status);
           }
         }
       } catch { /* source text remains answerable with explicit status uncertainty */ }

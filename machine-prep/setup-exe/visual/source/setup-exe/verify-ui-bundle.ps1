@@ -1,19 +1,10 @@
 # Independent readback of signed or unsigned launcher resources, without starting the EXE.
-[CmdletBinding()]param([Parameter(Mandatory=$true)][string]$Exe,[Parameter(Mandatory=$true)][string]$SourceRoot,[switch]$TextOnly,[switch]$TestBuild,[string]$TestPlan='',[string]$UpdateBasePin='',[string]$EmbeddedOwnerKit='',[string]$EmbeddedEngine='')
+[CmdletBinding()]param([Parameter(Mandatory=$true)][string]$Exe,[Parameter(Mandatory=$true)][string]$SourceRoot,[switch]$TextOnly,[switch]$TestBuild,[string]$TestPlan='',[string]$UpdateBasePin='',[string]$TestRouteOffer='',[string]$TestSetupWrapper='')
 Set-StrictMode -Version 2.0
 $ErrorActionPreference='Stop'
+if ($TestSetupWrapper -and (-not $TestBuild -or $UpdateBasePin -or $TestRouteOffer)) { throw 'READBACK_TEST_WRAPPER_CONTEXT' }
 . (Join-Path $PSScriptRoot 'engine-source.ps1')
 $liveEngine=Assert-VisualEngineSource $PSScriptRoot
-if ($EmbeddedOwnerKit) {
-    if (-not $EmbeddedEngine -or $TestBuild -or $TextOnly -or $UpdateBasePin) { throw 'READBACK_EMBEDDED_OWNER_INPUTS' }
-    $reviewed=Join-Path $SourceRoot 'embedded-owner'
-    $pins=Get-Content -LiteralPath (Join-Path $reviewed 'owner-kit-pins.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-    if ((Get-FileHash -LiteralPath $EmbeddedEngine -Algorithm SHA256).Hash.ToLowerInvariant() -cne $pins.setup_sha256 -or
-        (Get-FileHash -LiteralPath $EmbeddedOwnerKit -Algorithm SHA256).Hash.ToLowerInvariant() -cne $pins.zip_sha256) {
-        throw 'READBACK_EMBEDDED_OWNER_PIN'
-    }
-    $liveEngine=$EmbeddedEngine
-}
 Add-Type -AssemblyName System.IO.Compression
 $assembly=[Reflection.Assembly]::LoadFile([IO.Path]::GetFullPath($Exe))
 function Hash-Stream($Stream) {
@@ -38,7 +29,11 @@ if ($TestBuild) { $expected+=@('setup-test-journey.js','setup-test-owner.js','se
 $actual=@($manifest.PSObject.Properties | ForEach-Object {$_.Name})
 $expected+='install-update-bridge.ps1'
 if ($UpdateBasePin) { $expected+='install-update-base.json' }
-if ($EmbeddedOwnerKit) { $expected+='owner-client.zip' }
+$offerMembers=@('test-route-a-offer.cjs','test-route-a-offer.json','brain-installer-0.4.49.tgz','brain-installer-0.4.49-runtime-identity.json')
+if ($TestRouteOffer) {
+ if (-not $TestBuild -or -not $UpdateBasePin) { throw 'READBACK_TEST_OFFER_CONTEXT' }
+ $expected+=@('route-a-test-bridge.ps1')+$offerMembers
+}
 if($actual.Count -ne $expected.Count -or @(Compare-Object $expected $actual -CaseSensitive).Count -ne 0){throw 'READBACK_ALLOWLIST'}
 $zip=$assembly.GetManifestResourceStream('bundle.zip')
 if(-not $zip){throw 'READBACK_ZIP_MISSING'}
@@ -54,11 +49,22 @@ try {
   if($hash -cne $manifest.PSObject.Properties[$name].Value){throw 'READBACK_MANIFEST_HASH'}
   $source=if(($name.StartsWith('ui/') -or $name.StartsWith('contracts/'))){Join-Path $SourceRoot $name}else{Join-Path $PSScriptRoot $name}
   if($TestBuild -and $name -ceq 'engine-hooks.json'){$source=$TestPlan}
+  if($TestSetupWrapper -and $name -ceq 'setup.ps1'){$source=$TestSetupWrapper}
   if($name -ceq 'install-update-base.json'){$source=$UpdateBasePin}
-  if($name -ceq 'owner-client.zip'){$source=$EmbeddedOwnerKit}
-  if($EmbeddedOwnerKit -and $name -ceq 'engine-hooks.json'){$source=Join-Path $reviewed 'engine-hooks.json'}
-  if($EmbeddedOwnerKit -and $name -ceq 'engine/setup.ps1'){$source=$liveEngine}
-  if($name -notmatch '\.dll$' -and (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash.ToLowerInvariant() -cne $hash){throw 'READBACK_SOURCE_HASH'}
+  if($TestRouteOffer -and $offerMembers -ccontains $name){$source=Join-Path $TestRouteOffer $name}
+  if(($TestRouteOffer -or $TestSetupWrapper) -and $name -ceq 'ui/flow.json'){
+   $sourceFlow=[IO.File]::ReadAllText($source) | ConvertFrom-Json
+   $stream=$entry.Open()
+   $flowReader=New-Object IO.StreamReader($stream,[Text.Encoding]::UTF8)
+   try {
+    $embedded=$flowReader.ReadToEnd()
+    $fileVersion=[Diagnostics.FileVersionInfo]::GetVersionInfo($Exe).FileVersion
+    if ($fileVersion -ceq $sourceFlow.version -or
+        ([IO.File]::ReadAllText($source).Replace(('"version": "'+$sourceFlow.version+'"'),('"version": "'+$fileVersion+'"'))) -cne $embedded) {
+     throw 'READBACK_ROUTE_TEST_FLOW'
+    }
+   } finally {$flowReader.Dispose()}
+  } elseif($name -notmatch '\.dll$' -and (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash.ToLowerInvariant() -cne $hash){throw 'READBACK_SOURCE_HASH'}
  }
 } finally {$archive.Dispose();$zip.Dispose()}
-Write-Host ('PASS UI bundle allowlist and checksums: '+$expected.Count+' entries; embedded sources byte-equal')
+Write-Host ('PASS UI bundle allowlist and checksums: '+$expected.Count+' entries; embedded sources verified')

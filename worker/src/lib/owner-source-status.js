@@ -1,3 +1,4 @@
+import { OUTLOOK_ATTACHMENT_NOTE } from './cloud-sync-status.js';
 import { normalizeGmailSetAside, normalizeProviderWithheldReasons, normalizeSourceFailureDetail, providerSetAsideOwnerCopy,
   providerNoChangeCheckAt, providerWithheldCheckAt, driveFileAttentionPresentation } from "./source-receipt.js";
 
@@ -128,7 +129,8 @@ export function ownerSourceStatus(source, { label = LABELS[source.kind] || "This
   const fileFailed = aside.fileCount - positive(source.last_failure?.reason_counts?.credential_hold);
   const routineFileHold = aside.fileCount > 0 && fileFailed === source.failed_documents && ["review", "broken"].includes(source.state) &&
     time(source.checked_at, now) !== null && (!code || ["CHECK_OK", "NOT_RECORDED", "INGEST_FAILED"].includes(code));
-  const informationalReason = (code === "bank_safety_net_checked" && source.kind === "bank_activity" &&
+  const attachmentNote = source.kind === 'microsoft' && source.source_status === 'ready' && code === 'OUTLOOK_ATTACHMENT_CONTENTS_NOT_READ';
+  const informationalReason = attachmentNote || (code === "bank_safety_net_checked" && source.kind === "bank_activity" &&
     source.status === "complete" && source.check_verified === true) ||
     (code === "refresh_owner_held" && source.reason === CLOUD_OWNED_REFRESH_REASON);
   const failed = (source.failed_documents > 0 && !routineFileHold) || source.status === "failed" ||
@@ -144,7 +146,10 @@ export function ownerSourceStatus(source, { label = LABELS[source.kind] || "This
     ? `${label} was last checked on ${new Date(checked).toISOString().slice(0, 10)}; updates are planned every ${cadenceDays} days, and newer records have not been checked yet.`
     : Number.isSafeInteger(days) && days >= 2
       ? `${label} was last checked ${days} days ago, within its planned update interval; newer records have not been checked yet.` : null;
-  return make("ok", (olderScheduledCheck || `${label} is up to date.`) + (aside.text ? ` ${aside.text}; nothing you need to do.` : ""));
+  const omissionFollowup = source.documents_with_searchable_text === null
+    ? ". This check did not measure how many records have readable text."
+    : "; nothing you need to do.";
+  return make("ok", (olderScheduledCheck || `${label} is up to date.`) + (attachmentNote ? ` ${OUTLOOK_ATTACHMENT_NOTE}` : "") + (aside.text ? ` ${aside.text}${omissionFollowup}` : ""));
 }
 
 export function sourceStatusSummary(counts) {

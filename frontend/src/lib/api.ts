@@ -245,6 +245,7 @@ export type BankConnection = {
   institution_label: string | null;
   status: string;
   status_detail?: string | null;
+  access_reference_state?: string;
   replacement_ref?: string | null;
   replacement_state?: string | null;
   connected_at?: string | null;

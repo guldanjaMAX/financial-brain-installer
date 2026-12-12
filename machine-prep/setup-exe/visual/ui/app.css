@@ -845,6 +845,9 @@ body:has(.welcome-page) .trust li svg { display: inline-block; vertical-align: -
 .bank-key-fields { display:grid; grid-template-columns:1fr 1fr; gap:16px; margin:14px 0; }
 .bank-key-fields input, #bankEnvironment { width:100%; box-sizing:border-box; }
 .bank-return { font-size:16px; overflow-wrap:anywhere; user-select:all; margin:6px 0 10px; }
+.bank-return-picture { margin:16px 0; padding:16px; border:1px solid var(--control-line); border-radius:var(--radius-control); background:#fff; }
+.bank-return-picture [role="img"] { display:grid; gap:8px; min-inline-size:0; }
+.bank-return-slot { padding:12px; border:1px dashed var(--control-line); border-radius:var(--radius-control); overflow-wrap:anywhere; }
 @media(max-width:560px) { .bank-key-fields { grid-template-columns:1fr; gap:8px; } }
 #bankEnvironment { font:inherit; min-block-size:var(--target); border:1px solid var(--control-line); border-radius:var(--radius-control); padding:var(--space-1) var(--space-2); color:inherit; background:#fff; }
 .done-mark.bank-saved { background:#16804a; box-shadow:none; }

@@ -20,7 +20,7 @@
     "timezone": "America/Phoenix"
   },
   "brain": {
-    "version": "0.4.46",
+    "version": "0.4.48",
     "domain": "brain.acme.com",
     "worker_name": "acme-brain"
   },
@@ -50,7 +50,7 @@
       "_storage_options": "d1 | supabase",
       "d1_database_name": "REPLACE-WITH-slug-brain",
       "d1_database_id": "filled_in_by_provisioner",
-      "_vectorize_index_comment": "The index NAME, not an id. Leave it out (or leave the placeholder) and provision derives <slug>-brain. Two installs must never share one name: the second would adopt the first's vectors.",
+      "_vectorize_index_comment": "The index NAME, not an id. Leave it out (or leave the placeholder) for a creation-specific name derived from the saved D1 ID, avoiding deleted-name reuse. Existing configured names and explicit adoption keep their exact name. An unclaimed legacy default is never adopted or bypassed.",
       "vectorize_index": "filled_in_by_provisioner",
       "drain_cron": "* * * * *",
       "_drain_cron_comment": [
@@ -338,6 +338,11 @@
           }
         }
       ]
+    },
+    "chosen_folders": {
+      "version": 1,
+      "enabled": false,
+      "roots": []
     },
     "upload": {
       "_comment": [

@@ -1,5 +1,5 @@
 # Windows PowerShell 5.1 CI coordinator. Test children are isolated; no setup CLI is invoked.
-[CmdletBinding()]param([Parameter(Mandatory=$true)][string]$Root,[Parameter(Mandatory=$true)][string]$Output)
+[CmdletBinding()]param([Parameter(Mandatory=$true)][string]$Root,[Parameter(Mandatory=$true)][string]$Output,[Parameter(Mandatory=$true)][string]$OwnerKitZip)
 Set-StrictMode -Version 2.0
 $ErrorActionPreference='Stop'
 if($PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1){throw 'POWERSHELL_51_REQUIRED'}
@@ -23,7 +23,7 @@ try {
  }
  $null=Run-Stage 'original-self-test' (Join-Path $Root 'source/setup-exe/self-test.ps1') @()
  # TextOnly compiles this isolated visual launcher's legacy path, leaving the installed text build untouched.
- $null=Run-Stage 'text-compatibility-build' (Join-Path $Root 'source/setup-exe/build.ps1') @('-Destination',(Join-Path $Output 'text-build'),'-TextOnly')
+ $null=Run-Stage 'text-compatibility-build' (Join-Path $Root 'source/setup-exe/build.ps1') @('-Destination',(Join-Path $Output 'text-build'),'-TextOnly','-OwnerKitZip',$OwnerKitZip)
  $sdk=Join-Path $Output 'sdk'
  $prepared=Run-Stage 'sdk-prepare' (Join-Path $Root 'source/setup-exe/prepare-webview-sdk.ps1') @('-LockFile',(Join-Path $Root 'webview2-sdk.lock.example.json'),'-Destination',$sdk)
  $runtimeReady=$false
@@ -31,7 +31,7 @@ try {
  else{Skip-Stage 'runtime-available' 'SDK preparation failed'}
  $built=$false
  if($prepared){
-  $built=Run-Stage 'visual-build-readback' (Join-Path $Root 'source/setup-exe/build.ps1') @('-Destination',(Join-Path $Output 'visual-build'),'-WebViewSdk',$sdk,'-DependencyPins',(Join-Path $Root 'webview2-sdk.lock.example.json'))
+  $built=Run-Stage 'visual-build-readback' (Join-Path $Root 'source/setup-exe/build.ps1') @('-Destination',(Join-Path $Output 'visual-build'),'-WebViewSdk',$sdk,'-DependencyPins',(Join-Path $Root 'webview2-sdk.lock.example.json'),'-OwnerKitZip',$OwnerKitZip)
  }else{Skip-Stage 'visual-build-readback' 'SDK preparation failed; PIN_ME values must be reviewed and filled'}
  if($built){
   $version=(Get-Content (Join-Path $Root 'ui/flow.json') -Raw -Encoding UTF8 | ConvertFrom-Json).version

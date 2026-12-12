@@ -60,7 +60,9 @@ function setup(t) {
   };
   const send = async (message, options) => {
     const r = await worker.fetch(request(message, options), f.env, { waitUntil() {} });
-    return { status: r.status, headers: r.headers, body: r.status === 202 ? null : await r.json() };
+    const wire = await r.text();
+    return { status: r.status, headers: r.headers, body: r.status === 202 ? null : JSON.parse(wire),
+      bytes: Buffer.byteLength(wire) };
   };
   const call = (name, args = {}, { version = CURRENT, id = 1, ...options } = {}) =>
     send(envelope('tools/call', { name, arguments: args }, version, id), { version, ...options });
@@ -122,7 +124,7 @@ test('current requests need no initialize; discovery and all legacy handshakes r
       assert.equal((await f.send(notify, { version })).status, 202);
     }
     const listed = await f.send(f.envelope('tools/list', {}, version), { version });
-    assert.deepEqual(listed.body.result.tools.map(tool => tool.name).sort(), [...TOOLS].sort());
+    assert.deepEqual(listed.body.result.tools.map(tool => tool.name).sort(), [...TOOLS, 'conversations', 'send_help_note'].sort());
     const reply = await f.call('fetch', { id: 'fixture:record' }, { version, id: version });
     assert.equal(reply.status, 200);
     assert.match(reply.body.result.content[0].text, /approved amount is 42/);
@@ -195,14 +197,37 @@ test('intentional GET and notification behavior matches the selected era', async
   assert.equal(dataReads(f.calls).length, 0);
 });
 
+test('money guide sections fit the full reply budget in each protocol version', async t => {
+  const f = setup(t);
+  const sections = {
+    basics: /ANSWER CONTRACT:/,
+    evidence: /payment_evidence/,
+    examples: /^Balances:/m,
+    reference: /Full ordered column catalogue:/,
+  };
+  for (const version of [CURRENT, ...LEGACY]) {
+    for (const [section, marker] of Object.entries(sections)) {
+      const args = section === 'basics' ? {} : { section };
+      const { body, bytes } = await f.call('brain_money_guide', args, { version, id: `${version}-${section}` });
+      assert.equal(body.result.isError, undefined);
+      assert.ok(bytes < 48000, `${version} ${section} has ${bytes} wire bytes`);
+      const text = body.result.content[0].text;
+      assert.equal(body.result.structuredContent.guide, text);
+      assert.match(text, marker);
+    }
+    const invalid = await f.call('brain_money_guide', { section: 'all' }, { version, id: `${version}-invalid` });
+    assert.equal(invalid.body.result.isError, true);
+  }
+});
+
 test('six output schemas cover complete and partial facts without changing text', async t => {
   const f = setup(t);
   const list = (await f.send(f.envelope('tools/list'))).body.result.tools;
-  for (const tool of list) {
+  for (const tool of list.filter(tool => TOOLS.includes(tool.name))) {
     assert.ok(tool.outputSchema, tool.name);
-    assert.equal(tool.annotations.readOnlyHint, true);
+    assert.equal(tool.annotations.readOnlyHint, tool.name !== 'send_help_note');
     assert.equal(tool.annotations.destructiveHint, false);
-    assert.equal(tool.annotations.idempotentHint, true);
+    assert.equal(tool.annotations.idempotentHint, tool.name !== 'send_help_note');
   }
   const check = (name, result) => {
     assert.notEqual(result.isError, true, name);

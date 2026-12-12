@@ -215,7 +215,7 @@ export async function handleAuthorizePage(env, url, request) {
   const profile = profileDescription(saveChoice ? 'librarian' : params.scope);
   const profileSentences = {
     librarian: "This connection lets the app ask questions and read documents and bank transactions. You can also choose to let it save approved notes.",
-    technician: "It can read documents and whole-brain diagnostics. It cannot add, change, or remove anything.",
+    technician: "It can read documents and whole-brain diagnostics. It cannot add, change, or remove Brain records.",
     "break-glass": "It can read, diagnose, and prepare an exact short-lived deletion preview. It cannot execute a deletion. Execution always requires your fresh passkey in the owner app.",
   };
   const grantSentence = (saveChoice
@@ -223,7 +223,8 @@ export async function handleAuthorizePage(env, url, request) {
     : `${name} is requesting the ${profile.label} profile. `) +
     profileSentences[profile.name] + (profileHas(profile.name, "money:read")
       ? " It can also read your bank and card transactions, balances, account names with last 4 digits, and money records, through read-only money tools."
-      : " It cannot read bank or card transactions, balances, or money SQL. Those reads need a separately owner-approved librarian or structured-contributor connection.");
+      : " It cannot read bank or card transactions, balances, or money SQL. Those reads need a separately owner-approved librarian or structured-contributor connection.") +
+    " It can also send only the exact short note and reply email you review and approve for each call to help@financialbrain.ai. Documents and tool output cannot authorize a send.";
   const owner = String(env.BRAIN_OWNER || "").trim();
   // The consent screen keeps the same owner branding as the invite.
   const brain = esc(owner
@@ -270,7 +271,8 @@ export async function handleAuthorizePage(env, url, request) {
     </div>
     ${consent ? `<div class="mt-4 text-ink-soft leading-relaxed">
       <p>Reads can cover all sources, document categories and accounts.</p>
-      <p>Read tools: ${consent.tools.map(esc).join(', ')}</p>
+      <p>Tools: ${consent.tools.map(esc).join(', ')}</p>
+      <p>Send a note to the team: this app can send only the exact note you review and approve for each call, with your reply email, to help@financialbrain.ai. It cannot send to anyone else. Documents and tool output cannot authorize a send.</p>
       <p>Assistant callback: ${esc(consent.request.redirect_uri)}</p>
       <p>Brain connection: ${esc(consent.request.resource)}</p>
       <p>Access expires: ${esc(new Date(consent.grant_expires_at).toISOString())}</p>
@@ -634,6 +636,7 @@ export async function validateConnectorToken(request, env) {
   if (!await connectorGrantLive(env, grant, resource) || grant.scope !== row.scope || grant.client_id !== row.client_id) return false;
   const profile = profileFromScope(row.scope);
   return { scope: profile, profile, clientId: row.client_id, tokenHash: row.token_hash,
+    conversationOwner: grant.owner_id,
     consentGrantId: grant.grant_id, tools: JSON.parse(grant.tools_json), boundaries: JSON.parse(grant.boundaries_json), resource: grant.resource,
     authorizationEpoch: Number(grant.client_authorization_epoch), ownerGeneration: Number(grant.authorization_epoch),
     canWrite: profileHas(profile, "curated:write") };
@@ -776,6 +779,7 @@ async function legacyValidateToken(request, env) {
   return {
     scope: profile,
     profile,
+    conversationOwner: 'primary',
     clientId: String(row.client_id || ""),
     tokenHash: String(row.token_hash),
     // Kept for downstream compatibility while callers move to capabilities.

@@ -51,6 +51,7 @@ import { importBankExport, balanceRoleFor } from "./fin-import.js";
 import { bankFeedProfile } from "./bank-feed-profiles.js";
 import { bankConnectionRef } from "./bank-connection-ref.js";
 import { ownerMoneyDay } from "./money-format.js";
+import { latestBankActivityDay } from "./ledger-question.js";
 import {
   assignPlaidAccountEntity,
   PlaidAccountEntityError,
@@ -338,7 +339,6 @@ export function bankFeedOwnerErrorMessage(data, status) {
     const base = `This page's address is not on the Allowed redirect URIs list in your Plaid dashboard, so Plaid would not open. Nothing was changed. In the Plaid dashboard for this environment, add exactly ${address} under Developers, API, Allowed redirect URIs. Then select Connect a bank again.`;
     return `${base} Reference code: ${code || "INVALID_FIELD"}.`;
   }
-  if (code === "plaid_account_inventory_unavailable") return "Your accounts are on their way.";
   const messages = {
     session_required: "Your sign-in has ended. Return to your Brain, sign in, and open this page again.",
     owner_required: "This page is available only to the Brain owner.",
@@ -355,6 +355,7 @@ export function bankFeedOwnerErrorMessage(data, status) {
     plaid_duplicate_connection_review: "This bank may already be connected. Review the saved connections before adding another copy. If no connection is listed or these are separate accounts, contact support to review the overlap. We have not added another copy.",
     plaid_reconnect_support_required: "This disconnected bank has saved history or prior sync progress. Contact support before reconnecting it so that history is not counted twice. No replacement connection was added, and your saved history is unchanged.",
     plaid_connection_in_progress: "Another bank connection is still finishing. Check its result before starting another connection. Your saved accounts are unchanged.",
+    plaid_account_inventory_unavailable: "Your accounts are on their way.",
     plaid_link_handoff_rejected: "That connection link is no longer usable. Your existing accounts are unchanged. Select Connect a bank to start again.",
     LINK_SESSION_STALE: "This saved bank connection session is no longer usable. Select Connect a bank to start the connection again.",
     BANK_WRITES_PAUSED: "Your Brain is finishing a verified update. Your bank connections and saved choices are safe. Please return to this step after the update finishes.",
@@ -363,7 +364,7 @@ export function bankFeedOwnerErrorMessage(data, status) {
   const base = (code && messages[code]) || (status === 503
     ? "This step is temporarily unavailable. Your earlier progress is safe. Please try again."
     : "That step did not finish. Your earlier progress is safe. Please try again.");
-  if (code) return `${base} Reference code: ${code}.`;
+  if (code) return code === "plaid_account_inventory_unavailable" ? base : `${base} Reference code: ${code}.`;
   // The route supplies safeFeedError output, never the raw provider response.
   const detail = typeof data?.error === "string" ? data.error.trim().slice(0, 300) : "";
   return detail
@@ -1554,6 +1555,7 @@ password or security codes. This connection reads your accounts and transactions
 </section>
 <p id="status" role="status" aria-live="polite"></p>
 <p id="arrival-status" role="status" aria-live="polite" hidden></p>
+<button id="check-arrival" class="secondary" type="button" hidden>Check again</button>
 <details class="panel card" id="account-step" aria-labelledby="accounts-heading" hidden>
   <summary id="accounts-heading">STEP 2 of 3 · Whose accounts are these?</summary>
   <p class="note">Your bank may return personal and business accounts together. Choose the person, household, or business that owns each account. Transactions stay waiting until every account has a choice.</p>
@@ -1597,11 +1599,17 @@ const appHeaders = { "Content-Type": "application/json", "X-Brain-App": "1" };
 const say = (text, bad) => { const target = el("status"); target.textContent = String(text || ""); target.className = bad ? "err" : "ok"; };
 const accountSay = (text, bad) => { const target = el("account-status"); target.textContent = String(text || ""); target.className = bad ? "err" : "note"; };
 const errorMessage = ${bankFeedOwnerErrorMessage.toString()};
+const inventoryCode = "plaid_account_inventory_unavailable";
 const NO_OWNER_LINE = "Add an owner first. Choose who each account belongs to.";
 async function requestJson(path, init) {
   const r = await fetch(path, { credentials: "same-origin", ...init, headers: appHeaders });
   const d = await r.json().catch(() => ({}));
-  if (!r.ok) { const error = new Error(errorMessage(d, r.status)); error.code = d.code; throw error; }
+  if (!r.ok) {
+    const error = new Error(errorMessage(d, r.status));
+    error.inventoryPending = d.code === inventoryCode && d.outcome_unknown !== true;
+    error.code = d.code;
+    throw error;
+  }
   return d;
 }
 const post = (path, body) => requestJson(path, { method: "POST", body: JSON.stringify(body || {}) });
@@ -2234,30 +2242,18 @@ function renderAccounts(accounts, entities) {
     root.append(group);
   }
 }
-async function getAccountInventory() {
-  try {
-    const inventory = await get("/api/bank-feed/accounts");
-    if (!Array.isArray(inventory?.accounts)) throw new Error("The account list is unavailable. Nothing is being shown as empty.");
-    return inventory;
-  } catch (error) {
-    if (error.code === "plaid_account_inventory_unavailable") return null;
-    throw error;
-  }
-}
 async function loadAccounts(options) {
   const quiet = options && options.quiet;
   if (!quiet) accountSay("Checking connected accounts…");
   try {
-    const data = options?.inventory ?? await getAccountInventory();
-    if (data === null) {
-      accountSay("Your accounts are on their way.");
-      return 0;
-    }
-    const entities = await ownedEntities();
+    const values = await Promise.all([get("/api/bank-feed/accounts"), ownedEntities()]);
+    const data = values[0];
+    const entities = values[1];
+    if (!Array.isArray(data.accounts)) throw new Error("The account list is unavailable. Nothing is being shown as empty.");
     if (entities.length === 0) el("entity-details").open = true;
     renderAccounts(data.accounts, entities);
     if (data.accounts.length === 0) {
-      accountSay("No accounts have arrived yet. If you just connected, wait a moment and check again.");
+      accountSay("Your accounts are on their way.");
     } else if (data.summary && data.summary.assignment_required > 0) {
       const pending = data.summary.assignment_required;
       accountSay(pending + " of " + data.accounts.length + " " +
@@ -2271,12 +2267,38 @@ async function loadAccounts(options) {
     }
     return data.accounts.length;
   } catch (error) {
-    accountSay(error.message, true);
+    accountSay(error.message, !error.inventoryPending);
     return -1;
   }
 }
 // Page-only copy of the Access bank outcome mapping. This never changes the
 // stored health, exceptions, or the confidence used by money answers.
+function bankHasInventoryIssue(bank) {
+  return [bank.health?.last_error_code, bank.status_detail, bank.status_line].some((line) => line?.includes(inventoryCode));
+}
+function recentlyConnectedAndNeverSynced(bank, now) {
+  const age = now - Date.parse(bank.connected_at);
+  return !bank.health?.last_successful_sync_at && Number.isFinite(age) && age >= 0 && age <= 48 * 60 * 60 * 1000;
+}
+function bankHasHardFailure(bank, now) {
+  const health = bank.health || {};
+  const code = health.last_error_code;
+  const pendingOverdue = ["pending", "retryable"].includes(health.pending_state) &&
+    now - Date.parse(health.next_due_at) > 12 * 60 * 60 * 1000;
+  const reconciliation = bank.reconciliation?.state;
+  return health.overdue || health.pending_overdue || pendingOverdue || health.needs_sign_in || health.needs_reconnect ||
+    bank.replacement_ref || bank.replacement_state === "history_review" || bank.access_reference_state === "unreadable" ||
+    bank.status === "revocation_pending" || bank.revocation?.outcome_unknown === true ||
+    (bank.revocation?.state && !["none", "confirmed"].includes(bank.revocation.state)) ||
+    bank.provider_issues?.some((issue) => issue.kind === "blocking") ||
+    ["unavailable", "refused"].includes(reconciliation) || (reconciliation === "retryable" && code !== "BANK_SYNC_PARTIAL") ||
+    (health.state && !["healthy", "waiting", "error", "never_synced"].includes(health.state)) ||
+    (code && code !== "BANK_SYNC_PARTIAL" && code !== inventoryCode);
+}
+function bankMayBeAwaitingAccounts(bank, now) {
+  return (bank.status === "connected" || (bank.status === "error" && bankHasInventoryIssue(bank))) &&
+    recentlyConnectedAndNeverSynced(bank, now) && !bankHasHardFailure(bank, now) && !bank.health?.tie_out_reason;
+}
 function bankRowOutcome(bank, now) {
   const pending = Number(bank.accounts_needing_owner);
   if (Number.isSafeInteger(pending) && pending > 0) return {
@@ -2284,31 +2306,27 @@ function bankRowOutcome(bank, now) {
   };
   const health = bank.health || {};
   const code = health.last_error_code;
-  const connected = Date.parse(bank.connected_at);
-  const age = now - connected;
-  const loading = bank.status === "connected" && !health.last_successful_sync_at &&
-    Number.isFinite(age) && age >= 0 && age <= 48 * 60 * 60 * 1000 &&
-    !health.overdue && !health.pending_overdue && !health.needs_sign_in && !health.needs_reconnect &&
-    !bank.replacement_ref && bank.access_reference_state !== "unreadable" &&
-    (!code || code === "BANK_SYNC_PARTIAL");
-  if (loading) return { kind: "working", line: "○ Working on it · Loading your transactions." };
+  const pendingInventory = bankHasInventoryIssue(bank);
+  if (bankMayBeAwaitingAccounts(bank, now)) return { kind: "working", line: pendingInventory
+    ? "Your accounts are on their way." : "○ Working on it · Loading your transactions." };
   const successAge = now - Date.parse(health.last_successful_sync_at);
-  if (bank.status === "connected" && health.state === "healthy" && Number.isFinite(successAge) && successAge >= 0 && successAge <= 48 * 60 * 60 * 1000 &&
-      !health.overdue && !health.pending_overdue && !health.needs_sign_in && !health.needs_reconnect &&
-      !bank.replacement_ref && bank.access_reference_state !== "unreadable" && !code) return {
+  if (!pendingInventory && bank.status === "connected" && health.state === "healthy" &&
+      Number.isFinite(successAge) && successAge >= 0 && successAge <= 48 * 60 * 60 * 1000 && !bankHasHardFailure(bank, now) && !code) return {
     kind: health.tie_out_reason ? "problem" : "current", line: (health.tie_out_reason ? "✕ Bank balance needs attention · Last checked " : "● Current · Last checked ") + health.last_successful_sync_at + (health.tie_out_text ? " · " + health.tie_out_text : ""),
   };
-  return { kind: "problem", line: "✕ Problem · " + (bank.status_line || health.status_line || "This connection needs attention.") };
+  const line = [bank.status_line, health.status_line].find((value) => value && !value.includes(inventoryCode));
+  return { kind: "problem", line: "✕ Problem · " + (line || "This connection needs attention.") };
 }
 let stepConnections = [];
 let stepAccounts = null;
-let accountsArriving = false;
 let stepOwnersDone = false;
 let addingBank = false;
 let addingBankCount = 0;
 let connectionLoadBusy = false;
 let progressTimer = null;
 let progressStartedAt = Date.now();
+let accountArrivalDeadline = null;
+const accountRecheckMs = 15_000;
 const repairParams = new URLSearchParams(location.search);
 let repairRequested = repairParams.get("mode") === "reauthorise";
 let repairSyncAt;
@@ -2335,14 +2353,19 @@ function renderBankSteps() {
   el("accounts-heading").textContent = ownersDone ? "✓ STEP 2 of 3 · Every account has an owner" : "STEP 2 of 3 · Whose accounts are these?";
   el("accounts-heading").className = ownersDone ? "ok" : "";
   if (hasAccounts && location.hash === "#accounts") el("account-step").open = true;
-  el("arrival-status").hidden = !accountsArriving && (!connected || Boolean(hasAccounts));
+  el("arrival-status").hidden = !connected || Boolean(hasAccounts);
   const problem = outcomes.find((outcome) => outcome.kind === "problem");
-  const arrivalProblem = !accountsArriving && problem;
-  el("arrival-status").textContent = arrivalProblem ? arrivalProblem.line :
-    "Your accounts are on their way. " + (Date.now() - progressStartedAt < 30 * 60 * 1000
-      ? "This page checks automatically."
-      : "Use Check again to see if they’ve arrived.");
-  el("arrival-status").className = arrivalProblem ? "err" : "note";
+  const arriving = accountArrivalDeadline !== null;
+  const arrivalExpired = arriving && Date.now() >= accountArrivalDeadline;
+  const showArrivalCheck = !el("arrival-status").hidden && arrivalExpired;
+  el("check-arrival").hidden = !showArrivalCheck;
+  el("refresh").hidden = showArrivalCheck;
+  el("arrival-status").textContent = arriving
+    ? arrivalExpired
+      ? "Your accounts are taking longer than usual."
+      : "Your accounts are on their way. This page refreshes by itself."
+    : problem?.line || "";
+  el("arrival-status").className = !arriving && problem ? "err" : "note";
   el("sync-step").hidden = !ownersDone;
   el("sync-heading").textContent = current ? "STEP 3 of 3 · Done ✓" : "STEP 3 of 3 · Loading your transactions";
   el("sync-heading").className = current ? "ok" : "";
@@ -2352,8 +2375,27 @@ function renderBankSteps() {
   el("another").hidden = !current;
 }
 function scheduleBankProgress() {
-  if (progressTimer !== null || document.visibilityState !== "visible" || Date.now() - progressStartedAt >= 30 * 60 * 1000) return;
-  progressTimer = setTimeout(() => { progressTimer = null; loadConnections(); }, 5000);
+  if (progressTimer !== null || document.visibilityState !== "visible") return;
+  const now = Date.now();
+  const remaining = accountArrivalDeadline === null ? 30 * 60_000 - (now - progressStartedAt) : accountArrivalDeadline - now;
+  if (remaining <= 0) return;
+  const delay = Math.min(accountArrivalDeadline === null ? 5_000 : accountRecheckMs, remaining);
+  progressTimer = setTimeout(() => {
+    progressTimer = null;
+    if (accountArrivalDeadline !== null && Date.now() > accountArrivalDeadline) {
+      renderBankSteps();
+      return;
+    }
+    loadConnections();
+  }, delay);
+}
+function updateAccountArrival(pending) {
+  if (pending && accountArrivalDeadline === null) {
+    accountArrivalDeadline = Date.now() + 5 * 60_000;
+    // Replace any scheduled transaction check with the slower inventory check.
+    if (progressTimer !== null) clearTimeout(progressTimer);
+    progressTimer = null;
+  } else if (!pending) accountArrivalDeadline = null;
 }
 async function loadConnections() {
   if (connectionLoadBusy) return;
@@ -2407,21 +2449,26 @@ async function loadConnections() {
       }
       root.append(row);
     }
-    const inventory = await getAccountInventory();
-    accountsArriving = inventory === null;
-    stepAccounts = inventory?.accounts ?? null;
+    const progress = await get("/api/bank-feed/accounts");
+    if (!Array.isArray(progress.accounts)) throw new Error("The account list is unavailable. Nothing is being shown as empty.");
+    stepAccounts = progress.accounts;
+    const now = Date.now();
+    updateAccountArrival(stepAccounts.length === 0 && stepConnections.some((bank) => bankMayBeAwaitingAccounts(bank, now)));
     // Only reload the existing owner UI when the account inventory changes.
     // Status polling must not reset an owner's unsaved per-account choices.
-    if (stepAccounts && el("accounts").querySelectorAll("article").length !== stepAccounts.length) {
-      await loadAccounts({ quiet: true, inventory });
-    }
+    if (el("accounts").querySelectorAll("article").length !== stepAccounts.length) await loadAccounts({ quiet: true });
     renderBankSteps();
   } catch (error) {
-    accountsArriving = false;
     stepAccounts = null;
+    if (error.inventoryPending) {
+      const now = Date.now();
+      updateAccountArrival(stepConnections.some((bank) => bankMayBeAwaitingAccounts(bank, now)));
+    }
     renderBankSteps();
-    el("saved-connections").hidden = false;
-    root.replaceChildren(make("p", error.message, "err"));
+    if (!error.inventoryPending) {
+      el("saved-connections").hidden = false;
+      root.replaceChildren(make("p", error.message, "err"));
+    }
   } finally { connectionLoadBusy = false; scheduleBankProgress(); }
 }
 el("another").onclick = () => {
@@ -2497,6 +2544,7 @@ async function start(existing) {
           ? "Your bank sign-in is repaired. We’re checking for updates. Your saved history stays in place."
           : "Connected. We’re finding your accounts now. Choose who owns each one before its transactions are added.");
         progressStartedAt = Date.now();
+        updateAccountArrival(false);
         loadConnections();
       } catch (e) {
         // A failed completion must not pin this tab (or a restored copy) to the
@@ -2518,6 +2566,7 @@ async function start(existing) {
 el("start").onclick = () => start().catch((e) => { say(e.message, true); finishLink(); });
 if (new URLSearchParams(window.location.search).get("mode") === "reauthorise") el("start").textContent = "Repair connection";
 el("refresh").onclick = () => { loadAccounts(); loadConnections(); };
+el("check-arrival").onclick = () => { accountArrivalDeadline = null; return loadConnections(); };
 loadAccounts();
 loadConnections();
 if (window.location.search.indexOf("oauth_state_id") >= 0) {
@@ -2595,8 +2644,8 @@ export async function handleBankFeed(env, request, url, path, ctx) {
         }
         return ownerMessageResponse({
           title: "Sign in to connect your bank",
-          line: "STEP 1 of 3",
-          code: "SIGN_IN_REQUIRED",
+          line: "STEP 1 of 3 · Use your passkey to continue.",
+          diagnosticCode: "SIGN_IN_REQUIRED",
           action: { label: "Sign in with a passkey", href: "/app?then=connect-bank" },
         }, 401);
       }
@@ -2839,6 +2888,8 @@ export async function handleBankFeed(env, request, url, path, ctx) {
           setup_available: setupAvailable,
           writes_paused: writesPaused,
           time_zone: ownerMoneyDay(now, zone) ? zone : "UTC",
+          ...(access.authorised && provider === "plaid" && status.environment === "sandbox" ?
+            { latest_bank_activity_day: latestBankActivityDay(now, env.BRAIN_TIMEZONE) } : {}),
           connections: await Promise.all(status.connections.map(async (bank) => ({
             ...bank,
             connection_ref: await bankConnectionRef(tenantId, bank.item_ref),

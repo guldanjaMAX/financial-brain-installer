@@ -194,7 +194,7 @@ test('update finishes local work and withholds Done when the source recheck stay
   assert.doesNotMatch(completion.at(-1).message, /Done\./);
 });
 
-for (const throughSchema of [88, 94, 95, 96, 97]) test(`ledger ${throughSchema} update reaches schema 101 once and says Done after the Worker answer checks`, async t => {
+for (const throughSchema of [88, 94, 95, 96, 97]) test(`ledger ${throughSchema} update reaches schema 104 once and says Done after the Worker answer checks`, async t => {
   const resume = throughSchema === 94;
   const f = updateFixture(t, { throughSchema, recordedSchema: 88, resume,
     ...(resume ? { installedVersion: VERSION } : {}),
@@ -289,7 +289,7 @@ for (const throughSchema of [88, 94, 95, 96, 97]) test(`ledger ${throughSchema} 
   f.options.selfcheckCheckpointOptions = { directory: f.root + '/selfcheck', macAcl() {}, windowsAcl() {} };
   const receipts = [];
   f.options.answerSelfcheckOptions = { resolveKey: () => KEY, request: async (url, init) => {
-    assert.equal(await schema(), 101);
+    assert.equal(await schema(), 104);
     assert.equal((await query(citationIndex)).results.length, 1);
     const clock = t.mock.method(Date, 'now', () => Date.parse('2026-12-05T19:00:00Z'));
     try {
@@ -301,20 +301,20 @@ for (const throughSchema of [88, 94, 95, 96, 97]) test(`ledger ${throughSchema} 
   const output = [];
   t.mock.method(console, 'log', (...args) => output.push(args.join(' ')));
   await f.run();
-  assert.deepEqual(outcomes, [{ applied: 101 - throughSchema, schemaVersion: 101 }]);
+  assert.deepEqual(outcomes, [{ applied: 104 - throughSchema, schemaVersion: 104 }]);
   const after = await ledger();
   assert.deepEqual(after.slice(0, throughSchema), before);
   assert.deepEqual(after.slice(throughSchema).map(row => row.version),
-    Array.from({ length: 101 - throughSchema }, (_, i) => throughSchema + i + 1));
+    Array.from({ length: 104 - throughSchema }, (_, i) => throughSchema + i + 1));
   assert.equal(after[94].name, '0095_answer_selfcheck_newest');
   assert.equal(after[96].name, '0097_answer_selfcheck_citation_index');
-  assert.equal(after.at(-1).name, '0101_history_load');
+  assert.equal(after.at(-1).name, '0104_owner_saved_images');
   assert.deepEqual(sleeps, resume ? [10_000] : []);
   assert.equal(overloads, resume ? 1 : 0);
   assert.equal(statements.filter(sql => sql === 'SELECT 1').length, throughSchema >= 95 ? 0 : resume ? 2 : 1);
   assert.equal(statements.filter(sql => /CREATE INDEX.*idx_documents_answer_selfcheck_newest/iu.test(sql)).length, throughSchema < 97 ? 1 : 0,
     'migration 97 must actually create the ordering index');
-  assert.deepEqual(await migrate(f.manifestPath), { applied: 0, schemaVersion: 101 });
+  assert.deepEqual(await migrate(f.manifestPath), { applied: 0, schemaVersion: 104 });
   assert.deepEqual(await ledger(), after);
   assert.deepEqual(await countCorpus(), corpus);
   assert.equal(f.state().enabled, true);
@@ -416,3 +416,46 @@ for(const stage of ['migration','deployment','health'])test(`${stage} failure re
   assert.equal(f.state().enabled,false);
   assert.ok(f.transaction(),'unsafe remote state retains its durable fence');
 });
+
+const FDA_UPDATE_LINE = 'One switch to turn on: in System Settings > Privacy & Security > Full Disk Access, turn on "Financial Brain Messages". Messages capture then resumes by itself within a minute.';
+
+for (const platform of ['darwin', 'win32']) {
+  for (const reason of ['full_disk_access_denied', 'capture_unverified', null]) {
+    test(`update completion carries one Messages permission action only for a denied Mac proof: ${platform}/${reason}`, async t => {
+      const f = updateFixture(t, { acceptanceOptions: { healthyRetrieval: true } });
+      const manifest = f.manifest(); manifest.corpora.imessage = { enabled: true };
+      writeFileSync(f.manifestPath, JSON.stringify(manifest));
+      const output = [], completions = [];
+      let released = false, scheduled = 0;
+      t.mock.method(console, 'log', (...args) => output.push(args.join(' ')));
+      Object.assign(f.options, {
+        platform,
+        withBrainLifecycleLockWait: async (_request, task) => {
+          try { return await task({ assertOwned() {} }); } finally { released = true; }
+        },
+        registerImessageCapture: async () => ({ status: 'unchanged' }),
+        reportUpdateCompletion: result => { completions.push(result); output.push(result.message); },
+        reportUpdateGuidance: message => output.push(message),
+        imessageRepair: {
+          reserve: () => { assert.equal(released, true, 'capture must not run under the update lease');
+            return { assertOwned() {}, release() {} }; },
+          fence: () => null, optedIn: () => true,
+          inspect: () => ({ enabled: true, installed: true, loaded: true, exact: true }),
+          readWatermark: () => 1, executable: () => '/fixture/Financial Brain Messages',
+          run: () => { scheduled++; return reason ? { reason } : { complete: true, highWater: 1, accepted: 0 }; },
+        },
+      });
+      await f.run();
+      assert.ok(f.events.includes('health:exact') && f.events.includes('acceptance'), 'real update decisions reached');
+      assert.equal(scheduled, platform === 'darwin' ? 1 : 0, 'Windows never checks Messages');
+      assert.equal(completions.length, 1);
+      assert.equal(completions[0].status, 'verified', 'informational capture guidance creates no update admission gate');
+      assert.match(completions[0].message, /^Done\./u);
+      if (platform === 'darwin' && reason === 'full_disk_access_denied') {
+        assert.equal(completions[0].message.split('\n').at(-1), FDA_UPDATE_LINE, 'the quiet owner receipt carries the action');
+        assert.equal(output.join('\n').split(FDA_UPDATE_LINE).length - 1, 1, 'one line, no trailing duplicate');
+        assert.ok(output.findIndex(line => line.includes(FDA_UPDATE_LINE)) < output.findIndex(line => line.startsWith('One last step:')));
+      } else assert.doesNotMatch(output.join('\n'), /One switch to turn on|Full Disk Access/u);
+    });
+  }
+}

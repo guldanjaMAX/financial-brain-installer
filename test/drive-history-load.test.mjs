@@ -1,6 +1,122 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {fixture,start,slice,scope,catchup,indexed,promote} from './fixtures/drive-history.mjs';
+
+async function reconnectFixture(t,{promoted=true}={}) {
+ const f=await fixture(t),base='https://history.invalid',prefix='/api/oauth/google';
+ f.env.GOOGLE_CLOUD_SOURCES=JSON.stringify({drive:{scope:f.scope,writers_quiescent:true}});
+ const owner={...await f.ownerHeaders(),Origin:base};let exchanges=0,invalid=false;
+ t.mock.method(globalThis,'fetch',async(url,options)=>{
+  if(new URL(url).origin!=='https://oauth2.googleapis.com')return f.transport(url,options);
+  exchanges++;
+  if(invalid)return Response.json({error:'invalid_grant'},{status:400});
+  return Response.json({access_token:'fixture-reconnected',refresh_token:'fixture-refresh',token_type:'Bearer',
+   scope:'https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/drive.readonly',expires_in:3600});
+ });
+ const consent=(path,method='GET',headers=owner)=>f.worker.fetch(new Request(base+prefix+path,{method,headers}),f.env,{});
+ const reconnect=async()=>{
+  const response=await consent('/start','POST');assert.equal(response.status,200);
+  const state=new URL((await response.json()).authorization_url).searchParams.get('state');
+  assert.equal((await consent('/callback?state='+state+'&code=fixture-code','GET',
+   {Cookie:response.headers.get('Set-Cookie').split(';')[0]})).status,303);
+  return (await consent('/status')).json();
+ };
+ assert.equal((await reconnect()).connected,true,'real initial consent exchange completed');
+ await start(f);await slice(f);indexed(f);if(promoted)await promote(f);
+ const content=()=>['documents','chunks','vector_outbox'].map(table=>f.rows('SELECT * FROM '+table));
+ const retained=content();
+ for(const table of ['documents','chunks','vector_outbox'])for(const action of ['INSERT','UPDATE','DELETE'])
+  f.sqlite.exec(`CREATE TRIGGER reconnect_no_${table}_${action} BEFORE ${action} ON ${table} BEGIN SELECT RAISE(ABORT,'reconnect-must-not-rewrite'); END`);
+ return {...f,consent,reconnect,exchanges:()=>exchanges,invalid:value=>{invalid=value;},
+  assertRetained:()=>assert.deepEqual(content(),retained,'reconnect and ownership changes perform zero corpus rewrites')};
+}
+async function loseGrant(f,loss) {
+ if(loss==='Disconnect') {
+  assert.equal((await f.consent('/disconnect','POST')).status,200);
+  assert.equal(f.first('SELECT * FROM google_cloud_connections'),null,'Disconnect decision deleted the grant');
+ } else {
+  f.advance(3600001);f.invalid(true);
+  const {googleCloudAccessToken}=await import('../worker/src/lib/google-consent.js');
+  const result=await googleCloudAccessToken(f.env,{expectedStateHash:JSON.parse(f.row().binding).consent});
+  assert.equal(result.code,'TokenExpired');
+  assert.equal(f.exchanges(),2,'real refresh exchange reached invalid_grant');
+  assert.equal(f.first('SELECT token_sealed FROM google_cloud_connections').token_sealed,null,'invalid_grant cleared ciphertext');
+  f.invalid(false);
+ }
+}
+for(const loss of ['invalid_grant','Disconnect'])test(`managed Drive same-account reconnect after ${loss} preserves authority with zero reingest`,async t=>{
+ const f=await reconnectFixture(t),before=f.row(),job=f.first('SELECT * FROM refresh_history_loads');
+ await loseGrant(f,loss);const exchanges=f.exchanges();
+ assert.equal((await f.reconnect()).connected,true);assert.equal(f.exchanges(),exchanges+1,'real replacement consent exchange reached');
+ assert.equal((await f.consent('/enroll','POST')).status,200,'same-account history enrolment succeeds after grant loss');
+ assert.equal(f.row().binding,before.binding);assert.equal(f.row().cursor,before.cursor);
+ assert.deepEqual(f.first('SELECT * FROM refresh_history_loads'),job);
+ await f.client.returnToLaptop('drive');const checks=f.calls.filter(x=>x.path.endsWith('/changes')).length;
+ await catchup(f);await slice(f);
+ assert.ok(f.calls.filter(x=>x.path.endsWith('/changes')).length>checks,'returned laptop performed a real provider check');
+ assert.equal((await f.client.historyProgress('drive')).catchupComplete,true);f.assertRetained();
+});
+test('managed Drive return to laptop then owner re-enrolment preserves the advanced checkpoint',async t=>{
+ const f=await reconnectFixture(t);await f.client.returnToLaptop('drive');
+ await catchup(f);f.delta([],'returned_3');await slice(f);
+ const before=f.row(),job=f.first('SELECT * FROM refresh_history_loads');
+ assert.equal(before.mode,'laptop');assert.equal(JSON.parse(before.cursor).feed,'returned_3','returned laptop checkpoint decision reached');
+ await assert.rejects(()=>promote(f),'old promotion request cannot restore returned ownership');
+ assert.ok(f.requests.includes('history-promote'),'promotion decision reached');
+ assert.equal((await f.consent('/enroll','POST')).status,200,'explicit owner re-enrolment restores cloud ownership');
+ assert.equal(f.row().mode,'cloud');assert.equal(f.row().cursor,before.cursor);assert.equal(f.row().binding,before.binding);
+ assert.equal(f.row().generation,before.generation+1);assert.deepEqual(f.first('SELECT * FROM refresh_history_loads'),job);
+ assert.equal((await f.consent('/enroll','POST')).status,200);assert.equal(f.row().generation,before.generation+1,'replay does not reacquire ownership');
+ f.assertRetained();
+});
+for(const loss of ['invalid_grant','Disconnect'])test(`managed Drive wrong-account reconnect after ${loss} remains refused before any content read`,async t=>{
+ const f=await reconnectFixture(t);await loseGrant(f,loss);const before=f.row();f.cloudAccount('other_account');
+ const checks=f.calls.filter(x=>x.path.endsWith('/about')).length,exchanges=f.exchanges();
+ const status=await f.reconnect();
+ assert.equal(f.exchanges(),exchanges+1,'candidate grant exchange reached');
+ assert.equal(f.calls.filter(x=>x.path.endsWith('/about')).length,checks+1,'candidate Drive identity decision reached');
+ assert.equal(status.connected,false);assert.equal(status.issue,'drive_account_mismatch');
+ assert.equal((await f.consent('/enroll','POST')).status,409);
+ assert.deepEqual(f.row(),before);f.assertRetained();
+});
+test('managed Drive initial history cannot bypass promotion through owner re-enrolment',async t=>{
+ const f=await reconnectFixture(t,{promoted:false}),before=f.row(),job=f.first('SELECT * FROM refresh_history_loads');
+ assert.equal(job.baseline_done,1);assert.equal(job.catchup_done,1);assert.equal(job.promoted_generation,null);
+ assert.equal((await f.consent('/status')).status,200,'owner preparation route reached');
+ assert.equal((await f.consent('/enroll','POST')).status,503);
+ assert.deepEqual(f.row(),before);await promote(f);
+ assert.equal((await f.consent('/enroll','POST')).status,200,'normal promotion is the positive decision control');f.assertRetained();
+});
+test('managed Drive re-enrolment refuses a live laptop lease and accepts the finished checkpoint',async t=>{
+ const f=await reconnectFixture(t);await f.client.returnToLaptop('drive');
+ const owned=await f.client.claimLaptop('drive',await f.client.read('drive')),before=f.row();
+ assert.ok(f.requests.includes('claim'));assert.ok(before.expires_at>f.clock(),'live ownership decision reached');
+ assert.equal((await f.consent('/enroll','POST')).status,503);assert.deepEqual(f.row(),before);
+ await f.client.finishLaptop('drive',owned,{failed:false});
+ assert.equal((await f.consent('/enroll','POST')).status,200);f.assertRetained();
+});
+test('managed Drive re-enrolment failure rolls back ownership and can retry without reingesting',async t=>{
+ const f=await reconnectFixture(t);await f.client.returnToLaptop('drive');const before=f.row();
+ const batch=f.env.DB.batch.bind(f.env.DB);let decisions=0;
+ f.env.DB.batch=async statements=>{decisions++;return batch(statements);};
+ f.control.failOn=/UPDATE refresh_sources SET binding=/;
+ assert.equal((await f.consent('/enroll','POST')).status,503);assert.equal(decisions,1,'ownership transaction decision reached');
+ assert.deepEqual(f.row(),before);f.control.failOn=null;
+ assert.equal((await f.consent('/enroll','POST')).status,200);f.assertRetained();
+});
+test('managed Drive reconnect fences a changed history authority before publishing the replacement grant',async t=>{
+ const f=await reconnectFixture(t);await loseGrant(f,'Disconnect');
+ const batch=f.env.DB.batch.bind(f.env.DB);let decisions=0;
+ f.env.DB.batch=async statements=>{
+  if(statements.some(s=>s.sql.includes('UPDATE google_cloud_connections SET token_sealed = ?'))) {
+   decisions++;f.raw("UPDATE refresh_history_loads SET binding='changed-authority' WHERE source='drive'");
+  }
+  return batch(statements);
+ };
+ const status=await f.reconnect();assert.equal(decisions,1,'replacement publication decision reached');
+ assert.equal(status.connected,false);assert.equal(f.first('SELECT token_sealed FROM google_cloud_connections').token_sealed,null);
+ assert.equal((await f.consent('/enroll','POST')).status,503);f.assertRetained();
+});
 test('managed Drive captures an anchor before a durable walk, accepts canonical parts and catches up',async t=>{
  const f=await fixture(t);let result,error;try{result=await start(f);}catch(e){error=e;}
  assert.equal(f.requests.filter(x=>x==='history-start').length,1,'real owner enrollment decision reached');
@@ -260,4 +376,131 @@ test('the promoted typed Drive cloud reader keeps permission and extraction debt
  assert.equal(row.receipt.content_pending_count,3);assert.equal(row.receipt.latest_run.walk_complete,false);
  assert.equal(row.freshness.state,'indexing');assert.match(row.freshness.reason,/Catching up.*3 files/i);
  assert.ok(f.rows("SELECT obligation FROM refresh_history_items WHERE source='drive' AND state='blocked'").every(r=>/DRIVE_(CLOUD|HISTORY)_/.test(r.obligation)));
+});
+
+
+// Synthetic retained corpus: row shape and size match the legacy NULL-scope case.
+import { mkdtempSync as adoptionTemp, writeFileSync as adoptionWrite, readFileSync as adoptionRead, rmSync as adoptionRemove } from 'node:fs';
+import { join as adoptionJoin } from 'node:path';
+import { tmpdir as adoptionTmpdir } from 'node:os';
+import { driveConnectorConfig, drivePolicyFingerprint, postSourceReceipt } from '../brain.mjs';
+const adoptionManifest={brain:{domain:'history.invalid'},operations:{cloud_google_enabled:true},
+ corpora:{google_drive:{enabled:true,...scope}},safety:{ocr:{enabled:false},credential_scanner:{enabled:true}}};
+const adoptionPolicy=()=>drivePolicyFingerprint(driveConnectorConfig(adoptionManifest,'fixture.json'),true,false);
+const adoptionProof=(extra={})=>({scope,account_id:'account_fixture',grant_generation:1,policy_fingerprint:adoptionPolicy(),...extra});
+function legacyNullScope(f,count=1) {
+ f.raw(`INSERT INTO sources(name,kind,status,created_at,scope,sync_cursor,stale_reason,document_count,last_ingest_at,last_complete_sweep_at)
+ VALUES('drive','drive','error','2026-08-23',NULL,NULL,'INGEST_FAILED',?,'2026-08-23','2026-08-23')`,count);
+ f.raw("INSERT INTO drive_source_accounts VALUES('drive','account_fixture',1)");
+ f.raw(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<?)
+ INSERT INTO documents(doc_uid,source,source_id,title,ingested_at,content_hash,meta)
+ SELECT 'drive:retained_'||x,'drive','retained_'||x,'Synthetic retained record',?,'prior','{}' FROM n`,count,f.clock());
+ f.raw("INSERT INTO chunks(chunk_uid,doc_uid,chunk_ix,text,source,title) VALUES('retained_chunk','drive:retained_1',0,'Synthetic retained evidence.','drive','Synthetic retained record')");
+ f.raw("INSERT OR IGNORE INTO vector_outbox(chunk_uid,op,queued_at) VALUES('retained_chunk','upsert',?)",f.clock());
+}
+function retainedSnapshot(f) {
+ return {documents:f.rows('SELECT * FROM documents ORDER BY doc_uid'),chunks:f.rows('SELECT * FROM chunks ORDER BY id'),
+ outbox:f.rows('SELECT * FROM vector_outbox'),source:f.first("SELECT document_count,last_ingest_at,last_complete_sweep_at,sync_cursor FROM sources WHERE name='drive'")};
+}
+function adoptionFiles(t,state={}) {
+ const root=adoptionTemp(adoptionJoin(adoptionTmpdir(),'drive-scope-adoption-')),path=adoptionJoin(root,'manifest.json');
+ t.after(()=>adoptionRemove(root,{recursive:true,force:true}));adoptionWrite(path,JSON.stringify(adoptionManifest));
+ const statePath=adoptionJoin(root,'.brain-ingest-drive.json');
+ adoptionWrite(statePath,JSON.stringify({version:1,done:{},sync_token:'retained-local-position',drive_policy_fingerprint:adoptionPolicy(),
+ drive_account_id:'account_fixture',drive_grant_generation:1,...state}));
+ return {path,statePath};
+}
+const adoptionArgs=path=>['start',path,'--source','drive','--drive-account','account_fixture','--writers-quiescent','--reconcile-existing'];
+test('a normal local Drive receipt records its verified policy scope without changing retained documents',async t=>{
+ const f=await fixture(t);legacyNullScope(f);const before=retainedSnapshot(f);let reached=0;
+ const request=(url,init)=>{reached++;return f.worker.fetch(new Request(url,init),f.env,{});};
+ const receipt={source:'drive',kind:'drive',status:'error',run_id:'scope_receipt_fixture',lane:'incremental',
+ started_at:'2026-12-03T12:00:00Z',completed_at:'2026-12-03T12:00:01Z',docs_refused:1,docs_failed:0,
+ issue_code:'INPUT_REFUSED',drive_scope:adoptionProof()};
+ await postSourceReceipt('https://history.invalid',f.env.ADMIN_KEY,receipt,request,{attempts:1});
+ assert.equal(reached,1,'the real source receipt decision was reached');
+ assert.equal(f.first("SELECT scope FROM sources WHERE name='drive'").scope,JSON.stringify(scope));
+ assert.deepEqual(retainedSnapshot(f),before);assert.equal(f.first("SELECT status FROM sources WHERE name='drive'").status,'error');
+ await postSourceReceipt('https://history.invalid',f.env.ADMIN_KEY,receipt,request,{attempts:1});
+ assert.equal(f.first("SELECT count(*) n FROM sync_runs WHERE run_id='scope_receipt_fixture'").n,1);
+});
+test('reconcile-existing adopts a bound NULL scope once from the local fingerprint with zero content writes',async t=>{
+ const f=await fixture(t);legacyNullScope(f,48697);const files=adoptionFiles(t),localBefore=adoptionRead(files.statePath,'utf8'),before=retainedSnapshot(f);
+ let result,error;try{result=await historyLoadMain(adoptionArgs(files.path),{clientFactory:async()=>f.client,write:()=>{}});}catch(e){error=e;}
+ assert.ok(f.requests.includes('history-start'),'the real history admission decision was reached');assert.ifError(error);
+ assert.equal(result.blocked,48697);assert.equal(result.loaded,0);assert.equal(f.calls.length,0,'no provider reads or extraction');
+ assert.equal(f.first("SELECT scope FROM sources WHERE name='drive'").scope,JSON.stringify(scope));assert.deepEqual(retainedSnapshot(f),before);
+ const row=f.row(),job=f.first('SELECT * FROM refresh_history_loads'),commits=f.rows('SELECT * FROM commit_receipts');
+ await historyLoadMain(adoptionArgs(files.path),{clientFactory:async()=>f.client,write:()=>{}});
+ assert.deepEqual(f.row(),row);assert.deepEqual(f.first('SELECT * FROM refresh_history_loads'),job);assert.deepEqual(f.rows('SELECT * FROM commit_receipts'),commits);
+ assert.deepEqual(retainedSnapshot(f),before);assert.equal(adoptionRead(files.statePath,'utf8'),localBefore);
+ assert.equal(f.first("SELECT stale_reason FROM sources WHERE name='drive'").stale_reason,'DRIVE_CHECKPOINT_PENDING');
+});
+for(const change of [{drive_account_id:'other_account'},{drive_policy_fingerprint:'0'.repeat(64)},{drive_grant_generation:0}])test(`invalid local Drive evidence cannot adopt NULL scope (${Object.keys(change)[0]})`,async t=>{
+ const f=await fixture(t);legacyNullScope(f);const files=adoptionFiles(t,change),before=retainedSnapshot(f);let reads=0;
+ await assert.rejects(()=>historyLoadMain(adoptionArgs(files.path),{clientFactory:async()=>f.client,write:()=>{},
+ readDriveState:path=>{reads++;return JSON.parse(adoptionRead(path,'utf8'));}}));
+ assert.equal(reads,1,'the local checkpoint identity/fingerprint decision was reached');assert.equal(f.requests.length,0);
+ assert.equal(f.first("SELECT scope FROM sources WHERE name='drive'").scope,null);assert.deepEqual(retainedSnapshot(f),before);assert.equal(f.row(),null);
+});
+for(const scenario of ['missing_binding','wrong_binding','stale_generation','no_proof','changed_scope'])test(`NULL adoption refuses ${scenario} at the actual Worker decision`,async t=>{
+ const f=await fixture(t);legacyNullScope(f);let proof=adoptionProof();
+ if(scenario==='missing_binding')f.raw('DELETE FROM drive_source_accounts');
+ if(scenario==='wrong_binding') {f.raw("DELETE FROM drive_source_accounts");f.raw("INSERT INTO drive_source_accounts VALUES('drive','other_account',1)");}
+ if(scenario==='stale_generation')proof={...proof,grant_generation:2};
+ if(scenario==='no_proof')proof=undefined;
+ if(scenario==='changed_scope')proof={...proof,scope:{...scope,root_folder_ids:['other_root']}};
+ const before=retainedSnapshot(f);
+ await assert.rejects(()=>f.client.startHistory('drive',{accountId:'account_fixture',scope,writersQuiescent:true,reconcileExisting:true,localDrivePolicy:proof}));
+ assert.ok(f.requests.includes('history-start'));assert.equal(f.first("SELECT scope FROM sources WHERE name='drive'").scope,null);assert.equal(f.row(),null);assert.deepEqual(retainedSnapshot(f),before);
+});
+
+test('a policy receipt requires exact scope readback even from a successful older Worker',async()=>{
+ let reached=0;
+ await assert.rejects(()=>postSourceReceipt('https://history.invalid','synthetic',
+  {source:'drive',kind:'drive',status:'ready',drive_scope:adoptionProof()},async()=>{reached++;return Response.json({source:'drive',kind:'drive',status:'ready'});},{attempts:1}));
+ assert.equal(reached,1,'the response validation decision was reached');
+});
+
+for(const scenario of ['wrong_account','wrong_generation','scope_race','account_race','managed','paused'])test(`ordinary Drive policy receipt preserves corpus on ${scenario}`,async t=>{
+ const f=await fixture(t);legacyNullScope(f);let proof=adoptionProof(),reached=0;
+ if(scenario==='wrong_account')proof={...proof,account_id:'other_account'};
+ if(scenario==='wrong_generation')proof={...proof,grant_generation:2};
+ if(scenario==='managed')f.raw("INSERT INTO refresh_sources(source,kind,binding,cursor_format,bridge_version,cursor,mode) VALUES('drive','drive','fixture','fixture','fixture','fixture','laptop')");
+ if(scenario==='paused')f.env.VECTOR_DRAIN_MODE='paused-for-upgrade';
+ if(scenario.endsWith('_race')) {
+  const batch=f.env.DB.batch.bind(f.env.DB);let raced=false;
+  t.mock.method(f.env.DB,'batch',statements=>{
+   if(!raced) {raced=true;if(scenario==='scope_race')f.raw("UPDATE sources SET scope=? WHERE name='drive'",JSON.stringify({...scope,root_folder_ids:['other_root']}));
+   else {f.raw('DELETE FROM drive_source_accounts');f.raw("INSERT INTO drive_source_accounts VALUES('drive','other_account',1)");}}
+   return batch(statements);
+  });
+ }
+ const before=retainedSnapshot(f),runs=f.rows('SELECT * FROM sync_runs');
+ await assert.rejects(()=>postSourceReceipt('https://history.invalid',f.env.ADMIN_KEY,
+  {source:'drive',kind:'drive',status:'ready',run_id:'scope_rejected_fixture',drive_scope:proof},
+  (url,init)=>{reached++;return f.worker.fetch(new Request(url,init),f.env,{});},{attempts:1}));
+ assert.equal(reached,1,'real receipt admission reached');assert.deepEqual(retainedSnapshot(f),before);assert.deepEqual(f.rows('SELECT * FROM sync_runs'),runs);
+ assert.equal(f.first("SELECT status FROM sources WHERE name='drive'").status,'error');
+ if(scenario!=='scope_race')assert.equal(f.first("SELECT scope FROM sources WHERE name='drive'").scope,null);
+});
+for(const scenario of ['scope_race','account_race','paused'])test(`NULL history adoption preserves its decision fence on ${scenario}`,async t=>{
+ const f=await fixture(t);legacyNullScope(f);const before=retainedSnapshot(f);
+ if(scenario==='paused')f.env.VECTOR_DRAIN_MODE='paused-for-upgrade';
+ else {const batch=f.env.DB.batch.bind(f.env.DB);let raced=false;t.mock.method(f.env.DB,'batch',statements=>{
+  if(!raced){raced=true;if(scenario==='scope_race')f.raw("UPDATE sources SET scope=? WHERE name='drive'",JSON.stringify({...scope,root_folder_ids:['other_root']}));
+  else {f.raw('DELETE FROM drive_source_accounts');f.raw("INSERT INTO drive_source_accounts VALUES('drive','other_account',1)");}}
+  return batch(statements);
+ });}
+ await assert.rejects(()=>f.client.startHistory('drive',{accountId:'account_fixture',scope,writersQuiescent:true,reconcileExisting:true,localDrivePolicy:adoptionProof()}));
+ assert.ok(f.requests.includes('history-start'));assert.deepEqual(retainedSnapshot(f),before);assert.equal(f.row(),null);assert.equal(f.first('SELECT * FROM refresh_history_loads'),null);
+});
+
+test('local policy fingerprint and history scope agree for unsorted reviewed folder selections',async t=>{
+ const selected={...scope,root_folder_ids:['z_root','approved','a_root']},m={...adoptionManifest,corpora:{google_drive:{enabled:true,...selected}}};
+ const f=await fixture(t,selected);legacyNullScope(f);const {path,statePath}=adoptionFiles(t);
+ adoptionWrite(path,JSON.stringify(m));const state=JSON.parse(adoptionRead(statePath,'utf8'));
+ state.drive_policy_fingerprint=drivePolicyFingerprint(driveConnectorConfig(m,path),true,false);adoptionWrite(statePath,JSON.stringify(state));
+ let error;try{await historyLoadMain(adoptionArgs(path),{clientFactory:async()=>f.client,write:()=>{}});}catch(e){error=e;}
+ assert.ifError(error);assert.ok(f.requests.includes('history-start'));assert.deepEqual(JSON.parse(f.first("SELECT scope FROM sources WHERE name='drive'").scope),selected);
 });

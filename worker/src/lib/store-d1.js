@@ -1,3 +1,4 @@
+import { OUTLOOK_ATTACHMENT_NOTE } from './cloud-sync-status.js';
 import { maskedDropboxScope, dropboxCursorCustody } from "./dropbox-configuration.js";
 import { ownerSourceStatus } from "./owner-source-status.js";
 import { sourceHealthProjection } from './health-causes.js';
@@ -463,9 +464,9 @@ function validatedFilterDates(filters = {}) {
   return { from, to };
 }
 
-export function filterSql(filters = {}, alias = "c", nextParam = 3) {
+function narrowingFilterSql(filters, alias, nextParam) {
   const dates = validatedFilterDates(filters);
-  const parts = alias === "c" ? [activeChunkSql(alias).slice(5)] : [];
+  const parts = [];
   const params = [];
   const add = (frag, val) => { parts.push(frag.replace("?N", "?" + nextParam++)); params.push(val); };
   if (filters.source) add(`${alias}.source = ?N`, filters.source);
@@ -485,6 +486,12 @@ export function filterSql(filters = {}, alias = "c", nextParam = 3) {
   if (dates.from !== null) add(`${alias}.document_date >= ?N`, dates.from);
   if (dates.to !== null) add(`${alias}.document_date <= ?N`, dates.to);
   return { clause: parts.length ? " AND " + parts.join(" AND ") : "", params, nextParam };
+}
+
+export function filterSql(filters = {}, alias = "c", nextParam = 3) {
+  const narrowed = narrowingFilterSql(filters, alias, nextParam);
+  if (alias === "c") narrowed.clause = activeChunkSql(alias) + narrowed.clause;
+  return narrowed;
 }
 
 /** Exact D1 authority for a scoped principal. */
@@ -618,7 +625,7 @@ const FTS_STOPWORDS = new Set([
 
 const KEYWORD_INITIAL_CANDIDATES = 400;
 const KEYWORD_MAX_CANDIDATES = 25_600;
-const KEYWORD_WIDEN_FACTOR = 8;
+const KEYWORD_RECOVERY_CANDIDATES = 400;
 
 function keywordCandidateLimit(value) {
   // Only a code-built, bounded integer may become SQL text. A literal keeps
@@ -724,52 +731,53 @@ export async function searchKeyword(env, query, { limit, filters = {}, access = 
   const terms = keywordSearchTerms(query);
   if (!terms) return [];
 
-  const f = filterSql(filters, "c", 3);
+  const f = narrowingFilterSql(filters, "c", 3);
   const sc = scopeSql(scope, "d", f.nextParam);
   const a = documentAccessSql(access, "c", "d", sc.nextParam);
+  const narrowing = f.clause + sc.clause + a.clause;
   const projection = (score) => `
     SELECT ${retrievalCandidateProjection(boundThinkText, false, {uri:'d.uri', occurred_at:retrievalOccurredAt})},
            ${score} AS score`;
-  const joins = (rowid) => `
-    JOIN chunks c ON c.id = ${rowid}
-    JOIN documents d ON d.doc_uid = c.doc_uid
+  // Drive the joins from FTS or its materialized page. In recovery, a corpus
+  // index must not become the outer loop for a broad source or date filter.
+  const chunkJoin = (rowid) => `
+    CROSS JOIN chunks c ON c.id = ${rowid}`;
+  const corpusJoins = (rowid) => `${chunkJoin(rowid)}
+    CROSS JOIN documents d ON d.doc_uid = c.doc_uid`;
+  const joins = (rowid) => `${corpusJoins(rowid)}
     LEFT JOIN sources src ON src.name = d.source`;
-  const predicates = (memoryClause, withCurrentPointer) =>
-    `${f.clause}${sc.clause}${a.clause}${customApiVisibilitySql("d", withCurrentPointer)}${memoryClause}`;
+  const rankNarrowingJoins = sc.clause || a.clause ? corpusJoins("chunks_fts.rowid")
+    : f.clause ? chunkJoin("chunks_fts.rowid") : "";
+  const visibility = (memoryClause, withCurrentPointer) =>
+    `${activeChunkSql("c", "d")}${customApiVisibilitySql("d", withCurrentPointer)}${memoryClause}`;
 
-  // Recovery deliberately omits global BM25 ranking. Both bounded stages and
-  // every authority predicate run in the same visibility snapshot. The extra
-  // candidate is internal only: scoped callers must not learn hidden counts.
+  // Recovery samples FTS before joining or checking visibility. Its caller
+  // reports unknown coverage because the page may omit eligible hits.
   const recoverySql = (memoryClause, withCurrentPointer) => `
     WITH keyword_recovery_candidates AS MATERIALIZED (
-      SELECT rowid FROM chunks_fts WHERE chunks_fts MATCH ?1 LIMIT 401
-    ), keyword_recovery_page AS MATERIALIZED (
-      SELECT rowid FROM keyword_recovery_candidates LIMIT 400
+      SELECT rowid FROM chunks_fts WHERE chunks_fts MATCH ?1 LIMIT ${KEYWORD_RECOVERY_CANDIDATES}
     )
     ${projection("0")}
-    FROM keyword_recovery_page top${joins("top.rowid")}
-    WHERE d.deleted_at IS NULL${predicates(memoryClause, withCurrentPointer)}
+    FROM keyword_recovery_candidates top${joins("top.rowid")}
+    WHERE d.deleted_at IS NULL${narrowing}${visibility(memoryClause, withCurrentPointer)}
     ORDER BY top.rowid LIMIT ?2`;
 
-  const sql = (memoryClause, withCurrentPointer, candidates = null) => candidates !== null ? `
+  const sql = (candidateLimit, rankJoins, rankPredicates, pagePredicates) => `
     WITH keyword_candidates AS MATERIALIZED (
-      SELECT rowid, bm25(chunks_fts) AS score
-      FROM chunks_fts WHERE chunks_fts MATCH ?1
-      ORDER BY score, rowid LIMIT ${keywordCandidateLimit(candidates)}
+      SELECT chunks_fts.rowid AS rowid, bm25(chunks_fts) AS score
+      FROM chunks_fts${rankJoins}
+      WHERE chunks_fts MATCH ?1${rankPredicates}
+      ORDER BY score, rowid LIMIT ${candidateLimit}
     ), keyword_matches AS (
       ${projection("top.score")}, top.rowid AS _keyword_rowid
       FROM keyword_candidates top${joins("top.rowid")}
-      WHERE 1 = 1${predicates(memoryClause, withCurrentPointer)}
+      WHERE 1 = 1${pagePredicates}
       ORDER BY top.score, top.rowid LIMIT ?2
     )
     SELECT keyword_matches.*,
            (SELECT count(*) FROM keyword_candidates) AS _keyword_candidate_count
     FROM (SELECT 1) LEFT JOIN keyword_matches ON 1 = 1
-    ORDER BY score, _keyword_rowid` : `
-    ${projection("bm25(chunks_fts)")}
-    FROM chunks_fts${joins("chunks_fts.rowid")}
-    WHERE chunks_fts MATCH ?1${predicates(memoryClause, withCurrentPointer)}
-    ORDER BY bm25(chunks_fts), chunks_fts.rowid LIMIT ?2`;
+    ORDER BY score, _keyword_rowid`;
 
   const run = async (memoryClause) => {
     const execute = async (withCurrentPointer) => {
@@ -777,34 +785,32 @@ export async function searchKeyword(env, query, { limit, filters = {}, access = 
       if (readPlan === "bounded_keyword") {
         return env.DB.prepare(recoverySql(memoryClause, withCurrentPointer)).bind(...params).all();
       }
-      // Materialization keeps all joins and authority predicates behind the
-      // FTS-only bound, in the same statement snapshot. A full eligible page
-      // is exact: no later candidate can precede it by (score, rowid).
-      // Keep SQLite's zero/unbounded LIMIT behavior for direct store callers.
-      // Only positive integer limits admit a finite candidate-page proof.
-      let candidates = Number.isSafeInteger(limit) && limit > 0
-        ? Math.max(KEYWORD_INITIAL_CANDIDATES, 10 * limit)
-        : KEYWORD_MAX_CANDIDATES + 1;
-      while (candidates <= KEYWORD_MAX_CANDIDATES) {
-        const response = await env.DB.prepare(sql(memoryClause, withCurrentPointer, candidates))
-          .bind(...params).all();
+      const visible = visibility(memoryClause, withCurrentPointer);
+      const rankedPage = async (candidateLimit, rankJoins, rankPredicates, pagePredicates) => {
+        const response = await env.DB.prepare(sql(candidateLimit, rankJoins, rankPredicates, pagePredicates)).bind(...params).all();
         const page = response.results || [];
-        const candidateCount = page[0]?._keyword_candidate_count;
         // The outer join preserves the count even if every candidate was
         // excluded. Never mistake that sentinel for an eligible chunk.
         const results = page.filter(row => row.chunk_uid !== null || row.retrieval_projection_incomplete).map((row) => {
           const { _keyword_candidate_count, _keyword_rowid, ...result } = row;
           return result;
         });
-        if (results.length >= limit || candidateCount !== candidates) return { ...response, results };
-        if (candidates === KEYWORD_MAX_CANDIDATES) break;
-        candidates = Math.min(candidates * KEYWORD_WIDEN_FACTOR, KEYWORD_MAX_CANDIDATES);
+        return { results, candidateCount: page[0]?._keyword_candidate_count };
+      };
+      if (Number.isSafeInteger(limit) && limit > 0 && limit <= KEYWORD_MAX_CANDIDATES) {
+        // An eligible full page is exact in (score, rowid) order. Defer
+        // revision and current-document checks to this bounded page, so a
+        // broad source need not inspect every matched document's metadata.
+        const candidates = narrowing ? limit : Math.min(KEYWORD_MAX_CANDIDATES, Math.max(KEYWORD_INITIAL_CANDIDATES, 10 * limit));
+        const page = await rankedPage(narrowing ? "?2" : keywordCandidateLimit(candidates), rankNarrowingJoins, narrowing, visible);
+        if (page.results.length >= limit || page.candidateCount !== candidates) return page;
       }
-      // A sparse source/grant may hide every early match. The cap bounds fast
-      // attempts, never recall: use the complete query rather than truncate.
-      return env.DB.prepare(sql(memoryClause, withCurrentPointer)).bind(...params).all();
+      // Rank only eligible rows and materialize at most the requested page.
+      // This also preserves SQLite's zero/negative LIMIT semantics for direct
+      // store callers. Public search supplies a fixed positive candidate depth.
+      return rankedPage("?2", corpusJoins("chunks_fts.rowid"), narrowing + visible, "");
     };
-    return readWithCustomApiVisibility(env, execute);
+    return readWithCustomApiVisibility(env, execute, { probe: readPlan !== "bounded_keyword" });
   };
   let response;
   try {
@@ -4009,23 +4015,23 @@ const REFRESHABLE_SOURCE_KINDS = new Set([
 function sourceOwnerRemedy(source, concern = "refresh") {
   const kind = String(source?.kind || "").toLowerCase();
   const full = {
-    drive: "Reconnect Google if access has expired, then run a full Drive sync with no --limit.",
-    gmail: "Reconnect Google if access has expired, then run a full Gmail sync with no --limit.",
-    calendar: "Reconnect Google if access has expired, then run Calendar with --reset and no --limit for the configured historical scope.",
-    imap: "Check the mailbox connection, then run a full IMAP sync with --reset and no --limit.",
-    imessage: "On the owner Mac, confirm Full Disk Access, then run iMessage with --reset and no --limit. That records a complete sweep of the selected local Messages database end to end, and nothing beyond it. A conversation still in progress is held rather than cut, so the sweep's date range ends at the newest message already delivered and the run names how many conversations are still open; ordinary capture delivers those once quiet. Load a reviewed iPhone backup or export when older, deleted, or attachment-only history matters.",
+    drive: "Reconnect Google if access has expired, then run a complete Drive sync.",
+    gmail: "Reconnect Google if access has expired, then run a complete Gmail sync.",
+    calendar: "Reconnect Google if access has expired, then restart the complete Calendar read for the configured historical scope.",
+    imap: "Check the mailbox connection, then run a complete mailbox read from the beginning.",
+    imessage: "On the owner Mac, confirm Full Disk Access, then restart the complete Messages read. That records a complete sweep of the selected local Messages database end to end, and nothing beyond it. A conversation still in progress is held rather than cut, so the sweep's date range ends at the newest message already delivered and the run names how many conversations are still open; ordinary capture delivers those once quiet. Load a reviewed iPhone backup or export when older, deleted, or attachment-only history matters.",
     whatsapp: "Keep the phone linked for new messages and load an owner-provided export for any history from before the link date.",
-    microsoft: "Reconnect Microsoft 365 if access has expired, then run a full Microsoft sync with no --limit.",
-    dropbox: "Reconnect Dropbox if access has expired, then run a full Dropbox sync with no --limit.",
+    microsoft: "Reconnect Microsoft 365 if access has expired, then let Outlook finish reading its selected folders and configured calendar window; check Sources for progress.",
+    dropbox: "Reconnect Dropbox if access has expired, then run a complete Dropbox sync.",
     slack: "Reconnect Slack if access has expired, then traverse every accessible channel without bounded thread limits. Removed or inaccessible conversations remain an explicit connector limitation.",
     notion: "Reconnect Notion if access has expired, share the intended pages with the integration, then traverse those pages without block limits. Pages removed from integration access remain an explicit limitation.",
     hubspot: "Reconnect HubSpot if access has expired, then capture every intended object type. Permanently deleted objects remain an explicit connector limitation.",
     quickbooks: "Reconnect the intended QuickBooks company if access has expired, then capture every intended entity type. Deleted records remain an explicit connector limitation. For QuickBooks Desktop, open QuickBooks on the connected PC so the next scheduled read can run.",
-    zoom: "Reconnect Zoom if access has expired, then run a full Zoom sync with no --limit.",
+    zoom: "Reconnect Zoom if access has expired, then run a complete Zoom sync.",
     plaid: "Reconnect the intended financial institutions, resolve any account that needs attention, then run the bank sync again.",
     custom_api: "Check the custom API key and endpoint contract, then run the custom API pull again.",
-    upload: `Re-run the whole folder for source "${source?.name}" with no --limit, then resolve every unreadable or unsupported file it reports.`,
-    "iphone-backup": "Create a current, readable iPhone backup and load that whole snapshot again with no --limit. Load important attachment-only content separately when a message row has no searchable text.",
+    upload: `Re-run the whole folder for source "${source?.name}" from beginning to end, then resolve every unreadable or unsupported file it reports.`,
+    "iphone-backup": "Create a current, readable iPhone backup and load that whole snapshot again from beginning to end. Load important attachment-only content separately when a message row has no searchable text.",
   }[kind];
   if (full) return full;
   return concern === "refresh"
@@ -4177,6 +4183,9 @@ function operationalFreshness(s, now) {
   const started = timestampMs(s.indexing_started_at);
   const indexingMs = Number.isFinite(started) ? Math.max(0, now - started) : null;
 
+  if (s.name === 'outlook' && s.kind === 'microsoft' && s.stale_reason === 'OUTLOOK_ATTACHMENT_CONTENTS_NOT_READ' && ['ready','pending'].includes(status)) {
+    return { state: status === 'ready' ? null : 'indexing', reason: OUTLOOK_ATTACHMENT_NOTE, indexingMs };
+  }
   if (s.stale_reason === GOOGLE_CONTENT_PENDING) {
     return { state: "indexing", reason: googleContentSummary(s), indexingMs };
   }
@@ -4729,7 +4738,7 @@ export function sourceRefreshContinuation(source, run, failure, now) {
 }
 
 /** Source status for health views and bounded, supplemental answer metadata. */
-export async function freshnessReport(env, { now = Date.now(), sourceNames = null } = {}) {
+export async function freshnessReport(env, { now = Date.now(), sourceNames = null, includeStorageCounts = true } = {}) {
   if (sourceNames?.length === 0) return { sources: [] };
   const sourceCount = sourceNames?.length || 0;
   const readAll = sql => {
@@ -4737,15 +4746,15 @@ export async function freshnessReport(env, { now = Date.now(), sourceNames = nul
     return (sourceCount ? statement.bind(...sourceNames) : statement).all();
   };
   let rows;
-  let storageCountsUnavailable = false;
-  const readRows = async (includeStorageCounts) => {
+  let storageCountsUnavailable = !includeStorageCounts;
+  const readRows = async (withStorageCounts) => {
     const read = async (includeGmailOmissions, includeCurrentCustomApi) => {
       const result = await readAll(sourceFreshnessSql({ ordered: true, includeDetails: true,
-        includeStorageCounts, includeGmailOmissions, includeGmailSetAside: true, includeCurrentCustomApi, sourceCount }));
+        includeStorageCounts: withStorageCounts, includeGmailOmissions, includeGmailSetAside: true, includeCurrentCustomApi, sourceCount }));
       if (result?.success === false || !Array.isArray(result?.results)) throw new Error('source freshness read unavailable');
       return result.results;
     };
-    const readWithVisibility = (includeGmailOmissions) => includeStorageCounts
+    const readWithVisibility = (includeGmailOmissions) => withStorageCounts
       ? readWithCustomApiVisibility(env, present => read(includeGmailOmissions, present), { probe: false })
       : read(includeGmailOmissions, false);
     try {
@@ -4756,8 +4765,9 @@ export async function freshnessReport(env, { now = Date.now(), sourceNames = nul
     }
   };
   try {
-    rows = await readRows(true);
+    rows = await readRows(includeStorageCounts);
   } catch {
+    if (!includeStorageCounts) return { sources: [], unavailable: true };
     // The document inventory is supplemental. Keep the registry and its
     // actionable refresh receipts readable when storage counts are unavailable.
     storageCountsUnavailable = true;
@@ -4945,11 +4955,12 @@ export async function freshnessReport(env, { now = Date.now(), sourceNames = nul
       }
       if (state === "broken" && redirects?.redirect_address) reason = customApiRedirectMessage(redirects.redirect_address);
       if (redirects?.endpoint_moves) reason = [reason, ...redirects.endpoint_moves.map(customApiMoveMessage)].filter(Boolean).join(" ");
-      if (Number.isSafeInteger(s.stored_documents)) {
+      if (!storageCountsUnavailable && Number.isSafeInteger(s.stored_documents)) {
         const storage = s.stored_documents === 0 ? 'No records are stored for this source.'
           : `${s.stored_documents} stored ${s.stored_documents === 1 ? 'record' : 'records'}. ${s.text_documents} ${s.text_documents === 1 ? 'has' : 'have'} text available to search.`;
         reason = [reason, storage].filter(Boolean).join(' ');
       }
+      if (s.name === 'outlook' && s.kind === 'microsoft' && s.stale_reason === 'OUTLOOK_ATTACHMENT_CONTENTS_NOT_READ') reason = [reason, OUTLOOK_ATTACHMENT_NOTE].filter(Boolean).join(' ');
       const providerCode = parseStoredHelpProvider(helpProviderForSource(s.kind), latestRun?.failure_evidence)?.code;
       const signIn = signIns.get(s.name);
       const needsSignIn = signIn?.needsYou && !unregistered && !retirement.retired;
@@ -4975,7 +4986,8 @@ export async function freshnessReport(env, { now = Date.now(), sourceNames = nul
         refused_rows: customApiRefusedRows,
         failed_documents: latestRun?.metrics_version === 1 ? latestRun.docs_failed : null,
         documents: storageCountsUnavailable ? null : s.stored_documents ?? Number(s.document_count || 0),
-        ...(Number.isSafeInteger(s.text_documents) ? { documents_with_searchable_text: s.text_documents } : {}),
+        ...(storageCountsUnavailable ? { documents_with_searchable_text: null }
+          : Number.isSafeInteger(s.text_documents) ? { documents_with_searchable_text: s.text_documents } : {}),
         days_since_ingest: days,
         expected_every_days: expected ? Math.max(1, Math.round(expected / 86400)) : null,
         // A failed or legacy run cannot advance this successful-run observation.

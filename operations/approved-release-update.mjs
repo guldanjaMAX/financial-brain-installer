@@ -33,7 +33,8 @@ function requireRelease(condition, code) {
 async function atBoundary(code, action) {
   try { return await action(); }
   catch (error) {
-    if (error?.code?.startsWith('APPROVED_RELEASE_')) throw error;
+    // execFile reports a failed child's exit code as a number.
+    if (typeof error?.code === 'string' && error.code.startsWith('APPROVED_RELEASE_')) throw error;
     throw approvedReleaseError('APPROVED_RELEASE_' + code);
   }
 }

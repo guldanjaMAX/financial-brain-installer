@@ -96,7 +96,9 @@ function pageScript() {
     });
     if (signedIn.signed_in !== true) throw new Error("ceremony_failed");
     credentialId = null;
-    step = "clear";
+    // Setup opens the Brain in this browser. Keep the session earned by the
+    // tested passkey so that navigation can use it.
+    step = "done";
   }
 
   button.disabled = false;
@@ -112,14 +114,12 @@ function pageScript() {
         step = "login";
         button.textContent = "Test sign-in";
         status.textContent = "Your passkey is ready. Test it now. Your device may ask for approval again.";
-      } else if (step === "clear") {
-        await signOut();
-        step = "done";
+      } else if (step === "done") {
         button.hidden = true;
-        status.textContent = "Sign-in verified. Return to Setup to continue.";
+        status.textContent = "You’re signed in. Return to Setup to continue.";
       }
     } catch (error) {
-      if (step === "signout" || step === "clear") button.textContent = "Try signing out again";
+      if (step === "signout") button.textContent = "Try signing out again";
       status.textContent = error.name === "NotAllowedError" || error.name === "AbortError"
         ? "Device approval did not finish. You can try again."
         : error.message === "installer_attempt_inactive"

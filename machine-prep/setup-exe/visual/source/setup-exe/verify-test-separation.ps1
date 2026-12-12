@@ -2,8 +2,9 @@
 # Owner build: every TEST term absent (launcher bytes and every decompressed bundle member,
 # UTF-8 and both UTF-16 alignments), no test-* engine hooks, no driver file, and the inherited
 # 18p diagnostics still present (owner parity: they are not test-mode hooks and stay as 18p ships them).
-# TEST build: every TEST term present, the driver present and the seven test-* engine hooks present.
-[CmdletBinding()]param([Parameter(Mandatory=$true)][string]$Exe,[switch]$TestBuild)
+# TEST build: all TEST terms and drivers, five engine hooks, and the already
+# rendered start.ps1 in the exact TEST client ZIP named by the compiled plan.
+[CmdletBinding()]param([Parameter(Mandatory=$true)][string]$Exe,[switch]$TestBuild,[string]$TestClientZip='')
 Set-StrictMode -Version 2.0
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName System.IO.Compression
@@ -31,8 +32,35 @@ if ($channel -ne [bool]$TestBuild) { throw 'TEST_BUILD_CHANNEL_SEPARATION' }
 if ($journeyFiles -ne $(if($TestBuild){3}else{0})) { throw 'TEST_BUILD_JOURNEY_SEPARATION' }
 if ($null -eq $plan) { throw 'TEST_BUILD_PLAN_MISSING' }
 $testHooks=@(foreach($file in $plan.files.PSObject.Properties) { foreach($hook in @($file.Value.hooks)) { if ([string]$hook.id -clike 'test-*') { $hook.id } } })
-if ($TestBuild -and $testHooks.Count -ne 9) { throw 'TEST_BUILD_PLAN_OVERLAY_MISSING' }
 if (-not $TestBuild -and $testHooks.Count -ne 0) { throw 'TEST_BUILD_PLAN_SEPARATION' }
+if ($TestBuild) {
+    $expected=@('test-bundle-sha','test-bundle-bytes','test-runtime-sha','test-runtime-bytes','test-bundle-source')
+    if (@(Compare-Object $expected $testHooks -CaseSensitive).Count -ne 0) { throw 'TEST_BUILD_PLAN_OVERLAY_MISSING' }
+    $setupHooks=@($plan.files.'setup.ps1'.hooks | Where-Object { $_.id -clike 'test-*' })
+    if ($setupHooks.Count -ne 5 -or @($setupHooks | Where-Object { $_.kind -cne 'forward' -or $_.count -ne 1 }).Count -ne 0) {
+        throw 'TEST_BUILD_ENGINE_HOOK_SHAPE'
+    }
+    $shaHook=($setupHooks | Where-Object { $_.id -ceq 'test-bundle-sha' }).code
+    $sizeHook=($setupHooks | Where-Object { $_.id -ceq 'test-bundle-bytes' }).code
+    if (-not $TestClientZip) { throw 'TEST_BUILD_CLIENT_ZIP_MISSING' }
+    $client=[IO.File]::Open([IO.Path]::GetFullPath($TestClientZip),'Open','Read','Read')
+    $hasher=[Security.Cryptography.SHA256]::Create()
+    try {
+        $hash=([BitConverter]::ToString($hasher.ComputeHash($client))).Replace('-','').ToLowerInvariant()
+        if ($shaHook -cne ('$script:BundleSha256 = '+"'"+$hash+"'") -or
+            $sizeHook -cne ('$script:BundleBytes = '+$client.Length)) { throw 'TEST_BUILD_CLIENT_ZIP_PIN' }
+        $client.Position=0
+        $clientZip=[IO.Compression.ZipArchive]::new($client,[IO.Compression.ZipArchiveMode]::Read,$true)
+        try {
+            $start=@($clientZip.Entries | Where-Object FullName -CEQ 'start.ps1')
+            if ($start.Count -ne 1) { throw 'TEST_BUILD_CLIENT_START_COUNT' }
+            $startStream=$start[0].Open()
+            try { $hash=([BitConverter]::ToString($hasher.ComputeHash($startStream))).Replace('-','').ToLowerInvariant() }
+            finally { $startStream.Dispose() }
+            if ($hash -cne $plan.files.'start.ps1'.sha256) { throw 'TEST_BUILD_CLIENT_START_PIN' }
+        } finally { $clientZip.Dispose() }
+    } finally { $hasher.Dispose(); $client.Dispose() }
+}
 function Test-Term([string]$term) {
     foreach($object in $objects) {
         if ([Text.Encoding]::UTF8.GetString($object).Contains($term) -or

@@ -1,11 +1,15 @@
-﻿# Windows PowerShell 5.1 build host. Does not fetch dependencies, sign or publish.
+# Windows PowerShell 5.1 build host. Does not fetch dependencies, sign or publish.
 [CmdletBinding()]
-param([string]$Destination='', [string]$WebViewSdk='', [string]$DependencyPins='', [switch]$TextOnly, [switch]$Preview, [switch]$TestBuild, [string]$TestOverlay='', [string]$OwnerKitZip='', [string]$UpdateBasePin='')
+param([string]$Destination='', [string]$WebViewSdk='', [string]$DependencyPins='', [switch]$TextOnly, [switch]$Preview, [switch]$TestBuild, [string]$TestOverlay='', [string]$OwnerKitZip='', [string]$UpdateBasePin='', [string]$TestRouteOffer='', [switch]$PreparedNoPinTest)
 Set-StrictMode -Version 2.0
 $ErrorActionPreference='Stop'
 if ($TestBuild -and ($TextOnly -or $Preview)) { throw 'BUILD_TEST_REQUIRES_VISUAL' }
 if ($TestBuild -and -not $TestOverlay) { throw 'BUILD_TEST_OVERLAY_REQUIRED' }
 if ($TestOverlay -and -not $TestBuild) { throw 'BUILD_TEST_OVERLAY_REQUIRES_TEST_BUILD' }
+if ($TestRouteOffer -and (-not $TestBuild -or -not $UpdateBasePin)) { throw 'BUILD_ROUTE_OFFER_REQUIRES_PINNED_TEST_BUILD' }
+if ($PreparedNoPinTest -and (-not $TestBuild -or $UpdateBasePin -or $TestRouteOffer)) { throw 'BUILD_PREPARED_NOPIN_REQUIRES_UNPINNED_TEST_BUILD' }
+if ($UpdateBasePin -and -not $TestBuild) { throw 'BUILD_UPDATE_PIN_REQUIRES_TEST_BUILD' }
+$preparedTestLayout=[bool]($TestRouteOffer -or $PreparedNoPinTest)
 if ($Preview -and $TextOnly) { throw 'BUILD_PREVIEW_REQUIRES_VISUAL' }
 if (-not $Destination) { $Destination=Join-Path $PSScriptRoot 'dist' }
 # The direct OWNER and TEST builds share the candidate pin gate with CI.
@@ -26,6 +30,8 @@ $flowPath=Join-Path (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) 'ui\
 $flow=Get-Content -LiteralPath $flowPath -Raw -Encoding UTF8 | ConvertFrom-Json
 $version=[string]$flow.version
 if ($version -cnotmatch '^\d+\.\d+\.\d+\.\d+$') { throw 'BUILD_VERSION_INVALID' }
+if ($TestRouteOffer) { $version='0.4.48.7' }
+if ($PreparedNoPinTest) { $version='0.4.48.11' }
 $exeName=if($TestBuild){'FinancialBrainSetup-TEST-'+$version+'.exe'}else{'FinancialBrainSetup-'+$version+'.exe'}
 $exe=Join-Path $Destination $exeName
 if (Test-Path -LiteralPath $exe) { throw 'BUILD_DESTINATION_EXISTS' }
@@ -36,7 +42,9 @@ $compilerArgs=@('/nologo',$target,'/main:Program','/platform:x64','/optimize+',(
     ('/resource:'+$stagedEngine+',setup.ps1'),
     '/reference:System.Web.Extensions.dll','/reference:System.IO.Compression.dll','/reference:System.IO.Compression.FileSystem.dll')
 if ($TestBuild) { $compilerArgs+='/define:SETUP_TEST' }
-if ($UpdateBasePin) { $compilerArgs+='/define:PREPARED_CLIENT_LAYOUT' }
+if ($UpdateBasePin -or $PreparedNoPinTest) { $compilerArgs+='/define:PREPARED_CLIENT_LAYOUT' }
+if ($preparedTestLayout) { $compilerArgs+='/define:PREPARED_TEST_CLIENT_LAYOUT' }
+$testSetupWrapper=''
 if ($TextOnly) {
     $compilerArgs+='/define:TEXT_ONLY'
 } else {
@@ -58,8 +66,43 @@ if ($TextOnly) {
     if(Test-Path -LiteralPath $bundle){throw 'BUILD_BUNDLE_EXISTS'}
     $null=New-Item -ItemType Directory -Path $bundle
     Copy-Item -LiteralPath (Split-Path $flowPath -Parent) -Destination (Join-Path $bundle 'ui') -Recurse
+    if ($preparedTestLayout) {
+        $flowCopy=Join-Path $bundle 'ui/flow.json'
+        $flowText=[IO.File]::ReadAllText($flowCopy)
+        $versionField='"version": "'+$flow.version+'"'
+        if ([regex]::Matches($flowText,[regex]::Escape($versionField)).Count -ne 1) { throw 'BUILD_ROUTE_TEST_VERSION' }
+        [IO.File]::WriteAllText($flowCopy,$flowText.Replace($versionField,('"version": "'+$version+'"')))
+    }
     foreach($name in @('setup.ps1','visual-bridge.ps1','update.ps1','engine-observer.ps1','engine-hooks.json','visual-numbered.ps1','setup-control.ps1','install-update-bridge.ps1','anthropic-key-runner.mjs','bank-key-runner.mjs','bank-daily.mjs')) {Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination (Join-Path $bundle $name)}
+    if ($PreparedNoPinTest) {
+        # Resume uses the same prepared directory and TEST engine overlay as the fresh path.
+        $wrapper=[IO.File]::ReadAllText((Join-Path $PSScriptRoot 'setup.ps1')).Replace("`r`n","`n")
+        $resumeEngine=@'
+if ($script:SetupRouteTestOffer) { . (Get-VisualEngineScript $engine) -FunctionsOnly }
+        else { . $engine -FunctionsOnly }
+'@
+        $replacements=[ordered]@{
+            "else { '0436' }" = "else { '0445' }"
+            $resumeEngine.Replace("`r`n","`n") = '. (Get-VisualEngineScript $engine) -FunctionsOnly'
+        }
+        foreach ($anchor in $replacements.Keys) {
+            if ([regex]::Matches($wrapper,[regex]::Escape($anchor)).Count -ne 1) { throw 'BUILD_PREPARED_NOPIN_RESUME_ANCHOR' }
+            $wrapper=$wrapper.Replace($anchor,$replacements[$anchor])
+        }
+        $testSetupWrapper=Join-Path $Destination 'setup.nopin-test.ps1'
+        $null=[scriptblock]::Create($wrapper)
+        [IO.File]::WriteAllText($testSetupWrapper,$wrapper,[Text.UTF8Encoding]::new($false))
+        Copy-Item -LiteralPath $testSetupWrapper -Destination (Join-Path $bundle 'setup.ps1') -Force
+    }
     if ($UpdateBasePin) { Copy-Item -LiteralPath $UpdateBasePin -Destination (Join-Path $bundle 'install-update-base.json') }
+    if ($TestRouteOffer) {
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'route-a-test-bridge.ps1') -Destination (Join-Path $bundle 'route-a-test-bridge.ps1')
+        foreach ($name in 'test-route-a-offer.cjs','test-route-a-offer.json','brain-installer-0.4.49.tgz','brain-installer-0.4.49-runtime-identity.json') {
+            Copy-Item -LiteralPath (Join-Path $TestRouteOffer $name) -Destination (Join-Path $bundle $name)
+        }
+        $pin=Get-Content -LiteralPath $UpdateBasePin -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($pin.runDirectory -cne '0445' -or $pin.version -cne '0.4.48') { throw 'BUILD_ROUTE_TEST_LAYOUT' }
+    }
     if ($TestBuild) {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'setup-test-driver.js') -Destination (Join-Path $bundle 'setup-test-driver.js')
         foreach($testOnlyFile in @('setup-test-journey.js','setup-test-owner.js','setup-test-observe.mjs')) {
@@ -89,6 +132,17 @@ if ($TextOnly) {
         if ($added -ne 5) { throw 'BUILD_TEST_OVERLAY_COUNT' }
         $requiredHooks=@('test-bundle-sha','test-bundle-bytes','test-runtime-sha','test-runtime-bytes','test-bundle-source')
         if ((@($overlay.files.'setup.ps1' | ForEach-Object { [string]$_.id } | Sort-Object) -join ',') -cne (($requiredHooks | Sort-Object) -join ',')) { throw 'BUILD_TEST_OVERLAY_HOOK_SET' }
+        if ($preparedTestLayout) {
+            $changes=@(
+                @{file='start.ps1'; id='route-a-test-start-folder'; anchor='FinancialBrainClient\0436'; code='FinancialBrainClient\0445'; count=2},
+                @{file='start.ps1'; id='route-a-test-start-marker'; anchor="'Financial Brain Setup 0.4.36'"; code="'Financial Brain Setup 0.4.48'"; count=2},
+                @{file='steps.ps1'; id='route-a-test-steps-folder'; anchor='FinancialBrainClient\0436'; code='FinancialBrainClient\0445'; count=1}
+            )
+            foreach ($change in $changes) {
+                $entry=$plan.files.PSObject.Properties[$change.file].Value
+                $entry.hooks=@($entry.hooks)+@(@{id=$change.id; kind='forward'; anchor=$change.anchor; code=$change.code; count=$change.count})
+            }
+        }
         $testPlan=Join-Path $Destination 'engine-hooks.test-build.json'
         [IO.File]::WriteAllText($testPlan,($plan | ConvertTo-Json -Depth 8),(New-Object Text.UTF8Encoding($false)))
         Copy-Item -LiteralPath $testPlan -Destination (Join-Path $bundle 'engine-hooks.json') -Force
@@ -109,7 +163,8 @@ if ($TextOnly) {
     if ($TestBuild) { $hostSources+=Join-Path $PSScriptRoot 'SetupTest.cs' }
     if ($TestBuild) { $hostSources+=Join-Path $PSScriptRoot 'SetupTestJourney.cs' }
     if ($TestBuild) { $hostDefines=@('/define:SETUP_TEST') }
-    if ($UpdateBasePin) { $hostDefines+='/define:PREPARED_CLIENT_LAYOUT' }
+    if ($UpdateBasePin -or $PreparedNoPinTest) { $hostDefines+='/define:PREPARED_CLIENT_LAYOUT' }
+    if ($preparedTestLayout) { $hostDefines+='/define:PREPARED_TEST_CLIENT_LAYOUT' }
     $global:LASTEXITCODE=0
     & $csc @hostDefines /nologo /target:library /platform:x64 /optimize+ ('/out:'+$hostDll) /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll ('/reference:'+(Join-Path $WebViewSdk 'Microsoft.Web.WebView2.Core.dll')) ('/reference:'+(Join-Path $WebViewSdk 'Microsoft.Web.WebView2.WinForms.dll')) @hostSources
     if ($global:LASTEXITCODE -ne 0) { throw 'BUILD_VISUAL_HOST_FAILED' }
@@ -152,9 +207,9 @@ $global:LASTEXITCODE=0
 if ($global:LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $exe)) { throw 'BUILD_LAUNCHER_FAILED' }
 $info=[Diagnostics.FileVersionInfo]::GetVersionInfo($exe)
 if ($info.FileVersion -cne $version -or $info.CompanyName -cne 'Financial Brain LLC' -or $info.ProductName -cne 'Financial Brain Setup') { throw 'BUILD_IDENTITY_INVALID' }
-& (Join-Path $PSScriptRoot 'verify-ui-bundle.ps1') -Exe $exe -SourceRoot (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) -TextOnly:$TextOnly -TestBuild:$TestBuild -TestPlan $(if($TestBuild){Join-Path $Destination 'engine-hooks.test-build.json'}else{''}) -UpdateBasePin $UpdateBasePin
+& (Join-Path $PSScriptRoot 'verify-ui-bundle.ps1') -Exe $exe -SourceRoot (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) -TextOnly:$TextOnly -TestBuild:$TestBuild -TestPlan $(if($TestBuild){Join-Path $Destination 'engine-hooks.test-build.json'}else{''}) -UpdateBasePin $UpdateBasePin -TestRouteOffer $TestRouteOffer -TestSetupWrapper $testSetupWrapper
 if (-not $?) { throw 'BUILD_BUNDLE_VERIFICATION_FAILED' }
 if (-not $TextOnly) {
-    & (Join-Path $PSScriptRoot 'verify-test-separation.ps1') -Exe $exe -TestBuild:$TestBuild
+    & (Join-Path $PSScriptRoot 'verify-test-separation.ps1') -Exe $exe -TestBuild:$TestBuild -TestClientZip $(if($TestBuild){Join-Path (Split-Path -Parent $TestOverlay) 'test-client.zip'}else{''})
     if (-not $?) { throw 'BUILD_TEST_SEPARATION_FAILED' }
 }

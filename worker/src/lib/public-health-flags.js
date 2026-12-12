@@ -70,7 +70,7 @@ function publicBankReason(row, keyConfigured, now) {
   if (row.last_error_code === 'BANK_ACCESS_REFERENCE_UNREADABLE') return 'access_unreadable';
   const health=bankConnectionHealth(row,now);
   if (health.needs_sign_in) return 'login_required';
-  if (['RATE_LIMIT_EXCEEDED','simplefin_daily_request_limit'].includes(row.last_error_code)) return 'rate_limited';
+  if (['RATE_LIMIT_EXCEEDED','simplefin_daily_request_limit','simplefin_rate_limited'].includes(row.last_error_code)) return 'rate_limited';
   if (row.last_error_code) return 'provider_error';
   if (health.overdue) return 'overdue';
   if (!row.last_successful_sync_at) return 'waiting';

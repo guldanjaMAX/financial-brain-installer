@@ -115,9 +115,17 @@ test("Windows daily runtime uses exact native task info and reports denied inspe
   assert.deepEqual(adapter.runtime(identity), { known: false });
   response = { status: 0, stdout: JSON.stringify({ known: true, running: false, exit_code: 0 }) };
   assert.equal(adapter.runtime(identity).exit_code, 0, "the identical inspection has a green control");
+  response = { status: 0, stdout: JSON.stringify({ known: true, running: false, exit_code: 0x41303,
+    last_run_at: {}, next_run_at: {} }) };
+  assert.deepEqual(adapter.runtime(identity), {
+    known: true, running: false, fired: false, exit_code: null, last_run_at: null, next_run_at: null,
+  }, "Windows PowerShell 5.1 can return an empty object for a missing COM date");
+  response = { status: 0, stdout: JSON.stringify({ known: true, running: false, exit_code: 0,
+    last_run_at: {}, next_run_at: "2026-10-08T16:00:00.000Z" }) };
+  assert.equal(adapter.runtime(identity).fired, null, "missing time without the never-run result stays unknown");
   response = { status: 0, stdout: "not JSON" };
   assert.deepEqual(adapter.runtime(identity), { known: false });
-  assert.equal(calls.length, 4, "every outcome reached native inspection");
+  assert.equal(calls.length, 6, "every outcome reached native inspection");
 });
 
 
@@ -157,6 +165,8 @@ for (const [pathKind, owner] of [["ascii", "owner"], ["accented", "ownér"], ["C
       assert.equal(status.enabled, false, "the probe cannot execute");
       assert.equal(status.verified, true, "real schtasks /Query /XML passes the production projection");
       assert.equal(status.definition_matches_plan, true);
+      assert.notEqual(status.native_fired, true, "the disabled probe has never run");
+      assert.ok(status.native_last_run_at == null, "the native missing-date sentinel is not a run timestamp");
       // Replay the exact OS export, including a COM-produced BOM when the pipe
       // cannot represent this accented synthetic path. Keep the task disabled.
       const snapshot = { identity, exists: true, enabled: false, definition: status.state.definition };

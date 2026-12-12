@@ -25,6 +25,7 @@
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { printGuidance } from "./cli-guidance.mjs";
+import { ensureImessageRuntime, imessageRuntimePath } from "./imessage-runtime.mjs";
 import {
   buildSchedulerPlan,
   installScheduler,
@@ -66,6 +67,8 @@ export const IMESSAGE_SCHEDULER_SPEC = Object.freeze({
   platformError: (platform) =>
     `iMessage capture reads the Messages database, which exists only on macOS; this machine reports ${platform}`,
   defaultSchedulerPath: () => SELF_PATH,
+  nodePathOf: ({ home }) => imessageRuntimePath(home),
+  prepareRuntime: ensureImessageRuntime,
   // No connector-specific reference fields: the capture child needs no Google
   // token store, only the manifest-declared admin key it resolves itself.
   referenceExtrasOf: null,
@@ -76,6 +79,7 @@ export const IMESSAGE_SCHEDULER_SPEC = Object.freeze({
     slug: reference.slug,
     manifest_path: reference.path,
     brain_path: reference.brainPath,
+    runtime_path: reference.nodePath,
     domain: reference.manifest.brain.domain,
     capture_cron: reference.cron,
     admin_key_secret: reference.manifest?.operations?.admin_key_secret || null,

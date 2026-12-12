@@ -1,5 +1,28 @@
 # Architecture
 
+## Explicit owner correction and photo saves (schema 104, offline candidate)
+
+The existing curated-save permission and MCP tool accept structured correction
+and photo variants. The owner's explicit save request authorizes that exact
+save; host tool approval stays enabled. Remote connections still require the
+existing save-notes opt-in. Corrections use the owner-notes lifecycle with an
+exact statement, owner-reported authorship, date, prior/new figures and known
+record/account references. They never update ledger rows. Reversals use the
+existing exact memory-supersession lifecycle. Money and linked document reads
+include bounded correction citations beside the original figures and lower
+internal confidence when reconciliation or the correction read is incomplete.
+Older schemas keep their prior reading behavior and cannot accept these saves.
+
+PNG/JPEG saves accept at most 512 KiB decoded, retain and verify original bytes
+in `owner_saved_images`, then call the existing owner-actions upload/OCR intake.
+Receipts require a current readable corpus record and matching original hash;
+a stale upload receipt alone cannot certify a save. Original bytes join current
+recovery exports and follow document deletion. Missing business scope is stored
+as unassigned without inventing an owned entity. The larger MCP body allowance
+applies only to photo saves; ordinary requests retain their existing bound.
+Host access to attachment bytes and enabled private OCR remain prerequisites.
+Synthetic tool-path tests do not establish live host attachment support.
+
 ## Provider sign-in state (schema 92, next-update candidate)
 
 Migration 0092 follows the 0091 source progress migration. `provider-signin.js` admits only
@@ -1248,6 +1271,22 @@ native-definition, cadence, and last-verified-state hashes. It derives every
 source from `planLoad`; older connector-specific LaunchAgents remain registered
 higher-frequency owners rather than duplicate daily pulls. Linux still has no
 native product scheduler.
+
+The opt-in macOS `chosen_folders` corpus binds each selected physical root and
+all its ancestors by versioned path/dev/inode identity. It contributes one
+ordinary upload leg per root to `planLoad` and the existing daily runner. Its
+metadata-only preview counts eligible original files independently of envelope
+splitting, skips cloud-only bytes without hydration, and explicitly reports a
+lower bound on timeout. The approved first-run inventory is rechecked under the
+source lease and before content reads; later daily runs freshly enumerate the
+same bound physical roots. A failed root keeps prior content and records upload
+error evidence while siblings continue. Complete-original acceptance requires
+all family parts; a rejected chosen family cannot receive a ready receipt.
+Selection changes use lifecycle/settings locks, the default off/edit/wait/on
+transition, atomic backups and a local recovery journal. They add no Worker
+schema or storage backend. Removing a selection stops that reader and retains
+previously stored content. Physical File Provider and background permission
+proofs remain separate field gates.
 
 Windows daily contract version 5 includes an owner-SID sign-in trigger with a
 one-minute delay. It shares the version-4 calendar-only task's native limit of
@@ -3726,11 +3765,14 @@ recovery of the frozen schema-48 campaign remains unchanged.
 
 `brain connect microsoft --cloud <manifest> --dry-run` plans an owner-owned
 single-tenant Entra app without credentials or network. Omit `--dry-run` for owner
-device-code setup, Worker secret custody and the admin-consent link. Access >
+browser sign-in on the same computer, Worker secret custody and the admin-consent link. Access >
 Microsoft then uses the owner's passkey session and PKCE to connect and enroll
-source `outlook` (kind `microsoft`). Inbox, Sent Items and Archive use bounded daily
-delta refresh with canonical D1/outbox commits and sealed rotating refresh tokens.
-Attachments are metadata only and remain an explicit incomplete source status.
-Connected does not certify mailbox/history completeness; OneDrive, SharePoint,
-calendar and older-source reconciliation are outside this slice. Revocation and
+sources `outlook` and `outlook-calendar` (kind `microsoft`). Mail and calendar have
+independent bounded daily delta cursors and canonical D1/outbox commits. Calendar
+uses delegated Calendars.Read for the default calendar, 30 days back and 90 days
+ahead. Cancellations retain prior text with explicit provider status. Older mail-only
+grants show a plain calendar reconnect line; mail remains available. Attachments
+are metadata only. Connected does not certify complete mailbox or calendar history;
+OneDrive, SharePoint, shared calendars and older-source reconciliation remain outside
+this slice. Revocation and
 claims challenges require Reconnect Microsoft. See [Microsoft cloud connection](microsoft-cloud-connect.md). Defaults remain off; live acceptance is pending.

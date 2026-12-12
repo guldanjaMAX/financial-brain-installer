@@ -1,5 +1,5 @@
 import { effectivePeriodCovered } from './ledger-reader.js';
-import { moneyAccount } from './money-format.js';
+import { moneyAccount, moneyBankAccount } from './money-format.js';
 import { ledgerDay, shiftLedgerDay } from './ledger-question.js';
 
 // A current-through date cannot supply a missing start. Keep the original
@@ -66,18 +66,16 @@ export function labelPartialPeriodAnswer(result, scope, intent) {
 
 // Partition only at stored coverage boundaries, then ask the authoritative
 // reader about each interval. MIN/MAX bounds alone would hide holes or twins.
-export function labelObservedSpendingAnswer(result, scope, intent, money, topic) {
-  const ledger = result.ledger;
-  if (!ledger) return result;
+function ledgerCoveragePeriods(accounts, { from: start, to: end }) {
   const missing = [], covered = [];
   const validDay = day => /^\d{4}-\d{2}-\d{2}$/.test(day || '') &&
     Number.isFinite(Date.parse(day)) && ledgerDay(day) === day;
-  for (const account of scope.requested) {
-    const after = shiftLedgerDay(intent.to, 1);
-    const boundaries = [...new Set([intent.from, after, account.empty_provider_from,
+  for (const account of accounts) {
+    const after = shiftLedgerDay(end, 1);
+    const boundaries = [...new Set([start, after, account.empty_provider_from,
       ...account.members.flatMap(member => [member.covered_from,
         validDay(member.covered_to) ? shiftLedgerDay(member.covered_to, 1) : null])]
-      .filter(day => validDay(day) && day >= intent.from && day <= after))].sort();
+      .filter(day => validDay(day) && day >= start && day <= after))].sort();
     for (let i = 0; i < boundaries.length - 1; i++) {
       const from = boundaries[i], to = shiftLedgerDay(boundaries[i + 1], -1);
       const periods = effectivePeriodCovered(account, from, to) ? covered : missing;
@@ -86,6 +84,39 @@ export function labelObservedSpendingAnswer(result, scope, intent, money, topic)
       else periods.push({ account, from, to });
     }
   }
+  return { missing, covered };
+}
+
+export function ledgerBankHistoryMissing(reason, accounts, intent) {
+  if (!intent.from || !intent.to) return null;
+  if (reason === 'no_accounts') {
+    const account = intent.mask ? ` for ${moneyBankAccount({ mask: intent.mask })}` : '';
+    return `Bank statements or synced transactions${account} for ${intent.from} through ${intent.to}. No matching bank account is recorded.`;
+  }
+  if (!['period_outside_coverage', 'ledger_partial_coverage', 'coverage_review_required', 'ledger_unavailable'].includes(reason)) return null;
+  const affected = reason === 'ledger_unavailable'
+    ? accounts.filter(account => account.members.some(member => member.institution_status === 'error')) : accounts;
+  const { missing } = ledgerCoveragePeriods(affected, intent);
+  const datesByAccount = new Map();
+  for (const { account, from, to } of missing) {
+    if (!datesByAccount.has(account)) datesByAccount.set(account, []);
+    datesByAccount.get(account).push(`${from} through ${to}`);
+  }
+  if (!datesByAccount.size) return null;
+  const gaps = [];
+  for (const [account, dates] of datesByAccount) {
+    const unavailable = account.members.some(member => member.institution_status === 'error');
+    const lastSync = account.last_synced_at?.slice(0, 10);
+    gaps.push(`${moneyBankAccount(account)} from ${dates.join(', ')}.` +
+      (unavailable ? ' Bank connection unavailable.' : '') + (lastSync ? ` Last successful bank sync ${lastSync}.` : ''));
+  }
+  return 'Bank statements or synced transactions are missing for ' + gaps.join(' ');
+}
+
+export function labelObservedSpendingAnswer(result, scope, intent, money, topic) {
+  const ledger = result.ledger;
+  if (!ledger) return result;
+  const { missing, covered } = ledgerCoveragePeriods(scope.requested, intent);
   const span = p => `${intent.presentation.date(p.from)} through ${intent.presentation.date(p.to)}`;
   const required = missing.map(p => `Original statements for ${moneyAccount(p.account)} covering ${span(p)}.`);
   // The shipped merchant renderer already moves its incomplete amount out of

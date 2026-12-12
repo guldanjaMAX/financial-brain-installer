@@ -17,9 +17,17 @@ const fixtureBanks = [
 try {
   for (const width of [1280, 390]) {
     const page = await harness.newPage({ viewport: { width, height: 900 } });
-    await page.clock.setFixedTime(new Date("2026-11-28T12:00:00Z"));
+    await page.clock.install({ time: new Date("2026-11-28T12:00:00Z") });
     let disconnectWrites = 0;
-    let connections = fixtureBanks;
+    let connections = fixtureBanks.map((bank) => bank.item_ref === "syncing" ? {
+      ...bank, status: "error", status_detail: "Last attempt (plaid_account_inventory_unavailable).",
+      health: { state: "error", last_error_code: "plaid_account_inventory_unavailable" },
+    } : bank.item_ref === "failed" ? {
+      ...bank, connected_at: "2026-11-27T12:00:00Z", status_detail: "Last attempt (plaid_account_inventory_unavailable).",
+      health: { state: "error", last_error_code: "other" },
+    } : bank);
+    let inventoryPending = true;
+    let inventoryReads = 0;
     await page.route("**/api/**", async (route) => {
       const path = new URL(route.request().url()).pathname;
       const responses = {
@@ -28,12 +36,16 @@ try {
           { label: "Paperwork folder", kind: "local", state: "stale", documents: 4, days_since_ingest: 4, reason: "Newer files are not confirmed." },
         ], problems: [], unavailable: [] },
         "/api/fin/snapshot": { ledger_installed: false, entities: [] },
-        "/api/bank-feed/status": { configured: true, connections },
+        "/api/bank-feed/status": { configured: true, provider: "plaid", connections },
         "/api/bank-feed/accounts": { accounts: [
           { connection_ref: "current", account_ref: "checking", masked_identifier: "Checking ending 1234", institution_label: "Current Bank",
             assignment: { entity_label: "Fixture owner" }, coverage: { covered_from: "2026-11-01", covered_to: "2026-11-27" } },
         ] },
       };
+      if (path === "/api/bank-feed/accounts") {
+        inventoryReads++;
+        if (inventoryPending) return route.fulfill({ status: 503, json: { code: "plaid_account_inventory_unavailable", unavailable: true } });
+      }
       if (path === "/api/bank-feed/disconnect") {
         assert.deepEqual(route.request().postDataJSON(), { item_ref: "current" });
         disconnectWrites++;
@@ -58,8 +70,25 @@ try {
     await screenshot("home");
     await nav.getByRole("button", { name: "Banks", exact: true }).click();
     const current = page.locator("li").filter({ has: page.getByRole("heading", { name: "Current Bank", exact: true }) });
+    await page.getByText("Your accounts are on their way. This page refreshes by itself.", { exact: true }).waitFor();
+    assert.doesNotMatch(await page.locator("body").textContent(), /plaid_account_inventory_unavailable/);
+    const arrivingRow = page.locator("li").filter({ has: page.getByRole("heading", { name: "Syncing Bank", exact: true }) });
+    assert.equal(await arrivingRow.locator(".bg-act-bg").count(), 0);
+    const failedRow = page.locator("li").filter({ has: page.getByRole("heading", { name: "Offline Bank", exact: true }) });
+    assert.equal(await failedRow.locator('[data-bank-state="Failed"]').count(), 1);
+    assert.equal(inventoryReads, 1);
+    await page.clock.fastForward(5 * 60_000 + 1_000);
+    await page.getByText("Your accounts are taking longer than usual.", { exact: true }).waitFor({ timeout: 5_000 });
+    const checkAgain = page.getByRole("button", { name: "Check again", exact: true });
+    assert.equal(await checkAgain.count(), 1);
+    await checkAgain.click();
+    await page.getByText("Your accounts are on their way. This page refreshes by itself.", { exact: true }).waitFor();
+    assert.equal(inventoryReads, 2);
+    inventoryPending = false;
     await current.getByText("Account details", { exact: true }).click();
+    await page.clock.runFor(15_000);
     await page.getByText("Checking ending 1234").waitFor();
+    assert.equal(inventoryReads, 3);
     assert.equal(await current.getByText("Saved records Nov 1, 2026 – Nov 27, 2026.", { exact: true }).count(), 1);
     for (const state of ["Connected", "Syncing", "Needs sign-in again", "Stale", "Failed"]) {
       await page.locator('[data-bank-state="' + state + '"]').waitFor();

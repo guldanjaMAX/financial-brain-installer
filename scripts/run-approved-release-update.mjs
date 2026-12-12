@@ -2,7 +2,6 @@
 import { execFile } from 'node:child_process';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
 import { localToolEnvironment } from '../doctor.mjs';
 import { runApprovedReleaseUpdate } from '../operations/approved-release-update.mjs';
 import {
@@ -13,7 +12,14 @@ import { resolveWindowsPowerShellPath } from '../operations/npm-cli-runtime.mjs'
 import { verifyWindowsRuntime } from '../operations/windows-runtime-context.mjs';
 import { publicBytes } from './check-install-page-version.mjs';
 
-const exec = promisify(execFile);
+function exec(executable, args, options) {
+  return new Promise((resolve, reject) => {
+    execFile(executable, args, options, (error, stdout, stderr) => {
+      if (error) reject(Object.assign(error, { stdout, stderr }));
+      else resolve({ stdout, stderr });
+    });
+  });
+}
 const here = fileURLToPath(import.meta.url);
 const helper = join(dirname(here), 'invoke-public-npm-install.ps1');
 // From the exact legacy Setup runtime-package-pin.json. A new Setup passes its
@@ -40,7 +46,7 @@ async function assetFetch(input, init) {
   throw approvedReleaseError('APPROVED_RELEASE_REDIRECT');
 }
 
-function windowsDependencies({ environment, observeApplyGuard }, report) {
+function windowsDependencies({ environment, observeApplyGuard, observeChildFailure }, report) {
   const node = process.execPath;
   const env = localToolEnvironment(environment, {
     PATH: [dirname(node), environment.PATH ?? environment.Path].filter(Boolean).join(';'),
@@ -52,6 +58,14 @@ function windowsDependencies({ environment, observeApplyGuard }, report) {
   const dispatch = (verifyDispatch, executable, args, options = child) => {
     verifyDispatch();
     return exec(executable, args, options);
+  };
+  const dispatchChild = async (mode, verifyDispatch, args, options) => {
+    verifyDispatch();
+    try { return await exec(node, args, options); }
+    catch (error) {
+      observeChildFailure?.({ mode, error });
+      throw error;
+    }
   };
   return {
     read,
@@ -72,7 +86,7 @@ function windowsDependencies({ environment, observeApplyGuard }, report) {
       const recordGuard = setupBeforeLoads && observeApplyGuard;
       if (setupBeforeLoads) args.push('--setup-before-first-load');
       try {
-        return await dispatch(verifyDispatch, node, args, recordGuard
+        return await dispatchChild('apply', verifyDispatch, args, recordGuard
           ? { ...child, env: { ...env, BRAIN_SETUP_UPDATE_APPLY_RECEIPT: '1' } }
           : child);
       } catch (error) {
@@ -94,8 +108,8 @@ function windowsDependencies({ environment, observeApplyGuard }, report) {
     },
     async readback({ owner, runtime, requireCompletion, verifyDispatch, setupBeforeLoads }) {
       const script = join(runtime.packageRoot, 'scripts', 'run-approved-release-update.mjs');
-      const version = await dispatch(verifyDispatch, node, [runtime.cli, '--version'], { ...child, timeout: 30_000 });
-      const { stdout } = await dispatch(verifyDispatch, node, [script, '--target-readback', owner.manifestPath,
+      const version = await dispatchChild('readback', verifyDispatch, [runtime.cli, '--version'], { ...child, timeout: 30_000 });
+      const { stdout } = await dispatchChild('readback', verifyDispatch, [script, '--target-readback', owner.manifestPath,
         (requireCompletion ? 'completed' : 'initial') + (setupBeforeLoads ? '-setup' : '')],
         { ...child, timeout: 120_000 });
       return { ...JSON.parse(stdout), cliVersion: version.stdout.trim() };
@@ -147,6 +161,7 @@ async function main([mode, manifestPath, directory, version, runtimeSha256, ...e
     const options = context({ ...evidence.options, base: { runDirectory: directory, version, runtimeSha256 },
       setupBeforeLoads: mode === '--finish-before-first-load',
       observeApplyGuard: observation => { evidence.applyGuard = observation; },
+      observeChildFailure: child => { evidence.child = child; },
       report(event) {
         evidence.options.lastCheckpoint = event.phase;
         console.error(JSON.stringify(event));
@@ -177,7 +192,7 @@ if (process.argv[1] && resolve(process.argv[1]) === here) {
         (setupStep && code !== 'APPROVED_RELEASE_CONTRACT'))) {
       const adapterMode = fallback ? 'fallback' : mode === '--resolve' ? mode : 'apply';
       const site = fallback ? 'cli-fallback' : evidence.applyGuard ? 'apply-check' : null;
-      writeApprovedReleaseIncomplete(evidence.options, adapterMode, site, evidence.applyGuard);
+      writeApprovedReleaseIncomplete(evidence.options, adapterMode, site, evidence.applyGuard, evidence.child);
     }
     console.log(JSON.stringify({ schemaVersion: 1, status: 'incomplete', code }));
     process.exitCode = 1;

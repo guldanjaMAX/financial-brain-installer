@@ -122,6 +122,23 @@ test("a timestamp or rewind cannot replace an acknowledged larger ROWID", async 
   assert.deepEqual(success.calls.slice(-3), ["watermark", "scheduled", "watermark"]);
 });
 
+test("an anchored scheduled rebase can confirm current delivery while keeping historical coverage held", async () => {
+  const f = fixture({ proofs: [{ complete: true, highWater: 3, accepted: 2,
+    rebasedFrom: 900, history: 'legacy_unverified' }], watermarks: [900, 3] });
+  const result = await f.run();
+  assert.ok(f.calls.includes('scheduled'), 'the scheduled proof decision was reached');
+  assert.equal(result.status, 'partial');
+  assert.match(result.message, /[Ee]arlier history/);
+  for (const proof of [
+    { complete: true, highWater: 3, accepted: 2, rebasedFrom: 899, history: 'legacy_unverified' },
+    { complete: true, highWater: 3, accepted: 2, rebasedFrom: 900, history: 'verified' },
+  ]) {
+    const blocked = fixture({ proofs: [proof], watermarks: [900, 3] });
+    assert.equal((await blocked.run()).reason, 'history_rewind');
+    assert.ok(blocked.calls.includes('scheduled'));
+  }
+});
+
 test("scheduled SQLite rewind keeps the checkpoint, while a quiet database at its watermark completes", async (t) => {
   const sandbox = mkdtempSync(join(tmpdir(), "capture-range-"));
   const db = new DatabaseSync(":memory:");

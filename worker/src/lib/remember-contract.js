@@ -1,3 +1,4 @@
+import {ownerSaveSchema} from './save-anything-schema.js';
 /**
  * remember-contract — the rules a correction has to satisfy before it is
  * allowed to change what the brain believes.
@@ -99,9 +100,11 @@ export function rememberInputSchema() {
   return {
     type: "object",
     description:
-      "Pass one record with title, body, and confidence, or pass records for one owner-approved conversation batch. Never mix the two forms.",
+      "Use kind=correction for a dated corrected figure, or kind=photo for actual PNG/JPEG bytes. Ordinary text notes use one record with title, body, and confidence, or records for one owner-approved batch. Never mix forms.",
     properties: {
       ...recordProperties,
+      ...Object.assign({}, ...ownerSaveSchema().map(s => s.properties)),
+      kind: { enum: ["correction", "photo"] },
       records: {
         type: "array",
         minItems: 1,
@@ -112,6 +115,7 @@ export function rememberInputSchema() {
       },
     },
     anyOf: [
+      ...ownerSaveSchema(),
       { required: ["title", "body", "confidence"] },
       { required: ["records"] },
     ],

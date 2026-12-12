@@ -1,3 +1,4 @@
+export const OUTLOOK_ATTACHMENT_NOTE = 'Attachment contents are not read; email text and attachment details remain available.';
 const failureCodes = {
   plaid: {
     reconnect: ['ITEM_LOGIN_REQUIRED', 'PENDING_EXPIRATION', 'USER_PERMISSION_REVOKED', 'ITEM_NOT_FOUND',
@@ -16,7 +17,7 @@ const failureCodes = {
     reconnect: ['needs_reconnect'],
     setup: ['renew_credential'],
     throttled: ['throttled'],
-    incomplete: ['not_found', 'content_safety', 'no_readable_body', 'cursor', 'OUTLOOK_ATTACHMENT_CONTENTS_NOT_READ'],
+    incomplete: ['not_found', 'content_safety', 'no_readable_body', 'cursor'],
     unavailable: ['provider_unavailable', 'refresh_failed'],
   },
 };
@@ -28,9 +29,12 @@ function isoTime(value) {
 
 export function cloudSyncStatus(provider, code, attemptedAt, succeededAt) {
   if (!Object.hasOwn(failureCodes, provider)) return null;
+  const attachmentNote = provider === 'microsoft' && code === 'OUTLOOK_ATTACHMENT_CONTENTS_NOT_READ';
+  if (attachmentNote) code = null;
   const category = code == null ? null : Object.keys(failureCodes[provider]).find(key => failureCodes[provider][key].includes(code));
   return {
     provider,
+    ...(attachmentNote ? { note: OUTLOOK_ATTACHMENT_NOTE } : {}),
     code: category ? code : code == null ? null : provider === 'microsoft' ? 'refresh_failed' : 'BANK_SYNC_FAILED',
     category: category ?? (code == null ? null : 'unavailable'),
     last_attempt_at: isoTime(attemptedAt),
@@ -42,7 +46,7 @@ export function cloudSyncLine(check) {
   if (!check) return null;
   const success = check.last_success_at;
   return [success ? `Synced in the cloud: ${success.slice(0, 10)} ${success.slice(11, 16)} UTC` : null,
-    check.code ? `Cloud sync needs attention (${check.code}).` : null].filter(Boolean).join(' ') || null;
+    check.code ? `Cloud sync needs attention (${check.code}).` : null, check.note].filter(Boolean).join(' ') || null;
 }
 
 export async function outlookCloudSync(env) {

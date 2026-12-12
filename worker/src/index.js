@@ -1,3 +1,4 @@
+import {OWNER_SAVE_ROUTE,saveOwnerInput,withOwnerCorrections,correctionTargets} from './lib/save-anything.js';
 import { normalizeDropboxConfiguration, dropboxConfigurationStorage } from "./lib/dropbox-configuration.js";
 import { isD1Busy, d1BusyResponse } from "./lib/d1-busy.js";
 import { sourceStatusSummary } from "./lib/owner-source-status.js";
@@ -15,6 +16,7 @@ import { driveRefreshRegistration } from './lib/drive-refresh.js';
 import { calendarRefreshRegistration } from './lib/calendar-refresh.js';
 import { LAPTOP_REFRESH_ROUTE, handleLaptopRefresh } from './lib/refresh-laptop.js';
 import { createOutlookRefreshAdapter } from './lib/outlook-refresh.js';
+import { createOutlookCalendarRefreshAdapter } from './lib/outlook-calendar-refresh.js';
 import { MICROSOFT_CONSENT_PREFIX, handleMicrosoftConsent } from './lib/microsoft-consent.js';
 import { runCloudRefresh } from './lib/refresh-runner.js';
 import { REFRESH_CONTROL_ROUTE, handleRefreshControl } from './lib/refresh-control.js';
@@ -176,6 +178,8 @@ import { answerSelfcheck, ANSWER_SELFCHECK_PATH } from "./lib/answer-selfcheck.j
 import { handleMoneyOverview } from "./lib/money-overview.js";
 import { readOwnerDocumentPage } from "./lib/mcp-endpoint.js";
 import { handleMcp } from "./lib/mcp-endpoint.js";
+import { handleConversationAdmin } from "./lib/conversation-memory.js";
+import { CONVERSATION_POLICY_PATH, CONVERSATION_READ_PATH, CONVERSATION_SAVE_PATH } from "./lib/conversation-memory-contract.js";
 import { auditRequestEnv, withSecurityRequestAudit } from './lib/security-audit.js';
 import { prepareMcpRequest } from './lib/mcp-transport.js';
 import {
@@ -185,6 +189,7 @@ import {
   UNMEASURED_GMAIL_FAILURE, DROPBOX_COVERAGE_VERSION,
 } from "./lib/source-receipt.js";
 import { parseLocalCloudWaiting } from "./lib/local-cloud-waiting.js";
+import { localDriveScopeStatements, readLocalDriveScope } from "./lib/drive-source-scope.js";
 import {
   beginOwnerNoteWrite, completeOwnerNoteWrite, failOwnerNoteWrite, OwnerNoteLifecycleError,
 } from "./lib/owner-notes.js";
@@ -213,6 +218,7 @@ import { supplementalRetrievalFilters } from "./lib/retrieval-routing.js";
 import { dispatchCfoWorkflow } from "./lib/cfo-workflow.js";
 import { REPORT_ROUTE } from './lib/saved-report-contract.js';
 import { handleSavedReports } from './lib/saved-reports.js';
+import { HELP_NOTE_ROUTE, handleHelpNote } from './lib/help-note.js';
 import { entityFactAnswer } from "./lib/entity-fact-answer.js";
 import { documentIdentityDecision, identityClarificationAnswer } from './lib/answer-identity.js';
 
@@ -1054,7 +1060,7 @@ async function answerSourceStatuses(env, coverage, requestedSource, results) {
   if (!sourceNames.length) return undefined;
   // Coverage already enforces the read scope. Treat status as supplemental
   // presentation evidence and keep it outside answer grounding and scoring.
-  const report = await freshnessReport(env, { sourceNames }).catch(() => null);
+  const report = await freshnessReport(env, { sourceNames, includeStorageCounts: false }).catch(() => null);
   const statuses = report?.sources.map(row => row.owner_status);
   return statuses?.length ? statuses : undefined;
 }
@@ -1191,8 +1197,13 @@ function financialMapStateFor(env, question, {
 // Marking them lets the post-condition skip re-reading large document bodies;
 // every unmarked response is read and checked.
 const finalizedThinkResponses = new WeakSet();
-function finalizedThink(response) {
+// Keep the structured reading beside its response. Correction annotations must
+// not clone or reparse a potentially large, already-finalized document body.
+const thinkResponseBodies = new WeakMap();
+function finalizedThink(body, status = 200) {
+  const response = jsonResponse(body, status);
   finalizedThinkResponses.add(response);
+  thinkResponseBodies.set(response, body);
   return response;
 }
 
@@ -1220,19 +1231,23 @@ function unreadThinkNotice(code, clientError) {
 
 async function finalizeThinkResponse(response, question) {
   if (response && finalizedThinkResponses.has(response)) return response;
-  let body = null;
+  let body = response && thinkResponseBodies.get(response);
   let raw = null;
-  if (response) {
+  if (!body && response) {
     try { raw = await response.text(); body = JSON.parse(raw); } catch { body = null; }
   }
-  if (thinkResponseComplete(body)) return new Response(raw, { status: response.status, headers: response.headers });
+  if (thinkResponseComplete(body)) {
+    const complete = raw === null ? response : new Response(raw, { status: response.status, headers: response.headers });
+    thinkResponseBodies.set(complete, body);
+    return complete;
+  }
   const status = response?.status ?? 500;
   const clientError = status >= 400 && status < 500;
   // A reader answer that lacks the contract keeps its figures: it receives
   // the compatibility contract and the missing-assessment score, never an
   // unread notice in place of what it read.
   if (body && body.mode === "think" && typeof body.answer === "string" && body.answer.trim() && !body.answer_contract) {
-    return jsonResponse(finalizeOwnerLedgerAnswer(body), clientError ? status : 200);
+    return finalizedThink(finalizeOwnerLedgerAnswer(body), clientError ? status : 200);
   }
   const code = typeof body?.code === "string" ? body.code : null;
   const notice = unreadThinkNotice(code, clientError);
@@ -1243,7 +1258,7 @@ async function finalizeThinkResponse(response, question) {
       error: clientError ? "The request was refused before any record was read." : "The authenticated reading did not complete." }],
   });
   const kept = body && typeof body === "object" && !Array.isArray(body) ? body : {};
-  return jsonResponse({
+  return finalizedThink({
     // An operational failure is an incomplete reading, not an error reply;
     // its stable code stays for diagnostics. Validation keeps its error.
     ...kept, ...(code ? { code } : {}), ...(clientError ? {} : { error: undefined }), mode: "think", ...finalized, usedDocs: undefined,
@@ -1276,30 +1291,46 @@ async function handleThink(env, request, ...rest) {
   if (isMonthlyReportQuestion(question) && (!response?.ok || !finalizedThinkResponses.has(response))) {
     return jsonResponse(monthlyReportUnavailable());
   }
-  return finalizeThinkResponse(response, question);
+  const finalized = await finalizeThinkResponse(response, question);
+  if (!finalized.ok) return finalized;
+  // An owner statement is private corpus evidence; a scoped guest reading
+  // cannot acquire another document merely because it mentions this one.
+  if (rest[0] || (rest[2] && rest[2] !== 'owner') || (rest[1] && !scopeIsUnrestricted(rest[1]))) return finalized;
+  const body = thinkResponseBodies.get(finalized);
+  const targetIds = body.answer_contract?.kind === 'ledger' ? null : correctionTargets(body);
+  if (targetIds && !targetIds.length) return finalized;
+  const annotated = await withOwnerCorrections(env,body,targetIds ? {targetIds} : {});
+  return annotated === body ? finalized : privateNoStore(jsonResponse(annotated));
 }
 
-async function answerRequestedBankActivityRow(env, selector, origin) {
+async function answerRequestedBankActivityRow(env, selector, origin, includeProbe) {
   let answer, citation;
+  let matchingPostingCount = null, workerBranch = 'exact-row-read-failed';
   try {
-    const posting = await readRequestedBankActivityPosting(env, selector);
+    const { posting, matchingPostingCount: count, reason } = await readRequestedBankActivityPosting(env, selector);
+    matchingPostingCount = count ?? null;
     if (posting) {
       // Use the same exact, screened page that is available to the owner
       // through fetch. A saved summary alone cannot establish a bank figure.
       const { content } = await readOwnerDocumentPage(env, { id: `${BANK_ACTIVITY_SOURCE}:${posting.ref}` }, origin);
       const doc = JSON.parse(content[0].text);
+      workerBranch = 'exact-row-saved-row-mismatch';
       if (doc.metadata?.source === BANK_ACTIVITY_SOURCE && doc.metadata.source_kind === BANK_ACTIVITY_SOURCE &&
           doc.metadata.text_source === 'native' && doc.metadata.text_reliable === true &&
           doc.read_coverage?.stored_text_complete && doc.text.split(/\r?\n/).some(line => line.trim() === posting.row)) {
         answer = `The requested row says: ${markerSafe(JSON.stringify(posting.row))} [1].`;
         citation = citationForDocument({ ...doc.metadata, n: 1, title: doc.title, ref: posting.ref,
           ts: doc.metadata.date, read_coverage: doc.read_coverage });
+        workerBranch = 'exact-row-verified';
       }
+    } else {
+      workerBranch = 'exact-row-' + reason;
     }
   } catch { /* An incomplete read cannot supply a row or a citation. */ }
   return jsonResponse(finalizeOwnerLedgerAnswer({ mode: 'think',
     answer: answer || 'I could not match one saved bank activity row to a current posting.',
     citations: citation ? [citation] : [], results: [],
+    ...(includeProbe ? { bank_row_probe: { matchingPostingCount, workerBranch } } : {}),
     ledger: { from: selector.date, to: selector.date }, ...moneyDataLabel(moneyPlaidEnvironment(env)),
   }));
 }
@@ -1316,8 +1347,8 @@ async function handleThinkRoute(
   if (isMonthlyReportQuestion(q)) {
     const authorized = !access && scopePrincipalKind === 'owner' && scopeIsUnrestricted(grantScope) &&
       Boolean(cfoCapability) && backendOf(env) === D1 && await cfoReauthorize();
-    return finalizedThink(jsonResponse(await answerMonthlyReport(env, q, { authorized, filters: filtersFrom(url),
-      origin: new URL(request.url).origin, now: Date.now(), cite: citationForDocument })));
+    return finalizedThink(await answerMonthlyReport(env, q, { authorized, filters: filtersFrom(url),
+      origin: new URL(request.url).origin, now: Date.now(), cite: citationForDocument }));
   }
   let safeDocumentResults = [];
   let safeSetAsideCount = 0;
@@ -1340,7 +1371,9 @@ async function handleThinkRoute(
   const requestedRow = requestedBankActivityRow(q);
   if (requestedRow && !access && scopePrincipalKind === 'owner' && scopeIsUnrestricted(grantScope) &&
       !entityScope?.applied && !taxQuestion.applicable && Object.keys(filtersFrom(url)).length === 0) {
-    return answerRequestedBankActivityRow(env, requestedRow, new URL(request.url).origin);
+    const includeProbe = requestedRow.sandbox && Boolean(requestedRow.accountRef) && moneyPlaidEnvironment(env) === 'sandbox' &&
+      request.headers.get('X-Brain-Test-Bank-Row') === '1';
+    return answerRequestedBankActivityRow(env, requestedRow, new URL(request.url).origin, includeProbe);
   }
   let documentResponse = null;
   const response = await withLedgerAnswer({ env, question: q, access, grantScope, scopePrincipalKind,
@@ -1356,9 +1389,11 @@ async function handleThinkRoute(
   if (response !== documentResponse && response.ok) {
     const body = await response.json();
     if (body.mode === 'think' && !body.answer_contract) {
-      return finalizedThink(jsonResponse(finalizeOwnerLedgerAnswer(body)));
+      return finalizedThink(finalizeOwnerLedgerAnswer(body));
     }
-    return new Response(JSON.stringify(body), {status:response.status,headers:response.headers});
+    const parsed = new Response(JSON.stringify(body), {status:response.status,headers:response.headers});
+    thinkResponseBodies.set(parsed, body);
+    return parsed;
   }
   return response;
   } catch {
@@ -1370,9 +1405,9 @@ async function handleThinkRoute(
     const finalized = finalizeDocumentAnswer({question:q,docs,gaps,searchComplete:false,
       retrievedCount:safeDocumentResults.length + safeSetAsideCount,screenedCount:safeSetAsideCount,
       checks:[{supported:false,complete:false,error:'The authenticated reading did not complete.'}]});
-    return finalizedThink(jsonResponse({mode:'think',...finalized,usedDocs:undefined,gaps,
+    return finalizedThink({mode:'think',...finalized,usedDocs:undefined,gaps,
       results:safeDocumentResults,citations:finalized.usedDocs.map(citationForDocument),
-      evidence_gate:{supported:false,complete:false,evidence:[],reason:'The authenticated reading did not complete.'}}));
+      evidence_gate:{supported:false,complete:false,evidence:[],reason:'The authenticated reading did not complete.'}});
   }
 }
 
@@ -1407,7 +1442,7 @@ async function handleDocumentThink(env, url, q, entityScope, access, grantScope,
   const setAside = (candidatePolicy.withheld?.count || 0) + candidatePolicy.incomplete;
   const windowed = applyQuestionRetrievalWindow(candidatePolicy.rows, timeWindow);
   const identity = documentIdentityDecision(windowed.rows, q);
-  if (identity?.state === 'ambiguous') return finalizedThink(jsonResponse(identityClarificationAnswer(identity)));
+  if (identity?.state === 'ambiguous') return finalizedThink(identityClarificationAnswer(identity));
   const results = identity?.rows || windowed.rows;
   onSafeReading(results, setAside);
   const meaningSearchStatus = meaningSearch
@@ -1465,13 +1500,14 @@ async function handleDocumentThink(env, url, q, entityScope, access, grantScope,
     if (candidatePolicy.withheld) gaps = [SENSITIVE_DOCUMENTS_WITHHELD, ...gaps.filter(gap => gap.type !== "no_results")];
     if (screeningIncomplete) gaps = [SENSITIVE_SCREENING_INCOMPLETE, ...gaps.filter(gap => gap.type !== 'no_results')];
     if (timeWindow) gaps.push(questionRetrievalWindowGap(timeWindow, 0, windowed.dropped));
+    if (ledgerGap?.missing) gaps.unshift(ledgerGap);
     const coverageIncomplete = disclosure.incomplete || (!disclosure.unavailable &&
       (sourceCoverageGaps.length > 0 || Boolean(documentTaxGap)));
     const finalized = finalizeDocumentAnswer({ question:q, gaps, degraded, coverage, requestedSource:requestedFilters.source,
       docs:[], retrievedCount:documentCandidates.length, screenedCount:setAside,
       searchComplete:!disclosure.unavailable && !disclosure.incomplete && !screeningIncomplete,
       checks:taxQuestion.applicable && !taxQuestion.resolved ? [{supported:false,complete:false,reason:'tax scope is assumed; entity, year or form is missing'}] : [] });
-    return finalizedThink(jsonResponse({mode:'think', entity_scope:entityScope, ...finalized, usedDocs:undefined,
+    return finalizedThink({mode:'think', entity_scope:entityScope, ...finalized, usedDocs:undefined,
       status:undefined, gaps, results:[], citations:[], withheld_documents:candidatePolicy.withheld,
       degraded:degraded || undefined, degraded_reason:degradedReason || undefined,
       retrieval_scope:retrievalScope, access:accessSummary, evidence_authority:evidenceAuthority || undefined,
@@ -1479,7 +1515,7 @@ async function handleDocumentThink(env, url, q, entityScope, access, grantScope,
       source_statuses:await sourceStatuses,
       ...(timeWindow ? {time_window:timeWindow.public} : {}),
       evidence_gate:{supported:false,complete:false,evidence:[],reason:'bounded source reading'},
-      map_guidance:financialMapGuidance(await mapState) || undefined }));
+      map_guidance:financialMapGuidance(await mapState) || undefined });
   }
 
   const gaps = measureQueryStage(timing, "gaps", () => computeGaps(results));
@@ -2322,7 +2358,7 @@ async function handleDocumentThink(env, url, q, entityScope, access, grantScope,
   if (documentAnswerNotes.length && finalized.answer_contract.written === true) {
     finalized.answer = finalized.answer.replace('\n\nCoverage:', `\n\n${documentAnswerNotes.join('\n\n')}\n\nCoverage:`);
   }
-  return finalizedThink(jsonResponse({ mode:'think', entity_scope:entityScope, ...finalized, usedDocs:undefined,
+  return finalizedThink({ mode:'think', entity_scope:entityScope, ...finalized, usedDocs:undefined,
     ...(identity ? {identity_resolution:{...identity,rows:undefined}} : {}),
     status:undefined, withheld_documents:candidatePolicy.withheld,
     ...(timeWindow ? {time_window:timeWindow.public} : {}),
@@ -2335,7 +2371,7 @@ async function handleDocumentThink(env, url, q, entityScope, access, grantScope,
     evidence_authority:strongestEvidenceAuthority(finalized.usedDocs) || undefined,
     citations:finalized.usedDocs.map(citationForDocument),
     map_guidance:financialMapGuidance(await mapState, {answerSupported:evidenceGate?.supported===true}) || undefined,
-    results:results.slice(0, Math.max(limit,docs.length)) }));
+    results:results.slice(0, Math.max(limit,docs.length)) });
 
 }
 
@@ -3102,6 +3138,13 @@ async function handleSourceReceipt(env, request) {
     return jsonResponse({ error: error.message }, 400);
   }
 
+  let driveScopeStatements=[];
+  if (Object.hasOwn(body, 'drive_scope')) {
+    try {
+      if (requestedKind !== 'drive' || source !== body.source) throw new Error();
+      driveScopeStatements=await localDriveScopeStatements(env,source,body.drive_scope);
+    } catch { return jsonResponse({error:'Drive policy scope could not be verified.',code:'drive_scope_unverified'},409); }
+  }
   let kind;
   try {
     ({ kind } = await resolveSourceKind(env, { source, requestedKind, defaultKind }));
@@ -3134,6 +3177,7 @@ async function handleSourceReceipt(env, request) {
     const startedMs = receiptTimeMs(body?.started_at);
     const startedAt = new Date(startedMs).toISOString();
     await env.DB.batch([
+      ...driveScopeStatements,
       ...legacyOmission,
       env.DB.prepare(
         `INSERT INTO sources (name,kind,status,created_at,stale_reason)
@@ -3164,7 +3208,9 @@ async function handleSourceReceipt(env, request) {
         "INSERT INTO source_events (source_name,event,at,detail) VALUES (?1,'ingest',?2,?3)"
       ).bind(source, startedAt, `status=indexing run_id=${runId} lane=${lane} ${detail}`.slice(0, 500)),
     ]);
+    const driveScopeReadback=driveScopeStatements.length ? await readLocalDriveScope(env,source,body.drive_scope) : null;
     return jsonResponse({ source, kind, status, run_id: runId, lane, started_at: startedAt,
+      ...(driveScopeReadback ? {drive_scope:driveScopeReadback} : {}),
       ...(unreadInputs ? { unread_inputs: unreadInputs } : {}),
       ...(kind === "dropbox" ? { dropbox_coverage_version: DROPBOX_COVERAGE_VERSION, dropbox_checkpoint_pending: true } : {}) });
   }
@@ -3243,7 +3289,7 @@ async function handleSourceReceipt(env, request) {
       .every(field => Object.hasOwn(body, field) && Number.isSafeInteger(body[field]) && body[field] >= 0) &&
     body.docs_failed === 0 && typeof body.started_at === "string" && typeof body.completed_at === "string" &&
     Number.isFinite(Date.parse(body.started_at)) && Date.parse(body.completed_at) >= Date.parse(body.started_at);
-  const statements = [...legacyOmission];
+  const statements = [...driveScopeStatements,...legacyOmission];
 
   if (status === "ready") {
     statements.push(env.DB.prepare(
@@ -3339,9 +3385,11 @@ async function handleSourceReceipt(env, request) {
     if (signInAttempt) statements.push(signInAttempt);
   }
   await env.DB.batch(statements);
+  const driveScopeReadback=driveScopeStatements.length ? await readLocalDriveScope(env,source,body.drive_scope) : null;
 
   return jsonResponse({
     source, kind, status, documents, logical_documents: documents,
+    ...(driveScopeReadback ? {drive_scope:driveScopeReadback} : {}),
     stored_documents: storedDocuments, counts_measured: false, completed_at: completedAt,
     ...(kind === "dropbox" ? { dropbox_coverage_version: DROPBOX_COVERAGE_VERSION } : {}),
     ...(runId ? { run_id: runId } : {}),
@@ -3877,6 +3925,7 @@ const PAUSED_CORPUS_MUTATION_PATHS = new Set([
   "/api/admin/brain/ingest",
   "/api/admin/brain/ingest/batch",
   OWNER_NOTES_ROUTE,
+  OWNER_SAVE_ROUTE,
   "/api/admin/brain/source-receipt",
   "/api/admin/brain/source-expectation",
   "/api/admin/brain/source-retire",
@@ -3930,7 +3979,7 @@ function pausedDeletionRefusal() {
 }
 
 export function createWorker({ refreshAdapters = GMAIL_REFRESH_ADAPTERS, driveRefresh = {}, plaidRefresh = {}, calendarRefresh = {} } = {}) {
-  const sourceRefreshAdapters = {plaid:plaidRefreshRegistration(plaidRefresh),microsoft:createOutlookRefreshAdapter,drive:driveRefreshRegistration(driveRefresh),calendar:calendarRefreshRegistration(calendarRefresh),...refreshAdapters};
+  const sourceRefreshAdapters = {plaid:plaidRefreshRegistration(plaidRefresh),microsoft:options=>options.row.source==='outlook-calendar'?createOutlookCalendarRefreshAdapter(options):createOutlookRefreshAdapter(options),drive:driveRefreshRegistration(driveRefresh),calendar:calendarRefreshRegistration(calendarRefresh),...refreshAdapters};
 return {
   async fetch(request, env, ctx, timingOptions = {}) {
     env = auditRequestEnv(env, ctx);
@@ -4311,6 +4360,7 @@ return {
       const authorityEnv = env;
       return handleMcp(env, request, url, {
         grant, timing, transport, waitUntil: ctx?.waitUntil?.bind(ctx),
+        conversationWritesPaused: upgradePauseHolds(env),
         // Receipt trouble cannot erase a supported answer or start a second
         // model charge. Reuse the screened, scoped keyword evidence route.
         readWithoutModel: async (body, readEnv = env) => {
@@ -4336,6 +4386,11 @@ return {
             { ownerNoteChannel: "remote_mcp", principalKind: "oauth_connector" },
           )).json();
         },
+        save: async (args) => saveOwnerInput(env, args, {
+          channel: 'remote_mcp',
+          write: async envelope => (await handleIngest(env, internalJson(OWNER_NOTES_ROUTE, envelope), {all:true}, {ownerNoteChannel:'remote_mcp',principalKind:'oauth_connector'})).json(),
+          ingestEnvelope: envelope => handleIngest(env, internalJson('/api/admin/brain/ingest', envelope), {all:true}, {principalKind:'oauth_connector'}),
+        }),
         diagnose: async () => diagnose(env),
         previewDeletion: async ({ entitySlug, documentIds }) => {
           if (upgradePauseHolds(env)) return pausedDeletionRefusal();
@@ -4348,6 +4403,10 @@ return {
           });
         },
       });
+    }
+
+    if ([CONVERSATION_POLICY_PATH, CONVERSATION_READ_PATH, CONVERSATION_SAVE_PATH].includes(path)) {
+      return handleConversationAdmin(env, request, path, { writesPaused: upgradePauseHolds(env) });
     }
 
     if (path === ANSWER_SELFCHECK_PATH) {
@@ -4391,6 +4450,11 @@ return {
       // unattended source-agent credentials never reach this dispatcher.
       if (!validateAdminKey(request, env)) return privateNoStore(jsonResponse({ error: 'unauthorized' }, 401));
       return handleSavedReports(env, request);
+    }
+
+    if (path === HELP_NOTE_ROUTE) {
+      if (!validateAdminKey(request, env)) return privateNoStore(jsonResponse({ error: 'unauthorized' }, 401));
+      return handleHelpNote(env, request);
     }
 
     if (path === "/api/admin/brain/money-query" || path === "/api/admin/brain/money-overview") {
@@ -4605,6 +4669,19 @@ return {
           allowSourceOriginalReceipt: ownerKeyAuthorized,
           principalKind: scopePrincipalKind,
         });
+      }
+      if (path === OWNER_SAVE_ROUTE && request.method === 'POST') {
+        if (!ownerKeyAuthorized || !scopeIsUnrestricted(scope) || backendOf(env) !== D1) return privateNoStore(jsonResponse({saved:false,code:'OWNER_SAVE_AUTH_REQUIRED'},403));
+        const {body,status} = await readSourceIngestBody(request);
+        if (status) return privateNoStore(jsonResponse({saved:false,code:'OWNER_SAVE_INVALID'},status));
+        try {
+          const result=await saveOwnerInput(env,body,{
+            channel:'local_mcp',
+            write:async envelope => (await handleIngest(env,new Request(url.origin+OWNER_NOTES_ROUTE,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(envelope)}),scope,{ownerNoteChannel:'local_mcp',principalKind:scopePrincipalKind})).json(),
+            ingestEnvelope:envelope => handleIngest(env,new Request(url.origin+'/api/admin/brain/ingest',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(envelope)}),scope,{principalKind:scopePrincipalKind}),
+          });
+          return privateNoStore(jsonResponse(result));
+        } catch { return privateNoStore(jsonResponse({saved:false,code:'OWNER_SAVE_UNCONFIRMED',note:'This save is not confirmed. Retry the exact same statement or attachment.'},503)); }
       }
       if (path === OWNER_NOTES_ROUTE && request.method === "POST") {
         return await handleIngest(env, request, scope, {
@@ -4845,11 +4922,12 @@ return {
       }
       if (path === "/api/admin/brain/freshness" && request.method === "GET") {
         if (backendOf(env) !== D1) return jsonResponse({ error: "freshness applies to the d1 backend only" }, 400);
-        const sealedHelp = new URL(request.url).searchParams.get("sealed_help") === "1";
+        const params = new URL(request.url).searchParams;
+        const sealedHelp = params.get("sealed_help") === "1";
         if (sealedHelp && (!ownerKeyAuthorized || !scopeIsUnrestricted(scope))) {
           return privateNoStore(jsonResponse({ error: "owner authorization required" }, 403));
         }
-        const report = await freshnessReport(env);
+        const report = await freshnessReport(env, { includeStorageCounts: params.get("status_only") !== "1" });
         // Cadence is written by both manual and scheduled pulls. Only the
         // deployed source configuration proves this Worker can run that pull.
         if (Array.isArray(report.sources) && env.CUSTOM_API_CONFIG &&

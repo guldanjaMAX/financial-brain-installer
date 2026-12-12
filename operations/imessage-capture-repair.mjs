@@ -16,11 +16,8 @@ const OPEN = "Open conversations will be added after they go quiet.";
 const UNVERIFIED = "Messages capture has not been verified yet. Messages after the last confirmed capture may be missing.";
 const FDA = "In System Settings > Privacy & Security > Full Disk Access, turn on the switch for the Messages capture helper shown here. I will check capture again.";
 const unresolved = (reason, withheld = 0) => ({ status: "unverified", reason, message: UNVERIFIED, withheld });
-const permissionProblem = (reason, executable) => ({ status: "unverified", reason, withheld: 0,
-  message: "Messages capture needs macOS Full Disk Access for its scheduled Node helper. " +
-    "Open System Settings > Privacy & Security > Full Disk Access and enable the exact helper" +
-    (typeof executable === "string" && !/[\u0000-\u001f\u007f]/u.test(executable) ? `: ${executable}. ` : ". ") +
-    "A Terminal grant does not cover this helper. The next scheduled tick will check capture again." });
+const permissionProblem = reason => ({ status: "unverified", reason, withheld: 0,
+  message: 'One switch to turn on: in System Settings > Privacy & Security > Full Disk Access, turn on "Financial Brain Messages". Messages capture then resumes by itself within a minute.' });
 
 function nativeEffects(path, native, lifecycle, sleep, now) {
   const launchctl = native.launchctl ?? ((args) => spawnSync("/bin/launchctl", args, {
@@ -65,8 +62,8 @@ function nativeEffects(path, native, lifecycle, sleep, now) {
       const started = launchctl(["kickstart", "-p", target.service]);
       const pid = Number(String(started?.stdout ?? "").trim());
       if (started?.status !== 0 || !Number.isSafeInteger(pid) || pid <= 0) return null;
-      const deadline = now() + 5000;
-      for (let attempt = 0; attempt < 10 && now() <= deadline; attempt++) {
+      const deadline = now() + 20_000;
+      for (let attempt = 0; attempt <= 40 && now() <= deadline; attempt++) {
         const proof = readProof();
         if (proof?.id && proof.id !== before && proof.schedulerPid === pid) {
           const status = io.inspect();
@@ -76,6 +73,7 @@ function nativeEffects(path, native, lifecycle, sleep, now) {
             return { ...proof, executable: target.nodePath };
           }
         }
+        if (attempt === 40 || now() >= deadline) break;
         await sleep(500);
       }
       return null;
@@ -130,15 +128,19 @@ export async function repairImessageCapture({ manifestPath, manifest, platform, 
       // is already present. Daily runs supply no action broker.
       const executable = proof.executable ?? io.executable();
       const switched = await ownerAction({ kind: "imessage_full_disk_access", message: FDA, executable });
-      if (switched === "switch_unavailable") return permissionProblem("full_disk_access_switch_unavailable", executable);
+      if (switched === "switch_unavailable") return permissionProblem("full_disk_access_switch_unavailable");
       if (switched === true) proof = await io.run({ expectedExecutable: executable });
     }
-    if (proof?.reason === "full_disk_access_denied") return permissionProblem(proof.reason, proof.executable ?? io.executable());
+    if (proof?.reason === "full_disk_access_denied") return permissionProblem(proof.reason);
     const withheld = Number.isSafeInteger(proof?.withheld) && proof.withheld > 0 ? proof.withheld : 0;
     if (proof?.complete !== true) return unresolved(imessageCaptureFailureReason(proof), withheld);
-    if (!Number.isSafeInteger(proof.highWater) || proof.highWater < before) return unresolved("history_rewind");
+    const rebased = proof.rebasedFrom === before && proof.history === "legacy_unverified" &&
+      Number.isSafeInteger(proof.highWater) && proof.highWater >= 0 && proof.highWater < before;
+    if (!Number.isSafeInteger(proof.highWater) || (proof.highWater < before && !rebased)) return unresolved("history_rewind");
     const after = await io.readWatermark();
-    if (after !== proof.highWater || after < before) return unresolved("delivery_unverified");
+    if (after !== proof.highWater || (after < before && !rebased)) return unresolved("delivery_unverified");
+    if (rebased) return { status: "partial", reason: "capture_partial", withheld,
+      message: "Messages capture is running again from the verified stored-history anchor. Earlier history has not been verified and still needs review." };
     if (withheld) return { status: "partial", reason: "capture_partial", withheld,
       message: "Messages capture is running. Some earlier rows or documents still need review; newer messages continue to be captured." };
     const historyNote = proof.history && proof.history !== "verified"

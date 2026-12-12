@@ -523,7 +523,7 @@ export function statusDailyRefreshSchedule(plan, options = {}) {
     : "daily schedule runner is missing or unreadable; repair the installed runtime before turning daily imports on again";
   let runtime = state.runtime || null;
   try { if (adapter.runtime) runtime = adapter.runtime(plan.identity); } catch { runtime = { known: false }; }
-  const nativeFired = runtime?.known === true
+  const nativeFired = runtime?.known === true && runtime.fired !== null
     ? typeof runtime.fired === "boolean" ? runtime.fired : platform === "win32" ? Boolean(runtime.last_run_at || runtime.running) : undefined
     : undefined;
   const summary = { enabled: state.enabled === true, plan_matches_registered_definition: registeredPlanMatches, registered_node_usable: registeredNode.usable };
@@ -1313,8 +1313,14 @@ function windowsAdapter({ home, spawn, environment, taskSpec = null, onTaskXmlDe
         if (result?.status !== 0) return { known: false };
         const value = JSON.parse(String(result.stdout || ""));
         if (value.known !== true || typeof value.running !== "boolean" || !Number.isInteger(value.exit_code)) return { known: false };
-        // SCHED_S_TASK_HAS_NOT_RUN and SCHED_S_TASK_RUNNING are not exit codes.
-        return { ...value, exit_code: [0x41301, 0x41303].includes(value.exit_code) ? null : value.exit_code };
+        // PowerShell 5.1 can serialize the absence of a COM date as {}.
+        // Require an actual date or a known scheduler result before claiming a run state.
+        const asTime = date => typeof date === "string" && Number.isFinite(Date.parse(date)) ? date : null;
+        const last_run_at = asTime(value.last_run_at);
+        const hasNotRun = value.exit_code === 0x41303; // SCHED_S_TASK_HAS_NOT_RUN
+        const fired = value.running || last_run_at !== null ? true : hasNotRun ? false : null;
+        return { ...value, fired, last_run_at, next_run_at: asTime(value.next_run_at),
+          exit_code: hasNotRun || value.exit_code === 0x41301 ? null : value.exit_code };
       } catch { return { known: false }; }
     },
     install(definition, { replaceOwned = false, expected = null, enabled = true } = {}) {

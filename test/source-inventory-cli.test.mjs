@@ -14,6 +14,7 @@ import {
   supportErrorCode,
 } from "../brain.mjs";
 import { renderCliCommands } from "../operations/cli-guidance.mjs";
+import { driveFailureDetail } from "../worker/src/lib/source-receipt.js";
 
 const mkdtempSync = (...args) => realpathSync.native(makeTempDirectory(...args));
 
@@ -493,6 +494,36 @@ test("an accepted source write reports a distinct non-retryable verification fai
     assert.match(output, /accepted, but its inventory verification failed/);
     assert.doesNotMatch(output, /still becoming available/);
   });
+});
+
+test("source inventory JSON preserves failure evidence on a partial Drive run", async () => {
+  const lastFailure = driveFailureDetail({
+    drive_failures: { synthetic: { code: "extraction_refused", retryable: false, failure_class: "no_text_layer" } },
+    done: { synthetic: {} },
+  }, { feedCaughtUp: true });
+  assert.equal(lastFailure.error_class, "file_attention");
+  const latestRun = { outcome: "partial", metrics_version: 1, docs_failed: 1, docs_refused: 0 };
+  const drive = sourceRow("fixture-drive", {
+    receipt: { status: "error", latest_run: latestRun },
+    last_failure: lastFailure,
+    freshness: { state: "review" },
+  });
+  const page = inventoryPage({ row: drive, total: 1 });
+  await withManifest(async (manifest) => {
+    const { output } = await captureLogs(() => cmdSources(manifest, {
+      flags: { json: true },
+      resolveAdminKey: () => OWNER_PROOF,
+      fetchImpl: async () => new Response(JSON.stringify(page)),
+    }));
+    const [source] = JSON.parse(output).sources;
+    assert.deepEqual(source.last_failure, lastFailure);
+    assert.deepEqual(source.receipt.latest_run, latestRun);
+  });
+  latestRun.docs_failed = 2;
+  await assert.rejects(
+    collectSourceInventoryPages(async () => new Response(JSON.stringify(page))),
+    /invalid connector failure evidence/,
+  );
 });
 
 test("source inventory CLI exposes only validated Gmail failure evidence in JSON and concise human output", async () => {

@@ -1,11 +1,11 @@
-import type { BankAccount, BankConnection, BankStatus } from "../lib/api";
-import { bankRevocationPending, bankSyncReceipt } from "../lib/bank-outcome";
+import type { BankConnection, BankStatus } from "../lib/api";
+import { isPlaidInventoryDiagnostic, type BankInventory } from "../lib/bank-inventory";
+import { bankHasInventoryIssue, bankRevocationPending, bankSyncReceipt } from "../lib/bank-outcome";
 import type { OutcomeKey } from "../lib/outcome";
 import { Chip, Confirm, Row, agoISO } from "./ui";
 
 export const DISCONNECT_BANK_QUESTION = "Disconnect this bank? New transactions stop. Your saved history stays.";
 export const BANK_BUTTON = "inline-flex min-h-11 max-w-full items-center justify-center gap-2 rounded-[10px] border border-line-strong bg-card px-4 py-2 text-center text-[14px] font-semibold leading-snug text-accent hover:bg-accent-soft disabled:opacity-50";
-export type BankInventory = { state: "loading" | "ready" | "unavailable"; accounts: BankAccount[] };
 
 function bankAction(bank: BankConnection, provider: BankStatus["provider"]) {
   if (bank.action !== undefined) return bank.action;
@@ -40,6 +40,7 @@ function dayLabel(day: string | null | undefined) {
 export function BankAccountDetails({ inventory }: { inventory: BankInventory }) {
   if (inventory.state === "loading") return <p role="status">Checking account details…</p>;
   if (inventory.state === "unavailable") return <p>Account details are unavailable.</p>;
+  if (inventory.state === "arriving") return <p>Your accounts are on their way.</p>;
   if (!inventory.accounts.length) return <p>No accounts are listed for this connection yet.</p>;
   return <ul className="space-y-3">{inventory.accounts.map((account) => {
     const coverage = account.coverage;
@@ -91,9 +92,9 @@ export function BankConnectionRow({ bank, outcome, status, inventory, attention,
   const href = `/app/connect/bank?mode=${action}&item_ref=${encodeURIComponent(bank.item_ref)}`;
   const code = bank.health?.last_error_code;
   const extra = [bank.status_line?.split(/(?:Last successful sync:|No successful sync recorded\.)/)[0].trim(), bank.status_detail?.trim()]
-    .filter((text, index, values) => text && values.indexOf(text) === index)
+    .filter((text, index, values) => text && !isPlaidInventoryDiagnostic(text) && values.indexOf(text) === index)
     .join(" ");
-  const safeCode = code && /^[a-zA-Z0-9_]{1,80}$/.test(code) ? code : null;
+  const safeCode = code && !isPlaidInventoryDiagnostic(code) && /^[a-zA-Z0-9_]{1,80}$/.test(code) ? code : null;
   const canDisconnect = writesAvailable && !attention && outcome === "CURRENT" && !revoking;
 
   return (
@@ -159,6 +160,8 @@ export function bankPresentation(bank: BankConnection, outcome: OutcomeKey) {
   if (bank.status === "removed") return { label: "Disconnected", line: "New transactions stop. Your saved history stays.", urgent: false };
   if (health?.needs_sign_in || ["reauth_required", "permission_revoked"].includes(bank.status))
     return { label: "Needs sign-in again", line: "Your bank needs a new sign-in to keep records updating.", urgent: true };
+  if (outcome === "WORKING" && bankHasInventoryIssue(bank))
+    return { label: "Syncing", line: "The first complete check is still pending. You can keep using saved records.", urgent: false };
   if (bank.status !== "connected" || health?.needs_reconnect || bank.replacement_ref || bank.replacement_state === "history_review" ||
       (health?.last_error_code && health.last_error_code !== "BANK_SYNC_PARTIAL"))
     return { label: "Failed", line: "This bank is not connecting right now. Saved records are still available.", urgent: true };
@@ -187,7 +190,7 @@ export function EverydayBankConnectionRow({ bank, outcome, attention, busy, rehe
   const needsReplacement = bank.health?.needs_reconnect || bank.replacement_ref;
   const ownerCount = bank.accounts_needing_owner || 0;
   const ownerLine = `${ownerCount} ${ownerCount === 1 ? "account needs" : "accounts need"} an owner.`;
-  const source = localDates(bank.status_line || bank.status_detail || "This connection stopped working.");
+  const source = localDates([bank.status_line, bank.status_detail].find((line) => line && !isPlaidInventoryDiagnostic(line)) || "This connection stopped working.");
   const first = source.match(/^.*?[.!?](?:\s|$)/)?.[0].trim() || source;
   const line = outcome === "WORKING"
     ? "Loading your transactions. Answers about money won't include this bank until loading finishes."
@@ -196,7 +199,7 @@ export function EverydayBankConnectionRow({ bank, outcome, attention, busy, rehe
     : outcome === "CURRENT"
     ? (bank.last_synced_at ? `Last checked ${agoISO(bank.last_synced_at)}` : "Bank connection is up to date.")
     : needsSignin ? "Your bank needs you to sign in again." : first;
-  const detail = localDates(bank.status_detail || "");
+  const detail = isPlaidInventoryDiagnostic(bank.status_detail) ? "" : localDates(bank.status_detail || "");
   // Keep a provider explanation even when the sign-in sentence takes priority.
   // A legacy status_detail may already be part of the joined status_line.
   const extra = outcome === "PROBLEM" ? [
@@ -246,7 +249,7 @@ export function EverydayBankConnectionRow({ bank, outcome, attention, busy, rehe
         )}
         {!everyday && outcome === "PROBLEM" && (
           <details className="mt-1 text-[12.5px] leading-relaxed text-ink-soft">
-            <summary className="min-h-11 cursor-pointer content-center break-words">Code {code} · What this means</summary>
+            <summary className="min-h-11 cursor-pointer content-center break-words">{!isPlaidInventoryDiagnostic(code) && `Code ${code} · `}What this means</summary>
             <p className="max-w-[42rem] pb-2">{problemMeaning}</p>
           </details>
         )}

@@ -55,6 +55,7 @@ export function keywordFixture(count = 36_000, { maxBindings = Infinity } = {}) 
       chunk_ix INTEGER, text TEXT, source TEXT, title TEXT, document_date INTEGER,
       client TEXT, category TEXT, top_folder TEXT, platform TEXT);
     CREATE INDEX idx_chunks_doc ON chunks(doc_uid, chunk_ix);
+    CREATE INDEX idx_chunks_source ON chunks(source);
     CREATE VIRTUAL TABLE chunks_fts USING fts5(text, title, content='chunks', content_rowid='id',
       tokenize='porter unicode61 remove_diacritics 2');
     CREATE TABLE document_access_documents(grant_id TEXT, document_id TEXT,
@@ -132,11 +133,11 @@ export async function differentialCases(searchKeyword, fixture) {
   const { db, env, calls } = fixture;
   const cases = [
     { name: 'no filter', query: 'invoice payment received', terms: '"invoice" OR "payment" OR "received"' },
-    { name: 'source widening', filters: { source: 'narrow' }, widening: true },
-    { name: 'source fallback', filters: { source: 'sparse' }, fallback: true },
-    { name: 'zone scope', scope: { zones: ['books'], exclude: ['private'] }, widening: true },
-    { name: 'zone exclusion', scope: { all: true, exclude: ['private'] }, widening: true },
-    { name: 'grant access', access: { kind: 'grant', grantId: 'grant-a', entitySlug: 'entity-a' }, fallback: true },
+    { name: 'narrow source', filters: { source: 'narrow' } },
+    { name: 'sparse source', filters: { source: 'sparse' } },
+    { name: 'zone scope', scope: { zones: ['books'], exclude: ['private'] } },
+    { name: 'zone exclusion', scope: { all: true, exclude: ['private'] } },
+    { name: 'grant access', access: { kind: 'grant', grantId: 'grant-a', entitySlug: 'entity-a' } },
     { name: 'memory supersession', query: 'memorytoken', terms: '"memorytoken"', ids: ['owner-notes:memory-current#0'] },
     { name: 'custom API', query: 'apitoken', terms: '"apitoken"', ids: ['api:api-current#0'] },
     { name: 'all stopwords', query: 'the and', terms: '"the" OR "and"' },
@@ -151,7 +152,7 @@ export async function differentialCases(searchKeyword, fixture) {
     { name: 'zero survivors', filters: { source: 'absent-source' }, empty: true },
     { name: 'zero FTS matches', query: 'unmatchedtoken', terms: '"unmatchedtoken"', empty: true },
     { name: 'exhausted selective candidates', query: 'rareterm', terms: '"rareterm"', filters: { source: 'narrow' }, empty: true },
-    { name: 'partial final page', filters: { source: 'narrow' }, limit: 30, fallback: true },
+    { name: 'partial final page', filters: { source: 'narrow' }, limit: 30 },
     { name: 'large limit', limit: 75 },
   ];
   for (const c of cases) {
@@ -162,16 +163,15 @@ export async function differentialCases(searchKeyword, fixture) {
     assert.deepEqual(actual, expected, `${c.name}: exact rows, projection and bm25 scores`);
     const attempts = calls.filter(call => /chunks_fts MATCH/.test(call.sql));
     assert.ok(attempts.length > 0, `${c.name}: real FTS decision reached`);
-    assert.equal(candidateLimit(attempts[0]), Math.max(400, 10 * options.limit), `${c.name}: initial candidate bound`);
+    if (c.filters || c.scope || c.access) {
+      assert.equal(attempts.length, 1, `${c.name}: one eligible page`);
+      assert.match(attempts[0].sql, /ORDER BY score(?:, rowid)? LIMIT \?2/, `${c.name}: requested candidate bound`);
+    } else {
+      assert.equal(candidateLimit(attempts[0]), Math.max(400, 10 * options.limit), `${c.name}: initial candidate bound`);
+    }
     if (c.empty) assert.equal(actual.length, 0, `${c.name}: nothing visible`);
     else assert.ok(actual.length > 0, `${c.name}: positive result control`);
     if (c.ids) assert.deepEqual(actual.map(row => row.chunk_uid), c.ids, `${c.name}: independent visibility expectation`);
-    if (c.widening || c.fallback) {
-      assert.ok(attempts.some(call => /keyword_candidates/.test(call.sql)), `${c.name}: bounded candidate decision reached`);
-      assert.ok(attempts.length > 1, `${c.name}: actually widened`);
-      assert.ok(attempts[0].rows >= 1, `${c.name}: candidate-count sentinel survives zero eligible matches`);
-    }
-    if (c.fallback) assert.ok(attempts.some(call => !/keyword_candidates/.test(call.sql)), `${c.name}: exact fallback reached`);
     if (c.ties) {
       assert.equal(new Set(actual.map(row => row.score)).size, 1, 'fixture really has equal bm25 scores');
       assert.ok(attempts.every(call => /ORDER BY (?:score|bm25\(chunks_fts\)), (?:chunks_fts\.)?rowid/.test(call.sql)),
@@ -181,4 +181,11 @@ export async function differentialCases(searchKeyword, fixture) {
     }
   }
   return cases.length;
+}
+
+export function hideEarlyKeywordRows(db) {
+  // Retained inactive tails occupy every early FTS page while late active
+  // text still matches. The index must retain the inactive postings.
+  db.exec(`UPDATE chunks SET chunk_ix=1 WHERE source!='sparse';
+    UPDATE documents SET meta='{"brain_retained_ingest":1,"brain_active_chunk_count":1}' WHERE source!='sparse';`);
 }

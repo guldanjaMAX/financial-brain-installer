@@ -653,7 +653,28 @@ function requestedTableRow(question, docs) {
 // assertion. Never use a free-text title (it may contain another amount), an
 // out-of-page excerpt, a partial table or a competing identifier as its proof.
 const moneyTokens = value => [...String(value).matchAll(new RegExp(`(?:\\b${LEAD_CURRENCY}\\s+|[$€£]\\s*)[+−-]?\\d[\\d,]*(?:\\.\\d+)?|[+−-]?\\d[\\d,]*(?:\\.\\d+)?\\s*(?:${LEAD_CURRENCY}|(?:US\\s+)?dollars?|euros?|pounds?|cents?)\\b`,'gi'))];
+function namedInvoiceAmountClause(question, docs) {
+  const named = /^What (?:amount is|is the amount) (?:printed|stated|listed|shown) (?:on|in) (?:the )?(.+ invoice)[?.]?$/i.exec(text(question));
+  if (!named) return null;
+  const matches = docs.filter(doc => text(doc.title).toLowerCase() === text(named[1]).toLowerCase());
+  if (matches.length !== 1) return null;
+  const doc = matches[0], primary = sourceText({...doc,retrieval_excerpts:[]});
+  if (doc.read_complete !== true || doc.text_reliable !== true ||
+      doc.selection?.state && doc.selection.state !== 'unknown' || doc.selection?.reason === 'discovery_unavailable' ||
+      doc.retrieval_excerpts?.length || booksReading(doc) || moneyTokens(primary).length !== 1) return null;
+  const header = `[${doc.title}] `;
+  const clause = primary.startsWith(header) ? primary.slice(header.length) : primary;
+  const title = text(doc.title).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  // Admit a whole literal record, including its invoice/payment distinction.
+  // No model claim or title overlap can nominate a figure; extra amounts,
+  // qualifications, scale, table rows or competing records keep the full
+  // coverage reading. This presentation decision never changes verification.
+  const literal = new RegExp(`^The ${title} amount(?: due)? is (?:${LEAD_CURRENCY}\\s+|[$€£]\\s*)[+−-]?\\d+(?:,\\d{3})*(?:\\.\\d{1,2})?\\.(?: This is an invoice, not a receipt\\.)?$`, 'i');
+  return clause.length <= 1000 && literal.test(clause) && primary.includes(clause) ? {doc,clause} : null;
+}
 function requestedAmountClause(question, docs) {
+  const namedInvoice = namedInvoiceAmountClause(question, docs);
+  if (namedInvoice) return namedInvoice;
   const field = /\b(invoice|transaction|recorded|listed)\s+amount\b/i.exec(question)?.[1];
   if (!field) return null;
   const identifiers = value => new Set(text(value).toLowerCase().match(/[\p{L}\p{N}]+(?:[-_][\p{L}\p{N}]+)+/gu) || []);

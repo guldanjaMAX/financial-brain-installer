@@ -1,11 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdtempSync, mkdirSync, realpathSync, rmSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { planDailyRefresh } from '../operations/daily-refresh-plan.mjs';
 import { fixture, NOW } from '../worker/test/ledger-review-fixture.mjs';
+import { captureChosenRootBinding, chosenSourceForBinding } from '../ingest/chosen-root.mjs';
 
 const cli = readFileSync(new URL('../brain.mjs', import.meta.url), 'utf8');
 const worker = readFileSync(new URL('../worker/src/index.js', import.meta.url), 'utf8');
@@ -46,6 +47,11 @@ async function registration(t, key) {
   writeFileSync(adminKeyFile, randomBytes(24).toString('hex'), { mode: 0o600 });
   const m = { client: { slug: 'owner', timezone: 'UTC' }, corpora: { [key]: { enabled: true, path: resolve(home, 'documents'), folders: [{ path: resolve(home, 'documents'), source: 'fixture-documents' }] } },
     operations: { daily_refresh: { enabled: true, timezone: 'UTC' } }, admin_key_file: adminKeyFile };
+  if (key === 'chosen_folders') {
+    const path = resolve(home, 'documents'); mkdirSync(path);
+    const binding = captureChosenRootBinding(path);
+    m.corpora[key] = { version: 1, enabled: true, roots: [{ path, source: chosenSourceForBinding(binding), binding }] };
+  }
   writeFileSync(manifestPath, JSON.stringify(m));
   let probes = 0;
   const plan = await planDailyRefresh({ m, manifestPath, platform: 'win32', principal: 'fixture-principal', localTimezone: 'UTC', existingSchedulerOwners: [],

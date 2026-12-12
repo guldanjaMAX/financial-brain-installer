@@ -152,7 +152,8 @@
       const entries = rows.filter(row => row.step === step);
       const running = entries.some(row => row.status === 'running'), failed = entries.some(row => row.status === 'failed');
       const elapsed = entries.reduce((sum, row) => sum + (row.elapsedMs ?? 0), 0);
-      const text = running ? 'in progress' : `${failed ? 'stopped after' : 'done in'} ${duration(elapsed)}`;
+      const text = failed && step === 'first-files-load' ? "Setup couldn't confirm the first read. Reopen Setup to check again." :
+        running ? 'in progress' : `${failed ? 'stopped after' : 'done in'} ${duration(elapsed)}`;
       return `<li class="work-task${running ? ' now' : ''}"><span class="work-dot" aria-hidden="true">${running ? '' : failed ? '!' : '✓'}</span>` +
         `<span>${escape(timingLabels[step])} — ${text}</span></li>`;
     }).join('') + '</ul>';
@@ -291,7 +292,7 @@
       claudePreparation: null,
       collection: null, retryDraft: null, folderServices: [], folderRequest: null, selectedFolder: null, approvedChoices: null, approvedReview: null,
       account: null, paid: null, resumeCreationApproval: null, cloudflareIssue: null, openRequested: null, operation: null, proof: null, reconnect: null,
-      finishedConnection: null, restoredCreation: null, bank: null, bankIntro: null,
+      finishedConnection: null, restoredCreation: null, bank: null,
       sourceStates: [], disclosures: [], operations: [], help: null, helpHistory: [], assisted: false,
       verifiedAnswer: null, passkeyDeferred: false, modelState: null, claudeAttempt: null, claudeActionSent: false, claudeSignedIn: false, providerFeedback: null, browserLaunch: null, prework: null, preworkBusy: null
     };
@@ -661,8 +662,7 @@
           operation: id })) return pause(state);
         if (state.pending || state.verifiedAnswer !== message.answerReceipt || !state.sourceStates.some(item => item.phase === 'checked') ||
             !state.operations.some(item => item.operation === message.operation && item.view === 'finish')) return state;
-        return { ...state, view: 'finish', proof: { ...message, kind: 'finish' }, bankIntro: shouldOfferBankSetup(state, message),
-          finishedConnection: null, stageTick: state.now };
+        return { ...state, view: 'finish', proof: { ...message, kind: 'finish' }, finishedConnection: null, stageTick: state.now };
       }
       case 'installation-finish': {
         if (!fields(message, { type: oneOf('installation-finish'), run: id, hostname, operation: id,
@@ -684,8 +684,7 @@
             (message.answerReceipt !== state.verifiedAnswer || message.connection !== 'verified')) ||
             !state.operations.some(item => item.operation === message.operation && item.view === 'finish')) return state;
         return { ...state, view: 'finish', proof: { ...message, kind: 'finish',
-          ...(state.dailyOverride?.operation === message.operation ? {daily:state.dailyOverride.daily} : {}) },
-          bankIntro: shouldOfferBankSetup(state, message), finishedConnection: null, stageTick: state.now };
+          ...(state.dailyOverride?.operation === message.operation ? {daily:state.dailyOverride.daily} : {}) }, finishedConnection: null, stageTick: state.now };
       }
       default: return pause(state);
     }
@@ -927,10 +926,8 @@
             state.view !== 'finish' || state.proof?.operation !== message.operation || state.reconnect !== 'daily') return state;
         return {...state,reconnect:null,dailyOverride:{operation:message.operation,daily:message.daily},proof:{...state.proof,daily:message.daily}};
       case 'bank-keys-later':
-        if (!fields(message,{type:oneOf('bank-keys-later'),operation:id}) || state.view !== 'finish' || state.pending ||
-            state.help?.open || state.proof?.operation !== message.operation || state.bank?.stage === 'saving' ||
-            (state.bank ? state.bankRequested !== message.operation : !state.bankIntro)) return state;
-        return {...state,bankIntro:false,bank:null,bankRequested:null,error:null,outbox:state.bank ? message : null};
+        if (!fields(message,{type:oneOf('bank-keys-later'),operation:id}) || !state.bank || state.bank.stage === 'saving' || state.bankRequested !== message.operation) return state;
+        return {...state,bank:null,bankRequested:null,error:null,outbox:message};
       case 'bank-open-result':
         if (!fields(message, { type: oneOf('bank-open-result'), operation: id, outcome: oneOf('done', 'failed') }) ||
             state.bankRequested !== message.operation || state.bank?.stage !== 'saved') return state;
@@ -1240,12 +1237,12 @@
     // Optional live facts never grant an action or alter answer approval.
     if (message?.type === 'finish-live-status') {
       if (!fields(message,{type:oneOf('finish-live-status'),operation:id,request:id,
-          passkey:nullable(bool),files:nullable(bool),watch:nullable(bool),bank:nullable(bool),bankTransactions:nullable(bool)}) ||
+          passkey:nullable(bool),files:nullable(bool),watch:nullable(bool),bank:nullable(bool)}) ||
           state.view !== 'finish' || state.fault || state.pending || state.proof?.operation !== message.operation) return state;
       const live = {...state.finishLive};
-      for (const key of ['passkey','files','watch','bank','bankTransactions']) if (message[key] !== null) live[key] = message[key];
-      const back = message.bank === true && (state.bank?.stage === 'saved' || (state.bankIntro && !state.bank));
-      return {...state,outbox:null,finishLive:live,...(back ? {bankIntro:false,bank:null,bankRequested:null,browserStep:null,error:null} : {})};
+      for (const key of ['passkey','files','watch','bank']) if (message[key] !== null) live[key] = message[key];
+      const back = message.bank === true && state.bank?.stage === 'saved';
+      return {...state,outbox:null,finishLive:live,...(back ? {bank:null,bankRequested:null,browserStep:null,error:null} : {})};
     }
     if (message?.type === 'finish-live-expired') return fields(message,{type:oneOf('finish-live-expired'),operation:id}) &&
       state.proof?.operation === message.operation && state.finishLive && !state.finishLive.expired ?
@@ -1297,7 +1294,7 @@
     let next=reduceCore(state,message);
     if (!next || next === state) return next;
     if (next.view === 'finish' && next.proof?.kind === 'finish' && next.finishLive?.operation !== next.proof.operation)
-      next={...next,finishLive:{operation:next.proof.operation,expired:false,passkey:false,files:false,watch:false,bank:false,bankTransactions:false}};
+      next={...next,finishLive:{operation:next.proof.operation,expired:false,passkey:false,files:false,watch:false,bank:false}};
     const type=next.outbox?.type;
     let kind=type === 'cloudflare-upgrade' ? 'plan' : type === 'finish-open-claude-connectors' ? 'remote' :
       type === 'provider-open' && state.view === 'finish' ? 'brain' :
@@ -1485,25 +1482,18 @@
     return [state.proof.connection === 'loading' ? 'claude' : null, state.proof.google === 'pending' ? 'google' : null].filter(Boolean);
   }
 
-  function finishQuestions(state) {
-    const hasVisibleSource = sourceId => state.sourceStates.some(item =>
-      item.sourceId === sourceId && item.selected && tick(item.queryVisible) && item.queryVisible > 0);
-    const hasFiles = state.finishLive?.files === true || state.proof?.files === 'indexed' ||
-      hasVisibleSource('folder') || hasVisibleSource('drive');
-    return [
-      state.finishLive?.bankTransactions === true && 'What did I spend on software last month?',
-      hasFiles && 'What are the main topics in the files you have loaded?',
-      hasVisibleSource('gmail') && 'What topics come up most often in the emails you have loaded?',
-      hasVisibleSource('calendar') && 'What meetings are in the calendar you have loaded?',
-      'What can I ask my Brain about?'
-    ].filter(Boolean).slice(0, 3);
-  }
+  const finishQuestions = Object.freeze([
+    'What did I spend on software last month?',
+    'Which clients owe us money?',
+    "Summarize this week's emails about <client>"
+  ]);
   const onboardingUrl = 'https://financialbrain.ai/onboarding';
-  function shouldOfferBankSetup(state, proof) {
-    return state.bankIntro ?? (state.creationApproved === true || state.restoredCreation?.hostname === proof.hostname);
-  }
+  const finishFilesChecked = state => state.finishLive?.files === true || state.proof.files === 'indexed' ||
+    state.sourceStates.some(item => item.selected && item.phase === 'checked' && item.sourceId === 'folder');
+  const liveFinishChecked = state => state.finishLive?.passkey === true && finishFilesChecked(state) &&
+    state.finishLive.watch === true && state.finishLive.bank === true;
   const finishIdle = state => state.view === 'finish' && state.proof?.kind === 'finish' &&
-    !state.bankIntro && !state.pending && !state.operation && !state.fault && !state.help?.open && !state.remote && !state.quickbooks;
+    !state.pending && !state.operation && !state.fault && !state.help?.open && !state.remote && !state.quickbooks;
   function finishItem(key, verified, title, detail = '', action = '') {
     return `<li class="finish-item ${verified ? 'complete' : 'pending'}" data-finish-item="${key}">` +
       `<span class="finish-check" aria-hidden="true">${verified ? checkMark : ''}</span>` +
@@ -1523,7 +1513,7 @@
     const remoteConfirmed = state.remoteDone && state.remoteDoneOperation === proof.operation;
     const live = state.finishLive || {};
     const pendingLine = live.expired ? 'Not confirmed yet. Review with Get help' : 'Still checking';
-    const fileChecked = live.files === true || proof.files === 'indexed' || checked.some(item => item.sourceId === 'folder');
+    const fileChecked = finishFilesChecked(state);
     const fileCount = proof.files === 'indexed' && tick(proof.fileCount) ? proof.fileCount :
       checked.find(item => item.sourceId === 'folder')?.queryVisible;
     const model = state.modelState === 'deferred' ? 'built-in' :
@@ -1559,7 +1549,7 @@
           'Setup could not confirm the first answer. Automatic checks have stopped. Reopen Setup to check again.' : 'The first answer check is still loading.',
         proof.noteUnconfirmed ? help : '')
     ].join('');
-    const examples = '<h3>Try one</h3><div class="finish-questions">' + finishQuestions(state).map((question, index) =>
+    const examples = '<h3>Try one</h3><div class="finish-questions">' + finishQuestions.map((question, index) =>
       `<div class="finish-question"><span>${escape(question)}</span>` +
       button('Copy', `finish-copy-question-${index}`, 'quiet', 'button').replace('<button ',
         `<button aria-label="${escape('Copy question: ' + question)}" `) + '</div>').join('') + '</div>';
@@ -1638,13 +1628,11 @@
     'save-failed':'Setup could not confirm both saved keys. Bank setup is enabled. Paste both keys again to retry; do not connect a bank yet.',
     interrupted:'Setup stopped before it could confirm the result. Bank settings or keys may have changed. Ask your installer to check before continuing.'
   };
+  const bankReturnAddress = state => 'https://' + state.proof.hostname + '/app/connect/bank';
   function bankPage(state) {
-    const bank=state.bank;
-    const later=button(bank?.stage === 'saved' ? (state.bankIntro ? 'Continue to Finish' : 'Back to Setup') : 'Do this later','bank-keys-later','quiet');
+    const bank=state.bank, later=button(bank.stage === 'saved' ? 'Back to Setup' : 'Do this later','bank-keys-later','quiet');
     let body='';
-    if (!bank) body=text('Connect your bank to ask about spending and other transactions. You can also connect later from Setup.')+
-      '<div class="actions">'+button('Set up bank connection','finish-open-bank','primary')+later+'</div>';
-    else if (bank.stage === 'loading') body=text('Checking this Brain’s bank settings…')+later;
+    if (bank.stage === 'loading') body=text('Checking this Brain’s bank settings…')+later;
     else if (bank.stage === 'saving') body='<div role="status" aria-live="polite">'+
       text(({configuring:'Preparing your bank settings…',deploying:'Updating your Brain for bank connections. This can take a minute. Keep Setup open.',saving:'Checking your Plaid keys and saving them securely…'})[bank.progress] || 'Preparing your bank settings…')+'</div>';
     else if (bank.stage === 'saved') body='<div class="done-mark bank-saved" aria-hidden="true">'+checkMark+'</div><h2>Bank keys saved</h2>'+
@@ -1655,16 +1643,22 @@
       '<p class="detail">In Plaid Dashboard, choose Developers > Keys. Copy the Client ID and the Secret for the environment below.</p>'+
       '<form data-form="bank-keys" autocomplete="off" novalidate><label class="field" for="bankEnvironment">Plaid environment</label>'+
       '<select id="bankEnvironment" name="bankEnvironment"'+(bank.environmentLocked?' disabled':'')+'>'+['sandbox','production'].map(env=>
-        '<option value="'+env+'"'+(bank.environment===env?' selected':'')+'>'+(env==='sandbox'?'Sandbox — test banks only':'Production — your real bank')+'</option>').join('')+'</select>'+
+        '<option value="'+env+'"'+(bank.environment===env?' selected':'')+'>'+(env==='sandbox'?'Sandbox (test banks only)':'Production (your real bank)')+'</option>').join('')+'</select>'+
       '<div class="bank-key-fields"><div><label class="field" for="bankClientId">Client ID</label><input id="bankClientId" type="text" autocomplete="off" spellcheck="false" autocapitalize="none" maxlength="512"></div>'+
       '<div><label class="field" for="bankSecret">Secret</label><input id="bankSecret" type="password" autocomplete="off" spellcheck="false" autocapitalize="none" maxlength="512"></div></div>'+
       '<p class="detail">In <a class="guide-link" href="https://dashboard.plaid.com/developers/api" target="_blank" rel="noopener">Plaid Developers > API</a>, add this return address:</p>'+
-      '<p class="bank-return">'+escape('https://'+state.proof.hostname+'/app/connect/bank')+'</p>'+
+      '<p class="bank-return">'+escape(bankReturnAddress(state))+'</p>'+
+      button('Copy address','bank-copy-address','quiet')+
+      '<p id="bank-copy-status" class="detail" role="status" aria-live="polite"></p>'+
+      '<figure class="bank-return-picture"><div role="img" aria-label="Plaid Dashboard: Developers, API, Allowed redirect URIs">'+
+      '<span>Plaid Dashboard</span><span>Developers &gt; API</span><strong>Allowed redirect URIs</strong><span class="bank-return-slot">Paste the address here, then save</span></div>'+
+      '<figcaption class="detail">Look for Allowed redirect URIs. Paste this address, save it in Plaid, then check the box below.</figcaption></figure>'+
+      '<p class="detail">Plaid may ask you to complete a Google check. Follow the steps there, then come back to Setup.</p>'+
       '<label class="check"><input id="bankRegistered" type="checkbox"'+(bank.registered?' checked':'')+'> I added this return address in Plaid.</label>'+
       '<p class="detail">Your keys stay hidden after saving. Setup stores them in your own Brain, never in a file on this computer.</p>'+
       '<p id="bank-error" class="error" role="alert"'+(bank.error?'':' hidden')+'>'+escape(bankErrors[bank.error] || '')+'</p>'+
       '<div class="actions">'+button('Save my bank keys','bank-keys-save','primary','submit')+later+'</div></form>';
-    const dailyResult=bank?.stage === 'saved' || bank?.error ? '<div role="status">'+dailySummary(state,false)+'</div>' : '';
+    const dailyResult=bank.stage === 'saved' || bank.error ? '<div role="status">'+dailySummary(state,false)+'</div>' : '';
     return screenFrame('<h1 id="screen-title" tabindex="-1">Connect your bank</h1>'+body+dailyResult,'');
   }
 
@@ -1946,7 +1940,7 @@
         replyTo, noteVersion: state.help.noteVersion };
     }
     if (action === 'provider') return { type: 'provider-open', operation: values.get('operation') };
-    if (['bank-keys-save','bank-keys-later'].includes(action)) return (state.bank || action === 'bank-keys-later' && state.bankIntro) && state.proof?.operation ?
+    if (['bank-keys-save','bank-keys-later'].includes(action)) return state.bank && state.proof?.operation ?
       {type:action,operation:state.proof.operation,...(action === 'bank-keys-save' ? {environment:values.get('bankEnvironment'),registered:values.get('bankRegistered') === true} : {})} : null;
     if (action === 'finish-fix-daily') return state.view === 'finish' && !state.pending && state.proof?.operation && !state.reconnect ?
       {type:'finish-reconnect', operation:state.proof.operation, provider:'daily'} : null;
@@ -2033,7 +2027,6 @@
     if (state.operation?.view === 'claude' && state.claudeAttempt?.step && state.claudeAttempt.step !== 'browser')
       return `claude-${state.claudeAttempt.step}`;
     if (state.operation) return `${state.operation.view}-wait`;
-    if (state.view === 'finish' && state.bankIntro) return 'bank-setup';
     return state.view;
   }
 
@@ -2046,7 +2039,8 @@
   function instructionFor(state, screen) {
     const key = viewKey(state);
     if (key === 'finish' && state.proof.type === 'installation-finish')
-      return state.proof.answerReceipt ? celebrateLine :
+      return state.proof.answerReceipt ? celebrateLine : liveFinishChecked(state) ?
+        'Setup verified your passkey, files, folder watch and bank. You can start with the records already loaded.' :
         'Your Brain is reachable. Some checks are still pending below. You can start with the records already loaded.';
     if (state.fault === 'lost') return 'Setup lost its connection to this step.';
     if (state.fault === 'protocol') return 'Setup could not verify its current question.';
@@ -2096,7 +2090,7 @@
     }
     if (key === 'setup.welcome' && state.pending && Object.hasOwn(catalogue, key)) return welcomePage(state, catalogue);
     // 18s: the optional Claude connector card replaces the finish page until the owner closes it.
-    if (key === 'bank-setup' || key === 'finish' && state.bank) return bankPage(state);
+    if (key === 'finish' && state.bank) return bankPage(state);
     if (key === 'finish' && remoteOpen(state)) return remotePage(state);
     if (key === 'finish' && quickbooksOpen(state)) return quickbooksPage(state);
     // Honest headline: "ready" only once the first answer is checked.
@@ -2169,7 +2163,7 @@
     const windowsNext = key === 'windows.ready' && state.pending?.context?.publisherVerified ?
       global.SetupPopupLoops?.still?.('windows', windowsNextLine) ?? '' : '';
     // No collapsed "What happens next" / "Browser help" links: the card on screen already says it.
-    const doneMark = key === 'finish' ? finishMark(celebrate) : '';
+    const doneMark = key === 'finish' ? finishMark(celebrate || liveFinishChecked(state)) : '';
     const content = screenFrame(`${doneMark}<div class="screen-top"><p id="actor" class="actor">${escape(actor(state, screen))}</p>` +
       `<p class="step-time">${escape(screen.stage)} · ${escape(screen.time)}</p></div>` +
       `<h1 id="screen-title" tabindex="-1">${escape(screen.title)}</h1><p id="screen-instruction" class="essential">${escape(instruction)}</p>${windowsNext}` +
@@ -2356,7 +2350,7 @@
   const api = { validAnthropicMemoryKey, initial, reduce, render, renderHelp, timing, actionMessage, submission, submissionStatus, viewKey, actor,
     errorCopy, errorSelectors, helpStates, helpButton, helpProblem, instructionFor, suggestSlug, providerStatus, browserStep, browserFallback, screenFrame, handoffGuide, workScreen,
     bankInputError, welcomeFrame, welcomeMore, windowsNextLine, guideCard, guideGroup, waitCard, trustLine, bankLine, checkMark, shortStep,
-    finishContent, finishQuestions, onboardingUrl, finishMark, celebrateTitle, celebrateLine, remoteTitle, remoteOfferLine, remoteLine, remotePlanLine, quickbooksTitle, quickbooksOfferLine };
+    bankReturnAddress, finishContent, finishQuestions, onboardingUrl, finishMark, celebrateTitle, celebrateLine, remoteTitle, remoteOfferLine, remoteLine, remotePlanLine, quickbooksTitle, quickbooksOfferLine };
   if (typeof module === 'object' && module.exports) module.exports = api;
   if (global.document) global.SetupForms = api;
 })(typeof window === 'object' ? window : globalThis);

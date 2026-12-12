@@ -3,6 +3,9 @@ $script:SetupBridgeResources=$PSScriptRoot
 $script:SetupUpdateProof=$null
 $script:SetupUpdateCheckpoint=$null
 $script:SetupBasePin=$null
+$routeTestBridge=Join-Path $script:SetupBridgeResources 'route-a-test-bridge.ps1'
+$script:SetupRouteTestOffer=Test-Path -LiteralPath $routeTestBridge -PathType Leaf
+if ($script:SetupRouteTestOffer) { . $routeTestBridge }
 $routePin=Join-Path $script:SetupBridgeResources 'install-update-base.json'
 if (Test-Path -LiteralPath $routePin) {
     $script:SetupBasePin=ConvertFrom-SetupJson ([IO.File]::ReadAllText($routePin,[Text.UTF8Encoding]::new($false,$true)))
@@ -36,8 +39,11 @@ function Invoke-SetupUpdateAdapter([string]$Mode) {
     }
     $startup=[Diagnostics.ProcessStartInfo]::new()
     $startup.FileName=$script:Node
-    $startup.Arguments=@(@($adapter,$Mode,$script:Manifest,$pin.runDirectory,$pin.version,$pin.runtimeSha256) |
-        ForEach-Object { ConvertTo-FirstFilesNativeArgument $_ }) -join ' '
+    $arguments=@($adapter,$Mode,$script:Manifest,$pin.runDirectory,$pin.version,$pin.runtimeSha256)
+    if ($script:SetupRouteTestOffer -and $Mode -ceq '--finish-before-first-load') {
+        $arguments=@(Get-SetupRouteTestArguments)+$arguments
+    }
+    $startup.Arguments=@($arguments | ForEach-Object { ConvertTo-FirstFilesNativeArgument $_ }) -join ' '
     $startup.WorkingDirectory=$run
     $startup.UseShellExecute=$false
     $startup.CreateNoWindow=$true
@@ -77,6 +83,8 @@ function Invoke-SetupUpdateAdapter([string]$Mode) {
         if ($json.Length -gt 8192 -or $json -match '[\r\n]') { throw 'APPROVED_RELEASE_READBACK' }
         $record=ConvertFrom-SetupJson $json
         if ($child.ExitCode -ne 0) {
+            # The adapter has already written its sanitized child evidence and
+            # journal in this user's profile. Preserve them as written.
             if ((Get-SetupField $record 'code') -ceq 'APPROVED_RELEASE_CONTRACT') { throw 'APPROVED_RELEASE_CONTRACT' }
             throw 'APPROVED_RELEASE_INCOMPLETE'
         }

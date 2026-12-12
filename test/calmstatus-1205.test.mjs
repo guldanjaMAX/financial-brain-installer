@@ -115,13 +115,14 @@ test("MCP health includes source tiers without changing document evidence", asyn
   const calls = [];
   const { result: runTool } = harness({ PROFILE: "owner-assistant", call: async path => {
     calls.push(path);
-    if (path.endsWith("/freshness")) return { sources: [{ ...current,
+    if (path === "/api/admin/brain/freshness?status_only=1") return { sources: [{ ...current,
+      documents: null, documents_with_searchable_text: null,
       days_since_ingest: 92, last_good_run_at: "2026-09-04T14:00:00.000Z" }] };
     return { rows: [{ source: "gmail", documents: 10000 }] };
   } }, "runTool");
   const result = await runTool("brain_health", {});
   assert.ok(calls.includes("/api/admin/brain/documents"), "real MCP document read reached");
-  assert.ok(calls.includes("/api/admin/brain/freshness"), "real MCP source decision reached");
+  assert.ok(calls.includes("/api/admin/brain/freshness?status_only=1"), "real MCP source decision reached");
   assert.equal(result.rows[0].documents, 10000);
   assert.equal(result.source_statuses[0].tier, "needs_you");
 });
@@ -230,18 +231,32 @@ test("two image-only PDFs are a small omission through real SQL and both owner p
   assert.equal(source.owner_status.tier, "ok");
   assert.match(source.owner_status.sentence, /2 files.*2 image-only PDFs/);
   assert.match(rows(source), /OK.*2 image-only PDFs/);
+  assert.equal(source.documents, 1);
+  assert.equal(source.documents_with_searchable_text, 1);
+  const status = await f.worker.fetch(new Request("https://brain.invalid/api/admin/brain/freshness?status_only=1",
+    { headers: { "X-Admin-Key": f.env.ADMIN_KEY } }), f.env, {});
+  assert.equal(status.status, 200);
+  const [statusSource] = (await status.json()).sources;
+  assert.equal(statusSource.documents, null);
+  assert.equal(statusSource.documents_with_searchable_text, null);
+  assert.equal(statusSource.state, source.state);
+  assert.equal(statusSource.coverage.live_updates.state, source.coverage.live_updates.state);
+  assert.equal(statusSource.owner_status.tier, "ok");
+  assert.match(rows(statusSource), /OK.*2 image-only PDFs.*did not measure/);
+  assert.doesNotMatch(rows(statusSource), /nothing you need to do|no records|\b0\b|stale/i);
   f.raw(`INSERT INTO sources(name,kind,status,created_at) VALUES ('other-mailbox','gmail','ready',?)`, at);
   const statusReadStart = f.seen.sql.length;
   const reading = await f.post("/api/rag/think", { q: "What does the Drive source record say?", source: "drive" },
     { "X-Admin-Key": f.env.ADMIN_KEY });
   assert.equal(reading.status, 200);
-  assert.deepEqual((await reading.json()).source_statuses, [source.owner_status]);
+  assert.deepEqual((await reading.json()).source_statuses, [statusSource.owner_status]);
   const statusQueries = f.seen.sql.map((sql, index) => ({ sql, binds: f.seen.binds[index] })).slice(statusReadStart);
-  const scopedStorage = statusQueries.find(row => /WITH source_storage/.test(row.sql));
+  const scopedStatus = statusQueries.find(row => /ORDER BY inventory\.name/.test(row.sql));
   const scopedRuns = statusQueries.find(row => /source_rank/.test(row.sql));
-  assert.match(scopedStorage.sql, /AND d\.source IN \(\?1\)/);
+  assert.ok(!statusQueries.some(row => /WITH source_storage/.test(row.sql)));
+  assert.match(scopedStatus.sql, /WHERE s\.name IN \(\?1\)/);
   assert.match(scopedRuns.sql, /WHERE sr\.source IN \(\?1\)/);
-  assert.deepEqual(scopedStorage.binds, ["drive"]);
+  assert.deepEqual(scopedStatus.binds, ["drive"]);
   assert.deepEqual(scopedRuns.binds, ["drive"]);
   assert.deepEqual(f.first("SELECT status,stale_reason,last_ingest_at FROM sources WHERE name='drive'"), before);
   const stale = await freshnessReport(f.env, { now: NOW + 93 * 86400000 });
@@ -294,14 +309,15 @@ test("an empty readable source and a saved snapshot do not get an up-to-date cla
 test("an unavailable MCP freshness read still returns the available inventory", async t => {
   t.mock.timers.enable({ apis: ["Date"], now: NOW });
   const harness = await sourceModuleHarness(new URL("../components/brain-mcp.mjs", import.meta.url));
-  let reads = 0;
+  let reads = 0, freshnessReads = 0;
   const { result: runTool } = harness({ PROFILE: "owner-assistant", call: async path => {
     reads++;
-    if (path.endsWith("/freshness")) throw new Error("synthetic unavailable read");
+    if (path === "/api/admin/brain/freshness?status_only=1") { freshnessReads++; throw new Error("synthetic unavailable read"); }
     return { rows: [{ documents: 1 }] };
   } }, "runTool");
   const result = await runTool("brain_health", {});
   assert.equal(reads, 2, "the unavailable freshness decision was reached");
+  assert.equal(freshnessReads, 1, "the failing source read was actually injected");
   assert.equal(result.rows[0].documents, 1);
   assert.match(result.source_status_summary, /could not be checked/);
 });
@@ -310,13 +326,15 @@ test("added MCP source detail cannot turn an in-budget inventory into a size ref
   t.mock.timers.enable({ apis: ["Date"], now: NOW });
   const harness = await sourceModuleHarness(new URL("../components/brain-mcp.mjs", import.meta.url));
   const documents = { rows: [], padding: "x".repeat(63500) };
-  let reads = 0;
+  let reads = 0, freshnessReads = 0;
   const { result: runTool } = harness({ PROFILE: "owner-assistant", call: async path => {
     reads++;
-    return path.endsWith("/freshness") ? { sources: Array.from({ length: 50 }, () => current) } : documents;
+    if (path === "/api/admin/brain/freshness?status_only=1") { freshnessReads++; return { sources: Array.from({ length: 50 }, () => current) }; }
+    return documents;
   } }, "runTool");
   const result = await runTool("brain_health", {});
   assert.equal(reads, 2, "both real MCP reads reached their injected boundaries");
+  assert.equal(freshnessReads, 1, "the fifty-source size pressure was actually injected");
   assert.equal(result.padding, documents.padding, "the document receipt is retained");
   assert.ok(Buffer.byteLength(JSON.stringify(result)) <= 64000, "health metadata respects the existing MCP budget");
 });

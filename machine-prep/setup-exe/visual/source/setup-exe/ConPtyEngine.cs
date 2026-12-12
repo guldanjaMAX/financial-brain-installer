@@ -99,7 +99,6 @@ internal sealed class EngineSession
     private volatile bool exited, exitVerified;
 
     internal bool HasExited { get { return exited; } }
-    internal bool HasExitCode { get { return exited && exitVerified; } }
     // The terminal may still be draining after the engine and its helpers exit.
     // A job assigned before ResumeThread also includes helpers without a broker lease.
     internal bool HasOwnedProcessesExited {
@@ -323,7 +322,6 @@ internal sealed class EngineSession
                 values[item.Key] = item.Value;
             }
         }
-        values["BRAIN_SETUP_RUN_DIRECTORY"] = SetupClientLayout.RunDirectory;
         var block = new StringBuilder();
         foreach (var item in values) block.Append(item.Key).Append('=').Append(item.Value).Append('\0');
         return block.Append('\0').ToString();
@@ -351,10 +349,10 @@ internal sealed class EngineSession
     private void WaitAndClose()
     {
         try {
-            int code = 125;
+            int code;
             uint wait = WaitForSingleObject(processHandle, UInt32.MaxValue);
-            exitVerified = wait == 0 && GetExitCodeProcess(processHandle, out code);
-            exitCode = exitVerified ? code : 125;
+            exitVerified = wait == 0;
+            exitCode = exitVerified && GetExitCodeProcess(processHandle, out code) ? code : 125;
         } finally {
             exited = true;
             // An inherited pipe/ConPTY handle may outlive the engine. Revoke its

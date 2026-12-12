@@ -11,7 +11,7 @@ On Windows PowerShell 5.1, run `tests/engine-visual-self-test.ps1 -Root <visual-
 Then MAIN runs the existing coordinator with a fresh output path:
 
 ```powershell
-powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File <visual-root>\ci\run-windows-ci.ps1 -Root <visual-root> -Output <fresh-output>
+powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File <visual-root>\ci\run-windows-ci.ps1 -Root <visual-root> -Output <fresh-output> -OwnerKitZip <reviewed-owner-zip>
 ```
 
 The 16 required stages include every original stage plus `zero-prework-native`, which compiles the real helper service with injected Windows Hello and page-launch doubles. Native parser coverage now recurses into the engine snapshots. Independent resource readback requires 15 bundle entries, including the unchanged setup engine and the sidecar adapter. A complete render is 36 screens at four widths, exactly 144 PNGs. Fallback proof requires that complete capture of the same candidate first; count is derived from the actual catalogue, with nonuniform PNG and layout checks retained.

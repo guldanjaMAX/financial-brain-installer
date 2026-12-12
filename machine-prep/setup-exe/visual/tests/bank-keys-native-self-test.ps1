@@ -22,12 +22,6 @@ $stubs=@'
 internal static class EngineSession {
     internal static System.Collections.Generic.IDictionary<string,string> NarrowEnvironment() { throw new System.Exception("NO_PROCESS_ALLOWED"); }
 }
-internal static class ControlJson {
-    internal static System.Collections.Generic.Dictionary<string,object> Object(object value) {
-        var result=value as System.Collections.Generic.Dictionary<string,object>;
-        if(result==null) throw new System.IO.InvalidDataException("OBJECT"); return result;
-    }
-}
 public static class BankNativeProbe {
     public static int Run() {
         int count=0;
@@ -76,7 +70,17 @@ public static class BankNativeProbe {
 }
 '@
 # Keep using declarations at the start of the compilation unit.
-Add-Type -TypeDefinition ($source+"`n"+$stubs) -ReferencedAssemblies 'System.dll','System.Web.Extensions.dll','System.Core.dll'
+$helpSource=[IO.File]::ReadAllText((Join-Path $Root 'source/setup-exe/SetupHelp.cs'))
+$layoutStart=$helpSource.IndexOf('internal static class SetupClientLayout')
+$layoutEnd=$helpSource.IndexOf('internal sealed class SetupStop',$layoutStart)
+if($layoutStart -lt 0 -or $layoutEnd -le $layoutStart){throw 'BANK_NATIVE_LAYOUT_SOURCE'}
+$layout=$helpSource.Substring($layoutStart,$layoutEnd-$layoutStart)
+$broker=[IO.File]::ReadAllText((Join-Path $Root 'source/setup-exe/SetupBroker.cs'))
+$jsonStart=$broker.IndexOf('internal static class ControlJson')
+$jsonEnd=$broker.IndexOf('internal static class ControlFrame',$jsonStart)
+if($jsonStart -lt 0 -or $jsonEnd -le $jsonStart){throw 'BANK_NATIVE_CONTROL_SOURCE'}
+$control=$broker.Substring($jsonStart,$jsonEnd-$jsonStart)
+Add-Type -TypeDefinition ("using System.Collections;`nusing System.Linq;`n"+$source+"`n"+$layout+"`n"+$control+"`n"+$stubs) -ReferencedAssemblies 'System.dll','System.Web.Extensions.dll','System.Core.dll'
 $count=[BankNativeProbe]::Run()
 if($count -ne 17){throw 'BANK_NATIVE_COUNT'}
 Write-Host ('PASS '+$count+'/'+$count+' native configuration and bounded-receipt decisions; no browser or endpoint')

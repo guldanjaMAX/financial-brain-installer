@@ -8,6 +8,7 @@ import { privateRuntimeInventory } from './private-update-runtime.mjs';
 import { replaceFileWithRetrySync } from './rename-retry.mjs';
 import { deriveUpdateRuntimePayloadSha256, inventoryUpdateRuntimePayload } from './update-preview.mjs';
 import { stableEntries } from './stable-launcher.mjs';
+import { codes as diagnosticCodes } from '../help-intake-contract.mjs';
 
 export const releaseVersion = /^(?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})$/u;
 export const releaseDigest = /^[a-f0-9]{64}$/u;
@@ -246,6 +247,109 @@ const checkpoints = ['downloaded', 'staged', 'applying', 'verified'];
 const checkpointValue = value => checkpoints.includes(value) ? value : null;
 const versionValue = value => typeof value === 'string' && releaseVersion.test(value) ? value : null;
 export const applyEvidencePrefix = 'Setup update apply check: ';
+const supportEvidencePrefix = 'Setup update support code: ';
+export const refusalEvidencePrefix = 'Setup update refusal: ';
+const approvedChildCodes = new Set([
+  'APPROVED_RELEASE_APPLY', 'APPROVED_RELEASE_ARCHIVE', 'APPROVED_RELEASE_ARGUMENTS',
+  'APPROVED_RELEASE_ATTENTION', 'APPROVED_RELEASE_CHANNEL', 'APPROVED_RELEASE_CONTRACT',
+  'APPROVED_RELEASE_DOWNLOAD', 'APPROVED_RELEASE_HASH', 'APPROVED_RELEASE_HEALTH',
+  'APPROVED_RELEASE_IDENTITY', 'APPROVED_RELEASE_IMMUTABLE', 'APPROVED_RELEASE_INCOMPLETE',
+  'APPROVED_RELEASE_INELIGIBLE', 'APPROVED_RELEASE_METADATA', 'APPROVED_RELEASE_OWNER',
+  'APPROVED_RELEASE_PLATFORM', 'APPROVED_RELEASE_READBACK', 'APPROVED_RELEASE_REDIRECT',
+  'APPROVED_RELEASE_RUNTIME', 'APPROVED_RELEASE_SIZE', 'APPROVED_RELEASE_STAGE',
+  'APPROVED_RELEASE_STATE', 'APPROVED_RELEASE_UNAPPROVED', 'APPROVED_RELEASE_VERSION',
+  'APPROVED_RELEASE_WINDOWS_CONTEXT',
+]);
+const updateChildCodes = new Set([
+  'AUTH_REQUIRED', 'BRAIN_LOCK_FOLDER_UNUSABLE', 'LOCAL_FILE_LOCKED',
+  'MIGRATION_STILL_APPLYING', 'NETWORK_UNREACHABLE', 'UPDATE_BRAIN_BUSY',
+  'UPDATE_WAITING_FOR_INDEXING', 'UPGRADE_FAILED',
+]);
+
+export function setupUpdateSupportEvidence(code) {
+  return approvedChildCodes.has(code) || updateChildCodes.has(code) ? supportEvidencePrefix + code : null;
+}
+
+const additionalRefusalCodes = new Set([
+  'PRIVATE_OFFER_BINDING', 'PRIVATE_OFFER_CHANGED', 'PRIVATE_OFFER_EXPIRED', 'PRIVATE_OFFER_FILE',
+  'PRIVATE_OFFER_IDENTITY', 'PRIVATE_OFFER_INSTALL', 'PRIVATE_OFFER_INVALID', 'PRIVATE_OFFER_KEY',
+  'PRIVATE_OFFER_MISSING', 'PRIVATE_OFFER_PACKAGE', 'PRIVATE_OFFER_RECOVERY', 'PRIVATE_OFFER_SIGNATURE',
+  'PRIVATE_OFFER_TARGET', 'PRIVATE_OFFER_UNAVAILABLE', 'PRIVATE_OFFER_UNSIGNED', 'PRIVATE_OFFER_UPDATE',
+  'PRIVATE_OFFER_USAGE', 'PRIVATE_OFFER_VERSION',
+  'brain_lifecycle_busy', 'brain_lifecycle_lost', 'brain_lifecycle_unsafe',
+  'EACCES', 'EPERM', 'ENOENT', 'ENOSPC', 'EIO', 'EMFILE', 'ENFILE', 'EBUSY', 'ETXTBSY',
+  'EEXIST', 'ENOTDIR', 'EISDIR', 'EINVAL', 'ETIMEDOUT', 'ECONNRESET', 'ENOTFOUND', 'EAI_AGAIN',
+]);
+const refusalTypes = new Set(['Error', 'Fatal', 'TypeError', 'RangeError', 'SyntaxError',
+  'PrivateOfferError', 'BrainLifecycleLockError', 'UpdateBacklogQueuedRefusal']);
+const refusalCode = code => diagnosticCodes.has(code) || approvedChildCodes.has(code) ||
+  additionalRefusalCodes.has(code) ? code : null;
+const supportCodeValue = code => approvedChildCodes.has(code) || updateChildCodes.has(code) ? code : null;
+const sourceLineValue = line => Number.isSafeInteger(line) && line > 0 && line <= 1_000_000 ? line : null;
+const refusalValue = value => ({ code: refusalCode(value?.code), supportCode: supportCodeValue(value?.supportCode),
+  type: refusalTypes.has(value?.type) ? value.type : null, sourceLine: sourceLineValue(value?.sourceLine) });
+
+// A typed refusal is separate from its broad owner support category. Never
+// serialize an error, message, raw stack or arbitrary code into Setup evidence.
+// Untyped Fatal paths are identified by a line in this exact packaged CLI.
+export function setupUpdateRefusalEvidence(error, supportCode) {
+  let sourceLine = null;
+  for (const frame of (typeof error?.stack === 'string' ? error.stack.split(/\r?\n/u).slice(1, 33) : [])) {
+    if (/\bat (?:die|dieWithSupportCode)\s/u.test(frame)) continue;
+    const match = /[/\\]brain\.mjs:(\d{1,7}):\d+\)?$/u.exec(frame);
+    if (match) { sourceLine = sourceLineValue(Number(match[1])); break; }
+  }
+  return refusalEvidencePrefix + json(refusalValue({ code: error?.code, supportCode, type: error?.name, sourceLine }));
+}
+
+function readRefusalEvidence(line) {
+  if (!line.startsWith(refusalEvidencePrefix) || line.length > 512) return null;
+  try {
+    const value = JSON.parse(line.slice(refusalEvidencePrefix.length));
+    if (!value || typeof value !== 'object' || Array.isArray(value) ||
+        Object.keys(value).length !== 4 || !['code', 'supportCode', 'type', 'sourceLine'].every(key => Object.hasOwn(value, key))) return null;
+    return refusalValue(value);
+  } catch { return null; }
+}
+
+function childFailureFields(child, observation) {
+  if (!child || !['apply', 'readback'].includes(child.mode)) return {};
+  const { error, mode } = child;
+  const childExit = Number.isSafeInteger(error?.code) ? error.code : null;
+  const lines = typeof error?.stderr === 'string' ? error.stderr.split(/\r\n|[\r\n]/u) : [];
+  if (lines.at(-1) === '') lines.pop();
+  // Find the bounded structured frame before trimming the display tail.
+  const refusal = lines.map(readRefusalEvidence).filter(Boolean).at(-1);
+  const stdout = typeof error?.stdout === 'string' ? error.stdout.split(/\r\n|[\r\n]/u) : [];
+  if (stdout.at(-1) === '') stdout.pop();
+  const stdoutTail = stdout.slice(-20).map(line => diagnosticCodes.has(line) || additionalRefusalCodes.has(line) ||
+    approvedChildCodes.has(line) ? line : '[redacted]');
+  let supportCode;
+  let childSupportCode;
+  const stderrTail = lines.slice(-20).map(line => {
+    const typed = readRefusalEvidence(line);
+    if (typed) return refusalEvidencePrefix + json(typed);
+    const code = line.startsWith(supportEvidencePrefix) ? line.slice(supportEvidencePrefix.length) : line;
+    const support = setupUpdateSupportEvidence(code);
+    if (support) {
+      childSupportCode = code;
+      if (approvedChildCodes.has(code)) supportCode = code;
+      return support;
+    }
+    if (observation && line.startsWith(applyEvidencePrefix)) {
+      return applyEvidencePrefix + json({ pendingPhase: checkpointValue(observation.pendingPhase),
+        ownerVersion: versionValue(observation.ownerVersion), activeRuntimeVersion: versionValue(observation.activeRuntimeVersion) });
+    }
+    return '[redacted]';
+  });
+  const approvedCode = approvedChildCodes.has(error?.code) ? error.code : supportCode;
+  const exited = childExit !== null || error?.signal || error?.killed || error?.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER';
+  const causeCode = mode === 'readback' ? approvedCode ?? 'READBACK_CHILD_EXIT'
+    : observation ? 'APPLY_GUARD' : approvedCode ?? (exited ? 'APPLY_CHILD_EXIT' : 'APPLY_SPAWN');
+  return { causeCode, childExit, stderrTail, stdoutTail,
+    refusalCode: refusal?.code ?? null, supportCode: refusal?.supportCode ?? childSupportCode ?? null,
+    refusalType: refusal?.type ?? null, refusalSourceLine: refusal?.sourceLine ?? null };
+}
 
 function observedUpdateState(owner, state, runtime) {
   return { pendingPhase: checkpointValue(state.pending?.phase),
@@ -254,12 +358,13 @@ function observedUpdateState(owner, state, runtime) {
 
 // Keep the journal and sidecar local to Setup. The failure receipt must still
 // reach its caller even when diagnostics cannot be written.
-export function writeApprovedReleaseIncomplete(options, adapterMode, site, observation) {
+export function writeApprovedReleaseIncomplete(options, adapterMode, site, observation, child) {
   try {
     if (!['--resolve', 'apply', 'proof', 'fallback'].includes(adapterMode) ||
         !['guarded-resolver', 'apply-check', 'cli-fallback', null].includes(site)) return;
     const local = options.environment?.LOCALAPPDATA;
     if (!local || !isAbsolute(local) || !checkPath(local)?.isDirectory()) return;
+    const childFields = childFailureFields(child, observation);
     if (!observation) {
       try {
         const owner = readApprovedUpdateOwner(options);
@@ -273,7 +378,7 @@ export function writeApprovedReleaseIncomplete(options, adapterMode, site, obser
     const line = JSON.stringify({ schemaVersion: 1, code: 'APPROVED_RELEASE_INCOMPLETE', diagnostic: 24,
       adapterMode, setupStep, lastCheckpoint: checkpointValue(options.lastCheckpoint) ?? pendingPhase, pendingPhase,
       ownerVersion: versionValue(observation?.ownerVersion), activeRuntimeVersion: versionValue(observation?.activeRuntimeVersion),
-      site }) + '\n';
+      site, ...childFields }) + '\n';
     const directory = join(local, 'FinancialBrainSetup');
     mkdirSync(directory, { recursive: true, mode: 0o700 });
     if (!checkPath(directory)?.isDirectory()) return;

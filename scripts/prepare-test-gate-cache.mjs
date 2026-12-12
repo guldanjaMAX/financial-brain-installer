@@ -16,9 +16,13 @@ export function prepareGateCache({ root, source, destination, materialize = mate
   if (existsSync(destination)) throw new Error('gate cache destination must be new');
   const target = join(destination, '_cacache/content-v2/sha512');
   const sourceContent = join(source, '_cacache/content-v2/sha512');
-  // The repository verifier proves the four reviewed bundle objects first.
+  // The repository verifier proves every archive listed in the reviewed manifest first.
   const bundles = materialize({ root, sourceCacheContentRoot: sourceContent, destinationCacheContentRoot: target });
-  if (bundles.bundle_count !== 4) throw new Error('four reviewed bundles required');
+  const manifest = JSON.parse(readFileSync(join(root, 'privacy/reviewed-package-bundles.json'), 'utf8'));
+  if (bundles?.bundle_count !== manifest.bundles.length ||
+      bundles.inventory_sha256 !== manifest.inventory_sha256) {
+    throw new Error('reviewed bundle manifest identity mismatch');
+  }
   const lock = JSON.parse(readFileSync(join(root, 'package-lock.json'), 'utf8'));
   let copied = 0, missing = 0, missingRequired = 0;
   const entries = Object.values(lock.packages).filter(entry => entry.integrity?.startsWith('sha512-'));

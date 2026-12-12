@@ -133,7 +133,7 @@ import { refundBasisForOperand } from "./ledger-refund-basis.js";
 import { resolveOwnershipScope } from "./ledger-owner-scope.js";
 import { monthlyLedgerAnswer } from "./ledger-monthly.js";
 import { compoundBalanceOperands, compoundBalanceAnswer } from "./ledger-balance-compound.js";
-import { isBoundedVendorAbsence, labelObservedSpendingAnswer, labelPartialPeriodAnswer, periodAccountScope } from "./ledger-period-scope.js";
+import { isBoundedVendorAbsence, labelObservedSpendingAnswer, labelPartialPeriodAnswer, ledgerBankHistoryMissing, periodAccountScope } from "./ledger-period-scope.js";
 import { accountLinkPairsInWindow, accountLinkRequiredInWindow, effectivePeriodCovered, readEffectiveAccounts, readEffectiveBalances, readEffectiveTransactions, readUncertainScopeAccounts } from "./ledger-reader.js";
 import { accountKindReviewRequired, hasIndependentOutsidePayee, possibleUnconnectedPayment, isOwnedMovementChannel, uncertainOwnedMovementEndpoint, categoryFor, possibleOwnedMovement, recurringReading, classifyOwnedMovement, detectRecurring, isDirectedOwnedTransfer, isOwnedMovement, isLoanAdvance, isTransferCandidate, isUncategorizedBucket, matchesCategory, matchesMerchant, matchesSender, merchantFor, merchantGroupFor, merchantMatchBasis, normalizeLedgerText, normalizeMerchantText, loanCardPaymentKind, loanCardPaymentAccount, ownedLiabilityPaymentKind, ordinaryMoneyMembership, payerAttributionBasis, pairOwnTransfers, selectVendorFamily, sumMinor, transferEndpoints } from "./ledger-analysis.js";
 
@@ -309,14 +309,15 @@ function gapFor(reason, accounts = [], intent = {}) {
   // Exclusions belong to the balance decision, even if a later snapshot or
   // pending read refuses. Every refusal surface consumes this same detail.
   const detail = [baseDetail, ...(intent.kind === 'balance' ? balanceExclusionLines(intent) : [])].join('\n');
+  const missing = ledgerBankHistoryMissing(reason, accounts, intent);
   if (review.has(reason)) return { type: reason === "ledger_partial_coverage" ? "ledger_partial_coverage" : "ledger_not_consulted", reason, code: reason,
-    ...(intent.from ? { from: intent.from, to: intent.to } : {}), detail };
+    ...(intent.from ? { from: intent.from, to: intent.to } : {}), detail, ...(missing && { missing }) };
   if (reason === 'ledger_account_link_required') return { type: 'ledger_not_consulted', reason, code: reason,
     ...(intent.from ? { from: intent.from, to: intent.to } : {}), detail };
   return {
     type: reason === "period_outside_coverage" ? "ledger_out_of_coverage" : "ledger_not_consulted",
     reason, accounts: accountCoverage(accounts),
-    ...(intent.from ? { from: intent.from, to: intent.to } : {}), detail,
+    ...(intent.from ? { from: intent.from, to: intent.to } : {}), detail, ...(missing && { missing }),
   };
 }
 
@@ -3763,7 +3764,7 @@ async function withParsedLedgerAnswer(options, next, intent) {
             gaps: [...(observed.gaps || []), { ...observationGap, reason,
               detail: [observationGap.detail, detail].filter(Boolean).join('\n'),
               from: intent.from, to: intent.to, accounts: accountCoverage(accounts),
-              missing: 'Original statements for the named accounts and full requested period; the missing dollar impact is unknown.' }],
+              missing: observationGap.missing || 'Original statements for the named accounts and full requested period; the missing dollar impact is unknown.' }],
             evidence_gate: { supported: true, complete: false, partial: true, reason } }, separateOffers(observationGap.detail).offers[0]));
         }
       }

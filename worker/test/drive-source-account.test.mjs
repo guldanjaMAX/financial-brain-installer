@@ -174,3 +174,31 @@ test('client rejects unchecked replies without carrying response data into evide
     });
   }
 });
+
+import { cmdIngestRemote, driveConnectorConfig, drivePolicyFingerprint, postSourceReceipt } from '../../brain.mjs';
+test('the normal local Drive CLI carries policy scope through its ordinary measured receipt',async t=>{
+ const f=await fixture(t),root=mkdtempSync(join(tmpdir(),'drive-scope-receipt-'));
+ t.after(()=>rmSync(root,{recursive:true,force:true}));
+ const path=join(root,'manifest.json'),scope={root_folder_ids:['approved'],exclude_file_ids:[],include_my_drive_root_files:false,
+  exclude_paths:[],exclude_name_parts:[],private_path_prefixes:[]};
+ const manifest={brain:{domain:'brain.example.invalid'},corpora:{google_drive:{enabled:true,...scope}},safety:{ocr:{enabled:false}}};
+ writeFileSync(path,JSON.stringify(manifest));
+ f.raw("INSERT INTO sources(name,kind,status,created_at,scope) VALUES('drive','drive','error','2026-08-23',NULL)");
+ const state={version:1,done:{},skipped:{},sync_token:'retained-local-position',drive_account_id:identity.account_id,drive_grant_generation:1,
+  drive_policy_fingerprint:drivePolicyFingerprint(driveConnectorConfig(manifest,path),true,false),drive_first_load:[{id:'approved',shallow:false}]};
+ let receipts=0,metadata=0;
+ const token=Object.assign(async()=> 'synthetic',{driveIdentity:async()=>identity});
+ const drive={FOLDER_MIME:'application/vnd.google-apps.folder',getFileMetadata:async(_get,id)=>{metadata++;return {id,mimeType:'application/vnd.google-apps.folder',trashed:false};},
+  listChangePage:async()=>({changes:[],nextToken:'retained-local-position',terminal:true})};
+ await cmdIngestRemote(manifest,path,{from:'drive'},{getAccessToken:token,drive,
+  withSourceIngestLock:async(_args,run)=>run({assertOwned(){}}),
+  ingestLib:async()=>({loadState:()=>state,saveState:()=>{},batchStream:()=>assert.fail('quiet check cannot ingest documents'),splitOversized:()=>assert.fail('quiet check cannot prepare documents'),prefetch:items=>items}),
+  resolveBaseUrl:async()=>base,resolveAdminKey:()=>f.env.ADMIN_KEY,
+  bindDriveSourceAccount:args=>bindLocalDriveSource({...args,request:f.request}),verifyDriveIncrementalWorker:async()=>{},
+  listStoredSourceFamilies:async()=>new Set(),listOwnerRemovedFamilies:async()=>new Set(),
+  postSourceReceipt:(_base,key,receipt)=>{receipts++;return postSourceReceipt(base,key,receipt,f.request,{attempts:1});},
+  write:()=>{},driveNow:()=>Date.parse('2026-12-03T12:00:00Z')});
+ assert.ok(receipts>=2,'indexing and measured terminal receipt reached');assert.ok(metadata>0,'approved root was checked');
+ assert.equal(f.first("SELECT scope FROM sources WHERE name='drive'").scope,JSON.stringify(scope));
+ assert.equal(f.first("SELECT count(*) n FROM documents WHERE source='drive'").n,0);
+});

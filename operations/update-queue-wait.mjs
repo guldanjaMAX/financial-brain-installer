@@ -1,6 +1,8 @@
 import { performance } from "node:perf_hooks";
 
 const WAIT_MS = 4 * 60_000;
+// Fresh Setup can have queued work before its projection has a bootstrap-v2 receipt.
+const SETUP_WAIT_MS = 10 * 60_000;
 const SAMPLE_MS = 60_000;
 const sleepFor = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -19,8 +21,13 @@ export function canWaitForUpdateQueue(receipt) {
 }
 
 /** Sample the normal background drain. A lower bound or a stalled sample cannot give an ETA. */
-export function createUpdateQueueWait({ now = () => performance.now(), sleep = sleepFor, log = console.log } = {}) {
-  let remaining = WAIT_MS;
+export function createUpdateQueueWait({
+  now = () => performance.now(),
+  sleep = sleepFor,
+  log = console.log,
+  setupBeforeLoads = false,
+} = {}) {
+  let remaining = setupBeforeLoads === true ? SETUP_WAIT_MS : WAIT_MS;
   let announced = false;
   return async function waitForQueue(first, read, { scheduled = false } = {}) {
     let last = first;

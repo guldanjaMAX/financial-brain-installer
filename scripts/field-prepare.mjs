@@ -910,7 +910,10 @@ export async function runFieldPrepare(options, dependencies = {}) {
       sourceCacheContentRoot: cacheRoot,
       destinationCacheContentRoot: privateBundleCacheRoot,
     });
-    if (bundleCache?.bundle_count !== 4 ||
+    const bundleManifest = JSON.parse(readFileSync(
+      join(ROOT, "privacy/reviewed-package-bundles.json"), "utf8"));
+    if (bundleCache?.bundle_count !== bundleManifest.bundles.length ||
+        bundleCache.inventory_sha256 !== bundleManifest.inventory_sha256 ||
         realpathSync(bundleCache.cache_content_root || "") !==
           realpathSync(privateBundleCacheRoot)) {
       throw new Error("prepared_bundle_cache_identity_invalid");

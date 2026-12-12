@@ -278,8 +278,29 @@ async function acceptCallback(env, request, url, db, config, epoch, fetchImpl) {
   const last = await db.prepare('SELECT MAX(grant_generation) AS generation FROM drive_source_accounts').first();
   const generation = Math.max(row.grant_generation, last?.generation ?? 0) + 1;
   if (!Number.isSafeInteger(generation)) throw new Error('unavailable');
-  const historyDrive = previous && await db.prepare("SELECT 1 AS present FROM refresh_sources WHERE source='drive' AND cursor_format='drive-history-v1'").first();
-  const grantState = calendar || historyDrive ? previous?.consent_state ?? stateHash : stateHash;
+  const historyDrive = await db.prepare(`SELECT r.binding FROM refresh_sources r JOIN refresh_history_loads h
+    ON h.source=r.source AND h.binding=r.binding WHERE r.source='drive' AND r.kind='drive'
+    AND r.cursor_format='drive-history-v1' AND r.bridge_version='drive-pc-history-v1'`).first();
+  const preconditions=[],upgrades=[];
+  let historyState;
+  if (historyDrive) {
+    // Grant loss removes ciphertext, not the immutable account's retained
+    // history authority. Reuse that authority only after proving the same user.
+    const b=JSON.parse(historyDrive.binding);
+    const {installationAuthority}=await import('./gmail-refresh.js');
+    const {gmailDigest}=await import('./gmail-refresh-protocol.js');
+    if(b.v!==1 || b.source!=='drive' || !RANDOM.test(b.consent) || b.account!==await gmailDigest(accountId) ||
+        b.installation!==(await installationAuthority(env)).installation) throw new Error('unavailable');
+    historyState=b.consent;
+    preconditions.push(db.prepare(`INSERT INTO refresh_run_lock(id) VALUES(CASE WHEN
+      EXISTS(SELECT 1 FROM refresh_sources WHERE source='drive' AND kind='drive' AND binding=?
+        AND cursor_format='drive-history-v1' AND bridge_version='drive-pc-history-v1')
+      AND EXISTS(SELECT 1 FROM refresh_history_loads WHERE source='drive' AND binding=?)
+      AND EXISTS(SELECT 1 FROM drive_source_accounts WHERE source='drive' AND account_id=?)
+      THEN 1 ELSE json_extract('{}','drive-identity-fence') END) ON CONFLICT(id) DO NOTHING`)
+      .bind(historyDrive.binding,historyDrive.binding,accountId));
+  }
+  const grantState = historyState ?? (calendar ? previous?.consent_state ?? stateHash : stateHash);
   const token = { refresh_token: granted.refresh_token, access_token: granted.access_token,
     expires_at: Date.now() + granted.expires_in * 1000, scope: scopes.join(' '), consent_state: grantState, drive_account_id:accountId, grant_generation:generation,
     ...(calendar ? { calendar_account: calendar.account } : {}) };
@@ -287,7 +308,6 @@ async function acceptCallback(env, request, url, db, config, epoch, fetchImpl) {
   // Older managed sources have the schema-88 scope hash and no account row.
   // Only their still-readable original grant can authorize this upgrade. The
   // exact source and checkpoint snapshots are fenced in the publication batch.
-  const preconditions=[],upgrades=[];
   const legacy=await db.prepare(`SELECT s.name,s.scope,r.binding,r.cursor,r.generation,r.cursor_format,r.bridge_version
     FROM sources s LEFT JOIN refresh_sources r ON r.source=s.name
     WHERE s.kind='drive' AND NOT EXISTS(SELECT 1 FROM drive_source_accounts a WHERE a.source=s.name)`).all();

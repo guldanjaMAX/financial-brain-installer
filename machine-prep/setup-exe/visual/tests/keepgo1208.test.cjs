@@ -57,6 +57,30 @@ test('all-pass keep-going run preserves every actual proof and PASS',async()=>{
   assert.equal(f.calls.filter(c=>c.path==='/api/rag/think').length,2);
   assert.ok(f.native.includes('daily-run'));assert.ok(f.native.includes('drop-marker'));
 });
+for(const variant of ['session','visible label','confidence field','confidence text field']){
+  test('keep-going checks the owner-session answer with '+variant,async()=>{
+    const evidence=[],f=transport({evidence}),fetch=f.api.fetch;
+    f.api.fetch=async(path,init)=>{
+      const response=await fetch(path,init);
+      if(path!=='/api/rag/think')return response;
+      const body=await response.json();
+      if(variant==='visible label')body.answer+=' High confidence';
+      if(variant==='confidence field')body.confidence=null;
+      if(variant==='confidence text field')body.confidence_text=null;
+      return {...response,json:async()=>body};
+    };
+    const receipt=await owner().create(f.api,keep).run();
+    const reads=f.calls.filter(c=>c.path==='/api/rag/think');
+    assert.equal(reads.length,2,'both answer routes were reached');
+    assert.ok(reads.every(c=>c.init.credentials==='same-origin'&&!c.init.headers.Authorization));
+    assert.deepEqual(evidence.map(e=>e.stage),['document','money']);
+    for(const key of ['documentAnswer','moneyAnswer']){
+      if(variant==='session')assert.equal(receipt[key].status,'PASS',receipt[key].reason);
+      else assert.deepEqual(receipt[key],{status:'FAIL',reason:variant==='visible label'?'answer-confidence-visible':'answer-confidence-field'});
+    }
+    assert.equal(receipt.pass,variant==='session');
+  });
+}
 test('bank save failure skips bank and its answer but runs folder, daily and connector',async()=>{
   const f=transport(),r=await owner().create(f.api,{...keep,bankSaved:false}).run();
   assert.equal(r.bankSave.status,'FAIL');assert.equal(r.bank.status,'SKIPPED');assert.equal(r.bank.reason,'needs-bank-save');
@@ -113,7 +137,7 @@ test('bank save failure reaches the probe without pretending the save succeeded'
   assert.equal(f.frames.some(m=>m.type==='setup-test-journey-stop'),false);
 });
 
-test('owner projections and UI/build inputs preserve the integrated C5 owner baseline',()=>{
+test('owner projections and UI/build inputs preserve the reviewed owner baseline',()=>{
  const pinned=require('./fixtures/keepgo-c4-owner.json');let count=0;
  const { ownerSourceHash }=require('../../generate-native-source-pins.cjs');
  const layout=fs.readFileSync(path.join(root,'SetupHelp.cs'),'utf8');

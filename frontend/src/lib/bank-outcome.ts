@@ -1,4 +1,5 @@
 import type { BankConnection } from "./api";
+import { isPlaidInventoryDiagnostic, PLAID_INVENTORY_CODE } from "./bank-inventory";
 import type { OutcomeKey } from "./outcome";
 
 // Presentation only. The server's health, exceptions and answer confidence stay authoritative.
@@ -21,7 +22,16 @@ export function bankRevocationPending(bank: BankConnection): boolean {
     Boolean(bank.revocation?.state && !["none", "confirmed"].includes(bank.revocation.state));
 }
 
-export function bankRowOutcome(bank: BankConnection, now: number, needsAttention = false): OutcomeKey {
+export function bankHasInventoryIssue(bank: BankConnection): boolean {
+  return [bank.status_detail, bank.status_line, bank.health?.last_error_code].some(isPlaidInventoryDiagnostic);
+}
+
+function recentlyConnectedAndNeverSynced(bank: BankConnection, now: number): boolean {
+  const age = now - Date.parse(bank.connected_at || "");
+  return !bank.health?.last_successful_sync_at && Number.isFinite(age) && age >= 0 && age <= BANK_OVERDUE_SECONDS * 1000;
+}
+
+function bankHasHardFailure(bank: BankConnection, now: number): boolean {
   const health = bank.health;
   const code = health?.last_error_code;
   const due = Date.parse(health?.next_due_at || "");
@@ -30,14 +40,26 @@ export function bankRowOutcome(bank: BankConnection, now: number, needsAttention
   const reconciliation = bank.reconciliation?.state;
   const reconciliationFailed = reconciliation === "unavailable" || reconciliation === "refused" ||
     (reconciliation === "retryable" && code !== "BANK_SYNC_PARTIAL");
-  if (health?.tie_out_reason === "tie_out_gap") return "PROBLEM";
-  if (bank.status !== "connected" || health?.overdue || health?.pending_overdue ||
-      health?.needs_sign_in || health?.needs_reconnect || bank.replacement_ref ||
-      bank.replacement_state === "history_review" || bankRevocationPending(bank) || pendingOverdue ||
-      bank.provider_issues?.some((issue) => issue.kind === "blocking") ||
-      reconciliationFailed ||
-      (health && !["healthy", "waiting", "error"].includes(health.state)) ||
-      (code && code !== "BANK_SYNC_PARTIAL")) return "PROBLEM";
+  return Boolean(health?.tie_out_reason === "tie_out_gap" || health?.needs_sign_in || health?.needs_reconnect || bank.replacement_ref ||
+    bank.access_reference_state === "unreadable" || bank.replacement_state === "history_review" || bankRevocationPending(bank) ||
+    bank.provider_issues?.some((issue) => issue.kind === "blocking") || health?.overdue || health?.pending_overdue || pendingOverdue ||
+    reconciliationFailed || (health && !["healthy", "waiting", "error"].includes(health.state)) ||
+    (code && code !== "BANK_SYNC_PARTIAL" && code !== PLAID_INVENTORY_CODE));
+}
+
+export function bankMayBeAwaitingAccounts(bank: BankConnection, now: number): boolean {
+  return (bank.status === "connected" || (bank.status === "error" && bankHasInventoryIssue(bank))) &&
+    recentlyConnectedAndNeverSynced(bank, now) && !bankHasHardFailure(bank, now);
+}
+
+export function bankRowOutcome(bank: BankConnection, now: number, needsAttention = false): OutcomeKey {
+  const health = bank.health;
+  const code = health?.last_error_code;
+  if (bankHasHardFailure(bank, now)) return "PROBLEM";
+  if (bankHasInventoryIssue(bank)) {
+    return ["connected", "error"].includes(bank.status) && recentlyConnectedAndNeverSynced(bank, now) ? "WORKING" : "PROBLEM";
+  }
+  if (bank.status !== "connected") return "PROBLEM";
 
   if ((bank.accounts_needing_owner || 0) > 0) return "NEEDS";
   // Partial promotions can advance last_synced_at. Only a complete receipt
@@ -46,8 +68,7 @@ export function bankRowOutcome(bank: BankConnection, now: number, needsAttention
   if (health?.state === "healthy" && !needsAttention && !bank.reconciliation?.refresh_pending && !code && success &&
       now - Date.parse(success) <= BANK_OVERDUE_SECONDS * 1000) return "CURRENT";
 
-  const age = now - Date.parse(bank.connected_at || "");
-  if (!health?.last_successful_sync_at && Number.isFinite(age) && age >= 0 && age <= BANK_OVERDUE_SECONDS * 1000 &&
+  if (recentlyConnectedAndNeverSynced(bank, now) &&
       (code === "BANK_SYNC_PARTIAL" || !health || health.state === "waiting")) return "WORKING";
   return "PROBLEM";
 }

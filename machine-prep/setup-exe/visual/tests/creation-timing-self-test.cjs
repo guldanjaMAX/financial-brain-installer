@@ -29,6 +29,12 @@ test('timing and early Claude progress coexist in the real reducer and checklist
  assert.equal(s.claudePreparation,'running');assert.equal(s.creationTiming.rows.length,1);assert.equal(s.fault,null);
  assert.match(render(s),/Measured setup steps/);
 });
+test('a failed first-file read explains how to check again',()=>{
+ const first=row({step:'first-files-load'}),running=timing(start(),first);
+ const failed=timing(running,{...first,status:'failed',endMs:2000,elapsedMs:1000});
+ assert.equal(failed.creationTiming.rows[0].status,'failed','the real first-file timing decision was reached');
+ assert.match(render(failed),/Reading your first files — Setup couldn.t confirm the first read\. Reopen Setup to check again\./);
+});
 test('real page receiver accepts timing and repaints the current checklist',()=>{
  const nodes=new Map();let receive;const get=id=>{if(!nodes.has(id))nodes.set(id,{innerHTML:'',textContent:'',hidden:true,focus(){},addEventListener(){},querySelector(){return null;},querySelectorAll(){return [];}});return nodes.get(id);};
  app.bindPage({document:{getElementById:get,querySelectorAll(){return [];},addEventListener(){}},webview:{postMessage(){},addEventListener(_type,fn){receive=fn;}},forms,crypto:{},clock:()=>1000,interval(){},FormData:Map});

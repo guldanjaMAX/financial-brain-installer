@@ -839,7 +839,7 @@ function unsupportedMedia(mediaType, reason) {
   }, 415);
 }
 
-async function upload(env, body, ingestEnvelope, afterIngest, extractUpload = extractOwnerUpload) {
+export async function uploadOwnerFile(env, body, ingestEnvelope, afterIngest, extractUpload = extractOwnerUpload, { allowUnassigned = false } = {}) {
   const requestId = requestIdOf(body);
   if (!requestId) return invalid("invalid_request_id", "request_id");
   const entitySlug = String(body.entity_slug || "");
@@ -914,7 +914,8 @@ async function upload(env, body, ingestEnvelope, afterIngest, extractUpload = ex
     binary_sha256: binaryHash,
   });
   const requestHash = await sha256({ request_id: requestId, payload_hash: payloadHash });
-  const scope = await validateOwnedEntityScope(env, entitySlug);
+  const scope = entitySlug === 'unassigned' && allowUnassigned === true
+    ? { ok: true } : await validateOwnedEntityScope(env, entitySlug);
   if (!scope.ok) return scope.response;
   if (typeof ingestEnvelope !== "function") return unavailable("owner_upload_unavailable");
 
@@ -1950,7 +1951,7 @@ export async function handleOwnerActions(env, request, path, {
     if (path === "/api/owner/entities/create") {
       return await entityCreate(env, body, { beforeCommit: beforeEntityCreateCommit });
     }
-    if (path === "/api/owner/uploads") return await upload(env, body, ingestEnvelope, afterIngest, extractUpload);
+    if (path === "/api/owner/uploads") return await uploadOwnerFile(env, body, ingestEnvelope, afterIngest, extractUpload);
     if (path === "/api/owner/documents/create") return await documentCreate(env, body);
     if (path === "/api/owner/approvals") return await approval(env, body);
     if (path === "/api/owner/period-closes/read") return await periodRead(env, body);

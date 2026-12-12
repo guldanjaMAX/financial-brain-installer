@@ -79,7 +79,7 @@ function historyState(source, latestRun) {
   if (latestRunNeedsAttention(latestRun, source.kind)) return "needs_attention";
   if (source.last_complete_sweep_at) return "complete";
   if (["broken", "review"].includes(source.state)) return "needs_attention";
-  if ((finiteCount(source.documents) || 0) === 0) return "not_started";
+  if (finiteCount(source.documents) === 0) return "not_started";
   return "unknown";
 }
 

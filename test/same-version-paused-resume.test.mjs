@@ -1,4 +1,4 @@
-import { isolateUpdateSchedulers } from "./fixtures/isolated-update-schedulers.mjs";
+import { isolateUpdateSchedulers, isolatedLifecycleOptions, isolatedUpdateSchedulerOptions } from "./fixtures/isolated-update-schedulers.mjs";
 /**
  * A Worker paused on the SAME version the manifest records is a resumable
  * paused generation, not a foreign one.
@@ -19,12 +19,12 @@ import { isolateUpdateSchedulers } from "./fixtures/isolated-update-schedulers.m
 import { createUpgradeBookmarkWriter } from "./fixtures/upgrade-bookmark-writer.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 import {
   cmdDoctorRepair,
@@ -38,7 +38,13 @@ import {
 } from "../brain.mjs";
 const cmdUpdate = isolateUpdateSchedulers(cmdUpdateWithNativeSchedulers);
 import { renderCliCommands } from "../operations/cli-guidance.mjs";
+import { activeRuntimeStatePath, readApprovedUpdateOwner } from "../operations/installed-active-runtime.mjs";
+import { rememberInstalledManifest } from "../operations/installed-manifest.mjs";
+import { installerManifestIdentities } from "../operations/installer-session.mjs";
+import { stableEntries } from "../operations/stable-launcher.mjs";
+import { deriveUpdateRuntimePayloadSha256 } from "../operations/update-preview.mjs";
 import worker from "../worker/src/index.js";
+import { drainOutbox } from "../worker/src/lib/store-d1.js";
 
 const PRODUCT_VERSION = JSON.parse(
   readFileSync(fileURLToPath(new URL("../package.json", import.meta.url)), "utf8"),
@@ -140,9 +146,12 @@ function workerD1(db) {
  * One owner's installation: the database, the live Worker (its drain mode and
  * the provider vector count) and the manifest on disk.
  */
-function installation({ manifestVersion = PRODUCT_VERSION } = {}) {
+function installation({ manifestVersion = PRODUCT_VERSION, setup = false } = {}) {
   const sandbox = realpathSync.native(mkdtempSync(join(tmpdir(), "same-version-paused-")));
-  const manifestPath = join(sandbox, "brain.manifest.json");
+  const local = join(sandbox, "Local");
+  const manifestRoot = setup ? join(local, "FinancialBrainClient", "0445") : sandbox;
+  mkdirSync(manifestRoot, { recursive: true });
+  const manifestPath = join(manifestRoot, "brain.manifest.json");
   writeFileSync(manifestPath, `${JSON.stringify(manifestFor(manifestVersion), null, 2)}\n`);
   const db = currentBrainDatabase();
   // The fixture starts after a confirmed provider write, not just equal counts.
@@ -158,7 +167,7 @@ function installation({ manifestVersion = PRODUCT_VERSION } = {}) {
     ADMIN_KEY,
     DB: workerD1(db),
     ...(live.rollbackFence ? { VECTOR_ROLLBACK_FENCE: "1" } : {}),
-    VECTORIZE: { describe: async () => ({ vectorCount: live.vectors,
+    VECTORIZE: live.provider ?? { describe: async () => ({ vectorCount: live.vectors,
       processedUpToMutation: db.prepare("SELECT vector_projection_mutation_id AS id FROM install_state WHERE id=1").get().id }) },
     ...(live.mode === "paused-for-upgrade" ? { VECTOR_DRAIN_MODE: "paused-for-upgrade" } : {}),
   });
@@ -260,7 +269,8 @@ function installation({ manifestVersion = PRODUCT_VERSION } = {}) {
     },
   };
   return {
-    sandbox, manifestPath, db, live, events, reads, failures, restore, http, d1Query, cf, cmdDeploy, cmdHealth,
+    sandbox, local, manifestPath, db, live, events, reads, failures, restore, http, d1Query, cf, cmdDeploy, cmdHealth,
+    workerEnvironment: env,
     bookmarkWriter,
     upgradeOptions,
     manifestVersion: () => JSON.parse(readFileSync(manifestPath, "utf8")).brain.version,
@@ -324,6 +334,165 @@ function projectionStatus(brain) {
 function upgradeStages(brain) {
   return brain.events.filter((event) => /^deploy:|^bootstrap$|^migrate$/u.test(event));
 }
+
+async function stagedSetupDispatcher(brain) {
+  const manifestRoot = dirname(brain.manifestPath);
+  const baseRoot = join(manifestRoot, "package");
+  const runtime = join(brain.local, `FinancialBrain-v${PRODUCT_VERSION}`, "node_modules", "brain-installer");
+  const source = fileURLToPath(new URL("../", import.meta.url));
+  const pkg = JSON.parse(readFileSync(join(source, "package.json"), "utf8"));
+  for (const item of [...new Set(["package.json", ...pkg.files])]) {
+    if (existsSync(join(source, item))) cpSync(join(source, item), join(runtime, item), { recursive: true });
+  }
+  const baseFiles = ["package.json", ...Object.values(stableEntries)];
+  for (const name of baseFiles) {
+    const target = join(baseRoot, name);
+    mkdirSync(dirname(target), { recursive: true });
+    cpSync(join(source, name), target);
+  }
+  const base = {
+    layout: "setup", runDirectory: "0445", version: PRODUCT_VERSION,
+    runtimeSha256: deriveUpdateRuntimePayloadSha256(baseFiles.map(path => {
+      const bytes = readFileSync(join(baseRoot, path));
+      return { path, bytes: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") };
+    })),
+  };
+  const { brain: identity, client, infrastructure } = manifestFor(PRODUCT_VERSION);
+  const accountId = infrastructure.cloudflare.account_id;
+  const { manifestIdentity } = installerManifestIdentities({
+    accountId, hostname: identity.domain, worker: identity.worker_name, database: DATABASE_ID, slug: client.slug,
+  });
+  writeFileSync(join(manifestRoot, "SETUP-OWNED.txt"), `Financial Brain Setup ${PRODUCT_VERSION}`);
+  writeFileSync(join(manifestRoot, "CREATE-STARTED.json"), JSON.stringify({ schema: 2, identity: { accountId, manifestIdentity } }));
+  const options = { platform: "win32", environment: { LOCALAPPDATA: brain.local }, manifestPath: brain.manifestPath };
+  rememberInstalledManifest(brain.manifestPath, options);
+  writeFileSync(activeRuntimeStatePath(options), JSON.stringify({
+    schemaVersion: 1, owner: readApprovedUpdateOwner(options).identity, base, active: base,
+    pending: { phase: "applying", target: { release: PRODUCT_VERSION, eligibility: { windows_setup_update_contract: 1 } } },
+  }));
+  const cli = await import(pathToFileURL(join(runtime, "brain.mjs")).href);
+  return (argv, options) => {
+    const boundaryCommand = cli.classifyCliCredentialBoundary("update", argv);
+    assert.equal(boundaryCommand, "update");
+    return cli.dispatchUpdateCli(argv, { ...options, boundaryCommand });
+  };
+}
+
+test("Windows Setup allows a fresh active queue six minutes to finish before applying the update", async (t) => {
+  const brain = installation({ setup: true });
+  t.after(() => brain.close());
+  const platform = Object.getOwnPropertyDescriptor(process, "platform");
+  Object.defineProperty(process, "platform", { ...platform, value: "win32" });
+  t.after(() => Object.defineProperty(process, "platform", platform));
+  const local = process.env.LOCALAPPDATA;
+  process.env.LOCALAPPDATA = brain.local;
+  t.after(() => {
+    if (local === undefined) delete process.env.LOCALAPPDATA;
+    else process.env.LOCALAPPDATA = local;
+  });
+  const dispatch = await stagedSetupDispatcher(brain);
+  const db = brain.db;
+  const outbox = () => db.prepare("SELECT chunk_uid, op FROM vector_outbox ORDER BY chunk_uid").all();
+  const chunks = () => db.prepare("SELECT chunk_uid FROM chunks ORDER BY chunk_uid").all();
+  const sample = () => db.prepare("SELECT vector_projection_bootstrap_protocol AS protocol FROM install_state WHERE id=1").get();
+  assert.equal(sample().protocol, null, "fresh install_state has no bootstrap-v2 receipt");
+
+  const visible = new Map([["drive:doc-1#0", { id: "drive:doc-1#0" }], ["drive:doc-1#gone", { id: "drive:doc-1#gone" }]]);
+  let providerMutation = "fixture-settled-mutation";
+  let sequence = 0;
+  const accept = () => ({ mutationId: providerMutation = `fixture-mutation-${++sequence}` });
+  brain.live.provider = {
+    describe: async () => ({ vectorCount: visible.size, processedUpToMutation: providerMutation }),
+    getByIds: async ids => ids.map(id => visible.get(id)).filter(Boolean),
+    upsert: async vectors => { for (const vector of vectors) visible.set(vector.id, vector); return accept(); },
+    deleteByIds: async ids => { for (const id of ids) visible.delete(id); return accept(); },
+  };
+  const addChunk = db.prepare("INSERT INTO chunks (chunk_uid, doc_uid, chunk_ix, text, source, vector_id) VALUES (?, 'drive:doc-1', ?, 'fixture', 'drive', ?)");
+  const queue = db.prepare("INSERT INTO vector_outbox (chunk_uid, op, queued_at, vector_id) VALUES (?, ?, ?, ?)");
+  const now = 1_750_000_000_000;
+  for (const index of [1, 2]) {
+    const id = `drive:doc-1#q${index - 1}`;
+    addChunk.run(id, index, id);
+    queue.run(id, "upsert", now, id);
+  }
+  queue.run("drive:doc-1#gone", "delete", now, "drive:doc-1#gone");
+  const original = outbox();
+  const originalChunks = chunks();
+  assert.equal(original.length, 3);
+  let elapsed = 0;
+  let beforeMigration;
+  const updateOptions = {
+    lifecycleLockOptions: isolatedLifecycleOptions(brain.sandbox),
+    dailyRefreshOptions: isolatedUpdateSchedulerOptions(brain.sandbox),
+    readUpdateBacklog,
+    updateBacklogOptions: brain.upgradeOptions.updateBacklogOptions,
+    updateWaitOptions: { now: () => elapsed, sleep: async ms => {
+      elapsed += ms;
+      if (elapsed === 360_000) {
+        const drain = { now: () => now + elapsed, embed: async () => [0.1] };
+        for (let round = 0; round < 6 && outbox().length; round += 1) {
+          await drainOutbox(brain.workerEnvironment(), drain);
+        }
+      }
+    } },
+    adoptCloudflareAuthProfile: async () => {},
+    withCloudflareControl: async action => action(),
+    cmdVerify: async () => {},
+    upgradeOptions: { ...brain.upgradeOptions, cmdMigrate: async (...args) => {
+      beforeMigration = outbox();
+      return brain.upgradeOptions.cmdMigrate(...args);
+    } },
+    reconcileExistingOwnerAgents: null,
+    writeClaudeWorkspaceGuideAfterUpdate: null,
+    claudeSkillOptions: { home: brain.sandbox },
+    finishedBrainReaders: {
+      claude: async () => ({ reachable: true }), daily: async () => ({ plan: [], schedule: null }),
+    },
+  };
+  const refused = await quietly(() => dispatch([brain.manifestPath], { updateOptions }));
+  assert.equal(brain.reads.backlog, 5);
+  assert.equal(refused.error?.supportCode, "UPDATE_WAITING_FOR_INDEXING");
+  assert.equal(elapsed, 240_000);
+  assert.deepEqual(upgradeStages(brain), []);
+  assert.deepEqual(outbox(), original);
+
+  for (const [kind, receipt, supportCode, expectedReads] of [
+    ["legacy", { paused_for_upgrade: true, legacy_worker_version: "0.4.6" }, "UPGRADE_FAILED", 1],
+    ["recovery", { projection_recovery: { cause: "bootstrap_required" } }, "UPGRADE_FAILED", 1],
+    ["database", { paused_for_upgrade: true, queue_read_from_database: true }, "UPGRADE_FAILED", 1],
+    ["capped", { pending: 10_001, pending_is_capped: true }, "UPDATE_WAITING_FOR_INDEXING", 2],
+    ["unknown", { drain_mode_unknown: true }, "UPGRADE_FAILED", 1],
+  ]) {
+    elapsed = 0;
+    let reads = 0;
+    const rejected = await quietly(() => dispatch([brain.manifestPath, "--setup-before-first-load"], {
+      updateOptions: { ...updateOptions, readUpdateBacklog: async () => {
+        reads += 1;
+        return { pending: original.length, ...receipt };
+      } },
+    }));
+    assert.equal(reads, expectedReads, kind);
+    assert.equal(rejected.error?.supportCode, supportCode, kind);
+    assert.deepEqual(upgradeStages(brain), [], kind);
+    assert.deepEqual(outbox(), original, kind);
+  }
+
+  elapsed = 0;
+  brain.reads.backlog = 0;
+  const applied = await quietly(() => dispatch([brain.manifestPath, "--setup-before-first-load"], { updateOptions }));
+  assert.ok(brain.reads.backlog >= 5, "the approved CLI reached the authenticated active queue");
+  assert.equal(applied.error, null, applied.error && `${applied.error.supportCode}: ${applied.error.message}`);
+  assert.equal(elapsed, 360_000);
+  assert.equal(brain.reads.backlog, 8, "the closing gate also read the queue");
+  assert.deepEqual(beforeMigration, []);
+  assert.deepEqual(upgradeStages(brain), ["deploy:paused-for-upgrade", "migrate", "bootstrap", "deploy:active"]);
+  assert.ok(brain.events.includes("acceptance"));
+  assert.equal(brain.live.mode, "active");
+  assert.deepEqual(chunks(), originalChunks);
+  const completed = original.filter(({ chunk_uid: id, op }) => op === "delete" ? !visible.has(id) : visible.has(id));
+  assert.equal(original.length, completed.length + outbox().length);
+  assert.deepEqual(outbox(), []);
+});
 
 test("rollback then update: the paused same-version Worker resumes and the update completes", async () => {
   const brain = installation();

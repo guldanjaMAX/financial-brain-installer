@@ -9,6 +9,7 @@ import {DRIVE_HISTORY_FORMAT,DRIVE_HISTORY_BRIDGE,DRIVE_ORIGINS,driveHistoryErro
 import {sourceState,enrollRefreshSources,saveRefreshState,acquireSource,completeUnit,releaseSource} from './refresh-store.js';
 import {prepare} from './commit-boundary.js';
 import {activeChunkSql} from './retained-ingest.js';
+import {normalizeLocalDriveScope,sameDriveScope} from './drive-source-scope.js';
 const guard=(sql,...args)=>prepare(`INSERT INTO refresh_run_lock(id) VALUES(CASE WHEN ${sql} THEN 1 ELSE json_extract('{}','refresh-fence') END) ON CONFLICT(id) DO NOTHING`).bind(...args);
 // Delay importing the budget until execution: refresh-runner registers Drive.
 async function budgetFor(options={}) {const {createRefreshBudget}=await import('./refresh-runner.js');return createRefreshBudget(options);}
@@ -27,7 +28,7 @@ export function cloudDriveHistoryReader(env,row,{now=Date.now,readToken}={}) {
  if(r.code)throw Object.assign(driveHistoryError(),{retryAfter:r.retryAfter??retryHint});return r;
  }});
 }
-export async function startDriveHistory(env,{source,accountId,scope:input,writersQuiescent,reconcileExisting=false}) {
+export async function startDriveHistory(env,{source,accountId,scope:input,writersQuiescent,reconcileExisting=false,localDrivePolicy}) {
  if(env.CLOUD_GOOGLE_ENABLED!=='1'||source!=='drive'||writersQuiescent!==true||!driveId(accountId)||typeof reconcileExisting!=='boolean')throw driveHistoryError();
  const scope=reviewedDriveScope(input),current=await gmailAuthority(env),binding=JSON.stringify({v:1,source,installation:current.installation,consent:current.state_hash,account:await gmailDigest(accountId),scope});
  if(current.drive_account_id!==accountId || !Number.isSafeInteger(current.grant_generation) || current.grant_generation<1)throw driveHistoryError();
@@ -37,14 +38,21 @@ export async function startDriveHistory(env,{source,accountId,scope:input,writer
  return driveHistoryProgress(env,source);
  }
  const saved=await env.DB.prepare("SELECT kind,status,sync_cursor,scope,stale_reason FROM sources WHERE name='drive'").first();
- if(saved&&(saved.kind!=='drive'||JSON.stringify(reviewedDriveScope(saved.scope))!==JSON.stringify(scope)||!reconcileExisting&&(saved.status!=='pending'||saved.sync_cursor!==null||saved.stale_reason!==null)))throw driveHistoryError();
+ const adopting=saved?.scope===null && reconcileExisting;
+ if(adopting) {
+ const proof=normalizeLocalDriveScope(localDrivePolicy),account=await env.DB.prepare("SELECT account_id,grant_generation FROM drive_source_accounts WHERE source='drive'").first();
+ if(proof.account_id!==accountId || proof.grant_generation!==current.grant_generation || account?.account_id!==accountId ||
+ account?.grant_generation!==proof.grant_generation || !sameDriveScope(proof.scope,scope))throw driveHistoryError();
+ }
+ if(saved&&(saved.kind!=='drive'||!adopting&&!sameDriveScope(saved.scope,scope)||!reconcileExisting&&(saved.status!=='pending'||saved.sync_cursor!==null||saved.stale_reason!==null)))throw driveHistoryError();
  const guards=[guard(`NOT EXISTS(SELECT 1 FROM refresh_sources WHERE source='drive') AND (?1 OR NOT EXISTS(SELECT 1 FROM documents WHERE source='drive'))
  AND (NOT EXISTS(SELECT 1 FROM sources WHERE name='drive') OR EXISTS(SELECT 1 FROM sources WHERE name='drive' AND kind='drive' AND scope IS ?2 AND status IS ?3 AND sync_cursor IS ?4 AND stale_reason IS ?5))
  AND EXISTS(SELECT 1 FROM install_state WHERE id=1 AND client_slug=?6 AND installed_at=?7)
  AND EXISTS(SELECT 1 FROM google_cloud_connections WHERE tenant_id='primary' AND state_hash=?8 AND token_sealed IS NOT NULL AND scopes=?9 AND client_id=?10 AND redirect_uri=?11
  AND drive_account_id=?12 AND grant_generation=?13)
- AND NOT EXISTS(SELECT 1 FROM drive_source_accounts WHERE source='drive' AND (account_id<>?12 OR grant_generation<>?13))`,
- Number(reconcileExisting),saved?.scope??null,saved?.status??null,saved?.sync_cursor??null,saved?.stale_reason??null,current.client_slug,current.installed_at,current.state_hash,current.scopes,env.GOOGLE_CLIENT_ID,env.GOOGLE_OAUTH_REDIRECT_URI,accountId,current.grant_generation),
+ AND NOT EXISTS(SELECT 1 FROM drive_source_accounts WHERE source='drive' AND (account_id<>?12 OR grant_generation<>?13))
+ AND (?14=0 OR EXISTS(SELECT 1 FROM drive_source_accounts WHERE source='drive' AND account_id=?12 AND grant_generation=?13))`,
+ Number(reconcileExisting),saved?.scope??null,saved?.status??null,saved?.sync_cursor??null,saved?.stale_reason??null,current.client_slug,current.installed_at,current.state_hash,current.scopes,env.GOOGLE_CLIENT_ID,env.GOOGLE_OAUTH_REDIRECT_URI,accountId,current.grant_generation,Number(adopting)),
  prepare(`INSERT INTO sources(name,kind,status,created_at,scope,stale_reason) VALUES('drive','drive','error',strftime('%Y-%m-%dT%H:%M:%fZ',unixepoch('subsec'),'unixepoch'),?,'DRIVE_CHECKPOINT_PENDING')
  ON CONFLICT(name) DO UPDATE SET status='error',stale_reason='DRIVE_CHECKPOINT_PENDING',scope=excluded.scope`).bind(JSON.stringify(scope))];
  await enrollRefreshSources(env,[{source,kind:'drive',binding,cursorFormat:DRIVE_HISTORY_FORMAT,bridgeVersion:DRIVE_HISTORY_BRIDGE,cursor:initialDriveHistoryCursor(),mode:'laptop'}],guards,[],

@@ -1,12 +1,10 @@
 #!/usr/bin/env node
 import { inventoryOwnerSourceStatus, ownerSourceStatus, sourceStatusSummary } from "./worker/src/lib/owner-source-status.js";
 import { ensureInstallerMigration } from "./operations/installer-migration.mjs";
-import { withSetupCreation, setupCloudflareRequest, observeSetupCloudflareResponse, setupCreationReadback, setupCreationActive, setupCreationStopped, setupMetadataWaitOptions, setupCreationTimestamp } from "./operations/setup-creation.mjs";
-import { ensureVectorizeMetadataIndexes } from "./operations/vectorize-metadata-wait.mjs";
 import { withSetupTimings, setupTimingStep } from "./operations/setup-timings.mjs";
 export { withSetupTimings } from "./operations/setup-timings.mjs";
 import { setupProxyEnvironment } from "./operations/setup-proxy-environment.mjs";
-import { verifiedInstallerSession, installerBinding, installerPause, installerErrorCode, installerText, installerChildEnvironment, installerDigest, installerManifestIdentities } from "./operations/installer-session.mjs";
+import { verifiedInstallerSession, installerBinding, installerPause, installerErrorCode, installerText, installerChildEnvironment, installerDigest, installerManifestIdentities, installerTestAccount } from "./operations/installer-session.mjs";
 export { createNumberedInstallerSession } from "./operations/installer-session.mjs";
 import { openUpdateProgress } from "./operations/update-progress.mjs";
 import { canAttemptUnread, recordUnreadInput, resolveUnreadInput, unreadInputSummary, unreadRevision, unreadEntry, unreadInputHoldReason } from "./ingest/unread-inputs.mjs";
@@ -78,6 +76,7 @@ import {
 import { basename, delimiter, extname, isAbsolute, join, dirname, relative, resolve, sep, posix, win32 as pathWin32 } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createCipheriv, createHash, hkdfSync, randomBytes } from "node:crypto";
+import { freshVectorizeIndexName, installerVectorizeIndexMatches } from "./operations/vectorize-index-name.mjs";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { windowsUpdatePlatform, windowsUpdateStopMessage } from "./operations/windows-update-signin.mjs";
 import { discoverClaudeMcpCommand } from "./operations/claude-mcp-discovery.mjs";
@@ -105,7 +104,7 @@ import {
   PUBLIC_INSTALL_SMOKE_SOURCE,
   publicInstallSmokeEnvelope,
 } from "./worker/src/lib/install-smoke.js";
-import { restampFirstPartySourceProvenance } from "./worker/src/lib/provenance-receipt.js";
+import { restampFirstPartySourceProvenance, TEXT_RELIABILITY_DOWNGRADE } from "./worker/src/lib/provenance-receipt.js";
 import {
   canonicalGoogleProviderReason,
   GMAIL_FAILURE_OPERATION_CLASSES,
@@ -329,6 +328,7 @@ async function windowsNativeArchitectureLib() {
   return await import("./operations/windows-native-architecture.mjs");
 }
 import { bindLocalDriveSource } from "./operations/drive-source-account.mjs";
+import { localDriveScopeReceipt } from "./operations/drive-scope-receipt.mjs";
 import { readDriveAccountId, driveAccountIdOK, driveIdentityError, DRIVE_ACCOUNT_MISMATCH } from "./worker/src/lib/drive-account-identity.js";
 import { authorize, readDesktopOAuthClient, fetchConnectedAccountEmail, inspectGoogleTokenStorage, loadTokens, loadTokensReadOnly, saveTokens, createTokenProvider, tokenStorageDescription, tokenStorageStatus, SCOPES, DEFAULT_PORT } from "./connectors/google-auth.mjs";
 import { openBrowser } from "./operations/desktop-browser.mjs";
@@ -350,6 +350,7 @@ import {
   checkNode,
   checkWindowsCredentialProtection,
   localToolEnvironment,
+  claudeToolEnvironment,
   persistWindowsClaudePath,
   run,
   windowsClaudePathState,
@@ -415,6 +416,8 @@ import {
 export { retiredLocalFolderOf } from "./operations/folder-retirement.mjs";
 import { commitManifestDailyTransaction, manifestHasDailyTask, recoverManifestDailyTransaction, setupFolderManifest, reconcileDailyDefinitionAfterManifestEdit as reconcileManifestDailyDefinition } from "./operations/manifest-daily-transaction.mjs";
 import { withManifestSettingsLock } from "./operations/manifest-settings-lock.mjs";
+import { assertCurrentChosenRoot, chosenFolderEntries } from "./operations/chosen-folders.mjs";
+import { CHOSEN_ROOT_HOLD, summarizeChosenWalk } from "./ingest/chosen-root.mjs";
 export function writeManifestAtomically(path, manifest, options = {}) {
   return withManifestSettingsLock(path, () => {
     const transactionOptions = { ...options, dailyRefreshOptions: options.dailyRefreshOptions ?? {}, writeManifest: writeManifestFileAtomically };
@@ -438,6 +441,8 @@ import {
 import { QBD_CAPTURE_FILENAME, REPORT_SOURCE_PREFIX, reportCompanyBinding } from "./operations/client-map.mjs";
 import { PART_B_RECEIPT_MISSING_REASONS } from "./components/brain-mcp-timing.mjs";
 import { writeClaudeWorkspaceGuide, writeCodexWorkspaceGuide, classifySessionFolder } from "./operations/claude-workspace.mjs";
+import { conversationTools } from "./worker/src/lib/conversation-memory-contract.js";
+import { runChatSummariesCommand } from "./operations/chat-summaries-command.mjs";
 import {
   CLAUDE_CODE_FULL_EXIT_CARD,
   normalizePartBRouteReadinessReason,
@@ -1982,15 +1987,6 @@ function token() {
 }
 
 async function cf(path, options = {}) {
-  const readbackPath = path.replace(/\/metadata_index\/create$/, "/metadata_index/list");
-  return setupCloudflareRequest(path, options,
-    timeoutMs => timeoutMs !== undefined || options.metadataVisibilitySince !== undefined
-      ? cfOnce(path, {...options, timeoutMs}) : cfWithRenewal(path, options),
-    timeoutMs => timeoutMs === undefined ? cfWithRenewal(readbackPath, {method: "GET"})
-      : cfOnce(readbackPath, {method: "GET", timeoutMs}));
-}
-
-async function cfWithRenewal(path, options = {}) {
   try {
     return await cfOnce(path, options);
   } catch (error) {
@@ -2044,20 +2040,16 @@ async function cfOnce(path, {
     },
     body: raw ? body : body ? JSON.stringify(body) : undefined,
   }, { timeoutMs, what });
-  let text;
-  try { text = await res.text(); }
-  catch (error) { observeSetupCloudflareResponse(res.status, null); throw error; }
+  const text = await res.text();
   let json;
   try {
     json = JSON.parse(text);
   } catch {
-    observeSetupCloudflareResponse(res.status, null);
     const error = new Error(`${method} ${path} returned non-JSON (${res.status}): ${text.slice(0, 200)}`);
     error.status = res.status;
     throw error;
   }
-  observeSetupCloudflareResponse(res.status, json);
-  if (!json.success || (setupCreationActive() && res.status >= 400)) {
+  if (!json.success) {
     const errs = (json.errors || []).map((e) => `${e.code}: ${e.message}`).join("; ");
     const error = new Error(`${method} ${path} failed (${res.status}): ${errs || text.slice(0, 200)}`);
     error.status = res.status;
@@ -2067,9 +2059,6 @@ async function cfOnce(path, {
     error.cloudflareErrorCodes = Object.freeze(
       (Array.isArray(json.errors) ? json.errors : []).map((entry) => entry?.code),
     );
-    if (path.endsWith("/metadata_index/create") || path.endsWith("/metadata_index/list")) {
-      error.cloudflareErrorMessages = Array.isArray(json.errors) ? json.errors.map(entry => String(entry?.message ?? "")) : [];
-    }
     throw error;
   }
   if (envelope === true) return { result: json.result, result_info: json.result_info };
@@ -2526,7 +2515,7 @@ export async function ensureMetadataIndex({
         return true;
       }
     } catch (error) {
-      if (error?.recoverySafeAfterProvisionRefusal === true || setupCreationStopped(error)) throw error;
+      if (error?.recoverySafeAfterProvisionRefusal === true) throw error;
       warnLog(
         `could not check whether the search filter on "${propertyName}" already exists; ` +
           "trying to create it safely"
@@ -2540,7 +2529,7 @@ export async function ensureMetadataIndex({
       requested = true;
       break;
     } catch (e) {
-      if (e?.recoverySafeAfterProvisionRefusal === true || setupCreationStopped(e)) throw e;
+      if (e?.recoverySafeAfterProvisionRefusal === true) throw e;
       const msg = e?.message || String(e);
       if (/already|exists|conflict/i.test(msg)) {
         requested = true;
@@ -2576,7 +2565,6 @@ export async function ensureMetadataIndex({
       }
       lastError = `not visible after ${attempt} check(s)`;
     } catch (e) {
-      if (setupCreationStopped(e)) throw e;
       lastError = e?.message || String(e);
     }
     // A silent two-minute pause reads as a hang, and a hang on a screen share
@@ -2708,7 +2696,6 @@ export async function cmdProvision(manifestPath, { nextSteps = true, wranglerCom
   m.infrastructure.cloudflare = m.infrastructure.cloudflare || {};
   const cfg = m.infrastructure.cloudflare;
   cfg.account_id = acct.id;
-  const resumingIndex = Boolean(cfg.d1_database_id && cfg.vectorize_index && cfg.vectorize_index !== "filled_in_by_provisioner");
 
   // D1. Adopt an existing database of the same name rather than failing or
   // creating a second one, so provision is safe to re-run.
@@ -2717,9 +2704,7 @@ export async function cmdProvision(manifestPath, { nextSteps = true, wranglerCom
   // our migrations into their data and bind a second worker to it.
   const slug = m.client?.slug;
   const dbName = chooseDbName(cfg, slug);
-  const existing = await setupCreationReadback("d1",
-    () => cf(`/accounts/${acct.id}/d1/database`),
-    rows => !cfg.d1_database_id || (rows || []).some(d => d.uuid === cfg.d1_database_id && d.name === dbName));
+  const existing = await cf(`/accounts/${acct.id}/d1/database`);
   let db = (existing || []).find((d) => d.name === dbName);
   if (db) {
     await assertAdoptable(acct.id, db, dbName, slug, d1Query, cfg.d1_database_id);
@@ -2740,10 +2725,6 @@ export async function cmdProvision(manifestPath, { nextSteps = true, wranglerCom
   // the retry would find a database it could not prove was its own. The fact is
   // durable here so the retry can prove it.
   await saveManifest(path, m);
-  // Read a saved identity back before proceeding. A lagging inventory must never
-  // turn a rerun into another create, even when the first process was killed.
-  if (setupCreationActive()) await setupCreationReadback("d1", () => cf(`/accounts/${acct.id}/d1/database`),
-    rows => (rows || []).some(d => d.uuid === cfg.d1_database_id && d.name === dbName));
 
   // R2, optional. A failure here is not fatal: the brain runs without it.
   // Same predicate verify uses, so the two can never disagree again.
@@ -2779,7 +2760,7 @@ export async function cmdProvision(manifestPath, { nextSteps = true, wranglerCom
       cfg.vectorize_index && cfg.vectorize_index !== PLACEHOLDER_INDEX_NAME
         ? cfg.vectorize_index
         : null;
-    const idxName = configuredIndex || `${m.client?.slug || "client"}-brain`;
+    let idxName = configuredIndex || `${m.client?.slug || "client"}-brain`;
     // 768 and cosine are NOT free choices. They are the output shape of
     // @cf/baai/bge-base-en-v1.5, the model the worker embeds with. An index
     // built at other dimensions rejects every vector, and one built with a
@@ -2787,10 +2768,8 @@ export async function cmdProvision(manifestPath, { nextSteps = true, wranglerCom
     let list = null;
     let viaApi = true;
     try {
-      list = await setupCreationReadback("vectorize", () => cf(`/accounts/${acct.id}/vectorize/v2/indexes`),
-        rows => !resumingIndex || (rows || []).some(index => index.name === idxName));
+      list = await cf(`/accounts/${acct.id}/vectorize/v2/indexes`);
     } catch (e) {
-      if (setupCreationActive()) throw e;
       // A bounded recovery token may lack Vectorize Edit. Fall through to the
       // named browser session rather than stopping an install that can complete.
       viaApi = false;
@@ -2820,8 +2799,14 @@ export async function cmdProvision(manifestPath, { nextSteps = true, wranglerCom
         : [];
     }
 
+    // Keep the legacy collision/adoption guard below: an existing unclaimed
+    // default must not be bypassed by creating an empty replacement index.
+    // Only a genuinely absent default gets a creation-specific name. Configured
+    // indexes (including old Brains and explicit adoption) are never renamed.
+    if (!configuredIndex && !(list || []).some(index => index.name === idxName)) {
+      idxName = freshVectorizeIndexName(m.client?.slug, cfg.d1_database_id);
+    }
     try {
-      let indexCreatedAt;
       const found = (list || []).find((i) => i.name === idxName);
       if (found) {
         const d = found.config?.dimensions;
@@ -2876,7 +2861,6 @@ export async function cmdProvision(manifestPath, { nextSteps = true, wranglerCom
               config: { dimensions: 768, metric: "cosine" },
             },
           });
-          indexCreatedAt = setupCreationTimestamp();
         } catch (error) {
           throw recoverableVectorizeProvisionRefusal(error, acct.id);
         }
@@ -2911,17 +2895,10 @@ export async function cmdProvision(manifestPath, { nextSteps = true, wranglerCom
         await saveManifest(path, m);
       }
 
-      if (viaApi && setupCreationActive()) await setupCreationReadback("vectorize",
-        () => cf(`/accounts/${acct.id}/vectorize/v2/indexes`),
-        rows => (rows || []).some(index => index.name === idxName &&
-          index.config?.dimensions === 768 && index.config?.metric === "cosine"));
-
       // Metadata indexes must be ACTIVE before any vector is written; they do
       // not apply retroactively. Provision all public filter dimensions now.
-      await ensureVectorizeMetadataIndexes({
-        indexes: VECTOR_METADATA_INDEXES,
-        ...setupMetadataWaitOptions(),
-        request: ({propertyName, indexType}) => ensureMetadataIndex({
+      for (const { propertyName, indexType } of VECTOR_METADATA_INDEXES) {
+        await ensureMetadataIndex({
           propertyName,
           indexType,
           create: viaApi
@@ -2930,7 +2907,6 @@ export async function cmdProvision(manifestPath, { nextSteps = true, wranglerCom
                   return await cf(`/accounts/${acct.id}/vectorize/v2/indexes/${idxName}/metadata_index/create`, {
                     method: "POST",
                     body: { propertyName, indexType },
-                    metadataVisibilitySince: indexCreatedAt,
                   });
                 } catch (error) {
                   throw recoverableVectorizeProvisionRefusal(error, acct.id);
@@ -2945,12 +2921,13 @@ export async function cmdProvision(manifestPath, { nextSteps = true, wranglerCom
                   throw new Error(String(r.out || ""));
                 }
               },
-        }),
-        list: viaApi
+          exists: viaApi
             ? async () => {
                 try {
                   const found = await cf(`/accounts/${acct.id}/vectorize/v2/indexes/${idxName}/metadata_index/list`);
-                  return found?.metadataIndexes || [];
+                  return (found?.metadataIndexes || []).some(
+                    (x) => x.propertyName === propertyName && String(x.indexType).toLowerCase() === indexType
+                  );
                 } catch (error) {
                   throw recoverableVectorizeProvisionRefusal(error, acct.id);
                 }
@@ -2961,13 +2938,15 @@ export async function cmdProvision(manifestPath, { nextSteps = true, wranglerCom
                   { accountId: acct.id, authProfile: cfg.auth_profile || null }
                 );
                 const rows = parseWranglerMetadataIndexList(r);
-                return rows;
+                return rows.some((x) =>
+                  x.propertyName === propertyName && String(x.indexType || x.type).toLowerCase() === indexType
+                );
               },
-      });
+        });
+      }
 
       cfg.vectorize_index = idxName;
     } catch (e) {
-      if (setupCreationStopped(e)) throw e;
       if (e?.recoverySafeAfterProvisionRefusal === true) throw e;
       if (e instanceof Fatal) throw e;
       die(
@@ -9738,7 +9717,7 @@ function localMcpRepairItem(scope, desired, options = {}) {
     return {
       scope,
       status: "blocked",
-      detail: `The packaged Owner assistant runtime did not initialize with exactly brain_money_query, brain_money_overview, brain_money_guide, brain_save_report, brain_list_reports, brain_run_report, brain_update_report, brain_delete_report, brain_think, brain_search, brain_fetch, brain_remember, brain_health, and brain_financial_map. No ${label} setting will change.`,
+      detail: `The packaged Owner assistant runtime did not initialize with the expected tools, including brain_conversations, brain_save_conversation, and brain_send_help_note. No ${label} setting will change.`,
       destinations: [{ path: before.path, setting, action: "blocked runtime mismatch" }],
       write_set: [],
       rollback: "No write is attempted unless the packaged runtime passes first.",
@@ -9785,7 +9764,7 @@ function localMcpRepairItem(scope, desired, options = {}) {
     destinations,
     write_set: destinations,
     rollback: "The reconciler snapshots a safe prior locator or absence, changes only this named entry, and restores it if exact readback fails.",
-    verification: "Require the exact locator, owner-assistant profile, protocol initialization, and exactly brain_money_query, brain_money_overview, brain_money_guide, brain_save_report, brain_list_reports, brain_run_report, brain_update_report, brain_delete_report, brain_think, brain_search, brain_fetch, brain_remember, brain_health, and brain_financial_map.",
+    verification: "Require the exact locator, owner-assistant profile, protocol initialization, and exact tool catalog, including brain_conversations, brain_save_conversation, and brain_send_help_note.",
     protocol_discovery_verified: true,
     state_fingerprint: stateFingerprint,
   };
@@ -11610,6 +11589,8 @@ function sourceInventoryRetryCommand(flags, renderCommands = renderCliCommands) 
 }
 
 function manifestFillsSource(m, source) {
+  if (m?.corpora?.chosen_folders?.enabled === true &&
+      chosenFolderEntries(m).some(root => root.source === source)) return true;
   const upload = m?.corpora?.upload;
   if (upload?.enabled === true && uploadFoldersOf(upload).some((folder) =>
     String(folder.source || "upload") === source)) return true;
@@ -11700,10 +11681,12 @@ function validateSourceInventoryPage(body) {
       const latestRun = row.receipt?.latest_run ?? null;
       try {
         normalizeSourceFailureEvidence(row.last_failure, {
-          status: latestRun?.outcome === "failed" ? "error" : "ready",
+          // A run can save useful changes and still carry error evidence.
+          status: "error",
           kind: row.kind,
           metricsVersion: latestRun?.metrics_version ?? null,
           measuredDocsFailed: latestRun?.metrics_version === 1 ? latestRun.docs_failed : null,
+          measuredDocsRefused: latestRun?.docs_refused ?? null,
         });
       } catch {
         throw new SourceInventoryClientError(
@@ -14736,6 +14719,7 @@ async function cmdIngestUnlocked(manifestPath, options = {}) {
         complete: result.caught_up,
         ...(!result.caught_up ? { reason: "backlog_pending" } : {}),
         highWater: result.high_water,
+        ...(Number.isSafeInteger(result.rebased_from) ? { rebasedFrom: result.rebased_from } : {}),
         accepted: result.documents_accepted,
         withheld: result.withheld ?? result.rows_skipped.no_guid + result.rows_skipped.no_timestamp + result.refused,
         history: result.history,
@@ -15023,8 +15007,20 @@ function localIngestContext(m, manifestPath, flags, options = {}) {
   if (retiredDecision.variant) {
     refuseRetiredLocalFolder(retiredDecision.retired, retiredDecision.variant);
   }
+  // A malformed optional chosen corpus must not stop unrelated upload legs.
+  // Its own registry entry validates the complete selection before planning.
+  const chosenRoots = Array.isArray(m?.corpora?.chosen_folders?.roots)
+    ? m.corpora.chosen_folders.roots.filter(entry => entry && typeof entry.source === 'string' && typeof entry.path === 'string') : [];
+  const chosenRoot = options.chosenRoot ?? chosenRoots.find(entry => entry.source === flags.source ||
+    entry.path === resolve(String(root)));
+  if (!chosenRoot && typeof flags.source === 'string' && /^\s*chosen-/u.test(flags.source)) {
+    throw Object.assign(new Error(CHOSEN_ROOT_HOLD), { code: "CHOSEN_ROOT_IDENTITY_CHANGED" });
+  }
+  if (chosenRoot && (chosenRoot.path !== resolve(String(root)) || flags.source && flags.source !== chosenRoot.source)) {
+    throw Object.assign(new Error(CHOSEN_ROOT_HOLD), { code: "CHOSEN_ROOT_IDENTITY_CHANGED" });
+  }
   const rootExists = existsSync(root);
-  if (!rootExists && m?.corpora?.upload?.report_root === undefined) die(`no such folder: ${root}`);
+  if (!rootExists && !chosenRoot && m?.corpora?.upload?.report_root === undefined) die(`no such folder: ${root}`);
 
   const sourceExplicit = typeof flags.source === "string" && flags.source.trim() !== "";
   // A manifest that names a source for this folder is the answer, not "upload".
@@ -15045,11 +15041,12 @@ function localIngestContext(m, manifestPath, flags, options = {}) {
     ...(options.feedPathApi ? { pathApi: options.feedPathApi } : {}),
     ...(options.feedFs ? { fs: options.feedFs } : {}),
   });
-  const declaredSource = declaredFolder?.source || null;
+  const declaredSource = chosenRoot?.source || declaredFolder?.source || null;
   const sourceName = assertSourceName(
     flags.source === true ? null : flags.source || declaredSource || "upload"
   );
-  const feedPolicy = localUploadFeedPolicy(m, root, sourceName, options);
+  const feedPolicy = chosenRoot ? { outcome: "append-only", feedMode: false, appendOnlySource: true }
+    : localUploadFeedPolicy(m, root, sourceName, options);
   options.onFeedIngestDecision?.(Object.freeze({
     outcome: feedPolicy.outcome,
     source: sourceName,
@@ -15058,7 +15055,7 @@ function localIngestContext(m, manifestPath, flags, options = {}) {
   if (feedPolicy.outcome === "refused") {
     die(`${feedPolicy.reason}. Nothing was read, sent, or removed.`);
   }
-  if (!rootExists && !feedPolicy.reportFolder) die(`no such folder: ${root}`);
+  if (!rootExists && !feedPolicy.reportFolder && !chosenRoot) die(`no such folder: ${root}`);
   if (sourceExplicit && declaredSource && flags.source.trim() !== declaredSource) {
     die(
       `this manifest files "${root}" under source "${declaredSource}", but --source says ` +
@@ -15086,6 +15083,7 @@ function localIngestContext(m, manifestPath, flags, options = {}) {
     reportFolder: feedPolicy.reportFolder,
     reportRoot: feedPolicy.reportRoot,
     dry: !!flags["dry-run"],
+    chosenRoot,
     retired: retiredDecision.retired,
     statePath: canonicalSourceIngestStatePath({ manifestPath, sourceName }),
   };
@@ -15101,12 +15099,46 @@ export async function cmdIngestLocal(m, manifestPath, flags, options = {}) {
     dryRun: context.dry,
     lockDryRun: true,
     options,
-  }, (assertLockOwned) => {
+  }, async (assertLockOwned) => {
     // Direct helper callers may have planned before taking a source lease.
     // Revalidate feed ownership under that lease before importing the walker;
     // a removed feed must never fall back to ordinary mirror behavior.
     let currentManifest = m;
     let currentContext = context;
+    if (context.chosenRoot) {
+      try {
+        assertLockOwned();
+        currentManifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+        assertCurrentChosenRoot(currentManifest, context.chosenRoot);
+        currentContext = { ...context, chosenReadGuard: () => {
+          assertLockOwned();
+          assertCurrentChosenRoot(JSON.parse(readFileSync(manifestPath, "utf8")), context.chosenRoot);
+        } };
+        return await cmdIngestLocalRun(currentManifest, manifestPath, flags, currentContext, options, assertLockOwned);
+      } catch (error) {
+        if (!["CHOSEN_ROOT_IDENTITY_CHANGED", "CHOSEN_PREVIEW_CHANGED", "CHOSEN_SCAN_INCOMPLETE"].includes(error?.code)) throw error;
+        // No stale local state is stamped fresh on a held root. Reuse the
+        // ordinary upload error receipt so retained content has missing-source
+        // evidence even though its older successful import remains answerable.
+        if (!context.dry) {
+          assertLockOwned();
+          const base = await (options.resolveBaseUrl ?? resolveBaseUrl)(currentManifest, null);
+          const key = (options.resolveAdminKey ?? resolveAdminKey)(manifestPath);
+          if (!key) throw error;
+          const at = new Date((options.ingestNowMs ?? Date.now)()).toISOString();
+          await (options.postSourceReceipt ?? postSourceReceipt)(base, key, {
+            source: context.sourceName, kind: "upload", status: "error", lane: "manual",
+            started_at: at, completed_at: at, run_id: `sync_${randomBytes(16).toString("hex")}`,
+            walk_complete: false, complete_sweep: false, files_seen: 0,
+            docs_added: 0, docs_updated: 0, docs_unchanged: 0, docs_refused: 0, docs_failed: 0,
+            issue_code: 'INPUT_REFUSED',
+            error: CHOSEN_ROOT_HOLD, detail: "chosen folder identity or reviewed file inventory is on hold",
+          }, undefined, { assertOwned: assertLockOwned });
+        }
+        return { complete: false, held: true, held_roots: 1, docs_failed: 0, created: 0, updated: 0, unchanged: 0,
+          reason_code: error.code.toLowerCase(), message: CHOSEN_ROOT_HOLD };
+      }
+    }
     if (context.feedMode) {
       assertLockOwned();
       currentManifest = JSON.parse(readFileSync(manifestPath, "utf8"));
@@ -15143,6 +15175,8 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
     dry,
     retired,
     statePath,
+    chosenRoot,
+    chosenReadGuard,
   } = context;
   const {
     walk,
@@ -15196,6 +15230,9 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
       // A custom-named provider mount may evade name heuristics. Every new
       // source gets the same first-pass ceiling before any content is opened.
       firstRun: !existsSync(statePath),
+      ...(chosenRoot ? { chosenRootBinding: chosenRoot.binding, chosenReadGuard,
+        deadlineAt: options.ingestDeadlineAt ?? Date.now() + 300_000,
+        ...(options.cloudMetadata ? { cloudMetadata: options.cloudMetadata } : {}) } : {}),
       ...(Number.isSafeInteger(Number(flags.limit)) && Number(flags.limit) > 0
         ? { maxEntries: Number(flags.limit) } : {}),
       ...(feedMode ? { feedMode: true, exclude: feedExclusions } : {}),
@@ -15207,6 +15244,14 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
     throw error;
   }
   const { skipped: walkSkips, complete: walkComplete } = walkResult;
+  const chosenCount = chosenRoot ? summarizeChosenWalk(walkResult, chosenRoot.binding) : null;
+  if (chosenRoot && !walkComplete) {
+    throw Object.assign(new Error(CHOSEN_ROOT_HOLD), { code: "CHOSEN_SCAN_INCOMPLETE" });
+  }
+  if (chosenRoot && options.chosenFolderPreviews?.[sourceName] &&
+      chosenCount.fingerprint !== options.chosenFolderPreviews[sourceName]) {
+    throw Object.assign(new Error("The reviewed file inventory changed before the first read."), { code: "CHOSEN_PREVIEW_CHANGED" });
+  }
   const files = capture ? walkResult.files.filter(file => file.rel === QBD_CAPTURE_FILENAME) : walkResult.files;
   const placeholderCount = walkSkips.filter((skip) => skip?.reason_code === "local_feed_placeholder").length;
   const exclusionCount = walkSkips.filter((skip) => skip?.adjudication === "feed_exclusion").length;
@@ -15286,6 +15331,10 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
   const unreadNow = options.ingestNowMs || Date.now;
   const unreadPolicy = JSON.stringify([m.safety?.ocr || null, m.safety?.credential_scanner || null]);
   const readableForDelivery = new Set();
+  const acceptedOriginals = new Set();
+  const previewOriginals = new Set();
+  const completelyReadOriginals = new Set();
+  const rejectedOriginals = new Set();
   let unreadRecoveryAttempts = 0;
   for (const skip of walkSkips) {
     if (skip.scope === "file" && !skip.waiting && skip.coverage_gap !== false)
@@ -15516,6 +15565,7 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
       r.envelope.metadata = { ...r.envelope.metadata, qbd_report_company_id: company_id };
     }
     if (!r.skip && !r.unread) readableForDelivery.add(inputKey);
+    if (!r.skip && !r.unread && !r.incomplete && !r.envelope?.metadata?.extraction_incomplete) completelyReadOriginals.add(inputKey);
     if (r.note) notes.push({ path: f.rel, note: r.note });
     if (r.messageExport) messageExportsSeen.add(r.messageExport);
 
@@ -15537,6 +15587,7 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
         });
         if (readableForDelivery.has(key)) resolveUnreadInput(state, key);
         unchanged++;
+        if (completelyReadOriginals.has(inputKey)) acceptedOriginals.add(inputKey);
         return { unchanged: true };
       }
       const sanitized = r.envelopes.map((e) => sanitizeIngestEnvelope(e));
@@ -15555,6 +15606,7 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
           return { skip };
         }
       }
+      previewOriginals.add(inputKey);
       return {
         hash: r.hash,
         envelopes: sanitized,
@@ -15592,6 +15644,7 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
       });
       if (readableForDelivery.has(key)) resolveUnreadInput(state, key);
       unchanged++;
+      if (completelyReadOriginals.has(inputKey)) acceptedOriginals.add(inputKey);
       return { unchanged: true };
     }
     if (r.skip) {
@@ -15617,6 +15670,7 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
       return { skip };
     }
     const envelopes = splitOversized(envelope);
+    previewOriginals.add(inputKey);
     return {
       hash: r.hash,
       envelopes,
@@ -15678,6 +15732,8 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
     assertNoIngestFailures(tally, { noun: "file", preview: Boolean(reportFolder) });
     return {
       dry_run: true,
+      ...(chosenRoot ? { original_files: { candidates: limited.length, would_send: previewOriginals.size,
+        unchanged: acceptedOriginals.size, count: chosenCount } } : {}),
       would_send: scanned,
       unchanged,
       skipped: skips.filter(skip => !skip.waiting && !skip.bounded).length,
@@ -15775,10 +15831,12 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
       });
     }
     for (const plan of outcome.completed) {
+      if (completelyReadOriginals.has(plan.stateKey)) acceptedOriginals.add(plan.stateKey);
       recordAcceptedDocumentState(state, { ...plan, protectedSkipKeys: protectedLocalSkipKeys });
       if (readableForDelivery.has(plan.stateKey)) resolveUnreadInput(state, plan.stateKey);
     }
     for (const plan of outcome.incomplete) {
+      rejectedOriginals.add(plan.stateKey);
       delete state.done[plan.stateKey];
       const statuses = [...new Set(rejectedFamilyParts.get(plan.stateKey) || ["failed"])];
       state.skipped[plan.stateKey] = `logical document was not indexed because part status was ${statuses.join(", ")}`;
@@ -15876,13 +15934,19 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
   const localRetryableOcrSkips = skips.filter(
     (skip) => skip?.retryable === true && skip?.code === "ocr_page_timeout",
   ).length;
-  const finalStatus = tally.failed || localRetryableOcrSkips ? "error" : "ready";
+  const chosenFamilyFailed = Boolean(chosenRoot && rejectedOriginals.size > 0);
+  // A few accepted parts are not an accepted original. Marking this source
+  // ready could leave a figure in those parts at High while its correction
+  // was refused. The existing upload error coverage keeps it answerable with
+  // a plain missing-source line and a lower internal score.
+  const finalStatus = tally.failed || localRetryableOcrSkips || chosenFamilyFailed ? "error" : "ready";
   const unreadSummary = unreadInputSummary(state);
   if (unreadSummary.count) {
     warn(unreadInputsOwnerCopy(unreadSummary));
     info(unreadInputsRemedy(unreadSummary));
   }
   const localWalkComplete = !flags.limit && walkComplete && !cloudWaitingReason;
+  chosenReadGuard?.();
   await recordSourceReceipt({
     source: sourceName,
     kind: "upload",
@@ -15903,12 +15967,13 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
     detail: `local folder ingest ${finalStatus === "ready" ? "completed" : "completed with document failures"}; ` +
       `coverage_gaps=${localCoverageGaps}; adjudicated_skips=${adjudicatedSkips}`,
     ...(tally.failed ? { error: `${tally.failed} document(s) failed` } : {}),
+    ...(chosenFamilyFailed ? { issue_code: 'INDEX_WRITE_FAILED', error: 'A chosen original was not completely stored.' } : {}),
   });
   sourceRunClosed = true;
 
   const summary = `${tally.created} created, ${tally.updated} updated, ${unchanged + tally.unchanged} unchanged` +
     (tally.failed ? `, ${tally.failed} failed` : "");
-  if (tally.failed || localRetryableOcrSkips) info(summary);
+  if (finalStatus === 'error') info(summary);
   else ok(summary);
   if (tally.refused) warn(`${tally.refused} file(s) refused for carrying live credentials. They were NOT indexed.`);
   reportOcrRetryStats(ocrCallback);
@@ -15938,6 +16003,8 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
   // assertNoIngestFailures, so these numbers describe a completed load.
   return {
     created: tally.created,
+    ...(chosenRoot ? { original_files: { candidates: limited.length, accepted: acceptedOriginals.size,
+      not_accepted: limited.length - acceptedOriginals.size, count: chosenCount } } : {}),
     updated: tally.updated,
     unchanged: unchanged + tally.unchanged,
     refused: tally.refused,
@@ -15948,7 +16015,7 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
     waiting_for_cloud: cloudWaiting.files,
     cloud_waiting: cloudWaiting,
     unread_inputs: unreadSummary,
-    complete: !cloudWaitingReason && !flags.limit && unreadSummary.count === 0,
+    complete: !cloudWaitingReason && !flags.limit && unreadSummary.count === 0 && !chosenFamilyFailed,
     ...(options.installerFirstFiles === true ? { installerFilesRemaining: files.length - limited.length } : {}),
     bounded: walkResult.bounded === true,
     ...(feedMode ? { placeholders: placeholderCount, excluded: exclusionCount } : {}),
@@ -16678,6 +16745,10 @@ export async function postSourceReceipt(base, adminKey, receipt, request = http,
     throw Object.assign(new Error(
       `source freshness receipt was not accepted (${res.status}): ${body?.error || raw.slice(0, 160) || "invalid response"}`
     ), { httpStatus: res.status });
+  }
+  if (receipt.drive_scope && JSON.stringify(body.drive_scope) !== JSON.stringify(receipt.drive_scope)) {
+    throw Object.assign(new Error("Drive policy scope was not confirmed. Saved progress is retained; finish the software update before retrying."),
+      {code:"DRIVE_SCOPE_UNVERIFIED"});
   }
   if (receipt.unread_inputs?.count > 0) {
     const expected = normalizeUnreadSummary(receipt.unread_inputs);
@@ -18548,6 +18619,22 @@ export function loadSourceRegistry(commands = {}) {
         run: () => ingestWhatsapp(m, manifestPath, { ...flags, from: "whatsapp" }),
       }],
     },
+    chosen_folders: {
+      order: 39,
+      label: "Your chosen folders",
+      scope: "readable documents in the physical folders you selected",
+      dailyClass: "machine-pull",
+      dailyOwner: "daily-task",
+      legs: ({ m, manifestPath, flags, options = {} }) => {
+        const roots = chosenFolderEntries(m);
+        if (!roots.length) return { unavailable: { reason: "no chosen folders are saved" } };
+        return roots.map(root => ({
+          source: root.source,
+          run: () => ingestLocal(m, manifestPath, { ...flags, path: root.path, source: root.source },
+            { ...options, chosenRoot: root }),
+        }));
+      },
+    },
     upload: {
       order: 40,
       label: "Folders on this machine",
@@ -18943,9 +19030,12 @@ export function describeLoadResult(result) {
       if (result.gmail_review_count) extra.push(`${result.gmail_review_count} Gmail message(s) need review after repeated read failures`);
       if (heldForRetry) extra.push(`${heldForRetry} held for retry`);
       if (result.unread_inputs?.count) extra.push(unreadInputsOwnerCopy(result.unread_inputs));
+      if (result.held && result.message === CHOSEN_ROOT_HOLD) extra.push(CHOSEN_ROOT_HOLD);
       return {
         known: true,
         counts,
+        ...(result.original_files ? { original_files: result.original_files } : {}),
+        ...(result.held ? { held: true } : {}),
         more_history: result.more_history === true,
         ...(result.cause ? { cause: result.cause } : {}),
         gmail_review_count: result.gmail_review_count || 0,
@@ -19226,6 +19316,10 @@ export async function cmdLoad(manifestPath, options = {}) {
     if (cause) entry.cause = cause;
     entry.review_required = legResults.some(result => result.review_required === true);
     entry.counts = legResults.map((r) => r.counts).filter(Boolean);
+    if (entry.key === 'chosen_folders') {
+      entry.original_files = legResults.map(result => result.original_files).filter(Boolean);
+      entry.chosen_holds = legResults.filter(result => result.held).length;
+    }
     entry.countsKnown = legResults.length > 0 && legResults.every((r) => r.known);
     entry.documents = legResults.reduce((n, r) => n + (Number.isFinite(r.documents) ? r.documents : 0), 0);
     entry.wouldSend = legResults.reduce((n, r) => n + (Number.isFinite(r.wouldSend) ? r.wouldSend : 0), 0);
@@ -19251,6 +19345,10 @@ export async function cmdLoad(manifestPath, options = {}) {
       entry.summary = legResults.length === 1 && entry.legs.length === 1
         ? legResults[0].text
         : `${legResults.length} of ${entry.legs.length} folder(s) loaded`;
+      if (entry.key === 'chosen_folders' && legResults.some(result => result.held)) {
+        const held = legResults.filter(result => result.held).length;
+        entry.summary = `${legResults.length - held} chosen folder(s) checked; ${held} on hold. ${CHOSEN_ROOT_HOLD}`;
+      }
       if (entry.drive_first_load_started) {
         const files = entry.counts.reduce((sum, row) => sum + row.created + row.updated + row.unchanged, 0);
         entry.summary += `; Drive first load started, ${files} files so far this run; continues on the next run`;
@@ -19373,6 +19471,10 @@ export async function cmdLoad(manifestPath, options = {}) {
   // Daily refresh independently verifies each durable success timestamp. Let
   // measured file omissions reach that check without claiming a full sweep.
   const incompleteRefresh = entries.some(entry => entry.status === "partial" && !entry.refreshSucceeded &&
+    // Chosen roots have independent upload receipts. The native daily runner
+    // must inspect every leg, including measured waiting/identity holds,
+    // rather than losing accepted siblings in an aggregate loader exception.
+    entry.key !== 'chosen_folders' &&
     !entry.drive_feed_checked && !entry.drive_first_load_started &&
     !entry.review_required && !(options.deferGmailRemovals && entry.manifestKey === "gmail" &&
       (entry.pending_removals || entry.gmail_review_count || entry.gmail_progress_deferred)));
@@ -19643,7 +19745,10 @@ const cmdIngestRemoteRun = async (
   const recordSourceReceipt = (receipt) => {
     assertLockOwned?.();
     const unread = unreadInputSummary(state);
-    return postReceipt(base, adminKey, { ...receipt, ...(state.unread_inputs ? { unread_inputs: unread } : {}),
+    const driveScope = which === "drive" && sourcePolicy
+      ? localDriveScopeReceipt({policy:sourcePolicy,policyFingerprint,state}) : null;
+    return postReceipt(base, adminKey, { ...receipt, ...(driveScope ? { drive_scope: driveScope } : {}),
+      ...(state.unread_inputs ? { unread_inputs: unread } : {}),
       ...(unread.count ? { complete_sweep: false } : {}) }, undefined, { assertOwned: assertLockOwned });
   };
 
@@ -20266,6 +20371,7 @@ const cmdIngestRemoteRun = async (
   let gmailProgressChecked = true;
   let gmailProviderMore = false;
   let gmailPreviouslyHeldFailures = 0;
+  let gmailKeptMessages = 0;
   const finalizationRetryBudget = createIngestFinalizationRetryBudget();
   // Held back until every batch receipt is settled. A failed Gmail part may
   // cross this boundary only after its exact logical retry is durable.
@@ -20327,8 +20433,8 @@ const cmdIngestRemoteRun = async (
           saveState(statePath, state);
         }
       },
-      onResult: (item, result, httpStatus) => {
-        if (which === "gmail" && result.status === "failed" &&
+      onResult: (item, result, httpStatus, kept) => {
+        if (which === "gmail" && result.status === "failed" && !kept &&
             !Number.isInteger(gmailMeasuredFailure?.providerStatus ?? gmailMeasuredFailure?.status)) {
           gmailMeasuredFailure = { operationClass: "gmail_ingest_batch", status: httpStatus };
         }
@@ -20340,8 +20446,13 @@ const cmdIngestRemoteRun = async (
           }
         }
         if (!item.familyPlan) return;
-        const key = item.familyPlan.stateKey;
-        if (["created", "updated", "unchanged"].includes(result.status)) {
+        const plan = item.familyPlan;
+        const key = plan.stateKey;
+        if (kept) {
+          plan.keptSourceIds ||= new Set();
+          plan.keptSourceIds.add(item.envelope.source_id);
+        }
+        if (kept || ["created", "updated", "unchanged"].includes(result.status)) {
           acceptedFamilyParts.set(key, (acceptedFamilyParts.get(key) || 0) + 1);
         } else {
           const statuses = rejectedFamilyParts.get(key) || [];
@@ -20363,6 +20474,7 @@ const cmdIngestRemoteRun = async (
       // Re-read after writes too, before done/cursor settlement can clear debt.
       const proof = await (options.readCurrentIngestParts ?? readCurrentIngestParts)({
         base, adminKey, source: sourceName, envelopes: plan.envelopes, request: http,
+        keptSourceIds: plan.keptSourceIds,
         // Finish the in-flight write's bounded readback before the next
         // admission deadline, as with its durable checkpoint. No source read
         // or next part dispatch is admitted here.
@@ -20374,7 +20486,7 @@ const cmdIngestRemoteRun = async (
     }
     const settlement = remoteFamilySettlement(outcome, rejectedFamilyParts);
     removalReview.remember(which === "gmail"
-      ? outcome.completed.filter(gmailNeedsFamilyReconciliation) : outcome.completed);
+      ? outcome.completed.filter(plan => !plan.keptSourceIds && gmailNeedsFamilyReconciliation(plan)) : outcome.completed);
     for (const plan of outcome.completed) {
       await acknowledgeStoredOcrPages({
         base,
@@ -20383,10 +20495,16 @@ const cmdIngestRemoteRun = async (
         assertOwned: assertLockOwned,
       });
     }
-    intentionalRemovalUids.push(...settlement.intentionalRemovalUids);
+    // A retained part rules out removing its family even if a sibling was refused.
+    intentionalRemovalUids.push(...settlement.intentionalRemovalUids.filter(uid => !familyPlans.get(uid)?.keptSourceIds));
     for (const plan of outcome.completed) {
+      if (plan.keptSourceIds) {
+        // A prior replacement plan must not remove parts of this retained copy.
+        clearGmailLocalOutcome(state, "ingest_pending_families", plan.base_doc_uid);
+        gmailKeptMessages++;
+      }
       recordAcceptedDocumentState(state, plan);
-      if (readableForDelivery.has(plan.stateKey)) resolveUnreadInput(state, plan.stateKey);
+      if (!plan.keptSourceIds && readableForDelivery.has(plan.stateKey)) resolveUnreadInput(state, plan.stateKey);
       if (which === "gmail") clearGmailRetry(state, plan.stateKey, sourceName);
       if (scannerPolicyChanged) {
         recordCredentialScannerProgress(state, scannerFingerprint, plan.stateKey, plan.hash);
@@ -20421,8 +20539,10 @@ const cmdIngestRemoteRun = async (
           window.refusal_counts ||= {};
           const refusedPartStatuses = rejectedFamilyParts.get(plan.stateKey);
           window.refusal_counts[id] = refusedPartStatuses?.length || statuses.length;
-          state.gmail_owner_removals ||= {};
-          state.gmail_owner_removals[plan.stateKey] = "blank_or_quality";
+          if (!plan.keptSourceIds) {
+            state.gmail_owner_removals ||= {};
+            state.gmail_owner_removals[plan.stateKey] = "blank_or_quality";
+          }
           checkpointGmailBatch(state, [plan.stateKey], sourceName, options.gmailBatchNow);
         }
       }
@@ -22404,6 +22524,7 @@ const cmdIngestRemoteRun = async (
   const summary = `${tally.created} created, ${tally.updated} updated, ${unchanged + tally.unchanged} unchanged`;
   if (tally.failed || retryableOcrSkips || gmailRetryBacklog) info(summary);
   else ok(summary);
+  if (gmailKeptMessages) info(`Kept the more reliable stored text for ${gmailKeptMessages} Gmail message(s).`);
   if (gmailReviewCount) info(renderCliCommands(GMAIL_REVIEW_ACTION));
   if (gmailSetAside?.count) info(`Gmail ${finalStatus === "ready" && !gmailMoreHistory ? "ok, " : ""}${gmailSetAsideOwnerCopy(gmailSetAsideFields(gmailSetAside))}`);
   if (gmailRetryBacklog) info(`${gmailRetryBacklog} held for retry; ${gmailNewRetryFailures} newly held. This ingest remains incomplete.`);
@@ -22656,11 +22777,16 @@ async function sendBatches({
       ), { driveRunWide:true, cause:error });
     }
     for (const r of results) {
-      tally[r.status]++;
+      // The shipped Worker uses the generic write-failure code for this
+      // exact provenance refusal. Other write failures still need a retry.
+      const kept = retryFinalization && r.status === "failed" && r.code === "ingest_write_failed" &&
+        r.error === TEXT_RELIABILITY_DOWNGRADE;
+      tally[kept ? "unchanged" : r.status]++;
       const item = group.find((g) => String(g.envelope.source_id) === String(r.source_id));
       if (!item) continue;
       const id = String(r.source_id);
-      if (onResult) onResult(item, r, failureStatuses?.has(id) ? failureStatuses.get(id) : res.status);
+      if (onResult) onResult(item, r, failureStatuses?.has(id) ? failureStatuses.get(id) : res.status, kept);
+      if (kept) continue;
       // Remote connectors can keep their progress key namespaced even though
       // the ingest envelope carries the bare source id. That prevents both a
       // double-prefixed document uid and an every-run resend loop.
@@ -22770,16 +22896,11 @@ export async function cmdConnect(target, options = {}) {
   const flags = which === "google" ? parseGoogleConnectFlags(argv.slice(4)) : parseFlags(argv.slice(3));
   const manifestPath = argv[4];
   if (which === "microsoft" && argv.slice(4).some(x=>x === "--cloud" || x.startsWith("--cloud="))) {
-    const args = argv.slice(4);
-    const index = args.indexOf("--cloud"), path = args[index + 1];
-    if (!path || path.startsWith("--") || args.filter(x => x === "--cloud").length !== 1 ||
-        args.filter(x => x === "--dry-run").length > 1 ||
-        args.some((x,i) => i !== index && i !== index+1 && x !== "--dry-run")) {
-      throw new Error("Cloud Microsoft accepts only --cloud <manifest> and optional --dry-run.");
-    }
+    const {parseCloudMicrosoftArguments} = await import("./operations/cloud-microsoft-connect.mjs");
+    const {manifestPath:path,...setup} = parseCloudMicrosoftArguments(argv.slice(4));
     const action = () => (options.connectCloudMicrosoft ?? cmdConnectCloudMicrosoft)(path,
-      {...options.cloudMicrosoftOptions, dryRun:args.includes("--dry-run")});
-    return args.includes("--dry-run") ? action() :
+      {...options.cloudMicrosoftOptions,...setup});
+    return setup.dryRun ? action() :
       (options.withManifestControl ?? withManifestCloudflareControl)(path, action, options.controlOptions || {});
   }
   if (which === "google" && flags.cloud !== undefined) {
@@ -22906,8 +23027,14 @@ export async function cmdConnect(target, options = {}) {
 
 export async function cmdConnectCloudMicrosoft(manifestPath, options = {}) {
   assertNotInRepair("cmdConnectCloudMicrosoft");
-  const {configureCloudMicrosoft} = await import("./operations/cloud-microsoft-connect.mjs");
-  const m = (options.loadManifest ?? loadManifest)(manifestPath).m;
+  const {configureCloudMicrosoft,prepareCloudMicrosoftManifest} = await import("./operations/cloud-microsoft-connect.mjs");
+  let m = (options.loadManifest ?? loadManifest)(manifestPath).m;
+  const configured = prepareCloudMicrosoftManifest(m,options);
+  if (configured !== m && !options.dryRun) {
+    await saveManifest(manifestPath,configured,{dailyRefreshOptions:options.dailyRefreshOptions});
+    if (JSON.stringify(loadManifest(manifestPath).m) !== JSON.stringify(configured)) throw new Error("Microsoft configuration save is unverified.");
+  }
+  m = configured;
   const script = m.brain?.worker_name || `${m.client?.slug || "client"}-brain`;
   let acct;
   const account = async () => (acct ??= await (options.resolveAccount ?? resolveAccount)(m));
@@ -22918,7 +23045,7 @@ export async function cmdConnectCloudMicrosoft(manifestPath, options = {}) {
       const current = loadManifest(manifestPath).m;
       if (JSON.stringify(current) !== JSON.stringify(m)) throw new Error("Microsoft configuration changed during setup.");
       const next = structuredClone(m);next.operations.cloud_microsoft_app_id=id;
-      await saveAnswerManifestAtomically(manifestPath,next);
+      await saveManifest(manifestPath,next,{dailyRefreshOptions:options.dailyRefreshOptions});
       if (JSON.stringify(loadManifest(manifestPath).m) !== JSON.stringify(next)) throw new Error("Microsoft registration save is unverified.");
       m.operations.cloud_microsoft_app_id=id;
     }),
@@ -22929,10 +23056,8 @@ export async function cmdConnectCloudMicrosoft(manifestPath, options = {}) {
       return cf(`${await path()}/settings`,{method:"PATCH",raw:true,body:data});
     }),
     putSecret:options.putSecret ?? (async (name,value) => {
-      const result=await (options.wranglerCommand ?? wrangler)(["secret","put",name,"--name",script],{
-        accountId:(await account()).id,authProfile:m.infrastructure?.cloudflare?.auth_profile ?? null,input:value,
-      });
-      if (!result.ok) throw new Error("Microsoft secret write is unverified.");
+      try { await cf(`${await path()}/secrets`,{method:"PUT",body:{name,text:value,type:"secret_text"}}); }
+      catch { throw new Error("Microsoft secret write is unverified."); }
     }),
   });
   if(options.dryRun) (options.write ?? console.log)(JSON.stringify(result));
@@ -25069,7 +25194,7 @@ export async function readOwnerCheckupEvidence(manifestPath, base, options = {})
     return body;
   }, retry);
   const [freshness, documents] = await Promise.allSettled([
-    read("/api/admin/brain/freshness" + (options.sealedHelp ? "?sealed_help=1" : ""), "the source check", options.updateRetry),
+    read("/api/admin/brain/freshness?status_only=1" + (options.sealedHelp ? "&sealed_help=1" : ""), "the source check", options.updateRetry),
     options.updateRetry ? null : read("/api/admin/brain/documents", "the search readiness check"),
   ]);
   const result = freshness.value;
@@ -25995,9 +26120,7 @@ export async function cmdSetup(manifestPath, options = {}) {
 async function runSetup(manifestPath, options, observe = () => {}) {
   const flags = options.flags ?? parseFlags(process.argv.slice(3));
   return withSetupTimings(dirname(setupManifestTarget(manifestPath, flags)),
-    () => options.installerSession || options.setupCreationOptions
-      ? withSetupCreation(() => cmdSetupWithTimings(manifestPath, { ...options, flags }, observe), options.setupCreationOptions)
-      : cmdSetupWithTimings(manifestPath, { ...options, flags }, observe));
+    () => cmdSetupWithTimings(manifestPath, { ...options, flags }, observe));
 }
 
 async function cmdSetupWithTimings(manifestPath, options, observe) {
@@ -26895,13 +27018,16 @@ export function verifyMcpRuntime(desired, options = {}) {
     const replies = String(result.stdout || "").split(/\r?\n/).filter(Boolean).map((line) => JSON.parse(line));
     const initialized = replies.find((value) => value?.id === 1);
     const listed = replies.find((value) => value?.id === 2);
-    const expectedTools = ["brain_think", "brain_search", "brain_fetch"];
+    const expectedTools = ["brain_think", "brain_search", "brain_fetch", "brain_send_help_note"];
     const profile = normalizeAgentProfile(desired.env.BRAIN_AGENT_PROFILE);
     if (profile === LOCAL_OWNER_AGENT_PROFILE) expectedTools.push("brain_money_query", "brain_money_overview", "brain_money_guide");
     if (profile === LOCAL_OWNER_AGENT_PROFILE) expectedTools.push(...REPORT_TOOLS.map(tool => tool.name));
     if (profileHas(profile, "curated:write")) expectedTools.push("brain_remember");
     if (profileHas(profile, "diagnostics:read")) expectedTools.push("brain_health");
     if (profileHas(profile, "diagnostics:read")) expectedTools.push("brain_financial_map");
+    if (profileHas(profile, "corpus:read")) {
+      expectedTools.push(...conversationTools({ local: true, save: profileHas(profile, "curated:write") }).map(tool => tool.name));
+    }
     const actualTools = Array.isArray(listed?.result?.tools)
       ? listed.result.tools.map((tool) => tool?.name)
       : [];
@@ -32015,7 +32141,7 @@ function renderDailyFreshnessRows(rows, log = console.log) {
 // scheduler owns it. The daily registry test checks every eligible source
 // against the Worker's actual allowlist and registration handler.
 const DAILY_PLAN_KEY_WORKER_KIND = Object.freeze({
-  google_drive: "drive", local_folder: "upload", quickbooks_desktop: "quickbooks",
+  google_drive: "drive", local_folder: "upload", chosen_folders: "upload", quickbooks_desktop: "quickbooks",
 });
 
 async function syncDailySourceExpectations(m, manifestPath, plan, expectedRefreshSeconds, options = {}) {
@@ -32262,6 +32388,54 @@ export async function cmdDaily(argv = process.argv.slice(3), options = {}) {
     action === "on" ? "install" : action === "off" ? "remove" : "status",
     { ...options, json: flags.json === true },
   );
+}
+
+export async function cmdChosenFolders(argv, options = {}) {
+  const { runChosenFoldersCommand } = await import('./operations/chosen-folders.mjs');
+  return runChosenFoldersCommand(argv, {
+    ...options,
+    withLifecycle: options.withLifecycle ?? withBrainLifecycleLock,
+    daily: options.daily ?? (async (action, path, extra) => {
+      const originals = [];
+      const dailyOptions = { ...options.dailyOptions, ...extra,
+        schedulerOptions: { ...options.dailyOptions?.schedulerOptions, ...extra.schedulerOptions, settingsLockHeld: true },
+        flags: {}, log: () => {},
+        // The helper holds the real lifecycle lease through this whole
+        // transaction. The ordinary runner borrows it without releasing it.
+        ...(action === 'run' ? { acquireLock: () => ({ assertOwned: extra.assertOwned, release() {} }),
+          onChosenOriginals: rows => originals.push(...rows) } : {}),
+      };
+      const result = await cmdDaily([action, path], dailyOptions);
+      // Install/remove receipts differ from status observations. Require the
+      // latter's native definition and executable checks before proceeding.
+      if (['on', 'off'].includes(action)) return cmdDaily(['status', path], { ...dailyOptions, localOnly: true });
+      return action === 'run' ? { ...result, original_files: originals } : result;
+    }),
+    restoreSchedule: options.restoreSchedule ?? (snapshot => restoreDailyRefreshSchedule(snapshot, {
+      platform: process.platform, ...(options.dailyOptions?.schedulerOptions ?? {}),
+      ...(options.dailyOptions?.schedulerAdapter ? { adapter: options.dailyOptions.schedulerAdapter } : {}),
+    })),
+  });
+}
+
+async function emitChosenFoldersCli(argv) {
+  // This machine-only entry owns its process's stdout. Existing ingest logs
+  // include private locators; discard them, then emit exactly one JSON value.
+  const write = process.stdout.write;
+  let result;
+  process.stdout.write = function(_chunk, encoding, callback) {
+    (typeof encoding === 'function' ? encoding : callback)?.(); return true;
+  };
+  try { result = await cmdChosenFolders(argv); }
+  catch (error) {
+    const code = /^CHOSEN_[A-Z_]+$/u.test(error?.code ?? '') ? error.code : 'CHOSEN_OPERATION_INCOMPLETE';
+    result = { contract: 'chosen-folders-v1', status: 'held', code,
+      message: code === 'CHOSEN_APPLY_ROLLED_BACK' ? error.message
+        : 'Your saved files are kept. The folder selection needs another check before it can finish.' };
+    process.exitCode = 1;
+  } finally { process.stdout.write = write; }
+  console.log(JSON.stringify(result));
+  return result;
 }
 
 export async function cmdSchedule(manifestPath, options = {}) {
@@ -32573,10 +32747,10 @@ export function classifyCliCredentialBoundary(command, argv = []) {
   if (!Array.isArray(argv) || argv.some((value) => typeof value !== "string")) {
     return "update-preview";
   }
-  // The reviewed Windows helper appends this internal mode after an optional
-  // manifest. Classify it as apply while keeping preview and malformed flags
-  // outside the credential boundary.
-  if (process.platform === "win32" && argv.at(-1) === "--windows-public-update" &&
+  // The reviewed Windows helper and Setup append their internal apply mode
+  // after an optional manifest. Keep malformed forms outside this boundary.
+  if (process.platform === "win32" &&
+      (argv.at(-1) === "--windows-public-update" || argv.at(-1) === "--setup-before-first-load") &&
       (argv.length === 1 || (argv.length === 2 && !argv[0].startsWith("-")))) {
     argv = argv.slice(0, -1);
   }
@@ -33499,7 +33673,8 @@ export async function runNumberedKitSetup({manifest, session, kit, flags}) {
       if (cfg?.account_id !== state.identity.accountId || saved.client?.slug !== state.choices.slug ||
           typeof saved.client?.display_name !== "string" || saved.client.display_name.trim() !== state.choices.displayName.trim() ||
           saved.brain?.worker_name !== resource ||
-          cfg.d1_database_name !== resource || (cfg.vectorize_index && cfg.vectorize_index !== resource) ||
+          cfg.d1_database_name !== resource || (cfg.vectorize_index &&
+            !installerVectorizeIndexMatches(cfg.vectorize_index, state.choices.slug, cfg.d1_database_id)) ||
           saved.safety?.ocr?.enabled !== state.choices.ocr) throw installerPause("INSTALLER_RECORD_CHANGED");
     }
   } else if (original !== null) throw installerPause("INSTALLER_RECORD_CHANGED");
@@ -33589,7 +33764,8 @@ export async function inspectNumberedCreationStatus(manifest, input, native = {}
         (args.length === 7 && (args[5] !== "--path" || typeof args[6] !== "string" || !args[6])) ||
         current.m.client.slug !== choices.slug || typeof choices.displayName !== "string" ||
         typeof current.m.client.display_name !== "string" || current.m.client.display_name.trim() !== choices.displayName.trim() ||
-        current.m.brain.worker_name !== resource || cfg.d1_database_name !== resource || cfg.vectorize_index !== resource ||
+        current.m.brain.worker_name !== resource || cfg.d1_database_name !== resource ||
+        !installerVectorizeIndexMatches(cfg.vectorize_index, choices.slug, cfg.d1_database_id) ||
         current.m.safety?.ocr?.enabled !== choices.ocr) return pending;
     const {health} = productionNumberedProofs(current, {...native.production, expectedBrainName:choices.slug});
     const proof = await health(manifest);
@@ -33721,13 +33897,32 @@ export async function runNumberedKitOperation({operation, input, manifest, sessi
 }
 
 export async function cmdSetupInteractive(manifestPath, options = {}) {
+  const session = options.installerSession ? await verifiedInstallerSession(options.installerSession) : null;
+  const account = session ? installerTestAccount(session) : null;
+  if (!account) return cmdSetupInteractiveImpl(manifestPath, options);
+  const environment = Object.freeze({... (options.environment ?? process.env)});
+  const flags = Object.freeze({... (options.flags ?? parseFlags(process.argv.slice(3)))});
+  if (flags["cloudflare-token"] !== undefined || flags["workers-paid-confirmed"] !== undefined ||
+      flags["cloudflare-account-id"] !== undefined && flags["cloudflare-account-id"] !== account) {
+    throw installerPause("INSTALLER_UNSCOPED_APPROVAL");
+  }
+  const {verifyInstallerTestToken} = await import('./operations/installer-session.mjs');
+  await verifyInstallerTestToken({accountId:account, environment, request:options.installerTestRequest});
+  const buffer = Buffer.from(environment.CLOUDFLARE_API_TOKEN, 'ascii');
+  try {
+    return await cloudflareTokenSession.run({buffer, source:'installer-test'}, () =>
+      cmdSetupInteractiveImpl(manifestPath, {...options, environment, flags}, account));
+  } finally { buffer.fill(0); }
+}
+
+async function cmdSetupInteractiveImpl(manifestPath, options = {}, testAccount = null) {
   const installer = options.installerSession ? await verifiedInstallerSession(options.installerSession) : null;
   const pin = installer ? installerBinding(options.installerBinding) : null;
   let authAttempt = installer ? randomBytes(16).toString("hex") : null;
   const flags = {...(options.flags ?? parseFlags(process.argv.slice(3)))};
   const askFn = options.askFn ?? ask;
   const environment = options.environment ?? process.env;
-  if (installer && (flags["cloudflare-token"] !== undefined || environment.CLOUDFLARE_API_TOKEN || flags["workers-paid-confirmed"] !== undefined)) throw installerPause("INSTALLER_UNSCOPED_APPROVAL");
+  if (installer && (flags["cloudflare-token"] !== undefined || (!testAccount && environment.CLOUDFLARE_API_TOKEN) || flags["workers-paid-confirmed"] !== undefined)) throw installerPause("INSTALLER_UNSCOPED_APPROVAL");
   if (installer && flags["cloudflare-callback"] !== true) throw installerPause("INSTALLER_CALLBACK_REQUIRED");
   assertKnownFlags(
     flags,
@@ -33749,7 +33944,7 @@ export async function cmdSetupInteractive(manifestPath, options = {}) {
     ...options.oauthOptions,
     ...(installer ? {installerSession: installer, installerBinding: pin, authAttempt, approvalMode: "callback"} : {}),
   };
-  const forceToken = flags["cloudflare-token"] === true;
+  const forceToken = Boolean(testAccount) || flags["cloudflare-token"] === true;
   if (flags["cloudflare-token"] && flags["cloudflare-token"] !== true) {
     die("--cloudflare-token is a recovery switch. Do not put a token after it; the next prompt hides what you type.");
   }
@@ -33794,7 +33989,8 @@ export async function cmdSetupInteractive(manifestPath, options = {}) {
   if (suppliedAccountId && savedAccountId && suppliedAccountId !== String(savedAccountId).toLowerCase()) {
     die("--cloudflare-account-id does not match the account already bound to this Brain");
   }
-  let accountId = savedAccountId || suppliedAccountId;
+  if (testAccount && savedAccountId && savedAccountId !== testAccount) throw installerPause("INSTALLER_ACCOUNT_MISMATCH");
+  let accountId = savedAccountId || suppliedAccountId || testAccount;
   const interactive = options.interactive ?? Boolean(process.stdin.isTTY && process.stdout.isTTY);
   const automationToken = !interactive && Boolean(environment.CLOUDFLARE_API_TOKEN);
   let authProfile = manifest?.infrastructure?.cloudflare?.auth_profile || null;
@@ -33935,7 +34131,17 @@ export async function cmdSetupInteractive(manifestPath, options = {}) {
   const setupAction = createSetupControlAction({
     readCurrentManifest: () => existsSync(target) ? loadManifest(target).m : null,
     resolveSavedAccount: current => resolveAccount(current),
-    chooseAccount: () => resolveAccount({ infrastructure: { cloudflare: { account_id: accountId } } }),
+    chooseAccount: async () => {
+      const account = await resolveAccount({ infrastructure: { cloudflare: { account_id: accountId } } });
+      if (testAccount) {
+        const selected = await promptForCloudflareOAuthAccount({accounts:[account]}, {
+          installerSession:installer, installerBinding:pin, authAttempt,
+        });
+        if (selected !== testAccount) throw installerPause("INSTALLER_ACCOUNT_MISMATCH");
+        reviewedSavedAccountId = selected;
+      }
+      return account;
+    },
     confirmWorkersPaid: authorizeSelectedCreation,
     ensureSubdomain: selectedAccount => reserveWorkersDevAddress({
       accountId: selectedAccount.id, request: cf, registrationContext: "setup",
@@ -34510,7 +34716,7 @@ export async function cmdLocalTools(options = {}) {
       ["doctor"],
       {
         stdio: "inherit",
-        env: localToolEnvironment(environment),
+        env: claudeToolEnvironment(environment),
         shell: !setupClaudeExecutable && process.platform === "win32",
         windowsHide: true,
       },
@@ -35925,10 +36131,25 @@ export function dispatchUpdateCli(argv = process.argv.slice(3), options = {}) {
   const windowsPublicUpdate = process.platform === "win32" && argv.includes("--windows-public-update");
   if (windowsPublicUpdate) argv = argv.filter(value => value !== "--windows-public-update");
   if (!windowsPublicUpdate && process.platform === "win32" && argv.length === 2 && argv[1] === "--setup-before-first-load") {
-    return import("./operations/installed-active-runtime.mjs").then(({ assertSetupUpdateApplication }) => {
-      assertSetupUpdateApplication({ manifestPath: argv[0], environment: process.env, platform: process.platform },
-        fileURLToPath(import.meta.url));
-      return dispatchUpdateCli(argv.slice(0, 1), { ...options, setupBeforeLoads: true });
+    return import("./operations/installed-active-runtime.mjs").then(async ({ assertSetupUpdateApplication, setupUpdateSupportEvidence, setupUpdateRefusalEvidence }) => {
+      try {
+        assertSetupUpdateApplication({ manifestPath: argv[0], environment: process.env, platform: process.platform },
+          fileURLToPath(import.meta.url));
+        return await dispatchUpdateCli(argv.slice(0, 1), { ...options, setupBeforeLoads: true });
+      } catch (error) {
+        if (process.env.BRAIN_SETUP_UPDATE_APPLY_RECEIPT === "1") {
+          const category = [error?.supportCode, error?.code, supportErrorCode(error, { command: "update" })]
+            .find(code => setupUpdateSupportEvidence(code));
+          const evidence = setupUpdateSupportEvidence(category);
+          try { writeSync(2, setupUpdateRefusalEvidence(error, category) + "\n"); }
+          catch { /* Diagnostic emission must preserve the original refusal. */ }
+          if (evidence) {
+            try { writeSync(2, evidence + "\n"); }
+            catch { /* Keep the original update failure. */ }
+          }
+        }
+        throw error;
+      }
     });
   }
   const allowedFlags = new Set([
@@ -36697,6 +36918,7 @@ function windowsPublicClaudeEntry(pin, options = {}) {
 // reads the manifest, the selected Claude entry and the native daily task.
 export async function windowsPublicUpdateCheckpoint(manifestPath, {
   complete = false, receiptRoot = dirname(dirname(HERE)), agentOptions, dailyOptions = {}, version = PRODUCT_VERSION,
+  dailyResumeAt,
 } = {}) {
   const pin = pinUpdateManifest(discoverInstalledManifest(manifestPath)?.path);
   const state = windowsPublicClaudeEntry(pin, agentOptions);
@@ -36716,10 +36938,11 @@ export async function windowsPublicUpdateCheckpoint(manifestPath, {
     throw new Error(windowsPublicUpdateStop);
   }
   const plan = await buildConfiguredDailyPlan(pin.manifest, pin.target, dailyOptions);
-  const daily = statusDailyRefreshSchedule(plan, {
+  const schedulerOptions = {
     ...(dailyOptions.schedulerOptions || {}),
     ...(dailyOptions.schedulerAdapter ? { adapter: dailyOptions.schedulerAdapter } : {}),
-  });
+  };
+  const daily = statusDailyRefreshSchedule(plan, schedulerOptions);
   const expectedEnabled = plan.enabled && plan.ready && readyDailySources(plan).length > 0;
   if (!daily.verified || daily.enabled !== expectedEnabled ||
       (daily.installed && (!daily.registered_runner_usable || !daily.registered_node_usable))) {
@@ -36746,6 +36969,19 @@ export async function windowsPublicUpdateCheckpoint(manifestPath, {
       renameSync(pending, receipt);
     } finally {
       if (existsSync(pending)) unlinkSync(pending);
+    }
+    // Task Scheduler can keep its last-run time across an XML replacement.
+    // A run before the update resumed imports says nothing about the new job.
+    // Only the first durable completion can request an immediate run.
+    const ranBeforeResume = Number.isFinite(dailyResumeAt) && Date.parse(daily.native_last_run_at) < dailyResumeAt;
+    if (expectedEnabled && (daily.native_fired === false || ranBeforeResume)) {
+      try {
+        const adapter = schedulerOptions.adapter ?? createNativeDailyRefreshAdapter(schedulerOptions);
+        adapter.start(plan.identity, { expected: daily.state });
+      } catch {
+        safelyReportUpdateResult(printOwnerChecklist,
+          'Windows did not confirm a daily refresh start. Say "Check my Brain" to see its status.');
+      }
     }
   } else {
     throw new Error(windowsPublicUpdateStop);
@@ -37285,7 +37521,7 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
   }
   const waitForUpdateQueue = IS_MAIN || options.scheduledQueueUpdate || options.updateWaitOptions ||
     (!options.cmdUpgrade && !options.readUpdateBacklog && !options.upgradeOptions)
-    ? createUpdateQueueWait(options.updateWaitOptions) : null;
+    ? createUpdateQueueWait({ ...options.updateWaitOptions, setupBeforeLoads: options.setupBeforeLoads === true }) : null;
   const mailTransition = microsoftMailTransition(installedManifest);
   let backlog = null;
   // Replacing adoption, verification, or upgrade is a dependency-injection
@@ -37468,6 +37704,7 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
   let customApiMoveLine;
   let movedSourceName;
   let verifiedDailyJob;
+  let dailyResumeAt;
   let workerSchedule;
   const updateAttention = [];
   let sourceRecheckFailed = false;
@@ -37761,6 +37998,8 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
         }
         const runnable = readyDailySources(updatedPlan);
         if (manageDailyDefinition && updatedPlan.enabled && updatedPlan.ready && runnable.length) {
+          // Windows reports native run times at second precision.
+          dailyResumeAt = Math.floor(Date.now() / 1000) * 1000;
           const reconciled = installDailyRefreshSchedule(updatedPlan, dailySchedulerOptions);
           if (reconciled.verified !== true) throw new Error("the verified update could not restore daily imports exactly");
           dailyAuthorizedDefinition = reconciled.definition;
@@ -38261,7 +38500,17 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
   // The lifecycle lock and private outcome receipt can still fail after this
   // point. Publish the outcome only after the outer command's cleanup.
   failureState.reportCompletion = async () => {
-    const reportCompletion = options.reportUpdateCompletion ?? ((result) => printOwnerChecklist(result.message));
+    // Capture runs after the lifecycle lease is released. Carry its pending
+    // owner action in the completion receipt too: quiet updates discard stdout.
+    const capture = failureState.imessageCapture;
+    const publishCompletion = options.reportUpdateCompletion ?? ((result) => printOwnerChecklist(result.message));
+    let captureCarried = false;
+    const reportCompletion = result => {
+      captureCarried = capture?.reason === "full_disk_access_denied";
+      return publishCompletion({ ...result,
+        message: captureCarried ? `${result.message}\n${capture.message}` : result.message,
+      });
+    };
     const thinkWarning = acceptance?.results.some(row => row.name === "think response contract" && row.status === "warn");
     const needsAttention = thinkWarning || attention.length > 0 || answerSelfcheckResult?.passed === false ||
       sourceRecheckFailed || !setupUpdateReady || finishedBrain?.finished === false ||
@@ -38274,7 +38523,7 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
             ownerAgentRefreshResult.failures.includes("Claude Desktop") ||
             (answerSelfcheckResult?.passed !== true && !figureMismatchOnly) ||
             sourceRecheckFailed || finishedBrain?.finished === false) throw new Error(windowsPublicUpdateStop);
-        await windowsPublicUpdateCheckpoint(pin.target, { complete: true });
+        await windowsPublicUpdateCheckpoint(pin.target, { complete: true, dailyResumeAt });
         await progress?.mark("complete");
         reportWindowsPublicUpdateComplete(PRODUCT_VERSION, printOwnerChecklist, { figureMismatchOnly });
       } catch {
@@ -38301,6 +38550,9 @@ async function cmdUpdateWithPrompts(manifestPath, options = {}) {
       const status = needsAttention ? "attention" : "verified";
       progress?.recordCompletion(status);
       safelyReportUpdateResult(reportCompletion, { status, message: completion });
+    }
+    if (!captureCarried && capture?.reason === "full_disk_access_denied") {
+      safelyReportUpdateResult(options.reportUpdateGuidance ?? printOwnerChecklist, capture.message);
     }
     safelyReportUpdateResult(options.reportUpdateGuidance ?? printOwnerChecklist, restart);
   };
@@ -38421,7 +38673,12 @@ async function cmdUpdateCore(manifestPath, options = {}) {
           ownerAction: options.requestImessagePermission,
         }, options.imessageRepair);
         if (capture) {
+          failureState.imessageCapture = capture;
           safelyReportUpdateResult(options.reportImessageCapture ?? ((proof) => {
+            // Defer denied guidance only when completion will run. Its fallback
+            // prints the action before restart even if no receipt is published.
+            if (proof.reason === "full_disk_access_denied" && failureState.reportCompletion &&
+                !process.exitCode && process.env[PRIVATE_UPDATE_OUTCOME_ENV] === undefined) return;
             if (proof.message) console.log(proof.message + (proof.withheld ? ` (${proof.withheld} unresolved item(s))` : ""));
           }), capture);
         }
@@ -38851,7 +39108,9 @@ export async function cmdIngestProvider(m, manifestPath, flags, options = {}) {
         throw Object.assign(new Fatal(error.message + debug), { code: error.code });
       }
       if (provider === "microsoft" && ["NETWORK_UNREACHABLE", "AUTH_EXPIRED", "MICROSOFT_ACCOUNT_NOT_SUPPORTED"].includes(error?.supportCode)) {
-        dieWithSupportCode(error.message, error.supportCode);
+        dieWithSupportCode(error.supportCode === "AUTH_EXPIRED"
+          ? "Needs you: sign in to Microsoft again. Ask the helper to reconnect Microsoft, then retry this refresh."
+          : error.message, error.supportCode);
       }
       if (["reconnect_required", "refresh_outcome_unknown", "refresh_persistence_unverified"].includes(error?.code)) {
         dieWithSupportCode(error.message, "AUTH_EXPIRED");
@@ -40415,6 +40674,13 @@ export async function cmdContent(argv, options = {}) {
 }
 
 export async function cmdLedger(argv, options = {}) {
+  if (argv[0] === "guide") {
+    const { moneyGuideFor } = await import("./worker/src/lib/money-query-contract.js");
+    const guide = moneyGuideFor({ section: argv[1] ?? "basics", timeZone: process.env.BRAIN_TIMEZONE });
+    if (argv.length > 2 || guide === null) die("Use brain ledger guide [basics|evidence|examples|reference].");
+    (options.write ?? console.log)(guide);
+    return;
+  }
   assertNotInRepair("cmdLedger");
   const { parseLedgerRekeyArgs, runLedgerRekey, parseLedgerLinkArgs, runLedgerLink } = await import("./operations/ledger-rekey.mjs");
   const { parseLedgerAccountKindArgs, runLedgerAccountKind } = await import("./operations/ledger-account-kind.mjs");
@@ -40544,6 +40810,13 @@ const commands = {
   health: cmdHealth,
   test: cmdTest,
   "mcp-config": cmdMcpConfig,
+  "chat-summaries": () => runChatSummariesCommand(process.argv.slice(3), {
+    loadManifest, resolveBaseUrl, resolveAdminKey, request: http,
+    writeGuide: (path, assistant, options) => writeAssistantWorkspaceGuide(path, assistant, {}, {
+      ...options, platformName: process.platform,
+    }, { allowExistingWindowsRefresh: true }),
+    write: say,
+  }),
   "assistant-repair": cmdAssistantRepairInteractive,
   repair: dispatchRepair,
   "machine-continuity": cmdMachineContinuity,
@@ -40598,6 +40871,7 @@ const commands = {
   rollback: dispatchRollback,
   schedule: cmdSchedule,
   daily: (_path) => cmdDaily(process.argv.slice(3)),
+  "chosen-folders": () => emitChosenFoldersCli(process.argv.slice(3)),
   quickbooks: () => cmdQuickBooks(process.argv.slice(3)),
   "quickbooks-run": (path) => {
     assertNotInRepair("quickbooks-run");
@@ -40632,6 +40906,7 @@ const WRANGLER_SESSION_EXEMPT_COMMANDS = new Set([
   "canary",
   "recover-passkey",
   "cloud-refresh",
+  "chat-summaries",
   "support",
   "setup",
   "update-private-offer",
@@ -40657,6 +40932,7 @@ const WRANGLER_SESSION_EXEMPT_COMMANDS = new Set([
   "folder",
   "schedule",
   "daily",
+  "chosen-folders",
   "quickbooks",
   "quickbooks-run",
 ]);
@@ -40669,7 +40945,7 @@ const WRANGLER_SESSION_EXEMPT_WITH_SAVED_DOMAIN = new Set(["health", "mcp-config
 const REPAIR_GUARDED_COMMANDS = new Set([
   "forget", "rollback", "secrets", "connect", "disconnect", "grant", "grants",
   "zone", "invite", "devices", "token", "bank", "bank-provider", "ledger",
-  "quickbooks", "quickbooks-run", "custom-api", "clean", "recover-passkey", "cloud-refresh",
+  "quickbooks", "quickbooks-run", "custom-api", "clean", "recover-passkey", "cloud-refresh", "chat-summaries",
 ]);
 
 function repairCliFlag(token, name) {
@@ -40758,6 +41034,7 @@ if (IS_MAIN && (!cmd || helpRequested || !commands[cmd])) {
     brain ask        <manifest>            ask a private question in this terminal
     brain content refresh-dates <manifest> --preview [--limit N] [--cursor C]
     brain content refresh-dates <manifest> --apply --approve <hash> [--cursor C] [--queue-budget N]
+    brain ledger guide [basics|evidence|examples|reference]  read the money guide without a connection
     brain ledger rekey <manifest> --account <account> --preview
     brain ledger link-accounts <manifest> --manual <account> --live <account> --preview
     brain ledger link-accounts <manifest> --manual <account> --live <account> --unlink --preview
@@ -40914,6 +41191,13 @@ if (IS_MAIN && (!cmd || helpRequested || !commands[cmd])) {
     brain folder     <manifest> create-feeds  create two empty Brain Feeds landing folders
     brain folder     <manifest> off        turn off the watched folder without removing anything
     brain folder     <manifest> status     show watched-folder state and counts-only feed status
+    brain chosen-folders preview <manifest> --input <json|-> --json
+                                           count and bind a Mac folder selection for installation or settings
+    brain chosen-folders apply <manifest> --input <json|-> --json
+                                           save the approved selection and verify normal daily refresh
+    brain chosen-folders status|recover <manifest> --json
+                                           inspect the saved selection or recover an interrupted change
+    brain chat-summaries on|off|status <manifest>  manage approved chat summaries
     brain support    [--preview|--export <file>]  inspect private local issue notes
     brain support    --explain <issue-code>       plain-language recovery for a typed issue
     brain support    --send [--manifest <file>]   review a short help note and choose whether to send it

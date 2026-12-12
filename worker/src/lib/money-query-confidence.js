@@ -1,4 +1,4 @@
-import { moneyMinorNumber, moneyMinorText } from './money-format.js';
+import { moneyBankAccount, moneyMinorNumber, moneyMinorText } from './money-format.js';
 import { moneyOverlapGroups, moneyOverlapMinor } from './money-query-overlap.js';
 import { pendingInScope, pendingTotals, stalePending } from './money-pending.js';
 import { historyHoles, requiredMoneyCoverage } from './money-history.js';
@@ -136,6 +136,38 @@ export function moneyQueryEvidence({ snapshot, decisions = [], period = null, ac
     });
   }
   return evidence;
+}
+
+export function moneyQueryBankHistory({ evidence, snapshot, freshness, from, to }) {
+  const gaps = new Map();
+  const coverage = new Map((snapshot?.coverage || []).map(account => [key(account), account]));
+  for (const a of evidence.accounts) {
+    if (!a.unverified_dates.length) continue;
+    const lastSync = coverage.get(key(a))?.last_sync?.slice(0, 10);
+    gaps.set(key(a), {
+      account: moneyBankAccount({ institution:a.bank, label:a.label, mask:a.last4 }),
+      dates: a.unverified_dates.map(({ from, to }) => from === to ? from : `${from} through ${to}`),
+      ...(lastSync && { last_sync:lastSync }),
+    });
+  }
+  for (const { account, data_through, last_sync, connection_unavailable } of freshness) {
+    const id = account.account_slug ? key(account) : JSON.stringify([account.item_ref]);
+    const datedGap = gaps.get(id);
+    // Same-day observations still have the existing freshness warning. Only
+    // add a separate named record for missing dates or a failed connection.
+    const missing = !data_through || data_through < to || connection_unavailable;
+    if (!missing && !datedGap) continue;
+    gaps.set(id, {
+      ...datedGap,
+      account: datedGap?.account || moneyBankAccount(account),
+      ...(missing && { freshness: { from, to, data_through } }),
+      ...(last_sync && { last_sync }),
+      ...(connection_unavailable && { connection_unavailable }),
+    });
+  }
+  if (!gaps.size && from && to && snapshot?.accounts?.length === 0)
+    return [{ no_matching_account:true, dates:[from === to ? from : `${from} through ${to}`] }];
+  return [...gaps.values()];
 }
 
 function accountName(a, multipleTenants, all = []) {

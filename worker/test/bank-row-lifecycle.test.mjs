@@ -17,9 +17,15 @@ function harness(receipt) {
     apiGet:async(path)=>{calls.push(['GET',path]);if(path.endsWith('/accounts'))return {accounts:[]};statusReads++;return {configured:true,connections:statusReads===1?[initial]:[]};},
     api:async(path,body)=>{calls.push(['POST',path,body]);return receipt;},
   };
+  const inventoryModule={exports:{}};
+  const inventorySource=readFileSync(new URL('../../frontend/src/lib/bank-inventory.ts',import.meta.url),'utf8');
+  runInNewContext(transformSync(inventorySource,{loader:'ts',format:'cjs'}).code,{
+    module:inventoryModule,exports:inventoryModule.exports,Date,
+    require:name=>{assert.equal(name,'./api');return api;},
+  });
   const module={exports:{}};
   const source=readFileSync(new URL('../../frontend/src/components/Banks.tsx',import.meta.url),'utf8');
-  const deps={react:hooks,'../lib/api':api,'../lib/bank-outcome':{bankRowOutcome:()=> 'CURRENT'},'./BankConnectionRow':{BANK_BUTTON:'button',BankConnectionRow:'bank-row',BankAccountDetails:'account-details',CompleteSync:'complete-sync'}};
+  const deps={react:hooks,'../lib/api':api,'../lib/bank-inventory':inventoryModule.exports,'../lib/bank-outcome':{bankRowOutcome:()=> 'CURRENT'},'./BankConnectionRow':{BANK_BUTTON:'button',BankConnectionRow:'bank-row',BankAccountDetails:'account-details',CompleteSync:'complete-sync'}};
   runInNewContext(transformSync(source,{loader:'tsx',format:'cjs',jsx:'transform'}).code,{
     module,exports:module.exports,AbortController,Date,
     React:{createElement:(tag,props,...children)=>({tag,props:{...props,children}})},

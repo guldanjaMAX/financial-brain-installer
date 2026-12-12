@@ -77,13 +77,20 @@ named payout-schedule boundary, with no invented deposit evidence.
 
 Provisions a retrieval brain into a **client's own Cloudflare account**. Text and
 keyword search live in D1, vectors live in Vectorize, and the Worker fuses them.
+For an unset Vectorize name, provision keeps the owner-facing Brain name and
+derives a unique index name from the saved D1 database ID. Deleting and creating
+a new installation under the same Brain name therefore avoids reusing a deleted
+Vectorize name. Retries, updates and explicit index adoption retain the exact
+configured name. An unclaimed legacy default still stops before adoption or an
+empty replacement. The manifest records the created index before metadata
+activation; Worker bindings and cleanup inventory must use that saved exact name.
 Nothing runs on our infrastructure. Normal setup starts with an owner-approved
 named Cloudflare browser profile in the owner's operating-system credential
 store. Pinned Wrangler 4.131.1 cannot request Vectorize permission for that
 profile, so the read-only preflight routes that exact refusal to an explicit,
 account-scoped recovery API-token choice before any mutation.
 
-**Package identity: brain-installer 0.4.46, schema 101.** Publication, supported
+**Package identity: brain-installer 0.4.48, schema 104.** Publication, supported
 platforms and field acceptance are established by the reviewed evidence for
 the exact package bytes, not by this README or its version number. Before an
 install or update, match the package to the current approved guide and release
@@ -97,7 +104,7 @@ until reviewed evidence closes it; a deferred capability remains unproven.
 Earlier candidate identities and their planning records remain historical and
 must not be reused as proof for changed bytes.
 
-The 41-row release audit has 37 unresolved incidents, zero 0.4.46 deferrals, and four
+The 41-row release audit has 37 unresolved incidents, zero 0.4.48 deferrals, and four
 rows closed on reviewed evidence.
 
 Engineering changes follow [the code, test, documentation, and tracking
@@ -733,6 +740,85 @@ retry loop.
 
 ## Loading material
 
+### Chosen synced folders on macOS (offline candidate)
+
+`brain chosen-folders preview <manifest> --input <json|-> --json` prepares a
+selection for the installer or a later settings change. Input contract
+`chosen-folders-v1` accepts `mode: "pick"` with absolute `paths`, or
+`mode: "all"` for this user's Desktop and Documents only. `operation` is
+`replace`, `add`, or `remove`; removal uses exact `sources` from status and
+does not need the removed directory to remain accessible. There is no provider
+allowlist: explicitly picked OneDrive, Google Drive, Box and Dropbox sync
+folders use the same physical reader. All never selects a provider account root.
+All holds recognized broad special-folder aliases before enumeration. Actual
+special-folder provenance, including SharePoint, still needs field proof; path
+names cannot identify every provider's source. At most 128 distinct roots may
+remain after nested selections collapse, including saved roots on an add.
+
+Preview resolves logical aliases once and returns versioned physical root and
+ancestor dev/inode bindings. Every ancestor is checked without following links
+before enumeration, after file approval, and around each approved content read.
+The descriptor must match the approved file before any bytes are read. A root
+that changes during enumeration contributes no candidates. A changed or
+unavailable root is held independently; other chosen roots can continue.
+
+The returned `count.unit` is `original_files`. `files_now` counts supported,
+nonempty, resident regular originals within the size and existing private-prefix
+policy, once each. It does not count document envelopes or promise extraction
+or storage acceptance. Unsupported and other skipped originals have separate
+counts. `waiting_files` counts cloud-only originals; `waiting_folders` means
+their unknown descendants are not included. Metadata counting never opens a
+file's data fork or requests a download. Complete chosen-root counts have no
+2,000-entry first-pass ceiling. A shared `count_budget_ms` (default 30 seconds,
+maximum 5 minutes) returns an explicit `at least N` lower bound on timeout;
+the helper must finish counting before enabling that timed-out plan. Ordinary
+upload/provider-root ceilings remain in place.
+Unavailable availability metadata is separate from confirmed cloud-only work:
+`metadata_waiting_files` and `metadata_waiting_folders` make the count a lower
+bound and keep `ready` false. Resolve that missing access/metadata before Go;
+never label it as files that merely need to download.
+
+After Go, pass the complete unchanged preview as `plan` and its `approval` as
+`approve` to `brain chosen-folders apply <manifest> --input <json|-> --json`.
+Apply repeats the count and requires the same manifest, physical bindings and
+file-version inventory. The first run checks that inventory again; each file
+must retain its counted identity and version before a content read. Daily runs
+thereafter freshly enumerate the saved physical roots. The ordinary load
+registry names this corpus `corpora.chosen_folders`, with one independently
+leased upload leg per physical root. Worker storage and receipt kind remain
+`upload`; there is no migration or new storage service.
+
+The save holds the lifecycle and settings locks, turns the ordinary daily task
+off, saves atomically with a private backup, waits at least one second, enables
+and reads back the default native definition, runs it once, then reads status.
+It preserves cadence, timezone, other sources, holds and private prefixes.
+An idempotent save does not rewrite the manifest or duplicate sources. A failed
+setup restores prior settings and scheduling; a private recovery journal permits
+`brain chosen-folders recover <manifest> --json` after process loss. Recovery
+preserves unrelated edits for review. Stored documents and local originals are
+kept on rollback or folder removal. Removing the last eligible source leaves
+the daily task off. A competing broad local reader must be reviewed before a
+new narrower selection can promise that removed folders stop refreshing.
+
+The returned run keeps native evidence separate from selection persistence.
+Original acceptance counts advance only after every envelope in that original
+family is accepted or the complete original is verified unchanged. A rejected
+family produces an upload error receipt, so its partial text cannot keep an
+internally High answer score. Resident-subset delivery and cloud-only folders
+remain incomplete even when the selection is saved and scheduled. Existing
+coverage explains missing files in plain language; owner confidence labels and
+percentages remain hidden.
+
+`brain chosen-folders status <manifest> --json` reads saved roots and local
+scheduler observations. All machine responses contain one JSON value on stdout;
+legacy ingest logs are suppressed for this entry. The preview and apply JSON
+contains private paths and must stay in owner-private helper memory/files.
+An older runtime has no loader for `chosen_folders`; the helper must require the
+reviewed runtime identity and this exact contract, with no ordinary-upload
+fallback. Native Mac permissions, real File Provider behavior, and two genuine
+scheduled runs remain field gates. No Windows picker or root discovery is
+enabled by this candidate.
+
 ### Reviewed QuickBooks Desktop report packs
 
 Use one registered upload feed per company. Run `brain ingest <manifest> --from quickbooks-desktop-reports --pack <reviewed-json> --dry-run --json` to check the files and their digests locally. Remove `--dry-run` to save the whole revision and return a receipt with report locations. Schema 87 is required. Keep the JSON outside the feed and keep an independent copy of the source exports.
@@ -757,7 +843,7 @@ uses this omission evidence and states the missing local files when relevant.
 Windows provider variants and real macOS File Provider behavior still require
 physical field checks; synthetic metadata tests do not certify those providers.
 
-Every new local source and every recognizable whole-provider root has a
+Every ordinary new local source and recognizable whole-provider upload root has a
 2,000-entry metadata ceiling, shared across subdirectories and including cloud
 placeholders and excluded entries. A smaller `--limit` also bounds enumeration.
 The walker closes its directory handles at the ceiling and preserves all unseen
@@ -2246,12 +2332,15 @@ A missing Node binary or runner is reported as a failure. A deferred run is
 reported as deferred. When a daily run verifies one source and another source
 fails, hits a provider limit, is deferred, or needs approval, the run reports
 `partial`. Successful sources retain their verified freshness. A saved Gmail
-continuation also reports `partial` and resumes on the next daily run. All
-sources completing reports `complete`, and all sources failing reports `failed`.
+continuation also reports `partial` and resumes on the next daily run. When
+an unattended run has no confirmed check and only holds, readiness gaps, or
+deferrals, it reports `deferred` and retains each source outcome. A failed
+source attempt without verified coverage still reports `failed`. A fully
+checked run reports `complete`.
 Daily status, its freshness rows, and local `brain health` name sources that
-need attention. The scheduled runner exits 0 for `partial` on Windows Task
-Scheduler and macOS launchd, and exits 1 for `failed`. Native exit or signal
-failures still override the journal result.
+need attention. The scheduled runner exits 0 for `partial` and `deferred` on
+Windows Task Scheduler and macOS launchd, and exits 1 for `failed`. Native
+exit or signal failures still override the journal result.
 These are process diagnostics; source freshness remains
 a separate proof. The next clock slot is planned, not a promise that a logged
 out or powered-off machine will run.
@@ -2518,6 +2607,22 @@ refuses links, hard links, foreign-owned files, and paths outside the per-user
 
 ### Messages capture repair on macOS
 
+Default Messages scheduling uses the real, write-once executable
+`~/.brain/imessage-runtime/Financial Brain Messages`. Installation copies the
+current Node executable, verifies SQLite startup and records its byte identity
+in an owner-only directory. Shared update scheduler installation uses the same
+preparation hook. Package updates change JS entry points and keep this file,
+its inode and its bytes. A symlink or damaged identity stops registration before
+launchd changes; an existing helper is never silently replaced. Native embeddings
+that explicitly supply `nodePath` retain responsibility for that override.
+
+Full Disk Access must be checked in the scheduled process. Moving only a
+versioned JavaScript package does not itself prove a permission loss: TCC also
+depends on the responsible process and code identity. The stable file avoids
+Node version-path churn, but a macOS permission reset or a removed external
+Node library can still require attention. Runtime upgrades need a separately
+reviewed replacement and permission check, never an automatic overwrite.
+
 The standalone update and daily refresh check opted-in Messages capture after
 releasing their lifecycle lease. An explicit disconnect removes the plist and
 leaves the job paused. A disabled label with its plist still present is an
@@ -2546,6 +2651,15 @@ continues; choosing the more complete copy does not certify conflicting history.
 Native Messages uses the dependency-free wire batcher directly, without loading
 the PDF and spreadsheet extraction registry.
 
+Attributed-body decoding requires a recognized archive signature or UTF-16 BOM,
+then uses the first string, complete length framing and
+strict UTF-8, plus BOM-marked UTF-16 and the archive's byte order. Unsupported
+non-empty bodies remain in the durable row retry queue with a visible coverage
+gap. A short archive cannot certify a truncated amount. Corrected source bytes
+are retried while newer messages continue. Direct SQLite reads and private
+fallback copies both include committed WAL rows; no immutable database mode is
+used.
+
 Scheduled capture proofs and error receipts retain closed, content-free failure
 reasons: `duplicate_source_id`, `capture_transport_failed`, `capture_http_4xx`
 or `capture_http_5xx` with the actual status, `capture_response_invalid`,
@@ -2567,8 +2681,13 @@ unverified historical range. They can capture newer rows without inventing
 proof for their consumed prefix. A local reset/replay does not clear that hold
 or delete remote documents: current local bytes cannot establish which older
 sessions remain remotely. Support must reconcile the earlier corpus before
-historical coverage can be promoted. The local replay is not automatic and is
-not an owner remedy for the capture stall.
+historical coverage can be promoted. An older cursor beyond the local maximum
+can resume automatically only when a current indexed-family GUID anchors the
+local database and its day boundary. Empty, unrelated or unavailable inventory
+does not authorize that rebase. The original checkpoint and historical hold
+remain saved; failed delivery leaves the original cursor retryable. A bound
+scheduled proof carries the previous cursor so repair can verify the new local
+watermark without confusing renumbered ROWIDs with proved complete history.
 
 Tapbacks and attachment-only rows are counted separately from refusals. Open
 conversations are queued until quiet. Capture progress, batch acknowledgement
@@ -3143,6 +3262,16 @@ Read this before scoping an engagement.
   Files over 8 MiB are checked before download; the streaming byte cap remains.
   Unsupported or unreadable files produce counted closed skip reasons while
   readable deliveries and terminal cursors continue. Coverage stays partial.
+  Local Outlook applies the same file extraction and skip boundary to file
+  attachments on admitted mail delta messages. New Graph projections use the
+  attachment flag, which excludes inline-only attachments. Legacy projections
+  without the flag use the bounded metadata read. A run inspects at most 12
+  attachment rows and makes at most 12 attachment metadata or continuation
+  message reads. Unfinished message IDs and attachment-page progress are saved
+  alongside the existing mail cursor and rechecked within the selected folder
+  before resuming. Attachment documents are add/update-only and keyed by the
+  immutable message ID and attachment ID within the existing account binding.
+  This path uses the existing mail grant and does not backfill unchanged mail.
   Optional OneDrive HTTP 404 preserves Outlook progress without certifying a
   complete provider check. Known calendar deferrals retain their exact retry
   identities despite an independent, counted file gap.
@@ -6118,11 +6247,14 @@ turn a supported reading into an answer failure. Migration 0101 supplies the his
 
 `brain connect microsoft --cloud <manifest> --dry-run` plans an owner-owned
 single-tenant Entra app without credentials or network. Omit `--dry-run` for owner
-device-code setup, Worker secret custody and the admin-consent link. Access >
+browser sign-in on the same computer, Worker secret custody and the admin-consent link. Access >
 Microsoft then uses the owner's passkey session and PKCE to connect and enroll
-source `outlook` (kind `microsoft`). Inbox, Sent Items and Archive use bounded daily
-delta refresh with canonical D1/outbox commits and sealed rotating refresh tokens.
-Attachments are metadata only and remain an explicit incomplete source status.
-Connected does not certify mailbox/history completeness; OneDrive, SharePoint,
-calendar and older-source reconciliation are outside this slice. Revocation and
+sources `outlook` and `outlook-calendar` (kind `microsoft`). Mail and calendar have
+independent bounded daily delta cursors and canonical D1/outbox commits. Calendar
+uses delegated Calendars.Read for the default calendar, 30 days back and 90 days
+ahead. Cancellations retain prior text with explicit provider status. Older mail-only
+grants show a plain calendar reconnect line; mail remains available. Attachments
+are metadata only. Connected does not certify complete mailbox or calendar history;
+OneDrive, SharePoint, shared calendars and older-source reconciliation remain outside
+this slice. Revocation and
 claims challenges require Reconnect Microsoft. See [Microsoft cloud connection](microsoft-cloud-connect.md). Defaults remain off; live acceptance is pending.

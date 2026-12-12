@@ -44,6 +44,9 @@ test("signed-out bank page offers one platform-neutral sign-in action with a fix
     const html = await response.text();
     assert.match(html, /<h1[^>]*>Sign in to connect your bank<\/h1>/);
     assert.match(html, /STEP 1 of 3/);
+    assert.match(html, /<main[^>]*data-diagnostic-code="SIGN_IN_REQUIRED"/);
+    assert.doesNotMatch(html.replace('data-diagnostic-code="SIGN_IN_REQUIRED"', ""), /SIGN_IN_REQUIRED/);
+    assert.match(html, /Use your passkey to continue\./);
     assert.match(html, /<a[^>]*href="\/app\?then=connect-bank">Sign in with a passkey<\/a>/);
     assert.match(html, /--gutter:\s*16px/);
     assert.equal((html.match(/class="btn btn-primary"/g) || []).length, 1);
