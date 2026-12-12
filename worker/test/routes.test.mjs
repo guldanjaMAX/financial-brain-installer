@@ -5557,6 +5557,24 @@ async function postConfirmedSourceForget(env, source = "meeting") {
   check("a route nobody classified is owner-only, so a grant cannot reach it",
     unclassified.status === 401, String(unclassified.status));
 
+  const inventoryPath = "/api/admin/brain/source-families";
+  const restricted = await call(grantEnv({
+    ...liveBookkeeper, capabilities: '["administer"]',
+    scope_include: '{"all":true}', scope_exclude: '["books"]',
+  }), inventoryPath, bookkeeperToken);
+  const denial = await restricted.json();
+  const inventory = mkSourceFamilyEnv([
+    { source: "books", doc_uid: "books:a" },
+    { source: "upload", doc_uid: "upload:b" },
+  ]);
+  const owner = await call(inventory.env, inventoryPath, inventory.env.ADMIN_KEY);
+  const page = await owner.json();
+  check("source-family inventory denies a restricted administrator and returns all families to the owner",
+    restricted.status === 403 && /whole corpus/.test(denial.error) &&
+      /no-store/.test(restricted.headers.get("cache-control")) &&
+      owner.status === 200 && page.families?.join(",") === "books:a,upload:b" && page.next_cursor === null,
+    `restricted=${restricted.status}, owner=${owner.status}, families=${page.families?.length}`);
+
   // Every check above is a refusal, and refusals also pass when the credential
   // was never recognised at all. This one proves the grant genuinely
   // authenticates: the same token, on a route its capabilities DO cover, must

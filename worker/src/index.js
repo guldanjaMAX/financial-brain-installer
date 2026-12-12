@@ -4860,6 +4860,7 @@ return {
         return await handleCuratedVerify(env, request);
       }
       if (path === "/api/admin/brain/source-families" && request.method === "POST") {
+        if (!scopeIsUnrestricted(scope)) return privateNoStore(jsonResponse({ error: "Source-family inventory covers the whole corpus. Ask the owner to run it." }, 403));
         return await handleSourceFamilies(env, request);
       }
       if (path === "/api/admin/brain/source-families" && request.method === "GET") {
