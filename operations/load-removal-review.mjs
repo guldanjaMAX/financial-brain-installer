@@ -30,7 +30,10 @@ export function removalReviewFacts(review, source, { manifestPath, platform = pr
   };
   if (!facts.source || [facts.stored_documents_to_remove, facts.source_removals, facts.replacement_family_reviews].includes(null)) return null;
   const quote = platform === "win32" ? quotePowerShellArgument : quotePosixArgument;
-  const prefix = renderCliCommands("brain ingest", { platform });
+  let prefix = renderCliCommands("brain ingest", { platform, bindMacInstall: Boolean(manifestPath) });
+  if (platform === "darwin" && (hasSensitiveLink(prefix) || scan(prefix).shouldFlag)) {
+    prefix = renderCliCommands("brain ingest", { platform });
+  }
   const selector = (facts.kind && facts.kind !== "upload" ? ` --from ${facts.kind}` : "") +
     ` --source ${facts.source}`;
   let command = `${prefix} <manifest>${selector}`;

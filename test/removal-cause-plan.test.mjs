@@ -4,6 +4,16 @@ import { buildDriveRemovalPlan, DriveRemovalReviewRequired } from "../operations
 import { createIngestRemovalReview, removalDigest } from "../operations/ingest-removal-plan.mjs";
 import { runLoadRemovalLeg, canAutoApplyRemoval, removalOwnerSentence, removalReviewFacts } from "../operations/load-removal-review.mjs";
 import { REMOVAL_CAUSES } from "../operations/removal-causes.mjs";
+import { renderCliCommands } from "../operations/cli-guidance.mjs";
+import { renderCopyableCommand } from "../operations/command-display.mjs";
+
+test("a Mac removal command can use the current npm installation outside PATH", () => {
+  const options = { platform: "darwin", nodePath: "/fixture/Node Tools/node",
+    scriptPath: "/fixture/owner's prefix/lib/node_modules/brain-installer/brain.mjs",
+    env: { PATH: "/usr/bin:/bin" }, bindMacInstall: true };
+  const expected = renderCopyableCommand(options.nodePath, [options.scriptPath], { platformName: "darwin" });
+  assert.equal(renderCliCommands("brain ingest", options), expected + " ingest");
+});
 
 async function fixture(causes, { members = {}, legacy = false } = {}) {
   const ids = causes.map((_, i) => `gmail:item${i}`);

@@ -99,7 +99,12 @@ function windowsShimResolvable(platform, scriptPath, env, existsSync) {
 
 export function brainCliPrefix({ platform = process.platform, nodePath = process.execPath,
   scriptPath = fileURLToPath(new URL('../brain.mjs', import.meta.url)),
-  env = process.env, existsSync = defaultExistsSync } = {}) {
+  env = process.env, existsSync = defaultExistsSync, bindMacInstall = false } = {}) {
+  // The Mac update installs alongside the previous version, outside PATH.
+  if (platform === 'darwin' && bindMacInstall && scriptPath.endsWith('/lib/node_modules/brain-installer/brain.mjs') &&
+      !/[\p{Cc}\p{Cf}\u2028\u2029]/u.test(nodePath + scriptPath)) {
+    return renderCopyableCommand(nodePath, [scriptPath], { platformName: platform });
+  }
   if (platform !== 'win32') return 'brain';
   if (windowsShimResolvable(platform, scriptPath, env, existsSync)) return WINDOWS_SHIM;
   return renderCopyableCommand(nodePath, [scriptPath], { platformName: platform });
