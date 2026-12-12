@@ -745,7 +745,7 @@ export async function listChangePage(getAccessToken, pageToken, { pageSize = 50,
 /** Resolve current ancestors, never trusting the old full-walk index for scope. */
 export async function changeScope(getAccessToken, file, {
   rootFolderIds = [], includeMyDriveRootFiles = false, metadata = new Map(),
-  maxDepth = 100, opts = {},
+  maxDepth = 100, opts = {}, ...exclusions
 } = {}) {
   if (!Number.isInteger(maxDepth) || maxDepth < 1 || maxDepth > 100) throw new TypeError("Drive ancestor depth must be from 1 through 100");
   const unresolved = (code) => ({ unresolved: { code, reason: code === 'ancestor_depth_limit'
@@ -823,7 +823,10 @@ export async function changeScope(getAccessToken, file, {
     const parentId = ids[0];
     const rootIds = ids.filter(id => roots.has(id));
     const directRootFile = includeMyDriveRootFiles && parentId === canonicalRoot.id && file.mimeType !== FOLDER_MIME;
-    if (!rootIds.length && !directRootFile) return null;
+    const selectedFolder = file.mimeType === FOLDER_MIME && roots.has(file.id);
+    if (!rootIds.length && !directRootFile && !selectedFolder) return null;
+    const excludedAncestor = excludedDriveAncestry([...path.values()].reverse(), exclusions);
+    if (!rootIds.length && !directRootFile) return excludedAncestor ? {inScope:false, excludedAncestor:true} : null;
     const highestRoot = rootIds.at(-1) ?? parentId;
     const selected = ids.slice(0, ids.indexOf(highestRoot) + 1);
     const folders = Object.fromEntries(selected.map((id, index) => {
@@ -831,7 +834,7 @@ export async function changeScope(getAccessToken, file, {
       return [id, { name: parent.id === canonicalRoot?.id ? "" : parent.name || "",
         parents: index + 1 < selected.length ? [selected[index + 1]] : [] }];
     }));
-    return { inScope: true, folders, rootIds: rootIds.sort(), parentId };
+    return { inScope: true, folders, rootIds: rootIds.sort(), parentId, ...(excludedAncestor ? {excludedAncestor:true} : {}) };
   };
   const scope = await walk(file.parents);
   if (scope) return scope;
@@ -1041,6 +1044,14 @@ export function exclusionReason(file, folderPath = "", {
   );
   if (privatePart) return `private path segment: ${privatePart}`;
   return null;
+}
+
+/** Check a proved outermost-first folder chain, including parents above a newly selected root. */
+export function excludedDriveAncestry(folders, {excludePaths = [], ...policy} = {}) {
+  if (folders.some(row => exclusionReason(row, "", policy))) return true;
+  if (!excludePaths.length) return false;
+  const full = "/" + normalPath(folders.map(row => row.name).join("/")) + "/";
+  return excludePaths.some(rule => normalPath(rule) && full.includes("/" + normalPath(rule) + "/"));
 }
 
 /** Fetch one file's bytes, exporting when it is a native Google type. */

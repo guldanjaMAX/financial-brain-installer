@@ -15138,7 +15138,7 @@ function localIngestContext(m, manifestPath, flags, options = {}) {
     );
   }
   const feedMode = feedPolicy.feedMode;
-  const appendOnlySource = feedPolicy.appendOnlySource;
+  const appendOnlySource = feedPolicy.appendOnlySource || Boolean(options.folderLoadCounts);
   const feedExclusions = feedMode ? m?.corpora?.upload?.exclude ?? [] : [];
   if (!Array.isArray(feedExclusions) || feedExclusions.some((value) => typeof value !== "string" || !value.trim())) {
     die("corpora.upload.exclude must be an array of non-empty folder names or globs.");
@@ -15404,6 +15404,8 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
   const unreadPolicy = JSON.stringify([{...m.safety?.ocr, enabled:ocrPolicy(m).enabled}, m.safety?.credential_scanner || null]);
   const readableForDelivery = new Set();
   const acceptedOriginals = new Set();
+  const folderKinds = options.folderLoadCounts && new Map();
+  const changedFolderInputs = options.folderLoadCounts && new Set();
   const previewOriginals = new Set();
   const completelyReadOriginals = new Set();
   const rejectedOriginals = new Set();
@@ -15471,7 +15473,12 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
     info("OCR is ON, but a dry run never sends a page to a model and never spends anything.");
   }
 
-  const skips = [...walkSkips];
+  const skips = [];
+  const recordSkip = skip => {
+    skips.push(skip);
+    options.folderLoadCounts?.skipped(skip.path, skip.code || skip.reason_code, skip.path);
+  };
+  walkSkips.forEach(recordSkip);
   const notes = [];
   const adjudicatedRemovals = appendOnlySource
     ? { policy: [], intentional: [] }
@@ -15590,7 +15597,7 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
       reason,
     });
     if (!dry) saveState(statePath, state);
-    skips.push({ path: safeIngestDisplay(file?.rel, file?.name), reason, failed: true });
+    recordSkip({ path: safeIngestDisplay(file?.rel, file?.name), code:error?.code, reason, failed:true });
     recordUnreadInput(state, stateKey, unreadRevision(file, unreadPolicy), { skip: { code: "extraction_failed" } }, unreadNow());
     if (!dry) saveState(statePath, state);
     tally.failed++;
@@ -15636,6 +15643,10 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
         return { skip: { path: safeIngestDisplay(f.rel, f.name), reason, failed: true } };
       }
       r.envelope.metadata = { ...r.envelope.metadata, qbd_report_company_id: company_id };
+    }
+    if (folderKinds && !r.skip) {
+      folderKinds.set(inputKey,r.unchangedPhoto || r.envelope?.photo_original ? "photo" :
+        r.envelope?.text_source?.startsWith("ocr") ? "ocr" : "native");
     }
     if (!r.skip && !r.unread) readableForDelivery.add(inputKey);
     if (!r.skip && !r.unread && !r.incomplete && !r.envelope?.metadata?.extraction_incomplete) completelyReadOriginals.add(inputKey);
@@ -15769,7 +15780,7 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
     // parallel one that could quietly diverge.
     const preview = [];
     for await (const group of batchStream(limited, prepareOne, {
-      onSkip: (sk) => skips.push(sk),
+      onSkip: recordSkip,
       onPrepareError: isolatePreparationError,
       onProgress: (n) => { if (n % 250 === 0) process.stdout.write(`\r  scanned ${n}/${limited.length}...   `); },
     })) {
@@ -15846,7 +15857,7 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
   const rejectedFamilyParts = new Map();
   let batchNo = 0;
   for await (const group of batchStream(limited, prepareOne, {
-    onSkip: (sk) => skips.push(sk),
+    onSkip: recordSkip,
     onPrepareError: isolatePreparationError,
     onProgress: (n) => {
       scanned = n;
@@ -15864,6 +15875,7 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
           const key = item.familyPlan?.stateKey;
           if (!key) return;
           if (["created", "updated", "unchanged"].includes(result.status)) {
+            if (result.status !== "unchanged") changedFolderInputs?.add(key);
             acceptedFamilyParts.set(key, (acceptedFamilyParts.get(key) || 0) + 1);
           } else {
             const statuses = rejectedFamilyParts.get(key) || [];
@@ -15904,11 +15916,13 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
       });
     }
     for (const plan of outcome.completed) {
+      if (changedFolderInputs?.has(plan.stateKey)) options.folderLoadCounts.accepted(plan.stateKey, folderKinds.get(plan.stateKey));
       if (completelyReadOriginals.has(plan.stateKey)) acceptedOriginals.add(plan.stateKey);
       recordAcceptedDocumentState(state, { ...plan, protectedSkipKeys: protectedLocalSkipKeys });
       if (readableForDelivery.has(plan.stateKey)) resolveUnreadInput(state, plan.stateKey);
     }
     for (const plan of outcome.incomplete) {
+      options.folderLoadCounts?.skipped(plan.stateKey,"ingest_refused",plan.stateKey);
       rejectedOriginals.add(plan.stateKey);
       delete state.done[plan.stateKey];
       const statuses = [...new Set(rejectedFamilyParts.get(plan.stateKey) || ["failed"])];
@@ -16079,6 +16093,7 @@ async function cmdIngestLocalRun(m, manifestPath, flags, context, options, asser
   // assertNoIngestFailures, so these numbers describe a completed load.
   return {
     created: tally.created,
+    ...(options.folderLoadCounts ? { folder_check_complete: localWalkComplete && !walkResult.bounded && finalStatus === "ready" } : {}),
     ...(chosenRoot ? { original_files: { candidates: limited.length, accepted: acceptedOriginals.size,
       not_accepted: limited.length - acceptedOriginals.size, count: chosenCount } } : {}),
     updated: tally.updated,
@@ -19993,6 +20008,7 @@ const cmdIngestRemoteRun = async (
           requireIndexed:true,deadlineAt,now:options.driveNow ?? Date.now});
       return driveIncrementalCommand({
         drive, getToken, state, save: () => saveState(statePath, state), sourceName,
+        folderLoadCounts:options.folderLoadCounts, folderLoadId:options.folderLoadId,
         policy: sourcePolicy, policyFingerprint, scannerOn, scannerFingerprint, ocr: ocrCallback,
         batchStream, splitOversized, sendBatches: sendPreparedBatches,
         sanitize: sanitizeIngestEnvelope, refusalOf: credentialRefusalOf,
@@ -31469,6 +31485,63 @@ function cloneManifest(value) {
 }
 
 /** Manage append-only landing feeds and the older one-folder watched lane. */
+export async function cmdFolderLoad(manifestPath, argv, options = {}) {
+  if (!manifestPath) throw new Error("Choose a Brain manifest for this folder load.");
+  const {loadFolder} = await import("./operations/folder-load.mjs");
+  const {folderLoadLocalTarget} = await import("./operations/chosen-folders.mjs");
+  const lock = options.withLifecycle ?? withBrainLifecycleLock;
+  return lock({manifestPath,operation:"folder",...options.lifecycleLockOptions}, lease => loadFolder(manifestPath, argv, {
+    home:options.home, drive:options.drive, drivePolicy:driveConnectorConfig, localTarget:folderLoadLocalTarget,
+    getToken:() => options.getAccessToken ?? googleAuth("drive"),
+    driveOwner:async manifest => {
+      const {configuredRefreshClient} = await import("./operations/refresh-ownership.mjs");
+      const client = options.refreshClient ?? await configuredRefreshClient(manifestPath,manifest,options.refreshAccess);
+      return client.read("drive");
+    },
+    sourceLock:options.withSourceIngestLock ?? withSourceIngestLock,
+    existingOwners:m => existingDailySourceOwners(m,manifestPath,options.dailyOptions),
+    daily:action => {
+      lease.assertOwned();
+      return (options.daily ?? cmdDaily)([action,manifestPath],{...options.dailyOptions,flags:{},
+        quiet:true,localOnly:action === "status",lifecycleLockHeld:true});
+    },
+    ingest:async (m,target,counts) => {
+      lease.assertOwned();
+      const ingestOptions = {...options.ingestOptions, folderLoadCounts:counts, folderLoadId:target.id};
+      if (target.key !== "google_drive") {
+        return (options.local ?? cmdIngestLocal)(m,manifestPath,{path:target.path,source:target.source},ingestOptions);
+      }
+      let lastProgress;
+      for (;;) {
+        const result = await (options.remote ?? cmdIngestRemote)(m,manifestPath,{from:"drive"}, {
+          ...ingestOptions, drive:options.drive, getAccessToken:options.getAccessToken,
+        });
+        const progress = result?.first_load;
+        if (!progress || progress.complete === progress.total || result.first_load_error || result.failures ||
+            progress.checked === lastProgress) return result;
+        lastProgress = progress.checked;
+        lease.assertOwned();
+      }
+    },
+  }));
+}
+
+async function emitFolderLoad(manifestPath, argv) {
+  // Nested ingest commands own their progress streams. Only the scoped result
+  // or the ambiguity list belongs on this command's terminal.
+  const stdout = process.stdout.write, stderr = process.stderr.write;
+  const quiet = (_chunk, enc, done) => { (typeof enc === "function" ? enc : done)?.(); return true; };
+  let result;
+  try {
+    process.stdout.write = quiet;
+    process.stderr.write = quiet;
+    result = await cmdFolderLoad(manifestPath,argv);
+  } finally { process.stdout.write = stdout; process.stderr.write = stderr; }
+  console.log(result.status === "choose" ? JSON.stringify({choose_one_folder:result.matches}) : result.line);
+  if (result.status === "partial") process.exitCode = 1;
+  return result;
+}
+
 export async function cmdFolder(manifestPath, argv = process.argv.slice(4), options = {}) {
   const usage = "usage: brain folder <manifest> add --path <absolute> --source <name>|remove --source <name>|create-feeds|off|status";
   if (!manifestPath || !Array.isArray(argv) || !argv.length ||
@@ -41391,7 +41464,7 @@ const commands = {
         return result;
       });
   },
-  folder: (path) => cmdFolder(path, process.argv.slice(4)),
+  folder: (path) => path === "load" ? emitFolderLoad(process.argv[4], process.argv.slice(5)) : cmdFolder(path, process.argv.slice(4)),
   support: cmdSupport,
   tools: cmdLocalToolsInteractive,
   technician: cmdTechnicianInteractive,
@@ -41694,6 +41767,7 @@ if (IS_MAIN && (!cmd || helpRequested || !commands[cmd])) {
                                            local folder declared in corpora.local_folder (macOS)
     brain schedule   <manifest> --install --provider <id>  install unattended refresh for a
                                            connected OAuth provider (macOS)
+    brain folder load <manifest> --name <Drive folder> | --drive-id <id> | --path <absolute>
     brain folder     <manifest> add --path <absolute> --source <name>
                                            add one validated append-only landing feed
     brain folder     <manifest> remove --source <name>  stop one feed; keep documents and local files

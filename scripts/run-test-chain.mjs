@@ -90,6 +90,7 @@ const INTEGRATION_TEST_COMMANDS = [
 // 172-command chain and order. Add to this list when you add a test; never
 // weaken the projection itself.
 export const POST_LAUNCHER_TEST_COMMANDS = Object.freeze([
+  "node --test test/folder-load-1212.test.mjs",
   "node --test test/folder-photos-1212.test.mjs",
   "node --test test/gmail-recovery-progress-1211.test.mjs",
   "node --test test/runtime-bundle-version-c6.test.mjs",
@@ -861,6 +862,7 @@ export const POST_LAUNCHER_TEST_COMMANDS = Object.freeze([
   ...INTEGRATION_TEST_COMMANDS,
 ]);
 export const TEST_COMMANDS = Object.freeze([
+  "node --test test/folder-load-1212.test.mjs",
   "node --test test/folder-photos-1212.test.mjs",
   "node --test test/gmail-recovery-progress-1211.test.mjs",
   "node --test test/runtime-bundle-version-c6.test.mjs",

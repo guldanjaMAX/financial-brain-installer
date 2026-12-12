@@ -1507,6 +1507,7 @@ const expected = [
   "operations/drive-incremental.mjs",
   // Reviewed bounded additions repair; runtime identities stay in private checkpoints.
   "operations/drive-repair.mjs",
+  "operations/folder-load.mjs",
   "operations/gmail-batch-window.mjs",
   "operations/gmail-entry.mjs",
   "operations/gmail-part-progress.mjs",

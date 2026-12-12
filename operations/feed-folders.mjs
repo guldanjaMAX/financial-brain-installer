@@ -302,7 +302,7 @@ export function prepareFeedAddition(manifest, requestedPath, source, options = {
     return refuse("a filesystem root cannot be a Brain feed");
   }
   const cloudReason = cloudManagedReason(rawPath, platform);
-  if (cloudReason) return refuse(cloudReason);
+  if (cloudReason && !options.chosenLocationOnly) return refuse(cloudReason);
 
   let folders;
   let map;
@@ -337,7 +337,7 @@ export function prepareFeedAddition(manifest, requestedPath, source, options = {
     if (!existing.path) continue;
     const declared = safeCanonicalPath(existing.path, io, platform, pathApi);
     if (lexical === normalizedPath(existing.path, platform, pathApi) &&
-        existing.source === sourceName && existing.feed) {
+        (existing.source || "upload") === sourceName && (existing.feed || options.chosenLocationOnly)) {
       // Still inspect the live root below. An idempotent rerun must not bless a
       // directory that was replaced by a link since the first declaration.
       continue;
@@ -370,7 +370,7 @@ export function prepareFeedAddition(manifest, requestedPath, source, options = {
       return refuse("the selected feed folder could not be resolved safely");
     }
     const resolvedCloudReason = cloudManagedReason(canonical, platform);
-    if (resolvedCloudReason) return refuse(resolvedCloudReason);
+    if (resolvedCloudReason && !options.chosenLocationOnly) return refuse(resolvedCloudReason);
     if (local && typeof local === "object" && !Array.isArray(local) &&
         typeof local.retired_at === "string" && local.retired_at.trim()) {
       const variant = retiredFolderLocationVariant(local, canonical, {
@@ -382,6 +382,10 @@ export function prepareFeedAddition(manifest, requestedPath, source, options = {
     }
   }
 
+  // Physical chosen folders use the residency-aware walker and a bound root.
+  // Reuse the path, retirement and report-boundary checks above without
+  // granting cloud paths to ordinary landing feeds.
+  if (options.chosenLocationOnly) return { path: canonical };
   const canonicalNormalized = normalizedPath(canonical, platform, pathApi);
   const exact = folders.find((entry) => entry.path &&
     safeCanonicalPath(entry.path, io, platform, pathApi) === canonicalNormalized);

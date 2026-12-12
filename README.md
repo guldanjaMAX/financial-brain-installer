@@ -1303,6 +1303,7 @@ claiming the original enumeration as the removal count.
   is what makes "export it into this folder and forget about it" true for a
   folder that is not inside Google Drive. Hourly by default, so it is a drop
   box, not a live feed. Elsewhere, run the same load yourself.
+- Say **“Load this folder into my Brain”** with a folder selected, or **“Load Scans into my Brain”** for a Google Drive folder by name. The technician runs `brain folder load <manifest> --path <path>` or `--name <name>`, reads existing files and subfolders, and reports scan, photo and set-aside counts. When several names match, choose the location once. The receipt confirms whether daily refresh covers the folder.
 - **Brain Feeds are append-only landing folders.** Add an existing local folder
   with `brain folder <manifest> add --path <absolute> --source <name>`, or use
   `brain folder <manifest> create-feeds` to make two empty folders under your

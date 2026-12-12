@@ -8,6 +8,7 @@ the brain, not for whoever built it: what changed for them, and what to check.
 
 - Run `brain update --dry-run` to check this computer's update readiness and see which step needs attention.
 
+- Say “Load this folder into my Brain” with a selected folder, or give a Google Drive folder name. The receipt counts documents, scans, photos and files set aside, and checks daily refresh for that folder.
 - Scan reading defaults on and shares the daily AI spending cap. A saved off setting is preserved on update.
 - Update with one step, including owners installed through Setup.
 - Update keeps existing daily schedules when a source setting is absent and preserves enabled schedules from older manifests. Interrupted updates retain their recovery path.

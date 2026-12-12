@@ -174,7 +174,8 @@ async function walkDriveFolders({drive,getToken,repair,policy,process,save,now,d
       if (!folder.shallow) {
         const scope = await drive.changeScope(getToken, current, {...policy, metadata:new Map(),opts:{deadlineAt,now}});
         if (scope.unresolved) throw new Error('A Drive repair folder scope could not be proved.');
-        if (!scope.inScope && !(policy.rootFolderIds || []).includes(folder.id)) {
+        if (scope.excludedAncestor || drive.exclusionReason?.(current, '', policy) ||
+            (!scope.inScope && !(policy.rootFolderIds || []).includes(folder.id))) {
           commitRepair(repair,save,()=>repair.folders.shift()); continue;
         }
       }
@@ -190,7 +191,7 @@ async function walkDriveFolders({drive,getToken,repair,policy,process,save,now,d
         const outcome = stored?.has(file.id) ? { prepared:true } :
           await process({fileId:file.id,file}, {recovery:true,repair:true,firstLoad:Boolean(inventory),deadlineAt});
         const descend = file.mimeType === drive.FOLDER_MIME && !seen.has(file.id) &&
-          (!inventory || outcome?.descend);
+          outcome?.descend !== false && (!inventory || outcome?.descend);
         commitRepair(repair,save,()=>{
           if (descend) {
             if (seen.size >= MAX_FOLDERS) throw new Error('Drive repair reached its folder limit; existing documents were retained.');

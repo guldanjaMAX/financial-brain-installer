@@ -5,6 +5,7 @@ import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { captureChosenRootBinding, assertChosenRootBinding, chosenSourceForBinding, summarizeChosenWalk, validateChosenRootBinding } from '../ingest/chosen-root.mjs';
+import { prepareFeedAddition, uploadFolderEntriesOf } from "./feed-folders.mjs";
 import { withManifestSettingsLock } from './manifest-settings-lock.mjs';
 import { writeManifestAtomically } from './folder-retirement.mjs';
 
@@ -147,6 +148,39 @@ export function manifestWithChosenFolders(manifest, roots) {
     else delete selections.chosen_folders;
   }
   return next;
+}
+
+export function folderLoadLocalTarget(manifest, path) {
+  if (!isAbsolute(path)) throw new Error("Choose an absolute folder path.");
+  const binding = captureChosenRootBinding(path);
+  const canonical = binding.realpath;
+  const prefixes = manifest.safety?.private_path_prefixes ?? [];
+  if (canonical.split(sep).some(part => prefixes.some(p => p && part.toLowerCase().startsWith(p.toLowerCase())))) {
+    throw new Error("This folder is excluded by the Brain's private path settings.");
+  }
+  const existing = uploadFolderEntriesOf(manifest.corpora?.upload).find(entry => entry.path && resolve(entry.path) === canonical);
+  if (existing && manifest.corpora.upload.enabled) {
+    const source = existing.source || "upload";
+    prepareFeedAddition(manifest, path, source, {chosenLocationOnly:true});
+    return {manifest:structuredClone(manifest), key:"upload", source, path:canonical};
+  }
+  const source = chosenSourceForBinding(binding);
+  prepareFeedAddition(manifest, path, source, {chosenLocationOnly:true});
+  const prior = chosenFolderEntries(manifest);
+  const exact = prior.find(row => row.path === canonical);
+  if (exact) {
+    assertCurrentChosenRoot(manifest, exact);
+    return {manifest:structuredClone(manifest),key:"chosen_folders",source:exact.source,path:canonical};
+  }
+  if (prior.length >= 128 || prior.some(row => inside(row.path,canonical) || inside(canonical,row.path))) {
+    throw new Error("The selection overlaps another chosen folder or exceeds the saved folder limit.");
+  }
+  const roots = [...prior,{source,path:canonical,binding}];
+  assertNoOtherLocalReader(manifest,roots,prior);
+  const next = manifestWithChosenFolders(manifest,roots);
+  const choice = manifest.operations?.daily_refresh?.sources?.chosen_folders;
+  if (choice) next.operations.daily_refresh.sources.chosen_folders = choice;
+  return {manifest:next,key:"chosen_folders",source,path:canonical};
 }
 
 export async function previewChosenFolders(manifestPath, rawRequest, options = {}) {

@@ -240,7 +240,7 @@ export function renderDriveIncrementalStatus(state, display = String) {
 export async function runDriveIncremental({
   drive, getToken, state, save, sourceName, policy, policyFingerprint, processFile,
   now = Date.now, deadlineAt = Infinity, limits = {}, retryFailures = false, display = String,
-  requested = new Set(), onWindow, bootstrapLimit = 0, retryUnread = () => false,
+  requested = new Set(), onWindow, folderLoadCounts, folderLoadId, bootstrapLimit = 0, retryUnread = () => false,
   validateProgress = async () => true,
   // "Clean my Brain": true when the owner removed this file from the Brain.
   isOwnerRemoved = async () => false,
@@ -391,6 +391,20 @@ export async function runDriveIncremental({
       }
       const priorDecision = state.drive_pending_removals[uid];
       if (!firstLoad && priorDecision?.reason !== "replacement_family_needs_review") delete state.drive_pending_removals[uid];
+      if (scope.parentId !== undefined && file.parents.length > 1) {
+        file = { ...file, parents: [scope.parentId], scope_parent_id: scope.parentId };
+      }
+      folder = drive.folderPathFor(file, scope.folders);
+      const counts = scope.rootIds?.includes(folderLoadId) ? folderLoadCounts : null;
+      const ancestorExcluded = scope.excludedAncestor || Object.entries(scope.folders || {}).some(([parentId, parent]) =>
+        drive.exclusionReason({ ...parent, id: parentId }, drive.folderPathFor(parent, scope.folders), policy));
+      const excluded = drive.exclusionReason(file, folder, policy) || (ancestorExcluded && "excluded folder");
+      if (excluded) {
+        if (file.mimeType !== drive.FOLDER_MIME) counts?.skipped(id,"source_policy",file.name);
+        if (!firstLoad) pending(id, "source_policy", file.name, repair);
+        state.skipped[uid] = display(excluded); delete state.drive_failures[uid]; result.skipped++;
+        return {descend:false};
+      }
       if (file.mimeType === drive.FOLDER_MIME) {
         if (!repair) pending(id, "folder_change_needs_descendant_review", file.name);
         if (firstLoad && state.drive_failures[uid]?.code === 'first_load_folder_scope') {
@@ -399,19 +413,11 @@ export async function runDriveIncremental({
         }
         return firstLoad ? {descend:true} : undefined;
       }
-      if (scope.parentId !== undefined && file.parents.length > 1) {
-        file = { ...file, parents: [scope.parentId], scope_parent_id: scope.parentId };
-      }
-      folder = drive.folderPathFor(file, scope.folders);
-      const excluded = drive.exclusionReason(file, folder, policy);
-      if (excluded) {
-        if (!firstLoad) pending(id, "source_policy", file.name, repair);
-        state.skipped[uid] = display(excluded); delete state.drive_failures[uid]; result.skipped++; return;
-      }
       // The owner removed this file with Clean my Brain: a later edit does not
       // bring it back. Settled like a policy skip: not downloaded, not a retry,
       // not a removal decision (it is already gone), and the feed moves on.
       if (await isOwnerRemoved(uid)) {
+        counts?.skipped(id,"owner_removed",file.name);
         state.skipped[uid] = display("you removed this item with Clean my Brain (OWNER_REMOVED)");
         delete state.drive_failures[uid];
         result.skipped++;
@@ -426,12 +432,14 @@ export async function runDriveIncremental({
         delete state.drive_pending_removals[uid];
       }
       if (outcome.skip) {
+        counts?.skipped(id,outcome.skip.code,file.name);
         failure(file, outcome.skip.reason, outcome.skip.code, outcome.skip.retryable === true,
           { version:outcome.version || drive.driveVersion(file, folder), parts:outcome.skip.parts, failure_class:outcome.skip.failure_class });
         result.skipped++;
         if (outcome.skip.retryable === true) state.drive_retry_feed_pending = true;
         return { setAside: Boolean(setAsideReason(state.drive_failures[uid])) };
       }
+      if (outcome.created || outcome.updated) counts?.accepted(id,outcome.readKind);
       if (!written) for (const key of ["created", "updated", "unchanged", "refused"]) result[key] += outcome[key] || 0;
       delete state.drive_failures[uid];
       delete state.skipped[uid];
@@ -496,7 +504,7 @@ export async function runDriveIncremental({
           deadlineAt:end,maxFiles,maxPages:budget.maxPages});
       } catch (error) {
         if (error.reason === 'requestDeadline' || now() >= end && ['AbortError','TimeoutError'].includes(error.name)) return;
-        if (error.checkpointFailure || error.code === 'source_ingest_lock_lost' || result.seeded) throw error;
+        if (error.llm_cap_exceeded || error.checkpointFailure || error.code === 'source_ingest_lock_lost' || result.seeded) throw error;
         result.first_load_error = display(error.message || 'Drive could not finish checking an approved folder.');
       }
     };
@@ -767,7 +775,7 @@ export async function driveIncrementalCommand({
   scannerOn, scannerFingerprint, ocr, batchStream, splitOversized, sendBatches,
   sanitize, refusalOf, rememberAccepted, rememberFamily, acknowledgeOcr, display, receipt,
   base, adminKey, statePath, assertOwned, flags, now, deadlineAt, limits, write, translateFailure = (error) => error,
-  maxMinutes = 30, bootstrapLimit = 0,
+  maxMinutes = 30, bootstrapLimit = 0, folderLoadCounts, folderLoadId,
   isOwnerRemoved = async () => false,
   readDriveFamily = readDriveSingleFamily, readCurrentParts = readCurrentIngestParts, request = fetch,
   readStoredFamilies, readStoredPage, firstLoadInventory, rerunAnswerSelfcheck,
@@ -942,7 +950,8 @@ export async function driveIncrementalCommand({
       name: display(file.name), observed_at: new Date(now()).toISOString() };
     save();
     const familyVerified = await checkSingleFamily(file, prepared.version, keep);
-    return { ...written, familyVerified, familyReview: !familyVerified };
+    const readKind = prepared.envelope.photo_original ? "photo" : prepared.envelope.text_source?.startsWith("ocr") ? "ocr" : "native";
+    return { ...written, readKind, familyVerified, familyReview: !familyVerified };
   };
   let result;
   let windowsFinished = false;
@@ -957,6 +966,7 @@ export async function driveIncrementalCommand({
     do {
       result = await runDriveIncremental({
         drive, getToken, state, save, sourceName, policy, policyFingerprint, processFile, now, deadlineAt, isOwnerRemoved, requested, bootstrapLimit, retryUnread,
+        folderLoadCounts, folderLoadId,
         readStoredFamilies, readStoredPage, firstLoadInventory,
         onWindow: (window, changesScanned) => {
           for (const key of Object.keys(totals)) totals[key] += window[key];
